@@ -1,0 +1,18 @@
+# Python packages for the survey, QA and delivery tools: everything in tools/ and core/tools/ that runs as
+# `python -I ...`. Found by reading what the tools import.
+#
+# tools/setup.py installs it into a virtual environment made with Python 3.12 (INSTALL-mac.md, INSTALL-windows.md).
+# By hand:
+#   python3.12 -m venv ~/splat-venv          (Windows: py -3.12 -m venv $HOME\splat-venv)
+#   ~/splat-venv/bin/python -m pip install -r requirements.txt          (Windows: ...\Scripts\python.exe)
+#   ~/splat-venv/bin/python -I tools/check_env.py              (runs every import the tools make)
+#
+# `python -I` does not see packages installed with `pip install --user`. The voice and subtitle tools have their own
+# file, requirements-voice.txt.
+#
+# Checked in a fresh virtual environment on Python 3.12 with numpy 2.5.5, Pillow 13.0.0, scipy 1.18.1 and
+# matplotlib 3.11.2.
+numpy
+Pillow
+scipy
+matplotlib

@@ -1,0 +1,50 @@
+import type { FilmDef, FxDef, FxItem } from "../track.ts";
+
+const KINDS: ReadonlySet<string> = new Set<FxItem["kind"]>([
+  "dissolve",
+  "scan",
+  "night",
+  "snow",
+  "unroll",
+  "ripple",
+]);
+
+/** Check that a film's effects fit the PlayCanvas adapter's supported scope; reject anything else by name. */
+export function fxScope(
+  fx: FxDef | undefined,
+  film: FilmDef | undefined,
+  gfxCount: number,
+  options: { dof: string; width: number; height: number },
+): void {
+  if (!fx?.items.length) return;
+  const reject = (reason: string): never => {
+    throw new Error(`[pc-fx] ${reason}`);
+  };
+  if (film && (film.portals.length > 0 || film.places.length > 1)) {
+    reject("effects in a multi-place or portal film are outside the supported scope");
+  }
+  if (gfxCount > 0) {
+    reject("effects with graphics inside the scan (src/gfxItems.ts) are outside the supported scope");
+  }
+  if (options.dof !== "splat" && options.dof !== "off") {
+    reject(`--dof ${options.dof} in a film with effects requires --dof splat or --dof off`);
+  }
+  if (!(options.width > 0 && options.width <= 7680 && options.height > 0 && options.height <= 4320)) {
+    reject(`--width ${options.width} --height ${options.height} exceeds the effects size range (up to 7680x4320)`);
+  }
+  if (!(typeof fx.glow === "number" && Number.isFinite(fx.glow) && fx.glow >= 0)) {
+    reject(`FX_LOOK.glow must be a non-negative finite number, got ${JSON.stringify(fx.glow)}`);
+  }
+  if (!(typeof fx.glowKey === "number" && Number.isFinite(fx.glowKey) && fx.glowKey > 0)) {
+    reject(`FX_LOOK.glowKey must be a positive finite number, got ${JSON.stringify(fx.glowKey)}`);
+  }
+  for (let k = 0; k < fx.items.length; k++) {
+    const it = fx.items[k] as { kind?: unknown; place?: unknown };
+    if (typeof it.kind !== "string" || !KINDS.has(it.kind)) {
+      reject(`EFFECTS[${k}]: unknown effect kind ${JSON.stringify(it.kind)}`);
+    }
+    if (it.place !== 0) {
+      reject(`EFFECTS[${k}] (${it.kind}): place ${JSON.stringify(it.place)} is outside one-place effects scope`);
+    }
+  }
+}

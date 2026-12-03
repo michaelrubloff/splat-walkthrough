@@ -1,0 +1,102 @@
+# Lessons: effects (a place turned into something else)
+
+Part of the skill's lessons; `lessons.md` is the index of every tag and says what a lesson is and how to add
+one. Read this file when you enter the stage it serves (SKILL.md, "What to read when").
+
+## Effects: a place turned into something else
+Six effects were tried on a throwaway reel (several captures, a plain lens), all six were kept, and they were then built
+into the core and proved through the phone camera. 2026-11-18.
+
+- **[fx-idle] An effect that is not at work changes nothing, exactly.**
+  - A film with effects must be the plain film until the first one starts and after the last one ends, or every
+    comparison against an approved master is lost.
+  - Rule: one shader block per mesh holds the mesh's effects, with each effect's call guarded by its own window
+    (`src/track.ts` `fxWindow`, baked into the block), so outside those seconds every splat goes through untouched,
+    and an effect's own splats (stars, flakes) are hidden. Uniforms are only pushed to Spark while something is at
+    work, or was on the last frame drawn.
+  - Measured: frames with effects installed but idle were identical, in every pixel, to the same frames from the
+    engine before effects existed: a film of one capture, a film with a sky file and a far plane, and a portal film
+    while its ring opened. Films with no effects: 23 stills in four projects, Remotion and HyperFrames, all identical.
+  - Out of order too (`[pure-time]`): frames of all six kinds came out identical whether drawn in order, shuffled,
+    or straight after a frame of another effect.
+  - Check: a still before the first effect, with and without `debug.noFx`.
+  - *Enforced: by construction; the check is habit.*
+- **[fx-shrink-first] Shrink a splat before you move it.**
+  - Symptom: a dissolve that smeared: big translucent blobs dragged across the frame.
+  - Cause: large splats were displaced while still large.
+  - Rule: a splat first becomes a mote where it stands, and only then drifts.
+- **[fx-coherent] Move the place as one thing, not each splat by its own dice.**
+  - Symptom: a place breaking up read as television static.
+  - Cause: every splat was scattered by its own random numbers.
+  - Rule: displace by a smooth function of where the splat is (an angle that depends only on its distance beyond a
+    front, a wave of its distance from a point), turn each splat with the motion, and keep the randomness small.
+- **[fx-light] A light keeps its colour only if its strongest channel alone goes over the key.**
+  - Symptom: a red sign lit at night turned yellow when the glow's key was raised; a soft warm edge tinted a band a
+    metre wide salmon.
+  - Cause: the lit colour was the tint times a gain. A channel written above white displays as full, so as the gain
+    grows with the key every channel of the tint saturates in turn.
+  - Rule: `fxLit(tint, gain)` writes the tint as it is displayed and lifts only its strongest channel (and those
+    nearly as strong) to `gain` times the key. A light meant to read as white-hot takes a near-white tint.
+  - A light mixed in at part strength glows only where the mix clears the key (about 1 / gain of full strength):
+    keep soft edges narrow and their gain above 2.
+- **[fx-pick] Pick by more than colour.**
+  - Symptom: a night effect lit a coloured sign and, with it, leaves of the same colour behind it.
+  - Rule: colour (compared whatever the brightness), a height, and where it can be given, a slab: within a distance
+    of an upright plane through the thing.
+- **[fx-normal-sign] A splat's thin axis has no sign.**
+  - Symptom: snow settled on the undersides of beams.
+  - Cause: "faces up" was taken from the splat's thinnest axis, which points either way.
+  - Rule: take the side the lens sees: flip the axis toward the lens before reading its height.
+- **[fx-far-field] Whatever an effect opens, something shows through.**
+  - A capture's sky or far-field file showed as giant blobs through a corridor that an effect had thinned: leave
+    such a file out of that film, or give it the effect as well.
+  - A capture with no sky shows the frame's clear colour wherever it is open. When an effect changes the time of
+    day it needs a backdrop: `night`'s `sky`, a gradient drawn behind the splats for the whole film.
+  - Stars go between the capture and its sky file. A sky file is a dome of opaque splats, and it can begin much
+    nearer than it reaches: one began 803 m out and reached 3,239 m. Stars 3,000 m out were hidden behind it, with
+    nothing to say so; at 700 m they showed. They are a dome round the lens (no parallax), so only the radius matters.
+  - Rule: `tools/addplace.py --sky` records how near the dome comes (`skyNear` in `src/scene.json`), and the cue
+    check fails stars at or beyond it, with the radius to use.
+  - *Enforced: `fxcheck.mts` (stars against the far plane and the sky's dome; a night with neither a sky file nor a
+    backdrop).*
+- **[fx-meter] Meter the exposure without the effects.**
+  - The phone's auto-exposure and white balance are measured from a metering render. With the effects in it, the
+    phone lifts a night back up and takes the blue out of snow.
+  - Rule: the metering render uses `debug.noFx` (a night's sky backdrop stays, as it is by day). Scouting stills too.
+  - *Enforced: preflight (`[fx-meter]`, Remotion's `Meter` composition); the HyperFrames flag is habit.*
+- **[fx-precision] Splat positions are 16-bit unless the scene asks for more.**
+  - Measured 10-15 m from the world's origin, with a ripple and with falling snow: frame-to-frame change
+    and its jerk were the same with 16-bit positions as with extended precision (22.9 against 24.8 levels rms on the
+    ripple). Nothing steps at room scale.
+  - Far from the origin positions are coarser. A 16-bit float has 1024 steps to each doubling of distance, which
+    makes 3 cm steps beyond 32 m and 6 cm beyond 64 m: that follows from the format and was not measured. What an
+    effect moves there is expected to step: set `"extSplats": true` in `src/scene.json`, as a capture that large
+    needs anyway.
+  - *Enforced: `fxcheck.mts` warns beyond 32 m.*
+- **[fx-layers] An effect's own splats belong to a place.**
+  - In a film with portals each place is gathered alone, by which meshes are visible. Stars or flakes outside a
+    place's layer would be drawn in both passes: snow from the far place on the near side of the disc.
+  - Rule: an effect's own mesh joins the layer of the place it names. Proved on a portal film: snow fell in the far
+    place, seen through the ring only, and then round the lens once through it.
+  - With a ring whose look sets the glow, the easing of that glow near the ring's plane (`[glow-near]`) dims the
+    effects' light with the embers' for that moment: there is one bloom pass. Not tried in a film.
+  - An effect's block goes ahead of a portal's own in the mesh's chain, so a ring lights the night and not the day.
+    (`mesh.worldModifier = x` replaces the whole chain: append to `worldModifiers`.)
+- **[fx-cue-check] A cue that is not a number passes every comparison.**
+  - A cue keyed to a stop the walk does not have (`["arr", 5]` on a walk of three stops) resolved to NaN. Every
+    check asks "is it before the start? after the end?", and for NaN each answer is no: the cue check printed PASS
+    and the shader would have been built with `t > NaN`. Found by an independent review, not by a render.
+  - Rule: a cue's moments must be finite numbers when they are resolved (`src/fxState.ts`), or the build stops and
+    names the cue. Lists have their lengths checked there too.
+  - The same review found a light that could be asked to be darker than what it lights (a gain under the key), and
+    a preflight that read a list built from named cues as an empty one. A check that decides "nothing to check"
+    from the text of a file must take anything it cannot read as something to check.
+  - *Enforced: `src/fxState.ts` (the build); preflight.*
+- **[fx-hash] One random number, one job.**
+  - Snowfall arrived as a wall: the number that placed a flake across the box also decided when it appeared, so at
+    half strength every lit flake lay in one half of the box.
+  - Rule: a splat's place, its timing, its speed and its size each take their own hash of its index.
+- **[fx-exports] `src/blocking.ts` must export `EFFECTS` and `FX_LOOK`, even when empty.**
+  - Reading them through a namespace import, to forgive an older project, compiled and ran in Node, and the
+    bundler still refused the build: it checks the member against the module's exports.
+  - *Enforced: preflight.*

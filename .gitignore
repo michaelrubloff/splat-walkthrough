@@ -1,0 +1,5 @@
+projects.local.md
+*.local.*
+__pycache__/
+*.pyc
+*_dips.png

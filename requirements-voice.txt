@@ -1,0 +1,18 @@
+# Python packages for the voice and subtitle tools (Stage 3: vo.py, voices.py, vo_eleven.py, vocheck.py, accent.py,
+# subs.py, mixcheck.py). They run in their own virtual environment, which each project links as .venv-tts
+# (`tools/setup.py --voice` makes it). A film with no voiceover needs none of this.
+#
+#   python3.12 -m venv <folder>                                           (Windows: py -3.12 -m venv <folder>)
+#   <folder>/bin/python -m pip install -r requirements-voice.txt         (Windows: <folder>/Scripts/python.exe)
+#   <folder>/bin/python -I tools/check_env.py --voice
+#
+# Python 3.11 to 3.13: kokoro-onnx does not install on 3.14 or newer. The skill uses 3.12 for both environments.
+#
+# Checked in a fresh virtual environment on Python 3.12 with numpy 2.5.5, scipy 1.18.1, soundfile 0.14.0,
+# kokoro-onnx 0.6.1 and faster-whisper 1.2.1. Not installed by pip: the Kokoro model files and the Whisper model
+# that faster-whisper downloads on first use.
+numpy
+scipy
+soundfile
+kokoro-onnx
+faster-whisper

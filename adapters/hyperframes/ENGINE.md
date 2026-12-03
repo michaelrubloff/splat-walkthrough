@@ -1,0 +1,67 @@
+# Engine: HyperFrames
+
+This project renders with HyperFrames (an HTML composition in headless Chrome, Apache 2.0). The adapter is thin: the
+picture is the shared phone camera (`src/phone.ts`, the same file a Remotion project has), and the camera comes from
+the shared track (`tools/out/track.json`). `TOOLS.md` lists the shared code and tools.
+
+## The adapter's files
+
+```
+src/hf/app.ts          joins HyperFrames' seek events to the phone camera: time -> track frame, the ready promise,
+                       the real timers for Spark's sort ([hf-timers]), the stop on a software GPU ([hf-gpu]);
+                       builds the graphics inside the scan (src/gfxItems.ts, TOOLS.md) before the first seek
+src/hf/track.d.ts      the type of the bundled track
+scripts/hf-build.mts   builds hyperframes/: index.html (size, length and frame rate from the track), assets/app.js
+                       (the page, bundled with the track) and assets/scene.ply (a hard link to public/scene.ply; a
+                       film of several places gets a link for every place's file)
+tools/hf_render.py     export the track, build, render, check, tag BT.709: the only way renders are made
+hyperframes/           generated; never edit it, never commit it (it holds a link to the scan and HyperFrames' state)
+```
+
+## Commands (run in the project folder; 30 fps; masters are BT.709)
+
+    python -I tools/hf_render.py --out tools/out/pv.mp4 --width 640 --mode meter --crf 20       # internal preview only
+    python -I tools/vsheet.py tools/out/pv.mp4 tools/out/pv.png 1.0 0 <seconds>                # contact sheet, 1 s step
+    python -I tools/hf_render.py --out out/<name>_master_v<N>.mp4                               # 1080p final master (CRF 12)
+    python -I tools/hf_render.py --out out/f<frame> --frames <frame>-<frame> --png              # a 1080p final still
+    python -I tools/hf_render.py --out out/<name>_shot.mp4 --frames 345-464                     # a stretch of the walk
+    python -I tools/hf_render.py --out tools/out/meter.mp4 --width 320 --mode meter             # metering pass for tools/exposure.py
+                                                                  # a film with effects: add --debug-opts noFx=true
+    python -I tools/hf_render.py --out out/<name>_v<N>_master_4k.mp4 --width 3840 --crf 10  # native 4K master (6144, 7680 for 6K, 8K)
+
+- Diagnostics: `--debug-opts maxSh=0`, `clear=16711935` (magenta behind the splats), `noDof=true`, `minAlpha=<n>`,
+  `noGlow=true` (a film without its bloom, `[glow-key]`), `noFx=true` (a film without its effects: add it to the
+  metering render, `[fx-meter]`), `noGfx=true` (without its graphics inside the scan); several with commas.
+- A film with effects (SKILL.md "Effects") renders like any other: the track carries them and each frame's clock
+  (fifteen effect stills, all six kinds, matched Remotion's in every pixel). A sort that does not settle stops such a render.
+- A film of several places joined by portals renders like any other: the track carries the places, the portals,
+  their clocks and look, and each frame its own state (`[hf-places]`: four stills matched Remotion's in every pixel).
+- `--workers <n>` renders with n browsers; each loads the whole scan on the GPU `[concurrency]`. The frames are the
+  same whatever the count `[hf-match]`.
+- Another project's walk, without touching that project (for example a Remotion project's, to compare the engines):
+
+      node scripts/export-track.mts --from <project folder> --out tools/out/track_other.json
+      python -I tools/hf_render.py --out out/other.mp4 --track tools/out/track_other.json
+
+  The track carries that project's lens, look and scene transform. The scan is still this project's
+  `public/scene.ply`: it must be the same capture.
+- `tools/hf_render.py` refuses to keep a render that ran on a software GPU, drew a frame before its splat sort had
+  settled, or has a different number of frames than the track. The full log is `tools/out/hf_render.log`.
+
+## Rules for this engine (the skill's `lessons/hyperframes.md`, the `[hf-…]` tags)
+
+- Render only through `tools/hf_render.py`. It turns HyperFrames' telemetry off `[hf-telemetry]`, forces the hardware
+  GPU and never passes `--start`/`--end` `[hf-gpu]`, and re-exports the track `[hf-track]`.
+- `hyperframes` is pinned to an exact version in `package.json` `[hf-pin]`. After changing it, run the checks in the
+  skill's `adapters/README.md` ("Proving an adapter") before trusting a render.
+- Every frame is drawn from its seek time alone; nothing in the page may use a timer or `requestAnimationFrame` as a
+  clock `[hf-timers]`.
+
+## Not in this adapter yet
+
+- **Survey views** (Stage 1 scouting stills from `tools/mkviews.py`): no HyperFrames composition for them.
+- **The branding layer** (title, lower third, end card with alpha): `tools/mixvo.py --brand` takes any ProRes 4444
+  layer of the film's length, so it can be made as its own HyperFrames composition from `src/brand.json`.
+- **YouTube packaging** (`youtube4k.py`): render the high-res master with the command above; the encode with the
+  mix and subtitles is not scripted here.
+- **An alternative scan for A/B tests** (`debug.ply`) and audio inside the render: the mix is always `tools/mixvo.py`.
