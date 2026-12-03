@@ -1,4 +1,4 @@
-"""Objective checks on the synthesised footsteps (tools/out/steps_only.wav, from audio.py --stems).
+"""Objective checks on the synthesized footsteps (tools/out/steps_only.wav, from audio.py --stems).
 
 Per step (first 350 ms after each heel strike):
   centroid  - spectral centroid (Hz). Soft shoes on wood heard from a phone: a few hundred Hz.
@@ -27,7 +27,7 @@ t1 = float(sys.argv[2]) if len(sys.argv) > 2 else 16.0
 NF = 1 << 15
 f = np.fft.rfftfreq(NF, 1 / sr); band = (f > 60) & (f < 8000); sel = (f > 120) & (f < 4000)
 lf = np.log2(np.maximum(f, 1))
-# 1/3-octave neighbourhoods for the running median ("smooth" spectrum)
+# 1/3-octave neighborhoods for the running median ("smooth" spectrum)
 idx_sel = np.where(sel)[0]
 nbh = [np.where(np.abs(lf - lf[k]) < 1 / 6)[0] for k in idx_sel]
 

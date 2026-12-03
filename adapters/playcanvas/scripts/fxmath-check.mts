@@ -1,14 +1,14 @@
 // Run with: node scripts/fxmath-check.mts
 // Runs the shared GLSL effect equations (src/fxMath.ts) on the hardware GPU in headless Chrome (WebGL2 transform
-// feedback, launched the same way as scripts/pc-render.mts) and compares the moved splat centres against the TypeScript
+// feedback, launched the same way as scripts/pc-render.mts) and compares the moved splat centers against the TypeScript
 // CPU evaluators in src/fxMath.ts across every effect kind and every phase of each, reporting visible and
 // dead/invisible (GPU alpha <= 0) splats separately. Also verifies the CPU visibleOnly opacity rules: invisible splats
-// keep their captured centre, and no splat the CPU skips has GPU alpha >= 1/255.
+// keep their captured center, and no splat the CPU skips has GPU alpha >= 1/255.
 //
 //   --browser <file>      a Chrome or chrome-headless-shell to use instead of puppeteer's pinned browser
 //   --allow-software-gpu  allow a software WebGL renderer instead of stopping ([pc-gpu])
 //   --chrome-args "<..>"  extra Chrome flags
-//   --max-err <metres>    fail if any visible local/radial centre differs by more than this (default 0.001 m = 1 mm)
+//   --max-err <meters>    fail if any visible local/radial center differs by more than this (default 0.001 m = 1 mm)
 import { resolve } from "node:path";
 import puppeteer from "puppeteer";
 import {
@@ -40,7 +40,7 @@ const flag = (name: string) => args.includes(name);
 
 const maxErrLimit = Number(opt("--max-err", "0.001"));
 if (!(maxErrLimit > 0)) {
-  console.error("fxmath-check: --max-err must be a positive number of metres");
+  console.error("fxmath-check: --max-err must be a positive number of meters");
   process.exit(1);
 }
 
@@ -154,7 +154,7 @@ for (let k = 0; k < 4000; k++) {
   let py: number;
   let pz: number;
   if (k === 0) {
-    // Exact ripple anchor centre (r = 0, exercises r > 1e-3 guard)
+    // Exact ripple anchor center (r = 0, exercises r > 1e-3 guard)
     px = Math.fround(RIPPLE_IT.anchor[0]);
     py = Math.fround(2.1);
     pz = Math.fround(RIPPLE_IT.anchor[2]);
@@ -224,7 +224,7 @@ const CASES: CaseSpec[] = [
   { kind: "snow-flakes", name: "snow-flakes-peak", t: 5.1, lens: [-4.2, 1.72, -6.8] },
   { kind: "snow-flakes", name: "snow-flakes-melt", t: 8.1, lens: [6.4, 1.68, -11.3] },
   { kind: "snow-flakes", name: "snow-flakes-done", t: 9.2, lens: [6.4, 1.68, -11.3] },
-  // Snow capture settle: verifies capture centres do not move
+  // Snow capture settle: verifies capture centers do not move
   { kind: "snow-settle", name: "snow-settle-grow", t: 2.35, lens: [1.5, 1.65, 2.2] },
   { kind: "snow-settle", name: "snow-settle-peak", t: 5.1, lens: [-4.2, 1.72, -6.8] },
   { kind: "snow-settle", name: "snow-settle-melt", t: 8.1, lens: [6.4, 1.68, -11.3] },
@@ -234,11 +234,11 @@ const CASES: CaseSpec[] = [
   { kind: "night-stars", name: "night-stars-peak", t: 5.0, lens: [-5.1, 1.7, -9.2] },
   { kind: "night-stars", name: "night-stars-dawn", t: 7.0, lens: [4.3, 1.62, -14.0] },
   { kind: "night-stars", name: "night-stars-done", t: 7.6, lens: [4.3, 1.62, -14.0] },
-  // Night capture (with pick + facing normal): verifies capture centres do not move
+  // Night capture (with pick + facing normal): verifies capture centers do not move
   { kind: "night-cap", name: "night-cap-dusk", t: 2.8 },
   { kind: "night-cap", name: "night-cap-peak", t: 5.0 },
   { kind: "night-cap", name: "night-cap-dawn", t: 7.2 },
-  // Scan wave: launch, mid, tail — verifies capture centres do not move
+  // Scan wave: launch, mid, tail — verifies capture centers do not move
   { kind: "scan", name: "scan-launch", t: 2.1 },
   { kind: "scan", name: "scan-mid", t: 3.4 },
   { kind: "scan", name: "scan-tail", t: 4.6 },
@@ -713,8 +713,8 @@ try {
     totalVisible += visible;
     totalDead += dead;
     if (c.kind === "night-stars") {
-      // 1e-4 * radius (1e-4 rad) bounds the CPU sort centre only — the GPU draws stars where it computes them.
-      // 1e-4 rad is ~0.6 px at the centre of an 8K frame with the 64-degree lens and ~0.9 px in the corners; the
+      // 1e-4 * radius (1e-4 rad) bounds the CPU sort center only — the GPU draws stars where it computes them.
+      // 1e-4 rad is ~0.6 px at the center of an 8K frame with the 64-degree lens and ~0.9 px in the corners; the
       // measured ~6.3e-5 rad comes from the GPU's asin() approximation (while radial distance stays within ~1.6e-4 m).
       // Do not tighten this limit: a half-pixel bound in the 8K corners would fail on the GPU's own asin() error.
       const starLimit = Math.max(maxErrLimit, 1e-4 * NIGHT_IT.stars!.radius);
@@ -763,22 +763,22 @@ try {
   );
   const starLimM = (1e-4 * NIGHT_IT.stars!.radius).toFixed(3);
   if (visibleOnlyMismatch > 0) {
-    console.error(`FAIL: visibleOnly altered ${visibleOnlyMismatch} visible or captured splat centre(s)`);
+    console.error(`FAIL: visibleOnly altered ${visibleOnlyMismatch} visible or captured splat center(s)`);
   } else if (!(largestSkippedAlpha < 1 / 255)) {
     console.error(
       `FAIL: CPU skipped an effect splat with GPU alpha outside the fade tolerance (< 1/255): ${largestSkippedAlpha} (${worstSkippedDetail})`,
     );
   } else if (deadFailed) {
     console.error(
-      `FAIL: dead/invisible splat error exceeds limit (${deadFailDetail}; local/radial max(${maxErrLimit} m, ${DEAD_ERR_K} * |p| * 2^-23), stars CPU sort centre tangential 1e-4 * r = ${starLimM} m)`,
+      `FAIL: dead/invisible splat error exceeds limit (${deadFailDetail}; local/radial max(${maxErrLimit} m, ${DEAD_ERR_K} * |p| * 2^-23), stars CPU sort center tangential 1e-4 * r = ${starLimM} m)`,
     );
   } else if (anyFailed) {
     console.error(
-      `FAIL: visible splat error exceeds limit (local/radial ${maxErrLimit} m; stars CPU sort centre tangential 1e-4 * r = ${starLimM} m at r=${NIGHT_IT.stars!.radius} m)`,
+      `FAIL: visible splat error exceeds limit (local/radial ${maxErrLimit} m; stars CPU sort center tangential 1e-4 * r = ${starLimM} m at r=${NIGHT_IT.stars!.radius} m)`,
     );
   } else {
     console.log(
-      `PASS (visible local/radial limit ${maxErrLimit} m; dead local/radial limit max(${maxErrLimit} m, ${DEAD_ERR_K} * |p| * 2^-23); stars CPU sort centre tangential limit 1e-4 * r = ${starLimM} m at r=${NIGHT_IT.stars!.radius} m, ~0.6 px centre / ~0.9 px corner at 8K on 64-deg lens)`,
+      `PASS (visible local/radial limit ${maxErrLimit} m; dead local/radial limit max(${maxErrLimit} m, ${DEAD_ERR_K} * |p| * 2^-23); stars CPU sort center tangential limit 1e-4 * r = ${starLimM} m at r=${NIGHT_IT.stars!.radius} m, ~0.6 px center / ~0.9 px corner at 8K on 64-deg lens)`,
     );
     exitCode = 0;
   }

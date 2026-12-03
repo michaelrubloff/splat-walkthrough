@@ -1,4 +1,4 @@
-"""Tile Survey frames into labelled contact sheets.
+"""Tile Survey frames into labeled contact sheets.
 usage: python -I tools/sheet.py <frames_dir> <out_prefix> [cols=4] [per_sheet=16]"""
 import sys, json, glob, os
 from PIL import Image, ImageDraw

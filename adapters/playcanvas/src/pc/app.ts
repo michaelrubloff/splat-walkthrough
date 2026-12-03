@@ -6,8 +6,8 @@
  * phone-values.ts. What is PlayCanvas's own is the splat renderer itself: how splats are sorted, filtered and
  * blended. This file sets that renderer up so that a frame depends on nothing but its frame number:
  *  - the CPU sort, with a new sort forced for every frame and the frame held until that sort has landed ([pc-sort]);
- *  - no level of detail, budget, foveation or dithering; colours refreshed on every move ([pc-settings]);
- *  - tone mapping off and colours left gamma-encoded, as the scan stores them ([pc-gamma]).
+ *  - no level of detail, budget, foveation or dithering; colors refreshed on every move ([pc-settings]);
+ *  - tone mapping off and colors left gamma-encoded, as the scan stores them ([pc-gamma]).
  * scripts/pc-render.mts drives it: it calls window.__splat.run() and receives each frame's pixels.
  */
 import * as pc from "playcanvas";
@@ -37,12 +37,12 @@ type Config = {
   // PlayCanvas's fixed 1024 px; or a number of pixels
   cap: "scaled" | "stock" | number;
   post?: { blurRadius?: number; rangeFactor?: number; rings?: number; ringPoints?: number }; // the post-process depth of field
-  // Colours above white. A scan can hold them (a bright window trained past 1.0), and PlayCanvas's "large" format
+  // Colors above white. A scan can hold them (a bright window trained past 1.0), and PlayCanvas's "large" format
   // keeps them. clamp = the reference render stops at white, as a display shows it and as the phone passes expect;
   // keep = they stay in the half-float reference, and the phone's passes render them brighter than white ([pc-white]).
   overWhite: "clamp" | "keep";
-  // clear = colour behind the splats (0xff00ff shows where the model is see-through); minAlpha = opacity cut;
-  // splatWhite = clamp each splat's colour at white before blending (how an 8-bit colour store behaves);
+  // clear = color behind the splats (0xff00ff shows where the model is see-through); minAlpha = opacity cut;
+  // splatWhite = clamp each splat's color at white before blending (how an 8-bit color store behaves);
   // sortRounds = how many times a frame may wait for its sort (0 makes every frame give up: a test of the checks);
   // noGfx = the film without its graphics inside the scan (src/gfxItems.ts);
   // noFx = the film without its effects (keeps a night's sky backdrop by day); noGlow = without bloom ([glow-key])
@@ -163,8 +163,8 @@ const start = async () => {
   const gs = app.scene.gsplat;
   gs.renderer = pc.GSPLAT_RENDERER_RASTER_CPU_SORT; // [pc-sort] the GPU sort does not repeat
   gs.radialSorting = true; // order by distance, not depth: no popping in pans (as the other engines sort)
-  gs.dataFormat = pc.GSPLATDATA_LARGE; // [pc-settings] the compact format quantises positions and colours
-  gs.colorUpdateAngle = 0; // [pc-settings] view-dependent colour is refreshed on every move, not every 10 degrees
+  gs.dataFormat = pc.GSPLATDATA_LARGE; // [pc-settings] the compact format quantizes positions and colors
+  gs.colorUpdateAngle = 0; // [pc-settings] view-dependent color is refreshed on every move, not every 10 degrees
   gs.colorUpdateDistance = 0;
   gs.stochastic = false;
   gs.foveationStrength = 0;
@@ -174,7 +174,7 @@ const start = async () => {
   if (post) gs.sceneDepthWrite = true; // CameraFrame's depth of field reads the splats' depth from here
   if (dynamic) gs.enableIds = true;
   patchSplatShader(device, gs.material, { keepGamma: post, look: portal && film!.look, fx: fxActive ? fx : null });
-  const cap = cfg.cap === "scaled" ? maxSplatRadius(width) : cfg.cap === "stock" ? 1024 : cfg.cap;
+  const cap = cfg.cap === "scaled" ? maxSplatRadius(width, height) : cfg.cap === "stock" ? 1024 : cfg.cap;
   const lens = new Float32Array([1, 0, cam.focusBand, cap]);
   device.scope.resolve(DOF_UNIFORM).setValue(lens);
   device.scope.resolve(SPLAT_WHITE_UNIFORM).setValue(cfg.debug?.splatWhite ? 1 : 0);
@@ -232,7 +232,7 @@ const start = async () => {
     farClip: film?.far ?? 200,
     clearColor: new pc.Color(((clear >> 16) & 255) / 255, ((clear >> 8) & 255) / 255, (clear & 255) / 255, 1),
     toneMapping: pc.TONEMAP_NONE, // [pc-gamma]
-    gammaCorrection: pc.GAMMA_SRGB, // into a non-sRGB target this leaves splat colours gamma-encoded
+    gammaCorrection: pc.GAMMA_SRGB, // into a non-sRGB target this leaves splat colors gamma-encoded
     frustumCulling: false,
     priority: 0,
   });
@@ -257,7 +257,7 @@ const start = async () => {
     (rtRef as unknown as { isColorBufferSrgb: () => boolean }).isColorBufferSrgb = () => true;
   }
 
-  // ---- the phone: sensor + stabiliser, then image processing, as two passes of a second camera
+  // ---- the phone: sensor + stabilizer, then image processing, as two passes of a second camera
   const shader = (name: string, frag: string) =>
     pc.ShaderUtils.createShader(device, {
       uniqueName: name,
@@ -381,7 +381,7 @@ const start = async () => {
       cameraFrame.dof.blurRadius = cfg.post?.blurRadius ?? Math.min(10, Math.max(0.5, 2 * sigmaPx * (1 - cam.focusBand)));
       cameraFrame.update();
     }
-    sensorPass.values = { tRef: refTex, ...sensorValues(cam, view, height, inp) };
+    sensorPass.values = { tRef: refTex, ...sensorValues(cam, view, width, height, inp) };
     ispPass.values = { tA: sensorTex, ...ispValues(cam, width, height, inp, cfg.mode) };
   };
 

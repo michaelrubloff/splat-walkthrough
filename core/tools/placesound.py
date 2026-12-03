@@ -4,12 +4,12 @@ What each place sounds like, what the floors are made of and how loud the ring i
 tools/audio_places.py: that file imports this one, describes its places and calls render(). Nothing here knows a
 place. Run it through tools/audio.py, as for any film.
 
-Synthesised (no samples) and deterministic: every layer has its own seeded generator, so the same walk gives the same
+Synthesized (no samples) and deterministic: every layer has its own seeded generator, so the same walk gives the same
 sound, sample for sample. Driven only by tools/out/timeline.json (the walk) and tools/out/places.json (which place
 the lens is in, and each portal's clock and geometry; scripts/export-timeline.mts writes both).
 
   beds      Each place's sound plays while the lens is in that place. At a crossing the two places exchange over
-            EXCHANGE_S, centred on the moment the lens goes through the disc. Nothing bridges the cut.
+            EXCHANGE_S, centered on the moment the lens goes through the disc. Nothing bridges the cut.
   steps     From the gait's heel strikes, on the surface of the place the lens is in, into that place's acoustic
             (none in open air). Force pulses into a dense noise contact response: no modes, no scuffs.
   portals   Each ring is heard from where it is relative to the camera: louder with its size and with nearness,
@@ -25,7 +25,7 @@ the lens is in, and each portal's clock and geometry; scripts/export-timeline.mt
 
 Everything is noise-based: no sine sweeps and no narrow filters, so nothing rings or whistles.
 Outputs: public/ambience.wav (48 kHz 16-bit stereo, exactly as long as the film, at the levels the film sets: not
-peak-normalised; the mix sets the loudness), tools/out/steps_only.wav and step_surf.json (for tools/stepcheck.py),
+peak-normalized; the mix sets the loudness), tools/out/steps_only.wav and step_surf.json (for tools/stepcheck.py),
 tools/out/audio_meta.json (for tools/bedcheck.py), and with --stems every layer as tools/out/stem_<name>.wav.
 """
 import json, os, sys
@@ -67,7 +67,7 @@ t = np.arange(N) / SR
 NAMES = [p['name'] for p in pj['places']]
 # each portal's clock on the film's time: ignite, open (fully), cross (the lens goes through; None if never), close
 # (it starts to shut), shut
-PORTALS = [dict(i=i, a=p['from'], b=p['to'], radius=p['radius'], centre=p['centre'], ignite=p['clock']['ignite'],
+PORTALS = [dict(i=i, a=p['from'], b=p['to'], radius=p['radius'], center=p['center'], ignite=p['clock']['ignite'],
                 openS=p['clock']['openS'], open=p['clock']['ignite'] + p['clock']['openS'], close=p['clock']['close'],
                 closeS=p['clock']['closeS'], shut=p['clock']['close'] + p['clock']['closeS'], cross=p.get('tCross'))
            for i, p in enumerate(pj['portals'])]
@@ -259,14 +259,14 @@ def render(places, surfaces, levels):
     for p in PORTALS:
         i = p['i']
         mine = TURN == i                    # r and d in places.json are the ring's whose turn it is: mask them per ring
-        cx, cy, cz = p['centre']
+        cx, cy, cz = p['center']
         vx, vy, vz = cx - X, cy - Y, cz - Z
         dist_f = np.sqrt(vx ** 2 + vy ** 2 + vz ** 2)
         # yaw: forward = (cos yaw, sin yaw) in (x, z) (src/motion.ts quatFromYPR), so the camera's right = (-sin yaw, cos yaw)
         fwd_f = vx * np.cos(YAW) + vz * np.sin(YAW)
         rgt_f = -vx * np.sin(YAW) + vz * np.cos(YAW)
         hyp_f = np.sqrt(fwd_f ** 2 + rgt_f ** 2 + p['radius'] ** 2)   # within about a radius the ring is all round the lens:
-        size = np.clip(ctl(np.where(mine, col(pf, 'r'), 0.0) / p['radius']), 0, 1)   # the direction eases to the centre as the lens passes
+        size = np.clip(ctl(np.where(mine, col(pf, 'r'), 0.0) / p['radius']), 0, 1)   # the direction eases to the center as the lens passes
         dist = ctl(dist_f)
         near = 1 / (1 + dist / L['NEAR_D'])
         pan = ctl(rgt_f / hyp_f)        # -1 left .. +1 right
@@ -274,9 +274,9 @@ def render(places, surfaces, levels):
         spread = 1 - ctl(np.sqrt(fwd_f ** 2 + rgt_f ** 2) / hyp_f)   # 0 far (a point) .. 1 in the disc (all round)
         behind = np.clip(0.5 - 1.2 * front, 0, 1)   # halfway when the ring is abeam or the lens is in the disc; full 0.1 m past it
         th = (0.85 * pan + 1) * np.pi / 4
-        gl, gr = np.cos(th) * np.sqrt(2), np.sin(th) * np.sqrt(2)    # equal power; 1, 1 at the centre
+        gl, gr = np.cos(th) * np.sqrt(2), np.sin(th) * np.sqrt(2)    # equal power; 1, 1 at the center
         # one-sided: the other place comes through only in front of the face the ring shows on (its `from` side while the
-        # lens is in that place, its far side once the lens is through): metres in front of that face, eased in over the
+        # lens is in that place, its far side once the lens is through): meters in front of that face, eased in over the
         # first 0.25 m, so nothing leaks from behind it and the leak is at nothing in the instant of the crossing itself
         d_f = np.where(mine, col(pf, 'd'), 0.0)
         face = ctl(smoothstep(-0.05, 0.25, np.where(LENS == p['b'], -d_f, d_f)))
@@ -495,7 +495,7 @@ def render(places, surfaces, levels):
     for R in rings:
         p = R['p']
         print(f'portal{tag(p["i"])} ({NAMES[p["a"]]} -> {NAMES[p["b"]]}): ignite {p["ignite"]:.2f} s, open {p["open"]:.2f}, cross '
-              + (f'{p["cross"]:.2f}' if p['cross'] is not None else 'never') + f', close {p["close"]:.2f}, shut {p["shut"]:.2f}; lens to centre '
+              + (f'{p["cross"]:.2f}' if p['cross'] is not None else 'never') + f', close {p["close"]:.2f}, shut {p["shut"]:.2f}; lens to center '
               f'{np.interp(p["ignite"], tf, R["dist_f"]):.1f} m at ignite, {R["dist_f"][TURN == p["i"]].min() if (TURN == p["i"]).any() else float("nan"):.2f} m closest, '
               f'{np.interp(p["shut"], tf, R["dist_f"]):.1f} m at the shut')
     print('layers as written to the file (dBFS; RMS over the window given):')

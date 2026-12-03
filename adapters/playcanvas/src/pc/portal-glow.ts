@@ -47,7 +47,7 @@ export function buildGlow(device: pc.GraphicsDevice, quadVert: string, rtRef: pc
   );
   const glowPasses = [bright];
   for (const spread of PORTAL_GLOW.spreads) {
-    const step = (spread * refTex.height) / PORTAL_GLOW.unitDivisor;
+    const step = (spread * Math.min(refTex.width, refTex.height)) / PORTAL_GLOW.unitDivisor;
     glowPasses.push(
       quad("blur", PORTAL_BLOOM_BLUR_FRAG, b, { tex: a.colorBuffer, dir: [step / w, 0] }),
       quad("blur", PORTAL_BLOOM_BLUR_FRAG, a, { tex: b.colorBuffer, dir: [0, step / h] }),

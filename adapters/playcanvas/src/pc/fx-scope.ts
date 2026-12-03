@@ -29,8 +29,8 @@ export function fxScope(
   if (options.dof !== "splat" && options.dof !== "off") {
     reject(`--dof ${options.dof} in a film with effects requires --dof splat or --dof off`);
   }
-  if (!(options.width > 0 && options.width <= 7680 && options.height > 0 && options.height <= 4320)) {
-    reject(`--width ${options.width} --height ${options.height} exceeds the effects size range (up to 7680x4320)`);
+  if (!(options.width > 0 && options.height > 0 && Math.max(options.width, options.height) <= 7680 && Math.min(options.width, options.height) <= 4320)) {
+    reject(`--width ${options.width} --height ${options.height} exceeds the effects size range (up to 7680x4320 / 4320x7680)`);
   }
   if (!(typeof fx.glow === "number" && Number.isFinite(fx.glow) && fx.glow >= 0)) {
     reject(`FX_LOOK.glow must be a non-negative finite number, got ${JSON.stringify(fx.glow)}`);

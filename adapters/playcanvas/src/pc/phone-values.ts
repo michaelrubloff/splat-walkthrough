@@ -7,8 +7,10 @@
  * part of src/phone.ts it mirrors. Change one and you must change the other, or the engines stop sharing a camera.
  * (The skill's adapters/README.md lists moving them into one engine-neutral core file as the next step.)
  */
+import { bloomLodFor, grainScaleFor, maxSplatRadius } from "../shape.ts";
 import { tabWindow, type FrameInputs, type PhoneCam } from "../track.ts";
 
+export { maxSplatRadius };
 export type Mode = "final" | "meter";
 
 // src/phone.ts, createEngine: "Reference render: oversized + supersampled so the sensor/EIS warp has margin."
@@ -39,9 +41,7 @@ export const referenceView = (cam: PhoneCam, width: number, height: number): Ref
   };
 };
 
-// src/phone.ts, createEngine: maxPixelRadius. Each splat's on-screen radius is capped, in pixels of the reference
-// render; the cap grows with the output width so every resolution clips the same splats ([pixel-radius]).
-export const maxSplatRadius = (width: number) => 512 * (width / 1920);
+// src/phone.ts, createEngine: maxPixelRadius is shared via src/shape.ts (maxSplatRadius: 512 * min(width, height) / 1080).
 
 // src/phone.ts, apertureFor: a lens of entrance pupil D blurs a point at distance d into a disc of radius
 // R = focal_px * D/(2f) * |d - f| / d; a Gaussian of sigma R/2 matches it, so tan(apertureAngle / 2) = D / (4f).
@@ -49,7 +49,7 @@ export const apertureFor = (pupilMm: number, focus: number) =>
   pupilMm > 0 ? 2 * Math.atan(pupilMm / 1000 / (4 * Math.max(0.2, focus))) : 0;
 
 // src/phone.ts, createEngine (matA uniforms) and renderFrame step 2: the sensor pass
-export const sensorValues = (cam: PhoneCam, view: ReferenceView, height: number, inp: FrameInputs) => {
+export const sensorValues = (cam: PhoneCam, view: ReferenceView, width: number, height: number, inp: FrameInputs) => {
   const [tabT0, tabT1] = tabWindow(cam);
   return {
     refTan: view.refTan,
@@ -63,7 +63,7 @@ export const sensorValues = (cam: PhoneCam, view: ReferenceView, height: number,
     k1: cam.k1,
     ca: cam.ca,
     bloom: cam.bloom,
-    bloomLod: Math.max(0, Math.log2(height / 1080)),
+    bloomLod: bloomLodFor(width, height),
     seed: (inp.frame % 997) + 0.37,
   };
 };
@@ -78,8 +78,8 @@ export const ispValues = (cam: PhoneCam, width: number, height: number, inp: Fra
     wb,
     sharpen: final ? cam.sharpen : 0,
     shading: cam.shading,
-    // sensor grain is per pixel: at 4K/6K raise it gently so it reads the same at the same viewing size
-    noiseAmt: final ? cam.noise * Math.sqrt(Math.max(1, height / 1080)) : 0,
+    // sensor grain is per pixel: keyed to the short side so 4K/6K and upright frames match 1080p at the same viewing size
+    noiseAmt: final ? cam.noise * grainScaleFor(width, height) : 0,
     seed: (inp.frame % 1009) + 0.11,
     aspect: [1, height / width],
   };

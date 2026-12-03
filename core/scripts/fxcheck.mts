@@ -48,9 +48,9 @@ FX.items.forEach((it, i) => {
     const hasSky = PLACES[it.place].files.length > 1;
     if (it.stars && hasSky) {
       // a sky file is a dome of opaque splats: stars beyond it are hidden. tools/addplace.py --sky records how near
-      // the dome comes ("skyNear", metres from the capture's origin)
+      // the dome comes ("skyNear", meters from the capture's origin)
       const entry = (it.place === 0 ? SCENE : (SCENE as { places?: unknown[] }).places?.[it.place - 1]) as { skyNear?: number; scale?: number } | undefined;
-      const skyNear = entry?.skyNear === undefined ? undefined : Math.round(entry.skyNear * (entry.scale ?? 1)); // metres
+      const skyNear = entry?.skyNear === undefined ? undefined : Math.round(entry.skyNear * (entry.scale ?? 1)); // meters
       const origin = new THREE.Vector3().applyMatrix4(PLACES[it.place].matrix);
       let lensOut = 0;
       for (let t = 0; t <= DURATION_S; t += 0.5) lensOut = Math.max(lensOut, camPositionAt(t).distanceTo(origin));

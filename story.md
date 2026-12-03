@@ -35,6 +35,10 @@ For a property or a room someone will use, the viewer must be able to picture it
 would be and the view back from the far side. Choose a lens wide enough for that. A narrow view of one wall makes
 the viewer assemble the room in their head, and they won't. Save close views for things that reward them.
 
+In an upright film, choose where the walker stands so the subject and enough of its surroundings fit across the
+narrow frame. A look up can show how a beam meets its supports. A sideways turn that linked two subjects in
+widescreen can leave both outside the frame. Scout that turn in the requested shape and review each walk separately.
+
 ## 5. Every second is worth looking at
 - Check each contact sheet for dead stretches: a wall, glass, a blank ceiling or one close object for more than a
   few seconds. Pan toward the space instead.
@@ -62,7 +66,7 @@ the viewer assemble the room in their head, and they won't. Save close views for
 
 ## 9. The brand frames the story
 - The opening title states the promise, and the end card closes it.
-- Both are built on the real identity of the place or organisation the film is about: its logo, colours, type and
+- Both are built on the real identity of the place or organization the film is about: its logo, colors, type and
   graphic motifs, found on its own site and pages before any design starts.
 - A placeholder is never presented as a design. If one is unavoidable, say so plainly when the video goes out.
 
@@ -89,10 +93,10 @@ demonstration, and every trick on screen should be something a viewer could name
 - Keep the base footage plain. The places must still read as real captures, or there is nothing for the trick to
   happen to.
 
-## 12. Look at things people recognise
+## 12. Look at things people recognize
 - A first view through the opening down a bare corridor was "pretty generic". The reviewer asked for the things that
   say where this is: signs, fittings, anything only this kind of place has.
-- Choose what the film looks at, and above all what it ends on, from what a stranger would recognise at once. Find
+- Choose what the film looks at, and above all what it ends on, from what a stranger would recognize at once. Find
   those things in the survey, before the route.
 - When the brief leaves the ending open, end on the most unmistakable thing within reach, and let the film run
   longer to get there (principle 6).
@@ -105,12 +109,12 @@ the subject and the effect is what happens to it.
 real place and then the change, of which the reviewer kept "all six". The others are the maker's reasoning from
 principles 11 and 12. Rewrite this section after the first film with effects is reviewed.
 - Start from the plain capture and let the viewer take it in first.
-- Give each effect something recognisable to act on: a roof that turns to dust, a sign that lights
+- Give each effect something recognizable to act on: a roof that turns to dust, a sign that lights
   up, a corridor that builds itself. The same effect on an anonymous wall shows the shader, not the place.
 - One effect at a time, and where the film goes on, let the place come back. An effect that never ends becomes the
   look of the film, and then it has to be chosen as one.
 - What the effect is made of should be the medium (principle 11): the capture's own splats moved, thinned,
-  recoloured, not a layer laid over the picture.
+  recolored, not a layer laid over the picture.
 
 ## What the reviews teach about reviewing
 - The reviewer judges the story first (the motion gate), then the sound, then the finish. Lock each before the next.

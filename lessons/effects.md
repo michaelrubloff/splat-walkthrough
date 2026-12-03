@@ -30,18 +30,18 @@ into the core and proved through the phone camera. 2026-11-18.
   - Cause: every splat was scattered by its own random numbers.
   - Rule: displace by a smooth function of where the splat is (an angle that depends only on its distance beyond a
     front, a wave of its distance from a point), turn each splat with the motion, and keep the randomness small.
-- **[fx-light] A light keeps its colour only if its strongest channel alone goes over the key.**
+- **[fx-light] A light keeps its color only if its strongest channel alone goes over the key.**
   - Symptom: a red sign lit at night turned yellow when the glow's key was raised; a soft warm edge tinted a band a
-    metre wide salmon.
-  - Cause: the lit colour was the tint times a gain. A channel written above white displays as full, so as the gain
+    meter wide salmon.
+  - Cause: the lit color was the tint times a gain. A channel written above white displays as full, so as the gain
     grows with the key every channel of the tint saturates in turn.
   - Rule: `fxLit(tint, gain)` writes the tint as it is displayed and lifts only its strongest channel (and those
     nearly as strong) to `gain` times the key. A light meant to read as white-hot takes a near-white tint.
   - A light mixed in at part strength glows only where the mix clears the key (about 1 / gain of full strength):
     keep soft edges narrow and their gain above 2.
-- **[fx-pick] Pick by more than colour.**
-  - Symptom: a night effect lit a coloured sign and, with it, leaves of the same colour behind it.
-  - Rule: colour (compared whatever the brightness), a height, and where it can be given, a slab: within a distance
+- **[fx-pick] Pick by more than color.**
+  - Symptom: a night effect lit a colored sign and, with it, leaves of the same color behind it.
+  - Rule: color (compared whatever the brightness), a height, and where it can be given, a slab: within a distance
     of an upright plane through the thing.
 - **[fx-normal-sign] A splat's thin axis has no sign.**
   - Symptom: snow settled on the undersides of beams.
@@ -50,7 +50,7 @@ into the core and proved through the phone camera. 2026-11-18.
 - **[fx-far-field] Whatever an effect opens, something shows through.**
   - A capture's sky or far-field file showed as giant blobs through a corridor that an effect had thinned: leave
     such a file out of that film, or give it the effect as well.
-  - A capture with no sky shows the frame's clear colour wherever it is open. When an effect changes the time of
+  - A capture with no sky shows the frame's clear color wherever it is open. When an effect changes the time of
     day it needs a backdrop: `night`'s `sky`, a gradient drawn behind the splats for the whole film.
   - Stars go between the capture and its sky file. A sky file is a dome of opaque splats, and it can begin much
     nearer than it reaches: one began 803 m out and reached 3,239 m. Stars 3,000 m out were hidden behind it, with

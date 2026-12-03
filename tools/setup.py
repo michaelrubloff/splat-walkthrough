@@ -337,7 +337,7 @@ def main():
     untested.append("The HyperFrames and PlayCanvas engines (setup tries only the default engine, and only with "
                     "--scan)")
     if a.voice and tts_py:
-        untested.append("Making a voice: the voice packages import, but no voice was synthesised and the Kokoro "
+        untested.append("Making a voice: the voice packages import, but no voice was synthesized and the Kokoro "
                         "model files are downloaded per project (INSTALL file, 'Voiceover')")
     if MAC:
         untested.extend(["Burned-in subtitles and how the Mac's subtitle font looks (MAC.md items 7 and 8)",
@@ -365,7 +365,7 @@ def main():
         say("\nDisk used by setup: " + "; ".join(disk))
     if py:
         say(f"\nThe tools' Python: {py}")
-        say("Claude Code runs every tool with it (projects.local.md, 'venv:'); nothing needs activating.")
+        say("The agent runs every tool with it (projects.local.md, 'venv:'); nothing needs activating.")
     fail = [t for t, _ in trouble if not t.startswith("Warning: ")]
     warn = len(trouble) - len(fail)
     if fail:

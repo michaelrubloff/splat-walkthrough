@@ -47,7 +47,7 @@ export const radiusAt = (i: number, t: number) => {
 };
 export const planeDistAt = (i: number, t: number) => camPositionAt(t).sub(PORTALS[i].C).dot(PORTALS[i].N);
 
-/** Every time the lens crosses a portal's plane: when, how far from the disc's centre, and whether inside the open disc. */
+/** Every time the lens crosses a portal's plane: when, how far from the disc's center, and whether inside the open disc. */
 export type Crossing = { portal: number; t: number; off: number; inDisc: boolean; forward: boolean };
 export const PLANE_CROSSINGS: Crossing[] = (() => {
   const out: Crossing[] = [];
@@ -126,7 +126,7 @@ export const FILM: FilmDef | undefined = HAS_FILM
         to: p.to,
         radius: p.radius,
         matrix: p.matrix.toArray(),
-        ground: -p.centre,
+        ground: -p.center,
         clock: CLOCKS[i],
       })),
       look: PORTALS.length ? LOOK : null,

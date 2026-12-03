@@ -1,4 +1,4 @@
-"""Floor colour under each footstep of the timeline (from tools/out/clearance.npz), and the times the
+"""Floor color under each footstep of the timeline (from tools/out/clearance.npz), and the times the
 camera crosses the doorway. Used to set the surface classifier and the acoustic crossfade in audio.py.
 usage: python -I tools/floorsurf.py"""
 import os, sys, json

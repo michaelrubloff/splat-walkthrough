@@ -166,6 +166,69 @@ def duration(path):
     return float(probe("-show_entries", "format=duration", "-of", "default=nw=1:nk=1", path))
 
 
+def video_size(path):
+    """(width, height) of the first video stream."""
+    out = probe("-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", path)
+    w, _, h = out.splitlines()[0].partition("x")
+    return int(w), int(h)
+
+
+def scale_for_short(vw, vh, short, even=False):
+    """(width, height) scaled so the shorter side equals `short`, preserving aspect ratio."""
+    if vw <= 0 or vh <= 0:
+        fail(f"invalid video dimensions {vw}x{vh}")
+    if vw >= vh:
+        h = int(short)
+        w = round(short * vw / vh)
+    else:
+        w = int(short)
+        h = round(short * vh / vw)
+    if even:
+        w = max(2, round(w / 2) * 2)
+        h = max(2, round(h / 2) * 2)
+    return max(1, w), max(1, h)
+
+
+# Canonical sizes per output shape (mirrors src/shape.ts SHAPES; every dimension is even for H.264 yuv420p).
+SHAPES = {
+    "16:9": {"aspect": (16, 9), "meter": (320, 180), "preview": (640, 360), "1080p": (1920, 1080),
+             "4K": (3840, 2160), "6K": (6144, 3456), "8K": (7680, 4320)},
+    "9:16": {"aspect": (9, 16), "meter": (180, 320), "preview": (360, 640), "1080p": (1080, 1920),
+             "4K": (2160, 3840), "6K": (3456, 6144), "8K": (4320, 7680)},
+    "1:1":  {"aspect": (1, 1),  "meter": (180, 180), "preview": (360, 360), "1080p": (1080, 1080),
+             "4K": (2160, 2160), "6K": (3456, 3456), "8K": (4320, 4320)},
+    "4:5":  {"aspect": (4, 5),  "meter": (192, 240), "preview": (360, 450), "1080p": (1080, 1350),
+             "4K": (2160, 2700), "6K": (3456, 4320), "8K": (4320, 5400)},
+}
+
+
+def _even(n):
+    return max(2, round(n / 2) * 2)
+
+
+def resolve_size(shape="16:9", res=None, width=None, height=None):
+    """Resolve output (width, height) from a track/project shape plus optional --res / --width / --height."""
+    shape = shape or "16:9"
+    if shape not in SHAPES:
+        fail(f"unknown shape {shape!r} (expected one of {', '.join(SHAPES)})")
+    spec = SHAPES[shape]
+    aw, ah = spec["aspect"]
+    if res:
+        key = res.lower() if res.lower() in ("meter", "preview", "1080p") else res.upper()
+        if key not in spec:
+            fail(f"unknown --res {res!r} (expected meter, preview, 1080p, 4K, 6K, or 8K)")
+        if width is not None or height is not None:
+            fail("pass either --res or --width/--height, not both")
+        return spec[key]
+    if width is not None and height is not None:
+        return int(width), int(height)
+    if width is not None:
+        return int(width), _even(width * ah / aw)
+    if height is not None:
+        return _even(height * aw / ah), int(height)
+    return spec["1080p"]
+
+
 def loudness(path, af):
     """What a loudnorm filter measured (EBU R128), as ffmpeg printed it: a dict of strings, passed on unchanged to
     the second pass."""

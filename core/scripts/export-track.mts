@@ -1,5 +1,5 @@
 // Run with: node scripts/export-track.mts
-// Writes tools/out/track.json: the engine-neutral camera track (src/track.ts). Per frame: the stabilised camera at
+// Writes tools/out/track.json: the engine-neutral camera track (src/track.ts). Per frame: the stabilized camera at
 // mid-readout, the raw orientations for rolling shutter and motion blur, focus, pupil and exposure; plus the phone's
 // constants and the capture -> world transform. Engines that do not bundle src/motion.ts render from this file.
 // Re-run it after every change to the walk, focus or exposure (the render scripts of those engines do).
@@ -17,6 +17,7 @@ import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as THREE from "three";
 import { QTAB } from "../src/camera-sim.ts";
+import { frameHFov, parseLensMode, parseShape, shapeSize, type LensMode, type Shape } from "../src/shape.ts";
 import { PHONE, frameInputs, tabWindow, type Exposure, type FilmDef, type FilmState, type FxDef, type Motion, type PhoneCam, type SceneFrame, type Track } from "../src/track.ts";
 
 const args = process.argv.slice(2);
@@ -47,13 +48,20 @@ const film = (existsSync(resolve(from, "src/portalState.ts")) ? await import(url
 const fx = (existsSync(resolve(from, "src/fxState.ts")) ? await import(url("src/fxState.ts")) : {}) as { FX?: FxDef };
 const expo = (existsSync(resolve(from, "src/generated/exposure.json")) ? json("src/generated/exposure.json") : {}) as Exposure;
 
-// the phone's constants: this project's src/track.ts, or the source project's
+// the phone's constants and output shape: this project's src/track.ts + src/blocking.ts, or the source project's
 let cam: PhoneCam;
 let camFrom: string;
+let shape: Shape = "16:9";
+let lensMode: LensMode = "diagonal";
+let lensFov: number;
 if (existsSync(resolve(from, "src/track.ts"))) {
   const t = foreign ? ((await import(url("src/track.ts"))) as { PHONE: typeof PHONE }) : { PHONE };
-  const b = (await import(url("src/blocking.ts"))) as { LENS_HFOV: number };
-  cam = { ...t.PHONE, hFov: b.LENS_HFOV };
+  const b = (await import(url("src/blocking.ts"))) as { LENS_HFOV: number; SHAPE?: unknown; LENS_MODE?: unknown };
+  shape = parseShape(b.SHAPE);
+  lensMode = parseLensMode(b.LENS_MODE);
+  lensFov = b.LENS_HFOV;
+  const [sw, sh] = shapeSize(shape, "1080p");
+  cam = { ...t.PHONE, hFov: frameHFov(lensFov, sw, sh, lensMode) };
   camFrom = "src/track.ts and src/blocking.ts";
 } else {
   // older layout: `const NAME = <number expression>;` in src/Walkthrough.tsx
@@ -69,8 +77,10 @@ if (existsSync(resolve(from, "src/track.ts"))) {
     return Number(new Function(`return (${m[1]});`)());
   };
   cam = Object.fromEntries(Object.entries(names).map(([k, n]) => [k, read(n)])) as PhoneCam;
+  lensFov = cam.hFov;
   camFrom = "src/Walkthrough.tsx (older layout)";
 }
+const size = shapeSize(shape, "1080p");
 for (const s of sets) {
   const [k, v] = s.split("=");
   if (!(k in cam) || !Number.isFinite(Number(v))) throw new Error(`--set ${s}: not a phone constant with a number`);
@@ -81,8 +91,8 @@ const total = motion.DURATION_IN_FRAMES;
 const expectFrames = opt("--expect-frames");
 if (expectFrames && Number(expectFrames) !== total) throw new Error(`the walk has ${total} frames, expected ${expectFrames}`);
 const focusSource = motion.FOCUS_SOURCE ?? "unknown (the motion model does not say)";
-if (args.includes("--require-autofocus") && !focusSource.startsWith("centre autofocus")) {
-  throw new Error(`focus is not centre autofocus: ${focusSource}`);
+if (args.includes("--require-autofocus") && !focusSource.startsWith("center autofocus")) {
+  throw new Error(`focus is not center autofocus: ${focusSource}`);
 }
 const [f0, f1] = (opt("--frames") ?? `0-${total - 1}`).split("-").map(Number);
 if (!(f0 >= 0 && f1 >= f0 && f1 < total)) throw new Error(`--frames ${f0}-${f1}: the walk has frames 0-${total - 1}`);
@@ -105,11 +115,15 @@ const track: Track = {
   version: 1,
   source: foreign ? `another project's walk (--from), constants from ${camFrom}` : "this project",
   conventions:
-    "Right-handed, +Y up, metres, lowest floor at y = 0. The camera looks down its local -Z; quaternions are [x, y, z, w]. " +
-    "pos/quat: the stabilised camera at mid-readout. qTab: raw orientations relative to quat over [qTab.t0, qTab.t1] s " +
+    "Right-handed, +Y up, meters, lowest floor at y = 0. The camera looks down its local -Z; quaternions are [x, y, z, w]. " +
+    "pos/quat: the stabilized camera at mid-readout. qTab: raw orientations relative to quat over [qTab.t0, qTab.t1] s " +
     "from the frame's start (16 x [x, y, z, w]).",
   fps: motion.FPS,
   frameCount: f1 - f0 + 1,
+  shape,
+  size,
+  lensFov,
+  lensMode,
   checksum: Math.round(poseSum * 100) / 100,
   focusSource,
   camera: cam,
@@ -131,7 +145,8 @@ mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, JSON.stringify(track));
 console.log(
   `track: frames ${f0}-${f1} of ${total} (${(track.frameCount / track.fps).toFixed(2)} s at ${track.fps} fps), ` +
-    `lens ${cam.hFov} deg, sharpen ${cam.sharpen}, checksum ${track.checksum}`,
+    `shape ${shape} (${size[0]}x${size[1]}), lens ${Number(cam.hFov.toFixed(2))} deg (LENS_HFOV ${lensFov}, ${lensMode}), ` +
+    `sharpen ${cam.sharpen}, checksum ${track.checksum}`,
 );
 console.log(`constants: ${camFrom}${sets.length ? `, overridden: ${sets.join(" ")}` : ""}`);
 console.log(`focus: ${focusSource}`);

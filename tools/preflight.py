@@ -58,19 +58,92 @@ def script_code(f):
     return "\n".join(ln for ln in t.splitlines() if not ln.lstrip().startswith(("#", "REM ", "::")))
 
 
-def check_pixel_radius(root):
+SHAPES = {
+    "16:9": {"aspect": (16, 9), "meter": (320, 180), "preview": (640, 360), "1080p": (1920, 1080),
+             "4K": (3840, 2160), "6K": (6144, 3456), "8K": (7680, 4320)},
+    "9:16": {"aspect": (9, 16), "meter": (180, 320), "preview": (360, 640), "1080p": (1080, 1920),
+             "4K": (2160, 3840), "6K": (3456, 6144), "8K": (4320, 7680)},
+    "1:1":  {"aspect": (1, 1),  "meter": (180, 180), "preview": (360, 360), "1080p": (1080, 1080),
+             "4K": (2160, 2160), "6K": (3456, 3456), "8K": (4320, 4320)},
+    "4:5":  {"aspect": (4, 5),  "meter": (192, 240), "preview": (360, 450), "1080p": (1080, 1350),
+             "4K": (2160, 2700), "6K": (3456, 4320), "8K": (4320, 5400)},
+}
+LENS_MODES = ("diagonal", "long", "horizontal")
+
+
+def read_blocking_const(root, name):
+    """Read a string literal from `export const NAME ... = "..."` in src/blocking.ts, or None."""
+    b = read(root / "src" / "blocking.ts")
+    m = re.search(rf'^export const {name}\b[^=\n]*=\s*["\']([^"\']+)["\']', b, re.M)
+    return m.group(1) if m else None
+
+
+def resolve_playcanvas_size(shape, res=None, width=None, height=None):
+    spec = SHAPES.get(shape, SHAPES["16:9"])
+    aw, ah = spec["aspect"]
+    even = lambda n: max(2, round(n / 2) * 2)
+    if res:
+        key = res.lower() if res.lower() in ("meter", "preview", "1080p") else res.upper()
+        if key not in spec:
+            sys.exit(f"preflight: unknown --res {res!r}")
+        return spec[key]
+    if width is not None and height is not None:
+        return width, height
+    if width is not None:
+        return width, even(width * ah / aw)
+    if height is not None:
+        return even(height * aw / ah), height
+    return spec["1080p"]
+
+
+def check_shape(root, engine):
+    """Output shape and lens conversion (src/blocking.ts SHAPE, LENS_MODE, src/shape.ts)."""
+    raw_shape = read_blocking_const(root, "SHAPE")
+    raw_mode = read_blocking_const(root, "LENS_MODE")
+    shape = raw_shape or "16:9"
+    mode = raw_mode or "diagonal"
+    if shape not in SHAPES:
+        report("FAIL", "[shape]", f"src/blocking.ts SHAPE={shape!r} is not supported (expected {', '.join(SHAPES)})")
+        return "16:9"
+    if mode not in LENS_MODES:
+        report("FAIL", "[shape]", f"src/blocking.ts LENS_MODE={mode!r} is not supported (expected {', '.join(LENS_MODES)})")
+    has_mod = (root / "src" / "shape.ts").exists()
+    if shape != "16:9" and not has_mod:
+        report("FAIL", "[shape]", f"SHAPE is {shape} but src/shape.ts is missing: copy it from the skill's core/src")
+        return shape
+    if shape != "16:9" and engine == "remotion":
+        comp = read(root / "src" / "Composition.tsx")
+        if "shapeSize(" not in comp or re.search(r"width=\{1920\}", comp):
+            report("FAIL", "[shape]", "src/Composition.tsx still hardcodes 1920x1080: update it from adapters/remotion/src")
+            return shape
+    w, h = SHAPES[shape]["1080p"]
+    if has_mod or raw_shape:
+        report("PASS", "[shape]", f"shape {shape} ({w}x{h} at 1080p), LENS_MODE {mode}")
+    return shape
+
+
+def check_pixel_radius(root, shape="16:9"):
     hits = []
     for f in src_files(root / "src", {".ts", ".tsx"}):
-        for m in re.finditer(r"maxPixelRadius\s*:\s*([^,\n}]+)", read(f)):
-            hits.append((f, m.group(1).strip()))
+        for m in re.finditer(r"maxPixelRadius\s*:\s*([^\n}]+)", read(f)):
+            hits.append((f, m.group(1).strip().rstrip(",").strip()))
+    shape_src = read(root / "src" / "shape.ts")
+    short_ok = (all(("maxSplatRadius(width, height)" in e or ("min(width, height)" in e and "1080" in e)) for _, e in hits)
+                and ("Math.min(width, height) / 1080" in shape_src or any("min(width, height)" in e for _, e in hits)))
+    legacy_ok = all("width" in e for _, e in hits)
     if not hits:
         report("FAIL", "[pixel-radius]", "no maxPixelRadius on the SparkRenderer: 4K+ close-ups will open holes. "
-                                         "Pass maxPixelRadius: 512 * (width / 1920)")
-    elif all("width" in expr for _, expr in hits):
+                                         "Pass maxPixelRadius: maxSplatRadius(width, height)")
+    elif short_ok:
+        report("PASS", "[pixel-radius]", f"maxPixelRadius scales with short side min(width, height) / 1080 ({hits[0][1]})")
+    elif legacy_ok and shape == "16:9":
         report("PASS", "[pixel-radius]", f"maxPixelRadius scales with width ({hits[0][1]})")
+    elif legacy_ok:
+        report("FAIL", "[pixel-radius]", f"maxPixelRadius scales with width ({hits[0][1]}), which shrinks the cap on {shape}: "
+                                         "scale with min(width, height) / 1080 (src/shape.ts maxSplatRadius)")
     else:
         report("FAIL", "[pixel-radius]", "maxPixelRadius is fixed (" + "; ".join(e for _, e in hits)
-               + "): scale it with width / 1920")
+               + "): scale it with min(width, height) / 1080")
 
 
 def check_colorspace(root):
@@ -264,8 +337,8 @@ def check_focus(root, engine="remotion"):
                                        "distance is sharp (an object OR its surround). Patch FOCUS_BAND into Spark's shader")
     m = read(root / "src" / "motion.ts")
     if "afdepth" not in m:
-        report("WARN", "[focus]", "focus aims at subject points: with depth of field the centre goes soft during turns. "
-                                  "Use centre autofocus (tools/afdepth.py)")
+        report("WARN", "[focus]", "focus aims at subject points: with depth of field the center goes soft during turns. "
+                                  "Use center autofocus (tools/afdepth.py)")
         return
     af, tl = root / "src" / "generated" / "afdepth.json", root / "tools" / "out" / "timeline.json"
     if not af.exists() or not tl.exists():
@@ -281,7 +354,7 @@ def check_focus(root, engine="remotion"):
         report("FAIL", "[focus]", "afdepth.json doesn't match the timeline (the camera changed): run "
                                   "export-timeline, tools/afdepth.py, export-timeline")
     else:
-        report("PASS", "[focus]", f"centre autofocus matches the timeline ({len(pf)} frames)")
+        report("PASS", "[focus]", f"center autofocus matches the timeline ({len(pf)} frames)")
 
 
 def check_places(root, use_node, engine="remotion"):
@@ -539,11 +612,12 @@ def check_hyperframes(root):
         report("PASS", "[hf-track]", f"the track matches the timeline ({t.get('frameCount', 0)} of {len(pf)} frames)")
 
 
-def check_playcanvas(root, dof="splat", width=1920, height=1080, use_node=True):
+def check_playcanvas(root, dof="splat", width=1920, height=1080, use_node=True, shape="16:9"):
     import json
     app = read(root / "src" / "pc" / "app.ts")
     shader = read(root / "src" / "pc" / "splat-shader.ts")
     values = read(root / "src" / "pc" / "phone-values.ts")
+    shape_src = read(root / "src" / "shape.ts")
     driver = read(root / "scripts" / "pc-render.mts")
     code = "\n".join(ln for ln in app.splitlines() if not ln.lstrip().startswith(("//", "*", "/*")))
     if not app or not driver:
@@ -585,26 +659,31 @@ def check_playcanvas(root, dof="splat", width=1920, height=1080, use_node=True):
     if "pc-sort" not in driver or "unsettled" not in driver:
         report("FAIL", "[pc-sort]", "scripts/pc-render.mts no longer refuses a render with unsettled sorts")
 
-    # settings that make a frame depend on nothing but its number, and keep the scan's colours
-    want = [("gs.dataFormat = pc.GSPLATDATA_LARGE", "the large data format (the compact one quantises the scan)"),
-            ("gs.colorUpdateAngle = 0", "colorUpdateAngle 0 (view-dependent colour refreshed on every move)"),
+    # settings that make a frame depend on nothing but its number, and keep the scan's colors
+    want = [("gs.dataFormat = pc.GSPLATDATA_LARGE", "the large data format (the compact one quantizes the scan)"),
+            ("gs.colorUpdateAngle = 0", "colorUpdateAngle 0 (view-dependent color refreshed on every move)"),
             ("gs.splatBudget = 0", "no splat budget"), ("gs.stochastic = false", "no stochastic transparency")]
     miss = [why for needle, why in want if needle not in code]
     report("FAIL" if miss else "PASS", "[pc-settings]", ("missing in src/pc/app.ts: " + "; ".join(miss)) if miss
-           else "large data format, colours refreshed every move, no budget, no dithering")
+           else "large data format, colors refreshed every move, no budget, no dithering")
     tm = set(re.findall(r"TONEMAP_(\w+)", code))
     if tm == {"NONE"} and "toneMapping: pc.TONEMAP_NONE" in code:
-        report("PASS", "[pc-gamma]", "tone mapping off: splats keep the scan's colours and blend gamma-encoded")
+        report("PASS", "[pc-gamma]", "tone mapping off: splats keep the scan's colors and blend gamma-encoded")
     else:
         report("FAIL", "[pc-gamma]", "the reference camera must render with TONEMAP_NONE (found: "
-               + (", ".join(sorted(tm)) or "none set") + "): any tone curve changes every colour of the scan")
+               + (", ".join(sorted(tm)) or "none set") + "): any tone curve changes every color of the scan")
 
-    # the splat radius cap must grow with the output width
-    if "width / 1920" in values and "min(1024.0," in shader and "maxSplatRadius(width)" in code:
+    # the splat radius cap must scale with the output short side min(width, height) / 1080
+    short_cap = ("maxSplatRadius(width, height)" in code and "min(1024.0," in shader
+                 and ("Math.min(width, height) / 1080" in (values + shape_src)))
+    legacy_cap = ("width / 1920" in values and "min(1024.0," in shader and "maxSplatRadius(width)" in code)
+    if short_cap:
+        report("PASS", "[pc-radius]", "the splat radius cap scales with the short side (512 * min(width, height) / 1080)")
+    elif legacy_cap and shape == "16:9":
         report("PASS", "[pc-radius]", "the splat radius cap scales with the output width (512 * width / 1920)")
     else:
-        report("FAIL", "[pc-radius]", "the splat radius cap no longer scales with the width: PlayCanvas's own cap is "
-                                      "a fixed 1024 px, which shrinks near splats above 4K")
+        report("FAIL", "[pc-radius]", "the splat radius cap no longer scales with the short side (512 * min(width, height) / 1080): "
+                                      "PlayCanvas's own cap is a fixed 1024 px, which shrinks near splats above 4K")
     stock = []
     for f in src_files(root, SCRIPT_EXT):
         if f.stem == "pc_render":
@@ -661,8 +740,8 @@ def check_playcanvas(root, dof="splat", width=1920, height=1080, use_node=True):
             reason = "sky files in a portal film are outside the supported scope"
         elif dof != "splat":
             reason = f"--dof {dof} in a portal film requires --dof splat"
-        elif not (0 < width <= 7680 and 0 < height <= 4320):
-            reason = f"--width {width} --height {height} exceeds the portal size range (up to 7680x4320)"
+        elif not (0 < width and 0 < height and max(width, height) <= 7680 and min(width, height) <= 4320):
+            reason = f"--width {width} --height {height} exceeds the portal size range (up to 7680x4320 / 4320x7680)"
         elif "portalScope(" not in app or not (root / "scripts" / "pc-portal-check.mts").is_file():
             reason = "this project needs the portal-capable PlayCanvas page and its scope check"
         elif not use_node:
@@ -766,8 +845,9 @@ def main():
     ap.add_argument("project")
     ap.add_argument("--no-node", action="store_true")
     ap.add_argument("--dof", choices=["splat", "post", "off"], default="splat", help="PlayCanvas render depth of field")
-    ap.add_argument("--width", type=int, default=1920, help="PlayCanvas output width")
-    ap.add_argument("--height", type=int, help="PlayCanvas output height (default 16:9)")
+    ap.add_argument("--res", help="PlayCanvas named size tier (meter, preview, 1080p, 4K, 6K, 8K) for the project shape")
+    ap.add_argument("--width", type=int, default=None, help="PlayCanvas output width (default from project shape)")
+    ap.add_argument("--height", type=int, default=None, help="PlayCanvas output height (default from project shape)")
     args = ap.parse_args()
     root = Path(args.project).resolve()
     engine = ("hyperframes" if (root / "scripts" / "hf-build.mts").exists()
@@ -777,8 +857,9 @@ def main():
         sys.exit(f"{root} doesn't look like a splat-walkthrough project (no remotion.config.ts, scripts/hf-build.mts "
                  "or scripts/pc-render.mts)")
     print(f"preflight {root}\n")
+    shape = check_shape(root, engine)
     if engine != "playcanvas":  # Spark's cap; PlayCanvas has its own ([pc-radius])
-        check_pixel_radius(root)
+        check_pixel_radius(root, shape)
     if engine == "remotion":
         check_colorspace(root)
     check_height(root, not args.no_node)
@@ -800,7 +881,8 @@ def main():
     if engine == "hyperframes":
         check_hyperframes(root)
     if engine == "playcanvas":
-        check_playcanvas(root, args.dof, args.width, args.height if args.height is not None else round(args.width * 9 / 16), not args.no_node)
+        pc_w, pc_h = resolve_playcanvas_size(shape, args.res, args.width, args.height)
+        check_playcanvas(root, args.dof, pc_w, pc_h, not args.no_node, shape)
     verdict = "FAIL" if "FAIL" in results else "PASS"
     print(f"\n{verdict}  ({results.count('FAIL')} fail, {results.count('WARN')} warn)")
     sys.exit(1 if verdict == "FAIL" else 0)

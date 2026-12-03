@@ -1,13 +1,13 @@
 """The ground under a line laid on the floor or the street (a `route` item of src/gfxItems.ts), sample by sample.
 
 In each cell along the line: the most populated 4 cm layer of opaque splats, then the median height within it. It is
-kept close to the ground's own shape: a kerb or a step a few centimetres proud is smoothed away by
+kept close to the ground's own shape: a curb or a step a few centimeters proud is smoothed away by
 src/generated/floor.json (a wide median filter), and a ribbon laid at that height would sink into it. Cells 0.5 m
-along the line and 0.6 m across, every 0.25 m, under the line's centre and its two edges; the highest of the three is
-kept, so no part of the ribbon sinks under a kerb that crosses it at a slant ([gfx-ground]). A 5-sample median and a
-light Gaussian keep a kerb as a ramp about 0.5 m long.
+along the line and 0.6 m across, every 0.25 m, under the line's center and its two edges; the highest of the three is
+kept, so no part of the ribbon sinks under a curb that crosses it at a slant ([gfx-ground]). A 5-sample median and a
+light Gaussian keep a curb as a ramp about 0.5 m long.
 usage: python -I tools/routeground.py U0,V0 U1,V1 [--edge 0.65] [--write] [--place <name|index>]
-  --edge    half the ribbon's width plus a little, metres (default 0.65 for a 1.2 m ribbon)
+  --edge    half the ribbon's width plus a little, meters (default 0.65 for a 1.2 m ribbon)
   --write   store the samples in src/generated/route_ground.json; paste its from, to, step and h into the route item
 """
 import json, os, sys
@@ -30,7 +30,7 @@ S = np.arange(0, L + 1e-6, 0.25)
 
 
 def profile(off):
-    """The ground along a line parallel to this one, `off` metres to its side."""
+    """The ground along a line parallel to this one, `off` meters to its side."""
     m = (s > -1) & (s < L + 1) & (np.abs(d - off) < 0.3) & (np.abs(w['h']) < 1.5)
     ss, hh = s[m], w['h'][m]
     G = np.full(len(S), np.nan)
@@ -54,14 +54,14 @@ EDGE = float(argv[argv.index('--edge') + 1]) if '--edge' in argv else 0.65
 prof = [profile(o) for o in (-EDGE, 0.0, EDGE)]
 G = np.max([p[0] for p in prof], axis=0)
 raw = prof[1][1]
-print(f'line ({u0},{v0}) -> ({u1},{v1}), {L:.1f} m; centre and edges at +-{EDGE} m; '
-      f'samples filled from neighbours: {[p[2] for p in prof]} of {len(S)}')
+print(f'line ({u0},{v0}) -> ({u1},{v1}), {L:.1f} m; center and edges at +-{EDGE} m; '
+      f'samples filled from neighbors: {[p[2] for p in prof]} of {len(S)}')
 for k in range(0, len(S), 4):
-    print(f'  s {S[k]:5.2f}  U {u0 + S[k] * du:6.2f} V {v0 + S[k] * dv:6.2f}  centre raw {raw[k]:+.3f}  '
+    print(f'  s {S[k]:5.2f}  U {u0 + S[k] * du:6.2f} V {v0 + S[k] * dv:6.2f}  center raw {raw[k]:+.3f}  '
           f'edges {prof[0][0][k]:+.3f} {prof[2][0][k]:+.3f}  kept {G[k]:+.3f}')
 if '--write' in argv:
     out = os.path.join(scene.ROOT, 'src', 'generated', 'route_ground.json')
     json.dump({'from': {'u': u0, 'v': v0}, 'to': {'u': u1, 'v': v1}, 'step': 0.25, 'h': [round(float(x), 4) for x in G],
-               'note': 'ground height (world y) every `step` metres along the line from "from" to "to" (tools/routeground.py)'},
+               'note': 'ground height (world y) every `step` meters along the line from "from" to "to" (tools/routeground.py)'},
               open(out, 'w'), indent=1)
     print('wrote', os.path.relpath(out, scene.ROOT))

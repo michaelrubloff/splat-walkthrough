@@ -7,7 +7,7 @@ HFOV = np.radians(tl.get('hfov', 64))  # the film's lens (src/blocking.ts LENS_H
 for arg in sys.argv[1:]:
     t, u = map(float, arg.split(':'))
     f = pf[int(round(t * tl['fps']))]
-    # world yaw: 0 = +X, 90 deg = +Z, up = +Y; a feature right of centre is at a smaller yaw
+    # world yaw: 0 = +X, 90 deg = +Z, up = +Y; a feature right of center is at a smaller yaw
     off = np.arctan((u - 0.5) * 2 * np.tan(HFOV / 2))
     yaw = f['yaw'] - off
     segs, inside = [], False

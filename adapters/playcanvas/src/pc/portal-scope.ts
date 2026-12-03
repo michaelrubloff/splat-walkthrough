@@ -13,14 +13,14 @@ const STARTER_RING: PortalLook = {
     [1.0, 0.42, 0.05], // mid
     [0.5, 0.06, 0.0], // dying
   ],
-  emberGain: 3.2, // ember colours are written this far over white...
+  emberGain: 3.2, // ember colors are written this far over white...
   glow: 0.45, // ...and bloom by this much...
   // ...where they are above this key. It must clear the captures' own whites: with no ring lit, a frame has to render
   // the same with debug.noGlow. 1.05 leaked on two captures; raise it, and emberGain with it ([glow-key]).
   glowKey: 1.05,
   light: 1, // the ring's light on nearby surfaces
   lightTint: [
-    [1.18, 0.84, 0.52], // lit colour = colour * this...
+    [1.18, 0.84, 0.52], // lit color = color * this...
     [0.16, 0.05, 0.0], // ...+ this, never above white
   ],
   peel: true, // the splats seen through the opening disc are pulled onto it and burn away
@@ -37,8 +37,8 @@ export function portalScope(film: FilmDef | undefined, gfxCount: number, fxCount
   const { from, to } = film.portals[0];
   if (from !== 0 || to !== 1) reject("the portal link must lead from the first place to the second");
   if (options.dof !== "splat") reject(`--dof ${options.dof} in a portal film requires --dof splat`);
-  if (!(options.width > 0 && options.width <= 7680 && options.height > 0 && options.height <= 4320))
-    reject(`--width ${options.width} --height ${options.height} exceeds the portal size range (up to 7680x4320)`);
+  if (!(options.width > 0 && options.height > 0 && Math.max(options.width, options.height) <= 7680 && Math.min(options.width, options.height) <= 4320))
+    reject(`--width ${options.width} --height ${options.height} exceeds the portal size range (up to 7680x4320 / 4320x7680)`);
   if (gfxCount) reject("graphics in a portal film are outside the supported scope");
   if (fxCount) reject("effects in a portal film are outside the supported scope");
   const look = film.look;

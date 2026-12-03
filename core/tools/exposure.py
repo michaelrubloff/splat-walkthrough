@@ -1,14 +1,19 @@
 """Phone auto-exposure + auto-white-balance from the metering pass.
 
-Centre-weighted log-average metering with highlight protection, run through a
+Center-weighted log-average metering with highlight protection, run through a
 causal controller like a phone ISP: ~0.25 s latency, ~0.45 s convergence,
-rate-limited. AWB is a weak, slow grey-world pull. Output: src/generated/exposure.json
+rate-limited. AWB is a weak, slow gray-world pull. Output: src/generated/exposure.json
 """
 import json, subprocess, sys
 import numpy as np
 
 src, dst = sys.argv[1], sys.argv[2]
-W, H, FPS = 320, 180, 30
+probe = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0',
+                                   '-show_entries', 'stream=width,height,r_frame_rate', '-of', 'json', src],
+                                  capture_output=True, check=True).stdout)['streams'][0]
+W, H = int(probe['width']), int(probe['height'])
+num, _, den = probe.get('r_frame_rate', '30/1').partition('/')
+FPS = float(num) / float(den or 1) if num else 30.0
 raw = subprocess.run(['ffmpeg', '-loglevel', 'error', '-i', src, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
                      capture_output=True, check=True).stdout
 fr = np.frombuffer(raw, np.uint8).reshape(-1, H, W, 3).astype(np.float32) / 255
@@ -25,7 +30,7 @@ ref = np.median(logavg)
 target = -0.45 * (logavg - ref) - 0.9 * np.maximum(hl - 0.08, 0)
 target = np.clip(target, -0.6, 0.6)
 
-# AWB target: partial grey-world, normalised to green
+# AWB target: partial gray-world, normalized to green
 gw = (rgbm.mean(axis=1, keepdims=True) / np.maximum(rgbm, 1e-4)) ** 0.15
 gw /= gw[:, 1:2]
 gw_ref = np.median(gw, axis=0)

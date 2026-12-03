@@ -3,11 +3,11 @@
 The starter's settings are an EXAMPLE space: a large carpeted room. Retune three parts for each new space, from what
 the capture shows (Stage 3; [surface], [reverb], [steps-pitchless]):
   1. the walking surfaces (SURF and the per-step choice in the footsteps loop; tools/floorsurf.py gives the floor
-     colour under each step, to tell carpet from wood or stone),
+     color under each step, to tell carpet from wood or stone),
   2. the acoustic (HALL: the room's size and hardness; two spaces get two responses and a crossfade at the doorway),
   3. the room tone (what is running in the space: air handling, a distant street, nothing).
 
-Synthesised (no samples), driven by the timeline (tools/out/timeline.json, scripts/export-timeline.mts):
+Synthesized (no samples), driven by the timeline (tools/out/timeline.json, scripts/export-timeline.mts):
 - Footsteps from the gait model's heel strikes. In the example the whole walking surface is carpet over concrete.
   Soft soles on carpet are a muffled, short thud with almost no click, so the contact response is darker and shorter
   than on stone or wood. On stairs (a step whose tread height differs from the last one's) the landing is a touch

@@ -1,4 +1,4 @@
-"""Contact sheet of a video: one tile every `step` seconds, labelled with the time.
+"""Contact sheet of a video: one tile every `step` seconds, labeled with the time.
 usage: python -I tools/vsheet.py <video> <out.png> [step=1.0] [t0=0] [t1=end] [cols=6] [tw=320]"""
 import sys, subprocess, json
 import numpy as np
@@ -10,10 +10,11 @@ t0 = float(sys.argv[4]) if len(sys.argv) > 4 else 0.0
 t1 = float(sys.argv[5]) if len(sys.argv) > 5 else 1e9
 cols = int(sys.argv[6]) if len(sys.argv) > 6 else 6
 tw = int(sys.argv[7]) if len(sys.argv) > 7 else 320
-th = tw * 9 // 16
 probe = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
-                                   'stream=r_frame_rate,nb_frames', '-of', 'json', src],
+                                   'stream=width,height,r_frame_rate,nb_frames', '-of', 'json', src],
                                   capture_output=True, check=True).stdout)['streams'][0]
+vw, vh = int(probe['width']), int(probe['height'])
+th = max(2, round(tw * vh / vw))
 num, den = map(int, probe['r_frame_rate'].split('/')); fps = num / den
 nb = int(probe.get('nb_frames', 0)) or 10 ** 6
 idx = [int(round(t * fps)) for t in np.arange(t0, min(t1, nb / fps), step)]

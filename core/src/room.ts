@@ -2,7 +2,7 @@
  * The room frame and the blocking types shared by src/blocking.ts (scene-specific) and src/motion.ts (the generic
  * walker model, the same in every project made from the skill's starter).
  *
- * Room frame (src/scene.json): world (x, z) = C + u·A + v·N, metres. Stage 1 sets it: C is a landmark that is easy to
+ * Room frame (src/scene.json): world (x, z) = C + u·A + v·N, meters. Stage 1 sets it: C is a landmark that is easy to
  * find again (a doorway, the middle of a wall), A a main axis of the room (along its length, along a corridor) and N the
  * axis across it. Write down what C, A and N are in scene.json's "note".
  */
@@ -44,7 +44,7 @@ export type Anchor = ["arr" | "dep", number];
 // Gaze keyframe: at (anchor time + o) start turning toward `target`. dur = the shortest it may take; the model lengthens
 // every turn so its peak speed stays within PEAK_PAN. "path" = look where you're walking; "pathLow" = glance down.
 export type KeyOf<S extends string> = { a: Anchor; o: number; target: S | "path" | "pathLow"; dur?: number };
-// Leaning in for a closer look (head forward/left/down, metres; side > 0 = to the left).
+// Leaning in for a closer look (head forward/left/down, meters; side > 0 = to the left).
 export type Lean = {
   a: Anchor;
   o: number;
@@ -66,19 +66,20 @@ export type PortalKey = { ignite: Cue; openS: number; close: Cue; closeS: number
 // `at` is when the effect starts, and the other moments (back, dawn, melt) are when it is undone: seconds on the
 // film's clock, or keyed to the walk like a gaze key. Leave one out and that effect is not undone.
 // Points are [u, v, y]: the room frame of `place` (default: the first place) and height above ITS floor datum.
-// Directions are [du, dv] in that room frame. Lengths are metres, speeds metres per second.
+// Directions are [du, dv] in that room frame. Lengths are meters, speeds meters per second.
 type FxOn = { place?: number | string; at: Cue };
 export type FxCue =
-  // Dissolve to dust: from `from` a front runs out at `speed` to `reach` metres; what it passes becomes motes that
+  // Dissolve to dust: from `from` a front runs out at `speed` to `reach` meters; what it passes becomes motes that
   // drift off. above: only what is higher than this (a structure overhead, not the floor). back: when it re-forms.
   | (FxOn & { kind: "dissolve"; from: number[]; speed: number; reach: number; back?: Cue; above?: number; edge?: number })
-  // Scan wave: a wall of light travels along `dir` from `from` for `reach` metres (default 150); for `depth` metres
-  // behind it the capture shows as bare points. colours: [low, high] RGB, blended by height.
-  | (FxOn & { kind: "scan"; from: number[]; dir: number[]; speed: number; depth: number; reach?: number; colours?: [number[], number[]] })
+  // Scan wave: a wall of light travels along `dir` from `from` for `reach` meters (default 150); for `depth` meters
+  // behind it the capture shows as bare points. colors: [low, high] RGB, blended by height ("colours", the name
+  // before the spelling change, is still read).
+  | (FxOn & { kind: "scan"; from: number[]; dir: number[]; speed: number; depth: number; reach?: number; colors?: [number[], number[]]; colours?: [number[], number[]] })
   // Night: day falls to night over `fall` seconds (dawn + rise: and returns). pick: what lights up at night, chosen
-  // by colour (`rgb`, within `tol`), by height (`above`) and, with `facing`, by lying within `half` metres of the
-  // upright plane through `at` that faces `facing`; it is lit in the colour `lit` (default: rgb), `gain` times the
-  // glow's key (default 3), and throws its light about `reach` metres. stars: a dome of `count` points `radius` metres from the
+  // by color (`rgb`, within `tol`), by height (`above`) and, with `facing`, by lying within `half` meters of the
+  // upright plane through `at` that faces `facing`; it is lit in the color `lit` (default: rgb), `gain` times the
+  // glow's key (default 3), and throws its light about `reach` meters. stars: a dome of `count` points `radius` meters from the
   // lens: beyond everything in the capture, and nearer than a sky file's dome, which would hide them
   // (scripts/fxcheck.mts checks both ends). sky: a backdrop for a capture that has no sky file: [zenith, horizon]
   // RGB by day and by night; it is drawn for the whole film.
@@ -91,17 +92,17 @@ export type FxCue =
       stars?: { count: number; radius: number };
       sky?: { day: [number[], number[]]; night: [number[], number[]] };
     })
-  // Snow: flakes fall round the lens and snow settles on what faces up over `grow` seconds; fog: haze per metre;
+  // Snow: flakes fall round the lens and snow settles on what faces up over `grow` seconds; fog: haze per meter;
   // flakes: how many; box: the box of falling snow that travels with the lens [across, up, across]. melt + meltS:
   // when it goes, and over how long.
   | (FxOn & { kind: "snow"; grow: number; melt?: Cue; meltS?: number; fog?: number; flakes?: number; box?: number[] })
   // Unroll: the place builds itself ahead of the walker. Beyond a front that runs along `dir` from `from` (a point on
   // the axis the place turns about: the middle of a corridor at mid height) everything is wrung round that axis,
-  // flung outward and thinned to nothing. The front is `lead` metres out at `at` and runs away at `speed`; `zone`:
+  // flung outward and thinned to nothing. The front is `lead` meters out at `at` and runs away at `speed`; `zone`:
   // how deep the loose part is; twist: radians; reach: how far the place goes along `dir` (default 150).
   | (FxOn & { kind: "unroll"; from: number[]; dir: number[]; speed: number; lead?: number; zone?: number; twist?: number; reach?: number })
   // Ripple: rings of waves run out from `from` (a point on the floor) at `speed`: floor, walls and ceiling rise and
-  // fall `amp` metres with wavelength `wave`, and settle after `life` seconds.
+  // fall `amp` meters with wavelength `wave`, and settle after `life` seconds.
   | (FxOn & { kind: "ripple"; from: number[]; speed: number; amp: number; wave: number; life: number });
 // The glow on what the effects light (src/track.ts FxDef). Not used in a film whose portals have a look: it sets it.
 export type FxLook = { glow: number; glowKey: number };

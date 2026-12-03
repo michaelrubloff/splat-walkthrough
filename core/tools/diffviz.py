@@ -1,7 +1,10 @@
 import subprocess, sys, numpy as np
 from PIL import Image
 src, n, out = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-W, H = 960, 540
+sz = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height',
+                     '-of', 'csv=p=0:s=x', src], capture_output=True, text=True, check=True).stdout.strip()
+vw, vh = map(int, sz.splitlines()[0].split('x'))
+W, H = (round(540 * vw / vh), 540) if vw >= vh else (540, round(540 * vh / vw))
 raw = subprocess.run(['ffmpeg', '-loglevel', 'error', '-i', src, '-vf',
                       f"select='between(n\\,{n-2}\\,{n+1})',scale={W}:{H}", '-fps_mode', 'vfr',
                       '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], capture_output=True, check=True).stdout

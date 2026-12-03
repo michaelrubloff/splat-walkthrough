@@ -2,7 +2,7 @@
  - body clearance: distance from the walking line to obstacles 0.25-2.2 m high (walls, shelving, rail)
  - view distance (3D): march the central ray and +-19 deg (the middle 60% of the frame) at the camera's
    actual pitch through a 4 cm occupancy grid of opaque splats; splats fall apart seen from too close
- - motion: angular velocity of raw and stabilised yaw/pitch, speed, steps, pitch range
+ - motion: angular velocity of raw and stabilized yaw/pitch, speed, steps, pitch range
 Writes tools/out/qa_path.png. usage: python -I tools/qa.py [min_view=0.6] [--clear 0.3]
 
 A film of several places (src/places.ts): the same two measures per place. The feet are checked against the
@@ -100,7 +100,7 @@ def several_places(fm):
             maps[k] = (c['clear'], float(c['X0']), float(c['Z0']), float(c['RES']))
             return maps[k]
         # No plan for this place: obstacles straight from its splats, around the part of the walk that is in it. A
-        # 5 cm cell is an obstacle when it holds 4 or more splat centres of opacity >= 0.5 between 0.3 and 1.8 m above
+        # 5 cm cell is an obstacle when it holds 4 or more splat centers of opacity >= 0.5 between 0.3 and 1.8 m above
         # the floor under them.
         feet = scene.to_place(k, np.array([[f['bx'], 0.0, f['bz']] for f, s in zip(pf, state) if s['body'] == k]))
         RES, M = 0.05, 4.0

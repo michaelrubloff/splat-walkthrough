@@ -1,5 +1,5 @@
 """Time budget from the brief: the walk plus this film's end card (src/brand.json endCardS) never runs past FILM_MAX,
-with at most TURNAROUNDS_MAX turnarounds (a look of 120 deg or more) and at most STAIRS_MAX metres of stairs (route
+with at most TURNAROUNDS_MAX turnarounds (a look of 120 deg or more) and at most STAIRS_MAX meters of stairs (route
 where the floor slopes more than 0.1). The starter's limits are an example (a film of under a minute with one turnaround
 and one flight of stairs): set them from the brief.
 usage: python -I tools/budget.py [timeline.json]"""
@@ -17,7 +17,7 @@ CARD = json.load(open(os.path.join(stairs.ROOT, 'src', 'brand.json'), encoding='
 WALK_MAX = FILM_MAX - CARD  # the film (walk + this film's end card) never runs past 58 s
 pf = tl['perFrame']
 bx = np.array([p['bx'] for p in pf]); bz = np.array([p['bz'] for p in pf])
-# route travelled where the floor slopes: floor 0.25 m behind vs ahead of the body, along the direction of travel
+# route traveled where the floor slopes: floor 0.25 m behind vs ahead of the body, along the direction of travel
 seg = np.hypot(np.diff(bx), np.diff(bz))
 stairs_m = 0.0
 for i in np.nonzero(seg > 1e-5)[0]:

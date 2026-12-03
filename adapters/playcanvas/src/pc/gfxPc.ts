@@ -5,7 +5,7 @@
  *
  * Everything is opaque and writes depth (cut-outs by discard at alpha < 0.5, never by blending): PlayCanvas draws
  * opaque meshes first, then the splats with the depth test on and no depth write, so a splat in front of a graphic
- * covers it and a splat behind it is hidden ([gfx-depth]). Colours are written raw (no sRGB decode on the canvas
+ * covers it and a splat behind it is hidden ([gfx-depth]). Colors are written raw (no sRGB decode on the canvas
  * textures, no gamma or tone mapping in the shader), matching the splats in both per-splat and post-process depth of
  * field modes; in post-process depth of field the shader also writes linear depth in PREPASS_PASS / SCENE_TEXTURE_DEPTH.
  * Every frame sets every animated property from the film's time alone ([pure-time]); canvas textures are redrawn.
@@ -36,14 +36,14 @@ import {
 import { roomToWorld } from "../room.ts";
 import { makeTicker } from "./gfxTickerPc.ts";
 
-const TPX = 250; // canvas pixels per metre of a face (4 mm a pixel)
+const TPX = 250; // canvas pixels per meter of a face (4 mm a pixel)
 const STEEL = [0.16, 0.17, 0.18] as const; // rods, posts, brackets and the plates' edges
 const RAD2DEG = 180 / Math.PI;
 type RGB = readonly number[];
 
 const hex = (c: string): RGB => {
   const m = /^#?([0-9a-f]{6})$/i.exec(c.trim());
-  if (!m) throw new Error(`src/gfxItems.ts: "${c}" is not a #rrggbb colour`);
+  if (!m) throw new Error(`src/gfxItems.ts: "${c}" is not a #rrggbb color`);
   return [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16) / 255);
 };
 const css = (rgb: RGB | number) => {
@@ -55,7 +55,7 @@ const rgb3 = (rgb: RGB | number): Float32Array => {
   return new Float32Array([v[0], v[1], v[2]]);
 };
 
-// Raw unlit shaders: colours pass straight through in the splats' gamma-encoded space in every DoF mode, and linear
+// Raw unlit shaders: colors pass straight through in the splats' gamma-encoded space in every DoF mode, and linear
 // depth is written during CameraFrame's prepass and MRT depth passes so `--dof post` blurs objects at their true depth.
 const rawVert = /* glsl */ `
 attribute vec3 aPosition;
@@ -279,7 +279,7 @@ type Built = {
   metrics: string;
 };
 
-/** What the builders share: the PlayCanvas engine, the project's look, and its colours already in the light of the place. */
+/** What the builders share: the PlayCanvas engine, the project's look, and its colors already in the light of the place. */
 type Ctx = {
   e: GfxEngine;
   cfg: GfxConfig;
@@ -307,7 +307,7 @@ const plateBox = (x: Ctx, name: string, w: number, h: number, depth: number, tex
   const dark = basic(x.c.dark);
   return boxEntity(x.e.device, name, w, h, depth, [edge, edge, edge, dark, texMat(tex), dark], w / 2, 0, -depth / 2);
 };
-/** A dithered contact shadow lying on the ground under an object (sx by sz metres). */
+/** A dithered contact shadow lying on the ground under an object (sx by sz meters). */
 const groundShadow = (x: Ctx, name: string, sx: number, sz: number) => {
   const { ctx, tex } = canvasTex(sx * 90, sz * 90, x.e.device);
   ctx.drawImage(stipple(ctx.canvas.width, ctx.canvas.height, x.seed + 5, 0.85), 0, 0);
@@ -523,9 +523,9 @@ const makeDimension = (x: Ctx, it: DimensionItem): Built => {
   const H = it.top - it.ground;
   if (!(H > 0.2)) throw new Error(`src/gfxItems.ts: dimension "${it.name}" has top ${it.top} not above ground ${it.ground}`);
   const root = faceEntity(`dim:${it.name}`, world(it.at.u, it.at.v, it.ground), it.faceToward);
-  // the pole: a ranging rod in half-metre bands of the accent and off-white, grimy toward the ground
+  // the pole: a ranging rod in half-meter bands of the accent and off-white, grimy toward the ground
   const pw = 0.075;
-  const bandPx = 120; // per metre
+  const bandPx = 120; // per meter
   const bc = canvasTex(48, H * bandPx, x.e.device);
   {
     const g = bc.ctx;

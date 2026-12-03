@@ -2,16 +2,16 @@
 
 tools/floormap.py maps stepped floors cell by cell and needs a densely captured floor. Outdoors the ground is often a
 thin, noisy layer that slopes a few percent over the walk: too much to ignore (the lens would sink or float by tens
-of centimetres), too little to be stairs. This fits a single plane to it and writes that as the place's floor map.
+of centimeters), too little to be stairs. This fits a single plane to it and writes that as the place's floor map.
 
 usage: python -I tools/floorplane.py U0,V0 U1,V1 [--half 3] [--margin 22] [--res 0.25] [--place <name|index>]
   U0,V0 U1,V1  the stretch to fit, as a line in the place's room frame (the walked line, end to end)
-  --half       half-width of the strip of ground that is fitted, metres
-  --margin     how far beyond the line the written map reaches, metres (outside it the floor is 0)
+  --half       half-width of the strip of ground that is fitted, meters
+  --margin     how far beyond the line the written map reaches, meters (outside it the floor is 0)
   --place      in a film of several places, the place this is (its own frame; the map goes into floors.json)
 
 Ground = per 0.5 m cell of the strip, the most populated 4 cm layer of splats (opacity > 0.3) below 1 m; a
-least-squares plane through those cells, refitted three times without the cells that are not ground (kerbs, plants).
+least-squares plane through those cells, refitted three times without the cells that are not ground (curbs, plants).
 Prints the plane, its residual and the height at both ends of the line. Heights are above the place's floor datum
 (scene.json "floor"): set that so the height is 0 where it matters (a portal's end, the first stop), and run again.
 """

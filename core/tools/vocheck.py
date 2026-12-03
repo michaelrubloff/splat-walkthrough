@@ -1,4 +1,4 @@
-"""Objective check of the synthesised voiceover (I can't listen): transcribe each line with Whisper
+"""Objective check of the synthesized voiceover (I can't listen): transcribe each line with Whisper
 and compare it with the script, word by word.
 
 usage: <venv python> -I tools/vocheck.py

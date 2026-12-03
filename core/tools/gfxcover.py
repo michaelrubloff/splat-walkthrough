@@ -1,9 +1,9 @@
 """What in the scan passes in front of each graphic that stands in it (src/gfxItems.ts), through the film.
 
 For moments a quarter of a second apart, sight lines run from the lens to nine points of each item's face (its
-corners, edge midpoints and centre: tools/out/gfx_projection.json, written by `node scripts/export-gfx.mts`). The
-opaque splats are counted into cells --cell metres wide; a point counts as covered when the cells its line crosses,
-from half a metre past the lens to half a metre short of the item, hold more than --min opacity in all.
+corners, edge midpoints and center: tools/out/gfx_projection.json, written by `node scripts/export-gfx.mts`). The
+opaque splats are counted into cells --cell meters wide; a point counts as covered when the cells its line crosses,
+from half a meter past the lens to half a meter short of the item, hold more than --min opacity in all.
 Being covered is not a fault: a column that passes in front is what makes a graphic sit in the place. Text that is
 covered while it is meant to be read is one, and so is an item that is never clear ([gfx-depth]). This is a coarse
 test: look at stills at the moments it names.
@@ -26,7 +26,7 @@ if len(scene.DEFS) > 1:
     sys.exit('graphics inside the scan are for a film of one capture: this film has several places')
 P = json.load(open(src))
 fps, cams = P['fps'], np.array(P['cam'])
-allpts = np.concatenate([cams] + [np.array(it['corners'] + [it['centre']]) for it in P['items']])
+allpts = np.concatenate([cams] + [np.array(it['corners'] + [it['center']]) for it in P['items']])
 lo, hi = allpts.min(0) - 1.0, allpts.max(0) + 1.0
 w = scene.world(min_op=0.4)
 X = np.stack([w['x'], w['h'], w['z']], 1)  # one capture: the film's world, y = height above the floor
@@ -56,7 +56,7 @@ for it in P['items']:
         print()
         print(f'route "{it["name"]}": not tested (it lies on the ground); look at stills along it')
         continue
-    pts = c + [np.array(it['centre']), (c[0] + c[1]) / 2, (c[2] + c[3]) / 2, (c[0] + c[2]) / 2, (c[1] + c[3]) / 2]
+    pts = c + [np.array(it['center']), (c[0] + c[1]) / 2, (c[2] + c[3]) / 2, (c[0] + c[2]) / 2, (c[1] + c[3]) / 2]
     rows = []
     for f in range(it['done'], it['f1'], step):
         if it['inFrame'][f]:

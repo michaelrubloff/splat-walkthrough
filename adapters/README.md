@@ -14,11 +14,11 @@ captured and encoded.
 
 | Core file | What an adapter uses it for |
 |---|---|
-| `src/track.ts` | `frameInputs(frame, motion, cam, exposure, filmAt, withClock)`: everything one frame needs (stabilised pose at mid-readout, the 16 raw orientations for rolling shutter and motion blur, focus, pupil, exposure; in a film with portals, which place the lens is in and how far open the ring is). `PHONE`: the phone's constants. The `Track` and `FilmDef` types |
+| `src/track.ts` | `frameInputs(frame, motion, cam, exposure, filmAt, withClock)`: everything one frame needs (stabilized pose at mid-readout, the 16 raw orientations for rolling shutter and motion blur, focus, pupil, exposure; in a film with portals, which place the lens is in and how far open the ring is). `PHONE`: the phone's constants. The `Track` and `FilmDef` types |
 | `src/fxState.ts` | for a film with effects: `FX` (each effect in world points and seconds) and `FX_CLOCK` (true: pass it to `frameInputs` so each frame carries the film's clock). `FX` is undefined for a film with none. A track-driven engine gets the same from the track's `fx` and each frame's `t` |
 | `src/portalState.ts` | for a film of several places: `FILM` (the places' files and matrices, the portals, their clocks and look) and `FILM_AT` (the state sampler for `frameInputs`). Both are undefined for one capture. A track-driven engine gets the same from the track's `film` and each frame's `film` |
-| `src/portalMath.ts` | Portal shader functions, the CPU centre evaluator used for sorting, and glow settings |
-| `src/fxMath.ts` | Effect shader functions (`dissolve`, `scan`, `night`, `snow`, `unroll`, `ripple`, sky backdrop), float32 CPU centre evaluators for a CPU sorter, and `scripts/fxmath-check.mts` to verify GPU/CPU agreement |
+| `src/portalMath.ts` | Portal shader functions, the CPU center evaluator used for sorting, and glow settings |
+| `src/fxMath.ts` | Effect shader functions (`dissolve`, `scan`, `night`, `snow`, `unroll`, `ripple`, sky backdrop), float32 CPU center evaluators for a CPU sorter, and `scripts/fxmath-check.mts` to verify GPU/CPU agreement |
 | `scripts/export-track.mts` | writes `tools/out/track.json`: `frameInputs` for every frame, the constants, and the capture → world transform (as scale/rotation, and as a quaternion and a 4×4 matrix for engines that are not three.js) |
 | `src/phone.ts` | for engines that draw with three.js and Spark: `getEngine`, `waitSorted`, `renderFrame(engine, inputs, mode)`. The Spark scene, the sort wait, depth of field with the sharp zone and the two phone passes are all here |
 | `src/camera-sim.ts` | the sensor and ISP shaders (GLSL ES 3.00) |
@@ -35,7 +35,7 @@ captured and encoded.
    scene transform and the phone's constants to `getEngine`. For a film of several places, serve every file the
    film names and pass `film` and `fileUrl` as well; `renderFrame` then draws the places and portals by itself.
    For a film with effects pass `fx` too (`src/fxState.ts` `FX`, or the track's); an adapter with its own renderer
-   either implements the shared `src/fxMath.ts` equations and CPU sort centres (PlayCanvas, for one-place films:
+   either implements the shared `src/fxMath.ts` equations and CPU sort centers (PlayCanvas, for one-place films:
    `[pc-fx]`) or stops on any track or scope it does not support.
 4. **Encode BT.709** and write it into the H.264 stream (`[colorspace]`, `[tags]`).
 5. **Fail loudly**: a software WebGL renderer, a sort that never settled, or a frame count that differs from the
@@ -53,12 +53,12 @@ The picture of a new adapter is checked against an existing one, on a walk with 
 2. the whole walk, compared frame by frame with the other engine's master: per-frame luma PSNR, the worst frames and
    not only the median (`[dips-not-mean]`);
 3. the same comparison shifted by one frame either way, reported separately for moving and standing stretches (while
-   the camera stands, neighbouring frames differ only in grain, so a shift costs little there);
+   the camera stands, neighboring frames differ only in grain, so a shift costs little there);
 4. two renders of the same walk compared byte for byte, and one with several workers;
 5. the count of sorts that did not settle (it must be zero).
 
 `[hf-match]` in `lessons/hyperframes.md` has the numbers the HyperFrames adapter reached (lossless frames identical, but for one
-colour value in 1905 frames that traces to the camera numbers being computed in Node for one engine and in Chrome for
+color value in 1905 frames that traces to the camera numbers being computed in Node for one engine and in Chrome for
 the other). A change to the core that is not meant to
 change the picture is proved the other way round: the same frames before and after, compared exactly (`[same-frames]`).
 
@@ -95,7 +95,7 @@ the camera, so that is what is checked exactly; the picture is measured and repo
 2. frame alignment: the same comparison one frame early and one frame late must be clearly worse on every frame;
 3. two renders of the same walk compared frame by frame (SHA-256), and once more in a shuffled order
    (`pc-render.mts --recheck`); the count of sorts that did not settle (zero);
-4. the picture, in meter mode so that grain and sharpening do not hide it: luma PSNR, mean colour difference,
+4. the picture, in meter mode so that grain and sharpening do not hide it: luma PSNR, mean color difference,
    highlights. Find the cause of each difference with one switch at a time (`--over-white`, `--dof off`,
    `--debug-opts`), and report it. Never adjust a renderer setting to make this comparison pass;
 5. close-ups at 6K and 8K with magenta behind the splats, against the same poses at 1080p (`[pc-radius]`).
@@ -105,9 +105,9 @@ uses its matrix to place it in the scene. The far layer draws first. Fragment de
 geometry can hide the opening and rim. The splat shader applies the peel, sparks and surface light. A
 half-float bright pass and blurs add the glow before the white clamp.
 
-The CPU sorter uses the shared portal evaluator for the drawn centres of visible splats and sparks. A fully
+The CPU sorter uses the shared portal evaluator for the drawn centers of visible splats and sparks. A fully
 faded peel keeps its captured key, which keeps its continued fall out of the sort bounds. Each layer must
-finish sorting the current centres at the current pose before the driver can keep the frame.
+finish sorting the current centers at the current pose before the driver can keep the frame.
 
 The adapter accepts per-splat depth of field in final and meter modes up to 7680x4320. Preflight refuses
 additional places or links, custom ring looks, sky files, graphics, effects and other depth-of-field modes in
@@ -121,4 +121,4 @@ in shuffled order.
 A fourth engine is one of two kinds. If it can host a three.js page, it is a clock and a capture around
 `src/phone.ts`: follow `adapters/hyperframes`. If it brings its own splat renderer, follow `adapters/playcanvas`:
 share the track and the two pass shaders, repeat nothing else, and find out first whether its sort repeats, whether
-it keeps colours above white, how it caps a splat's size, and whether depth of field can go into its splat shader.
+it keeps colors above white, how it caps a splat's size, and whether depth of field can go into its splat shader.

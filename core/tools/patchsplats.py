@@ -11,17 +11,18 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scene, blotch, reflections as R
 
 n = int(sys.argv[1]); x0, y0, x1, y1 = map(int, sys.argv[2].split(','))
+W, H = blotch.W, blotch.H
 img = blotch.frame_rgb(sys.argv[3] if len(sys.argv) > 3 else blotch.latest_master(), n)
-box = np.zeros((540, 960), bool); box[y0:y1, x0:x1] = True
+box = np.zeros((H, W), bool); box[y0:y1, x0:x1] = True
 mask = box & blotch.whitish(img)
 w = scene.world(min_op=0.05)
 U, V = scene.to_uv(w['x'], w['z'])
 keep, d, px, py = blotch.project(w, n)
 idx = np.nonzero(keep)[0]
-pix = np.floor(py).astype(np.int64) * 960 + np.floor(px).astype(np.int64)
-ok = (px >= 0) & (px < 960) & (py >= 0) & (py < 540)
-# 960x540 points are sparse; blend over 3x3 px cells so every cell has a full stack of splats
-cell = (np.floor(py / 3).astype(np.int64) * 320 + np.floor(px / 3).astype(np.int64))
+pix = np.floor(py).astype(np.int64) * W + np.floor(px).astype(np.int64)
+ok = (px >= 0) & (px < W) & (py >= 0) & (py < H)
+# Half-res points are sparse; blend over 3x3 px cells so every cell has a full stack of splats
+cell = (np.floor(py / 3).astype(np.int64) * ((W + 2) // 3) + np.floor(px / 3).astype(np.int64))
 inpatch = np.zeros(len(idx), bool); inpatch[ok] = mask.reshape(-1)[pix[ok]]
 cells = np.unique(cell[inpatch])
 sel = np.isin(cell, cells) & ok
@@ -58,6 +59,6 @@ if os.path.exists('tools/out/reflection_scan.npz'):
               f'{wt[c][found][mb > th].sum() / wt.sum():.0%} of the patch blend')
 nw = ~wh
 surf = (wt[nw, None] * w['col'][ii[nw]]).sum(0) / wt[nw].sum()     # what the surface itself contributes here
-print('  surface colour (non-white blend mean):', np.round(surf, 3), ' white mean:', np.round(w['col'][ii[c]].mean(0), 3))
+print('  surface color (non-white blend mean):', np.round(surf, 3), ' white mean:', np.round(w['col'][ii[c]].mean(0), 3))
 os.makedirs('tools/out/patches', exist_ok=True)
 np.savez(f'tools/out/patches/patch_{n}_{x0}.npz', idx=ii[c], surface=surf)

@@ -5,13 +5,16 @@
 // (the track's `film`) gets a link for every place's file, under the names the track gives them.
 //
 //   --track <file>       the camera track to render; default tools/out/track.json (node scripts/export-track.mts)
-//   --width <px>         output width; default 1920. The height follows at 16:9 unless --height is given
+//   --res <tier>         meter | preview | 1080p | 4K | 6K | 8K for the track's shape (default 1080p)
+//   --width <px>         output width; height follows the track's shape (default 16:9) unless --height is given
+//   --height <px>        output height; width follows the track's shape unless --width is given
 //   --mode final|meter   final = the delivered look (default); meter = no exposure, sharpening or grain (previews)
 //   --debug <k=v,...>    diagnostics (src/phone.ts EngineDebug), e.g. maxSh=0,clear=16711935,noDof=true
 //   --allow-software-gpu let the page draw on a software renderer instead of stopping ([hf-gpu])
 import { existsSync, linkSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { build } from "esbuild";
+import { heightForWidth, parseShape, parseSizeTier, shapeSize, widthForHeight } from "../src/shape.ts";
 
 const args = process.argv.slice(2);
 const opt = (name: string, def?: string) => {
@@ -25,11 +28,34 @@ const track = JSON.parse(readFileSync(trackPath, "utf8")) as {
   format: string;
   fps: number;
   frameCount: number;
+  shape?: unknown;
   film?: { places: { files: string[] }[] };
 };
 if (track.format !== "splat-walkthrough-track") throw new Error(`${trackPath} is not a camera track`);
-const width = Number(opt("--width", "1920"));
-const height = Number(opt("--height", String(Math.round((width * 9) / 16))));
+const shape = parseShape(track.shape);
+const resArg = opt("--res");
+const wArg = opt("--width");
+const hArg = opt("--height");
+let width: number;
+let height: number;
+if (resArg) {
+  if (wArg !== undefined || hArg !== undefined) throw new Error("pass either --res or --width/--height, not both");
+  [width, height] = shapeSize(shape, parseSizeTier(resArg));
+} else if (wArg !== undefined && hArg !== undefined) {
+  width = Number(wArg);
+  height = Number(hArg);
+} else if (wArg !== undefined) {
+  width = Number(wArg);
+  height = heightForWidth(shape, width);
+} else if (hArg !== undefined) {
+  height = Number(hArg);
+  width = widthForHeight(shape, height);
+} else {
+  [width, height] = shapeSize(shape, "1080p");
+}
+if (!(Number.isInteger(width) && width > 0 && Number.isInteger(height) && height > 0)) {
+  throw new Error(`invalid output size ${width}x${height}`);
+}
 const mode = opt("--mode", "final");
 if (mode !== "final" && mode !== "meter") throw new Error("--mode is final or meter");
 const debug = opt("--debug");

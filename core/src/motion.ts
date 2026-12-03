@@ -4,16 +4,17 @@
  *
  * Simulated at 240 Hz. Produces two camera orientations, like a real phone:
  *  - RAW:     the physical phone (body path + gait + hand wander + tremor + jolts)
- *  - VIRTUAL: what electronic image stabilisation (EIS) outputs — a zero-phase
- *             low-pass of RAW, bounded by the stabiliser's crop margin.
+ *  - VIRTUAL: what electronic image stabilization (EIS) outputs — a zero-phase
+ *             low-pass of RAW, bounded by the stabilizer's crop margin.
  * The renderer images the scene through VIRTUAL, but motion blur and rolling
  * shutter come from RAW (EIS can re-aim a frame, it cannot un-blur it).
  *
- * World (src/scene.json): metres, up = +Y, the lowest floor at y = 0.
+ * World (src/scene.json): meters, up = +Y, the lowest floor at y = 0.
  * Pure + deterministic (seeded) so any frame can be rendered independently.
  */
 import * as THREE from "three";
 import { roomToWorld, type Anchor } from "./room.ts";
+import * as BLOCKING from "./blocking.ts";
 import {
   BASE_SPEED,
   LENS_HFOV,
@@ -25,6 +26,7 @@ import {
   TURN_PEAK_DEG,
   type Target,
 } from "./blocking.ts";
+import { frameHFov, parseLensMode, parseShape, shapeSize, type LensMode, type Shape } from "./shape.ts";
 import { floorAt, floorSlopeAhead } from "./floor.ts";
 import { placesAlong } from "./places.ts";
 import AF_JSON from "./generated/afdepth.json" with { type: "json" };
@@ -33,7 +35,13 @@ const AF = AF_JSON as { fps: number; frames: number; checksum: number; depth: nu
 
 export const FPS = 30;
 export const SR = 240;
-// World (src/scene.json applied to the capture): metres, up = +Y, floor at y = 0.
+// Output shape and lens conversion from src/blocking.ts (defaults: "16:9", "diagonal" for older projects).
+const _blk = BLOCKING as { SHAPE?: unknown; LENS_MODE?: unknown };
+export const SHAPE: Shape = parseShape(_blk.SHAPE);
+export const LENS_MODE: LensMode = parseLensMode(_blk.LENS_MODE);
+export const FRAME_SIZE: [number, number] = shapeSize(SHAPE, "1080p");
+export const FRAME_HFOV: number = frameHFov(LENS_HFOV, FRAME_SIZE[0], FRAME_SIZE[1], LENS_MODE);
+// World (src/scene.json applied to the capture): meters, up = +Y, floor at y = 0.
 export const FLOOR_Y = 0;
 export const WORLD_UP = new THREE.Vector3(0, 1, 0);
 const DEG = Math.PI / 180;
@@ -504,7 +512,7 @@ const bodyYaw = new Float64Array(N);
 export const STEPS = steps;
 
 // ----------------------------------------------------------- heel strikes --
-// Each heel strike kicks the arm/phone, modelled as damped oscillators.
+// Each heel strike kicks the arm/phone, modeled as damped oscillators.
 const osc = (impulses: { i: number; a: number }[], hz: number, zeta: number) => {
   const out = new Float64Array(N);
   const w0 = 2 * Math.PI * hz;
@@ -564,7 +572,7 @@ const swayL = fbm(41, 3);
 const swayF = fbm(42, 3);
 
 // Operator re-framing: every few seconds they nudge the phone back toward the subject,
-// cancelling part of the accumulated drift with a quick, minimum-jerk correction.
+// canceling part of the accumulated drift with a quick, minimum-jerk correction.
 const corrections: { t: number; dy: number; dp: number; dur: number }[] = [];
 {
   let t = rand(1.2, 2.2);
@@ -673,7 +681,7 @@ const camZ = new Float64Array(N);
 
 // --------------------------------------------------------------------- EIS --
 // Zero-phase (forward-backward) Butterworth low-pass: phones buffer frames and
-// stabilise using future gyro samples, so the result has no lag.
+// stabilize using future gyro samples, so the result has no lag.
 const butterLP = (src: Float64Array, fc: number) => {
   const K = Math.tan((Math.PI * fc) / SR);
   const q = Math.SQRT1_2;
@@ -705,7 +713,7 @@ const butterLP = (src: Float64Array, fc: number) => {
   b.reverse();
   return b;
 };
-const MARGIN = 3.2 * DEG; // stabiliser crop margin
+const MARGIN = 3.2 * DEG; // stabilizer crop margin
 const softClamp = (d: number) => MARGIN * Math.tanh(d / MARGIN);
 const stab = (raw: Float64Array, fc: number) => {
   const lp = butterLP(raw, fc);
@@ -748,11 +756,11 @@ const critFollow = (src: ArrayLike<number>, wn: number) => {
   }
   return out;
 };
-// Continuous centre autofocus, as a phone films. The older model focused on each look's subject point and only
-// switched half-way through a turn, so the centre was soft in ~22% of frames ([focus]). The target is
-// the measured distance to what is at the centre of the frame (tools/afdepth.py -> src/generated/afdepth.json):
-// gaps (no hit within 30 m) are filled from their neighbours, a 0.3 s median removes things that only flick past
-// the centre (rail posts, door jambs), and the follow racks it like an autofocus (critically damped in dioptres).
+// Continuous center autofocus, as a phone films. The older model focused on each look's subject point and only
+// switched half-way through a turn, so the center was soft in ~22% of frames ([focus]). The target is
+// the measured distance to what is at the center of the frame (tools/afdepth.py -> src/generated/afdepth.json):
+// gaps (no hit within 30 m) are filled from their neighbors, a 0.3 s median removes things that only flick past
+// the center (rail posts, door jambs), and the follow racks it like an autofocus (critically damped in dioptres).
 // The file must match the current camera (frame count and pose checksum); otherwise focus falls back to the subject
 // points, and FOCUS_SOURCE says so (export-timeline prints it).
 const FOCUS_WN = 8;
@@ -767,7 +775,7 @@ let poseSum = 0;
 for (let f = 0; f < camFrames; f++) poseSum += camAtFrame(camX, f) + camAtFrame(camY, f) + camAtFrame(camZ, f);
 const afValid = AF.frames === camFrames && Math.abs(AF.checksum - poseSum) < 0.05;
 export const FOCUS_SOURCE = afValid
-  ? "centre autofocus (src/generated/afdepth.json)"
+  ? "center autofocus (src/generated/afdepth.json)"
   : `subject points: afdepth.json is stale (frames ${AF.frames} vs ${camFrames}, checksum ${AF.checksum} vs ${poseSum.toFixed(2)}); run tools/afdepth.py`;
 const focusTarget = (() => {
   if (!afValid) return focusRaw;
@@ -807,7 +815,7 @@ const focusDist = critFollow(
 // ([dof-strength]), and more where a poorly captured background should melt into bokeh.
 // Blur from a lens grows with D/f, so one fixed pupil blurs close-ups heavily and far subjects hardly at all (40 mm
 // was strong on a subject at 0.9 m and invisible on one at 3.6 m). The pupil therefore scales
-// with the focus distance, 40 mm per metre, kept to 35-130 mm: about the same background blur at any distance.
+// with the focus distance, 40 mm per meter, kept to 35-130 mm: about the same background blur at any distance.
 // Per-subject boosts (PUPIL_BOOST_MM, by look target; scene-specific) raise the target. The pupil eases toward one combined target (critically damped,
 // ~1 s), so moving onto a boosted subject opens it smoothly instead of dipping first.
 const PUPIL_PER_M = 40;
@@ -850,7 +858,7 @@ export const virtYawAt = (t: number) => lerpArr(virtYaw, t);
 export const speedAt = (t: number) => lerpArr(V, t);
 // the place the walker's feet are in (src/places.ts placesAlong): 0 in a film of one place
 export const bodyPlaceAt = (t: number) => placeAtS(lerpArr(S, t));
-// metres from the lens to what the phone is focused on, and the lens's entrance pupil in mm (depth of field)
+// meters from the lens to what the phone is focused on, and the lens's entrance pupil in mm (depth of field)
 export const focusAt = (t: number) => lerpArr(focusDist, t);
 export const pupilAt = (t: number) => lerpArr(pupilMm, t);
 
@@ -887,7 +895,11 @@ export const timelineForTools = () => ({
     };
   }),
   taps: [0, tapEnd / SR],
-  hfov: LENS_HFOV, // the lens's horizontal field of view, degrees (src/blocking.ts)
+  shape: SHAPE,
+  size: FRAME_SIZE,
+  hfov: FRAME_HFOV, // effective horizontal field of view for this shape, degrees (src/shape.ts)
+  lensFov: LENS_HFOV, // configured 16:9 lens angle, degrees (src/blocking.ts LENS_HFOV)
+  lensMode: LENS_MODE,
   ...(TURN_CAP !== 30 ? { turnCap: TURN_CAP } : {}), // this film's turn cap, when it is not the usual 30
   subjects: SUBJECTS,
 });

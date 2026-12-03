@@ -35,7 +35,8 @@ ff.option(ap, "--no-brand", action="store_true")
 a = ap.parse_args()
 ff.start()
 res = a.res
-mbps = {"4K": 80, "6K": 120, "8K": 160}[res]
+base_mbps = {"4K": 80, "6K": 120, "8K": 160}[res]
+base_px = {"4K": 3840 * 2160, "6K": 6144 * 3456, "8K": 7680 * 4320}[res]
 base = f"{ff.NAME}_{a.version}_" if a.version else f"{ff.NAME}_"
 master = f"out/{base}master_{res.lower()}.mp4"
 brand = f"out/{base}brand_{res.lower()}.mov"
@@ -62,6 +63,9 @@ if not a.skip_render:
                "--pixel-format=yuva444p10le", "--image-format=png")
 
 walk_frames = ff.frames(master, "v")
+mw, mh = ff.video_size(master)
+# Scale target bitrate by pixel area relative to 16:9 at the same tier (16:9 and 9:16 match 80/120/160 Mbit/s).
+mbps = max(20, round(base_mbps * (mw * mh) / base_px))
 if a.no_brand:
     pin = ["-i", master]
     pic = "[0:v]format=yuv420p"
@@ -73,7 +77,7 @@ else:
     pic = (f"[0:v]tpad=stop_mode=clone:stop_duration={ff.num(card_s)}[w];[1:v]format=yuva444p10le[b];"
            "[w][b]overlay=format=auto:eof_action=pass,format=yuv420p")
 ai = 1 if a.no_brand else 2
-print(f"picture: walk {walk_frames} frames, film {film_frames} frames")
+print(f"picture: {mw}x{mh}, walk {walk_frames} frames, film {film_frames} frames, target {mbps} Mbit/s")
 v = ["-c:v", "libx264", "-profile:v", "high", "-preset", "slow", "-pix_fmt", "yuv420p",
      "-b:v", f"{mbps}M", "-maxrate", f"{round(mbps * 1.25)}M", "-bufsize", f"{mbps * 2}M", "-g", "15",
      "-keyint_min", "15", "-sc_threshold", "0", "-bf", "2",

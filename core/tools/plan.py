@@ -1,11 +1,11 @@
-"""Route-planning map: floor colour, obstacles, clearance contours (world x/z grid).
+"""Route-planning map: floor color, obstacles, clearance contours (world x/z grid).
 
 Writes tools/out/clearance.npz (used by qa.py, roomplan.py) and tools/out/plan.png.
 Obstacles = anything 0.25-2.2 m above the floor UNDER IT (src/generated/floor.json: the level, tread or floor it stands
 on), so the stepped floor itself is never an obstacle: furniture, railings, walls.
 usage: python -I tools/plan.py [X0,X1,Z0,Z1] [--place <name|index>]   (default extent: the floor map's)
   --place: in a film of several places, the place to map, in its own frame; its files are tools/out/clearance_<k>.npz
-  and plan_<k>.png. A place without a floor map needs the box: give the walked area, a few metres wider.
+  and plan_<k>.png. A place without a floor map needs the box: give the walked area, a few meters wider.
 """
 import sys, os
 import numpy as np
@@ -17,7 +17,7 @@ import stairs
 
 FL, FH = stairs.load_floor()
 if len(sys.argv) <= 1 and FL['nx'] == 0:
-    sys.exit('no floor map for this place: give the box to map, X0,X1,Z0,Z1 (its own frame, metres)')
+    sys.exit('no floor map for this place: give the box to map, X0,X1,Z0,Z1 (its own frame, meters)')
 X0, X1, Z0, Z1 = (map(float, sys.argv[1].split(',')) if len(sys.argv) > 1 else
                   (FL['x0'], FL['x0'] + FL['nx'] * FL['res'], FL['z0'], FL['z0'] + FL['nz'] * FL['res']))
 RES = 0.05

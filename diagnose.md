@@ -20,13 +20,13 @@ row names, not the whole file.
 | "short", "sub five foot", "child's height" | `node scripts/camheight.mts` | lens median below 1.6 m | `EYE_HEIGHT 1.70` / `PHONE_DROP 0.06` | `[height]` |
 | "too fast side to side", "pans too quick" | `tools/turncheck.py <timeline> <approved timeline>` | turns tuned to ~50°/s | `PEAK_PAN` 30°/s; re-block holds and dwells; let the video run longer | `[turn-speed]` |
 | "abruptly comes to a halt", "robotic" at a stop or lean | `turncheck.py` (lens acceleration) and the picture motion around the stop | the old clamped speed loop; dolly-fast leans | ease-out braking (`BRAKE_S`); leans 1.4–1.5 s | `[stops]` |
-| "missing focus", "nothing is in focus", "the object isn't sharp" (with depth of field) | `tools/focuscheck.py --band <FOCUS_BAND>` | focus on subject points, switching mid-turn | centre autofocus (`afdepth.py`) | `[focus]` |
+| "missing focus", "nothing is in focus", "the object isn't sharp" (with depth of field) | `tools/focuscheck.py --band <FOCUS_BAND>` | focus on subject points, switching mid-turn | center autofocus (`afdepth.py`) | `[focus]` |
 | "the surround is sharp but the object isn't", "focus could be deeper on the picture" | stills at the times given | a physical lens's ±10% sharp zone | `FOCUS_BAND` 0.2 | `[focus-band]` |
-| "depth of field isn't strong enough" | stills at 3 pupil sizes, close-up and far | a fixed pupil (blur ∝ D/f) | pupil 40 mm per metre of focus, 35–130 mm | `[dof-strength]` |
+| "depth of field isn't strong enough" | stills at 3 pupil sizes, close-up and far | a fixed pupil (blur ∝ D/f) | pupil 40 mm per meter of focus, 35–130 mm | `[dof-strength]` |
 | "hide that poorly captured area in bokeh" | stills with the boost at 2–3 strengths | the capture's limit | a per-look pupil boost (160 mm on a sign) | `[dof-strength]` |
 | "not intentional", "robotic", "drone-like" | contact sheet of the stops | an unmotivated route | re-block around subjects | `[intent]` |
 | "moving laterally", "small field of view", "turn around to show the entirety of the space" | contact sheet of the whole walk: how many seconds show the whole space, how many track along rows or walls | a route along the edge; a 64° lens; no turn round until the end | route through the middle; a full turn mid-route; a 90° lens | `[showcase-views]` `[lens]` |
-| "did you do any research for the branding or logo?" | compare titles and end card with the place's or organisation's own site (logo, colours, fonts) | a placeholder | rebuild on their brand system; ask for vector logos | `[brand-research]` |
+| "did you do any research for the branding or logo?" | compare titles and end card with the place's or organization's own site (logo, colors, fonts) | a placeholder | rebuild on their brand system; ask for vector logos | `[brand-research]` |
 | "boring" at a counter or table | stills at the stop | looking down at a plain surface | stay at eye level | `[eye-level]` |
 | "did you offset the start?", "the start looks different" | `vidqa --ref` against the approved master, frames 0–60 | rarely an offset; usually holes or a changed setting | depends on the cause | `[pixel-radius]` |
 | "water drop", "ringing", "metal" steps | `stepcheck.py` | too few undamped modes | dense, damped modes or noise contact | `[steps-pitchless]` |
@@ -35,13 +35,13 @@ row names, not the whole file.
 | an accent on one line | `accent.py` on that line vs the approved lines | the context text | retake that line without context | `[accent]` |
 | a word misheard or mispronounced | Whisper / `vocheck` | pronunciation | respell or rephrase | `[whisper]` |
 | red fringe on the subtitles | `subred.py`; check on YouTube | 4:2:0 chroma bleed | paler yellow, if it shows on YouTube | `[subs-fringe]` |
-| colours off, reds or greens shifted | `vidqa` tags; was the master rendered in BT.709? | BT.601 render | `setColorSpace("bt709")` | `[colorspace]` |
+| colors off, reds or greens shifted | `vidqa` tags; was the master rendered in BT.709? | BT.601 render | `setColorSpace("bt709")` | `[colorspace]` |
 | warm highlights blown, exposure pumping | `clipcheck.py` | auto-exposure on an HDR-merged capture | fixed exposure | `[exposure]` |
 | end cut off, last tap missing, last frame missing | `vidqa` (silence runs, frame count) | sidechain tail, or short audio | `apad` and trim | `[sidechain-tail]` `[audio-length]` |
 | text on a sign is garbled | stills at 1–2 m | the capture's limit | don't dwell on it | `[garbled-text]` |
 | a flash, a jump or a black frame as a portal opens or at the step through it | `popcheck.py <master>`, then stills of the frames it names | a place drawn before its sort settled, or the wrong place for that frame | check `portalcheck.mts`; render with fewer tabs; compare the frame rendered alone | `[portal-through]` `[pure-time]` |
 | "the sky glows", "the windows bloom" in a film with effects | a still with every effect idle, with and without `debug.noGlow` | the glow's key is below the capture's own whites | raise `FX_LOOK.glowKey` until the two match | `[glow-key]` |
-| "the night looks grey", "washed out"; "the snow isn't cold" | was the exposure metered with the effects in? | the metering render drew the effects | meter with `debug.noFx`, then re-render | `[fx-meter]` |
+| "the night looks gray", "washed out"; "the snow isn't cold" | was the exposure metered with the effects in? | the metering render drew the effects | meter with `debug.noFx`, then re-render | `[fx-meter]` |
 | what an effect moves "steps", "crawls" or "shimmers" | `node scripts/fxcheck.mts` (how far the lens is from the origin) | 16-bit splat positions far from the world's origin | `"extSplats": true` in `src/scene.json` | `[fx-precision]` |
 | an effect looks like "static", "confetti", "noise" | stills at three moments | each splat scattered by its own random numbers | move the place as one thing | `[fx-coherent]` |
 | snow, sparks or motes "come in from one side", "like a curtain" | a still half-way through the effect's start | one hash used for a splat's place and for its timing | give each its own hash | `[fx-hash]` |
@@ -50,7 +50,7 @@ row names, not the whole file.
 | the ring or its sparks differ between two renders, or jump | the same frame rendered alone and inside a run | something that depends on the previous frame | make it a function of the frame's time and the portal's clock | `[pure-time]` |
 | the frame "burns out", goes white near the ring | stills of the nearest pass; how far is the route from the rim? | bright points close to the lens and far out of focus, stacked edge-on | pass at 1.5 m or more from the rim | `[glow-near]` |
 | lamps, sky or white type glow that should not | a frame with no ring lit, with and without `debug.noGlow` | the capture's own whites are above the glow's key | raise `glowKey`, and `emberGain` with it | `[glow-key]` |
-| "not creative-looking enough", "looks like an overlay", "generic" | stills of what is seen through the ring and of what the film ends on | a bare disc; a view of nothing in particular | build the effect from splats; look at things a stranger recognises; walk round the back | `story.md` 11–12 |
+| "not creative-looking enough", "looks like an overlay", "generic" | stills of what is seen through the ring and of what the film ends on | a bare disc; a view of nothing in particular | build the effect from splats; look at things a stranger recognizes; walk round the back | `story.md` 11–12 |
 | "I didn't notice the sound change" when the walker steps through | `bedcheck.py` (the largest change in any octave at each crossing), then `audio.py`'s table for which layer is on top | an effect louder than both places' beds, or two beds that differ only in level | effect under the beds; the beds differ in spectrum | `[place-sound]` |
 | a person is visible who should not be | locate them in 3D (two clean views), project them into every frame, and crop at full size where they come closest | a look or a turn that sweeps past where they stand | turn round by the other side; move the stop | `[frozen-people]` |
 | a dark shape that might be a person | views of the spot from two other angles and from above; then hide splats in distance slabs along the sight line to see what it is made of | often not a person: metalwork, a post or a shadow seen end-on | identify it before reporting it; if it is a person, the row above | `[frozen-people]` |
@@ -61,7 +61,7 @@ When nothing matches, use superpowers:systematic-debugging:
 1. Reproduce at the exact frame, in a 1080p final still.
 2. Isolate with debug props: `maxSh`, `clear` and `ply`.
 3. Then fix.
-Afterwards, add the case to this table and to the lessons (the topic's file in `lessons/`, and its line in
+Afterward, add the case to this table and to the lessons (the topic's file in `lessons/`, and its line in
 `lessons.md`).
 
 ## Baked reflections: the procedure (scan 2, v8)
@@ -73,7 +73,7 @@ SKILL.md, Commands). The tools `blotch.py`, `patchsplats.py` and `reflections.py
 - The "patch list" is simply every `tools/out/patches/patch_<frame>_<x0>.npz` file. `reflections.py` rebuilds
   the clean PLY from the original and all of them. Keep the patches of earlier fixes (deleting them undoes those
   fixes), and remove only test or mistaken ones.
-- `blotch.whitish()` (pixels) and `reflections.whitish()` (splat colours) define "reflection-coloured". Both
+- `blotch.whitish()` (pixels) and `reflections.whitish()` (splat colors) define "reflection-colored". Both
   were tuned on white highlights over a dark glossy surface. A firelight reflection on wood may be orange, so adjust both
   to the blotch you see.
 
@@ -82,7 +82,7 @@ SKILL.md, Commands). The tools `blotch.py`, `patchsplats.py` and `reflections.py
    - Overlay a grid and read off a pixel box in 960×540 coordinates. Keep the box tight to the blotch: a wide
      box picks up nearby highlights.
 2. **Run two debug renders of those frames:**
-   - `debug: { maxSh: 0 }` (base colour only). If the blotch is still there, it is not view-dependent.
+   - `debug: { maxSh: 0 }` (base color only). If the blotch is still there, it is not view-dependent.
    - `debug: { clear: 0xff00ff }`. If the blotch stays white, it is opaque splats, not a hole.
 3. **Depth profile:** `python -I tools/blotch.py <frame> x0,y0,x1,y1`. A baked reflection shows as whitish
    splats on, and 0.2–1.8 m behind, a thin, partly transparent surface (40–60% coverage).
@@ -92,17 +92,17 @@ SKILL.md, Commands). The tools `blotch.py`, `patchsplats.py` and `reflections.py
      take about 6 spread from the first frame the blotch is visible to the last, including the most oblique.
      Read the box off a still for each one.
    - It computes front-to-back blend weights in 3×3-pixel cells. It keeps the white splats that actually
-     contribute (weight > 0.01), plus the surface colour from the non-white splats at the same pixels.
+     contribute (weight > 0.01), plus the surface color from the non-white splats at the same pixels.
    - It saves `tools/out/patches/*.npz`.
    - Don't select by distance from the surface plane: the white splats sit behind it.
    - Don't test visibility with point-projected splats: thin surfaces never register as opaque.
-5. **Recolour:** `python -I tools/reflections.py --write`.
+5. **Recolor:** `python -I tools/reflections.py --write`.
    - It takes the union of all the patches.
-   - Their DC colour becomes the median of the per-view surface colours, with
+   - Their DC color becomes the median of the per-view surface colors, with
      `f_dc = (c − 0.5) / 0.28209479`, and every `f_rest_*` is zeroed.
    - It writes `<ply>_clean.ply` next to the original. Delete the `public/scene.ply` link and hard-link the clean
      file in its place. Never write into `public/scene.ply` itself: it is the original `[ply-copy]`.
-   - Don't delete the splats (black shows through). Don't use neighbour colours (they are reflections too).
+   - Don't delete the splats (black shows through). Don't use neighbor colors (they are reflections too).
    - Optional check before writing (untried): copy the PLY into `public/tinted.ply` with the selected splats'
      DC set to pure red, and render the stills with `debug: { ply: "tinted.ply" }`.
 6. **Verify.**

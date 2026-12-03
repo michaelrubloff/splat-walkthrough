@@ -98,7 +98,7 @@ function buildFxGlow(
   });
   const passes: pc.RenderPass[] = [bright];
   for (const spread of PORTAL_GLOW.spreads) {
-    const step = (spread * refTex.height) / PORTAL_GLOW.unitDivisor;
+    const step = (spread * Math.min(refTex.width, refTex.height)) / PORTAL_GLOW.unitDivisor;
     passes.push(
       quad("fxBlurH", PORTAL_BLOOM_BLUR_FRAG, b, { tex: a.colorBuffer, dir: [step / w, 0] }),
       quad("fxBlurV", PORTAL_BLOOM_BLUR_FRAG, a, { tex: b.colorBuffer, dir: [0, step / h] }),
@@ -112,7 +112,7 @@ function buildFxGlow(
 
 /**
  * Load capture (preserving PLY vertex order when effects run), optional sky file, and procedural splat sets
- * (snow flakes and night stars). Caches world centres and world max scales once at load (PLAN.md 3.2).
+ * (snow flakes and night stars). Caches world centers and world max scales once at load (PLAN.md 3.2).
  */
 export async function buildFxScene(
   app: pc.AppBase,
@@ -188,7 +188,7 @@ export async function buildFxScene(
       }
     }
 
-    // Seed procedural splats at the capture's world centre so idle/skipped splats never expand sorter bounds.
+    // Seed procedural splats at the capture's world center so idle/skipped splats never expand sorter bounds.
     const seedCenter = model.transformPoint(capRes.aabb.center.clone());
     const seed: [number, number, number] = [seedCenter.x, seedCenter.y, seedCenter.z];
 

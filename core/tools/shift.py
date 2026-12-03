@@ -4,7 +4,9 @@ import sys, subprocess
 import numpy as np
 
 src, n0, cnt = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-W, H = 1920, 1080
+sz = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height',
+                     '-of', 'csv=p=0:s=x', src], capture_output=True, text=True, check=True).stdout.strip()
+W, H = map(int, sz.splitlines()[0].split('x'))
 raw = subprocess.run(['ffmpeg', '-loglevel', 'error', '-i', src, '-vf', f"select='between(n\\,{n0}\\,{n0 + cnt - 1})'",
                       '-fps_mode', 'vfr', '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], capture_output=True, check=True).stdout
 f = np.frombuffer(raw, np.uint8).reshape(-1, H, W).astype(np.float64)

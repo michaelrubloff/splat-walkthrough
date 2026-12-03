@@ -18,16 +18,19 @@ tools/hf_render.py     export the track, build, render, check, tag BT.709: the o
 hyperframes/           generated; never edit it, never commit it (it holds a link to the scan and HyperFrames' state)
 ```
 
+The track takes its shape and lens from `src/blocking.ts`. Use a named size such as `--res 4K` to keep that
+shape. At 9:16 the default master is 1080×1920 and 4K is 2160×3840. The upright 4K comparison used a 15-frame clip. Square and 4:5 framing were checked with one still each.
+
 ## Commands (run in the project folder; 30 fps; masters are BT.709)
 
-    python -I tools/hf_render.py --out tools/out/pv.mp4 --width 640 --mode meter --crf 20       # internal preview only
+    python -I tools/hf_render.py --out tools/out/pv.mp4 --res preview --mode meter --crf 20       # internal preview only
     python -I tools/vsheet.py tools/out/pv.mp4 tools/out/pv.png 1.0 0 <seconds>                # contact sheet, 1 s step
     python -I tools/hf_render.py --out out/<name>_master_v<N>.mp4                               # 1080p final master (CRF 12)
     python -I tools/hf_render.py --out out/f<frame> --frames <frame>-<frame> --png              # a 1080p final still
     python -I tools/hf_render.py --out out/<name>_shot.mp4 --frames 345-464                     # a stretch of the walk
-    python -I tools/hf_render.py --out tools/out/meter.mp4 --width 320 --mode meter             # metering pass for tools/exposure.py
+    python -I tools/hf_render.py --out tools/out/meter.mp4 --res meter --mode meter             # metering pass for tools/exposure.py
                                                                   # a film with effects: add --debug-opts noFx=true
-    python -I tools/hf_render.py --out out/<name>_v<N>_master_4k.mp4 --width 3840 --crf 10  # native 4K master (6144, 7680 for 6K, 8K)
+    python -I tools/hf_render.py --out out/<name>_v<N>_master_4k.mp4 --res 4K --crf 10  # native 4K master (use --res 6K or --res 8K for larger tiers)
 
 - Diagnostics: `--debug-opts maxSh=0`, `clear=16711935` (magenta behind the splats), `noDof=true`, `minAlpha=<n>`,
   `noGlow=true` (a film without its bloom, `[glow-key]`), `noFx=true` (a film without its effects: add it to the

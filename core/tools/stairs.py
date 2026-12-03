@@ -34,7 +34,7 @@ def floor_at(f, h, x, z):
 
 def risers(d, y, jump=0.06, merge=0.08, side=0.08):
     """Riser positions along a sampled profile (nearest-cell floor, so edges are sharp jumps). Jumps closer than `merge`
-    form one edge; its rise is the median tread level `side` metres after it minus the one before it. Edges rising less
+    form one edge; its rise is the median tread level `side` meters after it minus the one before it. Edges rising less
     than `jump` are noise. Returns [(position, rise)], rise signed (+ = up along the line)."""
     step = d[1] - d[0]
     n = max(1, int(round(side / step)))
@@ -119,7 +119,7 @@ def smooth(a, k):
 
 def edge_distance(f, h, px, pz, i, reach=0.3):
     """Distance, along the walked line (the body path px, pz around frame i), from the body at frame i to the nearest
-    riser edge within `reach` metres either way, or inf. Measured along the route, as motion.ts plans footfalls; a
+    riser edge within `reach` meters either way, or inf. Measured along the route, as motion.ts plans footfalls; a
     straight tangent would cut the curve where a stepped route bends near its first step."""
     seg = np.hypot(np.diff(px), np.diff(pz))
     s = np.concatenate([[0.0], np.cumsum(seg)])

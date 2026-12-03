@@ -5,11 +5,18 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
 
 ## Review
 
-- **[review-1080] Never send the 640×360 Preview.** Scan 2 motion review.
+- **[review-1080] Never send the 640×360 Preview as the film to approve.** Scan 2 motion review.
   - The reviewer asked, "the video looks out of focus?" The 360p preview had been upscaled on a large screen.
   - Rule: send 1080p `Walkthrough` renders in final mode (`--props=tools/props_noaudio.json`). Preview is
-    only for internal contact sheets, and never goes out.
+    a draft: it goes out only as the route check, labeled as one (`[route-check]`).
   - *Enforced: habit; `vidqa` prints the resolution.*
+- **[route-check] Show the draft before the 1080p render.** A tester's first film, 2026-12-03.
+  - The first thing the user saw was the finished 1080p render. A wrong route or a wrong subject costs a whole
+    render and a review round to find out, and a first-time user has committed to it before seeing anything.
+  - Rule: before the 1080p render, send the contact sheet and the draft clip, and say with them that they are a
+    low-cost draft for route, stops and framing only, soft on purpose, and that sharpness, focus and motion are
+    judged on the 1080p film. The motion gate stays at 1080p: a sheet shows no turn speed, sway or focus pull.
+  - *Enforced: habit (SKILL.md, Stage 2).*
 - **[send-cap] 30 MiB per file.**
   - The file-send channel accepts at most 30 MiB per file (adjust to yours). `tools/share.py` makes a two-pass copy at 28 MiB.
   - The reviewer accepted 84 s at about 2.7 Mbit/s. A video much longer than about 100 s drops below that, so send

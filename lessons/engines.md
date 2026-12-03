@@ -24,7 +24,7 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
   - *Enforced: habit (SKILL.md, Stage 6).*
 - **[engine-track] Every engine draws from one sampler.** HyperFrames adapter, 2026-11-17.
   - The timeline that the checks read (`tools/out/timeline.json`) cannot drive a renderer: it has one sample per
-    frame, at the frame's start. The picture needs the stabilised camera at mid-readout (6 ms later) and 16 raw
+    frame, at the frame's start. The picture needs the stabilized camera at mid-readout (6 ms later) and 16 raw
     orientations across the readout and exposure, for rolling shutter and motion blur.
   - Rule: `frameInputs` (`src/track.ts`) is the only code that samples the walker model for a frame. An engine calls
     it live or reads `tools/out/track.json` (`scripts/export-track.mts`); it never re-derives the camera. The track
@@ -33,7 +33,7 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
     its `Walkthrough.tsx`, and the exporter reads them there).
   - The two routes agree to about 1e-14, not to the bit: JSON keeps every number exactly, but Node (the exporter) and
     Chrome (a live engine) evaluate the walker model to slightly different doubles. In pictures that is nothing, or
-    one colour value one level apart in a rare frame (`[hf-match]`). Engines that must match bit for bit have to take
+    one color value one level apart in a rare frame (`[hf-match]`). Engines that must match bit for bit have to take
     the camera the same way.
   - *Enforced: preflight (`[hf-track]`, and `[engine-track]` in a PlayCanvas project); `hf_render.py` and
     `pc_render.py` export the track before every render.*

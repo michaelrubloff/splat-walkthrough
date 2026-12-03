@@ -47,7 +47,7 @@ def link(src, name):
 
 
 def reach(path):
-    """How far from its origin a sky capture's splats lie, metres: the 99.9th percentile, and how near the dome
+    """How far from its origin a sky capture's splats lie, meters: the 99.9th percentile, and how near the dome
     comes (the 0.1th)."""
     off, props, n = scene.read_ply_header(path)
     d = np.memmap(path, dtype=np.float32, mode='r', offset=off, shape=(n, len(props)))

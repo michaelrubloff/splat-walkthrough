@@ -35,7 +35,7 @@ same files.
 - **The voice venv** (`.venv-tts`) is linked as a junction on Windows, as before, and as a symbolic link on macOS and
   Linux. Its Python is `.venv-tts/Scripts/python` on Windows and `.venv-tts/bin/python` elsewhere; the voice tools'
   usage lines give both.
-- **Temporary files** (the two-pass logs) go to a temporary folder from Python's `tempfile`, removed afterwards.
+- **Temporary files** (the two-pass logs) go to a temporary folder from Python's `tempfile`, removed afterward.
 - **Subtitles.** The font is a system font chosen by system in `tools/subs.py`: Segoe UI Semibold on Windows (as
   before), Helvetica Neue Medium on macOS, DejaVu Sans on Linux. The burn-in points libass at the Windows fonts
   folder on Windows only; on macOS and Linux libass finds system fonts itself. Make the subtitles and burn them in
@@ -57,7 +57,7 @@ same files.
   for burned-in subtitles (item 7). `INSTALL-mac.md` has the steps. Homebrew's `node` is newer than the Node 24 the
   renders were proved on; `tools/check_env.py` accepts 22.18 or newer in the 22 line, or 24 or newer.
 - `python3.12 tools/setup.py` (`--voice` for the voice tools). It makes `~/splat-venv` (and `~/splat-tts-venv`) with
-  Python 3.12, installs the packages, and writes both into `projects.local.md` as `venv:` and `tts-venv:`. Claude
+  Python 3.12, installs the packages, and writes both into `projects.local.md` as `venv:` and `tts-venv:`. The agent
   runs every tool with `~/splat-venv/bin/python` written out, so nothing is activated and no other Python (Apple's,
   Homebrew's newest, conda's) is picked up by accident. One Python for both: kokoro-onnx does not install on 3.14
   or newer.
@@ -98,7 +98,7 @@ answers from both runs.
 8. **The subtitle font.** That libass finds "Helvetica Neue Medium" by that name through CoreText, and how the
    subtitles then look. The line breaks were tuned for Segoe UI; another font is a little wider or narrower.
 9. **The voice venv.** That kokoro-onnx, onnxruntime and faster-whisper install and run on Apple Silicon, and that a
-   venv works through the `.venv-tts` symbolic link. No voice was synthesised there.
+   venv works through the `.venv-tts` symbolic link. No voice was synthesized there.
 10. **`new_scan.py` on APFS.** The hard link, the symbolic link for the venv, and the stop when the scan is on
     another volume. On Windows the stop was tested by simulating the error, since the test machine has one volume.
 11. **A case-sensitive volume.** File names were checked by script, not by running there.
@@ -165,7 +165,7 @@ and the one-place six-effect film. All nine passed shot QA, every test step exit
 
 | GPU check | Measured on the Mac |
 |---|---|
-| `fxmath-check` | Maximum local error 5.4e-5 m. Star-centre errors were 2.9e-4 m tangential and 1.3e-4 m radial. The corresponding D3D11 tangential error was 2.5e-2 m. |
+| `fxmath-check` | Maximum local error 5.4e-5 m. Star-center errors were 2.9e-4 m tangential and 1.3e-4 m radial. The corresponding D3D11 tangential error was 2.5e-2 m. |
 | `portalmath-check` | Maximum error 1.18e-4 m. All 8,572 peel splats skipped by the CPU had zero alpha on the GPU. |
 
 Every saved Mac still was compared with its Windows counterpart from the same build and inputs.
@@ -186,6 +186,7 @@ The Mac started with about 13 GB of disk free and 11.6 GB of swap already in use
 
 ### Not yet checked on a Mac
 
+- The 9:16, 1:1 and 4:5 walks and their delivery tools. All output-shape tests so far ran on Windows.
 - The nine-film suite at 1920×1080 or 4K, and renders at 6K or 8K. The November 1080p result
   covered 60 frames of a single small capture in each engine.
 - Intel Macs, Macs with less than 16 GB under load, the largest capture pair that fits in memory,
@@ -230,7 +231,7 @@ and unpack into a new or empty skill folder. If it is already unpacked there, st
 Use the prerequisites in `INSTALL-mac.md` (Python 3.12, Node, npm, ffmpeg and ffprobe).
 Setup and the test run from the extracted files without a Git checkout.
 
-Choose two distinct small, level captures in metres with visible detail ahead of the origin along +X.
+Choose two distinct small, level captures in meters with visible detail ahead of the origin along +X.
 Substitute their paths in the last command. Keep the new output folder on the captures' volume for
 the hard links. A previous survey can supply the coordinate frames with `--survey scene.json`
 (first place at the top level, second in `places[0]`). The test supplies the walk and effect clocks.
@@ -263,8 +264,8 @@ wall times, renderer reports, the PlayCanvas exposure curve, sheets, stills and 
   copies, the type, timeline, track, portal, effects and preflight checks, and settled sorts in
   PlayCanvas and HyperFrames. Look for ANGLE Metal from each film and the PlayCanvas meter.
 - The PlayCanvas project runs `fxmath-check` and `portalmath-check` on the Mac's own GPU. Both must
-  report ANGLE Metal and PASS. The effects check compares CPU and GPU centres for visible and invisible
-  splats. Its visible local/radial limit is 0.001 m. The star sort-centre tangential limit is 0.040 m
+  report ANGLE Metal and PASS. The effects check compares CPU and GPU centers for visible and invisible
+  splats. Its visible local/radial limit is 0.001 m. The star sort-center tangential limit is 0.040 m
   at 400 m radius. Metal's `asin` may differ from D3D11's. Keep the measured errors and the original limits.
 - Open the sheets and stills. In each portal film look for the opening peel, the second capture inside
   the disc, foreground occlusion where geometry permits, and continuity at the crossing. In **each**

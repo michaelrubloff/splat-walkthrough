@@ -24,7 +24,7 @@ const RIM = 0.7; // the lens passes within this share of the radius
 // bright points, far out of focus and stacked edge-on, spread into a white band ([glow-near])
 const look = PORTAL_LOOK as PortalLook | null; // (a film may declare it as plain null)
 const ROUND = look && look.glow > 0 ? 1.5 : 0.45;
-const DISAGREE_S = 1.5; // the lens leads the feet through the disc by about a third of a metre
+const DISAGREE_S = 1.5; // the lens leads the feet through the disc by about a third of a meter
 
 let bad = 0;
 const failAll = (m: string) => {
@@ -63,7 +63,7 @@ PORTALS.forEach((p, i) => {
   for (const c of through) {
     const r = radiusAt(i, c.t);
     console.log(
-      `  through at ${c.t.toFixed(2)} s: lens ${c.off.toFixed(2)} m from the disc's centre (limit ${(RIM * p.radius).toFixed(2)}), ring radius ${r.toFixed(2)} m of ${p.radius}`,
+      `  through at ${c.t.toFixed(2)} s: lens ${c.off.toFixed(2)} m from the disc's center (limit ${(RIM * p.radius).toFixed(2)}), ring radius ${r.toFixed(2)} m of ${p.radius}`,
     );
     if (c.off > RIM * p.radius) fail("the lens passes too near the rim");
     if (r < 0.999 * p.radius) fail("the ring is not fully open at the crossing");
@@ -74,10 +74,10 @@ PORTALS.forEach((p, i) => {
     const here = placeAt(c.t - 1e-3);
     if (radiusAt(i, c.t) < 0.02 || (here !== p.from && here !== p.to)) continue; // shut, or the lens is elsewhere
     if (c.inDisc) {
-      fail(`at ${c.t.toFixed(2)} s the lens walks through the disc from behind (${c.off.toFixed(2)} m from its centre)`);
+      fail(`at ${c.t.toFixed(2)} s the lens walks through the disc from behind (${c.off.toFixed(2)} m from its center)`);
       continue;
     }
-    console.log(`  round the ring at ${c.t.toFixed(2)} s, ${c.off.toFixed(2)} m from the disc's centre (at least ${(p.radius + ROUND).toFixed(2)})`);
+    console.log(`  round the ring at ${c.t.toFixed(2)} s, ${c.off.toFixed(2)} m from the disc's center (at least ${(p.radius + ROUND).toFixed(2)})`);
     if (c.off < p.radius + ROUND) fail(`the lens passes ${(c.off - p.radius).toFixed(2)} m from the ring's rim going round it`);
   }
 });

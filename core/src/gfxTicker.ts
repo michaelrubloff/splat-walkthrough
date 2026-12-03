@@ -5,11 +5,11 @@
  * so every real thing between the lens and the band passes in front of it.
  *
  * The display is a shader: one LED per cell, lit from a message bitmap (5x7 dot-matrix capitals at double width,
- * and "bullets", single characters on a coloured disc), stepping one column at a time as hardware does. Per-LED
+ * and "bullets", single characters on a colored disc), stepping one column at a time as hardware does. Per-LED
  * brightness varies, a few LEDs are dead or weak, modules differ a little and show their seams. Far away, where an
  * LED is smaller than a pixel, the dots give way to the message's local average ([gfx-led]). It powers on module
  * by module from its left end, each with a flicker. Everything is a closed-form function of the film's time
- * ([pure-time]). The LEDs are lights: their colour is not pulled toward the light of the place; the housing's is.
+ * ([pure-time]). The LEDs are lights: their color is not pulled toward the light of the place; the housing's is.
  */
 import * as THREE from "three";
 import type { Engine } from "./phone.ts";
@@ -85,7 +85,7 @@ export const makeTicker = (e: Engine, it: TickerItem, steelGain: RGB) => {
     return tex;
   };
   const root = new THREE.Group();
-  root.position.set(...F.centre);
+  root.position.set(...F.center);
   const X = new THREE.Vector3(...F.right);
   const Y = new THREE.Vector3(0, 1, 0);
   const Z = new THREE.Vector3(...F.normal); // the face looks this way

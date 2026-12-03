@@ -18,7 +18,7 @@ import * as pc from "playcanvas";
 
 // xyzw = focus distance (m), tan(aperture / 2), focus band, the splat radius cap (px of the render target)
 export const DOF_UNIFORM = "pcPhoneLens";
-// diagnostic: 1 = clamp each splat's colour at white before it is blended, as an engine that stores 8-bit colours does
+// diagnostic: 1 = clamp each splat's color at white before it is blended, as an engine that stores 8-bit colors does
 export const SPLAT_WHITE_UNIFORM = "pcSplatWhite";
 
 const edit = (src: string, from: string, to: string, what: string) => {
@@ -74,18 +74,18 @@ const cornerGLSL = (stock: string) => {
   return `uniform vec4 ${DOF_UNIFORM};\n${s}`;
 };
 
-// modifySplatColor is PlayCanvas's own hook for changing a splat's colour; it runs after the corner is computed.
+// modifySplatColor is PlayCanvas's own hook for changing a splat's color; it runs after the corner is computed.
 const modifyGLSL = (stock: string) =>
   edit(
     `float pcDofAlpha = 1.0;\nuniform float ${SPLAT_WHITE_UNIFORM};\n${stock}`,
     "void modifySplatColor(vec3 center, inout vec4 color) {",
     `void modifySplatColor(vec3 center, inout vec4 color) {\n\tcolor.a *= pcDofAlpha;\n\tif (${SPLAT_WHITE_UNIFORM} > 0.5) color.rgb = min(color.rgb, vec3(1.0));`,
-    "the colour hook",
+    "the color hook",
   );
 
-// Keep splat colours as the scan stores them (gamma-encoded) when PlayCanvas's CameraFrame renders them into its
+// Keep splat colors as the scan stores them (gamma-encoded) when PlayCanvas's CameraFrame renders them into its
 // linear HDR target, so they still blend in gamma space as they were trained ([pc-gamma]). Only CameraFrame needs
-// this: a camera that renders splats straight into a target leaves the colours alone as long as tone mapping is off.
+// this: a camera that renders splats straight into a target leaves the colors alone as long as tone mapping is off.
 const outputGLSL = (stock: string) => {
   const head = edit(stock, "vec3 prepareOutputFromGamma(vec3 gammaColor, float depth) {", "vec3 pcStockOutput(vec3 gammaColor, float depth) {", "the output conversion");
   return `${head}\nvec3 prepareOutputFromGamma(vec3 gammaColor, float depth) { return gammaColor; }\n`;
@@ -125,7 +125,7 @@ export const patchSplatShader = (device: pc.GraphicsDevice, material: pc.ShaderM
       }
     `, "portal attributes");
     vs = edit(vs, "vec4 clr = vec4(getColor(), opacity);", "vec4 clr = portalColor;", "portal RGBA");
-    vs = edit(vs, "vec4 clr = getColor();", "vec4 clr = portalColor;", "portal colour");
+    vs = edit(vs, "vec4 clr = getColor();", "vec4 clr = portalColor;", "portal color");
     vs = edit(vs, "gaussianUV = corner.uv;", `
       pScreen = gl_Position.xy / gl_Position.w;
       pDepth = -center.view.z;
@@ -142,7 +142,7 @@ export const patchSplatShader = (device: pc.GraphicsDevice, material: pc.ShaderM
     let vs = edit(get("gsplatVS"), "void main(void) {", fxPatch.decls + "\nvoid main(void) {", "fx declarations");
     vs = edit(vs, "vec3 modelCenter = getCenter();", fxPatch.body, "fx attributes");
     vs = edit(vs, "vec4 clr = vec4(getColor(), opacity);", "vec4 clr = fxColor;", "fx RGBA");
-    vs = edit(vs, "vec4 clr = getColor();", "vec4 clr = fxColor;", "fx colour");
+    vs = edit(vs, "vec4 clr = getColor();", "vec4 clr = fxColor;", "fx color");
     mine.set("gsplatVS", vs);
     let corner = edit(cornerGLSL(get("gsplatCornerVS")), "vec3 scale = getScale();", "vec3 scale = fxScale;", "fx scale");
     corner = edit(corner, "vec4 rotation = getRotation().yzwx;", "vec4 rotation = fxQuat;", "fx rotation");

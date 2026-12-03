@@ -56,14 +56,14 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
 - **[hf-match] HyperFrames and Remotion draw the same picture, pixel for pixel.** 2026-11-17, on one scan (3.3M splats, SH0).
   - Lossless frames, the same walk in both engines. A 15.4 s test walk (depth of field, a turn, a tilt, a lean):
     every PNG frame identical in every pixel: 461 frames at 1080p final, 461 preview frames, 30 metering frames,
-    4 frames at 4K, 2 each at 6K and 8K, and a debug still. A 63.5 s walk with centre autofocus, all 1905 frames:
+    4 frames at 4K, 2 each at 6K and 8K, and a debug still. A 63.5 s walk with center autofocus, all 1905 frames:
     1904 identical in every pixel, and in the other (frame 594) one value of one pixel one level apart (blue 125 in
     Remotion, 126 in HyperFrames, at x 203, y 922).
   - That one value is not the engines. It repeats: Remotion gives 125 with 1 tab or 3, HyperFrames 126 with 1 worker
     or 3, with its own Chrome (headless shell 152) or Remotion's (158). The cause is where the walker model runs:
     Remotion evaluates it inside Chrome, the track is exported by Node, and the two do not produce the very same
     doubles (98,784 of the walk's 139,065 camera numbers differed, by 1.9e-14 at most; the two Chromes agreed with each
-    other on all of them). Once in this walk that was enough to round one colour value the other way.
+    other on all of them). Once in this walk that was enough to round one color value the other way.
   - Encoded, the whole 63.5 s walk (1905 frames) against its Remotion master, both H.264 at CRF 12: luma PSNR
     median 46.31 dB, lowest frame 43.99 dB. Shifted by one frame either way: median 24.0 dB, and worse than aligned
     on every frame (frames moving under 1 px: 46.8 dB aligned, 39.0 shifted; faster frames: 46.1 and 21.7).

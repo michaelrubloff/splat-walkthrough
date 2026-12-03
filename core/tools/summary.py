@@ -21,8 +21,18 @@ for regular, bold in FONTS:
 plan = Image.open(plan_p).convert('RGB')
 PH = 1080
 plan = plan.resize((int(plan.width * PH / plan.height), PH), Image.LANCZOS)
-TW = int(os.environ.get('TILE_W', 480)); TH = TW * 9 // 16
-cols = 3
+# Fit the still grid to the stills' own aspect ratio instead of forcing 16:9.
+first_im = Image.open(items[0][0]) if items else None
+if first_im and first_im.height > first_im.width:
+    TH = int(os.environ.get('TILE_H', 480))
+    TW = int(os.environ.get('TILE_W', round(TH * first_im.width / first_im.height)))
+    cols = 4
+elif first_im:
+    TW = int(os.environ.get('TILE_W', 480))
+    TH = round(TW * first_im.height / first_im.width)
+    cols = 3
+else:
+    TW, TH, cols = int(os.environ.get('TILE_W', 480)), 270, 3
 rows = (len(items) + cols - 1) // cols
 grid_w, grid_h = cols * TW, rows * (TH + 30)
 notes = open(notes_p, encoding='utf-8').read().strip().split('\n')
@@ -36,10 +46,12 @@ d = ImageDraw.Draw(sheet)
 d.text((12, 8), os.environ.get('SHEET_TITLE', 'Scouting summary and proposed route'), font=fontb, fill=(240, 220, 150))
 sheet.paste(plan, (10, 50))
 for k, (p, cap) in enumerate(items):
-    im = Image.open(p).convert('RGB').resize((TW, TH), Image.LANCZOS)
+    raw = Image.open(p).convert('RGB')
+    scale = min(TW / raw.width, TH / raw.height)
+    im = raw.resize((max(1, round(raw.width * scale)), max(1, round(raw.height * scale))), Image.LANCZOS)
     x = plan.width + 20 + (k % cols) * TW
     y = 50 + (k // cols) * (TH + 30)
-    sheet.paste(im, (x, y))
+    sheet.paste(im, (x + (TW - im.width) // 2, y + (TH - im.height) // 2))
     d.text((x + 4, y + TH + 4), cap, font=fonts, fill=(230, 230, 230))
 y = 50 + max(PH, grid_h) + 14
 for line in wrapped:

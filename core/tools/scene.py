@@ -1,11 +1,11 @@
 """Shared scene access for the Python tools.
 
 src/scene.json holds the capture -> world transform and the room frame:
-  world = scale * R(ply) - [0, floor, 0]   (metres, up = +Y, floor at y = 0)
+  world = scale * R(ply) - [0, floor, 0]   (meters, up = +Y, floor at y = 0)
   R = identity, or a 180-degree turn about X when the capture is upside down (flipX).
 The raw splats are cached once in tools/out/splats.npy (opacity > 0.05), so the tools
 don't re-read the 2.4 GB PLY each run.
-Room frame: world (x, z) = C + u*A + v*N; u, v in metres. A x N = -up, so a plan
+Room frame: world (x, z) = C + u*A + v*N; u, v in meters. A x N = -up, so a plan
 drawn with +U to the right and +V downward is a true view from above.
 
 A film of several places (src/scene.json "places" and "portals"; src/places.ts). Each place is surveyed on its own,
@@ -120,7 +120,7 @@ def rotation(place=None):
 
 
 def world(min_op=0.0, place=None):
-    """Splats in the place's own frame (metres, up = +Y, its floor at 0): dict x, h (height above floor), z, op, col,
+    """Splats in the place's own frame (meters, up = +Y, its floor at 0): dict x, h (height above floor), z, op, col,
     smax. For a film of one place this is the world."""
     cfg = CFG if place is None else DEFS[place_index(place)]
     r = raw(place)
@@ -193,7 +193,7 @@ def film(required=True):
                 pl['unfold'] = np.array(pl['unfold']).reshape(4, 4).T  # three.js stores matrices column-major
                 pl['fold'] = np.linalg.inv(pl['unfold'])
             for po in _FILM['portals']:
-                po['centre'], po['normal'] = np.array(po['centre']), np.array(po['normal'])
+                po['center'], po['normal'] = np.array(po['center']), np.array(po['normal'])
     return _FILM
 
 

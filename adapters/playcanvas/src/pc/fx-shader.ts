@@ -63,7 +63,7 @@ export type FxShaderPatch = {
 /**
  * Build the vertex-shader declarations and per-splat dispatch body from shared `src/fxMath.ts` GLSL.
  * Capture splats run all items in order; sky PLY splats run only `FX_ON_SKY` items; procedural entities
- * unpack their per-resource index from the work buffer colour and evaluate stars or snowflakes.
+ * unpack their per-resource index from the work buffer color and evaluate stars or snowflakes.
  */
 export function buildFxShader(fx: FxDef): FxShaderPatch {
   const key = fx.glowKey;

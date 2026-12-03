@@ -4,21 +4,25 @@ written into the stream, as every other master has it: [tags]).
 The file is kept only if: the page drew on the hardware GPU ([pc-gpu]), every frame waited for its splat sort
 ([pc-sort]), and the video has exactly the track's frames.
 
-usage: python -I tools/pc_render.py --out out/<name>_master_v<N>.mp4 [--width 1920] [--mode final|meter]
-           [--frames <a>-<b>] [--crf 12] [--dof splat|post|off] [--cap scaled|stock|<px>] [--over-white clamp|keep]
-           [--track <file>] [--debug-opts <k=v,...>] [--post-opts <k=v,...>] [--browser <file>] [--png]
+usage: python -I tools/pc_render.py --out out/<name>_master_v<N>.mp4 [--res 1080p|4K|6K|8K|preview|meter]
+           [--width <px>] [--height <px>] [--mode final|meter] [--frames <a>-<b>] [--crf 12] [--dof splat|post|off]
+           [--cap scaled|stock|<px>] [--over-white clamp|keep] [--track <file>] [--debug-opts <k=v,...>]
+           [--post-opts <k=v,...>] [--browser <file>] [--png]
   --out         the video (.mp4), or with --png a folder of PNG frames
-  --width       1920 (review and master), 3840, 6144 or 7680; the height follows at 16:9
-  --mode        final = the delivered look; meter = no auto-exposure, sharpening or grain (internal previews: use it
-                with --width 640, and never send those: [review-1080])
+  --res         named size tier for the project's shape (src/blocking.ts SHAPE): meter, preview, 1080p (default),
+                4K, 6K or 8K. Use --res or --width/--height, not both
+  --width       explicit output width; height follows the track's shape unless --height is given
+  --height      explicit output height; width follows the track's shape unless --width is given
+  --mode        final = the delivered look; meter = no auto-exposure, sharpening or grain (drafts: use it
+                with --res preview; a draft goes out only as the route check: [route-check])
   --frames      only these frames of the walk, e.g. 345-464 (exports a shorter track)
   --crf         x264 quality: 12 for a 1080p master, 10 for high-res
   --dof         splat = depth of field per splat, in sort order: the shared camera's (default). post = PlayCanvas's
                 own post-process depth of field (CameraFrame): a different look, with edges that bleed ([pc-dof]).
                 off = everything sharp
-  --cap         the cap on a splat's on-screen radius: scaled = 512 px at 1920 wide, growing with the width (default);
-                stock = PlayCanvas's fixed 1024 px, which opens holes above 4K ([pc-radius])
-  --over-white  colours above white in the scan: clamp = the reference render stops at white, as a display shows it
+  --cap         the cap on a splat's on-screen radius: scaled = 512 px at 1080 short side, growing with min(w,h)
+                (default); stock = PlayCanvas's fixed 1024 px, which opens holes above 4K ([pc-radius])
+  --over-white  colors above white in the scan: clamp = the reference render stops at white, as a display shows it
                 (default); keep = they stay in the half-float reference and the phone's passes render them brighter
                 than white ([pc-white])
   --track       render this track file as it is (for example another project's walk: export-track.mts --from)
@@ -27,6 +31,7 @@ usage: python -I tools/pc_render.py --out out/<name>_master_v<N>.mp4 [--width 19
   --browser     a Chrome or chrome-headless-shell to use instead of the one puppeteer installed
   --png         lossless PNG frames instead of a video (stills, exact comparisons)
 """
+import json
 import os
 import sys
 
@@ -35,7 +40,9 @@ import ff
 
 ap = ff.parser(__doc__)
 ff.option(ap, "--out", required=True)
-ff.option(ap, "--width", type=int, default=1920)
+ff.option(ap, "--res", default="")
+ff.option(ap, "--width", type=int, default=None)
+ff.option(ap, "--height", type=int, default=None)
 ff.option(ap, "--mode", choices=["final", "meter"], default="final")
 ff.option(ap, "--frames", default="")
 ff.option(ap, "--crf", type=int, default=12)
@@ -60,9 +67,13 @@ else:
     track = "tools/out/track.json"
     ff.run(["node", "scripts/export-track.mts"] + (["--frames", a.frames] if a.frames else []), "export-track")
 
+with open(track, encoding="utf-8") as f:
+    track_data = json.load(f)
+width, height = ff.resolve_size(track_data.get("shape", "16:9"), a.res or None, a.width, a.height)
+
 # 2. build the page, render, check, encode
-r = ["node", "scripts/pc-render.mts", "--out", a.out, "--track", track, "--width", a.width, "--mode", a.mode,
-     "--crf", a.crf, "--dof", a.dof, "--cap", a.cap, "--over-white", a.over_white]
+r = ["node", "scripts/pc-render.mts", "--out", a.out, "--track", track, "--width", width, "--height", height,
+     "--mode", a.mode, "--crf", a.crf, "--dof", a.dof, "--cap", a.cap, "--over-white", a.over_white]
 if a.debug_opts:
     r += ["--debug", a.debug_opts]
 if a.post_opts:

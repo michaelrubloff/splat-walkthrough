@@ -2,7 +2,7 @@
 densest thin layer below 1 m) and the underside of whatever is overhead (the first height above --above where opaque
 splats become dense), from the splats within a radius. Use the ground for an item's `ground`, `base` or `post.floor`
 and the underside for a dimension's `top` or a sign's `hangTo`. Measure two or three points on the same structure:
-they should agree to a few centimetres before a number goes on screen ([gfx-facts]).
+they should agree to a few centimeters before a number goes on screen ([gfx-facts]).
 usage: python -I tools/vclear.py <u> <v> [<u> <v> ...] [--r 0.35] [--above 2.5] [--place <name|index>]"""
 import sys, os
 import numpy as np

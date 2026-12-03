@@ -3,19 +3,22 @@ the render, and write BT.709 into the H.264 stream as every other master has it 
 The file is kept only if: HyperFrames exited cleanly, the page drew on the hardware GPU ([hf-gpu]), every frame
 waited for its splat sort ([hf-sort]), and the video has exactly the track's frames.
 
-usage: python -I tools/hf_render.py --out out/<name>_master_v<N>.mp4 [--width 1920] [--mode final|meter]
-           [--frames <a>-<b>] [--crf 12] [--workers 1] [--track <file>] [--debug-opts <k=v,...>] [--browser <file>]
-           [--png]
+usage: python -I tools/hf_render.py --out out/<name>_master_v<N>.mp4 [--res 1080p|4K|6K|8K|preview|meter]
+           [--width <px>] [--height <px>] [--mode final|meter] [--frames <a>-<b>] [--crf 12] [--workers 1]
+           [--track <file>] [--debug-opts <k=v,...>] [--browser <file>] [--png]
   --out         the video (.mp4), or with --png a folder of PNG frames
-  --width       1920 (review and master), 3840, 6144 or 7680; the height follows at 16:9
-  --mode        final = the delivered look; meter = no auto-exposure, sharpening or grain (internal previews: use it
-                with --width 640, and never send those: [review-1080])
+  --res         named size tier for the project's shape (src/blocking.ts SHAPE): meter, preview, 1080p (default),
+                4K, 6K or 8K. Use --res or --width/--height, not both
+  --width       explicit output width; height follows the track's shape unless --height is given
+  --height      explicit output height; width follows the track's shape unless --width is given
+  --mode        final = the delivered look; meter = no auto-exposure, sharpening or grain (drafts: use it
+                with --res preview; a draft goes out only as the route check: [route-check])
   --frames      only these frames of the walk, e.g. 345-464. This exports a shorter track; HyperFrames' own range
                 options are not used, because they switch the browser to software rendering without saying so ([hf-gpu])
   --crf         x264 quality: 12 for a 1080p master, 10 for high-res
   --workers     browsers rendering in parallel. Each one loads the whole scan on the GPU ([concurrency])
   --track       render this track file as it is (for example another project's walk: export-track.mts --from)
-  --debug-opts  diagnostics: maxSh=0 (view-independent colour), clear=16711935 (magenta behind the splats),
+  --debug-opts  diagnostics: maxSh=0 (view-independent color), clear=16711935 (magenta behind the splats),
                 noDof=true, minAlpha=<n>, noGfx=true (without the graphics inside the scan)
   --browser     a Chrome or chrome-headless-shell to use instead of the one HyperFrames finds
   --png         lossless PNG frames instead of a video (stills, exact comparisons)
@@ -34,7 +37,9 @@ import prio
 
 ap = ff.parser(__doc__)
 ff.option(ap, "--out", required=True)
-ff.option(ap, "--width", type=int, default=1920)
+ff.option(ap, "--res", default="")
+ff.option(ap, "--width", type=int, default=None)
+ff.option(ap, "--height", type=int, default=None)
 ff.option(ap, "--mode", choices=["final", "meter"], default="final")
 ff.option(ap, "--frames", default="")
 ff.option(ap, "--crf", type=int, default=12)
@@ -65,10 +70,12 @@ else:
     track = "tools/out/track.json"
     ff.run(["node", "scripts/export-track.mts"] + (["--frames", a.frames] if a.frames else []), "export-track")
 with open(track, encoding="utf-8") as f:
-    track_frames = int(json.load(f)["frameCount"])
+    track_data = json.load(f)
+track_frames = int(track_data["frameCount"])
+width, height = ff.resolve_size(track_data.get("shape", "16:9"), a.res or None, a.width, a.height)
 
 # 2. the composition
-ff.run(["node", "scripts/hf-build.mts", "--track", track, "--width", a.width, "--mode", a.mode]
+ff.run(["node", "scripts/hf-build.mts", "--track", track, "--width", width, "--height", height, "--mode", a.mode]
        + (["--debug", a.debug_opts] if a.debug_opts else []), "hf-build")
 
 # 3. render. Everything HyperFrames and the page print goes to the log.
@@ -115,5 +122,5 @@ if not a.png:
     ff.run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-c", "copy", "-movflags", "+faststart", "-bsf:v", ff.BSF,
             out_abs], "ffmpeg")
     os.remove(raw)
-print(f"{a.out}: {n} frames, {a.width}x{round(a.width * 9 / 16)}, {a.mode}, {secs:,.0f} s "
+print(f"{a.out}: {n} frames, {width}x{height}, {a.mode}, {secs:,.0f} s "
       f"({secs / n:,.3f} s per frame, {a.workers} worker(s)), hardware GPU, every sort settled")

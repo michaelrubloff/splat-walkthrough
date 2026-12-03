@@ -6,7 +6,7 @@ usage:
   python -I tools/mkviews.py uv     U,V,tU,tV,tH[,hfov[,h]] ...     room frame: stand at (U,V), look at target
   python -I tools/mkviews.py uvdir  U,V,dirdeg[,pitch[,hfov[,h]]]   room frame: heading in plan degrees
                                                                    (0 = +U, 90 = +V, i.e. clockwise on the plan)
-World: metres, up = +Y, floor at 0. yaw: degrees, 0 = +X, 90 = +Z.
+World: meters, up = +Y, floor at 0. yaw: degrees, 0 = +X, 90 = +Z.
 --place <name|index>: in a film of several places, views of that place, in its own frame (each view then carries
 "place", and the Survey render shows that place alone, as when it is surveyed on its own).
 """

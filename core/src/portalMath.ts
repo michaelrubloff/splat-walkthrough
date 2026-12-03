@@ -1,5 +1,5 @@
 /**
- * Shared portal per-splat equations: constants, GLSL functions and a TypeScript centre evaluator.
+ * Shared portal per-splat equations: constants, GLSL functions and a TypeScript center evaluator.
  *
  * One copy read by both the Spark engines (src/portalFx.ts) and the PlayCanvas adapter (shader + CPU sorter).
  * No three.js, no Spark, no PlayCanvas and no DOM, so Node scripts and every engine's bundler can import it directly.
@@ -7,7 +7,7 @@
  * Every splat's state is a closed-form function of its index, the film's clock, the portal's clock and the lens pose
  * ([pure-time]). The GLSL functions take all inputs and outputs explicitly (no hardcoded uniform names), and the
  * TypeScript evaluator mirrors their float32 arithmetic so the CPU sorter and GPU vertex shader compute the same
- * moved centres.
+ * moved centers.
  */
 import type { PortalClock, PortalLook } from "./track.ts";
 
@@ -15,7 +15,7 @@ export type Vec3Tuple = readonly [number, number, number];
 export type Vec3Mut = [number, number, number];
 
 export type PortalPose = {
-  /** Portal disc centre in world metres. */
+  /** Portal disc center in world meters. */
   C: Vec3Tuple;
   /** Portal +X unit axis in world coordinates. */
   EX: Vec3Tuple;
@@ -23,9 +23,9 @@ export type PortalPose = {
   EY: Vec3Tuple;
   /** Portal +Z unit normal in world coordinates, pointing toward the `from` side. */
   N: Vec3Tuple;
-  /** Maximum open radius, metres. */
+  /** Maximum open radius, meters. */
   radius: number;
-  /** Floor height in the portal's local frame, metres (negative of disc centre height above floor). */
+  /** Floor height in the portal's local frame, meters (negative of disc center height above floor). */
   ground: number;
   /** Portal timing in seconds on the film clock. */
   clock: PortalClock;
@@ -45,7 +45,7 @@ export const PORTAL_HASH = {
   norm: 4294967295,
 } as const;
 
-/** Timing, lifetimes, envelopes and radius thresholds (seconds / metres). */
+/** Timing, lifetimes, envelopes and radius thresholds (seconds / meters). */
 export const PORTAL_TIMING = {
   minRadius: 0.004,
   openRadius: 0.012,
@@ -122,7 +122,7 @@ export const PORTAL_MOTION = {
   peelFlightNormalSpan: 1.0,
 } as const;
 
-/** Ember colour ramp, hot arcs, scales, opacity and surface light constants. */
+/** Ember color ramp, hot arcs, scales, opacity and surface light constants. */
 export const PORTAL_COLORS = {
   emberMidStop: 0.45,
   arcBase: 0.3,
@@ -267,7 +267,7 @@ float ${fnName}(int n, float salt) {
 };
 
 /**
- * Common GLSL helpers: 32-bit unsigned index hash, easing/radius curve, ember colour ramp and hot-arc modulation.
+ * Common GLSL helpers: 32-bit unsigned index hash, easing/radius curve, ember color ramp and hot-arc modulation.
  * Valid GLSL ES 3.00 with no hardcoded uniform names.
  */
 export const portalCommonGlsl = (L: Pick<PortalLook, "ember">): string => {
@@ -412,7 +412,7 @@ void portalRingSplatWorld(
 
 /**
  * GLSL per-splat functions for captured places: surface light from the ring and the opening peel (displacement,
- * particle fates, scale and colour change). Requires `portalCommonGlsl(L)` ahead of it in the shader.
+ * particle fates, scale and color change). Requires `portalCommonGlsl(L)` ahead of it in the shader.
  */
 export const portalPlaceGlsl = (L: Pick<PortalLook, "spin" | "lightTint">): string => {
   const T = PORTAL_TIMING;
@@ -471,7 +471,7 @@ void portalPeelSplat(
           float r = mix(rho, rim, k * k);
           vec3 er = EX * cos(phi) + EY * sin(phi);
           vec3 et = -EX * sin(phi) + EY * cos(phi);
-          // three fates: most burn away at the rim still in their own colour; some fly off as sparks; a few
+          // three fates: most burn away at the rim still in their own color; some fly off as sparks; a few
           // turn with the ring for a moment, so the ring is briefly made of the place itself
           float fate = pHash(i, 29.0);
           bool orbit = fate < ${glFloat(F.orbit)};
@@ -666,19 +666,19 @@ export type PortalFrameEval = {
   readonly nSpark: number;
   readonly trail: number;
   readonly nHaze: number;
-  /** Write local-frame centre of ring particle `index` into `out` and return it. */
+  /** Write local-frame center of ring particle `index` into `out` and return it. */
   ringCenterLocal: (index: number, out: Vec3Mut) => Vec3Mut;
-  /** Write world-space centre of ring particle `index` into `out` and return it. */
+  /** Write world-space center of ring particle `index` into `out` and return it. */
   ringCenter: (index: number, out: Vec3Mut) => Vec3Mut;
   /**
-   * Evaluate one capture splat's peeled world centre into `out`.
-   * With visibleOnly, a fully faded splat keeps its captured centre and returns false.
+   * Evaluate one capture splat's peeled world center into `out`.
+   * With visibleOnly, a fully faded splat keeps its captured center and returns false.
    * Returns `true` if the splat peeled (moved); returns `false` and writes `(px, py, pz)` into `out` otherwise.
    */
   peelCenter: (index: number, px: number, py: number, pz: number, out: Vec3Mut, visibleOnly?: boolean) => boolean;
 };
 
-/** Precompute per-frame float32 portal state for fast per-splat centre evaluation. */
+/** Precompute per-frame float32 portal state for fast per-splat center evaluation. */
 export const createPortalFrameEval = (
   pose: PortalPose,
   look: PortalRingLook,
@@ -966,7 +966,7 @@ export const createPortalFrameEval = (
   };
 };
 
-/** Evaluate one ring / spark / haze splat's local centre at time `t`. */
+/** Evaluate one ring / spark / haze splat's local center at time `t`. */
 export const evalRingCenterLocal = (
   index: number,
   t: number,
@@ -976,7 +976,7 @@ export const evalRingCenterLocal = (
   out: Vec3Mut = [0, 0, 0],
 ): Vec3Mut => createPortalFrameEval(pose, look, t, [0, 0, 0], side).ringCenterLocal(index, out);
 
-/** Evaluate one ring / spark / haze splat's world centre at time `t`. */
+/** Evaluate one ring / spark / haze splat's world center at time `t`. */
 export const evalRingCenter = (
   index: number,
   t: number,
@@ -987,7 +987,7 @@ export const evalRingCenter = (
 ): Vec3Mut => createPortalFrameEval(pose, look, t, [0, 0, 0], side).ringCenter(index, out);
 
 /**
- * Evaluate one capture splat's moved world centre at time `t` and lens position `lens`.
+ * Evaluate one capture splat's moved world center at time `t` and lens position `lens`.
  * Returns `true` if the splat peeled; otherwise writes `pos` into `out` and returns `false`.
  */
 export const evalPeelCenter = (

@@ -3,12 +3,13 @@ on any FAIL.
 
 Checks (tags refer to lessons.md):
   format      resolution, fps, codec, pix_fmt, frame count (--frames), size (--max-mib)   [send-cap] [review-1080]
-  colour      colour primaries / transfer / matrix tagged bt709                             [colorspace] [tags]
+  color      color primaries / transfer / matrix tagged bt709                             [colorspace] [tags]
   audio       audio as long as the picture (within 1 frame); longest digital-silence run   [audio-length] [sidechain-tail] [dead-air]
   dupes       stale (repeated) frames while the camera moves                                 (renderer hiccups)
-  --ref       per-frame PSNR against an approved master, both scaled to 960x540 RGB;
-              fails any frame below --psnr-min, lists the dips as time ranges and saves crops of the worst
-              ones (--crops) to LOOK at: a dip is a hole or a real change, or just finer detail   [pixel-radius] [dips-not-mean] [versions]
+  --ref       per-frame PSNR against an approved master, both scaled to 540 px short side RGB (960x540 for 16:9,
+              540x960 for 9:16); fails any frame below --psnr-min, lists the dips as time ranges and saves crops of
+              the worst ones (--crops) to LOOK at: a dip is a hole or a real change, or just finer detail
+              [pixel-radius] [dips-not-mean] [versions]
 
 Two uses of --ref:
   hi-res vs its 1080p master    default --psnr-min 36. An approved 4K (scan 2): median 41.1 dB, min 37.7 (PASS).
@@ -49,6 +50,13 @@ def rate(s):
     return float(n) / float(d) if float(d) else 0.0
 
 
+def scale_dims(vw, vh, short):
+    """(width, height) scaled so the shorter side equals `short`, preserving aspect ratio."""
+    if vw >= vh:
+        return max(1, round(short * vw / vh)), int(short)
+    return int(short), max(1, round(short * vh / vw))
+
+
 def check_format(info, path, args):
     v = next((s for s in info["streams"] if s["codec_type"] == "video"), None)
     if v is None:
@@ -61,8 +69,9 @@ def check_format(info, path, args):
     mbps = float(info["format"].get("bit_rate", 0)) / 1e6
     report("INFO", "format", f"{v['width']}x{v['height']} {fps:.3f} fps {v['codec_name']} {v.get('profile', '')} "
                              f"{v.get('pix_fmt')}  {frames} frames = {vdur:.3f} s  {mib:.1f} MiB  {mbps:.1f} Mbit/s")
-    if v["height"] < 1080:
-        report("WARN", "format", f"{v['height']}p: never send below 1080p final mode [review-1080]")
+    short = min(v["width"], v["height"])
+    if short < 1080:
+        report("WARN", "format", f"{v['width']}x{v['height']} (short side {short} px): below 1080p is a draft for the route check, never the film to approve [review-1080]")
     if args.frames is not None:
         report("PASS" if frames == args.frames else "FAIL", "format", f"frame count {frames}, expected {args.frames}")
     if args.max_mib is not None:
@@ -70,10 +79,10 @@ def check_format(info, path, args):
     return v, fps, frames, vdur
 
 
-def check_colour(v):
+def check_color(v):
     tags = (v.get("color_primaries"), v.get("color_transfer"), v.get("color_space"))
     ok = all(t == "bt709" for t in tags)
-    report("PASS" if ok else "FAIL", "colour", f"primaries/transfer/matrix = {'/'.join(str(t) for t in tags)}"
+    report("PASS" if ok else "FAIL", "color", f"primaries/transfer/matrix = {'/'.join(str(t) for t in tags)}"
            + ("" if ok else "  (want bt709: render with setColorSpace('bt709'), tag with h264_metadata) [colorspace]"))
 
 
@@ -113,8 +122,9 @@ def gray_frames(path, w=240, h=135):
     return np.frombuffer(raw, np.uint8).reshape(-1, h, w).astype(np.float32)
 
 
-def check_dupes(path, fps):
-    f = gray_frames(path)
+def check_dupes(path, fps, vw, vh):
+    dw, dh = scale_dims(vw, vh, 135)
+    f = gray_frames(path, dw, dh)
     d = np.abs(np.diff(f, axis=0)).mean(axis=(1, 2))
     dup = np.flatnonzero(d < 0.3) + 1
     if len(dup) == 0:
@@ -135,14 +145,19 @@ def runs_of(idx):
     return out
 
 
-def check_ref(path, ref, fps, frames, args):
+def check_ref(path, ref, fps, frames, vw, vh, args):
     rinfo = ffprobe(ref)
     rv = next(s for s in rinfo["streams"] if s["codec_type"] == "video")
     rframes = int(rv.get("nb_read_packets") or 0)
     if rframes != frames:
         report("FAIL", "ref", f"frame count {frames} vs reference {rframes}: not the same cut, or frames dropped")
+    rw, rh = int(rv["width"]), int(rv["height"])
+    if abs(vw / vh - rw / rh) > 0.01:
+        report("FAIL", "ref", f"aspect ratio mismatch: {vw}x{vh} vs reference {rw}x{rh}")
+        return
+    cw, ch = scale_dims(vw, vh, 540)
     with tempfile.TemporaryDirectory() as tmp:
-        g = "scale=960:540:flags=bicubic,format=gbrp"
+        g = f"scale={cw}:{ch}:flags=bicubic,format=gbrp"
         subprocess.run(["ffmpeg", "-v", "error", "-i", os.path.abspath(path), "-i", os.path.abspath(ref), "-lavfi",
                         f"[0:v]{g}[a];[1:v]{g}[b];[a][b]psnr=stats_file=psnr.log", "-f", "null", "-"],
                        cwd=tmp, check=True)
@@ -155,7 +170,7 @@ def check_ref(path, ref, fps, frames, args):
     ident = int(np.sum(~np.isfinite(p)))
     med = float(np.median(np.where(np.isfinite(p), p, 99)))
     worst = np.argsort(np.where(np.isfinite(p), p, 1e9))[:5]
-    msg = (f"{len(p)} frames: median {med:.2f} dB, min {fin.min() if len(fin) else float('inf'):.2f} dB, "
+    msg = (f"{len(p)} frames ({cw}x{ch}): median {med:.2f} dB, min {fin.min() if len(fin) else float('inf'):.2f} dB, "
            f"{ident} identical; worst " + ", ".join(f"#{i} {i / fps:.2f} s {p[i]:.1f}" for i in worst))
     expected = np.zeros(len(p), bool)
     for rng in (args.expect.split(",") if args.expect else []):
@@ -183,7 +198,7 @@ def check_ref(path, ref, fps, frames, args):
         print(f"            dip  frames {a}-{b}  ({a / fps:.2f}-{(b + 1) / fps:.2f} s)  min {p[a:b + 1].min():.1f} dB"
               f"  worst frame {w}")
     crops = args.crops or os.path.splitext(os.path.basename(path))[0] + "_dips.png"
-    write_crops(path, ref, fps, sorted(worst_frames)[:6], crops)
+    write_crops(path, ref, fps, sorted(worst_frames)[:6], crops, vw, vh)
     print(f"            crops of the worst dips: {os.path.abspath(crops)}  (ref | ref crop | video crop | diff x4)")
     print("            LOOK at them before deciding. A hole shows background through the video crop -> [pixel-radius];\n"
           "            finer texture or a glow that differs is resolution, not a defect (scan 1's 4K dipped to 32 dB on\n"
@@ -198,20 +213,22 @@ def rgb_frame(path, n, fps, w=1920, h=1080):
     return np.frombuffer(raw, np.uint8).reshape(h, w, 3).astype(np.int16)
 
 
-def write_crops(path, ref, fps, frames, out, k=240):
+def write_crops(path, ref, fps, frames, out, vw=1920, vh=1080, k=240):
     """Per dip: the reference frame (thumbnail), then the 240 px window with the largest difference from the
     reference, the same window in the video, and the difference x4."""
     from PIL import Image, ImageDraw
+    fw, fh = scale_dims(vw, vh, 1080)
+    tw = max(1, round(k * fw / fh))
     rows = []
     for psnr, n in frames:
-        a, b = rgb_frame(ref, n, fps), rgb_frame(path, n, fps)
+        a, b = rgb_frame(ref, n, fps, fw, fh), rgb_frame(path, n, fps, fw, fh)
         d = np.abs(a - b).sum(axis=2)
         c = np.cumsum(np.cumsum(np.pad(d, ((1, 0), (1, 0))), 0), 1)
         s = c[k:, k:] - c[:-k, k:] - c[k:, :-k] + c[:-k, :-k]
         y, x = np.unravel_index(np.argmax(s), s.shape)
-        thumb = Image.fromarray(a.astype(np.uint8)).resize((427, 240))
+        thumb = Image.fromarray(a.astype(np.uint8)).resize((tw, k))
         dr = ImageDraw.Draw(thumb)
-        sx, sy = 427 / 1920, 240 / 1080
+        sx, sy = tw / fw, k / fh
         dr.rectangle([x * sx, y * sy, (x + k) * sx, (y + k) * sy], outline=(255, 0, 255), width=2)
         dr.text((6, 4), f"#{n} {n / fps:.2f}s {psnr:.1f}dB", fill=(255, 0, 255))
         crop = lambda im: im[y:y + k, x:x + k]
@@ -240,7 +257,7 @@ def main():
     if r is None:
         sys.exit(1)
     v, fps, frames, vdur = r
-    check_colour(v)
+    check_color(v)
     check_audio(info, args.video, vdur, fps, args)
     mbps = float(info["format"].get("bit_rate", 0)) / 1e6
     if args.no_dupes:
@@ -250,9 +267,9 @@ def main():
         report("INFO", "dupes", f"skipped at {mbps:.1f} Mbit/s (low-bitrate copies repeat near-still frames); "
                                 "run it on the master")
     else:
-        check_dupes(args.video, fps)
+        check_dupes(args.video, fps, int(v["width"]), int(v["height"]))
     if args.ref:
-        check_ref(args.video, args.ref, fps, frames, args)
+        check_ref(args.video, args.ref, fps, frames, int(v["width"]), int(v["height"]), args)
     verdict = "FAIL" if "FAIL" in results else "PASS"
     print(f"\n{verdict}  {args.video}")
     sys.exit(1 if verdict == "FAIL" else 0)

@@ -1,6 +1,6 @@
 // Run with: node scripts/aimcheck.mts
 // Does each look land on its subject? For every look at a subject that is held at least 0.5 s, 0.5 s after its turn
-// ends: the angle between the (stabilised) camera's forward vector and the direction from the lens to the subject.
+// ends: the angle between the (stabilized) camera's forward vector and the direction from the lens to the subject.
 // Fails above 3 degrees. Catches aim computed for the wrong lens height (e.g. a flat-floor model on a stepped floor).
 import * as THREE from "three";
 import { SUBJECTS, camPositionAt, timelineForTools, virtQuatAt } from "../src/motion.ts";

@@ -1,0 +1,26 @@
+# Changelog
+
+What each version of the skill changed, newest first, and anything you have to do after updating. Versions are git
+tags (`v1.0.0`): `git describe --tags` in the skill folder says which one you have, and `git checkout v1.0.0` goes
+back to one. A film keeps the code it was made with, in its own project folder, so updating the skill never changes
+a film that already exists.
+
+To update: `git pull` in the skill folder. Your own lessons and project record are in files this repository never
+ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they do not conflict.
+
+## 1.0.0 (first public release)
+
+- Three engines: Remotion, HyperFrames and PlayCanvas, on Windows and macOS.
+- Output shapes: widescreen 16:9 (default), vertical 9:16, square 1:1 and 4:5. `README.md`, "Shape and size", says
+  what was checked for each.
+- A route check before the first 1080p render: the agent sends a contact sheet and a small draft clip, so you can
+  correct the route before the slower render.
+- The processes for portals, effects and graphics inside the scan are in `guide-portals.md`, `guide-effects.md` and
+  `guide-graphics.md`, read only by films that use them.
+- Your own lessons and project record go into `lessons/my-lessons.md` and `my-projects.md`.
+
+**If you used a copy from before this release:**
+- The text and the code now use US spelling. In a project's `src/scene.json`, a portal's height is `"center"`; the
+  older `"centre"` is still read.
+- Lessons a retro added to `lessons/<topic>.md` or `lessons.md` in your copy may conflict when you pull. Move them
+  to `lessons/my-lessons.md` (the agent can do it: "move my own lessons to my-lessons.md, then pull").

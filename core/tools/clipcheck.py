@@ -5,13 +5,14 @@ usage: python -I tools/clipcheck.py <a.mp4> [<b.mp4> offset_s] [step_s=1.0]"""
 import sys, subprocess
 import numpy as np
 
-W, H = 480, 270
-
-
 def frames(path):
-    raw = subprocess.run(['ffmpeg', '-loglevel', 'error', '-i', path, '-vf', f'scale={W}:{H}', '-f', 'rawvideo',
+    sz = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height',
+                         '-of', 'csv=p=0:s=x', path], capture_output=True, text=True, check=True).stdout.strip()
+    vw, vh = map(int, sz.splitlines()[0].split('x'))
+    w, h = (round(270 * vw / vh), 270) if vw >= vh else (270, round(270 * vh / vw))
+    raw = subprocess.run(['ffmpeg', '-loglevel', 'error', '-i', path, '-vf', f'scale={w}:{h}', '-f', 'rawvideo',
                           '-pix_fmt', 'rgb24', '-'], capture_output=True, check=True).stdout
-    return np.frombuffer(raw, np.uint8).reshape(-1, H, W, 3)
+    return np.frombuffer(raw, np.uint8).reshape(-1, h, w, 3)
 
 
 def stats(f):

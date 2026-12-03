@@ -1,12 +1,12 @@
-# Lessons: rendering, colour and capture artefacts
+# Lessons: rendering, color and capture artifacts
 
 Part of the skill's lessons; `lessons.md` is the index of every tag and says what a lesson is and how to add
 one. Read this file when you enter the stage it serves (SKILL.md, "What to read when").
 
-## Rendering and colour
+## Rendering and color
 
 - **[colorspace] Remotion 4 renders untagged BT.601 by default.**
-  - Every delivery before it was found was BT.601 data labelled BT.709. That gives a slight shift, mostly in
+  - Every delivery before it was found was BT.601 data labeled BT.709. That gives a slight shift, mostly in
     saturated reds and greens.
   - Rule: put `Config.setColorSpace("bt709")` in `remotion.config.ts`, or pass `--color-space=bt709` on
     every render.
@@ -19,11 +19,11 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
 - **[pixel-radius] Spark clamps each splat at 512 px on screen.** Scan 2, 4K.
   - The 4K had see-through holes in close-ups ("a hole of splats") that the 1080p did not. They were in three
     close passes (at 0 s, 12–14 s and 50 s).
-  - Rule: set `maxPixelRadius: 512 * (width / 1920)` on the SparkRenderer.
+  - Rule: set `maxPixelRadius: 512 * min(width, height) / 1080` on the SparkRenderer.
   - *Enforced: preflight; `vidqa --ref` finds the dips.*
 - **[dips-not-mean] Compare high-res renders frame by frame.**
   - An average PSNR of 36.8 dB hid those holes.
-  - Rule: scale both videos to 960×540 and look at the worst frames. The fixed 4K had a median of
+  - Rule: scale both videos to a 540 px short side in the same shape and look at the worst frames. The fixed 4K had a median of
     40.6 dB and a minimum of 36.3 dB against the 1080p.
   - *Enforced: `vidqa --ref`, which fails any frame below 36 dB.*
 - **[concurrency] One Chrome tab by default; more only where the GPU has room.** Every tab loads the whole scan into
@@ -39,10 +39,18 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
     were rendered with 1 tab, at about 0.4 s per 1080p frame; 3 tabs were not tried.
   - *Enforced: preflight (warns).*
 - **[res-scale] Image effects scale with resolution.** Scan 1.
-  - Sensor grain is scaled by √(h/1080), and the window glow's mip level is offset by log2(h/1080), so 4K–8K
-    read the same as 1080p.
+  - Use the short side divided by 1080 for optical scaling. Above 1080p, grain grows with the square root of that
+    factor and bloom moves by its base-two logarithm in mip levels. Rotating the phone keeps both values and
+    the splat radius cap the same.
   - Capture detail tops out around 4K: 6K and 8K add smoothness, not detail.
   - *Enforced: a project tool (`camera-sim.ts`).*
+- **[shape-lens] Choose the lens before blocking an upright walk.**
+  - Keeping the widescreen horizontal angle on a narrow frame takes in much more sky and floor. The default
+    `LENS_MODE = "diagonal"` keeps the diagonal field of view. A 64° widescreen lens gives a 9:16 frame about
+    39° across and 64° tall. If the user asks to see more on either side, try `LENS_HFOV = 80` in the same pose.
+  - `long` holds the angle along the longer side. `horizontal` holds it across the width. Review the subject,
+    frame edges and room for captions in the final shape before approving the motion.
+  - *Check with a 1080p still and the exported track's horizontal field of view.*
 - **[exposure] Phone auto-exposure (AE) fights HDR-merged captures.** Scan 2 v4.
   - The AE pushed up to +0.6 EV on dark views with bright metallic detail and blew its highlights: 11% of the frame
     warm-clipped, against 0.2% at fixed exposure.
@@ -51,17 +59,17 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
   - Scan 1, which is not HDR-merged, used AE without trouble.
   - *Enforced: a project tool (`clipcheck.py`).*
 
-## Capture artefacts
+## Capture artifacts
 
 - **[reflections] Hot white blotches on glossy surfaces are baked reflections.** Scan 2 v8.
   - The reviewer saw a "hot white blotch" on a glossy surface and asked: "Is that a view dependent effect or is
     that a hole in the model?"
   - It was neither. Training had stored the reflection of the lights as whitish splats on the thin glossy
     surface, and 0.2–1.8 m behind it, as a virtual image.
-  - Rule: recolour exactly the splats that blend into the blotch. The procedure is in `diagnose.md`.
+  - Rule: recolor exactly the splats that blend into the blotch. The procedure is in `diagnose.md`.
   - Failed attempts:
-    - Deleting the splats let black show through and left a grey haze.
-    - Recolouring from neighbouring splats turned the patch the wrong colour, because the neighbours were
+    - Deleting the splats let black show through and left a gray haze.
+    - Recoloring from neighboring splats turned the patch the wrong color, because the neighbors were
       reflections too.
     - Selecting splats by their distance from the surface plane missed the ones behind it.
   - *Enforced: habit. See the blotch sweep in the backlog.*

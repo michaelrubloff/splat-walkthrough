@@ -38,7 +38,7 @@ FFMPEG_NEEDS = [
     ("encoders", "libx264", "every H.264 master, share copy and YouTube file", True),
     ("encoders", "prores_ks", "the branding layer and lossless intermediates (ProRes)", True),
     ("filters", "loudnorm", "the sound mix (EBU R128 loudness)", True),
-    ("bsfs", "h264_metadata", "the BT.709 colour tag in every H.264 file", True),
+    ("bsfs", "h264_metadata", "the BT.709 color tag in every H.264 file", True),
     ("filters", "subtitles", "burned-in subtitles (libass)", False),
     ("filters", "ass", "burned-in subtitles (libass)", False),
 ]

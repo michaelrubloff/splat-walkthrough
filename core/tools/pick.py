@@ -1,5 +1,5 @@
 """3D-locate what is under a pixel of a Survey frame (960x540).
-Marches the pixel's ray through the splat centres and reports the first opaque surface.
+Marches the pixel's ray through the splat centers and reports the first opaque surface.
 usage: python -I tools/pick.py <view_index> px,py [px,py ...]
 prints world (x, z), room (U, V), height above floor and distance."""
 import sys, os, json

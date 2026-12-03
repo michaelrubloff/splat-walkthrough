@@ -5,11 +5,11 @@
  * before the splats ([gfx-depth]), so every real thing between the lens and the band passes in front of it.
  *
  * The display is a raw unlit shader: one LED per cell, lit from a message bitmap (5x7 dot-matrix capitals at double
- * width, and "bullets", single characters on a coloured disc), stepping one column at a time as hardware does.
+ * width, and "bullets", single characters on a colored disc), stepping one column at a time as hardware does.
  * Per-LED brightness varies, a few LEDs are dead or weak, modules differ a little and show their seams. Far away,
  * where an LED is smaller than a pixel, the dots give way to the message's local average ([gfx-led]). It powers on
  * module by module from its left end, each with a flicker. Everything is a closed-form function of the film's time
- * ([pure-time]). The LEDs are lights: their colour is not pulled toward the light of the place; the housing's is.
+ * ([pure-time]). The LEDs are lights: their color is not pulled toward the light of the place; the housing's is.
  */
 import * as pc from "playcanvas";
 import { messageCells, TICKER_POWER, tickerFrame, type RGB, type TickerItem } from "../gfxPlan.ts";
@@ -132,7 +132,7 @@ export const makeTicker = (e: GfxEngine, it: TickerItem, steelGain: RGB, kit: Ti
       levels: [data],
     });
   const root = new pc.Entity(`ticker:${it.name}`);
-  root.setLocalPosition(F.centre[0], F.centre[1], F.centre[2]);
+  root.setLocalPosition(F.center[0], F.center[1], F.center[2]);
   // +X = F.right = [nz, 0, -nx], +Y = (0, 1, 0), +Z = F.normal = [nx, 0, nz]
   root.setLocalEulerAngles(0, Math.atan2(F.normal[0], F.normal[2]) * RAD2DEG, 0);
   const module = it.module ?? 32;

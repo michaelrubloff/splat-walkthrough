@@ -25,7 +25,7 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
 - **[accent] An accent can drift on a single line.** Scan 2 v5.
   - The reviewer heard "a slight British accent" on one line. The cause was the previous_text / next_text
     context, which held region-specific words.
-  - Rule: retake only that line without context, and rank the takes with `accent.py` (F3 on r-coloured
+  - Rule: retake only that line without context, and rank the takes with `accent.py` (F3 on r-colored
     vowels, F2 of the GOAT vowel, against the approved lines). Never regenerate approved lines.
   - *Enforced: a project tool (`accent.py`).*
 - **[subs-style] Subtitles are a low-profile yellow.**
@@ -53,9 +53,9 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
 
 ## Branding
 
-- **[brand-research] Build titles and cards on the real identity of the place or organisation (`story.md` 9).**
+- **[brand-research] Build titles and cards on the real identity of the place or organization (`story.md` 9).**
   Scan 4 v1: a neutral placeholder was rejected: "Did you do any research?"
-  - Technique: from their own site and pages, take the logo (often an SVG in the page source), colour
+  - Technique: from their own site and pages, take the logo (often an SVG in the page source), color
     tokens, fonts, label styles and motifs; cite them in the README; ask for vector logos if a 4K is likely.
     Downloads need the user's permission.
   - *Enforced: habit.*

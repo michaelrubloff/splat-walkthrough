@@ -37,7 +37,7 @@ def main(argv):
     NF = 1 << 15
     f = np.fft.rfftfreq(NF, 1 / sr); band = (f > 60) & (f < 12000); sel = (f > 120) & (f < 8000)
     lf = np.log2(np.maximum(f, 1))
-    # 1/3-octave neighbourhoods for the running median ("smooth" spectrum)
+    # 1/3-octave neighborhoods for the running median ("smooth" spectrum)
     idx_sel = np.where(sel)[0]
     nb = [np.where(np.abs(lf - lf[k]) < 1 / 6)[0] for k in idx_sel]
 

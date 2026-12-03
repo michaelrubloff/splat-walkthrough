@@ -32,8 +32,8 @@ scripts/pc-render.mts   builds the page (tools/out/playcanvas/), serves it with 
                         drives a headless Chrome, receives the frames, encodes and checks them
 scripts/pc-portal-check.mts  preflight's live check against src/pc/portal-scope.ts
 scripts/pc-fx-check.mts      preflight's live check against src/pc/fx-scope.ts
-scripts/portalmath-check.mts GPU vs CPU centre check for src/portalMath.ts
-scripts/fxmath-check.mts     GPU vs CPU centre and visibility check for src/fxMath.ts
+scripts/portalmath-check.mts GPU vs CPU center check for src/portalMath.ts
+scripts/fxmath-check.mts     GPU vs CPU center and visibility check for src/fxMath.ts
 tools/pc_render.py      export the track, then scripts/pc-render.mts: the only way renders are made
 .puppeteerrc.cjs        puppeteer downloads only the headless Chrome it is pinned to
 ```
@@ -42,16 +42,22 @@ tools/pc_render.py      export the track, then scripts/pc-render.mts: the only w
 `src/portalMath.ts` and `src/fxMath.ts`), `src/gfx.ts` and `src/gfxTicker.ts` (the Spark engines' graphics) come with
 the core and are not used here; `tsconfig.json` leaves them out.
 
+The track takes its shape and lens from `src/blocking.ts`. Use a named size such as `--res 4K` to keep that
+shape. At 9:16 the default master is 1080×1920 and 4K is 2160×3840. A 15-frame upright 4K clip measured
+35.39 dB against its 1080p reference. The same frames measured 33.90 dB in widescreen. Inspect the worst
+crops when the 36 dB check fails.
+Square and 4:5 framing were checked with one still each.
+
 ## Commands (run in the project folder; 30 fps; masters are BT.709)
 
-    python -I tools/pc_render.py --out tools/out/pv.mp4 --width 640 --mode meter --crf 20       # internal preview only
+    python -I tools/pc_render.py --out tools/out/pv.mp4 --res preview --mode meter --crf 20       # internal preview only
     python -I tools/vsheet.py tools/out/pv.mp4 tools/out/pv.png 1.0 0 <seconds>                # contact sheet, 1 s step
     python -I tools/pc_render.py --out out/<name>_master_v<N>.mp4                               # 1080p final master (CRF 12)
     python -I tools/pc_render.py --out out/f<frame> --frames <frame>-<frame> --png              # a 1080p final still
     python -I tools/pc_render.py --out out/<name>_shot.mp4 --frames 345-464                     # a stretch of the walk
-    python -I tools/pc_render.py --out tools/out/meter.mp4 --width 320 --mode meter             # metering pass for tools/exposure.py
+    python -I tools/pc_render.py --out tools/out/meter.mp4 --res meter --mode meter             # metering pass for tools/exposure.py
                                                                                                 # a film with effects: add --debug-opts noFx=true
-    python -I tools/pc_render.py --out out/<name>_v<N>_master_4k.mp4 --width 3840 --crf 10  # one-place 4K master (6144, 7680 for 6K, 8K)
+    python -I tools/pc_render.py --out out/<name>_v<N>_master_4k.mp4 --res 4K --crf 10  # one-place 4K master (use --res 6K or --res 8K for larger tiers)
 
 - Depth of field: `--dof splat` (the default) is the shared camera's, per splat and in sort order. `--dof post` is
   PlayCanvas's own post-process depth of field (CameraFrame): a different look, for comparison only `[pc-dof]`.
@@ -59,7 +65,7 @@ the core and are not used here; `tsconfig.json` leaves them out.
 - Diagnostics: `--debug-opts clear=16711935` (magenta behind the splats), `minAlpha=<n>`, `splatWhite=true`,
   `noGfx=true` (without its graphics inside the scan), `noFx=true` (without effects, keeping a night's daytime sky
   backdrop), `noGlow=true` (without bloom); several with commas. `--cap stock` gives PlayCanvas's fixed
-  1024 px splat cap `[pc-radius]`; `--over-white keep` leaves colours above white in the reference render
+  1024 px splat cap `[pc-radius]`; `--over-white keep` leaves colors above white in the reference render
   `[pc-white]`.
 - Another project's walk, without touching that project (for example a Remotion project's, to compare the engines):
 
@@ -96,7 +102,7 @@ the core and are not used here; `tsconfig.json` leaves them out.
   text, hiding, animation, power-on flicker, dead LEDs and sub-pixel filtered average; a frame alone equals the same
   frame of a run; no items (or `noGfx=true`) gives the frames of before, byte for byte. `scripts/export-gfx.mts` and
   `tools/gfxcover.py` work here as in the other engines. In `--dof splat` the items stay sharp, as in the Spark
-  engines; `--dof post` blurs them with the scan by their depth, colours unchanged. Untested: see-through or glowing
+  engines; `--dof post` blurs them with the scan by their depth, colors unchanged. Untested: see-through or glowing
   parts.
 
 ## Films of two places
@@ -108,7 +114,7 @@ ring state at each frame, including the crossing. The final render supports up t
 Run `node scripts/portalcheck.mts` to check the crossing. Pass the planned `--width`, `--height` and `--dof`
 to preflight when checking a nondefault render. Preflight refuses extra places or links, custom ring looks,
 sky files, graphics, effects, other depth-of-field modes and sizes above the limit. When changing the portal
-equations, run `node scripts/portalmath-check.mts` in the installed project to compare the shader and CPU centres.
+equations, run `node scripts/portalmath-check.mts` in the installed project to compare the shader and CPU centers.
 
 On the 1,810-frame reference walk the 1080p render took 0.464 s/frame. Every frame repeated in shuffled order.
 The opening disc measured 28.75 dB against Spark, with a slightly whiter rim. Seven final-mode poses at 7680x4320 measured 29.89 to 35.33 dB over the
@@ -118,14 +124,14 @@ and all 1,810 frames repeated in shuffled order. See `[pc-places]` for the metho
 ## Effects in one-place films
 
 One-place films (with or without a sky file) support all six effect kinds in `src/blocking.ts` (`dissolve`, `scan`,
-`night` with colour pick, stars and sky backdrop, `snow` with settling, haze and falling flakes, `unroll`, and
+`night` with color pick, stars and sky backdrop, `snow` with settling, haze and falling flakes, `unroll`, and
 `ripple`) and `FX_LOOK` (`glow`, `glowKey`) using `--dof splat` or `--dof off`, up to 7680x4320. For the metering
-pass run `--width 320 --mode meter --debug-opts noFx=true` (which keeps a night item's daytime sky backdrop).
+pass run `--res meter --mode meter --debug-opts noFx=true` (which keeps a night item's daytime sky backdrop).
 
 Run `node scripts/fxcheck.mts` and preflight (passing `--dof`, `--width` and `--height` for nondefault renders).
 Preflight and the page refuse effects in a multi-place or portal film, effects combined with graphics inside the scan
 (`src/gfxItems.ts`), `--dof post`, sizes above 7680x4320, `place !== 0` and unknown kinds (`[pc-fx]`). When changing
-`src/fxMath.ts`, run `node scripts/fxmath-check.mts` in the installed project to verify GPU vs CPU centres and
+`src/fxMath.ts`, run `node scripts/fxmath-check.mts` in the installed project to verify GPU vs CPU centers and
 visibility rules.
 
 Proved against Remotion on one street scan (10.9M splats): 19 frames covering all six effects at 1080p measured
@@ -143,5 +149,5 @@ effects, whole-walk effects renders, and other scans. See `[pc-fx]` for details.
 - **YouTube packaging** (`youtube4k.py`): render the high-res master with the command above; the encode with the
   mix and subtitles is not scripted here.
 - **Several browsers at once** (`--workers`), an alternative scan for A/B tests (`debug.ply`), and `maxSh` (PlayCanvas
-  bakes view-dependent colour into its work buffer; there is no switch for the spherical-harmonics degree).
+  bakes view-dependent color into its work buffer; there is no switch for the spherical-harmonics degree).
 - **WebGPU.** The page would need the two phone shaders in WGSL, a second copy that could drift from the core's.

@@ -1,6 +1,6 @@
 """Locate a hazy white patch ("blotch") in 3D: project the splats into a frame of a master, mask the bright,
 desaturated pixels inside a search box, and print the depth profile of the splats that land in the mask
-(count, opacity, colour, share of whitish splats per depth bin), to tell a baked highlight on the surface from
+(count, opacity, color, share of whitish splats per depth bin), to tell a baked highlight on the surface from
 splats floating in front of it or sitting behind it.
 usage: python -I tools/blotch.py <frame> <x0,y0,x1,y1 search box in 960x540> [master.mp4]
        (default: the newest out/<project>_master_v<N>.mp4; pass the master you are fixing explicitly)"""
@@ -10,7 +10,16 @@ import numpy as np
 sys.path.insert(0, __import__('os').path.dirname(__import__('os').path.abspath(__file__)))
 import scene
 
-W, H = 960, 540
+def frame_size():
+    """Half-resolution working size matching the project's shape (960x540 for 16:9, 540x960 for 9:16)."""
+    if os.path.exists('tools/out/timeline.json'):
+        sz = json.load(open('tools/out/timeline.json')).get('size')
+        if sz:
+            return int(sz[0]) // 2, int(sz[1]) // 2
+    return 960, 540
+
+
+W, H = frame_size()
 
 
 def latest_master():

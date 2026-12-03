@@ -3,8 +3,8 @@
 //
 // The starter's look is a neutral placeholder: headlines Archivo 500 with the key phrase in 800, labels Source Sans 3
 // in letterspaced capitals, a dark ground, a muted accent, and a text wordmark where the logo goes. Before the first
-// review, rebuild it on the real identity of the place or organisation ([brand-research], story.md 9): their logo
-// (public/brand/, named in brand.json card.logo / card.byLogo; vectors stay crisp at 4K), colour tokens (brand.json
+// review, rebuild it on the real identity of the place or organization ([brand-research], story.md 9): their logo
+// (public/brand/, named in brand.json card.logo / card.byLogo; vectors stay crisp at 4K), color tokens (brand.json
 // colors), fonts (swap the loadFont calls below for theirs from @remotion/google-fonts) and graphic motifs. Cite the
 // sources in the README. A placeholder is never presented as a design.
 import { AbsoluteFill, Img, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
@@ -26,7 +26,7 @@ export type BrandSpec = {
   lowerIn: number; // s: when the framing line starts (from the voice timing)
   lowerOut: number; // s
   endCardS: number; // s after the walk's last frame
-  // colour tokens as #RRGGBB: ground (end card, scrims), accent, light (labels), body (card text), white (headlines)
+  // color tokens as #RRGGBB: ground (end card, scrims), accent, light (labels), body (card text), white (headlines)
   colors?: Partial<Record<"ground" | "accent" | "light" | "body" | "white", string>>;
   card: {
     lead?: string; // mono line above the logo (the place)
@@ -52,9 +52,16 @@ const rgba = (hex: string, a: number) => {
   const n = parseInt(hex.replace("#", ""), 16);
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
 };
-// Subtitles (tts/subs.ass) sit at the bottom: 42 px lines at 1080p, two at most, 62 px above the edge. The label's
-// bottom edge stays at least this far above the frame's bottom (at 1080p; scaled), so they never meet.
+// Subtitles (tts/subs.ass) sit at the bottom: 42 px lines at 1080p in 16:9 (MarginV 62), 50 px in 9:16 (MarginV 340),
+// 44 px in 4:5 (MarginV 110), 42 px in 1:1 (MarginV 72). The lower-third label's bottom edge stays at least this far
+// above the frame's bottom (at 1080 short side; scaled by min(width, height) / 1080), so they never meet.
 export const SUB_BAND_PX = 280;
+export const subBandFor = (width: number, height: number): number => {
+  if (width > height) return SUB_BAND_PX; // 16:9: unchanged
+  if (height / width >= 1.5) return 540; // 9:16: clears MarginV 340 + 2 lines of 50 px subtitles
+  if (height / width >= 1.15) return 290; // 4:5: clears MarginV 110 + 2 lines of 44 px subtitles
+  return 240; // 1:1: clears MarginV 72 + 2 lines of 42 px subtitles
+};
 
 const ramp = (t: number, a: number, b: number) =>
   interpolate(t, [a, b], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
@@ -63,8 +70,12 @@ const easeOut = (x: number) => 1 - Math.pow(1 - x, 3);
 
 export const Brand: React.FC = () => {
   const frame = useCurrentFrame();
-  const { height } = useVideoConfig();
-  const k = height / 1080; // designed at 1080p
+  const { width, height } = useVideoConfig();
+  const upright = height >= width;
+  const tall = height / width >= 1.5; // 9:16 vertical
+  const k = Math.min(width, height) / 1080; // short-side scale: 1.0 at 1080p for every shape
+  const padX = (upright ? 72 : 120) * k;
+  const subBand = subBandFor(width, height);
   const t = frame / FPS;
   const walkEnd = DURATION_IN_FRAMES / FPS;
   const mono = (size: number, color = C.light): React.CSSProperties => ({
@@ -76,7 +87,7 @@ export const Brand: React.FC = () => {
     color,
   });
 
-  // opening title: a scrim from the left, the mono eyebrow, then the two headline lines rising in
+  // opening title: horizontal scrim in 16:9; vertical band scrim in upright/square frames so narrow frames stay clean
   const tIn = BRAND.titleIn;
   const titleOut = out(t, BRAND.titleOut - 0.6, BRAND.titleOut);
   const scrimA = ramp(t, tIn - 0.2, tIn + 0.4) * titleOut;
@@ -91,30 +102,40 @@ export const Brand: React.FC = () => {
   const wordsA = easeOut(ramp(t, walkEnd + 0.7, walkEnd + 1.5));
   const footA = easeOut(ramp(t, walkEnd + 1.1, walkEnd + 1.9));
 
+  const scrimBg = upright
+    ? `linear-gradient(180deg, ${rgba(C.ground, 0)} ${tall ? "16%" : "18%"}, ${rgba(C.ground, 0.74)} ${tall ? "42%" : "44%"}, ${rgba(C.ground, 0.74)} ${tall ? "62%" : "68%"}, ${rgba(C.ground, 0)} ${tall ? "86%" : "92%"})`
+    : `linear-gradient(90deg, ${rgba(C.ground, 0.78)} 0%, ${rgba(C.ground, 0.5)} 38%, ${rgba(C.ground, 0)} 70%)`;
+
   return (
     <AbsoluteFill style={{ backgroundColor: "transparent" }}>
       {scrimA > 0 && (
         <AbsoluteFill
           style={{
             opacity: scrimA,
-            background: `linear-gradient(90deg, ${rgba(C.ground, 0.78)} 0%, ${rgba(C.ground, 0.5)} 38%, ${rgba(C.ground, 0)} 70%)`,
+            background: scrimBg,
           }}
         />
       )}
       {eyeA > 0 && (
-        <div style={{ position: "absolute", left: 120 * k, top: height * 0.5 - 150 * k }}>
-          <div style={{ ...mono(17), opacity: eyeA, display: "flex", alignItems: "center", gap: 18 * k }}>
-            <div style={{ width: 44 * k, height: Math.max(1, 1.5 * k), backgroundColor: C.light, opacity: 0.8 }} />
+        <div
+          style={
+            upright
+              ? { position: "absolute", left: padX, right: padX, top: height * (tall ? 0.41 : 0.39) }
+              : { position: "absolute", left: 120 * k, top: height * 0.5 - 150 * k }
+          }
+        >
+          <div style={{ ...mono(upright ? 16 : 17), opacity: eyeA, display: "flex", alignItems: "center", gap: (upright ? 14 : 18) * k }}>
+            <div style={{ width: (upright ? 36 : 44) * k, height: Math.max(1, 1.5 * k), backgroundColor: C.light, opacity: 0.8, flexShrink: 0 }} />
             {BRAND.eyebrow}
           </div>
           <div
             style={{
               fontFamily: HEAD,
               color: C.white,
-              fontSize: 76 * k,
-              lineHeight: 1.08,
+              fontSize: (upright ? 64 : 76) * k,
+              lineHeight: upright ? 1.1 : 1.08,
               letterSpacing: "-0.02em",
-              marginTop: 26 * k,
+              marginTop: (upright ? 22 : 26) * k,
               textShadow: `0 ${2 * k}px ${18 * k}px ${rgba(C.ground, 0.45)}`,
             }}
           >
@@ -131,8 +152,9 @@ export const Brand: React.FC = () => {
         <div
           style={{
             position: "absolute",
-            left: 96 * k,
-            bottom: SUB_BAND_PX * k,
+            left: upright ? padX : 96 * k,
+            ...(upright ? { maxWidth: width - 2 * padX } : {}),
+            bottom: subBand * k,
             opacity: lowA,
             transform: `translateX(${(1 - lowA) * -18 * k}px)`,
             display: "flex",
@@ -143,8 +165,10 @@ export const Brand: React.FC = () => {
             border: `${Math.max(1, k)}px solid ${rgba(C.light, 0.22)}`,
           }}
         >
-          <div style={{ width: 4 * k, height: 22 * k, backgroundColor: C.accent }} />
-          <span style={{ ...mono(18), whiteSpace: "nowrap" }}>{BRAND.lower}</span>
+          <div style={{ width: 4 * k, height: 22 * k, backgroundColor: C.accent, flexShrink: 0 }} />
+          <span style={{ ...mono(upright ? 16 : 18), whiteSpace: upright ? "normal" : "nowrap", lineHeight: upright ? 1.3 : undefined }}>
+            {BRAND.lower}
+          </span>
         </div>
       )}
       {groundA > 0 && (
@@ -152,19 +176,29 @@ export const Brand: React.FC = () => {
           <AbsoluteFill
             style={{ background: `radial-gradient(ellipse at 50% 46%, ${rgba(C.accent, 0.14)} 0%, ${rgba(C.ground, 0)} 55%)` }}
           />
-          <AbsoluteFill style={{ justifyContent: "center", alignItems: "center", flexDirection: "column" }}>
+          <AbsoluteFill
+            style={{
+              justifyContent: "center",
+              alignItems: "center",
+              flexDirection: "column",
+              ...(upright ? { padding: `0 ${padX}px`, boxSizing: "border-box" } : {}),
+            }}
+          >
             {BRAND.card.lead && (
-              <div style={{ ...mono(20), opacity: logoA, marginBottom: 22 * k }}>{BRAND.card.lead}</div>
+              <div style={{ ...mono(upright ? 18 : 20), opacity: logoA, marginBottom: 22 * k, textAlign: "center" }}>
+                {BRAND.card.lead}
+              </div>
             )}
             {BRAND.card.pre && (
               <div
                 style={{
                   fontFamily: HEAD,
                   fontWeight: 500,
-                  fontSize: 34 * k,
+                  fontSize: (upright ? 30 : 34) * k,
                   color: C.body,
                   opacity: logoA,
                   marginBottom: 18 * k,
+                  textAlign: "center",
                 }}
               >
                 {BRAND.card.pre}
@@ -173,17 +207,22 @@ export const Brand: React.FC = () => {
             {BRAND.card.logo ? (
               <Img
                 src={staticFile(BRAND.card.logo)}
-                style={{ width: 720 * k, opacity: logoA, transform: `translateY(${(1 - logoA) * 10 * k}px)` }}
+                style={{
+                  width: upright ? Math.min(720 * k, width * 0.58) : 720 * k,
+                  opacity: logoA,
+                  transform: `translateY(${(1 - logoA) * 10 * k}px)`,
+                }}
               />
             ) : (
               <div
                 style={{
                   fontFamily: HEAD,
                   fontWeight: 800,
-                  fontSize: 96 * k,
+                  fontSize: (upright ? 74 : 96) * k,
                   letterSpacing: "-0.02em",
                   color: C.white,
                   opacity: logoA,
+                  textAlign: "center",
                   transform: `translateY(${(1 - logoA) * 10 * k}px)`,
                 }}
               >
@@ -194,10 +233,11 @@ export const Brand: React.FC = () => {
               <div
                 style={{
                   fontFamily: HEAD,
-                  fontSize: 40 * k,
+                  fontSize: (upright ? 36 : 40) * k,
+                  lineHeight: upright ? 1.24 : undefined,
                   letterSpacing: "-0.015em",
                   color: C.white,
-                  marginTop: 46 * k,
+                  marginTop: (upright ? 38 : 46) * k,
                   opacity: wordsA,
                   textAlign: "center",
                 }}
@@ -215,7 +255,7 @@ export const Brand: React.FC = () => {
             <div
               style={{
                 position: "absolute",
-                bottom: 72 * k,
+                bottom: (tall ? 180 : height > width ? 96 : 72) * k,
                 width: "100%",
                 display: "flex",
                 justifyContent: "center",

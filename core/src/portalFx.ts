@@ -18,7 +18,7 @@
  *              place while the lens is in it, the peel: a splat whose ray from the lens crosses the disc is pulled
  *              onto the disc when the opening edge reaches it (scaled by the distance ratio, so it looks unchanged),
  *              rushes to the rim, heats up and burns away, flies off as a spark, or turns with the ring for a moment.
- *   bloom      splats blend "over", so embers add no light by themselves. Ember colours are written above 1.0 and a
+ *   bloom      splats blend "over", so embers add no light by themselves. Ember colors are written above 1.0 and a
  *              bright pass on the (half-float) reference render picks only those, so nothing else in the picture
  *              blooms: not the sky, not a lamp, not white type ([glow-key]).
  */
@@ -238,8 +238,8 @@ export const createBloom = (renderer: THREE.WebGLRenderer, target: THREE.WebGLRe
   });
   const blur = pass(PORTAL_BLOOM_BLUR_FRAG, { tex: { value: null }, dir: { value: new THREE.Vector2() } });
   const add = pass(PORTAL_BLOOM_ADD_FRAG, { glow: { value: rtA.texture }, k: { value: 0.5 } }, true);
-  // px per blur tap, in the reference render's own pixels, so the glow is the same size at every resolution
-  const unit = target.height / PORTAL_GLOW.unitDivisor;
+  // px per blur tap, in the reference render's own pixels (short side so upright and widescreen match at every size)
+  const unit = Math.min(target.width, target.height) / PORTAL_GLOW.unitDivisor;
   return (strength: number) => {
     const prevTarget = renderer.getRenderTarget();
     const prevAuto = renderer.autoClear;

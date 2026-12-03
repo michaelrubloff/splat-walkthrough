@@ -13,7 +13,7 @@ export type SortEntry = {
 };
 
 // The GPU work buffer keeps the captured attributes. Only the sort worker receives
-// these resource-local centres, immediately before its sort for the same frame.
+// these resource-local centers, immediately before its sort for the same frame.
 function submitCenters(entry: SortEntry, worker: Worker, ring: boolean, frame: PortalFrameEval) {
   if (entry.intervals.length || entry.intervalOffsets.length !== 1)
     throw new Error("[pc-sort] expected one contiguous work-buffer interval");
@@ -71,7 +71,7 @@ export function preparePortalOrder(manager: PortalSortManager, scene: { captures
     submitCenters(capture, worker, false, frame);
     displaced.add(worker);
   } else if (displaced.delete(worker)) {
-    // The previously peeled capture is now drawn at its original centres.
+    // The previously peeled capture is now drawn at its original centers.
     const centers = capture.resource.centers.slice().buffer;
     worker.postMessage({ command: "addCenters", id: capture.resource.id, centers }, [centers]);
     capture.aabb.copy(capture.resource.aabb);

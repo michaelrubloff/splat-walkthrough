@@ -21,6 +21,6 @@ Config.setChromiumOpenGlRenderer("angle");
 // 0.58 s/frame with 1 tab, ~0.41 with 2, 0.38 with 3 (GPU-bound beyond that) ([concurrency]).
 Config.setConcurrency(1);
 Config.setDelayRenderTimeoutInMilliseconds(600000);
-// Remotion 4's default colour space leaves frames as untagged BT.601. Render every master in true BT.709
+// Remotion 4's default color space leaves frames as untagged BT.601. Render every master in true BT.709
 // (this makes it the default for any render from this project; [colorspace]).
 Config.setColorSpace("bt709");

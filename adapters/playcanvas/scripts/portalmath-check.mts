@@ -1,12 +1,12 @@
 // Run with: node scripts/portalmath-check.mts
 // Runs the shared GLSL portal equations (src/portalMath.ts) on the hardware GPU in headless Chrome (WebGL2 transform
-// feedback, launched the same way as scripts/pc-render.mts) and compares the moved splat centres against the TypeScript
+// feedback, launched the same way as scripts/pc-render.mts) and compares the moved splat centers against the TypeScript
 // CPU evaluator in src/portalMath.ts across ignition, orbit, flight, ground bounce and the closing edge.
 //
 //   --browser <file>      a Chrome or chrome-headless-shell to use instead of puppeteer's pinned browser
 //   --allow-software-gpu  allow a software WebGL renderer instead of stopping ([pc-gpu])
 //   --chrome-args "<..>"  extra Chrome flags
-//   --max-err <metres>    fail if any splat centre differs by more than this (default 0.001 m = 1 mm)
+//   --max-err <meters>    fail if any splat center differs by more than this (default 0.001 m = 1 mm)
 import { resolve } from "node:path";
 import puppeteer from "puppeteer";
 import {
@@ -35,7 +35,7 @@ const flag = (name: string) => args.includes(name);
 
 const maxErrLimit = Number(opt("--max-err", "0.001"));
 if (!(maxErrLimit > 0)) {
-  console.error("portalmath-check: --max-err must be a positive number of metres");
+  console.error("portalmath-check: --max-err must be a positive number of meters");
   process.exit(1);
 }
 
@@ -572,7 +572,7 @@ try {
   }
 
   console.log(
-    `checked ${totalChecked} visible splat evaluations (${totalDead} dead skipped); largest CPU vs GPU centre error: ${overallMax.toExponential(3)} m (${overallWorst || "none"})`,
+    `checked ${totalChecked} visible splat evaluations (${totalDead} dead skipped); largest CPU vs GPU center error: ${overallMax.toExponential(3)} m (${overallWorst || "none"})`,
   );
   console.log(`CPU skipped ${cpuSkipped} peeled splats; ${skippedZeroAlpha} had GPU alpha 0; largest skipped GPU alpha: ${largestSkippedAlpha}`);
   if (!(largestSkippedAlpha < 1 / 255)) {

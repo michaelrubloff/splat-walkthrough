@@ -18,6 +18,7 @@ import { LENS_HFOV } from "./blocking";
 import { FILM, FILM_AT } from "./portalState";
 import { FX, FX_CLOCK } from "./fxState";
 import { getEngine, renderFrame, type EngineDebug, type Mode } from "./phone";
+import { frameHFov } from "./shape";
 import { PHONE, frameInputs, type Exposure, type PhoneCam } from "./track";
 import { GFX } from "./gfxItems";
 import { buildGfx, type Gfx } from "./gfx";
@@ -34,8 +35,11 @@ type Shot = { f: number; pupilMm?: number };
 type Debug = EngineDebug & { ply?: string; shots?: Shot[]; noGfx?: boolean; allowSoftwareGpu?: boolean };
 export type WalkthroughProps = { mode: Mode; withAudio: boolean; debug?: Debug; allowSoftwareGpu?: boolean };
 
-// the phone (src/track.ts PHONE) with this film's lens (src/blocking.ts LENS_HFOV)
-const CAM: PhoneCam = { ...PHONE, hFov: LENS_HFOV };
+// the phone (src/track.ts PHONE) with this film's lens (src/blocking.ts LENS_HFOV, converted for SHAPE via LENS_MODE)
+const camFor = (width: number, height: number): PhoneCam => ({
+  ...PHONE,
+  hFov: frameHFov(LENS_HFOV, width, height, MOTION.LENS_MODE),
+});
 const expo = exposureData as unknown as Exposure;
 
 // The page's one engine (src/phone.ts), with the scan from public/. Survey.tsx shares it. FILM is undefined for a
@@ -54,7 +58,7 @@ export const engineFor = (
     host,
     plyUrl: staticFile(debug?.ply ?? "scene.ply"),
     scene: SCENE,
-    cam: CAM,
+    cam: camFor(width, height),
     debug,
     film: FILM,
     fx: FX,
@@ -85,23 +89,23 @@ export const Walkthrough: React.FC<WalkthroughProps> = ({ mode, withAudio, debug
   // at commit, or Remotion can screenshot the previous frame (stale duplicate frames).
   useLayoutEffect(() => {
     const handle = delayRender(`frame ${frame}`, { timeoutInMilliseconds: 120000 });
-    let cancelled = false;
+    let canceled = false;
     (async () => {
       const e = await engineFor(width, height, hostRef.current!, debug, allowSoftwareGpu);
       if (!initDone.current) {
         initDone.current = true;
         continueRender(initHandle);
       }
-      if (cancelled) return;
+      if (canceled) return;
       const shot = debug?.shots?.[frame];
       if (GFX.items.length) {
         const g = await (gfx ??= buildGfx(e, GFX));
-        if (cancelled) return;
+        if (canceled) return;
         g.setVisible(!debug?.noGfx);
         g.update((shot ? shot.f : frame) / fps); // the film's time alone ([pure-time])
       }
       const gaveUp = e.sortGaveUp;
-      await renderFrame(e, frameInputs(shot ? shot.f : frame, MOTION, CAM, expo, FILM_AT, FX_CLOCK), mode, shot?.pupilMm);
+      await renderFrame(e, frameInputs(shot ? shot.f : frame, MOTION, e.cam, expo, FILM_AT, FX_CLOCK), mode, shot?.pupilMm);
       // [rm-sort] Never keep a frame drawn before its splat sort settled, in any film.
       if (e.sortGaveUp > gaveUp) {
         throw new Error(`frame ${shot ? shot.f : frame}: a splat sort did not settle (render with fewer tabs) ([rm-sort])`);
@@ -109,7 +113,7 @@ export const Walkthrough: React.FC<WalkthroughProps> = ({ mode, withAudio, debug
       continueRender(handle);
     })().catch((err) => cancelRender(err));
     return () => {
-      cancelled = true;
+      canceled = true;
       continueRender(handle);
     };
   }, [frame, width, height, fps, initHandle, mode, allowSoftwareGpu]);

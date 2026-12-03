@@ -8,13 +8,17 @@ engine draws the frames and encodes the video).
 Runs on Windows, macOS and Linux.
 
 usage: python -I new_scan.py --name <scan> --ply <path/to/scan.ply> [--engine remotion|hyperframes|playcanvas]
-                             [--parent <folder>] [--install] [--from <project folder>] [--tts-venv <folder>]
+                             [--shape 16:9|9:16|1:1|4:5] [--parent <folder>] [--install] [--from <project folder>]
+                             [--tts-venv <folder>]
   --name      folder name and output prefix (letters, digits, - and _), e.g. kitchen -> out/kitchen_master_v1.mp4
   --ply       the capture; it is hard-linked, so it must be on the same volume (drive) as the new project
   --engine    the video engine that renders the project: remotion (default), hyperframes or playcanvas. A project
               has one; ENGINE.md in the new project lists its render commands
+  --shape     output aspect ratio: 16:9 (widescreen, default), 9:16 (vertical), 1:1 (square), or 4:5 (portrait).
+              A copy made with --from inherits its shape unless --shape is given. The project setting is SHAPE in
+              src/blocking.ts and can be changed before blocking the walk.
   --parent    where the new project folder goes; default: the folder that holds the PLY
-  --install   run npm ci afterwards (node_modules: about 1 GB for remotion (its browser downloads on the first render), 300 MB for hyperframes, 150 MB for
+  --install   run npm ci afterward (node_modules: about 1 GB for remotion (its browser downloads on the first render), 300 MB for hyperframes, 150 MB for
               playcanvas, whose first install also downloads a headless Chrome once per machine)
   --from      copy the code from this project instead of the starter (e.g. a sibling film of the same capture, whose
               shared files must stay identical: [multi-film]); its blocking, script and branding come along to rewrite.
@@ -49,6 +53,7 @@ ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDe
 ap.add_argument("--name", "-Name", required=True)
 ap.add_argument("--ply", "-Ply", required=True)
 ap.add_argument("--engine", "-Engine", choices=["remotion", "hyperframes", "playcanvas"])
+ap.add_argument("--shape", "-Shape", choices=["16:9", "9:16", "1:1", "4:5"])
 ap.add_argument("--parent", "-Parent")
 ap.add_argument("--install", "-Install", action="store_true")
 ap.add_argument("--from", "-From", dest="src")
@@ -106,6 +111,19 @@ if not os.path.isdir(parent):
 dest = os.path.join(parent, name)
 if os.path.lexists(dest):
     stop(f"{dest} already exists; pick another --name")
+# A second film inherits its source project's shape unless the caller requests a new one.
+blocking_file = os.path.join(src, "src", "blocking.ts")
+blocking = ""
+if os.path.isfile(blocking_file):
+    with open(blocking_file, encoding="utf-8") as fh:
+        blocking = fh.read()
+shape_match = re.search(r"""^export const SHAPE\b[^=\n]*=\s*["']([^"']+)["']""", blocking, re.M)
+source_shape = shape_match.group(1) if shape_match else "16:9"
+shape = a.shape or source_shape
+if shape != source_shape and not shape_match:
+    stop("this source predates output shapes or has no literal SHAPE in src/blocking.ts; "
+         "use the current starter for a different shape")
+
 old = os.path.basename(src)
 
 # the scan must be hard-linkable from the new project: check before making anything
@@ -167,7 +185,7 @@ os.mkdir(os.path.join(dest, "src", "generated"))
 gen = {
     "exposure.json": '{"ev":[],"wb":[]}',  # fixed exposure until tools/exposure.py runs
     "survey.json": "[]",  # tools/mkviews.py writes it
-    # centre autofocus (tools/afdepth.py writes it once the walk is blocked); until then focus uses the subject points
+    # center autofocus (tools/afdepth.py writes it once the walk is blocked); until then focus uses the subject points
     "afdepth.json": '{"fps":30,"frames":0,"checksum":0,"depth":[]}',
     # no floor map until tools/floormap.py runs: the floor is flat at y = 0 everywhere
     "floor.json": '{"res":0.05,"x0":0,"z0":0,"nx":0,"nz":0,"h":[]}',
@@ -187,6 +205,9 @@ for stale in ("youtube.ps1", "finish.ps1"):
         os.remove(os.path.join(dest, "tools", stale))
 for d in (os.path.join("tools", "out"), "out"):
     os.makedirs(os.path.join(dest, d), exist_ok=True)
+if shape != source_shape:
+    start, end = shape_match.span(1)
+    write(os.path.join(dest, "src", "blocking.ts"), blocking[:start] + shape + blocking[end:])
 
 # 3. neutral scene frame (Stage 1 replaces it); the Python tools read the original PLY from here
 write(os.path.join(dest, "src", "scene.json"), f"""{{
@@ -261,13 +282,14 @@ write(os.path.join(dest, "README.md"), f"""# {name}: handheld phone walkthrough 
 
 ## The brief
 - Who the film is for, and its one promise (the skill's story.md):
+- Output shape (`src/blocking.ts` `SHAPE`): {shape}
 - Length limit, branding, voice:
 
 ## The capture
 - File: `{ply_f}` (hard-linked as `public/scene.ply`)
 - Splats, SH degree, size:
 - Scale and its source (published dimensions):
-- Up axis, levelling:
+- Up axis, leveling:
 - Room frame (`src/scene.json`):
 - Quality limits (near limit per surface, what smears, garbled text, glossy surfaces):
 
@@ -283,7 +305,7 @@ write(os.path.join(dest, "README.md"), f"""# {name}: handheld phone walkthrough 
 
 ## Sound bed and voiceover
 
-## Branding (sources for the logo, colours and fonts)
+## Branding (sources for the logo, colors and fonts)
 
 ## Delivery and QA
 - Review renders: {review}, share copy via `tools/share.py`.
@@ -298,10 +320,10 @@ Updated: {datetime.date.today().isoformat()}, after: the project was made (Stage
 - Approved by the user: nothing yet
 - Pending (sent, waiting for notes): nothing
 - Next step, exactly: run preflight, then survey the capture (Stage 1)
-- Standing decisions (people may appear? approved script and voice takes, never regenerated; branding): none yet
+- Standing decisions (shape {shape}; people may appear? approved script and voice takes, never regenerated; branding): none yet
 - Key files: `README.md` (the brief, the capture, Scene notes), `src/scene.json`, `src/blocking.ts`
 - Latest files (version, path, which checks passed): none
-- Open questions for the user: who the film is for, and where the scale comes from
+- Open questions for the user: who the film is for, output shape (if not yet set), and where the scale comes from
 """)
 
 if a.install:
@@ -332,9 +354,9 @@ print("""  src/scene.json             Stage 1: capture -> world (scale, flipX, r
   README.md, "Scene notes"   Stage 1: write them right after the survey; later stages read them instead of surveying again
   STATE.md                   every review gate: what is approved, what is pending, the exact next step
   src/generated/floor.json   Stage 1, stepped floors only: tools/floormap.py (until then the floor is flat at 0)
-  src/blocking.ts            Stage 2: subjects, route, gaze keys, leans, lens; from the brief and story.md
-  src/generated/afdepth.json Stage 2: after blocking, run tools/afdepth.py (centre autofocus), then re-export
-  src/brand.json             titles and end card on the place's or organisation's real identity ([brand-research])
+  src/blocking.ts            Stage 2: SHAPE, LENS_HFOV, LENS_MODE, subjects, route, gaze keys, leans; from the brief and story.md
+  src/generated/afdepth.json Stage 2: after blocking, run tools/afdepth.py (center autofocus), then re-export
+  src/brand.json             titles and end card on the place's or organization's real identity ([brand-research])
   tools/vo.py, tools/cues.json   Stage 3: the approved script lines, their windows, and the subtitle cues
   tools/audio.py             Stage 3: floor surfaces, acoustics, room tone for this space
   tools/budget.py, tools/depthgrid.py   the brief's limits; how far and high the depth grid reaches

@@ -1,8 +1,8 @@
 /**
  * Phone camera simulation shaders.
  *
- * Pass A (sensor + EIS): for every output pixel, find the ray the stabilised
- * (virtual) camera wants, map it into the physical sensor using the stabiliser's
+ * Pass A (sensor + EIS): for every output pixel, find the ray the stabilized
+ * (virtual) camera wants, map it into the physical sensor using the stabilizer's
  * per-row orientation estimate, then integrate that sensor pixel over its
  * exposure window using the *raw* phone orientation. Gives rolling-shutter
  * wobble, gyro-residual motion blur, lens distortion and lateral CA, sampling a
@@ -33,11 +33,11 @@ uniform float tabT0;
 uniform float tabT1;
 uniform float readout;    // rolling-shutter readout time, s
 uniform float exposure;   // exposure time, s
-uniform float rsCorr;     // fraction of rolling shutter the stabiliser corrects
+uniform float rsCorr;     // fraction of rolling shutter the stabilizer corrects
 uniform float k1;         // residual barrel distortion
 uniform float ca;         // lateral chromatic aberration (radial scale difference)
 uniform float bloom;
-uniform float bloomLod;   // log2(output height / 1080): keeps the glow the same optical size at 4K/6K
+uniform float bloomLod;   // log2(min(width, height) / 1080): keeps the glow the same optical size at 4K/6K and upright
 uniform float seed;
 
 vec3 qrot(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
@@ -74,17 +74,17 @@ const int TAPS = 10;
 void main() {
   vec2 p = vUv * 2.0 - 1.0;
   vec2 pd = p * outTan;
-  float r2 = dot(pd, pd) / dot(outTan, outTan);   // 0 centre .. 1 corner
+  float r2 = dot(pd, pd) / dot(outTan, outTan);   // 0 center .. 1 corner
   float distort = 1.0 + k1 * r2;
 
   float rowT = (1.0 - vUv.y) * readout;           // sensor reads top to bottom
   vec4 qMid = qAt(0.5 * readout);
-  vec4 qE = nlerpQ(qMid, qAt(rowT), rsCorr);      // stabiliser's estimate for this row
+  vec4 qE = nlerpQ(qMid, qAt(rowT), rsCorr);      // stabilizer's estimate for this row
   vec4 qEi = qconj(qE);
   float jitter = hash12(gl_FragCoord.xy + seed * 17.0);
 
   vec3 acc = vec3(0.0);
-  vec3 centreRay = vec3(0.0);
+  vec3 centerRay = vec3(0.0);
   for (int k = 0; k < TAPS; k++) {
     float tt = rowT + ((float(k) + jitter) / float(TAPS) - 0.5) * exposure;
     vec4 qR = qAt(tt);
@@ -95,13 +95,13 @@ void main() {
       vec3 r = qrot(qR, sr);                       // what that sensor pixel saw at time tt
       vec3 c = toLinear(textureLod(tRef, refUv(r), 0.0).rgb);
       acc[ch] += c[ch];
-      if (k == TAPS / 2 && ch == 1) centreRay = r;
+      if (k == TAPS / 2 && ch == 1) centerRay = r;
     }
   }
   vec3 col = acc / float(TAPS);
 
   // veiling glare / bloom around bright windows
-  vec2 cu = refUv(centreRay);
+  vec2 cu = refUv(centerRay);
   vec3 g1 = toLinear(textureLod(tRef, cu, 4.0 + bloomLod).rgb);
   vec3 g2 = toLinear(textureLod(tRef, cu, 6.0 + bloomLod).rgb);
   vec3 glow = max(0.6 * g1 + 0.4 * g2 - 0.55, 0.0);

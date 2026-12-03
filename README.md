@@ -105,8 +105,8 @@ You don't need special words. Describe what you want to see and hear, at the sta
   "Blur the background more", "keep everything sharp", "hold focus on the sign".
 - **Sound.** Every video gets footsteps that match the floor and the walk, and the sound of the room. A voiceover
   and subtitles are optional. See [Sound](#sound).
-- **Shape and size.** Videos are widescreen (16:9): 1080p first, then 4K, 6K or 8K if you ask. See
-  [Shape and size](#shape-and-size).
+- **Shape and size.** Widescreen (16:9) unless you say otherwise: "make it vertical for phones", "a square
+  one too". Ask for a wider view if the subject feels tight in the vertical frame. See [Shape and size](#shape-and-size).
 - **Effects and graphics.** Day turning to night, snow, a place dissolving to dust, signs and posters placed inside
   the scan, or a portal from one scan into another. These are newer and have more limits; the sections below say
   which engine does what.
@@ -140,12 +140,20 @@ The scan has no sound, so the agent builds it. You approve it separately from th
 
 ## Shape and size
 
-- **Widescreen (16:9) only, for now.** Every film is rendered at 1920×1080 first. A vertical 9:16 version for phones
-  is not built yet; cropping the widescreen file in an editor is the workaround, and the 4K and larger files leave
-  more room for that.
-- **Bigger files on request.** Once the 1080p film is approved, ask for 4K, 6K or 8K. Each is rendered natively
-  and compared with the approved film frame by frame.
-- **A YouTube copy.** Ask for one and you get a 4K file encoded for upload, with the sound and subtitles in.
+- **Pick the shape.** Widescreen (16:9) is the default. Ask for vertical (9:16) for phones, square (1:1) or 4:5,
+  and say so at the start if you can.
+- **A vertical film is its own film.** It is not a crop of the widescreen one: an upright frame sees less to the
+  sides and more of the floor and ceiling, so the agent plans the walk and what to look at for that shape, and you
+  review it separately.
+- **Review the walk at 1080p.** That means 1920×1080 widescreen, 1080×1920 vertical, 1080×1080 square or 1080×1350 at 4:5.
+- **Bigger files on request.** After you approve the walk, the agent compares each larger master with that shape’s 1080p film.
+  Widescreen supports native 4K, 6K and 8K. Vertical 4K was checked on a full Remotion walk and short clips in the
+  other two engines. The PlayCanvas clip fell below the comparison threshold in both vertical and widescreen.
+  Vertical 6K and 8K still need testing.
+- **A YouTube copy.** Remotion can package a vertical 4K upload with sound and subtitles.
+
+Square and 4:5 checks cover complete 1080p films with titles and subtitles in Remotion and one framing still per
+shape in HyperFrames and PlayCanvas.
 
 ## What happens at each stage
 
@@ -165,14 +173,20 @@ review at the two gates below. `SKILL.md` has the full process.
 |---|---|---|
 | 0. Start | Makes a project from the starter code and one engine (`tools/new_scan.py`), then lints it (`tools/preflight.py`). | Nothing yet. |
 | 1. Survey | Sets the scale from real dimensions, levels the floor, fits the room, scouts views, and records the scan's limits: how close each surface holds up, what smears, which text is garbled, glossy surfaces, people frozen in the scan. Writes them as "Scene notes" in the project's README, so later stages do not survey again. | It may send a scouting sheet with questions. |
-| 2. Block the walk | Writes the route, the stops and what the walker looks at, from the film's one promise (`story.md`). Checks turn speed, stops, lens height and focus. Renders at 1080p with no sound. | **Gate: you approve the motion.** You get a share copy under 30 MiB. Expect more than one round. |
+| 2. Block the walk | Writes the route, the stops and what the walker looks at, from the film's one promise (`story.md`). Checks turn speed, stops, lens height and focus. Shows you a low-cost draft first, then renders at 1080p with no sound. | **Route check:** a contact sheet and a small draft clip, to confirm the route and what it looks at before the slower render. They are soft on purpose. **Gate: you approve the motion** on the 1080p film. You get a share copy under 30 MiB. Expect more than one round. |
 | 3. Sound | Writes a sourced script for your approval, synthesizes and checks the voice, builds footsteps and room sound from the walk, mixes, and makes subtitles. | **Gate: you approve the sound.** |
 | 4. Masters | Renders the 1080p master and native 4K, 6K or 8K files, and compares every size against the approved 1080p frame by frame. | The final files, as paths on your disk. |
 | 5. Fixes | Looks your words up in `diagnose.md`, runs the test, fixes, and proves the change stayed local with a full-video diff. | A new version each time. Earlier versions are kept. |
-| 6. Retro | Adds what this scan taught to the lessons (`lessons/`), turns repeated mistakes into automatic checks, and commits the skill folder. | The next scan starts where this one ended. |
+| 6. Retro | Adds what this scan taught to your lessons (`lessons/my-lessons.md`), turns repeated mistakes into automatic checks, and commits the skill folder. | The next scan starts where this one ended. |
 
-Stage 6 changes your copy of the skill and commits there. Those commits are yours. To take later changes from this
-repository, pull and merge as you would in any clone you have edited.
+Each version comes as two files in the project's `out` folder. The master (`<name>_master_v<N>.mp4`) is the
+full-quality film: keep it and edit from it. The share copy (`<name>_v<N>_share.mp4`) is the same film compressed to
+under 30 MiB so it can be sent in a chat or an email for review: watch it, then throw it away.
+
+Stage 6 changes your copy of the skill and commits there. Your lessons go into `lessons/my-lessons.md` and your
+record of films into `my-projects.md`; this repository never ships either file, so `git pull` in the skill folder
+takes later changes without touching them. `CHANGELOG.md` says what each version changed and what to do after
+updating. To send a lesson or a fix back, see `CONTRIBUTING.md`.
 
 ## Doing it yourself
 
@@ -231,6 +245,10 @@ it answers. The skill is set up so that a film does not have to be one long sess
 
 None of this skips a check or a review. How much it saves has not been measured yet.
 
+Expect a large token count all the same. One tester's first film read about 4.6 million tokens, nearly all of them
+cached: the same conversation counted again at every step. Most providers bill cached reading at a fraction of the
+normal price, so check the cost, not the count.
+
 ## The three engines
 
 A project renders with one engine. The walk, the phone look, the sound and every check are the same in all three:
@@ -261,7 +279,7 @@ but not pixel for pixel. Don't cut between a PlayCanvas render and another engin
 - No branding layer (title, lower third, end card). The mix accepts any ProRes 4444 layer of the film's length.
 - No YouTube packaging script: the high-resolution master renders, but the encode with the mix and subtitles is not
   scripted.
-- No alternative scan for A/B tests, and no audio inside the render: the mix is always made afterwards.
+- No alternative scan for A/B tests, and no audio inside the render: the mix is always made afterward.
 
 **PlayCanvas**
 - Two places can share one starter portal with per-splat depth of field. The size limit is 7680x4320.
@@ -352,13 +370,15 @@ large workstation card; measure on yours.
 - **Voice costs money or quality.** ElevenLabs is the voice the lessons were written for and it is a paid service.
   Kokoro is free and local, and is the fallback. The voice checks assume English.
 - **One engine per project.** A walk can be exported to another engine's project, but a project does not switch.
-- **Not built yet:** two portals open at once, a walk that returns to a place it left, a vertical 9:16 cut. `projects.md` has the backlog.
+- **Not built yet:** two portals open at once, a walk that returns to a place it left. `projects.md` has the backlog.
 
 ## What is in this repository
 
 | Path | What it holds |
 |---|---|
 | `SKILL.md` | The process the agent follows, stage by stage. |
+| `CHANGELOG.md`, `CONTRIBUTING.md` | What each version changed, and how to send a lesson or a fix back. |
+| `guide-portals.md`, `guide-effects.md`, `guide-graphics.md` | The process for films of several places, effects, and graphics inside the scan. The agent reads one only when a film needs it. |
 | `story.md` | The principles of a good walkthrough story. |
 | `lessons.md`, `lessons/` | Every rule learned so far: symptom, cause, rule and check, each with a tag such as `[pixel-radius]`. `lessons.md` is the index of the tags; the lessons are in `lessons/`, one file per topic. |
 | `diagnose.md` | A reviewer's words → the test to run → the fix. |

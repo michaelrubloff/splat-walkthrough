@@ -21,7 +21,7 @@ export const EXAMPLE: GfxItem[] = [
     name: "column",
     t0: 2.0,
     faceToward: { u: 0, v: 9 }, // where the walker is while it reads
-    at: { u: -2.2, v: 0.3, y: 2.85 }, // centre of the plate, clear of the object it names
+    at: { u: -2.2, v: 0.3, y: 2.85 }, // center of the plate, clear of the object it names
     w: 3.3,
     h: 1.1,
     text: "Steel column",
@@ -48,7 +48,7 @@ export const EXAMPLE: GfxItem[] = [
     faceToward: { u: -10, v: 12 }, // the side the walker is on
     from: { u: -30.0, v: 0.3 }, // its two ends, a hand's width clear of the columns it runs behind
     to: { u: -1.0, v: 0.3 },
-    y: 4.3, // centre of the LEDs: under the structure (tools/vclear.py), clear of what stands there
+    y: 4.3, // center of the LEDs: under the structure (tools/vclear.py), clear of what stands there
     message: "MAIN STREET · PLATFORM {2} · NEXT TRAIN 4 MIN · ",
     bullets: { "2": { bg: "#2f7dd1", fg: "#ffffff" } },
     rods: { toY: 5.1, every: 3 },

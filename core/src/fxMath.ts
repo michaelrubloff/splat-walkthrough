@@ -1,5 +1,5 @@
 /**
- * Shared effect per-splat equations: constants, GLSL functions and float32 CPU centre evaluators.
+ * Shared effect per-splat equations: constants, GLSL functions and float32 CPU center evaluators.
  *
  * One copy read by both the Spark engines (src/fxlib.ts) and the PlayCanvas adapter (shader + CPU sorter).
  * No three.js, no Spark, no PlayCanvas and no DOM, so Node scripts and every engine's bundler can import it directly.
@@ -8,7 +8,7 @@
  * The GLSL functions take all inputs and outputs explicitly (no hardcoded uniform names), and the TypeScript
  * evaluators mirror their float32 arithmetic for every effect kind that moves splats (dissolve, unroll, ripple on
  * capture splats; snow flakes and night stars on procedural splats; scan and night/snow capture passes do not move
- * splat centres). Reuses the single 32-bit unsigned index hash defined in src/portalMath.ts.
+ * splat centers). Reuses the single 32-bit unsigned index hash defined in src/portalMath.ts.
  */
 import {
   PORTAL_HASH,
@@ -82,7 +82,7 @@ export const FX_DISSOLVE = {
   rimGain: 2.4,
 } as const;
 
-/** Scan-wave constants (capture colours and scales only; centres do not move). */
+/** Scan-wave constants (capture colors and scales only; centers do not move). */
 export const FX_SCAN = {
   fadeDepthMin: 1.0,
   originBand: 0.5,
@@ -102,7 +102,7 @@ export const FX_SCAN = {
   lineGain: 2.2,
 } as const;
 
-/** Night capture darkening, colour pick, procedural star dome and sky backdrop constants. */
+/** Night capture darkening, color pick, procedural star dome and sky backdrop constants. */
 export const FX_NIGHT = {
   darkLumTint: [0.1, 0.14, 0.3] as readonly [number, number, number],
   darkBaseTint: [0.05, 0.06, 0.1] as readonly [number, number, number],
@@ -136,7 +136,7 @@ export const FX_NIGHT = {
   skyGroundSlope: 5.0,
 } as const;
 
-/** Snow settling (capture colours only) and procedural falling flakes constants. */
+/** Snow settling (capture colors only) and procedural falling flakes constants. */
 export const FX_SNOW = {
   patchBase: 0.55,
   patchAmp: 0.45,
@@ -208,7 +208,7 @@ export const FX_RIPPLE = {
 
 // ---- pure helpers ----
 
-/** True if this effect item writes colours above the glow key. */
+/** True if this effect item writes colors above the glow key. */
 export const fxItemGlows = (it: FxItem): boolean =>
   it.kind === "dissolve" ||
   it.kind === "scan" ||
@@ -218,7 +218,7 @@ export const fxItemGlows = (it: FxItem): boolean =>
 /** True if any effect item in the film writes above the glow key. */
 export const fxDefGlows = (def: Pick<FxDef, "items">): boolean => def.items.some(fxItemGlows);
 
-/** True if this effect kind displaces capture splat centres. */
+/** True if this effect kind displaces capture splat centers. */
 export const fxMovesCapture = (kind: FxItem["kind"]): boolean =>
   kind === "dissolve" || kind === "unroll" || kind === "ripple";
 
@@ -232,7 +232,7 @@ export const fxItemActive = (it: FxItem, t: number): boolean => {
   return t > a && t < b;
 };
 
-/** Normalise an RGB triplet so its strongest channel is 1.0 (matches `fxLit` and night colour matching). */
+/** Normalize an RGB triplet so its strongest channel is 1.0 (matches `fxLit` and night color matching). */
 export const fxUnitColor = (c: readonly number[]): [number, number, number] => {
   const m = Math.max(c[0], c[1], c[2], 1e-3);
   return [c[0] / m, c[1] / m, c[2] / m];
@@ -243,7 +243,7 @@ const smooth64 = (x: number): number => {
   return c * c * (3 - 2 * c);
 };
 
-/** Zenith and horizon RGB colours for a night sky backdrop at time `t`, or `null` if none is configured. */
+/** Zenith and horizon RGB colors for a night sky backdrop at time `t`, or `null` if none is configured. */
 export const fxNightSky = (
   it: Pick<FxItemOf<"night">, "t0" | "fall" | "tDawn" | "rise" | "sky">,
   t: number,
@@ -265,7 +265,7 @@ export const fxNightSky = (
   };
 };
 
-/** Sky backdrop colours for the first night item with a sky gradient in `def`, or `null`. */
+/** Sky backdrop colors for the first night item with a sky gradient in `def`, or `null`. */
 export const fxSkyAt = (
   def: Pick<FxDef, "items">,
   t: number,
@@ -298,7 +298,7 @@ export const FX_SKY_QUAD_FRAG =
 
 /**
  * Common GLSL helpers for all effects: shared 32-bit unsigned index hash (from portalMath.ts), smoothstep,
- * flow field, quaternion math, splat normal, luma and keyed glow colour. Valid GLSL ES 3.00, no uniforms.
+ * flow field, quaternion math, splat normal, luma and keyed glow color. Valid GLSL ES 3.00, no uniforms.
  */
 export const fxCommonGlsl = (): string => {
   const F = FX_FLOW;
@@ -421,7 +421,7 @@ void fxScanSplat(
 };
 
 /**
- * GLSL functions for night: capture darkening/colour-pick (`fxNightSplat`, does not move `pos`) and procedural star
+ * GLSL functions for night: capture darkening/color-pick (`fxNightSplat`, does not move `pos`) and procedural star
  * dome (`fxNightStarSplat`, places stars around `cam`). Requires `fxCommonGlsl()`.
  */
 export const fxNightGlsl = (): string => {
@@ -774,8 +774,8 @@ const STAR_MIN_SIN_EL = f32(FX_NIGHT.starsMinSinEl);
 export type FxCaptureEval = {
   readonly active: boolean;
   /**
-   * Write the moved world centre into `out`.
-   * With `visibleOnly`, an invisible splat (opacity envelope zero) keeps its captured centre and returns `false`.
+   * Write the moved world center into `out`.
+   * With `visibleOnly`, an invisible splat (opacity envelope zero) keeps its captured center and returns `false`.
    * `maxScale` (optional world-space max axis scale) enables unroll's big-splat cull (`FX_UNROLL.bigCut`).
    * Returns `true` if the splat moved, `false` otherwise.
    */
@@ -793,9 +793,9 @@ export type FxCaptureEval = {
 export type FxProceduralEval = {
   readonly active: boolean;
   /**
-   * Write the procedural splat's world centre into `out`.
-   * With `visibleOnly`, an invisible splat (opacity envelope zero) keeps its captured centre in `out` and returns `false`.
-   * Without `visibleOnly`, writes the drawn world centre and returns `true`.
+   * Write the procedural splat's world center into `out`.
+   * With `visibleOnly`, an invisible splat (opacity envelope zero) keeps its captured center in `out` and returns `false`.
+   * Without `visibleOnly`, writes the drawn world center and returns `true`.
    */
   center: (index: number, out: Vec3Mut, visibleOnly?: boolean) => boolean;
 };
@@ -1080,7 +1080,7 @@ export const createRippleEval = (it: FxItemOf<"ripple">, t: number): FxCaptureEv
   return { active, center };
 };
 
-/** Precompute per-frame float32 state for procedural snow flake centres (`fxSnowFlakeSplat`). */
+/** Precompute per-frame float32 state for procedural snow flake centers (`fxSnowFlakeSplat`). */
 export const createSnowFlakeEval = (
   it: FxItemOf<"snow">,
   t: number,
@@ -1138,7 +1138,7 @@ export const createSnowFlakeEval = (
   return { active, center };
 };
 
-/** Precompute per-frame float32 state for procedural night star centres (`fxNightStarSplat`). */
+/** Precompute per-frame float32 state for procedural night star centers (`fxNightStarSplat`). */
 export const createNightStarEval = (
   it: FxItemOf<"night">,
   t: number,
@@ -1180,9 +1180,9 @@ export type FxPlaceEval = {
   /** True if at least one capture-moving effect is active on this place at time `t`. */
   readonly anyMoving: boolean;
   /**
-   * Write the moved capture splat centre into `out`.
+   * Write the moved capture splat center into `out`.
    * With `visibleOnly`, a splat whose opacity envelope reaches zero (and is not restored by a later active `scan`)
-   * keeps its captured centre and returns `false`.
+   * keeps its captured center and returns `false`.
    * Returns `true` if any active effect moved it.
    */
   captureCenter: (

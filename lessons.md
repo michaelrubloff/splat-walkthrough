@@ -1,6 +1,6 @@
 # Lessons
 
-This is the skill's memory of techniques. The principles they serve are in `story.md`; a lesson says how to honour a
+This is the skill's memory of techniques. The principles they serve are in `story.md`; a lesson says how to honor a
 principle, with numbers, and how that is checked. Each lesson has a tag, what was seen, the cause, the rule and how it
 is enforced:
 - **preflight / vidqa:** a skill tool catches it.
@@ -27,7 +27,8 @@ Add new lessons in the same shape:
 The lessons are in `lessons/`, one file per topic. Below, every tag with its one-line rule, under the file that
 holds it. To look a tag up, find it here and read that one lesson (search the file for the tag in square
 brackets). Do not read every file at the start: SKILL.md, "What to read when", names the files for each stage.
-A new lesson goes into the topic file and gets its line here.
+Lessons from your own films are in `lessons/my-lessons.md`, which has its own index (SKILL.md, Stage 6); this file
+and the topic files are replaced by updates.
 
 ### `lessons/walk.md`: the walk, the camera and focus
 - [intent] A walk needs intent.
@@ -50,13 +51,14 @@ A new lesson goes into the topic file and gets its line here.
 - [stairs] Floors with steps need a floor-height map and planned footfalls.
 - [dof] Spark has per-splat depth of field; drive it from a lens model.
 - [dof-strength] The reviewer wanted it obvious, everywhere.
-- [focus] With strong depth of field, focus on what is centred.
+- [focus] With strong depth of field, focus on what is centered.
 - [focus-band] Keep the subject and its surroundings sharp together.
-- [depth-grid] Depth from splat centres misses flat walls.
+- [depth-grid] Depth from splat centers misses flat walls.
 - [af-range] Autofocus must see as far as the room goes.
 
 ### `lessons/review.md`: review and process
-- [review-1080] Never send the 640×360 Preview.
+- [review-1080] Never send the 640×360 Preview as the film to approve.
+- [route-check] Show the draft before the 1080p render.
 - [send-cap] 30 MiB per file.
 - [measure] You can't see or hear the result.
 - [memory-scope] Auto-memory is per working folder; this skill is global.
@@ -67,13 +69,14 @@ A new lesson goes into the topic file and gets its line here.
 - [shared-skill] Other sessions may be working in the skill.
 - [multi-film] Several films from one capture: the shared files stay identical.
 
-### `lessons/rendering.md`: rendering, colour and capture artefacts
+### `lessons/rendering.md`: rendering, color and capture artifacts
 - [colorspace] Remotion 4 renders untagged BT.601 by default.
 - [tags] ffmpeg 9 ignores `-color_primaries` / `-color_trc` for libx264 here.
 - [pixel-radius] Spark clamps each splat at 512 px on screen.
 - [dips-not-mean] Compare high-res renders frame by frame.
 - [concurrency] One Chrome tab by default; more only where the GPU has room.
-- [res-scale] Image effects scale with resolution.
+- [res-scale] Scale the radius cap, grain and bloom from the short side.
+- [shape-lens] Preserve the diagonal field of view by default and block the walk for its shape.
 - [exposure] Phone auto-exposure (AE) fights HDR-merged captures.
 - [reflections] Hot white blotches on glossy surfaces are baked reflections.
 - [ply-copy] Never edit the original PLY.
@@ -104,7 +107,7 @@ A new lesson goes into the topic file and gets its line here.
 - [subs-fringe] A red fringe in the Windows viewer doesn't show on YouTube.
 - [retime] When the walk changes after the voice is approved, re-time it; don't regenerate.
 - [card-fit] The end card has to hold the spoken sign-off.
-- [brand-research] Build titles and cards on the real identity of the place or organisation (`story.md` 9).
+- [brand-research] Build titles and cards on the real identity of the place or organization (`story.md` 9).
 - [brand-layer] Branding is its own alpha layer.
 
 ### `lessons/places.md`: films of several places (places and portals)
@@ -120,8 +123,8 @@ A new lesson goes into the topic file and gets its line here.
 - [fx-idle] An effect that is not at work changes nothing, exactly.
 - [fx-shrink-first] Shrink a splat before you move it.
 - [fx-coherent] Move the place as one thing, not each splat by its own dice.
-- [fx-light] A light keeps its colour only if its strongest channel alone goes over the key.
-- [fx-pick] Pick by more than colour.
+- [fx-light] A light keeps its color only if its strongest channel alone goes over the key.
+- [fx-pick] Pick by more than color.
 - [fx-normal-sign] A splat's thin axis has no sign.
 - [fx-far-field] Whatever an effect opens, something shows through.
 - [fx-meter] Meter the exposure without the effects.
@@ -135,7 +138,7 @@ A new lesson goes into the topic file and gets its line here.
 - [gfx-depth] Draw the objects opaque, writing depth, before the splats.
 - [gfx-idle] No items, no change, exactly.
 - [gfx-facts] Names and numbers on screen come from the user or from a measurement.
-- [gfx-ground] Lay a route on the ground's own shape, from its centre and both edges.
+- [gfx-ground] Lay a route on the ground's own shape, from its center and both edges.
 - [gfx-look] A flat vector panel reads as an overlay; paint, grain, light and a mount make it an object.
 - [gfx-led] A display that belongs to the place reads as real where a designed plate reads as added.
 - [gfx-cutout] After multiplying grain over cut-out letters, put their alpha back.
@@ -167,7 +170,7 @@ A new lesson goes into the topic file and gets its line here.
 - [pc-settings] Turn off everything that makes a frame depend on the frames before it.
 - [pc-gamma] Tone mapping off, and splats blend gamma-encoded.
 - [pc-webgl2] Render with WebGL2, so the phone's shaders stay one copy.
-- [pc-white] A scan can hold colours above white; decide where they stop.
+- [pc-white] A scan can hold colors above white; decide where they stop.
 - [pc-radius] PlayCanvas caps a splat's on-screen radius at 1024 px, whatever the render size.
 - [pc-dof] Depth of field goes into PlayCanvas's splat shader; its post-process one is a different look.
 - [pc-places] Sort visible portal splats where the shader draws them.

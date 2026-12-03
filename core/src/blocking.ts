@@ -1,13 +1,14 @@
 /**
  * Blocking: the walk for THIS film. PLACEHOLDER: two waypoints and one look, only to show the format and to let a new
  * fork compile and render. Replace all of it in Stage 2, from the brief and story.md (the promise; whose eyes these
- * are; orient -> explore -> reveal -> resolve). src/motion.ts is the shared walker model (gait, hand, stabiliser,
+ * are; orient -> explore -> reveal -> resolve). src/motion.ts is the shared walker model (gait, hand, stabilizer,
  * stairs, focus); src/room.ts holds the room frame and the types used here.
  *
- * Room frame (src/scene.json): U along room.A and V along room.N, in metres from room.C. y is absolute world height
+ * Room frame (src/scene.json): U along room.A and V along room.N, in meters from room.C. y is absolute world height
  * (the lowest floor is 0), not height above the floor underfoot. Plans: tools/roomplan.py; routes: tools/routefind.py.
  */
 import { at, type FxCue, type FxLook, type KeyOf, type Lean, type PortalKey, type WP } from "./room.ts";
+import type { LensMode, Shape } from "./shape.ts";
 import type { PortalLook } from "./track.ts";
 
 // Subjects: the points the walker looks at (U, V, y). Name them after what they are in the room.
@@ -38,8 +39,16 @@ export const LEANS: Lean[] = [];
 export const PUPIL_BOOST_MM: Partial<Record<Target, number>> = {};
 export const BASE_SPEED = 0.55; // m/s
 
-// the lens: a phone main camera (64 deg across, after the stabiliser crop); 90 = its wide setting, for whole-room views
+// Output shape (src/shape.ts): "16:9" (widescreen, default), "9:16" (vertical), "1:1" (square), or "4:5".
+// Every engine, check, subtitle layout, and branding composition reads this setting.
+export const SHAPE: Shape = "16:9";
+
+// The lens: horizontal angle in degrees for a 16:9 frame (64 = a phone's main camera; 80-90 = wide, for small rooms
+// or upright corridors). For shapes other than 16:9, LENS_MODE converts this to the frame's horizontal angle
+// (src/shape.ts): "diagonal" (default: keeps 16:9's diagonal; 9:16 is the phone turned 90 deg, ~39 x 64 deg at 64),
+// "long" (spans max(width, height)), or "horizontal" (keeps LENS_HFOV across the width regardless of height).
 export const LENS_HFOV = 64;
+export const LENS_MODE: LensMode = "diagonal";
 
 // How fast a deliberate turn or tilt may peak, degrees per second. Who will watch sets it ([turn-speed]): 30 came from a
 // review and suits most; say in the README why a film uses another.
@@ -55,7 +64,7 @@ export const TURN_PEAK_DEG = 30;
 export const PORTAL_KEYS: PortalKey[] = [];
 // PlayCanvas checks the starter values independently in src/pc/portal-scope.ts.
 // The rings' look (src/track.ts PortalLook says what each number is; src/portalFx.ts draws it). PLACEHOLDER: a ring
-// of sparks in fire colours, enough to see a portal work. It is a starting point, not a house style: tune it for
+// of sparks in fire colors, enough to see a portal work. It is a starting point, not a house style: tune it for
 // the film, and review it as stills before the walk (story.md 11). null = a bare disc.
 export const PORTAL_LOOK: PortalLook | null = {
   ring: 11000, // hot points turning on the circle
@@ -69,14 +78,14 @@ export const PORTAL_LOOK: PortalLook | null = {
     [1.0, 0.42, 0.05], // mid
     [0.5, 0.06, 0.0], // dying
   ],
-  emberGain: 3.2, // ember colours are written this far over white...
+  emberGain: 3.2, // ember colors are written this far over white...
   glow: 0.45, // ...and bloom by this much...
   // ...where they are above this key. It must clear the captures' own whites: with no ring lit, a frame has to render
   // the same with debug.noGlow. 1.05 leaked on two captures; raise it, and emberGain with it ([glow-key]).
   glowKey: 1.05,
   light: 1, // the ring's light on nearby surfaces
   lightTint: [
-    [1.18, 0.84, 0.52], // lit colour = colour * this...
+    [1.18, 0.84, 0.52], // lit color = color * this...
     [0.16, 0.05, 0.0], // ...+ this, never above white
   ],
   peel: true, // the splats seen through the opening disc are pulled onto it and burn away
@@ -96,5 +105,5 @@ export const PORTAL_LOOK: PortalLook | null = {
 export const EFFECTS: FxCue[] = [];
 // The glow on what the effects light: its strength, and the key above which a value blooms (1.0 = white). The key
 // must clear the capture's own whites, or its sky and windows glow too: with every effect idle, a frame has to render
-// the same with debug.noGlow ([glow-key]; tools/plystats.py prints how far a capture's colours go over white).
+// the same with debug.noGlow ([glow-key]; tools/plystats.py prints how far a capture's colors go over white).
 export const FX_LOOK: FxLook = { glow: 0.5, glowKey: 1.05 };

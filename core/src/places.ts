@@ -8,18 +8,18 @@
  *   "sky": "scene_sky.ply"      a sky or environment capture in public/, drawn with the first place (same transform)
  *   "skyNear": 800              how near that sky's dome comes, in the capture's own units, in any direction
  *                               (tools/addplace.py writes it; scripts/fxcheck.mts reads it, with the place's scale)
- *   "far": 8000                 the camera's far plane, metres (default 200; a sky dome is kilometres out)
- *   "extSplats": true           extended-precision splats, for captures hundreds of metres across
+ *   "far": 8000                 the camera's far plane, meters (default 200; a sky dome is kilometers out)
+ *   "extSplats": true           extended-precision splats, for captures hundreds of meters across
  *   "places":  [{ "name", "file", "ply", "sky"?, "scale", "flipX", "rot", "floor", "room"? }, ...]
- *   "portals": [{ "from", "to", "radius", "centre",
+ *   "portals": [{ "from", "to", "radius", "center",
  *                 "entry": { "at": [u, v], "face": [du, dv] }, "exit": { "at": [u, v], "see": [du, dv] } }, ...]
  * tools/addplace.py links a capture into public/ and adds its entry.
  *
- * Every place is surveyed on its own, exactly like a single capture: its own levelled frame (metres, +Y up, its floor
+ * Every place is surveyed on its own, exactly like a single capture: its own leveled frame (meters, +Y up, its floor
  * at y = 0, from its scale / flipX / rot / floor) and its own room frame (u, v). A portal is one disc with two ends:
  *   entry  in the `from` place: where it stands, and the side it is first seen from (`face`)
  *   exit   in the `to` place: where the walker comes out, and what is seen through it (`see`)
- * both in that place's room frame. `centre` is the disc's height above the floor, the same at both ends, so the
+ * both in that place's room frame. `center` is the disc's height above the floor, the same at both ends, so the
  * floors meet; `radius` is its size fully open.
  *
  * Unfolding: each place is put into the first place's world through the portal that leads to it, so that the portal's
@@ -51,7 +51,7 @@ type PortalJson = {
   from: number | string;
   to: number | string;
   radius: number;
-  centre: number;
+  center: number;
   entry: { at: number[]; face: number[] };
   exit: { at: number[]; see: number[] };
 };
@@ -87,8 +87,8 @@ export type Portal = {
   from: number;
   to: number;
   radius: number;
-  centre: number; // the disc's centre above the floor
-  C: THREE.Vector3; // its centre in the world
+  center: number; // the disc's center above the floor
+  C: THREE.Vector3; // its center in the world
   N: THREE.Vector3; // unit normal, horizontal, pointing to the `from` side
   matrix: THREE.Matrix4; // its frame in the world: +Z = N, +Y up
 };
@@ -129,7 +129,12 @@ const frameAt = (pos: THREE.Vector3, z: THREE.Vector3) => {
 };
 
 const unfold: (THREE.Matrix4 | null)[] = defs.map((_, k) => (k === 0 ? new THREE.Matrix4() : null));
-const portalDefs = S.portals ?? [];
+// A scene.json written before the spelling change names the disc's height "centre": read it as "center".
+const portalDefs: PortalJson[] = (S.portals ?? []).map((p) => {
+  const old = (p as { centre?: number }).centre;
+  if (typeof p.center !== "number" && typeof old !== "number") throw new Error('src/scene.json: a portal has no "center" (its height above the floor, meters)');
+  return typeof p.center === "number" ? p : { ...p, center: old as number };
+});
 const portalWorld: THREE.Matrix4[] = [];
 {
   const reached = new Set<number>([0]);
@@ -141,10 +146,10 @@ const portalWorld: THREE.Matrix4[] = [];
     if (reached.has(to)) throw new Error(`src/scene.json portal ${i}: place ${names[to]} is already in the film (a route cannot return to a place it has left)`);
     reached.add(to);
     const [ex, ez] = roomXZ(from, p.entry.at[0], p.entry.at[1]);
-    const entry = frameAt(new THREE.Vector3(ex, gridAt(GRIDS[from], ex, ez) + p.centre, ez), roomDir(from, p.entry.face));
+    const entry = frameAt(new THREE.Vector3(ex, gridAt(GRIDS[from], ex, ez) + p.center, ez), roomDir(from, p.entry.face));
     const [xx, xz] = roomXZ(to, p.exit.at[0], p.exit.at[1]);
     // what is seen through the disc lies along the exit's -Z
-    const exit = frameAt(new THREE.Vector3(xx, gridAt(GRIDS[to], xx, xz) + p.centre, xz), roomDir(to, p.exit.see).negate());
+    const exit = frameAt(new THREE.Vector3(xx, gridAt(GRIDS[to], xx, xz) + p.center, xz), roomDir(to, p.exit.see).negate());
     const world = uFrom.clone().multiply(entry);
     portalWorld.push(world);
     unfold[to] = world.clone().multiply(exit.invert());
@@ -178,7 +183,7 @@ export const PORTALS: Portal[] = portalDefs.map((p, i) => {
     from: placeIndex(p.from),
     to: placeIndex(p.to),
     radius: p.radius,
-    centre: p.centre,
+    center: p.center,
     C: new THREE.Vector3().setFromMatrixPosition(m),
     N: new THREE.Vector3(0, 0, 1).transformDirection(m),
     matrix: m,
@@ -190,7 +195,7 @@ export const EXT_SPLATS = S.extSplats ?? false;
 export const HAS_FILM = PLACES.length > 1 || PLACES[0].files.length > 1 || S.far !== undefined || EXT_SPLATS;
 
 const inv = PLACES.map((p) => p.unfold.clone().invert());
-/** A point of a place's own frame (metres, +Y up, its floor at 0) in the world. */
+/** A point of a place's own frame (meters, +Y up, its floor at 0) in the world. */
 export const toWorld = (place: number | string, x: number, y: number, z: number) =>
   new THREE.Vector3(x, y, z).applyMatrix4(PLACES[placeIndex(place)].unfold);
 /** A world point in a place's own frame. */
@@ -218,7 +223,7 @@ export const inPlace = (place: number | string, u: number, v: number): [number, 
 };
 /** World height of a place's floor datum: add it to a height above that place's floor. */
 export const placeY = (place: number | string) => PLACES[placeIndex(place)].y0;
-/** d metres in front of a portal on its `from` side (negative = beyond it) and s metres to the walker's right as they
+/** d meters in front of a portal on its `from` side (negative = beyond it) and s meters to the walker's right as they
  *  approach it: in the first place's room frame, for routes round and through a ring. */
 export const beforePortal = (portal: number, d: number, s = 0): [number, number] => {
   const p = PORTALS[portal];
@@ -232,7 +237,7 @@ export const beforePortal = (portal: number, d: number, s = 0): [number, number]
 
 /**
  * Which place a walker is in at each point of a route on the floor plan, from its geometry alone: the place changes
- * where the route passes through a portal's disc (within its radius of the centre line), going the portal's way. A
+ * where the route passes through a portal's disc (within its radius of the center line), going the portal's way. A
  * route that goes round a ring crosses its plane outside the disc, which changes nothing. The walker model uses this
  * for the floor under the feet; the lens has its own, timed version (src/portalState.ts placeAt).
  */

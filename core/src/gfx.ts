@@ -5,8 +5,8 @@
  *
  * Everything is opaque and writes depth (cut-outs by alphaTest, never by blending): three.js draws opaque objects
  * first, then Spark draws the splats with the depth test on and no depth write, so a splat in front of a graphic
- * covers it and a splat behind it is hidden ([gfx-depth]). Colours are raw values, written as the splats store
- * theirs (textures with no colour space, materials not tone-mapped), so the phone's passes (distortion, glare,
+ * covers it and a splat behind it is hidden ([gfx-depth]). Colors are raw values, written as the splats store
+ * theirs (textures with no color space, materials not tone-mapped), so the phone's passes (distortion, glare,
  * grain, exposure, white balance, the hand's motion blur) treat graphics and capture alike. Depth of field is the
  * splats' own: the graphics stay sharp at any distance, which is why gfxLook softens their faces a little.
  * Every frame sets every animated property from the film's time alone ([pure-time]); canvas textures are redrawn.
@@ -38,13 +38,13 @@ import {
 import { grain, matched, plate, soften, stipple, wear } from "./gfxLook.ts";
 import { makeTicker } from "./gfxTicker.ts";
 
-const TPX = 250; // canvas pixels per metre of a face (4 mm a pixel)
+const TPX = 250; // canvas pixels per meter of a face (4 mm a pixel)
 const STEEL = [0.16, 0.17, 0.18] as const; // rods, posts, brackets and the plates' edges
 type RGB = readonly number[];
 
 const hex = (c: string): RGB => {
   const m = /^#?([0-9a-f]{6})$/i.exec(c.trim());
-  if (!m) throw new Error(`src/gfxItems.ts: "${c}" is not a #rrggbb colour`);
+  if (!m) throw new Error(`src/gfxItems.ts: "${c}" is not a #rrggbb color`);
   return [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16) / 255);
 };
 const css = (rgb: RGB | number) => {
@@ -91,7 +91,7 @@ const faceGroup = (pos: V3, toward: UV) => {
   return g;
 };
 
-/** What the builders share: the engine, the project's look, and its colours already in the light of the place. */
+/** What the builders share: the engine, the project's look, and its colors already in the light of the place. */
 type Ctx = {
   e: Engine;
   cfg: GfxConfig;
@@ -110,7 +110,7 @@ const plateBox = (x: Ctx, w: number, h: number, depth: number, tex: THREE.Textur
   g.translate(w / 2, 0, -depth / 2);
   return new THREE.Mesh(g, [edge, edge, edge, dark, texMat(tex), dark]);
 };
-/** A dithered contact shadow lying on the ground under an object (sx by sz metres). */
+/** A dithered contact shadow lying on the ground under an object (sx by sz meters). */
 const groundShadow = (x: Ctx, sx: number, sz: number) => {
   const { ctx, tex } = canvasTex(sx * 90, sz * 90, x.e.renderer);
   ctx.drawImage(stipple(ctx.canvas.width, ctx.canvas.height, x.seed + 5, 0.85), 0, 0);
@@ -315,9 +315,9 @@ const makeDimension = (x: Ctx, it: DimensionItem): Built => {
   const H = it.top - it.ground;
   if (!(H > 0.2)) throw new Error(`src/gfxItems.ts: dimension "${it.name}" has top ${it.top} not above ground ${it.ground}`);
   const root = faceGroup(world(it.at.u, it.at.v, it.ground), it.faceToward);
-  // the pole: a ranging rod in half-metre bands of the accent and off-white, grimy toward the ground
+  // the pole: a ranging rod in half-meter bands of the accent and off-white, grimy toward the ground
   const pw = 0.075;
-  const bandPx = 120; // per metre
+  const bandPx = 120; // per meter
   const bc = canvasTex(48, H * bandPx, x.e.renderer);
   {
     const g = bc.ctx;

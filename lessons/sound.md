@@ -16,7 +16,7 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
   - Rule: scuff off, rustle at −26 dB.
   - *Enforced: a project tool (`audio.py --stems`).*
 - **[surface] Take the floor material from the splats.**
-  - Rule: classify the splat colour under each step (hardwood or rug; marble or terrazzo) and switch the
+  - Rule: classify the splat color under each step (hardwood or rug; marble or terrazzo) and switch the
     step sound at the boundary.
   - *Enforced: a project tool (`audio.py`).*
 - **[reverb] Use diffuse reverb only.**

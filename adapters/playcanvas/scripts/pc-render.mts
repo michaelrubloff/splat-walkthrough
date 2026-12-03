@@ -7,13 +7,15 @@
 //
 //   --out <file|folder>   the video (.mp4), or with --png a folder of PNG frames (f<walk frame>.png)
 //   --track <file>        the camera track; default tools/out/track.json (node scripts/export-track.mts)
-//   --width <px>          output width; default 1920. The height follows at 16:9 unless --height is given
+//   --res <tier>          meter | preview | 1080p | 4K | 6K | 8K for the track's shape (default 1080p)
+//   --width <px>          output width; height follows the track's shape (default 16:9) unless --height is given
+//   --height <px>         output height; width follows the track's shape unless --width is given
 //   --mode final|meter    final = the delivered look (default); meter = no exposure, sharpening or grain (previews)
 //   --dof splat|post|off  splat = depth of field per splat, the shared camera's (default); post = PlayCanvas's own
 //                         post-process depth of field (CameraFrame); off = everything sharp
-//   --cap scaled|stock|<px>  the splat radius cap: scaled = 512 px at 1920 wide, growing with the width (default);
+//   --cap scaled|stock|<px>  the splat radius cap: scaled = 512 px at 1080 short side, growing with min(w,h) (default);
 //                         stock = PlayCanvas's fixed 1024 px ([pc-radius])
-//   --over-white clamp|keep  colours above white in the scan: clamp = the reference render stops at white (default);
+//   --over-white clamp|keep  colors above white in the scan: clamp = the reference render stops at white (default);
 //                         keep = they stay, and the phone's passes render them brighter than white ([pc-white])
 //   --crf <n>             x264 quality; default 12 (10 for high-res)
 //   --png                 lossless PNG frames instead of a video (stills, exact comparisons)
@@ -35,6 +37,7 @@ import { dirname, extname, join, resolve } from "node:path";
 import { build } from "esbuild";
 import puppeteer from "puppeteer";
 import { WebSocketServer, type WebSocket } from "ws";
+import { heightForWidth, parseShape, parseSizeTier, shapeSize, widthForHeight } from "../src/shape.ts";
 
 const args = process.argv.slice(2);
 const opt = (name: string, def?: string) => {
@@ -60,13 +63,36 @@ const track = JSON.parse(readFileSync(trackPath, "utf8")) as {
   format: string;
   fps: number;
   frameCount: number;
+  shape?: unknown;
   frames: { frame: number }[];
   film?: { places: { files: string[] }[] };
 };
 if (track.format !== "splat-walkthrough-track") die(`${trackPath} is not a camera track`);
 if (track.frames.length !== track.frameCount) die(`${trackPath}: frameCount ${track.frameCount} but ${track.frames.length} frames`);
-const width = Number(opt("--width", "1920"));
-const height = Number(opt("--height", String(Math.round((width * 9) / 16))));
+const shape = parseShape(track.shape);
+const resArg = opt("--res");
+const wArg = opt("--width");
+const hArg = opt("--height");
+let width: number;
+let height: number;
+if (resArg) {
+  if (wArg !== undefined || hArg !== undefined) die("pass either --res or --width/--height, not both");
+  [width, height] = shapeSize(shape, parseSizeTier(resArg));
+} else if (wArg !== undefined && hArg !== undefined) {
+  width = Number(wArg);
+  height = Number(hArg);
+} else if (wArg !== undefined) {
+  width = Number(wArg);
+  height = heightForWidth(shape, width);
+} else if (hArg !== undefined) {
+  height = Number(hArg);
+  width = widthForHeight(shape, height);
+} else {
+  [width, height] = shapeSize(shape, "1080p");
+}
+if (!(Number.isInteger(width) && width > 0 && Number.isInteger(height) && height > 0)) {
+  die(`invalid output size ${width}x${height}`);
+}
 const mode = opt("--mode", "final")!;
 if (mode !== "final" && mode !== "meter") die("--mode is final or meter");
 const dof = opt("--dof", "splat")!;

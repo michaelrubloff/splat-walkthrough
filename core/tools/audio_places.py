@@ -35,7 +35,7 @@ LEVELS = dict(
     SHUT_HALL_DB=17.0,     # more for the snap and thump: a short burst needs it for its tail to clear the bed
     LEAK_MAX=0.4, LEAK_D=6.0,    # the other place through a ring: LEAK_MAX / (1 + dist / LEAK_D), times r / radius
     NEAR_D=4.0,                  # nearness = 1 / (1 + dist / NEAR_D): 8 dB between the disc and 6 m
-    EXCHANGE_S=0.30,       # the two places change over in this long, centred on the crossing
+    EXCHANGE_S=0.30,       # the two places change over in this long, centered on the crossing
     AGC_TARGET_DB=-26.0,
     PEAK_MAX_DB=-1.0,      # the file is written at these levels; only if its peak passed this would it be scaled down
     # the checks' pass marks

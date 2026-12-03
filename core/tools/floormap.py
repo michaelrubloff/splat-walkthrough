@@ -2,7 +2,7 @@
 
 For each 5 cm cell, the floor is the lowest dense layer of opaque splats: the lowest height with at least MIN_N splats
 within 3 cm above it (stray splats below the floor are skipped). Holes up to HOLE_ITERS cells wide are filled with the
-median of their neighbours, which keeps step edges sharp; every remaining cell takes the nearest measured floor, so the
+median of their neighbors, which keeps step edges sharp; every remaining cell takes the nearest measured floor, so the
 file has no nulls (tools/out/floor_measured.npy marks the measured cells). Heights are world y (the lowest floor = 0).
 usage: python -I tools/floormap.py [MIN_N] [--place <name|index>]
   --place: in a film of several places, the place to map, in its own frame (tools/scene.py); its map goes into
@@ -54,7 +54,7 @@ for _ in range(HOLE_ITERS):
     if not nan.any():
         break
     G = np.where(nan, np.inf, F)
-    # median of the finite 3x3 neighbours, for holes with at least 4 of them
+    # median of the finite 3x3 neighbors, for holes with at least 4 of them
     stack = np.stack([np.roll(np.roll(G, dy, 0), dx, 1) for dy in (-1, 0, 1) for dx in (-1, 0, 1)
                       if (dy, dx) != (0, 0)])
     fin = np.isfinite(stack)
@@ -75,7 +75,7 @@ yy, xx = np.mgrid[-rad:rad + 1, -rad:rad + 1]
 lowest = ndimage.minimum_filter(np.where(measured, F, np.inf), footprint=(yy ** 2 + xx ** 2) <= rad ** 2,
                                 mode='constant', cval=np.inf)
 perched = measured & np.isfinite(lowest) & (F - lowest > 0.45)
-# ...and wall and partition tops, whose whole neighbourhood may be top: more than 1.0 m above the lowest measured floor
+# ...and wall and partition tops, whose whole neighborhood may be top: more than 1.0 m above the lowest measured floor
 # within 0.8 m (stairs drop at most ~0.6 m in that distance)
 rad2 = int(round(0.8 / RES))
 yy2, xx2 = np.mgrid[-rad2:rad2 + 1, -rad2:rad2 + 1]
@@ -90,7 +90,7 @@ np.save(scene.out('floor_perched.npy'), perched)
 # under fixed furniture reads as the level it stands on. So floorAt never falls back to 0 on a raised floor.
 _, (ny_, nx_) = ndimage.distance_transform_edt(~measured, return_indices=True)
 Fall = F[ny_, nx_]
-# a gap cell copies a single neighbour, which can be the row below; settle each on the median of its 5x5 neighbourhood
+# a gap cell copies a single neighbor, which can be the row below; settle each on the median of its 5x5 neighborhood
 # (measured cells keep their value), so no lone cell reads as a false riser on a walking line
 med5 = ndimage.median_filter(Fall, size=5)
 Fall = np.where(measured, Fall, med5)

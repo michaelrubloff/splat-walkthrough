@@ -99,7 +99,7 @@ function submitProcCenters(
 
 /**
  * Update CPU sort keys and bounds for active moving effects and procedural clouds before the frame's sort.
- * Restores captured/seed centres once when an effect ends so non-moving frames cost zero CPU sort work.
+ * Restores captured/seed centers once when an effect ends so non-moving frames cost zero CPU sort work.
  */
 export function prepareFxOrder(
   manager: PortalSortManager,

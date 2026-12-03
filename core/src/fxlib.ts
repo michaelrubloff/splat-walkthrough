@@ -9,11 +9,11 @@
  * The rules they all keep:
  *   - every splat's state is a closed-form function of the film's clock: frames render out of order, so nothing is
  *     simulated, and nothing is random except hashes of a splat's index ([pure-time]);
- *   - positions, radii and speeds are metres in the world (+Y up), so an effect needs only an anchor to work on any
+ *   - positions, radii and speeds are meters in the world (+Y up), so an effect needs only an anchor to work on any
  *     capture;
  *   - outside the seconds it is at work in (src/track.ts fxWindow) a block copies every splat through untouched, so
  *     a frame with every effect idle is the frame of the same film without effects;
- *   - a colour only glows if it is written above the glow's key (fxLit: a multiple of the key, in the light's
+ *   - a color only glows if it is written above the glow's key (fxLit: a multiple of the key, in the light's
  *     strongest channel only, so the lit thing keeps its hue and a higher key keeps it lit); everything else an
  *     effect writes stays at or under white ([glow-key]).
  *

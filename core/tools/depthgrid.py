@@ -1,6 +1,6 @@
 """Depth of what the phone sees, from an occupancy grid of the splats (shared by afdepth.py, focuscheck.py, qa.py).
 
-A voxel counts as solid when it holds the centre of at least MINCNT splats of opacity >= MINOP. The defaults
+A voxel counts as solid when it holds the center of at least MINCNT splats of opacity >= MINOP. The defaults
 (0.15, 1) see flat painted walls, which are made of few, large, flat splats. qa.py's stricter grid
 (0.5, 2) lets rays pass through those walls; it suits its own job, the near limit, where false hits matter more.
 
@@ -17,13 +17,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scene
 
 VR = 0.04
-# Set per space: rays reach MAXD metres and the grid holds heights up to YMAX. The starter's values suit a large room
+# Set per space: rays reach MAXD meters and the grid holds heights up to YMAX. The starter's values suit a large room
 # (30 m across, a lens up to 5.2 m above the lowest floor, a ceiling at about 6.9 m); a 10 m room needs about 14 m and 4.4 m.
 # Bigger values cost memory and time (4 cm voxels). Keep src/motion.ts AF_MAX_M equal to MAXD.
 MAXD = 30.0
 YMAX = 7.1
-# A grid of more voxels than this is built at 8 cm instead of 4 (a street tens of metres across: focus needs distance
-# to a few percent, not centimetres).
+# A grid of more voxels than this is built at 8 cm instead of 4 (a street tens of meters across: focus needs distance
+# to a few percent, not centimeters).
 MAX_VOX = 6e8
 
 
@@ -78,7 +78,7 @@ class _PlaceGrid:
                         if fm is None or fm['perFrame'][min(k, len(fm['perFrame']) - 1)]['place'] == place])
         if len(pts) == 0:
             # the lens is never in this place: it is only seen through a ring. Reach from the disc.
-            pts = np.array([po['centre'] for po in fm['portals'] if place in (po['from'], po['to'])])
+            pts = np.array([po['center'] for po in fm['portals'] if place in (po['from'], po['to'])])
         loc = scene.to_place(place, pts)
         return (loc[:, 0].min() - MAXD, loc[:, 2].min() - MAXD, loc[:, 0].max() + MAXD, loc[:, 2].max() + MAXD)
 
@@ -124,7 +124,7 @@ class Grid:
         if self.film is not None and portal >= 0 and r > 0.02:
             po = self.film['portals'][portal]
             if place in (po['from'], po['to']):
-                C, N = po['centre'], po['normal']
+                C, N = po['center'], po['normal']
                 dn = d @ N
                 if abs(dn) > 1e-6:
                     t = ((C - o) @ N) / dn  # where the ray meets the disc's plane
@@ -134,8 +134,8 @@ class Grid:
                         return self.grid(other).first(scene.to_place(other, o), scene.dir_to_place(other, d), maxd, tmin=t)
         return near
 
-    def centre(self, f, half_deg=(5.0, 3.5)):
-        """Median hit distance of 9 rays: the frame centre and +-half_deg across / up-down. f = a timeline frame."""
+    def center(self, f, half_deg=(5.0, 3.5)):
+        """Median hit distance of 9 rays: the frame center and +-half_deg across / up-down. f = a timeline frame."""
         o = np.array([f['x'], f['y'], f['z']])
         hy, hp = np.radians(half_deg[0]), np.radians(half_deg[1])
         st = self.state(f)

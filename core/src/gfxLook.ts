@@ -9,7 +9,7 @@
  *  - wear(): multiplies a grain map over a drawing and puts the drawing's own alpha back ([gfx-cutout])
  *  - soften(): a hair of blur, so text is no sharper than the splats around it
  *  - stipple(): a contact shadow as an opaque dither (the graphics are opaque and cut out by alphaTest: no blending)
- *  - matched(): a colour pulled toward the light of the place (exposure and white balance of the surroundings)
+ *  - matched(): a color pulled toward the light of the place (exposure and white balance of the surroundings)
  */
 
 export const rng = (seed: number) => () => {
@@ -24,14 +24,14 @@ const mk = (w: number, h: number) => {
   return { c, x: c.getContext("2d")! };
 };
 
-/** A grey map to multiply over a face: blotches (low frequency), streaks running down, and fine grain. 1 = no change. */
+/** A gray map to multiply over a face: blotches (low frequency), streaks running down, and fine grain. 1 = no change. */
 export const grain = (W: number, H: number, seed: number, o: { fine?: number; blotch?: number; streaks?: number } = {}) => {
   const { fine = 0.1, blotch = 0.16, streaks = 10 } = o;
   const r = rng(seed);
   const { c, x } = mk(W, H);
   x.fillStyle = "#fff";
   x.fillRect(0, 0, W, H);
-  // blotches: a few random greys, scaled up smoothly, twice at different sizes
+  // blotches: a few random grays, scaled up smoothly, twice at different sizes
   for (const cell of [Math.max(W, H) / 5, Math.max(W, H) / 14]) {
     const sw = Math.max(2, Math.ceil(W / cell) + 1);
     const sh = Math.max(2, Math.ceil(H / cell) + 1);
@@ -172,7 +172,7 @@ export const soften = (ctx: CanvasRenderingContext2D, px: number) => {
 
 /**
  * A contact shadow as a dither: black dots, densest in the middle, thinning to nothing at the edge. Use it with
- * alphaTest on a plane laid just above the ground under an object (dark colour, about 2 cm of lift).
+ * alphaTest on a plane laid just above the ground under an object (dark color, about 2 cm of lift).
  */
 export const stipple = (W: number, H: number, seed: number, strength = 0.8) => {
   const r = rng(seed);
@@ -192,7 +192,7 @@ export const stipple = (W: number, H: number, seed: number, strength = 0.8) => {
   return c;
 };
 
-/** A colour as it would look in the light of the place: `exposure` scales it, `wb` tints it (r, g, b gains). */
+/** A color as it would look in the light of the place: `exposure` scales it, `wb` tints it (r, g, b gains). */
 export const matched = (rgb: readonly number[] | number, light: { exposure: number; wb: readonly number[] }) => {
   const c = typeof rgb === "number" ? [rgb, rgb, rgb] : rgb;
   return c.map((v, i) => Math.min(1, v * light.exposure * light.wb[i])) as [number, number, number];

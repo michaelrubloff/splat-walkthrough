@@ -7,21 +7,22 @@
  *  - any other engine reads tools/out/track.json, which scripts/export-track.mts writes by calling it for every
  *    frame. JSON keeps every number exactly, but Node and Chrome do not evaluate the walker model to the very same
  *    doubles (they differed by up to 2e-14 when measured), so the two routes agree to that and not to the bit:
- *    over a 1905-frame walk one colour value of one pixel came out one level apart ([hf-match]).
+ *    over a 1905-frame walk one color value of one pixel came out one level apart ([hf-match]).
  *
- * Conventions: right-handed, +Y up, metres, the lowest floor at y = 0. The camera looks down its local -Z and
+ * Conventions: right-handed, +Y up, meters, the lowest floor at y = 0. The camera looks down its local -Z and
  * quaternions are [x, y, z, w] (three.js). Runs in Node as well as in the browser: no DOM, no renderer.
  */
 import type * as THREE from "three";
 import { QTAB } from "./camera-sim.ts";
+import type { LensMode, Shape } from "./shape.ts";
 
-// The phone: a 1x main camera at 30 fps with standard stabilisation. The field of view is per film (LENS_HFOV in
+// The phone: a 1x main camera at 30 fps with standard stabilization. The field of view is per film (LENS_HFOV in
 // src/blocking.ts); the rest is the same in every project unless a capture needs otherwise (say why in the README).
 export type PhoneCam = {
-  hFov: number; // degrees across, after the stabiliser's crop: 64 = a phone's main camera; 90 = its wide setting
+  hFov: number; // degrees across, after the stabilizer's crop: 64 = a phone's main camera; 90 = its wide setting
   readout: number; // s, top-to-bottom sensor readout (rolling shutter)
   exposure: number; // s
-  rsCorrection: number; // fraction of the rolling shutter the stabiliser removes
+  rsCorrection: number; // fraction of the rolling shutter the stabilizer removes
   k1: number; // residual barrel distortion
   ca: number; // lateral chromatic aberration
   bloom: number;
@@ -29,7 +30,7 @@ export type PhoneCam = {
   shading: number; // lens-shading residual
   noise: number; // sensor grain at 1080p; scaled with resolution ([res-scale])
   supersample: number; // the reference render's oversampling
-  overscanDeg: number; // the reference render's margin for the stabiliser and rolling-shutter warp
+  overscanDeg: number; // the reference render's margin for the stabilizer and rolling-shutter warp
   focusBand: number; // the sharp zone: blur starts beyond |d - f| / d = focusBand ([focus-band])
 };
 export const PHONE: Omit<PhoneCam, "hFov"> = {
@@ -51,7 +52,7 @@ export const PHONE: Omit<PhoneCam, "hFov"> = {
 export type Motion = {
   FPS: number;
   camPositionAt: (t: number) => THREE.Vector3;
-  virtQuatAt: (t: number) => THREE.Quaternion; // the stabilised camera the scene is imaged through
+  virtQuatAt: (t: number) => THREE.Quaternion; // the stabilized camera the scene is imaged through
   rawQuatAt: (t: number) => THREE.Quaternion; // the physical phone: motion blur and rolling shutter
   focusAt: (t: number) => number;
   pupilAt: (t: number) => number;
@@ -79,25 +80,25 @@ export type PortalLook = {
   hazeRgb: number[];
   spin: number; // rad/s
   ember: [number[], number[], number[]]; // white-hot -> mid -> dying, as RGB
-  emberGain: number; // ember colours are written this far above white: the glow's key ([glow-key])
+  emberGain: number; // ember colors are written this far above white: the glow's key ([glow-key])
   glow: number; // strength of the embers' bloom; 0 = none
   // What blooms: only values this far above black in the reference render (1.0 = white). It must sit above the
   // brightest thing the captures themselves draw, or their own whites bloom too: tools/plystats.py prints how far
-  // each capture's colours go over 1.0, and a frame with no ring lit must render the same with debug.noGlow ([glow-key])
+  // each capture's colors go over 1.0, and a frame with no ring lit must render the same with debug.noGlow ([glow-key])
   glowKey: number;
   light: number; // the ring's light on nearby surfaces; 0 = none
-  lightTint: [number[], number[]]; // lit colour = colour * [0] + [1], never above white
+  lightTint: [number[], number[]]; // lit color = color * [0] + [1], never above white
   peel: boolean; // the `from` place's splats seen through the opening disc are pulled onto it and burn away
 };
 
 // Everything the renderer needs to know about the film's places and portals. Matrices are 4x4, column-major.
 export type FilmDef = {
-  far: number; // the camera's far plane, metres (a sky dome is kilometres out)
-  extSplats: boolean; // extended-precision splats, for captures hundreds of metres across
+  far: number; // the camera's far plane, meters (a sky dome is kilometers out)
+  extSplats: boolean; // extended-precision splats, for captures hundreds of meters across
   // files are in public/: the capture first, then its sky if it has one. matrix: capture -> world
   places: { name: string; files: string[]; matrix: number[] }[];
-  // matrix: the disc's frame in the world: origin at its centre, +Z toward the `from` side, +Y up.
-  // ground: the floor's height in that frame (minus the centre's height above the floor)
+  // matrix: the disc's frame in the world: origin at its center, +Z toward the `from` side, +Y up.
+  // ground: the floor's height in that frame (minus the center's height above the floor)
   portals: { from: number; to: number; radius: number; matrix: number[]; ground: number; clock: PortalClock }[];
   look: PortalLook | null; // null = a bare disc
 };
@@ -106,26 +107,26 @@ export type FilmState = {
   t: number; // the film's clock at mid-readout, seconds
   place: number; // the place the lens is in
   portal: number; // the portal whose turn it is: the last one whose ring has begun to ignite (0 before the first)
-  radius: number; // that portal's ring radius now, metres (0 = shut)
+  radius: number; // that portal's ring radius now, meters (0 = shut)
   planeDist: number; // the lens's signed distance to that portal's plane (> 0 on its `from` side)
 };
 
 // ---- effects: a captured place turned into something else (src/fxlib.ts draws them; src/fxState.ts resolves them) ----
 // A film with no effects has none of this: `fx` is absent from the engine's options and the track, no frame carries a
 // clock, and the picture is drawn exactly as before.
-// Every item is in the world (metres, +Y up) and on the film's clock (seconds): src/blocking.ts EFFECTS says the same
+// Every item is in the world (meters, +Y up) and on the film's clock (seconds): src/blocking.ts EFFECTS says the same
 // things in a place's room frame, keyed to the walk, and src/fxState.ts turns the one into the other. `place` is the
 // place whose capture the effect acts on. A moment of 1e9 is one that does not come.
 export type FxItem =
   // from `anchor` a front runs out at `speed` m/s to `reach`; what it passes above `minY` becomes motes; from tBack it
   // runs home and the place re-forms. edge: how bright the front's line of motes is
   | { kind: "dissolve"; place: number; t0: number; tBack: number; anchor: number[]; speed: number; reach: number; minY: number; edge: number }
-  // a wall of light travels along `dir` from `from` for `reach` metres; for `depth` metres behind it the capture
-  // shows as bare points, coloured between `low` and `high` by height
+  // a wall of light travels along `dir` from `from` for `reach` meters; for `depth` meters behind it the capture
+  // shows as bare points, colored between `low` and `high` by height
   | { kind: "scan"; place: number; t0: number; from: number[]; dir: number[]; speed: number; reach: number; depth: number; low: number[]; high: number[] }
   // day falls to night over `fall` seconds and returns from tDawn over `rise`. pick: what lights up (splats within
-  // `tol` of the colour `rgb`, above `minY`, and within `half` metres of the plane through `at` with normal `normal`
-  // when one is given), in the colour `lit`, `gain` times the glow's key, lighting what is within about `reach` metres.
+  // `tol` of the color `rgb`, above `minY`, and within `half` meters of the plane through `at` with normal `normal`
+  // when one is given), in the color `lit`, `gain` times the glow's key, lighting what is within about `reach` meters.
   // stars: a dome of points round the lens. sky: a backdrop for a capture with none, [zenith, horizon] by day and by night
   | {
       kind: "night";
@@ -138,15 +139,15 @@ export type FxItem =
       stars: null | { count: number; radius: number };
       sky: null | { day: [number[], number[]]; night: [number[], number[]] };
     }
-  // snow: `flakes` points falling in a box (metres: across, up, across) that travels with the lens, and snow settling
-  // on what faces up over `grow` seconds, with a haze of `fog` per metre; it goes from tMelt over `melt` seconds.
+  // snow: `flakes` points falling in a box (meters: across, up, across) that travels with the lens, and snow settling
+  // on what faces up over `grow` seconds, with a haze of `fog` per meter; it goes from tMelt over `melt` seconds.
   // ground: the world height of that place's floor datum
   | { kind: "snow"; place: number; t0: number; grow: number; tMelt: number; melt: number; fog: number; flakes: number; box: number[]; ground: number }
   // along `dir` from `from` (a point on the axis the place turns about) everything beyond a front is wrung round the
-  // axis by up to `twist` radians, flung outward and thinned to nothing over `zone` metres; the front starts `lead`
-  // metres out at t0 and runs away at `speed` m/s until it has passed `reach`
+  // axis by up to `twist` radians, flung outward and thinned to nothing over `zone` meters; the front starts `lead`
+  // meters out at t0 and runs away at `speed` m/s until it has passed `reach`
   | { kind: "unroll"; place: number; t0: number; from: number[]; dir: number[]; speed: number; lead: number; zone: number; twist: number; reach: number }
-  // rings of waves run out from `anchor` at `speed` m/s: everything rises and falls `amp` metres with wavelength
+  // rings of waves run out from `anchor` at `speed` m/s: everything rises and falls `amp` meters with wavelength
   // `wave`, and it dies away after `life` seconds
   | { kind: "ripple"; place: number; t0: number; anchor: number[]; speed: number; amp: number; wave: number; life: number };
 // glow: the strength of the bloom on what the effects light; glowKey: only values this far above black bloom (1.0 =
@@ -179,8 +180,8 @@ export const fxWindow = (it: FxItem): [number, number] => {
 export type FrameInputs = {
   frame: number; // walkthrough frame number (it also seeds the grain)
   pos: [number, number, number]; // lens position at mid-readout
-  quat: [number, number, number, number]; // stabilised orientation at mid-readout: the reference render's camera
-  focus: number; // metres from the lens to what is in focus
+  quat: [number, number, number, number]; // stabilized orientation at mid-readout: the reference render's camera
+  focus: number; // meters from the lens to what is in focus
   pupilMm: number; // entrance pupil, mm (depth-of-field strength); 0 = none
   // QTAB raw orientations relative to `quat`, evenly spaced over this frame's readout + exposure window (tabWindow):
   // the sensor pass integrates each pixel's exposure through them. Flat [x, y, z, w] x QTAB.
@@ -246,6 +247,10 @@ export type Track = {
   conventions: string;
   fps: number;
   frameCount: number;
+  shape?: Shape; // output aspect ratio from src/blocking.ts SHAPE (absent in older tracks = "16:9")
+  size?: [number, number]; // canonical 1080p [width, height] for this shape (e.g. [1080, 1920] for "9:16")
+  lensFov?: number; // src/blocking.ts LENS_HFOV before shape conversion
+  lensMode?: LensMode; // src/blocking.ts LENS_MODE ("diagonal" | "long" | "horizontal")
   checksum: number; // sum of the camera's x + y + z over all frames at t = f / fps, as afdepth.json carries it
   focusSource: string;
   camera: PhoneCam;
@@ -261,11 +266,11 @@ export type Track = {
   frames: FrameInputs[];
 };
 
-/** True when a WebGL renderer string names a CPU/software rasteriser rather than a hardware GPU. */
+/** True when a WebGL renderer string names a CPU/software rasterizer rather than a hardware GPU. */
 export const isSoftwareWebGl = (renderer: string): boolean =>
   /swiftshader|llvmpipe|software|basic render/i.test(renderer);
 
-/** Read the WebGL renderer string (unmasked when available) and whether it is a software rasteriser. */
+/** Read the WebGL renderer string (unmasked when available) and whether it is a software rasterizer. */
 export const webGlRendererInfo = (gl: {
   RENDERER: number;
   getExtension: (name: string) => { UNMASKED_RENDERER_WEBGL: number } | null;

@@ -14,7 +14,7 @@ PY = [sys.executable, "-I"]
 ENGINES = ("playcanvas", "hyperframes", "remotion")
 
 # A straight walk crosses the ring between the starter's two stops.
-PORTAL = {"from": 0, "to": 1, "radius": 1.05, "centre": 1.5,
+PORTAL = {"from": 0, "to": 1, "radius": 1.05, "center": 1.5,
           "entry": {"at": [3.5, 0], "face": [-1, 0]},
           "exit": {"at": [0, 0], "see": [1, 0]}}
 CLOCK = '[{ ignite: 0.35, openS: 0.8, close: { a: ["arr", 1], o: 0.4 }, closeS: 0.8 }]'
@@ -86,9 +86,23 @@ def apply_survey(scene, survey):
             scene[key] = survey[key]
 
 
+SHAPES = {
+    "16:9": {"preview": (640, 360), "1080p": (1920, 1080), "meter": (320, 180)},
+    "9:16": {"preview": (360, 640), "1080p": (1080, 1920), "meter": (180, 320)},
+    "1:1":  {"preview": (360, 360), "1080p": (1080, 1080), "meter": (180, 180)},
+    "4:5":  {"preview": (360, 450), "1080p": (1080, 1350), "meter": (192, 240)},
+}
+
+
 def run_film(engine, kind, project, options, results, starter, scene):
     label = engine + "-" + kind
+    tier = "preview" if options.width == 640 else "1080p"
+    out_w, out_h = SHAPES[options.shape][tier]
+    meter_w, meter_h = SHAPES[options.shape]["meter"]
     blocking = starter
+    if options.shape != "16:9":
+        blocking = replace_once(blocking, 'export const SHAPE: Shape = "16:9";',
+                                f'export const SHAPE: Shape = "{options.shape}";')
     scene_file = project / "src/scene.json"
     scene_file.write_text(scene, encoding="utf-8")
     if kind == "portal":
@@ -113,7 +127,7 @@ def run_film(engine, kind, project, options, results, starter, scene):
         ("track", ["node", "scripts/export-track.mts"]),
         ("portalcheck", ["node", "scripts/portalcheck.mts"]),
         ("fxcheck", ["node", "scripts/fxcheck.mts"]),
-        ("preflight", [*PY, SKILL / "tools/preflight.py", project, "--width", options.width]),
+        ("preflight", [*PY, SKILL / "tools/preflight.py", project, "--width", out_w, "--height", out_h]),
     ]:
         results.command(label + "-" + check, project, cmd)
     track = json.loads((project / "tools/out/track.json").read_text(encoding="utf-8"))
@@ -121,18 +135,18 @@ def run_film(engine, kind, project, options, results, starter, scene):
     video = Path("out") / (label + ".mp4")
     span = f"0-{frames - 1}"
     if engine == "remotion":
-        comp = "Preview" if options.width == 640 else "Walkthrough"
+        comp = "Preview" if tier == "preview" else "Walkthrough"
         cmd = ["node", "node_modules/@remotion/cli/remotion-cli.js", "render", comp, video,
                "--props=tools/props_noaudio.json", "--codec=h264", "--image-format=png", "--crf=12",
                "--concurrency=1", "--log=verbose", "--frames=" + span]
     else:
         wrapper = "pc_render" if engine == "playcanvas" else "hf_render"
-        cmd = [*PY, "tools/" + wrapper + ".py", "--out", video, "--frames", span, "--width", options.width,
+        cmd = [*PY, "tools/" + wrapper + ".py", "--out", video, "--frames", span, "--width", out_w, "--height", out_h,
                "--mode", "final"]
     if engine == "playcanvas" and kind == "effects":
         meter = Path("tools/out/effects-meter.mp4")
-        results.command(label + "-meter", project, [*PY, "tools/pc_render.py", "--out", meter, "--width", 320,
-                        "--mode", "meter", "--dof", "splat", "--debug-opts", "noFx=true"])
+        results.command(label + "-meter", project, [*PY, "tools/pc_render.py", "--out", meter, "--width", meter_w,
+                        "--height", meter_h, "--mode", "meter", "--dof", "splat", "--debug-opts", "noFx=true"])
         meter_log = results.folder / (label + "-meter-browser.log")
         shutil.copyfile(project / "tools/out/pc_render.log", meter_log)
         results.check_renderer(label + "-meter", meter_log)
@@ -167,16 +181,17 @@ def run_film(engine, kind, project, options, results, starter, scene):
         results.command(label + "-share", project, [*PY, "tools/share.py", video, share])
         results.command(label + "-share-qa", project, [*PY, SKILL / "tools/vidqa.py", share,
                         "--frames", frames, "--max-mib", 30, "--no-audio-ok"])
-    results.command(label + "-after", project, [*PY, SKILL / "tools/preflight.py", project, "--width", options.width])
+    results.command(label + "-after", project, [*PY, SKILL / "tools/preflight.py", project, "--width", out_w, "--height", out_h])
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("first", type=Path, help="small, level, metre-scale capture with a view along +X near its origin")
+    ap.add_argument("first", type=Path, help="small, level, meter-scale capture with a view along +X near its origin")
     ap.add_argument("second", type=Path, help="distinct small capture for the other side of the ring")
     ap.add_argument("--out", type=Path, required=True, help="new folder on the captures' volume")
     ap.add_argument("--survey", type=Path, help="optional scene.json with room transforms for these captures in order")
     ap.add_argument("--width", type=int, choices=(640, 1920), default=640)
+    ap.add_argument("--shape", choices=("16:9", "9:16", "1:1", "4:5"), default="16:9")
     options = ap.parse_args()
     options.survey = json.loads(options.survey.read_text(encoding="utf-8")) if options.survey else {}
     options.first, options.second = options.first.resolve(), options.second.resolve()
@@ -187,7 +202,7 @@ def main():
     results = Results(out / "bring-back")
     (results.folder / "system.txt").write_text(
         f"{platform.system()} {platform.release()} {platform.machine()}\nmacOS {platform.mac_ver()[0]}\n"
-        f"Python {platform.python_version()}\nwidth {options.width}\n"
+        f"Python {platform.python_version()}\nwidth {options.width}\nshape {options.shape}\n"
         f"input bytes {options.first.stat().st_size}, {options.second.stat().st_size}\n", encoding="utf-8")
     probes = [["node", "--version"], ["ffmpeg", "-version"], ["ffprobe", "-version"]]
     if sys.platform == "darwin":

@@ -32,7 +32,7 @@ if (PLACES.length > 1) {
         from: p.from,
         to: p.to,
         radius: p.radius,
-        centre: p.C.toArray(),
+        center: p.C.toArray(),
         normal: p.N.toArray(), // toward the `from` side
         matrix: p.matrix.toArray(),
         clock: clockOf(i),

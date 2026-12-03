@@ -78,8 +78,8 @@ const resolve = (c: FxCue, i: number): FxItem => {
         speed: num("speed", c.speed, 0.01),
         reach: num("reach", c.reach ?? 150, 1),
         depth: num("depth", c.depth, 0.5),
-        low: rgb("colours[0]", c.colours?.[0], [0.1, 0.85, 1.0]),
-        high: rgb("colours[1]", c.colours?.[1], [0.75, 0.35, 1.0]),
+        low: rgb("colors[0]", (c.colors ?? c.colours)?.[0], [0.1, 0.85, 1.0]),
+        high: rgb("colors[1]", (c.colors ?? c.colours)?.[1], [0.75, 0.35, 1.0]),
       };
     case "night": {
       const p = c.pick;

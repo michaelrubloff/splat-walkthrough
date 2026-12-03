@@ -120,13 +120,15 @@ else:
 span = (["--from", a.t0] if a.t0 is not None else []) + (["--to", a.t1] if a.t1 is not None else [])
 results.append(child("popcheck", py + [os.path.join(HERE, "popcheck.py"), a.video] + span))
 
-# 3. the contact sheet: one tile per second, 5 tiles of 320 px = 1600 px wide
+# 3. the contact sheet: one tile per second, ~1600 px wide (5x320 landscape, 6x260 square/4:5, 7x220 vertical)
 sheet = os.path.join(OUT, stem + "_sheet.png")
 if os.path.isfile(sheet):
     os.remove(sheet)
 t0 = a.t0 if a.t0 is not None else 0.0
 t1 = a.t1 if a.t1 is not None else 1e9
-name, code, warns = child("sheet", py + [os.path.join(HERE, "vsheet.py"), a.video, sheet, 1.0, t0, t1, 5, 320])
+vw, vh = ff.video_size(a.video)
+cols, tw = (5, 320) if vw > vh * 1.25 else (7, 220) if vh >= vw * 1.5 else (6, 260)
+name, code, warns = child("sheet", py + [os.path.join(HERE, "vsheet.py"), a.video, sheet, 1.0, t0, t1, cols, tw])
 if code == 0 and not os.path.isfile(sheet):
     print("    no sheet was written")
     code = 1

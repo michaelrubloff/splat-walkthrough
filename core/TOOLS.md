@@ -11,8 +11,8 @@ usage at the top of the file. The commands are the same in PowerShell and in a m
 | File | Stage | What it holds |
 |---|---|---|
 | `src/scene.json` | 1 | capture → world (scale, flipX, rot, floor) and the room frame (C, A, N, with a note saying what they are); for a film of several places also the other places, the portals, a sky file and the far plane |
-| `src/blocking.ts` | 2 | the walk: subjects, route, gaze keys, leans, the lens (`LENS_HFOV`), the turn cap (`TURN_PEAK_DEG`); each portal's clock (`PORTAL_KEYS`) and the rings' look (`PORTAL_LOOK`) |
-| `src/brand.json` | 2–3 | titles, lower third, end card, colours and logos, from the real identity of the place or organisation |
+| `src/blocking.ts` | 2 | the walk: subjects, route, gaze keys, leans, the shape and lens (`SHAPE`, `LENS_HFOV`, `LENS_MODE`), the turn cap (`TURN_PEAK_DEG`); each portal's clock (`PORTAL_KEYS`) and the rings' look (`PORTAL_LOOK`) |
+| `src/brand.json` | 2–3 | titles, lower third, end card, colors and logos, from the real identity of the place or organization |
 | `tools/vo.py` (`LINES`) | 3 | the approved script, one line per moment, with its window in seconds |
 | `tools/cues.json` | 3 | the subtitle cues for each script line (`\n` = line break, `*...*` = italics) |
 | `tools/audio.py` (`SURF`, `HALL`, room tone) | 3 | walking surfaces, acoustics and room tone of this space |
@@ -26,16 +26,17 @@ too (`core/` for the files below, `adapters/<engine>/` for the ones in `ENGINE.m
 ## Shared code (the same for every engine)
 
 ```
-src/motion.ts          walker model: route, gait, stairs, gaze, hand, stabiliser (EIS), focus and pupil tracks
+src/motion.ts          walker model: route, gait, stairs, gaze, hand, stabilizer (EIS), focus and pupil tracks
+src/shape.ts           output sizes, field of view and optical scaling for each shape
 src/track.ts           one frame's inputs (frameInputs), the phone's constants (PHONE) and the camera-track format
 src/phone.ts           the renderer: Spark splats, the sort wait, phone sensor + ISP passes, depth of field with a sharp zone
 src/camera-sim.ts      the sensor (rolling shutter, motion blur, distortion) and ISP (exposure, sharpening, noise) shaders
 src/room.ts            the room frame and the blocking types;  src/floor.ts  the floor under any point
 src/places.ts          a film of several places: each place unfolded into the first one's world through its portal
 src/portalState.ts     the portals' state at any time, from the walk alone: ring radius, which place the lens is in
-src/portalMath.ts      portal per-splat equations (explicit-input GLSL, float32 CPU centre evaluator for a CPU sorter, constants; no three.js or DOM), shared by Spark and PlayCanvas
+src/portalMath.ts      portal per-splat equations (explicit-input GLSL, float32 CPU center evaluator for a CPU sorter, constants; no three.js or DOM), shared by Spark and PlayCanvas
 src/portalFx.ts        what an open portal looks like: the spark ring, the peel, its light, the glow
-src/fxMath.ts          effect per-splat equations (explicit-input GLSL, float32 CPU centre evaluators for a CPU sorter, constants; no three.js or DOM), shared by Spark and PlayCanvas
+src/fxMath.ts          effect per-splat equations (explicit-input GLSL, float32 CPU center evaluators for a CPU sorter, constants; no three.js or DOM), shared by Spark and PlayCanvas
 src/fxlib.ts           effects: a place dissolved, scanned, at night, under snow, unrolled, rippling; Spark's wrapper (SplatMesh, dyno, sky quad) over src/fxMath.ts
 src/fxState.ts         the film's effects (src/blocking.ts EFFECTS) resolved to world points and seconds
 src/gfxItems.ts        experimental: this project's graphics inside the scan (signs, labels, a dimension, a title,
@@ -52,7 +53,11 @@ scripts/export-track.mts   -> tools/out/track.json: the engine-neutral camera tr
 ```
 
 The phone's look (sharpening, grain, distortion, the sharp zone) is `PHONE` in `src/track.ts`; the lens is
-`LENS_HFOV` in `src/blocking.ts`. Every engine reads them from there.
+`LENS_HFOV` in `src/blocking.ts`. Every engine reads them from there. The diagonal lens mode preserves the reference lens across shapes.
+After changing the shape or lens, export the timeline, rerun autofocus and export the timeline again before
+rendering. Subtitle layout reads that timeline. Break each cue at phrase boundaries within 28 characters per
+line for 9:16, 32 for square and 4:5, or 42 for widescreen. Check label clearance on the mixed picture with
+`brandcheck.py`. Give `vidqa.py --ref` the same cut and shape at its approved size.
 
 `src/blocking.ts` must export `TURN_PEAK_DEG`, `PORTAL_KEYS` and `PORTAL_LOOK` even for a film of one place (30, `[]`
 and the placeholder look, or `null`), and `EFFECTS` and `FX_LOOK` even for a film with no effects (`[]` and
@@ -80,7 +85,7 @@ the checks of the walk made before a render (`qa.py`, `turncheck.py`, `focuschec
 ## Graphics inside the scan (SKILL.md "Graphics inside the scan"; experimental; all three engines)
 
 ```
-src/gfxItems.ts                       the items: places in the room frame (metres), sizes, text, the second each starts
+src/gfxItems.ts                       the items: places in the room frame (meters), sizes, text, the second each starts
 tools/vclear.py <u> <v> ...           the ground and the underside of what is overhead at points of the room frame
 tools/routeground.py U0,V0 U1,V1      the ground under a line, for a route item (--write stores it)
 node scripts/export-gfx.mts           when each item draws, when it is in frame, how tall its text is
@@ -95,7 +100,7 @@ src/blocking.ts EFFECTS, FX_LOOK      the film's effects and their glow; src/roo
 node scripts/fxcheck.mts              each effect starts inside the film and has what it needs (preflight runs it)
 debug.shots                           stills of each effect before a full render (ENGINE.md)
 debug.noFx / debug.noGlow             the film without its effects / without its bloom: an idle frame must match both
-tools/plystats.py public/scene.ply    how far the capture's colours go over white: the glow's key must clear it
+tools/plystats.py public/scene.ply    how far the capture's colors go over white: the glow's key must clear it
 tools/popcheck.py <video>             no flash and no dark frame
 ```
 
@@ -113,7 +118,7 @@ tools/floorplane.py U,V U,V [--place ...]      a floor map for evenly sloping gr
 node scripts/portalcheck.mts                   the crossing check: through each ring once, well inside it, fully open;
                                                round a ring clear of its rim (1.5 m if it glows); one ring at a time
                                                (preflight runs it)
-tools/popcheck.py <video> [--from s] [--to s]  no flash and no dark frame: one frame's change towering over its neighbours'
+tools/popcheck.py <video> [--from s] [--to s]  no flash and no dark frame: one frame's change towering over its neighbors'
 ```
 
 `node scripts/export-timeline.mts` also writes `tools/out/places.json` (where each place sits in the world, the
@@ -124,10 +129,10 @@ is in that place.
 ## Stage 1: survey the capture
 
 ```
-tools/plystats.py <ply>             splat count, bounds, axis histograms (find up and the floor), colours, scales
+tools/plystats.py <ply>             splat count, bounds, axis histograms (find up and the floor), colors, scales
 tools/proj.py <ply> <out.png>       density projections onto the three axis planes
 tools/scene.py                      shared scene access for the tools (caches the splats in tools/out/splats.npy)
-tools/floorfit.py [box] [--skip b]  floor plane in the room frame: slope (mm/m) and height, for levelling (scene.json rot)
+tools/floorfit.py [box] [--skip b]  floor plane in the room frame: slope (mm/m) and height, for leveling (scene.json rot)
 tools/walls.py h0,h1 U0,V0,U1,V1    wall line fits near seed segments (room frame)
 tools/slab.py U|V lo,hi a0,a1       splat histogram across a thin slab, by height band: openings and doorway widths
 tools/floormap.py [MIN_N]           floor-height map for stepped floors -> src/generated/floor.json (run before plan.py)
@@ -147,13 +152,13 @@ tools/summary.py <out> <plan> ...   scouting summary sheet (plan + captioned sti
 node scripts/export-timeline.mts    -> tools/out/timeline.json (camera per frame, steps, looks) and tools/subjects.json
 tools/routefind.py U,V U,V ...      a clear route through the clearance map, as waypoints for src/blocking.ts
 tools/stairs.py profile U,V U,V     the floor profile along a line: risers and treads
-tools/afdepth.py                    centre autofocus depth -> src/generated/afdepth.json (then export the timeline again)
+tools/afdepth.py                    center autofocus depth -> src/generated/afdepth.json (then export the timeline again)
 tools/depthgrid.py                  the occupancy grid used by afdepth.py and focuscheck.py
 tools/qa.py [min_view]              body clearance, 3D view distance, yaw/pitch rates -> tools/out/qa_path.png
                                     (several places: per place, through the open rings, and it fails on a breach)
 tools/turncheck.py [tl] [ref]       turn peaks (<= the film's cap, 30 deg/s unless blocking says otherwise), holds vs the
                                     last approved timeline (versions/<vN>/), and the lens's lurch at stops and between them
-tools/focuscheck.py --band 0.2      how soft the frame centre is, every frame
+tools/focuscheck.py --band 0.2      how soft the frame center is, every frame
 node scripts/camheight.mts          lens height above the floor underfoot (median 1.62-1.68 m)
 node scripts/aimcheck.mts           does each look land on its subject
 tools/budget.py                     the walk + end card within the brief's limits
@@ -178,7 +183,7 @@ tools/audio.py [--stems]            the phone-mic sound bed: footsteps, acoustic
                                     (several places: it makes what tools/audio_places.py describes, through the
                                     shared engine tools/placesound.py: a bed per place, each ring's sound, the
                                     exchange at each crossing; --stems writes every layer)
-tools/floorsurf.py                  floor colour under each footstep (choose the surface per step)
+tools/floorsurf.py                  floor color under each footstep (choose the surface per step)
 tools/stepcheck.py                  footstep centroid, tonality and decay (no "water drop", no "sandpaper");
                                     several places: per surface, and the floors either side of a crossing told apart
 tools/bedcheck.py                   the bed's length, silences and level over time; several places: per section, a
@@ -208,7 +213,7 @@ tools/shotqa.py <video> [-- ...]    vidqa, the pop check, a contact sheet and st
 tools/vsheet.py <video> <out.png>   contact sheet of a video, one tile per step
 tools/clipcheck.py <a> [b off]      mean luma and clipped pixels over time
 tools/dupes.py, tools/flicker.py    repeated frames; single-frame pops
-tools/popcheck.py <video>           a flash or a dropped layer: one frame whose change towers over its neighbours'; dark frames
+tools/popcheck.py <video>           a flash or a dropped layer: one frame whose change towers over its neighbors'; dark frames
 tools/shift.py, tools/diffviz.py    sub-pixel shift between frames; frame-difference images
 tools/magenta.py <png ...>          see-through pixels in debug.clear = 0xff00ff renders
 tools/blotch.py, tools/patchsplats.py, tools/reflections.py   baked-reflection repair (the skill's diagnose.md)

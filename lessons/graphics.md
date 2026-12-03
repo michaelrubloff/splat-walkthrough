@@ -15,7 +15,7 @@ items with its own modules (`[pc-gfx]`).
   - Rule: every object is an opaque three.js mesh in the splat scene that writes depth; cut-outs (letters, rounded
     corners, a shadow) use `alphaTest`, never blending. three.js draws opaque objects first, then the splats are
     drawn with the depth test on and no depth write: a splat in front covers the object, one behind is hidden.
-    Colours are written raw, as the splats store theirs (no colour space on the textures, no tone mapping), so the
+    Colors are written raw, as the splats store theirs (no color space on the textures, no tone mapping), so the
     phone's passes treat both alike.
   - `tools/gfxcover.py` reports when something in the scan is in front of an item. It is coarse: look at stills.
   - *Enforced: `src/gfx.ts` (no blended material); `tools/gfxcover.py`.*
@@ -31,17 +31,17 @@ items with its own modules (`[pc-gfx]`).
     `tools/routeground.py`), at two or three points, and write how it was measured beside the number in
     `src/gfxItems.ts`. Show no more figures than the measurements agree on.
   - *Enforced: habit.*
-- **[gfx-ground] Lay a route on the ground's own shape, from its centre and both edges.**
-  - The floor map is smoothed over metres; a kerb or a step a few centimetres proud is not in it, and a ribbon laid
-    at the map's height sinks into it. A kerb that crosses the ribbon at a slant sinks one edge only.
-  - Rule: `tools/routeground.py` samples the densest thin layer of opaque splats every 0.25 m under the centre line
+- **[gfx-ground] Lay a route on the ground's own shape, from its center and both edges.**
+  - The floor map is smoothed over meters; a curb or a step a few centimeters proud is not in it, and a ribbon laid
+    at the map's height sinks into it. A curb that crosses the ribbon at a slant sinks one edge only.
+  - Rule: `tools/routeground.py` samples the densest thin layer of opaque splats every 0.25 m under the center line
     and under both edges, and keeps the highest of the three; the ribbon lies 2.5 cm above that.
   - *Enforced: `tools/routeground.py`.*
 - **[gfx-look] A flat vector panel reads as an overlay; paint, grain, light and a mount make it an object.**
   - The first, flat versions were correct in depth and still looked laid on top: fills with no variation, edges
-    sharper than any splat, colours brighter than anything beside them.
+    sharper than any splat, colors brighter than anything beside them.
   - Rule: `src/gfxLook.ts`: a plate with uneven shading, grain, a lit top edge and screws; text softened by about a
-    pixel of its own texture; every colour multiplied by the light of the place (`light` in `src/gfxItems.ts`, set
+    pixel of its own texture; every color multiplied by the light of the place (`light` in `src/gfxItems.ts`, set
     by eye against real surfaces beside the item, with a `noGfx` still to compare); thickness, rods, brackets, a
     post with a base plate, and a dithered contact shadow where something stands on the ground.
   - Everything is seeded, so a texture is the same on every frame (`[pure-time]`).
@@ -55,7 +55,7 @@ items with its own modules (`[pc-gfx]`).
     sign of the kind the place has) before a floating panel. Build a display as its hardware: one LED per cell,
     whole-column steps, per-LED variation, a few dead and weak LEDs, module seams and a housing. Where an LED is
     smaller than a pixel, draw the message's local average, or the dots alias into noise at a distance.
-  - LEDs are lights: do not pull their colour toward the light of the place; do pull the housing's.
+  - LEDs are lights: do not pull their color toward the light of the place; do pull the housing's.
   - *Enforced: `src/gfxTicker.ts`, `src/pc/gfxTickerPc.ts`.*
 - **[gfx-cutout] After multiplying grain over cut-out letters, put their alpha back.**
   - A multiply over a canvas lowers the alpha of what is drawn; `alphaTest` then cuts holes in the letters.

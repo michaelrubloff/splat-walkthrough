@@ -23,23 +23,23 @@ the other two's but not the same (`[pc-match]`).
     zero.
   - Checked: extra ticks at the same pose change nothing (0, 1 and 2 extra: the same frames); the whole walk drawn
     again in a shuffled order gave 1905 of 1905 identical frames (`pc-render.mts --recheck`); with the wait cut to
-    zero rounds the render was refused. That scan has no view-dependent colour, so the same was done on one that has
+    zero rounds the render was refused. That scan has no view-dependent color, so the same was done on one that has
     (2M splats, SH degree 3; a 60-frame orbit with moves of 0.2° and of 3°): 60 of 60 frames identical in a shuffled
     order, and the same frames with 2 extra ticks.
   - *Enforced: the page (`src/pc/app.ts`); `pc-render.mts` refuses the file; preflight (the code and the last
     render's log).*
 - **[pc-settings] Turn off everything that makes a frame depend on the frames before it.**
-  - Rule: the "large" data format (the compact one quantises positions and colours); `colorUpdateAngle` and
-    `colorUpdateDistance` 0 (view-dependent colour is baked into a work buffer and by default refreshed only after
+  - Rule: the "large" data format (the compact one quantizes positions and colors); `colorUpdateAngle` and
+    `colorUpdateDistance` 0 (view-dependent color is baked into a work buffer and by default refreshed only after
     about 10° of camera travel); no splat budget, no foveation, no stochastic transparency; a plain PLY (no level of
     detail); the frame clock driven by the page, never by `requestAnimationFrame`.
   - *Enforced: preflight (the code, and the settings the last render reported).*
 - **[pc-gamma] Tone mapping off, and splats blend gamma-encoded.**
-  - A camera with `TONEMAP_NONE` and `GAMMA_SRGB` that renders into a non-sRGB target leaves splat colours as the scan
+  - A camera with `TONEMAP_NONE` and `GAMMA_SRGB` that renders into a non-sRGB target leaves splat colors as the scan
     stores them, so they blend in gamma space as they were trained (what Spark does in its sRGB working space). Any
-    tone curve changes every colour of the scan.
+    tone curve changes every color of the scan.
   - PlayCanvas's CameraFrame (its post effects) is different: it decodes splats to linear light and blends there,
-    which looks washed out. For `--dof post` the adapter overrides the splat shader's output step to keep the colours
+    which looks washed out. For `--dof post` the adapter overrides the splat shader's output step to keep the colors
     gamma-encoded and stops CameraFrame's last step from encoding them again.
   - *Enforced: preflight.*
 - **[pc-webgl2] Render with WebGL2, so the phone's shaders stay one copy.**
@@ -53,25 +53,25 @@ the other two's but not the same (`[pc-match]`).
     needed one day: headless shell 157 needs `--disable-dawn-features=use_dxc`, and the WGSL ports must be proved
     against the GLSL by rendering the same frames on both devices.
   - *Enforced: the page (stops on another device); preflight (the last render's log).*
-- **[pc-white] A scan can hold colours above white; decide where they stop.** Scan 3.
+- **[pc-white] A scan can hold colors above white; decide where they stop.** Scan 3.
   - Seen: the bright window washed out until its glazing bars disappeared; highlights were 4.7 levels brighter than
     in the Spark engines.
-  - Cause: 8.1% of this scan's splats have a colour channel above 1.0 (up to 6.7). Spark packs each splat's base
-    colour into 8 bits between 0 and 1 (`setPackedSplat`, its default encoding) and so drops that when it loads the
+  - Cause: 8.1% of this scan's splats have a color channel above 1.0 (up to 6.7). Spark packs each splat's base
+    color into 8 bits between 0 and 1 (`setPackedSplat`, its default encoding) and so drops that when it loads the
     scan. (Not in every Spark render: `[glow-key]` measured captures' own whites above white in the reference render
-    of a portal film. This scan has no view-dependent colour and the walk uses Spark's default splats.)
+    of a portal film. This scan has no view-dependent color and the walk uses Spark's default splats.)
     PlayCanvas's large format keeps it, and in a half-float reference render the picture stays above white. The
     phone's passes then treat it as brighter than white: the resampling spreads it over thin dark detail and the
     highlight curve lifts it. The glow adds the least (about an eighth of the effect, measured with the glow off).
   - Rule: the reference render stops at white, as a display shows it: one full-screen pass with a MIN blend (no
     second target). `--over-white keep` leaves the values in.
-  - What remains is a real difference between the engines: PlayCanvas blends the scan's true colours and clamps the
+  - What remains is a real difference between the engines: PlayCanvas blends the scan's true colors and clamps the
     picture; Spark clamps every splat first. Highlights stay 3.0 levels brighter in PlayCanvas facing the window
     (1.9 over the whole walk), and most where the window is out of focus: its blur spreads the light above white, so
     it blooms into a white shape (up to +7 levels) where Spark still shows the glazing bars. Clamping each splat in
     PlayCanvas too (`--debug-opts splatWhite=true`) closes it to 0.3 levels and shows the cause; it is a diagnostic,
     not a delivery setting, unless a film has to cut between engines.
-  - *Enforced: habit (compare the engines in meter mode before judging colour).*
+  - *Enforced: habit (compare the engines in meter mode before judging color).*
 - **[pc-radius] PlayCanvas caps a splat's on-screen radius at 1024 px, whatever the render size.**
   - The cap is a constant in its splat shader. In pixels of the reference render the shared rule
     (`512 * width / 1920`, `[pixel-radius]`) is 512 px at 1080p, 1024 at 4K, 1638 at 6K and 2048 at 8K: PlayCanvas's
@@ -107,11 +107,11 @@ the other two's but not the same (`[pc-match]`).
 - **[pc-places] Sort visible portal splats where the shader draws them.** The adapter draws two captures joined
   by one starter ring. The track sets each place's transform and selects the lens's place at the crossing.
   Drawing the far layer first and clipping by fragment depth lets a nearer column cover both disc and rim.
-  - Supply the drawn centres for the peel and sparks on every frame. Keep a fully faded peel at its captured
+  - Supply the drawn centers for the peel and sparks on every frame. Keep a fully faded peel at its captured
     sort key so its continuing fall cannot stretch the depth range or bounds. Wait for every sorter to finish
-    the current pose and centre update before keeping the frame.
+    the current pose and center update before keeping the frame.
   - On a street-to-interior walk the opening disc measured 28.75 dB pooled luma PSNR against Spark over frames
-    15 through 51. The earlier test using captured centres measured 15.47 dB. The peel streaks crossed the
+    15 through 51. The earlier test using captured centers measured 15.47 dB. The peel streaks crossed the
     opening in both engines. The PlayCanvas rim looked slightly whiter.
   - At 1920x1080 in final mode, all 1,810 frames repeated in shuffled order, and frame 75 matched alone in a
     new process. The run took 0.464 s/frame with zero unsettled frames. The 320x180 meter pass supplied
@@ -125,7 +125,7 @@ the other two's but not the same (`[pc-match]`).
     faster approaches to updating the sort keys remain unmeasured.
   - *Enforced by the page, the render driver and preflight.*
 - **[pc-sky] A place's sky file is drawn with its capture, as the Spark engines draw it.** 2026-11-24, a street
-  scan with a separate sky file (10.9M splats, and 21k in the sky dome kilometres out).
+  scan with a separate sky file (10.9M splats, and 21k in the sky dome kilometers out).
   - A page that drew the capture alone left a black hole wherever the street was open to the sky: luma PSNR against
     the Remotion frames was 16-32 dB on six 1080p final-mode frames of the walk (the more open sky, the lower;
     about 18 dB on another machine's whole walk). With the sky drawn it was 31-33 dB on the same frames.
@@ -133,7 +133,7 @@ the other two's but not the same (`[pc-match]`).
     of its own (no exposure, opacity or layer: `src/phone.ts`), so neither does this page. Unified, both are sorted
     as one set, take the same per-splat depth of field and radius cap, and each frame waits for that one sort; every
     sort settled, a frame rendered alone matched its frame in a 240-frame run (SHA-256), and the pop test passed.
-    The dome stretches the sort's distance range by kilometres, and its 16-bit keys (logarithmic in distance) grow
+    The dome stretches the sort's distance range by kilometers, and its 16-bit keys (logarithmic in distance) grow
     coarser, so splats at almost the same distance can swap: in the lower 40% of the frame, where there is no sky,
     0.02-0.04% of the pixels changed by more than 12 levels, at thin edges (poles, branches), and nothing that can
     be seen.
@@ -147,14 +147,14 @@ the other two's but not the same (`[pc-match]`).
     the sky file, and warns when the last render did not).*
 - **[pc-fx] Sort moving effect splats and procedural clouds where the shader draws them.** 2026-12-02, a street scan
   (10.9M splats).
-  - The adapter draws all six effect kinds (`dissolve`, `scan`, `night` with colour pick, stars and sky backdrop,
+  - The adapter draws all six effect kinds (`dissolve`, `scan`, `night` with color pick, stars and sky backdrop,
     `snow` with settling, haze and flakes, `unroll`, and `ripple`) in one-place films from the shared per-splat GLSL,
-    sky backdrop (`FX_SKY_QUAD_FRAG`) and float32 CPU centre evaluators in `src/fxMath.ts`, plus the shared bloom
+    sky backdrop (`FX_SKY_QUAD_FRAG`) and float32 CPU center evaluators in `src/fxMath.ts`, plus the shared bloom
     passes (`src/portalMath.ts`). Capture splats load in PLY vertex order (`reorder: false`) so index-hashed motes and
     twists match Spark; procedural flakes and stars pack per-resource indices across RGB in base-256; and the corner
     shader overrides both scale and quaternion rotation so `unroll` twists and `snow` upward normals match Spark.
   - CPU sorting (`src/pc/fx-sort.ts`): only active moving capture effects (`dissolve`, `unroll`, `ripple`) and active
-    procedural clouds push updated centres to the sort worker, with `visibleOnly` keeping faded-out splats at their
+    procedural clouds push updated centers to the sort worker, with `visibleOnly` keeping faded-out splats at their
     captured or seed key so invisible trajectories cannot inflate bounds. When moving effects end, captured/seed keys
     are restored once so non-moving effects (`scan`, `night`, `snow` settle) and idle frames add no capture sort work.
   - Verified against GPU transform feedback (`scripts/fxmath-check.mts`): 104,125 visible splats (max `4.52e-5 m`
@@ -191,9 +191,9 @@ the other two's but not the same (`[pc-match]`).
     every moment of the animation) and `src/gfxLook.ts` (the painted look) as the Spark engines. PlayCanvas draws
     opaque meshes first and the splats after them with the depth test on and no depth write, so a splat in front
     covers an item and one behind it is hidden, as in `[gfx-depth]`.
-  - The shaders are unlit and write colours raw (no gamma, no tone mapping), so the items pass the phone's passes as
+  - The shaders are unlit and write colors raw (no gamma, no tone mapping), so the items pass the phone's passes as
     the splats do. In `--dof post` they also write the items' linear depth for CameraFrame. An earlier test with a
-    stock material saw an item's colours shift in that mode; with these shaders they stay within a few levels of the
+    stock material saw an item's colors shift in that mode; with these shaders they stay within a few levels of the
     default mode, as the scan's do, and the items blur with the scan by their depth. In `--dof splat` (the default)
     the items stay sharp, as in the Spark engines (`[gfx-look]`, still open).
   - Measured on a street scan at 1080p with a route, a label on a rod, a label on a post, a dimension, a sign, a
@@ -235,7 +235,7 @@ the other two's but not the same (`[pc-match]`).
     `--dof post`) was byte-identical (`[pure-time]`).
   - Untested: see-through or glowing parts.
   - Rule: build a PlayCanvas item from `gfxPlan.ts` and `gfxLook.ts`, never from a copy of them; opaque, writing
-    depth, cut-outs by discard, colours raw; LEDs do not take `light`, housing and rods do. After changing
+    depth, cut-outs by discard, colors raw; LEDs do not take `light`, housing and rods do. After changing
     `src/pc/gfxPc.ts` or `src/pc/gfxTickerPc.ts`, render the stills against a Remotion project with the same items,
     and the no-items stills against the frames from before. The ticker's font, message cells and power-on timing live
     in `src/gfxPlan.ts` (shared by both renderers, after an earlier copy of the font lost a pixel in J that a message
@@ -263,15 +263,15 @@ the other two's but not the same (`[pc-match]`).
     bytes), waiting for the driver's "ok" before the next so frames cannot pile up. 0.12 s per frame with it.
   - *Enforced: habit.*
 - **[pc-match] How close PlayCanvas comes to the Spark engines.** 2026-11-17, one scan (3.3M splats, SH0), a 63.5 s
-  walk with depth of field and centre autofocus, 1920×1080.
+  walk with depth of field and center autofocus, 1920×1080.
   - Lossless frames against Remotion's, all 1905, final mode: luma PSNR median 35.5 dB, lowest 30.8, highest
     40.4. Framing offset 0.00 px (median; never more than 0.08 px in any frame). Shifted by one frame either way:
-    22.2 dB, and worse than aligned on all 1905 frames. Mean colour difference R +0.6, G +0.2, B +0.3 levels; luma
+    22.2 dB, and worse than aligned on all 1905 frames. Mean color difference R +0.6, G +0.2, B +0.3 levels; luma
     +0.2 (between -0.3 and +1.2 over the walk); highlights +1.9 levels on average, and up to +7.3 where a bright
     window is out of focus.
   - The same against the encoded Remotion master (both H.264, CRF 12): median 36.6 dB, lowest 32.1; one frame
     off: 23.6 dB. Aligned was the best of the three on 1894 of 1905 frames; the other 11 are in standing moments,
-    where an encode cannot tell neighbouring frames apart. (The encodes soften the fine detail the renderers disagree
+    where an encode cannot tell neighboring frames apart. (The encodes soften the fine detail the renderers disagree
     on, so this reads a little higher than the lossless figure. `[hf-match]`'s 46 dB was two encodes of one picture.)
   - Renderer against renderer (meter mode: no exposure, sharpening or grain; 120 frames): every 10th frame of the
     whole walk: median 37.1 dB, lowest 32.1, luma +0.2, highlights +1.9. A 120-frame stretch facing the window: 34.4 dB,
@@ -281,7 +281,7 @@ the other two's but not the same (`[pc-match]`).
   - Repeatable: two full renders were the same file, byte for byte; a third as PNG frames and a fourth drawn in a
     shuffled order gave the same 1905 frames by SHA-256. No sort failed to settle in any of them.
   - Exposure and white balance: the walk runs at fixed exposure, so they were tested on a track that swings
-    ±0.5 stops and drifts the white balance. Both engines moved by the same amount (mean colour within 0.7 level of
+    ±0.5 stops and drifts the white balance. Both engines moved by the same amount (mean color within 0.7 level of
     each other) and compared as closely as at fixed exposure (33.7 dB against 33.4 dB, final mode).
   - Where the difference is, in the order it shows: highlights (`[pc-white]`); fine detail and thin edges, because
     PlayCanvas widens every splat by the same 0.3 px² low-pass as Spark but does not lower its opacity to

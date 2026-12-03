@@ -1,4 +1,4 @@
-"""Quick statistics for a 3DGS PLY: bounds, axis histograms (to find up/floor), colour range, scales.
+"""Quick statistics for a 3DGS PLY: bounds, axis histograms (to find up/floor), color range, scales.
 usage: python -I tools/plystats.py <ply>
 """
 import sys
@@ -32,7 +32,7 @@ for i, a in enumerate('xyz'):
     h, e = np.histogram(v, bins=60, range=(lo, hi))
     peaks = np.argsort(h)[-5:][::-1]
     print(a, 'densest bins:', ', '.join('%.2f(%d)' % ((e[k] + e[k + 1]) / 2, h[k]) for k in peaks))
-print('colour (SH dc -> rgb) pct 0.1/1/50/99/99.9 per channel:')
+print('color (SH dc -> rgb) pct 0.1/1/50/99/99.9 per channel:')
 for c in range(3):
     print('  ', ' '.join('%.3f' % t for t in np.percentile(col[solid, c], [0.1, 1, 50, 99, 99.9])))
 print('rgb > 1.0: %.2f%%  > 1.5: %.3f%%  max %.2f' % (100 * (col[solid] > 1).any(1).mean(),

@@ -19,6 +19,7 @@ import { QTAB, ispFrag, quadVert, sensorFrag } from "./camera-sim.ts";
 import { type Fx, createFx, createSkyQuad } from "./fxlib.ts";
 import { type PortalFx, createBloom, createPortalFx } from "./portalFx.ts";
 import { portalGlowStrength } from "./portalMath.ts";
+import { bloomLodFor, grainScaleFor, maxSplatRadius } from "./shape.ts";
 import {
   tabWindow,
   webGlRendererInfo,
@@ -33,8 +34,8 @@ import {
 // final = the delivered look; meter = no auto-exposure, sharpening or grain (previews and the exposure metering pass)
 export type Mode = "final" | "meter";
 
-// Diagnostics. maxSh 0 = view-independent colour (SH DC only), to tell view-dependent effects from baked colour;
-// clear = background colour behind the splats (e.g. 0xff00ff), to show where the model is see-through;
+// Diagnostics. maxSh 0 = view-independent color (SH DC only), to tell view-dependent effects from baked color;
+// clear = background color behind the splats (e.g. 0xff00ff), to show where the model is see-through;
 // noDof = render without depth of field; minAlpha = Spark's opacity cull, for blur tests;
 // noGlow = a film without its bloom (a portal's embers, an effect's light): a frame with no ring lit and every
 // effect idle must come out the same with and without it;
@@ -176,14 +177,14 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     minSortIntervalMs: 0,
     enableLod: false,
     sortRadial: true, // rotation-invariant ordering: no sort "pops" during pans
-    // Spark clamps each splat's on-screen radius (default 512 px). Scale the cap with output width so every
-    // resolution clips the same splats as the approved 1080p (512 px there). A fixed 512 at 4K shrank the big
-    // near splats and opened see-through holes in close-ups ([pixel-radius]).
-    maxPixelRadius: 512 * (width / 1920),
-    ...(film?.extSplats ? { accumExtSplats: true } : {}), // float32 splat centres, for a capture hundreds of metres across
+    // Spark clamps each splat's on-screen radius (default 512 px). Scale the cap with the output short side
+    // min(width, height) / 1080 so every resolution and shape (1920x1080, 1080x1920, 4K+) clips the same splats
+    // as the approved 1080p (512 px there). A fixed 512 at 4K opened see-through holes in close-ups ([pixel-radius]).
+    maxPixelRadius: maxSplatRadius(width, height),
+    ...(film?.extSplats ? { accumExtSplats: true } : {}), // float32 splat centers, for a capture hundreds of meters across
     ...(o.debug?.minAlpha !== undefined ? { minAlpha: o.debug.minAlpha } : {}),
   };
-  // the far plane must reach a sky dome, which can be kilometres out (film.far)
+  // the far plane must reach a sky dome, which can be kilometers out (film.far)
   const refCam = new THREE.PerspectiveCamera(
     2 * Math.atan(refTan.y) * (180 / Math.PI),
     refTan.x / refTan.y,
@@ -217,7 +218,7 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
   if (!film) {
     const mesh = new SplatMesh({ url: o.plyUrl, lod: false });
     if (o.debug?.maxSh !== undefined) mesh.maxSh = o.debug.maxSh; // read when the generator is first built
-    // capture -> world (metres, up = +Y, floor at y = 0); see src/scene.json and tools/scene.py
+    // capture -> world (meters, up = +Y, floor at y = 0); see src/scene.json and tools/scene.py
     // (rot levels the capture, whose floor is rarely quite level; Spark evaluates SH in object space)
     mesh.scale.setScalar(o.scene.scale);
     mesh.rotation.set(o.scene.rot[0] + (o.scene.flipX ? Math.PI : 0), o.scene.rot[1], o.scene.rot[2], "XYZ");
@@ -325,7 +326,7 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
       k1: { value: cam.k1 },
       ca: { value: cam.ca },
       bloom: { value: cam.bloom },
-      bloomLod: { value: Math.max(0, Math.log2(height / 1080)) },
+      bloomLod: { value: bloomLodFor(width, height) },
       seed: { value: 0 },
     },
   });
@@ -481,7 +482,7 @@ const apertureFor = (pupilMm: number, focus: number) =>
 export const renderFrame = async (e: Engine, inp: FrameInputs, mode: Mode, pupilOverride?: number) => {
   const cam = e.cam;
 
-  // 1) reference render from the stabilised (virtual) camera
+  // 1) reference render from the stabilized (virtual) camera
   e.refCam.position.set(inp.pos[0], inp.pos[1], inp.pos[2]);
   e.refCam.quaternion.set(inp.quat[0], inp.quat[1], inp.quat[2], inp.quat[3]);
   e.refCam.updateMatrixWorld(true);
@@ -562,8 +563,8 @@ export const renderFrame = async (e: Engine, inp: FrameInputs, mode: Mode, pupil
   ub.gain.value = Math.pow(2, ev);
   (ub.wb.value as THREE.Vector3).set(wb[0], wb[1], wb[2]);
   ub.sharpen.value = final ? cam.sharpen : 0;
-  // sensor grain is per pixel: at 4K/6K raise it gently so it reads the same at the same viewing size
-  ub.noiseAmt.value = final ? cam.noise * Math.sqrt(Math.max(1, e.rtA.height / 1080)) : 0;
+  // sensor grain is per pixel: scale by the short side so 4K/6K and upright frames match 1080p at the same viewing size
+  ub.noiseAmt.value = final ? cam.noise * grainScaleFor(e.rtA.width, e.rtA.height) : 0;
   ub.seed.value = (inp.frame % 1009) + 0.11;
   e.renderer.setRenderTarget(null);
   e.renderer.render(e.passB.scene, e.quadCam);

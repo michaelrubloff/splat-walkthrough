@@ -3,7 +3,7 @@ keeping as far from obstacles as the space allows, and print it as waypoints for
 
 A* on the 5 cm grid: cells closer than MIN_CLEAR to an obstacle are forbidden; each step costs its length times
 (1 + K / (clearance + 0.05)), so the route runs down the middle of aisles and doorways. The result is simplified to
-waypoints about STEP metres apart (and at every bend of more than 20 degrees).
+waypoints about STEP meters apart (and at every bend of more than 20 degrees).
 usage: python -I tools/routefind.py U,V U,V [U,V ...] [--min 0.22] [--step 1.0] [--place <name|index>]
   --place: in a film of several places, route within that place (its room frame and its clearance map); write the
   result into src/blocking.ts with wpPlace(place, u, v).
@@ -69,7 +69,7 @@ for a, b in zip(pts[:-1], pts[1:]):
     route += seg if not route else seg[1:]
 P = np.array([uv(i, j) for i, j in route])
 cl = np.array([clear[i, j] for i, j in route])
-# simplify: keep a point every STEP metres, at each bend > 20 deg, and the given via points
+# simplify: keep a point every STEP meters, at each bend > 20 deg, and the given via points
 keep = [0]
 acc = 0.0
 for k in range(1, len(P) - 1):

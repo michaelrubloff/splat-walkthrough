@@ -41,7 +41,7 @@ export async function buildPortal(app: pc.AppBase, device: pc.GraphicsDevice, fi
   };
   const captures = [];
   for (const place of film.places) captures.push(await addSplat(place.name, place.files[0]));
-  // Seeds allocate stable source indices. Each frame supplies animated centres to the worker.
+  // Seeds allocate stable source indices. Each frame supplies animated centers to the worker.
   const count = portalRingCount(look);
   const { C, EX: X, EY: Y, N } = portalPoseFromDef(portal);
   const props =

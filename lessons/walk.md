@@ -9,7 +9,7 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
   - The handheld physics were good, but: "we don't necessarily get the feeling that there's a real person
     who is walking through the space with some kind of intention."
   - Rule: every stop is a real object, and gaze keys land on it. Lean in to look closer, and turn to see
-    where you're going. Give the walk a recognisable start (record tap, tilt up) and end (last long look,
+    where you're going. Give the walk a recognizable start (record tap, tilt up) and end (last long look,
     record stop).
   - *Enforced: habit, plus the reviewer's motion gate.*
 - **[height] Lens height reads as walker height.** Scan 2 v6.
@@ -34,7 +34,7 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
   - Rule: don't dwell on small text. Start, or cut away, before the viewer tries to read it.
   - *Enforced: habit.*
 - **[motion-first] Lock the motion before the sound.** This was the reviewer's working order on every project.
-  - Changing the path afterwards moves the voice windows, footsteps and subtitles.
+  - Changing the path afterward moves the voice windows, footsteps and subtitles.
   - *Enforced: the reviewer's gates.*
 
 - **[turn-speed] Turn speed is set by who will watch.** Scan 2 v8 → v9.
@@ -63,7 +63,7 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
 - **[lurch-step] Between stops, measure the lurch over a whole step.** Scan 5, v3, and the retro's measurements.
   - Seen: at walking speeds just over 1 m/s `turncheck.py` failed stretches of plain walking, and the walk was slowed
     to 0.98 m/s to pass. The note written then blamed the gait's surge growing with speed.
-  - Measured afterwards, on that walk at 1.0, 1.1, 1.25 and 1.45 times its speeds: in steady walking the 0.2 s window
+  - Measured afterward, on that walk at 1.0, 1.1, 1.25 and 1.45 times its speeds: in steady walking the 0.2 s window
     reads 0.4–0.7 m/s² at every speed from 0.3 to 1.4 m/s (0.68 at most, at 0.9 m/s). The step's surge does not grow. It adds to whatever else
     the walker does: indoors nothing happens between stops, but a faster walk changes speed from leg to leg (the
     speed loop runs at up to 0.6 m/s²), and surge plus speed change read 1.01 at 1.22 m/s and 1.12 at 1.42 m/s.
@@ -103,7 +103,7 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
 - **[reverse-loop] Turn back by walking a small loop, not on the spot.** Scan 5 v3.
   - A route that went behind an object and straight back out reversed on the spot: the phone, held out in front,
     swings round the body, and the lens read 1.13 m/s².
-  - Rule: where the route doubles back, give it a loop a metre or two across, at 0.55–0.7 m/s.
+  - Rule: where the route doubles back, give it a loop a meter or two across, at 0.55–0.7 m/s.
   - *Enforced: a project tool (turncheck's lens acceleration).*
 - **[glow-near] Pass a glowing thing at 1.5 m or more.** Scan 5 v3.
   - Seen on a still before sending: walking past a ring of bright points 0.9 m from its near rim, edge-on, a fifth
@@ -146,17 +146,17 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
     `stairs.py check` keeps every footfall 6 cm or more from a riser edge, measured along the walked line.
   - Find risers by comparing the tread levels either side (edges are only partly captured). Oblique risers: put stair
     footfalls on the walking line (no left/right offset).
-  - Floor-map artefacts: object tops (tripods, half-walls: more than 0.45 m above the lowest floor within 0.35 m) and wall
+  - Floor-map artifacts: object tops (tripods, half-walls: more than 0.45 m above the lowest floor within 0.35 m) and wall
     tops (more than 1.0 m within 0.8 m) read as floor until lowered; fill holes, then median-settle the filled cells;
     mark lowered cells as obstacles for the route tools.
-  - `routefind.py` (A* on the clearance map) finds lane centres; lanes 0.55 m wide allow 0.22 m clearance, not 0.30.
+  - `routefind.py` (A* on the clearance map) finds lane centers; lanes 0.55 m wide allow 0.22 m clearance, not 0.30.
   - *Enforced: project tools (stairs.py, qa.py, budget.py's stairs limit).*
 
 ## Depth of field and focus
 
 - **[dof] Spark has per-splat depth of field; drive it from a lens model.** Scan 2 v10.
   - `SparkRenderer.focalDistance` and `apertureAngle` widen each splat by its own blur and lower its opacity to
-    match, so edges composite in sort order: no halos, no see-through foreground (checked with a magenta clear colour)
+    match, so edges composite in sort order: no halos, no see-through foreground (checked with a magenta clear color)
     and no darkening. A PlayCanvas test of post-process depth of field showed halos at depth edges; the PlayCanvas
     adapter does it per splat too (`[pc-dof]`).
   - For an entrance pupil D: `apertureAngle = 2·atan(D / 4f)` (a Gaussian of sigma R/2 for a blur disc of radius R).
@@ -165,18 +165,18 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
 - **[dof-strength] The reviewer wanted it obvious, everywhere.** Scan 2 v10.
   - A real phone (3.9 mm pupil) was invisible, and iPhone Cinematic strength (13 mm) still "not strong enough".
   - A fixed pupil blurs close-ups heavily and far subjects hardly at all (blur grows with D/f). Rule: scale the pupil
-    with the focus distance, 40 mm per metre, kept to 35–130 mm.
+    with the focus distance, 40 mm per meter, kept to 35–130 mm.
   - A per-look boost can hide a poorly captured background: 160 mm on a sign turned the bad room behind it into soft
     shapes (the reviewer's idea). Ease the pupil toward one combined target, or it dips before the boost arrives.
   - Flat subjects (a poster, a flat wall) barely change at any strength: there is nothing at another depth.
   - *Enforced: habit.*
-- **[focus] With strong depth of field, focus on what is centred.** Scan 2 v11 → v12.
+- **[focus] With strong depth of field, focus on what is centered.** Scan 2 v11 → v12.
   - The reviewer listed 12 moments: "nothing in focus", or an object's surround sharp and the object soft. Measured: the
-    frame centre soft (> 2 px) in 22% of frames, nearly all during turns, because focus aimed at each look's subject
+    frame center soft (> 2 px) in 22% of frames, nearly all during turns, because focus aimed at each look's subject
     point and switched half-way through the turn.
-  - Rule: continuous centre autofocus. `afdepth.py` measures the distance to the frame centre (9 rays within ±1.5°);
-    `motion.ts` fills gaps, takes a 0.3 s median (things that flick past the centre) and racks to it, critically
-    damped in dioptres (ωn 8). Result: the centre soft in 1% of frames, no hunting.
+  - Rule: continuous center autofocus. `afdepth.py` measures the distance to the frame center (9 rays within ±1.5°);
+    `motion.ts` fills gaps, takes a 0.3 s median (things that flick past the center) and racks to it, critically
+    damped in dioptres (ωn 8). Result: the center soft in 1% of frames, no hunting.
   - The camera doesn't depend on focus, so after any motion change: export, `afdepth.py`, export again. The file
     carries a frame count and pose checksum; a stale one falls back to the subject points and says so.
   - *Enforced: a project tool (`focuscheck.py`); preflight fails a stale `afdepth.json`.*
@@ -186,14 +186,14 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
   - Rule: a sharp zone, as in iPhone Portrait/Cinematic mode: blur starts beyond |d − f| / d = 0.2. It is patched
     into Spark's splat shader at startup (`FOCUS_BAND`), and the patch throws if Spark's shader changes.
   - *Enforced: preflight warns about depth of field without it.*
-- **[depth-grid] Depth from splat centres misses flat walls.**
-  - An occupancy grid of splat centres with opacity ≥ 0.5 and ≥ 2 per voxel let rays pass through a plain wall (a
+- **[depth-grid] Depth from splat centers misses flat walls.**
+  - An occupancy grid of splat centers with opacity ≥ 0.5 and ≥ 2 per voxel let rays pass through a plain wall (a
     few large, flat splats): "14 m" readings. For depth and focus use opacity ≥ 0.15 and ≥ 1 per voxel
     (`depthgrid.py`); keep the strict grid for the near limit (`qa.py`), where false hits matter more.
   - *Enforced: habit.*
 
 - **[af-range] Autofocus must see as far as the room goes.** Scan 4: a depth grid sized for a smaller room (14 m,
   4.4 m high) left autofocus blind in a much larger space; raised to 30 m and 7.1 m. Set its range from the survey. In focuscheck,
-  "centre at <max> m" also means the gaze has left the capture (a target set too high, looking over a wall into nothing):
+  "center at <max> m" also means the gaze has left the capture (a target set too high, looking over a wall into nothing):
   lower the target.
   - *Enforced: a project tool (focuscheck).*

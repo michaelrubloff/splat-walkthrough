@@ -18,9 +18,14 @@ tools/props_noaudio.json   final mode without audio: every review render and mas
 tools/youtube4k.py     native 4K/6K/8K render + branding layer + YouTube encodes
 ```
 
+`SHAPE` in `src/blocking.ts` sizes Walkthrough, Preview, Meter and each Brand composition. Survey uses its own
+960×540 scouting view. For a 9:16 film, Walkthrough and Brand are 1080×1920, and their 4K versions are
+2160×3840. The upright 4K walk passed the 1080p reference check. In the packaged files, some animated
+letter edges on the opening title and end card fell below 36 dB. Inspect those crops separately. The square and 4:5 delivery checks cover 1080×1080 and 1080×1350.
+
 ## Commands (run in the project folder; 30 fps; masters are BT.709 through `remotion.config.ts`)
 
-    python -I tools/prio.py -- npx remotion render Preview tools/out/pv.mp4 --codec=h264 --crf=20                  # internal only
+    python -I tools/prio.py -- npx remotion render Preview tools/out/pv.mp4 --codec=h264 --crf=20                  # draft: route check only
     python -I tools/vsheet.py tools/out/pv.mp4 tools/out/pv.png 1.0 0 <seconds>         # contact sheet, 1 s step
     python -I tools/prio.py -- npx remotion render Walkthrough out/<name>_master_v<N>.mp4 --props=tools/props_noaudio.json --codec=h264 --crf=12 --image-format=png
     npx remotion still Walkthrough out/f<frame>.png --frame=<frame> --props=<props.json> # a 1080p final still

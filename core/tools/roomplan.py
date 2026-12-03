@@ -53,7 +53,7 @@ if os.path.exists(scene.out('clearance.npz')):
     rgb[(cv > 0.58) & (cv < 0.62)] = [0.0, 0.85, 0.45]
     rgb[cv < 0.05] = rgb[cv < 0.05] * 0.5 + np.array([0.5, 0.0, 0.0])
 im = Image.fromarray((rgb * 255).astype(np.uint8)).resize((W // 2 * 3, H // 2 * 3), Image.LANCZOS)
-S = 1 / RES / 2 * 3  # px per metre
+S = 1 / RES / 2 * 3  # px per meter
 px = lambda uu, vv: ((uu - U0) * S, (vv - V0) * S)
 dr = ImageDraw.Draw(im)
 for g in np.arange(np.ceil(U0), U1 + 0.01, 1):

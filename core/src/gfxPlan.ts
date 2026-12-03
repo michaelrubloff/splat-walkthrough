@@ -4,7 +4,7 @@
  * it under Node. src/gfxItems.ts is the project's list; src/gfx.ts (Spark) or src/pc/gfxPc.ts (PlayCanvas) builds and
  * draws the objects.
  *
- * Places: u, v in the room frame (src/scene.json, metres), y = world height (the floor is 0 at the room's origin;
+ * Places: u, v in the room frame (src/scene.json, meters), y = world height (the floor is 0 at the room's origin;
  * measure the ground where the item stands, it is rarely exactly 0). Times: seconds of the film; an item starts
  * drawing itself at t0 and every later moment is a closed-form function of the film's time ([pure-time]).
  *
@@ -29,7 +29,7 @@ type Facing = { faceToward: UV }; // a point of the room the face is turned to (
 
 export type SignItem = Base & Facing & {
   kind: "sign";
-  at: P3; // centre of the plate's TOP edge
+  at: P3; // center of the plate's TOP edge
   w: number;
   h: number;
   text: string;
@@ -37,7 +37,7 @@ export type SignItem = Base & Facing & {
 };
 export type LabelItem = Base & Facing & {
   kind: "label";
-  at: P3; // centre of the plate
+  at: P3; // center of the plate
   w: number;
   h: number;
   text: string;
@@ -53,25 +53,25 @@ export type DimensionItem = Base & Facing & {
   top: number; // measured world height of what it reaches (tools/vclear.py prints both)
   caption: string; // e.g. "Clear height"
   feet?: boolean; // also show the value in feet
-  plate?: { y: number; w: number; h: number }; // the plate's centre height above the ground and its size
+  plate?: { y: number; w: number; h: number }; // the plate's center height above the ground and its size
 };
 export type TitleItem = Base & Facing & {
   kind: "title";
-  at: UV; // centre of the lettering
+  at: UV; // center of the lettering
   base: number; // measured world height of the ground under it
   lines: string[];
-  cap: number; // capital height, metres
-  gap?: number; // between lines, metres (default 0.38 x cap)
+  cap: number; // capital height, meters
+  gap?: number; // between lines, meters (default 0.38 x cap)
 };
 export type RouteItem = Base & {
   kind: "route";
   from: UV;
   to: UV;
-  step: number; // metres between ground samples
-  h: number[]; // world height of the ground every `step` metres from `from` (tools/routeground.py --write)
-  s0?: number; // metres along the line where the ribbon starts (default 0)
+  step: number; // meters between ground samples
+  h: number[]; // world height of the ground every `step` meters from `from` (tools/routeground.py --write)
+  s0?: number; // meters along the line where the ribbon starts (default 0)
   width?: number; // default 1.2
-  arrowLen?: number; // the arrowhead is the last arrowLen metres of the line (default 3.3)
+  arrowLen?: number; // the arrowhead is the last arrowLen meters of the line (default 3.3)
   arrowW?: number; // default 3.4
   draw?: number; // seconds the ribbon takes to draw itself out (default 2.1)
   flow?: number; // m/s the chevrons run (default 1.6)
@@ -80,27 +80,27 @@ export type TickerItem = Base & Facing & {
   kind: "ticker";
   from: UV; // the band's two ends; its face looks to the side `faceToward` is on
   to: UV;
-  y: number; // world height of the centre of the LED area
-  message: string; // capitals, figures and - . , : ' ! ? / & +; "*" or "·" = a separator; "{X}" = X on a coloured disc
-  bullets?: Record<string, { bg: string; fg: string }>; // the discs' colours, by character (#rrggbb)
-  color?: string; // the LEDs' colour (default amber, #ff7a29)
-  pitch?: number; // metres between LEDs (default 0.055)
+  y: number; // world height of the center of the LED area
+  message: string; // capitals, figures and - . , : ' ! ? / & +; "*" or "·" = a separator; "{X}" = X on a colored disc
+  bullets?: Record<string, { bg: string; fg: string }>; // the discs' colors, by character (#rrggbb)
+  color?: string; // the LEDs' color (default amber, #ff7a29)
+  pitch?: number; // meters between LEDs (default 0.055)
   rows?: number; // LEDs high (default 11; 7 is the least, 9 for bullets as discs)
   module?: number; // LEDs per module: the seams, and the order it powers on in (default 32)
   scroll?: number; // columns per second, right to left (default 20)
-  rods?: { toY: number; every: number }; // rods from the housing up to a measured height, one every so many metres
+  rods?: { toY: number; every: number }; // rods from the housing up to a measured height, one every so many meters
 };
 export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem;
 
 export type GfxConfig = {
   items: GfxItem[];
-  /** The light the objects stand in, set by eye against real surfaces beside them: 1 and [1, 1, 1] leave the colours as given. */
+  /** The light the objects stand in, set by eye against real surfaces beside them: 1 and [1, 1, 1] leave the colors as given. */
   light: { exposure: number; wb: readonly [number, number, number] };
-  /** Grain, uneven shading, wear and a hair of softness. false: flat colours and vector-sharp text. */
+  /** Grain, uneven shading, wear and a hair of softness. false: flat colors and vector-sharp text. */
   textured: boolean;
   /** Google Fonts families and the weights to draw with (src/gfx.ts loads them itself, the same in every engine). */
   fonts: { head: string; headWeight: number; body: string; bodyWeight: number };
-  /** Colours as #rrggbb. */
+  /** Colors as #rrggbb. */
   colors: { plate: string; accent: string; ink: string; inkDim: string };
 };
 
@@ -143,9 +143,9 @@ export const labelState = (s: number) => ({
   plate: easeOutCubic(ramp(s, 0.6, 1.1)),
   text: ramp(s, 0.9, 1.5),
 });
-export const dimensionState = (s: number, metres: number) => {
+export const dimensionState = (s: number, meters: number) => {
   const line = easeInOutCubic(ramp(s, 0.3, 1.8));
-  return { foot: pop(s, 0, 0.3), line, head: pop(s, 1.75, 2.1), plate: easeOutCubic(ramp(s, 0.2, 0.65)), feet: ramp(s, 2.0, 2.45), value: metres * line };
+  return { foot: pop(s, 0, 0.3), line, head: pop(s, 1.75, 2.1), plate: easeOutCubic(ramp(s, 0.2, 0.65)), feet: ramp(s, 2.0, 2.45), value: meters * line };
 };
 const TITLE_EACH = 0.5;
 const titleSpan = (it: TitleItem, k: number): [number, number] => {
@@ -186,8 +186,8 @@ export const dimensionPlate = (it: DimensionItem) => {
   return it.plate ?? { y: H / 2, w: Math.max(1.2, H * 0.66), h: Math.max(0.52, H * 0.29) };
 };
 /**
- * A ticker's band in the world: its centre, the direction to the viewer's right as they read it, the way its face
- * looks, and its size in LEDs and metres (whole LEDs: the band is centred between its two ends).
+ * A ticker's band in the world: its center, the direction to the viewer's right as they read it, the way its face
+ * looks, and its size in LEDs and meters (whole LEDs: the band is centered between its two ends).
  */
 export const tickerFrame = (it: TickerItem) => {
   const pitch = it.pitch ?? 0.055;
@@ -204,29 +204,29 @@ export const tickerFrame = (it: TickerItem) => {
   if (n[0] * (tx - mid[0]) + n[1] * (tz - mid[2]) < 0) n = [d[1], -d[0]];
   const right: V3 = [n[1], 0, -n[0]]; // +X of an object whose +Z is n and +Y is up
   const cols = Math.floor(len / pitch);
-  return { centre: mid, right, normal: [n[0], 0, n[1]] as V3, cols, rows, pitch, w: cols * pitch, h: rows * pitch };
+  return { center: mid, right, normal: [n[0], 0, n[1]] as V3, cols, rows, pitch, w: cols * pitch, h: rows * pitch };
 };
-/** Rough title size in metres (the builder measures the real one from the font and logs it as gfx-metrics). */
+/** Rough title size in meters (the builder measures the real one from the font and logs it as gfx-metrics). */
 export const titleSize = (it: TitleItem) => {
   const n = Math.max(...it.lines.map((l) => [...l].length));
   const gap = it.gap ?? it.cap * 0.38;
   return { w: n * it.cap * 0.82, h: it.lines.length * it.cap + (it.lines.length - 1) * gap };
 };
 /**
- * The item's face as the walker sees it: its four corners and centre in the world (finished pose), the height in
- * metres of its main text's capitals (an estimate from the layout; the render logs the measured share as
+ * The item's face as the walker sees it: its four corners and center in the world (finished pose), the height in
+ * meters of its main text's capitals (an estimate from the layout; the render logs the measured share as
  * gfx-metrics), and the point of the face where that text sits. A route has no face: its ends and middle.
  */
-export const faceOf = (it: GfxItem): { corners: V3[]; centre: V3; capM: number } => {
+export const faceOf = (it: GfxItem): { corners: V3[]; center: V3; capM: number } => {
   if (it.kind === "route") {
     const R = routeDefaults(it);
     const at = (s: number) => world(...routeUV(it, s), routeGround(it, s));
-    return { corners: [at(R.s0), at((R.s0 + R.len) / 2), at(R.len)], centre: at((R.s0 + R.len) / 2), capM: 0 };
+    return { corners: [at(R.s0), at((R.s0 + R.len) / 2), at(R.len)], center: at((R.s0 + R.len) / 2), capM: 0 };
   }
   if (it.kind === "ticker") {
     const F = tickerFrame(it);
-    const p = (x: number, y: number): V3 => [F.centre[0] + F.right[0] * x, F.centre[1] + y, F.centre[2] + F.right[2] * x];
-    return { corners: [p(-F.w / 2, F.h / 2), p(F.w / 2, F.h / 2), p(-F.w / 2, -F.h / 2), p(F.w / 2, -F.h / 2)], centre: F.centre, capM: 7 * F.pitch };
+    const p = (x: number, y: number): V3 => [F.center[0] + F.right[0] * x, F.center[1] + y, F.center[2] + F.right[2] * x];
+    return { corners: [p(-F.w / 2, F.h / 2), p(F.w / 2, F.h / 2), p(-F.w / 2, -F.h / 2), p(F.w / 2, -F.h / 2)], center: F.center, capM: 7 * F.pitch };
   }
   // the face's frame: right = to the walker's right as they look at it, up = world up
   const o = it.kind === "sign" ? world(it.at.u, it.at.v, it.at.y) : it.kind === "label" ? world(it.at.u, it.at.v, it.at.y) : world(it.at.u, it.at.v, it.kind === "dimension" ? it.ground : it.base);
@@ -245,7 +245,7 @@ export const faceOf = (it: GfxItem): { corners: V3[]; centre: V3; capM: number }
     const T = titleSize(it);
     [x0, x1, y0, y1, capM] = [-T.w / 2, T.w / 2, 0, T.h, it.cap];
   }
-  return { corners: [pt(x0, y1), pt(x1, y1), pt(x0, y0), pt(x1, y0)], centre: pt((x0 + x1) / 2, (y0 + y1) / 2), capM };
+  return { corners: [pt(x0, y1), pt(x1, y1), pt(x0, y0), pt(x1, y0)], center: pt((x0 + x1) / 2, (y0 + y1) / 2), capM };
 };
 
 // ---- ticker bitmap and power-on timing (shared by Spark and PlayCanvas; no three.js, no DOM) ----
@@ -303,7 +303,7 @@ export const FONT: Record<string, string[]> = {
 
 const hex = (c: string): RGB => {
   const m = /^#?([0-9a-f]{6})$/i.exec(c.trim());
-  if (!m) throw new Error(`src/gfxItems.ts: "${c}" is not a #rrggbb colour`);
+  if (!m) throw new Error(`src/gfxItems.ts: "${c}" is not a #rrggbb color`);
   return [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16) / 255);
 };
 
@@ -311,8 +311,8 @@ export const TICKER_POWER = { t0: 0.15, span: 1.15, flicker: 0.2 };
 
 /**
  * The message as LED cells, `rows` high: RGBA per cell (alpha = how lit). Letters are upper-cased; a space is a gap;
- * "*" or "·" is a separator (a small block of LEDs); "{X}" is a bullet: the character X on a disc, in the colours
- * the item's `bullets` gives it (default: the ticker's colour, dark character). Returns the data and its width.
+ * "*" or "·" is a separator (a small block of LEDs); "{X}" is a bullet: the character X on a disc, in the colors
+ * the item's `bullets` gives it (default: the ticker's color, dark character). Returns the data and its width.
  */
 export const messageCells = (it: TickerItem) => {
   const rows = it.rows ?? 11;
@@ -353,7 +353,7 @@ export const messageCells = (it: TickerItem) => {
           cols.push(c);
         }
       } else {
-        // too few rows for a disc: the character alone, in the bullet's colour
+        // too few rows for a disc: the character alone, in the bullet's color
         for (let x = 0; x < 5; x++) {
           const c = blank();
           for (let y = 0; y < 7; y++) if (f[y][x] === "1") c[top + y] = [bg[0], bg[1], bg[2], 1];
