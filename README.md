@@ -11,7 +11,7 @@ It is free and open source ([Apache 2.0](#license)).
 [![LinkedIn](https://img.shields.io/badge/LinkedIn-Michael_Rubloff-0a66c2)](https://www.linkedin.com/in/michaelrubloff/)
 [![SuperSplat](https://img.shields.io/badge/SuperSplat-more_scans-1f6feb)](https://superspl.at/user/radiancefields)
 
-**Watch the video:** [how it works and what it makes](<video-url>)
+**Watch the video:** [how it works and what it makes](https://youtu.be/4k7oZA1oZlw)
 
 | A walk down a street | A walk through an abandoned building |
 |---|---|
