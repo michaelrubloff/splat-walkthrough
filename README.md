@@ -25,9 +25,13 @@ Every picture here was rendered from a splat scan by this skill. None of it is f
 |---|---|
 | ![Night and neon on a waterfront sign](media/effect-night.gif) | ![An elevated line dissolving to dust](media/effect-dissolve.gif) |
 
-| The phone camera: focus and depth of field | |
-|---|---|
-| ![Focus settling on a dessert on a kitchen table](media/focus-room.gif) | The walk is rendered through a simulated phone camera. It focuses on what the walker looks at, so as the camera comes up to the table the dessert turns sharp and the kitchen behind it goes soft. You can ask for a stronger or weaker blur, or none. |
+**The phone camera: focus and depth of field**
+
+<img src="media/focus-room.gif" alt="Focus settling on a dessert on a kitchen table" width="720">
+
+The walk is rendered through a simulated phone camera. It focuses on what the walker looks at, so as the camera comes
+up to the table the dessert turns sharp and the kitchen behind it goes soft. You can ask for a stronger or weaker
+blur, or none.
 
 | Graphics placed inside the scan | Posters in a station passage |
 |---|---|
@@ -35,9 +39,11 @@ Every picture here was rendered from a splat scan by this skill. None of it is f
 
 Single frames, with the phone camera's focus, exposure and grain:
 
-| | | |
-|---|---|---|
-| ![A street under an elevated line](media/still-street.jpg) | ![A flooded hall with painted walls](media/still-building.jpg) | ![A sign glowing at night](media/still-night.jpg) |
+![A street under an elevated line](media/still-street.jpg)
+
+![A flooded hall with painted walls](media/still-building.jpg)
+
+![A sign glowing at night](media/still-night.jpg)
 
 ## Quick start: let your AI assistant do it
 
