@@ -1,0 +1,46 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+import time
+import pytest
+from splat_tools import jobs
+
+
+def test_second_job_refused_across_projects(configured, tmp_path):
+    job = jobs.start("wait", [sys.executable, "-c", "import time; time.sleep(0.8)"], tmp_path, [])
+    with pytest.raises(jobs.Busy) as err:
+        jobs.start("other", [sys.executable, "-c", "pass"], configured.parent / "workspace", [])
+    assert err.value.running_id == job
+    assert wait(job)["state"] == "done"
+
+
+def wait(job):
+    for _ in range(120):
+        answer = jobs.status(job)
+        if answer["state"] != "running":
+            return answer
+        time.sleep(.1)
+    pytest.fail("job did not finish")
+
+
+def test_finished_job_survives_restart(configured, tmp_path):
+    job = jobs.start("save", [sys.executable, "-c", "open('result.txt','w').write('ok');print('saved')"],
+                     tmp_path, ["result.txt"])
+    assert wait(job)["state"] == "done"
+    out = subprocess.check_output([sys.executable, "-c",
+        "from splat_tools import config,jobs;from pathlib import Path;import sys;"
+        "config.CONFIG_FILE=Path(sys.argv[1]);print(jobs.status(sys.argv[2])['state'])",
+        str(configured), job], cwd=Path(jobs.__file__).resolve().parents[1])
+    assert out.strip() == b"done" and "saved" in jobs.status(job)["log_tail"]
+    assert (tmp_path / "perplexity_jobs.json").is_file()
+
+
+def test_dead_worker_becomes_lost(configured, tmp_path):
+    job = jobs.start("wait", [sys.executable, "-c", "import time;time.sleep(60)"], tmp_path, [])
+    import psutil
+    record = json.loads((tmp_path / "perplexity_jobs.json").read_text())[job]
+    proc = psutil.Process(record["pid"])
+    proc.kill()
+    proc.wait(timeout=5)
+    assert wait(job)["state"] == "lost"

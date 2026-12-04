@@ -1,0 +1,5 @@
+.venv/
+/server/local_config.json
+/dist/
+/.local/
+/.pytest_cache/

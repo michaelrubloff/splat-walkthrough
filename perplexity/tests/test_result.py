@@ -1,0 +1,34 @@
+import json
+from splat_tools.result import check, result
+from client import Client
+
+
+def test_result_cap():
+    payload = json.loads(result(True, "s", "n", checks=[check("a", "PASS")] * 400, blob="x" * 5000))
+    assert len(json.dumps(payload)) <= 2000 and payload["trimmed"] and "blob" not in payload
+
+
+def test_failure_retains_actionable_information():
+    checks = [check("camera", "FAIL", 2, 1, "[height]", "Lower the lens.")] * 50
+    payload = result(False, "Fix the camera.", "Call check_walk.", checks=checks)
+    assert len(payload) <= 2000 and json.loads(payload)["checks"][0]["fix"] == "Lower the lens."
+
+
+def test_real_mcp_exception_and_log(configured):
+    client = Client(configured, test_tools=True)
+    assert "_raise_for_test" in client.names()
+    answer = client.call("_raise_for_test")
+    assert answer["ok"] is False and "boom" in answer["summary"] and answer["next"]
+    assert "Traceback" not in str(answer)
+    line, = (configured.parent / "workspace/runlog.jsonl").read_text().splitlines()
+    assert json.loads(line)["tool"] == "_raise_for_test"
+
+
+def test_missing_config_returns_setup_instruction(tmp_path):
+    client = Client(tmp_path / "absent.json", test_tools=True)
+    r = client.call("_raise_for_test")
+    assert r["ok"] is False and "run python perplexity/setup.py" in r["next"].lower()
+
+
+def test_production_lists_tools():
+    assert isinstance(Client().names(), list)

@@ -1,0 +1,30 @@
+import json
+
+
+def check(name, status, value=None, limit=None, tag=None, fix=None):
+    if status not in ("PASS", "WARN", "FAIL"):
+        raise ValueError("Invalid check status")
+    return dict(name=name, status=status, value=value, limit=limit, tag=tag, fix=fix)
+
+
+def result(ok, summary, next, checks=None, **extra):
+    payload = dict(ok=bool(ok), summary=summary, checks=list(checks or ()), next=next, **extra)
+    encode = lambda: json.dumps(payload, allow_nan=False)
+    if len(encode()) <= 2000:
+        return encode()
+    payload["trimmed"] = True
+    for key in sorted(extra, key=lambda k: len(json.dumps(extra[k])), reverse=True):
+        del payload[key]
+        if len(encode()) <= 2000:
+            return encode()
+    failures = [c for c in payload["checks"] if c["status"] == "FAIL"]
+    payload["checks"] = []
+    for key in ("summary", "next"):
+        while len(encode()) > 2000 and len(payload[key]) > 64:
+            payload[key] = payload[key][:len(payload[key]) // 2] + "..."
+    for failure in failures:
+        payload["checks"].append(failure)
+        if len(encode()) > 2000:
+            payload["checks"].pop()
+            break
+    return encode()
