@@ -1,0 +1,7 @@
+{
+  "name": "splat-tools-local",
+  "private": true,
+  "dependencies": {
+    "@playcanvas/splat-transform": "3.13.1"
+  }
+}

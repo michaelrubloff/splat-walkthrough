@@ -41,4 +41,5 @@ def tool(group):
 
 
 def main():
+    from . import tools_shared  # register the public tools
     server.run("stdio")
