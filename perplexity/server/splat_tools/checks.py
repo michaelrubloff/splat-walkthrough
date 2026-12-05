@@ -68,7 +68,16 @@ def run(project,set_name="walk"):
             for v in sigma:
                 length = length+1 if v>2 else 0
                 longest = max(longest,length)
-            rows.append(check(name,"FAIL" if longest>=12 else "PASS",round(longest/30,2),limit,tag,fix if longest>=12 else None))
+            # focuscheck.py lists each soft stretch and marks the ones where the camera is turning. A soft
+            # centre in a turn is the lens racking between two distances while the picture is moving, and
+            # no stand-off cures it, so it warns. A soft centre while the camera is settled on a subject fails.
+            soft = [line for line in text.splitlines() if " px at " in line and "focused at" in line]
+            settled = [line for line in soft if "(turning)" not in line]
+            if longest<12 or (soft and not settled):
+                rows.append(check(name,"WARN" if longest>=12 else "PASS",round(longest/30,2),limit,tag,
+                                  "Soft only while the camera turns. Continue." if longest>=12 else None))
+            else:
+                rows.append(check(name,"FAIL",round(longest/30,2),limit,tag,fix))
         else:
             m = re.search(pattern,text) if pattern else None
             rows.append(check(name,"PASS",float(m[1]) if m else code,limit,tag))

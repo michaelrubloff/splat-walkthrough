@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import time
 import uuid
 
 from mcp.types import ImageContent, TextContent
@@ -14,6 +15,8 @@ import base64
 from . import config, jobs, knowledge, proc, workspace
 from .app import tool
 from .result import check, result
+
+STATUS_WAIT_S = 45
 
 
 def _page(text, page, tool_name):
@@ -103,13 +106,21 @@ def start_project(name: str, scan_path: str, engine: str = "hyperframes", from_p
 
 @tool("shared")
 def job_status(job_id: str) -> str:
-    """Read a job's persisted outcome, check results and output files."""
+    """Wait up to 45 seconds for a job, then give its outcome, check results and output files."""
+    # Each call costs the model one of a limited number of steps, so a call waits for the job instead of
+    # answering "running" at once. 45 s stays well inside the app's 120 s limit on a tool call.
+    deadline = time.monotonic() + STATUS_WAIT_S
     s = jobs.status(job_id)
+    while s["state"] == "running" and time.monotonic() < deadline:
+        time.sleep(1.0)
+        s = jobs.status(job_id)
     state = s["state"]
     brief = f"{job_id} ({s['kind']}) is {state}."
     again = f"Call {s['kind']} to start the job again."
     if state == "running":
-        return result(True, brief, f"Call job_status with {job_id} again.", state=state, seconds=s["seconds"])
+        return result(True, brief + " This is normal for surveys, installs and renders.",
+                      f"Call job_status with {job_id} again. Each call waits up to {STATUS_WAIT_S} seconds.",
+                      state=state, seconds=s["seconds"])
     if state == "lost":
         return result(False, brief, again, state=state)
     if s["outputs"]:

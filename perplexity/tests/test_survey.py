@@ -29,3 +29,28 @@ def test_names_persist_and_unknown_id_lists_choices(configured, project_with_roo
     assert not ans["ok"] and "c1" in str(ans)
     assert client.call("name_subjects", names={"c1":"red cabinet"})["ok"]
     assert json.loads((project_with_room / "perplexity_survey.json").read_text())["candidates"][0]["name"] == "red cabinet"
+
+
+def _box(rng, size, up):
+    """Points on the six faces of a room, with its height along capture axis `up`."""
+    p = rng.uniform(0, 1, (60000, 3)) * size
+    face = rng.integers(0, 6, len(p))
+    for k in range(6):
+        p[face == k, k // 2] = 0 if k % 2 == 0 else size[k // 2]
+    return p + rng.normal(0, .01, p.shape)
+
+
+def test_fit_finds_the_vertical_axis_of_a_z_up_capture():
+    import numpy as np
+    rng = np.random.default_rng(3)
+    rotation, floor, ceiling, *_ = survey._fit(_box(rng, np.array([22., 15., 3.5]), 2))
+    assert abs(abs(rotation.apply([0, 0, 1.])[1]) - 1) < .02
+    assert abs((ceiling - floor) - 3.5) < .2
+
+
+def test_fit_keeps_a_y_up_capture_and_honours_a_named_axis():
+    import numpy as np
+    rng = np.random.default_rng(4)
+    points = _box(rng, np.array([6., 2.6, 4.]), 1)
+    assert abs(abs(survey._fit(points)[0].apply([0, 1., 0])[1]) - 1) < .02
+    assert abs(abs(survey._fit(points, "x")[0].apply([1., 0, 0])[1]) - 1) < .02

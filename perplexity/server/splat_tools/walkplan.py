@@ -91,7 +91,11 @@ def _itinerary(project, plan, scene, portals):
         if key=="centre":
             return _centre(project,room)
         subject = subjects[key]
+        # A start or end named after a featured subject stands where that stop stands, so the walk
+        # does not cross the room between two views of one subject.
+        distance = distance or chosen.get(key)
         return survey.standoff(project,subject,room,distance) if distance else subject["stand_uv"]
+    chosen = {stop["subject"]: stop.get("standoff_m") for stop in plan["stops"]}
     start = pos(plan["start"])
     path = [dict(u=start[0],v=start[1],dwell=1.6)]
     first = plan["stops"][0]["subject"]

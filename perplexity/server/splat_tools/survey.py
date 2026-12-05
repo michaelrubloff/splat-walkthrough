@@ -66,27 +66,51 @@ def _points(path):
     return points[keep], rgb[keep]
 
 
-def _fit(points):
-    """Find supported parallel floor planes, including upside-down camera reconstructions."""
-    rng = np.random.default_rng(174)
-    sample = points[rng.choice(len(points), min(4500,len(points)),replace=False)]
-    triples = sample[rng.integers(0,len(sample),(2000,3))]
+PER_KIND = 4
+
+
+def _floor_normal(sample, triples, axis):
+    """Best-supported boundary plane whose normal is near the given capture axis, and its support."""
     vectors = np.cross(triples[:,1]-triples[:,0],triples[:,2]-triples[:,0])
     lengths = np.linalg.norm(vectors,axis=1)
-    valid = (lengths>1e-8) & (abs(vectors[:,1])>.70*lengths)
+    valid = (lengths>1e-8) & (abs(vectors[:,axis])>.70*lengths)
     normals = vectors[valid]/lengths[valid,None]
     if not len(normals):
-        raise ValueError("Could not identify a near-horizontal floor plane.")
-    normals *= np.sign(normals[:,1,None])
+        return None, 0
+    normals *= np.sign(normals[:,axis,None])
     offsets = np.sum(triples[valid,0]*normals,axis=1)
     band = np.linalg.norm(np.ptp(np.quantile(sample,[.02,.98],axis=0),axis=0)) * .003
     # Interior planes, for example a tabletop, must not set the floor height.
     heights = sample @ normals.T
     lo,higher = np.quantile(heights,[.03,.97],axis=0)
     edge = abs(offsets - .5*(lo+higher)) > .38*(higher-lo)
-    support = (abs(heights-offsets) < band).sum(axis=0)
-    best = int(np.argmax(np.where(edge,support,0)))
-    normal = normals[best]
+    support = np.where(edge,(abs(heights-offsets) < band).sum(axis=0),0)
+    best = int(np.argmax(support))
+    return normals[best], int(support[best])
+
+
+def _fit(points, up_axis=None):
+    """Find supported parallel floor planes, including upside-down camera reconstructions.
+    up_axis: 'x', 'y' or 'z' to name the capture's vertical axis; None picks it from the scan."""
+    rng = np.random.default_rng(174)
+    sample = points[rng.choice(len(points), min(4500,len(points)),replace=False)]
+    triples = sample[rng.integers(0,len(sample),(2000,3))]
+    band = np.linalg.norm(np.ptp(np.quantile(sample,[.02,.98],axis=0),axis=0)) * .003
+    if up_axis:
+        normal, _ = _floor_normal(sample, triples, "xyz".index(up_axis))
+    else:
+        # Captures come Y-up or Z-up depending on the tool that made them. A floor is a supported plane
+        # across the scan's shortest direction. Detailed walls can hold more splats than a plain floor,
+        # so support is divided by the squared extent along the normal. Y is the convention the rest of
+        # the toolchain expects, and another axis replaces it only when it scores three times higher.
+        extent = np.ptp(np.quantile(sample,[.01,.99],axis=0),axis=0)
+        normal, score = None, 0.
+        for axis, weight in ((1,3.),(0,1.),(2,1.)):
+            candidate, support = _floor_normal(sample, triples, axis)
+            if candidate is not None and weight*support/max(extent[axis],1e-9)**2 > score:
+                normal, score = candidate, weight*support/max(extent[axis],1e-9)**2
+    if normal is None:
+        raise ValueError("Could not identify a floor plane. Call survey_scan again with up_axis x, y or z.")
     h = points @ normal
     low, high = np.quantile(h,[.01,.99])
     margin = .035*(high-low)
@@ -263,7 +287,9 @@ def standoff(project, subject, room, distance=None, place=0):
     u = x*frame["A"][0] + z*frame["A"][1]
     v = x*frame["N"][0] + z*frame["N"][1]
     inside = (abs(u)<room["length_m"]/2-.24) & (abs(v)<room["width_m"]/2-.24) & (clear>.32)
-    target = max(1.8,subject["near_limit_m"]+.3) if distance is None else distance
+    # near_limit_m is measured on a thinned sample of the scan, so on a large scan it runs to 10 m or
+    # more and would put every standing position in a far corner. 4 m is the most a default stands back.
+    target = min(4.,max(1.8,subject["near_limit_m"]+.3)) if distance is None else distance
     dist = np.hypot(u-subject["u"],v-subject["v"])
     ok = inside & (dist>.6)
     if not ok.any():
@@ -274,7 +300,7 @@ def standoff(project, subject, room, distance=None, place=0):
     return [round(float(u[k]),3),round(float(v[k]),3)]
 
 
-def run(project, ceiling_height_m=None, longest_wall_m=None, place=None):
+def run(project, ceiling_height_m=None, longest_wall_m=None, place=None, up_axis=None):
     project = Path(project)
     cfg = json.loads((project / "src/scene.json").read_text(encoding="utf-8"))
     places = [cfg,*cfg.get("places",[])]
@@ -284,7 +310,9 @@ def run(project, ceiling_height_m=None, longest_wall_m=None, place=None):
     path = Path(scene["ply"])
     run_tool(project, "plystats", path)
     points, rgb = _points(path)
-    rotation, floor, ceiling, a, n, lo, hi = _fit(points)
+    if up_axis not in (None, "", "x", "y", "z"):
+        raise ValueError("up_axis is x, y or z, or empty to let the survey choose.")
+    rotation, floor, ceiling, a, n, lo, hi = _fit(points, up_axis or None)
     for val in (ceiling_height_m,longest_wall_m):
         if val is not None and (not math.isfinite(val) or val < 0):
             raise ValueError("Give a positive measurement in meters.")
@@ -323,6 +351,12 @@ def run(project, ceiling_height_m=None, longest_wall_m=None, place=None):
     checks = [] if ceiling_height_m or longest_wall_m else [check("scale-assumed","WARN",2.6,tag="[scale]",
                                                             fix="Call survey_scan with one measured dimension.")]
     candidates.sort(key=lambda c: (c["kind"], -c["width_m"], c["u"], c["v"]))
+    # A large place yields dozens of candidates. Each costs about 20 s to render and one model step to
+    # look at, so keep the widest few of each kind.
+    kept = {}
+    for candidate in candidates:
+        kept.setdefault(candidate["kind"], []).append(candidate)
+    candidates = [c for group in kept.values() for c in group[:PER_KIND]]
     for i, candidate in enumerate(candidates, 1):
         candidate["id"] = f"c{i}"
     data = dict(room=dict(length_m=round(float(dims[0]),2),width_m=round(float(dims[1]),2),

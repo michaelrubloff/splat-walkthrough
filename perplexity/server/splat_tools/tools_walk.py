@@ -7,26 +7,27 @@ from .app import tool
 from .result import check, result
 
 
-def survey_and_stills(project, ceiling_height_m, longest_wall_m):
-    data = survey.run(project,ceiling_height_m,longest_wall_m)
+def survey_and_stills(project, ceiling_height_m, longest_wall_m, up_axis=""):
+    data = survey.run(project,ceiling_height_m,longest_wall_m,up_axis=up_axis.strip().lower())
     survey.render_stills(project)
     ids = [f"{c['id']} {c['colour']} {c['kind']} {c['width_m']:.1f} m" for c in data["candidates"]]
     room = data["room"]
     return dict(summary=f"Measured a {room['length_m']} by {room['width_m']} m room with {len(ids)} candidates.",
-                checks=data["checks"], next='Call look for plan and each candidate, then name_subjects and ask what matters.',
+                checks=data["checks"], next='Call look for plan and each candidate, then name_subjects and ask what matters. If the views are sideways or the room size is absurd, call survey_scan again with up_axis x, y or z.',
                 candidates=ids)
 
 
 @tool("walk")
-def survey_scan(ceiling_height_m: float = 0, longest_wall_m: float = 0) -> str:
-    """Measure the room and render numbered candidate views in a background job."""
+def survey_scan(ceiling_height_m: float = 0, longest_wall_m: float = 0, up_axis: str = "") -> str:
+    """Measure the room and render numbered candidate views in a background job.
+    Leave up_axis empty. Set it to x, y or z only when the stills came out sideways or the room size is absurd."""
     from .background import start_action
     project = workspace.current()
     need = workspace.require(project,"project")
     if need:
         return result(False,"Open a project to survey its scan.",need)
     return start_action("survey_scan",project,survey_and_stills,ceiling_height_m=ceiling_height_m,
-                        longest_wall_m=longest_wall_m)
+                        longest_wall_m=longest_wall_m, up_axis=up_axis)
 
 
 @tool("walk")
