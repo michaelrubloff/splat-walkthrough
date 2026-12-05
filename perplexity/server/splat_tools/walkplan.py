@@ -76,6 +76,26 @@ def _centre(project, room):
     return [float(u[k]),float(v[k])]
 
 
+def _reachable(project, room, origin, candidates):
+    """IDs of the candidates whose standing position can be walked to from origin."""
+    from scipy import ndimage
+    scene = json.loads((project/"src/scene.json").read_text(encoding="utf-8"))["room"]
+    with np.load(project/"tools/out/clearance.npz") as grid:
+        i,j = np.indices(grid["clear"].shape)
+        x = grid["X0"]+(j+.5)*grid["RES"]-scene["C"][0]
+        z = grid["Z0"]+(i+.5)*grid["RES"]-scene["C"][1]
+        clear = grid["clear"]
+    u = x*scene["A"][0]+z*scene["A"][1]
+    v = x*scene["N"][0]+z*scene["N"][1]
+    open_floor = (abs(u)<room["length_m"]/2-.12) & (abs(v)<room["width_m"]/2-.12) & (clear>=.32)
+    labels,_ = ndimage.label(open_floor, structure=np.ones((3,3)))
+    def area(uv):
+        k = np.unravel_index(np.where(open_floor,np.hypot(u-uv[0],v-uv[1]),np.inf).argmin(),u.shape)
+        return labels[k]
+    here = area(origin)
+    return [c["id"] for c in candidates if area(c["stand_uv"]) == here]
+
+
 def _route(project, pos, dest, room):
     fmt = lambda uv: ",".join(f"{x:.4f}" for x in uv)
     if math.dist(pos,dest)<.08:
@@ -118,9 +138,17 @@ def _itinerary(project, plan, scene, portals, approach=True):
     looks = [dict(a=["arr",0],o=0,target=first,dur=.01)]
     leans = []
     order = 0
-    def leg(dest, dwell=None):
+    def leg(dest, dwell=None, name="the end position"):
         previous = [path[-1]["u"],path[-1]["v"]]
-        segment = _route(project,previous,dest,room)
+        try:
+            segment = _route(project,previous,dest,room)
+        except Exception as exc:
+            if "no route" not in str(exc):
+                raise
+            ids = _reachable(project,room,previous,scene["candidates"])
+            raise ValueError(f"Furniture or a wall blocks the way to {name}. From the position before it the walker "
+                             f"can reach {', '.join(ids) or 'no surveyed subject'}. Choose the start, stops and end "
+                             "from that list.") from None
         for u,v in segment:
             path.append(dict(u=u,v=v))
         if dwell is not None:
@@ -130,7 +158,7 @@ def _itinerary(project, plan, scene, portals, approach=True):
         subject = stop["subject"]
         pause = float(stop["pause_s"])
         prior_dwell = path[-1]["dwell"]
-        moved = leg(pos(subject,stop.get("standoff_m")),pause)
+        moved = leg(pos(subject,stop.get("standoff_m")),pause,subject)
         if moved:
             order += 1
         looks.append(dict(a=["arr",order],o=0 if moved else prior_dwell,target=subject,dur=.6))

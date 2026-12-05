@@ -303,6 +303,14 @@ def standoff(project, subject, room, distance=None, place=0):
     ok = inside & (dist>.6)
     if not ok.any():
         raise ValueError("No clear standing position for this subject.")
+    # Stand on the largest connected stretch of open floor when it offers a position, so that every
+    # subject's standing position can be walked to from the others. A pocket of clear floor enclosed by
+    # furniture is otherwise as good a place to stand as any.
+    labels, count = ndimage.label(inside, structure=np.ones((3,3)))
+    if count > 1:
+        main = labels == 1+np.bincount(labels[labels>0]-1).argmax()
+        if (ok & main).any():
+            ok &= main
     # Equal-distance ties favour clearance and looking out from the middle of the room.
     score = abs(dist-target) + .12*np.hypot(u,v) - .18*np.minimum(1.,clear)
     k = np.unravel_index(np.where(ok,score,np.inf).argmin(),score.shape)
