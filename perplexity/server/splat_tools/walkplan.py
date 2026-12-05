@@ -1,0 +1,216 @@
+"""Translate a subject itinerary into the engine's measured route and gaze keys."""
+import json
+import math
+from pathlib import Path
+import re
+
+import numpy as np
+
+from . import config, proc, survey
+
+
+def _number(value):
+    return isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value)
+
+
+def validate(plan, scene):
+    if not isinstance(plan,dict):
+        return ["Submit a walk plan object."]
+    issues = []
+    candidates = {c["id"]:c.get("name") or c.get("kind","subject") for c in scene["candidates"]}
+    choices = ", ".join(f"{key} ({value})" for key,value in candidates.items())
+    for key in ("viewer","promise"):
+        if not isinstance(plan.get(key),str) or not plan[key].strip():
+            issues.append(f"Give the {key} in words.")
+    length = plan.get("length_s")
+    if not _number(length) or not 15 <= length <= 120:
+        issues.append("Choose a length_s from 15 to 120 seconds.")
+    for key in ("start","end"):
+        value = plan.get(key)
+        if not isinstance(value,str) or value not in {*candidates,"centre"}:
+            issues.append(f"Unknown {key} {value}. Choose centre or {choices}.")
+    stops = plan.get("stops")
+    if not isinstance(stops,list):
+        return [*issues,"Supply a list of two to six stops."]
+    if not 2 <= len(stops) <= 6:
+        issues.append("Visit two to six stops.")
+    paused = 0
+    for i,stop in enumerate(stops,1):
+        if not isinstance(stop,dict):
+            issues.append(f"Stop {i} needs subject and pause_s.")
+            continue
+        key = stop.get("subject")
+        if not isinstance(key,str) or key not in candidates:
+            issues.append(f"Unknown subject {key} at stop {i}. Choose {choices}.")
+        pause = stop.get("pause_s")
+        if not _number(pause) or pause < 0:
+            issues.append(f"Stop {i} needs a nonnegative pause_s.")
+        else:
+            paused += pause
+        if "standoff_m" in stop and (not _number(stop["standoff_m"]) or stop["standoff_m"] <= 0):
+            issues.append(f"Stop {i} needs a positive standoff_m in meters.")
+        if not isinstance(stop.get("lean",False),bool):
+            issues.append(f"Stop {i} needs a true or false lean.")
+        if stop.get("lean") and _number(pause) and pause < 3.2:
+            issues.append(f"Allow at least 3.2 seconds to lean and return at stop {i}.")
+    if _number(length) and paused>length/2:
+        issues.append(f"Pauses total {paused:g} s. Use at most {length/2:g} s.")
+    return issues
+
+
+def _centre(project, room):
+    scene = json.loads((project/"src/scene.json").read_text(encoding="utf-8"))["room"]
+    with np.load(project/"tools/out/clearance.npz") as grid:
+        i,j = np.indices(grid["clear"].shape)
+        x = grid["X0"]+(j+.5)*grid["RES"]-scene["C"][0]
+        z = grid["Z0"]+(i+.5)*grid["RES"]-scene["C"][1]
+        clear = grid["clear"]
+    u = x*scene["A"][0]+z*scene["A"][1]
+    v = x*scene["N"][0]+z*scene["N"][1]
+    inside = (abs(u)<room["length_m"]/2-.28) & (abs(v)<room["width_m"]/2-.28) & (clear>.35)
+    if not inside.any():
+        raise ValueError("There is no clear standing position near the centre.")
+    k = np.unravel_index(np.where(inside,np.hypot(u,v)-.18*np.minimum(clear,1),np.inf).argmin(),u.shape)
+    return [float(u[k]),float(v[k])]
+
+
+def _route(project, pos, dest, room):
+    fmt = lambda uv: ",".join(f"{x:.4f}" for x in uv)
+    if math.dist(pos,dest)<.08:
+        return []
+    h,w = room["length_m"]/2-.12,room["width_m"]/2-.12
+    out = survey.run_tool(project,"routefind",fmt(pos),fmt(dest),"--min",".32","--step",".6","--room",
+                          fmt([-h,h,-w,w]),"--json")
+    return json.loads(out)["route"][1:]
+
+
+def _itinerary(project, plan, scene, portals):
+    room = scene["room"]
+    subjects = {c["id"]:c for c in scene["candidates"]}
+    def pos(key, distance=None):
+        if key=="centre":
+            return _centre(project,room)
+        subject = subjects[key]
+        return survey.standoff(project,subject,room,distance) if distance else subject["stand_uv"]
+    start = pos(plan["start"])
+    path = [dict(u=start[0],v=start[1],dwell=1.6)]
+    first = plan["stops"][0]["subject"]
+    looks = [dict(a=["arr",0],o=0,target=first,dur=.01)]
+    leans = []
+    order = 0
+    def leg(dest, dwell=None):
+        previous = [path[-1]["u"],path[-1]["v"]]
+        segment = _route(project,previous,dest,room)
+        for u,v in segment:
+            path.append(dict(u=u,v=v))
+        if dwell is not None:
+            path[-1]["dwell"] = path[-1].get("dwell",0) + dwell
+        return bool(segment)
+    for i,stop in enumerate(plan["stops"],1):
+        subject = stop["subject"]
+        pause = float(stop["pause_s"])
+        prior_dwell = path[-1]["dwell"]
+        moved = leg(pos(subject,stop.get("standoff_m")),pause)
+        if moved:
+            order += 1
+        looks.append(dict(a=["arr",order],o=0 if moved else prior_dwell,target=subject,dur=.6))
+        if stop.get("lean"):
+            leans.append(dict(a=["arr",order],o=.1,fwd=.12,down=.05,inDur=1.5,hold=.1,outDur=1.5))
+        looks.append(dict(a=["dep",order],o=0,target="path",dur=.6))
+        if portals and i == portals["open_at_stop"]:
+            break
+    if portals:
+        leg(portals["approach"])
+        for u,v in [portals["ring"]]:
+            path.append(dict(u=u,v=v))
+        for key in ("exit","far_stop"):
+            u,v = portals[key]
+            path.append(dict(u=u,v=v,place=portals["place"]))
+        path[-1]["dwell"] = 2.0
+    else:
+        leg(pos(plan["end"]),1.6)
+    if len(path)<2:
+        raise ValueError("All selected subjects share one standing position. Choose another start or standoff_m.")
+    # When the last subject and final position coincide, keep that final view.
+    if not portals and plan["end"] == plan["stops"][-1]["subject"]:
+        looks.pop()
+    return path,looks,leans,subjects
+
+
+def _blocking(template,path,looks,leans,subjects,speed,effects,portals):
+    js = lambda obj:json.dumps(obj,allow_nan=False,ensure_ascii=True)
+    sub = ",\n".join(f'{js(k)}: at({c["u"]}, {c["v"]}, {c["y"]})' for k,c in subjects.items())
+    waypoint = []
+    for p in path:
+        fields = {k:v for k,v in p.items() if k!="place"}
+        fields["speed"] = speed
+        if "place" in p:
+            u,v = fields.pop("u"),fields.pop("v")
+            waypoint.append(f'wpPlace({js(p["place"])}, {u}, {v}, {js(fields)})')
+        else:
+            waypoint.append(js(fields))
+    changes = {"SUBJ":"{\n"+sub+"\n}", "PATH":"[\n"+",\n".join(waypoint)+"\n]", "LOOKS":js(looks),
+               "LEANS":js(leans),"BASE_SPEED":js(speed),"EFFECTS":js(effects),"PORTAL_KEYS":js(portals["keys"] if portals else [])}
+    source = template.replace("import { at,", "import { at, wpPlace,") if portals else template
+    for key, value in changes.items():
+        # Starter literals end at the declaration's semicolon; the data itself is JSON.
+        pattern = rf"(^export const {key}\b[^=\n]*=\s*)[^;]*;"
+        source,n = re.subn(pattern,lambda m:m[1]+value+";",source,count=1,flags=re.M)
+        if n!=1:
+            raise ValueError(f"The starter is missing the {key} declaration.")
+    return source
+
+
+def write(project,plan,effects=None,portals=None):
+    project = Path(project)
+    scene = json.loads((project/"perplexity_survey.json").read_text(encoding="utf-8"))
+    issues = validate(plan,scene)
+    if issues:
+        raise ValueError(" ".join(issues))
+    plan_file = project/"perplexity_plan.json"
+    before = json.loads(plan_file.read_text(encoding="utf-8")) if plan_file.is_file() else {}
+    effects = before.get("effects",[]) if effects is None else effects
+    portals = before.get("portals") if portals is None else portals
+    path,looks,leans,subjects = _itinerary(project,plan,scene,portals)
+    target = plan["length_s"]
+    distance = sum(math.hypot(b["u"]-a["u"],b["v"]-a["v"]) for a,b in zip(path,path[1:]))
+    pauses = [p for p in path if "dwell" in p]
+    dwell = sum(p["dwell"] for p in pauses)
+    overhead = (len(pauses)-1)*1.5
+    speed = round(float(np.clip(distance/max(.01,target-dwell-overhead),.35,.8)),3)
+    template = (Path(config.load()["repo"])/"core/src/blocking.ts").read_text(encoding="utf-8")
+    blocking = project/"src/blocking.ts"
+    timeline = project/"tools/out/timeline.json"
+    backed = {p:p.read_bytes() if p.exists() else None for p in
+              [blocking,timeline,project/"tools/subjects.json",project/"tools/out/places.json"]}
+    changes = []
+    try:
+        for attempt in range(5):
+            blocking.write_text(_blocking(template,path,looks,leans,subjects,speed,effects,portals),encoding="utf-8")
+            r = proc.run(proc.node_cmd("scripts/export-timeline.mts"),project,120)
+            if r.code:
+                raise ValueError(f"Timeline export failed: {r.out[-500:]}")
+            seconds = json.loads(timeline.read_text(encoding="utf-8"))["durationS"]
+            error = target-seconds
+            if abs(error)<max(.15,target*.035):
+                break
+            moving = max(.1,seconds-sum(p["dwell"] for p in pauses))
+            updated_speed = round(float(np.clip(speed*moving/max(.1,moving+error),.35,.8)),3)
+            if abs(updated_speed-speed)>.015:
+                speed=updated_speed
+                continue
+            for p in pauses:
+                p["dwell"] = max(.15,p["dwell"]+error/len(pauses))
+            if not changes:
+                changes.append("Adjusted the pauses to meet the requested length within walking speed limits.")
+        if abs(seconds-target)>target*.10:
+            raise ValueError(f"This route measures {seconds:.1f} s at {speed} m/s. Allow more time or choose closer stops.")
+        config.write_json(plan_file,dict(plan=plan,effects=effects,portals=portals))
+    except BaseException:
+        for p,content in backed.items():
+            if content is None:
+                p.unlink(missing_ok=True)
+            else:
+                p.write_bytes(content)
+        raise
+    return dict(length_s=seconds,speed_m_s=speed,adjustments=changes)

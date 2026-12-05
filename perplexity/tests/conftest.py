@@ -42,3 +42,20 @@ def project_with_room(configured, room_ply):
     workspace.set_state(p, project=True, engine="hyperframes")
     workspace.select(p)
     return p
+
+
+@pytest.fixture
+def surveyed_project(project_with_room):
+    import subprocess
+    from splat_tools import survey
+
+    subprocess.run([shutil.which("npm"), "ci", "--no-audit", "--no-fund"], cwd=project_with_room, check=True)
+    survey.run(project_with_room, ceiling_height_m=2.6)
+    return project_with_room
+
+
+@pytest.fixture
+def good_plan():
+    return {"promise":"Visit the cabinet and the panel.", "viewer":"a visitor", "length_s":32,
+            "start":"c2", "end":"centre", "stops":[{"subject":"c1","pause_s":3,"lean":False},
+                                                   {"subject":"c3","pause_s":3,"lean":False}]}

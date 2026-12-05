@@ -4,11 +4,11 @@ keeping as far from obstacles as the space allows, and print it as waypoints for
 A* on the 5 cm grid: cells closer than MIN_CLEAR to an obstacle are forbidden; each step costs its length times
 (1 + K / (clearance + 0.05)), so the route runs down the middle of aisles and doorways. The result is simplified to
 waypoints about STEP meters apart (and at every bend of more than 20 degrees).
-usage: python -I tools/routefind.py U,V U,V [U,V ...] [--min 0.22] [--step 1.0] [--place <name|index>]
+usage: python -I tools/routefind.py U,V U,V [U,V ...] [--min 0.22] [--step 1.0] [--room U0,U1,V0,V1] [--json] [--place <name|index>]
   --place: in a film of several places, route within that place (its room frame and its clearance map); write the
   result into src/blocking.ts with wpPlace(place, u, v).
 """
-import heapq, os, sys
+import heapq, json, os, sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -17,13 +17,18 @@ import stairs
 
 argv = sys.argv[1:]
 args = [a for k, a in enumerate(argv) if not a.startswith('--') and not (k > 0 and argv[k - 1].startswith('--'))]
-opt = {sys.argv[i]: float(sys.argv[i + 1]) for i in range(1, len(sys.argv) - 1) if sys.argv[i].startswith('--')}
+opt = {sys.argv[i]: float(sys.argv[i + 1]) for i in range(1, len(sys.argv) - 1) if sys.argv[i] in ('--min','--step')}
 MIN_CLEAR, STEP, K = opt.get('--min', 0.22), opt.get('--step', 1.0), 0.6
 pts = [tuple(map(float, a.split(','))) for a in args]
 
 c = np.load(scene.out('clearance.npz'))
 clear, X0, Z0, RES = c['clear'], float(c['X0']), float(c['Z0']), float(c['RES'])
 H, W = clear.shape
+if '--room' in sys.argv:
+    lo_u, hi_u, lo_v, hi_v = map(float, sys.argv[sys.argv.index('--room') + 1].split(','))
+    grid_i,grid_j = np.indices(clear.shape)
+    U,V = scene.to_uv(X0 + (grid_j+.5)*RES,Z0 + (grid_i+.5)*RES)
+    clear[(U<lo_u)|(U>hi_u)|(V<lo_v)|(V>hi_v)] = 0
 f, F = stairs.load_floor()
 
 
@@ -81,6 +86,9 @@ for k in range(1, len(P) - 1):
         acc = 0.0
 keep.append(len(P) - 1)
 length = float(np.sum(np.hypot(*np.diff(P, axis=0).T)))
+if '--json' in sys.argv:
+    print(json.dumps(dict(route=P[keep].round(4).tolist(),length_m=length,clearance_m=float(cl.min()))))
+    sys.exit(0)
 print(f'route {length:.1f} m, clearance min {cl.min():.2f} m (median {np.median(cl):.2f})')
 for k in keep:
     x, z = scene.uv_to_xz(*P[k])

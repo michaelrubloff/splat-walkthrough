@@ -2,7 +2,7 @@
 with at most TURNAROUNDS_MAX turnarounds (a look of 120 deg or more) and at most STAIRS_MAX meters of stairs (route
 where the floor slopes more than 0.1). The starter's limits are an example (a film of under a minute with one turnaround
 and one flight of stairs): set them from the brief.
-usage: python -I tools/budget.py [timeline.json]"""
+usage: python -I tools/budget.py [timeline.json] [--walk-max seconds]"""
 import json, os, sys
 import numpy as np
 
@@ -11,9 +11,17 @@ import stairs
 
 TURNAROUND, TURNAROUNDS_MAX, STAIRS_MAX, FILM_MAX = 120.0, 1, 13.0, 58.0
 
-tl = json.load(open(sys.argv[1] if len(sys.argv) > 1 else os.path.join(stairs.ROOT, 'tools', 'out', 'timeline.json')))
+args = sys.argv[1:]
+limit = None
+if '--walk-max' in args:
+    i = args.index('--walk-max')
+    limit = float(args[i + 1])
+    del args[i:i+2]
+tl = json.load(open(args[0] if args else os.path.join(stairs.ROOT, 'tools', 'out', 'timeline.json')))
 f, h = stairs.load_floor()
 CARD = json.load(open(os.path.join(stairs.ROOT, 'src', 'brand.json'), encoding='utf-8'))['endCardS']
+if limit is not None:
+    FILM_MAX = limit + CARD
 WALK_MAX = FILM_MAX - CARD  # the film (walk + this film's end card) never runs past 58 s
 pf = tl['perFrame']
 bx = np.array([p['bx'] for p in pf]); bz = np.array([p['bz'] for p in pf])

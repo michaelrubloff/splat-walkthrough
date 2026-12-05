@@ -44,3 +44,46 @@ def name_subjects(names: dict[str,str]) -> str:
         candidates[key]["name"] = name.strip()
     config.write_json(f,data)
     return result(True,f"Named {len(names)} subjects.","Discuss the important subjects and call submit_walk_plan.")
+
+
+def write_plan(project, plan):
+    from . import walkplan
+    measures = walkplan.write(project,plan)
+    workspace.set_state(project,walk_plan=True,walk_checks=False,preview=False,master=False,fx_checks=False)
+    return dict(summary=f"Wrote a {measures['length_s']:.1f} second walk.",next="Call check_walk.",**measures)
+
+
+@tool("walk")
+def submit_walk_plan(plan: dict) -> str:
+    """Choose the film's promise, start, end, two to six subject stops and their pauses."""
+    from . import walkplan
+    from .background import start_action
+    p = workspace.current()
+    need = workspace.require(p,"survey")
+    if need:
+        return result(False,"A measured survey is required.",need)
+    data = json.loads((p/"perplexity_survey.json").read_text(encoding="utf-8"))
+    issues = walkplan.validate(plan,data)
+    if issues:
+        return result(False," ".join(issues),"Correct the plan and call submit_walk_plan.")
+    return start_action("submit_walk_plan",p,write_plan,plan=plan)
+
+
+def measure_walk(project):
+    from . import checks
+    rows = checks.run(project,"walk")
+    ok = not any(c["status"]=="FAIL" for c in rows)
+    workspace.set_state(project,walk_checks=ok)
+    return dict(ok=ok,summary="Walk checks passed." if ok else "The walk needs a correction.",checks=rows,
+                next="Call render_preview." if ok else "Apply the first fix and call submit_walk_plan.")
+
+
+@tool("walk")
+def check_walk() -> str:
+    """Measure focus, clearance, speed, height, aim, budget and TypeScript compilation."""
+    from .background import start_action
+    project = workspace.current()
+    need = workspace.require(project,"walk_plan")
+    if need:
+        return result(False,"A walk plan is required.",need)
+    return start_action("check_walk",project,measure_walk)
