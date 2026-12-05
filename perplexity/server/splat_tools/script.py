@@ -32,8 +32,8 @@ def moments(project):
     survey = project / "perplexity_survey.json"
     names = {c["id"]: c.get("name") or c["id"] for c in json.loads(survey.read_text(encoding="utf-8"))["candidates"]} if survey.exists() else {}
     for i, s in enumerate(stops):
-        add(prev, s["arr"], f"walking to stop {i + 1}")
-        add(s["arr"], s["dep"], f"at stop {i + 1}")
+        add(prev, s["arr"], f"walking to stop {i}")
+        add(s["arr"], s["dep"], f"at stop {i}")
         prev = s["dep"]
     add(prev, length, "walking")
     for i, k in enumerate(looks):

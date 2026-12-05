@@ -39,6 +39,8 @@ def to_cues(sheet, survey, plan, walker_positions=None):
             raise Invalid(f"Choose a stop from 0 to {last}.")
         if type(delay) not in (int, float) or not math.isfinite(delay) or delay < 0:
             raise Invalid("after_s must be a finite number of seconds at or after arrival.")
+        if walker_positions is not None and (stop, delay) not in walker_positions:
+            raise Invalid("That stop or offset is outside the exported timeline. Call walk_moments for its times.")
         where, level = item.get("where"), item.get("strength")
         if where != "walker" and where not in candidates:
             raise Invalid("Choose walker or a survey subject: " + ", ".join(candidates) + ".")
@@ -50,9 +52,9 @@ def to_cues(sheet, survey, plan, walker_positions=None):
             cue["stars"] = {"count": cue.pop("count"), "radius": 100}
         if kind in ("dissolve", "ripple", "scan", "unroll"):
             if where == "walker":
-                if not walker_positions or stop >= len(walker_positions):
+                if walker_positions is None:
                     raise Invalid("Export the walk timeline for the walker's position.")
-                point = list(walker_positions[stop])
+                point = list(walker_positions[stop, delay])
             else:
                 point = [candidates[where][k] for k in ("u", "v", "y")]
             cue["from"] = point
@@ -66,6 +68,8 @@ def to_cues(sheet, survey, plan, walker_positions=None):
                 raise Invalid(f"{kind} has no undo cue.")
             if type(undo) is not int or not stop < undo <= last:
                 raise Invalid(f"Choose an undo stop after {stop} and at most {last}.")
+            if walker_positions is not None and (undo, 0) not in walker_positions:
+                raise Invalid("The undo stop is outside the exported timeline. Call walk_moments.")
             cue[UNDO[kind]] = {"a": ["arr", undo], "o": 0}
         cues.append(cue)
     return cues

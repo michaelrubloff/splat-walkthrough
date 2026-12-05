@@ -54,8 +54,13 @@ def list_projects() -> str:
 
 
 @tool("shared")
-def open_project(name: str) -> str:
-    """Select an existing project by its workspace folder name."""
+def open_project(name: str = "") -> str:
+    """Select an existing project, or omit its name to browse and start projects."""
+    if not name:
+        root = workspace.root()
+        names = sorted(p.name for p in root.iterdir() if (p / "src/scene.json").is_file()) if root.exists() else []
+        return result(True, "Choose a workspace project.", "Call open_project with its name or call start_project.",
+                      projects=names)
     project = workspace.named(name)
     if not workspace.state(project).get("project") and not (project / "src/scene.json").is_file():
         return result(False, "Project is unavailable.", "Call list_projects.")

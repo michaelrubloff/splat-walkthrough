@@ -48,6 +48,8 @@ class Client:
             return (await session.call_tool(name, args)).content
 
     def names(self):
+        if getattr(self, "active", None):
+            return [t.name for t in self.portal.call(self.active.list_tools).tools]
         return asyncio.run(self.request(None, {}))
 
     def content(self, tool, **args):

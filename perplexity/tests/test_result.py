@@ -32,3 +32,17 @@ def test_missing_config_returns_setup_instruction(tmp_path):
 
 def test_production_lists_tools():
     assert isinstance(Client().names(), list)
+
+
+def test_bad_mcp_arguments_return_tool_result(configured):
+    answer = Client(configured).call("start_project", name="room")
+    assert not answer["ok"] and answer["next"] and "Traceback" not in str(answer)
+
+
+def test_mcp_advertises_only_the_selected_entry(configured):
+    with Client(configured) as client:
+        initial = client.names()
+        assert "how_to" in initial and "start_project" in initial and len(initial) <= 5
+        assert client.call("how_to", entry="sound-stage")["ok"]
+        sound = client.names()
+        assert "speak_script" in sound and "submit_effects" not in sound and len(sound) <= 13

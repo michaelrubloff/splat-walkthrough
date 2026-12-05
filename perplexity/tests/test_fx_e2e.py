@@ -27,7 +27,9 @@ def wait(client, reply):
 
 def exercise(config, name, subject):
     with Client(config) as client:
+        assert client.call("how_to", entry="place-shifter")["ok"]
         assert client.call("open_project", name=name)["ok"]
+        assert "submit_effects" in client.names()
         wait(client, client.call("submit_effects", sheet={"effects": [{"kind": "snow",
             "when": {"at_stop": 1, "after_s": 0}, "where": subject, "strength": "medium"}]}))
         wait(client, client.call("check_effects"))

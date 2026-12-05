@@ -1,0 +1,224 @@
+"""Survey a second capture and publish a single verified portal crossing."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import tempfile
+
+import numpy as np
+
+from . import config, jobs, proc, survey, walkplan, workspace
+from .app import tool
+from .background import start_action
+from .project_job import header
+from .result import check
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def geometry(near, far, approach, landing, name, open_at_stop, landing_length=1.15):
+    target = np.array([near["u"], near["v"]])
+    forward = target - approach
+    distance = np.linalg.norm(forward)
+    if distance < 2.15:
+        raise ValueError("Choose a ring_near subject at least 2.15 m from the stop's approach.")
+    # Unit vectors in each room's surveyed frame.
+    forward = forward / distance
+    ring = target - 1.5 * forward
+    exit_at = np.array(landing)
+    see = np.array([far["u"], far["v"]]) - exit_at
+    if np.linalg.norm(see) < .01:
+        raise ValueError("The exit and far subject coincide.")
+    see = see / np.linalg.norm(see)
+    portal = dict(to=name, radius=.90, center=1.55,
+                  entry=dict(at=ring.tolist(), face=(-forward).tolist()),
+                  exit=dict(at=exit_at.tolist(), see=see.tolist()))
+    portal["from"] = 0
+    route = dict(place=name, open_at_stop=open_at_stop, approach=(ring-.6*forward).tolist(),
+                 ring=ring.tolist(), exit=(exit_at+.30*see).tolist(), far_stop=(exit_at+landing_length*see).tolist())
+    return portal, route
+
+
+def landing_point(stage, room, frame, far):
+    """Centre of the largest clear circle with a walkable landing toward the subject."""
+    with np.load(stage / "tools/out/clearance_1.npz") as grid:
+        clear = grid["clear"]
+        res, x0, z0 = (float(grid[k]) for k in ("RES", "X0", "Z0"))
+    i, j = np.indices(clear.shape)
+    x = x0 + (j + .5) * res - frame["C"][0]
+    z = z0 + (i + .5) * res - frame["C"][1]
+    a, n = frame["A"], frame["N"]
+    u, v = x * a[0] + z * a[1], x * n[0] + z * n[1]
+    du, dv = far["u"] - u, far["v"] - v
+    length = np.hypot(du, dv)
+    du, dv = du / np.maximum(length, .01), dv / np.maximum(length, .01)
+    viable = length > .95
+    available = np.zeros_like(length)
+    for step in np.linspace(0, 1.15, 24):
+        su, sv = u + step * du, v + step * dv
+        ci = np.rint(i + step * (du * a[1] + dv * n[1]) / res).astype(int)
+        cj = np.rint(j + step * (du * a[0] + dv * n[0]) / res).astype(int)
+        viable &= (abs(su) < room["length_m"] / 2 - .2) & (abs(sv) < room["width_m"] / 2 - .2)
+        height, width = clear.shape
+        viable &= (ci >= 0) & (ci < height) & (cj >= 0) & (cj < width)
+        viable &= clear[np.clip(ci, 0, height - 1), np.clip(cj, 0, width - 1)] >= .32
+        viable &= length - step > .32
+        available[viable] = step
+    if available.max() < .65:
+        raise ValueError("There is no clear landing facing the largest subject in the second scan.")
+    idx = np.unravel_index(np.where(available >= .65, clear, -1).argmax(), clear.shape)
+    return [float(u[idx]), float(v[idx])], float(available[idx])
+
+
+def entry_geometry(project, near, far, approach, landing, length, frame, room, name, stop_number, anchor):
+    """Keep the ring out of the route the walker took before the requested stop."""
+    timeline = read(project / "tools/out/timeline.json")
+    earlier = [f for f in timeline["perFrame"] if f["t"] <= timeline["stops"][anchor]["dep"]]
+    basis = np.array([frame["A"], frame["N"]])
+    body = (np.array([[f["bx"], f["bz"]] for f in earlier]) - frame["C"]) @ basis.T
+    target = np.array([near["u"], near["v"]])
+    direct = target - approach
+    if np.linalg.norm(direct) < .01:
+        raise ValueError("Choose a ring_near away from the walker's approach.")
+    with np.load(project / "tools/out/clearance.npz") as grid:
+        clear = grid["clear"]
+        origin = np.array([grid["X0"], grid["Z0"]])
+        resolution = float(grid["RES"])
+    bounds = np.array([room["length_m"], room["width_m"]]) / 2 - .20
+    for angle in sorted(range(-175, 181, 5), key=abs):
+        theta = np.radians(angle)
+        sin, cos = np.sin(theta), np.cos(theta)
+        heading = np.array([[cos, -sin], [sin, cos]]) @ direct
+        heading /= np.linalg.norm(heading)
+        disc, route = geometry(near, far, target - 3 * heading, landing, name, stop_number, length)
+        ring = np.array(route["ring"])
+        corridor = ring - np.linspace(0, .6, 13)[:, None] * heading
+        xz = corridor @ basis + frame["C"]
+        ij = np.floor((xz - origin) / resolution).astype(int)
+        if (np.any(abs(corridor) > bounds) or np.any((ij < 0) | (ij >= clear.shape[::-1])) or
+                clear[ij[:, 1], ij[:, 0]].min() < .32):
+            continue
+        signed = (body - ring) @ heading
+        k = np.where((signed[:-1] > 0) != (signed[1:] > 0))[0]
+        fraction = (signed[k] / (signed[k] - signed[k + 1]))[:, None]
+        hits = body[k] + (body[k + 1] - body[k]) * fraction
+        if not np.any(np.linalg.norm(hits - ring, axis=1) < disc["radius"] + .15):
+            return disc, route
+    raise ValueError("The earlier walk or obstacles occupy this ring. Choose a different ring_near or stop.")
+
+
+def validate(project, portal):
+    name = portal.get("name")
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", name) or (
+            Path(name).is_reserved() or name.lower() in {"first", "scene"} or name.isdigit()):
+        raise ValueError("Give the second place a unique name using letters, digits, hyphens or underscores.")
+    scene = read(project / "src/scene.json")
+    if scene.get("places") or scene.get("portals") or (project / "public" / f"{name}.ply").exists():
+        raise ValueError("This walk already has a second place or a file with that name.")
+    raw = portal.get("to_scan")
+    path = Path(raw) if isinstance(raw, str) and raw else None
+    if not path or not path.is_absolute() or path.suffix.lower() != ".ply" or not path.is_file():
+        raise ValueError("to_scan needs the absolute path of a second Gaussian PLY.")
+    if path.samefile(scene["ply"]):
+        raise ValueError("Choose a different capture for the second place.")
+    plan = read(project / "perplexity_plan.json")["plan"]
+    i = portal.get("open_at_stop")
+    if type(i) is not int or not 1 <= i <= len(plan["stops"]):
+        raise ValueError(f"Choose an open_at_stop from 1 to {len(plan['stops'])}.")
+    subjects = {c["id"]: c for c in read(project / "perplexity_survey.json")["candidates"]}
+    if not isinstance(portal.get("ring_near"), str) or portal["ring_near"] not in subjects:
+        raise ValueError(f"Choose a ring_near from {', '.join(subjects)}.")
+    return path.resolve(), plan, subjects
+
+
+def publish(project, stage, paths):
+    """Replace validated working files. Restore previously published files on an I/O error."""
+    backup = stage / "previous"
+    backup.mkdir()
+    published = []
+    try:
+        for rel in paths:
+            dst = project / rel
+            saved = None
+            if dst.exists():
+                saved = backup / str(len(published))
+                os.link(dst, saved)
+            (stage / rel).replace(dst)
+            published.append((dst, saved))
+    except BaseException:
+        for dst, saved in reversed(published):
+            if saved is None:
+                dst.unlink()
+            else:
+                saved.replace(dst)
+        raise
+
+
+def build(project, portal):
+    capture, plan, subjects = validate(project, portal)
+    name, stop_number = portal["name"], portal["open_at_stop"]
+    stop = plan["stops"][stop_number-1]
+    near_survey = read(project / "perplexity_survey.json")
+    near = subjects[portal["ring_near"]]
+    subject = subjects[stop["subject"]]
+    approach = (survey.standoff(project,subject,near_survey["room"],stop["standoff_m"])
+                if stop.get("standoff_m") else subject["stand_uv"])
+    with tempfile.TemporaryDirectory(prefix=".door-", dir=project) as tmp:
+        stage = Path(tmp)
+        for folder in ["src", "scripts", "tools"]:
+            shutil.copytree(project/folder, stage/folder, ignore=shutil.ignore_patterns("out", "__pycache__"))
+        for filename in ["perplexity_plan.json", "perplexity_survey.json", "package.json"]:
+            shutil.copy2(project/filename, stage/filename)
+        for folder in ["out", "tools/out", "public"]:
+            (stage/folder).mkdir()
+        shutil.copy2(project/"tools/out/clearance.npz", stage/"tools/out/clearance.npz")
+        survey.run_tool(stage, "addplace", name, str(capture))
+        header(capture)  # Older project copies of plystats expect a complete header.
+        far_survey = survey.run(stage, place=name)
+        if not far_survey["candidates"]:
+            raise ValueError("Survey found no subject to face in the second place.")
+        far = max(far_survey["candidates"], key=lambda c: c["width_m"]*c["height_m"])
+        cfg = read(stage / "src/scene.json")
+        landing, length = landing_point(stage, far_survey["room"], cfg["places"][0]["room"], far)
+        # Merged standing positions share one clock anchor in the generated walk.
+        _, all_looks, _, _ = walkplan._itinerary(stage, plan, near_survey, None)
+        arrival = [look for look in all_looks if look["a"][0]=="arr"][stop_number]
+        anchor = arrival["a"][1]
+        disc, route = entry_geometry(project,near,far,approach,landing,length,cfg["room"],
+                                     near_survey["room"],name,stop_number,anchor)
+        cfg["portals"] = [disc]
+        config.write_json(stage/"src/scene.json", cfg)
+        route["keys"] = [dict(ignite=dict(a=["arr",anchor],o=arrival["o"]), openS=.75,
+                              close=dict(a=["dep",anchor+1],o=-.60), closeS=.5)]
+        walkplan.write(stage, plan, portals=route)
+        r = proc.run(proc.node_cmd("scripts/portalcheck.mts"), stage, 120)
+        if r.code:
+            raise ValueError(r.out.strip()[-650:])
+        crossing = read(stage/"tools/out/places.json")["portals"][0]["tCross"]
+        paths = [f"public/{name}.ply", "perplexity_survey_1.json", "out/survey_plan_1.png",
+                 *(str(p.relative_to(stage)) for p in (stage/"tools/out").glob("*_1.*")),
+                 "src/scene.json", "src/blocking.ts", "perplexity_plan.json", "tools/subjects.json",
+                 "tools/out/timeline.json", "tools/out/places.json"]
+        with jobs.transaction():
+            state = workspace.state(project)
+            state.update(fx_checks=False, fx_stills=False, walk_checks=False, preview=False,
+                         master=False, script=False, voice=False, bed=False, mix=False)
+            config.write_json(stage/"perplexity_state.json", state)
+            publish(project, stage, [*paths, "perplexity_state.json"])
+    return dict(summary=f"The walk crosses once into {name} at {crossing:.2f} s, facing {far['id']}.",
+                checks=[check("crossing", "PASS", round(crossing,2),tag="[portal-through]")],
+                next="Call check_effects." if workspace.state(project).get("effects") else "Call submit_effects.")
+
+
+@tool("fx")
+def add_doorway(portal: dict) -> str:
+    """Connect a second PLY at ring_near and walk through after open_at_stop."""
+    from .tools_fx import guard
+    project = workspace.current()
+    if error := guard(project, "walk_plan"):
+        return error
+    validate(project, portal)
+    return start_action("add_doorway", project, build, portal=portal)

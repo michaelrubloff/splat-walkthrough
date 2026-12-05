@@ -1,0 +1,77 @@
+import hashlib
+import json
+import time
+
+import numpy as np
+import pytest
+
+from client import Client
+from test_fx_e2e import wait
+from splat_tools import doorway, proc, workspace, walkplan
+
+
+def test_ring_faces_the_approach_and_exit_faces_next_subject():
+    near = {"id": "c1", "u": 4, "v": 0}
+    far = {"id": "c3", "u": 0, "v": 3}
+    scene, route = doorway.geometry(near, far, [0, 0], [0, 0], "second", 1)
+    assert scene["entry"]["at"] == [2.5, 0]
+    assert scene["entry"]["face"] == [-1, 0]
+    assert scene["exit"]["see"] == [0, 1]
+    assert route["far_stop"][1] > 0 and route["open_at_stop"] == 1
+
+
+def test_invalid_approach_rejected():
+    p = {"u": 1, "v": 1}
+    with pytest.raises(ValueError, match="approach"):
+        doorway.geometry(p, p, [1, 1], [-1, 0], "second", 1)
+
+
+def failure(client, reply):
+    deadline = time.monotonic() + 60
+    job_id = reply.get("job_id")
+    while job_id and reply["ok"] and reply.get("state") != "done":
+        assert time.monotonic() < deadline, reply
+        time.sleep(.1)
+        reply = client.call("job_status", job_id=job_id)
+    assert not reply["ok"], reply
+    return reply["summary"]
+
+
+@pytest.mark.node
+def test_doorway_rolls_back_failure_then_crosses_once(configured, surveyed_project, good_plan, room_ply):
+    project = surveyed_project
+    walkplan.write(project, good_plan)
+    workspace.set_state(project, walk_plan=True)
+    source = project / "src/scene.json"
+    blocking = project / "src/blocking.ts"
+    originals = source.read_bytes(), blocking.read_bytes(), (project / "perplexity_plan.json").read_bytes()
+    broken = project.parent / "broken.ply"
+    broken.write_bytes(b"ply\nnot a complete scan\n")
+    inputs = dict(name="studio", to_scan=str(broken), ring_near="c3", open_at_stop=2)
+    with Client(configured) as client:
+        assert "PLY" in failure(client, client.call("add_doorway", portal=inputs))
+        assert originals == (source.read_bytes(), blocking.read_bytes(), (project / "perplexity_plan.json").read_bytes())
+        assert not (project / "public/studio.ply").exists()
+        assert not (project / "perplexity_survey_1.json").exists()
+        # A second capture with the same surveyed geometry and visibly different colors.
+        second = project.parent / "second room.ply"
+        data = room_ply.read_bytes().split(b"end_header\n", 1)
+        points = np.frombuffer(data[1], dtype="<f4").reshape(-1, 14).copy()
+        points[:, [3, 4]] = points[:, [4, 3]]
+        second.write_bytes(data[0] + b"end_header\n" + points.tobytes())
+        original_hash = hashlib.sha256(second.read_bytes()).digest()
+        inputs["to_scan"] = str(second)
+        answer = wait(client, client.call("add_doorway", portal=inputs))
+        assert answer["ok"] and (project / "public/studio.ply").samefile(second)
+        assert hashlib.sha256(second.read_bytes()).digest() == original_hash
+        accepted = source.read_bytes(), blocking.read_bytes()
+        assert "already" in failure(client, client.call("add_doorway", portal=inputs))
+        assert accepted == (source.read_bytes(), blocking.read_bytes())
+    cfg = json.loads(source.read_text())
+    assert len(cfg["places"]) == len(cfg["portals"]) == 1
+    r = proc.run(proc.node_cmd("scripts/portalcheck.mts"), project, 120)
+    assert r.code == 0 and "through at" in r.out, r.out
+    film = json.loads((project / "tools/out/places.json").read_text())["perFrame"]
+    sides = [f["place"] for f in film]
+    assert sides[0] == 0 and sides[-1] == 1 and sides.count(0) + sides.count(1) == len(sides)
+    assert sides == sorted(sides)

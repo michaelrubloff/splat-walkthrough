@@ -29,6 +29,15 @@ def test_stop_out_of_range():
         fxsheet.to_cues(cue(stop=9), SURVEY, PLAN)
 
 
+def test_moments_use_the_same_stop_numbers_as_effects(tmp_path):
+    from splat_tools import script
+    folder = tmp_path / "tools/out"
+    folder.mkdir(parents=True)
+    timeline = dict(frames=150, fps=30, stops=[dict(arr=0, dep=1), dict(arr=4, dep=5)], looks=[])
+    (folder / "timeline.json").write_text(json.dumps(timeline))
+    assert {"t0": 4, "t1": 5, "what": "at stop 1"} in script.moments(tmp_path)
+
+
 def test_location_undo_and_invalid_time():
     c, = fxsheet.to_cues(cue("dissolve", 1, "c3", undo_at_stop=2), SURVEY, PLAN)
     assert c["from"] == [2., 1., 1.5] and c["back"] == {"a": ["arr", 2], "o": 0}
@@ -38,6 +47,14 @@ def test_location_undo_and_invalid_time():
     invalid["effects"][0]["when"]["after_s"] = float("nan")
     with pytest.raises(fxsheet.Invalid):
         fxsheet.to_cues(invalid, SURVEY, PLAN)
+
+
+def test_timed_walker_uses_position_at_requested_offset():
+    positions = {(1, .5): [2., 3., 1.6]}
+    c, = fxsheet.to_cues(cue("ripple", 1), SURVEY, PLAN, positions)
+    assert c["from"] == [2., 3., 0.]
+    with pytest.raises(fxsheet.Invalid, match="timeline"):
+        fxsheet.to_cues(cue("snow", 2), SURVEY, PLAN, positions)
 
 
 def test_playcanvas_refused(configured):
