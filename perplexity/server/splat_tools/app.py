@@ -1,11 +1,13 @@
 from functools import wraps
 import inspect
+import importlib
+import importlib.util
 from pathlib import Path
 import time
 
 from mcp.server.mcpserver import MCPServer
 
-from . import config, runlog
+from . import config, jobs, runlog
 from .result import result
 
 
@@ -23,6 +25,9 @@ def tool(group):
                 return result(False, str(exc), config.SETUP)
             try:
                 answer = fn(*args, **kwargs)
+            except jobs.Busy as exc:
+                answer = result(False, f"Job {exc.running_id} is already running.",
+                                f"Call job_status with {exc.running_id}.", job_id=exc.running_id)
             except Exception as exc:
                 answer = result(False, str(exc) or type(exc).__name__, f"Correct the request and call {fn.__name__} again.")
             try:
@@ -42,4 +47,8 @@ def tool(group):
 
 def main():
     from . import tools_shared  # register the public tools
+    for group in ("walk", "doctor", "sound", "fx"):
+        name = f"splat_tools.tools_{group}"
+        if importlib.util.find_spec(name):
+            importlib.import_module(name)
     server.run("stdio")

@@ -12,6 +12,9 @@ def test_second_job_refused_across_projects(configured, tmp_path):
     with pytest.raises(jobs.Busy) as err:
         jobs.start("other", [sys.executable, "-c", "pass"], configured.parent / "workspace", [])
     assert err.value.running_id == job
+    with pytest.raises(jobs.Busy):
+        with jobs.edit():
+            pytest.fail("edit acquired while a job was running")
     assert wait(job)["state"] == "done"
 
 

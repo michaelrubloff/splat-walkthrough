@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -13,13 +14,28 @@ from splat_tools import config, proc, workspace
 from splat_tools.result import check
 
 
+def header(scan):
+    with scan.open("rb") as f:
+        buf = f.read(65536)
+    match = re.search(rb"(?m)^end_header\r?\n", buf)
+    if not buf.startswith((b"ply\n", b"ply\r\n")) or not match:
+        raise ValueError("Incomplete or unrecognized PLY header.")
+    return buf[:match.end()]
+
+
 def prepare_scan(scan, root, copy_scan):
-    if scan.suffix.lower() == ".spz" or copy_scan:
+    convert = scan.suffix.lower() == ".spz"
+    if not convert:
+        hdr = header(scan)
+        properties = [p.split() for p in hdr.splitlines() if p.startswith(b"property ")]
+        convert = (b"\r" in hdr or b"format binary_little_endian 1.0" not in hdr
+                   or hdr.count(b"\nelement ") != 1 or any(p[1] != b"float" for p in properties))
+    if convert or copy_scan:
         copies = root / "scans"
         copies.mkdir(exist_ok=True)
         copy = copies / (uuid.uuid4().hex + ".ply")
         try:
-            if scan.suffix.lower() == ".spz":
+            if convert:
                 cfg = config.load()
                 cli = Path(cfg["repo"]) / "perplexity/node_modules/@playcanvas/splat-transform/bin/cli.mjs"
                 subprocess.run([cfg["node"], cli, scan, copy], cwd=root, check=True)
@@ -30,6 +46,17 @@ def prepare_scan(scan, root, copy_scan):
             raise
         scan = copy
     return scan
+
+
+def publish(source, dest):
+    for attempt in range(7):
+        try:
+            source.rename(dest)
+            return
+        except PermissionError:
+            if dest.exists() or attempt == 6:
+                raise
+            time.sleep(.1 * 2 ** attempt)
 
 
 def create(name, scan, engine, source, copy_scan, report_path):
@@ -62,7 +89,7 @@ def create(name, scan, engine, source, copy_scan, report_path):
         if not checks:
             raise RuntimeError("Preflight produced no checks.")
         workspace.set_state(project, project=True, engine=engine)
-        project.rename(dest)
+        publish(project, dest)
     workspace.select(dest)
 
 

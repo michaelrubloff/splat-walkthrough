@@ -5,11 +5,14 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 
 import psutil
 
 from . import config, proc
+
+_local = threading.local()
 
 
 class Busy(RuntimeError):
@@ -20,6 +23,9 @@ class Busy(RuntimeError):
 
 @contextmanager
 def transaction():
+    if db := getattr(_local, "db", None):
+        yield db
+        return
     folder = Path(config.load()["workspace"])
     folder.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(folder / "jobs.sqlite3", timeout=5)
@@ -27,8 +33,10 @@ def transaction():
         with db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY, project TEXT NOT NULL)")
+            _local.db = db
             yield db
     finally:
+        _local.db = None
         db.close()
 
 
@@ -58,14 +66,21 @@ def _refresh(folder, job_id):
     return r
 
 
-def start(kind, cmd, cwd, outputs):
-    folder = Path(cwd).resolve(strict=True)
+@contextmanager
+def edit():
+    """Hold the workspace lock for a short project edit; refuse while a job owns the workspace."""
     with transaction() as db:
         last = db.execute("SELECT id, project FROM jobs ORDER BY id DESC LIMIT 1").fetchone()
         if last:
             previous = "j" + str(last[0])
             if _refresh(Path(last[1]), previous)["state"] == "running":
                 raise Busy(previous)
+        yield db
+
+
+def start(kind, cmd, cwd, outputs):
+    folder = Path(cwd).resolve(strict=True)
+    with edit() as db:
         n = db.execute("INSERT INTO jobs(project) VALUES (?)", (str(folder),)).lastrowid
         job_id = f"j{n}"
         cmd = list(map(str, cmd))

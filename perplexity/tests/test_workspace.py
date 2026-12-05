@@ -20,6 +20,29 @@ def test_spz_conversion_keeps_original(configured, tmp_path):
     assert scan.read_bytes() == blob
 
 
+def test_invalid_ply_refused_before_install(configured, tmp_path):
+    scan = tmp_path / "broken.ply"
+    scan.write_bytes(b"ply\nformat binary_little_endian 1.0\n")
+    answer = Client(configured).call("start_project", name="broken", scan_path=str(scan))
+    assert not answer["ok"] and "PLY" in answer["summary"] and "job_id" not in answer
+
+
+def test_transient_windows_directory_lock(monkeypatch, tmp_path):
+    from splat_tools.project_job import publish
+    source, dest = tmp_path / "staging", tmp_path / "ready"
+    source.mkdir()
+    original = Path.rename
+    attempts = []
+    def delayed(path, target):
+        attempts.append(path)
+        if len(attempts) == 1:
+            raise PermissionError("folder still open")
+        return original(path, target)
+    monkeypatch.setattr(Path, "rename", delayed)
+    publish(source, dest)
+    assert dest.is_dir() and len(attempts) == 2
+
+
 def test_out_of_order_and_restart(configured):
     p = workspace.root() / "room"
     p.mkdir()

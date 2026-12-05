@@ -79,6 +79,9 @@ def start_project(name: str, scan_path: str, engine: str = "hyperframes", from_p
         return result(False, "The scan is on another drive.", "Call start_project with copy_scan=true.")
     if not scan.is_file():
         return result(False, "The scan does not exist.", "Correct the scan path and call start_project.")
+    if scan.suffix.lower() == ".ply":
+        from .project_job import header
+        header(scan)
     if project.exists():
         return result(False, "That project name already exists.", "Call open_project or start_project with a new name.")
     source = ""
@@ -108,6 +111,14 @@ def job_status(job_id: str) -> str:
         return result(True, brief, f"Call job_status with {job_id} again.", state=state, seconds=s["seconds"])
     if state == "lost":
         return result(False, brief, again, state=state)
+    if s["outputs"]:
+        path = Path(s["outputs"][0])
+        if path.name.endswith(".result.json") and path.is_file():
+            report = json.loads(path.read_text(encoding="utf-8"))
+            report["state"] = state
+            report["seconds"] = s["seconds"]
+            report["ok"] = report["ok"] and state == "done"
+            return result(**report)
     checks = []
     if s["kind"] == "start_project" and s["outputs"] and Path(s["outputs"][0]).is_file():
         report = json.loads(Path(s["outputs"][0]).read_text(encoding="utf-8"))
