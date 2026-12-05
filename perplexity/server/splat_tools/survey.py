@@ -56,6 +56,9 @@ def _points(path):
             fields.append(name)
     if not count:
         raise ValueError("The scan has no vertices.")
+    if Path(path).stat().st_size < offset + 4*count*len(fields):
+        raise ValueError("The PLY is shorter than its header says, as after an interrupted download or export. "
+                         "Export or download the scan again.")
     table = np.memmap(path, dtype="<f4", mode="r", offset=offset, shape=(count, len(fields)))
     global _thinning
     _thinning = max(1, math.ceil(count / 200000))

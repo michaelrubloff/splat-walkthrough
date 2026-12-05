@@ -54,3 +54,15 @@ def test_fit_keeps_a_y_up_capture_and_honours_a_named_axis():
     points = _box(rng, np.array([6., 2.6, 4.]), 1)
     assert abs(abs(survey._fit(points)[0].apply([0, 1., 0])[1]) - 1) < .02
     assert abs(abs(survey._fit(points, "x")[0].apply([1., 0, 0])[1]) - 1) < .02
+
+
+
+def test_truncated_ply_is_named_as_such(tmp_path):
+    import pytest
+    path = tmp_path / "cut.ply"
+    names = ("x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity")
+    header = ["ply", "format binary_little_endian 1.0", "element vertex 1000",
+              *(f"property float {k}" for k in names), "end_header", ""]
+    path.write_bytes(chr(10).join(header).encode() + bytes(280))
+    with pytest.raises(ValueError, match="shorter than its header"):
+        survey._points(path)
