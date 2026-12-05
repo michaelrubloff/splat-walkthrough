@@ -177,6 +177,9 @@ def images(project, targets):
             path = (project / target).resolve()
         if not target.startswith("frame:") or path is not None:
             if not path or not path.resolve().is_relative_to(project) or path.suffix.lower() not in (".png", ".jpg", ".jpeg") or not path.is_file():
+                if not ids and (target == "plan" or re.fullmatch(r"c\d+", target)):
+                    raise ValueError("This project has no survey yet, so there is no plan or candidate to look at. "
+                                     "Stay in this project and call survey_scan.")
                 raise ValueError("Choose plan, sheet, an image in the project or a candidate: " + ", ".join(ids))
             with Image.open(path) as im:
                 im = ImageOps.exif_transpose(im).convert("RGB")

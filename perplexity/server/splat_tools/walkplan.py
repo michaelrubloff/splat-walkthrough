@@ -9,6 +9,7 @@ import numpy as np
 from . import config, proc, survey
 
 APPROACH_M = 4.0
+SHORT_M = 0.2
 
 
 def _number(value):
@@ -149,6 +150,14 @@ def _itinerary(project, plan, scene, portals, approach=True):
             raise ValueError(f"Furniture or a wall blocks the way to {name}. From the position before it the walker "
                              f"can reach {', '.join(ids) or 'no surveyed subject'}. Choose the start, stops and end "
                              "from that list.") from None
+        # The route finder steps along its grid and then jumps to the exact destination, which can leave a
+        # step of a few centimetres at an angle beside a stop. The walker's heading swings through it in a
+        # few frames and the turn check reads a lurch that no stop order or pause cures. Drop a waypoint
+        # that sits within SHORT_M of the stop at either end of the leg.
+        while len(segment) > 1 and math.dist(segment[-2],segment[-1]) < SHORT_M:
+            del segment[-2]
+        while len(segment) > 1 and math.dist(previous,segment[0]) < SHORT_M:
+            del segment[0]
         for u,v in segment:
             path.append(dict(u=u,v=v))
         if dwell is not None:

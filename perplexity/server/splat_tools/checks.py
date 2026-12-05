@@ -1,5 +1,6 @@
 """Run each camera check against one freshly exported timeline."""
 import json
+import math
 import re
 import subprocess
 
@@ -17,6 +18,28 @@ def _failed(name, text, tag, fix):
     lines = text.strip().splitlines()
     why = next((line.strip() for line in lines if "FAIL:" in line),lines[-1] if lines else "No output.")
     return check(name,"FAIL",why[:180],tag=tag,fix=fix)
+
+
+def _turns(text, target, tag):
+    """Say which limit the walk broke, where, and the one plan change that lowers it."""
+    accel = re.search(r"lens acceleration: max ([\d.]+) m/s\^2 at\s+([\d.]+) s",text)
+    spin = re.search(r"peak angular speed ([\d.]+) deg/s at ([\d.]+) s",text)
+    over = re.search(r"time over 30 deg/s: ([\d.]+) s",text)
+    parts = []
+    factor = 1.
+    if accel and float(accel[1]) > 1:
+        parts.append(f"the camera brakes or lurches at {accel[1]} m/s² near {float(accel[2]):.0f} s (limit 1.0)")
+        factor = max(factor,float(accel[1])**.5)
+    if spin and over and float(spin[1]) > 31 and float(over[1]) > .4:
+        parts.append(f"it turns at {float(spin[1]):.0f}°/s near {float(spin[2]):.0f} s (limit 30)")
+        factor = max(factor,min(2.,float(spin[1])/30))
+    if not parts:
+        return _failed("turns",text,tag,"Raise length_s by 10 and resubmit.")
+    # Both figures fall as the walker slows. Stop order and pause length do not change them.
+    longer = min(120,int(math.ceil((target*(1+.7*(factor-1))+3)/5)*5))
+    return check("turns","FAIL","; ".join(parts)[:180],tag=tag,
+                 fix=f"The walker is moving too fast for this route. Resubmit the same stops with length_s {longer} "
+                     "and the same pauses. Do not reorder the stops for this.")
 
 
 def run(project,set_name="walk"):
@@ -59,6 +82,9 @@ def run(project,set_name="walk"):
     ]
     for name,cmd,tag,pattern,limit,fix in commands:
         code,text = _run(project,cmd)
+        if code and name=="turns":
+            rows.append(_turns(text,target,tag))
+            continue
         if code:
             rows.append(_failed(name,text,tag,fix))
             continue

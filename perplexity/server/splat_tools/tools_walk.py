@@ -76,13 +76,98 @@ def submit_walk_plan(plan: dict) -> str:
     return start_action("submit_walk_plan",p,write_plan,plan=plan)
 
 
+REPAIR_TRIES = 14
+
+
+def _nearby(plan):
+    """Plans close to the submitted one, nearest first. Each keeps the submitted pauses and leans.
+    Ending on the last subject comes first because a separate end position adds a leg that doubles back."""
+    import itertools
+    stops = [{k:v for k,v in stop.items() if k != "standoff_m"} for stop in plan["stops"]]
+    seen = [json.dumps(plan,sort_keys=True)]
+    def offer(chosen, extra):
+        length = min(120,plan["length_s"]+extra)
+        for order in itertools.permutations(chosen):
+            if sum(stop["pause_s"] for stop in order) > length/2:
+                continue
+            variant = dict(plan,stops=list(order),end=order[-1]["subject"],length_s=length)
+            key = json.dumps(variant,sort_keys=True)
+            if key not in seen:
+                seen.append(key)
+                yield variant
+    yield from offer(stops,0)
+    yield from offer(stops,15)
+    if len(stops) > 2:
+        # One stop fewer, leaving out the later stops first.
+        for left_out in reversed(range(len(stops))):
+            yield from offer(stops[:left_out]+stops[left_out+1:],0)
+    yield from offer(stops,30)
+
+
+def _describe(plan):
+    stops = ", then ".join(stop["subject"] for stop in plan["stops"])
+    return f"start {plan['start']}, stops {stops}, end {plan['end']}, length_s {plan['length_s']:g}"
+
+
+def _changes(before, after):
+    said = []
+    if any("standoff_m" in stop for stop in before["stops"]):
+        said.append("the standing distances are the surveyed ones")
+    kept = [s["subject"] for s in before["stops"] if s["subject"] in {x["subject"] for x in after["stops"]}]
+    if kept != [s["subject"] for s in after["stops"]]:
+        said.append("the stops are in a different order")
+    dropped = {s["subject"] for s in before["stops"]} - {s["subject"] for s in after["stops"]}
+    if dropped:
+        said.append(f"the stop at {', '.join(sorted(dropped))} is left out")
+    if before["end"] != after["end"]:
+        said.append(f"the walk ends at {after['end']}")
+    if before["length_s"] != after["length_s"]:
+        said.append(f"the film is {after['length_s']:g} s long")
+    return "; ".join(said)
+
+
+def _repair(project, failed):
+    """Try nearby plans in place of one that failed and keep the first that passes every check.
+    Whether a route lurches depends on where its legs double back, which only measuring shows. A small
+    model guessing at stop orders spends its step budget on that, so the measuring is done here."""
+    from . import checks, walkplan
+    record = json.loads((project/"perplexity_plan.json").read_text(encoding="utf-8"))
+    if record.get("portals") or record.get("effects"):
+        return None
+    original = record["plan"]
+    for tried,variant in enumerate(_nearby(original)):
+        if tried >= REPAIR_TRIES:
+            break
+        try:
+            walkplan.write(project,variant)
+        except ValueError:
+            continue
+        rows = checks.run(project,"walk")
+        if not any(c["status"]=="FAIL" for c in rows):
+            return variant,rows,_changes(original,variant)
+    walkplan.write(project,original)
+    return None
+
+
 def measure_walk(project):
     from . import checks
     rows = checks.run(project,"walk")
     ok = not any(c["status"]=="FAIL" for c in rows)
+    if not ok:
+        names = ", ".join(c["name"] for c in rows if c["status"]=="FAIL")
+        repaired = _repair(project,rows)
+        if repaired:
+            plan,rows,changes = repaired
+            workspace.set_state(project,walk_checks=True)
+            return dict(ok=True,plan=plan,checks=rows,
+                        summary=f"The submitted plan failed {names}. A nearby plan passes every check and is now "
+                                f"the written plan: {_describe(plan)}. Changed: {changes}.",
+                        next="Tell the user what changed, then call render_preview. Do not submit the plan again.")
     workspace.set_state(project,walk_checks=ok)
-    return dict(ok=ok,summary="Walk checks passed." if ok else "The walk needs a correction.",checks=rows,
-                next="Call render_preview." if ok else "Apply the first fix and call submit_walk_plan.")
+    return dict(ok=ok,summary="Walk checks passed." if ok else "The walk needs a correction. Nearby stop orders "
+                "and lengths were tried and none passed.",checks=rows,
+                next="Call render_preview." if ok else "Choose two subjects on the walls, or apply the first fix, "
+                "and call submit_walk_plan.")
 
 
 @tool("walk")
