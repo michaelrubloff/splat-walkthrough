@@ -66,3 +66,15 @@ def test_truncated_ply_is_named_as_such(tmp_path):
     path.write_bytes(chr(10).join(header).encode() + bytes(280))
     with pytest.raises(ValueError, match="shorter than its header"):
         survey._points(path)
+
+
+def test_a_room_inside_a_thin_outdoor_shell_is_cropped_to_the_room():
+    import numpy as np
+    from scipy.spatial.transform import Rotation
+    rng = np.random.default_rng(5)
+    room = rng.uniform([-2, 0, -2], [2, 2.6, 2], (9000, 3))
+    garden = rng.uniform([-20, 0, -12], [20, 6, 12], (1500, 3))
+    points = np.vstack([room, garden])
+    mask = survey._captured(points, Rotation.identity())
+    assert mask is not None and mask[:9000].mean() > .95 and mask[9000:].mean() < .2
+    assert survey._captured(room, Rotation.identity()) is None

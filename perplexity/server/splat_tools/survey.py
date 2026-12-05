@@ -182,6 +182,37 @@ def _fit(points, up_axis=None):
     return rotation, floor, ceiling, a, n, lo, hi
 
 
+def _captured(points, rotation):
+    """Mask of the splats in the densely captured place, or None when that is the whole scan.
+    A room scanned with its windows and doors open carries a thin shell of garden or street many times
+    its own size. Fitting a room to all of it puts the walls outdoors, so the place is taken to be the
+    largest connected patch of floor area where the splats are dense."""
+    xz = rotation.apply(points)[:, [0,2]]
+    lo, hi = np.quantile(xz, [.01,.99], axis=0)
+    cell = math.sqrt(max(np.prod(hi-lo), 1e-12)/2500)
+    index = np.floor((xz-lo)/cell).astype(int)
+    shape = np.ceil((hi-lo)/cell).astype(int)+1
+    inside = ((index >= 0) & (index < shape)).all(axis=1)
+    counts = np.zeros(shape)
+    np.add.at(counts, tuple(index[inside].T), 1)
+    counts = ndimage.uniform_filter(counts, 3)
+    if not (counts > 0).any():
+        return None
+    dense = ndimage.binary_closing(counts > .15*np.quantile(counts[counts > 0], .98), iterations=2)
+    labels, found = ndimage.label(dense, structure=np.ones((3,3)))
+    if not found:
+        return None
+    sizes = np.bincount(labels.ravel())[1:]
+    place = ndimage.binary_dilation(labels == 1+sizes.argmax(), iterations=2)
+    # A room that fills a quarter of the scan's footprint or more is bounded well by its own wall bands.
+    if place.sum() > .25*np.prod(shape):
+        return None
+    mask = np.zeros(len(points), bool)
+    mask[inside] = place[tuple(index[inside].T)]
+    # Only a place that holds most of the splats is the subject. A long hall with one busy end is not cropped.
+    return mask if mask.mean() > .7 else None
+
+
 PALETTE = {"black": (0,0,0), "grey": (.5,.5,.5), "white": (.95,.95,.95), "red": (.9,.1,.1),
            "orange": (.95,.48,.08), "yellow": (.95,.9,.1), "green": (.1,.63,.2), "blue": (.1,.2,.9),
            "purple": (.55,.15,.65), "pink": (.95,.55,.7), "brown": (.4,.23,.12), "cyan": (.15,.8,.8)}
@@ -330,6 +361,12 @@ def run(project, ceiling_height_m=None, longest_wall_m=None, place=None, up_axis
     if up_axis not in (None, "", "x", "y", "z"):
         raise ValueError("up_axis is x, y or z, or empty to let the survey choose.")
     rotation, floor, ceiling, a, n, lo, hi = _fit(points, up_axis or None)
+    captured = _captured(points, rotation)
+    if captured is not None:
+        # Fit again on the place itself, about the vertical axis the whole scan settled on.
+        vertical = "xyz"[int(np.argmax(abs(rotation.inv().apply([0., 1., 0.]))))]
+        points, rgb = points[captured], rgb[captured]
+        rotation, floor, ceiling, a, n, lo, hi = _fit(points, up_axis or vertical)
     for val in (ceiling_height_m,longest_wall_m):
         if val is not None and (not math.isfinite(val) or val < 0):
             raise ValueError("Give a positive measurement in meters.")

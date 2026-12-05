@@ -72,10 +72,14 @@ def run(project,set_name="walk"):
             # centre in a turn is the lens racking between two distances while the picture is moving, and
             # no stand-off cures it, so it warns. A soft centre while the camera is settled on a subject fails.
             soft = [line for line in text.splitlines() if " px at " in line and "focused at" in line]
-            settled = [line for line in soft if "(turning)" not in line]
+            # Walking with the gaze on the path, the centre of the frame can pass over a window or an open
+            # door, where the nearest surface is beyond the 30 m the check measures to. Nothing in the
+            # room is soft there, so that warns as well.
+            outward = lambda line: "look 'path'" in line and "center at 30.00 m" in line
+            settled = [line for line in soft if "(turning)" not in line and not outward(line)]
             if longest<12 or (soft and not settled):
                 rows.append(check(name,"WARN" if longest>=12 else "PASS",round(longest/30,2),limit,tag,
-                                  "Soft only while the camera turns. Continue." if longest>=12 else None))
+                                  "Soft only while the camera turns or its centre looks out through a window or door. Continue." if longest>=12 else None))
             else:
                 rows.append(check(name,"FAIL",round(longest/30,2),limit,tag,fix))
         else:
