@@ -47,9 +47,7 @@ def lesson(tag: str, page: int = 1) -> str:
 @tool("shared")
 def list_projects() -> str:
     """List available walkthrough projects in the configured workspace."""
-    root = workspace.root()
-    names = sorted(p.name for p in root.iterdir() if not p.name.startswith(".") and
-                   (p / "src/scene.json").is_file()) if root.is_dir() else []
+    names = workspace.projects()
     return result(True, f"Found {len(names)} projects.", "Call open_project or start_project.", projects=names)
 
 
@@ -57,10 +55,8 @@ def list_projects() -> str:
 def open_project(name: str = "") -> str:
     """Select an existing project, or omit its name to browse and start projects."""
     if not name:
-        root = workspace.root()
-        names = sorted(p.name for p in root.iterdir() if (p / "src/scene.json").is_file()) if root.exists() else []
         return result(True, "Choose a workspace project.", "Call open_project with its name or call start_project.",
-                      projects=names)
+                      projects=workspace.projects())
     project = workspace.named(name)
     if not workspace.state(project).get("project") and not (project / "src/scene.json").is_file():
         return result(False, "Project is unavailable.", "Call list_projects.")

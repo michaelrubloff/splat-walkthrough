@@ -21,7 +21,18 @@ def named(name):
     p = (folder / name).resolve()
     if p.parent != folder:
         raise ValueError("Choose a project inside the workspace.")
+    samples = folder / "samples"
+    sample = (samples / name).resolve()
+    if not p.exists() and sample.parent == samples and (sample / "src/scene.json").is_file():
+        return sample
     return p
+
+
+def projects():
+    folder = root()
+    return sorted({p.name for parent in (folder, folder / "samples") if parent.is_dir()
+                   for p in parent.iterdir() if not p.name.startswith(".")
+                   and (p / "src/scene.json").is_file() and p.resolve().parent == parent})
 
 
 def select(project):

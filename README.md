@@ -127,6 +127,12 @@ CC BY-NC (credit the author, no commercial use), as that page shows; this reposi
 the code, not the scan. It is large: every browser tab loads the whole scan into graphics memory, so keep to one tab
 (the default) and review at 1080p.
 
+## Perplexity Portable Computer
+
+Use PPLX 27B locally to direct a walkthrough, add sound, time visual effects or diagnose a scan.
+On the Dell Pro Max Tower T2, run `py -3.12 perplexity/setup.py` to install the local MCP server and package the four skills.
+Choose an entry for installation instructions, example requests and expected outputs. [Perplexity entries](perplexity/README.md)
+
 ## Sound
 
 The scan has no sound, so the agent builds it. You approve it separately from the picture.
