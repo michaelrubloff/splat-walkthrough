@@ -1,0 +1,403 @@
+"""Measure a scan in the same levelled room coordinates as the camera and QA tools."""
+import json
+import math
+from pathlib import Path
+import subprocess
+import re
+import tempfile
+
+import numpy as np
+from PIL import Image, ImageDraw
+from scipy import ndimage
+from scipy.spatial import cKDTree
+from scipy.spatial.transform import Rotation
+
+from . import config, proc, workspace
+from .result import check
+
+
+def run_tool(p, name, *args, place=None):
+    options = ["--place", str(place)] if place is not None else []
+    ran = subprocess.run(proc.python_cmd(f"tools/{name}.py", *args, *options), cwd=p, env=proc.child_env(),
+                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+    if ran.returncode:
+        raise ValueError(f"{name} failed: {(ran.stderr or ran.stdout)[-400:].strip()}")
+    return ran.stdout
+
+
+def _points(path):
+    # The scene tools consume binary little-endian, scalar float 3DGS PLYs.
+    # Read at most 200k opaque splats for fitting. The core builds the full clearance map.
+    with Path(path).open("rb") as stream:
+        header = []
+        for _ in range(2048):
+            line = stream.readline(4096)
+            if not line:
+                raise ValueError("Truncated PLY header.")
+            header.append(line.decode("ascii").strip())
+            if header[-1] == "end_header":
+                break
+        else:
+            raise ValueError("PLY header is too large.")
+        offset = stream.tell()
+    if "format binary_little_endian 1.0" not in header:
+        raise ValueError("Use a binary little-endian 3DGS PLY.")
+    fields = []
+    count = 0
+    for line in header:
+        if line.startswith("element vertex "):
+            count = int(line.split()[-1])
+        elif count and line.startswith("element "):
+            break
+        elif count and line.startswith("property "):
+            _, kind, name = line.split()
+            if kind not in ("float", "float32"):
+                raise ValueError("Convert the scan to an uncompressed float 3DGS PLY.")
+            fields.append(name)
+    if not count:
+        raise ValueError("The scan has no vertices.")
+    table = np.memmap(path, dtype="<f4", mode="r", offset=offset, shape=(count, len(fields)))
+    rows = table[::max(1, math.ceil(count / 200000))]
+    points = rows[:, [fields.index(k) for k in "xyz"]].astype(float)
+    rgb = np.clip(.5 + .2820948 * rows[:, [fields.index(f"f_dc_{k}") for k in range(3)]], 0, 1)
+    keep = np.isfinite(points).all(axis=1) & np.isfinite(rgb).all(axis=1) & (rows[:, fields.index("opacity")] > 0)
+    if keep.sum() < 64:
+        raise ValueError("The scan needs at least 64 opaque splats to fit a room.")
+    return points[keep], rgb[keep]
+
+
+def _fit(points):
+    """Find supported parallel floor planes, including upside-down camera reconstructions."""
+    rng = np.random.default_rng(174)
+    sample = points[rng.choice(len(points), min(4500,len(points)),replace=False)]
+    triples = sample[rng.integers(0,len(sample),(2000,3))]
+    vectors = np.cross(triples[:,1]-triples[:,0],triples[:,2]-triples[:,0])
+    lengths = np.linalg.norm(vectors,axis=1)
+    valid = (lengths>1e-8) & (abs(vectors[:,1])>.70*lengths)
+    normals = vectors[valid]/lengths[valid,None]
+    if not len(normals):
+        raise ValueError("Could not identify a near-horizontal floor plane.")
+    normals *= np.sign(normals[:,1,None])
+    offsets = np.sum(triples[valid,0]*normals,axis=1)
+    band = np.linalg.norm(np.ptp(np.quantile(sample,[.02,.98],axis=0),axis=0)) * .003
+    # Interior planes, for example a tabletop, must not set the floor height.
+    heights = sample @ normals.T
+    lo,higher = np.quantile(heights,[.03,.97],axis=0)
+    edge = abs(offsets - .5*(lo+higher)) > .38*(higher-lo)
+    support = (abs(heights-offsets) < band).sum(axis=0)
+    best = int(np.argmax(np.where(edge,support,0)))
+    normal = normals[best]
+    h = points @ normal
+    low, high = np.quantile(h,[.01,.99])
+    margin = .035*(high-low)
+    low_votes = np.count_nonzero(abs(h-low)<margin)
+    high_votes = np.count_nonzero(abs(h-high)<margin)
+    # If both planes have substantial support, keep +Y up. A dominant floor at the
+    # upper boundary with an open opposite side is common in COLMAP's Y-down frame.
+    if high_votes > 2*low_votes:
+        normal, h = -normal, -h
+    band_h = np.quantile(h,[.01,.15])
+    hist, edges = np.histogram(h,bins=160,range=tuple(band_h))
+    peak = (edges[hist.argmax()]+edges[hist.argmax()+1])/2
+    floor_points = points[abs(h-peak) < 2*band]
+    if len(floor_points)>12:
+        _, axes = np.linalg.eigh(np.cov(floor_points.T))
+        fit = axes[:,0]
+        if abs(fit@normal)>.99:
+            normal = fit*np.sign(fit@normal)
+    rotation, _ = Rotation.align_vectors([[0., 1., 0.]], [normal])
+    p = rotation.apply(points)
+    floor = float(np.median(floor_points @ normal)) if len(floor_points) else float(np.quantile(p[:,1],.01))
+    ceiling = float(np.quantile(p[:,1],.99))
+    if ceiling - floor <= 1e-6:
+        raise ValueError("The fitted floor and ceiling coincide.")
+    xz = p[:, [0,2]]
+    sample = xz[::max(1,len(xz)//10000)]
+    best = None
+    for angle in np.deg2rad(np.arange(0, 90, 1.)):
+        a = np.array([np.cos(angle), np.sin(angle)])
+        n = np.array([-a[1], a[0]])
+        uv = np.column_stack([sample @ a, sample @ n])
+        lo, hi = np.quantile(uv, [.01,.99], axis=0)
+        area = np.prod(hi - lo)
+        if best is None or area < best[0]:
+            best = area, a, n, lo, hi
+    _, a, n, lo, hi = best
+    if hi[1]-lo[1] > hi[0]-lo[0]:
+        a, n = n, -a
+    uv = np.column_stack([xz @ a, xz @ n])
+    lo, hi = np.quantile(uv, [.01,.99], axis=0)
+    # Bound the room at supported wall bands. Exterior floaters and open doors can
+    # extend percentile bounds well beyond its actual walls.
+    mid = (lo + hi)/2
+    size = hi - lo
+    interior_h = (p[:,1] > floor + .1*(ceiling-floor)) & (p[:,1] < ceiling - .12*(ceiling-floor))
+    for axis in (0,1):
+        for side in (-1,1):
+            outer = side*(uv[:,axis]-mid[axis])/size[axis]
+            sel = interior_h & (outer>.21) & (outer<.55)
+            if sel.sum()<40:
+                continue
+            vals = uv[sel,axis]
+            counts, bins = np.histogram(vals,bins=40)
+            peaks = np.where((counts == ndimage.maximum_filter1d(counts,5)) & (counts>.28*counts.max()))[0]
+            for index in (peaks if side<0 else peaks[::-1]):
+                points_in_bin = sel & (uv[:,axis]>=bins[index]) & (uv[:,axis]<=bins[index+1])
+                spread = np.ptp(np.percentile(uv[points_in_bin,1-axis],[5,95]))
+                if spread < .15*size[1-axis]:
+                    continue
+                boundary = np.median(uv[points_in_bin,axis])
+                (lo if side<0 else hi)[axis] = boundary
+                break
+    return rotation, floor, ceiling, a, n, lo, hi
+
+
+PALETTE = {"black": (0,0,0), "grey": (.5,.5,.5), "white": (.95,.95,.95), "red": (.9,.1,.1),
+           "orange": (.95,.48,.08), "yellow": (.95,.9,.1), "green": (.1,.63,.2), "blue": (.1,.2,.9),
+           "purple": (.55,.15,.65), "pink": (.95,.55,.7), "brown": (.4,.23,.12), "cyan": (.15,.8,.8)}
+
+
+def _candidate(kind, uvh, colour, width, height, wall=None):
+    u,v,y = np.median(uvh, axis=0)
+    nearest = cKDTree(uvh).query(uvh[::max(1,len(uvh)//500)], k=2)[0][:,1]
+    spacing = np.median(nearest[np.isfinite(nearest)]) if len(uvh) > 1 else 0.
+    near = max(.6, spacing * 960 / (2 * math.tan(math.radians(32))))
+    rgb = np.median(colour, axis=0)
+    name = min(PALETTE, key=lambda k: np.linalg.norm(rgb - PALETTE[k]))
+    return dict(kind=kind, u=round(float(u),3), v=round(float(v),3), y=round(float(y),3),
+                width_m=round(float(width),2), height_m=round(float(height),2), colour=name, wall=wall,
+                near_limit_m=round(float(near),2), name=None)
+
+
+def _regions(mask):
+    labels, _ = ndimage.label(mask, structure=np.ones((3,3)))
+    return labels, ndimage.find_objects(labels)
+
+
+def _objects(uvh, rgb, a, n, center, dims, cl):
+    occ = np.array(cl["occ"])
+    result = []
+    u, v, h = uvh.T
+    xz = center + u[:,None]*a + v[:,None]*n
+    ix = np.clip(((xz[:,0]-cl["X0"])/cl["RES"]).astype(int), 0, occ.shape[1]-1)
+    iz = np.clip(((xz[:,1]-cl["Z0"])/cl["RES"]).astype(int), 0, occ.shape[0]-1)
+    elevated = (h > .2) & (h < min(2.2,dims[2]-.2))
+    density = np.zeros_like(occ, dtype=int)
+    np.add.at(density,(iz[elevated],ix[elevated]),1)
+    # Thin surfaces fragment in the route planner's conservative high-density mask.
+    # Grow connected pieces using measured elevated splats; keep the planner's obstacles.
+    mask = occ | (density >= 2)
+    labels, boxes = _regions(ndimage.binary_closing(mask, iterations=2))
+    nearest = ndimage.maximum_filter(labels, size=5)[iz,ix]
+    for label, box in enumerate(boxes,1):
+        if box is None:
+            continue
+        sel = (nearest == label) & (h > .12) & (h < dims[2]-.15)
+        if sel.sum() < 15:
+            continue
+        low, high = np.quantile(uvh[sel], [.02,.98], axis=0)
+        if any(low[:2] < -.5*dims[:2]+.13) or any(high[:2] > .5*dims[:2]-.13):
+            continue
+        width = max((high-low)[:2])
+        if .30 <= width <= 3.:
+            result.append(_candidate("object", uvh[sel], rgb[sel], width, high[2], None))
+    return result
+
+
+def _wall_candidates(uvh, rgb, dims, axis, side, counts, edges):
+    fixed = side * dims[axis] / 2
+    along_axis = 1-axis
+    wall = "UV"[axis] + ("+" if side == 1 else "-")
+    select = (abs(uvh[:,axis]-fixed)<.12) & (uvh[:,2]>.08) & (uvh[:,2]<dims[2]-.08)
+    q, color = uvh[select], rgb[select]
+    if len(q) < 30:
+        return []
+    result = []
+    other = dims[along_axis]
+    nbins = max(2, int(np.ceil(other/.15)))
+    ny = max(2, int(np.ceil(dims[2]/.15)))
+    x = np.clip(((q[:,along_axis]/other+.5)*nbins).astype(int),0,nbins-1)
+    y = np.clip((q[:,2]/dims[2]*ny).astype(int),0,ny-1)
+    count = np.zeros((ny,nbins))
+    acc = np.zeros((ny,nbins,3))
+    np.add.at(count, (y,x), 1)
+    np.add.at(acc, (y,x), color)
+    feature = (count > 0) & (np.linalg.norm(acc / np.maximum(1,count[:,:,None]) - np.median(color, axis=0),axis=2) > .31)
+    labels, boxes = _regions(ndimage.binary_closing(feature, iterations=1) & ndimage.maximum_filter(feature, size=3))
+    for label, box in enumerate(boxes,1):
+        s = (labels[y,x] == label)
+        if s.sum() < 6:
+            continue
+        w, h = np.ptp(q[s][:,[along_axis,2]], axis=0)
+        if w >= .4 and h >= .18 and w < .85*other:
+            result.append(_candidate("wall-feature", q[s], color[s], w, h, wall))
+    # A door is a contiguous low-density stretch bracketed by wall on both sides.
+    density = np.asarray(counts)[:,1:3].sum(axis=1)
+    if np.count_nonzero(density) > len(density)*.35:
+        sparse = density < max(.5, np.median(density[density>0])*.08)
+        start = None
+        for i, empty in enumerate([*sparse, False]):
+            if empty and start is None:
+                start = i
+            elif not empty and start is not None:
+                width = edges[i] - edges[start]
+                if start > 0 and i < len(density) and .6 <= width <= 3.5:
+                    p = [0.,0.,min(1.05,dims[2]/2)]
+                    p[axis], p[along_axis] = fixed, (edges[start]+edges[i])/2
+                    row = _candidate("opening", np.array([p]), np.array([[.5,.5,.5]]), width, min(2.1,dims[2]), wall)
+                    result.append(row)
+                start = None
+    return result
+
+
+def standoff(project, subject, room, distance=None, place=0):
+    """Choose an interior, clear grid cell from which to see a measured subject."""
+    scenes = json.loads((project/"src/scene.json").read_text(encoding="utf-8"))
+    frame = [scenes, *scenes.get("places",[])][place]["room"]
+    suffix = f"_{place}" if place else ""
+    with np.load(project/f"tools/out/clearance{suffix}.npz") as grid:
+        clear = grid["clear"][::3,::3]
+        i,j = np.indices(clear.shape)
+        x = grid["X0"] + (j*3+.5)*grid["RES"] - frame["C"][0]
+        z = grid["Z0"] + (i*3+.5)*grid["RES"] - frame["C"][1]
+    u = x*frame["A"][0] + z*frame["A"][1]
+    v = x*frame["N"][0] + z*frame["N"][1]
+    inside = (abs(u)<room["length_m"]/2-.24) & (abs(v)<room["width_m"]/2-.24) & (clear>.32)
+    target = max(1.8,subject["near_limit_m"]+.3) if distance is None else distance
+    dist = np.hypot(u-subject["u"],v-subject["v"])
+    ok = inside & (dist>.6)
+    if not ok.any():
+        raise ValueError("No clear standing position for this subject.")
+    # Equal-distance ties favour clearance and looking out from the middle of the room.
+    score = abs(dist-target) + .12*np.hypot(u,v) - .18*np.minimum(1.,clear)
+    k = np.unravel_index(np.where(ok,score,np.inf).argmin(),score.shape)
+    return [round(float(u[k]),3),round(float(v[k]),3)]
+
+
+def run(project, ceiling_height_m=None, longest_wall_m=None, place=None):
+    project = Path(project)
+    cfg = json.loads((project / "src/scene.json").read_text(encoding="utf-8"))
+    places = [cfg,*cfg.get("places",[])]
+    index = int(place) if place is not None and str(place).isdigit() else (
+        next(i for i, scene in enumerate(places) if scene.get("name") == place) if place is not None else 0)
+    scene = places[index]
+    path = Path(scene["ply"])
+    run_tool(project, "plystats", path)
+    points, rgb = _points(path)
+    rotation, floor, ceiling, a, n, lo, hi = _fit(points)
+    for val in (ceiling_height_m,longest_wall_m):
+        if val is not None and (not math.isfinite(val) or val < 0):
+            raise ValueError("Give a positive measurement in meters.")
+    scale = (ceiling_height_m / (ceiling-floor) if ceiling_height_m else
+             longest_wall_m / max(hi-lo) if longest_wall_m else 2.6 / (ceiling-floor))
+    dims = np.array([*(hi-lo), ceiling-floor])*scale
+    if np.min(dims) < .3 or np.max(dims) > 150:
+        raise ValueError("Room bounds are outside 0.3–150 m. Check the measurement and crop the scan to the room.")
+    center = ((hi[0]+lo[0])*a + (hi[1]+lo[1])*n)*scale/2
+    world = rotation.apply(points)*scale
+    uvh = np.column_stack([(world[:,[0,2]]-center) @ a, (world[:,[0,2]]-center) @ n, world[:,1]-floor*scale])
+    scene.update(scale=float(scale), flipX=False, rot=rotation.as_euler("XYZ").tolist(), floor=float(floor*scale),
+                 room=dict(C=center.tolist(), A=a.tolist(), N=n.tolist(), note="U along the long wall, V across the room."))
+    scene.pop("TODO",None)
+    config.write_json(project/"src/scene.json", cfg)
+    half = dims[:2]/2
+    corners = np.array([center+u*a+v*n for u in [-half[0],half[0]] for v in [-half[1],half[1]]])
+    low, high = corners.min(axis=0)-.25, corners.max(axis=0)+.25
+    def arg(*coords):
+        return ",".join(f"{x:.6f}" for x in coords)
+    run_tool(project,"plan",arg(low[0],high[0],low[1],high[1]),place=place)
+    fitted = json.loads(run_tool(project,"floorfit","--json",place=place))
+    suffix = f"_{index}" if index else ""
+    with np.load(project/f"tools/out/clearance{suffix}.npz") as cl:
+        candidates = _objects(uvh,rgb,a,n,center,dims,cl)
+    seeds = []
+    for axis in (0,1):
+        for side in (-1,1):
+            fixed = side*half[axis]
+            extent = half[1-axis]
+            seeds.append(arg(fixed,-extent,fixed,extent) if axis == 0 else arg(-extent,fixed,extent,fixed))
+            slab = json.loads(run_tool(project,"slab","UV"[axis],arg(fixed-.12,fixed+.12),
+                                       arg(-extent,extent),".10","--json",place=place))
+            candidates.extend(_wall_candidates(uvh,rgb,dims,axis,side,slab["counts"],slab["edges"]))
+    walls = json.loads(run_tool(project,"walls",arg(.15,min(2.15,dims[2]-.1)),*seeds,"--json",place=place))
+    checks = [] if ceiling_height_m or longest_wall_m else [check("scale-assumed","WARN",2.6,tag="[scale]",
+                                                            fix="Call survey_scan with one measured dimension.")]
+    candidates.sort(key=lambda c: (c["kind"], -c["width_m"], c["u"], c["v"]))
+    for i, candidate in enumerate(candidates, 1):
+        candidate["id"] = f"c{i}"
+    data = dict(room=dict(length_m=round(float(dims[0]),2),width_m=round(float(dims[1]),2),
+                          height_m=round(float(dims[2]),2),floor_slope_deg=fitted["slope_deg"], walls=walls),
+                candidates=candidates,checks=checks)
+    for candidate in candidates:
+        candidate["stand_uv"] = standoff(project,candidate,data["room"],place=index)
+    extent = [-half[0]-.25,half[0]+.25,-half[1]-.25,half[1]+.25]
+    image = project / f"out/survey_plan{suffix}.png"
+    run_tool(project, "roomplan",image,"-",arg(*extent),place=place)
+    with Image.open(image) as im:
+        plan = im.convert("RGB")
+    draw = ImageDraw.Draw(plan)
+    labels = []
+    for c in candidates:
+        x,y = ((c["u"]-extent[0])*75, (c["v"]-extent[2])*75)
+        for dx,dy in [(7,-9),(-24,-9),(7,4),(-24,4),(14,-23),(-27,15),(0,-34)]:
+            tx = max(2,min(plan.width-22,x+dx))
+            ty = max(2,min(plan.height-16,y+dy))
+            if all(abs(tx-old_x)>19 or abs(ty-old_y)>13 for old_x,old_y in labels):
+                break
+        labels.append((tx,ty))
+        draw.line((x,y,tx+6,ty+6),fill="yellow")
+        draw.ellipse([x-4,y-4,x+4,y+4],fill="yellow")
+        draw.text((tx,ty),c["id"], fill="white",stroke_width=2,stroke_fill="black")
+    plan.save(image)
+    config.write_json(project / f"perplexity_survey{suffix}.json", data)
+    if not index:
+        workspace.set_state(project,survey=True,walk_plan=False,walk_checks=False,preview=False,master=False)
+    return data
+
+
+def render_stills(project):
+    """Render each candidate in opening framing; restore the authored walk on every exit."""
+    data = json.loads((project/"perplexity_survey.json").read_text(encoding="utf-8"))
+    cfg = config.load()
+    engine = workspace.state(project)["engine"]
+    blocking = project/"src/blocking.ts"
+    template = (Path(cfg["repo"])/"core/src/blocking.ts").read_text(encoding="utf-8")
+    previous = blocking.read_bytes()
+    track = project/"tools/out/track.json"
+    old_track = track.read_bytes() if track.is_file() else None
+    try:
+        for c in data["candidates"]:
+            u,v = c["stand_uv"]
+            source = re.sub(r"ahead: at\([^\n]+", f'ahead: at({c["u"]}, {c["v"]}, {c["y"]}),', template, count=1)
+            source = re.sub(r"export const PATH: WP\[\] = \[.*?\n\];",
+                            f"export const PATH: WP[] = [{{u:{u},v:{v},dwell:2}},{{u:{u+.001},v:{v},dwell:2}}];",
+                            source,count=1,flags=re.S)
+            blocking.write_text(source,encoding="utf-8")
+            with tempfile.TemporaryDirectory(dir=project/"out") as tmp:
+                folder = Path(tmp)
+                if engine == "remotion":
+                    output = folder/"frame.png"
+                    cmd = proc.python_cmd("tools/prio.py","--",cfg["npx"],"remotion","still","Walkthrough",
+                                          output,"--frame=0","--scale=0.5","--props=tools/props_noaudio.json")
+                else:
+                    script = "hf_render" if engine == "hyperframes" else "pc_render"
+                    cmd = proc.python_cmd(f"tools/{script}.py","--out",folder,"--width","960","--frames","0-0","--png")
+                rendered = proc.run(cmd,project,600)
+                if rendered.code:
+                    raise ValueError(f"Candidate {c['id']} still failed: {rendered.out[-500:]}")
+                frame, = folder.glob("*.png")
+                with Image.open(frame) as image:
+                    image.convert("RGB").save(project/f"out/survey_{c['id']}.jpg",quality=90)
+    finally:
+        blocking.write_bytes(previous)
+        if old_track is not None:
+            track.write_bytes(old_track)
+        else:
+            track.unlink(missing_ok=True)
+    return dict(summary=f"Rendered {len(data['candidates'])} candidate views.",
+                next="Call look for the plan and the candidates.")
+
+
+def stills(project):
+    from .background import start_action
+    return start_action("render_survey_stills",project,render_stills)

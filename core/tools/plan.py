@@ -27,6 +27,8 @@ h = h - (stairs.floor_at(FL, FH, x, z) if FL['nx'] else 0.0)  # height above the
 W, H = int((X1 - X0) / RES), int((Z1 - Z0) / RES)
 inb = (x > X0) & (x < X1) & (z > Z0) & (z < Z1)
 ix = ((x - X0) / RES).astype(int); iz = ((z - Z0) / RES).astype(int)
+# The requested box can end in a partial cell; only complete cells exist in this grid.
+inb &= (ix < W) & (iz < H)
 
 
 def grid(sel):

@@ -22,3 +22,23 @@ def configured(tmp_path, monkeypatch):
     path.write_text(json.dumps(data), encoding="utf-8")
     monkeypatch.setattr(config, "CONFIG_FILE", path)
     return path
+
+
+@pytest.fixture
+def room_ply(tmp_path):
+    from room_fixture import write_room
+    return write_room(tmp_path / "test room.ply")
+
+
+@pytest.fixture
+def project_with_room(configured, room_ply):
+    import subprocess
+    from splat_tools import workspace
+
+    root = workspace.root()
+    subprocess.run([sys.executable, "-I", SERVER.parents[1] / "tools/new_scan.py", "--name", "room",
+                    "--ply", room_ply, "--engine", "hyperframes", "--parent", root], check=True)
+    p = root / "room"
+    workspace.set_state(p, project=True, engine="hyperframes")
+    workspace.select(p)
+    return p
