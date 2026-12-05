@@ -10,6 +10,11 @@ SERVER = Path(__file__).resolve().parents[1] / "server"
 sys.path.insert(0, str(SERVER))
 
 
+def pytest_addoption(parser):
+    parser.addoption("--walk-scan", help="Real indoor Gaussian PLY for the GPU acceptance test.")
+    parser.addoption("--walk-plan", help="Fixed walk plan JSON matched to that test scan.")
+
+
 @pytest.fixture
 def configured(tmp_path, monkeypatch):
     from splat_tools import config

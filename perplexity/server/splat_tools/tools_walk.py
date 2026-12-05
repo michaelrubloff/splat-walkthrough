@@ -1,7 +1,10 @@
 import json
+from pathlib import Path
+import re
 from . import config, survey, workspace
+from . import proc
 from .app import tool
-from .result import result
+from .result import check, result
 
 
 def survey_and_stills(project, ceiling_height_m, longest_wall_m):
@@ -87,3 +90,155 @@ def check_walk() -> str:
     if need:
         return result(False,"A walk plan is required.",need)
     return start_action("check_walk",project,measure_walk)
+
+
+def _command(project, video, preview):
+    engine = workspace.state(project)["engine"]
+    if engine == "remotion":
+        cmd = [config.load()["npx"],"remotion","render","Preview" if preview else "Walkthrough",str(video),
+               "--codec=h264",f"--crf={20 if preview else 12}"]
+        if not preview:
+            cmd += ["--props=tools/props_noaudio.json","--image-format=png"]
+        return cmd
+    script = {"hyperframes":"hf_render","playcanvas":"pc_render"}[engine]
+    return proc.python_cmd(f"tools/{script}.py","--out",video,"--res","preview" if preview else "1080p",
+                           "--mode","meter" if preview else "final","--crf",20 if preview else 12)
+
+
+def _execute(project,cmd):
+    run = proc.run(cmd,project,7200)
+    if run.code:
+        raise ValueError(f"{Path(str(cmd[0])).name} failed: {run.out[-700:]}")
+    return run.out
+
+
+def video_checks(project,video,max_mib=None,expected_frames=None):
+    cmd = proc.python_cmd(Path(config.load()["repo"])/"tools/vidqa.py",video,"--no-audio-ok")
+    if max_mib:
+        cmd += ["--max-mib",str(max_mib)]
+    if expected_frames:
+        cmd += ["--frames",str(expected_frames)]
+    run = proc.run(cmd,project,900)
+    rows = []
+    tags = {"color":"[colorspace]","format":"[review-1080]","audio":"[audio-length]","dupes":"[dupes]"}
+    for status,kind,value in re.findall(r"^(PASS|WARN|FAIL)\s+(\w+)\s+(.+)$",run.out,re.M):
+        rows.append(check(kind,status,value.strip()[:125],tag=tags.get(kind,"[versions]"),
+                          fix="Inspect the failed measurement and render a new version." if status=="FAIL" else None))
+    if not rows or run.code and not any(c["status"]=="FAIL" for c in rows):
+        rows.append(check("vidqa","FAIL",run.out[-200:],tag="[versions]",fix="Check the video path and rerun check_video."))
+    return rows
+
+
+def _passed(rows):
+    return all(c["status"]!="FAIL" for c in rows)
+
+
+def _latest(project):
+    prefix = re.escape(project.name) + r"_master_v(\d+)\.mp4$"
+    outputs = [(int(m[1]),file) for file in (project/"out").glob("*_master_v*.mp4")
+               if (m:=re.fullmatch(prefix,file.name))]
+    return max(outputs,default=(0,None))
+
+
+def build_preview(project):
+    video = project/"tools/out/pv.mp4"
+    sheet = project/"tools/out/pv_sheet.png"
+    _execute(project,_command(project,video,True))
+    _execute(project,proc.python_cmd("tools/vsheet.py",video,sheet,"1.0","0"))
+    frames = json.loads((project/"tools/out/timeline.json").read_text(encoding="utf-8"))["frames"]
+    rows = video_checks(project,video,expected_frames=frames)
+    ok = _passed(rows)
+    workspace.set_state(project,preview=ok,preview_path=str(video))
+    return dict(ok=ok,summary="Rendered the internal preview and contact sheet.",checks=rows,
+                next="Call look with sheet." if ok else "Correct the first failed check and call render_preview.",
+                video=str(video),sheet=str(sheet))
+
+
+@tool("walk")
+def render_preview() -> str:
+    """Render the internal 640-wide route check, a contact sheet and its video measurements."""
+    from .background import start_action
+    p = workspace.current()
+    need = workspace.require(p,"walk_checks")
+    if need:
+        return result(False,"Complete the camera checks before previewing.",need)
+    return start_action("render_preview",p,build_preview)
+
+
+def build_master(project):
+    version = _latest(project)[0]+1
+    master = project/"out"/f"{project.name}_master_v{version}.mp4"
+    share = project/"out"/f"{project.name}_share_v{version}.mp4"
+    _execute(project,_command(project,master,False))
+    frames = json.loads((project/"tools/out/timeline.json").read_text(encoding="utf-8"))["frames"]
+    rows = video_checks(project,master,expected_frames=frames)
+    if workspace.state(project).get("effects"):
+        pop = proc.run(proc.python_cmd("tools/popcheck.py",master),project,900)
+        rows.append(check("pops","PASS" if pop.code==0 else "FAIL",pop.out.strip()[-180:],tag="[glow-key]",
+                          fix="Inspect the reported frame and resubmit the effect sheet." if pop.code else None))
+    if _passed(rows):
+        _execute(project,proc.python_cmd("tools/share.py",master,share))
+        share_checks = video_checks(project,share,max_mib=30,expected_frames=frames)
+        rows.append(check("share","PASS" if _passed(share_checks) else "FAIL",round(share.stat().st_size/2**20,2),
+                          "30 MiB","[send-cap]",None if _passed(share_checks) else "Inspect the share copy with check_video."))
+        rows.extend(c for c in share_checks if c["status"]=="FAIL")
+    ok = _passed(rows)
+    if ok:
+        workspace.set_state(project,master=True,master_path=str(master),share_path=str(share))
+    return dict(ok=ok,summary=f"Measured master version {version}.",checks=rows,master=str(master),
+                next="Call walk_summary." if ok else "Inspect the failed measurement with check_video.")
+
+
+@tool("walk")
+def render_master() -> str:
+    """Render and check a new 1080p master and share copy; preserve prior versions."""
+    from .background import start_action
+    p = workspace.current()
+    if p and workspace.state(p).get("effects"):
+        state = workspace.state(p)
+        if not state.get("fx_checks") or not state.get("fx_stills"):
+            return result(False,"Check the effects and their stills before rendering.",
+                          "Call check_effects." if not state.get("fx_checks") else "Call render_effect_stills.")
+    else:
+        need = workspace.require(p,"preview")
+        if need:
+            return result(False,"Review the preview before the master.",need)
+    return start_action("render_master",p,build_master)
+
+
+def inspect_video(project,path):
+    rows = video_checks(project,Path(path))
+    return dict(ok=_passed(rows),summary="Measured the video.",checks=rows,next="Call walk_summary.")
+
+
+@tool("walk")
+def check_video(path: str = "") -> str:
+    """Check a supplied video or the newest versioned master for readability, color, audio and repeated frames."""
+    from .background import start_action
+    p = workspace.current()
+    if not p:
+        return result(False,"Open a walkthrough project first.","Call open_project.")
+    video = p/Path(path) if path else _latest(p)[1]
+    if not video or not video.is_file():
+        return result(False,"There is no video at that path.","Call check_video with an existing file or render_master.")
+    return start_action("check_video",p,inspect_video,path=str(video))
+
+
+@tool("walk")
+def walk_summary() -> str:
+    """Describe the film, its stop order, check state and the files available to watch."""
+    p = workspace.current()
+    if not p:
+        return result(False,"There is no open project.","Call open_project.")
+    state = workspace.state(p)
+    record = p/"perplexity_plan.json"
+    plan = json.loads(record.read_text(encoding="utf-8"))["plan"] if record.is_file() else {}
+    subjects = {}
+    if (p/"perplexity_survey.json").is_file():
+        subjects = {c["id"]:c["name"] or c["id"] for c in json.loads((p/"perplexity_survey.json").read_text(encoding="utf-8"))["candidates"]}
+    stops = [subjects.get(s["subject"],s["subject"]) for s in plan.get("stops",[])]
+    return result(True,plan.get("promise","The project is open."),"Review the files or call submit_walk_plan for another version.",
+                  viewer=plan.get("viewer"),stops=stops,walk_checks=bool(state.get("walk_checks")),
+                  master=state.get("master_path") if state.get("master") else None,
+                  share=state.get("share_path") if state.get("master") else None,
+                  preview=state.get("preview_path") if state.get("preview") else None)
