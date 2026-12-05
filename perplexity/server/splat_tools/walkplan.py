@@ -8,6 +8,8 @@ import numpy as np
 
 from . import config, proc, survey
 
+APPROACH_M = 4.0
+
 
 def _number(value):
     return isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value)
@@ -84,7 +86,7 @@ def _route(project, pos, dest, room):
     return json.loads(out)["route"][1:]
 
 
-def _itinerary(project, plan, scene, portals):
+def _itinerary(project, plan, scene, portals, approach=True):
     room = scene["room"]
     subjects = {c["id"]:c for c in scene["candidates"]}
     def pos(key, distance=None):
@@ -96,7 +98,21 @@ def _itinerary(project, plan, scene, portals):
         distance = distance or chosen.get(key)
         return survey.standoff(project,subject,room,distance) if distance else subject["stand_uv"]
     chosen = {stop["subject"]: stop.get("standoff_m") for stop in plan["stops"]}
+    opening = plan["stops"][0]["subject"]
     start = pos(plan["start"])
+    if approach and plan["start"] == opening:
+        # Starting on the first subject opens the film standing still, and write() then stretches the
+        # pauses to fill whatever time the route does not use. Spend that spare time walking in from
+        # farther back along the same view instead.
+        stands = [pos(stop["subject"],stop.get("standoff_m")) for stop in plan["stops"]]
+        stands.append(pos(plan["end"]))
+        walked = sum(math.hypot(b[0]-a[0],b[1]-a[1]) for a,b in zip(stands,stands[1:]))
+        spare_s = plan["length_s"] - sum(float(stop["pause_s"]) for stop in plan["stops"]) - 3.2 - walked/.8
+        approach = min(APPROACH_M,.65*.8*spare_s)
+        if approach >= .8:
+            subject = subjects[opening]
+            start = survey.standoff(project,subject,room,
+                                    math.hypot(start[0]-subject["u"],start[1]-subject["v"])+approach)
     path = [dict(u=start[0],v=start[1],dwell=1.6)]
     first = plan["stops"][0]["subject"]
     looks = [dict(a=["arr",0],o=0,target=first,dur=.01)]
@@ -175,8 +191,21 @@ def write(project,plan,effects=None,portals=None):
     before = json.loads(plan_file.read_text(encoding="utf-8")) if plan_file.is_file() else {}
     effects = before.get("effects",[]) if effects is None else effects
     portals = before.get("portals") if portals is None else portals
-    path,looks,leans,subjects = _itinerary(project,plan,scene,portals)
     target = plan["length_s"]
+    try:
+        return _fit(project,plan,scene,effects,portals,plan_file,target,True)
+    except TooLong:
+        # The walk-in before the first stop did not fit the requested length. Fit the plan without it.
+        return _fit(project,plan,scene,effects,portals,plan_file,target,False)
+
+
+class TooLong(ValueError):
+    pass
+
+
+def _fit(project,plan,scene,effects,portals,plan_file,target,approach):
+    path,looks,leans,subjects = _itinerary(project,plan,scene,portals,approach)
+    asked = [p.get("dwell") for p in path]
     distance = sum(math.hypot(b["u"]-a["u"],b["v"]-a["v"]) for a,b in zip(path,path[1:]))
     pauses = [p for p in path if "dwell" in p]
     dwell = sum(p["dwell"] for p in pauses)
@@ -208,7 +237,9 @@ def write(project,plan,effects=None,portals=None):
             if not changes:
                 changes.append("Adjusted the pauses to meet the requested length within walking speed limits.")
         if abs(seconds-target)>target*.10:
-            raise ValueError(f"This route measures {seconds:.1f} s at {speed} m/s. Allow more time or choose closer stops.")
+            raise TooLong(f"This route measures {seconds:.1f} s at {speed} m/s. Allow more time or choose closer stops.")
+        if approach and any(want and p["dwell"] < want-.5 for p,want in zip(path,asked)):
+            raise TooLong("The walk-in squeezed the pauses.")
         config.write_json(plan_file,dict(plan=plan,effects=effects,portals=portals))
     except BaseException:
         for p,content in backed.items():

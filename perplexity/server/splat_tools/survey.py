@@ -57,7 +57,9 @@ def _points(path):
     if not count:
         raise ValueError("The scan has no vertices.")
     table = np.memmap(path, dtype="<f4", mode="r", offset=offset, shape=(count, len(fields)))
-    rows = table[::max(1, math.ceil(count / 200000))]
+    global _thinning
+    _thinning = max(1, math.ceil(count / 200000))
+    rows = table[::_thinning]
     points = rows[:, [fields.index(k) for k in "xyz"]].astype(float)
     rgb = np.clip(.5 + .2820948 * rows[:, [fields.index(f"f_dc_{k}") for k in range(3)]], 0, 1)
     keep = np.isfinite(points).all(axis=1) & np.isfinite(rgb).all(axis=1) & (rows[:, fields.index("opacity")] > 0)
@@ -67,6 +69,7 @@ def _points(path):
 
 
 PER_KIND = 4
+_thinning = 1
 
 
 def _floor_normal(sample, triples, axis):
@@ -185,6 +188,9 @@ def _candidate(kind, uvh, colour, width, height, wall=None):
     u,v,y = np.median(uvh, axis=0)
     nearest = cKDTree(uvh).query(uvh[::max(1,len(uvh)//500)], k=2)[0][:,1]
     spacing = np.median(nearest[np.isfinite(nearest)]) if len(uvh) > 1 else 0.
+    # The survey reads every _thinning-th splat. On a surface that widens the measured spacing by the
+    # square root of the thinning, so undo it before turning spacing into a viewing distance.
+    spacing /= math.sqrt(_thinning)
     near = max(.6, spacing * 960 / (2 * math.tan(math.radians(32))))
     rgb = np.median(colour, axis=0)
     name = min(PALETTE, key=lambda k: np.linalg.norm(rgb - PALETTE[k]))

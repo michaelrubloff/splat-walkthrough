@@ -44,7 +44,8 @@ def walk_moments(page: int = 1) -> str:
 
 @tool("sound")
 def submit_script(script: dict) -> str:
-    """Write narration and captions from approved lines with start_s, end_s and text."""
+    """Write narration and captions from approved lines with start_s, end_s and text.
+    Example: {"voice": "af_heart", "lines": [{"start_s": 0.5, "end_s": 4.4, "text": "You arrive on the concourse."}]}"""
     p, error = _ready()
     if error:
         return error
@@ -175,7 +176,8 @@ def floor_under_steps(page: int = 1) -> str:
 
 @tool("sound")
 def submit_sound_sheet(sheet: dict) -> str:
-    """Set the floor surface changes and room acoustics for the sound bed."""
+    """Set the floor surface changes and room acoustics for the sound bed.
+    Example: {"surfaces": [{"from_s": 0, "surface": "tile"}], "room": "large-hard"}"""
     p, error = _ready()
     if error:
         return error

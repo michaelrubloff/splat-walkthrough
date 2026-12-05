@@ -139,7 +139,10 @@ def _report(project, scan_path, ceiling_height_m):
         (folder / "out/report_card.md").write_text("\n".join(notes) + "\n", encoding="utf-8")
         destination = parent / name
         folder.rename(destination)
-    return result(True, f"Measured the room and {len(candidates)} candidate views.",
+    closest = (f" {worst['id']} needs the most distance: {worst['near_limit_m']:.2f} m." if candidates else "")
+    return result(True, f"Measured a {room['length_m']:.2f} by {room['width_m']:.2f} by {room['height_m']:.2f} m room "
+                  f"({'supplied' if ceiling_height_m else 'assumed 2.6 m'} ceiling height) and {len(candidates)} "
+                  f"candidate views.{closest}",
                   "Call scan_stats to inspect color and scale distributions.",
                   measured.get("checks", []), report=str(destination / "out/report_card.md"))
 

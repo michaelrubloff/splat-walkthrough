@@ -59,7 +59,10 @@ def write_plan(project, plan):
 
 @tool("walk")
 def submit_walk_plan(plan: dict) -> str:
-    """Choose the film's promise, start, end, two to six subject stops and their pauses."""
+    """Choose the film's promise, start, end, two to six subject stops and their pauses.
+    Example: {"promise": "Show the hall, then the mural.", "viewer": "first-time visitor", "length_s": 20,
+    "start": "centre", "end": "c9", "stops": [{"subject": "c2", "pause_s": 3.5, "lean": true},
+    {"subject": "c9", "pause_s": 4, "lean": false, "standoff_m": 4}]}"""
     from . import walkplan
     from .background import start_action
     p = workspace.current()
