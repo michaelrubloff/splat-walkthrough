@@ -71,7 +71,8 @@ body {
   color: #8be0ad;
 }
 
-.badge[data-status="live"] {
+.badge[data-status="live"],
+.badge[data-status="drawing"] {
   background: #1c3147;
   color: #8cc4f8;
 }

@@ -18,6 +18,7 @@ export type LiveTimings = {
   imageMs: number;
   totalMs: number;
   frames: number;
+  sortsPerSecond: number;
 };
 
 export type ReviewState = {
@@ -38,7 +39,7 @@ type ReviewHook = {
   state: () => ReviewState;
   seek: (frame: number) => Promise<void>;
   canvasPng: () => Promise<string>;
-  play: () => void;
+  play: () => Promise<void>;
   pause: () => Promise<void>;
   setLoop: (a: number, b: number) => void;
   clearLoop: () => void;
@@ -57,6 +58,7 @@ type PendingExact = {
 };
 
 const AUDIO_DRIFT_LIMIT_S = 0.08;
+const AUDIO_DRIFT_COOLDOWN_MS = 250;
 const TIMING_WINDOW_MS = 1000;
 
 const W = window as unknown as ReviewWindow;
@@ -95,6 +97,7 @@ const elMove = document.getElementById("move-badge");
 const elTime = document.getElementById("time-readout");
 const elFrame = document.getElementById("frame-readout");
 const elFps = document.getElementById("fps-readout");
+const elSorts = document.getElementById("sorts-readout");
 const elLoop = document.getElementById("loop-readout");
 const elExact = document.getElementById("exact-badge");
 const elRes = document.getElementById("res-badge");
@@ -135,6 +138,7 @@ let softwareRenderer = false;
 
 let canvasFrame = -1;
 let drawInFlight = false;
+let drawingExact = false;
 let pendingExact: PendingExact | null = null;
 let rafId: number | null = null;
 let fpsResetTimer: number | null = null;
@@ -144,8 +148,11 @@ const liveDraws: { at: number; totalMs: number }[] = [];
 let hasSound = false;
 let muted = false;
 let audioBlocked = false;
+let audioStarting = false;
+let audioPlaySeq = 0;
 let pendingAudioTime: number | null = null;
 let lastAudioFrame: number | null = null;
+let lastDriftCorrectionAt = -Infinity;
 
 const pruneLiveDraws = (now: number): void => {
   while (liveDraws.length > 0 && now - liveDraws[0].at > TIMING_WINDOW_MS) {
@@ -162,8 +169,9 @@ const getTimings = (): LiveTimings => {
   const now = performance.now();
   pruneLiveDraws(now);
   const frames = liveDraws.length;
+  const sortsPerSecond = view ? view.sortsPerSecond() : 0;
   if (frames === 0) {
-    return { sortMs: 0, splatMs: 0, sensorMs: 0, imageMs: 0, totalMs: 0, frames: 0 };
+    return { sortMs: 0, splatMs: 0, sensorMs: 0, imageMs: 0, totalMs: 0, frames: 0, sortsPerSecond };
   }
   let sum = 0;
   for (const d of liveDraws) {
@@ -176,6 +184,7 @@ const getTimings = (): LiveTimings => {
     imageMs: 0,
     totalMs: sum / frames,
     frames,
+    sortsPerSecond,
   };
 };
 
@@ -225,15 +234,26 @@ const setAudioTime = (seconds: number): void => {
   }
 };
 
+const isPlayheadInsideSound = (seconds: number): boolean => {
+  if (!hasSound || !elAudio) return false;
+  if (Number.isFinite(elAudio.duration) && elAudio.duration > 0) {
+    return seconds < elAudio.duration - 0.05;
+  }
+  return true;
+};
+
 const updateSoundUi = (): void => {
   if (btnMute) {
     if (!hasSound) {
       btnMute.disabled = true;
       btnMute.textContent = "no sound file";
+      btnMute.setAttribute("aria-label", "Mute");
       btnMute.setAttribute("aria-pressed", "false");
     } else {
       btnMute.disabled = !state.ready || state.error !== null;
-      btnMute.textContent = muted ? "Unmute" : "Mute";
+      const label = muted ? "Unmute" : "Mute";
+      btnMute.textContent = label;
+      btnMute.setAttribute("aria-label", label);
       btnMute.setAttribute("aria-pressed", String(muted));
     }
   }
@@ -244,44 +264,57 @@ const updateSoundUi = (): void => {
 
 const startAudio = (frame: number): void => {
   if (!hasSound || !elAudio) return;
+  const seq = ++audioPlaySeq;
   elAudio.muted = muted;
+  lastDriftCorrectionAt = -Infinity;
   const target = playheadTime(frame);
   if (Number.isFinite(elAudio.duration) && elAudio.duration > 0 && target >= elAudio.duration) {
     setAudioTime(elAudio.duration);
     elAudio.pause();
+    audioStarting = false;
     audioBlocked = false;
     updateSoundUi();
     return;
   }
   setAudioTime(target);
+  audioStarting = true;
   try {
     const playResult = elAudio.play();
     if (playResult && typeof playResult.then === "function") {
       void playResult.then(
         () => {
+          if (seq !== audioPlaySeq) return;
+          audioStarting = false;
           audioBlocked = false;
           updateSoundUi();
         },
         () => {
+          if (seq !== audioPlaySeq) return;
+          audioStarting = false;
           audioBlocked = true;
           updateSoundUi();
         },
       );
     } else {
+      audioStarting = false;
       audioBlocked = false;
       updateSoundUi();
     }
   } catch {
+    audioStarting = false;
     audioBlocked = true;
     updateSoundUi();
   }
 };
 
 const stopAudio = (): void => {
+  audioPlaySeq += 1;
   if (elAudio && !elAudio.paused) {
     elAudio.pause();
   }
   lastAudioFrame = null;
+  lastDriftCorrectionAt = -Infinity;
+  audioStarting = false;
   audioBlocked = false;
   updateSoundUi();
 };
@@ -293,18 +326,27 @@ const syncAudioDuringPlay = (frame: number, loop: [number, number] | null): void
   lastAudioFrame = frame;
 
   if (wrapped) {
-    setAudioTime(target);
-    if (elAudio.paused && !audioBlocked) {
+    lastDriftCorrectionAt = performance.now();
+    if (isPlayheadInsideSound(target) && elAudio.paused && !audioBlocked && !audioStarting) {
       startAudio(frame);
+    } else {
+      setAudioTime(target);
     }
     return;
   }
 
-  if (audioBlocked || elAudio.paused) return;
-  if (Number.isFinite(elAudio.duration) && elAudio.duration > 0 && target >= elAudio.duration - 0.05) {
+  if (audioBlocked || !isPlayheadInsideSound(target)) return;
+  if (elAudio.paused) {
+    if (!audioStarting) {
+      startAudio(frame);
+    }
     return;
   }
+  if (elAudio.seeking || elAudio.readyState < 3) return;
+  const now = performance.now();
+  if (now - lastDriftCorrectionAt < AUDIO_DRIFT_COOLDOWN_MS) return;
   if (Math.abs(elAudio.currentTime - target) > AUDIO_DRIFT_LIMIT_S) {
+    lastDriftCorrectionAt = now;
     setAudioTime(target);
   }
 };
@@ -338,20 +380,36 @@ const updateHud = (): void => {
   if (elFps) {
     elFps.textContent = `${fpsNow} fps`;
   }
+  if (elSorts) {
+    const sortsNow = view ? view.sortsPerSecond() : 0;
+    elSorts.textContent = `${sortsNow} sorts/s`;
+  }
   if (elLoop) {
     elLoop.textContent = state.loop ? `loop ${state.loop[0]}-${state.loop[1]}` : "";
   }
   if (elExact) {
-    const status = state.error ? "error" : state.ready ? state.exact : "loading";
-    elExact.textContent = state.error ? "error" : state.ready ? exactLabel(state.exact) : "loading";
-    elExact.dataset.status = status;
+    if (state.error) {
+      elExact.textContent = "error";
+      elExact.dataset.status = "error";
+    } else if (!state.ready) {
+      elExact.textContent = "loading";
+      elExact.dataset.status = "loading";
+    } else if (!state.playing && drawingExact) {
+      elExact.textContent = "drawing";
+      elExact.dataset.status = "drawing";
+    } else {
+      elExact.textContent = exactLabel(state.exact);
+      elExact.dataset.status = state.exact;
+    }
   }
   const controlsReady = state.ready && state.error === null;
   for (const btn of transportButtons) {
     if (btn) btn.disabled = !controlsReady;
   }
   if (btnPlay) {
-    btnPlay.textContent = state.playing ? "Pause" : "Play";
+    const playLabel = state.playing ? "Pause" : "Play";
+    btnPlay.textContent = playLabel;
+    btnPlay.setAttribute("aria-label", playLabel);
   }
   if (btnLoopClear) {
     btnLoopClear.disabled = !controlsReady || state.loop === null;
@@ -364,6 +422,7 @@ const showError = (err: unknown): string => {
   state.error = msg;
   state.ready = false;
   state.playing = false;
+  drawingExact = false;
   cancelRaf();
   stopAudio();
   failPendingExact(msg);
@@ -432,6 +491,7 @@ const runExactDraw = async (
     const exact = resolvedExactStatus(await view.drawExact(target, mode));
     canvasFrame = target;
     if (!state.playing && !pendingExact) {
+      drawingExact = false;
       state.frame = target;
       state.exact = exact;
       updateHud();
@@ -474,6 +534,12 @@ const runLiveDraw = async (target: number): Promise<void> => {
     liveDraws.push({ at: t1, totalMs: t1 - t0 });
     pruneLiveDraws(t1);
     canvasFrame = target;
+    const sortErr = view.sortError();
+    if (sortErr) {
+      player?.pause();
+      showError(sortErr);
+      return;
+    }
     if (state.playing) {
       state.exact = "live";
       updateHud();
@@ -497,12 +563,20 @@ const onAnimationFrame = (): void => {
   if (!state.ready || state.error || !player || !view || !film || !state.playing) {
     return;
   }
+  const sortErr = view.sortError();
+  if (sortErr) {
+    player.pause();
+    showError(sortErr);
+    return;
+  }
   const f = player.tick();
   const ps = player.state();
   if (!ps.playing) {
     state.playing = false;
     state.frame = f;
     state.loop = ps.loop;
+    drawingExact = true;
+    state.exact = "live";
     stopAudio();
     updateHud();
     scheduleFpsReset();
@@ -548,6 +622,7 @@ const startPlay = (rewindIfEnded: boolean): void => {
     }
   }
   cancelPendingExact();
+  drawingExact = false;
   ready.player.play();
   const ps = ready.player.state();
   state.playing = ps.playing;
@@ -573,8 +648,13 @@ const pausePlayback = async (): Promise<void> => {
   scheduleFpsReset();
   const settledStatus: ExactStatus = softwareRenderer ? "close" : "exact";
   if (!drawInFlight && !pendingExact && canvasFrame === ps.frame && state.exact === settledStatus) {
+    drawingExact = false;
+    updateHud();
     return;
   }
+  drawingExact = true;
+  state.exact = "live";
+  updateHud();
   await requestExact(ps.frame);
 };
 
@@ -590,12 +670,21 @@ const seekTo = async (frame: number): Promise<void> => {
   state.frame = ps.frame;
   state.loop = ps.loop;
   lastAudioFrame = ps.frame;
-  if (hasSound) {
-    setAudioTime(playheadTime(ps.frame));
+  if (hasSound && elAudio) {
+    const targetS = playheadTime(ps.frame);
+    if (state.playing && isPlayheadInsideSound(targetS) && elAudio.paused && !audioBlocked && !audioStarting) {
+      startAudio(ps.frame);
+    } else {
+      setAudioTime(targetS);
+    }
   }
-  updateHud();
   if (!state.playing) {
+    drawingExact = true;
+    state.exact = "live";
+    updateHud();
     await requestExact(ps.frame);
+  } else {
+    updateHud();
   }
 };
 
@@ -606,9 +695,14 @@ const setLoopRange = (a: number, b: number): void => {
   const ps = ready.player.state();
   state.loop = ps.loop;
   state.frame = ps.frame;
-  if (state.playing && ps.frame !== prevFrame && hasSound) {
+  if (state.playing && ps.frame !== prevFrame && hasSound && elAudio) {
     lastAudioFrame = ps.frame;
-    setAudioTime(playheadTime(ps.frame));
+    const targetS = playheadTime(ps.frame);
+    if (isPlayheadInsideSound(targetS) && elAudio.paused && !audioBlocked && !audioStarting) {
+      startAudio(ps.frame);
+    } else {
+      setAudioTime(targetS);
+    }
   }
   updateHud();
 };
@@ -747,6 +841,7 @@ window.addEventListener("keydown", (e) => {
   let handled = true;
   if (e.code === "Space" || e.key === " ") {
     e.preventDefault();
+    if (e.repeat) return;
     if (state.playing) {
       void pausePlayback().catch((err) => {
         showError(err);
@@ -774,12 +869,15 @@ window.addEventListener("keydown", (e) => {
     });
   } else if (e.key === "i" || e.key === "I") {
     e.preventDefault();
+    if (e.repeat) return;
     setLoopInAtPlayhead();
   } else if (e.key === "o" || e.key === "O") {
     e.preventDefault();
+    if (e.repeat) return;
     setLoopOutAtPlayhead();
   } else if (e.key === "Escape") {
     e.preventDefault();
+    if (e.repeat) return;
     clearLoopRange();
   } else {
     handled = false;
@@ -897,7 +995,10 @@ W.__review = {
     }
     return view.canvasPng();
   },
-  play: (): void => {
+  play: async (): Promise<void> => {
+    if (!state.ready && !state.error) {
+      await initPromise;
+    }
     startPlay(false);
   },
   pause: async (): Promise<void> => {

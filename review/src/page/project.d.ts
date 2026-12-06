@@ -39,14 +39,18 @@ declare module "@project/phone.ts" {
     renderer: THREE.WebGLRenderer;
     glRenderer: string;
     softwareGpu: boolean;
+    spark: { update: (o: { scene: THREE.Scene; camera: THREE.Camera }) => Promise<unknown> };
     scene: THREE.Scene;
     refCam: THREE.PerspectiveCamera;
     cam: PhoneCam;
     clear: number;
     noDof: boolean;
     sortTries?: number;
+    beforeSortUpdate?: (spark: unknown) => void;
     sortGaveUp: number;
+    layers?: unknown[][];
     film?: FilmDef;
+    portals?: unknown;
   };
 
   export const getEngine: (o: EngineOptions) => Promise<Engine>;
