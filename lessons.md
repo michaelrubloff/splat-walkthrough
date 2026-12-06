@@ -155,6 +155,7 @@ and the topic files are replaced by updates.
 - [win-prio] On Windows, keep the render's browser out of background scheduling.
 - [rm-gpu] Stop a Remotion render when headless Chrome falls back to a software renderer.
 - [rm-sort] Stop a Remotion render on any frame whose splat sort did not settle.
+- [review-window] The review window plays with an older sort and is exact when paused; judge it against a render before trusting it for a new kind of film.
 
 ### `lessons/hyperframes.md`: the HyperFrames engine
 - [hf-timers] HyperFrames freezes the page's timers and clock during a render; Spark's sort needs real ones.
