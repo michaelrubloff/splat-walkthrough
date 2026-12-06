@@ -23,6 +23,11 @@ import {
   updateNote,
 } from "./notes.mts";
 import {
+  createRenderRunner,
+  type RenderRunnerDeps,
+} from "./renderRunner.mts";
+import type { RenderChoiceId } from "./render-types.ts";
+import {
   oneLineError,
   runExportChild,
   watchProject,
@@ -37,6 +42,7 @@ export type ServerOptions = {
   open: boolean;
   exportTimeoutMs?: number;
   exportCommand?: (projectDir: string) => ExportCommandSpec;
+  renderDeps?: RenderRunnerDeps;
 };
 
 const pageDir = resolve(import.meta.dirname, "page");
@@ -404,6 +410,14 @@ export const startServer = async (
     }
   };
 
+  const renderRunner = createRenderRunner(
+    root,
+    (renderState) => {
+      broadcastEvent({ type: "render", state: renderState });
+    },
+    o.renderDeps,
+  );
+
   const isAllowedHost = (hostHeader: string | undefined): boolean => {
     if (!hostHeader) return false;
     const host = hostHeader.trim().toLowerCase();
@@ -708,6 +722,86 @@ export const startServer = async (
       return;
     }
 
+    if (method === "GET" && pathname === "/api/render/plan") {
+      if (!film) {
+        sendJson(res, 500, { error: error ?? "film is not available" });
+        return;
+      }
+      try {
+        const renderPlan = await renderRunner.plan(film);
+        sendJson(res, 200, renderPlan);
+      } catch (err) {
+        sendJson(res, 500, { error: oneLineError(err) });
+      }
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/render") {
+      sendJson(res, 200, renderRunner.state());
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/render") {
+      const rawBody = await readBody(req, MAX_PATCH_BYTES);
+      if (!rawBody.ok) {
+        sendJson(res, rawBody.status, { error: rawBody.error });
+        return;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawBody.text);
+      } catch (err) {
+        sendJson(res, 400, { error: oneLineError(err) });
+        return;
+      }
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        sendJson(res, 400, { error: "request body must be an object" });
+        return;
+      }
+      const record = parsed as Record<string, unknown>;
+      const choice = record.choice;
+      if (choice !== "preview" && choice !== "final" && choice !== "4k") {
+        sendJson(res, 400, { error: "choice must be preview, final, or 4k" });
+        return;
+      }
+      if (record.force !== undefined && typeof record.force !== "boolean") {
+        sendJson(res, 400, { error: "force must be a boolean" });
+        return;
+      }
+      if (!film) {
+        sendJson(res, 500, { error: error ?? "film is not available" });
+        return;
+      }
+      const result = await renderRunner.start(film, choice as RenderChoiceId, record.force === true);
+      if (!result.ok) {
+        sendJson(res, result.status, { error: result.error });
+        return;
+      }
+      sendJson(res, 202, result.state);
+      return;
+    }
+
+    if (method === "DELETE" && pathname === "/api/render") {
+      const nextState = await renderRunner.cancel();
+      sendJson(res, 200, nextState);
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/render/reveal") {
+      const rawBody = await readBody(req, MAX_PATCH_BYTES);
+      if (!rawBody.ok) {
+        sendJson(res, rawBody.status, { error: rawBody.error });
+        return;
+      }
+      const result = renderRunner.reveal();
+      if (!result.ok) {
+        sendJson(res, result.status, { error: result.error });
+        return;
+      }
+      sendJson(res, 200, { ok: true, path: result.path });
+      return;
+    }
+
     sendNotFound(res);
   };
 
@@ -841,6 +935,7 @@ export const startServer = async (
     closed = true;
     clearInterval(keepaliveTimer);
     watcher.close();
+    await renderRunner.close();
     for (const client of Array.from(sseClients)) {
       try {
         client.end();

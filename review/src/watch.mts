@@ -3,11 +3,13 @@ import { existsSync, readFileSync, watch, type FSWatcher } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import type { PageBuild } from "./build.mts";
 import type { FilmDoc } from "./film-types.ts";
+import type { RenderState } from "./render-types.ts";
 
 export type ChangeEvent =
   | { type: "film"; engineKey: string; bundleHash: string; ms: number }
   | { type: "error"; message: string }
-  | { type: "notes" };
+  | { type: "notes" }
+  | { type: "render"; state: RenderState };
 
 export type ExportCommandSpec = {
   command: string;
