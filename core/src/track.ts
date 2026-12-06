@@ -14,6 +14,7 @@
  */
 import type * as THREE from "three";
 import { QTAB } from "./camera-sim.ts";
+import type { Background } from "./room.ts";
 import type { LensMode, Shape } from "./shape.ts";
 
 // The phone: a 1x main camera at 30 fps with standard stabilization. The field of view is per film (LENS_HFOV in
@@ -263,6 +264,7 @@ export type Track = {
   };
   film?: FilmDef; // only in a film with more than one place, a sky file, or a far plane of its own
   fx?: FxDef; // only in a film with effects
+  background?: Background; // only when the film sets one
   frames: FrameInputs[];
 };
 

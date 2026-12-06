@@ -106,6 +106,15 @@ const forPlayCanvas = (src: string, name: string) => {
 const start = async () => {
   const track = (await (await fetch("track.json")).json()) as Track;
   if (track.format !== "splat-walkthrough-track") fail("track.json is not a camera track (scripts/export-track.mts)");
+  let bgClear = 0;
+  if (track.background) {
+    if ("sky" in track.background) {
+      return fail("this engine draws a flat background only: BACKGROUND.sky needs the remotion or hyperframes engine");
+    }
+    const [r, g, b] = track.background.color;
+    const byte = (v: number) => Math.min(255, Math.max(0, Math.round(v * 255)));
+    bgClear = (byte(r) << 16) | (byte(g) << 8) | byte(b);
+  }
   // [pc-places] Check the supplied track, including tracks exported by another project.
   const film = track.film;
   portalScope(film, GFX.items.length, track.fx?.items.length ?? 0, cfg);
@@ -221,7 +230,7 @@ const start = async () => {
   const outTex = texture("frame", width, height, pc.PIXELFORMAT_RGBA8, false);
   const rtOut = new pc.RenderTarget({ colorBuffer: outTex, depth: false, samples: 1 });
 
-  const clear = cfg.debug?.clear ?? 0;
+  const clear = cfg.debug?.clear ?? bgClear;
   const refCam = new pc.Entity("reference camera");
   refCam.addComponent("camera", {
     fov: view.vFovDeg,

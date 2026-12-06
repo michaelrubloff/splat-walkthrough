@@ -39,6 +39,13 @@ export const wpPlace = (place: number | string, u: number, v: number, rest: Omit
 
 // Route waypoint (room frame). `dwell` = seconds standing there; `speed` = walking speed on the leg arriving at it.
 export type WP = { u: number; v: number; dwell?: number; speed?: number };
+// How the camera moves. "walk": a person filming on a phone. "glide": one constant speed along the route, no steps, no hand.
+export type Move = "walk" | "glide";
+// What is drawn where the scan has nothing. RGB, 0 to 1, as the picture shows them.
+// color: one flat color. sky: zenith to horizon by the ray's height, as a night effect's sky is drawn.
+export type Background = { color: [number, number, number] } | { sky: { top: [number, number, number]; low: [number, number, number] } };
+// speed: m/s along the lens's own path; height: the lens above the floor, m; ease: seconds to reach speed and to lose it (0 = none)
+export type Glide = { speed: number; height: number; ease: number };
 // Anchors: ["arr", k] / ["dep", k] = arrival at / departure from the k-th stop.
 export type Anchor = ["arr" | "dep", number];
 // Gaze keyframe: at (anchor time + o) start turning toward `target`. dur = the shortest it may take; the model lengthens

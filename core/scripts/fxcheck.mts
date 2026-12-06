@@ -17,14 +17,24 @@ const say = (status: "PASS" | "WARN" | "FAIL" | "INFO", msg: string) => {
   console.log(`${status.padEnd(5)} ${msg}`);
 };
 
+const background = (BLOCKING as { BACKGROUND?: { color?: unknown; sky?: { top?: unknown; low?: unknown } } | null }).BACKGROUND;
+if (background) {
+  const colors = background.sky ? [background.sky.top, background.sky.low] : [background.color];
+  const valid = (rgb: unknown) => Array.isArray(rgb) && rgb.length === 3 &&
+    Array.from(rgb).every(v => Number.isFinite(v) && v >= 0 && v <= 1);
+  if (!colors.every(valid)) say("FAIL", "BACKGROUND: each color channel must be a number from 0 to 1");
+}
 if (!FX) {
-  say("PASS", `no effects (src/blocking.ts EFFECTS is empty${EFFECTS_COUNT ? "?" : ""})`);
-  process.exit(0);
+  if (!bad) say("PASS", `no effects (src/blocking.ts EFFECTS is empty${EFFECTS_COUNT ? "?" : ""})`);
+  process.exit(bad ? 1 : 0);
 }
 const look = (BLOCKING as { PORTAL_LOOK?: { glow: number; glowKey: number } | null }).PORTAL_LOOK;
 const ringSetsGlow = PORTALS.length > 0 && !!look && look.glow > 0;
 const key = ringSetsGlow ? look!.glowKey : FX.glowKey;
 
+if (background && FX.items.some(it => it.kind === "night" && it.sky)) {
+  say("FAIL", "a night effect with a sky and BACKGROUND are both set: keep one");
+}
 FX.items.forEach((it, i) => {
   const w = FX_WINDOWS[i];
   const name = `EFFECTS[${i}] ${it.kind} (${w.place})`;
@@ -60,7 +70,7 @@ FX.items.forEach((it, i) => {
         say("FAIL", `${name}: the stars are ${it.stars.radius} m from the lens, which gets ${lensOut.toFixed(0)} m from the capture's origin, and the sky file's dome begins ${skyNear} m out: they would be hidden behind it. Use a radius under ${Math.floor(skyNear - lensOut - 1)}`);
       }
     }
-    if (!hasSky && !it.sky) {
+    if (!hasSky && !it.sky && !background) {
       say("WARN", `${name}: this place has no sky file and the effect has no "sky": wherever the capture is open, the frame stays black by day and by night`);
     }
     if (hasSky && it.sky) say("WARN", `${name}: this place has a sky file, which covers the "sky" backdrop: leave one of them out`);

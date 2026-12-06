@@ -71,6 +71,7 @@ const ready = (async () => {
     scene: track.scene,
     cam: track.camera,
     debug: cfg.debug,
+    background: track.background,
     // a film of several places: the track names their files, which scripts/hf-build.mts links into assets/
     film: track.film,
     // the film's effects, resolved by the track (src/fxState.ts); each frame then carries the film's clock

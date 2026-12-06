@@ -8,7 +8,7 @@ usage: python -I tools/turncheck.py [timeline.json] [reference_timeline.json] [-
   --cap: the turn cap to check against; default: the film's own (src/blocking.ts TURN_PEAK_DEG, 30 unless it says
   otherwise; the timeline carries it)
 Exit code 1 if a peak is over the cap (+3 deg/s for the head's follow overshoot), a hold is shorter than the
-reference's by more than 0.05 s, or the lens lurches (see the end of this file).
+reference's by more than 0.05 s, or the lens lurches during a walk (see the end of this file).
 """
 import sys, json
 import numpy as np
@@ -86,7 +86,7 @@ print(f"whole clip: peak angular speed {w.max():.1f} deg/s at {w.argmax() / fps:
 
 # Hard stops and lurches: the lens's acceleration, smoothed over 0.2 s to look past gait jitter. A person easing to a
 # stop or leaning in stays under ~1 m/s^2; the older model froze at each stop (2-4 m/s^2 raw, 1.3-1.5 smoothed) and a
-# reviewer called it "robotic". Fails above 1.0 m/s^2.
+# reviewer called it "robotic". A walk fails above 1.0 m/s^2.
 # The 0.2 s window also sees the surge of every step: 0.4-0.7 m/s^2 in steady walking, at any walking speed. That adds
 # to whatever the walker is doing. Indoors at 0.5 m/s nothing else happens between stops; in a faster walk the speed
 # changes from leg to leg (the speed loop runs at up to 0.6 m/s^2), and the sum read 1.0-1.1 mid-walk with nothing
@@ -101,30 +101,34 @@ k = 7
 spd = np.convolve(np.pad(raw_spd, k // 2, mode='edge'), np.ones(k) / k, mode='valid')
 acc_fine = np.gradient(spd) * fps  # the 0.2 s window everywhere: the measure before
 acc = acc_fine.copy()
-tt = np.arange(len(pf)) / fps
-st = np.array(sorted(s['t'] for s in cur['steps'] if not s.get('pivot')))
-step_frames = np.full(len(pf), float(k))
-if len(st) > 1:
-    j = np.searchsorted(st, tt)
-    per = st[np.clip(j, 0, len(st) - 1)] - st[np.clip(j - 1, 0, len(st) - 1)]  # the step this frame falls in
-    inside = (j > 0) & (j < len(st)) & (per < 1.2)
-    step_frames[inside] = np.maximum(k, per[inside] * fps)
-near_stop = np.zeros(len(pf), bool)
-for s in cur['stops']:
-    near_stop |= (tt > s['arr'] - 3.0) & (tt < s['dep'] + 2.5)
-# one window per stretch between stops, its median step: a window that changed from frame to frame would put steps of
-# its own into the averaged speed
-edges = np.flatnonzero(np.diff(np.r_[0, (~near_stop).astype(int), 0]))
 mid = np.zeros(len(pf), bool)
-for a0, b0 in zip(edges[::2], edges[1::2]):
-    w_ = int(round(float(np.median(step_frames[a0:b0]))))
-    if w_ <= k:
-        continue
-    sp = np.convolve(np.pad(raw_spd, (w_ // 2, w_ - w_ // 2 - 1), mode='edge'), np.ones(w_) / w_, mode='valid')
-    acc[a0:b0] = (np.gradient(sp) * fps)[a0:b0]
-    mid[a0:b0] = True
+glide = cur.get('move') == 'glide'
+if not glide:
+    tt = np.arange(len(pf)) / fps
+    st = np.array(sorted(s['t'] for s in cur['steps'] if not s.get('pivot')))
+    step_frames = np.full(len(pf), float(k))
+    if len(st) > 1:
+        j = np.searchsorted(st, tt)
+        per = st[np.clip(j, 0, len(st) - 1)] - st[np.clip(j - 1, 0, len(st) - 1)]  # the step this frame falls in
+        inside = (j > 0) & (j < len(st)) & (per < 1.2)
+        step_frames[inside] = np.maximum(k, per[inside] * fps)
+    near_stop = np.zeros(len(pf), bool)
+    for s in cur['stops']:
+        near_stop |= (tt > s['arr'] - 3.0) & (tt < s['dep'] + 2.5)
+    # One median-step window per stretch, so the averaging itself does not introduce a change in speed.
+    edges = np.flatnonzero(np.diff(np.r_[0, (~near_stop).astype(int), 0]))
+    for a0, b0 in zip(edges[::2], edges[1::2]):
+        w_ = int(round(float(np.median(step_frames[a0:b0]))))
+        if w_ <= k:
+            continue
+        sp = np.convolve(np.pad(raw_spd, (w_ // 2, w_ - w_ // 2 - 1), mode='edge'), np.ones(w_) / w_, mode='valid')
+        acc[a0:b0] = (np.gradient(sp) * fps)[a0:b0]
+        mid[a0:b0] = True
 ACC_MAX = 1.0
-print(f"lens acceleration: max {abs(acc).max():.2f} m/s^2 at {abs(acc).argmax() / fps:.1f} s (limit {ACC_MAX})")
+peak_frame = abs(acc).argmax()
+peak_acc = abs(acc[peak_frame])
+peak_time = peak_frame / fps
+print(f"lens acceleration: max {peak_acc:.2f} m/s^2 at {peak_time:.1f} s (limit {ACC_MAX})")
 if mid.any():
     print(f"   between stops ({mid.sum() / fps:.1f} s), averaged over a whole step: max {abs(acc[mid]).max():.2f} at "
           f"{np.flatnonzero(mid)[abs(acc[mid]).argmax()] / fps:.1f} s; the 0.2 s window there reads {abs(acc_fine[mid]).max():.2f}; "
@@ -132,7 +136,11 @@ if mid.any():
 for s in cur['stops'][1:]:
     a, b = int((s['arr'] - 3) * fps), int((s['arr'] + 0.5) * fps)
     print(f"   stop at {s['arr']:6.2f} s: hardest braking {acc[a:b].min():+.2f} m/s^2")
-if abs(acc).max() > ACC_MAX:
-    print('FAIL: a hard stop or lurch')
-    bad += 1
+if peak_acc > ACC_MAX:
+    if glide:
+        print(f'note: glide film: the lens changes speed by up to {peak_acc:.2f} m/s^2 (at {peak_time:.1f} s); '
+              'in a glide that comes from GLIDE.ease or a sharp turn in the route, and is not failed here')
+    else:
+        print('FAIL: a hard stop or lurch')
+        bad += 1
 sys.exit(1 if bad else 0)

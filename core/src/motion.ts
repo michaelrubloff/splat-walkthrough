@@ -13,7 +13,7 @@
  * Pure + deterministic (seeded) so any frame can be rendered independently.
  */
 import * as THREE from "three";
-import { roomToWorld, type Anchor } from "./room.ts";
+import { roomToWorld, type Anchor, type Glide, type Move } from "./room.ts";
 import * as BLOCKING from "./blocking.ts";
 import {
   BASE_SPEED,
@@ -36,7 +36,11 @@ const AF = AF_JSON as { fps: number; frames: number; checksum: number; depth: nu
 export const FPS = 30;
 export const SR = 240;
 // Output shape and lens conversion from src/blocking.ts (defaults: "16:9", "diagonal" for older projects).
-const _blk = BLOCKING as { SHAPE?: unknown; LENS_MODE?: unknown };
+const _blk = BLOCKING as { SHAPE?: unknown; LENS_MODE?: unknown; MOVE?: unknown; GLIDE?: Glide };
+const move = "MOVE" in _blk ? _blk.MOVE : "walk";
+if (move !== "walk" && move !== "glide") throw new Error('MOVE must be "walk" or "glide"');
+export const MOVE: Move = move;
+const GLIDE: Glide = _blk.GLIDE ?? { speed: 0.8, height: 1.5, ease: 0 };
 export const SHAPE: Shape = parseShape(_blk.SHAPE);
 export const LENS_MODE: LensMode = parseLensMode(_blk.LENS_MODE);
 export const FRAME_SIZE: [number, number] = shapeSize(SHAPE, "1080p");
@@ -136,6 +140,8 @@ const curve = new THREE.CatmullRomCurve3(
   false,
   "centripetal",
 );
+// Match the waypoint arc lengths below when timing glide pass-throughs.
+if (MOVE === "glide") curve.arcLengthDivisions = (PATH.length - 1) * 200;
 export const ROUTE_LEN = curve.getLength();
 const routePoint = (s: number) => curve.getPointAt(Math.min(1, Math.max(0, s / ROUTE_LEN)));
 // arc length at each waypoint
@@ -144,7 +150,9 @@ const WP_S = (() => {
   const lens = curve.getLengths((PATH.length - 1) * per);
   return PATH.map((_, k) => lens[k * per]);
 })();
-const STOPS = PATH.map((p, k) => ({ k, dwell: p.dwell })).filter((p) => p.dwell !== undefined) as {
+const STOPS = PATH.map((p, k) => ({
+  k, dwell: MOVE === "glide" && (k === 0 || k === PATH.length - 1) ? p.dwell ?? 0 : p.dwell,
+})).filter((p) => p.dwell !== undefined) as {
   k: number;
   dwell: number;
 }[];
@@ -231,7 +239,96 @@ const gYaw: number[] = [];
 const gRoll: number[] = [];
 const walkAmt: number[] = [];
 
-{
+const glideBase: number[] = [];
+let glideRouteAt: (t: number) => { s: number; base: number };
+let glideSpeedAt: (t: number) => number;
+if (MOVE === "glide") {
+  const { speed, height, ease } = GLIDE;
+  if (!(Number.isFinite(speed) && speed > 0 && Number.isFinite(ease) && ease >= 0 && Number.isFinite(height)))
+    throw new Error("glide: speed must be positive, ease nonnegative, and all settings finite");
+  const floorSum = new Float64Array(N_ROUTE + 1);
+  for (let k = 0; k < N_ROUTE; k++) floorSum[k + 1] = floorSum[k] + routeFloor[k];
+  const radius = Math.round(0.75 / ROUTE_DS);
+  const smoothFloor = routeFloor.map((_, k) => {
+    const lo = Math.max(0, k - radius);
+    const hi = Math.min(N_ROUTE - 1, k + radius);
+    return (floorSum[hi + 1] - floorSum[lo]) / (hi + 1 - lo);
+  });
+  const floorSmooth = (s: number) => {
+    const k = Math.min(N_ROUTE - 2, Math.floor(s / ROUTE_DS));
+    const u = (s - k * ROUTE_DS) / Math.min(ROUTE_DS, ROUTE_LEN - k * ROUTE_DS);
+    return smoothFloor[k] + u * (smoothFloor[k + 1] - smoothFloor[k]);
+  };
+  // Split a 1 cm interval at a waypoint so its chord cannot skip a reversal.
+  const samples = [...new Set([...routePts.map((_, k) => Math.min(k * ROUTE_DS, ROUTE_LEN)), ...WP_S])].sort((a, b) => a - b);
+  const lengths = new Float64Array(samples.length);
+  let previous = routePoint(0);
+  previous.y = floorSmooth(0);
+  for (let k = 1; k < samples.length; k++) {
+    const p = routePoint(samples[k]);
+    p.y = floorSmooth(samples[k]);
+    lengths[k] = lengths[k - 1] + p.distanceTo(previous);
+    previous = p;
+  }
+  const length = lengths[lengths.length - 1];
+  const easeDistance = speed * ease;
+  if (length < easeDistance)
+    throw new Error(`glide: the route (${length.toFixed(3)} m) is shorter than its ease distance (${easeDistance.toFixed(3)} m)`);
+  const travel = length / speed + ease;
+  const start = STOPS[0].dwell;
+  const end = start + travel;
+  const duration = end + STOPS[STOPS.length - 1].dwell;
+  // Integral of minJerk on [0,u]. The two ramps together cover speed * ease.
+  const rampDistance = (u: number) => easeDistance * u ** 4 * (2.5 - 3 * u + u * u);
+  const distanceAt = (t: number) => {
+    if (t <= 0) return 0;
+    if (t >= travel) return length;
+    if (t < ease) return rampDistance(t / ease);
+    if (travel - t < ease) return length - rampDistance((travel - t) / ease);
+    return speed * (t - ease / 2);
+  };
+  for (const stop of STOPS) {
+    if (stop.k === 0) { arr.push(0); dep.push(start); }
+    else if (stop.k === PATH.length - 1) { arr.push(end); dep.push(duration); }
+    else {
+      const distance = lengths[samples.indexOf(WP_S[stop.k])];
+      let lo = 0, hi = travel;
+      for (let n = 0; n < 52; n++) {
+        const mid = (lo + hi) / 2;
+        if (distanceAt(mid) < distance) lo = mid;
+        else hi = mid;
+      }
+      arr.push(start + hi);
+      dep.push(start + hi);
+    }
+  }
+  glideRouteAt = (t) => {
+    const distance = distanceAt(t - start);
+    let lo = 0, hi = lengths.length - 1;
+    while (hi - lo > 1) {
+      const mid = Math.floor((hi + lo) / 2);
+      if (lengths[mid] <= distance) lo = mid;
+      else hi = mid;
+    }
+    const span = lengths[hi] - lengths[lo];
+    const u = span > 0 ? (distance - lengths[lo]) / span : 0;
+    const s = samples[lo] + u * (samples[hi] - samples[lo]);
+    return { s, base: floorSmooth(s) };
+  };
+  glideSpeedAt = (t) => {
+    if (t < start || t >= end) return 0;
+    return ease === 0 ? speed : speed * minJerk(Math.min(t - start, end - t) / ease);
+  };
+  for (let i = 0; i <= Math.ceil(duration * SR); i++) {
+    const t = Math.min(i * dt, duration);
+    const { s, base } = glideRouteAt(t);
+    T.push(t);
+    S.push(s);
+    V.push(glideSpeedAt(t));
+    glideBase.push(base);
+    walkAmt.push(0);
+  }
+} else {
   let s = 0;
   let sPrev = 0;
   let v = 0;
@@ -398,7 +495,9 @@ const heading = (() => {
 // (a STAIR_STEPPINESS blend of a minimum-jerk step and a ramp); on a flat floor the footfalls are level, so this is just
 // the floor. Pivot steps (turning on the spot, added below) don't change it. Blocking keeps stops off the stairs.
 const baseY = new Float64Array(N);
-{
+if (MOVE === "glide") {
+  baseY.set(glideBase);
+} else {
   const st = steps.filter((x) => !x.pivot);
   let k = 0;
   let prevT = 0;
@@ -427,6 +526,8 @@ const targetDir = (target: Target, i: number): [number, number] => {
   if (target === "pathLow") return [heading[i] + 6 * DEG, -24 * DEG];
   const g = SUBJ[target];
   const dist = Math.hypot(g.x - PX[i], g.z - PZ[i]);
+  if (MOVE === "glide")
+    return [Math.atan2(g.z - PZ[i], g.x - PX[i]), Math.atan2(g.y - (baseY[i] + GLIDE.height), dist)];
   return [Math.atan2(g.z - PZ[i], g.x - PX[i]), Math.atan2(g.y - (baseY[i] + CAM_H), Math.max(0.3, dist - PHONE_REACH))];
 };
 const keys = LOOKS.map((k) => ({ ...k, t: anchorT(k.a, k.o), d: k.dur ?? 0, ang: 0 }));
@@ -470,14 +571,14 @@ const follow = (src: Float64Array, wn: number, zeta: number) => {
   }
   return out;
 };
-const gazeYaw = follow(intendedYaw, 6.2, 0.72);
-const gazePitch = follow(intendedPitch, 5.5, 0.8);
+const gazeYaw = follow(intendedYaw, 6.2, MOVE === "glide" ? 1 : 0.72);
+const gazePitch = follow(intendedPitch, 5.5, MOVE === "glide" ? 1 : 0.8);
 
 // ------------------------------------------------------- body + pivots --
 // Walking, the body faces the way it's going. Standing, the head turns first and
 // the feet follow with small pivot steps once the head is > ~35° off the body.
 const bodyYaw = new Float64Array(N);
-{
+if (MOVE !== "glide") {
   // the clip opens standing, facing what is being filmed (the first look), not the way out
   let by = intendedYaw[0];
   let pivotFrom = 0;
@@ -534,7 +635,7 @@ const stepIdx = steps.map((st) => idxAt(st.t));
 // Record-button taps: one at the very start (clip begins mid-settle), one before the end.
 const tapStart = 0;
 const tapEnd = N - Math.round(0.2 * SR);
-const strikePitch = osc(
+const strikePitch = MOVE === "glide" ? [] : osc(
   [
     ...steps.map((st, k) => ({ i: stepIdx[k], a: -0.32 * DEG * st.strength })),
     { i: tapStart, a: -0.55 * DEG },
@@ -543,7 +644,7 @@ const strikePitch = osc(
   5.5,
   0.33,
 );
-const strikeRoll = osc(
+const strikeRoll = MOVE === "glide" ? [] : osc(
   [
     ...steps.map((st, k) => ({ i: stepIdx[k], a: 0.14 * DEG * st.strength * st.foot })),
     { i: tapStart, a: 0.3 * DEG },
@@ -552,7 +653,7 @@ const strikeRoll = osc(
   6.3,
   0.3,
 );
-const strikeUp = osc(
+const strikeUp = MOVE === "glide" ? [] : osc(
   steps.map((st, k) => ({ i: stepIdx[k], a: (st.pivot ? -0.004 : -0.0022) * st.strength })),
   4.2,
   0.45,
@@ -574,7 +675,7 @@ const swayF = fbm(42, 3);
 // Operator re-framing: every few seconds they nudge the phone back toward the subject,
 // canceling part of the accumulated drift with a quick, minimum-jerk correction.
 const corrections: { t: number; dy: number; dp: number; dur: number }[] = [];
-{
+if (MOVE !== "glide") {
   let t = rand(1.2, 2.2);
   while (t < DURATION_S) {
     corrections.push({ t, dy: 0, dp: 0, dur: rand(0.22, 0.38) });
@@ -625,9 +726,23 @@ const rawRoll = new Float64Array(N);
 const camX = new Float64Array(N);
 const camY = new Float64Array(N);
 const camZ = new Float64Array(N);
+const glidePosition = (t: number, x: number, lensY: number, z: number, yaw: number) => {
+  const [forward, side, down] = leanAt(t);
+  const gx = Math.cos(yaw), gz = Math.sin(yaw);
+  return new THREE.Vector3(x + gx * forward + gz * side, lensY - down, z + gz * forward - gx * side);
+};
 {
   for (let i = 0; i < N; i++) {
     const t = T[i];
+    if (MOVE === "glide") {
+      rawYaw[i] = gazeYaw[i];
+      rawPitch[i] = gazePitch[i];
+      const p = glidePosition(t, PX[i], baseY[i] + GLIDE.height, PZ[i], gazeYaw[i]);
+      camX[i] = p.x;
+      camY[i] = p.y;
+      camZ[i] = p.z;
+      continue;
+    }
     const [cy, cp] = correctionAt(t);
     const breath = Math.sin(2 * Math.PI * 0.26 * t + 1.3);
     const still = 1 - walkAmt[i];
@@ -849,13 +964,27 @@ export const quatFromYPR = (yaw: number, pitch: number, roll: number, out = new 
   return out.copy(tmpCam.quaternion);
 };
 
-export const camPositionAt = (t: number) =>
-  new THREE.Vector3(lerpArr(camX, t), lerpArr(camY, t), lerpArr(camZ, t));
+// The glide clock follows the lens at its configured height, before authored leans.
+export const glidePathPositionAt = (t: number) => {
+  const { s, base } = glideRouteAt(t);
+  const p = routePoint(s);
+  p.y = base + GLIDE.height;
+  return p;
+};
+
+export const camPositionAt = (t: number) => {
+  if (MOVE === "glide") {
+    const time = Math.max(0, Math.min(DURATION_S, t));
+    const p = glidePathPositionAt(time);
+    return glidePosition(time, p.x, p.y, p.z, lerpArr(gazeYaw, time));
+  }
+  return new THREE.Vector3(lerpArr(camX, t), lerpArr(camY, t), lerpArr(camZ, t));
+};
 export const rawQuatAt = (t: number) => quatFromYPR(lerpArr(rawYaw, t), lerpArr(rawPitch, t), lerpArr(rawRoll, t));
 export const virtQuatAt = (t: number) =>
   quatFromYPR(lerpArr(virtYaw, t), lerpArr(virtPitch, t), lerpArr(virtRoll, t));
 export const virtYawAt = (t: number) => lerpArr(virtYaw, t);
-export const speedAt = (t: number) => lerpArr(V, t);
+export const speedAt = (t: number) => MOVE === "glide" ? glideSpeedAt(t) : lerpArr(V, t);
 // the place the walker's feet are in (src/places.ts placesAlong): 0 in a film of one place
 export const bodyPlaceAt = (t: number) => placeAtS(lerpArr(S, t));
 // meters from the lens to what the phone is focused on, and the lens's entrance pupil in mm (depth of field)
@@ -894,7 +1023,8 @@ export const timelineForTools = () => ({
       base: lerpArr(baseY, t), // the level the body stands at (eases between footfalls on stairs)
     };
   }),
-  taps: [0, tapEnd / SR],
+  taps: MOVE === "glide" ? [] : [0, tapEnd / SR],
+  ...(MOVE === "glide" ? { move: MOVE, glide: GLIDE } : {}),
   shape: SHAPE,
   size: FRAME_SIZE,
   hfov: FRAME_HFOV, // effective horizontal field of view for this shape, degrees (src/shape.ts)

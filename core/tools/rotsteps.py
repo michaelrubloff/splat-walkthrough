@@ -5,7 +5,7 @@ import numpy as np
 
 tl = json.load(open('tools/out/timeline.json')); pf = tl['perFrame']
 n0 = int(sys.argv[1]); r = int(sys.argv[2]) if len(sys.argv) > 2 else 5
-steps = {round(s['t'] * tl['fps']): s for s in tl['steps']}
+steps = {} if tl.get('move') == 'glide' else {round(s['t'] * tl['fps']): s for s in tl['steps']}
 for n in range(n0 - r, n0 + r + 1):
     a, b = pf[n - 1], pf[n]
     d = lambda k: np.degrees(b[k] - a[k]) * 1000
