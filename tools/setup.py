@@ -7,9 +7,9 @@ It needs nothing beyond Python's standard library and asks no questions. It
   1. makes the tools' virtual environment (default ~/splat-venv) with the Python that runs it, and installs
      requirements.txt into it (about 270 MB);
   2. with --voice, does the same for the voice tools (default ~/splat-tts-venv, requirements-voice.txt);
-  3. with --review, installs the review window's Node packages (npm ci in <skill>/review, about 100 MB);
-  4. writes where the Python environments are into the skill's projects.local.md (`venv:`, `tts-venv:`), and `ffmpeg:`
-     when the ffmpeg the scripts should use is not the one on the PATH (--ffmpeg, or Homebrew's ffmpeg-full on a Mac);
+  3. writes where they are into the skill's projects.local.md (`venv:`, `tts-venv:`), and `ffmpeg:` when the ffmpeg
+     the scripts should use is not the one on the PATH (--ffmpeg, or Homebrew's ffmpeg-full on a Mac);
+  4. with --review, installs the review window's Node packages (npm ci in <skill>/review, about 100 MB);
   5. runs tools/check_env.py in each environment (packages, ffmpeg features, Node, npm, the review window, free disk
      space);
   6. with --scan, makes a throwaway project beside that scan with the default engine (Remotion; this installs it,
@@ -232,11 +232,14 @@ def run_check(py, voice, space_at, min_gb):
     return res
 
 
-def sort_results(res, label):
+def sort_results(res, label, review_requested=False):
     for x in res:
         what = f"{label}{x['what']}"
         if x["status"] == "PASS":
             works.append(what)
+        elif x["status"] == "WARN" and x["what"] == "The review window is not installed":
+            if not review_requested:
+                untested.append("The review window: not installed (optional; setup installs it when given --review)")
         else:
             detail = f" ({x['detail']})" if x["detail"] else ""
             trouble.append((f"{'' if x['status'] == 'FAIL' else 'Warning: '}{what}{detail}", x["fix"] or ""))
@@ -347,7 +350,7 @@ def main():
 
     say("5. Checking the machine")
     space_at = Path(a.scan).expanduser().parent if a.scan else Path.home()
-    sort_results(run_check(py, False, space_at, a.min_free_gb), "")
+    sort_results(run_check(py, False, space_at, a.min_free_gb), "", review_requested=a.review)
     if tts_py:
         sort_results(run_check(tts_py, True, space_at, a.min_free_gb), "Voice environment: ")
 

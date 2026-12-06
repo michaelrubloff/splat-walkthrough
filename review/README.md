@@ -44,7 +44,7 @@ The command prints `http://127.0.0.1:<port>` once ready and shuts down cleanly o
 node <skill>/review/review.mts export [project] [--out <file>]
 ```
 
-Builds the film document from the project's TypeScript modules and writes it atomically to `<project>/review/out/film.json` (or `--out <file>`). Prints one summary line with frame count, duration, move mode, timeline row count, output path and elapsed milliseconds.
+Builds the film document from the project's TypeScript modules, writes it to a temporary file beside `<project>/review/out/film.json` (or `--out <file>`) and renames it into place. Prints one summary line with frame count, duration, move mode, timeline row count, output path and elapsed milliseconds.
 
 ### Read and update notes (`notes`)
 
@@ -62,7 +62,7 @@ node <skill>/review/review.mts notes [project] --reopen <id>
 | `--done <id> ["<reply>"]` | Marks note `#<id>` as `done` and records an optional reply (pass an empty string `""` to clear a reply). |
 | `--reopen <id>` | Marks note `#<id>` as `open` again. |
 
-`--done` and `--reopen` cannot be passed together.
+`--done` and `--reopen` cannot be passed together. A `--done` reply that starts with `-` is read as an option; put the reply in quotes and do not start it with a dash.
 
 ## Keys and controls
 
@@ -84,7 +84,7 @@ Mouse controls:
 - **Timeline ruler:** click to seek; drag across two frames to set a loop range.
 - **Timeline lanes:** click or drag to scrub; click a note pin to jump to that note's frame and highlight it; hover over segments, marks or the speed graph for details.
 - **Timeline zoom and pan:** vertical scroll wheel zooms around the cursor; horizontal scroll wheel or the scrollbar pans; click the `1x` corner button to reset zoom.
-- **Background and look controls:** pick a flat color swatch (black, white, gray, magenta) or custom color to inspect edges and holes; switch `Look` between `Draft` (meter mode: no exposure, sharpening or grain) and `Final` (with exposure, sharpening and grain). The `Sky` button is disabled while sky drawing is not supported by the project's picture code.
+- **Background and look controls:** pick a flat color swatch (black, white, gray, magenta) or custom color to inspect edges and holes; switch `Look` between `Draft` (meter mode: no exposure, sharpening or grain) and `Final` (with exposure, sharpening and grain). At this commit the window draws flat colors only: the `Sky` button is disabled, a sky background is refused (`this project's picture code draws flat colors only`), and a film whose own `BACKGROUND` is a sky is not drawn as one (it falls back to black).
 - **Notes panel:** click `Pin note` (or press `N`), optionally click `Click the picture to mark a spot` and click a point on the image, then save. `Copy notes for assistant` copies the same plain-text summary that `review.mts notes` prints.
 
 ## What is measured and what is not
@@ -97,45 +97,53 @@ Mouse controls:
 
 ## What changes at once and what reloads
 
-The server watches four locations in the project (with a 200 ms debounce) and ignores `node_modules/`, `out/`, `hyperframes/` and `review/out/`:
+The watcher has no ignore list. It watches four specific targets (with a 200 ms debounce), plus top-level folder renames so a deleted or late-created folder re-attaches:
 
-- `src/` (recursive)
-- `public/` (non-recursive; changes to `.wav`, `.mp3`, `.m4a` and `.ogg` files trigger a film rebuild)
-- `tools/out/timeline.json` (triggers a film rebuild to update the stale-sound check)
+- `src/` at all depths (recursive)
+- sound files (`.wav`, `.mp3`, `.m4a`, `.ogg`) directly in `public/`
+- `tools/out/timeline.json`
 - `review/notes.json` (emits a `notes` event so external updates, such as `review.mts notes --done`, show up in the window without a reload)
 
-When a watched film file changes, the server runs `review.mts export` in a child process (60 s timeout) and rebuilds `page.js` with `esbuild` in parallel.
+Voice subtitles in `out/` (`out/<name>_vo.srt`) are not watched: a changed `.srt` shows after the next watched change.
+
+When a watched film file changes, the server runs `review.mts export` in a child process (60 s timeout) and rebuilds `page.js` with `esbuild` in parallel. A `film` event is sent only when the exported `film.json` bytes or `bundleHash` changed (or when recovering from a previous build error), so a save that changes neither does nothing.
 
 - **Changes at once (no page reload):** If both `engineKey` and `bundleHash` match what the page loaded with, the window fetches `/api/film` and swaps the film in place. Changes to the walk path, stops, looks, leans, camera speed, `MOVE`, flat `BACKGROUND`, `src/reviewMarks.ts` marks (when `REVIEW_ENGINE_KEY` is unchanged), `tools/out/timeline.json` and sound files update in place. The playhead stays where it was (clamped to the last frame if the film got shorter); a loop is clamped to the new length or dropped if it now starts past the end.
 - **Reloads the page:** The page reloads when `engineKey` changes or when `bundleHash` changes.
   - `engineKey` is the SHA-256 of `[track.scene, track.camera, track.size, track.film ?? null, track.fx ?? null, REVIEW_ENGINE_KEY ?? null]`. Changing scan placement, camera constants, output shape, portals/places, effects or `REVIEW_ENGINE_KEY` triggers a reload.
-  - `bundleHash` is the SHA-256 of the bundled `page.js`. Changing code bundled into the page (`src/phone.ts`, `src/gfx.ts`, `src/gfxItems.ts`, or modules they import) triggers a reload.
+  - `bundleHash` is the SHA-256 of the bundled `page.js`. Changing code bundled into the page (`src/phone.ts`, `src/gfx.ts`, `src/gfxItems.ts`, or modules they import) triggers a reload. When a file the page bundles imports the walk (the project's `src/blocking.ts` or `src/motion.ts`), as a project's own effect code can, every walk change changes `bundleHash` and reloads the scan.
   - Before reloading, the page saves frame, loop, look mode, background, mute state, timeline zoom/offset and playing state in `sessionStorage` and restores them after load. If the film was playing, it comes back paused with a `reloaded: press play` notice.
 - **Errors during editing:** If a file is saved half-written or has a syntax or runtime error, the server sends an `error` event and keeps the last good film and bundle. The window shows a one-line error banner and recovers automatically on the next clean save without restarting the server.
 
 ## Out-of-date flags
 
-`film.stale` carries three optional warning strings, shown in the strip under the picture when non-null:
+The strip under the picture shows these lines when they apply:
 
-| Flag | When it is set |
+- `Sound: built for an earlier walk (run the sound tools again)` (when `film.stale.sound` is not `null`)
+- `Focus: <text>` (when `film.stale.focus` is not `null`, where `<text>` is the project's `FOCUS_SOURCE`)
+- `Exposure: <text>` (when `film.stale.exposure` is not `null`, where `<text>` is `film.stale.exposure`)
+- `640×360: do not judge focus or sharpness here` (when started with `--res preview`, the default)
+- `Drawn with Spark here; the delivered picture comes from PlayCanvas` (when `film.project.engine` is `"playcanvas"`)
+
+In `review/out/film.json`, `stale` holds `null` when current or these exact strings when out of date:
+
+| Field | Exact value when out of date |
 |---|---|
-| `stale.focus` | `FOCUS_SOURCE` in `src/motion.ts` does not start with `"center autofocus"` (or is missing, in which case it reads `"unknown (the motion model does not say)"`). |
-| `stale.exposure` | `src/generated/exposure.json` contains a non-empty `ev` array whose length does not match `DURATION_IN_FRAMES`. |
-| `stale.sound` | `tools/out/timeline.json` exists, and its `durationS`, step count or any step timestamp differs from the current walk (or the file cannot be read). |
-
-The same strip also shows `640x360: do not judge focus or sharpness here` in `preview` mode, and `Drawn with Spark here; the delivered picture comes from PlayCanvas` for PlayCanvas projects.
+| `stale.focus` | The project's `FOCUS_SOURCE` string whenever it does not start with `"center autofocus"`, or `"unknown (the motion model does not say)"` when `src/motion.ts` does not export `FOCUS_SOURCE`. |
+| `stale.exposure` | `"exposure.json has <N> frames, walk has <total>"` when `src/generated/exposure.json` has a non-empty `ev` array whose length differs from `DURATION_IN_FRAMES`. |
+| `stale.sound` | When `tools/out/timeline.json` exists and does not match the walk: `"sound was built for an earlier walk (tools/out/timeline.json duration differs)"`, `"sound was built for an earlier walk (tools/out/timeline.json step count differs)"`, `"sound was built for an earlier walk (tools/out/timeline.json step times differ)"`, or `"sound was built for an earlier walk (tools/out/timeline.json could not be read)"`. |
 
 ## The notes file (`review/notes.json`)
 
-Notes live in `<project>/review/notes.json`. Every write acquires `<project>/review/notes.lock` (waiting up to 2 s; a lock older than 10 s or owned by a dead PID is cleared as stale) and writes to a temporary file before renaming it into place, so the browser window and `review.mts notes` can write concurrently without losing updates.
+Notes live in `<project>/review/notes.json`. Every write acquires `<project>/review/notes.lock` (waiting up to 2 s; if still locked after the 2 s wait, a lock left by a crashed process, meaning a dead PID or a lock older than 10 s, is cleared and retried), writes to a temporary file beside `notes.json`, and renames it into place. That lets the browser window and `review.mts notes` write concurrently without losing updates.
 
-Top-level object:
+Top-level object (`nextId` is the id the next created note gets; it starts at `1`, rises by 1 on each new note, and ids are never reused even after a note is deleted):
 
 ```json
 {
   "format": "splat-walkthrough-notes",
   "version": 1,
-  "nextId": 2,
+  "nextId": 1,
   "notes": []
 }
 ```
@@ -144,7 +152,7 @@ Each item in `notes`:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `id` | `number` | Monotonic positive integer ID (never reused after deletion). |
+| `id` | `number` | Positive integer id (monotonically increasing, never reused after deletion). |
 | `t` | `number` | Film time in seconds (`frame / fps`). |
 | `frame` | `number` | Zero-based frame index. |
 | `text` | `string` | Note text (at most 4000 characters). |
@@ -153,7 +161,7 @@ Each item in `notes`:
 | `looking` | `{ yawDeg, pitchDeg, target }` | Camera yaw and pitch in degrees, plus active look target name or `null`. |
 | `active` | `{ walk, effects, graphics, speed }` | Active walk segment label (or `null`), active effect names, active graphic names and camera speed in m/s at that moment. |
 | `point` | `{ u, v, y, world, dist? } \| null` | Optional 3D spot picked on the picture, in room coordinates, height `y`, world `[x, y, z]` and distance from the lens in meters (`dist`). |
-| `background` | `Background \| null` | Optional background value (`{ color: [r, g, b] }` or `{ sky: { top, low } }`), or `null`. |
+| `background` | `Background \| null` | The window writes `background: null` on every note for now (the schema accepts `{ color: [r, g, b] }`, `{ sky: { top, low } }`, or `null`). |
 | `thumb` | `string \| null` | Relative path `"review/thumbs/<id>.jpg"` if a JPEG thumbnail was saved, else `null`. |
 | `made` | `string` | ISO-8601 creation timestamp. |
 | `reply` | `string \| null` | Assistant reply set via `--done` or `PATCH`, or `null`. |
@@ -166,36 +174,72 @@ Written by `review.mts export` (and refreshed by `serve`). Its TypeScript defini
 
 ### Conventions
 
-- Right-handed world frame, `+Y` up, meters, lowest floor at `y = 0`.
-- Camera looks down its local `-Z`; quaternions are `[x, y, z, w]`.
-- `pos` and `quat` on each track frame give the stabilized camera at mid-readout; `qTab` holds 16 raw orientations relative to `quat` over `[qTab.t0, qTab.t1]` seconds from the frame's start.
-- Room frame: `world (x, z) = C + u * A + v * N`.
-- Times are seconds on the film's clock; `frame = round(t * fps)`.
-- Colors in `Vec3` (`[r, g, b]`) are floats in `[0, 1]`.
+`conventions` in `film.json` is this exact string (the track's conventions string followed by the room-frame and time sentences):
 
-### Fields
+> `Right-handed, +Y up, meters, lowest floor at y = 0. The camera looks down its local -Z; quaternions are [x, y, z, w]. pos/quat: the stabilized camera at mid-readout. qTab: raw orientations relative to quat over [qTab.t0, qTab.t1] s from the frame's start (16 x [x, y, z, w]). Room frame: world (x, z) = C + u*A + v*N. Times are seconds on the film's clock; frame = round(t * fps).`
+
+### Top-level fields
 
 | Field | Type | Meaning |
 |---|---|---|
 | `format` | `"splat-walkthrough-film"` | File format tag. |
 | `version` | `1` | Schema version. |
-| `conventions` | `string` | Human-readable summary of the coordinate, quaternion, room and time conventions above. |
-| `project` | `{ name: string, engine: "remotion" \| "hyperframes" \| "playcanvas" \| "unknown" }` | Project name (from `package.json`, falling back to folder name) and detected engine. |
-| `track` | `Track` | Exact camera track structure written by `scripts/export-track.mts` (`fps`, `frameCount`, `shape`, `size`, `lensFov`, `lensMode`, `checksum`, `focusSource`, `camera`, `qTab`, `scene`, optional `film` and `fx`, and per-frame `frames`). |
+| `conventions` | `string` | The verbatim conventions string quoted above. |
+| `project` | `{ name: string, engine: "remotion" \| "hyperframes" \| "playcanvas" \| "unknown" }` | Project name (`package.json` `name`, falling back to folder name). `engine` is detected in order: `remotion.config.ts` -> `"remotion"`, `scripts/hf-build.mts` -> `"hyperframes"`, `scripts/pc-render.mts` -> `"playcanvas"`, else `"unknown"`. |
+| `track` | `Track` | Camera track structure (`core/src/track.ts`), detailed in the tables below. |
 | `move` | `"walk" \| "glide"` | Movement style from `MOVE` in `src/motion.ts` (defaults to `"walk"` for older projects). |
-| `background` | `{ color: Vec3 } \| { sky: { top: Vec3, low: Vec3 } } \| null` | Default background from `BACKGROUND` in `src/blocking.ts`, or `null`. |
-| `supports` | `{ background: boolean }` | `true` when the project's `src/phone.ts` and `src/blocking.ts` support saved backgrounds and sky. |
-| `room` | `{ C: [number, number], A: [number, number], N: [number, number] }` | Room basis from `src/scene.json` (`[x, z]` pairs). |
+| `background` | `{ color: Vec3 } \| { sky: { top: Vec3, low: Vec3 } } \| null` | Default background from `BACKGROUND` in `src/blocking.ts`, or `null`. Each `Vec3` color is `[r, g, b]` in `[0, 1]`. At this commit the window draws flat colors only and does not draw a sky background as a sky. |
+| `supports` | `{ background: boolean }` | `true` when the project's `src/phone.ts` contains `bgSky` and its `src/blocking.ts` contains `export const BACKGROUND`, else `false`. |
+| `room` | `{ C: [number, number], A: [number, number], N: [number, number] }` | Room basis from `src/scene.json` (`[x, z]` pairs, meters). |
 | `perFrame` | `{ speed, u, v, yawDeg, pitchDeg, place }[]` | Per-frame body position `(u, v)`, speed (m/s), look angles (degrees) and place index. |
-| `route` | `{ curve: "catmull-rom-centripetal", waypoints: { u, v, x, z, dwell?, speed? }[] }` | Waypoints from `PATH` in `src/blocking.ts`, in both room and world XZ coordinates. |
-| `subjects` | `{ name, x, y, z, u, v }[]` | Named look targets from the motion model, in world and room coordinates. |
-| `steps` | `{ t, x, y, z, foot: -1 \| 1 }[]` | Footstep events (`-1` left, `1` right). |
-| `timeline` | `{ fps, frames, durationS, rows: TimelineRow[] }` | Timeline rows derived from the walk, looks, leans, effects, portals, graphics, speed, steps, voice `.srt` (`out/<name>_vo.srt`) and optional `REVIEW_MARKS`. Each row has `id`, `label` and `kind`: `"segments"` (`segments: { t0, t1, label, detail? }[]`), `"marks"` (`marks: { t, label }[]`), or `"graph"` (`values: number[]`, `unit: string`, one value per frame). |
-| `stale` | `{ focus: string \| null, exposure: string \| null, sound: string \| null }` | Out-of-date flags described above. |
+| `route` | `{ curve: "catmull-rom-centripetal", waypoints: { u, v, x, z, dwell?, speed? }[] }` | Waypoints from `PATH` in `src/blocking.ts`, in room `(u, v)` and world `(x, z)` meters, with optional `dwell` (seconds) and `speed` (m/s). |
+| `subjects` | `{ name, x, y, z, u, v }[]` | Named look targets from the motion model, in world `(x, y, z)` meters and room `(u, v)`. |
+| `steps` | `{ t, x, y, z, foot: -1 \| 1 }[]` | Footstep events: time `t` (seconds), position `(x, y, z)` (meters), `foot` (`-1` left, `1` right). |
+| `timeline` | `{ fps, frames, durationS, rows: TimelineRow[] }` | Film timing and timeline rows. Row `id`s appear in this order (only `speed` is always present; others are omitted when empty): `walk`, `looks`, `leans`, `effects`, `portals`, `graphics`, `speed`, `steps`, `voice` (from `out/<name>_vo.srt`), and `marks:<row>` (from `REVIEW_MARKS`, default row `Marks`). Each row has `id`, `label` and `kind`: `"segments"` (`segments: { t0, t1, label, detail? }[]`), `"marks"` (`marks: { t, label }[]`), or `"graph"` (`values: number[]`, `unit: string`, one value per frame). |
+| `stale` | `{ focus: string \| null, exposure: string \| null, sound: string \| null }` | Out-of-date flags (exact strings in "Out-of-date flags" above). |
 | `sound` | `string \| null` | First matching audio file found in `public/` (`mix.wav`, `audio.wav`, `ambience.wav`), or `null`. |
 | `engineKey` | `string` | SHA-256 hex digest of engine-level inputs; a change requires reloading the page. |
 
 Projects with custom per-moment events can optionally export `REVIEW_MARKS` (`{ t: number; label: string; row?: string }[]`) and `REVIEW_ENGINE_KEY` (any JSON-serializable value folded into `engineKey`) from `src/reviewMarks.ts`.
+
+### `track` top-level fields (`core/src/track.ts`)
+
+| Field | Type | Meaning and units |
+|---|---|---|
+| `format` | `"splat-walkthrough-track"` | Track format tag. |
+| `version` | `1` | Track schema version. |
+| `source` | `string` | Which project's walk this is (`"this project"` in `film.json`). |
+| `conventions` | `string` | The track's coordinate, camera and `qTab` conventions string. |
+| `fps` | `number` | Frame rate in frames per second. |
+| `frameCount` | `number` | Total number of frames. |
+| `shape` | `"16:9" \| "9:16" \| "1:1" \| "4:5"` (optional) | Output aspect ratio from `src/blocking.ts` `SHAPE` (absent in older tracks means `"16:9"`). |
+| `size` | `[number, number]` (optional) | Canonical 1080p `[width, height]` in pixels for this shape (for example `[1080, 1920]` for `"9:16"`). |
+| `lensFov` | `number` (optional) | `src/blocking.ts` `LENS_HFOV` in degrees before shape conversion. |
+| `lensMode` | `"diagonal" \| "long" \| "horizontal"` (optional) | `src/blocking.ts` `LENS_MODE`. |
+| `checksum` | `number` | Sum of the camera's `x + y + z` (meters) over all frames at `t = f / fps`, rounded to 2 decimal places, as `afdepth.json` carries it. |
+| `focusSource` | `string` | Where focus distances come from (`FOCUS_SOURCE` in `src/motion.ts`, or `"unknown (the motion model does not say)"`). |
+| `camera` | `PhoneCam` | Phone camera constants: `hFov` (degrees across after the stabilizer's crop), `readout` (s, top-to-bottom sensor readout / rolling shutter), `exposure` (s), `rsCorrection` (fraction of rolling shutter removed by stabilizer), `k1` (residual barrel distortion), `ca` (lateral chromatic aberration), `bloom`, `sharpen`, `shading` (lens-shading residual), `noise` (sensor grain at 1080p), `supersample` (reference render oversampling), `overscanDeg` (degrees margin for stabilizer and rolling-shutter warp), `focusBand` (sharp zone fraction: blur starts beyond `\|d - f\| / d = focusBand`). |
+| `qTab` | `{ count: number, t0: number, t1: number }` | Number of raw-orientation samples per frame (`count`, 16) and time span `[t0, t1]` in seconds relative to each frame's start. |
+| `scene` | `SceneFrame & { position, quat, matrix }` | Capture-to-world transform from `src/scene.json`: `scale`, `flipX`, `rot` (`[rx, ry, rz]` radians), `floor` (meters), plus the same transform spelled out for non-three.js engines as `position` (`[x, y, z]` meters), `quat` (`[x, y, z, w]`) and `matrix` (16-element 4x4 column-major matrix, `world = T(position) * R(quat) * S(scale)`). |
+| `film` | `FilmDef` (optional) | Present only in a film with more than one place, a sky file, or a far plane of its own: `far` (camera far plane, meters), `extSplats` (extended-precision splats), `places` (`name`, `files` in `public/`, capture-to-world 4x4 column-major `matrix`), `portals` (`from`, `to`, `radius` in meters, disc-frame `matrix`, `ground` in meters, `clock` `{ ignite, openS, close, closeS }` in seconds), and `look` (`PortalLook \| null`). |
+| `fx` | `FxDef` (optional) | Present only in a film with effects: `items` (`FxItem[]` in world meters and film-clock seconds), `glow` (bloom strength), `glowKey` (bloom threshold above black, `1.0` = white). |
+| `background` | `Background` (optional) | Optional in `Track` when a film sets a background (`{ color: [r, g, b] }` or `{ sky: { top, low } }`). Note that `review.mts export` writes the film's background at top-level `background`. |
+| `frames` | `FrameInputs[]` | One camera input object per frame (`0` to `frameCount - 1`), detailed below. |
+
+### One frame in `track.frames` (`FrameInputs`)
+
+| Field | Type | Meaning and units |
+|---|---|---|
+| `frame` | `number` | Zero-based walkthrough frame number (also seeds the sensor grain). |
+| `pos` | `[number, number, number]` | Lens position `[x, y, z]` in meters at mid-readout (`frame / fps + readout / 2`). |
+| `quat` | `[number, number, number, number]` | Stabilized camera orientation `[x, y, z, w]` at mid-readout (the reference render's camera). |
+| `focus` | `number` | Distance in meters from the lens to what is in focus. |
+| `pupilMm` | `number` | Entrance pupil diameter in millimeters (depth-of-field strength; `0` = none). |
+| `qTab` | `number[]` | `qTab.count` (16) raw orientations relative to `quat`, evenly spaced over `[qTab.t0, qTab.t1]` s from the frame's start, stored flat as `[x, y, z, w]` repeated `count` times (64 numbers). |
+| `ev` | `number` | Auto-exposure offset in stops (`0` if absent). |
+| `wb` | `[number, number, number]` | White-balance RGB gains (`[1, 1, 1]` if absent). |
+| `film` | `FilmState` (optional) | Present only in a film with portals: `t` (film clock at mid-readout, seconds), `place` (place index the lens is in), `portal` (active portal index), `radius` (portal ring radius now, meters; `0` = shut), `planeDist` (lens signed distance to that portal's plane, meters; `> 0` on its `from` side). |
+| `t` | `number` (optional) | Film clock at mid-readout in seconds; present only in a film with effects. |
 
 ## Server routes (for another program, such as a Blender add-on)
 
@@ -206,34 +250,35 @@ The HTTP server binds `127.0.0.1` only. All responses to JSON and page routes se
 - **`Host` header:** Must be `127.0.0.1:<port>` or `localhost:<port>`; any other host returns `403`.
 - **`Origin` header:** On `POST`, `PATCH`, `DELETE` and `GET /api/events`, if an `Origin` header is sent, it must be `http://127.0.0.1:<port>` or `http://localhost:<port>` (else `403`). Non-browser clients that omit `Origin` are allowed.
 - **`Content-Type`:** On `POST` and `PATCH`, must be `application/json` (else `415`).
-- **Body size limits:** `POST /api/notes` allows up to 4 MB (with base64 JPEG thumbnails up to 2 MB); `PATCH /api/notes/<id>` allows up to 64 KB (else `413`).
-- **Public file names:** `/scan/<file>` and `/media/<file>` accept only a single filename inside `<project>/public/` matching `^[\w .-]+$` (no slashes, no `.` or `..`, else `404`).
+- **Body size limits:** `POST /api/notes` allows up to 4 MB (with base64 JPEG thumbnails up to 2 MB) and `PATCH /api/notes/<id>` allows up to 64 KB; larger bodies on either route return `413`.
+- **Public file names:** `/scan/<file>` and `/media/<file>` accept only a single filename inside `<project>/public/` matching `^[\w .-]+$` (no slashes, no `.` or `..`, else plain-text `404`).
+- **Unknown paths and missing notes:** Any unknown path (or invalid `/scan/`, `/media/`, `/thumbs/` or non-numeric `/api/notes/<id>` path) returns plain-text `404` (`not found`). A `PATCH` or `DELETE` for a numeric note id that does not exist returns JSON `404`. Notes routes return JSON `500` on storage failures such as a damaged `review/notes.json` or a busy `review/notes.lock`.
 
 ### Endpoints
 
-| Method and path | Purpose |
+| Method and path | Purpose and status codes |
 |---|---|
-| `GET` / `HEAD /` | Review window HTML page. |
-| `GET` / `HEAD /page.js` | Bundled client JavaScript (`500` JSON error if the bundle failed to build). |
-| `GET` / `HEAD /page.css` | Stylesheet. |
-| `GET /api/film` | Current `FilmDoc` JSON (`500` JSON error if the film failed to build). |
-| `GET /api/state` | `{ engineKey, bundleHash, error }` describing the current server state. |
-| `GET /api/events` | Server-Sent Events stream (`text/event-stream`, 20 s keepalive comments). Data lines are JSON objects: `{ "type": "film", "engineKey", "bundleHash", "ms" }`, `{ "type": "error", "message" }`, or `{ "type": "notes" }`. |
-| `GET` / `HEAD /scan/<file>` | Streams `<project>/public/<file>` without Range support. |
-| `GET` / `HEAD /media/<file>` | Streams `<project>/public/<file>` with HTTP `Range` support (`206` / `416`) for audio scrubbing. |
-| `GET /api/notes` | Returns `{ notes: Note[] }`. |
-| `POST /api/notes` | Creates a note from `{ note: NewNote, thumb?: string }` (`thumb` is optional base64 JPEG). Returns `201` with the created `Note`, or `400` on validation failure. |
-| `PATCH /api/notes/<id>` | Updates any subset of `{ text, status, reply }` on note `<id>`. Returns `200` with the updated `Note`, `400` on invalid fields, or `404` if missing. |
-| `DELETE /api/notes/<id>` | Deletes note `<id>` and its thumbnail file if present. Returns `204`, or `404` if missing. |
-| `GET` / `HEAD /thumbs/<id>.jpg` | Streams `<project>/review/thumbs/<id>.jpg` (`image/jpeg`). |
+| `GET` / `HEAD /` | Review window HTML page (`200`). |
+| `GET` / `HEAD /page.js` | Bundled client JavaScript (`200`, or `500` JSON error if the bundle failed to build). |
+| `GET` / `HEAD /page.css` | Stylesheet (`200`). |
+| `GET /api/film` | Current `FilmDoc` JSON (`200`, or `500` JSON error if the film failed to build). |
+| `GET /api/state` | `{ engineKey, bundleHash, error }` describing the current server state (`200`). |
+| `GET /api/events` | Server-Sent Events stream (`200`, `text/event-stream`, 20 s keepalive comments). Data lines are JSON objects: `{ "type": "film", "engineKey", "bundleHash", "ms" }`, `{ "type": "error", "message" }`, or `{ "type": "notes" }`. |
+| `GET` / `HEAD /scan/<file>` | Streams `<project>/public/<file>` without Range support (`200`, or plain-text `404`). |
+| `GET` / `HEAD /media/<file>` | Streams `<project>/public/<file>` with HTTP `Range` support (`200`, `206`, `416`, or plain-text `404`) for audio scrubbing. |
+| `GET /api/notes` | Returns `{ notes: Note[] }` (`200`, or `500` JSON error if `review/notes.json` is damaged). |
+| `POST /api/notes` | Creates a note from `{ note: NewNote, thumb?: string }` (`thumb` is optional base64 JPEG). Returns `201` with the created `Note`, `400` on validation failure, `413` if over 4 MB, or `500` on storage/lock error. |
+| `PATCH /api/notes/<id>` | Updates any subset of `{ text, status, reply }` on note `<id>`. Returns `200` with the updated `Note`, `400` on invalid fields, `404` if missing, `413` if over 64 KB, or `500` on storage/lock error. |
+| `DELETE /api/notes/<id>` | Deletes note `<id>` and its thumbnail file if present. Returns `204`, `404` if missing, or `500` on storage/lock error. |
+| `GET` / `HEAD /thumbs/<id>.jpg` | Streams `<project>/review/thumbs/<id>.jpg` (`200` `image/jpeg`, or plain-text `404`). |
 
 ## What it writes into a project
 
 Everything the review window writes lives inside `<project>/review/`:
 
-- `review/out/film.json`: exported film document.
-- `review/notes.json`: saved review notes.
-- `review/notes.lock`: temporary lock file created while updating `notes.json` and removed when the write finishes.
+- `review/out/film.json`: exported film document (written to a temporary file beside `film.json` and renamed into place).
+- `review/notes.json`: saved review notes (written to a temporary file beside `notes.json` and renamed into place).
+- `review/notes.lock`: temporary lock file created while updating `notes.json` and removed when the write finishes (a lock left by a crashed process is cleared after the 2 s wait).
 - `review/thumbs/<id>.jpg`: JPEG thumbnail saved with each note (320 px wide).
 
 It does not modify `src/`, `public/`, `out/` or the scan file.
