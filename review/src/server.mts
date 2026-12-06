@@ -279,11 +279,13 @@ const renderIndexHtml = (
   opts: {
     res: "preview" | "1080p";
     size: [number, number];
+    shape: string;
+    master: [number, number];
     engineKey: string;
     bundleError: string | null;
   },
 ): string => {
-  const configScript = `window.__REVIEW__ = ${escapeScriptJson({ res: opts.res, size: opts.size })};`;
+  const configScript = `window.__REVIEW__ = ${escapeScriptJson({ res: opts.res, size: opts.size, shape: opts.shape, master: opts.master })};`;
   let html = template.replace("/*__REVIEW_CONFIG__*/", configScript);
   if (opts.bundleError !== null) {
     const escaped = escapeHtml(opts.bundleError);
@@ -447,6 +449,8 @@ export const startServer = async (
         renderIndexHtml(indexTemplate, {
           res: o.res,
           size,
+          shape,
+          master: shapeSize(shape, "1080p"),
           engineKey: film ? film.engineKey : "",
           bundleError: bundle ? null : (error ?? "page bundle is not available"),
         }),

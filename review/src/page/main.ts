@@ -30,6 +30,8 @@ import { createView, type PickResult, type View } from "./view.ts";
 type ReviewConfig = {
   res: "preview" | "1080p";
   size: [number, number];
+  shape?: string; // the film's aspect ratio, such as "16:9"
+  master?: [number, number]; // the size of the 1080p final render for that shape
 };
 
 type ExactStatus = "exact" | "close" | "live" | "unsettled";
@@ -640,7 +642,13 @@ const updateHud = (): void => {
 
   if (elName && film) elName.textContent = formatTitleLine(film);
   if (elMove) elMove.textContent = "";
-  if (elRes) elRes.textContent = `${cfg.size[0]} x ${cfg.size[1]} (${cfg.res})`;
+  if (elRes) {
+    const shown = `${cfg.size[0]} x ${cfg.size[1]} (${cfg.res})`;
+    elRes.textContent =
+      cfg.shape && cfg.master
+        ? `${cfg.shape} · shown at ${shown} · final render ${cfg.master[0]} x ${cfg.master[1]}`
+        : shown;
+  }
   if (elTime) {
     const curS = playheadTime(state.frame);
     const durS = film ? film.timeline.durationS : 0;

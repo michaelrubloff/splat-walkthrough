@@ -35,6 +35,7 @@ test(
       const html = await htmlRes.text();
       assert.match(html, /window\.__REVIEW__\s*=\s*\{/);
       assert.match(html, /"size":\[640,360\]/);
+      assert.match(html, /"shape":"16:9","master":\[1920,1080\]/);
 
       const film = (await (await fetch(s.url + "/api/film")).json()) as {
         format: string;
