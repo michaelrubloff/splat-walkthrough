@@ -7,7 +7,7 @@
  * Room frame (src/scene.json): U along room.A and V along room.N, in meters from room.C. y is absolute world height
  * (the lowest floor is 0), not height above the floor underfoot. Plans: tools/roomplan.py; routes: tools/routefind.py.
  */
-import { at, type FxCue, type FxLook, type KeyOf, type Lean, type PortalKey, type WP } from "./room.ts";
+import { at, type FxCue, type FxLook, type Glide, type KeyOf, type Lean, type Move, type PortalKey, type WP } from "./room.ts";
 import type { LensMode, Shape } from "./shape.ts";
 import type { PortalLook } from "./track.ts";
 
@@ -38,6 +38,12 @@ export const LEANS: Lean[] = [];
 // Extra depth-of-field pupil (mm) while settling on a subject, e.g. to melt a poorly captured background ([dof]).
 export const PUPIL_BOOST_MM: Partial<Record<Target, number>> = {};
 export const BASE_SPEED = 0.55; // m/s
+
+// How the camera moves (src/room.ts Move). "walk" is the default. In a "glide" the lens rides the route at GLIDE.speed
+// with no stops on the way: `speed` on a waypoint and `dwell` on a middle waypoint are not used (the first and last
+// dwell hold the camera before it sets off and after it arrives), and there are no footsteps in the sound.
+export const MOVE: Move = "walk";
+export const GLIDE: Glide = { speed: 0.8, height: 1.5, ease: 0 };
 
 // Output shape (src/shape.ts): "16:9" (widescreen, default), "9:16" (vertical), "1:1" (square), or "4:5".
 // Every engine, check, subtitle layout, and branding composition reads this setting.

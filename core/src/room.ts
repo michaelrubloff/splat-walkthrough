@@ -39,6 +39,10 @@ export const wpPlace = (place: number | string, u: number, v: number, rest: Omit
 
 // Route waypoint (room frame). `dwell` = seconds standing there; `speed` = walking speed on the leg arriving at it.
 export type WP = { u: number; v: number; dwell?: number; speed?: number };
+// How the camera moves. "walk": a person filming on a phone. "glide": one constant speed along the route, no steps, no hand.
+export type Move = "walk" | "glide";
+// speed: m/s along the lens's own path; height: the lens above the floor, m; ease: seconds to reach speed and to lose it (0 = none)
+export type Glide = { speed: number; height: number; ease: number };
 // Anchors: ["arr", k] / ["dep", k] = arrival at / departure from the k-th stop.
 export type Anchor = ["arr" | "dep", number];
 // Gaze keyframe: at (anchor time + o) start turning toward `target`. dur = the shortest it may take; the model lengthens
