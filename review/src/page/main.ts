@@ -1,5 +1,5 @@
 import type { Mode } from "@project/phone.ts";
-import type { FilmDoc, Stale } from "../film-types.ts";
+import type { Background, FilmDoc, Stale } from "../film-types.ts";
 import type { NewNote, Note } from "../notesFormat.ts";
 import type { ChangeEvent } from "../watch.mts";
 import {
@@ -12,6 +12,13 @@ import {
   patchNote,
   removeNote,
 } from "./api.ts";
+import {
+  createBackgroundView,
+  type BackgroundUpdateKind,
+  type BackgroundView,
+  type LookMode,
+} from "./backgroundView.ts";
+import { cloneBackground, parseBackground, sameBackground } from "./color.ts";
 import { noteAt } from "./noteData.ts";
 import { createNotesView, type NotePoint, type NotesView } from "./notesView.ts";
 import { createPlayer, type Player } from "./player.ts";
@@ -49,6 +56,7 @@ export type ReviewState = {
   gl: string;
   updates: number;
   stale: Stale;
+  background: Background | null;
 };
 
 type ReviewHook = {
@@ -65,16 +73,22 @@ type ReviewHook = {
   addNote: (text: string, pixel?: [number, number]) => Promise<Note>;
   pick: (px: number, py: number) => Promise<PickResult | null>;
   events: () => ChangeEvent[];
+  setBackground: (bg: Background | null) => Promise<void>;
 };
 
-type SavedSession = {
+type StoredSession = {
   frame: number;
   loop: [number, number] | null;
-  look: "draft" | "final";
+  look: LookMode;
+  background: Background | null;
   muted: boolean;
   zoom: number;
   offsetS: number;
   wasPlaying: boolean;
+};
+
+type SavedSession = StoredSession & {
+  hasBackground: boolean;
 };
 
 type ReviewWindow = Window & {
@@ -121,7 +135,10 @@ const loadSavedSession = (): SavedSession | null => {
     ) {
       loop = [Math.round(parsed.loop[0]), Math.round(parsed.loop[1])];
     }
-    const look = parsed.look === "final" ? "final" : "draft";
+    const look: LookMode = parsed.look === "final" ? "final" : "draft";
+    const parsedBg = "background" in parsed ? parseBackground(parsed.background) : undefined;
+    const hasBackground = parsedBg !== undefined;
+    const background = hasBackground ? parsedBg : null;
     const mutedVal = parsed.muted === true;
     const zoom =
       typeof parsed.zoom === "number" && Number.isFinite(parsed.zoom) && parsed.zoom >= 1
@@ -132,7 +149,7 @@ const loadSavedSession = (): SavedSession | null => {
         ? parsed.offsetS
         : 0;
     const wasPlaying = parsed.wasPlaying === true;
-    return { frame, loop, look, muted: mutedVal, zoom, offsetS, wasPlaying };
+    return { frame, loop, look, background, hasBackground, muted: mutedVal, zoom, offsetS, wasPlaying };
   } catch {
     return null;
   }
@@ -151,7 +168,6 @@ const countReloads = (): number => {
 };
 
 const cfg: ReviewConfig = W.__REVIEW__ ?? { res: "preview", size: [640, 360] };
-const mode: Mode = "meter";
 
 const state: ReviewState = {
   ready: false,
@@ -167,6 +183,7 @@ const state: ReviewState = {
   gl: "",
   updates: 0,
   stale: emptyStale(),
+  background: null,
 };
 
 const elTopbar = document.querySelector<HTMLElement>("header.topbar");
@@ -260,6 +277,17 @@ if (btnEnd?.parentElement) {
   elTopbarRight.prepend(elReloadNotice);
 }
 
+const elBgControls = document.createElement("div");
+elBgControls.id = "bg-controls";
+elBgControls.className = "transport-group bg-controls";
+if (elTransport) {
+  if (elAudio && elAudio.parentElement === elTransport) {
+    elTransport.insertBefore(elBgControls, elAudio);
+  } else {
+    elTransport.appendChild(elBgControls);
+  }
+}
+
 const transportButtons = [
   btnHome,
   btnBackSec,
@@ -277,17 +305,21 @@ let view: View | null = null;
 let player: Player | null = null;
 let notes: Note[] = [];
 let softwareRenderer = false;
-let lookMode: "draft" | "final" = "draft";
+let lookMode: LookMode = "draft";
 let fatalError: string | null = null;
 let watchError: string | null = null;
 let reloading = false;
 let eventSourceStarted = false;
+
+const currentMode = (): Mode => (lookMode === "final" ? "final" : "meter");
 
 const eventHistory: ChangeEvent[] = [];
 let updateToastTimer: number | null = null;
 let notesFetchSeq = 0;
 
 let canvasFrame = -1;
+let renderVersion = 0;
+let canvasRenderVersion = -1;
 let drawInFlight = false;
 let currentDrawPromise: Promise<void> | null = null;
 let drawingExact = false;
@@ -360,10 +392,11 @@ const saveSessionAndReload = (): void => {
   const tlInfo = timeline.info();
   const ps = player ? player.state() : null;
   const curFrame = player ? (state.playing ? player.tick() : ps!.frame) : state.frame;
-  const saved: SavedSession = {
+  const saved: StoredSession = {
     frame: curFrame,
     loop: ps?.loop ? [ps.loop[0], ps.loop[1]] : state.loop ? [state.loop[0], state.loop[1]] : null,
     look: lookMode,
+    background: cloneBackground(state.background),
     muted,
     zoom: tlInfo.zoom,
     offsetS: tlInfo.offsetS,
@@ -641,6 +674,7 @@ const updateHud = (): void => {
   timeline.setLoop(state.loop);
   notesView.setPlayhead(state.frame);
   notesView.setReady(controlsReady);
+  bgView.setReady(controlsReady);
   updateSoundUi();
 };
 
@@ -736,10 +770,12 @@ const runExactDraw = async (
     return;
   }
   drawInFlight = true;
+  const drawVer = renderVersion;
   const run = (async () => {
     try {
-      const exact = resolvedExactStatus(await view.drawExact(target, mode));
+      const exact = resolvedExactStatus(await view.drawExact(target, currentMode()));
       canvasFrame = target;
+      canvasRenderVersion = drawVer;
       if (!state.playing && !pendingExact) {
         drawingExact = false;
         state.frame = target;
@@ -781,14 +817,16 @@ const requestExact = (target: number): Promise<void> => {
 const runLiveDraw = async (target: number): Promise<void> => {
   if (!view) return;
   drawInFlight = true;
+  const drawVer = renderVersion;
   const t0 = performance.now();
   const run = (async () => {
     try {
-      await view.drawLive(target, mode);
+      await view.drawLive(target, currentMode());
       const t1 = performance.now();
       liveDraws.push({ at: t1, totalMs: t1 - t0 });
       pruneLiveDraws(t1);
       canvasFrame = target;
+      canvasRenderVersion = drawVer;
       const sortErr = view.sortError();
       if (sortErr) {
         player?.pause();
@@ -850,7 +888,7 @@ const onAnimationFrame = (): void => {
   syncAudioDuringPlay(f, ps.loop);
   updateHud();
 
-  if (!drawInFlight && f !== canvasFrame) {
+  if (!drawInFlight && (f !== canvasFrame || canvasRenderVersion !== renderVersion)) {
     void runLiveDraw(f);
   }
   scheduleRaf();
@@ -907,7 +945,13 @@ const pausePlayback = async (): Promise<void> => {
   updateHud();
   scheduleFpsReset();
   const settledStatus: ExactStatus = softwareRenderer ? "close" : "exact";
-  if (!drawInFlight && !pendingExact && canvasFrame === ps.frame && state.exact === settledStatus) {
+  if (
+    !drawInFlight &&
+    !pendingExact &&
+    canvasFrame === ps.frame &&
+    canvasRenderVersion === renderVersion &&
+    state.exact === settledStatus
+  ) {
     drawingExact = false;
     updateHud();
     return;
@@ -1027,10 +1071,66 @@ const ensureExactFrame = async (targetFrame: number): Promise<void> => {
       pendingExact!.rejectors.push(reject);
     });
   }
-  if (canvasFrame !== targetFrame) {
+  if (canvasFrame !== targetFrame || canvasRenderVersion !== renderVersion) {
     await seekTo(targetFrame);
   }
 };
+
+const redrawCurrentFrame = async (): Promise<void> => {
+  if (!state.ready || fatalError !== null || !view || !player || !film) return;
+  canvasFrame = -1;
+  if (state.playing) {
+    updateHud();
+    scheduleRaf();
+    return;
+  }
+  drawingExact = true;
+  state.exact = "live";
+  updateHud();
+  await requestExact(state.frame);
+};
+
+const applyBackground = async (
+  bg: Background | null,
+  kind: BackgroundUpdateKind,
+): Promise<void> => {
+  const ready = requireReady();
+  const parsed = parseBackground(bg);
+  if (parsed === undefined) {
+    throw new Error("invalid background");
+  }
+  ready.view.setBackground(parsed);
+  state.background = cloneBackground(parsed);
+  bgView.setBackground(state.background, kind);
+  renderVersion += 1;
+  await redrawCurrentFrame();
+};
+
+const applyLook = async (nextLook: LookMode): Promise<void> => {
+  requireReady();
+  if (nextLook === lookMode) return;
+  lookMode = nextLook;
+  bgView.setLook(lookMode);
+  renderVersion += 1;
+  await redrawCurrentFrame();
+};
+
+const bgView: BackgroundView = createBackgroundView(elBgControls, {
+  onBackground: (bg, kind) => {
+    if (!state.ready || fatalError !== null) return;
+    retryBlockedAudio();
+    void applyBackground(bg, kind).catch((err) => {
+      showWatchError(oneLineError(err));
+    });
+  },
+  onLook: (nextLook) => {
+    if (!state.ready || fatalError !== null) return;
+    retryBlockedAudio();
+    void applyLook(nextLook).catch((err) => {
+      showError(err);
+    });
+  },
+});
 
 const saveNoteAtFrame = async (
   frame: number,
@@ -1271,6 +1371,10 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     if (e.repeat) return;
     openNoteEditor();
+  } else if (e.key === "b" || e.key === "B") {
+    e.preventDefault();
+    if (e.repeat) return;
+    bgView.flip();
   } else if (e.key === "Escape") {
     e.preventDefault();
     if (e.repeat) return;
@@ -1359,9 +1463,17 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
   if (reloading || fatalError !== null || !view || !player || !film) return;
 
   const prevSound = film.sound;
+  const prevBackground = film.background;
   film = nextFilm;
   state.stale = { ...nextFilm.stale };
   view.setFilm(nextFilm);
+  if (!sameBackground(prevBackground, nextFilm.background)) {
+    if (nextFilm.background === null || "color" in nextFilm.background) {
+      view.setBackground(nextFilm.background);
+      state.background = cloneBackground(nextFilm.background);
+      bgView.reset(state.background);
+    }
+  }
   player.setFrames(nextFilm.track.frames.length);
 
   const ps = player.state();
@@ -1386,6 +1498,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
   state.updates += 1;
   showUpdateToast(ev.ms);
 
+  renderVersion += 1;
   canvasFrame = -1;
   if (state.playing) {
     updateHud();
@@ -1506,6 +1619,7 @@ const init = async (): Promise<void> => {
     muted = saved.muted;
     lookMode = saved.look;
   }
+  bgView.setLook(lookMode);
 
   renderFlagsStrip();
   updateHud();
@@ -1614,12 +1728,31 @@ const init = async (): Promise<void> => {
     elSoftwareNotice.hidden = !softwareRenderer;
   }
 
-  const exact = resolvedExactStatus(await view.drawExact(state.frame, mode));
+  const initialBg = saved && saved.hasBackground ? saved.background : film.background;
+  bgView.reset(film.background);
+  try {
+    view.setBackground(initialBg);
+    state.background = cloneBackground(initialBg);
+    if (saved && saved.hasBackground && !sameBackground(film.background, initialBg)) {
+      bgView.setBackground(state.background, "choose");
+    } else {
+      bgView.reset(state.background);
+    }
+  } catch {
+    view.setBackground(null);
+    state.background = null;
+    bgView.reset(null);
+  }
+  bgView.setLook(lookMode);
+
+  const initDrawVer = renderVersion;
+  const exact = resolvedExactStatus(await view.drawExact(state.frame, currentMode()));
   // Read one pixel to force shader compilation and pipeline flush during startup.
   const gl = view.canvas.getContext("webgl2") ?? view.canvas.getContext("webgl");
   gl?.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
 
   canvasFrame = state.frame;
+  canvasRenderVersion = initDrawVer;
   state.exact = exact;
   state.playing = false;
   state.ready = true;
@@ -1644,6 +1777,7 @@ W.__review = {
     fpsLive: getFpsLive(),
     loop: state.loop ? [state.loop[0], state.loop[1]] : null,
     stale: { ...state.stale },
+    background: cloneBackground(state.background),
   }),
   seek: async (frame: number): Promise<void> => {
     await initPromise;
@@ -1732,4 +1866,8 @@ W.__review = {
     return ready.view.pick(state.frame, px, py);
   },
   events: (): ChangeEvent[] => eventHistory.map((ev) => ({ ...ev })),
+  setBackground: async (bg: Background | null): Promise<void> => {
+    await initPromise;
+    await applyBackground(bg, "choose");
+  },
 };

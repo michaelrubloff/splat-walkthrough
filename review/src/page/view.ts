@@ -4,6 +4,7 @@ import { GFX } from "@project/gfxItems.ts";
 import { buildGfx, type Gfx } from "@project/gfx.ts";
 import type { Background, FilmDoc, Vec3 } from "../film-types.ts";
 import { scanUrl } from "./api.ts";
+import { hexOf } from "./color.ts";
 import { rayOf, roomOf } from "./noteData.ts";
 import { createSortLoop } from "./sortLoop.ts";
 
@@ -53,7 +54,6 @@ export const createView = async (
 ): Promise<View> => {
   const [width, height] = size;
   let currentFilm = film;
-  let currentBg: Background | null = film.background;
 
   const engine = await getEngine({
     width,
@@ -66,6 +66,24 @@ export const createView = async (
     film: currentFilm.track.film,
     fx: currentFilm.track.fx,
   });
+
+  const applyBackground = (bg: Background | null): void => {
+    if (bg !== null && "sky" in bg) {
+      if (!currentFilm.supports.background) {
+        throw new Error("this project's picture code draws flat colors only");
+      }
+      // Sky drawing arrives in Task 16 once core/src/phone.ts has bgSky.
+      throw new Error("this project's picture code draws flat colors only");
+    }
+    engine.clear = bg === null ? 0x000000 : hexOf(bg.color);
+    if (currentFilm.supports.background || "bgSky" in engine) {
+      (engine as { bgSky?: unknown }).bgSky = undefined;
+    }
+  };
+
+  if (currentFilm.background === null || "color" in currentFilm.background) {
+    applyBackground(currentFilm.background);
+  }
 
   let gfx: Gfx | null = null;
   if (GFX.items.length > 0) {
@@ -174,8 +192,7 @@ export const createView = async (
     },
 
     setBackground: (bg: Background | null): void => {
-      currentBg = bg;
-      void currentBg;
+      applyBackground(bg);
     },
 
     pick: async (frame: number, px: number, py: number): Promise<PickResult | null> => {
