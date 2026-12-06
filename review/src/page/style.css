@@ -48,6 +48,10 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.meta:empty {
+  display: none;
+}
+
 .badge {
   display: inline-block;
   padding: 2px 8px;
@@ -65,6 +69,11 @@ body {
 .badge[data-status="exact"] {
   background: #1d3a2a;
   color: #8be0ad;
+}
+
+.badge[data-status="live"] {
+  background: #1c3147;
+  color: #8cc4f8;
 }
 
 .badge[data-status="unsettled"],
@@ -119,4 +128,69 @@ body {
   line-height: 1.5;
   white-space: pre-wrap;
   overflow: auto;
+}
+
+.transport {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 8px 14px;
+  background: #181b21;
+  border-top: 1px solid #262b35;
+}
+
+.transport-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.transport-readouts {
+  gap: 14px;
+}
+
+.btn {
+  padding: 4px 9px;
+  border: 1px solid #323946;
+  border-radius: 4px;
+  background: #232833;
+  color: #e6e9ef;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.btn:hover:not(:disabled) {
+  background: #2c3340;
+  border-color: #465063;
+}
+
+.btn:active:not(:disabled) {
+  background: #1d222b;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.btn-primary {
+  min-width: 56px;
+  background: #26486b;
+  border-color: #366494;
+  color: #f4f8fc;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: #2e5782;
+  border-color: #467cb5;
+}
+
+.sound-hint {
+  color: #f5c96b;
+  font-size: 12px;
 }

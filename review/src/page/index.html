@@ -13,7 +13,6 @@
         <span id="move-badge" class="badge"></span>
       </div>
       <div class="topbar-right">
-        <span id="frame-readout" class="meta">frame 0</span>
         <span id="res-badge" class="meta"></span>
         <span id="exact-badge" class="badge" data-status="loading">loading</span>
       </div>
@@ -22,6 +21,33 @@
       <div id="stage" class="stage"></div>
       <pre id="error-banner" class="error-banner" hidden></pre>
     </main>
+    <footer class="transport">
+      <div class="transport-group">
+        <button id="btn-home" type="button" class="btn" title="Start (Home)" disabled>|&lt;</button>
+        <button id="btn-back-sec" type="button" class="btn" title="Back 1 second (Shift+Left)" disabled>-1s</button>
+        <button id="btn-back-frame" type="button" class="btn" title="Previous frame (Left)" disabled>-1f</button>
+        <button id="btn-play" type="button" class="btn btn-primary" title="Play or pause (Space)" disabled>Play</button>
+        <button id="btn-fwd-frame" type="button" class="btn" title="Next frame (Right)" disabled>+1f</button>
+        <button id="btn-fwd-sec" type="button" class="btn" title="Forward 1 second (Shift+Right)" disabled>+1s</button>
+        <button id="btn-end" type="button" class="btn" title="End (End)" disabled>&gt;|</button>
+      </div>
+      <div class="transport-group">
+        <button id="btn-loop-in" type="button" class="btn" title="Set loop start (I)" disabled>In</button>
+        <button id="btn-loop-out" type="button" class="btn" title="Set loop end (O)" disabled>Out</button>
+        <button id="btn-loop-clear" type="button" class="btn" title="Clear loop (Escape)" disabled>Clear loop</button>
+        <span id="loop-readout" class="meta"></span>
+      </div>
+      <div class="transport-group transport-readouts">
+        <span id="time-readout" class="meta">0.00 / 0.00 s</span>
+        <span id="frame-readout" class="meta">frame 0</span>
+        <span id="fps-readout" class="meta">0 fps</span>
+      </div>
+      <div class="transport-group">
+        <button id="btn-mute" type="button" class="btn" disabled>no sound file</button>
+        <span id="sound-hint" class="sound-hint" hidden>click the picture to turn the sound on</span>
+      </div>
+      <audio id="film-audio" preload="auto"></audio>
+    </footer>
     <script>
       /*__REVIEW_CONFIG__*/
     </script>
