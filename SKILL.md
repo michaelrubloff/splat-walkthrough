@@ -290,8 +290,8 @@ Two kinds are supported, with every RGB channel from 0 to 1 (`scripts/fxcheck.mt
   be spoken, each line on its moment (`story.md` 7–8).
 - **Voice:** `tools/vo_eleven.py` (audition, then synth). Whisper-check every take `[whisper]`. Check any line
   the user flags with `accent.py` `[accent]`.
-- **Bed:** `tools/audio.py` for floor surfaces, footsteps and acoustics. Check it with `stepcheck.py` and
-  `bedcheck.py` `[steps-pitchless]` `[surface]` `[reverb]`.
+- **Bed:** `tools/audio.py` for floor surfaces, footsteps and acoustics. Check it with `stepcheck.py` (for a walk, not
+  a glide) and `bedcheck.py` `[steps-pitchless]` `[surface]` `[reverb]`.
 - **Mix and subtitles:** `tools/mixvo.py`, `subs.py`, then `mixcheck.py` `[dead-air]` `[sidechain-tail]`.
 - Send the share copy with burned-in subtitles, plus the `.srt`. Update `STATE.md` when the script is approved, and
   with every sound version sent.

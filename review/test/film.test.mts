@@ -219,6 +219,7 @@ test("a glide film says so, has no steps row, and its speed row is flat", { skip
 
     const speedRow = film.timeline.rows.find((r) => r.id === "speed");
     assert.equal(speedRow?.kind, "graph");
+    const targetSpeed = film.glide!.speed;
     for (const seg of moving) {
       const f0 = Math.ceil(seg.t0 * film.timeline.fps);
       const f1 = Math.floor(seg.t1 * film.timeline.fps);
@@ -227,6 +228,11 @@ test("a glide film says so, has no steps row, and its speed row is flat", { skip
       const min = Math.min(...vals);
       const max = Math.max(...vals);
       assert.equal(max - min < 0.005, true, `expected flat speed over [${f0}, ${f1}), got ${min}..${max}`);
+      assert.equal(
+        Math.abs(min - targetSpeed) < 0.01 && Math.abs(max - targetSpeed) < 0.01,
+        true,
+        `expected speed near ${targetSpeed} over [${f0}, ${f1}), got ${min}..${max}`,
+      );
     }
   } finally {
     cleanupDir(tmp);
