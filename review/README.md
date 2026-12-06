@@ -89,6 +89,37 @@ Mouse controls:
 - **Background and look controls:** pick a flat color swatch (black, white, gray, magenta), a custom color, or **Sky** (with **Top** and **Horizon** color inputs) to inspect edges and holes without reloading the scan; press `B` to flip between the last two choices. Click **Use for this film** to write the current background into `src/blocking.ts` (shows `saved to src/blocking.ts; meter the exposure again before a final render` on success), or **Note it** to pin a note at the playhead with `background` set and the text `background: <literal>`. The saved line names the type `Background`, so a film whose `src/blocking.ts` was written before backgrounds must import it from `./room.ts` (new films already do). On older projects where `film.supports.background` is `false`, flat colors still flip while **Sky** and **Use for this film** are disabled with `this project's picture code draws flat colors only` (and if the film's own `BACKGROUND` is a sky, the canvas draws black while `state().background` and the controls still show the film's sky with that reason beside it). Switch `Look` between `Draft` (meter mode: no exposure, sharpening or grain) and `Final` (with exposure, sharpening and grain).
 - **Notes panel:** click `Pin note` (or press `N`), optionally click `Click the picture to mark a spot` and click a point on the image, then save. `Copy notes for assistant` copies the same plain-text summary that `review.mts notes` prints.
 
+## Render
+
+Click **Render** at the right of the top bar to open the render panel. Projects whose engine is `unknown` disable the button with a reason.
+
+If focus, exposure, or sound is out of date, the panel shows the same warnings as the strip under the picture above the choices.
+
+### Choices and output files
+
+Each choice uses the frame size for the project's `SHAPE` (`core/src/shape.ts`), runs the engine's own `ENGINE.md` command (through `tools/prio.py` on Remotion when the project has it), and picks the next free version number so an existing file is never overwritten:
+
+- **Preview render:** draft render at preview size, written to `review/out/preview_v<N>.mp4`.
+- **Final render:** 1080p final master, written to `out/<project>_master_v<N>.mp4`.
+- **4K render:** plain native 4K master of the picture, written to `out/<project>_v<N>_master_4k.mp4`. YouTube packaging (`tools/youtube4k.py`) stays a command-line step.
+
+### Estimates and machine check
+
+Before starting, the panel checks this computer (GPU name and memory from `nvidia-smi` or macOS unified memory, system memory, CPU cores, and free disk space on the project's drive; any unavailable fact is marked unknown) and shows three estimates for each choice:
+
+- **Expected time:** frames times seconds per frame, shown as a range from the first source available:
+  1. Earlier render of the same choice on the same GPU in `review/out/render-history.json` (plus or minus 25%).
+  2. Earlier render of another choice on the same GPU, scaled by pixel count (plus or minus 50%).
+  3. Rule of thumb (0.12 s per 1080p frame with one browser, scaled by pixel count and concurrency; half to three times), marked `rough, no render has been timed on this computer yet`.
+- **Memory needed:** GPU memory (from the scan header's splat count and spherical-harmonics degree plus frame buffers, or the measured peak from `review/out/render-history.json` when an earlier render of the same choice was timed with `nvidia-smi`), system memory, and disk space (output file plus temporary frames).
+- **Verdict:** `Ready`, `Tight` (needs more than 80% of what is free now), `Not enough` (needs more than the computer has, or more disk than is free), or `Could not check` when a fact is unknown. `Tight` and `Could not check` leave **Start** enabled. `Not enough` changes **Start** to **Render anyway** and requires a second click.
+
+### Running, canceling, and finishing
+
+Clicking **Start** releases the scan from the browser's WebGL context first so GPU memory is free for the render, then runs one render at a time as a child process. While running, the panel shows a progress bar, frame count, elapsed time, time left from live progress, and **Cancel**. Canceling or stopping the server ends the whole process tree (`taskkill /T /F` on Windows, process group elsewhere) and removes any half-written output file.
+
+When a render finishes, the server appends a record to `review/out/render-history.json` (including the peak GPU memory measured above baseline when `nvidia-smi` is available). The panel displays the output path, **Show in folder**, and **Back to review** (which loads the scan again). If a render fails, the panel shows the last 20 lines of output and **Back to review**.
+
 ## What is measured and what is not
 
 - **Live playback vs paused frame:** During live playback, the window draws with the last finished splat sort while the next sort runs in the background, so the sort order can lag the camera by about a tenth of a second (the top-right badge reads `live`, and the transport bar shows `fps` and `sorts/s`). When playback pauses or you seek while paused, the window waits for the background sort to go idle and draws with the sort settled (`exact` on a GPU, `close` on a software renderer, or `not settled` if the sort still gave up after one retry).
@@ -266,7 +297,7 @@ The HTTP server binds `127.0.0.1` only. All responses to JSON and page routes se
 | `GET` / `HEAD /page.css` | Stylesheet (`200`). |
 | `GET /api/film` | Current `FilmDoc` JSON (`200`, or `500` JSON error if the film failed to build). |
 | `GET /api/state` | `{ engineKey, bundleHash, error }` describing the current server state (`200`). |
-| `GET /api/events` | Server-Sent Events stream (`200`, `text/event-stream`, 20 s keepalive comments). Data lines are JSON objects: `{ "type": "film", "engineKey", "bundleHash", "ms" }`, `{ "type": "error", "message" }`, or `{ "type": "notes" }`. |
+| `GET /api/events` | Server-Sent Events stream (`200`, `text/event-stream`, 20 s keepalive comments). Data lines are JSON objects: `{ "type": "film", "engineKey", "bundleHash", "ms" }`, `{ "type": "error", "message" }`, `{ "type": "notes" }`, or `{ "type": "render", "state" }`. |
 | `GET` / `HEAD /scan/<file>` | Streams `<project>/public/<file>` without Range support (`200`, or plain-text `404`). |
 | `GET` / `HEAD /media/<file>` | Streams `<project>/public/<file>` with HTTP `Range` support (`200`, `206`, `416`, or plain-text `404`) for audio scrubbing. |
 | `GET /api/notes` | Returns `{ notes: Note[] }` (`200`, or `500` JSON error if `review/notes.json` is damaged). |
@@ -275,12 +306,19 @@ The HTTP server binds `127.0.0.1` only. All responses to JSON and page routes se
 | `PATCH /api/notes/<id>` | Updates any subset of `{ text, status, reply }` on note `<id>`. Returns `200` with the updated `Note`, `400` on invalid fields, `404` if missing, `413` if over 64 KB, or `500` on storage/lock error. |
 | `DELETE /api/notes/<id>` | Deletes note `<id>` and its thumbnail file if present. Returns `204`, `404` if missing, or `500` on storage/lock error. |
 | `GET` / `HEAD /thumbs/<id>.jpg` | Streams `<project>/review/thumbs/<id>.jpg` (`200` `image/jpeg`, or plain-text `404`). |
+| `GET /api/render/plan` | Returns the render plan for `preview`, `final`, and `4k` along with machine facts (`200`, or `500` if the film did not build). |
+| `GET /api/render` | Returns the current render state: `idle`, `running`, `done`, or `failed` (`200`). |
+| `POST /api/render` | Starts a render for `{ "choice": "preview" \| "final" \| "4k", "force"?: true }`. Returns `202` with running state, `400` on invalid body or unknown engine, `409` if a render is already running or verdict is `not_enough` without `force: true`, or `500` if the film is unavailable. |
+| `DELETE /api/render` | Cancels an active render, kills its process tree, removes partial outputs, and returns `200` with `{ "status": "idle" }`. |
+| `POST /api/render/reveal` | Opens the folder containing the last finished render file in the system's file browser (`200`, or `404` if none has finished). Takes no path from the request. |
 
 ## What it writes into a project
 
 Everything the review window writes lives inside `<project>/review/`, with one explicit exception when you click **Use for this film**:
 
 - `review/out/film.json`: exported film document (written to a temporary file beside `film.json` and renamed into place).
+- `review/out/render-history.json`: timing, size, and measured GPU peak history appended after each finished render.
+- `review/out/preview_v<N>.mp4`: preview renders started from the Render panel (final and 4K masters are written to `out/` by each engine's render command).
 - `review/notes.json`: saved review notes (written to a temporary file beside `notes.json` and renamed into place).
 - `review/notes.lock`: temporary lock file created while updating `notes.json` and removed when the write finishes (a lock left by a crashed process is cleared after the 2 s wait).
 - `review/thumbs/<id>.jpg`: JPEG thumbnail saved with each note (320 px wide).

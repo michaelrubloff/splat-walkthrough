@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import * as projectFxlib from "@project/fxlib.ts";
-import { getEngine, renderFrame, type Mode } from "@project/phone.ts";
+import * as projectPhone from "@project/phone.ts";
+import { renderFrame, type Mode } from "@project/phone.ts";
 import { GFX } from "@project/gfxItems.ts";
 import { buildGfx, type Gfx } from "@project/gfx.ts";
 import type { Background, FilmDoc, Vec3 } from "../film-types.ts";
@@ -31,6 +32,8 @@ export type View = {
   setFilm: (film: FilmDoc) => void;
   setBackground: (bg: Background | null) => Promise<void>;
   pick: (frame: number, px: number, py: number) => Promise<PickResult | null>;
+  dispose: () => Promise<void>;
+  canReloadInPlace: boolean;
   canvas: HTMLCanvasElement;
   gl: string;
   softwareGpu: boolean;
@@ -56,7 +59,9 @@ export const createView = async (
   const [width, height] = size;
   let currentFilm = film;
 
-  const engine = await getEngine({
+  const makeEngine = projectPhone.createEngine ?? projectPhone.getEngine;
+  const canReloadInPlace = typeof projectPhone.createEngine === "function";
+  const engine = await makeEngine({
     width,
     height,
     host,
@@ -257,6 +262,57 @@ export const createView = async (
       });
     },
 
+    dispose: async (): Promise<void> => {
+      await enqueue(async () => {
+        if (useBackgroundSort) {
+          await sortLoop.idle();
+        }
+        try {
+          engine.spark.dispose?.();
+        } catch {
+          // ignore
+        }
+        try {
+          engine.portals?.behindRenderer?.dispose?.();
+          engine.portals?.dispose?.();
+        } catch {
+          // ignore
+        }
+        if (engine.layers) {
+          for (const group of engine.layers) {
+            for (const mesh of group) {
+              try {
+                (mesh as { dispose?: () => void }).dispose?.();
+              } catch {
+                // ignore
+              }
+            }
+          }
+        }
+        try {
+          engine.rtRef?.dispose();
+          engine.rtA?.dispose();
+          engine.passA?.mat.dispose();
+          engine.passB?.mat.dispose();
+        } catch {
+          // ignore
+        }
+        try {
+          engine.renderer.forceContextLoss();
+        } catch {
+          // ignore
+        }
+        try {
+          engine.renderer.dispose();
+        } catch {
+          // ignore
+        }
+        engine.renderer.domElement.remove();
+        await new Promise<void>((res) => window.setTimeout(res, 50));
+      });
+    },
+
+    canReloadInPlace,
     canvas: engine.renderer.domElement,
     gl: engine.glRenderer,
     softwareGpu: engine.softwareGpu,

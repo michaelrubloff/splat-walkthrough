@@ -41,9 +41,16 @@ declare module "@project/phone.ts" {
     renderer: THREE.WebGLRenderer;
     glRenderer: string;
     softwareGpu: boolean;
-    spark: { update: (o: { scene: THREE.Scene; camera: THREE.Camera }) => Promise<unknown> };
+    spark: {
+      update: (o: { scene: THREE.Scene; camera: THREE.Camera }) => Promise<unknown>;
+      dispose?: () => void;
+    };
     scene: THREE.Scene;
     refCam: THREE.PerspectiveCamera;
+    rtRef?: THREE.WebGLRenderTarget;
+    rtA?: THREE.WebGLRenderTarget;
+    passA?: { scene: THREE.Scene; mat: THREE.ShaderMaterial };
+    passB?: { scene: THREE.Scene; mat: THREE.ShaderMaterial };
     cam: PhoneCam;
     clear: number;
     noDof: boolean;
@@ -52,11 +59,12 @@ declare module "@project/phone.ts" {
     sortGaveUp: number;
     layers?: unknown[][];
     film?: FilmDef;
-    portals?: unknown;
+    portals?: { dispose?: () => void; behindRenderer?: { dispose?: () => void } };
     skyQuad?: (cam: THREE.PerspectiveCamera, sky: { top: THREE.Color; low: THREE.Color }) => void;
     bgSky?: { top: THREE.Color; low: THREE.Color };
   };
 
+  export const createEngine: ((o: EngineOptions) => Promise<Engine>) | undefined;
   export const getEngine: (o: EngineOptions) => Promise<Engine>;
   export const renderFrame: (
     e: Engine,

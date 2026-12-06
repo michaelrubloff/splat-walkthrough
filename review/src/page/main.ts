@@ -1,6 +1,7 @@
 import type { Mode } from "@project/phone.ts";
 import type { Background, FilmDoc, Stale } from "../film-types.ts";
 import type { NewNote, Note } from "../notesFormat.ts";
+import type { RenderPanelState } from "../render-types.ts";
 import type { ChangeEvent } from "../watch.mts";
 import {
   checkScan,
@@ -24,6 +25,7 @@ import { cloneBackground, literalOf, parseBackground, sameBackground } from "./c
 import { noteAt } from "./noteData.ts";
 import { createNotesView, type NotePoint, type NotesView } from "./notesView.ts";
 import { createPlayer, type Player } from "./player.ts";
+import { createRenderView, type RenderView, type RenderViewApi } from "./renderView.ts";
 import { createTimeline, type TimelineInfo, type TimelineView } from "./timelineView.ts";
 import { createView, type PickResult, type View } from "./view.ts";
 
@@ -61,6 +63,7 @@ export type ReviewState = {
   updates: number;
   stale: Stale;
   background: Background | null;
+  render: RenderPanelState;
 };
 
 type ReviewHook = {
@@ -78,6 +81,7 @@ type ReviewHook = {
   pick: (px: number, py: number) => Promise<PickResult | null>;
   events: () => ChangeEvent[];
   setBackground: (bg: Background | null) => Promise<void>;
+  render: RenderViewApi;
 };
 
 type StoredSession = {
@@ -191,6 +195,15 @@ const state: ReviewState = {
   updates: 0,
   stale: emptyStale(),
   background: null,
+  render: {
+    open: false,
+    loading: false,
+    scanReleased: false,
+    plan: null,
+    render: { status: "idle" },
+    armedForceChoice: null,
+    error: null,
+  },
 };
 
 const elTopbar = document.querySelector<HTMLElement>("header.topbar");
@@ -700,6 +713,7 @@ const updateHud = (): void => {
   notesView.setPlayhead(state.frame);
   notesView.setReady(controlsReady);
   bgView.setReady(controlsReady);
+  renderView.setReady(controlsReady);
   updateSoundUi();
 };
 
@@ -1427,6 +1441,13 @@ window.addEventListener("click", (e) => {
 });
 
 window.addEventListener("keydown", (e) => {
+  if (renderView.isOpen()) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (!e.repeat) renderView.handleEscape();
+    }
+    return;
+  }
   if (isEditableTarget(e.target)) {
     if (!(isColorInput(e.target) && (e.key === "b" || e.key === "B"))) return;
   }
@@ -1537,6 +1558,18 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
   if (reloading) return;
 
   if (fatalError !== null || !state.ready || !view || !player || !film) {
+    if (renderView.state().scanReleased) {
+      try {
+        const nextFilm = await fetchFilm();
+        film = nextFilm;
+        state.stale = { ...nextFilm.stale };
+        renderView.setFilm(nextFilm);
+        renderFlagsStrip();
+      } catch {
+        // ignore while scan is released for render
+      }
+      return;
+    }
     saveSessionAndReload();
     return;
   }
@@ -1626,6 +1659,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     timeline.setPlayhead(state.frame);
     timeline.setLoop(state.loop);
     notesView.setFilm(nextFilm);
+    renderView.setFilm(nextFilm);
     if (nextFilm.sound !== prevSound) {
       syncSoundElement(nextFilm.sound, state.frame);
     }
@@ -1757,9 +1791,106 @@ const connectEvents = (): void => {
       }
     } else if (parsed.type === "notes") {
       refreshNotesFromServer();
+    } else if (parsed.type === "render") {
+      renderView.applyServerState(parsed.state);
     }
   };
 };
+
+let canReloadViewInPlace = true;
+const elRenderPanel = document.createElement("div");
+elRenderPanel.id = "render-panel";
+elRenderPanel.className = "render-panel";
+elRenderPanel.hidden = true;
+document.body.appendChild(elRenderPanel);
+
+const mountScanView = async (activeFilm: FilmDoc, initialBg: Background | null, fromSaved: boolean): Promise<void> => {
+  if (!elStage) throw new Error("page is missing the #stage element");
+  view = await createView(elStage, activeFilm, cfg.size);
+  canReloadViewInPlace = view.canReloadInPlace;
+  state.gl = view.gl;
+  softwareRenderer = isSoftwareRenderer(view);
+  if (elSoftwareNotice) {
+    elSoftwareNotice.hidden = !softwareRenderer;
+  }
+
+  bgView.setSupportsBackground(activeFilm.supports.background);
+  if (initialBg !== null && "sky" in initialBg && !activeFilm.supports.background) {
+    await view.setBackground(null);
+    state.background = cloneBackground(initialBg);
+    bgView.reset(state.background);
+  } else {
+    await view.setBackground(initialBg);
+    state.background = cloneBackground(initialBg);
+    if (fromSaved && !sameBackground(activeFilm.background, initialBg)) {
+      bgView.reset(activeFilm.background);
+      bgView.setBackground(state.background, "choose");
+    } else {
+      bgView.reset(state.background);
+    }
+  }
+  bgView.setLook(lookMode);
+
+  const initDrawVer = renderVersion;
+  const exact = resolvedExactStatus(await view.drawExact(state.frame, currentMode()));
+  const gl = view.canvas.getContext("webgl2") ?? view.canvas.getContext("webgl");
+  gl?.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+
+  canvasFrame = state.frame;
+  canvasRenderVersion = initDrawVer;
+  state.exact = exact;
+  state.playing = false;
+  state.ready = true;
+};
+
+const releaseScanForRender = async (): Promise<void> => {
+  cancelRaf();
+  stopAudio();
+  if (player) player.pause();
+  state.playing = false;
+  drawingExact = false;
+  cancelPendingExact();
+  while (drawInFlight || currentDrawPromise !== null) {
+    const activeDraw = currentDrawPromise;
+    if (activeDraw) {
+      await activeDraw.catch(() => {});
+    } else {
+      break;
+    }
+  }
+  const activeView = view;
+  view = null;
+  state.ready = false;
+  canvasFrame = -1;
+  if (activeView) {
+    await activeView.dispose();
+  }
+  updateHud();
+};
+
+const reloadScanAfterRender = async (): Promise<void> => {
+  if (!film) {
+    saveSessionAndReload();
+    return;
+  }
+  if (!canReloadViewInPlace) {
+    saveSessionAndReload();
+    return;
+  }
+  await mountScanView(film, state.background, false);
+  clearError();
+  updateHud();
+};
+
+const renderView: RenderView = createRenderView({
+  button: document.getElementById("btn-render") as HTMLButtonElement | null,
+  panel: elRenderPanel,
+  onReleaseScan: releaseScanForRender,
+  onReloadScan: reloadScanAfterRender,
+  onStateChange: () => {
+    state.render = renderView.state();
+  },
+});
 
 const init = async (): Promise<void> => {
   const saved = loadSavedSession();
@@ -1842,6 +1973,7 @@ const init = async (): Promise<void> => {
   timeline.setPlayhead(state.frame);
   timeline.setLoop(state.loop);
   notesView.setFilm(film);
+  renderView.setFilm(film);
   try {
     syncNotes(await fetchNotes());
   } catch {
@@ -1852,6 +1984,17 @@ const init = async (): Promise<void> => {
 
   syncSoundElement(film.sound, state.frame);
   updateHud();
+
+  const renderRunningOnLoad = await renderView.syncOnLoad();
+  if (renderRunningOnLoad) {
+    const deferredWatchError = pendingWatchError ?? initialWatchError;
+    pendingWatchError = null;
+    if (deferredWatchError) {
+      showWatchError(deferredWatchError);
+    }
+    updateHud();
+    return;
+  }
 
   const hasScan = await checkScan("scene.ply");
   if (!hasScan) {
@@ -1869,42 +2012,8 @@ const init = async (): Promise<void> => {
     }
   }
 
-  view = await createView(elStage, film, cfg.size);
-  state.gl = view.gl;
-  softwareRenderer = isSoftwareRenderer(view);
-  if (elSoftwareNotice) {
-    elSoftwareNotice.hidden = !softwareRenderer;
-  }
-
-  bgView.setSupportsBackground(film.supports.background);
   const initialBg = saved && saved.hasBackground ? saved.background : film.background;
-  if (initialBg !== null && "sky" in initialBg && !film.supports.background) {
-    await view.setBackground(null);
-    state.background = cloneBackground(initialBg);
-    bgView.reset(state.background);
-  } else {
-    await view.setBackground(initialBg);
-    state.background = cloneBackground(initialBg);
-    if (saved && saved.hasBackground && !sameBackground(film.background, initialBg)) {
-      bgView.reset(film.background);
-      bgView.setBackground(state.background, "choose");
-    } else {
-      bgView.reset(state.background);
-    }
-  }
-  bgView.setLook(lookMode);
-
-  const initDrawVer = renderVersion;
-  const exact = resolvedExactStatus(await view.drawExact(state.frame, currentMode()));
-  // Read one pixel to force shader compilation and pipeline flush during startup.
-  const gl = view.canvas.getContext("webgl2") ?? view.canvas.getContext("webgl");
-  gl?.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
-
-  canvasFrame = state.frame;
-  canvasRenderVersion = initDrawVer;
-  state.exact = exact;
-  state.playing = false;
-  state.ready = true;
+  await mountScanView(film, initialBg, Boolean(saved && saved.hasBackground));
   clearError();
   const deferredWatchError = pendingWatchError ?? initialWatchError;
   pendingWatchError = null;
@@ -1929,6 +2038,7 @@ W.__review = {
     loop: state.loop ? [state.loop[0], state.loop[1]] : null,
     stale: { ...state.stale },
     background: cloneBackground(state.background),
+    render: renderView.state(),
   }),
   seek: async (frame: number): Promise<void> => {
     await initPromise;
@@ -2021,4 +2131,5 @@ W.__review = {
     await initPromise;
     await applyBackground(bg, "choose");
   },
+  render: renderView.api,
 };
