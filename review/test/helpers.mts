@@ -1,0 +1,115 @@
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmdirSync,
+  symlinkSync,
+  unlinkSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const TEST_PROJECT: string | undefined = process.env.REVIEW_TEST_PROJECT || undefined;
+export const TEST_GLIDE: string | undefined = process.env.REVIEW_TEST_GLIDE || undefined;
+
+const LINK_DIRS = new Set(["node_modules", "public"]);
+const SKIP_DIRS = new Set(["out", "hyperframes", "tts"]);
+
+/** Remove a tempProject copy without ever following junctions or symlinks into the donor project. */
+export const removeTempProject = (dir: string): void => {
+  if (!existsSync(dir)) return;
+  const st = lstatSync(dir);
+  if (st.isSymbolicLink()) {
+    unlinkSync(dir);
+    return;
+  }
+  if (!st.isDirectory()) {
+    unlinkSync(dir);
+    return;
+  }
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isSymbolicLink() || lstatSync(full).isSymbolicLink()) {
+      unlinkSync(full);
+    } else if (entry.isDirectory()) {
+      removeTempProject(full);
+    } else {
+      unlinkSync(full);
+    }
+  }
+  rmdirSync(dir);
+};
+
+/**
+ * Make a cheap working copy of a project: everything is copied except node_modules and public
+ * (directory junctions to the original's) and out/, hyperframes/, tts/ and .venv* (left out).
+ */
+export const tempProject = (
+  from: string,
+  opts?: { name?: string; into?: string; drop?: string[] },
+): string => {
+  const srcRoot = resolve(from);
+  const parent = opts?.into ? resolve(opts.into) : tmpdir();
+  mkdirSync(parent, { recursive: true });
+
+  let dest: string;
+  if (opts?.name && opts?.into) {
+    dest = join(parent, opts.name);
+    if (existsSync(dest)) {
+      throw new Error(`tempProject: destination already exists: ${dest}`);
+    }
+    mkdirSync(dest, { recursive: true });
+  } else {
+    const prefix = opts?.name ? `${opts.name}-` : "review-proj-";
+    dest = mkdtempSync(join(parent, prefix));
+  }
+
+  try {
+    for (const entry of readdirSync(srcRoot, { withFileTypes: true })) {
+      const name = entry.name;
+      if (SKIP_DIRS.has(name) || name.startsWith(".venv")) continue;
+      const srcPath = join(srcRoot, name);
+      const destPath = join(dest, name);
+      if (LINK_DIRS.has(name)) {
+        symlinkSync(srcPath, destPath, "junction");
+      } else if (entry.isSymbolicLink()) {
+        continue;
+      } else if (entry.isDirectory()) {
+        cpSync(srcPath, destPath, { recursive: true, verbatimSymlinks: true });
+      } else {
+        cpSync(srcPath, destPath);
+      }
+    }
+
+    for (const rel of opts?.drop ?? []) {
+      const target = resolve(dest, rel);
+      if (existsSync(target)) removeTempProject(target);
+    }
+  } catch (err) {
+    removeTempProject(dest);
+    throw err;
+  }
+
+  return dest;
+};
+
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  const a = resolve(process.argv[1]);
+  const b = resolve(fileURLToPath(import.meta.url));
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+})();
+
+if (isMain) {
+  const [project, name, into] = process.argv.slice(2);
+  if (!project || !name) {
+    console.error("usage: node review/test/helpers.mts <project> <name> [parent folder]");
+    process.exit(1);
+  }
+  const dir = tempProject(project, into ? { name, into } : { name });
+  console.log(dir);
+}
