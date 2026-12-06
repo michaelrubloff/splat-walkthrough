@@ -55,6 +55,7 @@ type TimelineToolOutput = {
   looks: TimelineToolLook[];
   perFrame: TimelineToolPerFrame[];
   subjects: TimelineToolSubject[];
+  glide?: { speed: number; height: number; ease: number };
 };
 
 type MotionModule = Motion & {
@@ -470,6 +471,11 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     )
     .digest("hex");
 
+  const glide =
+    move === "glide" && tl.glide
+      ? { speed: tl.glide.speed, height: tl.glide.height, ease: tl.glide.ease }
+      : undefined;
+
   return {
     format: "splat-walkthrough-film",
     version: 1,
@@ -477,6 +483,7 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     project: { name: projectName, engine: detectEngine(root) },
     track,
     move,
+    ...(glide !== undefined ? { glide } : {}),
     background,
     supports: { background: supportsBackground },
     room,

@@ -2,6 +2,7 @@ import type { Track } from "../../core/src/track.ts";
 
 export type Vec3 = [number, number, number];
 export type Background = { color: Vec3 } | { sky: { top: Vec3; low: Vec3 } };
+export type GlideSettings = { speed: number; height: number; ease: number };
 export type Segment = { t0: number; t1: number; label: string; detail?: string };
 export type Mark = { t: number; label: string };
 export type TimelineRow =
@@ -16,6 +17,7 @@ export type FilmDoc = {
   project: { name: string; engine: "remotion" | "hyperframes" | "playcanvas" | "unknown" };
   track: Track; // exactly what scripts/export-track.mts writes
   move: "walk" | "glide";
+  glide?: GlideSettings;
   background: Background | null;
   supports: { background: boolean };
   room: { C: [number, number]; A: [number, number]; N: [number, number] };

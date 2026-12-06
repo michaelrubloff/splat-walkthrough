@@ -63,3 +63,10 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
   floor-aware tools) was copied to all three and compared with `md5sum`; only blocking, brand.json, vo.py and cues.json
   differ. This is the case for a shared tools package (projects.md backlog).
   - *Enforced: habit.*
+- **[glide] A glide holds one speed along the lens path, skips footsteps, and should not double back at a hairpin.** Glide mode checks on a 14.1 m route, 5 December 2026.
+  - Measured on a 0.5 m/s glide: `glidecheck.mts` reported speed 0.499600 to 0.500112 m/s, height error 0.000000 m, roll 0, and 1243 frames (41.45 s) against 1816 frames (60.53 s) for the same route walked. At 0.2 m/s the length check was 0.0002 s off; at 5 m/s speed stayed 4.979513 to 5.000129 m/s.
+  - On a route that turns back on itself (a hairpin at a waypoint), the straight-line distance between two frames dropped to 0.102 m/s for one frame pair at 0.5 m/s even though the lens kept its speed along the path. `glidecheck.mts` measures such frames along the path and prints a note, and because a glide reverses direction at full speed there, a glide route should not double back.
+  - `ease: 0` starts and ends at full speed (2.14 m/s^2 for one frame), which `turncheck.py` and preflight's `[stops]` print as a note on a glide and do not fail. A lean (`LEANS`) still moves the lens off the route (0.060 m of extra path on the test film); the speed check leaves those frames out.
+  - The glide film ran through `audio.py` (room bed with no footsteps), `qa.py`, preflight (0 fail, 0 warn after `afdepth.py`), a 1243-frame preview render with every sort settled, and `vidqa.py` (passed). Walk films stay bit-for-bit unchanged: the timeline, camera track, 11 PNG frames, and `ambience.wav` kept the same SHA-256 before and after.
+  - Rule: choose glide with the user for its own reason (`story.md` 2), avoid hairpin reversals on the route, skip `stepcheck.py`, and run `node scripts/glidecheck.mts`.
+  - *Enforced: `scripts/glidecheck.mts`, `preflight.py`.*

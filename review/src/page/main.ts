@@ -619,12 +619,21 @@ const scheduleFpsReset = (): void => {
   }, TIMING_WINDOW_MS + 50);
 };
 
+const formatTitleLine = (f: FilmDoc): string => {
+  if (f.move === "glide") {
+    return f.glide
+      ? `${f.project.name} \u00b7 glide ${f.glide.speed.toFixed(2)} m/s at ${f.glide.height.toFixed(2)} m`
+      : `${f.project.name} \u00b7 glide`;
+  }
+  return `${f.project.name} \u00b7 walk`;
+};
+
 const updateHud = (): void => {
   const fpsNow = getFpsLive();
   state.fpsLive = fpsNow;
 
-  if (elName && film) elName.textContent = film.project.name;
-  if (elMove && film) elMove.textContent = film.move;
+  if (elName && film) elName.textContent = formatTitleLine(film);
+  if (elMove) elMove.textContent = "";
   if (elRes) elRes.textContent = `${cfg.size[0]} x ${cfg.size[1]} (${cfg.res})`;
   if (elTime) {
     const curS = playheadTime(state.frame);

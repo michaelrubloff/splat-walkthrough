@@ -49,6 +49,7 @@ message names a tag you have not read (`[pixel-radius]`), find it in `lessons.md
 | Setup (Stage 0) | Stage 0; the project's `ENGINE.md` and `TOOLS.md`. `INSTALL-*.md` or `MAC.md` only if the machine is not set up. |
 | Survey (Stage 1) | Stage 1; `TOOLS.md` "Stage 1"; the lessons `[distance]` `[garbled-text]` `[reflections]` `[frozen-people]` `[ply-copy]`. |
 | Planning the walk (Stage 2) | `story.md`; the README's Scene notes; Stage 2; `lessons/walk.md`; `TOOLS.md` "Stage 2". |
+| Glide (constant-speed move) | `story.md` 2; "Glide: one constant speed" below; `lessons/review.md` (`[glide]`). |
 | Motion preview and the user's notes | `lessons/review.md`, `lessons/rendering.md`; for each note, its row in `diagnose.md` and the tag it names. |
 | Review window (route check or notes) | `review/README.md`. |
 | Sound (Stage 3) | Stage 3; `lessons/sound.md`; `TOOLS.md` "Stage 3". |
@@ -241,6 +242,24 @@ Output: `src/scene.json` (capture → world in meters, +Y up, floor at y = 0, le
   share copy is the same film compressed under 30 MiB, for review only.
 - Update `STATE.md` with every version sent and every answer (Working habits).
 - Lock the motion before any sound work `[motion-first]`.
+
+## Glide: one constant speed
+A glide moves the lens along the route at one steady speed, at a fixed height above a smoothed floor, with zero roll
+and no gait, hand wander, tremor, or record taps. Use it only when the film calls for a steady track rather than a
+person walking (`story.md` 2).
+
+Set two lines in `src/blocking.ts`:
+
+    export const MOVE: Move = "glide";
+    export const GLIDE: Glide = { speed: 0.5, height: 1.5, ease: 0 };
+
+`speed` is meters per second along the lens path, `height` is meters above the smoothed floor, and `ease` is seconds to
+ramp up at the start and down at the end (`0` starts and stops at full speed). `BASE_SPEED`, `speed` on any waypoint,
+and `dwell` on middle waypoints are not used: the camera passes through middle waypoints at full speed, while the first
+and last `dwell` still hold before departure and after arrival. `LOOKS` and `LEANS` still apply (leans move the lens
+off the route, and a route that doubles back at a waypoint reverses direction at full speed, so avoid hairpins). In
+Stage 3, `tools/audio.py` writes the room bed with no footsteps and no phone taps (skip `stepcheck.py`). After
+exporting the timeline, check the glide with `node scripts/glidecheck.mts` (`[glide]`; `preflight.py` runs it too).
 
 ## Stage 3: Voiceover, sound bed and subtitles (gate: the user approves the sound)
 - **Script:** a document the user can open and comment on (a shared doc, or a Markdown file), with every claim

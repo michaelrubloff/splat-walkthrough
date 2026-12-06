@@ -5,10 +5,11 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { FilmDoc } from "../src/film-types.ts";
-import { TEST_PROJECT, removeTempProject, tempProject } from "./helpers.mts";
+import { TEST_GLIDE, TEST_PROJECT, removeTempProject, tempProject } from "./helpers.mts";
 
 const REVIEW_CLI = resolve(import.meta.dirname, "..", "review.mts");
 const skipMsg = TEST_PROJECT ? undefined : "set REVIEW_TEST_PROJECT to a project folder";
+const glideSkipMsg = TEST_GLIDE ? undefined : "set REVIEW_TEST_GLIDE to a glide project folder";
 
 const runExport = (projectDir: string, outFile?: string) => {
   const args = [REVIEW_CLI, "export", projectDir];
@@ -166,4 +167,45 @@ test("tempProject rejects drop entries into linked directories or outside the co
   assert.throws(() => tempProject(TEST_PROJECT!, { drop: ["node_modules/three"] }), /node_modules/);
   assert.throws(() => tempProject(TEST_PROJECT!, { drop: ["../outside.txt"] }), /escapes/);
   assert.equal(existsSync(join(TEST_PROJECT!, "public", "scene.ply")), true);
+});
+
+test("a glide film says so, has no steps row, and its speed row is flat", { skip: glideSkipMsg }, () => {
+  const tmp = mkdtempSync(join(tmpdir(), "review-film-glide-"));
+  try {
+    const filmOut = join(tmp, "film.json");
+    const film = exportFilm(TEST_GLIDE!, filmOut);
+    assert.equal(film.move, "glide");
+    assert.deepEqual(film.glide, { speed: 0.5, height: 1.5, ease: 0 });
+    assert.equal(
+      film.timeline.rows.some((r) => r.id === "steps"),
+      false,
+    );
+
+    const walk = film.timeline.rows.find((r) => r.id === "walk");
+    assert.equal(walk?.kind, "segments");
+    const middle = walk.segments.slice(1, -1);
+    const moving = middle.filter((s) => s.t1 > s.t0);
+    assert.equal(moving.length > 0, true);
+    for (const seg of middle) {
+      if (seg.t1 === seg.t0) {
+        assert.match(seg.label, /^stop /);
+      } else {
+        assert.equal(seg.label.startsWith("glide"), true, `expected glide segment, got ${seg.label}`);
+      }
+    }
+
+    const speedRow = film.timeline.rows.find((r) => r.id === "speed");
+    assert.equal(speedRow?.kind, "graph");
+    for (const seg of moving) {
+      const f0 = Math.ceil(seg.t0 * film.timeline.fps);
+      const f1 = Math.floor(seg.t1 * film.timeline.fps);
+      const vals = speedRow.values.slice(f0, f1);
+      assert.equal(vals.length > 0, true);
+      const min = Math.min(...vals);
+      const max = Math.max(...vals);
+      assert.equal(max - min < 0.005, true, `expected flat speed over [${f0}, ${f1}), got ${min}..${max}`);
+    }
+  } finally {
+    cleanupDir(tmp);
+  }
 });

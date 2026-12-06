@@ -68,6 +68,7 @@ and the topic files are replaced by updates.
 - [option-values] A tool's option value is not a positional argument.
 - [shared-skill] Other sessions may be working in the skill.
 - [multi-film] Several films from one capture: the shared files stay identical.
+- [glide] A glide holds one speed along the lens path, skips footsteps, and should not double back at a hairpin.
 
 ### `lessons/rendering.md`: rendering, color and capture artifacts
 - [colorspace] Remotion 4 renders untagged BT.601 by default.
