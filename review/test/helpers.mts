@@ -12,9 +12,21 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { NewNote } from "../src/notes.mts";
 
 export const TEST_PROJECT: string | undefined = process.env.REVIEW_TEST_PROJECT || undefined;
 export const TEST_GLIDE: string | undefined = process.env.REVIEW_TEST_GLIDE || undefined;
+
+export const SAMPLE_NOTE: NewNote = {
+  t: 13.4,
+  frame: 402,
+  text: "look left sooner",
+  where: { u: -2.1, v: 5.2, y: 3.4, place: 0, world: [4.1, 3.4, -7.7] },
+  looking: { yawDeg: 172, pitchDeg: -8, target: "below" },
+  active: { walk: "walk 1.50 m/s", effects: ["snow"], graphics: ["ticker"], speed: 1.5 },
+  point: { u: 1.6, v: 5.3, y: 1.0, world: [1.2, 1.0, -3.3] },
+  background: null,
+};
 
 const LINK_DIRS = new Set(["node_modules", "public"]);
 const SKIP_DIRS = new Set(["out", "hyperframes", "tts"]);

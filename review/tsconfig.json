@@ -15,5 +15,5 @@
       "@sparkjsdev/spark": ["./node_modules/@sparkjsdev/spark/dist/types/index.d.ts"]
     }
   },
-  "include": ["src", "test"]
+  "include": ["src", "test", "review.mts"]
 }

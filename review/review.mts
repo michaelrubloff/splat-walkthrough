@@ -6,7 +6,15 @@ const args = process.argv.slice(2);
 const cmd = args[0];
 
 const usage = (): never => {
-  console.error("usage: node review/review.mts export [project] [--out <file>]");
+  console.error(
+    [
+      "usage:",
+      "  node review/review.mts export [project] [--out <file>]",
+      "  node review/review.mts notes [project] [--all] [--json]",
+      '  node review/review.mts notes [project] --done <id> "<reply>"',
+      "  node review/review.mts notes [project] --reopen <id>",
+    ].join("\n"),
+  );
   process.exit(1);
 };
 
@@ -50,9 +58,96 @@ const runExport = async (rest: string[]): Promise<void> => {
   );
 };
 
+const parseNoteId = (raw: string | undefined, flag: string): number => {
+  if (!raw || !/^\d+$/.test(raw) || Number(raw) < 1) {
+    console.error(`notes: ${flag} requires a positive note id`);
+    process.exit(1);
+  }
+  return Number(raw);
+};
+
+const runNotes = async (rest: string[]): Promise<void> => {
+  let projectDir: string | undefined;
+  let all = false;
+  let asJson = false;
+  let doneId: number | undefined;
+  let doneReply: string | undefined;
+  let reopenId: number | undefined;
+
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (a === "--all") {
+      all = true;
+    } else if (a === "--json") {
+      asJson = true;
+    } else if (a === "--done") {
+      doneId = parseNoteId(rest[++i], "--done");
+      const next = rest[i + 1];
+      if (next !== undefined && !next.startsWith("-")) {
+        doneReply = rest[++i];
+      }
+    } else if (a === "--reopen") {
+      reopenId = parseNoteId(rest[++i], "--reopen");
+    } else if (a.startsWith("-")) {
+      console.error(`notes: unknown option ${a}`);
+      process.exit(1);
+    } else if (projectDir === undefined) {
+      projectDir = a;
+    } else {
+      console.error(`notes: unexpected argument ${a}`);
+      process.exit(1);
+    }
+  }
+
+  if (doneId !== undefined && reopenId !== undefined) {
+    console.error("notes: use either --done or --reopen, not both");
+    process.exit(1);
+  }
+
+  const target = resolve(projectDir ?? process.cwd());
+  const { formatNotes, loadNotes, updateNote } = await import("./src/notes.mts");
+
+  if (doneId !== undefined) {
+    const patch =
+      doneReply !== undefined
+        ? { status: "done" as const, reply: doneReply.length > 0 ? doneReply : null }
+        : { status: "done" as const };
+    const updated = updateNote(target, doneId, patch);
+    if (asJson) {
+      console.log(JSON.stringify(updated, null, 2));
+    } else {
+      console.log(`note #${updated.id} marked done${updated.reply ? `: ${updated.reply}` : ""}`);
+    }
+    return;
+  }
+
+  if (reopenId !== undefined) {
+    const updated = updateNote(target, reopenId, { status: "open" });
+    if (asJson) {
+      console.log(JSON.stringify(updated, null, 2));
+    } else {
+      console.log(`note #${updated.id} reopened`);
+    }
+    return;
+  }
+
+  const notes = loadNotes(target);
+  if (asJson) {
+    const shown = all ? notes : notes.filter((n) => n.status === "open");
+    console.log(JSON.stringify(shown, null, 2));
+    return;
+  }
+
+  const { buildFilm } = await import("./src/film.mts");
+  const film = await buildFilm(target);
+  console.log(formatNotes(notes, film.timeline, { all }));
+};
+
 try {
   if (cmd === "export") {
     await runExport(args.slice(1));
+  } else if (cmd === "notes") {
+    await runNotes(args.slice(1));
   } else {
     console.error(`unknown command: ${cmd}`);
     usage();
