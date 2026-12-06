@@ -15,6 +15,7 @@ import type {
   SceneFrame,
   Track,
 } from "../../core/src/track.ts";
+import { hasBackgroundStatement } from "./blockingEdit.mts";
 import type { Background, FilmDoc } from "./film-types.ts";
 import { rowsFromFilm, type TimelineInput } from "./timeline.ts";
 
@@ -270,6 +271,9 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
   );
   const [t0, t1] = trackMod.tabWindow(cam);
 
+  const move: "walk" | "glide" = motion.MOVE === "glide" ? "glide" : "walk";
+  const background: Background | null = blocking.BACKGROUND ?? null;
+
   const track: Track = {
     format: "splat-walkthrough-track",
     version: 1,
@@ -296,6 +300,7 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     },
     ...(portalState.FILM !== undefined ? { film: portalState.FILM } : {}),
     ...(fxState.FX !== undefined ? { fx: fxState.FX } : {}),
+    ...(hasTrack && background !== null ? { background } : {}),
     frames: Array.from({ length: total }, (_, i) =>
       trackMod.frameInputs(i, motion, cam, expo, portalState.FILM_AT, !!fxState.FX),
     ),
@@ -305,16 +310,16 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
   const pkg = existsSync(pkgPath) ? (readJson(pkgPath) as { name?: unknown }) : {};
   const projectName = typeof pkg.name === "string" && pkg.name ? pkg.name : basename(root);
 
-  const move: "walk" | "glide" = motion.MOVE === "glide" ? "glide" : "walk";
-  const background: Background | null = blocking.BACKGROUND ?? null;
-
   const phonePath = resolve(root, "src", "phone.ts");
+  const fxlibPath = resolve(root, "src", "fxlib.ts");
   const blockingPath = resolve(root, "src", "blocking.ts");
   const supportsBackground =
     existsSync(phonePath) &&
+    existsSync(fxlibPath) &&
     existsSync(blockingPath) &&
     readFileSync(phonePath, "utf8").includes("bgSky") &&
-    readFileSync(blockingPath, "utf8").includes("export const BACKGROUND");
+    readFileSync(fxlibPath, "utf8").includes("createSkyQuad") &&
+    hasBackgroundStatement(readFileSync(blockingPath, "utf8"));
 
   const room = {
     C: [scene.room.C[0], scene.room.C[1]] as [number, number],

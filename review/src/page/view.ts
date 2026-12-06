@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import * as projectFxlib from "@project/fxlib.ts";
 import { getEngine, renderFrame, type Mode } from "@project/phone.ts";
 import { GFX } from "@project/gfxItems.ts";
 import { buildGfx, type Gfx } from "@project/gfx.ts";
@@ -28,7 +29,7 @@ export type View = {
   sortsPerSecond: () => number;
   sortError: () => string | null;
   setFilm: (film: FilmDoc) => void;
-  setBackground: (bg: Background | null) => void;
+  setBackground: (bg: Background | null) => Promise<void>;
   pick: (frame: number, px: number, py: number) => Promise<PickResult | null>;
   canvas: HTMLCanvasElement;
   gl: string;
@@ -72,17 +73,33 @@ export const createView = async (
       if (!currentFilm.supports.background) {
         throw new Error("this project's picture code draws flat colors only");
       }
-      // Sky drawing arrives in Task 16 once core/src/phone.ts has bgSky.
-      throw new Error("this project's picture code draws flat colors only");
+      const makeSkyQuad = projectFxlib.createSkyQuad;
+      if (typeof makeSkyQuad !== "function") {
+        throw new Error("this project's picture code draws flat colors only");
+      }
+      engine.skyQuad ??= makeSkyQuad(engine.renderer);
+      const { top, low } = bg.sky;
+      engine.clear = 0x000000;
+      engine.bgSky = {
+        top: new THREE.Color(top[0], top[1], top[2]),
+        low: new THREE.Color(low[0], low[1], low[2]),
+      };
+      return;
     }
     engine.clear = bg === null ? 0x000000 : hexOf(bg.color);
     if (currentFilm.supports.background || "bgSky" in engine) {
-      (engine as { bgSky?: unknown }).bgSky = undefined;
+      engine.bgSky = undefined;
     }
   };
 
-  if (currentFilm.background === null || "color" in currentFilm.background) {
+  if (
+    currentFilm.background === null ||
+    "color" in currentFilm.background ||
+    currentFilm.supports.background
+  ) {
     applyBackground(currentFilm.background);
+  } else {
+    applyBackground(null);
   }
 
   let gfx: Gfx | null = null;
@@ -191,9 +208,10 @@ export const createView = async (
       currentFilm = nextFilm;
     },
 
-    setBackground: (bg: Background | null): void => {
-      applyBackground(bg);
-    },
+    setBackground: (bg: Background | null): Promise<void> =>
+      enqueue(async () => {
+        applyBackground(bg);
+      }),
 
     pick: async (frame: number, px: number, py: number): Promise<PickResult | null> => {
       await yieldToPaint();

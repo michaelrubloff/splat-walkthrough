@@ -6,8 +6,11 @@ import { createServer as createHttpServer, request as httpRequest } from "node:h
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import { createPageBuild } from "../src/build.mts";
+import { setBackground } from "../src/blockingEdit.mts";
 import { startServer } from "../src/server.mts";
 import { SAMPLE_NOTE, TEST_PROJECT, removeTempProject, tempProject } from "./helpers.mts";
+
+const TEST_BG = process.env.REVIEW_TEST_BG || undefined;
 
 const REVIEW_CLI = resolve(import.meta.dirname, "..", "review.mts");
 const skipMsg = TEST_PROJECT ? undefined : "set REVIEW_TEST_PROJECT to a project folder";
@@ -120,7 +123,10 @@ test(
   "the bundle builds an older project without gfxItems.ts or gfx.ts and without project node_modules",
   { skip: skipMsg },
   async () => {
-    const p = tempProject(TEST_PROJECT!, { name: "older space", drop: ["src/gfxItems.ts", "src/gfx.ts"] });
+    const p = tempProject(TEST_PROJECT!, {
+      name: "older space",
+      drop: ["src/gfxItems.ts", "src/gfx.ts"],
+    });
     const b = await createPageBuild(p);
     try {
       const { js } = await b.rebuild();
@@ -449,6 +455,246 @@ test(
     } finally {
       await new Promise<void>((res) => blocker.close(() => res()));
       cleanupTempProject(p);
+    }
+  },
+);
+
+type SseStream = {
+  next: (predicate: (ev: Record<string, unknown>) => boolean, timeoutMs?: number) => Promise<Record<string, unknown>>;
+  close: () => void;
+};
+
+const connectSse = (url: string): Promise<SseStream> =>
+  new Promise((resolveStream, rejectStream) => {
+    const parsed = new URL(url);
+    const req = httpRequest(
+      {
+        hostname: parsed.hostname,
+        port: Number(parsed.port),
+        path: parsed.pathname + parsed.search,
+        method: "GET",
+      },
+      (res) => {
+        if (res.statusCode !== 200) {
+          rejectStream(new Error(`SSE failed with status ${res.statusCode}`));
+          return;
+        }
+        const events: Record<string, unknown>[] = [];
+        const waiters: Array<{
+          predicate: (ev: Record<string, unknown>) => boolean;
+          resolve: (ev: Record<string, unknown>) => void;
+        }> = [];
+        let buf = "";
+
+        const deliver = (ev: Record<string, unknown>): void => {
+          const idx = waiters.findIndex((w) => w.predicate(ev));
+          if (idx >= 0) {
+            const [w] = waiters.splice(idx, 1);
+            w.resolve(ev);
+          } else {
+            events.push(ev);
+          }
+        };
+
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => {
+          buf += chunk;
+          let split = buf.indexOf("\n\n");
+          while (split >= 0) {
+            const block = buf.slice(0, split);
+            buf = buf.slice(split + 2);
+            for (const line of block.split(/\r?\n/)) {
+              if (line.startsWith("data:")) {
+                try {
+                  deliver(JSON.parse(line.slice(5).trim()) as Record<string, unknown>);
+                } catch {
+                  // ignore malformed lines
+                }
+              }
+            }
+            split = buf.indexOf("\n\n");
+          }
+        });
+
+        resolveStream({
+          next: (predicate, timeoutMs = 15_000) => {
+            const existingIdx = events.findIndex(predicate);
+            if (existingIdx >= 0) {
+              return Promise.resolve(events.splice(existingIdx, 1)[0]);
+            }
+            return new Promise((resEv, rejEv) => {
+              const entry = {
+                predicate,
+                resolve: (ev: Record<string, unknown>) => {
+                  clearTimeout(timer);
+                  resEv(ev);
+                },
+              };
+              const timer = setTimeout(() => {
+                const i = waiters.indexOf(entry);
+                if (i >= 0) waiters.splice(i, 1);
+                rejEv(new Error("timed out waiting for SSE event"));
+              }, timeoutMs);
+              waiters.push(entry);
+            });
+          },
+          close: () => {
+            req.destroy();
+            res.destroy();
+          },
+        });
+      },
+    );
+    req.on("error", rejectStream);
+    req.end();
+  });
+
+test(
+  "POST /api/background updates only the BACKGROUND line in src/blocking.ts and emits a film event with the same engineKey",
+  { skip: TEST_BG || TEST_PROJECT ? undefined : skipMsg },
+  async () => {
+    const sourceProject = TEST_BG ?? TEST_PROJECT!;
+    const p = tempProject(sourceProject, { name: "bg save" });
+    const blockingPath = join(p, "src", "blocking.ts");
+    if (!TEST_BG) {
+      const orig = readFileSync(blockingPath, "utf8");
+      if (!orig.includes("export const BACKGROUND")) {
+        writeFileSync(blockingPath, `${orig}\r\nexport const BACKGROUND = { color: [1, 0, 1] };\r\n`, "utf8");
+      }
+    }
+    const s = await startServer({ projectDir: p, res: "preview", open: false });
+    const sse = await connectSse(s.url + "/api/events");
+    try {
+      const filmBefore = (await (await fetch(s.url + "/api/film")).json()) as {
+        engineKey: string;
+        background: unknown;
+      };
+      const beforeText = readFileSync(blockingPath, "utf8");
+
+      const badOrigin = await fetch(s.url + "/api/background", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "http://evil.example" },
+        body: JSON.stringify({ background: { color: [0.2, 0.4, 0.6] } }),
+      });
+      assert.equal(badOrigin.status, 403);
+
+      const badCt = await fetch(s.url + "/api/background", {
+        method: "POST",
+        headers: { "content-type": "text/plain" },
+        body: JSON.stringify({ background: { color: [0.2, 0.4, 0.6] } }),
+      });
+      assert.equal(badCt.status, 415);
+
+      const badRange = await fetch(s.url + "/api/background", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ background: { color: [1.5, 0, 0] } }),
+      });
+      assert.equal(badRange.status, 400);
+      const badRangeBody = (await badRange.json()) as { error: string };
+      assert.equal(badRangeBody.error.includes("\n"), false);
+
+      const posted = { color: [0.2, 0.4, 0.6] as [number, number, number] };
+      const filmEventPromise = sse.next((ev) => ev.type === "film");
+      const postRes = await fetch(s.url + "/api/background", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: s.url },
+        body: JSON.stringify({ background: posted }),
+      });
+      assert.equal(postRes.status, 200);
+      assert.deepEqual(await postRes.json(), { ok: true });
+
+      const afterText = readFileSync(blockingPath, "utf8");
+      assert.equal(afterText, setBackground(beforeText, posted));
+
+      const ev = await filmEventPromise;
+      assert.equal(ev.engineKey, filmBefore.engineKey);
+
+      const filmAfter = (await (await fetch(s.url + "/api/film")).json()) as {
+        engineKey: string;
+        background: unknown;
+      };
+      assert.equal(filmAfter.engineKey, filmBefore.engineKey);
+      assert.deepEqual(filmAfter.background, posted);
+
+      const postedSky = {
+        sky: {
+          top: [0.25, 0.45, 0.9] as [number, number, number],
+          low: [0.8, 0.86, 0.95] as [number, number, number],
+        },
+      };
+      const skyEventPromise = sse.next((ev) => ev.type === "film");
+      const skyRes = await fetch(s.url + "/api/background", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: s.url },
+        body: JSON.stringify({ background: postedSky }),
+      });
+      assert.equal(skyRes.status, 200);
+      assert.deepEqual(await skyRes.json(), { ok: true });
+      assert.equal(readFileSync(blockingPath, "utf8"), setBackground(afterText, postedSky));
+      const skyEv = await skyEventPromise;
+      assert.equal(skyEv.engineKey, filmBefore.engineKey);
+      const filmSky = (await (await fetch(s.url + "/api/film")).json()) as {
+        engineKey: string;
+        background: unknown;
+      };
+      assert.equal(filmSky.engineKey, filmBefore.engineKey);
+      assert.deepEqual(filmSky.background, postedSky);
+    } finally {
+      sse.close();
+      await s.close();
+      cleanupTempProject(p);
+    }
+  },
+);
+
+test(
+  "POST /api/background returns 409 and leaves src/blocking.ts untouched when there is no BACKGROUND line or when night has a sky",
+  { skip: skipMsg },
+  async () => {
+    const p = tempProject(TEST_PROJECT!, { name: "bg no line" });
+    const blockingPath = join(p, "src", "blocking.ts");
+    const beforeBytes = readFileSync(blockingPath);
+    const s = await startServer({ projectDir: p, res: "preview", open: false });
+    try {
+      const res = await fetch(s.url + "/api/background", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ background: { color: [1, 0, 1] } }),
+      });
+      assert.equal(res.status, 409);
+      const body = (await res.json()) as { error: string };
+      assert.match(body.error, /made before backgrounds/);
+      assert.equal(body.error.includes("\n"), false);
+      assert.equal(readFileSync(blockingPath).equals(beforeBytes), true);
+    } finally {
+      await s.close();
+      cleanupTempProject(p);
+    }
+
+    const pNight = tempProject(TEST_PROJECT!, { name: "bg night sky" });
+    const nightBlocking = join(pNight, "src", "blocking.ts");
+    const origNight = readFileSync(nightBlocking, "utf8");
+    const withNightSky = origNight.replace(
+      "export const EFFECTS: FxCue[] = [];",
+      'export const EFFECTS: FxCue[] = [{ kind: "night", at: 1, fall: 1, sky: { day: [[0.2, 0.4, 0.9], [0.8, 0.85, 0.95]], night: [[0.01, 0.02, 0.05], [0.03, 0.04, 0.08]] } }];\r\nexport const BACKGROUND = null;',
+    );
+    writeFileSync(nightBlocking, withNightSky, "utf8");
+    const nightBeforeBytes = readFileSync(nightBlocking);
+    const sNight = await startServer({ projectDir: pNight, res: "preview", open: false });
+    try {
+      const res = await fetch(sNight.url + "/api/background", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ background: { color: [0.1, 0.2, 0.3] } }),
+      });
+      assert.equal(res.status, 409);
+      const body = (await res.json()) as { error: string };
+      assert.equal(body.error, "this film's night effect has a sky of its own");
+      assert.equal(readFileSync(nightBlocking).equals(nightBeforeBytes), true);
+    } finally {
+      await sNight.close();
+      cleanupTempProject(pNight);
     }
   },
 );

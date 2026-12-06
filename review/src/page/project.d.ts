@@ -1,5 +1,6 @@
 declare module "@project/phone.ts" {
   import type * as THREE from "three";
+  import type { Background } from "../film-types.ts";
   import type {
     FilmDef,
     FrameInputs,
@@ -28,6 +29,7 @@ declare module "@project/phone.ts" {
     scene: SceneFrame;
     cam: PhoneCam;
     debug?: EngineDebug;
+    background?: Background;
     film?: FilmDef;
     fx?: FxDef;
     fileUrl?: (file: string) => string;
@@ -51,6 +53,8 @@ declare module "@project/phone.ts" {
     layers?: unknown[][];
     film?: FilmDef;
     portals?: unknown;
+    skyQuad?: (cam: THREE.PerspectiveCamera, sky: { top: THREE.Color; low: THREE.Color }) => void;
+    bgSky?: { top: THREE.Color; low: THREE.Color };
   };
 
   export const getEngine: (o: EngineOptions) => Promise<Engine>;
@@ -76,4 +80,14 @@ declare module "@project/gfx.ts" {
   };
 
   export const buildGfx: (e: Engine, cfg: { items: unknown[] }) => Promise<Gfx>;
+}
+
+declare module "@project/fxlib.ts" {
+  import type * as THREE from "three";
+
+  export const createSkyQuad:
+    | ((
+        renderer: THREE.WebGLRenderer,
+      ) => (cam: THREE.PerspectiveCamera, sky: { top: THREE.Color; low: THREE.Color }) => void)
+    | undefined;
 }

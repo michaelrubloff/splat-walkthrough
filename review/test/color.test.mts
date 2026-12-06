@@ -121,3 +121,12 @@ test("createFlipHistory treats a continuous color-picker drag as one choice", ()
   assert.equal(hist.flip(), null);
   assert.deepEqual(hist.flip(), { color: [1, 0, 0] });
 });
+
+test("createFlipHistory flips between flat colors and sky gradients", () => {
+  const sky = { sky: { top: [0.25, 0.45, 0.9] as [number, number, number], low: [0.8, 0.86, 0.95] as [number, number, number] } };
+  const hist = createFlipHistory(null);
+  hist.choose({ color: [1, 0, 1] });
+  hist.choose(sky);
+  assert.deepEqual(hist.flip(), { color: [1, 0, 1] });
+  assert.deepEqual(hist.flip(), sky);
+});

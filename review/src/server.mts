@@ -5,6 +5,11 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { parseShape, shapeSize } from "../../core/src/shape.ts";
+import {
+  BackgroundConflictError,
+  checkBackgroundBody,
+  writeBlockingBackground,
+} from "./blockingEdit.mts";
 import { createPageBuild, type PageBuild } from "./build.mts";
 import type { FilmDoc } from "./film-types.ts";
 import {
@@ -544,6 +549,43 @@ export const startServer = async (
         return;
       }
       await streamFile(req, res, filePath, { allowRange: true });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/background") {
+      const rawBody = await readBody(req, MAX_PATCH_BYTES);
+      if (!rawBody.ok) {
+        sendJson(res, rawBody.status, { error: rawBody.error });
+        return;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawBody.text);
+      } catch (err) {
+        sendJson(res, 400, { error: oneLineError(err) });
+        return;
+      }
+      let bg;
+      try {
+        bg = checkBackgroundBody(parsed);
+      } catch (err) {
+        sendJson(res, 400, { error: oneLineError(err) });
+        return;
+      }
+      if (film?.track.fx?.items.some((it) => it.kind === "night" && Boolean(it.sky))) {
+        sendJson(res, 409, { error: "this film's night effect has a sky of its own" });
+        return;
+      }
+      try {
+        writeBlockingBackground(root, bg);
+        sendJson(res, 200, { ok: true });
+      } catch (err) {
+        if (err instanceof BackgroundConflictError) {
+          sendJson(res, 409, { error: oneLineError(err) });
+        } else {
+          sendJson(res, 500, { error: oneLineError(err) });
+        }
+      }
       return;
     }
 

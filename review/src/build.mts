@@ -102,7 +102,7 @@ const createReviewPlugin = (
     });
     build.onResolve({ filter: /^@sparkjsdev\/spark$/ }, () => ({ path: sparkPkg.entry }));
 
-    build.onResolve({ filter: /^@project\/(gfxItems|gfx)\.ts$/ }, (args) => {
+    build.onResolve({ filter: /^@project\/(gfxItems|gfx|fxlib)\.ts$/ }, (args) => {
       const rel = args.path.slice("@project/".length);
       const target = resolve(projectSrc, rel);
       if (existsSync(target)) {
@@ -127,6 +127,9 @@ const createReviewPlugin = (
     build.onLoad({ filter: /.*/, namespace: optNamespace }, (args) => {
       if (args.path === "@project/gfxItems.ts") {
         return { contents: "export const GFX = { items: [] };\n", loader: "js" };
+      }
+      if (args.path === "@project/fxlib.ts") {
+        return { contents: "export const createSkyQuad = undefined;\n", loader: "js" };
       }
       return {
         contents: "export const buildGfx = async () => ({ update() {}, setVisible() {}, objects: [] });\n",

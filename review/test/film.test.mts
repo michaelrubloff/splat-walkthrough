@@ -169,6 +169,29 @@ test("tempProject rejects drop entries into linked directories or outside the co
   assert.equal(existsSync(join(TEST_PROJECT!, "public", "scene.ply")), true);
 });
 
+test("supports.background requires bgSky in phone.ts, createSkyQuad in fxlib.ts, and a real BACKGROUND statement", { skip: skipMsg }, () => {
+  const p = tempProject(TEST_PROJECT!, { name: "supports bg" });
+  try {
+    const phonePath = join(p, "src", "phone.ts");
+    const blockingPath = join(p, "src", "blocking.ts");
+    writeFileSync(phonePath, `${readFileSync(phonePath, "utf8")}\n// bgSky marker\n`, "utf8");
+    const origBlocking = readFileSync(blockingPath, "utf8");
+
+    // A comment mentioning export const BACKGROUND must not count.
+    writeFileSync(blockingPath, `${origBlocking}\n// export const BACKGROUND = null;\n`, "utf8");
+    assert.equal(exportFilm(p).supports.background, false);
+
+    // A real statement enables supports.background and exports track.background when non-null.
+    writeFileSync(blockingPath, `${origBlocking}\nexport const BACKGROUND = { color: [0.2, 0.3, 0.4] };\n`, "utf8");
+    const film = exportFilm(p);
+    assert.equal(film.supports.background, true);
+    assert.deepEqual(film.background, { color: [0.2, 0.3, 0.4] });
+    assert.deepEqual(film.track.background, { color: [0.2, 0.3, 0.4] });
+  } finally {
+    cleanupTempProject(p);
+  }
+});
+
 test("a glide film says so, has no steps row, and its speed row is flat", { skip: glideSkipMsg }, () => {
   const tmp = mkdtempSync(join(tmpdir(), "review-film-glide-"));
   try {

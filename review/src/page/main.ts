@@ -11,14 +11,16 @@ import {
   mediaUrl,
   patchNote,
   removeNote,
+  saveBackground,
 } from "./api.ts";
 import {
   createBackgroundView,
+  FLAT_ONLY_REASON,
   type BackgroundUpdateKind,
   type BackgroundView,
   type LookMode,
 } from "./backgroundView.ts";
-import { cloneBackground, parseBackground, sameBackground } from "./color.ts";
+import { cloneBackground, literalOf, parseBackground, sameBackground } from "./color.ts";
 import { noteAt } from "./noteData.ts";
 import { createNotesView, type NotePoint, type NotesView } from "./notesView.ts";
 import { createPlayer, type Player } from "./player.ts";
@@ -108,6 +110,9 @@ const TIMING_WINDOW_MS = 1000;
 const UPDATE_TOAST_MS = 2000;
 const MAX_EVENT_HISTORY = 20;
 const SESSION_KEY = "splat-review-session";
+const OWN_SAVE_WINDOW_MS = 10_000;
+const SAVED_BACKGROUND_MSG =
+  "saved to src/blocking.ts; meter the exposure again before a final render";
 
 const W = window as unknown as ReviewWindow;
 
@@ -309,6 +314,7 @@ let lookMode: LookMode = "draft";
 let fatalError: string | null = null;
 let watchError: string | null = null;
 let pendingWatchError: string | null = null;
+let pendingOwnSave: { literal: string; expiresAt: number } | null = null;
 let reloading = false;
 let eventSourceStarted = false;
 
@@ -1067,7 +1073,10 @@ const stepFrames = (delta: number): void => {
 const isEditableTarget = (target: EventTarget | null): boolean => {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+  if (tag === "INPUT") {
+    return (target as HTMLInputElement).type !== "color";
+  }
+  return tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 };
 
 const retryBlockedAudio = (): void => {
@@ -1119,9 +1128,10 @@ const applyBackground = async (
   if (parsed === undefined) {
     throw new Error("invalid background");
   }
-  ready.view.setBackground(parsed);
+  await ready.view.setBackground(parsed);
   state.background = cloneBackground(parsed);
   bgView.setBackground(state.background, kind);
+  bgView.setStatus(null);
   renderVersion += 1;
   await redrawCurrentFrame();
 };
@@ -1135,12 +1145,62 @@ const applyLook = async (nextLook: LookMode): Promise<void> => {
   await redrawCurrentFrame();
 };
 
+const useBackgroundForFilm = async (): Promise<void> => {
+  const ready = requireReady();
+  if (!ready.film.supports.background) {
+    bgView.setStatus(FLAT_ONLY_REASON, "error");
+    return;
+  }
+  const bg = cloneBackground(state.background);
+  const expectedLiteral = literalOf(bg);
+  pendingOwnSave = {
+    literal: expectedLiteral,
+    expiresAt: performance.now() + OWN_SAVE_WINDOW_MS,
+  };
+  bgView.setSaving(true);
+  try {
+    await saveBackground(bg);
+    bgView.setStatus(SAVED_BACKGROUND_MSG, "ok");
+  } catch (err) {
+    if (pendingOwnSave?.literal === expectedLiteral) {
+      pendingOwnSave = null;
+    }
+    bgView.setStatus(oneLineError(err), "error");
+  } finally {
+    bgView.setSaving(false);
+  }
+};
+
+const noteCurrentBackground = async (): Promise<void> => {
+  requireReady();
+  bgView.setNoting(true);
+  try {
+    if (state.playing) {
+      await pausePlayback();
+    }
+    if (pendingExact) {
+      await new Promise<void>((resolve, reject) => {
+        pendingExact!.resolvers.push(resolve);
+        pendingExact!.rejectors.push(reject);
+      });
+    }
+    const bg = cloneBackground(state.background);
+    const text = `background: ${literalOf(bg)}`;
+    const created = await saveNoteAtFrame(state.frame, text, null, bg);
+    notesView.focusNote(created.id);
+  } catch (err) {
+    bgView.setStatus(oneLineError(err), "error");
+  } finally {
+    bgView.setNoting(false);
+  }
+};
+
 const bgView: BackgroundView = createBackgroundView(elBgControls, {
   onBackground: (bg, kind) => {
     if (!state.ready || fatalError !== null) return;
     retryBlockedAudio();
     void applyBackground(bg, kind).catch((err) => {
-      showWatchError(oneLineError(err));
+      bgView.setStatus(oneLineError(err), "error");
     });
   },
   onLook: (nextLook) => {
@@ -1150,12 +1210,23 @@ const bgView: BackgroundView = createBackgroundView(elBgControls, {
       showError(err);
     });
   },
+  onUseForFilm: () => {
+    if (!state.ready || fatalError !== null) return;
+    retryBlockedAudio();
+    void useBackgroundForFilm();
+  },
+  onNoteBackground: () => {
+    if (!state.ready || fatalError !== null) return;
+    retryBlockedAudio();
+    void noteCurrentBackground();
+  },
 });
 
 const saveNoteAtFrame = async (
   frame: number,
   text: string,
   point: NotePoint | null,
+  background: Background | null = null,
 ): Promise<Note> => {
   requireReady();
   await ensureExactFrame(frame);
@@ -1169,7 +1240,7 @@ const saveNoteAtFrame = async (
     ...base,
     text,
     point: validPoint,
-    background: null,
+    background: cloneBackground(background),
   };
   const match = /^data:image\/jpeg;base64,(.+)$/i.exec(dataUrl);
   const thumb = match ? match[1] : undefined;
@@ -1497,12 +1568,37 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     film = nextFilm;
     state.stale = { ...nextFilm.stale };
     view.setFilm(nextFilm);
-    if (!sameBackground(prevBackground, nextFilm.background)) {
-      if (nextFilm.background === null || "color" in nextFilm.background) {
-        view.setBackground(nextFilm.background);
+    bgView.setSupportsBackground(nextFilm.supports.background);
+
+    const prevLiteral = literalOf(prevBackground);
+    const nextLiteral = literalOf(nextFilm.background);
+    const isOwnSave =
+      pendingOwnSave !== null &&
+      performance.now() <= pendingOwnSave.expiresAt &&
+      nextLiteral === pendingOwnSave.literal;
+    if (isOwnSave) {
+      pendingOwnSave = null;
+    } else if (nextLiteral !== prevLiteral) {
+      pendingOwnSave = null;
+      bgView.setStatus(null);
+      if (
+        nextFilm.background !== null &&
+        "sky" in nextFilm.background &&
+        !nextFilm.supports.background
+      ) {
+        await view.setBackground(null);
         state.background = cloneBackground(nextFilm.background);
-        bgView.reset(state.background);
+      } else {
+        await view.setBackground(nextFilm.background);
+        state.background = cloneBackground(nextFilm.background);
       }
+      bgView.reset(state.background);
+    } else if (
+      state.background !== null &&
+      "sky" in state.background &&
+      !nextFilm.supports.background
+    ) {
+      await view.setBackground(null);
     }
     player.setFrames(nextFilm.track.frames.length);
 
@@ -1770,20 +1866,21 @@ const init = async (): Promise<void> => {
     elSoftwareNotice.hidden = !softwareRenderer;
   }
 
+  bgView.setSupportsBackground(film.supports.background);
   const initialBg = saved && saved.hasBackground ? saved.background : film.background;
-  bgView.reset(film.background);
-  try {
-    view.setBackground(initialBg);
+  if (initialBg !== null && "sky" in initialBg && !film.supports.background) {
+    await view.setBackground(null);
+    state.background = cloneBackground(initialBg);
+    bgView.reset(state.background);
+  } else {
+    await view.setBackground(initialBg);
     state.background = cloneBackground(initialBg);
     if (saved && saved.hasBackground && !sameBackground(film.background, initialBg)) {
+      bgView.reset(film.background);
       bgView.setBackground(state.background, "choose");
     } else {
       bgView.reset(state.background);
     }
-  } catch {
-    view.setBackground(null);
-    state.background = null;
-    bgView.reset(null);
   }
   bgView.setLook(lookMode);
 

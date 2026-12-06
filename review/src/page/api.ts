@@ -1,4 +1,4 @@
-import type { FilmDoc } from "../film-types.ts";
+import type { Background, FilmDoc } from "../film-types.ts";
 import type { NewNote, Note } from "../notes.mts";
 
 export type ServerState = {
@@ -71,4 +71,13 @@ export const patchNote = async (
 export const removeNote = async (id: number): Promise<void> => {
   const res = await fetch(`api/notes/${id}`, { method: "DELETE" });
   if (!res.ok) throw new Error(await readError(res, "could not delete note"));
+};
+
+export const saveBackground = async (background: Background | null): Promise<void> => {
+  const res = await fetch("api/background", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ background }),
+  });
+  if (!res.ok) throw new Error(await readError(res, "could not save background"));
 };

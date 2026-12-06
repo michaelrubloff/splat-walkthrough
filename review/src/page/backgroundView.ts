@@ -1,9 +1,16 @@
-import type { Background } from "../film-types.ts";
+import type { Background, Vec3 } from "../film-types.ts";
 import { cloneBackground, cssOf, hexOf, sameBackground, vecOf } from "./color.ts";
 
 export type LookMode = "draft" | "final";
 
 export type BackgroundUpdateKind = "choose" | "preview" | "commit" | "flip" | "silent";
+
+export const FLAT_ONLY_REASON = "this project's picture code draws flat colors only";
+
+const DEFAULT_SKY: { top: Vec3; low: Vec3 } = {
+  top: [0.25, 0.45, 0.9],
+  low: [0.8, 0.86, 0.95],
+};
 
 export type FlipHistory = {
   current: () => Background | null;
@@ -86,6 +93,8 @@ export const createFlipHistory = (initial: Background | null): FlipHistory => {
 export type BackgroundViewOptions = {
   onBackground: (bg: Background | null, kind: BackgroundUpdateKind) => void;
   onLook: (look: LookMode) => void;
+  onUseForFilm: () => void;
+  onNoteBackground: () => void;
 };
 
 export type BackgroundView = {
@@ -93,6 +102,10 @@ export type BackgroundView = {
   setBackground: (bg: Background | null, kind: BackgroundUpdateKind) => void;
   setLook: (look: LookMode) => void;
   setReady: (ready: boolean) => void;
+  setSupportsBackground: (supported: boolean) => void;
+  setSaving: (saving: boolean) => void;
+  setNoting: (noting: boolean) => void;
+  setStatus: (text: string | null, kind?: "ok" | "error") => void;
   flip: () => void;
 };
 
@@ -116,7 +129,15 @@ export const createBackgroundView = (host: HTMLElement, o: BackgroundViewOptions
 
   const history = createFlipHistory(null);
   let ready = false;
+  let supportsBackground = false;
+  let supportKnown = false;
+  let saving = false;
+  let noting = false;
   let look: LookMode = "draft";
+  let lastSky: { top: Vec3; low: Vec3 } = {
+    top: [...DEFAULT_SKY.top],
+    low: [...DEFAULT_SKY.low],
+  };
 
   const bgGroup = document.createElement("div");
   bgGroup.className = "bg-group";
@@ -163,20 +184,114 @@ export const createBackgroundView = (host: HTMLElement, o: BackgroundViewOptions
   });
 
   colorInput.addEventListener("change", () => {
+    colorInput.blur();
     if (!ready) return;
     o.onBackground({ color: vecOf(colorInput.value) }, "commit");
   });
 
+  const skyWrap = document.createElement("div");
+  skyWrap.className = "bg-sky-group";
+
   const btnSky = document.createElement("button");
   btnSky.type = "button";
   btnSky.className = "btn btn-small";
+  btnSky.dataset.bg = "sky";
   btnSky.textContent = "Sky";
   btnSky.setAttribute("aria-label", "Sky background");
   btnSky.setAttribute("aria-pressed", "false");
-  btnSky.title = "Sky background (not available yet)";
+  btnSky.title = FLAT_ONLY_REASON;
   btnSky.disabled = true;
+  btnSky.addEventListener("click", () => {
+    if (!ready || !supportsBackground) return;
+    o.onBackground(
+      { sky: { top: [...lastSky.top], low: [...lastSky.low] } },
+      "choose",
+    );
+  });
 
-  bgGroup.append(bgLabel, swatchRow, colorInput, btnSky);
+  const makeSkyInput = (labelText: string, ariaLabel: string, which: "top" | "low") => {
+    const field = document.createElement("label");
+    field.className = "bg-sky-field";
+    const span = document.createElement("span");
+    span.className = "bg-sky-label";
+    span.textContent = labelText;
+    const input = document.createElement("input");
+    input.type = "color";
+    input.className = "bg-color-input";
+    input.dataset.sky = which;
+    input.value = cssOf(lastSky[which]);
+    input.setAttribute("aria-label", ariaLabel);
+    input.title = FLAT_ONLY_REASON;
+    input.disabled = true;
+
+    input.addEventListener("input", () => {
+      if (!ready || !supportsBackground) return;
+      lastSky = {
+        top: which === "top" ? vecOf(input.value) : [...lastSky.top],
+        low: which === "low" ? vecOf(input.value) : [...lastSky.low],
+      };
+      o.onBackground({ sky: { top: [...lastSky.top], low: [...lastSky.low] } }, "preview");
+    });
+
+    input.addEventListener("change", () => {
+      input.blur();
+      if (!ready || !supportsBackground) return;
+      lastSky = {
+        top: which === "top" ? vecOf(input.value) : [...lastSky.top],
+        low: which === "low" ? vecOf(input.value) : [...lastSky.low],
+      };
+      o.onBackground({ sky: { top: [...lastSky.top], low: [...lastSky.low] } }, "commit");
+    });
+
+    field.append(span, input);
+    return { field, input };
+  };
+
+  const skyTop = makeSkyInput("Top", "Sky top color", "top");
+  const skyLow = makeSkyInput("Horizon", "Sky horizon color", "low");
+  skyWrap.append(btnSky, skyTop.field, skyLow.field);
+
+  const actionsWrap = document.createElement("div");
+  actionsWrap.className = "bg-actions";
+
+  const btnUse = document.createElement("button");
+  btnUse.type = "button";
+  btnUse.id = "btn-bg-save";
+  btnUse.className = "btn btn-small";
+  btnUse.textContent = "Use for this film";
+  btnUse.title = FLAT_ONLY_REASON;
+  btnUse.disabled = true;
+  btnUse.addEventListener("click", () => {
+    if (!ready || !supportsBackground || saving) return;
+    o.onUseForFilm();
+  });
+
+  const btnNote = document.createElement("button");
+  btnNote.type = "button";
+  btnNote.id = "btn-bg-note";
+  btnNote.className = "btn btn-small";
+  btnNote.textContent = "Note it";
+  btnNote.title = "Pin a note with the current background at this frame";
+  btnNote.disabled = true;
+  btnNote.addEventListener("click", () => {
+    if (!ready || noting) return;
+    o.onNoteBackground();
+  });
+
+  actionsWrap.append(btnUse, btnNote);
+
+  const elReason = document.createElement("span");
+  elReason.id = "bg-reason";
+  elReason.className = "bg-reason";
+  elReason.hidden = true;
+
+  const elStatus = document.createElement("span");
+  elStatus.id = "bg-status";
+  elStatus.className = "bg-status";
+  elStatus.setAttribute("role", "status");
+  elStatus.hidden = true;
+
+  bgGroup.append(bgLabel, swatchRow, colorInput, skyWrap, actionsWrap, elReason, elStatus);
 
   const lookGroup = document.createElement("div");
   lookGroup.className = "look-group";
@@ -227,11 +342,19 @@ export const createBackgroundView = (host: HTMLElement, o: BackgroundViewOptions
       el.setAttribute("aria-pressed", String(active));
     }
     btnSky.setAttribute("aria-pressed", String(isSky));
+    btnSky.classList.toggle("btn-active", isSky);
 
     if (bg === null) {
       colorInput.value = "#000000";
     } else if ("color" in bg) {
       colorInput.value = cssOf(bg.color);
+    } else {
+      lastSky = {
+        top: [...bg.sky.top],
+        low: [...bg.sky.low],
+      };
+      skyTop.input.value = cssOf(lastSky.top);
+      skyLow.input.value = cssOf(lastSky.low);
     }
   };
 
@@ -248,7 +371,34 @@ export const createBackgroundView = (host: HTMLElement, o: BackgroundViewOptions
       el.disabled = !ready;
     }
     colorInput.disabled = !ready;
-    btnSky.disabled = true;
+
+    const skyEnabled = ready && supportsBackground;
+    btnSky.disabled = !skyEnabled;
+    skyTop.input.disabled = !skyEnabled;
+    skyLow.input.disabled = !skyEnabled;
+    btnUse.disabled = !skyEnabled || saving;
+    btnNote.disabled = !ready || noting;
+
+    if (!supportsBackground) {
+      btnSky.title = FLAT_ONLY_REASON;
+      skyTop.input.title = FLAT_ONLY_REASON;
+      skyLow.input.title = FLAT_ONLY_REASON;
+      btnUse.title = FLAT_ONLY_REASON;
+    } else {
+      btnSky.title = "Sky background (B flips last two)";
+      skyTop.input.title = "Sky top color";
+      skyLow.input.title = "Sky horizon color";
+      btnUse.title = "Save the current background to src/blocking.ts";
+    }
+
+    if (supportKnown && !supportsBackground) {
+      elReason.textContent = FLAT_ONLY_REASON;
+      elReason.hidden = false;
+    } else {
+      elReason.textContent = "";
+      elReason.hidden = true;
+    }
+
     btnDraft.disabled = !ready;
     btnFinal.disabled = !ready;
   };
@@ -289,6 +439,34 @@ export const createBackgroundView = (host: HTMLElement, o: BackgroundViewOptions
     setReady: (nextReady: boolean): void => {
       ready = nextReady;
       renderDisabled();
+    },
+
+    setSupportsBackground: (supported: boolean): void => {
+      supportsBackground = supported;
+      supportKnown = true;
+      renderDisabled();
+    },
+
+    setSaving: (nextSaving: boolean): void => {
+      saving = nextSaving;
+      renderDisabled();
+    },
+
+    setNoting: (nextNoting: boolean): void => {
+      noting = nextNoting;
+      renderDisabled();
+    },
+
+    setStatus: (text: string | null, kind: "ok" | "error" = "ok"): void => {
+      if (!text) {
+        elStatus.textContent = "";
+        elStatus.hidden = true;
+        delete elStatus.dataset.kind;
+        return;
+      }
+      elStatus.textContent = text;
+      elStatus.dataset.kind = kind;
+      elStatus.hidden = false;
     },
 
     flip: (): void => {

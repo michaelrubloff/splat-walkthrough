@@ -76,7 +76,7 @@ Keyboard shortcuts are ignored while typing in an input or text area, or when Ct
 | `Home` / `End` | Jump to the first or last frame. |
 | `I` / `O` | Set loop start (`In`) or loop end (`Out`) at the current frame. |
 | `N` | Pause playback and open the note editor at the current frame. |
-| `B` | Flip between the current and previous background color. |
+| `B` | Flip between the current and previous background (flat color or sky). |
 | `Escape` | Cancels an active timeline drag, or disarms spot picking, or closes the note editor (asking first if text was typed), or clears the loop. |
 
 Mouse controls:
@@ -84,7 +84,7 @@ Mouse controls:
 - **Timeline ruler:** click to seek; drag across two frames to set a loop range.
 - **Timeline lanes:** click or drag to scrub; click a note pin to jump to that note's frame and highlight it; hover over segments, marks or the speed graph for details.
 - **Timeline zoom and pan:** vertical scroll wheel zooms around the cursor; horizontal scroll wheel or the scrollbar pans; click the `1x` corner button to reset zoom.
-- **Background and look controls:** pick a flat color swatch (black, white, gray, magenta) or custom color to inspect edges and holes; switch `Look` between `Draft` (meter mode: no exposure, sharpening or grain) and `Final` (with exposure, sharpening and grain). At this commit the window draws flat colors only: the `Sky` button is disabled, a sky background is refused (`this project's picture code draws flat colors only`), and a film whose own `BACKGROUND` is a sky is not drawn as one (it falls back to black).
+- **Background and look controls:** pick a flat color swatch (black, white, gray, magenta), a custom color, or **Sky** (with **Top** and **Horizon** color inputs) to inspect edges and holes without reloading the scan; press `B` to flip between the last two choices. Click **Use for this film** to write the current background into `src/blocking.ts` (shows `saved to src/blocking.ts; meter the exposure again before a final render` on success), or **Note it** to pin a note at the playhead with `background` set and the text `background: <literal>`. On older projects where `film.supports.background` is `false`, flat colors still flip while **Sky** and **Use for this film** are disabled with `this project's picture code draws flat colors only` (and if the film's own `BACKGROUND` is a sky, the canvas draws black while `state().background` and the controls still show the film's sky with that reason beside it). Switch `Look` between `Draft` (meter mode: no exposure, sharpening or grain) and `Final` (with exposure, sharpening and grain).
 - **Notes panel:** click `Pin note` (or press `N`), optionally click `Click the picture to mark a spot` and click a point on the image, then save. `Copy notes for assistant` copies the same plain-text summary that `review.mts notes` prints.
 
 ## What is measured and what is not
@@ -108,7 +108,7 @@ Voice subtitles in `out/` (`out/<name>_vo.srt`) are not watched: a changed `.srt
 
 When a watched film file changes, the server runs `review.mts export` in a child process (60 s timeout) and rebuilds `page.js` with `esbuild` in parallel. A `film` event is sent only when the exported `film.json` bytes or `bundleHash` changed (or when recovering from a previous build error), so a save that changes neither does nothing.
 
-- **Changes at once (no page reload):** If both `engineKey` and `bundleHash` match what the page loaded with, the window fetches `/api/film` and swaps the film in place. Changes to the walk path, stops, looks, leans, camera speed, `MOVE`, flat `BACKGROUND`, `src/reviewMarks.ts` marks (when `REVIEW_ENGINE_KEY` is unchanged), `tools/out/timeline.json` and sound files update in place. The playhead stays where it was (clamped to the last frame if the film got shorter); a loop is clamped to the new length or dropped if it now starts past the end.
+- **Changes at once (no page reload):** If both `engineKey` and `bundleHash` match what the page loaded with, the window fetches `/api/film` and swaps the film in place. Changes to the walk path, stops, looks, leans, camera speed, `MOVE`, `BACKGROUND` (flat color or sky, including saves from **Use for this film**), `src/reviewMarks.ts` marks (when `REVIEW_ENGINE_KEY` is unchanged), `tools/out/timeline.json` and sound files update in place. The playhead stays where it was (clamped to the last frame if the film got shorter); a loop is clamped to the new length or dropped if it now starts past the end.
 - **Reloads the page:** The page reloads when `engineKey` changes or when `bundleHash` changes.
   - `engineKey` is the SHA-256 of `[track.scene, track.camera, track.size, track.film ?? null, track.fx ?? null, REVIEW_ENGINE_KEY ?? null]`. Changing scan placement, camera constants, output shape, portals/places, effects or `REVIEW_ENGINE_KEY` triggers a reload.
   - `bundleHash` is the SHA-256 of the bundled `page.js`. Changing code bundled into the page (`src/phone.ts`, `src/gfx.ts`, `src/gfxItems.ts`, or modules they import) triggers a reload. When a file the page bundles imports the walk (the project's `src/blocking.ts` or `src/motion.ts`), as a project's own effect code can, every walk change changes `bundleHash` and reloads the scan.
@@ -161,7 +161,7 @@ Each item in `notes`:
 | `looking` | `{ yawDeg, pitchDeg, target }` | Camera yaw and pitch in degrees, plus active look target name or `null`. |
 | `active` | `{ walk, effects, graphics, speed }` | Active walk segment label (or `null`), active effect names, active graphic names and camera speed in m/s at that moment. |
 | `point` | `{ u, v, y, world, dist? } \| null` | Optional 3D spot picked on the picture, in room coordinates, height `y`, world `[x, y, z]` and distance from the lens in meters (`dist`). |
-| `background` | `Background \| null` | The window writes `background: null` on every note for now (the schema accepts `{ color: [r, g, b] }`, `{ sky: { top, low } }`, or `null`). |
+| `background` | `Background \| null` | Set by **Note it** on a background (`{ color: [r, g, b] }`, `{ sky: { top, low } }`, or `null`); regular pinned notes write `null`. |
 | `thumb` | `string \| null` | Relative path `"review/thumbs/<id>.jpg"` if a JPEG thumbnail was saved, else `null`. |
 | `made` | `string` | ISO-8601 creation timestamp. |
 | `reply` | `string \| null` | Assistant reply set via `--done` or `PATCH`, or `null`. |
@@ -189,8 +189,8 @@ Written by `review.mts export` (and refreshed by `serve`). Its TypeScript defini
 | `track` | `Track` | Camera track structure (`core/src/track.ts`), detailed in the tables below. |
 | `move` | `"walk" \| "glide"` | Movement style from `MOVE` in `src/motion.ts` (defaults to `"walk"` for older projects). |
 | `glide` | `{ speed: number, height: number, ease: number }` (optional) | Present when `move` is `"glide"` and `timelineForTools().glide` is exported: glide speed (m/s), lens height above smoothed floor (m) and ramp time (s). Shown in the window header as `<name> · glide <speed> m/s at <height> m` (and `<name> · walk` for a walk). |
-| `background` | `{ color: Vec3 } \| { sky: { top: Vec3, low: Vec3 } } \| null` | Default background from `BACKGROUND` in `src/blocking.ts`, or `null`. Each `Vec3` color is `[r, g, b]` in `[0, 1]`. At this commit the window draws flat colors only and does not draw a sky background as a sky. |
-| `supports` | `{ background: boolean }` | `true` when the project's `src/phone.ts` contains `bgSky` and its `src/blocking.ts` contains `export const BACKGROUND`, else `false`. |
+| `background` | `{ color: Vec3 } \| { sky: { top: Vec3, low: Vec3 } } \| null` | Default background from `BACKGROUND` in `src/blocking.ts`, or `null`. Each `Vec3` color is `[r, g, b]` in `[0, 1]`. |
+| `supports` | `{ background: boolean }` | `true` when the project's `src/phone.ts` contains `bgSky`, `src/fxlib.ts` contains `createSkyQuad`, and `src/blocking.ts` has a top-level `export const BACKGROUND` statement (not in a comment), else `false`. |
 | `room` | `{ C: [number, number], A: [number, number], N: [number, number] }` | Room basis from `src/scene.json` (`[x, z]` pairs, meters). |
 | `perFrame` | `{ speed, u, v, yawDeg, pitchDeg, place }[]` | Per-frame body position `(u, v)`, speed (m/s), look angles (degrees) and place index. |
 | `route` | `{ curve: "catmull-rom-centripetal", waypoints: { u, v, x, z, dwell?, speed? }[] }` | Waypoints from `PATH` in `src/blocking.ts`, in room `(u, v)` and world `(x, z)` meters, with optional `dwell` (seconds) and `speed` (m/s). |
@@ -224,7 +224,7 @@ Projects with custom per-moment events can optionally export `REVIEW_MARKS` (`{ 
 | `scene` | `SceneFrame & { position, quat, matrix }` | Capture-to-world transform from `src/scene.json`: `scale`, `flipX`, `rot` (`[rx, ry, rz]` radians), `floor` (meters), plus the same transform spelled out for non-three.js engines as `position` (`[x, y, z]` meters), `quat` (`[x, y, z, w]`) and `matrix` (16-element 4x4 column-major matrix, `world = T(position) * R(quat) * S(scale)`). |
 | `film` | `FilmDef` (optional) | Present only in a film with more than one place, a sky file, or a far plane of its own: `far` (camera far plane, meters), `extSplats` (extended-precision splats), `places` (`name`, `files` in `public/`, capture-to-world 4x4 column-major `matrix`), `portals` (`from`, `to`, `radius` in meters, disc-frame `matrix`, `ground` in meters, `clock` `{ ignite, openS, close, closeS }` in seconds), and `look` (`PortalLook \| null`). |
 | `fx` | `FxDef` (optional) | Present only in a film with effects: `items` (`FxItem[]` in world meters and film-clock seconds), `glow` (bloom strength), `glowKey` (bloom threshold above black, `1.0` = white). |
-| `background` | `Background` (optional) | Optional in `Track` when a film sets a background (`{ color: [r, g, b] }` or `{ sky: { top, low } }`). Note that `review.mts export` writes the film's background at top-level `background`. |
+| `background` | `Background` (optional) | Present in `Track` when a film sets a non-null `BACKGROUND` (`{ color: [r, g, b] }` or `{ sky: { top, low } }`), matching `scripts/export-track.mts`. Also mirrored at top-level `background` (which is `null` when unset). |
 | `frames` | `FrameInputs[]` | One camera input object per frame (`0` to `frameCount - 1`), detailed below. |
 
 ### One frame in `track.frames` (`FrameInputs`)
@@ -251,7 +251,7 @@ The HTTP server binds `127.0.0.1` only. All responses to JSON and page routes se
 - **`Host` header:** Must be `127.0.0.1:<port>` or `localhost:<port>`; any other host returns `403`.
 - **`Origin` header:** On `POST`, `PATCH`, `DELETE` and `GET /api/events`, if an `Origin` header is sent, it must be `http://127.0.0.1:<port>` or `http://localhost:<port>` (else `403`). Non-browser clients that omit `Origin` are allowed.
 - **`Content-Type`:** On `POST` and `PATCH`, must be `application/json` (else `415`).
-- **Body size limits:** `POST /api/notes` allows up to 4 MB (with base64 JPEG thumbnails up to 2 MB) and `PATCH /api/notes/<id>` allows up to 64 KB; larger bodies on either route return `413`.
+- **Body size limits:** `POST /api/notes` allows up to 4 MB (with base64 JPEG thumbnails up to 2 MB), and `PATCH /api/notes/<id>` and `POST /api/background` allow up to 64 KB; larger bodies return `413`.
 - **Public file names:** `/scan/<file>` and `/media/<file>` accept only a single filename inside `<project>/public/` matching `^[\w .-]+$` (no slashes, no `.` or `..`, else plain-text `404`).
 - **Unknown paths and missing notes:** Any unknown path (or invalid `/scan/`, `/media/`, `/thumbs/` or non-numeric `/api/notes/<id>` path) returns plain-text `404` (`not found`). A `PATCH` or `DELETE` for a numeric note id that does not exist returns JSON `404`. Notes routes return JSON `500` on storage failures such as a damaged `review/notes.json` or a busy `review/notes.lock`.
 
@@ -268,6 +268,7 @@ The HTTP server binds `127.0.0.1` only. All responses to JSON and page routes se
 | `GET` / `HEAD /scan/<file>` | Streams `<project>/public/<file>` without Range support (`200`, or plain-text `404`). |
 | `GET` / `HEAD /media/<file>` | Streams `<project>/public/<file>` with HTTP `Range` support (`200`, `206`, `416`, or plain-text `404`) for audio scrubbing. |
 | `GET /api/notes` | Returns `{ notes: Note[] }` (`200`, or `500` JSON error if `review/notes.json` is damaged). |
+| `POST /api/background` | Saves `{ background }` (`null`, `{ color: [r, g, b] }`, or `{ sky: { top, low } }`, channels in `[0, 1]`) by replacing the `BACKGROUND` statement in `src/blocking.ts` through a temp file and rename. Returns `200` `{ ok: true }`, `400` on invalid body or out-of-range channels, `409` if `src/blocking.ts` has no `BACKGROUND` statement, changed on disk between reading and writing, or the film's `night` effect has a sky of its own, `413` if over 64 KB, or `500` on write error. |
 | `POST /api/notes` | Creates a note from `{ note: NewNote, thumb?: string }` (`thumb` is optional base64 JPEG). Returns `201` with the created `Note`, `400` on validation failure, `413` if over 4 MB, or `500` on storage/lock error. |
 | `PATCH /api/notes/<id>` | Updates any subset of `{ text, status, reply }` on note `<id>`. Returns `200` with the updated `Note`, `400` on invalid fields, `404` if missing, `413` if over 64 KB, or `500` on storage/lock error. |
 | `DELETE /api/notes/<id>` | Deletes note `<id>` and its thumbnail file if present. Returns `204`, `404` if missing, or `500` on storage/lock error. |
@@ -275,11 +276,12 @@ The HTTP server binds `127.0.0.1` only. All responses to JSON and page routes se
 
 ## What it writes into a project
 
-Everything the review window writes lives inside `<project>/review/`:
+Everything the review window writes lives inside `<project>/review/`, with one explicit exception when you click **Use for this film**:
 
 - `review/out/film.json`: exported film document (written to a temporary file beside `film.json` and renamed into place).
 - `review/notes.json`: saved review notes (written to a temporary file beside `notes.json` and renamed into place).
 - `review/notes.lock`: temporary lock file created while updating `notes.json` and removed when the write finishes (a lock left by a crashed process is cleared after the 2 s wait).
 - `review/thumbs/<id>.jpg`: JPEG thumbnail saved with each note (320 px wide).
+- `src/blocking.ts` (only on **Use for this film** / `POST /api/background`): replaces only the single `export const BACKGROUND` statement via a temporary file in `src/` and a rename, keeping line endings and every other byte unchanged.
 
-It does not modify `src/`, `public/`, `out/` or the scan file.
+It does not modify `public/`, `out/`, other files in `src/` or the scan file.

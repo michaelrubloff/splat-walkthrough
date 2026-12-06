@@ -50,6 +50,7 @@ message names a tag you have not read (`[pixel-radius]`), find it in `lessons.md
 | Survey (Stage 1) | Stage 1; `TOOLS.md` "Stage 1"; the lessons `[distance]` `[garbled-text]` `[reflections]` `[frozen-people]` `[ply-copy]`. |
 | Planning the walk (Stage 2) | `story.md`; the README's Scene notes; Stage 2; `lessons/walk.md`; `TOOLS.md` "Stage 2". |
 | Glide (constant-speed move) | `story.md` 2; "Glide: one constant speed" below; `lessons/review.md` (`[glide]`). |
+| Background color or sky | "The background" below; `lessons/review.md` (`[background]`). |
 | Motion preview and the user's notes | `lessons/review.md`, `lessons/rendering.md`; for each note, its row in `diagnose.md` and the tag it names. |
 | Review window (route check or notes) | `review/README.md`. |
 | Sound (Stage 3) | Stage 3; `lessons/sound.md`; `TOOLS.md` "Stage 3". |
@@ -260,6 +261,28 @@ and last `dwell` still hold before departure and after arrival. `LOOKS` and `LEA
 off the route, and a route that doubles back at a waypoint reverses direction at full speed, so avoid hairpins). In
 Stage 3, `tools/audio.py` writes the room bed with no footsteps and no phone taps (skip `stepcheck.py`). After
 exporting the timeline, check the glide with `node scripts/glidecheck.mts` (`[glide]`; `preflight.py` runs it too).
+
+## The background
+`BACKGROUND` in `src/blocking.ts` sets what is drawn behind the splats where the scan has nothing. One background
+applies to the whole film (it does not change mid-film; for a day-to-night sky transition, use a `night` effect's
+`sky` instead). The default is `null` (black), matching every film made before this setting.
+
+Two kinds are supported, with every RGB channel from 0 to 1 (`scripts/fxcheck.mts` checks the range):
+
+    export const BACKGROUND: Background | null = { color: [0.95, 0.95, 0.96] };                       // one flat color
+    export const BACKGROUND: Background | null = { sky: { top: [0.25, 0.45, 0.9], low: [0.8, 0.86, 0.95] } }; // zenith to horizon
+
+- **Flip and save in the review window:** On any paused frame, flip between black, white, gray, magenta, a custom
+  color, or a sky gradient (top and horizon pickers; `B` flips the last two) without reloading the scan. Click
+  **Use for this film** to write the choice into `src/blocking.ts` (updates in place with no reload), or **Note it**
+  to pin a note at the current frame with `background: <literal>`. On older projects whose picture code predates
+  `bgSky`, flat colors still flip while Sky and **Use for this film** stay disabled with the reason.
+- **Meter again:** The background is part of the rendered picture. After changing `BACKGROUND`, run the metering pass
+  and `tools/exposure.py` again before rendering a final master (`[background]`).
+- **Engine and effect limits:** Remotion and HyperFrames draw both flat colors and sky gradients; PlayCanvas draws a
+  flat `BACKGROUND.color` only (use Remotion or HyperFrames for `BACKGROUND.sky`). A film whose `night` effect has a
+  `sky` of its own cannot also set `BACKGROUND` (`scripts/fxcheck.mts` fails if both are set). Diagnostic
+  `debug.clear`, when given, replaces `BACKGROUND` (including a sky).
 
 ## Stage 3: Voiceover, sound bed and subtitles (gate: the user approves the sound)
 - **Script:** a document the user can open and comment on (a shared doc, or a Markdown file), with every claim

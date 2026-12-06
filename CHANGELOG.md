@@ -10,6 +10,7 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- Film background (`BACKGROUND` in `src/blocking.ts`): flat RGB color (`{ color: [r, g, b] }`) or zenith-to-horizon sky gradient (`{ sky: { top, low } }`) drawn behind empty scan areas (`null` = black), checked by `scripts/fxcheck.mts` (channels 0 to 1, no overlap with a `night` effect's `sky`). Remotion and HyperFrames draw both kinds; PlayCanvas draws flat colors only. The review window flips swatches, custom colors and skies without reloading (`B` flips the last two), saves back to `src/blocking.ts` with **Use for this film**, and pins a `background:` note with **Note it**. See `SKILL.md` ("The background") and `[background]`.
 - Glide mode (`MOVE = "glide"` and `GLIDE = { speed, height, ease }` in `src/blocking.ts`): constant-speed camera motion at a fixed height above a smoothed floor, with zero roll, pass-through middle waypoints, no footsteps in `tools/audio.py`, a check (`node scripts/glidecheck.mts`), and display in the review window header and timeline. See `SKILL.md` ("Glide: one constant speed") and `[glide]`.
 - Review window: an interactive browser preview for any project's walk, timeline, sound, live reload and pinned notes (`node <skill>/review/review.mts <project>`). Install its packages with `tools/setup.py --review` and check status with `tools/check_env.py`; see `review/README.md`.
 
