@@ -256,9 +256,9 @@ def _local_subtitle_timings(project):
                 saved.rename(path)
 
 
-def mix_tracks(project):
+def mix_tracks(project, narration_wanted=True):
     state = workspace.state(project)
-    voice = bool(state.get("script"))
+    voice = bool(state.get("script")) and narration_wanted
     master = _master(project)
     versions = [int(m[1]) for f in (project / "out").glob(project.name + "_v*")
                 if (m := re.match(re.escape(project.name) + r"_v(\d+)(?:_|\.)", f.name))]
@@ -301,21 +301,24 @@ def mix_tracks(project):
         checks.append(check(path.name, "PASS" if passed else "FAIL", "1080p+ and audio verified" if passed else fail,
                             "vidqa passes, 1080p+ with audio", "[audio-length]", None if passed else "Review the master and call mix."))
     ok = all(c["status"] != "FAIL" for c in checks)
-    workspace.set_state(project, mix=ok, sound_files=[str(p) for p in paths], sound_checks=checks)
-    return dict(ok=ok, summary=f"Checked {len(paths)} mixed deliveries.", checks=checks,
+    workspace.set_state(project, mix=ok, narrated=voice, sound_files=[str(p) for p in paths], sound_checks=checks)
+    kind = "narrated" if voice else "sound-only"
+    return dict(ok=ok, summary=f"Checked {len(paths)} {kind} mixed deliveries.", checks=checks,
                 next="Call sound_summary.", files=[str(p) for p in paths])
 
 
 @tool("sound")
-def mix() -> str:
-    """Mix the latest master with the approved bed, adding checked narration and subtitles when present."""
+def mix(narration: bool = True) -> str:
+    """Mix the latest master with the approved bed. Saved narration and subtitles are added unless
+    narration is false: pass false for a sound-only film, because a project keeps its earlier narration."""
     p, error = _ready("bed")
     if error:
         return error
     state = workspace.state(p)
-    if state.get("script") and not state.get("voice"):
-        return result(False, "The narration has not passed its speech check.", "Call speak_script.")
-    return start_action("mix", p, mix_tracks)
+    if narration and state.get("script") and not state.get("voice"):
+        return result(False, "The narration has not passed its speech check.",
+                      "Call speak_script, or call mix with narration false for a sound-only film.")
+    return start_action("mix", p, mix_tracks, narration_wanted=narration)
 
 
 @tool("sound")
@@ -326,7 +329,7 @@ def sound_summary() -> str:
         return error
     state = workspace.state(p)
     files = list(state.get("sound_files", []))
-    if state.get("script"):
+    if state.get("narrated", state.get("script")):
         files.append(str(p / "out" / (p.name + "_vo.srt")))
     return result(True, f"The mix has {len(files)} delivery files.", "Call walk_moments to start another sound edit.",
                   checks=state.get("sound_checks", []), files=files)

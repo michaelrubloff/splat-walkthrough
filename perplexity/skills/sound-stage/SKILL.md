@@ -12,6 +12,6 @@ description: Add measured local narration, subtitles, footsteps and room sound t
 7. Call `submit_sound_sheet`. Give a `surfaces` list with the first `from_s` at zero and a new item at each material change. Use carpet, carpet_stair, wood, tile or asphalt, or a surface supplied by the project's own audio tool. Choose small-soft, small-hard, large-hard, hall or outdoor for `room`.
 8. Call `build_bed`.
 9. Call `job_status` until done. Read the step and silence measurements. On FAIL, apply the suggested correction and rebuild.
-10. Call `mix`.
+10. Call `mix`. For a sound-only film pass `narration` false, so narration saved by an earlier run is left out.
 11. Call `job_status` until done. Read the checks for the full-size mix and share copy. On FAIL, follow the fix and rerun the affected step. If the same check fails twice, give the measured result to the user before trying again.
 12. Call `sound_summary` and give the user the file paths. For a narrated film, point out the clean mix, the burned-in copy and the SRT. For a bed-only film, give the full mix and share copy.
