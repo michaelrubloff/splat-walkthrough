@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -86,14 +86,17 @@ test("formatNotes: done notes only with all; a note past the end says so; none o
     formatNotes([done], { durationS: 20, frames: 600 }),
     "0 open notes · film 20.00 s, 600 frames · review/notes.json",
   );
-  assert.match(
-    formatNotes([done], { durationS: 20, frames: 600 }, { all: true }),
-    /#1 {2}0:13\.40 {2}frame 402 {2}done\n {4}look left sooner\n {4}reply: fixed/,
-  );
+  const allOut = formatNotes([done], { durationS: 20, frames: 600 }, { all: true });
+  assert.equal(allOut.split("\n")[0], "0 open notes · film 20.00 s, 600 frames · review/notes.json");
+  assert.match(allOut, /#1 {2}0:13\.40 {2}frame 402 {2}done\n {4}look left sooner\n {4}reply: fixed/);
   assert.match(
     formatNotes([late], { durationS: 20, frames: 600 }),
     /#2 {2}0:25\.00 {2}frame 750 {2}open {2}\(past the end of the film\)/,
   );
+  const noFilmOut = formatNotes([late], null);
+  assert.equal(noFilmOut.split("\n")[0], "1 open note · review/notes.json");
+  assert.doesNotMatch(noFilmOut, /past the end/);
+  assert.equal(formatNotes([], null), "0 open notes · review/notes.json");
 });
 
 test("formatNotes: omits point when null and prints background literal when set", () => {
@@ -155,14 +158,70 @@ test("two writers: neither note is lost", async () => {
       notes.map((x) => x.id).sort((a, b) => a - b),
       [1, 2, 3, 4, 5, 6, 7, 8],
     );
+    assert.equal(existsSync(join(d, "review", "notes.lock")), false);
   } finally {
     rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("stale lock: dead pid is cleared; live pid throws", () => {
+  const d = mkdtempSync(join(tmpdir(), "notes-lock-"));
+  const lockPath = join(d, "review", "notes.lock");
+  try {
+    mkdirSync(join(d, "review"), { recursive: true });
+    const exited = spawnSync(process.execPath, ["-e", ""], { encoding: "utf8" });
+    assert.equal(typeof exited.pid, "number");
+    assert.throws(() => process.kill(exited.pid, 0), { code: "ESRCH" });
+
+    writeFileSync(lockPath, `${exited.pid}\n`, "utf8");
+    const added = addNote(d, n);
+    assert.equal(added.id, 1);
+    assert.equal(existsSync(lockPath), false);
+
+    writeFileSync(lockPath, `${process.pid}\n`, "utf8");
+    assert.throws(
+      () => addNote(d, n),
+      /another process is writing review\/notes\.json; if none is, delete review\/notes\.lock/,
+    );
+  } finally {
+    rmSync(lockPath, { force: true });
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("damaged or non-notes file throws and leaves the file unchanged", () => {
+  const cases: { text: string; pattern: RegExp }[] = [
+    { text: "not json", pattern: /review\/notes\.json is damaged: fix it or move it away/ },
+    { text: "{}", pattern: /review\/notes\.json is not a notes file: fix it or move it away/ },
+    { text: "null", pattern: /review\/notes\.json is not a notes file: fix it or move it away/ },
+    {
+      text: '{"format":"splat-walkthrough-notes","version":1,"notes":{}}',
+      pattern: /review\/notes\.json is not a notes file: fix it or move it away/,
+    },
+    {
+      text: '{"format":"splat-walkthrough-notes","version":1,"notes":[{"id":"bad"}]}',
+      pattern: /review\/notes\.json is not a notes file: fix it or move it away/,
+    },
+  ];
+  for (const c of cases) {
+    const d = mkdtempSync(join(tmpdir(), "notes-bad-"));
+    try {
+      const notesPath = join(d, "review", "notes.json");
+      mkdirSync(join(d, "review"), { recursive: true });
+      writeFileSync(notesPath, c.text, "utf8");
+      assert.throws(() => addNote(d, n), c.pattern);
+      assert.equal(readFileSync(notesPath, "utf8"), c.text);
+    } finally {
+      rmSync(d, { recursive: true, force: true });
+    }
   }
 });
 
 test("review.mts notes CLI: done, reopen, json", () => {
   const d = mkdtempSync(join(tmpdir(), "notes-cli-"));
   try {
+    mkdirSync(join(d, "src"), { recursive: true });
+    writeFileSync(join(d, "src", "motion.ts"), "", "utf8");
     addNote(d, n);
     addNote(d, { ...n, text: "second note" });
 
@@ -195,6 +254,55 @@ test("review.mts notes CLI: done, reopen, json", () => {
     });
     assert.equal(reopenRes.status, 0, reopenRes.stderr);
     assert.equal(loadNotes(d)[0].status, "open");
+
+    const badIdRes = spawnSync(process.execPath, [REVIEW_CLI, "notes", d, "--done", "99"], {
+      encoding: "utf8",
+    });
+    assert.equal(badIdRes.status, 1);
+    assert.equal(badIdRes.stderr.trim(), "notes: no note 99");
+    assert.equal(
+      badIdRes.stderr.split(/\r?\n/).some((line) => line.startsWith("    at ")),
+      false,
+    );
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("review.mts notes CLI: rejects missing folder or non-project folder without creating anything", () => {
+  const parent = mkdtempSync(join(tmpdir(), "notes-notproj-"));
+  const missing = join(parent, "does-not-exist");
+  try {
+    const missingRes = spawnSync(
+      process.execPath,
+      [REVIEW_CLI, "notes", missing, "--done", "1", "x"],
+      { encoding: "utf8" },
+    );
+    assert.equal(missingRes.status, 1);
+    assert.equal(missingRes.stderr.trim(), `notes: ${resolve(missing)} is not a film project`);
+    assert.equal(existsSync(missing), false);
+
+    const noMotionRes = spawnSync(process.execPath, [REVIEW_CLI, "notes", parent], { encoding: "utf8" });
+    assert.equal(noMotionRes.status, 1);
+    assert.equal(noMotionRes.stderr.trim(), `notes: ${resolve(parent)} is not a film project`);
+    assert.equal(existsSync(join(parent, "review")), false);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test("review.mts notes CLI: lists notes when the film does not build", () => {
+  const d = mkdtempSync(join(tmpdir(), "notes-broken-"));
+  try {
+    mkdirSync(join(d, "src"), { recursive: true });
+    writeFileSync(join(d, "src", "motion.ts"), "export const X = ;\n", "utf8");
+    addNote(d, n);
+    const res = spawnSync(process.execPath, [REVIEW_CLI, "notes", d], { encoding: "utf8" });
+    assert.equal(res.status, 0, `${res.stderr}\n${res.stdout}`);
+    const errLines = res.stderr.trim().split(/\r?\n/);
+    assert.equal(errLines.length, 1);
+    assert.match(errLines[0], /^the film does not build, so its length is not known: .+/);
+    assert.match(res.stdout, /^1 open note · review\/notes\.json\n#1 {2}0:13\.40/);
   } finally {
     rmSync(d, { recursive: true, force: true });
   }

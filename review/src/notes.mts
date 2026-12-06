@@ -5,6 +5,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -37,6 +38,9 @@ type NotesFile = {
 };
 
 const LOCK_TIMEOUT_MS = 2000;
+const STALE_LOCK_MS = 10_000;
+const LOCK_BUSY_MSG =
+  "another process is writing review/notes.json; if none is, delete review/notes.lock";
 const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
 
 const sleepSync = (ms: number): void => {
@@ -79,8 +83,31 @@ const readDoc = (notesPath: string): NotesFile => {
       throw err;
     }
   }
-  const raw = JSON.parse(text.replace(/^\uFEFF/, "")) as Partial<NotesFile>;
-  const notes = Array.isArray(raw.notes) ? raw.notes : [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text.replace(/^\uFEFF/, ""));
+  } catch {
+    throw new Error("review/notes.json is damaged: fix it or move it away");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("review/notes.json is not a notes file: fix it or move it away");
+  }
+  const raw = parsed as Record<string, unknown>;
+  if (raw.format !== "splat-walkthrough-notes" || raw.version !== 1 || !Array.isArray(raw.notes)) {
+    throw new Error("review/notes.json is not a notes file: fix it or move it away");
+  }
+  for (const item of raw.notes) {
+    if (
+      typeof item !== "object" ||
+      item === null ||
+      Array.isArray(item) ||
+      typeof (item as Record<string, unknown>).id !== "number" ||
+      !Number.isFinite((item as Record<string, unknown>).id as number)
+    ) {
+      throw new Error("review/notes.json is not a notes file: fix it or move it away");
+    }
+  }
+  const notes = raw.notes as Note[];
   const maxId = notes.reduce((m, x) => Math.max(m, x.id), 0);
   const nextId =
     typeof raw.nextId === "number" && Number.isInteger(raw.nextId) && raw.nextId > maxId
@@ -114,26 +141,73 @@ const writeDoc = (notesPath: string, doc: NotesFile): void => {
   }
 };
 
+const tryAcquireLock = (lockPath: string): boolean => {
+  try {
+    const fd = openSync(lockPath, "wx");
+    try {
+      writeSync(fd, `${process.pid}\n`);
+    } finally {
+      closeSync(fd);
+    }
+    return true;
+  } catch (err) {
+    if (isRetryableFsError(err)) {
+      return false;
+    }
+    throw err;
+  }
+};
+
+const isStaleLock = (lockPath: string): boolean => {
+  let mtimeMs: number;
+  let content: string;
+  try {
+    mtimeMs = statSync(lockPath).mtimeMs;
+    content = readFileSync(lockPath, "utf8").trim();
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === "ENOENT") return true;
+    return false;
+  }
+  if (Date.now() - mtimeMs > STALE_LOCK_MS) {
+    return true;
+  }
+  if (/^\d+$/.test(content)) {
+    const pid = Number(content);
+    if (pid > 0) {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        return code === "ESRCH";
+      }
+    }
+  }
+  return false;
+};
+
 const withLock = <T,>(reviewDir: string, lockPath: string, fn: () => T): T => {
   mkdirSync(reviewDir, { recursive: true });
   const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  let acquired = false;
   while (true) {
-    try {
-      const fd = openSync(lockPath, "wx");
-      try {
-        writeSync(fd, `${process.pid}\n`);
-      } finally {
-        closeSync(fd);
-      }
+    if (tryAcquireLock(lockPath)) {
+      acquired = true;
       break;
-    } catch (err) {
-      if (!isRetryableFsError(err) || Date.now() >= deadline) {
-        if ((err as NodeJS.ErrnoException | null)?.code === "EEXIST") {
-          throw new Error(`timed out waiting for ${lockPath}`);
-        }
-        throw err;
-      }
-      sleepSync(5 + Math.floor(Math.random() * 10));
+    }
+    if (Date.now() >= deadline) {
+      break;
+    }
+    sleepSync(5 + Math.floor(Math.random() * 10));
+  }
+  if (!acquired) {
+    if (isStaleLock(lockPath)) {
+      rmSync(lockPath, { force: true });
+      acquired = tryAcquireLock(lockPath);
+    }
+    if (!acquired) {
+      throw new Error(LOCK_BUSY_MSG);
     }
   }
   try {
@@ -233,20 +307,21 @@ const formatBackground = (bg: Background): string =>
 
 export const formatNotes = (
   notes: Note[],
-  film: { durationS: number; frames: number },
+  film: { durationS: number; frames: number } | null,
   opts?: { all?: boolean },
 ): string => {
   const showAll = Boolean(opts?.all);
   const openCount = notes.filter((x) => x.status === "open").length;
-  const doneCount = notes.length - openCount;
   const shown = showAll ? notes : notes.filter((x) => x.status === "open");
   const openLabel = `${openCount} open ${openCount === 1 ? "note" : "notes"}`;
-  const countPart = showAll && doneCount > 0 ? `${openLabel}, ${doneCount} done` : openLabel;
-  const header = `${countPart} · film ${film.durationS.toFixed(2)} s, ${film.frames} frames · review/notes.json`;
+  const header =
+    film !== null
+      ? `${openLabel} · film ${film.durationS.toFixed(2)} s, ${film.frames} frames · review/notes.json`
+      : `${openLabel} · review/notes.json`;
 
   const lines: string[] = [header];
   for (const note of shown) {
-    const pastEnd = note.t > film.durationS || note.frame >= film.frames;
+    const pastEnd = film !== null && (note.t > film.durationS || note.frame >= film.frames);
     lines.push(
       `#${note.id}  ${formatTime(note.t)}  frame ${note.frame}  ${note.status}${
         pastEnd ? "  (past the end of the film)" : ""

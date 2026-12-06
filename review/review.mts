@@ -105,6 +105,10 @@ const runNotes = async (rest: string[]): Promise<void> => {
   }
 
   const target = resolve(projectDir ?? process.cwd());
+  if (!existsSync(target) || !existsSync(resolve(target, "src", "motion.ts"))) {
+    console.error(`notes: ${target} is not a film project`);
+    process.exit(1);
+  }
   const { formatNotes, loadNotes, updateNote } = await import("./src/notes.mts");
 
   if (doneId !== undefined) {
@@ -138,9 +142,17 @@ const runNotes = async (rest: string[]): Promise<void> => {
     return;
   }
 
-  const { buildFilm } = await import("./src/film.mts");
-  const film = await buildFilm(target);
-  console.log(formatNotes(notes, film.timeline, { all }));
+  let filmInfo: { durationS: number; frames: number } | null = null;
+  try {
+    const { buildFilm } = await import("./src/film.mts");
+    const film = await buildFilm(target);
+    filmInfo = film.timeline;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const firstLine = msg.split(/\r?\n/)[0] || "unknown error";
+    console.error(`the film does not build, so its length is not known: ${firstLine}`);
+  }
+  console.log(formatNotes(notes, filmInfo, { all }));
 };
 
 try {
@@ -153,6 +165,11 @@ try {
     usage();
   }
 } catch (err) {
-  console.error(err instanceof Error ? (err.stack ?? err.message) : String(err));
+  if (cmd === "notes") {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`notes: ${msg.split(/\r?\n/)[0]}`);
+  } else {
+    console.error(err instanceof Error ? (err.stack ?? err.message) : String(err));
+  }
   process.exit(1);
 }
