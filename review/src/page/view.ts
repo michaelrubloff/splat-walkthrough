@@ -15,6 +15,7 @@ export type PickResult = {
   u: number;
   v: number;
   y: number;
+  dist: number;
   ms: number;
 };
 
@@ -204,13 +205,18 @@ export const createView = async (
         const ms = +(performance.now() - t0).toFixed(1);
         if (hits.length === 0) return null;
 
-        const p = hits[0].point;
+        const hit = hits[0];
+        const p = hit.point;
+        const dist = Number.isFinite(hit.distance)
+          ? hit.distance
+          : Math.hypot(p.x - ray.origin[0], p.y - ray.origin[1], p.z - ray.origin[2]);
         const { u, v } = roomOf(currentFilm.room, p.x, p.z);
         return {
           world: [p.x, p.y, p.z],
           u,
           v,
           y: p.y,
+          dist,
           ms,
         };
       });

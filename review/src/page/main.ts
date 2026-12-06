@@ -821,10 +821,11 @@ const saveNoteAtFrame = async (
   await ensureExactFrame(frame);
   const settledFrame = state.frame;
   const base = noteAt(ready.film, settledFrame);
+  const validPoint = base.frame === frame ? point : null;
   const newNote: NewNote = {
     ...base,
     text,
-    point,
+    point: validPoint,
     background: null,
   };
   const dataUrl = await ready.view.canvasThumbJpeg(320);
@@ -1058,7 +1059,7 @@ window.addEventListener("keydown", (e) => {
     } else if (notesView.isPickArmed()) {
       notesView.disarmPick();
     } else if (notesView.isEditorOpen()) {
-      notesView.closeEditor();
+      notesView.requestCloseEditor();
     } else {
       clearLoopRange();
     }
@@ -1257,7 +1258,7 @@ W.__review = {
       }
       const hit = await ready.view.pick(frame, pixel[0], pixel[1]);
       if (hit) {
-        point = { u: hit.u, v: hit.v, y: hit.y, world: hit.world };
+        point = { u: hit.u, v: hit.v, y: hit.y, world: hit.world, dist: hit.dist };
       }
     }
     return saveNoteAtFrame(frame, text, point);

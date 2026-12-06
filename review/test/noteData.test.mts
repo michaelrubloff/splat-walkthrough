@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { FilmDoc } from "../src/film-types.ts";
-import { noteAt, rayOf, roomOf } from "../src/page/noteData.ts";
+import { noteAt, rayOf, roomOf, SPOT_WARNING, spotFeedback } from "../src/page/noteData.ts";
 
 const makeFilm = (overrides?: Partial<FilmDoc>): FilmDoc => {
   const identityQ: [number, number, number, number] = [0, 0, 0, 1];
@@ -198,4 +198,26 @@ test("rayOf respects vertical pixels and camera quaternion rotation", () => {
   );
   const len = Math.hypot(turned.dir[0], turned.dir[1], turned.dir[2]);
   assert.equal(+len.toFixed(6), 1);
+});
+
+test("spotFeedback formats distance and height and warns on deep or far-behind spots", () => {
+  // film frames all have lens y = 1.6 and focus = 3
+  assert.deepEqual(spotFeedback(film, 1, { y: 0.69, dist: 2.0 }), {
+    summary: "spot: 2.0 m from the lens, y 0.69",
+    warning: null,
+  });
+
+  // Below lowest lens height (1.6) minus 2.5 => y < -0.9
+  assert.deepEqual(spotFeedback(film, 1, { y: -0.91, dist: 2.0 }), {
+    summary: "spot: 2.0 m from the lens, y -0.91",
+    warning: SPOT_WARNING,
+  });
+  assert.equal(spotFeedback(film, 1, { y: -0.89, dist: 2.0 }).warning, null);
+
+  // Over 4x focus distance (4 * 3 = 12)
+  assert.deepEqual(spotFeedback(film, 1, { y: 0.5, dist: 12.1 }), {
+    summary: "spot: 12.1 m from the lens, y 0.50",
+    warning: SPOT_WARNING,
+  });
+  assert.equal(spotFeedback(film, 1, { y: 0.5, dist: 12.0 }).warning, null);
 });

@@ -129,6 +129,27 @@ test("formatNotes: omits point when null and prints background literal when set"
   );
 });
 
+test("formatNotes: prints dist on the point line when present and keeps old format without dist", () => {
+  const withDist: Note = {
+    ...n,
+    id: 6,
+    point: { u: 0.53, v: 0.65, y: 0.69, world: [0.53, 0.69, 0.65], dist: 2.0 },
+    status: "open",
+    made: "x",
+    reply: null,
+    thumb: null,
+  };
+  const outWithDist = formatNotes([withDist], { durationS: 20, frames: 600 });
+  assert.match(outWithDist, /\n {4}point: u 0\.53 v 0\.65 y 0\.69 · 2\.0 m from the lens$/);
+
+  const withoutDist: Note = {
+    ...withDist,
+    point: { u: 0.53, v: 0.65, y: 0.69, world: [0.53, 0.69, 0.65] },
+  };
+  const outWithoutDist = formatNotes([withoutDist], { durationS: 20, frames: 600 });
+  assert.match(outWithoutDist, /\n {4}point: u 0\.53 v 0\.65 y 0\.69$/);
+});
+
 test("two writers: neither note is lost", async () => {
   const d = mkdtempSync(join(tmpdir(), "notes-race-"));
   try {
@@ -314,6 +335,16 @@ test("review.mts notes CLI: lists notes when the film does not build", () => {
 test("checkNewNote, checkNoteThumb and checkNotePatch validate inputs", () => {
   const ok = checkNewNote(n);
   assert.equal(ok.frame, n.frame);
+  assert.equal("dist" in (ok.point as object), false);
+  const okWithDist = checkNewNote({
+    ...n,
+    point: { ...n.point!, dist: 2.0 },
+  });
+  assert.equal(okWithDist.point?.dist, 2.0);
+  assert.throws(() => checkNewNote({ ...n, point: { ...n.point!, dist: Number.NaN } }), /dist|point/i);
+  assert.throws(() => checkNewNote({ ...n, point: { ...n.point!, dist: Infinity } }), /dist|point/i);
+  assert.throws(() => checkNewNote({ ...n, point: { ...n.point!, dist: "2.0" } }), /dist|point/i);
+  assert.throws(() => checkNewNote({ ...n, point: { ...n.point!, dist: null } }), /dist|point/i);
   assert.throws(() => checkNewNote({ ...n, text: "a".repeat(4001) }), /4000/);
   assert.throws(() => checkNewNote({ ...n, t: Number.NaN }), /finite/);
   const missingActive = { ...n } as Record<string, unknown>;

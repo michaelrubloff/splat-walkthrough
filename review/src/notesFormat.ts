@@ -9,7 +9,7 @@ export type Note = {
   where: { u: number; v: number; y: number; place: number; world: Vec3 };
   looking: { yawDeg: number; pitchDeg: number; target: string | null };
   active: { walk: string | null; effects: string[]; graphics: string[]; speed: number };
-  point: { u: number; v: number; y: number; world: Vec3 } | null;
+  point: { u: number; v: number; y: number; world: Vec3; dist?: number } | null;
   background: Background | null; // set only by "Note it" on a background
   thumb: string | null;
   made: string;
@@ -77,8 +77,12 @@ export const formatNotes = (
       lines.push(`    ${activeParts.join(" · ")}`);
     }
     if (note.point !== null) {
+      const distPart =
+        typeof note.point.dist === "number" && Number.isFinite(note.point.dist)
+          ? ` · ${note.point.dist.toFixed(1)} m from the lens`
+          : "";
       lines.push(
-        `    point: u ${note.point.u.toFixed(2)} v ${note.point.v.toFixed(2)} y ${note.point.y.toFixed(2)}`,
+        `    point: u ${note.point.u.toFixed(2)} v ${note.point.v.toFixed(2)} y ${note.point.y.toFixed(2)}${distPart}`,
       );
     }
     if (note.background !== null) {

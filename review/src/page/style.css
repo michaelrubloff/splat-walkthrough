@@ -627,6 +627,48 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.notes-spot-warning {
+  color: #f89a9e;
+  font-size: 12px;
+}
+
+.notes-spot-warning[hidden] {
+  display: none;
+}
+
+.notes-discard-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: #2b1d20;
+  border: 1px solid #6b353b;
+}
+
+.notes-discard-bar[hidden] {
+  display: none;
+}
+
+.notes-discard-prompt,
+.note-delete-prompt {
+  color: #f8c2c5;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.btn-danger {
+  background: #5c1e24;
+  border-color: #9e3942;
+  color: #fff2f2;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #73252d;
+  border-color: #c24b56;
+}
+
 .notes-fx-notice {
   color: #d7b26a;
   font-size: 11px;

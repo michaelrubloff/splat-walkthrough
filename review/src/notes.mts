@@ -107,15 +107,19 @@ export const checkNewNote = (raw: unknown): NewNote => {
       !isFiniteNum(raw.point.u) ||
       !isFiniteNum(raw.point.v) ||
       !isFiniteNum(raw.point.y) ||
-      !isVec3(raw.point.world)
+      !isVec3(raw.point.world) ||
+      (raw.point.dist !== undefined && !isFiniteNum(raw.point.dist))
     ) {
-      throw new Error("note.point must be null or have finite u, v, y and world [x, y, z]");
+      throw new Error(
+        "note.point must be null or have finite u, v, y, world [x, y, z] and optional finite dist",
+      );
     }
     point = {
       u: raw.point.u,
       v: raw.point.v,
       y: raw.point.y,
       world: [raw.point.world[0], raw.point.world[1], raw.point.world[2]],
+      ...(raw.point.dist !== undefined ? { dist: raw.point.dist } : {}),
     };
   }
   const background = checkBackground(raw.background);

@@ -149,3 +149,33 @@ export const rayOf = (
     dir: [cleanZero(rxRaw / rLen), cleanZero(ryRaw / rLen), cleanZero(rzRaw / rLen)],
   };
 };
+
+export const SPOT_WARNING = "this spot may be behind what you clicked: click again to replace it";
+
+export const spotFeedback = (
+  film: FilmDoc | null,
+  frame: number,
+  spot: { y: number; dist: number },
+): { summary: string; warning: string | null } => {
+  const distStr = cleanZero(Number(spot.dist.toFixed(1))).toFixed(1);
+  const yStr = cleanZero(Number(spot.y.toFixed(2))).toFixed(2);
+  const summary = `spot: ${distStr} m from the lens, y ${yStr}`;
+  if (!film || film.track.frames.length === 0) {
+    return { summary, warning: null };
+  }
+  let minLensY = Infinity;
+  for (const f of film.track.frames) {
+    if (Number.isFinite(f.pos[1]) && f.pos[1] < minLensY) {
+      minLensY = f.pos[1];
+    }
+  }
+  const idx = clampFrameIndex(film, frame);
+  const focus = film.track.frames[idx]?.focus;
+  const belowMinLens = Number.isFinite(minLensY) && spot.y < minLensY - 2.5;
+  const farBeyondFocus =
+    typeof focus === "number" && Number.isFinite(focus) && focus > 0 && spot.dist > 4 * focus;
+  return {
+    summary,
+    warning: belowMinLens || farBeyondFocus ? SPOT_WARNING : null,
+  };
+};

@@ -1,6 +1,7 @@
 import type { FilmDoc, Vec3 } from "../film-types.ts";
 import { formatNotes, formatNoteTime, type Note } from "../notesFormat.ts";
 import { thumbUrl } from "./api.ts";
+import { spotFeedback } from "./noteData.ts";
 import type { PickResult } from "./view.ts";
 
 export type NotePoint = {
@@ -8,6 +9,7 @@ export type NotePoint = {
   v: number;
   y: number;
   world: Vec3;
+  dist?: number;
 };
 
 export type NotesViewOptions = {
@@ -28,12 +30,15 @@ export type NotesView = {
   setNotes: (notes: Note[]) => void;
   openEditor: (frame: number) => void;
   closeEditor: () => void;
+  requestCloseEditor: () => void;
   isEditorOpen: () => boolean;
   isPickArmed: () => boolean;
   disarmPick: () => void;
   handleCanvasClick: (px: number, py: number) => void;
   focusNote: (id: number) => void;
 };
+
+const DELETE_CONFIRM_MS = 4000;
 
 const filmHasEffects = (film: FilmDoc | null): boolean => {
   if (!film) return false;
@@ -149,6 +154,10 @@ export const createNotesView = (host: HTMLElement, o: NotesViewOptions): NotesVi
 
   spotRow.append(btnPickSpot, btnClearSpot, spotStatusEl);
 
+  const spotWarningEl = document.createElement("div");
+  spotWarningEl.className = "notes-spot-warning";
+  spotWarningEl.hidden = true;
+
   const fxNoticeEl = document.createElement("div");
   fxNoticeEl.className = "notes-fx-notice";
   fxNoticeEl.textContent = "a spot on moving effect splats may be off";
@@ -157,6 +166,26 @@ export const createNotesView = (host: HTMLElement, o: NotesViewOptions): NotesVi
   const editorErrorEl = document.createElement("div");
   editorErrorEl.className = "notes-error";
   editorErrorEl.hidden = true;
+
+  const discardBar = document.createElement("div");
+  discardBar.className = "notes-discard-bar";
+  discardBar.hidden = true;
+
+  const discardPromptEl = document.createElement("span");
+  discardPromptEl.className = "notes-discard-prompt";
+  discardPromptEl.textContent = "Discard this note?";
+
+  const btnDiscard = document.createElement("button");
+  btnDiscard.type = "button";
+  btnDiscard.className = "btn btn-small btn-danger";
+  btnDiscard.textContent = "Discard";
+
+  const btnKeepWriting = document.createElement("button");
+  btnKeepWriting.type = "button";
+  btnKeepWriting.className = "btn btn-small";
+  btnKeepWriting.textContent = "Keep writing";
+
+  discardBar.append(discardPromptEl, btnDiscard, btnKeepWriting);
 
   const editorButtons = document.createElement("div");
   editorButtons.className = "notes-editor-actions";
@@ -172,7 +201,16 @@ export const createNotesView = (host: HTMLElement, o: NotesViewOptions): NotesVi
   btnCancel.textContent = "Cancel";
 
   editorButtons.append(btnSave, btnCancel);
-  editor.append(editorMeta, editorTextarea, spotRow, fxNoticeEl, editorErrorEl, editorButtons);
+  editor.append(
+    editorMeta,
+    editorTextarea,
+    spotRow,
+    spotWarningEl,
+    fxNoticeEl,
+    editorErrorEl,
+    discardBar,
+    editorButtons,
+  );
 
   // List error banner (for Reopen / Delete errors)
   const listErrorEl = document.createElement("div");
@@ -197,10 +235,14 @@ export const createNotesView = (host: HTMLElement, o: NotesViewOptions): NotesVi
   let pickArmed = false;
   let picking = false;
   let saving = false;
+  let discardConfirmOpen = false;
   let pickSeq = 0;
   let pickedPoint: NotePoint | null = null;
+  let pickedFrame: number | null = null;
   let copyTimer: number | null = null;
   let highlightTimer: number | null = null;
+  let confirmDeleteId: number | null = null;
+  let confirmDeleteTimer: number | null = null;
 
   const rowById = new Map<number, HTMLElement>();
 
@@ -229,13 +271,44 @@ export const createNotesView = (host: HTMLElement, o: NotesViewOptions): NotesVi
     }
   };
 
+  const setSpotWarning = (msg: string | null): void => {
+    if (msg) {
+      spotWarningEl.textContent = msg;
+      spotWarningEl.hidden = false;
+    } else {
+      spotWarningEl.textContent = "";
+      spotWarningEl.hidden = true;
+    }
+  };
+
+  const hideDiscardPrompt = (): void => {
+    discardConfirmOpen = false;
+    discardBar.hidden = true;
+  };
+
+  const showDiscardPrompt = (): void => {
+    discardConfirmOpen = true;
+    discardBar.hidden = false;
+    btnKeepWriting.focus();
+  };
+
+  const clearDeleteConfirm = (): void => {
+    confirmDeleteId = null;
+    if (confirmDeleteTimer !== null) {
+      window.clearTimeout(confirmDeleteTimer);
+      confirmDeleteTimer = null;
+    }
+  };
+
   const setArmPick = (armed: boolean): void => {
     if (pickArmed === armed) return;
     pickArmed = armed;
     btnPickSpot.setAttribute("aria-pressed", String(armed));
     btnPickSpot.classList.toggle("btn-armed", armed);
     if (armed) {
-      spotStatusEl.textContent = "click a spot on the picture";
+      if (!picking && !pickedPoint) {
+        spotStatusEl.textContent = "click a spot on the picture";
+      }
     } else if (!picking && !pickedPoint) {
       spotStatusEl.textContent = "";
     }
@@ -246,10 +319,10 @@ export const createNotesView = (host: HTMLElement, o: NotesViewOptions): NotesVi
     pickSeq += 1;
     picking = false;
     pickedPoint = null;
+    pickedFrame = null;
     btnClearSpot.hidden = true;
-    if (!pickArmed) {
-      spotStatusEl.textContent = "";
-    }
+    setSpotWarning(null);
+    spotStatusEl.textContent = pickArmed ? "click a spot on the picture" : "";
     o.onSpotMarkerChange(null);
     updateEditorControls();
   };
@@ -302,10 +375,12 @@ export const createNotesView = (host: HTMLElement, o: NotesViewOptions): NotesVi
         o.onSeek(note.frame);
       });
       item.addEventListener("keydown", (e) => {
-        if (e.target !== item) return;
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          o.onSeek(note.frame);
+        if (e.key === "Enter" || e.key === " " || e.code === "Space") {
+          e.stopPropagation();
+          if (e.target === item) {
+            e.preventDefault();
+            o.onSeek(note.frame);
+          }
         }
       });
 
@@ -371,20 +446,60 @@ export const createNotesView = (host: HTMLElement, o: NotesViewOptions): NotesVi
         rowBtns.appendChild(btnReopen);
       }
 
-      const btnDelete = document.createElement("button");
-      btnDelete.type = "button";
-      btnDelete.className = "btn btn-small";
-      btnDelete.textContent = "Delete";
-      btnDelete.addEventListener("click", (e) => {
-        e.stopPropagation();
-        btnDelete.disabled = true;
-        setListError(null);
-        void o.onDelete(note.id).catch((err) => {
-          btnDelete.disabled = false;
-          setListError(oneLine(err));
+      if (confirmDeleteId === note.id) {
+        const promptEl = document.createElement("span");
+        promptEl.className = "note-delete-prompt";
+        promptEl.textContent = "Delete this note?";
+
+        const btnConfirmDelete = document.createElement("button");
+        btnConfirmDelete.type = "button";
+        btnConfirmDelete.className = "btn btn-small btn-danger";
+        btnConfirmDelete.textContent = "Yes, delete";
+
+        const btnKeep = document.createElement("button");
+        btnKeep.type = "button";
+        btnKeep.className = "btn btn-small";
+        btnKeep.textContent = "Keep";
+
+        btnConfirmDelete.addEventListener("click", (e) => {
+          e.stopPropagation();
+          clearDeleteConfirm();
+          btnConfirmDelete.disabled = true;
+          btnKeep.disabled = true;
+          setListError(null);
+          void o.onDelete(note.id).catch((err) => {
+            setListError(oneLine(err));
+            renderList();
+          });
         });
-      });
-      rowBtns.appendChild(btnDelete);
+
+        btnKeep.addEventListener("click", (e) => {
+          e.stopPropagation();
+          clearDeleteConfirm();
+          renderList();
+        });
+
+        rowBtns.append(promptEl, btnConfirmDelete, btnKeep);
+      } else {
+        const btnDelete = document.createElement("button");
+        btnDelete.type = "button";
+        btnDelete.className = "btn btn-small";
+        btnDelete.textContent = "Delete";
+        btnDelete.addEventListener("click", (e) => {
+          e.stopPropagation();
+          clearDeleteConfirm();
+          confirmDeleteId = note.id;
+          confirmDeleteTimer = window.setTimeout(() => {
+            confirmDeleteTimer = null;
+            if (confirmDeleteId === note.id) {
+              confirmDeleteId = null;
+              renderList();
+            }
+          }, DELETE_CONFIRM_MS);
+          renderList();
+        });
+        rowBtns.appendChild(btnDelete);
+      }
 
       top.append(meta, rowBtns);
       content.appendChild(top);
@@ -397,7 +512,13 @@ export const createNotesView = (host: HTMLElement, o: NotesViewOptions): NotesVi
       if (note.point !== null) {
         const ptEl = document.createElement("div");
         ptEl.className = "note-point";
-        ptEl.textContent = `point: u ${note.point.u.toFixed(2)} v ${note.point.v.toFixed(2)} y ${note.point.y.toFixed(2)}`;
+        const distPart =
+          typeof note.point.dist === "number" && Number.isFinite(note.point.dist)
+            ? ` · ${note.point.dist.toFixed(1)} m from the lens`
+            : "";
+        ptEl.textContent =
+          `point: u ${note.point.u.toFixed(2)} v ${note.point.v.toFixed(2)} ` +
+          `y ${note.point.y.toFixed(2)}${distPart}`;
         content.appendChild(ptEl);
       }
 
@@ -423,6 +544,7 @@ export const createNotesView = (host: HTMLElement, o: NotesViewOptions): NotesVi
     editorOpen = true;
     editorFrame = frame;
     editor.hidden = false;
+    hideDiscardPrompt();
     setArmPick(false);
     clearPickedSpot();
     setEditorError(null);
@@ -436,11 +558,25 @@ export const createNotesView = (host: HTMLElement, o: NotesViewOptions): NotesVi
     if (!editorOpen) return;
     editorOpen = false;
     editor.hidden = true;
+    hideDiscardPrompt();
     setArmPick(false);
     clearPickedSpot();
     setEditorError(null);
     editorTextarea.value = "";
     updateEditorControls();
+  };
+
+  const requestCloseEditor = (): void => {
+    if (!editorOpen || saving) return;
+    if (pickArmed) {
+      setArmPick(false);
+      return;
+    }
+    if (editorTextarea.value.trim().length === 0 || discardConfirmOpen) {
+      closeEditor();
+      return;
+    }
+    showDiscardPrompt();
   };
 
   const submitSave = async (): Promise<void> => {
@@ -451,12 +587,14 @@ export const createNotesView = (host: HTMLElement, o: NotesViewOptions): NotesVi
       editorTextarea.focus();
       return;
     }
+    hideDiscardPrompt();
     setArmPick(false);
     setEditorError(null);
     saving = true;
     updateEditorControls();
+    const pointToSave = pickedPoint !== null && pickedFrame === editorFrame ? pickedPoint : null;
     try {
-      await o.onSave(editorFrame, text, pickedPoint);
+      await o.onSave(editorFrame, text, pointToSave);
       saving = false;
       closeEditor();
     } catch (err) {
@@ -468,27 +606,34 @@ export const createNotesView = (host: HTMLElement, o: NotesViewOptions): NotesVi
 
   const handleCanvasClick = (px: number, py: number): void => {
     if (!editorOpen || !pickArmed || picking || saving) return;
-    setArmPick(false);
     const seq = ++pickSeq;
+    const targetFrame = editorFrame;
     picking = true;
     pickedPoint = null;
+    pickedFrame = null;
     setEditorError(null);
+    setSpotWarning(null);
     spotStatusEl.textContent = "finding the spot...";
     o.onSpotMarkerChange([px, py]);
     updateEditorControls();
 
     void o
-      .onPick(editorFrame, px, py)
+      .onPick(targetFrame, px, py)
       .then((res) => {
-        if (seq !== pickSeq || !editorOpen) return;
+        if (seq !== pickSeq || !editorOpen || targetFrame !== editorFrame) return;
         picking = false;
         if (res) {
-          pickedPoint = { u: res.u, v: res.v, y: res.y, world: res.world };
-          spotStatusEl.textContent = `spot: u ${res.u.toFixed(2)} v ${res.v.toFixed(2)} y ${res.y.toFixed(2)} (${res.ms} ms)`;
+          pickedPoint = { u: res.u, v: res.v, y: res.y, world: res.world, dist: res.dist };
+          pickedFrame = targetFrame;
+          const fb = spotFeedback(film, targetFrame, res);
+          spotStatusEl.textContent = fb.summary;
+          setSpotWarning(fb.warning);
           o.onSpotMarkerChange([px, py]);
         } else {
           pickedPoint = null;
+          pickedFrame = null;
           spotStatusEl.textContent = "no splat hit at that pixel";
+          setSpotWarning(null);
           o.onSpotMarkerChange(null);
         }
         updateEditorControls();
@@ -497,7 +642,9 @@ export const createNotesView = (host: HTMLElement, o: NotesViewOptions): NotesVi
         if (seq !== pickSeq || !editorOpen) return;
         picking = false;
         pickedPoint = null;
-        spotStatusEl.textContent = "";
+        pickedFrame = null;
+        spotStatusEl.textContent = pickArmed ? "click a spot on the picture" : "";
+        setSpotWarning(null);
         o.onSpotMarkerChange(null);
         setEditorError(oneLine(err));
         updateEditorControls();
@@ -570,13 +717,36 @@ export const createNotesView = (host: HTMLElement, o: NotesViewOptions): NotesVi
     closeEditor();
   });
 
-  editorTextarea.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+  btnDiscard.addEventListener("click", () => {
+    closeEditor();
+  });
+
+  btnKeepWriting.addEventListener("click", () => {
+    hideDiscardPrompt();
+    editorTextarea.focus();
+  });
+
+  editorTextarea.addEventListener("input", () => {
+    if (discardConfirmOpen) {
+      hideDiscardPrompt();
+    }
+  });
+
+  editor.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && e.target === editorTextarea) {
       e.preventDefault();
+      e.stopPropagation();
       void submitSave();
     } else if (e.key === "Escape") {
       e.preventDefault();
-      closeEditor();
+      e.stopPropagation();
+      requestCloseEditor();
+    }
+  });
+
+  root.addEventListener("keydown", (e) => {
+    if (e.target instanceof HTMLButtonElement && (e.key === " " || e.code === "Space")) {
+      e.stopPropagation();
     }
   });
 
@@ -584,8 +754,12 @@ export const createNotesView = (host: HTMLElement, o: NotesViewOptions): NotesVi
 
   return {
     setFilm: (nextFilm: FilmDoc | null): void => {
+      const filmChanged = nextFilm !== film;
       film = nextFilm;
       if (editorOpen) {
+        if (filmChanged && (pickedPoint !== null || picking)) {
+          clearPickedSpot();
+        }
         updateEditorMeta();
       }
       renderList();
@@ -606,12 +780,16 @@ export const createNotesView = (host: HTMLElement, o: NotesViewOptions): NotesVi
     },
     setNotes: (nextNotes: Note[]): void => {
       notes = nextNotes.slice();
+      if (confirmDeleteId !== null && !notes.some((n) => n.id === confirmDeleteId)) {
+        clearDeleteConfirm();
+      }
       renderList();
     },
     openEditor: (frame: number): void => {
       openEditor(Number.isFinite(frame) ? frame : currentFrame);
     },
     closeEditor,
+    requestCloseEditor,
     isEditorOpen: (): boolean => editorOpen,
     isPickArmed: (): boolean => pickArmed,
     disarmPick: (): void => setArmPick(false),
