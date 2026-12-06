@@ -1,0 +1,75 @@
+declare module "@project/phone.ts" {
+  import type * as THREE from "three";
+  import type {
+    FilmDef,
+    FrameInputs,
+    FxDef,
+    PhoneCam,
+    SceneFrame,
+  } from "../../../core/src/track.ts";
+
+  export type Mode = "final" | "meter";
+
+  export type EngineDebug = {
+    maxSh?: number;
+    clear?: number;
+    noDof?: boolean;
+    minAlpha?: number;
+    noGlow?: boolean;
+    noFx?: boolean;
+    sortTries?: number;
+  };
+
+  export type EngineOptions = {
+    width: number;
+    height: number;
+    host: HTMLElement;
+    plyUrl: string;
+    scene: SceneFrame;
+    cam: PhoneCam;
+    debug?: EngineDebug;
+    film?: FilmDef;
+    fx?: FxDef;
+    fileUrl?: (file: string) => string;
+    beforeSortUpdate?: (spark: unknown) => void;
+    onWebGl?: (info: { renderer: string; software: boolean }) => void;
+  };
+
+  export type Engine = {
+    renderer: THREE.WebGLRenderer;
+    glRenderer: string;
+    softwareGpu: boolean;
+    scene: THREE.Scene;
+    refCam: THREE.PerspectiveCamera;
+    cam: PhoneCam;
+    clear: number;
+    noDof: boolean;
+    sortTries?: number;
+    sortGaveUp: number;
+    film?: FilmDef;
+  };
+
+  export const getEngine: (o: EngineOptions) => Promise<Engine>;
+  export const renderFrame: (
+    e: Engine,
+    inp: FrameInputs,
+    mode: Mode,
+    pupilOverride?: number,
+  ) => Promise<void>;
+}
+
+declare module "@project/gfxItems.ts" {
+  export const GFX: { items: unknown[] };
+}
+
+declare module "@project/gfx.ts" {
+  import type { Engine } from "@project/phone.ts";
+
+  export type Gfx = {
+    update: (t: number) => void;
+    setVisible: (v: boolean) => void;
+    objects: unknown[];
+  };
+
+  export const buildGfx: (e: Engine, cfg: { items: unknown[] }) => Promise<Gfx>;
+}

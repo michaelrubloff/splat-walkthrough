@@ -1,0 +1,122 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: #111317;
+  color: #e6e9ef;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+  overflow: hidden;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+}
+
+.topbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  background: #181b21;
+  border-bottom: 1px solid #262b35;
+}
+
+.topbar-left,
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.project-name {
+  font-weight: 600;
+  color: #f4f6fa;
+}
+
+.meta {
+  color: #9aa3b2;
+  font-variant-numeric: tabular-nums;
+}
+
+.badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #252a34;
+  color: #d6dce6;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.badge:empty {
+  display: none;
+}
+
+.badge[data-status="exact"] {
+  background: #1d3a2a;
+  color: #8be0ad;
+}
+
+.badge[data-status="unsettled"],
+.badge[data-status="close"] {
+  background: #3f3118;
+  color: #f5c96b;
+}
+
+.badge[data-status="error"] {
+  background: #471c1e;
+  color: #f89a9e;
+}
+
+.stage-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: #0b0d10;
+}
+
+.stage {
+  position: relative;
+  max-width: 100%;
+  max-height: 100%;
+  width: 100%;
+  height: auto;
+  background: #000;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.55);
+}
+
+.stage canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.error-banner {
+  position: absolute;
+  inset: 24px;
+  margin: 0;
+  padding: 20px 24px;
+  border-radius: 6px;
+  background: rgba(92, 22, 26, 0.94);
+  border: 1px solid #b54147;
+  color: #fff2f2;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 14px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow: auto;
+}

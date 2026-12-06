@@ -9,6 +9,7 @@ const usage = (): never => {
   console.error(
     [
       "usage:",
+      "  node review/review.mts [serve] [project] [--port <n>] [--res preview|1080p] [--no-open]",
       "  node review/review.mts export [project] [--out <file>]",
       "  node review/review.mts notes [project] [--all] [--json]",
       '  node review/review.mts notes [project] --done <id> "<reply>"',
@@ -18,7 +19,7 @@ const usage = (): never => {
   process.exit(1);
 };
 
-if (!cmd || cmd === "-h" || cmd === "--help") {
+if (args.includes("-h") || args.includes("--help")) {
   usage();
 }
 
@@ -155,14 +156,75 @@ const runNotes = async (rest: string[]): Promise<void> => {
   console.log(formatNotes(notes, filmInfo, { all }));
 };
 
+const runServe = async (rest: string[]): Promise<void> => {
+  let projectDir: string | undefined;
+  let port: number | undefined;
+  let res: "preview" | "1080p" = "preview";
+  let open = true;
+
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (a === "--port") {
+      const raw = rest[++i];
+      if (!raw || !/^\d+$/.test(raw)) {
+        console.error("serve: --port requires a port number");
+        process.exit(1);
+      }
+      const n = Number(raw);
+      if (n < 0 || n > 65535) {
+        console.error(`serve: port out of range: ${raw}`);
+        process.exit(1);
+      }
+      port = n;
+    } else if (a === "--res") {
+      const raw = rest[++i];
+      if (raw !== "preview" && raw !== "1080p") {
+        console.error("serve: --res must be preview or 1080p");
+        process.exit(1);
+      }
+      res = raw;
+    } else if (a === "--no-open") {
+      open = false;
+    } else if (a.startsWith("-")) {
+      console.error(`serve: unknown option ${a}`);
+      process.exit(1);
+    } else if (projectDir === undefined) {
+      projectDir = a;
+    } else {
+      console.error(`serve: unexpected argument ${a}`);
+      process.exit(1);
+    }
+  }
+
+  const target = resolve(projectDir ?? process.cwd());
+  if (!existsSync(target) || !existsSync(resolve(target, "src", "motion.ts"))) {
+    console.error(`serve: ${target} is not a film project`);
+    process.exit(1);
+  }
+
+  const { startServer } = await import("./src/server.mts");
+  const server = await startServer({ projectDir: target, port, res, open });
+  console.log(server.url);
+
+  let closing = false;
+  const shutdown = (): void => {
+    if (closing) return;
+    closing = true;
+    void server.close().finally(() => process.exit(0));
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+};
+
 try {
   if (cmd === "export") {
     await runExport(args.slice(1));
   } else if (cmd === "notes") {
     await runNotes(args.slice(1));
+  } else if (cmd === "serve") {
+    await runServe(args.slice(1));
   } else {
-    console.error(`unknown command: ${cmd}`);
-    usage();
+    await runServe(args);
   }
 } catch (err) {
   if (cmd === "notes") {
