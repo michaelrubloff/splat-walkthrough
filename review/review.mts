@@ -222,13 +222,22 @@ const runServe = async (rest: string[]): Promise<void> => {
   console.log(server.url);
 
   let closing = false;
-  const shutdown = (): void => {
+  const shutdown = (exitCode: number): void => {
     if (closing) return;
     closing = true;
-    void server.close().finally(() => process.exit(0));
+    void server.close().finally(() => process.exit(exitCode));
   };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", () => shutdown(0));
+  process.on("SIGTERM", () => shutdown(0));
+  process.on("SIGHUP", () => shutdown(0));
+  process.on("uncaughtException", (err) => {
+    console.error(err instanceof Error ? (err.stack ?? err.message) : String(err));
+    shutdown(1);
+  });
+  process.on("unhandledRejection", (reason) => {
+    console.error(reason instanceof Error ? (reason.stack ?? reason.message) : String(reason));
+    shutdown(1);
+  });
 };
 
 try {

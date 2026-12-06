@@ -799,13 +799,28 @@ export const startServer = async (
       return;
     }
 
+    if (method === "POST" && pathname === "/api/render/dismiss") {
+      const rawBody = await readBody(req, MAX_PATCH_BYTES);
+      if (!rawBody.ok) {
+        sendJson(res, rawBody.status, { error: rawBody.error });
+        return;
+      }
+      const result = renderRunner.dismiss();
+      if (!result.ok) {
+        sendJson(res, result.status, { error: result.error });
+        return;
+      }
+      sendJson(res, 200, result.state);
+      return;
+    }
+
     if (method === "POST" && pathname === "/api/render/reveal") {
       const rawBody = await readBody(req, MAX_PATCH_BYTES);
       if (!rawBody.ok) {
         sendJson(res, rawBody.status, { error: rawBody.error });
         return;
       }
-      const result = renderRunner.reveal();
+      const result = await renderRunner.reveal();
       if (!result.ok) {
         sendJson(res, result.status, { error: result.error });
         return;

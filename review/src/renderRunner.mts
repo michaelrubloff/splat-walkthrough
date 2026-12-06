@@ -1,4 +1,11 @@
-import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import {
+  execFile,
+  execFileSync,
+  spawn,
+  spawnSync,
+  type ChildProcess,
+  type SpawnOptions,
+} from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readSync, rmSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { FilmDoc } from "./film-types.ts";
@@ -21,7 +28,124 @@ const GPU_SAMPLE_INTERVAL_MS = 2000;
 const HF_LOG_POLL_MS = 500;
 const PROGRESS_EMIT_MIN_MS = 200;
 const CANCEL_WAIT_MS = 5000;
+const POSIX_TERM_GRACE_MS = 2500;
 const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]/g;
+// Characters that cmd.exe interprets as command separators, pipes, redirection, escapes, or env expansion.
+const CMD_META_RE = /[&|<>^%!()"\r\n]/;
+
+export const hasCmdMetacharacters = (args: readonly string[]): boolean =>
+  args.some((arg) => CMD_META_RE.test(arg));
+
+export const CMD_META_ERROR =
+  "Cannot start npx without tools/prio.py because a path or argument contains a shell character (&, |, <, >, ^, %, !, parentheses, or quotes).";
+
+// Module-level registry of live render PIDs so a synchronous `exit` handler can end them on crashes.
+const liveRenderPids = new Set<number>();
+let exitHookRegistered = false;
+
+const parsePsDescendants = (psOutput: string, rootPid: number): number[] => {
+  const childrenByParent = new Map<number, number[]>();
+  for (const rawLine of psOutput.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const parts = line.split(/\s+/);
+    if (parts.length < 2) continue;
+    const pid = Number(parts[0]);
+    const ppid = Number(parts[1]);
+    if (!Number.isInteger(pid) || !Number.isInteger(ppid) || pid <= 0) continue;
+    const list = childrenByParent.get(ppid);
+    if (list) list.push(pid);
+    else childrenByParent.set(ppid, [pid]);
+  }
+  const descendants: number[] = [];
+  const seen = new Set<number>([rootPid]);
+  const queue: number[] = [rootPid];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    for (const kid of childrenByParent.get(cur) ?? []) {
+      if (seen.has(kid)) continue;
+      seen.add(kid);
+      descendants.push(kid);
+      queue.push(kid);
+    }
+  }
+  return descendants;
+};
+
+const listPosixDescendants = (rootPid: number): Promise<number[]> =>
+  new Promise((res) => {
+    try {
+      execFile(
+        "ps",
+        ["-A", "-o", "pid=,ppid="],
+        { timeout: 2000, maxBuffer: 1024 * 1024, encoding: "utf8" },
+        (err, stdout) => {
+          if (err || typeof stdout !== "string") {
+            res([]);
+            return;
+          }
+          res(parsePsDescendants(stdout, rootPid));
+        },
+      );
+    } catch {
+      res([]);
+    }
+  });
+
+const listPosixDescendantsSync = (rootPid: number): number[] => {
+  try {
+    const out = execFileSync("ps", ["-A", "-o", "pid=,ppid="], {
+      timeout: 2000,
+      maxBuffer: 1024 * 1024,
+      encoding: "utf8",
+    });
+    return parsePsDescendants(out, rootPid);
+  } catch {
+    return [];
+  }
+};
+
+const signalPidSafe = (pid: number, signal: NodeJS.Signals): void => {
+  try {
+    process.kill(pid, signal);
+  } catch {
+    // ignore ESRCH / EPERM
+  }
+};
+
+export const killProcessTreeSync = (pid: number): void => {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (process.platform === "win32") {
+    try {
+      spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+        timeout: 3000,
+      });
+    } catch {
+      signalPidSafe(pid, "SIGKILL");
+    }
+    return;
+  }
+  const descendants = listPosixDescendantsSync(pid);
+  signalPidSafe(-pid, "SIGTERM");
+  signalPidSafe(pid, "SIGTERM");
+  for (const d of descendants) signalPidSafe(d, "SIGTERM");
+  signalPidSafe(-pid, "SIGKILL");
+  signalPidSafe(pid, "SIGKILL");
+  for (const d of descendants) signalPidSafe(d, "SIGKILL");
+};
+
+const ensureExitHook = (): void => {
+  if (exitHookRegistered) return;
+  exitHookRegistered = true;
+  process.on("exit", () => {
+    for (const pid of Array.from(liveRenderPids)) {
+      killProcessTreeSync(pid);
+    }
+    liveRenderPids.clear();
+  });
+};
 
 export type RenderSpawnFn = (
   command: string,
@@ -29,18 +153,26 @@ export type RenderSpawnFn = (
   options: SpawnOptions,
 ) => ChildProcess;
 
+export type RevealFileFn = (filePath: string) => Promise<void> | void;
+
 export type RenderRunnerDeps = {
   spawn?: RenderSpawnFn;
   killProcessTree?: (child: ChildProcess) => Promise<void>;
   getMachineFacts?: (projectDir: string) => Promise<MachineFacts>;
-  sampleGpuUsedMiB?: () => Promise<number | null>;
-  revealFile?: (filePath: string) => void;
+  sampleGpuUsedMiB?: (gpuIndex?: number) => Promise<number | null>;
+  revealFile?: RevealFileFn;
   gpuSampleIntervalMs?: number;
   hfLogPollMs?: number;
+  cancelWaitMs?: number;
   now?: () => number;
+  platform?: string;
 };
 
 export type StartRenderResult =
+  | { ok: true; state: RenderState }
+  | { ok: false; status: number; error: string };
+
+export type DismissRenderResult =
   | { ok: true; state: RenderState }
   | { ok: false; status: number; error: string };
 
@@ -53,7 +185,8 @@ export type RenderRunner = {
   state: () => RenderState;
   start: (film: FilmDoc, choice: RenderChoiceId, force: boolean) => Promise<StartRenderResult>;
   cancel: () => Promise<RenderState>;
-  reveal: () => RevealRenderResult;
+  dismiss: () => DismissRenderResult;
+  reveal: () => Promise<RevealRenderResult>;
   close: () => Promise<void>;
 };
 
@@ -66,19 +199,21 @@ const defaultSpawn: RenderSpawnFn = (command, args, options) => {
   return spawn(command, args, options);
 };
 
-export const killProcessTree = (child: ChildProcess): Promise<void> =>
-  new Promise((res) => {
-    const pid = child.pid;
-    if (!pid) {
-      try {
-        child.kill();
-      } catch {
-        // ignore
-      }
-      res();
-      return;
+export const killProcessTree = async (
+  child: ChildProcess,
+  opts?: { graceMs?: number },
+): Promise<void> => {
+  const pid = child.pid;
+  if (!pid) {
+    try {
+      child.kill();
+    } catch {
+      // ignore
     }
-    if (process.platform === "win32") {
+    return;
+  }
+  if (process.platform === "win32") {
+    await new Promise<void>((res) => {
       try {
         const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
           stdio: "ignore",
@@ -108,29 +243,109 @@ export const killProcessTree = (child: ChildProcess): Promise<void> =>
         }
         res();
       }
+    });
+    return;
+  }
+
+  // POSIX:
+  // 1. Find descendants by parent PID (catches headless Chrome launched in its own detached group by
+  //    Remotion / Puppeteer).
+  // 2. Send SIGTERM to the process group (-pid), pid, and descendants so drivers can close Chrome cleanly.
+  // 3. Wait briefly for child close, then send SIGKILL to the group and any remaining descendants.
+  const initialDescendants = await listPosixDescendants(pid);
+  signalPidSafe(-pid, "SIGTERM");
+  signalPidSafe(pid, "SIGTERM");
+  for (const d of initialDescendants) {
+    signalPidSafe(d, "SIGTERM");
+  }
+
+  const graceMs = opts?.graceMs ?? POSIX_TERM_GRACE_MS;
+  if (child.exitCode === null && child.signalCode === null && graceMs > 0) {
+    await new Promise<void>((res) => {
+      let settled = false;
+      const done = (): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        child.removeListener("close", done);
+        child.removeListener("exit", done);
+        res();
+      };
+      const timer = setTimeout(done, graceMs);
+      timer.unref();
+      child.once("close", done);
+      child.once("exit", done);
+    });
+  }
+
+  const remainingDescendants = await listPosixDescendants(pid);
+  const allToKill = new Set<number>([...initialDescendants, ...remainingDescendants]);
+  signalPidSafe(-pid, "SIGKILL");
+  signalPidSafe(pid, "SIGKILL");
+  for (const d of allToKill) {
+    signalPidSafe(d, "SIGKILL");
+  }
+};
+
+export const spawnRevealCommand = (
+  command: string,
+  args: string[],
+  spawnImpl: typeof spawn = spawn,
+): Promise<void> =>
+  new Promise((res, rej) => {
+    let settled = false;
+    let child: ChildProcess;
+    try {
+      child = spawnImpl(command, args, { detached: true, stdio: "ignore", windowsHide: true });
+    } catch (err) {
+      rej(new Error(`Could not open the folder: ${err instanceof Error ? err.message : String(err)}`));
       return;
     }
-    // POSIX: child was spawned with detached: true, so -pid targets its whole process group.
-    try {
-      process.kill(-pid, "SIGKILL");
-    } catch {
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
       try {
-        child.kill("SIGKILL");
+        child.unref();
       } catch {
         // ignore
       }
-    }
-    res();
+      res();
+    }, 1000);
+    timer.unref();
+
+    // Always keep an error listener attached so async spawn errors never crash the server.
+    child.on("error", (err: NodeJS.ErrnoException) => {
+      clearTimeout(timer);
+      if (settled) return;
+      settled = true;
+      if (err.code === "ENOENT") {
+        rej(new Error(`Could not open the folder: ${command} was not found.`));
+      } else {
+        rej(new Error(`Could not open the folder: ${err.message}`));
+      }
+    });
+
+    child.once("spawn", () => {
+      clearTimeout(timer);
+      if (settled) return;
+      settled = true;
+      try {
+        child.unref();
+      } catch {
+        // ignore
+      }
+      res();
+    });
   });
 
-const defaultRevealFile = (filePath: string): void => {
+export const defaultRevealFile: RevealFileFn = (filePath: string): Promise<void> => {
   if (process.platform === "win32") {
-    spawn("explorer.exe", [`/select,${filePath}`], { detached: true, stdio: "ignore" }).unref();
-  } else if (process.platform === "darwin") {
-    spawn("open", ["-R", filePath], { detached: true, stdio: "ignore" }).unref();
-  } else {
-    spawn("xdg-open", [dirname(filePath)], { detached: true, stdio: "ignore" }).unref();
+    return spawnRevealCommand("explorer.exe", [`/select,${filePath}`]);
   }
+  if (process.platform === "darwin") {
+    return spawnRevealCommand("open", ["-R", filePath]);
+  }
+  return spawnRevealCommand("xdg-open", [dirname(filePath)]);
 };
 
 const cleanupPartialOutputs = (absOutPath: string): void => {
@@ -146,7 +361,9 @@ const cleanupPartialOutputs = (absOutPath: string): void => {
   }
 };
 
-const createLineSplitter = (onLine: (line: string) => void): { push: (chunk: string) => void; flush: () => void } => {
+const createLineSplitter = (
+  onLine: (line: string) => void,
+): { push: (chunk: string) => void; flush: () => void } => {
   let pending = "";
   return {
     push: (chunk: string) => {
@@ -176,11 +393,16 @@ export const createRenderRunner = (
   const spawnFn = deps?.spawn ?? defaultSpawn;
   const killTreeFn = deps?.killProcessTree ?? killProcessTree;
   const machineFn = deps?.getMachineFacts ?? getMachineFacts;
-  const sampleGpuFn = deps?.sampleGpuUsedMiB ?? (() => sampleGpuMemoryUsedMiB());
+  const sampleGpuFn =
+    deps?.sampleGpuUsedMiB ?? ((gpuIndex?: number) => sampleGpuMemoryUsedMiB({ gpuIndex }));
   const revealFn = deps?.revealFile ?? defaultRevealFile;
   const gpuIntervalMs = deps?.gpuSampleIntervalMs ?? GPU_SAMPLE_INTERVAL_MS;
   const hfPollMs = deps?.hfLogPollMs ?? HF_LOG_POLL_MS;
+  const cancelWaitMs = deps?.cancelWaitMs ?? CANCEL_WAIT_MS;
   const nowFn = deps?.now ?? (() => Date.now());
+  const platform = deps?.platform ?? process.platform;
+
+  ensureExitHook();
 
   type ActiveJob = {
     child: ChildProcess;
@@ -195,6 +417,7 @@ export const createRenderRunner = (
     totalFrames: number;
     splatCount: number | null;
     gpuName: string | null;
+    gpuIndex: number;
     startedAtIso: string;
     startedAtMs: number;
     canceling: boolean;
@@ -213,15 +436,17 @@ export const createRenderRunner = (
   let currentState: RenderState = { status: "idle" };
   let active: ActiveJob | null = null;
   let starting = false;
+  let cancelRequestedWhileStarting = false;
+  let startingDonePromise: Promise<void> | null = null;
   let lastFinishedPath: string | null = null;
   let closed = false;
 
   const computeRunningState = (job: ActiveJob): RenderState => {
-    const elapsedSeconds = Math.max(0, (nowFn() - job.startedAtMs) / 1000);
+    const elapsedRaw = Math.max(0, (nowFn() - job.startedAtMs) / 1000);
     let etaSeconds: number | null = null;
-    if (job.frame > 0 && job.totalFrames > 0 && elapsedSeconds > 0) {
+    if (job.frame > 0 && job.totalFrames > 0 && elapsedRaw > 0) {
       const remaining = Math.max(0, job.totalFrames - job.frame);
-      etaSeconds = (elapsedSeconds / job.frame) * remaining;
+      etaSeconds = Math.round((elapsedRaw / job.frame) * remaining);
     }
     return {
       status: "running",
@@ -234,8 +459,8 @@ export const createRenderRunner = (
       frame: job.frame,
       totalFrames: job.totalFrames,
       startedAt: job.startedAtIso,
-      elapsedSeconds: Number(elapsedSeconds.toFixed(1)),
-      etaSeconds: etaSeconds !== null ? Number(etaSeconds.toFixed(1)) : null,
+      elapsedSeconds: Math.round(elapsedRaw),
+      etaSeconds,
       canceling: job.canceling,
     };
   };
@@ -277,7 +502,11 @@ export const createRenderRunner = (
       job.totalFrames = nextTotal;
       const now = nowFn();
       const firstProgress = job.lastEmittedFrame === 0 && job.frame > 0;
-      if (firstProgress || now - job.lastEmitMs >= PROGRESS_EMIT_MIN_MS || job.frame >= job.totalFrames) {
+      if (
+        firstProgress ||
+        now - job.lastEmitMs >= PROGRESS_EMIT_MIN_MS ||
+        job.frame >= job.totalFrames
+      ) {
         if (job.progressTimer !== null) {
           clearTimeout(job.progressTimer);
           job.progressTimer = null;
@@ -335,7 +564,6 @@ export const createRenderRunner = (
       try {
         if (!existsSync(logPath)) return;
         const st = statSync(logPath);
-        // hf_render.py opens hf_render.log with "wb" (truncating it) when hyperframes starts.
         if (!sawFreshLog && (st.size < offset || st.mtimeMs > initialMtimeMs)) {
           sawFreshLog = true;
           if (st.size < offset) offset = 0;
@@ -369,7 +597,7 @@ export const createRenderRunner = (
     job.gpuTimer = setInterval(() => {
       if (active !== job || sampling) return;
       sampling = true;
-      void sampleGpuFn()
+      void sampleGpuFn(job.gpuIndex)
         .then((used) => {
           if (active !== job || used === null || job.baselineGpuMiB === null) return;
           const delta = Math.max(0, Math.round(used - job.baselineGpuMiB));
@@ -401,17 +629,32 @@ export const createRenderRunner = (
       return { ok: false, status: 503, error: "The review server is stopping." };
     }
     if (active || starting) {
-      return { ok: false, status: 409, error: "A render is already running." };
+      return {
+        ok: false,
+        status: 409,
+        error: active?.canceling
+          ? "The previous render is still stopping."
+          : "A render is already running.",
+      };
     }
     if (film.project.engine === "unknown") {
       return { ok: false, status: 400, error: UNKNOWN_ENGINE_REASON };
     }
 
     starting = true;
+    cancelRequestedWhileStarting = false;
+    let resolveStarting!: () => void;
+    startingDonePromise = new Promise<void>((res) => {
+      resolveStarting = res;
+    });
+
     try {
       const renderPlan = await plan(film);
       if (closed) {
         return { ok: false, status: 503, error: "The review server is stopping." };
+      }
+      if (cancelRequestedWhileStarting) {
+        return { ok: false, status: 409, error: "The render was canceled before it started." };
       }
       if (active) {
         return { ok: false, status: 409, error: "A render is already running." };
@@ -422,6 +665,13 @@ export const createRenderRunner = (
       }
       if (chosen.verdict.kind === "not_enough" && !force) {
         return { ok: false, status: 409, error: chosen.verdict.message };
+      }
+      if (
+        platform === "win32" &&
+        chosen.command.command.toLowerCase() === "npx" &&
+        hasCmdMetacharacters(chosen.command.args)
+      ) {
+        return { ok: false, status: 400, error: CMD_META_ERROR };
       }
 
       const absOutPath = resolve(root, chosen.outputFile);
@@ -434,18 +684,26 @@ export const createRenderRunner = (
       }
       mkdirSync(dirname(absOutPath), { recursive: true });
 
-      const baselineGpuMiB = await sampleGpuFn().catch(() => null);
+      const gpuIndex = renderPlan.machine.gpu.index ?? 0;
+      const baselineGpuMiB = await sampleGpuFn(gpuIndex).catch(() => null);
       if (closed) {
         return { ok: false, status: 503, error: "The review server is stopping." };
+      }
+      if (cancelRequestedWhileStarting) {
+        return { ok: false, status: 409, error: "The render was canceled before it started." };
       }
 
       const spawnOpts: SpawnOptions = {
         cwd: root,
         stdio: ["ignore", "pipe", "pipe"],
-        detached: process.platform !== "win32",
+        detached: platform !== "win32",
         windowsHide: true,
       };
       const child = spawnFn(chosen.command.command, chosen.command.args, spawnOpts);
+      const trackedPid = typeof child.pid === "number" && child.pid > 0 ? child.pid : null;
+      if (trackedPid !== null && spawnFn === defaultSpawn) {
+        liveRenderPids.add(trackedPid);
+      }
 
       let resolveDone!: () => void;
       const donePromise = new Promise<void>((res) => {
@@ -466,6 +724,7 @@ export const createRenderRunner = (
         totalFrames: chosen.frames,
         splatCount: renderPlan.splatCount,
         gpuName: renderPlan.machine.gpu.name,
+        gpuIndex,
         startedAtIso: new Date(startedAtMs).toISOString(),
         startedAtMs,
         canceling: false,
@@ -503,10 +762,16 @@ export const createRenderRunner = (
       const finalize = (code: number | null, spawnErr?: Error): void => {
         if (settled) return;
         settled = true;
+        if (trackedPid !== null) {
+          liveRenderPids.delete(trackedPid);
+        }
         stdoutSplitter.flush();
         stderrSplitter.flush();
         stopJobTimers(job);
-        const elapsedSeconds = Number(Math.max(0, (nowFn() - job.startedAtMs) / 1000).toFixed(2));
+        const elapsedRaw = Math.max(0, (nowFn() - job.startedAtMs) / 1000);
+        const elapsedSeconds = Math.round(elapsedRaw);
+        const historySeconds =
+          elapsedRaw >= 10 ? Math.round(elapsedRaw) : Number(elapsedRaw.toFixed(2));
         const finishedAt = new Date(nowFn()).toISOString();
 
         if (active === job) {
@@ -540,13 +805,8 @@ export const createRenderRunner = (
         }
 
         if (code !== 0) {
-          // Remove any leftover .raw.mp4 staging file on failure
-          const rawSibling = job.absOutPath.replace(/\.mp4$/i, "") + ".raw.mp4";
-          try {
-            if (existsSync(rawSibling)) rmSync(rawSibling, { force: true });
-          } catch {
-            // ignore
-          }
+          // Remove any partial output file and .raw.mp4 staging sibling (start verified output did not exist before).
+          cleanupPartialOutputs(job.absOutPath);
           const lines =
             job.lastLines.length > 0
               ? [...job.lastLines]
@@ -601,7 +861,7 @@ export const createRenderRunner = (
             width: job.width,
             height: job.height,
             frames: job.totalFrames,
-            seconds: elapsedSeconds,
+            seconds: historySeconds > 0 ? historySeconds : 0.01,
             splatCount: job.splatCount,
             gpuName: job.gpuName,
             peakGpuMemoryMiB: job.peakGpuDeltaMiB,
@@ -638,10 +898,23 @@ export const createRenderRunner = (
       return { ok: true, state: runningState };
     } finally {
       starting = false;
+      cancelRequestedWhileStarting = false;
+      const done = resolveStarting;
+      startingDonePromise = null;
+      done();
     }
   };
 
   const cancel = async (): Promise<RenderState> => {
+    if (starting && !active) {
+      cancelRequestedWhileStarting = true;
+      if (startingDonePromise) {
+        await startingDonePromise;
+      }
+      if (!active) {
+        return getState();
+      }
+    }
     const job = active;
     if (!job) {
       return getState();
@@ -651,19 +924,28 @@ export const createRenderRunner = (
     await killTreeFn(job.child);
     await Promise.race([
       job.donePromise,
-      new Promise<void>((res) => setTimeout(res, CANCEL_WAIT_MS).unref()),
+      new Promise<void>((res) => setTimeout(res, cancelWaitMs).unref()),
     ]);
-    // Ensure partial files are cleaned up even if the process took longer than CANCEL_WAIT_MS to close.
-    cleanupPartialOutputs(job.absOutPath);
-    if (active === job) {
-      stopJobTimers(job);
-      active = null;
-      broadcast({ status: "idle" });
-    }
+    // Keep `active` (with `canceling: true`) until the child's close event actually runs finalize(),
+    // so a second render cannot start beside processes that have not exited yet.
     return getState();
   };
 
-  const reveal = (): RevealRenderResult => {
+  const dismiss = (): DismissRenderResult => {
+    if (active || starting) {
+      return {
+        ok: false,
+        status: 409,
+        error: "Cannot clear render status while a render is running.",
+      };
+    }
+    if (currentState.status === "done" || currentState.status === "failed") {
+      broadcast({ status: "idle" });
+    }
+    return { ok: true, state: getState() };
+  };
+
+  const reveal = async (): Promise<RevealRenderResult> => {
     if (!lastFinishedPath || !existsSync(lastFinishedPath)) {
       return {
         ok: false,
@@ -672,7 +954,7 @@ export const createRenderRunner = (
       };
     }
     try {
-      revealFn(lastFinishedPath);
+      await revealFn(lastFinishedPath);
       return { ok: true, path: lastFinishedPath };
     } catch (err) {
       return {
@@ -685,7 +967,7 @@ export const createRenderRunner = (
 
   const close = async (): Promise<void> => {
     closed = true;
-    if (active) {
+    if (starting || active) {
       await cancel();
     }
   };
@@ -695,6 +977,7 @@ export const createRenderRunner = (
     state: getState,
     start,
     cancel,
+    dismiss,
     reveal,
     close,
   };
