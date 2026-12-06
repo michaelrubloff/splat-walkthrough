@@ -26,6 +26,7 @@ import { noteAt } from "./noteData.ts";
 import { createNotesView, type NotePoint, type NotesView } from "./notesView.ts";
 import { createPlayer, type Player } from "./player.ts";
 import { createRenderView, type RenderView, type RenderViewApi } from "./renderView.ts";
+import { createLibraryView } from "./libraryView.ts";
 import { createTimeline, type TimelineInfo, type TimelineView } from "./timelineView.ts";
 import { createView, type PickResult, type View } from "./view.ts";
 
@@ -839,6 +840,7 @@ const runExactDraw = async (
 };
 
 const requestExact = (target: number): Promise<void> => {
+  if (library.active) return Promise.resolve();
   if (drawInFlight || swapWaitingForDraw) {
     return new Promise<void>((resolve, reject) => {
       if (pendingExact) {
@@ -953,6 +955,7 @@ const requireReady = (): { film: FilmDoc; view: View; player: Player } => {
 };
 
 const startPlay = (rewindIfEnded: boolean): void => {
+  if (library.active) return;
   const ready = requireReady();
   elReloadNotice.hidden = true;
   if (state.playing) return;
@@ -1448,6 +1451,9 @@ window.addEventListener("keydown", (e) => {
     }
     return;
   }
+  if (library.active) return;
+  if ((e.key === "Enter" || e.key === " " || e.code === "Space") &&
+      e.target instanceof Element && e.target.closest(".view-tabs button")) return;
   if (isEditableTarget(e.target)) {
     if (!(isColorInput(e.target) && (e.key === "b" || e.key === "B"))) return;
   }
@@ -1609,6 +1615,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     const prevSound = film.sound;
     const prevBackground = film.background;
     film = nextFilm;
+    void library.refresh();
     state.stale = { ...nextFilm.stale };
     view.setFilm(nextFilm);
     bgView.setSupportsBackground(nextFilm.supports.background);
@@ -1832,11 +1839,15 @@ const mountScanView = async (activeFilm: FilmDoc, initialBg: Background | null, 
   bgView.setLook(lookMode);
 
   const initDrawVer = renderVersion;
-  const exact = resolvedExactStatus(await view.drawExact(state.frame, currentMode()));
-  const gl = view.canvas.getContext("webgl2") ?? view.canvas.getContext("webgl");
-  gl?.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+  // While the Library tab is showing, the scan is mounted but not drawn; the return to Review draws it.
+  const exact = library.active ? "live" : resolvedExactStatus(await view.drawExact(state.frame, currentMode()));
+  // Read one pixel to force shader compilation and pipeline flush during startup.
+  if (!library.active) {
+    const gl = view.canvas.getContext("webgl2") ?? view.canvas.getContext("webgl");
+    gl?.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+  }
 
-  canvasFrame = state.frame;
+  canvasFrame = exact === "live" ? -1 : state.frame;
   canvasRenderVersion = initDrawVer;
   state.exact = exact;
   state.playing = false;
@@ -2025,6 +2036,23 @@ const init = async (): Promise<void> => {
   }
   updateHud();
 };
+
+let resumeAfterLibrary = false;
+const library = createLibraryView((open, time) => {
+  if (open) {
+    resumeAfterLibrary = state.playing;
+    cancelPendingExact();
+    if (state.ready && !fatalError) void pausePlayback().catch(showError);
+    return;
+  }
+  const resume = resumeAfterLibrary && time === undefined;
+  void initPromise.then(async () => {
+    if (!state.ready || fatalError || library.active || !film) return;
+    if (time !== undefined) await seekTo(Math.round(time * film.timeline.fps));
+    else if (resume) startPlay(false);
+    else await pausePlayback();
+  }).catch(showError);
+});
 
 const initPromise: Promise<void> = init().catch((err) => {
   connectEvents();

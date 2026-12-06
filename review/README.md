@@ -66,6 +66,14 @@ In the plain-text printout, lines that start with `>` are the reviewer's words a
 
 `--done` and `--reopen` cannot be passed together. A `--done` reply that starts with `-` is read as an option; put the reply in quotes and do not start it with a dash.
 
+## Library
+
+Open **Library** at the left of the top bar to look up effects, graphics inside the scan, portals, movement, and backgrounds. Search by name or description. Open a card for its settings, starter defaults, lesson file, and a blocking example you can copy. Graphics examples also show how to register the item in the project's graphics list.
+
+**Used in this film** links to the relevant times in Review. **This film** lists the project's own rows from `src/reviewMarks.ts`. Opening Library pauses playback and drawing and keeps the scan loaded. Return to Review to continue from the same position, or choose a time to inspect that frame with playback paused.
+
+The Library is read-only. `GET /api/library` returns the reference joined to the current film. Optional JPEGs live in the skill at `review/library/thumbs/<id>.jpg` and are served at `/library/thumbs/<id>.jpg`. Cards without a picture show a plain placeholder.
+
 ## Keys and controls
 
 Keyboard shortcuts are ignored while typing in an input or text area, or when Ctrl, Alt or Meta is held.

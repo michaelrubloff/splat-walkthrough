@@ -38,6 +38,35 @@ body {
   gap: 10px;
 }
 
+.view-tabs { display: flex; gap: 3px; }
+.view-tabs .btn[aria-pressed="true"] { color: #eaf3ff; background: #274368; border-color: #668ab8; }
+.library-open :is(.stage-wrap, .transport, .flags-strip, .timeline-panel, .notes-panel, .software-notice) { display: none; }
+.library-panel { flex: 1; overflow: auto; padding: 12px clamp(16px, 4vw, 64px) 48px; }
+.library-panel :is(h1, h2, h3) { line-height: 1.25; }
+.library-panel h1 { font-size: 24px; }
+.library-panel h2 { margin: 26px 0 10px; font-size: 18px; }
+.library-panel input { width: min(100%, 32rem); padding: 9px 12px; border: 1px solid #495667; border-radius: 4px; background: #191e26; color: inherit; font: inherit; }
+.library-panel input::placeholder { color: #b1bac9; }
+.library-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 10px; align-items: start; }
+.library-card { border: 1px solid #343e4b; border-radius: 6px; background: #1a1f27; }
+.library-card[open] { grid-column: 1 / -1; }
+.library-card summary { display: flex; align-items: center; padding: 12px; gap: 14px; cursor: pointer; }
+.library-card summary::after { content: "▸"; color: #a9bdd4; margin-left: auto; }
+.library-card[open] summary::after { content: "▾"; }
+.library-card-copy { display: grid; gap: 5px; line-height: 1.45; }
+.library-card-copy strong { font-size: 16px; }
+.library-card-copy small { color: #b3c5d9; }
+.library-picture { flex: 0 0 70px; aspect-ratio: 4 / 3; background: #282f39; border-radius: 3px; overflow: hidden; }
+.library-picture img { width: 100%; height: 100%; object-fit: cover; }
+.library-detail { padding: 0 16px 16px; }
+.library-table, .library-detail pre { overflow-x: auto; }
+.library-detail table { width: 100%; border-collapse: collapse; text-align: left; }
+.library-detail caption { text-align: left; font-size: 15px; font-weight: 600; padding: 12px 0 6px; }
+.library-detail :is(td, th) { padding: 7px 10px; border-bottom: 1px solid #343e4b; vertical-align: top; }
+.library-detail td:first-child, .library-detail td:nth-child(3) { font-family: monospace; }
+.library-detail pre { background: #10151c; padding: 12px; line-height: 1.5; }
+.library-moments { display: grid; gap: 5px; list-style: none; padding: 0; }
+
 .project-name {
   font-weight: 600;
   color: #f4f6fa;

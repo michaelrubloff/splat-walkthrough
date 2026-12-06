@@ -9,6 +9,10 @@
   <body>
     <header class="topbar">
       <div class="topbar-left">
+        <nav class="view-tabs" aria-label="Film views">
+          <button type="button" id="tab-review" class="btn" aria-pressed="true">Review</button>
+          <button type="button" id="tab-library" class="btn" aria-pressed="false">Library</button>
+        </nav>
         <span id="project-name" class="project-name">Loading film</span>
         <span id="move-badge" class="badge"></span>
       </div>
@@ -21,7 +25,8 @@
     <div id="software-notice" class="software-notice" hidden>
       Drawn by a software renderer: colors and speed differ from a render
     </div>
-    <main class="stage-wrap">
+    <section id="library-panel" class="library-panel" aria-label="Film library" hidden></section>
+    <main class="stage-wrap" tabindex="-1">
       <div id="stage" class="stage"></div>
       <pre id="error-banner" class="error-banner" hidden></pre>
     </main>
