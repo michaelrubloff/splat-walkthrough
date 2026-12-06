@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import type { Background as CoreBackground } from "../../core/src/room.ts";
+import type { Track } from "../../core/src/track.ts";
+import type { Background as FilmBackground } from "../src/film-types.ts";
 import {
   cloneBackground,
   cssOf,
@@ -10,6 +13,12 @@ import {
   vecOf,
 } from "../src/page/color.ts";
 import { createFlipHistory } from "../src/page/backgroundView.ts";
+
+type AssertSame<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
+const _backgroundMatchesRoom: AssertSame<FilmBackground, CoreBackground> = true;
+const _backgroundMatchesTrack: AssertSame<FilmBackground, NonNullable<Track["background"]>> = true;
+void _backgroundMatchesRoom;
+void _backgroundMatchesTrack;
 
 test("hexOf and cssOf", () => {
   assert.equal(hexOf([1, 0, 1]), 0xff00ff);
