@@ -1,7 +1,9 @@
 import type { Mode } from "@project/phone.ts";
 import type { FilmDoc } from "../film-types.ts";
-import { checkScan, fetchFilm, fetchState, mediaUrl } from "./api.ts";
+import type { Note } from "../notes.mts";
+import { checkScan, fetchFilm, fetchNotes, fetchState, mediaUrl } from "./api.ts";
 import { createPlayer, type Player } from "./player.ts";
+import { createTimeline, type TimelineInfo, type TimelineView } from "./timelineView.ts";
 import { createView, type View } from "./view.ts";
 
 type ReviewConfig = {
@@ -44,6 +46,8 @@ type ReviewHook = {
   setLoop: (a: number, b: number) => void;
   clearLoop: () => void;
   timings: () => LiveTimings;
+  timeline: () => TimelineInfo;
+  dragRuler: (t0: number, t1: number) => void;
 };
 
 type ReviewWindow = Window & {
@@ -106,6 +110,15 @@ const elError = document.getElementById("error-banner");
 const elSoftwareNotice = document.getElementById("software-notice");
 const elAudio = document.getElementById("film-audio") as HTMLAudioElement | null;
 const elSoundHint = document.getElementById("sound-hint");
+const elTransport = document.querySelector<HTMLElement>("footer.transport");
+const elTimeline = document.createElement("section");
+elTimeline.id = "timeline-panel";
+elTimeline.className = "timeline-panel";
+if (elTransport) {
+  elTransport.insertAdjacentElement("afterend", elTimeline);
+} else {
+  document.body.appendChild(elTimeline);
+}
 
 const btnHome = document.getElementById("btn-home") as HTMLButtonElement | null;
 const btnBackSec = document.getElementById("btn-back-sec") as HTMLButtonElement | null;
@@ -134,6 +147,7 @@ const transportButtons = [
 let film: FilmDoc | null = null;
 let view: View | null = null;
 let player: Player | null = null;
+let notes: Note[] = [];
 let softwareRenderer = false;
 
 let canvasFrame = -1;
@@ -414,6 +428,8 @@ const updateHud = (): void => {
   if (btnLoopClear) {
     btnLoopClear.disabled = !controlsReady || state.loop === null;
   }
+  timeline.setPlayhead(state.frame);
+  timeline.setLoop(state.loop);
   updateSoundUi();
 };
 
@@ -751,6 +767,30 @@ const retryBlockedAudio = (): void => {
   startAudio(player.tick());
 };
 
+const timeline: TimelineView = createTimeline(elTimeline, {
+  onSeek: (frame) => {
+    if (!state.ready || !film) return;
+    retryBlockedAudio();
+    void seekTo(frame).catch((err) => {
+      showError(err);
+    });
+  },
+  onLoop: (a, b) => {
+    if (!state.ready || !film) return;
+    retryBlockedAudio();
+    setLoopRange(a, b);
+  },
+  onPin: (noteId) => {
+    if (!state.ready || !film) return;
+    const hit = notes.find((n) => n.id === noteId);
+    if (!hit) return;
+    retryBlockedAudio();
+    void seekTo(hit.frame).catch((err) => {
+      showError(err);
+    });
+  },
+});
+
 if (elAudio) {
   elAudio.addEventListener("loadedmetadata", () => {
     if (pendingAudioTime !== null) {
@@ -895,7 +935,24 @@ const init = async (): Promise<void> => {
   }
   const [w, h] = cfg.size;
   elStage.style.aspectRatio = `${w} / ${h}`;
-  elStage.style.width = `min(100%, calc((100vh - 132px) * ${w / h}))`;
+  const elStageWrap = elStage.parentElement;
+  const fitStage = (): void => {
+    if (!elStage || !elStageWrap) return;
+    const cs = window.getComputedStyle(elStageWrap);
+    const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+    const padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+    const availW = Math.max(0, elStageWrap.clientWidth - padX);
+    const availH = Math.max(0, elStageWrap.clientHeight - padY);
+    const fitW = Math.min(availW, availH * (w / h));
+    if (fitW > 0) {
+      elStage.style.width = `${Math.floor(fitW)}px`;
+    }
+  };
+  if (elStageWrap && typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(fitStage).observe(elStageWrap);
+  }
+  window.addEventListener("resize", fitStage);
+  fitStage();
 
   const serverState = await fetchState();
   state.engineKey = serverState.engineKey;
@@ -913,6 +970,18 @@ const init = async (): Promise<void> => {
     frames: film.track.frames.length,
     now: () => performance.now(),
   });
+
+  timeline.setFilm(film);
+  timeline.setPlayhead(0);
+  timeline.setLoop(null);
+  try {
+    notes = await fetchNotes();
+    timeline.setNotes(notes);
+  } catch {
+    notes = [];
+    timeline.setNotes(notes);
+  }
+  fitStage();
 
   if (elAudio && film.sound) {
     hasSound = true;
@@ -1012,4 +1081,9 @@ W.__review = {
     clearLoopRange();
   },
   timings: (): LiveTimings => getTimings(),
+  timeline: (): TimelineInfo => timeline.info(),
+  dragRuler: (t0: number, t1: number): void => {
+    requireReady();
+    timeline.dragRuler(t0, t1);
+  },
 };

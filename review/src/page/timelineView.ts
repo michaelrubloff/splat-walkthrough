@@ -1,0 +1,1331 @@
+import type { FilmDoc, Mark, Segment } from "../film-types.ts";
+import type { Note } from "../notes.mts";
+import { mediaUrl } from "./api.ts";
+import { clampOffset, frameAt, tOf, xOf, zoomAt, type Scale } from "./scale.ts";
+
+export type TimelineOptions = {
+  onSeek: (frame: number) => void;
+  onLoop: (a: number, b: number) => void;
+  onPin: (noteId: number) => void;
+};
+
+export type TimelineRowInfo = {
+  id: string;
+  label: string;
+  kind: string;
+  count: number;
+};
+
+export type TimelineInfo = {
+  rows: TimelineRowInfo[];
+  zoom: number;
+  offsetS: number;
+  widthPx: number;
+};
+
+export type TimelineView = {
+  setFilm: (film: FilmDoc) => void;
+  setPlayhead: (frame: number) => void;
+  setLoop: (loop: [number, number] | null) => void;
+  setNotes: (notes: Note[]) => void;
+  info: () => TimelineInfo;
+  dragRuler: (t0: number, t1: number) => void;
+};
+
+type DisplayLane =
+  | {
+      id: string;
+      label: string;
+      kind: "segments";
+      segments: Segment[];
+      top: number;
+      height: number;
+    }
+  | {
+      id: string;
+      label: string;
+      kind: "marks";
+      marks: Mark[];
+      top: number;
+      height: number;
+    }
+  | {
+      id: string;
+      label: string;
+      kind: "graph";
+      values: number[];
+      unit: string;
+      maxVal: number;
+      top: number;
+      height: number;
+    }
+  | {
+      id: string;
+      label: string;
+      kind: "sound";
+      marks: Mark[];
+      hasAudio: boolean;
+      top: number;
+      height: number;
+    }
+  | {
+      id: string;
+      label: string;
+      kind: "notes";
+      top: number;
+      height: number;
+    };
+
+type WaveformPeaks = {
+  url: string;
+  durationS: number;
+  peaks: Float32Array;
+};
+
+type RulerDrag = {
+  startX: number;
+  curX: number;
+  startFrame: number;
+  curFrame: number;
+};
+
+type SegmentPalette = { fill: string; stroke: string; text: string };
+
+const RULER_HEIGHT = 24;
+const SEG_LANE_HEIGHT = 24;
+const MARK_LANE_HEIGHT = 20;
+const GRAPH_LANE_HEIGHT = 34;
+const SOUND_LANE_HEIGHT = 30;
+const NOTES_LANE_HEIGHT = 22;
+const MIN_BAR_PX = 3;
+const MARK_HIT_PX = 6;
+const PIN_HIT_PX = 8;
+
+const TICK_STEPS = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
+
+const FONT_UI = '11px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+const FONT_RULER = '10px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+
+const PALETTES: Record<string, SegmentPalette> = {
+  walkStop: { fill: "#6b4f1d", stroke: "#b88936", text: "#fdecc8" },
+  walkLeg: { fill: "#26466b", stroke: "#4a7eb5", text: "#dcebfa" },
+  looks: { fill: "#1f4f4c", stroke: "#3a8a84", text: "#d3f5f2" },
+  leans: { fill: "#3c3266", stroke: "#6b5ca8", text: "#e6e1fa" },
+  effects: { fill: "#5a2b5e", stroke: "#9e54a6", text: "#f6def8" },
+  portals: { fill: "#1a4b63", stroke: "#3892bd", text: "#d4f1ff" },
+  graphics: { fill: "#2c4f2b", stroke: "#558f53", text: "#ddf5dc" },
+  voice: { fill: "#5e3828", stroke: "#a6674c", text: "#fae3d7" },
+  fallback: { fill: "#333b4a", stroke: "#56637a", text: "#e6e9ef" },
+};
+
+const segmentPalette = (laneId: string, label: string): SegmentPalette => {
+  if (laneId === "walk") {
+    return /^stop\b/i.test(label) ? PALETTES.walkStop : PALETTES.walkLeg;
+  }
+  return PALETTES[laneId] ?? PALETTES.fallback;
+};
+
+const formatClock = (seconds: number, decimals: number): string => {
+  const s = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+  const scale = Math.pow(10, decimals);
+  const rounded = Math.round(s * scale) / scale;
+  const hrs = Math.floor(rounded / 3600);
+  const mins = Math.floor((rounded % 3600) / 60);
+  const rem = rounded % 60;
+  const secStr =
+    decimals > 0
+      ? rem.toFixed(decimals).padStart(3 + decimals, "0")
+      : String(Math.floor(rem)).padStart(2, "0");
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, "0")}:${secStr}`;
+  }
+  return `${mins}:${secStr}`;
+};
+
+const chooseTickStep = (visibleS: number, widthPx: number): { major: number; minor: number } => {
+  if (visibleS <= 0 || widthPx <= 0) return { major: 1, minor: 0.2 };
+  const targetS = (84 / widthPx) * visibleS;
+  let major = TICK_STEPS[TICK_STEPS.length - 1];
+  for (const step of TICK_STEPS) {
+    if (step >= targetS) {
+      major = step;
+      break;
+    }
+  }
+  let sub = 5;
+  if (major === 0.2 || major === 2) sub = 4;
+  else if (major === 15) sub = 3;
+  else if (major === 60 || major === 300 || major === 600 || major === 3600) sub = 6;
+  else if (major === 120 || major === 900 || major === 1800) sub = 4;
+  return { major, minor: major / sub };
+};
+
+const lowerBoundMarks = (marks: Mark[], t: number): number => {
+  let lo = 0;
+  let hi = marks.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (marks[mid].t < t) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+};
+
+const extractPeaks = (audio: AudioBuffer): Float32Array => {
+  const totalSamples = audio.length;
+  const channels = audio.numberOfChannels;
+  if (totalSamples <= 0 || channels <= 0) return new Float32Array(0);
+  const bins = Math.min(16384, Math.max(512, Math.ceil(audio.duration * 60)));
+  const peaks = new Float32Array(bins);
+  for (let c = 0; c < channels; c++) {
+    const data = audio.getChannelData(c);
+    for (let b = 0; b < bins; b++) {
+      const i0 = Math.floor((b * totalSamples) / bins);
+      const i1 = Math.min(totalSamples, Math.max(i0 + 1, Math.floor(((b + 1) * totalSamples) / bins)));
+      const stride = Math.max(1, Math.floor((i1 - i0) / 64));
+      let m = peaks[b];
+      for (let i = i0; i < i1; i += stride) {
+        const a = Math.abs(data[i]);
+        if (a > m) m = a;
+      }
+      peaks[b] = m;
+    }
+  }
+  return peaks;
+};
+
+const clipText = (ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string => {
+  if (maxWidth <= 4) return "";
+  if (ctx.measureText(text).width <= maxWidth) return text;
+  const ellipsis = "...";
+  const ellipsisW = ctx.measureText(ellipsis).width;
+  if (ellipsisW >= maxWidth) return "";
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >>> 1;
+    if (ctx.measureText(text.slice(0, mid)).width + ellipsisW <= maxWidth) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return lo > 0 ? `${text.slice(0, lo)}${ellipsis}` : "";
+};
+
+const resizeCanvas = (
+  canvas: HTMLCanvasElement,
+  cssW: number,
+  cssH: number,
+): CanvasRenderingContext2D | null => {
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.max(1, Math.round(cssW));
+  const h = Math.max(1, Math.round(cssH));
+  const backingW = Math.max(1, Math.round(w * dpr));
+  const backingH = Math.max(1, Math.round(h * dpr));
+  if (canvas.width !== backingW || canvas.height !== backingH) {
+    canvas.width = backingW;
+    canvas.height = backingH;
+  }
+  canvas.style.width = `${w}px`;
+  canvas.style.height = `${h}px`;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return ctx;
+};
+
+export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineView => {
+  host.textContent = "";
+
+  const root = document.createElement("div");
+  root.className = "tl-root";
+
+  const header = document.createElement("div");
+  header.className = "tl-header";
+
+  const corner = document.createElement("button");
+  corner.type = "button";
+  corner.className = "tl-corner";
+  corner.title = "Reset timeline zoom";
+  corner.textContent = "1x";
+
+  const rulerWrap = document.createElement("div");
+  rulerWrap.className = "tl-ruler-wrap";
+  const rulerCanvas = document.createElement("canvas");
+  rulerCanvas.className = "tl-ruler-canvas";
+  rulerCanvas.title = "Drag to set loop range; click to seek";
+  rulerWrap.appendChild(rulerCanvas);
+
+  header.append(corner, rulerWrap);
+
+  const body = document.createElement("div");
+  body.className = "tl-body";
+
+  const labelsCol = document.createElement("div");
+  labelsCol.className = "tl-labels";
+
+  const lanesWrap = document.createElement("div");
+  lanesWrap.className = "tl-lanes-wrap";
+  const lanesCanvas = document.createElement("canvas");
+  lanesCanvas.className = "tl-lanes-canvas";
+  const graphReadoutsEl = document.createElement("div");
+  graphReadoutsEl.className = "tl-graph-readouts";
+  lanesWrap.append(lanesCanvas, graphReadoutsEl);
+
+  body.append(labelsCol, lanesWrap);
+
+  const hscrollRow = document.createElement("div");
+  hscrollRow.className = "tl-hscroll-row";
+  hscrollRow.hidden = true;
+  const hscrollCorner = document.createElement("div");
+  hscrollCorner.className = "tl-hscroll-corner";
+  const hscroll = document.createElement("div");
+  hscroll.className = "tl-hscroll";
+  const hscrollSpacer = document.createElement("div");
+  hscrollSpacer.className = "tl-hscroll-spacer";
+  hscroll.appendChild(hscrollSpacer);
+  hscrollRow.append(hscrollCorner, hscroll);
+
+  const tooltip = document.createElement("div");
+  tooltip.className = "tl-tooltip";
+  tooltip.hidden = true;
+
+  root.append(header, body, hscrollRow, tooltip);
+  host.appendChild(root);
+
+  let film: FilmDoc | null = null;
+  let lanes: DisplayLane[] = [];
+  let lanesHeight = 0;
+  let notes: Note[] = [];
+  let playheadFrame = 0;
+  let loop: [number, number] | null = null;
+  let scale: Scale = { durationS: 0, widthPx: 0, zoom: 1, offsetS: 0 };
+
+  let waveform: WaveformPeaks | null = null;
+  let waveformUrl: string | null = null;
+  let decodeSeq = 0;
+
+  let rulerDrag: RulerDrag | null = null;
+  let rulerPointerId: number | null = null;
+  let laneScrubbing = false;
+  let lanePointerId: number | null = null;
+  let lastScrubFrame = -1;
+  let hoveredPinId: number | null = null;
+  let syncingScroll = false;
+
+  const graphValueEls = new Map<string, HTMLDivElement>();
+
+  const frameCount = (): number => {
+    if (!film) return 0;
+    return film.timeline.frames > 0 ? film.timeline.frames : film.track.frames.length;
+  };
+
+  const fpsOf = (): number => (film && film.timeline.fps > 0 ? film.timeline.fps : 30);
+
+  const timeOfFrame = (frame: number): number => frame / fpsOf();
+
+  const updateZoomLabel = (): void => {
+    corner.textContent = scale.zoom >= 10 ? `${Math.round(scale.zoom)}x` : `${Number(scale.zoom.toFixed(1))}x`;
+  };
+
+  const syncScrollbarFromScale = (): void => {
+    updateZoomLabel();
+    const zoomed = scale.zoom > 1.001 && scale.widthPx > 0 && scale.durationS > 0;
+    hscrollRow.hidden = !zoomed;
+    if (!zoomed) {
+      hscrollSpacer.style.width = "100%";
+      syncingScroll = true;
+      hscroll.scrollLeft = 0;
+      syncingScroll = false;
+      return;
+    }
+    const contentW = Math.max(scale.widthPx, Math.round(scale.widthPx * scale.zoom));
+    hscrollSpacer.style.width = `${contentW}px`;
+    const targetScrollLeft = (scale.offsetS / scale.durationS) * contentW;
+    syncingScroll = true;
+    hscroll.scrollLeft = targetScrollLeft;
+    syncingScroll = false;
+  };
+
+  const measureWidth = (): boolean => {
+    const vScrollW = Math.max(0, body.offsetWidth - body.clientWidth);
+    rulerWrap.style.marginRight = `${vScrollW}px`;
+    hscroll.style.marginRight = `${vScrollW}px`;
+    const w = lanesWrap.clientWidth || rulerWrap.clientWidth;
+    if (w > 0 && w !== scale.widthPx) {
+      scale = {
+        ...scale,
+        widthPx: w,
+        offsetS: clampOffset({ ...scale, widthPx: w }, scale.offsetS),
+      };
+      syncScrollbarFromScale();
+      return true;
+    }
+    return false;
+  };
+
+  const updateGraphReadouts = (): void => {
+    for (const lane of lanes) {
+      if (lane.kind !== "graph") continue;
+      const el = graphValueEls.get(lane.id);
+      if (!el) continue;
+      if (lane.values.length === 0) {
+        el.textContent = "";
+        continue;
+      }
+      const idx = Math.max(0, Math.min(lane.values.length - 1, playheadFrame));
+      const val = lane.values[idx];
+      el.textContent = `${val.toFixed(2)} ${lane.unit}`;
+    }
+  };
+
+  const rebuildLaneDom = (): void => {
+    labelsCol.textContent = "";
+    graphReadoutsEl.textContent = "";
+    graphValueEls.clear();
+    for (const lane of lanes) {
+      const lbl = document.createElement("div");
+      lbl.className = "tl-label";
+      lbl.style.height = `${lane.height}px`;
+      lbl.textContent = lane.label;
+      lbl.title = lane.label;
+      labelsCol.appendChild(lbl);
+
+      if (lane.kind === "graph") {
+        const valEl = document.createElement("div");
+        valEl.className = "tl-graph-value";
+        valEl.style.top = `${lane.top + Math.round((lane.height - 18) / 2)}px`;
+        graphReadoutsEl.appendChild(valEl);
+        graphValueEls.set(lane.id, valEl);
+      }
+    }
+    updateGraphReadouts();
+  };
+
+  const buildLanes = (doc: FilmDoc): void => {
+    const next: DisplayLane[] = [];
+    let addedSound = false;
+    const hasAudio = doc.sound !== null;
+
+    for (const row of doc.timeline.rows) {
+      if (row.id === "steps") {
+        const marks = row.kind === "marks" ? row.marks.slice().sort((a, b) => a.t - b.t) : [];
+        if (hasAudio || marks.length > 0) {
+          next.push({
+            id: "sound",
+            label: "Sound",
+            kind: "sound",
+            marks,
+            hasAudio,
+            top: 0,
+            height: SOUND_LANE_HEIGHT,
+          });
+          addedSound = true;
+        }
+        continue;
+      }
+
+      if (row.kind === "segments") {
+        next.push({
+          id: row.id,
+          label: row.label,
+          kind: "segments",
+          segments: row.segments.slice(),
+          top: 0,
+          height: SEG_LANE_HEIGHT,
+        });
+      } else if (row.kind === "marks") {
+        next.push({
+          id: row.id,
+          label: row.label,
+          kind: "marks",
+          marks: row.marks.slice().sort((a, b) => a.t - b.t),
+          top: 0,
+          height: MARK_LANE_HEIGHT,
+        });
+      } else if (row.kind === "graph") {
+        let maxVal = 0.5;
+        for (let i = 0; i < row.values.length; i++) {
+          const v = row.values[i];
+          if (Number.isFinite(v) && v > maxVal) maxVal = v;
+        }
+        next.push({
+          id: row.id,
+          label: row.label,
+          kind: "graph",
+          values: row.values.slice(),
+          unit: row.unit,
+          maxVal,
+          top: 0,
+          height: GRAPH_LANE_HEIGHT,
+        });
+      }
+    }
+
+    if (!addedSound && hasAudio) {
+      const speedIdx = next.findIndex((l) => l.id === "speed");
+      const soundLane: DisplayLane = {
+        id: "sound",
+        label: "Sound",
+        kind: "sound",
+        marks: [],
+        hasAudio: true,
+        top: 0,
+        height: SOUND_LANE_HEIGHT,
+      };
+      if (speedIdx >= 0) {
+        next.splice(speedIdx + 1, 0, soundLane);
+      } else {
+        next.push(soundLane);
+      }
+    }
+
+    next.push({
+      id: "notes",
+      label: "Notes",
+      kind: "notes",
+      top: 0,
+      height: NOTES_LANE_HEIGHT,
+    });
+
+    let y = 0;
+    for (const lane of next) {
+      lane.top = y;
+      y += lane.height;
+    }
+    lanes = next;
+    lanesHeight = Math.max(1, y);
+    lanesCanvas.style.height = `${lanesHeight}px`;
+    rebuildLaneDom();
+  };
+
+  const activeLoopFrames = (): [number, number] | null => {
+    if (rulerDrag) {
+      const a = Math.min(rulerDrag.startFrame, rulerDrag.curFrame);
+      const b = Math.max(rulerDrag.startFrame, rulerDrag.curFrame);
+      return [a, b];
+    }
+    return loop;
+  };
+
+  const drawRuler = (): void => {
+    const w = scale.widthPx;
+    if (w <= 0) return;
+    const ctx = resizeCanvas(rulerCanvas, w, RULER_HEIGHT);
+    if (!ctx) return;
+
+    ctx.fillStyle = "#15181e";
+    ctx.fillRect(0, 0, w, RULER_HEIGHT);
+
+    if (film && scale.durationS > 0) {
+      const visibleS = scale.durationS / scale.zoom;
+      const viewT0 = scale.offsetS;
+      const viewT1 = Math.min(scale.durationS, viewT0 + visibleS);
+
+      const range = activeLoopFrames();
+      if (range) {
+        const x0 = xOf(scale, timeOfFrame(range[0]));
+        const x1 = xOf(scale, timeOfFrame(range[1]));
+        const left = Math.max(0, Math.min(x0, x1));
+        const right = Math.min(w, Math.max(x0, x1));
+        if (right >= 0 && left <= w) {
+          const bw = Math.max(2, right - left);
+          ctx.fillStyle = rulerDrag ? "rgba(245, 184, 81, 0.32)" : "rgba(59, 130, 246, 0.32)";
+          ctx.fillRect(left, 0, bw, RULER_HEIGHT);
+          ctx.fillStyle = rulerDrag ? "#f5b851" : "#60a5fa";
+          ctx.fillRect(left, RULER_HEIGHT - 3, bw, 3);
+        }
+      }
+
+      const { major, minor } = chooseTickStep(visibleS, w);
+      const showTenths = major < 1;
+
+      const minorStart = Math.max(0, Math.floor(viewT0 / minor));
+      const minorEnd = Math.ceil(viewT1 / minor);
+      ctx.strokeStyle = "#313846";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let k = minorStart; k <= minorEnd; k++) {
+        const t = k * minor;
+        if (t > scale.durationS + 1e-6) break;
+        const x = Math.round(xOf(scale, t)) + 0.5;
+        if (x < 0 || x > w) continue;
+        ctx.moveTo(x, RULER_HEIGHT - 5);
+        ctx.lineTo(x, RULER_HEIGHT);
+      }
+      ctx.stroke();
+
+      const majorStart = Math.max(0, Math.floor(viewT0 / major));
+      const majorEnd = Math.ceil(viewT1 / major);
+      ctx.strokeStyle = "#566175";
+      ctx.fillStyle = "#b5bece";
+      ctx.font = FONT_RULER;
+      ctx.textBaseline = "top";
+      ctx.beginPath();
+      for (let k = majorStart; k <= majorEnd; k++) {
+        const t = k * major;
+        if (t > scale.durationS + 1e-6) break;
+        const x = Math.round(xOf(scale, t)) + 0.5;
+        if (x < -2 || x > w + 2) continue;
+        ctx.moveTo(x, RULER_HEIGHT - 10);
+        ctx.lineTo(x, RULER_HEIGHT);
+        const label = formatClock(t, showTenths ? 1 : 0);
+        const textX = Math.min(w - ctx.measureText(label).width - 3, Math.max(3, x + 3));
+        ctx.fillText(label, textX, 3);
+      }
+      ctx.stroke();
+
+      const px = xOf(scale, timeOfFrame(playheadFrame));
+      if (px >= -6 && px <= w + 6) {
+        ctx.fillStyle = "#ff5c5c";
+        ctx.beginPath();
+        ctx.moveTo(px - 4.5, 0);
+        ctx.lineTo(px + 4.5, 0);
+        ctx.lineTo(px, 7);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.strokeStyle = "#ff5c5c";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(px, 6);
+        ctx.lineTo(px, RULER_HEIGHT);
+        ctx.stroke();
+      }
+    }
+
+    ctx.strokeStyle = "#262b35";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, RULER_HEIGHT - 0.5);
+    ctx.lineTo(w, RULER_HEIGHT - 0.5);
+    ctx.stroke();
+  };
+
+  const drawMarksInLane = (
+    ctx: CanvasRenderingContext2D,
+    marks: Mark[],
+    top: number,
+    height: number,
+    viewT0: number,
+    viewT1: number,
+    w: number,
+    color: string,
+    capDot: boolean,
+  ): void => {
+    if (marks.length === 0) return;
+    const padS = (2 / Math.max(1, w)) * (scale.durationS / scale.zoom);
+    let idx = lowerBoundMarks(marks, viewT0 - padS);
+    let lastPx = -9999;
+    ctx.fillStyle = color;
+    const y0 = top + 3;
+    const tickH = Math.max(4, height - 6);
+    while (idx < marks.length) {
+      const m = marks[idx++];
+      if (m.t > viewT1 + padS) break;
+      const px = Math.round(xOf(scale, m.t));
+      if (px < -2 || px > w + 2) continue;
+      if (px === lastPx) continue;
+      lastPx = px;
+      ctx.fillRect(px, y0, 1.5, tickH);
+      if (capDot) {
+        ctx.fillRect(px - 1, y0, 3.5, 3);
+      }
+    }
+  };
+
+  const drawLanes = (): void => {
+    const w = scale.widthPx;
+    if (w <= 0 || lanesHeight <= 0) return;
+    const ctx = resizeCanvas(lanesCanvas, w, lanesHeight);
+    if (!ctx) return;
+
+    ctx.fillStyle = "#111419";
+    ctx.fillRect(0, 0, w, lanesHeight);
+
+    const visibleS = scale.durationS > 0 ? scale.durationS / scale.zoom : 0;
+    const viewT0 = scale.offsetS;
+    const viewT1 = viewT0 + visibleS;
+
+    for (let i = 0; i < lanes.length; i++) {
+      const lane = lanes[i];
+      if (i % 2 === 1) {
+        ctx.fillStyle = "#141820";
+        ctx.fillRect(0, lane.top, w, lane.height);
+      }
+
+      if (film && scale.durationS > 0) {
+        if (lane.kind === "segments") {
+          ctx.font = FONT_UI;
+          ctx.textBaseline = "middle";
+          const barY = lane.top + 3;
+          const barH = lane.height - 6;
+          for (let j = 0; j < lane.segments.length; j++) {
+            const seg = lane.segments[j];
+            if (seg.t1 < viewT0 || seg.t0 > viewT1) continue;
+            const rawX0 = xOf(scale, seg.t0);
+            const rawX1 = xOf(scale, seg.t1);
+            const isMarkWidth = rawX1 - rawX0 < MIN_BAR_PX;
+            const x0 = isMarkWidth ? rawX0 - MIN_BAR_PX * 0.5 : rawX0;
+            const x1 = isMarkWidth ? rawX0 + MIN_BAR_PX * 0.5 : rawX1;
+            const left = Math.max(0, x0);
+            const right = Math.min(w, x1);
+            const bw = right - left;
+            if (bw <= 0) continue;
+
+            const pal = segmentPalette(lane.id, seg.label);
+            ctx.fillStyle = pal.fill;
+            ctx.fillRect(left, barY, bw, barH);
+            ctx.strokeStyle = pal.stroke;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(left + 0.5, barY + 0.5, Math.max(0, bw - 1), Math.max(0, barH - 1));
+
+            if (bw >= 24 && seg.label) {
+              const clipped = clipText(ctx, seg.label, bw - 8);
+              if (clipped) {
+                ctx.fillStyle = pal.text;
+                ctx.fillText(clipped, left + 4, barY + barH * 0.5 + 0.5);
+              }
+            }
+          }
+        } else if (lane.kind === "marks") {
+          drawMarksInLane(ctx, lane.marks, lane.top, lane.height, viewT0, viewT1, w, "#7dd3fc", true);
+        } else if (lane.kind === "graph") {
+          const vals = lane.values;
+          const n = vals.length;
+          if (n > 0) {
+            const fps = fpsOf();
+            const fStart = Math.max(0, Math.floor(viewT0 * fps) - 1);
+            const fEnd = Math.min(n - 1, Math.ceil(viewT1 * fps) + 1);
+            const baseY = lane.top + lane.height - 3;
+            const topPad = lane.top + 4;
+            const plotH = Math.max(4, baseY - topPad);
+            const maxVal = lane.maxVal;
+
+            const pts: { x: number; y: number }[] = [];
+            if (fEnd - fStart > w * 2) {
+              for (let px = 0; px < w; px++) {
+                const ta = tOf(scale, px);
+                const tb = tOf(scale, px + 1);
+                const fa = Math.max(0, Math.floor(ta * fps));
+                const fb = Math.min(n - 1, Math.max(fa, Math.ceil(tb * fps)));
+                if (fa >= n) break;
+                let peak = 0;
+                for (let f = fa; f <= fb; f++) {
+                  const v = vals[f];
+                  if (v > peak) peak = v;
+                }
+                const y = baseY - (Math.max(0, peak) / maxVal) * plotH;
+                pts.push({ x: px + 0.5, y });
+              }
+            } else {
+              for (let f = fStart; f <= fEnd; f++) {
+                const x = xOf(scale, f / fps);
+                const y = baseY - (Math.max(0, vals[f]) / maxVal) * plotH;
+                pts.push({ x, y });
+              }
+            }
+
+            if (pts.length > 0) {
+              ctx.beginPath();
+              ctx.moveTo(pts[0].x, baseY);
+              for (let k = 0; k < pts.length; k++) {
+                ctx.lineTo(pts[k].x, pts[k].y);
+              }
+              ctx.lineTo(pts[pts.length - 1].x, baseY);
+              ctx.closePath();
+              ctx.fillStyle = "rgba(92, 184, 138, 0.28)";
+              ctx.fill();
+
+              ctx.beginPath();
+              ctx.moveTo(pts[0].x, pts[0].y);
+              for (let k = 1; k < pts.length; k++) {
+                ctx.lineTo(pts[k].x, pts[k].y);
+              }
+              ctx.strokeStyle = "#6ed6a0";
+              ctx.lineWidth = 1.5;
+              ctx.stroke();
+            }
+          }
+        } else if (lane.kind === "sound") {
+          const midY = lane.top + lane.height * 0.5;
+          ctx.strokeStyle = "#242a35";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(0, Math.round(midY) + 0.5);
+          ctx.lineTo(w, Math.round(midY) + 0.5);
+          ctx.stroke();
+
+          if (waveform && waveform.peaks.length > 0 && waveform.durationS > 0) {
+            const peaks = waveform.peaks;
+            const binCount = peaks.length;
+            const dur = waveform.durationS;
+            const maxAmp = lane.height * 0.5 - 3;
+            ctx.fillStyle = "rgba(122, 178, 235, 0.55)";
+            for (let px = 0; px < w; px++) {
+              const ta = tOf(scale, px);
+              const tb = tOf(scale, px + 1);
+              if (tb < 0 || ta > dur) continue;
+              const b0 = Math.max(0, Math.floor((Math.max(0, ta) / dur) * binCount));
+              const b1 = Math.min(binCount - 1, Math.max(b0, Math.floor((Math.min(dur, tb) / dur) * binCount)));
+              let peak = 0;
+              for (let b = b0; b <= b1; b++) {
+                if (peaks[b] > peak) peak = peaks[b];
+              }
+              const h = Math.max(1, peak * maxAmp);
+              ctx.fillRect(px, midY - h, 1, h * 2);
+            }
+          }
+
+          drawMarksInLane(ctx, lane.marks, lane.top, lane.height, viewT0, viewT1, w, "#f5b851", false);
+        } else if (lane.kind === "notes") {
+          const stemTop = lane.top + 10;
+          const stemBottom = lane.top + lane.height - 2;
+          const headY = lane.top + 8;
+          for (let j = 0; j < notes.length; j++) {
+            const note = notes[j];
+            if (note.t < viewT0 - 1 || note.t > viewT1 + 1) continue;
+            const px = xOf(scale, note.t);
+            if (px < -PIN_HIT_PX || px > w + PIN_HIT_PX) continue;
+            const isHover = note.id === hoveredPinId;
+            const color = note.status === "done" ? "#6d8f79" : "#f5c96b";
+            ctx.strokeStyle = isHover ? "#ffffff" : color;
+            ctx.lineWidth = isHover ? 2 : 1.5;
+            ctx.beginPath();
+            ctx.moveTo(px, stemTop);
+            ctx.lineTo(px, stemBottom);
+            ctx.stroke();
+
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.arc(px, headY, isHover ? 5 : 4, 0, Math.PI * 2);
+            ctx.fill();
+            if (isHover) {
+              ctx.strokeStyle = "#ffffff";
+              ctx.lineWidth = 1.5;
+              ctx.stroke();
+            }
+          }
+        }
+      }
+
+      ctx.strokeStyle = "#222731";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, lane.top + lane.height - 0.5);
+      ctx.lineTo(w, lane.top + lane.height - 0.5);
+      ctx.stroke();
+    }
+
+    if (film && scale.durationS > 0) {
+      const range = activeLoopFrames();
+      if (range) {
+        const x0 = xOf(scale, timeOfFrame(range[0]));
+        const x1 = xOf(scale, timeOfFrame(range[1]));
+        const left = Math.max(0, Math.min(x0, x1));
+        const right = Math.min(w, Math.max(x0, x1));
+        if (right >= 0 && left <= w) {
+          ctx.fillStyle = rulerDrag ? "rgba(245, 184, 81, 0.14)" : "rgba(59, 130, 246, 0.14)";
+          ctx.fillRect(left, 0, Math.max(1, right - left), lanesHeight);
+          ctx.strokeStyle = rulerDrag ? "rgba(245, 184, 81, 0.7)" : "rgba(96, 165, 250, 0.6)";
+          ctx.lineWidth = 1;
+          if (x0 >= 0 && x0 <= w) {
+            ctx.beginPath();
+            ctx.moveTo(Math.round(x0) + 0.5, 0);
+            ctx.lineTo(Math.round(x0) + 0.5, lanesHeight);
+            ctx.stroke();
+          }
+          if (x1 >= 0 && x1 <= w) {
+            ctx.beginPath();
+            ctx.moveTo(Math.round(x1) + 0.5, 0);
+            ctx.lineTo(Math.round(x1) + 0.5, lanesHeight);
+            ctx.stroke();
+          }
+        }
+      }
+
+      const px = xOf(scale, timeOfFrame(playheadFrame));
+      if (px >= -2 && px <= w + 2) {
+        ctx.strokeStyle = "#ff5c5c";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(px, 0);
+        ctx.lineTo(px, lanesHeight);
+        ctx.stroke();
+      }
+    }
+  };
+
+  const draw = (): void => {
+    drawRuler();
+    drawLanes();
+  };
+
+  const setOffset = (nextOffset: number): void => {
+    const clamped = clampOffset(scale, nextOffset);
+    if (Math.abs(clamped - scale.offsetS) < 1e-9) return;
+    scale = { ...scale, offsetS: clamped };
+    syncScrollbarFromScale();
+    draw();
+  };
+
+  const loadWaveform = async (url: string, seq: number): Promise<void> => {
+    try {
+      const res = await fetch(url);
+      if (!res.ok || seq !== decodeSeq) return;
+      const buf = await res.arrayBuffer();
+      if (seq !== decodeSeq) return;
+      const AudioCtx =
+        window.AudioContext ??
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      let decoded: AudioBuffer;
+      try {
+        decoded = await ctx.decodeAudioData(buf);
+      } finally {
+        void ctx.close().catch(() => {});
+      }
+      if (seq !== decodeSeq) return;
+      waveform = {
+        url,
+        durationS: decoded.duration,
+        peaks: extractPeaks(decoded),
+      };
+      draw();
+    } catch {
+      // Leave the Sound lane showing steps alone if the audio file cannot be decoded.
+    }
+  };
+
+  const laneAtY = (y: number): DisplayLane | null => {
+    for (const lane of lanes) {
+      if (y >= lane.top && y < lane.top + lane.height) return lane;
+    }
+    return null;
+  };
+
+  const findNotePinAt = (x: number, y: number): Note | null => {
+    const lane = laneAtY(y);
+    if (!lane || lane.kind !== "notes" || !film || scale.durationS <= 0) return null;
+    let best: Note | null = null;
+    let bestDist = PIN_HIT_PX;
+    for (const note of notes) {
+      const px = xOf(scale, note.t);
+      const dist = Math.abs(px - x);
+      if (dist <= bestDist) {
+        bestDist = dist;
+        best = note;
+      }
+    }
+    return best;
+  };
+
+  const findNearestMark = (marks: Mark[], x: number): Mark | null => {
+    if (marks.length === 0 || scale.widthPx <= 0 || scale.durationS <= 0) return null;
+    const t = tOf(scale, x);
+    const idx = lowerBoundMarks(marks, t);
+    let best: Mark | null = null;
+    let bestDist = MARK_HIT_PX;
+    for (let k = Math.max(0, idx - 1); k <= Math.min(marks.length - 1, idx); k++) {
+      const m = marks[k];
+      const dist = Math.abs(xOf(scale, m.t) - x);
+      if (dist <= bestDist) {
+        bestDist = dist;
+        best = m;
+      }
+    }
+    return best;
+  };
+
+  const hideTooltip = (): void => {
+    tooltip.hidden = true;
+    if (hoveredPinId !== null) {
+      hoveredPinId = null;
+      drawLanes();
+    }
+  };
+
+  const showTooltip = (lines: string[], clientX: number, clientY: number): void => {
+    tooltip.textContent = "";
+    for (let i = 0; i < lines.length; i++) {
+      const div = document.createElement("div");
+      div.className = i === 0 ? "tl-tooltip-title" : "tl-tooltip-detail";
+      div.textContent = lines[i];
+      tooltip.appendChild(div);
+    }
+    tooltip.hidden = false;
+    const pad = 12;
+    const tipW = tooltip.offsetWidth;
+    const tipH = tooltip.offsetHeight;
+    let left = clientX + pad;
+    let top = clientY - tipH - 10;
+    if (left + tipW + 8 > window.innerWidth) {
+      left = Math.max(8, clientX - tipW - pad);
+    }
+    if (top < 8) {
+      top = Math.min(window.innerHeight - tipH - 8, clientY + 14);
+    }
+    tooltip.style.left = `${Math.round(left)}px`;
+    tooltip.style.top = `${Math.round(top)}px`;
+  };
+
+  const updateHover = (e: PointerEvent): void => {
+    if (!film || scale.durationS <= 0 || laneScrubbing || rulerDrag) {
+      hideTooltip();
+      return;
+    }
+    const rect = lanesCanvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const lane = laneAtY(y);
+    if (!lane) {
+      lanesCanvas.style.cursor = "default";
+      hideTooltip();
+      return;
+    }
+
+    const prevHoverPin = hoveredPinId;
+    hoveredPinId = null;
+
+    if (lane.kind === "notes") {
+      const hit = findNotePinAt(x, y);
+      if (hit) {
+        hoveredPinId = hit.id;
+        lanesCanvas.style.cursor = "pointer";
+        const firstLine = hit.text.split(/\r?\n/)[0]?.trim() || "(no text)";
+        const statusSuffix = hit.status === "done" ? " (done)" : "";
+        showTooltip([`#${hit.id} ${firstLine}${statusSuffix}`, formatClock(hit.t, 2)], e.clientX, e.clientY);
+        if (prevHoverPin !== hoveredPinId) drawLanes();
+        return;
+      }
+      lanesCanvas.style.cursor = "crosshair";
+      hideTooltip();
+      if (prevHoverPin !== hoveredPinId) drawLanes();
+      return;
+    }
+
+    if (prevHoverPin !== null) {
+      drawLanes();
+    }
+    lanesCanvas.style.cursor = "crosshair";
+
+    if (lane.kind === "segments") {
+      let hitSeg: Segment | null = null;
+      for (let j = lane.segments.length - 1; j >= 0; j--) {
+        const seg = lane.segments[j];
+        const rawX0 = xOf(scale, seg.t0);
+        const rawX1 = xOf(scale, seg.t1);
+        const isMarkWidth = rawX1 - rawX0 < MIN_BAR_PX;
+        const left = isMarkWidth ? rawX0 - MIN_BAR_PX : rawX0;
+        const right = isMarkWidth ? rawX0 + MIN_BAR_PX : rawX1;
+        if (x >= left && x <= right) {
+          hitSeg = seg;
+          break;
+        }
+      }
+      if (!hitSeg) {
+        hideTooltip();
+        return;
+      }
+      const lines = [hitSeg.label];
+      if (hitSeg.detail) lines.push(hitSeg.detail);
+      const timeLine =
+        Math.abs(hitSeg.t1 - hitSeg.t0) < 1e-4
+          ? formatClock(hitSeg.t0, 2)
+          : `${formatClock(hitSeg.t0, 2)} to ${formatClock(hitSeg.t1, 2)}`;
+      lines.push(timeLine);
+      showTooltip(lines, e.clientX, e.clientY);
+      return;
+    }
+
+    if (lane.kind === "marks" || lane.kind === "sound") {
+      const mark = findNearestMark(lane.marks, x);
+      if (!mark) {
+        hideTooltip();
+        return;
+      }
+      showTooltip([mark.label, formatClock(mark.t, 2)], e.clientX, e.clientY);
+      return;
+    }
+
+    if (lane.kind === "graph") {
+      if (lane.values.length === 0) {
+        hideTooltip();
+        return;
+      }
+      const f = frameAt(scale, x, fpsOf(), lane.values.length);
+      const val = lane.values[f];
+      showTooltip([`${val.toFixed(2)} ${lane.unit}`, formatClock(timeOfFrame(f), 2)], e.clientX, e.clientY);
+      return;
+    }
+
+    hideTooltip();
+  };
+
+  // Ruler drag handlers shared between live pointer drags and __review.dragRuler.
+  const onRulerDown = (x: number): void => {
+    if (!film || scale.durationS <= 0) return;
+    const f = frameAt(scale, x, fpsOf(), frameCount());
+    rulerDrag = { startX: x, curX: x, startFrame: f, curFrame: f };
+    draw();
+  };
+
+  const onRulerMove = (x: number): void => {
+    if (!rulerDrag || !film) return;
+    rulerDrag.curX = x;
+    rulerDrag.curFrame = frameAt(scale, x, fpsOf(), frameCount());
+    draw();
+  };
+
+  const onRulerUp = (x: number): void => {
+    if (!rulerDrag || !film) return;
+    rulerDrag.curX = x;
+    rulerDrag.curFrame = frameAt(scale, x, fpsOf(), frameCount());
+    const a = Math.min(rulerDrag.startFrame, rulerDrag.curFrame);
+    const b = Math.max(rulerDrag.startFrame, rulerDrag.curFrame);
+    const moved = Math.abs(rulerDrag.curX - rulerDrag.startX) >= 3;
+    rulerDrag = null;
+    draw();
+    if (moved || a !== b) {
+      o.onLoop(a, b);
+    } else {
+      o.onSeek(a);
+    }
+  };
+
+  rulerCanvas.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || !film) return;
+    e.preventDefault();
+    rulerPointerId = e.pointerId;
+    try {
+      rulerCanvas.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic events without an active pointer.
+    }
+    const rect = rulerCanvas.getBoundingClientRect();
+    onRulerDown(e.clientX - rect.left);
+  });
+
+  rulerCanvas.addEventListener("pointermove", (e) => {
+    if (!rulerDrag) return;
+    if (rulerPointerId !== null && e.pointerId !== rulerPointerId) return;
+    const rect = rulerCanvas.getBoundingClientRect();
+    onRulerMove(e.clientX - rect.left);
+  });
+
+  const finishRulerPointer = (e: PointerEvent): void => {
+    if (!rulerDrag) return;
+    if (rulerPointerId !== null && e.pointerId !== rulerPointerId) return;
+    rulerPointerId = null;
+    const rect = rulerCanvas.getBoundingClientRect();
+    onRulerUp(e.clientX - rect.left);
+  };
+
+  rulerCanvas.addEventListener("pointerup", finishRulerPointer);
+  rulerCanvas.addEventListener("pointercancel", () => {
+    if (!rulerDrag) return;
+    rulerPointerId = null;
+    rulerDrag = null;
+    draw();
+  });
+
+  lanesCanvas.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || !film) return;
+    e.preventDefault();
+    const rect = lanesCanvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const hitNote = findNotePinAt(x, y);
+    if (hitNote) {
+      o.onPin(hitNote.id);
+      return;
+    }
+    laneScrubbing = true;
+    lanePointerId = e.pointerId;
+    hideTooltip();
+    try {
+      lanesCanvas.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic events without an active pointer.
+    }
+    const f = frameAt(scale, x, fpsOf(), frameCount());
+    lastScrubFrame = f;
+    o.onSeek(f);
+  });
+
+  lanesCanvas.addEventListener("pointermove", (e) => {
+    if (laneScrubbing) {
+      if (lanePointerId !== null && e.pointerId !== lanePointerId) return;
+      if (!film) return;
+      const rect = lanesCanvas.getBoundingClientRect();
+      const f = frameAt(scale, e.clientX - rect.left, fpsOf(), frameCount());
+      if (f !== lastScrubFrame) {
+        lastScrubFrame = f;
+        o.onSeek(f);
+      }
+      return;
+    }
+    updateHover(e);
+  });
+
+  const endLaneScrub = (e: PointerEvent): void => {
+    if (!laneScrubbing) return;
+    if (lanePointerId !== null && e.pointerId !== lanePointerId) return;
+    laneScrubbing = false;
+    lanePointerId = null;
+    lastScrubFrame = -1;
+  };
+
+  lanesCanvas.addEventListener("pointerup", endLaneScrub);
+  lanesCanvas.addEventListener("pointercancel", endLaneScrub);
+  lanesCanvas.addEventListener("pointerleave", () => {
+    if (!laneScrubbing) hideTooltip();
+  });
+
+  const onWheel = (e: WheelEvent): void => {
+    if (!film || scale.durationS <= 0) return;
+    measureWidth();
+    if (scale.widthPx <= 0) return;
+
+    if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 0) {
+      if (scale.zoom > 1) {
+        e.preventDefault();
+        const deltaS = (e.deltaX / (scale.widthPx * scale.zoom)) * scale.durationS;
+        setOffset(scale.offsetS + deltaS);
+      }
+      return;
+    }
+
+    if (e.deltaY === 0) return;
+    e.preventDefault();
+    const rect = rulerCanvas.getBoundingClientRect();
+    const x = Math.max(0, Math.min(scale.widthPx, e.clientX - rect.left));
+    const deltaPx = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 120 : e.deltaY;
+    const clamped = Math.max(-240, Math.min(240, deltaPx));
+    const factor = Math.pow(2, -clamped / 240);
+    scale = zoomAt(scale, x, factor);
+    syncScrollbarFromScale();
+    draw();
+  };
+
+  rulerWrap.addEventListener("wheel", onWheel, { passive: false });
+  lanesWrap.addEventListener("wheel", onWheel, { passive: false });
+
+  hscroll.addEventListener("scroll", () => {
+    if (syncingScroll || !film || scale.durationS <= 0 || scale.widthPx <= 0) return;
+    const contentW = Math.max(scale.widthPx, hscrollSpacer.offsetWidth);
+    const nextOffset = (hscroll.scrollLeft / contentW) * scale.durationS;
+    const clamped = clampOffset(scale, nextOffset);
+    if (Math.abs(clamped - scale.offsetS) > 1e-9) {
+      scale = { ...scale, offsetS: clamped };
+      draw();
+    }
+  });
+
+  corner.addEventListener("click", () => {
+    corner.blur();
+    if (scale.zoom === 1 && scale.offsetS === 0) return;
+    scale = { ...scale, zoom: 1, offsetS: 0 };
+    syncScrollbarFromScale();
+    draw();
+  });
+
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => {
+      if (measureWidth()) {
+        draw();
+      }
+    });
+    ro.observe(lanesWrap);
+    ro.observe(body);
+  }
+  window.addEventListener("resize", () => {
+    if (measureWidth()) {
+      draw();
+    }
+  });
+
+  return {
+    setFilm: (nextFilm: FilmDoc): void => {
+      film = nextFilm;
+      const nextDuration =
+        nextFilm.timeline.durationS > 0
+          ? nextFilm.timeline.durationS
+          : frameCount() / fpsOf();
+      scale = {
+        durationS: nextDuration,
+        widthPx: scale.widthPx,
+        zoom: scale.zoom,
+        offsetS: clampOffset({ ...scale, durationS: nextDuration }, scale.offsetS),
+      };
+      buildLanes(nextFilm);
+      measureWidth();
+      syncScrollbarFromScale();
+
+      const nextUrl = nextFilm.sound ? mediaUrl(nextFilm.sound) : null;
+      if (nextUrl !== waveformUrl) {
+        waveformUrl = nextUrl;
+        waveform = null;
+        decodeSeq += 1;
+        if (nextUrl !== null) {
+          void loadWaveform(nextUrl, decodeSeq);
+        }
+      }
+      draw();
+    },
+
+    setPlayhead: (frame: number): void => {
+      if (!Number.isFinite(frame)) return;
+      const rounded = Math.max(0, Math.round(frame));
+      if (rounded === playheadFrame) return;
+      playheadFrame = rounded;
+      updateGraphReadouts();
+      draw();
+    },
+
+    setLoop: (nextLoop: [number, number] | null): void => {
+      const same =
+        (loop === null && nextLoop === null) ||
+        (loop !== null && nextLoop !== null && loop[0] === nextLoop[0] && loop[1] === nextLoop[1]);
+      if (same) return;
+      loop = nextLoop ? [nextLoop[0], nextLoop[1]] : null;
+      draw();
+    },
+
+    setNotes: (nextNotes: Note[]): void => {
+      notes = nextNotes.slice();
+      drawLanes();
+    },
+
+    info: (): TimelineInfo => {
+      measureWidth();
+      return {
+        rows: lanes.map((lane) => {
+          let count = 0;
+          if (lane.kind === "segments") count = lane.segments.length;
+          else if (lane.kind === "marks") count = lane.marks.length;
+          else if (lane.kind === "graph") count = lane.values.length;
+          else if (lane.kind === "sound") count = lane.marks.length;
+          else if (lane.kind === "notes") count = notes.length;
+          return { id: lane.id, label: lane.label, kind: lane.kind, count };
+        }),
+        zoom: scale.zoom,
+        offsetS: scale.offsetS,
+        widthPx: scale.widthPx,
+      };
+    },
+
+    dragRuler: (t0: number, t1: number): void => {
+      if (!film || scale.durationS <= 0) return;
+      measureWidth();
+      const x0 = xOf(scale, t0);
+      const x1 = xOf(scale, t1);
+      onRulerDown(x0);
+      onRulerMove((x0 + x1) * 0.5);
+      onRulerMove(x1);
+      onRulerUp(x1);
+    },
+  };
+};
