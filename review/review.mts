@@ -1,6 +1,21 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
+const origEmitWarning = process.emitWarning.bind(process);
+process.emitWarning = ((warning: string | Error, ...rest: unknown[]): void => {
+  const second = rest[0];
+  const code =
+    typeof second === "object" && second !== null && "code" in second
+      ? (second as { code?: unknown }).code
+      : typeof rest[1] === "string"
+        ? rest[1]
+        : typeof warning === "object" && warning !== null && "code" in warning
+          ? (warning as { code?: unknown }).code
+          : undefined;
+  if (code === "MODULE_TYPELESS_PACKAGE_JSON") return;
+  (origEmitWarning as (w: string | Error, ...r: unknown[]) => void)(warning, ...rest);
+}) as typeof process.emitWarning;
+
 const reviewDir = import.meta.dirname;
 const args = process.argv.slice(2);
 const cmd = args[0];

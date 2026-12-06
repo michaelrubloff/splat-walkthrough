@@ -8,6 +8,7 @@ import type { PageBuild } from "../src/build.mts";
 import { startServer } from "../src/server.mts";
 import {
   EXPORT_TIMEOUT_MS,
+  extractStderrLine,
   runExportChild,
   watchProject,
   type ChangeEvent,
@@ -149,6 +150,39 @@ const editFirstLookOffset = (blockingText: string, nextOffset: number): string =
 
 test("watchProject is exported as a function", () => {
   assert.equal(typeof watchProject, "function");
+});
+
+test("extractStderrLine skips Node MODULE_TYPELESS_PACKAGE_JSON warnings and returns the real error line", () => {
+  const stderr = [
+    "(node:12345) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///C:/proj/src/motion.ts is not specified and it doesn't parse as CommonJS.",
+    "Reparsing as ES module because module syntax was detected. This incurs a performance overhead.",
+    'To eliminate this warning, add "type": "module" to C:\\proj\\package.json.',
+    "(Use `node --trace-warnings ...` to show where the warning was created)",
+    "C:\\proj\\src\\blocking.ts:42",
+    "export const PATH = [",
+    "                    ^",
+    "SyntaxError: Unexpected end of input",
+  ].join("\n");
+  assert.equal(
+    extractStderrLine(stderr),
+    "C:\\proj\\src\\blocking.ts:42: SyntaxError: Unexpected end of input",
+  );
+
+  const nonFileErr = [
+    "(node:12345) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///C:/proj/src/motion.ts is not specified and it doesn't parse as CommonJS.",
+    "Reparsing as ES module because module syntax was detected. This incurs a performance overhead.",
+    'To eliminate this warning, add "type": "module" to C:\\proj\\package.json.',
+    "(Use `node --trace-warnings ...` to show where the warning was created)",
+    "Error: missing scene.json",
+  ].join("\n");
+  assert.equal(extractStderrLine(nonFileErr), "Error: missing scene.json");
+
+  const oneLineWarn = [
+    "(node:99) ExperimentalWarning: Type Stripping is an experimental feature",
+    "(Use `node --trace-warnings ...` to show where the warning was created)",
+    "file:///C:/proj/src/blocking.ts:10: bad value",
+  ].join("\n");
+  assert.equal(extractStderrLine(oneLineWarn), "file:///C:/proj/src/blocking.ts:10: bad value");
 });
 
 test(

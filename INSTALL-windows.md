@@ -73,6 +73,8 @@ Add `--voice` for the voiceover tools, and `--scan D:\path\to\scan.ply` to rende
 checks ffmpeg, Node and the free disk space, and ends with the verdict. It asks no questions, and it is safe to run
 again.
 
+Run `tools/setup.py --review` (about 100 MB) to also install the interactive review window.
+
 ## Voiceover extras
 
 Only with `--voice`:

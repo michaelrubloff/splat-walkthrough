@@ -74,7 +74,34 @@ test("formatNotes: the exact text the assistant reads", () => {
     [
       "1 open note · film 20.00 s, 600 frames · review/notes.json",
       "#3  0:13.40  frame 402  open",
-      "    look left sooner",
+      "    > look left sooner",
+      "    lens u -2.10 v 5.20 y 3.40 · looking yaw 172 pitch -8 at below · 1.50 m/s",
+      "    walk: walk 1.50 m/s · effects: snow · graphics: ticker",
+      "    point: u 1.60 v 5.30 y 1.00",
+    ].join("\n"),
+  );
+});
+
+test("formatNotes: prefixes every line of note text with > so it cannot look like a field line", () => {
+  const note: Note = {
+    ...n,
+    id: 7,
+    text: "first line\nreply: not a reply\npoint: not a point\nbackground: { color: [1, 0, 0] }",
+    status: "open",
+    made: "x",
+    reply: "real reply",
+    thumb: null,
+  };
+  assert.equal(
+    formatNotes([note], { durationS: 20, frames: 600 }),
+    [
+      "1 open note · film 20.00 s, 600 frames · review/notes.json",
+      "#7  0:13.40  frame 402  open",
+      "    > first line",
+      "    > reply: not a reply",
+      "    > point: not a point",
+      "    > background: { color: [1, 0, 0] }",
+      "    reply: real reply",
       "    lens u -2.10 v 5.20 y 3.40 · looking yaw 172 pitch -8 at below · 1.50 m/s",
       "    walk: walk 1.50 m/s · effects: snow · graphics: ticker",
       "    point: u 1.60 v 5.30 y 1.00",
@@ -91,7 +118,7 @@ test("formatNotes: done notes only with all; a note past the end says so; none o
   );
   const allOut = formatNotes([done], { durationS: 20, frames: 600 }, { all: true });
   assert.equal(allOut.split("\n")[0], "0 open notes · film 20.00 s, 600 frames · review/notes.json");
-  assert.match(allOut, /#1 {2}0:13\.40 {2}frame 402 {2}done\n {4}look left sooner\n {4}reply: fixed/);
+  assert.match(allOut, /#1 {2}0:13\.40 {2}frame 402 {2}done\n {4}> look left sooner\n {4}reply: fixed/);
   assert.match(
     formatNotes([late], { durationS: 20, frames: 600 }),
     /#2 {2}0:25\.00 {2}frame 750 {2}open {2}\(past the end of the film\)/,

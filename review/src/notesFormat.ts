@@ -57,7 +57,7 @@ export const formatNotes = (
       }`,
     );
     for (const line of note.text.split(/\r?\n/)) {
-      lines.push(`    ${line}`);
+      lines.push(`    > ${line}`);
     }
     if (note.reply !== null && note.reply !== "") {
       lines.push(`    reply: ${note.reply}`);

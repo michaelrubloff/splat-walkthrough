@@ -430,8 +430,14 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     t0: it.t0,
   }));
 
-  const srtPath = resolve(root, "out", `${projectName}_vo.srt`);
-  const voice = existsSync(srtPath) ? parseSrt(readFileSync(srtPath, "utf8")) : [];
+  const folderSrtPath = resolve(root, "out", `${basename(root)}_vo.srt`);
+  const pkgSrtPath = resolve(root, "out", `${projectName}_vo.srt`);
+  const srtPath = existsSync(folderSrtPath)
+    ? folderSrtPath
+    : existsSync(pkgSrtPath)
+      ? pkgSrtPath
+      : null;
+  const voice = srtPath ? parseSrt(readFileSync(srtPath, "utf8")) : [];
 
   const marks = (Array.isArray(reviewMarks.REVIEW_MARKS) ? reviewMarks.REVIEW_MARKS : []).map((m) => ({
     t: m.t,
@@ -503,6 +509,36 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
   };
 };
 
+const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+
+const sleepSync = (ms: number): void => {
+  Atomics.wait(sleepBuf, 0, 0, ms);
+};
+
+export const renameWithRetry = (
+  from: string,
+  to: string,
+  opts?: { rename?: (src: string, dest: string) => void; timeoutMs?: number; intervalMs?: number },
+): void => {
+  const doRename = opts?.rename ?? renameSync;
+  const timeoutMs = opts?.timeoutMs ?? 500;
+  const intervalMs = opts?.intervalMs ?? 10;
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    try {
+      doRename(from, to);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if ((code === "EPERM" || code === "EACCES" || code === "EBUSY") && Date.now() < deadline) {
+        sleepSync(intervalMs);
+        continue;
+      }
+      throw err;
+    }
+  }
+};
+
 export const writeFilm = async (
   projectDir: string,
   outFile?: string,
@@ -512,10 +548,10 @@ export const writeFilm = async (
   const film = await buildFilm(root);
   const file = resolve(outFile ?? resolve(root, "review", "out", "film.json"));
   mkdirSync(dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
   try {
     writeFileSync(tmp, JSON.stringify(film));
-    renameSync(tmp, file);
+    renameWithRetry(tmp, file);
   } catch (err) {
     rmSync(tmp, { force: true });
     throw err;

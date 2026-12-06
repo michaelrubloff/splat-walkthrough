@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import type { FilmDoc } from "../src/film-types.ts";
+import { renameWithRetry } from "../src/film.mts";
 import { TEST_GLIDE, TEST_PROJECT, removeTempProject, tempProject } from "./helpers.mts";
 
 const REVIEW_CLI = resolve(import.meta.dirname, "..", "review.mts");
@@ -237,4 +238,92 @@ test("a glide film says so, has no steps row, and its speed row is flat", { skip
   } finally {
     cleanupDir(tmp);
   }
+});
+
+test("voice row checks folder name first, then package name when the two differ", { skip: skipMsg }, () => {
+  const p = tempProject(TEST_PROJECT!, { name: "Voice Folder" });
+  try {
+    const folderName = basename(p);
+    const pkgPath = join(p, "package.json");
+    const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as Record<string, unknown>;
+    pkg.name = "different-pkg-name";
+    writeFileSync(pkgPath, JSON.stringify(pkg, null, 2), "utf8");
+    assert.notEqual(folderName, pkg.name);
+
+    const outDir = join(p, "out");
+    mkdirSync(outDir, { recursive: true });
+    const folderSrt = join(outDir, `${folderName}_vo.srt`);
+    const pkgSrt = join(outDir, `${pkg.name}_vo.srt`);
+    const makeSrt = (line: string) => `1\n00:00:01,000 --> 00:00:03,000\n${line}\n`;
+
+    writeFileSync(folderSrt, makeSrt("from folder"), "utf8");
+    writeFileSync(pkgSrt, makeSrt("from package"), "utf8");
+    const filmBoth = exportFilm(p);
+    const voiceBoth = filmBoth.timeline.rows.find((r) => r.id === "voice");
+    assert.equal(voiceBoth?.kind, "segments");
+    assert.deepEqual(voiceBoth.segments, [{ t0: 1, t1: 3, label: "from folder" }]);
+
+    rmSync(folderSrt, { force: true });
+    const filmFallback = exportFilm(p);
+    const voiceFallback = filmFallback.timeline.rows.find((r) => r.id === "voice");
+    assert.equal(voiceFallback?.kind, "segments");
+    assert.deepEqual(voiceFallback.segments, [{ t0: 1, t1: 3, label: "from package" }]);
+  } finally {
+    cleanupTempProject(p);
+  }
+});
+
+test("review.mts export and notes suppress MODULE_TYPELESS_PACKAGE_JSON on a typeless package.json", { skip: skipMsg }, () => {
+  const p = tempProject(TEST_PROJECT!, { name: "typeless-pkg", drop: ["review"] });
+  try {
+    const pkgPath = join(p, "package.json");
+    const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as Record<string, unknown>;
+    delete pkg.type;
+    writeFileSync(pkgPath, JSON.stringify(pkg, null, 2), "utf8");
+
+    const expRes = runExport(p);
+    assert.equal(expRes.status, 0, `export failed:\n${expRes.stderr}\n${expRes.stdout}`);
+    assert.equal(expRes.stderr.includes("MODULE_TYPELESS_PACKAGE_JSON"), false, expRes.stderr);
+
+    const notesRes = spawnSync(process.execPath, [REVIEW_CLI, "notes", p], { encoding: "utf8" });
+    assert.equal(notesRes.status, 0, `notes failed:\n${notesRes.stderr}\n${notesRes.stdout}`);
+    assert.equal(notesRes.stderr.includes("MODULE_TYPELESS_PACKAGE_JSON"), false, notesRes.stderr);
+  } finally {
+    cleanupTempProject(p);
+  }
+});
+
+test("renameWithRetry retries transient EPERM and EBUSY errors and stops on other errors", () => {
+  const codes = ["EPERM", "EBUSY", "EACCES"];
+  let calls = 0;
+  renameWithRetry("a.tmp", "a.json", {
+    timeoutMs: 200,
+    intervalMs: 1,
+    rename: () => {
+      const code = codes[calls++];
+      if (code) {
+        const err = new Error(code) as NodeJS.ErrnoException;
+        err.code = code;
+        throw err;
+      }
+    },
+  });
+  assert.equal(calls, 4);
+
+  let nonRetryCalls = 0;
+  assert.throws(
+    () =>
+      renameWithRetry("a.tmp", "a.json", {
+        timeoutMs: 200,
+        intervalMs: 1,
+        rename: () => {
+          nonRetryCalls += 1;
+          const err = new Error("ENOENT") as NodeJS.ErrnoException;
+          err.code = "ENOENT";
+          throw err;
+        },
+      }),
+    { code: "ENOENT" },
+  );
+  assert.equal(nonRetryCalls, 1);
 });

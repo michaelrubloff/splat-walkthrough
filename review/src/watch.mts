@@ -46,6 +46,8 @@ const SOUND_FILE_RE = /\.(?:wav|mp3|m4a|ogg)$/i;
 const FILE_LINE_RE = /[^\s"'(]+\.(?:[cm]?[tj]sx?|json)(?::\d+(?::\d+)?)?(?:[\s:),]|$)/i;
 const BARE_FILE_LOC_RE = /:\d+(?::\d+)?$/;
 const ERROR_HEAD_RE = /^(?:[A-Z]\w*Error|Error)\b/;
+const TYPELESS_CONT_RE =
+  /^(?:Reparsing as ES module because module syntax was detected\.|To eliminate this warning, add "type": "module" to )/;
 
 const sameName = (actual: string | null | undefined, expected: string): boolean => {
   if (!actual) return false;
@@ -79,10 +81,27 @@ const killProcess = (child: ChildProcess): void => {
 };
 
 export const extractStderrLine = (stderr: string, fallback = "unknown error"): string => {
-  const lines = stderr
+  const rawLines = stderr
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
+  const lines: string[] = [];
+  let inTypelessWarn = false;
+  for (const line of rawLines) {
+    if (line.startsWith("(node:")) {
+      inTypelessWarn = line.includes("MODULE_TYPELESS_PACKAGE_JSON");
+      continue;
+    }
+    if (line.startsWith("(Use `node --trace-")) {
+      inTypelessWarn = false;
+      continue;
+    }
+    if (inTypelessWarn && TYPELESS_CONT_RE.test(line)) {
+      continue;
+    }
+    inTypelessWarn = false;
+    lines.push(line);
+  }
   if (lines.length === 0) return flattenOneLine(fallback) || "unknown error";
 
   const fileIdx = lines.findIndex(
@@ -143,7 +162,10 @@ export const runExportChild = (
       : EXPORT_TIMEOUT_MS;
   const spec = resolvedOpts.exportCommand
     ? resolvedOpts.exportCommand(projectDir)
-    : { command: process.execPath, args: [reviewCli, "export", projectDir] };
+    : {
+        command: process.execPath,
+        args: ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", reviewCli, "export", projectDir],
+      };
 
   return new Promise((res, rej) => {
     const child = spawn(spec.command, spec.args, {
