@@ -16,6 +16,7 @@ import {
   loadNotes,
   updateNote,
 } from "./notes.mts";
+import { oneLineError, runExportChild, watchProject, type ChangeEvent } from "./watch.mts";
 
 export type ServerOptions = {
   projectDir: string;
@@ -24,19 +25,11 @@ export type ServerOptions = {
   open: boolean;
 };
 
-type EsbuildErrorLike = {
-  errors?: Array<{
-    text?: unknown;
-    location?: { file?: unknown; line?: unknown; column?: unknown } | null;
-  }>;
-};
-
-const reviewDir = resolve(import.meta.dirname, "..");
-const reviewCli = resolve(reviewDir, "review.mts");
 const pageDir = resolve(import.meta.dirname, "page");
 const SAFE_PUBLIC_NAME = /^[\w .-]+$/;
 const MAX_POST_BYTES = 4 * 1024 * 1024;
 const MAX_PATCH_BYTES = 64 * 1024;
+const SSE_KEEPALIVE_MS = 20_000;
 
 const MIME_BY_EXT: Record<string, string> = {
   ".ply": "application/octet-stream",
@@ -59,37 +52,6 @@ const MIME_BY_EXT: Record<string, string> = {
 const contentTypeFor = (filePath: string): string =>
   MIME_BY_EXT[extname(filePath).toLowerCase()] ?? "application/octet-stream";
 
-const firstNonStackLine = (text: string): string => {
-  const lines = text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !/^at\s/.test(line));
-  return lines[0] ?? "unknown error";
-};
-
-const oneLineError = (err: unknown): string => {
-  if (typeof err === "object" && err !== null && "errors" in err) {
-    const list = (err as EsbuildErrorLike).errors;
-    if (Array.isArray(list) && list.length > 0) {
-      const first = list[0];
-      const text = firstNonStackLine(typeof first?.text === "string" ? first.text : "build failed");
-      const loc = first?.location;
-      if (loc && typeof loc.file === "string" && loc.file.length > 0) {
-        const lineCol =
-          typeof loc.line === "number"
-            ? typeof loc.column === "number"
-              ? `:${loc.line}:${loc.column}`
-              : `:${loc.line}`
-            : "";
-        return `${loc.file}${lineCol}: ${text}`;
-      }
-      return text;
-    }
-  }
-  const raw = err instanceof Error ? err.message : String(err);
-  return firstNonStackLine(raw);
-};
-
 const escapeHtml = (text: string): string =>
   text
     .replaceAll("&", "&amp;")
@@ -100,33 +62,6 @@ const escapeHtml = (text: string): string =>
 
 const escapeScriptJson = (value: unknown): string =>
   JSON.stringify(value).replaceAll("<", "\\u003c");
-
-const runExportChild = (projectDir: string): Promise<{ film: FilmDoc; json: Buffer }> =>
-  new Promise((res, rej) => {
-    const child = spawn(process.execPath, [reviewCli, "export", projectDir], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stderr = "";
-    child.stderr.on("data", (chunk) => {
-      stderr += String(chunk);
-    });
-    child.on("error", rej);
-    child.on("close", (code) => {
-      if (code !== 0) {
-        const msg = firstNonStackLine(stderr) || `review.mts export exited with code ${code}`;
-        rej(new Error(msg));
-        return;
-      }
-      try {
-        const outPath = resolve(projectDir, "review", "out", "film.json");
-        const json = readFileSync(outPath);
-        const film = JSON.parse(json.toString("utf8")) as FilmDoc;
-        res({ film, json });
-      } catch (err) {
-        rej(err);
-      }
-    });
-  });
 
 const openBrowser = (url: string): void => {
   try {
@@ -370,13 +305,25 @@ const renderIndexHtml = (
           bundleHash: "",
           error: err,
           reloads: reloads,
-          gl: ""
+          gl: "",
+          updates: 0,
+          stale: { focus: null, exposure: null, sound: null }
         };
         window.__review = {
-          state: function () { return Object.assign({}, st); },
+          state: function () { return Object.assign({}, st, { stale: Object.assign({}, st.stale) }); },
           seek: function () { return Promise.reject(new Error(err)); },
-          canvasPng: function () { return Promise.reject(new Error(err)); }
+          canvasPng: function () { return Promise.reject(new Error(err)); },
+          events: function () { return []; }
         };
+        try {
+          var es = new EventSource("api/events");
+          es.onmessage = function (ev) {
+            try {
+              var msg = JSON.parse(ev.data);
+              if (msg && msg.type === "film") window.location.reload();
+            } catch (e) {}
+          };
+        } catch (e) {}
       })();
     </script>`,
       );
@@ -420,6 +367,23 @@ export const startServer = async (
   const styleCss = readFileSync(resolve(pageDir, "style.css"));
 
   let boundPort = 0;
+  let closed = false;
+  const sseClients = new Set<ServerResponse>();
+
+  const broadcastEvent = (event: ChangeEvent): void => {
+    const payload = `data: ${JSON.stringify(event)}\n\n`;
+    for (const client of Array.from(sseClients)) {
+      if (client.destroyed || client.writableEnded) {
+        sseClients.delete(client);
+        continue;
+      }
+      try {
+        client.write(payload);
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  };
 
   const isAllowedHost = (hostHeader: string | undefined): boolean => {
     if (!hostHeader) return false;
@@ -527,6 +491,28 @@ export const startServer = async (
         bundleHash: bundle ? bundle.hash : "",
         error,
       });
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/events") {
+      if (!isAllowedOrigin(req.headers.origin)) {
+        sendJson(res, 403, { error: "forbidden origin" });
+        return;
+      }
+      res.writeHead(200, {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-store",
+        connection: "keep-alive",
+        "x-content-type-options": "nosniff",
+      });
+      res.write(": ok\n\n");
+      sseClients.add(res);
+      const cleanup = (): void => {
+        sseClients.delete(res);
+      };
+      req.on("close", cleanup);
+      res.on("close", cleanup);
+      res.on("error", cleanup);
       return;
     }
 
@@ -693,16 +679,101 @@ export const startServer = async (
   boundPort = addr.port;
   const url = `http://127.0.0.1:${addr.port}`;
 
+  let stagedBundle: { hash: string; js: Uint8Array } | null = null;
+  let activeRebuild: Promise<{ hash: string; js: Uint8Array }> | null = null;
+  const watchedBuild: PageBuild = {
+    rebuild: async () => {
+      if (closed) {
+        throw new Error("server is closing");
+      }
+      const task = (async () => {
+        if (!pageBuild) {
+          pageBuild = await createPageBuild(root);
+        }
+        const built = await pageBuild.rebuild();
+        stagedBundle = built;
+        return built;
+      })();
+      activeRebuild = task;
+      try {
+        return await task;
+      } finally {
+        if (activeRebuild === task) {
+          activeRebuild = null;
+        }
+      }
+    },
+    dispose: async () => {
+      await pageBuild?.dispose();
+    },
+  };
+
+  const watcher = watchProject(root, watchedBuild, (event) => {
+    if (closed) return;
+    if (event.type === "film") {
+      try {
+        const outPath = resolve(root, "review", "out", "film.json");
+        const nextJson = readFileSync(outPath);
+        const nextFilm = JSON.parse(nextJson.toString("utf8")) as FilmDoc;
+        film = nextFilm;
+        filmJson = nextJson;
+        if (stagedBundle && stagedBundle.hash === event.bundleHash) {
+          bundle = stagedBundle;
+        }
+        error = null;
+        broadcastEvent(event);
+      } catch (err) {
+        const msg = oneLineError(err);
+        error = msg;
+        broadcastEvent({ type: "error", message: msg });
+      }
+      return;
+    }
+    if (event.type === "error") {
+      error = event.message;
+      broadcastEvent(event);
+      return;
+    }
+    broadcastEvent(event);
+  });
+
+  const keepaliveTimer = setInterval(() => {
+    for (const client of Array.from(sseClients)) {
+      if (client.destroyed || client.writableEnded) {
+        sseClients.delete(client);
+        continue;
+      }
+      try {
+        client.write(": keepalive\n\n");
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  }, SSE_KEEPALIVE_MS);
+  keepaliveTimer.unref();
+
   if (o.open) {
     openBrowser(url);
   }
 
-  let closed = false;
   const close = async (): Promise<void> => {
     if (closed) return;
     closed = true;
+    clearInterval(keepaliveTimer);
+    watcher.close();
+    for (const client of Array.from(sseClients)) {
+      try {
+        client.end();
+      } catch {
+        // ignore
+      }
+    }
+    sseClients.clear();
     server.closeAllConnections();
     await new Promise<void>((res) => server.close(() => res()));
+    if (activeRebuild) {
+      await activeRebuild.catch(() => {});
+    }
     if (pageBuild) {
       await pageBuild.dispose();
     }

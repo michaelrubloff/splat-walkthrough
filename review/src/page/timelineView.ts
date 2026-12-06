@@ -1,7 +1,7 @@
 import type { FilmDoc, Mark, Segment } from "../film-types.ts";
 import type { Note } from "../notes.mts";
 import { mediaUrl } from "./api.ts";
-import { clampOffset, frameAt, tOf, xOf, zoomAt, type Scale } from "./scale.ts";
+import { clampOffset, frameAt, MAX_ZOOM, MIN_ZOOM, tOf, xOf, zoomAt, type Scale } from "./scale.ts";
 
 export type TimelineOptions = {
   onSeek: (frame: number) => void;
@@ -28,6 +28,7 @@ export type TimelineView = {
   setPlayhead: (frame: number) => void;
   setLoop: (loop: [number, number] | null) => void;
   setNotes: (notes: Note[]) => void;
+  setView: (zoom: number, offsetS: number) => void;
   info: () => TimelineInfo;
   dragRuler: (t0: number, t1: number) => void;
   cancelDrag: () => boolean;
@@ -1420,6 +1421,17 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
       notes = nextNotes.slice();
       updateCanvasAria();
       drawLanes();
+    },
+
+    setView: (zoom: number, offsetS: number): void => {
+      const nextZoom = Number.isFinite(zoom)
+        ? Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom))
+        : MIN_ZOOM;
+      const nextScale: Scale = { ...scale, zoom: nextZoom };
+      scale = { ...nextScale, offsetS: clampOffset(nextScale, offsetS) };
+      measureWidth();
+      syncScrollbarFromScale();
+      draw();
     },
 
     info: (): TimelineInfo => {

@@ -828,3 +828,73 @@ body {
   font-weight: 600;
   color: #8be0ad;
 }
+
+.watch-error-banner {
+  flex: 0 0 auto;
+  padding: 6px 14px;
+  background: #5c161a;
+  border-bottom: 1px solid #b54147;
+  color: #fff2f2;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.watch-error-banner[hidden] {
+  display: none;
+}
+
+.update-status {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #1d3a2a;
+  color: #8be0ad;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.update-status[hidden] {
+  display: none;
+}
+
+.reload-notice {
+  margin-left: 6px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #3f3118;
+  border: 1px solid #6b5224;
+  color: #f5c96b;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.reload-notice[hidden] {
+  display: none;
+}
+
+.flags-strip {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 14px;
+  background: #1c1914;
+  border-top: 1px solid #3c3220;
+  color: #e8c783;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.flags-strip[hidden] {
+  display: none;
+}
+
+.flags-line {
+  white-space: normal;
+  word-break: break-word;
+}
