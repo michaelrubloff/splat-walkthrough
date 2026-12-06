@@ -1,26 +1,49 @@
+import * as THREE from "three";
 import { getEngine, renderFrame, type Mode } from "@project/phone.ts";
 import { GFX } from "@project/gfxItems.ts";
 import { buildGfx, type Gfx } from "@project/gfx.ts";
 import type { Background, FilmDoc, Vec3 } from "../film-types.ts";
 import { scanUrl } from "./api.ts";
+import { rayOf, roomOf } from "./noteData.ts";
 import { createSortLoop } from "./sortLoop.ts";
 
 export const LIVE_SORT_TRIES = 0;
 const PORTAL_LIVE_SORT_TRIES = 1;
 
+export type PickResult = {
+  world: Vec3;
+  u: number;
+  v: number;
+  y: number;
+  ms: number;
+};
+
 export type View = {
   drawLive: (frame: number, mode: Mode) => Promise<void>;
   drawExact: (frame: number, mode: Mode) => Promise<"exact" | "unsettled">;
   canvasPng: () => Promise<string>;
+  canvasThumbJpeg: (targetWidth?: number) => Promise<string>;
   sortsPerSecond: () => number;
   sortError: () => string | null;
   setFilm: (film: FilmDoc) => void;
   setBackground: (bg: Background | null) => void;
-  pick: (frame: number, px: number, py: number) => { world: Vec3; u: number; v: number; y: number } | null;
+  pick: (frame: number, px: number, py: number) => Promise<PickResult | null>;
   canvas: HTMLCanvasElement;
   gl: string;
   softwareGpu: boolean;
 };
+
+const yieldToPaint = (): Promise<void> =>
+  new Promise((resolve) => {
+    let done = false;
+    const finish = (): void => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    window.requestAnimationFrame(() => window.setTimeout(finish, 0));
+    window.setTimeout(finish, 50);
+  });
 
 export const createView = async (
   host: HTMLElement,
@@ -123,6 +146,24 @@ export const createView = async (
     canvasPng: (): Promise<string> =>
       enqueue(async () => engine.renderer.domElement.toDataURL("image/png")),
 
+    canvasThumbJpeg: (targetWidth = 320): Promise<string> =>
+      enqueue(async () => {
+        const src = engine.renderer.domElement;
+        const srcW = src.width || width;
+        const srcH = src.height || height;
+        const thumbW = Math.max(1, Math.round(targetWidth));
+        const thumbH = Math.max(1, Math.round((srcH * thumbW) / Math.max(1, srcW)));
+        const tmp = document.createElement("canvas");
+        tmp.width = thumbW;
+        tmp.height = thumbH;
+        const ctx = tmp.getContext("2d");
+        if (!ctx) {
+          return src.toDataURL("image/jpeg", 0.85);
+        }
+        ctx.drawImage(src, 0, 0, thumbW, thumbH);
+        return tmp.toDataURL("image/jpeg", 0.85);
+      }),
+
     sortsPerSecond: (): number => sortLoop.perSecond(),
 
     sortError: (): string | null => sortLoop.repeatedError(),
@@ -136,7 +177,44 @@ export const createView = async (
       void currentBg;
     },
 
-    pick: (_frame: number, _px: number, _py: number) => null,
+    pick: async (frame: number, px: number, py: number): Promise<PickResult | null> => {
+      await yieldToPaint();
+      return enqueue(async () => {
+        const frames = currentFilm.track.frames;
+        if (frames.length === 0) return null;
+        const idx = Math.max(0, Math.min(frames.length - 1, Math.round(frame)));
+        const pf =
+          currentFilm.perFrame.length > 0
+            ? currentFilm.perFrame[Math.min(idx, currentFilm.perFrame.length - 1)]
+            : undefined;
+        const place = pf ? pf.place : (frames[idx].film?.place ?? 0);
+        const mesh = engine.layers?.[place]?.[0] as THREE.Object3D | undefined;
+        if (!mesh || typeof mesh.raycast !== "function") return null;
+
+        mesh.updateMatrixWorld(true);
+        const ray = rayOf(currentFilm, idx, px, py, size);
+        const raycaster = new THREE.Raycaster(
+          new THREE.Vector3(ray.origin[0], ray.origin[1], ray.origin[2]),
+          new THREE.Vector3(ray.dir[0], ray.dir[1], ray.dir[2]),
+          0.1,
+          currentFilm.track.film?.far ?? 200,
+        );
+        const t0 = performance.now();
+        const hits = raycaster.intersectObject(mesh, false);
+        const ms = +(performance.now() - t0).toFixed(1);
+        if (hits.length === 0) return null;
+
+        const p = hits[0].point;
+        const { u, v } = roomOf(currentFilm.room, p.x, p.z);
+        return {
+          world: [p.x, p.y, p.z],
+          u,
+          v,
+          y: p.y,
+          ms,
+        };
+      });
+    },
 
     canvas: engine.renderer.domElement,
     gl: engine.glRenderer,

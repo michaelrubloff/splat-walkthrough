@@ -1,10 +1,21 @@
 import type { Mode } from "@project/phone.ts";
 import type { FilmDoc } from "../film-types.ts";
-import type { Note } from "../notes.mts";
-import { checkScan, fetchFilm, fetchNotes, fetchState, mediaUrl } from "./api.ts";
+import type { NewNote, Note } from "../notesFormat.ts";
+import {
+  checkScan,
+  createNote,
+  fetchFilm,
+  fetchNotes,
+  fetchState,
+  mediaUrl,
+  patchNote,
+  removeNote,
+} from "./api.ts";
+import { noteAt } from "./noteData.ts";
+import { createNotesView, type NotePoint, type NotesView } from "./notesView.ts";
 import { createPlayer, type Player } from "./player.ts";
 import { createTimeline, type TimelineInfo, type TimelineView } from "./timelineView.ts";
-import { createView, type View } from "./view.ts";
+import { createView, type PickResult, type View } from "./view.ts";
 
 type ReviewConfig = {
   res: "preview" | "1080p";
@@ -48,6 +59,8 @@ type ReviewHook = {
   timings: () => LiveTimings;
   timeline: () => TimelineInfo;
   dragRuler: (t0: number, t1: number) => void;
+  addNote: (text: string, pixel?: [number, number]) => Promise<Note>;
+  pick: (px: number, py: number) => Promise<PickResult | null>;
 };
 
 type ReviewWindow = Window & {
@@ -119,6 +132,15 @@ if (elTransport) {
 } else {
   document.body.appendChild(elTimeline);
 }
+const elNotes = document.createElement("section");
+elNotes.id = "notes-panel";
+elNotes.className = "notes-panel";
+elTimeline.insertAdjacentElement("afterend", elNotes);
+
+const elSpotMarker = document.createElement("div");
+elSpotMarker.className = "spot-marker";
+elSpotMarker.hidden = true;
+elStage?.appendChild(elSpotMarker);
 
 const btnHome = document.getElementById("btn-home") as HTMLButtonElement | null;
 const btnBackSec = document.getElementById("btn-back-sec") as HTMLButtonElement | null;
@@ -430,6 +452,8 @@ const updateHud = (): void => {
   }
   timeline.setPlayhead(state.frame);
   timeline.setLoop(state.loop);
+  notesView.setPlayhead(state.frame);
+  notesView.setReady(controlsReady);
   updateSoundUi();
 };
 
@@ -767,6 +791,112 @@ const retryBlockedAudio = (): void => {
   startAudio(player.tick());
 };
 
+const syncNotes = (nextNotes: Note[]): void => {
+  notes = nextNotes;
+  timeline.setNotes(notes);
+  notesView.setNotes(notes);
+};
+
+const ensureExactFrame = async (targetFrame: number): Promise<void> => {
+  if (state.playing) {
+    await pausePlayback();
+  }
+  if (pendingExact) {
+    await new Promise<void>((resolve, reject) => {
+      pendingExact!.resolvers.push(resolve);
+      pendingExact!.rejectors.push(reject);
+    });
+  }
+  if (canvasFrame !== targetFrame) {
+    await seekTo(targetFrame);
+  }
+};
+
+const saveNoteAtFrame = async (
+  frame: number,
+  text: string,
+  point: NotePoint | null,
+): Promise<Note> => {
+  const ready = requireReady();
+  await ensureExactFrame(frame);
+  const settledFrame = state.frame;
+  const base = noteAt(ready.film, settledFrame);
+  const newNote: NewNote = {
+    ...base,
+    text,
+    point,
+    background: null,
+  };
+  const dataUrl = await ready.view.canvasThumbJpeg(320);
+  const match = /^data:image\/jpeg;base64,(.+)$/i.exec(dataUrl);
+  const thumb = match ? match[1] : undefined;
+  const created = await createNote(newNote, thumb);
+  syncNotes([...notes.filter((n) => n.id !== created.id), created].sort((a, b) => a.id - b.id));
+  return created;
+};
+
+const openNoteEditor = (): void => {
+  if (!state.ready || !film || !player) return;
+  if (state.playing) {
+    void pausePlayback().catch((err) => {
+      showError(err);
+    });
+  }
+  notesView.openEditor(state.frame);
+};
+
+const notesView: NotesView = createNotesView(elNotes, {
+  onRequestOpen: () => {
+    openNoteEditor();
+  },
+  onSeek: (frame) => {
+    if (!state.ready || !film) return;
+    retryBlockedAudio();
+    void seekTo(frame).catch((err) => {
+      showError(err);
+    });
+  },
+  onPick: async (frame, px, py) => {
+    const ready = requireReady();
+    await ensureExactFrame(frame);
+    return ready.view.pick(state.frame, px, py);
+  },
+  onSave: async (frame, text, point) => {
+    await saveNoteAtFrame(frame, text, point);
+  },
+  onReopen: async (id) => {
+    const updated = await patchNote(id, { status: "open" });
+    syncNotes(notes.map((n) => (n.id === id ? updated : n)));
+  },
+  onDelete: async (id) => {
+    await removeNote(id);
+    syncNotes(notes.filter((n) => n.id !== id));
+  },
+  onArmPickChange: (armed) => {
+    elStage?.classList.toggle("stage-pick-armed", armed);
+  },
+  onSpotMarkerChange: (pixel) => {
+    if (!pixel) {
+      elSpotMarker.hidden = true;
+      return;
+    }
+    const [w, h] = cfg.size;
+    elSpotMarker.style.left = `${(pixel[0] / Math.max(1, w)) * 100}%`;
+    elSpotMarker.style.top = `${(pixel[1] / Math.max(1, h)) * 100}%`;
+    elSpotMarker.hidden = false;
+  },
+});
+
+elStage?.addEventListener("click", (e) => {
+  if (!notesView.isPickArmed() || !view) return;
+  const rect = view.canvas.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const [w, h] = cfg.size;
+  const px = Math.max(0, Math.min(w, ((e.clientX - rect.left) / rect.width) * w));
+  const py = Math.max(0, Math.min(h, ((e.clientY - rect.top) / rect.height) * h));
+  notesView.handleCanvasClick(px, py);
+});
+
 const timeline: TimelineView = createTimeline(elTimeline, {
   onSeek: (frame) => {
     if (!state.ready || !film) return;
@@ -785,6 +915,7 @@ const timeline: TimelineView = createTimeline(elTimeline, {
     const hit = notes.find((n) => n.id === noteId);
     if (!hit) return;
     retryBlockedAudio();
+    notesView.focusNote(hit.id);
     void seekTo(hit.frame).catch((err) => {
       showError(err);
     });
@@ -915,10 +1046,20 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     if (e.repeat) return;
     setLoopOutAtPlayhead();
+  } else if (e.key === "n" || e.key === "N") {
+    e.preventDefault();
+    if (e.repeat) return;
+    openNoteEditor();
   } else if (e.key === "Escape") {
     e.preventDefault();
     if (e.repeat) return;
-    clearLoopRange();
+    if (notesView.isPickArmed()) {
+      notesView.disarmPick();
+    } else if (notesView.isEditorOpen()) {
+      notesView.closeEditor();
+    } else {
+      clearLoopRange();
+    }
   } else {
     handled = false;
   }
@@ -974,12 +1115,11 @@ const init = async (): Promise<void> => {
   timeline.setFilm(film);
   timeline.setPlayhead(0);
   timeline.setLoop(null);
+  notesView.setFilm(film);
   try {
-    notes = await fetchNotes();
-    timeline.setNotes(notes);
+    syncNotes(await fetchNotes());
   } catch {
-    notes = [];
-    timeline.setNotes(notes);
+    syncNotes([]);
   }
   fitStage();
 
@@ -1085,5 +1225,49 @@ W.__review = {
   dragRuler: (t0: number, t1: number): void => {
     requireReady();
     timeline.dragRuler(t0, t1);
+  },
+  addNote: async (text: string, pixel?: [number, number]): Promise<Note> => {
+    await initPromise;
+    const ready = requireReady();
+    if (state.playing) {
+      await pausePlayback();
+    }
+    if (pendingExact) {
+      await new Promise<void>((resolve, reject) => {
+        pendingExact!.resolvers.push(resolve);
+        pendingExact!.rejectors.push(reject);
+      });
+    }
+    const frame = state.frame;
+    let point: NotePoint | null = null;
+    if (pixel !== undefined) {
+      if (
+        !Array.isArray(pixel) ||
+        pixel.length !== 2 ||
+        !Number.isFinite(pixel[0]) ||
+        !Number.isFinite(pixel[1])
+      ) {
+        throw new Error(`invalid pixel: ${String(pixel)}`);
+      }
+      const hit = await ready.view.pick(frame, pixel[0], pixel[1]);
+      if (hit) {
+        point = { u: hit.u, v: hit.v, y: hit.y, world: hit.world };
+      }
+    }
+    return saveNoteAtFrame(frame, text, point);
+  },
+  pick: async (px: number, py: number): Promise<PickResult | null> => {
+    await initPromise;
+    const ready = requireReady();
+    if (!Number.isFinite(px) || !Number.isFinite(py)) {
+      throw new Error(`invalid pixel: [${String(px)}, ${String(py)}]`);
+    }
+    if (pendingExact) {
+      await new Promise<void>((resolve, reject) => {
+        pendingExact!.resolvers.push(resolve);
+        pendingExact!.rejectors.push(reject);
+      });
+    }
+    return ready.view.pick(state.frame, px, py);
   },
 };
