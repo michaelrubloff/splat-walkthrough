@@ -136,7 +136,10 @@ def _itinerary(project, plan, scene, portals, approach=True):
                                     math.hypot(start[0]-subject["u"],start[1]-subject["v"])+approach)
     path = [dict(u=start[0],v=start[1],dwell=1.6)]
     first = plan["stops"][0]["subject"]
-    looks = [dict(a=["arr",0],o=0,target=first,dur=.01)]
+    # A walk that starts at another subject opens on that subject and then watches where it is going.
+    # Opening on the first stop instead holds one view from the first frame to the end of that stop.
+    opens_elsewhere = plan["start"] in subjects and plan["start"] != first
+    looks = [dict(a=["arr",0],o=0,target=plan["start"] if opens_elsewhere else first,dur=.01)]
     leans = []
     order = 0
     def leg(dest, dwell=None, name="the end position"):
@@ -170,6 +173,8 @@ def _itinerary(project, plan, scene, portals, approach=True):
         moved = leg(pos(subject,stop.get("standoff_m")),pause,subject)
         if moved:
             order += 1
+            if i == 1 and opens_elsewhere:
+                looks.append(dict(a=["dep",0],o=0,target="path",dur=.6))
         looks.append(dict(a=["arr",order],o=0 if moved else prior_dwell,target=subject,dur=.6))
         if stop.get("lean"):
             leans.append(dict(a=["arr",order],o=.1,fwd=.12,down=.05,inDur=1.5,hold=.1,outDur=1.5))
