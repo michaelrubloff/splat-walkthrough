@@ -50,6 +50,7 @@ message names a tag you have not read (`[pixel-radius]`), find it in `lessons.md
 | Survey (Stage 1) | Stage 1; `TOOLS.md` "Stage 1"; the lessons `[distance]` `[garbled-text]` `[reflections]` `[frozen-people]` `[ply-copy]`. |
 | Planning the walk (Stage 2) | `story.md`; the README's Scene notes; Stage 2; `lessons/walk.md`; `TOOLS.md` "Stage 2". |
 | Motion preview and the user's notes | `lessons/review.md`, `lessons/rendering.md`; for each note, its row in `diagnose.md` and the tag it names. |
+| Review window (route check or notes) | `review/README.md`. |
 | Sound (Stage 3) | Stage 3; `lessons/sound.md`; `TOOLS.md` "Stage 3". |
 | Voice, subtitles and branding (Stage 3, and whenever `src/brand.json` is written, in a film with no voice too) | `story.md` 7–8; `lessons/voice.md` (it holds `[brand-research]` and `[brand-layer]`). |
 | Delivery and high-res files (Stage 4) | Stage 4; `lessons/delivery.md`, `lessons/rendering.md`. |
@@ -150,6 +151,7 @@ PlayCanvas (`adapters/playcanvas/ENGINE.md`):
 
 Every engine:
 
+    node <skill>/review/review.mts .                                                      # review window (notes: review.mts notes .)
     python -I tools/vsheet.py tools/out/pv.mp4 tools/out/pv.png 1.0 0 <seconds>         # contact sheet, 1 s step
     python -I tools/share.py out/<name>_master_v<N>.mp4 out/<name>_v<N>_share.mp4           # picture only, 28 MiB
     python -I tools/mixvo.py --master out/<name>_master_v<N>.mp4 --out <name>_v<N>         # + voice, bed, subtitles
@@ -294,6 +296,14 @@ needs none of it. Before any work on effects, read `guide-effects.md`: how to wr
 A sign, a label, a measurement, a title, a route or an LED ticker that stands in the place, hidden by what passes
 in front of it. One capture only. A film with no items needs none of it. Before any work on graphics, read
 `guide-graphics.md`: the kinds, the steps for each item, the look and the limits.
+
+## The review window
+An interactive browser preview of any project's walk, timeline, sound and notes (`node <skill>/review/review.mts <project>`,
+installed with `tools/setup.py --review`). Open it for the user at the route check in Stage 2 and when taking or checking
+notes in Stage 5. Read open notes with `node <skill>/review/review.mts notes <project>`, and answer each one after fixing
+it with `node <skill>/review/review.mts notes <project> --done <id> "<reply>"`. Focus and sharpness are still judged on
+1080p stills, and the review window does not replace a render before a review gate. `review/README.md` has its options,
+keys, live-reload behavior and files.
 
 ## Stage 6: Retro (the project is not finished without it)
 When the user signs off ("happy with this", "uploading"):

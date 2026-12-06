@@ -101,6 +101,12 @@ Installing by hand instead: [`INSTALL-mac.md`](INSTALL-mac.md) or [`INSTALL-wind
 5. **Get the video.** Once you approve it, it makes the final files (1080p, and 4K or higher if you ask) and tells
    you where they are on your computer.
 
+**Reviewing in a browser:** You can also ask the assistant to open the review window (`node <skill>/review/review.mts <project>`,
+installed with `tools/setup.py --review`). It plays the walk live on your graphics card with a timeline of stops, looks,
+effects, graphics and sound, updates as the assistant edits the walk, and lets you pause on any frame to pin a note (and
+mark a 3D spot in the scene) that the assistant reads and marks done. Focus and sharpness are still checked on 1080p stills,
+and final approval still happens on a rendered video. See [`review/README.md`](review/README.md).
+
 **Things you can ask for**
 
 You don't need special words. Describe what you want to see and hear, at the start or in your notes:

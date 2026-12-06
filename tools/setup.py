@@ -7,12 +7,14 @@ It needs nothing beyond Python's standard library and asks no questions. It
   1. makes the tools' virtual environment (default ~/splat-venv) with the Python that runs it, and installs
      requirements.txt into it (about 270 MB);
   2. with --voice, does the same for the voice tools (default ~/splat-tts-venv, requirements-voice.txt);
-  3. writes where they are into the skill's projects.local.md (`venv:`, `tts-venv:`), and `ffmpeg:` when the ffmpeg
-     the scripts should use is not the one on the PATH (--ffmpeg, or Homebrew's ffmpeg-full on a Mac);
-  4. runs tools/check_env.py in each environment (packages, ffmpeg features, Node, npm, free disk space);
-  5. with --scan, makes a throwaway project beside that scan with the default engine (Remotion; this installs it,
+  3. with --review, installs the review window's Node packages (npm ci in <skill>/review, about 100 MB);
+  4. writes where the Python environments are into the skill's projects.local.md (`venv:`, `tts-venv:`), and `ffmpeg:`
+     when the ffmpeg the scripts should use is not the one on the PATH (--ffmpeg, or Homebrew's ffmpeg-full on a Mac);
+  5. runs tools/check_env.py in each environment (packages, ffmpeg features, Node, npm, the review window, free disk
+     space);
+  6. with --scan, makes a throwaway project beside that scan with the default engine (Remotion; this installs it,
      about 1 GB with its browser) and renders 2 seconds of the starter walk, to show that rendering works;
-  6. ends with a verdict in three parts: what works, what will cause trouble and how to fix it, and what has not
+  7. ends with a verdict in three parts: what works, what will cause trouble and how to fix it, and what has not
      been tested on this kind of machine.
 It installs no system programs and no engine (except with --scan), and does not look for scans. Run it again at any
 time: what is already there is kept. Exit code 1 if anything must be fixed first; warnings alone exit 0, and the
@@ -22,6 +24,7 @@ options:
   --venv DIR         the tools' environment (default ~/splat-venv)
   --voice            also make the voice environment (Stage 3 voiceover and subtitles; about 470 MB more)
   --tts-venv DIR     the voice environment (default ~/splat-tts-venv)
+  --review           also install the review window (npm ci in <skill>/review; about 100 MB)
   --scan PLY         render 2 s from this scan to prove the machine renders (optional)
   --ffmpeg PATH      the ffmpeg the scripts should use, when it is not the one on the PATH (a program or its folder)
   --min-free-gb N    less free disk space than this is trouble (default 10)
@@ -192,6 +195,28 @@ def choose_ffmpeg(arg):
         say(f"  ffmpeg: the one on the PATH ({exe})")
 
 
+def install_review():
+    """Install the review window's Node packages in <skill>/review with npm ci."""
+    review_dir = SKILL / "review"
+    if not (review_dir / "package.json").is_file():
+        trouble.append((f"The review window folder is missing ({review_dir})", "reinstall the skill"))
+        return False
+    npm = shutil.which("npm")
+    if not npm:
+        trouble.append(("The review window was not installed: npm is not on the PATH",
+                        "install Node (which brings npm), then run setup again with --review"))
+        return False
+    say(f"  running npm ci in {review_dir}")
+    r = subprocess.run([npm, "ci"], cwd=review_dir, capture_output=True, text=True, errors="replace")
+    if r.returncode != 0:
+        trouble.append((f"npm ci failed in {review_dir}:\n{tail(r.stderr or r.stdout)}",
+                        "check the internet connection and Node version, then run setup again with --review"))
+        return False
+    mb = folder_mb(review_dir / "node_modules")
+    disk.append(f"the review window, {mb:.0f} MB ({review_dir / 'node_modules'})")
+    return True
+
+
 def run_check(py, voice, space_at, min_gb):
     """check_env's results; with no environment, run it with this Python and leave out the package lines."""
     cmd = [str(py or sys.executable), "-I", str(SKILL / "tools" / "check_env.py"), "--json",
@@ -281,6 +306,7 @@ def main():
     ap.add_argument("--venv", default=str(Path.home() / "splat-venv"))
     ap.add_argument("--voice", action="store_true")
     ap.add_argument("--tts-venv", default=str(Path.home() / "splat-tts-venv"))
+    ap.add_argument("--review", action="store_true")
     ap.add_argument("--scan")
     ap.add_argument("--ffmpeg")
     ap.add_argument("--min-free-gb", type=float, default=10.0)
@@ -313,7 +339,13 @@ def main():
     if py or tts_py:
         say(f"  wrote {LOCAL_MD}")
 
-    say("4. Checking the machine")
+    if a.review:
+        say("4. The review window")
+        install_review()
+    else:
+        say("4. The review window: not asked for (--review installs it; optional)")
+
+    say("5. Checking the machine")
     space_at = Path(a.scan).expanduser().parent if a.scan else Path.home()
     sort_results(run_check(py, False, space_at, a.min_free_gb), "")
     if tts_py:
@@ -321,13 +353,13 @@ def main():
 
     rendered = False
     if a.scan:
-        say("5. A 2 second test render")
+        say("6. A 2 second test render")
         if py:
             rendered = render_check(py, a.scan, load_ff())
         else:
             trouble.append(("The render test was skipped: the tools' environment is missing", "fix that first"))
     else:
-        say("5. The test render: skipped (no scan given; --scan <file.ply> renders 2 s from it)")
+        say("6. The test render: skipped (no scan given; --scan <file.ply> renders 2 s from it)")
 
     if rendered:
         untested.append("Whether headless Chrome drew on the graphics card: Remotion does not say. A 2 s preview "

@@ -8,6 +8,10 @@ a film that already exists.
 To update: `git pull` in the skill folder. Your own lessons and project record are in files this repository never
 ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they do not conflict.
 
+## Unreleased
+
+- Review window: an interactive browser preview for any project's walk, timeline, sound, live reload and pinned notes (`node <skill>/review/review.mts <project>`). Install its packages with `tools/setup.py --review` and check status with `tools/check_env.py`; see `review/README.md`.
+
 ## 1.0.0 (first public release)
 
 - Three engines: Remotion, HyperFrames and PlayCanvas, on Windows and macOS.
