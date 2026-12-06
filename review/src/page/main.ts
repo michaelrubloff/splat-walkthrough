@@ -1,6 +1,7 @@
 import type { Mode } from "@project/phone.ts";
 import type { Background, FilmDoc, Stale } from "../film-types.ts";
 import type { NewNote, Note } from "../notesFormat.ts";
+import { staleWarningLines } from "../renderFormat.ts";
 import type { RenderPanelState } from "../render-types.ts";
 import type { ChangeEvent } from "../watch.mts";
 import {
@@ -383,18 +384,7 @@ const showUpdateToast = (ms: number): void => {
 
 const renderFlagsStrip = (): void => {
   elFlagsStrip.textContent = "";
-  const lines: string[] = [];
-  if (film) {
-    if (film.stale.sound !== null) {
-      lines.push("Sound: built for an earlier walk (run the sound tools again)");
-    }
-    if (film.stale.focus !== null) {
-      lines.push(`Focus: ${film.stale.focus}`);
-    }
-    if (film.stale.exposure !== null) {
-      lines.push(`Exposure: ${film.stale.exposure}`);
-    }
-  }
+  const lines: string[] = film ? staleWarningLines(film.stale) : [];
   if (cfg.res === "preview") {
     lines.push("640\u00d7360: do not judge focus or sharpness here");
   }
@@ -1565,6 +1555,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
 
   if (fatalError !== null || !state.ready || !view || !player || !film) {
     if (renderView.state().scanReleased) {
+      filmChangedWhileReleased = true;
       try {
         const nextFilm = await fetchFilm();
         film = nextFilm;
@@ -1767,6 +1758,7 @@ const connectEvents = (): void => {
       wasDisconnected = false;
       void handleReconnectState();
     }
+    void renderView.syncFromServer();
     everOpened = true;
   };
 
@@ -1805,6 +1797,7 @@ const connectEvents = (): void => {
 };
 
 let canReloadViewInPlace = true;
+let filmChangedWhileReleased = false;
 const elRenderPanel = document.createElement("div");
 elRenderPanel.id = "render-panel";
 elRenderPanel.className = "render-panel";
@@ -1855,6 +1848,7 @@ const mountScanView = async (activeFilm: FilmDoc, initialBg: Background | null, 
 };
 
 const releaseScanForRender = async (): Promise<void> => {
+  filmChangedWhileReleased = false;
   cancelRaf();
   stopAudio();
   if (player) player.pause();
@@ -1880,11 +1874,8 @@ const releaseScanForRender = async (): Promise<void> => {
 };
 
 const reloadScanAfterRender = async (): Promise<void> => {
-  if (!film) {
-    saveSessionAndReload();
-    return;
-  }
-  if (!canReloadViewInPlace) {
+  if (!film || !canReloadViewInPlace || filmChangedWhileReleased) {
+    filmChangedWhileReleased = false;
     saveSessionAndReload();
     return;
   }

@@ -1,4 +1,11 @@
-import type { FilmDoc, Stale } from "../film-types.ts";
+import type { FilmDoc } from "../film-types.ts";
+import {
+  formatDuration,
+  formatMiB,
+  formatReadableTimeRange,
+  staleWarningLines,
+  UNKNOWN_ENGINE_REASON,
+} from "../renderFormat.ts";
 import type {
   MachineFacts,
   MemoryEstimate,
@@ -7,7 +14,6 @@ import type {
   RenderPanelState,
   RenderPlan,
   RenderState,
-  TimeEstimate,
 } from "../render-types.ts";
 
 export type RenderViewOptions = {
@@ -24,6 +30,7 @@ export type RenderViewApi = {
   close: () => Promise<void>;
   start: (choice: RenderChoiceId, force?: boolean) => Promise<void>;
   cancel: () => Promise<void>;
+  renderAgain: () => Promise<void>;
   backToReview: () => Promise<void>;
   reveal: () => Promise<void>;
 };
@@ -32,14 +39,13 @@ export type RenderView = {
   setFilm: (film: FilmDoc) => void;
   setReady: (ready: boolean) => void;
   syncOnLoad: () => Promise<boolean>;
+  syncFromServer: () => Promise<void>;
   applyServerState: (next: RenderState) => void;
   isOpen: () => boolean;
   handleEscape: () => boolean;
   state: () => RenderPanelState;
   api: RenderViewApi;
 };
-
-const UNKNOWN_ENGINE_MSG = "This project's render engine could not be detected.";
 
 const readApiError = async (res: Response, fallback: string): Promise<string> => {
   try {
@@ -79,6 +85,16 @@ const deleteCancelRender = async (): Promise<RenderState> => {
   return (await res.json()) as RenderState;
 };
 
+const postDismissRender = async (): Promise<RenderState> => {
+  const res = await fetch("api/render/dismiss", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  if (!res.ok) throw new Error(await readApiError(res, "Could not reset render panel"));
+  return (await res.json()) as RenderState;
+};
+
 const postRevealRender = async (): Promise<void> => {
   const res = await fetch("api/render/reveal", {
     method: "POST",
@@ -86,32 +102,6 @@ const postRevealRender = async (): Promise<void> => {
     body: JSON.stringify({}),
   });
   if (!res.ok) throw new Error(await readApiError(res, "Could not open folder"));
-};
-
-const formatDuration = (seconds: number): string => {
-  const s = Math.max(0, Math.round(seconds));
-  if (s < 60) return `${s}s`;
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const rem = s % 60;
-  if (h > 0) {
-    return m > 0 ? `${h}h ${m}m` : `${h}h`;
-  }
-  return rem > 0 ? `${m}m ${rem}s` : `${m}m`;
-};
-
-const formatTimeRange = (time: TimeEstimate): string =>
-  `${formatDuration(time.minSeconds)} to ${formatDuration(time.maxSeconds)}`;
-
-const formatMiB = (mib: number | null): string => {
-  if (mib === null) return "unknown";
-  if (mib >= 1024) {
-    const gb = mib / 1024;
-    if (gb >= 10) return `${Math.round(gb)} GB`;
-    const rounded = Number(gb.toFixed(1));
-    return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)} GB`;
-  }
-  return `${Math.round(mib)} MB`;
 };
 
 const formatGpuMemoryNeed = (mem: MemoryEstimate): string => {
@@ -123,15 +113,19 @@ const formatGpuMemoryNeed = (mem: MemoryEstimate): string => {
 const formatMachineSummary = (m: MachineFacts): string => {
   const parts: string[] = [];
   if (m.gpu.name) {
+    const gpuLabel =
+      m.gpu.gpuCount !== null && m.gpu.gpuCount > 1 && m.gpu.index !== null
+        ? `GPU ${m.gpu.index + 1} of ${m.gpu.gpuCount}`
+        : "GPU";
     if (m.gpu.memoryTotalMiB !== null && m.gpu.memoryFreeMiB !== null) {
-      const kind = m.gpu.unified ? "unified" : "free";
+      const kind = m.gpu.unified ? "unified free" : "free";
       parts.push(
-        `GPU: ${m.gpu.name} (${formatMiB(m.gpu.memoryFreeMiB)} ${kind} of ${formatMiB(m.gpu.memoryTotalMiB)})`,
+        `${gpuLabel}: ${m.gpu.name} (${formatMiB(m.gpu.memoryFreeMiB)} ${kind} of ${formatMiB(m.gpu.memoryTotalMiB)})`,
       );
     } else if (m.gpu.memoryTotalMiB !== null) {
-      parts.push(`GPU: ${m.gpu.name} (${formatMiB(m.gpu.memoryTotalMiB)})`);
+      parts.push(`${gpuLabel}: ${m.gpu.name} (${formatMiB(m.gpu.memoryTotalMiB)})`);
     } else {
-      parts.push(`GPU: ${m.gpu.name}`);
+      parts.push(`${gpuLabel}: ${m.gpu.name}`);
     }
   } else {
     parts.push("GPU: unknown");
@@ -141,6 +135,8 @@ const formatMachineSummary = (m: MachineFacts): string => {
     parts.push(
       `System memory: ${formatMiB(m.systemMemoryFreeMiB)} free of ${formatMiB(m.systemMemoryTotalMiB)}`,
     );
+  } else if (m.systemMemoryTotalMiB !== null) {
+    parts.push(`System memory: ${formatMiB(m.systemMemoryTotalMiB)} total (free unknown)`);
   } else {
     parts.push("System memory: unknown");
   }
@@ -155,21 +151,6 @@ const formatMachineSummary = (m: MachineFacts): string => {
     parts.push("Disk: unknown");
   }
   return parts.join(" | ");
-};
-
-const staleWarningLines = (stale: Stale | null): string[] => {
-  if (!stale) return [];
-  const lines: string[] = [];
-  if (stale.sound !== null) {
-    lines.push("Sound: built for an earlier walk (run the sound tools again)");
-  }
-  if (stale.focus !== null) {
-    lines.push(`Focus: ${stale.focus}`);
-  }
-  if (stale.exposure !== null) {
-    lines.push(`Exposure: ${stale.exposure}`);
-  }
-  return lines;
 };
 
 const verdictBadgeLabel = (kind: RenderChoicePlan["verdict"]["kind"]): string => {
@@ -241,7 +222,7 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
     }
     if (film.project.engine === "unknown") {
       btn.disabled = true;
-      btn.title = UNKNOWN_ENGINE_MSG;
+      btn.title = UNKNOWN_ENGINE_REASON;
       btn.textContent = "Render";
       return;
     }
@@ -262,7 +243,7 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
     if (renderState.status !== "running") return 0;
     const started = Date.parse(renderState.startedAt);
     if (!Number.isFinite(started)) return renderState.elapsedSeconds;
-    return Math.max(renderState.elapsedSeconds, (Date.now() - started) / 1000);
+    return Math.max(renderState.elapsedSeconds, Math.round((Date.now() - started) / 1000));
   };
 
   const liveEtaSeconds = (elapsed: number): number | null => {
@@ -271,11 +252,39 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
       return renderState.etaSeconds;
     }
     const remaining = Math.max(0, renderState.totalFrames - renderState.frame);
-    return (elapsed / renderState.frame) * remaining;
+    return Math.round((elapsed / renderState.frame) * remaining);
+  };
+
+  const renderAgain = async (): Promise<void> => {
+    if (renderState.status === "running" || loading || releasing || reloadingScan) return;
+    loading = true;
+    armedForceChoice = null;
+    errorText = null;
+    statusNote = null;
+    notify();
+    try {
+      if (renderState.status === "done" || renderState.status === "failed") {
+        renderState = await postDismissRender();
+      }
+      plan = await fetchRenderPlan();
+    } catch (err) {
+      errorText = err instanceof Error ? err.message : String(err);
+    } finally {
+      loading = false;
+      notify();
+    }
   };
 
   const backToReview = async (): Promise<void> => {
     if (renderState.status === "running" || reloadingScan) return;
+    if (renderState.status === "done" || renderState.status === "failed") {
+      try {
+        renderState = await postDismissRender();
+      } catch {
+        // Still allow returning to review even if dismiss failed.
+        renderState = { status: "idle" };
+      }
+    }
     open = false;
     armedForceChoice = null;
     errorText = null;
@@ -343,7 +352,6 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
     } catch (err) {
       errorText = err instanceof Error ? err.message : String(err);
       if (didRelease) {
-        // Reload the scan if start was rejected so the person is not stranded without the preview.
         try {
           await o.onReloadScan();
           scanReleased = false;
@@ -365,11 +373,12 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
     try {
       const next = await deleteCancelRender();
       renderState = next;
-      // Refresh plan so next free version numbers stay current after cancel.
-      try {
-        plan = await fetchRenderPlan();
-      } catch {
-        // ignore plan refresh failure
+      if (next.status === "idle") {
+        try {
+          plan = await fetchRenderPlan();
+        } catch {
+          // ignore plan refresh failure
+        }
       }
     } catch (err) {
       errorText = err instanceof Error ? err.message : String(err);
@@ -417,6 +426,15 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
     machineBar.className = "render-machine";
     machineBar.textContent = formatMachineSummary(plan.machine);
     body.appendChild(machineBar);
+
+    if (!scanReleased && plan.machine.gpu.memoryFreeMiB !== null) {
+      const vramNote = document.createElement("div");
+      vramNote.className = "render-vram-note";
+      vramNote.textContent = plan.machine.gpu.unified
+        ? "Free memory shown here includes this window's loaded scan, which is released before a render starts."
+        : "Free GPU memory shown here includes this window's loaded scan, which is released before a render starts.";
+      body.appendChild(vramNote);
+    }
 
     const staleLines = staleWarningLines(film ? film.stale : plan.stale);
     if (staleLines.length > 0) {
@@ -474,7 +492,7 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
       addRow("Frame size", `${choice.width} x ${choice.height}`);
       addRow("Frames", `${choice.frames.toLocaleString("en-US")} frames`);
       addRow("Output file", choice.outputFile);
-      addRow("Expected time", formatTimeRange(choice.time), choice.time.note);
+      addRow("Expected time", formatReadableTimeRange(choice.time), choice.time.note);
       addRow("GPU memory", formatGpuMemoryNeed(choice.memory));
       addRow(
         "System memory",
@@ -643,6 +661,16 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
       void revealFinished();
     });
 
+    const btnAgain = document.createElement("button");
+    btnAgain.type = "button";
+    btnAgain.id = "btn-render-again";
+    btnAgain.className = "btn";
+    btnAgain.textContent = "Render again";
+    btnAgain.disabled = loading || reloadingScan;
+    btnAgain.addEventListener("click", () => {
+      void renderAgain();
+    });
+
     const btnBack = document.createElement("button");
     btnBack.type = "button";
     btnBack.id = "btn-render-back";
@@ -653,7 +681,7 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
       void backToReview();
     });
 
-    actions.append(btnReveal, btnBack);
+    actions.append(btnReveal, btnAgain, btnBack);
     body.append(heading, meta, pathEl, actions);
 
     if (statusNote) {
@@ -680,6 +708,17 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
 
     const actions = document.createElement("div");
     actions.className = "render-footer-actions";
+
+    const btnAgain = document.createElement("button");
+    btnAgain.type = "button";
+    btnAgain.id = "btn-render-again";
+    btnAgain.className = "btn";
+    btnAgain.textContent = "Render again";
+    btnAgain.disabled = loading || reloadingScan;
+    btnAgain.addEventListener("click", () => {
+      void renderAgain();
+    });
+
     const btnBack = document.createElement("button");
     btnBack.type = "button";
     btnBack.id = "btn-render-back";
@@ -690,7 +729,7 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
       void backToReview();
     });
 
-    actions.appendChild(btnBack);
+    actions.append(btnAgain, btnBack);
     body.append(heading, summary, logBox, actions);
   };
 
@@ -754,6 +793,24 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
     o.panel.appendChild(dialog);
   };
 
+  const applyServerState = (next: RenderState): void => {
+    const prevStatus = renderState.status;
+    renderState = next;
+    if (next.status === "running") {
+      open = true;
+    } else if (prevStatus === "running" && next.status === "idle" && open) {
+      void fetchRenderPlan()
+        .then((p) => {
+          plan = p;
+          notify();
+        })
+        .catch(() => {
+          // ignore
+        });
+    }
+    notify();
+  };
+
   o.button?.addEventListener("click", () => {
     if (open && renderState.status !== "running") {
       void closePanel();
@@ -771,6 +828,7 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
     close: closePanel,
     start: startChoice,
     cancel: cancelActive,
+    renderAgain,
     backToReview,
     reveal: revealFinished,
   };
@@ -805,23 +863,16 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
       return false;
     },
 
-    applyServerState: (next: RenderState): void => {
-      const prevStatus = renderState.status;
-      renderState = next;
-      if (next.status === "running") {
-        open = true;
-      } else if (prevStatus === "running" && next.status === "idle" && open) {
-        void fetchRenderPlan()
-          .then((p) => {
-            plan = p;
-            notify();
-          })
-          .catch(() => {
-            // ignore
-          });
+    syncFromServer: async (): Promise<void> => {
+      try {
+        const st = await fetchRenderState();
+        applyServerState(st);
+      } catch {
+        // ignore transient errors during reconnect
       }
-      notify();
     },
+
+    applyServerState,
 
     isOpen: (): boolean => open,
 

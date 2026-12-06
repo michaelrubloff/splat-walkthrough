@@ -115,18 +115,18 @@ Each choice uses the frame size for the project's `SHAPE` (`core/src/shape.ts`),
 
 Before starting, the panel checks this computer (GPU name and memory from `nvidia-smi` or macOS unified memory, system memory, CPU cores, and free disk space on the project's drive; any unavailable fact is marked unknown) and shows three estimates for each choice:
 
-- **Expected time:** frames times seconds per frame, shown as a range from the first source available:
+- **Expected time:** frames times seconds per frame (plus scan load time for the rule of thumb), shown as a readable range from the first source available:
   1. Earlier render of the same choice on the same GPU in `review/out/render-history.json` (plus or minus 25%).
   2. Earlier render of another choice on the same GPU, scaled by pixel count (plus or minus 50%).
-  3. Rule of thumb (0.12 s per 1080p frame with one browser, scaled by pixel count and concurrency; half to three times), marked `rough, no render has been timed on this computer yet`.
-- **Memory needed:** GPU memory (from the scan header's splat count and spherical-harmonics degree plus frame buffers, or the measured peak from `review/out/render-history.json` when an earlier render of the same choice was timed with `nvidia-smi`), system memory, and disk space (output file plus temporary frames).
+  3. Rule of thumb (0.12 s per-frame floor at 1080p and below, scaled by pixel count, splat count above 8M, and concurrency, plus scan load time; half to three times), marked `rough, no render has been timed on this computer yet`.
+- **Memory needed:** GPU memory (from `.ply` scan headers' splat count and spherical-harmonics degree plus frame buffers, or the measured peak from `review/out/render-history.json` when an earlier render of the same choice was timed with `nvidia-smi`; `.spz` and `.sog` headers are not parsed and report unknown GPU memory), system memory, and disk space (output file plus temporary frames). While the scan is loaded in the review window, the panel notes that the shown free GPU memory includes this window's copy of the scan, which is released before starting.
 - **Verdict:** `Ready`, `Tight` (needs more than 80% of what is free now), `Not enough` (needs more than the computer has, or more disk than is free), or `Could not check` when a fact is unknown. `Tight` and `Could not check` leave **Start** enabled. `Not enough` changes **Start** to **Render anyway** and requires a second click.
 
 ### Running, canceling, and finishing
 
-Clicking **Start** releases the scan from the browser's WebGL context first so GPU memory is free for the render, then runs one render at a time as a child process. While running, the panel shows a progress bar, frame count, elapsed time, time left from live progress, and **Cancel**. Canceling or stopping the server ends the whole process tree (`taskkill /T /F` on Windows, process group elsewhere) and removes any half-written output file.
+Clicking **Start** releases the scan from the browser's WebGL context first so GPU memory is free for the render, then runs one render at a time as a child process. While running, the panel shows a progress bar, frame count, elapsed time, time left from live progress, and **Cancel**. Canceling or stopping the server ends the whole process tree (`taskkill /T /F` on Windows; `SIGTERM` then `SIGKILL` to the process group and descendant PIDs on macOS and Linux) and removes any half-written output file (failed renders also remove partial outputs).
 
-When a render finishes, the server appends a record to `review/out/render-history.json` (including the peak GPU memory measured above baseline when `nvidia-smi` is available). The panel displays the output path, **Show in folder**, and **Back to review** (which loads the scan again). If a render fails, the panel shows the last 20 lines of output and **Back to review**.
+When a render finishes, the server appends a record to `review/out/render-history.json` (including the peak GPU memory measured above baseline when `nvidia-smi` is available). The panel displays the output path, **Show in folder**, **Render again** (which clears the finished state and shows the choices with updated estimates), and **Back to review** (which clears the finished state and loads the scan again). If a render fails, the panel shows the last 20 lines of output, **Render again**, and **Back to review**.
 
 ## What is measured and what is not
 
@@ -317,8 +317,9 @@ The HTTP server binds `127.0.0.1` only. All responses to JSON and page routes se
 | `GET /api/render/plan` | Returns the render plan for `preview`, `final`, and `4k` along with machine facts (`200`, or `500` if the film did not build). |
 | `GET /api/render` | Returns the current render state: `idle`, `running`, `done`, or `failed` (`200`). |
 | `POST /api/render` | Starts a render for `{ "choice": "preview" \| "final" \| "4k", "force"?: true }`. Returns `202` with running state, `400` on invalid body or unknown engine, `409` if a render is already running or verdict is `not_enough` without `force: true`, or `500` if the film is unavailable. |
-| `DELETE /api/render` | Cancels an active render, kills its process tree, removes partial outputs, and returns `200` with `{ "status": "idle" }`. |
-| `POST /api/render/reveal` | Opens the folder containing the last finished render file in the system's file browser (`200`, or `404` if none has finished). Takes no path from the request. |
+| `DELETE /api/render` | Cancels an active render, kills its process tree, removes partial outputs, and returns `200` with the updated render state. |
+| `POST /api/render/dismiss` | Resets a `done` or `failed` render state back to `idle` so the panel can show the three choices again (`200`, or `409` while a render is running). |
+| `POST /api/render/reveal` | Opens the folder containing the last finished render file in the system's file browser (`200`, `404` if none has finished, or `500` if the file browser could not be started). Takes no path from the request. |
 
 ## What it writes into a project
 
