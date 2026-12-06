@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PhoneCam } from "../../core/src/track.ts";
 import type { FilmDoc } from "../src/film-types.ts";
+import { formatReadableTimeRange } from "../src/renderFormat.ts";
+import { hasCmdMetacharacters } from "../src/renderRunner.mts";
 import {
   appendRenderHistory,
   buildRenderCommand,
@@ -44,6 +46,8 @@ const SAMPLE_CAM: PhoneCam = {
 const makeMachine = (overrides?: Partial<MachineFacts>): MachineFacts => ({
   platform: "win32",
   gpu: {
+    index: 0,
+    gpuCount: 1,
     name: "NVIDIA RTX 6000 Ada Generation",
     memoryTotalMiB: 49140,
     memoryUsedMiB: 5140,
@@ -236,7 +240,7 @@ test("buildRenderCommand matches ENGINE.md for Remotion, HyperFrames, PlayCanvas
     }),
     {
       command: "python",
-      args: ["-I", "tools/hf_render.py", "--out", "out/demo_master_v1.mp4", "--res", "1080p"],
+      args: ["-I", "tools/hf_render.py", "--out", "out/demo_master_v1.mp4"],
     },
   );
   assert.deepEqual(
@@ -294,7 +298,7 @@ test("buildRenderCommand matches ENGINE.md for Remotion, HyperFrames, PlayCanvas
     }),
     {
       command: "python",
-      args: ["-I", "tools/pc_render.py", "--out", "out/demo_master_v1.mp4", "--res", "1080p"],
+      args: ["-I", "tools/pc_render.py", "--out", "out/demo_master_v1.mp4"],
     },
   );
   assert.deepEqual(
@@ -361,11 +365,11 @@ test("output file naming picks next free version number and never overwrites exi
   }
 });
 
-test("estimateRenderTime uses the three sources in order with exact ranges", () => {
+test("estimateRenderTime uses the three sources in order with lesson-grounded rule of thumb and whole seconds", () => {
   const gpu = "NVIDIA RTX 6000 Ada Generation";
   const otherGpu = "NVIDIA GeForce RTX 4070";
 
-  // 3. Rule of thumb when history is empty (0.12 s per 1080p frame, 1 browser, 0.5x to 3x)
+  // 3. Rule of thumb when history is empty (0.12 s floor + load term, 0.5x to 3x, rounded whole seconds)
   const rough = estimateRenderTime({
     choice: "final",
     width: 1920,
@@ -374,12 +378,49 @@ test("estimateRenderTime uses the three sources in order with exact ranges", () 
     browsers: 1,
     gpuName: gpu,
     history: [],
+    splatCount: 3_300_000,
+    engine: "playcanvas",
   });
   assert.equal(rough.source, "rule-of-thumb");
   assert.equal(rough.note, "rough, no render has been timed on this computer yet");
-  assert.ok(Math.abs(rough.expectedSeconds - 120) < 1e-6);
-  assert.ok(Math.abs(rough.minSeconds - 60) < 1e-6);
-  assert.ok(Math.abs(rough.maxSeconds - 360) < 1e-6);
+  assert.equal(Number.isInteger(rough.expectedSeconds), true);
+  assert.equal(Number.isInteger(rough.minSeconds), true);
+  assert.equal(Number.isInteger(rough.maxSeconds), true);
+  // 1000 * 0.12 + 2 s PlayCanvas load = 122 s
+  assert.equal(rough.expectedSeconds, 122);
+  assert.equal(rough.minSeconds, 61);
+  assert.equal(rough.maxSeconds, 366);
+
+  // Preview (640x360) stays above the 0.12 s/frame floor + load (lessons/playcanvas.md:178: 0.126 s/frame at 320x180)
+  const roughPreview = estimateRenderTime({
+    choice: "preview",
+    width: 640,
+    height: 360,
+    frames: 600,
+    browsers: 1,
+    gpuName: gpu,
+    history: [],
+    splatCount: 10_000_000,
+    engine: "remotion",
+  });
+  assert.equal(roughPreview.source, "rule-of-thumb");
+  assert.ok(roughPreview.expectedSeconds >= 90, `expected >= 90 s, got ${roughPreview.expectedSeconds}`);
+  assert.ok(roughPreview.secondsPerFrame >= 0.12);
+
+  // Large 25M splat scan scales above the ~0.4 s/frame lesson figure (lessons/rendering.md:39)
+  const rough25m = estimateRenderTime({
+    choice: "final",
+    width: 1920,
+    height: 1080,
+    frames: 1000,
+    browsers: 1,
+    gpuName: gpu,
+    history: [],
+    splatCount: 25_000_000,
+    engine: "remotion",
+  });
+  assert.ok(rough25m.secondsPerFrame >= 0.35 && rough25m.secondsPerFrame <= 0.45);
+  assert.ok(rough25m.maxSeconds > 1000);
 
   // Rule of thumb at 4K scales by pixel count (4x)
   const rough4k = estimateRenderTime({
@@ -390,9 +431,11 @@ test("estimateRenderTime uses the three sources in order with exact ranges", () 
     browsers: 1,
     gpuName: gpu,
     history: [],
+    splatCount: 3_300_000,
+    engine: "playcanvas",
   });
   assert.equal(rough4k.source, "rule-of-thumb");
-  assert.ok(Math.abs(rough4k.expectedSeconds - 480) < 1e-6);
+  assert.equal(rough4k.expectedSeconds, 482); // 1000 * 0.48 + 2 s load
 
   // Rule of thumb ignores records from a different GPU
   const diffGpuHistory: RenderHistoryRecord[] = [
@@ -446,9 +489,9 @@ test("estimateRenderTime uses the three sources in order with exact ranges", () 
   });
   assert.equal(scaled4k.source, "scaled");
   assert.match(scaled4k.note, /scaled/i);
-  assert.ok(Math.abs(scaled4k.expectedSeconds - 800) < 1e-6); // 0.2 * 4 * 1000
-  assert.ok(Math.abs(scaled4k.minSeconds - 400) < 1e-6);
-  assert.ok(Math.abs(scaled4k.maxSeconds - 1200) < 1e-6);
+  assert.equal(scaled4k.expectedSeconds, 800);
+  assert.equal(scaled4k.minSeconds, 400);
+  assert.equal(scaled4k.maxSeconds, 1200);
 
   // 1. Same choice on same GPU (+/- 25%) takes precedence over other choices
   const sameChoice = estimateRenderTime({
@@ -461,9 +504,66 @@ test("estimateRenderTime uses the three sources in order with exact ranges", () 
     history: finalHistory,
   });
   assert.equal(sameChoice.source, "same-choice");
-  assert.ok(Math.abs(sameChoice.expectedSeconds - 200) < 1e-6);
-  assert.ok(Math.abs(sameChoice.minSeconds - 150) < 1e-6);
-  assert.ok(Math.abs(sameChoice.maxSeconds - 250) < 1e-6);
+  assert.equal(sameChoice.expectedSeconds, 200);
+  assert.equal(sameChoice.minSeconds, 150);
+  assert.equal(sameChoice.maxSeconds, 250);
+
+  // Source 1 also matches when GPU name is unknown (null === null on the same machine)
+  const unknownGpuHistory: RenderHistoryRecord[] = [
+    {
+      finishedAt: "2026-12-01T00:00:00Z",
+      choice: "final",
+      engine: "remotion",
+      width: 1920,
+      height: 1080,
+      frames: 1000,
+      seconds: 160,
+      splatCount: 4_000_000,
+      gpuName: null,
+      peakGpuMemoryMiB: null,
+    },
+  ];
+  const sameUnknownGpu = estimateRenderTime({
+    choice: "final",
+    width: 1920,
+    height: 1080,
+    frames: 1000,
+    browsers: 1,
+    gpuName: null,
+    history: unknownGpuHistory,
+  });
+  assert.equal(sameUnknownGpu.source, "same-choice");
+  assert.equal(sameUnknownGpu.expectedSeconds, 160);
+});
+
+test("formatReadableTimeRange and hasCmdMetacharacters behave as documented", () => {
+  assert.equal(
+    formatReadableTimeRange({
+      expectedSeconds: 120,
+      minSeconds: 60,
+      maxSeconds: 300,
+      secondsPerFrame: 0.12,
+      source: "rule-of-thumb",
+      note: "",
+    }),
+    "about 2 min, between 1 and 5 min",
+  );
+  assert.equal(
+    formatReadableTimeRange({
+      expectedSeconds: 30,
+      minSeconds: 15,
+      maxSeconds: 45,
+      secondsPerFrame: 0.05,
+      source: "same-choice",
+      note: "",
+    }),
+    "about 30 s, between 15 and 45 s",
+  );
+
+  assert.equal(hasCmdMetacharacters(["remotion", "render", "out/demo_master_v1.mp4"]), false);
+  assert.equal(hasCmdMetacharacters(["remotion", "render", "out/a&calc_master_v1.mp4"]), true);
+  assert.equal(hasCmdMetacharacters(["out/a|b.mp4"]), true);
+  assert.equal(hasCmdMetacharacters(["out/a^b.mp4"]), true);
 });
 
 test("parsePlyHeader reads vertex count and SH degree accurately", () => {
@@ -500,6 +600,8 @@ test("Spark and PlayCanvas GPU memory formulas and history measured peak overrid
   assert.equal(sparkAllocatedSplats(10_000_000), 2048 * 2048 * 3);
 
   assert.equal(playcanvasGpuBytesPerSplat(0, false).totalBytes, 68);
+  assert.equal(playcanvasGpuBytesPerSplat(1, false).totalBytes, 84);
+  assert.equal(playcanvasGpuBytesPerSplat(2, false).totalBytes, 104);
   assert.equal(playcanvasGpuBytesPerSplat(3, false).totalBytes, 132);
   assert.equal(playcanvasGpuBytesPerSplat(3, true).totalBytes, 134);
 
@@ -591,6 +693,8 @@ test("computeVerdict covers ready, tight, not_enough, and could_not_check with d
     baseMem,
     makeMachine({
       gpu: {
+        index: 0,
+        gpuCount: 1,
         name: "RTX",
         memoryTotalMiB: 16384,
         memoryUsedMiB: 6144,
@@ -608,6 +712,8 @@ test("computeVerdict covers ready, tight, not_enough, and could_not_check with d
     baseMem,
     makeMachine({
       gpu: {
+        index: 0,
+        gpuCount: 1,
         name: "RTX",
         memoryTotalMiB: 8192,
         memoryUsedMiB: 1024,
@@ -635,6 +741,8 @@ test("computeVerdict covers ready, tight, not_enough, and could_not_check with d
     makeMachine({
       platform: "darwin",
       gpu: {
+        index: null,
+        gpuCount: 1,
         name: "Apple M2",
         memoryTotalMiB: 16384,
         memoryUsedMiB: 4096,
@@ -654,6 +762,8 @@ test("computeVerdict covers ready, tight, not_enough, and could_not_check with d
     baseMem,
     makeMachine({
       gpu: {
+        index: null,
+        gpuCount: null,
         name: null,
         memoryTotalMiB: null,
         memoryUsedMiB: null,

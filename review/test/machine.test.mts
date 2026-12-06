@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   getMachineFacts,
   parseMacDisplaysOutput,
+  parseMacVmStatOutput,
   parseNvidiaSmiOutput,
   parseNvidiaSmiUsedOutput,
   sampleGpuMemoryUsedMiB,
@@ -12,6 +13,7 @@ test("parseNvidiaSmiOutput parses single and multi-GPU CSV lines and handles N/A
   const single = parseNvidiaSmiOutput("NVIDIA RTX 6000 Ada Generation, 49140, 5120\n");
   assert.deepEqual(single, {
     index: 0,
+    gpuCount: 1,
     name: "NVIDIA RTX 6000 Ada Generation",
     memoryTotalMiB: 49140,
     memoryUsedMiB: 5120,
@@ -21,6 +23,8 @@ test("parseNvidiaSmiOutput parses single and multi-GPU CSV lines and handles N/A
   const multi = parseNvidiaSmiOutput(
     "NVIDIA T400, 4096, 512\nNVIDIA GeForce RTX 4090, 24564, 2000\n",
   );
+  assert.equal(multi?.index, 1);
+  assert.equal(multi?.gpuCount, 2);
   assert.equal(multi?.name, "NVIDIA GeForce RTX 4090");
   assert.equal(multi?.memoryTotalMiB, 24564);
   assert.equal(multi?.memoryFreeMiB, 22564);
@@ -48,6 +52,18 @@ test("parseMacDisplaysOutput reads Apple Silicon and discrete VRAM lines", () =>
     "Graphics/Displays:\n    Chipset Model: AMD Radeon Pro 5500M\n    VRAM (Total): 8 GB\n",
   );
   assert.deepEqual(amd, { name: "AMD Radeon Pro 5500M", memoryTotalMiB: 8192, unified: false });
+
+  const vmStatSample = [
+    "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+    "Pages free:                              131072.",
+    "Pages active:                            500000.",
+    "Pages inactive:                          524288.",
+    "Pages speculative:                        65536.",
+    "Pages purgeable:                         131072.",
+  ].join("\n");
+  // (131072 + 524288 + 65536 + 131072) * 16384 / (1024*1024) = 13312 MiB (13 GB)
+  assert.equal(parseMacVmStatOutput(vmStatSample), 13312);
+  assert.equal(parseMacVmStatOutput("not vm_stat output"), null);
 });
 
 test("getMachineFacts collects NVIDIA, macOS unified, and unknown/timeout fallbacks without throwing", async () => {
@@ -71,12 +87,23 @@ test("getMachineFacts collects NVIDIA, macOS unified, and unknown/timeout fallba
   assert.equal(winFacts.cpuCores, 16);
   assert.equal(winFacts.diskFreeMiB, 256000);
 
-  // macOS Apple Silicon unified memory
+  // macOS Apple Silicon unified memory uses vm_stat available memory (not os.freemem)
+  const vmStatOut = [
+    "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+    "Pages free:                              131072.",
+    "Pages inactive:                         1966080.",
+    "Pages speculative:                            0.",
+    "Pages purgeable:                              0.",
+  ].join("\n");
   const macFacts = await getMachineFacts(".", {
     platform: "darwin",
-    exec: async (cmd) => (cmd === "sysctl" ? "Apple M3 Max\n" : null),
+    exec: async (cmd) => {
+      if (cmd === "sysctl") return "Apple M3 Max\n";
+      if (cmd === "vm_stat") return vmStatOut;
+      return null;
+    },
     totalmem: () => 64 * 1024 * 1024 * 1024,
-    freemem: () => 32 * 1024 * 1024 * 1024,
+    freemem: () => 1 * 1024 * 1024 * 1024, // intentionally low like macOS os.freemem()
     cpus: () => 14,
     statfsFreeBytes: async () => 100 * 1024 * 1024 * 1024,
   });
@@ -85,6 +112,19 @@ test("getMachineFacts collects NVIDIA, macOS unified, and unknown/timeout fallba
   assert.equal(macFacts.gpu.unified, true);
   assert.equal(macFacts.gpu.memoryTotalMiB, 65536);
   assert.equal(macFacts.gpu.memoryFreeMiB, 32768);
+  assert.equal(macFacts.systemMemoryFreeMiB, 32768);
+
+  // macOS without vm_stat treats free unified memory as unknown (null) rather than using os.freemem()
+  const macNoVmStat = await getMachineFacts(".", {
+    platform: "darwin",
+    exec: async (cmd) => (cmd === "sysctl" ? "Apple M2\n" : null),
+    totalmem: () => 32 * 1024 * 1024 * 1024,
+    freemem: () => 1 * 1024 * 1024 * 1024,
+    cpus: () => 8,
+    statfsFreeBytes: async () => 50 * 1024 * 1024 * 1024,
+  });
+  assert.equal(macNoVmStat.gpu.memoryFreeMiB, null);
+  assert.equal(macNoVmStat.systemMemoryFreeMiB, null);
 
   // Hanging probe times out cleanly without throwing
   const timedOut = await getMachineFacts(".", {

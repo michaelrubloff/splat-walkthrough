@@ -15,6 +15,7 @@ import { parseShape, shapeSize, type SizeTier } from "../../core/src/shape.ts";
 import type { PhoneCam } from "../../core/src/track.ts";
 import { renameWithRetry } from "./film.mts";
 import type { FilmDoc } from "./film-types.ts";
+import { formatMiB, UNKNOWN_ENGINE_REASON } from "./renderFormat.ts";
 import type {
   EngineKind,
   MachineFacts,
@@ -28,6 +29,8 @@ import type {
   TimeEstimate,
 } from "./render-types.ts";
 
+export { formatMiB, UNKNOWN_ENGINE_REASON };
+
 const MIB = 1024 * 1024;
 const REF_1080P_PIXELS = 1920 * 1080;
 const PLY_HEADER_READ_BYTES = 64 * 1024;
@@ -35,8 +38,6 @@ const PLY_HEADER_READ_BYTES = 64 * 1024;
 // Spark 2.4.0 texture array slice dimensions (review/node_modules/@sparkjsdev/spark/dist/spark.module.js, lines 562-563).
 const SPARK_TEX_WIDTH = 2048;
 const SPARK_TEX_HEIGHT = 2048;
-
-export const UNKNOWN_ENGINE_REASON = "This project's render engine could not be detected.";
 
 export type ScanFileInfo = {
   file: string;
@@ -79,6 +80,8 @@ export const RENDER_CHOICES: readonly RenderChoiceId[] = ["preview", "final", "4
 /**
  * Parse the ASCII header of a 3DGS PLY file for vertex count and spherical-harmonics degree.
  * Returns null if the bytes do not contain a valid PLY header with an `element vertex` line.
+ * Note: only `.ply` headers are parsed (`.spz` and `.sog` files are not parsed and yield a null
+ * splat count, which causes the GPU verdict to report "Could not check GPU memory").
  */
 export const parsePlyHeader = (
   headerData: Buffer | string,
@@ -362,7 +365,7 @@ export const buildRenderCommand = (opts: {
     if (choice === "final") {
       return {
         command: py,
-        args: ["-I", "tools/hf_render.py", "--out", outputFile, "--res", "1080p"],
+        args: ["-I", "tools/hf_render.py", "--out", outputFile],
       };
     }
     return {
@@ -381,7 +384,7 @@ export const buildRenderCommand = (opts: {
   if (choice === "final") {
     return {
       command: py,
-      args: ["-I", "tools/pc_render.py", "--out", outputFile, "--res", "1080p"],
+      args: ["-I", "tools/pc_render.py", "--out", outputFile],
     };
   }
   return {
@@ -391,20 +394,36 @@ export const buildRenderCommand = (opts: {
 };
 
 const sameGpuName = (a: string | null | undefined, b: string | null | undefined): boolean => {
-  if (!a || !b) return false;
-  return a.trim().toLowerCase() === b.trim().toLowerCase();
+  const normA = a?.trim().toLowerCase() || null;
+  const normB = b?.trim().toLowerCase() || null;
+  // Treat two unknown GPU names (both null) as the same machine in this project's own history.
+  if (normA === null && normB === null) return true;
+  if (normA === null || normB === null) return false;
+  return normA === normB;
 };
 
 const choiceDisplayWord = (choice: RenderChoiceId): string =>
   choice === "4k" ? "4K" : choice;
 
 /**
- * Estimate render duration (range in seconds) from:
+ * Estimate render duration (range in whole seconds) from:
  * 1. This project's history for the same choice on the same GPU (+/- 25%).
  * 2. This project's history for another choice, scaled by pixel count (+/- 50%).
- * 3. Rule of thumb: 0.12 s per 1080p frame with 1 browser (from lessons/hyperframes.md [hf-workers]
- *    and lessons/playcanvas.md [pc-speed]), scaled by pixel count and multi-tab factor from
- *    lessons/rendering.md [concurrency] (0.5x to 3x).
+ * 3. Rule of thumb derived from measured lesson figures:
+ *    - 1080p 1-browser baseline: 0.12 s/frame on 3.3M splats
+ *      (lessons/hyperframes.md [hf-workers]: 0.122 s/frame; lessons/playcanvas.md [pc-speed]: 0.12 s/frame; 4K: 0.43 s/frame).
+ *    - Small-frame per-frame floor: 0.12 s/frame even at low resolutions, reflecting fixed sort, readback,
+ *      transport, and encode cost (lessons/playcanvas.md:178 measured 0.126 s/frame for a 320x180 meter pass).
+ *    - Splat-count scaling above the ~8M baseline: max(1, splatCount / 8_000_000).
+ *      At 10M splats -> 1.25x (4K 1 tab = 0.60 s/frame, matching lessons/rendering.md:32 measured 0.58 s/frame);
+ *      at 25M splats across 3 places -> 3.125x (1080p 1 tab = 0.375 s/frame, matching lessons/rendering.md:39 and
+ *      adapters/remotion/ENGINE.md:50-51 measured ~0.4 s/frame).
+ *    - Multi-tab concurrency factor (lessons/rendering.md:32 [concurrency]):
+ *      1 tab = 1.0, 2 tabs = 0.41 / 0.58, 3+ tabs = 0.38 / 0.58.
+ *    - Scene load term:
+ *      Spark engines (lessons/rendering.md:33): ~20-25 s per tab for 10M splats -> max(5, splatCount / 10M * 22) * browsers.
+ *      PlayCanvas (lessons/playcanvas.md:298): 2 s for 3.3M splats -> max(2, splatCount / 3.3M * 2).
+ *    Range: 0.5x to 3.0x.
  */
 export const estimateRenderTime = (opts: {
   choice: RenderChoiceId;
@@ -414,8 +433,12 @@ export const estimateRenderTime = (opts: {
   browsers: number;
   gpuName: string | null;
   history: readonly RenderHistoryRecord[];
+  splatCount?: number | null;
+  engine?: EngineKind;
 }): TimeEstimate => {
   const { choice, width, height, frames, browsers, gpuName, history } = opts;
+  const splatCount = opts.splatCount ?? null;
+  const engine = opts.engine ?? "remotion";
   const pixels = Math.max(1, width * height);
 
   // 1. Same choice, same GPU (most recent valid record)
@@ -430,54 +453,60 @@ export const estimateRenderTime = (opts: {
       const spf = rec.seconds / rec.frames;
       const expected = frames * spf;
       return {
-        minSeconds: expected * 0.75,
-        maxSeconds: expected * 1.25,
-        expectedSeconds: expected,
-        secondsPerFrame: spf,
+        minSeconds: Math.round(expected * 0.75),
+        maxSeconds: Math.round(expected * 1.25),
+        expectedSeconds: Math.round(expected),
+        secondsPerFrame: Number(spf.toFixed(4)),
         source: "same-choice",
         note: "based on an earlier render on this GPU",
       };
     }
   }
 
-  // 2. Another choice from this project's history, scaled by pixel count (same GPU when known)
+  // 2. Another choice from this project's history, scaled by pixel count (same GPU)
   for (let i = history.length - 1; i >= 0; i--) {
     const rec = history[i];
-    const gpuMatches = gpuName ? sameGpuName(rec.gpuName, gpuName) : rec.gpuName === null;
     if (
       rec.choice !== choice &&
       rec.frames > 0 &&
       rec.seconds > 0 &&
       rec.width > 0 &&
       rec.height > 0 &&
-      gpuMatches
+      sameGpuName(rec.gpuName, gpuName)
     ) {
       const baseSpf = rec.seconds / rec.frames;
       const spf = baseSpf * (pixels / (rec.width * rec.height));
       const expected = frames * spf;
       return {
-        minSeconds: expected * 0.5,
-        maxSeconds: expected * 1.5,
-        expectedSeconds: expected,
-        secondsPerFrame: spf,
+        minSeconds: Math.round(expected * 0.5),
+        maxSeconds: Math.round(expected * 1.5),
+        expectedSeconds: Math.round(expected),
+        secondsPerFrame: Number(spf.toFixed(4)),
         source: "scaled",
         note: `scaled from an earlier ${choiceDisplayWord(rec.choice)} render by pixel count`,
       };
     }
   }
 
-  // 3. Rule of thumb from lessons/hyperframes.md [hf-workers] (0.122 s/f at 1080p, 1 worker),
-  //    lessons/playcanvas.md [pc-speed] (0.12 s/f at 1080p, 0.43 s/f at 4K), and
-  //    lessons/rendering.md [concurrency] (4K: 0.58 s/f at 1 tab, 0.41 at 2, 0.38 at 3).
+  // 3. Rule of thumb grounded in lessons/rendering.md, lessons/hyperframes.md, lessons/playcanvas.md
   const pxScale = pixels / REF_1080P_PIXELS;
   const tabFactor = browsers >= 3 ? 0.38 / 0.58 : browsers === 2 ? 0.41 / 0.58 : 1;
-  const spf = 0.12 * pxScale * tabFactor;
-  const expected = frames * spf;
+  const splatFactor = splatCount !== null && splatCount > 0 ? Math.max(1, splatCount / 8_000_000) : 1;
+  // Fixed 0.12 s per-frame floor so small preview frames do not fall below measured 320x180 timing (0.126 s/frame).
+  const spf = Math.max(0.12, 0.12 * pxScale) * splatFactor * tabFactor;
+  const loadSeconds =
+    engine === "playcanvas"
+      ? splatCount !== null && splatCount > 0
+        ? Math.max(2, (splatCount / 3_300_000) * 2)
+        : 5
+      : (splatCount !== null && splatCount > 0 ? Math.max(5, (splatCount / 10_000_000) * 22) : 15) *
+        Math.max(1, browsers);
+  const expected = frames * spf + loadSeconds;
   return {
-    minSeconds: expected * 0.5,
-    maxSeconds: expected * 3.0,
-    expectedSeconds: expected,
-    secondsPerFrame: spf,
+    minSeconds: Math.round(expected * 0.5),
+    maxSeconds: Math.round(expected * 3.0),
+    expectedSeconds: Math.round(expected),
+    secondsPerFrame: Number(spf.toFixed(4)),
     source: "rule-of-thumb",
     note: "rough, no render has been timed on this computer yet",
   };
@@ -535,22 +564,28 @@ export const sparkGpuBytesPerSplat = (
 
 /**
  * Compute PlayCanvas 2.24.1 GPU bytes per splat for `GSPLATDATA_LARGE` (`adapters/playcanvas/src/pc/app.ts`
- * line 175: `gs.dataFormat = pc.GSPLATDATA_LARGE`, `unified: true`, `GSPLAT_RENDERER_RASTER_CPU_SORT`):
+ * line 175: `gs.dataFormat = pc.GSPLATDATA_LARGE`, `unified: true`, `GSPLAT_RENDERER_RASTER_CPU_SORT`),
+ * derived from `node_modules/playcanvas/build/playcanvas.mjs` (v2.24.1):
  *
- * - Source `GSplatResource` textures (PlayCanvas `src/scene/gsplat`):
- *   colorTexture RGBA16F (8 B) + transformATexture RGBA32U (16 B) + transformBTexture RGBA16F (8 B) = 32 B/splat.
- * - Source SH textures (11-10-11 packed in RGBA32U = 16 B per band group):
- *   SH0: 0 B, SH1 (sh1To3): 16 B, SH2 (+sh4To7): 32 B, SH3 (+sh8To11, sh12To15): 64 B.
- * - Unified `GSplatWorkBuffer` in `GSPLATDATA_LARGE` mode:
- *   dataColor RGBA16F (8 B) + dataTransformA RGBA32U (16 B) + dataTransformB RGBA16F (8 B) = 32 B/splat
- *   (+ 2 B/splat R16U component id texture when `enableIds` is on for portals or effects).
+ * - Source `GSplatResource` streams (`playcanvas.mjs` lines 46377-46398):
+ *   splatColor PIXELFORMAT_RGBA16F (8 B) + transformA PIXELFORMAT_RGBA32U (16 B) +
+ *   transformB PIXELFORMAT_RGBA16F (8 B) = 32 B/splat.
+ * - Source SH streams (`playcanvas.mjs` lines 46382-46398):
+ *   SH0: 0 B
+ *   SH1: splatSH_1to3 RGBA32U (16 B) = 16 B/splat
+ *   SH2: splatSH_1to3 RGBA32U (16 B) + splatSH_4to7 RGBA32U (16 B) + splatSH_8to11 R32U (4 B) = 36 B/splat
+ *   SH3: splatSH_1to3 + splatSH_4to7 + splatSH_8to11 + splatSH_12to15 (4 x RGBA32U) = 64 B/splat.
+ * - Unified work buffer in `GSPLATDATA_LARGE` mode (`playcanvas.mjs` lines 97264-97270):
+ *   dataColor PIXELFORMAT_RGBA16F (8 B) + dataTransformA PIXELFORMAT_RGBA32U (16 B) +
+ *   dataTransformB PIXELFORMAT_RG32U (8 B) = 32 B/splat
+ *   (+ 2 B/splat R16U component id stream when `enableIds` is on for portals or effects).
  * - Order texture (`orderTexture`, R32U): 4 B/splat.
  */
 export const playcanvasGpuBytesPerSplat = (
   shDegree: 0 | 1 | 2 | 3,
   enableIds: boolean,
 ): { sourceBytes: number; rendererBytes: number; totalBytes: number } => {
-  const sh = shDegree === 0 ? 0 : shDegree === 1 ? 16 : shDegree === 2 ? 32 : 64;
+  const sh = shDegree === 0 ? 0 : shDegree === 1 ? 16 : shDegree === 2 ? 36 : 64;
   const sourceBytes = 32 + sh;
   const rendererBytes = 32 + (enableIds ? 2 : 0) + 4;
   return { sourceBytes, rendererBytes, totalBytes: sourceBytes + rendererBytes };
@@ -772,16 +807,6 @@ export const estimateRenderMemory = (opts: {
   };
 };
 
-export const formatMiB = (mib: number): string => {
-  if (mib >= 1024) {
-    const gb = mib / 1024;
-    if (gb >= 10) return `${Math.round(gb)} GB`;
-    const rounded = Number(gb.toFixed(1));
-    return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)} GB`;
-  }
-  return `${Math.round(mib)} MB`;
-};
-
 /**
  * Produce a one-sentence verdict for this computer:
  * - "not_enough": needs more than the computer has (GPU or system memory, or unified total),
@@ -953,6 +978,8 @@ export const buildRenderPlan = (opts: {
       browsers: effectiveBrowsers,
       gpuName: machine.gpu.name,
       history,
+      splatCount: scan.splatCount,
+      engine,
     });
     const memory = estimateRenderMemory({
       engine,

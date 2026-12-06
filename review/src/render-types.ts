@@ -4,6 +4,8 @@ export type EngineKind = FilmDoc["project"]["engine"];
 export type RenderChoiceId = "preview" | "final" | "4k";
 
 export type GpuFacts = {
+  index: number | null;
+  gpuCount: number | null;
   name: string | null;
   memoryTotalMiB: number | null;
   memoryUsedMiB: number | null;

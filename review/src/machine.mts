@@ -60,6 +60,7 @@ const parseMiBField = (raw: string): number | null => {
 
 export type NvidiaGpuRow = {
   index: number;
+  gpuCount: number;
   name: string;
   memoryTotalMiB: number | null;
   memoryUsedMiB: number | null;
@@ -91,6 +92,7 @@ export const parseNvidiaSmiOutput = (stdout: string): NvidiaGpuRow | null => {
         : null;
     rows.push({
       index: i,
+      gpuCount: 0,
       name,
       memoryTotalMiB,
       memoryUsedMiB,
@@ -98,6 +100,8 @@ export const parseNvidiaSmiOutput = (stdout: string): NvidiaGpuRow | null => {
     });
   }
   if (rows.length === 0) return null;
+  const count = rows.length;
+  for (const r of rows) r.gpuCount = count;
   rows.sort((a, b) => (b.memoryTotalMiB ?? -1) - (a.memoryTotalMiB ?? -1));
   return rows[0];
 };
@@ -137,7 +141,37 @@ export const parseMacDisplaysOutput = (
   return { name, memoryTotalMiB, unified };
 };
 
+/**
+ * Parse macOS `vm_stat` output and return reclaimable/available memory in MiB
+ * (Pages free + Pages inactive + Pages speculative + Pages purgeable).
+ * On macOS `os.freemem()` excludes inactive and purgeable pages and underreports
+ * available memory dramatically. Returns null if `vm_stat` output cannot be parsed.
+ */
+export const parseMacVmStatOutput = (stdout: string): number | null => {
+  const pageSizeMatch = /page size of (\d+) bytes/i.exec(stdout);
+  if (!pageSizeMatch) return null;
+  const pageSize = Number(pageSizeMatch[1]);
+  if (!Number.isFinite(pageSize) || pageSize <= 0) return null;
+
+  const readPages = (label: string): number | null => {
+    const m = new RegExp(`^\\s*${label}:\\s*(\\d+)\\.?\\s*$`, "im").exec(stdout);
+    if (!m) return null;
+    const n = Number(m[1]);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  };
+
+  const free = readPages("Pages free");
+  const inactive = readPages("Pages inactive");
+  if (free === null && inactive === null) return null;
+  const speculative = readPages("Pages speculative") ?? 0;
+  const purgeable = readPages("Pages purgeable") ?? 0;
+  const totalPages = (free ?? 0) + (inactive ?? 0) + speculative + purgeable;
+  return Math.round((totalPages * pageSize) / MIB);
+};
+
 const unknownGpu = (): GpuFacts => ({
+  index: null,
+  gpuCount: null,
   name: null,
   memoryTotalMiB: null,
   memoryUsedMiB: null,
@@ -184,7 +218,7 @@ const probeGpu = async (
   exec: ProbeCommand,
   timeoutMs: number,
   sysTotalMiB: number | null,
-  sysFreeMiB: number | null,
+  macAvailableMiB: number | null,
 ): Promise<GpuFacts> => {
   if (platform === "darwin") {
     const brandRaw = await withTimeout(
@@ -194,15 +228,19 @@ const probeGpu = async (
     );
     const brand = brandRaw?.trim() || null;
     if (brand && /\bapple\b/i.test(brand)) {
+      const freeMiB =
+        macAvailableMiB !== null && sysTotalMiB !== null
+          ? Math.min(sysTotalMiB, macAvailableMiB)
+          : macAvailableMiB;
       const memUsed =
-        sysTotalMiB !== null && sysFreeMiB !== null
-          ? Math.max(0, sysTotalMiB - sysFreeMiB)
-          : null;
+        sysTotalMiB !== null && freeMiB !== null ? Math.max(0, sysTotalMiB - freeMiB) : null;
       return {
+        index: null,
+        gpuCount: 1,
         name: brand,
         memoryTotalMiB: sysTotalMiB,
         memoryUsedMiB: memUsed,
-        memoryFreeMiB: sysFreeMiB,
+        memoryFreeMiB: freeMiB,
         unified: true,
         source: "macos",
       };
@@ -216,20 +254,26 @@ const probeGpu = async (
       const parsed = parseMacDisplaysOutput(profilerRaw);
       if (parsed.name) {
         if (parsed.unified) {
+          const freeMiB =
+            macAvailableMiB !== null && sysTotalMiB !== null
+              ? Math.min(sysTotalMiB, macAvailableMiB)
+              : macAvailableMiB;
           const memUsed =
-            sysTotalMiB !== null && sysFreeMiB !== null
-              ? Math.max(0, sysTotalMiB - sysFreeMiB)
-              : null;
+            sysTotalMiB !== null && freeMiB !== null ? Math.max(0, sysTotalMiB - freeMiB) : null;
           return {
+            index: null,
+            gpuCount: 1,
             name: parsed.name,
             memoryTotalMiB: sysTotalMiB,
             memoryUsedMiB: memUsed,
-            memoryFreeMiB: sysFreeMiB,
+            memoryFreeMiB: freeMiB,
             unified: true,
             source: "macos",
           };
         }
         return {
+          index: null,
+          gpuCount: 1,
           name: parsed.name,
           memoryTotalMiB: parsed.memoryTotalMiB,
           memoryUsedMiB: null,
@@ -255,6 +299,8 @@ const probeGpu = async (
   const parsed = parseNvidiaSmiOutput(smiRaw);
   if (!parsed) return unknownGpu();
   return {
+    index: parsed.index,
+    gpuCount: parsed.gpuCount,
     name: parsed.name,
     memoryTotalMiB: parsed.memoryTotalMiB,
     memoryUsedMiB: parsed.memoryUsedMiB,
@@ -285,13 +331,15 @@ export const getMachineFacts = async (
     systemMemoryTotalMiB = null;
   }
 
-  try {
-    const freeBytes = deps?.freemem ? deps.freemem() : os.freemem();
-    if (Number.isFinite(freeBytes) && freeBytes >= 0) {
-      systemMemoryFreeMiB = Math.round(freeBytes / MIB);
+  if (platform !== "darwin") {
+    try {
+      const freeBytes = deps?.freemem ? deps.freemem() : os.freemem();
+      if (Number.isFinite(freeBytes) && freeBytes >= 0) {
+        systemMemoryFreeMiB = Math.round(freeBytes / MIB);
+      }
+    } catch {
+      systemMemoryFreeMiB = null;
     }
-  } catch {
-    systemMemoryFreeMiB = null;
   }
 
   try {
@@ -305,9 +353,23 @@ export const getMachineFacts = async (
     cpuCores = null;
   }
 
+  let macAvailableMiB: number | null = null;
+  if (platform === "darwin") {
+    const vmStatRaw = await withTimeout(exec("vm_stat", [], timeoutMs), timeoutMs, null);
+    if (vmStatRaw) {
+      const parsedMiB = parseMacVmStatOutput(vmStatRaw);
+      if (parsedMiB !== null) {
+        macAvailableMiB =
+          systemMemoryTotalMiB !== null ? Math.min(systemMemoryTotalMiB, parsedMiB) : parsedMiB;
+      }
+    }
+    // On macOS, os.freemem() omits inactive/purgeable pages; treat free memory as unknown if vm_stat fails.
+    systemMemoryFreeMiB = macAvailableMiB;
+  }
+
   const statfsFn = deps?.statfsFreeBytes ?? defaultStatfsFreeBytes;
   const [gpu, diskBytes] = await Promise.all([
-    probeGpu(platform, exec, timeoutMs, systemMemoryTotalMiB, systemMemoryFreeMiB),
+    probeGpu(platform, exec, timeoutMs, systemMemoryTotalMiB, macAvailableMiB),
     withTimeout(statfsFn(projectDir), timeoutMs, null),
   ]);
 
