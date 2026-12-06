@@ -379,22 +379,18 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     foot: s.foot,
   }));
 
-  const anchorTime = (a: Anchor, o: number): number => {
-    if (typeof motion.anchorTime === "function") return motion.anchorTime(a, o);
-    const stop = tl.stops[a[1]];
-    if (!stop) return Number.NaN;
-    return (a[0] === "arr" ? stop.arr : stop.dep) + o;
-  };
-
-  const leans = (blocking.LEANS ?? []).map((l) => {
-    const lt0 = anchorTime(l.a, l.o);
-    const lt1 = lt0 + l.inDur + l.hold + l.outDur;
-    const parts = ["lean"];
-    if (l.fwd) parts.push(`fwd ${l.fwd}`);
-    if (l.side) parts.push(`side ${l.side}`);
-    if (l.down) parts.push(`down ${l.down}`);
-    return { t0: lt0, t1: lt1, label: parts.join(" ") };
-  });
+  const leans =
+    typeof motion.anchorTime === "function"
+      ? (blocking.LEANS ?? []).map((l) => {
+          const lt0 = motion.anchorTime!(l.a, l.o);
+          const lt1 = lt0 + l.inDur + l.hold + l.outDur;
+          const parts = ["lean"];
+          if (l.fwd) parts.push(`fwd ${l.fwd}`);
+          if (l.side) parts.push(`side ${l.side}`);
+          if (l.down) parts.push(`down ${l.down}`);
+          return { t0: lt0, t1: lt1, label: parts.join(" ") };
+        })
+      : [];
 
   const effects = (fxState.FX_WINDOWS ?? []).map((w) => ({
     kind: w.kind,

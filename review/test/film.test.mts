@@ -23,6 +23,22 @@ const exportFilm = (projectDir: string, outFile?: string): FilmDoc => {
   return JSON.parse(readFileSync(file, "utf8")) as FilmDoc;
 };
 
+const cleanupTempProject = (dir: string): void => {
+  try {
+    removeTempProject(dir);
+  } catch (err) {
+    console.warn(`warning: failed to remove temp project ${dir}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+};
+
+const cleanupDir = (dir: string): void => {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch (err) {
+    console.warn(`warning: failed to remove temp dir ${dir}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+};
+
 test("export writes a film whose track equals the project's own export-track output", { skip: skipMsg }, () => {
   const tmp = mkdtempSync(join(tmpdir(), "review-film-track-"));
   try {
@@ -49,7 +65,7 @@ test("export writes a film whose track equals the project's own export-track out
       ["walk", "looks", "leans"],
     );
   } finally {
-    rmSync(tmp, { recursive: true, force: true });
+    cleanupDir(tmp);
   }
 });
 
@@ -60,7 +76,7 @@ test("film from a path with a space", { skip: skipMsg }, () => {
     const film = exportFilm(p);
     assert.equal(film.timeline.frames > 0, true);
   } finally {
-    removeTempProject(p);
+    cleanupTempProject(p);
   }
 });
 
@@ -75,30 +91,31 @@ test("older project: no fxState.ts, gfxItems.ts, portalState.ts", { skip: skipMs
       false,
     );
   } finally {
-    removeTempProject(p);
+    cleanupTempProject(p);
   }
 });
 
 test("the engine key ignores the walk and follows the lens", { skip: skipMsg }, () => {
   const p = tempProject(TEST_PROJECT!);
   try {
-    const k0 = exportFilm(p).engineKey;
+    const film0 = exportFilm(p);
     const blockingPath = join(p, "src", "blocking.ts");
     const orig = readFileSync(blockingPath, "utf8");
 
-    const withWalkEdit = orig.replace(/"o":\s*0\b/, '"o": 0.4');
+    const withWalkEdit = orig.replace(/("a":\s*\["dep",\s*1\],\s*"o":\s*)0\b/, "$10.8");
     assert.notEqual(withWalkEdit, orig, 'expected to modify a LOOKS "o" value in blocking.ts');
     writeFileSync(blockingPath, withWalkEdit, "utf8");
-    const k1 = exportFilm(p).engineKey;
-    assert.equal(k1, k0);
+    const film1 = exportFilm(p);
+    assert.notEqual(film1.track.checksum, film0.track.checksum);
+    assert.equal(film1.engineKey, film0.engineKey);
 
     const withLensEdit = withWalkEdit.replace(/export const LENS_HFOV\s*=\s*64\b/, "export const LENS_HFOV = 70");
     assert.notEqual(withLensEdit, withWalkEdit, "expected to modify LENS_HFOV from 64 to 70 in blocking.ts");
     writeFileSync(blockingPath, withLensEdit, "utf8");
-    const k2 = exportFilm(p).engineKey;
-    assert.notEqual(k2, k0);
+    const film2 = exportFilm(p);
+    assert.notEqual(film2.engineKey, film0.engineKey);
   } finally {
-    removeTempProject(p);
+    cleanupTempProject(p);
   }
 });
 
@@ -126,7 +143,7 @@ test("stale sound: a walk that no longer matches tools/out/timeline.json says so
     assert.equal(typeof staleSound, "string");
     assert.match(staleSound!, /earlier walk/);
   } finally {
-    removeTempProject(p);
+    cleanupTempProject(p);
   }
 });
 
@@ -140,6 +157,13 @@ test("a project that fails to build exits 1 and prints the error, and writes no 
     assert.match(res.stderr, /blocking\.ts/);
     assert.equal(existsSync(join(p, "review", "out", "film.json")), false);
   } finally {
-    removeTempProject(p);
+    cleanupTempProject(p);
   }
+});
+
+test("tempProject rejects drop entries into linked directories or outside the copy", { skip: skipMsg }, () => {
+  assert.throws(() => tempProject(TEST_PROJECT!, { drop: ["public/scene.ply"] }), /public/);
+  assert.throws(() => tempProject(TEST_PROJECT!, { drop: ["node_modules/three"] }), /node_modules/);
+  assert.throws(() => tempProject(TEST_PROJECT!, { drop: ["../outside.txt"] }), /escapes/);
+  assert.equal(existsSync(join(TEST_PROJECT!, "public", "scene.ply")), true);
 });

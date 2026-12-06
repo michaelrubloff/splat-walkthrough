@@ -10,7 +10,7 @@ import {
   unlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { NewNote } from "../src/notes.mts";
 
@@ -56,6 +56,25 @@ export const removeTempProject = (dir: string): void => {
   rmdirSync(dir);
 };
 
+const validateDrop = (dest: string, drop: string[]): string[] => {
+  const root = resolve(dest);
+  const targets: string[] = [];
+  for (const rel of drop) {
+    const target = resolve(root, rel);
+    const fromRoot = relative(root, target);
+    if (!fromRoot || fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) {
+      throw new Error(`tempProject: drop path escapes copy: ${rel}`);
+    }
+    const firstSeg = fromRoot.split(/[\\/]/)[0];
+    const key = process.platform === "win32" ? firstSeg.toLowerCase() : firstSeg;
+    if (LINK_DIRS.has(key)) {
+      throw new Error(`tempProject: drop cannot touch linked directory ${firstSeg}: ${rel}`);
+    }
+    targets.push(target);
+  }
+  return targets;
+};
+
 /**
  * Make a cheap working copy of a project: everything is copied except node_modules and public
  * (directory junctions to the original's) and out/, hyperframes/, tts/ and .venv* (left out).
@@ -81,6 +100,8 @@ export const tempProject = (
   }
 
   try {
+    const dropTargets = validateDrop(dest, opts?.drop ?? []);
+
     for (const entry of readdirSync(srcRoot, { withFileTypes: true })) {
       const name = entry.name;
       if (SKIP_DIRS.has(name) || name.startsWith(".venv")) continue;
@@ -97,8 +118,7 @@ export const tempProject = (
       }
     }
 
-    for (const rel of opts?.drop ?? []) {
-      const target = resolve(dest, rel);
+    for (const target of dropTargets) {
       if (existsSync(target)) removeTempProject(target);
     }
   } catch (err) {
