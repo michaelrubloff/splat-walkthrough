@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { existsSync, unlinkSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer, request as httpRequest } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import { createPageBuild } from "../src/build.mts";
 import { startServer } from "../src/server.mts";
@@ -45,16 +47,15 @@ test(
       assert.match(st.bundleHash, /^[0-9a-f]{64}$/);
       assert.equal(st.engineKey, film.engineKey);
       assert.equal(st.error, null);
-      assert.equal(
-        (await fetch(s.url + "/page.js")).headers.get("content-type"),
-        "text/javascript; charset=utf-8",
-      );
-      assert.equal(
-        (await fetch(s.url + "/page.css")).headers.get("content-type"),
-        "text/css; charset=utf-8",
-      );
+      const pageJs = await fetch(s.url + "/page.js");
+      assert.equal(pageJs.headers.get("content-type"), "text/javascript; charset=utf-8");
+      assert.equal(pageJs.headers.get("x-content-type-options"), "nosniff");
+      const pageCss = await fetch(s.url + "/page.css");
+      assert.equal(pageCss.headers.get("content-type"), "text/css; charset=utf-8");
+      assert.equal(pageCss.headers.get("x-content-type-options"), "nosniff");
       const head = await fetch(s.url + "/scan/scene.ply", { method: "HEAD" });
       assert.equal(head.status, 200);
+      assert.equal(head.headers.get("x-content-type-options"), "nosniff");
       assert.equal(Number(head.headers.get("content-length")) > 1e6, true);
       assert.equal((await fetch(s.url + "/scan/..%2Fpackage.json")).status, 404);
       assert.equal((await fetch(s.url + "/scan/sub/scene.ply")).status, 404);
@@ -77,6 +78,7 @@ test(
       const thumbRes = await fetch(s.url + "/thumbs/1.jpg");
       assert.equal(thumbRes.status, 200);
       assert.equal(thumbRes.headers.get("content-type"), "image/jpeg");
+      assert.equal(thumbRes.headers.get("x-content-type-options"), "nosniff");
       assert.deepEqual(Buffer.from(await thumbRes.arrayBuffer()), thumbBytes);
 
       const patched = (await (
@@ -141,6 +143,7 @@ test("media route honors Range requests", { skip: skipMsg }, async () => {
     });
     assert.equal(partial.status, 206);
     assert.equal(partial.headers.get("accept-ranges"), "bytes");
+    assert.equal(partial.headers.get("x-content-type-options"), "nosniff");
     assert.match(partial.headers.get("content-range") ?? "", /^bytes 0-31\/\d+$/);
     const buf = new Uint8Array(await partial.arrayBuffer());
     assert.equal(buf.byteLength, 32);
@@ -213,6 +216,238 @@ test(
         await b.dispose();
       }
     } finally {
+      cleanupTempProject(p);
+    }
+  },
+);
+
+const rawHttpRequest = (
+  port: number,
+  opts: { method: string; path: string; headers?: Record<string, string>; body?: string },
+): Promise<{ status: number; body: string }> =>
+  new Promise((res, rej) => {
+    const req = httpRequest(
+      {
+        hostname: "127.0.0.1",
+        port,
+        method: opts.method,
+        path: opts.path,
+        headers: opts.headers,
+      },
+      (response) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (c: Buffer) => chunks.push(c));
+        response.on("end", () => {
+          res({
+            status: response.statusCode ?? 0,
+            body: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      },
+    );
+    req.on("error", rej);
+    if (opts.body !== undefined) {
+      req.write(opts.body);
+    }
+    req.end();
+  });
+
+test(
+  "server rejects foreign Host, foreign Origin, and non-JSON content types",
+  { skip: skipMsg },
+  async () => {
+    const p = tempProject(TEST_PROJECT!, { name: "origin check" });
+    const s = await startServer({ projectDir: p, res: "preview", open: false });
+    const port = Number(new URL(s.url).port);
+    try {
+      const evilHost = await rawHttpRequest(port, {
+        method: "GET",
+        path: "/api/state",
+        headers: { Host: "evil.example" },
+      });
+      assert.equal(evilHost.status, 403);
+
+      const localhostOk = await rawHttpRequest(port, {
+        method: "GET",
+        path: "/api/state",
+        headers: { Host: `localhost:${port}` },
+      });
+      assert.equal(localhostOk.status, 200);
+
+      const evilOrigin = await fetch(s.url + "/api/notes", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://evil.example",
+        },
+        body: JSON.stringify({ note: SAMPLE_NOTE }),
+      });
+      assert.equal(evilOrigin.status, 403);
+
+      const badCt = await fetch(s.url + "/api/notes", {
+        method: "POST",
+        headers: { "content-type": "text/plain" },
+        body: JSON.stringify({ note: SAMPLE_NOTE }),
+      });
+      assert.equal(badCt.status, 415);
+
+      const notesAfter = (await (await fetch(s.url + "/api/notes")).json()) as { notes: unknown[] };
+      assert.equal(notesAfter.notes.length, 0);
+
+      const ownOrigin = await fetch(s.url + "/api/notes", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: s.url,
+        },
+        body: JSON.stringify({ note: SAMPLE_NOTE }),
+      });
+      assert.equal(ownOrigin.status, 201);
+
+      const evilDelete = await fetch(s.url + "/api/notes/1", {
+        method: "DELETE",
+        headers: { origin: "http://evil.example" },
+      });
+      assert.equal(evilDelete.status, 403);
+
+      const badPatchCt = await fetch(s.url + "/api/notes/1", {
+        method: "PATCH",
+        headers: { "content-type": "text/plain" },
+        body: JSON.stringify({ status: "done" }),
+      });
+      assert.equal(badPatchCt.status, 415);
+    } finally {
+      await s.close();
+      cleanupTempProject(p);
+    }
+  },
+);
+
+test(
+  "server validates POST and PATCH note bodies and enforces body size limits",
+  { skip: skipMsg },
+  async () => {
+    const p = tempProject(TEST_PROJECT!, { name: "note check" });
+    const s = await startServer({ projectDir: p, res: "preview", open: false });
+    try {
+      const noActive = { ...SAMPLE_NOTE } as Record<string, unknown>;
+      delete noActive.active;
+      const r1 = await fetch(s.url + "/api/notes", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ note: noActive }),
+      });
+      assert.equal(r1.status, 400);
+      const e1 = (await r1.json()) as { error: string };
+      assert.equal(e1.error.includes("\n"), false);
+      assert.match(e1.error, /active/);
+
+      const notJpeg = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64");
+      const r2 = await fetch(s.url + "/api/notes", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ note: SAMPLE_NOTE, thumb: notJpeg }),
+      });
+      assert.equal(r2.status, 400);
+      const e2 = (await r2.json()) as { error: string };
+      assert.equal(e2.error.includes("\n"), false);
+      assert.match(e2.error, /JPEG/i);
+
+      const notesEmpty = (await (await fetch(s.url + "/api/notes")).json()) as { notes: unknown[] };
+      assert.equal(notesEmpty.notes.length, 0);
+
+      const created = await fetch(s.url + "/api/notes", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ note: SAMPLE_NOTE }),
+      });
+      assert.equal(created.status, 201);
+
+      const badStatus = await fetch(s.url + "/api/notes/1", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ status: "x" }),
+      });
+      assert.equal(badStatus.status, 400);
+      const e3 = (await badStatus.json()) as { error: string };
+      assert.equal(e3.error.includes("\n"), false);
+      assert.match(e3.error, /status/);
+
+      const extraField = await fetch(s.url + "/api/notes/1", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: 99 }),
+      });
+      assert.equal(extraField.status, 400);
+
+      const bigPatch = await fetch(s.url + "/api/notes/1", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ reply: "a".repeat(70 * 1024) }),
+      });
+      assert.equal(bigPatch.status, 413);
+
+      const bigPost = await fetch(s.url + "/api/notes", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ note: SAMPLE_NOTE, thumb: "A".repeat(4 * 1024 * 1024 + 100) }),
+      });
+      assert.equal(bigPost.status, 413);
+    } finally {
+      await s.close();
+      cleanupTempProject(p);
+    }
+  },
+);
+
+test(
+  "a bundle that fails to build still serves GET / with the error in words and sets /api/state error",
+  { skip: skipMsg },
+  async () => {
+    const p = tempProject(TEST_PROJECT!, { name: "bad bundle" });
+    const phonePath = join(p, "src", "phone.ts");
+    writeFileSync(phonePath, `${readFileSync(phonePath, "utf8")}\nexport const BROKEN = ;\n`, "utf8");
+    const s = await startServer({ projectDir: p, res: "preview", open: false });
+    try {
+      const pageRes = await fetch(s.url + "/");
+      assert.equal(pageRes.status, 200);
+      const html = await pageRes.text();
+      assert.match(html, /id="error-banner" class="error-banner">/);
+      assert.match(html, /phone\.ts/);
+
+      const st = (await (await fetch(s.url + "/api/state")).json()) as {
+        bundleHash: string;
+        error: string | null;
+      };
+      assert.equal(st.bundleHash, "");
+      assert.equal(typeof st.error, "string");
+      assert.equal(st.error!.includes("\n"), false);
+      assert.match(st.error!, /phone\.ts/);
+    } finally {
+      await s.close();
+      cleanupTempProject(p);
+    }
+  },
+);
+
+test(
+  "review.mts exits 1 with a plain message when the port is already in use",
+  { skip: skipMsg },
+  async () => {
+    const p = tempProject(TEST_PROJECT!, { name: "port busy" });
+    const blocker = createHttpServer((_req, res) => {
+      res.end("busy");
+    });
+    await new Promise<void>((res) => blocker.listen(0, "127.0.0.1", () => res()));
+    const port = (blocker.address() as AddressInfo).port;
+    try {
+      const res = spawnSync(process.execPath, [REVIEW_CLI, p, "--no-open", "--port", String(port)], {
+        encoding: "utf8",
+      });
+      assert.equal(res.status, 1);
+      assert.equal(res.stderr.trim(), `port ${port} is in use: pass --port with another number`);
+    } finally {
+      await new Promise<void>((res) => blocker.close(() => res()));
       cleanupTempProject(p);
     }
   },

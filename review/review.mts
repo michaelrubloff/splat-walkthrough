@@ -230,6 +230,9 @@ try {
   if (cmd === "notes") {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`notes: ${msg.split(/\r?\n/)[0]}`);
+  } else if ((err as NodeJS.ErrnoException | null)?.code === "EADDRINUSE") {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(msg.split(/\r?\n/)[0]);
   } else {
     console.error(err instanceof Error ? (err.stack ?? err.message) : String(err));
   }

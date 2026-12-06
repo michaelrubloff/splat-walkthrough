@@ -9,11 +9,13 @@ export const LIVE_SORT_TRIES = 1;
 export type View = {
   drawLive: (frame: number, mode: Mode) => Promise<void>;
   drawExact: (frame: number, mode: Mode) => Promise<"exact" | "unsettled">;
+  canvasPng: () => Promise<string>;
   setFilm: (film: FilmDoc) => void;
   setBackground: (bg: Background | null) => void;
   pick: (frame: number, px: number, py: number) => { world: Vec3; u: number; v: number; y: number } | null;
   canvas: HTMLCanvasElement;
   gl: string;
+  softwareGpu: boolean;
 };
 
 export const createView = async (
@@ -99,6 +101,9 @@ export const createView = async (
         }
       }),
 
+    canvasPng: (): Promise<string> =>
+      enqueue(async () => engine.renderer.domElement.toDataURL("image/png")),
+
     setFilm: (nextFilm: FilmDoc): void => {
       currentFilm = nextFilm;
     },
@@ -112,5 +117,6 @@ export const createView = async (
 
     canvas: engine.renderer.domElement,
     gl: engine.glRenderer,
+    softwareGpu: engine.softwareGpu,
   };
 };

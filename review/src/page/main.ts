@@ -37,7 +37,7 @@ export type ReviewState = {
 type ReviewHook = {
   state: () => ReviewState;
   seek: (frame: number) => Promise<void>;
-  canvasPng: () => string;
+  canvasPng: () => Promise<string>;
   play: () => void;
   pause: () => Promise<void>;
   setLoop: (a: number, b: number) => void;
@@ -100,6 +100,7 @@ const elExact = document.getElementById("exact-badge");
 const elRes = document.getElementById("res-badge");
 const elStage = document.getElementById("stage");
 const elError = document.getElementById("error-banner");
+const elSoftwareNotice = document.getElementById("software-notice");
 const elAudio = document.getElementById("film-audio") as HTMLAudioElement | null;
 const elSoundHint = document.getElementById("sound-hint");
 
@@ -130,6 +131,7 @@ const transportButtons = [
 let film: FilmDoc | null = null;
 let view: View | null = null;
 let player: Player | null = null;
+let softwareRenderer = false;
 
 let canvasFrame = -1;
 let drawInFlight = false;
@@ -178,6 +180,21 @@ const getTimings = (): LiveTimings => {
 };
 
 const exactLabel = (status: ExactStatus): string => (status === "unsettled" ? "not settled" : status);
+
+const isSoftwareRenderer = (v: View): boolean =>
+  v.softwareGpu || /swiftshader|llvmpipe|software|basic render/i.test(v.gl);
+
+const resolvedExactStatus = (raw: "exact" | "unsettled"): ExactStatus =>
+  raw === "exact" && softwareRenderer ? "close" : raw;
+
+const oneLineError = (err: unknown): string => {
+  const raw = err instanceof Error ? err.message : String(err);
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !/^at\s/.test(line));
+  return lines[0] ?? "unknown error";
+};
 
 const playheadTime = (frame: number): number => {
   if (!film || film.timeline.fps <= 0) return 0;
@@ -343,7 +360,7 @@ const updateHud = (): void => {
 };
 
 const showError = (err: unknown): string => {
-  const msg = err instanceof Error ? err.message : String(err);
+  const msg = oneLineError(err);
   state.error = msg;
   state.ready = false;
   state.playing = false;
@@ -412,7 +429,7 @@ const runExactDraw = async (
   }
   drawInFlight = true;
   try {
-    const exact = await view.drawExact(target, mode);
+    const exact = resolvedExactStatus(await view.drawExact(target, mode));
     canvasFrame = target;
     if (!state.playing && !pendingExact) {
       state.frame = target;
@@ -554,7 +571,8 @@ const pausePlayback = async (): Promise<void> => {
   stopAudio();
   updateHud();
   scheduleFpsReset();
-  if (!drawInFlight && !pendingExact && canvasFrame === ps.frame && state.exact === "exact") {
+  const settledStatus: ExactStatus = softwareRenderer ? "close" : "exact";
+  if (!drawInFlight && !pendingExact && canvasFrame === ps.frame && state.exact === settledStatus) {
     return;
   }
   await requestExact(ps.frame);
@@ -829,8 +847,12 @@ const init = async (): Promise<void> => {
 
   view = await createView(elStage, film, cfg.size);
   state.gl = view.gl;
+  softwareRenderer = isSoftwareRenderer(view);
+  if (elSoftwareNotice) {
+    elSoftwareNotice.hidden = !softwareRenderer;
+  }
 
-  const exact = await view.drawExact(0, mode);
+  const exact = resolvedExactStatus(await view.drawExact(0, mode));
   // Read one pixel to force shader compilation and pipeline flush during startup.
   const gl = view.canvas.getContext("webgl2") ?? view.canvas.getContext("webgl");
   gl?.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
@@ -859,11 +881,21 @@ W.__review = {
     await initPromise;
     await seekTo(frame);
   },
-  canvasPng: (): string => {
-    if (!view) {
-      throw new Error(state.error ?? "review view is not ready");
+  canvasPng: async (): Promise<string> => {
+    await initPromise;
+    if (state.error) {
+      throw new Error(state.error);
     }
-    return view.canvas.toDataURL("image/png");
+    if (!view) {
+      throw new Error("review view is not ready");
+    }
+    if (pendingExact) {
+      await new Promise<void>((resolve, reject) => {
+        pendingExact!.resolvers.push(resolve);
+        pendingExact!.rejectors.push(reject);
+      });
+    }
+    return view.canvasPng();
   },
   play: (): void => {
     startPlay(false);

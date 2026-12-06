@@ -7,7 +7,15 @@ import { extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { parseShape, shapeSize } from "../../core/src/shape.ts";
 import { createPageBuild, type PageBuild } from "./build.mts";
 import type { FilmDoc } from "./film-types.ts";
-import { addNote, deleteNote, loadNotes, updateNote, type NewNote, type Note } from "./notes.mts";
+import {
+  addNote,
+  checkNewNote,
+  checkNotePatch,
+  checkNoteThumb,
+  deleteNote,
+  loadNotes,
+  updateNote,
+} from "./notes.mts";
 
 export type ServerOptions = {
   projectDir: string;
@@ -16,11 +24,19 @@ export type ServerOptions = {
   open: boolean;
 };
 
+type EsbuildErrorLike = {
+  errors?: Array<{
+    text?: unknown;
+    location?: { file?: unknown; line?: unknown; column?: unknown } | null;
+  }>;
+};
+
 const reviewDir = resolve(import.meta.dirname, "..");
 const reviewCli = resolve(reviewDir, "review.mts");
 const pageDir = resolve(import.meta.dirname, "page");
 const SAFE_PUBLIC_NAME = /^[\w .-]+$/;
-const MAX_BODY_BYTES = 20 * 1024 * 1024;
+const MAX_POST_BYTES = 4 * 1024 * 1024;
+const MAX_PATCH_BYTES = 64 * 1024;
 
 const MIME_BY_EXT: Record<string, string> = {
   ".ply": "application/octet-stream",
@@ -43,6 +59,48 @@ const MIME_BY_EXT: Record<string, string> = {
 const contentTypeFor = (filePath: string): string =>
   MIME_BY_EXT[extname(filePath).toLowerCase()] ?? "application/octet-stream";
 
+const firstNonStackLine = (text: string): string => {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !/^at\s/.test(line));
+  return lines[0] ?? "unknown error";
+};
+
+const oneLineError = (err: unknown): string => {
+  if (typeof err === "object" && err !== null && "errors" in err) {
+    const list = (err as EsbuildErrorLike).errors;
+    if (Array.isArray(list) && list.length > 0) {
+      const first = list[0];
+      const text = firstNonStackLine(typeof first?.text === "string" ? first.text : "build failed");
+      const loc = first?.location;
+      if (loc && typeof loc.file === "string" && loc.file.length > 0) {
+        const lineCol =
+          typeof loc.line === "number"
+            ? typeof loc.column === "number"
+              ? `:${loc.line}:${loc.column}`
+              : `:${loc.line}`
+            : "";
+        return `${loc.file}${lineCol}: ${text}`;
+      }
+      return text;
+    }
+  }
+  const raw = err instanceof Error ? err.message : String(err);
+  return firstNonStackLine(raw);
+};
+
+const escapeHtml = (text: string): string =>
+  text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+
+const escapeScriptJson = (value: unknown): string =>
+  JSON.stringify(value).replaceAll("<", "\\u003c");
+
 const runExportChild = (projectDir: string): Promise<{ film: FilmDoc; json: Buffer }> =>
   new Promise((res, rej) => {
     const child = spawn(process.execPath, [reviewCli, "export", projectDir], {
@@ -55,7 +113,7 @@ const runExportChild = (projectDir: string): Promise<{ film: FilmDoc; json: Buff
     child.on("error", rej);
     child.on("close", (code) => {
       if (code !== 0) {
-        const msg = stderr.trim() || `review.mts export exited with code ${code}`;
+        const msg = firstNonStackLine(stderr) || `review.mts export exited with code ${code}`;
         rej(new Error(msg));
         return;
       }
@@ -103,20 +161,39 @@ const sendNotFound = (res: ServerResponse): void => {
   res.end(body);
 };
 
-const readBody = (req: IncomingMessage): Promise<string> =>
+type BodyReadResult = { ok: true; text: string } | { ok: false; status: 413; error: string };
+
+const readBody = (req: IncomingMessage, maxBytes: number): Promise<BodyReadResult> =>
   new Promise((res, rej) => {
+    const contentLengthHeader = req.headers["content-length"];
+    if (typeof contentLengthHeader === "string") {
+      const declared = Number(contentLengthHeader);
+      if (Number.isFinite(declared) && declared > maxBytes) {
+        req.resume();
+        res({ ok: false, status: 413, error: "request body is too large" });
+        return;
+      }
+    }
     const chunks: Buffer[] = [];
     let total = 0;
+    let tooLarge = false;
     req.on("data", (chunk: Buffer) => {
+      if (tooLarge) return;
       total += chunk.byteLength;
-      if (total > MAX_BODY_BYTES) {
-        req.destroy();
-        rej(new Error("request body is too large"));
+      if (total > maxBytes) {
+        tooLarge = true;
+        chunks.length = 0;
         return;
       }
       chunks.push(chunk);
     });
-    req.on("end", () => res(Buffer.concat(chunks).toString("utf8")));
+    req.on("end", () => {
+      if (tooLarge) {
+        res({ ok: false, status: 413, error: "request body is too large" });
+        return;
+      }
+      res({ ok: true, text: Buffer.concat(chunks).toString("utf8") });
+    });
     req.on("error", rej);
   });
 
@@ -190,6 +267,7 @@ const streamFile = async (
       res.writeHead(416, {
         "content-range": `bytes */${size}`,
         "accept-ranges": "bytes",
+        "x-content-type-options": "nosniff",
       });
       res.end();
       return;
@@ -201,6 +279,7 @@ const streamFile = async (
       "content-length": String(len),
       "content-range": `bytes ${start}-${end}/${size}`,
       "accept-ranges": "bytes",
+      "x-content-type-options": "nosniff",
     });
     if (headOnly) {
       res.end();
@@ -220,6 +299,7 @@ const streamFile = async (
     "content-type": contentType,
     "content-length": String(size),
     "accept-ranges": "bytes",
+    "x-content-type-options": "nosniff",
   });
   if (headOnly) {
     res.end();
@@ -238,6 +318,70 @@ const parseNoteIdSegment = (raw: string): number | null => {
   if (!/^\d+$/.test(raw)) return null;
   const id = Number(raw);
   return Number.isSafeInteger(id) && id >= 1 ? id : null;
+};
+
+const isJsonContentType = (header: string | undefined): boolean => {
+  if (!header) return false;
+  return header.split(";")[0].trim().toLowerCase() === "application/json";
+};
+
+const renderIndexHtml = (
+  template: string,
+  opts: {
+    res: "preview" | "1080p";
+    size: [number, number];
+    engineKey: string;
+    bundleError: string | null;
+  },
+): string => {
+  const configScript = `window.__REVIEW__ = ${escapeScriptJson({ res: opts.res, size: opts.size })};`;
+  let html = template.replace("/*__REVIEW_CONFIG__*/", configScript);
+  if (opts.bundleError !== null) {
+    const escaped = escapeHtml(opts.bundleError);
+    html = html
+      .replace(
+        '<span id="exact-badge" class="badge" data-status="loading">loading</span>',
+        '<span id="exact-badge" class="badge" data-status="error">error</span>',
+      )
+      .replace(
+        '<pre id="error-banner" class="error-banner" hidden></pre>',
+        `<pre id="error-banner" class="error-banner">${escaped}</pre>`,
+      )
+      .replace(
+        '<script src="page.js"></script>',
+        `<script>
+      (function () {
+        var reloads = 1;
+        try {
+          var key = "splat-review-reloads";
+          var prev = Number(window.sessionStorage.getItem(key) || "0");
+          reloads = Number.isFinite(prev) && prev >= 0 ? prev + 1 : 1;
+          window.sessionStorage.setItem(key, String(reloads));
+        } catch (e) {}
+        var err = ${escapeScriptJson(opts.bundleError)};
+        var st = {
+          ready: false,
+          frame: 0,
+          exact: "live",
+          playing: false,
+          fpsLive: 0,
+          loop: null,
+          engineKey: ${escapeScriptJson(opts.engineKey)},
+          bundleHash: "",
+          error: err,
+          reloads: reloads,
+          gl: ""
+        };
+        window.__review = {
+          state: function () { return Object.assign({}, st); },
+          seek: function () { return Promise.reject(new Error(err)); },
+          canvasPng: function () { return Promise.reject(new Error(err)); }
+        };
+      })();
+    </script>`,
+      );
+  }
+  return html;
 };
 
 export const startServer = async (
@@ -261,22 +405,52 @@ export const startServer = async (
     film = exported.film;
     filmJson = exported.json;
   } catch (err) {
-    error = err instanceof Error ? err.message : String(err);
+    error = oneLineError(err);
   }
 
   try {
     pageBuild = await createPageBuild(root);
     bundle = await pageBuild.rebuild();
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    error = error ? `${error}\n${msg}` : msg;
+    const msg = oneLineError(err);
+    error = error ?? msg;
   }
 
   const indexTemplate = readFileSync(resolve(pageDir, "index.html"), "utf8");
   const styleCss = readFileSync(resolve(pageDir, "style.css"));
 
+  let boundPort = 0;
+
+  const isAllowedHost = (hostHeader: string | undefined): boolean => {
+    if (!hostHeader) return false;
+    const host = hostHeader.trim().toLowerCase();
+    return host === `127.0.0.1:${boundPort}` || host === `localhost:${boundPort}`;
+  };
+
+  const isAllowedOrigin = (originHeader: string | undefined): boolean => {
+    if (originHeader === undefined) return true;
+    const origin = originHeader.trim().toLowerCase();
+    return origin === `http://127.0.0.1:${boundPort}` || origin === `http://localhost:${boundPort}`;
+  };
+
   const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const method = req.method ?? "GET";
+
+    if (!isAllowedHost(req.headers.host)) {
+      sendJson(res, 403, { error: "forbidden host" });
+      return;
+    }
+
+    if ((method === "POST" || method === "PATCH" || method === "DELETE") && !isAllowedOrigin(req.headers.origin)) {
+      sendJson(res, 403, { error: "forbidden origin" });
+      return;
+    }
+
+    if ((method === "POST" || method === "PATCH") && !isJsonContentType(req.headers["content-type"])) {
+      sendJson(res, 415, { error: "content type must be application/json" });
+      return;
+    }
+
     let pathname: string;
     try {
       pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
@@ -288,12 +462,20 @@ export const startServer = async (
     if ((method === "GET" || method === "HEAD") && pathname === "/") {
       const shape = parseShape(film?.track.shape);
       const size = shapeSize(shape, o.res);
-      const configScript = `window.__REVIEW__ = ${JSON.stringify({ res: o.res, size })};`;
-      const html = Buffer.from(indexTemplate.replace("/*__REVIEW_CONFIG__*/", configScript), "utf8");
+      const html = Buffer.from(
+        renderIndexHtml(indexTemplate, {
+          res: o.res,
+          size,
+          engineKey: film ? film.engineKey : "",
+          bundleError: bundle ? null : (error ?? "page bundle is not available"),
+        }),
+        "utf8",
+      );
       res.writeHead(200, {
         "content-type": "text/html; charset=utf-8",
         "content-length": String(html.byteLength),
         "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
       });
       res.end(method === "HEAD" ? undefined : html);
       return;
@@ -308,6 +490,7 @@ export const startServer = async (
         "content-type": "text/javascript; charset=utf-8",
         "content-length": String(bundle.js.byteLength),
         "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
       });
       res.end(method === "HEAD" ? undefined : Buffer.from(bundle.js));
       return;
@@ -318,6 +501,7 @@ export const startServer = async (
         "content-type": "text/css; charset=utf-8",
         "content-length": String(styleCss.byteLength),
         "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
       });
       res.end(method === "HEAD" ? undefined : styleCss);
       return;
@@ -370,33 +554,43 @@ export const startServer = async (
       try {
         sendJson(res, 200, { notes: loadNotes(root) });
       } catch (err) {
-        sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+        sendJson(res, 500, { error: oneLineError(err) });
       }
       return;
     }
 
     if (method === "POST" && pathname === "/api/notes") {
-      let body: { note?: NewNote; thumb?: unknown };
+      const rawBody = await readBody(req, MAX_POST_BYTES);
+      if (!rawBody.ok) {
+        sendJson(res, rawBody.status, { error: rawBody.error });
+        return;
+      }
+      let parsed: unknown;
       try {
-        body = JSON.parse(await readBody(req)) as { note?: NewNote; thumb?: unknown };
+        parsed = JSON.parse(rawBody.text);
       } catch (err) {
-        sendJson(res, 400, { error: err instanceof Error ? err.message : "invalid JSON body" });
+        sendJson(res, 400, { error: oneLineError(err) });
         return;
       }
-      if (!body || typeof body.note !== "object" || body.note === null) {
-        sendJson(res, 400, { error: "request body must include note" });
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        sendJson(res, 400, { error: "request body must be an object" });
         return;
       }
+      const record = parsed as Record<string, unknown>;
+      let note;
       let thumbBytes: Uint8Array | undefined;
-      if (typeof body.thumb === "string" && body.thumb.length > 0) {
-        const raw = body.thumb.replace(/^data:[^;]+;base64,/, "");
-        thumbBytes = new Uint8Array(Buffer.from(raw, "base64"));
+      try {
+        note = checkNewNote(record.note);
+        thumbBytes = checkNoteThumb(record.thumb);
+      } catch (err) {
+        sendJson(res, 400, { error: oneLineError(err) });
+        return;
       }
       try {
-        const created = addNote(root, body.note, thumbBytes);
+        const created = addNote(root, note, thumbBytes);
         sendJson(res, 201, created);
       } catch (err) {
-        sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+        sendJson(res, 500, { error: oneLineError(err) });
       }
       return;
     }
@@ -408,17 +602,29 @@ export const startServer = async (
         return;
       }
       if (method === "PATCH") {
-        let patch: Partial<Pick<Note, "text" | "status" | "reply">>;
+        const rawBody = await readBody(req, MAX_PATCH_BYTES);
+        if (!rawBody.ok) {
+          sendJson(res, rawBody.status, { error: rawBody.error });
+          return;
+        }
+        let parsed: unknown;
         try {
-          patch = JSON.parse(await readBody(req)) as Partial<Pick<Note, "text" | "status" | "reply">>;
+          parsed = JSON.parse(rawBody.text);
         } catch (err) {
-          sendJson(res, 400, { error: err instanceof Error ? err.message : "invalid JSON body" });
+          sendJson(res, 400, { error: oneLineError(err) });
+          return;
+        }
+        let patch;
+        try {
+          patch = checkNotePatch(parsed);
+        } catch (err) {
+          sendJson(res, 400, { error: oneLineError(err) });
           return;
         }
         try {
           sendJson(res, 200, updateNote(root, id, patch));
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
+          const msg = oneLineError(err);
           sendJson(res, msg === `no note ${id}` ? 404 : 500, { error: msg });
         }
         return;
@@ -428,7 +634,7 @@ export const startServer = async (
         res.writeHead(204);
         res.end();
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = oneLineError(err);
         sendJson(res, msg === `no note ${id}` ? 404 : 500, { error: msg });
       }
       return;
@@ -452,20 +658,31 @@ export const startServer = async (
   const server = createServer((req, res) => {
     void handleRequest(req, res).catch((err) => {
       if (!res.headersSent) {
-        sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+        sendJson(res, 500, { error: oneLineError(err) });
       } else {
         res.end();
       }
     });
   });
 
-  await new Promise<void>((res, rej) => {
-    server.once("error", rej);
-    server.listen(o.port ?? 0, "127.0.0.1", () => {
-      server.removeListener("error", rej);
-      res();
+  try {
+    await new Promise<void>((res, rej) => {
+      server.once("error", rej);
+      server.listen(o.port ?? 0, "127.0.0.1", () => {
+        server.removeListener("error", rej);
+        res();
+      });
     });
-  });
+  } catch (err) {
+    await pageBuild?.dispose();
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === "EADDRINUSE" && o.port !== undefined) {
+      const wrapped = new Error(`port ${o.port} is in use: pass --port with another number`);
+      (wrapped as NodeJS.ErrnoException).code = "EADDRINUSE";
+      throw wrapped;
+    }
+    throw err;
+  }
 
   const addr = server.address() as AddressInfo | null;
   if (!addr || typeof addr === "string") {
@@ -473,6 +690,7 @@ export const startServer = async (
     server.close();
     throw new Error("could not determine listening port");
   }
+  boundPort = addr.port;
   const url = `http://127.0.0.1:${addr.port}`;
 
   if (o.open) {

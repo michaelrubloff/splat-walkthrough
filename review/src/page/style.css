@@ -194,3 +194,17 @@ body {
   color: #f5c96b;
   font-size: 12px;
 }
+
+.software-notice {
+  flex: 0 0 auto;
+  padding: 6px 14px;
+  background: #3f3118;
+  border-bottom: 1px solid #6b5224;
+  color: #f5c96b;
+  font-size: 12px;
+  text-align: center;
+}
+
+.software-notice[hidden] {
+  display: none;
+}

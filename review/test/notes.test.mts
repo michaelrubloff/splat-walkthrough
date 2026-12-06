@@ -7,6 +7,9 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   addNote,
+  checkNewNote,
+  checkNotePatch,
+  checkNoteThumb,
   deleteNote,
   formatNotes,
   loadNotes,
@@ -306,6 +309,27 @@ test("review.mts notes CLI: lists notes when the film does not build", () => {
   } finally {
     rmSync(d, { recursive: true, force: true });
   }
+});
+
+test("checkNewNote, checkNoteThumb and checkNotePatch validate inputs", () => {
+  const ok = checkNewNote(n);
+  assert.equal(ok.frame, n.frame);
+  assert.throws(() => checkNewNote({ ...n, text: "a".repeat(4001) }), /4000/);
+  assert.throws(() => checkNewNote({ ...n, t: Number.NaN }), /finite/);
+  const missingActive = { ...n } as Record<string, unknown>;
+  delete missingActive.active;
+  assert.throws(() => checkNewNote(missingActive), /active/);
+  assert.throws(() => checkNewNote({ ...n, background: { color: [1, 2] } }), /background/);
+
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  assert.deepEqual(checkNoteThumb(jpeg.toString("base64")), new Uint8Array(jpeg));
+  assert.equal(checkNoteThumb(undefined), undefined);
+  assert.throws(() => checkNoteThumb(Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64")), /JPEG/i);
+  assert.throws(() => checkNoteThumb(""), /JPEG/i);
+
+  assert.deepEqual(checkNotePatch({ status: "done", reply: null }), { status: "done", reply: null });
+  assert.throws(() => checkNotePatch({ status: "x" }), /status/);
+  assert.throws(() => checkNotePatch({ made: "2026-01-01" }), /unknown patch field/);
 });
 
 test("review.mts notes CLI: prints formatted notes with film length", { skip: skipMsg }, () => {
