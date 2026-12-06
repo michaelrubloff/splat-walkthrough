@@ -78,7 +78,7 @@ export type RenderPlan = {
 };
 
 export type RenderState =
-  | { status: "idle" }
+  | { status: "idle"; warning?: string }
   | {
       status: "running";
       choice: RenderChoiceId;

@@ -225,6 +225,7 @@ const runServe = async (rest: string[]): Promise<void> => {
   const shutdown = (exitCode: number): void => {
     if (closing) return;
     closing = true;
+    setTimeout(() => process.exit(exitCode), 10_000).unref();
     void server.close().finally(() => process.exit(exitCode));
   };
   process.on("SIGINT", () => shutdown(0));

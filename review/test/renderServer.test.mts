@@ -889,8 +889,26 @@ test(
       windowsHide: true,
     });
 
-    const { parentPid, childPid } = await new Promise<{ parentPid: number; childPid: number }>(
-      (res, rej) => {
+    let parentPid: number | null = parent.pid ?? null;
+    let childPid: number | null = null;
+    const forceCleanupPid = (pid: number | null): void => {
+      if (!pid || pid <= 0) return;
+      if (process.platform !== "win32") {
+        try {
+          process.kill(-pid, "SIGKILL");
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // ignore
+      }
+    };
+
+    try {
+      const pids = await new Promise<{ parentPid: number; childPid: number }>((res, rej) => {
         let out = "";
         const timer = setTimeout(() => rej(new Error("timed out waiting for child PIDs")), 10_000);
         parent.stdout.setEncoding("utf8");
@@ -906,21 +924,126 @@ test(
           clearTimeout(timer);
           rej(err);
         });
-      },
-    );
+      });
+      parentPid = pids.parentPid;
+      childPid = pids.childPid;
 
-    assert.equal(isPidAlive(parentPid), true);
-    assert.equal(isPidAlive(childPid), true);
+      assert.equal(isPidAlive(parentPid), true);
+      assert.equal(isPidAlive(childPid), true);
 
-    await killProcessTree(parent, { graceMs: 250 });
+      await killProcessTree(parent, { graceMs: 250 });
 
-    // Poll briefly for OS process table cleanup
-    const deadline = Date.now() + 5_000;
-    while (Date.now() < deadline && (isPidAlive(parentPid) || isPidAlive(childPid))) {
-      await new Promise((r) => setTimeout(r, 50));
+      // Poll briefly for OS process table cleanup
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline && (isPidAlive(parentPid) || isPidAlive(childPid))) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+
+      assert.equal(isPidAlive(parentPid), false, `parent pid ${parentPid} should be dead`);
+      assert.equal(isPidAlive(childPid), false, `child pid ${childPid} should be dead`);
+    } finally {
+      parent.stdout?.destroy();
+      forceCleanupPid(childPid);
+      forceCleanupPid(parentPid);
     }
+  },
+);
 
-    assert.equal(isPidAlive(parentPid), false, `parent pid ${parentPid} should be dead`);
-    assert.equal(isPidAlive(childPid), false, `child pid ${childPid} should be dead`);
+test(
+  "cancel finalizes on exit even if close never arrives, and gives up with a warning after cancelTimeoutMs",
+  TEST_TIMEOUT,
+  async () => {
+    const { dir, exportCommand } = makeMinimalProject({ engine: "remotion" });
+    const spawned: FakeChild[] = [];
+    let mode: "exit-only" | "hung" = "exit-only";
+    const s = await startServer({
+      projectDir: dir,
+      res: "preview",
+      open: false,
+      exportCommand,
+      renderDeps: {
+        getMachineFacts: async () => GOOD_MACHINE,
+        sampleGpuUsedMiB: async () => null,
+        exitFinalizeDelayMs: 25,
+        cancelTimeoutMs: 80,
+        spawn: () => {
+          const child = createFakeChild(66000 + spawned.length);
+          spawned.push(child);
+          return child as unknown as ChildProcess;
+        },
+        killProcessTree: async (child) => {
+          if (mode === "exit-only") {
+            // Simulate a grandchild holding stdio open: `exit` fires, `close` never does.
+            setTimeout(() => child.emit("exit", 1), 15);
+          }
+          // In "hung" mode, neither `exit` nor `close` ever fires.
+        },
+      },
+    });
+
+    let sse: SseStream | null = null;
+    try {
+      sse = await connectSse(s.url + "/api/events");
+
+      // Case 1: `exit` without `close` still finalizes to clean idle
+      const start1 = await fetchT(s.url + "/api/render", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ choice: "preview" }),
+      });
+      assert.equal(start1.status, 202);
+      const partial1 = resolve(dir, "review", "out", "preview_v1.mp4");
+      writeFileSync(partial1, "partial-1");
+
+      const idle1Promise = sse.next(
+        (ev) => ev.type === "render" && (ev.state as RenderState).status === "idle",
+      );
+      const cancel1 = await fetchT(s.url + "/api/render", {
+        method: "DELETE",
+      });
+      assert.equal(cancel1.status, 200);
+      const idle1 = (await idle1Promise).state as Extract<RenderState, { status: "idle" }>;
+      assert.equal(idle1.status, "idle");
+      assert.equal(idle1.warning, undefined);
+      assert.equal(existsSync(partial1), false);
+
+      // Case 2: neither `exit` nor `close` fires -> cancelTimeoutMs forces idle with warning
+      mode = "hung";
+      const start2 = await fetchT(s.url + "/api/render", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ choice: "preview" }),
+      });
+      assert.equal(start2.status, 202);
+      const partial2 = resolve(dir, "review", "out", "preview_v1.mp4");
+      writeFileSync(partial2, "partial-2");
+
+      const idle2Promise = sse.next(
+        (ev) => ev.type === "render" && (ev.state as RenderState).status === "idle",
+      );
+      const cancel2 = await fetchT(s.url + "/api/render", {
+        method: "DELETE",
+      });
+      assert.equal(cancel2.status, 200);
+      const idle2 = (await idle2Promise).state as Extract<RenderState, { status: "idle" }>;
+      assert.equal(idle2.status, "idle");
+      assert.ok(idle2.warning && /still be running/i.test(idle2.warning), `unexpected warning: ${idle2.warning}`);
+      assert.equal(existsSync(partial2), false);
+
+      // Dismiss clears the idle warning
+      const dismissRes = await fetchT(s.url + "/api/render/dismiss", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      assert.equal(dismissRes.status, 200);
+      const dismissed = (await dismissRes.json()) as Extract<RenderState, { status: "idle" }>;
+      assert.equal(dismissed.status, "idle");
+      assert.equal(dismissed.warning, undefined);
+    } finally {
+      sse?.close();
+      await s.close();
+      rmSync(resolve(dir, ".."), { recursive: true, force: true });
+    }
   },
 );

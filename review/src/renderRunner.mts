@@ -28,6 +28,8 @@ const GPU_SAMPLE_INTERVAL_MS = 2000;
 const HF_LOG_POLL_MS = 500;
 const PROGRESS_EMIT_MIN_MS = 200;
 const CANCEL_WAIT_MS = 5000;
+const CANCEL_FORCE_TIMEOUT_MS = 15_000;
+const EXIT_FINALIZE_DELAY_MS = 500;
 const POSIX_TERM_GRACE_MS = 2500;
 const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]/g;
 // Characters that cmd.exe interprets as command separators, pipes, redirection, escapes, or env expansion.
@@ -164,6 +166,8 @@ export type RenderRunnerDeps = {
   gpuSampleIntervalMs?: number;
   hfLogPollMs?: number;
   cancelWaitMs?: number;
+  cancelTimeoutMs?: number;
+  exitFinalizeDelayMs?: number;
   now?: () => number;
   platform?: string;
 };
@@ -399,6 +403,8 @@ export const createRenderRunner = (
   const gpuIntervalMs = deps?.gpuSampleIntervalMs ?? GPU_SAMPLE_INTERVAL_MS;
   const hfPollMs = deps?.hfLogPollMs ?? HF_LOG_POLL_MS;
   const cancelWaitMs = deps?.cancelWaitMs ?? CANCEL_WAIT_MS;
+  const cancelTimeoutMs = deps?.cancelTimeoutMs ?? CANCEL_FORCE_TIMEOUT_MS;
+  const exitFinalizeDelayMs = deps?.exitFinalizeDelayMs ?? EXIT_FINALIZE_DELAY_MS;
   const nowFn = deps?.now ?? (() => Date.now());
   const platform = deps?.platform ?? process.platform;
 
@@ -425,6 +431,8 @@ export const createRenderRunner = (
     lastEmitMs: number;
     lastEmittedFrame: number;
     progressTimer: ReturnType<typeof setTimeout> | null;
+    exitTimer: ReturnType<typeof setTimeout> | null;
+    cancelForceTimer: ReturnType<typeof setTimeout> | null;
     baselineGpuMiB: number | null;
     peakGpuDeltaMiB: number | null;
     gpuTimer: ReturnType<typeof setInterval> | null;
@@ -532,6 +540,14 @@ export const createRenderRunner = (
     if (job.progressTimer !== null) {
       clearTimeout(job.progressTimer);
       job.progressTimer = null;
+    }
+    if (job.exitTimer !== null) {
+      clearTimeout(job.exitTimer);
+      job.exitTimer = null;
+    }
+    if (job.cancelForceTimer !== null) {
+      clearTimeout(job.cancelForceTimer);
+      job.cancelForceTimer = null;
     }
     if (job.gpuTimer !== null) {
       clearInterval(job.gpuTimer);
@@ -732,6 +748,8 @@ export const createRenderRunner = (
         lastEmitMs: startedAtMs,
         lastEmittedFrame: 0,
         progressTimer: null,
+        exitTimer: null,
+        cancelForceTimer: null,
         baselineGpuMiB,
         peakGpuDeltaMiB: null,
         gpuTimer: null,
@@ -891,6 +909,17 @@ export const createRenderRunner = (
       };
 
       child.once("error", (err) => finalize(null, err));
+      child.once("exit", (code) => {
+        if (settled) return;
+        // If a grandchild inherited stdout/stderr pipes, `close` may never arrive after `exit`.
+        // Wait briefly for `close` to drain remaining output, then finalize on `exit`.
+        if (job.exitTimer !== null) clearTimeout(job.exitTimer);
+        job.exitTimer = setTimeout(() => {
+          job.exitTimer = null;
+          finalize(code);
+        }, exitFinalizeDelayMs);
+        job.exitTimer.unref();
+      });
       child.once("close", (code) => finalize(code));
 
       const runningState = computeRunningState(job);
@@ -921,13 +950,28 @@ export const createRenderRunner = (
     }
     job.canceling = true;
     broadcast(computeRunningState(job));
+    if (job.cancelForceTimer === null && cancelTimeoutMs > 0) {
+      job.cancelForceTimer = setTimeout(() => {
+        job.cancelForceTimer = null;
+        if (active !== job) return;
+        stopJobTimers(job);
+        active = null;
+        cleanupPartialOutputs(job.absOutPath);
+        broadcast({
+          status: "idle",
+          warning: "The render was canceled, but some background processes may still be running.",
+        });
+        job.resolveDone();
+      }, cancelTimeoutMs);
+      job.cancelForceTimer.unref();
+    }
     await killTreeFn(job.child);
     await Promise.race([
       job.donePromise,
       new Promise<void>((res) => setTimeout(res, cancelWaitMs).unref()),
     ]);
-    // Keep `active` (with `canceling: true`) until the child's close event actually runs finalize(),
-    // so a second render cannot start beside processes that have not exited yet.
+    // Keep `active` (with `canceling: true`) until `close`/`exit` runs finalize() or the
+    // cancel timeout fires, so a second render cannot start beside a still-exiting tree.
     return getState();
   };
 
@@ -939,7 +983,11 @@ export const createRenderRunner = (
         error: "Cannot clear render status while a render is running.",
       };
     }
-    if (currentState.status === "done" || currentState.status === "failed") {
+    if (
+      currentState.status === "done" ||
+      currentState.status === "failed" ||
+      (currentState.status === "idle" && currentState.warning)
+    ) {
       broadcast({ status: "idle" });
     }
     return { ok: true, state: getState() };
