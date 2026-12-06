@@ -34,6 +34,8 @@ class EntryServer(MCPServer):
         menu = self.menu()
         group = ENTRIES.get(menu.get("entry"))
         allowed = set(IN_PROJECT if menu.get("in_project") else NAVIGATION)
+        if menu.get("in_project"):
+            allowed.update(name for name, lane in GROUPS.items() if lane == "review")
         allowed.update(name for name, lane in GROUPS.items() if lane in (group, "test"))
         if group == "fx":
             allowed.update(("walk_moments", "render_master"))
@@ -110,7 +112,7 @@ def tool(group):
 
 def main():
     from . import tools_shared  # register the public tools
-    for group in ("walk", "doctor", "sound", "fx"):
+    for group in ("walk", "doctor", "sound", "fx", "review"):
         name = f"splat_tools.tools_{group}"
         if importlib.util.find_spec(name):
             importlib.import_module(name)
