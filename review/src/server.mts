@@ -16,13 +16,21 @@ import {
   loadNotes,
   updateNote,
 } from "./notes.mts";
-import { oneLineError, runExportChild, watchProject, type ChangeEvent } from "./watch.mts";
+import {
+  oneLineError,
+  runExportChild,
+  watchProject,
+  type ChangeEvent,
+  type ExportCommandSpec,
+} from "./watch.mts";
 
 export type ServerOptions = {
   projectDir: string;
   port?: number;
   res: "preview" | "1080p";
   open: boolean;
+  exportTimeoutMs?: number;
+  exportCommand?: (projectDir: string) => ExportCommandSpec;
 };
 
 const pageDir = resolve(import.meta.dirname, "page");
@@ -348,7 +356,10 @@ export const startServer = async (
   let pageBuild: PageBuild | null = null;
 
   try {
-    const exported = await runExportChild(root);
+    const exported = await runExportChild(root, {
+      timeoutMs: o.exportTimeoutMs,
+      exportCommand: o.exportCommand,
+    });
     film = exported.film;
     filmJson = exported.json;
   } catch (err) {
@@ -708,34 +719,44 @@ export const startServer = async (
     },
   };
 
-  const watcher = watchProject(root, watchedBuild, (event) => {
-    if (closed) return;
-    if (event.type === "film") {
-      try {
-        const outPath = resolve(root, "review", "out", "film.json");
-        const nextJson = readFileSync(outPath);
-        const nextFilm = JSON.parse(nextJson.toString("utf8")) as FilmDoc;
-        film = nextFilm;
-        filmJson = nextJson;
-        if (stagedBundle && stagedBundle.hash === event.bundleHash) {
-          bundle = stagedBundle;
+  const watcher = watchProject(
+    root,
+    watchedBuild,
+    (event) => {
+      if (closed) return;
+      if (event.type === "film") {
+        try {
+          const outPath = resolve(root, "review", "out", "film.json");
+          const nextJson = readFileSync(outPath);
+          const nextFilm = JSON.parse(nextJson.toString("utf8")) as FilmDoc;
+          film = nextFilm;
+          filmJson = nextJson;
+          if (stagedBundle && stagedBundle.hash === event.bundleHash) {
+            bundle = stagedBundle;
+          }
+          error = null;
+          broadcastEvent(event);
+        } catch (err) {
+          const msg = oneLineError(err);
+          error = msg;
+          broadcastEvent({ type: "error", message: msg });
         }
-        error = null;
-        broadcastEvent(event);
-      } catch (err) {
-        const msg = oneLineError(err);
-        error = msg;
-        broadcastEvent({ type: "error", message: msg });
+        return;
       }
-      return;
-    }
-    if (event.type === "error") {
-      error = event.message;
+      if (event.type === "error") {
+        error = event.message;
+        broadcastEvent(event);
+        return;
+      }
       broadcastEvent(event);
-      return;
-    }
-    broadcastEvent(event);
-  });
+    },
+    {
+      exportTimeoutMs: o.exportTimeoutMs,
+      exportCommand: o.exportCommand,
+      initialFilmJson: filmJson,
+      initialBundleHash: bundle ? bundle.hash : null,
+    },
+  );
 
   const keepaliveTimer = setInterval(() => {
     for (const client of Array.from(sseClients)) {

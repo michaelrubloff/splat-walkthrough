@@ -1,11 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { join, resolve } from "node:path";
+import type { PageBuild } from "../src/build.mts";
 import { startServer } from "../src/server.mts";
-import { watchProject, type ChangeEvent } from "../src/watch.mts";
+import {
+  EXPORT_TIMEOUT_MS,
+  runExportChild,
+  watchProject,
+  type ChangeEvent,
+} from "../src/watch.mts";
 import { SAMPLE_NOTE, TEST_PROJECT, removeTempProject, tempProject } from "./helpers.mts";
 
 const REVIEW_CLI = resolve(import.meta.dirname, "..", "review.mts");
@@ -381,6 +387,276 @@ test("/api/events enforces Host and Origin checks", { skip: skipMsg }, async () 
     assert.equal(evilOrigin.status, 403);
   } finally {
     await s.close();
+    cleanupTempProject(p);
+  }
+});
+
+test("a hung export times out at start-up and during watching without freezing later saves", { skip: skipMsg }, async () => {
+  assert.equal(EXPORT_TIMEOUT_MS, 60_000);
+  const p = tempProject(TEST_PROJECT!, { name: "watch-hang" });
+  let shouldHang = true;
+  const s = await startServer({
+    projectDir: p,
+    res: "preview",
+    open: false,
+    exportTimeoutMs: 400,
+    exportCommand: (dir) =>
+      shouldHang
+        ? { command: process.execPath, args: ["-e", "setTimeout(() => {}, 30000)"] }
+        : { command: process.execPath, args: [REVIEW_CLI, "export", dir] },
+  });
+  const stream = await openEvents(s.url);
+  try {
+    const atStart = await fetchState(s.url);
+    assert.match(atStart.error ?? "", /^the film export timed out after /);
+
+    // Trigger a hung export while watching: emits an error event and does not freeze.
+    const blockingPath = join(p, "src", "blocking.ts");
+    const orig = readFileSync(blockingPath, "utf8");
+    writeFileSync(blockingPath, editFirstLookOffset(orig, 0.25), "utf8");
+
+    const hangEv = await stream.next(10_000);
+    assert.equal(hangEv.type, "error");
+    assert.match(hangEv.message, /^the film export timed out after /);
+
+    // Next save with a working export succeeds and recovers.
+    shouldHang = false;
+    writeFileSync(blockingPath, editFirstLookOffset(orig, 0.5), "utf8");
+
+    const okEv = await stream.next(10_000);
+    assert.equal(okEv.type, "film");
+    const after = await fetchState(s.url);
+    assert.equal(after.error, null);
+  } finally {
+    stream.close();
+    await s.close();
+    cleanupTempProject(p);
+  }
+});
+
+test("runExportChild ignores stdout and keeps only the last 64 KB of stderr", async () => {
+  await assert.rejects(
+    runExportChild(process.cwd(), {
+      timeoutMs: 5000,
+      exportCommand: () => ({
+        command: process.execPath,
+        args: [
+          "-e",
+          'process.stdout.write("x".repeat(200000)); process.stderr.write("early.ts:1\\n" + "a".repeat(80000) + "\\nlate_tail.ts:42: tail boom\\n"); process.exit(1);',
+        ],
+      }),
+    }),
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.match(err.message, /late_tail\.ts:42/);
+      assert.equal(err.message.includes("early.ts"), false);
+      return true;
+    },
+  );
+});
+
+test(
+  "renaming src away and back re-attaches the watcher so a later look change emits a film event",
+  { skip: skipMsg },
+  async () => {
+    const p = tempProject(TEST_PROJECT!, { name: "watch-rename" });
+    const s = await startServer({ projectDir: p, res: "preview", open: false });
+    const stream = await openEvents(s.url);
+    try {
+      const srcDir = join(p, "src");
+      const awayDir = join(p, "src_away");
+      renameSync(srcDir, awayDir);
+
+      const lostEv = await stream.next(10_000);
+      assert.equal(lostEv.type, "error");
+      assert.equal(lostEv.message, "stopped watching src: watching again when it is back");
+
+      await sleep(250);
+      renameSync(awayDir, srcDir);
+
+      const recoveredEv = await stream.next(10_000);
+      assert.equal(recoveredEv.type, "film");
+
+      const blockingPath = join(p, "src", "blocking.ts");
+      const orig = readFileSync(blockingPath, "utf8");
+      writeFileSync(blockingPath, editFirstLookOffset(orig, 0.75), "utf8");
+
+      const editEv = await stream.next(10_000);
+      assert.equal(editEv.type, "film");
+    } finally {
+      stream.close();
+      await s.close();
+      cleanupTempProject(p);
+    }
+  },
+);
+
+test(
+  "a save that leaves the exported film JSON byte for byte identical sends no film event",
+  { skip: skipMsg },
+  async () => {
+    const p = tempProject(TEST_PROJECT!, { name: "watch-noop" });
+    const s = await startServer({ projectDir: p, res: "preview", open: false });
+    const stream = await openEvents(s.url);
+    try {
+      const blockingPath = join(p, "src", "blocking.ts");
+      const orig = readFileSync(blockingPath, "utf8");
+      writeFileSync(blockingPath, `${orig}\n// comment that changes nothing in film.json\n`, "utf8");
+
+      await sleep(1200);
+      assert.deepEqual(stream.drain(), []);
+
+      const tmpFile = join(p, "src", "editor-scratch.tmp");
+      writeFileSync(tmpFile, "temp", "utf8");
+      rmSync(tmpFile, { force: true });
+
+      await sleep(1200);
+      assert.deepEqual(stream.drain(), []);
+
+      // A real look change still emits a film event.
+      writeFileSync(blockingPath, editFirstLookOffset(orig, 0.45), "utf8");
+      const ev = await stream.next(10_000);
+      assert.equal(ev.type, "film");
+    } finally {
+      stream.close();
+      await s.close();
+      cleanupTempProject(p);
+    }
+  },
+);
+
+test("a change during a run starts exactly one more run", { skip: skipMsg }, async () => {
+  const p = tempProject(TEST_PROJECT!, { name: "watch-midrun" });
+  const initialExport = await runExportChild(p);
+  const events: ChangeEvent[] = [];
+  const eventWaiters: Array<() => void> = [];
+
+  let startedRuns = 0;
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  const runStartedWaiters: Array<(n: number) => void> = [];
+  const runReleaseResolvers: Array<() => void> = [];
+
+  const waitForRunStart = (targetCount: number, timeoutMs = 10_000): Promise<void> => {
+    if (startedRuns >= targetCount) return Promise.resolve();
+    return new Promise<void>((res, rej) => {
+      const timer = setTimeout(() => {
+        rej(new Error(`timed out waiting for run #${targetCount} to start`));
+      }, timeoutMs);
+      const check = (n: number): void => {
+        if (n >= targetCount) {
+          clearTimeout(timer);
+          res();
+        } else {
+          runStartedWaiters.push(check);
+        }
+      };
+      runStartedWaiters.push(check);
+    });
+  };
+
+  const waitForFilmCount = (targetCount: number, timeoutMs = 10_000): Promise<void> => {
+    const count = () => events.filter((e) => e.type === "film").length;
+    if (count() >= targetCount) return Promise.resolve();
+    return new Promise<void>((res, rej) => {
+      const timer = setTimeout(() => {
+        rej(new Error(`timed out waiting for ${targetCount} film events (have ${count()})`));
+      }, timeoutMs);
+      const check = (): void => {
+        if (count() >= targetCount) {
+          clearTimeout(timer);
+          res();
+        } else {
+          eventWaiters.push(check);
+        }
+      };
+      eventWaiters.push(check);
+    });
+  };
+
+  const controllableBuild: PageBuild = {
+    rebuild: async () => {
+      startedRuns += 1;
+      inFlight += 1;
+      if (inFlight > maxConcurrent) maxConcurrent = inFlight;
+      const num = startedRuns;
+      while (runStartedWaiters.length > 0) {
+        runStartedWaiters.shift()!(num);
+      }
+      await new Promise<void>((res) => {
+        runReleaseResolvers.push(res);
+      });
+      inFlight -= 1;
+      return { hash: "fixed-bundle-hash", js: new Uint8Array() };
+    },
+    dispose: async () => {},
+  };
+
+  const watcher = watchProject(
+    p,
+    controllableBuild,
+    (ev) => {
+      events.push(ev);
+      while (eventWaiters.length > 0) {
+        eventWaiters.shift()!();
+      }
+    },
+    {
+      initialFilmJson: initialExport.json,
+      initialBundleHash: "fixed-bundle-hash",
+    },
+  );
+
+  try {
+    const blockingPath = join(p, "src", "blocking.ts");
+    const orig = readFileSync(blockingPath, "utf8");
+
+    // Trigger run #1 and hold it in flight via controllableBuild.rebuild().
+    writeFileSync(blockingPath, editFirstLookOffset(orig, 0.2), "utf8");
+    await waitForRunStart(1);
+    assert.equal(startedRuns, 1);
+    assert.equal(maxConcurrent, 1);
+
+    // Wait until run #1's export has written o = 0.2 while rebuild #1 keeps run #1 in flight.
+    const filmJsonPath = join(p, "review", "out", "film.json");
+    const exportDeadline = Date.now() + 10_000;
+    while (readFileSync(filmJsonPath).equals(initialExport.json)) {
+      if (Date.now() >= exportDeadline) {
+        throw new Error("timed out waiting for run #1 export to finish");
+      }
+      await sleep(25);
+    }
+
+    // Make three edits while run #1 is still in flight.
+    writeFileSync(blockingPath, editFirstLookOffset(orig, 0.3), "utf8");
+    await sleep(30);
+    writeFileSync(blockingPath, editFirstLookOffset(orig, 0.4), "utf8");
+    await sleep(30);
+    writeFileSync(blockingPath, editFirstLookOffset(orig, 0.5), "utf8");
+    await sleep(150);
+
+    // Still only run #1 has started (never two at once).
+    assert.equal(startedRuns, 1);
+    assert.equal(maxConcurrent, 1);
+
+    // Release run #1 -> exactly one more run (#2) must start after it.
+    runReleaseResolvers.shift()!();
+    await waitForRunStart(2);
+    assert.equal(startedRuns, 2);
+    assert.equal(maxConcurrent, 1);
+
+    runReleaseResolvers.shift()!();
+    await waitForFilmCount(2);
+
+    await sleep(800);
+    assert.equal(startedRuns, 2);
+    assert.equal(maxConcurrent, 1);
+    assert.equal(events.filter((e) => e.type === "film").length, 2);
+  } finally {
+    while (runReleaseResolvers.length > 0) {
+      runReleaseResolvers.shift()!();
+    }
+    watcher.close();
     cleanupTempProject(p);
   }
 });

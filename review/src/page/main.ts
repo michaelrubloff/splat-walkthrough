@@ -308,6 +308,7 @@ let softwareRenderer = false;
 let lookMode: LookMode = "draft";
 let fatalError: string | null = null;
 let watchError: string | null = null;
+let pendingWatchError: string | null = null;
 let reloading = false;
 let eventSourceStarted = false;
 
@@ -321,6 +322,7 @@ let canvasFrame = -1;
 let renderVersion = 0;
 let canvasRenderVersion = -1;
 let drawInFlight = false;
+let swapWaitingForDraw = false;
 let currentDrawPromise: Promise<void> | null = null;
 let drawingExact = false;
 let pendingExact: PendingExact | null = null;
@@ -753,7 +755,9 @@ const failPendingExact = (msg: string): void => {
 };
 
 const drainPendingExact = (): void => {
-  if (drawInFlight || !pendingExact || state.playing || !view || fatalError) return;
+  if (drawInFlight || swapWaitingForDraw || !pendingExact || state.playing || !view || fatalError) {
+    return;
+  }
   const job = pendingExact;
   pendingExact = null;
   void runExactDraw(job.frame, job.resolvers, job.rejectors);
@@ -798,7 +802,7 @@ const runExactDraw = async (
 };
 
 const requestExact = (target: number): Promise<void> => {
-  if (drawInFlight) {
+  if (drawInFlight || swapWaitingForDraw) {
     return new Promise<void>((resolve, reject) => {
       if (pendingExact) {
         pendingExact.frame = target;
@@ -810,7 +814,10 @@ const requestExact = (target: number): Promise<void> => {
     });
   }
   return new Promise<void>((resolve, reject) => {
-    void runExactDraw(target, [resolve], [reject]);
+    const resolvers = pendingExact ? [...pendingExact.resolvers, resolve] : [resolve];
+    const rejectors = pendingExact ? [...pendingExact.rejectors, reject] : [reject];
+    pendingExact = null;
+    void runExactDraw(target, resolvers, rejectors);
   });
 };
 
@@ -888,7 +895,11 @@ const onAnimationFrame = (): void => {
   syncAudioDuringPlay(f, ps.loop);
   updateHud();
 
-  if (!drawInFlight && (f !== canvasFrame || canvasRenderVersion !== renderVersion)) {
+  if (
+    !drawInFlight &&
+    !swapWaitingForDraw &&
+    (f !== canvasFrame || canvasRenderVersion !== renderVersion)
+  ) {
     void runLiveDraw(f);
   }
   scheduleRaf();
@@ -1137,8 +1148,11 @@ const saveNoteAtFrame = async (
   text: string,
   point: NotePoint | null,
 ): Promise<Note> => {
-  const ready = requireReady();
+  requireReady();
   await ensureExactFrame(frame);
+  const readyForThumb = requireReady();
+  const dataUrl = await readyForThumb.view.canvasThumbJpeg(320);
+  const ready = requireReady();
   const settledFrame = state.frame;
   const base = noteAt(ready.film, settledFrame);
   const validPoint = base.frame === frame ? point : null;
@@ -1148,7 +1162,6 @@ const saveNoteAtFrame = async (
     point: validPoint,
     background: null,
   };
-  const dataUrl = await ready.view.canvasThumbJpeg(320);
   const match = /^data:image\/jpeg;base64,(.+)$/i.exec(dataUrl);
   const thumb = match ? match[1] : undefined;
   const created = await createNote(newNote, thumb);
@@ -1457,49 +1470,65 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     return;
   }
 
-  if (currentDrawPromise) {
-    await currentDrawPromise.catch(() => {});
-  }
-  if (reloading || fatalError !== null || !view || !player || !film) return;
+  let swapped = false;
+  swapWaitingForDraw = true;
+  try {
+    while (drawInFlight || currentDrawPromise !== null) {
+      const activeDraw = currentDrawPromise;
+      if (activeDraw) {
+        await activeDraw.catch(() => {});
+      } else {
+        break;
+      }
+    }
+    if (reloading || fatalError !== null || !view || !player || !film) return;
 
-  const prevSound = film.sound;
-  const prevBackground = film.background;
-  film = nextFilm;
-  state.stale = { ...nextFilm.stale };
-  view.setFilm(nextFilm);
-  if (!sameBackground(prevBackground, nextFilm.background)) {
-    if (nextFilm.background === null || "color" in nextFilm.background) {
-      view.setBackground(nextFilm.background);
-      state.background = cloneBackground(nextFilm.background);
-      bgView.reset(state.background);
+    const prevSound = film.sound;
+    const prevBackground = film.background;
+    film = nextFilm;
+    state.stale = { ...nextFilm.stale };
+    view.setFilm(nextFilm);
+    if (!sameBackground(prevBackground, nextFilm.background)) {
+      if (nextFilm.background === null || "color" in nextFilm.background) {
+        view.setBackground(nextFilm.background);
+        state.background = cloneBackground(nextFilm.background);
+        bgView.reset(state.background);
+      }
+    }
+    player.setFrames(nextFilm.track.frames.length);
+
+    const ps = player.state();
+    const wasPlaying = state.playing;
+    state.frame = ps.frame;
+    state.loop = ps.loop;
+    state.playing = ps.playing;
+    if (wasPlaying && !ps.playing) {
+      cancelRaf();
+      stopAudio();
+    }
+
+    timeline.setFilm(nextFilm);
+    timeline.setPlayhead(state.frame);
+    timeline.setLoop(state.loop);
+    notesView.setFilm(nextFilm);
+    if (nextFilm.sound !== prevSound) {
+      syncSoundElement(nextFilm.sound, state.frame);
+    }
+    renderFlagsStrip();
+    clearWatchError();
+    state.updates += 1;
+    showUpdateToast(ev.ms);
+
+    renderVersion += 1;
+    canvasFrame = -1;
+    swapped = true;
+  } finally {
+    swapWaitingForDraw = false;
+    if (!swapped) {
+      drainPendingExact();
     }
   }
-  player.setFrames(nextFilm.track.frames.length);
 
-  const ps = player.state();
-  const wasPlaying = state.playing;
-  state.frame = ps.frame;
-  state.loop = ps.loop;
-  state.playing = ps.playing;
-  if (wasPlaying && !ps.playing) {
-    cancelRaf();
-    stopAudio();
-  }
-
-  timeline.setFilm(nextFilm);
-  timeline.setPlayhead(state.frame);
-  timeline.setLoop(state.loop);
-  notesView.setFilm(nextFilm);
-  if (nextFilm.sound !== prevSound) {
-    syncSoundElement(nextFilm.sound, state.frame);
-  }
-  renderFlagsStrip();
-  clearWatchError();
-  state.updates += 1;
-  showUpdateToast(ev.ms);
-
-  renderVersion += 1;
-  canvasFrame = -1;
   if (state.playing) {
     updateHud();
     scheduleRaf();
@@ -1549,6 +1578,7 @@ const handleReconnectState = async (): Promise<void> => {
   try {
     const s = await fetchState();
     if (reloading) return;
+    refreshNotesFromServer();
     if (s.error) {
       showWatchError(s.error);
       return;
@@ -1561,7 +1591,7 @@ const handleReconnectState = async (): Promise<void> => {
       saveSessionAndReload();
       return;
     }
-    if (watchError !== null && s.engineKey && s.bundleHash) {
+    if (s.engineKey && s.bundleHash) {
       enqueueFilmEvent({ type: "film", engineKey: s.engineKey, bundleHash: s.bundleHash, ms: 0 });
     }
   } catch {
@@ -1600,10 +1630,13 @@ const connectEvents = (): void => {
     if (!parsed || typeof parsed !== "object" || !("type" in parsed)) return;
     recordEvent(parsed);
     if (parsed.type === "film") {
+      pendingWatchError = null;
       enqueueFilmEvent(parsed);
     } else if (parsed.type === "error") {
       if (state.ready && fatalError === null) {
         showWatchError(parsed.message);
+      } else if (fatalError === null) {
+        pendingWatchError = oneLineError(parsed.message);
       } else {
         showError(parsed.message);
       }
@@ -1757,8 +1790,10 @@ const init = async (): Promise<void> => {
   state.playing = false;
   state.ready = true;
   clearError();
-  if (initialWatchError) {
-    showWatchError(initialWatchError);
+  const deferredWatchError = pendingWatchError ?? initialWatchError;
+  pendingWatchError = null;
+  if (deferredWatchError) {
+    showWatchError(deferredWatchError);
   }
   if (saved?.wasPlaying) {
     elReloadNotice.hidden = false;
