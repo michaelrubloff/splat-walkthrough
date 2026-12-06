@@ -76,7 +76,7 @@ def submit_walk_plan(plan: dict) -> str:
     return start_action("submit_walk_plan",p,write_plan,plan=plan)
 
 
-REPAIR_TRIES = 14
+REPAIR_TRIES = 20
 
 
 def _nearby(plan):
@@ -96,11 +96,18 @@ def _nearby(plan):
                 seen.append(key)
                 yield variant
     yield from offer(stops,0)
+    # A stop on the subject the walk starts at is the likeliest one to spare: the film opens there anyway.
+    opening = [i for i,stop in enumerate(stops) if stop["subject"] == plan["start"]] if len(stops) > 2 else []
+    for left_out in opening:
+        rest = stops[:left_out]+stops[left_out+1:]
+        yield from offer(rest,0)
+        yield from offer(rest,15)
     yield from offer(stops,15)
     if len(stops) > 2:
         # One stop fewer, leaving out the later stops first.
         for left_out in reversed(range(len(stops))):
-            yield from offer(stops[:left_out]+stops[left_out+1:],0)
+            if left_out not in opening:
+                yield from offer(stops[:left_out]+stops[left_out+1:],0)
     yield from offer(stops,30)
 
 
