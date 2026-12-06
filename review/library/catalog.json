@@ -58,7 +58,7 @@
       "PATH[].v": "Places a waypoint along the room's V axis in meters."
     },
     "Backgrounds": {
-      "BACKGROUND": "Selects what fills gaps in the capture. The starter uses black."
+      "BACKGROUND": "Selects what fills gaps in the capture. The starter uses black. Leave BACKGROUND set to null when the night effect supplies its own sky. PlayCanvas supports only a flat background color."
     }
   },
   "entries": [
@@ -94,6 +94,8 @@
       "name": "Night",
       "description": "The scan fades into blue-black night. You can light selected surfaces, add stars, and change the sky.",
       "settings": {
+        "FX_LOOK.glow": "Sets the bloom strength when pick or stars is present. A portal look takes precedence.",
+        "FX_LOOK.glowKey": "Sets the bloom threshold when pick or stars is present. White is 1.",
         "fall": "Sets the fade to night in seconds.",
         "dawn": "Starts the return to daylight. Omit it to keep the scene dark.",
         "rise": "Sets the return to daylight in seconds.",
@@ -194,7 +196,7 @@
         "top": "Sets the measured world height at the top of the pole.",
         "caption": "Names the measurement on the plate.",
         "feet": "Adds the value in feet.",
-        "plate": "Sets the center height above ground (y), width (w), and height (h) in meters. The default scales with the measured height H."
+        "plate": "Sets the center height above ground (y), width (w), and height (h) in meters. The default uses H, the height in meters found by subtracting ground from top."
       },
       "example": "export const dimensionGraphic = {\n  kind: \"dimension\", name: \"Measured height\", t0: 2,\n  faceToward: { u: 0, v: 4 }, at: { u: 2, v: 0 },\n  ground: 0.1, top: 3.1, caption: \"Clear height\", feet: true,\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
     },
@@ -202,7 +204,7 @@
       "group": "Graphics",
       "id": "title",
       "name": "Standing title",
-      "description": "Large letters rise from the ground one by one. The lettering faces a chosen point on the route.",
+      "description": "Large letters rise from the ground one by one. The lettering can face any point you choose in the room.",
       "settings": {
         "at": "Centers the lettering at this room position in meters.",
         "base": "Sets the measured world height of the ground under the letters.",
@@ -243,7 +245,7 @@
         "rows": "Sets the height in LED rows. Use at least seven, or nine for discs.",
         "module": "Sets the number of columns in each power-on section.",
         "scroll": "Sets the scrolling speed in LED columns per second.",
-        "rods": "Hangs rods up to world height toY at intervals of every meters."
+        "rods": "Set toY to the world height where the rods attach. Set every to the spacing between rods in meters."
       },
       "example": "export const tickerGraphic = {\n  kind: \"ticker\", name: \"LED ticker\", t0: 2,\n  faceToward: { u: 0, v: 4 }, from: { u: -3, v: 0 },\n  to: { u: 3, v: 0 }, y: 2.4, message: \"MAIN HALL * \",\n  rods: { toY: 3, every: 2 },\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
     },
@@ -275,7 +277,7 @@
         "PORTAL_LOOK.glowKey": "Sets the brightness threshold for bloom. White is 1.",
         "PORTAL_LOOK.light": "Sets the strength of the ring's light on nearby surfaces.",
         "PORTAL_LOOK.lightTint": "Sets the RGB multiplier and added RGB light for nearby surfaces.",
-        "PORTAL_LOOK.peel": "Pulls nearby capture splats onto the opening disc and burns them away."
+        "PORTAL_LOOK.peel": "Pulls the starting place's splats seen through the opening disc onto its surface, where they burn away."
       },
       "example": "// Add to PORTAL_KEYS in the same order as the portals in scene.json.\n{ ignite: 1, openS: 2, close: 7, closeS: 1 },"
     },
@@ -283,7 +285,7 @@
       "group": "Movement",
       "id": "walk",
       "name": "Walk",
-      "description": "A person follows the route with footsteps, hand motion, and stops. Each arriving leg can have its own speed.",
+      "description": "A person follows the route with footsteps, hand motion, and stops. The first and last waypoints must be stops.",
       "settings": {
         "PATH[].dwell": "Sets the stop length in seconds. Omit it on waypoints the walker passes through.",
         "PATH[].speed": "Sets the speed in meters per second on the leg arriving at the waypoint.",

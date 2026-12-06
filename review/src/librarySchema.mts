@@ -1,6 +1,7 @@
 // Read the starter's declarations and default expressions without loading a scene or a renderer.
 import { resolve } from "node:path";
 import ts from "typescript";
+import brand from "../../core/src/brand.json" with { type: "json" };
 
 export type Field = { name: string; type: string; default: string };
 export type Group = "Effects" | "Graphics" | "Portals" | "Movement" | "Backgrounds";
@@ -100,6 +101,9 @@ export function readSchema(): Record<Group, Map<string, Field[]>> {
     fields(alias(typeFile, type), objectDefaults(variable(file, name).initializer!, name + "."), name + ".", expand);
 
   const effects = new Map<string, Field[]>();
+  // fxItemGlows in core/src/fxMath.ts requires a pick or stars for night.
+  const glowingKinds = new Set(["dissolve", "scan", "unroll", "night"]);
+  const glowFields = configFields("blocking", "room", "FxLook", "FX_LOOK");
   const fxDefaults = new Map<string, Defaults>();
   const sharedFx = fallbacks(source("fxState"));
   visit(source("fxState"), n => {
@@ -118,12 +122,21 @@ export function readSchema(): Record<Group, Map<string, Field[]>> {
         list.push(...fields(checker.getTypeFromTypeNode(d.type!), values, key + "."));
       }
     }
-    effects.set(kind, [...list, ...configFields("blocking", "room", "FxLook", "FX_LOOK")]);
+    if (glowingKinds.has(kind)) list.push(...glowFields);
+    effects.set(kind, list);
   }
   const graphics = new Map<string, Field[]>();
-  const gfxDefaults = Object.assign({}, ...["gfxPlan", "gfx", "gfxTicker"].map(f => fallbacks(source(f))));
+  const gfxDefaults: Defaults = Object.assign({}, ...["gfxPlan", "gfx", "gfxTicker"].map(f => fallbacks(source(f))));
+  if (/\bH\b/.test(gfxDefaults.plate)) gfxDefaults.plate += " (H = top - ground)";
+  const colors: Record<string, string> = brand.colors;
   const gfxConfig = configFields("gfxItems", "gfxPlan", "GfxConfig", "GFX", ["GFX.light", "GFX.fonts", "GFX.colors"])
-    .filter(f => f.name !== "GFX.items");
+    .filter(f => f.name !== "GFX.items")
+    .map(field => {
+      const match = /^BRAND\.colors\.(\w+)$/.exec(field.default);
+      return match && colors[match[1]]
+        ? { ...field, default: `${colors[match[1]]} (${field.default})` }
+        : field;
+    });
   for (const type of variants("gfxPlan", "GfxItem")) {
     graphics.set(kindOf(type), [...fields(type, gfxDefaults), ...gfxConfig]);
   }

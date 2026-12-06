@@ -20,28 +20,34 @@ type Entry = Omit<Copy, "settings" | "lesson"> & {
 export type LibraryEntry = Entry & { thumbnail: string | null; uses: Mark[] };
 export type Library = { entries: LibraryEntry[]; filmRows: { name: string; moments: Mark[] }[] };
 
-export function readCatalog(): Entry[] {
-  const catalog: Catalog = JSON.parse(readFileSync(resolve(libraryDir, "catalog.json"), "utf8"));
+export function readCatalogCopy(): Catalog {
+  return JSON.parse(readFileSync(resolve(libraryDir, "catalog.json"), "utf8"));
+}
+
+export function readCatalog(catalog = readCatalogCopy()): Entry[] {
   const schema = readSchema();
-  return catalog.entries.map(entry => {
-    const fields = schema[entry.group].get(entry.id);
-    if (!fields) throw new Error(`Unknown library entry ${entry.group}/${entry.id}`);
-    const group = catalog.groups[entry.group];
-    const descriptions = { ...catalog.shared[entry.group], ...entry.settings };
-    return {
-      ...entry, lesson: entry.lesson ?? group.lesson,
-      exampleNote: group.exampleNote?.replaceAll("$Graphic", entry.id + "Graphic"),
-      settings: fields.map(field => {
-        const description = descriptions[field.name];
-        if (!description) throw new Error(`Missing description for ${entry.id}.${field.name}`);
-        return { ...field, description };
-      }),
-    };
-  });
+  const entries: Entry[] = [];
+  const missing = "Not described yet";
+  for (const group of Object.keys(schema) as Group[]) {
+    for (const [id, fields] of schema[group]) {
+      const copy = catalog.entries.find(entry => entry.group === group && entry.id === id);
+      const descriptions = { ...catalog.shared[group], ...copy?.settings };
+      entries.push({
+        group, id, name: copy?.name ?? id, description: copy?.description || missing,
+        example: copy?.example ?? "", lesson: copy?.lesson ?? catalog.groups[group].lesson,
+        exampleNote: copy && catalog.groups[group].exampleNote?.replaceAll("$Graphic", id + "Graphic"),
+        settings: fields.map(field => ({ ...field, description: descriptions[field.name] || missing })),
+      });
+    }
+  }
+  return entries;
 }
 
 let cached: Entry[] | undefined;
-export function libraryForFilm(film: Pick<FilmDoc, "timeline" | "move" | "background" | "track">): Library {
+export function libraryForFilm(
+  film: Pick<FilmDoc, "timeline" | "move" | "background" | "track">,
+  picturesDir = resolve(libraryDir, "thumbs"),
+): Library {
   const rows = film.timeline.rows;
   const uses = new Map<string, Mark[]>();
   const add = (id: string, t: number, label: string) => {
@@ -71,7 +77,7 @@ export function libraryForFilm(film: Pick<FilmDoc, "timeline" | "move" | "backgr
   cached ??= readCatalog();
   return { filmRows, entries: cached.map(entry => ({
     ...entry,
-    thumbnail: existsSync(resolve(libraryDir, "thumbs", entry.id + ".jpg")) ? `/library/thumbs/${entry.id}.jpg` : null,
+    thumbnail: existsSync(resolve(picturesDir, entry.id + ".jpg")) ? `/library/thumbs/${entry.id}.jpg` : null,
     uses: (uses.get(entry.id) ?? []).sort((a, b) => a.t - b.t),
   })) };
 }

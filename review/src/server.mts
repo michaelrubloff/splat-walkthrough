@@ -36,6 +36,7 @@ export type ServerOptions = {
   res: "preview" | "1080p";
   open: boolean;
   exportTimeoutMs?: number;
+  libraryPicturesDir?: string;
   exportCommand?: (projectDir: string) => ExportCommandSpec;
 };
 
@@ -356,6 +357,7 @@ export const startServer = async (
   }
   const publicDir = resolve(root, "public");
   const thumbsDir = resolve(root, "review", "thumbs");
+  const libraryPicturesDir = o.libraryPicturesDir ?? resolve(pageDir, "../../library/thumbs");
 
   let film: FilmDoc | null = null;
   let filmJson: Buffer | null = null;
@@ -495,11 +497,11 @@ export const startServer = async (
     if (method === "GET" && pathname === "/api/library") {
       if (!film) return sendJson(res, 500, { error: error ?? "film is not available" });
       const { libraryForFilm } = await import("./library.mts");
-      return sendJson(res, 200, libraryForFilm(film));
+      return sendJson(res, 200, libraryForFilm(film, libraryPicturesDir));
     }
     const libraryImage = /^\/library\/thumbs\/([a-z0-9-]+\.jpg)$/.exec(pathname);
     if ((method === "GET" || method === "HEAD") && libraryImage) {
-      return streamFile(req, res, resolve(pageDir, "../../library/thumbs", libraryImage[1]), { allowRange: false, contentType: "image/jpeg" });
+      return streamFile(req, res, resolve(libraryPicturesDir, libraryImage[1]), { allowRange: false, contentType: "image/jpeg" });
     }
 
     if (method === "GET" && pathname === "/api/film") {

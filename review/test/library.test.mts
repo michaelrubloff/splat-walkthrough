@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import ts from "typescript";
 import type { FilmDoc, TimelineRow } from "../src/film-types.ts";
-import { libraryDir, libraryForFilm, readCatalog, type Library } from "../src/library.mts";
+import { libraryForFilm, readCatalog, readCatalogCopy, type Library } from "../src/library.mts";
 import { readSchema } from "../src/librarySchema.mts";
 import { startServer } from "../src/server.mts";
 import { removeTempProject } from "./helpers.mts";
@@ -14,16 +14,22 @@ const review = resolve(import.meta.dirname, "..");
 const core = resolve(review, "../core/src");
 
 test("catalog IDs match the core kind declarations in both directions", () => {
-  const entries = readCatalog();
+  const copy = readCatalogCopy();
+  const entries = readCatalog(copy);
   const schema = readSchema();
   for (const [group, kinds] of Object.entries(schema)) {
-    assert.deepEqual(entries.filter(e => e.group === group).map(e => e.id).sort(), [...kinds.keys()].sort(), group);
+    assert.deepEqual(copy.entries.filter(e => e.group === group).map(e => e.id).sort(), [...kinds.keys()].sort(), group);
   }
-  assert.equal(new Set(entries.map(e => e.id)).size, entries.length);
+  assert.equal(new Set(copy.entries.map(e => e.id)).size, copy.entries.length);
+  assert.equal(copy.entries.length, entries.length);
   for (const e of entries) {
     assert.ok(existsSync(resolve(review, "..", e.lesson)));
     assert.ok(e.example && e.description && e.settings.length > 0);
-    for (const s of e.settings) assert.ok(s.name && s.type && s.default && s.description);
+    assert.notEqual(e.description, "Not described yet", e.id);
+    for (const s of e.settings) {
+      assert.ok(s.name && s.type && s.default && s.description);
+      assert.notEqual(s.description, "Not described yet", `${e.id}.${s.name}`);
+    }
   }
   // Also catch a new renderer kind that has not yet been exposed in the authoring union.
   const track = readFileSync(join(core, "track.ts"), "utf8");
@@ -40,6 +46,17 @@ test("catalog IDs match the core kind declarations in both directions", () => {
   assert.deepEqual(entries.filter(e => e.group === "Effects").map(e => e.id).sort(), kinds.sort());
 });
 
+test("missing catalog copy leaves the kind and its settings available", () => {
+  const copy = readCatalogCopy();
+  copy.entries = copy.entries.filter(e => e.id !== "snow");
+  delete copy.entries.find(e => e.id === "dissolve")!.settings.edge;
+  const entries = readCatalog(copy);
+  assert.equal(entries.find(e => e.id === "snow")?.description, "Not described yet");
+  assert.equal(entries.find(e => e.id === "snow")?.settings.find(s => s.name === "grow")?.type, "number");
+  assert.equal(entries.find(e => e.id === "dissolve")?.settings.find(s => s.name === "edge")?.description, "Not described yet");
+  assert.ok(entries.find(e => e.id === "walk")?.example);
+});
+
 test("settings include resolver defaults, formulas, starter values and required inputs", () => {
   const entries = readCatalog();
   const setting = (id: string, field: string) => entries.find(e => e.id === id)?.settings.find(s => s.name === field);
@@ -51,6 +68,17 @@ test("settings include resolver defaults, formulas, starter values and required 
   assert.equal(setting("title", "gap")?.default, "cap * 0.38");
   assert.equal(setting("portal", "PORTAL_LOOK.ring")?.default, "11000");
   assert.equal(setting("glide", "GLIDE.height")?.default, "1.5");
+  for (const e of entries.filter(entry => entry.group === "Effects")) {
+    for (const field of ["FX_LOOK.glow", "FX_LOOK.glowKey"]) {
+      assert.equal(!!setting(e.id, field), ["dissolve", "scan", "night", "unroll"].includes(e.id));
+    }
+  }
+  assert.match(setting("night", "FX_LOOK.glow")!.description, /pick or stars/);
+  assert.match(setting("dimension", "plate")!.default, /H = top - ground/);
+  const brand = JSON.parse(readFileSync(join(core, "brand.json"), "utf8"));
+  for (const [field, key] of Object.entries({ plate: "ground", accent: "accent", ink: "light", inkDim: "body" })) {
+    assert.equal(setting("label", "GFX.colors." + field)?.default, `${brand.colors[key]} (BRAND.colors.${key})`);
+  }
 });
 
 test("joins every occurrence and keeps named and unnamed project rows separate from built-in rows", () => {
@@ -93,9 +121,12 @@ test("joins every occurrence and keeps named and unnamed project rows separate f
 });
 
 test("localhost serves the library for an exported starter film and only serves JPEG thumbnail paths", async t => {
-  // Keep the fixture under review so Node resolves its dependencies from the installed review packages.
-  const project = mkdtempSync(join(review, ".library-test-"));
+  const project = mkdtempSync(join(tmpdir(), "library-test-"));
   t.after(() => removeTempProject(project));
+  symlinkSync(join(review, "node_modules"), join(project, "node_modules"), "junction");
+  const pictures = join(project, "pictures");
+  mkdirSync(pictures);
+  writeFileSync(join(pictures, "snow.jpg"), "test bytes");
   const src = join(project, "src");
   cpSync(core, src, { recursive: true });
   mkdirSync(join(src, "generated"), { recursive: true });
@@ -115,7 +146,7 @@ test("localhost serves the library for an exported starter film and only serves 
   writeFileSync(join(src, "blocking.ts"), [blocking, ...graphics.map(e => e.example)].join("\n"));
   const items = readFileSync(join(src, "gfxItems.ts"), "utf8").replace("items: []", `items: [${names}]`);
   writeFileSync(join(src, "gfxItems.ts"), `import { ${names} } from "./blocking.ts";\n${items}`);
-  const server = await startServer({ projectDir: project, res: "preview", open: false });
+  const server = await startServer({ projectDir: project, res: "preview", open: false, libraryPicturesDir: pictures });
   try {
     const get = (path: string, init?: RequestInit) => fetch(server.url + path, init);
     const before = readFileSync(join(src, "blocking.ts"));
@@ -128,7 +159,7 @@ test("localhost serves the library for an exported starter film and only serves 
     assert.ok(payload.entries.find(e => e.id === "walk")?.uses.length);
     for (const e of payload.entries) {
       if (e.group === "Graphics" || e.group === "Effects") assert.equal(e.uses.length, 1, e.id);
-      assert.equal(e.thumbnail, existsSync(join(libraryDir, "thumbs", e.id + ".jpg")) ? `/library/thumbs/${e.id}.jpg` : null);
+      assert.equal(e.thumbnail, e.id === "snow" ? "/library/thumbs/snow.jpg" : null);
     }
     assert.equal((await get("/api/library", { method: "POST", headers: { "content-type": "application/json" } })).status, 404);
     assert.deepEqual(readFileSync(join(src, "blocking.ts")), before);
@@ -136,22 +167,14 @@ test("localhost serves the library for an exported starter film and only serves 
     for (const path of ["missing.jpg", "..%2Fcatalog.json", "sub/fake.jpg", "catalog.json"]) {
       assert.equal((await get("/library/thumbs/" + path)).status, 404);
     }
-    // Exercise the shared static-file response with temporary bytes, independent of the controller's images.
-    const name = "test-" + randomUUID() + ".jpg";
-    const path = join(libraryDir, "thumbs", name);
-    writeFileSync(path, "test bytes", { flag: "wx" });
-    try {
-      const jpg = await get("/library/thumbs/" + name);
-      assert.equal(jpg.status, 200);
-      assert.equal(jpg.headers.get("content-type"), "image/jpeg");
-      assert.equal(jpg.headers.get("x-content-type-options"), "nosniff");
-      assert.equal(await jpg.text(), "test bytes");
-      const head = await get("/library/thumbs/" + name, { method: "HEAD" });
-      assert.equal(head.status, 200);
-      assert.equal(await head.text(), "");
-    } finally {
-      unlinkSync(path);
-    }
+    const jpg = await get("/library/thumbs/snow.jpg");
+    assert.equal(jpg.status, 200);
+    assert.equal(jpg.headers.get("content-type"), "image/jpeg");
+    assert.equal(jpg.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(await jpg.text(), "test bytes");
+    const head = await get("/library/thumbs/snow.jpg", { method: "HEAD" });
+    assert.equal(head.status, 200);
+    assert.equal(await head.text(), "");
   } finally {
     await server.close();
   }

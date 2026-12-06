@@ -71,9 +71,13 @@ function card(entry: LibraryEntry, jump: (t: number) => void) {
         status.textContent = "Select the example and copy it.";
       }
     });
-    detail.append(scroll, element("h3", "Example for src/blocking.ts"));
-    if (entry.exampleNote) detail.append(element("p", entry.exampleNote));
-    detail.append(code, copyButton, " ", status, element("p", `Read ${entry.lesson}.`),
+    detail.append(scroll);
+    if (entry.example) {
+      detail.append(element("h3", "Example for src/blocking.ts"));
+      if (entry.exampleNote) detail.append(element("p", entry.exampleNote));
+      detail.append(code, copyButton, " ", status);
+    }
+    detail.append(element("p", `Read ${entry.lesson}.`),
       element("h3", "Used in this film"), entry.uses.length ? moments(entry.uses, jump) : element("p", "No uses in this film."));
     box.append(detail);
   });
@@ -83,15 +87,17 @@ function card(entry: LibraryEntry, jump: (t: number) => void) {
 export function createLibraryView(change: (open: boolean, time?: number) => void) {
   const review = document.querySelector<HTMLButtonElement>("#tab-review")!;
   const library = document.querySelector<HTMLButtonElement>("#tab-library")!;
-  const panel = element("main", undefined, "library-panel");
-  panel.hidden = true;
+  const panel = document.querySelector<HTMLElement>("#library-panel")!;
+  const stage = document.querySelector<HTMLElement>("main.stage-wrap")!;
   const search = element("input");
   search.type = "search";
   search.placeholder = "Search names and descriptions";
   search.setAttribute("aria-label", "Search the library");
   const results = element("div");
-  panel.append(element("h1", "Film library"), search, results);
-  document.body.append(panel);
+  const notice = element("p");
+  notice.setAttribute("role", "status");
+  notice.hidden = true;
+  panel.append(element("h1", "Film library"), search, notice, results);
 
   let active = false;
   let data: Library | undefined;
@@ -109,7 +115,7 @@ export function createLibraryView(change: (open: boolean, time?: number) => void
       void refresh();
     } else {
       ++request;
-      review.focus();
+      stage.focus({ preventScroll: true });
     }
   };
   const jump = (t: number) => switchView(false, t);
@@ -141,18 +147,27 @@ export function createLibraryView(change: (open: boolean, time?: number) => void
   async function refresh() {
     if (!active) return;
     const id = ++request;
-    if (!data) results.textContent = "Loading library…";
+    if (!data) {
+      notice.textContent = "Loading library…";
+      notice.hidden = false;
+    }
     try {
       const response = await fetch("api/library", { cache: "no-store" });
-      if (!response.ok) throw new Error((await response.json()).error ?? response.statusText);
+      if (!response.ok) {
+        const body = response.headers.get("content-type")?.includes("application/json")
+          ? await response.json().catch(() => null) : null;
+        throw new Error(body?.error || response.statusText || `HTTP ${response.status}`);
+      }
       const next: Library = await response.json();
       if (id !== request) return;
       data = next;
+      notice.hidden = true;
+      notice.replaceChildren();
       render();
     } catch (err) {
       if (id !== request) return;
-      data = undefined;
-      results.replaceChildren(element("p", `Could not load the library. ${err instanceof Error ? err.message : String(err)}`),
+      notice.hidden = false;
+      notice.replaceChildren(`Could not load the library. ${err instanceof Error ? err.message : String(err)} `,
         action("Try again", () => void refresh()));
     }
   }

@@ -1430,7 +1430,9 @@ window.addEventListener("click", (e) => {
 });
 
 window.addEventListener("keydown", (e) => {
-  if (library.active || (e.target instanceof Element && e.target.closest(".view-tabs"))) return;
+  if (library.active) return;
+  if ((e.key === "Enter" || e.key === " " || e.code === "Space") &&
+      e.target instanceof Element && e.target.closest(".view-tabs button")) return;
   if (isEditableTarget(e.target)) {
     if (!(isColorInput(e.target) && (e.key === "b" || e.key === "B"))) return;
   }
