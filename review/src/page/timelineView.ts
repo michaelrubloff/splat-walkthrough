@@ -30,6 +30,8 @@ export type TimelineView = {
   setNotes: (notes: Note[]) => void;
   info: () => TimelineInfo;
   dragRuler: (t0: number, t1: number) => void;
+  cancelDrag: () => boolean;
+  destroy: () => void;
 };
 
 type DisplayLane =
@@ -255,7 +257,13 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
   const rulerCanvas = document.createElement("canvas");
   rulerCanvas.className = "tl-ruler-canvas";
   rulerCanvas.title = "Drag to set loop range; click to seek";
-  rulerWrap.appendChild(rulerCanvas);
+  rulerCanvas.setAttribute("role", "img");
+  rulerCanvas.setAttribute("aria-label", "Timeline ruler");
+  const playheadHead = document.createElement("div");
+  playheadHead.className = "tl-playhead-head";
+  playheadHead.setAttribute("aria-hidden", "true");
+  playheadHead.hidden = true;
+  rulerWrap.append(rulerCanvas, playheadHead);
 
   header.append(corner, rulerWrap);
 
@@ -269,9 +277,15 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
   lanesWrap.className = "tl-lanes-wrap";
   const lanesCanvas = document.createElement("canvas");
   lanesCanvas.className = "tl-lanes-canvas";
+  lanesCanvas.setAttribute("role", "img");
+  lanesCanvas.setAttribute("aria-label", "Timeline");
+  const playheadLine = document.createElement("div");
+  playheadLine.className = "tl-playhead-line";
+  playheadLine.setAttribute("aria-hidden", "true");
+  playheadLine.hidden = true;
   const graphReadoutsEl = document.createElement("div");
   graphReadoutsEl.className = "tl-graph-readouts";
-  lanesWrap.append(lanesCanvas, graphReadoutsEl);
+  lanesWrap.append(lanesCanvas, playheadLine, graphReadoutsEl);
 
   body.append(labelsCol, lanesWrap);
 
@@ -304,6 +318,7 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
 
   let waveform: WaveformPeaks | null = null;
   let waveformUrl: string | null = null;
+  let waveformStatus: "none" | "loading" | "ready" | "error" = "none";
   let decodeSeq = 0;
 
   let rulerDrag: RulerDrag | null = null;
@@ -313,6 +328,7 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
   let lastScrubFrame = -1;
   let hoveredPinId: number | null = null;
   let syncingScroll = false;
+  let destroyed = false;
 
   const graphValueEls = new Map<string, HTMLDivElement>();
 
@@ -378,6 +394,61 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
       const val = lane.values[idx];
       el.textContent = `${val.toFixed(2)} ${lane.unit}`;
     }
+  };
+
+  const updatePlayheadOverlay = (): void => {
+    updateGraphReadouts();
+    if (!film || scale.durationS <= 0 || scale.widthPx <= 0) {
+      playheadHead.hidden = true;
+      playheadLine.hidden = true;
+      return;
+    }
+    const px = xOf(scale, timeOfFrame(playheadFrame));
+    const visible = px >= -6 && px <= scale.widthPx + 6;
+    playheadHead.hidden = !visible;
+    playheadLine.hidden = !visible;
+    if (visible) {
+      const tx = `translateX(${Math.round(px)}px)`;
+      playheadHead.style.transform = tx;
+      playheadLine.style.transform = tx;
+    }
+  };
+
+  const updateCanvasAria = (): void => {
+    if (!film) {
+      rulerCanvas.setAttribute("aria-label", "Timeline ruler");
+      lanesCanvas.setAttribute("aria-label", "Timeline");
+      return;
+    }
+    rulerCanvas.setAttribute("aria-label", `Timeline ruler, ${formatClock(scale.durationS, 1)} total.`);
+    const parts: string[] = [];
+    for (const lane of lanes) {
+      if (lane.kind === "segments") {
+        const n = lane.segments.length;
+        if (lane.id === "walk") {
+          parts.push(`${lane.label}: ${n} ${n === 1 ? "part" : "parts"}`);
+        } else {
+          parts.push(`${lane.label}: ${n}`);
+        }
+      } else if (lane.kind === "marks") {
+        parts.push(`${lane.label}: ${lane.marks.length}`);
+      } else if (lane.kind === "graph") {
+        parts.push(lane.label);
+      } else if (lane.kind === "sound") {
+        const n = lane.marks.length;
+        if (n > 0) {
+          parts.push(`${lane.label}: ${n} ${n === 1 ? "step" : "steps"}`);
+        } else {
+          parts.push(lane.label);
+        }
+      } else if (lane.kind === "notes") {
+        parts.push(`${lane.label}: ${notes.length}`);
+      }
+    }
+    lanesCanvas.setAttribute(
+      "aria-label",
+      parts.length > 0 ? `Timeline. ${parts.map((p) => `${p}.`).join(" ")}` : "Timeline.",
+    );
   };
 
   const rebuildLaneDom = (): void => {
@@ -575,24 +646,6 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
         ctx.fillText(label, textX, 3);
       }
       ctx.stroke();
-
-      const px = xOf(scale, timeOfFrame(playheadFrame));
-      if (px >= -6 && px <= w + 6) {
-        ctx.fillStyle = "#ff5c5c";
-        ctx.beginPath();
-        ctx.moveTo(px - 4.5, 0);
-        ctx.lineTo(px + 4.5, 0);
-        ctx.lineTo(px, 7);
-        ctx.closePath();
-        ctx.fill();
-
-        ctx.strokeStyle = "#ff5c5c";
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(px, 6);
-        ctx.lineTo(px, RULER_HEIGHT);
-        ctx.stroke();
-      }
     }
 
     ctx.strokeStyle = "#262b35";
@@ -757,7 +810,7 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
           ctx.lineTo(w, Math.round(midY) + 0.5);
           ctx.stroke();
 
-          if (waveform && waveform.peaks.length > 0 && waveform.durationS > 0) {
+          if (waveformStatus === "ready" && waveform && waveform.peaks.length > 0 && waveform.durationS > 0) {
             const peaks = waveform.peaks;
             const binCount = peaks.length;
             const dur = waveform.durationS;
@@ -776,6 +829,11 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
               const h = Math.max(1, peak * maxAmp);
               ctx.fillRect(px, midY - h, 1, h * 2);
             }
+          } else if (lane.hasAudio && waveformStatus === "error") {
+            ctx.fillStyle = "#8c96a8";
+            ctx.font = FONT_RULER;
+            ctx.textBaseline = "middle";
+            ctx.fillText("waveform not available", 8, midY);
           }
 
           drawMarksInLane(ctx, lane.marks, lane.top, lane.height, viewT0, viewT1, w, "#f5b851", false);
@@ -844,22 +902,14 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
           }
         }
       }
-
-      const px = xOf(scale, timeOfFrame(playheadFrame));
-      if (px >= -2 && px <= w + 2) {
-        ctx.strokeStyle = "#ff5c5c";
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(px, 0);
-        ctx.lineTo(px, lanesHeight);
-        ctx.stroke();
-      }
     }
   };
 
   const draw = (): void => {
+    if (destroyed) return;
     drawRuler();
     drawLanes();
+    updatePlayheadOverlay();
   };
 
   const setOffset = (nextOffset: number): void => {
@@ -873,13 +923,24 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
   const loadWaveform = async (url: string, seq: number): Promise<void> => {
     try {
       const res = await fetch(url);
-      if (!res.ok || seq !== decodeSeq) return;
+      if (seq !== decodeSeq) return;
+      if (!res.ok) {
+        waveformStatus = "error";
+        waveform = null;
+        drawLanes();
+        return;
+      }
       const buf = await res.arrayBuffer();
       if (seq !== decodeSeq) return;
       const AudioCtx =
         window.AudioContext ??
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return;
+      if (!AudioCtx) {
+        waveformStatus = "error";
+        waveform = null;
+        drawLanes();
+        return;
+      }
       const ctx = new AudioCtx();
       let decoded: AudioBuffer;
       try {
@@ -893,9 +954,13 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
         durationS: decoded.duration,
         peaks: extractPeaks(decoded),
       };
-      draw();
+      waveformStatus = "ready";
+      drawLanes();
     } catch {
-      // Leave the Sound lane showing steps alone if the audio file cannot be decoded.
+      if (seq !== decodeSeq) return;
+      waveform = null;
+      waveformStatus = "error";
+      drawLanes();
     }
   };
 
@@ -1064,6 +1129,43 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
     hideTooltip();
   };
 
+  const releaseCapture = (el: HTMLElement, pid: number | null): void => {
+    if (pid === null) return;
+    try {
+      if (el.hasPointerCapture(pid)) {
+        el.releasePointerCapture(pid);
+      }
+    } catch {
+      // Ignore if pointer capture is already released.
+    }
+  };
+
+  const cancelRulerDrag = (): boolean => {
+    if (!rulerDrag) return false;
+    const pid = rulerPointerId;
+    rulerPointerId = null;
+    rulerDrag = null;
+    releaseCapture(rulerCanvas, pid);
+    draw();
+    return true;
+  };
+
+  const cancelLaneScrub = (): boolean => {
+    if (!laneScrubbing) return false;
+    const pid = lanePointerId;
+    laneScrubbing = false;
+    lanePointerId = null;
+    lastScrubFrame = -1;
+    releaseCapture(lanesCanvas, pid);
+    return true;
+  };
+
+  const cancelActiveDrag = (): boolean => {
+    const cancelledRuler = cancelRulerDrag();
+    const cancelledLane = cancelLaneScrub();
+    return cancelledRuler || cancelledLane;
+  };
+
   // Ruler drag handlers shared between live pointer drags and __review.dragRuler.
   const onRulerDown = (x: number): void => {
     if (!film || scale.durationS <= 0) return;
@@ -1085,10 +1187,9 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
     rulerDrag.curFrame = frameAt(scale, x, fpsOf(), frameCount());
     const a = Math.min(rulerDrag.startFrame, rulerDrag.curFrame);
     const b = Math.max(rulerDrag.startFrame, rulerDrag.curFrame);
-    const moved = Math.abs(rulerDrag.curX - rulerDrag.startX) >= 3;
     rulerDrag = null;
     draw();
-    if (moved || a !== b) {
+    if (a !== b) {
       o.onLoop(a, b);
     } else {
       o.onSeek(a);
@@ -1118,18 +1219,22 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
   const finishRulerPointer = (e: PointerEvent): void => {
     if (!rulerDrag) return;
     if (rulerPointerId !== null && e.pointerId !== rulerPointerId) return;
+    const pid = rulerPointerId;
     rulerPointerId = null;
     const rect = rulerCanvas.getBoundingClientRect();
     onRulerUp(e.clientX - rect.left);
+    releaseCapture(rulerCanvas, pid);
+  };
+
+  const abortRulerPointer = (e: PointerEvent): void => {
+    if (!rulerDrag) return;
+    if (rulerPointerId !== null && e.pointerId !== rulerPointerId) return;
+    cancelRulerDrag();
   };
 
   rulerCanvas.addEventListener("pointerup", finishRulerPointer);
-  rulerCanvas.addEventListener("pointercancel", () => {
-    if (!rulerDrag) return;
-    rulerPointerId = null;
-    rulerDrag = null;
-    draw();
-  });
+  rulerCanvas.addEventListener("pointercancel", abortRulerPointer);
+  rulerCanvas.addEventListener("lostpointercapture", abortRulerPointer);
 
   lanesCanvas.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !film) return;
@@ -1173,13 +1278,12 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
   const endLaneScrub = (e: PointerEvent): void => {
     if (!laneScrubbing) return;
     if (lanePointerId !== null && e.pointerId !== lanePointerId) return;
-    laneScrubbing = false;
-    lanePointerId = null;
-    lastScrubFrame = -1;
+    cancelLaneScrub();
   };
 
   lanesCanvas.addEventListener("pointerup", endLaneScrub);
   lanesCanvas.addEventListener("pointercancel", endLaneScrub);
+  lanesCanvas.addEventListener("lostpointercapture", endLaneScrub);
   lanesCanvas.addEventListener("pointerleave", () => {
     if (!laneScrubbing) hideTooltip();
   });
@@ -1232,8 +1336,27 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
     draw();
   });
 
+  const onWindowResize = (): void => {
+    if (measureWidth()) {
+      draw();
+    }
+  };
+
+  const onWindowKeyDown = (e: KeyboardEvent): void => {
+    if (e.key !== "Escape") return;
+    if (cancelActiveDrag()) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  };
+
+  const onWindowBlur = (): void => {
+    cancelActiveDrag();
+  };
+
+  let ro: ResizeObserver | null = null;
   if (typeof ResizeObserver !== "undefined") {
-    const ro = new ResizeObserver(() => {
+    ro = new ResizeObserver(() => {
       if (measureWidth()) {
         draw();
       }
@@ -1241,11 +1364,9 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
     ro.observe(lanesWrap);
     ro.observe(body);
   }
-  window.addEventListener("resize", () => {
-    if (measureWidth()) {
-      draw();
-    }
-  });
+  window.addEventListener("resize", onWindowResize);
+  window.addEventListener("keydown", onWindowKeyDown, true);
+  window.addEventListener("blur", onWindowBlur);
 
   return {
     setFilm: (nextFilm: FilmDoc): void => {
@@ -1261,6 +1382,7 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
         offsetS: clampOffset({ ...scale, durationS: nextDuration }, scale.offsetS),
       };
       buildLanes(nextFilm);
+      updateCanvasAria();
       measureWidth();
       syncScrollbarFromScale();
 
@@ -1268,6 +1390,7 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
       if (nextUrl !== waveformUrl) {
         waveformUrl = nextUrl;
         waveform = null;
+        waveformStatus = nextUrl !== null ? "loading" : "none";
         decodeSeq += 1;
         if (nextUrl !== null) {
           void loadWaveform(nextUrl, decodeSeq);
@@ -1281,8 +1404,7 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
       const rounded = Math.max(0, Math.round(frame));
       if (rounded === playheadFrame) return;
       playheadFrame = rounded;
-      updateGraphReadouts();
-      draw();
+      updatePlayheadOverlay();
     },
 
     setLoop: (nextLoop: [number, number] | null): void => {
@@ -1296,6 +1418,7 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
 
     setNotes: (nextNotes: Note[]): void => {
       notes = nextNotes.slice();
+      updateCanvasAria();
       drawLanes();
     },
 
@@ -1326,6 +1449,21 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
       onRulerMove((x0 + x1) * 0.5);
       onRulerMove(x1);
       onRulerUp(x1);
+    },
+
+    cancelDrag: (): boolean => cancelActiveDrag(),
+
+    destroy: (): void => {
+      if (destroyed) return;
+      destroyed = true;
+      decodeSeq += 1;
+      cancelActiveDrag();
+      ro?.disconnect();
+      ro = null;
+      window.removeEventListener("resize", onWindowResize);
+      window.removeEventListener("keydown", onWindowKeyDown, true);
+      window.removeEventListener("blur", onWindowBlur);
+      host.textContent = "";
     },
   };
 };

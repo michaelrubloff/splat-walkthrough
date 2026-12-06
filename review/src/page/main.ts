@@ -1053,7 +1053,9 @@ window.addEventListener("keydown", (e) => {
   } else if (e.key === "Escape") {
     e.preventDefault();
     if (e.repeat) return;
-    if (notesView.isPickArmed()) {
+    if (timeline.cancelDrag()) {
+      return;
+    } else if (notesView.isPickArmed()) {
       notesView.disarmPick();
     } else if (notesView.isEditorOpen()) {
       notesView.closeEditor();
@@ -1075,7 +1077,6 @@ const init = async (): Promise<void> => {
     throw new Error("page is missing the #stage element");
   }
   const [w, h] = cfg.size;
-  elStage.style.aspectRatio = `${w} / ${h}`;
   const elStageWrap = elStage.parentElement;
   const fitStage = (): void => {
     if (!elStage || !elStageWrap) return;
@@ -1084,10 +1085,15 @@ const init = async (): Promise<void> => {
     const padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
     const availW = Math.max(0, elStageWrap.clientWidth - padX);
     const availH = Math.max(0, elStageWrap.clientHeight - padY);
-    const fitW = Math.min(availW, availH * (w / h));
-    if (fitW > 0) {
-      elStage.style.width = `${Math.floor(fitW)}px`;
+    const aspect = w / h;
+    let fitW = availW;
+    let fitH = fitW / aspect;
+    if (fitH > availH) {
+      fitH = availH;
+      fitW = fitH * aspect;
     }
+    elStage.style.width = `${Math.max(0, Math.floor(fitW))}px`;
+    elStage.style.height = `${Math.max(0, Math.floor(fitH))}px`;
   };
   if (elStageWrap && typeof ResizeObserver !== "undefined") {
     new ResizeObserver(fitStage).observe(elStageWrap);
