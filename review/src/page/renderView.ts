@@ -85,14 +85,20 @@ const deleteCancelRender = async (): Promise<RenderState> => {
   return (await res.json()) as RenderState;
 };
 
-const postDismissRender = async (): Promise<RenderState> => {
+const postDismissRender = async (): Promise<{ ok: true; state: RenderState } | { ok: false; status: number; error: string }> => {
   const res = await fetch("api/render/dismiss", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({}),
   });
-  if (!res.ok) throw new Error(await readApiError(res, "Could not reset render panel"));
-  return (await res.json()) as RenderState;
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: res.status,
+      error: await readApiError(res, "Could not reset render panel"),
+    };
+  }
+  return { ok: true, state: (await res.json()) as RenderState };
 };
 
 const postRevealRender = async (): Promise<void> => {
@@ -263,8 +269,20 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
     statusNote = null;
     notify();
     try {
-      if (renderState.status === "done" || renderState.status === "failed") {
-        renderState = await postDismissRender();
+      if (
+        renderState.status === "done" ||
+        renderState.status === "failed" ||
+        (renderState.status === "idle" && renderState.warning)
+      ) {
+        const res = await postDismissRender();
+        if (!res.ok) {
+          if (res.status === 409) {
+            await syncFromServer();
+            return;
+          }
+          throw new Error(res.error);
+        }
+        renderState = res.state;
       }
       plan = await fetchRenderPlan();
     } catch (err) {
@@ -277,11 +295,25 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
 
   const backToReview = async (): Promise<void> => {
     if (renderState.status === "running" || reloadingScan) return;
-    if (renderState.status === "done" || renderState.status === "failed") {
+    if (
+      renderState.status === "done" ||
+      renderState.status === "failed" ||
+      (renderState.status === "idle" && renderState.warning)
+    ) {
       try {
-        renderState = await postDismissRender();
+        const res = await postDismissRender();
+        if (!res.ok) {
+          if (res.status === 409) {
+            // Another tab started a render: sync state and do not reload the scan onto the GPU.
+            await syncFromServer();
+            return;
+          }
+          renderState = { status: "idle" };
+        } else {
+          renderState = res.state;
+        }
       } catch {
-        // Still allow returning to review even if dismiss failed.
+        // Still allow returning to review on a transient network error.
         renderState = { status: "idle" };
       }
     }
@@ -779,6 +811,14 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
       body.appendChild(errBanner);
     }
 
+    if (renderState.status === "idle" && renderState.warning) {
+      const warnBanner = document.createElement("div");
+      warnBanner.className = "render-stale";
+      warnBanner.setAttribute("role", "alert");
+      warnBanner.textContent = renderState.warning;
+      body.appendChild(warnBanner);
+    }
+
     if (renderState.status === "running") {
       renderRunningView(body);
     } else if (renderState.status === "done") {
@@ -798,7 +838,7 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
     renderState = next;
     if (next.status === "running") {
       open = true;
-    } else if (prevStatus === "running" && next.status === "idle" && open) {
+    } else if (prevStatus !== "idle" && next.status === "idle" && open) {
       void fetchRenderPlan()
         .then((p) => {
           plan = p;
@@ -809,6 +849,15 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
         });
     }
     notify();
+  };
+
+  const syncFromServer = async (): Promise<void> => {
+    try {
+      const st = await fetchRenderState();
+      applyServerState(st);
+    } catch {
+      // ignore transient errors during reconnect
+    }
   };
 
   o.button?.addEventListener("click", () => {
@@ -863,14 +912,7 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
       return false;
     },
 
-    syncFromServer: async (): Promise<void> => {
-      try {
-        const st = await fetchRenderState();
-        applyServerState(st);
-      } catch {
-        // ignore transient errors during reconnect
-      }
-    },
+    syncFromServer,
 
     applyServerState,
 

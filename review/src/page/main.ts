@@ -1555,9 +1555,11 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
 
   if (fatalError !== null || !state.ready || !view || !player || !film) {
     if (renderView.state().scanReleased) {
-      filmChangedWhileReleased = true;
       try {
         const nextFilm = await fetchFilm();
+        if (!film || JSON.stringify(nextFilm) !== JSON.stringify(film)) {
+          filmChangedWhileReleased = true;
+        }
         film = nextFilm;
         state.stale = { ...nextFilm.stale };
         renderView.setFilm(nextFilm);
