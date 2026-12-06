@@ -36,8 +36,10 @@ const AF = AF_JSON as { fps: number; frames: number; checksum: number; depth: nu
 export const FPS = 30;
 export const SR = 240;
 // Output shape and lens conversion from src/blocking.ts (defaults: "16:9", "diagonal" for older projects).
-const _blk = BLOCKING as { SHAPE?: unknown; LENS_MODE?: unknown; MOVE?: Move; GLIDE?: Glide };
-export const MOVE: Move = _blk.MOVE ?? "walk";
+const _blk = BLOCKING as { SHAPE?: unknown; LENS_MODE?: unknown; MOVE?: unknown; GLIDE?: Glide };
+const move = "MOVE" in _blk ? _blk.MOVE : "walk";
+if (move !== "walk" && move !== "glide") throw new Error('MOVE must be "walk" or "glide"');
+export const MOVE: Move = move;
 const GLIDE: Glide = _blk.GLIDE ?? { speed: 0.8, height: 1.5, ease: 0 };
 export const SHAPE: Shape = parseShape(_blk.SHAPE);
 export const LENS_MODE: LensMode = parseLensMode(_blk.LENS_MODE);
@@ -724,10 +726,10 @@ const rawRoll = new Float64Array(N);
 const camX = new Float64Array(N);
 const camY = new Float64Array(N);
 const camZ = new Float64Array(N);
-const glidePosition = (t: number, x: number, base: number, z: number, yaw: number) => {
+const glidePosition = (t: number, x: number, lensY: number, z: number, yaw: number) => {
   const [forward, side, down] = leanAt(t);
   const gx = Math.cos(yaw), gz = Math.sin(yaw);
-  return new THREE.Vector3(x + gx * forward + gz * side, base + GLIDE.height - down, z + gz * forward - gx * side);
+  return new THREE.Vector3(x + gx * forward + gz * side, lensY - down, z + gz * forward - gx * side);
 };
 {
   for (let i = 0; i < N; i++) {
@@ -735,7 +737,7 @@ const glidePosition = (t: number, x: number, base: number, z: number, yaw: numbe
     if (MOVE === "glide") {
       rawYaw[i] = gazeYaw[i];
       rawPitch[i] = gazePitch[i];
-      const p = glidePosition(t, PX[i], baseY[i], PZ[i], gazeYaw[i]);
+      const p = glidePosition(t, PX[i], baseY[i] + GLIDE.height, PZ[i], gazeYaw[i]);
       camX[i] = p.x;
       camY[i] = p.y;
       camZ[i] = p.z;
@@ -962,12 +964,19 @@ export const quatFromYPR = (yaw: number, pitch: number, roll: number, out = new 
   return out.copy(tmpCam.quaternion);
 };
 
+// The glide clock follows the lens at its configured height, before authored leans.
+export const glidePathPositionAt = (t: number) => {
+  const { s, base } = glideRouteAt(t);
+  const p = routePoint(s);
+  p.y = base + GLIDE.height;
+  return p;
+};
+
 export const camPositionAt = (t: number) => {
   if (MOVE === "glide") {
     const time = Math.max(0, Math.min(DURATION_S, t));
-    const { s, base } = glideRouteAt(time);
-    const p = routePoint(s);
-    return glidePosition(time, p.x, base, p.z, lerpArr(gazeYaw, time));
+    const p = glidePathPositionAt(time);
+    return glidePosition(time, p.x, p.y, p.z, lerpArr(gazeYaw, time));
   }
   return new THREE.Vector3(lerpArr(camX, t), lerpArr(camY, t), lerpArr(camZ, t));
 };

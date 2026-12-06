@@ -46,6 +46,7 @@ if os.path.exists('src/scene.json') and json.load(open('src/scene.json', encodin
 SR = 48000
 rng = np.random.default_rng(20261116)
 tl = json.load(open('tools/out/timeline.json'))
+glide = tl.get('move') == 'glide'
 brand = json.load(open('src/brand.json', encoding='utf-8'))
 fps = tl['fps']
 WALK_FRAMES = tl['frames']
@@ -124,7 +125,8 @@ stems = {k: np.zeros(N) for k in ('body', 'rustle', 'tone')}
 steps_only = np.zeros(N)
 prev_y = None
 n_stair = 0
-for st in tl['steps']:
+steps = [] if glide else tl['steps']
+for st in steps:
     y = st.get('y', 0.0)
     stair = prev_y is not None and abs(y - prev_y) > 0.06 and not st.get('pivot')
     s = 'carpet_stair' if stair else 'carpet'
@@ -149,10 +151,14 @@ for st in tl['steps']:
         tmp *= RUSTLE_GAIN
         dry += tmp * 0.7
         send += tmp * 0.3
-print(f'steps: {len(tl["steps"])} ({n_stair} on stairs), all carpet')
+if glide:
+    print('glide film: no footsteps in the bed')
+else:
+    print(f'steps: {len(steps)} ({n_stair} on stairs), all carpet')
 
 # record start/stop taps transmitted through the phone body
-for tap_t, lvl in [(tl['taps'][1], -20), (0.03, -34)]:
+record_taps = [] if glide else [(tl['taps'][1], -20), (0.03, -34)]
+for tap_t, lvl in record_taps:
     n = int(0.15 * SR); tt = np.arange(n) / SR
     thud = (np.sin(2 * np.pi * 140 * tt) * np.exp(-tt / 0.02) + 0.4 * filt(sos_bp(1500, 6000), rng.normal(size=n)) * np.exp(-tt / 0.004))
     tmp = np.zeros(N); place(tmp, tap_t, thud * db(lvl))
@@ -195,6 +201,8 @@ card = np.ones(N)
 for side, sd in ((0, 51), (1, 52)):
     tone = air(950, sd) * db(-56) * fluct
     rum = filt(sos_lp(130), brown(N, np.random.default_rng(sd + 20))) * db(-60)
+    if glide:
+        tone += signal.fftconvolve(tone + rum, (hl_, hr_)[side])[:N] * db(WET_DB)
     (L if side == 0 else R)[:] += (tone + rum) * card
     stems['tone'] += (tone + rum) * card * 0.5
 
@@ -226,9 +234,12 @@ print(f'noise floor (50 ms RMS, mono): min {fl.min():.1f} dBFS at {fl.argmin() /
       f'10th pct {np.percentile(fl, 10):.1f}; exact-zero samples: {(np.abs((mix.T * 32767).astype(np.int16)) == 0).all(1).sum()}')
 for lab, (a, b) in [('walk', (0.5, N_WALK / SR - 0.5)), ('end card', (N_WALK / SR + 1.5, dur - 0.1))]:
     seg = fl[int(a * SR):int(b * SR)]
+    if glide and not seg.size:
+        continue
     print(f'  {lab:8s} {a:5.1f}-{b:5.1f} s: 50 ms RMS median {np.median(seg):.1f}, min {seg.min():.1f} dBFS')
-pk = [20 * np.log10(np.abs(mix[:, int(s['t'] * SR):int((s['t'] + 0.25) * SR)]).max() + 1e-12) for s in tl['steps']]
-print(f'step peaks: median {np.median(pk):.1f} dBFS, loudest {max(pk):.1f}, quietest {min(pk):.1f}')
+if not glide:
+    pk = [20 * np.log10(np.abs(mix[:, int(s['t'] * SR):int((s['t'] + 0.25) * SR)]).max() + 1e-12) for s in steps]
+    print(f'step peaks: median {np.median(pk):.1f} dBFS, loudest {max(pk):.1f}, quietest {min(pk):.1f}')
 if '--stems' in sys.argv:
     s = filt(sos_hp(110), steps_only if '--dry' in sys.argv else steps_wet); s *= db(-6) / (np.abs(s).max() + 1e-9)
     wavfile.write('tools/out/steps_only.wav', SR, (s * 32767).astype(np.int16))

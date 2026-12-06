@@ -157,8 +157,9 @@ for name, a in [('raw yaw', ry), ('virt yaw', vy), ('raw pitch', rp), ('virt pit
     wv = angvel(a); print(f'{name:10s} ang. vel: rms {np.sqrt((wv**2).mean()):5.1f} deg/s, max {np.abs(wv).max():5.1f} at {np.abs(wv).argmax()/fps:.1f}s')
 print(f'virt pitch range {np.degrees(vp).min():.1f} .. {np.degrees(vp).max():.1f} deg')
 sp = np.array([f['speed'] for f in pf]); print(f'speed max {sp.max():.2f} m/s, mean while moving {sp[sp>0.1].mean():.2f}')
-steps = np.array([s['t'] for s in tl['steps']]); d = np.diff(steps)
-print(f'steps: {len(steps)}, interval mean {d.mean():.3f}s sd {d.std()*1000:.0f}ms')
+if tl.get('move') != 'glide':
+    steps = np.array([s['t'] for s in tl['steps']]); d = np.diff(steps)
+    print(f'steps: {len(steps)}, interval mean {d.mean():.3f}s sd {d.std()*1000:.0f}ms')
 fo = np.array([f['focus'] for f in pf])
 print('focus pulls (focus distance changes by > x1.6 within 1 s):')
 last = fo[0]; lt = 0

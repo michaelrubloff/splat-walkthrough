@@ -1,5 +1,5 @@
 import { LEANS } from "../src/blocking.ts";
-import { anchorTime, camPositionAt, DURATION_S, FPS, MOVE, STEPS, timelineForTools } from "../src/motion.ts";
+import { anchorTime, camPositionAt, DURATION_S, FPS, glidePathPositionAt, MOVE, STEPS, timelineForTools } from "../src/motion.ts";
 
 if (MOVE !== "glide") {
   console.log("walk film: nothing to check");
@@ -29,6 +29,16 @@ let pathMeasurements = 0;
 let firstTurn = 0;
 let badPairs = 0;
 const withinSpeed = (v: number) => v >= speed * 0.995 && v <= speed * 1.005;
+function pathLength(from: number, to: number, positionAt: typeof camPositionAt) {
+  let previous = positionAt(from);
+  let distance = 0;
+  for (let j = 1; j <= 256; j++) {
+    const next = positionAt(from + (to - from) * j / 256);
+    distance += previous.distanceTo(next);
+    previous = next;
+  }
+  return distance;
+}
 let heightError = 0;
 for (let i = 1; i < perFrame.length; i++) {
   const a = perFrame[i - 1];
@@ -36,14 +46,7 @@ for (let i = 1; i < perFrame.length; i++) {
   if (a.t < start + ease || b.t > end - ease || leans.some(({ from, to }) => a.t < to && b.t > from)) continue;
   let v = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) * FPS;
   if (!withinSpeed(v)) {
-    let previous = camPositionAt(a.t);
-    let distance = 0;
-    for (let j = 1; j <= 256; j++) {
-      const next = camPositionAt(a.t + (b.t - a.t) * j / 256);
-      distance += previous.distanceTo(next);
-      previous = next;
-    }
-    v = distance * FPS;
+    v = pathLength(a.t, b.t, camPositionAt) * FPS;
     if (withinSpeed(v)) {
       if (!pathMeasurements) firstTurn = a.t;
       pathMeasurements++;
@@ -68,13 +71,13 @@ check("roll", String(roll), roll < 1e-9);
 
 // Include the partial frame intervals at both ends of the move.
 let length = 0;
-const previous = camPositionAt(start);
+let previousTime = start;
 for (const f of perFrame) {
   if (f.t <= start || f.t >= end) continue;
-  length += Math.hypot(f.x - previous.x, f.y - previous.y, f.z - previous.z);
-  previous.set(f.x, f.y, f.z);
+  length += pathLength(previousTime, f.t, glidePathPositionAt);
+  previousTime = f.t;
 }
-length += previous.distanceTo(camPositionAt(end));
+length += pathLength(previousTime, end, glidePathPositionAt);
 const last = stops[stops.length - 1];
 const expected = start + length / speed + ease + (last.dep - last.arr);
 check("length", `${length.toFixed(6)} m, expected ${expected.toFixed(6)} s, actual ${DURATION_S.toFixed(6)} s`,

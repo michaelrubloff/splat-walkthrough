@@ -22,8 +22,11 @@ from PIL import Image, ImageDraw
 
 def main(argv):
     os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-    sr, x = wavfile.read('tools/out/steps_only.wav'); x = x.astype(np.float64) / 32768
     tl = json.load(open('tools/out/timeline.json'))
+    if tl.get('move') == 'glide':
+        print('glide film: no footsteps, nothing to check')
+        sys.exit(0)
+    sr, x = wavfile.read('tools/out/steps_only.wav'); x = x.astype(np.float64) / 32768
     meta = json.load(open('tools/out/audio_meta.json'))
     surfs = json.load(open('tools/out/step_surf.json'))
     ok = True

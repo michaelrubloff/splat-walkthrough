@@ -20,8 +20,11 @@ from scipy import signal
 from scipy.io import wavfile
 from PIL import Image, ImageDraw
 
-sr, x = wavfile.read('tools/out/steps_only.wav'); x = x.astype(np.float64) / 32768
 tl = json.load(open('tools/out/timeline.json'))
+if tl.get('move') == 'glide':
+    print('glide film: no footsteps, nothing to check')
+    sys.exit(0)
+sr, x = wavfile.read('tools/out/steps_only.wav'); x = x.astype(np.float64) / 32768
 t0 = float(sys.argv[1]) if len(sys.argv) > 1 else 8.0
 t1 = float(sys.argv[2]) if len(sys.argv) > 2 else 16.0
 NF = 1 << 15
