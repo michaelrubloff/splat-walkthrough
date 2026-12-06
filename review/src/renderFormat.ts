@@ -27,19 +27,16 @@ export const formatDuration = (seconds: number): string => {
 };
 
 const formatApproxUnit = (seconds: number): { text: string; unit: "s" | "min" | "h"; value: number } => {
-  const s = Math.max(0, Math.round(seconds));
+  const s = Math.max(1, Math.round(seconds));
   if (s < 60) {
     return { text: `${s} s`, unit: "s", value: s };
   }
-  if (s < 3600) {
-    const mins = Math.max(1, Math.round(s / 60));
-    return { text: `${mins} min`, unit: "min", value: mins };
+  const roundedMins = Math.round(s / 60);
+  if (roundedMins < 60) {
+    return { text: `${roundedMins} min`, unit: "min", value: roundedMins };
   }
-  const h = Math.floor(s / 3600);
-  const m = Math.round((s % 3600) / 60);
-  if (m === 60) {
-    return { text: `${h + 1} h`, unit: "h", value: h + 1 };
-  }
+  const h = Math.floor(roundedMins / 60);
+  const m = roundedMins % 60;
   return {
     text: m > 0 ? `${h} h ${m} min` : `${h} h`,
     unit: "h",

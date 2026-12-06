@@ -365,11 +365,11 @@ test("output file naming picks next free version number and never overwrites exi
   }
 });
 
-test("estimateRenderTime uses the three sources in order with lesson-grounded rule of thumb and whole seconds", () => {
+test("estimateRenderTime uses the three sources in order with calibrated model and whole seconds", () => {
   const gpu = "NVIDIA RTX 6000 Ada Generation";
   const otherGpu = "NVIDIA GeForce RTX 4070";
 
-  // 3. Rule of thumb when history is empty (0.12 s floor + load term, 0.5x to 3x, rounded whole seconds)
+  // 3. Rule of thumb when history is empty (fixed + pixel cost + load term, 0.5x to 3x, whole seconds)
   const rough = estimateRenderTime({
     choice: "final",
     width: 1920,
@@ -386,12 +386,12 @@ test("estimateRenderTime uses the three sources in order with lesson-grounded ru
   assert.equal(Number.isInteger(rough.expectedSeconds), true);
   assert.equal(Number.isInteger(rough.minSeconds), true);
   assert.equal(Number.isInteger(rough.maxSeconds), true);
-  // 1000 * 0.12 + 2 s PlayCanvas load = 122 s
-  assert.equal(rough.expectedSeconds, 122);
-  assert.equal(rough.minSeconds, 61);
-  assert.equal(rough.maxSeconds, 366);
+  // 1000 * (0.09 + 0.08) + 2 s PlayCanvas load = 172 s
+  assert.equal(rough.expectedSeconds, 172);
+  assert.equal(rough.minSeconds, 86);
+  assert.equal(rough.maxSeconds, 516);
 
-  // Preview (640x360) stays above the 0.12 s/frame floor + load (lessons/playcanvas.md:178: 0.126 s/frame at 320x180)
+  // Preview (640x360) stays above the 0.12 s/frame lesson figure + load (lessons/playcanvas.md:178)
   const roughPreview = estimateRenderTime({
     choice: "preview",
     width: 640,
@@ -407,7 +407,7 @@ test("estimateRenderTime uses the three sources in order with lesson-grounded ru
   assert.ok(roughPreview.expectedSeconds >= 90, `expected >= 90 s, got ${roughPreview.expectedSeconds}`);
   assert.ok(roughPreview.secondsPerFrame >= 0.12);
 
-  // Large 25M splat scan scales above the ~0.4 s/frame lesson figure (lessons/rendering.md:39)
+  // Large 25M splat scan scales with splat count above 8M (lessons/rendering.md:39)
   const rough25m = estimateRenderTime({
     choice: "final",
     width: 1920,
@@ -419,10 +419,10 @@ test("estimateRenderTime uses the three sources in order with lesson-grounded ru
     splatCount: 25_000_000,
     engine: "remotion",
   });
-  assert.ok(rough25m.secondsPerFrame >= 0.35 && rough25m.secondsPerFrame <= 0.45);
+  assert.ok(rough25m.secondsPerFrame >= 0.4 && rough25m.secondsPerFrame <= 0.6);
   assert.ok(rough25m.maxSeconds > 1000);
 
-  // Rule of thumb at 4K scales by pixel count (4x)
+  // Rule of thumb at 4K adds 4x pixel cost while keeping fixed per-frame cost constant
   const rough4k = estimateRenderTime({
     choice: "4k",
     width: 3840,
@@ -435,7 +435,8 @@ test("estimateRenderTime uses the three sources in order with lesson-grounded ru
     engine: "playcanvas",
   });
   assert.equal(rough4k.source, "rule-of-thumb");
-  assert.equal(rough4k.expectedSeconds, 482); // 1000 * 0.48 + 2 s load
+  // 1000 * (0.09 + 4 * 0.08) + 2 s load = 412 s
+  assert.equal(rough4k.expectedSeconds, 412);
 
   // Rule of thumb ignores records from a different GPU
   const diffGpuHistory: RenderHistoryRecord[] = [
@@ -463,7 +464,7 @@ test("estimateRenderTime uses the three sources in order with lesson-grounded ru
   });
   assert.equal(roughDiffGpu.source, "rule-of-thumb");
 
-  // 2. Another choice from this project's history on the same GPU, scaled by pixel count (+/- 50%)
+  // 2. Another choice on the same GPU calibrates the shared model (+/- 50%), NOT a bare pixel ratio
   const finalHistory: RenderHistoryRecord[] = [
     {
       finishedAt: "2026-12-01T00:00:00Z",
@@ -472,7 +473,7 @@ test("estimateRenderTime uses the three sources in order with lesson-grounded ru
       width: 1920,
       height: 1080,
       frames: 1000,
-      seconds: 200, // 0.2 s/frame at 1080p
+      seconds: 200,
       splatCount: 5_000_000,
       gpuName: gpu,
       peakGpuMemoryMiB: 2048,
@@ -486,14 +487,17 @@ test("estimateRenderTime uses the three sources in order with lesson-grounded ru
     browsers: 1,
     gpuName: gpu,
     history: finalHistory,
+    splatCount: 5_000_000,
+    engine: "hyperframes",
   });
   assert.equal(scaled4k.source, "scaled");
   assert.match(scaled4k.note, /scaled/i);
-  assert.equal(scaled4k.expectedSeconds, 800);
-  assert.equal(scaled4k.minSeconds, 400);
-  assert.equal(scaled4k.maxSeconds, 1200);
+  // Model 1080p = 11 + 170 = 181 s; Model 4K = 11 + 410 = 421 s; calibrated = round(421 * 200 / 181) = 465 s
+  assert.equal(scaled4k.expectedSeconds, 465);
+  assert.equal(scaled4k.minSeconds, Math.round(421 * (200 / 181) * 0.5));
+  assert.equal(scaled4k.maxSeconds, Math.round(421 * (200 / 181) * 1.5));
 
-  // 1. Same choice on same GPU (+/- 25%) takes precedence over other choices
+  // 1. Same choice on same GPU (+/- 25%) takes precedence and keeps start-up consistent across lengths
   const sameChoice = estimateRenderTime({
     choice: "final",
     width: 1920,
@@ -507,6 +511,24 @@ test("estimateRenderTime uses the three sources in order with lesson-grounded ru
   assert.equal(sameChoice.expectedSeconds, 200);
   assert.equal(sameChoice.minSeconds, 150);
   assert.equal(sameChoice.maxSeconds, 250);
+
+  // Doubling frame count scales frame time without doubling the start-up load term
+  const sameChoiceDoubleLen = estimateRenderTime({
+    choice: "final",
+    width: 1920,
+    height: 1080,
+    frames: 2000,
+    browsers: 1,
+    gpuName: gpu,
+    history: finalHistory,
+    splatCount: 5_000_000,
+    engine: "hyperframes",
+  });
+  assert.equal(sameChoiceDoubleLen.source, "same-choice");
+  assert.ok(
+    sameChoiceDoubleLen.expectedSeconds < 400 && sameChoiceDoubleLen.expectedSeconds > 380,
+    `expected start-up not to double: got ${sameChoiceDoubleLen.expectedSeconds} s`,
+  );
 
   // Source 1 also matches when GPU name is unknown (null === null on the same machine)
   const unknownGpuHistory: RenderHistoryRecord[] = [
@@ -536,6 +558,81 @@ test("estimateRenderTime uses the three sources in order with lesson-grounded ru
   assert.equal(sameUnknownGpu.expectedSeconds, 160);
 });
 
+test("estimateRenderTime scales the real subway preview record into realistic final and 4K windows", () => {
+  // Exact real history record from C:\Users\micha\Content\home\subway\review\out\render-history.json
+  const subwayHistory: RenderHistoryRecord[] = [
+    {
+      finishedAt: "2026-12-06T23:04:34.718Z",
+      choice: "preview",
+      engine: "remotion",
+      width: 640,
+      height: 360,
+      frames: 879,
+      seconds: 170,
+      splatCount: 8632032,
+      gpuName: "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+      peakGpuMemoryMiB: 1379,
+      outputBytes: 6227197,
+      outputFile: "review/out/preview_v1.mp4",
+    },
+  ];
+  const gpuName = "NVIDIA RTX PRO 6000 Blackwell Workstation Edition";
+
+  const previewEst = estimateRenderTime({
+    choice: "preview",
+    width: 640,
+    height: 360,
+    frames: 879,
+    browsers: 1,
+    gpuName,
+    history: subwayHistory,
+    splatCount: 8632032,
+    engine: "remotion",
+  });
+  assert.equal(previewEst.source, "same-choice");
+  assert.equal(previewEst.expectedSeconds, 170);
+
+  const finalEst = estimateRenderTime({
+    choice: "final",
+    width: 1920,
+    height: 1080,
+    frames: 879,
+    browsers: 1,
+    gpuName,
+    history: subwayHistory,
+    splatCount: 8632032,
+    engine: "remotion",
+  });
+  assert.equal(finalEst.source, "scaled");
+  assert.match(finalEst.note, /scaled/i);
+  assert.ok(
+    finalEst.expectedSeconds >= 60 && finalEst.expectedSeconds <= 360,
+    `expected final between 1 and 6 min (60..360 s), got ${finalEst.expectedSeconds} s`,
+  );
+  assert.ok(Math.abs(finalEst.minSeconds - Math.round(finalEst.expectedSeconds * 0.5)) <= 1);
+  assert.ok(Math.abs(finalEst.maxSeconds - Math.round(finalEst.expectedSeconds * 1.5)) <= 1);
+
+  const fourKEst = estimateRenderTime({
+    choice: "4k",
+    width: 3840,
+    height: 2160,
+    frames: 879,
+    browsers: 1,
+    gpuName,
+    history: subwayHistory,
+    splatCount: 8632032,
+    engine: "remotion",
+  });
+  assert.equal(fourKEst.source, "scaled");
+  assert.match(fourKEst.note, /scaled/i);
+  assert.ok(
+    fourKEst.expectedSeconds >= 240 && fourKEst.expectedSeconds <= 1800,
+    `expected 4K between 4 and 30 min (240..1800 s), got ${fourKEst.expectedSeconds} s`,
+  );
+  assert.ok(Math.abs(fourKEst.minSeconds - Math.round(fourKEst.expectedSeconds * 0.5)) <= 1);
+  assert.ok(Math.abs(fourKEst.maxSeconds - Math.round(fourKEst.expectedSeconds * 1.5)) <= 1);
+});
+
 test("formatReadableTimeRange and hasCmdMetacharacters behave as documented", () => {
   assert.equal(
     formatReadableTimeRange({
@@ -558,6 +655,41 @@ test("formatReadableTimeRange and hasCmdMetacharacters behave as documented", ()
       note: "",
     }),
     "about 30 s, between 15 and 45 s",
+  );
+  // Sub-second estimates never display "about 0 s"
+  assert.equal(
+    formatReadableTimeRange({
+      expectedSeconds: 0.4,
+      minSeconds: 0.2,
+      maxSeconds: 0.4,
+      secondsPerFrame: 0.01,
+      source: "same-choice",
+      note: "",
+    }),
+    "about 1 s",
+  );
+  // 3570..3599 s switches to hours ("1 h") instead of "60 min"
+  assert.equal(
+    formatReadableTimeRange({
+      expectedSeconds: 3580,
+      minSeconds: 2700,
+      maxSeconds: 4500,
+      secondsPerFrame: 1,
+      source: "same-choice",
+      note: "",
+    }),
+    "about 1 h, between 45 min and 1 h 15 min",
+  );
+  assert.equal(
+    formatReadableTimeRange({
+      expectedSeconds: 3570,
+      minSeconds: 3570,
+      maxSeconds: 3599,
+      secondsPerFrame: 1,
+      source: "same-choice",
+      note: "",
+    }),
+    "about 1 h",
   );
 
   assert.equal(hasCmdMetacharacters(["remotion", "render", "out/demo_master_v1.mp4"]), false);

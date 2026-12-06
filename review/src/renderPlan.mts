@@ -405,25 +405,65 @@ const sameGpuName = (a: string | null | undefined, b: string | null | undefined)
 const choiceDisplayWord = (choice: RenderChoiceId): string =>
   choice === "4k" ? "4K" : choice;
 
+// Shared render-time model parameters (total wall-clock seconds including start-up):
+//   totalSeconds = loadSeconds + frames * (FIXED_PER_FRAME_S + PIXEL_COST_1080P_S * pxScale) * splatFactor * tabFactor
+//
+// Sources:
+// - FIXED_PER_FRAME_S = 0.09 s and PIXEL_COST_1080P_S = 0.08 s:
+//   - Small-frame fixed cost (sort + readback + IPC + encode): lessons/playcanvas.md:178 measured 0.126 s/frame
+//     for a 320x180 meter pass on 10.9M splats (model: (0.09 + 0.08 * 0.028) * 10.9/8 = 0.126 s/frame).
+//   - 1080p and 4K baseline: lessons/playcanvas.md [pc-speed] measured 0.12 s/frame at 1080p and 0.43 s/frame at 4K
+//     on 3.3M splats (model: 0.17 s/frame at 1080p, 0.41 s/frame at 4K); lessons/hyperframes.md [hf-workers]
+//     measured 0.122 s/frame at 1080p on 3.3M splats.
+//   - Splat scaling above 8M splats: max(1, splatCount / 8_000_000).
+//     At 10M splats 4K (lessons/rendering.md:32): model gives 0.51 s/frame vs measured 0.58 s/frame.
+//     At 25M splats 1080p (lessons/rendering.md:39, adapters/remotion/ENGINE.md:50-51): model gives 0.53 s/frame
+//     vs measured ~0.4 s/frame.
+//   - Multi-tab concurrency factor (lessons/rendering.md:32 [concurrency]):
+//     1 tab = 1.0, 2 tabs = 0.41 / 0.58, 3+ tabs = 0.38 / 0.58.
+//   - Start-up (scan load and bundling) term:
+//     Spark engines (lessons/rendering.md:33): ~20-25 s per tab for 10M splats -> max(5, splatCount / 10M * 22) * browsers.
+//     PlayCanvas (lessons/playcanvas.md:298): 2 s for 3.3M splats -> max(2, splatCount / 3.3M * 2).
+const FIXED_PER_FRAME_S = 0.09;
+const PIXEL_COST_1080P_S = 0.08;
+
+export const modelRenderSeconds = (opts: {
+  width: number;
+  height: number;
+  frames: number;
+  browsers: number;
+  splatCount: number | null;
+  engine: EngineKind;
+}): { totalSeconds: number; loadSeconds: number; secondsPerFrame: number } => {
+  const { width, height, frames, browsers, splatCount, engine } = opts;
+  const pxScale = Math.max(1, width * height) / REF_1080P_PIXELS;
+  const tabFactor = browsers >= 3 ? 0.38 / 0.58 : browsers === 2 ? 0.41 / 0.58 : 1;
+  const splatFactor = splatCount !== null && splatCount > 0 ? Math.max(1, splatCount / 8_000_000) : 1;
+  const secondsPerFrame = (FIXED_PER_FRAME_S + PIXEL_COST_1080P_S * pxScale) * splatFactor * tabFactor;
+  const loadSeconds =
+    engine === "playcanvas"
+      ? splatCount !== null && splatCount > 0
+        ? Math.max(2, (splatCount / 3_300_000) * 2)
+        : 5
+      : (splatCount !== null && splatCount > 0 ? Math.max(5, (splatCount / 10_000_000) * 22) : 15) *
+        Math.max(1, browsers);
+  return {
+    totalSeconds: loadSeconds + frames * secondsPerFrame,
+    loadSeconds,
+    secondsPerFrame,
+  };
+};
+
 /**
- * Estimate render duration (range in whole seconds) from:
- * 1. This project's history for the same choice on the same GPU (+/- 25%).
- * 2. This project's history for another choice, scaled by pixel count (+/- 50%).
- * 3. Rule of thumb derived from measured lesson figures:
- *    - 1080p 1-browser baseline: 0.12 s/frame on 3.3M splats
- *      (lessons/hyperframes.md [hf-workers]: 0.122 s/frame; lessons/playcanvas.md [pc-speed]: 0.12 s/frame; 4K: 0.43 s/frame).
- *    - Small-frame per-frame floor: 0.12 s/frame even at low resolutions, reflecting fixed sort, readback,
- *      transport, and encode cost (lessons/playcanvas.md:178 measured 0.126 s/frame for a 320x180 meter pass).
- *    - Splat-count scaling above the ~8M baseline: max(1, splatCount / 8_000_000).
- *      At 10M splats -> 1.25x (4K 1 tab = 0.60 s/frame, matching lessons/rendering.md:32 measured 0.58 s/frame);
- *      at 25M splats across 3 places -> 3.125x (1080p 1 tab = 0.375 s/frame, matching lessons/rendering.md:39 and
- *      adapters/remotion/ENGINE.md:50-51 measured ~0.4 s/frame).
- *    - Multi-tab concurrency factor (lessons/rendering.md:32 [concurrency]):
- *      1 tab = 1.0, 2 tabs = 0.41 / 0.58, 3+ tabs = 0.38 / 0.58.
- *    - Scene load term:
- *      Spark engines (lessons/rendering.md:33): ~20-25 s per tab for 10M splats -> max(5, splatCount / 10M * 22) * browsers.
- *      PlayCanvas (lessons/playcanvas.md:298): 2 s for 3.3M splats -> max(2, splatCount / 3.3M * 2).
- *    Range: 0.5x to 3.0x.
+ * Estimate total wall-clock render duration (whole seconds, INCLUDING start-up/scan load to match
+ * the total elapsed seconds recorded in `review/out/render-history.json`) from:
+ * 1. This project's history for the same choice on the same GPU (+/- 25%), calibrated through
+ *    `modelRenderSeconds` so start-up stays constant if the film length changes and equals
+ *    `record.seconds` exactly when frame count and scan match.
+ * 2. This project's history for another choice on the same GPU (+/- 50%), calibrating
+ *    `modelRenderSeconds` by the ratio `record.seconds / model(record)` applied to `model(wanted)`
+ *    instead of a bare pixel ratio (since fixed per-frame and start-up costs do not scale with pixels).
+ * 3. Uncalibrated rule of thumb (`modelRenderSeconds`), range 0.5x to 3.0x.
  */
 export const estimateRenderTime = (opts: {
   choice: RenderChoiceId;
@@ -439,9 +479,9 @@ export const estimateRenderTime = (opts: {
   const { choice, width, height, frames, browsers, gpuName, history } = opts;
   const splatCount = opts.splatCount ?? null;
   const engine = opts.engine ?? "remotion";
-  const pixels = Math.max(1, width * height);
+  const wantedModel = modelRenderSeconds({ width, height, frames, browsers, splatCount, engine });
 
-  // 1. Same choice, same GPU (most recent valid record)
+  // 1. Same choice, same GPU (most recent valid record; includes start-up)
   for (let i = history.length - 1; i >= 0; i--) {
     const rec = history[i];
     if (
@@ -450,8 +490,26 @@ export const estimateRenderTime = (opts: {
       rec.seconds > 0 &&
       sameGpuName(rec.gpuName, gpuName)
     ) {
-      const spf = rec.seconds / rec.frames;
-      const expected = frames * spf;
+      const effectiveEngine = opts.engine ?? rec.engine ?? "remotion";
+      const recModel = modelRenderSeconds({
+        width: rec.width > 0 ? rec.width : width,
+        height: rec.height > 0 ? rec.height : height,
+        frames: rec.frames,
+        browsers,
+        splatCount: rec.splatCount ?? splatCount,
+        engine: rec.engine ?? effectiveEngine,
+      });
+      const wantedForRec = modelRenderSeconds({
+        width,
+        height,
+        frames,
+        browsers,
+        splatCount: splatCount ?? rec.splatCount ?? null,
+        engine: effectiveEngine,
+      });
+      const ratio = recModel.totalSeconds > 0 ? rec.seconds / recModel.totalSeconds : 1;
+      const expected = wantedForRec.totalSeconds * ratio;
+      const spf = frames > 0 ? wantedForRec.secondsPerFrame * ratio : 0;
       return {
         minSeconds: Math.round(expected * 0.75),
         maxSeconds: Math.round(expected * 1.25),
@@ -463,7 +521,7 @@ export const estimateRenderTime = (opts: {
     }
   }
 
-  // 2. Another choice from this project's history, scaled by pixel count (same GPU)
+  // 2. Another choice from this project's history, calibrating the shared model (includes start-up)
   for (let i = history.length - 1; i >= 0; i--) {
     const rec = history[i];
     if (
@@ -474,39 +532,44 @@ export const estimateRenderTime = (opts: {
       rec.height > 0 &&
       sameGpuName(rec.gpuName, gpuName)
     ) {
-      const baseSpf = rec.seconds / rec.frames;
-      const spf = baseSpf * (pixels / (rec.width * rec.height));
-      const expected = frames * spf;
+      const effectiveEngine = opts.engine ?? rec.engine ?? "remotion";
+      const recModel = modelRenderSeconds({
+        width: rec.width,
+        height: rec.height,
+        frames: rec.frames,
+        browsers,
+        splatCount: rec.splatCount ?? splatCount,
+        engine: rec.engine ?? effectiveEngine,
+      });
+      const wantedForRec = modelRenderSeconds({
+        width,
+        height,
+        frames,
+        browsers,
+        splatCount: splatCount ?? rec.splatCount ?? null,
+        engine: effectiveEngine,
+      });
+      const ratio = recModel.totalSeconds > 0 ? rec.seconds / recModel.totalSeconds : 1;
+      const expected = wantedForRec.totalSeconds * ratio;
+      const spf = wantedForRec.secondsPerFrame * ratio;
       return {
         minSeconds: Math.round(expected * 0.5),
         maxSeconds: Math.round(expected * 1.5),
         expectedSeconds: Math.round(expected),
         secondsPerFrame: Number(spf.toFixed(4)),
         source: "scaled",
-        note: `scaled from an earlier ${choiceDisplayWord(rec.choice)} render by pixel count`,
+        note: `scaled from an earlier ${choiceDisplayWord(rec.choice)} render`,
       };
     }
   }
 
   // 3. Rule of thumb grounded in lessons/rendering.md, lessons/hyperframes.md, lessons/playcanvas.md
-  const pxScale = pixels / REF_1080P_PIXELS;
-  const tabFactor = browsers >= 3 ? 0.38 / 0.58 : browsers === 2 ? 0.41 / 0.58 : 1;
-  const splatFactor = splatCount !== null && splatCount > 0 ? Math.max(1, splatCount / 8_000_000) : 1;
-  // Fixed 0.12 s per-frame floor so small preview frames do not fall below measured 320x180 timing (0.126 s/frame).
-  const spf = Math.max(0.12, 0.12 * pxScale) * splatFactor * tabFactor;
-  const loadSeconds =
-    engine === "playcanvas"
-      ? splatCount !== null && splatCount > 0
-        ? Math.max(2, (splatCount / 3_300_000) * 2)
-        : 5
-      : (splatCount !== null && splatCount > 0 ? Math.max(5, (splatCount / 10_000_000) * 22) : 15) *
-        Math.max(1, browsers);
-  const expected = frames * spf + loadSeconds;
+  const expected = wantedModel.totalSeconds;
   return {
     minSeconds: Math.round(expected * 0.5),
     maxSeconds: Math.round(expected * 3.0),
     expectedSeconds: Math.round(expected),
-    secondsPerFrame: Number(spf.toFixed(4)),
+    secondsPerFrame: Number(wantedModel.secondsPerFrame.toFixed(4)),
     source: "rule-of-thumb",
     note: "rough, no render has been timed on this computer yet",
   };
