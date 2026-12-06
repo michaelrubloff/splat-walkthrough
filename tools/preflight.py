@@ -679,6 +679,25 @@ def check_hyperframes(root):
         report("PASS", "[hf-track]", f"the track matches the timeline ({t.get('frameCount', 0)} of {len(pf)} frames)")
 
 
+def playcanvas_sky_background(root, use_node):
+    blocking = read(root / "src" / "blocking.ts")
+    if "BACKGROUND" not in blocking:
+        return False
+    if use_node:
+        # Read the live export even when no track has been written or the author used a named color.
+        probe = "import * as b from './src/blocking.ts'; console.log(Boolean(b.BACKGROUND?.sky))"
+        try:
+            run = subprocess.run(["node", "--input-type=module", "-e", probe], cwd=root,
+                                 capture_output=True, text=True, check=True, timeout=90)
+            return run.stdout.strip().splitlines()[-1:] == ["true"]
+        except (OSError, subprocess.SubprocessError) as error:
+            report("FAIL", "[pc-background]", f"could not read BACKGROUND from src/blocking.ts: {error}")
+            return False
+    # With --no-node, recognize the literal written by the starter and the review window.
+    code = re.sub(r"//[^\n]*|/\*.*?\*/", "", blocking, flags=re.S)
+    return bool(re.search(r"""\bexport\s+const\s+BACKGROUND\b[^=]*=\s*\{\s*["']?sky["']?\s*:""", code))
+
+
 def check_playcanvas(root, dof="splat", width=1920, height=1080, use_node=True, shape="16:9"):
     import json
     app = read(root / "src" / "pc" / "app.ts")
@@ -859,6 +878,9 @@ def check_playcanvas(root, dof="splat", width=1920, height=1080, use_node=True, 
 
     # the track the page draws must be the walk the checks measured
     tr, tl = root / "tools" / "out" / "track.json", root / "tools" / "out" / "timeline.json"
+    t = json.loads(read(tr)) if tr.exists() else {}
+    if "sky" in (t.get("background") or {}) or playcanvas_sky_background(root, use_node):
+        report("FAIL", "[pc-background]", "this engine draws a flat background only: BACKGROUND.sky needs the remotion or hyperframes engine")
     if not tr.exists() or not tl.exists():
         report("WARN", "[engine-track]", "no track or timeline yet: node scripts/export-timeline.mts, then "
                                          "node scripts/export-track.mts (tools/pc_render.py exports the track itself)")
@@ -866,7 +888,6 @@ def check_playcanvas(root, dof="splat", width=1920, height=1080, use_node=True, 
     l = read_timeline(tl, "[engine-track]")
     if l is None:
         return
-    t = json.loads(read(tr))
     pf = l.get("perFrame", [])
     chk = round(sum(f["x"] + f["y"] + f["z"] for f in pf), 2)
     if abs(t.get("checksum", 0) - chk) >= 0.05:

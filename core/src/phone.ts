@@ -36,7 +36,7 @@ import {
 export type Mode = "final" | "meter";
 
 // Diagnostics. maxSh 0 = view-independent color (SH DC only), to tell view-dependent effects from baked color;
-// clear = background color behind the splats (e.g. 0xff00ff), to show where the model is see-through;
+// clear = color behind the splats (e.g. 0xff00ff). It replaces the film's BACKGROUND, including its sky.
 // noDof = render without depth of field; minAlpha = Spark's opacity cull, for blur tests;
 // noGlow = a film without its bloom (a portal's embers, an effect's light): a frame with no ring lit and every
 // effect idle must come out the same with and without it;
@@ -106,7 +106,7 @@ export type Engine = {
   effectsGlow: number; // their bloom's strength; 0 when a ring's look sets the bloom, or nothing of theirs glows
   skyQuad?: (cam: THREE.PerspectiveCamera, sky: { top: THREE.Color; low: THREE.Color }) => void;
   skyDay?: { top: THREE.Color; low: THREE.Color }; // debug.noFx: the film's sky backdrop as it is by day
-  bgSky?: { top: THREE.Color; low: THREE.Color };
+  bgSky?: { top: THREE.Color; low: THREE.Color }; // colors of the film's BACKGROUND.sky, from zenith to horizon
 };
 
 const outTan = (hFov: number, w: number, h: number) => {
@@ -305,14 +305,15 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
 
   let bgSky: Engine["bgSky"];
   let bgClear = 0x000000;
-  if (o.background) {
+  if (o.background && o.debug?.clear === undefined) {
     if ("sky" in o.background) {
       const { top, low } = o.background.sky;
       skyQuad ??= createSkyQuad(renderer);
       bgSky = { top: new THREE.Color(...top), low: new THREE.Color(...low) };
     } else {
       const [r, g, b] = o.background.color;
-      bgClear = (Math.round(r * 255) << 16) | (Math.round(g * 255) << 8) | Math.round(b * 255);
+      const byte = (v: number) => Math.min(255, Math.max(0, Math.round(v * 255)));
+      bgClear = (byte(r) << 16) | (byte(g) << 8) | byte(b);
     }
   }
 

@@ -144,6 +144,7 @@ effects, whole-walk effects renders, and other scans. See `[pc-fx]` for details.
 
 ## Not in this adapter yet
 
+- PlayCanvas draws a flat `BACKGROUND.color`. Use the Remotion or HyperFrames engine for `BACKGROUND.sky`.
 - **Survey views** (Stage 1 scouting stills from `tools/mkviews.py`) and **the branding layer**: no PlayCanvas page
   for them. `tools/mixvo.py --brand` takes any ProRes 4444 layer of the film's length.
 - **YouTube packaging** (`youtube4k.py`): render the high-res master with the command above; the encode with the
