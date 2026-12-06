@@ -559,7 +559,7 @@ test("estimateRenderTime uses the three sources in order with calibrated model a
 });
 
 test("estimateRenderTime scales the real subway preview record into realistic final and 4K windows", () => {
-  // Exact real history record from C:\Users\micha\Content\home\subway\review\out\render-history.json
+  // A real history record: one preview render timed on a workstation GPU
   const subwayHistory: RenderHistoryRecord[] = [
     {
       finishedAt: "2026-12-06T23:04:34.718Z",
