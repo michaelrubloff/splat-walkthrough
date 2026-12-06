@@ -1070,13 +1070,13 @@ const stepFrames = (delta: number): void => {
   });
 };
 
+const isColorInput = (target: EventTarget | null): boolean =>
+  target instanceof HTMLInputElement && target.type === "color";
+
 const isEditableTarget = (target: EventTarget | null): boolean => {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
-  if (tag === "INPUT") {
-    return (target as HTMLInputElement).type !== "color";
-  }
-  return tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 };
 
 const retryBlockedAudio = (): void => {
@@ -1419,7 +1419,9 @@ window.addEventListener("click", (e) => {
 });
 
 window.addEventListener("keydown", (e) => {
-  if (isEditableTarget(e.target)) return;
+  if (isEditableTarget(e.target)) {
+    if (!(isColorInput(e.target) && (e.key === "b" || e.key === "B"))) return;
+  }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (!state.ready || !player || !film) return;
 

@@ -5,8 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   BackgroundConflictError,
+  UNSAFE_BACKGROUND_EDIT_ERROR,
   checkBackgroundBody,
   hasBackgroundStatement,
+  hasNightSkyInBlocking,
   setBackground,
   writeBlockingBackground,
 } from "../src/blockingEdit.mts";
@@ -52,6 +54,53 @@ test("CRLF line ends are kept", () => {
   assert.equal(setBackground(crlf, { color: [0, 0, 0] }).replaceAll("\r\n", "\n").includes("\r"), false);
 });
 
+test("missing semicolon before next statement or EOF is refused safely without touching other lines", () => {
+  const noSemiBeforeNext = "export const BACKGROUND = null\nexport const TURN_PEAK_DEG = 30;\n";
+  assert.throws(
+    () => setBackground(noSemiBeforeNext, { color: [1, 0, 1] }),
+    (err: unknown) =>
+      err instanceof BackgroundConflictError && err.message === UNSAFE_BACKGROUND_EDIT_ERROR,
+  );
+
+  const noSemiAtEof = "export const LENS_HFOV = 64;\nexport const BACKGROUND = null\n";
+  assert.throws(
+    () => setBackground(noSemiAtEof, { color: [1, 0, 1] }),
+    (err: unknown) =>
+      err instanceof BackgroundConflictError && err.message === UNSAFE_BACKGROUND_EDIT_ERROR,
+  );
+
+  const multilineNoSemi =
+    "export const BACKGROUND = {\n  color: [1, 0, 1],\n}\nexport const TURN_PEAK_DEG = 30;\n";
+  assert.throws(
+    () => setBackground(multilineNoSemi, null),
+    (err: unknown) =>
+      err instanceof BackgroundConflictError && err.message === UNSAFE_BACKGROUND_EDIT_ERROR,
+  );
+
+  const midLine = "export const X = 1; export const BACKGROUND = null;\n";
+  assert.throws(
+    () => setBackground(midLine, null),
+    (err: unknown) =>
+      err instanceof BackgroundConflictError && err.message === UNSAFE_BACKGROUND_EDIT_ERROR,
+  );
+});
+
+test("regex literal holding a quote does not fool the scanner into editing a string", () => {
+  const withRegexQuote =
+    "const re = /'/;\nconst s = 'export const BACKGROUND = 1;';\nexport const BACKGROUND = null;\n";
+  const updated = setBackground(withRegexQuote, { color: [1, 0, 1] });
+  assert.equal(
+    updated,
+    "const re = /'/;\nconst s = 'export const BACKGROUND = 1;';\nexport const BACKGROUND: Background | null = { color: [1, 0, 1] };\n",
+  );
+
+  const withDoubleQuoteRegex = 'const re = /"/;\nexport const BACKGROUND = null;\n';
+  assert.equal(
+    setBackground(withDoubleQuoteRegex, { color: [0, 0, 0] }),
+    'const re = /"/;\nexport const BACKGROUND: Background | null = { color: [0, 0, 0] };\n',
+  );
+});
+
 test("checkBackgroundBody accepts valid values and rejects out-of-range or malformed bodies", () => {
   assert.equal(checkBackgroundBody({ background: null }), null);
   assert.deepEqual(checkBackgroundBody({ background: { color: [0, 0.5, 1] } }), { color: [0, 0.5, 1] });
@@ -71,15 +120,53 @@ test("checkBackgroundBody accepts valid values and rejects out-of-range or malfo
   assert.throws(() => checkBackgroundBody({ background: null, extra: 1 }), /background/);
 });
 
-test("writeBlockingBackground refuses with conflict if the file changes between read and rename", () => {
+test("hasNightSkyInBlocking reads EFFECTS directly from blocking.ts", () => {
+  assert.equal(hasNightSkyInBlocking("export const EFFECTS = [];\n"), false);
+  assert.equal(
+    hasNightSkyInBlocking(
+      'export const EFFECTS: FxCue[] = [{ kind: "night", at: 1, fall: 1, sky: { day: [[0,0,1],[1,1,1]], night: [[0,0,0],[0,0,0]] } }];\n',
+    ),
+    true,
+  );
+  assert.equal(
+    hasNightSkyInBlocking(
+      'export const EFFECTS: FxCue[] = [{ kind: "night", at: 1, fall: 1, stars: { count: 100, radius: 50 } }];\n',
+    ),
+    false,
+  );
+  assert.equal(
+    hasNightSkyInBlocking(
+      'export const EFFECTS: FxCue[] = [{ kind: "night", at: 1, fall: 1, sky: null }];\n',
+    ),
+    false,
+  );
+  assert.equal(hasNightSkyInBlocking("export const EFFECTS = [CUSTOM_NIGHT];\n"), null);
+});
+
+test("writeBlockingBackground refuses non-UTF-8 files and concurrent edits without modifying the file", () => {
   const dir = mkdtempSync(join(tmpdir(), "review-bg-race-"));
   try {
     const srcDir = join(dir, "src");
     mkdirSync(srcDir, { recursive: true });
     const file = join(srcDir, "blocking.ts");
+
+    // Non-UTF-8 Latin-1 byte (0xe9 = é) must be refused and left untouched.
+    const latin1Bytes = Buffer.concat([
+      Buffer.from("// caf", "utf8"),
+      Buffer.from([0xe9]),
+      Buffer.from("\nexport const BACKGROUND: Background | null = null;\n", "utf8"),
+    ]);
+    writeFileSync(file, latin1Bytes);
+    assert.throws(
+      () => writeBlockingBackground(dir, { color: [1, 0, 1] }),
+      (err: unknown) => err instanceof BackgroundConflictError && /UTF-8/.test(err.message),
+    );
+    assert.equal(readFileSync(file).equals(latin1Bytes), true);
+    assert.deepEqual(readdirSync(srcDir), ["blocking.ts"]);
+
+    // Concurrent edit between read and rename must be refused and preserve the external edit.
     const initial = src("export const BACKGROUND: Background | null = null;").replaceAll("\n", "\r\n");
     writeFileSync(file, initial, "utf8");
-
     const external = `${initial}// external edit\r\n`;
     assert.throws(
       () =>

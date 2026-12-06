@@ -6,7 +6,6 @@ import { createServer as createHttpServer, request as httpRequest } from "node:h
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import { createPageBuild } from "../src/build.mts";
-import { setBackground } from "../src/blockingEdit.mts";
 import { startServer } from "../src/server.mts";
 import { SAMPLE_NOTE, TEST_PROJECT, removeTempProject, tempProject } from "./helpers.mts";
 
@@ -569,7 +568,16 @@ test(
         engineKey: string;
         background: unknown;
       };
-      const beforeText = readFileSync(blockingPath, "utf8");
+      const beforeBytes = readFileSync(blockingPath);
+      const beforeText = beforeBytes.toString("utf8");
+      const lineMatch = /^export const BACKGROUND\b[^;]*;/m.exec(beforeText);
+      assert.ok(lineMatch, "expected a single BACKGROUND statement in test blocking.ts");
+      const prefixBytes = Buffer.from(beforeText.slice(0, lineMatch.index), "utf8");
+      const suffixBytes = Buffer.from(beforeText.slice(lineMatch.index + lineMatch[0].length), "utf8");
+      assert.equal(
+        Buffer.concat([prefixBytes, Buffer.from(lineMatch[0], "utf8"), suffixBytes]).equals(beforeBytes),
+        true,
+      );
 
       const badOrigin = await fetch(s.url + "/api/background", {
         method: "POST",
@@ -595,6 +603,12 @@ test(
       assert.equal(badRangeBody.error.includes("\n"), false);
 
       const posted = { color: [0.2, 0.4, 0.6] as [number, number, number] };
+      const expectedColorStmt = "export const BACKGROUND: Background | null = { color: [0.2, 0.4, 0.6] };";
+      const expectedColorBytes = Buffer.concat([
+        prefixBytes,
+        Buffer.from(expectedColorStmt, "utf8"),
+        suffixBytes,
+      ]);
       const filmEventPromise = sse.next((ev) => ev.type === "film");
       const postRes = await fetch(s.url + "/api/background", {
         method: "POST",
@@ -604,8 +618,7 @@ test(
       assert.equal(postRes.status, 200);
       assert.deepEqual(await postRes.json(), { ok: true });
 
-      const afterText = readFileSync(blockingPath, "utf8");
-      assert.equal(afterText, setBackground(beforeText, posted));
+      assert.equal(readFileSync(blockingPath).equals(expectedColorBytes), true);
 
       const ev = await filmEventPromise;
       assert.equal(ev.engineKey, filmBefore.engineKey);
@@ -623,6 +636,13 @@ test(
           low: [0.8, 0.86, 0.95] as [number, number, number],
         },
       };
+      const expectedSkyStmt =
+        "export const BACKGROUND: Background | null = { sky: { top: [0.25, 0.45, 0.9], low: [0.8, 0.86, 0.95] } };";
+      const expectedSkyBytes = Buffer.concat([
+        prefixBytes,
+        Buffer.from(expectedSkyStmt, "utf8"),
+        suffixBytes,
+      ]);
       const skyEventPromise = sse.next((ev) => ev.type === "film");
       const skyRes = await fetch(s.url + "/api/background", {
         method: "POST",
@@ -631,7 +651,7 @@ test(
       });
       assert.equal(skyRes.status, 200);
       assert.deepEqual(await skyRes.json(), { ok: true });
-      assert.equal(readFileSync(blockingPath, "utf8"), setBackground(afterText, postedSky));
+      assert.equal(readFileSync(blockingPath).equals(expectedSkyBytes), true);
       const skyEv = await skyEventPromise;
       assert.equal(skyEv.engineKey, filmBefore.engineKey);
       const filmSky = (await (await fetch(s.url + "/api/film")).json()) as {
@@ -692,9 +712,81 @@ test(
       const body = (await res.json()) as { error: string };
       assert.equal(body.error, "this film's night effect has a sky of its own");
       assert.equal(readFileSync(nightBlocking).equals(nightBeforeBytes), true);
+
+      // Setting null (no background) is always allowed even when night has a sky.
+      const nullRes = await fetch(sNight.url + "/api/background", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ background: null }),
+      });
+      assert.equal(nullRes.status, 200);
+      assert.deepEqual(await nullRes.json(), { ok: true });
     } finally {
       await sNight.close();
       cleanupTempProject(pNight);
+    }
+
+    // No-semicolon BACKGROUND line and invalid UTF-8 must both return 409 and leave the file untouched.
+    const pUnsafe = tempProject(TEST_PROJECT!, { name: "bg unsafe" });
+    const unsafeBlocking = join(pUnsafe, "src", "blocking.ts");
+    const origUnsafe = readFileSync(unsafeBlocking, "utf8");
+    const noSemiText = origUnsafe.replace(
+      "export const TURN_PEAK_DEG = 30;",
+      "export const BACKGROUND = null\r\nexport const TURN_PEAK_DEG = 30;",
+    );
+    writeFileSync(unsafeBlocking, noSemiText, "utf8");
+    const noSemiBytes = readFileSync(unsafeBlocking);
+    const sUnsafe = await startServer({ projectDir: pUnsafe, res: "preview", open: false });
+    try {
+      const res = await fetch(sUnsafe.url + "/api/background", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ background: { color: [1, 0, 1] } }),
+      });
+      assert.equal(res.status, 409);
+      const body = (await res.json()) as { error: string };
+      assert.equal(body.error, "blocking.ts: the BACKGROUND line could not be changed safely; edit it by hand");
+      assert.equal(readFileSync(unsafeBlocking).equals(noSemiBytes), true);
+
+      // Non-UTF-8 bytes in blocking.ts must return 409 (one line) and leave the file untouched.
+      const badUtf8Bytes = Buffer.concat([
+        Buffer.from("// caf", "utf8"),
+        Buffer.from([0xe9]),
+        Buffer.from("\r\n", "utf8"),
+        Buffer.from(origUnsafe, "utf8"),
+        Buffer.from("\r\nexport const BACKGROUND = null;\r\n", "utf8"),
+      ]);
+      writeFileSync(unsafeBlocking, badUtf8Bytes);
+      const utf8Res = await fetch(sUnsafe.url + "/api/background", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ background: { color: [1, 0, 1] } }),
+      });
+      assert.equal(utf8Res.status, 409);
+      const utf8Body = (await utf8Res.json()) as { error: string };
+      assert.equal(utf8Body.error.includes("\n"), false);
+      assert.match(utf8Body.error, /UTF-8/);
+      assert.equal(readFileSync(unsafeBlocking).equals(badUtf8Bytes), true);
+
+      // A night sky written directly to disk (before the watcher exports) must still return 409 for a non-null save.
+      const liveNightText = origUnsafe.replace(
+        "export const EFFECTS: FxCue[] = [];",
+        'export const EFFECTS: FxCue[] = [{ kind: "night", at: 1, fall: 1, sky: { day: [[0.2, 0.4, 0.9], [0.8, 0.85, 0.95]], night: [[0.01, 0.02, 0.05], [0.03, 0.04, 0.08]] } }];\r\nexport const BACKGROUND = null;',
+      );
+      writeFileSync(unsafeBlocking, liveNightText, "utf8");
+      const liveNightBytes = readFileSync(unsafeBlocking);
+      const liveRes = await fetch(sUnsafe.url + "/api/background", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ background: { color: [0.5, 0.5, 0.5] } }),
+      });
+      assert.equal(liveRes.status, 409);
+      const liveBody = (await liveRes.json()) as { error: string };
+      assert.equal(liveBody.error, "this film's night effect has a sky of its own");
+      assert.equal(readFileSync(unsafeBlocking).equals(liveNightBytes), true);
+    } finally {
+      await sUnsafe.close();
+      cleanupTempProject(pUnsafe);
     }
   },
 );

@@ -8,6 +8,7 @@ import { parseShape, shapeSize } from "../../core/src/shape.ts";
 import {
   BackgroundConflictError,
   checkBackgroundBody,
+  hasNightSkyInBlocking,
   writeBlockingBackground,
 } from "./blockingEdit.mts";
 import { createPageBuild, type PageBuild } from "./build.mts";
@@ -572,12 +573,24 @@ export const startServer = async (
         sendJson(res, 400, { error: oneLineError(err) });
         return;
       }
-      if (film?.track.fx?.items.some((it) => it.kind === "night" && Boolean(it.sky))) {
-        sendJson(res, 409, { error: "this film's night effect has a sky of its own" });
-        return;
-      }
       try {
-        writeBlockingBackground(root, bg);
+        writeBlockingBackground(root, bg, {
+          checkNightSky:
+            bg === null
+              ? undefined
+              : (source) => {
+                  const fileNightSky = hasNightSkyInBlocking(source);
+                  const hasNightSky =
+                    fileNightSky !== null
+                      ? fileNightSky
+                      : Boolean(
+                          film?.track.fx?.items.some((it) => it.kind === "night" && Boolean(it.sky)),
+                        );
+                  if (hasNightSky) {
+                    throw new BackgroundConflictError("this film's night effect has a sky of its own");
+                  }
+                },
+        });
         sendJson(res, 200, { ok: true });
       } catch (err) {
         if (err instanceof BackgroundConflictError) {
