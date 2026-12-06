@@ -7,7 +7,7 @@
  * Room frame (src/scene.json): U along room.A and V along room.N, in meters from room.C. y is absolute world height
  * (the lowest floor is 0), not height above the floor underfoot. Plans: tools/roomplan.py; routes: tools/routefind.py.
  */
-import { at, type FxCue, type FxLook, type Glide, type KeyOf, type Lean, type Move, type PortalKey, type WP } from "./room.ts";
+import { at, type Background, type FxCue, type FxLook, type Glide, type KeyOf, type Lean, type Move, type PortalKey, type WP } from "./room.ts";
 import type { LensMode, Shape } from "./shape.ts";
 import type { PortalLook } from "./track.ts";
 
@@ -55,6 +55,11 @@ export const SHAPE: Shape = "16:9";
 // "long" (spans max(width, height)), or "horizontal" (keeps LENS_HFOV across the width regardless of height).
 export const LENS_HFOV = 64;
 export const LENS_MODE: LensMode = "diagonal";
+
+// What is drawn where the scan has nothing (src/room.ts Background). null = black, as every film was before this
+// setting. It is part of the picture: meter the exposure again after changing it. A film whose night effect has a
+// sky of its own cannot set one (scripts/fxcheck.mts). The review window can flip choices on a frame and save one here.
+export const BACKGROUND: Background | null = null;
 
 // How fast a deliberate turn or tilt may peak, degrees per second. Who will watch sets it ([turn-speed]): 30 came from a
 // review and suits most; say in the README why a film uses another.

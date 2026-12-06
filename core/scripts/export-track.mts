@@ -17,6 +17,7 @@ import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as THREE from "three";
 import { QTAB } from "../src/camera-sim.ts";
+import type { Background } from "../src/room.ts";
 import { frameHFov, parseLensMode, parseShape, shapeSize, type LensMode, type Shape } from "../src/shape.ts";
 import { PHONE, frameInputs, tabWindow, type Exposure, type FilmDef, type FilmState, type FxDef, type Motion, type PhoneCam, type SceneFrame, type Track } from "../src/track.ts";
 
@@ -54,9 +55,11 @@ let camFrom: string;
 let shape: Shape = "16:9";
 let lensMode: LensMode = "diagonal";
 let lensFov: number;
+let background: Background | undefined;
 if (existsSync(resolve(from, "src/track.ts"))) {
   const t = foreign ? ((await import(url("src/track.ts"))) as { PHONE: typeof PHONE }) : { PHONE };
-  const b = (await import(url("src/blocking.ts"))) as { LENS_HFOV: number; SHAPE?: unknown; LENS_MODE?: unknown };
+  const b = (await import(url("src/blocking.ts"))) as { LENS_HFOV: number; SHAPE?: unknown; LENS_MODE?: unknown; BACKGROUND?: Background | null };
+  background = b.BACKGROUND ?? undefined;
   shape = parseShape(b.SHAPE);
   lensMode = parseLensMode(b.LENS_MODE);
   lensFov = b.LENS_HFOV;
@@ -139,6 +142,7 @@ const track: Track = {
   },
   film: film.FILM, // undefined (and so left out) for a film of one capture
   fx: fx.FX, // undefined (and so left out) for a film with no effects
+  background,
   frames: Array.from({ length: f1 - f0 + 1 }, (_, i) => frameInputs(f0 + i, motion, cam, expo, film.FILM_AT, !!fx.FX)),
 };
 mkdirSync(dirname(out), { recursive: true });

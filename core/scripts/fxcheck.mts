@@ -22,6 +22,7 @@ if (!FX) {
   process.exit(0);
 }
 const look = (BLOCKING as { PORTAL_LOOK?: { glow: number; glowKey: number } | null }).PORTAL_LOOK;
+const background = (BLOCKING as { BACKGROUND?: unknown }).BACKGROUND;
 const ringSetsGlow = PORTALS.length > 0 && !!look && look.glow > 0;
 const key = ringSetsGlow ? look!.glowKey : FX.glowKey;
 
@@ -41,6 +42,7 @@ FX.items.forEach((it, i) => {
   }
   if (it.kind === "dissolve" && it.tBack < 1e9 && it.tBack <= it.t0) say("FAIL", `${name}: it re-forms (back) before it starts`);
   if (it.kind === "night") {
+    if (it.sky && background) say("FAIL", "a night effect with a sky and BACKGROUND are both set: keep one");
     if (it.tDawn < 1e9 && it.tDawn <= it.t0) say("FAIL", `${name}: dawn comes before night falls`);
     if (it.stars && it.stars.radius * 1.02 > FAR) {
       say("FAIL", `${name}: the stars are ${it.stars.radius} m out and the far plane is ${FAR} m: set "far" in src/scene.json beyond them`);
@@ -60,7 +62,7 @@ FX.items.forEach((it, i) => {
         say("FAIL", `${name}: the stars are ${it.stars.radius} m from the lens, which gets ${lensOut.toFixed(0)} m from the capture's origin, and the sky file's dome begins ${skyNear} m out: they would be hidden behind it. Use a radius under ${Math.floor(skyNear - lensOut - 1)}`);
       }
     }
-    if (!hasSky && !it.sky) {
+    if (!hasSky && !it.sky && !background) {
       say("WARN", `${name}: this place has no sky file and the effect has no "sky": wherever the capture is open, the frame stays black by day and by night`);
     }
     if (hasSky && it.sky) say("WARN", `${name}: this place has a sky file, which covers the "sky" backdrop: leave one of them out`);

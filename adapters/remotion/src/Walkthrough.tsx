@@ -14,7 +14,8 @@ import {
   useVideoConfig,
 } from "remotion";
 import * as MOTION from "./motion";
-import { LENS_HFOV } from "./blocking";
+import * as BLOCKING from "./blocking";
+import type { Background } from "./room";
 import { FILM, FILM_AT } from "./portalState";
 import { FX, FX_CLOCK } from "./fxState";
 import { getEngine, renderFrame, type EngineDebug, type Mode } from "./phone";
@@ -36,9 +37,10 @@ type Debug = EngineDebug & { ply?: string; shots?: Shot[]; noGfx?: boolean; allo
 export type WalkthroughProps = { mode: Mode; withAudio: boolean; debug?: Debug; allowSoftwareGpu?: boolean };
 
 // the phone (src/track.ts PHONE) with this film's lens (src/blocking.ts LENS_HFOV, converted for SHAPE via LENS_MODE)
+const blocking = BLOCKING as typeof BLOCKING & { BACKGROUND?: Background | null };
 const camFor = (width: number, height: number): PhoneCam => ({
   ...PHONE,
-  hFov: frameHFov(LENS_HFOV, width, height, MOTION.LENS_MODE),
+  hFov: frameHFov(blocking.LENS_HFOV, width, height, MOTION.LENS_MODE),
 });
 const expo = exposureData as unknown as Exposure;
 
@@ -60,6 +62,7 @@ export const engineFor = (
     scene: SCENE,
     cam: camFor(width, height),
     debug,
+    background: blocking.BACKGROUND ?? undefined,
     film: FILM,
     fx: FX,
     fileUrl: staticFile,

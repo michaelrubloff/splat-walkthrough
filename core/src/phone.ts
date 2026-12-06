@@ -19,6 +19,7 @@ import { QTAB, ispFrag, quadVert, sensorFrag } from "./camera-sim.ts";
 import { type Fx, createFx, createSkyQuad } from "./fxlib.ts";
 import { type PortalFx, createBloom, createPortalFx } from "./portalFx.ts";
 import { portalGlowStrength } from "./portalMath.ts";
+import type { Background } from "./room.ts";
 import { bloomLodFor, grainScaleFor, maxSplatRadius } from "./shape.ts";
 import {
   tabWindow,
@@ -60,6 +61,7 @@ export type EngineOptions = {
   scene: SceneFrame;
   cam: PhoneCam;
   debug?: EngineDebug;
+  background?: Background;
   // A film of several places, or one place with a sky file or a far plane of its own (src/portalState.ts FILM, or
   // the track's `film`). Absent for one capture and nothing more: the scan at plyUrl is then all there is.
   film?: FilmDef;
@@ -104,6 +106,7 @@ export type Engine = {
   effectsGlow: number; // their bloom's strength; 0 when a ring's look sets the bloom, or nothing of theirs glows
   skyQuad?: (cam: THREE.PerspectiveCamera, sky: { top: THREE.Color; low: THREE.Color }) => void;
   skyDay?: { top: THREE.Color; low: THREE.Color }; // debug.noFx: the film's sky backdrop as it is by day
+  bgSky?: { top: THREE.Color; low: THREE.Color };
 };
 
 const outTan = (hFov: number, w: number, h: number) => {
@@ -300,6 +303,19 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     }
   }
 
+  let bgSky: Engine["bgSky"];
+  let bgClear = 0x000000;
+  if (o.background) {
+    if ("sky" in o.background) {
+      const { top, low } = o.background.sky;
+      skyQuad ??= createSkyQuad(renderer);
+      bgSky = { top: new THREE.Color(...top), low: new THREE.Color(...low) };
+    } else {
+      const [r, g, b] = o.background.color;
+      bgClear = (Math.round(r * 255) << 16) | (Math.round(g * 255) << 8) | Math.round(b * 255);
+    }
+  }
+
   const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   const quad = (mat: THREE.ShaderMaterial) => {
     const s = new THREE.Scene();
@@ -364,7 +380,7 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     passB: { scene: quad(matB), mat: matB },
     quadCam,
     cam,
-    clear: o.debug?.clear ?? 0x000000,
+    clear: o.debug?.clear ?? bgClear,
     noDof: o.debug?.noDof ?? false,
     sortTries: o.debug?.sortTries,
     beforeSortUpdate: o.beforeSortUpdate,
@@ -379,6 +395,7 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     effectsGlow,
     skyQuad,
     skyDay,
+    bgSky,
   };
 };
 
@@ -492,12 +509,12 @@ export const renderFrame = async (e: Engine, inp: FrameInputs, mode: Mode, pupil
   e.spark.focalDistance = inp.focus;
   e.spark.apertureAngle = apertureFor(pupilOverride ?? (e.noDof ? 0 : inp.pupilMm), inp.focus);
   // the effects' state for this frame, from the film's clock alone (frames render out of order)
-  let sky: { top: THREE.Color; low: THREE.Color } | null = e.skyDay ?? null;
+  let sky: { top: THREE.Color; low: THREE.Color } | null = e.skyDay ?? e.bgSky ?? null;
   if (e.effects) {
     const t = inp.t ?? inp.film?.t;
     if (t === undefined) throw new Error(`frame ${inp.frame}: no clock for a film with effects (export the track again)`);
     e.effects.update(t, e.refCam.position);
-    sky = e.effects.sky(t);
+    sky = e.effects.sky(t) ?? e.bgSky ?? null;
   }
   if (!e.portals) {
     await waitSorted(e);
