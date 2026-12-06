@@ -1,0 +1,159 @@
+// Read the starter's declarations and default expressions without loading a scene or a renderer.
+import { resolve } from "node:path";
+import ts from "typescript";
+
+export type Field = { name: string; type: string; default: string };
+export type Group = "Effects" | "Graphics" | "Portals" | "Movement" | "Backgrounds";
+type Defaults = Record<string, string>;
+
+function visit(node: ts.Node, fn: (n: ts.Node) => void) {
+  fn(node);
+  ts.forEachChild(node, child => visit(child, fn));
+}
+
+const printer = ts.createPrinter({ removeComments: true });
+function expression(node: ts.Node) {
+  return printer.printNode(ts.EmitHint.Unspecified, node, node.getSourceFile()).replace(/\s+/g, " ").trim();
+}
+
+// Read the right side of 'field ?? default' within the resolver for this kind.
+function fallbacks(node: ts.Node): Defaults {
+  const values: Defaults = {};
+  visit(node, n => {
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) {
+      const key = n.left.getText();
+      if (/^(it|c|p)\.\w+$/.test(key)) {
+        values[key.replace(/^p\./, "pick.").replace(/^(it|c)\./, "")] =
+          expression(n.right).replace(/\b(it|c)\./g, "").replace(/\bp\./g, "pick.");
+      }
+    }
+    // rgb(label, suppliedValue, fallback) also resolves the two scan colors.
+    if (ts.isCallExpression(n) && n.expression.getText() === "rgb" && ts.isStringLiteral(n.arguments[0])) {
+      values[n.arguments[0].text] = expression(n.arguments[2]).replace(/^p\./, "pick.");
+    }
+  });
+  return values;
+}
+
+export function readSchema(): Record<Group, Map<string, Field[]>> {
+  const dir = resolve(import.meta.dirname, "../../core/src");
+  const files = ["room", "blocking", "motion", "fxState", "gfxPlan", "gfx", "gfxItems", "gfxTicker", "places", "track"];
+  const program = ts.createProgram(files.map(f => resolve(dir, f + ".ts")), {
+    types: [], noResolve: true, noLib: true, strictNullChecks: true, target: ts.ScriptTarget.Latest,
+  });
+  const checker = program.getTypeChecker();
+  const source = (file: string) => program.getSourceFile(resolve(dir, file + ".ts"))!;
+  function alias(file: string, name: string) {
+    const node = source(file).statements.find(s => ts.isTypeAliasDeclaration(s) && s.name.text === name);
+    if (!node) throw new Error(`Missing ${file}.${name}`);
+    return checker.getTypeAtLocation(node);
+  }
+  function variable(file: string, name: string) {
+    for (const s of source(file).statements) {
+      if (!ts.isVariableStatement(s)) continue;
+      const decl = s.declarationList.declarations.find(d => d.name.getText() === name);
+      if (decl?.initializer) return decl;
+    }
+    throw new Error(`Missing ${file}.${name}`);
+  }
+  function starter(name: string): Field {
+    const decl = variable("blocking", name);
+    return { name, type: decl.type?.getText() ?? checker.typeToString(checker.getBaseTypeOfLiteralType(checker.getTypeAtLocation(decl))), default: expression(decl.initializer!) };
+  }
+  function objectDefaults(node: ts.Expression, prefix = ""): Defaults {
+    const values: Defaults = {};
+    if (ts.isObjectLiteralExpression(node)) {
+      for (const p of node.properties) {
+        if (!ts.isPropertyAssignment(p)) continue;
+        const key = prefix + p.name.getText();
+        values[key] = expression(p.initializer);
+        Object.assign(values, objectDefaults(p.initializer, key + "."));
+      }
+    }
+    return values;
+  }
+  function fields(type: ts.Type, defaults: Defaults = {}, prefix = "", expand: string[] = []): Field[] {
+    return type.getProperties().flatMap(sym => {
+      const d = sym.valueDeclaration;
+      if (!d || !ts.isPropertySignature(d) || !d.type) throw new Error(`Missing declaration for ${sym.name}`);
+      const name = prefix + sym.name;
+      if (expand.includes(name)) {
+        return fields(checker.getTypeFromTypeNode(d.type), defaults, name + ".", expand);
+      }
+      const typeText = expression(d.type);
+      return [{ name, type: typeText, default: defaults[name] ?? (d.questionToken ? "Omitted" : "Required") }];
+    });
+  }
+  const variants = (file: string, type: string) => {
+    const union = alias(file, type);
+    if (!union.isUnion()) throw new Error(`${type} needs a union`);
+    return union.types;
+  };
+  const kindOf = (type: ts.Type) => {
+    const d = type.getProperty("kind")?.valueDeclaration;
+    if (!d || !ts.isPropertySignature(d) || !d.type || !ts.isLiteralTypeNode(d.type) || !ts.isStringLiteral(d.type.literal)) {
+      throw new Error("Expected a literal kind");
+    }
+    return d.type.literal.text;
+  };
+  const configFields = (file: string, typeFile: string, type: string, name: string, expand: string[] = []) =>
+    fields(alias(typeFile, type), objectDefaults(variable(file, name).initializer!, name + "."), name + ".", expand);
+
+  const effects = new Map<string, Field[]>();
+  const fxDefaults = new Map<string, Defaults>();
+  const sharedFx = fallbacks(source("fxState"));
+  visit(source("fxState"), n => {
+    if (ts.isCaseClause(n) && ts.isStringLiteral(n.expression)) fxDefaults.set(n.expression.text, fallbacks(n));
+  });
+  for (const type of variants("room", "FxCue")) {
+    const kind = kindOf(type);
+    const values: Defaults = { ...fxDefaults.get(kind), place: sharedFx.place };
+    if (kind === "scan") values.colors = `[${values["colors[0]"]}, ${values["colors[1]"]}]`;
+    const list = fields(type, values);
+    if (kind === "night") {
+      for (const key of ["pick", "stars", "sky"]) {
+        const d = type.getProperty(key)!.valueDeclaration as ts.PropertySignature;
+        // A typed pick requires its seed color even though the low-level RGB reader has a fallback.
+        if (key === "pick") delete values["pick.rgb"];
+        list.push(...fields(checker.getTypeFromTypeNode(d.type!), values, key + "."));
+      }
+    }
+    effects.set(kind, [...list, ...configFields("blocking", "room", "FxLook", "FX_LOOK")]);
+  }
+  const graphics = new Map<string, Field[]>();
+  const gfxDefaults = Object.assign({}, ...["gfxPlan", "gfx", "gfxTicker"].map(f => fallbacks(source(f))));
+  const gfxConfig = configFields("gfxItems", "gfxPlan", "GfxConfig", "GFX", ["GFX.light", "GFX.fonts", "GFX.colors"])
+    .filter(f => f.name !== "GFX.items");
+  for (const type of variants("gfxPlan", "GfxItem")) {
+    graphics.set(kindOf(type), [...fields(type, gfxDefaults), ...gfxConfig]);
+  }
+  const portals = new Map([["portal", [
+    ...fields(alias("places", "PortalJson"), {}, "scene."), ...fields(alias("room", "PortalKey")),
+    ...configFields("blocking", "track", "PortalLook", "PORTAL_LOOK"),
+  ]]]);
+  const movement = new Map<string, Field[]>();
+  const waypointDefaults: Defaults = {};
+  visit(source("motion"), n => {
+    if (!ts.isBinaryExpression(n) || n.operatorToken.kind !== ts.SyntaxKind.QuestionQuestionToken) return;
+    if (n.left.getText() === "PATH[k].speed") waypointDefaults["PATH[].speed"] = expression(n.right);
+    if (n.left.getText() === "p.dwell") waypointDefaults["PATH[].dwell"] = expression(n.right);
+  });
+  for (const variant of variants("room", "Move")) {
+    if (!variant.isStringLiteral()) throw new Error("Unknown movement type");
+    const glide = variant.value === "glide";
+    const defaults = { ...waypointDefaults };
+    if (!glide) delete defaults["PATH[].dwell"];
+    const wp = fields(alias("room", "WP"), defaults, "PATH[].")
+      .filter(f => !glide || f.name !== "PATH[].speed");
+    movement.set(variant.value, [starter("MOVE"), ...wp, ...(glide ? configFields("blocking", "room", "Glide", "GLIDE") : [starter("BASE_SPEED")])]);
+  }
+  const backgrounds = new Map<string, Field[]>();
+  const bg = variable("blocking", "BACKGROUND");
+  // Follow the nullable authoring declaration as well as the object variants.
+  if (bg.type && ts.isUnionTypeNode(bg.type) && bg.type.types.some(t => t.getText() === "null")) backgrounds.set("black", [starter("BACKGROUND")]);
+  for (const type of variants("room", "Background")) {
+    const kind = type.getProperties()[0].name;
+    backgrounds.set(kind, [starter("BACKGROUND"), ...fields(type, {}, "", ["sky"])]);
+  }
+  return { Effects: effects, Graphics: graphics, Portals: portals, Movement: movement, Backgrounds: backgrounds };
+}

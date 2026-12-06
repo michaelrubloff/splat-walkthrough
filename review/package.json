@@ -9,12 +9,12 @@
   "dependencies": {
     "@sparkjsdev/spark": "2.4.0",
     "esbuild": "0.28.2",
-    "three": "0.180.0"
+    "three": "0.180.0",
+    "typescript": "5.9.3"
   },
   "devDependencies": {
     "@types/node": "22.20.5",
-    "@types/three": "^0.187.0",
-    "typescript": "5.9.3"
+    "@types/three": "^0.187.0"
   },
   "scripts": {
     "test": "node --test \"test/**/*.test.*\"",
