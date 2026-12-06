@@ -38,7 +38,10 @@ def _page(items, page, label, after):
 @tool("sound")
 def walk_moments(page: int = 1) -> str:
     """List walking intervals, stops and gaze targets with their time windows."""
-    p, error = _ready()
+    # The times come from the checked walk, so Place Shifter can read them before any master exists.
+    p = workspace.current()
+    missing = workspace.require(p, "walk_checks")
+    error = result(False, "The walkthrough is missing a required step.", missing) if missing else None
     return error or _page(narration.moments(p), page, "walk_moments", "Call submit_script or floor_under_steps.")
 
 
