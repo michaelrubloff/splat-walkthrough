@@ -119,8 +119,8 @@ async def test_open_and_reuse(session, configured, project):
     assert opened["ok"], opened
     url = opened["url"]
     assert opened["summary"] == f"The review window is open at {url}."
-    assert opened["next"] == ("Ask the user to pin notes in the window and say when they are done. "
-                              "Then call review_notes.")
+    assert opened["next"] == (f"Tell the user to open {url} in their browser, pin notes there and say when "
+                              "they are done. Then call review_notes.")
     pid = int((project / "starts.txt").read_text())
     assert json.loads((project / "perplexity_review.json").read_text()) == {"pid": pid, "url": url}
     assert url in (project / "perplexity_review.log").read_text()

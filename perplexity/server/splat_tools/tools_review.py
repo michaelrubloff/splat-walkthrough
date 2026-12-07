@@ -90,7 +90,8 @@ def open_review() -> str:
         lock.execute("BEGIN IMMEDIATE")
         url = _live_url(record) or _start(project, script, record)
     return result(True, f"The review window is open at {url}.",
-                  "Ask the user to pin notes in the window and say when they are done. Then call review_notes.", url=url)
+                  f"Tell the user to open {url} in their browser, pin notes there and say when they are done. "
+                  "Then call review_notes.", url=url)
 
 
 def _note_parts(note):

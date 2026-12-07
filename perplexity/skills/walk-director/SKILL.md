@@ -20,7 +20,7 @@ Use the six principles from `story.md` to design the walk.
 
 6. Call `submit_walk_plan`. Supply `promise`, `viewer`, `length_s` (15–120), `start`, `end`, and two to six `stops`. Start and end can be an ID or `centre`. Each stop needs a subject ID and `pause_s`, with optional `lean` and `standoff_m`. Pauses together may take half the film. Measure the result.
 7. Call `check_walk`. When a plan fails, the tool itself tries other stop orders, the surveyed standing distances and longer lengths, and may answer with a passing plan it has written in place of yours. Tell the user what it changed and continue; do not resubmit. If it finds none, follow the first failed check's fix and resubmit. After two unsuccessful corrections, show the measurements and ask the user which priority to change.
-8. If the user wants to see the route before rendering, call `open_review`. Wait until they say they are done pinning notes. Call `review_notes`, revise the plan, call `check_walk`, and call `answer_note` for each note.
+8. If the user wants to see the route before rendering, call `open_review`. Give the user the address it returns, written out in full, and tell them to open it in their browser. Wait until they say they are done pinning notes. Call `review_notes`, revise the plan, call `check_walk`, and call `answer_note` for each note.
 9. Describe the plan in words. Ask once before the full render unless the user told you to proceed without waiting. Call `render_preview` for an internal route check.
 10. Call `look` with `sheet`. Check the opening, subject holds, blank views and ending. If the route needs changes, return to step 6.
 11. Call `render_master` for a versioned 1080p master and a share copy. Deliver at least 1080p. Keep prior versions.

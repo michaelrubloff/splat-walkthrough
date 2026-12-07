@@ -47,7 +47,7 @@ def test_finished_sample_mix(tmp_path, narrated):
     shutil.copyfile(sample / "tools/out/timeline.json", p / "tools/out/timeline.json")
     master = max((sample / "out").glob("*master_v*.mp4"), key=lambda f: f.stat().st_mtime_ns)
     shutil.copyfile(master, p / "out/sound_master_v1.mp4")
-    (p / "perplexity_state.json").write_text('{"project":true,"master":true}')
+    (p / "perplexity_state.json").write_text('{"project":true,"walk_checks":true,"master":true}')
     (root / "current.txt").write_text("sound")
     model_source = sample / "tts/models"
     if not model_source.is_dir():
