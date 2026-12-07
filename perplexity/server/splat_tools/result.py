@@ -7,7 +7,11 @@ def check(name, status, value=None, limit=None, tag=None, fix=None):
     return dict(name=name, status=status, value=value, limit=limit, tag=tag, fix=fix)
 
 
-def result(ok, summary, next, checks=None, **extra):
+def result(ok, summary, next, checks=None, *, required=None, **extra):
+    # The caller budgets the page around required data, such as a plan that must be resubmitted intact.
+    if required:
+        body = json.loads(result(ok, summary, next, checks, **extra))
+        return json.dumps({**body, **required}, allow_nan=False)
     payload = dict(ok=bool(ok), summary=summary, checks=list(checks or ()), next=next, **extra)
     encode = lambda: json.dumps(payload, allow_nan=False)
     if len(encode()) <= 2000:

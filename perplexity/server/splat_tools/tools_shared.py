@@ -148,6 +148,14 @@ def _newest(files):
     return max(files, key=lambda f: f.stat().st_mtime_ns, default=None)
 
 
+def _review_notes(project):
+    path = project / "review/notes.json"
+    if not path.is_file():
+        return []
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return data["notes"] if isinstance(data, dict) else data
+
+
 def images(project, targets):
     blocks = []
     survey = project / "perplexity_survey.json"
@@ -160,6 +168,9 @@ def images(project, targets):
                             *(project / "tools/out").glob("pv.png")])
         elif target in ids:
             path = project / f"out/survey_{target}.jpg"
+        elif match := re.fullmatch(r"note (\d+)", target):
+            thumb = next((n.get("thumb") for n in _review_notes(project) if str(n["id"]) == match[1]), None)
+            path = project / thumb if thumb else None
         elif re.fullmatch(r"frame:\d+", target):
             index = int(target[6:])
             movie = _newest((project / "out").glob("*master*.mp4")) or _newest((project / "tools/out").glob("*.mp4"))
@@ -180,7 +191,10 @@ def images(project, targets):
                 if not ids and (target == "plan" or re.fullmatch(r"c\d+", target)):
                     raise ValueError("This project has no survey yet, so there is no plan or candidate to look at. "
                                      "Stay in this project and call survey_scan.")
-                raise ValueError("Choose plan, sheet, an image in the project or a candidate: " + ", ".join(ids))
+                choices = ["plan", "sheet", "frame:<number>", *ids, "an image in the project"]
+                if any(n["status"] == "open" for n in _review_notes(project)):
+                    choices.append("note <id>")
+                raise ValueError("Choose one of these targets: " + ", ".join(choices) + ".")
             with Image.open(path) as im:
                 im = ImageOps.exif_transpose(im).convert("RGB")
                 im.thumbnail((960, 960))
@@ -194,7 +208,7 @@ def images(project, targets):
 
 @tool("shared")
 def look(target: str):
-    """See a numbered plan, subject, frame, contact sheet or project image."""
+    """See a plan, subject, frame, contact sheet, project image or review thumbnail (note <id>)."""
     p = workspace.current()
     if not p:
         return result(False, "There is no open project.", "Call open_project.")

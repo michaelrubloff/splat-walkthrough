@@ -60,11 +60,24 @@ def state(project):
     return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
 
 
+PASSING_WALK = "perplexity_passing_walk.zip"
+PASSING_FLAGS = "perplexity_passing_walk.json"
+WALK_KEYS = ("walk_plan", "walk_checks", "master", "master_path", "share_path", "fx_checks", "preview", "preview_path")
+
+
+def current_plan(project):
+    record = project / "perplexity_plan.json"
+    return json.loads(record.read_text(encoding="utf-8"))["plan"] if record.is_file() else {}
+
+
 def set_state(folder, **kv):
     with jobs.transaction():
         s = state(folder)
         s.update(kv)
         config.write_json(folder / "perplexity_state.json", s)
+        # While the passing walk is current, its saved flags follow later renders, so a restore brings them back.
+        if s.get("walk_checks") and (folder / PASSING_WALK).is_file():
+            config.write_json(folder / PASSING_FLAGS, {k: s[k] for k in WALK_KEYS if k in s})
 
 
 def require(project, *done):

@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 import re
-from . import config, survey, workspace
+from . import config, survey, walk_backup, workspace
 from . import proc
 from .app import tool
 from .result import check, result
@@ -158,23 +158,30 @@ def _repair(project, failed):
 
 def measure_walk(project):
     from . import checks
-    rows = checks.run(project,"walk")
-    ok = not any(c["status"]=="FAIL" for c in rows)
-    if not ok:
+    try:
+        rows = checks.run(project,"walk")
+        if _passed(rows):
+            walk_backup.save(project)
+            return dict(ok=True, summary="Walk checks passed.", checks=rows, next="Call render_preview.")
         names = ", ".join(c["name"] for c in rows if c["status"]=="FAIL")
         repaired = _repair(project,rows)
         if repaired:
             plan,rows,changes = repaired
-            workspace.set_state(project,walk_checks=True)
+            walk_backup.save(project)
             return dict(ok=True,plan=plan,checks=rows,
                         summary=f"The submitted plan failed {names}. A nearby plan passes every check and is now "
                                 f"the written plan: {_describe(plan)}. Changed: {changes}.",
                         next="Tell the user what changed, then call render_preview. Do not submit the plan again.")
-    workspace.set_state(project,walk_checks=ok)
-    return dict(ok=ok,summary="Walk checks passed." if ok else "The walk needs a correction. Nearby stop orders "
-                "and lengths were tried and none passed.",checks=rows,
-                next="Call render_preview." if ok else "Choose two subjects on the walls, or apply the first fix, "
-                "and call submit_walk_plan.")
+        summary = "The walk needs a correction. Nearby stop orders and lengths were tried and none passed."
+        after = "Choose two subjects on the walls, or apply the first fix, and call submit_walk_plan."
+    except Exception as exc:
+        rows = []
+        summary = f"Walk checks could not finish. {exc}"
+        after = "Correct the problem and call check_walk again."
+    workspace.set_state(project, walk_checks=False)
+    if (project / walk_backup.ARCHIVE).is_file():
+        after = "Call restore_walk_plan to go back to the last passing walk. " + after
+    return dict(ok=False, summary=summary, checks=rows, next=after)
 
 
 @tool("walk")
@@ -186,6 +193,18 @@ def check_walk() -> str:
     if need:
         return result(False,"A walk plan is required.",need)
     return start_action("check_walk",project,measure_walk)
+
+
+@tool("walk")
+def restore_walk_plan() -> str:
+    """Restore the plan, camera files and check state of the last walk that passed check_walk."""
+    project = workspace.current()
+    if not project:
+        return result(False, "There is no open project.", "Call open_project.")
+    if not (project / walk_backup.ARCHIVE).is_file():
+        return result(False, "There is no saved passing walk.", "Call check_walk on a submitted plan.")
+    walk_backup.restore(project)
+    return result(True, "Restored the last walk that passed its checks.", "Call walk_summary.")
 
 
 def _command(project, video, preview):
@@ -327,14 +346,13 @@ def walk_summary() -> str:
     if not p:
         return result(False,"There is no open project.","Call open_project.")
     state = workspace.state(p)
-    record = p/"perplexity_plan.json"
-    plan = json.loads(record.read_text(encoding="utf-8"))["plan"] if record.is_file() else {}
+    plan = workspace.current_plan(p)
     subjects = {}
     if (p/"perplexity_survey.json").is_file():
         subjects = {c["id"]:c["name"] or c["id"] for c in json.loads((p/"perplexity_survey.json").read_text(encoding="utf-8"))["candidates"]}
     stops = [subjects.get(s["subject"],s["subject"]) for s in plan.get("stops",[])]
     return result(True,plan.get("promise","The project is open."),"Review the files or call submit_walk_plan for another version.",
-                  viewer=plan.get("viewer"),stops=stops,walk_checks=bool(state.get("walk_checks")),
+                  required={"plan": plan},viewer=plan.get("viewer"),stops=stops,walk_checks=bool(state.get("walk_checks")),
                   master=state.get("master_path") if state.get("master") else None,
                   share=state.get("share_path") if state.get("master") else None,
                   preview=state.get("preview_path") if state.get("preview") else None)

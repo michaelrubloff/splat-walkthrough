@@ -1,3 +1,5 @@
+import base64
+import io
 import json
 from pathlib import Path
 import sys
@@ -5,6 +7,7 @@ import sys
 import anyio
 import psutil
 import pytest
+from PIL import Image
 
 from client import Client
 from splat_tools import config, workspace
@@ -138,7 +141,10 @@ def note(number, text):
                 where=dict(u=0, v=0, y=1.6, place=0, world=[0, 1.6, 0]), thumb=None, reply=None)
 
 
-async def test_reduced_paged_notes(session, project):
+async def test_reduced_paged_notes(session, project, good_plan):
+    good_plan["promise"] *= 25
+    config.write_json(project / "perplexity_plan.json", {"plan": good_plan, "effects": ["snow"]})
+    assert (await call(session, "walk_summary"))["plan"] == good_plan
     notes = [note(1, "Hold the vase a little longer."), note(2, "look closer \u2605\n" * 170),
              {**note(3, "Already fixed."), "status": "done"}, note(4, "Finish here.")]
     config.write_json(project / "canned.json", notes)
@@ -146,13 +152,17 @@ async def test_reduced_paged_notes(session, project):
     for page in range(1, 20):
         answer = await call(session, "review_notes", page=page)
         assert answer["ok"] and answer["summary"].endswith(NOTICE)
+        if page == 1:
+            assert answer["plan"] == good_plan
+        else:
+            assert "plan" not in answer
         assert len(json.dumps(answer["notes"])) <= 1250
+        assert len(json.dumps(answer)) <= 2000
         rows.extend(answer["notes"])
-        if answer["next"] != f"Call review_notes with page {page + 1}.":
+        if f"Call review_notes with page {page + 1}." not in answer["next"]:
             break
     assert page > 1
-    assert answer["next"] == ("Change the plan with submit_walk_plan to answer the notes, call check_walk, "
-                              "then call answer_note for each note.")
+    assert "only" in answer["next"] and "plan" in answer["next"] and "answer_note" in answer["next"]
     assert list(dict.fromkeys(r["id"] for r in rows)) == [1, 2, 4]
     for n in (notes[0], notes[1], notes[3]):
         parts = [r for r in rows if r["id"] == n["id"]]
@@ -163,11 +173,43 @@ async def test_reduced_paged_notes(session, project):
     assert not (await call(session, "review_notes", page=page + 1))["ok"]
 
 
-async def test_no_open_notes(session, project):
+async def test_no_open_notes(session, project, good_plan):
+    config.write_json(project / "perplexity_plan.json", {"plan": good_plan})
     config.write_json(project / "canned.json", [])
     answer = await call(session, "review_notes")
     assert answer["ok"] and answer["summary"] == "There are no open notes."
+    assert answer["plan"] == good_plan
     assert answer["next"] == "Ask the user whether to render the preview."
+
+
+async def test_long_plan_keeps_the_next_page_readable(session, project, good_plan):
+    good_plan["viewer"] *= 300
+    config.write_json(project / "perplexity_plan.json", {"plan": good_plan})
+    config.write_json(project / "canned.json", [note(1, "Hold here.")])
+    first = await call(session, "review_notes")
+    assert first["plan"] == good_plan and first["notes"] == []
+    assert first["summary"].endswith(NOTICE)
+    assert "page 2" in first["next"] and "only" in first["next"]
+    second = await call(session, "review_notes", page=2)
+    assert "plan" not in second and second["notes"][0]["text"] == "Hold here."
+
+
+async def test_look_note_thumbnail(session, project):
+    folder = project / "review"
+    folder.mkdir()
+    notes = folder / "notes.json"
+    thumb = "review/pinned.jpg"
+    Image.new("RGB", (18, 11), "red").save(project / thumb)
+    assert "note <id>" not in (await call(session, "look", target="1"))["summary"]
+    config.write_json(notes, [{**note(1, "Here."), "thumb": thumb}])
+    response = await session.call_tool("look", {"target": "note 1"})
+    assert json.loads(response.content[0].text)["ok"]
+    with Image.open(io.BytesIO(base64.b64decode(response.content[-1].data))) as image:
+        assert image.size == (18, 11) and image.getpixel((0, 0))[0] > 240
+    missing = await call(session, "look", target="note 2")
+    assert not missing["ok"] and "note <id>" in missing["summary"]
+    config.write_json(notes, [{**note(1, "Done."), "status": "done", "thumb": thumb}])
+    assert "note <id>" not in (await call(session, "look", target="2"))["summary"]
 
 
 async def test_answer_note(session, project):
@@ -194,8 +236,12 @@ async def test_menu(session, project):
     assert TOOLS.isdisjoint(await names())
     for entry in ("walk-director", "splat-doctor", "sound-stage", "place-shifter"):
         assert (await call(session, "how_to", entry=entry))["ok"]
-        assert TOOLS.isdisjoint(await names())
+        menu = await names()
+        assert TOOLS.isdisjoint(menu)
+        assert ("restore_walk_plan" in menu) == ("submit_walk_plan" in menu)
         assert (await call(session, "open_project", name=project.name))["ok"]
-        assert TOOLS <= await names()
+        menu = await names()
+        assert TOOLS <= menu
+        assert ("restore_walk_plan" in menu) == ("submit_walk_plan" in menu)
         assert (await call(session, "open_project"))["ok"]
         assert TOOLS.isdisjoint(await names())
