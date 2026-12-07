@@ -1,6 +1,6 @@
 """Check that this machine can run the skill's tools: the Python packages every tool imports, the ffmpeg features
-the scripts use, Node and npm, and the free disk space. tools/setup.py runs it at the end of setup; run it again
-whenever something changed.
+the scripts use, Node and npm, the review window, and the free disk space. tools/setup.py runs it at the end of setup;
+run it again whenever something changed.
 
 usage: <venv python> -I <skill>/tools/check_env.py [project folder] [--space-at <folder>] [--min-free-gb <n>] [--json]
        <voice venv python> -I <skill>/tools/check_env.py --voice [project folder]   the voice and subtitle tools
@@ -199,6 +199,16 @@ def check_node():
         add("FAIL", "npm is not on the PATH", "it installs each project's engine", "reinstall Node, which brings npm")
 
 
+def check_review():
+    review_dir = SKILL / "review"
+    if (review_dir / "node_modules").is_dir():
+        add("PASS", "The review window is installed", str(review_dir))
+    else:
+        add("WARN", "The review window is not installed",
+            "optional; lets you play the walk and pin notes in a browser",
+            f"run setup.py --review, or run npm ci in {review_dir}")
+
+
 def check_disk(where, min_gib):
     where = Path(where).expanduser()
     while not where.exists() and where.parent != where:
@@ -230,6 +240,7 @@ def main():
     if not a.voice:  # the voice environment shares the machine's programs: checked once, with the main one
         check_ffmpeg()
         check_node()
+        check_review()
         check_disk(a.space_at or a.project or Path.home(), a.min_free_gb)
     bad = any(r["status"] == "FAIL" for r in results)
     if a.json:

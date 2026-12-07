@@ -140,6 +140,9 @@ def edge_distance(f, h, px, pz, i, reach=0.3):
 def check(args):
     tl_path = args[0] if args else os.path.join(ROOT, 'tools', 'out', 'timeline.json')
     tl = json.load(open(tl_path))
+    if tl.get('move') == 'glide':
+        print('glide film: the lens rides a ramp over stairs, nothing to check')
+        return 0
     f, h = load_floor()
     fps = tl['fps']
     pf = tl['perFrame']

@@ -1,0 +1,1049 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { PassThrough } from "node:stream";
+import type { FilmDoc } from "../src/film-types.ts";
+import { loadRenderHistory } from "../src/renderPlan.mts";
+import { killProcessTree, spawnRevealCommand } from "../src/renderRunner.mts";
+import type { MachineFacts, RenderPlan, RenderState } from "../src/render-types.ts";
+import { startServer } from "../src/server.mts";
+
+const TEST_TIMEOUT = { timeout: 30_000 };
+
+const fetchT = (url: string, init?: RequestInit): Promise<Response> =>
+  fetch(url, { ...init, signal: AbortSignal.timeout(10_000) });
+
+type FakeChild = EventEmitter & {
+  pid: number;
+  stdout: PassThrough;
+  stderr: PassThrough;
+  killed: boolean;
+  kill: () => boolean;
+};
+
+const createFakeChild = (pid = 42424): FakeChild => {
+  const ee = new EventEmitter() as FakeChild;
+  ee.pid = pid;
+  ee.stdout = new PassThrough();
+  ee.stderr = new PassThrough();
+  ee.killed = false;
+  ee.kill = () => {
+    ee.killed = true;
+    return true;
+  };
+  return ee;
+};
+
+type SseStream = {
+  next: (
+    predicate: (ev: Record<string, unknown>) => boolean,
+    timeoutMs?: number,
+  ) => Promise<Record<string, unknown>>;
+  close: () => void;
+};
+
+const connectSse = (url: string): Promise<SseStream> =>
+  new Promise((resolveStream, rejectStream) => {
+    const parsed = new URL(url);
+    const req = httpRequest(
+      {
+        hostname: parsed.hostname,
+        port: Number(parsed.port),
+        path: parsed.pathname + parsed.search,
+        method: "GET",
+      },
+      (res) => {
+        if (res.statusCode !== 200) {
+          rejectStream(new Error(`SSE failed with status ${res.statusCode}`));
+          return;
+        }
+        const events: Record<string, unknown>[] = [];
+        const waiters: Array<{
+          predicate: (ev: Record<string, unknown>) => boolean;
+          resolve: (ev: Record<string, unknown>) => void;
+        }> = [];
+        let buf = "";
+
+        const deliver = (ev: Record<string, unknown>): void => {
+          const idx = waiters.findIndex((w) => w.predicate(ev));
+          if (idx >= 0) {
+            const [w] = waiters.splice(idx, 1);
+            w.resolve(ev);
+          } else {
+            events.push(ev);
+          }
+        };
+
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => {
+          buf += chunk;
+          let split = buf.indexOf("\n\n");
+          while (split >= 0) {
+            const block = buf.slice(0, split);
+            buf = buf.slice(split + 2);
+            for (const line of block.split(/\r?\n/)) {
+              if (line.startsWith("data:")) {
+                try {
+                  deliver(JSON.parse(line.slice(5).trim()) as Record<string, unknown>);
+                } catch {
+                  // ignore malformed lines
+                }
+              }
+            }
+            split = buf.indexOf("\n\n");
+          }
+        });
+
+        resolveStream({
+          next: (predicate, timeoutMs = 5_000) => {
+            const existingIdx = events.findIndex(predicate);
+            if (existingIdx >= 0) {
+              return Promise.resolve(events.splice(existingIdx, 1)[0]);
+            }
+            return new Promise((resEv, rejEv) => {
+              const entry = {
+                predicate,
+                resolve: (ev: Record<string, unknown>) => {
+                  clearTimeout(timer);
+                  resEv(ev);
+                },
+              };
+              const timer = setTimeout(() => {
+                const i = waiters.indexOf(entry);
+                if (i >= 0) waiters.splice(i, 1);
+                rejEv(new Error("timed out waiting for SSE event"));
+              }, timeoutMs);
+              waiters.push(entry);
+            });
+          },
+          close: () => {
+            req.destroy();
+            res.destroy();
+          },
+        });
+      },
+    );
+    req.on("error", rejectStream);
+    req.end();
+  });
+
+const makeMinimalProject = (opts?: {
+  engine?: FilmDoc["project"]["engine"];
+  hasPrio?: boolean;
+  stale?: FilmDoc["stale"];
+  folderName?: string;
+}): { dir: string; exportCommand: (projectDir: string) => { command: string; args: string[] } } => {
+  const engine = opts?.engine ?? "remotion";
+  const folderName = opts?.folderName ?? "demo-film";
+  const parent = mkdtempSync(join(tmpdir(), "render-srv-"));
+  const dir = join(parent, folderName);
+  mkdirSync(join(dir, "src"), { recursive: true });
+  mkdirSync(join(dir, "public"), { recursive: true });
+  mkdirSync(join(dir, "tools"), { recursive: true });
+  mkdirSync(join(dir, "review", "out"), { recursive: true });
+
+  writeFileSync(join(dir, "src", "motion.ts"), "export const FPS = 30;\n", "utf8");
+  writeFileSync(
+    join(dir, "src", "phone.ts"),
+    [
+      "export const createEngine = async () => ({",
+      "  renderer: { domElement: document.createElement('canvas'), dispose() {}, forceContextLoss() {} },",
+      "  glRenderer: 'fake', softwareGpu: false, spark: { update: async () => {} },",
+      "  scene: {}, refCam: {}, cam: {}, clear: 0, noDof: false, sortGaveUp: 0,",
+      "});",
+      "export const getEngine = createEngine;",
+      "export const renderFrame = async () => {};",
+    ].join("\n"),
+    "utf8",
+  );
+  if (engine === "remotion") {
+    writeFileSync(join(dir, "remotion.config.ts"), "Config.setConcurrency(1);\n", "utf8");
+  }
+  if (opts?.hasPrio !== false) {
+    writeFileSync(join(dir, "tools", "prio.py"), "# prio stub\n", "utf8");
+  }
+  writeFileSync(
+    join(dir, "public", "scene.ply"),
+    "ply\nformat binary_little_endian 1.0\nelement vertex 3000000\nproperty float x\nend_header\n",
+    "latin1",
+  );
+
+  const filmDoc: FilmDoc = {
+    format: "splat-walkthrough-film",
+    version: 1,
+    conventions: "",
+    project: { name: folderName, engine },
+    track: {
+      format: "splat-walkthrough-track",
+      version: 1,
+      source: "this project",
+      conventions: "",
+      fps: 30,
+      frameCount: 600,
+      shape: "16:9",
+      size: [1920, 1080],
+      checksum: 0,
+      focusSource: "center autofocus",
+      camera: {
+        hFov: 64,
+        readout: 0.015,
+        exposure: 0.008,
+        rsCorrection: 0.85,
+        k1: 0.02,
+        ca: 0.002,
+        bloom: 0.05,
+        sharpen: 0.15,
+        shading: 0.1,
+        noise: 0.012,
+        supersample: 1.25,
+        overscanDeg: 4,
+        focusBand: 0.15,
+      },
+      qTab: { count: 16, t0: 0, t1: 0.015 },
+      scene: {
+        scale: 1,
+        flipX: false,
+        rot: [0, 0, 0],
+        floor: 0,
+        position: [0, 0, 0],
+        quat: [0, 0, 0, 1],
+        matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+      },
+      frames: [],
+    },
+    move: "walk",
+    background: null,
+    supports: { background: false },
+    room: { C: [0, 0], A: [1, 0], N: [0, 1] },
+    perFrame: [],
+    route: { curve: "catmull-rom-centripetal", waypoints: [] },
+    subjects: [],
+    steps: [],
+    timeline: { fps: 30, frames: 600, durationS: 20, rows: [] },
+    stale: opts?.stale ?? { focus: null, exposure: null, sound: null },
+    sound: null,
+    engineKey: "test-engine-key",
+  };
+
+  const filmFile = join(dir, "review", "out", "film.json");
+  const filmJsonStr = JSON.stringify(filmDoc);
+  writeFileSync(filmFile, filmJsonStr, "utf8");
+
+  return {
+    dir,
+    exportCommand: (projectDir: string) => ({
+      command: process.execPath,
+      args: [
+        "-e",
+        `const fs=require('node:fs'),p=require('node:path');const f=p.join(${JSON.stringify(projectDir)},'review','out','film.json');fs.mkdirSync(p.dirname(f),{recursive:true});fs.writeFileSync(f,${JSON.stringify(filmJsonStr)});`,
+      ],
+    }),
+  };
+};
+
+const GOOD_MACHINE: MachineFacts = {
+  platform: "win32",
+  gpu: {
+    index: 1,
+    gpuCount: 2,
+    name: "NVIDIA RTX 6000 Ada Generation",
+    memoryTotalMiB: 49140,
+    memoryUsedMiB: 5140,
+    memoryFreeMiB: 44000,
+    unified: false,
+    source: "nvidia-smi",
+  },
+  systemMemoryTotalMiB: 131072,
+  systemMemoryFreeMiB: 98304,
+  cpuCores: 24,
+  diskFreeMiB: 500_000,
+};
+
+test(
+  "render routes: two renders in a row with dismiss, history-backed second plan, multi-GPU index, SSE, 409, and reveal",
+  TEST_TIMEOUT,
+  async () => {
+    const { dir, exportCommand } = makeMinimalProject({
+      engine: "remotion",
+      hasPrio: true,
+      stale: {
+        focus: "manual focus",
+        exposure: null,
+        sound: "sound was built for an earlier walk (tools/out/timeline.json duration differs)",
+      },
+    });
+    const spawned: { command: string; args: string[]; child: FakeChild }[] = [];
+    const revealedPaths: string[] = [];
+    const sampledGpuIndices: (number | undefined)[] = [];
+    let gpuUsed = 5000;
+
+    const s = await startServer({
+      projectDir: dir,
+      res: "preview",
+      open: false,
+      exportCommand,
+      renderDeps: {
+        getMachineFacts: async () => GOOD_MACHINE,
+        sampleGpuUsedMiB: async (gpuIndex?: number) => {
+          sampledGpuIndices.push(gpuIndex);
+          return gpuUsed;
+        },
+        gpuSampleIntervalMs: 30,
+        revealFile: (filePath) => {
+          revealedPaths.push(filePath);
+        },
+        spawn: (command: string, args: string[], _opts: SpawnOptions) => {
+          const child = createFakeChild(1000 + spawned.length);
+          spawned.push({ command, args, child });
+          return child as unknown as ChildProcess;
+        },
+        killProcessTree: async (child) => {
+          (child as unknown as FakeChild).kill();
+          child.emit("close", 1);
+        },
+      },
+    });
+
+    let sse: SseStream | null = null;
+    try {
+      sse = await connectSse(s.url + "/api/events");
+      const pageJsRes = await fetchT(s.url + "/page.js");
+      assert.equal(pageJsRes.status, 200);
+      const pageHtml = await (await fetchT(s.url + "/")).text();
+      assert.match(pageHtml, /id="btn-render"/);
+
+      // GET /api/render/plan (whole seconds in time estimates)
+      const planRes = await fetchT(s.url + "/api/render/plan");
+      assert.equal(planRes.status, 200);
+      const plan = (await planRes.json()) as RenderPlan;
+      assert.equal(plan.engine, "remotion");
+      assert.equal(plan.disabledReason, null);
+      assert.equal(plan.splatCount, 3_000_000);
+      assert.equal(plan.stale.focus, "manual focus");
+      assert.equal(plan.choices.length, 3);
+      assert.equal(plan.choices[0].outputFile, "review/out/preview_v1.mp4");
+      assert.equal(plan.choices[1].outputFile, "out/demo-film_master_v1.mp4");
+      assert.equal(plan.choices[2].outputFile, "out/demo-film_v1_master_4k.mp4");
+      assert.equal(plan.choices[1].time.source, "rule-of-thumb");
+      assert.equal(Number.isInteger(plan.choices[1].time.expectedSeconds), true);
+
+      // GET /api/render starts idle
+      const idleRes = (await (await fetchT(s.url + "/api/render")).json()) as RenderState;
+      assert.equal(idleRes.status, "idle");
+
+      // Reveal before any render finishes -> 404
+      const earlyReveal = await fetchT(s.url + "/api/render/reveal", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ path: "/etc/passwd" }),
+      });
+      assert.equal(earlyReveal.status, 404);
+
+      // Content-Type and Origin checks enforced
+      const badCt = await fetchT(s.url + "/api/render", {
+        method: "POST",
+        headers: { "content-type": "text/plain" },
+        body: JSON.stringify({ choice: "final" }),
+      });
+      assert.equal(badCt.status, 415);
+
+      const badOrigin = await fetchT(s.url + "/api/render", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "http://evil.example" },
+        body: JSON.stringify({ choice: "final" }),
+      });
+      assert.equal(badOrigin.status, 403);
+
+      // Render 1: start final
+      const runningEvPromise = sse.next(
+        (ev) => ev.type === "render" && (ev.state as RenderState).status === "running",
+      );
+      const startRes = await fetchT(s.url + "/api/render", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ choice: "final" }),
+      });
+      assert.equal(startRes.status, 202);
+      assert.equal(spawned.length, 1);
+      assert.equal(spawned[0].command, "python");
+      assert.deepEqual(spawned[0].args, [
+        "-I",
+        "tools/prio.py",
+        "--",
+        "npx",
+        "remotion",
+        "render",
+        "Walkthrough",
+        "out/demo-film_master_v1.mp4",
+        "--props=tools/props_noaudio.json",
+        "--codec=h264",
+        "--crf=12",
+        "--image-format=png",
+      ]);
+      await runningEvPromise;
+
+      // Dismiss while running -> 409
+      const dismissWhileRunning = await fetchT(s.url + "/api/render/dismiss", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      assert.equal(dismissWhileRunning.status, 409);
+
+      // Second start while running -> 409 plain sentence
+      const conflict = await fetchT(s.url + "/api/render", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ choice: "preview" }),
+      });
+      assert.equal(conflict.status, 409);
+      const conflictBody = (await conflict.json()) as { error: string };
+      assert.match(conflictBody.error, /already running/i);
+
+      // Simulate GPU peak on card index 1 and progress output
+      gpuUsed = 7400; // +2400 MiB above 5000 baseline
+      await new Promise((r) => setTimeout(r, 80));
+      assert.ok(sampledGpuIndices.length >= 2);
+      assert.equal(sampledGpuIndices.every((idx) => idx === 1), true);
+
+      const progressEvPromise = sse.next(
+        (ev) =>
+          ev.type === "render" &&
+          (ev.state as RenderState).status === "running" &&
+          ((ev.state as Extract<RenderState, { status: "running" }>).frame ?? 0) >= 300,
+      );
+      spawned[0].child.stdout.write("Rendered 300/600, time remaining: 10s\r");
+      const progEv = await progressEvPromise;
+      assert.equal((progEv.state as Extract<RenderState, { status: "running" }>).frame, 300);
+
+      // Finish render 1 cleanly
+      const outAbs1 = resolve(dir, "out", "demo-film_master_v1.mp4");
+      writeFileSync(outAbs1, Buffer.alloc(1024 * 64, 1));
+      const doneEvPromise = sse.next(
+        (ev) => ev.type === "render" && (ev.state as RenderState).status === "done",
+      );
+      spawned[0].child.emit("close", 0);
+      const doneEv = await doneEvPromise;
+      const doneState1 = doneEv.state as Extract<RenderState, { status: "done" }>;
+      assert.equal(doneState1.outputFile, "out/demo-film_master_v1.mp4");
+      assert.equal(doneState1.outputPath, outAbs1);
+      assert.equal(doneState1.peakGpuMemoryMiB, 2400);
+      assert.equal(Number.isInteger(doneState1.elapsedSeconds), true);
+
+      // Reveal opens last finished file and ignores request path
+      const revealRes = await fetchT(s.url + "/api/render/reveal", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ path: "C:/Windows/System32" }),
+      });
+      assert.equal(revealRes.status, 200);
+      assert.deepEqual(revealedPaths, [outAbs1]);
+
+      // Dismiss returns server state to idle so the panel can show choices again
+      const dismissRes = await fetchT(s.url + "/api/render/dismiss", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      assert.equal(dismissRes.status, 200);
+      assert.deepEqual(await dismissRes.json(), { status: "idle" });
+      assert.deepEqual(await (await fetchT(s.url + "/api/render")).json(), { status: "idle" });
+
+      // Plan for Render 2 uses Render 1's history (same-choice + measured GPU + v2)
+      const plan2 = (await (await fetchT(s.url + "/api/render/plan")).json()) as RenderPlan;
+      assert.equal(plan2.choices[1].outputFile, "out/demo-film_master_v2.mp4");
+      assert.equal(plan2.choices[1].time.source, "same-choice");
+      assert.equal(plan2.choices[1].memory.gpuSource, "measured");
+      assert.equal(plan2.choices[1].memory.gpuMiB, 2400);
+      assert.equal(plan2.choices[2].time.source, "scaled");
+
+      // Render 2: start final again in the same session and finish as v2
+      const startRes2 = await fetchT(s.url + "/api/render", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ choice: "final" }),
+      });
+      assert.equal(startRes2.status, 202);
+      assert.equal(spawned.length, 2);
+      assert.ok(spawned[1].args.includes("out/demo-film_master_v2.mp4"));
+
+      const outAbs2 = resolve(dir, "out", "demo-film_master_v2.mp4");
+      writeFileSync(outAbs2, Buffer.alloc(1024 * 64, 2));
+      const doneEvPromise2 = sse.next(
+        (ev) =>
+          ev.type === "render" &&
+          (ev.state as RenderState).status === "done" &&
+          (ev.state as Extract<RenderState, { status: "done" }>).outputFile ===
+            "out/demo-film_master_v2.mp4",
+      );
+      spawned[1].child.emit("close", 0);
+      await doneEvPromise2;
+
+      const history = loadRenderHistory(dir);
+      assert.equal(history.length, 2);
+      assert.equal(history[1].outputFile, "out/demo-film_master_v2.mp4");
+    } finally {
+      sse?.close();
+      await s.close();
+      rmSync(resolve(dir, ".."), { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "DELETE /api/render kills the process tree, cleans partial files, and handles start/close races safely",
+  TEST_TIMEOUT,
+  async () => {
+    const { dir, exportCommand } = makeMinimalProject({ engine: "hyperframes" });
+    const spawned: FakeChild[] = [];
+    let killedPid: number | undefined;
+    let releaseSlowMachine: (() => void) | null = null;
+    let slowFirstPlan = true;
+
+    const s = await startServer({
+      projectDir: dir,
+      res: "preview",
+      open: false,
+      exportCommand,
+      renderDeps: {
+        getMachineFacts: async () => {
+          if (slowFirstPlan) {
+            slowFirstPlan = false;
+            await new Promise<void>((res) => {
+              releaseSlowMachine = res;
+            });
+          }
+          return GOOD_MACHINE;
+        },
+        sampleGpuUsedMiB: async () => null,
+        cancelWaitMs: 50,
+        spawn: () => {
+          const child = createFakeChild(55555);
+          spawned.push(child);
+          return child as unknown as ChildProcess;
+        },
+        killProcessTree: async (child) => {
+          killedPid = child.pid;
+          (child as unknown as FakeChild).kill();
+          // Intentionally do NOT emit close immediately so we can test the lingering-process race.
+        },
+      },
+    });
+
+    try {
+      // Race (a): DELETE arrives while start() is still awaiting machine facts -> must abort before spawning
+      const startPromise = fetchT(s.url + "/api/render", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ choice: "preview" }),
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      const cancelDuringStartPromise = fetchT(s.url + "/api/render", { method: "DELETE" });
+      await new Promise((r) => setTimeout(r, 20));
+      releaseSlowMachine!();
+
+      const [startAborted, cancelDuringStart] = await Promise.all([
+        startPromise,
+        cancelDuringStartPromise,
+      ]);
+      assert.equal(startAborted.status, 409);
+      assert.equal(cancelDuringStart.status, 200);
+      assert.equal(spawned.length, 0);
+
+      // Start a real (fake) job now
+      const startRes = await fetchT(s.url + "/api/render", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ choice: "preview" }),
+      });
+      assert.equal(startRes.status, 202);
+      assert.equal(spawned.length, 1);
+
+      const partialOut = resolve(dir, "review", "out", "preview_v1.mp4");
+      const partialRaw = resolve(dir, "review", "out", "preview_v1.raw.mp4");
+      writeFileSync(partialOut, "half-written");
+      writeFileSync(partialRaw, "half-written-raw");
+
+      // Race (b): DELETE returns while child has not closed yet -> job stays active (canceling) and blocks new start
+      const delRes = await fetchT(s.url + "/api/render", { method: "DELETE" });
+      assert.equal(delRes.status, 200);
+      assert.equal(killedPid, 55555);
+      const stillCanceling = (await delRes.json()) as RenderState;
+      assert.equal(stillCanceling.status, "running");
+      if (stillCanceling.status === "running") {
+        assert.equal(stillCanceling.canceling, true);
+      }
+      const blockedWhileStopping = await fetchT(s.url + "/api/render", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ choice: "preview" }),
+      });
+      assert.equal(blockedWhileStopping.status, 409);
+
+      // Once child actually closes, state becomes idle and partial files are gone
+      spawned[0].emit("close", 1);
+      await new Promise((r) => setTimeout(r, 30));
+      const afterClose = (await (await fetchT(s.url + "/api/render")).json()) as RenderState;
+      assert.equal(afterClose.status, "idle");
+      assert.equal(existsSync(partialOut), false);
+      assert.equal(existsSync(partialRaw), false);
+      assert.equal(loadRenderHistory(dir).length, 0);
+    } finally {
+      await s.close();
+      rmSync(resolve(dir, ".."), { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "failed render removes partial output, exposes last 20 lines, and not_enough requires force: true",
+  TEST_TIMEOUT,
+  async () => {
+    const { dir, exportCommand } = makeMinimalProject({ engine: "playcanvas" });
+    const spawned: FakeChild[] = [];
+
+    const tinyDiskMachine: MachineFacts = {
+      ...GOOD_MACHINE,
+      diskFreeMiB: 10,
+    };
+
+    const s = await startServer({
+      projectDir: dir,
+      res: "preview",
+      open: false,
+      exportCommand,
+      renderDeps: {
+        getMachineFacts: async () => tinyDiskMachine,
+        sampleGpuUsedMiB: async () => null,
+        spawn: () => {
+          const child = createFakeChild(66666);
+          spawned.push(child);
+          return child as unknown as ChildProcess;
+        },
+        killProcessTree: async (child) => {
+          child.emit("close", 1);
+        },
+      },
+    });
+
+    try {
+      const blocked = await fetchT(s.url + "/api/render", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ choice: "preview" }),
+      });
+      assert.equal(blocked.status, 409);
+
+      const forced = await fetchT(s.url + "/api/render", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ choice: "preview", force: true }),
+      });
+      assert.equal(forced.status, 202);
+      assert.equal(spawned.length, 1);
+
+      // Simulate a partial output left behind when the render crashes mid-stitch
+      const partialOut = resolve(dir, "review", "out", "preview_v1.mp4");
+      writeFileSync(partialOut, "partial-mp4");
+
+      for (let i = 1; i <= 30; i++) {
+        spawned[0].stderr.write(`error line ${i}\n`);
+      }
+      spawned[0].emit("close", 1);
+      await new Promise((r) => setTimeout(r, 30));
+
+      assert.equal(existsSync(partialOut), false);
+      const st = (await (await fetchT(s.url + "/api/render")).json()) as RenderState;
+      assert.equal(st.status, "failed");
+      if (st.status === "failed") {
+        assert.equal(st.exitCode, 1);
+        assert.equal(st.lastLines.length, 20);
+        assert.equal(st.lastLines[0], "error line 11");
+        assert.equal(st.lastLines[19], "error line 30");
+      }
+    } finally {
+      await s.close();
+      rmSync(resolve(dir, ".."), { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "unknown engine disables render in plan and rejects POST /api/render with 400",
+  TEST_TIMEOUT,
+  async () => {
+    const { dir, exportCommand } = makeMinimalProject({ engine: "unknown" });
+    const s = await startServer({
+      projectDir: dir,
+      res: "preview",
+      open: false,
+      exportCommand,
+      renderDeps: {
+        getMachineFacts: async () => GOOD_MACHINE,
+      },
+    });
+    try {
+      const plan = (await (await fetchT(s.url + "/api/render/plan")).json()) as RenderPlan;
+      assert.equal(plan.engine, "unknown");
+      assert.ok(plan.disabledReason && plan.disabledReason.length > 0);
+      const startRes = await fetchT(s.url + "/api/render", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ choice: "preview" }),
+      });
+      assert.equal(startRes.status, 400);
+    } finally {
+      await s.close();
+      rmSync(resolve(dir, ".."), { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "Windows npx without tools/prio.py refuses arguments containing cmd.exe metacharacters",
+  TEST_TIMEOUT,
+  async () => {
+    const { dir, exportCommand } = makeMinimalProject({
+      engine: "remotion",
+      hasPrio: false,
+      folderName: "demo&calc",
+    });
+    let spawnedCount = 0;
+    const s = await startServer({
+      projectDir: dir,
+      res: "preview",
+      open: false,
+      exportCommand,
+      renderDeps: {
+        platform: "win32",
+        getMachineFacts: async () => GOOD_MACHINE,
+        spawn: () => {
+          spawnedCount += 1;
+          return createFakeChild(12345) as unknown as ChildProcess;
+        },
+      },
+    });
+    try {
+      const res = await fetchT(s.url + "/api/render", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ choice: "final" }),
+      });
+      assert.equal(res.status, 400);
+      const body = (await res.json()) as { error: string };
+      assert.match(body.error, /shell character/i);
+      assert.equal(spawnedCount, 0);
+    } finally {
+      await s.close();
+      rmSync(resolve(dir, ".."), { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "spawnRevealCommand handles missing executable with a plain error instead of crashing",
+  TEST_TIMEOUT,
+  async () => {
+    await assert.rejects(
+      () => spawnRevealCommand("nonexistent-file-browser-binary-xyz-12345", ["."]),
+      /Could not open the folder:.*was not found\./,
+    );
+  },
+);
+
+test(
+  "server close terminates an active render process tree and removes partial output",
+  TEST_TIMEOUT,
+  async () => {
+    const { dir, exportCommand } = makeMinimalProject({ engine: "remotion" });
+    let killedOnClose = false;
+
+    const s = await startServer({
+      projectDir: dir,
+      res: "preview",
+      open: false,
+      exportCommand,
+      renderDeps: {
+        getMachineFacts: async () => GOOD_MACHINE,
+        sampleGpuUsedMiB: async () => null,
+        spawn: () => createFakeChild(77777) as unknown as ChildProcess,
+        killProcessTree: async (child) => {
+          killedOnClose = true;
+          child.emit("close", 1);
+        },
+      },
+    });
+
+    try {
+      const res = await fetchT(s.url + "/api/render", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ choice: "preview" }),
+      });
+      assert.equal(res.status, 202);
+      const partial = resolve(dir, "review", "out", "preview_v1.mp4");
+      writeFileSync(partial, "partial");
+
+      await s.close();
+      assert.equal(killedOnClose, true);
+      assert.equal(existsSync(partial), false);
+    } finally {
+      rmSync(resolve(dir, ".."), { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "HyperFrames render reads live frame progress from tools/out/hf_render.log",
+  TEST_TIMEOUT,
+  async () => {
+    const { dir, exportCommand } = makeMinimalProject({ engine: "hyperframes" });
+    const logDir = resolve(dir, "tools", "out");
+    mkdirSync(logDir, { recursive: true });
+    const spawned: FakeChild[] = [];
+    const s = await startServer({
+      projectDir: dir,
+      res: "preview",
+      open: false,
+      exportCommand,
+      renderDeps: {
+        getMachineFacts: async () => GOOD_MACHINE,
+        sampleGpuUsedMiB: async () => null,
+        hfLogPollMs: 25,
+        spawn: () => {
+          const child = createFakeChild(88888);
+          spawned.push(child);
+          return child as unknown as ChildProcess;
+        },
+        killProcessTree: async (child) => {
+          child.emit("close", 1);
+        },
+      },
+    });
+
+    let sse: SseStream | null = null;
+    try {
+      sse = await connectSse(s.url + "/api/events");
+      const startRes = await fetchT(s.url + "/api/render", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ choice: "final" }),
+      });
+      assert.equal(startRes.status, 202);
+
+      const progressPromise = sse.next(
+        (ev) =>
+          ev.type === "render" &&
+          (ev.state as RenderState).status === "running" &&
+          ((ev.state as Extract<RenderState, { status: "running" }>).frame ?? 0) >= 300,
+      );
+      writeFileSync(
+        resolve(logDir, "hf_render.log"),
+        "[splat] gl renderer: ANGLE (NVIDIA)\n[splat] drawn 300 (walk frame 299), sorts that did not settle: 0\n",
+        "utf8",
+      );
+      const ev = await progressPromise;
+      assert.equal((ev.state as Extract<RenderState, { status: "running" }>).frame, 300);
+
+      spawned[0].emit("close", 1);
+      await new Promise((r) => setTimeout(r, 30));
+    } finally {
+      sse?.close();
+      await s.close();
+      rmSync(resolve(dir, ".."), { recursive: true, force: true });
+    }
+  },
+);
+
+const isPidAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException | null)?.code !== "ESRCH";
+  }
+};
+
+test(
+  "real killProcessTree terminates both a parent Node process and its sleeping child process",
+  TEST_TIMEOUT,
+  async () => {
+    const script = [
+      "const { spawn } = require('node:child_process');",
+      "const kid = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {",
+      "  stdio: 'ignore',",
+      "  detached: process.platform !== 'win32',",
+      "});",
+      "console.log('PIDS ' + process.pid + ' ' + kid.pid);",
+      "setTimeout(() => {}, 60000);",
+    ].join("\n");
+
+    const parent = spawn(process.execPath, ["-e", script], {
+      stdio: ["ignore", "pipe", "ignore"],
+      detached: process.platform !== "win32",
+      windowsHide: true,
+    });
+
+    let parentPid: number | null = parent.pid ?? null;
+    let childPid: number | null = null;
+    const forceCleanupPid = (pid: number | null): void => {
+      if (!pid || pid <= 0) return;
+      if (process.platform !== "win32") {
+        try {
+          process.kill(-pid, "SIGKILL");
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // ignore
+      }
+    };
+
+    try {
+      const pids = await new Promise<{ parentPid: number; childPid: number }>((res, rej) => {
+        let out = "";
+        const timer = setTimeout(() => rej(new Error("timed out waiting for child PIDs")), 10_000);
+        parent.stdout.setEncoding("utf8");
+        parent.stdout.on("data", (chunk: string) => {
+          out += chunk;
+          const m = /PIDS (\d+) (\d+)/.exec(out);
+          if (m) {
+            clearTimeout(timer);
+            res({ parentPid: Number(m[1]), childPid: Number(m[2]) });
+          }
+        });
+        parent.once("error", (err) => {
+          clearTimeout(timer);
+          rej(err);
+        });
+      });
+      parentPid = pids.parentPid;
+      childPid = pids.childPid;
+
+      assert.equal(isPidAlive(parentPid), true);
+      assert.equal(isPidAlive(childPid), true);
+
+      await killProcessTree(parent, { graceMs: 250 });
+
+      // Poll briefly for OS process table cleanup
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline && (isPidAlive(parentPid) || isPidAlive(childPid))) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+
+      assert.equal(isPidAlive(parentPid), false, `parent pid ${parentPid} should be dead`);
+      assert.equal(isPidAlive(childPid), false, `child pid ${childPid} should be dead`);
+    } finally {
+      parent.stdout?.destroy();
+      forceCleanupPid(childPid);
+      forceCleanupPid(parentPid);
+    }
+  },
+);
+
+test(
+  "cancel finalizes on exit even if close never arrives, and gives up with a warning after cancelTimeoutMs",
+  TEST_TIMEOUT,
+  async () => {
+    const { dir, exportCommand } = makeMinimalProject({ engine: "remotion" });
+    const spawned: FakeChild[] = [];
+    let mode: "exit-only" | "hung" = "exit-only";
+    const s = await startServer({
+      projectDir: dir,
+      res: "preview",
+      open: false,
+      exportCommand,
+      renderDeps: {
+        getMachineFacts: async () => GOOD_MACHINE,
+        sampleGpuUsedMiB: async () => null,
+        exitFinalizeDelayMs: 25,
+        cancelTimeoutMs: 80,
+        spawn: () => {
+          const child = createFakeChild(66000 + spawned.length);
+          spawned.push(child);
+          return child as unknown as ChildProcess;
+        },
+        killProcessTree: async (child) => {
+          if (mode === "exit-only") {
+            // Simulate a grandchild holding stdio open: `exit` fires, `close` never does.
+            setTimeout(() => child.emit("exit", 1), 15);
+          }
+          // In "hung" mode, neither `exit` nor `close` ever fires.
+        },
+      },
+    });
+
+    let sse: SseStream | null = null;
+    try {
+      sse = await connectSse(s.url + "/api/events");
+
+      // Case 1: `exit` without `close` still finalizes to clean idle
+      const start1 = await fetchT(s.url + "/api/render", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ choice: "preview" }),
+      });
+      assert.equal(start1.status, 202);
+      const partial1 = resolve(dir, "review", "out", "preview_v1.mp4");
+      writeFileSync(partial1, "partial-1");
+
+      const idle1Promise = sse.next(
+        (ev) => ev.type === "render" && (ev.state as RenderState).status === "idle",
+      );
+      const cancel1 = await fetchT(s.url + "/api/render", {
+        method: "DELETE",
+      });
+      assert.equal(cancel1.status, 200);
+      const idle1 = (await idle1Promise).state as Extract<RenderState, { status: "idle" }>;
+      assert.equal(idle1.status, "idle");
+      assert.equal(idle1.warning, undefined);
+      assert.equal(existsSync(partial1), false);
+
+      // Case 2: neither `exit` nor `close` fires -> cancelTimeoutMs forces idle with warning
+      mode = "hung";
+      const start2 = await fetchT(s.url + "/api/render", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ choice: "preview" }),
+      });
+      assert.equal(start2.status, 202);
+      const partial2 = resolve(dir, "review", "out", "preview_v1.mp4");
+      writeFileSync(partial2, "partial-2");
+
+      const idle2Promise = sse.next(
+        (ev) => ev.type === "render" && (ev.state as RenderState).status === "idle",
+      );
+      const cancel2 = await fetchT(s.url + "/api/render", {
+        method: "DELETE",
+      });
+      assert.equal(cancel2.status, 200);
+      const idle2 = (await idle2Promise).state as Extract<RenderState, { status: "idle" }>;
+      assert.equal(idle2.status, "idle");
+      assert.ok(idle2.warning && /still be running/i.test(idle2.warning), `unexpected warning: ${idle2.warning}`);
+      assert.equal(existsSync(partial2), false);
+
+      // Dismiss clears the idle warning
+      const dismissRes = await fetchT(s.url + "/api/render/dismiss", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      assert.equal(dismissRes.status, 200);
+      const dismissed = (await dismissRes.json()) as Extract<RenderState, { status: "idle" }>;
+      assert.equal(dismissed.status, "idle");
+      assert.equal(dismissed.warning, undefined);
+    } finally {
+      sse?.close();
+      await s.close();
+      rmSync(resolve(dir, ".."), { recursive: true, force: true });
+    }
+  },
+);

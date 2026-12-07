@@ -12,6 +12,7 @@ capture linked into public/, Spark pinned exactly, no teleporting, and the cross
 Add a check here whenever a lesson can be verified by code (SKILL.md, Stage 6).
 """
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -76,6 +77,30 @@ def read_blocking_const(root, name):
     b = read(root / "src" / "blocking.ts")
     m = re.search(rf'^export const {name}\b[^=\n]*=\s*["\']([^"\']+)["\']', b, re.M)
     return m.group(1) if m else None
+
+
+def read_timeline(path, tag=None):
+    try:
+        timeline = json.loads(read(path))
+        if isinstance(timeline, dict):
+            return timeline
+    except ValueError:
+        pass
+    if tag:
+        report("FAIL", tag, "could not read tools/out/timeline.json; run node scripts/export-timeline.mts")
+    return None
+
+
+def film_move(root):
+    authored = read_blocking_const(root, "MOVE")
+    timeline = read_timeline(root / "tools" / "out" / "timeline.json")
+    if timeline is None:
+        return authored or "walk"
+    exported = timeline.get("move", "walk")
+    if authored and authored != exported:
+        report("WARN", "[glide]", f"the timeline was exported for {exported}, but blocking.ts sets MOVE to {authored}. "
+               "Run node scripts/export-timeline.mts")
+    return authored or exported
 
 
 def resolve_playcanvas_size(shape, res=None, width=None, height=None):
@@ -170,12 +195,21 @@ def check_colorspace(root):
                                        "Add Config.setColorSpace(\"bt709\")")
 
 
-def check_height(root, use_node):
+def check_height(root, use_node, glide):
     script = root / "scripts" / "camheight.mts"
+    if glide and not use_node:
+        report("WARN", "[height]", "run node scripts/camheight.mts to check the glide height")
+        return
     if use_node and script.exists():
         try:
-            out = subprocess.run(["node", "scripts/camheight.mts"], cwd=root, capture_output=True, text=True,
-                                 timeout=180).stdout
+            run = subprocess.run(["node", "scripts/camheight.mts"], cwd=root, capture_output=True, text=True,
+                                 timeout=180)
+            out = run.stdout
+            if glide:
+                line = next((s for s in out.splitlines() if s.startswith("glide: lens ")), None)
+                report("PASS" if line and run.returncode == 0 else "FAIL", "[height]",
+                       line or "camheight.mts did not report a glide height")
+                return
             m = re.search(r"median ([0-9.]+)", out)
             if m:
                 med = float(m.group(1))
@@ -185,7 +219,13 @@ def check_height(root, use_node):
                 return
             print("      (camheight.mts gave no median: node_modules missing? reading motion.ts instead)")
         except (OSError, subprocess.SubprocessError) as e:
+            if glide:
+                report("FAIL", "[height]", f"camheight.mts failed: {e}")
+                return
             print(f"      (camheight.mts failed: {e}; reading motion.ts instead)")
+    if glide:
+        report("FAIL", "[height]", "scripts/camheight.mts is missing")
+        return
     txt = read(root / "src" / "motion.ts")
     e = re.search(r"EYE_HEIGHT\s*=\s*([0-9.]+)", txt)
     d = re.search(r"PHONE_DROP\s*=\s*([0-9.]+)", txt)
@@ -196,6 +236,23 @@ def check_height(root, use_node):
                f"PHONE_DROP {d.group(1)}); want about 1.65")
     else:
         report("WARN", "[height]", "couldn't find EYE_HEIGHT / PHONE_DROP; check the lens height by hand")
+
+
+def check_glide(root, use_node):
+    if not use_node:
+        report("WARN", "[glide]", "run node scripts/glidecheck.mts to check the glide")
+        return
+    try:
+        run = subprocess.run(["node", "scripts/glidecheck.mts"], cwd=root, capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.SubprocessError) as e:
+        report("FAIL", "[glide]", f"glidecheck.mts failed: {e}")
+        return
+    lines = run.stdout.strip().splitlines()
+    if run.returncode == 0 and lines and lines[-1] == "PASS":
+        report("PASS", "[glide]", "the glide passed all six checks")
+    else:
+        reason = next((s for s in run.stderr.splitlines() if "Error:" in s), None)
+        report("FAIL", "[glide]", reason or (lines[-1] if lines else "glidecheck.mts failed"))
 
 
 def check_concurrency(root):
@@ -281,7 +338,7 @@ def check_stops(root):
         report("WARN", "[stops]", "can't tell how motion.ts stops; check the lens acceleration with tools/turncheck.py")
 
 
-def check_turns(root):
+def check_turns(root, glide):
     t = read(root / "src" / "motion.ts")
     # the film's turn cap: src/blocking.ts TURN_PEAK_DEG, or a number in motion.ts in a project made before that
     m = (re.search(r"^export const TURN_PEAK_DEG\s*=\s*([0-9.]+)", read(root / "src" / "blocking.ts"), re.M)
@@ -305,8 +362,12 @@ def check_turns(root):
         w = re.search(r"whole clip: peak angular speed ([0-9.]+)", out)
         if a:
             acc = float(a.group(1))
-            report("PASS" if acc <= 1.0 else "FAIL", "[stops]", f"lens acceleration max {acc:.2f} m/s^2 (limit 1.0; "
-                   "a hard stop or dolly-like lean reads as robotic)")
+            if glide:
+                report("PASS", "[stops]", f"glide: the lens changes speed by up to {acc:.2f} m/s^2 "
+                       "(from GLIDE.ease or a sharp turn in the route)")
+            else:
+                report("PASS" if acc <= 1.0 else "FAIL", "[stops]", f"lens acceleration max {acc:.2f} m/s^2 (limit 1.0; "
+                       "a hard stop or dolly-like lean reads as robotic)")
         if w:
             sp = float(w.group(1))
             report("PASS" if sp <= max(35, peak + 3) else "WARN", "[turn-speed]", f"turns peak at {sp:.1f} deg/s (yaw "
@@ -345,7 +406,10 @@ def check_focus(root, engine="remotion"):
         report("WARN", "[focus]", "afdepth.json or the timeline is missing: export, run tools/afdepth.py, export again")
         return
     import json
-    a, t = json.loads(read(af)), json.loads(read(tl))
+    t = read_timeline(tl, "[focus]")
+    if t is None:
+        return
+    a = json.loads(read(af))
     pf = t.get("perFrame", [])
     chk = round(sum(f["x"] + f["y"] + f["z"] for f in pf), 2)
     if a.get("frames", 0) == 0:
@@ -602,7 +666,10 @@ def check_hyperframes(root):
         report("WARN", "[hf-track]", "no track or timeline yet: node scripts/export-timeline.mts, then "
                                      "node scripts/export-track.mts (tools/hf_render.py exports the track itself)")
         return
-    t, l = json.loads(read(tr)), json.loads(read(tl))
+    l = read_timeline(tl, "[hf-track]")
+    if l is None:
+        return
+    t = json.loads(read(tr))
     pf = l.get("perFrame", [])
     chk = round(sum(f["x"] + f["y"] + f["z"] for f in pf), 2)
     if abs(t.get("checksum", 0) - chk) >= 0.05:
@@ -610,6 +677,25 @@ def check_hyperframes(root):
                                      "is another project's walk): run node scripts/export-track.mts")
     else:
         report("PASS", "[hf-track]", f"the track matches the timeline ({t.get('frameCount', 0)} of {len(pf)} frames)")
+
+
+def playcanvas_sky_background(root, use_node):
+    blocking = read(root / "src" / "blocking.ts")
+    if "BACKGROUND" not in blocking:
+        return False
+    if use_node:
+        # Read the live export even when no track has been written or the author used a named color.
+        probe = "import * as b from './src/blocking.ts'; console.log(Boolean(b.BACKGROUND?.sky))"
+        try:
+            run = subprocess.run(["node", "--input-type=module", "-e", probe], cwd=root,
+                                 capture_output=True, text=True, check=True, timeout=90)
+            return run.stdout.strip().splitlines()[-1:] == ["true"]
+        except (OSError, subprocess.SubprocessError) as error:
+            report("FAIL", "[pc-background]", f"could not read BACKGROUND from src/blocking.ts: {error}")
+            return False
+    # With --no-node, recognize the literal written by the starter and the review window.
+    code = re.sub(r"//[^\n]*|/\*.*?\*/", "", blocking, flags=re.S)
+    return bool(re.search(r"""\bexport\s+const\s+BACKGROUND\b[^=]*=\s*\{\s*["']?sky["']?\s*:""", code))
 
 
 def check_playcanvas(root, dof="splat", width=1920, height=1080, use_node=True, shape="16:9"):
@@ -792,11 +878,16 @@ def check_playcanvas(root, dof="splat", width=1920, height=1080, use_node=True, 
 
     # the track the page draws must be the walk the checks measured
     tr, tl = root / "tools" / "out" / "track.json", root / "tools" / "out" / "timeline.json"
+    t = json.loads(read(tr)) if tr.exists() else {}
+    if "sky" in (t.get("background") or {}) or playcanvas_sky_background(root, use_node):
+        report("FAIL", "[pc-background]", "this engine draws a flat background only: BACKGROUND.sky needs the remotion or hyperframes engine")
     if not tr.exists() or not tl.exists():
         report("WARN", "[engine-track]", "no track or timeline yet: node scripts/export-timeline.mts, then "
                                          "node scripts/export-track.mts (tools/pc_render.py exports the track itself)")
         return
-    t, l = json.loads(read(tr)), json.loads(read(tl))
+    l = read_timeline(tl, "[engine-track]")
+    if l is None:
+        return
     pf = l.get("perFrame", [])
     chk = round(sum(f["x"] + f["y"] + f["z"] for f in pf), 2)
     if abs(t.get("checksum", 0) - chk) >= 0.05:
@@ -862,7 +953,10 @@ def main():
         check_pixel_radius(root, shape)
     if engine == "remotion":
         check_colorspace(root)
-    check_height(root, not args.no_node)
+    glide = film_move(root) == "glide"
+    check_height(root, not args.no_node, glide)
+    if glide:
+        check_glide(root, not args.no_node)
     if engine == "remotion":
         check_concurrency(root)
     check_review_props(root, engine)
@@ -870,7 +964,7 @@ def main():
     check_secrets(root)
     check_scene(root)
     check_stops(root)
-    check_turns(root)
+    check_turns(root, glide)
     check_focus(root, engine)
     check_places(root, not args.no_node, engine)
     check_fx(root, not args.no_node, engine)

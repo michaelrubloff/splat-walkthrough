@@ -1,0 +1,2156 @@
+import type { Mode } from "@project/phone.ts";
+import type { Background, FilmDoc, Stale } from "../film-types.ts";
+import type { NewNote, Note } from "../notesFormat.ts";
+import { staleWarningLines } from "../renderFormat.ts";
+import type { RenderPanelState } from "../render-types.ts";
+import type { ChangeEvent } from "../watch.mts";
+import {
+  checkScan,
+  createNote,
+  fetchFilm,
+  fetchNotes,
+  fetchState,
+  mediaUrl,
+  patchNote,
+  removeNote,
+  saveBackground,
+} from "./api.ts";
+import {
+  createBackgroundView,
+  FLAT_ONLY_REASON,
+  type BackgroundUpdateKind,
+  type BackgroundView,
+  type LookMode,
+} from "./backgroundView.ts";
+import { cloneBackground, literalOf, parseBackground, sameBackground } from "./color.ts";
+import { noteAt } from "./noteData.ts";
+import { createNotesView, type NotePoint, type NotesView } from "./notesView.ts";
+import { createPlayer, type Player } from "./player.ts";
+import { createRenderView, type RenderView, type RenderViewApi } from "./renderView.ts";
+import { createLibraryView } from "./libraryView.ts";
+import { createTimeline, type TimelineInfo, type TimelineView } from "./timelineView.ts";
+import { createView, type PickResult, type View } from "./view.ts";
+
+type ReviewConfig = {
+  res: "preview" | "1080p";
+  size: [number, number];
+  shape?: string; // the film's aspect ratio, such as "16:9"
+  master?: [number, number]; // the size of the 1080p final render for that shape
+};
+
+type ExactStatus = "exact" | "close" | "live" | "unsettled";
+
+export type LiveTimings = {
+  sortMs: number;
+  splatMs: number;
+  sensorMs: number;
+  imageMs: number;
+  totalMs: number;
+  frames: number;
+  sortsPerSecond: number;
+};
+
+export type ReviewState = {
+  ready: boolean;
+  frame: number;
+  exact: ExactStatus;
+  playing: boolean;
+  fpsLive: number;
+  loop: [number, number] | null;
+  engineKey: string;
+  bundleHash: string;
+  error: string | null;
+  reloads: number;
+  gl: string;
+  updates: number;
+  stale: Stale;
+  background: Background | null;
+  render: RenderPanelState;
+};
+
+type ReviewHook = {
+  state: () => ReviewState;
+  seek: (frame: number) => Promise<void>;
+  canvasPng: () => Promise<string>;
+  play: () => Promise<void>;
+  pause: () => Promise<void>;
+  setLoop: (a: number, b: number) => void;
+  clearLoop: () => void;
+  timings: () => LiveTimings;
+  timeline: () => TimelineInfo;
+  dragRuler: (t0: number, t1: number) => void;
+  addNote: (text: string, pixel?: [number, number]) => Promise<Note>;
+  pick: (px: number, py: number) => Promise<PickResult | null>;
+  events: () => ChangeEvent[];
+  setBackground: (bg: Background | null) => Promise<void>;
+  render: RenderViewApi;
+};
+
+type StoredSession = {
+  frame: number;
+  loop: [number, number] | null;
+  look: LookMode;
+  background: Background | null;
+  muted: boolean;
+  zoom: number;
+  offsetS: number;
+  wasPlaying: boolean;
+};
+
+type SavedSession = StoredSession & {
+  hasBackground: boolean;
+};
+
+type ReviewWindow = Window & {
+  __REVIEW__?: ReviewConfig;
+  __review?: ReviewHook;
+};
+
+type PendingExact = {
+  frame: number;
+  resolvers: Array<() => void>;
+  rejectors: Array<(err: Error) => void>;
+};
+
+const AUDIO_DRIFT_LIMIT_S = 0.08;
+const AUDIO_DRIFT_COOLDOWN_MS = 250;
+const TIMING_WINDOW_MS = 1000;
+const UPDATE_TOAST_MS = 2000;
+const MAX_EVENT_HISTORY = 20;
+const SESSION_KEY = "splat-review-session";
+const OWN_SAVE_WINDOW_MS = 10_000;
+const SAVED_BACKGROUND_MSG =
+  "saved to src/blocking.ts; meter the exposure again before a final render";
+
+const W = window as unknown as ReviewWindow;
+
+const emptyStale = (): Stale => ({ focus: null, exposure: null, sound: null });
+
+const loadSavedSession = (): SavedSession | null => {
+  try {
+    const raw = window.sessionStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    window.sessionStorage.removeItem(SESSION_KEY);
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const frame =
+      typeof parsed.frame === "number" && Number.isFinite(parsed.frame) && parsed.frame >= 0
+        ? Math.round(parsed.frame)
+        : 0;
+    let loop: [number, number] | null = null;
+    if (
+      Array.isArray(parsed.loop) &&
+      parsed.loop.length === 2 &&
+      typeof parsed.loop[0] === "number" &&
+      typeof parsed.loop[1] === "number" &&
+      Number.isFinite(parsed.loop[0]) &&
+      Number.isFinite(parsed.loop[1])
+    ) {
+      loop = [Math.round(parsed.loop[0]), Math.round(parsed.loop[1])];
+    }
+    const look: LookMode = parsed.look === "final" ? "final" : "draft";
+    const parsedBg = "background" in parsed ? parseBackground(parsed.background) : undefined;
+    const hasBackground = parsedBg !== undefined;
+    const background = hasBackground ? parsedBg : null;
+    const mutedVal = parsed.muted === true;
+    const zoom =
+      typeof parsed.zoom === "number" && Number.isFinite(parsed.zoom) && parsed.zoom >= 1
+        ? parsed.zoom
+        : 1;
+    const offsetS =
+      typeof parsed.offsetS === "number" && Number.isFinite(parsed.offsetS) && parsed.offsetS >= 0
+        ? parsed.offsetS
+        : 0;
+    const wasPlaying = parsed.wasPlaying === true;
+    return { frame, loop, look, background, hasBackground, muted: mutedVal, zoom, offsetS, wasPlaying };
+  } catch {
+    return null;
+  }
+};
+
+const countReloads = (): number => {
+  try {
+    const key = "splat-review-reloads";
+    const prev = Number(window.sessionStorage.getItem(key) ?? "0");
+    const next = Number.isFinite(prev) && prev >= 0 ? prev + 1 : 1;
+    window.sessionStorage.setItem(key, String(next));
+    return next;
+  } catch {
+    return 1;
+  }
+};
+
+const cfg: ReviewConfig = W.__REVIEW__ ?? { res: "preview", size: [640, 360] };
+
+const state: ReviewState = {
+  ready: false,
+  frame: 0,
+  exact: "live",
+  playing: false,
+  fpsLive: 0,
+  loop: null,
+  engineKey: "",
+  bundleHash: "",
+  error: null,
+  reloads: countReloads(),
+  gl: "",
+  updates: 0,
+  stale: emptyStale(),
+  background: null,
+  render: {
+    open: false,
+    loading: false,
+    scanReleased: false,
+    plan: null,
+    render: { status: "idle" },
+    armedForceChoice: null,
+    error: null,
+  },
+};
+
+const elTopbar = document.querySelector<HTMLElement>("header.topbar");
+const elTopbarRight = document.querySelector<HTMLElement>(".topbar-right");
+const elName = document.getElementById("project-name");
+const elMove = document.getElementById("move-badge");
+const elTime = document.getElementById("time-readout");
+const elFrame = document.getElementById("frame-readout");
+const elFps = document.getElementById("fps-readout");
+const elSorts = document.getElementById("sorts-readout");
+const elLoop = document.getElementById("loop-readout");
+const elExact = document.getElementById("exact-badge");
+const elRes = document.getElementById("res-badge");
+const elStage = document.getElementById("stage");
+const elStageWrap = document.querySelector<HTMLElement>("main.stage-wrap");
+const elError = document.getElementById("error-banner");
+const elSoftwareNotice = document.getElementById("software-notice");
+const elAudio = document.getElementById("film-audio") as HTMLAudioElement | null;
+const elSoundHint = document.getElementById("sound-hint");
+const elTransport = document.querySelector<HTMLElement>("footer.transport");
+
+const elWatchError = document.createElement("div");
+elWatchError.id = "watch-error-banner";
+elWatchError.className = "watch-error-banner";
+elWatchError.setAttribute("role", "alert");
+elWatchError.hidden = true;
+if (elTopbar) {
+  elTopbar.insertAdjacentElement("afterend", elWatchError);
+} else {
+  document.body.prepend(elWatchError);
+}
+
+const elUpdateStatus = document.createElement("span");
+elUpdateStatus.id = "update-status";
+elUpdateStatus.className = "update-status";
+elUpdateStatus.hidden = true;
+if (elTopbarRight) {
+  elTopbarRight.prepend(elUpdateStatus);
+}
+
+const elFlagsStrip = document.createElement("div");
+elFlagsStrip.id = "flags-strip";
+elFlagsStrip.className = "flags-strip";
+elFlagsStrip.hidden = true;
+if (elStageWrap) {
+  elStageWrap.insertAdjacentElement("afterend", elFlagsStrip);
+} else if (elTransport) {
+  elTransport.insertAdjacentElement("beforebegin", elFlagsStrip);
+} else {
+  document.body.appendChild(elFlagsStrip);
+}
+
+const elTimeline = document.createElement("section");
+elTimeline.id = "timeline-panel";
+elTimeline.className = "timeline-panel";
+if (elTransport) {
+  elTransport.insertAdjacentElement("afterend", elTimeline);
+} else {
+  document.body.appendChild(elTimeline);
+}
+const elNotes = document.createElement("section");
+elNotes.id = "notes-panel";
+elNotes.className = "notes-panel";
+elTimeline.insertAdjacentElement("afterend", elNotes);
+
+const elSpotMarker = document.createElement("div");
+elSpotMarker.className = "spot-marker";
+elSpotMarker.hidden = true;
+elStage?.appendChild(elSpotMarker);
+
+const btnHome = document.getElementById("btn-home") as HTMLButtonElement | null;
+const btnBackSec = document.getElementById("btn-back-sec") as HTMLButtonElement | null;
+const btnBackFrame = document.getElementById("btn-back-frame") as HTMLButtonElement | null;
+const btnPlay = document.getElementById("btn-play") as HTMLButtonElement | null;
+const btnFwdFrame = document.getElementById("btn-fwd-frame") as HTMLButtonElement | null;
+const btnFwdSec = document.getElementById("btn-fwd-sec") as HTMLButtonElement | null;
+const btnEnd = document.getElementById("btn-end") as HTMLButtonElement | null;
+const btnLoopIn = document.getElementById("btn-loop-in") as HTMLButtonElement | null;
+const btnLoopOut = document.getElementById("btn-loop-out") as HTMLButtonElement | null;
+const btnLoopClear = document.getElementById("btn-loop-clear") as HTMLButtonElement | null;
+const btnMute = document.getElementById("btn-mute") as HTMLButtonElement | null;
+
+const elReloadNotice = document.createElement("span");
+elReloadNotice.id = "reload-notice";
+elReloadNotice.className = "reload-notice";
+elReloadNotice.textContent = "reloaded: press play";
+elReloadNotice.hidden = true;
+if (btnEnd?.parentElement) {
+  btnEnd.parentElement.appendChild(elReloadNotice);
+} else if (elTopbarRight) {
+  elTopbarRight.prepend(elReloadNotice);
+}
+
+const elBgControls = document.createElement("div");
+elBgControls.id = "bg-controls";
+elBgControls.className = "transport-group bg-controls";
+if (elTransport) {
+  if (elAudio && elAudio.parentElement === elTransport) {
+    elTransport.insertBefore(elBgControls, elAudio);
+  } else {
+    elTransport.appendChild(elBgControls);
+  }
+}
+
+const transportButtons = [
+  btnHome,
+  btnBackSec,
+  btnBackFrame,
+  btnPlay,
+  btnFwdFrame,
+  btnFwdSec,
+  btnEnd,
+  btnLoopIn,
+  btnLoopOut,
+];
+
+let film: FilmDoc | null = null;
+let view: View | null = null;
+let player: Player | null = null;
+let notes: Note[] = [];
+let softwareRenderer = false;
+let lookMode: LookMode = "draft";
+let fatalError: string | null = null;
+let watchError: string | null = null;
+let pendingWatchError: string | null = null;
+let pendingOwnSave: { literal: string; expiresAt: number } | null = null;
+let reloading = false;
+let eventSourceStarted = false;
+
+const currentMode = (): Mode => (lookMode === "final" ? "final" : "meter");
+
+const eventHistory: ChangeEvent[] = [];
+let updateToastTimer: number | null = null;
+let notesFetchSeq = 0;
+
+let canvasFrame = -1;
+let renderVersion = 0;
+let canvasRenderVersion = -1;
+let drawInFlight = false;
+let swapWaitingForDraw = false;
+let currentDrawPromise: Promise<void> | null = null;
+let drawingExact = false;
+let pendingExact: PendingExact | null = null;
+let rafId: number | null = null;
+let fpsResetTimer: number | null = null;
+
+const liveDraws: { at: number; totalMs: number }[] = [];
+
+let hasSound = false;
+let muted = false;
+let audioBlocked = false;
+let audioStarting = false;
+let audioPlaySeq = 0;
+let pendingAudioTime: number | null = null;
+let lastAudioFrame: number | null = null;
+let lastDriftCorrectionAt = -Infinity;
+
+const recordEvent = (ev: ChangeEvent): void => {
+  eventHistory.push(ev);
+  while (eventHistory.length > MAX_EVENT_HISTORY) {
+    eventHistory.shift();
+  }
+};
+
+const showUpdateToast = (ms: number): void => {
+  elUpdateStatus.textContent = `updated in ${ms} ms`;
+  elUpdateStatus.hidden = false;
+  if (updateToastTimer !== null) {
+    window.clearTimeout(updateToastTimer);
+  }
+  updateToastTimer = window.setTimeout(() => {
+    updateToastTimer = null;
+    elUpdateStatus.hidden = true;
+  }, UPDATE_TOAST_MS);
+};
+
+const renderFlagsStrip = (): void => {
+  elFlagsStrip.textContent = "";
+  const lines: string[] = film ? staleWarningLines(film.stale) : [];
+  if (cfg.res === "preview") {
+    lines.push("640\u00d7360: do not judge focus or sharpness here");
+  }
+  if (film && film.project.engine === "playcanvas") {
+    lines.push("Drawn with Spark here; the delivered picture comes from PlayCanvas");
+  }
+  for (const text of lines) {
+    const lineEl = document.createElement("div");
+    lineEl.className = "flags-line";
+    lineEl.textContent = text;
+    elFlagsStrip.appendChild(lineEl);
+  }
+  elFlagsStrip.hidden = lines.length === 0;
+};
+
+const saveSessionAndReload = (): void => {
+  if (reloading) return;
+  reloading = true;
+  const tlInfo = timeline.info();
+  const ps = player ? player.state() : null;
+  const curFrame = player ? (state.playing ? player.tick() : ps!.frame) : state.frame;
+  const saved: StoredSession = {
+    frame: curFrame,
+    loop: ps?.loop ? [ps.loop[0], ps.loop[1]] : state.loop ? [state.loop[0], state.loop[1]] : null,
+    look: lookMode,
+    background: cloneBackground(state.background),
+    muted,
+    zoom: tlInfo.zoom,
+    offsetS: tlInfo.offsetS,
+    wasPlaying: state.playing,
+  };
+  try {
+    window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(saved));
+  } catch {
+    // ignore storage errors
+  }
+  window.location.reload();
+};
+
+const pruneLiveDraws = (now: number): void => {
+  while (liveDraws.length > 0 && now - liveDraws[0].at > TIMING_WINDOW_MS) {
+    liveDraws.shift();
+  }
+};
+
+const getFpsLive = (now = performance.now()): number => {
+  pruneLiveDraws(now);
+  return liveDraws.length;
+};
+
+const getTimings = (): LiveTimings => {
+  const now = performance.now();
+  pruneLiveDraws(now);
+  const frames = liveDraws.length;
+  const sortsPerSecond = view ? view.sortsPerSecond() : 0;
+  if (frames === 0) {
+    return { sortMs: 0, splatMs: 0, sensorMs: 0, imageMs: 0, totalMs: 0, frames: 0, sortsPerSecond };
+  }
+  let sum = 0;
+  for (const d of liveDraws) {
+    sum += d.totalMs;
+  }
+  return {
+    sortMs: 0,
+    splatMs: 0,
+    sensorMs: 0,
+    imageMs: 0,
+    totalMs: sum / frames,
+    frames,
+    sortsPerSecond,
+  };
+};
+
+const exactLabel = (status: ExactStatus): string => (status === "unsettled" ? "not settled" : status);
+
+const isSoftwareRenderer = (v: View): boolean =>
+  v.softwareGpu || /swiftshader|llvmpipe|software|basic render/i.test(v.gl);
+
+const resolvedExactStatus = (raw: "exact" | "unsettled"): ExactStatus =>
+  raw === "exact" && softwareRenderer ? "close" : raw;
+
+const oneLineError = (err: unknown): string => {
+  const raw = err instanceof Error ? err.message : String(err);
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !/^at\s/.test(line));
+  return lines[0] ?? "unknown error";
+};
+
+const playheadTime = (frame: number): number => {
+  if (!film || film.timeline.fps <= 0) return 0;
+  return frame / film.timeline.fps;
+};
+
+const clampAudioTime = (seconds: number): number => {
+  if (!elAudio || !Number.isFinite(seconds)) return 0;
+  const clamped = Math.max(0, seconds);
+  if (Number.isFinite(elAudio.duration) && elAudio.duration > 0) {
+    return Math.min(elAudio.duration, clamped);
+  }
+  return clamped;
+};
+
+const setAudioTime = (seconds: number): void => {
+  if (!hasSound || !elAudio) return;
+  const target = clampAudioTime(seconds);
+  if (elAudio.readyState < 1) {
+    pendingAudioTime = target;
+    return;
+  }
+  pendingAudioTime = null;
+  try {
+    elAudio.currentTime = target;
+  } catch {
+    pendingAudioTime = target;
+  }
+};
+
+const isPlayheadInsideSound = (seconds: number): boolean => {
+  if (!hasSound || !elAudio) return false;
+  if (Number.isFinite(elAudio.duration) && elAudio.duration > 0) {
+    return seconds < elAudio.duration - 0.05;
+  }
+  return true;
+};
+
+const updateSoundUi = (): void => {
+  if (btnMute) {
+    if (!hasSound) {
+      btnMute.disabled = true;
+      btnMute.textContent = "no sound file";
+      btnMute.setAttribute("aria-label", "Mute");
+      btnMute.setAttribute("aria-pressed", "false");
+    } else {
+      btnMute.disabled = !state.ready || fatalError !== null;
+      const label = muted ? "Unmute" : "Mute";
+      btnMute.textContent = label;
+      btnMute.setAttribute("aria-label", label);
+      btnMute.setAttribute("aria-pressed", String(muted));
+    }
+  }
+  if (elSoundHint) {
+    elSoundHint.hidden = !(hasSound && audioBlocked && state.playing);
+  }
+};
+
+const startAudio = (frame: number): void => {
+  if (!hasSound || !elAudio) return;
+  const seq = ++audioPlaySeq;
+  elAudio.muted = muted;
+  lastDriftCorrectionAt = -Infinity;
+  const target = playheadTime(frame);
+  if (Number.isFinite(elAudio.duration) && elAudio.duration > 0 && target >= elAudio.duration) {
+    setAudioTime(elAudio.duration);
+    elAudio.pause();
+    audioStarting = false;
+    audioBlocked = false;
+    updateSoundUi();
+    return;
+  }
+  setAudioTime(target);
+  audioStarting = true;
+  try {
+    const playResult = elAudio.play();
+    if (playResult && typeof playResult.then === "function") {
+      void playResult.then(
+        () => {
+          if (seq !== audioPlaySeq) return;
+          audioStarting = false;
+          audioBlocked = false;
+          updateSoundUi();
+        },
+        () => {
+          if (seq !== audioPlaySeq) return;
+          audioStarting = false;
+          audioBlocked = true;
+          updateSoundUi();
+        },
+      );
+    } else {
+      audioStarting = false;
+      audioBlocked = false;
+      updateSoundUi();
+    }
+  } catch {
+    audioStarting = false;
+    audioBlocked = true;
+    updateSoundUi();
+  }
+};
+
+const stopAudio = (): void => {
+  audioPlaySeq += 1;
+  if (elAudio && !elAudio.paused) {
+    elAudio.pause();
+  }
+  lastAudioFrame = null;
+  lastDriftCorrectionAt = -Infinity;
+  audioStarting = false;
+  audioBlocked = false;
+  updateSoundUi();
+};
+
+const syncAudioDuringPlay = (frame: number, loop: [number, number] | null): void => {
+  if (!hasSound || !elAudio) return;
+  const target = playheadTime(frame);
+  const wrapped = loop !== null && lastAudioFrame !== null && frame < lastAudioFrame;
+  lastAudioFrame = frame;
+
+  if (wrapped) {
+    lastDriftCorrectionAt = performance.now();
+    if (isPlayheadInsideSound(target) && elAudio.paused && !audioBlocked && !audioStarting) {
+      startAudio(frame);
+    } else {
+      setAudioTime(target);
+    }
+    return;
+  }
+
+  if (audioBlocked || !isPlayheadInsideSound(target)) return;
+  if (elAudio.paused) {
+    if (!audioStarting) {
+      startAudio(frame);
+    }
+    return;
+  }
+  if (elAudio.seeking || elAudio.readyState < 3) return;
+  const now = performance.now();
+  if (now - lastDriftCorrectionAt < AUDIO_DRIFT_COOLDOWN_MS) return;
+  if (Math.abs(elAudio.currentTime - target) > AUDIO_DRIFT_LIMIT_S) {
+    lastDriftCorrectionAt = now;
+    setAudioTime(target);
+  }
+};
+
+const scheduleFpsReset = (): void => {
+  if (fpsResetTimer !== null) {
+    window.clearTimeout(fpsResetTimer);
+  }
+  fpsResetTimer = window.setTimeout(() => {
+    fpsResetTimer = null;
+    updateHud();
+  }, TIMING_WINDOW_MS + 50);
+};
+
+const formatTitleLine = (f: FilmDoc): string => {
+  if (f.move === "glide") {
+    return f.glide
+      ? `${f.project.name} \u00b7 glide ${f.glide.speed.toFixed(2)} m/s at ${f.glide.height.toFixed(2)} m`
+      : `${f.project.name} \u00b7 glide`;
+  }
+  return `${f.project.name} \u00b7 walk`;
+};
+
+const updateHud = (): void => {
+  const fpsNow = getFpsLive();
+  state.fpsLive = fpsNow;
+
+  if (elName && film) elName.textContent = formatTitleLine(film);
+  if (elMove) elMove.textContent = "";
+  if (elRes) {
+    const shown = `${cfg.size[0]} x ${cfg.size[1]} (${cfg.res})`;
+    elRes.textContent =
+      cfg.shape && cfg.master
+        ? `${cfg.shape} · shown at ${shown} · final render ${cfg.master[0]} x ${cfg.master[1]}`
+        : shown;
+  }
+  if (elTime) {
+    const curS = playheadTime(state.frame);
+    const durS = film ? film.timeline.durationS : 0;
+    elTime.textContent = `${curS.toFixed(2)} / ${durS.toFixed(2)} s`;
+  }
+  if (elFrame) {
+    const total = film ? film.timeline.frames : 0;
+    elFrame.textContent = total > 0 ? `frame ${state.frame} / ${total}` : `frame ${state.frame}`;
+  }
+  if (elFps) {
+    elFps.textContent = `${fpsNow} fps`;
+  }
+  if (elSorts) {
+    const sortsNow = view ? view.sortsPerSecond() : 0;
+    elSorts.textContent = `${sortsNow} sorts/s`;
+  }
+  if (elLoop) {
+    elLoop.textContent = state.loop ? `loop ${state.loop[0]}-${state.loop[1]}` : "";
+  }
+  if (elExact) {
+    if (fatalError) {
+      elExact.textContent = "error";
+      elExact.dataset.status = "error";
+    } else if (!state.ready) {
+      elExact.textContent = "loading";
+      elExact.dataset.status = "loading";
+    } else if (!state.playing && drawingExact) {
+      elExact.textContent = "drawing";
+      elExact.dataset.status = "drawing";
+    } else {
+      elExact.textContent = exactLabel(state.exact);
+      elExact.dataset.status = state.exact;
+    }
+  }
+  const controlsReady = state.ready && fatalError === null;
+  for (const btn of transportButtons) {
+    if (btn) btn.disabled = !controlsReady;
+  }
+  if (btnPlay) {
+    const playLabel = state.playing ? "Pause" : "Play";
+    btnPlay.textContent = playLabel;
+    btnPlay.setAttribute("aria-label", playLabel);
+  }
+  if (btnLoopClear) {
+    btnLoopClear.disabled = !controlsReady || state.loop === null;
+  }
+  timeline.setPlayhead(state.frame);
+  timeline.setLoop(state.loop);
+  notesView.setPlayhead(state.frame);
+  notesView.setReady(controlsReady);
+  bgView.setReady(controlsReady);
+  renderView.setReady(controlsReady);
+  updateSoundUi();
+};
+
+const showError = (err: unknown): string => {
+  const msg = oneLineError(err);
+  fatalError = msg;
+  state.error = msg;
+  state.ready = false;
+  state.playing = false;
+  drawingExact = false;
+  cancelRaf();
+  stopAudio();
+  failPendingExact(msg);
+  elWatchError.hidden = true;
+  if (elError) {
+    elError.textContent = msg;
+    elError.hidden = false;
+  }
+  updateHud();
+  console.error("[review]", err);
+  return msg;
+};
+
+const clearError = (): void => {
+  fatalError = null;
+  state.error = watchError;
+  if (elError) {
+    elError.textContent = "";
+    elError.hidden = true;
+  }
+};
+
+const showWatchError = (message: string): void => {
+  const msg = oneLineError(message);
+  watchError = msg;
+  state.error = fatalError ?? watchError;
+  if (fatalError === null) {
+    elWatchError.textContent = msg;
+    elWatchError.hidden = false;
+  }
+  updateHud();
+};
+
+const clearWatchError = (): void => {
+  watchError = null;
+  state.error = fatalError;
+  elWatchError.textContent = "";
+  elWatchError.hidden = true;
+  updateHud();
+};
+
+const cancelRaf = (): void => {
+  if (rafId !== null) {
+    window.cancelAnimationFrame(rafId);
+    rafId = null;
+  }
+};
+
+const cancelPendingExact = (): void => {
+  if (!pendingExact) return;
+  const resolvers = pendingExact.resolvers;
+  pendingExact = null;
+  for (const resolve of resolvers) {
+    resolve();
+  }
+};
+
+const failPendingExact = (msg: string): void => {
+  if (!pendingExact) return;
+  const rejectors = pendingExact.rejectors;
+  pendingExact = null;
+  const err = new Error(msg);
+  for (const reject of rejectors) {
+    reject(err);
+  }
+};
+
+const drainPendingExact = (): void => {
+  if (drawInFlight || swapWaitingForDraw || !pendingExact || state.playing || !view || fatalError) {
+    return;
+  }
+  const job = pendingExact;
+  pendingExact = null;
+  void runExactDraw(job.frame, job.resolvers, job.rejectors);
+};
+
+const runExactDraw = async (
+  target: number,
+  resolvers: Array<() => void>,
+  rejectors: Array<(err: Error) => void>,
+): Promise<void> => {
+  if (!view) {
+    const err = new Error(fatalError ?? "review view is not ready");
+    for (const reject of rejectors) reject(err);
+    return;
+  }
+  drawInFlight = true;
+  const drawVer = renderVersion;
+  const run = (async () => {
+    try {
+      const exact = resolvedExactStatus(await view.drawExact(target, currentMode()));
+      canvasFrame = target;
+      canvasRenderVersion = drawVer;
+      if (!state.playing && !pendingExact) {
+        drawingExact = false;
+        state.frame = target;
+        state.exact = exact;
+        updateHud();
+      }
+      for (const resolve of resolvers) resolve();
+    } catch (err) {
+      const msg = showError(err);
+      const error = new Error(msg);
+      for (const reject of rejectors) reject(error);
+    } finally {
+      drawInFlight = false;
+      currentDrawPromise = null;
+      drainPendingExact();
+    }
+  })();
+  currentDrawPromise = run;
+  await run;
+};
+
+const requestExact = (target: number): Promise<void> => {
+  if (library.active) return Promise.resolve();
+  if (drawInFlight || swapWaitingForDraw) {
+    return new Promise<void>((resolve, reject) => {
+      if (pendingExact) {
+        pendingExact.frame = target;
+        pendingExact.resolvers.push(resolve);
+        pendingExact.rejectors.push(reject);
+      } else {
+        pendingExact = { frame: target, resolvers: [resolve], rejectors: [reject] };
+      }
+    });
+  }
+  return new Promise<void>((resolve, reject) => {
+    const resolvers = pendingExact ? [...pendingExact.resolvers, resolve] : [resolve];
+    const rejectors = pendingExact ? [...pendingExact.rejectors, reject] : [reject];
+    pendingExact = null;
+    void runExactDraw(target, resolvers, rejectors);
+  });
+};
+
+const runLiveDraw = async (target: number): Promise<void> => {
+  if (!view) return;
+  drawInFlight = true;
+  const drawVer = renderVersion;
+  const t0 = performance.now();
+  const run = (async () => {
+    try {
+      await view.drawLive(target, currentMode());
+      const t1 = performance.now();
+      liveDraws.push({ at: t1, totalMs: t1 - t0 });
+      pruneLiveDraws(t1);
+      canvasFrame = target;
+      canvasRenderVersion = drawVer;
+      const sortErr = view.sortError();
+      if (sortErr) {
+        player?.pause();
+        showError(sortErr);
+        return;
+      }
+      if (state.playing) {
+        state.exact = "live";
+        updateHud();
+      }
+    } catch (err) {
+      player?.pause();
+      showError(err);
+    } finally {
+      drawInFlight = false;
+      currentDrawPromise = null;
+      drainPendingExact();
+    }
+  })();
+  currentDrawPromise = run;
+  await run;
+};
+
+const scheduleRaf = (): void => {
+  if (rafId !== null) return;
+  rafId = window.requestAnimationFrame(onAnimationFrame);
+};
+
+const onAnimationFrame = (): void => {
+  rafId = null;
+  if (!state.ready || fatalError || !player || !view || !film || !state.playing) {
+    return;
+  }
+  const sortErr = view.sortError();
+  if (sortErr) {
+    player.pause();
+    showError(sortErr);
+    return;
+  }
+  const f = player.tick();
+  const ps = player.state();
+  if (!ps.playing) {
+    state.playing = false;
+    state.frame = f;
+    state.loop = ps.loop;
+    drawingExact = true;
+    state.exact = "live";
+    stopAudio();
+    updateHud();
+    scheduleFpsReset();
+    void requestExact(f).catch((err) => {
+      showError(err);
+    });
+    return;
+  }
+
+  state.frame = f;
+  state.loop = ps.loop;
+  syncAudioDuringPlay(f, ps.loop);
+  updateHud();
+
+  if (
+    !drawInFlight &&
+    !swapWaitingForDraw &&
+    (f !== canvasFrame || canvasRenderVersion !== renderVersion)
+  ) {
+    void runLiveDraw(f);
+  }
+  scheduleRaf();
+};
+
+const requireReady = (): { film: FilmDoc; view: View; player: Player } => {
+  if (fatalError) {
+    throw new Error(fatalError);
+  }
+  if (!state.ready || !film || !view || !player) {
+    throw new Error("review view is not ready");
+  }
+  return { film, view, player };
+};
+
+const startPlay = (rewindIfEnded: boolean): void => {
+  if (library.active) return;
+  const ready = requireReady();
+  elReloadNotice.hidden = true;
+  if (state.playing) return;
+  if (fpsResetTimer !== null) {
+    window.clearTimeout(fpsResetTimer);
+    fpsResetTimer = null;
+  }
+  if (rewindIfEnded) {
+    const cur = ready.player.state();
+    const maxFrame = Math.max(0, ready.film.track.frames.length - 1);
+    if (!cur.loop && maxFrame > 0 && cur.frame >= maxFrame) {
+      ready.player.seek(0);
+    }
+  }
+  cancelPendingExact();
+  drawingExact = false;
+  ready.player.play();
+  const ps = ready.player.state();
+  state.playing = ps.playing;
+  state.frame = ps.frame;
+  state.loop = ps.loop;
+  state.exact = "live";
+  lastAudioFrame = ps.frame;
+  startAudio(ps.frame);
+  updateHud();
+  scheduleRaf();
+};
+
+const pausePlayback = async (): Promise<void> => {
+  const ready = requireReady();
+  cancelRaf();
+  ready.player.pause();
+  const ps = ready.player.state();
+  state.playing = false;
+  state.frame = ps.frame;
+  state.loop = ps.loop;
+  stopAudio();
+  updateHud();
+  scheduleFpsReset();
+  const settledStatus: ExactStatus = softwareRenderer ? "close" : "exact";
+  if (
+    !drawInFlight &&
+    !pendingExact &&
+    canvasFrame === ps.frame &&
+    canvasRenderVersion === renderVersion &&
+    state.exact === settledStatus
+  ) {
+    drawingExact = false;
+    updateHud();
+    return;
+  }
+  drawingExact = true;
+  state.exact = "live";
+  updateHud();
+  await requestExact(ps.frame);
+};
+
+const seekTo = async (frame: number): Promise<void> => {
+  const ready = requireReady();
+  if (!Number.isFinite(frame)) {
+    throw new Error(`invalid frame: ${String(frame)}`);
+  }
+  const maxFrame = Math.max(0, ready.film.track.frames.length - 1);
+  const target = Math.max(0, Math.min(maxFrame, Math.round(frame)));
+  ready.player.seek(target);
+  const ps = ready.player.state();
+  state.frame = ps.frame;
+  state.loop = ps.loop;
+  lastAudioFrame = ps.frame;
+  if (hasSound && elAudio) {
+    const targetS = playheadTime(ps.frame);
+    if (state.playing && isPlayheadInsideSound(targetS) && elAudio.paused && !audioBlocked && !audioStarting) {
+      startAudio(ps.frame);
+    } else {
+      setAudioTime(targetS);
+    }
+  }
+  if (!state.playing) {
+    drawingExact = true;
+    state.exact = "live";
+    updateHud();
+    await requestExact(ps.frame);
+  } else {
+    updateHud();
+  }
+};
+
+const setLoopRange = (a: number, b: number): void => {
+  const ready = requireReady();
+  const prevFrame = ready.player.state().frame;
+  ready.player.setLoop(a, b);
+  const ps = ready.player.state();
+  state.loop = ps.loop;
+  state.frame = ps.frame;
+  if (state.playing && ps.frame !== prevFrame && hasSound && elAudio) {
+    lastAudioFrame = ps.frame;
+    const targetS = playheadTime(ps.frame);
+    if (isPlayheadInsideSound(targetS) && elAudio.paused && !audioBlocked && !audioStarting) {
+      startAudio(ps.frame);
+    } else {
+      setAudioTime(targetS);
+    }
+  }
+  updateHud();
+};
+
+const clearLoopRange = (): void => {
+  const ready = requireReady();
+  ready.player.clearLoop();
+  const ps = ready.player.state();
+  state.loop = ps.loop;
+  updateHud();
+};
+
+const setLoopInAtPlayhead = (): void => {
+  const ready = requireReady();
+  const cur = ready.player.tick();
+  const ps = ready.player.state();
+  const maxFrame = Math.max(0, ready.film.track.frames.length - 1);
+  const end = ps.loop ? ps.loop[1] : maxFrame;
+  setLoopRange(cur, end);
+};
+
+const setLoopOutAtPlayhead = (): void => {
+  const ready = requireReady();
+  const cur = ready.player.tick();
+  const ps = ready.player.state();
+  const start = ps.loop ? ps.loop[0] : 0;
+  setLoopRange(start, cur);
+};
+
+const stepFrames = (delta: number): void => {
+  if (!state.ready || !player || !film) return;
+  const cur = state.playing ? player.tick() : player.state().frame;
+  void seekTo(cur + delta).catch((err) => {
+    showError(err);
+  });
+};
+
+const isColorInput = (target: EventTarget | null): boolean =>
+  target instanceof HTMLInputElement && target.type === "color";
+
+const isEditableTarget = (target: EventTarget | null): boolean => {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+};
+
+const retryBlockedAudio = (): void => {
+  if (!audioBlocked || !hasSound || !state.playing || !player) return;
+  startAudio(player.tick());
+};
+
+const syncNotes = (nextNotes: Note[]): void => {
+  notes = nextNotes;
+  timeline.setNotes(notes);
+  notesView.setNotes(notes);
+};
+
+const ensureExactFrame = async (targetFrame: number): Promise<void> => {
+  if (state.playing) {
+    await pausePlayback();
+  }
+  if (pendingExact) {
+    await new Promise<void>((resolve, reject) => {
+      pendingExact!.resolvers.push(resolve);
+      pendingExact!.rejectors.push(reject);
+    });
+  }
+  if (canvasFrame !== targetFrame || canvasRenderVersion !== renderVersion) {
+    await seekTo(targetFrame);
+  }
+};
+
+const redrawCurrentFrame = async (): Promise<void> => {
+  if (!state.ready || fatalError !== null || !view || !player || !film) return;
+  canvasFrame = -1;
+  if (state.playing) {
+    updateHud();
+    scheduleRaf();
+    return;
+  }
+  drawingExact = true;
+  state.exact = "live";
+  updateHud();
+  await requestExact(state.frame);
+};
+
+const applyBackground = async (
+  bg: Background | null,
+  kind: BackgroundUpdateKind,
+): Promise<void> => {
+  const ready = requireReady();
+  const parsed = parseBackground(bg);
+  if (parsed === undefined) {
+    throw new Error("invalid background");
+  }
+  await ready.view.setBackground(parsed);
+  state.background = cloneBackground(parsed);
+  bgView.setBackground(state.background, kind);
+  bgView.setStatus(null);
+  renderVersion += 1;
+  await redrawCurrentFrame();
+};
+
+const applyLook = async (nextLook: LookMode): Promise<void> => {
+  requireReady();
+  if (nextLook === lookMode) return;
+  lookMode = nextLook;
+  bgView.setLook(lookMode);
+  renderVersion += 1;
+  await redrawCurrentFrame();
+};
+
+const useBackgroundForFilm = async (): Promise<void> => {
+  const ready = requireReady();
+  if (!ready.film.supports.background) {
+    bgView.setStatus(FLAT_ONLY_REASON, "error");
+    return;
+  }
+  const bg = cloneBackground(state.background);
+  const expectedLiteral = literalOf(bg);
+  pendingOwnSave = {
+    literal: expectedLiteral,
+    expiresAt: performance.now() + OWN_SAVE_WINDOW_MS,
+  };
+  bgView.setSaving(true);
+  try {
+    await saveBackground(bg);
+    bgView.setStatus(SAVED_BACKGROUND_MSG, "ok");
+  } catch (err) {
+    if (pendingOwnSave?.literal === expectedLiteral) {
+      pendingOwnSave = null;
+    }
+    bgView.setStatus(oneLineError(err), "error");
+  } finally {
+    bgView.setSaving(false);
+  }
+};
+
+const noteCurrentBackground = async (): Promise<void> => {
+  requireReady();
+  bgView.setNoting(true);
+  try {
+    if (state.playing) {
+      await pausePlayback();
+    }
+    if (pendingExact) {
+      await new Promise<void>((resolve, reject) => {
+        pendingExact!.resolvers.push(resolve);
+        pendingExact!.rejectors.push(reject);
+      });
+    }
+    const bg = cloneBackground(state.background);
+    const text = `background: ${literalOf(bg)}`;
+    const created = await saveNoteAtFrame(state.frame, text, null, bg);
+    notesView.focusNote(created.id);
+  } catch (err) {
+    bgView.setStatus(oneLineError(err), "error");
+  } finally {
+    bgView.setNoting(false);
+  }
+};
+
+const bgView: BackgroundView = createBackgroundView(elBgControls, {
+  onBackground: (bg, kind) => {
+    if (!state.ready || fatalError !== null) return;
+    retryBlockedAudio();
+    void applyBackground(bg, kind).catch((err) => {
+      bgView.setStatus(oneLineError(err), "error");
+    });
+  },
+  onLook: (nextLook) => {
+    if (!state.ready || fatalError !== null) return;
+    retryBlockedAudio();
+    void applyLook(nextLook).catch((err) => {
+      showError(err);
+    });
+  },
+  onUseForFilm: () => {
+    if (!state.ready || fatalError !== null) return;
+    retryBlockedAudio();
+    void useBackgroundForFilm();
+  },
+  onNoteBackground: () => {
+    if (!state.ready || fatalError !== null) return;
+    retryBlockedAudio();
+    void noteCurrentBackground();
+  },
+});
+
+const saveNoteAtFrame = async (
+  frame: number,
+  text: string,
+  point: NotePoint | null,
+  background: Background | null = null,
+): Promise<Note> => {
+  requireReady();
+  await ensureExactFrame(frame);
+  const readyForThumb = requireReady();
+  const dataUrl = await readyForThumb.view.canvasThumbJpeg(320);
+  const ready = requireReady();
+  const settledFrame = state.frame;
+  const base = noteAt(ready.film, settledFrame);
+  const validPoint = base.frame === frame ? point : null;
+  const newNote: NewNote = {
+    ...base,
+    text,
+    point: validPoint,
+    background: cloneBackground(background),
+  };
+  const match = /^data:image\/jpeg;base64,(.+)$/i.exec(dataUrl);
+  const thumb = match ? match[1] : undefined;
+  const created = await createNote(newNote, thumb);
+  syncNotes([...notes.filter((n) => n.id !== created.id), created].sort((a, b) => a.id - b.id));
+  return created;
+};
+
+const openNoteEditor = (): void => {
+  if (!state.ready || !film || !player) return;
+  if (state.playing) {
+    void pausePlayback().catch((err) => {
+      showError(err);
+    });
+  }
+  notesView.openEditor(state.frame);
+};
+
+const notesView: NotesView = createNotesView(elNotes, {
+  onRequestOpen: () => {
+    openNoteEditor();
+  },
+  onSeek: (frame) => {
+    if (!state.ready || !film) return;
+    retryBlockedAudio();
+    void seekTo(frame).catch((err) => {
+      showError(err);
+    });
+  },
+  onPick: async (frame, px, py) => {
+    const ready = requireReady();
+    await ensureExactFrame(frame);
+    return ready.view.pick(state.frame, px, py);
+  },
+  onSave: async (frame, text, point) => {
+    await saveNoteAtFrame(frame, text, point);
+  },
+  onReopen: async (id) => {
+    const updated = await patchNote(id, { status: "open" });
+    syncNotes(notes.map((n) => (n.id === id ? updated : n)));
+  },
+  onDelete: async (id) => {
+    await removeNote(id);
+    syncNotes(notes.filter((n) => n.id !== id));
+  },
+  onArmPickChange: (armed) => {
+    elStage?.classList.toggle("stage-pick-armed", armed);
+  },
+  onSpotMarkerChange: (pixel) => {
+    if (!pixel) {
+      elSpotMarker.hidden = true;
+      return;
+    }
+    const [w, h] = cfg.size;
+    elSpotMarker.style.left = `${(pixel[0] / Math.max(1, w)) * 100}%`;
+    elSpotMarker.style.top = `${(pixel[1] / Math.max(1, h)) * 100}%`;
+    elSpotMarker.hidden = false;
+  },
+});
+
+elStage?.addEventListener("click", (e) => {
+  if (!notesView.isPickArmed() || !view) return;
+  const rect = view.canvas.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const [w, h] = cfg.size;
+  const px = Math.max(0, Math.min(w, ((e.clientX - rect.left) / rect.width) * w));
+  const py = Math.max(0, Math.min(h, ((e.clientY - rect.top) / rect.height) * h));
+  notesView.handleCanvasClick(px, py);
+});
+
+const timeline: TimelineView = createTimeline(elTimeline, {
+  onSeek: (frame) => {
+    if (!state.ready || !film) return;
+    retryBlockedAudio();
+    void seekTo(frame).catch((err) => {
+      showError(err);
+    });
+  },
+  onLoop: (a, b) => {
+    if (!state.ready || !film) return;
+    retryBlockedAudio();
+    setLoopRange(a, b);
+  },
+  onPin: (noteId) => {
+    if (!state.ready || !film) return;
+    const hit = notes.find((n) => n.id === noteId);
+    if (!hit) return;
+    retryBlockedAudio();
+    notesView.focusNote(hit.id);
+    void seekTo(hit.frame).catch((err) => {
+      showError(err);
+    });
+  },
+});
+
+if (elAudio) {
+  elAudio.addEventListener("loadedmetadata", () => {
+    if (pendingAudioTime !== null) {
+      setAudioTime(pendingAudioTime);
+    }
+  });
+}
+
+btnHome?.addEventListener("click", () => {
+  if (!state.ready) return;
+  void seekTo(0).catch((err) => {
+    showError(err);
+  });
+});
+
+btnBackSec?.addEventListener("click", () => {
+  if (!film) return;
+  stepFrames(-Math.round(film.timeline.fps));
+});
+
+btnBackFrame?.addEventListener("click", () => {
+  stepFrames(-1);
+});
+
+btnPlay?.addEventListener("click", () => {
+  if (!state.ready) return;
+  if (state.playing) {
+    void pausePlayback().catch((err) => {
+      showError(err);
+    });
+  } else {
+    startPlay(true);
+  }
+});
+
+btnFwdFrame?.addEventListener("click", () => {
+  stepFrames(1);
+});
+
+btnFwdSec?.addEventListener("click", () => {
+  if (!film) return;
+  stepFrames(Math.round(film.timeline.fps));
+});
+
+btnEnd?.addEventListener("click", () => {
+  if (!state.ready || !film) return;
+  const maxFrame = Math.max(0, film.track.frames.length - 1);
+  void seekTo(maxFrame).catch((err) => {
+    showError(err);
+  });
+});
+
+btnLoopIn?.addEventListener("click", () => {
+  if (!state.ready) return;
+  setLoopInAtPlayhead();
+});
+
+btnLoopOut?.addEventListener("click", () => {
+  if (!state.ready) return;
+  setLoopOutAtPlayhead();
+});
+
+btnLoopClear?.addEventListener("click", () => {
+  if (!state.ready) return;
+  clearLoopRange();
+});
+
+btnMute?.addEventListener("click", () => {
+  if (!hasSound || !elAudio) return;
+  muted = !muted;
+  elAudio.muted = muted;
+  if (state.playing && player && (audioBlocked || (!muted && elAudio.paused))) {
+    startAudio(player.tick());
+  }
+  updateSoundUi();
+});
+
+window.addEventListener("click", (e) => {
+  if (e.target === btnPlay || e.target === btnMute) return;
+  retryBlockedAudio();
+});
+
+window.addEventListener("keydown", (e) => {
+  if (renderView.isOpen()) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (!e.repeat) renderView.handleEscape();
+    }
+    return;
+  }
+  if (library.active) return;
+  if ((e.key === "Enter" || e.key === " " || e.code === "Space") &&
+      e.target instanceof Element && e.target.closest(".view-tabs button")) return;
+  if (isEditableTarget(e.target)) {
+    if (!(isColorInput(e.target) && (e.key === "b" || e.key === "B"))) return;
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!state.ready || !player || !film) return;
+
+  let handled = true;
+  if (e.code === "Space" || e.key === " ") {
+    e.preventDefault();
+    if (e.repeat) return;
+    if (state.playing) {
+      void pausePlayback().catch((err) => {
+        showError(err);
+      });
+    } else {
+      startPlay(true);
+    }
+    return;
+  } else if (e.key === "ArrowLeft") {
+    e.preventDefault();
+    stepFrames(e.shiftKey ? -Math.round(film.timeline.fps) : -1);
+  } else if (e.key === "ArrowRight") {
+    e.preventDefault();
+    stepFrames(e.shiftKey ? Math.round(film.timeline.fps) : 1);
+  } else if (e.key === "Home") {
+    e.preventDefault();
+    void seekTo(0).catch((err) => {
+      showError(err);
+    });
+  } else if (e.key === "End") {
+    e.preventDefault();
+    const maxFrame = Math.max(0, film.track.frames.length - 1);
+    void seekTo(maxFrame).catch((err) => {
+      showError(err);
+    });
+  } else if (e.key === "i" || e.key === "I") {
+    e.preventDefault();
+    if (e.repeat) return;
+    setLoopInAtPlayhead();
+  } else if (e.key === "o" || e.key === "O") {
+    e.preventDefault();
+    if (e.repeat) return;
+    setLoopOutAtPlayhead();
+  } else if (e.key === "n" || e.key === "N") {
+    e.preventDefault();
+    if (e.repeat) return;
+    openNoteEditor();
+  } else if (e.key === "b" || e.key === "B") {
+    e.preventDefault();
+    if (e.repeat) return;
+    bgView.flip();
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    if (e.repeat) return;
+    if (timeline.cancelDrag()) {
+      return;
+    } else if (notesView.isPickArmed()) {
+      notesView.disarmPick();
+    } else if (notesView.isEditorOpen()) {
+      notesView.requestCloseEditor();
+    } else {
+      clearLoopRange();
+    }
+  } else {
+    handled = false;
+  }
+
+  if (handled || audioBlocked) {
+    retryBlockedAudio();
+  }
+});
+
+const syncSoundElement = (soundName: string | null, frame: number): void => {
+  if (elAudio && soundName) {
+    hasSound = true;
+    elAudio.src = mediaUrl(soundName);
+    elAudio.muted = muted;
+    setAudioTime(playheadTime(frame));
+    if (state.playing) {
+      startAudio(frame);
+    }
+  } else {
+    hasSound = false;
+    stopAudio();
+    if (elAudio) {
+      elAudio.removeAttribute("src");
+      elAudio.load();
+    }
+  }
+};
+
+type FilmChangeEvent = Extract<ChangeEvent, { type: "film" }>;
+let swapInFlight = false;
+let queuedFilmEvent: FilmChangeEvent | null = null;
+
+const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
+  if (reloading) return;
+  if (
+    state.engineKey &&
+    state.bundleHash &&
+    (ev.engineKey !== state.engineKey || ev.bundleHash !== state.bundleHash)
+  ) {
+    saveSessionAndReload();
+    return;
+  }
+
+  await initPromise;
+  if (reloading) return;
+
+  if (fatalError !== null || !state.ready || !view || !player || !film) {
+    if (renderView.state().scanReleased) {
+      try {
+        const nextFilm = await fetchFilm();
+        if (!film || JSON.stringify(nextFilm) !== JSON.stringify(film)) {
+          filmChangedWhileReleased = true;
+        }
+        film = nextFilm;
+        state.stale = { ...nextFilm.stale };
+        renderView.setFilm(nextFilm);
+        renderFlagsStrip();
+      } catch {
+        // ignore while scan is released for render
+      }
+      return;
+    }
+    saveSessionAndReload();
+    return;
+  }
+
+  if (ev.engineKey !== state.engineKey || ev.bundleHash !== state.bundleHash) {
+    saveSessionAndReload();
+    return;
+  }
+
+  let nextFilm: FilmDoc;
+  try {
+    nextFilm = await fetchFilm();
+  } catch (err) {
+    showWatchError(oneLineError(err));
+    return;
+  }
+  if (reloading) return;
+
+  if (nextFilm.engineKey !== state.engineKey) {
+    saveSessionAndReload();
+    return;
+  }
+
+  let swapped = false;
+  swapWaitingForDraw = true;
+  try {
+    while (drawInFlight || currentDrawPromise !== null) {
+      const activeDraw = currentDrawPromise;
+      if (activeDraw) {
+        await activeDraw.catch(() => {});
+      } else {
+        break;
+      }
+    }
+    if (reloading || fatalError !== null || !view || !player || !film) return;
+
+    const prevSound = film.sound;
+    const prevBackground = film.background;
+    film = nextFilm;
+    void library.refresh();
+    state.stale = { ...nextFilm.stale };
+    view.setFilm(nextFilm);
+    bgView.setSupportsBackground(nextFilm.supports.background);
+
+    const prevLiteral = literalOf(prevBackground);
+    const nextLiteral = literalOf(nextFilm.background);
+    const isOwnSave =
+      pendingOwnSave !== null &&
+      performance.now() <= pendingOwnSave.expiresAt &&
+      nextLiteral === pendingOwnSave.literal;
+    if (isOwnSave) {
+      pendingOwnSave = null;
+    } else if (nextLiteral !== prevLiteral) {
+      pendingOwnSave = null;
+      bgView.setStatus(null);
+      if (
+        nextFilm.background !== null &&
+        "sky" in nextFilm.background &&
+        !nextFilm.supports.background
+      ) {
+        await view.setBackground(null);
+        state.background = cloneBackground(nextFilm.background);
+      } else {
+        await view.setBackground(nextFilm.background);
+        state.background = cloneBackground(nextFilm.background);
+      }
+      bgView.reset(state.background);
+    } else if (
+      state.background !== null &&
+      "sky" in state.background &&
+      !nextFilm.supports.background
+    ) {
+      await view.setBackground(null);
+    }
+    player.setFrames(nextFilm.track.frames.length);
+
+    const ps = player.state();
+    const wasPlaying = state.playing;
+    state.frame = ps.frame;
+    state.loop = ps.loop;
+    state.playing = ps.playing;
+    if (wasPlaying && !ps.playing) {
+      cancelRaf();
+      stopAudio();
+    }
+
+    timeline.setFilm(nextFilm);
+    timeline.setPlayhead(state.frame);
+    timeline.setLoop(state.loop);
+    notesView.setFilm(nextFilm);
+    renderView.setFilm(nextFilm);
+    if (nextFilm.sound !== prevSound) {
+      syncSoundElement(nextFilm.sound, state.frame);
+    }
+    renderFlagsStrip();
+    clearWatchError();
+    state.updates += 1;
+    showUpdateToast(ev.ms);
+
+    renderVersion += 1;
+    canvasFrame = -1;
+    swapped = true;
+  } finally {
+    swapWaitingForDraw = false;
+    if (!swapped) {
+      drainPendingExact();
+    }
+  }
+
+  if (state.playing) {
+    updateHud();
+    scheduleRaf();
+  } else {
+    drawingExact = true;
+    state.exact = "live";
+    updateHud();
+    void requestExact(state.frame).catch((err) => {
+      showError(err);
+    });
+  }
+};
+
+const enqueueFilmEvent = (ev: FilmChangeEvent): void => {
+  if (swapInFlight) {
+    queuedFilmEvent = ev;
+    return;
+  }
+  swapInFlight = true;
+  void (async () => {
+    let cur: FilmChangeEvent | null = ev;
+    try {
+      while (cur && !reloading) {
+        await applyFilmEvent(cur);
+        cur = queuedFilmEvent;
+        queuedFilmEvent = null;
+      }
+    } finally {
+      swapInFlight = false;
+    }
+  })();
+};
+
+const refreshNotesFromServer = (): void => {
+  const seq = ++notesFetchSeq;
+  void fetchNotes()
+    .then((nextNotes) => {
+      if (seq !== notesFetchSeq) return;
+      syncNotes(nextNotes);
+    })
+    .catch(() => {
+      // keep existing notes if a transient fetch fails
+    });
+};
+
+const handleReconnectState = async (): Promise<void> => {
+  try {
+    const s = await fetchState();
+    if (reloading) return;
+    refreshNotesFromServer();
+    if (s.error) {
+      showWatchError(s.error);
+      return;
+    }
+    if (
+      (state.engineKey && s.engineKey && s.engineKey !== state.engineKey) ||
+      (state.bundleHash && s.bundleHash && s.bundleHash !== state.bundleHash) ||
+      (fatalError !== null && s.engineKey !== "" && s.bundleHash !== "")
+    ) {
+      saveSessionAndReload();
+      return;
+    }
+    if (s.engineKey && s.bundleHash) {
+      enqueueFilmEvent({ type: "film", engineKey: s.engineKey, bundleHash: s.bundleHash, ms: 0 });
+    }
+  } catch {
+    // ignore transient reconnect state errors
+  }
+};
+
+const connectEvents = (): void => {
+  if (eventSourceStarted || typeof EventSource === "undefined") return;
+  eventSourceStarted = true;
+  const es = new EventSource("api/events");
+  let everOpened = false;
+  let wasDisconnected = false;
+
+  es.onopen = () => {
+    if (wasDisconnected) {
+      wasDisconnected = false;
+      void handleReconnectState();
+    }
+    void renderView.syncFromServer();
+    everOpened = true;
+  };
+
+  es.onerror = () => {
+    if (everOpened) {
+      wasDisconnected = true;
+    }
+  };
+
+  es.onmessage = (ev) => {
+    let parsed: ChangeEvent;
+    try {
+      parsed = JSON.parse(ev.data) as ChangeEvent;
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== "object" || !("type" in parsed)) return;
+    recordEvent(parsed);
+    if (parsed.type === "film") {
+      pendingWatchError = null;
+      enqueueFilmEvent(parsed);
+    } else if (parsed.type === "error") {
+      if (state.ready && fatalError === null) {
+        showWatchError(parsed.message);
+      } else if (fatalError === null) {
+        pendingWatchError = oneLineError(parsed.message);
+      } else {
+        showError(parsed.message);
+      }
+    } else if (parsed.type === "notes") {
+      refreshNotesFromServer();
+    } else if (parsed.type === "render") {
+      renderView.applyServerState(parsed.state);
+    }
+  };
+};
+
+let canReloadViewInPlace = true;
+let filmChangedWhileReleased = false;
+const elRenderPanel = document.createElement("div");
+elRenderPanel.id = "render-panel";
+elRenderPanel.className = "render-panel";
+elRenderPanel.hidden = true;
+document.body.appendChild(elRenderPanel);
+
+const mountScanView = async (activeFilm: FilmDoc, initialBg: Background | null, fromSaved: boolean): Promise<void> => {
+  if (!elStage) throw new Error("page is missing the #stage element");
+  view = await createView(elStage, activeFilm, cfg.size);
+  canReloadViewInPlace = view.canReloadInPlace;
+  state.gl = view.gl;
+  softwareRenderer = isSoftwareRenderer(view);
+  if (elSoftwareNotice) {
+    elSoftwareNotice.hidden = !softwareRenderer;
+  }
+
+  bgView.setSupportsBackground(activeFilm.supports.background);
+  if (initialBg !== null && "sky" in initialBg && !activeFilm.supports.background) {
+    await view.setBackground(null);
+    state.background = cloneBackground(initialBg);
+    bgView.reset(state.background);
+  } else {
+    await view.setBackground(initialBg);
+    state.background = cloneBackground(initialBg);
+    if (fromSaved && !sameBackground(activeFilm.background, initialBg)) {
+      bgView.reset(activeFilm.background);
+      bgView.setBackground(state.background, "choose");
+    } else {
+      bgView.reset(state.background);
+    }
+  }
+  bgView.setLook(lookMode);
+
+  const initDrawVer = renderVersion;
+  // While the Library tab is showing, the scan is mounted but not drawn; the return to Review draws it.
+  const exact = library.active ? "live" : resolvedExactStatus(await view.drawExact(state.frame, currentMode()));
+  // Read one pixel to force shader compilation and pipeline flush during startup.
+  if (!library.active) {
+    const gl = view.canvas.getContext("webgl2") ?? view.canvas.getContext("webgl");
+    gl?.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+  }
+
+  canvasFrame = exact === "live" ? -1 : state.frame;
+  canvasRenderVersion = initDrawVer;
+  state.exact = exact;
+  state.playing = false;
+  state.ready = true;
+};
+
+const releaseScanForRender = async (): Promise<void> => {
+  filmChangedWhileReleased = false;
+  cancelRaf();
+  stopAudio();
+  if (player) player.pause();
+  state.playing = false;
+  drawingExact = false;
+  cancelPendingExact();
+  while (drawInFlight || currentDrawPromise !== null) {
+    const activeDraw = currentDrawPromise;
+    if (activeDraw) {
+      await activeDraw.catch(() => {});
+    } else {
+      break;
+    }
+  }
+  const activeView = view;
+  view = null;
+  state.ready = false;
+  canvasFrame = -1;
+  if (activeView) {
+    await activeView.dispose();
+  }
+  updateHud();
+};
+
+const reloadScanAfterRender = async (): Promise<void> => {
+  if (!film || !canReloadViewInPlace || filmChangedWhileReleased) {
+    filmChangedWhileReleased = false;
+    saveSessionAndReload();
+    return;
+  }
+  await mountScanView(film, state.background, false);
+  clearError();
+  updateHud();
+};
+
+const renderView: RenderView = createRenderView({
+  button: document.getElementById("btn-render") as HTMLButtonElement | null,
+  panel: elRenderPanel,
+  onReleaseScan: releaseScanForRender,
+  onReloadScan: reloadScanAfterRender,
+  onStateChange: () => {
+    state.render = renderView.state();
+  },
+});
+
+const init = async (): Promise<void> => {
+  const saved = loadSavedSession();
+  if (saved) {
+    muted = saved.muted;
+    lookMode = saved.look;
+  }
+  bgView.setLook(lookMode);
+
+  renderFlagsStrip();
+  updateHud();
+  if (!elStage) {
+    throw new Error("page is missing the #stage element");
+  }
+  const [w, h] = cfg.size;
+  const stageParent = elStage.parentElement;
+  const fitStage = (): void => {
+    if (!elStage || !stageParent) return;
+    const cs = window.getComputedStyle(stageParent);
+    const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+    const padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+    const availW = Math.max(0, stageParent.clientWidth - padX);
+    const availH = Math.max(0, stageParent.clientHeight - padY);
+    const aspect = w / h;
+    let fitW = availW;
+    let fitH = fitW / aspect;
+    if (fitH > availH) {
+      fitH = availH;
+      fitW = fitH * aspect;
+    }
+    elStage.style.width = `${Math.max(0, Math.floor(fitW))}px`;
+    elStage.style.height = `${Math.max(0, Math.floor(fitH))}px`;
+  };
+  if (stageParent && typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(fitStage).observe(stageParent);
+  }
+  window.addEventListener("resize", fitStage);
+  fitStage();
+
+  const serverState = await fetchState();
+  state.engineKey = serverState.engineKey;
+  state.bundleHash = serverState.bundleHash;
+  connectEvents();
+
+  let initialWatchError: string | null = null;
+  if (serverState.error) {
+    if (!serverState.engineKey) {
+      throw new Error(serverState.error);
+    }
+    initialWatchError = serverState.error;
+  }
+
+  film = await fetchFilm();
+  state.engineKey = film.engineKey;
+  state.stale = { ...film.stale };
+  document.title = `${film.project.name} - review`;
+
+  player = createPlayer({
+    fps: film.timeline.fps,
+    frames: film.track.frames.length,
+    now: () => performance.now(),
+  });
+
+  if (saved) {
+    const maxFrame = Math.max(0, film.track.frames.length - 1);
+    const restoredFrame = Math.max(0, Math.min(maxFrame, saved.frame));
+    player.seek(restoredFrame);
+    if (saved.loop && film.track.frames.length > 0 && saved.loop[0] <= maxFrame) {
+      player.setLoop(saved.loop[0], saved.loop[1]);
+    }
+  }
+  const initialPlayerState = player.state();
+  state.frame = initialPlayerState.frame;
+  state.loop = initialPlayerState.loop;
+
+  timeline.setFilm(film);
+  if (saved) {
+    timeline.setView(saved.zoom, saved.offsetS);
+  }
+  timeline.setPlayhead(state.frame);
+  timeline.setLoop(state.loop);
+  notesView.setFilm(film);
+  renderView.setFilm(film);
+  try {
+    syncNotes(await fetchNotes());
+  } catch {
+    syncNotes([]);
+  }
+  renderFlagsStrip();
+  fitStage();
+
+  syncSoundElement(film.sound, state.frame);
+  updateHud();
+
+  const renderRunningOnLoad = await renderView.syncOnLoad();
+  if (renderRunningOnLoad) {
+    const deferredWatchError = pendingWatchError ?? initialWatchError;
+    pendingWatchError = null;
+    if (deferredWatchError) {
+      showWatchError(deferredWatchError);
+    }
+    updateHud();
+    return;
+  }
+
+  const hasScan = await checkScan("scene.ply");
+  if (!hasScan) {
+    throw new Error("public/scene.ply is missing: the scan is a hard link made by new_scan.py");
+  }
+  if (film.track.film) {
+    for (const place of film.track.film.places) {
+      for (const file of place.files) {
+        if (file === "scene.ply") continue;
+        const ok = await checkScan(file);
+        if (!ok) {
+          throw new Error(`public/${file} is missing: add the capture file to public/`);
+        }
+      }
+    }
+  }
+
+  const initialBg = saved && saved.hasBackground ? saved.background : film.background;
+  await mountScanView(film, initialBg, Boolean(saved && saved.hasBackground));
+  clearError();
+  const deferredWatchError = pendingWatchError ?? initialWatchError;
+  pendingWatchError = null;
+  if (deferredWatchError) {
+    showWatchError(deferredWatchError);
+  }
+  if (saved?.wasPlaying) {
+    elReloadNotice.hidden = false;
+  }
+  updateHud();
+};
+
+let resumeAfterLibrary = false;
+const library = createLibraryView((open, time) => {
+  if (open) {
+    resumeAfterLibrary = state.playing;
+    cancelPendingExact();
+    if (state.ready && !fatalError) void pausePlayback().catch(showError);
+    return;
+  }
+  const resume = resumeAfterLibrary && time === undefined;
+  void initPromise.then(async () => {
+    if (!state.ready || fatalError || library.active || !film) return;
+    if (time !== undefined) await seekTo(Math.round(time * film.timeline.fps));
+    else if (resume) startPlay(false);
+    else await pausePlayback();
+  }).catch(showError);
+});
+
+const initPromise: Promise<void> = init().catch((err) => {
+  connectEvents();
+  showError(err);
+});
+
+W.__review = {
+  state: (): ReviewState => ({
+    ...state,
+    fpsLive: getFpsLive(),
+    loop: state.loop ? [state.loop[0], state.loop[1]] : null,
+    stale: { ...state.stale },
+    background: cloneBackground(state.background),
+    render: renderView.state(),
+  }),
+  seek: async (frame: number): Promise<void> => {
+    await initPromise;
+    await seekTo(frame);
+  },
+  canvasPng: async (): Promise<string> => {
+    await initPromise;
+    if (fatalError) {
+      throw new Error(fatalError);
+    }
+    if (!view) {
+      throw new Error("review view is not ready");
+    }
+    if (pendingExact) {
+      await new Promise<void>((resolve, reject) => {
+        pendingExact!.resolvers.push(resolve);
+        pendingExact!.rejectors.push(reject);
+      });
+    }
+    return view.canvasPng();
+  },
+  play: async (): Promise<void> => {
+    if (!state.ready && !fatalError) {
+      await initPromise;
+    }
+    startPlay(false);
+  },
+  pause: async (): Promise<void> => {
+    await initPromise;
+    await pausePlayback();
+  },
+  setLoop: (a: number, b: number): void => {
+    setLoopRange(a, b);
+  },
+  clearLoop: (): void => {
+    clearLoopRange();
+  },
+  timings: (): LiveTimings => getTimings(),
+  timeline: (): TimelineInfo => timeline.info(),
+  dragRuler: (t0: number, t1: number): void => {
+    requireReady();
+    timeline.dragRuler(t0, t1);
+  },
+  addNote: async (text: string, pixel?: [number, number]): Promise<Note> => {
+    await initPromise;
+    const ready = requireReady();
+    if (state.playing) {
+      await pausePlayback();
+    }
+    if (pendingExact) {
+      await new Promise<void>((resolve, reject) => {
+        pendingExact!.resolvers.push(resolve);
+        pendingExact!.rejectors.push(reject);
+      });
+    }
+    const frame = state.frame;
+    let point: NotePoint | null = null;
+    if (pixel !== undefined) {
+      if (
+        !Array.isArray(pixel) ||
+        pixel.length !== 2 ||
+        !Number.isFinite(pixel[0]) ||
+        !Number.isFinite(pixel[1])
+      ) {
+        throw new Error(`invalid pixel: ${String(pixel)}`);
+      }
+      const hit = await ready.view.pick(frame, pixel[0], pixel[1]);
+      if (hit) {
+        point = { u: hit.u, v: hit.v, y: hit.y, world: hit.world, dist: hit.dist };
+      }
+    }
+    return saveNoteAtFrame(frame, text, point);
+  },
+  pick: async (px: number, py: number): Promise<PickResult | null> => {
+    await initPromise;
+    const ready = requireReady();
+    if (!Number.isFinite(px) || !Number.isFinite(py)) {
+      throw new Error(`invalid pixel: [${String(px)}, ${String(py)}]`);
+    }
+    if (pendingExact) {
+      await new Promise<void>((resolve, reject) => {
+        pendingExact!.resolvers.push(resolve);
+        pendingExact!.rejectors.push(reject);
+      });
+    }
+    return ready.view.pick(state.frame, px, py);
+  },
+  events: (): ChangeEvent[] => eventHistory.map((ev) => ({ ...ev })),
+  setBackground: async (bg: Background | null): Promise<void> => {
+    await initPromise;
+    await applyBackground(bg, "choose");
+  },
+  render: renderView.api,
+};

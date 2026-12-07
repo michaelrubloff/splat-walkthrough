@@ -22,6 +22,11 @@ The viewer must believe someone is holding the phone.
 - Every stop has a reason, and the gaze lands on it. Reviews that said "no intention", "robotic", "drone-like" or
   "sub five foot" were all about this one principle.
 
+That holds for walks. A glide (`MOVE = "glide"`) is a different kind of film: a steady track at one speed with no gait
+or hand, chosen with the person the film is for, and it needs its own reason (a continuous flythrough, an architectural
+reveal, or a shot where footsteps and hand drift would get in the way). Do not switch to a glide to hide a rough walk;
+the route and gaze still need intent.
+
 ## 3. Orient first, then explore, then reveal
 - **Orient:** the first seconds show the whole space, or where we are in it.
 - **Explore:** move through the middle of the space, the way its users do, not along its edges. Long tracks beside a

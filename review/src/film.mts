@@ -1,0 +1,561 @@
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import * as THREE from "three";
+import type { LensMode, Shape } from "../../core/src/shape.ts";
+import type {
+  Exposure,
+  FilmDef,
+  FilmState,
+  FxDef,
+  Motion,
+  PhoneCam,
+  PortalClock,
+  SceneFrame,
+  Track,
+} from "../../core/src/track.ts";
+import { hasBackgroundStatement } from "./blockingEdit.mts";
+import type { Background, FilmDoc } from "./film-types.ts";
+import { rowsFromFilm, type TimelineInput } from "./timeline.ts";
+
+type Anchor = ["arr" | "dep", number];
+type WP = { u: number; v: number; dwell?: number; speed?: number };
+type Lean = {
+  a: Anchor;
+  o: number;
+  fwd: number;
+  side?: number;
+  down: number;
+  inDur: number;
+  hold: number;
+  outDur: number;
+};
+
+type TimelineToolStep = { t: number; foot: -1 | 1; x: number; z: number; y: number };
+type TimelineToolStop = { wp: number; arr: number; dep: number };
+type TimelineToolLook = { t: number; dur: number; target: string };
+type TimelineToolPerFrame = {
+  t: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  speed: number;
+  bx?: number;
+  bz?: number;
+};
+type TimelineToolSubject = { name: string; x: number; y: number; z: number; u: number; v: number };
+type TimelineToolOutput = {
+  fps: number;
+  durationS: number;
+  frames: number;
+  steps: TimelineToolStep[];
+  stops: TimelineToolStop[];
+  looks: TimelineToolLook[];
+  perFrame: TimelineToolPerFrame[];
+  subjects: TimelineToolSubject[];
+  glide?: { speed: number; height: number; ease: number };
+};
+
+type MotionModule = Motion & {
+  DURATION_IN_FRAMES: number;
+  FOCUS_SOURCE?: string;
+  MOVE?: unknown;
+  anchorTime?: (a: Anchor, o: number) => number;
+  bodyPlaceAt?: (t: number) => number;
+  timelineForTools: () => TimelineToolOutput;
+};
+
+type BlockingModule = {
+  LENS_HFOV: number;
+  SHAPE?: unknown;
+  LENS_MODE?: unknown;
+  PATH?: WP[];
+  LEANS?: Lean[];
+  BACKGROUND?: Background | null;
+};
+
+type PortalStateModule = {
+  FILM?: FilmDef;
+  FILM_AT?: (t: number) => FilmState;
+  clockOf?: (i: number) => PortalClock;
+  crossTime?: (i: number) => number;
+};
+
+type FxStateModule = {
+  FX?: FxDef;
+  FX_WINDOWS?: { kind: string; place: string; from: number; to: number }[];
+};
+
+type GfxItemsModule = {
+  GFX?: { items?: { name: string; kind: string; t0: number }[] };
+};
+
+type ReviewMarksModule = {
+  REVIEW_MARKS?: { t: number; label: string; row?: string }[];
+  REVIEW_ENGINE_KEY?: unknown;
+};
+
+type SceneJson = SceneFrame & {
+  room: { C: [number, number]; A: [number, number]; N: [number, number] };
+};
+
+const TRACK_CONVENTIONS =
+  "Right-handed, +Y up, meters, lowest floor at y = 0. The camera looks down its local -Z; quaternions are [x, y, z, w]. " +
+  "pos/quat: the stabilized camera at mid-readout. qTab: raw orientations relative to quat over [qTab.t0, qTab.t1] s " +
+  "from the frame's start (16 x [x, y, z, w]).";
+
+const SOUND_CANDIDATES = ["mix.wav", "audio.wav", "ambience.wav"] as const;
+const RAD_TO_DEG = 180 / Math.PI;
+
+const readJson = (file: string): unknown => JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+const fileUrl = (root: string, rel: string): string => pathToFileURL(resolve(root, rel)).href;
+
+const importIfExists = async <T extends object>(root: string, rel: string): Promise<Partial<T>> =>
+  existsSync(resolve(root, rel)) ? ((await import(fileUrl(root, rel))) as T) : {};
+
+const detectEngine = (root: string): FilmDoc["project"]["engine"] => {
+  if (existsSync(resolve(root, "remotion.config.ts"))) return "remotion";
+  if (existsSync(resolve(root, "scripts", "hf-build.mts"))) return "hyperframes";
+  if (existsSync(resolve(root, "scripts", "pc-render.mts"))) return "playcanvas";
+  return "unknown";
+};
+
+const findSound = (root: string): string | null => {
+  for (const name of SOUND_CANDIDATES) {
+    if (existsSync(resolve(root, "public", name))) return name;
+  }
+  return null;
+};
+
+const parseSrtTime = (h: string, m: string, s: string, ms: string): number =>
+  Number(h) * 3600 + Number(m) * 60 + Number(s) + Number(ms) / 1000;
+
+const parseSrt = (text: string): { t0: number; t1: number; text: string }[] => {
+  const cues: { t0: number; t1: number; text: string }[] = [];
+  const blocks = text
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n?/g, "\n")
+    .split(/\n\s*\n/);
+  const timeRe = /(\d{2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2})[,.](\d{3})/;
+  for (const block of blocks) {
+    const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+    const idx = lines.findIndex((l) => timeRe.test(l));
+    if (idx < 0) continue;
+    const m = lines[idx].match(timeRe);
+    if (!m) continue;
+    const t0 = parseSrtTime(m[1], m[2], m[3], m[4]);
+    const t1 = parseSrtTime(m[5], m[6], m[7], m[8]);
+    const cueText = lines.slice(idx + 1).join(" ").trim();
+    if (cueText) cues.push({ t0, t1, text: cueText });
+  }
+  return cues;
+};
+
+const checkStaleSound = (root: string, durationS: number, stepList: { t: number }[]): string | null => {
+  const tlPath = resolve(root, "tools", "out", "timeline.json");
+  if (!existsSync(tlPath)) return null;
+  try {
+    const prev = readJson(tlPath) as { durationS?: unknown; steps?: unknown };
+    if (typeof prev.durationS !== "number" || Math.abs(prev.durationS - durationS) > 1e-6) {
+      return "sound was built for an earlier walk (tools/out/timeline.json duration differs)";
+    }
+    const prevSteps = Array.isArray(prev.steps) ? (prev.steps as { t?: unknown }[]) : [];
+    if (prevSteps.length !== stepList.length) {
+      return "sound was built for an earlier walk (tools/out/timeline.json step count differs)";
+    }
+    for (let i = 0; i < stepList.length; i++) {
+      const pt = prevSteps[i]?.t;
+      if (typeof pt !== "number" || Math.abs(pt - stepList[i].t) > 1e-6) {
+        return "sound was built for an earlier walk (tools/out/timeline.json step times differ)";
+      }
+    }
+    return null;
+  } catch {
+    return "sound was built for an earlier walk (tools/out/timeline.json could not be read)";
+  }
+};
+
+const readLegacyPhoneCam = (root: string): PhoneCam => {
+  const src = readFileSync(resolve(root, "src", "Walkthrough.tsx"), "utf8");
+  const names: Record<keyof PhoneCam, string> = {
+    hFov: "H_FOV",
+    readout: "READOUT",
+    exposure: "EXPOSURE",
+    rsCorrection: "RS_CORRECTION",
+    k1: "K1",
+    ca: "CA",
+    bloom: "BLOOM",
+    sharpen: "SHARPEN",
+    shading: "SHADING",
+    noise: "NOISE",
+    supersample: "SUPERSAMPLE",
+    overscanDeg: "OVERSCAN_DEG",
+    focusBand: "FOCUS_BAND",
+  };
+  const readConst = (name: string): number => {
+    const m = src.match(new RegExp(`^const ${name} = ([0-9.eE+\\-*/ ()]+);`, "m"));
+    if (!m) throw new Error(`${root}/src/Walkthrough.tsx: no numeric "const ${name} = ..."`);
+    return Number(new Function(`return (${m[1]});`)());
+  };
+  return Object.fromEntries(Object.entries(names).map(([k, n]) => [k, readConst(n)])) as PhoneCam;
+};
+
+/**
+ * Build a FilmDoc by importing the project's own modules via file URL.
+ * Call at most once per Node process (ES modules are cached by URL).
+ */
+export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
+  const root = resolve(projectDir);
+
+  const motion = (await import(fileUrl(root, "src/motion.ts"))) as MotionModule;
+  const blocking = (await import(fileUrl(root, "src/blocking.ts"))) as BlockingModule;
+  const scene = readJson(resolve(root, "src", "scene.json")) as SceneJson;
+  const expo = (
+    existsSync(resolve(root, "src", "generated", "exposure.json"))
+      ? readJson(resolve(root, "src", "generated", "exposure.json"))
+      : {}
+  ) as Exposure;
+
+  const portalState = await importIfExists<PortalStateModule>(root, "src/portalState.ts");
+  const fxState = await importIfExists<FxStateModule>(root, "src/fxState.ts");
+  const gfxItems = await importIfExists<GfxItemsModule>(root, "src/gfxItems.ts");
+  const reviewMarks = await importIfExists<ReviewMarksModule>(root, "src/reviewMarks.ts");
+
+  const hasTrack = existsSync(resolve(root, "src", "track.ts"));
+  const trackMod = hasTrack
+    ? ((await import(fileUrl(root, "src/track.ts"))) as typeof import("../../core/src/track.ts"))
+    : await import("../../core/src/track.ts");
+  const simMod = existsSync(resolve(root, "src", "camera-sim.ts"))
+    ? ((await import(fileUrl(root, "src/camera-sim.ts"))) as { QTAB: number })
+    : await import("../../core/src/camera-sim.ts");
+  const shapeMod = existsSync(resolve(root, "src", "shape.ts"))
+    ? ((await import(fileUrl(root, "src/shape.ts"))) as typeof import("../../core/src/shape.ts"))
+    : await import("../../core/src/shape.ts");
+
+  let shape: Shape = "16:9";
+  let lensMode: LensMode = "diagonal";
+  let lensFov: number;
+  let cam: PhoneCam;
+
+  if (hasTrack) {
+    shape = shapeMod.parseShape(blocking.SHAPE);
+    lensMode = shapeMod.parseLensMode(blocking.LENS_MODE);
+    lensFov = blocking.LENS_HFOV;
+    const [sw, sh] = shapeMod.shapeSize(shape, "1080p");
+    cam = { ...trackMod.PHONE, hFov: shapeMod.frameHFov(lensFov, sw, sh, lensMode) };
+  } else {
+    cam = readLegacyPhoneCam(root);
+    lensFov = cam.hFov;
+  }
+  const size = shapeMod.shapeSize(shape, "1080p");
+
+  const total = motion.DURATION_IN_FRAMES;
+  const focusSource = motion.FOCUS_SOURCE ?? "unknown (the motion model does not say)";
+
+  let poseSum = 0;
+  for (let f = 0; f < total; f++) {
+    const p = motion.camPositionAt(f / motion.FPS);
+    poseSum += p.x + p.y + p.z;
+  }
+
+  const euler = new THREE.Euler(scene.rot[0] + (scene.flipX ? Math.PI : 0), scene.rot[1], scene.rot[2], "XYZ");
+  const quat = new THREE.Quaternion().setFromEuler(euler);
+  const position: [number, number, number] = [0, -scene.floor, 0];
+  const matrix = new THREE.Matrix4().compose(
+    new THREE.Vector3(...position),
+    quat,
+    new THREE.Vector3().setScalar(scene.scale),
+  );
+  const [t0, t1] = trackMod.tabWindow(cam);
+
+  const move: "walk" | "glide" = motion.MOVE === "glide" ? "glide" : "walk";
+  const background: Background | null = blocking.BACKGROUND ?? null;
+
+  const track: Track = {
+    format: "splat-walkthrough-track",
+    version: 1,
+    source: "this project",
+    conventions: TRACK_CONVENTIONS,
+    fps: motion.FPS,
+    frameCount: total,
+    shape,
+    size,
+    lensFov,
+    lensMode,
+    checksum: Math.round(poseSum * 100) / 100,
+    focusSource,
+    camera: cam,
+    qTab: { count: simMod.QTAB, t0, t1 },
+    scene: {
+      scale: scene.scale,
+      flipX: scene.flipX,
+      rot: scene.rot,
+      floor: scene.floor,
+      position,
+      quat: [quat.x, quat.y, quat.z, quat.w],
+      matrix: matrix.toArray(),
+    },
+    ...(portalState.FILM !== undefined ? { film: portalState.FILM } : {}),
+    ...(fxState.FX !== undefined ? { fx: fxState.FX } : {}),
+    ...(hasTrack && background !== null ? { background } : {}),
+    frames: Array.from({ length: total }, (_, i) =>
+      trackMod.frameInputs(i, motion, cam, expo, portalState.FILM_AT, !!fxState.FX),
+    ),
+  };
+
+  const pkgPath = resolve(root, "package.json");
+  const pkg = existsSync(pkgPath) ? (readJson(pkgPath) as { name?: unknown }) : {};
+  const projectName = typeof pkg.name === "string" && pkg.name ? pkg.name : basename(root);
+
+  const phonePath = resolve(root, "src", "phone.ts");
+  const fxlibPath = resolve(root, "src", "fxlib.ts");
+  const blockingPath = resolve(root, "src", "blocking.ts");
+  const supportsBackground =
+    existsSync(phonePath) &&
+    existsSync(fxlibPath) &&
+    existsSync(blockingPath) &&
+    readFileSync(phonePath, "utf8").includes("bgSky") &&
+    readFileSync(fxlibPath, "utf8").includes("createSkyQuad") &&
+    hasBackgroundStatement(readFileSync(blockingPath, "utf8"));
+
+  const room = {
+    C: [scene.room.C[0], scene.room.C[1]] as [number, number],
+    A: [scene.room.A[0], scene.room.A[1]] as [number, number],
+    N: [scene.room.N[0], scene.room.N[1]] as [number, number],
+  };
+  const det = room.A[0] * room.N[1] - room.N[0] * room.A[1];
+  const worldToRoom = (x: number, z: number): [number, number] => {
+    const dx = x - room.C[0];
+    const dz = z - room.C[1];
+    return [
+      (dx * room.N[1] - dz * room.N[0]) / det,
+      (room.A[0] * dz - room.A[1] * dx) / det,
+    ];
+  };
+
+  const tl = motion.timelineForTools();
+
+  const perFrame = tl.perFrame.map((pf, idx) => {
+    const bx = pf.bx ?? pf.x;
+    const bz = pf.bz ?? pf.z;
+    const [u, v] = worldToRoom(bx, bz);
+    const place =
+      track.frames[idx]?.film?.place ??
+      (typeof motion.bodyPlaceAt === "function" ? motion.bodyPlaceAt(pf.t) : 0);
+    return {
+      speed: pf.speed,
+      u,
+      v,
+      yawDeg: pf.yaw * RAD_TO_DEG,
+      pitchDeg: pf.pitch * RAD_TO_DEG,
+      place,
+    };
+  });
+
+  const waypoints = (blocking.PATH ?? []).map((p) => {
+    const x = room.C[0] + p.u * room.A[0] + p.v * room.N[0];
+    const z = room.C[1] + p.u * room.A[1] + p.v * room.N[1];
+    return {
+      u: p.u,
+      v: p.v,
+      x,
+      z,
+      ...(p.dwell !== undefined ? { dwell: p.dwell } : {}),
+      ...(p.speed !== undefined ? { speed: p.speed } : {}),
+    };
+  });
+
+  const subjects = tl.subjects.map((s) => ({
+    name: s.name,
+    x: s.x,
+    y: s.y,
+    z: s.z,
+    u: s.u,
+    v: s.v,
+  }));
+
+  const steps = tl.steps.map((s) => ({
+    t: s.t,
+    x: s.x,
+    y: s.y,
+    z: s.z,
+    foot: s.foot,
+  }));
+
+  const leans =
+    typeof motion.anchorTime === "function"
+      ? (blocking.LEANS ?? []).map((l) => {
+          const lt0 = motion.anchorTime!(l.a, l.o);
+          const lt1 = lt0 + l.inDur + l.hold + l.outDur;
+          const parts = ["lean"];
+          if (l.fwd) parts.push(`fwd ${l.fwd}`);
+          if (l.side) parts.push(`side ${l.side}`);
+          if (l.down) parts.push(`down ${l.down}`);
+          return { t0: lt0, t1: lt1, label: parts.join(" ") };
+        })
+      : [];
+
+  const effects = (fxState.FX_WINDOWS ?? []).map((w) => ({
+    kind: w.kind,
+    place: w.place,
+    from: w.from,
+    to: w.to,
+  }));
+
+  const portals: TimelineInput["portals"] = [];
+  if (
+    portalState.FILM &&
+    typeof portalState.clockOf === "function" &&
+    typeof portalState.crossTime === "function"
+  ) {
+    for (let i = 0; i < portalState.FILM.portals.length; i++) {
+      const c = portalState.clockOf(i);
+      const ct = portalState.crossTime(i);
+      portals.push({
+        ignite: c.ignite,
+        openS: c.openS,
+        close: c.close,
+        closeS: c.closeS,
+        cross: Number.isFinite(ct) ? ct : null,
+      });
+    }
+  }
+
+  const graphics = (gfxItems.GFX?.items ?? []).map((it) => ({
+    name: it.name,
+    kind: it.kind,
+    t0: it.t0,
+  }));
+
+  const folderSrtPath = resolve(root, "out", `${basename(root)}_vo.srt`);
+  const pkgSrtPath = resolve(root, "out", `${projectName}_vo.srt`);
+  const srtPath = existsSync(folderSrtPath)
+    ? folderSrtPath
+    : existsSync(pkgSrtPath)
+      ? pkgSrtPath
+      : null;
+  const voice = srtPath ? parseSrt(readFileSync(srtPath, "utf8")) : [];
+
+  const marks = (Array.isArray(reviewMarks.REVIEW_MARKS) ? reviewMarks.REVIEW_MARKS : []).map((m) => ({
+    t: m.t,
+    label: m.label,
+    ...(m.row !== undefined ? { row: m.row } : {}),
+  }));
+
+  const rows = rowsFromFilm({
+    fps: tl.fps,
+    frames: tl.frames,
+    durationS: tl.durationS,
+    move,
+    stops: tl.stops,
+    looks: tl.looks.map((l) => ({ t: l.t, dur: l.dur, target: l.target })),
+    leans,
+    effects,
+    portals,
+    graphics,
+    speed: tl.perFrame.map((f) => f.speed),
+    steps: tl.steps.map((s) => ({ t: s.t })),
+    voice,
+    marks,
+  });
+
+  const staleFocus = focusSource.startsWith("center autofocus") ? null : focusSource;
+  const staleExposure =
+    Array.isArray(expo.ev) && expo.ev.length > 0 && expo.ev.length !== total
+      ? `exposure.json has ${expo.ev.length} frames, walk has ${total}`
+      : null;
+  const staleSound = checkStaleSound(root, tl.durationS, steps);
+
+  const engineKey = createHash("sha256")
+    .update(
+      JSON.stringify([
+        track.scene,
+        track.camera,
+        track.size,
+        track.film ?? null,
+        track.fx ?? null,
+        reviewMarks.REVIEW_ENGINE_KEY ?? null,
+      ]),
+    )
+    .digest("hex");
+
+  const glide =
+    move === "glide" && tl.glide
+      ? { speed: tl.glide.speed, height: tl.glide.height, ease: tl.glide.ease }
+      : undefined;
+
+  return {
+    format: "splat-walkthrough-film",
+    version: 1,
+    conventions: `${track.conventions} Room frame: world (x, z) = C + u*A + v*N. Times are seconds on the film's clock; frame = round(t * fps).`,
+    project: { name: projectName, engine: detectEngine(root) },
+    track,
+    move,
+    ...(glide !== undefined ? { glide } : {}),
+    background,
+    supports: { background: supportsBackground },
+    room,
+    perFrame,
+    route: { curve: "catmull-rom-centripetal", waypoints },
+    subjects,
+    steps,
+    timeline: { fps: tl.fps, frames: tl.frames, durationS: tl.durationS, rows },
+    stale: { focus: staleFocus, exposure: staleExposure, sound: staleSound },
+    sound: findSound(root),
+    engineKey,
+  };
+};
+
+const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+
+const sleepSync = (ms: number): void => {
+  Atomics.wait(sleepBuf, 0, 0, ms);
+};
+
+export const renameWithRetry = (
+  from: string,
+  to: string,
+  opts?: { rename?: (src: string, dest: string) => void; timeoutMs?: number; intervalMs?: number },
+): void => {
+  const doRename = opts?.rename ?? renameSync;
+  const timeoutMs = opts?.timeoutMs ?? 500;
+  const intervalMs = opts?.intervalMs ?? 10;
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    try {
+      doRename(from, to);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if ((code === "EPERM" || code === "EACCES" || code === "EBUSY") && Date.now() < deadline) {
+        sleepSync(intervalMs);
+        continue;
+      }
+      throw err;
+    }
+  }
+};
+
+export const writeFilm = async (
+  projectDir: string,
+  outFile?: string,
+): Promise<{ file: string; ms: number; film: FilmDoc }> => {
+  const started = performance.now();
+  const root = resolve(projectDir);
+  const film = await buildFilm(root);
+  const file = resolve(outFile ?? resolve(root, "review", "out", "film.json"));
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(film));
+    renameWithRetry(tmp, file);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
+  const ms = Math.round(performance.now() - started);
+  return { file, ms, film };
+};

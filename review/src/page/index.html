@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Splat walkthrough review</title>
+    <link rel="stylesheet" href="page.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-left">
+        <nav class="view-tabs" aria-label="Film views">
+          <button type="button" id="tab-review" class="btn" aria-pressed="true">Review</button>
+          <button type="button" id="tab-library" class="btn" aria-pressed="false">Library</button>
+        </nav>
+        <span id="project-name" class="project-name">Loading film</span>
+        <span id="move-badge" class="badge"></span>
+      </div>
+      <div class="topbar-right">
+        <span id="res-badge" class="meta"></span>
+        <span id="exact-badge" class="badge" data-status="loading">loading</span>
+        <button id="btn-render" type="button" class="btn" disabled>Render</button>
+      </div>
+    </header>
+    <div id="software-notice" class="software-notice" hidden>
+      Drawn by a software renderer: colors and speed differ from a render
+    </div>
+    <section id="library-panel" class="library-panel" aria-label="Film library" hidden></section>
+    <main class="stage-wrap" tabindex="-1">
+      <div id="stage" class="stage"></div>
+      <pre id="error-banner" class="error-banner" hidden></pre>
+    </main>
+    <footer class="transport">
+      <div class="transport-group">
+        <button id="btn-home" type="button" class="btn" title="Start (Home)" aria-label="Go to start" disabled>|&lt;</button>
+        <button id="btn-back-sec" type="button" class="btn" title="Back 1 second (Shift+Left)" aria-label="Back one second" disabled>-1s</button>
+        <button id="btn-back-frame" type="button" class="btn" title="Previous frame (Left)" aria-label="Back one frame" disabled>-1f</button>
+        <button id="btn-play" type="button" class="btn btn-primary" title="Play or pause (Space)" aria-label="Play" disabled>Play</button>
+        <button id="btn-fwd-frame" type="button" class="btn" title="Next frame (Right)" aria-label="Forward one frame" disabled>+1f</button>
+        <button id="btn-fwd-sec" type="button" class="btn" title="Forward 1 second (Shift+Right)" aria-label="Forward one second" disabled>+1s</button>
+        <button id="btn-end" type="button" class="btn" title="End (End)" aria-label="Go to end" disabled>&gt;|</button>
+      </div>
+      <div class="transport-group">
+        <button id="btn-loop-in" type="button" class="btn" title="Set loop start (I)" aria-label="Set loop start" disabled>In</button>
+        <button id="btn-loop-out" type="button" class="btn" title="Set loop end (O)" aria-label="Set loop end" disabled>Out</button>
+        <button id="btn-loop-clear" type="button" class="btn" title="Clear loop (Escape)" aria-label="Clear loop" disabled>Clear loop</button>
+        <span id="loop-readout" class="meta"></span>
+      </div>
+      <div class="transport-group transport-readouts">
+        <span id="time-readout" class="meta">0.00 / 0.00 s</span>
+        <span id="frame-readout" class="meta">frame 0</span>
+        <span id="fps-readout" class="meta">0 fps</span>
+        <span id="sorts-readout" class="meta">0 sorts/s</span>
+      </div>
+      <div class="transport-group">
+        <button id="btn-mute" type="button" class="btn" aria-label="Mute" disabled>no sound file</button>
+        <span id="sound-hint" class="sound-hint" hidden>click the picture to turn the sound on</span>
+      </div>
+      <audio id="film-audio" preload="auto"></audio>
+    </footer>
+    <script>
+      /*__REVIEW_CONFIG__*/
+    </script>
+    <script src="page.js"></script>
+  </body>
+</html>

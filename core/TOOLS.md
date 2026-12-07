@@ -11,7 +11,7 @@ usage at the top of the file. The commands are the same in PowerShell and in a m
 | File | Stage | What it holds |
 |---|---|---|
 | `src/scene.json` | 1 | capture → world (scale, flipX, rot, floor) and the room frame (C, A, N, with a note saying what they are); for a film of several places also the other places, the portals, a sky file and the far plane |
-| `src/blocking.ts` | 2 | the walk: subjects, route, gaze keys, leans, the shape and lens (`SHAPE`, `LENS_HFOV`, `LENS_MODE`), the turn cap (`TURN_PEAK_DEG`); each portal's clock (`PORTAL_KEYS`) and the rings' look (`PORTAL_LOOK`) |
+| `src/blocking.ts` | 2 | the walk: subjects, route, gaze keys, leans, the move mode (`MOVE`, `GLIDE`), the shape and lens (`SHAPE`, `LENS_HFOV`, `LENS_MODE`), the background (`BACKGROUND`), the turn cap (`TURN_PEAK_DEG`); each portal's clock (`PORTAL_KEYS`) and the rings' look (`PORTAL_LOOK`) |
 | `src/brand.json` | 2–3 | titles, lower third, end card, colors and logos, from the real identity of the place or organization |
 | `tools/vo.py` (`LINES`) | 3 | the approved script, one line per moment, with its window in seconds |
 | `tools/cues.json` | 3 | the subtitle cues for each script line (`\n` = line break, `*...*` = italics) |
@@ -61,7 +61,10 @@ line for 9:16, 32 for square and 4:5, or 42 for widescreen. Check label clearanc
 
 `src/blocking.ts` must export `TURN_PEAK_DEG`, `PORTAL_KEYS` and `PORTAL_LOOK` even for a film of one place (30, `[]`
 and the placeholder look, or `null`), and `EFFECTS` and `FX_LOOK` even for a film with no effects (`[]` and
-`{ glow: 0.5, glowKey: 1.05 }`): the bundler refuses a missing export.
+`{ glow: 0.5, glowKey: 1.05 }`): the bundler refuses a missing export. `BACKGROUND` (`null`, `{ color: [r, g, b] }`, or
+`{ sky: { top, low } }`) sets what is drawn behind empty areas for the whole film (`null` = black); `scripts/fxcheck.mts`
+checks its channels (0 to 1) and rejects setting it alongside a `night` effect's `sky`. Remotion and HyperFrames draw
+both kinds; PlayCanvas draws flat `BACKGROUND.color` only. Meter exposure again after changing `BACKGROUND`.
 
 ## After every render: one command
 
@@ -97,7 +100,7 @@ debug noGfx                           the film without its graphics, to compare 
 
 ```
 src/blocking.ts EFFECTS, FX_LOOK      the film's effects and their glow; src/room.ts FxCue says what every number is
-node scripts/fxcheck.mts              each effect starts inside the film and has what it needs (preflight runs it)
+node scripts/fxcheck.mts              checks EFFECTS and BACKGROUND (channels 0 to 1, no overlap with a night sky); preflight runs it
 debug.shots                           stills of each effect before a full render (ENGINE.md)
 debug.noFx / debug.noGlow             the film without its effects / without its bloom: an idle frame must match both
 tools/plystats.py public/scene.ply    how far the capture's colors go over white: the glow's key must clear it
@@ -161,6 +164,7 @@ tools/turncheck.py [tl] [ref]       turn peaks (<= the film's cap, 30 deg/s unle
 tools/focuscheck.py --band 0.2      how soft the frame center is, every frame
 node scripts/camheight.mts          lens height above the floor underfoot (median 1.62-1.68 m)
 node scripts/aimcheck.mts           does each look land on its subject
+node scripts/glidecheck.mts         on a glide film: checks speed, height, roll, duration, pass-throughs, and zero steps (preflight runs it)
 tools/budget.py                     the walk + end card within the brief's limits
 tools/trace.py t0 t1                per-frame trace in the room frame;  tools/yawprofile.py  yaw rate every 0.5 s
 tools/rotsteps.py <frame>           rotation steps around a frame;  tools/spikecheck.py <frame ...>  rotation/position steps

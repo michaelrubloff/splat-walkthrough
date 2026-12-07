@@ -7,7 +7,7 @@
  * Room frame (src/scene.json): U along room.A and V along room.N, in meters from room.C. y is absolute world height
  * (the lowest floor is 0), not height above the floor underfoot. Plans: tools/roomplan.py; routes: tools/routefind.py.
  */
-import { at, type FxCue, type FxLook, type KeyOf, type Lean, type PortalKey, type WP } from "./room.ts";
+import { at, type Background, type FxCue, type FxLook, type Glide, type KeyOf, type Lean, type Move, type PortalKey, type WP } from "./room.ts";
 import type { LensMode, Shape } from "./shape.ts";
 import type { PortalLook } from "./track.ts";
 
@@ -39,6 +39,12 @@ export const LEANS: Lean[] = [];
 export const PUPIL_BOOST_MM: Partial<Record<Target, number>> = {};
 export const BASE_SPEED = 0.55; // m/s
 
+// How the camera moves (src/room.ts Move). "walk" is the default. In a "glide" the lens rides the route at GLIDE.speed
+// with no stops on the way: `speed` on a waypoint and `dwell` on a middle waypoint are not used (the first and last
+// dwell hold the camera before it sets off and after it arrives), and there are no footsteps in the sound.
+export const MOVE: Move = "walk";
+export const GLIDE: Glide = { speed: 0.8, height: 1.5, ease: 0 };
+
 // Output shape (src/shape.ts): "16:9" (widescreen, default), "9:16" (vertical), "1:1" (square), or "4:5".
 // Every engine, check, subtitle layout, and branding composition reads this setting.
 export const SHAPE: Shape = "16:9";
@@ -49,6 +55,11 @@ export const SHAPE: Shape = "16:9";
 // "long" (spans max(width, height)), or "horizontal" (keeps LENS_HFOV across the width regardless of height).
 export const LENS_HFOV = 64;
 export const LENS_MODE: LensMode = "diagonal";
+
+// What is drawn where the scan has nothing (src/room.ts Background). null = black, as every film was before this
+// setting. It is part of the picture: meter the exposure again after changing it. A film whose night effect has a
+// sky of its own cannot set one (scripts/fxcheck.mts). The review window can flip choices on a frame and save one here.
+export const BACKGROUND: Background | null = null;
 
 // How fast a deliberate turn or tilt may peak, degrees per second. Who will watch sets it ([turn-speed]): 30 came from a
 // review and suits most; say in the README why a film uses another.

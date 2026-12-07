@@ -3,7 +3,7 @@
 // Fails if the median is outside 1.62-1.68 m.
 import { camPositionAt, virtQuatAt, DURATION_S, timelineForTools } from "../src/motion.ts";
 import * as THREE from "three";
-const pf = timelineForTools().perFrame;
+const { perFrame: pf, move, glide } = timelineForTools();
 let hs: number[] = [], ps: number[] = [];
 for (let f = 0; f < pf.length; f++) {
   const t = f / 30;
@@ -23,6 +23,10 @@ console.log(`pitch deg (+ = up): p10 ${q(ps,0.1).toFixed(1)} median ${q(ps,0.5).
 for (let s = 0; s < DURATION_S; s += 4) {
   const i = Math.round(s * 30);
   if (i < hs.length) console.log(`${s.toString().padStart(3)} s  h ${hs[i].toFixed(2)} m  pitch ${ps[i].toFixed(1)}°`);
+}
+if (move === "glide" && glide) {
+  console.log(`glide: lens ${glide.height} m above the floor`);
+  process.exit(0);
 }
 const med = q(L, 0.5);
 const ok = med >= 1.62 && med <= 1.68;

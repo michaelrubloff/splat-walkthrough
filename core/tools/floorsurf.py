@@ -6,9 +6,11 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scene
 
-c = np.load('tools/out/clearance.npz')
-floorc, cnt, X0, Z0, RES = c['floorc'], c['floorcnt'], float(c['X0']), float(c['Z0']), float(c['RES'])
 tl = json.load(open('tools/out/timeline.json'))
+glide = tl.get('move') == 'glide'
+if not glide:
+    c = np.load('tools/out/clearance.npz')
+    floorc, cnt, X0, Z0, RES = c['floorc'], c['floorcnt'], float(c['X0']), float(c['Z0']), float(c['RES'])
 
 
 def patch(x, z, r=4):
