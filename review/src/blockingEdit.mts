@@ -1,4 +1,6 @@
-import { readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { SHAPE_LIST, type Shape } from "../../core/src/shape.ts";
+import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { Background, Vec3 } from "./film-types.ts";
 import { literalOf } from "./page/color.ts";
@@ -792,6 +794,54 @@ export const writeBlockingBackground = (
   projectDir: string,
   bg: Background | null,
   hooks?: { beforeRename?: () => void; checkNightSky?: (source: string) => void },
+): void => editBlocking(projectDir, source => {
+  hooks?.checkNightSky?.(source);
+  return setBackground(source, bg);
+}, NO_BACKGROUND_LINE_ERROR, hooks?.beforeRename);
+
+export const writeBlockingShape = (projectDir: string, shape: Shape): void => {
+  // Parse declarations so mentions inside comments or strings cannot be edited.
+  const ts: typeof import("typescript") = createRequire(import.meta.url)("typescript");
+  editBlocking(projectDir, source => {
+    const file = ts.createSourceFile("blocking.ts", source, ts.ScriptTarget.Latest, true);
+    let insertion = source.length;
+    let hasShapeType = false;
+    for (const statement of file.statements) {
+      if (ts.isImportDeclaration(statement)) {
+        const bindings = statement.importClause?.namedBindings;
+        if (bindings && ts.isNamedImports(bindings)) {
+          hasShapeType ||= bindings.elements.some(element => element.name.text === "Shape");
+        }
+      }
+      if (ts.isTypeAliasDeclaration(statement) && statement.name.text === "Shape") hasShapeType = true;
+      if (!ts.isVariableStatement(statement)) continue;
+      for (const decl of statement.declarationList.declarations) {
+        if (!ts.isIdentifier(decl.name)) continue;
+        if (decl.name.text === "LENS_HFOV") insertion = statement.getFullStart();
+        if (decl.name.text !== "SHAPE") continue;
+        if (!decl.initializer || !statement.modifiers?.some(mod => mod.kind === ts.SyntaxKind.ExportKeyword)) {
+          throw new BackgroundConflictError("Edit the SHAPE setting in blocking.ts by hand.");
+        }
+        return source.slice(0, decl.initializer.getStart(file)) + JSON.stringify(shape) + source.slice(decl.initializer.end);
+      }
+    }
+    const newline = source.includes("\r\n") ? "\r\n" : "\n";
+    const line = `export const SHAPE: Shape = ${JSON.stringify(shape)};`;
+    let prefix = "";
+    if (!hasShapeType) {
+      prefix = existsSync(resolve(projectDir, "src", "shape.ts"))
+        ? 'import type { Shape } from "./shape.ts";' + newline
+        : `type Shape = ${SHAPE_LIST.map(value => JSON.stringify(value)).join(" | ")};${newline}`;
+    }
+    return source.slice(0, insertion) + newline + prefix + line + newline + source.slice(insertion);
+  }, "The project has no src/blocking.ts file.");
+};
+
+const editBlocking = (
+  projectDir: string,
+  edit: (source: string) => string,
+  missingFileError: string,
+  beforeRename?: () => void,
 ): void => {
   const blockingPath = resolve(projectDir, "src", "blocking.ts");
   let origStat;
@@ -802,7 +852,7 @@ export const writeBlockingBackground = (
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | null)?.code;
     if (code === "ENOENT") {
-      throw new BackgroundConflictError(NO_BACKGROUND_LINE_ERROR);
+      throw new BackgroundConflictError(missingFileError);
     }
     throw err;
   }
@@ -811,9 +861,8 @@ export const writeBlockingBackground = (
   if (!Buffer.from(origText, "utf8").equals(origBytes)) {
     throw new BackgroundConflictError("src/blocking.ts is not valid UTF-8 text");
   }
-  hooks?.checkNightSky?.(origText);
 
-  const nextText = setBackground(origText, bg);
+  const nextText = edit(origText);
   const nextBytes = Buffer.from(nextText, "utf8");
 
   const tmp = join(
@@ -841,7 +890,7 @@ export const writeBlockingBackground = (
 
   try {
     writeFileSync(tmp, nextBytes);
-    hooks?.beforeRename?.();
+    beforeRename?.();
     const deadline = Date.now() + 500;
     while (true) {
       verifyUnchanged();

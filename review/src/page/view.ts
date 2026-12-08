@@ -23,9 +23,13 @@ import { hexOf } from "./color.ts";
 import { enginePathFor, type EnginePath } from "./enginePath.ts";
 import { createFrameRunner } from "./frameRunner.ts";
 import { rayOf, roomOf } from "./noteData.ts";
+import { createResizeQueue } from "./resizeQueue.ts";
+import { checkAllocation, createRadixResize } from "./radixResize.ts";
 import { createSortLoop } from "./sortLoop.ts";
 
 export type { BenchResult, RadixBenchResult, SparkBenchResult };
+
+export const supportsRadixResize = Boolean(projectPhone.reviewOptics);
 
 export const LIVE_SORT_TRIES = 0;
 const PORTAL_LIVE_SORT_TRIES = 1;
@@ -55,7 +59,7 @@ export type View = {
   notices: string[];
   drawLive: (frame: number, mode: Mode) => Promise<void>;
   drawLiveTick?: (frame: number, mode: Mode) => Promise<LiveTickResult>;
-  drawExact: (frame: number, mode: Mode) => Promise<"exact" | "unsettled">;
+  drawExact: (frame: number, mode: Mode, checkSize?: boolean) => Promise<"exact" | "unsettled">;
   cancelPending?: () => void;
   isBusy?: () => boolean;
   idle?: () => Promise<void>;
@@ -64,6 +68,7 @@ export type View = {
   canvasThumbJpeg: (targetWidth?: number) => Promise<string>;
   sortsPerSecond: () => number;
   sortError: () => string | null;
+  resize?: (size: [number, number]) => Promise<void>;
   setFilm: (film: FilmDoc) => void;
   setBackground: (bg: Background | null) => Promise<void>;
   pick: (frame: number, px: number, py: number) => Promise<PickResult | null>;
@@ -132,6 +137,8 @@ const createRadixView = async (
     },
   })) as RadixEngine;
 
+  engine.renderer.domElement.style.objectFit = "contain";
+
   const supportsSky = (): boolean => currentFilm.supports.sky ?? currentFilm.supports.background;
 
   const applyBackground = (bg: Background | null): void => {
@@ -189,6 +196,7 @@ const createRadixView = async (
   }
 
   const notices: string[] = [];
+  if (!supportsRadixResize) notices.push("This project's phone engine cannot switch size or shape.");
   if (engine.gpu.backend === "webgl2") {
     notices.push(WEBGL2_FALLBACK_NOTICE);
   }
@@ -205,24 +213,30 @@ const createRadixView = async (
     return frames[idx];
   };
 
+  const queue = createResizeQueue();
+  const enqueueOp = queue.run;
+  let pendingFilm = film;
+  let currentSize = size;
+  let lastFrame = 0;
+  let lastMode: Mode = "final";
+  const resizing = createRadixResize(engine, projectPhone.reviewOptics, queue, async doc => {
+    const input = doc.track.frames[Math.min(lastFrame, doc.track.frames.length - 1)];
+    if (!input) throw new Error("The film has no frames.");
+    gfx?.update(input.frame / doc.track.fps);
+    await renderFrame(engine, input, lastMode);
+  });
+
   let lastDrawMs = 0;
-  const runner = createFrameRunner<{ frame: number; mode: Mode }>(async (req) => {
+  const drawFrame = (req: { frame: number; mode: Mode }) => enqueueOp(async () => {
     const inp = frameInput(req.frame);
     gfx?.update(inp.frame / currentFilm.track.fps);
     const t0 = performance.now();
     await renderFrame(engine, inp, req.mode);
     lastDrawMs = performance.now() - t0;
+    lastFrame = Math.max(0, Math.round(req.frame));
+    lastMode = req.mode;
   });
-
-  let opQueue: Promise<unknown> = Promise.resolve();
-  const enqueueOp = <T,>(fn: () => Promise<T>): Promise<T> => {
-    const next = opQueue.then(fn, fn);
-    opQueue = next.then(
-      () => undefined,
-      () => undefined,
-    );
-    return next;
-  };
+  const runner = createFrameRunner(drawFrame);
 
   return {
     enginePath: "radix",
@@ -238,8 +252,10 @@ const createRadixView = async (
       return { drawn, ms: lastDrawMs };
     },
 
-    drawExact: async (frame: number, mode: Mode): Promise<"exact" | "unsettled"> => {
-      await runner.tick({ frame, mode });
+    drawExact: async (frame: number, mode: Mode, checkSize = false): Promise<"exact" | "unsettled"> => {
+      await runner.idle();
+      if (checkSize) await checkAllocation(engine, () => drawFrame({ frame, mode }));
+      else await drawFrame({ frame, mode });
       return "exact";
     },
 
@@ -251,18 +267,17 @@ const createRadixView = async (
 
     idle: async (): Promise<void> => {
       await runner.idle();
+      await queue.idle();
     },
 
     canvasPng: (): Promise<string> =>
       enqueueOp(async () => {
-        await runner.idle();
         return engine.renderer.domElement.toDataURL("image/png");
       }),
 
     bench: (frames: number[], mode: Mode): Promise<BenchResult> =>
       enqueueOp(async () => {
         runner.cancelPending();
-        await runner.idle();
         return runRadixBench({
           engine,
           frames,
@@ -276,7 +291,6 @@ const createRadixView = async (
 
     canvasThumbJpeg: (targetWidth = 320): Promise<string> =>
       enqueueOp(async () => {
-        await runner.idle();
         return makeThumbJpeg(engine.renderer.domElement, width, height, targetWidth);
       }),
 
@@ -285,19 +299,26 @@ const createRadixView = async (
     sortError: (): string | null => null,
 
     setFilm: (nextFilm: FilmDoc): void => {
-      currentFilm = nextFilm;
+      pendingFilm = nextFilm;
+      if (nextFilm.track.shape === currentFilm.track.shape) currentFilm = nextFilm;
+    },
+
+    resize: !supportsRadixResize ? undefined : nextSize => {
+      const next = pendingFilm;
+      return resizing.resize(nextSize, next, () => currentFilm, () => {
+        currentFilm = next;
+        currentSize = nextSize;
+      });
     },
 
     setBackground: (bg: Background | null): Promise<void> =>
       enqueueOp(async () => {
-        await runner.idle();
         applyBackground(bg);
       }),
 
     pick: async (frame: number, px: number, py: number): Promise<PickResult | null> => {
-      await yieldToPaint();
       return enqueueOp(async () => {
-        await runner.idle();
+        await yieldToPaint();
         const frames = currentFilm.track.frames;
         if (frames.length === 0) return null;
         const idx = Math.max(0, Math.min(frames.length - 1, Math.round(frame)));
@@ -308,7 +329,7 @@ const createRadixView = async (
         const place = pf ? pf.place : (frames[idx].film?.place ?? 0);
         if (typeof projectPhone.pickCapture !== "function") return null;
 
-        const ray = rayOf(currentFilm, idx, px, py, size);
+        const ray = rayOf(currentFilm, idx, px, py, currentSize);
         const origin = new THREE.Vector3(ray.origin[0], ray.origin[1], ray.origin[2]);
         const dir = new THREE.Vector3(ray.dir[0], ray.dir[1], ray.dir[2]);
         const t0 = performance.now();
@@ -337,6 +358,7 @@ const createRadixView = async (
       await runner.idle();
       await enqueueOp(async () => {
         try {
+          resizing.dispose();
           projectPhone.disposeEngine?.(engine);
         } catch {
           // ignore

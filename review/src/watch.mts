@@ -233,6 +233,8 @@ export const runExportChild = (
   });
 };
 
+type FilmExport = Awaited<ReturnType<typeof runExportChild>>;
+
 type FolderSlot = {
   label: string;
   dir: string;
@@ -261,7 +263,7 @@ export const watchProject = (
   build: PageBuild,
   emit: (e: ChangeEvent) => void,
   testOpts?: WatchTestOptions,
-): { close: () => void } => {
+): { close: () => void; refresh: () => Promise<FilmExport> } => {
   const root = resolve(projectDir);
   const srcDir = join(root, "src");
   const publicDir = join(root, "public");
@@ -321,9 +323,13 @@ export const watchProject = (
     }, DEBOUNCE_MS);
   };
 
+  type Refresh = { resolve: (result: FilmExport) => void; reject: (reason: Error) => void };
+  let waiting: Refresh[] = [];
   const runFilmBuild = async (): Promise<void> => {
     if (closed || running) return;
     running = true;
+    const requests = waiting;
+    waiting = [];
     const started = performance.now();
     try {
       const [expRes, buildRes] = await Promise.allSettled([
@@ -340,8 +346,16 @@ export const watchProject = (
         build.rebuild(),
       ]);
       activeChild = null;
-      if (closed) return;
+      if (closed) {
+        requests.forEach(r => r.reject(new Error("The window closed.")));
+        return;
+      }
 
+      // A page bundle error does not undo an exported project setting.
+      for (const request of requests) {
+        if (expRes.status === "fulfilled") request.resolve(expRes.value);
+        else request.reject(new Error(oneLineError(expRes.reason)));
+      }
       if (expRes.status === "rejected") {
         safeEmit({ type: "error", message: oneLineError(expRes.reason) });
       } else if (buildRes.status === "rejected") {
@@ -653,7 +667,17 @@ export const watchProject = (
   }
 
   return {
+    refresh: () => new Promise<FilmExport>((resolve, reject) => {
+      if (closed) {
+        reject(new Error("The window closed."));
+        return;
+      }
+      waiting.push({ resolve, reject });
+      scheduleFilm();
+    }),
     close: (): void => {
+      waiting.forEach(r => r.reject(new Error("The window closed.")));
+      waiting = [];
       if (closed) return;
       closed = true;
       if (filmTimer !== null) {

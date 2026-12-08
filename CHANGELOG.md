@@ -11,6 +11,7 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 ## Unreleased
 
 - The review Render panel uses times and GPU memory measured on Radix (WebGPU) for Radix projects; old Spark projects keep their figures. The 4K disk estimate now assumes 240 Mbit/s, as measured, instead of 120.
+- The Radix review window can switch between 720p, 1080p and 4K during playback and preview four frame shapes. Choose **Use this shape** to save the framing for renders.
 
 ## 1.1.0 (the engine moves to Radix on WebGPU)
 

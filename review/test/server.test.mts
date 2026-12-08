@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createPageBuild } from "../src/build.mts";
+import { createPageBuild, reviewEngineKind } from "../src/build.mts";
 import { startServer } from "../src/server.mts";
 import { SAMPLE_NOTE, TEST_PROJECT, removeTempProject, tempProject } from "./helpers.mts";
 
@@ -39,7 +40,9 @@ test(
       }
       const html = await htmlRes.text();
       assert.match(html, /window\.__REVIEW__\s*=\s*\{/);
-      assert.match(html, /"size":\[640,360\]/);
+      // `preview` is 640 x 360 on a Spark project and an alias of 720p on a Radix one.
+      const previewSize = reviewEngineKind(p) === "radix" ? "[1280,720]" : "[640,360]";
+      assert.ok(html.includes(`"size":${previewSize}`), `expected size ${previewSize}`);
       assert.match(html, /"shape":"16:9","master":\[1920,1080\]/);
 
       const film = (await (await fetch(s.url + "/api/film")).json()) as {
@@ -796,3 +799,65 @@ test(
     }
   },
 );
+
+for (const [kind, res, startSize, width] of [
+  ["radix", "4k", "4K", 3840], ["radix", "preview", "720p", 1280],
+  ["radix", undefined, "1080p", 1920], ["spark", "preview", "720p", 640],
+] as const) {
+  test(`window config and shape route for ${kind} at ${res ?? "default"}`, { timeout: 20_000 }, async () => {
+    const root = mkdtempSync(join(tmpdir(), "review-shape-"));
+    let server: Awaited<ReturnType<typeof startServer>> | undefined;
+    try {
+      mkdirSync(join(root, "src"));
+      mkdirSync(join(root, "review/out"), { recursive: true });
+      const blocking = join(root, "src/blocking.ts");
+      const source = 'export const SHAPE = "16:9"; // keep this comment\n';
+      writeFileSync(blocking, source);
+      writeFileSync(join(root, "src/motion.ts"), "");
+      writeFileSync(join(root, "src/phone.ts"), `export const ENGINE_KIND = "${kind}"; export const renderFrame = () => {};`);
+      const exporter = join(root, "export.mts");
+      writeFileSync(exporter, `import { SHAPE } from "./src/blocking.ts"; import { writeFileSync } from "node:fs";
+        writeFileSync(new URL("./review/out/film.json", import.meta.url), JSON.stringify({ track: { shape: SHAPE }, engineKey: "test" }));`);
+      server = await startServer({ projectDir: root, res, open: false,
+        exportCommand: () => ({ command: process.execPath, args: [exporter] }) });
+      const html = await (await fetch(server.url, { signal: AbortSignal.timeout(3000) })).text();
+      const cfg = JSON.parse(/window\.__REVIEW__ = (\{[^;]+\});/.exec(html)![1]);
+      assert.equal(html.includes('data-size="720p"'), kind === "radix");
+      assert.equal(html.includes('data-shape="9:16"'), kind === "radix");
+      assert.equal(cfg.engineKind, kind);
+      assert.equal(cfg.projectShape, "16:9");
+      assert.equal(cfg.startSize, startSize);
+      assert.equal(cfg.size[0], width);
+      if (kind === "spark") {
+        assert.equal(cfg.res, "preview");
+        assert.deepEqual(cfg.size, [640, 360]);
+        const phone = join(root, "src/phone.ts");
+        const config = async () => {
+          const html = await (await fetch(server!.url, { signal: AbortSignal.timeout(3000) })).text();
+          return JSON.parse(/window\.__REVIEW__ = (\{[^;]+\});/.exec(html)![1]);
+        };
+        writeFileSync(phone, 'export const ENGINE_KIND = "radix";');
+        const radix = await config();
+        assert.equal(radix.engineKind, "radix");
+        assert.deepEqual(radix.size, [1280, 720]);
+        writeFileSync(phone, 'export const ENGINE_KIND = "spark";');
+        assert.deepEqual(await config(), cfg);
+      }
+      if (res === "4k") {
+        const post = (shape: string) => fetch(server!.url + "/api/shape", { method: "POST",
+          headers: { "content-type": "application/json" }, body: JSON.stringify({ shape }), signal: AbortSignal.timeout(8000) });
+        for (const bad of ["3:2", "constructor"]) assert.equal((await post(bad)).status, 400);
+        assert.equal(readFileSync(blocking, "utf8"), source);
+        const saved = await post("9:16");
+        assert.equal(saved.status, 200, saved.ok ? undefined : await saved.text());
+        assert.equal((await saved.json()).track.shape, "9:16");
+        const current = await fetch(server.url + "/api/film", { signal: AbortSignal.timeout(3000) });
+        assert.equal((await current.json()).track.shape, "9:16");
+        assert.equal(readFileSync(blocking, "utf8"), source.replace("16:9", "9:16"));
+      }
+    } finally {
+      await server?.close();
+      cleanupTempProject(root);
+    }
+  });
+}

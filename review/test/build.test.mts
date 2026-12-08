@@ -3,7 +3,19 @@ import assert from "node:assert/strict";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createPageBuild } from "../src/build.mts";
+import { createPageBuild, reviewPhoneSource } from "../src/build.mts";
+
+test("custom Radix modules load when any optical factory is absent", { timeout: 2000 }, async () => {
+  const names = ["makeDof", "refTargetSize", "maxSplatRadius", "createSensorPass", "createIspPass", "createBloom"];
+  for (const missing of [...names, null]) {
+    const declarations = names.filter(n => n !== missing).map(n => "const " + n + " = () => {};");
+    const source = reviewPhoneSource(['export const ENGINE_KIND = "radix";', ...declarations].join("\n"));
+    const phone = await import("data:text/javascript," + encodeURIComponent(source));
+    assert.equal(phone.ENGINE_KIND, "radix");
+    if (missing) assert.equal(phone.reviewOptics, undefined, missing);
+    else assert.deepEqual(Object.keys(phone.reviewOptics).sort(), names.toSorted());
+  }
+});
 
 const CORE_SRC = resolve(import.meta.dirname, "..", "..", "core", "src");
 

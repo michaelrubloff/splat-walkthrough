@@ -11,7 +11,7 @@
  */
 
 export type Shape = "16:9" | "9:16" | "1:1" | "4:5";
-export type SizeTier = "meter" | "preview" | "1080p" | "4K" | "6K" | "8K";
+export type SizeTier = "meter" | "preview" | "720p" | "1080p" | "4K" | "6K" | "8K";
 
 /**
  * How `LENS_HFOV` (defined as the horizontal angle of a 16:9 frame) maps to non-16:9 shapes:
@@ -31,6 +31,7 @@ export type ShapeSpec = {
   aspect: [number, number];
   meter: [number, number];
   preview: [number, number];
+  "720p": [number, number];
   "1080p": [number, number];
   "4K": [number, number];
   "6K": [number, number];
@@ -43,6 +44,7 @@ export const SHAPES: Record<Shape, ShapeSpec> = {
     aspect: [16, 9],
     meter: [320, 180],
     preview: [640, 360],
+    "720p": [1280, 720],
     "1080p": [1920, 1080],
     "4K": [3840, 2160],
     "6K": [6144, 3456],
@@ -52,6 +54,7 @@ export const SHAPES: Record<Shape, ShapeSpec> = {
     aspect: [9, 16],
     meter: [180, 320],
     preview: [360, 640],
+    "720p": [720, 1280],
     "1080p": [1080, 1920],
     "4K": [2160, 3840],
     "6K": [3456, 6144],
@@ -61,6 +64,7 @@ export const SHAPES: Record<Shape, ShapeSpec> = {
     aspect: [1, 1],
     meter: [180, 180],
     preview: [360, 360],
+    "720p": [720, 720],
     "1080p": [1080, 1080],
     "4K": [2160, 2160],
     "6K": [3456, 3456],
@@ -70,6 +74,7 @@ export const SHAPES: Record<Shape, ShapeSpec> = {
     aspect: [4, 5],
     meter: [192, 240],
     preview: [360, 450],
+    "720p": [720, 900],
     "1080p": [1080, 1350],
     "4K": [2160, 2700],
     "6K": [3456, 4320],
@@ -79,7 +84,7 @@ export const SHAPES: Record<Shape, ShapeSpec> = {
 
 export const SHAPE_LIST: readonly Shape[] = ["16:9", "9:16", "1:1", "4:5"];
 export const LENS_MODES: readonly LensMode[] = ["diagonal", "long", "horizontal"];
-export const SIZE_TIERS: readonly SizeTier[] = ["meter", "preview", "1080p", "4K", "6K", "8K"];
+export const SIZE_TIERS: readonly SizeTier[] = ["meter", "preview", "720p", "1080p", "4K", "6K", "8K"];
 
 const DEG = Math.PI / 180;
 const DIAG_16_9 = Math.hypot(16, 9);
@@ -102,11 +107,11 @@ export const parseLensMode = (v?: unknown): LensMode => {
 };
 
 export const isSizeTier = (v: unknown): v is SizeTier =>
-  v === "meter" || v === "preview" || v === "1080p" || v === "4K" || v === "6K" || v === "8K";
+  v === "meter" || v === "preview" || v === "720p" || v === "1080p" || v === "4K" || v === "6K" || v === "8K";
 
 export const parseSizeTier = (v: string): SizeTier => {
   const norm = v.toLowerCase();
-  if (norm === "meter" || norm === "preview" || norm === "1080p") return norm;
+  if (norm === "meter" || norm === "preview" || norm === "720p" || norm === "1080p") return norm;
   const up = v.toUpperCase();
   if (up === "4K" || up === "6K" || up === "8K") return up;
   throw new Error(`unknown --res ${JSON.stringify(v)}: expected one of ${SIZE_TIERS.join(", ")}`);

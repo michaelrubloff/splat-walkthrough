@@ -37,6 +37,7 @@ export type RenderViewApi = {
 
 export type RenderView = {
   setFilm: (film: FilmDoc) => void;
+  setShapePreview: (active: boolean) => void;
   setReady: (ready: boolean) => void;
   syncOnLoad: () => Promise<boolean>;
   syncFromServer: () => Promise<void>;
@@ -168,6 +169,7 @@ const verdictBadgeLabel = (kind: RenderChoicePlan["verdict"]["kind"]): string =>
 
 export const createRenderView = (o: RenderViewOptions): RenderView => {
   let film: FilmDoc | null = null;
+  let previewingShape = false;
   let ready = false;
   let open = false;
   let loading = false;
@@ -803,6 +805,12 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
     const body = document.createElement("div");
     body.className = "render-body";
 
+    if (previewingShape && film) {
+      const notice = document.createElement("p");
+      notice.textContent = `Renders use the project's shape, ${film.track.shape ?? "16:9"}.`;
+      body.appendChild(notice);
+    }
+
     if (errorText && renderState.status !== "failed") {
       const errBanner = document.createElement("div");
       errBanner.className = "render-error";
@@ -891,6 +899,12 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
         plan = { ...plan, stale: { ...nextFilm.stale } };
       }
       notify();
+    },
+
+    setShapePreview: active => {
+      if (previewingShape === active) return;
+      previewingShape = active;
+      renderPanel();
     },
 
     setReady: (nextReady: boolean): void => {
