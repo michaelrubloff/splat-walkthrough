@@ -13,7 +13,7 @@ const THREE = await import("three/webgpu");
 const { ArrayData, GpuSplats, SplatCollection, Splats, TSL } = await import("@sparkjsdev/radix");
 const { fxHashCpu, fxHashWordCpu } = await import("../src/fx.tsl.ts");
 const { modifiersFor, createFx, createWorldModifier } = await import("../src/fxlib.ts");
-const { fullScreenPass } = await import("../src/camera-sim.tsl.ts");
+const { shaderBuilder } = await import("./shaderBuilder.mts");
 hook.deregister();
 
 const origin = [0, 0, 0];
@@ -88,22 +88,7 @@ test("seeking reuses the modified capture and restores the original covariance r
 
 for (const language of ["WGSL", "GLSL"] as const) {
   test(`all capture modifiers and procedural generators build to ${language}`, () => {
-    const renderer = new THREE.WebGPURenderer({ canvas: { width: 64, height: 32, style: {} } as HTMLCanvasElement,
-      forceWebGL: language === "GLSL" });
-    // Only the shader builder runs. The backend needs limits and sample counts for the output target.
-    Object.assign(renderer, { _bindings: undefined, hasFeature: () => false, hasCompatibility: () => false });
-    Object.assign(renderer.backend, { capabilities: { getUniformBufferLimit: () => 65536 } });
-    const backend = renderer.backend as unknown as { utils?: { getTextureSampleData?: () => object } };
-    (backend.utils ??= {}).getTextureSampleData = () => ({ primarySamples: 1 });
-    const Builder = THREE[language === "GLSL" ? "GLSLNodeBuilder" : "WGSLNodeBuilder"];
-    let shader = "";
-    renderer.render = (mesh, camera) => {
-      // The installed three declarations omit the builder's shader output and build method.
-      const builder = new Builder(mesh, renderer) as InstanceType<typeof Builder> & { build(): void; fragmentShader: string };
-      Object.assign(builder, { scene: new THREE.Scene(), camera });
-      builder.build();
-      shader = builder.fragmentShader;
-    };
+    const compile = shaderBuilder(language);
     const { vec3, vec4, uint, float, Fn, uniform } = TSL;
     const clock = uniform(0);
     const lens = uniform(new THREE.Vector3());
@@ -119,13 +104,10 @@ for (const language of ["WGSL", "GLSL"] as const) {
       ...fx.extras.map(extra => ({ hashed: true, build: () => extra.object.generator.generateSplat!(uint(index)) })),
     ];
     for (const { hashed, build } of builds) {
-      shader = "";
-      const quad = fullScreenPass(Fn(() => {
+      const shader = compile(Fn(() => {
         const s = build();
         return vec4(s.get("center").add(s.get("scales")).add(s.get("rgb")).add(s.get("quaternion").xyz), s.get("opacity"));
       })());
-      quad.render(renderer);
-      quad.material.dispose();
       assert.match(shader, language === "GLSL" ? /void main/ : /@fragment/);
       assert.doesNotMatch(shader, /undefined|NaN/);
       if (hashed) {

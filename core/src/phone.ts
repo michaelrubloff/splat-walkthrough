@@ -2,17 +2,19 @@ import * as THREE from "three/webgpu";
 import { If, max, uniform, vec3 } from "three/tsl";
 import {
   createRenderer, GpuArrays, loadSplats, SplatCollection, SplatGenerator, SplatRenderer, Splats,
-  type AnySplatObject, type ArrayData, type CovSplatNode,
+  type AnySplatObject, type ArrayData, type CovSplatNode, type SplatView,
 } from "@sparkjsdev/radix";
 import { createIspPass, createSensorPass } from "./camera-sim.tsl.ts";
 import { loadPlyStream } from "./plyStream.ts";
 import { createBloom, createSkyQuad, type Sky } from "./glow.tsl.ts";
 import { createFx, type Fx } from "./fxlib.ts";
+import { createPortalFx, portalPasses, type PortalPass } from "./portalFx.ts";
+import { portalGlowStrength } from "./portalMath.ts";
 import type { Background } from "./room.ts";
 import { grainScaleFor, maxSplatRadius } from "./shape.ts";
 import {
   backendPlan, gpuInfo, refTargetSize, rendererContext,
-  type FilmDef, type FrameInputs, type FxDef, type GpuInfo, type PhoneCam, type SceneFrame,
+  type FilmDef, type FilmState, type FrameInputs, type FxDef, type GpuInfo, type PhoneCam, type SceneFrame,
 } from "./track.ts";
 
 export { backendPlan, refTargetSize };
@@ -88,6 +90,7 @@ export type Engine = {
   layers: PlaceObject[][]; film?: FilmDef; splats: SplatRenderer;
   passA: ReturnType<typeof createSensorPass>; passB: ReturnType<typeof createIspPass>;
   dof: ReturnType<typeof makeDof>; bgSky?: Sky; skyDay?: Sky; skyQuad?: ReturnType<typeof createSkyQuad>;
+  portals?: { fx: ReturnType<typeof createPortalFx>; near: SplatView; far: SplatView; drop: ReturnType<typeof makeDof>["covModifier"] };
   effects?: Fx; glow?: ReturnType<typeof createBloom>; effectsGlow: number;
   pending?: Promise<void>; disposed?: boolean; release: () => void;
 };
@@ -159,7 +162,6 @@ async function loadScan(url: string) {
 
 export const createEngine = async (o: EngineOptions): Promise<Engine> => {
   const { cam, debug, film, width, height } = o;
-  if (film?.portals.length) throw new Error("portals are not on Radix yet (stage 4)");
 
   const renderer = await phoneRenderer();
   const cleanup: (() => void)[] = [];
@@ -213,10 +215,13 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
       }
       layers.push(layer);
     }
-    const effects = o.fx?.items.length && !debug?.noFx ? createFx(o.fx, o.fx.glowKey) : undefined;
+    const ringLook = film?.portals.length ? film.look : null;
+    const ringGlow = ringLook && ringLook.glow > 0 ? ringLook : undefined;
+    const glowKey = ringGlow?.glowKey ?? o.fx?.glowKey;
+    const effects = o.fx?.items.length && !debug?.noFx ? createFx(o.fx, ringGlow?.glowKey ?? o.fx.glowKey) : undefined;
     effects?.install(layers);
-    const effectsGlow = effects?.glows && !debug?.noGlow ? Math.max(0, o.fx!.glow) : 0;
-    const glow = effectsGlow > 0 ? own(createBloom(renderer, rtRef, o.fx!.glowKey)) : undefined;
+    const effectsGlow = !ringGlow && effects?.glows && !debug?.noGlow ? Math.max(0, o.fx!.glow) : 0;
+    const glow = !debug?.noGlow && (ringGlow || effectsGlow > 0) ? own(createBloom(renderer, rtRef, glowKey)) : undefined;
     const scene = new THREE.Scene();
     const dof = makeDof(cam.focusBand, refW / (2 * refTan[0]), maxSplatRadius(width, height));
     const splats = own(new SplatRenderer({
@@ -231,7 +236,20 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     }));
     blendEncoded(splats);
     scene.add(splats);
-    if (backendPlan(gpu) === "exact-wait") splats.view = splats.viewFor("phone");
+    let portals: Engine["portals"];
+    if (film?.portals.length) {
+      const fx = createPortalFx(film);
+      const keep = fx.clip("keepThrough");
+      const drop = fx.clip("dropThrough");
+      const far = splats.viewFor("portal-far", {
+        collection: SplatCollection.EMPTY, covModifier: s => dof.covModifier(keep(s)),
+      });
+      const near = splats.viewFor("portal-near", { collection: SplatCollection.EMPTY });
+      portals = { fx, near, far, drop: s => dof.covModifier(drop(s)) };
+      splats.view = near;
+    } else if (backendPlan(gpu) === "exact-wait") {
+      splats.view = splats.viewFor("phone");
+    }
 
     let skyDay: Sky | undefined;
     let bgSky: Sky | undefined;
@@ -261,7 +279,7 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     const skyQuad = skyDay || bgSky || effects?.sky(0) ? createSkyQuad(renderer) : undefined;
     return {
       renderer, gpu, scene, refCam, rtRef, rtA, cam, clear: debug?.clear ?? bgClear, noDof: debug?.noDof ?? false,
-      layers, film, splats, passA, passB, dof, skyDay, bgSky, skyQuad, effects, effectsGlow, glow, release,
+      layers, film, splats, passA, passB, dof, skyDay, bgSky, skyQuad, portals, effects, effectsGlow, glow, release,
     };
   } catch (error) {
     release();
@@ -283,19 +301,16 @@ const finish = (e: Engine) => {
   context.finish();
 };
 
-async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = e.skyDay ?? e.bgSky) {
-  const layer = e.layers[place];
-  if (!layer) throw new Error(`no capture for place ${place}`);
-  const visible = layer.filter(o => o.visible);
-  const current = e.splats.collection.objects;
-  if (visible.length !== current.length || visible.some((o, i) => o.object !== current[i].object)) {
-    e.splats.collection = new SplatCollection(visible.map(o => o.object));
-  }
+// Spark's portal fragment shader reconstructed each pixel's ray and depth from interpolated NDC.
+// It intersected forward rays facing the disc with its plane, included the circumference, and
+// compared fragment depth to hit depth with a small bias on either side. Its vertex shader
+// supplied NDC. Radix tests the segment to the final splat center, so a footprint crossing
+// the rim is kept or dropped as a whole. A near-side foreground splat can cover the opening.
+async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = e.skyDay ?? e.bgSky, fs?: FilmState) {
+  const portals = e.portals;
+  const passes: PortalPass[] = portals && fs ? portalPasses(e.film!, fs) : [{ place, cut: "none" }];
   camera.updateWorldMatrix(true, false);
-  if (backendPlan(e.gpu) === "exact-wait") {
-    const view = e.splats.view!;
-    view.apply(await view.sort(camera));
-  }
+  if (portals && fs) portals.fx.update(fs, camera);
   const renderer = e.renderer;
   const previous = renderer.autoClear;
   try {
@@ -303,7 +318,30 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
     renderer.setClearColor(new THREE.Color().setHex(e.clear, THREE.LinearSRGBColorSpace), 1);
     renderer.clear();
     if (sky) e.skyQuad?.(camera, sky);
-    renderer.render(e.scene, camera);
+    for (const pass of passes) {
+      const layer = e.layers[pass.place];
+      if (!layer) throw new Error(`no capture for place ${pass.place}`);
+      const objects = layer.filter(o => o.visible).map(o => portals && fs ? portals.fx.objectFor(o) : o.object);
+      const ring = fs && portals?.fx.ring;
+      if (pass.cut !== "keepThrough" && ring) objects.push(ring);
+
+      let view = e.splats.view;
+      if (portals) {
+        view = pass.cut === "keepThrough" ? portals.far : portals.near;
+        if (view === portals.near) view.covModifier = pass.cut === "dropThrough" ? portals.drop : e.dof.covModifier;
+        e.splats.view = view;
+      }
+      const current = (portals && view?.collection ? view.collection : e.splats.collection).objects;
+      if (objects.length !== current.length || objects.some((obj, i) => obj !== current[i].object)) {
+        const collection = new SplatCollection(objects);
+        if (portals && view) view.collection = collection;
+        else e.splats.collection = collection;
+      }
+      if (backendPlan(e.gpu) === "exact-wait") {
+        view!.apply(await view!.sort(camera));
+      }
+      renderer.render(e.scene, camera);
+    }
   } finally {
     renderer.autoClear = previous;
   }
@@ -350,8 +388,14 @@ export const renderFrame = (e: Engine, inp: FrameInputs, mode: Mode, pupilOverri
     e.effects.update(t, e.refCam.position);
     sky = e.effects.sky(t) ?? e.bgSky;
   }
-  await drawSplats(e, e.refCam, inp.film?.place ?? 0, sky);
-  e.glow?.(e.effectsGlow);
+  const fs = inp.film;
+  if (e.portals && !fs) throw new Error(`frame ${inp.frame}: no film state for a film with portals (export the track again)`);
+  await drawSplats(e, e.refCam, fs?.place ?? 0, sky, fs);
+  if (e.glow) {
+    const strength = e.portals && fs && e.film?.look && e.effectsGlow === 0
+      ? portalGlowStrength(e.film.look.glow, fs.planeDist) : e.effectsGlow;
+    e.glow(strength);
+  }
 
   e.passA.table.forEach((q, i) => q.fromArray(inp.qTab, 4 * i));
   e.passA.uniforms.seed.value = (inp.frame % 997) + 0.37;
