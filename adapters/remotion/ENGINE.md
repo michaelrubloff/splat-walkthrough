@@ -2,12 +2,13 @@
 
 This project renders with Remotion (React compositions in headless Chrome). The adapter is thin: the picture is the
 shared phone camera (`src/phone.ts`), and each frame's inputs come from the shared sampler (`src/track.ts`) run live
-on the walker model. `TOOLS.md` lists the shared code and tools.
+on the walker model. Radix draws the splats on WebGPU. If the browser uses WebGL2, Radix waits for an exact sort
+before drawing each frame. `TOOLS.md` lists the shared code and tools.
 
 ## The adapter's files
 
 ```
-remotion.config.ts     1 tab, GPU WebGL (ANGLE), BT.709 for every render ([colorspace], [concurrency])
+remotion.config.ts     1 tab, ANGLE for OpenGL, BT.709 for every render ([colorspace], [concurrency])
 src/index.ts, Root.tsx Remotion's entry
 src/Composition.tsx    compositions: Walkthrough (1080p), Walkthrough4K/6K/8K, Meter, Preview, Brand, Brand4K, Survey
 src/Walkthrough.tsx    joins Remotion's frame clock to the phone camera: frame number, delayRender holds, the scan's URL;
@@ -38,21 +39,19 @@ letter edges on the opening title and end card fell below 36 dB. Inspect those c
   `"debug": { "maxSh": 0 }`, `{ "clear": 16711935 }` (magenta) or `{ "ply": "tinted.ply" }`. The `ply` file must
   be inside `public/`. `"shots": [{ "f": 120 }, { "f": 300, "pupilMm": 0 }]` renders chosen frames as test stills,
   in any order. `{ "noGlow": true }` renders a film without its bloom (a portal's embers, an effect's light:
-  `[glow-key]`), `{ "noFx": true }` without its effects, `{ "noGfx": true }` without its graphics inside the scan,
-  and `{ "sortTries": 0 }` forces an unsettled sort to test `[rm-sort]`. `"allowSoftwareGpu": true` (top-level or
-  inside `debug`) lets the page draw on a software WebGL renderer on purpose (`[rm-gpu]`). The `Meter` composition
-  has `noFx` built in (`[fx-meter]`).
+  `[glow-key]`), `{ "noFx": true }` without its effects, and `{ "noGfx": true }` without its graphics inside the scan.
+  `"allowSoftwareGpu": true` (top-level or inside `debug`) allows a diagnostic render on a software GPU
+  (`[rm-gpu]`). The `Meter` composition has `noFx` built in (`[fx-meter]`).
 - A `--sequence` output folder must not have a dot in its name: Remotion takes `out/key_1.5` for a file.
-- Every splat composition (`Walkthrough`, `Walkthrough4K`/`6K`/`8K`, `Preview`, `Meter`, `Survey`) stops before
-  loading the scan if headless Chrome gets a software WebGL renderer (`[rm-gpu]`), and stops on any frame whose
-  splat sort does not settle (`[rm-sort]`), in every film. Pass `--log=verbose` to see the `[splat] gl renderer:`
-  line in Remotion's CLI output.
-- A film of several places (`TOOLS.md`): every tab loads every place. Two captures of 16M splats in all rendered with
-  3 tabs (2589 frames at 1080p in 6 min); three of 25M were rendered with `--concurrency=1` (about 0.4 s per 1080p
-  frame; 3 tabs were not tried). The `Survey` composition
-  shows one place at a time (`tools/mkviews.py --place`).
+- Every splat composition (`Walkthrough`, `Walkthrough4K`/`6K`/`8K`, `Preview`, `Meter`, `Survey`) checks the GPU
+  before loading the scan and stops on a software GPU by default. Pass `--log=verbose` to see the backend,
+  software flag and adapter on the `[splat] gpu:` line.
+- A film of several places (`TOOLS.md`): every tab loads every place. With the earlier Spark renderer, two
+  captures totaling 16M splats rendered with 3 tabs (2589 frames at 1080p in 6 min). Three totaling 25M
+  rendered with `--concurrency=1` (about 0.4 s per 1080p frame). The `Survey` composition shows one place
+  at a time (`tools/mkviews.py --place`).
 - `remotion.config.ts` sets 1 tab, because every tab loads the whole scan into GPU memory. On a card with room, raise
   `Config.setConcurrency` there (it then covers every render, `tools/youtube4k.py` included) or pass
-  `--concurrency=<n>` to one render. The frames are the same whatever the count; 3 tabs was the fastest on a
-  workstation card `[concurrency]`.
+  `--concurrency=<n>` to one render. The frames are the same whatever the count. In the Spark test, 3 tabs
+  was fastest on the workstation card `[concurrency]`.
 - Remotion bundles everything in `public/`: keep test files out of it before a full render.

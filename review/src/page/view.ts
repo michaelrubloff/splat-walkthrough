@@ -132,9 +132,11 @@ const createRadixView = async (
     },
   })) as RadixEngine;
 
+  const supportsSky = (): boolean => currentFilm.supports.sky ?? currentFilm.supports.background;
+
   const applyBackground = (bg: Background | null): void => {
     if (bg !== null && "sky" in bg) {
-      if (!currentFilm.supports.background) {
+      if (!supportsSky()) {
         throw new Error("this project's picture code draws flat colors only");
       }
       const makeSkyQuad = projectGlow.createSkyQuad;
@@ -157,7 +159,7 @@ const createRadixView = async (
   if (
     currentFilm.background === null ||
     "color" in currentFilm.background ||
-    currentFilm.supports.background
+    supportsSky()
   ) {
     applyBackground(currentFilm.background);
   } else {
@@ -373,9 +375,11 @@ const createSparkView = async (
     fx: currentFilm.track.fx,
   })) as SparkEngine;
 
+  const supportsSky = (): boolean => currentFilm.supports.sky ?? currentFilm.supports.background;
+
   const applyBackground = (bg: Background | null): void => {
     if (bg !== null && "sky" in bg) {
-      if (!currentFilm.supports.background) {
+      if (!supportsSky()) {
         throw new Error("this project's picture code draws flat colors only");
       }
       const makeSkyQuad = projectFxlib.createSkyQuad;
@@ -392,7 +396,7 @@ const createSparkView = async (
       return;
     }
     engine.clear = bg === null ? 0x000000 : hexOf(bg.color);
-    if (currentFilm.supports.background || "bgSky" in engine) {
+    if (supportsSky() || "bgSky" in engine) {
       engine.bgSky = undefined;
     }
   };
@@ -400,7 +404,7 @@ const createSparkView = async (
   if (
     currentFilm.background === null ||
     "color" in currentFilm.background ||
-    currentFilm.supports.background
+    supportsSky()
   ) {
     applyBackground(currentFilm.background);
   } else {

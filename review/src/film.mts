@@ -207,6 +207,21 @@ const readLegacyPhoneCam = (root: string): PhoneCam => {
  * Build a FilmDoc by importing the project's own modules via file URL.
  * Call at most once per Node process (ES modules are cached by URL).
  */
+export const detectBackgroundSupport = (root: string): { sky: boolean; background: boolean } => {
+  const phonePath = resolve(root, "src", "phone.ts");
+  if (!existsSync(phonePath)) return { sky: false, background: false };
+  const phoneSource = readFileSync(phonePath, "utf8");
+  if (!phoneSource.includes("bgSky")) return { sky: false, background: false };
+  const isRadix = /\bENGINE_KIND\s*=\s*["']radix["']/.test(phoneSource);
+  const skyPath = resolve(root, "src", isRadix ? "glow.tsl.ts" : "fxlib.ts");
+  const sky = existsSync(skyPath) && readFileSync(skyPath, "utf8").includes("createSkyQuad");
+  if (!sky) return { sky: false, background: false };
+  const blockingPath = resolve(root, "src", "blocking.ts");
+  const background =
+    existsSync(blockingPath) && hasBackgroundStatement(readFileSync(blockingPath, "utf8"));
+  return { sky, background };
+};
+
 export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
   const root = resolve(projectDir);
 
@@ -310,19 +325,7 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
   const pkg = existsSync(pkgPath) ? (readJson(pkgPath) as { name?: unknown }) : {};
   const projectName = typeof pkg.name === "string" && pkg.name ? pkg.name : basename(root);
 
-  const phonePath = resolve(root, "src", "phone.ts");
-  const fxlibPath = resolve(root, "src", "fxlib.ts");
-  const glowPath = resolve(root, "src", "glow.tsl.ts");
-  const blockingPath = resolve(root, "src", "blocking.ts");
-  const hasSkyQuad =
-    (existsSync(glowPath) && readFileSync(glowPath, "utf8").includes("createSkyQuad")) ||
-    (existsSync(fxlibPath) && readFileSync(fxlibPath, "utf8").includes("createSkyQuad"));
-  const supportsBackground =
-    existsSync(phonePath) &&
-    hasSkyQuad &&
-    existsSync(blockingPath) &&
-    readFileSync(phonePath, "utf8").includes("bgSky") &&
-    hasBackgroundStatement(readFileSync(blockingPath, "utf8"));
+  const bgSupport = detectBackgroundSupport(root);
 
   const room = {
     C: [scene.room.C[0], scene.room.C[1]] as [number, number],
@@ -499,7 +502,7 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     move,
     ...(glide !== undefined ? { glide } : {}),
     background,
-    supports: { background: supportsBackground },
+    supports: { background: bgSupport.background, sky: bgSupport.sky },
     room,
     perFrame,
     route: { curve: "catmull-rom-centripetal", waypoints },

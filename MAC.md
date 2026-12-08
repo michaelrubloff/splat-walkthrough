@@ -2,7 +2,9 @@
 
 The release targets Windows and macOS. On 2026-11-24 one Mac rendered a single capture at 1080p in each
 engine. On 2026-12-02 all three engines passed the 640×360 acceptance test on Apple silicon, including
-the two-place portal and six-effect films. The dated results below give the measurements for each run.
+the two-place portal and six-effect films. Both runs used Spark for Remotion and HyperFrames.
+Radix on Mac is untested. First check that the render browser reports `[splat] gpu: webgpu` and
+`software=false`. If WebGPU is unavailable, Radix uses WebGL2 and waits for an exact sort for each frame.
 
 ## What changed
 
@@ -204,8 +206,8 @@ six single-place effects and measures exposure with those effects switched off.
 
 | Path | Finding and Mac test |
 |---|---|
-| Browser | PlayCanvas and both math checks request ANGLE and add D3D11 only on Windows. HyperFrames hardware mode selects Metal on macOS and D3D11 on Windows. Remotion requests ANGLE and lets Chrome select the backend. Chromium defaults to Metal on Macs that support it. The test reads the renderer from each film's WebGL context, including a diagnostic in the generated Remotion project. Expect ANGLE Metal. [Chromium backend selection](https://chromium.googlesource.com/chromium/src/+/dcda5ff9c06b10d0acafd8a6f21c21217e899dc1/chrome/browser/flag_descriptions.cc) |
-| WebGL 2 | The reference and glow passes need renderable half-float targets. WebGL 2 exposes RGBA16F rendering through a color-buffer extension. ANGLE's Metal table marks RGBA16Float renderable and blendable. Its shader translator implements fragment depth writes. The disc also compares view depths to discard fragments. Inspect the rim, bloom and foreground occlusion in the film. [WebGL extension](https://registry.khronos.org/webgl/extensions/EXT_color_buffer_float/) · [Metal format table](https://github.com/google/angle/blob/main/src/libANGLE/renderer/metal/mtl_format_table_autogen.mm) · [Depth translation](https://github.com/google/angle/blob/main/src/compiler/translator/msl/EmitMetal.cpp) |
+| Browser | PlayCanvas and both math checks request ANGLE and add D3D11 only on Windows. HyperFrames hardware mode selects Metal on macOS and D3D11 on Windows. Remotion requests ANGLE and lets Chrome select the backend. Chromium defaults to Metal on Macs that support it. The current test reads the backend and adapter from Radix's GPU log. For PlayCanvas and older Spark projects, it checks the WebGL renderer for ANGLE Metal. [Chromium backend selection](https://chromium.googlesource.com/chromium/src/+/dcda5ff9c06b10d0acafd8a6f21c21217e899dc1/chrome/browser/flag_descriptions.cc) |
+| WebGL 2 | The reference and glow passes need renderable half-float targets. WebGL 2 exposes RGBA16F rendering through a color-buffer extension. ANGLE's Metal table marks RGBA16Float renderable and blendable. Its shader translator implements fragment depth writes. The PlayCanvas disc also compares view depths to discard fragments. Inspect the rim, bloom and foreground occlusion in the film. [WebGL extension](https://registry.khronos.org/webgl/extensions/EXT_color_buffer_float/) · [Metal format table](https://github.com/google/angle/blob/main/src/libANGLE/renderer/metal/mtl_format_table_autogen.mm) · [Depth translation](https://github.com/google/angle/blob/main/src/compiler/translator/msl/EmitMetal.cpp) |
 | GPU math | Both verifiers capture vertex outputs using transform feedback and read the buffers back. ANGLE implements this on Metal using shader buffer writes. The checks exercise the installed shader compiler on the owner's GPU. [ANGLE implementation](https://chromium.googlesource.com/angle/angle/+/refs/heads/main/src/libANGLE/renderer/metal/doc/TransformFeedback.md) |
 | Files | Keep both captures and the project folder on one local APFS volume. The project and place tools hard-link the captures. HyperFrames links each named asset again and compares device and inode. PlayCanvas streams declared public basenames over loopback HTTP. Use exact case for manual asset names. |
 | Programs and fonts | Registry access, process priority, executable suffixes, the voice junction and Windows font paths have platform checks or system alternatives. The Python wrappers put their selected ffmpeg first on the child process's PATH. Direct Node and QA commands also need the tools on PATH. Graphics fetch the specified web fonts and verify that they loaded. Offline fonts, text layout, subtitle burn-in and the voice environment still need Mac tests. |
@@ -261,8 +263,8 @@ Bring back the `bring-back` folder inside the chosen output folder. It holds ver
 wall times, renderer reports, the PlayCanvas exposure curve, sheets, stills and the automated verdict.
 
 - Expect all nine shot QA logs to pass at the expected frame counts. Check all three one-place share
-  copies, the type, timeline, track, portal, effects and preflight checks, and settled sorts in
-  PlayCanvas and HyperFrames. Look for ANGLE Metal from each film and the PlayCanvas meter.
+  copies and the type, timeline, track, portal, effects and preflight checks. Check the backend on each
+  Radix film. Look for settled sorts and ANGLE Metal on PlayCanvas, including its meter.
 - The PlayCanvas project runs `fxmath-check` and `portalmath-check` on the Mac's own GPU. Both must
   report ANGLE Metal and PASS. The effects check compares CPU and GPU centers for visible and invisible
   splats. Its visible local/radial limit is 0.001 m. The star sort-center tangential limit is 0.040 m

@@ -1,9 +1,10 @@
 # Installing on a Mac
 
-`tools/setup.py` has been run on one Mac (Apple Silicon, with Python, Node and ffmpeg already installed), where all
-three engines rendered on the graphics card. A fresh Mac, Intel Macs, large scans and a whole film have not been tried
-yet. Setup's verdict says what it could and could not check; [`MAC.md`](MAC.md) lists the open questions. Please
-report what happens.
+Setup ran on an Apple Silicon Mac with Python, Node and ffmpeg already installed. Those render tests used
+Spark and PlayCanvas. Radix, the renderer in new Remotion and HyperFrames projects, is untested on Mac.
+On your first render, check that the browser reports `[splat] gpu: webgpu` and `software=false`.
+If it reports `webgl2`, it is using the slower fallback. Fresh installs, Intel Macs and large scans still
+need testing. Setup's verdict says what it could check. [Mac test results and open questions](MAC.md)
 
 ## For the assistant
 

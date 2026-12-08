@@ -10,6 +10,8 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- New Remotion and HyperFrames projects draw with Radix on WebGPU. Review playback shows fully sorted frames, and browsers without WebGPU wait for each sort on WebGL2. Large binary PLY scans load in chunks. The PlayCanvas adapter is unchanged. Existing Spark projects still render and open in review. To upgrade one, run `python -I tools/engine_sync.py <project>`, then `npm install` in the project.
+
 - Review window, **Render** button: starts the engine's own preview, 1080p final or native 4K render from the window. Each choice shows its frame size, the file it will write, the expected time, the GPU memory, system memory and disk it needs, and a verdict for this computer (ready, tight, not enough, could not check). The window frees its copy of the scan first, shows progress and time left, and can cancel. Times come from renders already timed on the computer (`review/out/render-history.json`) and from a rule of thumb before that. Measured on an 8.6 million splat scan: a 879-frame preview estimated at 1 to 7 minutes took 2 min 50 s, and its GPU memory estimated at 1.2 GB peaked at 1.4 GB. See `review/README.md` ("Render").
 - Review window, **Library** tab: a reference of every effect, graphic inside the scan, portal, way of moving and background the skill has, with settings, defaults read from the code, an example to paste and where the open film uses each one. A project's own timeline rows (`src/reviewMarks.ts`) are listed under "This film". It places nothing and writes no file. See `review/README.md` ("Library").
 - Review window: the top bar shows the film's aspect ratio and the size of its final render next to the size the window draws at.

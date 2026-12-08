@@ -5,6 +5,9 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
 
 ### HyperFrames only
 
+The timer workaround and sort retries below apply to older projects that draw with Spark. Current HyperFrames
+projects wait for Radix to finish each frame through the seek event's promise. See `adapters/hyperframes/ENGINE.md`.
+
 - **[hf-timers] HyperFrames freezes the page's timers and clock during a render; Spark's sort needs real ones.**
   Feasibility test, 2026-11-13.
   - Seen: the render hung; the wait for the splat sort never returned.

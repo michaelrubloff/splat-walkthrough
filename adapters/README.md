@@ -16,11 +16,11 @@ captured and encoded.
 |---|---|
 | `src/track.ts` | `frameInputs(frame, motion, cam, exposure, filmAt, withClock)`: everything one frame needs (stabilized pose at mid-readout, the 16 raw orientations for rolling shutter and motion blur, focus, pupil, exposure; in a film with portals, which place the lens is in and how far open the ring is). `PHONE`: the phone's constants. The `Track` and `FilmDef` types |
 | `src/fxState.ts` | for a film with effects: `FX` (each effect in world points and seconds) and `FX_CLOCK` (true: pass it to `frameInputs` so each frame carries the film's clock). `FX` is undefined for a film with none. A track-driven engine gets the same from the track's `fx` and each frame's `t` |
-| `src/portalState.ts` | for a film of several places: `FILM` (the places' files and matrices, the portals, their clocks and look) and `FILM_AT` (the state sampler for `frameInputs`). Both are undefined for one capture. A track-driven engine gets the same from the track's `film` and each frame's `film` |
+| `src/portalState.ts` | for a film of several places: `FILM` (the places' files and matrices, the portals, their clocks and look) and `FILM_AT` (the state sampler for `frameInputs`). `FILM` is also present for a sky file, a custom far plane or float splats. Only portals need `FILM_AT`. A track-driven engine gets the same from the track's `film` and each frame's `film` |
 | `src/portalMath.ts` | Portal shader functions, the CPU center evaluator used for sorting, and glow settings |
 | `src/fxMath.ts` | Effect shader functions (`dissolve`, `scan`, `night`, `snow`, `unroll`, `ripple`, sky backdrop), float32 CPU center evaluators for a CPU sorter, and `scripts/fxmath-check.mts` to verify GPU/CPU agreement |
 | `scripts/export-track.mts` | writes `tools/out/track.json`: `frameInputs` for every frame, the constants, and the capture → world transform (as scale/rotation, and as a quaternion and a 4×4 matrix for engines that are not three.js) |
-| `src/phone.ts` | for engines that draw with three.js and Spark: `getEngine`, `waitSorted`, `renderFrame(engine, inputs, mode)`. The Spark scene, the sort wait, depth of field with the sharp zone and the two phone passes are all here |
+| `src/phone.ts` | Remotion and HyperFrames use `getEngine` and `renderFrame(engine, inputs, mode)` to draw with Radix. This file handles the per-frame sort, depth of field with the sharp zone and the two phone passes. |
 | `src/camera-sim.ts` | the sensor and ISP shaders (GLSL ES 3.00) |
 | `tools/`, the other `scripts/` | survey, checks, sound, voice, subtitles, mix, share copy: none of them knows the engine. They read `tools/out/timeline.json` and the finished video |
 
@@ -28,9 +28,9 @@ captured and encoded.
 
 1. **Turn the engine's clock into a frame number** and draw that frame with the core: either bundle `src/motion.ts`
    and call `frameInputs` live (Remotion), or read `tools/out/track.json` (HyperFrames). Never re-derive the camera.
-2. **Hold the capture until the frame is on the canvas.** `renderFrame` waits for Spark's sort; the adapter must make
-   the engine wait for `renderFrame` (Remotion: `delayRender`; HyperFrames: `waitUntil`). If the engine changes the
-   page's timers or clock, give Spark the real ones (`beforeSortUpdate`, `[hf-timers]`).
+2. **Hold the capture until the frame is on the canvas.** Wait for `renderFrame` to finish. Remotion uses
+   `delayRender` and HyperFrames uses `waitUntil`. Radix sorts each frame on WebGPU. On WebGL2 it waits
+   for the exact sort before drawing.
 3. **Serve the scan** (the project's `public/scene.ply` hard link, or another link to the same file) and pass the
    scene transform and the phone's constants to `getEngine`. For a film of several places, serve every file the
    film names and pass `film` and `fileUrl` as well; `renderFrame` then draws the places and portals by itself.
@@ -38,7 +38,7 @@ captured and encoded.
    either implements the shared `src/fxMath.ts` equations and CPU sort centers (PlayCanvas, for one-place films:
    `[pc-fx]`) or stops on any track or scope it does not support.
 4. **Encode BT.709** and write it into the H.264 stream (`[colorspace]`, `[tags]`).
-5. **Fail loudly**: a software WebGL renderer, a sort that never settled, or a frame count that differs from the
+5. **Fail loudly**: a software GPU, a sort that never settled, or a frame count that differs from the
    track must stop the render, not produce a file.
 6. **Bring its checks**: a block in `tools/preflight.py` for what code can verify, and tagged lessons in its own
    file, `lessons/<engine>.md`, each with its line in the `lessons.md` index.
@@ -64,10 +64,9 @@ change the picture is proved the other way round: the same frames before and aft
 
 ## The PlayCanvas adapter: an engine with its own renderer
 
-Remotion and HyperFrames are both "a clock and a capture around the same three.js + Spark page", so they share
-`src/phone.ts` whole and their frames are identical. PlayCanvas is different in kind: it is the renderer. Its splat
-renderer replaces Spark, so `adapters/playcanvas` brings its own page, capture and encode, and takes from the core
-only what has no renderer in it.
+Remotion and HyperFrames share the same Radix page in `src/phone.ts`. Each supplies its own clock and capture.
+PlayCanvas draws the splats itself, so `adapters/playcanvas` brings its own page, capture and encode. It shares
+the parts of the core that describe the film independently of how the splats are drawn.
 
 **Shared with the other engines**
 - `tools/out/track.json`: poses, raw orientations, focus, pupil, exposure, the phone's constants and the scene

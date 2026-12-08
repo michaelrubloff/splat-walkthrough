@@ -1,7 +1,7 @@
 {
   "name": "splat-walkthrough-hyperframes",
   "version": "1.0.0",
-  "description": "Handheld phone walkthrough of a Gaussian splat (HyperFrames + Spark)",
+  "description": "Handheld phone walkthrough of a Gaussian splat (HyperFrames + Radix)",
   "license": "Apache-2.0",
   "private": true,
   "type": "module",
@@ -10,7 +10,6 @@
   },
   "dependencies": {
     "@sparkjsdev/radix": "file:vendor/radix/sparkjsdev-radix-0.0.1-86e8b40.tgz",
-    "@sparkjsdev/spark": "2.4.0",
     "hyperframes": "0.9.41",
     "three": "0.187.0"
   },

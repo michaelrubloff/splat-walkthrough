@@ -12,7 +12,7 @@ row names, not the whole file.
 
 | The reviewer says | First test | Usual cause | Fix | Tag |
 |---|---|---|---|---|
-| "a hole of splats", a see-through patch, only in 4K/6K/8K | `vidqa.py <hi-res> --ref <1080p master>`, then look at the dip frames | Spark's `maxPixelRadius` clamp | scale it with width | `[pixel-radius]` |
+| "a hole of splats", a see-through patch, only in 4K/6K/8K | `vidqa.py <hi-res> --ref <1080p master>`, then look at the dip frames | the splat's on-screen radius cap | scale it with the short side using `maxSplatRadius(width, height)` | `[pixel-radius]` |
 | "hot white blotch", "is that a hole?", on a glossy finish, glass, polished stone or wood | the two debug renders below | a baked reflection | the procedure below | `[reflections]` |
 | a bright patch that disappears with `maxSh: 0` | stills from several angles: does it slide across the surface as the camera moves? | a view-dependent highlight, often a real specular reflection | usually leave it (it is physically plausible). If it's too hot, scale down `f_rest_*` on its contributors only (untried) | `[reflections]` |
 | a dark gap that turns magenta with `clear: 0xff00ff` | the magenta render | a real hole: that area wasn't reconstructed | change the path so the camera doesn't look there, or passes quickly (filling it with new splats is untried) | `[distance]` |
@@ -39,10 +39,11 @@ row names, not the whole file.
 | warm highlights blown, exposure pumping | `clipcheck.py` | auto-exposure on an HDR-merged capture | fixed exposure | `[exposure]` |
 | end cut off, last tap missing, last frame missing | `vidqa` (silence runs, frame count) | sidechain tail, or short audio | `apad` and trim | `[sidechain-tail]` `[audio-length]` |
 | text on a sign is garbled | stills at 1–2 m | the capture's limit | don't dwell on it | `[garbled-text]` |
-| a flash, a jump or a black frame as a portal opens or at the step through it | `popcheck.py <master>`, then stills of the frames it names | a place drawn before its sort settled, or the wrong place for that frame | check `portalcheck.mts`; render with fewer tabs; compare the frame rendered alone | `[portal-through]` `[pure-time]` |
+| a flash, a jump or a black frame as a portal opens or at the step through it | `popcheck.py <master>`, then stills of the frames it names | the wrong place for that frame, or an unsettled sort in an older Spark project | run `node scripts/portalcheck.mts` and compare the frame rendered alone with the same frame in a range | `[portal-through]` `[pure-time]` |
 | "the sky glows", "the windows bloom" in a film with effects | a still with every effect idle, with and without `debug.noGlow` | the glow's key is below the capture's own whites | raise `FX_LOOK.glowKey` until the two match | `[glow-key]` |
+| Radix embers stay pale even when you turn up their gain | check `extSplats` in `src/scene.json` | the default 8-bit splats clip highlights at white before glow | keep the setting for a film approved with packed splats, or set `"extSplats": true` for an above-white glow and compare the same still | `[glow-key]` |
 | "the night looks gray", "washed out"; "the snow isn't cold" | was the exposure metered with the effects in? | the metering render drew the effects | meter with `debug.noFx`, then re-render | `[fx-meter]` |
-| what an effect moves "steps", "crawls" or "shimmers" | `node scripts/fxcheck.mts` (how far the lens is from the origin) | 16-bit splat positions far from the world's origin | `"extSplats": true` in `src/scene.json` | `[fx-precision]` |
+| what an effect moves "steps", "crawls" or "shimmers" in an older Spark project | `node scripts/fxcheck.mts` (how far the lens is from the origin) | 16-bit splat positions far from the world's origin | `"extSplats": true` in `src/scene.json` | `[fx-precision]` |
 | an effect looks like "static", "confetti", "noise" | stills at three moments | each splat scattered by its own random numbers | move the place as one thing | `[fx-coherent]` |
 | snow, sparks or motes "come in from one side", "like a curtain" | a still half-way through the effect's start | one hash used for a splat's place and for its timing | give each its own hash | `[fx-hash]` |
 | the build stops with "EFFECTS[n] ... is not a moment of this walk" | the cue's `at` / `back` / `dawn` / `melt` | it is keyed to a stop the walk does not have | fix the stop's number | `[fx-cue-check]` |

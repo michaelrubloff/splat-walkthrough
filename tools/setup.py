@@ -365,8 +365,8 @@ def main():
         say("6. The test render: skipped (no scan given; --scan <file.ply> renders 2 s from it)")
 
     if rendered:
-        untested.append("Whether headless Chrome drew on the graphics card: Remotion does not say. A 2 s preview "
-                        "that took minutes, not seconds, means it did not")
+        untested.append("Whether headless Chrome used WebGPU or fell back to WebGL2: Remotion's page stops on a "
+                        "software GPU, so check the browser log for [splat] gpu: webgpu (MAC.md on a Mac)")
     else:
         untested.append("A render on this machine (setup renders 2 s when given a scan: --scan <file.ply>)")
     untested.append("The HyperFrames and PlayCanvas engines (setup tries only the default engine, and only with "
@@ -375,7 +375,8 @@ def main():
         untested.append("Making a voice: the voice packages import, but no voice was synthesized and the Kokoro "
                         "model files are downloaded per project (INSTALL file, 'Voiceover')")
     if MAC:
-        untested.extend(["Burned-in subtitles and how the Mac's subtitle font looks (MAC.md items 7 and 8)",
+        untested.extend(["Radix on WebGPU on a Mac: check first that the browser reports WebGPU (MAC.md)",
+                         "Burned-in subtitles and how the Mac's subtitle font looks (MAC.md items 7 and 8)",
                          "How large a scan fits in a Mac's shared memory, and render speed (MAC.md items 2 to 4)",
                          "Most of this skill has never run on a Mac: MAC.md lists each open question"])
     elif not WINDOWS:

@@ -19,7 +19,7 @@ export type FilmDoc = {
   move: "walk" | "glide";
   glide?: GlideSettings;
   background: Background | null;
-  supports: { background: boolean };
+  supports: { background: boolean; sky?: boolean };
   room: { C: [number, number]; A: [number, number]; N: [number, number] };
   perFrame: { speed: number; u: number; v: number; yawDeg: number; pitchDeg: number; place: number }[];
   route: {

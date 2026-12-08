@@ -6,7 +6,9 @@ refers to; read this file only when the film needs it.
 A film can join several captures ("places") with portals and walk through them in one take: a ring opens in the
 air, the other place is seen through it, the walker goes round it and through it. Read `story.md` 11–12 and the
 lessons in `lessons/places.md` first. Everything in `SKILL.md` still applies; this is what changes at each stage.
-A film of one capture needs none of it and renders exactly as it always did.
+On Radix the disc is cut per splat. A large splat that straddles the rim is kept or dropped whole.
+In a still of the open ring, its sparks and the far room seen through the disc, the mean difference from
+Spark was 1.6 levels out of 255. A film with one capture needs no portal setup.
 
 - **Stage 0:** make the project from the first place, then add the others (hard links, as for the scan):
       python -I tools/addplace.py <name> <path/to/capture.ply> [--sky <sky.ply>]    # another place
@@ -31,8 +33,8 @@ A film of one capture needs none of it and renders exactly as it always did.
   back; a frame with no ring lit, with and without `debug.noGlow`, must match `[glow-key]`.
 - **Every render:** the pop check (no flash at an opening or a crossing; `tools/shotqa.py` runs it, or
   `python -I tools/popcheck.py <video>` alone), and one frame rendered alone must be the frame of the full run
-  `[pure-time]`. Each tab holds every place: two captures of 16M
-  splats rendered with 3 tabs; three captures of 25M with 1.
+  `[pure-time]`. Each tab holds every place. In the earlier Spark tests, two captures totaling 16M
+  splats rendered with 3 tabs and three totaling 25M with 1.
 - **Stage 3:** one sound per place, the rings' own, and an exchange at every crossing. The same command as ever,
   `python -I tools/audio.py`, but what it makes is described in `tools/audio_places.py`: each place's bed, floor and
   room, and the levels. The starter's is a labeled placeholder (the places take turns between two examples): write
