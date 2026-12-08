@@ -207,10 +207,18 @@ export const createView = async (
     bench: (frames: number[], mode: Mode): Promise<BenchResult> =>
       enqueue(async () => {
         if (useBackgroundSort) await sortLoop.idle();
-        const gl = engine.renderer.getContext();
+        const gl = engine.renderer.getContext() as WebGL2RenderingContext;
         const px = new Uint8Array(4);
-        // readPixels waits for the GPU, so each time includes the GPU work and not only the queued calls
-        const gpuSync = (): void => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        // readPixels into client memory waits for the GPU, so each time includes the GPU work and not only the
+        // queued calls. Spark's own readback may leave a PIXEL_PACK buffer bound, which would turn this read into an
+        // error (and no wait), so unbind it for the read and put it back.
+        const gpuSync = (): void => {
+          const pack = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING) as WebGLBuffer | null;
+          if (pack) gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+          if (pack) gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack);
+        };
         const prevSortTries = engine.sortTries;
         const draw: number[] = [];
         const sort: number[] = [];
