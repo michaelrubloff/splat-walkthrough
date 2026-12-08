@@ -4,7 +4,10 @@ This project was made from the splat-walkthrough skill's starter (`tools/new_sca
 here, plus one engine adapter. `ENGINE.md` lists the adapter's files and its render commands. Run everything from the
 project folder. Python tools run with `python -I`; the voice tools run with the TTS venv's Python
 (`.venv-tts/Scripts/python -I` on Windows, `.venv-tts/bin/python -I` on macOS and Linux). Every tool prints its own
-usage at the top of the file. The commands are the same in PowerShell and in a macOS or Linux shell.
+usage at the top of the file. The commands are the same in PowerShell and in a macOS or Linux shell. When copying an
+existing project with `tools/new_scan.py --from <project>`, `src/scene.json` and `src/generated/` (`afdepth.json`,
+`floor.json`, `floors.json`, `exposure.json`, `survey.json`) are kept if `--ply` is the same scan as the source's
+`public/scene.ply`, and reset to neutral placeholders with a warning when the scan differs.
 
 ## Files you rewrite for each scan
 
