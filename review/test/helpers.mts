@@ -203,22 +203,44 @@ export const editProjectLensFov = (projectDir: string): { file: string; nextFov:
 };
 
 /**
- * Edit a walk timing parameter (`speed` or `dwell`) inside `export const PATH = [...]`
- * so the walk duration and step times change. Works with quoted or unquoted keys.
+ * Edit a walk timing parameter (`speed` on a waypoint after PATH[0], or `dwell` / `GLIDE.speed`)
+ * so the walk duration and step times always change. Works with quoted or unquoted keys.
  */
 export const editPathTiming = (blockingText: string): string => {
   const span = findExportArraySpan(blockingText, "PATH");
   if (!span) throw new Error("expected export const PATH = [...] in src/blocking.ts");
   const body = blockingText.slice(span.arrStart, span.arrEnd);
-  const speedMatches = [...body.matchAll(/((?:"speed"|\bspeed)\s*:\s*)([0-9.]+)/g)];
-  if (speedMatches.length > 0) {
-    const chosen = speedMatches[0];
-    const current = Number(chosen[2]);
-    const next = current === 0.8 ? 0.65 : 0.8;
-    const absStart = span.arrStart + chosen.index! + chosen[1].length;
-    const absEnd = absStart + chosen[2].length;
-    return blockingText.slice(0, absStart) + String(next) + blockingText.slice(absEnd);
+  const isGlide = /^export\s+const\s+MOVE\b[^=\n]*=\s*["']glide["']/m.test(blockingText);
+
+  if (!isGlide) {
+    // PATH[0].speed is unused (speed applies to the leg arriving at a waypoint), so skip the first object in PATH.
+    const firstObjStart = body.indexOf("{");
+    let afterFirstObj = 0;
+    if (firstObjStart >= 0) {
+      let depth = 0;
+      for (let i = firstObjStart; i < body.length; i++) {
+        if (body[i] === "{") depth += 1;
+        else if (body[i] === "}") {
+          depth -= 1;
+          if (depth === 0) {
+            afterFirstObj = i + 1;
+            break;
+          }
+        }
+      }
+    }
+    const rest = body.slice(afterFirstObj);
+    const speedMatches = [...rest.matchAll(/((?:"speed"|\bspeed)\s*:\s*)([0-9.]+)/g)];
+    if (speedMatches.length > 0) {
+      const chosen = speedMatches[0];
+      const current = Number(chosen[2]);
+      const next = current === 0.8 ? 0.65 : 0.8;
+      const absStart = span.arrStart + afterFirstObj + chosen.index! + chosen[1].length;
+      const absEnd = absStart + chosen[2].length;
+      return blockingText.slice(0, absStart) + String(next) + blockingText.slice(absEnd);
+    }
   }
+
   const dwellMatches = [...body.matchAll(/((?:"dwell"|\bdwell)\s*:\s*)([0-9.]+)/g)];
   if (dwellMatches.length > 0) {
     const chosen = dwellMatches[0];
@@ -228,7 +250,7 @@ export const editPathTiming = (blockingText: string): string => {
     const absEnd = absStart + chosen[2].length;
     return blockingText.slice(0, absStart) + String(next) + blockingText.slice(absEnd);
   }
-  throw new Error("expected speed or dwell inside PATH in src/blocking.ts");
+  throw new Error("expected speed (after PATH[0]) or dwell inside PATH in src/blocking.ts");
 };
 
 /** Remove any top-level `export const BACKGROUND ...;` statement from blocking.ts. */

@@ -163,6 +163,13 @@ const runChild = (args: string[], timeoutMs = 15_000): Promise<{ code: number | 
 const editFirstLookOffset = (blockingText: string, nextOffset: number): string =>
   editLookOffset(blockingText, nextOffset, 0);
 
+const bundleIncludesBlocking = async (url: string): Promise<boolean> => {
+  const res = await fetch(url + "/page.js");
+  assert.equal(res.status, 200);
+  const text = await res.text();
+  return /^\s*\/\/ .*src[\\/]blocking\.ts$/m.test(text);
+};
+
 test("watchProject is exported as a function", () => {
   assert.equal(typeof watchProject, "function");
 });
@@ -216,6 +223,7 @@ test(
     stream = await openEvents(s.url);
 
     const before = await fetchState(s.url);
+    const bundlesBlocking = await bundleIncludesBlocking(s.url);
     const blockingPath = join(p, "src", "blocking.ts");
     const orig = readFileSync(blockingPath, "utf8");
     writeFileSync(blockingPath, editFirstLookOffset(orig, 0.5), "utf8");
@@ -223,7 +231,11 @@ test(
     const ev = await stream.next(10_000);
     assert.equal(ev.type, "film");
     assert.equal(ev.engineKey, before.engineKey);
-    assert.equal(ev.bundleHash, before.bundleHash);
+    if (bundlesBlocking) {
+      assert.notEqual(ev.bundleHash, before.bundleHash);
+    } else {
+      assert.equal(ev.bundleHash, before.bundleHash);
+    }
     assert.equal(typeof ev.ms, "number");
     assert.ok(ev.ms >= 0 && ev.ms < 15_000, `expected ms < 15000, got ${ev.ms}`);
 
@@ -245,15 +257,21 @@ test("a lens change gives a film event with a new engine key", TEST_TIMEOUT, asy
   stream = await openEvents(s.url);
 
   const before = await fetchState(s.url);
+  const bundlesBlocking = await bundleIncludesBlocking(s.url);
   editProjectLensFov(p);
 
   const ev = await stream.next(10_000);
   assert.equal(ev.type, "film");
   assert.notEqual(ev.engineKey, before.engineKey);
-  assert.equal(ev.bundleHash, before.bundleHash);
+  if (bundlesBlocking) {
+    assert.notEqual(ev.bundleHash, before.bundleHash);
+  } else {
+    assert.equal(ev.bundleHash, before.bundleHash);
+  }
 
   const after = await fetchState(s.url);
   assert.equal(after.engineKey, ev.engineKey);
+  assert.equal(after.bundleHash, ev.bundleHash);
   assert.equal(after.error, null);
 });
 

@@ -129,7 +129,9 @@ test("buildFilm falls back to review's three when the project has no node_module
 });
 
 test("older project: no fxState.ts, gfxItems.ts, portalState.ts", TEST_TIMEOUT, () => {
-  const p = tempProject(TEST_PROJECT, { drop: ["src/fxState.ts", "src/gfxItems.ts", "src/portalState.ts"] });
+  const p = tempProject(TEST_PROJECT, {
+    drop: ["src/fxState.ts", "src/gfxItems.ts", "src/portalState.ts", "src/reviewMarks.ts"],
+  });
   try {
     const film = exportFilm(p);
     assert.equal(film.track.fx, undefined);
