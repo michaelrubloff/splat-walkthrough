@@ -30,7 +30,7 @@ with its numbers, and how it is enforced. Before you send it:
 
 Radix has no tagged releases yet. The Remotion adapter, the HyperFrames adapter and the review window
 each keep the same tarball under `vendor/radix/`. The filename records the upstream commit, currently
-`86e8b40`. To update it:
+`f8a3c62`. To update it:
 
 1. Check out the chosen commit of `sparkjsdev/radix`. First check `SplatRenderer.encodeLinear`.
    The phone renderer uses this private field to keep splat colors sRGB-encoded while blending into its
