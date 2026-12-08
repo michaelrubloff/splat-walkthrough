@@ -1,0 +1,140 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+import type { FxItem, FxDef } from "../src/track.ts";
+import type { PlaceObject } from "../src/phone.ts";
+import type { GpuArrays } from "@sparkjsdev/radix";
+
+const review = new URL("../../review/package.json", import.meta.url).href;
+const hook = registerHooks({ resolve(name, context, next) {
+  return next(name, /^(three(\/|$)|@sparkjsdev\/radix)/.test(name) ? { ...context, parentURL: review } : context);
+} });
+const THREE = await import("three/webgpu");
+const { ArrayData, GpuSplats, SplatCollection, Splats, TSL } = await import("@sparkjsdev/radix");
+const { fxHashCpu, fxHashWordCpu } = await import("../src/fx.tsl.ts");
+const { modifiersFor, createFx, createWorldModifier } = await import("../src/fxlib.ts");
+const { fullScreenPass } = await import("../src/camera-sim.tsl.ts");
+hook.deregister();
+
+const origin = [0, 0, 0];
+const base = { place: 0, t0: 1 };
+const items: FxItem[] = [
+  { ...base, kind: "night", fall: 1, tDawn: 6, rise: 2, stars: { count: 17, radius: 30 }, sky: null,
+    pick: { rgb: [0, 1, 1], tol: 0.2, minY: 0, at: origin, normal: [1, 0, 0], half: 1, lit: [0, 1, 0], gain: 2, reach: 4 } },
+  { ...base, kind: "dissolve", tBack: 9, anchor: origin, speed: 2, reach: 4, minY: 0, edge: 1 },
+  { ...base, kind: "scan", from: origin, dir: [1, 0, 0], speed: 2, reach: 3, depth: 1, low: origin, high: [1, 0, 1] },
+  { ...base, kind: "snow", grow: 2, tMelt: 5, melt: 2, fog: 0.1, flakes: 23, box: [2, 4, 2], ground: -1 },
+  { ...base, kind: "unroll", from: origin, dir: [1, 0, 0], speed: 2, lead: 1, zone: 4, twist: 2, reach: 9 },
+  { ...base, kind: "ripple", anchor: origin, speed: 1, amp: 0.2, wave: 2, life: 4 },
+];
+const def: FxDef = { items, glowKey: 2, glow: 0.5 };
+
+test("capture and sky effects retain film order within their place", () => {
+  const pair = { ...def, items: items.slice(0, 2) };
+  assert.deepEqual(modifiersFor(pair, 0, 0), pair.items);
+  assert.deepEqual(modifiersFor(pair, 0, 1), [items[0]]);
+  assert.deepEqual(modifiersFor(def, 0, 2), [items[0], items[3]]);
+  assert.deepEqual(modifiersFor(pair, 1, 0), []);
+});
+
+test("index hash matches the GLSL unsigned words and normalized floats", () => {
+  const vectors = [
+    [0, 0, 0x07bb2fe2], [0, 1, 0x1ef3ce4c], [0, 2, 0xaa5f5ce7], [0, 3, 0x9ac31e92],
+    [0, 4, 0xbd106264], [1, 1, 0x98500246], [1, 2, 0x7476a639], [1, 3, 0x6407bee1],
+    [-1, 1, 0x4d522b16], [-1, 7, 0x58ea6009], [-2147483648, 4, 0x2c85e692], [2147483647, 3, 0xb85293e2],
+    [16777217, 2, 0xa1fe46d7], [999, 7, 0x0b7a4716], [99, 5, 0x6b239ba3], [101010, 6, 0x9fb30158],
+    [1234567890, 0.5, 0xdb0be51e], [27, 0.1, 0x8d814ffe], [65536, 3.25, 0xd87ae6e8], [4294967295, 0, 0xe62a4902],
+  ];
+  for (const [i, salt, word] of vectors) {
+    let x = (Math.imul(i >>> 0, 747796405) + 2891336453 + (Math.fround(Math.fround(salt) * 977) >>> 0)) >>> 0;
+    x = Math.imul((x >>> ((x >>> 28) + 4)) ^ x, 277803737) >>> 0;
+    assert.equal(((x >>> 22) ^ x) >>> 0, word);
+    assert.equal(fxHashWordCpu(i, salt), word);
+    assert.equal(fxHashCpu(i, salt), Math.fround(word) / 2 ** 32);
+  }
+});
+
+test("procedural draws follow strict windows when seeking in either direction", () => {
+  const fx = createFx(def, def.glowKey);
+  const layers: PlaceObject[][] = [[]];
+  fx.install(layers);
+  assert.deepEqual(layers[0].map(x => [x.kind, x.object.count]), [["effect", 17], ["effect", 23]]);
+  for (const [time, counts] of [[2, [17, 23]], [7, [17]], [8, []], [1, []], [4, [17, 23]], [-1, []]] as const) {
+    fx.update(time, new THREE.Vector3(time, 3, 4));
+    assert.deepEqual(layers[0].filter(x => x.visible).map(x => x.object.count), counts);
+  }
+});
+
+test("seeking reuses the modified capture and restores the original covariance reader while idle", () => {
+  const data = new ArrayData({ count: 2 }).addBundle("capture", Splats.COV);
+  // Reader selection only inspects bundle metadata. No texture is bound in this test.
+  const arrays = data as unknown as GpuArrays;
+  const matrix = new THREE.Matrix4().makeTranslation(3, 2, -1);
+  const stored = SplatCollection.arrays(arrays, { matrixWorld: matrix });
+  const capture: PlaceObject = { kind: "capture", place: 0, file: 0, visible: true, object: stored, data, arrays, matrix };
+  const fx = createFx({ ...def, items: items.slice(0, 2) }, def.glowKey);
+  fx.install([[capture]]);
+  const lens = new THREE.Vector3();
+  fx.update(4, lens);
+  const active = capture.object;
+  assert.notEqual(active.generator, stored.generator);
+  assert.equal(active.data, stored.data);
+  assert.equal(active.matrixWorld, stored.matrixWorld);
+  fx.update(1, lens);
+  assert.equal(capture.object, stored);
+  fx.update(5, lens);
+  assert.equal(capture.object, active);
+});
+
+for (const language of ["WGSL", "GLSL"] as const) {
+  test(`all capture modifiers and procedural generators build to ${language}`, () => {
+    const renderer = new THREE.WebGPURenderer({ canvas: { width: 64, height: 32, style: {} } as HTMLCanvasElement,
+      forceWebGL: language === "GLSL" });
+    // Only the shader builder runs. The backend needs limits and sample counts for the output target.
+    Object.assign(renderer, { _bindings: undefined, hasFeature: () => false, hasCompatibility: () => false });
+    Object.assign(renderer.backend, { capabilities: { getUniformBufferLimit: () => 65536 } });
+    const backend = renderer.backend as unknown as { utils?: { getTextureSampleData?: () => object } };
+    (backend.utils ??= {}).getTextureSampleData = () => ({ primarySamples: 1 });
+    const Builder = THREE[language === "GLSL" ? "GLSLNodeBuilder" : "WGSLNodeBuilder"];
+    let shader = "";
+    renderer.render = (mesh, camera) => {
+      // The installed three declarations omit the builder's shader output and build method.
+      const builder = new Builder(mesh, renderer) as InstanceType<typeof Builder> & { build(): void; fragmentShader: string };
+      Object.assign(builder, { scene: new THREE.Scene(), camera });
+      builder.build();
+      shader = builder.fragmentShader;
+    };
+    const { vec3, vec4, uint, float, Fn, uniform } = TSL;
+    const clock = uniform(0);
+    const lens = uniform(new THREE.Vector3());
+    const index = uniform(0, "uint");
+    const matrix = new THREE.Matrix4().makeRotationX(0.4).scale(new THREE.Vector3(2, 2, 2));
+    const splat = () => GpuSplats.Splat(vec3(1), vec3(0.01), vec4(0, 0, 0, 1), vec3(1), float(1), index);
+    const fx = createFx(def, def.glowKey);
+    const builds = [
+      ...[...items.map(it => [it]), items].map(group => ({
+        hashed: group.some(it => ["dissolve", "scan", "unroll"].includes(it.kind)),
+        build: () => createWorldModifier(group, def.glowKey, clock, lens, matrix)(splat()),
+      })),
+      ...fx.extras.map(extra => ({ hashed: true, build: () => extra.object.generator.generateSplat!(uint(index)) })),
+    ];
+    for (const { hashed, build } of builds) {
+      shader = "";
+      const quad = fullScreenPass(Fn(() => {
+        const s = build();
+        return vec4(s.get("center").add(s.get("scales")).add(s.get("rgb")).add(s.get("quaternion").xyz), s.get("opacity"));
+      })());
+      quad.render(renderer);
+      quad.material.dispose();
+      assert.match(shader, language === "GLSL" ? /void main/ : /@fragment/);
+      assert.doesNotMatch(shader, /undefined|NaN/);
+      if (hashed) {
+        assert.match(shader, /747796405u/);
+        assert.match(shader, /2891336453u/);
+        assert.match(shader, /277803737u/);
+        assert.match(shader, />> 28u/);
+        assert.match(shader, />> 22u/);
+      }
+    }
+  });
+}

@@ -1,12 +1,13 @@
 import * as THREE from "three/webgpu";
-import { If, max, uniform } from "three/tsl";
+import { If, max, uniform, vec3 } from "three/tsl";
 import {
   createRenderer, GpuArrays, loadSplats, SplatCollection, SplatGenerator, SplatRenderer, Splats,
   type AnySplatObject, type ArrayData, type CovSplatNode,
 } from "@sparkjsdev/radix";
 import { createIspPass, createSensorPass } from "./camera-sim.tsl.ts";
 import { loadPlyStream } from "./plyStream.ts";
-import { createSkyQuad, type Sky } from "./glow.tsl.ts";
+import { createBloom, createSkyQuad, type Sky } from "./glow.tsl.ts";
+import { createFx, type Fx } from "./fxlib.ts";
 import type { Background } from "./room.ts";
 import { grainScaleFor, maxSplatRadius } from "./shape.ts";
 import {
@@ -27,31 +28,52 @@ export type EngineOptions = {
   fileUrl?: (file: string) => string;
   onGpu?: (info: GpuInfo) => void;
 };
-export type PlaceObject = {
-  place: number; file: number; kind: "capture" | "sky" | "effect"; visible: boolean;
-  data: ArrayData; arrays: GpuArrays; matrix: THREE.Matrix4; object: AnySplatObject;
-  leaves?: Uint32Array;
+type LayerEntry = { place: number; visible: boolean; object: AnySplatObject };
+type StoredEntry = LayerEntry & {
+  file: number; data: ArrayData; arrays: GpuArrays; matrix: THREE.Matrix4; leaves?: Uint32Array;
 };
+export type PlaceObject =
+  | (StoredEntry & { kind: "capture" })
+  | (StoredEntry & { kind: "sky" })
+  | (LayerEntry & { kind: "effect" });
 
-const makeDof = (band: number) => {
+// Depth of field with a sharp zone, per splat in view space. It reproduces what the Spark engine did in its
+// splat shader: the on-screen footprint is widened by a Gaussian of sigma
+//   focalPx * tan(aperture / 2) * max(0, |d - f| / d - focusBand)   (pixels)
+// and the opacity is lowered by sqrt(det(S) / det(S + blur)), with S the splat's projected 2D covariance.
+// That blur takes the place of the 0.3 px^2 anti-aliasing blur where it is larger, and is capped at the splat
+// size cap. Radix adds its own 0.3 afterwards with the same opacity rule, so only the excess over 0.3 is added
+// here: the two opacity factors then multiply to exactly the single factor Spark applied.
+// The blur goes on xx and yy only. With the projection's Jacobian J = [[1, 0, x/d], [0, 1, y/d]] / d, that adds
+// the same amount to both diagonal terms of J S J^T and nothing else, which is an isotropic blur on screen.
+const AA_BLUR = 0.3;
+const makeDof = (band: number, focalPx: number, maxPixelRadius: number) => {
   const focus = uniform(1);
   const apertureTan = uniform(0);
   const focusBand = uniform(band);
   const covModifier = (s: CovSplatNode) => {
     const out = s.toVar();
-    const depth = s.get("center").z.negate();
+    const center = s.get("center");
+    const depth = center.z.negate();
     If(depth.greaterThan(0).and(apertureTan.greaterThan(0)), () => {
-      const blur = depth.sub(focus).abs().div(depth).sub(focusBand);
-      const radius = depth.mul(apertureTan).mul(max(0, blur));
-      If(radius.greaterThan(0), () => {
+      const blur = max(0, depth.sub(focus).abs().div(depth).sub(focusBand));
+      const radiusPx = blur.mul(apertureTan).mul(focalPx);
+      const extraPx = radiusPx.mul(radiusPx).min(maxPixelRadius * maxPixelRadius).sub(AA_BLUR);
+      If(extraPx.greaterThan(0), () => {
+        const pxToView = depth.div(focalPx);
+        const extra = extraPx.mul(pxToView).mul(pxToView);
         const diagonal = s.get("xxyyzz");
-        const xy = s.get("xyxzyz").x;
-        const wider = diagonal.add(radius.mul(radius));
-        const det = diagonal.x.mul(diagonal.y).sub(xy.mul(xy));
-        const widenedDet = wider.x.mul(wider.y).sub(xy.mul(xy));
+        const off = s.get("xyxzyz");
+        const jx = center.x.div(depth);
+        const jy = center.y.div(depth);
+        const a = diagonal.x.add(jx.mul(off.y).mul(2)).add(jx.mul(jx).mul(diagonal.z));
+        const d = diagonal.y.add(jy.mul(off.z).mul(2)).add(jy.mul(jy).mul(diagonal.z));
+        const b = off.x.add(jx.mul(off.z)).add(jy.mul(off.y)).add(jx.mul(jy).mul(diagonal.z));
+        const det = a.mul(d).sub(b.mul(b));
+        const widenedDet = a.add(extra).mul(d.add(extra)).sub(b.mul(b));
         const ratio = widenedDet.greaterThan(0).select(max(det, 0).div(widenedDet), 0);
         out.get("opacity").assign(s.get("opacity").mul(ratio.sqrt()));
-        out.get("xxyyzz").assign(wider);
+        out.get("xxyyzz").assign(diagonal.add(vec3(extra, extra, 0)));
       });
     });
     return out;
@@ -65,6 +87,7 @@ export type Engine = {
   layers: PlaceObject[][]; film?: FilmDef; splats: SplatRenderer;
   passA: ReturnType<typeof createSensorPass>; passB: ReturnType<typeof createIspPass>;
   dof: ReturnType<typeof makeDof>; bgSky?: Sky; skyDay?: Sky; skyQuad?: ReturnType<typeof createSkyQuad>;
+  effects?: Fx; glow?: ReturnType<typeof createBloom>; effectsGlow: number;
   pending?: Promise<void>; disposed?: boolean; release: () => void;
 };
 
@@ -136,7 +159,6 @@ async function loadScan(url: string) {
 export const createEngine = async (o: EngineOptions): Promise<Engine> => {
   const { cam, debug, film, width, height } = o;
   if (film?.portals.length) throw new Error("portals are not on Radix yet (stage 4)");
-  if (o.fx?.items.length && !debug?.noFx) throw new Error("effects are not on Radix yet (stage 3)");
 
   const renderer = await phoneRenderer();
   const cleanup: (() => void)[] = [];
@@ -190,10 +212,14 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
       }
       layers.push(layer);
     }
+    const effects = o.fx?.items.length && !debug?.noFx ? createFx(o.fx, o.fx.glowKey) : undefined;
+    effects?.install(layers);
+    const effectsGlow = effects?.glows && !debug?.noGlow ? Math.max(0, o.fx!.glow) : 0;
+    const glow = effectsGlow > 0 ? own(createBloom(renderer, rtRef, o.fx!.glowKey)) : undefined;
     const scene = new THREE.Scene();
-    const dof = makeDof(cam.focusBand);
+    const dof = makeDof(cam.focusBand, refW / (2 * refTan[0]), maxSplatRadius(width, height));
     const splats = own(new SplatRenderer({
-      renderer, collection: new SplatCollection((layers[0] ?? []).map(layer => layer.object)),
+      renderer, collection: new SplatCollection((layers[0] ?? []).filter(o => o.visible).map(o => o.object)),
       method: "ewa", sortBits: debug?.sortBits ?? 32, autoSort: false,
       params: debug?.minAlpha === undefined ? {} : { minAlpha: debug.minAlpha },
       objectParams: {
@@ -231,10 +257,10 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     own(passA.quad.material);
     const passB = createIspPass(cam, width, height, rtA.texture);
     own(passB.quad.material);
-    const skyQuad = skyDay || bgSky ? createSkyQuad(renderer) : undefined;
+    const skyQuad = skyDay || bgSky || effects?.sky(0) ? createSkyQuad(renderer) : undefined;
     return {
       renderer, gpu, scene, refCam, rtRef, rtA, cam, clear: debug?.clear ?? bgClear, noDof: debug?.noDof ?? false,
-      layers, film, splats, passA, passB, dof, skyDay, bgSky, skyQuad, release,
+      layers, film, splats, passA, passB, dof, skyDay, bgSky, skyQuad, effects, effectsGlow, glow, release,
     };
   } catch (error) {
     release();
@@ -256,7 +282,7 @@ const finish = (e: Engine) => {
   context.finish();
 };
 
-async function drawSplats(e: Engine, camera: THREE.Camera, place: number) {
+async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = e.skyDay ?? e.bgSky) {
   const layer = e.layers[place];
   if (!layer) throw new Error(`no capture for place ${place}`);
   const visible = layer.filter(o => o.visible);
@@ -275,7 +301,6 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number) {
     renderer.autoClear = false;
     renderer.setClearColor(new THREE.Color().setHex(e.clear, THREE.LinearSRGBColorSpace), 1);
     renderer.clear();
-    const sky = e.skyDay ?? e.bgSky;
     if (sky) e.skyQuad?.(camera, sky);
     renderer.render(e.scene, camera);
   } finally {
@@ -317,7 +342,15 @@ export const renderFrame = (e: Engine, inp: FrameInputs, mode: Mode, pupilOverri
   const angle = apertureFor(pupilOverride ?? (e.noDof ? 0 : inp.pupilMm), inp.focus);
   e.dof.apertureTan.value = Math.tan(angle / 2);
   e.renderer.setRenderTarget(e.rtRef);
-  await drawSplats(e, e.refCam, inp.film?.place ?? 0);
+  let sky = e.skyDay ?? e.bgSky;
+  if (e.effects) {
+    const t = inp.t ?? inp.film?.t;
+    if (t === undefined) throw new Error(`frame ${inp.frame}: no clock for a film with effects (export the track again)`);
+    e.effects.update(t, e.refCam.position);
+    sky = e.effects.sky(t) ?? e.bgSky;
+  }
+  await drawSplats(e, e.refCam, inp.film?.place ?? 0, sky);
+  e.glow?.(e.effectsGlow);
 
   e.passA.table.forEach((q, i) => q.fromArray(inp.qTab, 4 * i));
   e.passA.uniforms.seed.value = (inp.frame % 997) + 0.37;
