@@ -1,0 +1,687 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, readFileSync, watch, type FSWatcher } from "node:fs";
+import { basename, join, resolve } from "node:path";
+import type { PageBuild } from "./build.mts";
+import type { FilmDoc } from "./film-types.ts";
+import type { RenderState } from "./render-types.ts";
+
+export type ChangeEvent =
+  | { type: "film"; engineKey: string; bundleHash: string; ms: number }
+  | { type: "error"; message: string }
+  | { type: "notes" }
+  | { type: "render"; state: RenderState };
+
+export type ExportCommandSpec = {
+  command: string;
+  args: string[];
+};
+
+export type ExportChildOptions = {
+  onSpawn?: (child: ChildProcess) => void;
+  timeoutMs?: number;
+  exportCommand?: (projectDir: string) => ExportCommandSpec;
+};
+
+export type WatchTestOptions = {
+  exportTimeoutMs?: number;
+  exportCommand?: (projectDir: string) => ExportCommandSpec;
+  initialFilmJson?: Buffer | null;
+  initialBundleHash?: string | null;
+  reattachMs?: number;
+};
+
+type EsbuildErrorLike = {
+  errors?: Array<{
+    text?: unknown;
+    location?: { file?: unknown; line?: unknown; column?: unknown } | null;
+  }>;
+};
+
+const reviewDir = resolve(import.meta.dirname, "..");
+const reviewCli = resolve(reviewDir, "review.mts");
+
+export const EXPORT_TIMEOUT_MS = 60_000;
+const MAX_STDERR_BYTES = 64 * 1024;
+const DEBOUNCE_MS = 200;
+const REATTACH_MS = 1000;
+const SOUND_FILE_RE = /\.(?:wav|mp3|m4a|ogg)$/i;
+const FILE_LINE_RE = /[^\s"'(]+\.(?:[cm]?[tj]sx?|json)(?::\d+(?::\d+)?)?(?:[\s:),]|$)/i;
+const BARE_FILE_LOC_RE = /:\d+(?::\d+)?$/;
+const ERROR_HEAD_RE = /^(?:[A-Z]\w*Error|Error)\b/;
+const TYPELESS_CONT_RE =
+  /^(?:Reparsing as ES module because module syntax was detected\.|To eliminate this warning, add "type": "module" to )/;
+
+const sameName = (actual: string | null | undefined, expected: string): boolean => {
+  if (!actual) return false;
+  const base = basename(actual);
+  return process.platform === "win32"
+    ? base.toLowerCase() === expected.toLowerCase()
+    : base === expected;
+};
+
+const flattenOneLine = (text: string): string => text.replace(/[\r\n]+/g, " ").trim();
+
+const formatTimeoutSeconds = (ms: number): string => {
+  if (ms % 1000 === 0) return `${ms / 1000} s`;
+  return `${Number((ms / 1000).toFixed(2))} s`;
+};
+
+const killProcess = (child: ChildProcess): void => {
+  try {
+    if (process.platform === "win32") {
+      child.kill();
+    } else {
+      child.kill("SIGKILL");
+    }
+  } catch {
+    try {
+      child.kill();
+    } catch {
+      // ignore
+    }
+  }
+};
+
+export const extractStderrLine = (stderr: string, fallback = "unknown error"): string => {
+  const rawLines = stderr
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const lines: string[] = [];
+  let inTypelessWarn = false;
+  for (const line of rawLines) {
+    if (line.startsWith("(node:")) {
+      inTypelessWarn = line.includes("MODULE_TYPELESS_PACKAGE_JSON");
+      continue;
+    }
+    if (line.startsWith("(Use `node --trace-")) {
+      inTypelessWarn = false;
+      continue;
+    }
+    if (inTypelessWarn && TYPELESS_CONT_RE.test(line)) {
+      continue;
+    }
+    inTypelessWarn = false;
+    lines.push(line);
+  }
+  if (lines.length === 0) return flattenOneLine(fallback) || "unknown error";
+
+  const fileIdx = lines.findIndex(
+    (line) => FILE_LINE_RE.test(line) && !line.includes("node:internal/"),
+  );
+  if (fileIdx >= 0) {
+    const fileLine = lines[fileIdx];
+    if (BARE_FILE_LOC_RE.test(fileLine)) {
+      const errLine = lines.slice(fileIdx + 1).find((line) => ERROR_HEAD_RE.test(line));
+      if (errLine) {
+        return flattenOneLine(`${fileLine}: ${errLine}`);
+      }
+    }
+    return flattenOneLine(fileLine);
+  }
+
+  const nonStack = lines.find((line) => !/^at\s/.test(line));
+  return flattenOneLine(nonStack ?? lines[0]);
+};
+
+export const oneLineError = (err: unknown): string => {
+  if (typeof err === "object" && err !== null && "errors" in err) {
+    const list = (err as EsbuildErrorLike).errors;
+    if (Array.isArray(list) && list.length > 0) {
+      const first = list[0];
+      const text = extractStderrLine(
+        typeof first?.text === "string" ? first.text : "build failed",
+        "build failed",
+      );
+      const loc = first?.location;
+      if (loc && typeof loc.file === "string" && loc.file.length > 0) {
+        const lineCol =
+          typeof loc.line === "number"
+            ? typeof loc.column === "number"
+              ? `:${loc.line}:${loc.column}`
+              : `:${loc.line}`
+            : "";
+        return flattenOneLine(`${loc.file}${lineCol}: ${text}`);
+      }
+      return text;
+    }
+  }
+  const raw = err instanceof Error ? err.message : String(err);
+  return extractStderrLine(raw);
+};
+
+export const runExportChild = (
+  projectDir: string,
+  opts?: ExportChildOptions | ((child: ChildProcess) => void),
+): Promise<{ film: FilmDoc; json: Buffer }> => {
+  const resolvedOpts: ExportChildOptions =
+    typeof opts === "function" ? { onSpawn: opts } : (opts ?? {});
+  const timeoutMs =
+    typeof resolvedOpts.timeoutMs === "number" &&
+    Number.isFinite(resolvedOpts.timeoutMs) &&
+    resolvedOpts.timeoutMs > 0
+      ? resolvedOpts.timeoutMs
+      : EXPORT_TIMEOUT_MS;
+  const spec = resolvedOpts.exportCommand
+    ? resolvedOpts.exportCommand(projectDir)
+    : {
+        command: process.execPath,
+        args: ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", reviewCli, "export", projectDir],
+      };
+
+  return new Promise((res, rej) => {
+    const child = spawn(spec.command, spec.args, {
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    resolvedOpts.onSpawn?.(child);
+
+    let settled = false;
+    let stderrBuf: Buffer = Buffer.alloc(0);
+
+    const finish = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+
+    const timer = setTimeout(() => {
+      killProcess(child);
+      try {
+        child.stderr?.destroy();
+      } catch {
+        // ignore
+      }
+      const msg = `the film export timed out after ${formatTimeoutSeconds(timeoutMs)}`;
+      finish(() => rej(new Error(msg)));
+    }, timeoutMs);
+
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
+      if (part.byteLength >= MAX_STDERR_BYTES) {
+        stderrBuf = part.subarray(part.byteLength - MAX_STDERR_BYTES);
+        return;
+      }
+      const combined = stderrBuf.byteLength === 0 ? part : Buffer.concat([stderrBuf, part]);
+      stderrBuf =
+        combined.byteLength > MAX_STDERR_BYTES
+          ? combined.subarray(combined.byteLength - MAX_STDERR_BYTES)
+          : combined;
+    });
+
+    child.on("error", (err) => {
+      finish(() => rej(err));
+    });
+
+    child.on("close", (code) => {
+      if (settled) return;
+      if (code !== 0) {
+        const stderrText = stderrBuf.toString("utf8");
+        const msg = extractStderrLine(stderrText, `review.mts export exited with code ${code}`);
+        finish(() => rej(new Error(msg)));
+        return;
+      }
+      try {
+        const outPath = resolve(projectDir, "review", "out", "film.json");
+        const json = readFileSync(outPath);
+        const film = JSON.parse(json.toString("utf8")) as FilmDoc;
+        finish(() => res({ film, json }));
+      } catch (err) {
+        finish(() => rej(err));
+      }
+    });
+  });
+};
+
+type FolderSlot = {
+  label: string;
+  dir: string;
+  recursive: boolean;
+  onChange: (filename: string | null) => void;
+  onRecover: () => void;
+  watcher: FSWatcher | null;
+  watching: boolean;
+  lost: boolean;
+  retryTimer: ReturnType<typeof setInterval> | null;
+};
+
+const readInitialFilmJson = (root: string, provided?: Buffer | null): Buffer | null => {
+  if (provided !== undefined) return provided;
+  const outPath = resolve(root, "review", "out", "film.json");
+  if (!existsSync(outPath)) return null;
+  try {
+    return readFileSync(outPath);
+  } catch {
+    return null;
+  }
+};
+
+export const watchProject = (
+  projectDir: string,
+  build: PageBuild,
+  emit: (e: ChangeEvent) => void,
+  testOpts?: WatchTestOptions,
+): { close: () => void } => {
+  const root = resolve(projectDir);
+  const srcDir = join(root, "src");
+  const publicDir = join(root, "public");
+  const toolsDir = join(root, "tools");
+  const toolsOutDir = join(toolsDir, "out");
+  const reviewOutDir = join(root, "review");
+
+  const reattachMs =
+    typeof testOpts?.reattachMs === "number" &&
+    Number.isFinite(testOpts.reattachMs) &&
+    testOpts.reattachMs > 0
+      ? testOpts.reattachMs
+      : REATTACH_MS;
+
+  const extraWatchers = new Set<FSWatcher>();
+  let closed = false;
+  let filmTimer: ReturnType<typeof setTimeout> | null = null;
+  let notesTimer: ReturnType<typeof setTimeout> | null = null;
+  let running = false;
+  let rerunQueued = false;
+  let activeChild: ChildProcess | null = null;
+
+  let lastFilmJson: Buffer | null = readInitialFilmJson(root, testOpts?.initialFilmJson);
+  let lastBundleHash: string | null = testOpts?.initialBundleHash ?? null;
+  let hadError = false;
+
+  let toolsWatcher: FSWatcher | null = null;
+  let watchingTools = false;
+
+  const safeEmit = (event: ChangeEvent): void => {
+    if (closed) return;
+    if (event.type === "error") {
+      hadError = true;
+    }
+    emit(event);
+  };
+
+  const scheduleNotes = (): void => {
+    if (closed) return;
+    if (notesTimer !== null) clearTimeout(notesTimer);
+    notesTimer = setTimeout(() => {
+      notesTimer = null;
+      safeEmit({ type: "notes" });
+    }, DEBOUNCE_MS);
+  };
+
+  const scheduleFilm = (): void => {
+    if (closed) return;
+    if (running) {
+      rerunQueued = true;
+      return;
+    }
+    if (filmTimer !== null) clearTimeout(filmTimer);
+    filmTimer = setTimeout(() => {
+      filmTimer = null;
+      void runFilmBuild();
+    }, DEBOUNCE_MS);
+  };
+
+  const runFilmBuild = async (): Promise<void> => {
+    if (closed || running) return;
+    running = true;
+    const started = performance.now();
+    try {
+      const [expRes, buildRes] = await Promise.allSettled([
+        runExportChild(root, {
+          timeoutMs: testOpts?.exportTimeoutMs,
+          exportCommand: testOpts?.exportCommand,
+          onSpawn: (child) => {
+            activeChild = child;
+            if (closed) {
+              killProcess(child);
+            }
+          },
+        }),
+        build.rebuild(),
+      ]);
+      activeChild = null;
+      if (closed) return;
+
+      if (expRes.status === "rejected") {
+        safeEmit({ type: "error", message: oneLineError(expRes.reason) });
+      } else if (buildRes.status === "rejected") {
+        safeEmit({ type: "error", message: oneLineError(buildRes.reason) });
+      } else {
+        const nextJson = expRes.value.json;
+        const nextHash = buildRes.value.hash;
+        const sameFilm = lastFilmJson !== null && nextJson.equals(lastFilmJson);
+        const sameBundle = lastBundleHash !== null && nextHash === lastBundleHash;
+        lastFilmJson = nextJson;
+        lastBundleHash = nextHash;
+
+        if (hadError || !sameFilm || !sameBundle) {
+          hadError = false;
+          safeEmit({
+            type: "film",
+            engineKey: expRes.value.film.engineKey,
+            bundleHash: nextHash,
+            ms: Math.round(performance.now() - started),
+          });
+        }
+      }
+    } finally {
+      activeChild = null;
+      running = false;
+      if (!closed && rerunQueued) {
+        rerunQueued = false;
+        scheduleFilm();
+      }
+    }
+  };
+
+  const closeWatcherSafe = (w: FSWatcher | null): void => {
+    if (!w) return;
+    extraWatchers.delete(w);
+    try {
+      w.close();
+    } catch {
+      // ignore close errors
+    }
+  };
+
+  const stopSlotRetry = (slot: FolderSlot): void => {
+    if (slot.retryTimer !== null) {
+      clearInterval(slot.retryTimer);
+      slot.retryTimer = null;
+    }
+  };
+
+  const detachSlot = (slot: FolderSlot): void => {
+    const prev = slot.watcher;
+    slot.watcher = null;
+    slot.watching = false;
+    closeWatcherSafe(prev);
+  };
+
+  const startSlotRetry = (slot: FolderSlot): void => {
+    if (closed || slot.retryTimer !== null) return;
+    slot.retryTimer = setInterval(() => {
+      if (closed) {
+        stopSlotRetry(slot);
+        return;
+      }
+      if (slot.watching) {
+        stopSlotRetry(slot);
+        return;
+      }
+      if (existsSync(slot.dir)) {
+        attachSlot(slot, true);
+      }
+    }, reattachMs);
+    slot.retryTimer.unref();
+  };
+
+  const markSlotLost = (slot: FolderSlot, emitError: boolean): void => {
+    if (closed) return;
+    detachSlot(slot);
+    if (!slot.lost) {
+      slot.lost = true;
+      if (emitError) {
+        safeEmit({
+          type: "error",
+          message: `stopped watching ${slot.label}: watching again when it is back`,
+        });
+      }
+    }
+    startSlotRetry(slot);
+  };
+
+  const attachSlot = (slot: FolderSlot, triggerRecover: boolean): boolean => {
+    if (closed || slot.watching || !existsSync(slot.dir)) return false;
+    try {
+      const w = watch(slot.dir, { recursive: slot.recursive }, (_eventType, filename) => {
+        if (closed || slot.watcher !== w) return;
+        const name =
+          typeof filename === "string"
+            ? filename
+            : filename !== null && filename !== undefined
+              ? String(filename)
+              : null;
+        // On Windows, deleting a watched folder can spin with "\\?\" device paths.
+        if (name && name.startsWith("\\\\?\\")) {
+          markSlotLost(slot, true);
+          return;
+        }
+        slot.onChange(name);
+      });
+      w.on("error", () => {
+        if (slot.watcher !== w) return;
+        markSlotLost(slot, true);
+      });
+      slot.watcher = w;
+      slot.watching = true;
+      stopSlotRetry(slot);
+      const wasLost = slot.lost;
+      slot.lost = false;
+      if (triggerRecover || wasLost) {
+        slot.onRecover();
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleSlotParentEvent = (slot: FolderSlot): void => {
+    if (closed) return;
+    const exists = existsSync(slot.dir);
+    if (slot.watching) {
+      if (!exists) {
+        markSlotLost(slot, true);
+      } else {
+        // Folder may have been replaced in place (e.g., rename away + new folder created).
+        detachSlot(slot);
+        attachSlot(slot, true);
+      }
+    } else if (exists) {
+      attachSlot(slot, true);
+    }
+  };
+
+  const srcSlot: FolderSlot = {
+    label: "src",
+    dir: srcDir,
+    recursive: true,
+    onChange: () => {
+      scheduleFilm();
+    },
+    onRecover: () => {
+      scheduleFilm();
+    },
+    watcher: null,
+    watching: false,
+    lost: false,
+    retryTimer: null,
+  };
+
+  const publicSlot: FolderSlot = {
+    label: "public",
+    dir: publicDir,
+    recursive: false,
+    onChange: (filename) => {
+      if (filename && SOUND_FILE_RE.test(basename(filename))) {
+        scheduleFilm();
+      }
+    },
+    onRecover: () => {
+      scheduleFilm();
+    },
+    watcher: null,
+    watching: false,
+    lost: false,
+    retryTimer: null,
+  };
+
+  const toolsOutSlot: FolderSlot = {
+    label: "tools/out",
+    dir: toolsOutDir,
+    recursive: false,
+    onChange: (filename) => {
+      if (sameName(filename, "timeline.json")) {
+        scheduleFilm();
+      }
+    },
+    onRecover: () => {
+      scheduleFilm();
+    },
+    watcher: null,
+    watching: false,
+    lost: false,
+    retryTimer: null,
+  };
+
+  const reviewSlot: FolderSlot = {
+    label: "review",
+    dir: reviewOutDir,
+    recursive: false,
+    onChange: (filename) => {
+      if (sameName(filename, "notes.json")) {
+        scheduleNotes();
+      }
+    },
+    onRecover: () => {
+      if (existsSync(join(reviewOutDir, "notes.json"))) {
+        scheduleNotes();
+      }
+    },
+    watcher: null,
+    watching: false,
+    lost: false,
+    retryTimer: null,
+  };
+
+  const slots = [srcSlot, publicSlot, toolsOutSlot, reviewSlot];
+
+  const attachToolsParentWatcher = (): void => {
+    if (closed || watchingTools || !existsSync(toolsDir)) return;
+    try {
+      const w = watch(toolsDir, { recursive: false }, (eventType, filename) => {
+        if (closed || toolsWatcher !== w) return;
+        const name =
+          typeof filename === "string"
+            ? filename
+            : filename !== null && filename !== undefined
+              ? String(filename)
+              : null;
+        if (name && name.startsWith("\\\\?\\")) {
+          watchingTools = false;
+          toolsWatcher = null;
+          closeWatcherSafe(w);
+          if (toolsOutSlot.watching && !existsSync(toolsOutDir)) {
+            markSlotLost(toolsOutSlot, true);
+          }
+          return;
+        }
+        if (eventType === "rename" && sameName(name, "out")) {
+          handleSlotParentEvent(toolsOutSlot);
+        }
+      });
+      w.on("error", () => {
+        if (toolsWatcher !== w) return;
+        watchingTools = false;
+        toolsWatcher = null;
+        closeWatcherSafe(w);
+      });
+      toolsWatcher = w;
+      watchingTools = true;
+      extraWatchers.add(w);
+    } catch {
+      // ignore
+    }
+  };
+
+  // Attach initial watchers for all four target folders.
+  attachSlot(srcSlot, false);
+  attachSlot(publicSlot, false);
+  attachToolsParentWatcher();
+  attachSlot(toolsOutSlot, false);
+  attachSlot(reviewSlot, false);
+
+  // Always watch top-level <project> (non-recursive) so renamed/deleted/late-appearing
+  // src, public, tools, and review folders are detected without watching node_modules, out,
+  // hyperframes, or review/out.
+  try {
+    const rootWatcher = watch(root, { recursive: false }, (eventType, filename) => {
+      if (closed) return;
+      const name =
+        typeof filename === "string"
+          ? filename
+          : filename !== null && filename !== undefined
+            ? String(filename)
+            : null;
+      if (eventType !== "rename") return;
+      if (sameName(name, "src")) {
+        handleSlotParentEvent(srcSlot);
+      } else if (sameName(name, "public")) {
+        handleSlotParentEvent(publicSlot);
+      } else if (sameName(name, "review")) {
+        handleSlotParentEvent(reviewSlot);
+      } else if (sameName(name, "tools")) {
+        if (!existsSync(toolsDir)) {
+          if (toolsWatcher) {
+            const prev = toolsWatcher;
+            toolsWatcher = null;
+            watchingTools = false;
+            closeWatcherSafe(prev);
+          }
+          if (toolsOutSlot.watching) {
+            markSlotLost(toolsOutSlot, true);
+          }
+        } else {
+          if (toolsWatcher) {
+            const prev = toolsWatcher;
+            toolsWatcher = null;
+            watchingTools = false;
+            closeWatcherSafe(prev);
+          }
+          attachToolsParentWatcher();
+          handleSlotParentEvent(toolsOutSlot);
+        }
+      }
+    });
+    rootWatcher.on("error", () => {
+      closeWatcherSafe(rootWatcher);
+    });
+    extraWatchers.add(rootWatcher);
+  } catch {
+    // ignore
+  }
+
+  return {
+    close: (): void => {
+      if (closed) return;
+      closed = true;
+      if (filmTimer !== null) {
+        clearTimeout(filmTimer);
+        filmTimer = null;
+      }
+      if (notesTimer !== null) {
+        clearTimeout(notesTimer);
+        notesTimer = null;
+      }
+      if (activeChild) {
+        killProcess(activeChild);
+        activeChild = null;
+      }
+      for (const slot of slots) {
+        stopSlotRetry(slot);
+        detachSlot(slot);
+      }
+      if (toolsWatcher) {
+        const prev = toolsWatcher;
+        toolsWatcher = null;
+        watchingTools = false;
+        closeWatcherSafe(prev);
+      }
+      for (const w of Array.from(extraWatchers)) {
+        closeWatcherSafe(w);
+      }
+      extraWatchers.clear();
+    },
+  };
+};

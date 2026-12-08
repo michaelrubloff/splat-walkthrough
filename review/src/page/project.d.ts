@@ -1,0 +1,159 @@
+declare module "@project/phone.ts" {
+  import type * as THREE from "three";
+  import type { WebGPURenderer } from "three/webgpu";
+  import type { Background } from "../film-types.ts";
+  import type {
+    FilmDef,
+    FrameInputs,
+    FxDef,
+    GpuInfo,
+    PhoneCam,
+    SceneFrame,
+  } from "../../../core/src/track.ts";
+
+  export const ENGINE_KIND: "radix" | undefined;
+  export type Mode = "final" | "meter";
+
+  export type EngineDebug = {
+    maxSh?: number;
+    clear?: number;
+    noDof?: boolean;
+    minAlpha?: number;
+    noGlow?: boolean;
+    noFx?: boolean;
+    sortTries?: number;
+    sortBits?: 24 | 32;
+  };
+
+  export type EngineOptions = {
+    width: number;
+    height: number;
+    host: HTMLElement;
+    plyUrl: string;
+    scene: SceneFrame;
+    cam: PhoneCam;
+    debug?: EngineDebug;
+    background?: Background;
+    film?: FilmDef;
+    fx?: FxDef;
+    fileUrl?: (file: string) => string;
+    beforeSortUpdate?: (spark: unknown) => void;
+    onWebGl?: (info: { renderer: string; software: boolean }) => void;
+    onGpu?: (info: GpuInfo) => void;
+  };
+
+  export type SparkEngine = {
+    renderer: THREE.WebGLRenderer;
+    glRenderer: string;
+    softwareGpu: boolean;
+    spark: {
+      update: (o: { scene: THREE.Scene; camera: THREE.Camera }) => Promise<unknown>;
+      sorting?: boolean;
+      sortDirty?: boolean;
+      dispose?: () => void;
+    };
+    scene: THREE.Scene;
+    refCam: THREE.PerspectiveCamera;
+    rtRef?: THREE.WebGLRenderTarget;
+    rtA?: THREE.WebGLRenderTarget;
+    passA?: { scene: THREE.Scene; mat: THREE.ShaderMaterial };
+    passB?: { scene: THREE.Scene; mat: THREE.ShaderMaterial };
+    cam: PhoneCam;
+    clear: number;
+    noDof: boolean;
+    sortTries?: number;
+    beforeSortUpdate?: (spark: unknown) => void;
+    sortGaveUp: number;
+    layers?: unknown[][];
+    film?: FilmDef;
+    portals?: { dispose?: () => void; behindRenderer?: { dispose?: () => void } };
+    skyQuad?: (cam: THREE.PerspectiveCamera, sky: { top: THREE.Color; low: THREE.Color }) => void;
+    bgSky?: { top: THREE.Color; low: THREE.Color };
+  };
+
+  export type RadixSkyQuad = ((
+    cam: THREE.Camera,
+    sky: { top: THREE.Color; low: THREE.Color },
+  ) => void) & {
+    dispose?: () => void;
+  };
+
+  export type RadixEngine = {
+    renderer: WebGPURenderer;
+    gpu: GpuInfo;
+    scene: THREE.Scene;
+    refCam: THREE.PerspectiveCamera;
+    rtRef: THREE.RenderTarget;
+    rtA: THREE.RenderTarget;
+    cam: PhoneCam;
+    clear: number;
+    noDof: boolean;
+    layers: unknown[][];
+    film?: FilmDef;
+    bgSky?: { top: THREE.Color; low: THREE.Color };
+    skyDay?: { top: THREE.Color; low: THREE.Color };
+    skyQuad?: RadixSkyQuad;
+  };
+
+  export type Engine = SparkEngine | RadixEngine;
+
+  export const createEngine: ((o: EngineOptions) => Promise<Engine>) | undefined;
+  export const getEngine: (o: EngineOptions) => Promise<Engine>;
+  export const renderFrame: (
+    e: Engine,
+    inp: FrameInputs,
+    mode: Mode,
+    pupilOverride?: number,
+  ) => Promise<void>;
+  export const drawPlace:
+    | ((e: RadixEngine, camera: THREE.Camera, place?: number) => Promise<void>)
+    | undefined;
+  export const pickCapture:
+    | ((
+        e: RadixEngine,
+        origin: THREE.Vector3,
+        dir: THREE.Vector3,
+        place?: number,
+      ) => { point: THREE.Vector3; distance: number } | null)
+    | undefined;
+  export const disposeEngine: ((e: RadixEngine) => void) | undefined;
+}
+
+declare module "@project/gfxItems.ts" {
+  export const GFX: { items: unknown[] };
+}
+
+declare module "@project/gfx.ts" {
+  import type { Engine } from "@project/phone.ts";
+
+  export type Gfx = {
+    update: (t: number) => void;
+    setVisible: (v: boolean) => void;
+    objects: unknown[];
+  };
+
+  export const buildGfx: (e: Engine, cfg: { items: unknown[] }) => Promise<Gfx>;
+}
+
+declare module "@project/fxlib.ts" {
+  import type * as THREE from "three";
+
+  export const createSkyQuad:
+    | ((
+        renderer: THREE.WebGLRenderer,
+      ) => (cam: THREE.PerspectiveCamera, sky: { top: THREE.Color; low: THREE.Color }) => void)
+    | undefined;
+}
+
+declare module "@project/glow.tsl.ts" {
+  import type * as THREE from "three";
+  import type { WebGPURenderer } from "three/webgpu";
+
+  export const createSkyQuad:
+    | ((
+        renderer: WebGPURenderer,
+      ) => ((cam: THREE.Camera, sky: { top: THREE.Color; low: THREE.Color }) => void) & {
+        dispose: () => void;
+      })
+    | undefined;
+}

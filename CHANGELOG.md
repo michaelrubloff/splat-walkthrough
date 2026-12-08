@@ -8,6 +8,15 @@ a film that already exists.
 To update: `git pull` in the skill folder. Your own lessons and project record are in files this repository never
 ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they do not conflict.
 
+## Unreleased
+
+- Review window, **Render** button: starts the engine's own preview, 1080p final or native 4K render from the window. Each choice shows its frame size, the file it will write, the expected time, the GPU memory, system memory and disk it needs, and a verdict for this computer (ready, tight, not enough, could not check). The window frees its copy of the scan first, shows progress and time left, and can cancel. Times come from renders already timed on the computer (`review/out/render-history.json`) and from a rule of thumb before that. Measured on an 8.6 million splat scan: a 879-frame preview estimated at 1 to 7 minutes took 2 min 50 s, and its GPU memory estimated at 1.2 GB peaked at 1.4 GB. See `review/README.md` ("Render").
+- Review window, **Library** tab: a reference of every effect, graphic inside the scan, portal, way of moving and background the skill has, with settings, defaults read from the code, an example to paste and where the open film uses each one. A project's own timeline rows (`src/reviewMarks.ts`) are listed under "This film". It places nothing and writes no file. See `review/README.md` ("Library").
+- Review window: the top bar shows the film's aspect ratio and the size of its final render next to the size the window draws at.
+- Film background (`BACKGROUND` in `src/blocking.ts`): flat RGB color (`{ color: [r, g, b] }`) or zenith-to-horizon sky gradient (`{ sky: { top, low } }`) drawn behind empty scan areas (`null` = black), checked by `scripts/fxcheck.mts` (channels 0 to 1, no overlap with a `night` effect's `sky`). Remotion and HyperFrames draw both kinds; PlayCanvas draws flat colors only. The review window flips swatches, custom colors and skies without reloading (`B` flips the last two), saves back to `src/blocking.ts` with **Use for this film**, and pins a `background:` note with **Note it**. See `SKILL.md` ("The background") and `[background]`.
+- Glide mode (`MOVE = "glide"` and `GLIDE = { speed, height, ease }` in `src/blocking.ts`): constant-speed camera motion at a fixed height above a smoothed floor, with zero roll, pass-through middle waypoints, no footsteps in `tools/audio.py`, a check (`node scripts/glidecheck.mts`), and display in the review window header and timeline. See `SKILL.md` ("Glide: one constant speed") and `[glide]`.
+- Review window: an interactive browser preview for any project's walk, timeline, sound, live reload and pinned notes (`node <skill>/review/review.mts <project>`). Install its packages with `tools/setup.py --review` and check status with `tools/check_env.py`; see `review/README.md`. Measured on a 5 million splat scan: 30 frames a second at 640x360, a paused frame equal to its render, and a walk change shown in about 0.6 s (`lessons/engines.md`, `[review-window]`).
+
 ## 1.0.0 (first public release)
 
 - Three engines: Remotion, HyperFrames and PlayCanvas, on Windows and macOS.

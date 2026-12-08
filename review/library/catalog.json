@@ -1,0 +1,340 @@
+{
+  "groups": {
+    "Effects": {
+      "lesson": "lessons/effects.md"
+    },
+    "Graphics": {
+      "lesson": "lessons/graphics.md",
+      "exampleNote": "Measure positions and sizes in your scan. In src/gfxItems.ts, import { $Graphic } from \"./blocking.ts\" and add $Graphic to GFX.items."
+    },
+    "Portals": {
+      "lesson": "lessons/places.md",
+      "exampleNote": "Define the two places and the portal in src/scene.json first. PORTAL_LOOK sets the look for all rings. Set it to null for a bare disc."
+    },
+    "Movement": {
+      "lesson": "lessons/walk.md"
+    },
+    "Backgrounds": {
+      "lesson": "lessons/review.md"
+    }
+  },
+  "shared": {
+    "Effects": {
+      "kind": "Selects the effect.",
+      "place": "Chooses a place by name or index. Zero is the first place.",
+      "at": "Starts the cue in film seconds or at a stop's arrival or departure plus an offset in seconds.",
+      "from": "Sets the origin in meters as [u, v, height above the place's floor datum].",
+      "dir": "Sets the horizontal direction as [du, dv] in the place's room frame.",
+      "speed": "Sets the speed of the advancing front in meters per second.",
+      "FX_LOOK.glow": "Sets the film's effect bloom strength. A portal look takes precedence.",
+      "FX_LOOK.glowKey": "Sets the brightness threshold for effect bloom. White is 1."
+    },
+    "Graphics": {
+      "kind": "Selects the graphic.",
+      "name": "Names the item in reports and the film timeline.",
+      "t0": "Starts the animation at this time in film seconds.",
+      "until": "Removes the item at this time in film seconds. Omit it to keep the item.",
+      "faceToward": "Turns the face toward this room position in meters, where the viewer will read it.",
+      "w": "Sets the plate width in meters.",
+      "h": "Sets the plate height in meters.",
+      "text": "Sets the words on the plate.",
+      "from": "Sets the starting position in room coordinates, in meters.",
+      "to": "Sets the other end in room coordinates, in meters.",
+      "GFX.light.exposure": "Multiplies the graphic's colors to match the light in the scan.",
+      "GFX.light.wb": "Adjusts the red, green, and blue gains of the graphic.",
+      "GFX.textured": "Adds grain and wear to painted faces.",
+      "GFX.fonts.head": "Sets the heading font family.",
+      "GFX.fonts.body": "Sets the body font family.",
+      "GFX.fonts.headWeight": "Sets the heading font weight.",
+      "GFX.fonts.bodyWeight": "Sets the body font weight.",
+      "GFX.colors.plate": "Sets the plate color.",
+      "GFX.colors.accent": "Sets the accent color.",
+      "GFX.colors.ink": "Sets the main lettering color.",
+      "GFX.colors.inkDim": "Sets the secondary lettering color."
+    },
+    "Movement": {
+      "MOVE": "Selects how the lens travels along the route.",
+      "PATH[].u": "Places a waypoint along the room's U axis in meters.",
+      "PATH[].v": "Places a waypoint along the room's V axis in meters."
+    },
+    "Backgrounds": {
+      "BACKGROUND": "Selects what fills gaps in the capture. The starter uses black. Leave BACKGROUND set to null when the night effect supplies its own sky. PlayCanvas supports only a flat background color."
+    }
+  },
+  "entries": [
+    {
+      "group": "Effects",
+      "id": "dissolve",
+      "name": "Dissolve",
+      "description": "A wave spreads from a point and breaks the scan into drifting dust. A return cue lets the scene form again.",
+      "settings": {
+        "reach": "Limits the radius of the wave in meters.",
+        "back": "Starts the return. Omit it to leave the dust in place of the scene.",
+        "above": "Limits the effect to splats above this height in meters, with a soft transition.",
+        "edge": "Controls the bright rim at the front. Zero removes the highlight and 1 gives it full strength."
+      },
+      "example": "// Add to EFFECTS in src/blocking.ts.\n{ kind: \"dissolve\", at: 2, from: [2, 0, 3], speed: 4, reach: 12, back: 7 },"
+    },
+    {
+      "group": "Effects",
+      "id": "scan",
+      "name": "Scan wave",
+      "description": "A moving wall of light reveals the scan as colored points. The surfaces return behind the band.",
+      "settings": {
+        "depth": "Sets the depth of the point band behind the light in meters.",
+        "reach": "Sets how far the front travels before fading, in meters.",
+        "colors": "Sets two RGB colors for bands that vary with height and time.",
+        "colours": "Older spelling of colors. Use colors for new cues."
+      },
+      "example": "// Add to EFFECTS in src/blocking.ts.\n{ kind: \"scan\", at: 2, from: [0, 0, 0], dir: [1, 0], speed: 5, depth: 6 },"
+    },
+    {
+      "group": "Effects",
+      "id": "night",
+      "name": "Night",
+      "description": "The scan fades into blue-black night. You can light selected surfaces, add stars, and change the sky.",
+      "settings": {
+        "FX_LOOK.glow": "Sets the bloom strength when pick or stars is present. A portal look takes precedence.",
+        "FX_LOOK.glowKey": "Sets the bloom threshold when pick or stars is present. White is 1.",
+        "fall": "Sets the fade to night in seconds.",
+        "dawn": "Starts the return to daylight. Omit it to keep the scene dark.",
+        "rise": "Sets the return to daylight in seconds.",
+        "pick": "Selects splats to light at night. Omit this group to leave the lights off.",
+        "pick.rgb": "Selects a captured color by its relative RGB channel strengths.",
+        "pick.tol": "Widens the range of matching colors as the value increases.",
+        "pick.above": "Excludes matching splats below this height above the place's floor.",
+        "pick.at": "Centers the spill light and the optional selection plane at [u, v, height] in meters.",
+        "pick.facing": "Sets the horizontal normal [du, dv] of the selection plane.",
+        "pick.half": "Sets the allowed distance from either side of that plane in meters.",
+        "pick.lit": "Sets the hue of the light and its spill.",
+        "pick.gain": "Sets the brightness of the selected light relative to the glow threshold.",
+        "pick.reach": "Sets the distance scale of the light spill in meters.",
+        "stars": "Adds a dome of stars around the lens.",
+        "stars.count": "Sets the number of stars.",
+        "stars.radius": "Places the stars this many meters from the lens.",
+        "sky": "Draws a sky behind the scan for the whole film.",
+        "sky.day": "Sets the daytime RGB colors at the zenith and horizon, in that order.",
+        "sky.night": "Sets the nighttime RGB colors at the zenith and horizon, in that order."
+      },
+      "example": "// Add to EFFECTS in src/blocking.ts.\n{ kind: \"night\", at: 2, fall: 2, stars: { count: 2500, radius: 100 } },"
+    },
+    {
+      "group": "Effects",
+      "id": "snow",
+      "name": "Snow",
+      "description": "Flakes fall around the lens and snow collects in patches on horizontal surfaces. Haze softens the view into the distance.",
+      "settings": {
+        "grow": "Sets the buildup time in seconds.",
+        "melt": "Starts the thaw. Omit it to keep the snow.",
+        "meltS": "Sets the thaw time in seconds.",
+        "fog": "Sets the strength of distance haze per meter.",
+        "flakes": "Sets the number of falling flakes. Zero leaves the surface treatment and haze.",
+        "box": "Sets the flake volume in meters as [width, height, depth]. It follows the lens horizontally."
+      },
+      "example": "// Add to EFFECTS in src/blocking.ts.\n{ kind: \"snow\", at: 1, grow: 4 },"
+    },
+    {
+      "group": "Effects",
+      "id": "unroll",
+      "name": "Unroll",
+      "description": "The scene ahead starts twisted and thinned out. A traveling front unwinds it into place.",
+      "settings": {
+        "from": "Places a point on the twist axis at [u, v, height] in meters.",
+        "lead": "Sets how far ahead of the origin the front starts, in meters.",
+        "zone": "Sets the depth of the transition from settled to twisted splats in meters.",
+        "twist": "Sets the twist angle in radians, with variation between splats.",
+        "reach": "Sets the distance along the axis at which the remaining twist starts fading."
+      },
+      "example": "// Add to EFFECTS in src/blocking.ts.\n{ kind: \"unroll\", at: 1, from: [0, 0, 1.4], dir: [1, 0], speed: 5 },"
+    },
+    {
+      "group": "Effects",
+      "id": "ripple",
+      "name": "Ripple",
+      "description": "A ring travels across the scan, lifting and shifting the floor, walls, and ceiling as it passes.",
+      "settings": {
+        "from": "Centers the rings at this point's horizontal position. Supply [u, v, y] in meters.",
+        "amp": "Sets the displacement scale in meters.",
+        "wave": "Sets the distance between wave crests in meters.",
+        "life": "Sets the wave lifetime before its final fade, in seconds."
+      },
+      "example": "// Add to EFFECTS in src/blocking.ts.\n{ kind: \"ripple\", at: 2, from: [2, 0, 0], speed: 3, amp: 0.2, wave: 2, life: 3 },"
+    },
+    {
+      "group": "Graphics",
+      "id": "sign",
+      "name": "Hanging sign",
+      "description": "Two rods descend from an overhead surface. A sign swings down and its letters rise into place.",
+      "settings": {
+        "at": "Places the middle of the plate's top edge at room coordinates u and v and world height y.",
+        "hangTo": "Sets the measured world height of the overhead surface in meters."
+      },
+      "example": "export const signGraphic = {\n  kind: \"sign\", name: \"Hanging sign\", t0: 2,\n  faceToward: { u: 0, v: 4 }, at: { u: 0, v: 0, y: 2.6 },\n  w: 2, h: 0.6, text: \"Exit\", hangTo: 3.2,\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
+    },
+    {
+      "group": "Graphics",
+      "id": "label",
+      "name": "Label",
+      "description": "A plate names an object in the scan. Pin it to the object with a rod or stand it on a post.",
+      "settings": {
+        "at": "Places the center of the plate at room coordinates u and v and world height y.",
+        "sub": "Sets an optional second line in smaller type.",
+        "anchor": "Pins the rod to a point on the object's surface. Supply an anchor or a post.",
+        "attach": "Sets the rod attachment as a fraction of the plate width from the left.",
+        "post": "Stands the plate on a post. Set floor to the measured world height under it."
+      },
+      "example": "export const labelGraphic = {\n  kind: \"label\", name: \"Label\", t0: 2,\n  faceToward: { u: 0, v: 4 }, at: { u: 1, v: 0, y: 1.2 },\n  w: 1.4, h: 0.5, text: \"Column\", post: { floor: 0 },\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
+    },
+    {
+      "group": "Graphics",
+      "id": "dimension",
+      "name": "Measured height",
+      "description": "A banded pole extends between two measured heights. Its plate counts up to the difference in meters and can also show feet.",
+      "settings": {
+        "at": "Places the pole at this room position in meters.",
+        "ground": "Sets the measured world height at the foot of the pole.",
+        "top": "Sets the measured world height at the top of the pole.",
+        "caption": "Names the measurement on the plate.",
+        "feet": "Adds the value in feet.",
+        "plate": "Sets the center height above ground (y), width (w), and height (h) in meters. The default uses H, the height in meters found by subtracting ground from top."
+      },
+      "example": "export const dimensionGraphic = {\n  kind: \"dimension\", name: \"Measured height\", t0: 2,\n  faceToward: { u: 0, v: 4 }, at: { u: 2, v: 0 },\n  ground: 0.1, top: 3.1, caption: \"Clear height\", feet: true,\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
+    },
+    {
+      "group": "Graphics",
+      "id": "title",
+      "name": "Standing title",
+      "description": "Large letters rise from the ground one by one. The lettering can face any point you choose in the room.",
+      "settings": {
+        "at": "Centers the lettering at this room position in meters.",
+        "base": "Sets the measured world height of the ground under the letters.",
+        "lines": "Sets one string per line of lettering.",
+        "cap": "Sets the capital letter height in meters.",
+        "gap": "Sets the vertical gap between lines in meters."
+      },
+      "example": "export const titleGraphic = {\n  kind: \"title\", name: \"Standing title\", t0: 2,\n  faceToward: { u: 0, v: 4 }, at: { u: 0, v: 0 },\n  base: 0, lines: [\"Arrival\"], cap: 0.65,\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
+    },
+    {
+      "group": "Graphics",
+      "id": "route",
+      "name": "Route ribbon",
+      "description": "A ribbon draws itself along sampled ground and ends in an arrow. Chevrons move along the ribbon.",
+      "settings": {
+        "step": "Sets the spacing between ground samples in meters.",
+        "h": "Gives the measured world ground heights from the starting point onward, one per sample.",
+        "s0": "Starts the ribbon this many meters along the line.",
+        "width": "Sets the ribbon width in meters.",
+        "arrowLen": "Sets the arrowhead length in meters, capped at half the line length.",
+        "arrowW": "Sets the arrowhead width in meters.",
+        "draw": "Sets the drawing time in seconds.",
+        "flow": "Sets the chevron speed in meters per second."
+      },
+      "example": "export const routeGraphic = {\n  kind: \"route\", name: \"Route ribbon\", t0: 2,\n  from: { u: 0, v: 0 }, to: { u: 4, v: 0 }, step: 1,\n  h: [0, 0.02, 0.03, 0.04, 0.05], width: 0.6, arrowW: 1.2,\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
+    },
+    {
+      "group": "Graphics",
+      "id": "ticker",
+      "name": "LED ticker",
+      "description": "A band of LEDs powers on in sections and scrolls a message from right to left.",
+      "settings": {
+        "y": "Sets the world height of the center of the LEDs in meters.",
+        "message": "Sets the scrolling text. Use {X} for a marked character and * for a separator.",
+        "bullets": "Sets background (bg) and letter (fg) hex colors for each marked character.",
+        "color": "Sets the main LED color in hex.",
+        "pitch": "Sets the distance between LEDs in meters.",
+        "rows": "Sets the height in LED rows. Use at least seven, or nine for discs.",
+        "module": "Sets the number of columns in each power-on section.",
+        "scroll": "Sets the scrolling speed in LED columns per second.",
+        "rods": "Set toY to the world height where the rods attach. Set every to the spacing between rods in meters."
+      },
+      "example": "export const tickerGraphic = {\n  kind: \"ticker\", name: \"LED ticker\", t0: 2,\n  faceToward: { u: 0, v: 4 }, from: { u: -3, v: 0 },\n  to: { u: 3, v: 0 }, y: 2.4, message: \"MAIN HALL * \",\n  rods: { toY: 3, every: 2 },\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
+    },
+    {
+      "group": "Portals",
+      "id": "portal",
+      "name": "Portal",
+      "description": "An opening shows another scanned place through the ring. Passing through the open disc takes the lens into that place.",
+      "settings": {
+        "scene.from": "Names or indexes the place the viewer approaches from.",
+        "scene.to": "Names or indexes the connected place.",
+        "scene.center": "Sets the center height above the local floor in meters.",
+        "scene.radius": "Sets the fully open radius in meters.",
+        "scene.entry": "Places the entry at [u, v]. The direction face points toward the approaching viewer.",
+        "scene.exit": "Places the exit at [u, v]. The direction see points into the destination.",
+        "ignite": "Starts opening the disc. Use film seconds or a stop anchor with a time offset.",
+        "openS": "Sets the opening time in seconds.",
+        "close": "Starts closing the disc. Use film seconds or a stop anchor with a time offset.",
+        "closeS": "Sets the closing time in seconds.",
+        "PORTAL_LOOK.ring": "Sets the number of hot points on the ring.",
+        "PORTAL_LOOK.sparks": "Sets the number of sparks thrown from the rim.",
+        "PORTAL_LOOK.trail": "Sets the number of points in each spark trail.",
+        "PORTAL_LOOK.haze": "Sets the number of soft haze blobs.",
+        "PORTAL_LOOK.hazeRgb": "Sets the haze color in RGB.",
+        "PORTAL_LOOK.spin": "Sets the rotation speed in radians per second.",
+        "PORTAL_LOOK.ember": "Sets the hot, middle, and fading ember colors in RGB.",
+        "PORTAL_LOOK.emberGain": "Sets the brightness scale for ember colors above white.",
+        "PORTAL_LOOK.glow": "Sets the bloom strength.",
+        "PORTAL_LOOK.glowKey": "Sets the brightness threshold for bloom. White is 1.",
+        "PORTAL_LOOK.light": "Sets the strength of the ring's light on nearby surfaces.",
+        "PORTAL_LOOK.lightTint": "Sets the RGB multiplier and added RGB light for nearby surfaces.",
+        "PORTAL_LOOK.peel": "Pulls the starting place's splats seen through the opening disc onto its surface, where they burn away."
+      },
+      "example": "// Add to PORTAL_KEYS in the same order as the portals in scene.json.\n{ ignite: 1, openS: 2, close: 7, closeS: 1 },"
+    },
+    {
+      "group": "Movement",
+      "id": "walk",
+      "name": "Walk",
+      "description": "A person follows the route with footsteps, hand motion, and stops. The first and last waypoints must be stops.",
+      "settings": {
+        "PATH[].dwell": "Sets the stop length in seconds. Omit it on waypoints the walker passes through.",
+        "PATH[].speed": "Sets the speed in meters per second on the leg arriving at the waypoint.",
+        "BASE_SPEED": "Sets the walking speed for legs without their own speed."
+      },
+      "example": "// Replace the MOVE line in src/blocking.ts.\nexport const MOVE: Move = \"walk\";"
+    },
+    {
+      "group": "Movement",
+      "id": "glide",
+      "name": "Glide",
+      "description": "The lens follows the route at a set speed and height without footsteps or hand motion. It can hold at either end and ease into and out of motion.",
+      "settings": {
+        "PATH[].dwell": "Sets an endpoint hold in seconds. A glide passes through intermediate waypoints.",
+        "GLIDE.speed": "Sets the cruising speed along the lens path in meters per second.",
+        "GLIDE.height": "Sets the lens height above the smoothed floor in meters.",
+        "GLIDE.ease": "Sets the requested ramp time at each end in seconds. Zero gives an immediate start and stop."
+      },
+      "example": "// Replace the MOVE and GLIDE lines in src/blocking.ts.\nexport const MOVE: Move = \"glide\";\nexport const GLIDE: Glide = { speed: 0.8, height: 1.5, ease: 0 };",
+      "lesson": "lessons/review.md"
+    },
+    {
+      "group": "Backgrounds",
+      "id": "black",
+      "name": "Black background",
+      "description": "Leaves the space behind the scan black wherever no capture or sky covers it.",
+      "settings": {},
+      "example": "// Replace the BACKGROUND line in src/blocking.ts.\nexport const BACKGROUND: Background | null = null;"
+    },
+    {
+      "group": "Backgrounds",
+      "id": "color",
+      "name": "Solid color",
+      "description": "Fills gaps behind the scan with one color.",
+      "settings": {
+        "color": "Sets red, green, and blue in that order, each from 0 to 1."
+      },
+      "example": "// Replace the BACKGROUND line in src/blocking.ts.\nexport const BACKGROUND: Background | null = { color: [0.14, 0.18, 0.24] };"
+    },
+    {
+      "group": "Backgrounds",
+      "id": "sky",
+      "name": "Sky gradient",
+      "description": "Blends a horizon color into an overhead color behind the scan. The gradient follows the viewing direction as the lens tilts.",
+      "settings": {
+        "sky.top": "Sets the overhead RGB color, with channels from 0 to 1.",
+        "sky.low": "Sets the horizon RGB color, with channels from 0 to 1. The sky darkens below the horizon."
+      },
+      "example": "// Replace the BACKGROUND line in src/blocking.ts.\nexport const BACKGROUND: Background | null = {\n  sky: { top: [0.18, 0.36, 0.65], low: [0.8, 0.86, 0.9] },\n};"
+    }
+  ]
+}

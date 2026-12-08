@@ -68,6 +68,8 @@ and the topic files are replaced by updates.
 - [option-values] A tool's option value is not a positional argument.
 - [shared-skill] Other sessions may be working in the skill.
 - [multi-film] Several films from one capture: the shared files stay identical.
+- [glide] A glide holds one speed along the lens path, skips footsteps, and should not double back at a hairpin.
+- [background] Choose a film's background once, inspect it against holes in the review window, and meter exposure again after changing it.
 
 ### `lessons/rendering.md`: rendering, color and capture artifacts
 - [colorspace] Remotion 4 renders untagged BT.601 by default.
@@ -153,6 +155,7 @@ and the topic files are replaced by updates.
 - [win-prio] On Windows, keep the render's browser out of background scheduling.
 - [rm-gpu] Stop a Remotion render when headless Chrome falls back to a software renderer.
 - [rm-sort] Stop a Remotion render on any frame whose splat sort did not settle.
+- [review-window] The review window plays with an older sort and is exact when paused; judge it against a render before trusting it for a new kind of film.
 
 ### `lessons/hyperframes.md`: the HyperFrames engine
 - [hf-timers] HyperFrames freezes the page's timers and clock during a render; Spark's sort needs real ones.

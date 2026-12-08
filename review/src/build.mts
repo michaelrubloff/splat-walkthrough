@@ -1,0 +1,261 @@
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, resolve } from "node:path";
+import { context, type Plugin } from "esbuild";
+
+export type PageBuild = {
+  rebuild: () => Promise<{ hash: string; js: Uint8Array }>;
+  dispose: () => Promise<void>;
+};
+
+type ResolvedPkg = { entry: string; root: string };
+
+const reviewDir = resolve(import.meta.dirname, "..");
+const entryFile = resolve(import.meta.dirname, "page", "main.ts");
+const coreSrcDir = resolve(reviewDir, "..", "core", "src");
+
+const safeRealpath = (p: string): string => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
+};
+
+type PkgJson = {
+  name?: unknown;
+  main?: unknown;
+  module?: unknown;
+  exports?: Record<string, unknown>;
+};
+
+const readPkgJson = (pkgJsonPath: string): PkgJson | null => {
+  try {
+    return JSON.parse(readFileSync(pkgJsonPath, "utf8")) as PkgJson;
+  } catch {
+    return null;
+  }
+};
+
+const exportTarget = (entry: unknown): string | undefined => {
+  if (typeof entry === "string") return entry;
+  if (entry && typeof entry === "object") {
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec.import === "string") return rec.import;
+    if (typeof rec.default === "string") return rec.default;
+  }
+  return undefined;
+};
+
+const resolveExportPath = (pkgRoot: string, subpath: string, fallbackRel: string): string => {
+  const pkg = readPkgJson(resolve(pkgRoot, "package.json"));
+  const rel = exportTarget(pkg?.exports?.[subpath]) ?? fallbackRel;
+  return safeRealpath(resolve(pkgRoot, rel));
+};
+
+const findPackageRoot = (pkgName: string, fromDir: string): { root: string; resolved?: string } | null => {
+  const req = createRequire(resolve(fromDir, "package.json"));
+
+  // First try Node's resolver for packages with a CJS or default export.
+  try {
+    const resolved = req.resolve(pkgName);
+    let cur = dirname(resolved);
+    while (true) {
+      const pkgJsonPath = resolve(cur, "package.json");
+      if (existsSync(pkgJsonPath) && readPkgJson(pkgJsonPath)?.name === pkgName) {
+        return { root: safeRealpath(cur), resolved: safeRealpath(resolved) };
+      }
+      const parent = dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+    return { root: safeRealpath(dirname(resolved)), resolved: safeRealpath(resolved) };
+  } catch {
+    // ESM-only packages without a require condition (such as @sparkjsdev/radix) fail req.resolve(pkgName).
+  }
+
+  try {
+    const pkgJsonPath = req.resolve(`${pkgName}/package.json`);
+    return { root: safeRealpath(dirname(pkgJsonPath)) };
+  } catch {
+    // Fall through to manual node_modules walk.
+  }
+
+  let dir = resolve(fromDir);
+  while (true) {
+    const pkgDir = resolve(dir, "node_modules", pkgName);
+    const pkgJsonPath = resolve(pkgDir, "package.json");
+    if (existsSync(pkgJsonPath) && readPkgJson(pkgJsonPath)?.name === pkgName) {
+      return { root: safeRealpath(pkgDir) };
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+};
+
+const resolvePackageEsm = (pkgName: string, fromDir: string): ResolvedPkg | null => {
+  const found = findPackageRoot(pkgName, fromDir);
+  if (!found) return null;
+  const pkg = readPkgJson(resolve(found.root, "package.json"));
+  const esmRel =
+    exportTarget(pkg?.exports?.["."]) ??
+    (typeof pkg?.module === "string" ? pkg.module : undefined) ??
+    (typeof pkg?.main === "string" ? pkg.main : undefined);
+  if (esmRel) {
+    const candidate = resolve(found.root, esmRel);
+    if (existsSync(candidate)) {
+      return { entry: safeRealpath(candidate), root: found.root };
+    }
+  }
+  if (found.resolved) {
+    return { entry: found.resolved, root: found.root };
+  }
+  return null;
+};
+
+const resolvePreferredPackage = (pkgName: string, projectDir: string): ResolvedPkg => {
+  const fromProject = resolvePackageEsm(pkgName, projectDir);
+  if (fromProject) return fromProject;
+  const fromReview = resolvePackageEsm(pkgName, reviewDir);
+  if (fromReview) return fromReview;
+  throw new Error(`could not resolve ${pkgName} from ${projectDir} or ${reviewDir}`);
+};
+
+const resolvePhonePath = (projectSrc: string): { path: string; fromCore: boolean } => {
+  const projectPhone = resolve(projectSrc, "phone.ts");
+  if (existsSync(projectPhone)) return { path: projectPhone, fromCore: false };
+  const corePhone = resolve(coreSrcDir, "phone.ts");
+  if (existsSync(corePhone)) return { path: corePhone, fromCore: true };
+  return { path: projectPhone, fromCore: false };
+};
+
+const isRadixPhoneFile = (phonePath: string): boolean => {
+  if (!existsSync(phonePath)) return false;
+  try {
+    return /\bENGINE_KIND\s*=\s*["']radix["']/.test(readFileSync(phonePath, "utf8"));
+  } catch {
+    return false;
+  }
+};
+
+const createReviewPlugin = (
+  projectSrc: string,
+  threePkg: ResolvedPkg,
+  sparkPkg: ResolvedPkg,
+  radixPkg: ResolvedPkg,
+): Plugin => ({
+  name: "splat-review-resolve",
+  setup(build) {
+    const optNamespace = "splat-review-optional";
+
+    // Pin all three entry points and subpaths to the single resolved three installation
+    // so three, three/webgpu, and three/tsl share one three.core.js in the bundle.
+    build.onResolve({ filter: /^three$/ }, () => ({ path: threePkg.entry }));
+    build.onResolve({ filter: /^three\/webgpu$/ }, () => ({
+      path: resolveExportPath(threePkg.root, "./webgpu", "build/three.webgpu.js"),
+    }));
+    build.onResolve({ filter: /^three\/tsl$/ }, () => ({
+      path: resolveExportPath(threePkg.root, "./tsl", "build/three.tsl.js"),
+    }));
+    build.onResolve({ filter: /^three\/addons\/(.+)$/ }, (args) => {
+      const sub = args.path.slice("three/addons/".length);
+      return { path: safeRealpath(resolve(threePkg.root, "examples", "jsm", sub)) };
+    });
+    build.onResolve({ filter: /^three\/examples\/jsm\/(.+)$/ }, (args) => {
+      const sub = args.path.slice("three/examples/jsm/".length);
+      return { path: safeRealpath(resolve(threePkg.root, "examples", "jsm", sub)) };
+    });
+    build.onResolve({ filter: /^three\/src\/(.+)$/ }, (args) => {
+      const sub = args.path.slice("three/src/".length);
+      return { path: safeRealpath(resolve(threePkg.root, "src", sub)) };
+    });
+    build.onResolve({ filter: /^@sparkjsdev\/spark$/ }, () => ({ path: sparkPkg.entry }));
+    build.onResolve({ filter: /^@sparkjsdev\/radix$/ }, () => ({ path: radixPkg.entry }));
+    build.onResolve({ filter: /^@sparkjsdev\/radix\/core$/ }, () => ({
+      path: resolveExportPath(radixPkg.root, "./core", "dist/radix-core.module.js"),
+    }));
+
+    build.onResolve({ filter: /^@project\/(gfxItems|gfx|fxlib)\.ts$/ }, (args) => {
+      const rel = args.path.slice("@project/".length);
+      const target = resolve(projectSrc, rel);
+      if (existsSync(target)) {
+        return { path: target };
+      }
+      return { path: args.path, namespace: optNamespace };
+    });
+
+    build.onResolve({ filter: /^@project\/glow\.tsl\.ts$/ }, (args) => {
+      const phone = resolvePhonePath(projectSrc);
+      if (!isRadixPhoneFile(phone.path)) {
+        return { path: args.path, namespace: optNamespace };
+      }
+      const target = resolve(projectSrc, "glow.tsl.ts");
+      if (existsSync(target)) {
+        return { path: target };
+      }
+      if (phone.fromCore) {
+        const coreGlow = resolve(coreSrcDir, "glow.tsl.ts");
+        if (existsSync(coreGlow)) return { path: coreGlow };
+      }
+      return { path: args.path, namespace: optNamespace };
+    });
+
+    build.onResolve({ filter: /^@project\/(.+)$/ }, (args) => {
+      const rel = args.path.slice("@project/".length);
+      if (rel === "phone.ts") {
+        return { path: resolvePhonePath(projectSrc).path };
+      }
+      return { path: resolve(projectSrc, rel) };
+    });
+
+    build.onLoad({ filter: /.*/, namespace: optNamespace }, (args) => {
+      if (args.path === "@project/gfxItems.ts") {
+        return { contents: "export const GFX = { items: [] };\n", loader: "js" };
+      }
+      if (args.path === "@project/fxlib.ts" || args.path === "@project/glow.tsl.ts") {
+        return { contents: "export const createSkyQuad = undefined;\n", loader: "js" };
+      }
+      return {
+        contents: "export const buildGfx = async () => ({ update() {}, setVisible() {}, objects: [] });\n",
+        loader: "js",
+      };
+    });
+  },
+});
+
+export const createPageBuild = async (projectDir: string): Promise<PageBuild> => {
+  const root = resolve(projectDir);
+  const projectSrc = resolve(root, "src");
+  const threePkg = resolvePreferredPackage("three", root);
+  const sparkPkg = resolvePreferredPackage("@sparkjsdev/spark", root);
+  const radixPkg = resolvePreferredPackage("@sparkjsdev/radix", root);
+
+  const ctx = await context({
+    entryPoints: [entryFile],
+    bundle: true,
+    format: "iife",
+    target: "es2022",
+    write: false,
+    logLevel: "silent",
+    plugins: [createReviewPlugin(projectSrc, threePkg, sparkPkg, radixPkg)],
+  });
+
+  return {
+    rebuild: async (): Promise<{ hash: string; js: Uint8Array }> => {
+      const res = await ctx.rebuild();
+      const out = res.outputFiles?.[0];
+      if (!out) {
+        throw new Error("esbuild produced no output for page bundle");
+      }
+      const js = new Uint8Array(out.contents);
+      const hash = createHash("sha256").update(js).digest("hex");
+      return { hash, js };
+    },
+    dispose: async (): Promise<void> => {
+      await ctx.dispose();
+    },
+  };
+};

@@ -49,6 +49,7 @@ def RNG(k): return np.random.default_rng([SEED, k])
 
 
 tl = json.load(open('tools/out/timeline.json'))
+glide = tl.get('move') == 'glide'
 if not os.path.exists('tools/out/places.json'):
     sys.exit('FAIL: tools/out/places.json is missing: run node scripts/export-timeline.mts (a film of several places)')
 pj = json.load(open('tools/out/places.json'))
@@ -325,7 +326,8 @@ def render(places, surfaces, levels):
     steps_mono = np.zeros(N)
     rustle = np.zeros(N)
     r_step = RNG(300)
-    for st in tl['steps']:
+    footfalls = [] if glide else tl['steps']
+    for st in footfalls:
         s = surface_of(st)
         step_surf.append(s)
         sig = footstep(surfaces[s], max(0.35, st['strength']), bool(st.get('pivot')), r_step) * db(L['STEP_DB'] + surfaces[s]['lvl'])
@@ -338,7 +340,10 @@ def render(places, surfaces, levels):
             rus = filt(sos_bp(1200, 7000), r_step.normal(size=rn)) * np.sin(np.pi * rt / rt[-1]) ** 2 * db(-44)
             place(rustle, st['t'] + r_step.uniform(0.1, 0.3), rus * RUSTLE_GAIN)
     used = sorted(set(step_surf), key=step_surf.index)
-    print(f'steps: {len(step_surf)} (' + ', '.join(f'{step_surf.count(s)} {s}' for s in used) + ')')
+    if glide:
+        print('glide film: no footsteps in the bed')
+    else:
+        print(f'steps: {len(step_surf)} (' + ', '.join(f'{step_surf.count(s)} {s}' for s in used) + ')')
 
     # ---- acoustics: a place with a room around it returns what the walker and the ring make there ----
     def conv2(x, irs): return np.vstack([signal.fftconvolve(x, h)[:N] for h in irs])
@@ -445,7 +450,8 @@ def render(places, surfaces, levels):
     # record start/stop taps transmitted through the phone body
     taps = np.zeros(N)
     r = RNG(600)
-    for tap_t, lvl in [(tl['taps'][1], -20), (0.03, -34)]:
+    record_taps = [] if glide else [(tl['taps'][1], -20), (0.03, -34)]
+    for tap_t, lvl in record_taps:
         n = int(0.15 * SR); tt = np.arange(n) / SR
         thud = (np.sin(2 * np.pi * 140 * tt) * np.exp(-tt / 0.02) + 0.4 * filt(sos_bp(1500, 6000), r.normal(size=n)) * np.exp(-tt / 0.004))
         place(taps, tap_t, thud * db(lvl) * 0.7)
@@ -540,7 +546,8 @@ def render(places, surfaces, levels):
             row(f'portal{tg} in the hall', p['close'] - 1.5, p['close'] - 0.5, 'before the close')
             row(f'portal{tg} in the hall', p['shut'], p['shut'] + 0.3, 'the snap in the room, first 0.3 s')
             row(f'portal{tg} in the hall', p['shut'] + 0.3, p['shut'] + 0.8, '0.3-0.8 s after the shut')
-    row('record taps', tl['taps'][1], tl['taps'][1] + 0.1, 'record stop tap')
+    if not glide:
+        row('record taps', tl['taps'][1], tl['taps'][1] + 0.1, 'record stop tap')
     for surf in used:
         pk = [peak_db(Pm['steps'], s['t'], s['t'] + 0.25) for s, su in zip(tl['steps'], step_surf) if su == surf and not s.get('pivot')]
         pv = [peak_db(Pm['steps'], s['t'], s['t'] + 0.25) for s, su in zip(tl['steps'], step_surf) if su == surf and s.get('pivot')]
@@ -556,7 +563,7 @@ def render(places, surfaces, levels):
     for k in rooms:
         tails = [(rms_db(sb, s['t'] + 0.2, s['t'] + 0.45), rms_db(ob, s['t'] + 0.2, s['t'] + 0.45),
                   rms_db(Pm['steps'], s['t'] + 0.2, s['t'] + 0.45), rms_db(others, s['t'] + 0.2, s['t'] + 0.45))
-                 for s in tl['steps'] if place_at(s['t']) == k and not s.get('pivot')]
+                 for s in footfalls if place_at(s['t']) == k and not s.get('pivot')]
         if tails:
             ta, tb, ua, ub = (np.median([x[i] for x in tails]) for i in range(4))
             print(f'  steps in {NAMES[k]} ({len(tails)} walking): its room 0.20-0.45 s after each: {ua:6.1f} (everything else there '

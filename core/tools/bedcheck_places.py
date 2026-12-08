@@ -165,7 +165,8 @@ def main(path):
             dr.line([(X(tm), 20), (X(tm), H - 20)], fill=(110, 110, 200)); dr.text((X(tm) + 2, 22), lab, fill=(150, 150, 230))
     step = max(1, len(e) // (W * 2))
     dr.line([(X(i / sr), Y(e[i])) for i in range(0, len(e), step)], fill=(255, 150, 70), width=1)
-    for st in tl['steps']:
+    steps = [] if tl.get('move') == 'glide' else tl['steps']
+    for st in steps:
         dr.line([(X(st['t']), H - 26), (X(st['t']), H - 20)], fill=(120, 220, 120))
     os.makedirs('tools/out', exist_ok=True)
     im.save('tools/out/bed_level.png')

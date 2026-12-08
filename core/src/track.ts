@@ -13,7 +13,9 @@
  * quaternions are [x, y, z, w] (three.js). Runs in Node as well as in the browser: no DOM, no renderer.
  */
 import type * as THREE from "three";
+import type { WebGPURenderer } from "three/webgpu";
 import { QTAB } from "./camera-sim.ts";
+import type { Background } from "./room.ts";
 import type { LensMode, Shape } from "./shape.ts";
 
 // The phone: a 1x main camera at 30 fps with standard stabilization. The field of view is per film (LENS_HFOV in
@@ -263,12 +265,53 @@ export type Track = {
   };
   film?: FilmDef; // only in a film with more than one place, a sky file, or a far plane of its own
   fx?: FxDef; // only in a film with effects
+  background?: Background; // only when the film sets one
   frames: FrameInputs[];
 };
 
 /** True when a WebGL renderer string names a CPU/software rasterizer rather than a hardware GPU. */
 export const isSoftwareWebGl = (renderer: string): boolean =>
   /swiftshader|llvmpipe|software|basic render/i.test(renderer);
+
+export type GpuInfo = { backend: "webgpu" | "webgl2"; adapter: string; software: boolean };
+
+// The pinned three types expose the backend context as unknown.
+type GpuCanvasContext = {
+  getConfiguration(): {
+    device: {
+      adapterInfo: { description: string; vendor: string; architecture: string; device: string; isFallbackAdapter?: boolean };
+      queue: { onSubmittedWorkDone(): Promise<void> };
+    };
+  };
+};
+
+export const rendererContext = (renderer: WebGPURenderer) =>
+  renderer.getContext() as GpuCanvasContext | WebGL2RenderingContext;
+
+export const gpuInfo = (renderer: WebGPURenderer): GpuInfo => {
+  const context = rendererContext(renderer);
+  if ("getParameter" in context) {
+    const { renderer: adapter, software } = webGlRendererInfo(context);
+    return { backend: "webgl2", adapter, software };
+  }
+  const info = context.getConfiguration().device.adapterInfo;
+  const adapter = info.description || [info.vendor, info.architecture, info.device].filter(Boolean).join(" ") || "WebGPU";
+  return { backend: "webgpu", adapter, software: info.isFallbackAdapter || isSoftwareWebGl(adapter) };
+};
+
+export const backendPlan = (gpu: GpuInfo) => gpu.backend === "webgpu" ? "in-frame" : "exact-wait";
+
+export const refTargetSize = (cam: PhoneCam, width: number, height: number) => {
+  const x = Math.tan((cam.hFov / 2) * (Math.PI / 180));
+  const outTan: [number, number] = [x, (x * height) / width];
+  const margin = (cam.overscanDeg * Math.PI) / 180;
+  const refTan: [number, number] = [
+    Math.tan(Math.atan(x * (1 + cam.k1 + cam.ca)) + margin),
+    Math.tan(Math.atan(outTan[1] * (1 + cam.k1 * 0.4)) + margin),
+  ];
+  const ppu = (width / (2 * x)) * cam.supersample;
+  return { refW: Math.round(2 * refTan[0] * ppu), refH: Math.round(2 * refTan[1] * ppu), refTan, outTan };
+};
 
 /** Read the WebGL renderer string (unmasked when available) and whether it is a software rasterizer. */
 export const webGlRendererInfo = (gl: {

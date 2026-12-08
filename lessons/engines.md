@@ -81,3 +81,22 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
     file; reference frames across one-place, six-effect and two-place portal films in Remotion and HyperFrames stayed
     byte-identical. Overhead: one integer comparison per frame (0 ms).
   - *Enforced: `src/Walkthrough.tsx`, `src/Survey.tsx`, preflight (`[rm-sort]`).*
+- **[review-window] The review window plays with an older sort and is exact when paused; judge it against a render before trusting it for a new kind of film.** Review window build, 2026-12-06.
+  - Sorting 5 million splats takes about 60 ms (18 ms distance readback, 38 ms sort, 6 ms order upload), and drawing
+    takes under 1 ms. Waiting for the sort on every frame gave 13 frames a second at 640x360. The window now draws
+    each live frame with the newest finished sort and starts the next sort itself (`LIVE_SORT_TRIES = 0` in
+    `review/src/page/view.ts`); nothing in `src/phone.ts` changed. Measured: 30 frames a second on a 5 million splat
+    walk (12 sorts a second), on a scan with a snow effect (8 sorts a second) and on a film with a shader effect, a
+    ticker and sound (7 sorts a second, one second at 18 frames).
+  - A paused frame waits for a settled sort (71 to 214 ms) and is the render's picture: largest difference 0 against
+    `hf_render.py` (640x360 Draft look and 1080p Final look), and 1 level in 48 of 230,400 pixels against Remotion's
+    own still on a Remotion project.
+  - A change to the walk, looks, leans, glide or background updates the open window in 234 to 626 ms without
+    loading the scan again. A change to the lens, or to anything an effect builds into its shader, reloads it.
+  - A film with portals or several places still waits for each sort while playing; its rate was not measured.
+  - Finding the scan point under a click takes 222 to 239 ms and can miss near blurred edges (one pick landed 0.28 m
+    under the floor), so a note also carries the distance from the lens.
+  - Rule: read motion and timing from playback, and read the picture only from a paused frame marked `exact`. Before
+    trusting the window for a kind of film it has not shown before (a new effect, portals, another engine), render
+    one frame and compare it with the paused frame; they must agree within 2 levels.
+  - *Enforced: the window's `exact` mark; `review/test/film.test.mts` (the film file's track equals `export-track.mts`).*

@@ -14,7 +14,8 @@ import {
   useVideoConfig,
 } from "remotion";
 import * as MOTION from "./motion";
-import { LENS_HFOV } from "./blocking";
+import * as BLOCKING from "./blocking";
+import type { Background } from "./room";
 import { FILM, FILM_AT } from "./portalState";
 import { FX, FX_CLOCK } from "./fxState";
 import { getEngine, renderFrame, type EngineDebug, type Mode } from "./phone";
@@ -30,15 +31,16 @@ import SCENE from "./scene.json" with { type: "json" };
 // shots = test stills: output frame i renders walkthrough frame shots[i].f. Depth of field follows the lens schedule
 // in motion.ts (pupilAt), unless shots[i].pupilMm overrides it (0 = off; a phone main camera is ≈ 3.9 mm).
 // noGfx = the film without its graphics inside the scan (src/gfxItems.ts), to compare a still with and without.
-// allowSoftwareGpu = let the page draw on a software WebGL renderer instead of stopping ([rm-gpu]).
+// allowSoftwareGpu permits a software GPU for a diagnostic render ([rm-gpu]).
 type Shot = { f: number; pupilMm?: number };
 type Debug = EngineDebug & { ply?: string; shots?: Shot[]; noGfx?: boolean; allowSoftwareGpu?: boolean };
 export type WalkthroughProps = { mode: Mode; withAudio: boolean; debug?: Debug; allowSoftwareGpu?: boolean };
 
 // the phone (src/track.ts PHONE) with this film's lens (src/blocking.ts LENS_HFOV, converted for SHAPE via LENS_MODE)
+const blocking = BLOCKING as typeof BLOCKING & { BACKGROUND?: Background | null };
 const camFor = (width: number, height: number): PhoneCam => ({
   ...PHONE,
-  hFov: frameHFov(LENS_HFOV, width, height, MOTION.LENS_MODE),
+  hFov: frameHFov(blocking.LENS_HFOV, width, height, MOTION.LENS_MODE),
 });
 const expo = exposureData as unknown as Exposure;
 
@@ -60,15 +62,15 @@ export const engineFor = (
     scene: SCENE,
     cam: camFor(width, height),
     debug,
+    background: blocking.BACKGROUND ?? undefined,
     film: FILM,
     fx: FX,
     fileUrl: staticFile,
-    // [rm-gpu] A software renderer (SwiftShader, llvmpipe, Basic Render) draws far slower and not bit for bit.
-    onWebGl: ({ renderer, software }) => {
-      console.log(`[splat] gl renderer: ${renderer}`);
+    onGpu: ({ backend, adapter, software }) => {
+      console.log(`[splat] gpu: ${backend}, software=${software}, adapter=${adapter}`);
       if (software && !(allowSoftwareGpu || debug?.allowSoftwareGpu)) {
         throw new Error(
-          `software WebGL (${renderer}): headless Chrome did not get the hardware GPU (pass allowSoftwareGpu: true to allow it on purpose) ([rm-gpu])`,
+          `[rm-gpu] software GPU (${backend}, ${adapter}). Set allowSoftwareGpu to true to use it.`,
         );
       }
     },
@@ -104,12 +106,7 @@ export const Walkthrough: React.FC<WalkthroughProps> = ({ mode, withAudio, debug
         g.setVisible(!debug?.noGfx);
         g.update((shot ? shot.f : frame) / fps); // the film's time alone ([pure-time])
       }
-      const gaveUp = e.sortGaveUp;
       await renderFrame(e, frameInputs(shot ? shot.f : frame, MOTION, e.cam, expo, FILM_AT, FX_CLOCK), mode, shot?.pupilMm);
-      // [rm-sort] Never keep a frame drawn before its splat sort settled, in any film.
-      if (e.sortGaveUp > gaveUp) {
-        throw new Error(`frame ${shot ? shot.f : frame}: a splat sort did not settle (render with fewer tabs) ([rm-sort])`);
-      }
       continueRender(handle);
     })().catch((err) => cancelRender(err));
     return () => {

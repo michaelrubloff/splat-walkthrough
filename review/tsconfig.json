@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "skipLibCheck": true,
+    "paths": {
+      "three": ["./node_modules/@types/three/index.d.ts"],
+      "three/webgpu": ["./node_modules/@types/three/build/three.webgpu.d.ts"],
+      "three/tsl": ["./node_modules/@types/three/build/three.tsl.d.ts"],
+      "three/*": ["./node_modules/@types/three/*"],
+      "@sparkjsdev/spark": ["./node_modules/@sparkjsdev/spark/dist/types/index.d.ts"],
+      "@sparkjsdev/radix": ["./node_modules/@sparkjsdev/radix/dist/types/index.d.ts"]
+    }
+  },
+  "include": ["src", "test", "review.mts"]
+}
