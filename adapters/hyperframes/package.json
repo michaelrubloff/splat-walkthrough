@@ -9,9 +9,10 @@
     "node": "^22.13.0 || >=24"
   },
   "dependencies": {
+    "@sparkjsdev/radix": "file:vendor/radix/sparkjsdev-radix-0.0.1-86e8b40.tgz",
     "@sparkjsdev/spark": "2.4.0",
     "hyperframes": "0.9.41",
-    "three": "0.180.0"
+    "three": "0.187.0"
   },
   "devDependencies": {
     "@types/node": "22.20.5",

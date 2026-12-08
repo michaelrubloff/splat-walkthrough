@@ -11,11 +11,12 @@
   "dependencies": {
     "@remotion/cli": "4.0.540",
     "@remotion/google-fonts": "4.0.540",
+    "@sparkjsdev/radix": "file:vendor/radix/sparkjsdev-radix-0.0.1-86e8b40.tgz",
     "@sparkjsdev/spark": "2.4.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "remotion": "4.0.540",
-    "three": "^0.180.0"
+    "three": "0.187.0"
   },
   "devDependencies": {
     "@remotion/eslint-config-flat": "4.0.540",
