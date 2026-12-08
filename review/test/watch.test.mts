@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { PageBuild } from "../src/build.mts";
 import { startServer } from "../src/server.mts";
@@ -10,6 +11,7 @@ import {
   EXPORT_TIMEOUT_MS,
   extractStderrLine,
   runExportChild,
+  watchDirectoryTree,
   watchProject,
   type ChangeEvent,
 } from "../src/watch.mts";
@@ -741,4 +743,68 @@ test("a change during a run starts exactly one more run", TEST_TIMEOUT, async (t
   assert.equal(startedRuns, 2);
   assert.equal(maxConcurrent, 1);
   assert.equal(events.filter((e) => e.type === "film").length, 2);
+});
+
+test("watchDirectoryTree keeps firing across atomic renames, subsequent writes, and nested subdirectories", TEST_TIMEOUT, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "watch-tree-"));
+  const genDir = join(root, "generated");
+  mkdirSync(genDir, { recursive: true });
+  const target = join(root, "blocking.ts");
+  writeFileSync(target, "export const A = 1;\n", "utf8");
+  writeFileSync(join(genDir, "exposure.json"), '{"ev":[],"wb":[]}\n', "utf8");
+
+  const seen: string[] = [];
+  let handle: ReturnType<typeof watchDirectoryTree> | undefined;
+  t.after(() => {
+    handle?.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  handle = watchDirectoryTree(
+    root,
+    (name) => {
+      if (name) seen.push(name.replace(/\\/g, "/"));
+    },
+    () => {},
+  );
+
+  const waitForMatch = async (pred: (name: string) => boolean, label: string): Promise<void> => {
+    const deadline = Date.now() + 5_000;
+    while (!seen.some(pred)) {
+      assert.ok(Date.now() < deadline, `timed out waiting for watch event: ${label} (seen: ${seen.join(", ")})`);
+      await sleep(20);
+    }
+  };
+
+  // Atomic replace #1 (matches editBlocking / POST /api/background & POST /api/shape).
+  const tmp1 = join(root, ".blocking.1.tmp");
+  writeFileSync(tmp1, "export const A = 2;\n", "utf8");
+  renameSync(tmp1, target);
+  await waitForMatch((n) => n === "blocking.ts", "atomic replace #1");
+  seen.length = 0;
+
+  // Atomic replace #2 (must still fire after inode changed on #1).
+  const tmp2 = join(root, ".blocking.2.tmp");
+  writeFileSync(tmp2, "export const A = 3;\n", "utf8");
+  renameSync(tmp2, target);
+  await waitForMatch((n) => n === "blocking.ts", "atomic replace #2");
+  seen.length = 0;
+
+  // Plain writeFileSync after atomic replace (matches renderServer test after POST /api/shape).
+  writeFileSync(target, "export const A = 4;\n", "utf8");
+  await waitForMatch((n) => n === "blocking.ts", "writeFileSync after atomic replace");
+  seen.length = 0;
+
+  // Pre-existing subdirectory change.
+  writeFileSync(join(genDir, "exposure.json"), '{"ev":[0],"wb":[]}\n', "utf8");
+  await waitForMatch((n) => n === "generated/exposure.json", "nested subdirectory write");
+  seen.length = 0;
+
+  // Newly created subdirectory + file inside it.
+  const subDir = join(root, "extra");
+  mkdirSync(subDir);
+  await waitForMatch((n) => n === "extra", "new subdirectory created");
+  seen.length = 0;
+  writeFileSync(join(subDir, "item.ts"), "export const X = 1;\n", "utf8");
+  await waitForMatch((n) => n === "extra/item.ts", "write inside newly created subdirectory");
 });

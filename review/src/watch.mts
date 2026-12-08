@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, readFileSync, watch, type FSWatcher } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync, watch, type FSWatcher } from "node:fs";
+import { basename, join, relative, resolve, sep } from "node:path";
 import type { PageBuild } from "./build.mts";
 import type { FilmDoc } from "./film-types.ts";
 import type { RenderState } from "./render-types.ts";
@@ -28,6 +28,135 @@ export type WatchTestOptions = {
   initialFilmJson?: Buffer | null;
   initialBundleHash?: string | null;
   reattachMs?: number;
+  useDirectoryTreeWatcher?: boolean;
+};
+
+type WatchHandle = { close: () => void };
+
+/**
+ * Watch `rootDir` and its subdirectories using non-recursive directory `fs.watch` handles.
+ * On Linux, Node's built-in `{ recursive: true }` watches individual file inodes and stops
+ * reporting changes after an atomic replace (`writeFileSync(tmp)` + `renameSync(tmp, file)`).
+ * Non-recursive directory watches stay bound to each directory's inode across file replacements.
+ */
+export const watchDirectoryTree = (
+  rootDir: string,
+  onChange: (filename: string | null) => void,
+  onRootError: () => void,
+): WatchHandle => {
+  const watchers = new Map<string, { watcher: FSWatcher; ino: number }>();
+  let closed = false;
+
+  const closeOne = (dir: string): void => {
+    const entry = watchers.get(dir);
+    if (!entry) return;
+    watchers.delete(dir);
+    try {
+      entry.watcher.close();
+    } catch {
+      // ignore close errors
+    }
+  };
+
+  const closeSubtree = (prefix: string): void => {
+    for (const dir of Array.from(watchers.keys())) {
+      if (dir === prefix || dir.startsWith(prefix + sep)) {
+        closeOne(dir);
+      }
+    }
+  };
+
+  const closeAll = (): void => {
+    if (closed) return;
+    closed = true;
+    for (const dir of Array.from(watchers.keys())) {
+      closeOne(dir);
+    }
+  };
+
+  const attachDir = (dir: string, isRoot: boolean, ino: number): void => {
+    if (closed) return;
+    const existing = watchers.get(dir);
+    if (existing) {
+      if (ino === 0 || existing.ino === ino) return;
+      closeSubtree(dir);
+    }
+    let w: FSWatcher;
+    try {
+      w = watch(dir, { recursive: false }, (eventType, filename) => {
+        if (closed || watchers.get(dir)?.watcher !== w) return;
+        const name =
+          typeof filename === "string"
+            ? filename
+            : filename !== null && filename !== undefined
+              ? String(filename)
+              : null;
+        if (name && name.startsWith("\\\\?\\")) {
+          if (isRoot) {
+            closeAll();
+            onRootError();
+          } else {
+            closeSubtree(dir);
+          }
+          return;
+        }
+        if (eventType === "rename" && name) {
+          const childPath = join(dir, name);
+          try {
+            const st = lstatSync(childPath);
+            if (st.isDirectory() && !st.isSymbolicLink()) {
+              scanDir(childPath, st.ino);
+            }
+          } catch {
+            closeSubtree(childPath);
+          }
+        }
+        const rel = name ? relative(rootDir, join(dir, name)) : null;
+        onChange(rel);
+      });
+    } catch (err) {
+      if (isRoot) throw err;
+      return;
+    }
+    w.on("error", () => {
+      if (watchers.get(dir)?.watcher !== w) return;
+      if (isRoot) {
+        closeAll();
+        onRootError();
+      } else {
+        closeSubtree(dir);
+      }
+    });
+    watchers.set(dir, { watcher: w, ino });
+  };
+
+  const scanDir = (dir: string, knownIno?: number): void => {
+    if (closed) return;
+    let ino = knownIno ?? 0;
+    if (knownIno === undefined) {
+      try {
+        ino = lstatSync(dir).ino;
+      } catch (err) {
+        if (dir === rootDir) throw err;
+        return;
+      }
+    }
+    attachDir(dir, dir === rootDir, ino);
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory() && !entry.isSymbolicLink()) {
+        scanDir(join(dir, entry.name));
+      }
+    }
+  };
+
+  scanDir(rootDir);
+  return { close: closeAll };
 };
 
 type EsbuildErrorLike = {
@@ -241,7 +370,7 @@ type FolderSlot = {
   recursive: boolean;
   onChange: (filename: string | null) => void;
   onRecover: () => void;
-  watcher: FSWatcher | null;
+  watcher: WatchHandle | null;
   watching: boolean;
   lost: boolean;
   retryTimer: ReturnType<typeof setInterval> | null;
@@ -388,9 +517,9 @@ export const watchProject = (
     }
   };
 
-  const closeWatcherSafe = (w: FSWatcher | null): void => {
+  const closeWatcherSafe = (w: WatchHandle | null): void => {
     if (!w) return;
-    extraWatchers.delete(w);
+    extraWatchers.delete(w as FSWatcher);
     try {
       w.close();
     } catch {
@@ -448,26 +577,46 @@ export const watchProject = (
   const attachSlot = (slot: FolderSlot, triggerRecover: boolean): boolean => {
     if (closed || slot.watching || !existsSync(slot.dir)) return false;
     try {
-      const w = watch(slot.dir, { recursive: slot.recursive }, (_eventType, filename) => {
-        if (closed || slot.watcher !== w) return;
-        const name =
-          typeof filename === "string"
-            ? filename
-            : filename !== null && filename !== undefined
-              ? String(filename)
-              : null;
-        // On Windows, deleting a watched folder can spin with "\\?\" device paths.
-        if (name && name.startsWith("\\\\?\\")) {
+      const useTree =
+        slot.recursive &&
+        (testOpts?.useDirectoryTreeWatcher === true ||
+          (process.platform !== "win32" && process.platform !== "darwin"));
+      let handle: WatchHandle;
+      if (useTree) {
+        handle = watchDirectoryTree(
+          slot.dir,
+          (name) => {
+            if (closed || slot.watcher !== handle) return;
+            slot.onChange(name);
+          },
+          () => {
+            if (slot.watcher !== handle) return;
+            markSlotLost(slot, true);
+          },
+        );
+      } else {
+        const w = watch(slot.dir, { recursive: slot.recursive }, (_eventType, filename) => {
+          if (closed || slot.watcher !== w) return;
+          const name =
+            typeof filename === "string"
+              ? filename
+              : filename !== null && filename !== undefined
+                ? String(filename)
+                : null;
+          // On Windows, deleting a watched folder can spin with "\\?\" device paths.
+          if (name && name.startsWith("\\\\?\\")) {
+            markSlotLost(slot, true);
+            return;
+          }
+          slot.onChange(name);
+        });
+        w.on("error", () => {
+          if (slot.watcher !== w) return;
           markSlotLost(slot, true);
-          return;
-        }
-        slot.onChange(name);
-      });
-      w.on("error", () => {
-        if (slot.watcher !== w) return;
-        markSlotLost(slot, true);
-      });
-      slot.watcher = w;
+        });
+        handle = w;
+      }
+      slot.watcher = handle;
       slot.watching = true;
       stopSlotRetry(slot);
       const wasLost = slot.lost;
