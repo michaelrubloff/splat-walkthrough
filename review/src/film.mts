@@ -312,13 +312,16 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
 
   const phonePath = resolve(root, "src", "phone.ts");
   const fxlibPath = resolve(root, "src", "fxlib.ts");
+  const glowPath = resolve(root, "src", "glow.tsl.ts");
   const blockingPath = resolve(root, "src", "blocking.ts");
+  const hasSkyQuad =
+    (existsSync(glowPath) && readFileSync(glowPath, "utf8").includes("createSkyQuad")) ||
+    (existsSync(fxlibPath) && readFileSync(fxlibPath, "utf8").includes("createSkyQuad"));
   const supportsBackground =
     existsSync(phonePath) &&
-    existsSync(fxlibPath) &&
+    hasSkyQuad &&
     existsSync(blockingPath) &&
     readFileSync(phonePath, "utf8").includes("bgSky") &&
-    readFileSync(fxlibPath, "utf8").includes("createSkyQuad") &&
     hasBackgroundStatement(readFileSync(blockingPath, "utf8"));
 
   const room = {

@@ -40,7 +40,7 @@ body {
 
 .view-tabs { display: flex; gap: 3px; }
 .view-tabs .btn[aria-pressed="true"] { color: #eaf3ff; background: #274368; border-color: #668ab8; }
-.library-open :is(.stage-wrap, .transport, .flags-strip, .timeline-panel, .notes-panel, .software-notice) { display: none; }
+.library-open :is(.stage-wrap, .transport, .flags-strip, .timeline-panel, .notes-panel, .software-notice, .engine-notices) { display: none; }
 .library-panel { flex: 1; overflow: auto; padding: 12px clamp(16px, 4vw, 64px) 48px; }
 .library-panel :is(h1, h2, h3) { line-height: 1.25; }
 .library-panel h1 { font-size: 24px; }
@@ -235,8 +235,13 @@ body {
   text-align: center;
 }
 
-.software-notice[hidden] {
+.software-notice[hidden],
+.engine-notices[hidden] {
   display: none;
+}
+
+.engine-notices {
+  flex: 0 0 auto;
 }
 
 .timeline-panel {
