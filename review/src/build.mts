@@ -144,6 +144,12 @@ const isRadixPhoneFile = (phonePath: string): boolean => {
 export const reviewEngineKind = (root: string): "radix" | "spark" =>
   isRadixPhoneFile(resolvePhonePath(resolve(root, "src")).path) ? "radix" : "spark";
 
+export const reviewPhoneSource = (source: string): string => {
+  const names = ["makeDof", "refTargetSize", "maxSplatRadius", "createSensorPass", "createIspPass", "createBloom"];
+  const available = names.map(name => `typeof ${name} === "function"`).join(" && ");
+  return source + `\nexport const reviewOptics = ${available} ? { ${names.join(", ")} } : undefined;\n`;
+};
+
 const createReviewPlugin = (
   projectSrc: string,
   threePkg: ResolvedPkg,
@@ -218,9 +224,8 @@ const createReviewPlugin = (
     // depth-of-field modifier is private to phone.ts and captures the focal length.
     build.onLoad({ filter: /[\\/]phone\.ts$/ }, args => {
       const source = readFileSync(args.path, "utf8");
-      if (!isRadixPhoneFile(args.path) || !/\bconst makeDof\s*=/.test(source)) return;
-      return { loader: "ts", contents: source +
-        "\nexport const reviewOptics = { makeDof, refTargetSize, maxSplatRadius, createSensorPass, createIspPass, createBloom };\n" };
+      if (!isRadixPhoneFile(args.path)) return;
+      return { loader: "ts", contents: reviewPhoneSource(source) };
     });
 
     build.onLoad({ filter: /.*/, namespace: optNamespace }, (args) => {

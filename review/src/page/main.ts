@@ -1,6 +1,6 @@
 import type { Shape } from "../../../core/src/shape.ts";
 import { previewFilm, windowSizePx, type WindowSize } from "./previewShape.ts";
-import { createSwitches } from "./switches.ts";
+import { createSwitches, filmEventIsCurrent } from "./switches.ts";
 import type { Mode } from "@project/phone.ts";
 import type { Background, FilmDoc, Stale } from "../film-types.ts";
 import type { NewNote, Note } from "../notesFormat.ts";
@@ -34,7 +34,7 @@ import { createPlayer, type Player } from "./player.ts";
 import { createRenderView, type RenderView, type RenderViewApi } from "./renderView.ts";
 import { createLibraryView } from "./libraryView.ts";
 import { createTimeline, type TimelineInfo, type TimelineView } from "./timelineView.ts";
-import { createView, type BenchResult, type PickResult, type View } from "./view.ts";
+import { createView, supportsRadixResize, type BenchResult, type PickResult, type View } from "./view.ts";
 
 type ReviewConfig = {
   res: "preview" | WindowSize;
@@ -409,6 +409,10 @@ const mountWindowSwitches = (doc: FilmDoc): void => {
   });
   const group = document.getElementById("window-switches");
   if (!group || !switches) return;
+  if (!supportsRadixResize) {
+    group.remove();
+    return;
+  }
   shapeStatus = document.getElementById("shape-status");
   windowButtons = Array.from(group.querySelectorAll("button"));
   for (const button of windowButtons) {
@@ -1713,9 +1717,16 @@ type FilmChangeEvent = Extract<ChangeEvent, { type: "film" }>;
 let swapInFlight = false;
 let queuedFilmEvent: FilmChangeEvent | null = null;
 
+const currentFilmEvent = (ev: Pick<FilmChangeEvent, "engineKey" | "bundleHash">) =>
+  filmEventIsCurrent(ev, switches?.idle(), () => queuedFilmEvent !== null, () => savedShapeKey !== null, fetchState);
+
 const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
-  // The watcher can publish a saved shape before the POST response arrives.
-  await switches?.idle();
+  try {
+    if (!await currentFilmEvent(ev)) return;
+  } catch (err) {
+    showWatchError(oneLineError(err));
+    return;
+  }
   if (reloading) return;
   if (
     state.engineKey &&
@@ -1908,9 +1919,9 @@ const refreshNotesFromServer = (): void => {
 const handleReconnectState = async (): Promise<void> => {
   try {
     const s = await fetchState();
-    await switches?.idle();
     if (reloading) return;
     refreshNotesFromServer();
+    if (!await currentFilmEvent(s) || reloading) return;
     if (s.error) {
       showWatchError(s.error);
       return;
@@ -2001,7 +2012,7 @@ const renderEngineNotices = (notices: string[]): void => {
   elEngineNotices.hidden = notices.length === 0;
 };
 
-const mountScanView = async (activeFilm: FilmDoc, initialBg: Background | null, fromSaved: boolean): Promise<void> => {
+const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | null, fromSaved: boolean): Promise<void> => {
   if (!elStage) throw new Error("page is missing the #stage element");
   view = await createView(elStage, switches?.film ?? activeFilm, currentSize());
   canReloadViewInPlace = view.canReloadInPlace;
@@ -2039,8 +2050,10 @@ const mountScanView = async (activeFilm: FilmDoc, initialBg: Background | null, 
   bgView.setLook(lookMode);
 
   const initDrawVer = renderVersion;
-  // While the Library tab is showing, the scan is mounted but not drawn; the return to Review draws it.
-  const exact = library.active ? "live" : resolvedExactStatus(await view.drawExact(state.frame, currentMode()));
+  // A 4K mount must validate its first allocation even when the Library hides the picture.
+  const checkSize = switches?.size === "4K";
+  const exact = library.active && !checkSize ? "live"
+    : resolvedExactStatus(await view.drawExact(state.frame, currentMode(), checkSize));
   // Read one pixel to force shader compilation and pipeline flush during startup (Spark/WebGL only).
   if (!library.active && view.enginePath === "spark") {
     const gl = view.canvas.getContext("webgl2") ?? view.canvas.getContext("webgl");
@@ -2054,6 +2067,23 @@ const mountScanView = async (activeFilm: FilmDoc, initialBg: Background | null, 
   state.exact = exact;
   state.playing = false;
   state.ready = true;
+};
+
+const mountScanView = async (doc: FilmDoc, background: Background | null, fromSaved: boolean): Promise<void> => {
+  if (!switches) return mountAtCurrentSize(doc, background, fromSaved);
+  const attempt = async () => {
+    try {
+      await mountAtCurrentSize(doc, background, fromSaved);
+    } catch (error) {
+      const failed = view;
+      view = null;
+      await failed?.dispose();
+      throw error;
+    }
+  };
+  await switches.mount(attempt, () => {
+    renderEngineNotices([...(view?.notices ?? []), "The window could not draw at 4K. It opened at 1080p."]);
+  });
 };
 
 const releaseScanForRender = async (): Promise<void> => {

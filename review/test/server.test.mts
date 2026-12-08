@@ -6,7 +6,7 @@ import { createServer as createHttpServer, request as httpRequest } from "node:h
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createPageBuild } from "../src/build.mts";
+import { createPageBuild, reviewEngineKind } from "../src/build.mts";
 import { startServer } from "../src/server.mts";
 import { SAMPLE_NOTE, TEST_PROJECT, removeTempProject, tempProject } from "./helpers.mts";
 
@@ -35,7 +35,9 @@ test(
       assert.equal(htmlRes.status, 200);
       const html = await htmlRes.text();
       assert.match(html, /window\.__REVIEW__\s*=\s*\{/);
-      assert.match(html, /"size":\[640,360\]/);
+      // `preview` is 640 x 360 on a Spark project and an alias of 720p on a Radix one.
+      const previewSize = reviewEngineKind(p) === "radix" ? "[1280,720]" : "[640,360]";
+      assert.ok(html.includes(`"size":${previewSize}`), `expected size ${previewSize}`);
       assert.match(html, /"shape":"16:9","master":\[1920,1080\]/);
 
       const film = (await (await fetch(s.url + "/api/film")).json()) as {
@@ -824,6 +826,17 @@ for (const [kind, res, startSize, width] of [
       if (kind === "spark") {
         assert.equal(cfg.res, "preview");
         assert.deepEqual(cfg.size, [640, 360]);
+        const phone = join(root, "src/phone.ts");
+        const config = async () => {
+          const html = await (await fetch(server!.url, { signal: AbortSignal.timeout(3000) })).text();
+          return JSON.parse(/window\.__REVIEW__ = (\{[^;]+\});/.exec(html)![1]);
+        };
+        writeFileSync(phone, 'export const ENGINE_KIND = "radix";');
+        const radix = await config();
+        assert.equal(radix.engineKind, "radix");
+        assert.deepEqual(radix.size, [1280, 720]);
+        writeFileSync(phone, 'export const ENGINE_KIND = "spark";');
+        assert.deepEqual(await config(), cfg);
       }
       if (res === "4k") {
         const post = (shape: string) => fetch(server!.url + "/api/shape", { method: "POST",

@@ -1,5 +1,4 @@
-import type { RadixEngine } from "@project/phone.ts";
-import * as phone from "@project/phone.ts";
+import type { RadixEngine, reviewOptics } from "@project/phone.ts";
 import type { FilmDoc } from "../film-types.ts";
 import type { createResizeQueue } from "./resizeQueue.ts";
 
@@ -10,17 +9,19 @@ type GPUCanvas = { getConfiguration(): { device: {
 } } | null };
 type Optics = Pick<RadixEngine, "rtRef" | "rtA" | "passA" | "passB" | "cam" | "dof" | "glow">;
 
-const release = (parts: Optics): void => {
-  parts.glow?.dispose();
-  parts.passA.quad.material.dispose();
-  parts.passB.quad.material.dispose();
-  parts.rtA.dispose();
-  parts.rtRef.dispose();
+const release = (resources: ({ dispose(): void } | undefined)[]): void => {
+  for (const resource of resources) {
+    try {
+      resource?.dispose();
+    } catch (error) {
+      console.warn("[review] Could not release a render target or material.", error);
+    }
+  }
 };
 
 // Three allocates textures on their first draw. Include that draw in the trial
 // and wait for the WebGPU error scopes before releasing the previous targets.
-const checkAllocation = async (engine: RadixEngine, draw: () => Promise<void>): Promise<void> => {
+export const checkAllocation = async (engine: RadixEngine, draw: () => Promise<void>): Promise<void> => {
   const context = engine.renderer.getContext() as unknown as GPUCanvas | WebGL2RenderingContext;
   if ("getError" in context) {
     await draw();
@@ -46,6 +47,7 @@ const checkAllocation = async (engine: RadixEngine, draw: () => Promise<void>): 
 
 export const createRadixResize = (
   engine: RadixEngine,
+  optics: typeof reviewOptics,
   queue: ReturnType<typeof createResizeQueue>,
   draw: (film: FilmDoc) => Promise<void>,
 ) => {
@@ -71,7 +73,6 @@ export const createRadixResize = (
   const resize = (size: Size, film: FilmDoc, previousFilm: () => FilmDoc, commit: () => void) => {
     let rollback = async () => {};
     return queue.resize(size, async () => {
-      const optics = phone.reviewOptics;
       if (!optics) throw new Error("This project's phone engine cannot resize its image.");
       const { rtRef, rtA, passA, passB, cam, dof, glow } = engine;
       const previous = { rtRef, rtA, passA, passB, cam, dof, glow };
@@ -85,7 +86,7 @@ export const createRadixResize = (
       let installed = false;
       rollback = async () => {
         if (installed) install(previous, oldSize, fov, aspect, oldCap);
-        for (const resource of pending.reverse()) resource.dispose();
+        release(pending.reverse());
         if (installed) await draw(previousFilm());
       };
 
@@ -111,8 +112,8 @@ export const createRadixResize = (
         await draw(film);
       });
       commit();
-      release(previous);
-      disposeReplacement = () => { for (const resource of pending) resource.dispose(); };
+      disposeReplacement = () => release(pending);
+      release([glow, passA.quad.material, passB.quad.material, rtA, rtRef]);
     }, () => rollback());
   };
   return { resize, dispose: () => disposeReplacement?.() };

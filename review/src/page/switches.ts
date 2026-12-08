@@ -3,6 +3,21 @@ import type { FilmDoc } from "../film-types.ts";
 import { previewFilm, readStoredSize, storeSize, windowSizePx, type WindowSize } from "./previewShape.ts";
 import type { View } from "./view.ts";
 
+type FilmVersion = { engineKey: string; bundleHash: string };
+
+export const filmEventIsCurrent = async (
+  event: FilmVersion, idle: Promise<void> | undefined, queued: () => boolean,
+  awaitingSavedFilm: () => boolean, latest: () => Promise<FilmVersion>,
+): Promise<boolean> => {
+  await idle;
+  if (queued()) return false;
+  // An older SSE message can arrive on either side of the shape POST response.
+  // Verify the published key and bundle until the page has applied the saved film.
+  if (!awaitingSavedFilm()) return true;
+  const current = await latest();
+  return !queued() && current.engineKey === event.engineKey && current.bundleHash === event.bundleHash;
+};
+
 type Options = {
   storage: Storage | null;
   startSize: WindowSize;
@@ -57,6 +72,18 @@ export const createSwitches = (kind: "radix" | "spark", project: FilmDoc, o: Opt
     get disabled() { return disabled(); },
     get busy() { return busy; },
     idle: () => pending.catch(() => {}),
+    mount: async (attempt: () => Promise<void>, onFallback: () => void) => {
+      try {
+        await attempt();
+      } catch (error) {
+        if (size !== "4K") throw error;
+        size = "1080p";
+        try { o.storage?.removeItem("review.size"); } catch { /* Storage can be unavailable. */ }
+        o.changed();
+        await attempt();
+        onFallback();
+      }
+    },
     chooseSize: (value: WindowSize) => choose(shape, value),
     chooseShape: (value: Shape) => choose(value, size),
     useShape: () => change(async () => {

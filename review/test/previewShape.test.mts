@@ -38,6 +38,7 @@ test("storage tolerates missing, invalid and inaccessible preferences", opts, ()
   const fail = () => { throw Error("unavailable"); };
   const blocked = { getItem: fail, setItem: fail } as unknown as Storage;
   for (const source of [null, storage, blocked]) assert.equal(readStoredSize(source), "1080p");
+  for (const source of [storage, blocked]) assert.equal(readStoredSize(source, "720p"), "720p");
   storeSize(blocked, "720p");
   storeSize(storage, "4K");
   assert.equal(readStoredSize(storage), "4K");

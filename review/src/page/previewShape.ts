@@ -29,7 +29,7 @@ export const readStoredSize = (storage: Storage | null, fallback: WindowSize = "
   } catch {
     // Browser privacy settings can block reading preferences.
   }
-  return "1080p";
+  return fallback;
 };
 
 export const storeSize = (storage: Storage | null, size: WindowSize): void => {

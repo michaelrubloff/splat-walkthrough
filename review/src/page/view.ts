@@ -24,10 +24,12 @@ import { enginePathFor, type EnginePath } from "./enginePath.ts";
 import { createFrameRunner } from "./frameRunner.ts";
 import { rayOf, roomOf } from "./noteData.ts";
 import { createResizeQueue } from "./resizeQueue.ts";
-import { createRadixResize } from "./radixResize.ts";
+import { checkAllocation, createRadixResize } from "./radixResize.ts";
 import { createSortLoop } from "./sortLoop.ts";
 
 export type { BenchResult, RadixBenchResult, SparkBenchResult };
+
+export const supportsRadixResize = Boolean(projectPhone.reviewOptics);
 
 export const LIVE_SORT_TRIES = 0;
 const PORTAL_LIVE_SORT_TRIES = 1;
@@ -57,7 +59,7 @@ export type View = {
   notices: string[];
   drawLive: (frame: number, mode: Mode) => Promise<void>;
   drawLiveTick?: (frame: number, mode: Mode) => Promise<LiveTickResult>;
-  drawExact: (frame: number, mode: Mode) => Promise<"exact" | "unsettled">;
+  drawExact: (frame: number, mode: Mode, checkSize?: boolean) => Promise<"exact" | "unsettled">;
   cancelPending?: () => void;
   isBusy?: () => boolean;
   idle?: () => Promise<void>;
@@ -194,6 +196,7 @@ const createRadixView = async (
   }
 
   const notices: string[] = [];
+  if (!supportsRadixResize) notices.push("This project's phone engine cannot switch size or shape.");
   if (engine.gpu.backend === "webgl2") {
     notices.push(WEBGL2_FALLBACK_NOTICE);
   }
@@ -216,7 +219,7 @@ const createRadixView = async (
   let currentSize = size;
   let lastFrame = 0;
   let lastMode: Mode = "final";
-  const resizing = createRadixResize(engine, queue, async doc => {
+  const resizing = createRadixResize(engine, projectPhone.reviewOptics, queue, async doc => {
     const input = doc.track.frames[Math.min(lastFrame, doc.track.frames.length - 1)];
     if (!input) throw new Error("The film has no frames.");
     gfx?.update(input.frame / doc.track.fps);
@@ -249,9 +252,10 @@ const createRadixView = async (
       return { drawn, ms: lastDrawMs };
     },
 
-    drawExact: async (frame: number, mode: Mode): Promise<"exact" | "unsettled"> => {
+    drawExact: async (frame: number, mode: Mode, checkSize = false): Promise<"exact" | "unsettled"> => {
       await runner.idle();
-      await drawFrame({ frame, mode });
+      if (checkSize) await checkAllocation(engine, () => drawFrame({ frame, mode }));
+      else await drawFrame({ frame, mode });
       return "exact";
     },
 
@@ -299,7 +303,7 @@ const createRadixView = async (
       if (nextFilm.track.shape === currentFilm.track.shape) currentFilm = nextFilm;
     },
 
-    resize: nextSize => {
+    resize: !supportsRadixResize ? undefined : nextSize => {
       const next = pendingFilm;
       return resizing.resize(nextSize, next, () => currentFilm, () => {
         currentFilm = next;

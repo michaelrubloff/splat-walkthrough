@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { FilmDoc } from "../src/film-types.ts";
 import type { Shape } from "../../core/src/shape.ts";
 import { createPlayer } from "../src/page/player.ts";
-import { createSwitches } from "../src/page/switches.ts";
+import { createSwitches, filmEventIsCurrent } from "../src/page/switches.ts";
 import { previewFilm } from "../src/page/previewShape.ts";
 import { projectPoint, rayOf } from "../src/page/noteData.ts";
 
@@ -77,6 +77,52 @@ test("a failed change retains the active film, dimensions and preference", opts,
   assert.equal(s.shape, "16:9");
   assert.equal(f.stored(), "720p");
   assert.equal(s.disabled, false);
+});
+
+test("4K startup and remount retry once at 1080p and clear the size preference", opts, async () => {
+  for (const stored of ["4K", null]) {
+    const values = new Map<string, string>(stored ? [["review.size", stored]] : []);
+    const storage = { getItem: values.get.bind(values), removeItem: values.delete.bind(values) } as unknown as Storage;
+    const s = createSwitches("radix", film, { storage, startSize: stored ? "720p" : "4K", view: () => null,
+      unavailable: () => true, save: async () => film, saved: () => {}, changed: () => {} })!;
+    // Also exercise a successful initial mount followed by a failed remount after a render.
+    if (stored) await s.mount(async () => { assert.equal(s.size, "4K"); }, () => assert.fail());
+    const attempts: string[] = [];
+    let notices = 0;
+    const mount = () => s.mount(async () => {
+      attempts.push(s.size);
+      if (s.size === "4K") throw Error("allocation failed");
+    }, () => { notices++; });
+    await mount();
+    await mount();
+    assert.deepEqual(attempts, ["4K", "1080p", "1080p"]);
+    assert.equal(values.has("review.size"), false);
+    assert.equal(notices, 1);
+    await assert.rejects(s.mount(async () => { throw Error("second failure"); }, () => assert.fail()), /second failure/);
+  }
+});
+
+test("film events waiting on a shape save ignore superseded versions and keep later edits", opts, async () => {
+  const old = { engineKey: "old", bundleHash: "bundle" };
+  const saved = { engineKey: "saved", bundleHash: "bundle" };
+  let finish!: () => void;
+  const idle = new Promise<void>(resolve => { finish = resolve; });
+  let savedFilm = false;
+  let queued = false;
+  const check = (event: typeof old, latest = saved) =>
+    filmEventIsCurrent(event, idle, () => queued, () => savedFilm, async () => latest);
+  const waiting = check(old);
+  const replaced = check(saved);
+  savedFilm = true;
+  queued = true;
+  finish();
+  assert.equal(await replaced, false);
+  assert.equal(await waiting, false);
+  queued = false;
+  assert.equal(await check(old), false);
+  assert.equal(await check({ ...saved, bundleHash: "previous bundle" }), false);
+  assert.equal(await check(saved), true);
+  assert.equal(await check(old, old), true);
 });
 
 test("Spark creates no switch controller", opts, () => { assert.equal(setup("spark").switches, null); });

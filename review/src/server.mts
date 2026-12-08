@@ -46,6 +46,7 @@ export type ServerOptions = {
   libraryPicturesDir?: string;
   exportCommand?: (projectDir: string) => ExportCommandSpec;
   renderDeps?: RenderRunnerDeps;
+  pageBuild?: PageBuild;
 };
 
 const pageDir = resolve(import.meta.dirname, "page");
@@ -371,15 +372,13 @@ export const startServer = async (
   if (!existsSync(root) || !existsSync(resolve(root, "src", "motion.ts"))) {
     throw new Error(`${root} is not a film project`);
   }
-  const engineKind = reviewEngineKind(root);
-  if (engineKind === "spark" && (o.res === "720p" || o.res === "4k")) {
+  if ((o.res === "720p" || o.res === "4k") && reviewEngineKind(root) === "spark") {
     throw new Error("Spark projects support preview or 1080p for --res.");
   }
   const startSize: WindowSize = o.res === "4k" ? "4K" :
     o.res === "preview" || o.res === "720p" ? "720p" : "1080p";
-  const resolution = engineKind === "spark" ? (o.res === "1080p" ? "1080p" : "preview") : startSize;
   let savingShape = false;
-  let shapeNeedsExport = false;
+  let pendingShape: Shape | null = null;
   let startingRenders = 0;
   const publicDir = resolve(root, "public");
   const thumbsDir = resolve(root, "review", "thumbs");
@@ -403,7 +402,7 @@ export const startServer = async (
   }
 
   try {
-    pageBuild = await createPageBuild(root);
+    pageBuild = o.pageBuild ?? await createPageBuild(root);
     bundle = await pageBuild.rebuild();
   } catch (err) {
     const msg = oneLineError(err);
@@ -480,6 +479,8 @@ export const startServer = async (
 
     if ((method === "GET" || method === "HEAD") && pathname === "/") {
       const shape = parseShape(film?.track.shape);
+      const engineKind = reviewEngineKind(root);
+      const resolution = engineKind === "spark" ? (o.res === "1080p" ? "1080p" : "preview") : startSize;
       const size = shapeSize(shape, resolution);
       const html = Buffer.from(
         renderIndexHtml(indexTemplate, {
@@ -624,19 +625,19 @@ export const startServer = async (
         sendJson(res, 409, { error: "Wait for the current operation to finish before saving the shape." });
         return;
       }
-      if (engineKind !== "radix") {
+      if (reviewEngineKind(root) !== "radix") {
         sendJson(res, 409, { error: "Shape switching requires a Radix project." });
         return;
       }
       savingShape = true;
       try {
         writeBlockingShape(root, shape);
-        shapeNeedsExport = true;
+        pendingShape = shape;
         const { film: saved, json } = await watcher.refresh();
         if (saved.track.shape !== shape) throw new Error("The exported film did not use the saved shape.");
         film = saved;
         filmJson = json;
-        shapeNeedsExport = false;
+        pendingShape = null;
         sendJson(res, 200, saved);
       } catch (err) {
         sendJson(res, err instanceof BackgroundConflictError ? 409 : 500, { error: oneLineError(err) });
@@ -847,7 +848,7 @@ export const startServer = async (
         sendJson(res, 500, { error: error ?? "film is not available" });
         return;
       }
-      if (shapeNeedsExport && !savingShape) {
+      if (pendingShape !== null && !savingShape) {
         sendJson(res, 409, { error: "Fix the film export before rendering the saved shape." });
         return;
       }
@@ -986,7 +987,7 @@ export const startServer = async (
           const outPath = resolve(root, "review", "out", "film.json");
           const nextJson = readFileSync(outPath);
           const nextFilm = JSON.parse(nextJson.toString("utf8")) as FilmDoc;
-          shapeNeedsExport = false;
+          if (nextFilm.track.shape === pendingShape) pendingShape = null;
           film = nextFilm;
           filmJson = nextJson;
           if (stagedBundle && stagedBundle.hash === event.bundleHash) {
