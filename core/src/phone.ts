@@ -5,6 +5,7 @@ import {
   type AnySplatObject, type ArrayData, type CovSplatNode,
 } from "@sparkjsdev/radix";
 import { createIspPass, createSensorPass } from "./camera-sim.tsl.ts";
+import { loadPlyStream } from "./plyStream.ts";
 import { createSkyQuad, type Sky } from "./glow.tsl.ts";
 import type { Background } from "./room.ts";
 import { grainScaleFor, maxSplatRadius } from "./shape.ts";
@@ -121,6 +122,17 @@ function leafIndices(data: ArrayData) {
   return leaves.subarray(0, count);
 }
 
+async function loadScan(url: string) {
+  if (/\.ply$/i.test(new URL(url, document.baseURI).pathname)) {
+    try {
+      return await loadPlyStream(url);
+    } catch (error) {
+      if (!(error instanceof Error && error.message.startsWith("plyStream: unsupported"))) throw error;
+    }
+  }
+  return loadSplats(url);
+}
+
 export const createEngine = async (o: EngineOptions): Promise<Engine> => {
   const { cam, debug, film, width, height } = o;
   if (film?.portals.length) throw new Error("portals are not on Radix yet (stage 4)");
@@ -163,7 +175,7 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
       const layer: PlaceObject[] = [];
       for (const [file, name] of def.files.entries()) {
         const url = place === 0 && file === 0 ? o.plyUrl : (o.fileUrl?.(name) ?? name);
-        const data = await loadSplats(url);
+        const data = await loadScan(url);
         const arrays = own(GpuArrays.fromData(renderer, data));
         const leaves = leafIndices(data);
         let object: AnySplatObject;

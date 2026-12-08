@@ -5,7 +5,8 @@
       "three": ["../review/node_modules/@types/three/index.d.ts"],
       "three/webgpu": ["../review/node_modules/@types/three/build/three.webgpu.d.ts"],
       "three/tsl": ["../review/node_modules/@types/three/build/three.tsl.d.ts"],
-      "@sparkjsdev/radix": ["../review/node_modules/@sparkjsdev/radix/dist/types/index.d.ts"]
+      "@sparkjsdev/radix": ["../review/node_modules/@sparkjsdev/radix/dist/types/index.d.ts"],
+      "@sparkjsdev/radix/core": ["../review/node_modules/@sparkjsdev/radix/dist/types/core/index.d.ts"]
     },
     "typeRoots": ["../review/node_modules/@types"],
     "types": ["node"]
