@@ -11,5 +11,5 @@
     "typeRoots": ["../review/node_modules/@types"],
     "types": ["node"]
   },
-  "include": ["src/phone.ts", "src/dof.ts", "src/camera-sim.tsl.ts", "src/glow.tsl.ts", "src/track.ts", "test/*.test.mts", "../review/src/core-json.d.ts"]
+  "include": ["src/phone.ts", "src/dof.ts", "src/camera-sim.tsl.ts", "src/glow.tsl.ts", "src/track.ts", "src/gfx.ts", "src/gfxTicker.ts", "test/*.test.mts", "../review/src/core-json.d.ts"]
 }
