@@ -66,7 +66,7 @@ test("parseMacDisplaysOutput reads Apple Silicon and discrete VRAM lines", () =>
   assert.equal(parseMacVmStatOutput("not vm_stat output"), null);
 });
 
-test("getMachineFacts collects NVIDIA, macOS unified, and unknown/timeout fallbacks without throwing", async () => {
+test("getMachineFacts collects NVIDIA, macOS unified, and unknown/timeout fallbacks without throwing", { timeout: 15_000 }, async () => {
   // Windows + NVIDIA
   const winFacts = await getMachineFacts(".", {
     platform: "win32",

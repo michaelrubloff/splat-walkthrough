@@ -120,9 +120,13 @@ test("joins every occurrence and keeps named and unnamed project rows separate f
   }
 });
 
-test("localhost serves the library for an exported starter film and only serves JPEG thumbnail paths", async t => {
+test("localhost serves the library for an exported starter film and only serves JPEG thumbnail paths", { timeout: 30_000 }, async t => {
   const project = mkdtempSync(join(tmpdir(), "library-test-"));
-  t.after(() => removeTempProject(project));
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  t.after(async () => {
+    await server?.close();
+    removeTempProject(project);
+  });
   symlinkSync(join(review, "node_modules"), join(project, "node_modules"), "junction");
   const pictures = join(project, "pictures");
   mkdirSync(pictures);
@@ -146,9 +150,8 @@ test("localhost serves the library for an exported starter film and only serves 
   writeFileSync(join(src, "blocking.ts"), [blocking, ...graphics.map(e => e.example)].join("\n"));
   const items = readFileSync(join(src, "gfxItems.ts"), "utf8").replace("items: []", `items: [${names}]`);
   writeFileSync(join(src, "gfxItems.ts"), `import { ${names} } from "./blocking.ts";\n${items}`);
-  const server = await startServer({ projectDir: project, res: "preview", open: false, libraryPicturesDir: pictures });
-  try {
-    const get = (path: string, init?: RequestInit) => fetch(server.url + path, init);
+  server = await startServer({ projectDir: project, res: "preview", open: false, libraryPicturesDir: pictures });
+  const get = (path: string, init?: RequestInit) => fetch(server!.url + path, init);
     const before = readFileSync(join(src, "blocking.ts"));
     const res = await get("/api/library");
     assert.equal(res.status, 200);
@@ -175,7 +178,4 @@ test("localhost serves the library for an exported starter film and only serves 
     const head = await get("/library/thumbs/snow.jpg", { method: "HEAD" });
     assert.equal(head.status, 200);
     assert.equal(await head.text(), "");
-  } finally {
-    await server.close();
-  }
 });
