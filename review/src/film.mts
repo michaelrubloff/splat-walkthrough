@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { basename, dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as THREE from "three";
@@ -221,11 +222,32 @@ export const detectBackgroundSupport = (root: string): { sky: boolean; backgroun
   return { sky, background };
 };
 
+let threeFallbackRegistered = false;
+
+const ensureThreeFallback = (): void => {
+  if (threeFallbackRegistered) return;
+  threeFallbackRegistered = true;
+  if (typeof registerHooks !== "function") return;
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      try {
+        return nextResolve(specifier, context);
+      } catch (err) {
+        if (specifier === "three" || specifier.startsWith("three/")) {
+          return nextResolve(specifier, { ...context, parentURL: import.meta.url });
+        }
+        throw err;
+      }
+    },
+  });
+};
+
 /**
  * Build a FilmDoc by importing the project's own modules via file URL.
  * Call at most once per Node process (ES modules are cached by URL).
  */
 export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
+  ensureThreeFallback();
   const root = resolve(projectDir);
 
   const motion = (await import(fileUrl(root, "src/motion.ts"))) as MotionModule;

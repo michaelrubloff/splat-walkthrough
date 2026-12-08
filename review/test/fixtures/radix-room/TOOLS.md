@@ -1,0 +1,235 @@
+# Tools in this project
+
+This project was made from the splat-walkthrough skill's starter (`tools/new_scan.py`): the shared core listed
+here, plus one engine adapter. `ENGINE.md` lists the adapter's files and its render commands. Run everything from the
+project folder. Python tools run with `python -I`; the voice tools run with the TTS venv's Python
+(`.venv-tts/Scripts/python -I` on Windows, `.venv-tts/bin/python -I` on macOS and Linux). Every tool prints its own
+usage at the top of the file. The commands are the same in PowerShell and in a macOS or Linux shell. When copying an
+existing project with `tools/new_scan.py --from <project>`, `src/scene.json` and `src/generated/` (`afdepth.json`,
+`floor.json`, `floors.json`, `exposure.json`, `survey.json`) are kept if `--ply` is the same scan as the source's
+`public/scene.ply`, and reset to neutral placeholders with a warning when the scan differs.
+
+## Files you rewrite for each scan
+
+| File | Stage | What it holds |
+|---|---|---|
+| `src/scene.json` | 1 | capture → world (scale, flipX, rot, floor) and the room frame (C, A, N, with a note saying what they are); for a film of several places also the other places, the portals, a sky file and the far plane |
+| `src/blocking.ts` | 2 | the walk: subjects, route, gaze keys, leans, the move mode (`MOVE`, `GLIDE`), the shape and lens (`SHAPE`, `LENS_HFOV`, `LENS_MODE`), the background (`BACKGROUND`), the turn cap (`TURN_PEAK_DEG`); each portal's clock (`PORTAL_KEYS`) and the rings' look (`PORTAL_LOOK`) |
+| `src/brand.json` | 2–3 | titles, lower third, end card, colors and logos, from the real identity of the place or organization |
+| `tools/vo.py` (`LINES`) | 3 | the approved script, one line per moment, with its window in seconds |
+| `tools/cues.json` | 3 | the subtitle cues for each script line (`\n` = line break, `*...*` = italics) |
+| `tools/audio.py` (`SURF`, `HALL`, room tone) | 3 | walking surfaces, acoustics and room tone of this space |
+| `tools/audio_places.py` (`PLACES`, `SURF`, `LEVELS`) | 3 | a film of several places only: what each place sounds like, its floor and its room, and the rings' levels (it replaces `audio.py`'s settings; `audio.py` is still the command) |
+| `tools/budget.py` (limits) | 2 | the brief's length limit, turnarounds and stairs |
+| `tools/depthgrid.py` (`MAXD`, `YMAX`) | 2 | how far and how high the depth grid reaches (the size of the space) |
+
+Everything else is shared code: change it only to fix something every project needs, and then fix it in the skill
+too (`core/` for the files below, `adapters/<engine>/` for the ones in `ENGINE.md`).
+
+## Shared code (the same for every engine)
+
+```
+src/motion.ts          walker model: route, gait, stairs, gaze, hand, stabilizer (EIS), focus and pupil tracks
+src/shape.ts           output sizes, field of view and optical scaling for each shape
+src/track.ts           one frame's inputs (frameInputs), the phone's constants (PHONE) and the camera-track format
+src/phone.ts           the renderer: Radix splats on WebGPU (WebGL2 fallback), phone sensor + ISP passes, depth of field with a sharp zone
+src/camera-sim.ts      the sensor (rolling shutter, motion blur, distortion) and ISP (exposure, sharpening, noise) shaders (and camera-sim.tsl.ts for Radix)
+src/glow.tsl.ts        the sky backdrop and keyed half-float bloom pass for Radix
+src/plyStream.ts       streaming reader for very large PLY captures;  src/capturePick.ts  grid-indexed ray picking
+src/room.ts            the room frame and the blocking types;  src/floor.ts  the floor under any point
+src/places.ts          a film of several places: each place unfolded into the first one's world through its portal
+src/portalState.ts     the portals' state at any time, from the walk alone: ring radius, which place the lens is in
+src/portalMath.ts      portal per-splat equations (explicit-input GLSL, float32 CPU center evaluator for a CPU sorter, constants; no three.js or DOM), shared by Radix and PlayCanvas
+src/portalFx.ts        what an open portal looks like: the spark ring, the peel, its light, the glow (with portal.tsl.ts)
+src/fxMath.ts          effect per-splat equations (explicit-input GLSL, float32 CPU center evaluators for a CPU sorter, constants; no three.js or DOM), shared by Radix and PlayCanvas
+src/fxlib.ts           effects: a place dissolved, scanned, at night, under snow, unrolled, rippling; Radix modifiers and generators (with fx.tsl.ts) over src/fxMath.ts
+src/fxState.ts         the film's effects (src/blocking.ts EFFECTS) resolved to world points and seconds
+src/gfxItems.ts        experimental: this project's graphics inside the scan (signs, labels, a dimension, a title,
+                       a route, an LED ticker); empty = none. Every engine draws all six kinds
+src/gfxPlan.ts         what an item is and every moment of its animation (no three.js, no DOM)
+src/gfx.ts, gfxLook.ts, gfxTicker.ts   the items as opaque three.js objects in the Radix scene, their painted
+                       look, the ticker's LEDs; they load their own fonts. A PlayCanvas project draws the same items
+                       with src/pc/gfxPc.ts and src/pc/gfxTickerPc.ts (its ENGINE.md)
+src/generated/         tool outputs: floor.json (floormap.py), afdepth.json (afdepth.py), exposure.json, survey.json,
+                       floors.json (the floor maps of the places after the first)
+scripts/export-track.mts   -> tools/out/track.json: the engine-neutral camera track (per frame: pose, raw orientations,
+                           focus, pupil, exposure). Engines that don't bundle src/motion.ts render from it;
+                           --from <project> exports another project's walk without touching it
+```
+
+The phone's look (sharpening, grain, distortion, the sharp zone) is `PHONE` in `src/track.ts`; the lens is
+`LENS_HFOV` in `src/blocking.ts`. Every engine reads them from there. The diagonal lens mode preserves the reference lens across shapes.
+After changing the shape or lens, export the timeline, rerun autofocus and export the timeline again before
+rendering. Subtitle layout reads that timeline. Break each cue at phrase boundaries within 28 characters per
+line for 9:16, 32 for square and 4:5, or 42 for widescreen. Check label clearance on the mixed picture with
+`brandcheck.py`. Give `vidqa.py --ref` the same cut and shape at its approved size.
+
+`src/blocking.ts` must export `TURN_PEAK_DEG`, `PORTAL_KEYS` and `PORTAL_LOOK` even for a film of one place (30, `[]`
+and the placeholder look, or `null`), and `EFFECTS` and `FX_LOOK` even for a film with no effects (`[]` and
+`{ glow: 0.5, glowKey: 1.05 }`): the bundler refuses a missing export. `BACKGROUND` (`null`, `{ color: [r, g, b] }`, or
+`{ sky: { top, low } }`) sets what is drawn behind empty areas for the whole film (`null` = black); `scripts/fxcheck.mts`
+checks its channels (0 to 1) and rejects setting it alongside a `night` effect's `sky`. Remotion and HyperFrames draw
+both kinds; PlayCanvas draws flat `BACKGROUND.color` only. Meter exposure again after changing `BACKGROUND`.
+
+## After every render: one command
+
+```
+tools/shotqa.py <video> [--stills s,s] [--from s] [--to s] [-- <vidqa options>]
+```
+
+Runs, in one call, the checks a rendered file gets, and prints one verdict:
+- the skill's `vidqa.py`, with the options you give after `--` and nothing added (`-- --no-audio-ok`,
+  `-- --max-mib 30 --no-audio-ok`, `-- --ref <approved master> --frames <N>`);
+- `tools/popcheck.py` (over `--from`/`--to` if given; a hard cut reads as a pop, so check either side of one);
+- `tools/vsheet.py`: a contact sheet, one tile per second, 1600 px wide;
+- with `--stills`, a full-size PNG of the frame at each time.
+
+The tools run as they are, with their own thresholds; all they print is shown, every check runs even after one has
+failed, and the exit code is 1 if any failed. Images go to `tools/out/shotqa/`. It ends with the list of images you
+still have to open: no check judges what is in the picture. It does not cover people frozen in the capture
+(`[frozen-people]`: the projection check has no tool yet), sound (`stepcheck.py`, `bedcheck.py`, `mixcheck.py`), or
+the checks of the walk made before a render (`qa.py`, `turncheck.py`, `focuscheck.py`).
+
+## Graphics inside the scan (SKILL.md "Graphics inside the scan"; experimental; all three engines)
+
+```
+src/gfxItems.ts                       the items: places in the room frame (meters), sizes, text, the second each starts
+tools/vclear.py <u> <v> ...           the ground and the underside of what is overhead at points of the room frame
+tools/routeground.py U0,V0 U1,V1      the ground under a line, for a route item (--write stores it)
+node scripts/export-gfx.mts           when each item draws, when it is in frame, how tall its text is
+tools/gfxcover.py                     when something in the scan is in front of an item (coarse: look at stills)
+debug noGfx                           the film without its graphics, to compare a still (ENGINE.md)
+```
+
+## Effects (SKILL.md "Effects: a place turned into something else")
+
+```
+src/blocking.ts EFFECTS, FX_LOOK      the film's effects and their glow; src/room.ts FxCue says what every number is
+node scripts/fxcheck.mts              checks EFFECTS and BACKGROUND (channels 0 to 1, no overlap with a night sky); preflight runs it
+debug.shots                           stills of each effect before a full render (ENGINE.md)
+debug.noFx / debug.noGlow             the film without its effects / without its bloom: an idle frame must match both
+tools/plystats.py public/scene.ply    how far the capture's colors go over white: the glow's key must clear it
+tools/popcheck.py <video>             no flash and no dark frame
+```
+
+## A film of several places
+
+Each place is a capture surveyed on its own. Every survey and planning tool below takes `--place <name|index>` and
+then works in that place's own frame, with its own files (`tools/out/clearance_1.npz`, `plan_1.png`, `splats_1.npy`,
+its entry in `src/generated/floors.json`). Without the flag a tool works on the first place, as in any project.
+
+```
+tools/addplace.py <name> <ply> [--sky <ply>]   link another capture into public/ and add it to src/scene.json
+tools/addplace.py --sky <ply> [--place <name>] give a place a sky file; raises "far" to reach it, and records how near
+                                               its dome comes ("skyNear": a night's stars must be nearer)
+tools/floorplane.py U,V U,V [--place ...]      a floor map for evenly sloping ground: one plane fitted along a line
+node scripts/portalcheck.mts                   the crossing check: through each ring once, well inside it, fully open;
+                                               round a ring clear of its rim (1.5 m if it glows); one ring at a time
+                                               (preflight runs it)
+tools/popcheck.py <video> [--from s] [--to s]  no flash and no dark frame: one frame's change towering over its neighbors'
+```
+
+`node scripts/export-timeline.mts` also writes `tools/out/places.json` (where each place sits in the world, the
+portals, and per frame which place the lens is in and how far open the ring is). `qa.py`, `afdepth.py` and
+`focuscheck.py` read it and follow the walk through the rings; `roomplan.py --place` draws the part of the walk that
+is in that place.
+
+## Stage 1: survey the capture
+
+```
+tools/plystats.py <ply>             splat count, bounds, axis histograms (find up and the floor), colors, scales
+tools/proj.py <ply> <out.png>       density projections onto the three axis planes
+tools/scene.py                      shared scene access for the tools (caches the splats in tools/out/splats.npy)
+tools/floorfit.py [box] [--skip b]  floor plane in the room frame: slope (mm/m) and height, for leveling (scene.json rot)
+tools/walls.py h0,h1 U0,V0,U1,V1    wall line fits near seed segments (room frame)
+tools/slab.py U|V lo,hi a0,a1       splat histogram across a thin slab, by height band: openings and doorway widths
+tools/floormap.py [MIN_N]           floor-height map for stepped floors -> src/generated/floor.json (run before plan.py)
+tools/floorplane.py U,V U,V         floor map for evenly sloping ground (a street, a ramp): a plane fitted along the walked line
+tools/plan.py [X0,X1,Z0,Z1]         clearance map (obstacles 0.25-2.2 m above the floor under them) -> clearance.npz, plan.png
+                                    (a place with a level floor and no floor map needs the box)
+tools/mkviews.py ...                scouting views -> src/generated/survey.json, then render them (ENGINE.md, Survey)
+tools/sheet.py <dir> <prefix>       contact sheets of the Survey frames
+tools/pick.py <view> px,py          what is under a Survey pixel: world, room frame, height, distance
+tools/roomplan.py <out.png> [tl]    room-aligned plan with the subjects and, optionally, the camera path
+tools/summary.py <out> <plan> ...   scouting summary sheet (plan + captioned stills + notes), for a question to the user
+```
+
+## Stage 2: block the walk
+
+```
+node scripts/export-timeline.mts    -> tools/out/timeline.json (camera per frame, steps, looks) and tools/subjects.json
+tools/routefind.py U,V U,V ...      a clear route through the clearance map, as waypoints for src/blocking.ts
+tools/stairs.py profile U,V U,V     the floor profile along a line: risers and treads
+tools/afdepth.py                    center autofocus depth -> src/generated/afdepth.json (then export the timeline again)
+tools/depthgrid.py                  the occupancy grid used by afdepth.py and focuscheck.py
+tools/qa.py [min_view]              body clearance, 3D view distance, yaw/pitch rates -> tools/out/qa_path.png
+                                    (several places: per place, through the open rings, and it fails on a breach)
+tools/turncheck.py [tl] [ref]       turn peaks (<= the film's cap, 30 deg/s unless blocking says otherwise), holds vs the
+                                    last approved timeline (versions/<vN>/), and the lens's lurch at stops and between them
+tools/focuscheck.py --band 0.2      how soft the frame center is, every frame
+node scripts/camheight.mts          lens height above the floor underfoot (median 1.62-1.68 m)
+node scripts/aimcheck.mts           does each look land on its subject
+node scripts/glidecheck.mts         on a glide film: checks speed, height, roll, duration, pass-throughs, and zero steps (preflight runs it)
+tools/budget.py                     the walk + end card within the brief's limits
+tools/trace.py t0 t1                per-frame trace in the room frame;  tools/yawprofile.py  yaw rate every 0.5 s
+tools/rotsteps.py <frame>           rotation steps around a frame;  tools/spikecheck.py <frame ...>  rotation/position steps
+tools/locate.py t:u ...             which obstacle sits at horizontal frame position u at time t
+tools/nearest.py t ...              the nearest obstacle to the phone at time t
+tools/probe.py <npz> <pts.json>     clearance at given points
+tools/exposure.py <meter.mp4> <out> phone auto-exposure / AWB from the metering render (ENGINE.md) -> src/generated/exposure.json
+tools/aeplot.py                     exposure curves and pumping
+```
+
+## Stage 3: voice, sound bed and subtitles
+
+```
+tools/vo.py                         the script (LINES) and a local Kokoro voice for timing drafts -> public/vo.wav
+tools/voices.py [voice ...]         audition Kokoro voices: pitch, rate, Whisper errors
+tools/vo_eleven.py audition|synth|try|retake|use   the delivery voice (ElevenLabs; key in the User environment only)
+tools/vocheck.py                    Whisper transcript of each line vs the script
+tools/accent.py <line> <word> ...   accent proxy: F3 of -er endings (lower = American r)
+tools/audio.py [--stems]            the phone-mic sound bed: footsteps, acoustics, room tone -> public/ambience.wav
+                                    (several places: it makes what tools/audio_places.py describes, through the
+                                    shared engine tools/placesound.py: a bed per place, each ring's sound, the
+                                    exchange at each crossing; --stems writes every layer)
+tools/floorsurf.py                  floor color under each footstep (choose the surface per step)
+tools/stepcheck.py                  footstep centroid, tonality and decay (no "water drop", no "sandpaper");
+                                    several places: per surface, and the floors either side of a crossing told apart
+tools/bedcheck.py                   the bed's length, silences and level over time; several places: per section, a
+                                    whistle scan, and whether each crossing can be heard (stepcheck_places.py and
+                                    bedcheck_places.py hold those versions)
+tools/subs.py                       subtitles timed from the voice -> tts/subs.ass and out/<project>_vo.srt
+tools/mixvo.py --master ... --out ... [--brand ...]   final mix, branding layer, subtitles; three 1080p deliveries
+tools/mixbed.py --master ... --out ...   the mix of a film with no voice: the bed to -20 LUFS, a 1080p delivery, a share copy
+tools/mixcheck.py                   dead air between voice lines
+tools/brandcheck.py v<N>            the lower third stays clear of the subtitles
+tools/subred.py <subs.mp4> [clean]  red fringing the subtitles add
+tools/bandcmp.py a b lo hi t ...    a frequency band's level in two soundtracks at given times
+```
+
+## Stage 4 and after: masters, high-res files and fixes
+
+```
+tools/share.py <master> <out>       picture-only share copy under 30 MiB
+tools/prio.py -- <command>          runs a render with its processes at above-normal priority on Windows ([win-prio]);
+                                    the render scripts use it themselves, a hand-typed Remotion render is prefixed with it
+tools/ff.py                         shared by the scripts that run ffmpeg and the engines (share, mixvo, mixbed, the
+                                    render scripts): no shell in between, so they run on Windows, macOS and Linux.
+                                    Which ffmpeg: SPLAT_FFMPEG, else the skill's projects.local.md `ffmpeg:` line,
+                                    else (macOS) Homebrew's ffmpeg-full, which has libass, else the PATH's
+(ENGINE.md)                         the master render, and the native 4K/6K/8K render for YouTube
+tools/shotqa.py <video> [-- ...]    vidqa, the pop check, a contact sheet and stills in one call (see the top)
+tools/vsheet.py <video> <out.png>   contact sheet of a video, one tile per step
+tools/clipcheck.py <a> [b off]      mean luma and clipped pixels over time
+tools/dupes.py, tools/flicker.py    repeated frames; single-frame pops
+tools/popcheck.py <video>           a flash or a dropped layer: one frame whose change towers over its neighbors'; dark frames
+tools/shift.py, tools/diffviz.py    sub-pixel shift between frames; frame-difference images
+tools/magenta.py <png ...>          see-through pixels in debug.clear = 0xff00ff renders
+tools/blotch.py, tools/patchsplats.py, tools/reflections.py   baked-reflection repair (the skill's diagnose.md)
+```
+
+The skill's own checks run from the skill folder: `preflight.py <project>` before the first render, and `vidqa.py`
+on every file before it is sent (`tools/shotqa.py` runs it with the pop check and a contact sheet).
+
+`README.md` has the "Scene notes" the survey wrote, and `STATE.md` what is approved, what is pending and the next
+step: a new session reads those two first.

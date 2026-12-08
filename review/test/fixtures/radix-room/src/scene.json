@@ -1,0 +1,13 @@
+{
+  "ply": "public/scene.ply",
+  "scale": 1.0,
+  "flipX": false,
+  "rot": [0, 0, 0],
+  "floor": 0,
+  "room": {
+    "C": [0, 0],
+    "A": [1, 0],
+    "N": [0, 1],
+    "note": "Synthetic test room: U along +X toward the pedestal, V along +Z across the room"
+  }
+}

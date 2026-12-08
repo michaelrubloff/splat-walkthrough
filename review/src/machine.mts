@@ -203,7 +203,6 @@ const withTimeout = async <T,>(promise: Promise<T>, timeoutMs: number, fallback:
       promise,
       new Promise<T>((res) => {
         timer = setTimeout(() => res(fallback), timeoutMs);
-        timer.unref?.();
       }),
     ]);
   } catch {
