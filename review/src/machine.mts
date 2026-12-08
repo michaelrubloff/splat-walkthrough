@@ -389,7 +389,7 @@ export const getMachineFacts = async (
 };
 
 /**
- * Lightweight poll of current NVIDIA GPU memory in use (MiB), used every 2 s during a render
+ * Lightweight poll of current NVIDIA GPU memory in use (MiB), used every 500 ms during a render
  * to measure the peak above the pre-render baseline. Returns null if unavailable.
  */
 export const sampleGpuMemoryUsedMiB = async (
