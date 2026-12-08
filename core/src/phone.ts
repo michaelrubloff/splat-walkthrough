@@ -56,7 +56,7 @@ export type PlaceObject =
 // approved on Spark have that look. A film that asks for float splats (film.extSplats) keeps the full range, as
 // it did on Spark, and only there can a color written above the glow's key bloom.
 const AA_BLUR = 0.3;
-const makeDof = (band: number, focalPx: number, maxPixelRadius: number, eightBit: boolean) => {
+const makeDof = (band: number, focalPx: number, radiusCapPx: number, eightBit: boolean) => {
   const focus = uniform(1);
   const apertureTan = uniform(0);
   const focusBand = uniform(band);
@@ -71,7 +71,7 @@ const makeDof = (band: number, focalPx: number, maxPixelRadius: number, eightBit
     If(depth.greaterThan(0).and(apertureTan.greaterThan(0)), () => {
       const blur = max(0, depth.sub(focus).abs().div(depth).sub(focusBand));
       const radiusPx = blur.mul(apertureTan).mul(focalPx);
-      const extraPx = radiusPx.mul(radiusPx).min(maxPixelRadius * maxPixelRadius).sub(AA_BLUR);
+      const extraPx = radiusPx.mul(radiusPx).min(radiusCapPx * radiusCapPx).sub(AA_BLUR);
       If(extraPx.greaterThan(0), () => {
         const pxToView = depth.div(focalPx);
         const extra = extraPx.mul(pxToView).mul(pxToView);

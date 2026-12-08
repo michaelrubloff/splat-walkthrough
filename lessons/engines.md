@@ -5,6 +5,10 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
 
 ## Engines: the core and its adapters
 
+The Remotion timing, GPU checks, sort retries and review playback measurements below were recorded with Spark.
+Current projects draw with Radix on WebGPU and use the same sorted frame for playback and pause. See
+`review/README.md` for timing on Radix and the two adapter guides for current checks.
+
 - **[same-frames] Prove a renderer refactor with identical frames.** Core/adapter split, 2026-11-17.
   - The renderer moved out of the Remotion component into `src/phone.ts` so that a second engine could share it.
     "It looks the same" is not a check for a change like that.

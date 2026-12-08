@@ -14,6 +14,7 @@ payment, the original is available at that address at no charge.
 The Apache License requires that a copy of this NOTICE file travels with
 any distribution of this work or of a work derived from it.
 
-This work installs third-party software (video engines, renderers and
-Python packages) but does not include it. Each has its own license, which
-applies to your use of it.
+This work includes Radix (MIT) in the vendor/radix directories. Each
+archive includes its license and third-party notices. The review window
+also installs Spark (MIT) for older projects. Other installed software,
+including the video engines and Python packages, has its own licenses.

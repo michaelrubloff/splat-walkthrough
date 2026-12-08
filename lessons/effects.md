@@ -12,8 +12,8 @@ into the core and proved through the phone camera. 2026-11-18.
     comparison against an approved master is lost.
   - Rule: one shader block per mesh holds the mesh's effects, with each effect's call guarded by its own window
     (`src/track.ts` `fxWindow`, baked into the block), so outside those seconds every splat goes through untouched,
-    and an effect's own splats (stars, flakes) are hidden. Uniforms are only pushed to Spark while something is at
-    work, or was on the last frame drawn.
+    and an effect's own splats (stars, flakes) are hidden. In the Spark engine, uniforms were only pushed while
+    something was at work or had been at work on the last frame drawn.
   - Measured: frames with effects installed but idle were identical, in every pixel, to the same frames from the
     engine before effects existed: a film of one capture, a film with a sky file and a far plane, and a portal film
     while its ring opened. Films with no effects: 23 stills in four projects, Remotion and HyperFrames, all identical.

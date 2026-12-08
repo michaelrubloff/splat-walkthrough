@@ -2,13 +2,14 @@
 
 This project renders with HyperFrames (an HTML composition in headless Chrome, Apache 2.0). The adapter is thin: the
 picture is the shared phone camera (`src/phone.ts`, the same file a Remotion project has), and the camera comes from
-the shared track (`tools/out/track.json`). `TOOLS.md` lists the shared code and tools.
+the shared track (`tools/out/track.json`). Radix sorts the splats on WebGPU for each frame. If the browser uses
+WebGL2, it waits for an exact sort before drawing. `TOOLS.md` lists the shared code and tools.
 
 ## The adapter's files
 
 ```
 src/hf/app.ts          joins HyperFrames' seek events to the phone camera: time -> track frame, the ready promise,
-                       the real timers for Spark's sort ([hf-timers]), the stop on a software GPU ([hf-gpu]);
+                       and the check for a hardware GPU ([hf-gpu])
                        builds the graphics inside the scan (src/gfxItems.ts, TOOLS.md) before the first seek
 src/hf/track.d.ts      the type of the bundled track
 scripts/hf-build.mts   builds hyperframes/: index.html (size, length and frame rate from the track), assets/app.js
@@ -35,8 +36,8 @@ shape. At 9:16 the default master is 1080×1920 and 4K is 2160×3840. The uprigh
 - Diagnostics: `--debug-opts maxSh=0`, `clear=16711935` (magenta behind the splats), `noDof=true`, `minAlpha=<n>`,
   `noGlow=true` (a film without its bloom, `[glow-key]`), `noFx=true` (a film without its effects: add it to the
   metering render, `[fx-meter]`), `noGfx=true` (without its graphics inside the scan); several with commas.
-- A film with effects (SKILL.md "Effects") renders like any other: the track carries them and each frame's clock
-  (fifteen effect stills, all six kinds, matched Remotion's in every pixel). A sort that does not settle stops such a render.
+- A film with effects (SKILL.md "Effects") renders like any other. The track carries the effects and each frame's
+  clock. In the earlier Spark test, fifteen effect stills covering all six kinds matched Remotion's in every pixel.
 - A film of several places joined by portals renders like any other: the track carries the places, the portals,
   their clocks and look, and each frame its own state (`[hf-places]`: four stills matched Remotion's in every pixel).
 - `--workers <n>` renders with n browsers; each loads the whole scan on the GPU `[concurrency]`. The frames are the
@@ -48,8 +49,8 @@ shape. At 9:16 the default master is 1080×1920 and 4K is 2160×3840. The uprigh
 
   The track carries that project's lens, look and scene transform. The scan is still this project's
   `public/scene.ply`: it must be the same capture.
-- `tools/hf_render.py` refuses to keep a render that ran on a software GPU, drew a frame before its splat sort had
-  settled, or has a different number of frames than the track. The full log is `tools/out/hf_render.log`.
+- The page waits for Radix to finish each frame before HyperFrames captures it. `tools/hf_render.py` checks
+  the hardware GPU report and the frame count. Read `[splat] gpu:` in `tools/out/hf_render.log` for the backend and adapter.
 
 ## Rules for this engine (the skill's `lessons/hyperframes.md`, the `[hf-…]` tags)
 

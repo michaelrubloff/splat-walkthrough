@@ -10,7 +10,8 @@ is enforced:
 Most lessons hold for every video engine: they are about the walk, the picture or the sound, which live in the shared
 core. A lesson that belongs to one engine says so: `[colorspace]`, the tab counts in `[concurrency]` and every tag
 that starts with `[rm-` are Remotion's, every tag that starts with `[hf-` is HyperFrames', and every tag that starts
-with `[pc-` is PlayCanvas's.
+with `[pc-` is PlayCanvas's. The Spark measurements and workarounds below describe older Remotion and HyperFrames projects.
+New projects use Radix. Their renderer and per-frame sort are described in each adapter's `ENGINE.md`.
 
 A habit lesson that gets broken again should become a check (see SKILL.md, Stage 6).
 
@@ -154,13 +155,13 @@ and the topic files are replaced by updates.
 - [engine-track] Every engine draws from one sampler.
 - [win-prio] On Windows, keep the render's browser out of background scheduling.
 - [rm-gpu] Stop a Remotion render when headless Chrome falls back to a software renderer.
-- [rm-sort] Stop a Remotion render on any frame whose splat sort did not settle.
-- [review-window] The review window plays with an older sort and is exact when paused; judge it against a render before trusting it for a new kind of film.
+- [rm-sort] Remotion captures the finished Radix frame. Older Spark projects stop on an unsettled sort.
+- [review-window] Radix uses the fully sorted frame for playback and pause. Spark can play with an older sort until paused.
 
 ### `lessons/hyperframes.md`: the HyperFrames engine
 - [hf-timers] HyperFrames freezes the page's timers and clock during a render; Spark's sort needs real ones.
 - [hf-gpu] `--start` / `--end` render on a software GPU without saying so.
-- [hf-sort] Count the frames whose sort did not settle; the count must be zero.
+- [hf-sort] Older Spark projects count the frames whose sort did not settle. The count must be zero.
 - [hf-telemetry] Turn HyperFrames' telemetry off for every command.
 - [hf-pin] Pin HyperFrames to an exact version.
 - [hf-track] The page draws the track, not the walk.
