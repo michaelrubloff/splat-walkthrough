@@ -91,7 +91,7 @@ def write(project, sheet):
                               room == "outdoor")
     for name, value in (("SURF", surfaces), ("HALL", hall), ("WET_DB", wet_db)):
         source = script.replace_statement(source, script.assignment(source, name), f"{name} = {value!r}")
-    loop = next((n for n in ast.parse(source).body if isinstance(n, ast.For) and ast.unparse(n.iter) == "tl['steps']"), None)
+    loop = next((n for n in ast.parse(source).body if isinstance(n, ast.For) and ast.unparse(n.iter) in ("tl['steps']", "steps")), None)
     select = next((n for n in getattr(loop, "body", []) if isinstance(n, ast.Assign) and
                    any(isinstance(t, ast.Name) and t.id == "s" for t in n.targets)), None)
     if select is None:
