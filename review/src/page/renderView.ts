@@ -834,11 +834,13 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
   };
 
   const applyServerState = (next: RenderState): void => {
-    const prevStatus = renderState.status;
+    const prev = renderState;
     renderState = next;
+    // Idle with a warning that turns into plain idle (another tab dismissed it) also needs a fresh plan.
+    const warningCleared = prev.status === "idle" && Boolean(prev.warning) && !(next.status === "idle" && next.warning);
     if (next.status === "running") {
       open = true;
-    } else if (prevStatus !== "idle" && next.status === "idle" && open) {
+    } else if ((prev.status !== "idle" || warningCleared) && next.status === "idle" && open) {
       void fetchRenderPlan()
         .then((p) => {
           plan = p;

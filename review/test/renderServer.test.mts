@@ -1040,6 +1040,31 @@ test(
       const dismissed = (await dismissRes.json()) as Extract<RenderState, { status: "idle" }>;
       assert.equal(dismissed.status, "idle");
       assert.equal(dismissed.warning, undefined);
+
+      // Case 3: a newer render starts while the abandoned tree is still alive. It must get its own file, and the
+      // old tree's late exit must neither remove that file nor change the newer render's state.
+      const start3 = await fetchT(s.url + "/api/render", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ choice: "preview" }),
+      });
+      assert.equal(start3.status, 202);
+      const state3 = (await start3.json()) as Extract<RenderState, { status: "running" }>;
+      assert.equal(state3.outputFile, "review/out/preview_v2.mp4", "the abandoned render's path stays reserved");
+      const partial3 = resolve(dir, "review", "out", "preview_v2.mp4");
+      writeFileSync(partial3, "partial-3");
+      writeFileSync(partial2, "late write by the abandoned tree");
+
+      const abandoned = spawned[1];
+      abandoned.emit("exit", 1);
+      abandoned.emit("close", 1);
+      await new Promise((r) => setTimeout(r, 120));
+
+      assert.equal(existsSync(partial3), true, "the newer render's partial file survives the late exit");
+      assert.equal(existsSync(partial2), false, "the abandoned render's own late output is tidied");
+      const stateRes = await fetchT(s.url + "/api/render");
+      const after = (await stateRes.json()) as RenderState;
+      assert.equal(after.status, "running");
     } finally {
       sse?.close();
       await s.close();
