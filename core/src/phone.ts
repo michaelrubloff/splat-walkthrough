@@ -73,7 +73,8 @@ const makeDof = (band: number, focalPx: number, maxPixelRadius: number) => {
         const widenedDet = a.add(extra).mul(d.add(extra)).sub(b.mul(b));
         const ratio = widenedDet.greaterThan(0).select(max(det, 0).div(widenedDet), 0);
         out.get("opacity").assign(s.get("opacity").mul(ratio.sqrt()));
-        out.get("xxyyzz").assign(diagonal.add(vec3(extra, extra, 0)));
+        // (the struct getters are typed loosely, so the vec3 needs a cast to add to the diagonal)
+        out.get("xxyyzz").assign(diagonal.add(vec3(extra, extra, 0) as never));
       });
     });
     return out;
