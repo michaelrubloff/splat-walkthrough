@@ -49,13 +49,23 @@ export type PlaceObject =
 // here: the two opacity factors then multiply to exactly the single factor Spark applied.
 // The blur goes on xx and yy only. With the projection's Jacobian J = [[1, 0, x/d], [0, 1, y/d]] / d, that adds
 // the same amount to both diagonal terms of J S J^T and nothing else, which is an isotropic blur on screen.
+//
+// Before that, with eightBit set, each splat's final color and opacity are clamped to 0..1 and rounded to 8 bits.
+// The Spark engine stored every generated splat that way (its packed encoding) after effects and view-dependent
+// color, so highlights over white were clipped per channel and a portal's embers never went over white. Films
+// approved on Spark have that look. A film that asks for float splats (film.extSplats) keeps the full range, as
+// it did on Spark, and only there can a color written above the glow's key bloom.
 const AA_BLUR = 0.3;
-const makeDof = (band: number, focalPx: number, maxPixelRadius: number) => {
+const makeDof = (band: number, focalPx: number, maxPixelRadius: number, eightBit: boolean) => {
   const focus = uniform(1);
   const apertureTan = uniform(0);
   const focusBand = uniform(band);
   const covModifier = (s: CovSplatNode) => {
     const out = s.toVar();
+    if (eightBit) {
+      out.get("rgb").assign(s.get("rgb").clamp(0, 1).mul(255).round().div(255));
+      out.get("opacity").assign(s.get("opacity").clamp(0, 1).mul(255).round().div(255));
+    }
     const center = s.get("center");
     const depth = center.z.negate();
     If(depth.greaterThan(0).and(apertureTan.greaterThan(0)), () => {
@@ -75,7 +85,7 @@ const makeDof = (band: number, focalPx: number, maxPixelRadius: number) => {
         const det = a.mul(d).sub(b.mul(b));
         const widenedDet = a.add(extra).mul(d.add(extra)).sub(b.mul(b));
         const ratio = widenedDet.greaterThan(0).select(max(det, 0).div(widenedDet), 0);
-        out.get("opacity").assign(s.get("opacity").mul(ratio.sqrt()));
+        out.get("opacity").assign(out.get("opacity").mul(ratio.sqrt()));
         // (the struct getters are typed loosely, so the scalar needs a cast to build the vec3)
         out.get("xxyyzz").assign(diagonal.add(vec3(extra as never, extra as never, 0)));
       });
@@ -224,7 +234,7 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     const effectsGlow = !ringGlow && effects?.glows && !debug?.noGlow ? Math.max(0, o.fx!.glow) : 0;
     const glow = !debug?.noGlow && (ringGlow || effectsGlow > 0) ? own(createBloom(renderer, rtRef, glowKey)) : undefined;
     const scene = new THREE.Scene();
-    const dof = makeDof(cam.focusBand, refW / (2 * refTan[0]), maxSplatRadius(width, height));
+    const dof = makeDof(cam.focusBand, refW / (2 * refTan[0]), maxSplatRadius(width, height), !film?.extSplats);
     const splats = own(new SplatRenderer({
       renderer, collection: new SplatCollection((layers[0] ?? []).filter(o => o.visible).map(o => o.object)),
       method: "ewa", sortBits: debug?.sortBits ?? 32, autoSort: false,
