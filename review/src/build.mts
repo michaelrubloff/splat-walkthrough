@@ -178,21 +178,9 @@ const createReviewPlugin = (
       path: resolveExportPath(radixPkg.root, "./core", "dist/radix-core.module.js"),
     }));
 
-    build.onResolve({ filter: /^@project\/(gfxItems|gfx)\.ts$/ }, (args) => {
+    build.onResolve({ filter: /^@project\/(gfxItems|gfx|fxlib)\.ts$/ }, (args) => {
       const rel = args.path.slice("@project/".length);
       const target = resolve(projectSrc, rel);
-      if (existsSync(target)) {
-        return { path: target };
-      }
-      return { path: args.path, namespace: optNamespace };
-    });
-
-    build.onResolve({ filter: /^@project\/fxlib\.ts$/ }, (args) => {
-      const phone = resolvePhonePath(projectSrc);
-      if (isRadixPhoneFile(phone.path)) {
-        return { path: args.path, namespace: optNamespace };
-      }
-      const target = resolve(projectSrc, "fxlib.ts");
       if (existsSync(target)) {
         return { path: target };
       }

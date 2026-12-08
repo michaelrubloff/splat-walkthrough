@@ -11,72 +11,38 @@
  * by module from its left end, each with a flicker. Everything is a closed-form function of the film's time
  * ([pure-time]). The LEDs are lights: their color is not pulled toward the light of the place; the housing's is.
  */
-import * as THREE from "three";
+import * as THREE from "three/webgpu";
+import {
+  Fn,
+  clamp,
+  dot,
+  exp,
+  floor,
+  fract,
+  fwidth,
+  length,
+  max,
+  mix,
+  mod,
+  sin,
+  smoothstep,
+  step,
+  texture,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+  vec4,
+} from "three/tsl";
 import type { Engine } from "./phone.ts";
 import { messageCells, TICKER_POWER, tickerFrame, type RGB, type TickerItem } from "./gfxPlan.ts";
 
-// The LED shader has a PlayCanvas counterpart in src/pc/gfxTickerPc.ts (different GLSL dialects): change both together.
-const vert = /* glsl */ `
-varying vec2 vUv;
-void main() {
-  vUv = uv;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-}
-`;
-const frag = /* glsl */ `
-precision highp float;
-varying vec2 vUv;
-uniform sampler2D tMsg;    // nearest: one texel per LED
-uniform sampler2D tMsgAvg; // the same, filtered: what the band shows where LEDs are smaller than a pixel
-uniform float cols, rows, msgCols, module, nModules;
-uniform float scrollCols; // whole columns scrolled so far
-uniform float uTime;      // seconds since the item's t0
-uniform vec3 uPower;      // first module on at, seconds for the rest to follow, flicker
-layout(location = 0) out highp vec4 outColor;
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
-void main() {
-  vec2 g = vec2(vUv.x * cols, vUv.y * rows);
-  vec2 cell = floor(g);
-  vec2 f = fract(g) - 0.5;
-  // modules, counted from the left end as the viewer reads it: each comes on in turn, with a flicker
-  float mi = floor(cell.x / module);
-  float onT = uPower.x + uPower.y * mi / max(1.0, nModules - 1.0);
-  float since = uTime - onT;
-  float on = step(0.0, since);
-  if (since >= 0.0 && since < uPower.z) on *= step(0.45, hash(vec2(mi, floor(uTime * 30.0))));
-  float modGain = 0.86 + 0.14 * hash(vec2(mi, 7.0));
-  // the message steps by whole LEDs, right to left
-  float mc = mod(cell.x + scrollCols, msgCols);
-  vec4 m = texture(tMsg, vec2((mc + 0.5) / msgCols, (cell.y + 0.5) / rows));
-  float var = 0.8 + 0.2 * hash(cell);
-  float dead = step(0.004, hash(cell + 31.7));
-  float weak = mix(0.35, 1.0, step(0.012, hash(cell + 77.1)));
-  float lit = m.a * on * var * dead * weak * modGain;
-  float d = length(f);
-  float core = smoothstep(0.43, 0.27, d);
-  float halo = exp(-d * d * 9.0);
-  vec3 led = m.rgb * lit * (core + halo * 0.28);
-  // an unlit LED is a dark lens in a black face; module seams are a hair darker
-  vec3 face = vec3(0.022, 0.022, 0.024) + vec3(0.03, 0.02, 0.014) * core;
-  float seam = step(fract(cell.x / module) * module, 0.5) * step(f.x, -0.38);
-  face *= 1.0 - 0.6 * seam;
-  vec3 dotted = face + led;
-  // where LEDs are smaller than a pixel: the local average of what is lit (about a third of each cell is lens)
-  vec2 fw = fwidth(g);
-  float k = clamp((max(fw.x, fw.y) - 0.45) / 0.5, 0.0, 1.0);
-  vec4 a = texture(tMsgAvg, vec2((g.x + scrollCols) / msgCols, g.y / rows));
-  vec3 avg = vec3(0.03, 0.026, 0.024) + a.rgb * a.a * on * modGain * 0.5;
-  outColor = vec4(mix(dotted, avg, k), 1.0);
-}
-`;
-
-/** Builds the ticker into the engine's scene. `steelGain` is the light of the place (src/gfxItems.ts `light`) on its housing. */
-export const makeTicker = (e: Engine, it: TickerItem, steelGain: RGB) => {
-  const F = tickerFrame(it);
-  const { data, W, rows } = messageCells(it);
+export const createTickerTextures = (data: Uint8Array, width: number, rows: number) => {
   const mk = (filter: THREE.MagnificationTextureFilter, mips: boolean) => {
-    const tex = new THREE.DataTexture(data, W, rows, THREE.RGBAFormat);
+    const tex = new THREE.DataTexture(data, width, rows, THREE.RGBAFormat);
     tex.colorSpace = THREE.NoColorSpace;
+    tex.premultiplyAlpha = false;
+    tex.flipY = false; // messageCells stores texture row 0 as the bottom row
     tex.wrapS = THREE.RepeatWrapping;
     tex.magFilter = filter;
     tex.minFilter = mips ? THREE.LinearMipmapLinearFilter : THREE.NearestFilter;
@@ -84,6 +50,101 @@ export const makeTicker = (e: Engine, it: TickerItem, steelGain: RGB) => {
     tex.needsUpdate = true;
     return tex;
   };
+  return {
+    tMsg: mk(THREE.NearestFilter, false),
+    tMsgAvg: mk(THREE.LinearFilter, true),
+  };
+};
+
+// The LED shader has a PlayCanvas counterpart in src/pc/gfxTickerPc.ts: change both together.
+export const createTickerMaterial = (o: {
+  tMsg: THREE.Texture;
+  tMsgAvg: THREE.Texture;
+  cols: number;
+  rows: number;
+  msgCols: number;
+  module: number;
+  nModules: number;
+  power?: { t0: number; span: number; flicker: number };
+}) => {
+  const power = o.power ?? TICKER_POWER;
+  const uniforms = {
+    tMsg: texture(o.tMsg), // nearest: one texel per LED
+    tMsgAvg: texture(o.tMsgAvg), // the same, filtered: what the band shows where LEDs are smaller than a pixel
+    cols: uniform(o.cols),
+    rows: uniform(o.rows),
+    msgCols: uniform(o.msgCols),
+    module: uniform(o.module),
+    nModules: uniform(o.nModules),
+    scrollCols: uniform(0), // whole columns scrolled so far
+    uTime: uniform(0), // seconds since the item's t0
+    uPower: uniform(new THREE.Vector3(power.t0, power.span, power.flicker)), // first module on at, seconds for the rest to follow, flicker
+  };
+  uniforms.tMsg.updateMatrix = false;
+  uniforms.tMsgAvg.updateMatrix = false;
+  const sampleRaw = (texNode: typeof uniforms.tMsg, uvNode: THREE.Node<"vec2">) => {
+    const node = texNode.sample(uvNode);
+    node.updateMatrix = false;
+    return node;
+  };
+  // frag hash(vec2): per-LED and per-module pseudo-random value in [0, 1)
+  const hash = (p: THREE.Node<"vec2">) => fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453123));
+
+  const material = new THREE.NodeMaterial();
+  material.toneMapped = false;
+  material.fog = false;
+  // vert passes geometry uv; frag draws the LED matrix, power-on flicker, module seams, and far average
+  material.fragmentNode = Fn(() => {
+    const vUv = uv();
+    const g = vec2(vUv.x.mul(uniforms.cols), vUv.y.mul(uniforms.rows));
+    const cell = floor(g);
+    const f = fract(g).sub(0.5);
+    // frag power-on: modules counted from the left end as the viewer reads it, each with a flicker
+    const mi = floor(cell.x.div(uniforms.module));
+    const onT = uniforms.uPower.x.add(uniforms.uPower.y.mul(mi).div(max(1, uniforms.nModules.sub(1))));
+    const since = uniforms.uTime.sub(onT);
+    const flickering = since.greaterThanEqual(0).and(since.lessThan(uniforms.uPower.z));
+    const flicker = step(0.45, hash(vec2(mi, floor(uniforms.uTime.mul(30)))));
+    const on = flickering.select(flicker, step(0, since));
+    const modGain = hash(vec2(mi, 7)).mul(0.14).add(0.86);
+    // frag LED cells: message steps by whole LEDs, right to left, with variation and dead or weak LEDs
+    const mc = mod(cell.x.add(uniforms.scrollCols), uniforms.msgCols);
+    const m = sampleRaw(
+      uniforms.tMsg,
+      vec2(mc.add(0.5).div(uniforms.msgCols), cell.y.add(0.5).div(uniforms.rows)),
+    );
+    const ledVar = hash(cell).mul(0.2).add(0.8);
+    const dead = step(0.004, hash(cell.add(31.7)));
+    const weak = mix(0.35, 1, step(0.012, hash(cell.add(77.1))));
+    const lit = m.a.mul(on).mul(ledVar).mul(dead).mul(weak).mul(modGain);
+    const d = length(f);
+    // smoothstep(0.43, 0.27, d) rewritten with ascending edges for WGSL validity
+    const core = smoothstep(0.27, 0.43, d).oneMinus();
+    const halo = exp(d.mul(d).mul(-9));
+    const led = m.rgb.mul(lit).mul(core.add(halo.mul(0.28)));
+    // frag housing face and module seams: an unlit LED is a dark lens in a black face; seams are a hair darker
+    const baseFace = vec3(0.022, 0.022, 0.024).add(vec3(0.03, 0.02, 0.014).mul(core));
+    const seam = step(fract(cell.x.div(uniforms.module)).mul(uniforms.module), 0.5).mul(step(f.x, -0.38));
+    const face = baseFace.mul(seam.mul(0.6).oneMinus());
+    const dotted = face.add(led);
+    // frag far average: where LEDs are smaller than a pixel, blend to the filtered local average
+    const fw = fwidth(g);
+    const k = clamp(max(fw.x, fw.y).sub(0.45).div(0.5), 0, 1);
+    const a = sampleRaw(
+      uniforms.tMsgAvg,
+      vec2(g.x.add(uniforms.scrollCols).div(uniforms.msgCols), g.y.div(uniforms.rows)),
+    );
+    const avg = vec3(0.03, 0.026, 0.024).add(a.rgb.mul(a.a).mul(on).mul(modGain).mul(0.5));
+    return vec4(mix(dotted, avg, k), 1);
+  })();
+  return { material, uniforms };
+};
+
+/** Builds the ticker into the engine's scene. `steelGain` is the light of the place (src/gfxItems.ts `light`) on its housing. */
+export const makeTicker = (e: Engine, it: TickerItem, steelGain: RGB) => {
+  const F = tickerFrame(it);
+  const { data, W, rows } = messageCells(it);
+  const { tMsg, tMsgAvg } = createTickerTextures(data, W, rows);
   const root = new THREE.Group();
   root.position.set(...F.center);
   const X = new THREE.Vector3(...F.right);
@@ -91,26 +152,17 @@ export const makeTicker = (e: Engine, it: TickerItem, steelGain: RGB) => {
   const Z = new THREE.Vector3(...F.normal); // the face looks this way
   root.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(X, Y, Z));
   const module = it.module ?? 32;
-  const mat = new THREE.ShaderMaterial({
-    glslVersion: THREE.GLSL3,
-    vertexShader: vert,
-    fragmentShader: frag,
-    toneMapped: false,
-    uniforms: {
-      tMsg: { value: mk(THREE.NearestFilter, false) },
-      tMsgAvg: { value: mk(THREE.LinearFilter, true) },
-      cols: { value: F.cols },
-      rows: { value: rows },
-      msgCols: { value: W },
-      module: { value: module },
-      nModules: { value: Math.ceil(F.cols / module) },
-      scrollCols: { value: 0 },
-      uTime: { value: 0 },
-      uPower: { value: new THREE.Vector3(TICKER_POWER.t0, TICKER_POWER.span, TICKER_POWER.flicker) },
-    },
+  const { material: mat, uniforms } = createTickerMaterial({
+    tMsg,
+    tMsgAvg,
+    cols: F.cols,
+    rows,
+    msgCols: W,
+    module,
+    nModules: Math.ceil(F.cols / module),
   });
   const steel = (v: number) => {
-    const m = new THREE.MeshBasicMaterial({ toneMapped: false });
+    const m = new THREE.MeshBasicNodeMaterial({ toneMapped: false, fog: false });
     m.color.setRGB(v * steelGain[0], v * 1.02 * steelGain[1], v * 1.04 * steelGain[2], THREE.NoColorSpace);
     return m;
   };
@@ -143,8 +195,8 @@ export const makeTicker = (e: Engine, it: TickerItem, steelGain: RGB) => {
     objects: [root] as THREE.Object3D[],
     metrics: `ticker "${it.name}" ${F.w.toFixed(2)}x${F.h.toFixed(2)} m, ${F.cols}x${rows} LEDs at ${(F.pitch * 1000).toFixed(0)} mm, message ${W} columns (${(W / scroll).toFixed(1)} s a pass), capitals ${(7 * F.pitch).toFixed(3)} m`,
     step: (s: number) => {
-      mat.uniforms.uTime.value = s;
-      mat.uniforms.scrollCols.value = Math.floor(scroll * Math.max(0, s)); // whole LEDs, as hardware steps
+      uniforms.uTime.value = s;
+      uniforms.scrollCols.value = Math.floor(scroll * Math.max(0, s)); // whole LEDs, as hardware steps
     },
   };
 };

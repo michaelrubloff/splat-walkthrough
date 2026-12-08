@@ -1,17 +1,30 @@
 /**
- * Graphics that stand INSIDE the scan (experimental; the engines that draw with Spark: Remotion and HyperFrames): the items of src/gfxItems.ts as
+ * Graphics that stand INSIDE the scan (experimental; Remotion and HyperFrames): the items of src/gfxItems.ts as
  * three.js objects in the splat scene (src/phone.ts Engine.scene). src/gfxPlan.ts holds what an item is and every
  * moment of its animation; src/gfxLook.ts the painted, worn look.
  *
  * Everything is opaque and writes depth (cut-outs by alphaTest, never by blending): three.js draws opaque objects
- * first, then Spark draws the splats with the depth test on and no depth write, so a splat in front of a graphic
+ * first, then Radix draws the splats with the depth test on and no depth write, so a splat in front of a graphic
  * covers it and a splat behind it is hidden ([gfx-depth]). Colors are raw values, written as the splats store
  * theirs (textures with no color space, materials not tone-mapped), so the phone's passes (distortion, glare,
  * grain, exposure, white balance, the hand's motion blur) treat graphics and capture alike. Depth of field is the
  * splats' own: the graphics stay sharp at any distance, which is why gfxLook softens their faces a little.
  * Every frame sets every animated property from the film's time alone ([pure-time]); canvas textures are redrawn.
  */
-import * as THREE from "three";
+import * as THREE from "three/webgpu";
+import {
+  Fn,
+  abs,
+  attribute,
+  fract,
+  fwidth,
+  mix,
+  positionLocal,
+  smoothstep,
+  uniform,
+  varying,
+  vec4,
+} from "three/tsl";
 import type { Engine } from "./phone.ts";
 import { roomToWorld } from "./room.ts";
 import {
@@ -51,7 +64,7 @@ const css = (rgb: RGB | number) => {
   const c = typeof rgb === "number" ? [rgb, rgb, rgb] : rgb;
   return `rgb(${c.map((x) => Math.round(Math.min(1, Math.max(0, x)) * 255)).join(",")})`;
 };
-const rawColor = (rgb: RGB | number) => {
+export const rawColor = (rgb: RGB | number) => {
   const c = new THREE.Color();
   const v = typeof rgb === "number" ? [rgb, rgb, rgb] : rgb;
   c.r = v[0];
@@ -59,29 +72,40 @@ const rawColor = (rgb: RGB | number) => {
   c.b = v[2];
   return c;
 };
-const basic = (rgb: RGB | number) => new THREE.MeshBasicMaterial({ color: rawColor(rgb), toneMapped: false });
-const canvasTex = (w: number, h: number, renderer: THREE.WebGLRenderer) => {
+export const createBasicMaterial = (rgb: RGB | number) =>
+  new THREE.MeshBasicNodeMaterial({ color: rawColor(rgb), toneMapped: false, fog: false });
+const basic = createBasicMaterial;
+const canvasTex = (w: number, h: number, renderer: THREE.WebGPURenderer) => {
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(2, Math.round(w));
   canvas.height = Math.max(2, Math.round(h));
   const ctx = canvas.getContext("2d")!;
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.NoColorSpace; // raw values, as the splats'
-  tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  tex.premultiplyAlpha = false;
+  tex.anisotropy = renderer.getMaxAnisotropy();
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.generateMipmaps = true;
   return { canvas, ctx, tex };
 };
-const texMat = (tex: THREE.Texture, tint: RGB | number = 1) => {
-  const mat = new THREE.MeshBasicMaterial({ map: tex, toneMapped: false });
+export const createTexMaterial = (tex: THREE.Texture, tint: RGB | number = 1) => {
+  const mat = new THREE.MeshBasicNodeMaterial({ map: tex, toneMapped: false, fog: false });
   mat.color = rawColor(tint);
   return mat;
 };
-const cutout = (tex: THREE.Texture, tint: RGB | number = 1) => {
-  const m = new THREE.MeshBasicMaterial({ map: tex, alphaTest: 0.5, toneMapped: false, side: THREE.DoubleSide });
+const texMat = createTexMaterial;
+export const createCutoutMaterial = (tex: THREE.Texture, tint: RGB | number = 1) => {
+  const m = new THREE.MeshBasicNodeMaterial({
+    map: tex,
+    alphaTest: 0.5,
+    toneMapped: false,
+    fog: false,
+    side: THREE.DoubleSide,
+  });
   m.color = rawColor(tint);
   return m;
 };
+const cutout = createCutoutMaterial;
 /** A group at `pos` whose +Z looks at a point of the room: +X is then the walker's right, +Y up. */
 const faceGroup = (pos: V3, toward: UV) => {
   const g = new THREE.Group();
@@ -510,51 +534,44 @@ const makeTitle = (x: Ctx, it: TitleItem): Built => {
 };
 
 // ------------------------------------------------------------------------------------------------------- route
-const ribbonVert = /* glsl */ `
-attribute vec3 offs;
-attribute float arrowF;
-attribute float sAlong;
-attribute float across;
-uniform float uArrow;
-varying float vS;
-varying float vX;
-varying float vArrow;
-void main() {
-  vec3 p = position + offs * mix(1.0, uArrow, arrowF);
-  vS = sAlong;
-  vX = across;
-  vArrow = arrowF;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
-}
-`;
-const ribbonFrag = /* glsl */ `
-precision highp float;
-varying float vS;
-varying float vX;
-varying float vArrow;
-uniform float uFlow;
-uniform float uEvery;
-uniform vec3 cBase;
-uniform vec3 cLight;
-uniform vec3 cEdge;
-layout(location = 0) out highp vec4 outColor;
-void main() {
-  float ax = abs(vX);
-  vec3 c = cBase;
-  float fe = fwidth(ax) * 1.2 + 1e-4;
-  if (vArrow < 0.5) {
+export const createRouteMaterial = (o: { every: number; base: RGB; light: RGB; edge: RGB }) => {
+  const v3 = (rgb: RGB) => new THREE.Vector3(rgb[0], rgb[1], rgb[2]);
+  const uniforms = {
+    uArrow: uniform(0),
+    uFlow: uniform(0),
+    uEvery: uniform(o.every),
+    cBase: uniform(v3(o.base)),
+    cLight: uniform(v3(o.light)), // the chevrons: the accent lifted toward white
+    cEdge: uniform(v3(o.edge)),
+  };
+  const offs = attribute("offs", "vec3");
+  const arrowF = attribute("arrowF", "float");
+  const sAlong = attribute("sAlong", "float");
+  const across = attribute("across", "float");
+  // ribbonVert: displace along offs by mix(1, uArrow, arrowF) and forward vS, vX, vArrow
+  const vS = varying(sAlong, "vS");
+  const vX = varying(across, "vX");
+  const vArrow = varying(arrowF, "vArrow");
+  const material = new THREE.NodeMaterial();
+  material.side = THREE.DoubleSide;
+  material.toneMapped = false;
+  material.fog = false;
+  material.positionNode = positionLocal.add(offs.mul(mix(1, uniforms.uArrow, arrowF)));
+  // ribbonFrag: flowing chevrons and borders on the ribbon, borders alone on the arrowhead
+  material.fragmentNode = Fn(() => {
+    const ax = abs(vX).toConst();
+    const fe = fwidth(ax).mul(1.2).add(1e-4).toConst();
     // chevrons pointing the way (toward larger s), running along with the flow
-    float ph = fract((vS - uFlow + ax * 0.42) / uEvery);
-    float fp = fwidth(vS) / uEvery * 1.2 + 1e-4;
-    float band = smoothstep(0.0, fp, ph) * (1.0 - smoothstep(0.34, 0.34 + fp, ph));
-    c = mix(c, cLight, band * (1.0 - smoothstep(0.74, 0.74 + fe, ax)));
-    c = mix(c, cEdge, smoothstep(0.86, 0.86 + fe, ax));
-  } else {
-    c = mix(c, cEdge, smoothstep(0.8, 0.8 + fe, ax));
-  }
-  outColor = vec4(c, 1.0);
-}
-`;
+    const ph = fract(vS.sub(uniforms.uFlow).add(ax.mul(0.42)).div(uniforms.uEvery));
+    const fp = fwidth(vS).div(uniforms.uEvery).mul(1.2).add(1e-4).toConst();
+    const band = smoothstep(0, fp, ph).mul(smoothstep(0.34, fp.add(0.34), ph).oneMinus());
+    const body = mix(uniforms.cBase, uniforms.cLight, band.mul(smoothstep(0.74, fe.add(0.74), ax).oneMinus()));
+    const ribbon = mix(body, uniforms.cEdge, smoothstep(0.86, fe.add(0.86), ax));
+    const arrow = mix(uniforms.cBase, uniforms.cEdge, smoothstep(0.8, fe.add(0.8), ax));
+    return vec4(vArrow.lessThan(0.5).select(ribbon, arrow), 1);
+  })();
+  return { material, uniforms };
+};
 const makeRoute = (x: Ctx, it: RouteItem): Built => {
   const R = routeDefaults(it);
   const step = 0.1;
@@ -596,21 +613,11 @@ const makeRoute = (x: Ctx, it: RouteItem): Built => {
   g.setAttribute("sAlong", new THREE.Float32BufferAttribute(sAlong, 1));
   g.setAttribute("across", new THREE.Float32BufferAttribute(across, 1));
   g.setIndex(idx);
-  const v3 = (rgb: RGB) => new THREE.Vector3(rgb[0], rgb[1], rgb[2]);
-  const mat = new THREE.ShaderMaterial({
-    glslVersion: THREE.GLSL3,
-    vertexShader: ribbonVert,
-    fragmentShader: ribbonFrag,
-    side: THREE.DoubleSide,
-    toneMapped: false,
-    uniforms: {
-      uArrow: { value: 0 },
-      uFlow: { value: 0 },
-      uEvery: { value: R.chevronEvery },
-      cBase: { value: v3(x.c.accent) },
-      cLight: { value: v3(x.c.accent.map((v) => v + (1 - v) * 0.62)) }, // the chevrons: the accent lifted toward white
-      cEdge: { value: v3(x.c.ink) },
-    },
+  const { material: mat, uniforms } = createRouteMaterial({
+    every: R.chevronEvery,
+    base: x.c.accent,
+    light: x.c.accent.map((v) => v + (1 - v) * 0.62), // the chevrons: the accent lifted toward white
+    edge: x.c.ink,
   });
   const mesh = new THREE.Mesh(g, mat);
   mesh.frustumCulled = false;
@@ -625,8 +632,8 @@ const makeRoute = (x: Ctx, it: RouteItem): Built => {
       while (k + 1 < sections.length && sections[k + 1] <= st.head + 1e-6) k++;
       mesh.visible = s > 0 && k >= 1;
       g.setDrawRange(0, k * 6);
-      mat.uniforms.uArrow.value = st.arrow;
-      mat.uniforms.uFlow.value = st.flow;
+      uniforms.uArrow.value = st.arrow;
+      uniforms.uFlow.value = st.flow;
     },
   };
 };
