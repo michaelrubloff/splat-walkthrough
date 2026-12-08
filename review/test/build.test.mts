@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createPageBuild } from "../src/build.mts";
@@ -9,27 +9,47 @@ const CORE_SRC = resolve(import.meta.dirname, "..", "..", "core", "src");
 
 const makeTempDir = (prefix: string): string => mkdtempSync(join(tmpdir(), prefix));
 
-test("page bundle for a Radix project holds one copy of three, includes Radix, and omits Spark", async () => {
+// Mirror tools/project_files.py TREES ("src", None, {"generated"}) and new_scan.py placeholders.
+const copyCoreSrc = (fromDir: string, toDir: string): void => {
+  mkdirSync(toDir, { recursive: true });
+  for (const entry of readdirSync(fromDir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (entry.name === "generated") continue;
+      copyCoreSrc(join(fromDir, entry.name), join(toDir, entry.name));
+    } else if (entry.isFile()) {
+      cpSync(join(fromDir, entry.name), join(toDir, entry.name));
+    }
+  }
+};
+
+const writeStarterPlaceholders = (srcDir: string): void => {
+  const genDir = join(srcDir, "generated");
+  mkdirSync(genDir, { recursive: true });
+  writeFileSync(join(genDir, "exposure.json"), '{"ev":[],"wb":[]}');
+  writeFileSync(join(genDir, "survey.json"), "[]");
+  writeFileSync(join(genDir, "afdepth.json"), '{"fps":30,"frames":0,"checksum":0,"depth":[]}');
+  writeFileSync(join(genDir, "floor.json"), '{"res":0.05,"x0":0,"z0":0,"nx":0,"nz":0,"h":[]}');
+  writeFileSync(join(genDir, "floors.json"), "[]");
+  writeFileSync(
+    join(srcDir, "scene.json"),
+    JSON.stringify({
+      ply: "scene.ply",
+      scale: 1,
+      flipX: false,
+      rot: [0, 0, 0],
+      floor: 0,
+      room: { C: [0, 0], A: [1, 0], N: [0, 1] },
+    }),
+  );
+};
+
+test("page bundle for a Radix project holds one copy of three, includes Radix, and omits Spark", { timeout: 30_000 }, async () => {
   const dir = makeTempDir("review-build-radix-");
   try {
     const src = join(dir, "src");
-    mkdirSync(src, { recursive: true });
     writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fake-radix", type: "module" }));
-    for (const file of [
-      "phone.ts",
-      "camera-sim.ts",
-      "camera-sim.tsl.ts",
-      "glow.tsl.ts",
-      "plyStream.ts",
-      "room.ts",
-      "shape.ts",
-      "track.ts",
-      "fxMath.ts",
-      "portalMath.ts",
-      "fxlib.ts",
-    ]) {
-      cpSync(join(CORE_SRC, file), join(src, file));
-    }
+    copyCoreSrc(CORE_SRC, src);
+    writeStarterPlaceholders(src);
 
     const build = await createPageBuild(dir);
     try {
@@ -38,6 +58,7 @@ test("page bundle for a Radix project holds one copy of three, includes Radix, a
       const text = Buffer.from(js).toString("utf8");
       assert.equal(text.split('REVISION = "187"').length - 1, 1);
       assert.equal(text.includes("SplatRenderer"), true);
+      assert.equal(text.includes("createFx"), true);
       assert.equal(text.includes("class SparkRenderer"), false);
     } finally {
       await build.dispose();
@@ -47,7 +68,39 @@ test("page bundle for a Radix project holds one copy of three, includes Radix, a
   }
 });
 
-test("page bundle for a Spark project holds one copy of three, includes Spark, and omits Radix", async () => {
+test("page bundle for a Radix project bundles @project/fxlib.ts instead of stubbing it", { timeout: 30_000 }, async () => {
+  const dir = makeTempDir("review-build-radix-fxlib-");
+  try {
+    const src = join(dir, "src");
+    mkdirSync(src, { recursive: true });
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fake-radix-fxlib", type: "module" }));
+    writeFileSync(
+      join(src, "phone.ts"),
+      [
+        'export const ENGINE_KIND = "radix";',
+        "export const getEngine = async () => ({ renderer: { domElement: null }, gpu: { backend: 'webgpu', adapter: '', software: false }, scene: { children: [] }, refCam: {}, rtRef: {}, rtA: {}, cam: {}, clear: 0, noDof: false, layers: [] });",
+        "export const renderFrame = async () => undefined;",
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(src, "fxlib.ts"),
+      'export const createSkyQuad = () => "radix-real-fxlib-marker";\n',
+    );
+
+    const build = await createPageBuild(dir);
+    try {
+      const { js } = await build.rebuild();
+      const text = Buffer.from(js).toString("utf8");
+      assert.equal(text.includes("radix-real-fxlib-marker"), true);
+    } finally {
+      await build.dispose();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("page bundle for a Spark project holds one copy of three, includes Spark, and omits Radix", { timeout: 30_000 }, async () => {
   const dir = makeTempDir("review-build-spark-");
   try {
     const src = join(dir, "src");
