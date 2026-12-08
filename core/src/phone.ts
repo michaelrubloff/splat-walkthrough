@@ -6,6 +6,7 @@ import {
 } from "@sparkjsdev/radix";
 import { createIspPass, createSensorPass } from "./camera-sim.tsl.ts";
 import { loadPlyStream } from "./plyStream.ts";
+import { pickIndexedCapture } from "./capturePick.ts";
 import { createBloom, createSkyQuad, type Sky } from "./glow.tsl.ts";
 import { createFx, type Fx } from "./fxlib.ts";
 import { createPortalFx, portalPasses, type PortalPass } from "./portalFx.ts";
@@ -416,22 +417,7 @@ export const renderFrame = (e: Engine, inp: FrameInputs, mode: Mode, pupilOverri
 
 export const pickCapture = (e: Engine, origin: THREE.Vector3, dir: THREE.Vector3, place = 0) => {
   const capture = e.layers[place]?.find(o => o.kind === "capture");
-  if (!capture || dir.lengthSq() === 0) return null;
-  const axis = dir.clone().normalize();
-  const delta = new THREE.Vector3();
-  const row = Splats.makeExtSplat();
-  const decode = Splats.decoder(Splats.get(capture.data).bundle);
-  const scale = capture.matrix.getMaxScaleOnAxis();
-  let nearest = Infinity;
-  for (let i = 0; i < capture.object.count; i++) {
-    decode(capture.leaves ? capture.leaves[i] : i, row);
-    delta.set(row.center.x, row.center.y, row.center.z).applyMatrix4(capture.matrix).sub(origin);
-    const distance = delta.dot(axis);
-    if (distance < 0 || distance >= nearest) continue;
-    const radius = scale * Math.max(row.scales.x, row.scales.y, row.scales.z);
-    if (delta.addScaledVector(axis, -distance).lengthSq() <= radius * radius) nearest = distance;
-  }
-  return Number.isFinite(nearest) ? { point: origin.clone().addScaledVector(axis, nearest), distance: nearest } : null;
+  return capture ? pickIndexedCapture(capture, origin, dir) : null;
 };
 
 export const disposeEngine = (e: Engine) => {
