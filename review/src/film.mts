@@ -203,16 +203,15 @@ const readLegacyPhoneCam = (root: string): PhoneCam => {
   return Object.fromEntries(Object.entries(names).map(([k, n]) => [k, readConst(n)])) as PhoneCam;
 };
 
-/**
- * Build a FilmDoc by importing the project's own modules via file URL.
- * Call at most once per Node process (ES modules are cached by URL).
- */
-export const detectBackgroundSupport = (root: string): { sky: boolean; background: boolean } => {
+export const readProjectPhone = (root: string): { source: string; isRadix: boolean } => {
   const phonePath = resolve(root, "src", "phone.ts");
-  if (!existsSync(phonePath)) return { sky: false, background: false };
-  const phoneSource = readFileSync(phonePath, "utf8");
-  if (!phoneSource.includes("bgSky")) return { sky: false, background: false };
-  const isRadix = /\bENGINE_KIND\s*=\s*["']radix["']/.test(phoneSource);
+  const source = existsSync(phonePath) ? readFileSync(phonePath, "utf8") : "";
+  return { source, isRadix: /\bENGINE_KIND\s*=\s*["']radix["']/.test(source) };
+};
+
+export const detectBackgroundSupport = (root: string): { sky: boolean; background: boolean } => {
+  const { source, isRadix } = readProjectPhone(root);
+  if (!source.includes("bgSky")) return { sky: false, background: false };
   const skyPath = resolve(root, "src", isRadix ? "glow.tsl.ts" : "fxlib.ts");
   const sky = existsSync(skyPath) && readFileSync(skyPath, "utf8").includes("createSkyQuad");
   if (!sky) return { sky: false, background: false };
@@ -222,6 +221,10 @@ export const detectBackgroundSupport = (root: string): { sky: boolean; backgroun
   return { sky, background };
 };
 
+/**
+ * Build a FilmDoc by importing the project's own modules via file URL.
+ * Call at most once per Node process (ES modules are cached by URL).
+ */
 export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
   const root = resolve(projectDir);
 

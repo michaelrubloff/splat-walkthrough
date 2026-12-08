@@ -11,16 +11,20 @@ import {
   appendRenderHistory,
   buildRenderCommand,
   buildRenderPlan,
+  computeProjectRenderPlan,
   computeVerdict,
   estimateRenderMemory,
   estimateRenderTime,
   loadRenderHistory,
+  modelRenderSeconds,
   nextFreeVersion,
   nextOutputFile,
   parsePlyHeader,
   parseProgressLine,
   parseRemotionConcurrency,
   playcanvasGpuBytesPerSplat,
+  radixAllocatedSplats,
+  radixGpuBytesPerSplat,
   sparkAllocatedSplats,
   sparkGpuBytesPerSplat,
   UNKNOWN_ENGINE_REASON,
@@ -723,6 +727,79 @@ test("parsePlyHeader reads vertex count and SH degree accurately", () => {
   assert.deepEqual(parsePlyHeader(sh3Lines), { splatCount: 10_900_000, shDegree: 3 });
 
   assert.equal(parsePlyHeader("not a ply file"), null);
+});
+
+test("Radix texture layout and GPU bytes match the ext source, EWA projection and WebGPU sorter", () => {
+  assert.equal(radixAllocatedSplats(0), 2048);
+  assert.equal(radixAllocatedSplats(2048), 2048);
+  assert.equal(radixAllocatedSplats(2049), 3072);
+  assert.equal(radixAllocatedSplats(5_000_000), 6_291_456);
+  assert.equal(radixAllocatedSplats(16_777_217), 1024 * 4096 * 5);
+  for (const degree of [0, 1, 2, 3, 4] as const) {
+    assert.deepEqual(radixGpuBytesPerSplat(degree), {
+      sourceBytes: [32, 48, 64, 96, 128][degree],
+      projectedBytes: 20,
+      sorterBytes: 16,
+    });
+  }
+  const sh4 = [
+    "ply", "element vertex 12", ...Array.from({ length: 72 }, (_, i) => `property float f_rest_${i}`),
+    "end_header",
+  ].join("\n");
+  assert.equal(parsePlyHeader(sh4, true)?.shDegree, 4);
+  assert.equal(parsePlyHeader(sh4)?.shDegree, 3);
+});
+
+test("Radix startup scales per browser with scan size down to a five-second floor", () => {
+  const setup = { width: 1920, height: 1080, frames: 1, browsers: 2, engine: "remotion", isRadix: true } as const;
+  assert.equal(modelRenderSeconds({ ...setup, splatCount: 10_000_000 }).loadSeconds, 81.6);
+  assert.equal(modelRenderSeconds({ ...setup, splatCount: 100 }).loadSeconds, 10);
+});
+
+test("the project phone selects the measured Radix plan or the frozen Spark estimates", () => {
+  const root = mkdtempSync(join(tmpdir(), "review-estimates-"));
+  const film = makeFilm({
+    project: { name: "rig", engine: "hyperframes" },
+    timeline: { fps: 30, frames: 1650, durationS: 55, rows: [] },
+  });
+  film.track.camera = { ...SAMPLE_CAM, k1: 0.035, ca: 0.0011, supersample: 1.3, overscanDeg: 7 };
+  const choices = () => computeProjectRenderPlan(root, film, makeMachine()).choices;
+  try {
+    mkdirSync(join(root, "public"));
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "public", "scene.ply"), [
+      "ply", "format binary_little_endian 1.0", "element vertex 5000000",
+      ...Array.from({ length: 45 }, (_, i) => `property float f_rest_${i}`), "end_header", "",
+    ].join("\n"));
+    const phone = join(root, "src", "phone.ts");
+    writeFileSync(phone, "export const getEngine = () => {};\n");
+    assert.deepEqual(choices().map(c => [c.time.expectedSeconds, c.memory.gpuMiB, c.memory.diskMiB]), [
+      [174, 1414, 169], [292, 1539, 575], [688, 1959, 3264],
+    ]);
+    film.project.engine = "playcanvas";
+    const playcanvas = choices();
+    writeFileSync(phone, 'export const ENGINE_KIND = "radix";\n');
+    assert.deepEqual(choices(), playcanvas);
+
+    film.project.engine = "hyperframes";
+    const benchmark = {
+      preview: { seconds: 130.672, peak: 1709, expectedDiskMiB: 169 },
+      final: { seconds: 202.656, peak: 2001, expectedDiskMiB: 575 },
+      "4k": { seconds: 533.156, peak: 2824, expectedDiskMiB: 3264 },
+    };
+    for (const { id, time, memory } of choices()) {
+      const { seconds, peak, expectedDiskMiB } = benchmark[id];
+      assert.ok(Math.abs(time.expectedSeconds / seconds - 1) < 0.10, `${id} wall time`);
+      assert.ok(memory.gpuMiB !== null && memory.gpuMiB >= 1.05 * peak && memory.gpuMiB <= 1.15 * peak,
+        `${id} GPU allowance`);
+      assert.equal(memory.diskMiB, expectedDiskMiB);
+    }
+    // The measured 4K master was 1,649,202,224 bytes; HyperFrames holds a raw copy beside it while remuxing.
+    const fourK = choices().find(c => c.id === "4k")!;
+    assert.ok(fourK.memory.diskMiB! >= (2 * 1_649_202_224) / (1024 * 1024), "4K disk covers the measured master twice");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("Spark and PlayCanvas GPU memory formulas and history measured peak override", () => {
