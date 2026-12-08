@@ -7,7 +7,6 @@
  *  - the page reports "ready" through window.__hf.buildReady once the scan is loaded and the shaders are compiled;
  *  - each seek hands back a promise (waitUntil) that settles when the frame is on the canvas.
  */
-import type { SparkRenderer } from "@sparkjsdev/spark";
 import { getEngine, renderFrame, type EngineDebug, type Mode } from "../phone.ts";
 import type { Track } from "../track.ts";
 import { GFX } from "../gfxItems.ts";
@@ -19,12 +18,6 @@ import trackJson from "splat-track";
 type Config = { width: number; height: number; mode: Mode; ply: string; debug?: EngineDebug & { noGfx?: boolean }; allowSoftwareGpu?: boolean };
 type HfWindow = Window & {
   __SPLAT__: Config;
-  __HF_VIRTUAL_TIME__?: {
-    originalSetTimeout: typeof setTimeout;
-    originalClearTimeout: typeof clearTimeout;
-    originalSetInterval: typeof setInterval;
-    originalClearInterval: typeof clearInterval;
-  };
   __hf?: { buildReady?: Record<string, Promise<unknown>> };
   __splat?: unknown;
 };
@@ -33,30 +26,16 @@ const cfg = W.__SPLAT__;
 const track = trackJson as unknown as Track;
 const log = (...a: unknown[]) => console.log("[splat]", ...a);
 
-// [hf-timers] During a render HyperFrames replaces the page's timers with ones that only fire when film time moves
-// on. Spark's sort reads the splat depths back from the GPU and three.js polls for that result with setTimeout, so
-// a frame that waits for the sort would wait for a seek that is itself waiting for the frame: the render hangs.
-// Nothing in this page uses a timer as its clock, so give it the real ones back.
-const VT = W.__HF_VIRTUAL_TIME__;
-if (VT) {
-  window.setTimeout = VT.originalSetTimeout;
-  window.clearTimeout = VT.originalClearTimeout;
-  window.setInterval = VT.originalSetInterval;
-  window.clearInterval = VT.originalClearInterval;
-}
-// performance.now() is film time during a render, and frames are not drawn in order. Spark puts off a sort that
-// seems to come before the last one (by a timer for the difference), so clear its record before every update.
-const beforeSortUpdate = (spark: SparkRenderer) => {
-  spark.lastSortTime = 0;
-};
-
-const state = { drawn: 0, sortRetries: 0, sortGaveUp: 0, gl: "", software: false, error: "" };
+const state = { drawn: 0, sortRetries: 0, sortGaveUp: 0, backend: "", adapter: "", software: false, error: "" };
 W.__splat = state;
 
 const fail = (msg: string): never => {
   state.error = msg;
   // on the page too, so a snapshot or a preview shows why the frame is black
-  document.body.insertAdjacentHTML("beforeend", `<pre style="position:absolute;inset:0;margin:0;padding:40px;font:28px monospace;color:#fff;background:#900;white-space:pre-wrap">${msg}</pre>`);
+  const message = document.createElement("pre");
+  message.style.cssText = "position:absolute;inset:0;margin:0;padding:40px;font:28px monospace;color:#fff;background:#900;white-space:pre-wrap";
+  message.textContent = msg;
+  document.body.appendChild(message);
   console.error("[splat] FATAL " + msg);
   throw new Error(msg);
 };
@@ -77,16 +56,14 @@ const ready = (async () => {
     // the film's effects, resolved by the track (src/fxState.ts); each frame then carries the film's clock
     fx: track.fx,
     fileUrl: (file) => `assets/${file}`,
-    beforeSortUpdate,
+    onGpu: ({ backend, adapter, software }) => {
+      Object.assign(state, { backend, adapter, software });
+      log(`gpu: ${backend}, software=${software}, adapter=${adapter}`);
+      if (software && !cfg.allowSoftwareGpu) {
+        fail(`[hf-gpu] software GPU (${backend}, ${adapter}). Render with --browser-gpu and omit --start and --end.`);
+      }
+    },
   });
-  // [hf-gpu] A software renderer (SwiftShader) draws the same film hundreds of times slower and not bit for bit.
-  const gl = e.renderer.getContext();
-  state.gl = e.glRenderer;
-  state.software = e.softwareGpu;
-  log(`gl renderer: ${state.gl}`);
-  if (state.software && !cfg.allowSoftwareGpu) {
-    fail(`software WebGL (${state.gl}): render with --browser-gpu, and without --start/--end ([hf-gpu])`);
-  }
   // The graphics that stand inside the scan (src/gfxItems.ts; experimental), built once, here, so their fonts and
   // textures are ready before the first seek. With no items nothing is built and no frame changes.
   if (GFX.items.length) {
@@ -94,9 +71,8 @@ const ready = (async () => {
     gfx.setVisible(!cfg.debug?.noGfx);
     gfx.update(track.frames[0].frame / track.fps);
   }
-  // draw the first frame once and read a pixel back, so shader compiles happen here and not inside the first capture
+  // Finish the first draw on the GPU before HyperFrames starts capturing.
   await renderFrame(e, track.frames[0], cfg.mode);
-  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
   log(`ready: ${track.frameCount} frames, ${cfg.width}x${cfg.height}, ${cfg.mode}`);
   return e;
 })();
@@ -121,19 +97,12 @@ window.addEventListener("hf-seek", (ev) => {
       fail(`seek to ${d.time} s is not a frame of the track (${track.frames.length} frames at ${track.fps} fps)`);
     }
     if (i === last) return;
-    const gaveUp = e.sortGaveUp;
     gfx?.update(track.frames[i].frame / track.fps); // the film's time alone ([pure-time])
     await renderFrame(e, track.frames[i], cfg.mode);
     last = i;
     state.drawn++;
-    state.sortGaveUp = e.sortGaveUp;
-    if (e.sortGaveUp > gaveUp) {
-      // an effect moves splats every frame: a sort that never settled draws them in the last frame's order
-      if (e.effects) fail(`frame ${track.frames[i].frame}: a splat sort did not settle in a film with effects (render with fewer workers)`);
-      console.warn(`[splat] frame ${track.frames[i].frame}: the sort did not settle`);
-    }
     if (state.drawn % 300 === 0 || i === track.frames.length - 1) {
-      log(`drawn ${state.drawn} (walk frame ${track.frames[i].frame}), sorts that did not settle: ${e.sortGaveUp}`);
+      log(`drawn ${state.drawn} (walk frame ${track.frames[i].frame}), sorts that did not settle: ${state.sortGaveUp}, backend=${e.gpu.backend}, adapter=${e.gpu.adapter}`);
     }
   });
   d.waitUntil(chain);
