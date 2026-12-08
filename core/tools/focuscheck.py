@@ -1,10 +1,10 @@
 """Focus check: is what sits in the center of the frame sharp?
 
 For every frame: the median hit distance of 9 rays across the central part of the frame (+-5 deg across, +-3.5 deg
-up/down; tools/depthgrid.py), and the blur Spark gives a point at that distance, in 1080p pixels (Gaussian sigma):
+up/down; tools/depthgrid.py), and the blur the renderer gives a point at that distance, in 1080p pixels (Gaussian sigma):
     sigma = focal_px * D / (4 f) * max(0, |d - f| / d - band),   focal_px = 960 / tan(32 deg)
 where f is the focus distance, D the entrance pupil (both from the timeline) and band the sharp zone around the focus
-(Walkthrough.tsx FOCUS_BAND; 0 = a physical lens).
+(src/track.ts PHONE.focusBand; 0 = a physical lens).
 
 usage: python -I tools/focuscheck.py [timeline.json] [--band 0.0] [--px 2.0] [--min 0.4]
 Prints every stretch of at least --min seconds where the center's blur exceeds --px, with what the camera was looking

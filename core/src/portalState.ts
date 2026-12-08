@@ -1,7 +1,6 @@
 /**
  * The state of the film's portals at any time, from the walk alone. Everything here is a pure function of time,
- * because frames render out of order: no "previous frame", no simulation. (Spark's own portal teleporting compares
- * with the previous frame and is never used.)
+ * because frames render out of order: no "previous frame", no simulation.
  *
  *   clockOf(i)        portal i's clock in seconds (src/blocking.ts PORTAL_KEYS, keyed to the walk)
  *   radiusAt(i, t)    its ring's radius: 0 before it ignites, eased open, held, eased shut

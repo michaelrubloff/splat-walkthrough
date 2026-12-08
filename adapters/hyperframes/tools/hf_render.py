@@ -111,9 +111,6 @@ for backend, software, adapter in gpus:
     if software == "true":
         ff.fail(f"[hf-gpu] Rendered on a software GPU ({backend}, {adapter.strip()}).")
 devices = ", ".join(dict.fromkeys(f"{backend} ({adapter.strip()})" for backend, _, adapter in gpus))
-unsettled = max((int(n) for n in re.findall(r"sorts that did not settle: (\d+)", text)), default=0)
-if unsettled:
-    ff.fail(f"[hf-sort] The page reported {unsettled} unsettled sorts. See {log}.")
 
 # 5. the frames, and BT.709 in the stream
 n = len(glob.glob(os.path.join(glob.escape(out_abs), "*.png"))) if a.png else ff.frames(raw)
@@ -124,4 +121,4 @@ if not a.png:
             out_abs], "ffmpeg")
     os.remove(raw)
 print(f"{a.out}: {n} frames, {width}x{height}, {a.mode}, {secs:,.0f} s "
-      f"({secs / n:,.3f} s per frame, {a.workers} worker(s)), hardware GPU, every sort settled, {devices}")
+      f"({secs / n:,.3f} s per frame, {a.workers} worker(s)), hardware GPU, {devices}")

@@ -26,7 +26,7 @@ const cfg = W.__SPLAT__;
 const track = trackJson as unknown as Track;
 const log = (...a: unknown[]) => console.log("[splat]", ...a);
 
-const state = { drawn: 0, sortRetries: 0, sortGaveUp: 0, backend: "", adapter: "", software: false, error: "" };
+const state = { drawn: 0, backend: "", adapter: "", software: false, error: "" };
 W.__splat = state;
 
 const fail = (msg: string): never => {
@@ -102,7 +102,7 @@ window.addEventListener("hf-seek", (ev) => {
     last = i;
     state.drawn++;
     if (state.drawn % 300 === 0 || i === track.frames.length - 1) {
-      log(`drawn ${state.drawn} (walk frame ${track.frames[i].frame}), sorts that did not settle: ${state.sortGaveUp}, backend=${e.gpu.backend}, adapter=${e.gpu.adapter}`);
+      log(`drawn ${state.drawn} (walk frame ${track.frames[i].frame}), backend=${e.gpu.backend}, adapter=${e.gpu.adapter}`);
     }
   });
   d.waitUntil(chain);
