@@ -34,6 +34,10 @@ class ProjectTests(unittest.TestCase):
             with self.subTest(engine=engine):
                 project = self.make_project(engine)
                 package = json.loads((project / "package.json").read_bytes())
+                self.assertNotIn("@sparkjsdev/spark", package["dependencies"])
+                lock = json.loads((project / "package-lock.json").read_bytes())
+                self.assertNotIn("@sparkjsdev/spark", lock["packages"][""]["dependencies"])
+                self.assertNotIn("node_modules/@sparkjsdev/spark", lock["packages"])
                 dep = package["dependencies"]["@sparkjsdev/radix"]
                 self.assertTrue(dep.startswith("file:vendor/radix/") and dep.endswith(".tgz"))
                 tarball = dep.removeprefix("file:")

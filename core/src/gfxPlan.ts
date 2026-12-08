@@ -1,7 +1,7 @@
 /**
  * Graphics that stand INSIDE the scan (experimental; all three engines): what an item is, where it stands and
  * every moment of its animation, as plain numbers. No three.js and no DOM here, so scripts/export-gfx.mts can read
- * it under Node. src/gfxItems.ts is the project's list; src/gfx.ts (Spark) or src/pc/gfxPc.ts (PlayCanvas) builds and
+ * it under Node. src/gfxItems.ts is the project's list; src/gfx.ts (Radix) or src/pc/gfxPc.ts (PlayCanvas) builds and
  * draws the objects.
  *
  * Places: u, v in the room frame (src/scene.json, meters), y = world height (the floor is 0 at the room's origin;
@@ -248,7 +248,7 @@ export const faceOf = (it: GfxItem): { corners: V3[]; center: V3; capM: number }
   return { corners: [pt(x0, y1), pt(x1, y1), pt(x0, y0), pt(x1, y0)], center: pt((x0 + x1) / 2, (y0 + y1) / 2), capM };
 };
 
-// ---- ticker bitmap and power-on timing (shared by Spark and PlayCanvas; no three.js, no DOM) ----
+// ---- ticker bitmap and power-on timing (shared by Radix and PlayCanvas; no three.js, no DOM) ----
 export type RGB = readonly number[];
 
 // 5x7 dot-matrix glyphs, rows top to bottom

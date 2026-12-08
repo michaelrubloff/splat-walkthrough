@@ -18,6 +18,7 @@ import {
 import {
   createBackgroundView,
   FLAT_ONLY_REASON,
+  NO_BACKGROUND_LINE_REASON,
   type BackgroundUpdateKind,
   type BackgroundView,
   type LookMode,
@@ -1219,10 +1220,12 @@ const applyLook = async (nextLook: LookMode): Promise<void> => {
   await redrawCurrentFrame();
 };
 
+const canDrawSky = (doc: FilmDoc): boolean => doc.supports.sky ?? doc.supports.background;
+
 const useBackgroundForFilm = async (): Promise<void> => {
   const ready = requireReady();
   if (!ready.film.supports.background) {
-    bgView.setStatus(FLAT_ONLY_REASON, "error");
+    bgView.setStatus(canDrawSky(ready.film) ? NO_BACKGROUND_LINE_REASON : FLAT_ONLY_REASON, "error");
     return;
   }
   const bg = cloneBackground(state.background);
@@ -1672,7 +1675,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     void library.refresh();
     state.stale = { ...nextFilm.stale };
     view.setFilm(nextFilm);
-    bgView.setSupportsBackground(nextFilm.supports.background);
+    bgView.setSupportsBackground(nextFilm.supports.background, canDrawSky(nextFilm));
 
     const prevLiteral = literalOf(prevBackground);
     const nextLiteral = literalOf(nextFilm.background);
@@ -1688,7 +1691,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
       if (
         nextFilm.background !== null &&
         "sky" in nextFilm.background &&
-        !nextFilm.supports.background
+        !canDrawSky(nextFilm)
       ) {
         await view.setBackground(null);
         state.background = cloneBackground(nextFilm.background);
@@ -1700,7 +1703,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     } else if (
       state.background !== null &&
       "sky" in state.background &&
-      !nextFilm.supports.background
+      !canDrawSky(nextFilm)
     ) {
       await view.setBackground(null);
     }
@@ -1901,8 +1904,8 @@ const mountScanView = async (activeFilm: FilmDoc, initialBg: Background | null, 
   renderEngineNotices(view.notices);
   renderFlagsStrip();
 
-  bgView.setSupportsBackground(activeFilm.supports.background);
-  if (initialBg !== null && "sky" in initialBg && !activeFilm.supports.background) {
+  bgView.setSupportsBackground(activeFilm.supports.background, canDrawSky(activeFilm));
+  if (initialBg !== null && "sky" in initialBg && !canDrawSky(activeFilm)) {
     await view.setBackground(null);
     state.background = cloneBackground(initialBg);
     bgView.reset(state.background);
