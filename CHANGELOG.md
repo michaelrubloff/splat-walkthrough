@@ -8,6 +8,10 @@ a film that already exists.
 To update: `git pull` in the skill folder. Your own lessons and project record are in files this repository never
 ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they do not conflict.
 
+## Unreleased
+
+- The Radix review window uses a smaller reference image for faster 4K playback and redraws paused frames with the project's full settings.
+
 ## 1.2.0 (the review window chooses its size and previews other shapes)
 
 - The Radix review window can switch between 720p, 1080p and 4K during playback and preview four frame shapes. Choose **Use this shape** to save the framing for renders.

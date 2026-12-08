@@ -21,7 +21,7 @@ import { SAMPLE_NOTE as n, TEST_PROJECT, removeTempProject, tempProject } from "
 const REVIEW_CLI = resolve(import.meta.dirname, "..", "review.mts");
 const NOTES_MOD_URL = pathToFileURL(resolve(import.meta.dirname, "..", "src", "notes.mts")).href;
 const HELPERS_MOD_URL = pathToFileURL(resolve(import.meta.dirname, "helpers.mts")).href;
-const skipMsg = TEST_PROJECT ? undefined : "set REVIEW_TEST_PROJECT to a project folder";
+const TEST_TIMEOUT = { timeout: 30_000 };
 
 test("ids rise and are never reused", () => {
   const d = mkdtempSync(join(tmpdir(), "notes "));
@@ -177,50 +177,60 @@ test("formatNotes: prints dist on the point line when present and keeps old form
   assert.match(outWithoutDist, /\n {4}point: u 0\.53 v 0\.65 y 0\.69$/);
 });
 
-test("two writers: neither note is lost", async () => {
+test("two writers: neither note is lost", TEST_TIMEOUT, async (t) => {
   const d = mkdtempSync(join(tmpdir(), "notes-race-"));
-  try {
-    const script = [
-      `import { addNote } from ${JSON.stringify(NOTES_MOD_URL)};`,
-      `import { SAMPLE_NOTE } from ${JSON.stringify(HELPERS_MOD_URL)};`,
-      `addNote(process.argv[1], SAMPLE_NOTE);`,
-    ].join("\n");
-
-    const runOne = () =>
-      new Promise<void>((res, rej) => {
-        const child = spawn(process.execPath, ["--input-type=module", "-e", script, d], {
-          stdio: ["ignore", "pipe", "pipe"],
-        });
-        let stderr = "";
-        child.stderr.on("data", (chunk) => {
-          stderr += String(chunk);
-        });
-        child.on("error", rej);
-        child.on("close", (code) => {
-          if (code === 0) res();
-          else rej(new Error(`child exited ${code}: ${stderr}`));
-        });
-      });
-
-    await Promise.all(Array.from({ length: 8 }, () => runOne()));
-    const notes = loadNotes(d);
-    assert.equal(notes.length, 8);
-    assert.deepEqual(
-      notes.map((x) => x.id).sort((a, b) => a - b),
-      [1, 2, 3, 4, 5, 6, 7, 8],
-    );
-    assert.equal(existsSync(join(d, "review", "notes.lock")), false);
-  } finally {
+  const children: ReturnType<typeof spawn>[] = [];
+  t.after(() => {
+    for (const c of children) {
+      if (c.exitCode === null && c.signalCode === null) {
+        try {
+          c.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
+      }
+    }
     rmSync(d, { recursive: true, force: true });
-  }
+  });
+  const script = [
+    `import { addNote } from ${JSON.stringify(NOTES_MOD_URL)};`,
+    `import { SAMPLE_NOTE } from ${JSON.stringify(HELPERS_MOD_URL)};`,
+    `addNote(process.argv[1], SAMPLE_NOTE);`,
+  ].join("\n");
+
+  const runOne = () =>
+    new Promise<void>((res, rej) => {
+      const child = spawn(process.execPath, ["--input-type=module", "-e", script, d], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      children.push(child);
+      let stderr = "";
+      child.stderr.on("data", (chunk) => {
+        stderr += String(chunk);
+      });
+      child.on("error", rej);
+      child.on("close", (code) => {
+        if (code === 0) res();
+        else rej(new Error(`child exited ${code}: ${stderr}`));
+      });
+    });
+
+  await Promise.all(Array.from({ length: 8 }, () => runOne()));
+  const notes = loadNotes(d);
+  assert.equal(notes.length, 8);
+  assert.deepEqual(
+    notes.map((x) => x.id).sort((a, b) => a - b),
+    [1, 2, 3, 4, 5, 6, 7, 8],
+  );
+  assert.equal(existsSync(join(d, "review", "notes.lock")), false);
 });
 
-test("stale lock: dead pid is cleared; live pid throws", () => {
+test("stale lock: dead pid is cleared; live pid throws", TEST_TIMEOUT, () => {
   const d = mkdtempSync(join(tmpdir(), "notes-lock-"));
   const lockPath = join(d, "review", "notes.lock");
   try {
     mkdirSync(join(d, "review"), { recursive: true });
-    const exited = spawnSync(process.execPath, ["-e", ""], { encoding: "utf8" });
+    const exited = spawnSync(process.execPath, ["-e", ""], { encoding: "utf8", timeout: 15_000 });
     assert.equal(typeof exited.pid, "number");
     assert.throws(() => process.kill(exited.pid, 0), { code: "ESRCH" });
 
@@ -268,7 +278,7 @@ test("damaged or non-notes file throws and leaves the file unchanged", () => {
   }
 });
 
-test("review.mts notes CLI: done, reopen, json", () => {
+test("review.mts notes CLI: done, reopen, json", TEST_TIMEOUT, () => {
   const d = mkdtempSync(join(tmpdir(), "notes-cli-"));
   try {
     mkdirSync(join(d, "src"), { recursive: true });
@@ -279,11 +289,14 @@ test("review.mts notes CLI: done, reopen, json", () => {
     const doneRes = spawnSync(
       process.execPath,
       [REVIEW_CLI, "notes", d, "--done", "1", "gaze key moved 0.3 s"],
-      { encoding: "utf8" },
+      { encoding: "utf8", timeout: 15_000 },
     );
     assert.equal(doneRes.status, 0, doneRes.stderr);
 
-    const openJson = spawnSync(process.execPath, [REVIEW_CLI, "notes", d, "--json"], { encoding: "utf8" });
+    const openJson = spawnSync(process.execPath, [REVIEW_CLI, "notes", d, "--json"], {
+      encoding: "utf8",
+      timeout: 15_000,
+    });
     assert.equal(openJson.status, 0, openJson.stderr);
     const openList = JSON.parse(openJson.stdout) as Note[];
     assert.deepEqual(
@@ -293,6 +306,7 @@ test("review.mts notes CLI: done, reopen, json", () => {
 
     const allJson = spawnSync(process.execPath, [REVIEW_CLI, "notes", d, "--all", "--json"], {
       encoding: "utf8",
+      timeout: 15_000,
     });
     assert.equal(allJson.status, 0, allJson.stderr);
     const allList = JSON.parse(allJson.stdout) as Note[];
@@ -302,12 +316,14 @@ test("review.mts notes CLI: done, reopen, json", () => {
 
     const reopenRes = spawnSync(process.execPath, [REVIEW_CLI, "notes", d, "--reopen", "1"], {
       encoding: "utf8",
+      timeout: 15_000,
     });
     assert.equal(reopenRes.status, 0, reopenRes.stderr);
     assert.equal(loadNotes(d)[0].status, "open");
 
     const badIdRes = spawnSync(process.execPath, [REVIEW_CLI, "notes", d, "--done", "99"], {
       encoding: "utf8",
+      timeout: 15_000,
     });
     assert.equal(badIdRes.status, 1);
     assert.equal(badIdRes.stderr.trim(), "notes: no note 99");
@@ -320,20 +336,23 @@ test("review.mts notes CLI: done, reopen, json", () => {
   }
 });
 
-test("review.mts notes CLI: rejects missing folder or non-project folder without creating anything", () => {
+test("review.mts notes CLI: rejects missing folder or non-project folder without creating anything", TEST_TIMEOUT, () => {
   const parent = mkdtempSync(join(tmpdir(), "notes-notproj-"));
   const missing = join(parent, "does-not-exist");
   try {
     const missingRes = spawnSync(
       process.execPath,
       [REVIEW_CLI, "notes", missing, "--done", "1", "x"],
-      { encoding: "utf8" },
+      { encoding: "utf8", timeout: 15_000 },
     );
     assert.equal(missingRes.status, 1);
     assert.equal(missingRes.stderr.trim(), `notes: ${resolve(missing)} is not a film project`);
     assert.equal(existsSync(missing), false);
 
-    const noMotionRes = spawnSync(process.execPath, [REVIEW_CLI, "notes", parent], { encoding: "utf8" });
+    const noMotionRes = spawnSync(process.execPath, [REVIEW_CLI, "notes", parent], {
+      encoding: "utf8",
+      timeout: 15_000,
+    });
     assert.equal(noMotionRes.status, 1);
     assert.equal(noMotionRes.stderr.trim(), `notes: ${resolve(parent)} is not a film project`);
     assert.equal(existsSync(join(parent, "review")), false);
@@ -342,13 +361,13 @@ test("review.mts notes CLI: rejects missing folder or non-project folder without
   }
 });
 
-test("review.mts notes CLI: lists notes when the film does not build", () => {
+test("review.mts notes CLI: lists notes when the film does not build", TEST_TIMEOUT, () => {
   const d = mkdtempSync(join(tmpdir(), "notes-broken-"));
   try {
     mkdirSync(join(d, "src"), { recursive: true });
     writeFileSync(join(d, "src", "motion.ts"), "export const X = ;\n", "utf8");
     addNote(d, n);
-    const res = spawnSync(process.execPath, [REVIEW_CLI, "notes", d], { encoding: "utf8" });
+    const res = spawnSync(process.execPath, [REVIEW_CLI, "notes", d], { encoding: "utf8", timeout: 15_000 });
     assert.equal(res.status, 0, `${res.stderr}\n${res.stdout}`);
     const errLines = res.stderr.trim().split(/\r?\n/);
     assert.equal(errLines.length, 1);
@@ -390,11 +409,11 @@ test("checkNewNote, checkNoteThumb and checkNotePatch validate inputs", () => {
   assert.throws(() => checkNotePatch({ made: "2026-01-01" }), /unknown patch field/);
 });
 
-test("review.mts notes CLI: prints formatted notes with film length", { skip: skipMsg }, () => {
-  const p = tempProject(TEST_PROJECT!, { drop: ["review"] });
+test("review.mts notes CLI: prints formatted notes with film length", TEST_TIMEOUT, () => {
+  const p = tempProject(TEST_PROJECT, { drop: ["review"] });
   try {
     addNote(p, n);
-    const res = spawnSync(process.execPath, [REVIEW_CLI, "notes", p], { encoding: "utf8" });
+    const res = spawnSync(process.execPath, [REVIEW_CLI, "notes", p], { encoding: "utf8", timeout: 15_000 });
     assert.equal(res.status, 0, `${res.stderr}\n${res.stdout}`);
     assert.match(res.stdout, /^1 open note · film \d+\.\d{2} s, \d+ frames · review\/notes\.json\n#1 {2}0:13\.40/);
   } finally {

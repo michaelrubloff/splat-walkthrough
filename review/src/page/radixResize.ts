@@ -1,8 +1,13 @@
 import type { RadixEngine, reviewOptics } from "@project/phone.ts";
 import type { FilmDoc } from "../film-types.ts";
-import type { createResizeQueue } from "./resizeQueue.ts";
+import type { EnginePath } from "./enginePath.ts";
+import { resizeWithRollback } from "./resizeQueue.ts";
 
 type Size = [number, number];
+// Every 4K window shape has a 2160px short side.
+export const useLiveLight = (engine: EnginePath, size: Size, playing: boolean): boolean =>
+  engine === "radix" && playing && Math.min(...size) === 2160;
+
 type GPUCanvas = { getConfiguration(): { device: {
   pushErrorScope(filter: "out-of-memory" | "validation"): void;
   popErrorScope(): Promise<{ message: string } | null>;
@@ -48,9 +53,9 @@ export const checkAllocation = async (engine: RadixEngine, draw: () => Promise<v
 export const createRadixResize = (
   engine: RadixEngine,
   optics: typeof reviewOptics,
-  queue: ReturnType<typeof createResizeQueue>,
-  draw: (film: FilmDoc) => Promise<void>,
+  redraw: (film: FilmDoc) => Promise<void>,
 ) => {
+  let liveLight = false;
   let disposeReplacement: (() => void) | undefined;
   const install = (parts: Optics, size: Size, fov: number, aspect: number, cap: number): void => {
     Object.assign(engine, parts);
@@ -70,24 +75,29 @@ export const createRadixResize = (
     engine.renderer.setSize(...size, false);
   };
 
-  const resize = (size: Size, film: FilmDoc, previousFilm: () => FilmDoc, commit: () => void) => {
+  const resize = (size: Size, film: FilmDoc, previousFilm: FilmDoc, light: boolean, draw = redraw) => {
     let rollback = async () => {};
-    return queue.resize(size, async () => {
+    return resizeWithRollback(size, async () => {
       if (!optics) throw new Error("This project's phone engine cannot resize its image.");
       const { rtRef, rtA, passA, passB, cam, dof, glow } = engine;
       const previous = { rtRef, rtA, passA, passB, cam, dof, glow };
       const oldSize: Size = [rtA.width, rtA.height];
+      const oldLight = liveLight;
       const { fov, aspect } = engine.refCam;
       const oldCap = engine.splats.objectParams.maxPixelRadius;
       const camera = film.track.camera;
-      const { refW, refH, refTan, outTan } = optics.refTargetSize(camera, ...size);
+      const refCamera = light ? { ...camera, supersample: 1, overscanDeg: 0 } : camera;
+      const { refW, refH, refTan, outTan } = optics.refTargetSize(refCamera, ...size);
       const cap = optics.maxSplatRadius(...size);
       const pending: { dispose(): void }[] = [];
       let installed = false;
       rollback = async () => {
-        if (installed) install(previous, oldSize, fov, aspect, oldCap);
+        if (installed) {
+          install(previous, oldSize, fov, aspect, oldCap);
+          liveLight = oldLight;
+        }
         release(pending.reverse());
-        if (installed) await draw(previousFilm());
+        if (installed) await redraw(previousFilm);
       };
 
       await checkAllocation(engine, async () => {
@@ -109,12 +119,18 @@ export const createRadixResize = (
         installed = true;
         install({ rtRef: ref, rtA: sensor, cam: camera, passA: a, passB: b, dof: nextDof, glow: bloom },
           size, 2 * Math.atan(refTan[1]) * (180 / Math.PI), refTan[0] / refTan[1], cap);
+        liveLight = light;
         await draw(film);
       });
-      commit();
       disposeReplacement = () => release(pending);
       release([glow, passA.quad.material, passB.quad.material, rtA, rtRef]);
     }, () => rollback());
   };
-  return { resize, dispose: () => disposeReplacement?.() };
+  return {
+    resize,
+    get liveLight() { return liveLight; },
+    draw: (size: Size, film: FilmDoc, light: boolean, paint: () => Promise<void>) =>
+      optics && light !== liveLight ? resize(size, film, film, light, paint) : paint(),
+    dispose: () => disposeReplacement?.(),
+  };
 };

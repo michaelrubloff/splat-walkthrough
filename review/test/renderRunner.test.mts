@@ -103,7 +103,7 @@ test("GPU_SAMPLE_INTERVAL_MS defaults to 500 ms", () => {
   assert.equal(GPU_SAMPLE_INTERVAL_MS, 500);
 });
 
-test("GPU memory sampler skips ticks while a previous sample is in flight and resumes after errors", async () => {
+test("GPU memory sampler skips ticks while a previous sample is in flight and resumes after errors", { timeout: 15_000 }, async (t) => {
   const { dir, film } = makeProject();
   const states: RenderState[] = [];
   let childRef: (EventEmitter & { pid: number; stdout: PassThrough; stderr: PassThrough; kill: () => boolean }) | null =
@@ -168,8 +168,12 @@ test("GPU memory sampler skips ticks while a previous sample is in flight and re
     },
   );
 
-  try {
-    const started = await runner.start(film, "preview", false);
+  t.after(async () => {
+    await runner.close();
+    rmSync(resolve(dir, ".."), { recursive: true, force: true });
+  });
+
+  const started = await runner.start(film, "preview", false);
     assert.equal(started.ok, true);
 
     // Wait long enough for several 15 ms ticks while call #2 is blocked.
@@ -191,8 +195,4 @@ test("GPU memory sampler skips ticks while a previous sample is in flight and re
     const done = states.find((s) => s.status === "done");
     assert.ok(done && done.status === "done");
     assert.equal(done.peakGpuMemoryMiB, 3200);
-  } finally {
-    await runner.close();
-    rmSync(resolve(dir, ".."), { recursive: true, force: true });
-  }
 });

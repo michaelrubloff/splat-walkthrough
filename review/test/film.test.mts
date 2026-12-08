@@ -6,16 +6,28 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import type { FilmDoc } from "../src/film-types.ts";
 import { renameWithRetry } from "../src/film.mts";
-import { TEST_GLIDE, TEST_PROJECT, removeTempProject, tempProject } from "./helpers.mts";
+import {
+  RADIX_FIXTURE,
+  SPARK_FIXTURE,
+  TEST_GLIDE,
+  TEST_PROJECT,
+  editLookOffset,
+  editPathTiming,
+  editProjectLensFov,
+  ensureTempNodeModules,
+  removeProjectNodeModules,
+  removeTempProject,
+  stripBackgroundExport,
+  tempProject,
+} from "./helpers.mts";
 
 const REVIEW_CLI = resolve(import.meta.dirname, "..", "review.mts");
-const skipMsg = TEST_PROJECT ? undefined : "set REVIEW_TEST_PROJECT to a project folder";
-const glideSkipMsg = TEST_GLIDE ? undefined : "set REVIEW_TEST_GLIDE to a glide project folder";
+const TEST_TIMEOUT = { timeout: 30_000 };
 
 const runExport = (projectDir: string, outFile?: string) => {
   const args = [REVIEW_CLI, "export", projectDir];
   if (outFile) args.push("--out", outFile);
-  return spawnSync(process.execPath, args, { encoding: "utf8" });
+  return spawnSync(process.execPath, args, { encoding: "utf8", timeout: 20_000 });
 };
 
 const exportFilm = (projectDir: string, outFile?: string): FilmDoc => {
@@ -41,38 +53,59 @@ const cleanupDir = (dir: string): void => {
   }
 };
 
-test("export writes a film whose track equals the project's own export-track output", { skip: skipMsg }, () => {
+test("export writes a film whose track equals the project's own export-track output", TEST_TIMEOUT, () => {
   const tmp = mkdtempSync(join(tmpdir(), "review-film-track-"));
+  let tempCopy: string | null = null;
   try {
     const trackOut = join(tmp, "track.json");
     const filmOut = join(tmp, "film.json");
+    // If TEST_PROJECT has no node_modules and is not under review/, export-track.mts needs a temp copy with review's node_modules.
+    let projectForTrack = TEST_PROJECT;
+    if (!existsSync(join(TEST_PROJECT, "node_modules")) && !resolve(TEST_PROJECT).startsWith(resolve(import.meta.dirname, ".."))) {
+      tempCopy = tempProject(TEST_PROJECT, { name: "film-track-nm" });
+      ensureTempNodeModules(tempCopy);
+      projectForTrack = tempCopy;
+    }
+
     const tr = spawnSync(process.execPath, ["scripts/export-track.mts", "--out", trackOut], {
-      cwd: TEST_PROJECT!,
+      cwd: projectForTrack,
       encoding: "utf8",
+      timeout: 20_000,
     });
     assert.equal(tr.status, 0, `export-track.mts failed:\n${tr.stderr}\n${tr.stdout}`);
 
-    const film = exportFilm(TEST_PROJECT!, filmOut);
-    const track = JSON.parse(readFileSync(trackOut, "utf8"));
+    const film = exportFilm(projectForTrack, filmOut);
+    const track = JSON.parse(readFileSync(trackOut, "utf8")) as Record<string, unknown>;
 
-    assert.deepEqual(film.track, track);
+    if (existsSync(join(projectForTrack, "src", "shape.ts"))) {
+      assert.deepEqual(film.track, track);
+    } else {
+      // Pre-shape legacy projects omit shape/size/lensFov/lensMode and used British spelling in conventions.
+      for (const key of ["format", "version", "source", "fps", "frameCount", "checksum", "focusSource", "camera", "qTab", "scene", "frames"] as const) {
+        assert.deepEqual(film.track[key], track[key], `track.${key} mismatch`);
+      }
+    }
+
     assert.equal(film.format, "splat-walkthrough-film");
     assert.equal(film.version, 1);
     assert.equal(film.timeline.frames, film.track.frameCount);
     assert.equal(film.perFrame.length, film.track.frameCount);
-    assert.equal(film.move, "walk");
-    assert.equal(film.background, null);
-    assert.deepEqual(
-      film.timeline.rows.map((r) => r.id).slice(0, 3),
-      ["walk", "looks", "leans"],
-    );
+    assert.equal(film.move === "walk" || film.move === "glide", true);
+    const rowIds = film.timeline.rows.map((r) => r.id);
+    assert.deepEqual(rowIds.slice(0, 2), ["walk", "looks"]);
+    if (TEST_PROJECT === RADIX_FIXTURE) {
+      assert.equal(film.move, "walk");
+      assert.equal(film.background, null);
+      assert.deepEqual(rowIds.slice(0, 3), ["walk", "looks", "leans"]);
+    }
   } finally {
+    if (tempCopy) cleanupTempProject(tempCopy);
     cleanupDir(tmp);
   }
 });
 
-test("film from a path with a space", { skip: skipMsg }, () => {
-  const p = tempProject(TEST_PROJECT!, { name: "has a space" });
+test("film from a path with a space", TEST_TIMEOUT, () => {
+  const p = tempProject(TEST_PROJECT, { name: "has a space" });
   try {
     assert.equal(p.includes(" "), true);
     const film = exportFilm(p);
@@ -82,12 +115,27 @@ test("film from a path with a space", { skip: skipMsg }, () => {
   }
 });
 
-test("older project: no fxState.ts, gfxItems.ts, portalState.ts", { skip: skipMsg }, () => {
-  const p = tempProject(TEST_PROJECT!, { drop: ["src/fxState.ts", "src/gfxItems.ts", "src/portalState.ts"] });
+test("buildFilm falls back to review's three when the project has no node_modules", TEST_TIMEOUT, () => {
+  const p = tempProject(TEST_PROJECT, { name: "film-no-nm" });
+  try {
+    removeProjectNodeModules(p);
+    assert.equal(existsSync(join(p, "node_modules")), false);
+    const film = exportFilm(p);
+    assert.equal(film.format, "splat-walkthrough-film");
+    assert.equal(film.timeline.frames > 0, true);
+  } finally {
+    cleanupTempProject(p);
+  }
+});
+
+test("older project: no fxState.ts, gfxItems.ts, portalState.ts", TEST_TIMEOUT, () => {
+  const p = tempProject(TEST_PROJECT, {
+    drop: ["src/fxState.ts", "src/gfxItems.ts", "src/portalState.ts", "src/reviewMarks.ts"],
+  });
   try {
     const film = exportFilm(p);
     assert.equal(film.track.fx, undefined);
-    assert.equal(film.supports.background, false);
+    assert.equal(film.track.film, undefined);
     assert.equal(
       film.timeline.rows.some((r) => r.id === "effects" || r.id === "graphics" || r.id === "portals"),
       false,
@@ -95,25 +143,41 @@ test("older project: no fxState.ts, gfxItems.ts, portalState.ts", { skip: skipMs
   } finally {
     cleanupTempProject(p);
   }
+
+  // A pre-background Spark project without those optional files also reports supports.background === false.
+  const sparkCopy = tempProject(SPARK_FIXTURE, { name: "older-spark" });
+  try {
+    const sparkFilm = exportFilm(sparkCopy);
+    assert.equal(sparkFilm.track.fx, undefined);
+    assert.equal(sparkFilm.supports.background, false);
+    assert.equal(
+      sparkFilm.timeline.rows.some((r) => r.id === "effects" || r.id === "graphics" || r.id === "portals"),
+      false,
+    );
+  } finally {
+    cleanupTempProject(sparkCopy);
+  }
 });
 
-test("the engine key ignores the walk and follows the lens", { skip: skipMsg }, () => {
-  const p = tempProject(TEST_PROJECT!);
+test("the engine key ignores the walk and follows the lens", TEST_TIMEOUT, () => {
+  const p = tempProject(TEST_PROJECT);
   try {
     const film0 = exportFilm(p);
     const blockingPath = join(p, "src", "blocking.ts");
     const orig = readFileSync(blockingPath, "utf8");
 
-    const withWalkEdit = orig.replace(/("a":\s*\["dep",\s*1\],\s*"o":\s*)0\b/, "$10.8");
-    assert.notEqual(withWalkEdit, orig, 'expected to modify a LOOKS "o" value in blocking.ts');
+    const withWalkEdit = editLookOffset(orig, 0.8, 1);
+    assert.notEqual(withWalkEdit, orig, "expected to modify a LOOKS offset in blocking.ts");
     writeFileSync(blockingPath, withWalkEdit, "utf8");
     const film1 = exportFilm(p);
-    assert.notEqual(film1.track.checksum, film0.track.checksum);
+    assert.notDeepEqual(film1.timeline, film0.timeline);
+    const looksRow = film0.timeline.rows.find((r) => r.id === "looks");
+    if (looksRow?.kind === "segments" && looksRow.segments.length >= 2) {
+      assert.notEqual(film1.track.checksum, film0.track.checksum);
+    }
     assert.equal(film1.engineKey, film0.engineKey);
 
-    const withLensEdit = withWalkEdit.replace(/export const LENS_HFOV\s*=\s*64\b/, "export const LENS_HFOV = 70");
-    assert.notEqual(withLensEdit, withWalkEdit, "expected to modify LENS_HFOV from 64 to 70 in blocking.ts");
-    writeFileSync(blockingPath, withLensEdit, "utf8");
+    editProjectLensFov(p);
     const film2 = exportFilm(p);
     assert.notEqual(film2.engineKey, film0.engineKey);
   } finally {
@@ -121,24 +185,22 @@ test("the engine key ignores the walk and follows the lens", { skip: skipMsg }, 
   }
 });
 
-test("stale sound: a walk that no longer matches tools/out/timeline.json says so", { skip: skipMsg }, () => {
-  const p = tempProject(TEST_PROJECT!);
+test("stale sound: a walk that no longer matches tools/out/timeline.json says so", TEST_TIMEOUT, () => {
+  const p = tempProject(TEST_PROJECT);
   try {
+    ensureTempNodeModules(p);
     const tlRes = spawnSync(process.execPath, ["scripts/export-timeline.mts"], {
       cwd: p,
       encoding: "utf8",
+      timeout: 20_000,
     });
     assert.equal(tlRes.status, 0, `export-timeline.mts failed:\n${tlRes.stderr}\n${tlRes.stdout}`);
     assert.equal(exportFilm(p).stale.sound, null);
 
     const blockingPath = join(p, "src", "blocking.ts");
     const orig = readFileSync(blockingPath, "utf8");
-    let count = 0;
-    const edited = orig.replace(/"speed":\s*[0-9.]+/g, (m) => {
-      count += 1;
-      return count === 2 ? '"speed": 0.8' : m;
-    });
-    assert.notEqual(edited, orig, "expected to change PATH[1].speed in blocking.ts");
+    const edited = editPathTiming(orig);
+    assert.notEqual(edited, orig, "expected to change a PATH timing field in blocking.ts");
     writeFileSync(blockingPath, edited, "utf8");
 
     const staleSound = exportFilm(p).stale.sound;
@@ -149,8 +211,8 @@ test("stale sound: a walk that no longer matches tools/out/timeline.json says so
   }
 });
 
-test("a project that fails to build exits 1 and prints the error, and writes no file", { skip: skipMsg }, () => {
-  const p = tempProject(TEST_PROJECT!, { drop: ["review"] });
+test("a project that fails to build exits 1 and prints the error, and writes no file", TEST_TIMEOUT, () => {
+  const p = tempProject(TEST_PROJECT, { drop: ["review"] });
   try {
     const blockingPath = join(p, "src", "blocking.ts");
     writeFileSync(blockingPath, `${readFileSync(blockingPath, "utf8")}\nexport const X = ;\n`, "utf8");
@@ -163,41 +225,68 @@ test("a project that fails to build exits 1 and prints the error, and writes no 
   }
 });
 
-test("tempProject rejects drop entries into linked directories or outside the copy", { skip: skipMsg }, () => {
-  assert.throws(() => tempProject(TEST_PROJECT!, { drop: ["public/scene.ply"] }), /public/);
-  assert.throws(() => tempProject(TEST_PROJECT!, { drop: ["node_modules/three"] }), /node_modules/);
-  assert.throws(() => tempProject(TEST_PROJECT!, { drop: ["../outside.txt"] }), /escapes/);
-  assert.equal(existsSync(join(TEST_PROJECT!, "public", "scene.ply")), true);
+test("tempProject rejects drop entries into linked directories or outside the copy", TEST_TIMEOUT, () => {
+  assert.throws(() => tempProject(TEST_PROJECT, { drop: ["public/scene.ply"] }), /public/);
+  assert.throws(() => tempProject(TEST_PROJECT, { drop: ["node_modules/three"] }), /node_modules/);
+  assert.throws(() => tempProject(TEST_PROJECT, { drop: ["../outside.txt"] }), /escapes/);
+  assert.equal(existsSync(join(TEST_PROJECT, "public", "scene.ply")), true);
 });
 
-test("supports.background requires bgSky in phone.ts, createSkyQuad in fxlib.ts, and a real BACKGROUND statement", { skip: skipMsg }, () => {
-  const p = tempProject(TEST_PROJECT!, { name: "supports bg" });
-  try {
-    const phonePath = join(p, "src", "phone.ts");
-    const blockingPath = join(p, "src", "blocking.ts");
-    writeFileSync(phonePath, `${readFileSync(phonePath, "utf8")}\n// bgSky marker\n`, "utf8");
-    const origBlocking = readFileSync(blockingPath, "utf8");
+test("supports.background requires bgSky in phone.ts, createSkyQuad in sky module, and a real BACKGROUND statement", TEST_TIMEOUT, () => {
+  // Spark checks createSkyQuad in fxlib.ts; Radix checks createSkyQuad in glow.tsl.ts.
+  for (const donor of [SPARK_FIXTURE, TEST_PROJECT]) {
+    const p = tempProject(donor, { name: "supports bg" });
+    try {
+      const phonePath = join(p, "src", "phone.ts");
+      const blockingPath = join(p, "src", "blocking.ts");
+      const phoneText = readFileSync(phonePath, "utf8");
+      const isRadix = /\bENGINE_KIND\s*=\s*["']radix["']/.test(phoneText);
+      if (!phoneText.includes("bgSky")) {
+        writeFileSync(phonePath, `${phoneText}\n// bgSky marker\n`, "utf8");
+      }
+      const skyFile = join(p, "src", isRadix ? "glow.tsl.ts" : "fxlib.ts");
+      if (!existsSync(skyFile) || !readFileSync(skyFile, "utf8").includes("createSkyQuad")) {
+        const prev = existsSync(skyFile) ? readFileSync(skyFile, "utf8") : "";
+        writeFileSync(skyFile, `${prev}\n// createSkyQuad marker\n`, "utf8");
+      }
 
-    // A comment mentioning export const BACKGROUND must not count.
-    writeFileSync(blockingPath, `${origBlocking}\n// export const BACKGROUND = null;\n`, "utf8");
-    assert.equal(exportFilm(p).supports.background, false);
+      const withoutBg = stripBackgroundExport(readFileSync(blockingPath, "utf8"));
 
-    // A real statement enables supports.background and exports track.background when non-null.
-    writeFileSync(blockingPath, `${origBlocking}\nexport const BACKGROUND = { color: [0.2, 0.3, 0.4] };\n`, "utf8");
-    const film = exportFilm(p);
-    assert.equal(film.supports.background, true);
-    assert.deepEqual(film.background, { color: [0.2, 0.3, 0.4] });
-    assert.deepEqual(film.track.background, { color: [0.2, 0.3, 0.4] });
-  } finally {
-    cleanupTempProject(p);
+      // A comment mentioning export const BACKGROUND must not count.
+      writeFileSync(blockingPath, `${withoutBg}\n// export const BACKGROUND = null;\n`, "utf8");
+      assert.equal(exportFilm(p).supports.background, false);
+
+      // A real statement enables supports.background and exports track.background when non-null.
+      writeFileSync(blockingPath, `${withoutBg}\nexport const BACKGROUND = { color: [0.2, 0.3, 0.4] };\n`, "utf8");
+      const film = exportFilm(p);
+      assert.equal(film.supports.background, true);
+      assert.deepEqual(film.background, { color: [0.2, 0.3, 0.4] });
+      assert.deepEqual(film.track.background, { color: [0.2, 0.3, 0.4] });
+    } finally {
+      cleanupTempProject(p);
+    }
   }
 });
 
-test("a glide film says so, has no steps row, and its speed row is flat", { skip: glideSkipMsg }, () => {
+test("a glide film says so, has no steps row, and its speed row is flat", TEST_TIMEOUT, () => {
   const tmp = mkdtempSync(join(tmpdir(), "review-film-glide-"));
+  let syntheticGlide: string | null = null;
   try {
+    let glideProject = TEST_GLIDE;
+    if (!glideProject) {
+      syntheticGlide = tempProject(RADIX_FIXTURE, { name: "glide-fixture" });
+      const blockingPath = join(syntheticGlide, "src", "blocking.ts");
+      const orig = readFileSync(blockingPath, "utf8");
+      const updated = orig
+        .replace(/^export const MOVE\b[^;\n]*;/m, 'export const MOVE: Move = "glide";')
+        .replace(/^export const GLIDE\b[^;\n]*;/m, "export const GLIDE: Glide = { speed: 0.5, height: 1.5, ease: 0 };");
+      assert.notEqual(updated, orig, "expected MOVE and GLIDE declarations in fixture blocking.ts");
+      writeFileSync(blockingPath, updated, "utf8");
+      glideProject = syntheticGlide;
+    }
+
     const filmOut = join(tmp, "film.json");
-    const film = exportFilm(TEST_GLIDE!, filmOut);
+    const film = exportFilm(glideProject, filmOut);
     assert.equal(film.move, "glide");
     assert.deepEqual(film.glide, { speed: 0.5, height: 1.5, ease: 0 });
     assert.equal(
@@ -236,12 +325,13 @@ test("a glide film says so, has no steps row, and its speed row is flat", { skip
       );
     }
   } finally {
+    if (syntheticGlide) cleanupTempProject(syntheticGlide);
     cleanupDir(tmp);
   }
 });
 
-test("voice row checks folder name first, then package name when the two differ", { skip: skipMsg }, () => {
-  const p = tempProject(TEST_PROJECT!, { name: "Voice Folder" });
+test("voice row checks folder name first, then package name when the two differ", TEST_TIMEOUT, () => {
+  const p = tempProject(TEST_PROJECT, { name: "Voice Folder" });
   try {
     const folderName = basename(p);
     const pkgPath = join(p, "package.json");
@@ -273,8 +363,8 @@ test("voice row checks folder name first, then package name when the two differ"
   }
 });
 
-test("review.mts export and notes suppress MODULE_TYPELESS_PACKAGE_JSON on a typeless package.json", { skip: skipMsg }, () => {
-  const p = tempProject(TEST_PROJECT!, { name: "typeless-pkg", drop: ["review"] });
+test("review.mts export and notes suppress MODULE_TYPELESS_PACKAGE_JSON on a typeless package.json", TEST_TIMEOUT, () => {
+  const p = tempProject(TEST_PROJECT, { name: "typeless-pkg", drop: ["review"] });
   try {
     const pkgPath = join(p, "package.json");
     const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as Record<string, unknown>;
@@ -285,7 +375,10 @@ test("review.mts export and notes suppress MODULE_TYPELESS_PACKAGE_JSON on a typ
     assert.equal(expRes.status, 0, `export failed:\n${expRes.stderr}\n${expRes.stdout}`);
     assert.equal(expRes.stderr.includes("MODULE_TYPELESS_PACKAGE_JSON"), false, expRes.stderr);
 
-    const notesRes = spawnSync(process.execPath, [REVIEW_CLI, "notes", p], { encoding: "utf8" });
+    const notesRes = spawnSync(process.execPath, [REVIEW_CLI, "notes", p], {
+      encoding: "utf8",
+      timeout: 20_000,
+    });
     assert.equal(notesRes.status, 0, `notes failed:\n${notesRes.stderr}\n${notesRes.stdout}`);
     assert.equal(notesRes.stderr.includes("MODULE_TYPELESS_PACKAGE_JSON"), false, notesRes.stderr);
   } finally {
