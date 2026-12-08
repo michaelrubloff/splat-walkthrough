@@ -8,10 +8,13 @@ a film that already exists.
 To update: `git pull` in the skill folder. Your own lessons and project record are in files this repository never
 ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they do not conflict.
 
-## Unreleased
+## 1.2.0 (the review window chooses its size and previews other shapes)
 
-- The review Render panel uses times and GPU memory measured on Radix (WebGPU) for Radix projects; old Spark projects keep their figures. The 4K disk estimate now assumes 240 Mbit/s, as measured, instead of 120.
 - The Radix review window can switch between 720p, 1080p and 4K during playback and preview four frame shapes. Choose **Use this shape** to save the framing for renders.
+- The review Render panel uses times and GPU memory measured on Radix (WebGPU) for Radix projects; old Spark projects keep their figures. The 4K disk estimate now assumes 240 Mbit/s, as measured, instead of 120. GPU memory is sampled every 500 ms instead of every 2 s, so a short peak is not missed.
+- Every entry in the review window's Library has a picture (ten new ones, rendered on Radix).
+- `tools/new_scan.py --from <project>` keeps the scan's calibration (room transform, autofocus, floor maps, exposure, survey viewpoints) when the new project uses the same scan. With a different scan it writes the neutral placeholders as before and warns what to redo.
+- The review window's local server tells browsers that no other site may show it inside a frame (`frame-ancestors 'self'`, `X-Frame-Options: SAMEORIGIN`).
 
 ## 1.1.0 (the engine moves to Radix on WebGPU)
 
