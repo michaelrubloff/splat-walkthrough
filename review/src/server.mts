@@ -454,6 +454,11 @@ export const startServer = async (
   const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const method = req.method ?? "GET";
 
+    // No other site may show the window inside a frame (it could draw over it and steer clicks).
+    // The window's own pages may still frame each other.
+    res.setHeader("Content-Security-Policy", "frame-ancestors 'self'");
+    res.setHeader("X-Frame-Options", "SAMEORIGIN");
+
     if (!isAllowedHost(req.headers.host)) {
       sendJson(res, 403, { error: "forbidden host" });
       return;

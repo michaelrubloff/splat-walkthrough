@@ -1,7 +1,9 @@
 """Make a new scan project from the skill's capture-free starting code, or from another project with --from:
 code and small configs only (no renders, audio, voice takes or tool outputs), the scan hard-linked as
-public/scene.ply, a neutral src/scene.json and src/generated/ placeholders, a README skeleton and STATE.md. Prints the
-scene-specific files to rewrite.
+public/scene.ply, a README skeleton and STATE.md. From the starter, src/scene.json and src/generated/ are neutral
+placeholders. With --from, src/scene.json and src/generated/ (afdepth.json, floor.json, floors.json, exposure.json,
+survey.json) are kept from the source project when --ply is the same scan, and reset to neutral placeholders with a
+warning when the scan differs. Prints the scene-specific files to rewrite.
 The starting code is <skill>/core (the walker, the phone camera, the camera track, sound, voice, checks and
 delivery: the same for every engine) with one engine adapter laid over it (<skill>/adapters/<engine>: how that
 engine draws the frames and encodes the video).
@@ -22,6 +24,9 @@ usage: python -I new_scan.py --name <scan> --ply <path/to/scan.ply> [--engine re
               playcanvas, whose first install also downloads a headless Chrome once per machine)
   --from      copy the code from this project instead of the starter (e.g. a sibling film of the same capture, whose
               shared files must stay identical: [multi-film]); its blocking, script and branding come along to rewrite.
+              When --ply is the same scan as the source's public/scene.ply, its room calibration (src/scene.json) and
+              src/generated/ files (afdepth.json, floor.json, floors.json, exposure.json, survey.json) are kept; when
+              the scan differs, neutral placeholders are written with a warning.
               The copy keeps that project's engine. (For a project's walk in another engine, make a project for that
               engine without --from and give it the walk: node scripts/export-track.mts --from <project>.)
   --tts-venv  a Python venv with kokoro-onnx, soundfile, scipy and faster-whisper, linked as .venv-tts (432 MB; one is
@@ -35,6 +40,7 @@ before it makes anything and says what to do.
 """
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -47,23 +53,19 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from project_files import MULTI_PLACE_AUDIO, PACKAGE_NAMES, SCENE_ROWS, SCRIPTS, starter_entries, with_package_name
 
-for _s in (sys.stdout, sys.stderr):
-    try:
-        _s.reconfigure(line_buffering=True)
-    except (AttributeError, ValueError):
-        pass
+WINDOWS = sys.platform == "win32"
+PLY_HASH_BYTES = 4 * 1024 * 1024  # compare size + SHA-256 of first and last 4 MiB for multi-GB scans
 
-ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-# each option also answers to the spelling it had when this script was PowerShell (-Name, -Ply, ...)
-ap.add_argument("--name", "-Name", required=True)
-ap.add_argument("--ply", "-Ply", required=True)
-ap.add_argument("--engine", "-Engine", choices=["remotion", "hyperframes", "playcanvas"])
-ap.add_argument("--shape", "-Shape", choices=["16:9", "9:16", "1:1", "4:5"])
-ap.add_argument("--parent", "-Parent")
-ap.add_argument("--install", "-Install", action="store_true")
-ap.add_argument("--from", "-From", dest="src")
-ap.add_argument("--tts-venv", "-TtsVenv")
-a = ap.parse_args()
+GENERATED_PLACEHOLDERS = {
+    "exposure.json": '{"ev":[],"wb":[]}',  # fixed exposure until tools/exposure.py runs
+    "survey.json": "[]",  # tools/mkviews.py writes it
+    # center autofocus (tools/afdepth.py writes it once the walk is blocked); until then focus uses the subject points
+    "afdepth.json": '{"fps":30,"frames":0,"checksum":0,"depth":[]}',
+    # no floor map until tools/floormap.py runs: the floor is flat at y = 0 everywhere
+    "floor.json": '{"res":0.05,"x0":0,"z0":0,"nx":0,"nz":0,"h":[]}',
+    # floor maps of the places after the first, by place index (a film of several places: tools/addplace.py)
+    "floors.json": "[]",
+}
 
 
 def stop(msg):
@@ -81,113 +83,53 @@ def fwd(path):
     return path.replace("\\", "/")
 
 
-WINDOWS = sys.platform == "win32"
-skill = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-name, engine, src = a.name, a.engine, a.src
-if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
-    stop("--name may only use letters, digits, - and _")
-starter = not src
-if starter:
-    src = os.path.join(skill, "core")
-if not os.path.isfile(os.path.join(src, "src", "motion.ts")):
-    stop(f"{src} has no src/motion.ts: not a starter or project folder")
-src = os.path.abspath(src)
-if starter:
-    engine = engine or "remotion"
-    adapter = os.path.join(skill, "adapters", engine)
-    if not os.path.isfile(os.path.join(adapter, "package.json")):
-        stop(f"{adapter} is not an engine adapter (no package.json)")
-    sources = [src, adapter]  # the adapter is laid over the core
-else:
-    has = ("hyperframes" if os.path.isfile(os.path.join(src, "scripts", "hf-build.mts"))
-           else "playcanvas" if os.path.isfile(os.path.join(src, "scripts", "pc-render.mts")) else "remotion")
-    if engine and engine != has:
-        stop(f"{src} is a {has} project, and a copy keeps its engine. For its walk in {engine}: make a {engine} "
-             f'project without --from, then run node scripts/export-track.mts --from "{src}" in it')
-    engine = has
-    sources = [src]
-engine_name = {"remotion": "Remotion", "hyperframes": "HyperFrames", "playcanvas": "PlayCanvas"}[engine]
-if not os.path.isfile(a.ply):
-    stop(f"{a.ply}: no such file")
-ply = os.path.abspath(a.ply)
-parent = os.path.abspath(a.parent or os.path.dirname(ply))
-if not os.path.isdir(parent):
-    stop(f"{parent}: no such folder")
-dest = os.path.join(parent, name)
-if os.path.lexists(dest):
-    stop(f"{dest} already exists; pick another --name")
-# A second film inherits its source project's shape unless the caller requests a new one.
-blocking_file = os.path.join(src, "src", "blocking.ts")
-blocking = ""
-if os.path.isfile(blocking_file):
-    with open(blocking_file, encoding="utf-8") as fh:
-        blocking = fh.read()
-shape_match = re.search(r"""^export const SHAPE\b[^=\n]*=\s*["']([^"']+)["']""", blocking, re.M)
-source_shape = shape_match.group(1) if shape_match else "16:9"
-shape = a.shape or source_shape
-if shape != source_shape and not shape_match:
-    stop("this source predates output shapes or has no literal SHAPE in src/blocking.ts; "
-         "use the current starter for a different shape")
+def _same_file(path_a, path_b):
+    try:
+        return os.path.samefile(path_a, path_b)
+    except OSError:
+        return False
 
-old = os.path.basename(src)
 
-# the scan must be hard-linkable from the new project: check before making anything
-HOW = ("Put the project on the scan's volume (--parent <a folder there>), or copy the scan onto the project's volume "
-       "and pass that copy as --ply.")
-if os.stat(ply).st_dev != os.stat(parent).st_dev:
-    stop(f"the scan and {parent} are on different volumes, and a project hard-links its scan: a hard link cannot "
-         f"cross volumes. {HOW}")
-os.mkdir(dest)
-os.mkdir(os.path.join(dest, "public"))
-try:
-    # so 2+ GB isn't copied and public/ stays in step with the original
-    os.link(ply, os.path.join(dest, "public", "scene.ply"))
-except OSError as e:
-    os.rmdir(os.path.join(dest, "public"))
-    os.rmdir(dest)
-    stop(f"couldn't hard-link the scan into {dest} ({e}). Both must be on one volume whose file system has hard "
-         f"links (NTFS, APFS, ext4; not exFAT or FAT32). {HOW}")
-write(os.path.join(dest, ".forked_from"),
-      f"{src}\n{datetime.datetime.now().isoformat(timespec='seconds')}\nengine: {engine}\n")
-
-# Overlay the adapter on the core, retaining empty starter folders.
-for s in sources:
-    for relative in starter_entries(s):
-        source = Path(s) / relative
-        target = Path(dest) / relative
-        if source.is_dir():
-            target.mkdir(exist_ok=True)
+def ply_fingerprint(path, chunk_bytes=PLY_HASH_BYTES):
+    """Return (size, sha256_hex) over the full file when small, or the first and last chunk_bytes when large."""
+    size = os.stat(path).st_size
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        if size <= 2 * chunk_bytes:
+            while True:
+                buf = fh.read(1024 * 1024)
+                if not buf:
+                    break
+                digest.update(buf)
         else:
-            shutil.copy2(source, target)
+            for offset in (0, size - chunk_bytes):
+                fh.seek(offset)
+                remaining = chunk_bytes
+                while remaining > 0:
+                    buf = fh.read(min(1024 * 1024, remaining))
+                    if not buf:
+                        break
+                    digest.update(buf)
+                    remaining -= len(buf)
+    return size, digest.hexdigest()
 
-npm_name = name.lower()
-if re.fullmatch(r"[a-z0-9][a-z0-9._-]*", npm_name):
-    for filename in PACKAGE_NAMES:
-        package = Path(dest) / filename
-        if package.is_file():
-            package.write_bytes(with_package_name(package.read_bytes(), filename, npm_name))
-os.mkdir(os.path.join(dest, "src", "generated"))
-gen = {
-    "exposure.json": '{"ev":[],"wb":[]}',  # fixed exposure until tools/exposure.py runs
-    "survey.json": "[]",  # tools/mkviews.py writes it
-    # center autofocus (tools/afdepth.py writes it once the walk is blocked); until then focus uses the subject points
-    "afdepth.json": '{"fps":30,"frames":0,"checksum":0,"depth":[]}',
-    # no floor map until tools/floormap.py runs: the floor is flat at y = 0 everywhere
-    "floor.json": '{"res":0.05,"x0":0,"z0":0,"nx":0,"nz":0,"h":[]}',
-    # floor maps of the places after the first, by place index (a film of several places: tools/addplace.py)
-    "floors.json": "[]",
-}
-for k, v in gen.items():
-    write(os.path.join(dest, "src", "generated", k), v)
 
-for d in (os.path.join("tools", "out"), "out"):
-    os.makedirs(os.path.join(dest, d), exist_ok=True)
-if shape != source_shape:
-    start, end = shape_match.span(1)
-    write(os.path.join(dest, "src", "blocking.ts"), blocking[:start] + shape + blocking[end:])
+def same_ply(path_a, path_b, chunk_bytes=PLY_HASH_BYTES):
+    """True when two PLY paths refer to the same scan (hard-link identity, or identical size and head/tail hash)."""
+    if not (os.path.isfile(path_a) and os.path.isfile(path_b)):
+        return False
+    if _same_file(path_a, path_b):
+        return True
+    try:
+        if os.stat(path_a).st_size != os.stat(path_b).st_size:
+            return False
+        return ply_fingerprint(path_a, chunk_bytes) == ply_fingerprint(path_b, chunk_bytes)
+    except OSError:
+        return False
 
-# 3. neutral scene frame (Stage 1 replaces it); the Python tools read the original PLY from here
-write(os.path.join(dest, "src", "scene.json"), f"""{{
+
+def neutral_scene_json(ply):
+    return f"""{{
   "TODO": "Stage 1 survey: scale from the place's published dimensions, level the floor, fit the room frame",
   "ply": {json.dumps(fwd(ply), ensure_ascii=False)},
   "scale": 1.0,
@@ -196,63 +138,227 @@ write(os.path.join(dest, "src", "scene.json"), f"""{{
   "floor": 0,
   "room": {{ "C": [0, 0], "A": [1, 0], "N": [0, 1], "note": "TODO: say what C is, and where A and N point" }}
 }}
-""")
+"""
 
-# 4. the scan: hard-linked above, before anything else was made
 
-# 5. output names: the starter's tools name outputs after the project folder. A project given with --from may still
-#    have <old>_ in its tools: rename those (keeps scripts that hand files to each other consistent)
-renamed = []
-if not starter:
-    for path, _, files in os.walk(os.path.join(dest, "tools")):
-        for f in sorted(files):
-            if os.path.splitext(f)[1].lower() not in SCRIPTS:
-                continue
-            with open(os.path.join(path, f), encoding="utf-8", errors="surrogateescape", newline="") as fh:
-                t = fh.read()
-            n = re.sub(rf"\b{re.escape(old)}_", lambda m: f"{name}_", t, flags=re.I)
-            if n != t:
-                with open(os.path.join(path, f), "w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
-                    fh.write(n)
-                renamed.append(f)
+def _format_scene_json(cfg):
+    # Keep short numeric arrays (rot, C, A, N, at, face) on one line, matching tools/addplace.py.
+    text = re.sub(
+        r"\[\s*((?:-?[\d.eE+-]+,\s*)*-?[\d.eE+-]+)\s*\]",
+        lambda m: "[" + re.sub(r"\s+", " ", m.group(1)) + "]",
+        json.dumps(cfg, indent=2, ensure_ascii=False),
+    )
+    return text + "\n"
 
-# 6. TTS venv (voice tools): a link, not a copy. Windows: a junction (a symbolic link there needs Developer Mode
-#    or an administrator); elsewhere a symbolic link
-tts = a.tts_venv
-if not tts and not starter and os.path.isdir(os.path.join(src, ".venv-tts")):
-    tts = os.path.join(src, ".venv-tts")
-if not tts:
-    local = os.path.join(skill, "projects.local.md")
-    if os.path.isfile(local):
-        with open(local, encoding="utf-8", errors="replace") as fh:
-            m = re.search(r"^tts-venv:[ \t]*(.+)$", fh.read(), re.M | re.I)
-        if m:
-            tts = m.group(1).strip()
-link_kind = "junction" if WINDOWS else "symbolic link"
-if tts:
-    venv_python = os.path.join(tts, "Scripts", "python.exe") if WINDOWS else os.path.join(tts, "bin", "python")
-    if os.path.isfile(venv_python):
-        tts = os.path.abspath(tts)
-        link = os.path.join(dest, ".venv-tts")
-        if WINDOWS:
-            import _winapi
-            _winapi.CreateJunction(tts, link)
-        else:
-            os.symlink(tts, link, target_is_directory=True)
+
+def preserve_scene_json(src_scene, dest_scene, ply):
+    """Copy src_scene to dest_scene, updating its 'ply' path only if it no longer matches the linked scan."""
+    shutil.copy2(src_scene, dest_scene)
+    try:
+        with open(src_scene, encoding="utf-8-sig") as fh:
+            cfg = json.load(fh)
+    except (OSError, ValueError):
+        return
+    if not isinstance(cfg, dict):
+        return
+    old_ply = cfg.get("ply")
+    new_ply = fwd(ply)
+    if old_ply == new_ply:
+        return
+    if isinstance(old_ply, str) and os.path.isfile(old_ply) and _same_file(old_ply, ply):
+        return
+    cfg["ply"] = new_ply
+    write(dest_scene, _format_scene_json(cfg))
+
+
+def main(argv=None):
+    for _s in (sys.stdout, sys.stderr):
+        try:
+            _s.reconfigure(line_buffering=True)
+        except (AttributeError, ValueError):
+            pass
+
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    # each option also answers to the spelling it had when this script was PowerShell (-Name, -Ply, ...)
+    ap.add_argument("--name", "-Name", required=True)
+    ap.add_argument("--ply", "-Ply", required=True)
+    ap.add_argument("--engine", "-Engine", choices=["remotion", "hyperframes", "playcanvas"])
+    ap.add_argument("--shape", "-Shape", choices=["16:9", "9:16", "1:1", "4:5"])
+    ap.add_argument("--parent", "-Parent")
+    ap.add_argument("--install", "-Install", action="store_true")
+    ap.add_argument("--from", "-From", dest="src")
+    ap.add_argument("--tts-venv", "-TtsVenv")
+    a = ap.parse_args(argv)
+
+    skill = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    name, engine, src = a.name, a.engine, a.src
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+        stop("--name may only use letters, digits, - and _")
+    starter = not src
+    if starter:
+        src = os.path.join(skill, "core")
+    if not os.path.isfile(os.path.join(src, "src", "motion.ts")):
+        stop(f"{src} has no src/motion.ts: not a starter or project folder")
+    src = os.path.abspath(src)
+    if starter:
+        engine = engine or "remotion"
+        adapter = os.path.join(skill, "adapters", engine)
+        if not os.path.isfile(os.path.join(adapter, "package.json")):
+            stop(f"{adapter} is not an engine adapter (no package.json)")
+        sources = [src, adapter]  # the adapter is laid over the core
     else:
-        print(f"  (no venv at {tts}; .venv-tts not linked)")
-        tts = None
+        has = ("hyperframes" if os.path.isfile(os.path.join(src, "scripts", "hf-build.mts"))
+               else "playcanvas" if os.path.isfile(os.path.join(src, "scripts", "pc-render.mts")) else "remotion")
+        if engine and engine != has:
+            stop(f"{src} is a {has} project, and a copy keeps its engine. For its walk in {engine}: make a {engine} "
+                 f'project without --from, then run node scripts/export-track.mts --from "{src}" in it')
+        engine = has
+        sources = [src]
+    engine_name = {"remotion": "Remotion", "hyperframes": "HyperFrames", "playcanvas": "PlayCanvas"}[engine]
+    if not os.path.isfile(a.ply):
+        stop(f"{a.ply}: no such file")
+    ply = os.path.abspath(a.ply)
+    parent = os.path.abspath(a.parent or os.path.dirname(ply))
+    if not os.path.isdir(parent):
+        stop(f"{parent}: no such folder")
+    dest = os.path.join(parent, name)
+    if os.path.lexists(dest):
+        stop(f"{dest} already exists; pick another --name")
+    # A second film inherits its source project's shape unless the caller requests a new one.
+    blocking_file = os.path.join(src, "src", "blocking.ts")
+    blocking = ""
+    if os.path.isfile(blocking_file):
+        with open(blocking_file, encoding="utf-8") as fh:
+            blocking = fh.read()
+    shape_match = re.search(r"""^export const SHAPE\b[^=\n]*=\s*["']([^"']+)["']""", blocking, re.M)
+    source_shape = shape_match.group(1) if shape_match else "16:9"
+    shape = a.shape or source_shape
+    if shape != source_shape and not shape_match:
+        stop("this source predates output shapes or has no literal SHAPE in src/blocking.ts; "
+             "use the current starter for a different shape")
 
-# 7. README skeleton
-skill_f, ply_f = fwd(skill), fwd(ply)
-origin = (f"Made from the splat-walkthrough skill's starter (`{fwd(src)}` with the {engine} adapter)" if starter
-          else f"Forked from `{fwd(src)}`")
-review = "1080p `Walkthrough`, `--props=tools/props_noaudio.json`"
-if engine == "hyperframes":
-    review = "1080p, `python -I tools/hf_render.py --out out/<name>_master_v<N>.mp4`"
-if engine == "playcanvas":
-    review = "1080p, `python -I tools/pc_render.py --out out/<name>_master_v<N>.mp4`"
-write(os.path.join(dest, "README.md"), f"""# {name}: handheld phone walkthrough of a Gaussian splat ({engine_name})
+    old = os.path.basename(src)
+    src_ply = os.path.join(src, "public", "scene.ply")
+    same_scan = (not starter) and same_ply(ply, src_ply)
+
+    # the scan must be hard-linkable from the new project: check before making anything
+    HOW = ("Put the project on the scan's volume (--parent <a folder there>), or copy the scan onto the project's volume "
+           "and pass that copy as --ply.")
+    if os.stat(ply).st_dev != os.stat(parent).st_dev:
+        stop(f"the scan and {parent} are on different volumes, and a project hard-links its scan: a hard link cannot "
+             f"cross volumes. {HOW}")
+    os.mkdir(dest)
+    os.mkdir(os.path.join(dest, "public"))
+    try:
+        # so 2+ GB isn't copied and public/ stays in step with the original
+        os.link(ply, os.path.join(dest, "public", "scene.ply"))
+    except OSError as e:
+        os.rmdir(os.path.join(dest, "public"))
+        os.rmdir(dest)
+        stop(f"couldn't hard-link the scan into {dest} ({e}). Both must be on one volume whose file system has hard "
+             f"links (NTFS, APFS, ext4; not exFAT or FAT32). {HOW}")
+    write(os.path.join(dest, ".forked_from"),
+          f"{src}\n{datetime.datetime.now().isoformat(timespec='seconds')}\nengine: {engine}\n")
+
+    # Overlay the adapter on the core, retaining empty starter folders.
+    for s in sources:
+        for relative in starter_entries(s):
+            source = Path(s) / relative
+            target = Path(dest) / relative
+            if source.is_dir():
+                target.mkdir(exist_ok=True)
+            else:
+                shutil.copy2(source, target)
+
+    npm_name = name.lower()
+    if re.fullmatch(r"[a-z0-9][a-z0-9._-]*", npm_name):
+        for filename in PACKAGE_NAMES:
+            package = Path(dest) / filename
+            if package.is_file():
+                package.write_bytes(with_package_name(package.read_bytes(), filename, npm_name))
+
+    # 2. src/generated/: keep scan- and walk-derived files when --from uses the same scan; else write placeholders
+    kept_files = []
+    os.mkdir(os.path.join(dest, "src", "generated"))
+    for k, v in GENERATED_PLACEHOLDERS.items():
+        src_gen = os.path.join(src, "src", "generated", k)
+        dst_gen = os.path.join(dest, "src", "generated", k)
+        if same_scan and os.path.isfile(src_gen):
+            shutil.copy2(src_gen, dst_gen)
+            kept_files.append(f"src/generated/{k}")
+        else:
+            write(dst_gen, v)
+
+    for d in (os.path.join("tools", "out"), "out"):
+        os.makedirs(os.path.join(dest, d), exist_ok=True)
+    if shape != source_shape:
+        start, end = shape_match.span(1)
+        write(os.path.join(dest, "src", "blocking.ts"), blocking[:start] + shape + blocking[end:])
+
+    # 3. scene frame: keep calibrated src/scene.json when --from uses the same scan; else neutral placeholder
+    src_scene = os.path.join(src, "src", "scene.json")
+    dst_scene = os.path.join(dest, "src", "scene.json")
+    if same_scan and os.path.isfile(src_scene):
+        preserve_scene_json(src_scene, dst_scene, ply)
+        kept_files.insert(0, "src/scene.json")
+    else:
+        write(dst_scene, neutral_scene_json(ply))
+
+    # 4. the scan: hard-linked above, before anything else was made
+
+    # 5. output names: the starter's tools name outputs after the project folder. A project given with --from may still
+    #    have <old>_ in its tools: rename those (keeps scripts that hand files to each other consistent)
+    renamed = []
+    if not starter:
+        for path, _, files in os.walk(os.path.join(dest, "tools")):
+            for f in sorted(files):
+                if os.path.splitext(f)[1].lower() not in SCRIPTS:
+                    continue
+                with open(os.path.join(path, f), encoding="utf-8", errors="surrogateescape", newline="") as fh:
+                    t = fh.read()
+                n = re.sub(rf"\b{re.escape(old)}_", lambda m: f"{name}_", t, flags=re.I)
+                if n != t:
+                    with open(os.path.join(path, f), "w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
+                        fh.write(n)
+                    renamed.append(f)
+
+    # 6. TTS venv (voice tools): a link, not a copy. Windows: a junction (a symbolic link there needs Developer Mode
+    #    or an administrator); elsewhere a symbolic link
+    tts = a.tts_venv
+    if not tts and not starter and os.path.isdir(os.path.join(src, ".venv-tts")):
+        tts = os.path.join(src, ".venv-tts")
+    if not tts:
+        local = os.path.join(skill, "projects.local.md")
+        if os.path.isfile(local):
+            with open(local, encoding="utf-8", errors="replace") as fh:
+                m = re.search(r"^tts-venv:[ \t]*(.+)$", fh.read(), re.M | re.I)
+            if m:
+                tts = m.group(1).strip()
+    link_kind = "junction" if WINDOWS else "symbolic link"
+    if tts:
+        venv_python = os.path.join(tts, "Scripts", "python.exe") if WINDOWS else os.path.join(tts, "bin", "python")
+        if os.path.isfile(venv_python):
+            tts = os.path.abspath(tts)
+            link = os.path.join(dest, ".venv-tts")
+            if WINDOWS:
+                import _winapi
+                _winapi.CreateJunction(tts, link)
+            else:
+                os.symlink(tts, link, target_is_directory=True)
+        else:
+            print(f"  (no venv at {tts}; .venv-tts not linked)")
+            tts = None
+
+    # 7. README skeleton
+    skill_f, ply_f = fwd(skill), fwd(ply)
+    origin = (f"Made from the splat-walkthrough skill's starter (`{fwd(src)}` with the {engine} adapter)" if starter
+              else f"Forked from `{fwd(src)}`")
+    review = "1080p `Walkthrough`, `--props=tools/props_noaudio.json`"
+    if engine == "hyperframes":
+        review = "1080p, `python -I tools/hf_render.py --out out/<name>_master_v<N>.mp4`"
+    if engine == "playcanvas":
+        review = "1080p, `python -I tools/pc_render.py --out out/<name>_master_v<N>.mp4`"
+    write(os.path.join(dest, "README.md"), f"""# {name}: handheld phone walkthrough of a Gaussian splat ({engine_name})
 
 {origin} on {datetime.date.today().isoformat()}, with the splat-walkthrough skill (`{skill_f}`).
 `TOOLS.md` lists every tool and `ENGINE.md` the render commands; this README records what is specific to this scan.
@@ -290,8 +396,8 @@ write(os.path.join(dest, "README.md"), f"""# {name}: handheld phone walkthrough 
 
 ## Lessons from this scan (at the retro, copy each into the skill's `lessons/` file for its topic and add its line to `lessons.md`)
 """)
-# 8. the session notes: rewritten at every review gate, so the next stage can start in a fresh session
-write(os.path.join(dest, "STATE.md"), f"""# {name}: where this project stands
+    # 8. the session notes: rewritten at every review gate, so the next stage can start in a fresh session
+    write(os.path.join(dest, "STATE.md"), f"""# {name}: where this project stands
 Updated: {datetime.date.today().isoformat()}, after: the project was made (Stage 0)
 
 - Approved by the user: nothing yet
@@ -303,54 +409,68 @@ Updated: {datetime.date.today().isoformat()}, after: the project was made (Stage
 - Open questions for the user: who the film is for, output shape (if not yet set), and where the scale comes from
 """)
 
-if a.install:
-    npm = shutil.which("npm")  # on Windows npm is a .cmd file: a bare name would not start it
-    if not npm:
-        stop(f"npm was not found on the PATH; the project is made, so install Node and run 'npm ci' in {dest}")
-    r = subprocess.run([npm, "ci", "--no-audit", "--no-fund"], cwd=dest, stdout=subprocess.PIPE,
-                       stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
-    print("\n".join(r.stdout.strip().splitlines()[-3:]))
-    if r.returncode != 0:
-        stop(f"npm ci failed (exit {r.returncode}); the project is made: run 'npm ci' in {dest} to see why")
+    if a.install:
+        npm = shutil.which("npm")  # on Windows npm is a .cmd file: a bare name would not start it
+        if not npm:
+            stop(f"npm was not found on the PATH; the project is made, so install Node and run 'npm ci' in {dest}")
+        r = subprocess.run([npm, "ci", "--no-audit", "--no-fund"], cwd=dest, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+        print("\n".join(r.stdout.strip().splitlines()[-3:]))
+        if r.returncode != 0:
+            stop(f"npm ci failed (exit {r.returncode}); the project is made: run 'npm ci' in {dest} to see why")
 
-print(f"made {dest} from {src} ({engine_name})")
-print(f"  public/scene.ply -> {ply} (hard link)")
-if renamed:
-    print(f"  output names {old}_ -> {name}_ in: {', '.join(renamed)}")
-if tts:
-    print(f"  .venv-tts -> {tts} ({link_kind}; recreate it if that venv is ever deleted)")
-else:
-    print("  no .venv-tts: Stage 3 needs one (python -m venv .venv-tts, then pip install kokoro-onnx soundfile scipy "
-          "faster-whisper)")
-if not a.install:
-    print(f"  node_modules not installed: run 'npm ci' in {dest}")
-print()
-print("Scene-specific files to write (the starter's are placeholders):" if starter
-      else f"Scene-specific files to rewrite (they still describe '{old}'):")
-for paths, suffix, description in SCENE_ROWS:
-    label = ", ".join(paths) + suffix
-    gap = " " * (27 - len(label)) if len(label) <= 26 else "   "
-    print(f"  {label}{gap}{description}")
-print(f"""  a film of several places: python -I tools/addplace.py <name> <capture.ply> for each further capture, then the
+    print(f"made {dest} from {src} ({engine_name})")
+    print(f"  public/scene.ply -> {ply} (hard link)")
+    if not starter:
+        if same_scan:
+            if kept_files:
+                print(f"  same scan as '{old}': kept {', '.join(kept_files)}")
+        else:
+            reason = (f"'{old}' has no public/scene.ply" if not os.path.isfile(src_ply)
+                      else f"--ply differs from '{old}'s public/scene.ply")
+            print(f"  WARNING: {reason}; wrote neutral placeholders for src/scene.json and src/generated/ "
+                  f"({', '.join(GENERATED_PLACEHOLDERS)}). Re-survey this scan (Stage 1) and regenerate autofocus, "
+                  f"floor and exposure before rendering.")
+    if renamed:
+        print(f"  output names {old}_ -> {name}_ in: {', '.join(renamed)}")
+    if tts:
+        print(f"  .venv-tts -> {tts} ({link_kind}; recreate it if that venv is ever deleted)")
+    else:
+        print("  no .venv-tts: Stage 3 needs one (python -m venv .venv-tts, then pip install kokoro-onnx soundfile scipy "
+              "faster-whisper)")
+    if not a.install:
+        print(f"  node_modules not installed: run 'npm ci' in {dest}")
+    print()
+    print("Scene-specific files to write (the starter's are placeholders):" if starter
+          else f"Scene-specific files to rewrite (they still describe '{old}'):")
+    for paths, suffix, description in SCENE_ROWS:
+        label = ", ".join(paths) + suffix
+        gap = " " * (27 - len(label)) if len(label) <= 26 else "   "
+        print(f"  {label}{gap}{description}")
+    print(f"""  a film of several places: python -I tools/addplace.py <name> <capture.ply> for each further capture, then the
                              portals in src/scene.json and their clocks in src/blocking.ts (SKILL.md, 'Films of more than one place')
                              and its sound in {MULTI_PLACE_AUDIO} (one per place) instead of tools/audio.py""")
-if not starter:
-    left = []
-    for sub in ("src", "tools", "scripts"):
-        for path, _, files in os.walk(os.path.join(dest, sub)):
-            for f in sorted(files):
-                if os.path.splitext(f)[1].lower() in {".ts", ".tsx", ".mts"} | SCRIPTS:
-                    with open(os.path.join(path, f), encoding="utf-8", errors="replace") as fh:
-                        hits = sum(old.lower() in line.lower() for line in fh)
-                    if hits:
-                        left.append(f"{f} ({hits})")
-    if left:
-        print(f"Files that still mention '{old}': {', '.join(left)}")
-free = shutil.disk_usage(dest).free / 2**30
-if free < 10:
-    print(f"\nOnly {free:.1f} GiB free on this drive: a film needs several GB (renders, lossless frames, 4K+ masters).")
-print()
-# the interpreter that ran this script: the tools' venv when it was run as the skill says (projects.local.md, venv:)
-py = fwd(sys.executable) if sys.executable else "python"
-py = f'"{py}"' if " " in py else py
-print(f'Next: {py} -I {fwd(os.path.join(skill, "tools", "preflight.py"))} "{dest}"')
+    if not starter:
+        left = []
+        for sub in ("src", "tools", "scripts"):
+            for path, _, files in os.walk(os.path.join(dest, sub)):
+                for f in sorted(files):
+                    if os.path.splitext(f)[1].lower() in {".ts", ".tsx", ".mts"} | SCRIPTS:
+                        with open(os.path.join(path, f), encoding="utf-8", errors="replace") as fh:
+                            hits = sum(old.lower() in line.lower() for line in fh)
+                        if hits:
+                            left.append(f"{f} ({hits})")
+        if left:
+            print(f"Files that still mention '{old}': {', '.join(left)}")
+    free = shutil.disk_usage(dest).free / 2**30
+    if free < 10:
+        print(f"\nOnly {free:.1f} GiB free on this drive: a film needs several GB (renders, lossless frames, 4K+ masters).")
+    print()
+    # the interpreter that ran this script: the tools' venv when it was run as the skill says (projects.local.md, venv:)
+    py = fwd(sys.executable) if sys.executable else "python"
+    py = f'"{py}"' if " " in py else py
+    print(f'Next: {py} -I {fwd(os.path.join(skill, "tools", "preflight.py"))} "{dest}"')
+
+
+if __name__ == "__main__":
+    main()
