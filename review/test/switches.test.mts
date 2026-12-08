@@ -1,0 +1,108 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { FilmDoc } from "../src/film-types.ts";
+import type { Shape } from "../../core/src/shape.ts";
+import { createPlayer } from "../src/page/player.ts";
+import { createSwitches } from "../src/page/switches.ts";
+import { previewFilm } from "../src/page/previewShape.ts";
+import { projectPoint, rayOf } from "../src/page/noteData.ts";
+
+const opts = { timeout: 1200 };
+const film = { track: { shape: "16:9", camera: { hFov: 64 }, size: [1920, 1080],
+  frames: [{ pos: [2, 1, 3], quat: [0, Math.SQRT1_2, 0, Math.SQRT1_2] }] } } as FilmDoc;
+const setup = (kind: "radix" | "spark" = "radix") => {
+  let stored = "720p";
+  let released = false;
+  let doc = film;
+  const calls: unknown[] = [];
+  let allocate = async (_size: [number, number]) => {};
+  const view = { setFilm: (f: FilmDoc) => { doc = f; }, resize: (px: [number, number]) => {
+    calls.push(px); return allocate(px);
+  } };
+  const switches = createSwitches(kind, film, {
+    storage: { getItem: () => stored, setItem: (_k: string, v: string) => { stored = v; } } as unknown as Storage,
+    startSize: "1080p", view: () => view, unavailable: () => released, changed: () => {},
+    save: async (s: Shape) => { calls.push(s); return previewFilm(film, s); }, saved: () => {},
+  });
+  return { switches, calls, stored: () => stored, doc: () => doc,
+    release: (v: boolean) => { released = v; }, allocate: (f: typeof allocate) => { allocate = f; } };
+};
+
+test("stored size and project shape are active on load, and choosing 4K persists", opts, async () => {
+  const f = setup(), s = f.switches!;
+  assert.equal(s.size, "720p");
+  assert.equal(s.shape, "16:9");
+  await s.chooseSize("4K");
+  assert.deepEqual(f.calls, [[3840, 2160]]);
+  assert.equal(f.stored(), "4K");
+});
+
+test("a preview retains the track frames and saves only on Use this shape", opts, async () => {
+  const f = setup(), s = f.switches!;
+  await s.chooseShape("9:16");
+  assert.deepEqual(f.doc(), previewFilm(film, "9:16"));
+  assert.equal(f.doc().track.frames, film.track.frames);
+  assert.deepEqual(f.calls, [[720, 1280]]);
+  assert.equal(s.message, "Previewing 9:16. The project is 16:9.");
+  assert.equal(s.previewing, true);
+  await s.useShape();
+  assert.deepEqual(f.calls, [[720, 1280], "9:16"]);
+  assert.equal(s.projectShape, "9:16");
+  assert.equal(s.previewing, false);
+});
+
+test("both switches lock during resizing and while the render panel holds the scan", opts, async () => {
+  const f = setup(), s = f.switches!;
+  let release!: () => void;
+  f.allocate(() => new Promise<void>(resolve => { release = resolve; }));
+  const change = s.chooseSize("4K");
+  assert.equal(s.disabled, true);
+  await s.chooseShape("1:1");
+  release();
+  await change;
+  f.release(true);
+  assert.equal(s.disabled, true);
+  await s.chooseSize("720p");
+  await s.chooseShape("4:5");
+  assert.deepEqual(f.calls, [[3840, 2160]]);
+  f.release(false);
+  assert.equal(s.disabled, false);
+});
+
+test("a failed change retains the active film, dimensions and preference", opts, async () => {
+  const f = setup(), s = f.switches!;
+  f.allocate(async () => { throw Error("could not draw at this size"); });
+  await assert.rejects(s.chooseShape("9:16"), /could not draw/);
+  assert.equal(f.doc(), film);
+  assert.equal(s.shape, "16:9");
+  assert.equal(f.stored(), "720p");
+  assert.equal(s.disabled, false);
+});
+
+test("Spark creates no switch controller", opts, () => { assert.equal(setup("spark").switches, null); });
+
+test("a picked world point projects back onto its ray after changing shape", opts, () => {
+  const ray = rayOf(film, 0, 1400, 620, [1920, 1080]);
+  const world = ray.origin.map((v, i) => v + 3 * ray.dir[i]) as [number, number, number];
+  const square = previewFilm(film, "1:1");
+  const pixel = projectPoint(square, 0, world, [1080, 1080])!;
+  assert.notDeepEqual(pixel, [1400, 620]);
+  const picked = rayOf(square, 0, ...pixel, [1080, 1080]);
+  picked.dir.forEach((v, i) => assert.ok(Math.abs(v - ray.dir[i]) < 1e-12));
+});
+
+test("switching shape leaves the playback clock and loop running from the current frame", opts, async () => {
+  let now = 0;
+  const player = createPlayer({ fps: 30, frames: 100, now: () => now });
+  player.setLoop(20, 45);
+  player.seek(28);
+  player.play();
+  const f = setup();
+  f.allocate(async () => {
+    assert.equal(player.tick(), 28);
+    now += 100;
+  });
+  await f.switches!.chooseShape("4:5");
+  assert.equal(player.tick(), 31);
+  assert.deepEqual(player.state(), { frame: 31, playing: true, loop: [20, 45] });
+});

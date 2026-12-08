@@ -15,6 +15,7 @@
       "three/tsl": ["./node_modules/@types/three/build/three.tsl.d.ts"],
       "three/*": ["./node_modules/@types/three/*"],
       "@sparkjsdev/spark": ["./node_modules/@sparkjsdev/spark/dist/types/index.d.ts"],
+      "@sparkjsdev/radix/core": ["./node_modules/@sparkjsdev/radix/dist/types/core/index.d.ts"],
       "@sparkjsdev/radix": ["./node_modules/@sparkjsdev/radix/dist/types/index.d.ts"]
     }
   },

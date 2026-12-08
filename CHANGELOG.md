@@ -8,6 +8,10 @@ a film that already exists.
 To update: `git pull` in the skill folder. Your own lessons and project record are in files this repository never
 ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they do not conflict.
 
+## Unreleased
+
+- The Radix review window can switch between 720p, 1080p and 4K during playback and preview four frame shapes. Choose **Use this shape** to save the framing for renders.
+
 ## 1.1.0 (the engine moves to Radix on WebGPU)
 
 - New Remotion and HyperFrames projects draw with Radix on WebGPU. Review playback shows fully sorted frames, and browsers without WebGPU wait for each sort on WebGL2. Large binary PLY scans load in chunks. The PlayCanvas adapter is unchanged. Existing Spark projects still render and open in review. To upgrade one, run `python -I tools/engine_sync.py <project>`, then `npm install` in the project.

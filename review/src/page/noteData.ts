@@ -1,3 +1,4 @@
+import { Quaternion, Vector3 } from "three";
 import type { FilmDoc, Segment, Vec3 } from "../film-types.ts";
 import type { NewNote } from "../notesFormat.ts";
 
@@ -178,4 +179,16 @@ export const spotFeedback = (
     summary,
     warning: belowMinLens || farBeyondFocus ? SPOT_WARNING : null,
   };
+};
+
+/** Project a world-space note with the same camera and pixel convention used by rayOf. */
+export const projectPoint = (film: FilmDoc, frame: number, world: Vec3, [w, h]: [number, number]): [number, number] | null => {
+  const pose = film.track.frames[clampFrameIndex(film, frame)];
+  const local = new Vector3(...world).sub(new Vector3(...pose.pos))
+    .applyQuaternion(new Quaternion(...pose.quat).normalize().invert());
+  if (local.z >= 0) return null;
+  const scale = w / (-2 * local.z * Math.tan(film.track.camera.hFov * Math.PI / 360));
+  const x = w / 2 + local.x * scale;
+  const y = h / 2 - local.y * scale;
+  return x >= 0 && x <= w && y >= 0 && y <= h ? [x, y] : null;
 };

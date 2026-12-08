@@ -25,7 +25,7 @@ Run from any folder, using Node 22.18+ (in the 22 line) or Node 24+. If `[projec
 ### Open the window (`serve`)
 
 ```
-node <skill>/review/review.mts [serve] [project] [--port <n>] [--res preview|1080p] [--no-open]
+node <skill>/review/review.mts [serve] [project] [--port <n>] [--res 720p|1080p|4k|preview] [--no-open]
 ```
 
 `serve` is the default subcommand and may be left out.
@@ -33,10 +33,27 @@ node <skill>/review/review.mts [serve] [project] [--port <n>] [--res preview|108
 | Option | Default | What it does |
 |---|---|---|
 | `--port <n>` | `0` (any free port) | TCP port to listen on (`127.0.0.1` only). Fails with a clear message if the port is already in use. |
-| `--res preview\|1080p` | `preview` | Canvas resolution: `preview` is 640x360 for 16:9 (scaled for other shapes in `SHAPE`); `1080p` draws at full 1080p. |
+| `--res <size>` | Radix: `1080p`. Spark: `preview`. | Starting size for the review window. A saved browser choice takes precedence on Radix. |
 | `--no-open` | off | Print the local URL and stay running without opening a browser tab. |
 
 The command prints `http://127.0.0.1:<port>` once ready and shuts down cleanly on `SIGINT` or `SIGTERM`.
+
+### Size and shape
+
+In a Radix project, choose **720p**, **1080p**, or **4K** in the top bar. The frame rate in the transport shows how well your GPU handles that size. Playback continues when you switch. Check focus and sharpness at 1080p or 4K.
+
+| Shape | 720p | 1080p | 4K |
+|---|---|---|---|
+| 16:9 | 1280 x 720 | 1920 x 1080 | 3840 x 2160 |
+| 9:16 | 720 x 1280 | 1080 x 1920 | 2160 x 3840 |
+| 1:1 | 720 x 720 | 1080 x 1080 | 2160 x 2160 |
+| 4:5 | 720 x 900 | 1080 x 1350 | 2160 x 2700 |
+
+The browser remembers the size for the window's address. Use the same `--port` across launches to keep that address. With no saved choice, Radix starts at 1080p or the size given by `--res`. The old `--res preview` command starts Radix at 720p.
+
+Choose a shape to preview its framing and lens. Renders keep using the project's saved shape. **Use this shape** saves the preview shape to `src/blocking.ts` for future renders.
+
+Spark projects use `--res preview` or `--res 1080p`. Their default preview is 640 x 360 at 16:9. Size and shape switches appear only on Radix projects.
 
 ### Export the film description (`export`)
 
@@ -135,7 +152,7 @@ When a render finishes, the server appends a record to `review/out/render-histor
 - **Bench (`window.__review.bench(from, count, step)`):** Pauses playback and times `count` frames back to back with no playback clock, starting at `from` and stepping by `step` (defaults: `0, 30, 10`). On a Radix project it returns `{ frames, frameMs, backend, adapter }`, where `frames` is the list of frame indices, `frameMs` is the time in milliseconds of each awaited `renderFrame`, and `backend` and `adapter` name the active GPU backend. On a Spark project it returns `{ frames, drawMs, sortMs, exactMs }`, giving the frame count and the median milliseconds for a live draw, a full background sort, and a settled exact frame.
 - **Portals and multi-place films (Spark):** On Spark projects, a film with portals or more than one place does not run the background sort loop; it waits for a sort pass while playing (`sortTries = 1`) and plays slower.
 - **Spot picking:** Clicking the picture to mark a spot tests the ray against the active place's capture (`pickCapture` on Radix, or Spark's mesh raycast on Spark). On the same 10 million splat scan, the first Radix pick built its search grid in about half a second. Later picks took about 4 ms each. The ray can pass through a blurred or faint surface and hit something farther back. That is why the note editor displays the picked spot's distance from the lens and its height `y`, and warns when the spot sits more than 2.5 m below the lowest camera height or more than 4 times the frame's focus distance. If the film has effects, the editor also warns that a spot on moving effect splats may be off.
-- **Resolution and renderer:** The default `preview` resolution (640x360 for 16:9) is for route, timing and framing only; do not judge focus or sharpness there. On Radix, if the browser lacks WebGPU and falls back to WebGL2, a one-line notice says `This browser has no WebGPU. The window is using the slower fallback.` If building graphics overlays fails on Radix, the window opens without overlays and shows `Graphics overlays are not available on this engine yet.` On a software renderer (either engine), a banner notes that colors and speed differ from a hardware render (with the adapter text on Radix). For a `playcanvas` project, the window draws with the fallback three.js engine while the delivered render comes from PlayCanvas.
+- **Resolution and renderer:** The top bar shows the current window size and the saved shape for renders. On Radix, if the browser lacks WebGPU and falls back to WebGL2, a one-line notice says `This browser has no WebGPU. The window is using the slower fallback.` If building graphics overlays fails on Radix, the window opens without overlays and shows `Graphics overlays are not available on this engine yet.` On a software renderer (either engine), a banner notes that colors and speed differ from a hardware render (with the adapter text on Radix). For a `playcanvas` project, the window draws with the fallback three.js engine while the delivered render comes from PlayCanvas.
 - **Review gates:** The review window does not replace a rendered video before a review gate (Stage 2 motion approval, Stage 3 sound approval or Stage 5 delivery).
 
 ## What changes at once and what reloads
@@ -165,7 +182,7 @@ The strip under the picture shows these lines when they apply:
 - `Sound: built for an earlier walk (run the sound tools again)` (when `film.stale.sound` is not `null`)
 - `Focus: <text>` (when `film.stale.focus` is not `null`, where `<text>` is the project's `FOCUS_SOURCE`)
 - `Exposure: <text>` (when `film.stale.exposure` is not `null`, where `<text>` is `film.stale.exposure`)
-- `640×360: do not judge focus or sharpness here` (when started with `--res preview`, the default)
+- `720p: check focus and sharpness at 1080p or 4K` (Radix at 720p). Spark keeps its focus warning at preview size.
 - `Drawn with Radix here; the delivered picture comes from PlayCanvas` (or `Spark` for an older Spark project, when `film.project.engine` is `"playcanvas"`)
 
 In `review/out/film.json`, `stale` holds `null` when current or these exact strings when out of date:

@@ -141,6 +141,9 @@ const isRadixPhoneFile = (phonePath: string): boolean => {
   }
 };
 
+export const reviewEngineKind = (root: string): "radix" | "spark" =>
+  isRadixPhoneFile(resolvePhonePath(resolve(root, "src")).path) ? "radix" : "spark";
+
 const createReviewPlugin = (
   projectSrc: string,
   threePkg: ResolvedPkg,
@@ -209,6 +212,15 @@ const createReviewPlugin = (
         return { path: resolvePhonePath(projectSrc).path };
       }
       return { path: resolve(projectSrc, rel) };
+    });
+
+    // Expose the project's optical pass factories only in the review bundle. The
+    // depth-of-field modifier is private to phone.ts and captures the focal length.
+    build.onLoad({ filter: /[\\/]phone\.ts$/ }, args => {
+      const source = readFileSync(args.path, "utf8");
+      if (!isRadixPhoneFile(args.path) || !/\bconst makeDof\s*=/.test(source)) return;
+      return { loader: "ts", contents: source +
+        "\nexport const reviewOptics = { makeDof, refTargetSize, maxSplatRadius, createSensorPass, createIspPass, createBloom };\n" };
     });
 
     build.onLoad({ filter: /.*/, namespace: optNamespace }, (args) => {

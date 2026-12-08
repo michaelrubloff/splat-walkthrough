@@ -647,6 +647,11 @@ test(
       assert.equal(forced.status, 202);
       assert.equal(spawned.length, 1);
 
+      const shapeDuringRender = await fetchT(s.url + "/api/shape", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ shape: "9:16" }),
+      });
+      assert.equal(shapeDuringRender.status, 409);
+
       // Simulate a partial output left behind when the render crashes mid-stitch
       const partialOut = resolve(dir, "review", "out", "preview_v1.mp4");
       writeFileSync(partialOut, "partial-mp4");

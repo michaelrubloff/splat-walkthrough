@@ -24,7 +24,7 @@ const usage = (): never => {
   console.error(
     [
       "usage:",
-      "  node review/review.mts [serve] [project] [--port <n>] [--res preview|1080p] [--no-open]",
+      "  node review/review.mts [serve] [project] [--port <n>] [--res 720p|1080p|4k|preview] [--no-open]",
       "  node review/review.mts export [project] [--out <file>]",
       "  node review/review.mts notes [project] [--all] [--json]",
       '  node review/review.mts notes [project] --done <id> "<reply>"',
@@ -174,7 +174,7 @@ const runNotes = async (rest: string[]): Promise<void> => {
 const runServe = async (rest: string[]): Promise<void> => {
   let projectDir: string | undefined;
   let port: number | undefined;
-  let res: "preview" | "1080p" = "preview";
+  let res: import("./src/server.mts").ServerOptions["res"];
   let open = true;
 
   for (let i = 0; i < rest.length; i++) {
@@ -192,9 +192,9 @@ const runServe = async (rest: string[]): Promise<void> => {
       }
       port = n;
     } else if (a === "--res") {
-      const raw = rest[++i];
-      if (raw !== "preview" && raw !== "1080p") {
-        console.error("serve: --res must be preview or 1080p");
+      const raw = rest[++i]?.toLowerCase();
+      if (raw !== "preview" && raw !== "720p" && raw !== "1080p" && raw !== "4k") {
+        console.error("Choose 720p, 1080p, 4k, or preview for --res.");
         process.exit(1);
       }
       res = raw;

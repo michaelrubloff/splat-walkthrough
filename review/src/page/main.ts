@@ -1,3 +1,6 @@
+import type { Shape } from "../../../core/src/shape.ts";
+import { previewFilm, windowSizePx, type WindowSize } from "./previewShape.ts";
+import { createSwitches } from "./switches.ts";
 import type { Mode } from "@project/phone.ts";
 import type { Background, FilmDoc, Stale } from "../film-types.ts";
 import type { NewNote, Note } from "../notesFormat.ts";
@@ -14,6 +17,7 @@ import {
   patchNote,
   removeNote,
   saveBackground,
+  saveShape,
 } from "./api.ts";
 import {
   createBackgroundView,
@@ -24,7 +28,7 @@ import {
   type LookMode,
 } from "./backgroundView.ts";
 import { cloneBackground, literalOf, parseBackground, sameBackground } from "./color.ts";
-import { noteAt } from "./noteData.ts";
+import { noteAt, projectPoint } from "./noteData.ts";
 import { createNotesView, type NotePoint, type NotesView } from "./notesView.ts";
 import { createPlayer, type Player } from "./player.ts";
 import { createRenderView, type RenderView, type RenderViewApi } from "./renderView.ts";
@@ -33,7 +37,10 @@ import { createTimeline, type TimelineInfo, type TimelineView } from "./timeline
 import { createView, type BenchResult, type PickResult, type View } from "./view.ts";
 
 type ReviewConfig = {
-  res: "preview" | "1080p";
+  res: "preview" | WindowSize;
+  projectShape?: Shape;
+  startSize?: WindowSize;
+  engineKind?: "radix" | "spark";
   size: [number, number];
   shape?: string; // the film's aspect ratio, such as "16:9"
   master?: [number, number]; // the size of the 1080p final render for that shape
@@ -330,6 +337,94 @@ const transportButtons = [
 let film: FilmDoc | null = null;
 let view: View | null = null;
 let player: Player | null = null;
+let switches: ReturnType<typeof createSwitches> = null;
+let windowButtons: HTMLButtonElement[] = [];
+let shapeStatus: HTMLElement | null = null;
+let shapeError = "";
+let savedShapeKey: string | null = null;
+let fitStage = () => {};
+let scanReleasing = false;
+let pickingSpot = false;
+let marker: { frame: number; point: NotePoint } | null = null;
+const currentSize = (): [number, number] =>
+  switches ? windowSizePx(switches.shape, switches.size) : cfg.size;
+
+const placeMarker = (pixel: [number, number] | null): void => {
+  elSpotMarker.hidden = !pixel;
+  if (!pixel) return;
+  const [w, h] = currentSize();
+  elSpotMarker.style.left = `${100 * pixel[0] / w}%`;
+  elSpotMarker.style.top = `${100 * pixel[1] / h}%`;
+};
+const projectMarker = (): void => {
+  if (!marker || !switches) return;
+  placeMarker(marker.frame === state.frame
+    ? projectPoint(switches.film, state.frame, marker.point.world, currentSize()) : null);
+};
+
+const syncSwitches = (): void => {
+  if (!switches) return;
+  for (const button of windowButtons) {
+    button.disabled = switches.disabled;
+    if (button.id === "use-shape") {
+      button.hidden = !switches.previewing;
+    } else {
+      const active = button.dataset.size === switches.size || button.dataset.shape === switches.shape;
+      button.setAttribute("aria-pressed", String(active));
+      button.classList.toggle("btn-active", active);
+    }
+  }
+  const status = [switches.message, shapeError].filter(Boolean).join(" ");
+  if (shapeStatus && shapeStatus.textContent !== status) shapeStatus.textContent = status;
+};
+
+const mountWindowSwitches = (doc: FilmDoc): void => {
+  if (cfg.engineKind !== "radix") return;
+  let storage: Storage | null = null;
+  try { storage = window.localStorage; } catch { /* The browser can block the getter. */ }
+  switches = createSwitches(cfg.engineKind, doc, {
+    storage, startSize: cfg.startSize ?? "1080p", view: () => view,
+    unavailable: () => !state.ready || Boolean(fatalError) || scanReleasing || state.render.scanReleased
+      || state.render.render.status === "running" || swapInFlight || pickingSpot,
+    save: saveShape,
+    saved: savedFilm => {
+      // The normal film event still updates notes, sound and timing. Keep the
+      // mounted scan only if the saved engine inputs match the active preview.
+      const before = view && film ? previewFilm(film, savedFilm.track.shape ?? "16:9").track : null;
+      const inputs = (track: FilmDoc["track"]) => [track.scene, track.camera, track.size, track.film, track.fx];
+      if (before && JSON.stringify(inputs(before)) === JSON.stringify(inputs(savedFilm.track))) {
+        state.engineKey = savedFilm.engineKey;
+        savedShapeKey = savedFilm.engineKey;
+      }
+      renderView.setFilm(savedFilm);
+    },
+    changed: () => {
+      syncSwitches();
+      fitStage();
+      projectMarker();
+      renderFlagsStrip();
+      renderView.setShapePreview(switches?.previewing ?? false);
+      updateHud();
+    },
+  });
+  const group = document.getElementById("window-switches");
+  if (!group || !switches) return;
+  shapeStatus = document.getElementById("shape-status");
+  windowButtons = Array.from(group.querySelectorAll("button"));
+  for (const button of windowButtons) {
+    button.addEventListener("click", () => {
+      if (!switches || switches.disabled) return;
+      shapeError = "";
+      const operation = button.dataset.size ? switches.chooseSize(button.dataset.size as WindowSize)
+        : button.dataset.shape ? switches.chooseShape(button.dataset.shape as Shape) : switches.useShape();
+      void operation.catch(error => {
+        shapeError = oneLineError(error);
+        syncSwitches();
+      });
+    });
+  }
+  syncSwitches();
+};
 let notes: Note[] = [];
 let softwareRenderer = false;
 let lookMode: LookMode = "draft";
@@ -392,7 +487,9 @@ const showUpdateToast = (ms: number): void => {
 const renderFlagsStrip = (): void => {
   elFlagsStrip.textContent = "";
   const lines: string[] = film ? staleWarningLines(film.stale) : [];
-  if (cfg.res === "preview") {
+  if (switches?.size === "720p") {
+    lines.push("720p: check focus and sharpness at 1080p or 4K");
+  } else if (cfg.res === "preview") {
     lines.push("640\u00d7360: do not judge focus or sharpness here");
   }
   if (film && film.project.engine === "playcanvas") {
@@ -654,7 +751,10 @@ const updateHud = (): void => {
 
   if (elName && film) elName.textContent = formatTitleLine(film);
   if (elMove) elMove.textContent = "";
-  if (elRes) {
+  if (elRes && switches) {
+    const master = windowSizePx(switches.projectShape, "1080p");
+    elRes.textContent = `${switches.projectShape} \u00b7 shown at ${currentSize().join(" x ")} \u00b7 final render ${master.join(" x ")}`;
+  } else if (elRes) {
     const shown = `${cfg.size[0]} x ${cfg.size[1]} (${cfg.res})`;
     elRes.textContent =
       cfg.shape && cfg.master
@@ -716,7 +816,9 @@ const updateHud = (): void => {
   notesView.setPlayhead(state.frame);
   notesView.setReady(controlsReady);
   bgView.setReady(controlsReady);
-  renderView.setReady(controlsReady);
+  renderView.setReady(controlsReady && !switches?.busy);
+  syncSwitches();
+  projectMarker();
   updateSoundUi();
 };
 
@@ -1340,7 +1442,11 @@ const notesView: NotesView = createNotesView(elNotes, {
   onRequestOpen: () => {
     openNoteEditor();
   },
-  onSeek: (frame) => {
+  onSeek: (frame, point) => {
+    if (switches) {
+      marker = point ? { point, frame } : null;
+      if (!marker) placeMarker(null);
+    }
     if (!state.ready || !film) return;
     retryBlockedAudio();
     void seekTo(frame).catch((err) => {
@@ -1349,8 +1455,15 @@ const notesView: NotesView = createNotesView(elNotes, {
   },
   onPick: async (frame, px, py) => {
     const ready = requireReady();
-    await ensureExactFrame(frame);
-    return ready.view.pick(state.frame, px, py);
+    pickingSpot = true;
+    syncSwitches();
+    try {
+      await ensureExactFrame(frame);
+      return await ready.view.pick(state.frame, px, py);
+    } finally {
+      pickingSpot = false;
+      syncSwitches();
+    }
   },
   onSave: async (frame, text, point) => {
     await saveNoteAtFrame(frame, text, point);
@@ -1366,23 +1479,18 @@ const notesView: NotesView = createNotesView(elNotes, {
   onArmPickChange: (armed) => {
     elStage?.classList.toggle("stage-pick-armed", armed);
   },
-  onSpotMarkerChange: (pixel) => {
-    if (!pixel) {
-      elSpotMarker.hidden = true;
-      return;
-    }
-    const [w, h] = cfg.size;
-    elSpotMarker.style.left = `${(pixel[0] / Math.max(1, w)) * 100}%`;
-    elSpotMarker.style.top = `${(pixel[1] / Math.max(1, h)) * 100}%`;
-    elSpotMarker.hidden = false;
+  onSpotMarkerChange: (pixel, point, frame) => {
+    marker = switches && point && frame !== undefined ? { point, frame } : null;
+    if (marker) projectMarker();
+    else placeMarker(pixel);
   },
 });
 
 elStage?.addEventListener("click", (e) => {
-  if (!notesView.isPickArmed() || !view) return;
+  if (!notesView.isPickArmed() || !view || switches?.busy) return;
   const rect = view.canvas.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return;
-  const [w, h] = cfg.size;
+  const [w, h] = currentSize();
   const px = Math.max(0, Math.min(w, ((e.clientX - rect.left) / rect.width) * w));
   const py = Math.max(0, Math.min(h, ((e.clientY - rect.top) / rect.height) * h));
   notesView.handleCanvasClick(px, py);
@@ -1406,6 +1514,10 @@ const timeline: TimelineView = createTimeline(elTimeline, {
     const hit = notes.find((n) => n.id === noteId);
     if (!hit) return;
     retryBlockedAudio();
+    if (switches) {
+      marker = hit.point ? { frame: hit.frame, point: hit.point } : null;
+      if (!marker) placeMarker(null);
+    }
     notesView.focusNote(hit.id);
     void seekTo(hit.frame).catch((err) => {
       showError(err);
@@ -1505,7 +1617,7 @@ window.addEventListener("keydown", (e) => {
   }
   if (library.active) return;
   if ((e.key === "Enter" || e.key === " " || e.code === "Space") &&
-      e.target instanceof Element && e.target.closest(".view-tabs button")) return;
+      e.target instanceof Element && e.target.closest(".view-tabs button, #window-switches button")) return;
   if (isEditableTarget(e.target)) {
     if (!(isColorInput(e.target) && (e.key === "b" || e.key === "B"))) return;
   }
@@ -1602,6 +1714,8 @@ let swapInFlight = false;
 let queuedFilmEvent: FilmChangeEvent | null = null;
 
 const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
+  // The watcher can publish a saved shape before the POST response arrives.
+  await switches?.idle();
   if (reloading) return;
   if (
     state.engineKey &&
@@ -1674,7 +1788,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     film = nextFilm;
     void library.refresh();
     state.stale = { ...nextFilm.stale };
-    view.setFilm(nextFilm);
+    view.setFilm(switches?.setProject(nextFilm) ?? nextFilm);
     bgView.setSupportsBackground(nextFilm.supports.background, canDrawSky(nextFilm));
 
     const prevLiteral = literalOf(prevBackground);
@@ -1722,7 +1836,8 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     timeline.setFilm(nextFilm);
     timeline.setPlayhead(state.frame);
     timeline.setLoop(state.loop);
-    notesView.setFilm(nextFilm);
+    notesView.setFilm(nextFilm, nextFilm.engineKey === savedShapeKey);
+    savedShapeKey = null;
     renderView.setFilm(nextFilm);
     if (nextFilm.sound !== prevSound) {
       syncSoundElement(nextFilm.sound, state.frame);
@@ -1773,6 +1888,7 @@ const enqueueFilmEvent = (ev: FilmChangeEvent): void => {
       }
     } finally {
       swapInFlight = false;
+      syncSwitches();
     }
   })();
 };
@@ -1792,6 +1908,7 @@ const refreshNotesFromServer = (): void => {
 const handleReconnectState = async (): Promise<void> => {
   try {
     const s = await fetchState();
+    await switches?.idle();
     if (reloading) return;
     refreshNotesFromServer();
     if (s.error) {
@@ -1886,7 +2003,7 @@ const renderEngineNotices = (notices: string[]): void => {
 
 const mountScanView = async (activeFilm: FilmDoc, initialBg: Background | null, fromSaved: boolean): Promise<void> => {
   if (!elStage) throw new Error("page is missing the #stage element");
-  view = await createView(elStage, activeFilm, cfg.size);
+  view = await createView(elStage, switches?.film ?? activeFilm, currentSize());
   canReloadViewInPlace = view.canReloadInPlace;
   state.gl = view.gl;
   softwareRenderer = isSoftwareRenderer(view);
@@ -1940,6 +2057,9 @@ const mountScanView = async (activeFilm: FilmDoc, initialBg: Background | null, 
 };
 
 const releaseScanForRender = async (): Promise<void> => {
+  scanReleasing = true;
+  syncSwitches();
+  await switches?.idle();
   filmChangedWhileReleased = false;
   cancelRaf();
   view?.cancelPending?.();
@@ -1976,6 +2096,7 @@ const reloadScanAfterRender = async (): Promise<void> => {
     return;
   }
   await mountScanView(film, state.background, false);
+  scanReleasing = false;
   clearError();
   updateHud();
 };
@@ -1987,6 +2108,7 @@ const renderView: RenderView = createRenderView({
   onReloadScan: reloadScanAfterRender,
   onStateChange: () => {
     state.render = renderView.state();
+    syncSwitches();
   },
 });
 
@@ -2003,9 +2125,9 @@ const init = async (): Promise<void> => {
   if (!elStage) {
     throw new Error("page is missing the #stage element");
   }
-  const [w, h] = cfg.size;
   const stageParent = elStage.parentElement;
-  const fitStage = (): void => {
+  fitStage = (): void => {
+    const [w, h] = currentSize();
     if (!elStage || !stageParent) return;
     const cs = window.getComputedStyle(stageParent);
     const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
@@ -2042,6 +2164,7 @@ const init = async (): Promise<void> => {
   }
 
   film = await fetchFilm();
+  mountWindowSwitches(film);
   state.engineKey = film.engineKey;
   state.stale = { ...film.stale };
   document.title = `${film.project.name} - review`;

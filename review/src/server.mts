@@ -4,14 +4,16 @@ import { stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname, isAbsolute, relative, resolve, sep } from "node:path";
-import { parseShape, shapeSize } from "../../core/src/shape.ts";
+import { parseShape, SHAPE_LIST, shapeSize, type Shape } from "../../core/src/shape.ts";
 import {
   BackgroundConflictError,
   checkBackgroundBody,
   hasNightSkyInBlocking,
   writeBlockingBackground,
+  writeBlockingShape,
 } from "./blockingEdit.mts";
-import { createPageBuild, type PageBuild } from "./build.mts";
+import { createPageBuild, reviewEngineKind, type PageBuild } from "./build.mts";
+import type { WindowSize } from "./page/previewShape.ts";
 import type { FilmDoc } from "./film-types.ts";
 import {
   addNote,
@@ -38,7 +40,7 @@ import {
 export type ServerOptions = {
   projectDir: string;
   port?: number;
-  res: "preview" | "1080p";
+  res?: "preview" | "720p" | "1080p" | "4k";
   open: boolean;
   exportTimeoutMs?: number;
   libraryPicturesDir?: string;
@@ -284,7 +286,9 @@ const isJsonContentType = (header: string | undefined): boolean => {
 const renderIndexHtml = (
   template: string,
   opts: {
-    res: "preview" | "1080p";
+    res: "preview" | WindowSize;
+    startSize: WindowSize;
+    engineKind: "radix" | "spark";
     size: [number, number];
     shape: string;
     master: [number, number];
@@ -292,8 +296,14 @@ const renderIndexHtml = (
     bundleError: string | null;
   },
 ): string => {
-  const configScript = `window.__REVIEW__ = ${escapeScriptJson({ res: opts.res, size: opts.size, shape: opts.shape, master: opts.master })};`;
-  let html = template.replace("/*__REVIEW_CONFIG__*/", configScript);
+  const { res, size, shape, master, startSize, engineKind } = opts;
+  const configScript = `window.__REVIEW__ = ${escapeScriptJson({
+    res, size, shape, master, projectShape: shape, startSize, engineKind,
+  })};`;
+  let html = template
+    .replace("/*__REVIEW_CONFIG__*/", configScript)
+    .replace(/<template id="window-switch-template">([\s\S]*?)<\/template>/,
+      (_, controls: string) => opts.engineKind === "radix" ? controls : "");
   if (opts.bundleError !== null) {
     const escaped = escapeHtml(opts.bundleError);
     html = html
@@ -361,6 +371,16 @@ export const startServer = async (
   if (!existsSync(root) || !existsSync(resolve(root, "src", "motion.ts"))) {
     throw new Error(`${root} is not a film project`);
   }
+  const engineKind = reviewEngineKind(root);
+  if (engineKind === "spark" && (o.res === "720p" || o.res === "4k")) {
+    throw new Error("Spark projects support preview or 1080p for --res.");
+  }
+  const startSize: WindowSize = o.res === "4k" ? "4K" :
+    o.res === "preview" || o.res === "720p" ? "720p" : "1080p";
+  const resolution = engineKind === "spark" ? (o.res === "1080p" ? "1080p" : "preview") : startSize;
+  let savingShape = false;
+  let shapeNeedsExport = false;
+  let startingRenders = 0;
   const publicDir = resolve(root, "public");
   const thumbsDir = resolve(root, "review", "thumbs");
   const libraryPicturesDir = o.libraryPicturesDir ?? resolve(pageDir, "../../library/thumbs");
@@ -460,10 +480,12 @@ export const startServer = async (
 
     if ((method === "GET" || method === "HEAD") && pathname === "/") {
       const shape = parseShape(film?.track.shape);
-      const size = shapeSize(shape, o.res);
+      const size = shapeSize(shape, resolution);
       const html = Buffer.from(
         renderIndexHtml(indexTemplate, {
-          res: o.res,
+          res: resolution,
+          engineKind,
+          startSize,
           size,
           shape,
           master: shapeSize(shape, "1080p"),
@@ -580,6 +602,47 @@ export const startServer = async (
         return;
       }
       await streamFile(req, res, filePath, { allowRange: true });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/shape") {
+      const body = await readBody(req, MAX_PATCH_BYTES);
+      if (!body.ok) {
+        sendJson(res, body.status, { error: body.error });
+        return;
+      }
+      let shape: Shape;
+      try {
+        const value = JSON.parse(body.text)?.shape;
+        if (!SHAPE_LIST.includes(value)) throw new Error("Choose 16:9, 9:16, 1:1, or 4:5.");
+        shape = value;
+      } catch (err) {
+        sendJson(res, 400, { error: oneLineError(err) });
+        return;
+      }
+      if (startingRenders || renderRunner.state().status === "running" || savingShape) {
+        sendJson(res, 409, { error: "Wait for the current operation to finish before saving the shape." });
+        return;
+      }
+      if (engineKind !== "radix") {
+        sendJson(res, 409, { error: "Shape switching requires a Radix project." });
+        return;
+      }
+      savingShape = true;
+      try {
+        writeBlockingShape(root, shape);
+        shapeNeedsExport = true;
+        const { film: saved, json } = await watcher.refresh();
+        if (saved.track.shape !== shape) throw new Error("The exported film did not use the saved shape.");
+        film = saved;
+        filmJson = json;
+        shapeNeedsExport = false;
+        sendJson(res, 200, saved);
+      } catch (err) {
+        sendJson(res, err instanceof BackgroundConflictError ? 409 : 500, { error: oneLineError(err) });
+      } finally {
+        savingShape = false;
+      }
       return;
     }
 
@@ -784,7 +847,21 @@ export const startServer = async (
         sendJson(res, 500, { error: error ?? "film is not available" });
         return;
       }
-      const result = await renderRunner.start(film, choice as RenderChoiceId, record.force === true);
+      if (shapeNeedsExport && !savingShape) {
+        sendJson(res, 409, { error: "Fix the film export before rendering the saved shape." });
+        return;
+      }
+      if (savingShape) {
+        sendJson(res, 409, { error: "Wait for the shape to finish saving before rendering." });
+        return;
+      }
+      startingRenders++;
+      let result;
+      try {
+        result = await renderRunner.start(film, choice as RenderChoiceId, record.force === true);
+      } finally {
+        startingRenders--;
+      }
       if (!result.ok) {
         sendJson(res, result.status, { error: result.error });
         return;
@@ -909,6 +986,7 @@ export const startServer = async (
           const outPath = resolve(root, "review", "out", "film.json");
           const nextJson = readFileSync(outPath);
           const nextFilm = JSON.parse(nextJson.toString("utf8")) as FilmDoc;
+          shapeNeedsExport = false;
           film = nextFilm;
           filmJson = nextJson;
           if (stagedBundle && stagedBundle.hash === event.bundleHash) {
