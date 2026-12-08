@@ -29,7 +29,7 @@ import { createPlayer, type Player } from "./player.ts";
 import { createRenderView, type RenderView, type RenderViewApi } from "./renderView.ts";
 import { createLibraryView } from "./libraryView.ts";
 import { createTimeline, type TimelineInfo, type TimelineView } from "./timelineView.ts";
-import { createView, type PickResult, type View } from "./view.ts";
+import { createView, type BenchResult, type PickResult, type View } from "./view.ts";
 
 type ReviewConfig = {
   res: "preview" | "1080p";
@@ -72,6 +72,7 @@ type ReviewHook = {
   state: () => ReviewState;
   seek: (frame: number) => Promise<void>;
   canvasPng: () => Promise<string>;
+  bench: (from?: number, count?: number, step?: number) => Promise<BenchResult>;
   play: () => Promise<void>;
   pause: () => Promise<void>;
   setLoop: (a: number, b: number) => void;
@@ -2080,6 +2081,15 @@ W.__review = {
       });
     }
     return view.canvasPng();
+  },
+  /** Time drawing, sorting and settled frames back to back (no playback clock). Pauses first. */
+  bench: async (from = 0, count = 30, step = 10): Promise<BenchResult> => {
+    await initPromise;
+    await pausePlayback();
+    if (!view || !film) throw new Error("review view is not ready");
+    const last = film.track.frames.length - 2;
+    const frames = Array.from({ length: count }, (_, i) => Math.min(last, from + i * step));
+    return view.bench(frames, currentMode());
   },
   play: async (): Promise<void> => {
     if (!state.ready && !fatalError) {
