@@ -13,6 +13,7 @@ const collectTsFiles = (dir: string, out: string[] = []): string[] => {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
+      if (entry.name === "fixtures") continue;
       collectTsFiles(full, out);
     } else if (entry.isFile() && /\.(?:ts|mts)$/.test(entry.name)) {
       out.push(full);

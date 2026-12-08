@@ -1,0 +1,260 @@
+import { Sh, SplatMath, Splats, type SplatData } from "@sparkjsdev/radix/core";
+
+type Options = { onProgress?: (fraction: number) => void; sh?: boolean };
+type ReadScalar = (view: DataView, offset: number) => number;
+type Scalar = { bytes: number; scale: number; read: ReadScalar };
+type Element = { name: string; count: number; stride: number; fields: Map<string, { type: Scalar; offset: number }> };
+
+function unsupported(reason: string): never {
+  throw new Error(`plyStream: unsupported ${reason}`);
+}
+
+// Radix core/ply.ts defines the scalar aliases and integer normalization used by propertyReader.
+const scalarTypes: Record<string, Scalar> = {
+  char:   { bytes: 1, scale: 127, read: (v, i) => v.getInt8(i) },
+  uchar:  { bytes: 1, scale: 255, read: (v, i) => v.getUint8(i) },
+  short:  { bytes: 2, scale: 32767, read: (v, i) => v.getInt16(i, true) },
+  ushort: { bytes: 2, scale: 65535, read: (v, i) => v.getUint16(i, true) },
+  int:    { bytes: 4, scale: 2147483647, read: (v, i) => v.getInt32(i, true) },
+  uint:   { bytes: 4, scale: 4294967295, read: (v, i) => v.getUint32(i, true) },
+  float:  { bytes: 4, scale: 1, read: (v, i) => v.getFloat32(i, true) },
+  double: { bytes: 8, scale: 1, read: (v, i) => v.getFloat64(i, true) },
+};
+const aliases = new Map(Object.entries({
+  int8: "char", uint8: "uchar", int16: "short", uint16: "ushort",
+  int32: "int", uint32: "uint", float32: "float", float64: "double",
+}));
+
+// Follow parseHeader and elementOffset in Radix core/ply.ts for fixed-size elements.
+function parseHeader(lines: string[]) {
+  if (lines[0] !== "ply") unsupported("file signature");
+  const elements: Element[] = [];
+  const comments: string[] = [];
+  let binary = false;
+  for (const line of lines.slice(1)) {
+    const [keyword, name, arg] = line.trim().split(/\s+/);
+    if (keyword === "format") {
+      if (name !== "binary_little_endian") unsupported(`format ${name}`);
+      binary = true;
+    } else if (keyword === "comment") {
+      comments.push(line.trim().slice(8));
+    } else if (keyword === "element") {
+      if (name === "chunk") unsupported("compressed PLY");
+      const count = Number(arg);
+      if (!Number.isSafeInteger(count) || count < 0) throw new Error("plyStream: invalid element count");
+      elements.push({ name, count, fields: new Map(), stride: 0 });
+    } else if (keyword === "property") {
+      if (name === "list") unsupported("list property");
+      const key = aliases.get(name) ?? name;
+      if (!Object.hasOwn(scalarTypes, key)) unsupported(`property type ${name}`);
+      const element = elements.at(-1);
+      if (!element) throw new Error("plyStream: property outside an element");
+      const type = scalarTypes[key];
+      if (!element.fields.has(arg)) element.fields.set(arg, { type, offset: element.stride });
+      element.stride += type.bytes;
+    }
+  }
+  if (!binary) unsupported("missing format");
+  let skip = 0;
+  for (const vertex of elements) {
+    if (vertex.name === "vertex") return { vertex, comments, skip };
+    skip += vertex.count * vertex.stride;
+    if (!Number.isSafeInteger(skip)) throw new Error("plyStream: invalid element size");
+  }
+  return unsupported("missing vertex element");
+}
+
+function chunkReader(stream: ReadableStream<Uint8Array>) {
+  let bytes: ReadableStreamBYOBReader;
+  try {
+    bytes = stream.getReader({ mode: "byob" });
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    // An ordinary stream chooses its own chunks. Decode each one in place.
+    const reader = stream.getReader();
+    return { reader, read: () => reader.read() };
+  }
+  // Fetch exposes a byte stream. Reuse the buffer returned by each read.
+  let buffer = new ArrayBuffer(256 * 1024);
+  return { reader: bytes, async read() {
+    const result = await bytes.read(new Uint8Array(buffer));
+    if (result.value) buffer = result.value.buffer;
+    return result;
+  } };
+}
+
+async function readHeader(read: ReturnType<typeof chunkReader>["read"]) {
+  const line = new Uint8Array(64 * 1024); // The header limit in Radix core/ply.ts.
+  const decoder = new TextDecoder();
+  const lines: string[] = [];
+  let length = 0;
+  let headerBytes = 0;
+  for (;;) {
+    const { value, done } = await read();
+    if (done) throw new Error("plyStream: header ended unexpectedly");
+    for (let i = 0; i < value.length; i++) {
+      if (++headerBytes > line.length) unsupported("header over 64 KiB");
+      if (headerBytes <= 3 && value[i] !== "ply".charCodeAt(headerBytes - 1)) unsupported("file signature");
+      if (value[i] !== 10) {
+        line[length++] = value[i];
+        continue;
+      }
+      const text = decoder.decode(line.subarray(0, length)).replace(/\r$/, "");
+      if (text === "end_header") return { ...parseHeader(lines), tail: value.subarray(i + 1), headerBytes };
+      if (!lines.length && text !== "ply") unsupported("file signature");
+      lines.push(text);
+      length = 0;
+    }
+  }
+}
+
+// Radix core/ply.ts keeps readPly's field selection and row conversions private.
+// Resolve readers once per file and pass a chunk view and row offset to each.
+function vertexDecoder(vertex: Element, comments: string[], sh: boolean | undefined) {
+  const { fields } = vertex;
+  const has = (name: string) => fields.has(name);
+  const reader = (name: string, normalized = false): ReadScalar => {
+    const field = fields.get(name);
+    if (!field) unsupported(`missing vertex property ${name}`);
+    const { offset, type: { read, scale } } = field;
+    return normalized && scale !== 1
+      ? (v, i) => read(v, i + offset) / scale
+      : (v, i) => read(v, i + offset);
+  };
+  const standard = ["scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3",
+    "opacity", "f_dc_0", "f_dc_1", "f_dc_2"].every(has);
+  const [x, y, z] = ["x", "y", "z"].map(n => reader(n));
+  const [red, green, blue] = (standard ? ["f_dc_0", "f_dc_1", "f_dc_2"] : ["red", "green", "blue"])
+    .map(n => reader(n, !standard));
+  const normal = ["nx", "ny", "nz"].every(has) ? ["nx", "ny", "nz"].map(n => reader(n)) : undefined;
+  const metal = has("metallic") ? reader("metallic", true) : has("metalness") ? reader("metalness", true) : undefined;
+  const rough = has("roughness") ? reader("roughness", true) : undefined;
+  const s = Splats.makeExtSplat();
+  let readAppearance: (view: DataView, base: number) => void;
+  if (standard) {
+    const [sx, sy, sz] = ["scale_0", "scale_1", "scale_2"].map(n => reader(n));
+    const [qx, qy, qz, qw] = ["rot_1", "rot_2", "rot_3", "rot_0"].map(n => reader(n));
+    const opacity = reader("opacity");
+    const dc = 0.28209479177387814;
+    readAppearance = (v, i) => {
+      s.scales.x = Math.exp(sx(v, i));
+      s.scales.y = Math.exp(sy(v, i));
+      s.scales.z = Math.exp(sz(v, i));
+      const q = s.quaternion;
+      q.x = qx(v, i);
+      q.y = qy(v, i);
+      q.z = qz(v, i);
+      q.w = qw(v, i);
+      SplatMath.normalizeQuat(q, q);
+      s.opacity = 1 / (1 + Math.exp(-opacity(v, i)));
+      s.rgb.r = 0.5 + dc * red(v, i);
+      s.rgb.g = 0.5 + dc * green(v, i);
+      s.rgb.b = 0.5 + dc * blue(v, i);
+    };
+  } else {
+    const alpha = has("alpha") ? reader("alpha", true) : undefined;
+    s.scales.x = s.scales.y = s.scales.z = 0.001;
+    readAppearance = (v, i) => {
+      if (alpha) s.opacity = alpha(v, i);
+      s.rgb.r = red(v, i);
+      s.rgb.g = green(v, i);
+      s.rgb.b = blue(v, i);
+    };
+  }
+
+  let shRest = 0;
+  while (has(`f_rest_${shRest}`)) shRest++;
+  const degree = shRest >= 72 ? 4 : shRest >= 45 ? 3 : shRest >= 24 ? 2 : shRest > 0 ? 1 : 0;
+  const rest = Array.from({ length: sh === false ? 0 : Sh.COEFFICIENTS[degree] * 3 },
+    (_, k) => reader(`f_rest_${(k % 3) * (shRest / 3) + Math.floor(k / 3)}`));
+  const coeffs = new Float32Array(Sh.VALUES);
+  const data = Splats.make(vertex.count, { meta: { format: "ply", comments } });
+  const encode = Splats.encoder(data.bundles.extSplats);
+  const encodeSh = Sh.prepare(data, degree, sh === false ? false : "ext");
+
+  function write(row: number, view: DataView, base: number) {
+    s.center.x = x(view, base);
+    s.center.y = y(view, base);
+    s.center.z = z(view, base);
+    if (normal) {
+      s.normal.x = normal[0](view, base);
+      s.normal.y = normal[1](view, base);
+      s.normal.z = normal[2](view, base);
+    }
+    if (metal) s.metallic = metal(view, base);
+    if (rough) s.roughness = rough(view, base);
+    readAppearance(view, base);
+    encode(row, s);
+    if (encodeSh) {
+      for (let k = 0; k < rest.length; k++) coeffs[k] = rest[k](view, base);
+      encodeSh(row, coeffs);
+    }
+  }
+  return { data, write };
+}
+
+export async function decodePlyStream(stream: ReadableStream<Uint8Array>,
+  { totalBytes, onProgress, sh }: Options & { totalBytes?: number } = {}): Promise<SplatData> {
+  const { reader, read } = chunkReader(stream);
+  try {
+    let { vertex, comments, skip, headerBytes: consumed, tail } = await readHeader(read);
+    const { data, write } = vertexDecoder(vertex, comments, sh);
+    const partial = new Uint8Array(vertex.stride);
+    const partialView = new DataView(partial.buffer);
+    let used = 0;
+    let row = 0;
+
+    function consume(chunk: Uint8Array) {
+      let at = Math.min(chunk.length, skip);
+      skip -= at;
+      if (used) {
+        const take = Math.min(vertex.stride - used, chunk.length - at);
+        partial.set(chunk.subarray(at, at + take), used);
+        at += take;
+        used += take;
+        if (used === vertex.stride) {
+          write(row++, partialView, 0);
+          used = 0;
+        }
+      }
+      const view = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      while (row < vertex.count && at + vertex.stride <= chunk.length) {
+        write(row++, view, at);
+        at += vertex.stride;
+      }
+      if (row < vertex.count && at < chunk.length) {
+        partial.set(chunk.subarray(at));
+        used = chunk.length - at;
+      }
+      consumed += chunk.length;
+      if (onProgress) {
+        const fraction = totalBytes && totalBytes > 0 ? consumed / totalBytes : row / (vertex.count || 1);
+        if (fraction < 1) onProgress(fraction);
+      }
+    }
+
+    consume(tail);
+    tail = new Uint8Array(0); // Release the header chunk before requesting the next one.
+    for (;;) {
+      const { value, done } = await read();
+      if (done) break;
+      consume(value);
+    }
+    if (skip || row !== vertex.count) throw new Error("plyStream: vertex data ended unexpectedly");
+    onProgress?.(1);
+    return data;
+  } catch (error) {
+    await reader.cancel(error).catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+export async function loadPlyStream(url: string, { signal, onProgress, sh }: Options & { signal?: AbortSignal } = {}): Promise<SplatData> {
+  const response = await fetch(url, { signal });
+  if (!response.ok) throw new Error(`plyStream: HTTP ${response.status} loading ${url}`);
+  if (!response.body) throw new Error("plyStream: response has no body");
+  const totalBytes = Number(response.headers.get("Content-Length"));
+  return decodePlyStream(response.body, { totalBytes, onProgress, sh });
+}

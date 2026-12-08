@@ -5,17 +5,35 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmdirSync,
   symlinkSync,
   unlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { NewNote } from "../src/notes.mts";
 
-export const TEST_PROJECT: string | undefined = process.env.REVIEW_TEST_PROJECT || undefined;
+export const REVIEW_DIR = resolve(import.meta.dirname, "..");
+export const REVIEW_NODE_MODULES = resolve(REVIEW_DIR, "node_modules");
+export const FIXTURES_DIR = resolve(import.meta.dirname, "fixtures");
+export const RADIX_FIXTURE = resolve(FIXTURES_DIR, "radix-room");
+export const SPARK_FIXTURE = resolve(FIXTURES_DIR, "spark-minimal");
+
+export const TEST_PROJECT: string = process.env.REVIEW_TEST_PROJECT || RADIX_FIXTURE;
 export const TEST_GLIDE: string | undefined = process.env.REVIEW_TEST_GLIDE || undefined;
+
+/** Three.js REVISION string bundled in review/node_modules (e.g. "187" for 0.187.0). */
+export const REVIEW_THREE_REVISION: string = (() => {
+  const pkg = JSON.parse(readFileSync(join(REVIEW_NODE_MODULES, "three", "package.json"), "utf8")) as {
+    version: string;
+  };
+  const m = /^\d+\.(\d+)\./.exec(pkg.version);
+  if (!m) throw new Error(`unexpected three version: ${pkg.version}`);
+  return m[1];
+})();
 
 export const SAMPLE_NOTE: NewNote = {
   t: 13.4,
@@ -54,6 +72,199 @@ export const removeTempProject = (dir: string): void => {
     }
   }
   rmdirSync(dir);
+};
+
+/** Link review's node_modules into a temp project copy if it has none (for project scripts like export-timeline). */
+export const ensureTempNodeModules = (projectDir: string): void => {
+  const nm = join(projectDir, "node_modules");
+  try {
+    lstatSync(nm);
+  } catch {
+    symlinkSync(REVIEW_NODE_MODULES, nm, "junction");
+  }
+};
+
+/** Remove a project copy's node_modules entry (junction, symlink, or directory) if present. */
+export const removeProjectNodeModules = (projectDir: string): void => {
+  const nm = join(projectDir, "node_modules");
+  let st;
+  try {
+    st = lstatSync(nm);
+  } catch {
+    return;
+  }
+  if (st.isSymbolicLink()) {
+    unlinkSync(nm);
+  } else {
+    removeTempProject(nm);
+  }
+};
+
+/** Find the `[ ... ]` span of an `export const <NAME>... = [...]` declaration in blocking.ts. */
+const findExportArraySpan = (source: string, exportName: string): { stmtStart: number; arrStart: number; arrEnd: number; stmtEnd: number } | null => {
+  const re = new RegExp(`^export\\s+const\\s+${exportName}\\b[^=\\n]*=\\s*\\[`, "m");
+  const m = re.exec(source);
+  if (!m) return null;
+  const stmtStart = m.index;
+  const arrStart = m.index + m[0].length - 1;
+  let depth = 0;
+  let i = arrStart;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === "/" && source[i + 1] === "/") {
+      const nl = source.indexOf("\n", i + 2);
+      i = nl < 0 ? source.length : nl + 1;
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "*") {
+      const end = source.indexOf("*/", i + 2);
+      i = end < 0 ? source.length : end + 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const q = ch;
+      i += 1;
+      while (i < source.length) {
+        if (source[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (source[i] === q) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "[") depth += 1;
+    else if (ch === "]") {
+      depth -= 1;
+      if (depth === 0) {
+        let stmtEnd = i + 1;
+        while (stmtEnd < source.length && /[ \t]/.test(source[stmtEnd])) stmtEnd += 1;
+        if (source[stmtEnd] === ";") stmtEnd += 1;
+        return { stmtStart, arrStart, arrEnd: i + 1, stmtEnd };
+      }
+    }
+    i += 1;
+  }
+  return null;
+};
+
+/**
+ * Edit the `o` (offset) field of a look entry in `export const LOOKS = [...]`.
+ * Works with both unquoted (`o: 0`) and quoted (`"o": 0`) keys and guarantees the value changes.
+ */
+export const editLookOffset = (blockingText: string, nextOffset: number, preferIndex = 0): string => {
+  const span = findExportArraySpan(blockingText, "LOOKS");
+  if (!span) throw new Error("expected export const LOOKS = [...] in src/blocking.ts");
+  const body = blockingText.slice(span.arrStart, span.arrEnd);
+  const matches = [...body.matchAll(/((?:"o"|\bo)\s*:\s*)(-?\d+(?:\.\d+)?)/g)];
+  if (matches.length === 0) {
+    throw new Error("expected at least one LOOKS entry with an o field in src/blocking.ts");
+  }
+  const chosen = matches[Math.min(preferIndex, matches.length - 1)];
+  const current = Number(chosen[2]);
+  const target = current === nextOffset ? Number((nextOffset + 0.13).toFixed(2)) : nextOffset;
+  const absStart = span.arrStart + chosen.index! + chosen[1].length;
+  const absEnd = absStart + chosen[2].length;
+  return blockingText.slice(0, absStart) + String(target) + blockingText.slice(absEnd);
+};
+
+/**
+ * Edit the lens FOV of a project (LENS_HFOV in src/blocking.ts, or legacy H_FOV in src/Walkthrough.tsx)
+ * to a strictly different numeric value so engineKey changes.
+ */
+export const editProjectLensFov = (projectDir: string): { file: string; nextFov: number } => {
+  const hasTrack = existsSync(join(projectDir, "src", "track.ts"));
+  if (hasTrack) {
+    const file = join(projectDir, "src", "blocking.ts");
+    const orig = readFileSync(file, "utf8");
+    const re = /^(export\s+const\s+LENS_HFOV(?:\s*:\s*number)?\s*=\s*)([\d.]+)/m;
+    const m = re.exec(orig);
+    if (!m) throw new Error("expected export const LENS_HFOV in src/blocking.ts");
+    const current = Number(m[2]);
+    const nextFov = current === 70 ? 74 : 70;
+    const updated = orig.replace(re, `$1${nextFov}`);
+    writeFileSync(file, updated, "utf8");
+    return { file, nextFov };
+  }
+  const file = join(projectDir, "src", "Walkthrough.tsx");
+  const orig = readFileSync(file, "utf8");
+  const re = /^(const\s+H_FOV\s*=\s*)([0-9.eE+\-*/ ()]+)(;)/m;
+  const m = re.exec(orig);
+  if (!m) throw new Error("expected const H_FOV in src/Walkthrough.tsx");
+  const current = Number(new Function(`return (${m[2]});`)());
+  const nextFov = current === 70 ? 74 : 70;
+  const updated = orig.replace(re, `$1${nextFov}$3`);
+  writeFileSync(file, updated, "utf8");
+  return { file, nextFov };
+};
+
+/**
+ * Edit a walk timing parameter (`speed` on a waypoint after PATH[0], or `dwell` / `GLIDE.speed`)
+ * so the walk duration and step times always change. Works with quoted or unquoted keys.
+ */
+export const editPathTiming = (blockingText: string): string => {
+  const span = findExportArraySpan(blockingText, "PATH");
+  if (!span) throw new Error("expected export const PATH = [...] in src/blocking.ts");
+  const body = blockingText.slice(span.arrStart, span.arrEnd);
+  const isGlide = /^export\s+const\s+MOVE\b[^=\n]*=\s*["']glide["']/m.test(blockingText);
+
+  if (!isGlide) {
+    // PATH[0].speed is unused (speed applies to the leg arriving at a waypoint), so skip the first object in PATH.
+    const firstObjStart = body.indexOf("{");
+    let afterFirstObj = 0;
+    if (firstObjStart >= 0) {
+      let depth = 0;
+      for (let i = firstObjStart; i < body.length; i++) {
+        if (body[i] === "{") depth += 1;
+        else if (body[i] === "}") {
+          depth -= 1;
+          if (depth === 0) {
+            afterFirstObj = i + 1;
+            break;
+          }
+        }
+      }
+    }
+    const rest = body.slice(afterFirstObj);
+    const speedMatches = [...rest.matchAll(/((?:"speed"|\bspeed)\s*:\s*)([0-9.]+)/g)];
+    if (speedMatches.length > 0) {
+      const chosen = speedMatches[0];
+      const current = Number(chosen[2]);
+      const next = current === 0.8 ? 0.65 : 0.8;
+      const absStart = span.arrStart + afterFirstObj + chosen.index! + chosen[1].length;
+      const absEnd = absStart + chosen[2].length;
+      return blockingText.slice(0, absStart) + String(next) + blockingText.slice(absEnd);
+    }
+  }
+
+  const dwellMatches = [...body.matchAll(/((?:"dwell"|\bdwell)\s*:\s*)([0-9.]+)/g)];
+  if (dwellMatches.length > 0) {
+    const chosen = dwellMatches[0];
+    const current = Number(chosen[2]);
+    const next = Number((current + 0.5).toFixed(2));
+    const absStart = span.arrStart + chosen.index! + chosen[1].length;
+    const absEnd = absStart + chosen[2].length;
+    return blockingText.slice(0, absStart) + String(next) + blockingText.slice(absEnd);
+  }
+  throw new Error("expected speed (after PATH[0]) or dwell inside PATH in src/blocking.ts");
+};
+
+/** Remove any top-level `export const BACKGROUND ...;` statement from blocking.ts. */
+export const stripBackgroundExport = (blockingText: string): string =>
+  blockingText.replace(/^export\s+const\s+BACKGROUND\b[\s\S]*?;\r?\n?/m, "");
+
+/** Replace `export const EFFECTS ... = [...];` with the given array literal expression (or append if absent). */
+export const replaceEffectsExport = (blockingText: string, arrayLiteral: string): string => {
+  const span = findExportArraySpan(blockingText, "EFFECTS");
+  const replacement = `export const EFFECTS: FxCue[] = ${arrayLiteral};`;
+  if (!span) {
+    return `${blockingText.trimEnd()}\n${replacement}\n`;
+  }
+  return blockingText.slice(0, span.stmtStart) + replacement + blockingText.slice(span.stmtEnd);
 };
 
 const validateDrop = (dest: string, drop: string[]): string[] => {
