@@ -1,0 +1,168 @@
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[2]
+PREFLIGHT = ROOT / "tools" / "preflight.py"
+
+
+def write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def make_base_project(root: Path, *, radix: bool) -> None:
+    write(root / "public" / "scene.ply", "ply\nformat ascii 1.0\nelement vertex 0\nend_header\n")
+    write(root / "src" / "scene.json", json.dumps({"scale": 1, "flipX": False, "rot": [0, 0, 0], "floor": 0}))
+    write(
+        root / "src" / "shape.ts",
+        "export const maxSplatRadius = (width: number, height: number) => 512 * Math.min(width, height) / 1080;\n",
+    )
+    write(
+        root / "src" / "blocking.ts",
+        'export const SHAPE = "16:9";\nexport const LENS_MODE = "diagonal";\nexport const TURN_PEAK_DEG = 30;\n',
+    )
+    write(
+        root / "src" / "motion.ts",
+        "export const EYE_HEIGHT = 1.72;\nexport const PHONE_DROP = 0.06;\nexport const BRAKE_S = 1.5;\n",
+    )
+    if radix:
+        write(
+            root / "src" / "phone.ts",
+            'export const ENGINE_KIND = "radix";\n'
+            "const cfg = { maxPixelRadius: maxSplatRadius(width, height) };\n"
+            "const apertureFor = () => 0;\n"
+            "const focusBand = 0.2;\n",
+        )
+    else:
+        write(
+            root / "src" / "phone.ts",
+            "const cfg = { maxPixelRadius: maxSplatRadius(width, height) };\n"
+            "const apertureAngle = 0;\n"
+            "const focusBand = 0.2;\n",
+        )
+
+
+def run_preflight(project: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-I", str(PREFLIGHT), str(project), "--no-node"],
+        text=True,
+        capture_output=True,
+        timeout=15,
+    )
+
+
+def status_lines(stdout: str, tag: str) -> list[str]:
+    return [line for line in stdout.splitlines() if tag in line]
+
+
+class PreflightEngineTests(unittest.TestCase):
+    def make_dir(self) -> Path:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        return Path(temp.name)
+
+    def test_radix_remotion_passes_engine_checks(self) -> None:
+        project = self.make_dir()
+        make_base_project(project, radix=True)
+        write(
+            project / "remotion.config.ts",
+            'Config.setColorSpace("bt709");\nConfig.setChromiumOpenGlRenderer("angle");\nConfig.setConcurrency(1);\n',
+        )
+        write(
+            project / "src" / "Walkthrough.tsx",
+            "export const engineFor = (allowSoftwareGpu?: boolean) => getEngine({ onGpu: ({ software }) => { if (software && !allowSoftwareGpu) throw new Error(); } });\n",
+        )
+        res = run_preflight(project)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue(any(line.startswith("PASS") for line in status_lines(res.stdout, "[rm-gpu]")))
+        self.assertTrue(any(line.startswith("PASS") for line in status_lines(res.stdout, "[rm-sort]")))
+
+    def test_spark_remotion_keeps_onwebgl_and_sortgaveup_checks(self) -> None:
+        project = self.make_dir()
+        make_base_project(project, radix=False)
+        write(
+            project / "remotion.config.ts",
+            'Config.setColorSpace("bt709");\nConfig.setChromiumOpenGlRenderer("angle");\nConfig.setConcurrency(1);\n',
+        )
+        write(project / "src" / "Walkthrough.tsx", "export const Walkthrough = () => null;\n")
+        fail_res = run_preflight(project)
+        self.assertEqual(fail_res.returncode, 1, fail_res.stdout)
+        self.assertTrue(any(line.startswith("FAIL") for line in status_lines(fail_res.stdout, "[rm-gpu]")))
+        self.assertTrue(any(line.startswith("FAIL") for line in status_lines(fail_res.stdout, "[rm-sort]")))
+
+        write(
+            project / "src" / "Walkthrough.tsx",
+            "const f = (allowSoftwareGpu: boolean) => ({ onWebGl: () => allowSoftwareGpu, check: (e: any) => e.sortGaveUp });\n",
+        )
+        ok_res = run_preflight(project)
+        self.assertEqual(ok_res.returncode, 0, ok_res.stdout + ok_res.stderr)
+        self.assertTrue(any(line.startswith("PASS") for line in status_lines(ok_res.stdout, "[rm-gpu]")))
+        self.assertTrue(any(line.startswith("PASS") for line in status_lines(ok_res.stdout, "[rm-sort]")))
+
+    def test_radix_hyperframes_passes_without_spark_timers_and_reads_gpu_log(self) -> None:
+        project = self.make_dir()
+        make_base_project(project, radix=True)
+        write(project / "package.json", json.dumps({"dependencies": {"hyperframes": "0.9.41"}}))
+        write(project / "scripts" / "hf-build.mts", "// build\n")
+        write(
+            project / "tools" / "hf_render.py",
+            'cmd = ["hyperframes", "render", "--browser-gpu"]\n'
+            'env = {"HYPERFRAMES_NO_TELEMETRY": "1"}\n'
+            'bsf = "h264_metadata"\n',
+        )
+        write(
+            project / "src" / "hf" / "app.ts",
+            "const e = getEngine({ onGpu: ({ software }) => { if (software && !cfg.allowSoftwareGpu) fail(); } });\n",
+        )
+        write(
+            project / "tools" / "out" / "hf_render.log",
+            "[splat] gpu: webgpu, software=false, adapter=NVIDIA RTX 4090\n",
+        )
+        res = run_preflight(project)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue(any(line.startswith("PASS") for line in status_lines(res.stdout, "[hf-timers]")))
+        self.assertTrue(any("hardware GPU" in line and line.startswith("PASS") for line in status_lines(res.stdout, "[hf-gpu]")))
+
+        # A software GPU log line must still fail [hf-gpu].
+        write(
+            project / "tools" / "out" / "hf_render.log",
+            "[splat] gpu: webgl2, software=true, adapter=Google SwiftShader\n",
+        )
+        soft_res = run_preflight(project)
+        self.assertEqual(soft_res.returncode, 1, soft_res.stdout)
+        self.assertTrue(any("software renderer" in line and line.startswith("FAIL") for line in status_lines(soft_res.stdout, "[hf-gpu]")))
+
+    def test_spark_hyperframes_keeps_timer_and_gl_log_checks(self) -> None:
+        project = self.make_dir()
+        make_base_project(project, radix=False)
+        write(project / "package.json", json.dumps({"dependencies": {"hyperframes": "0.9.41"}}))
+        write(project / "scripts" / "hf-build.mts", "// build\n")
+        write(
+            project / "tools" / "hf_render.py",
+            'cmd = ["hyperframes", "render", "--browser-gpu"]\n'
+            'env = {"HYPERFRAMES_NO_TELEMETRY": "1"}\n'
+            'bsf = "h264_metadata"\n',
+        )
+        write(project / "src" / "hf" / "app.ts", "const cfg = { allowSoftwareGpu: false };\n")
+        fail_res = run_preflight(project)
+        self.assertEqual(fail_res.returncode, 1, fail_res.stdout)
+        self.assertTrue(any(line.startswith("FAIL") for line in status_lines(fail_res.stdout, "[hf-timers]")))
+
+        write(
+            project / "src" / "hf" / "app.ts",
+            "const originalSetTimeout = 1; const lastSortTime = 0; const allowSoftwareGpu = false;\n",
+        )
+        write(project / "tools" / "out" / "hf_render.log", "[splat] gl renderer: ANGLE (NVIDIA)\n")
+        ok_res = run_preflight(project)
+        self.assertEqual(ok_res.returncode, 0, ok_res.stdout + ok_res.stderr)
+        self.assertTrue(any(line.startswith("PASS") for line in status_lines(ok_res.stdout, "[hf-timers]")))
+        self.assertTrue(any("hardware GPU" in line and line.startswith("PASS") for line in status_lines(ok_res.stdout, "[hf-gpu]")))
+
+
+if __name__ == "__main__":
+    unittest.main()
