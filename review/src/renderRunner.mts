@@ -427,6 +427,8 @@ export const createRenderRunner = (
     startedAtIso: string;
     startedAtMs: number;
     canceling: boolean;
+    /** Set when the cancel timeout gave up waiting: a late exit must not touch newer state or files. */
+    abandoned: boolean;
     lastLines: string[];
     lastEmitMs: number;
     lastEmittedFrame: number;
@@ -448,6 +450,9 @@ export const createRenderRunner = (
   let startingDonePromise: Promise<void> | null = null;
   let lastFinishedPath: string | null = null;
   let closed = false;
+  // Output paths of canceled renders that were given up on after the cancel timeout but have not exited yet.
+  // The planner skips them, so a newer render never writes (or later loses) the same file.
+  const abandonedOutputs = new Set<string>();
 
   const computeRunningState = (job: ActiveJob): RenderState => {
     const elapsedRaw = Math.max(0, (nowFn() - job.startedAtMs) / 1000);
@@ -633,7 +638,7 @@ export const createRenderRunner = (
 
   const plan = async (film: FilmDoc): Promise<RenderPlan> => {
     const machine = await machineFn(root);
-    return computeProjectRenderPlan(root, film, machine);
+    return computeProjectRenderPlan(root, film, machine, { reservedOutputs: abandonedOutputs });
   };
 
   const start = async (
@@ -691,7 +696,7 @@ export const createRenderRunner = (
       }
 
       const absOutPath = resolve(root, chosen.outputFile);
-      if (existsSync(absOutPath)) {
+      if (existsSync(absOutPath) || abandonedOutputs.has(absOutPath)) {
         return {
           ok: false,
           status: 409,
@@ -744,6 +749,7 @@ export const createRenderRunner = (
         startedAtIso: new Date(startedAtMs).toISOString(),
         startedAtMs,
         canceling: false,
+        abandoned: false,
         lastLines: [],
         lastEmitMs: startedAtMs,
         lastEmittedFrame: 0,
@@ -791,6 +797,15 @@ export const createRenderRunner = (
         const historySeconds =
           elapsedRaw >= 10 ? Math.round(elapsedRaw) : Number(elapsedRaw.toFixed(2));
         const finishedAt = new Date(nowFn()).toISOString();
+
+        if (job.abandoned) {
+          // The cancel timeout already returned the panel to idle and removed the partial file; a newer render
+          // may be running now. Only tidy what this late tree may have written to its own (reserved) path.
+          abandonedOutputs.delete(job.absOutPath);
+          cleanupPartialOutputs(job.absOutPath);
+          job.resolveDone();
+          return;
+        }
 
         if (active === job) {
           active = null;
@@ -956,6 +971,8 @@ export const createRenderRunner = (
         if (active !== job) return;
         stopJobTimers(job);
         active = null;
+        job.abandoned = true;
+        abandonedOutputs.add(job.absOutPath);
         cleanupPartialOutputs(job.absOutPath);
         broadcast({
           status: "idle",

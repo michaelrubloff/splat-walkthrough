@@ -272,6 +272,7 @@ export const nextOutputFile = (
   projectDir: string,
   choice: RenderChoiceId,
   projectFolderName?: string,
+  reserved?: ReadonlySet<string>,
 ): string => {
   const root = resolve(projectDir);
   const name = projectFolderName ?? basename(root);
@@ -286,7 +287,8 @@ export const nextOutputFile = (
     }
   }
   let version = nextFreeVersion(entries, spec.regex);
-  while (existsSync(resolve(root, spec.format(version)))) {
+  // `reserved` holds absolute paths still owned by a canceled render whose processes have not exited yet.
+  while (existsSync(resolve(root, spec.format(version))) || reserved?.has(resolve(root, spec.format(version)))) {
     version += 1;
   }
   return spec.format(version);
@@ -662,6 +664,8 @@ export const playcanvasGpuBytesPerSplat = (
  * - Backbuffer / `rtOut`: RGBA8 (4 B/px) x 2 (double-buffered).
  * - Optional bloom targets (when glow > 0): 2 x (refW/4 x refH/4) RGBA16F (8 B/px).
  */
+const GPU_ESTIMATE_ALLOWANCE = 1.12;
+
 export const frameBufferGpuBytes = (
   width: number,
   height: number,
@@ -779,7 +783,9 @@ export const estimateRenderMemory = (opts: {
     }
 
     const perBrowserBytes = scanGpuBytes + fbBytes + browserGpuOverheadBytes;
-    gpuMiB = Math.ceil((perBrowserBytes * browsers) / MIB);
+    // Measured peaks on an 8.6M-splat Remotion film ran 7 to 10% above this sum (preview 1379 MiB for 1279,
+    // 1080p 1491 for about 1400, 4K 1869 for about 1700), so allow 12% until a render of the choice is timed.
+    gpuMiB = Math.ceil((perBrowserBytes * browsers * GPU_ESTIMATE_ALLOWANCE) / MIB);
     gpuSource = "estimated";
   }
 
@@ -1138,17 +1144,18 @@ export const computeProjectRenderPlan = (
   projectDir: string,
   film: FilmDoc,
   machine: MachineFacts,
-  opts?: { python?: string },
+  opts?: { python?: string; reservedOutputs?: ReadonlySet<string> },
 ): RenderPlan => {
   const root = resolve(projectDir);
   const scan = readProjectScanInfo(root, film);
   const hasPrio = existsSync(join(root, "tools", "prio.py"));
   const browsers = film.project.engine === "remotion" ? readRemotionConcurrency(root) : 1;
   const history = loadRenderHistory(root);
+  const reserved = opts?.reservedOutputs;
   const outputFiles: Record<RenderChoiceId, string> = {
-    preview: nextOutputFile(root, "preview"),
-    final: nextOutputFile(root, "final"),
-    "4k": nextOutputFile(root, "4k"),
+    preview: nextOutputFile(root, "preview", undefined, reserved),
+    final: nextOutputFile(root, "final", undefined, reserved),
+    "4k": nextOutputFile(root, "4k", undefined, reserved),
   };
   return buildRenderPlan({
     film,

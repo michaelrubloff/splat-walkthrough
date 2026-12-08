@@ -43,6 +43,8 @@ declare module "@project/phone.ts" {
     softwareGpu: boolean;
     spark: {
       update: (o: { scene: THREE.Scene; camera: THREE.Camera }) => Promise<unknown>;
+      sorting?: boolean;
+      sortDirty?: boolean;
       dispose?: () => void;
     };
     scene: THREE.Scene;

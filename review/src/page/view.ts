@@ -26,6 +26,7 @@ export type View = {
   drawLive: (frame: number, mode: Mode) => Promise<void>;
   drawExact: (frame: number, mode: Mode) => Promise<"exact" | "unsettled">;
   canvasPng: () => Promise<string>;
+  bench: (frames: number[], mode: Mode) => Promise<BenchResult>;
   canvasThumbJpeg: (targetWidth?: number) => Promise<string>;
   sortsPerSecond: () => number;
   sortError: () => string | null;
@@ -37,6 +38,22 @@ export type View = {
   canvas: HTMLCanvasElement;
   gl: string;
   softwareGpu: boolean;
+};
+
+/** Milliseconds per frame for each stage, measured back to back with no playback clock (see `View.bench`). */
+export type BenchResult = {
+  frames: number;
+  /** Drawing a frame with the last finished sort (what live playback does), GPU work included. */
+  drawMs: number;
+  /** One full Spark update for a new camera: splats generated, depths read back, sorted in the worker. */
+  sortMs: number;
+  /** A settled frame: sort for this camera, then draw (what a paused frame and a render do). */
+  exactMs: number;
+};
+
+const median = (xs: number[]): number => {
+  const s = [...xs].sort((a, b) => a - b);
+  return s.length === 0 ? 0 : s[Math.floor(s.length / 2)];
 };
 
 const yieldToPaint = (): Promise<void> =>
@@ -186,6 +203,55 @@ export const createView = async (
 
     canvasPng: (): Promise<string> =>
       enqueue(async () => engine.renderer.domElement.toDataURL("image/png")),
+
+    bench: (frames: number[], mode: Mode): Promise<BenchResult> =>
+      enqueue(async () => {
+        if (useBackgroundSort) await sortLoop.idle();
+        const gl = engine.renderer.getContext() as WebGL2RenderingContext;
+        const px = new Uint8Array(4);
+        // readPixels into client memory waits for the GPU, so each time includes the GPU work and not only the
+        // queued calls. Spark's own readback may leave a PIXEL_PACK buffer bound, which would turn this read into an
+        // error (and no wait), so unbind it for the read and put it back.
+        const gpuSync = (): void => {
+          const pack = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING) as WebGLBuffer | null;
+          if (pack) gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+          if (pack) gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack);
+        };
+        const prevSortTries = engine.sortTries;
+        const draw: number[] = [];
+        const sort: number[] = [];
+        const exact: number[] = [];
+        try {
+          for (const f of frames) {
+            const inp = frameInput(f);
+            gfx?.update(inp.frame / currentFilm.track.fps);
+            engine.sortTries = 0;
+            let t0 = performance.now();
+            await renderFrame(engine, inp, mode);
+            gpuSync();
+            draw.push(performance.now() - t0);
+            // camera is now at this frame: time one complete sort for it
+            t0 = performance.now();
+            for (let i = 0; i < 500; i++) {
+              engine.beforeSortUpdate?.(engine.spark);
+              await engine.spark.update({ scene: engine.scene, camera: engine.refCam });
+              if (!engine.spark.sorting && !engine.spark.sortDirty) break;
+              await new Promise((r) => setTimeout(r, 1));
+            }
+            sort.push(performance.now() - t0);
+            engine.sortTries = undefined;
+            t0 = performance.now();
+            await renderFrame(engine, frameInput(f + 1), mode);
+            gpuSync();
+            exact.push(performance.now() - t0);
+          }
+        } finally {
+          engine.sortTries = prevSortTries;
+        }
+        return { frames: frames.length, drawMs: median(draw), sortMs: median(sort), exactMs: median(exact) };
+      }),
 
     canvasThumbJpeg: (targetWidth = 320): Promise<string> =>
       enqueue(async () => {
