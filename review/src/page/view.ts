@@ -24,7 +24,7 @@ import { enginePathFor, type EnginePath } from "./enginePath.ts";
 import { createFrameRunner } from "./frameRunner.ts";
 import { rayOf, roomOf } from "./noteData.ts";
 import { createResizeQueue } from "./resizeQueue.ts";
-import { checkAllocation, createRadixResize } from "./radixResize.ts";
+import { checkAllocation, createRadixResize, useLiveLight } from "./radixResize.ts";
 import { createSortLoop } from "./sortLoop.ts";
 
 export type { BenchResult, RadixBenchResult, SparkBenchResult };
@@ -55,6 +55,7 @@ export type LiveTickResult = {
 
 export type View = {
   enginePath: EnginePath;
+  readonly liveLight?: boolean;
   backend?: "webgpu" | "webgl2";
   notices: string[];
   drawLive: (frame: number, mode: Mode) => Promise<void>;
@@ -116,6 +117,7 @@ const createRadixView = async (
   host: HTMLElement,
   film: FilmDoc,
   size: [number, number],
+  wantsLiveLight: (size: [number, number]) => boolean,
 ): Promise<View> => {
   const [width, height] = size;
   let currentFilm = film;
@@ -219,7 +221,7 @@ const createRadixView = async (
   let currentSize = size;
   let lastFrame = 0;
   let lastMode: Mode = "final";
-  const resizing = createRadixResize(engine, projectPhone.reviewOptics, queue, async doc => {
+  const resizing = createRadixResize(engine, projectPhone.reviewOptics, async doc => {
     const input = doc.track.frames[Math.min(lastFrame, doc.track.frames.length - 1)];
     if (!input) throw new Error("The film has no frames.");
     gfx?.update(input.frame / doc.track.fps);
@@ -227,19 +229,23 @@ const createRadixView = async (
   });
 
   let lastDrawMs = 0;
-  const drawFrame = (req: { frame: number; mode: Mode }) => enqueueOp(async () => {
+  type FrameRequest = { frame: number; mode: Mode };
+  const drawFrame = (req: FrameRequest, live: boolean) => enqueueOp(async () => {
     const inp = frameInput(req.frame);
-    gfx?.update(inp.frame / currentFilm.track.fps);
-    const t0 = performance.now();
-    await renderFrame(engine, inp, req.mode);
-    lastDrawMs = performance.now() - t0;
+    await resizing.draw(currentSize, currentFilm, live && wantsLiveLight(currentSize), async () => {
+      gfx?.update(inp.frame / currentFilm.track.fps);
+      const t0 = performance.now();
+      await renderFrame(engine, inp, req.mode);
+      lastDrawMs = performance.now() - t0;
+    });
     lastFrame = Math.max(0, Math.round(req.frame));
     lastMode = req.mode;
   });
-  const runner = createFrameRunner(drawFrame);
+  const runner = createFrameRunner((req: FrameRequest) => drawFrame(req, true));
 
   return {
     enginePath: "radix",
+    get liveLight() { return resizing.liveLight; },
     backend: engine.gpu.backend,
     notices,
 
@@ -254,8 +260,8 @@ const createRadixView = async (
 
     drawExact: async (frame: number, mode: Mode, checkSize = false): Promise<"exact" | "unsettled"> => {
       await runner.idle();
-      if (checkSize) await checkAllocation(engine, () => drawFrame({ frame, mode }));
-      else await drawFrame({ frame, mode });
+      if (checkSize) await checkAllocation(engine, () => drawFrame({ frame, mode }, false));
+      else await drawFrame({ frame, mode }, false);
       return "exact";
     },
 
@@ -305,7 +311,8 @@ const createRadixView = async (
 
     resize: !supportsRadixResize ? undefined : nextSize => {
       const next = pendingFilm;
-      return resizing.resize(nextSize, next, () => currentFilm, () => {
+      return enqueueOp(async () => {
+        await resizing.resize(nextSize, next, currentFilm, wantsLiveLight(nextSize));
         currentFilm = next;
         currentSize = nextSize;
       });
@@ -664,7 +671,10 @@ export const createView = async (
   host: HTMLElement,
   film: FilmDoc,
   size: [number, number],
-): Promise<View> =>
-  enginePathFor(projectPhone) === "radix"
-    ? createRadixView(host, film, size)
+  isPlaying: () => boolean,
+): Promise<View> => {
+  const path = enginePathFor(projectPhone);
+  return path === "radix"
+    ? createRadixView(host, film, size, px => useLiveLight(path, px, isPlaying()))
     : createSparkView(host, film, size);
+};

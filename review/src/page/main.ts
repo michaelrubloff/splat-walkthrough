@@ -366,6 +366,10 @@ const syncSwitches = (): void => {
   if (!switches) return;
   for (const button of windowButtons) {
     button.disabled = switches.disabled;
+    if (button.dataset.size === "4K") {
+      const label = view?.liveLight ? "4K \u00b7 live light" : "4K";
+      if (button.textContent !== label) button.textContent = label;
+    }
     if (button.id === "use-shape") {
       button.hidden = !switches.previewing;
     } else {
@@ -752,6 +756,9 @@ const formatTitleLine = (f: FilmDoc): string => {
 const updateHud = (): void => {
   const fpsNow = getFpsLive();
   state.fpsLive = fpsNow;
+  if (state.playing && view?.enginePath === "radix") {
+    state.exact = view.liveLight ? "live" : resolvedExactStatus("exact");
+  }
 
   if (elName && film) elName.textContent = formatTitleLine(film);
   if (elMove) elMove.textContent = "";
@@ -948,7 +955,8 @@ const runExactDraw = async (
 };
 
 const requestExact = (target: number): Promise<void> => {
-  if (library.active) return Promise.resolve();
+  // Opening Library pauses the clock. Finish a light-to-exact transition even if the canvas is hidden.
+  if (library.active && !view?.liveLight) return Promise.resolve();
   if (drawInFlight || swapWaitingForDraw) {
     return new Promise<void>((resolve, reject) => {
       if (pendingExact) {
@@ -982,7 +990,6 @@ const runRadixLiveTick = async (target: number, drawVer: number): Promise<void> 
       canvasFrame = target;
       canvasRenderVersion = drawVer;
       if (state.playing) {
-        state.exact = resolvedExactStatus("exact");
         updateHud();
       }
     } catch (err) {
@@ -1128,7 +1135,7 @@ const startPlay = (rewindIfEnded: boolean): void => {
   state.playing = ps.playing;
   state.frame = ps.frame;
   state.loop = ps.loop;
-  state.exact = ready.view.enginePath === "radix" ? resolvedExactStatus("exact") : "live";
+  state.exact = "live";
   lastAudioFrame = ps.frame;
   startAudio(ps.frame);
   updateHud();
@@ -1153,6 +1160,8 @@ const pausePlayback = async (): Promise<void> => {
   if (
     !drawInFlight &&
     !pendingExact &&
+    !ready.view.liveLight &&
+    !switches?.busy &&
     canvasFrame === ps.frame &&
     canvasRenderVersion === renderVersion &&
     state.exact === settledStatus
@@ -2014,7 +2023,7 @@ const renderEngineNotices = (notices: string[]): void => {
 
 const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | null, fromSaved: boolean): Promise<void> => {
   if (!elStage) throw new Error("page is missing the #stage element");
-  view = await createView(elStage, switches?.film ?? activeFilm, currentSize());
+  view = await createView(elStage, switches?.film ?? activeFilm, currentSize(), () => state.playing);
   canReloadViewInPlace = view.canReloadInPlace;
   state.gl = view.gl;
   softwareRenderer = isSoftwareRenderer(view);
