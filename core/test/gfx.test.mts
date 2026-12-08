@@ -39,6 +39,8 @@ const hook = registerHooks({
 });
 
 const THREE = await import("three/webgpu");
+const { SplatRenderer } = await import("@sparkjsdev/radix");
+await import("../src/phone.ts"); // Register the phone's projection.
 const { buildGfx, createBasicMaterial, createCutoutMaterial, createRouteMaterial, createTexMaterial, rawColor } =
   await import("../src/gfx.ts");
 const { createTickerMaterial, createTickerTextures, makeTicker } = await import("../src/gfxTicker.ts");
@@ -321,6 +323,18 @@ test("buildGfx builds label, route, and ticker items on a WebGPURenderer-shaped 
 });
 
 for (const language of ["WGSL", "GLSL"] as const) {
+  test(`phone splats premultiply encoded RGB into the half-float reference in ${language}`, { timeout: 5000 }, t => {
+    // Only build shaders. The projected arrays need empty textures for their layout.
+    const renderer = { backend: {}, initTexture() {} } as unknown as InstanceType<typeof THREE.WebGPURenderer>;
+    const splats = new SplatRenderer({ renderer, method: "splat-walkthrough-phone" });
+    t.after(() => splats.dispose());
+    const { fragmentShader } = buildShaders(language, splats);
+    assert.match(fragmentShader, /dot\( vSplat_uv, vSplat_uv \)/);
+    assert.equal(fragmentShader.match(/\bdiscard;/g)?.length, 2); // radius cutoff and minAlpha
+    assert.match(fragmentShader, /vSplatRgb \* /);
+    assert.doesNotMatch(fragmentShader, /0\.04045/); // sRGBTransferEOTF breakpoint
+  });
+
   test(`route ribbon node material builds cleanly to ${language} with no color-space conversion`, { timeout: 30_000 }, () => {
     const { material } = createRouteMaterial({
       every: 1.6,

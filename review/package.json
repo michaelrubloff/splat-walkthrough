@@ -7,7 +7,7 @@
     "node": "^22.18.0 || >=24"
   },
   "dependencies": {
-    "@sparkjsdev/radix": "file:vendor/radix/sparkjsdev-radix-0.0.1-86e8b40.tgz",
+    "@sparkjsdev/radix": "file:vendor/radix/sparkjsdev-radix-0.0.1-f8a3c62.tgz",
     "@sparkjsdev/spark": "2.4.0",
     "esbuild": "0.28.2",
     "three": "0.187.0",
