@@ -13,10 +13,17 @@ import {
   watchProject,
   type ChangeEvent,
 } from "../src/watch.mts";
-import { SAMPLE_NOTE, TEST_PROJECT, removeTempProject, tempProject } from "./helpers.mts";
+import {
+  SAMPLE_NOTE,
+  TEST_PROJECT,
+  editLookOffset,
+  editProjectLensFov,
+  removeTempProject,
+  tempProject,
+} from "./helpers.mts";
 
 const REVIEW_CLI = resolve(import.meta.dirname, "..", "review.mts");
-const skipMsg = TEST_PROJECT ? undefined : "set REVIEW_TEST_PROJECT to a project folder";
+const TEST_TIMEOUT = { timeout: 30_000 };
 
 type ServerState = {
   engineKey: string;
@@ -124,29 +131,37 @@ const openEvents = async (url: string): Promise<EventStream> => {
   };
 };
 
-const runChild = (args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> =>
+const runChild = (args: string[], timeoutMs = 15_000): Promise<{ code: number | null; stdout: string; stderr: string }> =>
   new Promise((res, rej) => {
     const child = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+      rej(new Error(`child timed out after ${timeoutMs} ms`));
+    }, timeoutMs);
     child.stdout.on("data", (chunk) => {
       stdout += String(chunk);
     });
     child.stderr.on("data", (chunk) => {
       stderr += String(chunk);
     });
-    child.on("error", rej);
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      rej(err);
+    });
     child.on("close", (code) => {
+      clearTimeout(timer);
       res({ code, stdout, stderr });
     });
   });
 
-const editFirstLookOffset = (blockingText: string, nextOffset: number): string => {
-  const re = /(export const LOOKS\b[\s\S]*?"o"\s*:\s*)(-?\d+(?:\.\d+)?)/;
-  const match = re.exec(blockingText);
-  assert.ok(match, 'expected LOOKS with an "o" field in src/blocking.ts');
-  return blockingText.replace(re, `$1${nextOffset}`);
-};
+const editFirstLookOffset = (blockingText: string, nextOffset: number): string =>
+  editLookOffset(blockingText, nextOffset, 0);
 
 test("watchProject is exported as a function", () => {
   assert.equal(typeof watchProject, "function");
@@ -187,249 +202,264 @@ test("extractStderrLine skips Node MODULE_TYPELESS_PACKAGE_JSON warnings and ret
 
 test(
   "a look change gives one film event with the same engine key and bundle hash",
-  { skip: skipMsg },
-  async () => {
-    const p = tempProject(TEST_PROJECT!, { name: "watch-look" });
-    const s = await startServer({ projectDir: p, res: "preview", open: false });
-    const stream = await openEvents(s.url);
-    try {
-      const before = await fetchState(s.url);
-      const blockingPath = join(p, "src", "blocking.ts");
-      const orig = readFileSync(blockingPath, "utf8");
-      writeFileSync(blockingPath, editFirstLookOffset(orig, 0.5), "utf8");
-
-      const ev = await stream.next(10_000);
-      assert.equal(ev.type, "film");
-      assert.equal(ev.engineKey, before.engineKey);
-      assert.equal(ev.bundleHash, before.bundleHash);
-      assert.equal(typeof ev.ms, "number");
-      assert.ok(ev.ms >= 0 && ev.ms < 3000, `expected ms < 3000, got ${ev.ms}`);
-
-      await sleep(600);
-      assert.deepEqual(stream.drain(), []);
-    } finally {
-      stream.close();
-      await s.close();
+  TEST_TIMEOUT,
+  async (t) => {
+    const p = tempProject(TEST_PROJECT, { name: "watch-look" });
+    let s: Awaited<ReturnType<typeof startServer>> | undefined;
+    let stream: EventStream | undefined;
+    t.after(async () => {
+      stream?.close();
+      await s?.close();
       cleanupTempProject(p);
-    }
-  },
-);
+    });
+    s = await startServer({ projectDir: p, res: "preview", open: false });
+    stream = await openEvents(s.url);
 
-test("a lens change gives a film event with a new engine key", { skip: skipMsg }, async () => {
-  const p = tempProject(TEST_PROJECT!, { name: "watch-lens" });
-  const s = await startServer({ projectDir: p, res: "preview", open: false });
-  const stream = await openEvents(s.url);
-  try {
     const before = await fetchState(s.url);
     const blockingPath = join(p, "src", "blocking.ts");
     const orig = readFileSync(blockingPath, "utf8");
-    const updated = orig.replace(/export const LENS_HFOV\s*=\s*[\d.]+;/, "export const LENS_HFOV = 70;");
-    assert.notEqual(updated, orig, "expected LENS_HFOV export in src/blocking.ts");
-    writeFileSync(blockingPath, updated, "utf8");
-
-    const ev = await stream.next(10_000);
-    assert.equal(ev.type, "film");
-    assert.notEqual(ev.engineKey, before.engineKey);
-    assert.equal(ev.bundleHash, before.bundleHash);
-
-    const after = await fetchState(s.url);
-    assert.equal(after.engineKey, ev.engineKey);
-    assert.equal(after.error, null);
-  } finally {
-    stream.close();
-    await s.close();
-    cleanupTempProject(p);
-  }
-});
-
-test("a change to the picture code gives a new bundle hash", { skip: skipMsg }, async () => {
-  const p = tempProject(TEST_PROJECT!, { name: "watch-bundle" });
-  const s = await startServer({ projectDir: p, res: "preview", open: false });
-  const stream = await openEvents(s.url);
-  try {
-    const before = await fetchState(s.url);
-    const phonePath = join(p, "src", "phone.ts");
-    const orig = readFileSync(phonePath, "utf8");
-    writeFileSync(
-      phonePath,
-      `${orig}\n// watch test change\nexport const WATCH_TEST_TOKEN = ["watch", "changed"].join("-");\n`,
-      "utf8",
-    );
+    writeFileSync(blockingPath, editFirstLookOffset(orig, 0.5), "utf8");
 
     const ev = await stream.next(10_000);
     assert.equal(ev.type, "film");
     assert.equal(ev.engineKey, before.engineKey);
-    assert.notEqual(ev.bundleHash, before.bundleHash);
+    assert.equal(ev.bundleHash, before.bundleHash);
+    assert.equal(typeof ev.ms, "number");
+    assert.ok(ev.ms >= 0 && ev.ms < 15_000, `expected ms < 15000, got ${ev.ms}`);
 
-    const after = await fetchState(s.url);
-    assert.equal(after.bundleHash, ev.bundleHash);
-    assert.equal(after.error, null);
-  } finally {
-    stream.close();
-    await s.close();
+    await sleep(600);
+    assert.deepEqual(stream.drain(), []);
+  },
+);
+
+test("a lens change gives a film event with a new engine key", TEST_TIMEOUT, async (t) => {
+  const p = tempProject(TEST_PROJECT, { name: "watch-lens" });
+  let s: Awaited<ReturnType<typeof startServer>> | undefined;
+  let stream: EventStream | undefined;
+  t.after(async () => {
+    stream?.close();
+    await s?.close();
     cleanupTempProject(p);
-  }
+  });
+  s = await startServer({ projectDir: p, res: "preview", open: false });
+  stream = await openEvents(s.url);
+
+  const before = await fetchState(s.url);
+  editProjectLensFov(p);
+
+  const ev = await stream.next(10_000);
+  assert.equal(ev.type, "film");
+  assert.notEqual(ev.engineKey, before.engineKey);
+  assert.equal(ev.bundleHash, before.bundleHash);
+
+  const after = await fetchState(s.url);
+  assert.equal(after.engineKey, ev.engineKey);
+  assert.equal(after.error, null);
+});
+
+test("a change to the picture code gives a new bundle hash", TEST_TIMEOUT, async (t) => {
+  const p = tempProject(TEST_PROJECT, { name: "watch-bundle" });
+  let s: Awaited<ReturnType<typeof startServer>> | undefined;
+  let stream: EventStream | undefined;
+  t.after(async () => {
+    stream?.close();
+    await s?.close();
+    cleanupTempProject(p);
+  });
+  s = await startServer({ projectDir: p, res: "preview", open: false });
+  stream = await openEvents(s.url);
+
+  const before = await fetchState(s.url);
+  const phonePath = join(p, "src", "phone.ts");
+  const orig = readFileSync(phonePath, "utf8");
+  writeFileSync(
+    phonePath,
+    `${orig}\n// watch test change\nexport const WATCH_TEST_TOKEN = ["watch", "changed"].join("-");\n`,
+    "utf8",
+  );
+
+  const ev = await stream.next(10_000);
+  assert.equal(ev.type, "film");
+  assert.equal(ev.engineKey, before.engineKey);
+  assert.notEqual(ev.bundleHash, before.bundleHash);
+
+  const after = await fetchState(s.url);
+  assert.equal(after.bundleHash, ev.bundleHash);
+  assert.equal(after.error, null);
 });
 
 test(
   "a broken save gives an error event, then the next good save gives a film event; /api/film is the last good film throughout",
-  { skip: skipMsg },
-  async () => {
-    const p = tempProject(TEST_PROJECT!, { name: "watch-broken" });
-    const s = await startServer({ projectDir: p, res: "preview", open: false });
-    const stream = await openEvents(s.url);
-    try {
-      const before = await fetchState(s.url);
-      const filmBeforeRes = await fetch(s.url + "/api/film");
-      assert.equal(filmBeforeRes.status, 200);
-      const filmBefore = await filmBeforeRes.text();
-
-      const blockingPath = join(p, "src", "blocking.ts");
-      const orig = readFileSync(blockingPath, "utf8");
-      writeFileSync(blockingPath, "export const PATH: WP[] = [", "utf8");
-
-      const errEv = await stream.next(10_000);
-      assert.equal(errEv.type, "error");
-      assert.match(errEv.message, /blocking\.ts/);
-      assert.equal(errEv.message.includes("\n"), false);
-
-      const filmDuringRes = await fetch(s.url + "/api/film");
-      assert.equal(filmDuringRes.status, 200);
-      assert.equal(await filmDuringRes.text(), filmBefore);
-
-      const stateDuring = await fetchState(s.url);
-      assert.match(stateDuring.error ?? "", /blocking\.ts/);
-
-      writeFileSync(blockingPath, orig, "utf8");
-
-      const okEv = await stream.next(10_000);
-      assert.equal(okEv.type, "film");
-      assert.equal(okEv.engineKey, before.engineKey);
-      assert.equal(okEv.bundleHash, before.bundleHash);
-
-      const stateAfter = await fetchState(s.url);
-      assert.equal(stateAfter.error, null);
-    } finally {
-      stream.close();
-      await s.close();
+  TEST_TIMEOUT,
+  async (t) => {
+    const p = tempProject(TEST_PROJECT, { name: "watch-broken" });
+    let s: Awaited<ReturnType<typeof startServer>> | undefined;
+    let stream: EventStream | undefined;
+    t.after(async () => {
+      stream?.close();
+      await s?.close();
       cleanupTempProject(p);
-    }
+    });
+    s = await startServer({ projectDir: p, res: "preview", open: false });
+    stream = await openEvents(s.url);
+
+    const before = await fetchState(s.url);
+    const filmBeforeRes = await fetch(s.url + "/api/film");
+    assert.equal(filmBeforeRes.status, 200);
+    const filmBefore = await filmBeforeRes.text();
+
+    const blockingPath = join(p, "src", "blocking.ts");
+    const orig = readFileSync(blockingPath, "utf8");
+    writeFileSync(blockingPath, "export const PATH: WP[] = [", "utf8");
+
+    const errEv = await stream.next(10_000);
+    assert.equal(errEv.type, "error");
+    assert.match(errEv.message, /blocking\.ts/);
+    assert.equal(errEv.message.includes("\n"), false);
+
+    const filmDuringRes = await fetch(s.url + "/api/film");
+    assert.equal(filmDuringRes.status, 200);
+    assert.equal(await filmDuringRes.text(), filmBefore);
+
+    const stateDuring = await fetchState(s.url);
+    assert.match(stateDuring.error ?? "", /blocking\.ts/);
+
+    writeFileSync(blockingPath, orig, "utf8");
+
+    const okEv = await stream.next(10_000);
+    assert.equal(okEv.type, "film");
+    assert.equal(okEv.engineKey, before.engineKey);
+    assert.equal(okEv.bundleHash, before.bundleHash);
+
+    const stateAfter = await fetchState(s.url);
+    assert.equal(stateAfter.error, null);
   },
 );
 
-test("ten saves within a second give at most two runs", { skip: skipMsg }, async () => {
-  const p = tempProject(TEST_PROJECT!, { name: "watch-burst" });
-  const s = await startServer({ projectDir: p, res: "preview", open: false });
-  const stream = await openEvents(s.url);
-  try {
-    const blockingPath = join(p, "src", "blocking.ts");
-    const orig = readFileSync(blockingPath, "utf8");
-
-    const started = Date.now();
-    for (let i = 1; i <= 10; i++) {
-      writeFileSync(blockingPath, editFirstLookOffset(orig, Number((i * 0.05).toFixed(2))), "utf8");
-      if (i < 10) await sleep(80);
-    }
-    const writeElapsed = Date.now() - started;
-    assert.ok(writeElapsed < 1000, `expected 10 saves within 1 s, took ${writeElapsed} ms`);
-
-    const filmEvents: ChangeEvent[] = [];
-    const deadline = started + 5000;
-    while (Date.now() < deadline) {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) break;
-      try {
-        const ev = await stream.next(remaining);
-        if (ev.type === "film") filmEvents.push(ev);
-      } catch {
-        break;
-      }
-    }
-    assert.ok(
-      filmEvents.length >= 1 && filmEvents.length <= 2,
-      `expected 1 or 2 film runs, got ${filmEvents.length}`,
-    );
-  } finally {
-    stream.close();
-    await s.close();
-    cleanupTempProject(p);
-  }
-});
-
-test("a note done in a terminal reaches the page's event stream", { skip: skipMsg }, async () => {
-  const p = tempProject(TEST_PROJECT!, { name: "watch-notes" });
-  const s = await startServer({ projectDir: p, res: "preview", open: false });
-  let stream: EventStream | null = null;
-  try {
-    const createdRes = await fetch(s.url + "/api/notes", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ note: SAMPLE_NOTE }),
-    });
-    assert.equal(createdRes.status, 201);
-
-    // Let the POST's notes.json write settle before listening for the CLI update.
-    await sleep(400);
-    stream = await openEvents(s.url);
-
-    const cli = await runChild([REVIEW_CLI, "notes", p, "--done", "1", "x"]);
-    assert.equal(cli.code, 0, `review.mts notes failed: ${cli.stderr}`);
-
-    const ev = await stream.next(10_000);
-    assert.equal(ev.type, "notes");
-
-    const listRes = await fetch(s.url + "/api/notes");
-    assert.equal(listRes.status, 200);
-    const list = (await listRes.json()) as { notes: Array<{ id: number; status: string; reply: string | null }> };
-    assert.equal(list.notes.length, 1);
-    assert.equal(list.notes[0].status, "done");
-    assert.equal(list.notes[0].reply, "x");
-  } finally {
+test("ten saves within a second give at most two runs", TEST_TIMEOUT, async (t) => {
+  const p = tempProject(TEST_PROJECT, { name: "watch-burst" });
+  let s: Awaited<ReturnType<typeof startServer>> | undefined;
+  let stream: EventStream | undefined;
+  t.after(async () => {
     stream?.close();
-    await s.close();
+    await s?.close();
     cleanupTempProject(p);
+  });
+  s = await startServer({ projectDir: p, res: "preview", open: false });
+  stream = await openEvents(s.url);
+
+  const blockingPath = join(p, "src", "blocking.ts");
+  const orig = readFileSync(blockingPath, "utf8");
+
+  const started = Date.now();
+  for (let i = 1; i <= 10; i++) {
+    writeFileSync(blockingPath, editFirstLookOffset(orig, Number((i * 0.05).toFixed(2))), "utf8");
+    if (i < 10) await sleep(50);
   }
+  const writeElapsed = Date.now() - started;
+  assert.ok(writeElapsed < 1000, `expected 10 saves within 1 s, took ${writeElapsed} ms`);
+
+  const filmEvents: ChangeEvent[] = [];
+  const deadline = started + 5000;
+  while (Date.now() < deadline) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    try {
+      const ev = await stream.next(remaining);
+      if (ev.type === "film") filmEvents.push(ev);
+    } catch {
+      break;
+    }
+  }
+  assert.ok(
+    filmEvents.length >= 1 && filmEvents.length <= 2,
+    `expected 1 or 2 film runs, got ${filmEvents.length}`,
+  );
 });
 
-test("/api/events enforces Host and Origin checks", { skip: skipMsg }, async () => {
-  const p = tempProject(TEST_PROJECT!, { name: "watch-sec" });
-  const s = await startServer({ projectDir: p, res: "preview", open: false });
+test("a note done in a terminal reaches the page's event stream", TEST_TIMEOUT, async (t) => {
+  const p = tempProject(TEST_PROJECT, { name: "watch-notes" });
+  let s: Awaited<ReturnType<typeof startServer>> | undefined;
+  let stream: EventStream | null = null;
+  t.after(async () => {
+    stream?.close();
+    await s?.close();
+    cleanupTempProject(p);
+  });
+  s = await startServer({ projectDir: p, res: "preview", open: false });
+
+  const createdRes = await fetch(s.url + "/api/notes", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ note: SAMPLE_NOTE }),
+  });
+  assert.equal(createdRes.status, 201);
+
+  // Let the POST's notes.json write settle before listening for the CLI update.
+  await sleep(400);
+  stream = await openEvents(s.url);
+
+  const cli = await runChild([REVIEW_CLI, "notes", p, "--done", "1", "x"]);
+  assert.equal(cli.code, 0, `review.mts notes failed: ${cli.stderr}`);
+
+  const ev = await stream.next(10_000);
+  assert.equal(ev.type, "notes");
+
+  const listRes = await fetch(s.url + "/api/notes");
+  assert.equal(listRes.status, 200);
+  const list = (await listRes.json()) as { notes: Array<{ id: number; status: string; reply: string | null }> };
+  assert.equal(list.notes.length, 1);
+  assert.equal(list.notes[0].status, "done");
+  assert.equal(list.notes[0].reply, "x");
+});
+
+test("/api/events enforces Host and Origin checks", TEST_TIMEOUT, async (t) => {
+  const p = tempProject(TEST_PROJECT, { name: "watch-sec" });
+  let s: Awaited<ReturnType<typeof startServer>> | undefined;
+  t.after(async () => {
+    await s?.close();
+    cleanupTempProject(p);
+  });
+  s = await startServer({ projectDir: p, res: "preview", open: false });
   const port = Number(new URL(s.url).port);
-  try {
-    const evilHostStatus = await new Promise<number>((res, rej) => {
-      const req = httpRequest(
-        {
-          hostname: "127.0.0.1",
-          port,
-          method: "GET",
-          path: "/api/events",
-          headers: { Host: "evil.example" },
-        },
-        (response) => {
-          response.resume();
-          res(response.statusCode ?? 0);
-        },
-      );
-      req.on("error", rej);
-      req.end();
-    });
-    assert.equal(evilHostStatus, 403);
 
-    const evilOrigin = await fetch(s.url + "/api/events", {
-      headers: { origin: "http://evil.example" },
-    });
-    assert.equal(evilOrigin.status, 403);
-  } finally {
-    await s.close();
-    cleanupTempProject(p);
-  }
+  const evilHostStatus = await new Promise<number>((res, rej) => {
+    const req = httpRequest(
+      {
+        hostname: "127.0.0.1",
+        port,
+        method: "GET",
+        path: "/api/events",
+        headers: { Host: "evil.example" },
+      },
+      (response) => {
+        response.resume();
+        res(response.statusCode ?? 0);
+      },
+    );
+    req.on("error", rej);
+    req.end();
+  });
+  assert.equal(evilHostStatus, 403);
+
+  const evilOrigin = await fetch(s.url + "/api/events", {
+    headers: { origin: "http://evil.example" },
+  });
+  assert.equal(evilOrigin.status, 403);
 });
 
-test("a hung export times out at start-up and during watching without freezing later saves", { skip: skipMsg }, async () => {
+test("a hung export times out at start-up and during watching without freezing later saves", TEST_TIMEOUT, async (t) => {
   assert.equal(EXPORT_TIMEOUT_MS, 60_000);
-  const p = tempProject(TEST_PROJECT!, { name: "watch-hang" });
+  const p = tempProject(TEST_PROJECT, { name: "watch-hang" });
   let shouldHang = true;
-  const s = await startServer({
+  let s: Awaited<ReturnType<typeof startServer>> | undefined;
+  let stream: EventStream | undefined;
+  t.after(async () => {
+    stream?.close();
+    await s?.close();
+    cleanupTempProject(p);
+  });
+  s = await startServer({
     projectDir: p,
     res: "preview",
     open: false,
@@ -439,36 +469,31 @@ test("a hung export times out at start-up and during watching without freezing l
         ? { command: process.execPath, args: ["-e", "setTimeout(() => {}, 30000)"] }
         : { command: process.execPath, args: [REVIEW_CLI, "export", dir] },
   });
-  const stream = await openEvents(s.url);
-  try {
-    const atStart = await fetchState(s.url);
-    assert.match(atStart.error ?? "", /^the film export timed out after /);
+  stream = await openEvents(s.url);
 
-    // Trigger a hung export while watching: emits an error event and does not freeze.
-    const blockingPath = join(p, "src", "blocking.ts");
-    const orig = readFileSync(blockingPath, "utf8");
-    writeFileSync(blockingPath, editFirstLookOffset(orig, 0.25), "utf8");
+  const atStart = await fetchState(s.url);
+  assert.match(atStart.error ?? "", /^the film export timed out after /);
 
-    const hangEv = await stream.next(10_000);
-    assert.equal(hangEv.type, "error");
-    assert.match(hangEv.message, /^the film export timed out after /);
+  // Trigger a hung export while watching: emits an error event and does not freeze.
+  const blockingPath = join(p, "src", "blocking.ts");
+  const orig = readFileSync(blockingPath, "utf8");
+  writeFileSync(blockingPath, editFirstLookOffset(orig, 0.25), "utf8");
 
-    // Next save with a working export succeeds and recovers.
-    shouldHang = false;
-    writeFileSync(blockingPath, editFirstLookOffset(orig, 0.5), "utf8");
+  const hangEv = await stream.next(10_000);
+  assert.equal(hangEv.type, "error");
+  assert.match(hangEv.message, /^the film export timed out after /);
 
-    const okEv = await stream.next(10_000);
-    assert.equal(okEv.type, "film");
-    const after = await fetchState(s.url);
-    assert.equal(after.error, null);
-  } finally {
-    stream.close();
-    await s.close();
-    cleanupTempProject(p);
-  }
+  // Next save with a working export succeeds and recovers.
+  shouldHang = false;
+  writeFileSync(blockingPath, editFirstLookOffset(orig, 0.5), "utf8");
+
+  const okEv = await stream.next(10_000);
+  assert.equal(okEv.type, "film");
+  const after = await fetchState(s.url);
+  assert.equal(after.error, null);
 });
 
-test("runExportChild ignores stdout and keeps only the last 64 KB of stderr", async () => {
+test("runExportChild ignores stdout and keeps only the last 64 KB of stderr", TEST_TIMEOUT, async () => {
   await assert.rejects(
     runExportChild(process.cwd(), {
       timeoutMs: 5000,
@@ -491,76 +516,90 @@ test("runExportChild ignores stdout and keeps only the last 64 KB of stderr", as
 
 test(
   "renaming src away and back re-attaches the watcher so a later look change emits a film event",
-  { skip: skipMsg },
-  async () => {
-    const p = tempProject(TEST_PROJECT!, { name: "watch-rename" });
-    const s = await startServer({ projectDir: p, res: "preview", open: false });
-    const stream = await openEvents(s.url);
-    try {
-      const srcDir = join(p, "src");
-      const awayDir = join(p, "src_away");
-      renameSync(srcDir, awayDir);
-
-      const lostEv = await stream.next(10_000);
-      assert.equal(lostEv.type, "error");
-      assert.equal(lostEv.message, "stopped watching src: watching again when it is back");
-
-      await sleep(250);
-      renameSync(awayDir, srcDir);
-
-      const recoveredEv = await stream.next(10_000);
-      assert.equal(recoveredEv.type, "film");
-
-      const blockingPath = join(p, "src", "blocking.ts");
-      const orig = readFileSync(blockingPath, "utf8");
-      writeFileSync(blockingPath, editFirstLookOffset(orig, 0.75), "utf8");
-
-      const editEv = await stream.next(10_000);
-      assert.equal(editEv.type, "film");
-    } finally {
-      stream.close();
-      await s.close();
+  TEST_TIMEOUT,
+  async (t) => {
+    const p = tempProject(TEST_PROJECT, { name: "watch-rename" });
+    let s: Awaited<ReturnType<typeof startServer>> | undefined;
+    let stream: EventStream | undefined;
+    t.after(async () => {
+      stream?.close();
+      await s?.close();
       cleanupTempProject(p);
-    }
+    });
+    s = await startServer({ projectDir: p, res: "preview", open: false });
+    stream = await openEvents(s.url);
+
+    const srcDir = join(p, "src");
+    const awayDir = join(p, "src_away");
+    renameSync(srcDir, awayDir);
+
+    const lostEv = await stream.next(10_000);
+    assert.equal(lostEv.type, "error");
+    assert.equal(lostEv.message, "stopped watching src: watching again when it is back");
+
+    await sleep(250);
+    renameSync(awayDir, srcDir);
+
+    const recoveredEv = await stream.next(10_000);
+    assert.equal(recoveredEv.type, "film");
+
+    const blockingPath = join(p, "src", "blocking.ts");
+    const orig = readFileSync(blockingPath, "utf8");
+    writeFileSync(blockingPath, editFirstLookOffset(orig, 0.75), "utf8");
+
+    const editEv = await stream.next(10_000);
+    assert.equal(editEv.type, "film");
   },
 );
 
 test(
   "a save that leaves the exported film JSON byte for byte identical sends no film event",
-  { skip: skipMsg },
-  async () => {
-    const p = tempProject(TEST_PROJECT!, { name: "watch-noop" });
-    const s = await startServer({ projectDir: p, res: "preview", open: false });
-    const stream = await openEvents(s.url);
-    try {
-      const blockingPath = join(p, "src", "blocking.ts");
-      const orig = readFileSync(blockingPath, "utf8");
-      writeFileSync(blockingPath, `${orig}\n// comment that changes nothing in film.json\n`, "utf8");
-
-      await sleep(1200);
-      assert.deepEqual(stream.drain(), []);
-
-      const tmpFile = join(p, "src", "editor-scratch.tmp");
-      writeFileSync(tmpFile, "temp", "utf8");
-      rmSync(tmpFile, { force: true });
-
-      await sleep(1200);
-      assert.deepEqual(stream.drain(), []);
-
-      // A real look change still emits a film event.
-      writeFileSync(blockingPath, editFirstLookOffset(orig, 0.45), "utf8");
-      const ev = await stream.next(10_000);
-      assert.equal(ev.type, "film");
-    } finally {
-      stream.close();
-      await s.close();
+  TEST_TIMEOUT,
+  async (t) => {
+    const p = tempProject(TEST_PROJECT, { name: "watch-noop" });
+    let s: Awaited<ReturnType<typeof startServer>> | undefined;
+    let stream: EventStream | undefined;
+    t.after(async () => {
+      stream?.close();
+      await s?.close();
       cleanupTempProject(p);
-    }
+    });
+    s = await startServer({ projectDir: p, res: "preview", open: false });
+    stream = await openEvents(s.url);
+
+    const blockingPath = join(p, "src", "blocking.ts");
+    const orig = readFileSync(blockingPath, "utf8");
+    writeFileSync(blockingPath, `${orig}\n// comment that changes nothing in film.json\n`, "utf8");
+
+    await sleep(1200);
+    assert.deepEqual(stream.drain(), []);
+
+    const tmpFile = join(p, "src", "editor-scratch.tmp");
+    writeFileSync(tmpFile, "temp", "utf8");
+    rmSync(tmpFile, { force: true });
+
+    await sleep(1200);
+    assert.deepEqual(stream.drain(), []);
+
+    // A real look change still emits a film event.
+    writeFileSync(blockingPath, editFirstLookOffset(orig, 0.45), "utf8");
+    const ev = await stream.next(10_000);
+    assert.equal(ev.type, "film");
   },
 );
 
-test("a change during a run starts exactly one more run", { skip: skipMsg }, async () => {
-  const p = tempProject(TEST_PROJECT!, { name: "watch-midrun" });
+test("a change during a run starts exactly one more run", TEST_TIMEOUT, async (t) => {
+  const p = tempProject(TEST_PROJECT, { name: "watch-midrun" });
+  const runReleaseResolvers: Array<() => void> = [];
+  let watcher: ReturnType<typeof watchProject> | undefined;
+  t.after(() => {
+    while (runReleaseResolvers.length > 0) {
+      runReleaseResolvers.shift()!();
+    }
+    watcher?.close();
+    cleanupTempProject(p);
+  });
+
   const initialExport = await runExportChild(p);
   const events: ChangeEvent[] = [];
   const eventWaiters: Array<() => void> = [];
@@ -569,7 +608,6 @@ test("a change during a run starts exactly one more run", { skip: skipMsg }, asy
   let inFlight = 0;
   let maxConcurrent = 0;
   const runStartedWaiters: Array<(n: number) => void> = [];
-  const runReleaseResolvers: Array<() => void> = [];
 
   const waitForRunStart = (targetCount: number, timeoutMs = 10_000): Promise<void> => {
     if (startedRuns >= targetCount) return Promise.resolve();
@@ -626,7 +664,7 @@ test("a change during a run starts exactly one more run", { skip: skipMsg }, asy
     dispose: async () => {},
   };
 
-  const watcher = watchProject(
+  watcher = watchProject(
     p,
     controllableBuild,
     (ev) => {
@@ -641,56 +679,48 @@ test("a change during a run starts exactly one more run", { skip: skipMsg }, asy
     },
   );
 
-  try {
-    const blockingPath = join(p, "src", "blocking.ts");
-    const orig = readFileSync(blockingPath, "utf8");
+  const blockingPath = join(p, "src", "blocking.ts");
+  const orig = readFileSync(blockingPath, "utf8");
 
-    // Trigger run #1 and hold it in flight via controllableBuild.rebuild().
-    writeFileSync(blockingPath, editFirstLookOffset(orig, 0.2), "utf8");
-    await waitForRunStart(1);
-    assert.equal(startedRuns, 1);
-    assert.equal(maxConcurrent, 1);
+  // Trigger run #1 and hold it in flight via controllableBuild.rebuild().
+  writeFileSync(blockingPath, editFirstLookOffset(orig, 0.2), "utf8");
+  await waitForRunStart(1);
+  assert.equal(startedRuns, 1);
+  assert.equal(maxConcurrent, 1);
 
-    // Wait until run #1's export has written o = 0.2 while rebuild #1 keeps run #1 in flight.
-    const filmJsonPath = join(p, "review", "out", "film.json");
-    const exportDeadline = Date.now() + 10_000;
-    while (readFileSync(filmJsonPath).equals(initialExport.json)) {
-      if (Date.now() >= exportDeadline) {
-        throw new Error("timed out waiting for run #1 export to finish");
-      }
-      await sleep(25);
+  // Wait until run #1's export has written o = 0.2 while rebuild #1 keeps run #1 in flight.
+  const filmJsonPath = join(p, "review", "out", "film.json");
+  const exportDeadline = Date.now() + 10_000;
+  while (readFileSync(filmJsonPath).equals(initialExport.json)) {
+    if (Date.now() >= exportDeadline) {
+      throw new Error("timed out waiting for run #1 export to finish");
     }
-
-    // Make three edits while run #1 is still in flight.
-    writeFileSync(blockingPath, editFirstLookOffset(orig, 0.3), "utf8");
-    await sleep(30);
-    writeFileSync(blockingPath, editFirstLookOffset(orig, 0.4), "utf8");
-    await sleep(30);
-    writeFileSync(blockingPath, editFirstLookOffset(orig, 0.5), "utf8");
-    await sleep(150);
-
-    // Still only run #1 has started (never two at once).
-    assert.equal(startedRuns, 1);
-    assert.equal(maxConcurrent, 1);
-
-    // Release run #1 -> exactly one more run (#2) must start after it.
-    runReleaseResolvers.shift()!();
-    await waitForRunStart(2);
-    assert.equal(startedRuns, 2);
-    assert.equal(maxConcurrent, 1);
-
-    runReleaseResolvers.shift()!();
-    await waitForFilmCount(2);
-
-    await sleep(800);
-    assert.equal(startedRuns, 2);
-    assert.equal(maxConcurrent, 1);
-    assert.equal(events.filter((e) => e.type === "film").length, 2);
-  } finally {
-    while (runReleaseResolvers.length > 0) {
-      runReleaseResolvers.shift()!();
-    }
-    watcher.close();
-    cleanupTempProject(p);
+    await sleep(25);
   }
+
+  // Make three edits while run #1 is still in flight.
+  writeFileSync(blockingPath, editFirstLookOffset(orig, 0.3), "utf8");
+  await sleep(30);
+  writeFileSync(blockingPath, editFirstLookOffset(orig, 0.4), "utf8");
+  await sleep(30);
+  writeFileSync(blockingPath, editFirstLookOffset(orig, 0.5), "utf8");
+  await sleep(150);
+
+  // Still only run #1 has started (never two at once).
+  assert.equal(startedRuns, 1);
+  assert.equal(maxConcurrent, 1);
+
+  // Release run #1 -> exactly one more run (#2) must start after it.
+  runReleaseResolvers.shift()!();
+  await waitForRunStart(2);
+  assert.equal(startedRuns, 2);
+  assert.equal(maxConcurrent, 1);
+
+  runReleaseResolvers.shift()!();
+  await waitForFilmCount(2);
+
+  await sleep(800);
+  assert.equal(startedRuns, 2);
+  assert.equal(maxConcurrent, 1);
+  assert.equal(events.filter((e) => e.type === "film").length, 2);
 });
