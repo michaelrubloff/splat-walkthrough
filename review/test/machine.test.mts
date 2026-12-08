@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   getMachineFacts,
   parseMacDisplaysOutput,
@@ -158,4 +161,24 @@ test("getMachineFacts collects NVIDIA, macOS unified, and unknown/timeout fallba
     exec: async () => "6200\n",
   });
   assert.equal(macSample, null);
+});
+
+test("getMachineFacts timeout keeps the event loop alive until the fallback resolves", { timeout: 15_000 }, () => {
+  const machineUrl = pathToFileURL(resolve(import.meta.dirname, "..", "src", "machine.mts")).href;
+  const script = [
+    `import { getMachineFacts } from ${JSON.stringify(machineUrl)};`,
+    `const facts = await getMachineFacts(".", {`,
+    `  platform: "linux",`,
+    `  timeoutMs: 40,`,
+    `  exec: () => new Promise(() => {}),`,
+    `  statfsFreeBytes: async () => null,`,
+    `});`,
+    `console.log(JSON.stringify({ source: facts.gpu.source }));`,
+  ].join("\n");
+  const res = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  assert.equal(res.status, 0, `child failed (status ${res.status}):\n${res.stderr}\n${res.stdout}`);
+  assert.deepEqual(JSON.parse(res.stdout.trim()), { source: "unknown" });
 });
