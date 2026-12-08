@@ -7,7 +7,8 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
 
 Scan 5 joined two captures in one handheld take: a walk, a ring of sparks that opens into the other place, round the
 back of the ring, through it, and on. It was built as a one-off and made general afterward
-(`src/places.ts`, `src/portalState.ts`, `src/portalFx.ts`, the layered draw in `src/phone.ts`).
+(`src/places.ts`, `src/portalState.ts`, `src/portalFx.ts`, the layered draw in `src/phone.ts`). The Spark draw calls and pin below belong to that renderer.
+For the current per-splat disc cut and the comparison on the open ring, see `guide-portals.md`.
 
 - **[unfold] A second place is just more of the world.**
   - Each place is put into the first place's world through the portal that leads to it, so that the portal's two

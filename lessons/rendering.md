@@ -19,7 +19,7 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
 - **[pixel-radius] Spark clamps each splat at 512 px on screen.** Scan 2, 4K.
   - The 4K had see-through holes in close-ups ("a hole of splats") that the 1080p did not. They were in three
     close passes (at 0 s, 12–14 s and 50 s).
-  - Rule: set `maxPixelRadius: 512 * min(width, height) / 1080` on the SparkRenderer.
+  - Rule: scale `maxPixelRadius` with the short side. On Radix, `maxSplatRadius(width, height)` applies the same `512 * min(width, height) / 1080` cap.
   - *Enforced: preflight; `vidqa --ref` finds the dips.*
 - **[dips-not-mean] Compare high-res renders frame by frame.**
   - An average PSNR of 36.8 dB hid those holes.

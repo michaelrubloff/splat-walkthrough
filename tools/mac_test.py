@@ -69,7 +69,16 @@ class Results:
         return log
 
     def check_renderer(self, label, log):
-        names = re.findall(r"gl renderer: ([^\r\n]+)", log.read_text(encoding="utf-8", errors="replace"))
+        text = log.read_text(encoding="utf-8", errors="replace")
+        gpus = re.findall(r"\[splat\] gpu: (webgpu|webgl2), software=(true|false), adapter=([^\r\n]+)", text)
+        if gpus:
+            if any(sw == "true" or re.search("swiftshader|llvmpipe|software|basic render", ad, re.I)
+                   for _, sw, ad in gpus):
+                self.fail(f"{label}: software renderer reported in {log.name}")
+            elif sys.platform == "darwin" and any(bk == "webgl2" and "metal" not in ad.lower() for bk, _, ad in gpus):
+                self.fail(f"{label}: expected WebGPU or ANGLE Metal in {log.name}")
+            return
+        names = re.findall(r"gl renderer: ([^\r\n]+)", text)
         if not names or any(re.search("swiftshader|llvmpipe|software|basic render", n, re.I) for n in names):
             self.fail(f"{label}: hardware renderer unconfirmed in {log.name}")
         elif sys.platform == "darwin" and any("metal" not in n.lower() or "angle" not in n.lower() for n in names):
@@ -219,8 +228,9 @@ def main():
                             "--name", engine, "--parent", out, "--ply", options.first, "--install"])
             if engine == "remotion":
                 component = project / "src/Walkthrough.tsx"
-                component.write_text(replace_once(component.read_text(encoding="utf-8"),
-                                     "if (!initDone.current) {", GL_REPORT), encoding="utf-8")
+                wt_src = component.read_text(encoding="utf-8")
+                if "onGpu" not in wt_src:
+                    component.write_text(replace_once(wt_src, "if (!initDone.current) {", GL_REPORT), encoding="utf-8")
             if engine == "playcanvas":
                 for check in ("fxmath-check", "portalmath-check"):
                     try:

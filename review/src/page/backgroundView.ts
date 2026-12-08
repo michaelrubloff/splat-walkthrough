@@ -6,6 +6,48 @@ export type LookMode = "draft" | "final";
 export type BackgroundUpdateKind = "choose" | "preview" | "commit" | "flip" | "silent";
 
 export const FLAT_ONLY_REASON = "this project's picture code draws flat colors only";
+export const NO_BACKGROUND_LINE_REASON =
+  "blocking.ts has no BACKGROUND line: this project was made before backgrounds";
+
+export type BackgroundControlInput = {
+  ready: boolean;
+  supportsSky: boolean;
+  supportsBackground: boolean;
+  supportKnown: boolean;
+  saving: boolean;
+  noting: boolean;
+};
+
+export type BackgroundControlState = {
+  skyEnabled: boolean;
+  saveEnabled: boolean;
+  noteEnabled: boolean;
+  skyTitle: string;
+  topTitle: string;
+  lowTitle: string;
+  saveTitle: string;
+  reason: string | null;
+};
+
+export const backgroundControlState = (s: BackgroundControlInput): BackgroundControlState => {
+  const skyEnabled = s.ready && s.supportsSky;
+  const saveEnabled = s.ready && s.supportsBackground && !s.saving;
+  const noteEnabled = s.ready && !s.noting;
+  return {
+    skyEnabled,
+    saveEnabled,
+    noteEnabled,
+    skyTitle: s.supportsSky ? "Sky background (B flips last two)" : FLAT_ONLY_REASON,
+    topTitle: s.supportsSky ? "Sky top color" : FLAT_ONLY_REASON,
+    lowTitle: s.supportsSky ? "Sky horizon color" : FLAT_ONLY_REASON,
+    saveTitle: s.supportsBackground
+      ? "Save the current background to src/blocking.ts"
+      : s.supportsSky
+        ? NO_BACKGROUND_LINE_REASON
+        : FLAT_ONLY_REASON,
+    reason: s.supportKnown && !s.supportsSky ? FLAT_ONLY_REASON : null,
+  };
+};
 
 const DEFAULT_SKY: { top: Vec3; low: Vec3 } = {
   top: [0.25, 0.45, 0.9],
@@ -102,7 +144,7 @@ export type BackgroundView = {
   setBackground: (bg: Background | null, kind: BackgroundUpdateKind) => void;
   setLook: (look: LookMode) => void;
   setReady: (ready: boolean) => void;
-  setSupportsBackground: (supported: boolean) => void;
+  setSupportsBackground: (supported: boolean, skySupported?: boolean) => void;
   setSaving: (saving: boolean) => void;
   setNoting: (noting: boolean) => void;
   setStatus: (text: string | null, kind?: "ok" | "error") => void;
@@ -129,6 +171,7 @@ export const createBackgroundView = (host: HTMLElement, o: BackgroundViewOptions
 
   const history = createFlipHistory(null);
   let ready = false;
+  let supportsSky = false;
   let supportsBackground = false;
   let supportKnown = false;
   let saving = false;
@@ -202,7 +245,7 @@ export const createBackgroundView = (host: HTMLElement, o: BackgroundViewOptions
   btnSky.title = FLAT_ONLY_REASON;
   btnSky.disabled = true;
   btnSky.addEventListener("click", () => {
-    if (!ready || !supportsBackground) return;
+    if (!ready || !supportsSky) return;
     o.onBackground(
       { sky: { top: [...lastSky.top], low: [...lastSky.low] } },
       "choose",
@@ -225,7 +268,7 @@ export const createBackgroundView = (host: HTMLElement, o: BackgroundViewOptions
     input.disabled = true;
 
     input.addEventListener("input", () => {
-      if (!ready || !supportsBackground) return;
+      if (!ready || !supportsSky) return;
       lastSky = {
         top: which === "top" ? vecOf(input.value) : [...lastSky.top],
         low: which === "low" ? vecOf(input.value) : [...lastSky.low],
@@ -235,7 +278,7 @@ export const createBackgroundView = (host: HTMLElement, o: BackgroundViewOptions
 
     input.addEventListener("change", () => {
       input.blur();
-      if (!ready || !supportsBackground) return;
+      if (!ready || !supportsSky) return;
       lastSky = {
         top: which === "top" ? vecOf(input.value) : [...lastSky.top],
         low: which === "low" ? vecOf(input.value) : [...lastSky.low],
@@ -372,27 +415,27 @@ export const createBackgroundView = (host: HTMLElement, o: BackgroundViewOptions
     }
     colorInput.disabled = !ready;
 
-    const skyEnabled = ready && supportsBackground;
-    btnSky.disabled = !skyEnabled;
-    skyTop.input.disabled = !skyEnabled;
-    skyLow.input.disabled = !skyEnabled;
-    btnUse.disabled = !skyEnabled || saving;
-    btnNote.disabled = !ready || noting;
+    const ctl = backgroundControlState({
+      ready,
+      supportsSky,
+      supportsBackground,
+      supportKnown,
+      saving,
+      noting,
+    });
+    btnSky.disabled = !ctl.skyEnabled;
+    skyTop.input.disabled = !ctl.skyEnabled;
+    skyLow.input.disabled = !ctl.skyEnabled;
+    btnUse.disabled = !ctl.saveEnabled;
+    btnNote.disabled = !ctl.noteEnabled;
 
-    if (!supportsBackground) {
-      btnSky.title = FLAT_ONLY_REASON;
-      skyTop.input.title = FLAT_ONLY_REASON;
-      skyLow.input.title = FLAT_ONLY_REASON;
-      btnUse.title = FLAT_ONLY_REASON;
-    } else {
-      btnSky.title = "Sky background (B flips last two)";
-      skyTop.input.title = "Sky top color";
-      skyLow.input.title = "Sky horizon color";
-      btnUse.title = "Save the current background to src/blocking.ts";
-    }
+    btnSky.title = ctl.skyTitle;
+    skyTop.input.title = ctl.topTitle;
+    skyLow.input.title = ctl.lowTitle;
+    btnUse.title = ctl.saveTitle;
 
-    if (supportKnown && !supportsBackground) {
-      elReason.textContent = FLAT_ONLY_REASON;
+    if (ctl.reason !== null) {
+      elReason.textContent = ctl.reason;
       elReason.hidden = false;
     } else {
       elReason.textContent = "";
@@ -441,8 +484,9 @@ export const createBackgroundView = (host: HTMLElement, o: BackgroundViewOptions
       renderDisabled();
     },
 
-    setSupportsBackground: (supported: boolean): void => {
+    setSupportsBackground: (supported: boolean, skySupported = supported): void => {
       supportsBackground = supported;
+      supportsSky = skySupported || supported;
       supportKnown = true;
       renderDisabled();
     },

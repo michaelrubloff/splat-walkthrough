@@ -1,17 +1,39 @@
 import * as THREE from "three";
 import * as projectFxlib from "@project/fxlib.ts";
+import * as projectGlow from "@project/glow.tsl.ts";
 import * as projectPhone from "@project/phone.ts";
-import { renderFrame, type Mode } from "@project/phone.ts";
+import {
+  renderFrame,
+  type Mode,
+  type RadixEngine,
+  type SparkEngine,
+} from "@project/phone.ts";
 import { GFX } from "@project/gfxItems.ts";
 import { buildGfx, type Gfx } from "@project/gfx.ts";
 import type { Background, FilmDoc, Vec3 } from "../film-types.ts";
 import { scanUrl } from "./api.ts";
+import {
+  runRadixBench,
+  runSparkBench,
+  type BenchResult,
+  type RadixBenchResult,
+  type SparkBenchResult,
+} from "./bench.ts";
 import { hexOf } from "./color.ts";
+import { enginePathFor, type EnginePath } from "./enginePath.ts";
+import { createFrameRunner } from "./frameRunner.ts";
 import { rayOf, roomOf } from "./noteData.ts";
 import { createSortLoop } from "./sortLoop.ts";
 
+export type { BenchResult, RadixBenchResult, SparkBenchResult };
+
 export const LIVE_SORT_TRIES = 0;
 const PORTAL_LIVE_SORT_TRIES = 1;
+
+export const WEBGL2_FALLBACK_NOTICE =
+  "This browser has no WebGPU. The window is using the slower fallback.";
+export const GFX_UNAVAILABLE_NOTICE =
+  "Graphics overlays are not available on this engine yet.";
 
 export type PickResult = {
   world: Vec3;
@@ -22,9 +44,21 @@ export type PickResult = {
   ms: number;
 };
 
+export type LiveTickResult = {
+  drawn: boolean;
+  ms: number;
+};
+
 export type View = {
+  enginePath: EnginePath;
+  backend?: "webgpu" | "webgl2";
+  notices: string[];
   drawLive: (frame: number, mode: Mode) => Promise<void>;
+  drawLiveTick?: (frame: number, mode: Mode) => Promise<LiveTickResult>;
   drawExact: (frame: number, mode: Mode) => Promise<"exact" | "unsettled">;
+  cancelPending?: () => void;
+  isBusy?: () => boolean;
+  idle?: () => Promise<void>;
   canvasPng: () => Promise<string>;
   bench: (frames: number[], mode: Mode) => Promise<BenchResult>;
   canvasThumbJpeg: (targetWidth?: number) => Promise<string>;
@@ -40,22 +74,6 @@ export type View = {
   softwareGpu: boolean;
 };
 
-/** Milliseconds per frame for each stage, measured back to back with no playback clock (see `View.bench`). */
-export type BenchResult = {
-  frames: number;
-  /** Drawing a frame with the last finished sort (what live playback does), GPU work included. */
-  drawMs: number;
-  /** One full Spark update for a new camera: splats generated, depths read back, sorted in the worker. */
-  sortMs: number;
-  /** A settled frame: sort for this camera, then draw (what a paused frame and a render do). */
-  exactMs: number;
-};
-
-const median = (xs: number[]): number => {
-  const s = [...xs].sort((a, b) => a - b);
-  return s.length === 0 ? 0 : s[Math.floor(s.length / 2)];
-};
-
 const yieldToPaint = (): Promise<void> =>
   new Promise((resolve) => {
     let done = false;
@@ -68,7 +86,28 @@ const yieldToPaint = (): Promise<void> =>
     window.setTimeout(finish, 50);
   });
 
-export const createView = async (
+const makeThumbJpeg = (
+  src: HTMLCanvasElement,
+  fallbackW: number,
+  fallbackH: number,
+  targetWidth: number,
+): string => {
+  const srcW = src.width || fallbackW;
+  const srcH = src.height || fallbackH;
+  const thumbW = Math.max(1, Math.round(targetWidth));
+  const thumbH = Math.max(1, Math.round((srcH * thumbW) / Math.max(1, srcW)));
+  const tmp = document.createElement("canvas");
+  tmp.width = thumbW;
+  tmp.height = thumbH;
+  const ctx = tmp.getContext("2d");
+  if (!ctx) {
+    return src.toDataURL("image/jpeg", 0.85);
+  }
+  ctx.drawImage(src, 0, 0, thumbW, thumbH);
+  return tmp.toDataURL("image/jpeg", 0.85);
+};
+
+const createRadixView = async (
   host: HTMLElement,
   film: FilmDoc,
   size: [number, number],
@@ -78,7 +117,7 @@ export const createView = async (
 
   const makeEngine = projectPhone.createEngine ?? projectPhone.getEngine;
   const canReloadInPlace = typeof projectPhone.createEngine === "function";
-  const engine = await makeEngine({
+  const engine = (await makeEngine({
     width,
     height,
     host,
@@ -88,11 +127,259 @@ export const createView = async (
     cam: currentFilm.track.camera,
     film: currentFilm.track.film,
     fx: currentFilm.track.fx,
-  });
+    onGpu: (info) => {
+      console.log(`[review] gpu: ${info.backend}, software=${info.software}, adapter=${info.adapter}`);
+    },
+  })) as RadixEngine;
+
+  const supportsSky = (): boolean => currentFilm.supports.sky ?? currentFilm.supports.background;
 
   const applyBackground = (bg: Background | null): void => {
     if (bg !== null && "sky" in bg) {
-      if (!currentFilm.supports.background) {
+      if (!supportsSky()) {
+        throw new Error("this project's picture code draws flat colors only");
+      }
+      const makeSkyQuad = projectGlow.createSkyQuad;
+      if (typeof makeSkyQuad !== "function") {
+        throw new Error("this project's picture code draws flat colors only");
+      }
+      engine.skyQuad ??= makeSkyQuad(engine.renderer);
+      const { top, low } = bg.sky;
+      engine.clear = 0x000000;
+      engine.bgSky = {
+        top: new THREE.Color(top[0], top[1], top[2]),
+        low: new THREE.Color(low[0], low[1], low[2]),
+      };
+      return;
+    }
+    engine.clear = bg === null ? 0x000000 : hexOf(bg.color);
+    engine.bgSky = undefined;
+  };
+
+  if (
+    currentFilm.background === null ||
+    "color" in currentFilm.background ||
+    supportsSky()
+  ) {
+    applyBackground(currentFilm.background);
+  } else {
+    applyBackground(null);
+  }
+
+  let gfx: Gfx | null = null;
+  let gfxUnavailable = false;
+  if (GFX.items.length > 0) {
+    const beforeChildren = new Set(engine.scene.children);
+    try {
+      gfx = await buildGfx(engine, GFX);
+      gfx.setVisible(true);
+      if (currentFilm.track.frames.length > 0) {
+        gfx.update(currentFilm.track.frames[0].frame / currentFilm.track.fps);
+      }
+    } catch (err) {
+      gfx = null;
+      gfxUnavailable = true;
+      for (const child of [...engine.scene.children]) {
+        if (!beforeChildren.has(child)) {
+          engine.scene.remove(child);
+        }
+      }
+      console.warn("[review] graphics overlays unavailable on Radix:", err);
+    }
+  }
+
+  const notices: string[] = [];
+  if (engine.gpu.backend === "webgl2") {
+    notices.push(WEBGL2_FALLBACK_NOTICE);
+  }
+  if (gfxUnavailable) {
+    notices.push(GFX_UNAVAILABLE_NOTICE);
+  }
+
+  const frameInput = (frame: number) => {
+    const frames = currentFilm.track.frames;
+    if (frames.length === 0) {
+      throw new Error("the film has no frames");
+    }
+    const idx = Math.max(0, Math.min(frames.length - 1, Math.round(frame)));
+    return frames[idx];
+  };
+
+  let lastDrawMs = 0;
+  const runner = createFrameRunner<{ frame: number; mode: Mode }>(async (req) => {
+    const inp = frameInput(req.frame);
+    gfx?.update(inp.frame / currentFilm.track.fps);
+    const t0 = performance.now();
+    await renderFrame(engine, inp, req.mode);
+    lastDrawMs = performance.now() - t0;
+  });
+
+  let opQueue: Promise<unknown> = Promise.resolve();
+  const enqueueOp = <T,>(fn: () => Promise<T>): Promise<T> => {
+    const next = opQueue.then(fn, fn);
+    opQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
+
+  return {
+    enginePath: "radix",
+    backend: engine.gpu.backend,
+    notices,
+
+    drawLive: async (frame: number, mode: Mode): Promise<void> => {
+      await runner.tick({ frame, mode });
+    },
+
+    drawLiveTick: async (frame: number, mode: Mode): Promise<LiveTickResult> => {
+      const drawn = await runner.tick({ frame, mode });
+      return { drawn, ms: lastDrawMs };
+    },
+
+    drawExact: async (frame: number, mode: Mode): Promise<"exact" | "unsettled"> => {
+      await runner.tick({ frame, mode });
+      return "exact";
+    },
+
+    cancelPending: (): void => {
+      runner.cancelPending();
+    },
+
+    isBusy: (): boolean => runner.isBusy(),
+
+    idle: async (): Promise<void> => {
+      await runner.idle();
+    },
+
+    canvasPng: (): Promise<string> =>
+      enqueueOp(async () => {
+        await runner.idle();
+        return engine.renderer.domElement.toDataURL("image/png");
+      }),
+
+    bench: (frames: number[], mode: Mode): Promise<BenchResult> =>
+      enqueueOp(async () => {
+        runner.cancelPending();
+        await runner.idle();
+        return runRadixBench({
+          engine,
+          frames,
+          mode,
+          fps: currentFilm.track.fps,
+          frameInput,
+          gfxUpdate: gfx ? (timeS) => gfx.update(timeS) : undefined,
+          renderFrame: (e, inp, m) => renderFrame(e, inp, m),
+        });
+      }),
+
+    canvasThumbJpeg: (targetWidth = 320): Promise<string> =>
+      enqueueOp(async () => {
+        await runner.idle();
+        return makeThumbJpeg(engine.renderer.domElement, width, height, targetWidth);
+      }),
+
+    sortsPerSecond: (): number => 0,
+
+    sortError: (): string | null => null,
+
+    setFilm: (nextFilm: FilmDoc): void => {
+      currentFilm = nextFilm;
+    },
+
+    setBackground: (bg: Background | null): Promise<void> =>
+      enqueueOp(async () => {
+        await runner.idle();
+        applyBackground(bg);
+      }),
+
+    pick: async (frame: number, px: number, py: number): Promise<PickResult | null> => {
+      await yieldToPaint();
+      return enqueueOp(async () => {
+        await runner.idle();
+        const frames = currentFilm.track.frames;
+        if (frames.length === 0) return null;
+        const idx = Math.max(0, Math.min(frames.length - 1, Math.round(frame)));
+        const pf =
+          currentFilm.perFrame.length > 0
+            ? currentFilm.perFrame[Math.min(idx, currentFilm.perFrame.length - 1)]
+            : undefined;
+        const place = pf ? pf.place : (frames[idx].film?.place ?? 0);
+        if (typeof projectPhone.pickCapture !== "function") return null;
+
+        const ray = rayOf(currentFilm, idx, px, py, size);
+        const origin = new THREE.Vector3(ray.origin[0], ray.origin[1], ray.origin[2]);
+        const dir = new THREE.Vector3(ray.dir[0], ray.dir[1], ray.dir[2]);
+        const t0 = performance.now();
+        const hit = projectPhone.pickCapture(engine, origin, dir, place);
+        const ms = +(performance.now() - t0).toFixed(1);
+        if (!hit) return null;
+
+        const p = hit.point;
+        const dist = Number.isFinite(hit.distance)
+          ? hit.distance
+          : Math.hypot(p.x - ray.origin[0], p.y - ray.origin[1], p.z - ray.origin[2]);
+        const { u, v } = roomOf(currentFilm.room, p.x, p.z);
+        return {
+          world: [p.x, p.y, p.z],
+          u,
+          v,
+          y: p.y,
+          dist,
+          ms,
+        };
+      });
+    },
+
+    dispose: async (): Promise<void> => {
+      runner.cancelPending();
+      await runner.idle();
+      await enqueueOp(async () => {
+        try {
+          projectPhone.disposeEngine?.(engine);
+        } catch {
+          // ignore
+        }
+        engine.renderer.domElement.remove();
+        await new Promise<void>((res) => window.setTimeout(res, 50));
+      });
+    },
+
+    canReloadInPlace,
+    canvas: engine.renderer.domElement,
+    gl: engine.gpu.adapter,
+    softwareGpu: engine.gpu.software,
+  };
+};
+
+const createSparkView = async (
+  host: HTMLElement,
+  film: FilmDoc,
+  size: [number, number],
+): Promise<View> => {
+  const [width, height] = size;
+  let currentFilm = film;
+
+  const makeEngine = projectPhone.createEngine ?? projectPhone.getEngine;
+  const canReloadInPlace = typeof projectPhone.createEngine === "function";
+  const engine = (await makeEngine({
+    width,
+    height,
+    host,
+    plyUrl: scanUrl("scene.ply"),
+    fileUrl: (file) => scanUrl(file),
+    scene: currentFilm.track.scene,
+    cam: currentFilm.track.camera,
+    film: currentFilm.track.film,
+    fx: currentFilm.track.fx,
+  })) as SparkEngine;
+
+  const supportsSky = (): boolean => currentFilm.supports.sky ?? currentFilm.supports.background;
+
+  const applyBackground = (bg: Background | null): void => {
+    if (bg !== null && "sky" in bg) {
+      if (!supportsSky()) {
         throw new Error("this project's picture code draws flat colors only");
       }
       const makeSkyQuad = projectFxlib.createSkyQuad;
@@ -109,7 +396,7 @@ export const createView = async (
       return;
     }
     engine.clear = bg === null ? 0x000000 : hexOf(bg.color);
-    if (currentFilm.supports.background || "bgSky" in engine) {
+    if (supportsSky() || "bgSky" in engine) {
       engine.bgSky = undefined;
     }
   };
@@ -117,7 +404,7 @@ export const createView = async (
   if (
     currentFilm.background === null ||
     "color" in currentFilm.background ||
-    currentFilm.supports.background
+    supportsSky()
   ) {
     applyBackground(currentFilm.background);
   } else {
@@ -162,6 +449,9 @@ export const createView = async (
   });
 
   return {
+    enginePath: "spark",
+    notices: [],
+
     drawLive: (frame: number, mode: Mode): Promise<void> =>
       enqueue(async () => {
         const inp = frameInput(frame);
@@ -219,57 +509,20 @@ export const createView = async (
           gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
           if (pack) gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack);
         };
-        const prevSortTries = engine.sortTries;
-        const draw: number[] = [];
-        const sort: number[] = [];
-        const exact: number[] = [];
-        try {
-          for (const f of frames) {
-            const inp = frameInput(f);
-            gfx?.update(inp.frame / currentFilm.track.fps);
-            engine.sortTries = 0;
-            let t0 = performance.now();
-            await renderFrame(engine, inp, mode);
-            gpuSync();
-            draw.push(performance.now() - t0);
-            // camera is now at this frame: time one complete sort for it
-            t0 = performance.now();
-            for (let i = 0; i < 500; i++) {
-              engine.beforeSortUpdate?.(engine.spark);
-              await engine.spark.update({ scene: engine.scene, camera: engine.refCam });
-              if (!engine.spark.sorting && !engine.spark.sortDirty) break;
-              await new Promise((r) => setTimeout(r, 1));
-            }
-            sort.push(performance.now() - t0);
-            engine.sortTries = undefined;
-            t0 = performance.now();
-            await renderFrame(engine, frameInput(f + 1), mode);
-            gpuSync();
-            exact.push(performance.now() - t0);
-          }
-        } finally {
-          engine.sortTries = prevSortTries;
-        }
-        return { frames: frames.length, drawMs: median(draw), sortMs: median(sort), exactMs: median(exact) };
+        return runSparkBench({
+          engine,
+          frames,
+          mode,
+          fps: currentFilm.track.fps,
+          frameInput,
+          gfxUpdate: gfx ? (timeS) => gfx.update(timeS) : undefined,
+          renderFrame: (e, inp, m) => renderFrame(e, inp, m),
+          gpuSync,
+        });
       }),
 
     canvasThumbJpeg: (targetWidth = 320): Promise<string> =>
-      enqueue(async () => {
-        const src = engine.renderer.domElement;
-        const srcW = src.width || width;
-        const srcH = src.height || height;
-        const thumbW = Math.max(1, Math.round(targetWidth));
-        const thumbH = Math.max(1, Math.round((srcH * thumbW) / Math.max(1, srcW)));
-        const tmp = document.createElement("canvas");
-        tmp.width = thumbW;
-        tmp.height = thumbH;
-        const ctx = tmp.getContext("2d");
-        if (!ctx) {
-          return src.toDataURL("image/jpeg", 0.85);
-        }
-        ctx.drawImage(src, 0, 0, thumbW, thumbH);
-        return tmp.toDataURL("image/jpeg", 0.85);
-      }),
+      enqueue(async () => makeThumbJpeg(engine.renderer.domElement, width, height, targetWidth)),
 
     sortsPerSecond: (): number => sortLoop.perSecond(),
 
@@ -384,3 +637,12 @@ export const createView = async (
     softwareGpu: engine.softwareGpu,
   };
 };
+
+export const createView = async (
+  host: HTMLElement,
+  film: FilmDoc,
+  size: [number, number],
+): Promise<View> =>
+  enginePathFor(projectPhone) === "radix"
+    ? createRadixView(host, film, size)
+    : createSparkView(host, film, size);

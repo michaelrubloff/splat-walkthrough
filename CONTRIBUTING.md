@@ -26,6 +26,21 @@ with its numbers, and how it is enforced. Before you send it:
   still reading the old name.
 - US spelling; "the agent", not a product name; LF line endings; `git diff --check` clean.
 
+### Updating Radix
+
+Radix has no tagged releases yet. The Remotion adapter, the HyperFrames adapter and the review window
+each keep the same tarball under `vendor/radix/`. The filename records the upstream commit, currently
+`86e8b40`. To update it:
+
+1. Check out the chosen commit of `sparkjsdev/radix`. First check `SplatRenderer.encodeLinear`.
+   The phone renderer uses this private field to keep splat colors sRGB-encoded while blending into its
+   half-float target. If the field changes, the engine stops with `Radix splat output color uniform changed`.
+2. With the checkout's dependencies installed, run `npm run build` and then `npm pack`. Include the short commit hash in
+   the tarball name. Replace the archive in all three copies and update each vendor notice.
+3. Point each `package.json` dependency at the new `file:vendor/radix/...` path. Run `npm install` in each
+   of the three folders to refresh its lockfile. Compare stills before and after, including sharp highlights,
+   strong depth of field and an open portal. Render the same frame alone and at the end of a range.
+
 ## Reporting a problem
 Say which engine, the system and graphics card, the scan's size (splat count), the command that failed, and the
 output of the failing check or of `tools/check_env.py`.

@@ -29,20 +29,22 @@ too (`core/` for the files below, `adapters/<engine>/` for the ones in `ENGINE.m
 src/motion.ts          walker model: route, gait, stairs, gaze, hand, stabilizer (EIS), focus and pupil tracks
 src/shape.ts           output sizes, field of view and optical scaling for each shape
 src/track.ts           one frame's inputs (frameInputs), the phone's constants (PHONE) and the camera-track format
-src/phone.ts           the renderer: Spark splats, the sort wait, phone sensor + ISP passes, depth of field with a sharp zone
-src/camera-sim.ts      the sensor (rolling shutter, motion blur, distortion) and ISP (exposure, sharpening, noise) shaders
+src/phone.ts           the renderer: Radix splats on WebGPU (WebGL2 fallback), phone sensor + ISP passes, depth of field with a sharp zone
+src/camera-sim.ts      the sensor (rolling shutter, motion blur, distortion) and ISP (exposure, sharpening, noise) shaders (and camera-sim.tsl.ts for Radix)
+src/glow.tsl.ts        the sky backdrop and keyed half-float bloom pass for Radix
+src/plyStream.ts       streaming reader for very large PLY captures;  src/capturePick.ts  grid-indexed ray picking
 src/room.ts            the room frame and the blocking types;  src/floor.ts  the floor under any point
 src/places.ts          a film of several places: each place unfolded into the first one's world through its portal
 src/portalState.ts     the portals' state at any time, from the walk alone: ring radius, which place the lens is in
-src/portalMath.ts      portal per-splat equations (explicit-input GLSL, float32 CPU center evaluator for a CPU sorter, constants; no three.js or DOM), shared by Spark and PlayCanvas
-src/portalFx.ts        what an open portal looks like: the spark ring, the peel, its light, the glow
-src/fxMath.ts          effect per-splat equations (explicit-input GLSL, float32 CPU center evaluators for a CPU sorter, constants; no three.js or DOM), shared by Spark and PlayCanvas
-src/fxlib.ts           effects: a place dissolved, scanned, at night, under snow, unrolled, rippling; Spark's wrapper (SplatMesh, dyno, sky quad) over src/fxMath.ts
+src/portalMath.ts      portal per-splat equations (explicit-input GLSL, float32 CPU center evaluator for a CPU sorter, constants; no three.js or DOM), shared by Radix and PlayCanvas
+src/portalFx.ts        what an open portal looks like: the spark ring, the peel, its light, the glow (with portal.tsl.ts)
+src/fxMath.ts          effect per-splat equations (explicit-input GLSL, float32 CPU center evaluators for a CPU sorter, constants; no three.js or DOM), shared by Radix and PlayCanvas
+src/fxlib.ts           effects: a place dissolved, scanned, at night, under snow, unrolled, rippling; Radix modifiers and generators (with fx.tsl.ts) over src/fxMath.ts
 src/fxState.ts         the film's effects (src/blocking.ts EFFECTS) resolved to world points and seconds
 src/gfxItems.ts        experimental: this project's graphics inside the scan (signs, labels, a dimension, a title,
                        a route, an LED ticker); empty = none. Every engine draws all six kinds
 src/gfxPlan.ts         what an item is and every moment of its animation (no three.js, no DOM)
-src/gfx.ts, gfxLook.ts, gfxTicker.ts   the items as opaque three.js objects in the Spark scene, their painted
+src/gfx.ts, gfxLook.ts, gfxTicker.ts   the items as opaque three.js objects in the Radix scene, their painted
                        look, the ticker's LEDs; they load their own fonts. A PlayCanvas project draws the same items
                        with src/pc/gfxPc.ts and src/pc/gfxTickerPc.ts (its ENGINE.md)
 src/generated/         tool outputs: floor.json (floormap.py), afdepth.json (afdepth.py), exposure.json, survey.json,

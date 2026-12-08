@@ -1,6 +1,6 @@
 ---
 name: splat-walkthrough
-description: Use when making a video from a Gaussian splat, 3DGS or radiance-field capture (a .ply/.spz scan), such as a handheld phone walkthrough, tour or flythrough rendered with Spark through Remotion or HyperFrames, or with PlayCanvas. Also use when the user reports holes, white blotches, softness, a short-looking walker, color shifts, odd footsteps, voice or subtitle problems in such a video, or asks for 4K/6K/8K or YouTube versions of it.
+description: Use when making a video from a Gaussian splat, 3DGS or radiance-field capture (a .ply/.spz scan), such as a handheld phone walkthrough, tour or flythrough rendered with Radix through Remotion or HyperFrames, or with PlayCanvas. Also use when the user reports holes, white blotches, softness, a short-looking walker, color shifts, odd footsteps, voice or subtitle problems in such a video, or asks for 4K/6K/8K or YouTube versions of it.
 ---
 
 # Splat walkthrough: from scan to finished video
@@ -23,7 +23,7 @@ Skill folder: where this skill is installed, usually `~/.claude/skills/splat-wal
 | `lessons/my-lessons.md`, `my-projects.md` | This copy's own lessons and its record of films. The retro (Stage 6) makes and fills them; the repository never ships them, so an update never conflicts with them. |
 | `CHANGELOG.md`, `CONTRIBUTING.md` | What each version changed and what to do after updating; how to send a lesson or a fix back. |
 | `projects.local.md` | Your machine only, never published: each project's folder, and optional settings: `venv:` (the tools' Python), `tts-venv:` (the voice venv new projects link) and, only when it is not the one on the PATH, `ffmpeg:` (the ffmpeg the tools use). |
-| `core/` | The capture-free starting code every engine shares: the walker model, the phone camera (Spark scene, sort wait, depth of field, sensor and ISP passes), the camera track, and the survey, QA, sound, voice and delivery tools. Its walk, script and branding are labeled placeholders. `core/TOOLS.md` lists every tool. |
+| `core/` | The capture-free starting code every engine shares: the walker model, the phone camera (Radix scene, per-frame sort, depth of field, sensor and ISP passes), the camera track, and the survey, QA, sound, voice and delivery tools. Its walk, script and branding are labeled placeholders. `core/TOOLS.md` lists every tool. |
 | `adapters/<engine>/` | One thin adapter per video engine, laid over the core: `remotion`, `hyperframes` and `playcanvas`. Each has an `ENGINE.md` with its files and render commands. `adapters/README.md` says what an adapter must do and how one is proved. |
 | `tools/new_scan.py` | Makes a new scan project from `core/` plus one adapter (`--engine`), or from another project with `--from`. |
 | `tools/preflight.py` | Lints a project for known pitfalls. |
@@ -112,9 +112,8 @@ below name renders by what they are (the internal preview, the 1080p final maste
 | `hyperframes` | the film continues in HyperFrames, or you want an Apache-2.0 engine | preview, master at any size, stills, metering. Not yet: survey views, the branding layer and the YouTube packaging script (`ENGINE.md` lists the gaps) |
 | `playcanvas` | you want PlayCanvas's own splat renderer (MIT), or the film continues in a PlayCanvas scene | preview, master at any size, stills, metering. Not yet: survey views, the branding layer, the YouTube packaging script, several browsers at once (`ENGINE.md` lists the gaps) |
 
-Remotion and HyperFrames draw with the same renderer (three.js and Spark), so the same walk gives the same picture
-in both: their lossless frames match pixel for pixel (in a 1905-frame check, all but one color value of one pixel,
-which was one level apart: `[hf-match]`). PlayCanvas shares the camera (the track, the phone's passes and constants)
+Remotion and HyperFrames draw the same walk with Radix on WebGPU. The earlier 1905-frame comparison on Spark
+found one color value of one pixel one level apart (`[hf-match]`). PlayCanvas shares the camera (the track, the phone's passes and constants)
 but draws the splats itself: its framing and timing match exactly, its picture closely but not pixel for pixel
 (`[pc-match]`). Don't cut between a PlayCanvas render and another engine's within one film.
 A project's walk can be rendered by another engine's project without touching it:

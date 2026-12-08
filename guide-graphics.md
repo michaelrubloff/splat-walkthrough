@@ -5,9 +5,10 @@ refers to; read this file only when the film needs it.
 
 A sign, a label, a measurement, a title, a route or an LED ticker can stand IN the place instead of lying on top of the video: it
 holds its spot as the walker moves, real things in the scan pass in front of it, and the phone's lens, exposure and
-motion blur treat it like everything else. It is new: built and used on two scans, in the `remotion` and `hyperframes` engines (the two that draw with Spark:
-the same items gave the same picture in both, to within 3 levels in a few hundred pixels). The `playcanvas` engine
-draws all six kinds from the same item file: on one street scan, a route, two labels, a dimension, a sign, a title
+motion blur treat it like everything else. Remotion and HyperFrames draw these items with Radix.
+In the earlier tests on two scans with Spark, the same items matched across both adapters to within
+3 levels in a few hundred pixels. The `playcanvas` engine draws all six kinds from the same item file:
+on one street scan, a route, two labels, a dimension, a sign, a title
 and an LED ticker stood in the same place at the same size, with the same text, hiding, animation, power-on flicker
 and dead LEDs as in Remotion (`[pc-gfx]`). Not for films of several places. A film with no
 items renders exactly as it always did, in every engine (`[gfx-idle]`).

@@ -22,22 +22,26 @@ none of this and renders exactly as it always did.
   every number is, and the starter's `blocking.ts` has one example line per kind. Several can run at once; in a
   film of several places each names its `place`. Moments that undo an effect (`back`, `dawn`, `melt`) are optional.
 - **Check them:** `node scripts/fxcheck.mts` (preflight runs it): each starts inside the film, the stars are inside
-  the far plane and nearer than a sky file's dome, a night has a sky to darken (`[fx-far-field]`), and splat
-  positions are not too coarse for what moves (`[fx-precision]`).
+  the far plane and nearer than a sky file's dome, and a night has a sky to darken (`[fx-far-field]`).
+  The distance-from-origin warning (`[fx-precision]`) comes from Spark's packed positions. On Radix,
+  `extSplats` controls the final color and opacity clamp.
 - **Look before rendering:** stills of each effect at three or four moments (`debug.shots`), at 1080p final. Tune
   on stills. A full render comes last, after the two-still test (Working habits).
 - **Glow.** Some effects light things: a dissolve's edge, a scan's wall, what a night picks, the brightest stars.
   Only values above the glow's key bloom, and the key must clear the capture's own whites, or its sky and windows
   glow too. With every effect idle, a still must render the same with `debug.noGlow`: raise `FX_LOOK.glowKey` until
-  it does (`[glow-key]`; `tools/plystats.py` prints how far a capture's colors go over white). The effects write
-  their light as a multiple of the key, so raising it keeps them lit and in their own color (`[fx-light]`). In a
-  film with portals the rings' look sets the glow.
+  it does (`[glow-key]`). On Radix, each splat's final color and opacity are clamped to 0..1 and rounded to
+  8 bits after effects and view-dependent color, as in Spark's packed format. Only float splats can keep a
+  color above white and bloom above the usual glow key. Set `"extSplats": true` in `src/scene.json` to request
+  them (`film.extSplats` in the track). Effects write their light as a multiple of the key (`[fx-light]`).
+  In a film with portals the rings' look sets the glow.
 - **Metering** (auto-exposure and white balance) runs without the effects, or the phone lifts a night back up and
   takes the blue out of snow (`[fx-meter]`). Remotion's `Meter` composition does this by itself; in HyperFrames and
   PlayCanvas add `--debug-opts noFx=true` to the metering render.
 - **Every render:** the pop check (`tools/shotqa.py` runs it), and one frame rendered alone must be the frame of
   the full run (`[pure-time]`).
-  A splat sort that does not settle stops the render: use fewer tabs.
+  On Radix a frame with snow, a scan effect and graphics was byte for byte identical across separate runs,
+  and when rendered alone or as the last frame of a range.
 - **What effects do not change:** autofocus, the clearance check and the near-limit check read the capture as it
   is, so focus stays on a wall that has dissolved. No sound is made for them yet.
 - **People.** An effect that thins or moves what stands in front (dissolve, scan, unroll) shows what was hidden

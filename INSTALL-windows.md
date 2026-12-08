@@ -73,6 +73,10 @@ Add `--voice` for the voiceover tools, and `--scan D:\path\to\scan.ply` to rende
 checks ffmpeg, Node and the free disk space, and ends with the verdict. It asks no questions, and it is safe to run
 again.
 
+New Remotion and HyperFrames projects draw with Radix. Windows Chrome and both engines' own browsers used
+WebGPU on the tested graphics card without extra flags. In the render log, look for `[splat] gpu: webgpu`
+and `software=false`. A browser without WebGPU uses the slower WebGL2 path.
+
 Run `tools/setup.py --review` (about 100 MB) to also install the interactive review window.
 
 ## Voiceover extras

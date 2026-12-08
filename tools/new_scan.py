@@ -41,6 +41,11 @@ import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
+
+# Isolated Python leaves the script directory off the import path.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from project_files import MULTI_PLACE_AUDIO, PACKAGE_NAMES, SCENE_ROWS, SCRIPTS, starter_entries, with_package_name
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -145,42 +150,22 @@ except OSError as e:
 write(os.path.join(dest, ".forked_from"),
       f"{src}\n{datetime.datetime.now().isoformat(timespec='seconds')}\nengine: {engine}\n")
 
-# 1. top-level config, the tool index and the engine's commands
+# Overlay the adapter on the core, retaining empty starter folders.
 for s in sources:
-    for f in ("package.json", "package-lock.json", "remotion.config.ts", "tsconfig.json", "eslint.config.mjs",
-              ".prettierrc", ".gitignore", ".puppeteerrc.cjs", "TOOLS.md", "ENGINE.md"):
-        if os.path.isfile(os.path.join(s, f)):
-            shutil.copy2(os.path.join(s, f), dest)
-# the npm package takes the project's name (root entry of package.json and the lockfile's first two entries)
+    for relative in starter_entries(s):
+        source = Path(s) / relative
+        target = Path(dest) / relative
+        if source.is_dir():
+            target.mkdir(exist_ok=True)
+        else:
+            shutil.copy2(source, target)
+
 npm_name = name.lower()
 if re.fullmatch(r"[a-z0-9][a-z0-9._-]*", npm_name):
-    for f, count in (("package.json", 1), ("package-lock.json", 2)):
-        p = os.path.join(dest, f)
-        if os.path.isfile(p):
-            with open(p, encoding="utf-8", newline="") as fh:
-                t = fh.read()
-            with open(p, "w", encoding="utf-8", newline="") as fh:
-                fh.write(re.sub(r'"name": "[^"]*"', lambda m: f'"name": "{npm_name}"', t, count=count))
-
-
-# 2. code: src (generated data reset), scripts, tools (code + small configs, no outputs)
-def copy_tree(s, d, exts=None, skip_dirs=()):
-    """Copy a folder's files (all of them, or those with these extensions), keeping its folders and the files'
-    times, and leaving out any folder with one of these names."""
-    for path, dirs, files in os.walk(s):
-        dirs[:] = [x for x in dirs if x not in skip_dirs]
-        to = os.path.join(d, os.path.relpath(path, s))
-        os.makedirs(to, exist_ok=True)
-        for f in files:
-            if exts is None or os.path.splitext(f)[1].lower() in exts:
-                shutil.copy2(os.path.join(path, f), os.path.join(to, f))
-
-
-# .ps1: a project made before the delivery scripts were Python still has its own, and a copy of it keeps them
-SCRIPTS = {".py", ".ps1"}
-for s in sources:
-    if os.path.isdir(os.path.join(s, "src")):
-        copy_tree(os.path.join(s, "src"), os.path.join(dest, "src"), skip_dirs=("generated",))
+    for filename in PACKAGE_NAMES:
+        package = Path(dest) / filename
+        if package.is_file():
+            package.write_bytes(with_package_name(package.read_bytes(), filename, npm_name))
 os.mkdir(os.path.join(dest, "src", "generated"))
 gen = {
     "exposure.json": '{"ev":[],"wb":[]}',  # fixed exposure until tools/exposure.py runs
@@ -194,15 +179,7 @@ gen = {
 }
 for k, v in gen.items():
     write(os.path.join(dest, "src", "generated", k), v)
-for s in sources:
-    if os.path.isdir(os.path.join(s, "scripts")):
-        copy_tree(os.path.join(s, "scripts"), os.path.join(dest, "scripts"))
-    if os.path.isdir(os.path.join(s, "tools")):
-        copy_tree(os.path.join(s, "tools"), os.path.join(dest, "tools"), SCRIPTS | {".json"}, ("out", "__pycache__"))
-# an early project's delivery scripts, long superseded (a copy of such a project drops them)
-for stale in ("youtube.ps1", "finish.ps1"):
-    if os.path.isfile(os.path.join(dest, "tools", stale)):
-        os.remove(os.path.join(dest, "tools", stale))
+
 for d in (os.path.join("tools", "out"), "out"):
     os.makedirs(os.path.join(dest, d), exist_ok=True)
 if shape != source_shape:
@@ -350,19 +327,13 @@ if not a.install:
 print()
 print("Scene-specific files to write (the starter's are placeholders):" if starter
       else f"Scene-specific files to rewrite (they still describe '{old}'):")
-print("""  src/scene.json             Stage 1: capture -> world (scale, flipX, rot, floor) and the room frame
-  README.md, "Scene notes"   Stage 1: write them right after the survey; later stages read them instead of surveying again
-  STATE.md                   every review gate: what is approved, what is pending, the exact next step
-  src/generated/floor.json   Stage 1, stepped floors only: tools/floormap.py (until then the floor is flat at 0)
-  src/blocking.ts            Stage 2: SHAPE, LENS_HFOV, LENS_MODE, subjects, route, gaze keys, leans; from the brief and story.md
-  src/generated/afdepth.json Stage 2: after blocking, run tools/afdepth.py (center autofocus), then re-export
-  src/brand.json             titles and end card on the place's or organization's real identity ([brand-research])
-  tools/vo.py, tools/cues.json   Stage 3: the approved script lines, their windows, and the subtitle cues
-  tools/audio.py             Stage 3: floor surfaces, acoustics, room tone for this space
-  tools/budget.py, tools/depthgrid.py   the brief's limits; how far and high the depth grid reaches
-  a film of several places: python -I tools/addplace.py <name> <capture.ply> for each further capture, then the
+for paths, suffix, description in SCENE_ROWS:
+    label = ", ".join(paths) + suffix
+    gap = " " * (27 - len(label)) if len(label) <= 26 else "   "
+    print(f"  {label}{gap}{description}")
+print(f"""  a film of several places: python -I tools/addplace.py <name> <capture.ply> for each further capture, then the
                              portals in src/scene.json and their clocks in src/blocking.ts (SKILL.md, 'Films of more than one place')
-                             and its sound in tools/audio_places.py (one per place) instead of tools/audio.py""")
+                             and its sound in {MULTI_PLACE_AUDIO} (one per place) instead of tools/audio.py""")
 if not starter:
     left = []
     for sub in ("src", "tools", "scripts"):

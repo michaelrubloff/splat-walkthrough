@@ -212,8 +212,8 @@ Git, Python 3.12, Node and ffmpeg, clone this repository into `~/.claude/skills/
 |---|---|
 | A scan | A trained 3D Gaussian splat as a `.ply` in the standard 3DGS layout (positions, `f_dc`/`f_rest` colors, opacity, scales, rotations). The scans this was built on have 5 to 11 million splats and are up to 2.4 GB. |
 | An AI coding agent | Written and tested with [Claude Code](https://claude.com/claude-code) (any paid plan), and any coding agent that can run commands and look at images can follow it. The skill is long: the agent reads its process file (`SKILL.md`) at the start of every session, and the lessons stage by stage. |
-| Windows or macOS | Tested on Windows 11 and an Apple Silicon Mac. Every script is Python or Node, so the same commands run on macOS. Projects hard-link the scan, so the scan and project must be on one drive (one APFS volume on a Mac). Linux has not been tried. [Mac results and test](MAC.md) |
-| A GPU | Rendering happens in headless Chrome with WebGL on your graphics card. The whole scan is loaded into GPU memory, so a large scan needs a card with room for it. There is no tested minimum yet. |
+| Windows or macOS | Tested on Windows 11. The Apple Silicon Mac tests used the earlier Spark renderer and PlayCanvas. Every script is Python or Node, so the same commands run on macOS. Projects hard-link the scan, so the scan and project must be on one drive (one APFS volume on a Mac). Linux has not been tried. [Mac results and test](MAC.md) |
+| A GPU | Rendering happens in headless Chrome on your graphics card. New Remotion and HyperFrames projects use Radix on WebGPU. The whole scan is loaded into GPU memory, so a large scan needs a card with room for it. There is no tested minimum yet. |
 | Node.js | 22.18 or newer in the 22 line, or 24 or newer. Node 23 is not accepted by the engines' `package.json`. Renders were proved on Node 24. |
 | Python | 3.12, the version tested. `tools/setup.py` makes a virtual environment with it (about 270 MB) and installs `requirements.txt`; the voice tools get their own (`--voice`, about 470 MB, `requirements-voice.txt`). |
 | ffmpeg | `ffmpeg` and `ffprobe` on your PATH, with libx264, prores_ks, loudnorm and h264_metadata, and libass for burned-in subtitles. Homebrew's `ffmpeg` has no libass; on a Mac, `brew install ffmpeg-full` adds one that has it, and the scripts find it. `tools/check_env.py` tests each of these. |
@@ -269,22 +269,37 @@ they live in the shared `core/`. An engine supplies the frame clock, the capture
 
 | Engine | Choose it when | Its license | The splat renderer |
 |---|---|---|---|
-| `remotion` (default) | You want every stage in one project. It is the only engine with all of them. | The [Remotion License](https://github.com/remotion-dev/remotion/blob/main/LICENSE.md): free for individuals, for-profit organizations with up to 3 employees, and non-profits. A larger company needs a paid [company license](https://www.remotion.pro/license). | [Spark](https://sparkjs.dev) on three.js (both MIT) |
-| `hyperframes` | The film continues in HyperFrames, or you need an engine with an open-source license and the same picture as Remotion. | Apache 2.0 | Spark on three.js (both MIT) |
+| `remotion` (default) | You want every stage in one project. It is the only engine with all of them. | The [Remotion License](https://github.com/remotion-dev/remotion/blob/main/LICENSE.md): free for individuals, for-profit organizations with up to 3 employees, and non-profits. A larger company needs a paid [company license](https://www.remotion.pro/license). | [Radix](https://github.com/sparkjsdev/radix) on three.js (both MIT) |
+| `hyperframes` | The film continues in HyperFrames, or you need an engine with an open-source license and the same picture as Remotion. | Apache 2.0 | Radix on three.js (both MIT) |
 | `playcanvas` | You want PlayCanvas's own splat renderer, or the film continues in a PlayCanvas scene. | MIT | PlayCanvas's own |
 
 The license column is about the engine you install, not about this repository. Check the engine's own license
 before you use it for work.
 
-Remotion and HyperFrames draw with the same renderer, so one walk gives the same frames in both, pixel for pixel.
+Remotion and HyperFrames draw the same walk with the same renderer. Their original Spark comparison found
+one color value one level apart in 1,905 frames.
 PlayCanvas shares the camera but draws the splats itself: its framing and timing match exactly, its picture closely
 but not pixel for pixel. Don't cut between a PlayCanvas render and another engine's within one film.
+
+Radix sorts the splats on the GPU for each frame. Without WebGPU it uses WebGL2 and waits for an exact sort
+before drawing each frame. The fallback is slower. Very large scans in the standard binary PLY format are read
+in chunks by `core/src/plyStream.ts`. The decoded scan still needs to fit in memory.
+
+On a 486-frame 1920 × 1080 film, HyperFrames took 104 seconds with Radix and 127 seconds with Spark.
+Capturing and encoding each frame took most of the time. Compared with Spark stills of the same frames,
+Radix differed by about 2.3 levels out of 255 on average, with about 2% higher edge contrast. Sharp frames
+showed no brightness shift. Frames with very strong depth of field were about one level brighter.
+
+Older projects keep their own Spark engine. They still render and open in the review window. To move one
+to Radix, run `python -I tools/engine_sync.py <project>` from the skill folder, then run `npm install` in
+the project. Add `--dry-run` to the sync command to list the files it would replace, including engine code
+and package files. It keeps the adapter, project name, captures, scene settings, blocking, generated data,
+branding, scene notes, approval state, and the project's voice, cues, audio, budget and depth-grid settings.
 
 ### What each engine lacks today
 
 **Remotion**
-- Remotion covers every stage. It stops the render if Chrome uses a software renderer (`[rm-gpu]`) or if a frame's
-  splat sort fails to settle (`[rm-sort]`).
+- Remotion covers every stage. It stops the render if Chrome uses a software GPU (`[rm-gpu]`) and waits for the sorted frame before capturing it.
 
 **HyperFrames**
 - No survey views (the Stage 1 scouting stills).
@@ -333,8 +348,7 @@ What to know before you rely on it:
 
 - It is new. It has been built and used on two scans, and nobody has yet run it from this repository with a fresh
   assistant on a scan of their own.
-- **Remotion and HyperFrames,** the two engines that draw with Spark: the same items gave the same picture in
-  both, to within a hair.
+- **Remotion and HyperFrames** draw the items with Radix. In the earlier Spark comparison, the same items gave nearly identical pictures in both.
 - **PlayCanvas:** all six kinds. On one street scan (at 1080p, 4K and 8K, with `textured: true` and `false`,
   `until`, and the metering pass), a route, two labels, a dimension, a sign, a title and an LED ticker stood in the
   same place at the same size, with the same text, hiding, animation, power-on flicker, dead LEDs and sub-pixel
@@ -371,9 +385,10 @@ large workstation card; measure on yours.
   round them, but no check adds detail the scan does not have.
 - **Expect several review rounds.** Past films took two to four rounds to lock the motion, and some a further round
   after other people saw them. The checks catch more with every project, but you still have to watch each version.
-- **Mac coverage.** On Dec 2, 2026 a 16 GB M2 Pro passed all nine 640×360 films, including the portal and six effects
-  in each engine. Every render used ANGLE Metal. The earlier 1080p test covered one small capture. The full suite
-  at 1080p and 4K, 6K and 8K renders, in-scene graphics, voice and burned-in subtitles still need Mac tests.
+- **Mac coverage.** Radix on Mac is untested. First check that the render browser reports WebGPU.
+  On Dec 2, 2026 a 16 GB M2 Pro passed all nine 640×360 films with Spark and PlayCanvas on ANGLE Metal.
+  The earlier 1080p test covered one small capture. The full suite at 1080p and 4K, 6K and 8K renders,
+  in-scene graphics, voice and burned-in subtitles still need Mac tests.
   The plain Homebrew ffmpeg tested lacked libass. [Mac results and open questions](MAC.md)
 - **No tested minimum hardware.** The tested configurations include a Windows 11 workstation and one Apple Silicon
   laptop. The largest capture pair that fits on a Mac, Intel Macs and Macs with less than 16 GB under load remain

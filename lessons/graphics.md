@@ -72,7 +72,7 @@ items with its own modules (`[pc-gfx]`).
   - Setting `ctx.font` resets `ctx.fontStretch`: write a width inside the shorthand
     (`semi-condensed 700 252px "Family"`).
   - *Enforced: `src/gfx.ts` (`loadFont`).*
-- **[gfx-engines] The same items in both Spark engines: the walk matches exactly, the graphics to a hair.**
+- **[gfx-engines] In the Spark comparison, both adapters matched the walk exactly and the graphics to a hair.**
   - Five 1080p frames of a street scan with two labels, a dimension and a ticker, Remotion against HyperFrames:
     85 to 90 dB; 302 to 713 of 2 million pixels differ, by 3 levels of 255 at most. The same frames without the
     graphics were identical in every pixel, and each engine with no items matched its own frames from before.

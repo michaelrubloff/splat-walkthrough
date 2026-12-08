@@ -1,7 +1,7 @@
 {
   "name": "splat-walkthrough-starter",
   "version": "1.0.0",
-  "description": "Handheld phone walkthrough of a Gaussian splat (Remotion + Spark)",
+  "description": "Handheld phone walkthrough of a Gaussian splat (Remotion + Radix)",
   "repository": {},
   "license": "Apache-2.0",
   "engines": {
@@ -11,11 +11,11 @@
   "dependencies": {
     "@remotion/cli": "4.0.540",
     "@remotion/google-fonts": "4.0.540",
-    "@sparkjsdev/spark": "2.4.0",
+    "@sparkjsdev/radix": "file:vendor/radix/sparkjsdev-radix-0.0.1-86e8b40.tgz",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "remotion": "4.0.540",
-    "three": "^0.180.0"
+    "three": "0.187.0"
   },
   "devDependencies": {
     "@remotion/eslint-config-flat": "4.0.540",

@@ -1,12 +1,12 @@
 // Location-scouting stills: one plain splat render per frame from src/generated/survey.json.
-// No camera simulation — this is for finding subjects and planning the walk.
+// The plain camera view helps locate subjects and plan the walk.
 import { useLayoutEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { AbsoluteFill, cancelRender, continueRender, delayRender, useCurrentFrame, useVideoConfig } from "remotion";
 import { FLOOR_Y, quatFromYPR } from "./motion";
 import { FAR, toWorld } from "./places";
 import { engineFor } from "./Walkthrough";
-import { waitSorted } from "./phone";
+import { drawPlace } from "./phone";
 import surveyViews from "./generated/survey.json";
 
 // place: in a film of several places, the place this view is in; x, z, h and yaw are then in THAT place's own frame
@@ -15,7 +15,7 @@ export type SurveyView = { x: number; z: number; h: number; yaw: number; pitch: 
 export const SURVEY: SurveyView[] = surveyViews as SurveyView[];
 const DEG = Math.PI / 180;
 
-export type SurveyProps = { allowSoftwareGpu?: boolean; debug?: { allowSoftwareGpu?: boolean; sortTries?: number } };
+export type SurveyProps = { allowSoftwareGpu?: boolean; debug?: { allowSoftwareGpu?: boolean } };
 
 export const Survey: React.FC<SurveyProps> = ({ allowSoftwareGpu, debug }) => {
   const frame = useCurrentFrame();
@@ -28,7 +28,7 @@ export const Survey: React.FC<SurveyProps> = ({ allowSoftwareGpu, debug }) => {
     const handle = delayRender(`survey ${frame}`, { timeoutInMilliseconds: 120000 });
     (async () => {
       // scouting stills show the capture as it is: without the film's effects (some are at work from the first frame)
-      const e = await engineFor(width, height, hostRef.current!, { ...debug, noFx: true }, allowSoftwareGpu);
+      const e = await engineFor(width, height, hostRef.current!, { ...debug, noFx: true, clear: 0x000000 }, allowSoftwareGpu);
       if (!initDone.current) {
         initDone.current = true;
         continueRender(initHandle);
@@ -48,16 +48,8 @@ export const Survey: React.FC<SurveyProps> = ({ allowSoftwareGpu, debug }) => {
         cam.quaternion.copy(quatFromYPR(Math.atan2(q.z - p.z, q.x - p.x), v.pitch * DEG, 0));
       }
       cam.updateMatrixWorld(true);
-      const gaveUp = e.sortGaveUp;
-      await waitSorted(e, cam, place);
-      if (e.sortGaveUp > gaveUp) {
-        throw new Error(`survey ${frame}: a splat sort did not settle (render with fewer tabs) ([rm-sort])`);
-      }
       e.renderer.setRenderTarget(null);
-      e.renderer.setClearColor(0x000000, 1);
-      e.renderer.clear();
-      e.renderer.render(e.scene, cam);
-      e.renderer.getContext().finish();
+      await drawPlace(e, cam, place);
       continueRender(handle);
     })().catch((err) => cancelRender(err));
     return () => continueRender(handle);

@@ -1,7 +1,6 @@
 """Render the walk with HyperFrames: export the camera track, build the composition (hyperframes/), render it, check
 the render, and write BT.709 into the H.264 stream as every other master has it ([tags]).
-The file is kept only if: HyperFrames exited cleanly, the page drew on the hardware GPU ([hf-gpu]), every frame
-waited for its splat sort ([hf-sort]), and the video has exactly the track's frames.
+The render must finish on a hardware GPU ([hf-gpu]) and contain exactly the frames in the track.
 
 usage: python -I tools/hf_render.py --out out/<name>_master_v<N>.mp4 [--res 1080p|4K|6K|8K|preview|meter]
            [--width <px>] [--height <px>] [--mode final|meter] [--frames <a>-<b>] [--crf 12] [--workers 1]
@@ -105,14 +104,13 @@ if fatal:
 if code != 0:
     print("\n".join(text.splitlines()[-15:]))
     ff.fail(f"hyperframes render failed (exit {code}); the log is {log}")
-gl = [g.strip() for g in re.findall(r"\[splat\] gl renderer: (.+)", text)]
-if not gl:
-    ff.fail(f"the page never reported its WebGL renderer; the log is {log}")
-if any(re.search(r"swiftshader|llvmpipe|software|basic render", g, re.I) for g in gl):
-    ff.fail(f"[hf-gpu] rendered on a software renderer: {gl[0]}")
-unsettled = len(re.findall("the sort did not settle", text))
-if unsettled:
-    ff.fail(f"[hf-sort] {unsettled} frame(s) were drawn before the splat sort settled; the log is {log}")
+gpus = re.findall(r"\[splat\] gpu: (webgpu|webgl2), software=(true|false), adapter=([^\r\n]+)", text)
+if not gpus:
+    ff.fail(f"The page never reported its GPU. See {log}.")
+for backend, software, adapter in gpus:
+    if software == "true":
+        ff.fail(f"[hf-gpu] Rendered on a software GPU ({backend}, {adapter.strip()}).")
+devices = ", ".join(dict.fromkeys(f"{backend} ({adapter.strip()})" for backend, _, adapter in gpus))
 
 # 5. the frames, and BT.709 in the stream
 n = len(glob.glob(os.path.join(glob.escape(out_abs), "*.png"))) if a.png else ff.frames(raw)
@@ -123,4 +121,4 @@ if not a.png:
             out_abs], "ffmpeg")
     os.remove(raw)
 print(f"{a.out}: {n} frames, {width}x{height}, {a.mode}, {secs:,.0f} s "
-      f"({secs / n:,.3f} s per frame, {a.workers} worker(s)), hardware GPU, every sort settled")
+      f"({secs / n:,.3f} s per frame, {a.workers} worker(s)), hardware GPU, {devices}")

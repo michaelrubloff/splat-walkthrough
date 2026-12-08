@@ -7,7 +7,8 @@ usage: python -I preflight.py <project folder> [--no-node]
   --no-node   skip running scripts/camheight.mts (falls back to reading EYE_HEIGHT / PHONE_DROP from src/motion.ts)
 
 A film of several places joined by portals (src/scene.json "places" / "portals") gets its own checks: every
-capture linked into public/, Spark pinned exactly, no teleporting, and the crossing check (scripts/portalcheck.mts).
+capture linked into public/, Spark pinned exactly (on Spark projects), no teleporting, and the crossing check
+(scripts/portalcheck.mts).
 
 Add a check here whenever a lesson can be verified by code (SKILL.md, Stage 6).
 """
@@ -38,6 +39,11 @@ def read(p):
         return Path(p).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
+
+
+def is_radix_project(root):
+    """True when the project's src/phone.ts exports the Radix engine marker."""
+    return bool(re.search(r"""\bENGINE_KIND\s*=\s*["']radix["']""", read(root / "src" / "phone.ts")))
 
 
 def src_files(root, exts):
@@ -157,7 +163,7 @@ def check_pixel_radius(root, shape="16:9"):
                 and ("Math.min(width, height) / 1080" in shape_src or any("min(width, height)" in e for _, e in hits)))
     legacy_ok = all("width" in e for _, e in hits)
     if not hits:
-        report("FAIL", "[pixel-radius]", "no maxPixelRadius on the SparkRenderer: 4K+ close-ups will open holes. "
+        report("FAIL", "[pixel-radius]", "no maxPixelRadius on the splat renderer: 4K+ close-ups will open holes. "
                                          "Pass maxPixelRadius: maxSplatRadius(width, height)")
     elif short_ok:
         report("PASS", "[pixel-radius]", f"maxPixelRadius scales with short side min(width, height) / 1080 ({hits[0][1]})")
@@ -391,11 +397,13 @@ def check_focus(root, engine="remotion"):
         if not w:
             report("FAIL", "[focus]", "no src/phone.ts (or src/Walkthrough.tsx): the renderer is missing")
             return
+        if is_radix_project(root):
+            w = w.replace("apertureFor", "apertureAngle")
     if "apertureAngle" not in w:
         return  # no depth of field in this project
     if "focusBand" not in w:
         report("WARN", "[focus-band]", "depth of field without a sharp zone: at strong blur only +-10% of the focus "
-                                       "distance is sharp (an object OR its surround). Patch FOCUS_BAND into Spark's shader")
+                                       "distance is sharp (an object OR its surround). Keep focusBand in src/phone.ts")
     m = read(root / "src" / "motion.ts")
     if "afdepth" not in m:
         report("WARN", "[focus]", "focus aims at subject points: with depth of field the center goes soft during turns. "
@@ -466,8 +474,8 @@ def check_places(root, use_node, engine="remotion"):
         else:
             report("PASS", "[place-sound]", "tools/audio_places.py describes this film's places")
     # the portal draw leans on Spark internals: an exact version, and no teleporting
-    if engine == "playcanvas":
-        # The PlayCanvas renderer has its own exact pin below.
+    if engine == "playcanvas" or is_radix_project(root):
+        # PlayCanvas has its own exact pin below; Radix projects do not draw portals with Spark.
         ver, exact = "", True
     else:
         try:
@@ -606,9 +614,12 @@ def check_hyperframes(root):
     import json
     app = read(root / "src" / "hf" / "app.ts")
     scripts = list(hf_render_scripts(root))
+    radix = is_radix_project(root)
 
     # the page must give Spark its real timers back, or the first frame waits for ever
-    if "originalSetTimeout" in app and "lastSortTime" in app:
+    if radix:
+        report("PASS", "[hf-timers]", "Radix sorts inside each frame; no Spark timer workaround needed")
+    elif "originalSetTimeout" in app and "lastSortTime" in app:
         report("PASS", "[hf-timers]", "src/hf/app.ts restores the real timers and clears Spark's sort clock")
     else:
         report("FAIL", "[hf-timers]", "src/hf/app.ts doesn't restore the real timers (__HF_VIRTUAL_TIME__.original*) "
@@ -628,16 +639,30 @@ def check_hyperframes(root):
                    "rendering; render a short track instead (tools/hf_render.py --frames a-b)")
         if not no_gpu and not ranged:
             report("PASS", "[hf-gpu]", "renders force the hardware GPU and never use --start/--end")
-    if "allowSoftwareGpu" not in app:
+    if radix:
+        if "allowSoftwareGpu" not in app or "onGpu" not in app:
+            report("FAIL", "[hf-gpu]", "src/hf/app.ts no longer stops on a software GPU through onGpu")
+    elif "allowSoftwareGpu" not in app:
         report("FAIL", "[hf-gpu]", "src/hf/app.ts no longer stops on a software WebGL renderer")
     log = root / "tools" / "out" / "hf_render.log"
-    seen = re.findall(r"\[splat\] gl renderer: (.+)", read(log)) if log.exists() else []
-    if seen:
-        soft = any(re.search(r"swiftshader|llvmpipe|software|basic render", g, re.I) for g in seen)
-        report("FAIL" if soft else "PASS", "[hf-gpu]", "the last render ran on a software renderer" if soft
-               else "the last render ran on the hardware GPU")
+    if radix:
+        gpus = (re.findall(r"\[splat\] gpu: (webgpu|webgl2), software=(true|false), adapter=([^\r\n]+)", read(log))
+                if log.exists() else [])
+        if gpus:
+            soft = any(sw == "true" or re.search(r"swiftshader|llvmpipe|software|basic render", ad, re.I)
+                       for _, sw, ad in gpus)
+            report("FAIL" if soft else "PASS", "[hf-gpu]", "the last render ran on a software renderer" if soft
+                   else "the last render ran on the hardware GPU")
+        else:
+            report("WARN", "[hf-gpu]", "no render log yet (tools/out/hf_render.log): the GPU is checked at the first render")
     else:
-        report("WARN", "[hf-gpu]", "no render log yet (tools/out/hf_render.log): the GPU is checked at the first render")
+        seen = re.findall(r"\[splat\] gl renderer: (.+)", read(log)) if log.exists() else []
+        if seen:
+            soft = any(re.search(r"swiftshader|llvmpipe|software|basic render", g, re.I) for g in seen)
+            report("FAIL" if soft else "PASS", "[hf-gpu]", "the last render ran on a software renderer" if soft
+                   else "the last render ran on the hardware GPU")
+        else:
+            report("WARN", "[hf-gpu]", "no render log yet (tools/out/hf_render.log): the GPU is checked at the first render")
 
     if scripts:
         told = [n for n, t in scripts if "HYPERFRAMES_NO_TELEMETRY" not in t]
@@ -900,19 +925,28 @@ def check_playcanvas(root, dof="splat", width=1920, height=1080, use_node=True, 
 def check_remotion(root):
     wt = read(root / "src" / "Walkthrough.tsx")
     cfg = read(root / "remotion.config.ts")
+    radix = is_radix_project(root)
     if not wt:
         report("FAIL", "[rm-gpu]", "src/Walkthrough.tsx is missing: copy it from the skill's remotion adapter")
         return
-    if "allowSoftwareGpu" in wt and "onWebGl" in wt:
+    if radix:
+        if "allowSoftwareGpu" in wt and "onGpu" in wt:
+            report("PASS", "[rm-gpu]", "src/Walkthrough.tsx stops on a software GPU (unless allowSoftwareGpu is set)")
+        else:
+            report("FAIL", "[rm-gpu]", "src/Walkthrough.tsx no longer stops on a software GPU through onGpu: copy it from "
+                                       "the skill's remotion adapter")
+    elif "allowSoftwareGpu" in wt and "onWebGl" in wt:
         report("PASS", "[rm-gpu]", "src/Walkthrough.tsx stops on a software WebGL renderer (unless allowSoftwareGpu is set)")
     else:
         report("FAIL", "[rm-gpu]", "src/Walkthrough.tsx no longer stops on a software WebGL renderer: copy it from "
                                    "the skill's remotion adapter")
     if re.search(r'setChromiumOpenGlRenderer\(\s*["\']angle["\']\s*\)', cfg):
-        report("PASS", "[rm-gpu]", "remotion.config.ts requests ANGLE GPU WebGL")
+        report("PASS", "[rm-gpu]", "remotion.config.ts requests ANGLE GPU rendering")
     else:
         report("WARN", "[rm-gpu]", "remotion.config.ts does not set setChromiumOpenGlRenderer(\"angle\")")
-    if "sortGaveUp" in wt and not re.search(r"\(\s*e\.portals\b[^)]*\)\s*&&\s*e\.sortGaveUp", wt):
+    if radix:
+        report("PASS", "[rm-sort]", "Radix sorts inside each frame and renderFrame waits for completion")
+    elif "sortGaveUp" in wt and not re.search(r"\(\s*e\.portals\b[^)]*\)\s*&&\s*e\.sortGaveUp", wt):
         report("PASS", "[rm-sort]", "src/Walkthrough.tsx stops the render whenever a splat sort does not settle")
     else:
         report("FAIL", "[rm-sort]", "src/Walkthrough.tsx does not stop on every unsettled splat sort: copy it from "
@@ -949,7 +983,7 @@ def main():
                  "or scripts/pc-render.mts)")
     print(f"preflight {root}\n")
     shape = check_shape(root, engine)
-    if engine != "playcanvas":  # Spark's cap; PlayCanvas has its own ([pc-radius])
+    if engine != "playcanvas":  # Radix and Spark cap; PlayCanvas has its own ([pc-radius])
         check_pixel_radius(root, shape)
     if engine == "remotion":
         check_colorspace(root)
