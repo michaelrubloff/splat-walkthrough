@@ -224,6 +224,9 @@ const elStage = document.getElementById("stage");
 const elStageWrap = document.querySelector<HTMLElement>("main.stage-wrap");
 const elError = document.getElementById("error-banner");
 const elSoftwareNotice = document.getElementById("software-notice");
+const elEngineNotices = document.getElementById("engine-notices");
+const DEFAULT_SOFTWARE_NOTICE =
+  "Drawn by a software renderer: colors and speed differ from a render";
 const elAudio = document.getElementById("film-audio") as HTMLAudioElement | null;
 const elSoundHint = document.getElementById("sound-hint");
 const elTransport = document.querySelector<HTMLElement>("footer.transport");
@@ -345,6 +348,8 @@ let notesFetchSeq = 0;
 let canvasFrame = -1;
 let renderVersion = 0;
 let canvasRenderVersion = -1;
+let requestedLiveFrame = -1;
+let requestedLiveVersion = -1;
 let drawInFlight = false;
 let swapWaitingForDraw = false;
 let currentDrawPromise: Promise<void> | null = null;
@@ -390,7 +395,8 @@ const renderFlagsStrip = (): void => {
     lines.push("640\u00d7360: do not judge focus or sharpness here");
   }
   if (film && film.project.engine === "playcanvas") {
-    lines.push("Drawn with Spark here; the delivered picture comes from PlayCanvas");
+    const drawnBy = view?.enginePath === "radix" ? "Radix" : "Spark";
+    lines.push(`Drawn with ${drawnBy} here; the delivered picture comes from PlayCanvas`);
   }
   for (const text of lines) {
     const lineEl = document.createElement("div");
@@ -667,8 +673,12 @@ const updateHud = (): void => {
     elFps.textContent = `${fpsNow} fps`;
   }
   if (elSorts) {
-    const sortsNow = view ? view.sortsPerSecond() : 0;
-    elSorts.textContent = `${sortsNow} sorts/s`;
+    if (view?.enginePath === "radix") {
+      elSorts.textContent = "";
+    } else {
+      const sortsNow = view ? view.sortsPerSecond() : 0;
+      elSorts.textContent = `${sortsNow} sorts/s`;
+    }
   }
   if (elLoop) {
     elLoop.textContent = state.loop ? `loop ${state.loop[0]}-${state.loop[1]}` : "";
@@ -851,6 +861,38 @@ const requestExact = (target: number): Promise<void> => {
   });
 };
 
+const runRadixLiveTick = async (target: number, drawVer: number): Promise<void> => {
+  if (!view || !view.drawLiveTick) return;
+  const activeView = view;
+  drawInFlight = true;
+  const run = (async () => {
+    try {
+      const res = await activeView.drawLiveTick!(target, currentMode());
+      if (!res.drawn) return;
+      const t1 = performance.now();
+      liveDraws.push({ at: t1, totalMs: res.ms });
+      pruneLiveDraws(t1);
+      canvasFrame = target;
+      canvasRenderVersion = drawVer;
+      if (state.playing) {
+        state.exact = resolvedExactStatus("exact");
+        updateHud();
+      }
+    } catch (err) {
+      player?.pause();
+      showError(err);
+    } finally {
+      drawInFlight = activeView.isBusy ? activeView.isBusy() : false;
+      if (!drawInFlight) {
+        currentDrawPromise = null;
+        drainPendingExact();
+      }
+    }
+  })();
+  currentDrawPromise = activeView.idle ? activeView.idle() : run;
+  await run;
+};
+
 const runLiveDraw = async (target: number): Promise<void> => {
   if (!view) return;
   drawInFlight = true;
@@ -925,7 +967,16 @@ const onAnimationFrame = (): void => {
   syncAudioDuringPlay(f, ps.loop);
   updateHud();
 
-  if (
+  if (view.enginePath === "radix") {
+    if (
+      !swapWaitingForDraw &&
+      (f !== requestedLiveFrame || requestedLiveVersion !== renderVersion)
+    ) {
+      requestedLiveFrame = f;
+      requestedLiveVersion = renderVersion;
+      void runRadixLiveTick(f, renderVersion);
+    }
+  } else if (
     !drawInFlight &&
     !swapWaitingForDraw &&
     (f !== canvasFrame || canvasRenderVersion !== renderVersion)
@@ -962,13 +1013,15 @@ const startPlay = (rewindIfEnded: boolean): void => {
     }
   }
   cancelPendingExact();
+  requestedLiveFrame = -1;
+  requestedLiveVersion = -1;
   drawingExact = false;
   ready.player.play();
   const ps = ready.player.state();
   state.playing = ps.playing;
   state.frame = ps.frame;
   state.loop = ps.loop;
-  state.exact = "live";
+  state.exact = ready.view.enginePath === "radix" ? resolvedExactStatus("exact") : "live";
   lastAudioFrame = ps.frame;
   startAudio(ps.frame);
   updateHud();
@@ -978,6 +1031,9 @@ const startPlay = (rewindIfEnded: boolean): void => {
 const pausePlayback = async (): Promise<void> => {
   const ready = requireReady();
   cancelRaf();
+  ready.view.cancelPending?.();
+  requestedLiveFrame = -1;
+  requestedLiveVersion = -1;
   ready.player.pause();
   const ps = ready.player.state();
   state.playing = false;
@@ -1124,6 +1180,8 @@ const ensureExactFrame = async (targetFrame: number): Promise<void> => {
 const redrawCurrentFrame = async (): Promise<void> => {
   if (!state.ready || fatalError !== null || !view || !player || !film) return;
   canvasFrame = -1;
+  requestedLiveFrame = -1;
+  requestedLiveVersion = -1;
   if (state.playing) {
     updateHud();
     scheduleRaf();
@@ -1595,6 +1653,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
 
   let swapped = false;
   swapWaitingForDraw = true;
+  view.cancelPending?.();
   try {
     while (drawInFlight || currentDrawPromise !== null) {
       const activeDraw = currentDrawPromise;
@@ -1604,6 +1663,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
         break;
       }
     }
+    await view.idle?.();
     if (reloading || fatalError !== null || !view || !player || !film) return;
 
     const prevSound = film.sound;
@@ -1671,6 +1731,8 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
 
     renderVersion += 1;
     canvasFrame = -1;
+    requestedLiveFrame = -1;
+    requestedLiveVersion = -1;
     swapped = true;
   } finally {
     swapWaitingForDraw = false;
@@ -1807,6 +1869,18 @@ elRenderPanel.className = "render-panel";
 elRenderPanel.hidden = true;
 document.body.appendChild(elRenderPanel);
 
+const renderEngineNotices = (notices: string[]): void => {
+  if (!elEngineNotices) return;
+  elEngineNotices.textContent = "";
+  for (const text of notices) {
+    const lineEl = document.createElement("div");
+    lineEl.className = "software-notice";
+    lineEl.textContent = text;
+    elEngineNotices.appendChild(lineEl);
+  }
+  elEngineNotices.hidden = notices.length === 0;
+};
+
 const mountScanView = async (activeFilm: FilmDoc, initialBg: Background | null, fromSaved: boolean): Promise<void> => {
   if (!elStage) throw new Error("page is missing the #stage element");
   view = await createView(elStage, activeFilm, cfg.size);
@@ -1814,8 +1888,18 @@ const mountScanView = async (activeFilm: FilmDoc, initialBg: Background | null, 
   state.gl = view.gl;
   softwareRenderer = isSoftwareRenderer(view);
   if (elSoftwareNotice) {
-    elSoftwareNotice.hidden = !softwareRenderer;
+    if (softwareRenderer) {
+      elSoftwareNotice.textContent =
+        view.enginePath === "radix" && view.gl
+          ? `Drawn by a software renderer (${view.gl}): colors and speed differ from a render`
+          : DEFAULT_SOFTWARE_NOTICE;
+      elSoftwareNotice.hidden = false;
+    } else {
+      elSoftwareNotice.hidden = true;
+    }
   }
+  renderEngineNotices(view.notices);
+  renderFlagsStrip();
 
   bgView.setSupportsBackground(activeFilm.supports.background);
   if (initialBg !== null && "sky" in initialBg && !activeFilm.supports.background) {
@@ -1837,14 +1921,16 @@ const mountScanView = async (activeFilm: FilmDoc, initialBg: Background | null, 
   const initDrawVer = renderVersion;
   // While the Library tab is showing, the scan is mounted but not drawn; the return to Review draws it.
   const exact = library.active ? "live" : resolvedExactStatus(await view.drawExact(state.frame, currentMode()));
-  // Read one pixel to force shader compilation and pipeline flush during startup.
-  if (!library.active) {
+  // Read one pixel to force shader compilation and pipeline flush during startup (Spark/WebGL only).
+  if (!library.active && view.enginePath === "spark") {
     const gl = view.canvas.getContext("webgl2") ?? view.canvas.getContext("webgl");
     gl?.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
   }
 
   canvasFrame = exact === "live" ? -1 : state.frame;
   canvasRenderVersion = initDrawVer;
+  requestedLiveFrame = -1;
+  requestedLiveVersion = -1;
   state.exact = exact;
   state.playing = false;
   state.ready = true;
@@ -1853,6 +1939,9 @@ const mountScanView = async (activeFilm: FilmDoc, initialBg: Background | null, 
 const releaseScanForRender = async (): Promise<void> => {
   filmChangedWhileReleased = false;
   cancelRaf();
+  view?.cancelPending?.();
+  requestedLiveFrame = -1;
+  requestedLiveVersion = -1;
   stopAudio();
   if (player) player.pause();
   state.playing = false;
@@ -1866,6 +1955,7 @@ const releaseScanForRender = async (): Promise<void> => {
       break;
     }
   }
+  await view?.idle?.();
   const activeView = view;
   view = null;
   state.ready = false;
@@ -2087,7 +2177,10 @@ W.__review = {
     await initPromise;
     await pausePlayback();
     if (!view || !film) throw new Error("review view is not ready");
-    const last = film.track.frames.length - 2;
+    const last =
+      view.enginePath === "radix"
+        ? Math.max(0, film.track.frames.length - 1)
+        : Math.max(0, film.track.frames.length - 2);
     const frames = Array.from({ length: count }, (_, i) => Math.min(last, from + i * step));
     return view.bench(frames, currentMode());
   },
