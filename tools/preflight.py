@@ -7,7 +7,8 @@ usage: python -I preflight.py <project folder> [--no-node]
   --no-node   skip running scripts/camheight.mts (falls back to reading EYE_HEIGHT / PHONE_DROP from src/motion.ts)
 
 A film of several places joined by portals (src/scene.json "places" / "portals") gets its own checks: every
-capture linked into public/, Spark pinned exactly, no teleporting, and the crossing check (scripts/portalcheck.mts).
+capture linked into public/, Spark pinned exactly (on Spark projects), no teleporting, and the crossing check
+(scripts/portalcheck.mts).
 
 Add a check here whenever a lesson can be verified by code (SKILL.md, Stage 6).
 """
@@ -162,7 +163,7 @@ def check_pixel_radius(root, shape="16:9"):
                 and ("Math.min(width, height) / 1080" in shape_src or any("min(width, height)" in e for _, e in hits)))
     legacy_ok = all("width" in e for _, e in hits)
     if not hits:
-        report("FAIL", "[pixel-radius]", "no maxPixelRadius on the SparkRenderer: 4K+ close-ups will open holes. "
+        report("FAIL", "[pixel-radius]", "no maxPixelRadius on the splat renderer: 4K+ close-ups will open holes. "
                                          "Pass maxPixelRadius: maxSplatRadius(width, height)")
     elif short_ok:
         report("PASS", "[pixel-radius]", f"maxPixelRadius scales with short side min(width, height) / 1080 ({hits[0][1]})")
@@ -402,7 +403,7 @@ def check_focus(root, engine="remotion"):
         return  # no depth of field in this project
     if "focusBand" not in w:
         report("WARN", "[focus-band]", "depth of field without a sharp zone: at strong blur only +-10% of the focus "
-                                       "distance is sharp (an object OR its surround). Patch FOCUS_BAND into Spark's shader")
+                                       "distance is sharp (an object OR its surround). Keep focusBand in src/phone.ts")
     m = read(root / "src" / "motion.ts")
     if "afdepth" not in m:
         report("WARN", "[focus]", "focus aims at subject points: with depth of field the center goes soft during turns. "
@@ -940,7 +941,7 @@ def check_remotion(root):
         report("FAIL", "[rm-gpu]", "src/Walkthrough.tsx no longer stops on a software WebGL renderer: copy it from "
                                    "the skill's remotion adapter")
     if re.search(r'setChromiumOpenGlRenderer\(\s*["\']angle["\']\s*\)', cfg):
-        report("PASS", "[rm-gpu]", "remotion.config.ts requests ANGLE GPU WebGL")
+        report("PASS", "[rm-gpu]", "remotion.config.ts requests ANGLE GPU rendering")
     else:
         report("WARN", "[rm-gpu]", "remotion.config.ts does not set setChromiumOpenGlRenderer(\"angle\")")
     if radix:
@@ -982,7 +983,7 @@ def main():
                  "or scripts/pc-render.mts)")
     print(f"preflight {root}\n")
     shape = check_shape(root, engine)
-    if engine != "playcanvas":  # Spark's cap; PlayCanvas has its own ([pc-radius])
+    if engine != "playcanvas":  # Radix and Spark cap; PlayCanvas has its own ([pc-radius])
         check_pixel_radius(root, shape)
     if engine == "remotion":
         check_colorspace(root)
