@@ -503,11 +503,16 @@ test("a hung export times out at start-up and during watching without freezing l
   assert.equal(hangEv.type, "error");
   assert.match(hangEv.message, /^the film export timed out after /);
 
-  // Next save with a working export succeeds and recovers.
+  // Next save with a working export succeeds and recovers. Windows can report the first save twice, so a
+  // second hung run may still report its timeout first: skip those, but only timeouts, and only a few.
   shouldHang = false;
   writeFileSync(blockingPath, editFirstLookOffset(orig, 0.5), "utf8");
 
-  const okEv = await stream.next(10_000);
+  let okEv = await stream.next(10_000);
+  for (let late = 0; okEv.type === "error" && late < 3; late++) {
+    assert.match(okEv.message, /^the film export timed out after /);
+    okEv = await stream.next(10_000);
+  }
   assert.equal(okEv.type, "film");
   const after = await fetchState(s.url);
   assert.equal(after.error, null);
