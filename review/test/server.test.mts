@@ -32,6 +32,11 @@ test(
       assert.match(s.url, /^http:\/\/127\.0\.0\.1:\d+$/);
       const htmlRes = await fetch(s.url + "/");
       assert.equal(htmlRes.status, 200);
+      // No other site may frame the window: the page, the API and error responses all say so.
+      for (const r of [htmlRes, await fetch(s.url + "/api/film"), await fetch(s.url + "/no-such-path")]) {
+        assert.equal(r.headers.get("content-security-policy"), "frame-ancestors 'self'");
+        assert.equal(r.headers.get("x-frame-options"), "SAMEORIGIN");
+      }
       const html = await htmlRes.text();
       assert.match(html, /window\.__REVIEW__\s*=\s*\{/);
       assert.match(html, /"size":\[640,360\]/);
