@@ -22,6 +22,7 @@ export { backendPlan, refTargetSize };
 export const ENGINE_KIND = "radix";
 export type Mode = "final" | "meter";
 export type EngineDebug = {
+  backend?: "webgl2";
   maxSh?: number; clear?: number; noDof?: boolean; minAlpha?: number;
   noGlow?: boolean; noFx?: boolean; sortBits?: 24 | 32;
 };
@@ -108,7 +109,7 @@ export type Engine = {
 
 // WebGPU retains the canvas image when its presented texture expires. WebGL2 needs
 // its drawing buffer preserved from the first getContext call on that canvas.
-async function phoneRenderer() {
+async function phoneRenderer(backend?: EngineDebug["backend"]) {
   const fallback = () => {
     const canvas = document.createElement("canvas");
     if (!canvas.getContext("webgl2", { preserveDrawingBuffer: true, antialias: false, alpha: true })) {
@@ -116,7 +117,7 @@ async function phoneRenderer() {
     }
     return createRenderer({ canvas, backend: "webgpu-gl", directCanvas: true, antialias: false });
   };
-  if (!("gpu" in navigator) || !navigator.gpu) return fallback();
+  if (backend === "webgl2" || !("gpu" in navigator) || !navigator.gpu) return fallback();
   const renderer = await createRenderer({ directCanvas: true, antialias: false });
   if ("getParameter" in rendererContext(renderer)) {
     // Device creation failed and three selected WebGL2 on its original canvas.
@@ -174,7 +175,7 @@ async function loadScan(url: string) {
 export const createEngine = async (o: EngineOptions): Promise<Engine> => {
   const { cam, debug, film, width, height } = o;
 
-  const renderer = await phoneRenderer();
+  const renderer = await phoneRenderer(debug?.backend);
   const cleanup: (() => void)[] = [];
   const own = <T extends { dispose(): void }>(resource: T) => {
     cleanup.push(() => resource.dispose());

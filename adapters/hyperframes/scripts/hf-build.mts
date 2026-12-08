@@ -59,12 +59,20 @@ if (!(Number.isInteger(width) && width > 0 && Number.isInteger(height) && height
 const mode = opt("--mode", "final");
 if (mode !== "final" && mode !== "meter") throw new Error("--mode is final or meter");
 const debug = opt("--debug");
+const debugOptions = Object.fromEntries((debug ? debug.split(",") : []).map(option => {
+  const [key, value] = option.split("=");
+  if (key === "backend") {
+    if (value !== "webgl2") throw new Error("debug backend must be webgl2");
+    return [key, value];
+  }
+  return [key, value === "true" ? true : value === "false" ? false : Number(value)];
+}));
 const config = {
   width,
   height,
   mode,
   ply: "assets/scene.ply",
-  ...(debug ? { debug: Object.fromEntries(debug.split(",").map((kv) => kv.split("=")).map(([k, v]) => [k, v === "true" ? true : v === "false" ? false : Number(v)])) } : {}),
+  ...(debug ? { debug: debugOptions } : {}),
   ...(args.includes("--allow-software-gpu") ? { allowSoftwareGpu: true } : {}),
 };
 

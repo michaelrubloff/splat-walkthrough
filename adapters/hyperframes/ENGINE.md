@@ -33,6 +33,7 @@ shape. At 9:16 the default master is 1080×1920 and 4K is 2160×3840. The uprigh
                                                                   # a film with effects: add --debug-opts noFx=true
     python -I tools/hf_render.py --out out/<name>_v<N>_master_4k.mp4 --res 4K --crf 10  # native 4K master (use --res 6K or --res 8K for larger tiers)
 
+- To test the WebGL2 fallback on a WebGPU machine, use `--debug-opts backend=webgl2` (Remotion props: `"debug": { "backend": "webgl2" }`).
 - Diagnostics: `--debug-opts maxSh=0`, `clear=16711935` (magenta behind the splats), `noDof=true`, `minAlpha=<n>`,
   `noGlow=true` (a film without its bloom, `[glow-key]`), `noFx=true` (a film without its effects: add it to the
   metering render, `[fx-meter]`), `noGfx=true` (without its graphics inside the scan); several with commas.

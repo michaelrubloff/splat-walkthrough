@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { dofRadius } from "../src/dof.ts";
 import { PHONE, backendPlan, refTargetSize } from "../src/track.ts";
@@ -15,6 +16,23 @@ test("depth of field keeps the focus band sharp", () => {
 test("each backend uses its own sort plan", () => {
   assert.equal(backendPlan({ backend: "webgpu", adapter: "", software: false }), "in-frame");
   assert.equal(backendPlan({ backend: "webgl2", adapter: "", software: false }), "exact-wait");
+});
+
+test("debug.backend requests the preserved WebGL2 canvas even when WebGPU is available", async (t) => {
+  const review = new URL("../../review/package.json", import.meta.url).href;
+  const hook = registerHooks({ resolve(name, context, next) {
+    return next(name, /^(three(\/|$)|@sparkjsdev\/radix)/.test(name) ? { ...context, parentURL: review } : context);
+  } });
+  t.after(() => hook.deregister());
+  const { createEngine } = await import("../src/phone.ts");
+  const browser = Object.assign(Object.create(navigator), { gpu: {} });
+  t.mock.getter(globalThis, "navigator", () => browser);
+  const getContext = t.mock.fn(() => null);
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { createElement: () => ({ getContext }) } });
+  t.after(() => Reflect.deleteProperty(globalThis, "document"));
+  await assert.rejects(createEngine({ debug: { backend: "webgl2" } } as Parameters<typeof createEngine>[0]),
+    /WebGL2 context creation failed/);
+  assert.deepEqual(getContext.mock.calls[0].arguments, ["webgl2", { preserveDrawingBuffer: true, antialias: false, alpha: true }]);
 });
 
 for (const [width, height] of [[1920, 1080], [1080, 1920], [3840, 2160]]) {
