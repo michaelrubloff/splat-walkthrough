@@ -668,18 +668,8 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
       : null;
   const staleSound = checkStaleSound(root, tl.durationS, steps);
 
-  const engineKey = createHash("sha256")
-    .update(
-      JSON.stringify([
-        track.scene,
-        track.camera,
-        track.size,
-        track.film ?? null,
-        track.fx ?? null,
-        reviewMarks.REVIEW_ENGINE_KEY ?? null,
-      ]),
-    )
-    .digest("hex");
+  const engineKey = engineKeyOf(track, reviewMarks.REVIEW_ENGINE_KEY);
+  const compileKey = compileKeyOf(track, reviewMarks.REVIEW_ENGINE_KEY);
 
   const glide =
     move === "glide" && tl.glide
@@ -726,10 +716,42 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     stale: { focus: staleFocus, exposure: staleExposure, sound: staleSound },
     sound: findSound(root),
     engineKey,
-    compileKey: engineKey,
+    compileKey,
     drafts: draftPreviews,
     values: filmValues,
   };
+};
+
+const hashKey = (track: FilmDoc["track"], fx: unknown, reviewKey: unknown): string =>
+  createHash("sha256")
+    .update(JSON.stringify([track.scene, track.camera, track.size, track.film ?? null, fx ?? null, reviewKey ?? null]))
+    .digest("hex");
+
+/** Everything the page was built from: a change means the page must reload. */
+export const engineKeyOf = (track: FilmDoc["track"], reviewKey: unknown): string => hashKey(track, track.fx, reviewKey);
+
+/**
+ * What the project's own engine was compiled from: the engine key with the Morph Lab fields the engine reads through
+ * uniforms every frame left out (`setPatternUniforms`, `setMorphUniforms` in core/src/morphlab/uniforms.ts): a
+ * pattern's `settings` (every number, axis, pattern, mirror and debug flag) and a morph's `radius`, `softness` and
+ * `style`. The mode, mask, timing (`t0`, `ramp`, `back`, `dur`), centre, layout and places stay in the key: they pick
+ * the compiled shader, the portal timing or the film's places. A film with no pattern or morph has compileKey === engineKey.
+ */
+export const compileKeyOf = (track: FilmDoc["track"], reviewKey: unknown): string => {
+  const fx = track.fx;
+  if (!fx || !fx.items.some((it) => it.kind === "pattern" || it.kind === "morph")) return engineKeyOf(track, reviewKey);
+  const items = fx.items.map((it) => {
+    if (it.kind === "pattern") {
+      const { settings: _settings, ...rest } = it;
+      return rest;
+    }
+    if (it.kind === "morph") {
+      const { radius: _radius, softness: _softness, style: _style, ...rest } = it;
+      return rest;
+    }
+    return it;
+  });
+  return hashKey(track, { ...fx, items }, reviewKey);
 };
 
 const sleepBuf = new Int32Array(new SharedArrayBuffer(4));

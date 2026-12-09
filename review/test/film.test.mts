@@ -5,7 +5,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import type { FilmDoc } from "../src/film-types.ts";
-import { renameWithRetry } from "../src/film.mts";
+import { compileKeyOf, engineKeyOf, renameWithRetry } from "../src/film.mts";
 import {
   RADIX_FIXTURE,
   SPARK_FIXTURE,
@@ -476,7 +476,9 @@ test("director fixture: every block names the entry an edit of it changes", { ti
   try {
     const film = await buildFilm(dir);
     assert.equal(film.engineKey, DIRECTOR_ENGINE_KEY);
-    assert.equal(film.compileKey, film.engineKey);
+    // the fixture has a pattern and a morph, whose uniform-only fields the compile key leaves out
+    assert.match(film.compileKey, /^[0-9a-f]{64}$/);
+    assert.notEqual(film.compileKey, film.engineKey);
     const segs = (id: string) => {
       const r = film.timeline.rows.find((x) => x.id === id);
       assert.ok(r && r.kind === "segments", `row ${id}`);
@@ -659,4 +661,70 @@ test("a film with no effects of its own plays a draft with the project's glow", 
     rmSync(tmp, { recursive: true, force: true });
     removeTempProject(dir);
   }
+});
+
+const FAKE_PATTERN = {
+  kind: "pattern", place: 0, t0: 1, tBack: 1e9, ramp: 4, mode: 3, center: [0, 0, 0],
+  settings: { radiusMeters: 12, frequency: 4, axis: "y", debugTint: false },
+};
+const FAKE_MORPH = {
+  kind: "morph", place: 0, to: 1, via: 0, t0: 1, dur: 2, mask: 1, style: 0, center: [0, 0, 0], radius: 10, softness: 0.5,
+};
+const fakeTrack = (items: unknown[]) =>
+  ({ scene: { a: 1 }, camera: { hFov: 70 }, size: [10, 10], film: null, fx: { items, glow: 1, glowKey: 1 } }) as unknown as FilmDoc["track"];
+const keysOf = (items: unknown[]) => {
+  const track = fakeTrack(items);
+  return { engine: engineKeyOf(track, "k"), compile: compileKeyOf(track, "k") };
+};
+
+test("compileKey ignores a pattern's settings and a morph's radius, softness and style; engineKey does not", () => {
+  const base = keysOf([FAKE_PATTERN, FAKE_MORPH]);
+  const tweaked = keysOf([
+    { ...FAKE_PATTERN, settings: { ...FAKE_PATTERN.settings, radiusMeters: 30, axis: "x", debugTint: true } },
+    { ...FAKE_MORPH, radius: 99, softness: 2, style: 2 },
+  ]);
+  assert.equal(tweaked.compile, base.compile);
+  assert.notEqual(tweaked.engine, base.engine);
+});
+
+test("compileKey changes with a pattern's mode, its timing and a morph's mask or duration", () => {
+  const base = keysOf([FAKE_PATTERN, FAKE_MORPH]).compile;
+  for (const items of [
+    [{ ...FAKE_PATTERN, mode: 4 }, FAKE_MORPH],
+    [{ ...FAKE_PATTERN, t0: 2 }, FAKE_MORPH],
+    [{ ...FAKE_PATTERN, ramp: 5 }, FAKE_MORPH],
+    [FAKE_PATTERN, { ...FAKE_MORPH, mask: 2 }],
+    [FAKE_PATTERN, { ...FAKE_MORPH, dur: 3 }],
+  ]) assert.notEqual(keysOf(items).compile, base);
+});
+
+test("compileKey equals engineKey when the film has no pattern or morph", () => {
+  const none = keysOf([{ kind: "snow", place: 0, t0: 1 }]);
+  assert.equal(none.compile, none.engine);
+  const empty = engineKeyOf({ ...fakeTrack([]), fx: undefined }, undefined);
+  assert.equal(compileKeyOf({ ...fakeTrack([]), fx: undefined }, undefined), empty);
+});
+
+test("export: a pattern setting changes engineKey but not compileKey; the mode changes both", TEST_TIMEOUT, () => {
+  const exportWith = (cue: string) => {
+    const dir = tempProject(RADIX_FIXTURE, { name: "film-compile-key" });
+    try {
+      cpSync(resolve(import.meta.dirname, "../../core/src"), join(dir, "src"), { recursive: true });
+      const blocking = join(dir, "src/blocking.ts");
+      writeFileSync(blocking, readFileSync(blocking, "utf8") + `\nEFFECTS.push(${cue});\n`);
+      return exportFilm(dir);
+    } finally {
+      cleanupTempProject(dir);
+    }
+  };
+  const cue = (mode: string, radius: number) =>
+    `{ kind: "pattern", mode: "${mode}", at: 1, from: [0, 0, 1], settings: { radiusMeters: ${radius} } }`;
+  const a = exportWith(cue("fractalBreathing", 12));
+  const b = exportWith(cue("fractalBreathing", 20));
+  const c = exportWith(cue("hexKaleidoscopicIfs", 12));
+  assert.notEqual(a.engineKey, b.engineKey);
+  assert.equal(a.compileKey, b.compileKey);
+  assert.notEqual(a.compileKey, a.engineKey);
+  assert.notEqual(a.compileKey, c.compileKey);
+  assert.notEqual(a.engineKey, c.engineKey);
 });

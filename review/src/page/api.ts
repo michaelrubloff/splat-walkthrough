@@ -4,6 +4,7 @@ import type { NewNote, Note } from "../notes.mts";
 
 export type ServerState = {
   engineKey: string;
+  compileKey?: string;
   bundleHash: string;
   error: string | null;
 };
