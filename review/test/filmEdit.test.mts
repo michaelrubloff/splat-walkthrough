@@ -5,8 +5,10 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { buildFilm } from "../src/film.mts";
 import { applyEdit, applyToSources, EditConflictError, EditRefusedError, editProjectFile, filesFor, fileVersion } from "../src/filmEdit.mts";
 import type { EntryRef, FilmSources } from "../src/filmEdit-types.ts";
+import { directorFixture, removeTempProject } from "./helpers.mts";
 
 const blocking = "src/blocking.ts";
 const gfx = "src/gfxItems.ts";
@@ -48,6 +50,41 @@ test("nested effect set changes just the value bytes in hand-formatted source", 
   assert.equal(original[blocking], cueText);
   const speed = applyToSources(original, { op: "set", ref: effect, path: ["speed"], value: 6 });
   assert.equal(speed.label, "dissolve speed 4 \u2192 6");
+});
+
+test("a director fixture copy preserves the ripple source and builds after graphic edits", { timeout: 60_000 }, async t => {
+  const dir = await directorFixture();
+  t.after(() => removeTempProject(dir));
+  const blockingPath = join(dir, blocking);
+  const gfxPath = join(dir, gfx);
+  const original = fs.readFileSync(blockingPath, "utf8");
+  const offset = "at: { a: ['dep', 0], o: 0.5 }";
+  assert.ok(original.includes(offset));
+  assert.ok(original.includes("\r\n"));
+  const expected = original.replace(offset, "at: { a: ['dep', 0], o: 0.9 }");
+  const ripple = applyEdit(dir, {
+    op: "set", ref: { list: "EFFECTS", index: 1 }, path: ["at", "o"], value: 0.9,
+  }, { [blocking]: fileVersion(dir, blocking) });
+  assert.deepEqual(fs.readFileSync(blockingPath), Buffer.from(expected));
+
+  const seed = applyEdit(dir, {
+    op: "set", ref: { list: "GFX", index: 1, name: "Pedestal label" }, path: ["seed"], value: 11,
+  }, ripple.versions);
+  const seeded = fs.readFileSync(gfxPath, "utf8");
+  assert.match(seeded, /name: "Pedestal label"[^\r\n]*seed: 11\b/);
+
+  const design = applyEdit(dir, { op: "set", ref: sign, path: ["design"], value: "classic" }, seed.versions);
+  assert.deepEqual(design.files, [blocking]);
+  assert.match(fs.readFileSync(blockingPath, "utf8"), /export const signGraphic = \{[^;]*\bdesign: "classic"/);
+  assert.equal(fs.readFileSync(gfxPath, "utf8"), seeded);
+
+  assert.match(seeded, /name: "Panel label"[^\r\n]*wake: \{ within: 4 \},/);
+  applyEdit(dir, {
+    op: "unset", ref: { list: "GFX", index: 2, name: "Panel label" }, path: ["wake"],
+  }, design.versions);
+  assert.doesNotMatch(fs.readFileSync(gfxPath, "utf8"), /\bwake\s*:/);
+  const film = await buildFilm(dir);
+  assert.ok(film.track.fx);
 });
 
 test("nonliteral or ambiguous edits refuse with the agent handoff", () => {
