@@ -1076,12 +1076,15 @@ export const buildRenderPlan = (opts: {
   const fps = film.timeline.fps;
   const extSplats = Boolean(film.track.film?.extSplats);
   const hasPortals = Boolean(film.track.film?.portals?.length);
-  // a render never has the window's drafts: they are not counted
-  const realFx = film.track.fx?.items?.filter((it) => !(it as { draft?: boolean }).draft) ?? [];
+  // a render never has the window's drafts: they are not counted. Only a film that has drafts is filtered, so a film
+  // without any is counted exactly as before (its glow counts even with no effect items).
+  const fxItems = film.track.fx?.items ?? [];
+  const hasDrafts = fxItems.some((it) => (it as { draft?: boolean }).draft);
+  const realFx = hasDrafts ? fxItems.filter((it) => !(it as { draft?: boolean }).draft) : fxItems;
   const hasEffects = realFx.length > 0;
   const hasGlow = Boolean(
     (film.track.film?.look && film.track.film.look.glow > 0) ||
-      (film.track.fx && realFx.length > 0 && film.track.fx.glow > 0),
+      (film.track.fx && (!hasDrafts || realFx.length > 0) && film.track.fx.glow > 0),
   );
   const effectiveBrowsers = engine === "remotion" ? Math.max(1, browsers) : 1;
 

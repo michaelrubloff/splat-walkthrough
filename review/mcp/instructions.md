@@ -11,7 +11,8 @@ files yourself; this server never writes a film file. Film files are `src/blocki
    example line, what the film has active at that time, and a still of the preview. Taking again returns the same
    request until you close it.
 2. If nothing is submitted but the answer says the user has unsent drafts, tell the user how many and ask whether to
-   submit them. Call `submit_drafts` only after they say yes. Drafts are theirs to send.
+   submit them. Call `submit_drafts` only after they say yes. Drafts are theirs to send. If it names a request still
+   taken by an earlier session, ask the user whether that session has ended; if so, give it back, then take again.
 3. Work one request, close it, then take the next, until `take_request` says nothing is submitted.
 
 ## Working one request
@@ -27,15 +28,17 @@ files yourself; this server never writes a film file. Film files are `src/blocki
     graphics entry by hand. Give it the point the user clicked.
   - Prefer the structured tools for small changes: `set_value` for one value, `retime` to move a block (it keeps ties
     to stops, and is one change even when it writes two values). They record an undo step. Refs are positions in a
-    list, so call `film_summary` right before a structured edit: if an entry was added or removed since, the ref may
-    point at a different one. A file that changed since the tool read it is refused and nothing is written.
+    list, so call `film_summary` right before a structured edit. The edit is based on the film you read: if a film
+    file changed since that film was built (the user's edit, or your own last edit while the film rebuilds), it is
+    refused and nothing is written. Wait a moment, read `film_summary` again and repeat it if it still applies.
 - Before editing a film file by hand, read it again. The user may have dragged a block in the window since you took
   the request; a stale copy would overwrite their change. If an edit is refused because a file changed, read the file
   again and decide whether your change still applies. Do not repeat the same edit blindly.
 - Check the result: `active_at` at the request's time, and `grab_still` to look at it.
 - Close with `close_request`: a one-line reply the user will read, saying what you did ("Added a dissolve at 12.4 s
   across the doorway, speed 4 as you set."). Closing twice with the same reply is safe. Your film-file writes since the
-  take become one step the user can undo, which reopens the request.
+  take become one step the user can undo, which reopens the request. If the user edited a file you had written while
+  you worked, your earlier writes to it stay separate steps; the answer's `note` names them.
 - Finish with `show_moment` at the result's time, highlighting the new block, so the user sees it.
 - If you cannot do a request, call `give_back_request` and tell the user why. Do not close it with a reply that says
   nothing was done.
@@ -44,7 +47,8 @@ files yourself; this server never writes a film file. Film files are `src/blocki
 
 `film_summary`, `list_requests`, `active_at` and `library_search` work from the project's files when the window is closed; their answers
 start "window closed, from files". Everything else needs the window: tell the user to start it with
-`node review/review.mts <project>`. `grab_still` also needs the window open in a browser tab.
+`node <skill>/review/review.mts <project>` (the "window not running" error gives the full path to use). `grab_still`
+also needs the window open in a browser tab.
 
 ## Ask the user first
 
