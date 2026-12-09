@@ -9,6 +9,7 @@ import {
   type SparkEngine,
 } from "@project/phone.ts";
 import { GFX } from "@project/gfxItems.ts";
+import { needsFit } from "../../../core/src/gfxDesign.ts";
 import { buildGfx, type Gfx } from "@project/gfx.ts";
 import { resolveGfx } from "@project/gfxResolve.ts";
 import type { Background, FilmDoc, Vec3 } from "../film-types.ts";
@@ -143,6 +144,7 @@ const createRadixView = async (
     cam: currentFilm.track.camera,
     film: currentFilm.track.film,
     fx: currentFilm.track.fx,
+    fit: needsFit(GFX),
     onGpu: (info) => {
       console.log(`[review] gpu: ${info.backend}, software=${info.software}, adapter=${info.adapter}`);
     },

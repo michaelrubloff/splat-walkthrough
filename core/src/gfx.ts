@@ -3,12 +3,12 @@
  * three.js objects in the splat scene (src/phone.ts Engine.scene). src/gfxPlan.ts holds what an item is and every
  * moment of its animation; src/gfxLook.ts the painted, worn look.
  *
- * Everything is opaque and writes depth (cut-outs by alphaTest, never by blending): three.js draws opaque objects
+ * The six original kinds are opaque and write depth (cut-outs by alphaTest). By default three.js draws opaque objects
  * first, then Radix draws the splats with the depth test on and no depth write, so a splat in front of a graphic
  * covers it and a splat behind it is hidden ([gfx-depth]). Colors are raw values, written as the splats store
  * theirs (textures with no color space, materials not tone-mapped), so the phone's passes (distortion, glare,
- * grain, exposure, white balance, the hand's motion blur) treat graphics and capture alike. Depth of field is the
- * splats' own: the graphics stay sharp at any distance, which is why gfxLook softens their faces a little.
+ * grain, exposure, white balance, the hand's motion blur) treat graphics and capture alike. Graphics stay sharp
+ * by default. With fitting enabled, the pieces pass applies the phone's depth of field before the sensor.
  * Every frame sets every animated property from the film's time alone ([pure-time]); canvas textures are redrawn.
  */
 import * as THREE from "three/webgpu";
@@ -49,6 +49,7 @@ import {
   type V3,
 } from "./gfxPlan.ts";
 import { itemSeed } from "./gfxDesign.ts";
+import { setFitLayers } from "./fitLayer.ts";
 import { grain, matched, plate, soften, stipple, wear } from "./gfxLook.ts";
 import { makeTicker } from "./gfxTicker.ts";
 
@@ -622,6 +623,7 @@ const makeRoute = (x: Ctx, it: RouteItem): Built => {
   });
   const mesh = new THREE.Mesh(g, mat);
   mesh.frustumCulled = false;
+  const fitPoint = x.e.fit ? new THREE.Vector3() : undefined;
   x.e.scene.add(mesh);
   return {
     objects: [mesh],
@@ -633,6 +635,16 @@ const makeRoute = (x: Ctx, it: RouteItem): Built => {
       while (k + 1 < sections.length && sections[k + 1] <= st.head + 1e-6) k++;
       mesh.visible = s > 0 && k >= 1;
       g.setDrawRange(0, k * 6);
+      // The fit search needs the drawn length and shader-displaced width of this ribbon.
+      if (fitPoint && mesh.visible) {
+        const bounds = g.boundingBox ??= new THREE.Box3();
+        bounds.makeEmpty();
+        for (let v = 0; v < 2 * (k + 1); v++) {
+          const i = v * 3, scale = arrowF[v] ? st.arrow : 1;
+          fitPoint.set(pos[i] + offs[i] * scale, pos[i + 1], pos[i + 2] + offs[i + 2] * scale);
+          bounds.expandByPoint(fitPoint);
+        }
+      }
       uniforms.uArrow.value = st.arrow;
       uniforms.uFlow.value = st.flow;
     },
@@ -698,6 +710,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   // one line per item in the render log: the text's measured size (scripts/export-gfx.mts estimates it)
   for (const { b } of built) console.log(`gfx-metrics ${b.metrics}`);
   const objects = built.flatMap(({ b }) => b.objects);
+  if (e.fit) setFitLayers(e, objects);
   let on = true;
   return {
     objects,

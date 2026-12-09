@@ -22,6 +22,7 @@ import { getEngine, renderFrame, type EngineDebug, type Mode } from "./phone";
 import { frameHFov } from "./shape";
 import { PHONE, frameInputs, type Exposure, type PhoneCam } from "./track";
 import { GFX } from "./gfxItems";
+import { needsFit } from "./gfxDesign";
 import { buildGfx, type Gfx } from "./gfx";
 import { filmCamFromMotion, resolveGfx } from "./gfxResolve";
 import exposureData from "./generated/exposure.json";
@@ -66,6 +67,7 @@ export const engineFor = (
     background: blocking.BACKGROUND ?? undefined,
     film: FILM,
     fx: FX,
+    fit: needsFit(GFX),
     fileUrl: staticFile,
     onGpu: ({ backend, adapter, software }) => {
       console.log(`[splat] gpu: ${backend}, software=${software}, adapter=${adapter}`);

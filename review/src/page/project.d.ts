@@ -36,6 +36,7 @@ declare module "@project/phone.ts" {
     background?: Background;
     film?: FilmDef;
     fx?: FxDef;
+    fit?: boolean;
     fileUrl?: (file: string) => string;
     beforeSortUpdate?: (spark: unknown) => void;
     onWebGl?: (info: { renderer: string; software: boolean }) => void;
@@ -86,6 +87,7 @@ declare module "@project/phone.ts" {
     createSensorPass: typeof import("../../../core/src/camera-sim.tsl.ts").createSensorPass;
     createIspPass: typeof import("../../../core/src/camera-sim.tsl.ts").createIspPass;
     createBloom: typeof import("../../../core/src/glow.tsl.ts").createBloom;
+    createFitLayer?: typeof import("../../../core/src/fitLayer.ts").createFitLayer;
   } | undefined;
 
   export type Engine = SparkEngine | RadixEngine;
@@ -113,7 +115,7 @@ declare module "@project/phone.ts" {
 }
 
 declare module "@project/gfxItems.ts" {
-  export const GFX: { items: unknown[] };
+  export const GFX: import("../../../core/src/gfxPlan.ts").GfxConfig;
 }
 
 declare module "@project/gfx.ts" {

@@ -147,7 +147,7 @@ export const reviewEngineKind = (root: string): "radix" | "spark" =>
 export const reviewPhoneSource = (source: string): string => {
   const names = ["makeDof", "refTargetSize", "maxSplatRadius", "createSensorPass", "createIspPass", "createBloom"];
   const available = names.map(name => `typeof ${name} === "function"`).join(" && ");
-  return source + `\nexport const reviewOptics = ${available} ? { ${names.join(", ")} } : undefined;\n`;
+  return source + `\nexport const reviewOptics = ${available} ? { ${names.join(", ")}, ...(typeof createFitLayer === "function" && { createFitLayer }) } : undefined;\n`;
 };
 
 const createReviewPlugin = (

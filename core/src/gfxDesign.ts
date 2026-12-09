@@ -1,4 +1,4 @@
-import type { GfxItem } from "./gfxPlan.ts";
+import type { GfxConfig, GfxItem } from "./gfxPlan.ts";
 import type { PlaceSheet } from "./place.ts";
 import type { Treatment } from "./themes.ts";
 
@@ -48,7 +48,13 @@ const originals: DesignInfo[] = [
   { kind: "route", id: "ribbon", name: "Route ribbon", tags: { setting: ["street"] } },
 ];
 for (const design of originals) registerDesigns(design.kind, [design]);
-const legacyKinds = new Set(originals.map(d => d.kind));
+const legacyDefaults = new Map(originals.map(d => [d.kind, d.id]));
+
+export function needsFit(cfg: GfxConfig): boolean {
+  if (cfg.items.length === 0) return false;
+  return cfg.fit === true || cfg.items.some(it => !legacyDefaults.has(it.kind)
+    || (it.design !== undefined && it.design !== legacyDefaults.get(it.kind)));
+}
 
 export function fnv1a32(value: string): number {
   let hash = 0x811c9dc5;
@@ -57,6 +63,6 @@ export function fnv1a32(value: string): number {
 }
 
 export function itemSeed(project: string, it: GfxItem, index: number): number {
-  if (it.design === undefined && it.seed === undefined && legacyKinds.has(it.kind)) return 40 + 17 * index;
+  if (it.design === undefined && it.seed === undefined && legacyDefaults.has(it.kind)) return 40 + 17 * index;
   return it.seed ?? fnv1a32(project + "/" + it.name);
 }

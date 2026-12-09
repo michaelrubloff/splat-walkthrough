@@ -11,6 +11,7 @@ import * as MOTION from "../motion.ts";
 import { getEngine, renderFrame, type EngineDebug, type Mode } from "../phone.ts";
 import type { Track } from "../track.ts";
 import { GFX } from "../gfxItems.ts";
+import { needsFit } from "../gfxDesign.ts";
 import { buildGfx, type Gfx } from "../gfx.ts";
 import { filmCamFromMotion, resolveGfx } from "../gfxResolve.ts";
 import trackJson from "splat-track";
@@ -57,6 +58,7 @@ const ready = (async () => {
     film: track.film,
     // the film's effects, resolved by the track (src/fxState.ts); each frame then carries the film's clock
     fx: track.fx,
+    fit: needsFit(GFX),
     fileUrl: (file) => `assets/${file}`,
     onGpu: ({ backend, adapter, software }) => {
       Object.assign(state, { backend, adapter, software });

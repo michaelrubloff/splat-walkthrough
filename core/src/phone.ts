@@ -1,10 +1,12 @@
 import * as THREE from "three/webgpu";
-import { Discard, If, max, uniform, vec3 } from "three/tsl";
+import { Discard, If, max, uniform, vec3, vec4 } from "three/tsl";
 import {
   createRenderer, GpuArrays, loadSplats, SplatCollection, SplatGenerator, SplatProjection, SplatRenderer, Splats,
   type AnySplatObject, type ArrayData, type CovSplatNode, type SplatView,
 } from "@sparkjsdev/radix";
 import { createIspPass, createSensorPass } from "./camera-sim.tsl.ts";
+import { cocNode, createFitLayer, fitPieceDepth, type FitLayer } from "./fitLayer.ts";
+import { dofRadius } from "./dof.ts";
 import { loadPlyStream } from "./plyStream.ts";
 import { pickIndexedCapture } from "./capturePick.ts";
 import { createBloom, createSkyQuad, type Sky } from "./glow.tsl.ts";
@@ -31,6 +33,7 @@ export type EngineOptions = {
   debug?: EngineDebug; background?: Background; film?: FilmDef; fx?: FxDef;
   fileUrl?: (file: string) => string;
   fxModes?: FxModeSet;
+  fit?: boolean;
   onGpu?: (info: GpuInfo) => void;
 };
 type LayerEntry = { place: number; visible: boolean; object: AnySplatObject };
@@ -58,6 +61,9 @@ export type PlaceObject =
 // approved on Spark have that look. A film that asks for float splats (film.extSplats) keeps the full range, as
 // it did on Spark, and only there can a color written above the glow's key bloom.
 const AA_BLUR = 0.3;
+export const dofBlurCpu = (depth: number, focus: number, apertureTan: number, focalPx: number, focusBand: number) =>
+  depth > 0 ? dofRadius(depth, focus, 2 * Math.atan(apertureTan), focusBand) / depth * focalPx : 0;
+
 const makeDof = (band: number, focalPx: number, radiusCapPx: number, eightBit: boolean) => {
   const focus = uniform(1);
   const apertureTan = uniform(0);
@@ -71,8 +77,7 @@ const makeDof = (band: number, focalPx: number, radiusCapPx: number, eightBit: b
     const center = s.get("center");
     const depth = center.z.negate();
     If(depth.greaterThan(0).and(apertureTan.greaterThan(0)), () => {
-      const blur = max(0, depth.sub(focus).abs().div(depth).sub(focusBand));
-      const radiusPx = blur.mul(apertureTan).mul(focalPx);
+      const radiusPx = cocNode(depth, focus, apertureTan, focalPx, focusBand);
       const extraPx = radiusPx.mul(radiusPx).min(radiusCapPx * radiusCapPx).sub(AA_BLUR);
       If(extraPx.greaterThan(0), () => {
         const pxToView = depth.div(focalPx);
@@ -94,13 +99,14 @@ const makeDof = (band: number, focalPx: number, radiusCapPx: number, eightBit: b
     });
     return out;
   };
-  return { focus, apertureTan, covModifier };
+  return { focus, apertureTan, band, focalPx, radiusCapPx, covModifier };
 };
 
 export type Engine = {
   renderer: THREE.WebGPURenderer; gpu: GpuInfo; scene: THREE.Scene; refCam: THREE.PerspectiveCamera;
   rtRef: THREE.RenderTarget; rtA: THREE.RenderTarget; cam: PhoneCam; clear: number; noDof: boolean;
   layers: PlaceObject[][]; film?: FilmDef; splats: SplatRenderer;
+  fit?: FitLayer;
   passA: ReturnType<typeof createSensorPass>; passB: ReturnType<typeof createIspPass>;
   dof: ReturnType<typeof makeDof>; bgSky?: Sky; skyDay?: Sky; skyQuad?: ReturnType<typeof createSkyQuad>;
   portals?: { fx: ReturnType<typeof createPortalFx>; near: SplatView; far: SplatView; drop: ReturnType<typeof makeDof>["covModifier"] };
@@ -141,6 +147,37 @@ const phoneProjection = SplatProjection.define("splat-walkthrough-phone", {
   },
 });
 
+const fitName = "splat-walkthrough-phone-fit";
+export const enginePlan = (o: EngineOptions, backend: GpuInfo["backend"]) =>
+  o.fit && backend === "webgpu" ? { projection: fitName, colorTargets: 3 } : { projection: phoneProjection.name, colorTargets: 1 };
+
+export function fitProjection() {
+  if (SplatProjection.names().includes(fitName)) return SplatProjection.get(fitName);
+  const vertex = SplatProjection.get("ewa").vertex;
+  return SplatProjection.define(fitName, {
+    extends: "ewa",
+    varyings: { viewDepth: "float" },
+    vertex: { placeCorner(ctx) {
+      vertex.placeCorner(ctx);
+      ctx.out.get("viewDepth").assign(vertex.center(ctx).z.negate());
+    } },
+    fragment(ctx) {
+      const alpha = ewa.alpha({ ...ctx, distanceSquared: ewa.distanceSquared(ctx) }).min(1).toVar();
+      If(alpha.lessThan(ctx.params.minAlpha), () => { Discard(); });
+      const z = ctx.varyings.viewDepth;
+      const piece = fitPieceDepth().toVar();
+      const behind = piece.greaterThan(0).and(z.greaterThanEqual(piece));
+      const color = SplatProjection.weighted(ctx.varyings.rgb, alpha);
+      return {
+        output: behind.select(vec4(0), color),
+        behind: behind.select(color, vec4(0)),
+        // Radix reserves "depth" for hardware depth, so weighted scan depth is named "splatDepth".
+        splatDepth: SplatProjection.weighted(z, alpha),
+      };
+    },
+  });
+}
+
 function captureMatrix(scene: SceneFrame) {
   const pose = new THREE.Object3D();
   pose.scale.setScalar(scene.scale);
@@ -175,7 +212,6 @@ async function loadScan(url: string) {
 
 export const createEngine = async (o: EngineOptions): Promise<Engine> => {
   const { cam, debug, film, width, height } = o;
-
   const renderer = await phoneRenderer(debug?.backend);
   const cleanup: (() => void)[] = [];
   const own = <T extends { dispose(): void }>(resource: T) => {
@@ -187,6 +223,8 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
   };
   try {
     const gpu = gpuInfo(renderer);
+    const plan = enginePlan(o, gpu.backend);
+    if (plan.projection === fitName) fitProjection();
     o.onGpu?.(gpu);
     renderer.setPixelRatio(1);
     renderer.setSize(width, height, false);
@@ -197,8 +235,9 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
 
     const { refW, refH, refTan, outTan } = refTargetSize(cam, width, height);
     const rtRef = own(new THREE.RenderTarget(refW, refH, {
+      count: plan.colorTargets,
       type: THREE.HalfFloatType, colorSpace: THREE.NoColorSpace, generateMipmaps: true,
-      minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true,
+      minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, depthBuffer: plan.colorTargets === 1,
     }));
     const rtA = own(new THREE.RenderTarget(width, height, {
       type: THREE.HalfFloatType, colorSpace: THREE.NoColorSpace, depthBuffer: false,
@@ -234,12 +273,14 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     const effects = o.fx?.items.length && !debug?.noFx ? createFx(o.fx, ringGlow?.glowKey ?? o.fx.glowKey, o.fxModes) : undefined;
     effects?.install(layers);
     const effectsGlow = !ringGlow && effects?.glows && !debug?.noGlow ? Math.max(0, o.fx!.glow) : 0;
-    const glow = !debug?.noGlow && (ringGlow || effectsGlow > 0) ? own(createBloom(renderer, rtRef, glowKey)) : undefined;
     const scene = new THREE.Scene();
     const dof = makeDof(cam.focusBand, refW / (2 * refTan[0]), maxSplatRadius(width, height), !film?.extSplats);
+    const fit = plan.projection === fitName ? own(createFitLayer({ rtRef, refCam, dof })) : undefined;
+    const reference = fit?.reference ?? rtRef;
+    const glow = !debug?.noGlow && (ringGlow || effectsGlow > 0) ? own(createBloom(renderer, reference, glowKey)) : undefined;
     const splats = own(new SplatRenderer({
       renderer, collection: new SplatCollection((layers[0] ?? []).filter(o => o.visible).map(o => o.object)),
-      method: phoneProjection.name, sortBits: debug?.sortBits ?? 32, autoSort: false,
+      method: plan.projection, sortBits: debug?.sortBits ?? 32, autoSort: false,
       params: debug?.minAlpha === undefined ? {} : { minAlpha: debug.minAlpha },
       objectParams: {
         blurAmount: 0.3, maxPixelRadius: maxSplatRadius(width, height), focalDistance: 0, apertureTan: 0,
@@ -284,14 +325,14 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
         bgClear = (r << 16) | (g << 8) | b;
       }
     }
-    const passA = createSensorPass(cam, width, height, rtRef.texture, refTan, outTan);
+    const passA = createSensorPass(cam, width, height, reference.texture, refTan, outTan);
     own(passA.quad.material);
     const passB = createIspPass(cam, width, height, rtA.texture);
     own(passB.quad.material);
     const skyQuad = skyDay || bgSky || effects?.sky(0) ? createSkyQuad(renderer) : undefined;
     return {
       renderer, gpu, scene, refCam, rtRef, rtA, cam, clear: debug?.clear ?? bgClear, noDof: debug?.noDof ?? false,
-      layers, film, splats, passA, passB, dof, skyDay, bgSky, skyQuad, portals, effects, effectsGlow, glow, release,
+      layers, film, splats, passA, passB, dof, skyDay, bgSky, skyQuad, portals, effects, effectsGlow, glow, fit, release,
     };
   } catch (error) {
     release();
@@ -318,18 +359,22 @@ const finish = (e: Engine) => {
 // compared fragment depth to hit depth with a small bias on either side. Its vertex shader
 // supplied NDC. Radix tests the segment to the final splat center, so a footprint crossing
 // the rim is kept or dropped as a whole. A near-side foreground splat can cover the opening.
-async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = e.skyDay ?? e.bgSky, fs?: FilmState) {
+async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = e.skyDay ?? e.bgSky, fs?: FilmState, fit?: FitLayer) {
   const portals = e.portals;
   const passes: PortalPass[] = portals && fs ? portalPasses(e.film!, fs) : [{ place, cut: "none" }];
   camera.updateWorldMatrix(true, false);
   if (portals && fs) portals.fx.update(fs, camera);
   const renderer = e.renderer;
   const previous = renderer.autoClear;
+  const previousMrt = fit ? renderer.getMRT() : null;
   try {
     renderer.autoClear = false;
-    renderer.setClearColor(new THREE.Color().setHex(e.clear, THREE.LinearSRGBColorSpace), 1);
-    renderer.clear();
-    if (sky) e.skyQuad?.(camera, sky);
+    if (fit) fit.prepare(e);
+    else {
+      renderer.setClearColor(new THREE.Color().setHex(e.clear, THREE.LinearSRGBColorSpace), 1);
+      renderer.clear();
+      if (sky) e.skyQuad?.(camera, sky);
+    }
     for (const pass of passes) {
       const layer = e.layers[pass.place];
       if (!layer) throw new Error(`no capture for place ${pass.place}`);
@@ -360,9 +405,12 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
       if (backendPlan(e.gpu) === "exact-wait") {
         view!.apply(await view!.sort(camera));
       }
+      // A render-pass clear honors the transparent clear color on all three MRT attachments.
+      if (fit) renderer.autoClear = pass === passes[0];
       renderer.render(e.scene, camera);
     }
   } finally {
+    if (fit) renderer.setMRT(previousMrt);
     renderer.autoClear = previous;
   }
 }
@@ -385,7 +433,13 @@ export const drawPlace = (e: Engine, camera: THREE.Camera, place = 0) => {
   return drawInOrder(e, async () => {
     e.renderer.setRenderTarget(target, face, mip);
     e.dof.apertureTan.value = 0;
-    await drawSplats(e, camera, place);
+    // The survey draws straight to the caller's target with the original raw-color projection.
+    if (e.fit) e.splats.method = phoneProjection.name;
+    try {
+      await drawSplats(e, camera, place);
+    } finally {
+      if (e.fit) e.splats.method = fitName;
+    }
     await finish(e);
   });
 };
@@ -410,7 +464,8 @@ export const renderFrame = (e: Engine, inp: FrameInputs, mode: Mode, pupilOverri
   }
   const fs = inp.film;
   if (e.portals && !fs) throw new Error(`frame ${inp.frame}: no film state for a film with portals (export the track again)`);
-  await drawSplats(e, e.refCam, fs?.place ?? 0, sky, fs);
+  await drawSplats(e, e.refCam, fs?.place ?? 0, sky, fs, e.fit);
+  e.fit?.composite(e, sky);
   if (e.glow) {
     const ringGlow = fs && e.film && (!e.film.portals[fs.portal]?.morphOnly || e.effects?.glows);
     const strength = ringGlow && e.portals && e.film?.look && e.effectsGlow === 0
