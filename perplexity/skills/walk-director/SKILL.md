@@ -5,7 +5,7 @@ description: Direct a measured phone-camera walkthrough of a local Gaussian spla
 
 1. Call `start_project` with the scan's absolute path and a short project name. Default to HyperFrames. Use another engine when the user asks. Work locally and keep the original scan intact.
 2. Call `job_status` with the returned job ID until it finishes. Repeat this polling step after each tool that returns a job ID. If installation fails, read its measurement and next step.
-3. Ask for one measured ceiling height or wall length in meters. Call `survey_scan` with that measurement, in the project you started. Do not open another project to borrow its survey. If the user cannot supply one, disclose the assumed 2.6 m height.
+3. Ask for one measured ceiling height or wall length in meters. Call `survey_scan` with that measurement, in the project you started. For a scan already in meters, use `size: "as captured"`. Do not open another project to borrow its survey. If the user needs an estimate, disclose the assumed 2.6 m height.
 4. Call `look` for `plan`, then for each candidate ID. Match the numbered points to the stills. Say when the scan is too soft to identify something.
 5. Call `name_subjects` with your ID-to-name mapping. Tell the user what you see and ask what matters to their audience.
 

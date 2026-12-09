@@ -88,6 +88,14 @@ def test_walker_warning_uses_the_cue_time_even_during_a_stop(tmp_path):
     items.append(dict(items[0], when=dict(at_stop=0)))
     warning, = tools_fx.doorway_warnings(tmp_path, {"effects": items})
     assert warning["value"] == ", ".join(f"{k} at stop 0 (walker)" for k in kinds)
+    for kind in ("snow", "night"):
+        for where in ("walker", "c3"):
+            weather = cue(kind, 0, where)
+            warn, = tools_fx.doorway_warnings(tmp_path, weather)
+            assert warn["value"] == f"{kind} at stop 0"
+            assert "before the crossing" in warn["fix"] and "pattern" not in warn["fix"]
+            weather["effects"][0]["when"] = dict(at_stop=0)
+            assert not tools_fx.doorway_warnings(tmp_path, weather)
 
 
 @pytest.mark.node
@@ -128,11 +136,11 @@ def test_bad_doorway_choices_through_mcp(configured, project_with_room):
 
 
 @pytest.mark.node
-@pytest.mark.parametrize("sheet_first", [False, True])
-def test_morph_doorway_on_a_measured_walk(configured, surveyed_project, good_plan, room_ply, sheet_first):
+@pytest.mark.parametrize("sheet_first,requested_pause", [(False, 1), (True, 1), (True, 3)])
+def test_morph_doorway_on_a_measured_walk(configured, surveyed_project, good_plan, room_ply, sheet_first, requested_pause):
     p = surveyed_project
     plan = dict(good_plan, start="centre", stops=[*reversed(good_plan["stops"])])
-    short = dict(plan["stops"][0], pause_s=1)
+    short = dict(plan["stops"][0], pause_s=requested_pause)
     if sheet_first:
         plan["stops"].insert(1, short)  # Same standing position, so the second arrival has an offset.
     else:
@@ -153,12 +161,16 @@ def test_morph_doorway_on_a_measured_walk(configured, surveyed_project, good_pla
         assert choices["morph_masks"] == list(menu.MASKS)
         if sheet_first:
             wait(client, client.call("submit_effects", sheet=sheet))
-        size = dict(to_longest_wall_m=6, to_up_axis="y") if sheet_first else {}
+        size = dict(to_longest_wall_m=6, to_up_axis="Y") if sheet_first else dict(to_size="assume 2.6 m ceiling")
         answer = wait(client, client.call("add_doorway", portal=dict(style="M or_ph", mask="Tunnel-Weave", edge="Fire",
              name="studio", to_scan=str(second), open_at_stop=2 if sheet_first else 1, ring_near="c3", **size)))
         scene = json.loads((p / "src/scene.json").read_text())
         assert scene["portals"][0]["morphOnly"] is True
-        measured = json.loads((p / "perplexity_survey_1.json").read_text())["room"]
+        far_survey = json.loads((p / "perplexity_survey_1.json").read_text())
+        measured = far_survey["room"]
+        far = next(c for c in far_survey["candidates"] if f"facing {c['id']}." in answer["summary"])
+        distance = np.linalg.norm(np.array(scene["portals"][0]["exit"]["at"]) - [far["u"], far["v"]])
+        assert f"landing is {distance:.2f} m from {far['id']}" in answer["summary"]
         dims = " x ".join(f"{measured[k]:.2f}" for k in ("length_m", "width_m", "height_m"))
         assert dims + " m" in answer["summary"]
         scale_checks = [c for c in answer["checks"] if c["name"] == "scale-assumed"]
@@ -167,7 +179,7 @@ def test_morph_doorway_on_a_measured_walk(configured, surveyed_project, good_pla
             assert scene["places"][0]["scale"] == pytest.approx(2, abs=.03)
         else:
             warn, = scale_checks
-            assert warn["status"] == "WARN" and "to_size" in warn["fix"]
+            assert warn["status"] == "WARN" and "2.6 m ceiling" in warn["fix"]
         assert workspace.state(p)["effects"]
         saved = json.loads((p / "perplexity_plan.json").read_text())["effects"]
         assert len(saved) == (5 if sheet_first else 1)
@@ -179,7 +191,10 @@ def test_morph_doorway_on_a_measured_walk(configured, surveyed_project, good_pla
         if not sheet_first:
             assert before["dur"] == 2
         assert f"Morph duration {before['dur']:.2f} s" in answer["summary"]
-        assert "pause lengthened from 1 s to" in answer["summary"]
+        if requested_pause < 2:
+            assert "pause lengthened from 1 s to 2.00 s for the sweep" in answer["summary"]
+        else:
+            assert "pause lengthened" not in answer["summary"]
         if not sheet_first:
             submitted = wait(client, client.call("submit_effects", sheet=sheet))
             assert submitted["checks"][0]["status"] == "WARN"
@@ -204,7 +219,8 @@ def test_morph_doorway_on_a_measured_walk(configured, surveyed_project, good_pla
     assert world[:3] == pytest.approx([frame["x"], frame["y"], frame["z"]])
     held = timeline["stops"][1]
     pause = held["dep"] - held["arr"] - morph["at"]["o"]
-    assert f"to {pause:.2f} s" in answer["summary"]
+    if requested_pause == 3:
+        assert pause > requested_pause  # Ordinary length fitting still extends this pause.
     end = held["arr"] + morph["at"]["o"] + morph["dur"]
     assert film["portals"][0]["tCross"] == pytest.approx(end)
     for frame, state in zip(timeline["perFrame"], film["perFrame"]):

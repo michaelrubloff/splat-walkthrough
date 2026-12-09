@@ -6,8 +6,33 @@ import numpy as np
 import pytest
 
 from client import Client
+from room_fixture import write_room
 from test_fx_e2e import wait
-from splat_tools import doorway, proc, workspace, walkplan
+from splat_tools import doorway, proc, survey, workspace, walkplan
+
+
+@pytest.mark.parametrize("standoff", [.32, 1.15], ids=["ring", "morph"])
+def test_landing_stays_on_captured_floor_with_stray_splats(project_with_room, tmp_path, standoff):
+    project = project_with_room
+    far_scan = write_room(tmp_path / "strays.ply", density=4, stray_splats=True)
+    survey.run_tool(project, "addplace", "far", str(far_scan))
+    # Map the full stray-inflated bounds with core's planner, in the fixture's known room frame.
+    scene_file = project / "src/scene.json"
+    scene = json.loads(scene_file.read_text())
+    scene["places"][0].update(scale=2, rot=[-np.deg2rad(3), 0, 0])
+    scene_file.write_text(json.dumps(scene), encoding="utf-8")
+    survey.run_tool(project, "plan", "-14.75,14.75,-4.6,4.6", place="far")
+    frame = dict(C=[0, 0], A=[1, 0], N=[0, 1])
+    far = dict(u=2.9, v=0)
+    landing, length = doorway.landing_point(project, dict(length_m=29.4, width_m=9.1), frame, far, standoff)
+    direction = np.array([far["u"], far["v"]]) - landing
+    with np.load(project / "tools/out/clearance_1.npz") as grid:
+        floor = grid["floorcnt"]
+        for step in np.linspace(0, length, round(length / .05) + 1):
+            x, z = landing + step * direction / np.linalg.norm(direction)
+            i, j = int((z-grid["Z0"])/grid["RES"]), int((x-grid["X0"])/grid["RES"])
+            patch = floor[max(i-2, 0):i+3, max(j-2, 0):j+3]
+            assert np.count_nonzero(patch) >= 3, f"No supported floor at ({x:.2f}, {z:.2f}), step {step:.2f} m"
 
 
 def test_ring_faces_the_approach_and_exit_faces_next_subject():
@@ -49,9 +74,18 @@ def test_doorway_rolls_back_failure_then_crosses_once(configured, surveyed_proje
     broken = project.parent / "broken.ply"
     broken.write_bytes(b"ply\nnot a complete scan\n")
     inputs = dict(name="studio", to_scan=str(broken), ring_near="c3", open_at_stop=2)
-    if explicit_ring:
-        inputs.update(style="ring", to_size="as captured")
     with Client(configured) as client:
+        missing = client.call("add_doorway", portal=inputs)
+        assert not missing["ok"] and "job_id" not in missing
+        assert missing["summary"].startswith("Ask the user how to size the second place")
+        assert all(choice in missing["summary"] for choice in
+                   ("to_ceiling_height_m", "to_longest_wall_m", "as captured", "phone-app captures", "assume 2.6 m ceiling"))
+        assert originals == (source.read_bytes(), blocking.read_bytes(), (project / "perplexity_plan.json").read_bytes())
+        assert not (project / "public/studio.ply").exists()
+        if explicit_ring:
+            inputs.update(style="ring", to_size="As_captured", to_up_axis=" Y-")
+        else:
+            inputs.update(to_size="Assume_2.6-m ceiling")
         assert "PLY" in failure(client, client.call("add_doorway", portal=inputs))
         assert originals == (source.read_bytes(), blocking.read_bytes(), (project / "perplexity_plan.json").read_bytes())
         assert not (project / "public/studio.ply").exists()
@@ -78,6 +112,9 @@ def test_doorway_rolls_back_failure_then_crosses_once(configured, surveyed_proje
     if explicit_ring:
         assert cfg["places"][0]["scale"] == 1
         assert all(c["name"] != "scale-assumed" for c in answer["checks"])
+    else:
+        assert cfg["places"][0]["scale"] == pytest.approx(2, abs=.03)
+        assert any(c["name"] == "scale-assumed" and c["status"] == "WARN" for c in answer["checks"])
     r = proc.run(proc.node_cmd("scripts/portalcheck.mts"), project, 120)
     assert r.code == 0 and "through at" in r.out, r.out
     film = json.loads((project / "tools/out/places.json").read_text())["perFrame"]

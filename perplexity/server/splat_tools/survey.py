@@ -12,7 +12,7 @@ from scipy import ndimage
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
-from . import config, proc, workspace
+from . import config, morphlab_menu, proc, workspace
 from .result import check
 
 
@@ -350,17 +350,22 @@ def standoff(project, subject, room, distance=None, place=0):
 
 def validate_size(ceiling_height_m=None, longest_wall_m=None, size=None, up_axis=None, *, prefix=""):
     measurements = (ceiling_height_m, longest_wall_m)
+    choice = morphlab_menu.match_name(size, ("as captured", "assume 2.6 m ceiling"))
     if (any(v is not None and (type(v) not in (int, float) or not math.isfinite(v) or v <= 0)
-            for v in measurements) or size not in (None, "as captured")
+            for v in measurements) or (size is not None and choice is None)
             or sum(v is not None for v in (*measurements, size)) > 1):
         raise ValueError(f"Choose at most one of {prefix}ceiling_height_m or {prefix}longest_wall_m "
-                         f"(positive metres), or {prefix}size set to 'as captured'.")
-    if up_axis not in (None, "x", "y", "z"):
+                         f"(positive metres), or {prefix}size set to 'as captured' or 'assume 2.6 m ceiling'.")
+    if isinstance(up_axis, str):
+        up_axis = up_axis.strip() or None
+    axis = morphlab_menu.match_name(up_axis, ("x", "y", "z"))
+    if up_axis is not None and axis is None:
         raise ValueError(f"Choose x, y or z for {prefix}up_axis, or omit it for automatic detection.")
+    return choice, axis
 
 
 def run(project, ceiling_height_m=None, longest_wall_m=None, place=None, up_axis=None, size=None):
-    validate_size(ceiling_height_m, longest_wall_m, size, up_axis or None)
+    size, up_axis = validate_size(ceiling_height_m, longest_wall_m, size, up_axis)
     project = Path(project)
     cfg = json.loads((project / "src/scene.json").read_text(encoding="utf-8"))
     places = [cfg,*cfg.get("places",[])]
@@ -414,9 +419,8 @@ def run(project, ceiling_height_m=None, longest_wall_m=None, place=None, up_axis
             candidates.extend(_wall_candidates(uvh,rgb,dims,axis,side,slab["counts"],slab["edges"]))
     walls = json.loads(run_tool(project,"walls",arg(.15,min(2.15,dims[2]-.1)),*seeds,"--json",place=place))
     checks = []
-    if not (ceiling_height_m or longest_wall_m or size):
-        fix = ("Ask the user to confirm the second scan's size before rendering. For a new doorway, supply "
-               "to_ceiling_height_m, to_longest_wall_m, or to_size 'as captured' for metres." if index else
+    if ceiling_height_m is None and longest_wall_m is None and size != "as captured":
+        fix = ("Compare the reported dimensions with the second place. Its scale uses the chosen 2.6 m ceiling." if index else
                "Ask for one measured dimension or confirm the scan is in metres and call survey_scan with size 'as captured'.")
         checks.append(check("scale-assumed", "WARN", 2.6, tag="[scale]", fix=fix))
     candidates.sort(key=lambda c: (c["kind"], -c["width_m"], c["u"], c["v"]))

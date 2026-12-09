@@ -28,7 +28,7 @@ def test_survey_scan_keeps_capture_units(project_with_room, monkeypatch):
     monkeypatch.setattr(survey, "render_stills", lambda project: None)
     monkeypatch.setattr(background, "start_action", lambda kind, project, handler, **kw:
                         json.dumps(handler(project, **kw)))
-    report = json.loads(tools_walk.survey_scan(size="as captured", up_axis="y"))
+    report = json.loads(tools_walk.survey_scan(size="As_captured", up_axis=" Y-"))
     assert not any(c["name"] == "scale-assumed" for c in report["checks"])
     assert json.loads((project_with_room / "src/scene.json").read_text())["scale"] == 1
     room = json.loads((project_with_room / "perplexity_survey.json").read_text())["room"]

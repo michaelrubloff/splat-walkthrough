@@ -7,6 +7,7 @@ import shutil
 import tempfile
 
 import numpy as np
+from scipy import ndimage
 
 from . import config, jobs, morphlab_menu as menu, proc, survey, walkplan, workspace
 from .app import tool
@@ -43,9 +44,13 @@ def geometry(near, far, approach, landing, name, open_at_stop, landing_length=1.
 
 
 def landing_point(stage, room, frame, far, min_standoff=.32):
-    """Centre of the largest clear circle with a walkable landing toward the subject."""
+    """Find a clear, floor-supported landing and continuation toward the subject."""
     with np.load(stage / "tools/out/clearance_1.npz") as grid:
         clear = grid["clear"]
+        occupied_floor = (grid["floorcnt"] > 0).astype(np.uint8)
+        # At 5 cm resolution, three distinct floor cells in a 25 cm patch allow small sampling holes.
+        support = ndimage.convolve(occupied_floor, np.ones((5, 5), dtype=np.uint8), mode="constant") >= 3
+        walkable = support & (clear >= .32)
         res, x0, z0 = (float(grid[k]) for k in ("RES", "X0", "Z0"))
     i, j = np.indices(clear.shape)
     x = x0 + (j + .5) * res - frame["C"][0]
@@ -64,12 +69,15 @@ def landing_point(stage, room, frame, far, min_standoff=.32):
         viable &= (abs(su) < room["length_m"] / 2 - .2) & (abs(sv) < room["width_m"] / 2 - .2)
         height, width = clear.shape
         viable &= (ci >= 0) & (ci < height) & (cj >= 0) & (cj < width)
-        viable &= clear[np.clip(ci, 0, height - 1), np.clip(cj, 0, width - 1)] >= .32
+        viable &= walkable[np.clip(ci, 0, height - 1), np.clip(cj, 0, width - 1)]
         viable &= length - step > min_standoff
         available[viable] = step
-    if available.max() < .65:
-        raise ValueError("There is no clear landing facing the largest subject in the second scan.")
-    idx = np.unravel_index(np.where(available >= .65, clear, -1).argmax(), clear.shape)
+    candidates = available >= .65
+    if not candidates.any():
+        raise ValueError("There is no clear, floor-supported landing facing the largest subject in the second scan.")
+    clearance = np.minimum(clear, 1.5)
+    best = candidates & (clearance == clearance[candidates].max())
+    idx = np.unravel_index(np.where(best, length, np.inf).argmin(), clear.shape)
     return [float(u[idx]), float(v[idx])], float(available[idx])
 
 
@@ -124,7 +132,13 @@ def validate(project, portal):
             raise ValueError("Choose a morph edge from " + ", ".join(menu.EDGES) + ".")
     options = {k: portal["to_" + k] for k in ("size", "ceiling_height_m", "longest_wall_m", "up_axis")
                if "to_" + k in portal}
-    survey.validate_size(**options, prefix="to_")
+    options["size"], options["up_axis"] = survey.validate_size(**options, prefix="to_")
+    if all(options.get(k) is None for k in ("ceiling_height_m", "longest_wall_m", "size")):
+        raise ValueError("Ask the user how to size the second place before adding the doorway. "
+                         "Use to_ceiling_height_m for a measured ceiling height in metres. "
+                         "Use to_longest_wall_m for a measured longest wall in metres. "
+                         "Choose to_size 'as captured' for scans already in metres, such as phone-app captures. "
+                         "Choose to_size 'assume 2.6 m ceiling' if the user wants to assume a 2.6 m ceiling.")
     name = portal.get("name")
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", name) or (
             Path(name).is_reserved() or name.lower() in {"first", "scene"} or name.isdigit()):
@@ -235,13 +249,13 @@ def build(project, portal):
                                   close=dict(a=["dep",anchor+1],o=-.60), closeS=.5)]
         cfg["portals"] = [disc]
         config.write_json(stage/"src/scene.json", cfg)
-        walkplan.write(stage, plan, portals=route)
+        fit = walkplan.write(stage, plan, portals=route)
         sheet_file = project / "perplexity_effects.json"
         if morph and sheet_file.is_file():
             from .tools_fx import sheet_cues
             # A sheet may already place a pattern at the walker. Resolve it against the new two-place timeline.
             cues = sheet_cues(stage, read(sheet_file), read(stage / "perplexity_plan.json"), near_survey)
-            walkplan.write(stage, plan, effects=cues, portals=route)
+            fit = walkplan.write(stage, plan, effects=cues, portals=route)
         r = proc.run(proc.node_cmd("scripts/portalcheck.mts"), stage, 120)
         if r.code:
             raise ValueError(r.out.strip()[-650:])
@@ -255,12 +269,9 @@ def build(project, portal):
             if landed >= len(frames) or any(f["body"] != 1 or f["place"] != 1 for f in frames[landed:]):
                 raise ValueError("The morph must finish with the walker on the second place's floor.")
             cue = next(c for c in read(stage/"perplexity_plan.json")["effects"] if c["kind"] == "morph")
-            at = cue["at"]
-            held = read(stage/"tools/out/timeline.json")["stops"][at["a"][1]]
-            pause = held["dep"] - held["arr"] - at["o"]
             timing = f" Morph duration {cue['dur']:.2f} s."
-            if round(pause, 2) > round(stop["pause_s"], 2):
-                timing += f" Doorway pause lengthened from {stop['pause_s']:g} s to {pause:.2f} s."
+            if fit.get("sweep_extension"):
+                timing += " " + fit["sweep_extension"]
         paths = [f"public/{name}.ply", "perplexity_survey_1.json", "out/survey_plan_1.png",
                  *(str(p.relative_to(stage)) for p in (stage/"tools/out").glob("*_1.*")),
                  "src/scene.json", "src/blocking.ts", "perplexity_plan.json", "tools/subjects.json",
@@ -275,11 +286,11 @@ def build(project, portal):
             publish(project, stage, [*paths, "perplexity_state.json"])
     room = far_survey["room"]
     next_step = "Call check_effects." if workspace.state(project).get("effects") else "Call submit_effects."
-    if any(c["name"] == "scale-assumed" for c in far_survey["checks"]):
-        next_step = "Ask the user to confirm the assumed second-place size. " + next_step
+    distance = np.linalg.norm(np.array(landing) - [far["u"], far["v"]])
     return dict(summary=f"The walk crosses once into {name} at {crossing:.2f} s, facing {far['id']}. "
                         f"The second place measures {room['length_m']:.2f} x {room['width_m']:.2f} x "
-                        f"{room['height_m']:.2f} m (length x width x height).{timing}",
+                        f"{room['height_m']:.2f} m (length x width x height). "
+                        f"The landing is {distance:.2f} m from {far['id']}.{timing}",
                 checks=[*far_survey["checks"], check("crossing", "PASS", round(crossing,2),tag="[portal-through]")],
                 next=next_step)
 
@@ -288,7 +299,8 @@ def build(project, portal):
 def add_doorway(portal: dict) -> str:
     """Connect to_scan (absolute PLY path), named name, near subject ring_near at open_at_stop.
     style is ring (default) or morph. For morph choose mask and edge (default clean) from list_effects.
-    Supply one positive to_ceiling_height_m or to_longest_wall_m, or to_size 'as captured' for metres.
+    Ask the user first. Supply exactly one size: positive to_ceiling_height_m or to_longest_wall_m,
+    or to_size 'as captured' for metres or 'assume 2.6 m ceiling' for an estimated size.
     Omit to_up_axis to detect it, or choose x, y or z."""
     from .tools_fx import guard
     project = workspace.current()

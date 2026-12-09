@@ -253,6 +253,7 @@ def _fit(project,plan,scene,effects,portals,plan_file,target,approach):
     asked = [p.get("dwell") for p in path]
     pauses = [p for p in path if "dwell" in p]
     morph = portals and portals.get("morph")
+    sweep_extension = None
     near_path = path[:-1] if morph else path
     distance = sum(math.hypot(b["u"]-a["u"],b["v"]-a["v"]) for a,b in zip(near_path,near_path[1:]))
     if morph:
@@ -260,7 +261,11 @@ def _fit(project,plan,scene,effects,portals,plan_file,target,approach):
         arrival = next(look for look in reversed(looks) if look["a"][0] == "arr")
         at = dict(a=arrival["a"], o=arrival["o"])
         hold = pauses[at["a"][1]]
-        hold["dwell"] = max(hold["dwell"], at["o"] + 2)
+        minimum_hold = at["o"] + 2
+        if hold["dwell"] < minimum_hold:
+            pause = hold["dwell"] - at["o"]
+            hold["dwell"] = minimum_hold
+            sweep_extension = f"Doorway pause lengthened from {pause:g} s to 2.00 s for the sweep."
         # The last leg is measured in the target's coordinates.
         distance += math.dist(portals["landing"], portals["far_stop"])
         effects = [e for e in effects if not (e["kind"] == "morph" and e["via"] == morph["via"])]
@@ -295,7 +300,7 @@ def _fit(project,plan,scene,effects,portals,plan_file,target,approach):
             for p in pauses:
                 p["dwell"] = max(.15,p["dwell"]+error/len(pauses))
             if morph:
-                hold["dwell"] = max(hold["dwell"], at["o"] + 2)
+                hold["dwell"] = max(hold["dwell"], minimum_hold)
             if not changes:
                 changes.append("Adjusted the pauses to meet the requested length within walking speed limits.")
         if abs(seconds-target)>target*.10:
@@ -310,4 +315,7 @@ def _fit(project,plan,scene,effects,portals,plan_file,target,approach):
             else:
                 p.write_bytes(content)
         raise
-    return dict(length_s=seconds,speed_m_s=speed,adjustments=changes)
+    result = dict(length_s=seconds,speed_m_s=speed,adjustments=changes)
+    if sweep_extension:
+        result["sweep_extension"] = sweep_extension
+    return result

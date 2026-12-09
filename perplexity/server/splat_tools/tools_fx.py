@@ -89,22 +89,29 @@ def doorway_warnings(project, sheet):
     film = json.loads(read(places))
     tl = json.loads(read(project / "tools/out/timeline.json"))
     hidden = []
+    has_weather = False
     for item in sheet["effects"]:
         when, where, kind = item["when"], item["where"], item["kind"]
         stop = when["at_stop"]
-        if where == "walker" and kind not in ("dissolve", "ripple", "scan", "unroll"):
+        if where == "walker" and kind == "pattern":
             continue
         if not 0 <= stop < len(tl["stops"]):
             continue  # fxcheck reports a stop removed by a later route edit.
         t = tl["stops"][stop]["arr"] + when.get("after_s", 0)
         index = min(round(t * tl["fps"]), len(film["perFrame"]) - 1)
         if film["perFrame"][index]["place"] != 0:
-            hidden.append(f"{kind} at stop {stop} ({where})")
+            weather = kind in ("snow", "night")
+            has_weather |= weather
+            anchor = "" if weather else f" ({where})"
+            hidden.append(f"{kind} at stop {stop}{anchor}")
     if not hidden:
         return []
+    fix = "These cues stay in the first place. Move them to a stop before the crossing."
+    if not has_weather:
+        fix += " For a pattern in the second place, choose walker."
     return [check("Out of view after the doorway", "WARN", ", ".join(hidden[:4]) +
                   (f" and {len(hidden)-4} more" if len(hidden) > 4 else ""), tag="[fx]",
-                  fix="These cues stay in the first place. Move them before the crossing or use a pattern at walker in the second place.")]
+                  fix=fix)]
 
 
 @tool("fx")
