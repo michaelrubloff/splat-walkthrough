@@ -197,6 +197,48 @@ def _shortest_axis_normals(d, prop_idx, rows, rot_mat):
     return n @ rot_mat.T
 
 
+def orient_normals(pw, nw):
+    """Resolve 3DGS +-n sign ambiguity using each normal's dominant direction alone.
+
+    - Mostly vertical normals (|ny| >= 0.7): oriented by height alone relative to the scan's
+      vertical midpoint (floors face +Y, ceilings/canopies face -Y), so horizontal distance
+      along a long street cannot leak in and flip tilted floor splats.
+    - Non-vertical normals (|ny| < 0.7): oriented in the horizontal (x, z) plane alone toward
+      the nearest point on the medial-axis segment along the scan's 2D PCA principal axis
+      (center line of a street, center point of a square room).
+    """
+    y_mid = 0.5 * (float(np.percentile(pw[:, 1], 5)) + float(np.percentile(pw[:, 1], 95)))
+    vert = np.abs(nw[:, 1]) >= 0.7
+    flip_vert = np.where(pw[:, 1] <= y_mid, nw[:, 1] < 0.0, nw[:, 1] > 0.0)
+
+    xz = pw[:, [0, 2]]
+    lo = np.percentile(xz, 5, axis=0)
+    hi = np.percentile(xz, 95, axis=0)
+    inlier = (xz[:, 0] >= lo[0]) & (xz[:, 0] <= hi[0]) & (xz[:, 1] >= lo[1]) & (xz[:, 1] <= hi[1])
+    pts = xz[inlier] if int(inlier.sum()) >= 10 else xz
+    d_in = pts - pts.mean(axis=0)
+    cov = (d_in.T @ d_in) / max(len(d_in), 1)
+    _, evecs = np.linalg.eigh(cov)
+    axis_u = evecs[:, 1]  # long horizontal direction (unit)
+    axis_v = evecs[:, 0]  # transverse horizontal direction (unit)
+
+    t = xz @ axis_u
+    s = xz @ axis_v
+    t_lo, t_hi = float(np.percentile(t, 5)), float(np.percentile(t, 95))
+    s_lo, s_hi = float(np.percentile(s, 5)), float(np.percentile(s, 95))
+    t_mid = 0.5 * (t_lo + t_hi)
+    s_mid = 0.5 * (s_lo + s_hi)
+    half_len = max(0.0, 0.5 * ((t_hi - t_lo) - (s_hi - s_lo)))
+
+    tau = np.clip(t, t_mid - half_len, t_mid + half_len)
+    nearest_xz = tau[:, None] * axis_u[None, :] + s_mid * axis_v[None, :]
+    to_axis = nearest_xz - xz
+    flip_horiz = (nw[:, 0] * to_axis[:, 0] + nw[:, 2] * to_axis[:, 1]) < 0.0
+
+    flip = np.where(vert, flip_vert, flip_horiz)
+    return np.where(flip[:, None], -nw, nw)
+
+
 def estimate_key_light(ply_path, rot_mat, min_op=MIN_OPACITY):
     """Unit direction toward the brighter side (rounded to 0.01), or None when up and side brightness agree."""
     if not os.path.exists(ply_path):
@@ -226,12 +268,7 @@ def estimate_key_light(ply_path, rot_mat, min_op=MIN_OPACITY):
     nw = _shortest_axis_normals(d, prop_idx, rows, rot_mat)
     del d
 
-    # 3DGS ellipsoid normals have a +-180 deg sign ambiguity. Orient each normal toward the
-    # interior midpoint of the central 5%-95% bounding box so floors face +Y, ceilings face -Y,
-    # and walls face into the room or street even when one surface holds >50% of the splats.
-    center = 0.5 * (np.percentile(pw, 5, axis=0) + np.percentile(pw, 95, axis=0))
-    flip = np.einsum("ij,ij->i", nw, center - pw) < 0.0
-    nw = np.where(flip[:, None], -nw, nw)
+    nw = orient_normals(pw, nw)
 
     min_count = max(10, int(0.01 * len(rows)))
     up = nw[:, 1] >= 0.7

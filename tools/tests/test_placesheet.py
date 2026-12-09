@@ -74,6 +74,38 @@ def max_channel_diff(hex_a, hex_b):
     return max(abs(x - y) for x, y in zip(a, b))
 
 
+def quats_from_y(normals):
+    """Unit quaternions (w, x, y, z) that rotate local +Y onto each unit normal."""
+    n = np.asarray(normals, dtype=np.float64)
+    n = n / np.linalg.norm(n, axis=1, keepdims=True)
+    q = np.zeros((len(n), 4), dtype=np.float64)
+    opposite = n[:, 1] <= -0.9999
+    q[opposite, 1] = 1.0
+    m = ~opposite
+    q[m, 0] = 1.0 + n[m, 1]
+    q[m, 1] = n[m, 2]
+    q[m, 3] = -n[m, 0]
+    q[m] /= np.linalg.norm(q[m], axis=1, keepdims=True)
+    return q.astype(np.float32)
+
+
+def tilted_normals(base, count, max_deg, rng):
+    """Unit normals randomly tilted up to max_deg from base."""
+    b = np.asarray(base, dtype=np.float64)
+    b = b / np.linalg.norm(b)
+    ref = np.array([1.0, 0.0, 0.0]) if abs(b[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    e1 = np.cross(b, ref)
+    e1 /= np.linalg.norm(e1)
+    e2 = np.cross(b, e1)
+    ang = rng.uniform(0.0, math.radians(max_deg), count)
+    phi = rng.uniform(0.0, 2.0 * math.pi, count)
+    n = (
+        np.cos(ang)[:, None] * b
+        + np.sin(ang)[:, None] * (np.cos(phi)[:, None] * e1 + np.sin(phi)[:, None] * e2)
+    )
+    return n / np.linalg.norm(n, axis=1, keepdims=True)
+
+
 def oriented_splats(count, rgb, normal, opacity=0.9, rng=None, random_flip=False, flip_x_capture=False):
     """Build splats on a room surface whose shortest scale axis rotates to the given cardinal normal."""
     r = rng if rng is not None else np.random.default_rng(0)
@@ -348,6 +380,86 @@ class PlaceSheetTests(unittest.TestCase):
 
         key = self.run_placesheet()["measured"]["keyLight"]
         self.assertEqual(key, [1.0, 0.0, 0.0])
+
+    def test_key_light_long_street_tilted_and_flipped_normals(self):
+        rng = np.random.default_rng(2026)
+        n_floor, n_wall = 1200, 500
+        # 60 m x 8 m street along Z: floor at y=0, side walls at x=-4 (+X) and x=+4 (-X).
+        p_floor = np.column_stack([rng.uniform(-4.0, 4.0, n_floor), np.zeros(n_floor), rng.uniform(-30.0, 30.0, n_floor)])
+        p_west = np.column_stack([np.full(n_wall, -4.0), rng.uniform(0.2, 3.0, n_wall), rng.uniform(-30.0, 30.0, n_wall)])
+        p_east = np.column_stack([np.full(n_wall, 4.0), rng.uniform(0.2, 3.0, n_wall), rng.uniform(-30.0, 30.0, n_wall)])
+
+        n_floor_true = tilted_normals((0.0, 1.0, 0.0), n_floor, 10.0, rng)
+        n_west_true = tilted_normals((1.0, 0.0, 0.0), n_wall, 10.0, rng)
+        n_east_true = tilted_normals((-1.0, 0.0, 0.0), n_wall, 10.0, rng)
+
+        xyz = np.vstack([p_floor, p_west, p_east]).astype(np.float32)
+        n_true = np.vstack([n_floor_true, n_west_true, n_east_true])
+        light = np.array([0.6, 0.8, 0.0])
+        lum = np.clip(0.4 + 0.5 * (n_true @ light), 0.0, 1.0)
+        rgb = np.repeat(lum[:, None], 3, axis=1).astype(np.float32)
+
+        signs = rng.choice([-1.0, 1.0], size=len(n_true))
+        n_flipped = n_true * signs[:, None]
+        rots = quats_from_y(n_flipped)
+        scales = np.tile(np.array([-1.0, -4.0, -1.0], dtype=np.float32), (len(n_true), 1))
+
+        write_ply(self.proj / "public/scene.ply", rgb, opacity=0.9, scales=scales, rots=rots, xyz=xyz)
+        self.write_scene()
+
+        # Verify zero floor or side-wall splats are flipped the wrong way along the 60 m street.
+        check = subprocess.run(
+            [
+                sys.executable, "-I", "-c",
+                "import json, sys, numpy as np; sys.path.insert(0, 'tools'); import placesheet, scene; "
+                "off, props, n = scene.read_ply_header('public/scene.ply'); "
+                "d = np.memmap('public/scene.ply', dtype=np.float32, mode='r', offset=off, shape=(n, len(props))); "
+                "p = {k: i for i, k in enumerate(props)}; rows = np.arange(n); "
+                "pw = np.stack([d[:, p[k]] for k in 'xyz'], 1).astype(np.float64); "
+                "nw = placesheet.orient_normals(pw, placesheet._shortest_axis_normals(d, p, rows, scene.rotation())); "
+                "print(json.dumps([int((nw[:1200, 1] > 0.7).sum()), int((nw[1200:1700, 0] > 0.7).sum()), int((nw[1700:, 0] < -0.7).sum())]))",
+            ],
+            cwd=self.proj,
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+        self.assertEqual(check.returncode, 0, check.stderr)
+        self.assertEqual(json.loads(check.stdout), [n_floor, n_wall, n_wall])
+
+        key = self.run_placesheet()["measured"]["keyLight"]
+        self.assertIsInstance(key, list)
+        self.assertEqual(len(key), 3)
+        self.assertAlmostEqual(math.sqrt(sum(c * c for c in key)), 1.0, delta=0.02)
+        self.assertAlmostEqual(key[0], 0.6, delta=0.05)
+        self.assertAlmostEqual(key[1], 0.8, delta=0.05)
+        self.assertAlmostEqual(key[2], 0.0, delta=0.05)
+
+    def test_key_light_room_with_bright_lit_ceiling(self):
+        rng = np.random.default_rng(88)
+        groups = [
+            oriented_splats(400, [0.70, 0.70, 0.70], (0, 1, 0), rng=rng, random_flip=True),
+            oriented_splats(200, [0.35, 0.35, 0.35], (1, 0, 0), rng=rng, random_flip=True),
+            oriented_splats(200, [0.35, 0.35, 0.35], (-1, 0, 0), rng=rng, random_flip=True),
+            oriented_splats(200, [0.35, 0.35, 0.35], (0, 0, 1), rng=rng, random_flip=True),
+            oriented_splats(200, [0.35, 0.35, 0.35], (0, 0, -1), rng=rng, random_flip=True),
+        ]
+        # Bright ceiling (0.95 > floor 0.70) at y = 3.0 with randomly flipped normals.
+        n_ceil = 400
+        p_ceil = np.column_stack([rng.uniform(-2.0, 2.0, n_ceil), np.full(n_ceil, 3.0), rng.uniform(-2.0, 2.0, n_ceil)])
+        n_ceil_raw = tilted_normals((0.0, -1.0, 0.0), n_ceil, 5.0, rng) * rng.choice([-1.0, 1.0], n_ceil)[:, None]
+        ceil_group = (
+            np.tile(np.array([0.95, 0.95, 0.95], dtype=np.float32), (n_ceil, 1)),
+            np.full(n_ceil, 0.9, dtype=np.float32),
+            np.tile(np.array([-1.0, -4.0, -1.0], dtype=np.float32), (n_ceil, 1)),
+            quats_from_y(n_ceil_raw),
+            p_ceil.astype(np.float32),
+        )
+        self.write_room_ply(groups + [ceil_group])
+        self.write_scene()
+
+        key = self.run_placesheet()["measured"]["keyLight"]
+        self.assertEqual(key, [0.0, 1.0, 0.0])
 
     def test_deterministic_place_json_bytes(self):
         rng = np.random.default_rng(77)
