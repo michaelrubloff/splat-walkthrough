@@ -1,0 +1,312 @@
+import json
+import math
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SCENE_PY = ROOT / "core/tools/scene.py"
+PLACESHEET_PY = ROOT / "core/tools/placesheet.py"
+SH_C0 = 0.2820948
+
+PROPS = (
+    "x", "y", "z",
+    "f_dc_0", "f_dc_1", "f_dc_2",
+    "opacity",
+    "scale_0", "scale_1", "scale_2",
+    "rot_0", "rot_1", "rot_2", "rot_3",
+)
+
+
+def write_ply(path, rgb, opacity, scales=None, rots=None, xyz=None):
+    rgb = np.asarray(rgb, dtype=np.float32)
+    n = len(rgb)
+    op = np.broadcast_to(np.asarray(opacity, dtype=np.float32), (n,))
+    if xyz is None:
+        xyz = np.zeros((n, 3), dtype=np.float32)
+    else:
+        xyz = np.asarray(xyz, dtype=np.float32)
+    if scales is None:
+        scales = np.tile(np.array([-1.0, -4.0, -1.0], dtype=np.float32), (n, 1))
+    else:
+        scales = np.asarray(scales, dtype=np.float32)
+    if rots is None:
+        rots = np.tile(np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32), (n, 1))
+    else:
+        rots = np.asarray(rots, dtype=np.float32)
+
+    data = np.zeros((n, len(PROPS)), dtype=np.float32)
+    data[:, 0:3] = xyz
+    data[:, 3:6] = (rgb - 0.5) / SH_C0
+    op_clipped = np.clip(op, 1e-5, 1.0 - 1e-5)
+    data[:, 6] = np.log(op_clipped / (1.0 - op_clipped))
+    data[:, 7:10] = scales
+    data[:, 10:14] = rots
+
+    header = (
+        "ply\n"
+        "format binary_little_endian 1.0\n"
+        f"element vertex {n}\n"
+        + "".join(f"property float {p}\n" for p in PROPS)
+        + "end_header\n"
+    ).encode("ascii")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(header)
+        f.write(data.tobytes())
+
+
+def hex_to_rgb255(color):
+    assert re.fullmatch(r"#[0-9a-f]{6}", color), f"not #rrggbb: {color!r}"
+    return tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def max_channel_diff(hex_a, hex_b):
+    a = hex_to_rgb255(hex_a)
+    b = hex_to_rgb255(hex_b)
+    return max(abs(x - y) for x, y in zip(a, b))
+
+
+def oriented_splats(count, rgb, normal, opacity=0.9):
+    """Build splats whose shortest scale axis rotates to the given cardinal normal."""
+    n = tuple(normal)
+    if n == (0, 1, 0):
+        scale, rot = [-1.0, -4.0, -1.0], [1.0, 0.0, 0.0, 0.0]
+    elif n == (1, 0, 0):
+        scale, rot = [-4.0, -1.0, -1.0], [1.0, 0.0, 0.0, 0.0]
+    elif n == (-1, 0, 0):
+        scale, rot = [-4.0, -1.0, -1.0], [0.0, 0.0, 1.0, 0.0]
+    elif n == (0, 0, 1):
+        scale, rot = [-1.0, -1.0, -4.0], [1.0, 0.0, 0.0, 0.0]
+    elif n == (0, 0, -1):
+        scale, rot = [-1.0, -1.0, -4.0], [0.0, 0.0, 1.0, 0.0]
+    else:
+        raise ValueError(f"unsupported cardinal normal: {normal}")
+    return (
+        np.tile(np.array(rgb, dtype=np.float32), (count, 1)),
+        np.full(count, opacity, dtype=np.float32),
+        np.tile(np.array(scale, dtype=np.float32), (count, 1)),
+        np.tile(np.array(rot, dtype=np.float32), (count, 1)),
+    )
+
+
+class PlaceSheetTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.proj = Path(temp.name)
+        (self.proj / "tools").mkdir()
+        (self.proj / "src").mkdir()
+        shutil.copy2(SCENE_PY, self.proj / "tools/scene.py")
+        self.assertTrue(PLACESHEET_PY.exists(), f"missing {PLACESHEET_PY}")
+        shutil.copy2(PLACESHEET_PY, self.proj / "tools/placesheet.py")
+
+    def write_scene(self, ply_rel="public/scene.ply", extra=None):
+        cfg = {
+            "ply": ply_rel,
+            "scale": 1.0,
+            "flipX": False,
+            "rot": [0.0, 0.0, 0.0],
+            "floor": 0.0,
+            "room": {"C": [0.0, 0.0], "A": [1.0, 0.0], "N": [0.0, 1.0]},
+        }
+        if extra:
+            cfg.update(extra)
+        (self.proj / "src/scene.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+    def run_placesheet(self, *args):
+        result = subprocess.run(
+            [sys.executable, "-I", "tools/placesheet.py", *args],
+            cwd=self.proj,
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+        self.assertEqual(result.returncode, 0, f"stderr:\n{result.stderr}\nstdout:\n{result.stdout}")
+        return json.loads((self.proj / "src/place.json").read_text(encoding="utf-8"))
+
+    def test_palette_red_and_blue_opaque_splats(self):
+        rgb = np.vstack([
+            np.tile([1.0, 0.0, 0.0], (2000, 1)),
+            np.tile([0.0, 0.0, 1.0], (1000, 1)),
+        ])
+        write_ply(self.proj / "public/scene.ply", rgb, opacity=0.95)
+        self.write_scene()
+
+        place = self.run_placesheet()
+        palette = place["measured"]["palette"]
+        self.assertEqual(len(palette), 6)
+        self.assertLessEqual(max_channel_diff(palette[0], "#ff0000"), 8, palette)
+        self.assertLessEqual(max_channel_diff(palette[1], "#0000ff"), 8, palette)
+
+    def test_palette_with_noise_and_transparent_splats(self):
+        rng = np.random.default_rng(42)
+        red = np.clip([1.0, 0.0, 0.0] + rng.normal(0.0, 0.015, (2000, 3)), 0.0, 1.0)
+        blue = np.clip([0.0, 0.0, 1.0] + rng.normal(0.0, 0.015, (1000, 3)), 0.0, 1.0)
+        green_trans = np.tile([0.0, 1.0, 0.0], (4000, 1))
+        rgb = np.vstack([red, blue, green_trans])
+        op = np.concatenate([np.full(3000, 0.9), np.full(4000, 0.02)])
+        write_ply(self.proj / "public/scene.ply", rgb, opacity=op)
+        self.write_scene()
+
+        place = self.run_placesheet()
+        palette = place["measured"]["palette"]
+        self.assertEqual(len(palette), 6)
+        self.assertLessEqual(max_channel_diff(palette[0], "#ff0000"), 8, palette)
+        self.assertLessEqual(max_channel_diff(palette[1], "#0000ff"), 8, palette)
+
+    def test_brightness_mid_gray_and_neutral_kelvin(self):
+        rgb = np.tile([0.5, 0.5, 0.5], (1000, 1))
+        write_ply(self.proj / "public/scene.ply", rgb, opacity=0.9)
+        self.write_scene()
+
+        place = self.run_placesheet()
+        measured = place["measured"]
+        self.assertAlmostEqual(measured["brightness"], 0.5, delta=0.02)
+        self.assertEqual(measured["kelvin"] % 100, 0)
+        self.assertAlmostEqual(measured["kelvin"], 6500, delta=200)
+
+    def test_preserves_existing_fields_and_creates_when_missing(self):
+        rgb = np.tile([0.5, 0.5, 0.5], (200, 1))
+        write_ply(self.proj / "public/scene.ply", rgb, opacity=0.9)
+        self.write_scene()
+
+        created = self.run_placesheet()
+        self.assertEqual(created["name"], "")
+        self.assertIsInstance(created["measured"], dict)
+
+        existing = {
+            "name": "Grand Arcade",
+            "location": "Milan",
+            "era": "1930s",
+            "setting": "covered street arcade",
+            "materials": ["terrazzo", "iron"],
+            "mood": "warm morning sun under glass",
+            "measured": None,
+        }
+        (self.proj / "src/place.json").write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+
+        updated = self.run_placesheet()
+        for key in ("name", "location", "era", "setting", "materials", "mood"):
+            self.assertEqual(updated[key], existing[key])
+        self.assertIsInstance(updated["measured"], dict)
+        self.assertAlmostEqual(updated["measured"]["brightness"], 0.5, delta=0.02)
+
+    def test_kelvin_warm_and_cool(self):
+        write_ply(self.proj / "public/scene.ply", np.tile([0.85, 0.65, 0.45], (500, 1)), opacity=0.9)
+        self.write_scene()
+        warm = self.run_placesheet()["measured"]["kelvin"]
+
+        # Remove cached splats so the second PLY is read fresh.
+        cache = self.proj / "tools/out/splats.npy"
+        if cache.exists():
+            cache.unlink()
+        write_ply(self.proj / "public/scene.ply", np.tile([0.50, 0.60, 0.78], (500, 1)), opacity=0.9)
+        cool = self.run_placesheet()["measured"]["kelvin"]
+
+        self.assertEqual(warm % 100, 0)
+        self.assertEqual(cool % 100, 0)
+        self.assertLess(warm, 4500)
+        self.assertGreater(cool, 7500)
+
+    def test_key_light_null_when_uniform(self):
+        groups = [
+            oriented_splats(400, [0.5, 0.5, 0.5], (0, 1, 0)),
+            oriented_splats(100, [0.5, 0.5, 0.5], (1, 0, 0)),
+            oriented_splats(100, [0.5, 0.5, 0.5], (-1, 0, 0)),
+            oriented_splats(100, [0.5, 0.5, 0.5], (0, 0, 1)),
+            oriented_splats(100, [0.5, 0.5, 0.5], (0, 0, -1)),
+        ]
+        write_ply(
+            self.proj / "public/scene.ply",
+            np.vstack([g[0] for g in groups]),
+            np.concatenate([g[1] for g in groups]),
+            scales=np.vstack([g[2] for g in groups]),
+            rots=np.vstack([g[3] for g in groups]),
+        )
+        self.write_scene()
+
+        measured = self.run_placesheet()["measured"]
+        self.assertIsNone(measured["keyLight"])
+
+    def test_key_light_overhead(self):
+        groups = [
+            oriented_splats(400, [0.85, 0.85, 0.85], (0, 1, 0)),
+            oriented_splats(150, [0.35, 0.35, 0.35], (1, 0, 0)),
+            oriented_splats(150, [0.35, 0.35, 0.35], (-1, 0, 0)),
+            oriented_splats(150, [0.35, 0.35, 0.35], (0, 0, 1)),
+            oriented_splats(150, [0.35, 0.35, 0.35], (0, 0, -1)),
+        ]
+        write_ply(
+            self.proj / "public/scene.ply",
+            np.vstack([g[0] for g in groups]),
+            np.concatenate([g[1] for g in groups]),
+            scales=np.vstack([g[2] for g in groups]),
+            rots=np.vstack([g[3] for g in groups]),
+        )
+        self.write_scene(extra={"flipX": True})
+
+        key = self.run_placesheet()["measured"]["keyLight"]
+        self.assertEqual(key, [0.0, 1.0, 0.0])
+
+    def test_key_light_overhead_and_angled(self):
+        groups = [
+            oriented_splats(400, [0.80, 0.80, 0.80], (0, 1, 0)),
+            oriented_splats(200, [0.70, 0.70, 0.70], (1, 0, 0)),
+            oriented_splats(200, [0.10, 0.10, 0.10], (-1, 0, 0)),
+            oriented_splats(200, [0.40, 0.40, 0.40], (0, 0, 1)),
+            oriented_splats(200, [0.40, 0.40, 0.40], (0, 0, -1)),
+        ]
+        write_ply(
+            self.proj / "public/scene.ply",
+            np.vstack([g[0] for g in groups]),
+            np.concatenate([g[1] for g in groups]),
+            scales=np.vstack([g[2] for g in groups]),
+            rots=np.vstack([g[3] for g in groups]),
+        )
+        self.write_scene()
+
+        key = self.run_placesheet()["measured"]["keyLight"]
+        self.assertIsInstance(key, list)
+        self.assertEqual(len(key), 3)
+        self.assertAlmostEqual(math.sqrt(sum(c * c for c in key)), 1.0, delta=0.02)
+        for c in key:
+            self.assertAlmostEqual(c, round(c, 2), places=6)
+        self.assertAlmostEqual(key[0], 0.6, delta=0.05)
+        self.assertAlmostEqual(key[1], 0.8, delta=0.05)
+        self.assertAlmostEqual(key[2], 0.0, delta=0.05)
+
+    def test_place_flag_selects_named_place(self):
+        write_ply(self.proj / "public/first.ply", np.tile([0.2, 0.2, 0.2], (200, 1)), opacity=0.9)
+        write_ply(self.proj / "public/second.ply", np.tile([0.8, 0.8, 0.8], (200, 1)), opacity=0.9)
+        self.write_scene(
+            ply_rel="public/first.ply",
+            extra={
+                "name": "entry",
+                "places": [
+                    {
+                        "name": "courtyard",
+                        "ply": "public/second.ply",
+                        "scale": 1.0,
+                        "flipX": False,
+                        "rot": [0.0, 0.0, 0.0],
+                        "floor": 0.0,
+                        "room": {"C": [0.0, 0.0], "A": [1.0, 0.0], "N": [0.0, 1.0]},
+                    }
+                ],
+            },
+        )
+
+        place = self.run_placesheet("--place", "courtyard")
+        self.assertAlmostEqual(place["measured"]["brightness"], 0.8, delta=0.02)
+
+
+if __name__ == "__main__":
+    unittest.main()
