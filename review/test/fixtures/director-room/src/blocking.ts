@@ -77,7 +77,9 @@ export const TURN_PEAK_DEG = 30;
 // One clock per portal, in scene.json's order: when its ring ignites and when it starts to shut, each a time in
 // seconds or keyed to the walk like a gaze key ({ a: ["arr" | "dep", stop], o: seconds }), and how long opening and
 // shutting take. Example: { ignite: { a: ["dep", 0], o: 6.0 }, openS: 2.4, close: { a: ["arr", 1], o: 6.0 }, closeS: 1.3 }
-export const PORTAL_KEYS: PortalKey[] = [];
+export const PORTAL_KEYS: PortalKey[] = [
+  { ignite: { a: ["dep", 0], o: 1 }, openS: 1.5, close: { a: ["dep", 1], o: 4 }, closeS: 1 },
+];
 // PlayCanvas checks the starter values independently in src/pc/portal-scope.ts.
 // The rings' look (src/track.ts PortalLook says what each number is; src/portalFx.ts draws it). PLACEHOLDER: a ring
 // of sparks in fire colors, enough to see a portal work. It is a starting point, not a house style: tune it for
