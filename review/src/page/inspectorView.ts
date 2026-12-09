@@ -1,0 +1,393 @@
+// The inspector: the settings of the selected timeline block, and the edits they make.
+// `fieldsFor` and `fieldOps` are pure (the page only builds ops; the server writes them). Types only from node modules.
+import { THEME_WORDS } from "../../../core/src/themes.ts";
+import type { EntryValues, FilmDoc, Segment } from "../film-types.ts";
+import type { EditOp, EntryRef, JsonValue } from "../filmEdit-types.ts";
+import type { LibraryEntry } from "../library.mts";
+import type { FilmFile } from "../filmEdit-types.ts";
+import type { Request } from "../requests.mts";
+import { ApiV1Error } from "./apiV1.ts";
+
+export type Field = {
+  path: (string | number)[];
+  label: string;
+  kind: "number" | "pick" | "text";
+  value: JsonValue;
+  options?: string[];
+  live: boolean;
+  /** The entry the path is in when it is not the block's own (the film theme lives in src/scene.json). */
+  ref?: EntryRef;
+};
+
+export const KNOWN_THEMES: string[] = Object.keys(THEME_WORDS);
+
+// The classic numbers each effect kind takes. Points, directions and colours need the scan, so they are never listed.
+const EFFECT_NUMBERS: Record<string, string[]> = {
+  dissolve: ["speed", "reach", "above", "edge"],
+  scan: ["speed", "depth", "reach"],
+  night: ["fall", "rise"],
+  snow: ["grow", "meltS", "fog", "flakes"],
+  unroll: ["speed", "lead", "zone", "twist", "reach"],
+  ripple: ["speed", "amp", "wave", "life"],
+  pattern: ["ramp"],
+  morph: ["dur", "radius", "softness"],
+};
+const LIVE_KEYS: Record<string, string[]> = { morph: ["dur", "radius", "softness"] }; // Morph Lab uniforms
+const MORPH_LAB_SETTINGS = "settings";
+
+const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const num = (v: unknown): number | undefined => (isNum(v) ? v : undefined);
+const record = (v: unknown): EntryValues | undefined =>
+  v && typeof v === "object" && !Array.isArray(v) ? (v as EntryValues) : undefined;
+
+const prefixed = (prefix: (string | number)[], key: string): (string | number)[] => [...prefix, key];
+
+const effectFields = (kind: string, values: EntryValues, prefix: (string | number)[], library: LibraryEntry[]): Field[] => {
+  const fields: Field[] = [];
+  const live = new Set(LIVE_KEYS[kind] ?? []);
+  for (const key of EFFECT_NUMBERS[kind] ?? []) {
+    const v = num(values[key]);
+    if (v === undefined) continue;
+    fields.push({ path: prefixed(prefix, key), label: key, kind: "number", value: v, live: live.has(key) });
+  }
+  if (kind === "pattern") {
+    const defaults = library.find((e) => e.group === "Effects" && e.id === "pattern")?.patternDefaults as
+      | Record<string, unknown>
+      | undefined;
+    const given = record(values[MORPH_LAB_SETTINGS]) ?? {};
+    const keys = new Set<string>([...Object.keys(defaults ?? {}).filter((k) => isNum(defaults?.[k])), ...Object.keys(given).filter((k) => isNum(given[k]))]);
+    for (const key of keys) {
+      const v = num(given[key]) ?? num(defaults?.[key]);
+      if (v === undefined) continue;
+      fields.push({ path: [...prefix, MORPH_LAB_SETTINGS, key], label: key, kind: "number", value: v, live: true });
+    }
+  }
+  return fields;
+};
+
+const graphicFields = (kind: string | undefined, values: EntryValues, prefix: (string | number)[], library: LibraryEntry[]): Field[] => {
+  const fields: Field[] = [];
+  const designs = library.find((e) => e.group === "Graphics" && e.id === kind)?.designs ?? [];
+  if (designs.length > 0) {
+    const current = typeof values.design === "string" ? values.design : designs[0].id;
+    const options = designs.map((d) => d.id);
+    if (!options.includes(current)) options.push(current);
+    fields.push({ path: prefixed(prefix, "design"), label: "design", kind: "pick", value: current, options, live: false });
+    fields.push({ path: prefixed(prefix, "seed"), label: "seed", kind: "number", value: num(values.seed) ?? 0, live: false });
+  } else if (isNum(values.seed)) {
+    fields.push({ path: prefixed(prefix, "seed"), label: "seed", kind: "number", value: values.seed, live: false });
+  }
+  return fields;
+};
+
+const themeField = (film: FilmDoc): Field[] => {
+  const current = film.values?.theme ?? "";
+  const options = [...KNOWN_THEMES];
+  if (current && !options.includes(current)) options.push(current);
+  return [{ path: [], label: "Film theme", kind: "text", value: current, options, live: false, ref: { list: "SCENE", key: "theme" } }];
+};
+
+/**
+ * The settings the inspector offers for block `seg`. Nothing that needs measuring the scan is listed (a graphic's
+ * position or size, the surface it hangs from, a point). On a draft block the paths are into the draft's `cue`.
+ */
+export const fieldsFor = (seg: Segment, film: FilmDoc, library: LibraryEntry[], requests: Request[] = []): Field[] => {
+  if (seg.draftId !== undefined) {
+    const req = requests.find((r) => r.kind === "draft" && r.id === `d${seg.draftId}`);
+    const cue = req?.cue as EntryValues | null | undefined;
+    if (!req || !cue) return [];
+    if (req.item?.group === "Graphics") return graphicFields(req.item.id, cue, [], library);
+    return effectFields(typeof cue.kind === "string" ? cue.kind : req.item?.id ?? "", cue, [], library);
+  }
+  const ref = seg.ref;
+  const values = film.values;
+  if (!ref || !values) return [];
+  switch (ref.list) {
+    case "EFFECTS": {
+      const v = values.effects[ref.index];
+      return v ? effectFields(String(v.kind ?? seg.label), v, [], library) : [];
+    }
+    case "GFX": {
+      const g = values.graphics[ref.index];
+      if (!g) return [];
+      if (seg.fxIndex !== undefined) {
+        const c = values.graphicFx[ref.index]?.[seg.fxIndex];
+        return c ? effectFields(String(c.kind ?? seg.label), c, ["fx", seg.fxIndex], library) : [];
+      }
+      return [...graphicFields(typeof g.kind === "string" ? g.kind : undefined, g, [], library), ...themeField(film)];
+    }
+    case "LOOKS": {
+      const v = values.looks[ref.index];
+      if (!v) return [];
+      const fields: Field[] = [];
+      if (typeof v.target === "string") {
+        const options = film.subjects.map((s) => s.name);
+        if (!options.includes(v.target)) options.push(v.target);
+        fields.push({ path: ["target"], label: "target", kind: "pick", value: v.target, options, live: false });
+      }
+      if (isNum(v.dur)) fields.push({ path: ["dur"], label: "dur", kind: "number", value: v.dur, live: false });
+      return fields;
+    }
+    case "PORTAL_KEYS": {
+      const v = values.portals[ref.index];
+      if (!v) return [];
+      return ["openS", "closeS"].flatMap((key): Field[] => {
+        const n = num(v[key]);
+        return n === undefined ? [] : [{ path: [key], label: key, kind: "number", value: n, live: false }];
+      });
+    }
+    default:
+      return [];
+  }
+};
+
+/** The edit that gives `field` of block `seg` the value `value`. */
+export const fieldOps = (seg: Segment, field: Field, value: JsonValue, film: FilmDoc): EditOp[] => {
+  const ref = field.ref ?? seg.ref;
+  if (!ref) return [];
+  // a Morph Lab setting on a pattern that has no `settings` object yet: write the object itself
+  if (ref.list === "EFFECTS" && field.path.length === 2 && field.path[0] === MORPH_LAB_SETTINGS) {
+    if (!record(film.values?.effects[ref.index]?.[MORPH_LAB_SETTINGS])) {
+      return [{ op: "set", ref, path: [MORPH_LAB_SETTINGS], value: { [String(field.path[1])]: value } }];
+    }
+  }
+  return [{ op: "set", ref, path: field.path, value }];
+};
+
+/** A draft's cue with `field` set to `value` (a draft edits its own cue, not the film files). */
+export const cueWith = (cue: Record<string, JsonValue>, field: Field, value: JsonValue): Record<string, JsonValue> => {
+  const out: Record<string, JsonValue> = { ...cue };
+  let node = out;
+  field.path.forEach((key, i) => {
+    const k = String(key);
+    if (i === field.path.length - 1) node[k] = value;
+    else {
+      const next = node[k];
+      const copy: Record<string, JsonValue> = next && typeof next === "object" && !Array.isArray(next) ? { ...next } : {};
+      node[k] = copy;
+      node = copy;
+    }
+  });
+  return out;
+};
+
+const secs = (t: number): string => `${Math.round(t * 100) / 100} s`;
+
+/** The user's words for a change the window refused, to hand to the agent as a request. */
+export const describeChange = (
+  seg: Segment,
+  change: { field: Field; value: JsonValue } | { retime: string; t: number } | { remove: true },
+): string => {
+  const what = `"${seg.label}" at ${secs(seg.t0)}`;
+  if ("remove" in change) return `Delete ${what}.`;
+  if ("retime" in change) return `${change.retime} ${what} to ${secs(change.t)}.`;
+  return `Change ${change.field.label} of ${what} to ${String(change.value)}.`;
+};
+
+/** What the window asks before dragging a `wake` graphic. */
+export const WAKE_QUESTION = "Fix it to this time instead of waking?";
+
+/** The ops a drag of a `wake` graphic sends once the user says yes: stop waking, then set the time. */
+export const fixWakeOps = (seg: Segment, newT: number, edge: "move" | "start" | "end" = "start"): EditOp[] => {
+  if (!seg.ref) return [];
+  const ms = (x: number): number => Math.round(x * 1000) / 1000;
+  const ops: EditOp[] = [
+    { op: "unset", ref: seg.ref, path: ["wake"] },
+    { op: "set", ref: seg.ref, path: ["t0"], value: ms(newT) },
+  ];
+  // a moved block keeps its length: `until` moves with t0
+  if (edge === "move" && seg.endAt !== undefined) ops.push({ op: "set", ref: seg.ref, path: ["until"], value: ms(seg.endAt + (newT - seg.t0)) });
+  return ops;
+};
+
+/** The ops that delete block `seg`, or null when the writer cannot (a graphic's companion effect shares its graphic's ref: a delete would remove the whole graphic). */
+export const deleteOps = (seg: Segment): EditOp[] | null =>
+  seg.ref && seg.fxIndex === undefined ? [{ op: "delete", ref: seg.ref }] : null;
+
+export type Versions = Record<FilmFile, string>;
+export type EditOutcome =
+  | { kind: "done"; versions: Versions; step: number | null; notes: string[] }
+  | { kind: "conflict"; message: string } // a film file changed since the page last saw it: reload and try again
+  | { kind: "refused"; message: string; done: number } // the writer would not make it safely; `done` ops before it were written
+  | { kind: "failed"; message: string };
+
+/**
+ * Sends `ops` one after another, each against the versions the previous answer gave (the first against the versions
+ * the page last saw). Stops at the first op that is refused or conflicts.
+ */
+export const runEdits = async (
+  ops: EditOp[],
+  versions: Versions,
+  apply: (op: EditOp, base: Versions) => Promise<{ versions: Versions; step: { id: number } | null; note?: string }>,
+): Promise<EditOutcome> => {
+  let current = versions;
+  let step: number | null = null;
+  const notes: string[] = [];
+  for (const [i, op] of ops.entries()) {
+    try {
+      const res = await apply(op, current);
+      current = res.versions;
+      if (res.step) step = res.step.id;
+      if (res.note) notes.push(res.note);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (err instanceof ApiV1Error && err.status === 409) return { kind: "conflict", message };
+      if (err instanceof ApiV1Error && err.status === 422) return { kind: "refused", message, done: i };
+      return { kind: "failed", message };
+    }
+  }
+  return { kind: "done", versions: current, step, notes };
+};
+
+export type InspectorOptions = {
+  onChange: (seg: Segment, field: Field, value: JsonValue) => Promise<void> | void;
+  /** While a live field is being dragged (before release). */
+  onLive?: (seg: Segment, field: Field, value: JsonValue) => void;
+  onDelete: (seg: Segment) => Promise<void> | void;
+  onSendToAgent: (text: string, seg: Segment) => Promise<void> | void;
+};
+
+export type Inspector = {
+  /** Show the block's settings (null clears the panel). */
+  show: (seg: Segment | null, film: FilmDoc, library: LibraryEntry[], requests: Request[]) => void;
+  /** One line under the fields; `agentText` adds a button that hands the change to the agent. */
+  setStatus: (message: string | null, kind?: "ok" | "error" | "note", agentText?: string) => void;
+  selected: () => Segment | null;
+  destroy: () => void;
+};
+
+export const createInspector = (host: HTMLElement, o: InspectorOptions): Inspector => {
+  host.classList.add("inspector");
+  host.hidden = true;
+  const title = document.createElement("div");
+  title.className = "inspector-title";
+  const body = document.createElement("div");
+  body.className = "inspector-fields";
+  const status = document.createElement("div");
+  status.className = "inspector-status";
+  status.hidden = true;
+  const actions = document.createElement("div");
+  actions.className = "inspector-actions";
+  const del = document.createElement("button");
+  del.type = "button";
+  del.className = "btn btn-small btn-danger";
+  del.textContent = "Delete";
+  actions.append(del);
+  host.append(title, body, status, actions);
+
+  let seg: Segment | null = null;
+  let listId = 0;
+
+  const setStatus: Inspector["setStatus"] = (message, kind = "note", agentText) => {
+    status.textContent = "";
+    status.hidden = !message;
+    status.dataset.kind = kind;
+    if (!message) return;
+    status.append(document.createTextNode(message));
+    if (agentText && seg) {
+      const current = seg;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-small";
+      btn.textContent = "Send it to the agent";
+      btn.addEventListener("click", () => {
+        btn.disabled = true;
+        void Promise.resolve(o.onSendToAgent(agentText, current)).then(() => setStatus("Sent to the agent as a draft.", "ok"));
+      });
+      status.append(" ", btn);
+    }
+  };
+
+  const input = (current: Segment, f: Field): HTMLElement => {
+    const wrap = document.createElement("label");
+    wrap.className = "inspector-field";
+    const name = document.createElement("span");
+    name.textContent = f.label;
+    wrap.append(name);
+    let el: HTMLInputElement | HTMLSelectElement;
+    if (f.kind === "pick") {
+      const sel = document.createElement("select");
+      for (const opt of f.options ?? []) {
+        const op = document.createElement("option");
+        op.value = opt;
+        op.textContent = opt;
+        sel.append(op);
+      }
+      sel.value = String(f.value);
+      el = sel;
+    } else {
+      const inp = document.createElement("input");
+      inp.type = f.kind === "number" ? "number" : "text";
+      if (f.kind === "number") inp.step = "any";
+      inp.value = String(f.value);
+      if (f.kind === "text" && f.options) {
+        const list = document.createElement("datalist");
+        list.id = `inspector-list-${++listId}`;
+        for (const opt of f.options) {
+          const op = document.createElement("option");
+          op.value = opt;
+          list.append(op);
+        }
+        inp.setAttribute("list", list.id);
+        wrap.append(list);
+      }
+      el = inp;
+    }
+    const read = (): JsonValue | undefined => {
+      if (f.kind !== "number") return el.value;
+      const n = Number.parseFloat(el.value);
+      return Number.isFinite(n) ? n : undefined;
+    };
+    if (f.live) {
+      el.addEventListener("input", () => {
+        const v = read();
+        if (v !== undefined) o.onLive?.(current, f, v);
+      });
+    }
+    el.addEventListener("change", () => {
+      const v = read();
+      if (v === undefined) {
+        el.value = String(f.value);
+        return;
+      }
+      if (v === f.value) return;
+      setStatus(null);
+      void Promise.resolve(o.onChange(current, f, v));
+    });
+    wrap.append(el);
+    return wrap;
+  };
+
+  del.addEventListener("click", () => {
+    if (seg) void Promise.resolve(o.onDelete(seg));
+  });
+
+  return {
+    show: (next, film, library, requests) => {
+      seg = next;
+      body.textContent = "";
+      setStatus(null);
+      if (!next) {
+        host.hidden = true;
+        return;
+      }
+      host.hidden = false;
+      title.textContent = `${next.label} · ${secs(next.t0)}${next.t1 > next.t0 ? ` to ${secs(next.t1)}` : ""}`;
+      const fields = fieldsFor(next, film, library, requests);
+      for (const f of fields) body.append(input(next, f));
+      if (fields.length === 0) {
+        const none = document.createElement("div");
+        none.className = "inspector-none";
+        none.textContent = next.ref || next.draftId !== undefined ? "Drag the block or its edges to retime it." : "Nothing to edit here.";
+        body.append(none);
+      }
+      del.hidden = !(next.ref || next.draftId !== undefined);
+    },
+    setStatus,
+    selected: () => seg,
+    destroy: () => {
+      host.textContent = "";
+      host.hidden = true;
+    },
+  };
+};

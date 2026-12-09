@@ -19,7 +19,7 @@ import type {
 } from "../../core/src/track.ts";
 import { hasBackgroundStatement } from "./blockingEdit.mts";
 import { loadDrafts } from "./drafts.mts";
-import type { Background, DraftPreview, FilmDoc, StopTie } from "./film-types.ts";
+import type { Background, DraftPreview, EntryValues, FilmDoc, FilmValues, StopTie } from "./film-types.ts";
 import { rowsFromFilm, type TimelineInput } from "./timeline.ts";
 
 type Anchor = ["arr" | "dep", number];
@@ -98,7 +98,7 @@ type FxStateModule = {
 };
 
 type GfxItemsModule = {
-  GFX?: { items?: { name: string; kind: string; t0: number; until?: number; wake?: unknown; fx?: { back?: unknown }[] }[] };
+  GFX?: { items?: { name: string; kind: string; t0: number; until?: number; wake?: unknown; fx?: { back?: unknown }[] }[]; theme?: unknown };
 };
 
 type GfxResolveModule = {
@@ -121,6 +121,20 @@ type ReviewMarksModule = {
 
 type SceneJson = SceneFrame & {
   room: { C: [number, number]; A: [number, number]; N: [number, number] };
+};
+
+/** The numbers, words and flags of an entry, and of an object inside it (`settings`); ties, points and lists are left out. */
+const plainValues = (raw: unknown, depth = 0): EntryValues => {
+  const out: EntryValues = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === "number" ? Number.isFinite(v) : typeof v === "string" || typeof v === "boolean") out[k] = v as number | string | boolean;
+    else if (depth < 1 && v && typeof v === "object" && !Array.isArray(v) && !("a" in v)) {
+      const inner = plainValues(v, depth + 1);
+      if (Object.keys(inner).length > 0) out[k] = inner;
+    }
+  }
+  return out;
 };
 
 export const OLDER_ENGINE_WHY = "older engine: run python tools/engine_sync.py";
@@ -672,6 +686,27 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
       ? { speed: tl.glide.speed, height: tl.glide.height, ease: tl.glide.ease }
       : undefined;
 
+  const gfxRaw = gfxItems.GFX?.items ?? [];
+  let sceneTheme: unknown = gfxItems.GFX?.theme;
+  if (typeof sceneTheme !== "string") {
+    try {
+      sceneTheme = (readJson(resolve(root, "src", "scene.json")) as { theme?: unknown }).theme;
+    } catch {
+      sceneTheme = undefined;
+    }
+  }
+  const filmValues: FilmValues = {
+    effects: (blocking.EFFECTS ?? []).map((c) => plainValues(c)),
+    graphics: gfxRaw.map((g) => {
+      const { fx: _fx, ...rest } = plainValues(g);
+      return rest;
+    }),
+    graphicFx: gfxRaw.map((g) => (g.fx ?? []).map((c) => plainValues(c))),
+    looks: (blocking.LOOKS ?? []).map((c) => plainValues(c)),
+    portals: (blocking.PORTAL_KEYS ?? []).map((c) => plainValues(c)),
+    theme: typeof sceneTheme === "string" ? sceneTheme : null,
+  };
+
   return {
     format: "splat-walkthrough-film",
     version: 1,
@@ -693,6 +728,7 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     engineKey,
     compileKey: engineKey,
     drafts: draftPreviews,
+    values: filmValues,
   };
 };
 

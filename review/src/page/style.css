@@ -1643,3 +1643,59 @@ body {
 .draft-menu-error[hidden] {
   display: none;
 }
+
+.inspector {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin: 6px 0;
+  padding: 8px 10px;
+  border: 1px solid #2a3140;
+  border-radius: 6px;
+  background: #151a22;
+  font-size: 12px;
+}
+.inspector[hidden] {
+  display: none;
+}
+.inspector-title {
+  font-weight: 600;
+  color: #e8edf5;
+}
+.inspector-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.inspector-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: #aab4c4;
+}
+.inspector-field input,
+.inspector-field select {
+  width: 110px;
+  background: #0f1319;
+  color: #e8edf5;
+  border: 1px solid #2f3747;
+  border-radius: 4px;
+  padding: 2px 4px;
+}
+.inspector-none {
+  color: #8c96a8;
+}
+.inspector-status {
+  flex-basis: 100%;
+  color: #aab4c4;
+}
+.inspector-status[data-kind="error"] {
+  color: #f0a3a3;
+}
+.inspector-status[data-kind="ok"] {
+  color: #6ed6a0;
+}
+.inspector-actions {
+  margin-left: auto;
+}
