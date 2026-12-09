@@ -5,6 +5,20 @@ import { dofRadius } from "../src/dof.ts";
 import { PHONE, backendPlan, refTargetSize } from "../src/track.ts";
 import { frameHFov } from "../src/shape.ts";
 
+test("the engine opts into the second projection and reference attachment together", { timeout: 10000 }, async (t) => {
+  const review = new URL("../../review/package.json", import.meta.url).href;
+  const hook = registerHooks({ resolve(name, context, next) {
+    return next(name, /^(three(\/|$)|@sparkjsdev\/radix)/.test(name) ? { ...context, parentURL: review } : context);
+  } });
+  t.after(() => hook.deregister());
+  const { enginePlan } = await import("../src/phone.ts");
+  for (const fit of [undefined, false, true]) {
+    assert.deepEqual(enginePlan({ fit } as Parameters<typeof enginePlan>[0]), fit
+      ? { projection: "splat-walkthrough-phone-fit", colorTargets: 2 }
+      : { projection: "splat-walkthrough-phone", colorTargets: 1 });
+  }
+});
+
 test("depth of field keeps the focus band sharp", () => {
   assert.equal(dofRadius(2, 2, 0.02, 0.1), 0);
   assert.equal(dofRadius(4, 3, 0.02, 0.25), 0);
