@@ -2,11 +2,13 @@ import type { Mark, Segment, StopTie, TimelineRow } from "./film-types.ts";
 import type { EntryRef } from "./filmEdit-types.ts";
 
 /** What a block edits and how its start is tied; optional on every input record. */
-export type Edits = { ref?: EntryRef; anchor?: StopTie | null };
+export type Edits = { ref?: EntryRef; anchor?: StopTie | null; endAnchor?: StopTie | null; endAt?: number };
 
-const edits = (e: Edits): Pick<Segment, "ref" | "anchor"> => ({
+const edits = (e: Edits): Pick<Segment, "ref" | "anchor" | "endAnchor" | "endAt"> => ({
   ...(e.ref !== undefined ? { ref: e.ref } : {}),
   ...(e.anchor !== undefined ? { anchor: e.anchor } : {}),
+  ...(e.endAnchor !== undefined ? { endAnchor: e.endAnchor } : {}),
+  ...(e.endAt !== undefined ? { endAt: e.endAt } : {}),
 });
 
 export type TimelineInput = {
@@ -109,7 +111,7 @@ export const rowsFromFilm = (i: TimelineInput): TimelineRow[] => {
       const openAt = p.ignite + p.openS;
       pushClipped(p.ignite, openAt, "ring opens", { ref: p.ref, anchor: p.igniteAnchor });
       const detail = p.cross !== null ? `crossed at ${p.cross.toFixed(2)} s` : undefined;
-      pushClipped(openAt, p.close, "open", { ref: p.ref }, detail);
+      pushClipped(openAt, p.close, "open", p.ref ? { ref: p.ref, endAnchor: p.closeAnchor, endAt: p.close } : {}, detail);
       pushClipped(p.close, p.close + p.closeS, "shuts", { ref: p.ref, anchor: p.closeAnchor });
     }
     if (segments.length > 0) {
@@ -130,6 +132,7 @@ export const rowsFromFilm = (i: TimelineInput): TimelineRow[] => {
         label: g.name,
         detail: g.kind,
         ...(g.ref !== undefined ? { ref: g.ref } : {}),
+        ...(g.ref !== undefined && g.until !== undefined ? { endAnchor: null, endAt: g.until } : {}),
         ...(g.wake ? { wake: true } : {}),
       });
     }

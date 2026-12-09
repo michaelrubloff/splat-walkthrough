@@ -490,6 +490,12 @@ test("director fixture: every block names the entry an edit of it changes", { ti
     assert.deepEqual(fx[2].ref, { list: "EFFECTS", index: 2 });
     assert.deepEqual(fx[3].ref, { list: "GFX", index: 0, name: "Hanging sign" }, "the companion ripple belongs to the sign");
     assert.equal(fx[3].fxIndex, 0);
+    assert.deepEqual([fx[0].endAnchor, fx[0].endAt], [null, 7], "the dissolve's back is a clock time");
+    assert.equal(fx[1].endAt, undefined, "a ripple has no back");
+    const gfxSegs = segs("graphics");
+    assert.deepEqual([gfxSegs[1].endAnchor, gfxSegs[1].endAt], [null, 6]);
+    assert.deepEqual(segs("portals")[1].endAt, segs("portals")[2].t0, "open ends where shuts starts (close)");
+    assert.deepEqual(segs("portals")[1].endAnchor, { a: ["dep", 1], o: 4 });
     assert.deepEqual(segs("looks").map((s) => s.ref), [{ list: "LOOKS", index: 0 }, { list: "LOOKS", index: 1 }]);
     assert.deepEqual(segs("looks")[1].anchor, { a: ["dep", 0], o: 0.3 });
     assert.deepEqual(segs("leans")[0].ref, { list: "LEANS", index: 0 });

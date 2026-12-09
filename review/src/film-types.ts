@@ -13,6 +13,8 @@ export type Segment = {
   ref?: EntryRef; // the film-file entry an edit of this block changes
   anchor?: StopTie | null; // the stop tie of its start; null = a clock time; absent = not retimable by its start
   wake?: boolean; // a graphic timed by `wake`
+  endAnchor?: StopTie | null; // the tie of the stored end (`back`, `close`): null = a clock time
+  endAt?: number; // the stored end's time in seconds (`back`, `until`, `close`); absent = no stored end
   fxIndex?: number; // a graphic's companion effect: its index in that graphic's `fx` list
   draftId?: number; // a draft block (Task 9)
   check?: string; // a failed check's one-line reason (Task 15)

@@ -66,7 +66,7 @@ test("refs, anchors, until and wake given with the input ride on the segments; n
   assert.deepEqual(fx?.kind === "segments" && fx.segments[0], { t0: 1, t1: 3, label: "snow", detail: "hall", ref, anchor: { a: ["dep", 0], o: 1 } });
   const g = row(rows, "graphics");
   assert.deepEqual(g?.kind === "segments" && g.segments, [
-    { t0: 1, t1: 4, label: "a", detail: "label", ref: { list: "GFX", index: 0, name: "a" } },
+    { t0: 1, t1: 4, label: "a", detail: "label", ref: { list: "GFX", index: 0, name: "a" }, endAnchor: null, endAt: 4 },
     { t0: 2, t1: 10, label: "b", detail: "label", wake: true },
   ]);
 });
