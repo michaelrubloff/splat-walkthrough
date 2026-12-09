@@ -966,7 +966,10 @@ test("fitted paint builds four distinct shaders and its floor light follows visi
     for (const language of ["WGSL", "GLSL"] as const) {
       const { fragmentShader } = buildShaders(language, mesh);
       assert.match(fragmentShader, /vRoadLight/);
-      assert.match(fragmentShader, /texture_cube<|uniform\s+samplerCube\s/);
+      const cube = fragmentShader.match(language === "WGSL" ? /var (\w+)\s*:\s*texture_cube</ : /uniform\s+samplerCube\s+(\w+)/);
+      assert.ok(cube, "paint retains its reflection probe");
+      const lookup = new RegExp(`(?:textureSampleLevel|textureLod)\\(\\s*${cube[1]}\\s*,`, "g");
+      assert.equal([...fragmentShader.matchAll(lookup)].length, 1, "paint samples the probe only for reflections");
       assert.match(fragmentShader, /discard/);
       assert.doesNotMatch(fragmentShader, /undefined|NaN/);
       shaders.add(fragmentShader);

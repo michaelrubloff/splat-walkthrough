@@ -324,7 +324,7 @@ export function makePaint(x: Ctx, it: PaintItem): Built {
     }
   }
 
-  const material = x.fitted({ color: x.c.ink, albedoNode: albedo, emissionNode: emission, roughness, metalness,
+  const material = x.fitted({ prelit: true, color: x.c.ink, albedoNode: albedo, emissionNode: emission, roughness, metalness,
     elementMask: design === "lightStrip" });
   material.opacityNode = show.and(keep).select(1, 0);
   material.alphaTest = 0.5;

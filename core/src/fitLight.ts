@@ -44,6 +44,7 @@ const scalar = (v: number | Scalar) => typeof v === "number" ? float(v) : v;
 export type FitMaterialOptions = {
   map?: THREE.Texture; color: RGB; roughness: number | Scalar; metalness: number | Scalar; emissive?: RGB; seeThrough?: boolean;
   albedoNode?: THREE.Node<"vec3">; emissionNode?: THREE.Node<"vec3">; elementMask?: boolean; trim?: RGB;
+  prelit?: boolean; // Albedo already includes measured illumination. The probe supplies reflections.
 };
 
 export type FitMaterialFactory = (o: FitMaterialOptions) => THREE.MeshBasicNodeMaterial;
@@ -77,21 +78,31 @@ export function fittedMaterial(o: FitMaterialOptions, probe: THREE.CubeTexture) 
       if (slot.kind === "night") return { ...slot, cold: null, haze: null };
       return { ...slot, ...snowSurfaceWeights(slot.weight, dist, slot.fog) };
     });
-    const sample = (direction: THREE.Node<"vec3">, lod: Scalar) => {
-      let light = cubeTexture(probe, direction, lod).rgb;
-      for (const cue of cues) {
-        light = cue.cold === null ? nightColor(light, cue.weight) : mix(light, snowCold(light, cue.weight), cue.cold);
-      }
-      return light;
-    };
+    const tint = (light: THREE.Node<"vec3">, cue: (typeof cues)[number]) =>
+      cue.cold === null ? nightColor(light, cue.weight) : mix(light, snowCold(light, cue.weight), cue.cold);
     // The coarsest face mip is a broad directional average. Gloss samples a
     // narrower footprint about the world-space reflected view direction.
-    const diffuse = sample(normalWorld, lastMip).mul(s.albedo);
-    const reflection = sample(reflect(eye.normalize().negate(), normalWorld), s.roughness.mul(lastMip));
+    const diffuse = o.prelit ? s.albedo : cues.reduce(tint, cubeTexture(probe, normalWorld, lastMip).rgb).mul(s.albedo);
+    const rawReflection = cubeTexture(probe, reflect(eye.normalize().negate(), normalWorld), s.roughness.mul(lastMip)).rgb;
+    const reflection = o.prelit ? rawReflection : cues.reduce(tint, rawReflection);
     const specular = reflection.mul(mix(vec3(1), s.albedo, s.metalness));
     const reflectance = mix(s.roughness.oneMinus().mul(0.04), 1, s.metalness);
-    let color = mix(diffuse, specular, reflectance).add(s.emission);
-    for (const cue of cues) if (cue.haze !== null) color = snowHazeColor(color, cue.haze);
+    let color = mix(diffuse, specular, reflectance);
+    if (o.prelit) {
+      // This surface already has a capture color. Apply cues in film order, including night after snow.
+      let emission = s.emission;
+      for (const cue of cues) {
+        color = tint(color, cue);
+        if (cue.haze !== null) {
+          color = snowHazeColor(color, cue.haze);
+          emission = emission.mul(cue.haze.oneMinus());
+        }
+      }
+      color = color.add(emission);
+    } else {
+      color = color.add(s.emission);
+      for (const cue of cues) if (cue.haze !== null) color = snowHazeColor(color, cue.haze);
+    }
     return vec4(color.mul(rgb(o.trim ?? [1, 1, 1])), map ? map.a : 1);
   })();
   return { material, setLight };

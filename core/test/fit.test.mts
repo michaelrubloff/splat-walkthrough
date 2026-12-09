@@ -59,13 +59,16 @@ test("the film's ninth piece light names its piece, even when all lights are off
 
 // Evaluate the small arithmetic subset in the actual TSL color expressions. This
 // lets the CPU reference check their results without a browser or GPU readback.
-type Expr = { value?: number | { toArray(): number[] }; node?: Expr; op?: string; method?: string;
+type Expr = { value?: number | { toArray(): number[] }; node?: Expr; op?: string; method?: string; isCubeTextureNode?: boolean;
   aNode?: Expr; bNode?: Expr; cNode?: Expr };
-function channel(e: Expr, i: number): number {
+function channel(e: Expr, i: number, distance = 0): number {
+  const read = (n: Expr, j = i) => channel(n, j, distance);
+  if (e.isCubeTextureNode) return 0; // black probe in the pre-lit surface fixture
+  if (e.method === "length") return distance; // camera-to-surface distance in meters
   if (e.value !== undefined) return typeof e.value === "number" ? e.value : e.value.toArray()[i];
-  if (e.node) return channel(e.node, i); // scalar-to-vector conversion
-  const a = channel(e.aNode!, i);
-  const b = e.bNode && channel(e.bNode, i);
+  if (e.node) return read(e.node); // scalar-to-vector conversion
+  const a = read(e.aNode!);
+  const b = e.bNode && read(e.bNode);
   switch (e.op ?? e.method) {
     case "*": return a * b!;
     case "+": return a + b!;
@@ -75,13 +78,20 @@ function channel(e: Expr, i: number): number {
     case "oneMinus": return 1 - a;
     case "negate": return -a;
     case "exp": return Math.exp(a);
-    case "mix": return a + (b! - a) * channel(e.cNode!, i);
-    case "dot": return [0, 1, 2].reduce((n, k) => n + channel(e.aNode!, k) * channel(e.bNode!, k), 0);
+    case "mix": return a + (b! - a) * read(e.cNode!);
+    case "dot": return [0, 1, 2].reduce((n, k) => n + read(e.aNode!, k) * read(e.bNode!, k), 0);
     default: throw new Error(`unexpected color expression ${e.op ?? e.method}`);
   }
 }
-const checkColor = (expr: Expr, expected: number[]) => expected.forEach((v, i) =>
-  assert.ok(Math.abs(channel(expr, i) - v) < 1e-7, `channel ${i}: ${channel(expr, i)} vs ${v}`));
+const checkColor = (expr: Expr, expected: number[], distance = 0) => expected.forEach((v, i) =>
+  assert.ok(Math.abs(channel(expr, i, distance) - v) < 1e-7, `channel ${i}: ${channel(expr, i, distance)} vs ${v}`));
+
+// CPU twin of the capture's dark mix, with the Rec. 601 weights and raw tints.
+const night = (rgb: number[], n: number) => {
+  const lum = Math.min(1, 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]);
+  return rgb.map((v, i) => v + n * (Math.min(1, lum * [0.1, 0.14, 0.3][i]
+    + Math.min(v, 1) * [0.05, 0.06, 0.1][i]) - v));
+};
 
 test("probe samples follow capture nightfall and dawn, including mixing red into blue", limit, async () => {
   const { sceneLightAt } = await import("../src/fxMath.ts");
@@ -89,12 +99,6 @@ test("probe samples follow capture nightfall and dawn, including mixing red into
   const def: FxDef = { glow: 0, glowKey: 1, items: [
     { kind: "night", place: 0, t0: 2, fall: 2, tDawn: 8, rise: 2, sky: null, pick: null, stars: null },
   ] };
-  // CPU twin of the capture's dark mix, with the Rec. 601 weights and raw tints.
-  const night = (rgb: number[], n: number) => {
-    const lum = Math.min(1, 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]);
-    return rgb.map((v, i) => v + n * (Math.min(1, lum * [0.1, 0.14, 0.3][i]
-      + Math.min(v, 1) * [0.05, 0.06, 0.1][i]) - v));
-  };
   const idle = sceneLightAt({ ...def, items: [] }, 3);
   assert.deepEqual(idle.cues, []);
   for (const [t, expected] of [[1.9, 0], [2.5, 0.15625], [3, 0.5], [5, 1], [9, 0.5], [11, 0], [3, 0.5]]) {
@@ -102,6 +106,49 @@ test("probe samples follow capture nightfall and dawn, including mixing red into
     assert.equal(cues[0].kind, "night");
     for (const rgb of [[1, 0, 0], [0.5, 0.5, 0.5], [0.2, 0.4, 0.9]]) {
       checkColor(nightColor(vec3(...rgb as [number, number, number]), float(cues[0].weight)), night(rgb, expected));
+    }
+  }
+});
+
+for (const language of ["WGSL", "GLSL"] as const) test(`pre-lit diffuse uses only measured light and follows capture cues in ${language}`, limit, async t => {
+  const { fittedMaterial } = await import("../src/fitLight.ts");
+  const { shaderHarness } = await import("./shaderBuilder.mts");
+  const { build } = shaderHarness(language);
+  const color = [0.84, 0.67, 0.45], trim = [0.95, 0.9, 0.83], emissive = [0.12, 0.04, 0.01];
+  const probe = new THREE.CubeTexture(), geometry = new THREE.PlaneGeometry();
+  t.after(() => { probe.dispose(); geometry.dispose(); });
+  for (const prelit of [false, true]) {
+    const { material, setLight } = fittedMaterial({ color, prelit, trim, emissive, roughness: 1, metalness: 0 }, probe);
+    t.after(() => material.dispose());
+    const lightAt = (weight: number, snow: number) => setLight({ time: 0, cues: [
+      { kind: "snow", weight: snow, fog: 0.12 }, { kind: "night", weight },
+    ] });
+    lightAt(0, 0);
+    const builder = build(new THREE.Mesh(geometry, material), new THREE.PerspectiveCamera());
+    // Three expands colorNode's Fn into a stack whose output is vec4(shaded RGB, opacity).
+    const graph = (builder as unknown as { getNodeProperties(n: unknown): {
+      outputNode: { outputNode: { nodes: Expr[]; traverse(fn: (n: InstanceType<typeof THREE.Node>) => void): void } };
+    } }).getNodeProperties(material.colorNode).outputNode.outputNode;
+    const directions = new Set<string>();
+    graph.traverse(n => {
+      if (n instanceof THREE.CubeTextureNode) {
+        const uv = n.uvNode as { name?: string; method?: string };
+        directions.add(uv.method ?? uv.name!);
+      }
+    });
+    assert.deepEqual([...directions].sort(), prelit ? ["reflect"] : ["normalWorld", "reflect"]);
+    assert.doesNotMatch(builder.fragmentShader, /NaN|undefined/);
+    if (!prelit) continue;
+    const distance = 6, lum = color[0] * 0.299 + color[1] * 0.587 + color[2] * 0.114;
+    for (const [n, w] of [[0, 0], [0.5, 0], [1, 0], [0, 0.15], [0.75, 0.85], [0, 0]]) {
+      lightAt(n, w);
+      const haze = w * (1 - Math.exp(-distance * 0.12)), blend = Math.min(1, w * 4);
+      const snowy = color.map((v, i) => {
+        const cold = v + (lum * [0.86, 0.92, 1.05][i] - v) * w * 0.55;
+        return v + blend * (cold + haze * ([0.8, 0.84, 0.9][i] - cold) - v);
+      });
+      const expected = night(snowy, n).map((v, i) => (v + emissive[i] * (1 - blend * haze)) * trim[i]);
+      checkColor(graph.nodes[0], expected, distance);
     }
   }
 });
