@@ -51,7 +51,7 @@ import {
   type V3,
 } from "../gfxPlan.ts";
 import { designOf } from "../gfxDesign.ts";
-import type { FitMaterialFactory } from "../fitLight.ts";
+import { groundDiffuseLight, type FitMaterialFactory } from "../fitLight.ts";
 import { deadMask } from "../gfxTreat.ts";
 import { rng } from "../gfxLook.ts";
 import { treatmentsFor } from "../themes.ts";
@@ -236,7 +236,7 @@ const makeRibbon = (x: Ctx, it: RouteItem): Built => {
   const across: number[] = [];
   const sections: number[] = []; // s of each section, in order
   const section = (s: number, half: number, isArrow: boolean) => {
-    const baseY = ground ? 0 : routeGround(it, s, !!x.fitted);
+    const baseY = ground ? 0 : routeGround(it, s, { fitted: !!x.fitted });
     const p = world(...routeUV(it, s), baseY + (x.fitted ? ROUTE_MARKING_LIFT : R.lift));
     for (let col = 0; col < columns; ++col) {
       const k = 2 * col / (columns - 1) - 1;
@@ -420,6 +420,7 @@ const makeChevronLane = (x: Ctx, it: RouteItem): Built => {
     [w * 0.5 + 0.008, zMidWing],
   ];
 
+  const surveyedGeometry: THREE.BufferGeometry[] = [];
   const pieces = positions.map((at) => {
     const frame = sampleFrame(it, at, R.len, along, side);
     const g = new THREE.Group();
@@ -449,6 +450,7 @@ const makeChevronLane = (x: Ctx, it: RouteItem): Built => {
       g.updateMatrixWorld(true);
       for (const mesh of g.children as THREE.Mesh[]) {
         mesh.geometry = mesh.geometry.clone(); // each installed piece covers different survey cells
+        surveyedGeometry.push(mesh.geometry);
         conformToRoad(mesh.geometry, it.ground, frame.y, mesh.matrixWorld);
       }
     }
@@ -460,6 +462,11 @@ const makeChevronLane = (x: Ctx, it: RouteItem): Built => {
   return {
     objects: [root],
     metrics: `route "${it.name}" ${R.len.toFixed(1)} m, chevronLane ${pieces.length} raised chevrons (${w.toFixed(2)} m wide)`,
+    dispose: it.ground ? () => {
+      root.removeFromParent();
+      for (const geometry of surveyedGeometry) geometry.dispose();
+      surveyedGeometry.length = 0;
+    } : undefined,
     step: (s) => {
       const st = routeState(s, it);
       uFlow.value = st.flow;
@@ -851,9 +858,9 @@ const makePaintedLane = (x: Ctx, it: RouteItem): Built => {
 
 export const makeRoute = (x: Ctx, it: RouteItem): Built => {
   const design = designOf(it);
+  if (it.ground) checkGroundGrid(it.ground, `route "${it.name}"`);
   if (it.ground && x.fitted) {
-    checkGroundGrid(it.ground, `route "${it.name}"`);
-    const fit = x.fitted, light = varying(attribute("routeLight", "vec3"), "vRoadLight");
+    const fit = x.fitted, light = groundDiffuseLight(varying(attribute("routeLight", "vec3"), "vRoadLight"));
     x = { ...x, fitted: options => {
       const { color } = options;
       const pigment = options.albedoNode ?? vec3(color[0], color[1], color[2]);

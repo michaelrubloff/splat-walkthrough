@@ -8,6 +8,9 @@ import { drawPlace, type Engine } from "./phone.ts";
 
 export type { SceneLight };
 
+/** Surveyed ground diffuse, calibrated against the scan's white street markings. */
+export const groundDiffuseLight = (light: THREE.Node<"vec3">) => mix(vec3(0.88, 0.90, 0.94), light, 0.56);
+
 /** Faces use Three's cube orientation, including the WebGPU X flip on lookup. */
 export async function bakeProbe(e: Engine, at: V3, place: number, size = 64): Promise<THREE.CubeTexture> {
   if (e.gpu.backend !== "webgpu") throw new Error("scan lighting requires WebGPU");

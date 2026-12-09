@@ -823,7 +823,7 @@ const makeRoute = (x: Ctx, it: RouteItem): Built => {
   const data: number[] = [];
   const sections: number[] = []; // s of each section, in order
   const section = (s: number, half: number, isArrow: boolean) => {
-    const p = world(...routeUV(it, s), routeGround(it, s, false) + R.lift);
+    const p = world(...routeUV(it, s), routeGround(it, s, { fitted: false }) + R.lift);
     for (const k of [-1, 1]) {
       pos.push(...p);
       offs.push(sideX * half * k, 0, sideZ * half * k);

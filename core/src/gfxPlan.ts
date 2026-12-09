@@ -319,8 +319,9 @@ export const routeUV = (it: RouteItem, s: number): [number, number] => {
   const k = len > 0 ? s / len : 0;
   return [it.from.u + (it.to.u - it.from.u) * k, it.from.v + (it.to.v - it.from.v) * k];
 };
-export const routeGround = (it: RouteItem, s: number, fitted = true) => {
+export const routeGround = (it: RouteItem, s: number, { fitted = true }: { fitted?: boolean } = {}) => {
   if (it.ground && (fitted || !it.h || it.step === undefined)) {
+    checkGroundGrid(it.ground, `route "${it.name}"`);
     return paintGridSampler(it.ground, ...routeUV(it, s))(it.ground.hTop);
   }
   if (!it.h || it.h.length < 2) return it.h?.[0] ?? 0;

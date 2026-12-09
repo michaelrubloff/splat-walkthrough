@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type { Engine } from "../src/phone.ts";
@@ -851,10 +852,63 @@ test("buildGfx builds all four route designs, enforces fitting rules, and compil
     /no design "unknownDesign" for route; try: ribbon, chevronLane, lightPath, paintedLane/,
   );
   for (const target of e2.probeTargets ?? []) target.dispose();
+
+  const rebuild = makeFakeEngine();
+  const surveyed = sampleRoute({ design: "chevronLane", ground: streetSurvey() });
+  const previousPiece = await buildGfx(rebuild, { ...baseCfg, items: [surveyed] });
+  const root = previousPiece.objects[0];
+  const clones = meshesOf(root).map(m => m.geometry);
+  assert.ok(clones.length > 1 && new Set(clones).size === clones.length);
+  const disposed: typeof clones = [];
+  for (const g of clones) g.addEventListener("dispose", () => disposed.push(g));
+  await buildGfx(rebuild, { ...baseCfg, items: [] });
+  assert.equal(disposed.length, clones.length);
+  const released = new Set(disposed);
+  assert.ok(clones.every(g => released.has(g)), "a rebuild releases each surveyed chevron geometry");
+  assert.equal(root.parent, null);
+  await buildGfx(rebuild, { ...baseCfg, items: [] });
+  assert.equal(disposed.length, clones.length);
+  for (const target of rebuild.probeTargets ?? []) target.dispose();
 });
 
 const paintHeight = (u: number, v: number) => 0.19 + 0.04 * u - 0.12 * v - 0.02 * u * v;
 const streetTop = (u: number, v: number) => 0.3 + 0.01 * u + 0.025 * Math.abs(v) + (v >= 1 ? 0.03 : 0);
+test("unsurveyed route vertex and index hashes match 696f8c4", { timeout: 9000 }, async () => {
+  const { makeRoute } = await import("../src/kinds/route.ts");
+  const hashes: Record<string, string> = {};
+  for (const kind of ["unfitted ribbon", "ribbon", "paintedLane", "chevronLane", "lightPath"]) {
+    const x = { e: { scene: new THREE.Scene() }, cfg: {}, seed: 3,
+      c: { ink: [1,1,1], accent: [1,0.5,0], dark: [0.1,0.1,0.1], steel: [0.6,0.6,0.6] },
+      fitted: kind === "unfitted ribbon" ? undefined : () => new THREE.MeshBasicNodeMaterial(),
+    } as unknown as import("../src/gfx.ts").Ctx;
+    const built = makeRoute(x, sampleRoute({ design: kind === "unfitted ribbon" ? undefined : kind }));
+    built.step(5);
+    const hash = createHash("sha256");
+    const root = built.objects[0];
+    root.updateMatrixWorld(true);
+    root.traverse(mesh => {
+      if (!(mesh instanceof THREE.Mesh)) return;
+      hash.update(Buffer.from(new Float32Array(mesh.matrixWorld.elements).buffer));
+      const g = mesh.geometry;
+      for (const key of [...Object.keys(g.attributes).sort(), "index"]) {
+        const attr = key === "index" ? g.index : g.getAttribute(key);
+        if (!attr) continue;
+        const a = attr.array;
+        hash.update(`${key}/${attr.itemSize}/${a.constructor.name}/${a.length}:`);
+        hash.update(Buffer.from(a.buffer, a.byteOffset, a.byteLength));
+      }
+    });
+    hashes[kind] = hash.digest("hex");
+  }
+  assert.deepEqual(hashes, {
+    "unfitted ribbon": "743f5480d648d32a5b8117a172e57a1d07e1e8dd0774439cdcd557eec24e40da",
+    ribbon: "d8673934c9fb3145a45dcaea68c7029864d7fde16acf7b819e33998e14ac860d",
+    paintedLane: "1f6348edf51a62e62fe401e5f92d5e39330214c66d2a9cb35f94fc3e01d24aa8",
+    chevronLane: "eff1c8dc4bd34b4712b8608f03aa9ac3f35cf149a41190d86ef38f104bdd3ed9",
+    lightPath: "6695f5b1f68b7b4f8920a0e72d4f71577f803d68bbf1abead24d3476eae80c5a",
+  });
+});
+
 const streetSurvey = (): PaintItem["ground"] => {
   const ns = 61, nd = 29, step = 0.1;
   const hTop = Array.from({ length: ns * nd }, (_, i) => streetTop(-1 + i % ns * step, (Math.floor(i / ns) - 14) * step));
@@ -876,6 +930,8 @@ test("surveyed route seats use the local camber and leave kerbs and gaps between
   check("lightPath", 2.05, 0.05, true);
   check("lightPath", 2.5, 0, false);
   check("lightPath", 2.3, 0.3, false); // outside a round housing and its 30 cm margin
+  check("chevronLane", 1.26, 0, true); // inside the forward tip
+  check("chevronLane", 0.57, 0, false); // behind the apex, beyond the soft margin
   check("chevronLane", 1.13, 0.1, true);
   check("chevronLane", 2, 0, false);
 });
@@ -941,6 +997,13 @@ test("surveyed route geometry and diffuse light follow the grid on both shader b
     from: { u: 0, v: 0 }, to: { u: 4, v: 0 }, ground: survey };
   assert.doesNotThrow(() => makeRoute(x, surveyedOnly));
   assert.throws(() => makeRoute(x, { ...surveyedOnly, ground: { ...survey, step: 0 } }), /positive spacing/);
+  const ribbon = { ...surveyedOnly, design: "ribbon", ground: { ...survey, step: 0 } };
+  assert.throws(() => makeRoute({ ...x, fitted: undefined }, ribbon), /positive spacing/);
+  const { routeGround } = await import("../src/gfxPlan.ts");
+  assert.throws(() => routeGround(ribbon, 1, { fitted: false }), /positive spacing/);
+  const both = { ...ribbon, ground: survey, step: 1, h: [-1] };
+  assert.equal(routeGround(both, 1, { fitted: false }), -1);
+  assert.equal(routeGround(both, 1, { fitted: true }), streetTop(1, 0));
 });
 
 const samplePaint = (): PaintItem => {
@@ -958,6 +1021,27 @@ const samplePaint = (): PaintItem => {
     },
   };
 };
+
+test("paint and surveyed routes use the same calibrated diffuse response for a survey cell", { timeout: 9000 }, async () => {
+  const { makeRoute } = await import("../src/kinds/route.ts");
+  const { makePaint } = await import("../src/kinds/paint.ts");
+  const { fittedMaterial } = await import("../src/fitLight.ts");
+  const rgb = [0.54, 0.78, 1.14];
+  const ground = { ...streetSurvey(), origin: [-10, -10], ns: 2, nd: 2, step: 20, hTop: [0,0,0,0], hMed: [0,0,0,0],
+    sun: [0,0,0,0], light: [...rgb, ...rgb, ...rgb, ...rgb] };
+  const probe = new THREE.CubeTexture();
+  const x = { e: { scene: new THREE.Scene() }, cfg: {}, c: { ink: [1,1,1], accent: [1,1,1] }, seed: 3,
+    fitted: (o: import("../src/fitLight.ts").FitMaterialOptions) => fittedMaterial(o, probe).material } as unknown as import("../src/gfx.ts").Ctx;
+  const paint = makePaint(x, { ...samplePaint(), ground });
+  const route = makeRoute(x, sampleRoute({ design: "paintedLane", ground }));
+  for (const [piece, attribute] of [[paint, "paintLight"], [route, "routeLight"]] as const) {
+    const mesh = piece.objects[0] as InstanceType<typeof THREE.Mesh>;
+    const sample = new THREE.Vector3().fromBufferAttribute(mesh.geometry.getAttribute(attribute), 0);
+    assert.deepEqual(sample.toArray(), rgb.map(Math.fround));
+    const { fragmentShader } = buildShaders("GLSL", mesh);
+    assert.match(fragmentShader.replace(/\s/g, ""), /mix\(vec3\(0\.88,0\.9,0\.94\),vRoadLight,0\.56\)/);
+  }
+});
 
 test("paint state returns the same pour on a backward seek", { timeout: 10_000 }, async () => {
   const { paintState } = await import("../src/gfxPlan.ts");
