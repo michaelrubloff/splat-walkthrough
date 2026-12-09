@@ -5,9 +5,11 @@ import type { Note } from "../src/notesFormat.ts";
 import type { Request } from "../src/requests.mts";
 import {
   applyPointToCue,
+  draftFromAtLine,
   draftFromDrop,
   draftMenuAction,
   draftPreviews,
+  finalizeDraftPoint,
   markerDraftsForDisplay,
   needsPoint,
   stopsFromFilm,
@@ -206,4 +208,66 @@ test("draftMenuAction maps each stage to its window action", { timeout: 5000 }, 
   assert.deepEqual(draftMenuAction("draft"), { action: "delete", label: "Delete" });
   assert.deepEqual(draftMenuAction("submitted"), { action: "withdraw", label: "Withdraw" });
   assert.deepEqual(draftMenuAction("taken"), { action: "give-back", label: "Give back" });
+});
+
+test("draftFromAtLine: @dissolve from here needs a point; picked sets cue.from; cancelled removes from", { timeout: 5000 }, () => {
+  const catalog = [dissolveEntry, snowEntry, signEntry];
+
+  // (a) "@dissolve from here" -> needs a point
+  const built = draftFromAtLine("@dissolve from here", catalog, 2.3, 69, stops, lens, active);
+  assert.ok(built);
+  assert.equal(built.needsPoint, true);
+  assert.equal(built.entry?.id, "dissolve");
+  assert.deepEqual(built.draft.item, { group: "Effects", id: "dissolve", name: "Dissolve" });
+  assert.equal(built.draft.text, "from here");
+  assert.deepEqual(built.draft.anchor, { a: ["dep", 0], o: 0.3 });
+
+  // (b) with a picked point -> cue.from equals the picked point
+  const picked = { u: 4.25, v: -2.125, y: 1.5, world: [4.25, 1.5, -2.125] as [number, number, number], dist: 3.8 };
+  const withPoint = finalizeDraftPoint(built.draft, picked);
+  assert.deepEqual(withPoint.point, picked);
+  assert.deepEqual(withPoint.cue?.from, [4.25, -2.125, 1.5]);
+  assert.equal(withPoint.cue?.kind, "dissolve");
+  assert.equal(withPoint.text, "from here");
+
+  // (c) cancelled -> no `from` key and point null (never the example's stock [2, 0, 3])
+  const cancelled = finalizeDraftPoint(built.draft, null);
+  assert.equal(cancelled.point, null);
+  assert.ok(cancelled.cue !== null);
+  assert.equal("from" in cancelled.cue, false);
+  assert.equal(cancelled.cue.from, undefined);
+  assert.equal(cancelled.cue.kind, "dissolve");
+  assert.deepEqual(cancelled.cue.at, { a: ["dep", 0], o: 0.3 });
+  assert.equal(cancelled.text, "from here");
+
+  // (d) "@ make it glow" -> names nothing, text kept, does not need a point
+  const plain = draftFromAtLine("@ make it glow", catalog, 2.3, 69, stops, lens, active);
+  assert.ok(plain);
+  assert.equal(plain.needsPoint, false);
+  assert.equal(plain.entry, null);
+  assert.equal(plain.draft.item, null);
+  assert.equal(plain.draft.cue, null);
+  assert.equal(plain.draft.text, "make it glow");
+  assert.equal(plain.draft.point, null);
+
+  // Graphic "@" line also needs a point and keeps cue: null whether picked or cancelled
+  const gfx = draftFromAtLine("@sign over the arch", catalog, 4, 120, stops, lens, active);
+  assert.ok(gfx);
+  assert.equal(gfx.needsPoint, true);
+  assert.equal(gfx.draft.cue, null);
+  assert.equal(gfx.draft.text, "over the arch");
+  assert.equal(finalizeDraftPoint(gfx.draft, picked).cue, null);
+  assert.deepEqual(finalizeDraftPoint(gfx.draft, picked).point, picked);
+  assert.equal(finalizeDraftPoint(gfx.draft, null).cue, null);
+  assert.equal(finalizeDraftPoint(gfx.draft, null).point, null);
+
+  // Non-point effect ("@snow gentle") does not need a point
+  const snow = draftFromAtLine("@snow gentle", catalog, 4, 120, stops, lens, active);
+  assert.ok(snow);
+  assert.equal(snow.needsPoint, false);
+  assert.equal(snow.draft.cue?.kind, "snow");
+  assert.equal(snow.draft.text, "gentle");
+
+  // Empty / bare "@" returns null
+  assert.equal(draftFromAtLine("@  ", catalog, 4, 120, stops, lens, active), null);
 });

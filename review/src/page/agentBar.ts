@@ -32,7 +32,7 @@ export type UndoOutcome = {
 };
 
 export type AgentBarOptions = {
-  onAtLine: (raw: string) => Promise<void>;
+  onAtLine: (raw: string) => Promise<void | "picking">;
   onSubmit: () => Promise<void>;
   onUndo: (stepId: number) => Promise<UndoOutcome>;
 };
@@ -255,10 +255,12 @@ export const createAgentBar = (host: HTMLElement, o: AgentBarOptions): AgentBar 
     syncUi();
     void o
       .onAtLine(value)
-      .then(() => {
+      .then((mode) => {
         atBusy = false;
         atInput.value = "";
-        setStatus("Draft added", "ok");
+        if (mode !== "picking") {
+          setStatus("Draft added", "ok");
+        }
         syncUi();
       })
       .catch((err) => {

@@ -4,6 +4,7 @@ import type { FilmDoc, StopTie, Vec3 } from "../film-types.ts";
 import type { JsonValue } from "../filmEdit-types.ts";
 import type { Note } from "../notesFormat.ts";
 import type { Request, Stage } from "../requests.mts";
+import { parseAtLine } from "./agentBar.ts";
 import { projectPoint, spotFeedback } from "./noteData.ts";
 import type { NotePoint } from "./notesView.ts";
 import type { PickResult } from "./view.ts";
@@ -16,6 +17,25 @@ export type DropLibraryEntry = {
   name: string;
   example: string;
   settings?: { name: string }[];
+};
+
+export type AtLineCatalogEntry = {
+  group: string;
+  id: string;
+  name: string;
+  example: string;
+  settings?: { name: string }[];
+};
+
+export type AtLineDraftResult = {
+  draft: NewDraft;
+  entry: DropLibraryEntry | null;
+  needsPoint: boolean;
+};
+
+export type PointPickOptions = {
+  /** When true (an "@" line), cancelling/skipping commits the draft with point: null and no cue.from. */
+  commitOnCancel?: boolean;
 };
 
 export type DraftPreview = {
@@ -64,7 +84,7 @@ export type DropViewOptions = {
 };
 
 export type DropView = {
-  startPointPick: (draft: NewDraft, entry: DropLibraryEntry) => void;
+  startPointPick: (draft: NewDraft, entry: DropLibraryEntry, opts?: PointPickOptions) => void;
   cancelPick: () => boolean;
   isPickArmed: () => boolean;
   handleCanvasClick: (px: number, py: number) => void;
@@ -198,6 +218,83 @@ export const applyPointToCue = (
   return {
     ...cue,
     from: [round3(point.u), round3(point.v), round3(point.y)],
+  };
+};
+
+/**
+ * Finalize a draft after point picking: with a picked point, record `point` and fill `cue.from`;
+ * when cancelled (`point === null`), clear `point` and strip `from` from `cue` so stock example
+ * coordinates are never saved.
+ */
+export const finalizeDraftPoint = (draft: NewDraft, point: NotePoint | null): NewDraft => {
+  if (point !== null) {
+    return {
+      ...draft,
+      point,
+      cue: applyPointToCue(draft.cue, point),
+    };
+  }
+  if (!draft.cue || !("from" in draft.cue)) {
+    return { ...draft, point: null };
+  }
+  const cue: Record<string, JsonValue> = {};
+  for (const key of Object.keys(draft.cue)) {
+    if (key === "from") continue;
+    cue[key] = draft.cue[key];
+  }
+  return { ...draft, point: null, cue };
+};
+
+/**
+ * Build a draft from an "@" line. If the line names a Library item that needs a point, returns
+ * `needsPoint: true` and the matched `entry` so the caller runs the point picker (and uses
+ * `finalizeDraftPoint` on pick or cancel so stock `cue.from` coordinates are never written).
+ */
+export const draftFromAtLine = (
+  raw: string,
+  entries: readonly AtLineCatalogEntry[],
+  t: number,
+  frame: number,
+  stops: readonly StopSpan[],
+  lens: Note["where"],
+  active: Note["active"],
+): AtLineDraftResult | null => {
+  const parsed = parseAtLine(raw, entries);
+  if (!parsed) return null;
+  if (parsed.item) {
+    const match = entries.find(
+      (e) => e.group === parsed.item!.group && e.id === parsed.item!.id,
+    );
+    if (match && (match.group === "Effects" || match.group === "Graphics")) {
+      const entry: DropLibraryEntry = {
+        group: match.group,
+        id: match.id,
+        name: match.name,
+        example: match.example,
+        settings: match.settings,
+      };
+      const base = draftFromDrop(entry, t, frame, stops, lens, active);
+      const draft: NewDraft = { ...base, text: parsed.text };
+      return { draft, entry, needsPoint: needsPoint(entry, draft.cue) };
+    }
+  }
+  const dropT = round3(Math.max(0, Number.isFinite(t) ? t : 0));
+  const dropFrame = Math.max(0, Math.round(Number.isFinite(frame) ? frame : 0));
+  return {
+    draft: {
+      key: makeDraftKey(),
+      item: parsed.item,
+      cue: null,
+      text: parsed.text,
+      t: dropT,
+      frame: dropFrame,
+      anchor: null,
+      where: lens,
+      point: null,
+      active,
+    },
+    entry: null,
+    needsPoint: false,
   };
 };
 
@@ -350,7 +447,7 @@ export const createDropView = (hosts: DropViewHosts, o: DropViewOptions): DropVi
   menuEl.append(menuInfo, menuActions);
   hosts.menuHost.appendChild(menuEl);
 
-  let pending: { draft: NewDraft; entry: DropLibraryEntry } | null = null;
+  let pending: { draft: NewDraft; entry: DropLibraryEntry; commitOnCancel: boolean } | null = null;
   let pickBusy = false;
   let pickSeq = 0;
 
@@ -434,8 +531,36 @@ export const createDropView = (hosts: DropViewHosts, o: DropViewOptions): DropVi
     menuEl.hidden = false;
   };
 
+  const cancelPick = (): boolean => {
+    if (!pending) return false;
+    const current = pending;
+    if (!current.commitOnCancel) {
+      clearPick();
+      return true;
+    }
+    if (pickBusy) return true;
+    const seq = ++pickSeq;
+    pickBusy = true;
+    setPromptError(null);
+    promptStatus.textContent = "saving without a point...";
+    const withoutPoint = finalizeDraftPoint(current.draft, null);
+    void o
+      .onCommitDraft(withoutPoint)
+      .then(() => {
+        if (seq !== pickSeq || pending !== current) return;
+        clearPick();
+      })
+      .catch((err) => {
+        if (seq !== pickSeq || pending !== current) return;
+        pickBusy = false;
+        promptStatus.textContent = "";
+        setPromptError(oneLine(err));
+      });
+    return true;
+  };
+
   btnCancelPick.addEventListener("click", () => {
-    clearPick();
+    cancelPick();
   });
 
   btnMenuClose.addEventListener("click", () => {
@@ -515,23 +640,26 @@ export const createDropView = (hosts: DropViewHosts, o: DropViewOptions): DropVi
   };
 
   return {
-    startPointPick: (draft: NewDraft, entry: DropLibraryEntry): void => {
+    startPointPick: (draft: NewDraft, entry: DropLibraryEntry, opts?: PointPickOptions): void => {
+      const commitOnCancel = opts?.commitOnCancel === true;
       pickSeq += 1;
-      pending = { draft, entry };
+      pending = { draft, entry, commitOnCancel };
       pickBusy = false;
-      promptText.textContent = `${entry.name} at ${draft.t.toFixed(2)} s — click where it starts`;
+      promptText.textContent = commitOnCancel
+        ? `${entry.name} at ${draft.t.toFixed(2)} s — click where it starts (Escape to skip)`
+        : `${entry.name} at ${draft.t.toFixed(2)} s — click where it starts`;
+      btnCancelPick.textContent = commitOnCancel ? "Skip point" : "Cancel";
       promptStatus.textContent = "";
       setPromptError(null);
       promptEl.hidden = false;
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
       o.onPendingChange({ group: entry.group, label: entry.name, t: draft.t });
       o.onPickArmedChange(true);
     },
 
-    cancelPick: (): boolean => {
-      if (!pending) return false;
-      clearPick();
-      return true;
-    },
+    cancelPick,
 
     isPickArmed: (): boolean => pending !== null,
 
@@ -560,11 +688,7 @@ export const createDropView = (hosts: DropViewHosts, o: DropViewOptions): DropVi
           };
           const fb = spotFeedback(currentFilm, current.draft.frame, hit);
           promptStatus.textContent = fb.summary;
-          const readyDraft: NewDraft = {
-            ...current.draft,
-            point,
-            cue: applyPointToCue(current.draft.cue, point),
-          };
+          const readyDraft = finalizeDraftPoint(current.draft, point);
           await o.onCommitDraft(readyDraft);
           if (seq !== pickSeq || pending !== current) return;
           clearPick();

@@ -32,7 +32,7 @@ import {
   undoStep,
   withdrawRequest,
 } from "./apiV1.ts";
-import { createAgentBar, parseAtLine, type AgentBar } from "./agentBar.ts";
+import { createAgentBar, type AgentBar } from "./agentBar.ts";
 import {
   createBackgroundView,
   FLAT_ONLY_REASON,
@@ -44,9 +44,9 @@ import {
 import { cloneBackground, literalOf, parseBackground, sameBackground } from "./color.ts";
 import {
   createDropView,
+  draftFromAtLine,
   draftFromDrop,
   draftPreviews,
-  makeDraftKey,
   needsPoint,
   stopsFromFilm,
   type DropLibraryEntry,
@@ -1660,50 +1660,18 @@ const agentBar: AgentBar = createAgentBar(elAgentBar, {
   onAtLine: async (raw) => {
     const ready = requireReady();
     const entries = library.getEntries().length > 0 ? library.getEntries() : await library.loadEntries();
-    const parsed = parseAtLine(raw, entries);
-    if (!parsed) return;
     const base = noteAt(ready.film, state.frame);
     const stops = stopsFromFilm(ready.film);
-    let draft;
-    if (parsed.item) {
-      const match = entries.find(
-        (e) => e.group === parsed.item!.group && e.id === parsed.item!.id,
-      );
-      if (match && (match.group === "Effects" || match.group === "Graphics")) {
-        draft = {
-          ...draftFromDrop(
-            {
-              group: match.group,
-              id: match.id,
-              name: match.name,
-              example: match.example,
-              settings: match.settings,
-            },
-            base.t,
-            base.frame,
-            stops,
-            base.where,
-            base.active,
-          ),
-          text: parsed.text,
-        };
+    const built = draftFromAtLine(raw, entries, base.t, base.frame, stops, base.where, base.active);
+    if (!built) return;
+    if (built.needsPoint && built.entry) {
+      if (state.playing) {
+        await pausePlayback();
       }
+      dropView.startPointPick(built.draft, built.entry, { commitOnCancel: true });
+      return "picking";
     }
-    if (!draft) {
-      draft = {
-        key: makeDraftKey(),
-        item: parsed.item,
-        cue: null,
-        text: parsed.text,
-        t: base.t,
-        frame: base.frame,
-        anchor: null,
-        where: base.where,
-        point: null,
-        active: base.active,
-      };
-    }
-    await createDraft(draft);
+    await createDraft(built.draft);
     await refreshRequestsFromServer();
   },
   onSubmit: async () => {
