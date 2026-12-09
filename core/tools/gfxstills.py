@@ -3,8 +3,9 @@
 python -I tools/gfxstills.py --tiles <json> --out tools/out/gfx/sheet.jpg [--expect-only]
 Each tile has a label, a frame and a gfx boolean. The draws role marks disposable animation tiles.
 Optional check (light, ground or selflit)
-and piece identify comparison pairs. A box uses 1920x1080 pixel coordinates, with the
-right and bottom edges excluded.
+and piece identify comparison pairs. Ground pairs carry their visible footprint (poly)
+and any other graphics' bounding boxes (exclude). Coordinates use a 1920x1080
+reference frame, with right and bottom box edges excluded.
 """
 import argparse
 import json
@@ -39,8 +40,14 @@ def select_tiles(tiles):
             raise ValueError("check must be light, ground or selflit")
         if "piece" in t and not isinstance(t["piece"], str):
             raise ValueError("piece must be a string")
-        if "box" in t:
-            box = t["box"]
+        if "poly" in t:
+            poly = t["poly"]
+            if not isinstance(poly, list) or not all(isinstance(p, list) and len(p) == 2 and
+                    all(type(v) in (int, float) and math.isfinite(v) for v in p) for p in poly):
+                raise ValueError("poly must contain [x,y] points in reference pixels")
+        if "exclude" in t and not isinstance(t["exclude"], list):
+            raise ValueError("exclude must be a list of boxes")
+        for box in ([t["box"]] if "box" in t else []) + t.get("exclude", []):
             if (not isinstance(box, list) or len(box) != 4
                     or not all(type(v) in (int, float) and math.isfinite(v) for v in box)
                     or box[0] > box[2] or box[1] > box[3]):
@@ -66,8 +73,11 @@ def check_pairs(tiles):
         if len(pair) != 2:
             raise ValueError(f"comparison needs both gfx states for {key}")
         on, off = pair[True], pair[False]
-        if "box" in on and "box" in off and on["box"] != off["box"]:
-            raise ValueError(f"comparison boxes differ for {key}")
+        for field in ("box", "poly", "exclude"):
+            if field in on and field in off and on[field] != off[field]:
+                raise ValueError(f"comparison {field} differs for {key}")
+        if key[1] == "ground" and "poly" not in on and "poly" not in off:
+            raise ValueError("ground comparison needs its footprint polygon")
     return pairs
 
 
@@ -136,23 +146,41 @@ def render_images(root, engine, groups, work):
     return images
 
 
-def changed_pixels(first, second, box=None):
+def changed_pixels(first, second, box=None, poly=None, exclude=()):
     with Image.open(first) as a, Image.open(second) as b:
         if a.size != b.size:
             raise ValueError(f"comparison frame sizes differ: {a.size} and {b.size}")
+        width, height = a.size
+        left = top = 0
         if box is not None:
-            width, height = a.size
             x0, y0, x1, y1 = box
             x0, x1 = (min(1920, max(0, x)) * width / 1920 for x in (x0, x1))
             y0, y1 = (min(1080, max(0, y)) * height / 1080 for y in (y0, y1))
             if x0 >= x1 or y0 >= y1:
                 return 0
             region = math.floor(x0), math.floor(y0), math.ceil(x1), math.ceil(y1)
+            left, top = region[:2]
             a, b = a.crop(region), b.crop(region)
         rgb_delta = np.asarray(a.convert("RGB"), dtype=np.int32) - np.asarray(b.convert("RGB"), dtype=np.int32)
     # Integer Rec. 709 weights preserve the strict threshold even at exact equality.
     luma_delta = rgb_delta @ np.array([2126, 7152, 722], dtype=np.int32)
-    return int(np.count_nonzero(np.abs(luma_delta) > 76500))  # 0.03 * 255 * 10000
+    changed = np.abs(luma_delta) > 76500  # 0.03 * 255 * 10000
+    # Test native pixel centers in the same reference coordinates as the projected vertices.
+    x = (left + np.arange(changed.shape[1]) + 0.5) * 1920 / width
+    y = (top + np.arange(changed.shape[0])[:, None] + 0.5) * 1080 / height
+    if poly is not None:
+        if len(poly) < 3:
+            return 0
+        inside = np.zeros(changed.shape, dtype=bool)
+        ax, ay = poly[-1]
+        for bx, by in poly:
+            if ay != by:
+                inside ^= ((ay > y) != (by > y)) & (x < ax + (y - ay) * (bx - ax) / (by - ay))
+            ax, ay = bx, by
+        changed &= inside
+    for x0, y0, x1, y1 in exclude:
+        changed &= ~((x >= x0) & (x < x1) & (y >= y0) & (y < y1))
+    return int(np.count_nonzero(changed))
 
 
 def write_sheet(tiles, images, out):
@@ -209,9 +237,10 @@ def main(argv=None):
             for (frame, check, piece), pair in pairs.items():
                 if check == "light":
                     light_frame = frame
-                    continue
                 on = pair[True]
-                count = changed_pixels(images[frame, True], images[frame, False], on.get("box", pair[False].get("box")))
+                mask = {**pair[False], **on}
+                count = changed_pixels(images[frame, True], images[frame, False], mask.get("box"),
+                                       mask.get("poly"), mask.get("exclude", []))
                 messages.append(f"changed {on['label']} {count} px")
                 if check == "ground" and count < 500:
                     messages.append(f"warning: {piece or on['label']} may not read ({count} px changed)")

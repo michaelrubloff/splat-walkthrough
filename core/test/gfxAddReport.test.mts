@@ -13,14 +13,15 @@ const flags = [1, 1, 1, 0, 1, 1, 1, 1, 1, 1];
 
 test("tiles use draw midpoint, finished frame, covered moment, and one project light pair", timeout, () => {
   const box: [number, number, number, number] = [30, 12, 80, 70];
-  const saved = [{ name: "lane", draws: 6, done: 12, box, selfLit: true },
+  const footprint = { box, poly: [[30,12],[80,12],[50,70]] as report.Polygon, exclude: [box] };
+  const saved = [{ name: "lane", draws: 6, done: 12, footprint, selfLit: true },
     { name: "arrow", draws: 14, done: 17, cover: 22, selfLit: false }];
   const tiles = report.buildTiles(saved, false);
   assert.deepEqual(tiles.map(t => [t.piece, t.role, t.frame, t.gfx]), [
     ["lane","draws",6,true], ["lane","done",12,true], ["lane","ground",12,true], ["lane","ground",12,false],
     ["lane","selflit",12,true], ["lane","selflit",12,false], ["lane","light",12,true], ["lane","light",12,false],
     ["arrow","draws",14,true], ["arrow","done",17,true], ["arrow","cover",22,true]]);
-  assert.ok(tiles.filter(t => t.check === "ground").every(t => t.box === box));
+  assert.ok(tiles.filter(t => t.check === "ground").every(t => t.box === box && t.poly === footprint.poly && t.exclude === footprint.exclude));
   assert.deepEqual(report.buildTiles(saved, true), tiles.filter(t => t.check !== "light"));
 });
 const projection = {
@@ -81,14 +82,26 @@ test("covered while read fails, in passing does not", timeout, () => {
   function title(frames: number[]) {
     return summarizeChecks(projection, exportText, coverage(frames), pieces)[0];
   }
-  // Frame 3 was outside the reading window. Exactly one quarter of the samples are covered.
-  assert.equal(title([2, 4]).covered, "in passing");
-  assert.deepEqual(title([2, 4]).warnings, []);
-  // Two consecutive samples last exactly half a second.
-  assert.equal(title([8, 9]).covered, "covered while read 2.00-2.25 s");
-  assert.match(title([8, 9]).warnings.join(" "), /covered while read/);
-  assert.equal(title([1, 4, 7]).covered, "covered while read 0.25-0.25 s");
-  assert.equal(title([1, 5, 6, 7]).covered, "covered while read 1.25-1.75 s");
+  assert.equal(title([8,9]).covered, "no; covered later at 2.00 s (in passing)");
+  assert.deepEqual(title([8,9]).warnings, []);
+  // Only two samples in the first window: one covered sample exceeds one quarter.
+  const both = title([2,4,5]);
+  assert.equal(both.covered, "covered while read 0.50-0.50 s; covered later at 1.00 s (in passing)");
+  assert.equal((formatReport([both], {}).match(/covered while read/g) ?? []).length, 1);
+  const sparse = coverage([4,5]).items[0];
+  sparse.rows = sparse.rows.filter(([t]) => t >= 1);
+  assert.deepEqual(report.coverage(sparse, 4, 1, projection.items[0]), { text: "no; covered later at 1.00 s (in passing)" });
+  const uninterrupted = { ...projection.items[0], inFrame: Array(10).fill(1) };
+  assert.equal(report.coverage(coverage([2,4]).items[0], 4, 1, uninterrupted).text, "in passing");
+});
+
+test("near-camera uses moving 3D centers and the half-open drawn frame interval", timeout, () => {
+  const lens = () => [0,0,0] as const;
+  const center = (f: number): [number,number,number] => [0, [0, 1, 0.6, 0][f], f === 2 ? 0.2 : 0];
+  assert.equal(report.nearCameraWarning(1,3,4,lens,center),
+    "the walk passes through it (closest 0.63 m at 0.50 s): move it off the walk line");
+  assert.equal(report.nearCameraWarning(1,2,4,lens,center), undefined);
+  assert.equal(report.nearCameraWarning(2,2,4,lens,center), undefined);
 });
 
 test("uses the producer's actual stride and handles an empty reading window", timeout, () => {
@@ -130,12 +143,12 @@ test("a small ground footprint warns using the largest projected area", timeout,
 
 test("the report stays within six lines per piece and retains each warning and extra", timeout, () => {
   const [title, paint] = summarizeChecks(projection, exportText, coverage([1, 2]), pieces);
-  const line = { ...paint, groundAreaPx: 500, warnings: ["small footprint", "second warning"] };
-  const extra = { West: ["walk approved"], Turn: ["first still\r\nsecond still", "third still", "fourth still"] };
+  const line = { ...paint, missingFootprint: undefined, groundAreaPx: 500, warnings: ["small footprint"] };
+  const extra = { West: ["walk approved"], Turn: ["first still\r\nsecond still", "visible: 42 px in its footprint; may not read"] };
   const reports = [title, line].map(item => formatReport([item], extra));
   for (const report of reports) assert.ok(report.split(/\r?\n/).length <= 6);
   for (const word of ["West", title.inFrame, "18 px", title.covered, "walk approved"]) assert.ok(reports[0].includes(word));
-  for (const word of ["Turn", "12 px", "500", line.covered, ...line.warnings, "first still", "second still", "third still", "fourth still"]) {
+  for (const word of ["Turn", "12 px", "500", line.covered, ...line.warnings, "first still", "second still", "visible: 42 px"]) {
     assert.ok(reports[1].includes(word));
   }
   assert.equal(formatReport([title, line], extra), reports.join("\n"));

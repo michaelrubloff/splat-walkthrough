@@ -13,6 +13,8 @@ type Piece = { name: string; kind: string; hasText: boolean };
 type ProjectionItem = {
   name: string;
   inFrame: number[];
+  done: number;
+  f1: number;
   /** Maximum 1080p footprint, added by the caller after projecting the ground polygon. */
   groundAreaPx?: number;
 };
@@ -20,10 +22,12 @@ type CoverItem = { name: string; kind: string; ground: boolean; rows: [number, n
 export type CoverReport = { fps: number; step: number; items: CoverItem[] };
 
 export type Box = [number, number, number, number];
-export type TilePiece = { name: string; draws: number; done: number; cover?: number; selfLit: boolean; box?: Box };
+export type Polygon = [number, number][];
+export type TilePiece = { name: string; draws: number; done: number; cover?: number; selfLit: boolean;
+  footprint?: { box: Box; poly: Polygon; exclude: Box[] } };
 type Pair = "ground" | "selflit" | "light";
 type Tile = { piece: string; label: string; frame: number; gfx: boolean;
-  role: "draws" | "done" | "cover" | Pair; check?: Pair; box?: Box };
+  role: "draws" | "done" | "cover" | Pair; check?: Pair; box?: Box; poly?: Polygon; exclude?: Box[] };
 
 export function buildTiles(pieces: TilePiece[], lightChecked: boolean): Tile[] {
   const tiles: Tile[] = [];
@@ -32,11 +36,11 @@ export function buildTiles(pieces: TilePiece[], lightChecked: boolean): Tile[] {
       const frame = p[role];
       if (frame !== undefined) tiles.push({ piece: p.name, label: `${p.name} ${role}`, frame, gfx: true, role });
     }
-    const pair = (check: Pair, box?: Box) => {
+    const pair = (check: Pair) => {
       for (const gfx of [true, false]) tiles.push({ piece: p.name, label: `${p.name} ${check} ${gfx ? "on" : "off"}`,
-        frame: p.done, gfx, role: check, check, ...(box && { box }) });
+        frame: p.done, gfx, role: check, check, ...(check === "ground" && p.footprint) });
     };
-    if (p.box) pair("ground", p.box);
+    if (p.footprint) pair("ground");
     if (p.selfLit) pair("selflit");
     if (index === 0 && !lightChecked) pair("light");
   }
@@ -83,11 +87,29 @@ function capitalHeights(exportText: string) {
   return heights;
 }
 
-export function coverage(item: CoverItem, fps: number, step: number): { text: string; frame?: number } {
+export function coverage(item: CoverItem, fps: number, step: number, projection: Pick<ProjectionItem, "inFrame" | "done" | "f1">): { text: string; frame?: number } {
   if (item.ground) return { text: "not tested (on the ground)" };
+  const { inFrame, done, f1 } = projection;
+  const end = Math.min(f1, inFrame.length);
+  let lo = Math.max(0, done);
+  while (lo < end && !inFrame[lo]) lo++;
+  let hi = lo;
+  while (hi < end && inFrame[hi]) hi++;
+  const rows = item.rows.filter(([t]) => Math.round(t * fps) >= lo && Math.round(t * fps) < hi);
+  const obstructed = new Set(item.rows.filter(([, fraction]) => fraction > 0).map(([t]) => Math.round(t * fps)));
+  const later: string[] = [];
+  let reported = false;
+  for (let f = hi; f < end; f++) {
+    if (!inFrame[f]) reported = false;
+    else if (!reported && obstructed.has(f)) {
+      later.push(`; covered later at ${(f / fps).toFixed(2)} s (in passing)`);
+      reported = true;
+    }
+  }
+  const suffix = later.join("");
   let covered = 0, run = 0, longest = 0;
   let previousFrame = -Infinity, start = 0, first = 0, last = 0;
-  for (const [time, fraction] of item.rows) {
+  for (const [time, fraction] of rows) {
     if (fraction <= 0) {
       run = 0;
       continue;
@@ -105,10 +127,21 @@ export function coverage(item: CoverItem, fps: number, step: number): { text: st
     }
     previousFrame = frame;
   }
-  if (covered === 0) return { text: "no" };
-  if (longest * step / fps < 0.5 && covered * 4 <= item.rows.length) return { text: "in passing" };
-  const worst = item.rows.filter(([t]) => t >= first && t <= last).reduce((a, b) => b[1] > a[1] ? b : a);
-  return { text: `covered while read ${timeRange(first, last)}`, frame: Math.round(worst[0] * fps) };
+  if (covered === 0) return { text: "no" + suffix };
+  if (longest * step / fps < 0.5 && covered * 4 <= rows.length) return { text: "in passing" + suffix };
+  const worst = rows.filter(([t]) => t >= first && t <= last).reduce((a, b) => b[1] > a[1] ? b : a);
+  return { text: `covered while read ${timeRange(first, last)}${suffix}`, frame: Math.round(worst[0] * fps) };
+}
+
+type Point3 = readonly [number, number, number];
+export function nearCameraWarning(first: number, end: number, fps: number, lens: (f: number) => Point3, center: (f: number) => Point3) {
+  let closest = Infinity, frame = first;
+  for (let f = first; f < end; f++) {
+    const p = lens(f), q = center(f);
+    const distance = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+    if (distance < closest) { closest = distance; frame = f; }
+  }
+  if (closest < 1) return `the walk passes through it (closest ${closest.toFixed(2)} m at ${(frame / fps).toFixed(2)} s): move it off the walk line`;
 }
 
 export function summarizeChecks(projection: unknown, exportText: string, cover: CoverReport, pieces: Piece[]): CheckLine[] {
@@ -127,33 +160,34 @@ export function summarizeChecks(projection: unknown, exportText: string, cover: 
     if (!Array.isArray(item.inFrame) || item.inFrame.length !== data.frames || item.inFrame.some(f => f !== 0 && f !== 1)) {
       throw new Error(`Invalid inFrame flags in gfx_projection.json for "${piece.name}"`);
     }
-    const covered = coverage(sample, cover.fps, cover.step).text;
+    const covered = coverage(sample, cover.fps, cover.step, item).text;
     const line: CheckLine = { name: piece.name, inFrame: inFrameRuns(item.inFrame, data.fps), covered, warnings: [] };
     const caps = heights.get(piece.name);
     if (caps) {
       line.capsPx = caps.px;
-      if (piece.hasText && caps.under18) line.warnings.push("FAIL — capitals under 18 px while read");
+      if (piece.hasText && caps.under18) line.warnings.push("FAIL - capitals under 18 px while read");
     } else if (piece.hasText) line.missingCaps = true;
-    if (covered.startsWith("covered while read")) line.warnings.push(`FAIL — ${covered}`);
+    if (covered.startsWith("covered while read")) line.warnings.push(`FAIL - ${covered}`);
     if (sample.ground && item.groundAreaPx !== undefined) {
       line.groundAreaPx = item.groundAreaPx;
-      if (item.groundAreaPx < 2000) line.warnings.push("Warning — ground footprint under 2,000 px²");
+      if (item.done < item.f1 && item.groundAreaPx < 2000) line.warnings.push("Warning - ground footprint under 2,000 px2");
     } else if (sample.ground) line.missingFootprint = true;
     return line;
   });
 }
 
-export function formatReport(lines: CheckLine[], extra: Record<string, string[]>): string {
+export function formatReport(lines: CheckLine[], extra: Record<string, string[]>, headings: Record<string, string[]> = {}): string {
   return lines.flatMap(line => {
-    const rows = [line.name, `  In frame ${line.inFrame}`, `  Covered — ${line.covered}`];
-    const sizes: string[] = [];
+    const rows = [[line.name, ...(headings[line.name] ?? [])].join("  ")];
+    const sizes = [`In frame ${line.inFrame}`];
     if (line.missingCaps) sizes.push("capitals not measured");
     if (line.missingFootprint) sizes.push("footprint not measured");
     if (line.capsPx !== undefined) sizes.push(`Capitals ${line.capsPx} px`);
-    if (line.groundAreaPx !== undefined) sizes.push(`Ground footprint ${Math.floor(line.groundAreaPx)} px²`);
-    if (sizes.length) rows.push("  " + sizes.join(" · "));
-    if (line.warnings.length) rows.push("  " + line.warnings.join(" · "));
-    if (Object.hasOwn(extra, line.name) && extra[line.name].length) rows.push("  " + extra[line.name].join(" · "));
+    if (line.groundAreaPx !== undefined) sizes.push(`Ground footprint ${Math.floor(line.groundAreaPx)} px2`);
+    rows.push("  " + sizes.join("; "));
+    if (!line.covered.startsWith("covered while read")) rows.push("  Covered - " + line.covered);
+    for (const warning of line.warnings) rows.push("  " + warning);
+    for (const detail of extra[line.name] ?? []) rows.push("  " + detail);
     return rows.map(row => row.replace(/\s*[\r\n]+\s*/g, " "));
   }).join("\n");
 }

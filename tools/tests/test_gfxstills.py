@@ -104,6 +104,18 @@ class GfxStillsTests(unittest.TestCase):
         self.assertEqual(self.tool.changed_pixels(a, b), 2)
         self.assertEqual(self.tool.changed_pixels(b, a, [0, 0, 960, 1080]), 1)
 
+    def test_triangle_in_portrait_frame_excludes_two_other_pieces(self):
+        a, b = self.root / "on.png", self.root / "off.png"
+        on = Image.new("RGB", (4, 8), "white")
+        on.putpixel((1, 1), (7, 7, 7))
+        on.save(a)
+        Image.new("RGB", on.size).save(b)
+        poly = [[0, 0], [1920, 0], [0, 1080]]
+        exclude = [[0, 0, 480, 1080], [480, 0, 1920, 135]]
+        self.assertEqual(self.tool.changed_pixels(a, b, poly=poly), 15)
+        self.assertEqual(self.tool.changed_pixels(a, b, poly=poly[::-1], exclude=exclude), 5)
+        self.assertEqual(self.tool.changed_pixels(a, b, poly=[]), 0)
+
     def pc_png(self, cmd, **kwargs):
         self.assertEqual(Path(kwargs["cwd"]), self.root)
         self.assertEqual(cmd[:3], [sys.executable, "-I", "tools/pc_render.py"])
@@ -118,7 +130,7 @@ class GfxStillsTests(unittest.TestCase):
     def test_light_checked_is_written_for_a_light_pair(self):
         tiles = [tile("light off", 17, False, check="light"), tile("light on", 17, check="light")]
         lines = self.run_tool("playcanvas", tiles, renderer=self.pc_png)
-        self.assertEqual(lines, ["expected 40 s", f"sheet {self.out} (2 tiles)"])
+        self.assertEqual(lines, ["expected 40 s", f"sheet {self.out} (2 tiles)", "changed light on 20736 px"])
         self.assertTrue((self.root / self.out).is_file())
         marker = json.loads(self.marker.read_bytes())
         self.assertEqual(marker["frame"], 17)
@@ -145,7 +157,11 @@ class GfxStillsTests(unittest.TestCase):
                                   ("selflit", "arrow", [0, 0, 10, 10])):
             for gfx in (False, True):
                 label = piece + (" done" if gfx else " off")
-                tiles.append(tile(label, 7, gfx, check=check, piece=piece, box=box))
+                mask = {}
+                if check == "ground":
+                    x0, y0, x1, y1 = box
+                    mask = {"poly": [[x0,y0], [x1,y0], [x1,y1], [x0,y1]], "exclude": []}
+                tiles.append(tile(label, 7, gfx, check=check, piece=piece, box=box, **mask))
         lines = self.run_tool("playcanvas", tiles, renderer=self.pc_png)
         self.assertEqual(len(self.calls), 2)
         self.assertEqual(lines, ["expected 40 s", f"sheet {self.out} (8 tiles)", "changed lane done 1 px",

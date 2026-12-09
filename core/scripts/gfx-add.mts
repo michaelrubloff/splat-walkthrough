@@ -12,7 +12,7 @@ import {
   type AddRequest, type Note, type PaintGrid, type Piece,
 } from "../src/gfxAdd.ts";
 import { designOf } from "../src/gfxDesign.ts";
-import { buildTiles, coverage, formatReport, summarizeChecks, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
+import { buildTiles, coverage, formatReport, nearCameraWarning, summarizeChecks, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
 import type { GfxConfig, GfxItem, PaintItem, RouteItem } from "../src/gfxPlan.ts";
 import { entrySource, RECIPES, SHARED_FIELDS, type FromNoteKind, type RecipeInput, type UV } from "../src/kinds/recipes.ts";
 import { readPlace } from "../src/place.ts";
@@ -23,8 +23,6 @@ const savedFile = "tools/out/gfx/pieces.json";
 const projectionFile = "tools/out/gfx_projection.json";
 const coverFile = "tools/out/gfx_cover.json";
 const estimate = "estimate: about 30k tokens per piece with a note; without a note expect about 45k (finding the spot); a new design is far more";
-process.stdout.setDefaultEncoding("utf8");
-process.stderr.setDefaultEncoding("utf8");
 type Say = (text: string, warning?: boolean) => void;
 const read = (file: string) => readFileSync(file, "utf8");
 const json = (file: string) => JSON.parse(read(file).replace(/^\uFEFF/, ""));
@@ -157,9 +155,9 @@ function measureRoadSurface(name: string, line: Line, lane: number, center: numb
       if (probe) return;
       const { coverage, uncaptured, outlierCells } = groundQuality(grid, lane);
       if (outlierCells && attempt < 3) continue;
-      const spans = uncaptured.map(([lo, hi]) => `${lo.toFixed(2)}–${hi.toFixed(2)} m`).join(", ");
+      const spans = uncaptured.map(([lo, hi]) => `${lo.toFixed(2)}-${hi.toFixed(2)} m`).join(", ");
       const summary = coverage === null ? "coverage unknown (no capture data)" : `${(coverage * 100).toFixed(1)}% captured`;
-      const retry = reruns.length ? ` (roadsurface reruns: ${reruns.join(" → ")})` : "";
+      const retry = reruns.length ? ` (roadsurface reruns: ${reruns.join(" -> ")})` : "";
       const quality = `${name}  ${summary}, ${outlierCells} outlier cells${spans ? "; uncaptured along " + spans : ""}${retry}.`;
       const warn = outlierCells > 0 || (coverage !== null && coverage < 0.75);
       say(quality + (warn ? " Consider a shorter or moved piece." : ""), warn);
@@ -183,7 +181,8 @@ function placementFor(piece: Piece, notes: Note[]) {
 }
 type Placement = ReturnType<typeof placementFor>;
 
-function pieceDirection(piece: Piece, placement: Placement, usesLine: boolean, walk: Walk, remaining: UV[], t: number, say: Say) {
+function pieceDirection(piece: Piece, placement: Placement, usesLine: boolean, walk: Walk, remaining: UV[], t: number,
+    frame: number, ground: number, say: Say) {
   const { anchor } = placement;
   if (piece.targetNote !== undefined && piece.target) throw new Error("Choose one of --target and --target-note.");
   let target = placement.target;
@@ -197,7 +196,7 @@ function pieceDirection(piece: Piece, placement: Placement, usesLine: boolean, w
   }
   let to = placement.to;
   if (piece.alongWalk !== undefined) {
-    const result = alongWalk(remaining, anchor, piece.alongWalk, walk.travel);
+    const result = alongWalk(remaining, anchor, piece.alongWalk, walk.travel, { ground, floorAt: i => walk.floor(frame + i) });
     to = result.to;
     say(`${piece.kind}  walk strays ${result.stray.toFixed(2)} m from the straight line.${result.note ? " " + result.note : ""}`);
   }
@@ -206,21 +205,26 @@ function pieceDirection(piece: Piece, placement: Placement, usesLine: boolean, w
 
 type Extras = Record<string, string[]>;
 type Projection = { fps: number; frames: number; items: {
-  name: string; kind: string; done: number; f1: number; groundAreaPx?: number; inFrame: number[];
+  name: string; kind: string; f0: number; done: number; f1: number; groundAreaPx?: number; inFrame: number[];
 }[] };
 
 async function renderStills(pieces: TilePiece[], extras: Extras): Promise<string> {
   const tiles = buildTiles(pieces, existsSync("tools/out/gfx/light-checked.json"));
   const child = spawn(process.env.PYTHON || "python", ["-I", "tools/gfxstills.py", "--tiles", JSON.stringify(tiles),
     "--out", "tools/out/gfx/sheet.jpg"], { stdio: ["ignore", "pipe", "inherit"] });
-  const labels = new Map(tiles.map(t => [t.label, t.piece]));
+  const labels = new Map(tiles.map(t => [t.label, t]));
+  const light: string[] = [];
+  const visible = new Map<string, string>();
   let sheet = "";
   const output = createInterface({ input: child.stdout });
   output.on("line", line => {
-    const changed = /^changed (.+) \d+ px$/.exec(line);
+    const changed = /^changed (.+) (\d+) px$/.exec(line);
     const warning = /^warning: (\S+) may not read /.exec(line);
-    const piece = changed ? labels.get(changed[1]) : warning?.[1];
-    if (piece && Object.hasOwn(extras, piece)) extras[piece].push(line);
+    const tile = changed && labels.get(changed[1]);
+    if (changed && tile?.check === "ground") visible.set(tile.piece, `visible: ${changed[2]} px in its footprint`);
+    else if (changed && tile?.check === "light") light.push(`project light: ${changed[2]} px changed`);
+    else if (changed && tile) extras[tile.piece].push(line);
+    else if (warning && visible.has(warning[1])) visible.set(warning[1], visible.get(warning[1]) + "; may not read");
     else if (line.startsWith("sheet ")) sheet = line;
     else console.log(line); // Forward the flushed time estimate before the engine starts.
   });
@@ -229,59 +233,73 @@ async function renderStills(pieces: TilePiece[], extras: Extras): Promise<string
     child.once("close", code => code === 0 ? ok() : fail(new Error(`gfxstills exited ${code}`)));
   });
   if (!sheet) throw new Error("gfxstills did not report a contact sheet.");
-  return sheet;
+  for (const [name, text] of visible) extras[name].push(text);
+  return [sheet, ...light].join("; ");
 }
 
-async function finish(cfg: GfxConfig, extras: Extras, checks: boolean, stills: boolean) {
-  const { items } = cfg;
-  if (!items.length) throw new Error(`No saved pieces in ${savedFile} to render.`);
+async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, checks: boolean, stills: boolean, headings: Extras = {}) {
+  if (!selected.length) throw new Error(`No saved pieces in ${savedFile} to render.`);
   let projection: Projection | undefined;
   let exportText = "";
   if (checks) {
     exportText = execFileSync(process.execPath, ["scripts/export-gfx.mts"], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
     pythonTool("gfxcover", ["--json", coverFile]);
-    projection = json(projectionFile);
   }
+  if (checks || existsSync(projectionFile)) projection = json(projectionFile);
   const cover: CoverReport | undefined = checks || existsSync(coverFile) ? json(coverFile) : undefined;
   const { filmCamFromMotion, resolveGfx } = await import("../src/gfxResolve.ts");
-  const { settled } = await import("../src/gfxPlan.ts");
-  const { measureFootprint } = await import("../src/gfxAddFootprint.ts");
-  const cam = filmCamFromMotion(await import("../src/motion.ts"));
+  const { faceOf, settled } = await import("../src/gfxPlan.ts");
+  const { arrowPose } = await import("../src/kinds/arrowMotion.ts");
+  const { measureFootprint, otherPieceBoxes } = await import("../src/gfxAddFootprint.ts");
+  const motion = await import("../src/motion.ts");
+  const cam = filmCamFromMotion(motion);
   const inFilm = (f: number) => Math.max(0, Math.min(cam.frames - 1, f));
   const tilePieces: TilePiece[] = [];
   const descriptors = [];
-  for (const it of resolveGfx(cfg, cam).items) {
+  const all = resolveGfx(cfg, cam).items;
+  const byName = new Map(all.map(it => [it.name, it]));
+  for (const { name } of selected) {
+    const it = byName.get(name)!;
+    extras[name] ??= [];
     const measured = projection?.items.find(p => p.name === it.name);
-    if (checks && (!measured || !Number.isInteger(measured.done) || !Number.isInteger(measured.f1) || measured.kind !== it.kind)) {
+    if (checks && (!measured || ![measured.f0, measured.done, measured.f1].every(Number.isInteger) || measured.kind !== it.kind)) {
       throw new Error(`Missing projection frames for ${it.name}.`);
     }
     const drawTime = settled(it);
     const endTime = it.t0 + drawTime;
     const done = measured?.done ?? (it.kind === "arrow" ? Math.ceil(endTime * cam.fps - 1e-9) : Math.round(endTime * cam.fps));
     const sample = cover?.items.find(p => p.name === it.name && p.kind === it.kind);
-    const coverFrame = cover && sample ? coverage(sample, cover.fps, cover.step).frame : undefined;
+    const coverFrame = cover && sample && measured ? coverage(sample, cover.fps, cover.step, measured).frame : undefined;
     const piece: TilePiece = { name: it.name, done: inFilm(done), draws: inFilm(Math.round((it.t0 + drawTime / 2) * cam.fps)),
       cover: coverFrame === undefined ? undefined : inFilm(coverFrame), selfLit: recipeFor(it.kind).selfLit(it.design) };
     if (it.kind === "paint" || it.kind === "route") {
-      const footprint = measureFootprint(it, cam, done, measured?.f1 ?? done, piece.done);
-      piece.box = footprint.box;
+      const end = measured?.f1 ?? Math.min(cam.frames, Math.round((it.until ?? Infinity) * cam.fps));
+      const footprint = measureFootprint(it, cam, done, checks ? end : Math.min(done + 1, end), piece.done);
+      if (done < end && done < cam.frames) {
+        if (stills) piece.footprint = { box: footprint.box, poly: footprint.poly, exclude: otherPieceBoxes(all, name, piece.done, cam, motion) };
+      } else extras[name].push("The piece never finishes in the film.");
       if (measured) measured.groundAreaPx = footprint.area;
+    } else if (checks && measured && (it.kind === "arrow" || it.kind === "dimension" || it.kind === "title")) {
+      const pose = it.kind === "arrow" ? arrowPose(it, motion) : undefined;
+      const center = it.kind !== "arrow" ? faceOf(it).center : undefined;
+      const warning = nearCameraWarning(Math.max(0, measured.f0), Math.min(cam.frames, measured.f1), cam.fps,
+        f => cam.pose(f).pos, f => center ?? pose!(f / cam.fps).position.toArray());
+      if (warning) extras[name].push(warning);
     }
     tilePieces.push(piece);
     const hasText = it.kind === "dimension" ? !!it.caption?.trim() :
       (it.kind === "title" || it.kind === "paint") && !!it.lines?.some(line => line.trim());
     descriptors.push({ name: it.name, kind: it.kind, hasText });
-    extras[it.name] ??= [];
-    if (!checks && !sample && it.kind !== "route" && it.kind !== "paint") extras[it.name].push("No saved coverage samples for this piece.");
+    if (!checks && (!sample || !measured) && it.kind !== "route" && it.kind !== "paint") extras[it.name].push("No saved reading window for this piece.");
   }
-  const lines = projection && cover ? summarizeChecks(projection, exportText, cover, descriptors) : [];
+  const lines = checks && projection && cover ? summarizeChecks(projection, exportText, cover, descriptors) : [];
   if (lines.some(l => l.warnings.some(w => w.startsWith("FAIL")))) process.exitCode = 1;
   let sheet: string | undefined;
   try {
     if (stills) sheet = await renderStills(tilePieces, extras);
   } finally {
-    if (lines.length) console.log(formatReport(lines, extras));
-    else for (const it of items) console.log([it.name, ...extras[it.name]].join(" · "));
+    if (lines.length) console.log(formatReport(lines, extras, headings));
+    else for (const it of selected) console.log([it.name, ...extras[it.name].map(s => "  " + s)].join("\n"));
   }
   if (sheet) console.log(sheet);
 }
@@ -299,6 +317,8 @@ async function projectConfig(): Promise<GfxConfig> {
 }
 
 function recordedItems(saved: Record<string, RecipeInput>, items: Map<string, GfxItem>) {
+  const hand = [...items.keys()].filter(name => !Object.hasOwn(saved, name));
+  if (hand.length) console.log(`not in pieces.json: ${hand.join(", ")} (left as is)`);
   return Object.keys(saved).map(name => {
     const it = items.get(name);
     if (!it) throw new Error(`Saved piece ${name} is missing from ${itemsFile}.`);
@@ -306,14 +326,13 @@ function recordedItems(saved: Record<string, RecipeInput>, items: Map<string, Gf
   });
 }
 
-async function inputFor(piece: Piece, name: string, design: string | undefined, placement: Placement, walk: Walk, say: Say) {
+async function inputFor(piece: Piece, name: string, design: string | undefined, placement: Placement, walk: Walk, say: Say, placementNote: Say) {
   const { anchor, t, note } = placement;
   const t0 = piece.t0 ?? t;
   const frame = note ? Math.max(0, Math.min(walk.path.length - 1, Math.round(note.frame))) : walk.frameAt(t0);
   const faceToward = piece.at ? walk.path[frame] : note?.where;
   const remaining = walk.travel.slice(Math.min(frame, walk.travel.length - 1));
   const recipe = recipeFor(piece.kind);
-  const direction = pieceDirection(piece, placement, recipe.usesLine, walk, remaining, note?.t ?? t0, say);
   let heading: UV = { u: 1, v: 0 };
   if (piece.ground === undefined || piece.kind === "dimension") {
     if (remaining.some(p => p.u !== remaining[0].u || p.v !== remaining[0].v)) {
@@ -321,7 +340,8 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
       heading = { u: -back.u, v: -back.v };
     } else heading = lastHeading(walk.travel);
   }
-  const { ground, underside, fallback } = measureGround(piece, name, anchor, heading, walk, frame, say);
+  const { ground, underside, fallback } = measureGround(piece, name, anchor, heading, walk, frame, placementNote);
+  const direction = pieceDirection(piece, placement, recipe.usesLine, walk, remaining, note?.t ?? t0, frame, ground, say);
   // The controller checks PlayCanvas's use of ground on the original ribbon.
   const input: RecipeInput = {
     name, design, anchor, t0, faceToward, ground, underside, ...direction, text: piece.text, glyphs: piece.glyphs,
@@ -390,7 +410,7 @@ async function run(request: AddRequest) {
     const saved = existsSync(savedFile) ? json(savedFile) : {};
     const cfg = await projectConfig();
     const items = recordedItems(saved, new Map(cfg.items.map(it => [it.name, it])));
-    await finish({ ...cfg, items }, {}, false, true);
+    await finish(cfg, items, {}, false, true);
     return;
   }
   const deps = json("package.json").dependencies ?? {};
@@ -414,9 +434,10 @@ async function run(request: AddRequest) {
   const projectNotes = () => notes ??= existsSync("review/notes.json") ? readNotes(json("review/notes.json")) : [];
   const completed = new Map<string, GfxItem>();
   const extras: Extras = {};
-  const reportFor = (name: string): Say => (text, warning) => {
+  const headings: Extras = {};
+  const reportFor = (name: string, group = extras): Say => (text, warning) => {
     if (request.dryRun) (warning ? console.warn : console.log)(text);
-    else (extras[name] ??= []).push(text.startsWith(name + "  ") ? text.slice(name.length + 2) : text);
+    else (group[name] ??= []).push(text.startsWith(name + "  ") ? text.slice(name.length + 2) : text);
   };
   const surfaces = new Map<string, string>();
   let walk: Walk | undefined;
@@ -450,11 +471,11 @@ async function run(request: AddRequest) {
     saved[input.name] = input;
     if (surface !== undefined) surfaces.set(resolve(groundFile(input.name)), surface);
     completed.set(input.name, item);
-    reportFor(input.name)(`${input.name}  anchor (${input.anchor.u}, ${input.anchor.v}) ground ${input.ground} m  design ${item.design}  t0 ${item.t0}`);
+    reportFor(input.name, headings)(`${input.name}  anchor (${input.anchor.u}, ${input.anchor.v}) ground ${input.ground} m  design ${item.design}  t0 ${item.t0}`);
   }
 
   function failed(name: string, error: unknown) {
-    console.error([name, ...(extras[name] ?? []), message(error)].join("  "));
+    console.error([name, ...(headings[name] ?? []), ...(extras[name] ?? []), message(error)].join("  "));
     process.exitCode = 1;
   }
   const prepared: { piece: Piece; name: string; design?: string; placement: Placement }[] = [];
@@ -464,7 +485,7 @@ async function run(request: AddRequest) {
       checkEngine(engine, piece.kind, piece.design, !!GFX.fit);
       const choice = chooseDesign(piece.kind, piece.design, place, treatments);
       checkEngine(engine, piece.kind, choice.design, !!GFX.fit);
-      if (choice.note) reportFor(name)(choice.note);
+      if (choice.note) reportFor(name, headings)(choice.note);
       const needsNotes = [piece.note, piece.toNote, piece.targetNote].some(id => id !== undefined);
       const placement = placementFor(piece, needsNotes ? projectNotes() : []);
       prepared.push({ piece, name, design: choice.design, placement });
@@ -487,7 +508,7 @@ async function run(request: AddRequest) {
   for (const { piece, name, design, placement } of prepared) {
     try {
       walk ??= await projectWalk();
-      const { input, surface } = await inputFor(piece, name, design, placement, walk, reportFor(name));
+      const { input, surface } = await inputFor(piece, name, design, placement, walk, reportFor(name), reportFor(name, headings));
       await build(piece.kind, input, surface);
     } catch (error) { failed(name, error); }
   }
@@ -515,7 +536,7 @@ async function run(request: AddRequest) {
     save(source, updated, saved, surfaces);
     for (const [name, item] of completed) projectItems.set(name, item);
     const items = request.stillsOnly ? recordedItems(saved, projectItems) : [...completed.values()];
-    await finish({ ...GFX, items }, extras, true, !request.noStills);
+    await finish({ ...GFX, items: [...projectItems.values()] }, items, extras, true, !request.noStills, headings);
   }
 }
 

@@ -120,22 +120,37 @@ export function nextTurnTarget(path: UV[], anchor: UV, passes: { passedAt: numbe
   return { u: anchor.u + 3 * heading.u, v: anchor.v + 3 * heading.v };
 }
 
-export function alongWalk(path: UV[], start: UV, length: number, fullPath = path) {
+export function alongWalk(path: UV[], start: UV, length: number, fullPath = path,
+    level?: { ground: number; floorAt: (index: number) => number }) {
   if (!(length > 0)) throw new Error("--along-walk needs a positive length in meters.");
   let followed = 0;
   const points = [start];
-  for (let i = 1; i < path.length && followed < length; i++) {
+  let delta = level ? level.floorAt(0) - level.ground : 0;
+  let levelChange = Math.abs(delta) > 0.10 + 1e-12;
+  for (let i = 1; i < path.length && followed < length && !levelChange; i++) {
     const leg = distance(path[i - 1], path[i]);
+    const next = level ? level.floorAt(i) - level.ground : 0;
+    let take = Math.min(leg, length - followed);
+    if (Math.abs(next) > 0.10 + 1e-12) {
+      const limit = leg * (Math.sign(next) * 0.10 - delta) / (next - delta);
+      if (!leg || limit < take) {
+        take = Math.max(0, limit);
+        levelChange = true;
+      }
+    }
+    delta = next;
     if (!leg) continue;
-    const take = Math.min(leg, length - followed);
     const p = towards(path[i - 1], path[i], take / leg);
     points.push({ u: start.u + (p.u - path[0].u), v: start.v + (p.v - path[0].v) });
     followed += take;
   }
   let to = points.at(-1)!;
-  const extended = length - followed;
+  const extended = levelChange ? 0 : length - followed;
   let note: string | undefined;
-  if (extended > 1e-9) {
+  if (levelChange) {
+    note = `the walk changes level after ${followed.toFixed(2)} m; the lane stops there`;
+    if (followed < 1 - 1e-12) throw new Error(`${note} (under 1 m)`);
+  } else if (extended > 1e-9) {
     const heading = lastHeading(fullPath);
     to = { u: to.u + heading.u * extended, v: to.v + heading.v * extended };
     note = `Followed ${followed.toFixed(2)} m of walk, extended ${extended.toFixed(2)} m along the last heading.`;
