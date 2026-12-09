@@ -167,6 +167,13 @@
           "answer": {
             "error": "Step 1 is not the newest step. Read GET /api/v1/history and send the newest id."
           }
+        },
+        {
+          "status": 503,
+          "when": "the request store is busy (nothing is undone)",
+          "answer": {
+            "error": "Busy: another change is being saved. Try again in a moment."
+          }
         }
       ]
     },

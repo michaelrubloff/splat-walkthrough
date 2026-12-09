@@ -589,3 +589,48 @@ test("every error documented for the request routes in v1.json was seen on a rea
   assert.ok(listed.length >= 20);
   assert.deepEqual(listed.filter((k) => !exercised.has(k)), [], "every documented error was seen");
 });
+
+test("a close with no film change: undo reopens the request, a retried undo is answered, and a second undo never closes it again", T, async (t) => {
+  const w = await start(t);
+  await create(w);
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
+  await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "a" }, 200);
+  await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d1/close", { caller: "a", reply: "Looked; nothing to change." }, 200);
+  const steps = (await call(w.url + "/api/v1/history", "GET")).body.steps as { id: number; who: string; requestId: string | null; files: unknown[] }[];
+  assert.deepEqual(steps.map((s) => [s.who, s.requestId, s.files.length]), [["agent", "d1", 0]]);
+  const undone = await call(w.url + "/api/v1/undo", "POST", { step: steps[0].id });
+  assert.equal(undone.status, 200, JSON.stringify(undone.body));
+  const back = (await call(w.url + R + "/d1", "GET")).body.request;
+  assert.deepEqual([back.stage, back.status, back.reply], ["draft", "open", null]);
+  const retry = await call(w.url + "/api/v1/undo", "POST", { step: steps[0].id });
+  assert.equal(retry.status, 200);
+  assert.equal(retry.body.step, null);
+  assert.deepEqual((await call(w.url + "/api/v1/history", "GET")).body.steps, [], "nothing was added on top");
+  const after = (await call(w.url + R + "/d1", "GET")).body.request;
+  assert.deepEqual([after.stage, after.status], ["draft", "open"], "the retry did not touch the request");
+});
+
+test("undo answers 503 when the request store is busy, puts the film file back, and works on retry", T, async (t) => {
+  const w = await start(t);
+  await create(w);
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
+  await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "a" }, 200);
+  const path = join(w.dir, blocking);
+  const original = readFileSync(path, "utf8");
+  writeFileSync(path, original + "\n// agent\n");
+  await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d1/close", { caller: "a", reply: "Done." }, 200);
+  const step = (await call(w.url + "/api/v1/history", "GET")).body.steps[0];
+  const lock = join(w.dir, "review", "drafts.lock");
+  t.after(() => rmSync(lock, { force: true }));
+  writeFileSync(lock, String(process.pid));
+  const busy = await call(w.url + "/api/v1/undo", "POST", { step: step.id });
+  assert.equal(busy.status, 503);
+  const sample = contract.routes["POST /api/v1/undo"].errors.find((e) => e.status === 503);
+  assert.ok(sample, "undo has a 503 sample");
+  assert.deepEqual(checkShape(sample.answer, busy.body), []);
+  assert.equal((sample.answer as { error: string }).error, busy.body.error);
+  assert.match(readFileSync(path, "utf8"), /\/\/ agent/, "the film file is back as the agent left it");
+  rmSync(lock, { force: true });
+  assert.equal((await call(w.url + "/api/v1/undo", "POST", { step: step.id })).status, 200);
+  assert.equal(readFileSync(path, "utf8"), original);
+});

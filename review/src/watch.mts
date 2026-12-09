@@ -721,21 +721,18 @@ export const watchProject = (
     recursive: false,
     onChange: (filename) => {
       if (sameName(filename, "notes.json")) {
-        observeHistory(["review/notes.json"]);
         scheduleNotes();
       }
       if (sameName(filename, "drafts.json")) {
-        observeHistory(["review/drafts.json"]);
         safeEmit({ type: "requests" });
         scheduleFilm();
       }
     },
     onRecover: () => {
-      const changes = observeHistory(["review/notes.json", "review/drafts.json"]);
       if (existsSync(join(reviewOutDir, "notes.json"))) {
         scheduleNotes();
       }
-      if (existsSync(join(reviewOutDir, "drafts.json")) || changes?.files.some(f => f.rel === "review/drafts.json")) {
+      if (existsSync(join(reviewOutDir, "drafts.json"))) {
         safeEmit({ type: "requests" });
         scheduleFilm();
       }

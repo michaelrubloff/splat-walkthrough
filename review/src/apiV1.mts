@@ -284,9 +284,9 @@ async function handleRequests(
         if (typeof b.caller !== "string" || b.caller.trim() === "") {
           return send(400, { error: 'Send {"caller": "<your caller id>"}.' });
         }
-        // File what the watcher has not reported yet (film files, drafts, notes), so the take marks a clean point in the history
+        // File film-file changes the watcher has not reported yet, so the take marks a clean point in the history
         // and the user's own film edit is not swept into the agent's step.
-        d.history().record(["src", "review/drafts.json", "review/notes.json"], "outside", outsideLabel);
+        d.history().record(["src"], "outside", outsideLabel);
         const taken = takeNext(d.root, d.history(), b.caller);
         return send(200, "none" in taken ? taken : await withContext(taken));
       }
