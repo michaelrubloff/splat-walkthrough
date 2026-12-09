@@ -109,7 +109,7 @@ first: `guide-background.md`, `lessons/review.md` (`[background]`).
 ## Stage 3: Voiceover, sound bed and subtitles (gate: the user approves the sound)
 - Send the script as a document the user can comment on; the user approves the text before any synthesis.
 - Send the share copy with burned-in subtitles, plus the `.srt`, for the user to approve the sound.
-- Read first: `stages/3-sound.md`, `lessons/sound.md`, `TOOLS.md` "Stage 3" (voice and branding: their row above).
+- Read first: `stages/3-sound.md`, `lessons/sound.md`, `TOOLS.md` "Stage 3".
 
 ## Stage 4: Masters and high-res files
 - A FAIL is never delivered `[pixel-radius]` `[dips-not-mean]`.
@@ -124,7 +124,8 @@ first: `guide-background.md`, `lessons/review.md` (`[background]`).
 - High-res files are delivered only after the user approves the fix.
 - If the user says not to wait for their approval, deliver once every check has passed, and say that the approval
   step was skipped at their request. Your own checks are never skipped.
-- Read first: `stages/5-fixes.md`, `diagnose.md` and the lessons it names, `lessons/delivery.md` (`[versions]`).
+- Read first: `stages/5-fixes.md` (the steps and the diff command), `diagnose.md` and the lessons it names,
+  `lessons/delivery.md` (`[versions]`).
 
 ## Films of more than one place: places and portals
 Several captures ("places") joined by portals and walked in one take; a film of one capture needs none of it. Read
