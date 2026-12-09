@@ -11,8 +11,10 @@ export type { SceneLight };
 /** Surveyed ground diffuse, calibrated against the scan's white street markings. */
 export const groundDiffuseLight = (light: THREE.Node<"vec3">) => mix(vec3(0.88, 0.90, 0.94), light, 0.56);
 
-/** Faces use Three's cube orientation, including the WebGPU X flip on lookup. */
-export async function bakeProbe(e: Engine, at: V3, place: number, size = 64): Promise<THREE.CubeTexture> {
+const PROBE_SIZE = 64;
+
+/** Renders the six faces. A coverage bake clears to transparent and leaves out the film's sky: alpha is the scan. */
+async function bakeTarget(e: Engine, at: V3, place: number, size: number, coverage: boolean) {
   if (e.gpu.backend !== "webgpu") throw new Error("scan lighting requires WebGPU");
   const target = new THREE.CubeRenderTarget(size, { type: THREE.HalfFloatType, colorSpace: THREE.NoColorSpace,
     generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter });
@@ -24,15 +26,156 @@ export async function bakeProbe(e: Engine, at: V3, place: number, size = 64): Pr
   try {
     for (const [face, camera] of cube.children.entries()) {
       target.texture.mipmapsAutoUpdate = face === 5;
-      await drawPlace(e, camera as THREE.Camera, place, { target, face });
+      await drawPlace(e, camera as THREE.Camera, place, coverage ? { target, face, coverage } : { target, face });
     }
     if (e.disposed) throw new Error("the phone renderer is disposed");
-    (e.probeTargets ??= new Set()).add(target);
-    return target.texture;
+    return target;
   } catch (error) {
     target.dispose();
     throw error;
   }
+}
+
+/** Faces use Three's cube orientation, including the WebGPU X flip on lookup. */
+export async function bakeProbe(e: Engine, at: V3, place: number, size = PROBE_SIZE): Promise<THREE.CubeTexture> {
+  const target = await bakeTarget(e, at, place, size, false);
+  (e.probeTargets ??= new Set()).add(target);
+  return target.texture;
+}
+
+// ---- calibrated light: the probe's irradiance, scaled so a 0.85 white matches the scan's own whites ----
+
+/** A probe, its cosine-weighted irradiance as L2 spherical harmonics, and the place's gain. */
+export type FitLight = { probe: THREE.CubeTexture; sh: Float32Array; gain: number };
+/** src/place.json measured.white: the scan's whites (tools/placesheet.py). */
+export type WhitePatch = { level: number; at: V3; normal: V3 };
+export const WHITE_ALBEDO = 0.85;
+
+/**
+ * The world direction (unit) of a probe texel as read back: face in Three's order (+X, -X, +Y, -Y, +Z, -Z of the
+ * hardware cube, which WebGPU lookups reach with x negated), col from the left, row from the first in memory. These
+ * are the directions three's WebGPU CubeCamera (fov -90) renders into each texel.
+ */
+export function cubeTexelDirection(face: number, col: number, row: number, size: number): V3 {
+  const s = (2 * (col + 0.5)) / size - 1, t = (2 * (row + 0.5)) / size - 1;
+  const d: V3 = face === 0 ? [-1, -t, -s] : face === 1 ? [1, -t, s] : face === 2 ? [-s, 1, t]
+    : face === 3 ? [-s, -1, -t] : face === 4 ? [-s, -t, 1] : [s, -t, -1];
+  const n = Math.hypot(...d);
+  return [d[0] / n, d[1] / n, d[2] / n];
+}
+
+// Real L2 harmonics (Y00, Y1-1, Y10, Y11, Y2-2, Y2-1, Y20, Y21, Y22), and the cosine lobe's band factors over pi,
+// so a uniform radiance of 1 gives an irradiance of 1.
+const shBasis = (x: number, y: number, z: number) => [0.282095, 0.488603 * y, 0.488603 * z, 0.488603 * x,
+  1.092548 * x * y, 1.092548 * y * z, 0.315392 * (3 * z * z - 1), 1.092548 * x * z, 0.546274 * (x * x - y * y)];
+const SH_BAND = [1, 2 / 3, 2 / 3, 2 / 3, 1 / 4, 1 / 4, 1 / 4, 1 / 4, 1 / 4];
+const SKY_ALPHA = 0.05;
+
+/**
+ * Cosine-weighted irradiance of a probe as 27 floats (nine RGB coefficients). faces: six RGBA faces as read back
+ * (cubeTexelDirection), size texels square. A texel the scan does not cover (alpha < 0.05) above the horizon is `sky`.
+ */
+export function irradianceSH(faces: Float32Array[], size: number, sky: RGB): Float32Array {
+  const acc = new Float64Array(27);
+  let total = 0;
+  for (let face = 0; face < 6; face++) {
+    const data = faces[face];
+    for (let row = 0; row < size; row++) for (let col = 0; col < size; col++) {
+      const s = (2 * (col + 0.5)) / size - 1, t = (2 * (row + 0.5)) / size - 1;
+      const r2 = 1 + s * s + t * t, weight = 1 / (r2 * Math.sqrt(r2)); // the texel's solid angle, up to a constant
+      const [x, y, z] = cubeTexelDirection(face, col, row, size);
+      const k = (row * size + col) * 4;
+      const color = data[k + 3] < SKY_ALPHA && y > 0 ? sky : data.subarray(k, k + 3);
+      const basis = shBasis(x, y, z);
+      for (let m = 0; m < 9; m++) for (let c = 0; c < 3; c++) acc[m * 3 + c] += color[c] * basis[m] * weight;
+      total += weight;
+    }
+  }
+  const sh = new Float32Array(27);
+  for (let m = 0; m < 9; m++) for (let c = 0; c < 3; c++) {
+    sh[m * 3 + c] = (acc[m * 3 + c] * 4 * Math.PI / total) * SH_BAND[m];
+  }
+  return sh;
+}
+
+/** Irradiance (over pi) on a surface facing n, from irradianceSH's coefficients. */
+export function evalIrradiance(sh: Float32Array, n: V3): RGB {
+  const length = Math.hypot(...n) || 1;
+  const basis = shBasis(n[0] / length, n[1] / length, n[2] / length);
+  return [0, 1, 2].map(c => Math.max(0, basis.reduce((sum, b, m) => sum + sh[m * 3 + c] * b, 0)));
+}
+
+const luminance = (c: RGB) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+
+/** The factor that brings a 0.85 white facing `normal`, lit by `sh`, to the measured white's luminance. */
+export function lightGain(sh: Float32Array, normal: V3, level: number): number {
+  return level / (WHITE_ALBEDO * luminance(evalIrradiance(sh, normal)));
+}
+
+/** The shader twin of evalIrradiance: nine RGB coefficients and a unit normal. */
+export function irradianceNode(sh: THREE.Node<"vec3">[], n: THREE.Node<"vec3">): THREE.Node<"vec3"> {
+  const { x, y, z } = n;
+  const terms: [THREE.Node<"float">, number][] = [[float(1), 0.282095], [y, 0.488603], [z, 0.488603], [x, 0.488603],
+    [x.mul(y), 1.092548], [y.mul(z), 1.092548], [z.mul(z).mul(3).sub(1), 0.315392], [x.mul(z), 1.092548],
+    [x.mul(x).sub(y.mul(y)), 0.546274]];
+  return terms.map(([basis, scale], m) => sh[m].mul(basis.mul(scale))).reduce((sum, term) => sum.add(term)).max(0);
+}
+
+async function readFaces(e: Engine, target: THREE.CubeRenderTarget): Promise<Float32Array[]> {
+  const size = target.width, faces: Float32Array[] = [];
+  for (let face = 0; face < 6; face++) {
+    const data = await e.renderer.readRenderTargetPixelsAsync(target, 0, 0, size, size, 0, face);
+    faces.push(data instanceof Uint16Array ? Float32Array.from(data, v => THREE.DataUtils.fromHalfFloat(v))
+      : Float32Array.from(data as ArrayLike<number>));
+  }
+  return faces;
+}
+
+async function bakeIrradiance(e: Engine, at: V3, place: number, sky: RGB) {
+  const target = await bakeTarget(e, at, place, PROBE_SIZE, true);
+  try {
+    return { target, sh: irradianceSH(await readFaces(e, target), target.width, sky) };
+  } catch (error) {
+    target.dispose();
+    throw error;
+  }
+}
+
+// One calibration per engine, place and white: later pieces of the same place reuse it.
+const gains = new WeakMap<Engine, Map<string, Promise<number>>>();
+
+function placeGain(e: Engine, place: number, white: WhitePatch): Promise<number> {
+  const byKey = gains.get(e) ?? new Map<string, Promise<number>>();
+  gains.set(e, byKey);
+  const key = JSON.stringify([place, white.level, white.at, white.normal]);
+  let gain = byKey.get(key);
+  if (!gain) {
+    gain = (async () => {
+      const { target, sh } = await bakeIrradiance(e, white.at, place, [white.level, white.level, white.level]);
+      target.dispose();
+      const value = lightGain(sh, white.normal, white.level);
+      if (!(Number.isFinite(value) && value > 0)) {
+        throw new Error(`src/place.json: measured.white at [${white.at}] gets no light from the scan; `
+          + "run python -I tools/placesheet.py again");
+      }
+      return value;
+    })();
+    const pending = gain;
+    byKey.set(key, pending);
+    pending.catch(() => { if (byKey.get(key) === pending) byKey.delete(key); });
+  }
+  return gain;
+}
+
+/**
+ * A piece's light calibrated against the scan's whites: its probe at `at`, read back once for its irradiance, where
+ * open sky counts as bright as the white (an open sky is at least as bright as the whitest surface it lights).
+ */
+export async function bakeLight(e: Engine, at: V3, place: number, white: WhitePatch): Promise<FitLight> {
+  const gain = await placeGain(e, place, white);
+  const { target, sh } = await bakeIrradiance(e, at, place, [white.level, white.level, white.level]);
+  (e.probeTargets ??= new Set()).add(target);
+  return { probe: target.texture, sh, gain };
 }
 
 type Scalar = THREE.Node<"float">;
@@ -52,7 +195,16 @@ export type FitMaterialOptions = {
 
 export type FitMaterialFactory = (o: FitMaterialOptions) => THREE.MeshBasicNodeMaterial;
 
-export function fittedMaterial(o: FitMaterialOptions, probe: THREE.CubeTexture) {
+/**
+ * A fitted surface lit by a probe. With a FitLight, diffuse is the albedo times the probe's irradiance (spherical
+ * harmonics) times the gain, and reflections are the probe times the gain; with a bare cube, slim-guide's light.
+ */
+export function fittedMaterial(o: FitMaterialOptions, light: THREE.CubeTexture | FitLight) {
+  const calibrated = "sh" in light ? {
+    sh: Array.from({ length: 9 }, (_, m) => uniform(new THREE.Vector3().fromArray(light.sh, m * 3))),
+    gain: uniform(light.gain),
+  } : undefined;
+  const probe = "sh" in light ? light.probe : light;
   const material = new THREE.MeshBasicNodeMaterial({ toneMapped: false, fog: false, transparent: !!o.seeThrough,
     depthWrite: !o.seeThrough });
   const map = o.map && texture(o.map);
@@ -85,8 +237,12 @@ export function fittedMaterial(o: FitMaterialOptions, probe: THREE.CubeTexture) 
       cue.cold === null ? nightColor(light, cue.weight) : mix(light, snowCold(light, cue.weight), cue.cold);
     // The coarsest face mip is a broad directional average. Gloss samples a
     // narrower footprint about the world-space reflected view direction.
-    const diffuse = o.prelit ? s.albedo : cues.reduce(tint, cubeTexture(probe, normalWorld, lastMip).rgb).mul(s.albedo);
-    const rawReflection = cubeTexture(probe, reflect(eye.normalize().negate(), normalWorld), s.roughness.mul(lastMip)).rgb;
+    const irradiance = () => calibrated
+      ? irradianceNode(calibrated.sh, normalWorld).mul(calibrated.gain) : cubeTexture(probe, normalWorld, lastMip).rgb;
+    const diffuse = o.prelit ? s.albedo : cues.reduce(tint, irradiance()).mul(s.albedo);
+    const probeReflection = cubeTexture(probe, reflect(eye.normalize().negate(), normalWorld),
+      s.roughness.mul(lastMip)).rgb;
+    const rawReflection = calibrated ? probeReflection.mul(calibrated.gain) : probeReflection;
     const reflection = o.prelit ? rawReflection : cues.reduce(tint, rawReflection);
     const specular = reflection.mul(mix(vec3(1), s.albedo, s.metalness));
     const reflectance = mix(s.roughness.oneMinus().mul(0.04), 1, s.metalness);

@@ -1268,3 +1268,92 @@ test("paint meshes the film font's ink and leaves its counters open in the readi
     assert.ok(n.getY(i) > 0, "stroke faces up");
   }
 });
+
+function litEngine() {
+  const { renderer } = shaderHarness("WGSL");
+  renderer.render = () => {};
+  renderer.clear = () => {};
+  renderer.getContext = () => ({ finish() {} }) as WebGL2RenderingContext;
+  const reads: number[] = [];
+  const texel = THREE.DataUtils.toHalfFloat(0.5), one = THREE.DataUtils.toHalfFloat(1);
+  Object.assign(renderer, { readRenderTargetPixelsAsync: async (_target: unknown, x: number, y: number, w: number, h: number,
+    _index: number, face: number) => {
+    reads.push(face);
+    return Uint16Array.from({ length: w * h * 4 }, (_, i) => i % 4 === 3 ? one : texel);
+  } });
+  const e = { renderer, scene: new THREE.Scene(), refCam: new THREE.PerspectiveCamera(),
+    splats: Object.assign(new THREE.Object3D(), { collection: SplatCollection.EMPTY }),
+    layers: [[]], gpu: { backend: "webgpu" }, fit: { depth: new THREE.Texture() },
+    dof: { apertureTan: { value: 0 } }, clear: 0 } as unknown as Engine;
+  return { e, reads };
+}
+const litCfg = (items: ArrowItem[], white?: unknown) => ({ items, light: { exposure: 1, wb: [1, 1, 1] as const }, textured: true,
+  place: readPlace({ name: "", measured: { palette: [], brightness: 0.5, kelvin: 5600, keyLight: null,
+    ...(white === undefined ? {} : { white }) } }),
+  fonts: { head: "Arial", headWeight: 800, body: "Arial", bodyWeight: 500 },
+  colors: { plate: "#20242a", accent: "#d97b29", ink: "#f2efe8", inkDim: "#b8bec6" } });
+
+test("nine lit pieces render: the two closest lights merge into the eighth and the log names them", { timeout: 20000 }, async t => {
+  const { e } = litEngine();
+  const log = t.mock.method(console, "log", () => {});
+  const us = [0, 10, 10.4, 20, 30, 40, 50, 60, 70];
+  const items = us.map((u, i): ArrowItem => ({ ...arrow, name: `lit-${i + 1}`, design: "lightTube", at: { u, v: 0, y: 1.4 } }));
+  const gfx = await buildGfx(e, litCfg(items));
+  t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+  assert.equal(e.pieceLights?.slots.length, 8);
+  assert.ok(log.mock.calls.some(call => call.arguments[0] === "gfx-lights: 8 (merged: lit-2+lit-3)"));
+  for (const time of [3, 0, 6]) gfx.update(time);
+  const merged = e.pieceLights!.slots[1].sphere.value;
+  gfx.update(6);
+  assert.ok(Math.abs(merged.x - 10.2) < 0.05, `merged light at ${merged.x}`);
+  assert.ok(e.pieceLights!.slots[1].radiance.value.length() > e.pieceLights!.slots[0].radiance.value.length());
+});
+
+test("a measured white calibrates every fitted piece; a sheet without it bakes as before", { timeout: 20000 }, async t => {
+  const white = { level: 0.8, at: [1, 0, 2], normal: [0, 1, 0] };
+  const calibrated = litEngine();
+  const log = t.mock.method(console, "log", () => {});
+  await buildGfx(calibrated.e, litCfg([arrow], white));
+  t.after(() => { for (const probe of calibrated.e.probeTargets ?? []) probe.dispose(); });
+  // The white's probe once for the place, then the piece's: each read back once, face by face.
+  assert.deepEqual(calibrated.reads, [0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5]);
+  assert.equal(calibrated.e.probeTargets?.size, 1);
+  assert.ok(log.mock.calls.some(call => /^gfx-light calibrated: white level 0\.8, gain \d/.test(String(call.arguments[0]))));
+  for (const sheet of [undefined, null]) {
+    const plain = litEngine();
+    await buildGfx(plain.e, litCfg([arrow], sheet));
+    assert.deepEqual([plain.reads, plain.e.probeTargets?.size], [[], 1]);
+    for (const probe of plain.e.probeTargets ?? []) probe.dispose();
+  }
+});
+
+test("the debug white plate is a matte 0.85 fitted plate, 0.4 m square, at its point and facing", { timeout: 20000 }, async t => {
+  const white = { level: 0.8, at: [1, 0, 2], normal: [0, 1, 0] };
+  for (const [normal, facing] of [[{ u: 0, v: -1 }, [0, 0, -1]], [undefined, [0, 1, 0]]] as const) {
+    const { e, reads } = litEngine();
+    e.debugWhitePlate = { at: { u: 1, v: 2, y: 0.5 }, normal };
+    const gfx = await buildGfx(e, litCfg([arrow], white));
+    t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+    assert.equal(reads.length, 18); // the plate shares the place's calibration
+    const plate = gfx.objects.at(-1) as InstanceType<typeof THREE.Mesh>;
+    assert.ok(plate.geometry instanceof THREE.PlaneGeometry);
+    assert.deepEqual([plate.geometry.parameters.width, plate.geometry.parameters.height], [0.4, 0.4]);
+    assert.deepEqual(plate.position.toArray(), [1, 0.5, 2]);
+    const toward = new THREE.Vector3(0, 0, 1).applyQuaternion(plate.quaternion).toArray().map(v => Math.round(v * 1e9) / 1e9 || 0);
+    assert.deepEqual(toward, facing);
+    const surface = fitSurfaces.get(plate.material as InstanceType<typeof THREE.Material>)!;
+    assert.deepEqual((surface.albedo as unknown as { value: { toArray(): number[] } }).value.toArray(), [0.85, 0.85, 0.85]);
+    assert.deepEqual([(surface.roughness as unknown as { value: number }).value, (surface.metalness as unknown as { value: number }).value], [1, 0]);
+    for (const time of [0, 5]) {
+      gfx.update(time);
+      assert.equal(plate.visible, true);
+    }
+    gfx.setVisible(false);
+    gfx.update(5);
+    assert.equal(plate.visible, false);
+  }
+  const unfitted = litEngine().e;
+  unfitted.fit = undefined;
+  unfitted.debugWhitePlate = { at: { u: 0, v: 0, y: 1 } };
+  await assert.rejects(buildGfx(unfitted, litCfg([])), { message: "debug.whitePlate needs the fitting layer: a film with a fitted piece" });
+});

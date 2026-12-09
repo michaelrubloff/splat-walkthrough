@@ -1,4 +1,4 @@
-"""Measure a scan's dominant colors, brightness, color temperature and main light direction,
+"""Measure a scan's dominant colors, brightness, color temperature, main light direction and whites,
 and write them into src/place.json under "measured" (keeping every other field).
 
 usage: python -I tools/placesheet.py [--place <name|index>]
@@ -309,6 +309,90 @@ def estimate_key_light(ply_path, rot_mat, min_op=MIN_OPACITY):
     return [0.0 if abs(c) < 0.005 else round(float(c), 2) for c in unit]
 
 
+WHITE_MAX_SAT = 0.12      # HSV saturation below which a splat counts as white, gray or black
+WHITE_TOP = 0.02          # the brightest share of those whose median is the white's level
+WHITE_CELL = 0.3          # meters: the cells in which a patch must be dense and flat
+WHITE_MIN_SPLATS = 12     # fewest splats for a cell's plane fit
+WHITE_MAX_RMS = 0.025     # meters: the most a flat cell's splat centers stray from its plane
+WHITE_MIN_SPREAD = 0.045  # meters: the least spread along the plane's second axis (a patch, not a line)
+WHITE_SAMPLES = 1_000_000
+
+
+def _round_vec(v, digits=3):
+    return [0.0 if abs(float(c)) < 0.5 * 10 ** -digits else round(float(c), digits) for c in v]
+
+
+def flat_cells(pw, cell=WHITE_CELL):
+    """Group points into cubic cells: each point's cell, and per cell its count, unit plane normal (least-variance
+    axis), rms distance from that plane, and the spread along the plane's shorter axis."""
+    _, inv = np.unique(np.floor(pw / cell).astype(np.int64), axis=0, return_inverse=True)
+    inv = np.asarray(inv).reshape(-1)
+    n = np.bincount(inv).astype(np.float64)
+    mean = np.stack([np.bincount(inv, pw[:, k]) for k in range(3)], axis=1) / n[:, None]
+    d = pw - mean[inv]
+    cov = np.empty((len(n), 3, 3), dtype=np.float64)
+    for a in range(3):
+        for b in range(a, 3):
+            cov[:, a, b] = cov[:, b, a] = np.bincount(inv, d[:, a] * d[:, b], minlength=len(n)) / n
+    evals, evecs = np.linalg.eigh(cov)  # ascending eigenvalues
+    rms = np.sqrt(np.maximum(evals[:, 0], 0.0))
+    spread = np.sqrt(np.maximum(evals[:, 1], 0.0))
+    return inv, n, evecs[:, :, 0], rms, spread
+
+
+def estimate_white(ply_path, rot_mat, scale=1.0, floor=0.0, min_op=MIN_OPACITY):
+    """The scan's whites, or None: `level` is the median luminance of the brightest 2 % of low-saturation splats in
+    dense flat patches (white tiles, street markings), as the renderer draws them (stored colors, Rec. 709 weights);
+    `at` and `normal` are the center of the patch holding most of them and its plane's normal, toward the side its
+    splats face, in the world (meters, floor at 0)."""
+    if not os.path.exists(ply_path):
+        return None
+    off, props, count = scene.read_ply_header(ply_path)
+    if count == 0:
+        return None
+    prop_idx = {p: i for i, p in enumerate(props)}
+    needed = ("x", "y", "z", "opacity", "f_dc_0", "f_dc_1", "f_dc_2", "scale_0", "scale_1", "scale_2",
+              "rot_0", "rot_1", "rot_2", "rot_3")
+    if not all(k in prop_idx for k in needed):
+        return None
+
+    d = np.memmap(ply_path, dtype=np.float32, mode="r", offset=off, shape=(count, len(props)))
+    logit_min = float(np.log(min_op / (1.0 - min_op)))
+    rows = np.flatnonzero(d[:, prop_idx["opacity"]] > logit_min)
+    if len(rows) == 0:
+        return None
+    if len(rows) > WHITE_SAMPLES:
+        rows = rows[::max(1, len(rows) // WHITE_SAMPLES)]
+
+    col = np.clip(0.5 + SH_C0 * np.stack([d[rows, prop_idx[f"f_dc_{i}"]] for i in range(3)], axis=1), 0.0, 1.0)
+    col = col.astype(np.float64)
+    lum = col @ LUMA_WEIGHTS
+    top = col.max(axis=1)
+    sat = np.where(top > 1e-9, (top - col.min(axis=1)) / np.maximum(top, 1e-9), 0.0)
+    xyz = np.stack([d[rows, prop_idx[k]] for k in ("x", "y", "z")], axis=1).astype(np.float64)
+    pw = (xyz * scale) @ rot_mat.T
+    pw[:, 1] -= floor
+    nw = orient_normals(pw, _shortest_axis_normals(d, prop_idx, rows, rot_mat))
+    del d
+
+    inv, n, normals, rms, spread = flat_cells(pw)
+    good = (n >= max(WHITE_MIN_SPLATS, 0.5 * float(np.median(n)))) & (rms <= WHITE_MAX_RMS) & (spread >= WHITE_MIN_SPREAD)
+    cand = np.flatnonzero(good[inv] & (sat < WHITE_MAX_SAT))
+    if len(cand) == 0:
+        return None
+    k = max(1, int(np.ceil(WHITE_TOP * len(cand))))
+    brightest = cand[np.argsort(-lum[cand], kind="stable")[:k]]
+    level = float(np.median(lum[brightest]))
+
+    cells, counts = np.unique(inv[brightest], return_counts=True)
+    patch = int(cells[int(np.argmax(counts))])
+    at = pw[brightest[inv[brightest] == patch]].mean(axis=0)
+    normal = normals[patch]
+    if float(normal @ nw[inv == patch].sum(axis=0)) < 0.0:
+        normal = -normal
+    return {"level": round(level, 4), "at": _round_vec(at), "normal": _round_vec(normal)}
+
+
 def measure_place():
     w = scene.world(min_op=MIN_OPACITY)
     if len(w["op"]) == 0:
@@ -327,6 +411,8 @@ def measure_place():
         "brightness": estimate_brightness(col, op),
         "kelvin": estimate_kelvin(col, op),
         "keyLight": estimate_key_light(ply_path, scene.rotation()),
+        "white": estimate_white(ply_path, scene.rotation(), float(scene.CFG.get("scale", 1.0)),
+                                float(scene.CFG.get("floor", 0.0))),
     }
 
 
@@ -353,8 +439,11 @@ def main():
     measured = measure_place()
     path = write_place_json(measured)
     rel = os.path.relpath(path, scene.ROOT).replace("\\", "/")
+    white = measured["white"]
+    whites = (f"white {white['level']:.3f} at {white['at']} facing {white['normal']}" if white
+              else "white none (no flat, low-saturation patch: fitted pieces keep the uncalibrated light)")
     print(f"wrote {rel}: brightness {measured['brightness']:.3f}, kelvin {measured['kelvin']} K, "
-          f"keyLight {measured['keyLight']}, palette {' '.join(measured['palette'])}")
+          f"keyLight {measured['keyLight']}, palette {' '.join(measured['palette'])}, {whites}")
 
 
 if __name__ == "__main__":

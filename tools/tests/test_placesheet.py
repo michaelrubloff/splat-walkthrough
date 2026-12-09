@@ -479,6 +479,59 @@ class PlaceSheetTests(unittest.TestCase):
         second_bytes = (self.proj / "src/place.json").read_bytes()
         self.assertEqual(first_bytes, second_bytes)
 
+    def write_white_room(self, rng):
+        """A gray floor and wall, a white patch on the wall, a bright yellow patch on the floor and a white floater cloud."""
+        n_floor, n_wall, n_patch, n_cloud = 8000, 4000, 400, 400
+        floor = np.column_stack([rng.uniform(-2.0, 2.0, n_floor), np.zeros(n_floor), rng.uniform(-2.0, 2.0, n_floor)])
+        floor_rgb = np.repeat(np.clip(0.40 + rng.normal(0.0, 0.02, n_floor), 0.0, 1.0)[:, None], 3, axis=1)
+        yellow = (np.abs(floor[:, 0] - 1.0) < 0.4) & (np.abs(floor[:, 2] - 1.0) < 0.4)
+        floor_rgb[yellow] = [1.0, 1.0, 0.6]  # brighter than the white, but saturated
+        wall = np.column_stack([np.full(n_wall, -3.0), rng.uniform(0.2, 2.2, n_wall), rng.uniform(-2.0, 2.0, n_wall)])
+        wall_rgb = np.repeat(np.clip(0.45 + rng.normal(0.0, 0.02, n_wall), 0.0, 1.0)[:, None], 3, axis=1)
+        extra = np.column_stack([np.full(n_patch, -3.0), rng.uniform(1.0, 1.6, n_patch), rng.uniform(-0.3, 0.3, n_patch)])
+        wall = np.vstack([wall, extra])
+        wall_rgb = np.vstack([wall_rgb, np.repeat([[0.45, 0.45, 0.45]], n_patch, axis=0)])
+        in_patch = (np.abs(wall[:, 2]) < 0.3) & (wall[:, 1] > 1.0) & (wall[:, 1] < 1.6)
+        wall_rgb[in_patch] = np.clip([0.9, 0.9, 0.88] + rng.normal(0.0, 0.01, (int(in_patch.sum()), 3)), 0.0, 1.0)
+        # Eight whole 0.3 m cells, so no cell holds only a thin slice of the cloud.
+        cloud = np.column_stack([rng.uniform(0.3, 0.9, n_cloud), rng.uniform(2.4, 3.0, n_cloud), rng.uniform(-0.3, 0.3, n_cloud)])
+        cloud_rgb = np.full((n_cloud, 3), 0.98)
+
+        xyz = np.vstack([floor, wall, cloud]).astype(np.float32)
+        normals = np.vstack([
+            np.tile([0.0, 1.0, 0.0], (n_floor, 1)),
+            np.tile([1.0, 0.0, 0.0], (len(wall), 1)) * rng.choice([-1.0, 1.0], len(wall))[:, None],
+            rng.normal(size=(n_cloud, 3)),
+        ])
+        rots = quats_from_y(normals)
+        scales = np.tile(np.array([-1.0, -4.0, -1.0], dtype=np.float32), (len(xyz), 1))
+        write_ply(self.proj / "public/scene.ply", np.vstack([floor_rgb, wall_rgb, cloud_rgb]), opacity=0.9,
+                  scales=scales, rots=rots, xyz=xyz)
+        self.write_scene()
+        return wall_rgb[in_patch]
+
+    def test_white_patch_level_and_normal(self):
+        patch_rgb = self.write_white_room(np.random.default_rng(5))
+        white = self.run_placesheet()["measured"]["white"]
+        lum = float(np.mean(patch_rgb @ np.array([0.2126, 0.7152, 0.0722])))
+        self.assertAlmostEqual(white["level"], lum, delta=0.05 * lum)
+        normal = np.asarray(white["normal"], dtype=np.float64)
+        angle = math.degrees(math.acos(float(np.clip(normal @ [1.0, 0.0, 0.0] / np.linalg.norm(normal), -1.0, 1.0))))
+        self.assertLess(angle, 10.0)
+        x, y, z = white["at"]
+        self.assertAlmostEqual(x, -3.0, delta=0.05)
+        self.assertTrue(1.0 <= y <= 1.6 and abs(z) <= 0.3, white["at"])
+
+    def test_white_null_without_a_flat_low_saturation_patch(self):
+        rng = np.random.default_rng(9)
+        cloud = rng.uniform(-1.0, 1.0, (3000, 3))
+        rgb = np.tile([0.95, 0.95, 0.95], (3000, 1))
+        write_ply(self.proj / "public/scene.ply", rgb, opacity=0.9, rots=quats_from_y(rng.normal(size=(3000, 3))), xyz=cloud)
+        self.write_scene()
+        measured = self.run_placesheet()["measured"]
+        self.assertIsNone(measured["white"])
+        self.assertEqual(list(measured), ["palette", "brightness", "kelvin", "keyLight", "white"])
+
     def test_place_flag_selects_named_place(self):
         write_ply(self.proj / "public/first.ply", np.tile([0.2, 0.2, 0.2], (200, 1)), opacity=0.9)
         write_ply(self.proj / "public/second.ply", np.tile([0.8, 0.8, 0.8], (200, 1)), opacity=0.9)

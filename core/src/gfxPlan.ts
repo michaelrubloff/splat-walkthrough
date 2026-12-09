@@ -450,6 +450,19 @@ export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center
   return { corners: [pt(x0, y1), pt(x1, y1), pt(x0, y0), pt(x1, y0)], center: pt((x0 + x1) / 2, (y0 + y1) / 2), capM };
 };
 
+// ---- piece lights ----
+/**
+ * Where an item's design lights the scan, for reports made without building it (scripts/export-gfx.mts): one entry
+ * per piece light its builder makes, at its settled spot. A kind whose designs light the scan adds them here.
+ */
+export function lightSpots(it: GfxItem, design: string): { name: string; at: V3 }[] {
+  if (it.kind === "arrow" && design === "lightTube") return [{ name: it.name, at: world(it.at.u, it.at.v, it.at.y) }];
+  if (it.kind === "paint" && design === "lightStrip") {
+    return [{ name: it.name, at: world(it.at.u, it.at.v, paintGroundAt(it.ground, it.at.u, it.at.v).y + 0.09) }];
+  }
+  return [];
+}
+
 // ---- ticker bitmap and power-on timing (shared by Radix and PlayCanvas; no three.js, no DOM) ----
 export type RGB = readonly number[];
 

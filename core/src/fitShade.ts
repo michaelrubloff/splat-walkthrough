@@ -1,10 +1,11 @@
 import * as THREE from "three/webgpu";
 import { Fn, If, float, max, screenUV, smoothstep, texture, uniform, vec2, vec3 } from "three/tsl";
 import type { AnySplatObject } from "@sparkjsdev/radix";
-import type { RGB, V3 } from "./gfxPlan.ts";
+import type { V3 } from "./gfxPlan.ts";
+import { budgetLights, lightsLine, type PieceLight } from "./lightBudget.ts";
 import type { Engine } from "./phone.ts";
 
-export type PieceLight = { at: V3; color: RGB; radius: number; power(t: number): number; name?: string };
+export { budgetLights, lightsLine, type PieceLight };
 
 function lightSlot() {
   return { sphere: uniform(new THREE.Vector4()), radiance: uniform(new THREE.Vector3()) };
@@ -29,7 +30,7 @@ export function setPieceLights(e: Engine, lights: PieceLight[], t: number): void
   for (const [i, light] of lights.entries()) {
     const { sphere, radiance } = state.slots[i];
     sphere.value.set(...light.at, light.radius);
-    radiance.value.fromArray(light.color).multiplyScalar(Math.max(0, light.power(t)));
+    radiance.value.fromArray(light.colorAt?.(t) ?? light.color).multiplyScalar(Math.max(0, light.power(t)));
   }
 }
 

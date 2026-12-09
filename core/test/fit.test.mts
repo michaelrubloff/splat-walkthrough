@@ -60,18 +60,23 @@ test("the film's ninth piece light names its piece, even when all lights are off
 // Evaluate the small arithmetic subset in the actual TSL color expressions. This
 // lets the CPU reference check their results without a browser or GPU readback.
 type Expr = { value?: number | { toArray(): number[] }; node?: Expr; op?: string; method?: string; isCubeTextureNode?: boolean;
-  aNode?: Expr; bNode?: Expr; cNode?: Expr };
+  aNode?: Expr; bNode?: Expr; cNode?: Expr; components?: string };
 function channel(e: Expr, i: number, distance = 0): number {
   const read = (n: Expr, j = i) => channel(n, j, distance);
   if (e.isCubeTextureNode) return 0; // black probe in the pre-lit surface fixture
   if (e.method === "length") return distance; // camera-to-surface distance in meters
   if (e.value !== undefined) return typeof e.value === "number" ? e.value : e.value.toArray()[i];
+  if (e.components) { // a swizzle: one component broadcast, or the i-th of several
+    const c = e.components.length === 1 ? e.components : e.components[i];
+    return read(e.node!, Math.max("xyzw".indexOf(c), "rgba".indexOf(c)));
+  }
   if (e.node) return read(e.node); // scalar-to-vector conversion
   const a = read(e.aNode!);
   const b = e.bNode && read(e.bNode);
   switch (e.op ?? e.method) {
     case "*": return a * b!;
     case "+": return a + b!;
+    case "-": return a - b!;
     case "/": return a / b!;
     case "min": return Math.min(a, b!);
     case "max": return Math.max(a, b!);
@@ -515,3 +520,280 @@ for (const language of ["WGSL", "GLSL"] as const) {
     }
   });
 }
+
+// ---- calibrated light: the probe's irradiance and the scan's whites ----
+type V3 = [number, number, number];
+const lum709 = (c: ArrayLike<number>) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+const SIX: V3[] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+/** Six RGBA faces in readback order: rows from the first in memory, four floats a texel. */
+function cubeFaces(size: number, texel: (face: number, row: number, col: number) => number[]) {
+  return Array.from({ length: 6 }, (_, face) => {
+    const data = new Float32Array(size * size * 4);
+    for (let row = 0; row < size; row++) for (let col = 0; col < size; col++) data.set(texel(face, row, col), (row * size + col) * 4);
+    return data;
+  });
+}
+// On the four side faces, the first half of the rows looks above the horizon. Face 2 looks up and face 3 down.
+const above = (face: number, row: number, size: number) => face === 2 || (face !== 3 && row < size / 2);
+
+test("irradiance of a uniform cube of value 1 is 1 in six directions", limit, async () => {
+  const { evalIrradiance, irradianceSH } = await import("../src/fitLight.ts");
+  for (const size of [4, 16]) {
+    const sh = irradianceSH(cubeFaces(size, () => [1, 1, 1, 1]), size, [0, 0, 0]);
+    assert.equal(sh.length, 27);
+    for (const n of SIX) for (const v of evalIrradiance(sh, n)) assert.ok(Math.abs(v - 1) < 1e-3, `${n}: ${v}`);
+  }
+});
+
+test("a cube lit only from above lights up-facing surfaces and leaves down-facing ones dark", limit, async () => {
+  const { evalIrradiance, irradianceSH } = await import("../src/fitLight.ts");
+  const size = 16;
+  const sh = irradianceSH(cubeFaces(size, (f, row) => above(f, row, size) ? [1, 1, 1, 1] : [0, 0, 0, 1]), size, [0, 0, 0]);
+  for (const v of evalIrradiance(sh, [0, 1, 0])) assert.ok(v > 0.9, `up ${v}`);
+  for (const v of evalIrradiance(sh, [0, -1, 0])) assert.ok(v < 0.05, `down ${v}`);
+  for (const v of evalIrradiance(sh, [1, 0, 0])) assert.ok(Math.abs(v - 0.5) < 0.02, `side ${v}`);
+});
+
+test("empty texels above the horizon take the sky; empty ones below stay black", limit, async () => {
+  const { evalIrradiance, irradianceSH } = await import("../src/fitLight.ts");
+  const size = 16, sky = [0.6, 0.5, 0.4];
+  const empty = irradianceSH(cubeFaces(size, () => [0, 0, 0, 0]), size, sky);
+  evalIrradiance(empty, [0, 1, 0]).forEach((v, i) => assert.ok(Math.abs(v - sky[i]) < 0.01, `up ${v}`));
+  for (const v of evalIrradiance(empty, [0, -1, 0])) assert.ok(Math.abs(v) < 0.01, `down ${v}`);
+  // Coverage of 0.05 or more is the scan's own color, above the horizon too.
+  for (const [alpha, up] of [[0.04, sky], [0.06, [0.1, 0.1, 0.1]]] as const) {
+    const sh = irradianceSH(cubeFaces(size, () => [0.1, 0.1, 0.1, alpha]), size, sky);
+    evalIrradiance(sh, [0, 1, 0]).forEach((v, i) => assert.ok(Math.abs(v - up[i]) < 0.01, `alpha ${alpha}: ${v}`));
+    for (const v of evalIrradiance(sh, [0, -1, 0])) assert.ok(Math.abs(v - 0.1) < 0.01, `alpha ${alpha} down: ${v}`);
+  }
+});
+
+test("each probe texel is the direction three's WebGPU cube camera renders into it", limit, async () => {
+  const { cubeTexelDirection } = await import("../src/fitLight.ts");
+  const size = 4, target = new THREE.CubeRenderTarget(size);
+  const cube = new THREE.CubeCamera(0.01, 10, target);
+  cube.coordinateSystem = THREE.WebGPUCoordinateSystem;
+  cube.updateCoordinateSystem();
+  cube.position.set(3, 2, -4);
+  cube.updateMatrixWorld(true);
+  for (const [face, camera] of cube.children.entries()) {
+    for (let row = 0; row < size; row++) for (let col = 0; col < size; col++) {
+      const d = cubeTexelDirection(face, col, row, size);
+      assert.ok(Math.abs(Math.hypot(...d) - 1) < 1e-12);
+      // WebGPU writes NDC y = +1 to the first row in memory, which the readback returns first.
+      const ndc = new THREE.Vector3(...d).add(cube.position).project(camera as InstanceType<typeof THREE.PerspectiveCamera>);
+      assert.ok(Math.abs(ndc.x - (2 * (col + 0.5) / size - 1)) < 1e-9, `face ${face} col ${col}: ${ndc.x}`);
+      assert.ok(Math.abs(ndc.y - (1 - 2 * (row + 0.5) / size)) < 1e-9, `face ${face} row ${row}: ${ndc.y}`);
+    }
+  }
+  target.dispose();
+});
+
+test("the gain brings a 0.85 white under its own light to the measured level", limit, async () => {
+  const { evalIrradiance, irradianceSH, lightGain } = await import("../src/fitLight.ts");
+  const size = 8;
+  const sh = irradianceSH(cubeFaces(size, (f, row, col) => [0.1 + 0.1 * f, 0.05 * row, 0.04 * col, f === 2 ? 0 : 1]), size, [0.9, 0.9, 0.9]);
+  for (const [normal, level] of [[[0, 1, 0], 0.83], [[1, 0, 0], 0.6], [[0, 0.6, 0.8], 1.1]] as [V3, number][]) {
+    const gain = lightGain(sh, normal, level);
+    assert.ok(Math.abs(0.85 * lum709(evalIrradiance(sh, normal)) * gain - level) < 1e-6, `${normal}: gain ${gain}`);
+  }
+});
+
+test("bakeLight reads each probe back once, lights empty sky with the white's level and calibrates once per place", limit, async () => {
+  const { bakeLight, bakeProbe, evalIrradiance, irradianceSH } = await import("../src/fitLight.ts");
+  const { shaderHarness } = await import("./shaderBuilder.mts");
+  const { renderer } = shaderHarness("WGSL");
+  const scene = new THREE.Scene();
+  const splats = Object.assign(new THREE.Object3D(), { collection: SplatCollection.EMPTY, method: "splat-walkthrough-phone-fit" });
+  scene.add(splats);
+  const skies: number[] = [];
+  const e = { renderer, scene, splats, gpu: { backend: "webgpu" }, refCam: new THREE.PerspectiveCamera(),
+    layers: [[{ kind: "capture", captured: { generator: {}, count: 0 }, object: {}, visible: true }]],
+    fit: {}, clear: 0, dof: { apertureTan: uniform(0) }, bgSky: { top: new THREE.Color(), low: new THREE.Color() },
+    skyQuad: () => { skies.push(renderer.getActiveCubeFace()); } } as unknown as Engine;
+  renderer.getContext = () => ({ finish() {} }) as WebGL2RenderingContext;
+  const alphas: number[] = [], seen = new Map<unknown, V3>(), renders: V3[] = [], reads: unknown[][] = [];
+  renderer.clear = () => { alphas.push(renderer.getClearAlpha()); };
+  renderer.render = (_s, camera) => {
+    const p = camera.getWorldPosition(new THREE.Vector3()).toArray();
+    renders.push(p);
+    seen.set(renderer.getRenderTarget(), p);
+  };
+  const white = { level: 0.8, at: [1, 0, 2] as V3, normal: [0, 1, 0] as V3 };
+  const size = 64;
+  // At the white: the ground below lit and an empty sky. Elsewhere: everything lit except straight up.
+  const whiteFaces = cubeFaces(size, (f, row) => above(f, row, size) ? [0, 0, 0, 0] : [0.25, 0.25, 0.25, 1]);
+  const pieceFaces = cubeFaces(size, f => f === 2 ? [0, 0, 0, 0] : [0.5, 0.25, 0.75, 1]);
+  const half = (faces: Float32Array[]) => faces.map(face => Uint16Array.from(face, THREE.DataUtils.toHalfFloat));
+  const stored = { white: half(whiteFaces), piece: half(pieceFaces) };
+  Object.assign(renderer, { readRenderTargetPixelsAsync: async (target: unknown, ...args: number[]) => {
+    reads.push([seen.get(target), ...args]);
+    return (seen.get(target)!.every((v, i) => v === white.at[i]) ? stored.white : stored.piece)[args[5]];
+  } });
+  const pos: V3 = [3, 1, -4];
+  const light = await bakeLight(e, pos, 0, white);
+  assert.deepEqual(reads, [...[0, 1, 2, 3, 4, 5].map(f => [white.at, 0, 0, size, size, 0, f]),
+    ...[0, 1, 2, 3, 4, 5].map(f => [pos, 0, 0, size, size, 0, f])]);
+  assert.deepEqual(renders, [...Array(6).fill(white.at), ...Array(6).fill(pos)]);
+  // The probes record the scan's coverage: a transparent clear and no film sky.
+  assert.deepEqual([alphas, skies], [Array(12).fill(0), []]);
+  const sky = [white.level, white.level, white.level];
+  const atWhite = irradianceSH(whiteFaces, size, sky);
+  assert.ok(Math.abs(0.85 * lum709(evalIrradiance(atWhite, white.normal)) * light.gain - white.level) < 1e-6);
+  const expected = irradianceSH(pieceFaces, size, sky);
+  light.sh.forEach((v, i) => assert.ok(Math.abs(v - expected[i]) < 1e-6, `coefficient ${i}`));
+  assert.equal(e.probeTargets?.size, 1);
+  assert.equal([...e.probeTargets!][0].texture, light.probe);
+  // A second piece in the same place reuses the place's gain.
+  const second = await bakeLight(e, [0, 2, 0], 0, white);
+  assert.equal(second.gain, light.gain);
+  assert.deepEqual([reads.length, renders.length, e.probeTargets?.size], [18, 18, 2]);
+  // bakeProbe is unchanged: an opaque clear, the film's sky, no readback.
+  alphas.length = 0;
+  await bakeProbe(e, pos, 0);
+  assert.deepEqual([alphas, skies, reads.length], [Array(6).fill(1), [0, 1, 2, 3, 4, 5], 18]);
+  for (const target of e.probeTargets!) target.dispose();
+});
+
+test("the shader's harmonics evaluate as evalIrradiance does", limit, async () => {
+  const { evalIrradiance, irradianceNode, irradianceSH } = await import("../src/fitLight.ts");
+  const size = 8;
+  const sh = irradianceSH(cubeFaces(size, (f, row, col) => [f / 6, row / size, col / size, 1]), size, [0, 0, 0]);
+  const coefficients = Array.from({ length: 9 }, (_, k) => vec3(sh[3 * k], sh[3 * k + 1], sh[3 * k + 2]));
+  for (const n of [[0, 1, 0], [0.6, 0.8, 0], [-0.48, 0.6, -0.64], [0, 0, -1]] as V3[]) {
+    checkColor(irradianceNode(coefficients, vec3(...n)) as unknown as Expr, [...evalIrradiance(sh, n)]);
+  }
+});
+
+for (const language of ["WGSL", "GLSL"] as const) test(`fittedMaterial builds a calibrated light in ${language}`, limit, async t => {
+  const { fittedMaterial, irradianceSH } = await import("../src/fitLight.ts");
+  const { shaderHarness } = await import("./shaderBuilder.mts");
+  const { build } = shaderHarness(language);
+  const probe = new THREE.CubeTexture(), geometry = new THREE.PlaneGeometry();
+  t.after(() => { probe.dispose(); geometry.dispose(); });
+  const sh = irradianceSH(cubeFaces(4, f => [0.1 * f, 0.2, 0.3, 1]), 4, [1, 1, 1]);
+  for (const prelit of [false, true]) {
+    const { material, setLight } = fittedMaterial({ color: [0.85, 0.85, 0.85], prelit, roughness: 0.9, metalness: 0,
+      trim: [1, 1, 1] }, { probe, sh, gain: 1.4 });
+    t.after(() => material.dispose());
+    setLight({ time: 0, cues: [{ kind: "night", weight: 0.3 }] });
+    const builder = build(new THREE.Mesh(geometry, material), new THREE.PerspectiveCamera());
+    const lookups = new Set<string>();
+    (builder as unknown as { getNodeProperties(n: unknown): { outputNode: { outputNode: {
+      traverse(fn: (n: InstanceType<typeof THREE.Node>) => void): void } } } }).getNodeProperties(material.colorNode)
+      .outputNode.outputNode.traverse(n => {
+        if (n instanceof THREE.CubeTextureNode) lookups.add((n.uvNode as { method?: string; name?: string }).method ?? (n.uvNode as { name?: string }).name!);
+      });
+    // Diffuse comes from the harmonics; the probe only gives reflections.
+    assert.deepEqual([...lookups], ["reflect"]);
+    assert.doesNotMatch(builder.fragmentShader, /NaN|undefined/);
+  }
+});
+
+// Shaders of slim-guide's fittedMaterial (bf73c02) for these options. A NodeMaterial's customProgramCacheKey
+// includes node ids, so two identical materials never share it: the generated program is what must not change.
+const SLIM_GUIDE_PROGRAMS = { WGSL: "7a601361e3c6ab599b6a4490e3dd9da2", GLSL: "c622b45e157d8523f8dc0811a9bb0df8" };
+for (const language of ["WGSL", "GLSL"] as const) test(`a probe without a calibration keeps slim-guide's fitted program in ${language}`, limit, async () => {
+  const { createHash } = await import("node:crypto");
+  const { fittedMaterial } = await import("../src/fitLight.ts");
+  const { shaderHarness } = await import("./shaderBuilder.mts");
+  const { build } = shaderHarness(language);
+  const color = [0.85, 0.85, 0.85], trim = [0.9, 0.86, 0.83];
+  const variants = [
+    { color, roughness: 0.9, metalness: 0, trim },
+    { color, roughness: 0.9, metalness: 0, trim, map: new THREE.Texture() },
+    { color, roughness: 0.5, metalness: 0.2, trim, prelit: true, emissive: [0.1, 0.05, 0] },
+    { color, roughness: 0.3, metalness: 0.7, trim, seeThrough: true, elementMask: true },
+  ];
+  const probe = new THREE.CubeTexture();
+  const hash = createHash("sha256");
+  for (const [k, o] of variants.entries()) {
+    const { material, setLight } = fittedMaterial(o, probe);
+    setLight({ time: 0, cues: k === 3 ? [{ kind: "snow", weight: 0.4, fog: 0.12 }, { kind: "night", weight: 0.3 }] : [] });
+    hash.update(build(new THREE.Mesh(new THREE.PlaneGeometry(), material), new THREE.PerspectiveCamera()).fragmentShader);
+    material.dispose();
+  }
+  assert.equal(hash.digest("hex").slice(0, 32), SLIM_GUIDE_PROGRAMS[language]);
+});
+
+test("a place sheet reads measured.white, and a sheet without it stays as before", limit, async () => {
+  const { readPlace } = await import("../src/place.ts");
+  const measured = { palette: ["#ffffff"], brightness: 0.5, kelvin: 5600, keyLight: null };
+  assert.deepEqual(readPlace({ name: "", measured }).measured, measured);
+  assert.equal(Object.hasOwn(readPlace({ name: "", measured }).measured!, "white"), false);
+  assert.equal(readPlace({ name: "", measured: { ...measured, white: null } }).measured!.white, null);
+  const white = { level: 0.83, at: [1.5, 0, -2], normal: [0, 1, 0] };
+  assert.deepEqual(readPlace({ name: "", measured: { ...measured, white } }).measured!.white, white);
+  for (const bad of [{ ...white, level: "high" }, { ...white, at: [1, 2] }, { ...white, normal: null }, 0.8]) {
+    assert.throws(() => readPlace({ name: "", measured: { ...measured, white: bad } }), { message: "src/place.json: invalid measured.white" });
+  }
+});
+
+const lightAt = (name: string, at: V3, power = 1, color = [1, 0, 0]) => ({ name, at, color, radius: 1, power: () => power });
+
+test("ten piece lights merge the two closest pairs into eight, keeping the order of the rest", limit, async () => {
+  const { budgetLights, lightsLine } = await import("../src/fitShade.ts");
+  // Ten meters apart along x, except b-c (0.5 m) and f-g (0.8 m).
+  const xs = { a: 0, b: 20, c: 20.5, d: 30, e: 40, f: 50, g: 50.8, h: 70, i: 80, j: 90 };
+  const ten = Object.entries(xs).map(([name, x]) => lightAt(name, [x, 1, 0], name === "c" ? 3 : 1, name === "c" ? [0, 0, 1] : [1, 0, 0]));
+  const result = budgetLights(ten);
+  assert.deepEqual(result.lights.map(l => l.name), ["a", "b+c", "d", "e", "f+g", "h", "i", "j"]);
+  assert.deepEqual(result.merged, [["b", "c"], ["f", "g"]]);
+  assert.equal(lightsLine(result), "lights: 8 (merged: b+c, f+g)");
+  const bc = result.lights[1];
+  assert.deepEqual(bc.at, [20.25, 1, 0]);
+  assert.equal(bc.radius, 1.25);
+  assert.equal(bc.power(0), 4);
+  assert.deepEqual(bc.colorAt!(0), [0.25, 0, 0.75]); // weighted by power
+  assert.ok(Math.abs(result.lights[4].radius - 1.4) < 1e-12);
+  for (const [out, input] of [[0, 0], [2, 3], [3, 4], [5, 7], [6, 8], [7, 9]]) assert.equal(result.lights[out], ten[input]);
+  // Deterministic, and the same pair wins in any input order.
+  assert.deepEqual(budgetLights(ten).lights.map(l => l.name), result.lights.map(l => l.name));
+  assert.deepEqual(budgetLights([...ten].reverse()).merged.map(g => [...g].sort()), [["f", "g"], ["b", "c"]]);
+  // Equal distances: the pair whose names come first merges.
+  const ties = [lightAt("q", [0, 0, 0]), lightAt("r", [1, 0, 0]), lightAt("m", [10, 0, 0]), lightAt("n", [11, 0, 0])];
+  assert.deepEqual(budgetLights(ties, 3).merged, [["m", "n"]]);
+  assert.deepEqual(budgetLights([...ties].reverse(), 3).merged, [["n", "m"]]);
+  // A merged light can merge again; the report names every piece in it.
+  const chain = budgetLights([lightAt("x", [0, 0, 0]), lightAt("y", [0.2, 0, 0]), lightAt("z", [0.5, 0, 0])], 1);
+  assert.deepEqual([chain.lights.length, chain.merged], [1, [["x", "y", "z"]]]);
+  assert.equal(chain.lights[0].power(0), 3);
+  // Eight or fewer are returned unchanged.
+  const eight = ten.slice(0, 8);
+  const kept = budgetLights(eight);
+  assert.deepEqual([kept.lights.length, kept.merged, lightsLine(kept)], [8, [], undefined]);
+  kept.lights.forEach((l, i) => assert.equal(l, eight[i]));
+});
+
+test("a merged light follows its moving parts and the power of each at the frame's time", limit, async () => {
+  const { budgetLights } = await import("../src/fitShade.ts");
+  const moving = { ...lightAt("arrow", [0, 1, 0]), power: (t: number) => t, colorAt: (t: number) => [t, 1, 0] };
+  const still = lightAt("strip", [1, 1, 0], 2, [0, 0, 1]);
+  const [merged] = budgetLights([moving, still], 1).lights;
+  moving.at[1] = 3; // a builder's step moves its light
+  assert.deepEqual(merged.at, [0.5, 2, 0]);
+  assert.ok(Math.abs(merged.radius - (1 + Math.hypot(1, 2) / 2)) < 1e-12);
+  assert.equal(merged.power(2), 4);
+  assert.deepEqual(merged.colorAt!(2), [1, 0.5, 0.5]);
+  assert.deepEqual(merged.colorAt!(0), [0, 0, 1]);
+});
+
+test("setPieceLights uses a light's colorAt for the frame's time", limit, async () => {
+  const { setPieceLights } = await import("../src/fitShade.ts");
+  const e = {} as Engine;
+  const screen = { name: "screen", at: [0, 0, 0] as V3, color: [1, 1, 1], radius: 2, power: () => 2,
+    colorAt: (t: number) => [t, 0.5, 1 - t] };
+  for (const [t, expected] of [[0.25, [0.5, 1, 1.5]], [0.75, [1.5, 1, 0.5]]] as const) {
+    setPieceLights(e, [screen], t);
+    assert.deepEqual(e.pieceLights!.slots[0].radiance.value.toArray(), expected);
+  }
+  setPieceLights(e, [{ ...screen, colorAt: undefined }], 0.25);
+  assert.deepEqual(e.pieceLights!.slots[0].radiance.value.toArray(), [2, 2, 2]);
+});
+
+test("export-gfx finds the lights of lit designs where they will stand", limit, async () => {
+  const { lightSpots, world } = await import("../src/gfxPlan.ts");
+  const arrow = { kind: "arrow", name: "exit", t0: 0, at: { u: 1, v: 2, y: 1.4 }, ground: 0, target: { u: 3, v: 2 } } as const;
+  assert.deepEqual(lightSpots(arrow, "lightTube"), [{ name: "exit", at: world(1, 2, 1.4) }]);
+  assert.deepEqual(lightSpots(arrow, "foldedMetal"), []);
+});

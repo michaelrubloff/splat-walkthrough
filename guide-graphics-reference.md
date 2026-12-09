@@ -98,10 +98,18 @@ and `corporate` or `pristine` gives `pristine`. An item's `treat` list overrides
 Paint, arrows and alternate route designs use the fitting layer automatically. Set `GFX.fit` to `true` in
 `src/gfxItems.ts` to fit original designs too. Fitted pieces pick up local light and reflections, pass behind
 nearer splats and blur when they are out of focus. Nightfall and snow affect their light. The `lightTube` arrow
-and `lightStrip` paint are the two designs that light nearby splats. Once any piece is fitted, every piece in the film
+and `lightStrip` paint are the two designs that light nearby splats. A film draws at most 8 such lights: more merge,
+closest first, and `export-gfx.mts` and the render log name the merged pieces. Once any piece is fitted, every piece in the film
 goes through the fitting layer. Original pieces that used a stippled ground shadow lose it in that pass.
 Fitting needs Radix on WebGPU in Remotion or HyperFrames. PlayCanvas and earlier
 Spark projects can use the original six designs.
+
+When `src/place.json` has `measured.white`, fitted pieces take the probe's light scaled so that a 0.85 white there
+matches the scan's own whites, with open sky as bright as they are; a sheet without it keeps the earlier light (run
+`placesheet.py` again to add it). To check the calibration, render a still with `debug.whitePlate`
+(`{ "at": { "u", "v", "y" }, "normal": { "u", "v" } }`, without `normal` it lies flat): a matte white plate, 0.4 m
+square, drawn like a fitted piece, in a film with one. Beside the scan's whites (a tiled wall, a street marking) its
+luminance should be within 15 % of theirs.
 
 For paint, run `python -I tools/roadsurface.py U0,V0 U1,V1 --name <item>` along the measured strip.
 Import `src/generated/paint_<item>.json` as the item's `ground`. Confirm any low-confidence detected hole
@@ -124,8 +132,10 @@ and character. It has two parts: `measured` (from the scan itself) and the descr
 
 - **Measured part:** run `python -I tools/placesheet.py [--place <name|index>]` from the project folder. It reads the
   opaque splats and writes `measured` into `src/place.json` (`palette` of six `#rrggbb` colors most common first,
-  `brightness` 0..1, gray-world `kelvin` rounded to 100, and `keyLight` as a unit `[x, y, z]` vector rounded to 0.01 or
-  `null` when up-facing and side-facing splats do not differ clearly in brightness), keeping every other field. If
+  `brightness` 0..1, gray-world `kelvin` rounded to 100, `keyLight` as a unit `[x, y, z]` vector rounded to 0.01 or
+  `null` when up-facing and side-facing splats do not differ clearly in brightness, and `white`: the median luminance
+  `level` of the brightest 2 % of low-saturation splats on dense flat patches, with that patch's center `at` and
+  `normal`, or `null` when there is none), keeping every other field. If
   `src/place.json` is missing, it creates `{ "name": "", "measured": { ... } }`.
 - **Survey stills:** `src/generated/survey.json` holds the survey camera views written by `tools/mkviews.py` (for
   example `python -I tools/mkviews.py uvpano <U,V>` for 8 views), not image files. Produce the stills before launching

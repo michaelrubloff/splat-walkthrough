@@ -10,6 +10,12 @@ export type PlaceSheet = {
     brightness: number;
     kelvin: number;
     keyLight: [number, number, number] | null;
+    /**
+     * The scan's whites (tools/placesheet.py): the median luminance of the brightest 2 % of low-saturation splats
+     * in dense flat patches, and that patch's center and normal in the world. null: no such patch. Absent: an
+     * older sheet.
+     */
+    white?: { level: number; at: [number, number, number]; normal: [number, number, number] } | null;
   } | null;
 };
 
@@ -43,11 +49,18 @@ export function readPlace(raw: unknown): PlaceSheet {
   }
   if (raw.measured === null) return place;
   if (!isRecord(raw.measured)) invalid("measured");
-  const { palette, brightness, kelvin, keyLight } = raw.measured;
+  const { palette, brightness, kelvin, keyLight, white } = raw.measured;
   if (!strings(palette)) invalid("measured.palette");
   if (!finite(brightness)) invalid("measured.brightness");
   if (!finite(kelvin)) invalid("measured.kelvin");
   if (keyLight !== null && !direction(keyLight)) invalid("measured.keyLight");
   place.measured = { palette, brightness, kelvin, keyLight };
+  if (white === null) place.measured.white = null;
+  else if (white !== undefined) {
+    if (!isRecord(white) || !finite(white.level) || !direction(white.at) || !direction(white.normal)) {
+      invalid("measured.white");
+    }
+    place.measured.white = { level: white.level, at: white.at, normal: white.normal };
+  }
   return place;
 }

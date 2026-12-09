@@ -66,6 +66,18 @@ class GraphicsReportTests(unittest.TestCase):
         self.assertIn("unknown theme words: evening", good.stderr)
         self.assertEqual(good.stderr.count("evening"), 1)
 
+    def test_export_names_the_lights_merged_to_keep_a_film_at_eight(self):
+        arrows = ", ".join(f'{{ kind: "arrow", name: "lit-{i + 1}", design: "lightTube", t0: 0, '
+                           f'at: {{u: {u}, v: 0, y: 1.5}}, ground: 0, target: {{u: {u}, v: 2}} }}'
+                           for i, u in enumerate([0, 3, 3.4, 6, 9, 12, 15, 18, 21]))
+        run = self.export_items(f"[{arrows}]")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("\nlights: 8 (merged: lit-2+lit-3)\n", run.stdout)
+        few = self.export_items('[{ kind: "arrow", name: "lit", design: "lightTube", t0: 0, '
+                                'at: {u: 0, v: 0, y: 1.5}, ground: 0, target: {u: 0, v: 2} }]')
+        self.assertEqual(few.returncode, 0, few.stderr)
+        self.assertNotIn("lights:", few.stdout)
+
     def test_export_records_the_moving_face_for_each_visible_settled_arrow_frame(self):
         run = self.export_items('[{ kind: "arrow", name: "marker", t0: 0, at: {u: 5, v: 0, y: 1.5}, '
                                 'ground: 0, target: {u: 5, v: 2}, size: 0.8 }]')

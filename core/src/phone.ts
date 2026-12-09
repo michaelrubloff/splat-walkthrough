@@ -13,7 +13,7 @@ import { createBloom, createSkyQuad, type Sky } from "./glow.tsl.ts";
 import { createFx, spillOnCapture, type Fx, type FxModeSet } from "./fxlib.ts";
 import type { PieceLightState } from "./fitShade.ts";
 import type { PaintSeat } from "./kinds/paintSeat.ts";
-import type { V3 } from "./gfxPlan.ts";
+import type { P3, UV, V3 } from "./gfxPlan.ts";
 import { createPortalFx, portalPasses, type PortalPass } from "./portalFx.ts";
 import { portalGlowStrength } from "./portalMath.ts";
 import type { Background } from "./room.ts";
@@ -29,6 +29,11 @@ export type Mode = "final" | "meter";
 export type EngineDebug = {
   /** Diagnostic light on a named fitted label. Its face emits color and lights the scan within radius meters. */
   pieceLight?: { name: string; color: V3; radius: number; power: number };
+  /**
+   * Calibration check: a matte fitted plate of albedo 0.85, 0.4 m square, centered at `at` and facing the room
+   * direction `normal` (flat on its back, facing up, without one). It needs a film with a fitted piece.
+   */
+  whitePlate?: { at: P3; normal?: UV };
   backend?: "webgl2";
   maxSh?: number; clear?: number; noDof?: boolean; minAlpha?: number;
   noGlow?: boolean; noFx?: boolean; sortBits?: 24 | 32;
@@ -120,6 +125,7 @@ export type Engine = {
   paintSeat?: PaintSeat;
   disposeGfxPieces?: () => void;
   debugPieceLight?: EngineDebug["pieceLight"];
+  debugWhitePlate?: EngineDebug["whitePlate"];
   passA: ReturnType<typeof createSensorPass>; passB: ReturnType<typeof createIspPass>;
   dof: ReturnType<typeof makeDof>; bgSky?: Sky; skyDay?: Sky; skyQuad?: ReturnType<typeof createSkyQuad>;
   portals?: { fx: ReturnType<typeof createPortalFx>; near: SplatView; far: SplatView; drop: ReturnType<typeof makeDof>["covModifier"] };
@@ -346,7 +352,7 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     return {
       renderer, gpu, scene, refCam, rtRef, rtA, cam, clear: debug?.clear ?? bgClear, noDof: debug?.noDof ?? false,
       layers, film, splats, passA, passB, dof, skyDay, bgSky, skyQuad, portals, effects, effectsGlow, glow, fit, release,
-      debugPieceLight: debug?.pieceLight,
+      debugPieceLight: debug?.pieceLight, debugWhitePlate: debug?.whitePlate,
     };
   } catch (error) {
     release();
@@ -374,7 +380,7 @@ const finish = (e: Engine) => {
 // supplied NDC. Radix tests the segment to the final splat center, so a footprint crossing
 // the rim is kept or dropped as a whole. A near-side foreground splat can cover the opening.
 async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = e.skyDay ?? e.bgSky, fs?: FilmState, fit?: FitLayer,
-  rawCapture = false) {
+  rawCapture = false, coverage = false) {
   const portals = e.portals;
   const passes: PortalPass[] = portals && fs ? portalPasses(e.film!, fs) : [{ place, cut: "none" }];
   camera.updateWorldMatrix(true, false);
@@ -389,9 +395,10 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
     renderer.autoClear = false;
     if (fit) fit.prepare(e);
     else {
-      renderer.setClearColor(new THREE.Color().setHex(e.clear, THREE.LinearSRGBColorSpace), 1);
+      // A coverage draw leaves the target transparent where the scan is not, without the film's sky.
+      renderer.setClearColor(new THREE.Color().setHex(e.clear, THREE.LinearSRGBColorSpace), coverage ? 0 : 1);
       renderer.clear();
-      if (sky) e.skyQuad?.(camera, sky);
+      if (sky && !coverage) e.skyQuad?.(camera, sky);
     }
     for (const pass of passes) {
       const layer = e.layers[pass.place];
@@ -450,7 +457,8 @@ function drawInOrder(e: Engine, draw: () => Promise<void>): Promise<void> {
   return next;
 }
 
-export const drawPlace = (e: Engine, camera: THREE.Camera, place = 0, probe?: { target: THREE.CubeRenderTarget; face: number }) => {
+export const drawPlace = (e: Engine, camera: THREE.Camera, place = 0,
+  probe?: { target: THREE.CubeRenderTarget; face: number; coverage?: boolean }) => {
   const r = e.renderer;
   const target = probe?.target ?? r.getRenderTarget();
   const face = probe?.face ?? r.getActiveCubeFace();
@@ -473,7 +481,7 @@ export const drawPlace = (e: Engine, camera: THREE.Camera, place = 0, probe?: { 
       e.dof.apertureTan.value = 0;
       // The survey draws straight to the caller's target with the original raw-color projection.
       if (e.fit) e.splats.method = phoneProjection.name;
-      await drawSplats(e, camera, place, undefined, undefined, undefined, !!probe);
+      await drawSplats(e, camera, place, undefined, undefined, undefined, !!probe, !!probe?.coverage);
       await finish(e);
     } finally {
       if (e.fit) e.splats.method = fitName;

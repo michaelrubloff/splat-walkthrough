@@ -38,12 +38,14 @@ import {
   type V3,
 } from "./gfxPlan.ts";
 import { designOf, itemNeedsFit, itemSeed } from "./gfxDesign.ts";
-import { bakeProbe, fittedMaterial, type FitMaterialFactory } from "./fitLight.ts";
+import {
+  WHITE_ALBEDO, bakeLight, bakeProbe, fittedMaterial, type FitLight, type FitMaterialFactory,
+} from "./fitLight.ts";
 import { applyTreatments } from "./gfxTreat.ts";
 import type { SceneLight } from "./fxMath.ts";
 import { treatmentsFor } from "./themes.ts";
 import { setFitLayers } from "./fitLayer.ts";
-import { setPieceLights, type PieceLight } from "./fitShade.ts";
+import { budgetLights, lightsLine, setPieceLights, type PieceLight } from "./fitShade.ts";
 import { grain, matched, plate, soften, stipple, wear } from "./gfxLook.ts";
 import { makeTicker } from "./gfxTicker.ts";
 import { createRouteMaterial, makeRoute } from "./kinds/route.ts";
@@ -542,6 +544,29 @@ const makeTitle = (x: Ctx, it: TitleItem): Built => {
   };
 };
 
+/**
+ * Debug calibration check (debug.whitePlate): a matte 0.85 white plate, 0.4 m square, through the fitted material
+ * path pieces take (the place's light and the film's trim, no theme treatments), to compare with the scan's whites.
+ */
+function makeWhitePlate(e: Engine, plate: NonNullable<Engine["debugWhitePlate"]>, light: THREE.CubeTexture | FitLight,
+  trim: number[]) {
+  const albedo = [WHITE_ALBEDO, WHITE_ALBEDO, WHITE_ALBEDO];
+  const { material, setLight } = fittedMaterial({ color: albedo, roughness: 1, metalness: 0, trim }, light);
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.4, 0.4), material);
+  mesh.name = "debug white plate";
+  mesh.position.fromArray(world(plate.at.u, plate.at.v, plate.at.y));
+  if (plate.normal) {
+    const [x, z] = roomToWorld(plate.normal.u, plate.normal.v), [x0, z0] = roomToWorld(0, 0);
+    mesh.lookAt(mesh.position.clone().add(new THREE.Vector3(x - x0, 0, z - z0)));
+  } else mesh.rotation.x = -Math.PI / 2;
+  e.scene.add(mesh);
+  return { mesh, setLight, dispose: () => {
+    mesh.removeFromParent();
+    mesh.geometry.dispose();
+    material.dispose();
+  } };
+}
+
 // ------------------------------------------------------------------------------------------------- all of them
 export type Gfx = { update: (t: number) => void; setVisible: (v: boolean) => void; objects: THREE.Object3D[] };
 
@@ -631,8 +656,15 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   const lights: ((l: SceneLight) => void)[] = [];
   let on = true;
   const pieceLights: PieceLight[] = [];
+  let budgeted: PieceLight[] = [];
   const trim = cfg.light.wb.map(v => v * cfg.light.exposure);
-  const probes: (THREE.CubeTexture | undefined)[] = [];
+  // A sheet measured with its whites calibrates the fitted light; without them every probe bakes as on slim-guide.
+  const white = cfg.place?.measured?.white ?? undefined;
+  const bake = (at: V3) => white ? bakeLight(e, at, 0, white) : bakeProbe(e, at, 0);
+  const probes: (THREE.CubeTexture | FitLight | undefined)[] = [];
+  const plate = e.debugWhitePlate;
+  if (plate && !e.fit) throw new Error("debug.whitePlate needs the fitting layer: a film with a fitted piece");
+  let whitePlate: ReturnType<typeof makeWhitePlate> | undefined;
   let seat: Engine["paintSeat"];
   const built: { it: GfxItem; b: Built }[] = [];
   function buildItem(it: GfxItem, i: number): Built {
@@ -666,25 +698,36 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   }
   let existing: Set<THREE.Object3D> | undefined;
   try {
-    for (const it of cfg.items) {
-      probes.push(e.fit && itemNeedsFit(cfg, it) ? await bakeProbe(e, settledCenter(it), 0) : undefined);
-    }
+    for (const it of cfg.items) probes.push(e.fit && itemNeedsFit(cfg, it) ? await bake(settledCenter(it)) : undefined);
+    const plateLight = plate && await bake(world(plate.at.u, plate.at.v, plate.at.y));
+    if (plateLight) probes.push(plateLight);
     // Builders add roots synchronously. A failed build can be retried on the same engine.
     existing = new Set(e.scene.children);
     for (const [i, it] of cfg.items.entries()) built.push({ it, b: buildItem(it, i) });
+    if (plate && plateLight) {
+      whitePlate = makeWhitePlate(e, plate, plateLight, trim);
+      lights.push(whitePlate.setLight);
+    }
     for (const { b } of built) if (b.lights) pieceLights.push(...b.lights.map(l => ({ ...l, power: (t: number) => (on ? l.power(t) : 0) })));
     if (e.fit) {
       const ground = cfg.items.filter((it): it is PaintItem | RouteItem =>
         it.kind === "paint" || (it.kind === "route" && itemNeedsFit(cfg, it)));
       seat = createPaintSeat(ground, e.film?.places);
-      setPieceLights(e, pieceLights, 0);
+      // More lights than a film can draw merge, closest first, and the render log names them.
+      const budget = budgetLights(pieceLights);
+      budgeted = budget.lights;
+      const line = lightsLine(budget);
+      if (line) console.log(`gfx-${line}`);
+      setPieceLights(e, budgeted, 0);
       e.fitKeyLight = cfg.place?.measured?.keyLight;
     }
   } catch (error) {
     seat?.dispose();
+    whitePlate?.dispose();
     for (const { b } of built) b.dispose?.();
     if (existing) for (const child of [...e.scene.children]) if (!existing.has(child)) child.removeFromParent();
-    for (const target of e.probeTargets ?? []) if (probes.includes(target.texture)) {
+    const textures = probes.map(light => light && "sh" in light ? light.probe : light);
+    for (const target of e.probeTargets ?? []) if (textures.includes(target.texture)) {
       e.probeTargets!.delete(target);
       target.dispose();
     }
@@ -692,10 +735,16 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   }
   // one line per item in the render log: the text's measured size (scripts/export-gfx.mts estimates it)
   for (const { b } of built) console.log(`gfx-metrics ${b.metrics}`);
+  const gain = probes.find((light): light is FitLight => !!light && "sh" in light)?.gain;
+  if (white && gain !== undefined) {
+    console.log(`gfx-light calibrated: white level ${white.level}, gain ${gain.toFixed(3)}`);
+  }
   const objects = built.flatMap(({ b }) => b.objects);
+  if (whitePlate) objects.push(whitePlate.mesh);
   if (e.fit) setFitLayers(e, objects);
   e.disposeGfxPieces?.();
   const disposers = built.flatMap(({ b }) => b.dispose ? [b.dispose] : []);
+  if (whitePlate) disposers.push(whitePlate.dispose);
   e.disposeGfxPieces = disposers.length ? () => { for (const dispose of disposers) dispose(); } : undefined;
   e.paintSeat?.dispose();
   e.paintSeat = seat;
@@ -718,7 +767,8 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
         for (const o of b.objects) o.visible = show;
         if (show) b.step(t - it.t0);
       }
-      if (pieceLights.length) setPieceLights(e, pieceLights, t);
+      if (whitePlate) whitePlate.mesh.visible = on;
+      if (budgeted.length) setPieceLights(e, budgeted, t);
     },
   };
 };

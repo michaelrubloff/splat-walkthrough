@@ -12,7 +12,8 @@ import { GFX } from "../src/gfxItems.ts";
 import "../src/kinds/designs.ts";
 import { designOf } from "../src/gfxDesign.ts";
 import { treatmentsFor } from "../src/themes.ts";
-import { faceOf, paintGroundAt, paintLayout, settled, world, type V3 } from "../src/gfxPlan.ts";
+import { faceOf, lightSpots, paintGroundAt, paintLayout, settled, world, type V3 } from "../src/gfxPlan.ts";
+import { budgetLights, lightsLine } from "../src/lightBudget.ts";
 import { arrowFaceAt } from "../src/kinds/arrowMotion.ts";
 import { inFrame, projectPoint, resolveGfx, type FilmCam } from "../src/gfxResolve.ts";
 
@@ -126,5 +127,9 @@ for (const it of resolved.items) {
     dist: dist.map((d) => (Number.isFinite(d) ? +d.toFixed(3) : null)),
   });
 }
+// A film draws at most 8 piece lights: more merge, closest first (budgetLights), as the render does.
+const lights = lightsLine(budgetLights(resolved.items.flatMap(it => lightSpots(it, designOf(it).id))
+  .map(spot => ({ ...spot, color: [1, 1, 1], radius: 1, power: () => 1 }))));
+if (lights) console.log(`\n${lights}`);
 writeFileSync("tools/out/gfx_projection.json", JSON.stringify({ fps: FPS, frames: N, cam: poses.map((p) => p.pos.map((v) => +v.toFixed(4))), items: report }));
 console.log("\nwrote tools/out/gfx_projection.json (next: python -I tools/gfxcover.py)");
