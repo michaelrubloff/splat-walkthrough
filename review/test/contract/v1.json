@@ -803,7 +803,13 @@
               ]
             }
           }
-        }
+        },
+        "still": {
+          "$any": "the JPEG at the request's time as {jpeg, t} (jpeg is base64), or {error} when no page is open or it did not answer; the take itself still succeeded"
+        },
+        "$optional": [
+          "still"
+        ]
       },
       "also": [
         {
@@ -1487,6 +1493,136 @@
           "when": "another change is being saved",
           "answer": {
             "error": "Busy: another change is being saved. Try again in a moment."
+          }
+        }
+      ]
+    },
+    "GET /api/v1/agent": {
+      "request": null,
+      "status": 200,
+      "answer": {
+        "connected": true,
+        "push": false
+      },
+      "errors": []
+    },
+    "POST /api/v1/agent/checkin": {
+      "request": {
+        "caller": "agent-1",
+        "push": false
+      },
+      "status": 200,
+      "answer": {
+        "caller": "agent-1"
+      },
+      "errors": [
+        {
+          "status": 400,
+          "when": "push is missing or not true/false, or caller is empty",
+          "answer": {
+            "error": "Send {\"push\": true or false, \"caller\": \"<your caller id>\"}; leave caller out on the first check-in."
+          }
+        }
+      ]
+    },
+    "POST /api/v1/seek": {
+      "request": {
+        "t": 12.5,
+        "highlight": {
+          "list": "EFFECTS",
+          "index": 0
+        }
+      },
+      "status": 200,
+      "answer": {
+        "ok": true
+      },
+      "errors": [
+        {
+          "status": 400,
+          "when": "t is missing or not a time in seconds",
+          "answer": {
+            "error": "t must be a time in seconds, 0 or more: {\"t\": 12.5}."
+          }
+        },
+        {
+          "status": 400,
+          "when": "highlight is not an entry or a draft",
+          "answer": {
+            "error": "highlight must be an entry such as {\"list\": \"EFFECTS\", \"index\": 0}, a graphic {\"list\": \"GFX\", \"index\": 0, \"name\": \"<name>\"} or {\"draftId\": 1}."
+          }
+        }
+      ]
+    },
+    "POST /api/v1/still": {
+      "request": {
+        "t": 2
+      },
+      "status": 200,
+      "answer": {
+        "jpeg": "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=",
+        "t": 2
+      },
+      "errors": [
+        {
+          "status": 400,
+          "when": "t is not a time in seconds",
+          "answer": {
+            "error": "t must be a time in seconds, 0 or more, or left out for the playhead."
+          }
+        },
+        {
+          "status": 503,
+          "when": "no page is listening: the window must be open in a browser tab",
+          "answer": {
+            "error": "no page open: open the window in a browser"
+          }
+        },
+        {
+          "status": 503,
+          "when": "the page could not draw the frame",
+          "answer": {
+            "error": "the preview is not ready yet"
+          }
+        },
+        {
+          "status": 504,
+          "when": "the page did not answer within 15 seconds",
+          "answer": {
+            "error": "the page did not answer in time: check the window is open and visible, then try again"
+          }
+        }
+      ]
+    },
+    "POST /api/v1/still/:id": {
+      "request": {
+        "jpeg": "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=",
+        "t": 2
+      },
+      "status": 200,
+      "answer": {
+        "ok": true
+      },
+      "errors": [
+        {
+          "status": 400,
+          "when": "the id is not like s3",
+          "answer": {
+            "error": "Still ids look like s3; the page gets one in the still event."
+          }
+        },
+        {
+          "status": 400,
+          "when": "the body is neither a JPEG with t nor an error",
+          "answer": {
+            "error": "Send {\"jpeg\": \"<base64 JPEG>\", \"t\": <seconds>} or {\"error\": \"<why not>\"}."
+          }
+        },
+        {
+          "status": 404,
+          "when": "no such still is waiting (it timed out, or was never asked)",
+          "answer": {
+            "error": "no still s9 is waiting; it may have timed out. Ask for a new still."
           }
         }
       ]

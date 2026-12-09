@@ -3,7 +3,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, watch, type FSWatcher
 import { basename, join, relative, resolve, sep } from "node:path";
 import type { PageBuild } from "./build.mts";
 import type { FilmDoc } from "./film-types.ts";
-import type { JsonValue } from "./filmEdit-types.ts";
+import type { EntryRef, JsonValue } from "./filmEdit-types.ts";
 import { coveredPath, openHistory, outsideLabel } from "./history.mts";
 import type { RenderState } from "./render-types.ts";
 
@@ -13,6 +13,9 @@ export type ChangeEvent =
   | { type: "notes" }
   | { type: "requests" }
   | { type: "history" }
+  | { type: "agent" }
+  | { type: "seek"; t: number; highlight?: EntryRef | { draftId: number } }
+  | { type: "still"; id: string; t: number | null }
   | { type: "render"; state: RenderState };
 
 export type ExportCommandSpec = {

@@ -67,6 +67,8 @@ export type View = {
   isBusy?: () => boolean;
   idle?: () => Promise<void>;
   canvasPng: () => Promise<string>;
+  /** The canvas as a JPEG data URL (for stills sent to the agent). */
+  canvasJpeg: () => Promise<string>;
   bench: (frames: number[], mode: Mode) => Promise<BenchResult>;
   canvasThumbJpeg: (targetWidth?: number) => Promise<string>;
   sortsPerSecond: () => number;
@@ -291,6 +293,9 @@ const createRadixView = async (
       enqueueOp(async () => {
         return engine.renderer.domElement.toDataURL("image/png");
       }),
+
+    canvasJpeg: (): Promise<string> =>
+      enqueueOp(async () => engine.renderer.domElement.toDataURL("image/jpeg", 0.85)),
 
     bench: (frames: number[], mode: Mode): Promise<BenchResult> =>
       enqueueOp(async () => {
@@ -533,6 +538,9 @@ const createSparkView = async (
 
     canvasPng: (): Promise<string> =>
       enqueue(async () => engine.renderer.domElement.toDataURL("image/png")),
+
+    canvasJpeg: (): Promise<string> =>
+      enqueue(async () => engine.renderer.domElement.toDataURL("image/jpeg", 0.85)),
 
     bench: (frames: number[], mode: Mode): Promise<BenchResult> =>
       enqueue(async () => {

@@ -6,10 +6,10 @@ import { request as httpRequest } from "node:http";
 import { test, type TestContext } from "node:test";
 import { deleteDraft } from "../src/drafts.mts";
 import { fileVersion } from "../src/filmEdit.mts";
-import { startServer } from "../src/server.mts";
+import { startServer, type ServerOptions } from "../src/server.mts";
 import { stateFilePath, writeState } from "../src/stateFile.mts";
 import { checkShape } from "./contractShape.mts";
-import { RADIX_FIXTURE, directorFixture, ensureTempNodeModules, removeTempProject, tempProject } from "./helpers.mts";
+import { FAKE_JPEG_BASE64, RADIX_FIXTURE, directorFixture, ensureTempNodeModules, fakePageClient, removeTempProject, tempProject } from "./helpers.mts";
 
 const T = { timeout: 90_000 };
 const blocking = "src/blocking.ts";
@@ -19,14 +19,14 @@ const contract = JSON.parse(readFileSync(join(import.meta.dirname, "contract", "
 
 type Running = { dir: string; url: string; close: () => Promise<void> };
 
-async function start(t: TestContext): Promise<Running> {
+async function start(t: TestContext, extra: Partial<ServerOptions> = {}): Promise<Running> {
   const dir = await directorFixture();
   let server: Awaited<ReturnType<typeof startServer>> | undefined;
   t.after(async () => {
     await server?.close();
     removeTempProject(dir);
   });
-  server = await startServer({ projectDir: dir, res: "preview", open: false });
+  server = await startServer({ projectDir: dir, res: "preview", open: false, ...extra });
   return { dir, url: server.url, close: server.close };
 }
 
@@ -634,15 +634,6 @@ test("a project whose engine has no resolve takes any effect draft (it shows a m
   assert.deepEqual(await runDraftCheck(dir, { kind: "zzz" }), { ok: true });
 });
 
-test("every error documented for the request routes in v1.json was seen on a real answer", T, () => {
-  // every new error sample in v1.json was matched by a real answer
-  const listed = Object.entries(contract.routes)
-    .filter(([key]) => /requests|drafts/.test(key))
-    .flatMap(([key, r]) => r.errors.map((e) => `${key} ${e.status}`));
-  assert.ok(listed.length >= 20);
-  assert.deepEqual(listed.filter((k) => !exercised.has(k)), [], "every documented error was seen");
-});
-
 test("a close with no film change: undo reopens the request, a retried undo is answered, and a second undo never closes it again", T, async (t) => {
   const w = await start(t);
   await create(w);
@@ -740,4 +731,159 @@ test("undoing the agent step of a deleted draft whose close changed a film file 
   assert.match(undone.body.note, /Request d1 was deleted/);
   assert.equal(readFileSync(path, "utf8"), original);
   assert.deepEqual((await call(w.url + R, "GET")).body.requests, []);
+});
+
+// ---- Task 11: the window answers the agent ----------------------------------------------------------------------
+
+const fakePage = (t: TestContext, url: string, opts?: { answer?: boolean }) => {
+  const page = fakePageClient(url, opts);
+  t.after(() => page.close());
+  return page;
+};
+const waitFor = async (what: string, ok: () => boolean) => {
+  const end = Date.now() + 5000;
+  while (!ok()) {
+    assert.ok(Date.now() < end, `timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+};
+
+test("a still with no page open is a 503 line within a second; the take still succeeds with the error in `still`", T, async (t) => {
+  const w = await start(t);
+  const began = Date.now();
+  const none = await expectRoute(w, "POST /api/v1/still", "POST", "/api/v1/still", { t: 1 }, 503);
+  assert.ok(Date.now() - began < 1000, "answered at once");
+  assert.match(none.error, /no page open/);
+  await create(w);
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
+  const taken = await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "a" }, 200);
+  assert.equal(taken.request.stage, "taken");
+  assert.equal(taken.still.error, none.error);
+});
+
+test("with a page open a still returns the page's JPEG at the asked time; asking twice is fine", T, async (t) => {
+  const w = await start(t);
+  const page = fakePage(t, w.url);
+  await page.ready;
+  shape("POST /api/v1/still", "request", { t: 2 });
+  const first = await expectRoute(w, "POST /api/v1/still", "POST", "/api/v1/still", { t: 2.5 }, 200);
+  assert.equal(first.jpeg, FAKE_JPEG_BASE64);
+  assert.equal(first.t, 2.5);
+  const bytes = Buffer.from(first.jpeg, "base64");
+  assert.deepEqual([...bytes.subarray(0, 2)], [0xff, 0xd8], "a JPEG");
+  const playhead = await expectRoute(w, "POST /api/v1/still", "POST", "/api/v1/still", {}, 200);
+  assert.equal(playhead.t, 0);
+  assert.equal((await expectRoute(w, "POST /api/v1/still", "POST", "/api/v1/still", { t: 2.5 }, 200)).jpeg, first.jpeg);
+  const asked = page.events.filter((e) => e.type === "still");
+  assert.equal(asked.length, 3);
+  assert.equal(asked[0].t, 2.5);
+  assert.equal(asked[1].t, null, "no t means the playhead");
+  assert.equal(new Set(asked.map((e) => e.id)).size, 3, "every ask has its own id");
+  await expectRoute(w, "POST /api/v1/still", "POST", "/api/v1/still", { t: -1 }, 400);
+});
+
+test("take carries a still taken at the request's time", T, async (t) => {
+  const w = await start(t);
+  const page = fakePage(t, w.url);
+  await page.ready;
+  await create(w, { t: 3.25, frame: 195 });
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
+  const taken = await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "a" }, 200);
+  assert.equal(taken.still.jpeg, FAKE_JPEG_BASE64);
+  assert.equal(taken.still.t, 3.25);
+  const nothing = await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "b" }, 200);
+  assert.equal(nothing.none, true);
+  assert.equal("still" in nothing, false, "nothing taken, nothing to show");
+});
+
+test("a page that never answers is a 504 after the timeout; the page's own error comes back as a 503 line; late answers are 404", T, async (t) => {
+  const w = await start(t, { agentLink: { stillTimeoutMs: 300 } });
+  const page = fakePage(t, w.url, { answer: false });
+  await page.ready;
+  const late = await expectRoute(w, "POST /api/v1/still", "POST", "/api/v1/still", { t: 1 }, 504);
+  assert.match(late.error, /did not answer in time/);
+  const id = page.events.find((e) => e.type === "still")!.id as string;
+  const after = await call(w.url + `/api/v1/still/${id}`, "POST", { jpeg: FAKE_JPEG_BASE64, t: 1 });
+  assert.equal(after.status, 404, "a still that timed out is gone");
+  // the page says why it cannot
+  const pending = call(w.url + "/api/v1/still", "POST", { t: 1 });
+  await waitFor("the second ask", () => page.events.filter((e) => e.type === "still").length === 2);
+  const second = page.events.filter((e) => e.type === "still")[1].id as string;
+  const err = await call(w.url + `/api/v1/still/${second}`, "POST", { error: "the preview is not ready yet" });
+  assert.equal(err.status, 200);
+  const got = await pending;
+  assert.equal(got.status, 503);
+  assert.equal(got.body.error, "the preview is not ready yet");
+  // a repeated answer is fine
+  const again = await call(w.url + `/api/v1/still/${second}`, "POST", { error: "the preview is not ready yet" });
+  assert.equal(again.status, 200);
+});
+
+test("POST /still/:id checks its id and body, and an unknown id is a 404 line", T, async (t) => {
+  const w = await start(t);
+  const ok = { jpeg: FAKE_JPEG_BASE64, t: 1 };
+  shape("POST /api/v1/still/:id", "request", ok);
+  await expectRoute(w, "POST /api/v1/still/:id", "POST", "/api/v1/still/zz", ok, 400);
+  await expectRoute(w, "POST /api/v1/still/:id", "POST", "/api/v1/still/s9", { jpeg: "not a jpeg", t: 1 }, 400);
+  await expectRoute(w, "POST /api/v1/still/:id", "POST", "/api/v1/still/s9", { jpeg: FAKE_JPEG_BASE64 }, 400);
+  await expectRoute(w, "POST /api/v1/still/:id", "POST", "/api/v1/still/s9", ok, 404);
+  assert.equal((await call(w.url + "/api/v1/still/s9", "GET")).status, 405);
+  const answered = await call(w.url + "/api/v1/still/s9", "POST", ok);
+  const entry = contract.routes["POST /api/v1/still/:id"] as unknown as { answer: unknown };
+  assert.ok(answered.status === 404 && entry.answer, "documented");
+});
+
+test("check-in: connected for 45 s after the last one, then not; push follows the latest check-in", T, async (t) => {
+  let now = 1_000_000;
+  const w = await start(t, { agentLink: { now: () => now } });
+  const page = fakePage(t, w.url);
+  await page.ready;
+  const agent = () => call(w.url + "/api/v1/agent", "GET").then((r) => r.body as { connected: boolean; push: boolean });
+  assert.deepEqual(await agent(), { connected: false, push: false });
+  shape("POST /api/v1/agent/checkin", "request", { caller: "agent-1", push: true });
+  const first = await expectRoute(w, "POST /api/v1/agent/checkin", "POST", "/api/v1/agent/checkin", { push: true }, 200);
+  assert.match(first.caller, /^\S+$/, "a new id when none was given");
+  assert.deepEqual(await agent(), { connected: true, push: true });
+  assert.ok(page.events.some((e) => e.type === "agent"), "the page is told when the connection changes");
+  now += 44_000;
+  assert.equal((await agent()).connected, true, "still connected at 44 s");
+  const again = await expectRoute(w, "POST /api/v1/agent/checkin", "POST", "/api/v1/agent/checkin", { caller: first.caller, push: false }, 200);
+  assert.equal(again.caller, first.caller, "the id sent is the id kept");
+  assert.deepEqual(await agent(), { connected: true, push: false });
+  now += 44_000;
+  assert.equal((await agent()).connected, true, "45 s counts from the last check-in");
+  now += 2_000;
+  assert.deepEqual(await agent(), { connected: false, push: false });
+  await expectRoute(w, "POST /api/v1/agent/checkin", "POST", "/api/v1/agent/checkin", { caller: first.caller }, 400);
+  await expectRoute(w, "POST /api/v1/agent/checkin", "POST", "/api/v1/agent/checkin", { push: "yes" }, 400);
+});
+
+test("seek sends a seek event to the page, with the highlighted block when one is named", T, async (t) => {
+  const w = await start(t);
+  const page = fakePage(t, w.url);
+  await page.ready;
+  shape("POST /api/v1/seek", "request", { t: 12.5, highlight: { list: "EFFECTS", index: 0 } });
+  assert.deepEqual(await expectRoute(w, "POST /api/v1/seek", "POST", "/api/v1/seek", { t: 4 }, 200), { ok: true });
+  await expectRoute(w, "POST /api/v1/seek", "POST", "/api/v1/seek", { t: 5, highlight: { list: "EFFECTS", index: 1 } }, 200);
+  await expectRoute(w, "POST /api/v1/seek", "POST", "/api/v1/seek", { t: 6, highlight: { list: "GFX", index: 0, name: "ticker" } }, 200);
+  await expectRoute(w, "POST /api/v1/seek", "POST", "/api/v1/seek", { t: 7, highlight: { draftId: 3 } }, 200);
+  await waitFor("four seek events", () => page.events.filter((e) => e.type === "seek").length === 4);
+  assert.deepEqual(page.events.filter((e) => e.type === "seek"), [
+    { type: "seek", t: 4 },
+    { type: "seek", t: 5, highlight: { list: "EFFECTS", index: 1 } },
+    { type: "seek", t: 6, highlight: { list: "GFX", index: 0, name: "ticker" } },
+    { type: "seek", t: 7, highlight: { draftId: 3 } },
+  ]);
+  await expectRoute(w, "POST /api/v1/seek", "POST", "/api/v1/seek", {}, 400);
+  await expectRoute(w, "POST /api/v1/seek", "POST", "/api/v1/seek", { t: 1, highlight: { list: "NOPE", index: 0 } }, 400);
+  assert.equal(page.events.filter((e) => e.type === "seek").length, 4, "a refused seek sends nothing");
+});
+
+test("every error documented for the request routes in v1.json was seen on a real answer", T, () => {
+  // every new error sample in v1.json was matched by a real answer
+  const listed = Object.entries(contract.routes)
+    .filter(([key]) => /requests|drafts|agent|seek|still/.test(key))
+    .flatMap(([key, r]) => r.errors.map((e) => `${key} ${e.status}`));
+  assert.ok(listed.length >= 20);
+  assert.deepEqual(listed.filter((k) => !exercised.has(k)), [], "every documented error was seen");
 });

@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  anyNotPickedUp,
+  connectionLine,
+  NOT_PICKED_UP_MS,
   parseAtLine,
   submitButtonState,
   undoButtonState,
@@ -127,4 +130,30 @@ test("undoButtonState shows the newest step label and disables when empty or bus
       disabled: true,
     },
   );
+});
+
+test("connectionLine says what the window can know, with the exact texts", { timeout: 5000 }, () => {
+  assert.equal(
+    connectionLine({ connected: true, push: true }, 3, false),
+    "● Agent connected · live push on — Submit sends straight to it",
+  );
+  assert.equal(
+    connectionLine({ connected: true, push: false }, 3, false),
+    '○ Agent connected — 3 drafts ready; Submit, then say "do my notes"',
+  );
+  assert.equal(connectionLine({ connected: false, push: false }, 3, false), "○ No agent connected — 3 drafts ready");
+  assert.equal(connectionLine({ connected: false, push: true }, 0, false), "○ No agent connected — 0 drafts ready");
+  assert.match(connectionLine({ connected: true, push: true }, 0, true), / · not picked up: say "do my notes"$/);
+});
+
+test("a submitted request waiting over 60 s adds 'not picked up'; taken or withdrawn ones are forgotten", { timeout: 5000 }, () => {
+  const seen = new Map<string, number>();
+  const sub = { id: "d1", status: "open", stage: "submitted" } as const;
+  assert.equal(anyNotPickedUp([sub], seen, 1_000), false, "first seen now");
+  assert.equal(anyNotPickedUp([sub], seen, 1_000 + NOT_PICKED_UP_MS), false, "exactly 60 s is not over");
+  assert.equal(anyNotPickedUp([sub], seen, 1_001 + NOT_PICKED_UP_MS), true);
+  assert.equal(anyNotPickedUp([{ ...sub, stage: "taken" }], seen, 200_000), false, "taken: picked up");
+  assert.equal(seen.size, 0);
+  assert.equal(anyNotPickedUp([sub], seen, 300_000), false, "submitted again: the clock starts over");
+  assert.equal(anyNotPickedUp([{ id: "d2", status: "open", stage: "draft" }], seen, 400_000), false, "a draft is not waiting");
 });

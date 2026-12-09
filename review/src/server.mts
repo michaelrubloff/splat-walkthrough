@@ -1,3 +1,4 @@
+import { createAgentLink, type AgentLinkOptions } from "./agentLink.mts";
 import { handleApiV1 } from "./apiV1.mts";
 import { loadDrafts } from "./drafts.mts";
 import { listRequests, reopen } from "./requests.mts";
@@ -51,6 +52,8 @@ export type ServerOptions = {
   exportCommand?: (projectDir: string) => ExportCommandSpec;
   renderDeps?: RenderRunnerDeps;
   pageBuild?: PageBuild;
+  /** Clock and timeouts of the agent link (tests make them fast). */
+  agentLink?: AgentLinkOptions;
 };
 
 const pageDir = resolve(import.meta.dirname, "page");
@@ -425,6 +428,7 @@ export const startServer = async (
   let boundPort = 0;
   let closed = false;
   const sseClients = new Set<ServerResponse>();
+  const agentLink = createAgentLink(o.agentLink);
 
   const broadcastEvent = (event: ChangeEvent): void => {
     const payload = `data: ${JSON.stringify(event)}\n\n`;
@@ -502,6 +506,9 @@ export const startServer = async (
           sendJson,
           readBody,
           oneLineError,
+          link: agentLink,
+          emit: broadcastEvent,
+          pages: () => sseClients.size,
         },
         req,
         res,
@@ -1113,6 +1120,7 @@ export const startServer = async (
     clearInterval(keepaliveTimer);
     removeState(root, { pid: windowState.pid, port: windowState.port });
     watcher.close();
+    agentLink.close();
     await renderRunner.close();
     for (const client of Array.from(sseClients)) {
       try {

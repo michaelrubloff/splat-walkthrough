@@ -31,6 +31,46 @@ export type UndoOutcome = {
   message?: string;
 };
 
+/** What the window knows of the agent: whether one checked in lately, and whether its live push is on. */
+export type AgentConnection = { connected: boolean; push: boolean };
+
+/** A submitted request not taken for this long shows "not picked up". */
+export const NOT_PICKED_UP_MS = 60_000;
+
+/**
+ * The connection line under the agent bar. `drafts` counts the drafts not yet submitted;
+ * `notPickedUp` adds the nudge for a submitted request nobody has taken.
+ */
+export const connectionLine = (c: AgentConnection, drafts: number, notPickedUp: boolean): string => {
+  const base = c.connected
+    ? c.push
+      ? "● Agent connected · live push on — Submit sends straight to it"
+      : `○ Agent connected — ${drafts} drafts ready; Submit, then say "do my notes"`
+    : `○ No agent connected — ${drafts} drafts ready`;
+  return notPickedUp ? `${base} · not picked up: say "do my notes"` : base;
+};
+
+/**
+ * Notes when each submitted request was first seen submitted (`firstSeen`, kept by the caller) and says whether
+ * one has waited over NOT_PICKED_UP_MS without being taken. Requests no longer submitted are forgotten.
+ */
+export const anyNotPickedUp = (
+  requests: readonly Pick<Request, "id" | "status" | "stage">[],
+  firstSeen: Map<string, number>,
+  now: number,
+): boolean => {
+  const waiting = new Set<string>();
+  for (const r of requests) if (r.status === "open" && r.stage === "submitted") waiting.add(r.id);
+  for (const id of Array.from(firstSeen.keys())) if (!waiting.has(id)) firstSeen.delete(id);
+  let late = false;
+  for (const id of waiting) {
+    const seen = firstSeen.get(id);
+    if (seen === undefined) firstSeen.set(id, now);
+    else if (now - seen > NOT_PICKED_UP_MS) late = true;
+  }
+  return late;
+};
+
 export type AgentBarOptions = {
   onAtLine: (raw: string) => Promise<void | "picking">;
   onSubmit: () => Promise<void>;
@@ -40,6 +80,8 @@ export type AgentBarOptions = {
 export type AgentBar = {
   connectionSlot: HTMLElement;
   setReady: (ready: boolean) => void;
+  /** Shows the agent's connection; call again (every few seconds) so a lapsed check-in and a late request show. */
+  setConnection: (c: AgentConnection, now?: number) => void;
   setRequests: (requests: Request[]) => void;
   setNewestStep: (step: HistoryStep | null) => void;
   setStatus: (msg: string | null, kind?: "ok" | "note" | "error") => void;
@@ -154,7 +196,7 @@ export const createAgentBar = (host: HTMLElement, o: AgentBarOptions): AgentBar 
   const root = document.createElement("div");
   root.className = "agent-bar-inner";
 
-  // Placeholder slot filled by Task 11 (connection status line)
+  // The connection line (what the window knows of the agent)
   const connectionSlot = document.createElement("div");
   connectionSlot.className = "agent-bar-connection";
   connectionSlot.dataset.slot = "connection";
@@ -196,6 +238,8 @@ export const createAgentBar = (host: HTMLElement, o: AgentBarOptions): AgentBar 
   host.appendChild(root);
 
   let ready = false;
+  let connection: AgentConnection = { connected: false, push: false };
+  const firstSeen = new Map<string, number>();
   let requests: Request[] = [];
   let newestStep: HistoryStep | null = null;
   let atBusy = false;
@@ -225,7 +269,16 @@ export const createAgentBar = (host: HTMLElement, o: AgentBarOptions): AgentBar 
     }
   };
 
+  const syncConnection = (now = Date.now()): void => {
+    const late = anyNotPickedUp(requests, firstSeen, now);
+    const line = connectionLine(connection, submitButtonState(requests).count, late);
+    connectionSlot.textContent = line;
+    connectionSlot.dataset.state = connection.connected ? "connected" : "none";
+    connectionSlot.dataset.late = late ? "true" : "false";
+  };
+
   const syncUi = (): void => {
+    syncConnection();
     atInput.disabled = !ready || atBusy;
     const sub = submitButtonState(requests);
     btnSubmit.textContent = sub.label;
@@ -323,6 +376,10 @@ export const createAgentBar = (host: HTMLElement, o: AgentBarOptions): AgentBar 
     setReady: (isReady: boolean): void => {
       ready = isReady;
       syncUi();
+    },
+    setConnection: (c: AgentConnection, now?: number): void => {
+      connection = c;
+      syncConnection(now);
     },
     setRequests: (nextRequests: Request[]): void => {
       requests = nextRequests.slice();
