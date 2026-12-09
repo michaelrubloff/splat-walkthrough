@@ -1,3 +1,4 @@
+import faulthandler
 import io
 import json
 import shutil
@@ -24,6 +25,8 @@ def tile(label, frame, gfx=True, **fields):
 
 class GfxStillsTests(unittest.TestCase):
     def setUp(self):
+        faulthandler.dump_traceback_later(30, exit=True)
+        self.addCleanup(faulthandler.cancel_dump_traceback_later)
         import gfxstills
         self.tool = gfxstills
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -42,7 +45,7 @@ class GfxStillsTests(unittest.TestCase):
 
     def test_expect_only_prints_expected_time_and_renders_nothing(self):
         tiles = [tile("one", 8), tile("same image", 8), tile("two", 3), tile("off", 8, False)]
-        for engine, seconds in (("hyperframes", 92), ("remotion", 69), ("playcanvas", 60)):
+        for engine, seconds in (("hyperframes", 42), ("remotion", 69), ("playcanvas", 60)):
             with self.subTest(engine=engine):
                 self.assertEqual(self.run_tool(engine, tiles, "--expect-only"), [f"expected {seconds} s"])
                 self.assertFalse(self.calls)
@@ -59,6 +62,15 @@ class GfxStillsTests(unittest.TestCase):
                                 cwd=self.root, check=True, capture_output=True, text=True, timeout=10)
         self.assertEqual(result.stdout.splitlines(), ["expected 33 s"])
         self.assertFalse((project_tools / "out").exists())
+
+    def test_one_project_light_pair_and_engine_timeout(self):
+        tiles = [tile("on", f, gfx, check="light") for f in (1, 2) for gfx in (True, False)]
+        with self.assertRaisesRegex(ValueError, "one light pair"):
+            self.tool.check_pairs(tiles)
+        with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("renderer", 900)) as child:
+            with self.assertRaisesRegex(ValueError, "15 minutes"):
+                self.tool.run(["renderer"], self.root)
+            self.assertEqual(child.call_args.kwargs["timeout"], 900)
 
     def test_sheet_lays_out_labeled_tiles_from_images(self):
         images = {}
@@ -196,7 +208,7 @@ class GfxStillsTests(unittest.TestCase):
         self.assertEqual(groups, [([92, 11], False), ([11], True)])
 
     def test_over_twelve_drops_draws_before_checks(self):
-        tiles = [tile("lane draws", 4), tile("lane as it draws", 5)]
+        tiles = [tile("halfway", 4, role="draws"), tile("animating", 5, role="draws")]
         tiles.extend(tile(f"piece {i} done", i + 10) for i in range(10))
         tiles.extend([tile("light on", 17, check="light"), tile("light off", 17, False, check="light")])
         lines = self.run_tool("playcanvas", tiles, renderer=self.pc_png)

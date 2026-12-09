@@ -195,7 +195,11 @@ export function parseArgs(argv: string[]): AddRequest {
     }
     if (!piece) throw new Error(`Start a piece with --note or --at before ${flag}`);
     switch (flag) {
-      case "--kind": piece.kind = arg; break;
+      case "--kind":
+        if (piece.kind) throw new Error("Give --kind only once per piece.");
+        if (!arg.trim()) throw new Error("--kind needs a graphic kind.");
+        piece.kind = arg;
+        break;
       case "--design": piece.design = arg; break;
       case "--text": (piece.text ??= []).push(arg); break;
       case "--glyph": (piece.glyphs ??= []).push(arg); break;

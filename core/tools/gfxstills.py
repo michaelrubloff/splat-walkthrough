@@ -1,7 +1,8 @@
 """Render selected walkthrough frames and write a labeled JPEG contact sheet.
 
 python -I tools/gfxstills.py --tiles <json> --out tools/out/gfx/sheet.jpg [--expect-only]
-Each tile has a label, a frame and a gfx boolean. Optional check (light, ground or selflit)
+Each tile has a label, a frame and a gfx boolean. The draws role marks disposable animation tiles.
+Optional check (light, ground or selflit)
 and piece identify comparison pairs. A box uses 1920x1080 pixel coordinates, with the
 right and bottom edges excluded.
 """
@@ -24,7 +25,7 @@ import ff
 
 
 # Seconds per launch and per distinct PNG, respectively.
-TIMING = {"hyperframes": (40, 4), "remotion": (30, 3), "playcanvas": (0, 20)}
+TIMING = {"hyperframes": (18, 2), "remotion": (30, 3), "playcanvas": (0, 20)}
 
 
 def select_tiles(tiles):
@@ -44,9 +45,8 @@ def select_tiles(tiles):
                     or not all(type(v) in (int, float) and math.isfinite(v) for v in box)
                     or box[0] > box[2] or box[1] > box[3]):
                 raise ValueError("box must be [x0, y0, x1, y1] in 1920x1080 pixels")
-    # The CLI supplies the display label for plain stills (e.g. "note1-arrow draws").
     excess = max(0, len(tiles) - 12)
-    draws = [i for i, t in enumerate(tiles) if "check" not in t and re.search(r"\bdraws\s*$", t["label"], re.I)]
+    draws = [i for i, t in enumerate(tiles) if "check" not in t and t.get("role") == "draws"]
     drop = set(draws[:excess])
     return [t for i, t in enumerate(tiles) if i not in drop]
 
@@ -60,6 +60,8 @@ def check_pairs(tiles):
             if t["gfx"] in pair:
                 raise ValueError(f"duplicate comparison tile for {key}")
             pair[t["gfx"]] = t
+    if sum(check == "light" for _, check, _ in pairs) > 1:
+        raise ValueError("only one light pair is allowed per run")
     for key, pair in pairs.items():
         if len(pair) != 2:
             raise ValueError(f"comparison needs both gfx states for {key}")
@@ -74,7 +76,9 @@ def run(cmd, root):
     # diagnostics if it failed, including when an adapter writes its error to stdout.
     try:
         subprocess.run(cmd, cwd=root, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       encoding="utf-8", errors="replace")
+                       encoding="utf-8", errors="replace", timeout=15 * 60)
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError(f"{Path(cmd[0]).name} exceeded the engine timeout of 15 minutes") from exc
     except subprocess.CalledProcessError as exc:
         raise ValueError(f"{Path(cmd[0]).name} exited {exc.returncode}\n{(exc.stdout or '')[-3000:]}") from exc
 

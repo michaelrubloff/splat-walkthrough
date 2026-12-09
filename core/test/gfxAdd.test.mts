@@ -76,6 +76,7 @@ test("nextTurn after the last waypoint becomes a point along the last heading", 
 });
 
 test("parseArgs groups flags by piece", timeout, () => {
+  assert.throws(() => parseArgs(["--at", "0,0", "--kind", "paint", "--kind", "arrow"]), /--kind/);
   const req = parseArgs("--note 1 --kind arrow --note 2 --kind route --design paintedLane --along-walk 6".split(" "));
   assert.deepEqual(req, {
     pieces: [{ note: 1, kind: "arrow" }, { note: 2, kind: "route", design: "paintedLane", alongWalk: 6 }],
@@ -248,10 +249,27 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   // Exercise the normal CLI and file lifecycle using the tools' stdout and JSON contracts.
   writeFileSync(join(root, "tools-fixture.cjs"), `
     const fs = require("node:fs");
-    require("node:child_process").execFileSync = (python, args) => {
-      if (python !== "fixture-python" || args[0] !== "-I") throw Error("Wrong Python invocation");
+    const cp = require("node:child_process");
+    const record = args => fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
+    cp.execFileSync = (python, args) => {
       const fixture = JSON.parse(fs.readFileSync("measure.json", "utf8"));
-      fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
+      record(args);
+      if (args[0] === "scripts/export-gfx.mts" || args[1] === "tools/gfxcover.py") {
+        const names = Object.keys(JSON.parse(fs.readFileSync("tools/out/gfx/pieces.json")));
+        const items = names.map(name => ({name, kind:name.split("-").pop(), f0:0, done:6, f1:20,
+          inFrame:Array(20).fill(1), ground:/-(route|paint)$/.test(name), rows:fixture.fail ? [[0.2,1]] : []}));
+        if (args[0] === "scripts/export-gfx.mts") {
+          if (python !== process.execPath) throw Error("Wrong Node invocation");
+          fs.writeFileSync("tools/out/gfx_projection.json", JSON.stringify({fps:30, frames:20, items}));
+          return items.map(it => it.kind + ' "' + it.name + '": draws 0.00-0.20 s\\n' +
+            (fixture.smallCaps ? "  capitals about 17-30 px on a 1920x1080 frame while it can be read   <-- under 18 px: move it"
+              : "  capitals about 28-30 px on a 1920x1080 frame while it can be read")).join("\\n");
+        }
+        if (JSON.stringify(args) !== JSON.stringify(["-I","tools/gfxcover.py","--json","tools/out/gfx_cover.json"])) throw Error("Wrong cover args");
+        fs.writeFileSync(args[3], JSON.stringify({fps:30, step:8, items}));
+        return "";
+      }
+      if (python !== "fixture-python" || args[0] !== "-I") throw Error("Wrong Python invocation");
       if (args[1] === "tools/vclear.py") return fixture.samples.map((g, i) =>
         "UV (" + args[2+i*2] + ", " + args[3+i*2] + ") r 0.35: 100 splats; ground " + g +
         " m; underside overhead 7.20 m; clear 2.90 m; opacity in the gap 0.0 (near 0 = nothing hangs between)"
@@ -270,6 +288,22 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
       fs.writeFileSync("src/generated/paint_" + name + ".json", JSON.stringify(grid));
       return "wrote src/generated/paint_" + name + ".json (1 KB): " + ns + "x" + nd + " at 0.1 m, " +
         "y=[+0.000..+0.000] m, holes=0, filled h:0 light:0";
+    };
+    cp.spawn = (python, args) => {
+      if (python !== "fixture-python" || args[0] !== "-I" || args[1] !== "tools/gfxstills.py" ||
+          args[2] !== "--tiles" || args[4] !== "--out" || args[5] !== "tools/out/gfx/sheet.jpg") throw Error("Wrong stills invocation");
+      record(args);
+      const tiles = JSON.parse(args[3]);
+      const lines = ["expected 44 s", "sheet tools/out/gfx/sheet.jpg (" + tiles.length + " tiles)"];
+      for (const t of tiles.filter(t => t.gfx && t.check)) {
+        if (t.check === "light") fs.writeFileSync("tools/out/gfx/light-checked.json", "{}");
+        else lines.push("changed " + t.label + " 42 px");
+        if (t.check === "ground") lines.push("warning: " + t.piece + " may not read (42 px changed)");
+      }
+      const child = new (require("node:events").EventEmitter)();
+      child.stdout = require("node:stream").Readable.from([lines.join("\\n")+"\\n"]);
+      child.stdout.on("end", () => setImmediate(() => child.emit("close", 0)));
+      return child;
     };
     require("node:module").syncBuiltinESMExports();`);
   write("measure.json", { edge: true, samples: ["-0.030", "-0.031", "-0.032"] });
@@ -293,7 +327,8 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   assert.match(fields.stdout, /glyphs.*left/);
   const dry = run(...args, "--dry-run");
   assert.equal(dry.status, 0, dry.stderr);
-  assert.match(dry.stdout, /token estimate/i);
+  assert.equal(dry.stdout.trimEnd().split("\n").at(-1),
+    "estimate: about 30k tokens per piece with a note; without a note expect about 45k (finding the spot); a new design is far more");
   assert.equal(existsSync(join(root, "calls.jsonl")), false);
   assert.equal(items(), before);
   assert.equal(existsSync(savedPath), false);
@@ -302,6 +337,20 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   assert.equal(at.status, 0, at.stderr);
   const projectModule = (file: string) => import(pathToFileURL(join(root, "src", file)).href);
   const [motion, track, room] = await Promise.all(["motion.ts", "track.ts", "room.ts"].map(projectModule));
+  const { measureFootprint } = await projectModule("gfxAddFootprint.ts");
+  const cam = { frames: 4, frameSize: [1920,1080], hFov: 90,
+    pose: (f: number) => ({ pos: [0, [2.2, 1, 2, 2.2][f], 0], quat: [0,0,0,1] }) };
+  const route = { kind: "route", from: {u:0,v:-4}, to: {u:0,v:-8}, lane:2, step:4, h:[0,0] };
+  const footprint = measureFootprint(route, cam, 1, 3, 1);
+  assert.deepEqual(footprint.box.map(Math.round), [720,660,1200,780]);
+  assert.ok(Math.abs(footprint.area - 86400) < 1e-6);
+  const crossing = measureFootprint({ ...route, from: {u:0,v:1}, to: {u:0,v:-4} }, cam, 1, 2, 1);
+  assert.deepEqual(crossing.box.map(Math.round), [420,780,1500,1080]);
+  assert.ok(Math.abs(crossing.area - 234000) < 0.01);
+  const flat = { origin:[0,-8], along:[1,0], across:[0,1], ns:2, nd:2, step:8,
+    hTop:[0,0,0,0], light:Array(12).fill(1), sun:[0,0,0,0] };
+  const paint = { kind:"paint", ground:flat, at:{u:0,v:-6}, along:{u:1,v:0}, glyphs:["left"], cap:2 };
+  assert.deepEqual(measureFootprint(paint, cam, 1, 2, 1).box.map(Math.round), [768,677,1152,732]);
   const { pos } = track.frameInputs(motion.FPS, motion, track.PHONE);
   const [u, v] = room.worldToRoom(pos[0], pos[2]);
   assert.ok(at.stdout.includes("faceToward: " + JSON.stringify({ u, v })));
@@ -313,6 +362,8 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   assert.match(batch.stdout, /lane: 0\.5/);
   assert.match(batch.stderr, /uncaptured along/);
   assert.match(batch.stderr, /shorter or moved/);
+  assert.equal(batch.stderr.trim().split(/\r?\n/).filter(s => /roadsurface reruns|uncaptured along/.test(s)).length, 1);
+  assert.match(batch.stderr, /roadsurface reruns: --half 0\.50.*--half 0\.45.*--half 0\.40/);
   assert.match(batch.stdout, /extended.*last heading/);
   const [clear, ...roads] = calls();
   assert.equal(clear[1], "tools/vclear.py");
@@ -337,8 +388,10 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   const upper = run("--note", "2", "--kind", "route", "--along-walk", "6", "--no-stills");
   assert.equal(upper.status, 0, upper.stderr);
   assert.match(upper.stdout, /walk floor at frame 75: 4\.30/);
+  assert.match(upper.stdout, /Ground footprint \d+ px²/);
+  assert.ok(upper.stdout.trim().split(/\r?\n/).length <= 6);
   // The slab is relative to the mapped 4.3 m floor at the anchor.
-  const mappedArgs = calls().at(-1)!;
+  const mappedArgs = calls().filter(a => a[1] === "tools/roadsurface.py").at(-1)!;
   const bounds = mappedArgs[mappedArgs.indexOf("--slab") + 1].split(",").map(Number);
   assert.ok(Math.abs(bounds[0] + 0.06) < 0.01 && Math.abs(bounds[1] - 0.08) < 0.01);
   const unmapped = run("--at", "300,300", "--kind", "title", "--text", "Hall", "--dry-run");
@@ -349,6 +402,12 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   assert.equal(existsSync(join(root, "src/generated/paint_at1-title.json")), false);
   const surfaceFile = join(root, "src/generated/paint_note2-route.json");
   const prior = readFileSync(surfaceFile, "utf8");
+  rmSync(surfaceFile);
+  const missingGrid = run("--set", "note2-route.lane=1.2", "--no-stills");
+  assert.equal(missingGrid.status, 1);
+  assert.match(missingGrid.stderr, /Missing ground import.*paint_note2-route\.json/);
+  assert.doesNotMatch(missingGrid.stderr, /ENOENT/);
+  writeFileSync(surfaceFile, prior);
   write("measure.json", { samples: ["+nan", "+nan", "+nan"], floor: 4.3, empty: true });
   const empty = run("--note", "2", "--kind", "route", "--to", "1,4", "--no-stills");
   assert.equal(empty.status, 1);
@@ -391,15 +450,54 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   assert.deepEqual(saved.anchor, { u: 3, v: -1 });
   assert.equal(saved.t0, pin.t);
   write("review/notes.json", { notes: [] });
+  write("measure.json", { fail: true });
+  const callsBeforeSet = calls().length;
   const set = run("--set", "note1-title.cap=1.2", "--stills-only");
-  assert.equal(set.status, 0, set.stderr);
+  assert.equal(set.status, 1, set.stderr);
+  assert.match(set.stdout, /FAIL — covered while read/);
   assert.match(items(), /cap: 1\.2/);
   assert.equal(JSON.parse(readFileSync(savedPath, "utf8"))["note1-title"].set.cap, 1.2);
   assert.doesNotMatch(set.stdout, /ground and underside|road surface|walk direction/);
+  assert.match(set.stdout, /expected 44 s[\s\S]*changed note2-route ground on 42 px · warning: note2-route may not read/);
+  assert.match(set.stdout.trimEnd(), /sheet tools\/out\/gfx\/sheet.jpg \(\d+ tiles\)$/);
+  const [exportCall, coverCall, sheetCall, ...other] = calls().slice(callsBeforeSet);
+  assert.deepEqual(exportCall, ["scripts/export-gfx.mts"]);
+  assert.deepEqual(coverCall, ["-I", "tools/gfxcover.py", "--json", "tools/out/gfx_cover.json"]);
+  assert.deepEqual(other, []);
+  const tiles: ReturnType<typeof import("../src/gfxAddReport.ts").buildTiles> = JSON.parse(sheetCall[3]);
+  assert.equal(tiles.filter(t => t.check === "light").length, 2);
+  assert.ok(tiles.some(t => t.piece === "note1-title" && t.role === "cover" && t.frame === 6));
+  const ground = tiles.filter(t => t.check === "ground");
+  assert.equal(ground.length, 2);
+  assert.ok(ground.every(t => t.frame === 6 && t.box?.length === 4 && t.box.every(Number.isFinite)));
+  const { settled } = await projectModule("gfxPlan.ts");
+  const title = { kind: "title", t0: pin.t, lines: ["West"], cap: 1.2 };
+  assert.equal(tiles.find(t => t.piece === "note1-title" && t.role === "draws")?.frame,
+    Math.round((pin.t + settled(title) / 2) * motion.FPS));
+  writeFileSync(join(root, "src/gfxItems.ts"), items().replace(SENTINEL,
+    '{ kind: "arrow", name: "hand", t0: 0, at: {u:0,v:0,y:1}, ground:0, target:"nextTurn" },\n    ' + SENTINEL));
   const after = items();
+  const savedBeforeStills = readFileSync(savedPath, "utf8");
+  const beforeStills = calls().length;
   const stills = run("--stills-only");
   assert.equal(stills.status, 0, stills.stderr);
+  const rerender = calls().slice(beforeStills);
+  assert.equal(rerender.length, 1);
+  assert.equal(rerender[0][1], "tools/gfxstills.py");
+  const rerenderTiles: typeof tiles = JSON.parse(rerender[0][3]);
+  assert.ok(rerenderTiles.every(t => t.check !== "light" && t.piece !== "hand"));
+  assert.equal(readFileSync(savedPath, "utf8"), savedBeforeStills);
   assert.equal(items(), after);
+  write("measure.json", { smallCaps: true });
+  const beforePlainSet = calls().length;
+  const plainSet = run("--set", "note1-title.cap=0.7");
+  assert.equal(plainSet.status, 1, plainSet.stderr);
+  assert.match(plainSet.stdout, /FAIL — capitals under 18 px/);
+  assert.match(items(), /cap: 0\.7/);
+  const editedCalls = calls().slice(beforePlainSet);
+  assert.deepEqual(editedCalls.map(a => a[0] === "-I" ? a[1] : a[0]),
+    ["scripts/export-gfx.mts", "tools/gfxcover.py", "tools/gfxstills.py"]);
+  assert.ok((JSON.parse(editedCalls[2][3]) as typeof tiles).every(t => t.piece === "note1-title"));
   const legacy = before.replace(SENTINEL, "// existing project");
   writeFileSync(join(root, "src/gfxItems.ts"), legacy);
   const savedBeforePaste = readFileSync(savedPath, "utf8");

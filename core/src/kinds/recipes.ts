@@ -1,4 +1,4 @@
-import type { UV } from "../gfxPlan.ts";
+import type { PaintItem, UV } from "../gfxPlan.ts";
 export type { UV } from "../gfxPlan.ts";
 
 export type FromNoteKind = "arrow" | "route" | "paint" | "dimension" | "title";
@@ -39,7 +39,18 @@ export const SHARED_FIELDS: Record<string, string> = {
   treat: "Lists the item's treatments in place of those suggested by the theme.",
 };
 
+const TITLE_CAP = 0.65;
+const PAINT_GLYPHS = ["left", "right", "straight", "uturn"] satisfies NonNullable<PaintItem["glyphs"]>;
+
+function measuredNumber(value: unknown, name: string, field: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) throw new Error(`${name} needs a finite measured ${field}`);
+  return value;
+}
+
 function buildItem(kind: FromNoteKind, input: RecipeInput, fields: Record<string, unknown>): Built {
+  measuredNumber(input.anchor?.u, input.name, "anchor.u");
+  measuredNumber(input.anchor?.v, input.name, "anchor.v");
+  measuredNumber(input.ground, input.name, "ground");
   const item: Record<string, unknown> = { kind, name: input.name, t0: input.t0 };
   if (input.design !== undefined) item.design = input.design;
   return { item: { ...item, ...fields, ...input.set }, imports: [] };
@@ -109,7 +120,10 @@ export const RECIPES: Record<FromNoteKind, Recipe> = {
     build(input) {
       const { from, to } = measuredLine(input);
       const design = input.set?.design ?? input.design;
-      return buildOnStrip("route", input, { from, to, ...(design === "paintedLane" ? { lane: 0.5 } : {}) });
+      const built = buildOnStrip("route", input, { from, to, ...(design === "paintedLane" ? { lane: 0.5 } : {}) });
+      const start = built.item.from as UV, end = built.item.to as UV;
+      if (start.u === end.u && start.v === end.v) throw new Error(`${input.name} needs distinct route endpoints`);
+      return built;
     },
   },
   paint: {
@@ -128,19 +142,28 @@ export const RECIPES: Record<FromNoteKind, Recipe> = {
     usesLine: true,
     selfLit: design => design === "lightStrip",
     build(input) {
-      if (!input.text?.some(line => line.trim()) && !input.glyphs?.length) {
-        throw new Error(`${input.name} needs text or glyphs`);
-      }
       const { from, to } = measuredLine(input);
       const du = to.u - from.u, dv = to.v - from.v;
       const length = Math.hypot(du, dv);
       if (!(length > 0)) throw new Error(`${input.name} needs distinct line endpoints for paint direction`);
-      return buildOnStrip("paint", input, {
+      const built = buildOnStrip("paint", input, {
         at: { u: (from.u + to.u) / 2, v: (from.v + to.v) / 2 },
         along: { u: du / length, v: dv / length },
         ...(input.text && { lines: input.text }),
         ...(input.glyphs && { glyphs: input.glyphs }),
       });
+      const { glyphs, lines } = built.item;
+      if (glyphs !== undefined && (!Array.isArray(glyphs) || glyphs.some(g => !PAINT_GLYPHS.includes(g)))) {
+        throw new Error(`${input.name} needs glyphs from ${PAINT_GLYPHS.join(", ")}`);
+      }
+      if (lines !== undefined && (!Array.isArray(lines) || lines.some(line => typeof line !== "string"))) {
+        throw new Error(`${input.name} needs an array of text lines`);
+      }
+      if (!lines?.some(line => line.trim())) {
+        if (!glyphs?.length) throw new Error(`${input.name} needs text or glyphs`);
+        delete built.item.lines;
+      }
+      return built;
     },
   },
   dimension: {
@@ -159,11 +182,9 @@ export const RECIPES: Record<FromNoteKind, Recipe> = {
     selfLit: () => false,
     build(input) {
       const { text, faceToward } = lettering(input);
-      if (input.underside === undefined || !Number.isFinite(input.underside)) {
-        throw new Error(`${input.name} needs a measured underside`);
-      }
+      const top = measuredNumber(input.underside, input.name, "underside");
       return buildItem("dimension", input, {
-        at: input.anchor, faceToward, ground: input.ground, top: input.underside, caption: text.join(" "),
+        at: input.anchor, faceToward, ground: input.ground, top, caption: text.join(" "),
       });
     },
   },
@@ -173,7 +194,7 @@ export const RECIPES: Record<FromNoteKind, Recipe> = {
       at: "Centers the lettering at this room position in meters.",
       base: "Sets the measured world height of the ground under the letters.",
       lines: "Sets one string per line of lettering.",
-      cap: "Sets the capital letter height in meters.",
+      cap: `Sets the capital letter height in meters. Defaults to ${TITLE_CAP}.`,
       gap: "Sets the vertical gap between lines in meters.",
     },
     measures: ["ground"],
@@ -182,7 +203,7 @@ export const RECIPES: Record<FromNoteKind, Recipe> = {
     selfLit: () => false,
     build(input) {
       const { text, faceToward } = lettering(input);
-      return buildItem("title", input, { at: input.anchor, faceToward, base: input.ground, lines: text, cap: 0.65 });
+      return buildItem("title", input, { at: input.anchor, faceToward, base: input.ground, lines: text, cap: TITLE_CAP });
     },
   },
 };

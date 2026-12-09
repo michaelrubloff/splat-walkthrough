@@ -40,6 +40,8 @@ test("title and dimension require and use faceToward", timeout, () => {
     if (recipe.kind === "title") {
       assert.deepEqual(item.lines, input.text);
       assert.equal(item.base, note.ground);
+      assert.equal(item.cap, 0.65);
+      assert.match(recipe.fields.cap, /0\.65/);
     } else {
       assert.equal(item.caption, input.text[0]);
       assert.equal(item.ground, note.ground);
@@ -54,6 +56,9 @@ test("paint recipe needs text or glyphs", timeout, () => {
   const glyphs = ["left"];
   assert.deepEqual(RECIPES.paint.build({ ...strip, text }).item.lines, text);
   assert.deepEqual(RECIPES.paint.build({ ...strip, glyphs }).item.glyphs, glyphs);
+  assert.equal(RECIPES.paint.build({ ...strip, glyphs, text: [" "] }).item.lines, undefined);
+  assert.throws(() => RECIPES.paint.build({ ...strip, glyphs: ["back"] }), /glyph/);
+  assert.throws(() => RECIPES.paint.build({ ...strip, text, set: { glyphs: ["back"] } }), /glyph/);
   const { item } = RECIPES.paint.build({ ...strip, text, glyphs });
   assert.deepEqual(item.lines, text);
   assert.deepEqual(item.glyphs, glyphs);
@@ -71,6 +76,7 @@ test("route recipe carries the ground import", timeout, () => {
   assert.match(entrySource(built), /\bground: note2RouteGround\b/);
   assert.equal(built.item.lane, 0.5);
   assert.equal(RECIPES.route.build({ ...strip, design: "ribbon" }).item.lane, undefined);
+  assert.throws(() => RECIPES.route.build({ ...strip, line: { from: line.from, to: { ...line.from } } }), /distinct/);
 });
 
 test("set overrides apply last", timeout, () => {
@@ -80,6 +86,17 @@ test("set overrides apply last", timeout, () => {
   assert.deepEqual(item.at, at);
   const built = RECIPES.route.build({ ...strip, design: "paintedLane", set: { lane: 0.8 } });
   assert.equal(built.item.lane, 0.8);
+  const replaced = RECIPES.route.build({ ...strip, set: { ground: grid } });
+  assert.deepEqual(replaced.imports, []);
+  assert.equal(replaced.item.ground, grid);
+});
+
+test("recipes reject nonfinite anchor, ground and underside", timeout, () => {
+  for (const key of ["u", "v"]) {
+    assert.throws(() => RECIPES.arrow.build({ ...note, anchor: { ...note.anchor, [key]: NaN } }), /anchor/);
+  }
+  assert.throws(() => RECIPES.arrow.build({ ...note, ground: Infinity }), /ground/);
+  assert.throws(() => RECIPES.dimension.build({ ...note, faceToward, text: ["Gap"], underside: NaN }), /underside/);
 });
 
 test("every recipe's built entry passes designOf", timeout, () => {
