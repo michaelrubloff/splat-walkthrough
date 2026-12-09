@@ -185,6 +185,59 @@ test("undo respects the notes lock and a failed reopen can be retried", timeout,
   assert.equal(readFileSync(join(dir, blocking), "utf8"), original);
 }));
 
+test("undo respects the drafts lock and restores drafts.json once unlocked", timeout, () => project(dir => {
+  const draftsPath = join(dir, "review/drafts.json");
+  const draftsLock = join(dir, "review/drafts.lock");
+  const notesPath = join(dir, "review/notes.json");
+  const notesLock = join(dir, "review/notes.lock");
+  writeFileSync(draftsPath, "before-drafts");
+  writeFileSync(notesPath, "before-notes");
+  const history = openHistory(dir);
+
+  // Step 1: agent step modifying drafts.json and blocking.ts
+  writeFileSync(draftsPath, "after-drafts");
+  writeFileSync(join(dir, blocking), "fitted");
+  const step = history.groupAsAgent(0, "d1", "agent: request d1, done");
+
+  // While drafts.lock is held by a live PID, undo refuses and leaves both files untouched
+  writeFileSync(draftsLock, String(process.pid));
+  try {
+    assert.throws(() => history.undo(), /another process is writing review\/drafts\.json/);
+    assert.equal(readFileSync(draftsPath, "utf8"), "after-drafts");
+    assert.equal(readFileSync(join(dir, blocking), "utf8"), "fitted");
+  } finally {
+    rmSync(draftsLock, { force: true });
+  }
+
+  // Once unlocked, undo restores drafts.json and blocking.ts, releasing drafts.lock before reopen runs
+  let reopenCalled = false;
+  history.onUndoAgent(id => {
+    reopenCalled = true;
+    assert.equal(id, "d1");
+    assert.equal(existsSync(draftsLock), false);
+  });
+  assert.deepEqual(history.undo(), step);
+  assert.equal(reopenCalled, true);
+  assert.equal(readFileSync(draftsPath, "utf8"), "before-drafts");
+  assert.equal(readFileSync(join(dir, blocking), "utf8"), original);
+
+  // Step 2: multi-store step touching both drafts.json and notes.json honours both locks
+  writeFileSync(draftsPath, "drafts-2");
+  writeFileSync(notesPath, "notes-2");
+  history.record(["review/drafts.json", "review/notes.json"], "window", "you: submit all");
+  writeFileSync(notesLock, String(process.pid));
+  try {
+    assert.throws(() => history.undo(), /another process is writing review\/notes\.json/);
+    assert.equal(existsSync(draftsLock), false);
+    assert.equal(readFileSync(draftsPath, "utf8"), "drafts-2");
+  } finally {
+    rmSync(notesLock, { force: true });
+  }
+  history.undo();
+  assert.equal(readFileSync(draftsPath, "utf8"), "before-drafts");
+  assert.equal(readFileSync(notesPath, "utf8"), "before-notes");
+}));
+
 test("restart records offline changes together and keeps the older undo chain intact", timeout, () => project(dir => {
   const other = "src/other.ts";
   const deleted = "review/drafts.json";

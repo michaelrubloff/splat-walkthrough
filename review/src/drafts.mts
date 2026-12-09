@@ -1,18 +1,13 @@
-import {
-  closeSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-  writeSync,
-} from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import type { Vec3 } from "./film-types.ts";
 import type { JsonValue } from "./filmEdit-types.ts";
 import type { Note, Stage } from "./notesFormat.ts";
+import {
+  checkActive,
+  checkPoint,
+  checkWhere,
+  createReviewStore,
+  isFiniteNum,
+  isRecord,
+} from "./reviewStore.mts";
 
 export type { Stage };
 
@@ -42,17 +37,6 @@ export type DraftPatch = Partial<
 >;
 
 const MAX_DRAFT_TEXT_LEN = 4000;
-
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-
-const isFiniteNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
-
-const isVec3 = (v: unknown): v is Vec3 =>
-  Array.isArray(v) && v.length === 3 && v.every((x) => isFiniteNum(x));
-
-const isStringArray = (v: unknown): v is string[] =>
-  Array.isArray(v) && v.every((x) => typeof x === "string");
 
 const checkJsonValue = (v: unknown, label: string): JsonValue => {
   if (v === null || typeof v === "boolean" || typeof v === "string") return v;
@@ -117,65 +101,6 @@ const checkAnchor = (v: unknown): Draft["anchor"] => {
   return { a: [v.a[0], v.a[1]], o: v.o };
 };
 
-const checkWhere = (v: unknown): Note["where"] => {
-  if (
-    !isRecord(v) ||
-    !isFiniteNum(v.u) ||
-    !isFiniteNum(v.v) ||
-    !isFiniteNum(v.y) ||
-    !isFiniteNum(v.place) ||
-    !isVec3(v.world)
-  ) {
-    throw new Error("draft.where must have finite u, v, y, place and world [x, y, z]");
-  }
-  return {
-    u: v.u,
-    v: v.v,
-    y: v.y,
-    place: v.place,
-    world: [v.world[0], v.world[1], v.world[2]],
-  };
-};
-
-const checkPoint = (v: unknown): Note["point"] => {
-  if (v === null) return null;
-  if (
-    !isRecord(v) ||
-    !isFiniteNum(v.u) ||
-    !isFiniteNum(v.v) ||
-    !isFiniteNum(v.y) ||
-    !isVec3(v.world) ||
-    (v.dist !== undefined && !isFiniteNum(v.dist))
-  ) {
-    throw new Error("draft.point must be null or have finite u, v, y, world [x, y, z] and optional finite dist");
-  }
-  return {
-    u: v.u,
-    v: v.v,
-    y: v.y,
-    world: [v.world[0], v.world[1], v.world[2]],
-    ...(v.dist !== undefined ? { dist: v.dist } : {}),
-  };
-};
-
-const checkActive = (v: unknown): Note["active"] => {
-  if (
-    !isRecord(v) ||
-    !(v.walk === null || typeof v.walk === "string") ||
-    !isStringArray(v.effects) ||
-    !isStringArray(v.graphics) ||
-    !isFiniteNum(v.speed)
-  ) {
-    throw new Error("draft.active must have walk, effects, graphics and finite speed");
-  }
-  return {
-    walk: v.walk,
-    effects: [...v.effects],
-    graphics: [...v.graphics],
-    speed: v.speed,
-  };
-};
-
 export const checkNewDraft = (raw: unknown): NewDraft => {
   if (!isRecord(raw)) {
     throw new Error("draft must be an object");
@@ -196,9 +121,9 @@ export const checkNewDraft = (raw: unknown): NewDraft => {
     t: raw.t,
     frame: raw.frame,
     anchor: checkAnchor(raw.anchor),
-    where: checkWhere(raw.where),
-    point: checkPoint(raw.point),
-    active: checkActive(raw.active),
+    where: checkWhere(raw.where, "draft"),
+    point: checkPoint(raw.point, "draft"),
+    active: checkActive(raw.active, "draft"),
   };
 };
 
@@ -226,11 +151,11 @@ export const checkDraftPatch = (raw: unknown): DraftPatch => {
     } else if (key === "anchor") {
       patch.anchor = checkAnchor(raw.anchor);
     } else if (key === "where") {
-      patch.where = checkWhere(raw.where);
+      patch.where = checkWhere(raw.where, "draft");
     } else if (key === "point") {
-      patch.point = checkPoint(raw.point);
+      patch.point = checkPoint(raw.point, "draft");
     } else if (key === "active") {
-      patch.active = checkActive(raw.active);
+      patch.active = checkActive(raw.active, "draft");
     } else {
       throw new Error(`unknown patch field: ${key}`);
     }
@@ -238,206 +163,21 @@ export const checkDraftPatch = (raw: unknown): DraftPatch => {
   return patch;
 };
 
-type DraftsFile = {
-  format: "splat-walkthrough-drafts";
-  version: 1;
-  nextId: number;
-  drafts: Draft[];
-};
+const draftsStore = createReviewStore<Draft>({
+  fileName: "drafts.json",
+  lockName: "drafts.lock",
+  format: "splat-walkthrough-drafts",
+  listKey: "drafts",
+  noun: "drafts",
+});
 
-const LOCK_TIMEOUT_MS = 2000;
-const STALE_LOCK_MS = 10_000;
-const LOCK_BUSY_MSG =
-  "another process is writing review/drafts.json; if none is, delete review/drafts.lock";
-const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+export const withDraftsLock = <T,>(projectDir: string, fn: () => T): T =>
+  draftsStore.withLock(projectDir, fn);
 
-const sleepSync = (ms: number): void => {
-  Atomics.wait(sleepBuf, 0, 0, ms);
-};
+export const loadDrafts = (projectDir: string): Draft[] => draftsStore.load(projectDir);
 
-const isRetryableFsError = (err: unknown): boolean => {
-  const code = (err as NodeJS.ErrnoException | null)?.code;
-  return code === "EEXIST" || code === "EPERM" || code === "EACCES" || code === "EBUSY";
-};
-
-const draftsPaths = (projectDir: string) => {
-  const root = resolve(projectDir);
-  const reviewDir = join(root, "review");
-  return {
-    root,
-    reviewDir,
-    draftsPath: join(reviewDir, "drafts.json"),
-    lockPath: join(reviewDir, "drafts.lock"),
-  };
-};
-
-const readDoc = (draftsPath: string): DraftsFile => {
-  const deadline = Date.now() + 500;
-  let text: string;
-  while (true) {
-    try {
-      text = readFileSync(draftsPath, "utf8");
-      break;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException | null)?.code;
-      if (code === "ENOENT") {
-        return { format: "splat-walkthrough-drafts", version: 1, nextId: 1, drafts: [] };
-      }
-      if ((code === "EPERM" || code === "EACCES" || code === "EBUSY") && Date.now() < deadline) {
-        sleepSync(10);
-        continue;
-      }
-      throw err;
-    }
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text.replace(/^\uFEFF/, ""));
-  } catch {
-    throw new Error("review/drafts.json is damaged: fix it or move it away");
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new Error("review/drafts.json is not a drafts file: fix it or move it away");
-  }
-  const raw = parsed as Record<string, unknown>;
-  if (raw.format !== "splat-walkthrough-drafts" || raw.version !== 1 || !Array.isArray(raw.drafts)) {
-    throw new Error("review/drafts.json is not a drafts file: fix it or move it away");
-  }
-  for (const item of raw.drafts) {
-    if (
-      typeof item !== "object" ||
-      item === null ||
-      Array.isArray(item) ||
-      typeof (item as Record<string, unknown>).id !== "number" ||
-      !Number.isFinite((item as Record<string, unknown>).id as number)
-    ) {
-      throw new Error("review/drafts.json is not a drafts file: fix it or move it away");
-    }
-  }
-  const drafts = raw.drafts as Draft[];
-  const maxId = drafts.reduce((m, x) => Math.max(m, x.id), 0);
-  const nextId =
-    typeof raw.nextId === "number" && Number.isInteger(raw.nextId) && raw.nextId > maxId
-      ? raw.nextId
-      : maxId + 1;
-  return { format: "splat-walkthrough-drafts", version: 1, nextId, drafts };
-};
-
-const writeDoc = (draftsPath: string, doc: DraftsFile): void => {
-  mkdirSync(dirname(draftsPath), { recursive: true });
-  const tmp = `${draftsPath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
-  try {
-    writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, "utf8");
-    const deadline = Date.now() + 500;
-    while (true) {
-      try {
-        renameSync(tmp, draftsPath);
-        break;
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException | null)?.code;
-        if ((code === "EPERM" || code === "EACCES" || code === "EBUSY") && Date.now() < deadline) {
-          sleepSync(10);
-          continue;
-        }
-        throw err;
-      }
-    }
-  } catch (err) {
-    rmSync(tmp, { force: true });
-    throw err;
-  }
-};
-
-const tryAcquireLock = (lockPath: string): boolean => {
-  try {
-    const fd = openSync(lockPath, "wx");
-    try {
-      writeSync(fd, `${process.pid}\n`);
-    } finally {
-      closeSync(fd);
-    }
-    return true;
-  } catch (err) {
-    if (isRetryableFsError(err)) {
-      return false;
-    }
-    throw err;
-  }
-};
-
-const isStaleLock = (lockPath: string): boolean => {
-  let mtimeMs: number;
-  let content: string;
-  try {
-    mtimeMs = statSync(lockPath).mtimeMs;
-    content = readFileSync(lockPath, "utf8").trim();
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException | null)?.code;
-    if (code === "ENOENT") return true;
-    return false;
-  }
-  if (Date.now() - mtimeMs > STALE_LOCK_MS) {
-    return true;
-  }
-  if (/^\d+$/.test(content)) {
-    const pid = Number(content);
-    if (pid > 0) {
-      try {
-        process.kill(pid, 0);
-        return false;
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException | null)?.code;
-        return code === "ESRCH";
-      }
-    }
-  }
-  return false;
-};
-
-const withLock = <T,>(reviewDir: string, lockPath: string, fn: () => T): T => {
-  mkdirSync(reviewDir, { recursive: true });
-  const deadline = Date.now() + LOCK_TIMEOUT_MS;
-  let acquired = false;
-  while (true) {
-    if (tryAcquireLock(lockPath)) {
-      acquired = true;
-      break;
-    }
-    if (Date.now() >= deadline) {
-      break;
-    }
-    sleepSync(5 + Math.floor(Math.random() * 10));
-  }
-  if (!acquired) {
-    if (isStaleLock(lockPath)) {
-      rmSync(lockPath, { force: true });
-      acquired = tryAcquireLock(lockPath);
-    }
-    if (!acquired) {
-      throw new Error(LOCK_BUSY_MSG);
-    }
-  }
-  try {
-    return fn();
-  } finally {
-    rmSync(lockPath, { force: true });
-  }
-};
-
-export const withDraftsLock = <T,>(projectDir: string, fn: () => T): T => {
-  const { reviewDir, lockPath } = draftsPaths(projectDir);
-  return withLock(reviewDir, lockPath, fn);
-};
-
-export const loadDrafts = (projectDir: string): Draft[] => {
-  const { draftsPath } = draftsPaths(projectDir);
-  return readDoc(draftsPath).drafts;
-};
-
-export const addDraft = (projectDir: string, d: NewDraft): Draft => {
-  const { reviewDir, draftsPath, lockPath } = draftsPaths(projectDir);
-  return withLock(reviewDir, lockPath, () => {
-    const doc = readDoc(draftsPath);
+export const addDraft = (projectDir: string, d: NewDraft): Draft =>
+  draftsStore.mutate(projectDir, (doc) => {
     const id = doc.nextId;
     const copy = structuredClone(d);
     const draft: Draft = {
@@ -450,22 +190,18 @@ export const addDraft = (projectDir: string, d: NewDraft): Draft => {
       takenAt: null,
       reply: null,
     };
-    doc.drafts.push(draft);
+    doc.items.push(draft);
     doc.nextId = id + 1;
-    writeDoc(draftsPath, doc);
-    return draft;
+    return { save: true, value: draft };
   });
-};
 
-export const updateDraft = (projectDir: string, id: number, patch: DraftPatch): Draft => {
-  const { reviewDir, draftsPath, lockPath } = draftsPaths(projectDir);
-  return withLock(reviewDir, lockPath, () => {
-    const doc = readDoc(draftsPath);
-    const idx = doc.drafts.findIndex((x) => x.id === id);
+export const updateDraft = (projectDir: string, id: number, patch: DraftPatch): Draft =>
+  draftsStore.mutate(projectDir, (doc) => {
+    const idx = doc.items.findIndex((x) => x.id === id);
     if (idx < 0) {
       throw new Error(`no draft ${id}`);
     }
-    const cur = doc.drafts[idx];
+    const cur = doc.items[idx];
     if (cur.status !== "open") {
       throw new Error(`draft ${id} is done and cannot be edited; reopen it first`);
     }
@@ -488,36 +224,22 @@ export const updateDraft = (projectDir: string, id: number, patch: DraftPatch): 
       ...(copy.point !== undefined ? { point: copy.point } : {}),
       ...(copy.active !== undefined ? { active: copy.active } : {}),
     };
-    doc.drafts[idx] = updated;
-    writeDoc(draftsPath, doc);
-    return updated;
+    doc.items[idx] = updated;
+    return { save: true, value: updated };
   });
-};
 
 export const deleteDraft = (projectDir: string, id: number): void => {
-  const { reviewDir, draftsPath, lockPath } = draftsPaths(projectDir);
-  withLock(reviewDir, lockPath, () => {
-    const doc = readDoc(draftsPath);
-    const idx = doc.drafts.findIndex((x) => x.id === id);
+  draftsStore.mutate(projectDir, (doc) => {
+    const idx = doc.items.findIndex((x) => x.id === id);
     if (idx < 0) {
       throw new Error(`no draft ${id}`);
     }
-    doc.drafts.splice(idx, 1);
-    writeDoc(draftsPath, doc);
+    doc.items.splice(idx, 1);
+    return { save: true, value: undefined };
   });
 };
 
 export const mutateDrafts = <T,>(
   projectDir: string,
   fn: (drafts: Draft[]) => { save: boolean; value: T },
-): T => {
-  const { reviewDir, draftsPath, lockPath } = draftsPaths(projectDir);
-  return withLock(reviewDir, lockPath, () => {
-    const doc = readDoc(draftsPath);
-    const res = fn(doc.drafts);
-    if (res.save) {
-      writeDoc(draftsPath, doc);
-    }
-    return res.value;
-  });
-};
+): T => draftsStore.mutate(projectDir, (doc) => fn(doc.items));

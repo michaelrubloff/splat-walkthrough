@@ -2,6 +2,7 @@ import { isUtf8 } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { withDraftsLock } from "./drafts.mts";
 import { EditConflictError, editProjectFile, fileVersion } from "./filmEdit.mts";
 import { withNotesLock } from "./notes.mts";
 
@@ -87,9 +88,8 @@ export class HistoryConflictError extends Error {
   }
 }
 
-// Task 7 supplies withDraftsLock at this single restore boundary.
-function withDraftsRestoreLock<T>(_projectDir: string, restore: () => T): T {
-  return restore();
+function withDraftsRestoreLock<T>(projectDir: string, restore: () => T): T {
+  return withDraftsLock(projectDir, restore);
 }
 
 export function openHistory(projectDir: string, onChange?: () => void): WindowHistory {
@@ -270,10 +270,11 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
   function undo(): HistoryStep {
     const step = steps.at(-1);
     if (!step) throw new Error("nothing to undo");
+    // Global lock order shared with requests.mts: drafts.lock before notes.lock.
     const withLocks = (work: () => void) => {
-      const lockDrafts = () => step.files.some(f => f.rel === drafts) ? withDraftsRestoreLock(root, work) : work();
-      if (step.files.some(f => f.rel === notes)) withNotesLock(root, lockDrafts);
-      else lockDrafts();
+      const lockNotes = () => step.files.some(f => f.rel === notes) ? withNotesLock(root, work) : work();
+      if (step.files.some(f => f.rel === drafts)) withDraftsRestoreLock(root, lockNotes);
+      else lockNotes();
     };
     const written: Change[] = [];
     const restored = new Map<string, Snapshot | null>();

@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { loadDrafts, mutateDrafts, type Draft } from "./drafts.mts";
 import { loadNotes, mutateNotes, type Note, type Stage } from "./notes.mts";
 
@@ -6,6 +7,36 @@ export type { Stage };
 export type RequestHistory = {
   lastStepId(): number;
   groupAsAgent(sinceStepId: number, requestId: string, label: string): unknown;
+  list?(limit?: number): { id: number; who: string; requestId: string | null }[];
+};
+
+const groupedClosures = new WeakMap<RequestHistory, Set<string>>();
+
+const closureKey = (projectDir: string, id: string, takenAt: number): string =>
+  `${resolve(projectDir)}\0${id}\0${takenAt}`;
+
+const isAlreadyGrouped = (
+  history: RequestHistory,
+  projectDir: string,
+  id: string,
+  takenAt: number,
+): boolean => {
+  if (groupedClosures.get(history)?.has(closureKey(projectDir, id, takenAt))) {
+    return true;
+  }
+  if (typeof history.list === "function") {
+    return history.list().some((s) => s.who === "agent" && s.requestId === id && s.id > takenAt);
+  }
+  return false;
+};
+
+const markGrouped = (history: RequestHistory, projectDir: string, id: string, takenAt: number): void => {
+  let set = groupedClosures.get(history);
+  if (!set) {
+    set = new Set();
+    groupedClosures.set(history, set);
+  }
+  set.add(closureKey(projectDir, id, takenAt));
 };
 
 export type Request = {
@@ -399,10 +430,13 @@ export const close = (
           const d = drafts.find((x) => x.id === num);
           if (!d) throw new Error(`no request ${id}`);
           if (d.status === "done") {
-            if (d.reply === reply) {
-              return { save: false, value: { request: draftToRequest(d), grouped: false, takenAt: 0 } };
+            if (d.reply !== reply) {
+              throw new Error(`request ${id} is already done with a different reply`);
             }
-            throw new Error(`request ${id} is already done with a different reply`);
+            if (d.takenBy !== null && d.takenBy !== caller) {
+              throw new Error(`request ${id} is taken by another caller`);
+            }
+            return { save: false, value: { request: draftToRequest(d), wasOpen: false, takenAt: d.takenAt } };
           }
           if (d.stage !== "taken") {
             throw new Error(`request ${id} is not taken; take it before closing`);
@@ -411,18 +445,25 @@ export const close = (
             throw new Error(`request ${id} is taken by another caller`);
           }
           const takenAt = d.takenAt ?? history.lastStepId();
+          d.takenAt = takenAt;
           d.status = "done";
           d.reply = reply;
-          return { save: true, value: { request: draftToRequest(d), grouped: true, takenAt } };
+          return { save: true, value: { request: draftToRequest(d), wasOpen: true, takenAt } };
         })
       : mutateNotes(projectDir, (notes) => {
           const n = notes.find((x) => x.id === num);
           if (!n) throw new Error(`no request ${id}`);
           if (n.status === "done") {
-            if (n.reply === reply) {
-              return { save: false, value: { request: noteToRequest(n), grouped: false, takenAt: 0 } };
+            if (n.reply !== reply) {
+              throw new Error(`request ${id} is already done with a different reply`);
             }
-            throw new Error(`request ${id} is already done with a different reply`);
+            if (n.takenBy !== null && n.takenBy !== undefined && n.takenBy !== caller) {
+              throw new Error(`request ${id} is taken by another caller`);
+            }
+            return {
+              save: false,
+              value: { request: noteToRequest(n), wasOpen: false, takenAt: n.takenAt ?? null },
+            };
           }
           if (noteStage(n) !== "taken") {
             throw new Error(`request ${id} is not taken; take it before closing`);
@@ -431,15 +472,20 @@ export const close = (
             throw new Error(`request ${id} is taken by another caller`);
           }
           const takenAt = n.takenAt ?? history.lastStepId();
+          n.takenAt = takenAt;
           n.status = "done";
           n.reply = reply;
-          return { save: true, value: { request: noteToRequest(n), grouped: true, takenAt } };
+          return { save: true, value: { request: noteToRequest(n), wasOpen: true, takenAt } };
         });
 
-  if (outcome.grouped) {
+  const needsGroup =
+    outcome.wasOpen ||
+    (outcome.takenAt !== null && !isAlreadyGrouped(history, projectDir, id, outcome.takenAt));
+  if (needsGroup && outcome.takenAt !== null) {
     const firstLine = reply.split(/\r?\n/, 1)[0].trim();
     const label = firstLine.length > 0 ? `agent: request ${id}, ${firstLine}` : `agent: request ${id}`;
     history.groupAsAgent(outcome.takenAt, id, label);
+    markGrouped(history, projectDir, id, outcome.takenAt);
   }
   return outcome.request;
 };
