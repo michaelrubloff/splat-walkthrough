@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   anchorOf, applySet, chooseDesign, engineRefusal, insertEntries, parseArgs, pieceName, preconditionWarnings, readNotes,
-  alongWalk, capturedAtStart, floorChangeDistance, groundAgreement, groundQuality, lastHeading, nextTurnTarget, SENTINEL, sentinelHint, walkPath,
+  alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundQuality, lastHeading, nextTurnTarget, SENTINEL, sentinelHint, walkPath,
   type AddRequest, type Note, type PaintGrid, type Piece,
 } from "../src/gfxAdd.ts";
 import { designOf } from "../src/gfxDesign.ts";
@@ -156,9 +156,10 @@ function measureRoadSurface(name: string, line: Line, lane: number, center: numb
       }
       if (probe) return;
       if (!cut && attempt === 0 && alongGround !== undefined) {
-        const stop = floorChangeDistance(grid, alongGround);
-        if (stop !== undefined) {
-          cut = `the floor changes level after ${stop.toFixed(2)} m; the lane stops there`;
+        const level = laneLevelCut(grid, alongGround);
+        if (level) {
+          const { change, stop } = level;
+          cut = `the floor changes level after ${change.toFixed(2)} m; the lane stops at ${stop.toFixed(2)} m`;
           if (stop < 1 - 0.0001) throw new Error(`${cut} (under 1 m)`);
           const ratio = stop / Math.hypot(to.u - from.u, to.v - from.v);
           to = { u: from.u + (to.u - from.u) * ratio, v: from.v + (to.v - from.v) * ratio };
@@ -294,9 +295,10 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, check
       cover: coverFrame === undefined ? undefined : inFilm(coverFrame), selfLit: recipeFor(it.kind).selfLit(it.design) };
     if (it.kind === "paint" || it.kind === "route") {
       const end = measured?.f1 ?? Math.min(cam.frames, Math.round((it.until ?? Infinity) * cam.fps));
-      const footprint = measureFootprint(it, cam, done, checks ? end : Math.min(done + 1, end), piece.done);
-      if (done < end && done < cam.frames) {
-        if (stills) piece.footprint = { box: footprint.box, poly: footprint.poly, exclude: otherPieceBoxes(all, name, piece.done, cam, motion) };
+      const footprint = measureFootprint(it, cam, done, end);
+      if (footprint.frame !== undefined) {
+        if (stills) piece.footprint = { frame: footprint.frame, box: footprint.box, poly: footprint.poly,
+          exclude: otherPieceBoxes(all, name, footprint.frame, cam, motion) };
       } else extras[name].push("The piece never finishes in the film.");
       if (measured) measured.groundAreaPx = footprint.area;
     } else if (checks && measured && (it.kind === "arrow" || it.kind === "dimension" || it.kind === "title")) {

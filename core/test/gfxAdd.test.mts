@@ -74,7 +74,7 @@ test("lastHeading of a walk that ends heading -u is (-1, 0)", timeout, () => {
   assert.deepEqual(measure.lastHeading([...bend, bend[2]]), { u: -1, v: 0 });
 });
 
-test("a captured centre-line step 2.3 m from the anchor cuts the lane regardless of walker lead", timeout, () => {
+test("a captured centre-line step at 2.30 m cuts the lane at 2.15 m regardless of walker lead", timeout, () => {
   const path = [origin, { u: 0, v: 8 }], start = { u: 0, v: 2 };
   const { to } = measure.alongWalk(path, start, 4);
   const ns = 61, nd = 5;
@@ -86,13 +86,15 @@ test("a captured centre-line step 2.3 m from the anchor cuts the lane regardless
     grid.hMed.fill(4.3 + sign * 0.11, row + 33, row + ns);
     grid.hMed[row + 17] = 6; // a filled gap is not evidence of a level change
     grid.captured![row + 17] = 0;
-    assert.ok(Math.abs(measure.floorChangeDistance(grid, 4.3)! - 2.3) < 1e-9);
+    const cut = measure.laneLevelCut(grid, 4.3)!;
+    assert.ok(Math.abs(cut.change - 2.3) < 1e-9);
+    assert.ok(Math.abs(cut.stop - 2.15) < 1e-9);
     grid.captured!.fill(0, row + 33, row + 51);
-    assert.equal(measure.floorChangeDistance(grid, 4.3), undefined);
+    assert.equal(measure.laneLevelCut(grid, 4.3), undefined);
     grid.origin = [0.25, 1]; // centre falls between rows 2 and 3
     grid.captured!.fill(0, 3 * ns, 4 * ns);
     grid.captured![row + 33] = 1;
-    assert.ok(Math.abs(measure.floorChangeDistance(grid, 4.3)! - 2.3) < 1e-9);
+    assert.deepEqual(measure.laneLevelCut(grid, 4.3), cut);
   }
 });
 
@@ -384,25 +386,32 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   const [motion, track, room] = await Promise.all(["motion.ts", "track.ts", "room.ts"].map(projectModule));
   const { measureFootprint, otherPieceBoxes } = await projectModule("gfxAddFootprint.ts");
   const cam = { frames: 4, frameSize: [1920,1080], hFov: 90,
-    pose: (f: number) => ({ pos: [0, [2.2, 1, 2, 2.2][f], 0], quat: [0,0,0,1] }) };
+    pose: (f: number) => ({ pos: [f === 3 ? 40 : 0, [2.2, 1, 2, 2.2][f], 0], quat: [0,0,0,1] }) };
   const route = { kind: "route", from: {u:0,v:-4}, to: {u:0,v:-8}, lane:2, step:4, h:[0,0] };
-  const footprint = measureFootprint(route, cam, 1, 3, 1);
-  assert.deepEqual(footprint.box.map(Math.round), [720,660,1200,780]);
-  assert.ok(Math.abs(footprint.area - 86400) < 1e-6);
-  assert.deepEqual(measureFootprint(route, cam, 4, 4, 3), { area: 0, box: [0,0,0,0], poly: [] });
+  await t.test("a finished route grows then leaves frame; the maximum supplies the still and its mask", timeout, () => {
+    const footprint = measureFootprint(route, cam, 1, 4);
+    assert.equal(footprint.frame, 2);
+    assert.deepEqual(footprint.box.map(Math.round), [720,780,1200,1020]);
+    assert.ok(Math.abs(footprint.area - 86400) < 1e-6);
+    assert.deepEqual(footprint, measureFootprint(route, cam, 2, 3));
+    assert.ok(measureFootprint(route, cam, 1, 2).area < footprint.area);
+    assert.deepEqual(measureFootprint(route, cam, 3, 4), { frame: 3, area: 0, box: [0,0,0,0], poly: [] });
+    assert.deepEqual(measureFootprint(route, cam, 4, 4), { frame: undefined, area: 0, box: [0,0,0,0], poly: [] });
+  });
   const arrow = { kind:"arrow", name:"turn", t0:0, until:2, at:{u:0,v:-5,y:1}, ground:0, target:{u:1,v:-5}, drop:1 };
   const staticCam = { ...cam, fps:30, frames:90, pose:() => cam.pose(1) };
   const boxAt = (f: number) => otherPieceBoxes([{ ...route, name:"lane" }, arrow], "lane", f, staticCam, motion);
   assert.equal(boxAt(30).length, 1);
   assert.notDeepEqual(boxAt(0), boxAt(30));
   assert.deepEqual(boxAt(60), []);
-  const crossing = measureFootprint({ ...route, from: {u:0,v:1}, to: {u:0,v:-4} }, cam, 1, 2, 1);
+  const crossing = measureFootprint({ ...route, from: {u:0,v:1}, to: {u:0,v:-4} }, cam, 1, 2);
   assert.deepEqual(crossing.box.map(Math.round), [420,780,1500,1080]);
   assert.ok(Math.abs(crossing.area - 234000) < 0.01);
   const flat = { origin:[0,-8], along:[1,0], across:[0,1], ns:2, nd:2, step:8,
     hTop:[0,0,0,0], light:Array(12).fill(1), sun:[0,0,0,0] };
   const paint = { kind:"paint", ground:flat, at:{u:0,v:-6}, along:{u:1,v:0}, glyphs:["left"], cap:2 };
-  assert.deepEqual(measureFootprint(paint, cam, 1, 2, 1).box.map(Math.round), [768,677,1152,732]);
+  assert.deepEqual(measureFootprint(paint, cam, 1, 2).box.map(Math.round), [768,677,1152,732]);
+  assert.equal(measureFootprint(paint, cam, 1, 4).frame, 2);
   const { pos } = track.frameInputs(motion.FPS, motion, track.PHONE);
   const [u, v] = room.worldToRoom(pos[0], pos[2]);
   assert.ok(at.stdout.includes("faceToward: " + JSON.stringify({ u, v })));
@@ -438,17 +447,17 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   const beforeCut = calls().length;
   const truncated = run("--note", "1", "--kind", "route", "--along-walk", "6", "--ground", "0", "--dry-run");
   assert.equal(truncated.status, 0, truncated.stderr);
-  assert.match(truncated.stdout, /the floor changes level after 2\.30 m; the lane stops there/);
+  assert.match(truncated.stdout, /the floor changes level after 2\.30 m; the lane stops at 2\.15 m/);
   assert.doesNotMatch(truncated.stdout, /extended/);
   const cutCalls = calls().slice(beforeCut);
   assert.equal(cutCalls.length, 2);
   const [endU, endV] = cutCalls[1][3].split(",").map(Number);
-  assert.ok(Math.abs(Math.hypot(endU - pin.point.u, endV - pin.point.v) - 2.3) < 1e-8);
+  assert.ok(Math.abs(Math.hypot(endU - pin.point.u, endV - pin.point.v) - 2.15) < 1e-8);
   assert.ok(truncated.stdout.includes("to: " + JSON.stringify({ u: endU, v: endV })));
-  write("measure.json", { stepAt: 0.9 });
+  write("measure.json", { stepAt: 1.1 });
   const short = run("--note", "1", "--kind", "route", "--along-walk", "6", "--ground", "0", "--no-stills");
   assert.equal(short.status, 1);
-  assert.match(short.stderr, /the floor changes level after 0\.90 m; the lane stops there \(under 1 m\)/);
+  assert.match(short.stderr, /the floor changes level after 1\.10 m; the lane stops at 0\.95 m \(under 1 m\)/);
   assert.equal(calls().length, beforeCut + 3);
   assert.equal(items(), before);
   write("measure.json", { samples: ["+0.000", "+0.030", "+0.050"] });
@@ -480,7 +489,7 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   const surfaceFile = join(root, "src/generated/paint_note2-route.json");
   const prior = readFileSync(surfaceFile, "utf8");
   const shortened = JSON.parse(readFileSync(savedPath, "utf8"))["note2-route"].line;
-  assert.ok(Math.abs(Math.hypot(shortened.to.u - shortened.from.u, shortened.to.v - shortened.from.v) - 2.3) < 1e-8);
+  assert.ok(Math.abs(Math.hypot(shortened.to.u - shortened.from.u, shortened.to.v - shortened.from.v) - 2.15) < 1e-8);
   assert.deepEqual(JSON.parse(prior).to, [shortened.to.u, shortened.to.v]);
   rmSync(surfaceFile);
   const missingGrid = run("--set", "note2-route.lane=1.2", "--no-stills");
@@ -550,7 +559,9 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   assert.ok(tiles.some(t => t.piece === "note1-title" && t.role === "cover" && t.frame === 6));
   const ground = tiles.filter(t => t.check === "ground");
   assert.equal(ground.length, 2);
-  assert.ok(ground.every(t => t.frame === 6 && t.box?.length === 4 && t.box.every(Number.isFinite)));
+  const groundDone = tiles.find(t => t.piece === ground[0].piece && t.role === "done")!.frame;
+  assert.ok(groundDone >= 6 && groundDone < 20);
+  assert.ok(ground.every(t => t.frame === groundDone && t.box?.length === 4 && t.box.every(Number.isFinite)));
   assert.ok(ground.every(t => Array.isArray(t.poly) && Array.isArray(t.exclude)));
   const { settled } = await projectModule("gfxPlan.ts");
   const title = { kind: "title", t0: pin.t, lines: ["West"], cap: 1.2 };
@@ -568,6 +579,7 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   assert.equal(rerender.length, 1);
   assert.equal(rerender[0][1], "tools/gfxstills.py");
   const rerenderTiles: typeof tiles = JSON.parse(rerender[0][3]);
+  assert.ok(rerenderTiles.filter(t => t.check === "ground").every(t => t.frame === groundDone));
   assert.ok(rerenderTiles.every(t => t.check !== "light" && t.piece !== "hand"));
   assert.ok(rerenderTiles.some(t => t.check === "ground" && t.exclude?.length === 1), JSON.stringify(rerenderTiles));
   assert.equal(readFileSync(savedPath, "utf8"), savedBeforeStills);

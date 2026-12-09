@@ -81,15 +81,21 @@ export function otherPieceBoxes(items: GfxItem[], name: string, frame: number, c
   return boxes;
 }
 
-export function measureFootprint(item: PaintItem | RouteItem, cam: FilmCam, done: number, until: number, tileFrame: number) {
+export function measureFootprint(item: PaintItem | RouteItem, cam: FilmCam, done: number, until: number) {
   const corners = perimeter(item);
-  const atDone = done >= cam.frames || done >= until ? [] : visible(corners, cam, tileFrame);
+  let frame: number | undefined;
+  let best: V3[] = [];
   let area = 0;
   for (let f = Math.max(0, done); f < Math.min(until, cam.frames); f++) {
-    const points = f === tileFrame ? atDone : visible(corners, cam, f);
-    area = Math.max(area, groundAreaPx(points.map(([x, y]) => ({ x, y }))));
+    const points = visible(corners, cam, f);
+    const projectedArea = groundAreaPx(points.map(([x, y]) => ({ x, y })));
+    if (frame === undefined || projectedArea > area) {
+      frame = f;
+      area = projectedArea;
+      best = points;
+    }
   }
   // gfxstills accepts boxes in a fixed 1920x1080 space, including for portrait films.
-  const poly = referencePixels(atDone, cam.frameSize);
-  return { area, box: bounds(poly), poly };
+  const poly = referencePixels(best, cam.frameSize);
+  return { frame, area, box: bounds(poly), poly };
 }

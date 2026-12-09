@@ -24,7 +24,7 @@ export type CoverReport = { fps: number; step: number; items: CoverItem[] };
 export type Box = [number, number, number, number];
 export type Polygon = [number, number][];
 export type TilePiece = { name: string; draws: number; done: number; cover?: number; selfLit: boolean;
-  footprint?: { box: Box; poly: Polygon; exclude: Box[] } };
+  footprint?: { frame: number; box: Box; poly: Polygon; exclude: Box[] } };
 type Pair = "ground" | "selflit" | "light";
 type Tile = { piece: string; label: string; frame: number; gfx: boolean;
   role: "draws" | "done" | "cover" | Pair; check?: Pair; box?: Box; poly?: Polygon; exclude?: Box[] };
@@ -33,12 +33,13 @@ export function buildTiles(pieces: TilePiece[], lightChecked: boolean): Tile[] {
   const tiles: Tile[] = [];
   for (const [index, p] of pieces.entries()) {
     for (const role of ["draws", "done", "cover"] as const) {
-      const frame = p[role];
+      const frame = role === "done" && p.footprint ? p.footprint.frame : p[role];
       if (frame !== undefined) tiles.push({ piece: p.name, label: `${p.name} ${role}`, frame, gfx: true, role });
     }
     const pair = (check: Pair) => {
+      const view = check === "ground" && p.footprint ? p.footprint : { frame: p.done };
       for (const gfx of [true, false]) tiles.push({ piece: p.name, label: `${p.name} ${check} ${gfx ? "on" : "off"}`,
-        frame: p.done, gfx, role: check, check, ...(check === "ground" && p.footprint) });
+        ...view, gfx, role: check, check });
     };
     if (p.footprint) pair("ground");
     if (p.selfLit) pair("selflit");

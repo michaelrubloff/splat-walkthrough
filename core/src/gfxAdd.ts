@@ -54,7 +54,7 @@ export function capturedAtStart(grid: PaintGrid, ground: number) {
   return grid.captured?.[k] === 1 && height != null && Math.abs(height - ground) <= 0.08 + 1e-5;
 }
 
-export function floorChangeDistance(grid: PaintGrid, ground: number): number | undefined {
+export function laneLevelCut(grid: PaintGrid, ground: number) {
   const { length, s0, d0 } = stripAxes(grid);
   // With an even number of rows the line can run exactly between two cell centers.
   const middle = -d0 / grid.step;
@@ -65,7 +65,8 @@ export function floorChangeDistance(grid: PaintGrid, ground: number): number | u
     for (const row of rows) {
       const k = row * grid.ns + i, h = grid.hMed[k];
       if (grid.captured?.[k] && h != null && Math.abs(h - ground) > 0.10 + 1e-12) {
-        return Math.max(0, Math.min(length, s));
+        const change = Math.max(0, Math.min(length, s));
+        return { change, stop: Math.max(0, change - 0.15) };
       }
     }
   }
