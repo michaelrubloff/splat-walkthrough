@@ -53,8 +53,9 @@ async function recheckPortals(d: ApiV1Deps): Promise<string | null | undefined> 
   const run = store.begin();
   const got = await runPortalCheck(d.root);
   if (got === null) return undefined;
-  store.finish(run, got.ok ? null : got.line); // a slower, older run never overwrites a newer answer
-  return store.held();
+  const line = got.ok ? null : got.line;
+  // a slower, older run never overwrites a newer answer; it answers with its own result
+  return store.finish(run, line) ? store.held() : line;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

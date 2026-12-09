@@ -268,16 +268,23 @@ export const editBase = (film: FilmDoc | null, held: Versions | null): Versions 
   return files.every((f) => typeof merged[f] === "string") ? (merged as Versions) : null;
 };
 
-/** What the page's own successful edits have written since the film on screen was built: `from` is the base of the first, `to` the versions the latest left. */
-export type OwnChain = { from: Versions; to: Versions } | null;
+/**
+ * What the page's own successful edits have written since the film on screen was built: `from` is the base of the
+ * first, `writes` the versions each left (the last is the latest).
+ */
+export type OwnChain = { from: Versions; writes: Versions[] } | null;
 
 const sameVersions = (a: Partial<Versions> | undefined, b: Versions): boolean =>
   !!a && (Object.keys(b) as FilmFile[]).every((f) => a[f] === b[f]);
 
+const inChain = (chain: NonNullable<OwnChain>, v: Partial<Versions> | undefined): boolean =>
+  sameVersions(v, chain.from) || chain.writes.some((w) => sameVersions(v, w));
+
 /**
- * The base for the next edit. Plain field edits (`chainable`) made before the film is rebuilt chain on the page's own
- * latest versions (the film on screen is one write behind the page, and the page's own edit is no outside change); the
- * server still refuses with a 409 if anything else touched the files. Deletes, drags and retimes keep the strict base.
+ * The base for the next edit. Plain field edits (`chainable`) made before the film catches up chain on the page's own
+ * latest versions while the film on screen is `from` or one of the page's own writes (a film built from a middle write
+ * may arrive late); the page's own edit is no outside change, and the server still refuses with a 409 if anything else
+ * touched the files. Deletes, drags and retimes keep the strict base.
  */
 export const planBase = (
   film: FilmDoc | null,
@@ -285,14 +292,27 @@ export const planBase = (
   chain: OwnChain,
   chainable: boolean,
 ): { base: Versions | null; chained: boolean } => {
-  if (chainable && chain && sameVersions(film?.sourceVersions, chain.from)) return { base: chain.to, chained: true };
+  if (chainable && chain && inChain(chain, film?.sourceVersions)) return { base: chain.writes[chain.writes.length - 1], chained: true };
   return { base: editBase(film, held), chained: false };
 };
 
 /** The chain after an edit that landed with `result` versions. Only a plain field edit extends (or starts) it. */
 export const nextChain = (chain: OwnChain, planned: { base: Versions | null; chained: boolean }, result: Versions, chainable: boolean): OwnChain => {
   if (!chainable || !planned.base) return null;
-  return { from: planned.chained && chain ? chain.from : planned.base, to: result };
+  if (planned.chained && chain) return { from: chain.from, writes: [...chain.writes, result].slice(-20) };
+  return { from: planned.base, writes: [result] };
+};
+
+/**
+ * The chain once `film` is on screen (or its versions are patched in): kept only while the film is part of it. A film
+ * that is not (an outside change, or the bytes an undo restored) ends it, so it can never be chained onto again.
+ */
+export const chainAfterFilm = (chain: OwnChain, film: FilmDoc): OwnChain => (chain && inChain(chain, film.sourceVersions) ? chain : null);
+
+/** Are the two films the same apart from the versions they were built from and a portal check's mark? */
+export const sameFilm = (a: FilmDoc, b: FilmDoc): boolean => {
+  const plain = (_k: string, v: unknown): unknown => (_k === "sourceVersions" || _k === "check" ? undefined : v);
+  return JSON.stringify(a, plain) === JSON.stringify(b, plain);
 };
 
 /**

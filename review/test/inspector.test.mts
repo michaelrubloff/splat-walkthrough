@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { buildFilm } from "../src/film.mts";
 import type { FilmDoc, Segment } from "../src/film-types.ts";
 import { libraryForFilm } from "../src/library.mts";
-import { fieldsFor, fieldOps, fixWakeOps, deleteOps, describeChange, runEdits, editBase, planBase, nextChain, KNOWN_THEMES, type Field, type Versions } from "../src/page/inspectorView.ts";
+import { fieldsFor, fieldOps, fixWakeOps, deleteOps, describeChange, runEdits, editBase, planBase, nextChain, chainAfterFilm, sameFilm, KNOWN_THEMES, type Field, type Versions } from "../src/page/inspectorView.ts";
 import { ApiV1Error, editBody } from "../src/page/apiV1.ts";
 import { retimeOps } from "../src/retime.ts";
 import { stopsFromFilm } from "../src/page/dropView.ts";
@@ -352,12 +352,12 @@ test("quick successive value edits chain on the page's own versions; a delete or
   const p1 = planBase(film, v("f0"), null, true);
   assert.deepEqual(p1, { base: v("f0"), chained: false });
   const c1 = nextChain(null, p1, v("w1"), true);
-  assert.deepEqual(c1, { from: v("f0"), to: v("w1") });
+  assert.deepEqual(c1, { from: v("f0"), writes: [v("w1")] });
   // second, before the film was rebuilt: the film is still at f0, so the base is the page's own latest write
   const p2 = planBase(film, v("w1"), c1, true);
   assert.deepEqual(p2, { base: v("w1"), chained: true });
   const c2 = nextChain(c1, p2, v("w2"), true);
-  assert.deepEqual(c2, { from: v("f0"), to: v("w2") }, "from stays the first base");
+  assert.deepEqual(c2, { from: v("f0"), writes: [v("w1"), v("w2")] }, "from stays the first base");
   assert.deepEqual(planBase(film, v("w2"), c2, true).base, v("w2"), "a third chains too");
   // a delete (or any retime-derived edit) is never chained: strict base, and it ends the chain
   const pd = planBase(film, v("w2"), c2, false);
@@ -368,5 +368,35 @@ test("quick successive value edits chain on the page's own versions; a delete or
   const moved = { sourceVersions: v("outside") } as unknown as FilmDoc;
   assert.deepEqual(planBase(moved, v("w2"), c2, true), { base: v("outside"), chained: false });
   // the rebuilt film already carries the page's own latest versions: that is just the strict base
-  assert.deepEqual(planBase({ sourceVersions: v("w2") } as unknown as FilmDoc, v("w2"), c2, true), { base: v("w2"), chained: false });
+  assert.deepEqual(planBase({ sourceVersions: v("w2") } as unknown as FilmDoc, v("w2"), c2, true).base, v("w2"), "the same base either way");
+});
+
+test("the chain ends when a film that is not part of it arrives, and after an undo, so an undone film is never chained onto", () => {
+  const film = (n: string) => ({ sourceVersions: v(n) }) as unknown as FilmDoc;
+  const c1 = nextChain(null, planBase(film("f0"), v("f0"), null, true), v("w1"), true);
+  assert.deepEqual(chainAfterFilm(c1, film("w1")), c1, "the page's own write rebuilt: still the same chain");
+  assert.equal(chainAfterFilm(c1, film("outside")), null, "an unknown film clears it");
+  assert.equal(chainAfterFilm(c1, {} as FilmDoc), null, "a film that names no versions clears it");
+  // undo: the page clears the chain, so an edit on the film that is back at f0 is strict (the bytes, hence the versions, are f0 again)
+  assert.deepEqual(planBase(film("f0"), v("f0"), null, true), { base: v("f0"), chained: false });
+  assert.equal(chainAfterFilm(null, film("f0")), null);
+});
+
+test("three quick value edits: a film built from the middle write still chains on the latest", () => {
+  const film = (n: string) => ({ sourceVersions: v(n) }) as unknown as FilmDoc;
+  let chain = nextChain(null, planBase(film("f0"), v("f0"), null, true), v("w1"), true);
+  const p2 = planBase(film("f0"), v("w1"), chain, true);
+  chain = nextChain(chain, p2, v("w2"), true);
+  const p3 = planBase(film("w1"), v("w2"), chain, true);
+  assert.deepEqual(p3, { base: v("w2"), chained: true }, "the film at w1 is one of the page's own writes");
+  assert.equal(chainAfterFilm(chain, film("w1")) !== null, true);
+  assert.deepEqual(planBase(film("elsewhere"), v("w2"), chain, true).chained, false);
+});
+
+test("sameFilm: only the same film (apart from sourceVersions and a check) may take another's versions", () => {
+  const a = { track: { n: 1 }, sourceVersions: v("a"), timeline: { rows: [{ segments: [{ label: "x" }] }] } };
+  const b = { track: { n: 1 }, sourceVersions: v("b"), timeline: { rows: [{ segments: [{ label: "x", check: "portal 0: ..." }] }] } };
+  assert.equal(sameFilm(a as unknown as FilmDoc, b as unknown as FilmDoc), true);
+  const shifted = { ...b, timeline: { rows: [{ segments: [{ label: "y" }] }] } };
+  assert.equal(sameFilm(a as unknown as FilmDoc, shifted as unknown as FilmDoc), false, "an entry moved: wait for the film swap");
 });

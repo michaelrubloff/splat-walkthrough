@@ -66,6 +66,8 @@ import {
   fieldOps,
   fixWakeOps,
   nextChain,
+  chainAfterFilm,
+  sameFilm,
   planBase,
   runEdits,
   WAKE_QUESTION,
@@ -1714,6 +1716,7 @@ const agentBar: AgentBar = createAgentBar(elAgentBar, {
   onUndo: async (stepId) => {
     try {
       const res = await undoStep(stepId);
+      ownChain = null; // undo restores the exact bytes, so an old film's versions would match again
       await Promise.all([refreshHistoryFromServer(), refreshRequestsFromServer()]);
       return { ok: true, note: res.note };
     } catch (err) {
@@ -1902,7 +1905,11 @@ let selectedBlock: Segment | null = null;
 const refreshFilmVersions = async (): Promise<void> => {
   try {
     const next = await fetchFilm();
-    if (film && next.sourceVersions) film.sourceVersions = next.sourceVersions; // in place: the view holds this object
+    // Only the same film may take the new versions: if an entry moved, the pending film swap brings them with it.
+    if (film && next.sourceVersions && sameFilm(film, next)) {
+      film.sourceVersions = next.sourceVersions; // in place: the view holds this object
+      ownChain = chainAfterFilm(ownChain, film);
+    }
   } catch {
     // the next edit answers 409 and reloads
   }
@@ -2377,6 +2384,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
           filmChangedWhileReleased = true;
         }
         film = nextFilm;
+        ownChain = chainAfterFilm(ownChain, nextFilm);
         state.stale = { ...nextFilm.stale };
         renderView.setFilm(nextFilm);
         renderFlagsStrip();
@@ -2426,6 +2434,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     const prevSound = film.sound;
     const prevBackground = film.background;
     film = nextFilm;
+    ownChain = chainAfterFilm(ownChain, nextFilm);
     void library.refresh();
     state.stale = { ...nextFilm.stale };
     view.setFilm(switches?.setProject(nextFilm) ?? nextFilm);
