@@ -29,8 +29,11 @@ import {
   deleteDraft,
   fetchAgentStatus,
   fetchHistory,
+  applyFilmEdit,
   fetchRequests,
+  fetchVersions,
   giveBackRequest,
+  patchDraft,
   submitRequests,
   undoStep,
   withdrawRequest,
@@ -55,6 +58,20 @@ import {
   type DropLibraryEntry,
   type DropView,
 } from "./dropView.ts";
+import {
+  createInspector,
+  cueWith,
+  describeChange,
+  fieldOps,
+  fixWakeOps,
+  runEdits,
+  WAKE_QUESTION,
+  type Field,
+  type Inspector,
+  type Versions,
+} from "./inspectorView.ts";
+import { retimeOps } from "../retime.ts";
+import type { EditOp, JsonValue } from "../filmEdit-types.ts";
 import { noteAt, projectPoint } from "./noteData.ts";
 import { createNotesView, type NotePoint, type NotesView } from "./notesView.ts";
 import { createPlayer, type Player } from "./player.ts";
@@ -341,6 +358,10 @@ const elTimeline = document.createElement("section");
 elTimeline.id = "timeline-panel";
 elTimeline.className = "timeline-panel";
 elDraftMenu.insertAdjacentElement("afterend", elTimeline);
+
+const elInspector = document.createElement("section");
+elInspector.id = "inspector-panel";
+elTimeline.insertAdjacentElement("afterend", elInspector);
 
 const elNotes = document.createElement("section");
 elNotes.id = "notes-panel";
@@ -1654,6 +1675,7 @@ const dropView: DropView = createDropView(
     },
     onCloseSelection: () => {
       timeline.setSelected(null);
+      showInspector(null);
       dropView.updateMarkers(switches?.film ?? film, state.frame, currentSize());
     },
   },
@@ -1724,6 +1746,7 @@ const applySeekEvent = async (ev: Extract<ChangeEvent, { type: "seek" }>): Promi
   const seg = ev.highlight ? segmentFor(ev.highlight) : null;
   timeline.setSelected(seg);
   dropView.selectDraft(seg && seg.draftId !== undefined && seg.draftId >= 0 ? seg.draftId : null);
+  showInspector(seg);
   dropView.updateMarkers(switches?.film ?? film, state.frame, currentSize());
   if (ev.highlight && !seg) agentBar.setStatus("The agent pointed at a block this film does not have.", "note");
 };
@@ -1863,6 +1886,170 @@ elStageWrap?.addEventListener("drop", (e) => {
   });
 });
 
+// ---- the inspector: edits the selected block, retimes it, deletes it ----
+let filmVersions: Versions | null = null;
+let selectedBlock: Segment | null = null;
+
+const refreshVersions = async (): Promise<void> => {
+  try {
+    filmVersions = await fetchVersions();
+  } catch {
+    // the next edit answers 409 and reloads
+  }
+};
+
+const draftRequestFor = (seg: Segment): Request | undefined =>
+  seg.draftId !== undefined ? requests.find((r) => r.kind === "draft" && r.id === `d${seg.draftId}`) : undefined;
+
+const showInspector = (seg: Segment | null): void => {
+  selectedBlock = seg;
+  if (!film) return;
+  inspector.show(seg, film, library.getEntries(), requests);
+};
+
+/** After a film swap the selected block has new numbers: find it again, or let go of it. */
+const reselectAfterFilmChange = (nextFilm: FilmDoc): void => {
+  const was = selectedBlock;
+  if (!was) return;
+  if (was.draftId !== undefined) {
+    showInspector(was);
+    return;
+  }
+  let found: Segment | null = null;
+  for (const row of nextFilm.timeline.rows) {
+    if (row.kind !== "segments") continue;
+    for (const seg of row.segments) {
+      const a = seg.ref;
+      const b = was.ref;
+      if (!a || !b || a.list !== b.list || seg.fxIndex !== was.fxIndex || seg.label !== was.label) continue;
+      if (("index" in a ? a.index : -1) !== ("index" in b ? b.index : -1)) continue;
+      found = seg;
+    }
+  }
+  timeline.setSelected(found);
+  showInspector(found);
+};
+
+/** Hands a refused change to the agent as a draft carrying the user's words (§6.3). */
+const sendChangeToAgent = async (text: string, seg: Segment): Promise<void> => {
+  const ready = requireReady();
+  const fps = ready.film.timeline.fps > 0 ? ready.film.timeline.fps : 30;
+  const frame = Math.max(0, Math.min(ready.film.track.frames.length - 1, Math.round(seg.t0 * fps)));
+  const base = noteAt(ready.film, frame);
+  let item: { group: "Effects" | "Graphics"; id: string; name: string } | null = null;
+  const values = ready.film.values;
+  const r = seg.ref;
+  if (r?.list === "EFFECTS" && values?.effects[r.index]) {
+    const kind = String(values.effects[r.index].kind ?? seg.label);
+    item = { group: "Effects", id: kind, name: kind };
+  } else if (r?.list === "GFX" && values?.graphics[r.index]) {
+    const kind = String(values.graphics[r.index].kind ?? seg.label);
+    item = { group: "Graphics", id: kind, name: r.name };
+  }
+  await createDraft({ item, cue: null, text, t: Math.round(seg.t0 * 1000) / 1000, frame, anchor: null, where: base.where, point: null, active: base.active });
+  await refreshRequestsFromServer();
+};
+
+/** Sends ops to the film's files; reports what happened in the inspector. Returns whether they all landed. */
+const writeFilm = async (seg: Segment, ops: EditOp[], words: string): Promise<boolean> => {
+  if (ops.length === 0) {
+    inspector.setStatus("Nothing to write for this change.", "note");
+    return false;
+  }
+  if (!filmVersions) await refreshVersions();
+  if (!filmVersions) {
+    inspector.setStatus("Could not read the film's version; try again.", "error");
+    return false;
+  }
+  const outcome = await runEdits(ops, filmVersions, applyFilmEdit);
+  if (outcome.kind === "done") {
+    filmVersions = outcome.versions;
+    inspector.setStatus("Saved. Undo is in the agent bar.", "ok");
+    void refreshHistoryFromServer();
+    return true;
+  }
+  if (outcome.kind === "conflict") {
+    inspector.setStatus("The film changed under you; reloading so you can try again.", "error");
+    window.setTimeout(saveSessionAndReload, 400);
+    return false;
+  }
+  if (outcome.kind === "refused") {
+    inspector.setStatus(outcome.message, "error", words);
+    return false;
+  }
+  inspector.setStatus(outcome.message, "error");
+  return false;
+};
+
+const changeField = async (seg: Segment, field: Field, value: JsonValue): Promise<void> => {
+  const words = describeChange(seg, { field, value });
+  if (seg.draftId !== undefined) {
+    const req = draftRequestFor(seg);
+    if (!req || req.stage !== "draft") {
+      inspector.setStatus("This draft has gone to the agent; withdraw it to change it.", "note");
+      return;
+    }
+    try {
+      await patchDraft(req.id, { cue: cueWith((req.cue ?? {}) as Record<string, JsonValue>, field, value) });
+      await refreshRequestsFromServer();
+      inspector.setStatus("Draft updated.", "ok");
+    } catch (err) {
+      inspector.setStatus(oneLineError(err), "error");
+    }
+    return;
+  }
+  if (!film) return;
+  await writeFilm(seg, fieldOps(seg, field, value, film), words);
+};
+
+const retimeBlock = async (seg: Segment, edge: "move" | "start" | "end", t: number): Promise<void> => {
+  if (!film) return;
+  const stops = stopsFromFilm(film);
+  let ops: EditOp[];
+  const label = edge === "end" ? "Change the end of" : "Move";
+  if (seg.wake && seg.ref && edge !== "end") {
+    if (!window.confirm(WAKE_QUESTION)) return;
+    ops = fixWakeOps(seg, t);
+  } else {
+    ops = retimeOps(seg, stops, edge, t);
+  }
+  if (ops.length === 0) {
+    inspector.setStatus(edge === "end" ? "This block's end is not set by a time, so it cannot be dragged." : "This block cannot be moved by dragging.", "note");
+    return;
+  }
+  await writeFilm(seg, ops, describeChange(seg, { retime: label, t }));
+};
+
+const deleteBlock = async (seg: Segment): Promise<void> => {
+  if (seg.draftId !== undefined) {
+    const req = draftRequestFor(seg);
+    if (!req || req.stage !== "draft") {
+      inspector.setStatus("This draft has gone to the agent; withdraw it to delete it.", "note");
+      return;
+    }
+    try {
+      await deleteDraft(req.id);
+    } finally {
+      await refreshRequestsFromServer();
+    }
+    timeline.setSelected(null);
+    showInspector(null);
+    return;
+  }
+  if (!seg.ref) return;
+  const ok = await writeFilm(seg, [{ op: "delete", ref: seg.ref }], describeChange(seg, { remove: true }));
+  if (ok) {
+    timeline.setSelected(null);
+    showInspector(null);
+  }
+};
+
+const inspector: Inspector = createInspector(elInspector, {
+  onChange: (seg, field, value) => changeField(seg, field, value),
+  onDelete: (seg) => deleteBlock(seg),
+  onSendToAgent: (text, seg) => sendChangeToAgent(text, seg),
+});
+
 const timeline: TimelineView = createTimeline(elTimeline, {
   onSeek: (frame) => {
     if (!state.ready || !film) return;
@@ -1902,6 +2089,13 @@ const timeline: TimelineView = createTimeline(elTimeline, {
       dropView.selectDraft(null);
     }
     dropView.updateMarkers(switches?.film ?? film, state.frame, currentSize());
+    showInspector(seg);
+  },
+  onRetime: (seg, edge, t) => {
+    void retimeBlock(seg, edge, t);
+  },
+  onDeleteSelected: (seg) => {
+    void deleteBlock(seg);
   },
 });
 
@@ -2234,6 +2428,8 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
 
     timeline.setFilm(nextFilm);
     timeline.setDrafts(requests, draftPreviews(nextFilm));
+    void refreshVersions();
+    reselectAfterFilmChange(nextFilm);
     timeline.setPlayhead(state.frame);
     timeline.setLoop(state.loop);
     dropView.setRequests(requests, nextFilm);
@@ -2635,7 +2831,7 @@ const init = async (): Promise<void> => {
   } catch {
     syncNotes([]);
   }
-  await Promise.all([refreshRequestsFromServer(), refreshHistoryFromServer(), refreshAgentStatus()]);
+  await Promise.all([refreshRequestsFromServer(), refreshHistoryFromServer(), refreshAgentStatus(), refreshVersions()]);
   if (agentPollTimer === null) {
     // a check-in that stopped arriving, and a request left waiting, only show when this runs again
     agentPollTimer = window.setInterval(() => void refreshAgentStatus(), 5000);
