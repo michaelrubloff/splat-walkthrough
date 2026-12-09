@@ -541,6 +541,12 @@ export const startServer = async (
       const { libraryForFilm } = await import("./library.mts");
       return sendJson(res, 200, libraryForFilm(film, libraryPicturesDir));
     }
+    const modeImage = /^\/library\/thumbs\/modes\/([a-zA-Z0-9-]+\.jpg)$/.exec(pathname);
+    if ((method === "GET" || method === "HEAD") && modeImage) {
+      const { modeThumbnails } = await import("./libraryModes.ts");
+      if (modeThumbnails.has(modeImage[1])) return streamFile(req, res, resolve(libraryPicturesDir, "modes", modeImage[1]),
+        { allowRange: false, contentType: "image/jpeg" });
+    }
     const libraryImage = /^\/library\/thumbs\/([a-z0-9-]+\.jpg)$/.exec(pathname);
     if ((method === "GET" || method === "HEAD") && libraryImage) {
       return streamFile(req, res, resolve(libraryPicturesDir, libraryImage[1]), { allowRange: false, contentType: "image/jpeg" });

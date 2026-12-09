@@ -50,6 +50,7 @@ type PlaceJson = {
 type PortalJson = {
   from: number | string;
   to: number | string;
+  morphOnly?: boolean; // use the pair's transform without a ring or a geometric crossing
   radius: number;
   center: number;
   entry: { at: number[]; face: number[] };
@@ -84,6 +85,7 @@ export type Place = {
 };
 export type Portal = {
   index: number;
+  morphOnly?: boolean;
   from: number;
   to: number;
   radius: number;
@@ -180,6 +182,7 @@ export const PORTALS: Portal[] = portalDefs.map((p, i) => {
   const m = portalWorld[i];
   return {
     index: i,
+    ...(p.morphOnly && { morphOnly: true }),
     from: placeIndex(p.from),
     to: placeIndex(p.to),
     radius: p.radius,
@@ -241,14 +244,20 @@ export const beforePortal = (portal: number, d: number, s = 0): [number, number]
  * route that goes round a ring crosses its plane outside the disc, which changes nothing. The walker model uses this
  * for the floor under the feet; the lens has its own, timed version (src/portalState.ts placeAt).
  */
-export const placesAlong = (pts: ArrayLike<{ x: number; z: number }>): Int32Array => {
+type RouteMorph = { start: number; end: number; from: number; to: number }; // indices in pts
+export const placesAlong = (pts: ArrayLike<{ x: number; z: number }>, morphs: RouteMorph[] = [],
+  morphPairs: ReadonlySet<number> = new Set()): Int32Array => {
   const out = new Int32Array(pts.length);
   if (!PORTALS.length) return out;
   let place = 0;
-  for (let k = 1; k < pts.length; k++) {
+  for (let k = 0; k < pts.length; k++) {
+    for (const m of morphs) if (k === m.end && place === m.from) place = m.to;
+    out[k] = place;
+    if (!k || morphs.some(m => m.start <= k && k < m.end)) continue;
     const a = pts[k - 1];
     const b = pts[k];
     for (const p of PORTALS) {
+      if (p.morphOnly || morphPairs.has(p.index)) continue;
       if (place !== p.from && place !== p.to) continue;
       const da = (a.x - p.C.x) * p.N.x + (a.z - p.C.z) * p.N.z;
       const db = (b.x - p.C.x) * p.N.x + (b.z - p.C.z) * p.N.z;

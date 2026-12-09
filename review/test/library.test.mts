@@ -7,6 +7,9 @@ import ts from "typescript";
 import type { FilmDoc, TimelineRow } from "../src/film-types.ts";
 import { libraryForFilm, readCatalog, readCatalogCopy, type Library } from "../src/library.mts";
 import { readSchema } from "../src/librarySchema.mts";
+import { filterEntry } from "../src/page/libraryFilter.ts";
+import { MASK_FAMILY, MASK_LABEL, PATTERN_FAMILY, PATTERN_LABEL } from "../../core/src/morphlab/modes.ts";
+import { PATTERN_DEFAULTS, PATTERN_SHOWCASE } from "../../core/src/morphlab/defaults.ts";
 import { startServer } from "../src/server.mts";
 import { removeTempProject } from "./helpers.mts";
 
@@ -62,6 +65,10 @@ test("settings include resolver defaults, formulas, starter values and required 
   const setting = (id: string, field: string) => entries.find(e => e.id === id)?.settings.find(s => s.name === field);
   assert.equal(setting("snow", "meltS")?.default, "grow");
   assert.equal(setting("dissolve", "edge")?.default, "0.7");
+  assert.equal(setting("pattern", "ramp")?.default, "4");
+  assert.equal(setting("morph", "radius")?.default, "1000");
+  assert.equal(setting("morph", "softness")?.default, "0.5");
+  assert.equal(setting("morph", "style")?.default, "clean");
   assert.equal(setting("label", "faceToward")?.type, "UV");
   assert.equal(setting("label", "attach")?.default, "0.9");
   assert.equal(setting("label", "text")?.default, "Required");
@@ -81,7 +88,7 @@ test("settings include resolver defaults, formulas, starter values and required 
   }
 });
 
-test("joins every occurrence and keeps named and unnamed project rows separate from built-in rows", () => {
+test("joins project rows and exposes searchable families, IDs and examples for every mode", { timeout: 10_000 }, () => {
   const rows: TimelineRow[] = [
     { kind: "segments", id: "effects", label: "Effects", segments: [
       { t0: 7, t1: 10, label: "snow", detail: "Yard" }, { t0: 1, t1: 3, label: "snow", detail: "Hall" },
@@ -101,6 +108,30 @@ test("joins every occurrence and keeps named and unnamed project rows separate f
     ] } } as FilmDoc["track"], background: { sky: { top: [0, 0, 0], low: [1, 1, 1] } } as FilmDoc["background"],
   };
   const result = libraryForFilm(film);
+  assert.deepEqual(result.entries.find(e => e.id === "pattern")?.patternDefaults, PATTERN_DEFAULTS);
+  assert.deepEqual(result.entries.filter(e => e.group === "Effects").map(e => e.id),
+    ["dissolve", "scan", "night", "snow", "unroll", "ripple", "pattern", "morph"]);
+  for (const [id, labels, families] of [["pattern", PATTERN_LABEL, PATTERN_FAMILY], ["morph", MASK_LABEL, MASK_FAMILY]] as const) {
+    const entry = result.entries.find(e => e.id === id)!;
+    const modes = entry.modeGroups!.flatMap(g => g.modes.map(m => ({ ...m, family: g.family })));
+    assert.deepEqual(Object.fromEntries(modes.map(m => [m.id, m.label])), labels);
+    assert.deepEqual(Object.fromEntries(modes.map(m => [m.id, m.family])), families);
+    for (const m of modes) assert.ok(m.example.includes((id === "pattern" ? "mode" : "mask") + ': "' + m.id + '"'));
+    if (id === "pattern") {
+      for (const m of modes) {
+        // Parse the actual pasteable cue (its field names are unquoted TypeScript identifiers).
+        const cue = JSON.parse(m.example.replace(/,$/, "").replace(/([{,]\s*)(\w+):/g, '$1"$2":'));
+        assert.deepEqual(cue.settings, PATTERN_SHOWCASE[m.id as keyof typeof PATTERN_SHOWCASE], m.id);
+      }
+    }
+    const sample = modes.find(m => m.id === "lyapunovGarden")!;
+    for (const query of [sample.label, sample.id.toUpperCase(), sample.family.replaceAll("-", " "), id + " lyapunov"]) {
+      const match = filterEntry(entry, query);
+      assert.ok(match?.modeGroups?.some(g => g.modes.some(m => m.id === sample.id)), query);
+    }
+    assert.equal(filterEntry(entry, "no such effect"), undefined);
+    assert.equal(filterEntry(entry, "lyapunov")!.modeGroups!.flatMap(g => g.modes).length, 1);
+  }
   const uses = (id: string) => result.entries.find(e => e.id === id)!.uses;
   assert.deepEqual(uses("snow"), [{ t: 1, label: "Hall" }, { t: 7, label: "Yard" }]);
   assert.deepEqual(uses("sign"), [{ t: 3, label: "West door" }]);
@@ -130,12 +161,21 @@ test("localhost serves the library for an exported starter film and only serves 
   symlinkSync(join(review, "node_modules"), join(project, "node_modules"), "junction");
   const pictures = join(project, "pictures");
   mkdirSync(pictures);
+  mkdirSync(join(pictures, "modes"));
+  for (const file of ["pattern-girihDecagon.jpg", "morph-girihTiles.jpg", "pattern-unknown.jpg", "pattern-girihDecagon.png"]) {
+    writeFileSync(join(pictures, "modes", file), "mode bytes");
+  }
   writeFileSync(join(pictures, "snow.jpg"), "test bytes");
   const src = join(project, "src");
   cpSync(core, src, { recursive: true });
   mkdirSync(join(src, "generated"), { recursive: true });
   writeFileSync(join(project, "package.json"), '{"name":"library-test","type":"module"}');
-  writeFileSync(join(src, "scene.json"), JSON.stringify({ scale: 1, floor: 0, rot: [0,0,0], flipX: false, room: { C: [0,0], A: [1,0], N: [0,1] } }));
+  const place = { scale: 1, floor: 0, rot: [0,0,0], flipX: false, room: { C: [0,0], A: [1,0], N: [0,1] } };
+  writeFileSync(join(src, "scene.json"), JSON.stringify({
+    ...place,
+    places: [{ ...place, file: "target.ply" }],
+    portals: [{ from: 0, to: 1, radius: 2, center: 1.5, entry: { at: [4, 0], face: [-1, 0] }, exit: { at: [0, 0], see: [1, 0] } }],
+  }));
   writeFileSync(join(src, "generated/afdepth.json"), '{"fps":30,"frames":0,"checksum":0,"depth":[]}');
   writeFileSync(join(src, "generated/floor.json"), '{"res":0.05,"x0":0,"z0":0,"nx":0,"nz":0,"h":[]}');
   writeFileSync(join(src, "generated/floors.json"), "[]");
@@ -158,6 +198,16 @@ test("localhost serves the library for an exported starter film and only serves 
     assert.match(res.headers.get("content-type")!, /application\/json/);
     assert.equal(res.headers.get("cache-control"), "no-store");
     const payload: Library = await res.json();
+    for (const [kind, id] of [["pattern", "girihDecagon"], ["morph", "girihTiles"]]) {
+      const modes = payload.entries.find(e => e.id === kind)!.modeGroups!.flatMap(g => g.modes);
+      const path = modes.find(m => m.id === id)!.thumbnail!;
+      assert.equal(path, "/library/thumbs/modes/" + kind + "-" + id + ".jpg");
+      assert.equal(modes.find(m => m.id === "lyapunovGarden")!.thumbnail, null);
+      const image = await get(path);
+      assert.equal(image.headers.get("content-type"), "image/jpeg");
+      assert.equal(await image.text(), "mode bytes");
+      assert.equal((await get(path, { method: "HEAD" })).status, 200);
+    }
     assert.deepEqual(payload.filmRows, [{ name: "Ghost", moments: [{ t: 1.5, label: "First glimpse" }] }]);
     assert.ok(payload.entries.find(e => e.id === "walk")?.uses.length);
     for (const e of payload.entries) {
@@ -167,7 +217,8 @@ test("localhost serves the library for an exported starter film and only serves 
     assert.equal((await get("/api/library", { method: "POST", headers: { "content-type": "application/json" } })).status, 404);
     assert.deepEqual(readFileSync(join(src, "blocking.ts")), before);
     assert.equal(existsSync(join(project, "review/notes.json")), false);
-    for (const path of ["missing.jpg", "..%2Fcatalog.json", "sub/fake.jpg", "catalog.json"]) {
+    for (const path of ["missing.jpg", "..%2Fcatalog.json", "sub/fake.jpg", "catalog.json",
+      "modes/pattern-unknown.jpg", "modes/pattern-girihDecagon.png", "modes/..%2Fsnow.jpg"]) {
       assert.equal((await get("/library/thumbs/" + path)).status, 404);
     }
     const jpg = await get("/library/thumbs/snow.jpg");

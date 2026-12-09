@@ -11,7 +11,9 @@
  */
 import { EFFECTS, FX_LOOK } from "./blocking.ts";
 import { DURATION_S, anchorTime } from "./motion.ts";
-import { PLACES, placeIndex } from "./places.ts";
+import { MORPH_DEFAULTS, MORPH_RANGES, PATTERN_DEFAULTS, PATTERN_RAMP, PATTERN_RANGES, TIMELINE_RANGE } from "./morphlab/defaults.ts";
+import { MASK_MODES, PATTERN_MODES, REVEAL_FIELDS } from "./morphlab/modes.ts";
+import { PLACES, PORTALS, placeIndex } from "./places.ts";
 import { atPlace, type Cue, type FxCue, type FxLook } from "./room.ts";
 import { FX_NEVER, fxWindow, type FxDef, type FxItem } from "./track.ts";
 
@@ -24,11 +26,20 @@ const fail = (i: number, c: FxCue, why: string): never => {
   throw new Error(`src/blocking.ts EFFECTS[${i}] (${c.kind}): ${why}`);
 };
 
-const resolve = (c: FxCue, i: number): FxItem => {
-  const place = placeIndex(c.place ?? 0);
-  const num = (name: string, x: unknown, min = -Infinity) => {
-    if (typeof x !== "number" || !Number.isFinite(x) || x < min) fail(i, c, `${name} must be a number${min > -Infinity ? ` of ${min} or more` : ""}`);
-    return x as number;
+const styles = { clean: 0, fire: 1, plasma: 2 } as const;
+
+export const resolve = (c: FxCue, i: number): FxItem => {
+  const placeNumber = (name: string, k: number) =>
+    Number.isInteger(k) && k >= 0 && k < PLACES.length ? k : fail(i, c, `${name} must be an existing place index (got ${k})`);
+  const place = c.kind === "morph" || c.kind === "pattern" ? placeNumber("place", c.place ?? 0) : placeIndex(c.place ?? 0);
+  const num = (name: string, x: unknown, min = -Infinity, max = Infinity) => {
+    if (typeof x === "number" && Number.isFinite(x) && x >= min && x <= max) return x;
+    const range = max < Infinity ? ` from ${min} to ${max}` : min > -Infinity ? ` of ${min} or more` : "";
+    return fail(i, c, `${name} must be a number${range}`);
+  };
+  const named = <T>(name: string, id: unknown, table: Record<string, T>): T => {
+    if (typeof id !== "string" || !Object.hasOwn(table, id)) return fail(i, c, `unknown ${name} ${JSON.stringify(id)} (valid: ${Object.keys(table).join(", ")})`);
+    return table[id];
   };
   const point = (name: string, p: number[] | undefined) => {
     if (!p || p.length !== 3 || !p.every((x) => Number.isFinite(x))) fail(i, c, `${name} must be [u, v, y]`);
@@ -151,6 +162,58 @@ const resolve = (c: FxCue, i: number): FxItem => {
         wave: num("wave", c.wave, 0.05),
         life: num("life", c.life, 0.1),
       };
+    case "pattern": {
+      const mode = named("mode", c.mode, PATTERN_MODES);
+      if (c.settings !== undefined && (!c.settings || typeof c.settings !== "object" || Array.isArray(c.settings))) fail(i, c, "settings must be an object");
+      const settings = { ...PATTERN_DEFAULTS, ...c.settings };
+      for (const key of Object.keys(c.settings ?? {})) {
+        if (!Object.hasOwn(PATTERN_DEFAULTS, key)) fail(i, c, `unknown setting settings.${key}`);
+      }
+      for (const key of Object.keys(PATTERN_RANGES) as (keyof typeof PATTERN_RANGES)[]) {
+        const [min, max] = PATTERN_RANGES[key];
+        num(`settings.${key}`, settings[key], min, max);
+      }
+      if (settings.frequency === 0) fail(i, c, "settings.frequency must be nonzero");
+      for (const key of ["emitterCount", "symmetry", "instanceCount"] as const) {
+        if (!Number.isInteger(settings[key])) fail(i, c, `settings.${key} must be an integer`);
+      }
+      if (!["x", "y", "z", "xyz"].includes(settings.axis)) fail(i, c, "settings.axis must be x, y, z or xyz");
+      for (const key of ["debugField", "debugTint", "mirrorAlternateInstances"] as const) {
+        if (typeof settings[key] !== "boolean") fail(i, c, `settings.${key} must be true or false`);
+      }
+      named("settings.pattern", settings.pattern, REVEAL_FIELDS);
+      return {
+        kind: "pattern",
+        place,
+        t0,
+        tBack: moment("back", c.back),
+        ramp: num("ramp", c.ramp ?? PATTERN_RAMP, ...TIMELINE_RANGE),
+        mode,
+        ...(c.mode === "volumetricKaleidoscope" && { layout: c.mode }),
+        center: point("from", c.from),
+        settings,
+      };
+    }
+    case "morph": {
+      const to = placeNumber("to", c.to);
+      if (to === place) fail(i, c, "to must be different from the source place");
+      const pair = PORTALS[c.via];
+      if (!Number.isInteger(c.via) || !pair) fail(i, c, `via must be an existing portal index (got ${c.via})`);
+      if (!(pair.from === place && pair.to === to || pair.to === place && pair.from === to)) fail(i, c, `via portal ${c.via} does not join place ${place} and to ${to}`);
+      return {
+        kind: "morph",
+        place,
+        to,
+        via: c.via,
+        t0,
+        dur: num("dur", c.dur, ...MORPH_RANGES.dur),
+        mask: named("mask", c.mask, MASK_MODES),
+        style: named("style", c.style ?? MORPH_DEFAULTS.style, styles),
+        center: point("from", c.from),
+        radius: num("radius", c.radius ?? MORPH_DEFAULTS.radius, ...MORPH_RANGES.radius),
+        softness: num("softness", c.softness ?? MORPH_DEFAULTS.softness, ...MORPH_RANGES.softness),
+      };
+    }
     default:
       return fail(i, c, `unknown kind ${JSON.stringify((c as { kind: string }).kind)}`);
   }

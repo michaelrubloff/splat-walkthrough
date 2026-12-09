@@ -18,3 +18,8 @@ This work includes Radix (MIT) in the vendor/radix directories. Each
 archive includes its license and third-party notices. The review window
 also installs Spark (MIT) for older projects. Other installed software,
 including the video engines and Python packages, has its own licenses.
+
+The displacement patterns and morph masks in core/src/morphlab are
+ported from Morph Lab by VibrantNebula (MIT), version 0.8.29.
+https://github.com/VibrantNebula/3DGS_Morphlab
+The ported source files include the MIT license.

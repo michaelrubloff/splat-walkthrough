@@ -1,24 +1,31 @@
 // Each draw reads the film clock, world-space lens and stored splat index. Seeking
 // to a frame selects the same objects and uniforms as rendering it in sequence.
 import { Color, Matrix4, Quaternion, Vector3 } from "three/webgpu";
-import { GpuSplats, SplatGenerator, TSL, type SplatModifier, type TslNode } from "@sparkjsdev/radix";
+import { GpuSplats, SplatGenerator, TSL, type AnySplatObject, type SplatGeneratorContext, type SplatModifier, type TslNode } from "@sparkjsdev/radix";
 import { FX_ON_SKY, fxDefGlows, fxMovesCapture, fxSkyAt, fxUnitColor } from "./fxMath.ts";
 import {
   fxDissolveSplat, fxNightSplat, fxNightStarSplat, fxQuatMul, fxRippleSplat, fxScanSplat,
   fxSnowFlakeSplat, fxSnowSettleSplat, fxUnrollSplat, type FxFields,
 } from "./fx.tsl.ts";
 import type { PlaceObject } from "./phone.ts";
+import { patternSplat, volumetricEye } from "./morphlab/patterns.tsl.ts";
+import { createMorphUniforms, morphMask, morphStyleColor } from "./morphlab/masks.tsl.ts";
+import { createPatternUniforms, setMorphUniforms, setPatternUniforms, type PatternUniforms } from "./morphlab/uniforms.ts";
 import { fxWindow, type FxDef, type FxItem } from "./track.ts";
 
 const { If, float, mat4, uint, uniform, vec3, vec4 } = TSL;
 const v3 = (v: readonly number[]) => vec3(v[0], v[1], v[2]);
 
 export const modifiersFor = (def: FxDef, place: number, fileIndex: number): FxItem[] =>
-  def.items.filter(it => it.place === place && (fileIndex === 0 || FX_ON_SKY.includes(it.kind)));
+  def.items.filter(it => it.kind !== "morph" && it.place === place && (fileIndex === 0 || FX_ON_SKY.includes(it.kind)));
 
-function applyItem(it: FxItem, i: TslNode, t: TslNode, cam: TslNode, key: TslNode, s: FxFields) {
+function applyItem(it: FxItem, i: TslNode, t: TslNode, cam: TslNode, key: TslNode, s: FxFields,
+  pattern?: PatternUniforms, sector?: TslNode, modes?: number[]) {
   const t0 = float(it.t0);
   switch (it.kind) {
+    case "pattern":
+      if (!pattern) throw new Error("a pattern modifier needs its film uniforms");
+      return patternSplat(modes ?? [it.mode], pattern, s, sector);
     case "dissolve":
       return fxDissolveSplat(i, t, t0, it.tBack, v3(it.anchor), float(it.speed), it.reach, it.minY, it.edge, key, s);
     case "scan":
@@ -44,7 +51,8 @@ function applyItem(it: FxItem, i: TslNode, t: TslNode, cam: TslNode, key: TslNod
 // Convert once for the whole stack. Carry only the change in center back to object
 // space so a stationary splat retains its stored center even on a translated scan.
 export function createWorldModifier(items: FxItem[], glowKey: number, clock: TslNode,
-  lens: TslNode, matrix: Matrix4): SplatModifier {
+  lens: TslNode, matrix: Matrix4, patterns?: ReadonlyMap<FxItem, PatternUniforms>, sectors?: ReadonlyMap<FxItem, TslNode>,
+  modes?: number[]): SplatModifier {
   const orientation = new Quaternion();
   const scale = new Vector3();
   matrix.decompose(new Vector3(), orientation, scale);
@@ -63,9 +71,10 @@ export function createWorldModifier(items: FxItem[], glowKey: number, clock: Tsl
       quat: fxQuatMul(q, splat.get("quaternion")).toVar(),
       rgba: vec4(splat.get("rgb"), splat.get("opacity")).toVar(),
     };
-    const active = windows.map(([a, b]) => clock.greaterThan(a).and(clock.lessThan(b)));
+    const active = windows.map(([a, b], k) => patterns?.get(items[k])?.active ?? clock.greaterThan(a).and(clock.lessThan(b)));
     items.forEach((it, k) => {
-      If(active[k], () => { applyItem(it, splat.get("index"), clock, lens, key, fields); });
+      const pattern = patterns?.get(it);
+      If(active[k], () => { applyItem(it, splat.get("index"), clock, lens, key, fields, pattern, sectors?.get(it), modes); });
     });
     const whenActive = (writes: (it: FxItem) => boolean, write: () => void) => {
       const conditions = active.filter((_, k) => writes(items[k]));
@@ -77,7 +86,8 @@ export function createWorldModifier(items: FxItem[], glowKey: number, clock: Tsl
     whenActive(it => ["dissolve", "scan", "unroll"].includes(it.kind), () => {
       out.get("scales").assign(fields.scl.div(scale.x));
     });
-    whenActive(it => it.kind === "unroll", () => { out.get("quaternion").assign(fxQuatMul(inverseQ, fields.quat)); });
+    whenActive(it => it.kind === "unroll" || (it.kind === "pattern" && (!!it.layout || !!modes?.includes(0))),
+      () => { out.get("quaternion").assign(fxQuatMul(inverseQ, fields.quat)); });
     out.get("rgb").assign(fields.rgba.rgb);
     out.get("opacity").assign(fields.rgba.a);
     return out;
@@ -88,16 +98,70 @@ export type Fx = {
   extras: Extract<PlaceObject, { kind: "effect" }>[];
   install(layers: PlaceObject[][]): void;
   update(t: number, lens: Vector3): void;
+  morphObject(index: number, entry: PlaceObject): AnySplatObject;
   sky(t: number): { top: Color; low: Color } | null;
   glows: boolean;
 };
 
-export function createFx(def: FxDef, key: number): Fx {
+function createMorphDraw(it: Extract<FxItem, { kind: "morph" }>, modes = [it.mask]) {
+  const u = createMorphUniforms();
+  const cached = new WeakMap<AnySplatObject, AnySplatObject>();
+  const readers = [0, 1].map(() => new WeakMap<AnySplatObject["generator"], AnySplatObject["generator"]>());
+  function objectFor(entry: PlaceObject) {
+    const source = entry.object;
+    const previous = cached.get(source);
+    if (previous) return previous;
+    const target = entry.place === it.to;
+    const cache = readers[Number(target)];
+    let generator = cache.get(source.generator);
+    if (!generator) {
+      generator = {
+        bind: source.generator.bind,
+        generateCovSplat(index, context = SplatGenerator.context) {
+          const s = GpuSplats.covSplatOf(source.generator, index, context).toVar();
+          // objectToWorld includes the survey, scale and the pair's entry * inverse(exit) unfolding.
+          const p = context.objectToWorld.mul(vec4(s.get("center"), 1)).xyz.toVar();
+          const { visible, edge } = morphMask(modes, u, p);
+          s.get("opacity").mulAssign(target ? visible : visible.oneMinus());
+          if (target) s.get("rgb").assign(morphStyleColor(u, s.get("rgb"), p, edge));
+          return s;
+        },
+      };
+      cache.set(source.generator, generator);
+    }
+    const object = { ...source, generator };
+    cached.set(source, object);
+    return object;
+  }
+  return { update: (t: number) => setMorphUniforms(u, it, t), objectFor };
+}
+
+// A stills session can compile extra modes once and select among them with the item's live uniforms.
+export type FxModeSet = { pattern?: number[]; morph?: number[]; easePatternProgress?: (progress: number) => number };
+export function createFx(def: FxDef, key: number, modes?: FxModeSet): Fx {
   const clock = uniform(0);
   const lens = uniform(new Vector3());
   const extras: Fx["extras"] = [];
   const draws: ((time: number) => void)[] = [];
-  for (const it of def.items) {
+  const patterns = new Map<FxItem, PatternUniforms>();
+  const morphs = new Map<number, ReturnType<typeof createMorphDraw>>();
+  for (const [index, it] of def.items.entries()) {
+    if (it.kind === "morph") {
+      const morph = createMorphDraw(it, modes?.morph);
+      morphs.set(index, morph);
+      draws.push(morph.update);
+      continue;
+    }
+    if (it.kind === "pattern") {
+      const u = createPatternUniforms();
+      setPatternUniforms(u, it, 0);
+      patterns.set(it, u);
+      draws.push(t => {
+        setPatternUniforms(u, it, t);
+        if (modes?.easePatternProgress) u.progress.value = modes.easePatternProgress(u.progress.value);
+      });
+      continue;
+    }
     let count: number;
     let generate;
     if (it.kind === "night" && it.stars) {
@@ -122,21 +186,68 @@ export function createFx(def: FxDef, key: number): Fx {
 
   return {
     extras, glows: fxDefGlows(def),
+    morphObject(index, entry) {
+      const morph = morphs.get(index);
+      if (!morph) throw new Error(`film frame names missing morph EFFECTS[${index}]`);
+      return morph.objectFor(entry);
+    },
     install(layers) {
       for (const entry of layers.flat()) {
         if (entry.kind === "effect") continue;
-        const items = modifiersFor(def, entry.place, entry.file);
+        const items = modifiersFor(def, entry.place, entry.file).filter(it => it.kind !== "pattern" || it.mode !== 0 || it.layout || modes?.pattern);
         if (!items.length) continue;
-        const modifier = createWorldModifier(items, key, clock, lens, entry.matrix);
-        const generator = SplatGenerator.forArrays(entry.arrays, {
-          remap: entry.leaves ? "indices" : undefined, modifiers: [modifier],
-        });
         const stored = entry.object;
+        const volumes = items.filter(it => it.kind === "pattern" && (it.layout || modes?.pattern?.includes(0)));
+        // The low index reads the original capture (including its SH and leaf remap).
+        // The quotient selects a sector for each active volumetric layout in the ordered stack.
+        const generator = volumes.length ? {
+          bind: stored.generator.bind,
+          generateSplat(index: TslNode, context: SplatGeneratorContext = SplatGenerator.context) {
+            const count = uint(Math.max(1, stored.count));
+            let copy = index.div(count);
+            const sectors = new Map<FxItem, TslNode>();
+            for (const it of volumes) {
+              const u = patterns.get(it)!;
+              const n = TSL.select(modes?.pattern ? u.active.and(u.volumetric) : u.active, uint(u.instanceCount), uint(1));
+              sectors.set(it, copy.mod(n));
+              copy = copy.div(n);
+            }
+            const eye = mat4(entry.matrix).mul(vec4(context.viewOrigin, 1)).xyz.toVar();
+            for (let k = volumes.length - 1; k >= 0; k--) {
+              const it = volumes[k], u = patterns.get(it)!;
+              If(modes?.pattern ? u.active.and(u.volumetric) : u.active, () => { eye.assign(volumetricEye(eye, sectors.get(it), u)); });
+            }
+            const viewOrigin = mat4(entry.matrix.clone().invert()).mul(vec4(eye, 1)).xyz;
+            const source = GpuSplats.splatOf(stored.generator, index.mod(count), { ...context, viewOrigin });
+            return createWorldModifier(items, key, clock, lens, entry.matrix, patterns, sectors, modes?.pattern)(source);
+          },
+        } : SplatGenerator.forArrays(entry.arrays, {
+          remap: entry.leaves ? "indices" : undefined, modifiers: [createWorldModifier(items, key, clock, lens, entry.matrix, patterns, undefined, modes?.pattern)],
+        });
         const modified = { ...stored, generator };
-        const windows = items.map(fxWindow);
+        const counts = new Map([[1, modified]]);
+        const active = items.map(it => {
+          const p = patterns.get(it);
+          if (p) return () => p.active.value;
+          const [a, b] = fxWindow(it);
+          return (t: number) => t > a && t < b;
+        });
         // An idle covariance capture uses its original reader, avoiding a round trip
         // through scales and quaternion. Both programs are built once and reused.
-        draws.push(t => { entry.object = windows.some(([a, b]) => t > a && t < b) ? modified : stored; });
+        draws.push(t => {
+          if (!active.some(on => on(t))) { entry.object = stored; return; }
+          const copies = volumes.reduce((n, it) => {
+            const u = patterns.get(it)!;
+            return n * (u.active.value && u.volumetric.value ? u.instanceCount.value : 1);
+          }, 1);
+          // Radix locks an object's count in its collection. Count variants share one compiled generator.
+          let object = counts.get(copies);
+          if (!object) {
+            object = { ...modified, count: stored.count * copies };
+            counts.set(copies, object);
+          }
+          entry.object = object;
+        });
       }
       for (const extra of extras) {
         if (!layers[extra.place]) throw new Error(`an effect names place ${extra.place}, which this film does not have`);

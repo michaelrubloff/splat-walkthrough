@@ -6,9 +6,10 @@
 import * as THREE from "three";
 import SCENE from "../src/scene.json" with { type: "json" };
 import { EFFECTS_COUNT, FX, FX_WINDOWS } from "../src/fxState.ts";
+import { FX_NEVER } from "../src/track.ts";
 import { DURATION_S, camPositionAt } from "../src/motion.ts";
 import { FAR, PLACES } from "../src/places.ts";
-import { PORTALS } from "../src/places.ts";
+import { FILM } from "../src/portalState.ts";
 import * as BLOCKING from "../src/blocking.ts";
 
 let bad = 0;
@@ -29,7 +30,7 @@ if (!FX) {
   process.exit(bad ? 1 : 0);
 }
 const look = (BLOCKING as { PORTAL_LOOK?: { glow: number; glowKey: number } | null }).PORTAL_LOOK;
-const ringSetsGlow = PORTALS.length > 0 && !!look && look.glow > 0;
+const ringSetsGlow = !!FILM?.look && !!look && look.glow > 0;
 const key = ringSetsGlow ? look!.glowKey : FX.glowKey;
 
 if (background && FX.items.some(it => it.kind === "night" && it.sky)) {
@@ -43,13 +44,17 @@ FX.items.forEach((it, i) => {
   if (it.kind !== "unroll" && (it.t0 < 0 || it.t0 >= DURATION_S)) say("FAIL", `${name}: it starts at ${it.t0.toFixed(2)} s, outside the film`);
   if (it.kind === "unroll" && it.t0 >= DURATION_S) say("FAIL", `${name}: the front starts at ${it.t0.toFixed(2)} s, after the film ends: the place never builds`);
   // how far the lens is from the effect's anchor when it starts
-  const anchor = it.kind === "dissolve" || it.kind === "ripple" ? it.anchor : it.kind === "scan" || it.kind === "unroll" ? it.from : null;
+  const anchor = it.kind === "dissolve" || it.kind === "ripple" ? it.anchor
+    : it.kind === "scan" || it.kind === "unroll" ? it.from
+    : it.kind === "pattern" || it.kind === "morph" ? it.center : null;
   if (anchor) {
     const p = camPositionAt(Math.min(Math.max(it.t0, 0), DURATION_S));
     const d = Math.hypot(p.x - anchor[0], p.y - anchor[1], p.z - anchor[2]);
     say(d > 60 ? "WARN" : "INFO", `${name}: its anchor is ${d.toFixed(1)} m from the lens when it starts${d > 60 ? " (far: will it be seen?)" : ""}`);
   }
   if (it.kind === "dissolve" && it.tBack < 1e9 && it.tBack <= it.t0) say("FAIL", `${name}: it re-forms (back) before it starts`);
+  if (it.kind === "pattern" && it.tBack < FX_NEVER && it.tBack <= it.t0) say("FAIL", `${name}: back must come after at`);
+  // fxState resolves each morph through its named portal and fails there if the two places do not match its ends.
   if (it.kind === "night") {
     if (it.tDawn < 1e9 && it.tDawn <= it.t0) say("FAIL", `${name}: dawn comes before night falls`);
     if (it.stars && it.stars.radius * 1.02 > FAR) {
@@ -86,7 +91,7 @@ FX.items.forEach((it, i) => {
 });
 
 // two effects that both move the same place's splats at once: allowed, but look at it
-const movers = FX.items.map((it, i) => ({ it, i, w: FX_WINDOWS[i] })).filter((x) => ["dissolve", "unroll", "ripple", "scan"].includes(x.it.kind));
+const movers = FX.items.map((it, i) => ({ it, i, w: FX_WINDOWS[i] })).filter((x) => ["dissolve", "unroll", "ripple", "scan", "pattern"].includes(x.it.kind));
 for (let a = 0; a < movers.length; a++) {
   for (let b = a + 1; b < movers.length; b++) {
     const x = movers[a];

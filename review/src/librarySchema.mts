@@ -1,6 +1,7 @@
 // Read the starter's declarations and default expressions without loading a scene or a renderer.
 import { resolve } from "node:path";
 import ts from "typescript";
+import { PATTERN_RAMP, MORPH_DEFAULTS } from "../../core/src/morphlab/defaults.ts";
 import brand from "../../core/src/brand.json" with { type: "json" };
 
 export type Field = { name: string; type: string; default: string };
@@ -112,6 +113,9 @@ export function readSchema(): Record<Group, Map<string, Field[]>> {
   for (const type of variants("room", "FxCue")) {
     const kind = kindOf(type);
     const values: Defaults = { ...fxDefaults.get(kind), place: sharedFx.place };
+    if (kind === "pattern") Object.assign(values, { ramp: String(PATTERN_RAMP), settings: "Morph Lab defaults" });
+    if (kind === "morph") Object.assign(values, { radius: String(MORPH_DEFAULTS.radius),
+      softness: String(MORPH_DEFAULTS.softness), style: MORPH_DEFAULTS.style });
     if (kind === "scan") values.colors = `[${values["colors[0]"]}, ${values["colors[1]"]}]`;
     const list = fields(type, values);
     if (kind === "night") {
