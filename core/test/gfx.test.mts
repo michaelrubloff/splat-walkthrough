@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type { Engine } from "../src/phone.ts";
-import type { ArrowItem, PaintItem, RouteItem, TickerItem } from "../src/gfxPlan.ts";
+import type { ArrowItem, GfxConfig, GfxItem, PaintItem, RouteItem, SignItem, TickerItem } from "../src/gfxPlan.ts";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 const coreSrcUrl = new URL("../src/", import.meta.url).href;
@@ -52,7 +52,7 @@ const { buildGfx, createBasicMaterial, createCutoutMaterial, createRouteMaterial
 const { createTickerMaterial, createTickerTextures, makeTicker } = await import("../src/gfxTicker.ts");
 const { designOf, designsOf, rankDesigns } = await import("../src/gfxDesign.ts");
 const { readPlace } = await import("../src/place.ts");
-const { messageCells, routeDefaults, routeState } = await import("../src/gfxPlan.ts");
+const { messageCells, routeDefaults, routeState, world } = await import("../src/gfxPlan.ts");
 const walk = await import("../src/motion.ts");
 hook.deregister();
 
@@ -1357,4 +1357,335 @@ test("the debug white plate is a matte 0.85 fitted plate, 0.4 m square, at its p
   unfitted.fit = undefined;
   unfitted.debugWhitePlate = { at: { u: 0, v: 0, y: 1 } };
   await assert.rejects(buildGfx(unfitted, litCfg([])), { message: "debug.whitePlate needs the fitting layer: a film with a fitted piece" });
+});
+
+// ---------------------------------------------------------------------------------------------------- sign designs
+const signCanvasDoc = () => {
+  const ctx = { font: "", fillStyle: "", textAlign: "left", textBaseline: "alphabetic", setTransform() {}, drawImage() {},
+    fillRect() {}, clearRect() {}, save() {}, restore() {}, beginPath() {}, rect() {}, clip() {}, fillText() {}, fill() {},
+    moveTo() {}, lineTo() {}, closePath() {}, stroke() {}, arc() {}, translate() {}, rotate() {}, scale() {},
+    createLinearGradient: () => ({ addColorStop() {} }), createRadialGradient: () => ({ addColorStop() {} }),
+    strokeRect() {}, roundRect() {}, quadraticCurveTo() {}, bezierCurveTo() {},
+    measureText: (s: string) => ({ width: s.length * 10, actualBoundingBoxAscent: 20 }) };
+  return { createElement: () => {
+    const c = { width: 2, height: 2, getContext: () => ({ ...ctx, canvas: c }) };
+    return c;
+  }, fonts: { forEach: (cb: (f: { family: string; status: string }) => void) => {
+    cb({ family: "Gfx Head", status: "loaded" });
+    cb({ family: "Gfx Body", status: "loaded" });
+  } } };
+};
+const signCfg = (items: GfxItem[], more: Record<string, unknown> = {}) => ({ items, light: { exposure: 1, wb: [1, 1, 1] as const },
+  textured: false, fonts: { head: "Arial", headWeight: 800, body: "Arial", bodyWeight: 500 },
+  colors: { plate: "#20242a", accent: "#d97b29", ink: "#f2efe8", inkDim: "#b8bec6" }, ...more });
+const baseSign: SignItem = { kind: "sign", name: "exit", t0: 1, faceToward: { u: 0, v: 5 }, at: { u: 1, v: 0, y: 2.6 },
+  w: 2, h: 0.6, text: "Exit", hangTo: 3.2 };
+const sceneEngine = () => {
+  const { renderer } = shaderHarness("WGSL");
+  renderer.render = () => {};
+  renderer.clear = () => {};
+  renderer.getContext = () => ({ finish() {} }) as WebGL2RenderingContext;
+  Object.assign(renderer, { getMaxAnisotropy: () => 8 });
+  return { renderer, scene: new THREE.Scene(), refCam: new THREE.PerspectiveCamera(),
+    splats: Object.assign(new THREE.Object3D(), { collection: SplatCollection.EMPTY }),
+    layers: [[]], gpu: { backend: "webgpu" }, fit: { depth: new THREE.Texture() },
+    dof: { apertureTan: { value: 0 } }, clear: 0 } as unknown as Engine;
+};
+const withSignDoc = async <T,>(run: () => Promise<T>) => {
+  const previous = globalThis.document;
+  Object.assign(globalThis, { document: signCanvasDoc() });
+  try { return await run(); } finally { Object.assign(globalThis, { document: previous }); }
+};
+const meshesOf = (gfx: { objects: InstanceType<typeof THREE.Object3D>[] }) => {
+  const meshes: InstanceType<typeof THREE.Mesh>[] = [];
+  for (const root of gfx.objects) root.traverse(o => { if (o instanceof THREE.Mesh) meshes.push(o); });
+  return meshes;
+};
+/** The geometry, the transforms and the material programs of a built piece, as one hash. */
+const fingerprint = (gfx: { objects: InstanceType<typeof THREE.Object3D>[]; update(t: number): void }, times: number[]) => {
+  const hash = createHash("sha256");
+  for (const time of times) {
+    gfx.update(time);
+    for (const root of gfx.objects) root.updateMatrixWorld(true);
+    for (const mesh of meshesOf(gfx)) {
+      hash.update(JSON.stringify([time, mesh.visible, mesh.geometry.type, mesh.matrixWorld.elements.map(v => +v.toFixed(6)),
+        mesh.material instanceof THREE.Material ? mesh.material.type : (mesh.material as unknown[]).length]));
+      const position = mesh.geometry.getAttribute("position");
+      hash.update(Buffer.from(position.array.buffer, position.array.byteOffset, position.array.byteLength));
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const material of materials) hash.update(material.customProgramCacheKey());
+    }
+  }
+  return hash.digest("hex");
+};
+
+test("a sign with no design, or classic, builds as it did on slim-guide", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const [label, item, cfg, expected] of [
+      ["plain", baseSign, {}, "e9f46d0713083fffe9b06a805697c2d49e13848e580bd4b49b2b5e1dd8e95670"],
+      ["classic named", { ...baseSign, design: "classic" }, {}, "e9f46d0713083fffe9b06a805697c2d49e13848e580bd4b49b2b5e1dd8e95670"],
+      ["fitted by the film", baseSign, { fit: true }, "99a9a052ca01627d374716d5eea9f2919443f5f1e5223ddef22088bc6301c86a"],
+    ] as [string, SignItem, Record<string, unknown>, string][]) {
+      const e = sceneEngine();
+      const gfx = await buildGfx(e, signCfg([item], cfg));
+      t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+      assert.equal(fingerprint(gfx, [0, 1.2, 2.5, 6]), expected, label);
+    }
+  });
+});
+
+const { lightSpots, signLightAt } = await import("../src/gfxPlan.ts");
+const { itemNeedsFit } = await import("../src/gfxDesign.ts");
+const { kelvinColor, makeSign } = await import("../src/kinds/sign.ts");
+const signDesigns = ["classic", "lightbox", "enamel"] as const;
+const fittedSign = (design: string, more: Partial<SignItem> = {}): SignItem => ({ ...baseSign, design, ...more });
+const buildSigns = async (items: SignItem[], t: { after: (fn: () => void) => void }, more: Record<string, unknown> = {}) => {
+  const e = sceneEngine();
+  const gfx = await buildGfx(e, signCfg(items, more));
+  t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+  return { e, gfx };
+};
+const snapshotOf = (gfx: { objects: InstanceType<typeof THREE.Object3D>[] }) => {
+  for (const root of gfx.objects) root.updateMatrixWorld(true);
+  return meshesOf(gfx).map(m => [m.visible, ...m.matrixWorld.elements, m instanceof THREE.InstancedMesh ? m.count : -1]);
+};
+
+test("every sign design but classic draws with the scan's light", { timeout: 10_000 }, () => {
+  const cfg = { items: [] } as unknown as GfxConfig;
+  assert.equal(itemNeedsFit(cfg, baseSign), false);
+  assert.equal(itemNeedsFit(cfg, fittedSign("classic")), false);
+  assert.equal(itemNeedsFit(cfg, fittedSign("lightbox")), true);
+  assert.equal(itemNeedsFit(cfg, fittedSign("enamel")), true);
+  assert.deepEqual(designsOf("sign").map(d => d.id), [...signDesigns]);
+});
+
+test("a lightbox makes one piece light, an enamel plate and a classic plate none", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const [design, lights] of [["lightbox", 1], ["enamel", 0], ["classic", 0]] as const) {
+      const { e } = await buildSigns([fittedSign(design)], t);
+      assert.equal(e.pieceLights?.slots.length ?? 0, lights, design);
+    }
+  });
+});
+
+test("the lightbox's planned light spot is where its builder puts the light", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const item of [fittedSign("lightbox"), fittedSign("lightbox", { at: { u: -2, v: 1.5, y: 3.1 }, h: 0.9,
+      faceToward: { u: 4, v: -3 } })]) {
+      const { e, gfx } = await buildSigns([item], t);
+      gfx.update(item.t0 + 3);
+      const slot = e.pieceLights!.slots[0].sphere.value;
+      const [spot] = lightSpots(item, "lightbox");
+      assert.equal(spot.name, item.name);
+      assert.ok(Math.hypot(slot.x - spot.at[0], slot.y - spot.at[1], slot.z - spot.at[2]) < 0.001, `${slot.toArray()} vs ${spot.at}`);
+      // 0.2 m in front of the middle of the face, on the walker's side
+      const top = new THREE.Vector3(...world(item.at.u, item.at.v, item.at.y));
+      const toward = new THREE.Vector3(...world(item.faceToward.u, item.faceToward.v, item.at.y)).sub(top).normalize();
+      const expected = top.clone().add(new THREE.Vector3(0, -item.h / 2, 0)).addScaledVector(toward, 0.2);
+      assert.ok(expected.distanceTo(new THREE.Vector3(...spot.at)) < 1e-9);
+      assert.deepEqual(signLightAt(item), spot.at);
+      assert.deepEqual(lightSpots(item, "enamel"), []);
+      assert.deepEqual(lightSpots(item, "classic"), []);
+    }
+  });
+});
+
+test("the lightbox's light is warm white, or the place's kelvin, and fades in with the sign", { timeout: 30_000 }, async t => {
+  const { readPlace } = await import("../src/place.ts");
+  await withSignDoc(async () => {
+    const place = (kelvin: number) => readPlace({ name: "", measured: { palette: [], brightness: 0.5, kelvin, keyLight: null } });
+    const colors: number[][] = [];
+    for (const more of [{}, { place: place(2200) }, { place: place(9000) }]) {
+      const { e, gfx } = await buildSigns([fittedSign("lightbox")], t, more);
+      gfx.update(0);
+      assert.equal(e.pieceLights!.slots[0].radiance.value.length(), 0, "dark before it hangs");
+      gfx.update(baseSign.t0 + 3);
+      const radiance = e.pieceLights!.slots[0].radiance.value;
+      assert.ok(radiance.length() > 0);
+      colors.push(radiance.toArray().map(v => v / Math.max(...radiance.toArray())));
+    }
+    assert.ok(colors[0][0] > colors[0][2] * 1.4, "warm by default");
+    assert.ok(colors[1][2] < colors[0][2], "2200 K is warmer still");
+    assert.ok(colors[2][2] > colors[2][0] * 0.95, "9000 K is cool");
+  });
+  const [r, g, b] = kelvinColor(3500);
+  assert.ok(r === 1 && g < 1 && b < g);
+});
+
+test("a sign's state is a pure function of film time for every design", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const items = [fittedSign("classic"), fittedSign("lightbox", { name: "box" }), fittedSign("enamel", { name: "plate" }),
+      fittedSign("enamel", { name: "rigid", rods: "rods" }), fittedSign("lightbox", { name: "hung", rods: "chains" })];
+    const { gfx } = await buildSigns(items, t);
+    gfx.update(6);
+    const fresh = snapshotOf(gfx);
+    gfx.update(9); gfx.update(2); gfx.update(6);
+    assert.deepEqual(snapshotOf(gfx), fresh);
+    gfx.update(1.8); // while the rods come down
+    const early = snapshotOf(gfx);
+    gfx.update(6); gfx.update(1.8);
+    assert.deepEqual(snapshotOf(gfx), early);
+  });
+});
+
+test("chains pay out link by link, rods grow, and rods: chains or rods overrides each design's default", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const { gfx } = await buildSigns([fittedSign("enamel", { name: "chained" }), fittedSign("enamel", { name: "stiff", rods: "rods" }),
+      fittedSign("lightbox", { name: "stiffbox" }), fittedSign("lightbox", { name: "chainbox", rods: "chains" })], t);
+    const kinds = gfx.objects.map(root => {
+      const found: string[] = [];
+      root.traverse(o => {
+        if (o instanceof THREE.InstancedMesh) found.push("chain");
+        else if (o instanceof THREE.Mesh && o.geometry instanceof THREE.CylinderGeometry && o.geometry.parameters.height === 1) found.push("rod");
+      });
+      return [...new Set(found)].join();
+    });
+    assert.deepEqual(kinds, ["chain", "rod", "rod", "chain"]);
+    const chain = (root: InstanceType<typeof THREE.Object3D>) => {
+      let found: InstanceType<typeof THREE.InstancedMesh> | undefined;
+      root.traverse(o => { if (o instanceof THREE.InstancedMesh) found ??= o; });
+      return found!;
+    };
+    const links = chain(gfx.objects[0]);
+    gfx.update(baseSign.t0 + 0.2);
+    const early = links.count;
+    gfx.update(baseSign.t0 + 3);
+    assert.ok(early > 0 && early < links.count, `${early} of ${links.count}`);
+    assert.ok(links.count > 20);
+    gfx.update(baseSign.t0 - 1);
+    assert.ok(gfx.objects.every(root => !root.visible));
+  });
+});
+
+for (const language of ["WGSL", "GLSL"] as const) {
+  test(`every sign design builds to ${language}`, { timeout: 60_000 }, async t => {
+    await withSignDoc(async () => {
+      const { gfx } = await buildSigns(signDesigns.map(design => fittedSign(design, { name: design })), t, { fit: true });
+      gfx.update(6);
+      const seen = new Set<unknown>();
+      for (const root of gfx.objects) root.traverse(o => {
+        if (!(o instanceof THREE.Mesh)) return;
+        for (const material of Array.isArray(o.material) ? o.material : [o.material]) {
+          if (seen.has(material)) continue;
+          seen.add(material);
+          assert.ok(fitSurfaces.has(material), `${root.name} fitted`);
+          const probe = Array.isArray(o.material) ? new THREE.Mesh(o.geometry, material) : o;
+          const { fragmentShader, vertexShader } = buildShaders(language, probe);
+          assert.doesNotMatch(fragmentShader + vertexShader, /undefined|NaN/);
+        }
+      });
+      assert.ok(seen.size > 8);
+    });
+  });
+}
+
+test("an unknown design, a bad rods value or an impossible size names the sign and fails", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const cases: [Record<string, unknown>, RegExp][] = [
+      [{ design: "neon" }, /graphic "exit": no design "neon" for sign; try: classic, lightbox, enamel/],
+      [{ rods: "cables" }, /graphic "exit" \(sign\): rods must be "rods" or "chains"/],
+      [{ design: "enamel", rods: "wire" }, /graphic "exit" \(sign\): rods must be/],
+      [{ design: "lightbox", w: 0 }, /graphic "exit" \(sign\): w must be a positive/],
+      [{ design: "enamel", h: -1 }, /graphic "exit" \(sign\): h must be a positive/],
+      [{ design: "lightbox", w: 0.2 }, /graphic "exit" \(sign\): a lightbox needs w of at least 0\.3 m/],
+      [{ design: "enamel", hangTo: 2.62 }, /graphic "exit" \(sign\): hangTo 2\.62 must be at least 0\.05 m above/],
+    ];
+    for (const [change, message] of cases) {
+      await assert.rejects(buildGfx(sceneEngine(), signCfg([{ ...baseSign, ...change } as SignItem])), message);
+    }
+    // Built by hand without the film's fitting, a fitted design says so.
+    const bare = { e: sceneEngine(), cfg: signCfg([]), head: "800 $px x", body: "500 $px x", seed: 1,
+      c: { plate: [0, 0, 0], accent: [0, 0, 0], ink: [1, 1, 1], inkDim: [1, 1, 1], steel: [0, 0, 0], dark: [0, 0, 0] } } as unknown as Parameters<typeof makeSign>[0];
+    assert.throws(() => makeSign(bare, fittedSign("lightbox")), /graphic "exit" \(sign\) requires scan fitting/);
+  });
+});
+
+test("a sign design with a new treatment changes its material, and an empty list changes nothing", { timeout: 120_000 }, async t => {
+  const treatments = ["flicker", "deadBulbs", "grime", "rust", "frost", "snowCap", "drained", "festive", "neglected", "pristine"] as const;
+  const signature = async (item: SignItem, theme?: string) => {
+    const { gfx } = await buildSigns([item], t, { theme }); // an explicit list overrides the theme
+    gfx.update(6);
+    const shaders = new Map<unknown, string>();
+    for (const mesh of meshesOf(gfx)) {
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const material of materials) {
+        if (!shaders.has(material)) shaders.set(material,
+          buildShaders("WGSL", Array.isArray(mesh.material) ? new THREE.Mesh(mesh.geometry, material) : mesh).fragmentShader);
+      }
+    }
+    return createHash("sha256").update([...shaders.values()].join("\n")).update(JSON.stringify(snapshotOf(gfx))).digest("hex");
+  };
+  await withSignDoc(async () => {
+    for (const design of ["lightbox", "enamel"] as const) {
+      const none = await signature(fittedSign(design, { treat: [] }));
+      assert.equal(await signature(fittedSign(design, { treat: [] })), none, `${design}: repeatable`);
+      assert.notEqual(await signature(fittedSign(design), "abandoned"), none, `${design}: the theme does act`);
+      assert.equal(await signature(fittedSign(design, { treat: [] }), "abandoned"), none, `${design}: [] changes nothing`);
+      for (const treatment of treatments) {
+        if (design === "enamel" && (treatment === "flicker" || treatment === "deadBulbs")) continue; // nothing on it is lit
+        assert.notEqual(await signature(fittedSign(design, { treat: [treatment] })), none, `${design} ${treatment}`);
+      }
+    }
+  });
+});
+
+test("dead tubes darken the lightbox and its light, flicker moves it, neglected hangs it off true by up to 2 degrees", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    const log = t.mock.method(console, "log", () => {});
+    const radiance = async (treat: SignItem["treat"], at: number) => {
+      const { e, gfx } = await buildSigns([fittedSign("lightbox", { treat })], t);
+      gfx.update(at);
+      return { length: e.pieceLights!.slots[0].radiance.value.length(), gfx };
+    };
+    const live = (await radiance([], 6)).length;
+    assert.ok(live > 0);
+    assert.ok((await radiance(["deadBulbs"], 6)).length < live * 0.95);
+    assert.ok(log.mock.calls.some(call => /lightbox .*, 5 tubes, 1 dead$/.test(String(call.arguments[0]))));
+    const lengths = [];
+    for (const at of [6, 6.013, 6.041, 6.09]) lengths.push((await radiance(["flicker"], at)).length);
+    assert.ok(Math.max(...lengths) - Math.min(...lengths) > 0.02 * live, lengths.join());
+    assert.ok(lengths.every(v => v <= live * 1.001));
+    const lean = (root: InstanceType<typeof THREE.Object3D>) => root.children[0].rotation.z;
+    const straight = (await radiance([], 6)).gfx.objects[0];
+    assert.equal(lean(straight), 0);
+    const seen = new Set<number>();
+    for (const seed of [11, 40021, 913345, 2845611, 71231111, 305419896]) {
+      for (const design of ["lightbox", "enamel"]) {
+        const { gfx } = await buildSigns([fittedSign(design, { treat: ["neglected"], seed })], t);
+        const angle = Math.abs(lean(gfx.objects[0])) * 180 / Math.PI;
+        assert.ok(angle >= 0.99 && angle <= 2.0001, `${design} ${seed}: ${angle}`);
+        seen.add(+angle.toFixed(4));
+      }
+    }
+    assert.ok(seen.size >= 5, "seeded, so each sign leans its own way");
+  });
+});
+
+test("the enamel's chips are seeded and sit at its corners", { timeout: 30_000 }, async t => {
+  const chips = async (seed: number) => {
+    const spots: number[][] = [];
+    const doc = signCanvasDoc();
+    const make = doc.createElement;
+    doc.createElement = () => {
+      const c = make();
+      const real = c.getContext;
+      c.getContext = () => {
+        const g = real() as Record<string, unknown>;
+        g.moveTo = (px: number, py: number) => { spots.push([c.width, c.height, px, py]); };
+        return g as ReturnType<typeof real>;
+      };
+      return c;
+    };
+    const previous = globalThis.document;
+    Object.assign(globalThis, { document: doc });
+    try { await buildSigns([fittedSign("enamel", { seed })], t); } finally { Object.assign(globalThis, { document: previous }); }
+    return spots;
+  };
+  const a = await chips(5);
+  assert.deepEqual(await chips(5), a);
+  assert.notDeepEqual(await chips(6), a);
+  assert.ok(a.length >= 8 && a.length <= 24, `${a.length} chips (2 blobs each, 1 to 3 per corner)`);
+  for (const [w, h, px, py] of a) {
+    assert.ok(Math.min(px, w - px) < h * 0.2 && Math.min(py, h - py) < h * 0.2, `${px},${py} on ${w}x${h}`);
+  }
 });

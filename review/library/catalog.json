@@ -207,10 +207,14 @@
       "id": "sign",
       "family": "Signage",
       "name": "Hanging sign",
-      "description": "Two rods descend from an overhead surface. A sign swings down and its letters rise into place.",
+      "description": "Two rods or chains descend from an overhead surface. A sign swings down and its letters rise into place. Choose the original plate, a backlit lightbox that lights the scan around it, or a chipped enamel plate on chains.",
       "settings": {
         "at": "Places the middle of the plate's top edge at room coordinates u and v and world height y.",
-        "hangTo": "Sets the measured world height of the overhead surface in meters."
+        "hangTo": "Sets the measured world height of the overhead surface in meters.",
+        "w": "Sets the plate width in meters. A note sizes it to the words.",
+        "h": "Sets the plate height in meters. A note sizes it to the words.",
+        "text": "Sets the words on the sign.",
+        "rods": "Hangs the sign on two rods or two chains. Enamel defaults to chains, other designs to rods."
       },
       "example": "export const signGraphic = {\n  kind: \"sign\", name: \"Hanging sign\", t0: 2,\n  faceToward: { u: 0, v: 4 }, at: { u: 0, v: 0, y: 2.6 },\n  w: 2, h: 0.6, text: \"Exit\", hangTo: 3.2,\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
     },

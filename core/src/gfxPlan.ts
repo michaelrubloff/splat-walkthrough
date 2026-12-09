@@ -9,7 +9,7 @@
  * drawing itself at t0 and every later moment is a closed-form function of the film's time ([pure-time]).
  *
  * Kinds:
- *   sign       a plate hung on two rods from a structure overhead; it swings down and its letters rise
+ *   sign       a plate hung on two rods (or chains) from a structure overhead; it swings down and its letters rise
  *   label      a plate pinned to a real object by a rod (anchor), or standing on its own post (post)
  *   dimension  a banded ranging pole from the ground to a measured height, with a plate that counts up to the value
  *   title      large letters standing on the ground, rising out of it one by one
@@ -57,6 +57,7 @@ export type SignItem = Base & Facing & {
   h: number;
   text: string;
   hangTo: number; // world height of the underside of what it hangs from (measured: tools/vclear.py)
+  rods?: "rods" | "chains"; // what it hangs on; lightbox: rods, enamel: chains. classic always hangs on rods
 };
 export type LabelItem = Base & Facing & {
   kind: "label";
@@ -197,6 +198,13 @@ export const signState = (s: number, letters: number) => ({
   hung: s >= 0.5,
   letters: rise(s, letters, 1.4, 2.3, 0.32),
 });
+/** Where a lightbox's piece light sits: in front of its face's center, 0.2 m out toward the viewer. */
+export const signLightAt = (it: SignItem): V3 => {
+  const o = world(it.at.u, it.at.v, it.at.y);
+  const [tx, tz] = roomToWorld(it.faceToward.u, it.faceToward.v);
+  const len = Math.hypot(tx - o[0], tz - o[2]) || 1;
+  return [o[0] + 0.2 * (tx - o[0]) / len, o[1] - it.h / 2, o[2] + 0.2 * (tz - o[2]) / len];
+};
 export const labelState = (s: number) => ({
   pin: pop(s, 0, 0.3, 2.4),
   rod: easeInOutCubic(ramp(s, 0.2, 0.7)),
@@ -468,6 +476,7 @@ export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center
  */
 export function lightSpots(it: GfxItem, design: string): { name: string; at: V3 }[] {
   if (it.kind === "arrow" && design === "lightTube") return [{ name: it.name, at: world(it.at.u, it.at.v, it.at.y) }];
+  if (it.kind === "sign" && design === "lightbox") return [{ name: it.name, at: signLightAt(it) }];
   if (it.kind === "paint" && design === "lightStrip") {
     return [{ name: it.name, at: world(it.at.u, it.at.v, paintGroundAt(it.ground, it.at.u, it.at.v).y + 0.09) }];
   }

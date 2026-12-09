@@ -17,7 +17,7 @@ only.
 | `paint` | ground lettering and arrows (`thermoplastic`, `sprayStencil`, `lightStrip`, `chalk`) | exact words and/or glyph (`left`, `right`, `straight`, `uturn`) | `--design`, `--text`, `--glyph`, `--along-walk <m>`, `--to <u,v>` or `--to-note <N>` |
 | `dimension` | banded pole from ground to measured top with a counting plate | caption words | `--text "<words>"` |
 | `title` | large letters standing on and rising from the ground | title words | `--text "<words>"` |
-| `sign` | hanging plate on two rods | Not from a note yet; see [reference](guide-graphics-reference.md). | — |
+| `sign` | plate hung from the ceiling or a beam (`classic`, `lightbox`, `enamel`) | exact words; the note must sit under something to hang from | `--design`, `--text "<words>"` |
 | `label` | plate pinned to an object or on a post | Not from a note yet; see [reference](guide-graphics-reference.md). | — |
 | `ticker` | scrolling LED band along a structure | Not from a note yet; see [reference](guide-graphics-reference.md). | — |
 
@@ -83,7 +83,7 @@ Do not suggest new designs.
 - Capitals must be at least 18 px while read.
 - Covered while read is a fault; covered in passing is the point (`[gfx-depth]`).
 - No brighter than real surfaces beside it (`[gfx-look]`). The graphics-on/off light check runs once per project,
-  except self-lit designs (`lightTube` arrow, `lightStrip` paint), which keep it per piece.
+  except self-lit designs (`lightTube` arrow, `lightStrip` paint, `lightbox` sign), which keep it per piece.
 - The place sheet (`src/place.json`) is made once per project (`python -I tools/placesheet.py`, then
   [guide-graphics-reference.md#place-sheet](guide-graphics-reference.md#place-sheet)). Without its descriptive part,
   the helper uses the kind's default design and says so.

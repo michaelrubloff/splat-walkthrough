@@ -1,4 +1,5 @@
 import type { P3, PaintItem, UV, WallFit } from "../gfxPlan.ts";
+import { signSize } from "./signSize.ts";
 export type { UV } from "../gfxPlan.ts";
 
 /** The kinds a note can become. A signage kind has no recipe until its own task adds one (and takes it off
@@ -215,12 +216,39 @@ const recipes = {
       return buildItem("title", input, { at: input.anchor, faceToward, base: input.ground, lines: text, cap: TITLE_CAP });
     },
   },
+  sign: {
+    kind: "sign",
+    fields: {
+      at: "Places the middle of the plate's top edge at room coordinates u and v and world height y.",
+      hangTo: "Sets the measured world height of the overhead surface in meters.",
+      w: "Sets the plate width in meters. A note sizes it to the words.",
+      h: "Sets the plate height in meters. A note sizes it to the words.",
+      text: "Sets the words on the sign.",
+      rods: "Hangs the sign on two rods or two chains. Enamel defaults to chains, other designs to rods.",
+    },
+    measures: ["ground", "underside"],
+    needsText: true,
+    usesLine: false,
+    selfLit: design => design === "lightbox",
+    build(input) {
+      const u = measuredNumber(input.anchor?.u, input.name, "anchor.u");
+      const v = measuredNumber(input.anchor?.v, input.name, "anchor.v");
+      if (typeof input.underside !== "number" || !Number.isFinite(input.underside)) {
+        throw new Error(`nothing to hang from above ${u.toFixed(2)},${v.toFixed(2)}: choose a spot under a ceiling or beam`);
+      }
+      const { text, faceToward } = lettering(input);
+      const words = text.join(" ");
+      return buildItem("sign", input, {
+        at: { ...input.anchor, y: input.underside - 0.45 }, faceToward, ...signSize(words), text: words,
+        hangTo: input.underside,
+      });
+    },
+  },
 } satisfies { [K in FromNoteKind]?: Recipe & { kind: K } };
 export const RECIPES: { [K in keyof typeof recipes]: Recipe } = recipes;
 
 // A kind leaves this list when its recipe lands.
 export const NOT_FROM_NOTE = {
-  sign: "Adding a sign from a note is unsupported. Measure the overhead surface and follow guide-graphics-reference.md.",
   label: "Adding a label from a note is unsupported. Choose its anchor or post and follow guide-graphics-reference.md.",
   ticker: "Adding a ticker from a note is unsupported. Measure its two ends and follow guide-graphics-reference.md.",
 } satisfies { [K in FromNoteKind]?: string };

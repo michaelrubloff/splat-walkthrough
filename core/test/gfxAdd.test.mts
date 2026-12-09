@@ -206,7 +206,14 @@ test("PlayCanvas refuses paint and arrow before writing", timeout, () => {
   assert.equal(engineRefusal("remotion", "paint", "lightStrip", true), null);
 });
 
-test("sign, label and ticker are refused with their NOT_FROM_NOTE line", timeout, () => {
+test("PlayCanvas refuses fitted sign designs and takes the classic one", timeout, () => {
+  assert.match(engineRefusal("playcanvas", "sign", "lightbox", false)!, /PlayCanvas cannot draw sign \(lightbox\)/);
+  assert.match(engineRefusal("playcanvas", "sign", "enamel", false)!, /PlayCanvas/);
+  assert.equal(engineRefusal("playcanvas", "sign", "classic", false), null);
+  assert.equal(engineRefusal("remotion", "sign", "lightbox", false), null);
+});
+
+test("label and ticker are refused with their NOT_FROM_NOTE line", timeout, () => {
   for (const [kind, line] of Object.entries(NOT_FROM_NOTE)) assert.equal(engineRefusal("remotion", kind, undefined, false), line);
 });
 
@@ -463,7 +470,8 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
       if (python !== "fixture-python" || args[0] !== "-I") throw Error("Wrong Python invocation");
       if (args[1] === "tools/vclear.py") return fixture.samples.map((g, i) =>
         "UV (" + args[2+i*2] + ", " + args[3+i*2] + ") r 0.35: 100 splats; ground " + g +
-        " m; underside overhead 7.20 m; clear 2.90 m; opacity in the gap 0.0 (near 0 = nothing hangs between)"
+        (fixture.noOverhead ? " m; nothing dense overhead above 2.5 m" :
+          " m; underside overhead 7.20 m; clear 2.90 m; opacity in the gap 0.0 (near 0 = nothing hangs between)")
       ).join("\\n");
       if (args[1] !== "tools/roadsurface.py") throw Error("Unexpected " + args[1]);
       const name = args[args.indexOf("--name") + 1];
@@ -619,6 +627,21 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   const dimension = run("--note", "1", "--kind", "dimension", "--text", "Clearance", "--no-stills");
   assert.equal(dimension.status, 0, dimension.stderr);
   assert.match(items(), /top: 7\.2/);
+  // A sign hangs 0.45 m under the measured underside; with nothing overhead the recipe stops and nothing is written.
+  const beforeSign = items();
+  const sign = run("--note", "1", "--kind", "sign", "--design", "lightbox", "--text", "Exit", "--no-stills");
+  assert.equal(sign.status, 0, sign.stderr);
+  assert.match(items(), /kind: "sign"/);
+  assert.match(items(), /hangTo: 7\.2/);
+  assert.match(items(), /design: "lightbox"/);
+  assert.match(items(), /"y":6\.75/);
+  write("measure.json", { samples: ["+0.000", "+0.005", "+0.010"], noOverhead: true });
+  const noRoof = run("--note", "1", "--kind", "sign", "--text", "Exit", "--no-stills");
+  assert.equal(noRoof.status, 1);
+  assert.match(noRoof.stderr, /nothing to hang from above [-\d.]+,[-\d.]+: choose a spot under a ceiling or beam/);
+  assert.notEqual(items(), beforeSign, "the first sign stays");
+  assert.equal(items().match(/kind: "sign"/g)?.length, 1);
+  write("measure.json", { samples: ["+0.000", "+0.005", "+0.010"] });
   write("src/generated/floor.json", { x0: -100, z0: -100, res: 200, nx: 1, nz: 1, h: [4.3] });
   write("measure.json", { samples: ["+nan", "+nan", "+nan"], floor: 4.3, stepAt: 2.3 });
   const upper = run("--note", "2", "--kind", "route", "--along-walk", "6", "--no-stills");

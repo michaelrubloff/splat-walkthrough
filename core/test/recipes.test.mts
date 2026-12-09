@@ -4,6 +4,7 @@ import { designOf } from "../src/gfxDesign.ts";
 import type { GfxItem, PaintGround } from "../src/gfxPlan.ts";
 import "../src/kinds/designs.ts";
 import { entrySource, NOT_FROM_NOTE, RECIPES, SHARED_FIELDS } from "../src/kinds/recipes.ts";
+import { signSize } from "../src/kinds/signSize.ts";
 
 const timeout = { timeout: 10_000 };
 const note = { name: "note1-arrow", t0: 3.5, anchor: { u: 2, v: -1 }, ground: -0.2 };
@@ -114,16 +115,17 @@ test("every recipe's built entry passes designOf", timeout, () => {
   }
 });
 
-test("only lightTube arrows and lightStrip paint are self-lit", timeout, () => {
+test("only lightTube arrows, lightStrip paint and lightbox signs are self-lit", timeout, () => {
   for (const recipe of Object.values(RECIPES)) {
     assert.equal(recipe.selfLit("lightTube"), recipe.kind === "arrow");
     assert.equal(recipe.selfLit("lightStrip"), recipe.kind === "paint");
+    assert.equal(recipe.selfLit("lightbox"), recipe.kind === "sign");
     assert.equal(recipe.selfLit(undefined), false);
   }
 });
 
-test("NOT_FROM_NOTE names sign, label and ticker", timeout, () => {
-  assert.deepEqual(Object.keys(NOT_FROM_NOTE).sort(), ["label", "sign", "ticker"]);
+test("NOT_FROM_NOTE names label and ticker", timeout, () => {
+  assert.deepEqual(Object.keys(NOT_FROM_NOTE).sort(), ["label", "ticker"]);
   for (const line of Object.values(NOT_FROM_NOTE)) assert.match(line, /guide-graphics-reference\.md/);
   assert.deepEqual(Object.keys(SHARED_FIELDS).sort(), ["design", "fx", "name", "seed", "t0", "treat", "wake"]);
 });
@@ -143,4 +145,32 @@ test("a recipe that measures the wall says how wide and how high its piece is", 
     if (recipe.measures.includes("wall")) assert.equal(typeof recipe.wallSpan, "function", recipe.kind);
     else assert.equal(recipe.wallSpan, undefined, recipe.kind);
   }
+});
+
+test("sign recipe hangs the plate 0.45 m under the measured underside, sized to its words", timeout, () => {
+  const input = { ...note, name: "note3-sign", underside: 3.6, faceToward, text: ["Platform", "9"] };
+  const { item } = RECIPES.sign.build({ ...input, design: "enamel" });
+  assert.equal(item.kind, "sign");
+  assert.equal(item.design, "enamel");
+  assert.equal(item.hangTo, 3.6);
+  assert.ok(Math.abs((item.at as { y: number }).y - 3.15) < 1e-12);
+  assert.deepEqual({ ...(item.at as object), y: 0 }, { ...note.anchor, y: 0 });
+  assert.deepEqual(item.faceToward, faceToward);
+  assert.equal(item.text, "Platform 9");
+  assert.deepEqual([item.w, item.h], [signSize("Platform 9").w, signSize("Platform 9").h]);
+  assert.equal(designOf(item as GfxItem).id, "enamel");
+  // Longer words make a wider plate, within limits.
+  assert.ok(signSize("Exit").w >= 1.2 && signSize("Exit").w < signSize("Departures and arrivals").w);
+  assert.equal(signSize("x".repeat(80)).w, 3.6);
+  assert.deepEqual(Object.keys(RECIPES.sign.fields).sort(), ["at", "h", "hangTo", "rods", "text", "w"]);
+});
+
+test("sign recipe stops when nothing hangs overhead", timeout, () => {
+  const input = { ...note, anchor: { u: 2.5, v: -1.25 }, faceToward, text: ["Exit"] };
+  for (const underside of [undefined, NaN, Infinity]) {
+    assert.throws(() => RECIPES.sign.build({ ...input, underside }),
+      { message: "nothing to hang from above 2.50,-1.25: choose a spot under a ceiling or beam" });
+  }
+  assert.throws(() => RECIPES.sign.build({ ...input, underside: 3, text: [] }), /text/);
+  assert.throws(() => RECIPES.sign.build({ ...input, underside: 3, faceToward: undefined }), /faceToward/);
 });

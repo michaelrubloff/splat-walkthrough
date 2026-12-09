@@ -70,3 +70,12 @@ registerDesigns("arrow", [
   { kind: "arrow", id: "chevronEdge", name: "Chevron edge",
     tags: { era: ["modern"], materials: ["aluminum", "stone"], setting: ["concourse", "gallery"], themes: ["pristine", "frost"] } },
 ]);
+
+registerDesigns("sign", [
+  { kind: "sign", id: "lightbox", name: "Lightbox",
+    tags: { era: ["modern", "contemporary"], materials: ["aluminum", "glass", "steel"],
+      setting: ["station", "concourse", "arcade", "lobby", "street", "plaza"], themes: ["flicker", "deadBulbs", "festive", "frost"] } },
+  { kind: "sign", id: "enamel", name: "Enamel plate",
+    tags: { era: ["historic", "1930s", "1950s", "vintage", "industrial"], materials: ["steel", "iron", "tile", "brick"],
+      setting: ["station", "platform", "subway", "market", "street"], themes: ["grime", "rust", "neglected", "drained", "snowCap"] } },
+]);

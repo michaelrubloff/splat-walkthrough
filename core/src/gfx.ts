@@ -22,7 +22,6 @@ import {
   routeDefaults,
   routeGround,
   routeUV,
-  signState,
   titleState,
   tickerFrame,
   world,
@@ -32,9 +31,7 @@ import {
   type LabelItem,
   type PaintItem,
   type RouteItem,
-  type SignItem,
   type TitleItem,
-  type UV,
   type V3,
 } from "./gfxPlan.ts";
 import { designOf, itemNeedsFit, itemSeed } from "./gfxDesign.ts";
@@ -46,16 +43,17 @@ import type { SceneLight } from "./fxMath.ts";
 import { treatmentsFor } from "./themes.ts";
 import { setFitLayers } from "./fitLayer.ts";
 import { budgetLights, lightsLine, setPieceLights, type PieceLight } from "./fitShade.ts";
-import { grain, matched, plate, soften, stipple, wear } from "./gfxLook.ts";
+import { grain, matched, soften, stipple, wear } from "./gfxLook.ts";
 import { makeTicker } from "./gfxTicker.ts";
 import { createRouteMaterial, makeRoute } from "./kinds/route.ts";
 import { makeArrow } from "./kinds/arrow.ts";
+import { makeSign } from "./kinds/sign.ts";
+import { accentBar, canvasTex, css, faceGroup, faceOfPlate, fit, font, plateBox, TPX } from "./gfxFace.ts";
 import { makePaint } from "./kinds/paint.ts";
 import { createPaintSeat } from "./kinds/paintSeat.ts";
 
 export { createRouteMaterial };
 
-const TPX = 250; // canvas pixels per meter of a face (4 mm a pixel)
 const STEEL = [0.16, 0.17, 0.18] as const; // rods, posts, brackets and the plates' edges
 type RGB = readonly number[];
 
@@ -63,10 +61,6 @@ const hex = (c: string): RGB => {
   const m = /^#?([0-9a-f]{6})$/i.exec(c.trim());
   if (!m) throw new Error(`src/gfxItems.ts: "${c}" is not a #rrggbb color`);
   return [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16) / 255);
-};
-const css = (rgb: RGB | number) => {
-  const c = typeof rgb === "number" ? [rgb, rgb, rgb] : rgb;
-  return `rgb(${c.map((x) => Math.round(Math.min(1, Math.max(0, x)) * 255)).join(",")})`;
 };
 export const rawColor = (rgb: RGB | number) => {
   const c = new THREE.Color();
@@ -78,19 +72,6 @@ export const rawColor = (rgb: RGB | number) => {
 };
 export const createBasicMaterial = (rgb: RGB | number) =>
   new THREE.MeshBasicNodeMaterial({ color: rawColor(rgb), toneMapped: false, fog: false });
-const canvasTex = (w: number, h: number, renderer: THREE.WebGPURenderer) => {
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(2, Math.round(w));
-  canvas.height = Math.max(2, Math.round(h));
-  const ctx = canvas.getContext("2d")!;
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.NoColorSpace; // raw values, as the splats'
-  tex.premultiplyAlpha = false;
-  tex.anisotropy = renderer.getMaxAnisotropy();
-  tex.minFilter = THREE.LinearMipmapLinearFilter;
-  tex.generateMipmaps = true;
-  return { canvas, ctx, tex };
-};
 export const createTexMaterial = (tex: THREE.Texture, tint: RGB | number = 1) => {
   const mat = new THREE.MeshBasicNodeMaterial({ map: tex, toneMapped: false, fog: false });
   mat.color = rawColor(tint);
@@ -107,15 +88,6 @@ export const createCutoutMaterial = (tex: THREE.Texture, tint: RGB | number = 1)
   m.color = rawColor(tint);
   return m;
 };
-/** A group at `pos` whose +Z looks at a point of the room: +X is then the walker's right, +Y up. */
-const faceGroup = (pos: V3, toward: UV) => {
-  const g = new THREE.Group();
-  g.position.set(...pos);
-  const [tx, tz] = roomToWorld(toward.u, toward.v);
-  g.lookAt(tx, pos[1], tz);
-  return g;
-};
-
 /** What the builders share: the engine, the project's look, and its colors already in the light of the place. */
 export type Ctx = {
   e: Engine;
@@ -128,16 +100,6 @@ export type Ctx = {
   fitted?: FitMaterialFactory;
   deadBulbSeed?: number;
 };
-const font = (spec: string, px: number) => spec.replace("$", String(Math.round(px)));
-
-/** A plate with thickness: the drawn face toward +Z, steel edges, a dark back. Its origin is the middle of its LEFT edge. */
-const plateBox = (x: Ctx, w: number, h: number, depth: number, tex: THREE.Texture) => {
-  const edge = x.basic(x.c.steel);
-  const dark = x.basic(x.c.dark);
-  const g = new THREE.BoxGeometry(w, h, depth);
-  g.translate(w / 2, 0, -depth / 2);
-  return new THREE.Mesh(g, [edge, edge, edge, dark, x.texMat(tex), dark]);
-};
 /** A dithered contact shadow lying on the ground under an object (sx by sz meters). */
 const groundShadow = (x: Ctx, sx: number, sz: number) => {
   const { ctx, tex } = canvasTex(sx * 90, sz * 90, x.e.renderer);
@@ -148,112 +110,9 @@ const groundShadow = (x: Ctx, sx: number, sz: number) => {
   mesh.rotation.x = -Math.PI / 2;
   return mesh;
 };
-type Finish = (ctx: CanvasRenderingContext2D, blur: number) => void;
-const flat: Finish = () => undefined;
-/** A plate's face, drawn once (painted and worn, or a flat fill), and the grain to wear its lettering with. */
-const faceOfPlate = (x: Ctx, W: number, H: number) => {
-  if (!x.cfg.textured) {
-    const c = document.createElement("canvas");
-    c.width = W;
-    c.height = H;
-    const g = c.getContext("2d")!;
-    g.fillStyle = css(x.c.plate);
-    g.fillRect(0, 0, W, H);
-    return { base: c, finish: flat };
-  }
-  const base = plate(W, H, x.c.plate, x.seed + 21);
-  const textWear = grain(W, H, x.seed + 22, { fine: 0.16, blotch: 0.14, streaks: 5 });
-  const finish: Finish = (ctx, blur) => {
-    wear(ctx, textWear);
-    soften(ctx, blur);
-  };
-  return { base, finish };
-};
-/** The accent bar down a plate's left edge; returns where text starts. */
-const accentBar = (x: Ctx, ctx: CanvasRenderingContext2D, Hc: number) => {
-  const pad = Math.round(Hc * 0.11);
-  const bar = Math.round(Hc * 0.045);
-  ctx.fillStyle = css(x.c.accent);
-  ctx.fillRect(pad, pad, bar, Hc - 2 * pad);
-  return pad + bar + Math.round(Hc * 0.09);
-};
-/** Text no wider than maxW: the size that fits, at most `size`. */
-const fit = (ctx: CanvasRenderingContext2D, spec: string, text: string, size: number, maxW: number) => {
-  ctx.font = font(spec, size);
-  const w = ctx.measureText(text).width;
-  return w > maxW ? Math.floor((size * maxW) / w) : Math.round(size);
-};
-
 export type Built = {
   objects: THREE.Object3D[]; step: (s: number) => void; metrics: string; lights?: PieceLight[];
   dispose?: () => void; // Detach the piece and release resources owned by this build.
-};
-
-// -------------------------------------------------------------------------------------------------------- sign
-const makeSign = (x: Ctx, it: SignItem): Built => {
-  const depth = 0.07;
-  const W = Math.round(it.w * TPX);
-  const H = Math.round(it.h * TPX);
-  const face = canvasTex(W, H, x.e.renderer);
-  const { base, finish } = faceOfPlate(x, W, H);
-  const outer = faceGroup(world(it.at.u, it.at.v, it.at.y), it.faceToward);
-  const hinge = new THREE.Group();
-  outer.add(hinge);
-  const panel = plateBox(x, it.w, it.h, depth, face.tex);
-  panel.position.set(-it.w / 2, -it.h / 2, 0);
-  hinge.add(panel);
-  const bar = new THREE.Mesh(new THREE.BoxGeometry(it.w * 0.94, 0.06, 0.06), x.basic(x.c.steel));
-  bar.position.set(0, 0.02, -depth / 2);
-  outer.add(bar);
-  const rodLen = Math.max(0.05, it.hangTo - it.at.y);
-  const rods = [-0.42, 0.42].map((k) => {
-    const r = new THREE.Mesh(new THREE.BoxGeometry(0.045, 1, 0.045), x.basic(x.c.steel));
-    r.position.set(k * it.w, 0, -depth / 2);
-    outer.add(r);
-    return r;
-  });
-  x.e.scene.add(outer);
-  const letters = [...it.text];
-  const c = face.ctx;
-  const x0 = accentBar(x, c, H);
-  const size = fit(c, x.head, it.text, H * 0.42, W - x0 - Math.round(H * 0.16));
-  c.font = font(x.head, size);
-  const cap = c.measureText("H").actualBoundingBoxAscent;
-  const baseY = Math.round(H / 2 + cap / 2);
-  return {
-    objects: [outer],
-    metrics: `sign "${it.name}" ${it.w}x${it.h} m, capitals ${((cap / H) * it.h).toFixed(3)} m (${(cap / H).toFixed(3)} of the plate)`,
-    step: (s) => {
-      const st = signState(s, letters.length);
-      rods.forEach((r) => {
-        const L = Math.max(1e-4, st.rods * rodLen);
-        r.visible = st.rods > 0;
-        r.scale.set(1, L, 1);
-        r.position.y = rodLen - L / 2; // they come down from the structure
-      });
-      bar.visible = hinge.visible = st.hung;
-      hinge.rotation.set(st.angle, 0, 0);
-      c.setTransform(1, 0, 0, 1, 0, 0);
-      c.drawImage(base, 0, 0);
-      accentBar(x, c, H);
-      c.save();
-      c.beginPath();
-      c.rect(0, 0, W, baseY + size * 0.24); // the mask the letters rise out of
-      c.clip();
-      c.font = font(x.head, size);
-      c.textAlign = "left";
-      c.textBaseline = "alphabetic";
-      c.fillStyle = css(x.c.ink);
-      letters.forEach((ch, i) => {
-        if (st.letters[i] <= 0) return;
-        const lx = x0 + c.measureText(it.text.slice(0, letters.slice(0, i).join("").length)).width; // keeps the font's spacing
-        c.fillText(ch, lx, baseY + (1 - st.letters[i]) * size * 1.05);
-      });
-      c.restore();
-      finish(c, 1.0);
-      face.tex.needsUpdate = true;
-    },
-  };
 };
 
 // ------------------------------------------------------------------------------------------------------- label

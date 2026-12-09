@@ -96,7 +96,8 @@ function clearance(anchor: UV, heading: UV, above?: number) {
 }
 
 function measureGround(piece: Piece, name: string, anchor: UV, heading: UV, walk: Walk, frame: number, say: Say) {
-  if (piece.ground !== undefined && piece.kind !== "dimension") return { ground: piece.ground };
+  const hangs = recipeFor(piece.kind).measures.includes("underside"); // a dimension's top, a sign's hangTo
+  if (piece.ground !== undefined && !hangs) return { ground: piece.ground };
   let samples = clearance(anchor, heading);
   const fallback = piece.ground === undefined && samples.some(p => Number.isNaN(p.ground)) ? walk.floor(frame) : undefined;
   if (fallback !== undefined) say(`${name}  vclear ground +nan; using the walk floor at frame ${frame}: ${fallback.toFixed(3)} m.`);
@@ -107,13 +108,17 @@ function measureGround(piece: Piece, name: string, anchor: UV, heading: UV, walk
   }
   const ground = piece.ground ?? result.ground;
   let underside: number | undefined;
-  if (piece.kind === "dimension") {
+  if (hangs) {
     // On an upper level the default overhead search can find the floor itself.
     if (ground > 1) samples = clearance(anchor, heading, ground + 2.5);
     const top = groundAgreement(samples.map(p => p.underside));
-    if (!top.ok || !(top.ground > ground)) throw new Error("No agreeing measured underside above the ground at the three points.");
-    underside = top.ground;
-    say(`${name}  underside ${underside.toFixed(2)} m.`);
+    // A sign with nothing overhead is left without an underside: its recipe stops with the words for that.
+    const nothing = piece.kind === "sign" && samples.every(p => Number.isNaN(p.underside));
+    if (!nothing) {
+      if (!top.ok || !(top.ground > ground)) throw new Error("No agreeing measured underside above the ground at the three points.");
+      underside = top.ground;
+      say(`${name}  underside ${underside.toFixed(2)} m.`);
+    }
   }
   return { ground, underside, fallback };
 }
@@ -308,7 +313,7 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, check
           exclude: otherPieceBoxes(all, name, footprint.frame, cam, motion) };
       } else extras[name].push("The piece never finishes in the film.");
       if (measured) measured.groundAreaPx = footprint.area;
-    } else if (checks && measured && (it.kind === "arrow" || it.kind === "dimension" || it.kind === "title")) {
+    } else if (checks && measured && (it.kind === "arrow" || it.kind === "dimension" || it.kind === "title" || it.kind === "sign")) {
       const pose = it.kind === "arrow" ? arrowPose(it, motion) : undefined;
       const center = it.kind !== "arrow" ? faceOf(it).center : undefined;
       const warning = nearCameraWarning(Math.max(0, measured.f0), Math.min(cam.frames, measured.f1), cam.fps,
@@ -316,7 +321,7 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, check
       if (warning) extras[name].push(warning);
     }
     tilePieces.push(piece);
-    const hasText = it.kind === "dimension" ? !!it.caption?.trim() :
+    const hasText = it.kind === "dimension" ? !!it.caption?.trim() : it.kind === "sign" ? !!it.text.trim() :
       (it.kind === "title" || it.kind === "paint") && !!it.lines?.some(line => line.trim());
     descriptors.push({ name: it.name, kind: it.kind, hasText });
     if (!checks && (!sample || !measured) && it.kind !== "route" && it.kind !== "paint") extras[it.name].push("No saved reading window for this piece.");
@@ -368,7 +373,7 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
   // On a wall the clicked point is not on the floor: the ground comes from the wall fit unless the recipe measures it.
   const groundFromWall = wall && !recipe.measures.includes("ground") ? wall : undefined;
   let heading: UV = { u: 1, v: 0 };
-  if (!groundFromWall && (piece.ground === undefined || piece.kind === "dimension")) {
+  if (!groundFromWall && (piece.ground === undefined || recipe.measures.includes("underside"))) {
     if (remaining.some(p => p.u !== remaining[0].u || p.v !== remaining[0].v)) {
       const back = lastHeading([...remaining].reverse());
       heading = { u: -back.u, v: -back.v };
