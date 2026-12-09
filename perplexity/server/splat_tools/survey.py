@@ -348,7 +348,19 @@ def standoff(project, subject, room, distance=None, place=0):
     return [round(float(u[k]),3),round(float(v[k]),3)]
 
 
-def run(project, ceiling_height_m=None, longest_wall_m=None, place=None, up_axis=None):
+def validate_size(ceiling_height_m=None, longest_wall_m=None, size=None, up_axis=None, *, prefix=""):
+    measurements = (ceiling_height_m, longest_wall_m)
+    if (any(v is not None and (type(v) not in (int, float) or not math.isfinite(v) or v <= 0)
+            for v in measurements) or size not in (None, "as captured")
+            or sum(v is not None for v in (*measurements, size)) > 1):
+        raise ValueError(f"Choose at most one of {prefix}ceiling_height_m or {prefix}longest_wall_m "
+                         f"(positive metres), or {prefix}size set to 'as captured'.")
+    if up_axis not in (None, "x", "y", "z"):
+        raise ValueError(f"Choose x, y or z for {prefix}up_axis, or omit it for automatic detection.")
+
+
+def run(project, ceiling_height_m=None, longest_wall_m=None, place=None, up_axis=None, size=None):
+    validate_size(ceiling_height_m, longest_wall_m, size, up_axis or None)
     project = Path(project)
     cfg = json.loads((project / "src/scene.json").read_text(encoding="utf-8"))
     places = [cfg,*cfg.get("places",[])]
@@ -358,8 +370,6 @@ def run(project, ceiling_height_m=None, longest_wall_m=None, place=None, up_axis
     path = Path(scene["ply"])
     run_tool(project, "plystats", path)
     points, rgb = _points(path)
-    if up_axis not in (None, "", "x", "y", "z"):
-        raise ValueError("up_axis is x, y or z, or empty to let the survey choose.")
     rotation, floor, ceiling, a, n, lo, hi = _fit(points, up_axis or None)
     captured = _captured(points, rotation)
     if captured is not None:
@@ -367,11 +377,12 @@ def run(project, ceiling_height_m=None, longest_wall_m=None, place=None, up_axis
         vertical = "xyz"[int(np.argmax(abs(rotation.inv().apply([0., 1., 0.]))))]
         points, rgb = points[captured], rgb[captured]
         rotation, floor, ceiling, a, n, lo, hi = _fit(points, up_axis or vertical)
-    for val in (ceiling_height_m,longest_wall_m):
-        if val is not None and (not math.isfinite(val) or val < 0):
-            raise ValueError("Give a positive measurement in meters.")
-    scale = (ceiling_height_m / (ceiling-floor) if ceiling_height_m else
-             longest_wall_m / max(hi-lo) if longest_wall_m else 2.6 / (ceiling-floor))
+    if size == "as captured":
+        scale = 1.0
+    elif longest_wall_m is not None:
+        scale = longest_wall_m / max(hi-lo)
+    else:
+        scale = (ceiling_height_m or 2.6) / (ceiling-floor)
     dims = np.array([*(hi-lo), ceiling-floor])*scale
     if np.min(dims) < .3 or np.max(dims) > 150:
         raise ValueError("Room bounds are outside 0.3–150 m. Check the measurement and crop the scan to the room.")
@@ -402,8 +413,12 @@ def run(project, ceiling_height_m=None, longest_wall_m=None, place=None, up_axis
                                        arg(-extent,extent),".10","--json",place=place))
             candidates.extend(_wall_candidates(uvh,rgb,dims,axis,side,slab["counts"],slab["edges"]))
     walls = json.loads(run_tool(project,"walls",arg(.15,min(2.15,dims[2]-.1)),*seeds,"--json",place=place))
-    checks = [] if ceiling_height_m or longest_wall_m else [check("scale-assumed","WARN",2.6,tag="[scale]",
-                                                            fix="Call survey_scan with one measured dimension.")]
+    checks = []
+    if not (ceiling_height_m or longest_wall_m or size):
+        fix = ("Ask the user to confirm the second scan's size before rendering. For a new doorway, supply "
+               "to_ceiling_height_m, to_longest_wall_m, or to_size 'as captured' for metres." if index else
+               "Ask for one measured dimension or confirm the scan is in metres and call survey_scan with size 'as captured'.")
+        checks.append(check("scale-assumed", "WARN", 2.6, tag="[scale]", fix=fix))
     candidates.sort(key=lambda c: (c["kind"], -c["width_m"], c["u"], c["v"]))
     # A large place yields dozens of candidates. Each costs about 20 s to render and one model step to
     # look at, so keep the widest few of each kind.

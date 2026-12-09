@@ -9,7 +9,7 @@ import pytest
 
 from client import Client
 from room_fixture import write_room
-from splat_tools import doorway, fxsheet, morphlab_menu as menu, walkplan, workspace
+from splat_tools import doorway, fxsheet, morphlab_menu as menu, tools_fx, walkplan, workspace
 from test_fx_e2e import wait
 from test_fxsheet import PLAN, SURVEY, cue
 
@@ -77,17 +77,75 @@ def test_unknown_names_show_the_menu():
         doorway.validate(None, dict(style="morph", mask="cells", edge="glow"))
 
 
+def test_walker_warning_uses_the_cue_time_even_during_a_stop(tmp_path):
+    out = tmp_path / "tools/out"
+    out.mkdir(parents=True)
+    (out / "timeline.json").write_text(json.dumps(dict(fps=10, stops=[dict(arr=0)])), encoding="utf-8")
+    frames = [dict(place=0)] * 5 + [dict(place=1)] * 5
+    (out / "places.json").write_text(json.dumps(dict(perFrame=frames)), encoding="utf-8")
+    kinds = ("dissolve", "ripple", "scan", "unroll")
+    items = [cue(kind, 0, "walker")["effects"][0] for kind in (*kinds, "pattern")]
+    items.append(dict(items[0], when=dict(at_stop=0)))
+    warning, = tools_fx.doorway_warnings(tmp_path, {"effects": items})
+    assert warning["value"] == ", ".join(f"{k} at stop 0 (walker)" for k in kinds)
+
+
+@pytest.mark.node
+def test_core_resolves_the_full_strength_menu(surveyed_project):
+    effects = [cue("pattern", 0, "c3", look=look, strength=strength)["effects"][0]
+               for look in menu.PATTERNS for strength in fxsheet.LEVELS]
+    cues = fxsheet.to_cues({"effects": effects}, SURVEY, PLAN)
+    script = """
+        import { readFileSync } from 'node:fs';
+        import { resolve } from './src/fxState.ts';
+        const items = JSON.parse(readFileSync(0, 'utf8')).map(resolve);
+        console.log(JSON.stringify(items.map(item => item.kind)));
+    """
+    kinds = subprocess.check_output(["node", "--experimental-strip-types", "--input-type=module", "-e", script],
+                                    input=json.dumps(cues), text=True, cwd=surveyed_project)
+    assert json.loads(kinds) == ["pattern"] * 24
+
+
+def test_bad_doorway_choices_through_mcp(configured, project_with_room):
+    workspace.set_state(project_with_room, walk_plan=True)
+    with Client(configured) as client:
+        for fields, choices in ((dict(style="arch"), ("ring", "morph")),
+                                (dict(style="morph", mask="unknown"), menu.MASKS),
+                                (dict(style="morph", mask="Tunnel-Weave", edge="unknown"), menu.EDGES)):
+            reply = client.call("add_doorway", portal=fields)
+            assert not reply["ok"] and all(s in reply["summary"] for s in choices)
+        for fields in (dict(to_size="guess"), dict(to_longest_wall_m=-2), dict(to_ceiling_height_m=0),
+                       dict(to_ceiling_height_m=True), dict(to_longest_wall_m="4"),
+                       dict(to_size="as captured", to_longest_wall_m=6),
+                       dict(to_longest_wall_m=6, to_ceiling_height_m=3)):
+            reply = client.call("add_doorway", portal=fields)
+            assert not reply["ok"] and all(s in reply["summary"] for s in
+                                           ("to_size", "as captured", "to_longest_wall_m", "to_ceiling_height_m"))
+        reply = client.call("add_doorway", portal={"to_up_axis": "w"})
+        assert not reply["ok"] and "x, y or z" in reply["summary"]
+        reply = client.call("survey_scan", size="as captured", ceiling_height_m=3)
+        assert not reply["ok"] and "as captured" in reply["summary"]
+
+
 @pytest.mark.node
 @pytest.mark.parametrize("sheet_first", [False, True])
 def test_morph_doorway_on_a_measured_walk(configured, surveyed_project, good_plan, room_ply, sheet_first):
     p = surveyed_project
     plan = dict(good_plan, start="centre", stops=[*reversed(good_plan["stops"])])
+    short = dict(plan["stops"][0], pause_s=1)
+    if sheet_first:
+        plan["stops"].insert(1, short)  # Same standing position, so the second arrival has an offset.
+    else:
+        # A short walk leaves just the minimum sweep time at the doorway.
+        plan.update(length_s=15, end=short["subject"], stops=[short, plan["stops"][0]])
     walkplan.write(p, plan)
     workspace.set_state(p, walk_plan=True)
     second = p.parent / "second.ply"
     shutil.copyfile(room_ply, second)
     sheet = cue("pattern", 0, "c1", look="rose", undo_at_stop=1)
     sheet["effects"] += cue("pattern", 2, "walker", look="spin")["effects"]
+    sheet["effects"] += cue("pattern", 2, "c3", look="MOSQUE_tiles")["effects"]
+    sheet["effects"] += cue("ripple", 2, "walker")["effects"]
     with Client(configured) as client:
         assert client.call("how_to", entry="place-shifter")["ok"]
         choices = client.call("list_effects")
@@ -95,22 +153,43 @@ def test_morph_doorway_on_a_measured_walk(configured, surveyed_project, good_pla
         assert choices["morph_masks"] == list(menu.MASKS)
         if sheet_first:
             wait(client, client.call("submit_effects", sheet=sheet))
-        wait(client, client.call("add_doorway", portal=dict(style="morph", mask="ribbon bloom", edge="plasma",
-             name="studio", to_scan=str(second), open_at_stop=1, ring_near="c3")))
-        assert json.loads((p / "src/scene.json").read_text())["portals"][0]["morphOnly"] is True
+        size = dict(to_longest_wall_m=6, to_up_axis="y") if sheet_first else {}
+        answer = wait(client, client.call("add_doorway", portal=dict(style="M or_ph", mask="Tunnel-Weave", edge="Fire",
+             name="studio", to_scan=str(second), open_at_stop=2 if sheet_first else 1, ring_near="c3", **size)))
+        scene = json.loads((p / "src/scene.json").read_text())
+        assert scene["portals"][0]["morphOnly"] is True
+        measured = json.loads((p / "perplexity_survey_1.json").read_text())["room"]
+        dims = " x ".join(f"{measured[k]:.2f}" for k in ("length_m", "width_m", "height_m"))
+        assert dims + " m" in answer["summary"]
+        scale_checks = [c for c in answer["checks"] if c["name"] == "scale-assumed"]
+        if sheet_first:
+            assert not scale_checks and measured["length_m"] == pytest.approx(6, abs=.01)
+            assert scene["places"][0]["scale"] == pytest.approx(2, abs=.03)
+        else:
+            warn, = scale_checks
+            assert warn["status"] == "WARN" and "to_size" in warn["fix"]
         assert workspace.state(p)["effects"]
         saved = json.loads((p / "perplexity_plan.json").read_text())["effects"]
-        assert len(saved) == (3 if sheet_first else 1)
+        assert len(saved) == (5 if sheet_first else 1)
         assert f"{len(saved)} effect cue" in client.call("fx_summary")["summary"]
         before = saved[-1]
-        assert before["kind"] == "morph" and before["mask"] == "radialRibbonBloom" and before["style"] == "plasma"
+        assert before["kind"] == "morph" and before["mask"] == "domainTunnelWeave" and before["style"] == "fire"
         assert (before["place"], before["to"], before["via"]) == (0, 1, 0)
-        assert before["at"] == dict(a=["arr", 1], o=0) and 2 <= before["dur"] <= 4
+        assert before["at"] == dict(a=["arr", 1], o=3 if sheet_first else 0) and 2 <= before["dur"] <= 4
         if not sheet_first:
-            wait(client, client.call("submit_effects", sheet=sheet))
-        pattern, far_pattern, morph = json.loads((p / "perplexity_plan.json").read_text())["effects"]
+            assert before["dur"] == 2
+        assert f"Morph duration {before['dur']:.2f} s" in answer["summary"]
+        assert "pause lengthened from 1 s to" in answer["summary"]
+        if not sheet_first:
+            submitted = wait(client, client.call("submit_effects", sheet=sheet))
+            assert submitted["checks"][0]["status"] == "WARN"
+        pattern, far_pattern, tiles, ripple, morph = json.loads((p / "perplexity_plan.json").read_text())["effects"]
+        assert tiles["mode"] == "wallpaperMosqueHybrid" and not tiles.get("place") and not ripple.get("place")
         assert pattern["mode"] == "quaternionRose" and morph == before
-        wait(client, client.call("check_effects"))
+        checked = wait(client, client.call("check_effects"))
+        warn, = [c for c in checked["checks"] if c["name"] == "Out of view after the doorway"]
+        assert warn["status"] == "WARN" and "before the crossing" in warn["fix"]
+        assert warn["value"] == "pattern at stop 2 (c3), ripple at stop 2 (walker)"
     checks = json.loads((p / "out/fx_checks.json").read_text(encoding="utf-8"))
     assert {"body clearance", "view distance", "fxcheck", "portalcheck"} <= {r["name"] for r in checks}
     assert all(r["status"] != "FAIL" for r in checks), checks
@@ -123,7 +202,10 @@ def test_morph_doorway_on_a_measured_walk(configured, surveyed_project, good_pla
     world = np.array(film["places"][1]["unfold"]).reshape(4, 4).T @ [x, y, z, 1]
     frame = timeline["perFrame"][round((timeline["stops"][2]["arr"] + .5) * timeline["fps"])]
     assert world[:3] == pytest.approx([frame["x"], frame["y"], frame["z"]])
-    end = timeline["stops"][1]["arr"] + morph["dur"]
+    held = timeline["stops"][1]
+    pause = held["dep"] - held["arr"] - morph["at"]["o"]
+    assert f"to {pause:.2f} s" in answer["summary"]
+    end = held["arr"] + morph["at"]["o"] + morph["dur"]
     assert film["portals"][0]["tCross"] == pytest.approx(end)
     for frame, state in zip(timeline["perFrame"], film["perFrame"]):
         assert state["r"] == 0 and state["place"] == int(frame["t"] >= end)

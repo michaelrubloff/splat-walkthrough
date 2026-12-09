@@ -51,8 +51,8 @@ def to_cues(sheet, survey, plan, walker_positions=None):
             raise Invalid("Choose light, medium or strong.")
         cue = dict(kind=kind, at={"a": ["arr", stop], "o": delay})
         if kind == "pattern":
-            look = item.get("look")
-            if not isinstance(look, str) or look not in menu.PATTERNS:
+            look = menu.match_name(item.get("look"), menu.PATTERNS)
+            if look is None:
                 raise Invalid("Choose a pattern look from " + ", ".join(menu.PATTERNS) + ".")
             mode = menu.PATTERNS[look][0]
             cue.update(mode=mode, ramp=menu.RAMP, settings=menu.settings(mode, level))

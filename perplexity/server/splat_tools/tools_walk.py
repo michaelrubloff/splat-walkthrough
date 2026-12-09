@@ -1,14 +1,15 @@
 import json
 from pathlib import Path
 import re
+from pydantic import StrictFloat
 from . import config, survey, walk_backup, workspace
 from . import proc
 from .app import tool
 from .result import check, result
 
 
-def survey_and_stills(project, ceiling_height_m, longest_wall_m, up_axis=""):
-    data = survey.run(project,ceiling_height_m,longest_wall_m,up_axis=up_axis.strip().lower())
+def survey_and_stills(project, ceiling_height_m, longest_wall_m, up_axis="", size=None):
+    data = survey.run(project,ceiling_height_m,longest_wall_m,up_axis=up_axis.strip().lower(),size=size)
     survey.render_stills(project)
     ids = [f"{c['id']} {c['colour']} {c['kind']} {c['width_m']:.1f} m" for c in data["candidates"]]
     room = data["room"]
@@ -18,16 +19,19 @@ def survey_and_stills(project, ceiling_height_m, longest_wall_m, up_axis=""):
 
 
 @tool("walk")
-def survey_scan(ceiling_height_m: float = 0, longest_wall_m: float = 0, up_axis: str = "") -> str:
+def survey_scan(ceiling_height_m: StrictFloat | None = None, longest_wall_m: StrictFloat | None = None,
+                up_axis: str = "", size: str | None = None) -> str:
     """Measure the room and render numbered candidate views in a background job.
-    Leave up_axis empty. Set it to x, y or z only when the stills came out sideways or the room size is absurd."""
+    Supply one positive ceiling_height_m or longest_wall_m, or size 'as captured' for scans in metres.
+    Leave up_axis empty to detect it, or choose x, y or z."""
     from .background import start_action
     project = workspace.current()
     need = workspace.require(project,"project")
     if need:
         return result(False,"Open a project to survey its scan.",need)
+    survey.validate_size(ceiling_height_m, longest_wall_m, size, up_axis.strip().lower() or None)
     return start_action("survey_scan",project,survey_and_stills,ceiling_height_m=ceiling_height_m,
-                        longest_wall_m=longest_wall_m, up_axis=up_axis)
+                        longest_wall_m=longest_wall_m, up_axis=up_axis, size=size)
 
 
 @tool("walk")

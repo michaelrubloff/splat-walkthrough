@@ -38,7 +38,8 @@ def failure(client, reply):
 
 
 @pytest.mark.node
-def test_doorway_rolls_back_failure_then_crosses_once(configured, surveyed_project, good_plan, room_ply):
+@pytest.mark.parametrize("explicit_ring", [False, True])
+def test_doorway_rolls_back_failure_then_crosses_once(configured, surveyed_project, good_plan, room_ply, explicit_ring):
     project = surveyed_project
     walkplan.write(project, good_plan)
     workspace.set_state(project, walk_plan=True)
@@ -48,6 +49,8 @@ def test_doorway_rolls_back_failure_then_crosses_once(configured, surveyed_proje
     broken = project.parent / "broken.ply"
     broken.write_bytes(b"ply\nnot a complete scan\n")
     inputs = dict(name="studio", to_scan=str(broken), ring_near="c3", open_at_stop=2)
+    if explicit_ring:
+        inputs.update(style="ring", to_size="as captured")
     with Client(configured) as client:
         assert "PLY" in failure(client, client.call("add_doorway", portal=inputs))
         assert originals == (source.read_bytes(), blocking.read_bytes(), (project / "perplexity_plan.json").read_bytes())
@@ -57,6 +60,8 @@ def test_doorway_rolls_back_failure_then_crosses_once(configured, surveyed_proje
         second = project.parent / "second room.ply"
         data = room_ply.read_bytes().split(b"end_header\n", 1)
         points = np.frombuffer(data[1], dtype="<f4").reshape(-1, 14).copy()
+        if explicit_ring:
+            points[:, :3] *= 2  # This version of the fixture stores the room in metres.
         points[:, [3, 4]] = points[:, [4, 3]]
         second.write_bytes(data[0] + b"end_header\n" + points.tobytes())
         original_hash = hashlib.sha256(second.read_bytes()).digest()
@@ -69,6 +74,10 @@ def test_doorway_rolls_back_failure_then_crosses_once(configured, surveyed_proje
         assert accepted == (source.read_bytes(), blocking.read_bytes())
     cfg = json.loads(source.read_text())
     assert len(cfg["places"]) == len(cfg["portals"]) == 1
+    assert not cfg["portals"][0].get("morphOnly")
+    if explicit_ring:
+        assert cfg["places"][0]["scale"] == 1
+        assert all(c["name"] != "scale-assumed" for c in answer["checks"])
     r = proc.run(proc.node_cmd("scripts/portalcheck.mts"), project, 120)
     assert r.code == 0 and "through at" in r.out, r.out
     film = json.loads((project / "tools/out/places.json").read_text())["perFrame"]

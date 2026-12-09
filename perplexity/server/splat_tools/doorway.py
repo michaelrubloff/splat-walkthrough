@@ -111,14 +111,20 @@ def entry_geometry(project, near, far, approach, landing, length, frame, room, n
 
 
 def validate(project, portal):
-    style = portal.get("style", "ring")
-    if style not in ("ring", "morph"):
+    style = menu.match_name(portal.get("style", "ring"), ("ring", "morph"))
+    if style is None:
         raise ValueError("Choose a doorway style from ring, morph.")
+    portal = dict(portal, style=style)
     if style == "morph":
-        if not isinstance(portal.get("mask"), str) or portal["mask"] not in menu.MASKS:
+        portal["mask"] = menu.match_name(portal.get("mask"), menu.MASKS)
+        if portal["mask"] is None:
             raise ValueError("Choose a morph mask from " + ", ".join(menu.MASKS) + ".")
-        if portal.get("edge", "clean") not in menu.EDGES:
+        portal["edge"] = menu.match_name(portal.get("edge", "clean"), menu.EDGES)
+        if portal["edge"] is None:
             raise ValueError("Choose a morph edge from " + ", ".join(menu.EDGES) + ".")
+    options = {k: portal["to_" + k] for k in ("size", "ceiling_height_m", "longest_wall_m", "up_axis")
+               if "to_" + k in portal}
+    survey.validate_size(**options, prefix="to_")
     name = portal.get("name")
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", name) or (
             Path(name).is_reserved() or name.lower() in {"first", "scene"} or name.isdigit()):
@@ -139,7 +145,7 @@ def validate(project, portal):
     subjects = {c["id"]: c for c in read(project / "perplexity_survey.json")["candidates"]}
     if not isinstance(portal.get("ring_near"), str) or portal["ring_near"] not in subjects:
         raise ValueError(f"Choose a ring_near from {', '.join(subjects)}.")
-    return path.resolve(), plan, subjects
+    return path.resolve(), plan, subjects, portal, options
 
 
 def morph_geometry(portal, near, subject, stand, far, landing, length):
@@ -184,7 +190,7 @@ def publish(project, stage, paths):
 
 
 def build(project, portal):
-    capture, plan, subjects = validate(project, portal)
+    capture, plan, subjects, portal, options = validate(project, portal)
     name, stop_number = portal["name"], portal["open_at_stop"]
     morph = portal.get("style") == "morph"
     stop = plan["stops"][stop_number-1]
@@ -204,7 +210,7 @@ def build(project, portal):
         shutil.copy2(project/"tools/out/clearance.npz", stage/"tools/out/clearance.npz")
         survey.run_tool(stage, "addplace", name, str(capture))
         header(capture)  # Older project copies of plystats expect a complete header.
-        far_survey = survey.run(stage, place=name)
+        far_survey = survey.run(stage, place=name, **options)
         if not far_survey["candidates"]:
             raise ValueError("Survey found no subject to face in the second place.")
         candidates = far_survey["candidates"]
@@ -241,12 +247,20 @@ def build(project, portal):
             raise ValueError(r.out.strip()[-650:])
         film = read(stage/"tools/out/places.json")
         crossing = film["portals"][0]["tCross"]
+        timing = ""
         if morph:
             # Allow one frame for the walker's sampled clock at the boundary.
             frames = film["perFrame"]
             landed = int(crossing * film["fps"]) + 1 if crossing is not None else len(frames)
             if landed >= len(frames) or any(f["body"] != 1 or f["place"] != 1 for f in frames[landed:]):
                 raise ValueError("The morph must finish with the walker on the second place's floor.")
+            cue = next(c for c in read(stage/"perplexity_plan.json")["effects"] if c["kind"] == "morph")
+            at = cue["at"]
+            held = read(stage/"tools/out/timeline.json")["stops"][at["a"][1]]
+            pause = held["dep"] - held["arr"] - at["o"]
+            timing = f" Morph duration {cue['dur']:.2f} s."
+            if round(pause, 2) > round(stop["pause_s"], 2):
+                timing += f" Doorway pause lengthened from {stop['pause_s']:g} s to {pause:.2f} s."
         paths = [f"public/{name}.ply", "perplexity_survey_1.json", "out/survey_plan_1.png",
                  *(str(p.relative_to(stage)) for p in (stage/"tools/out").glob("*_1.*")),
                  "src/scene.json", "src/blocking.ts", "perplexity_plan.json", "tools/subjects.json",
@@ -259,14 +273,23 @@ def build(project, portal):
                          master=False, script=False, voice=False, bed=False, mix=False)
             config.write_json(stage/"perplexity_state.json", state)
             publish(project, stage, [*paths, "perplexity_state.json"])
-    return dict(summary=f"The walk crosses once into {name} at {crossing:.2f} s, facing {far['id']}.",
-                checks=[check("crossing", "PASS", round(crossing,2),tag="[portal-through]")],
-                next="Call check_effects." if workspace.state(project).get("effects") else "Call submit_effects.")
+    room = far_survey["room"]
+    next_step = "Call check_effects." if workspace.state(project).get("effects") else "Call submit_effects."
+    if any(c["name"] == "scale-assumed" for c in far_survey["checks"]):
+        next_step = "Ask the user to confirm the assumed second-place size. " + next_step
+    return dict(summary=f"The walk crosses once into {name} at {crossing:.2f} s, facing {far['id']}. "
+                        f"The second place measures {room['length_m']:.2f} x {room['width_m']:.2f} x "
+                        f"{room['height_m']:.2f} m (length x width x height).{timing}",
+                checks=[*far_survey["checks"], check("crossing", "PASS", round(crossing,2),tag="[portal-through]")],
+                next=next_step)
 
 
 @tool("fx")
 def add_doorway(portal: dict) -> str:
-    """Connect a second PLY with a ring (default) or a morph mask and edge from list_effects."""
+    """Connect to_scan (absolute PLY path), named name, near subject ring_near at open_at_stop.
+    style is ring (default) or morph. For morph choose mask and edge (default clean) from list_effects.
+    Supply one positive to_ceiling_height_m or to_longest_wall_m, or to_size 'as captured' for metres.
+    Omit to_up_axis to detect it, or choose x, y or z."""
     from .tools_fx import guard
     project = workspace.current()
     if error := guard(project, "walk_plan"):

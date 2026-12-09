@@ -82,6 +82,31 @@ def sheet_cues(project, sheet, stored, survey):
     return cues
 
 
+def doorway_warnings(project, sheet):
+    places = project / "tools/out/places.json"
+    if not places.is_file():
+        return []
+    film = json.loads(read(places))
+    tl = json.loads(read(project / "tools/out/timeline.json"))
+    hidden = []
+    for item in sheet["effects"]:
+        when, where, kind = item["when"], item["where"], item["kind"]
+        stop = when["at_stop"]
+        if where == "walker" and kind not in ("dissolve", "ripple", "scan", "unroll"):
+            continue
+        if not 0 <= stop < len(tl["stops"]):
+            continue  # fxcheck reports a stop removed by a later route edit.
+        t = tl["stops"][stop]["arr"] + when.get("after_s", 0)
+        index = min(round(t * tl["fps"]), len(film["perFrame"]) - 1)
+        if film["perFrame"][index]["place"] != 0:
+            hidden.append(f"{kind} at stop {stop} ({where})")
+    if not hidden:
+        return []
+    return [check("Out of view after the doorway", "WARN", ", ".join(hidden[:4]) +
+                  (f" and {len(hidden)-4} more" if len(hidden) > 4 else ""), tag="[fx]",
+                  fix="These cues stay in the first place. Move them before the crossing or use a pattern at walker in the second place.")]
+
+
 @tool("fx")
 def list_effects() -> str:
     """List effects, pattern looks and the mask and edge choices for a morph doorway."""
@@ -97,7 +122,7 @@ def write_effects(project, sheet):
     walkplan.write(project, stored["plan"], effects=cues, portals=stored.get("portals"))
     config.write_json(project / "perplexity_effects.json", sheet)
     workspace.set_state(project, effects=True, fx_checks=False, fx_stills=False, master=False)
-    return dict(summary=f"Saved {len(cues)} effects.", next="Call check_effects.")
+    return dict(summary=f"Saved {len(cues)} effects.", checks=doorway_warnings(project, sheet), next="Call check_effects.")
 
 
 @tool("fx")
@@ -120,10 +145,13 @@ def measure_effects(project):
                           0, "[fx]" if script == "fxcheck" else "[portal-through]",
                           "Adjust the effect timing or doorway and resubmit." if r.code else None))
     ok = not any(c["status"] == "FAIL" for c in rows)
-    config.write_json(project / "out/fx_checks.json", rows)
+    sheet = project / "perplexity_effects.json"
+    warnings = doorway_warnings(project, json.loads(read(sheet))) if sheet.is_file() else []
+    config.write_json(project / "out/fx_checks.json", rows + warnings)
     workspace.set_state(project, fx_checks=ok, fx_stills=False)
     failures = [c for c in rows if c["status"] == "FAIL"]
-    return dict(ok=ok, summary=f"Ran {len(rows)} walk and effects checks.", checks=failures or rows[-2:],
+    return dict(ok=ok, summary=f"Ran {len(rows) + len(warnings)} walk and effects checks.",
+                checks=[*warnings, *(failures or rows[-2:])],
                 next="Call render_effect_stills." if ok else "Use the reported fixes and call submit_effects.")
 
 

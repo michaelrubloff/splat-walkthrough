@@ -22,6 +22,19 @@ def test_scale_assumed_warns(project_with_room):
     assert any(k["name"] == "scale-assumed" and k["status"] == "WARN" for k in s["checks"])
 
 
+def test_survey_scan_keeps_capture_units(project_with_room, monkeypatch):
+    from splat_tools import background, tools_walk
+    # Exercise the public argument and worker with a real survey, omitting the GPU stills.
+    monkeypatch.setattr(survey, "render_stills", lambda project: None)
+    monkeypatch.setattr(background, "start_action", lambda kind, project, handler, **kw:
+                        json.dumps(handler(project, **kw)))
+    report = json.loads(tools_walk.survey_scan(size="as captured", up_axis="y"))
+    assert not any(c["name"] == "scale-assumed" for c in report["checks"])
+    assert json.loads((project_with_room / "src/scene.json").read_text())["scale"] == 1
+    room = json.loads((project_with_room / "perplexity_survey.json").read_text())["room"]
+    assert abs(room["length_m"] - 3) < .1
+
+
 def test_names_persist_and_unknown_id_lists_choices(configured, project_with_room):
     survey.run(project_with_room, longest_wall_m=6)
     client = Client(configured)

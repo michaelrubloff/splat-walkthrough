@@ -1,4 +1,15 @@
 """The short names Place Shifter accepts and the Morph Lab controls behind them."""
+import re
+
+
+def match_name(value, choices):
+    if not isinstance(value, str):
+        return None
+    def key(name):
+        return re.sub(r"[\s_-]+", "", name.casefold())
+    wanted = key(value)
+    return next((name for name in choices if key(name) == wanted), None)
+
 
 PATTERNS = {
     "spin": ("twist", "The place twists around the chosen point."),

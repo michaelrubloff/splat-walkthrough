@@ -2,7 +2,7 @@
 
 ## What the demo is and what it does
 
-Cue snow, a light change or a spatial effect when the walker reaches a subject. A doorway can carry the same camera move into a second scan.
+Time snow, nightfall or one of eight patterns to a subject stop. Twist the room around a sculpture or cover its surfaces in ornamental tiles. Walk through a ring into a second scan, or reveal it through one of eight masks with a clean, fire or plasma edge. Morph Lab by VibrantNebula (MIT).
 
 ## The problem it solves and who it is for
 
@@ -10,7 +10,7 @@ A timed overlay can start in the wrong room, hide a subject or flicker on a fram
 
 ## Technical overview
 
-Perplexity Portable Computer runs PPLX 27B in Local mode. PPLX 27B maps a request to a local stop and subject. The MCP server writes a cue sheet, validates it against the actual camera route and compares rendered stills with the effects disabled. A doorway adds a second scan and checks the crossing geometry. The master receives a frame-to-frame pop check. The demo processes scans and renders on the workstation. Setup downloads dependencies and model weights.
+Perplexity Portable Computer runs PPLX 27B in Local mode. The model chooses a stop, subject and named look. The MCP server fits the cue to the walk and compares stills with effects on and off. For a doorway it measures the second room and checks the landing. A morph reveals the new room during the pause, then the walker continues there. The master receives a frame-to-frame pop check. Scan processing and rendering run on the workstation. Setup downloads dependencies and model weights.
 
 | Tool calls made by the model | Render time | Credits used |
 | --- | --- | --- |
