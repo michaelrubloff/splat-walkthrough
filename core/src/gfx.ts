@@ -182,7 +182,10 @@ const fit = (ctx: CanvasRenderingContext2D, spec: string, text: string, size: nu
   return w > maxW ? Math.floor((size * maxW) / w) : Math.round(size);
 };
 
-export type Built = { objects: THREE.Object3D[]; step: (s: number) => void; metrics: string; lights?: PieceLight[] };
+export type Built = {
+  objects: THREE.Object3D[]; step: (s: number) => void; metrics: string; lights?: PieceLight[];
+  dispose?: () => void; // Detach the piece and release resources owned by this build.
+};
 
 // -------------------------------------------------------------------------------------------------------- sign
 const makeSign = (x: Ctx, it: SignItem): Built => {
@@ -678,6 +681,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
     }
   } catch (error) {
     seat?.dispose();
+    for (const { b } of built) b.dispose?.();
     if (existing) for (const child of [...e.scene.children]) if (!existing.has(child)) child.removeFromParent();
     for (const target of e.probeTargets ?? []) if (probes.includes(target.texture)) {
       e.probeTargets!.delete(target);
@@ -689,6 +693,9 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   for (const { b } of built) console.log(`gfx-metrics ${b.metrics}`);
   const objects = built.flatMap(({ b }) => b.objects);
   if (e.fit) setFitLayers(e, objects);
+  e.disposeGfxPieces?.();
+  const disposers = built.flatMap(({ b }) => b.dispose ? [b.dispose] : []);
+  e.disposeGfxPieces = disposers.length ? () => { for (const dispose of disposers) dispose(); } : undefined;
   e.paintSeat?.dispose();
   e.paintSeat = seat;
   const updateLights = (light: SceneLight) => {

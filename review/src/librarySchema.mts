@@ -152,6 +152,11 @@ export function readSchema(): Record<Group, Map<string, Field[]>> {
     for (const field of itemFields) {
       if (!(type.getProperty(field.name)!.flags & ts.SymbolFlags.Optional)) field.default = "Required";
     }
+    // The two route declarations describe alternative height sources on one Library entry.
+    if (kind === "route") for (const field of itemFields) {
+      if (field.name === "ground") Object.assign(field, { type: "PaintGround", default: "Omitted" });
+      if (field.name === "h" || field.name === "step") field.default = "Required without ground";
+    }
     graphics.set(kind, [...itemFields, ...gfxConfig]);
   }
   const portals = new Map([["portal", [

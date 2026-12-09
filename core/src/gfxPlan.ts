@@ -79,8 +79,6 @@ export type RouteItem = Base & {
   kind: "route";
   from: UV;
   to: UV;
-  step: number; // meters between ground samples
-  h: number[]; // world height of the ground every `step` meters from `from` (tools/routeground.py --write)
   s0?: number; // meters along the line where the ribbon starts (default 0)
   width?: number; // default 1.2
   arrowLen?: number; // the arrowhead is the last arrowLen meters of the line (default 3.3)
@@ -89,7 +87,8 @@ export type RouteItem = Base & {
   flow?: number; // m/s the chevrons run (default 1.6)
   dot?: number; // lightPath spacing in meters (default 0.9)
   lane?: number; // paintedLane width in meters (default width)
-};
+} & ({ ground?: undefined; step: number; h: number[] } // routeground.py heights every step meters from 'from'
+  | { ground: PaintGround; step?: number; h?: number[] }); // roadsurface.py grid takes precedence on fitted routes
 export type TickerItem = Base & Facing & {
   kind: "ticker";
   from: UV; // the band's two ends; its face looks to the side `faceToward` is on
@@ -238,6 +237,11 @@ export const routeDefaults = (it: RouteItem) => {
   };
 };
 
+/** Plan dimensions of the outermost chevron layer, shared by mesh and capture seat. */
+export const routePlinth = (width: number) => ({
+  width: width + 0.04, sweep: width * 0.34 + 0.012, band: width * 0.22 + 0.036,
+});
+
 export const routeChevronPositions = (it: RouteItem) => {
   const R = routeDefaults(it);
   const span = Math.max(0, R.len - R.s0);
@@ -312,12 +316,16 @@ export const settled = (it: GfxItem): number =>
 // ---- geometry the reports and the builder share ----
 export const routeUV = (it: RouteItem, s: number): [number, number] => {
   const len = Math.hypot(it.to.u - it.from.u, it.to.v - it.from.v);
-  const k = s / len;
+  const k = len > 0 ? s / len : 0;
   return [it.from.u + (it.to.u - it.from.u) * k, it.from.v + (it.to.v - it.from.v) * k];
 };
-export const routeGround = (it: RouteItem, s: number) => {
-  if (it.h.length < 2) return it.h[0] ?? 0;
-  const f = Math.min(it.h.length - 1.000001, Math.max(0, s / it.step));
+export const routeGround = (it: RouteItem, s: number, { fitted = true }: { fitted?: boolean } = {}) => {
+  if (it.ground && (fitted || !it.h || it.step === undefined)) {
+    checkGroundGrid(it.ground, `route "${it.name}"`);
+    return paintGridSampler(it.ground, ...routeUV(it, s))(it.ground.hTop);
+  }
+  if (!it.h || it.h.length < 2) return it.h?.[0] ?? 0;
+  const f = Math.min(it.h.length - 1.000001, Math.max(0, s / it.step!));
   const i = Math.floor(f);
   return it.h[i] + (it.h[i + 1] - it.h[i]) * (f - i);
 };
@@ -355,6 +363,11 @@ export const titleSize = (it: TitleItem) => {
 
 /** Project a room point into the measurement grid once for all sampled channels. */
 type Grid = Pick<PaintGround, "origin" | "along" | "across" | "step" | "ns" | "nd">;
+export function checkGroundGrid(g: Grid, graphic: string) {
+  if (!(Number.isFinite(g.step) && g.step > 0 && g.ns >= 2 && g.nd >= 2)) {
+    throw new Error(`${graphic} needs a measured grid with positive spacing and at least two samples on each axis`);
+  }
+}
 export function paintGridSampler(g: Grid, u: number, v: number) {
   const du = u - g.origin[0], dv = v - g.origin[1];
   const coord = (axis: readonly number[], n: number) =>

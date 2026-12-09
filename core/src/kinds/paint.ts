@@ -3,9 +3,10 @@ import * as THREE from "three/webgpu";
 import { attribute, float, fwidth, mix, mx_noise_float, smoothstep, texture, uniform, varying, vec2, vec3 } from "three/tsl";
 import type { Built, Ctx } from "../gfx.ts";
 import { designOf } from "../gfxDesign.ts";
-import { paintGroundAt, paintLayout, paintLineWidth, paintState, world, type PaintItem, type V3 } from "../gfxPlan.ts";
+import { checkGroundGrid, paintGroundAt, paintLayout, paintLineWidth, paintState, world, type PaintItem, type V3 } from "../gfxPlan.ts";
 import { rng } from "../gfxLook.ts";
 import { deadMask } from "../gfxTreat.ts";
+import { groundDiffuseLight } from "../fitLight.ts";
 import type { PieceLight } from "../fitShade.ts";
 
 export { PAINT_DESIGNS } from "./designs.ts";
@@ -146,9 +147,7 @@ function cover(x: number, y: number, r: number) {
 export function buildPaintGeometry(it: PaintItem, font: string) {
   const { cap, room, height, pitch, glyphPitch } = paintLayout(it);
   const design = designOf(it).id;
-  if (!(Number.isFinite(it.ground.step) && it.ground.step > 0 && it.ground.ns >= 2 && it.ground.nd >= 2)) {
-    throw new Error(`paint "${it.name}" needs a measured grid with positive spacing and at least two samples on each axis`);
-  }
+  checkGroundGrid(it.ground, `paint "${it.name}"`);
   const right = room(1, 0), down = room(0, 1);
   const holes = it.ground.holes.map(h => {
     const u = h.u - it.at.u, v = h.v - it.at.v;
@@ -240,7 +239,7 @@ export function makePaint(x: Ctx, it: PaintItem): Built {
   const fine = smoothstep(0.009, 0.055, footprint).oneMinus();
   const aggregate = noise(39, 39, 8).mul(fine);
   const fleck = noise(13, 13, 3);
-  const road = mix(vec3(0.88, 0.90, 0.94), groundLight, 0.56);
+  const road = groundDiffuseLight(groundLight);
   const run = coord.x.div(width).add(0.5).clamp(0, 1);
   const arrival = run.add(noise(6.5, 6.5, 1).mul(0.085 / width)).clamp(0, 1);
   const wet = smoothstep(0, 0.42, time.sub(arrival.mul(pour))).oneMinus();

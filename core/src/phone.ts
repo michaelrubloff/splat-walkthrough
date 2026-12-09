@@ -118,6 +118,7 @@ export type Engine = {
   fitDaylight?: number;
   pieceLights?: PieceLightState;
   paintSeat?: PaintSeat;
+  disposeGfxPieces?: () => void;
   debugPieceLight?: EngineDebug["pieceLight"];
   passA: ReturnType<typeof createSensorPass>; passB: ReturnType<typeof createIspPass>;
   dof: ReturnType<typeof makeDof>; bgSky?: Sky; skyDay?: Sky; skyQuad?: ReturnType<typeof createSkyQuad>;
@@ -547,6 +548,8 @@ export const disposeEngine = (e: Engine) => {
     enginePromise = undefined;
   }
   const dispose = () => {
+    e.disposeGfxPieces?.();
+    e.disposeGfxPieces = undefined;
     e.paintSeat?.dispose();
     for (const target of e.probeTargets ?? []) target.dispose();
     e.probeTargets?.clear();

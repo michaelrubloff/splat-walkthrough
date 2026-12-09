@@ -110,7 +110,7 @@ export const anchorRoom = (it: GfxItem): V3 => {
   if (it.kind === "paint") return [it.at.u, it.at.v, paintGroundAt(it.ground, it.at.u, it.at.v).y];
   if (it.kind === "route") {
     const R = routeDefaults(it);
-    if (R.len <= 0) return [it.from.u, it.from.v, it.h[0] ?? 0];
+    if (R.len <= 0) return [it.from.u, it.from.v, routeGround(it, 0)];
     const s = (R.s0 + R.len) / 2;
     const [u, v] = routeUV(it, s);
     return [u, v, routeGround(it, s)];
