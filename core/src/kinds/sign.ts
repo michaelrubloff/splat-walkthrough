@@ -8,7 +8,7 @@ import { exp, float, mix, mx_noise_float, normalLocal, positionLocal, texture, v
 import type { Built, Ctx } from "../gfx.ts";
 import { accentBar, canvasTex, css, faceGroup, faceOfPlate, fit, font, plateBox, TPX } from "../gfxFace.ts";
 import { designOf } from "../gfxDesign.ts";
-import { rng, grain, soften } from "../gfxLook.ts";
+import { grain, kelvinColor, rng, soften } from "../gfxLook.ts";
 import { deadMask, flickerPhase } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
 import type { FitMaterialFactory } from "../fitLight.ts";
@@ -88,17 +88,6 @@ const makeClassic = (x: Ctx, it: SignItem): Built => {
 
 // ------------------------------------------------------------------------------------------- shared parts
 const WARM_WHITE_K = 3500;
-/** A black body's color at `kelvin`, scaled so its largest channel is 1 (Tanner Helland's fit, good from 1000 to 40000 K). */
-export function kelvinColor(kelvin: number): [number, number, number] {
-  const t = Math.min(400, Math.max(10, kelvin / 100));
-  const red = t <= 66 ? 255 : 329.698727446 * Math.pow(t - 60, -0.1332047592);
-  const green = t <= 66 ? 99.4708025861 * Math.log(t) - 161.1195681661 : 288.1221695283 * Math.pow(t - 60, -0.0755148492);
-  const blue = t >= 66 ? 255 : t <= 19 ? 0 : 138.5177312231 * Math.log(t - 10) - 305.0447927307;
-  const c = [red, green, blue].map(v => Math.min(255, Math.max(0, v)) / 255);
-  const top = Math.max(...c);
-  return c.map(v => v / top) as [number, number, number];
-}
-
 function check(it: SignItem, design: string) {
   const bad = (what: string) => new Error(`graphic "${it.name}" (sign): ${what}`);
   if (it.rods !== undefined && it.rods !== "rods" && it.rods !== "chains") {

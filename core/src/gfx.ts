@@ -32,6 +32,7 @@ import {
   type PaintItem,
   type RouteItem,
   type TitleItem,
+  type UV,
   type V3,
 } from "./gfxPlan.ts";
 import { designOf, itemNeedsFit, itemSeed } from "./gfxDesign.ts";

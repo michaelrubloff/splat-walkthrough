@@ -1431,7 +1431,8 @@ const meshesOf = (gfx: { objects: InstanceType<typeof THREE.Object3D>[] }) => {
   return meshes;
 };
 /** The geometry, the transforms and the material programs of a built piece, as one hash. */
-const fingerprint = (gfx: { objects: InstanceType<typeof THREE.Object3D>[]; update(t: number): void }, times: number[]) => {
+const fingerprint = (gfx: { objects: InstanceType<typeof THREE.Object3D>[]; update(t: number): void }, times: number[],
+  shaders = false) => {
   const hash = createHash("sha256");
   for (const time of times) {
     gfx.update(time);
@@ -1442,7 +1443,15 @@ const fingerprint = (gfx: { objects: InstanceType<typeof THREE.Object3D>[]; upda
       const position = mesh.geometry.getAttribute("position");
       hash.update(Buffer.from(position.array.buffer, position.array.byteOffset, position.array.byteLength));
       const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      for (const material of materials) hash.update(material.customProgramCacheKey());
+      // A fitted material's program key counts nodes made so far in the process, so it moves with unrelated code;
+      // its WGSL does not.
+      for (const material of materials) {
+        if (!shaders) hash.update(material.customProgramCacheKey());
+        else {
+          const built = buildShaders("WGSL", Array.isArray(mesh.material) ? new THREE.Mesh(mesh.geometry, material) : mesh);
+          hash.update(built.vertexShader + built.fragmentShader);
+        }
+      }
     }
   }
   return hash.digest("hex");
@@ -1453,19 +1462,20 @@ test("a sign with no design, or classic, builds as it did on slim-guide", { time
     for (const [label, item, cfg, expected] of [
       ["plain", baseSign, {}, "e9f46d0713083fffe9b06a805697c2d49e13848e580bd4b49b2b5e1dd8e95670"],
       ["classic named", { ...baseSign, design: "classic" }, {}, "e9f46d0713083fffe9b06a805697c2d49e13848e580bd4b49b2b5e1dd8e95670"],
-      ["fitted by the film", baseSign, { fit: true }, "99a9a052ca01627d374716d5eea9f2919443f5f1e5223ddef22088bc6301c86a"],
+      ["fitted by the film", baseSign, { fit: true }, "2dc124fd55035eaa155dd557482314cdd06a3e1b6d5881df5d1493b320b23482"],
     ] as [string, SignItem, Record<string, unknown>, string][]) {
       const e = sceneEngine();
       const gfx = await buildGfx(e, signCfg([item], cfg));
       t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
-      assert.equal(fingerprint(gfx, [0, 1.2, 2.5, 6]), expected, label);
+      assert.equal(fingerprint(gfx, [0, 1.2, 2.5, 6], !!cfg.fit), expected, label);
     }
   });
 });
 
 const { lightSpots, signLightAt } = await import("../src/gfxPlan.ts");
 const { itemNeedsFit } = await import("../src/gfxDesign.ts");
-const { kelvinColor, makeSign } = await import("../src/kinds/sign.ts");
+const { makeSign } = await import("../src/kinds/sign.ts");
+const { kelvinColor } = await import("../src/gfxLook.ts");
 const signDesigns = ["classic", "lightbox", "enamel"] as const;
 const fittedSign = (design: string, more: Partial<SignItem> = {}): SignItem => ({ ...baseSign, design, ...more });
 const buildSigns = async (items: SignItem[], t: { after: (fn: () => void) => void }, more: Record<string, unknown> = {}) => {
