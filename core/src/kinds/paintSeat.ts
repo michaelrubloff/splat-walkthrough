@@ -1,7 +1,8 @@
 /** Lower floor splat centers beneath fitted paint and routes, preserving Gaussian shape and coverage. */
 import { DataTexture, FloatType, RGFormat } from "three/webgpu";
 import { SplatGenerator, TSL, type AnySplatGenerator, type AnySplatObject, type SplatGeneratorContext, type TslNode } from "@sparkjsdev/radix";
-import { paintGridSampler, paintLayout, routeDefaults, type PaintGround, type PaintItem, type RouteItem, type UV } from "../gfxPlan.ts";
+import { paintGridSampler, paintLayout, routeChevronPositions, routeDefaults, routeDotPositions, routePlinth,
+  type PaintGround, type PaintItem, type RouteItem, type UV } from "../gfxPlan.ts";
 import { roomToWorld } from "../room.ts";
 
 const MARGIN = 0.30, COLLAR = 0.06, BELOW = 0.08, ABOVE = 0.18, SINK = 0.032;
@@ -9,7 +10,16 @@ const { If, float, ivec2, mix, smoothstep, textureLoad, vec2, vec4 } = TSL;
 
 type GroundItem = PaintItem | RouteItem;
 type SeatGround = Pick<PaintGround, "origin" | "along" | "across" | "step" | "ns" | "nd" | "hMed" | "hTop" | "holes">;
-type Panel = { at: UV; ax: number; ay: number; w: number; h: number; taper?: boolean; ground: SeatGround };
+type Fixtures = { spacing: number; last: number; sweep?: number }; // circles, or V-shaped bands with a sweep
+type Panel = { at: UV; ax: number; ay: number; w: number; h: number; taper?: boolean; fixtures?: Fixtures; ground: SeatGround };
+
+function profileGrid(it: RouteItem & { ground?: undefined }, ax: number, ay: number): SeatGround {
+  // Share paint's bilinear RG lookup by repeating the legacy centerline profile across the lane.
+  const row = it.h.length >= 2 ? it.h : [it.h[0] ?? 0, it.h[0] ?? 0];
+  const heights = row.concat(row);
+  return { origin: [it.from.u, it.from.v], along: [ax, ay], across: [-ay, ax],
+    step: it.step, ns: row.length, nd: 2, hMed: heights, hTop: heights, holes: [] };
+}
 
 function footprints(it: GroundItem): Panel[] {
   if (it.kind === "paint") {
@@ -20,21 +30,28 @@ function footprints(it: GroundItem): Panel[] {
   const R = routeDefaults(it);
   if (R.len <= 0) return [];
   const ax = (it.to.u - it.from.u) / R.len, ay = (it.to.v - it.from.v) / R.len;
-  // A route survey supplies one profile from 'from'. Repeat it across the lane for the same bilinear RG lookup
-  // as paint. A single height (or routeGround's empty-profile fallback) describes a level floor.
-  const row = it.h.length >= 2 ? it.h : [it.h[0] ?? 0, it.h[0] ?? 0];
-  const heights = row.concat(row);
-  const ground: SeatGround = { origin: [it.from.u, it.from.v], along: [ax, ay], across: [-ay, ax],
-    step: it.step, ns: row.length, nd: 2, hMed: heights, hTop: heights, holes: [] };
+  const ground = it.ground ?? profileGrid(it, ax, ay);
   const lane = (start: number, end: number, halfWidth: number, taper = false): Panel => {
     const mid = (start + end) / 2;
     return { at: { u: it.from.u + mid * ax, v: it.from.v + mid * ay }, ax, ay,
       w: (end - start) / 2, h: halfWidth, taper, ground };
   };
+  // Distance to the nearest installed fixture keeps shader size independent of route length.
+  if (it.ground && it.design === "lightPath") {
+    const { dot, positions } = routeDotPositions(it);
+    return [{ ...lane(R.s0, R.s0, R.lightRadius), fixtures: { spacing: dot, last: positions.length - 1 } }];
+  }
+  if (it.ground && it.design === "chevronLane") {
+    const { spacing, positions } = routeChevronPositions(it);
+    const { band, sweep, width } = routePlinth(R.chevronWidth);
+    const first = positions[0];
+    return [{ ...lane(first - band / 2, first + band / 2, width / 2),
+      fixtures: { spacing, last: positions.length - 1, sweep } }];
+  }
   switch (it.design) {
     case "paintedLane": return [lane(R.s0, R.len, R.lane / 2)];
     case "lightPath": return [lane(R.s0, R.len, R.lightRadius)];
-    case "chevronLane": return [lane(R.s0, R.len, (R.chevronWidth + 0.04) / 2)]; // outer plinth
+    case "chevronLane": return [lane(R.s0, R.len, routePlinth(R.chevronWidth).width / 2)];
     default: return [lane(R.s0, R.s1, R.width / 2), lane(R.s1, R.len, R.arrowW / 2, R.arrowLen > 0)];
   }
 }
@@ -50,9 +67,15 @@ export function seatedHeightCpu(items: GroundItem[], u: number, v: number, y: nu
     const g = p.ground;
     if (g.holes.some(h => Math.hypot(u - h.u, v - h.v) <= h.r + COLLAR)) return y;
     const du = u - p.at.u, dv = v - p.at.v;
-    const along = du * p.ax + dv * p.ay;
+    let along = du * p.ax + dv * p.ay;
+    const across = Math.abs(dv * p.ax - du * p.ay), fixtures = p.fixtures;
+    if (fixtures) {
+      if (fixtures.sweep) along -= fixtures.sweep * (0.5 - Math.min(across / p.h, 1));
+      along -= Math.max(0, Math.min(fixtures.last, Math.round(along / fixtures.spacing))) * fixtures.spacing;
+    }
     const halfWidth = p.taper ? p.h * Math.max(0, Math.min(1, (p.w - along) / (2 * p.w))) : p.h;
-    const blend = weight(Math.abs(along) - p.w) * weight(Math.abs(dv * p.ax - du * p.ay) - halfWidth);
+    const blend = fixtures && !fixtures.sweep ? weight(Math.hypot(along, across) - p.h)
+      : weight(Math.abs(along) - p.w) * weight(across - halfWidth);
     if (blend === 0) continue;
     const sample = paintGridSampler(g, u, v), median = sample(g.hMed);
     if (y > median - BELOW && y < sample(g.hTop) + ABOVE) {
@@ -95,9 +118,15 @@ function seatForPlace(panels: Panel[]) {
     const lowered = float(pos.y).toVar();
     for (const p of panels) {
       const d = uv.sub(vec2(p.at.u, p.at.v));
-      const along = d.dot(vec2(p.ax, p.ay));
+      let along = d.dot(vec2(p.ax, p.ay));
+      const across = d.dot(vec2(-p.ay, p.ax)).abs(), fixtures = p.fixtures;
+      if (fixtures) {
+        if (fixtures.sweep) along = along.sub(float(0.5).sub(across.div(p.h).min(1)).mul(fixtures.sweep));
+        along = along.sub(along.div(fixtures.spacing).round().clamp(0, fixtures.last).mul(fixtures.spacing));
+      }
       const halfWidth = p.taper ? float(p.w).sub(along).div(2 * p.w).clamp(0, 1).mul(p.h) : p.h;
-      const outside = vec2(along, d.dot(vec2(-p.ay, p.ax))).abs().sub(vec2(p.w, halfWidth));
+      const outside = fixtures && !fixtures.sweep ? vec2(vec2(along, across).length().sub(p.h), 0)
+        : vec2(along.abs().sub(p.w), across.sub(halfWidth));
       If(outside.x.max(outside.y).lessThan(MARGIN), () => {
         const g = p.ground, delta = uv.sub(vec2(g.origin[0], g.origin[1]));
         const grid = vec2(delta.dot(vec2(g.along[0], g.along[1])), delta.dot(vec2(g.across[0], g.across[1])))
@@ -147,12 +176,12 @@ function seatForPlace(panels: Panel[]) {
 
 export type PaintSeat = { enabled: boolean; objectFor(place: number, source: AnySplatObject): AnySplatObject; dispose(): void };
 
-/** Input pieces are fitted. Route coordinates use the first place's room, as in the route mesh builder. */
+/** Input pieces are fitted. A route without a named survey uses the first place's room. */
 export function createPaintSeat(items: GroundItem[], places?: { name: string }[]): PaintSeat | undefined {
   const groups = new Map<number, Panel[]>();
   for (const it of items) {
     // Imported surveys can retain an older place name. The paint builder uses the first place's room by default.
-    const place = it.kind === "paint" ? Math.max(0, places?.findIndex(p => p.name === it.ground.place) ?? 0) : 0;
+    const place = Math.max(0, places?.findIndex(p => p.name === it.ground?.place) ?? 0);
     const panels = footprints(it);
     if (!panels.length) continue;
     const group = groups.get(place) ?? [];

@@ -854,6 +854,95 @@ test("buildGfx builds all four route designs, enforces fitting rules, and compil
 });
 
 const paintHeight = (u: number, v: number) => 0.19 + 0.04 * u - 0.12 * v - 0.02 * u * v;
+const streetTop = (u: number, v: number) => 0.3 + 0.01 * u + 0.025 * Math.abs(v) + (v >= 1 ? 0.03 : 0);
+const streetSurvey = (): PaintItem["ground"] => {
+  const ns = 61, nd = 29, step = 0.1;
+  const hTop = Array.from({ length: ns * nd }, (_, i) => streetTop(-1 + i % ns * step, (Math.floor(i / ns) - 14) * step));
+  return { name: "road", place: "first", note: "2.5% camber with a 3 cm kerb", from: [0, 0], to: [4, 0],
+    origin: [-1, -1.4], along: [1, 0], across: [0, 1], ns, nd, step, hTop, hMed: hTop.map(y => y - 0.04),
+    light: hTop.flatMap(y => [1.2 - y, y + 0.4, 1]), sun: hTop.map(() => 0), holes: [] };
+};
+
+test("surveyed route seats use the local camber and leave kerbs and gaps between fixtures alone", { timeout: 9000 }, async () => {
+  const { seatedHeightCpu } = await import("../src/kinds/paintSeat.ts");
+  const base = sampleRoute({ to: { u: 4, v: 0 }, width: 1.2, h: [-1], ground: streetSurvey() });
+  const check = (design: string, u: number, v: number, inside: boolean) => {
+    const top = streetTop(u, v), y = top + 0.05;
+    const actual = seatedHeightCpu([{ ...base, design, dot: 1 }], u, v, y);
+    assert.ok(Math.abs(actual - (inside ? top - 0.04 - 0.032 : y)) < 1e-7, `${design} at ${u}, ${v}: ${actual}`);
+  };
+  check("paintedLane", 1.6, 0.53, true);
+  check("paintedLane", 1.6, 1.1, false);
+  check("lightPath", 2.05, 0.05, true);
+  check("lightPath", 2.5, 0, false);
+  check("lightPath", 2.3, 0.3, false); // outside a round housing and its 30 cm margin
+  check("chevronLane", 1.13, 0.1, true);
+  check("chevronLane", 2, 0, false);
+});
+
+test("surveyed route geometry and diffuse light follow the grid on both shader backends", { timeout: 9000 }, async () => {
+  const { makeRoute } = await import("../src/kinds/route.ts");
+  const { fittedMaterial } = await import("../src/fitLight.ts");
+  const survey = streetSurvey();
+  const scene = new THREE.Scene(), probe = new THREE.CubeTexture();
+  const x = { e: { scene }, seed: 3, cfg: {}, c: { ink: [1,1,1], accent: [1,0.5,0], dark: [0.1,0.1,0.1], steel: [0.6,0.6,0.6] },
+    fitted: (o: import("../src/fitLight.ts").FitMaterialOptions) => fittedMaterial(o, probe).material } as unknown as import("../src/gfx.ts").Ctx;
+  for (const design of ["paintedLane", "chevronLane", "lightPath", "ribbon"]) {
+    for (const ground of [undefined, survey]) {
+      const it = sampleRoute({ design, ground, to: { u: 4, v: 0 }, width: 1.2, arrowW: 1.2, h: [-1] });
+      const built = makeRoute(x, it);
+      built.step(5);
+      const root = built.objects[0];
+      root.updateMatrixWorld(true);
+      if (ground && design === "ribbon") {
+        const p = (root as InstanceType<typeof THREE.Mesh>).geometry.getAttribute("position");
+        const settled = Array.from(p.array);
+        built.step(1.8); // arrowhead is opening at a different width on the cross-slope
+        assert.notDeepEqual(Array.from(p.array), settled);
+        for (let i = 0; i < p.count; ++i) {
+          assert.ok(Math.abs(p.getY(i) - streetTop(p.getX(i), p.getZ(i)) - 0.002) < 1e-6);
+        }
+        built.step(5);
+        assert.deepEqual(Array.from(p.array), settled);
+      }
+      const shaders = new Set();
+      root.traverse(mesh => {
+        if (!(mesh instanceof THREE.Mesh)) return;
+        if (ground) {
+          const p = mesh.geometry.getAttribute("position"), light = mesh.geometry.getAttribute("routeLight");
+          assert.ok(light, `${design} needs measured RGB`);
+          const point = new THREE.Vector3();
+          let interior = false;
+          for (let i = 0; i < p.count; ++i) {
+            point.fromBufferAttribute(p, i).applyMatrix4(mesh.matrixWorld);
+            const top = streetTop(point.x, point.z), lift = point.y - top;
+            if (design === "paintedLane" || design === "ribbon") {
+              assert.ok(lift > 0 && lift <= 0.01, `${design} vertex lift ${lift}`);
+              interior ||= Math.abs(point.z) < 0.1;
+            } else assert.ok(lift >= -0.005 && lift < 0.08, `${design} hardware offset ${lift}`);
+            assert.ok(Math.abs(light.getX(i) - (1.2 - top)) < 1e-5);
+          }
+          if (design === "paintedLane") assert.ok(interior, "the strip follows the crown between the two edges");
+        }
+        if (shaders.has(mesh.material)) return;
+        shaders.add(mesh.material);
+        for (const language of ["WGSL", "GLSL"] as const) {
+          const { fragmentShader } = buildShaders(language, mesh);
+          const cube = fragmentShader.match(language === "WGSL" ? /var (\w+)\s*:\s*texture_cube</ : /uniform\s+samplerCube\s+(\w+)/);
+          assert.ok(cube);
+          const reads = new RegExp(`(?:textureSampleLevel|textureLod)\\(\\s*${cube[1]}\\s*,`, "g");
+          assert.equal([...fragmentShader.matchAll(reads)].length, ground ? 1 : 2, `${design} probe samples`);
+          assert.doesNotMatch(fragmentShader, /undefined|NaN/);
+        }
+      });
+    }
+  }
+  const surveyedOnly: RouteItem = { kind: "route", name: "road", design: "paintedLane", t0: 0,
+    from: { u: 0, v: 0 }, to: { u: 4, v: 0 }, ground: survey };
+  assert.doesNotThrow(() => makeRoute(x, surveyedOnly));
+  assert.throws(() => makeRoute(x, { ...surveyedOnly, ground: { ...survey, step: 0 } }), /positive spacing/);
+});
+
 const samplePaint = (): PaintItem => {
   const ns = 31, nd = 41, step = 0.1;
   const hTop = Array.from({ length: ns * nd }, (_, k) =>
@@ -944,7 +1033,8 @@ test("one paint and route seat compiles measured heights and center displacement
   assert.equal(createPaintSeat([]), undefined);
   const it = samplePaint();
   const seat = createPaintSeat([it, { ...it, at: { u: 1.2, v: -0.7 } }, sampleRoute({ design: "paintedLane" }),
-    sampleRoute({ design: "ribbon" })], [{ name: "first" }, { name: "elsewhere" }])!;
+    sampleRoute({ design: "ribbon" }), ...["lightPath", "chevronLane"].map(design =>
+      sampleRoute({ design, ground: it.ground }))], [{ name: "first" }, { name: "elsewhere" }])!;
   t.after(() => seat.dispose());
   const { Fn, vec3, vec4, float, uint } = TSL;
   const splat = () => GpuSplats.Splat(vec3(1, 0, 2), vec3(0.1, 0.01, 0.2), vec4(0, 0, 0, 1), vec3(1), float(1), uint(0));

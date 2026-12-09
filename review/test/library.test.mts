@@ -94,6 +94,8 @@ test("settings include resolver defaults, formulas, starter values and required 
   assert.equal(setting("label", "attach")?.default, "0.9");
   assert.equal(setting("label", "text")?.default, "Required");
   assert.equal(setting("title", "gap")?.default, "cap * 0.38");
+  assert.equal(setting("route", "ground")?.default, "Omitted");
+  assert.equal(setting("route", "h")?.default, "Required without ground");
   assert.equal(setting("portal", "PORTAL_LOOK.ring")?.default, "11000");
   assert.equal(setting("glide", "GLIDE.height")?.default, "1.5");
   for (const e of entries.filter(entry => entry.group === "Effects")) {

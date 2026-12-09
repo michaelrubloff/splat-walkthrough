@@ -31,18 +31,22 @@ import {
   vec3,
   vec4,
 } from "three/tsl";
-import { roomToWorld } from "../room.ts";
+import { roomToWorld, worldToRoom } from "../room.ts";
 import {
+  checkGroundGrid,
   clamp01,
+  paintGroundAt,
   ROUTE_MARKING_LIFT,
   routeChevronPositions,
   routeDefaults,
   routeDotPositions,
   routeGround,
+  routePlinth,
   routeState,
   routeUV,
   world,
   type RGB,
+  type PaintGround,
   type RouteItem,
   type V3,
 } from "../gfxPlan.ts";
@@ -87,11 +91,12 @@ const routeAxes = (it: RouteItem) => {
 
 /** Right-handed ground-following frame at distance `s` along the route: +Y = ground normal, +Z = forward along slope. */
 const sampleFrame = (it: RouteItem, s: number, len: number, along: THREE.Vector3, side: THREE.Vector3) => {
-  const eps = Math.min(0.25, Math.max(0.05, it.step * 0.5));
+  const eps = Math.min(0.25, Math.max(0.05, (it.ground ? it.ground.step : it.step) * 0.5));
   const sA = Math.max(0, s - eps);
   const sB = Math.min(len, s + eps);
   const y = routeGround(it, s);
-  const slope = sB > sA ? (routeGround(it, sB) - routeGround(it, sA)) / (sB - sA) : 0;
+  // Surveyed geometry starts level. Each vertex receives its own height at its installed XZ below.
+  const slope = !it.ground && sB > sA ? (routeGround(it, sB) - routeGround(it, sA)) / (sB - sA) : 0;
   const fwd = new THREE.Vector3(along.x, slope, along.z).normalize();
   const up = new THREE.Vector3().crossVectors(side, fwd).normalize();
   if (up.y < 0) up.negate();
@@ -101,6 +106,35 @@ const sampleFrame = (it: RouteItem, s: number, len: number, along: THREE.Vector3
   const pos = new THREE.Vector3(...world(...routeUV(it, s), y));
   return { pos, y, quat, fwd, up, xAxis };
 };
+
+/** Drape level geometry using its installed XZ, preserving the thickness of hardware above its mounting plane. */
+function conformToRoad(g: THREE.BufferGeometry, ground: PaintGround, baseY: number, matrix?: THREE.Matrix4, start = 0) {
+  const pos = g.getAttribute("position");
+  const light = g.getAttribute("routeLight") ?? new THREE.Float32BufferAttribute(new Float32Array(3 * pos.count), 3);
+  const point = new THREE.Vector3();
+  for (let i = start; i < pos.count; ++i) {
+    point.fromBufferAttribute(pos, i);
+    if (matrix) point.applyMatrix4(matrix); // surveyed hardware has only yaw and translation at rest
+    const sample = paintGroundAt(ground, ...worldToRoom(point.x, point.z));
+    pos.setY(i, pos.getY(i) + sample.y - baseY);
+    light.setXYZ(i, sample.light[0], sample.light[1], sample.light[2]);
+  }
+  g.setAttribute("routeLight", light);
+  pos.needsUpdate = light.needsUpdate = true;
+  g.computeVertexNormals();
+  g.computeBoundingBox();
+  g.computeBoundingSphere();
+}
+
+function stripIndices(rows: number, columns: number, downward: boolean) {
+  const indices: number[] = [];
+  for (let row = 0; row + 1 < rows; ++row) for (let col = 0; col + 1 < columns; ++col) {
+    const a = row * columns + col, b = a + columns;
+    if (downward) indices.push(a, b, a + 1, a + 1, b, b + 1);
+    else indices.push(a, a + 1, b, a + 1, b + 1, b);
+  }
+  return indices;
+}
 
 /** Merge indexed or non-indexed BufferGeometries with matching attribute layouts into one geometry. */
 const mergeBuffers = (geos: THREE.BufferGeometry[], extraAttrs: string[] = []): THREE.BufferGeometry => {
@@ -187,7 +221,9 @@ export const createRouteMaterial = (o: { every: number; base: RGB; light: RGB; e
 
 const makeRibbon = (x: Ctx, it: RouteItem): Built => {
   const R = routeDefaults(it);
-  const step = 0.1;
+  const ground = x.fitted ? it.ground : undefined;
+  const step = Math.min(0.1, ground?.step ?? 0.1);
+  const columns = ground ? 1 + Math.max(1, Math.ceil(Math.max(R.width, R.arrowW) / step)) : 2;
   // across the line, in the world
   const [fx, fz] = roomToWorld(it.from.u, it.from.v);
   const [tx, tz] = roomToWorld(it.to.u, it.to.v);
@@ -200,8 +236,10 @@ const makeRibbon = (x: Ctx, it: RouteItem): Built => {
   const across: number[] = [];
   const sections: number[] = []; // s of each section, in order
   const section = (s: number, half: number, isArrow: boolean) => {
-    const p = world(...routeUV(it, s), routeGround(it, s) + (x.fitted ? ROUTE_MARKING_LIFT : R.lift));
-    for (const k of [-1, 1]) {
+    const baseY = ground ? 0 : routeGround(it, s, !!x.fitted);
+    const p = world(...routeUV(it, s), baseY + (x.fitted ? ROUTE_MARKING_LIFT : R.lift));
+    for (let col = 0; col < columns; ++col) {
+      const k = 2 * col / (columns - 1) - 1;
       pos.push(...p);
       offs.push(side.x * half * k, 0, side.z * half * k);
       arrowF.push(isArrow ? 1 : 0);
@@ -212,20 +250,16 @@ const makeRibbon = (x: Ctx, it: RouteItem): Built => {
   };
   for (let s = R.s0; s < R.s1 - 1e-6; s += step) section(s, R.width / 2, false);
   section(R.s1, R.width / 2, false);
-  const n = Math.max(1, Math.round(R.arrowLen / step));
+  const arrowStart = sections.length * columns;
+  const n = Math.max(1, ground ? Math.ceil(R.arrowLen / step) : Math.round(R.arrowLen / step));
   for (let i = 0; i <= n; i++) section(R.s1 + (R.arrowLen * i) / n, (R.arrowW / 2) * (1 - i / n) + 1e-3, true);
-  const idx: number[] = [];
-  for (let i = 0; i + 1 < sections.length; i++) {
-    const a = 2 * i;
-    idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
-  }
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute("offs", new THREE.Float32BufferAttribute(offs, 3));
   g.setAttribute("arrowF", new THREE.Float32BufferAttribute(arrowF, 1));
   g.setAttribute("sAlong", new THREE.Float32BufferAttribute(sAlong, 1));
   g.setAttribute("across", new THREE.Float32BufferAttribute(across, 1));
-  g.setIndex(idx);
+  g.setIndex(stripIndices(sections.length, columns, true));
   if (x.fitted) {
     // The ribbon winds downward. Its visible top gets the opposite normal on back faces.
     const normals = new Float32Array(pos.length);
@@ -238,6 +272,19 @@ const makeRibbon = (x: Ctx, it: RouteItem): Built => {
     light: x.c.accent.map((v) => v + (1 - v) * 0.62), // the chevrons: the accent lifted toward white
     edge: x.c.ink,
   }, x.fitted);
+  const positions = g.getAttribute("position");
+  let lastArrow = 1;
+  function drapeRibbon(start: number, arrow: number) {
+    for (let v = start; v < positions.count; v++) {
+      const i = 3 * v, scale = arrowF[v] ? arrow : 1;
+      positions.setXYZ(v, pos[i] + offs[i] * scale, pos[i + 1], pos[i + 2] + offs[i + 2] * scale);
+    }
+    conformToRoad(g, ground!, 0, undefined, start);
+  }
+  if (ground) {
+    mat.positionNode = null; // Positions include the actual animated width when sampling height and light.
+    drapeRibbon(0, lastArrow);
+  }
   const mesh = new THREE.Mesh(g, mat);
   mesh.frustumCulled = false;
   const fitPoint = x.e.fit ? new THREE.Vector3() : undefined;
@@ -251,14 +298,19 @@ const makeRibbon = (x: Ctx, it: RouteItem): Built => {
       let k = 0;
       while (k + 1 < sections.length && sections[k + 1] <= st.head + 1e-6) k++;
       mesh.visible = s > 0 && k >= 1;
-      g.setDrawRange(0, k * 6);
+      g.setDrawRange(0, k * (columns - 1) * 6);
+      if (ground && st.arrow !== lastArrow) {
+        drapeRibbon(arrowStart, st.arrow);
+        lastArrow = st.arrow;
+      }
       // The fit search needs the drawn length and shader-displaced width of this ribbon.
       if (fitPoint && mesh.visible) {
         const bounds = g.boundingBox ??= new THREE.Box3();
         bounds.makeEmpty();
-        for (let v = 0; v < 2 * (k + 1); v++) {
+        for (let v = 0; v < columns * (k + 1); v++) {
           const i = v * 3, scale = arrowF[v] ? st.arrow : 1;
-          fitPoint.set(pos[i] + offs[i] * scale, pos[i + 1], pos[i + 2] + offs[i + 2] * scale);
+          if (ground) fitPoint.fromBufferAttribute(positions, v);
+          else fitPoint.set(pos[i] + offs[i] * scale, pos[i + 1], pos[i + 2] + offs[i + 2] * scale);
           bounds.expandByPoint(fitPoint);
         }
       }
@@ -315,7 +367,8 @@ const makeChevronLane = (x: Ctx, it: RouteItem): Built => {
   const band = w * 0.22;
 
   // Three physical architectural layers: grounded plinth, beveled metal chassis, raised accent inlay + anchor bolts.
-  const plinthGeo = buildChevronGeo(w + 0.04, sweep + 0.012, band + 0.036, 0.012, 0.004);
+  const plinth = routePlinth(w);
+  const plinthGeo = buildChevronGeo(plinth.width, plinth.sweep, plinth.band, 0.012, 0.004);
   const frameGeo = buildChevronGeo(w, sweep, band, 0.022, 0.013);
   const inlayGeo = buildChevronGeo(w * 0.78, sweep * 0.78, band * 0.5, 0.008, 0.005);
   const boltGeo = new THREE.CylinderGeometry(0.013, 0.015, 0.01, 6);
@@ -392,6 +445,13 @@ const makeChevronLane = (x: Ctx, it: RouteItem): Built => {
       g.add(bolt);
     }
 
+    if (it.ground) {
+      g.updateMatrixWorld(true);
+      for (const mesh of g.children as THREE.Mesh[]) {
+        mesh.geometry = mesh.geometry.clone(); // each installed piece covers different survey cells
+        conformToRoad(mesh.geometry, it.ground, frame.y, mesh.matrixWorld);
+      }
+    }
     root.add(g);
     return { g, pos: frame.pos.clone(), up: frame.up.clone() };
   });
@@ -493,6 +553,7 @@ const makeLightPath = (x: Ctx, it: RouteItem): Built => {
 
     const hPart = housingProto.clone();
     hPart.applyMatrix4(mat4);
+    if (it.ground) conformToRoad(hPart, it.ground, frame.y);
     housingParts.push(hPart);
 
     // 4 countersunk bezel mounting screws
@@ -502,18 +563,21 @@ const makeLightPath = (x: Ctx, it: RouteItem): Built => {
       const sPart = screwProto.clone();
       sPart.applyMatrix4(screwMat);
       sPart.applyMatrix4(mat4);
+      if (it.ground) conformToRoad(sPart, it.ground, frame.y);
       housingParts.push(sPart);
     }
 
     const lPart = lensProto.clone();
     lPart.applyMatrix4(mat4);
+    if (it.ground) conformToRoad(lPart, it.ground, frame.y);
     const lIdx = new Float32Array(lPart.getAttribute("position").count).fill(k);
     lPart.setAttribute("lightIdx", new THREE.Float32BufferAttribute(lIdx, 1));
     lensParts.push(lPart);
   }
 
-  const housingGeo = mergeBuffers(housingParts);
-  const lensGeo = mergeBuffers(lensParts, ["lensR", "lightIdx"]);
+  const lighting = it.ground ? ["routeLight"] : [];
+  const housingGeo = mergeBuffers(housingParts, lighting);
+  const lensGeo = mergeBuffers(lensParts, ["lensR", "lightIdx", ...lighting]);
   housingProto.dispose();
   lensProto.dispose();
   screwProto.dispose();
@@ -628,7 +692,8 @@ const makePaintedLane = (x: Ctx, it: RouteItem): Built => {
   const R = routeDefaults(it);
   const laneW = R.lane;
   const span = Math.max(0.01, R.len - R.s0);
-  const step = 0.1;
+  const step = Math.min(0.1, it.ground?.step ?? 0.1);
+  const columns = it.ground ? 1 + Math.max(1, Math.ceil(laneW / step)) : 2;
   const { along, side } = routeAxes(it);
   const { treatments } = treatmentsFor(x.cfg.theme, it.treat);
   const pristine = treatments.includes("pristine");
@@ -643,8 +708,9 @@ const makePaintedLane = (x: Ctx, it: RouteItem): Built => {
   const pushSection = (s: number) => {
     const frame = sampleFrame(it, s, R.len, along, side);
     const half = laneW * 0.5;
-    const p = [frame.pos.x, frame.pos.y + ROUTE_MARKING_LIFT, frame.pos.z];
-    for (const k of [-1, 1]) {
+    const p = [frame.pos.x, (it.ground ? 0 : frame.pos.y) + ROUTE_MARKING_LIFT, frame.pos.z];
+    for (let col = 0; col < columns; ++col) {
+      const k = 2 * col / (columns - 1) - 1;
       pos.push(p[0] + side.x * half * k, p[1], p[2] + side.z * half * k);
       norm.push(frame.up.x, frame.up.y, frame.up.z);
       sAlong.push(s - R.s0);
@@ -657,20 +723,17 @@ const makePaintedLane = (x: Ctx, it: RouteItem): Built => {
   pushSection(R.len);
 
   // Upward-facing triangle winding so +Y normals face the camera without back-face inversion.
-  const idx: number[] = [];
-  for (let i = 0; i + 1 < sections.length; i++) {
-    const a = 2 * i;
-    idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
-  }
-
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute("normal", new THREE.Float32BufferAttribute(norm, 3));
   g.setAttribute("sAlong", new THREE.Float32BufferAttribute(sAlong, 1));
   g.setAttribute("across", new THREE.Float32BufferAttribute(across, 1));
-  g.setIndex(idx);
-  g.computeBoundingBox();
-  g.computeBoundingSphere();
+  g.setIndex(stripIndices(sections.length, columns, false));
+  if (it.ground) conformToRoad(g, it.ground, 0);
+  else {
+    g.computeBoundingBox();
+    g.computeBoundingSphere();
+  }
 
   const uHead = uniform(0);
   const uArrow = uniform(0);
@@ -788,6 +851,15 @@ const makePaintedLane = (x: Ctx, it: RouteItem): Built => {
 
 export const makeRoute = (x: Ctx, it: RouteItem): Built => {
   const design = designOf(it);
+  if (it.ground && x.fitted) {
+    checkGroundGrid(it.ground, `route "${it.name}"`);
+    const fit = x.fitted, light = varying(attribute("routeLight", "vec3"), "vRoadLight");
+    x = { ...x, fitted: options => {
+      const { color } = options;
+      const pigment = options.albedoNode ?? vec3(color[0], color[1], color[2]);
+      return fit({ ...options, prelit: true, albedoNode: pigment.mul(light) });
+    } };
+  }
   switch (design.id) {
     case "ribbon":
       return makeRibbon(x, it);

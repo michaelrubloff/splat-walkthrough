@@ -74,6 +74,11 @@ In the review Library, open **Graphics** and search by family, design name, ID o
 `design` to that ID. For a route, `ribbon` is the original. `chevronLane` drops raised chevrons in sequence,
 `lightPath` lights floor dots spaced by `dot` meters, and `paintedLane` draws a strip `lane` meters wide.
 
+On a real street, run `python -I tools/roadsurface.py U0,V0 U1,V1 --name crossing --half 0.9` along the route.
+Size `--half` for half the widest piece (including a fitted arrowhead) plus 0.30 m. In `src/gfxItems.ts`, add
+`import routeGround from "./generated/paint_crossing.json" with { type: "json" };` and set `ground: routeGround`.
+Fitted routes use this grid for height and light. When both inputs are present, its heights take precedence over `h`/`step`.
+
 Run `python -I tools/placesheet.py`, then give the scouting stills to the side agent using the
 [place-sheet brief](#place-sheet). To shortlist designs, load `src/kinds/designs.ts` and call
 `rankDesigns(kind, place, treatments)` from `src/gfxDesign.ts`. It ranks matches for era, setting, materials

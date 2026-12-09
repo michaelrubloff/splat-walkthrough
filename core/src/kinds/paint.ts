@@ -3,7 +3,7 @@ import * as THREE from "three/webgpu";
 import { attribute, float, fwidth, mix, mx_noise_float, smoothstep, texture, uniform, varying, vec2, vec3 } from "three/tsl";
 import type { Built, Ctx } from "../gfx.ts";
 import { designOf } from "../gfxDesign.ts";
-import { paintGroundAt, paintLayout, paintLineWidth, paintState, world, type PaintItem, type V3 } from "../gfxPlan.ts";
+import { checkGroundGrid, paintGroundAt, paintLayout, paintLineWidth, paintState, world, type PaintItem, type V3 } from "../gfxPlan.ts";
 import { rng } from "../gfxLook.ts";
 import { deadMask } from "../gfxTreat.ts";
 import type { PieceLight } from "../fitShade.ts";
@@ -146,9 +146,7 @@ function cover(x: number, y: number, r: number) {
 export function buildPaintGeometry(it: PaintItem, font: string) {
   const { cap, room, height, pitch, glyphPitch } = paintLayout(it);
   const design = designOf(it).id;
-  if (!(Number.isFinite(it.ground.step) && it.ground.step > 0 && it.ground.ns >= 2 && it.ground.nd >= 2)) {
-    throw new Error(`paint "${it.name}" needs a measured grid with positive spacing and at least two samples on each axis`);
-  }
+  checkGroundGrid(it.ground, `paint "${it.name}"`);
   const right = room(1, 0), down = room(0, 1);
   const holes = it.ground.holes.map(h => {
     const u = h.u - it.at.u, v = h.v - it.at.v;
