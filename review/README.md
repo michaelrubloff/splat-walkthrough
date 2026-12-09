@@ -266,6 +266,7 @@ Written by `review.mts export` (and refreshed by `serve`). Its TypeScript defini
 | `stale` | `{ focus: string \| null, exposure: string \| null, sound: string \| null }` | Out-of-date flags (exact strings in "Out-of-date flags" above). |
 | `sound` | `string \| null` | First matching audio file found in `public/` (`mix.wav`, `audio.wav`, `ambience.wav`), or `null`. |
 | `engineKey` | `string` | SHA-256 hex digest of engine-level inputs; a change requires reloading the page. |
+| `sourceVersions` | `{ "src/blocking.ts": v, "src/gfxItems.ts": v, "src/scene.json": v }` | The versions (as `GET /api/v1/versions`) of the film files this export was built from. A client that computes an edit from this film sends them as the edit's `base`: a film file newer than the film is then a `409`, never an overwrite. |
 | `drafts` | `{ id, preview: "playing"\| "marker", why: string\| null }[]` | One entry per open draft that names an effect or a graphic. `playing`: the project's own `resolve` took the cue, so the film's `track.fx.items` has the effect with `draft: true` and `draftId`, and the Effects row has a block with `draftId` (anything else that reads the film skips items marked `draft`). `marker`: nothing plays; `why` is `"graphic"`, `"morph"`, `"older engine: run python tools/engine_sync.py"` (the project's engine has no `resolve`), or the engine's own reason when it refuses the cue. Only here: the export never writes `review/drafts.json`. With no drafts, `track` is exactly what `scripts/export-track.mts` writes. |
 
 Projects with custom per-moment events can optionally export `REVIEW_MARKS` (`{ t: number; label: string; row?: string }[]`) and `REVIEW_ENGINE_KEY` (any JSON-serializable value folded into `engineKey`) from `src/reviewMarks.ts`.
@@ -357,7 +358,7 @@ The contract for every client (the page, the MCP server, a Python bridge). Same 
 |---|---|
 | `GET /api/v1/hello` | The state above (`200`). |
 | `GET /api/v1/versions` | `{ "src/blocking.ts": v, "src/gfxItems.ts": v, "src/scene.json": v }`: the current version of each film file (`200`). |
-| `POST /api/v1/edit` `{ op, base }` | `op` is a `set`, `unset` or `delete` of one timeline entry (`review/src/filmEdit-types.ts`); deletes and retimes are edits. `base` holds the versions the edit was made against. `200` `{ versions, step }` (`step` is the history step recorded as `"window"`; any change made outside the window that is not yet filed is first recorded as its own `"outside"` step; if the edit landed but its step was merged with an outside change, `step` is `null` and `note` says so). `400` bad request, `409` a file changed since `base` (nothing is written; fetch versions and retry), `422` the edit cannot be made safely (the message ends "Send it to the agent instead."). |
+| `POST /api/v1/edit` `{ op, base, caller? }` or `{ ops, base, caller? }` | `op` is a `set`, `unset` or `delete` of one timeline entry (`review/src/filmEdit-types.ts`); deletes and retimes are edits. `ops` (1 to 20 of them, instead of `op`: send exactly one of the two) applies several together: all on the in-memory files, one write per file, one version check and ONE history step whose label joins the parts (for example a retime that moves a start and a stored end); if any op is refused the whole edit is refused (`422`) and nothing is written. `caller` (the id from `agent/checkin`) says the edit is an agent's: its step is recorded as `"agent"` (label prefixed `agent: `, no request, `caller` on the step) instead of `"window"`; when that caller later closes a request, its own edits since the take are folded into the request's one agent step. `base` holds the versions the edit was made against. `200` `{ versions, step }` (`step` is the history step recorded as `"window"`; any change made outside the window that is not yet filed is first recorded as its own `"outside"` step; if the edit landed but its step was merged with an outside change, `step` is `null` and `note` says so). `400` bad request, `409` a file changed since `base` (nothing is written; fetch versions and retry), `422` the edit cannot be made safely (the message ends "Send it to the agent instead."). |
 | `POST /api/v1/undo` `{ step }` | `step` is the id of the newest step the caller saw (from an edit answer or `GET /api/v1/history`). `200` `{ step }`, the step that was undone. If the step's request was deleted since (a draft or note removed in the window), its film changes are still undone and the answer carries a `note` saying there was nothing to reopen. Safe to retry: if that step is already gone, `200` `{ step: null, note }` and nothing else is undone. `400` without a step id; `409` when the step is not the newest, or a file changed since it (the newer text is never overwritten). |
 | `GET /api/v1/history?limit=n` | `200` `{ steps }`, the newest `n` steps, newest first (all when omitted); `400` for a bad `limit`. |
 | `GET /api/v1/requests[?stage=]` | `200` `{ requests }`: every open request, drafts and notes together, oldest first; `stage` (`draft`, `submitted` or `taken`) narrows it; `400` for another stage. A request is `{ id, kind, stage, status, t, frame, text, item, cue, anchor, where, point, active, reply }`: `id` is `d12` (draft) or `n7` (note), `status` stays `open` or `done`, `stage` is the separate `draft` / `submitted` / `taken`; `item`, `cue`, `anchor`, `point` and `reply` are `null` when absent (a note has no `item`, `cue` or `anchor`); `cue` holds the example line's literal values. |
@@ -379,6 +380,36 @@ The contract for every client (the page, the MCP server, a Python bridge). Same 
 **What the history covers.** The undo history records the film's own files: the text files under `src/` except `src/generated/`, whoever changed them (the window, the agent, or you in an editor). Binary files are not restored. Requests are not part of it: `review/drafts.json` and `review/notes.json` are never snapshotted, and submitting, withdrawing, taking, giving back, closing and editing drafts or notes are never undo steps. Undoing an `agent` step restores its film files (refused with `409` if a file changed since) and then returns its request to `draft` and `open`; that is not a new step, so a retried `undo` of the same step id answers `200` `{ step: null, note }` and a second undo goes to the step below.
 
 A request or draft route, or an undo that has to reopen a request, that finds the request store busy (another process is writing it) answers `503` `{ error }`: try again in a moment (an undo that gets this changes nothing). Other methods on these paths are `405`; unknown paths under `/api/v1/` are JSON `404`.
+
+## The MCP server (`review/mcp/`)
+
+Any coding agent can work the requests you submit in the window. The stdio MCP server is a thin client of the `/api/v1` routes above: it finds the window through `review/out/window.json`, checks in every 15 s so the window shows an agent connected, and never writes a film file itself (the agent edits the files, or uses `set_value`, `retime` and `delete_entry`, which go through the window's edit route and its undo history).
+
+```
+node review/mcp/server.mts --project <path> [--channel]
+```
+
+Add it to your agent as a stdio server with that command, using absolute paths for `server.mts` and the project:
+
+- Claude Code: `claude mcp add splat-review -- node /path/to/review/mcp/server.mts --project /path/to/project`
+- Codex: `codex mcp add splat-review -- node /path/to/review/mcp/server.mts --project /path/to/project`
+- Antigravity, and any client that reads an `mcpServers` JSON file: `{ "mcpServers": { "splat-review": { "command": "node", "args": ["/path/to/review/mcp/server.mts", "--project", "/path/to/project"] } } }`
+
+Then start the window (`node review/review.mts <project>`), press Submit on your drafts and notes, and tell the agent "do my notes". If you have unsent drafts the agent tells you and asks before submitting them.
+
+`--channel` is Claude Code's live push (a research preview): it declares the `claude/channel` capability and tells the window push is on. It needs Claude Code started with the development-channels flag for this server; nothing confirms a push arrived, so a submitted request that is not taken within about a minute shows "not picked up" in the window.
+
+| Tool | What it does | Asks you first |
+|---|---|---|
+| `film_summary`, `list_requests`, `active_at`, `library_search` | Read the film, the open requests and the Library (items by words, with the exact example line and settings); work from the files (`window closed, from files`) when the window is closed. Draft blocks are left out. | no |
+| `history` | The newest undo steps: id, who made them, what they did. | no |
+| `take_request`, `give_back_request`, `close_request` | Take the oldest submitted request with its context and a still; give it back; close it with a one-line reply. | no |
+| `submit_drafts` | Send your unsent drafts to the agent. | only after you say yes |
+| `show_moment`, `grab_still` | Move the window's playhead and highlight a block; a picture of the preview (needs the window open in a browser tab). | no |
+| `set_value`, `retime`, `undo` | Small edits through the window (a retime is one step); `undo` takes a step id and refuses your own steps unless you asked the agent to undo them. | no |
+| `delete_entry`, `delete_note`, `render` | Heavy or destructive. | yes |
+
+Edits and stills need the window: without it they fail with `window not running: start it with node review/review.mts <project>`. The server's instructions (`review/mcp/instructions.md`) tell the agent how to work a request.
 
 ## What it writes into a project
 

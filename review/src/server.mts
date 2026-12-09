@@ -1078,6 +1078,17 @@ export const startServer = async (
         }
         return;
       }
+      if (event.type === "versions") {
+        // Only the film files' versions moved: keep film and its JSON current for /api/film without telling the page.
+        try {
+          const nextJson = readFileSync(resolve(root, "review", "out", "film.json"));
+          film = JSON.parse(nextJson.toString("utf8")) as FilmDoc;
+          filmJson = nextJson;
+        } catch {
+          // the next film event will bring it
+        }
+        return;
+      }
       if (event.type === "error") {
         error = event.message;
         broadcastEvent(event);

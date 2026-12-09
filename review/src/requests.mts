@@ -6,7 +6,7 @@ export type { Stage };
 
 export type RequestHistory = {
   lastStepId(): number;
-  groupAsAgent(sinceStepId: number, requestId: string, label: string): unknown;
+  groupAsAgent(sinceStepId: number, requestId: string, label: string, caller?: string): unknown;
   list?(limit?: number): { id: number; who: string; requestId: string | null }[];
 };
 
@@ -484,7 +484,7 @@ export const close = (
   if (needsGroup && outcome.takenAt !== null) {
     const firstLine = reply.split(/\r?\n/, 1)[0].trim();
     const label = firstLine.length > 0 ? `agent: request ${id}, ${firstLine}` : `agent: request ${id}`;
-    history.groupAsAgent(outcome.takenAt, id, label);
+    history.groupAsAgent(outcome.takenAt, id, label, caller);
     markGrouped(history, projectDir, id, outcome.takenAt);
   }
   return outcome.request;

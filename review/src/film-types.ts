@@ -1,5 +1,5 @@
 import type { Track } from "../../core/src/track.ts";
-import type { EntryRef } from "./filmEdit-types.ts";
+import type { EntryRef, FilmFile } from "./filmEdit-types.ts";
 
 export type Vec3 = [number, number, number];
 export type Background = { color: Vec3 } | { sky: { top: Vec3; low: Vec3 } };
@@ -62,4 +62,5 @@ export type FilmDoc = {
   compileKey: string; // what the project's own engine was compiled from; equal to engineKey for now
   drafts: DraftPreview[]; // one per open draft that names an effect or a graphic, in id order
   values?: FilmValues; // what the inspector shows; absent in a film from an older window
+  sourceVersions?: Partial<Record<FilmFile, string>>; // the versions (as GET /api/v1/versions) of the film files this export was built from
 };

@@ -422,10 +422,13 @@ export function applyToSources(sources: FilmSources, op: EditOp): { sources: Fil
   return result;
 }
 
-export function applyEdit(projectDir: string, op: EditOp, base: Partial<Record<FilmFile, string>>): {
+/** One edit, or several applied together: all on the in-memory sources, one write per file, one compare-and-swap. */
+export function applyEdit(projectDir: string, edit: EditOp | EditOp[], base: Partial<Record<FilmFile, string>>): {
   versions: Record<FilmFile, string>; label: string; files: FilmFile[];
 } {
+  const ops = Array.isArray(edit) ? edit : [edit];
   const sources: FilmSources = {};
+  let current: FilmSources = sources;
   const versions: Record<FilmFile, string> = { [blocking]: "", [gfx]: "", [scene]: "" };
   const snapshots = new Map<FilmFile, Buffer>();
   for (const name of filmFiles) {
@@ -433,17 +436,32 @@ export function applyEdit(projectDir: string, op: EditOp, base: Partial<Record<F
     if (bytes) snapshots.set(name, bytes);
     versions[name] = version(bytes);
   }
+  const loaded = new Set<FilmFile>();
   function load(name: FilmFile) {
+    if (loaded.has(name)) return;
+    loaded.add(name);
     if (base[name] !== versions[name]) conflict(name);
     const bytes = snapshots.get(name);
-    if (bytes) sources[name] = utf8(bytes, name);
+    if (bytes) {
+      sources[name] = utf8(bytes, name);
+      if (current !== sources) current = { ...current, [name]: sources[name] };
+    }
   }
-  const primary = op.ref.list === "SCENE" ? scene : op.ref.list === "GFX" ? gfx : blocking;
-  load(primary);
-  const dependencies = filesFor(sources, op.ref);
-  for (const file of dependencies) if (file !== primary) load(file);
-  const result = applyToSources(sources, op);
-  const files = dependencies.filter(name => result.sources[name] !== sources[name]);
+  const dependencies = new Set<FilmFile>();
+  const labels: string[] = [];
+  for (const op of ops) {
+    const primary = op.ref.list === "SCENE" ? scene : op.ref.list === "GFX" ? gfx : blocking;
+    load(primary);
+    dependencies.add(primary);
+    for (const file of filesFor(current, op.ref)) {
+      load(file);
+      dependencies.add(file);
+    }
+    const result = applyToSources(current, op);
+    current = result.sources;
+    labels.push(result.label);
+  }
+  const files = [...dependencies].filter(name => current[name] !== sources[name]);
   function verifyDependencies() {
     for (const name of dependencies) if (fileVersion(projectDir, name) !== versions[name]) conflict(name);
   }
@@ -451,7 +469,7 @@ export function applyEdit(projectDir: string, op: EditOp, base: Partial<Record<F
   const written: FilmFile[] = [];
   try {
     for (const name of files) {
-      versions[name] = editProjectFile(projectDir, name, () => result.sources[name]!, versions[name]);
+      versions[name] = editProjectFile(projectDir, name, () => current[name]!, versions[name]);
       written.push(name);
     }
     verifyDependencies();
@@ -462,5 +480,5 @@ export function applyEdit(projectDir: string, op: EditOp, base: Partial<Record<F
     }
     throw err;
   }
-  return { versions, label: result.label, files };
+  return { versions, label: labels.join(", "), files };
 }

@@ -1,0 +1,510 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { dirname, join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createReviewServer } from "../mcp/server.mts";
+import { setAnswerTap } from "../mcp/windowClient.mts";
+import { startServer } from "../src/server.mts";
+import { stateFilePath } from "../src/stateFile.mts";
+import { checkShape } from "./contractShape.mts";
+import { FAKE_JPEG_BASE64, SAMPLE_NOTE, directorFixture, fakePageClient, removeTempProject } from "./helpers.mts";
+
+const T = { timeout: 90_000 };
+const contract = JSON.parse(readFileSync(join(import.meta.dirname, "contract", "v1.json"), "utf8")) as {
+  routes: Record<string, { answer: unknown; also?: { answer: unknown }[] }>;
+};
+
+type Window = { dir: string; url: string; close: () => Promise<void> };
+type ToolResult = { content: { type: string; text?: string; data?: string; mimeType?: string }[]; isError?: boolean };
+
+const answers: { method: string; path: string; status: number; body: unknown }[] = [];
+
+const startWindow = async (t: TestContext): Promise<Window> => {
+  const dir = await directorFixture();
+  const server = await startServer({ projectDir: dir, res: "preview", open: false });
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    await server.close();
+  };
+  t.after(async () => {
+    await close();
+    removeTempProject(dir);
+  });
+  return { dir, url: server.url, close };
+};
+
+const connect = async (t: TestContext, dir: string, opts: { channel?: boolean } = {}) => {
+  const { server, checkin } = createReviewServer({ projectDir: dir, ...opts });
+  const client = new Client({ name: "test", version: "1" });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await Promise.all([client.connect(a), server.server.connect(b)]);
+  t.after(async () => {
+    checkin.stop();
+    await client.close();
+    await server.close();
+  });
+  return {
+    client,
+    call: async (name: string, args: Record<string, unknown> = {}) => (await client.callTool({ name, arguments: args })) as ToolResult,
+  };
+};
+
+/** The newest history step, from the history tool. */
+const newestStep = async (call: (n: string, a?: Record<string, unknown>) => Promise<ToolResult>): Promise<{ id: number; who: string; label: string }> =>
+  JSON.parse(textOf(await call("history", { limit: 1 })))[0];
+
+const textOf = (r: ToolResult): string => r.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
+
+const post = async (url: string, path: string, body: unknown) => {
+  const res = await fetch(url + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  return { status: res.status, body: (await res.json()) as any };
+};
+const aDraft = (over: Record<string, unknown> = {}) => ({
+  item: { group: "Effects", id: "dissolve", name: "Dissolve" },
+  cue: { kind: "dissolve", at: 2, from: [2, 0, 3], speed: 4, reach: 4 },
+  text: "slower",
+  t: 2,
+  frame: 60,
+  anchor: null,
+  where: { u: 0.1, v: 0.2, y: 1.5, place: 0, world: [1, 1.5, 2] },
+  point: null,
+  active: { walk: null, effects: [], graphics: [], speed: 0 },
+  ...over,
+});
+const waitFor = async (what: string, ok: () => boolean | Promise<boolean>) => {
+  const end = Date.now() + 15000;
+  while (!(await ok())) {
+    assert.ok(Date.now() < end, `timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+};
+
+/** Every answer of a /api/v1 route that the server used matches its sample in v1.json. */
+const contractKey = (method: string, path: string): string | undefined => {
+  const bare = path.split("?")[0].replace(/\/requests\/[dn]\d+/, "/requests/:id");
+  return Object.keys(contract.routes).find((k) => {
+    const [m, p] = k.split(" ");
+    return m === method && p.split("?")[0] === bare;
+  });
+};
+const checkAnswers = () => {
+  const used = answers.filter((a) => a.path.startsWith("/api/v1/") && a.status < 400);
+  assert.ok(used.length > 0, "the test used some v1 answers");
+  for (const a of used) {
+    const key = contractKey(a.method, a.path);
+    assert.ok(key, `v1.json has ${a.method} ${a.path}`);
+    const route = contract.routes[key];
+    const samples = [route.answer, ...(route.also ?? []).map((x) => x.answer)];
+    assert.ok(samples.some((s) => checkShape(s, a.body).length === 0), `${key} answer ${JSON.stringify(a.body).slice(0, 200)} ${JSON.stringify(checkShape(samples[0], a.body))}`);
+  }
+};
+
+test.beforeEach(() => {
+  answers.length = 0;
+  setAnswerTap((method, path, status, body) => answers.push({ method, path, status, body }));
+});
+test.afterEach(() => setAnswerTap(null));
+
+const TABLE: Record<string, Record<string, boolean>> = {
+  film_summary: { readOnlyHint: true },
+  list_requests: { readOnlyHint: true },
+  library_search: { readOnlyHint: true },
+  history: { readOnlyHint: true },
+  active_at: { readOnlyHint: true },
+  take_request: { destructiveHint: false },
+  give_back_request: { idempotentHint: true, destructiveHint: false },
+  close_request: { idempotentHint: true, destructiveHint: false },
+  submit_drafts: { destructiveHint: false },
+  show_moment: { readOnlyHint: true },
+  grab_still: { readOnlyHint: true },
+  set_value: { destructiveHint: false },
+  retime: { destructiveHint: false },
+  undo: { destructiveHint: false },
+  delete_entry: { destructiveHint: true },
+  delete_note: { destructiveHint: true },
+  render: { destructiveHint: true },
+};
+
+test("the tool list and annotations match the table; the instructions are public text", T, async (t) => {
+  const dir = await directorFixture();
+  t.after(() => removeTempProject(dir));
+  const { client } = await connect(t, dir);
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map((x) => x.name).sort(), Object.keys(TABLE).sort());
+  for (const tool of tools) assert.deepEqual(tool.annotations, TABLE[tool.name], tool.name);
+  const by = (n: string) => tools.find((x) => x.name === n)!;
+  for (const n of ["delete_entry", "delete_note", "render"]) assert.match(by(n).description!, /ask the user first/i, n);
+  assert.match(by("submit_drafts").description!, /only after the user has said yes/i);
+  assert.deepEqual(Object.keys(by("set_value").inputSchema.properties!).sort(), ["path", "ref", "value"]);
+  assert.deepEqual(Object.keys(by("retime").inputSchema.properties!).sort(), ["edge", "ref", "t"]);
+  const text = client.getInstructions()!;
+  assert.ok(text.split(/\s+/).length < 1500, "under 1,500 words");
+  assert.match(text, /core\/scripts\/gfx-add\.mts/);
+  assert.match(text, /show_moment/);
+  assert.ok(!/claude\.ai|session_|[A-Za-z]:\\|\/Users\//i.test(text), "no links or local paths");
+});
+
+test("the channel flag declares the channel capability and checks in with push on", T, async (t) => {
+  const w = await startWindow(t);
+  const plain = await connect(t, w.dir);
+  assert.equal(plain.client.getServerCapabilities()?.experimental?.["claude/channel"], undefined);
+  await waitFor("agent connected", async () => (await (await fetch(w.url + "/api/v1/agent")).json() as any).connected === true);
+  assert.equal(((await (await fetch(w.url + "/api/v1/agent")).json()) as any).push, false);
+  const live = await connect(t, w.dir, { channel: true });
+  assert.ok(live.client.getServerCapabilities()?.experimental?.["claude/channel"]);
+  await waitFor("push on", async () => ((await (await fetch(w.url + "/api/v1/agent")).json()) as any).push === true);
+  checkAnswers();
+});
+
+test("take_request returns the draft and a still image; taking again is the same; closing twice is fine; undo reopens it", T, async (t) => {
+  const w = await startWindow(t);
+  const page = fakePageClient(w.url);
+  t.after(() => page.close());
+  await page.ready;
+  const { call } = await connect(t, w.dir);
+
+  assert.match(textOf(await call("take_request")), /Nothing submitted/);
+  await post(w.url, "/api/v1/drafts", aDraft());
+  const none = await call("take_request");
+  assert.match(textOf(none), /1 draft not sent yet.*only after they say yes/);
+  const listed = JSON.parse(textOf(await call("list_requests")));
+  assert.deepEqual(listed.map((r: any) => [r.id, r.stage]), [["d1", "draft"]]);
+
+  const submitted = JSON.parse(textOf(await call("submit_drafts"))).requests;
+  assert.deepEqual(submitted.map((r: any) => r.stage), ["submitted"]);
+  const taken = await call("take_request");
+  assert.ok(!taken.isError);
+  const body = JSON.parse(taken.content[0].text!);
+  assert.equal(body.request.id, "d1");
+  assert.equal(body.request.stage, "taken");
+  assert.ok(body.context.library.example.includes("dissolve"));
+  const image = taken.content.find((c) => c.type === "image")!;
+  assert.equal(image.mimeType, "image/jpeg");
+  assert.equal(image.data, FAKE_JPEG_BASE64);
+  const again = JSON.parse((await call("take_request")).content[0].text!);
+  assert.equal(again.request.id, "d1");
+
+  const blocking = join(w.dir, "src", "blocking.ts");
+  const original = readFileSync(blocking, "utf8");
+  writeFileSync(blocking, original + "\n// agent\n");
+  const reply = "Slowed it down.";
+  const first = await call("close_request", { id: "d1", reply });
+  assert.ok(!first.isError, textOf(first));
+  assert.equal(JSON.parse(textOf(first)).request.status, "done");
+  const second = await call("close_request", { id: "d1", reply });
+  assert.ok(!second.isError, textOf(second));
+  const different = await call("close_request", { id: "d1", reply: "Something else." });
+  assert.equal(different.isError, true);
+
+  const top = await newestStep(call);
+  assert.equal(top.who, "agent");
+  const undone = await call("undo", { step: top.id });
+  assert.ok(!undone.isError, textOf(undone));
+  assert.match(textOf(undone), /Undid step [0-9]+ [(]agent[)]/);
+  assert.equal(readFileSync(blocking, "utf8"), original);
+  const reopened = JSON.parse(textOf(await call("list_requests")));
+  assert.equal(reopened[0].status, "open");
+  assert.equal(reopened[0].stage, "draft");
+  const retry = await call("undo", { step: top.id });
+  assert.ok(!retry.isError, textOf(retry));
+  assert.match(textOf(retry), /already undone/, "a retried undo undoes nothing else");
+  assert.equal(readFileSync(blocking, "utf8"), original);
+  checkAnswers();
+});
+
+test("give_back_request returns a taken request; with no page open the take still succeeds, without an image", T, async (t) => {
+  const w = await startWindow(t);
+  const { call } = await connect(t, w.dir);
+  await post(w.url, "/api/v1/drafts", aDraft());
+  await call("submit_drafts", { ids: ["d1"] });
+  const taken = await call("take_request");
+  assert.ok(!taken.isError);
+  assert.ok(!taken.content.some((c) => c.type === "image"));
+  assert.match(textOf(taken), /No still: no page open/);
+  const back = JSON.parse(textOf(await call("give_back_request", { id: "d1" })));
+  assert.equal(back.request.stage, "submitted");
+  const again = JSON.parse(textOf(await call("give_back_request", { id: "d1" })));
+  assert.equal(again.request.stage, "submitted");
+  const bad = await call("give_back_request", { id: "d99" });
+  assert.equal(bad.isError, true);
+  checkAnswers();
+});
+
+test("set_value, retime and delete_entry edit through the window; undo reverts; the server writes no file itself", T, async (t) => {
+  const w = await startWindow(t);
+  const { call } = await connect(t, w.dir);
+  const blocking = join(w.dir, "src", "blocking.ts");
+  const original = readFileSync(blocking, "utf8");
+
+  const set = await call("set_value", { ref: { list: "EFFECTS", index: 0 }, path: ["speed"], value: 6 });
+  assert.ok(!set.isError, textOf(set));
+  assert.match(readFileSync(blocking, "utf8"), /kind: "dissolve", at: 1, from: \[-8.0, 0.0, 3.0\], speed: 6,/);
+  const setStep = Number(/call undo with step ([0-9]+)/.exec(textOf(set))![1]);
+  assert.ok(!(await call("undo", { step: setStep })).isError);
+  assert.equal(readFileSync(blocking, "utf8"), original);
+  assert.match(textOf(await call("undo", { step: setStep })), /already undone/);
+
+  const summary = JSON.parse(textOf(await call("film_summary")));
+  const effects = summary.rows.find((r: any) => r.id === "effects").segments;
+  assert.equal(effects[0].ref.index, 0);
+  const moved = await call("retime", { ref: effects[0].ref, edge: "move", t: effects[0].t0 + 0.5 });
+  assert.ok(!moved.isError, textOf(moved));
+  assert.notEqual(readFileSync(blocking, "utf8"), original);
+  assert.match(readFileSync(blocking, "utf8"), /at: 1[.]5, .*back: 7[.]5/, "a move writes the start and the stored end");
+  const moveStep = Number(/call undo with step ([0-9]+)/.exec(textOf(moved))![1]);
+  assert.equal((await newestStep(call)).id, moveStep, "both values are ONE step");
+  assert.ok(!(await call("undo", { step: moveStep })).isError);
+  assert.equal(readFileSync(blocking, "utf8"), original, "one undo restores both");
+  const nope = await call("retime", { ref: { list: "EFFECTS", index: 99 }, edge: "move", t: 1 });
+  assert.equal(nope.isError, true);
+  assert.match(textOf(nope), /No block/);
+
+  const del = await call("delete_entry", { ref: { list: "EFFECTS", index: 0 } });
+  assert.ok(!del.isError, textOf(del));
+  assert.notEqual(readFileSync(blocking, "utf8"), original);
+  assert.ok(!(await call("undo", { step: Number(/call undo with step ([0-9]+)/.exec(textOf(del))![1]) })).isError);
+  assert.equal(readFileSync(blocking, "utf8"), original);
+  checkAnswers();
+});
+
+test("undo refuses a step the user made unless the user asked; it never undoes a step other than the one named", T, async (t) => {
+  const w = await startWindow(t);
+  const { call } = await connect(t, w.dir);
+  const blocking = join(w.dir, "src", "blocking.ts");
+  const original = readFileSync(blocking, "utf8");
+  const versions = await (await fetch(w.url + "/api/v1/versions")).json();
+  const edited = await post(w.url, "/api/v1/edit", {
+    op: { op: "set", ref: { list: "EFFECTS", index: 0 }, path: ["speed"], value: 9 },
+    base: versions,
+  });
+  assert.equal(edited.status, 200);
+  const users = edited.body.step.id as number;
+  const refused = await call("undo", { step: users });
+  assert.equal(refused.isError, true);
+  assert.match(textOf(refused), /made by the user in the window.*userAsked true/);
+  assert.notEqual(readFileSync(blocking, "utf8"), original, "nothing was undone");
+  const mine = await call("set_value", { ref: { list: "EFFECTS", index: 0 }, path: ["speed"], value: 10 });
+  const mineId = Number(/call undo with step ([0-9]+)/.exec(textOf(mine))![1]);
+  const wrong = await call("undo", { step: users });
+  assert.equal(wrong.isError, true, "the user's step is not mine: refused");
+  assert.ok(!(await call("undo", { step: mineId })).isError);
+  const history = JSON.parse(textOf(await call("history")));
+  assert.equal(history[0].id, users);
+  assert.deepEqual(Object.keys(history[0]).sort(), ["at", "id", "label", "requestId", "who"]);
+  const asked = await call("undo", { step: users, userAsked: true });
+  assert.ok(!asked.isError, textOf(asked));
+  assert.match(textOf(asked), /[(]window[)]/);
+  assert.equal(readFileSync(blocking, "utf8"), original);
+  assert.equal((await call("undo", {})).isError, true, "a step id is required");
+  checkAnswers();
+});
+
+test("structured edits are the agent's own steps: another session may undo them; a stale film's retime is refused; the film carries its source versions", T, async (t) => {
+  const w = await startWindow(t);
+  const first = await connect(t, w.dir);
+  const blocking = join(w.dir, "src", "blocking.ts");
+  const original = readFileSync(blocking, "utf8");
+  const film = await (await fetch(w.url + "/api/film")).json() as any;
+  assert.deepEqual(film.sourceVersions, await (await fetch(w.url + "/api/v1/versions")).json(), "the film says which files it was built from");
+
+  const set = await first.call("set_value", { ref: { list: "EFFECTS", index: 0 }, path: ["speed"], value: 6 });
+  assert.ok(!set.isError, textOf(set));
+  const step = await newestStep(first.call);
+  assert.equal(step.who, "agent");
+  assert.match(step.label, /^agent: /);
+  // a second session (a restarted server, or another agent) has not seen the edit, and may undo it: it is an agent's
+  const second = await connect(t, w.dir);
+  const undone = await second.call("undo", { step: step.id });
+  assert.ok(!undone.isError, textOf(undone));
+  assert.equal(readFileSync(blocking, "utf8"), original);
+  const gone = await second.call("undo", { step: step.id + 5 });
+  assert.ok(!gone.isError, "a retry is an answer, not an error");
+  assert.match(textOf(gone), /not in the history/);
+
+  // the file changes on disk and the window's film has not caught up yet: retime is a 409, nothing is written
+  const edited = original + "\n// by hand\n";
+  writeFileSync(blocking, edited);
+  const moved = await first.call("retime", { ref: { list: "EFFECTS", index: 0 }, edge: "move", t: 2 });
+  assert.equal(moved.isError, true, textOf(moved));
+  assert.match(textOf(moved), /nothing was written/);
+  assert.equal(readFileSync(blocking, "utf8"), edited);
+  // a comment-only change moves no film event, but the served film's versions catch up, and then the edit goes through
+  await waitFor("film versions", async () => {
+    const [f, v] = await Promise.all([fetch(w.url + "/api/film"), fetch(w.url + "/api/v1/versions")]);
+    return JSON.stringify(((await f.json()) as any).sourceVersions) === JSON.stringify(await v.json());
+  });
+  const again = await first.call("retime", { ref: { list: "EFFECTS", index: 0 }, edge: "move", t: 2 });
+  assert.ok(!again.isError, textOf(again));
+  checkAnswers();
+});
+
+test("show_moment moves the playhead; grab_still returns an image; render asks about open drafts; delete_note deletes", T, async (t) => {
+  const w = await startWindow(t);
+  const page = fakePageClient(w.url);
+  t.after(() => page.close());
+  await page.ready;
+  const { call } = await connect(t, w.dir);
+
+  const shown = await call("show_moment", { t: 3.5, highlight: { list: "EFFECTS", index: 0 } });
+  assert.ok(!shown.isError, textOf(shown));
+  await waitFor("seek event", () => page.events.some((e) => e.type === "seek" && e.t === 3.5));
+  const still = await call("grab_still", { t: 1.25 });
+  assert.equal(still.content.find((c) => c.type === "image")!.data, FAKE_JPEG_BASE64);
+  assert.equal((await call("show_moment", { t: -1 })).isError, true);
+
+  await post(w.url, "/api/v1/drafts", aDraft());
+  const render = await call("render", { choice: "preview" });
+  assert.equal(render.isError, true);
+  assert.match(textOf(render), /1 draft won't be in this render.*confirmDrafts true/);
+  assert.equal((await fetch(w.url + "/api/render").then((r) => r.json()) as any).state ?? "idle", "idle");
+
+  const made = await post(w.url, "/api/notes", { note: SAMPLE_NOTE });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  const deleted = await call("delete_note", { id: `n${made.body.id}` });
+  assert.ok(!deleted.isError, textOf(deleted));
+  assert.equal(((await (await fetch(w.url + "/api/notes")).json()) as any).notes.length, 0);
+  assert.equal((await call("delete_note", { id: made.body.id })).isError, true, "already gone");
+  checkAnswers();
+});
+
+test("library_search finds items by words and returns the example line and settings", T, async (t) => {
+  const w = await startWindow(t);
+  const { call } = await connect(t, w.dir);
+  const found = JSON.parse(textOf(await call("library_search", { words: "dissolve" })));
+  assert.equal(found[0].id, "dissolve");
+  assert.match(found[0].example, /kind: "dissolve"/);
+  assert.ok(found[0].settings.some((s: any) => s.name === "speed"));
+  assert.match(textOf(await call("library_search", { words: "zzzqqq" })), /No Library item matches/);
+});
+
+test("active_at lists what plays at a time", T, async (t) => {
+  const w = await startWindow(t);
+  const { call } = await connect(t, w.dir);
+  const summary = JSON.parse(textOf(await call("film_summary")));
+  const seg = summary.rows.find((r: any) => r.id === "effects").segments[0];
+  const at = JSON.parse(textOf(await call("active_at", { t: (seg.t0 + seg.t1) / 2 })));
+  assert.ok(at.active.some((a: any) => a.row === "effects" && a.segments.some((s: any) => s.label === seg.label)));
+  const before = JSON.parse(textOf(await call("active_at", { t: 0 })));
+  assert.ok(seg.t0 > 0);
+  assert.ok(!before.active.some((a: any) => a.row === "effects" && a.segments.some((s: any) => s.t0 === seg.t0)));
+});
+
+test("with the window stopped, reads come from files and say so; every edit and still fails with the start hint", T, async (t) => {
+  const w = await startWindow(t);
+  await post(w.url, "/api/v1/drafts", aDraft());
+  await post(w.url, "/api/notes", { note: SAMPLE_NOTE });
+  const filmPath = join(w.dir, "review", "out", "film.json");
+  await waitFor("film.json", () => existsSync(filmPath));
+  await w.close();
+  assert.ok(!existsSync(stateFilePath(w.dir)));
+  // a draft block in film.json is skipped
+  const film = JSON.parse(readFileSync(filmPath, "utf8"));
+  const row = film.timeline.rows.find((r: any) => r.id === "effects");
+  row.segments.push({ t0: 0, t1: 100, label: "hatched-draft", draftId: 1 });
+  writeFileSync(filmPath, JSON.stringify(film));
+
+  const { call } = await connect(t, w.dir);
+  const list = await call("list_requests");
+  assert.ok(!list.isError, textOf(list));
+  assert.ok(textOf(list).startsWith("window closed, from files\n"));
+  assert.deepEqual(JSON.parse(textOf(list).split("\n").slice(1).join("\n")).map((r: any) => r.id).sort(), ["d1", "n1"]);
+  const summary = await call("film_summary");
+  assert.ok(textOf(summary).startsWith("window closed, from files\n"));
+  assert.ok(!textOf(summary).includes("hatched-draft"));
+  const active = await call("active_at", { t: 50 });
+  assert.ok(textOf(active).startsWith("window closed, from files\n"));
+  assert.ok(!textOf(active).includes("hatched-draft"));
+
+  const lib = await call("library_search", { words: "dissolve" });
+  assert.ok(!lib.isError, textOf(lib));
+  assert.ok(textOf(lib).startsWith("window closed, from files\n"));
+  const items = JSON.parse(textOf(lib).split("\n").slice(1).join("\n"));
+  assert.equal(items[0].id, "dissolve");
+  assert.match(items[0].example, /kind: "dissolve"/);
+  assert.ok(items[0].settings.some((x: any) => x.name === "speed"));
+  assert.match(textOf(await call("library_search", { words: "zzzqqq" })), /^window closed, from files\nNo Library item/);
+
+  const hint = "window not running: start it with node review/review.mts <project>";
+  const before = readFileSync(join(w.dir, "src", "blocking.ts"));
+  const attempts: [string, Record<string, unknown>][] = [
+    ["set_value", { ref: { list: "EFFECTS", index: 0 }, path: ["speed"], value: 6 }],
+    ["retime", { ref: { list: "EFFECTS", index: 0 }, edge: "move", t: 2 }],
+    ["delete_entry", { ref: { list: "EFFECTS", index: 0 } }],
+    ["undo", { step: 1 }],
+    ["history", {}],
+    ["take_request", {}],
+    ["close_request", { id: "d1", reply: "x" }],
+    ["give_back_request", { id: "d1" }],
+    ["submit_drafts", {}],
+    ["show_moment", { t: 1 }],
+    ["grab_still", {}],
+    ["delete_note", { id: 1 }],
+    ["render", { choice: "preview" }],
+  ];
+  for (const [name, args] of attempts) {
+    const r = await call(name, args);
+    assert.equal(r.isError, true, name);
+    assert.equal(textOf(r), hint, name);
+  }
+  assert.deepEqual(readFileSync(join(w.dir, "src", "blocking.ts")), before);
+});
+
+test("a stale state file gives the start hint in under 2 s (dead pid, and a live pid with nothing listening)", T, async (t) => {
+  const dir = await directorFixture();
+  t.after(() => removeTempProject(dir));
+  const { call } = await connect(t, dir);
+  const dead = spawnSync(process.execPath, ["-e", "0"]);
+  assert.equal(dead.status, 0);
+  const closedPort = await new Promise<number>((resolve) => {
+    const s = createServer();
+    s.listen(0, "127.0.0.1", () => {
+      const { port } = s.address() as { port: number };
+      s.close(() => resolve(port));
+    });
+  });
+  const write = (pid: number) => {
+    const file = stateFilePath(dir);
+    mkdirSyncFor(file);
+    writeFileSync(file, JSON.stringify({ port: closedPort, pid, startedAt: new Date().toISOString(), projectDir: dir, api: 1 }));
+  };
+  for (const pid of [dead.pid, process.pid]) {
+    write(pid);
+    const began = Date.now();
+    const r = await call("set_value", { ref: { list: "EFFECTS", index: 0 }, path: ["speed"], value: 6 });
+    assert.ok(Date.now() - began < 2000, `pid ${pid}: answered in ${Date.now() - began} ms`);
+    assert.equal(r.isError, true);
+    assert.equal(textOf(r), "window not running: start it with node review/review.mts <project>");
+  }
+  // a window that is up but is not this project's: hello disagrees
+  const other = await startWindow(t);
+  const file = stateFilePath(dir);
+  writeFileSync(file, readFileSync(stateFilePath(other.dir), "utf8"));
+  const began = Date.now();
+  const r = await call("undo", { step: 1 });
+  assert.ok(Date.now() - began < 2000);
+  assert.equal(textOf(r), "window not running: start it with node review/review.mts <project>");
+});
+
+const mkdirSyncFor = (file: string) => mkdirSync(dirname(file), { recursive: true });
+
+test("started as a program over stdio it lists the tools and reads the files", T, async (t) => {
+  const dir = await directorFixture();
+  t.after(() => removeTempProject(dir));
+  const client = new Client({ name: "test", version: "1" });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [join(import.meta.dirname, "..", "mcp", "server.mts"), "--project", dir],
+    stderr: "pipe",
+  }));
+  assert.equal((await client.listTools()).tools.length, Object.keys(TABLE).length);
+  const r = (await client.callTool({ name: "list_requests", arguments: {} })) as ToolResult;
+  assert.match(textOf(r), /^window closed, from files\n/);
+});

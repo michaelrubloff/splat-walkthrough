@@ -9,6 +9,7 @@ import type { RenderState } from "./render-types.ts";
 
 export type ChangeEvent =
   | { type: "film"; engineKey: string; compileKey?: string; bundleHash: string; ms: number }
+  | { type: "versions" } // only the film files' versions changed (a comment or spacing): the server updates its film quietly, nothing is broadcast
   | { type: "error"; message: string }
   | { type: "notes" }
   | { type: "requests" }
@@ -17,6 +18,16 @@ export type ChangeEvent =
   | { type: "seek"; t: number; highlight?: EntryRef | { draftId: number } }
   | { type: "still"; id: string; t: number | null }
   | { type: "render"; state: RenderState };
+
+/** The film JSON text without its sourceVersions, to tell a changed film from a changed file. */
+const withoutVersions = (json: Buffer): string => {
+  try {
+    const { sourceVersions: _versions, ...rest } = JSON.parse(json.toString("utf8")) as Record<string, unknown>;
+    return JSON.stringify(rest);
+  } catch {
+    return json.toString("utf8");
+  }
+};
 
 export type ExportCommandSpec = {
   command: string;
@@ -568,11 +579,13 @@ export const watchProject = (
         const nextJson = expRes.value.json;
         const nextHash = buildRes.value.hash;
         const sameFilm = lastFilmJson !== null && nextJson.equals(lastFilmJson);
+        // A save that changes only a film file's bytes changes sourceVersions and nothing else: not a film event.
+        const sameFilmBody = sameFilm || (lastFilmJson !== null && withoutVersions(nextJson) === withoutVersions(lastFilmJson));
         const sameBundle = lastBundleHash !== null && nextHash === lastBundleHash;
         lastFilmJson = nextJson;
         lastBundleHash = nextHash;
 
-        if (hadError || !sameFilm || !sameBundle) {
+        if (hadError || !sameFilmBody || !sameBundle) {
           hadError = false;
           safeEmit({
             type: "film",
@@ -581,6 +594,8 @@ export const watchProject = (
             bundleHash: nextHash,
             ms: Math.round(performance.now() - started),
           });
+        } else if (!sameFilm) {
+          safeEmit({ type: "versions" });
         }
       }
     } finally {
