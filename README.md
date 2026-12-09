@@ -328,9 +328,9 @@ branding, scene notes, approval state, and the project's voice, cues, audio, bud
 - No alternative scan for A/B tests, and no switch for the spherical-harmonics degree.
 - WebGL2 only, not WebGPU.
 
-### Graphics inside the scan (experimental; all three engines)
+### Graphics inside the scan (experimental)
 
-A sign, a label, a measured height, a title, a route on the ground or an LED ticker can stand **in** the place
+A sign, label, measured height, title, route, ticker, ground marking or hovering arrow can stand **in** the place
 instead of lying on top of the video. It holds its spot as the walker moves, real things in the scan pass in front
 of it, and the phone's lens, exposure and motion blur treat it like everything else in the frame. You describe
 what you want and roughly where ("a ticker along that beam saying ...", "label the door with its height"); the
@@ -343,15 +343,18 @@ text is, and sends you a preview to give notes on. A film without any renders ex
 | `label` | a plate pinned to a real object by a rod, or standing on its own post |
 | `dimension` | a banded pole from the ground to a measured height, with a plate that counts up to the value |
 | `title` | large letters standing on the ground |
-| `route` | a ribbon on the ground that draws itself out and ends in an arrow |
+| `route` | a ribbon with an arrowhead, raised chevrons, a line of floor lights or a painted lane |
 | `ticker` | an LED band along a structure, its message scrolling in dot-matrix letters |
+| `paint` | lettering or directional glyphs that follow the measured ground and leave covers and grates clear |
+| `arrow` | a hovering arrow that drops into view and points toward a spot or the next waypoint |
 
 What to know before you rely on it:
 
 - It is new. It has been built and used on two scans, and nobody has yet run it from this repository with a fresh
   assistant on a scan of their own.
-- **Remotion and HyperFrames** draw the items with Radix. In the earlier Spark comparison, the same items gave nearly identical pictures in both.
-- **PlayCanvas:** all six kinds. On one street scan (at 1080p, 4K and 8K, with `textured: true` and `false`,
+- **Remotion and HyperFrames** draw every design with Radix on WebGPU. Paint, arrow, alternate route designs and
+  `GFX.fit` need WebGPU. Earlier Spark projects support the original six designs.
+- **PlayCanvas** draws the original sign, label, dimension, title, route ribbon and ticker. On one street scan (at 1080p, 4K and 8K, with `textured: true` and `false`,
   `until`, and the metering pass), a route, two labels, a dimension, a sign, a title and an LED ticker stood in the
   same place at the same size, with the same text, hiding, animation, power-on flicker, dead LEDs and sub-pixel
   averaged look as in Remotion; the picture around them differs as PlayCanvas's always does. Untested there:

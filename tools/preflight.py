@@ -602,6 +602,8 @@ def check_graphics_scope(root, use_node, engine):
     src = read(root / "src" / "gfxItems.ts")
     if not src:
         return
+    originals = Path(__file__).resolve().parents[1] / "core/src/originalDesigns.json"
+    defaults = {item["kind"]: item["id"] for item in json.loads(originals.read_bytes())}
     items = None
     if use_node:
         query = """import { GFX } from './src/gfxItems.ts';
@@ -614,7 +616,7 @@ def check_graphics_scope(root, use_node, engine):
             pass
     try:
         for kind, design, fit in items if items is not None else literal_gfx(src):
-            if fit or kind in ("paint", "arrow") or (kind == "route" and design not in (None, "ribbon")):
+            if fit or kind not in defaults or (design is not None and design != defaults[kind]):
                 report("FAIL", "[gfx]", f"graphics kind {kind} (and the fitting layer) needs the Radix engine in Remotion or HyperFrames")
                 return
     except (KeyError, IndexError, ValueError):

@@ -15,13 +15,11 @@ const KINDS: ReadonlySet<string> = new Set<FxItem["kind"]>([
 export function fxScope(
   fx: FxDef | undefined,
   film: FilmDef | undefined,
-  gfx: GfxConfig | number,
+  gfx: GfxConfig,
   options: { dof: string; width: number; height: number },
 ): void {
-  if (typeof gfx !== "number") {
-    const item = gfx.items.find(it => itemNeedsFit(gfx, it));
-    if (item) throw new Error(`graphics kind ${item.kind} (and the fitting layer) needs the Radix engine in Remotion or HyperFrames`);
-  }
+  const item = gfx.items.find(it => itemNeedsFit(gfx, it));
+  if (item) throw new Error(`graphics kind ${item.kind} (and the fitting layer) needs the Radix engine in Remotion or HyperFrames`);
   if (!fx?.items.length) return;
   const reject = (reason: string): never => {
     throw new Error(`[pc-fx] ${reason}`);
@@ -32,7 +30,7 @@ export function fxScope(
   if (film && (film.portals.length > 0 || film.places.length > 1)) {
     reject("effects in a multi-place or portal film are outside the supported scope");
   }
-  if ((typeof gfx === "number" ? gfx : gfx.items.length) > 0) {
+  if (gfx.items.length > 0) {
     reject("effects with graphics inside the scan (src/gfxItems.ts) are outside the supported scope");
   }
   if (options.dof !== "splat" && options.dof !== "off") {

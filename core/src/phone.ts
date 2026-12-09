@@ -27,7 +27,7 @@ export { backendPlan, refTargetSize };
 export const ENGINE_KIND = "radix";
 export type Mode = "final" | "meter";
 export type EngineDebug = {
-  /** GPU stills only. Make this fitted label's face emissive and spill onto the surrounding scan. */
+  /** Diagnostic light on a named fitted label. Its face emits color and lights the scan within radius meters. */
   pieceLight?: { name: string; color: V3; radius: number; power: number };
   backend?: "webgl2";
   maxSh?: number; clear?: number; noDof?: boolean; minAlpha?: number;

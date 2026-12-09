@@ -141,6 +141,29 @@ test("wake resolved at or after until throws and before until resolves", timeout
   assert.equal("wake" in resolved.items[0], false);
 });
 
+test("PlayCanvas shows an original ticker at its camera wake on forward and backward seeks", timeout, async t => {
+  const adapter = registerHooks({ resolve(name, context, next) {
+    if (context.parentURL?.includes("/adapters/playcanvas/src/pc/")) {
+      if (name.startsWith("../")) return next(new URL(name.slice(3), coreSrcUrl).href, context);
+      if (name === "playcanvas") return { url: "data:text/javascript,export {}", shortCircuit: true };
+      if (name === "./gfxTickerPc.ts") return { url: "data:text/javascript,export const makeTicker = () => ({objects:[{}],step() {},metrics:''})", shortCircuit: true };
+    }
+    return next(name, context);
+  } });
+  t.after(() => adapter.deregister());
+  const { buildGfx } = await import("../../adapters/playcanvas/src/pc/gfxPc.ts");
+  const previous = globalThis.document;
+  t.after(() => { globalThis.document = previous; });
+  Object.assign(globalThis, { document: { fonts: ["Gfx Head", "Gfx Body"].map(family => ({ family, status: "loaded" })) } });
+  const ticker: TickerItem = { kind: "ticker", name: "display", t0: 1, wake: { within: 1 }, from: { u: 9, v: 0 },
+    to: { u: 11, v: 0 }, y: 2, message: "EXIT", faceToward: { u: 0, v: 2 } };
+  const gfx = await buildGfx({} as Parameters<typeof buildGfx>[0], baseCfg([ticker]), walkAlongX());
+  for (const time of [1, 9, 8.9]) {
+    gfx.update(time);
+    assert.equal(gfx.objects[0].enabled, time >= 9);
+  }
+});
+
 test("inView wake throws when behind the walk and resolves when entering frame", timeout, () => {
   const cam = walkAlongX(15, 30);
   const behind = makeLabel("behind-start", -5, 0, { t0: 0, wake: { inView: true } });

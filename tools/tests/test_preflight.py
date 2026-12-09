@@ -66,7 +66,8 @@ class PreflightEngineTests(unittest.TestCase):
         project = self.make_dir()
         shutil.copytree(ROOT / "review/test/fixtures/spark-minimal", project, dirs_exist_ok=True)
         for kind, fields, fit in [("arrow", "", False), ("paint", "", False),
-                                  ("route", ', design: "lightPath"', False), ("sign", "", True)]:
+                                  ("route", ', design: "lightPath"', False), ("sign", "", True),
+                                  ("label", ', design: "alternate"', False), ("future", "", False)]:
             with self.subTest(kind=kind):
                 write(project / "src/gfxItems.ts", 'export const GFX = { '
                       f'items: [{{kind: "{kind}"{fields}}}], fit: {str(fit).lower()} }};\n')

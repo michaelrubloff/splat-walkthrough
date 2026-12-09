@@ -459,7 +459,7 @@ def build_bare_ground(tree, S, D, H, COL, LUMA, OP, SMAX, h_med_f, s_coords, d_c
     Excludes bright road paint/stripes consistently:
       1. Uniform-area cell luma determines the bare-ground ceiling `hi_luma` without dense stripes skewing it.
       2. Bare-ground RGB (`asph_f`) is measured via 45th-percentile bare-ground splats (lu < hi_luma, lu > 0.04)
-         and smoothed at 0.40 m (matching the Queensboro Plaza light model).
+         and smoothed at 0.40 m to estimate the local ground color under the paint.
       3. Large painted stripes are identified relative to the local bare-ground background (`cell_luma >= 1.45 * bg`)
          so both sunlit and shaded white stripes are masked without any absolute exposure assumption.
     """

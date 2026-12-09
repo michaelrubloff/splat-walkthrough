@@ -92,6 +92,25 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(place.read_bytes(), local_sheet)
         self.assertEqual(items.read_bytes(), (ROOT / "core/src/gfxItems.ts").read_bytes())
 
+    def test_upgrade_keeps_original_graphics_type_safe_and_explains_new_fields(self):
+        project = self.make_project("remotion")
+        items = project / "src/gfxItems.ts"
+        original = (ROOT / "review/test/fixtures/radix-room/src/gfxItems.ts").read_bytes()
+        items.write_bytes(original)
+        output = self.run_tool("engine_sync.py", project).stdout
+        self.assertEqual(items.read_bytes(), original)
+        for field in ("project:", "theme:", "place:"):
+            self.assertIn(field, output)
+        modules = ROOT / "review/node_modules"
+        config = {"compilerOptions": {"strict": True, "noEmit": True, "target": "ES2023", "module": "ESNext",
+                  "moduleResolution": "bundler", "allowImportingTsExtensions": True, "resolveJsonModule": True,
+                  "skipLibCheck": True, "paths": {"three": [(modules / "@types/three/index.d.ts").as_posix()]}},
+                  "files": ["src/gfxItems.ts"]}
+        (project / "tsconfig.gfx.json").write_text(json.dumps(config), encoding="utf-8")
+        result = subprocess.run(["node", modules / "typescript/bin/tsc", "-p", "tsconfig.gfx.json"],
+                                cwd=project, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_adapter_fallback_and_package_names(self):
         project = self.make_project("playcanvas")
         (project / "ENGINE.md").unlink()

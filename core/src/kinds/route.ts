@@ -48,7 +48,6 @@ import {
   type RGB,
   type PaintGround,
   type RouteItem,
-  type V3,
 } from "../gfxPlan.ts";
 import { designOf } from "../gfxDesign.ts";
 import { groundDiffuseLight, type FitMaterialFactory } from "../fitLight.ts";
@@ -544,7 +543,6 @@ const makeLightPath = (x: Ctx, it: RouteItem): Built => {
 
   const housingParts: THREE.BufferGeometry[] = [];
   const lensParts: THREE.BufferGeometry[] = [];
-  const lampPositions: V3[] = [];
   const mat4 = new THREE.Matrix4();
   const rotY = new THREE.Matrix4();
   const screwMat = new THREE.Matrix4();
@@ -552,7 +550,6 @@ const makeLightPath = (x: Ctx, it: RouteItem): Built => {
 
   for (let k = 0; k < count; k++) {
     const frame = sampleFrame(it, positions[k], R.len, along, side);
-    lampPositions.push([frame.pos.x, frame.pos.y + 0.03, frame.pos.z]);
     const spin = rand() * Math.PI * 2;
     mat4.compose(frame.pos, frame.quat, new THREE.Vector3(1, 1, 1));
     rotY.makeRotationY(spin);
@@ -674,10 +671,6 @@ const makeLightPath = (x: Ctx, it: RouteItem): Built => {
   const lensMesh = new THREE.Mesh(lensGeo, lensMat);
   root.add(housingMesh, lensMesh);
   x.e.scene.add(root);
-
-  // Task 6 (PieceLight): attach floor-spill lights here using `lampPositions` (count world points) and `lampColor`,
-  // driving each light's intensity from `dead[k] ? 0 : (dots[k]?.lit ?? 0) * gains[k]` inside `step(s)` below.
-  void lampPositions;
 
   return {
     objects: [root],

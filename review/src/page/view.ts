@@ -9,7 +9,7 @@ import {
   type SparkEngine,
 } from "@project/phone.ts";
 import { GFX } from "@project/gfxItems.ts";
-import { needsFit } from "../../../core/src/gfxDesign.ts";
+import { needsFit } from "@project/gfxDesign.ts";
 import { buildGfx, type Gfx } from "@project/gfx.ts";
 import { resolveGfx } from "@project/gfxResolve.ts";
 import type { Background, FilmDoc, Vec3 } from "../film-types.ts";

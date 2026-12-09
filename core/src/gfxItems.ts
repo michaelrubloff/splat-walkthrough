@@ -1,5 +1,6 @@
 /**
- * This project's graphics inside the scan (experimental; all three engines; SKILL.md "Graphics inside the scan").
+ * This project's graphics inside the scan (experimental). All three engines draw the original six designs.
+ * Paint, arrow, alternate route designs and fitting need Radix on WebGPU in Remotion or HyperFrames.
  * With `items` empty nothing is built and the film's frames are exactly what they were.
  *
  * Every number here is measured in THIS scan, and every name and figure shown comes from the person the film is for

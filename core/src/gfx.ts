@@ -37,7 +37,7 @@ import {
   type UV,
   type V3,
 } from "./gfxPlan.ts";
-import { itemNeedsFit, itemSeed } from "./gfxDesign.ts";
+import { designOf, itemNeedsFit, itemSeed } from "./gfxDesign.ts";
 import { bakeProbe, fittedMaterial, type FitMaterialFactory } from "./fitLight.ts";
 import { applyTreatments } from "./gfxTreat.ts";
 import type { SceneLight } from "./fxMath.ts";
@@ -605,6 +605,7 @@ const loadFont = async (alias: string, family: string, weight: number) => {
  */
 export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   for (const it of cfg.items) {
+    designOf(it);
     if (itemNeedsFit(cfg, it)) {
       const graphic = `graphic "${it.name}" (${it.kind})`;
       if (e.gpu.backend === "webgl2") throw new Error(`${graphic} needs WebGPU; this browser fell back to WebGL2`);
@@ -638,7 +639,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
     const seed = itemSeed(cfg.project ?? "", it, i);
     const probe = probes[i];
     if (!probe) return build({ ...ctx, seed }, it, walk);
-    // Debug emitter for day/night GPU stills until a production kind supplies a PieceLight.
+    // Let a fitted label act as a controlled light source in diagnostic stills.
     const debug = it.kind === "label" && e.debugPieceLight?.name === it.name ? e.debugPieceLight : undefined;
     if (debug) pieceLights.push({
       at: settledCenter(it), name: it.name, color: debug.color, radius: debug.radius,

@@ -83,7 +83,12 @@ Run `python -I tools/placesheet.py`, then give the scouting stills to the side a
 [place-sheet brief](#place-sheet). To shortlist designs, load `src/kinds/designs.ts` and call
 `rankDesigns(kind, place, treatments)` from `src/gfxDesign.ts`. It ranks matches for era, setting, materials
 and treatments, highest first. A design's wear and variation repeat from the project and item names.
-Set `seed` to carry the same variation across renames. Original items with no design or seed keep their original look.
+Set `seed` to carry the same variation across renames. An original item's default design, whether named or omitted,
+keeps its original seed.
+
+When upgrading a film, `tools/engine_sync.py` keeps its authored `src/gfxItems.ts`. Copy the matching imports
+and the `project`, `theme` and `place` fields from the starter's `core/src/gfxItems.ts` into that file.
+They connect project seeds to the package name, treatments to `src/scene.json` and designs to `src/place.json`.
 
 If the user asks for winter, set `"theme": "winter"` in `src/scene.json`. On fitted materials, `winter` adds
 `frost` and `snowCap`, and `snow` adds just the cap. `horror` adds `grime`, `rust`, `flicker`, `deadBulbs`
@@ -92,8 +97,10 @@ and `corporate` or `pristine` gives `pristine`. An item's `treat` list overrides
 
 Paint, arrows and alternate route designs use the fitting layer automatically. Set `GFX.fit` to `true` in
 `src/gfxItems.ts` to fit original designs too. Fitted pieces pick up local light and reflections, pass behind
-nearer splats and blur when they are out of focus. Nightfall and snow affect their light, and luminous designs
-can light nearby splats. Fitting needs Radix on WebGPU in Remotion or HyperFrames. PlayCanvas and earlier
+nearer splats and blur when they are out of focus. Nightfall and snow affect their light. The `lightTube` arrow
+and `lightStrip` paint are the two designs that light nearby splats. Once any piece is fitted, every piece in the film
+goes through the fitting layer. Original pieces that used a stippled ground shadow lose it in that pass.
+Fitting needs Radix on WebGPU in Remotion or HyperFrames. PlayCanvas and earlier
 Spark projects can use the original six designs.
 
 For paint, run `python -I tools/roadsurface.py U0,V0 U1,V1 --name <item>` along the measured strip.

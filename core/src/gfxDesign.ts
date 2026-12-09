@@ -1,6 +1,7 @@
 import type { GfxConfig, GfxItem } from "./gfxPlan.ts";
 import type { PlaceSheet } from "./place.ts";
 import type { Treatment } from "./themes.ts";
+import originals from "./originalDesigns.json" with { type: "json" };
 
 export type DesignInfo = {
   id: string;
@@ -39,24 +40,20 @@ export function rankDesigns(kind: string, place: PlaceSheet, treatments: Treatme
   }).sort((a, b) => b.score - a.score);
 }
 
-const originals: DesignInfo[] = [
-  { kind: "sign", id: "classic", name: "Hanging sign", tags: { materials: ["steel"] } },
-  { kind: "label", id: "classic", name: "Label plate", tags: { materials: ["steel"] } },
-  { kind: "ticker", id: "classic", name: "LED ticker", tags: { materials: ["steel"], setting: ["station"] } },
-  { kind: "title", id: "classic", name: "Standing title", tags: { materials: ["paint"] } },
-  { kind: "dimension", id: "classic", name: "Ranging pole", tags: { materials: ["steel"] } },
-  { kind: "route", id: "ribbon", name: "Route ribbon", tags: { setting: ["street"] } },
-];
-for (const design of originals) registerDesigns(design.kind, [design]);
+for (const design of originals as DesignInfo[]) registerDesigns(design.kind, [design]);
 const legacyDefaults = new Map(originals.map(d => [d.kind, d.id]));
 
 export function needsFit(cfg: GfxConfig): boolean {
   return cfg.items.some(it => itemNeedsFit(cfg, it));
 }
 
+function usesOriginalDesign(it: GfxItem): boolean {
+  const original = legacyDefaults.get(it.kind);
+  return original !== undefined && (it.design === undefined || it.design === original);
+}
+
 export function itemNeedsFit(cfg: GfxConfig, it: GfxItem): boolean {
-  return cfg.fit === true || !legacyDefaults.has(it.kind)
-    || (it.design !== undefined && it.design !== legacyDefaults.get(it.kind));
+  return cfg.fit === true || !usesOriginalDesign(it);
 }
 
 export function fnv1a32(value: string): number {
@@ -66,6 +63,7 @@ export function fnv1a32(value: string): number {
 }
 
 export function itemSeed(project: string, it: GfxItem, index: number): number {
-  if (it.design === undefined && it.seed === undefined && legacyDefaults.has(it.kind)) return 40 + 17 * index;
-  return it.seed ?? fnv1a32(project + "/" + it.name);
+  if (it.seed !== undefined) return it.seed;
+  if (usesOriginalDesign(it)) return 40 + 17 * index;
+  return fnv1a32(project + "/" + it.name);
 }

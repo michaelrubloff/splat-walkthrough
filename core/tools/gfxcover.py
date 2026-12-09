@@ -7,8 +7,8 @@ from half a meter past the lens to half a meter short of the item, hold more tha
 Being covered is not a fault: a column that passes in front is what makes a graphic sit in the place. Text that is
 covered while it is meant to be read is one, and so is an item that is never clear ([gfx-depth]). This is a coarse
 test: look at stills at the moments it names.
-A route is not tested: it lies on the ground, every sight line to it grazes the ground, and the test cannot tell
-that from something standing in front. Look at stills along it. A ticker is tested at the same nine points of its
+Routes and paint lie on the ground. Sight lines graze the ground and cannot distinguish it from an obstruction.
+Check their coverage in stills. A ticker is tested at the same nine points of its
 whole band, in view or not, so its figures are rougher still.
 usage: python -I tools/gfxcover.py [--cell 0.12] [--min 3.0]"""
 import json, os, sys
@@ -57,9 +57,9 @@ def face_points(face):
 
 
 for it in P['items']:
-    if it['kind'] == 'route':
+    if it['kind'] in ('route', 'paint'):
         print()
-        print(f'route "{it["name"]}": not tested (it lies on the ground); look at stills along it')
+        print(f'{it["kind"]} "{it["name"]}": not tested (it lies on the ground); look at stills along it')
         continue
     rows = []
     for f in range(it['done'], it['f1'], step):

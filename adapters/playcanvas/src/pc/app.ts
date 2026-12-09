@@ -13,6 +13,7 @@
 import * as pc from "playcanvas";
 import { ispFrag, sensorFrag } from "../camera-sim.ts";
 import { GFX } from "../gfxItems.ts";
+import { filmCamFromMotion } from "../gfxResolve.ts";
 import { webGlRendererInfo, type FrameInputs, type Track } from "../track.ts";
 import { buildPortal, loadCapture } from "./portal-scene.ts";
 import { buildGlow, UniformPass } from "./portal-glow.ts";
@@ -302,7 +303,8 @@ const start = async () => {
   // before the first frame. With no items nothing is built and no frame changes ([gfx-idle]).
   let gfx: Gfx | null = null;
   if (GFX.items.length) {
-    gfx = await buildGfx({ app, device }, GFX);
+    const walk = await import("../motion.ts");
+    gfx = await buildGfx({ app, device }, GFX, filmCamFromMotion(walk));
     gfx.setVisible(!cfg.debug?.noGfx);
     gfx.update(track.frames[0].frame / track.fps);
   }
