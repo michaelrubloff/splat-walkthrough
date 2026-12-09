@@ -240,6 +240,27 @@ function frameCapture(place: number): Extract<PlaceObject, { kind: "capture" }> 
 }
 const frameLight = { at: [0, 0, 0] as [number, number, number], color: [1, 0, 0], radius: 2, power: (t: number) => t };
 
+test("nonemissive paint selects its capture seat on every seek and bypasses it when graphics are hidden", limit, async t => {
+  const { e, draw } = await frameHarness(t, true);
+  const capture = frameCapture(0), sky = { ...frameCapture(0), kind: "sky" as const, file: 1 };
+  e.layers = [[capture, sky]];
+  const seated = { ...capture.object };
+  e.paintSeat = { enabled: true, objectFor(place, source) {
+    assert.equal(place, 0);
+    assert.equal(source, capture.object);
+    return seated;
+  }, dispose() {} };
+  await draw(400);
+  const collection = e.splats.collection;
+  assert.equal(collection.objects[0].object, seated);
+  assert.equal(collection.objects[1].object, sky.object);
+  await draw(0);
+  assert.equal(e.splats.collection, collection);
+  e.paintSeat.enabled = false;
+  await draw(400);
+  assert.equal(e.splats.collection.objects[0].object, capture.object);
+});
+
 test("fitted frames keep the same readers at zero and full piece-light power", limit, async t => {
   const { setPieceLights } = await import("../src/fitShade.ts");
   const { e, draw } = await frameHarness(t, true);
@@ -247,7 +268,12 @@ test("fitted frames keep the same readers at zero and full piece-light power", l
   const sky = { ...frameCapture(0), kind: "sky" as const, file: 1 };
   e.layers = [[capture, sky]];
   await draw(0);
-  assert.equal(e.splats.collection.objects[0].object, capture.object);
+  const idle = e.splats.collection;
+  assert.equal(idle.objects.length, 2);
+  assert.equal(idle.objects[0].object, capture.object);
+  assert.equal(idle.objects[1].object, sky.object);
+  await draw(2);
+  assert.equal(e.splats.collection, idle, "film with no paint or emitters keeps the original reader list");
   setPieceLights(e, [frameLight], 0);
   await draw(0);
   const collection = e.splats.collection;
@@ -271,14 +297,22 @@ test("fitted portal passes wrap the capture selected by objectFor", limit, async
   ], look: null, far: 200, extSplats: true };
   const near = { collection: SplatCollection.EMPTY }, far = { collection: SplatCollection.EMPTY };
   const selected = captures.map(c => ({ ...c.object, data: { place: c.place } }));
+  const seated = selected.map(source => ({ ...source }));
+  const seat = t.mock.fn((place: number, source: typeof captures[number]["object"]) => {
+    assert.equal(source, selected[place]);
+    return seated[place];
+  });
+  e.paintSeat = { enabled: true, objectFor: seat, dispose() {} };
   const objectFor = t.mock.fn((entry: PlaceObject) => selected[entry.place]);
   e.portals = { near, far, fx: { update() {}, objectFor } } as unknown as Engine["portals"];
   setPieceLights(e, [frameLight], 1);
   await draw(1, { place: 0, portal: 0, planeDist: 2, radius: 1, t: 1 });
   assert.deepEqual(objectFor.mock.calls.map(call => call.arguments[0].place), [1, 0]);
+  assert.deepEqual(seat.mock.calls.map(call => call.arguments[0]), [1, 0]);
   for (const [place, view] of [near, far].entries()) {
     const drawn = view.collection.objects[0].object;
     assert.equal(drawn.data, selected[place].data);
+    assert.equal(drawn, e.pieceLights!.objects.get(seated[place]), "spill wraps the seated portal reader");
     assert.notEqual(drawn.generator, selected[place].generator);
   }
 });

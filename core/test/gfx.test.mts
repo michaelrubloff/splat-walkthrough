@@ -39,8 +39,8 @@ const hook = registerHooks({
 });
 
 const THREE = await import("three/webgpu");
-const { SplatCollection, SplatRenderer } = await import("@sparkjsdev/radix");
-const { shaderHarness } = await import("./shaderBuilder.mts");
+const { GpuSplats, SplatCollection, SplatRenderer, TSL } = await import("@sparkjsdev/radix");
+const { shaderBuilder, shaderHarness } = await import("./shaderBuilder.mts");
 const { fitSurfaces } = await import("../src/fitLight.ts");
 const { createFx } = await import("../src/fxlib.ts");
 await import("../src/phone.ts"); // Register the phone's projection.
@@ -726,6 +726,25 @@ test("paint state returns the same pour on a backward seek", { timeout: 10_000 }
   assert.equal(paintState(-1, it), 0);
 });
 
+test("capture seat lowers only road centers inside the measured slab and eases out at the panel edges", { timeout: 10_000 }, async () => {
+  const { seatedHeightCpu } = await import("../src/kinds/paintSeat.ts");
+  const it = { ...samplePaint(), lines: ["LOOK"], glyphs: [], along: { u: 0, v: 1 } };
+  const yAt = (u: number, v: number, aboveTop: number) => seatedHeightCpu([it], u, v, paintHeight(u, v) + aboveTop);
+  const close = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-8, `${a} vs ${b}`);
+  const median = (u: number, v: number) => paintHeight(u, v) - 0.08;
+  close(yAt(0.37, 0.51, 0.12), median(0.37, 0.51) - 0.032);
+  for (const [u, v, dy] of [[1.2, 0, 0.1], [0.4, 0.2, 0.181], [0.4, 0.2, -0.17], [0.4, 0.2, -0.13],
+    [0.018, 0.011, 0.1], [0.16, 0.011, 0.1]]) close(yAt(u, v, dy), paintHeight(u, v) + dy);
+  // Across the rotated panel, the soft margin starts at u=0.8 and spans 30 cm.
+  for (const k of [0, 0.1, 0.5, 0.9, 1]) {
+    const u = 0.8 + 0.3 * k, y = paintHeight(u, 0.2) + 0.1, target = median(u, 0.2) - 0.032;
+    close(yAt(u, 0.2, 0.1), target + (y - target) * k * k * (3 - 2 * k));
+  }
+  const other = { ...it, ground: { ...it.ground, holes: [{ u: 0.41, v: 0.22, r: 0.08, source: "detected" }] } };
+  const y = paintHeight(0.41, 0.22) + 0.12;
+  for (const panels of [[it, other], [other, it]]) close(seatedHeightCpu(panels, 0.41, 0.22, y), y);
+});
+
 test("every paint vertex sits within 1 cm above the rotated measured grid and carries its light", { timeout: 10_000 }, async () => {
   const { buildPaintGeometry } = await import("../src/kinds/paint.ts");
   for (const design of ["thermoplastic", "sprayStencil", "lightStrip", "chalk"]) {
@@ -737,6 +756,32 @@ test("every paint vertex sits within 1 cm above the rotated measured grid and ca
       assert.ok(lift > 0 && lift <= 0.01, `${design} lift ${lift}`);
       assert.ok(Math.abs(light.getX(i) - (1.1 - h)) < 1e-6 && Math.abs(light.getY(i) - (0.7 + h)) < 1e-6);
       assert.ok(Math.abs(sun.getX(i) - (h + 0.3)) < 1e-6);
+    }
+  }
+});
+
+test("paint seat compiles measured heights and the center displacement in both Radix reader formats", { timeout: 10_000 }, async t => {
+  const { createPaintSeat } = await import("../src/kinds/paintSeat.ts");
+  assert.equal(createPaintSeat([]), undefined);
+  const it = samplePaint();
+  const seat = createPaintSeat([it, { ...it, at: { u: 1.2, v: -0.7 } }], [{ name: "first" }, { name: "elsewhere" }])!;
+  t.after(() => seat.dispose());
+  const { Fn, vec3, vec4, float, uint } = TSL;
+  const splat = () => GpuSplats.Splat(vec3(1, 0, 2), vec3(0.1, 0.01, 0.2), vec4(0, 0, 0, 1), vec3(1), float(1), uint(0));
+  for (const generator of [{ generateSplat: splat }, { generateCovSplat: () => GpuSplats.toCov(splat()) }]) {
+    const source = { generator, count: 2 };
+    assert.equal(seat.objectFor(1, source), source);
+    const seated = seat.objectFor(0, source);
+    assert.equal(seat.objectFor(0, source), seated);
+    assert.equal(seat.objectFor(0, { ...source, count: 4 }).generator, seated.generator);
+    for (const language of ["WGSL", "GLSL"] as const) {
+      const code = shaderBuilder(language)(Fn(() => {
+        const s = GpuSplats.covSplatOf(seated.generator, uint(0));
+        return vec4(s.get("center"), s.get("opacity"));
+      })());
+      assert.match(code, language === "WGSL" ? /textureLoad\(/ : /texelFetch\(/);
+      assert.match(code, /smoothstep\(/);
+      assert.doesNotMatch(code, /undefined|NaN/);
     }
   }
 });
@@ -792,6 +837,7 @@ test("fitted paint builds four distinct shaders and its floor light follows visi
   };
   await assert.rejects(buildGfx({ ...e, fit: undefined }, cfg), /thermoplastic.*paint.*fitting/);
   const gfx = await buildGfx(e, cfg);
+  assert.ok(e.paintSeat?.enabled);
   assert.equal(e.probeTargets?.size, 4);
   assert.equal(e.pieceLights?.slots.length, 1);
   const shaders = new Set<string>();
@@ -817,9 +863,11 @@ test("fitted paint builds four distinct shaders and its floor light follows visi
   gfx.update(3);
   assert.equal(radiance(), lit);
   gfx.setVisible(false);
+  assert.equal(e.paintSeat.enabled, false);
   gfx.update(3);
   assert.equal(radiance(), 0);
   gfx.setVisible(true);
+  assert.equal(e.paintSeat.enabled, true);
   gfx.update(3);
   assert.equal(radiance(), lit);
   for (const target of e.probeTargets!) target.dispose();
