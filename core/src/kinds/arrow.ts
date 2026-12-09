@@ -1,6 +1,7 @@
 import * as THREE from "three/webgpu";
 import { dot, mix, mx_noise_float, normalWorld, positionLocal, positionWorld, cameraPosition, smoothstep, vec3 } from "three/tsl";
-import { designOf, registerDesigns } from "../gfxDesign.ts";
+import { designOf } from "../gfxDesign.ts";
+import "./designs.ts";
 import { rng } from "../gfxLook.ts";
 import { deadMask, flickerPhase } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
@@ -12,15 +13,6 @@ import { arrowDefaults, world, type ArrowItem, type RGB } from "../gfxPlan.ts";
 import { arrowPose, type ArrowWalk } from "./arrowMotion.ts";
 
 export { arrowHeading, landAt } from "./arrowMotion.ts";
-
-registerDesigns("arrow", [
-  { kind: "arrow", id: "foldedMetal", name: "Folded metal",
-    tags: { era: ["historic", "industrial"], materials: ["steel", "paint"], setting: ["station", "warehouse"], themes: ["grime", "rust"] } },
-  { kind: "arrow", id: "lightTube", name: "Light tube",
-    tags: { era: ["vintage", "contemporary"], materials: ["glass", "brass"], setting: ["arcade", "theater"], themes: ["flicker", "deadBulbs", "festive"] } },
-  { kind: "arrow", id: "chevronEdge", name: "Chevron edge",
-    tags: { era: ["modern"], materials: ["aluminum", "stone"], setting: ["concourse", "gallery"], themes: ["pristine", "frost"] } },
-]);
 
 type Point = [number, number];
 type Fitted = Ctx & { fitted: FitMaterialFactory };

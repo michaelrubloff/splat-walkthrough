@@ -8,12 +8,44 @@ import type { GpuArrays } from "@sparkjsdev/radix";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 registerHooks({ resolve(name, context, next) {
+  if (name === "../gfxDesign.ts" && context.parentURL?.endsWith("/pc/fx-scope.ts")) {
+    return next(new URL("../src/gfxDesign.ts", import.meta.url).href, context);
+  }
+  if (name === "./scene.json" || /^\.\/generated\/floors?\.json$/.test(name)) {
+    return next(name, { ...context, parentURL: new URL("./test/fixtures/spark-minimal/src/room.ts", review).href });
+  }
   return next(name, /^(three(\/|$)|@sparkjsdev\/radix)/.test(name) ? { ...context, parentURL: review } : context);
 } });
 const THREE = await import("three/webgpu");
 const { float, mix, uniform, vec3 } = await import("three/tsl");
 const { ArrayData, Splats, SplatCollection, SplatRenderer } = await import("@sparkjsdev/radix");
 const limit = { timeout: 10000 };
+
+test("buildGfx names the graphic that needs WebGPU after a WebGL2 fallback", limit, async () => {
+  const { buildGfx } = await import("../src/gfx.ts");
+  // debug.backend forces the same reported GPU backend as an automatic fallback.
+  const debug = { backend: "webgl2" } as const;
+  const engine = { gpu: { backend: debug.backend } } as Engine;
+  for (const item of [{ kind: "arrow" }, { kind: "paint" }, { kind: "route", design: "lightPath" }, { kind: "label" }]) {
+    const cfg = { fit: item.kind === "label", items: [{ ...item, name: "marker" }] } as GfxConfig;
+    await assert.rejects(buildGfx(engine, cfg), {
+      message: `graphic "marker" (${item.kind}) needs WebGPU; this browser fell back to WebGL2`,
+    });
+  }
+});
+
+test("PlayCanvas checks graphic scope even in a film without effects", limit, async () => {
+  const { fxScope } = await import("../../adapters/playcanvas/src/pc/fx-scope.ts");
+  const options = { dof: "off", width: 640, height: 360 };
+  for (const kind of ["arrow", "paint", "route", "label"]) {
+    const cfg = { fit: kind === "label", items: [{ kind, design: kind === "route" ? "lightPath" : undefined }] } as GfxConfig;
+    assert.throws(() => fxScope(undefined, undefined, cfg, options), {
+      message: `graphics kind ${kind} (and the fitting layer) needs the Radix engine in Remotion or HyperFrames`,
+    });
+  }
+  const classic = { items: [{ kind: "route", design: "ribbon" }] } as GfxConfig;
+  assert.doesNotThrow(() => fxScope(undefined, undefined, classic, options));
+});
 
 test("the film's ninth piece light names its piece, even when all lights are off", limit, async () => {
   const { setPieceLights } = await import("../src/fitShade.ts");

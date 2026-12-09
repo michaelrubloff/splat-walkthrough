@@ -47,7 +47,7 @@
       "to": "Sets the other end in room coordinates, in meters.",
       "GFX.theme": "Supplies the scene's theme words for choosing treatments.",
       "GFX.place": "Supplies the place sheet with its setting, materials and measured light.",
-      "GFX.fit": "Records whether graphics should be fitted to the place.",
+      "GFX.fit": "Fits the original designs to the scan on WebGPU. Paint, arrow and alternate route designs always use fitting.",
       "GFX.project": "Supplies the project name for deriving seeds from item names.",
       "GFX.light.exposure": "Multiplies the graphic's colors to match the light in the scan.",
       "GFX.light.wb": "Adjusts the red, green, and blue gains of the graphic.",
@@ -205,6 +205,7 @@
     {
       "group": "Graphics",
       "id": "sign",
+      "family": "Signage",
       "name": "Hanging sign",
       "description": "Two rods descend from an overhead surface. A sign swings down and its letters rise into place.",
       "settings": {
@@ -216,6 +217,7 @@
     {
       "group": "Graphics",
       "id": "label",
+      "family": "Signage",
       "name": "Label",
       "description": "A plate names an object in the scan. Pin it to the object with a rod or stand it on a post.",
       "settings": {
@@ -230,6 +232,7 @@
     {
       "group": "Graphics",
       "id": "dimension",
+      "family": "Signage",
       "name": "Measured height",
       "description": "A banded pole extends between two measured heights. Its plate counts up to the difference in meters and can also show feet.",
       "settings": {
@@ -245,6 +248,7 @@
     {
       "group": "Graphics",
       "id": "title",
+      "family": "Signage",
       "name": "Standing title",
       "description": "Large letters rise from the ground one by one. The lettering can face any point you choose in the room.",
       "settings": {
@@ -259,9 +263,11 @@
     {
       "group": "Graphics",
       "id": "route",
-      "name": "Route ribbon",
-      "description": "A ribbon draws itself along sampled ground and ends in an arrow. Chevrons move along the ribbon.",
+      "family": "Arrows and paths",
+      "name": "Route",
+      "description": "Trace a measured line with a flowing ribbon, raised chevrons, floor lights or a painted lane.",
       "settings": {
+        "design": "Chooses how the path appears. The original ribbon works in all engines.",
         "step": "Sets the spacing between ground samples in meters.",
         "h": "Gives the measured world ground heights from the starting point onward, one per sample.",
         "s0": "Starts the ribbon this many meters along the line.",
@@ -278,6 +284,7 @@
     {
       "group": "Graphics",
       "id": "arrow",
+      "family": "Arrows and paths",
       "name": "Wayfinding arrow",
       "description": "A three-dimensional arrow drops into the scan and hovers, keeping its face turned toward the walker.",
       "settings": {
@@ -293,6 +300,7 @@
     {
       "group": "Graphics",
       "id": "paint",
+      "family": "Arrows and paths",
       "name": "Street paint",
       "description": "Lettering and arrows pour across the measured ground. The surface follows the scan's grade, light and gaps around covers.",
       "settings": {
@@ -309,6 +317,7 @@
     {
       "group": "Graphics",
       "id": "ticker",
+      "family": "Signage",
       "name": "LED ticker",
       "description": "A band of LEDs powers on in sections and scrolls a message from right to left.",
       "settings": {

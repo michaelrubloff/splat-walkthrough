@@ -1,4 +1,4 @@
-# Graphics inside the scan (experimental; all three engines)
+# Graphics inside the scan (experimental)
 
 Part of the splat-walkthrough process. `SKILL.md` has the stages, "Working habits" and the rules this file
 refers to; read this file only when the film needs it.
@@ -7,7 +7,7 @@ A sign, a label, a measurement, a title, a route or an LED ticker can stand IN t
 holds its spot as the walker moves, real things in the scan pass in front of it, and the phone's lens, exposure and
 motion blur treat it like everything else. Remotion and HyperFrames draw these items with Radix.
 In the earlier tests on two scans with Spark, the same items matched across both adapters to within
-3 levels in a few hundred pixels. The `playcanvas` engine draws all six kinds from the same item file:
+3 levels in a few hundred pixels. The `playcanvas` engine draws the original six designs from the same item file:
 on one street scan, a route, two labels, a dimension, a sign, a title
 and an LED ticker stood in the same place at the same size, with the same text, hiding, animation, power-on flicker
 and dead LEDs as in Remotion (`[pc-gfx]`). Not for films of several places. A film with no
@@ -19,7 +19,9 @@ items renders exactly as it always did, in every engine (`[gfx-idle]`).
 | `label` | a plate pinned to a real object by a rod, or standing on its own post | the plate's center and size, one or two lines, and the anchor point on the object (or the ground height for a post) |
 | `dimension` | a banded pole from the ground to a measured height, and a plate that counts up to the value | a point, the ground and the top measured there, a caption |
 | `title` | large letters standing on the ground, rising out of it one by one | a point, the ground height, the lines, the capital height |
-| `route` | a ribbon laid on the ground along a line, drawing itself out and ending in an arrow | the line's two ends and the ground measured under it |
+| `route` | a ribbon, raised chevrons, floor lights or a painted lane along a line | the line's two ends and the ground measured under it |
+| `paint` | lettering and directional arrows poured across the ground, with cutouts for covers and grates | the center, reading direction, measured ground from `roadsurface.py`, and words or glyphs |
+| `arrow` | a hovering arrow that drops into view and turns toward its target | the hover point, measured ground height and a room point or `"nextTurn"` for the next waypoint |
 | `ticker` | an LED band along a structure, its message scrolling in dot-matrix letters; it powers on module by module | its two ends, its height, the message (with optional colored bullets) |
 
 - **When:** after the walk is approved (Stage 2). The items ride on the approved motion; they never change it.
@@ -28,11 +30,13 @@ items renders exactly as it always did, in every engine (`[gfx-idle]`).
 - **The steps for each item:**
   1. Find the anchor in stills of the approved walk, and its place in the room frame: the README's Scene notes
      first, then `tools/locate.py`, the survey views and `tools/pick.py` for what they do not give.
+     When the user points in the review window, take the note's `where` (`u`, `v`, `y`, `place`) as the
+     anchor. Snap it to the measured ground, wall or structure. The note's `t` is the moment.
   2. Measure it: `python -I tools/vclear.py <u> <v>` prints the ground and the underside of what is overhead at a
      point (measure two or three points on the same structure; they should agree to a few centimeters);
      `python -I tools/routeground.py U0,V0 U1,V1 --write` measures the ground under a route's line.
   3. Add the item to `src/gfxItems.ts` (`items`). `src/gfxPlan.ts` says what every field is; `EXAMPLE` in
-     `gfxItems.ts` shows two items to copy from. Places are `u, v` in the room frame and `y` in meters above the
+     `gfxItems.ts` shows entries to copy from. Places are `u, v` in the room frame and `y` in meters above the
      floor; `t0` is the second of the film at which the item starts to draw itself; `faceToward` is where the walker
      stands while it reads.
   4. `node scripts/export-gfx.mts`: when each item draws, when it is wholly in frame, and how tall its capitals are
@@ -57,11 +61,47 @@ items renders exactly as it always did, in every engine (`[gfx-idle]`).
   the same way in every engine, and the render stops rather than draw a fallback (`[gfx-font]`).
 - **Every render:** the pop check as usual (`tools/shotqa.py` runs it); one frame rendered alone must be the frame
   of the full run (`[pure-time]`).
-- **Depth of field.** In the default mode of every engine the depth of field blurs the scan, not the items
-  (`[gfx-look]`). PlayCanvas's `--dof post` blurs them with the scan by their depth, and their colors stay the same.
+- **Depth of field.** Fitted items share the scan's focus. With the original unfitted designs, the default
+  depth of field blurs only the scan (`[gfx-look]`). PlayCanvas's `--dof post` also blurs the items by depth.
 - **What it does not do yet:** films of several places; sound for the items; autofocus on an item (focus reads the
   capture as it is). The metering pass sees the items: after adding a large bright one, run the exposure step again.
   Untested in `playcanvas`: see-through or glowing parts.
+
+## Choosing a design
+
+In the review Library, open **Graphics** and search by family, design name, ID or material. Set the item's
+`design` to that ID. For a route, `ribbon` is the original. `chevronLane` drops raised chevrons in sequence,
+`lightPath` lights floor dots spaced by `dot` meters, and `paintedLane` draws a strip `lane` meters wide.
+
+Run `python -I tools/placesheet.py`, then give the scouting stills to the side agent using the
+[place-sheet brief](#place-sheet). To shortlist designs, load `src/kinds/designs.ts` and call
+`rankDesigns(kind, place, treatments)` from `src/gfxDesign.ts`. It ranks matches for era, setting, materials
+and treatments, highest first. A design's wear and variation repeat from the project and item names.
+Set `seed` to carry the same variation across renames. Original items with no design or seed keep their original look.
+
+If the user asks for winter, set `"theme": "winter"` in `src/scene.json`. On fitted materials, `winter` adds
+`frost` and `snowCap`, and `snow` adds just the cap. `horror` adds `grime`, `rust`, `flicker`, `deadBulbs`
+and `drained`. `abandoned` adds `grime`, `rust` and `neglected`. `holiday` or `festive` gives `festive`,
+and `corporate` or `pristine` gives `pristine`. An item's `treat` list overrides the theme.
+
+Paint, arrows and alternate route designs use the fitting layer automatically. Set `GFX.fit` to `true` in
+`src/gfxItems.ts` to fit original designs too. Fitted pieces pick up local light and reflections, pass behind
+nearer splats and blur when they are out of focus. Nightfall and snow affect their light, and luminous designs
+can light nearby splats. Fitting needs Radix on WebGPU in Remotion or HyperFrames. PlayCanvas and earlier
+Spark projects can use the original six designs.
+
+For paint, run `python -I tools/roadsurface.py U0,V0 U1,V1 --name <item>` along the measured strip.
+Import `src/generated/paint_<item>.json` as the item's `ground`. Confirm any low-confidence detected hole
+printed as a warning against the scan. Supply a measured center and radius with `--hole u,v,r` (repeatable).
+Use `--no-detect` to keep only the holes you supply.
+
+To time an entrance to the walk, use `wake: { within: distance }` for horizontal distance in meters or
+`wake: { inView: true }` for the first frame in view. Both start looking at `t0`. An item's `fx` list can
+start a ripple at the arrow's `"land"` or a dissolve at the paint's `"rise"`. A numeric `at` is film time
+in seconds. The companion effect uses the item's anchor.
+
+Keep an entry to a few lines. Give stills to a side agent to judge and have it return words. Before building
+a new design, announce it and give a token estimate.
 
 ## Place sheet
 

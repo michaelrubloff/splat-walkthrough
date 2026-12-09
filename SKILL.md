@@ -123,7 +123,7 @@ PlayCanvas renders two places joined by one starter ring, with per-splat depth o
 or `--dof off` up to 7680x4320 (`[pc-fx]`, proved through 4K). Use Remotion or HyperFrames for effects in a
 multi-place or portal film, effects combined with graphics inside the scan, or a portal film with a tuned or missing
 ring look, graphics, sky files, more than two places, more than one link, or depth of field other than splat.
-Graphics inside a single scan render in all three engines.
+The original six graphics designs render in a single scan in all three engines. Fitted graphics need Radix on WebGPU.
 
 ## Commands (run in the project folder; 30 fps; masters are BT.709)
 The commands are the same in PowerShell and in a macOS or Linux shell. **Which Python:** if `projects.local.md` has
@@ -337,10 +337,12 @@ of the walker, or move like water (`dissolve`, `scan`, `night`, `snow`, `unroll`
 review Library and copy its example into `EFFECTS`. A film with no effects
 needs none of it. Before any work on effects, read `guide-effects.md`: how to write, check, light and meter them.
 
-## Graphics inside the scan (experimental; all three engines)
-A sign, a label, a measurement, a title, a route or an LED ticker that stands in the place, hidden by what passes
-in front of it. One capture only. A film with no items needs none of it. Before any work on graphics, read
-`guide-graphics.md`: the kinds, the steps for each item, the look and the limits.
+## Graphics inside the scan (experimental)
+A sign, label, measurement, title, route, LED ticker, ground paint or hovering arrow stands inside one capture.
+After the walk is approved, run `python -I tools/placesheet.py`, then give the scouting stills to the side agent
+using the [place-sheet brief](guide-graphics.md#place-sheet). Choose a design in the review Library. For seeds,
+theme treatments, camera triggers, companion effects, fitting and directing by pointing, see the
+[graphics guide](guide-graphics.md). Every name and number shown comes from the user or a measurement (`[gfx-facts]`).
 
 ## The review window
 An interactive browser preview of any project's walk, timeline, sound and notes (`node <skill>/review/review.mts <project>`,

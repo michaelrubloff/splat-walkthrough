@@ -599,9 +599,12 @@ const loadFont = async (alias: string, family: string, weight: number) => {
  */
 export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   for (const it of cfg.items) {
-    if (it.kind === "paint" && !e.fit) throw new Error(`graphic "${it.name}" (paint) requires fitting`);
+    if (itemNeedsFit(cfg, it)) {
+      const graphic = `graphic "${it.name}" (${it.kind})`;
+      if (e.gpu.backend === "webgl2") throw new Error(`${graphic} needs WebGPU; this browser fell back to WebGL2`);
+      if (!e.fit) throw new Error(`${graphic} needs scan fitting`);
+    }
     if (it.wake) throw new Error(`graphic "${it.name}": unresolved wake (call resolveGfx before buildGfx)`);
-    if (it.kind === "arrow" && (!e.fit || e.gpu.backend !== "webgpu")) throw new Error(`graphic "${it.name}" (arrow) requires scan fitting`);
   }
   const walk = cfg.items.some(it => it.kind === "arrow") ? await import("./motion.ts") : undefined;
   const F = cfg.fonts;

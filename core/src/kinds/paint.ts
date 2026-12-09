@@ -2,23 +2,13 @@
 import * as THREE from "three/webgpu";
 import { attribute, float, fwidth, mix, mx_noise_float, smoothstep, texture, uniform, varying, vec2, vec3 } from "three/tsl";
 import type { Built, Ctx } from "../gfx.ts";
-import { designOf, registerDesigns, type DesignInfo } from "../gfxDesign.ts";
+import { designOf } from "../gfxDesign.ts";
 import { paintGroundAt, paintLayout, paintLineWidth, paintState, world, type PaintItem, type V3 } from "../gfxPlan.ts";
 import { rng } from "../gfxLook.ts";
 import { deadMask } from "../gfxTreat.ts";
 import type { PieceLight } from "../fitShade.ts";
 
-export const PAINT_DESIGNS: DesignInfo[] = [
-  { kind: "paint", id: "thermoplastic", name: "Worn thermoplastic",
-    tags: { setting: ["street", "crossing"], materials: ["asphalt", "concrete"], themes: ["grime", "neglected"] } },
-  { kind: "paint", id: "sprayStencil", name: "Spray stencil",
-    tags: { era: ["industrial"], setting: ["garage", "warehouse"], materials: ["concrete", "steel"] } },
-  { kind: "paint", id: "lightStrip", name: "Inlaid floor light",
-    tags: { era: ["contemporary"], setting: ["station", "concourse", "gallery"], materials: ["terrazzo", "marble"], themes: ["deadBulbs", "flicker"] } },
-  { kind: "paint", id: "chalk", name: "Pavement chalk",
-    tags: { setting: ["plaza", "courtyard", "market"], materials: ["stone", "brick"], themes: ["festive"] } },
-];
-registerDesigns("paint", PAINT_DESIGNS);
+export { PAINT_DESIGNS } from "./designs.ts";
 
 type Stamp = {
   left: number; right: number; top: number; bottom: number;

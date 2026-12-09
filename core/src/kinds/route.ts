@@ -45,7 +45,7 @@ import {
   type RouteItem,
   type V3,
 } from "../gfxPlan.ts";
-import { designOf, registerDesigns, type DesignInfo } from "../gfxDesign.ts";
+import { designOf } from "../gfxDesign.ts";
 import type { FitMaterialFactory } from "../fitLight.ts";
 import { deadMask } from "../gfxTreat.ts";
 import { rng } from "../gfxLook.ts";
@@ -53,54 +53,7 @@ import { treatmentsFor } from "../themes.ts";
 import type { PlaceSheet } from "../place.ts";
 import type { Built, Ctx } from "../gfx.ts";
 
-export const ROUTE_DESIGNS: DesignInfo[] = [
-  {
-    kind: "route",
-    id: "ribbon",
-    name: "Route ribbon",
-    tags: {
-      era: ["modern", "contemporary"],
-      setting: ["street", "plaza", "courtyard", "promenade"],
-      materials: ["asphalt", "concrete", "stone"],
-      themes: ["pristine"],
-    },
-  },
-  {
-    kind: "route",
-    id: "chevronLane",
-    name: "Chevron lane",
-    tags: {
-      era: ["contemporary", "modern", "industrial"],
-      setting: ["station", "concourse", "warehouse", "garage", "terminal", "corridor"],
-      materials: ["steel", "concrete", "metal", "aluminum", "terrazzo"],
-      themes: ["pristine", "festive", "rust"],
-    },
-  },
-  {
-    kind: "route",
-    id: "lightPath",
-    name: "Light path",
-    tags: {
-      era: ["contemporary", "modern", "1930s", "historic"],
-      setting: ["gallery", "indoor gallery", "museum", "theater", "station", "concourse", "courtyard", "arcade", "covered street arcade", "lobby"],
-      materials: ["marble", "limestone", "granite", "stone", "brass", "terrazzo", "glass", "wood"],
-      themes: ["festive", "flicker", "deadBulbs", "frost", "snowCap"],
-    },
-  },
-  {
-    kind: "route",
-    id: "paintedLane",
-    name: "Painted lane",
-    tags: {
-      era: ["1930s", "1950s", "1970s", "industrial", "vintage", "historic"],
-      setting: ["street", "alley", "parking", "warehouse", "garage", "courtyard", "factory", "platform", "market"],
-      materials: ["asphalt", "concrete", "brick", "cobblestone", "stone", "paint", "wood"],
-      themes: ["grime", "neglected", "rust", "drained", "snowCap"],
-    },
-  },
-];
-
-registerDesigns("route", ROUTE_DESIGNS);
+export { ROUTE_DESIGNS } from "./designs.ts";
 
 // ---- shared route geometry and place-character helpers ----
 

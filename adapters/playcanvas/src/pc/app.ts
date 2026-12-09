@@ -118,7 +118,7 @@ const start = async () => {
   // [pc-places] Check the supplied track, including tracks exported by another project.
   const film = track.film;
   const fx = track.fx?.items.length ? track.fx : undefined;
-  fxScope(fx, film, GFX.items.length, cfg);
+  fxScope(fx, film, GFX, cfg);
   portalScope(film, GFX.items.length, track.fx?.items.length ?? 0, cfg);
   const portal = film?.portals[0];
   if (film && !portal && (film.places[0].files.length > 2 || film.places[0].files[0] !== "scene.ply")) {
