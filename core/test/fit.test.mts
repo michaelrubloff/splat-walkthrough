@@ -604,6 +604,27 @@ test("the gain brings a 0.85 white under its own light to the measured level", l
   }
 });
 
+test("a piece calibrates at the nearest white within 20 m that faces its way; unclipped wins within a meter", limit, async () => {
+  const { nearestWhite } = await import("../src/fitLight.ts");
+  const patch = (x: number, normal: V3, clipped = false) =>
+    ({ level: clipped ? 1 : 0.6, rgb: [0.6, 0.6, 0.6] as V3, at: [x, 0, 0] as V3, normal, area: 1, clipped });
+  const up: V3 = [0, 1, 0], east: V3 = [1, 0, 0];
+  const a = patch(0, up), b = patch(10, east), clippedNear = patch(0.5, up, true), far = patch(30, up);
+  const whites = [a, b, clippedNear, far];
+  // The clipped patch is nearer by half a meter: the unclipped one wins.
+  assert.equal(nearestWhite(whites, [1, 0, 0], up), a);
+  assert.equal(nearestWhite([a, patch(3, up, true)], [3, 0, 0], up)!.at[0], 3); // nearer by 3 m: the clipped one
+  // A piece facing east takes the wall facing east; facing up, the nearest patch facing up (60 degrees at most).
+  assert.equal(nearestWhite(whites, [9, 0, 0], east), b);
+  assert.equal(nearestWhite(whites, [9, 0, 0], up), a);
+  assert.equal(nearestWhite(whites, [9, 0, 0], [Math.cos(1), Math.sin(1), 0]), b); // 57 degrees from east
+  // Without one facing (an arrow), the nearest whatever its normal.
+  assert.equal(nearestWhite(whites, [9, 0, 0], undefined), b);
+  // Beyond 20 m: none.
+  assert.equal(nearestWhite(whites, [55, 0, 0], up), undefined);
+  assert.equal(nearestWhite([], [0, 0, 0], up), undefined);
+});
+
 test("a probe tinted blue with a neutral white gives a neutral 0.85 plate: the gain is per channel", limit, async () => {
   const { evalIrradiance, irradianceSH, lightGain, whiteGain } = await import("../src/fitLight.ts");
   const size = 8;
@@ -829,6 +850,14 @@ test("a place sheet reads measured.white, and a sheet without it stays as before
   for (const bad of [{ ...white, level: "high" }, { ...white, at: [1, 2] }, { ...white, normal: null }, 0.8,
     { ...white, rgb: [0.8, 0.8] }, { ...white, rgb: "white" }]) {
     assert.throws(() => readPlace({ name: "", measured: { ...measured, white: bad } }), { message: "src/place.json: invalid measured.white" });
+  }
+  // Local whites: a list of patches with their area and clipping.
+  const local = { rgb: [0.9, 0.9, 0.92], level: 0.9, at: [3, 0, 1], normal: [0, 1, 0], area: 0.6, clipped: true };
+  assert.deepEqual(readPlace({ name: "", measured: { ...measured, white, whites: [local] } }).measured!.whites, [local]);
+  assert.equal(Object.hasOwn(readPlace({ name: "", measured: { ...measured, white } }).measured!, "whites"), false);
+  for (const bad of [{ ...local, clipped: "no" }, { ...local, area: null }, { ...local, rgb: undefined }]) {
+    assert.throws(() => readPlace({ name: "", measured: { ...measured, white, whites: [bad] } }),
+      { message: "src/place.json: invalid measured.whites" });
   }
 });
 

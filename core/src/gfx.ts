@@ -36,7 +36,7 @@ import {
 } from "./gfxPlan.ts";
 import { designOf, itemNeedsFit, itemSeed } from "./gfxDesign.ts";
 import {
-  WHITE_ALBEDO, bakeLight, bakeProbe, fittedMaterial, type FitLight, type FitMaterialFactory,
+  WHITE_ALBEDO, bakeLight, bakeProbe, fittedMaterial, nearestWhite, type FitLight, type FitMaterialFactory,
 } from "./fitLight.ts";
 import { applyTreatments } from "./gfxTreat.ts";
 import type { SceneLight } from "./fxMath.ts";
@@ -451,6 +451,18 @@ function settledCenter(it: GfxItem): V3 {
 }
 
 /**
+ * The way a piece faces, for choosing its local white (nearestWhite): a face turned toward `faceToward`
+ * (horizontally), up for a piece lying on the ground, none for an arrow (it turns). A new kind adds its facing here.
+ */
+function mainFacing(it: GfxItem, center: V3): V3 | undefined {
+  if (it.kind === "paint" || it.kind === "route") return [0, 1, 0];
+  if (it.kind === "arrow") return undefined;
+  const [x, , z] = world(it.faceToward.u, it.faceToward.v, 0);
+  const d: V3 = [x - center[0], 0, z - center[2]];
+  return Math.hypot(...d) > 1e-6 ? d : undefined;
+}
+
+/**
  * The graphics' fonts, loaded here so that every engine draws the same glyphs: the latin file of each Google Fonts
  * family named in cfg.fonts, registered under a name of its own. It needs the network once per render, as the
  * branding layer's fonts do. A fallback font would be baked into the textures without a word (document.fonts.check
@@ -517,9 +529,20 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   const pieceLights: PieceLight[] = [];
   let budgeted: PieceLight[] = [];
   const trim = cfg.light.wb.map(v => v * cfg.light.exposure);
-  // A sheet measured with its whites calibrates the fitted light; without them every probe bakes as on slim-guide.
+  // A sheet measured with its white calibrates the fitted light, at the nearest local white within reach of each
+  // piece when it lists them (measured.whites), else at the place's white; without one every probe bakes as on
+  // slim-guide.
   const white = cfg.place?.measured?.white ?? undefined;
-  const bake = (at: V3) => white ? bakeLight(e, at, 0, white) : bakeProbe(e, at, 0);
+  const whites = cfg.place?.measured?.whites ?? [];
+  const calibrations: string[] = [];
+  const bake = async (at: V3, facing: V3 | undefined, name: string) => {
+    if (!white) return bakeProbe(e, at, 0);
+    const local = nearestWhite(whites, at, facing) ?? white;
+    const light = await bakeLight(e, at, 0, local, white.level);
+    calibrations.push(`gfx-light "${name}": the white at [${local.at.join(", ")}] (level ${local.level}), `
+      + `gain [${light.gain.map(g => g.toFixed(3)).join(", ")}]`);
+    return light;
+  };
   const probes: (THREE.CubeTexture | FitLight | undefined)[] = [];
   const plate = e.debugWhitePlate;
   if (plate && !e.fit) throw new Error("debug.whitePlate needs the fitting layer: a film with a fitted piece");
@@ -557,8 +580,16 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   }
   let existing: Set<THREE.Object3D> | undefined;
   try {
-    for (const it of cfg.items) probes.push(e.fit && itemNeedsFit(cfg, it) ? await bake(settledCenter(it)) : undefined);
-    const plateLight = plate && await bake(world(plate.at.u, plate.at.v, plate.at.y));
+    for (const it of cfg.items) {
+      const center = settledCenter(it);
+      probes.push(e.fit && itemNeedsFit(cfg, it) ? await bake(center, mainFacing(it, center), it.name) : undefined);
+    }
+    const plateFacing = (normal: UV) => {
+      const [x, z] = roomToWorld(normal.u, normal.v), [x0, z0] = roomToWorld(0, 0);
+      return [x - x0, 0, z - z0] as V3;
+    };
+    const plateLight = plate && await bake(world(plate.at.u, plate.at.v, plate.at.y),
+      plate.normal ? plateFacing(plate.normal) : [0, 1, 0], "debug white plate");
     if (plateLight) probes.push(plateLight);
     // Builders add roots synchronously. A failed build can be retried on the same engine.
     existing = new Set(e.scene.children);
@@ -594,10 +625,8 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   }
   // one line per item in the render log: the text's measured size (scripts/export-gfx.mts estimates it)
   for (const { b } of built) console.log(`gfx-metrics ${b.metrics}`);
-  const gain = probes.find((light): light is FitLight => !!light && "sh" in light)?.gain;
-  if (white && gain !== undefined) {
-    console.log(`gfx-light calibrated: white level ${white.level}, gain [${gain.map(g => g.toFixed(3)).join(", ")}]`);
-  }
+  // one line per calibrated piece: the white it was calibrated against and its gain
+  for (const line of calibrations) console.log(line);
   const objects = built.flatMap(({ b }) => b.objects);
   if (whitePlate) objects.push(whitePlate.mesh);
   if (e.fit) setFitLayers(e, objects);

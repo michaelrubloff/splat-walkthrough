@@ -1269,27 +1269,34 @@ test("paint meshes the film font's ink and leaves its counters open in the readi
   }
 });
 
-function litEngine() {
+/** A fitted engine whose probes read back a uniform scene: 0.5, or what `value` gives for the probe's position. */
+function litEngine(value: (at: number[]) => number = () => 0.5) {
   const { renderer } = shaderHarness("WGSL");
-  renderer.render = () => {};
-  renderer.clear = () => {};
-  renderer.getContext = () => ({ finish() {} }) as WebGL2RenderingContext;
-  const reads: number[] = [];
-  const texel = THREE.DataUtils.toHalfFloat(0.5), one = THREE.DataUtils.toHalfFloat(1);
-  Object.assign(renderer, { readRenderTargetPixelsAsync: async (_target: unknown, x: number, y: number, w: number, h: number,
-    _index: number, face: number) => {
-    reads.push(face);
-    return Uint16Array.from({ length: w * h * 4 }, (_, i) => i % 4 === 3 ? one : texel);
-  } });
   const e = { renderer, scene: new THREE.Scene(), refCam: new THREE.PerspectiveCamera(),
     splats: Object.assign(new THREE.Object3D(), { collection: SplatCollection.EMPTY }),
     layers: [[]], gpu: { backend: "webgpu" }, fit: { depth: new THREE.Texture() },
     dof: { apertureTan: { value: 0 } }, clear: 0 } as unknown as Engine;
-  return { e, reads };
+  const seen = new Map<unknown, number[]>(), at: number[][] = [];
+  renderer.render = (drawn, camera) => {
+    if (drawn === e.scene) seen.set(renderer.getRenderTarget(), camera.getWorldPosition(new THREE.Vector3()).toArray());
+  };
+  renderer.clear = () => {};
+  renderer.getContext = () => ({ finish() {} }) as WebGL2RenderingContext;
+  const reads: number[] = [];
+  const one = THREE.DataUtils.toHalfFloat(1);
+  Object.assign(renderer, { readRenderTargetPixelsAsync: async (target: unknown, x: number, y: number, w: number, h: number,
+    _index: number, face: number) => {
+    reads.push(face);
+    if (face === 0) at.push(seen.get(target)!);
+    const texel = THREE.DataUtils.toHalfFloat(value(seen.get(target)!));
+    return Uint16Array.from({ length: w * h * 4 }, (_, i) => i % 4 === 3 ? one : texel);
+  } });
+  return { e, reads, at };
 }
-const litCfg = (items: ArrowItem[], white?: unknown) => ({ items, light: { exposure: 1, wb: [1, 1, 1] as const }, textured: true,
+const litCfg = (items: ArrowItem[], white?: unknown, whites?: unknown[]) => ({ items, light: { exposure: 1, wb: [1, 1, 1] as const },
+  textured: true,
   place: readPlace({ name: "", measured: { palette: [], brightness: 0.5, kelvin: 5600, keyLight: null,
-    ...(white === undefined ? {} : { white }) } }),
+    ...(white === undefined ? {} : { white }), ...(whites === undefined ? {} : { whites }) } }),
   fonts: { head: "Arial", headWeight: 800, body: "Arial", bodyWeight: 500 },
   colors: { plate: "#20242a", accent: "#d97b29", ink: "#f2efe8", inkDim: "#b8bec6" } });
 
@@ -1318,14 +1325,36 @@ test("a measured white calibrates every fitted piece; a sheet without it bakes a
   // The white's probe once for the place, then the piece's: each read back once, face by face.
   assert.deepEqual(calibrated.reads, [0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5]);
   assert.equal(calibrated.e.probeTargets?.size, 1);
-  assert.ok(log.mock.calls.some(call =>
-    /^gfx-light calibrated: white level 0\.8, gain \[\d\.\d{3}, \d\.\d{3}, \d\.\d{3}\]$/.test(String(call.arguments[0]))));
+  assert.ok(log.mock.calls.some(call => String(call.arguments[0])
+    === 'gfx-light "exit": the white at [1, 0, 2] (level 0.8), gain [1.882, 1.882, 1.882]'));
   for (const sheet of [undefined, null]) {
     const plain = litEngine();
     await buildGfx(plain.e, litCfg([arrow], sheet));
     assert.deepEqual([plain.reads, plain.e.probeTargets?.size], [[], 1]);
     for (const probe of plain.e.probeTargets ?? []) probe.dispose();
   }
+});
+
+test("each fitted piece takes the gain of the nearest white in range; beyond 20 m, the place's white", { timeout: 20000 }, async t => {
+  const log = t.mock.method(console, "log", () => {});
+  const white = { level: 0.8, at: [0.5, 0, 0], normal: [0, 1, 0] };
+  const patch = (x: number) => ({ level: 0.6, rgb: [0.6, 0.6, 0.6], at: [x, 0, 0], normal: [0, 1, 0], area: 1, clipped: false });
+  const whites = [patch(0.5), patch(12)];
+  // Under the first white the probe sees 0.5 everywhere, under the second 0.25: two gains.
+  const lit = (p: number[]) => p[0] === 12 && p[1] === 0 ? 0.25 : 0.5;
+  const pieces = [{ ...arrow, name: "near", at: { u: 0, v: 0, y: 1.4 } }, { ...arrow, name: "far", at: { u: 13, v: 0, y: 1.4 } },
+    { ...arrow, name: "away", at: { u: 40, v: 0, y: 1.4 } }];
+  const { e, at } = litEngine(lit);
+  await buildGfx(e, litCfg(pieces, white, whites));
+  t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+  // A calibration at each white used (the place's white is another calibration, at its own spot), then the piece.
+  assert.deepEqual(at, [[0.5, 0, 0], [0, 1.4, 0], [12, 0, 0], [13, 1.4, 0], [0.5, 0, 0], [40, 1.4, 0]]);
+  const lines = log.mock.calls.map(call => String(call.arguments[0])).filter(line => line.startsWith("gfx-light"));
+  assert.deepEqual(lines, [
+    'gfx-light "near": the white at [0.5, 0, 0] (level 0.6), gain [1.412, 1.412, 1.412]',
+    'gfx-light "far": the white at [12, 0, 0] (level 0.6), gain [2.824, 2.824, 2.824]',
+    'gfx-light "away": the white at [0.5, 0, 0] (level 0.8), gain [1.882, 1.882, 1.882]',
+  ]);
 });
 
 test("the debug white plate is a matte 0.85 fitted plate, 0.4 m square, at its point and facing", { timeout: 20000 }, async t => {

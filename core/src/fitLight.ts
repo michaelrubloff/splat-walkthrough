@@ -51,6 +51,28 @@ export async function bakeProbe(e: Engine, at: V3, place: number, size = PROBE_S
 export type FitLight = { probe: THREE.CubeTexture; sh: Float32Array; gain: V3 };
 /** src/place.json measured.white: the scan's whites (tools/placesheet.py). */
 export type WhitePatch = { level: number; at: V3; normal: V3; rgb?: V3 };
+/** src/place.json measured.whites: local whites spread over the scan (tools/placesheet.py). */
+export type LocalWhite = WhitePatch & { rgb: V3; area: number; clipped: boolean };
+
+export const WHITE_REACH = 20; // meters: the farthest a piece looks for its local white
+const WHITE_FACING = Math.cos(Math.PI / 3); // the white's normal within 60 degrees of the piece's main facing
+const WHITE_TIE = 1; // meters: an unclipped white this much farther than a clipped one still wins
+
+/**
+ * The local white a piece at `at` calibrates against: the nearest within 20 m whose normal is within 60 degrees of
+ * the piece's main facing (any normal for a piece without one, such as an arrow), an unclipped one preferred over a
+ * clipped one less than a meter nearer. None in reach: undefined (the place's white then).
+ */
+export function nearestWhite(whites: readonly LocalWhite[], at: V3, facing: V3 | undefined): LocalWhite | undefined {
+  const unit = (v: V3) => { const n = Math.hypot(...v) || 1; return v.map(c => c / n); };
+  const face = facing && unit(facing);
+  const reach = whites.map(w => ({ w, d: Math.hypot(w.at[0] - at[0], w.at[1] - at[1], w.at[2] - at[2]) }))
+    .filter(({ w, d }) => d <= WHITE_REACH
+      && (!face || unit(w.normal).reduce((sum, c, i) => sum + c * face[i], 0) >= WHITE_FACING - 1e-9))
+    .sort((a, b) => a.d - b.d);
+  if (!reach.length) return undefined;
+  return (reach.find(({ w, d }) => !w.clipped && d <= reach[0].d + WHITE_TIE) ?? reach[0]).w;
+}
 export const WHITE_ALBEDO = 0.85;
 
 /**
@@ -211,14 +233,14 @@ async function bakeIrradiance(e: Engine, at: V3, place: number, sky: RGB) {
 // One calibration per engine, place and white: later pieces of the same place reuse it.
 const gains = new WeakMap<Engine, Map<string, Promise<V3>>>();
 
-function placeGain(e: Engine, place: number, white: WhitePatch): Promise<V3> {
+function placeGain(e: Engine, place: number, white: WhitePatch, skyLevel: number): Promise<V3> {
   const byKey = gains.get(e) ?? new Map<string, Promise<V3>>();
   gains.set(e, byKey);
-  const key = JSON.stringify([place, white.level, white.at, white.normal, white.rgb ?? null]);
+  const key = JSON.stringify([place, white.level, white.at, white.normal, white.rgb ?? null, skyLevel]);
   let gain = byKey.get(key);
   if (!gain) {
     gain = (async () => {
-      const { target, sh } = await bakeIrradiance(e, white.at, place, [white.level, white.level, white.level]);
+      const { target, sh } = await bakeIrradiance(e, white.at, place, [skyLevel, skyLevel, skyLevel]);
       target.dispose();
       const value = whiteGain(sh, white);
       if (!value.every(v => Number.isFinite(v) && v > 0)) {
@@ -235,13 +257,15 @@ function placeGain(e: Engine, place: number, white: WhitePatch): Promise<V3> {
 }
 
 /**
- * A piece's light calibrated against the scan's whites: its probe at `at`, read back once for its irradiance, where
- * open sky counts as bright as the white (an open sky is at least as bright as the whitest surface it lights). Its
- * reflections see that sky too, or the film's own background when it draws one (reflectionTarget).
+ * A piece's light calibrated against a white of the scan (the place's, or a local one: nearestWhite): its probe at
+ * `at`, read back once for its irradiance, where open sky counts as bright as the place's white `skyLevel` (an open
+ * sky is at least as bright as the whitest surface it lights). The gain comes from a probe at the white, once per
+ * white. Its reflections see that sky too, or the film's own background when it draws one (reflectionTarget).
  */
-export async function bakeLight(e: Engine, at: V3, place: number, white: WhitePatch): Promise<FitLight> {
-  const gain = await placeGain(e, place, white);
-  const sky: RGB = [white.level, white.level, white.level];
+export async function bakeLight(e: Engine, at: V3, place: number, white: WhitePatch,
+  skyLevel = white.level): Promise<FitLight> {
+  const gain = await placeGain(e, place, white, skyLevel);
+  const sky: RGB = [skyLevel, skyLevel, skyLevel];
   const { target: coverage, sh } = await bakeIrradiance(e, at, place, sky);
   let reflection: THREE.CubeRenderTarget;
   try {

@@ -109,7 +109,11 @@ a 0.85 white there takes the color of the scan's own white, with open sky as bri
 the earlier light (run `placesheet.py` again to add it). To check the calibration, render a still with `debug.whitePlate`
 (`{ "at": { "u", "v", "y" }, "normal": { "u", "v" } }`, without `normal` it lies flat): a matte white plate, 0.4 m
 square, drawn like a fitted piece, in a film with one. Beside the scan's whites (a tiled wall, a street marking) its
-luminance should be within 15 % of theirs.
+luminance should be within 15 % of theirs. Calibration is local: each piece takes the nearest of `measured.whites`
+within 20 m that faces its way, else `white` (the render log's `gfx-light` line names it), so check with the plate
+beside the white a piece used. In HyperFrames: `--debug-opts 'whitePlate={"at":{"u":1,"v":2,"y":0.1}}'`; in
+PowerShell 5.1 write each `"` inside it as `\"`, or the quotes are stripped and the plate silently disappears
+(hf-build warns).
 
 For paint, run `python -I tools/roadsurface.py U0,V0 U1,V1 --name <item>` along the measured strip.
 Import `src/generated/paint_<item>.json` as the item's `ground`. Confirm any low-confidence detected hole
@@ -133,10 +137,11 @@ and character. It has two parts: `measured` (from the scan itself) and the descr
 - **Measured part:** run `python -I tools/placesheet.py [--place <name|index>]` from the project folder. It reads the
   opaque splats and writes `measured` into `src/place.json` (`palette` of six `#rrggbb` colors most common first,
   `brightness` 0..1, gray-world `kelvin` rounded to 100, `keyLight` as a unit `[x, y, z]` vector rounded to 0.01 or
-  `null` when up-facing and side-facing splats do not differ clearly in brightness, and `white`: the brightest flat,
+  `null` when up-facing and side-facing splats do not differ clearly in brightness, `white`: the brightest flat,
   low-saturation patch of 0.25 m2 or more that does not face down and is not clipped, as its median color `rgb`, that
-  color's luminance `level`, its center `at` and `normal`; or `null` when there is none. It prints the patch's area and
-  median), keeping every other field. If
+  color's luminance `level`, its center `at` and `normal`, or `null` when there is none, and `whites`: up to 48 such
+  patches spread over the scan that stand out from what is around them, each with its `area` and whether it is
+  `clipped`. It prints the white's area and median), keeping every other field. If
   `src/place.json` is missing, it creates `{ "name": "", "measured": { ... } }`.
 - **Survey stills:** `src/generated/survey.json` holds the survey camera views written by `tools/mkviews.py` (for
   example `python -I tools/mkviews.py uvpano <U,V>` for 8 views), not image files. Produce the stills before launching

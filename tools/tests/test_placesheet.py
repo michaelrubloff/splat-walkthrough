@@ -579,6 +579,38 @@ class PlaceSheetTests(unittest.TestCase):
         self.assertAlmostEqual(float(found.group(1)), level, delta=0.05 * level)
         self.assertTrue(0.8 <= float(found.group(2)) <= 1.4, found.group(0))
 
+    def test_whites_list_local_whites_under_different_light_with_their_clipping(self):
+        rng = np.random.default_rng(23)
+        n_floor, n_patch = 16000, 1500
+        floor = np.column_stack([rng.uniform(-8.0, 8.0, n_floor), np.zeros(n_floor), rng.uniform(-2.0, 2.0, n_floor)])
+        # Shade on the left (0.2), sun on the right (0.45).
+        floor_rgb = np.repeat(np.where(floor[:, 0] < 0.0, 0.2, 0.45)[:, None], 3, axis=1)
+        shade = np.column_stack([rng.uniform(-5.5, -4.5, n_patch), np.zeros(n_patch), rng.uniform(-0.5, 0.5, n_patch)])
+        sun = np.column_stack([rng.uniform(4.5, 5.5, n_patch), np.zeros(n_patch), rng.uniform(-0.5, 0.5, n_patch)])
+        rgb = np.vstack([floor_rgb, np.full((n_patch, 3), 0.5), np.full((n_patch, 3), 1.0)])
+        rgb = np.clip(rgb + rng.normal(0.0, 0.005, rgb.shape), 0.0, 1.0)
+        xyz = np.vstack([floor, shade, sun]).astype(np.float32)
+        rots = quats_from_y(np.tile([0.0, 1.0, 0.0], (len(xyz), 1)) * rng.choice([-1.0, 1.0], len(xyz))[:, None])
+        scales = np.tile(np.array([-1.0, -4.0, -1.0], dtype=np.float32), (len(xyz), 1))
+        write_ply(self.proj / "public/scene.ply", rgb, opacity=0.9, scales=scales, rots=rots, xyz=xyz)
+        self.write_scene()
+
+        measured = self.run_placesheet()["measured"]
+        whites = sorted(measured["whites"], key=lambda w: w["at"][0])
+        self.assertEqual(len(whites), 2, whites)
+        shaded, sunlit = whites
+        self.assertEqual([shaded["clipped"], sunlit["clipped"]], [False, True])
+        self.assertAlmostEqual(shaded["level"], 0.5, delta=0.025)
+        self.assertGreaterEqual(sunlit["level"], 0.98)
+        for white, x in ((shaded, -5.0), (sunlit, 5.0)):
+            self.assertEqual(set(white), {"rgb", "level", "at", "normal", "area", "clipped"})
+            self.assertAlmostEqual(white["at"][0], x, delta=0.3)
+            self.assertAlmostEqual(white["normal"][1], 1.0, delta=0.02)
+            self.assertTrue(0.8 <= white["area"] <= 1.4, white)
+        # The plain floors are not whites; `white` stays the best patch, unclipped first.
+        self.assertEqual(measured["white"]["at"], shaded["at"])
+        self.assertIn("whites: 2 patches (1 clipped)", self.stdout)
+
     def test_white_null_without_a_flat_low_saturation_patch(self):
         rng = np.random.default_rng(9)
         cloud = rng.uniform(-1.0, 1.0, (3000, 3))
@@ -587,7 +619,8 @@ class PlaceSheetTests(unittest.TestCase):
         self.write_scene()
         measured = self.run_placesheet()["measured"]
         self.assertIsNone(measured["white"])
-        self.assertEqual(list(measured), ["palette", "brightness", "kelvin", "keyLight", "white"])
+        self.assertEqual(measured["whites"], [])
+        self.assertEqual(list(measured), ["palette", "brightness", "kelvin", "keyLight", "white", "whites"])
 
     def test_place_flag_selects_named_place(self):
         write_ply(self.proj / "public/first.ply", np.tile([0.2, 0.2, 0.2], (200, 1)), opacity=0.9)

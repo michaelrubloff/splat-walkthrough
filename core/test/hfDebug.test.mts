@@ -18,3 +18,16 @@ test("HyperFrames --debug options keep numbers and flags and take JSON values", 
   assert.deepEqual(parseDebugOptions('pieceLight={"name":"a, b}","color":[1,0.5,0],"radius":2,"power":3}'),
     { pieceLight: { name: "a, b}", color: [1, 0.5, 0], radius: 2, power: 3 } });
 });
+
+test("a --debug value that looks like JSON but does not parse is reported, not dropped in silence", limit, async () => {
+  const { parseDebugOptions } = await import("../../adapters/hyperframes/scripts/debugOptions.ts");
+  const warnings: string[] = [];
+  // PowerShell 5.1 strips the double quotes from a native command's argument unless they are written \".
+  const options = parseDebugOptions("noDof=true,whitePlate={at:{u:1,v:2,y:0.1}}", w => warnings.push(w));
+  assert.equal(options.noDof, true);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /whitePlate is not valid JSON/);
+  assert.match(warnings[0], /PowerShell 5\.1/);
+  parseDebugOptions('maxSh=0,whitePlate={"at":{"u":1,"v":2,"y":0.1}},list=[1,2]', w => warnings.push(w));
+  assert.equal(warnings.length, 1);
+});

@@ -6,6 +6,7 @@ usage: python -I tools/placesheet.py [--place <name|index>]
 import argparse
 import json
 import os
+import re
 import sys
 
 import numpy as np
@@ -322,6 +323,10 @@ WHITE_MIN_AREA = 0.25     # square meters: smaller patches (fixtures, spots) are
 WHITE_CLIPPED = 0.98      # a patch whose median luminance or any channel of its median color reaches this is clipped
 WHITE_DOWN = -0.5         # a patch whose normal points further down than this (a ceiling light) is not the white
 WHITE_AREA_BIN = 0.1      # meters: the grid on which a patch's area is counted
+WHITE_CONTRAST = 1.3      # a local white's median is at least this times that of the scan within 3 m around it
+WHITE_LOCAL = 3.0         # meters: that neighborhood, and the least distance between two listed whites
+WHITE_MIN_AROUND = 200    # the fewest splats around a patch to judge its contrast (fewer: an isolated surface)
+WHITE_MAX = 48            # the most whites listed
 WHITE_SAMPLES = 1_000_000
 
 
@@ -394,8 +399,9 @@ def _join_cells(keys, cells, normal, center, median):
 
 
 def white_patches(pw, nw, col, lum, sat):
-    """Flat, low-saturation patches of the scan: per patch its splats' median luminance and median color, area, center
-    and normal (toward the side its splats face), best first: patches facing down or under 0.25 m2 left out, and
+    """Flat, low-saturation patches of the scan: per patch its splats' median luminance and median color, area, center,
+    normal (toward the side its splats face) and contrast (its median over that of every other splat within 3 m of its
+    center, NaN when there are fewer than 200), best first: patches facing down or under 0.25 m2 left out, and
     unclipped patches (median luminance and every channel of the median color below 0.98) before clipped ones, the
     brightest first."""
     cells = flat_cells(pw)
@@ -435,33 +441,59 @@ def white_patches(pw, nw, col, lum, sat):
         rgb = np.median(col[band], axis=0)
         patches.append({"median": mid, "rgb": rgb, "area": area, "at": pw[band].mean(axis=0), "normal": nrm,
                         "clipped": bool(mid >= WHITE_CLIPPED or rgb.max() >= WHITE_CLIPPED)})
+        patches[-1]["label"] = int(patch)
     usable = [p for p in patches if p["area"] >= WHITE_MIN_AREA and p["normal"][1] >= WHITE_DOWN]
+    splat_patch = label[inv]
+    for p in usable:
+        around = (np.sum((pw - p["at"]) ** 2, axis=1) <= WHITE_LOCAL ** 2) & (splat_patch != p["label"])
+        background = float(np.median(lum[around])) if int(around.sum()) >= WHITE_MIN_AROUND else float("nan")
+        p["contrast"] = p["median"] / background if background > 1e-6 else float("nan")
     return sorted(usable, key=lambda p: (p["clipped"], -p["median"], -p["area"]))
 
 
-def estimate_white(ply_path, rot_mat, scale=1.0, floor=0.0, min_op=MIN_OPACITY):
-    """The scan's whites, or (None, None). The white is the brightest flat, low-saturation patch of at least 0.25 m2
-    that does not face down and is not clipped (median luminance and every channel of its median color below 0.98; a
-    clipped one only when there is no other).
+def local_whites(patches):
+    """The patches that stand out as white against the scan around them (contrast at least 1.3),
+    spread over the scan: larger and unclipped first, none within 3 m of one already listed, at most 48."""
+    chosen = []
+    for p in sorted((p for p in patches if p["contrast"] >= WHITE_CONTRAST),
+                    key=lambda p: (p["clipped"], -p["area"], -p["median"])):
+        if all(float(np.linalg.norm(p["at"] - q["at"])) >= WHITE_LOCAL for q in chosen):
+            chosen.append(p)
+            if len(chosen) == WHITE_MAX:
+                break
+    return chosen
+
+
+def _sheet_white(p):
+    rgb = [round(float(c), 4) for c in p["rgb"]]
+    return {"rgb": rgb, "level": round(float(np.asarray(rgb) @ LUMA_WEIGHTS), 4), "at": _round_vec(p["at"]),
+            "normal": _round_vec(p["normal"])}
+
+
+def estimate_whites(ply_path, rot_mat, scale=1.0, floor=0.0, min_op=MIN_OPACITY):
+    """The scan's whites: (white, whites, report), or (None, [], None).
+    `white` is the brightest flat, low-saturation patch of at least 0.25 m2 that does not face down and is not clipped
+    (median luminance and every channel of its median color below 0.98; a clipped one only when there is no other).
     `rgb` is its splats' median color as the renderer draws them (stored colors), `level` that color's Rec. 709
     luminance, `at` its center and `normal` its plane's normal toward the side its splats face, in the world (meters,
-    floor at 0). The second value is the patch's area and median luminance, for the report."""
+    floor at 0). `whites` lists the local whites (local_whites), each with its `area` and whether it is `clipped`
+    (a sunlit stripe can be). `report` is the white's patch area and median luminance."""
     if not os.path.exists(ply_path):
-        return None, None
+        return None, [], None
     off, props, count = scene.read_ply_header(ply_path)
     if count == 0:
-        return None, None
+        return None, [], None
     prop_idx = {p: i for i, p in enumerate(props)}
     needed = ("x", "y", "z", "opacity", "f_dc_0", "f_dc_1", "f_dc_2", "scale_0", "scale_1", "scale_2",
               "rot_0", "rot_1", "rot_2", "rot_3")
     if not all(k in prop_idx for k in needed):
-        return None, None
+        return None, [], None
 
     d = np.memmap(ply_path, dtype=np.float32, mode="r", offset=off, shape=(count, len(props)))
     logit_min = float(np.log(min_op / (1.0 - min_op)))
     rows = np.flatnonzero(d[:, prop_idx["opacity"]] > logit_min)
     if len(rows) == 0:
-        return None, None
+        return None, [], None
     if len(rows) > WHITE_SAMPLES:
         rows = rows[::max(1, len(rows) // WHITE_SAMPLES)]
 
@@ -478,13 +510,14 @@ def estimate_white(ply_path, rot_mat, scale=1.0, floor=0.0, min_op=MIN_OPACITY):
 
     patches = white_patches(pw, nw, col, lum, sat)
     if not patches:
-        return None, None
+        return None, [], None
     best = patches[0]
-    rgb = [round(float(c), 4) for c in best["rgb"]]
-    white = {"level": round(float(np.asarray(rgb) @ LUMA_WEIGHTS), 4), "rgb": rgb,
-             "at": _round_vec(best["at"]), "normal": _round_vec(best["normal"])}
-    return white, {"area": round(float(best["area"]), 2), "median": round(best["median"], 4),
-                   "clipped": best["clipped"]}
+    sheet = _sheet_white(best)
+    white = {"level": sheet["level"], "rgb": sheet["rgb"], "at": sheet["at"], "normal": sheet["normal"]}
+    whites = [{**_sheet_white(p), "area": round(float(p["area"]), 2), "clipped": p["clipped"]}
+              for p in local_whites(patches)]
+    return white, whites, {"area": round(float(best["area"]), 2), "median": round(best["median"], 4),
+                           "clipped": best["clipped"]}
 
 
 def measure_place():
@@ -500,14 +533,15 @@ def measure_place():
     if not os.path.exists(ply_path):
         ply_path = os.path.join(scene.ROOT, ply_path)
 
-    white, patch = estimate_white(ply_path, scene.rotation(), float(scene.CFG.get("scale", 1.0)),
-                                  float(scene.CFG.get("floor", 0.0)))
+    white, whites, patch = estimate_whites(ply_path, scene.rotation(), float(scene.CFG.get("scale", 1.0)),
+                                           float(scene.CFG.get("floor", 0.0)))
     return {
         "palette": estimate_palette(col, op),
         "brightness": estimate_brightness(col, op),
         "kelvin": estimate_kelvin(col, op),
         "keyLight": estimate_key_light(ply_path, scene.rotation()),
         "white": white,
+        "whites": whites,
     }, patch
 
 
@@ -522,9 +556,11 @@ def write_place_json(measured):
         data = {"name": ""}
     data["measured"] = measured
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    # Arrays of numbers on one line each, so a sheet with 48 whites stays readable.
+    text = re.sub(r"\[\s+(-?[\d.eE+-]+(?:,\s+-?[\d.eE+-]+)*)\s+\]",
+                  lambda m: "[" + re.sub(r",\s+", ", ", m.group(1)) + "]", json.dumps(data, indent=2))
     with open(path, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(data, f, indent=2)
-        f.write("\n")
+        f.write(text + "\n")
     return path
 
 
@@ -542,8 +578,10 @@ def main():
                   f"at {white['at']} facing {white['normal']}")
     else:
         whites = "white none (no flat, low-saturation patch of 0.25 m2: fitted pieces keep the uncalibrated light)"
+    clipped_whites = sum(1 for w in measured["whites"] if w["clipped"])
     print(f"wrote {rel}: brightness {measured['brightness']:.3f}, kelvin {measured['kelvin']} K, "
-          f"keyLight {measured['keyLight']}, palette {' '.join(measured['palette'])}, {whites}")
+          f"keyLight {measured['keyLight']}, palette {' '.join(measured['palette'])}, {whites}; "
+          f"whites: {len(measured['whites'])} patches ({clipped_whites} clipped) for local calibration")
 
 
 if __name__ == "__main__":

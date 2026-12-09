@@ -18,7 +18,14 @@ export type PlaceSheet = {
     white?: {
       level: number; at: [number, number, number]; normal: [number, number, number]; rgb?: [number, number, number];
     } | null;
+    /** Local whites spread over the scan (no two within 3 m), to calibrate each piece near it. Absent: older sheet. */
+    whites?: LocalWhite[];
   } | null;
+};
+
+export type LocalWhite = {
+  rgb: [number, number, number]; level: number; at: [number, number, number]; normal: [number, number, number];
+  area: number; clipped: boolean;
 };
 
 export const NEUTRAL_LIGHT = { brightness: 0.5, kelvin: 5600, keyLight: null };
@@ -57,6 +64,15 @@ export function readPlace(raw: unknown): PlaceSheet {
   if (!finite(kelvin)) invalid("measured.kelvin");
   if (keyLight !== null && !direction(keyLight)) invalid("measured.keyLight");
   place.measured = { palette, brightness, kelvin, keyLight };
+  const { whites } = raw.measured;
+  if (whites !== undefined) {
+    if (!Array.isArray(whites)) invalid("measured.whites");
+    place.measured.whites = whites.map(w => {
+      if (!isRecord(w) || !direction(w.rgb) || !finite(w.level) || !direction(w.at) || !direction(w.normal)
+        || !finite(w.area) || typeof w.clipped !== "boolean") invalid("measured.whites");
+      return { rgb: w.rgb, level: w.level, at: w.at, normal: w.normal, area: w.area, clipped: w.clipped };
+    });
+  }
   if (white === null) place.measured.white = null;
   else if (white !== undefined) {
     if (!isRecord(white) || !finite(white.level) || !direction(white.at) || !direction(white.normal)) {
