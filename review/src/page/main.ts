@@ -61,6 +61,7 @@ import {
 import {
   createInspector,
   cueWith,
+  deleteOps,
   describeChange,
   fieldOps,
   fixWakeOps,
@@ -1930,7 +1931,7 @@ const reselectAfterFilmChange = (nextFilm: FilmDoc): void => {
   showInspector(found);
 };
 
-/** Hands a refused change to the agent as a draft carrying the user's words (§6.3). */
+/** Hands a refused change to the agent as a draft carrying the user's words (spec section 6.3). */
 const sendChangeToAgent = async (text: string, seg: Segment): Promise<void> => {
   const ready = requireReady();
   const fps = ready.film.timeline.fps > 0 ? ready.film.timeline.fps : 30;
@@ -2009,7 +2010,7 @@ const retimeBlock = async (seg: Segment, edge: "move" | "start" | "end", t: numb
   const label = edge === "end" ? "Change the end of" : "Move";
   if (seg.wake && seg.ref && edge !== "end") {
     if (!window.confirm(WAKE_QUESTION)) return;
-    ops = fixWakeOps(seg, t);
+    ops = fixWakeOps(seg, t, edge);
   } else {
     ops = retimeOps(seg, stops, edge, t);
   }
@@ -2036,8 +2037,16 @@ const deleteBlock = async (seg: Segment): Promise<void> => {
     showInspector(null);
     return;
   }
-  if (!seg.ref) return;
-  const ok = await writeFilm(seg, [{ op: "delete", ref: seg.ref }], describeChange(seg, { remove: true }));
+  const ops = deleteOps(seg);
+  if (!ops) {
+    inspector.setStatus(
+      "The writer cannot remove one of a graphic's own effects. Send it to the agent instead.",
+      "error",
+      describeChange(seg, { remove: true }),
+    );
+    return;
+  }
+  const ok = await writeFilm(seg, ops, describeChange(seg, { remove: true }));
   if (ok) {
     timeline.setSelected(null);
     showInspector(null);

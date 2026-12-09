@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { buildFilm } from "../src/film.mts";
 import type { FilmDoc, Segment } from "../src/film-types.ts";
 import { libraryForFilm } from "../src/library.mts";
-import { fieldsFor, fieldOps, fixWakeOps, describeChange, runEdits, KNOWN_THEMES, type Field, type Versions } from "../src/page/inspectorView.ts";
+import { fieldsFor, fieldOps, fixWakeOps, deleteOps, describeChange, runEdits, KNOWN_THEMES, type Field, type Versions } from "../src/page/inspectorView.ts";
 import { ApiV1Error } from "../src/page/apiV1.ts";
 import type { EditOp } from "../src/filmEdit-types.ts";
 import type { Request } from "../src/requests.mts";
@@ -198,4 +198,23 @@ test("a wake graphic fixed to a time is an unset wake then a set t0; the words f
   assert.equal(describeChange(seg, { remove: true }), 'Delete "Panel label" at 3 s.');
   const f: Field = { path: ["speed"], label: "speed", kind: "number", value: 4, live: false };
   assert.equal(describeChange(seg, { field: f, value: 6 }), 'Change speed of "Panel label" at 3 s to 6.');
+});
+
+test("a moved wake graphic keeps its length: until moves with t0", () => {
+  const g = { list: "GFX", index: 2, name: "Panel label" } as const;
+  const seg: Segment = { t0: 3, t1: 8, label: "Panel label", ref: g, wake: true, endAt: 8 };
+  assert.deepEqual(fixWakeOps(seg, 5, "move"), [
+    { op: "unset", ref: g, path: ["wake"] },
+    { op: "set", ref: g, path: ["t0"], value: 5 },
+    { op: "set", ref: g, path: ["until"], value: 10 },
+  ]);
+  assert.equal(fixWakeOps(seg, 5, "start").length, 2);
+  assert.equal(fixWakeOps({ ...seg, endAt: undefined }, 5, "move").length, 2);
+});
+
+test("deleting a companion effect is never a delete of its graphic", () => {
+  const g = { list: "GFX", index: 0, name: "Sign" } as const;
+  assert.equal(deleteOps({ t0: 3, t1: 6, label: "ripple", ref: g, fxIndex: 0 }), null);
+  assert.deepEqual(deleteOps({ t0: 2, t1: 9, label: "Sign", ref: g }), [{ op: "delete", ref: g }]);
+  assert.equal(deleteOps({ t0: 0, t1: 1, label: "stop 0" }), null);
 });

@@ -188,13 +188,21 @@ export const describeChange = (
 export const WAKE_QUESTION = "Fix it to this time instead of waking?";
 
 /** The ops a drag of a `wake` graphic sends once the user says yes: stop waking, then set the time. */
-export const fixWakeOps = (seg: Segment, newT: number): EditOp[] =>
-  seg.ref
-    ? [
-        { op: "unset", ref: seg.ref, path: ["wake"] },
-        { op: "set", ref: seg.ref, path: ["t0"], value: Math.round(newT * 1000) / 1000 },
-      ]
-    : [];
+export const fixWakeOps = (seg: Segment, newT: number, edge: "move" | "start" | "end" = "start"): EditOp[] => {
+  if (!seg.ref) return [];
+  const ms = (x: number): number => Math.round(x * 1000) / 1000;
+  const ops: EditOp[] = [
+    { op: "unset", ref: seg.ref, path: ["wake"] },
+    { op: "set", ref: seg.ref, path: ["t0"], value: ms(newT) },
+  ];
+  // a moved block keeps its length: `until` moves with t0
+  if (edge === "move" && seg.endAt !== undefined) ops.push({ op: "set", ref: seg.ref, path: ["until"], value: ms(seg.endAt + (newT - seg.t0)) });
+  return ops;
+};
+
+/** The ops that delete block `seg`, or null when the writer cannot (a graphic's companion effect shares its graphic's ref: a delete would remove the whole graphic). */
+export const deleteOps = (seg: Segment): EditOp[] | null =>
+  seg.ref && seg.fxIndex === undefined ? [{ op: "delete", ref: seg.ref }] : null;
 
 export type Versions = Record<FilmFile, string>;
 export type EditOutcome =
