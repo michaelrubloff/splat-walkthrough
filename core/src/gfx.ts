@@ -18,6 +18,7 @@ import {
   dimensionPlate,
   dimensionState,
   labelState,
+  paintGroundAt,
   routeDefaults,
   routeGround,
   routeUV,
@@ -45,6 +46,7 @@ import { grain, matched, plate, soften, stipple, wear } from "./gfxLook.ts";
 import { makeTicker } from "./gfxTicker.ts";
 import { createRouteMaterial, makeRoute } from "./kinds/route.ts";
 import { makeArrow } from "./kinds/arrow.ts";
+import { makePaint } from "./kinds/paint.ts";
 
 export { createRouteMaterial };
 
@@ -539,9 +541,11 @@ export type Gfx = { update: (t: number) => void; setVisible: (v: boolean) => voi
 
 const build = (x: Ctx, it: GfxItem, walk?: typeof import("./motion.ts")): Built =>
   it.kind === "arrow" ? makeArrow(x, it, walk!) :
+  it.kind === "paint" ? makePaint(x, it) :
   it.kind === "ticker" ? makeTicker(x.e, it, matched(1, x.cfg.light), x.fitted, x.deadBulbSeed) : it.kind === "sign" ? makeSign(x, it) : it.kind === "label" ? makeLabel(x, it) : it.kind === "dimension" ? makeDimension(x, it) : it.kind === "title" ? makeTitle(x, it) : makeRoute(x, it);
 
 function settledCenter(it: GfxItem): V3 {
+  if (it.kind === "paint") return world(it.at.u, it.at.v, paintGroundAt(it.ground, it.at.u, it.at.v).y);
   if (it.kind === "ticker") return tickerFrame(it).center;
   if (it.kind === "route") {
     const r = routeDefaults(it);
@@ -595,6 +599,7 @@ const loadFont = async (alias: string, family: string, weight: number) => {
  */
 export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   for (const it of cfg.items) {
+    if (it.kind === "paint" && !e.fit) throw new Error(`graphic "${it.name}" (paint) requires fitting`);
     if (it.wake) throw new Error(`graphic "${it.name}": unresolved wake (call resolveGfx before buildGfx)`);
     if (it.kind === "arrow" && (!e.fit || e.gpu.backend !== "webgpu")) throw new Error(`graphic "${it.name}" (arrow) requires scan fitting`);
   }

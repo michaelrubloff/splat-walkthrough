@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type { Engine } from "../src/phone.ts";
-import type { ArrowItem, RouteItem, TickerItem } from "../src/gfxPlan.ts";
+import type { ArrowItem, PaintItem, RouteItem, TickerItem } from "../src/gfxPlan.ts";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 const coreSrcUrl = new URL("../src/", import.meta.url).href;
@@ -815,4 +815,167 @@ test("buildGfx builds all four route designs, enforces fitting rules, and compil
     /no design "unknownDesign" for route; try: ribbon, chevronLane, lightPath, paintedLane/,
   );
   for (const target of e2.probeTargets ?? []) target.dispose();
+});
+
+const paintHeight = (u: number, v: number) => 0.19 + 0.04 * u - 0.12 * v - 0.02 * u * v;
+const samplePaint = (): PaintItem => {
+  const ns = 31, nd = 41, step = 0.1;
+  const hTop = Array.from({ length: ns * nd }, (_, k) =>
+    paintHeight(2 - Math.floor(k / ns) * step, -1.5 + (k % ns) * step));
+  return {
+    kind: "paint", name: "crossing", t0: 0.5, at: { u: 0, v: 0 }, along: { u: 1, v: 0 },
+    glyphs: ["right"], cap: 1.6,
+    ground: {
+      name: "crossing", place: "first", from: [0, -1], to: [0, 1], origin: [2, -1.5],
+      along: [0, 1], across: [-1, 0], step, ns, nd, hTop, hMed: hTop.map(y => y - 0.08),
+      sun: hTop.map(y => y + 0.3), light: hTop.flatMap(y => [1.1 - y, 0.7 + y, 0.8]),
+      holes: [{ u: 0.018, v: 0.011, r: 0.094, source: "given" }], note: "synthetic camber",
+    },
+  };
+};
+
+test("paint state returns the same pour on a backward seek", { timeout: 10_000 }, async () => {
+  const { paintState } = await import("../src/gfxPlan.ts");
+  const it = samplePaint();
+  const fresh = paintState(2, it);
+  assert.ok(fresh > 0 && fresh < 1);
+  assert.equal(paintState(4, it), 1);
+  assert.equal(paintState(2, it), fresh);
+  assert.equal(paintState(-1, it), 0);
+});
+
+test("every paint vertex sits within 1 cm above the rotated measured grid and carries its light", { timeout: 10_000 }, async () => {
+  const { buildPaintGeometry } = await import("../src/kinds/paint.ts");
+  for (const design of ["thermoplastic", "sprayStencil", "lightStrip", "chalk"]) {
+    const geometry = buildPaintGeometry({ ...samplePaint(), design }, "");
+    const p = geometry.getAttribute("position"), light = geometry.getAttribute("paintLight"), sun = geometry.getAttribute("paintSun");
+    assert.ok(p.count > 20);
+    for (let i = 0; i < p.count; ++i) {
+      const h = paintHeight(p.getX(i), p.getZ(i)), lift = p.getY(i) - h;
+      assert.ok(lift > 0 && lift <= 0.01, `${design} lift ${lift}`);
+      assert.ok(Math.abs(light.getX(i) - (1.1 - h)) < 1e-6 && Math.abs(light.getY(i) - (0.7 + h)) < 1e-6);
+      assert.ok(Math.abs(sun.getX(i) - (h + 0.3)) < 1e-6);
+    }
+  }
+});
+
+test("paint triangles clear the entire measured hole, including edges and enclosed disks", { timeout: 10_000 }, async () => {
+  const { buildPaintGeometry } = await import("../src/kinds/paint.ts");
+  const it = samplePaint();
+  it.ground.holes = [...it.ground.holes, { u: -0.16, v: 0.034, r: 0.003, source: "given" }];
+  const geometry = buildPaintGeometry(it, "");
+  const p = geometry.getAttribute("position"), index = geometry.index;
+  for (const { u, v, r } of it.ground.holes) {
+    let nearest = Infinity;
+    for (let i = 0; i < (index?.count ?? p.count); i += 3) {
+      const tri = [0, 1, 2].map(k => {
+        const j = index?.getX(i + k) ?? i + k;
+        return [p.getX(j) - u, p.getZ(j) - v];
+      });
+      const sides = tri.map(([x, z], k) => {
+        const [x1, z1] = tri[(k + 1) % 3];
+        const dx = x1 - x, dz = z1 - z;
+        const t = Math.max(0, Math.min(1, -(x * dx + z * dz) / (dx * dx + dz * dz)));
+        nearest = Math.min(nearest, Math.hypot(x + t * dx, z + t * dz));
+        return dx * z - dz * x;
+      });
+      assert.ok(!sides.every(s => s > 0) && !sides.every(s => s < 0), "triangle contains the cover center");
+    }
+    assert.ok(nearest >= r - 1e-6 && nearest < r + 0.003, `rim clearance ${nearest - r}`);
+  }
+});
+
+test("fitted paint builds four distinct shaders and its floor light follows visibility and seeks", { timeout: 15_000 }, async t => {
+  const previous = globalThis.document;
+  Object.assign(globalThis, { document: { fonts: [
+    { family: "Gfx Head", status: "loaded" }, { family: "Gfx Body", status: "loaded" },
+  ] } });
+  t.after(() => { globalThis.document = previous; });
+  const { renderer } = shaderHarness("WGSL");
+  renderer.render = () => {};
+  renderer.clear = () => {};
+  renderer.getContext = () => ({ finish() {} }) as WebGL2RenderingContext;
+  const e = { renderer, scene: new THREE.Scene(), splats: Object.assign(new THREE.Object3D(), { collection: SplatCollection.EMPTY }),
+    refCam: new THREE.PerspectiveCamera(), layers: [[]], gpu: { backend: "webgpu" },
+    fit: { depth: new THREE.Texture() }, dof: { apertureTan: { value: 0 } }, clear: 0 } as unknown as Engine;
+  const designs = designsOf("paint");
+  assert.equal(designOf(samplePaint()).id, "thermoplastic");
+  assert.deepEqual(designs.map(d => d.id), ["thermoplastic", "sprayStencil", "lightStrip", "chalk"]);
+  const cfg = {
+    items: designs.map(({ id }): PaintItem => ({ ...samplePaint(), name: id, design: id, until: 5,
+      glyphs: ["left", "right", "straight", "uturn"], treat: ["deadBulbs"], seed: 51 })),
+    fit: false, light: { exposure: 1, wb: [1, 1, 1] as const }, textured: true,
+    fonts: { head: "Arial", headWeight: 800, body: "Arial", bodyWeight: 500 },
+    colors: { plate: "#20242a", accent: "#f0c149", ink: "#f2efe8", inkDim: "#b8bec6" },
+  };
+  await assert.rejects(buildGfx({ ...e, fit: undefined }, cfg), /thermoplastic.*paint.*fitting/);
+  const gfx = await buildGfx(e, cfg);
+  assert.equal(e.probeTargets?.size, 4);
+  assert.equal(e.pieceLights?.slots.length, 1);
+  const shaders = new Set<string>();
+  for (const obj of gfx.objects) {
+    const mesh = obj as InstanceType<typeof THREE.Mesh>;
+    assert.ok(!Array.isArray(mesh.material) && fitSurfaces.has(mesh.material));
+    assert.equal(mesh.material.depthWrite, true);
+    for (const language of ["WGSL", "GLSL"] as const) {
+      const { fragmentShader } = buildShaders(language, mesh);
+      assert.match(fragmentShader, /vRoadLight/);
+      assert.match(fragmentShader, /texture_cube<|uniform\s+samplerCube\s/);
+      assert.match(fragmentShader, /discard/);
+      assert.doesNotMatch(fragmentShader, /undefined|NaN/);
+      shaders.add(fragmentShader);
+    }
+  }
+  assert.equal(shaders.size, 8);
+  const radiance = () => e.pieceLights!.slots[0].radiance.value.length();
+  gfx.update(3);
+  const lit = radiance();
+  assert.ok(lit > 0);
+  for (const t of [0, 5]) { gfx.update(t); assert.equal(radiance(), 0); }
+  gfx.update(3);
+  assert.equal(radiance(), lit);
+  gfx.setVisible(false);
+  gfx.update(3);
+  assert.equal(radiance(), 0);
+  gfx.setVisible(true);
+  gfx.update(3);
+  assert.equal(radiance(), lit);
+  for (const target of e.probeTargets!) target.dispose();
+});
+
+test("paint meshes the film font's ink and leaves its counters open in the reading frame", { timeout: 10_000 }, async t => {
+  const { buildPaintGeometry } = await import("../src/kinds/paint.ts");
+  const { faceOf } = await import("../src/gfxPlan.ts");
+  const it: PaintItem = { ...samplePaint(), lines: ["O"], glyphs: [], along: { u: 0, v: 3 } };
+  it.ground = { ...it.ground, holes: [] };
+  const previous = globalThis.document, draws: string[] = [];
+  // Supply a deterministic O outline at the Canvas boundary; everything from its coverage to the final mesh is real.
+  const ctx = {
+    font: "", setTransform() {},
+    measureText: () => ({ actualBoundingBoxAscent: 160, actualBoundingBoxDescent: 0, actualBoundingBoxLeft: 0, actualBoundingBoxRight: 134 }),
+    fillText(line: string) { draws.push(this.font + "/" + line); },
+    getImageData(_x: number, _y: number, w: number, h: number) {
+      const data = new Uint8ClampedArray(4 * w * h);
+      for (let j = 0; j < h; ++j) for (let i = 0; i < w; ++i) {
+        const radius = Math.hypot((i + 0.5 - w / 2) / (w / 2 - 5), (j + 0.5 - h / 2) / (h / 2 - 5));
+        data[(j * w + i) * 4 + 3] = radius >= 0.54 && radius <= 1 ? 255 : 0;
+      }
+      return { data };
+    },
+  };
+  Object.assign(globalThis, { document: { createElement: () => ({ getContext: () => ctx }) } });
+  t.after(() => { globalThis.document = previous; });
+  const geometry = buildPaintGeometry(it, '800 $px "Gfx Head"');
+  assert.deepEqual(draws, ['800 160px "Gfx Head"/O']);
+  const p = geometry.getAttribute("position"), uv = geometry.getAttribute("paintCoord"), n = geometry.getAttribute("normal");
+  assert.ok(p.count > 100);
+  const { center, corners, capM } = faceOf(it);
+  assert.deepEqual(center, [0, paintHeight(0, 0), 0]);
+  assert.equal(capM, it.cap);
+  assert.ok(corners[1][2] > corners[0][2], "line reads along +v");
+  for (let i = 0; i < uv.count; ++i) {
+    assert.ok(Math.hypot(uv.getX(i), uv.getY(i)) > 0.33, "open counter");
+    assert.ok(Math.abs(uv.getX(i) - p.getZ(i)) < 1e-6 && Math.abs(uv.getY(i) + p.getX(i)) < 1e-6);
+    assert.ok(n.getY(i) > 0, "stroke faces up");
+  }
 });

@@ -10,6 +10,7 @@
  */
 import {
   faceOf,
+  paintGroundAt,
   routeDefaults,
   routeGround,
   routeUV,
@@ -17,6 +18,7 @@ import {
   type CompanionFx,
   type GfxConfig,
   type GfxItem,
+  type PaintItem,
   type V3,
 } from "./gfxPlan.ts";
 import type { FxCue } from "./room.ts";
@@ -59,7 +61,9 @@ export function registerMoments<T = GfxItem>(kind: string, moments: Moments<T>):
   momentsRegistry.set(kind, { ...(moments as Moments<GfxItem>) });
 }
 
-const KNOWN_FACE_KINDS = new Set(["sign", "label", "dimension", "title", "route", "ticker"]);
+registerMoments<PaintItem>("paint", { riseAt: it => it.t0 });
+
+const KNOWN_FACE_KINDS = new Set(["sign", "label", "dimension", "title", "route", "ticker", "paint"]);
 
 const mid = (a: V3, b: V3): V3 => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
 const lerp3 = (a: V3, b: V3, k: number): V3 => [
@@ -103,6 +107,7 @@ export const projectPoint = (
 
 /** The item's anchor on the ground as [u, v, y] in the first place's room frame (matching EFFECTS cues). */
 export const anchorRoom = (it: GfxItem): V3 => {
+  if (it.kind === "paint") return [it.at.u, it.at.v, paintGroundAt(it.ground, it.at.u, it.at.v).y];
   if (it.kind === "route") {
     const R = routeDefaults(it);
     if (R.len <= 0) return [it.from.u, it.from.v, it.h[0] ?? 0];

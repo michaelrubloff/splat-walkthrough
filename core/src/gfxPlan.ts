@@ -113,7 +113,27 @@ export type ArrowItem = Base & {
   drop?: number;
   bob?: number;
 };
-export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem | ArrowItem;
+/** Parsed roadsurface.py output. JSON module imports infer arrays and strings for pairs and detector labels. */
+export type PaintGround = {
+  name: string; place: string; note: string;
+  from: readonly number[]; to: readonly number[];
+  origin: readonly number[]; along: readonly number[]; across: readonly number[];
+  step: number; ns: number; nd: number;
+  hTop: readonly number[]; hMed: readonly number[]; light: readonly number[]; sun: readonly number[];
+  holes: readonly { u: number; v: number; r: number; source: string; // "given" or "detected"
+    cue?: string; score?: number; fit?: number }[]; // detected only: "rim" or "dark", cue strength and circle fit
+};
+export type PaintItem = Base & {
+  kind: "paint";
+  at: UV; // center of the inscription
+  along: UV; // left-to-right reading and pour direction in the room frame
+  ground: PaintGround;
+  lines?: string[];
+  glyphs?: ("left" | "right" | "straight" | "uturn")[];
+  cap?: number; // capital height in meters (default 1.6)
+  pour?: number; // seconds to reach the far end (default 3.6)
+};
+export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem | ArrowItem | PaintItem;
 
 export type GfxConfig = {
   items: GfxItem[];
@@ -158,6 +178,9 @@ export const world = (u: number, v: number, y: number): V3 => {
 };
 
 // ---- the state of each kind, s = seconds since its t0 ----
+export const paintState = (s: number, it: PaintItem) =>
+  (it.pour ?? 3.6) > 0 ? clamp01(s / (it.pour ?? 3.6)) : Number(s >= 0);
+
 export const signState = (s: number, letters: number) => ({
   rods: easeInOutCubic(ramp(s, 0, 0.5)), // the rods come down from the structure
   angle: (Math.PI / 2) * (1 - easeOutBack(ramp(s, 0.5, 1.4), 1.9)), // the plate swings down from flat
@@ -280,6 +303,7 @@ export const arrowDefaults = (it: ArrowItem) => ({ size: it.size ?? 1.2, drop: i
 /** Seconds after t0 at which the item has finished drawing itself. */
 export const settled = (it: GfxItem): number =>
   it.kind === "arrow" ? arrowDefaults(it).drop :
+  it.kind === "paint" ? (it.pour ?? 3.6) :
   it.kind === "ticker" ? 1.5 : it.kind === "sign" ? 2.3 : it.kind === "label" ? 1.5 : it.kind === "dimension" ? (it.feet ? 2.45 : 2.1) : it.kind === "title" ? titleSpan(it, it.lines.length - 1)[1] : routeSettled(it);
 
 // ---- geometry the reports and the builder share ----
@@ -325,12 +349,57 @@ export const titleSize = (it: TitleItem) => {
   const gap = it.gap ?? it.cap * 0.38;
   return { w: n * it.cap * 0.82, h: it.lines.length * it.cap + (it.lines.length - 1) * gap };
 };
+
+/** Sample the upper surface and both lighting fields with the same projected, clamped bilinear weights. */
+export function paintGroundAt(g: PaintGround, u: number, v: number) {
+  const du = u - g.origin[0], dv = v - g.origin[1];
+  const coord = (axis: readonly number[], n: number) =>
+    Math.max(0, Math.min(n - 1, (du * axis[0] + dv * axis[1]) / g.step));
+  const s = coord(g.along, g.ns), d = coord(g.across, g.nd);
+  const i = Math.min(Math.floor(s), g.ns - 2), j = Math.min(Math.floor(d), g.nd - 2);
+  const a = s - i, b = d - j, k = j * g.ns + i;
+  const sample = (values: readonly number[], stride = 1, c = 0) =>
+    (1 - b) * ((1 - a) * values[stride * k + c] + a * values[stride * (k + 1) + c])
+    + b * ((1 - a) * values[stride * (k + g.ns) + c] + a * values[stride * (k + g.ns + 1) + c]);
+  return { y: sample(g.hTop), light: [sample(g.light, 3, 0), sample(g.light, 3, 1), sample(g.light, 3, 2)],
+    sun: sample(g.sun) };
+}
+
+export const paintLineWidth = (line: string, cap: number) => [...line].length * cap * 0.84;
+/** Artwork coordinates are meters right and down the page, so lettering reads from above in either room handedness. */
+export function paintLayout(it: PaintItem) {
+  const cap = it.cap ?? 1.6, len = Math.hypot(it.along.u, it.along.v);
+  if (!(Number.isFinite(cap) && cap > 0 && Number.isFinite(len) && len > 0 && Number.isFinite(it.pour ?? 3.6) && (it.pour ?? 3.6) >= 0)) {
+    throw new Error(`paint "${it.name}" needs a positive cap, a direction and a nonnegative pour`);
+  }
+  const u = it.along.u / len, v = it.along.v / len;
+  const o = roomToWorld(0, 0), a = roomToWorld(1, 0), n = roomToWorld(0, 1);
+  const hand = Math.sign((a[0] - o[0]) * (n[1] - o[1]) - (a[1] - o[1]) * (n[0] - o[0]));
+  const room = (x: number, y: number): [number, number] =>
+    [it.at.u + u * x - hand * v * y, it.at.v + v * x + hand * u * y];
+  const lines = it.lines ?? [], glyphs = it.glyphs ?? [];
+  const rows = lines.length + Number(glyphs.length > 0);
+  if (!lines.some(line => line.trim()) && !glyphs.length) throw new Error(`paint "${it.name}" needs lettering or glyphs`);
+  const pitch = cap * 1.45, height = cap + (rows - 1) * pitch;
+  const glyphPitch = cap * 1.25;
+  const width = Math.max((glyphs.length - 1) * glyphPitch + cap, ...lines.map(line => paintLineWidth(line, cap)));
+  return { room, cap, width, height, pitch, glyphPitch };
+}
 /**
  * The item's face as the walker sees it: its four corners and center in the world (finished pose), the height in
  * meters of its main text's capitals (an estimate from the layout; the render logs the measured share as
  * gfx-metrics), and the point of the face where that text sits. A route has no face: its ends and middle.
  */
 export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center: V3; capM: number } => {
+  if (it.kind === "paint") {
+    const { room, width, height, cap } = paintLayout(it);
+    const point = (x: number, y: number) => {
+      const [u, v] = room(x, y);
+      return world(u, v, paintGroundAt(it.ground, u, v).y);
+    };
+    const w = width / 2, h = height / 2;
+    return { corners: [point(-w, -h), point(w, -h), point(-w, h), point(w, h)], center: point(0, 0), capM: cap };
+  }
   if (it.kind === "route") {
     const R = routeDefaults(it);
     const at = (s: number) => world(...routeUV(it, s), routeGround(it, s));
