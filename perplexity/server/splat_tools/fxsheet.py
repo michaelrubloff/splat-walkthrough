@@ -1,6 +1,8 @@
 """Translate an effects sheet to the engine's FxCue values in room coordinates."""
 import math
 
+from . import morphlab_menu as menu
+
 
 class Invalid(ValueError):
     pass
@@ -18,7 +20,8 @@ PRESETS = {
                [(2, .08, 2.5, 2.5), (3.2, .2, 2.1, 3.4), (4, .35, 1.8, 4)]),
 }
 LEVELS = ("light", "medium", "strong")
-UNDO = {"dissolve": "back", "night": "dawn", "snow": "melt"}
+DESCRIPTIONS = {**{k: v[0] for k, v in PRESETS.items()}, "pattern": "Bend or recolor the scan around a point."}
+UNDO = {"dissolve": "back", "night": "dawn", "snow": "melt", "pattern": "back"}
 
 
 def to_cues(sheet, survey, plan, walker_positions=None):
@@ -28,8 +31,8 @@ def to_cues(sheet, survey, plan, walker_positions=None):
     last = len(plan["stops"])
     cues = []
     for item in sheet["effects"]:
-        if not isinstance(item, dict) or item.get("kind") not in PRESETS:
-            raise Invalid("Choose an effect from " + ", ".join(PRESETS) + ".")
+        if not isinstance(item, dict) or item.get("kind") not in DESCRIPTIONS:
+            raise Invalid("Choose an effect from " + ", ".join(DESCRIPTIONS) + ".")
         kind = item["kind"]
         when = item.get("when")
         if not isinstance(when, dict):
@@ -46,11 +49,19 @@ def to_cues(sheet, survey, plan, walker_positions=None):
             raise Invalid("Choose walker or a survey subject: " + ", ".join(candidates) + ".")
         if level not in LEVELS:
             raise Invalid("Choose light, medium or strong.")
-        _, names, values = PRESETS[kind]
-        cue = dict(kind=kind, at={"a": ["arr", stop], "o": delay}, **dict(zip(names, values[LEVELS.index(level)])))
+        cue = dict(kind=kind, at={"a": ["arr", stop], "o": delay})
+        if kind == "pattern":
+            look = item.get("look")
+            if not isinstance(look, str) or look not in menu.PATTERNS:
+                raise Invalid("Choose a pattern look from " + ", ".join(menu.PATTERNS) + ".")
+            mode = menu.PATTERNS[look][0]
+            cue.update(mode=mode, ramp=menu.RAMP, settings=menu.settings(mode, level))
+        else:
+            _, names, values = PRESETS[kind]
+            cue.update(zip(names, values[LEVELS.index(level)]))
         if kind == "night":
             cue["stars"] = {"count": cue.pop("count"), "radius": 100}
-        if kind in ("dissolve", "ripple", "scan", "unroll"):
+        if kind in ("dissolve", "ripple", "scan", "unroll", "pattern"):
             if where == "walker":
                 if walker_positions is None:
                     raise Invalid("Export the walk timeline for the walker's position.")

@@ -8,7 +8,7 @@ import tempfile
 
 import numpy as np
 
-from . import config, jobs, proc, survey, walkplan, workspace
+from . import config, jobs, morphlab_menu as menu, proc, survey, walkplan, workspace
 from .app import tool
 from .background import start_action
 from .project_job import header
@@ -42,7 +42,7 @@ def geometry(near, far, approach, landing, name, open_at_stop, landing_length=1.
     return portal, route
 
 
-def landing_point(stage, room, frame, far):
+def landing_point(stage, room, frame, far, min_standoff=.32):
     """Centre of the largest clear circle with a walkable landing toward the subject."""
     with np.load(stage / "tools/out/clearance_1.npz") as grid:
         clear = grid["clear"]
@@ -65,7 +65,7 @@ def landing_point(stage, room, frame, far):
         height, width = clear.shape
         viable &= (ci >= 0) & (ci < height) & (cj >= 0) & (cj < width)
         viable &= clear[np.clip(ci, 0, height - 1), np.clip(cj, 0, width - 1)] >= .32
-        viable &= length - step > .32
+        viable &= length - step > min_standoff
         available[viable] = step
     if available.max() < .65:
         raise ValueError("There is no clear landing facing the largest subject in the second scan.")
@@ -111,6 +111,14 @@ def entry_geometry(project, near, far, approach, landing, length, frame, room, n
 
 
 def validate(project, portal):
+    style = portal.get("style", "ring")
+    if style not in ("ring", "morph"):
+        raise ValueError("Choose a doorway style from ring, morph.")
+    if style == "morph":
+        if not isinstance(portal.get("mask"), str) or portal["mask"] not in menu.MASKS:
+            raise ValueError("Choose a morph mask from " + ", ".join(menu.MASKS) + ".")
+        if portal.get("edge", "clean") not in menu.EDGES:
+            raise ValueError("Choose a morph edge from " + ", ".join(menu.EDGES) + ".")
     name = portal.get("name")
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", name) or (
             Path(name).is_reserved() or name.lower() in {"first", "scene"} or name.isdigit()):
@@ -132,6 +140,24 @@ def validate(project, portal):
     if not isinstance(portal.get("ring_near"), str) or portal["ring_near"] not in subjects:
         raise ValueError(f"Choose a ring_near from {', '.join(subjects)}.")
     return path.resolve(), plan, subjects
+
+
+def morph_geometry(portal, near, subject, stand, far, landing, length):
+    # Align the two floors at the held stop, facing the far subject when the walk resumes.
+    facing = np.array([subject["u"], subject["v"]]) - stand
+    if np.linalg.norm(facing) < .01:
+        raise ValueError("Choose a stop with room to face its subject.")
+    see = np.array([far["u"], far["v"]]) - landing
+    see /= np.linalg.norm(see)
+    name = portal["name"]
+    pair = {"from": 0, "to": name, "morphOnly": True, "radius": .9, "center": 1.55,
+            "entry": dict(at=list(stand), face=(-facing / np.linalg.norm(facing)).tolist()),
+            "exit": dict(at=landing, see=see.tolist())}
+    morph = {"kind": "morph", "mask": menu.MASKS[portal["mask"]], "style": portal.get("edge", "clean"),
+             "place": 0, "to": 1, "via": 0, "from": [near[k] for k in ("u", "v", "y")]}
+    route = dict(place=name, open_at_stop=portal["open_at_stop"], keys=[], morph=morph,
+                 landing=landing, far_stop=(landing + length * see).tolist())
+    return pair, route
 
 
 def publish(project, stage, paths):
@@ -160,6 +186,7 @@ def publish(project, stage, paths):
 def build(project, portal):
     capture, plan, subjects = validate(project, portal)
     name, stop_number = portal["name"], portal["open_at_stop"]
+    morph = portal.get("style") == "morph"
     stop = plan["stops"][stop_number-1]
     near_survey = read(project / "perplexity_survey.json")
     near = subjects[portal["ring_near"]]
@@ -180,30 +207,54 @@ def build(project, portal):
         far_survey = survey.run(stage, place=name)
         if not far_survey["candidates"]:
             raise ValueError("Survey found no subject to face in the second place.")
-        far = max(far_survey["candidates"], key=lambda c: c["width_m"]*c["height_m"])
+        candidates = far_survey["candidates"]
+        if morph:
+            # Give the walker a surface to focus on as the new place appears.
+            candidates = [c for c in candidates if c["kind"] != "opening"] or candidates
+        far = max(candidates, key=lambda c: c["width_m"]*c["height_m"])
         cfg = read(stage / "src/scene.json")
-        landing, length = landing_point(stage, far_survey["room"], cfg["places"][0]["room"], far)
-        # Merged standing positions share one clock anchor in the generated walk.
-        _, all_looks, _, _ = walkplan._itinerary(stage, plan, near_survey, None)
-        arrival = [look for look in all_looks if look["a"][0]=="arr"][stop_number]
-        anchor = arrival["a"][1]
-        disc, route = entry_geometry(project,near,far,approach,landing,length,cfg["room"],
-                                     near_survey["room"],name,stop_number,anchor)
+        # The morph resumes facing the subject. Leave its 0.6 m near limit plus room for the lens ahead of the feet.
+        standoff = 1.15 if morph else .32
+        landing, length = landing_point(stage, far_survey["room"], cfg["places"][0]["room"], far, standoff)
+        if morph:
+            disc, route = morph_geometry(portal, near, subject, approach, far, landing, length)
+        else:
+            # Merged standing positions share one clock anchor in the generated walk.
+            _, all_looks, _, _ = walkplan._itinerary(stage, plan, near_survey, None)
+            arrival = [look for look in all_looks if look["a"][0]=="arr"][stop_number]
+            anchor = arrival["a"][1]
+            disc, route = entry_geometry(project,near,far,approach,landing,length,cfg["room"],
+                                         near_survey["room"],name,stop_number,anchor)
+            route["keys"] = [dict(ignite=dict(a=["arr",anchor],o=arrival["o"]), openS=.75,
+                                  close=dict(a=["dep",anchor+1],o=-.60), closeS=.5)]
         cfg["portals"] = [disc]
         config.write_json(stage/"src/scene.json", cfg)
-        route["keys"] = [dict(ignite=dict(a=["arr",anchor],o=arrival["o"]), openS=.75,
-                              close=dict(a=["dep",anchor+1],o=-.60), closeS=.5)]
         walkplan.write(stage, plan, portals=route)
+        sheet_file = project / "perplexity_effects.json"
+        if morph and sheet_file.is_file():
+            from .tools_fx import sheet_cues
+            # A sheet may already place a pattern at the walker. Resolve it against the new two-place timeline.
+            cues = sheet_cues(stage, read(sheet_file), read(stage / "perplexity_plan.json"), near_survey)
+            walkplan.write(stage, plan, effects=cues, portals=route)
         r = proc.run(proc.node_cmd("scripts/portalcheck.mts"), stage, 120)
         if r.code:
             raise ValueError(r.out.strip()[-650:])
-        crossing = read(stage/"tools/out/places.json")["portals"][0]["tCross"]
+        film = read(stage/"tools/out/places.json")
+        crossing = film["portals"][0]["tCross"]
+        if morph:
+            # Allow one frame for the walker's sampled clock at the boundary.
+            frames = film["perFrame"]
+            landed = int(crossing * film["fps"]) + 1 if crossing is not None else len(frames)
+            if landed >= len(frames) or any(f["body"] != 1 or f["place"] != 1 for f in frames[landed:]):
+                raise ValueError("The morph must finish with the walker on the second place's floor.")
         paths = [f"public/{name}.ply", "perplexity_survey_1.json", "out/survey_plan_1.png",
                  *(str(p.relative_to(stage)) for p in (stage/"tools/out").glob("*_1.*")),
                  "src/scene.json", "src/blocking.ts", "perplexity_plan.json", "tools/subjects.json",
                  "tools/out/timeline.json", "tools/out/places.json"]
         with jobs.transaction():
             state = workspace.state(project)
+            if morph:
+                state["effects"] = True
             state.update(fx_checks=False, fx_stills=False, walk_checks=False, preview=False,
                          master=False, script=False, voice=False, bed=False, mix=False)
             config.write_json(stage/"perplexity_state.json", state)
@@ -215,7 +266,7 @@ def build(project, portal):
 
 @tool("fx")
 def add_doorway(portal: dict) -> str:
-    """Connect a second PLY at ring_near and walk through after open_at_stop."""
+    """Connect a second PLY with a ring (default) or a morph mask and edge from list_effects."""
     from .tools_fx import guard
     project = workspace.current()
     if error := guard(project, "walk_plan"):

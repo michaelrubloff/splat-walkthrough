@@ -6,7 +6,7 @@ import tempfile
 import numpy as np
 from PIL import Image
 
-from . import config, fxsheet, proc, workspace
+from . import config, fxsheet, morphlab_menu as menu, proc, workspace
 from .doorway import add_doorway  # register the doorway tool in the effects group
 from .app import tool
 from .background import start_action
@@ -36,12 +36,14 @@ def run(project, cmd, timeout=3600):
     return r.out
 
 
-def walker_positions(project, sheet):
+def sheet_cues(project, sheet, stored, survey):
     timeline = project / "tools/out/timeline.json"
     if not timeline.exists():
-        return None
+        return fxsheet.to_cues(sheet, survey, stored["plan"])
     tl = json.loads(read(timeline))
-    room = json.loads(read(project / "src/scene.json"))["room"]
+    scene = json.loads(read(project / "src/scene.json"))
+    room = scene["room"]
+    frame_indices = {}
     positions = {}
     moments = [(i, 0) for i in range(len(tl["stops"]))]
     for item in sheet.get("effects", []):
@@ -54,23 +56,44 @@ def walker_positions(project, sheet):
         t = tl["stops"][i]["arr"] + delay
         if not 0 <= t < tl["durationS"]:
             continue
-        frame = tl["perFrame"][min(round(t * tl["fps"]), tl["frames"] - 1)]
+        index = min(round(t * tl["fps"]), tl["frames"] - 1)
+        frame_indices[i, delay] = index
+        frame = tl["perFrame"][index]
         offset = np.array([frame["x"], frame["z"]]) - room["C"]
         positions[i, delay] = [float(offset @ room["A"]), float(offset @ room["N"]), frame["y"]]
-    return positions
+    cues = fxsheet.to_cues(sheet, survey, stored["plan"], positions)
+    walker_patterns = [cue for item, cue in zip(sheet["effects"], cues)
+                       if cue["kind"] == "pattern" and item["where"] == "walker"]
+    if walker_patterns and scene.get("places"):
+        film = json.loads(read(project / "tools/out/places.json"))
+        for cue in walker_patterns:
+            at = cue["at"]
+            index = frame_indices[at["a"][1], at["o"]]
+            place = film["perFrame"][index]["place"]
+            if place:
+                # The camera is in unfolded world coordinates. Center the pattern in the active scan's room.
+                frame = tl["perFrame"][index]
+                unfold = np.array(film["places"][place]["unfold"]).reshape(4, 4).T
+                x, y, z, _ = np.linalg.solve(unfold, [frame["x"], frame["y"], frame["z"], 1])
+                target = scene["places"][place - 1]["room"]
+                offset = np.array([x, z]) - target["C"]
+                cue["place"] = place
+                cue["from"] = [float(offset @ target["A"]), float(offset @ target["N"]), float(y)]
+    return cues
 
 
 @tool("fx")
 def list_effects() -> str:
-    """List the six effects, their descriptions and available strengths."""
-    return result(True, "Six effects support light, medium and strong settings.", "Call walk_moments.",
-                  effects={k: v[0] for k, v in fxsheet.PRESETS.items()})
+    """List effects, pattern looks and the mask and edge choices for a morph doorway."""
+    return result(True, "Choose light, medium or strong for a sheet effect.", "Call walk_moments.",
+                  effects=fxsheet.DESCRIPTIONS, pattern_looks={k: v[1] for k, v in menu.PATTERNS.items()},
+                  morph_masks=list(menu.MASKS), edges=menu.EDGES)
 
 
 def write_effects(project, sheet):
     from . import walkplan
     stored, survey = inputs(project)
-    cues = fxsheet.to_cues(sheet, survey, stored["plan"], walker_positions(project, sheet))
+    cues = sheet_cues(project, sheet, stored, survey)
     walkplan.write(project, stored["plan"], effects=cues, portals=stored.get("portals"))
     config.write_json(project / "perplexity_effects.json", sheet)
     workspace.set_state(project, effects=True, fx_checks=False, fx_stills=False, master=False)
@@ -83,8 +106,7 @@ def submit_effects(sheet: dict) -> str:
     p = workspace.current()
     if error := guard(p, "walk_plan"):
         return error
-    stored, survey = inputs(p)
-    fxsheet.to_cues(sheet, survey, stored["plan"], walker_positions(p, sheet))
+    sheet_cues(p, sheet, *inputs(p))
     return start_action("submit_effects", p, write_effects, sheet=sheet)
 
 
@@ -204,8 +226,11 @@ def fx_summary() -> str:
         return error
     s = workspace.state(p)
     sheet = p / "perplexity_effects.json"
-    effects = json.loads(read(sheet))["effects"] if sheet.exists() else []
+    plan = p / "perplexity_plan.json"
+    effects = json.loads(read(plan))["effects"]
     frames = sorted((p / "out/fx_stills").glob("effect_*.png"))
-    return result(True, f"The project has {len(effects)} effect cues.", "Call look for an effect still.",
-                  master=s.get("master_path") if s.get("master") else None, sheet=str(sheet),
+    count = len(effects)
+    return result(True, f"The project has {count} effect cue{'s' if count != 1 else ''}.", "Call look for an effect still.",
+                  master=s.get("master_path") if s.get("master") else None, sheet=str(sheet) if sheet.exists() else None,
+                  plan=str(plan),
                   stills=[str(f.relative_to(p)) for f in frames[:8]], checks_passed=s.get("fx_checks", False))

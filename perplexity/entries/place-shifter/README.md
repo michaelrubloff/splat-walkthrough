@@ -1,6 +1,6 @@
 # Place Shifter
 
-Cue snow, a light change or a spatial effect when the walker reaches a subject. A doorway can carry the same camera move into a second scan.
+Cue snow, a light change or one of eight Morph Lab patterns when the walker reaches a subject. Twist the scan around a sculpture, cover the room in ornamental tiles or let a pattern fade at the next stop. To enter a second scan, walk through a ring or reveal the new room through one of eight moving masks with a clean, fire or plasma edge. Morph Lab by VibrantNebula (MIT).
 
 ## Who it is for
 
@@ -31,13 +31,13 @@ Bring a completed, surveyed local walkthrough with a checked route and master, p
 
 > Call how_to for place-shifter and read every page. Ask which finished walk to open. At the first subject stop, begin medium snow. Leave the opening clear, compare the stills, and render a 1080p master when the effect passes.
 
-> Call how_to for place-shifter and read every page. Ask which finished project and subject to use. Time a scan wave to that stop. Show me the before and after and report what fraction of pixels changed before rendering.
+> Call how_to for place-shifter and read every page. Open the finished walk I choose. At the first subject stop, give the subject a medium kaleidoscope look. Fade it at the next stop. Show me the stills and report what fraction of pixels changed.
 
-> Call how_to for place-shifter and read every page. Open the finished walk I choose. Ask me for a second local scan and which subject should mark the doorway. Check that the walker crosses the ring into the second room, then deliver the master.
+> Call how_to for place-shifter and read every page. Ask for my finished walk, a second local scan and the subject stop where the room should change. Reveal the new room with a ribbon bloom mask and a fire edge. Check the landing and show me the sweep before rendering the master.
 
 ## What you get
 
-The project's `perplexity_effects.json` holds the cues. The `out/fx_stills/` folder holds comparison frames and `out/` holds the new numbered master and share copy. By default the workspace is `~/splat-projects`.
+The project's `perplexity_effects.json` holds the sheet you submit. The fitted cues, including a doorway morph, are in `perplexity_plan.json`. The `out/fx_stills/` folder holds comparison frames and `out/` holds the new numbered master and share copy. By default the workspace is `~/splat-projects`.
 
 ## What runs locally
 
@@ -45,7 +45,7 @@ The model, MCP tools, scan processing and render jobs run on the workstation. In
 
 ## Engine option
 
-Use HyperFrames (default) or Remotion. Place Shifter refuses PlayCanvas because this entry needs effect rendering. An existing project keeps the engine it was created with. Check the repository's engine licensing notes before commercial use of Remotion.
+Use HyperFrames (default) or Remotion. Morph Lab patterns and masks use the Radix renderer. Place Shifter refuses PlayCanvas because this entry needs effect rendering. An existing project keeps the engine it was created with. Check the repository's engine licensing notes before commercial use of Remotion.
 
 ## Limits
 

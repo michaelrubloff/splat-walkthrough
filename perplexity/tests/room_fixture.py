@@ -2,12 +2,12 @@
 import numpy as np
 
 
-def write_room(path):
+def write_room(path, density=1):
     rng = np.random.default_rng(721)
     points, colors = [], []
 
     def face(count, lo, hi, color, door=False, art=False):
-        p = rng.uniform(lo, hi, size=(count, 3))
+        p = rng.uniform(lo, hi, size=(count * density, 3))
         if door:
             p = p[~((abs(p[:, 2]) < .45) & (p[:, 1] < 2.05))]
         rgb = np.tile(color, (len(p), 1))

@@ -181,7 +181,10 @@ def _itinerary(project, plan, scene, portals, approach=True):
         looks.append(dict(a=["dep",order],o=0,target="path",dur=.6))
         if portals and i == portals["open_at_stop"]:
             break
-    if portals:
+    if portals and "morph" in portals:
+        u, v = portals["far_stop"]
+        path.append(dict(u=u, v=v, place=portals["place"], dwell=2.0))
+    elif portals:
         leg(portals["approach"])
         for u,v in [portals["ring"]]:
             path.append(dict(u=u,v=v))
@@ -248,8 +251,19 @@ class TooLong(ValueError):
 def _fit(project,plan,scene,effects,portals,plan_file,target,approach):
     path,looks,leans,subjects = _itinerary(project,plan,scene,portals,approach)
     asked = [p.get("dwell") for p in path]
-    distance = sum(math.hypot(b["u"]-a["u"],b["v"]-a["v"]) for a,b in zip(path,path[1:]))
     pauses = [p for p in path if "dwell" in p]
+    morph = portals and portals.get("morph")
+    near_path = path[:-1] if morph else path
+    distance = sum(math.hypot(b["u"]-a["u"],b["v"]-a["v"]) for a,b in zip(near_path,near_path[1:]))
+    if morph:
+        # The last subject arrival is the doorway. It can share a waypoint with an earlier stop.
+        arrival = next(look for look in reversed(looks) if look["a"][0] == "arr")
+        at = dict(a=arrival["a"], o=arrival["o"])
+        hold = pauses[at["a"][1]]
+        hold["dwell"] = max(hold["dwell"], at["o"] + 2)
+        # The last leg is measured in the target's coordinates.
+        distance += math.dist(portals["landing"], portals["far_stop"])
+        effects = [e for e in effects if not (e["kind"] == "morph" and e["via"] == morph["via"])]
     dwell = sum(p["dwell"] for p in pauses)
     overhead = (len(pauses)-1)*1.5
     speed = round(float(np.clip(distance/max(.01,target-dwell-overhead),.35,.8)),3)
@@ -261,7 +275,11 @@ def _fit(project,plan,scene,effects,portals,plan_file,target,approach):
     changes = []
     try:
         for attempt in range(5):
-            blocking.write_text(_blocking(template,path,looks,leans,subjects,speed,effects,portals),encoding="utf-8")
+            cues = effects
+            if morph:
+                dur = min(4, hold["dwell"] - at["o"])
+                cues = [*effects, dict(morph, at=at, dur=dur)]
+            blocking.write_text(_blocking(template,path,looks,leans,subjects,speed,cues,portals),encoding="utf-8")
             r = proc.run(proc.node_cmd("scripts/export-timeline.mts"),project,120)
             if r.code:
                 raise ValueError(f"Timeline export failed: {r.out[-500:]}")
@@ -276,13 +294,15 @@ def _fit(project,plan,scene,effects,portals,plan_file,target,approach):
                 continue
             for p in pauses:
                 p["dwell"] = max(.15,p["dwell"]+error/len(pauses))
+            if morph:
+                hold["dwell"] = max(hold["dwell"], at["o"] + 2)
             if not changes:
                 changes.append("Adjusted the pauses to meet the requested length within walking speed limits.")
         if abs(seconds-target)>target*.10:
             raise TooLong(f"This route measures {seconds:.1f} s at {speed} m/s. Allow more time or choose closer stops.")
         if approach and any(want and p["dwell"] < want-.5 for p,want in zip(path,asked)):
             raise TooLong("The walk-in squeezed the pauses.")
-        config.write_json(plan_file,dict(plan=plan,effects=effects,portals=portals))
+        config.write_json(plan_file,dict(plan=plan,effects=cues,portals=portals))
     except BaseException:
         for p,content in backed.items():
             if content is None:
