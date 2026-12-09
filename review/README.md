@@ -397,7 +397,14 @@ Add it to your agent as a stdio server with that command, using absolute paths f
 
 Then start the window (`node review/review.mts <project>`), press Submit on your drafts and notes, and tell the agent "do my notes". If you have unsent drafts the agent tells you and asks before submitting them.
 
-`--channel` is Claude Code's live push (a research preview): it declares the `claude/channel` capability and tells the window push is on. It needs Claude Code started with the development-channels flag for this server; nothing confirms a push arrived, so a submitted request that is not taken within about a minute shows "not picked up" in the window.
+`--channel` is Claude Code's live push, off unless you pass it. Limits, plainly:
+
+- It is a research preview in Claude Code, which must be started with `--dangerously-load-development-channels server:<name>`, where `<name>` is the name the server has in `.mcp.json` (for example `splat-review`). The server has to be listed in the project's `.mcp.json`; `claude mcp add` alone is not enough for a channel.
+- The server declares the `claude/channel` capability and tells the window push is on. When you press Submit, it sends one `notifications/claude/channel` message ("2 request(s) submitted in the review window. Call take_request.", with the ids), and the session starts a turn. Drafts you are still adjusting are never pushed.
+- There is no delivery receipt, and the window cannot tell whether Claude Code was started with the flag. A request being taken is the receipt: a submitted request not taken within about a minute shows "not picked up" in the window, and that line is the check. Then say "do my notes".
+- A push is a nudge. When the window restarts or the stream drops, the server reconnects, lists the submitted requests and pushes only ids it has not pushed before; nothing is pushed while the window is down.
+
+Every other agent keeps using "do my notes".
 
 | Tool | What it does | Asks you first |
 |---|---|---|

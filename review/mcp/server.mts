@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { channelParams, watchSubmissions } from "./channel.mts";
 import { registerTools } from "./tools.mts";
 import { startCheckin, type Checkin } from "./windowClient.mts";
 
@@ -22,7 +23,16 @@ export function createReviewServer(o: ReviewServerOptions): { server: McpServer;
   );
   const checkin = startCheckin(projectDir, o.channel === true);
   registerTools(server, projectDir, checkin);
-  server.server.onclose = () => checkin.stop();
+  const stopWatching = o.channel
+    ? watchSubmissions(projectDir, (ids) =>
+        // A custom method outside the SDK's notification union: the capability check lets it through.
+        server.server.notification({ method: "notifications/claude/channel", params: channelParams(ids) } as never),
+      )
+    : () => {};
+  server.server.onclose = () => {
+    checkin.stop();
+    stopWatching();
+  };
   return { server, checkin };
 }
 
