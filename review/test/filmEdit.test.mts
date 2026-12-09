@@ -1,0 +1,189 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { applyEdit, applyToSources, EditConflictError, EditRefusedError, editProjectFile, filesFor, fileVersion } from "../src/filmEdit.mts";
+import type { EntryRef, FilmSources } from "../src/filmEdit-types.ts";
+
+const blocking = "src/blocking.ts";
+const gfx = "src/gfxItems.ts";
+const scene = "src/scene.json";
+const effect = { list: "EFFECTS", index: 0 } as const;
+const sign = { list: "GFX", index: 0, name: "Hanging sign" } as const;
+const cueText = [
+  "export const EFFECTS: FxCue[] = [",
+  "  { kind: 'dissolve', speed: 4 },",
+  "  // Keep this note and both sets of quotes.",
+  "  { kind: 'snow',",
+  '    at: { a: ["dep", 0], o: 0.5 },',
+  "    grow: 2,",
+  "  },",
+  "];",
+  "",
+].join("\r\n");
+const declaration = "export const signGraphic = { name: 'Hanging sign', design: 'classic' } satisfies import('./gfxPlan.ts').GfxItem;";
+const importLine = "import { signGraphic } from './blocking.ts';";
+const graphics = {
+  [blocking]: declaration + "\nexport const LOOKS = [];\n",
+  [gfx]: importLine + "\nexport const GFX = { theme: readTheme(), items: [signGraphic, { name: 'Inline', seed: 3 }, { name: 'Third', wake: true, seed: 1 }] };\n",
+};
+const removedSign = { op: "delete", ref: sign } as const;
+const refused = (err: unknown) => err instanceof EditRefusedError && err.message.endsWith("Send it to the agent instead.");
+
+function project(t: TestContext, sources: FilmSources = {}) {
+  const dir = fs.mkdtempSync(join(tmpdir(), "review-film-edit-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(join(dir, "src"));
+  for (const [file, source] of Object.entries(sources)) fs.writeFileSync(join(dir, file), source);
+  return dir;
+}
+
+test("nested effect set changes just the value bytes in hand-formatted source", () => {
+  const original = Object.freeze({ [blocking]: cueText });
+  const result = applyToSources(original, { op: "set", ref: { ...effect, index: 1 }, path: ["at", "o"], value: 2 });
+  assert.equal(result.sources[blocking], cueText.replace("o: 0.5", "o: 2"));
+  assert.equal(original[blocking], cueText);
+  const speed = applyToSources(original, { op: "set", ref: effect, path: ["speed"], value: 6 });
+  assert.equal(speed.label, "dissolve speed 4 \u2192 6");
+});
+
+test("nonliteral or ambiguous edits refuse with the agent handoff", () => {
+  for (const expr of ["{ ...base, speed: 4 }", "{ [key]: 3, speed: 4 }", "{ speed: fn() }", "{ speed: SPEED }",
+    "{ speed: `v${n}` }", "{ speed: 1, speed: 2 }", "makeCue()", "...others, { speed: 1 }"]) {
+    assert.throws(() => applyToSources({ [blocking]: `export const EFFECTS = [${expr}];` },
+      { op: "set", ref: effect, path: ["speed"], value: 6 }), refused, expr);
+  }
+});
+
+test("named graphics resolve by the item name and inline items use only gfxItems.ts", () => {
+  assert.deepEqual(new Set(filesFor(graphics, sign)), new Set([blocking, gfx]));
+  const result = applyToSources(graphics, { op: "set", ref: sign, path: ["design"], value: "neon" });
+  assert.deepEqual(result.sources, { ...graphics, [blocking]: graphics[blocking].replace("'classic'", '"neon"') });
+  const inline: EntryRef = { list: "GFX", index: 1, name: "Inline" };
+  assert.deepEqual(filesFor(graphics, inline), [gfx]);
+  assert.equal(applyToSources(graphics, { op: "set", ref: inline, path: ["seed"], value: 8 }).sources[gfx],
+    graphics[gfx].replace("seed: 3", "seed: 8"));
+  for (const ref of [{ ...sign, name: "signGraphic" }, { ...inline, name: "Third" }]) {
+    assert.throws(() => applyToSources(graphics, { op: "delete", ref }), refused);
+  }
+});
+
+test("unset removes a property and its comma", () => {
+  const result = applyToSources(graphics, { op: "unset", ref: { list: "GFX", index: 2, name: "Third" }, path: ["wake"] });
+  assert.match(result.sources[gfx]!, /name: 'Third',\s*seed: 1/);
+  assert.doesNotMatch(result.sources[gfx]!, /wake/);
+});
+
+test("scene theme set preserves every other byte and supports a missing theme", () => {
+  const source = '{\r\n    "name": "summer",\r\n    "theme": "summer"\r\n}\r\n';
+  const ref = { list: "SCENE", key: "theme" } as const;
+  const change = (src: string) => applyToSources({ [scene]: src }, { op: "set", ref, path: [], value: "winter, dusk" }).sources[scene]!;
+  assert.equal(change(source), source.replace('"theme": "summer"', '"theme": "winter, dusk"'));
+  assert.deepEqual(JSON.parse(change('{ "name": "summer" }')), { name: "summer", theme: "winter, dusk" });
+});
+
+test("LOOKS deletion consumes the entry and comma and preserves neighboring comments", () => {
+  const source = "export const LOOKS = [{ o: 0 }, /* first */ { o: 1 }, /* last */ { o: 2 },];";
+  const next = applyToSources({ [blocking]: source }, { op: "delete", ref: { list: "LOOKS", index: 1 } }).sources[blocking];
+  assert.match(next!, /\{ o: 0 \}, \/\* first \*\/\s*\/\* last \*\/ \{ o: 2 \},/);
+});
+
+test("named deletion removes the declaration, import, and array entry only", () => {
+  const next = applyToSources(graphics, removedSign).sources;
+  assert.equal(next[blocking]!.trim(), "export const LOOKS = [];");
+  assert.equal(next[gfx]!.trim(), graphics[gfx].replace(importLine, "").replace(/signGraphic,\s*/, "").trim());
+  const shared = { ...graphics, [gfx]: graphics[gfx].replace("{ signGraphic }", "{ left, signGraphic, right }") };
+  assert.match(applyToSources(shared, removedSign).sources[gfx]!, /import \{ left,\s*right \}/);
+  const withDefault = { ...graphics, [gfx]: graphics[gfx].replace("{ signGraphic }", "settings,{ signGraphic }") };
+  assert.match(applyToSources(withDefault, removedSign).sources[gfx]!, /import settings from '\.\/blocking\.ts'/);
+  for (const file of [blocking, gfx] as const) {
+    assert.throws(() => applyToSources({ ...graphics, [file]: graphics[file] + "use(signGraphic);" }, removedSign), refused);
+  }
+});
+
+test("missing property can be set and array elements can be updated", () => {
+  const next = applyToSources({ [blocking]: cueText }, { op: "set", ref: effect, path: ["back"], value: 7 }).sources;
+  assert.match(next[blocking]!, /speed: 4,\s*"?back"?: 7/);
+  const array = applyToSources(next, { op: "set", ref: { ...effect, index: 1 }, path: ["at", "a", 1], value: 2 });
+  assert.equal(array.sources[blocking], next[blocking]!.replace('["dep", 0]', '["dep", 2]'));
+});
+
+test("general writer hashes the bytes, creates, detects stale versions, and deletes", t => {
+  const dir = project(t);
+  const rel = "src/other.txt";
+  assert.equal(fileVersion(dir, rel), "");
+  const version = editProjectFile(dir, rel, src => { assert.equal(src, null); return "original\r\n"; }, "");
+  assert.equal(version, createHash("sha256").update("original\r\n").digest("hex"));
+  assert.equal(fileVersion(dir, rel), version);
+  assert.throws(() => editProjectFile(dir, rel, () => null, ""), EditConflictError);
+  assert.equal(fs.readFileSync(join(dir, rel), "utf8"), "original\r\n");
+  assert.equal(editProjectFile(dir, rel, () => null, version), "");
+  assert.equal(fs.existsSync(join(dir, rel)), false);
+});
+
+test("applyEdit checks both versions before writing and returns fresh versions", t => {
+  const dir = project(t, graphics);
+  const base = { [blocking]: fileVersion(dir, blocking), [gfx]: fileVersion(dir, gfx) };
+  for (const file of [blocking, gfx] as const) {
+    assert.throws(() => applyEdit(dir, removedSign, { ...base, [file]: "stale" }), EditConflictError);
+    assert.equal(fs.readFileSync(join(dir, blocking), "utf8"), graphics[blocking]);
+    assert.equal(fs.readFileSync(join(dir, gfx), "utf8"), graphics[gfx]);
+  }
+  const result = applyEdit(dir, removedSign, base);
+  assert.deepEqual(new Set(result.files), new Set([blocking, gfx]));
+  assert.deepEqual(result.versions, { [blocking]: fileVersion(dir, blocking), [gfx]: fileVersion(dir, gfx), [scene]: "" });
+});
+
+test("file edits stay within the project through directory links and relative paths", t => {
+  const dir = project(t);
+  const other = project(t);
+  fs.symlinkSync(other, join(dir, "linked"), "junction");
+  for (const rel of ["linked/new/setting", "../outside", join(other, "setting")]) {
+    assert.throws(() => editProjectFile(dir, rel, () => "new"), refused);
+  }
+  assert.deepEqual(fs.readdirSync(other), ["src"]);
+});
+
+test("a named set detects a concurrent list change and rolls back only its own write", t => {
+  const dir = project(t, graphics);
+  const base = { [blocking]: fileVersion(dir, blocking), [gfx]: fileVersion(dir, gfx) };
+  const external = graphics[gfx].replace("items: [signGraphic, ", "items: [");
+  const rename = fs.renameSync;
+  const mock = t.mock.method(fs, "renameSync", (...args: Parameters<typeof rename>) => {
+    rename(...args);
+    fs.writeFileSync(join(dir, gfx), external);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => applyEdit(dir, { op: "set", ref: sign, path: ["design"], value: "neon" }, base), EditConflictError);
+    assert.equal(fs.readFileSync(join(dir, blocking), "utf8"), graphics[blocking]);
+    assert.equal(fs.readFileSync(join(dir, gfx), "utf8"), external);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("a failed second rename restores the first file and cleans up temporary files", t => {
+  const dir = project(t, graphics);
+  const base = { [blocking]: fileVersion(dir, blocking), [gfx]: fileVersion(dir, gfx) };
+  const rename = fs.renameSync;
+  let calls = 0;
+  const mock = t.mock.method(fs, "renameSync", (...args: Parameters<typeof rename>) => {
+    if (++calls === 2) throw new Error("second write failed");
+    rename(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => applyEdit(dir, removedSign, base), /second write failed/);
+    assert.equal(fs.readFileSync(join(dir, blocking), "utf8"), graphics[blocking]);
+    assert.equal(fs.readFileSync(join(dir, gfx), "utf8"), graphics[gfx]);
+    assert.deepEqual(fs.readdirSync(join(dir, "src")).sort(), ["blocking.ts", "gfxItems.ts"]);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
