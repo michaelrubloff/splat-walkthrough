@@ -47,10 +47,10 @@ export async function bakeProbe(e: Engine, at: V3, place: number, size = PROBE_S
 
 // ---- calibrated light: the probe's irradiance, scaled so a 0.85 white matches the scan's own whites ----
 
-/** A probe, its cosine-weighted irradiance as L2 spherical harmonics, and the place's gain. */
-export type FitLight = { probe: THREE.CubeTexture; sh: Float32Array; gain: number };
+/** A probe, its cosine-weighted irradiance as L2 spherical harmonics, and the place's gain for each channel. */
+export type FitLight = { probe: THREE.CubeTexture; sh: Float32Array; gain: V3 };
 /** src/place.json measured.white: the scan's whites (tools/placesheet.py). */
-export type WhitePatch = { level: number; at: V3; normal: V3 };
+export type WhitePatch = { level: number; at: V3; normal: V3; rgb?: V3 };
 export const WHITE_ALBEDO = 0.85;
 
 /**
@@ -112,6 +112,20 @@ const luminance = (c: RGB) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
 /** The factor that brings a 0.85 white facing `normal`, lit by `sh`, to the measured white's luminance. */
 export function lightGain(sh: Float32Array, normal: V3, level: number): number {
   return level / (WHITE_ALBEDO * luminance(evalIrradiance(sh, normal)));
+}
+
+/**
+ * The gain for each channel: with the white's measured color, the one that brings a 0.85 white facing its normal to
+ * that color (so a probe tinted by blue sky still gives the scan's own white); without it (an older sheet), lightGain
+ * on every channel.
+ */
+export function whiteGain(sh: Float32Array, white: Omit<WhitePatch, "at"> & { at?: V3 }): V3 {
+  if (!white.rgb) {
+    const gain = lightGain(sh, white.normal, white.level);
+    return [gain, gain, gain];
+  }
+  const irradiance = evalIrradiance(sh, white.normal), rgb = white.rgb;
+  return [0, 1, 2].map(c => rgb[c] / (WHITE_ALBEDO * irradiance[c])) as V3;
 }
 
 /** The shader twin of evalIrradiance: nine RGB coefficients and a unit normal. */
@@ -195,19 +209,19 @@ async function bakeIrradiance(e: Engine, at: V3, place: number, sky: RGB) {
 }
 
 // One calibration per engine, place and white: later pieces of the same place reuse it.
-const gains = new WeakMap<Engine, Map<string, Promise<number>>>();
+const gains = new WeakMap<Engine, Map<string, Promise<V3>>>();
 
-function placeGain(e: Engine, place: number, white: WhitePatch): Promise<number> {
-  const byKey = gains.get(e) ?? new Map<string, Promise<number>>();
+function placeGain(e: Engine, place: number, white: WhitePatch): Promise<V3> {
+  const byKey = gains.get(e) ?? new Map<string, Promise<V3>>();
   gains.set(e, byKey);
-  const key = JSON.stringify([place, white.level, white.at, white.normal]);
+  const key = JSON.stringify([place, white.level, white.at, white.normal, white.rgb ?? null]);
   let gain = byKey.get(key);
   if (!gain) {
     gain = (async () => {
       const { target, sh } = await bakeIrradiance(e, white.at, place, [white.level, white.level, white.level]);
       target.dispose();
-      const value = lightGain(sh, white.normal, white.level);
-      if (!(Number.isFinite(value) && value > 0)) {
+      const value = whiteGain(sh, white);
+      if (!value.every(v => Number.isFinite(v) && v > 0)) {
         throw new Error(`src/place.json: measured.white at [${white.at}] gets no light from the scan; `
           + "run python -I tools/placesheet.py again");
       }
@@ -263,7 +277,7 @@ export type FitMaterialFactory = (o: FitMaterialOptions) => THREE.MeshBasicNodeM
 export function fittedMaterial(o: FitMaterialOptions, light: THREE.CubeTexture | FitLight) {
   const calibrated = "sh" in light ? {
     sh: Array.from({ length: 9 }, (_, m) => uniform(new THREE.Vector3().fromArray(light.sh, m * 3))),
-    gain: uniform(light.gain),
+    gain: uniform(new THREE.Vector3(...light.gain)),
   } : undefined;
   const probe = "sh" in light ? light.probe : light;
   const material = new THREE.MeshBasicNodeMaterial({ toneMapped: false, fog: false, transparent: !!o.seeThrough,

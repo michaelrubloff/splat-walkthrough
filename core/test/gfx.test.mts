@@ -1318,7 +1318,8 @@ test("a measured white calibrates every fitted piece; a sheet without it bakes a
   // The white's probe once for the place, then the piece's: each read back once, face by face.
   assert.deepEqual(calibrated.reads, [0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5]);
   assert.equal(calibrated.e.probeTargets?.size, 1);
-  assert.ok(log.mock.calls.some(call => /^gfx-light calibrated: white level 0\.8, gain \d/.test(String(call.arguments[0]))));
+  assert.ok(log.mock.calls.some(call =>
+    /^gfx-light calibrated: white level 0\.8, gain \[\d\.\d{3}, \d\.\d{3}, \d\.\d{3}\]$/.test(String(call.arguments[0]))));
   for (const sheet of [undefined, null]) {
     const plain = litEngine();
     await buildGfx(plain.e, litCfg([arrow], sheet));

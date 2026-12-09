@@ -9,12 +9,14 @@
 //   --width <px>         output width; height follows the track's shape (default 16:9) unless --height is given
 //   --height <px>        output height; width follows the track's shape unless --width is given
 //   --mode final|meter   final = the delivered look (default); meter = no exposure, sharpening or grain (previews)
-//   --debug <k=v,...>    diagnostics (src/phone.ts EngineDebug), e.g. maxSh=0,clear=16711935,noDof=true
+//   --debug <k=v,...>    diagnostics (src/phone.ts EngineDebug), e.g. maxSh=0,clear=16711935,noDof=true; a JSON
+//                        value passes as JSON, e.g. whitePlate={"at":{"u":1,"v":2,"y":0.1}} (scripts/debugOptions.ts)
 //   --allow-software-gpu let the page draw on a software renderer instead of stopping ([hf-gpu])
 import { existsSync, linkSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { build } from "esbuild";
 import { heightForWidth, parseShape, parseSizeTier, shapeSize, widthForHeight } from "../src/shape.ts";
+import { parseDebugOptions } from "./debugOptions.ts";
 
 const args = process.argv.slice(2);
 const opt = (name: string, def?: string) => {
@@ -59,14 +61,7 @@ if (!(Number.isInteger(width) && width > 0 && Number.isInteger(height) && height
 const mode = opt("--mode", "final");
 if (mode !== "final" && mode !== "meter") throw new Error("--mode is final or meter");
 const debug = opt("--debug");
-const debugOptions = Object.fromEntries((debug ? debug.split(",") : []).map(option => {
-  const [key, value] = option.split("=");
-  if (key === "backend") {
-    if (value !== "webgl2") throw new Error("debug backend must be webgl2");
-    return [key, value];
-  }
-  return [key, value === "true" ? true : value === "false" ? false : Number(value)];
-}));
+const debugOptions = parseDebugOptions(debug ?? "");
 const config = {
   width,
   height,

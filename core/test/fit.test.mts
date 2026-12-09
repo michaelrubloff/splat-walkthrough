@@ -603,6 +603,24 @@ test("the gain brings a 0.85 white under its own light to the measured level", l
   }
 });
 
+test("a probe tinted blue with a neutral white gives a neutral 0.85 plate: the gain is per channel", limit, async () => {
+  const { evalIrradiance, irradianceSH, lightGain, whiteGain } = await import("../src/fitLight.ts");
+  const size = 8;
+  // Blue open sky above, gray ground below.
+  const sh = irradianceSH(cubeFaces(size, (f, row) => above(f, row, size) ? [0.55, 0.7, 1.0, 1] : [0.3, 0.3, 0.3, 1]), size, [0, 0, 0]);
+  const normal: V3 = [0, 1, 0];
+  const white = { level: 0.7, rgb: [0.7, 0.7, 0.7] as V3, at: [0, 0, 0] as V3, normal };
+  const plate = evalIrradiance(sh, normal).map((e, c) => 0.85 * e * whiteGain(sh, white)[c]);
+  for (const v of plate) assert.ok(Math.abs(v / plate[1] - 1) < 0.01, `plate ${plate}`);
+  plate.forEach((v, c) => assert.ok(Math.abs(v - white.rgb[c]) < 1e-6, `channel ${c}: ${v}`));
+  // A warm reference: the plate takes the reference's own color.
+  const warm = { ...white, rgb: [0.75, 0.7, 0.62] as V3 };
+  evalIrradiance(sh, normal).forEach((e, c) => assert.ok(Math.abs(0.85 * e * whiteGain(sh, warm)[c] - warm.rgb[c]) < 1e-6));
+  // An older sheet without rgb keeps the scalar gain on every channel.
+  const { rgb: _, ...older } = white;
+  assert.deepEqual(whiteGain(sh, older), [0, 1, 2].map(() => lightGain(sh, normal, 0.7)));
+});
+
 function probeEngine() {
   return (async () => {
     const { shaderHarness } = await import("./shaderBuilder.mts");
@@ -657,7 +675,9 @@ test("bakeLight reads each probe back once, lights empty sky with the white's le
   assert.deepEqual([alphas, skies], [Array(12).fill(0), []]);
   const sky = [white.level, white.level, white.level];
   const atWhite = irradianceSH(whiteFaces, size, sky);
-  assert.ok(Math.abs(0.85 * lum709(evalIrradiance(atWhite, white.normal)) * light.gain - white.level) < 1e-6);
+  // Without a measured color, every channel takes the scalar gain.
+  assert.deepEqual([light.gain[1], light.gain[2]], [light.gain[0], light.gain[0]]);
+  assert.ok(Math.abs(0.85 * lum709(evalIrradiance(atWhite, white.normal)) * light.gain[0] - white.level) < 1e-6);
   const expected = irradianceSH(pieceFaces, size, sky);
   light.sh.forEach((v, i) => assert.ok(Math.abs(v - expected[i]) < 1e-6, `coefficient ${i}`));
   // Reflections come from a second cube, filled face by face from the coverage probe; mipmaps after the last face.
@@ -685,13 +705,19 @@ test("bakeLight reads each probe back once, lights empty sky with the white's le
   material.dispose();
   // A second piece in the same place reuses the place's gain.
   const second = await bakeLight(e, [0, 2, 0], 0, white);
-  assert.equal(second.gain, light.gain);
+  assert.deepEqual(second.gain, light.gain);
   assert.deepEqual([reads.length, renders.length, fills.length, e.probeTargets?.size], [18, 18, 12, 2]);
+  // With the white's color measured, each channel brings a 0.85 white at the white to that color.
+  const tinted = { ...white, rgb: [0.82, 0.8, 0.76] as V3 };
+  const third = await bakeLight(e, pos, 0, tinted);
+  assert.equal(reads.length, 30); // a new calibration for the new white
+  evalIrradiance(atWhite, white.normal).forEach((v, c) =>
+    assert.ok(Math.abs(0.85 * v * third.gain[c] - tinted.rgb[c]) < 1e-6, `channel ${c}`));
   // bakeProbe is unchanged: an opaque clear, the film's sky, no readback.
   alphas.length = 0;
   e.bgSky = { top: new THREE.Color(), low: new THREE.Color() };
   await bakeProbe(e, pos, 0);
-  assert.deepEqual([alphas, skies, reads.length], [Array(6).fill(1), [0, 1, 2, 3, 4, 5], 18]);
+  assert.deepEqual([alphas, skies, reads.length], [Array(6).fill(1), [0, 1, 2, 3, 4, 5], 30]);
   for (const target of e.probeTargets!) target.dispose();
 });
 
@@ -747,7 +773,7 @@ for (const language of ["WGSL", "GLSL"] as const) test(`fittedMaterial builds a 
   const sh = irradianceSH(cubeFaces(4, f => [0.1 * f, 0.2, 0.3, 1]), 4, [1, 1, 1]);
   for (const prelit of [false, true]) {
     const { material, setLight } = fittedMaterial({ color: [0.85, 0.85, 0.85], prelit, roughness: 0.9, metalness: 0,
-      trim: [1, 1, 1] }, { probe, sh, gain: 1.4 });
+      trim: [1, 1, 1] }, { probe, sh, gain: [1.4, 1.3, 1.2] });
     t.after(() => material.dispose());
     setLight({ time: 0, cues: [{ kind: "night", weight: 0.3 }] });
     const builder = build(new THREE.Mesh(geometry, material), new THREE.PerspectiveCamera());
@@ -797,7 +823,10 @@ test("a place sheet reads measured.white, and a sheet without it stays as before
   assert.equal(readPlace({ name: "", measured: { ...measured, white: null } }).measured!.white, null);
   const white = { level: 0.83, at: [1.5, 0, -2], normal: [0, 1, 0] };
   assert.deepEqual(readPlace({ name: "", measured: { ...measured, white } }).measured!.white, white);
-  for (const bad of [{ ...white, level: "high" }, { ...white, at: [1, 2] }, { ...white, normal: null }, 0.8]) {
+  const colored = { ...white, rgb: [0.85, 0.83, 0.8] };
+  assert.deepEqual(readPlace({ name: "", measured: { ...measured, white: colored } }).measured!.white, colored);
+  for (const bad of [{ ...white, level: "high" }, { ...white, at: [1, 2] }, { ...white, normal: null }, 0.8,
+    { ...white, rgb: [0.8, 0.8] }, { ...white, rgb: "white" }]) {
     assert.throws(() => readPlace({ name: "", measured: { ...measured, white: bad } }), { message: "src/place.json: invalid measured.white" });
   }
 });

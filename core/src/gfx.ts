@@ -737,7 +737,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   for (const { b } of built) console.log(`gfx-metrics ${b.metrics}`);
   const gain = probes.find((light): light is FitLight => !!light && "sh" in light)?.gain;
   if (white && gain !== undefined) {
-    console.log(`gfx-light calibrated: white level ${white.level}, gain ${gain.toFixed(3)}`);
+    console.log(`gfx-light calibrated: white level ${white.level}, gain [${gain.map(g => g.toFixed(3)).join(", ")}]`);
   }
   const objects = built.flatMap(({ b }) => b.objects);
   if (whitePlate) objects.push(whitePlate.mesh);

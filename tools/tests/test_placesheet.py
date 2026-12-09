@@ -185,6 +185,7 @@ class PlaceSheetTests(unittest.TestCase):
             timeout=8,
         )
         self.assertEqual(result.returncode, 0, f"stderr:\n{result.stderr}\nstdout:\n{result.stdout}")
+        self.stdout = result.stdout
         return json.loads((self.proj / "src/place.json").read_text(encoding="utf-8"))
 
     def test_palette_red_and_blue_opaque_splats(self):
@@ -521,6 +522,62 @@ class PlaceSheetTests(unittest.TestCase):
         x, y, z = white["at"]
         self.assertAlmostEqual(x, -3.0, delta=0.05)
         self.assertTrue(1.0 <= y <= 1.6 and abs(z) <= 0.3, white["at"])
+
+    def test_white_is_the_brightest_unclipped_wall_patch_not_a_light_or_a_clipped_spot(self):
+        # Clipped: median luminance or any channel of the median color at 0.98 or more.
+        rng = np.random.default_rng(17)
+        groups = []
+
+        def plane(count, rgb, normal, xyz, noise=0.01):
+            colors = np.clip(np.asarray(rgb, dtype=np.float64) + rng.normal(0.0, noise, (count, 3)), 0.0, 1.0)
+            normals = np.tile(np.asarray(normal, dtype=np.float64), (count, 1)) * rng.choice([-1.0, 1.0], count)[:, None]
+            groups.append((np.asarray(xyz, dtype=np.float64), colors, normals))
+
+        def u(lo, hi, count):
+            return rng.uniform(lo, hi, count)
+
+        full = np.full
+        plane(8000, [0.40] * 3, [0, 1, 0], np.column_stack([u(-2, 2, 8000), np.zeros(8000), u(-2, 2, 8000)]))  # floor
+        plane(6000, [0.30] * 3, [0, 1, 0], np.column_stack([u(-2, 2, 6000), full(6000, 3.0), u(-2, 2, 6000)]))  # ceiling
+        for x in (-3.0, 3.0):  # gray side walls
+            plane(4000, [0.45] * 3, [1, 0, 0], np.column_stack([full(4000, x), u(0.2, 2.2, 4000), u(-2, 2, 4000)]))
+        # The white: 1 m2 of warm white paint on the west wall at 0.70.
+        plane(1500, [0.72, 0.70, 0.66], [1, 0, 0], np.column_stack([full(1500, -3.0), u(0.7, 1.7, 1500), u(-0.5, 0.5, 1500)]))
+        # 1 m2 clipped at 1.0 on the east wall, and a small clipped spot on the floor.
+        plane(1500, [1.0] * 3, [1, 0, 0], np.column_stack([full(1500, 3.0), u(0.7, 1.7, 1500), u(-0.5, 0.5, 1500)]),
+              noise=0.005)
+        plane(300, [1.0] * 3, [0, 1, 0], np.column_stack([u(0.95, 1.15, 300), np.zeros(300), u(0.95, 1.15, 300)]),
+              noise=0.005)
+        # Brighter than the white and below 0.98 in luminance, but its red channel is clipped.
+        plane(1500, [1.0, 0.95, 0.92], [1, 0, 0], np.column_stack([full(1500, 3.0), u(0.7, 1.7, 1500), u(1.0, 1.9, 1500)]),
+              noise=0.005)
+        # A bright 1 m2 ceiling panel, unclipped and brighter than the white, facing down.
+        plane(1500, [0.95] * 3, [0, 1, 0], np.column_stack([u(-0.5, 0.5, 1500), full(1500, 3.0), u(-0.5, 0.5, 1500)]))
+
+        xyz = np.vstack([g[0] for g in groups]).astype(np.float32)
+        rgb = np.vstack([g[1] for g in groups])
+        rots = quats_from_y(np.vstack([g[2] for g in groups]))
+        scales = np.tile(np.array([-1.0, -4.0, -1.0], dtype=np.float32), (len(xyz), 1))
+        write_ply(self.proj / "public/scene.ply", rgb, opacity=0.9, scales=scales, rots=rots, xyz=xyz)
+        self.write_scene()
+
+        white = self.run_placesheet()["measured"]["white"]
+        paint = np.array([0.72, 0.70, 0.66])
+        level = float(paint @ np.array([0.2126, 0.7152, 0.0722]))
+        self.assertAlmostEqual(white["level"], level, delta=0.05 * level)
+        for got, want in zip(white["rgb"], paint):
+            self.assertAlmostEqual(got, want, delta=0.05 * want)
+        self.assertAlmostEqual(white["level"], float(np.asarray(white["rgb"]) @ np.array([0.2126, 0.7152, 0.0722])),
+                               delta=1e-3)
+        normal = np.asarray(white["normal"], dtype=np.float64)
+        self.assertLess(math.degrees(math.acos(float(np.clip(normal[0] / np.linalg.norm(normal), -1.0, 1.0)))), 10.0)
+        x, y, z = white["at"]
+        self.assertAlmostEqual(x, -3.0, delta=0.05)
+        self.assertTrue(0.7 <= y <= 1.7 and abs(z) <= 0.5, white["at"])
+        found = re.search(r"median (\d\.\d+) of a (\d+\.\d+) m2 patch", self.stdout)
+        self.assertIsNotNone(found, self.stdout)
+        self.assertAlmostEqual(float(found.group(1)), level, delta=0.05 * level)
+        self.assertTrue(0.8 <= float(found.group(2)) <= 1.4, found.group(0))
 
     def test_white_null_without_a_flat_low_saturation_patch(self):
         rng = np.random.default_rng(9)

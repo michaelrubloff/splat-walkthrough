@@ -11,11 +11,13 @@ export type PlaceSheet = {
     kelvin: number;
     keyLight: [number, number, number] | null;
     /**
-     * The scan's whites (tools/placesheet.py): the median luminance of the brightest 2 % of low-saturation splats
-     * in dense flat patches, and that patch's center and normal in the world. null: no such patch. Absent: an
-     * older sheet.
+     * The scan's whites (tools/placesheet.py): the brightest unclipped flat, low-saturation patch of at least
+     * 0.25 m2 that does not face down; `rgb` its median color, `level` that color's luminance, and its center and
+     * normal in the world. null: no such patch. Absent: an older sheet. An older white has no `rgb`.
      */
-    white?: { level: number; at: [number, number, number]; normal: [number, number, number] } | null;
+    white?: {
+      level: number; at: [number, number, number]; normal: [number, number, number]; rgb?: [number, number, number];
+    } | null;
   } | null;
 };
 
@@ -60,7 +62,9 @@ export function readPlace(raw: unknown): PlaceSheet {
     if (!isRecord(white) || !finite(white.level) || !direction(white.at) || !direction(white.normal)) {
       invalid("measured.white");
     }
-    place.measured.white = { level: white.level, at: white.at, normal: white.normal };
+    if (white.rgb !== undefined && !direction(white.rgb)) invalid("measured.white");
+    place.measured.white = { level: white.level, at: white.at, normal: white.normal,
+      ...(white.rgb === undefined ? {} : { rgb: white.rgb }) };
   }
   return place;
 }

@@ -310,11 +310,18 @@ def estimate_key_light(ply_path, rot_mat, min_op=MIN_OPACITY):
 
 
 WHITE_MAX_SAT = 0.12      # HSV saturation below which a splat counts as white, gray or black
-WHITE_TOP = 0.02          # the brightest share of those whose median is the white's level
 WHITE_CELL = 0.3          # meters: the cells in which a patch must be dense and flat
 WHITE_MIN_SPLATS = 12     # fewest splats for a cell's plane fit
 WHITE_MAX_RMS = 0.025     # meters: the most a flat cell's splat centers stray from its plane
 WHITE_MIN_SPREAD = 0.045  # meters: the least spread along the plane's second axis (a patch, not a line)
+WHITE_NEUTRAL = 0.6       # the least share of a cell's splats that must be low-saturation
+WHITE_JOIN_COS = 0.94     # neighbor cells join a patch when their planes are within about 20 degrees,
+WHITE_JOIN_GAP = 0.05     # meters apart along the normal at most,
+WHITE_JOIN_LUM = 0.08     # and their median luminances within this
+WHITE_MIN_AREA = 0.25     # square meters: smaller patches (fixtures, spots) are not the white
+WHITE_CLIPPED = 0.98      # a patch whose median luminance or any channel of its median color reaches this is clipped
+WHITE_DOWN = -0.5         # a patch whose normal points further down than this (a ceiling light) is not the white
+WHITE_AREA_BIN = 0.1      # meters: the grid on which a patch's area is counted
 WHITE_SAMPLES = 1_000_000
 
 
@@ -323,9 +330,9 @@ def _round_vec(v, digits=3):
 
 
 def flat_cells(pw, cell=WHITE_CELL):
-    """Group points into cubic cells: each point's cell, and per cell its count, unit plane normal (least-variance
-    axis), rms distance from that plane, and the spread along the plane's shorter axis."""
-    _, inv = np.unique(np.floor(pw / cell).astype(np.int64), axis=0, return_inverse=True)
+    """Group points into cubic cells: each point's cell, and per cell its integer key, count, center, unit plane normal
+    (least-variance axis), rms distance from that plane, and the spread along the plane's shorter axis."""
+    keys, inv = np.unique(np.floor(pw / cell).astype(np.int64), axis=0, return_inverse=True)
     inv = np.asarray(inv).reshape(-1)
     n = np.bincount(inv).astype(np.float64)
     mean = np.stack([np.bincount(inv, pw[:, k]) for k in range(3)], axis=1) / n[:, None]
@@ -337,30 +344,124 @@ def flat_cells(pw, cell=WHITE_CELL):
     evals, evecs = np.linalg.eigh(cov)  # ascending eigenvalues
     rms = np.sqrt(np.maximum(evals[:, 0], 0.0))
     spread = np.sqrt(np.maximum(evals[:, 1], 0.0))
-    return inv, n, evecs[:, :, 0], rms, spread
+    return {"inv": inv, "keys": keys, "n": n, "center": mean, "normal": evecs[:, :, 0], "rms": rms, "spread": spread}
+
+
+def _group_medians(group, values, groups):
+    """Median of `values` within each group index (0..groups-1); NaN for an empty group."""
+    order = np.lexsort((values, group))
+    g, v = group[order], values[order]
+    start = np.searchsorted(g, np.arange(groups), side="left")
+    count = np.searchsorted(g, np.arange(groups), side="right") - start
+    lo = np.clip(start + (count - 1) // 2, 0, max(len(v) - 1, 0))
+    hi = np.clip(start + count // 2, 0, max(len(v) - 1, 0))
+    return np.where(count > 0, 0.5 * (v[lo] + v[hi]) if len(v) else np.nan, np.nan)
+
+
+def _join_cells(keys, cells, normal, center, median):
+    """Connected patches over the given cells: neighbors (26-connected) on the same plane with similar luminance.
+    Returns a patch label for each of `cells`."""
+    k = keys[cells] - keys[cells].min(axis=0) + 1
+    dims = k.max(axis=0) + 2
+    linear = (k[:, 0] * dims[1] + k[:, 1]) * dims[2] + k[:, 2]
+    order = np.argsort(linear)
+    sorted_keys = linear[order]
+    label = np.arange(len(cells))
+    pairs = []
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                if (dx, dy, dz) <= (0, 0, 0):
+                    continue  # each neighbor pair once
+                target = linear + (dx * dims[1] + dy) * dims[2] + dz
+                at = np.clip(np.searchsorted(sorted_keys, target), 0, len(sorted_keys) - 1)
+                hit = sorted_keys[at] == target
+                pairs.append(np.stack([np.flatnonzero(hit), order[at[hit]]], axis=1))
+    edges = np.concatenate(pairs) if pairs else np.empty((0, 2), dtype=np.int64)
+    a, b = cells[edges[:, 0]], cells[edges[:, 1]]
+    same_plane = np.abs(np.einsum("ij,ij->i", normal[a], normal[b])) >= WHITE_JOIN_COS
+    gap = np.abs(np.einsum("ij,ij->i", normal[a], center[b] - center[a]))
+    keep = same_plane & (gap <= WHITE_JOIN_GAP) & (np.abs(median[a] - median[b]) <= WHITE_JOIN_LUM)
+    edges = edges[keep]
+    while len(edges):  # spread the smallest label through each patch
+        low = np.minimum(label[edges[:, 0]], label[edges[:, 1]])
+        changed = (label[edges[:, 0]] != low) | (label[edges[:, 1]] != low)
+        if not changed.any():
+            break
+        np.minimum.at(label, edges[:, 0], low)
+        np.minimum.at(label, edges[:, 1], low)
+    return label
+
+
+def white_patches(pw, nw, col, lum, sat):
+    """Flat, low-saturation patches of the scan: per patch its splats' median luminance and median color, area, center
+    and normal (toward the side its splats face), best first: patches facing down or under 0.25 m2 left out, and
+    unclipped patches (median luminance and every channel of the median color below 0.98) before clipped ones, the
+    brightest first."""
+    cells = flat_cells(pw)
+    inv, n = cells["inv"], cells["n"]
+    good = (n >= max(WHITE_MIN_SPLATS, 0.5 * float(np.median(n)))) & (cells["rms"] <= WHITE_MAX_RMS) & \
+        (cells["spread"] >= WHITE_MIN_SPREAD)
+    low = sat < WHITE_MAX_SAT
+    neutral = good & (np.bincount(inv, weights=low, minlength=len(n)) >= WHITE_NEUTRAL * n)
+    if not neutral.any():
+        return []
+    member = np.flatnonzero(low & neutral[inv])
+    median = _group_medians(inv[member], lum[member], len(n))
+    # Each cell's plane normal, turned toward the side its splats face (orient_normals).
+    facing = np.stack([np.bincount(inv, nw[:, k], minlength=len(n)) for k in range(3)], axis=1)
+    normal = cells["normal"] * np.where(np.einsum("ij,ij->i", cells["normal"], facing) < 0.0, -1.0, 1.0)[:, None]
+    ids = np.flatnonzero(neutral)
+    label = np.full(len(n), -1)
+    label[ids] = ids[_join_cells(cells["keys"], ids, normal, cells["center"], median)]
+
+    patches = []
+    patch_of = label[inv[member]]
+    for patch in np.unique(patch_of):
+        splats = member[patch_of == patch]
+        mid = float(np.median(lum[splats]))
+        # The patch's own surface: splats near its median (leaves out grout, edges and the odd bright speck).
+        band = splats[np.abs(lum[splats] - mid) <= max(0.05, 0.15 * mid)]
+        if len(band) == 0:
+            band = splats
+        in_patch = np.flatnonzero(label == patch)
+        nrm = (normal[in_patch] * n[in_patch, None]).sum(axis=0)
+        nrm /= max(float(np.linalg.norm(nrm)), 1e-12)
+        e1 = np.cross(nrm, [1.0, 0.0, 0.0] if abs(nrm[0]) < 0.9 else [0.0, 1.0, 0.0])
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(nrm, e1)
+        flat = np.floor(np.stack([pw[band] @ e1, pw[band] @ e2], axis=1) / WHITE_AREA_BIN).astype(np.int64)
+        area = len(np.unique(flat, axis=0)) * WHITE_AREA_BIN ** 2
+        rgb = np.median(col[band], axis=0)
+        patches.append({"median": mid, "rgb": rgb, "area": area, "at": pw[band].mean(axis=0), "normal": nrm,
+                        "clipped": bool(mid >= WHITE_CLIPPED or rgb.max() >= WHITE_CLIPPED)})
+    usable = [p for p in patches if p["area"] >= WHITE_MIN_AREA and p["normal"][1] >= WHITE_DOWN]
+    return sorted(usable, key=lambda p: (p["clipped"], -p["median"], -p["area"]))
 
 
 def estimate_white(ply_path, rot_mat, scale=1.0, floor=0.0, min_op=MIN_OPACITY):
-    """The scan's whites, or None: `level` is the median luminance of the brightest 2 % of low-saturation splats in
-    dense flat patches (white tiles, street markings), as the renderer draws them (stored colors, Rec. 709 weights);
-    `at` and `normal` are the center of the patch holding most of them and its plane's normal, toward the side its
-    splats face, in the world (meters, floor at 0)."""
+    """The scan's whites, or (None, None). The white is the brightest flat, low-saturation patch of at least 0.25 m2
+    that does not face down and is not clipped (median luminance and every channel of its median color below 0.98; a
+    clipped one only when there is no other).
+    `rgb` is its splats' median color as the renderer draws them (stored colors), `level` that color's Rec. 709
+    luminance, `at` its center and `normal` its plane's normal toward the side its splats face, in the world (meters,
+    floor at 0). The second value is the patch's area and median luminance, for the report."""
     if not os.path.exists(ply_path):
-        return None
+        return None, None
     off, props, count = scene.read_ply_header(ply_path)
     if count == 0:
-        return None
+        return None, None
     prop_idx = {p: i for i, p in enumerate(props)}
     needed = ("x", "y", "z", "opacity", "f_dc_0", "f_dc_1", "f_dc_2", "scale_0", "scale_1", "scale_2",
               "rot_0", "rot_1", "rot_2", "rot_3")
     if not all(k in prop_idx for k in needed):
-        return None
+        return None, None
 
     d = np.memmap(ply_path, dtype=np.float32, mode="r", offset=off, shape=(count, len(props)))
     logit_min = float(np.log(min_op / (1.0 - min_op)))
     rows = np.flatnonzero(d[:, prop_idx["opacity"]] > logit_min)
     if len(rows) == 0:
-        return None
+        return None, None
     if len(rows) > WHITE_SAMPLES:
         rows = rows[::max(1, len(rows) // WHITE_SAMPLES)]
 
@@ -375,22 +476,15 @@ def estimate_white(ply_path, rot_mat, scale=1.0, floor=0.0, min_op=MIN_OPACITY):
     nw = orient_normals(pw, _shortest_axis_normals(d, prop_idx, rows, rot_mat))
     del d
 
-    inv, n, normals, rms, spread = flat_cells(pw)
-    good = (n >= max(WHITE_MIN_SPLATS, 0.5 * float(np.median(n)))) & (rms <= WHITE_MAX_RMS) & (spread >= WHITE_MIN_SPREAD)
-    cand = np.flatnonzero(good[inv] & (sat < WHITE_MAX_SAT))
-    if len(cand) == 0:
-        return None
-    k = max(1, int(np.ceil(WHITE_TOP * len(cand))))
-    brightest = cand[np.argsort(-lum[cand], kind="stable")[:k]]
-    level = float(np.median(lum[brightest]))
-
-    cells, counts = np.unique(inv[brightest], return_counts=True)
-    patch = int(cells[int(np.argmax(counts))])
-    at = pw[brightest[inv[brightest] == patch]].mean(axis=0)
-    normal = normals[patch]
-    if float(normal @ nw[inv == patch].sum(axis=0)) < 0.0:
-        normal = -normal
-    return {"level": round(level, 4), "at": _round_vec(at), "normal": _round_vec(normal)}
+    patches = white_patches(pw, nw, col, lum, sat)
+    if not patches:
+        return None, None
+    best = patches[0]
+    rgb = [round(float(c), 4) for c in best["rgb"]]
+    white = {"level": round(float(np.asarray(rgb) @ LUMA_WEIGHTS), 4), "rgb": rgb,
+             "at": _round_vec(best["at"]), "normal": _round_vec(best["normal"])}
+    return white, {"area": round(float(best["area"]), 2), "median": round(best["median"], 4),
+                   "clipped": best["clipped"]}
 
 
 def measure_place():
@@ -406,14 +500,15 @@ def measure_place():
     if not os.path.exists(ply_path):
         ply_path = os.path.join(scene.ROOT, ply_path)
 
+    white, patch = estimate_white(ply_path, scene.rotation(), float(scene.CFG.get("scale", 1.0)),
+                                  float(scene.CFG.get("floor", 0.0)))
     return {
         "palette": estimate_palette(col, op),
         "brightness": estimate_brightness(col, op),
         "kelvin": estimate_kelvin(col, op),
         "keyLight": estimate_key_light(ply_path, scene.rotation()),
-        "white": estimate_white(ply_path, scene.rotation(), float(scene.CFG.get("scale", 1.0)),
-                                float(scene.CFG.get("floor", 0.0))),
-    }
+        "white": white,
+    }, patch
 
 
 def write_place_json(measured):
@@ -436,12 +531,17 @@ def write_place_json(measured):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.parse_args()
-    measured = measure_place()
+    measured, patch = measure_place()
     path = write_place_json(measured)
     rel = os.path.relpath(path, scene.ROOT).replace("\\", "/")
     white = measured["white"]
-    whites = (f"white {white['level']:.3f} at {white['at']} facing {white['normal']}" if white
-              else "white none (no flat, low-saturation patch: fitted pieces keep the uncalibrated light)")
+    if white:
+        clipped = ", clipped: no unclipped patch" if patch["clipped"] else ""
+        whites = (f"white {white['level']:.3f} (rgb {' '.join(f'{c:.3f}' for c in white['rgb'])}; "
+                  f"median {patch['median']:.3f} of a {patch['area']:.2f} m2 patch{clipped}) "
+                  f"at {white['at']} facing {white['normal']}")
+    else:
+        whites = "white none (no flat, low-saturation patch of 0.25 m2: fitted pieces keep the uncalibrated light)"
     print(f"wrote {rel}: brightness {measured['brightness']:.3f}, kelvin {measured['kelvin']} K, "
           f"keyLight {measured['keyLight']}, palette {' '.join(measured['palette'])}, {whites}")
 
