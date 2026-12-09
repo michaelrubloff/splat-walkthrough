@@ -40,6 +40,9 @@ letter edges on the opening title and end card fell below 36 dB. Inspect those c
   be inside `public/`. `"shots": [{ "f": 120 }, { "f": 300, "pupilMm": 0 }]` renders chosen frames as test stills,
   in any order. `{ "noGlow": true }` renders a film without its bloom (a portal's embers, an effect's light:
   `[glow-key]`), `{ "noFx": true }` without its effects, and `{ "noGfx": true }` without its graphics inside the scan.
+  For a lighting check, set `debug.pieceLight` to an object with the fitted label's `name`, RGB `color` (three
+  channels from 0 to 1), `radius` in meters and numeric `power`. The label face emits that color and lights
+  nearby splats as it appears. Enable `GFX.fit` for the label.
   `"allowSoftwareGpu": true` (top-level or inside `debug`) allows a diagnostic render on a software GPU
   (`[rm-gpu]`). The `Meter` composition has `noFx` built in (`[fx-meter]`).
 - A `--sequence` output folder must not have a dot in its name: Remotion takes `out/key_1.5` for a file.

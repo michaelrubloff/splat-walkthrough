@@ -94,6 +94,19 @@ type GfxItemsModule = {
   GFX?: { items?: { name: string; kind: string; t0: number }[] };
 };
 
+type GfxResolveModule = {
+  resolveGfx?: <T extends { items: { name: string; kind: string; t0: number }[] }>(
+    cfg: T,
+    cam: {
+      fps: number;
+      frames: number;
+      frameSize: [number, number];
+      hFov: number;
+      pose(f: number): { pos: [number, number, number]; quat: [number, number, number, number] };
+    },
+  ) => T;
+};
+
 type ReviewMarksModule = {
   REVIEW_MARKS?: { t: number; label: string; row?: string }[];
   REVIEW_ENGINE_KEY?: unknown;
@@ -262,6 +275,7 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
   const portalState = await importIfExists<PortalStateModule>(root, "src/portalState.ts");
   const fxState = await importIfExists<FxStateModule>(root, "src/fxState.ts");
   const gfxItems = await importIfExists<GfxItemsModule>(root, "src/gfxItems.ts");
+  const gfxResolve = await importIfExists<GfxResolveModule>(root, "src/gfxResolve.ts");
   const reviewMarks = await importIfExists<ReviewMarksModule>(root, "src/reviewMarks.ts");
 
   const hasTrack = existsSync(resolve(root, "src", "track.ts"));
@@ -456,7 +470,18 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     }
   }
 
-  const graphics = (gfxItems.GFX?.items ?? []).map((it) => ({
+  const rawGfx = gfxItems.GFX;
+  const resolvedGfx =
+    rawGfx?.items?.length && typeof gfxResolve.resolveGfx === "function"
+      ? gfxResolve.resolveGfx({ ...rawGfx, items: rawGfx.items }, {
+          fps: track.fps,
+          frames: track.frames.length,
+          frameSize: size,
+          hFov: cam.hFov,
+          pose: (f) => ({ pos: track.frames[f].pos, quat: track.frames[f].quat }),
+        })
+      : rawGfx;
+  const graphics = (resolvedGfx?.items ?? []).map((it) => ({
     name: it.name,
     kind: it.kind,
     t0: it.t0,

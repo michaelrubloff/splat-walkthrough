@@ -15,6 +15,7 @@ from project_files import PACKAGE_NAMES, SCENE_FILES, starter_entries, with_pack
 
 ROOT = TOOLS.parent
 ENGINES = {"remotion", "hyperframes", "playcanvas"}
+KEEP_IF_PRESENT = {"src/gfxItems.ts", "src/place.json"}
 
 
 def project_adapter(project, package):
@@ -61,6 +62,21 @@ def replace_file(source, target, content):
         temporary.unlink(missing_ok=True)
 
 
+def graphics_upgrade_hint(path):
+    source = path.read_text(encoding="utf-8-sig", errors="replace")
+    text = re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", "", source)
+    gfx = re.search(r"\bexport\s+const\s+GFX\b[^=]*=\s*\{", text)
+    if not gfx:
+        return
+    fields = {"project": "PKG.name", "theme": "(SCENE as { theme?: string }).theme", "place": "readPlace(PLACE)"}
+    missing = [f"{key}: {value}," for key, value in fields.items()
+               if not re.search(rf"(?:^|,)\s*['\"]?{key}['\"]?\s*[:,}}]", text[gfx.end():])]
+    if missing:
+        print("Kept src/gfxItems.ts. For project seeds, scene themes and the place sheet, copy the matching imports")
+        print("from the starter's core/src/gfxItems.ts and add these fields to GFX:")
+        print("\n".join("  " + field for field in missing))
+
+
 def sync(project, dry_run):
     if not project.is_dir():
         raise ValueError("The project folder does not exist")
@@ -76,14 +92,17 @@ def sync(project, dry_run):
     for root in (ROOT / "core", ROOT / "adapters" / adapter):
         for relative in starter_entries(root):
             source = root / relative
-            if source.is_file() and relative.as_posix() not in SCENE_FILES:
+            if source.is_file() and (relative.as_posix() not in SCENE_FILES or relative.as_posix() in KEEP_IF_PRESENT):
                 sources[relative] = source
 
     changed = []
+    kept_graphics = (project / "src/gfxItems.ts").is_file()
     for relative, source in sorted(sources.items()):
         target = project / relative
         if target.resolve() != target:
             raise ValueError(f"Cannot sync through a link at {relative.as_posix()}")
+        if relative.as_posix() in KEEP_IF_PRESENT and target.is_file():
+            continue
         content = source.read_bytes()
         if relative.as_posix() in PACKAGE_NAMES and name:
             content = with_package_name(content, relative.name, name)
@@ -96,6 +115,8 @@ def sync(project, dry_run):
 
     action = "would change" if dry_run else "changed"
     print(f"{len(changed)} file{'s' if len(changed) != 1 else ''} {action}.")
+    if kept_graphics:
+        graphics_upgrade_hint(project / "src/gfxItems.ts")
     if "package.json" in changed:
         print("After syncing, run npm install in the project." if dry_run else "Run npm install in the project.")
 

@@ -371,6 +371,21 @@ const anchorT = (a: Anchor, o: number) => (a[0] === "arr" ? arr[a[1]] : dep[a[1]
 // a moment keyed to the walk, as gaze keys are: for anything else timed against it (a portal's clock)
 export const anchorTime = anchorT;
 
+// Keep aiming at a stop until departure, or until arrival at the final stop.
+// Between stops, interpolate the crossing on the simulated distance clock.
+export const waypointPasses = PATH.map((point, k) => {
+  const stop = STOPS.findIndex(stop => stop.k === k);
+  let passedAt = (k === PATH.length - 1 ? arr[stop] : dep[stop]) ?? Infinity;
+  if (stop < 0) {
+    const after = S.findIndex(s => s > WP_S[k]);
+    if (after > 0) {
+      const u = (WP_S[k] - S[after - 1]) / (S[after] - S[after - 1]);
+      passedAt = T[after - 1] + u * (T[after] - T[after - 1]);
+    }
+  }
+  return { u: point.u, v: point.v, passedAt };
+});
+
 // Apply the same timed handoff to the ground underfoot. A stationary walker can
 // change places without advancing even one sample along the floor plan.
 const sampleAt = (t: number) => Math.max(0, Math.min(N, Math.ceil(t * SR)));

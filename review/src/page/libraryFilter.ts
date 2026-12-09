@@ -7,8 +7,10 @@ export function matchesQuery(query: string, ...fields: string[]) {
 }
 
 export function filterEntry(entry: LibraryEntry, query: string): LibraryEntry | undefined {
-  const fields = [entry.group, entry.id, entry.name];
+  const fields = [entry.group, entry.family ?? "", entry.id, entry.name];
   if (matchesQuery(query, ...fields)) return entry;
+  const designs = entry.designs?.filter(d => matchesQuery(query, ...fields, d.name, d.id, ...Object.values(d.tags).flat()));
+  if (designs?.length) return { ...entry, designs };
   const modeGroups = entry.modeGroups?.map(({ family, modes }) => ({
     family, modes: modes.filter(m => matchesQuery(query, ...fields, family, m.label, m.id)),
   })).filter(g => g.modes.length);

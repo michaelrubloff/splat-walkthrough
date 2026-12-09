@@ -36,6 +36,7 @@ declare module "@project/phone.ts" {
     background?: Background;
     film?: FilmDef;
     fx?: FxDef;
+    fit?: boolean;
     fileUrl?: (file: string) => string;
     beforeSortUpdate?: (spark: unknown) => void;
     onWebGl?: (info: { renderer: string; software: boolean }) => void;
@@ -86,6 +87,7 @@ declare module "@project/phone.ts" {
     createSensorPass: typeof import("../../../core/src/camera-sim.tsl.ts").createSensorPass;
     createIspPass: typeof import("../../../core/src/camera-sim.tsl.ts").createIspPass;
     createBloom: typeof import("../../../core/src/glow.tsl.ts").createBloom;
+    createFitLayer?: typeof import("../../../core/src/fitLayer.ts").createFitLayer;
   } | undefined;
 
   export type Engine = SparkEngine | RadixEngine;
@@ -113,7 +115,7 @@ declare module "@project/phone.ts" {
 }
 
 declare module "@project/gfxItems.ts" {
-  export const GFX: { items: unknown[] };
+  export const GFX: import("../../../core/src/gfxPlan.ts").GfxConfig;
 }
 
 declare module "@project/gfx.ts" {
@@ -126,6 +128,22 @@ declare module "@project/gfx.ts" {
   };
 
   export const buildGfx: (e: Engine, cfg: { items: unknown[] }) => Promise<Gfx>;
+}
+
+declare module "@project/gfxResolve.ts" {
+  export type FilmCam = {
+    fps: number;
+    frames: number;
+    frameSize: [number, number];
+    hFov: number;
+    pose(f: number): { pos: [number, number, number]; quat: [number, number, number, number] };
+  };
+
+  export const resolveGfx: <T extends { items: unknown[] }>(cfg: T, cam: FilmCam) => T;
+}
+
+declare module "@project/gfxDesign.ts" {
+  export const needsFit: typeof import("../../../core/src/gfxDesign.ts").needsFit;
 }
 
 declare module "@project/fxlib.ts" {

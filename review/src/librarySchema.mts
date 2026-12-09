@@ -3,6 +3,8 @@ import { resolve } from "node:path";
 import ts from "typescript";
 import { PATTERN_RAMP, MORPH_DEFAULTS } from "../../core/src/morphlab/defaults.ts";
 import brand from "../../core/src/brand.json" with { type: "json" };
+import { designsOf } from "../../core/src/gfxDesign.ts";
+import "../../core/src/kinds/designs.ts";
 
 export type Field = { name: string; type: string; default: string };
 export type Group = "Effects" | "Graphics" | "Portals" | "Movement" | "Backgrounds";
@@ -39,7 +41,8 @@ function fallbacks(node: ts.Node): Defaults {
 
 export function readSchema(): Record<Group, Map<string, Field[]>> {
   const dir = resolve(import.meta.dirname, "../../core/src");
-  const files = ["room", "blocking", "motion", "fxState", "gfxPlan", "gfx", "gfxItems", "gfxTicker", "places", "track"];
+  const files = ["room", "blocking", "motion", "fxState", "gfxPlan", "gfx", "gfxItems", "gfxTicker",
+    "gfxDesign", "kinds/route", "kinds/paint", "kinds/arrow", "places", "track"];
   const program = ts.createProgram(files.map(f => resolve(dir, f + ".ts")), {
     types: [], noResolve: true, noLib: true, strictNullChecks: true, target: ts.ScriptTarget.Latest,
   });
@@ -142,7 +145,19 @@ export function readSchema(): Record<Group, Map<string, Field[]>> {
         : field;
     });
   for (const type of variants("gfxPlan", "GfxItem")) {
-    graphics.set(kindOf(type), [...fields(type, gfxDefaults), ...gfxConfig]);
+    const kind = kindOf(type);
+    const values = { ...gfxDefaults, design: designsOf(kind)[0]?.id ?? "Omitted" };
+    if (["route", "paint", "arrow"].includes(kind)) Object.assign(values, fallbacks(source("kinds/" + kind)));
+    const itemFields = fields(type, values);
+    for (const field of itemFields) {
+      if (!(type.getProperty(field.name)!.flags & ts.SymbolFlags.Optional)) field.default = "Required";
+    }
+    // The two route declarations describe alternative height sources on one Library entry.
+    if (kind === "route") for (const field of itemFields) {
+      if (field.name === "ground") Object.assign(field, { type: "PaintGround", default: "Omitted" });
+      if (field.name === "h" || field.name === "step") field.default = "Required without ground";
+    }
+    graphics.set(kind, [...itemFields, ...gfxConfig]);
   }
   const portals = new Map([["portal", [
     ...fields(alias("places", "PortalJson"), {}, "scene."), ...fields(alias("room", "PortalKey")),

@@ -5,8 +5,10 @@
 // Exit code 1 on a FAIL. A film with no effects passes with one line.
 import * as THREE from "three";
 import SCENE from "../src/scene.json" with { type: "json" };
-import { EFFECTS_COUNT, FX, FX_WINDOWS } from "../src/fxState.ts";
-import { FX_NEVER } from "../src/track.ts";
+import { EFFECTS_COUNT, FX, FX_LABELS, FX_WINDOWS, RESOLVED_GFX } from "../src/fxState.ts";
+import { world, type V3 } from "../src/gfxPlan.ts";
+import { anchorRoom } from "../src/gfxResolve.ts";
+import { FX_NEVER, type FxItem } from "../src/track.ts";
 import { DURATION_S, camPositionAt } from "../src/motion.ts";
 import { FAR, PLACES } from "../src/places.ts";
 import { FILM } from "../src/portalState.ts";
@@ -36,11 +38,35 @@ const key = ringSetsGlow ? look!.glowKey : FX.glowKey;
 if (background && FX.items.some(it => it.kind === "night" && it.sky)) {
   say("FAIL", "a night effect with a sky and BACKGROUND are both set: keep one");
 }
+function reaches(it: FxItem, [x, y, z]: V3) {
+  switch (it.kind) {
+    case "dissolve":
+      return y >= it.minY && Math.hypot(x - it.anchor[0], y - it.anchor[1], z - it.anchor[2]) <= it.reach;
+    case "scan":
+    case "unroll": {
+      const along = (x - it.from[0]) * it.dir[0] + (z - it.from[2]) * it.dir[2];
+      return along >= 0 && along <= it.reach;
+    }
+    case "ripple":
+      return Math.hypot(x - it.anchor[0], z - it.anchor[2]) <= it.speed * it.life;
+    case "pattern":
+      return Math.hypot(x - it.center[0], y - it.center[1], z - it.center[2]) <= it.settings.radiusMeters;
+    default:
+      return false; // Morph requires two places. Graphics only support one.
+  }
+}
 FX.items.forEach((it, i) => {
   const w = FX_WINDOWS[i];
-  const name = `EFFECTS[${i}] ${it.kind} (${w.place})`;
+  const name = `${FX_LABELS[i] ?? `EFFECTS[${i}]`} ${it.kind} (${w.place})`;
   const span = w.ends ? `${w.from.toFixed(2)}-${w.to.toFixed(2)} s` : `${w.from.toFixed(2)} s to the end`;
   say("INFO", `${name}: at work ${span} of ${DURATION_S.toFixed(2)} s`);
+  // Authored effects precede the appended companions, which may deliberately move the scan at their piece.
+  if (it.place === 0 && i < BLOCKING.EFFECTS.length) for (const piece of RESOLVED_GFX.items) {
+    const from = Math.max(w.from, piece.t0), to = Math.min(w.to, piece.until ?? DURATION_S);
+    if (from < to && reaches(it, world(...anchorRoom(piece)))) {
+      say("FAIL", `EFFECTS[${i}] ${it.kind} reaches graphic "${piece.name}" while it is shown (${from.toFixed(2)}-${to.toFixed(2)} s): move one or change their times`);
+    }
+  }
   if (it.kind !== "unroll" && (it.t0 < 0 || it.t0 >= DURATION_S)) say("FAIL", `${name}: it starts at ${it.t0.toFixed(2)} s, outside the film`);
   if (it.kind === "unroll" && it.t0 >= DURATION_S) say("FAIL", `${name}: the front starts at ${it.t0.toFixed(2)} s, after the film ends: the place never builds`);
   // how far the lens is from the effect's anchor when it starts
@@ -97,7 +123,7 @@ for (let a = 0; a < movers.length; a++) {
     const x = movers[a];
     const y = movers[b];
     if (x.it.place === y.it.place && x.w.from < y.w.to && y.w.from < x.w.to) {
-      say("WARN", `EFFECTS[${x.i}] ${x.it.kind} and EFFECTS[${y.i}] ${y.it.kind} move the same place's splats at the same time (${Math.max(x.w.from, y.w.from).toFixed(2)}-${Math.min(x.w.to, y.w.to).toFixed(2)} s): check stills`);
+      say("WARN", `${FX_LABELS[x.i] ?? `EFFECTS[${x.i}]`} ${x.it.kind} and ${FX_LABELS[y.i] ?? `EFFECTS[${y.i}]`} ${y.it.kind} move the same place's splats at the same time (${Math.max(x.w.from, y.w.from).toFixed(2)}-${Math.min(x.w.to, y.w.to).toFixed(2)} s): check stills`);
     }
   }
 }

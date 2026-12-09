@@ -14,16 +14,28 @@
  *   dimension  a banded ranging pole from the ground to a measured height, with a plate that counts up to the value
  *   title      large letters standing on the ground, rising out of it one by one
  *   route      a ribbon laid on the ground along a line, drawing itself out and ending in an arrow
+ *   arrow      a hovering wayfinding arrow aimed at a point or the walk's next waypoint
  *   ticker     an LED band between two points, its message scrolling along it (src/gfxTicker.ts; PlayCanvas: src/pc/gfxTickerPc.ts)
  */
 import { roomToWorld } from "./room.ts";
+import type { PlaceSheet } from "./place.ts";
+import type { Treatment } from "./themes.ts";
 
 export type UV = { u: number; v: number };
 export type P3 = UV & { y: number };
+export type Wake = { within: number } | { inView: true };
+export type CompanionFx =
+  | { kind: "ripple"; at: "land" | number; amp?: number; wave?: number; speed?: number; life?: number }
+  | { kind: "dissolve"; at: "rise" | number; reach?: number; speed?: number; back?: number };
 type Base = {
   name: string; // for the reports
+  design?: string;
+  seed?: number;
+  treat?: Treatment[];
   t0: number; // film seconds: when it starts to draw itself
   until?: number; // film seconds: when it is taken away (default: it stays)
+  wake?: Wake;
+  fx?: CompanionFx[];
 };
 type Facing = { faceToward: UV }; // a point of the room the face is turned to (where the walker is when it reads)
 
@@ -67,15 +79,16 @@ export type RouteItem = Base & {
   kind: "route";
   from: UV;
   to: UV;
-  step: number; // meters between ground samples
-  h: number[]; // world height of the ground every `step` meters from `from` (tools/routeground.py --write)
   s0?: number; // meters along the line where the ribbon starts (default 0)
   width?: number; // default 1.2
   arrowLen?: number; // the arrowhead is the last arrowLen meters of the line (default 3.3)
   arrowW?: number; // default 3.4
   draw?: number; // seconds the ribbon takes to draw itself out (default 2.1)
   flow?: number; // m/s the chevrons run (default 1.6)
-};
+  dot?: number; // lightPath spacing in meters (default 0.9)
+  lane?: number; // paintedLane width in meters (default width)
+} & ({ ground?: undefined; step: number; h: number[] } // routeground.py heights every step meters from 'from'
+  | { ground: PaintGround; step?: number; h?: number[] }); // roadsurface.py grid takes precedence on fitted routes
 export type TickerItem = Base & Facing & {
   kind: "ticker";
   from: UV; // the band's two ends; its face looks to the side `faceToward` is on
@@ -90,10 +103,43 @@ export type TickerItem = Base & Facing & {
   scroll?: number; // columns per second, right to left (default 20)
   rods?: { toY: number; every: number }; // rods from the housing up to a measured height, one every so many meters
 };
-export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem;
+export type ArrowItem = Base & {
+  kind: "arrow";
+  at: P3;
+  ground: number;
+  target: UV | "nextTurn";
+  size?: number;
+  drop?: number;
+  bob?: number;
+};
+/** Parsed roadsurface.py output. JSON module imports infer arrays and strings for pairs and detector labels. */
+export type PaintGround = {
+  name: string; place: string; note: string;
+  from: readonly number[]; to: readonly number[];
+  origin: readonly number[]; along: readonly number[]; across: readonly number[];
+  step: number; ns: number; nd: number;
+  hTop: readonly number[]; hMed: readonly number[]; light: readonly number[]; sun: readonly number[];
+  holes: readonly { u: number; v: number; r: number; source: string; // "given" or "detected"
+    cue?: string; score?: number; fit?: number }[]; // detected only: "rim" or "dark", cue strength and circle fit
+};
+export type PaintItem = Base & {
+  kind: "paint";
+  at: UV; // center of the inscription
+  along: UV; // left-to-right reading and pour direction in the room frame
+  ground: PaintGround;
+  lines?: string[];
+  glyphs?: ("left" | "right" | "straight" | "uturn")[];
+  cap?: number; // capital height in meters (default 1.6)
+  pour?: number; // seconds to reach the far end (default 3.6)
+};
+export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem | ArrowItem | PaintItem;
 
 export type GfxConfig = {
   items: GfxItem[];
+  theme?: string;
+  place?: PlaceSheet;
+  fit?: boolean;
+  project?: string;
   /** The light the objects stand in, set by eye against real surfaces beside them: 1 and [1, 1, 1] leave the colors as given. */
   light: { exposure: number; wb: readonly [number, number, number] };
   /** Grain, uneven shading, wear and a hair of softness. false: flat colors and vector-sharp text. */
@@ -131,6 +177,9 @@ export const world = (u: number, v: number, y: number): V3 => {
 };
 
 // ---- the state of each kind, s = seconds since its t0 ----
+export const paintState = (s: number, it: PaintItem) =>
+  (it.pour ?? 3.6) > 0 ? clamp01(s / (it.pour ?? 3.6)) : Number(s >= 0);
+
 export const signState = (s: number, letters: number) => ({
   rods: easeInOutCubic(ramp(s, 0, 0.5)), // the rods come down from the structure
   angle: (Math.PI / 2) * (1 - easeOutBack(ramp(s, 0.5, 1.4), 1.9)), // the plate swings down from flat
@@ -154,30 +203,129 @@ const titleSpan = (it: TitleItem, k: number): [number, number] => {
   return [a, a + TITLE_EACH + 0.1 * it.lines[k].length];
 };
 export const titleState = (s: number, it: TitleItem) => it.lines.map((l, k) => rise(s, [...l].length, ...titleSpan(it, k), TITLE_EACH));
+export type RouteChevronState = { s: number; land: number; pulse: number };
+export type RouteDotState = { s: number; onAt: number; on: boolean; lit: number };
+export type RouteState = {
+  head: number;
+  arrow: number;
+  flow: number;
+  chevrons?: RouteChevronState[];
+  dots?: RouteDotState[];
+  reveal?: number;
+};
+
+export const ROUTE_MARKING_LIFT = 0.002; // Thin fitted markings above the measured floor, in meters.
 export const routeDefaults = (it: RouteItem) => {
   const len = Math.hypot(it.to.u - it.from.u, it.to.v - it.from.v);
   const arrowLen = Math.min(it.arrowLen ?? 3.3, len / 2);
-  return { len, s0: it.s0 ?? 0, s1: len - arrowLen, arrowLen, width: it.width ?? 1.2, arrowW: it.arrowW ?? 3.4, draw: it.draw ?? 2.1, flow: it.flow ?? 1.6, lift: 0.025, chevronEvery: 1.6 };
+  const width = it.width ?? 1.2;
+  return {
+    len,
+    s0: it.s0 ?? 0,
+    s1: len - arrowLen,
+    arrowLen,
+    width,
+    arrowW: it.arrowW ?? 3.4,
+    draw: it.draw ?? 2.1,
+    flow: it.flow ?? 1.6,
+    dot: it.dot ?? 0.9,
+    lane: Math.max(0.25, it.lane ?? width),
+    chevronWidth: Math.max(0.45, width * 0.92),
+    lightRadius: Math.min(0.155, Math.max(0.088, width * 0.098)),
+    lift: 0.025,
+    chevronEvery: 1.6,
+  };
 };
-export const routeState = (s: number, it: RouteItem) => {
+
+/** Plan dimensions of the outermost chevron layer, shared by mesh and capture seat. */
+export const routePlinth = (width: number) => ({
+  width: width + 0.04, sweep: width * 0.34 + 0.012, band: width * 0.22 + 0.036,
+});
+
+export const routeChevronPositions = (it: RouteItem) => {
+  const R = routeDefaults(it);
+  const span = Math.max(0, R.len - R.s0);
+  const spacing = Math.min(R.chevronEvery, Math.max(0.65, R.width * 1.35));
+  const count = Math.max(1, Math.floor(span / spacing));
+  const step = count > 0 ? span / count : 0;
+  return { spacing: step || spacing, positions: Array.from({ length: count }, (_, k) => R.s0 + (k + 0.5) * step) };
+};
+
+export const routeDotPositions = (it: RouteItem) => {
+  const R = routeDefaults(it);
+  const dot = Math.max(0.05, R.dot);
+  const span = Math.max(0, R.len - R.s0);
+  const count = Math.max(1, Math.floor(span / dot + 1e-6) + 1);
+  return { dot, positions: Array.from({ length: count }, (_, k) => Math.min(R.len, R.s0 + k * dot)) };
+};
+
+const routeSettled = (it: RouteItem): number => {
+  const R = routeDefaults(it);
+  if (it.design === "lightPath") {
+    const { dot, positions } = routeDotPositions(it);
+    const speed = Math.max(1e-6, R.flow);
+    return ((positions.length - 1) * dot) / speed + 0.2;
+  }
+  return R.draw + 0.4;
+};
+
+export const routeState = (s: number, it: RouteItem): RouteState => {
   const R = routeDefaults(it);
   const head = R.s0 + (R.len - R.s0) * easeInOutCubic(ramp(s, 0, R.draw));
   const reach = R.draw * 0.82; // the arrowhead opens out as the head reaches its base
-  return { head, arrow: s <= reach ? 0 : easeOutBack((s - reach) / 0.4, 1.6), flow: R.flow * Math.max(0, s) };
+  const arrow = s <= reach ? 0 : easeOutBack((s - reach) / 0.4, 1.6);
+  const flow = R.flow * Math.max(0, s);
+  if (it.design === "chevronLane") {
+    const { spacing, positions } = routeChevronPositions(it);
+    const count = positions.length;
+    const landDur = Math.min(0.45, R.draw * 0.45);
+    const spread = Math.max(0, R.draw - landDur);
+    const wavePeriod = Math.max(1.2, spacing * 3);
+    const chevrons = positions.map((at, k) => {
+      const start = count > 1 ? (k / (count - 1)) * spread : 0;
+      const land = s < start ? 0 : easeOutCubic(ramp(s, start, start + landDur));
+      const wave = Math.pow(0.5 + 0.5 * Math.cos((((at - R.s0) - flow) / wavePeriod) * Math.PI * 2), 4);
+      return { s: at, land, pulse: land * wave };
+    });
+    return { head, arrow, flow, chevrons };
+  }
+  if (it.design === "lightPath") {
+    const { dot, positions } = routeDotPositions(it);
+    const speed = Math.max(1e-6, R.flow);
+    const dots = positions.map((at, k) => {
+      const onAt = (k * dot) / speed;
+      const on = s >= onAt;
+      const lit = on ? 0.25 + 0.75 * easeOutCubic(ramp(s, onAt, onAt + 0.15)) : 0;
+      return { s: at, onAt, on, lit };
+    });
+    return { head, arrow, flow, dots };
+  }
+  if (it.design === "paintedLane") {
+    return { head, arrow, flow, reveal: easeInOutCubic(ramp(s, 0, R.draw)) };
+  }
+  return { head, arrow, flow };
 };
+export const arrowDefaults = (it: ArrowItem) => ({ size: it.size ?? 1.2, drop: it.drop ?? 1.1, bob: it.bob ?? 0.04 });
+
 /** Seconds after t0 at which the item has finished drawing itself. */
 export const settled = (it: GfxItem): number =>
-  it.kind === "ticker" ? 1.5 : it.kind === "sign" ? 2.3 : it.kind === "label" ? 1.5 : it.kind === "dimension" ? (it.feet ? 2.45 : 2.1) : it.kind === "title" ? titleSpan(it, it.lines.length - 1)[1] : routeDefaults(it).draw + 0.4;
+  it.kind === "arrow" ? arrowDefaults(it).drop :
+  it.kind === "paint" ? (it.pour ?? 3.6) :
+  it.kind === "ticker" ? 1.5 : it.kind === "sign" ? 2.3 : it.kind === "label" ? 1.5 : it.kind === "dimension" ? (it.feet ? 2.45 : 2.1) : it.kind === "title" ? titleSpan(it, it.lines.length - 1)[1] : routeSettled(it);
 
 // ---- geometry the reports and the builder share ----
 export const routeUV = (it: RouteItem, s: number): [number, number] => {
   const len = Math.hypot(it.to.u - it.from.u, it.to.v - it.from.v);
-  const k = s / len;
+  const k = len > 0 ? s / len : 0;
   return [it.from.u + (it.to.u - it.from.u) * k, it.from.v + (it.to.v - it.from.v) * k];
 };
-export const routeGround = (it: RouteItem, s: number) => {
-  if (it.h.length < 2) return it.h[0] ?? 0;
-  const f = Math.min(it.h.length - 1.000001, Math.max(0, s / it.step));
+export const routeGround = (it: RouteItem, s: number, { fitted = true }: { fitted?: boolean } = {}) => {
+  if (it.ground && (fitted || !it.h || it.step === undefined)) {
+    checkGroundGrid(it.ground, `route "${it.name}"`);
+    return paintGridSampler(it.ground, ...routeUV(it, s))(it.ground.hTop);
+  }
+  if (!it.h || it.h.length < 2) return it.h?.[0] ?? 0;
+  const f = Math.min(it.h.length - 1.000001, Math.max(0, s / it.step!));
   const i = Math.floor(f);
   return it.h[i] + (it.h[i + 1] - it.h[i]) * (f - i);
 };
@@ -212,12 +360,66 @@ export const titleSize = (it: TitleItem) => {
   const gap = it.gap ?? it.cap * 0.38;
   return { w: n * it.cap * 0.82, h: it.lines.length * it.cap + (it.lines.length - 1) * gap };
 };
+
+/** Project a room point into the measurement grid once for all sampled channels. */
+type Grid = Pick<PaintGround, "origin" | "along" | "across" | "step" | "ns" | "nd">;
+export function checkGroundGrid(g: Grid, graphic: string) {
+  if (!(Number.isFinite(g.step) && g.step > 0 && g.ns >= 2 && g.nd >= 2)) {
+    throw new Error(`${graphic} needs a measured grid with positive spacing and at least two samples on each axis`);
+  }
+}
+export function paintGridSampler(g: Grid, u: number, v: number) {
+  const du = u - g.origin[0], dv = v - g.origin[1];
+  const coord = (axis: readonly number[], n: number) =>
+    Math.max(0, Math.min(n - 1, (du * axis[0] + dv * axis[1]) / g.step));
+  const s = coord(g.along, g.ns), d = coord(g.across, g.nd);
+  const i = Math.min(Math.floor(s), g.ns - 2), j = Math.min(Math.floor(d), g.nd - 2);
+  const a = s - i, b = d - j, k = j * g.ns + i;
+  return (values: readonly number[], stride = 1, c = 0) =>
+    (1 - b) * ((1 - a) * values[stride * k + c] + a * values[stride * (k + 1) + c])
+    + b * ((1 - a) * values[stride * (k + g.ns) + c] + a * values[stride * (k + g.ns + 1) + c]);
+}
+export function paintGroundAt(g: PaintGround, u: number, v: number) {
+  const sample = paintGridSampler(g, u, v);
+  return { y: sample(g.hTop), light: [sample(g.light, 3, 0), sample(g.light, 3, 1), sample(g.light, 3, 2)],
+    sun: sample(g.sun) };
+}
+
+export const paintLineWidth = (line: string, cap: number) => [...line].length * cap * 0.84;
+/** Artwork coordinates are meters right and down the page, so lettering reads from above in either room handedness. */
+export function paintLayout(it: PaintItem) {
+  const cap = it.cap ?? 1.6, len = Math.hypot(it.along.u, it.along.v);
+  if (!(Number.isFinite(cap) && cap > 0 && Number.isFinite(len) && len > 0 && Number.isFinite(it.pour ?? 3.6) && (it.pour ?? 3.6) >= 0)) {
+    throw new Error(`paint "${it.name}" needs a positive cap, a direction and a nonnegative pour`);
+  }
+  const u = it.along.u / len, v = it.along.v / len;
+  const o = roomToWorld(0, 0), a = roomToWorld(1, 0), n = roomToWorld(0, 1);
+  const hand = Math.sign((a[0] - o[0]) * (n[1] - o[1]) - (a[1] - o[1]) * (n[0] - o[0]));
+  const room = (x: number, y: number): [number, number] =>
+    [it.at.u + u * x - hand * v * y, it.at.v + v * x + hand * u * y];
+  const lines = it.lines ?? [], glyphs = it.glyphs ?? [];
+  const rows = lines.length + Number(glyphs.length > 0);
+  if (!lines.some(line => line.trim()) && !glyphs.length) throw new Error(`paint "${it.name}" needs lettering or glyphs`);
+  const pitch = cap * 1.45, height = cap + (rows - 1) * pitch;
+  const glyphPitch = cap * 1.25;
+  const width = Math.max((glyphs.length - 1) * glyphPitch + cap, ...lines.map(line => paintLineWidth(line, cap)));
+  return { room, cap, width, height, pitch, glyphPitch };
+}
 /**
  * The item's face as the walker sees it: its four corners and center in the world (finished pose), the height in
  * meters of its main text's capitals (an estimate from the layout; the render logs the measured share as
  * gfx-metrics), and the point of the face where that text sits. A route has no face: its ends and middle.
  */
-export const faceOf = (it: GfxItem): { corners: V3[]; center: V3; capM: number } => {
+export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center: V3; capM: number } => {
+  if (it.kind === "paint") {
+    const { room, width, height, cap } = paintLayout(it);
+    const point = (x: number, y: number) => {
+      const [u, v] = room(x, y);
+      return world(u, v, paintGroundAt(it.ground, u, v).y);
+    };
+    const w = width / 2, h = height / 2;
+    return { corners: [point(-w, -h), point(w, -h), point(-w, h), point(w, h)], center: point(0, 0), capM: cap };
+  }
   if (it.kind === "route") {
     const R = routeDefaults(it);
     const at = (s: number) => world(...routeUV(it, s), routeGround(it, s));

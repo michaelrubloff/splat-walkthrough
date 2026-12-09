@@ -76,6 +76,7 @@ body {
 .library-mode summary { display: grid; gap: 4px; cursor: pointer; overflow-wrap: anywhere; }
 .library-mode .library-picture { width: 100%; aspect-ratio: 16 / 9; }
 .library-mode code { color: #b3c5d9; }
+.library-design { display: grid; gap: 4px; overflow-wrap: anywhere; }
 .library-mode[open] { grid-column: 1 / -1; }
 .library-mode[open] summary { max-width: 14rem; }
 .library-mode pre { white-space: pre-wrap; overflow-wrap: anywhere; }

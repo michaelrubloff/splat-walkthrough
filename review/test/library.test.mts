@@ -16,6 +16,27 @@ import { removeTempProject } from "./helpers.mts";
 const review = resolve(import.meta.dirname, "..");
 const core = resolve(review, "../core/src");
 
+test("Graphics families list and filter registered designs without requiring a thumbnail", { timeout: 10_000 }, () => {
+  const entries = libraryForFilm({ timeline: { fps: 30, durationS: 0, frames: 0, rows: [] },
+    move: "walk", track: {} as FilmDoc["track"], background: null }, join(review, "test/fixtures/spark-minimal")).entries;
+  for (const id of ["paint", "arrow", "route", "sign", "label", "ticker", "title", "dimension"]) {
+    const entry = entries.find(e => e.group === "Graphics" && e.id === id)!;
+    const path = ["paint", "arrow", "route"].includes(id);
+    assert.equal(entry.family, path ? "Arrows and paths" : "Signage", id);
+    assert.ok(entry.designs && entry.designs.length >= (path ? 3 : 1), id);
+    for (const design of entry.designs) {
+      assert.ok(design.id && design.name);
+      assert.equal(filterEntry(entry, entry.family), entry);
+      assert.ok(filterEntry(entry, design.name)?.designs?.some(d => d.id === design.id));
+    }
+  }
+  const paint = entries.find(e => e.id === "paint")!;
+  const designs = filterEntry(paint, "paint stencil")?.designs;
+  assert.deepEqual(designs?.map(d => d.id), ["sprayStencil"]);
+  assert.equal(designs?.[0].thumb, undefined);
+  assert.ok(filterEntry(paint, "steel")?.designs?.some(d => d.id === "sprayStencil"));
+});
+
 test("catalog IDs match the core kind declarations in both directions", () => {
   const copy = readCatalogCopy();
   const entries = readCatalog(copy);
@@ -73,6 +94,8 @@ test("settings include resolver defaults, formulas, starter values and required 
   assert.equal(setting("label", "attach")?.default, "0.9");
   assert.equal(setting("label", "text")?.default, "Required");
   assert.equal(setting("title", "gap")?.default, "cap * 0.38");
+  assert.equal(setting("route", "ground")?.default, "Omitted");
+  assert.equal(setting("route", "h")?.default, "Required without ground");
   assert.equal(setting("portal", "PORTAL_LOOK.ring")?.default, "11000");
   assert.equal(setting("glide", "GLIDE.height")?.default, "1.5");
   for (const e of entries.filter(entry => entry.group === "Effects")) {
@@ -166,6 +189,7 @@ test("localhost serves the library for an exported starter film and only serves 
     writeFileSync(join(pictures, "modes", file), "mode bytes");
   }
   writeFileSync(join(pictures, "snow.jpg"), "test bytes");
+  writeFileSync(join(pictures, "arrow-foldedmetal.jpg"), "design bytes");
   const src = join(project, "src");
   cpSync(core, src, { recursive: true });
   mkdirSync(join(src, "generated"), { recursive: true });
@@ -179,6 +203,11 @@ test("localhost serves the library for an exported starter film and only serves 
   writeFileSync(join(src, "generated/afdepth.json"), '{"fps":30,"frames":0,"checksum":0,"depth":[]}');
   writeFileSync(join(src, "generated/floor.json"), '{"res":0.05,"x0":0,"z0":0,"nx":0,"nz":0,"h":[]}');
   writeFileSync(join(src, "generated/floors.json"), "[]");
+  writeFileSync(join(src, "generated/paint_crossing.json"), JSON.stringify({
+    name: "crossing", place: "first", from: [-4, 0], to: [4, 0], origin: [-4, -4],
+    along: [1, 0], across: [0, 1], step: 8, ns: 2, nd: 2, hMed: [0, 0, 0, 0], hTop: [0, 0, 0, 0],
+    light: Array(12).fill(1), sun: [0, 0, 0, 0], holes: [], note: "flat test crossing",
+  }));
   writeFileSync(join(src, "reviewMarks.ts"), 'export const REVIEW_MARKS = [{ row: "Ghost", t: 1.5, label: "First glimpse" }];');
   // Use the examples exactly as an author would, including the graphics registration.
   const catalog = readCatalog();
@@ -198,6 +227,11 @@ test("localhost serves the library for an exported starter film and only serves 
     assert.match(res.headers.get("content-type")!, /application\/json/);
     assert.equal(res.headers.get("cache-control"), "no-store");
     const payload: Library = await res.json();
+    const arrow = payload.entries.find(e => e.id === "arrow")!;
+    const thumb = arrow.designs!.find(d => d.id === "foldedMetal")!.thumb!;
+    assert.equal(thumb, "/library/thumbs/arrow-foldedmetal.jpg");
+    assert.equal(await (await get(thumb)).text(), "design bytes");
+    assert.equal(arrow.designs!.find(d => d.id === "lightTube")!.thumb, undefined);
     for (const [kind, id] of [["pattern", "girihDecagon"], ["morph", "girihTiles"]]) {
       const modes = payload.entries.find(e => e.id === kind)!.modeGroups!.flatMap(g => g.modes);
       const path = modes.find(m => m.id === id)!.thumbnail!;

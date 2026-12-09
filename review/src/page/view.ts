@@ -9,7 +9,9 @@ import {
   type SparkEngine,
 } from "@project/phone.ts";
 import { GFX } from "@project/gfxItems.ts";
+import { needsFit } from "@project/gfxDesign.ts";
 import { buildGfx, type Gfx } from "@project/gfx.ts";
+import { resolveGfx } from "@project/gfxResolve.ts";
 import type { Background, FilmDoc, Vec3 } from "../film-types.ts";
 import { scanUrl } from "./api.ts";
 import {
@@ -80,6 +82,14 @@ export type View = {
   softwareGpu: boolean;
 };
 
+const filmCamOf = (track: FilmDoc["track"]) => ({
+  fps: track.fps,
+  frames: track.frames.length,
+  frameSize: (track.size ?? [1920, 1080]) as [number, number],
+  hFov: track.camera.hFov,
+  pose: (f: number) => ({ pos: track.frames[f].pos, quat: track.frames[f].quat }),
+});
+
 const yieldToPaint = (): Promise<void> =>
   new Promise((resolve) => {
     let done = false;
@@ -134,6 +144,7 @@ const createRadixView = async (
     cam: currentFilm.track.camera,
     film: currentFilm.track.film,
     fx: currentFilm.track.fx,
+    fit: needsFit(GFX),
     onGpu: (info) => {
       console.log(`[review] gpu: ${info.backend}, software=${info.software}, adapter=${info.adapter}`);
     },
@@ -180,7 +191,7 @@ const createRadixView = async (
   if (GFX.items.length > 0) {
     const beforeChildren = new Set(engine.scene.children);
     try {
-      gfx = await buildGfx(engine, GFX);
+      gfx = await buildGfx(engine, resolveGfx(GFX, filmCamOf(currentFilm.track)));
       gfx.setVisible(true);
       if (currentFilm.track.frames.length > 0) {
         gfx.update(currentFilm.track.frames[0].frame / currentFilm.track.fps);
@@ -442,7 +453,7 @@ const createSparkView = async (
 
   let gfx: Gfx | null = null;
   if (GFX.items.length > 0) {
-    gfx = await buildGfx(engine, GFX);
+    gfx = await buildGfx(engine, resolveGfx(GFX, filmCamOf(currentFilm.track)));
     gfx.setVisible(true);
     if (currentFilm.track.frames.length > 0) {
       gfx.update(currentFilm.track.frames[0].frame / currentFilm.track.fps);

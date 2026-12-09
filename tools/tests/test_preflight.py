@@ -48,9 +48,9 @@ def make_base_project(root: Path, *, radix: bool) -> None:
         )
 
 
-def run_preflight(project: Path) -> subprocess.CompletedProcess[str]:
+def run_preflight(project: Path, *, use_node: bool = False) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-I", str(PREFLIGHT), str(project), "--no-node"],
+        [sys.executable, "-I", str(PREFLIGHT), str(project), *([] if use_node else ["--no-node"])],
         text=True,
         capture_output=True,
         timeout=15,
@@ -62,6 +62,32 @@ def status_lines(stdout: str, tag: str) -> list[str]:
 
 
 class PreflightEngineTests(unittest.TestCase):
+    def test_spark_fixture_refuses_fitted_graphics(self) -> None:
+        project = self.make_dir()
+        shutil.copytree(ROOT / "review/test/fixtures/spark-minimal", project, dirs_exist_ok=True)
+        for kind, fields, fit in [("arrow", "", False), ("paint", "", False),
+                                  ("route", ', design: "lightPath"', False), ("sign", "", True),
+                                  ("label", ', design: "alternate"', False), ("future", "", False)]:
+            with self.subTest(kind=kind):
+                write(project / "src/gfxItems.ts", 'export const GFX = { '
+                      f'items: [{{kind: "{kind}"{fields}}}], fit: {str(fit).lower()} }};\n')
+                result = run_preflight(project)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"graphics kind {kind} (and the fitting layer) needs the Radix engine in Remotion or HyperFrames",
+                              result.stdout)
+
+        gfx = project / "src/gfxItems.ts"
+        write(gfx, 'const unused = {kind: "paint"};\n'
+              'export const GFX = {items: [/* {kind: "arrow"} */ {kind: "route", design: "ribbon", '
+              'fx: [{kind: "ripple"}]}], fit: false};\n')
+        self.assertFalse(status_lines(run_preflight(project).stdout, "[gfx]"))
+        write(gfx, 'const route = {kind: "route", design: "ribbon"};\n'
+              'export const GFX = {items: [route, {kind: "arrow"}]};\n')
+        self.assertIn("graphics kind arrow (and the fitting layer)", run_preflight(project).stdout)
+        write(gfx, 'const route = {kind: "route", design: "paintedLane"};\n'
+              'export const GFX = {items: [route]};\n')
+        self.assertIn("graphics kind route (and the fitting layer)", run_preflight(project, use_node=True).stdout)
+
     def test_spark_fixture_refuses_radix_effects(self) -> None:
         project = self.make_dir()
         shutil.copytree(ROOT / "review/test/fixtures/spark-minimal", project, dirs_exist_ok=True)

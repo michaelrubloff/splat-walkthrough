@@ -22,7 +22,9 @@ import { getEngine, renderFrame, type EngineDebug, type Mode } from "./phone";
 import { frameHFov } from "./shape";
 import { PHONE, frameInputs, type Exposure, type PhoneCam } from "./track";
 import { GFX } from "./gfxItems";
+import { needsFit } from "./gfxDesign";
 import { buildGfx, type Gfx } from "./gfx";
+import { filmCamFromMotion, resolveGfx } from "./gfxResolve";
 import exposureData from "./generated/exposure.json";
 import SCENE from "./scene.json" with { type: "json" };
 
@@ -65,6 +67,7 @@ export const engineFor = (
     background: blocking.BACKGROUND ?? undefined,
     film: FILM,
     fx: FX,
+    fit: needsFit(GFX),
     fileUrl: staticFile,
     onGpu: ({ backend, adapter, software }) => {
       console.log(`[splat] gpu: ${backend}, software=${software}, adapter=${adapter}`);
@@ -101,7 +104,7 @@ export const Walkthrough: React.FC<WalkthroughProps> = ({ mode, withAudio, debug
       if (canceled) return;
       const shot = debug?.shots?.[frame];
       if (GFX.items.length) {
-        const g = await (gfx ??= buildGfx(e, GFX));
+        const g = await (gfx ??= buildGfx(e, resolveGfx(GFX, filmCamFromMotion(MOTION))));
         if (canceled) return;
         g.setVisible(!debug?.noGfx);
         g.update((shot ? shot.f : frame) / fps); // the film's time alone ([pure-time])

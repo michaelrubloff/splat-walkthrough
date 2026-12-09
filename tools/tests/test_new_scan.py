@@ -105,6 +105,20 @@ class NewScanFromTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
 
+    def test_generated_project_typechecks(self):
+        review = ROOT / "review"
+        tsc = review / "node_modules/typescript/bin/tsc"
+        if not tsc.is_file():
+            self.skipTest("install review dependencies to type-check a generated project")
+        # HyperFrames and review share the packages needed by tsc. A child project resolves those directly.
+        with tempfile.TemporaryDirectory(dir=review) as temp:
+            ply = Path(temp) / "scan.ply"
+            ply.write_bytes(PLY_A)
+            self.run_new_scan("--name", "Typecheck", "--engine", "hyperframes", "--ply", ply)
+            result = subprocess.run(["node", tsc, "--noEmit"], cwd=ply.parent / "Typecheck",
+                                    text=True, capture_output=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def make_calibrated_source(self):
         self.run_new_scan("--name", "Source", "--engine", "remotion", "--ply", self.ply_a)
         src = self.folder / "Source"

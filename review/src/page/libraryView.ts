@@ -1,6 +1,7 @@
 import type { Library, LibraryEntry } from "../library.mts";
 import type { Mark } from "../film-types.ts";
 import { filterEntry, matchesQuery } from "./libraryFilter.ts";
+import { byFamily } from "../libraryModes.ts";
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string) {
   const el = document.createElement(tag);
@@ -59,6 +60,13 @@ function example(line: string) {
   return block;
 }
 
+function familyGroup(name: string, count: number, grid: HTMLElement, open: boolean) {
+  const family = element("details", undefined, "library-family");
+  family.open = open;
+  family.append(element("summary", `${name} (${count})`), grid);
+  return family;
+}
+
 function card(entry: LibraryEntry, jump: (t: number) => void, expandFamilies: boolean) {
   const box = element("details", undefined, "library-card");
   box.dataset.id = entry.id;
@@ -71,10 +79,17 @@ function card(entry: LibraryEntry, jump: (t: number) => void, expandFamilies: bo
   box.addEventListener("toggle", () => {
     if (!box.open || box.childElementCount > 1) return;
     const detail = element("div", undefined, "library-detail");
+    if (entry.designs?.length) {
+      const grid = element("div", undefined, "library-modes");
+      for (const design of entry.designs) {
+        const tile = element("div", undefined, "library-mode library-design");
+        if (design.thumb) tile.append(thumbnail(design.thumb));
+        tile.append(element("strong", design.name), element("code", design.id));
+        grid.append(tile);
+      }
+      detail.append(element("h3", "Designs"), grid);
+    }
     for (const group of entry.modeGroups ?? []) {
-      const family = element("details", undefined, "library-family");
-      family.open = expandFamilies;
-      family.append(element("summary", group.family + " (" + group.modes.length + ")"));
       const grid = element("div", undefined, "library-modes");
       for (const mode of group.modes) {
         const tile = element("details", undefined, "library-mode");
@@ -86,8 +101,7 @@ function card(entry: LibraryEntry, jump: (t: number) => void, expandFamilies: bo
         });
         grid.append(tile);
       }
-      family.append(grid);
-      detail.append(family);
+      detail.append(familyGroup(group.family, group.modes.length, grid, expandFamilies));
     }
     const table = element("table");
     table.append(element("caption", "Settings"));
@@ -125,7 +139,7 @@ export function createLibraryView(change: (open: boolean, time?: number) => void
   const stage = document.querySelector<HTMLElement>("main.stage-wrap")!;
   const search = element("input");
   search.type = "search";
-  search.placeholder = "Search names, mode IDs, or families";
+  search.placeholder = "Search names, designs, modes or families";
   search.setAttribute("aria-label", "Search the library");
   const results = element("div");
   const notice = element("p");
@@ -162,14 +176,17 @@ export function createLibraryView(change: (open: boolean, time?: number) => void
       const entries = data.entries.filter(e => e.group === group)
         .map(e => filterEntry(e, query)).filter((e): e is LibraryEntry => !!e);
       if (!entries.length) continue;
-      const grid = element("div", undefined, "library-grid");
-      for (const entry of entries) {
-        const expand = !!query && !!entry.modeGroups && !data.entries.includes(entry);
-        const item = card(entry, jump, expand);
-        grid.append(item);
-        if (expand || openIds.has(entry.id)) item.open = true;
+      results.append(element("h2", group));
+      for (const [family, members] of byFamily(entries, entry => entry.family ?? "")) {
+        const grid = element("div", undefined, "library-grid");
+        for (const entry of members) {
+          const expand = !!query && !data.entries.includes(entry);
+          const item = card(entry, jump, expand);
+          grid.append(item);
+          if (expand || openIds.has(entry.id)) item.open = true;
+        }
+        results.append(family ? familyGroup(family, members.length, grid, true) : grid);
       }
-      results.append(element("h2", group), grid);
     }
     const filmRows = data.filmRows.filter(row => matchesQuery(query, "This film", row.name, ...row.moments.map(m => m.label)));
     if (!query || filmRows.length) {

@@ -537,6 +537,95 @@ def has_fx(root):
     return (root / "src" / "fxState.ts").exists() and bool(effect_expression(root))
 
 
+def literal_gfx(source):
+    """Read inline GFX.items for --no-node. Leave computed entries for the live check."""
+    token = r'''//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60(?:\\.|[^\x60\\])*\x60|\w+|[^\s]'''
+    tokens = [t for t in re.findall(token, source) if not t.startswith(("//", "/*"))]
+
+    def members(start):
+        # Split the immediate members, keeping nested arrays, objects and calls together.
+        depth, begin = 0, start + 1
+        for i in range(begin, len(tokens)):
+            t = tokens[i]
+            if depth == 0 and t in (",", "}", "]"):
+                if begin < i:
+                    yield tokens[begin:i], begin
+                if t != ",":
+                    return
+                begin = i + 1
+            elif t in ("[", "{", "("):
+                depth += 1
+            elif t in ("]", "}", ")"):
+                depth -= 1
+
+    def properties(start):
+        return {part[0].strip("'\""): index + 2 for part, index in members(start)
+                if len(part) >= 3 and part[1] == ":"}
+
+    start = next((i for i in range(len(tokens)) if tokens[i:i + 3] == ["export", "const", "GFX"]), None)
+    if start is None:
+        raise ValueError("missing GFX declaration")
+    init = tokens.index("=", start) + 1
+    if tokens[init] != "{":
+        raise ValueError("computed GFX")
+    config = properties(init)
+    items = config["items"]
+    if tokens[items] != "[":
+        raise ValueError("computed items")
+    fit = tokens[config["fit"]] if "fit" in config else "false"
+    computed = False
+    for part, index in members(items):
+        if part[0] != "{":
+            computed = True
+            continue
+        fields = properties(index)
+        kind = tokens[fields["kind"]] if "kind" in fields else ""
+        if not kind.startswith(("'", '"')):
+            computed = True
+            continue
+        design = None
+        if "design" in fields:
+            value = tokens[fields["design"]]
+            if value.startswith(("'", '"')):
+                design = value[1:-1]
+            else:
+                computed = True
+        computed |= fit not in ("true", "false")
+        yield kind[1:-1], design, fit == "true"
+    if computed:
+        raise ValueError("computed graphics")
+
+
+def check_graphics_scope(root, use_node, engine):
+    if engine != "playcanvas" and is_radix_project(root):
+        return
+    src = read(root / "src" / "gfxItems.ts")
+    if not src:
+        return
+    originals = Path(__file__).resolve().parents[1] / "core/src/originalDesigns.json"
+    defaults = {item["kind"]: item["id"] for item in json.loads(originals.read_bytes())}
+    items = None
+    if use_node:
+        query = """import { GFX } from './src/gfxItems.ts';
+            console.log(JSON.stringify(GFX.items.map(it => [it.kind, it.design, GFX.fit === true])))"""
+        try:
+            run = subprocess.run(["node", "--input-type=module", "-e", query], cwd=root, capture_output=True,
+                                 text=True, timeout=30, check=True)
+            items = json.loads(run.stdout.splitlines()[-1])
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+            pass
+    try:
+        for kind, design, fit in items if items is not None else literal_gfx(src):
+            if fit or kind not in defaults or (design is not None and design != defaults[kind]):
+                report("FAIL", "[gfx]", f"graphics kind {kind} (and the fitting layer) needs the Radix engine in Remotion or HyperFrames")
+                return
+    except (KeyError, IndexError, ValueError):
+        if use_node:
+            report("FAIL", "[gfx]", "could not load GFX.items. Check the imports in src/gfxItems.ts")
+        else:
+            report("WARN", "[gfx]", "omit --no-node to check computed graphics in src/gfxItems.ts")
+
+
 def needs_radix_fx(root, use_node):
     expression = effect_expression(root)
     if not expression:
@@ -1019,6 +1108,7 @@ def main():
     check_turns(root, glide)
     check_focus(root, engine)
     check_places(root, not args.no_node, engine)
+    check_graphics_scope(root, not args.no_node, engine)
     check_fx(root, not args.no_node, engine)
     check_leftovers(root)
     check_disk(root)

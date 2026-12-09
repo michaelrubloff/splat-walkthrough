@@ -18,6 +18,11 @@ export const roomToWorld = (u: number, v: number): [number, number] => [
   RC[0] + u * RA[0] + v * RN[0],
   RC[1] + u * RA[1] + v * RN[1],
 ];
+const roomDet = RA[0] * RN[1] - RA[1] * RN[0];
+export const worldToRoom = (x: number, z: number): [number, number] => [
+  ((x - RC[0]) * RN[1] - (z - RC[1]) * RN[0]) / roomDet,
+  ((z - RC[1]) * RA[0] - (x - RC[0]) * RA[1]) / roomDet,
+];
 
 // A subject point. y is ABSOLUTE world height (the lowest floor is 0; a raised level keeps its own
 // height), not height above the floor underfoot.

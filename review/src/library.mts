@@ -1,7 +1,8 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { FilmDoc, Mark } from "./film-types.ts";
-import { libraryModes, modeThumbnail } from "./libraryModes.ts";
+import { byFamily, libraryModes, modeThumbnail } from "./libraryModes.ts";
+import { designsOf, type DesignInfo } from "../../core/src/gfxDesign.ts";
 import { PATTERN_DEFAULTS, PATTERN_SHOWCASE } from "../../core/src/morphlab/defaults.ts";
 import type { PatternMode } from "../../core/src/morphlab/modes.ts";
 import { readSchema, type Field, type Group } from "./librarySchema.mts";
@@ -9,7 +10,7 @@ import { readSchema, type Field, type Group } from "./librarySchema.mts";
 export const libraryDir = resolve(import.meta.dirname, "../library");
 type Copy = {
   id: string; group: Group; name: string; description: string; example: string;
-  settings: Record<string, string>; lesson?: string; modeField?: "mode" | "mask";
+  settings: Record<string, string>; lesson?: string; modeField?: "mode" | "mask"; family?: string;
 };
 type Catalog = {
   groups: Record<Group, { lesson: string; exampleNote?: string }>;
@@ -17,6 +18,7 @@ type Catalog = {
   entries: Copy[];
 };
 type Entry = Omit<Copy, "settings" | "lesson"> & {
+  designs?: (Pick<DesignInfo, "id" | "name" | "tags"> & { thumb?: string })[];
   settings: (Field & { description: string })[];
   lesson: string; exampleNote?: string;
 };
@@ -41,6 +43,8 @@ export function readCatalog(catalog = readCatalogCopy()): Entry[] {
         group, id, name: copy?.name ?? id, description: copy?.description || missing,
         example: copy?.example ?? "", lesson: copy?.lesson ?? catalog.groups[group].lesson,
         modeField: copy?.modeField,
+        family: copy?.family,
+        designs: group === "Graphics" ? designsOf(id).map(({ id, name, tags }) => ({ id, name, tags })) : undefined,
         exampleNote: copy && catalog.groups[group].exampleNote?.replaceAll("$Graphic", id + "Graphic"),
         settings: fields.map(field => ({ ...field, description: descriptions[field.name] || missing })),
       });
@@ -52,23 +56,19 @@ export function readCatalog(catalog = readCatalogCopy()): Entry[] {
 let cached: Entry[] | undefined;
 function modeGroups(entry: Entry, pictures: Set<string>): ModeGroup[] | undefined {
   if (!entry.modeField || (entry.id !== "pattern" && entry.id !== "morph")) return;
-  const groups = new Map<string, ModeGroup["modes"]>();
   const line = entry.example.split("\n").find(s => s.startsWith("{"))!;
   const field = new RegExp('(' + entry.modeField + ': )"[^"]+"');
-  for (const { id, label, family } of libraryModes[entry.id]) {
-    const file = modeThumbnail(entry.id, id);
-    const modes = groups.get(family) ?? [];
-    let example = line.replace(field, '$1"' + id + '"');
-    if (entry.id === "pattern") {
-      const settings = Object.entries(PATTERN_SHOWCASE[id as PatternMode]).map(([key, value]) => key + ": " + JSON.stringify(value));
-      example = example.replace(/settings: \{[^}]*\}/, "settings: " + (settings.length ? "{ " + settings.join(", ") + " }" : "{}"));
-    }
-    modes.push({ id, label, example,
-      thumbnail: pictures.has(file) ? "/library/thumbs/modes/" + file : null });
-    groups.set(family, modes);
-  }
-  return [...groups.keys()].sort().map(family => ({
-    family, modes: groups.get(family)!.sort((a, b) => a.label.localeCompare(b.label, "en")),
+  const kind = entry.id;
+  return byFamily([...libraryModes[kind]], mode => mode.family).map(([family, members]) => ({
+    family, modes: members.sort((a, b) => a.label.localeCompare(b.label, "en")).map(({ id, label }) => {
+      const file = modeThumbnail(kind, id);
+      let example = line.replace(field, '$1"' + id + '"');
+      if (entry.id === "pattern") {
+        const settings = Object.entries(PATTERN_SHOWCASE[id as PatternMode]).map(([key, value]) => key + ": " + JSON.stringify(value));
+        example = example.replace(/settings: \{[^}]*\}/, "settings: " + (settings.length ? "{ " + settings.join(", ") + " }" : "{}"));
+      }
+      return { id, label, example, thumbnail: pictures.has(file) ? "/library/thumbs/modes/" + file : null };
+    }),
   }));
 }
 export function libraryForFilm(
@@ -107,6 +107,10 @@ export function libraryForFilm(
     .filter(e => e.isFile()).map(e => e.name) : []);
   return { filmRows, entries: cached.map(entry => ({
     ...entry,
+    designs: entry.designs?.map(design => {
+      const file = entry.id + "-" + design.id.toLowerCase() + ".jpg";
+      return existsSync(resolve(picturesDir, file)) ? { ...design, thumb: "/library/thumbs/" + file } : design;
+    }),
     modeGroups: modeGroups(entry, pictures),
     patternDefaults: entry.id === "pattern" ? PATTERN_DEFAULTS : undefined,
     thumbnail: existsSync(resolve(picturesDir, entry.id + ".jpg")) ? `/library/thumbs/${entry.id}.jpg` : null,

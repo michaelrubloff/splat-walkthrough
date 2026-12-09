@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type { Engine } from "../src/phone.ts";
-import type { TickerItem } from "../src/gfxPlan.ts";
+import type { ArrowItem, PaintItem, RouteItem, TickerItem } from "../src/gfxPlan.ts";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 const coreSrcUrl = new URL("../src/", import.meta.url).href;
@@ -16,6 +17,7 @@ const stubJson: Record<string, string> = {
   }),
   "stub:floor.json": JSON.stringify({ res: 0.05, x0: 0, z0: 0, nx: 0, nz: 0, h: [] }),
   "stub:floors.json": "[]",
+  "stub:afdepth.json": '{"depth":[]}',
 };
 
 const hook = registerHooks({
@@ -27,6 +29,7 @@ const hook = registerHooks({
       if (name === "./scene.json") return { url: "stub:scene.json", shortCircuit: true };
       if (name === "./generated/floor.json") return { url: "stub:floor.json", shortCircuit: true };
       if (name === "./generated/floors.json") return { url: "stub:floors.json", shortCircuit: true };
+      if (name === "./generated/afdepth.json") return { url: "stub:afdepth.json", shortCircuit: true };
     }
     return next(name, context);
   },
@@ -39,13 +42,164 @@ const hook = registerHooks({
 });
 
 const THREE = await import("three/webgpu");
-const { SplatRenderer } = await import("@sparkjsdev/radix");
+const { GpuSplats, SplatCollection, SplatRenderer, TSL } = await import("@sparkjsdev/radix");
+const { shaderBuilder, shaderHarness } = await import("./shaderBuilder.mts");
+const { fitSurfaces } = await import("../src/fitLight.ts");
+const { createFx } = await import("../src/fxlib.ts");
 await import("../src/phone.ts"); // Register the phone's projection.
 const { buildGfx, createBasicMaterial, createCutoutMaterial, createRouteMaterial, createTexMaterial, rawColor } =
   await import("../src/gfx.ts");
 const { createTickerMaterial, createTickerTextures, makeTicker } = await import("../src/gfxTicker.ts");
-const { messageCells } = await import("../src/gfxPlan.ts");
+const { designOf, designsOf, rankDesigns } = await import("../src/gfxDesign.ts");
+const { readPlace } = await import("../src/place.ts");
+const { messageCells, routeDefaults, routeState } = await import("../src/gfxPlan.ts");
+const walk = await import("../src/motion.ts");
 hook.deregister();
+
+const arrow: ArrowItem = {
+  kind: "arrow", name: "exit", t0: 1, until: 10, at: { u: 0, v: 0, y: 1.4 }, ground: 0.2,
+  target: { u: 2, v: 1 },
+};
+const bearing = (degrees: number, passedAt: number) => ({
+  u: Math.cos(degrees * Math.PI / 180), v: Math.sin(degrees * Math.PI / 180), passedAt,
+});
+const angleBetween = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+for (const [start, end, duration] of [[165, -135, 1], [0, 180, 3]]) {
+  test(`arrow turns the short way from ${start} to ${end} in ${duration} s at up to 90 deg/s`, { timeout: 10000 }, async () => {
+    const { arrowHeading } = await import("../src/kinds/arrow.ts");
+    const at = arrowHeading({ ...arrow, target: "nextTurn" }, [bearing(start, 4), bearing(end, 10)]);
+    const delta = angleBetween(start * Math.PI / 180, end * Math.PI / 180);
+    const initial = at(4);
+    assert.ok(angleBetween(initial, start * Math.PI / 180) < 1e-10);
+    assert.ok(angleBetween(at(4 + 1 / walk.FPS), initial) > 0);
+    for (let f = 1; f <= duration * walk.FPS; f++) {
+      const t = 4 + f / walk.FPS, u = (t - 4) / duration;
+      assert.ok(angleBetween(at(t), at(t - 1 / walk.FPS)) * walk.FPS <= Math.PI / 2 + 1e-9);
+      assert.ok(Math.abs(angleBetween(at(t), initial) - delta * u * u * (3 - 2 * u)) < 1e-9);
+    }
+    assert.ok(angleBetween(at(4 + duration), end * Math.PI / 180) < 1e-9);
+  });
+}
+
+test("an interrupted arrow turn starts from its actual heading at the second switch", { timeout: 10000 }, async () => {
+  const { arrowHeading } = await import("../src/kinds/arrow.ts");
+  const at = arrowHeading({ ...arrow, target: "nextTurn" }, [bearing(0, 4), bearing(180, 5), bearing(-30, 9)]);
+  const interrupted = Math.PI * 7 / 27;
+  assert.ok(angleBetween(at(5), interrupted) < 1e-9);
+  assert.ok(at(5.01) < at(5) && at(5.01) > interrupted - 0.001);
+  assert.ok(angleBetween(at(9), -Math.PI / 6) < 1e-9);
+});
+
+test("nextTurn holds at the first stop until the starter walk departs", { timeout: 10000 }, async () => {
+  const { arrowHeading } = await import("../src/kinds/arrow.ts");
+  const at = arrowHeading({ ...arrow, at: { u: 1, v: Math.sqrt(3), y: 1 }, target: "nextTurn" }, walk.waypointPasses);
+  const departure = walk.anchorTime(["dep", 0], 0);
+  assert.equal(at(0), at(departure));
+  assert.ok(angleBetween(at(departure), -2 * Math.PI / 3) < 1e-9);
+  assert.ok(at(departure + 1 / walk.FPS) > at(departure));
+  assert.ok(angleBetween(at(departure + 1), -Math.PI / 3) < 1e-9);
+});
+
+test("nextTurn eases onto the final leg at arrival and seeks identically", async () => {
+  const { arrowHeading } = await import("../src/kinds/arrow.ts");
+  // The starter's last leg is +X. From this arrow the last waypoint is due -Z.
+  const item: ArrowItem = { ...arrow, at: { u: 2, v: 2, y: 1 }, target: "nextTurn" };
+  const arrival = walk.anchorTime(["arr", 1], 0);
+  const at = arrowHeading(item, walk.waypointPasses);
+  const midTurn = at(arrival + 0.75);
+  let previous = at(arrival);
+  assert.ok(angleBetween(previous, -Math.PI / 2) < 1e-9);
+  for (let frame = 1; frame <= 1.5 * walk.FPS; frame++) {
+    const elapsed = frame / walk.FPS;
+    const heading = at(arrival + elapsed);
+    const u = elapsed / 1.5;
+    assert.ok(angleBetween(heading, previous) * walk.FPS <= Math.PI / 2 + 1e-9);
+    assert.ok(angleBetween(heading, (u * u * (3 - 2 * u) - 1) * Math.PI / 2) < 1e-9);
+    previous = heading;
+  }
+  assert.ok(angleBetween(at(arrival + 2), 0) < 1e-9);
+  assert.equal(at(arrival + 0.75), midTurn);
+});
+
+test("nextTurn first shown during the last dwell starts along the final leg", async () => {
+  const { arrowHeading } = await import("../src/kinds/arrow.ts");
+  const t0 = walk.anchorTime(["arr", 1], 0) + 1 / walk.FPS;
+  const item: ArrowItem = { ...arrow, at: { u: 2, v: 2, y: 1 }, target: "nextTurn", t0, until: t0 + 1 };
+  const path = walk.waypointPasses.map(point => ({ ...point, v: point.u }));
+  const at = arrowHeading(item, path);
+  for (const t of [t0, t0 + 1, t0 + 0.5]) assert.ok(angleBetween(at(t), Math.PI / 4) < 1e-9);
+});
+
+test("built arrows land, face the walker, keep their fixed heading and seek identically", { timeout: 10000 }, async t => {
+  const { renderer } = shaderHarness("WGSL");
+  renderer.render = () => {};
+  renderer.clear = () => {};
+  renderer.getContext = () => ({ finish() {} }) as WebGL2RenderingContext;
+  const e = { renderer, scene: new THREE.Scene(), refCam: new THREE.PerspectiveCamera(),
+    splats: Object.assign(new THREE.Object3D(), { collection: SplatCollection.EMPTY }),
+    layers: [[]], gpu: { backend: "webgpu" }, fit: { depth: new THREE.Texture() },
+    dof: { apertureTan: { value: 0 } }, clear: 0 } as unknown as Engine;
+  const cfg = { items: [arrow, { ...arrow, design: "lightTube" }, { ...arrow, design: "chevronEdge", target: "nextTurn" as const }],
+    light: { exposure: 1, wb: [1, 1, 1] as const }, textured: true,
+    fonts: { head: "Arial", headWeight: 800, body: "Arial", bodyWeight: 500 },
+    colors: { plate: "#20242a", accent: "#d97b29", ink: "#f2efe8", inkDim: "#b8bec6" } };
+  await assert.rejects(buildGfx({ ...e, fit: undefined }, cfg), /(?=.*exit)(?=.*arrow)/);
+  const gfx = await buildGfx(e, cfg);
+  t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+  const snapshot = () => gfx.objects.map(root => [root.visible, ...root.position.toArray(), ...root.quaternion.toArray()]);
+  gfx.update(6);
+  const fresh = snapshot();
+  gfx.update(9); gfx.update(2); gfx.update(6);
+  assert.deepEqual(snapshot(), fresh);
+  const [metal, tube] = gfx.objects;
+  for (const root of gfx.objects) {
+    // In the model's own frame, include all hardware in its specified length.
+    const bounds = new THREE.Box3().setFromObject(root.children[0].clone(), true);
+    assert.ok(Math.abs(bounds.max.x - bounds.min.x - 1) < 1e-6);
+    assert.equal(root.scale.x, 1.2);
+  }
+  for (const t of [2.1, 3, 6]) {
+    gfx.update(t);
+    const axis = new THREE.Vector3(1, 0, 0).applyQuaternion(metal.quaternion);
+    assert.ok(axis.distanceTo(new THREE.Vector3(2, 0, 1).normalize()) < 1e-9);
+    const normal = new THREE.Vector3(0, 0, 1).applyQuaternion(metal.quaternion);
+    const eye = walk.camPositionAt(t).sub(metal.position);
+    assert.ok(normal.dot(eye.addScaledVector(axis, -axis.dot(eye)).normalize()) > 0.999999);
+    assert.ok(Math.abs(metal.position.y - arrow.at.y) <= 0.04);
+    if (t === 2.1) assert.equal(metal.position.y, arrow.at.y);
+  }
+  assert.equal(e.probeTargets?.size, 3);
+  assert.equal(e.pieceLights?.slots.length, 1);
+  const slot = e.pieceLights!.slots[0];
+  gfx.update(2.6);
+  assert.ok(Math.abs(tube.position.y - (arrow.at.y + 0.04)) < 1e-10);
+  gfx.update(1.5);
+  assert.ok(tube.position.y > arrow.at.y && Math.abs(slot.sphere.value.y - tube.position.y) < 1e-8);
+  assert.ok(slot.radiance.value.length() > 0);
+  for (const t of [0, 10]) {
+    gfx.update(t);
+    assert.equal(slot.radiance.value.length(), 0);
+    assert.ok(gfx.objects.every(root => !root.visible));
+  }
+  gfx.setVisible(false); gfx.update(6);
+  assert.equal(slot.radiance.value.length(), 0);
+  let glow = 0;
+  const compiled = new Set();
+  for (const root of gfx.objects) root.traverse(obj => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    assert.ok(fitSurfaces.has(obj.material));
+    if (obj.layers.isEnabled(3)) {
+      assert.equal(root, tube);
+      assert.ok(obj.material.transparent && !obj.material.depthWrite);
+      glow++;
+    }
+    if (!compiled.has(obj.material)) {
+      compiled.add(obj.material);
+      assert.doesNotMatch(buildShaders("WGSL", obj).fragmentShader, /undefined|NaN/);
+    }
+  });
+  assert.ok(glow > 0);
+});
 
 const makeRtRef = () =>
   new THREE.RenderTarget(64, 32, {
@@ -322,6 +476,59 @@ test("buildGfx builds label, route, and ticker items on a WebGPURenderer-shaped 
   }
 });
 
+test("graphics bake once per fitted item and keep the ribbon and LED shaders when seeking", { timeout: 10000 }, async t => {
+  const previous = globalThis.document;
+  Object.assign(globalThis, { document: { fonts: [
+    { family: "Gfx Head", status: "loaded" }, { family: "Gfx Body", status: "loaded" },
+  ] } });
+  t.after(() => { globalThis.document = previous; });
+  for (const fit of [false, true]) {
+    const { renderer } = shaderHarness("WGSL");
+    const splats = Object.assign(new THREE.Object3D(), { collection: SplatCollection.EMPTY });
+    const scene = new THREE.Scene();
+    scene.add(splats);
+    const e = { renderer, scene, splats, refCam: new THREE.PerspectiveCamera(), layers: [[]], gpu: { backend: "webgpu" },
+      fit: { depth: new THREE.Texture() }, dof: { apertureTan: { value: 0 } }, clear: 0 } as unknown as Engine;
+    if (fit) e.effects = createFx({ glowKey: 1, glow: 0, items: [
+      { kind: "night", place: 0, t0: 1, fall: 2, tDawn: 8, rise: 2, sky: null, pick: null, stars: null },
+    ] }, 1);
+    const faces: number[][] = [];
+    renderer.render = (_, camera) => { faces.push(camera.getWorldPosition(new THREE.Vector3()).toArray()); };
+    renderer.clear = () => {};
+    renderer.getContext = () => ({ finish() {} }) as WebGL2RenderingContext;
+    const gfx = await buildGfx(e, { fit, items: [
+      { kind: "route", design: "paintedLane", name: "path", from: { u: 0, v: 0 }, to: { u: 6, v: 0 },
+        step: 1, h: [1], t0: 0 }, sampleTickerItem,
+    ], theme: "horror", light: { exposure: 0.8, wb: [1, 0.9, 0.9] }, textured: false,
+    fonts: { head: "Arial", headWeight: 800, body: "Arial", bodyWeight: 500 },
+    colors: { plate: "#888888", accent: "#bb4422", ink: "#ffffff", inkDim: "#eeeeee" } });
+    assert.deepEqual(faces.slice(0, 6), Array(6).fill([3, 1.025, 0]));
+    if (fit) assert.deepEqual(faces.slice(6), Array(6).fill([0, 3, 0]));
+    const [routeMesh, ticker] = gfx.objects;
+    const face = ticker.children[1] as InstanceType<typeof THREE.Mesh>;
+    const mesh = routeMesh as InstanceType<typeof THREE.Mesh>;
+    assert.ok(!Array.isArray(mesh.material));
+    assert.ok(!Array.isArray(face.material));
+    assert.ok(fitSurfaces.has(mesh.material));
+    assert.equal(fitSurfaces.has(face.material), fit);
+    const surf = fitSurfaces.get(mesh.material)!;
+    for (const time of [3, 1, 3]) {
+      gfx.update(time);
+      const midReadout = time + 0.006;
+      e.effects?.update(midReadout, e.refCam.position);
+      assert.equal(surf.clock.value, fit ? midReadout : time);
+      assert.equal(faces.length, fit ? 12 : 6);
+    }
+    for (const language of ["WGSL", "GLSL"] as const) {
+      assert.match(buildShaders(language, mesh).fragmentShader, /vPaintS/);
+      const shader = buildShaders(language, face).fragmentShader;
+      assert.match(shader, /43758\.5/); // ticker's LED variation
+      assert.equal(/texture_cube<|uniform\s+samplerCube\s/.test(shader), fit);
+    }
+    for (const target of e.probeTargets!) target.dispose();
+  }
+});
+
 for (const language of ["WGSL", "GLSL"] as const) {
   test(`phone splats premultiply encoded RGB into the half-float reference in ${language}`, { timeout: 5000 }, t => {
     // Only build shaders. The projected arrays need empty textures for their layout.
@@ -434,3 +641,630 @@ for (const language of ["WGSL", "GLSL"] as const) {
     tex.dispose();
   });
 }
+
+const sampleRoute = (over: Partial<RouteItem> = {}): RouteItem => ({
+  kind: "route",
+  name: "hall-route",
+  t0: 1.5,
+  from: { u: 0, v: 0 },
+  to: { u: 9, v: 0 },
+  step: 1,
+  h: [0, 0.04, 0.08, 0.12, 0.16, 0.2, 0.2, 0.18, 0.14, 0.1],
+  ...over,
+});
+
+test("route designs default to ribbon, register all four designs with tags, and expose dot and lane defaults", { timeout: 10_000 }, () => {
+  assert.equal(designOf(sampleRoute()).id, "ribbon");
+  assert.deepEqual(designsOf("route").map((d) => d.id), ["ribbon", "chevronLane", "lightPath", "paintedLane"]);
+  for (const d of designsOf("route")) {
+    assert.ok(d.tags.era?.length || d.tags.setting?.length || d.tags.materials?.length || d.tags.themes?.length, d.id);
+  }
+  const gallery = readPlace({ name: "Gallery", era: "1930s", setting: "indoor gallery", materials: ["marble", "brass"], measured: null });
+  const alley = readPlace({ name: "Alley", era: "industrial", setting: "warehouse", materials: ["asphalt", "brick"], measured: null });
+  const terminal = readPlace({ name: "Terminal", era: "modern", setting: "terminal", materials: ["steel", "aluminum"], measured: null });
+  assert.equal(rankDesigns("route", gallery, ["festive"])[0].id, "lightPath");
+  assert.equal(rankDesigns("route", alley, ["grime", "neglected"])[0].id, "paintedLane");
+  assert.equal(rankDesigns("route", terminal, ["pristine"])[0].id, "chevronLane");
+
+  const def = routeDefaults(sampleRoute());
+  assert.equal(def.dot, 0.9);
+  assert.equal(def.lane, def.width);
+  const narrow = routeDefaults(sampleRoute({ width: 0.8 }));
+  assert.equal(narrow.lane, 0.8);
+  const custom = routeDefaults(sampleRoute({ dot: 1.25, lane: 1.8 }));
+  assert.equal(custom.dot, 1.25);
+  assert.equal(custom.lane, 1.8);
+});
+
+test("routeState is pure across seeks for every route design", { timeout: 10_000 }, () => {
+  for (const design of [undefined, "ribbon", "chevronLane", "lightPath", "paintedLane"] as const) {
+    const it = sampleRoute(design === undefined ? {} : { design });
+    const fresh = routeState(3, it);
+    routeState(5, it);
+    routeState(1, it);
+    const afterSeek = routeState(3, it);
+    assert.deepEqual(afterSeek, fresh, design ?? "default");
+    if (design === "chevronLane") {
+      assert.ok(fresh.chevrons && fresh.chevrons.length >= 3);
+    } else if (design === "lightPath") {
+      assert.ok(fresh.dots && fresh.dots.length >= 5);
+    } else if (design === "paintedLane") {
+      assert.equal(typeof fresh.reveal, "number");
+    }
+  }
+});
+
+test("lightPath lights its k-th dot at t0 + k * dot / flow", { timeout: 10_000 }, () => {
+  for (const cfg of [{ t0: 2.0 }, { t0: 1.25, dot: 0.75, flow: 1.5 }]) {
+    const it = sampleRoute({ design: "lightPath", ...cfg });
+    const R = routeDefaults(it);
+    const atZero = routeState(0, it);
+    assert.ok(atZero.dots && atZero.dots.length >= 5);
+    for (let k = 0; k < atZero.dots.length; k++) {
+      const turnOnFilmT = it.t0 + (k * R.dot) / R.flow;
+      const sOn = turnOnFilmT - it.t0;
+      assert.ok(Math.abs(it.t0 + atZero.dots[k].onAt - turnOnFilmT) < 1e-9, `dot ${k} onAt`);
+      const before = routeState(sOn - 1e-4, it).dots![k];
+      assert.equal(before.on, false, `dot ${k} before`);
+      assert.equal(before.lit, 0, `dot ${k} lit before`);
+      const at = routeState(sOn, it).dots![k];
+      assert.equal(at.on, true, `dot ${k} at`);
+      assert.ok(at.lit > 0, `dot ${k} lit at`);
+      const after = routeState(sOn + 0.25, it).dots![k];
+      assert.equal(after.on, true, `dot ${k} after`);
+      assert.equal(after.lit, 1, `dot ${k} full after`);
+    }
+  }
+});
+
+test("buildGfx builds all four route designs, enforces fitting rules, and compiles every shader to WGSL and GLSL", { timeout: 10_000 }, async (t) => {
+  const previous = globalThis.document;
+  Object.assign(globalThis, {
+    document: {
+      fonts: [
+        { family: "Gfx Head", status: "loaded" },
+        { family: "Gfx Body", status: "loaded" },
+      ],
+    },
+  });
+  t.after(() => {
+    globalThis.document = previous;
+  });
+
+  const makeFakeEngine = () => {
+    const { renderer } = shaderHarness("WGSL");
+    const splats = Object.assign(new THREE.Object3D(), { collection: SplatCollection.EMPTY });
+    const scene = new THREE.Scene();
+    scene.add(splats);
+    const e = {
+      renderer,
+      scene,
+      splats,
+      refCam: new THREE.PerspectiveCamera(),
+      layers: [[]],
+      gpu: { backend: "webgpu" },
+      fit: { depth: new THREE.Texture() },
+      dof: { apertureTan: { value: 0 } },
+      clear: 0,
+    } as unknown as Engine;
+    renderer.render = () => {};
+    renderer.clear = () => {};
+    renderer.getContext = () => ({ finish() {} }) as WebGL2RenderingContext;
+    return e;
+  };
+
+  const baseCfg = {
+    theme: "horror",
+    place: readPlace({ name: "Concourse", era: "1930s", setting: "station", materials: ["marble", "brass"], measured: null }),
+    light: { exposure: 0.9, wb: [1, 0.96, 0.92] as const },
+    textured: true,
+    fonts: { head: "Arial", headWeight: 800, body: "Arial", bodyWeight: 500 },
+    colors: { plate: "#20242a", accent: "#d97b29", ink: "#f2efe8", inkDim: "#b8bec6" },
+  };
+
+  const e = makeFakeEngine();
+  const gfx = await buildGfx(e, {
+    ...baseCfg,
+    fit: false,
+    items: [
+      sampleRoute({ name: "r-ribbon" }),
+      sampleRoute({ name: "r-chevrons", design: "chevronLane" }),
+      sampleRoute({ name: "r-lights", design: "lightPath", dot: 1.0, flow: 2.0 }),
+      sampleRoute({ name: "r-paint", design: "paintedLane", lane: 1.6 }),
+    ],
+  });
+  assert.equal(e.probeTargets?.size, 3); // ribbon unfitted when fit: false; the 3 new designs are always fitted
+  assert.ok(e.paintSeat?.enabled, "fitted routes install the capture seat");
+  const [ribbonObj, chevronObj, lightObj, paintObj] = gfx.objects;
+
+  const meshesOf = (root: InstanceType<typeof THREE.Object3D>) => {
+    const out: InstanceType<typeof THREE.Mesh>[] = [];
+    root.traverse((o) => {
+      if (o instanceof THREE.Mesh) out.push(o);
+    });
+    return out;
+  };
+
+  // ribbon unfitted
+  for (const m of meshesOf(ribbonObj)) {
+    assert.ok(Math.abs(m.geometry.getAttribute("position").getY(0) - 0.025) < 1e-6);
+    const mats = Array.isArray(m.material) ? m.material : [m.material];
+    for (const mat of mats) assert.equal(fitSurfaces.has(mat), false);
+  }
+  // chevronLane, lightPath, paintedLane fitted + shaders compile to WGSL and GLSL
+  for (const [label, root] of [["chevronLane", chevronObj], ["lightPath", lightObj], ["paintedLane", paintObj]] as const) {
+    const meshes = meshesOf(root);
+    assert.ok(meshes.length >= 1, label);
+    for (const mesh of meshes) {
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const mat of mats) assert.ok(fitSurfaces.has(mat), `${label} fitted`);
+      for (const language of ["WGSL", "GLSL"] as const) {
+        const { vertexShader, fragmentShader } = buildShaders(language, mesh);
+        assert.match(vertexShader, language === "GLSL" ? /void main/ : /@vertex/);
+        assert.match(fragmentShader, language === "GLSL" ? /void main/ : /@fragment/);
+        assert.doesNotMatch(vertexShader, /undefined|NaN/);
+        assert.doesNotMatch(fragmentShader, /undefined|NaN/);
+        assert.doesNotMatch(fragmentShader, /sRGBTransfer|ColorSpace/);
+      }
+    }
+  }
+  // lightPath uses elementMask so deadBulbs doesn't turn off the entire bank, and lens normals point upward
+  const lightMeshes = meshesOf(lightObj);
+  const lightSurfaces = lightMeshes
+    .flatMap((m) => (Array.isArray(m.material) ? m.material : [m.material]))
+    .map((mat) => fitSurfaces.get(mat)!)
+    .filter(Boolean);
+  assert.ok(lightSurfaces.some((s) => s.elementMask));
+  const lensNorm = lightMeshes[1].geometry.getAttribute("normal");
+  for (let i = 0; i < lensNorm.count; i++) assert.ok(lensNorm.getY(i) > 0.5, "lens normal points up");
+  const paintNorm = (paintObj as InstanceType<typeof THREE.Mesh>).geometry.getAttribute("normal");
+  for (let i = 0; i < paintNorm.count; i++) assert.ok(paintNorm.getY(i) > 0.5, "paintedLane normal points up");
+  const paintPos = (paintObj as InstanceType<typeof THREE.Mesh>).geometry.getAttribute("position");
+  assert.ok(Math.abs(paintPos.getY(0) - 0.002) < 1e-6, "paint sits 2 mm above the sampled floor");
+
+  // Stepping across seeks does not throw
+  for (const time of [0, 1.5, 5.0, 2.0, 3.5]) gfx.update(time);
+  for (const target of e.probeTargets!) target.dispose();
+
+  // ribbon becomes fitted when fit: true and preserves its vArrow ribbon shader
+  const eFit = makeFakeEngine();
+  const fitRibbonGfx = await buildGfx(eFit, {
+    ...baseCfg,
+    fit: true,
+    items: [sampleRoute({ name: "r-ribbon-fit" })],
+  });
+  assert.equal(eFit.probeTargets?.size, 1);
+  assert.ok(eFit.paintSeat?.enabled, "the fitted ribbon seats the floor");
+  const fitRibbonMesh = fitRibbonGfx.objects[0] as InstanceType<typeof THREE.Mesh>;
+  assert.ok(Math.abs(fitRibbonMesh.geometry.getAttribute("position").getY(0) - 0.002) < 1e-6);
+  assert.ok(!Array.isArray(fitRibbonMesh.material) && fitSurfaces.has(fitRibbonMesh.material));
+  for (const language of ["WGSL", "GLSL"] as const) {
+    const shader = buildShaders(language, fitRibbonMesh).fragmentShader;
+    assert.match(shader, /vArrow/);
+    assert.match(shader, /texture_cube<|uniform\s+samplerCube\s/);
+  }
+  for (const target of eFit.probeTargets!) target.dispose();
+
+  // Unknown route design throws a helpful error
+  const e2 = makeFakeEngine();
+  await assert.rejects(
+    buildGfx(e2, { ...baseCfg, items: [sampleRoute({ name: "bad", design: "unknownDesign" })] }),
+    /no design "unknownDesign" for route; try: ribbon, chevronLane, lightPath, paintedLane/,
+  );
+  for (const target of e2.probeTargets ?? []) target.dispose();
+
+  const rebuild = makeFakeEngine();
+  const surveyed = sampleRoute({ design: "chevronLane", ground: streetSurvey() });
+  const previousPiece = await buildGfx(rebuild, { ...baseCfg, items: [surveyed] });
+  const root = previousPiece.objects[0];
+  const clones = meshesOf(root).map(m => m.geometry);
+  assert.ok(clones.length > 1 && new Set(clones).size === clones.length);
+  const disposed: typeof clones = [];
+  for (const g of clones) g.addEventListener("dispose", () => disposed.push(g));
+  await buildGfx(rebuild, { ...baseCfg, items: [] });
+  assert.equal(disposed.length, clones.length);
+  const released = new Set(disposed);
+  assert.ok(clones.every(g => released.has(g)), "a rebuild releases each surveyed chevron geometry");
+  assert.equal(root.parent, null);
+  await buildGfx(rebuild, { ...baseCfg, items: [] });
+  assert.equal(disposed.length, clones.length);
+  for (const target of rebuild.probeTargets ?? []) target.dispose();
+});
+
+const paintHeight = (u: number, v: number) => 0.19 + 0.04 * u - 0.12 * v - 0.02 * u * v;
+const streetTop = (u: number, v: number) => 0.3 + 0.01 * u + 0.025 * Math.abs(v) + (v >= 1 ? 0.03 : 0);
+test("unsurveyed route vertex and index hashes match 696f8c4", { timeout: 9000 }, async () => {
+  const { makeRoute } = await import("../src/kinds/route.ts");
+  const hashes: Record<string, string> = {};
+  for (const kind of ["unfitted ribbon", "ribbon", "paintedLane", "chevronLane", "lightPath"]) {
+    const x = { e: { scene: new THREE.Scene() }, cfg: {}, seed: 3,
+      c: { ink: [1,1,1], accent: [1,0.5,0], dark: [0.1,0.1,0.1], steel: [0.6,0.6,0.6] },
+      fitted: kind === "unfitted ribbon" ? undefined : () => new THREE.MeshBasicNodeMaterial(),
+    } as unknown as import("../src/gfx.ts").Ctx;
+    const built = makeRoute(x, sampleRoute({ design: kind === "unfitted ribbon" ? undefined : kind }));
+    built.step(5);
+    const hash = createHash("sha256");
+    const root = built.objects[0];
+    root.updateMatrixWorld(true);
+    root.traverse(mesh => {
+      if (!(mesh instanceof THREE.Mesh)) return;
+      hash.update(Buffer.from(new Float32Array(mesh.matrixWorld.elements).buffer));
+      const g = mesh.geometry;
+      for (const key of [...Object.keys(g.attributes).sort(), "index"]) {
+        const attr = key === "index" ? g.index : g.getAttribute(key);
+        if (!attr) continue;
+        const a = attr.array;
+        hash.update(`${key}/${attr.itemSize}/${a.constructor.name}/${a.length}:`);
+        hash.update(Buffer.from(a.buffer, a.byteOffset, a.byteLength));
+      }
+    });
+    hashes[kind] = hash.digest("hex");
+  }
+  assert.deepEqual(hashes, {
+    "unfitted ribbon": "743f5480d648d32a5b8117a172e57a1d07e1e8dd0774439cdcd557eec24e40da",
+    ribbon: "d8673934c9fb3145a45dcaea68c7029864d7fde16acf7b819e33998e14ac860d",
+    paintedLane: "1f6348edf51a62e62fe401e5f92d5e39330214c66d2a9cb35f94fc3e01d24aa8",
+    chevronLane: "eff1c8dc4bd34b4712b8608f03aa9ac3f35cf149a41190d86ef38f104bdd3ed9",
+    lightPath: "6695f5b1f68b7b4f8920a0e72d4f71577f803d68bbf1abead24d3476eae80c5a",
+  });
+});
+
+const streetSurvey = (): PaintItem["ground"] => {
+  const ns = 61, nd = 29, step = 0.1;
+  const hTop = Array.from({ length: ns * nd }, (_, i) => streetTop(-1 + i % ns * step, (Math.floor(i / ns) - 14) * step));
+  return { name: "road", place: "first", note: "2.5% camber with a 3 cm kerb", from: [0, 0], to: [4, 0],
+    origin: [-1, -1.4], along: [1, 0], across: [0, 1], ns, nd, step, hTop, hMed: hTop.map(y => y - 0.04),
+    light: hTop.flatMap(y => [1.2 - y, y + 0.4, 1]), sun: hTop.map(() => 0), holes: [] };
+};
+
+test("surveyed route seats use the local camber and leave kerbs and gaps between fixtures alone", { timeout: 9000 }, async () => {
+  const { seatedHeightCpu } = await import("../src/kinds/paintSeat.ts");
+  const base = sampleRoute({ to: { u: 4, v: 0 }, width: 1.2, h: [-1], ground: streetSurvey() });
+  const check = (design: string, u: number, v: number, inside: boolean) => {
+    const top = streetTop(u, v), y = top + 0.05;
+    const actual = seatedHeightCpu([{ ...base, design, dot: 1 }], u, v, y);
+    assert.ok(Math.abs(actual - (inside ? top - 0.04 - 0.032 : y)) < 1e-7, `${design} at ${u}, ${v}: ${actual}`);
+  };
+  check("paintedLane", 1.6, 0.53, true);
+  check("paintedLane", 1.6, 1.1, false);
+  check("lightPath", 2.05, 0.05, true);
+  check("lightPath", 2.5, 0, false);
+  check("lightPath", 2.3, 0.3, false); // outside a round housing and its 30 cm margin
+  check("chevronLane", 1.26, 0, true); // inside the forward tip
+  check("chevronLane", 0.57, 0, false); // behind the apex, beyond the soft margin
+  check("chevronLane", 1.13, 0.1, true);
+  check("chevronLane", 2, 0, false);
+});
+
+test("surveyed route geometry and diffuse light follow the grid on both shader backends", { timeout: 9000 }, async () => {
+  const { makeRoute } = await import("../src/kinds/route.ts");
+  const { fittedMaterial } = await import("../src/fitLight.ts");
+  const survey = streetSurvey();
+  const scene = new THREE.Scene(), probe = new THREE.CubeTexture();
+  const x = { e: { scene }, seed: 3, cfg: {}, c: { ink: [1,1,1], accent: [1,0.5,0], dark: [0.1,0.1,0.1], steel: [0.6,0.6,0.6] },
+    fitted: (o: import("../src/fitLight.ts").FitMaterialOptions) => fittedMaterial(o, probe).material } as unknown as import("../src/gfx.ts").Ctx;
+  for (const design of ["paintedLane", "chevronLane", "lightPath", "ribbon"]) {
+    for (const ground of [undefined, survey]) {
+      const it = sampleRoute({ design, ground, to: { u: 4, v: 0 }, width: 1.2, arrowW: 1.2, h: [-1] });
+      const built = makeRoute(x, it);
+      built.step(5);
+      const root = built.objects[0];
+      root.updateMatrixWorld(true);
+      if (ground && design === "ribbon") {
+        const p = (root as InstanceType<typeof THREE.Mesh>).geometry.getAttribute("position");
+        const settled = Array.from(p.array);
+        built.step(1.8); // arrowhead is opening at a different width on the cross-slope
+        assert.notDeepEqual(Array.from(p.array), settled);
+        for (let i = 0; i < p.count; ++i) {
+          assert.ok(Math.abs(p.getY(i) - streetTop(p.getX(i), p.getZ(i)) - 0.002) < 1e-6);
+        }
+        built.step(5);
+        assert.deepEqual(Array.from(p.array), settled);
+      }
+      const shaders = new Set();
+      root.traverse(mesh => {
+        if (!(mesh instanceof THREE.Mesh)) return;
+        if (ground) {
+          const p = mesh.geometry.getAttribute("position"), light = mesh.geometry.getAttribute("routeLight");
+          assert.ok(light, `${design} needs measured RGB`);
+          const point = new THREE.Vector3();
+          let interior = false;
+          for (let i = 0; i < p.count; ++i) {
+            point.fromBufferAttribute(p, i).applyMatrix4(mesh.matrixWorld);
+            const top = streetTop(point.x, point.z), lift = point.y - top;
+            if (design === "paintedLane" || design === "ribbon") {
+              assert.ok(lift > 0 && lift <= 0.01, `${design} vertex lift ${lift}`);
+              interior ||= Math.abs(point.z) < 0.1;
+            } else assert.ok(lift >= -0.005 && lift < 0.08, `${design} hardware offset ${lift}`);
+            assert.ok(Math.abs(light.getX(i) - (1.2 - top)) < 1e-5);
+          }
+          if (design === "paintedLane") assert.ok(interior, "the strip follows the crown between the two edges");
+        }
+        if (shaders.has(mesh.material)) return;
+        shaders.add(mesh.material);
+        for (const language of ["WGSL", "GLSL"] as const) {
+          const { fragmentShader } = buildShaders(language, mesh);
+          const cube = fragmentShader.match(language === "WGSL" ? /var (\w+)\s*:\s*texture_cube</ : /uniform\s+samplerCube\s+(\w+)/);
+          assert.ok(cube);
+          const reads = new RegExp(`(?:textureSampleLevel|textureLod)\\(\\s*${cube[1]}\\s*,`, "g");
+          assert.equal([...fragmentShader.matchAll(reads)].length, ground ? 1 : 2, `${design} probe samples`);
+          assert.doesNotMatch(fragmentShader, /undefined|NaN/);
+        }
+      });
+    }
+  }
+  const surveyedOnly: RouteItem = { kind: "route", name: "road", design: "paintedLane", t0: 0,
+    from: { u: 0, v: 0 }, to: { u: 4, v: 0 }, ground: survey };
+  assert.doesNotThrow(() => makeRoute(x, surveyedOnly));
+  assert.throws(() => makeRoute(x, { ...surveyedOnly, ground: { ...survey, step: 0 } }), /positive spacing/);
+  const ribbon = { ...surveyedOnly, design: "ribbon", ground: { ...survey, step: 0 } };
+  assert.throws(() => makeRoute({ ...x, fitted: undefined }, ribbon), /positive spacing/);
+  const { routeGround } = await import("../src/gfxPlan.ts");
+  assert.throws(() => routeGround(ribbon, 1, { fitted: false }), /positive spacing/);
+  const both = { ...ribbon, ground: survey, step: 1, h: [-1] };
+  assert.equal(routeGround(both, 1, { fitted: false }), -1);
+  assert.equal(routeGround(both, 1, { fitted: true }), streetTop(1, 0));
+});
+
+const samplePaint = (): PaintItem => {
+  const ns = 31, nd = 41, step = 0.1;
+  const hTop = Array.from({ length: ns * nd }, (_, k) =>
+    paintHeight(2 - Math.floor(k / ns) * step, -1.5 + (k % ns) * step));
+  return {
+    kind: "paint", name: "crossing", t0: 0.5, at: { u: 0, v: 0 }, along: { u: 1, v: 0 },
+    glyphs: ["right"], cap: 1.6,
+    ground: {
+      name: "crossing", place: "first", from: [0, -1], to: [0, 1], origin: [2, -1.5],
+      along: [0, 1], across: [-1, 0], step, ns, nd, hTop, hMed: hTop.map(y => y - 0.08),
+      sun: hTop.map(y => y + 0.3), light: hTop.flatMap(y => [1.1 - y, 0.7 + y, 0.8]),
+      holes: [{ u: 0.018, v: 0.011, r: 0.094, source: "given" }], note: "synthetic camber",
+    },
+  };
+};
+
+test("paint and surveyed routes use the same calibrated diffuse response for a survey cell", { timeout: 9000 }, async () => {
+  const { makeRoute } = await import("../src/kinds/route.ts");
+  const { makePaint } = await import("../src/kinds/paint.ts");
+  const { fittedMaterial } = await import("../src/fitLight.ts");
+  const rgb = [0.54, 0.78, 1.14];
+  const ground = { ...streetSurvey(), origin: [-10, -10], ns: 2, nd: 2, step: 20, hTop: [0,0,0,0], hMed: [0,0,0,0],
+    sun: [0,0,0,0], light: [...rgb, ...rgb, ...rgb, ...rgb] };
+  const probe = new THREE.CubeTexture();
+  const x = { e: { scene: new THREE.Scene() }, cfg: {}, c: { ink: [1,1,1], accent: [1,1,1] }, seed: 3,
+    fitted: (o: import("../src/fitLight.ts").FitMaterialOptions) => fittedMaterial(o, probe).material } as unknown as import("../src/gfx.ts").Ctx;
+  const paint = makePaint(x, { ...samplePaint(), ground });
+  const route = makeRoute(x, sampleRoute({ design: "paintedLane", ground }));
+  for (const [piece, attribute] of [[paint, "paintLight"], [route, "routeLight"]] as const) {
+    const mesh = piece.objects[0] as InstanceType<typeof THREE.Mesh>;
+    const sample = new THREE.Vector3().fromBufferAttribute(mesh.geometry.getAttribute(attribute), 0);
+    assert.deepEqual(sample.toArray(), rgb.map(Math.fround));
+    const { fragmentShader } = buildShaders("GLSL", mesh);
+    assert.match(fragmentShader.replace(/\s/g, ""), /mix\(vec3\(0\.88,0\.9,0\.94\),vRoadLight,0\.56\)/);
+  }
+});
+
+test("paint state returns the same pour on a backward seek", { timeout: 10_000 }, async () => {
+  const { paintState } = await import("../src/gfxPlan.ts");
+  const it = samplePaint();
+  const fresh = paintState(2, it);
+  assert.ok(fresh > 0 && fresh < 1);
+  assert.equal(paintState(4, it), 1);
+  assert.equal(paintState(2, it), fresh);
+  assert.equal(paintState(-1, it), 0);
+});
+
+test("capture seat lowers only road centers inside the measured slab and eases out at the panel edges", { timeout: 10_000 }, async () => {
+  const { seatedHeightCpu } = await import("../src/kinds/paintSeat.ts");
+  const it = { ...samplePaint(), lines: ["LOOK"], glyphs: [], along: { u: 0, v: 1 } };
+  const yAt = (u: number, v: number, aboveTop: number) => seatedHeightCpu([it], u, v, paintHeight(u, v) + aboveTop);
+  const close = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-8, `${a} vs ${b}`);
+  const median = (u: number, v: number) => paintHeight(u, v) - 0.08;
+  close(yAt(0.37, 0.51, 0.12), median(0.37, 0.51) - 0.032);
+  for (const [u, v, dy] of [[1.2, 0, 0.1], [0.4, 0.2, 0.181], [0.4, 0.2, -0.17], [0.4, 0.2, -0.13],
+    [0.018, 0.011, 0.1], [0.16, 0.011, 0.1]]) close(yAt(u, v, dy), paintHeight(u, v) + dy);
+  // Across the rotated panel, the soft margin starts at u=0.8 and spans 30 cm.
+  for (const k of [0, 0.1, 0.5, 0.9, 1]) {
+    const u = 0.8 + 0.3 * k, y = paintHeight(u, 0.2) + 0.1, target = median(u, 0.2) - 0.032;
+    close(yAt(u, 0.2, 0.1), target + (y - target) * k * k * (3 - 2 * k));
+  }
+  const other = { ...it, ground: { ...it.ground, holes: [{ u: 0.41, v: 0.22, r: 0.08, source: "detected" }] } };
+  const y = paintHeight(0.41, 0.22) + 0.12;
+  for (const panels of [[it, other], [other, it]]) close(seatedHeightCpu(panels, 0.41, 0.22, y), y);
+});
+
+test("route seats follow h and step along the rotated lane, fading beyond each design's width", async () => {
+  const { seatedHeightCpu } = await import("../src/kinds/paintSeat.ts");
+  // A 5 m route with a 3:4 heading. The visible lane starts at s0 but h starts at from.
+  const base = sampleRoute({ from: { u: 2, v: -3 }, to: { u: 5, v: 1 }, s0: 0.5, width: 1, lane: 2,
+    h: [0, 0.2, 0.4], step: 0.5 });
+  const close = (actual: number, expected: number) => assert.ok(Math.abs(actual - expected) < 1e-8, `${actual} vs ${expected}`);
+  for (const [design, halfWidth] of [["paintedLane", 1], ["chevronLane", 0.48], ["lightPath", 0.098]] as const) {
+    const it = { ...base, design };
+    const at = (s: number, d: number, y: number) => seatedHeightCpu([it], 2 + 0.6 * s - 0.8 * d, -3 + 0.8 * s + 0.6 * d, y);
+    close(at(0.75, halfWidth, 0.4), 0.3 - 0.032);
+    close(at(0.75, halfWidth + 0.15, 0.4), (0.4 + 0.3 - 0.032) / 2);
+    close(at(0.75, halfWidth + 0.31, 0.4), 0.4);
+    close(at(0.75, 0, 0.49), 0.49);
+    close(at(0.75, 0, 0.21), 0.21);
+    close(at(0, 0, 0.1), 0.1);
+    close(at(4.9, 0, 0.5), 0.4 - 0.032);
+    close(at(5.31, 0, 0.5), 0.5);
+  }
+  const ribbon = { ...base, h: [0.4], arrowLen: 2, arrowW: 3 };
+  const at = (s: number, d: number) => seatedHeightCpu([ribbon], 2 + 0.6 * s - 0.8 * d, -3 + 0.8 * s + 0.6 * d, 0.5);
+  close(at(2, 1.1), 0.5); // outside the shaft
+  close(at(3.1, 1.1), 0.4 - 0.032); // inside the arrowhead
+  close(at(4.9, 1.1), 0.5); // outside the tapered tip
+});
+
+test("every paint vertex sits within 1 cm above the rotated measured grid and carries its light", { timeout: 10_000 }, async () => {
+  const { buildPaintGeometry } = await import("../src/kinds/paint.ts");
+  for (const design of ["thermoplastic", "sprayStencil", "lightStrip", "chalk"]) {
+    const geometry = buildPaintGeometry({ ...samplePaint(), design }, "");
+    const p = geometry.getAttribute("position"), light = geometry.getAttribute("paintLight"), sun = geometry.getAttribute("paintSun");
+    assert.ok(p.count > 20);
+    for (let i = 0; i < p.count; ++i) {
+      const h = paintHeight(p.getX(i), p.getZ(i)), lift = p.getY(i) - h;
+      assert.ok(lift > 0 && lift <= 0.01, `${design} lift ${lift}`);
+      assert.ok(Math.abs(light.getX(i) - (1.1 - h)) < 1e-6 && Math.abs(light.getY(i) - (0.7 + h)) < 1e-6);
+      assert.ok(Math.abs(sun.getX(i) - (h + 0.3)) < 1e-6);
+    }
+  }
+});
+
+test("one paint and route seat compiles measured heights and center displacement in both Radix reader formats", { timeout: 10_000 }, async t => {
+  const { createPaintSeat } = await import("../src/kinds/paintSeat.ts");
+  assert.equal(createPaintSeat([]), undefined);
+  const it = samplePaint();
+  const seat = createPaintSeat([it, { ...it, at: { u: 1.2, v: -0.7 } }, sampleRoute({ design: "paintedLane" }),
+    sampleRoute({ design: "ribbon" }), ...["lightPath", "chevronLane"].map(design =>
+      sampleRoute({ design, ground: it.ground }))], [{ name: "first" }, { name: "elsewhere" }])!;
+  t.after(() => seat.dispose());
+  const { Fn, vec3, vec4, float, uint } = TSL;
+  const splat = () => GpuSplats.Splat(vec3(1, 0, 2), vec3(0.1, 0.01, 0.2), vec4(0, 0, 0, 1), vec3(1), float(1), uint(0));
+  for (const generator of [{ generateSplat: splat }, { generateCovSplat: () => GpuSplats.toCov(splat()) }]) {
+    const source = { generator, count: 2 };
+    assert.equal(seat.objectFor(1, source), source);
+    const seated = seat.objectFor(0, source);
+    assert.equal(seat.objectFor(0, source), seated);
+    assert.equal(seat.objectFor(0, { ...source, count: 4 }).generator, seated.generator);
+    for (const language of ["WGSL", "GLSL"] as const) {
+      const code = shaderBuilder(language)(Fn(() => {
+        const s = GpuSplats.covSplatOf(seated.generator, uint(0));
+        return vec4(s.get("center"), s.get("opacity"));
+      })());
+      assert.match(code, language === "WGSL" ? /textureLoad\(/ : /texelFetch\(/);
+      const textures = code.match(language === "WGSL" ? /:\s*texture_2d</g : /uniform\s+\w*\s*sampler2D\s/g);
+      assert.equal(textures?.length, 1, "all footprints share one packed height texture");
+      assert.match(code, /smoothstep\(/);
+      assert.doesNotMatch(code, /undefined|NaN/);
+    }
+  }
+});
+
+test("paint triangles clear the entire measured hole, including edges and enclosed disks", { timeout: 10_000 }, async () => {
+  const { buildPaintGeometry } = await import("../src/kinds/paint.ts");
+  const it = samplePaint();
+  it.ground.holes = [...it.ground.holes, { u: -0.16, v: 0.034, r: 0.003, source: "given" }];
+  const geometry = buildPaintGeometry(it, "");
+  const p = geometry.getAttribute("position"), index = geometry.index;
+  for (const { u, v, r } of it.ground.holes) {
+    let nearest = Infinity;
+    for (let i = 0; i < (index?.count ?? p.count); i += 3) {
+      const tri = [0, 1, 2].map(k => {
+        const j = index?.getX(i + k) ?? i + k;
+        return [p.getX(j) - u, p.getZ(j) - v];
+      });
+      const sides = tri.map(([x, z], k) => {
+        const [x1, z1] = tri[(k + 1) % 3];
+        const dx = x1 - x, dz = z1 - z;
+        const t = Math.max(0, Math.min(1, -(x * dx + z * dz) / (dx * dx + dz * dz)));
+        nearest = Math.min(nearest, Math.hypot(x + t * dx, z + t * dz));
+        return dx * z - dz * x;
+      });
+      assert.ok(!sides.every(s => s > 0) && !sides.every(s => s < 0), "triangle contains the cover center");
+    }
+    assert.ok(nearest >= r - 1e-6 && nearest < r + 0.003, `rim clearance ${nearest - r}`);
+  }
+});
+
+test("fitted paint builds four distinct shaders and its floor light follows visibility and seeks", { timeout: 15_000 }, async t => {
+  const previous = globalThis.document;
+  Object.assign(globalThis, { document: { fonts: [
+    { family: "Gfx Head", status: "loaded" }, { family: "Gfx Body", status: "loaded" },
+  ] } });
+  t.after(() => { globalThis.document = previous; });
+  const { renderer } = shaderHarness("WGSL");
+  renderer.render = () => {};
+  renderer.clear = () => {};
+  renderer.getContext = () => ({ finish() {} }) as WebGL2RenderingContext;
+  const e = { renderer, scene: new THREE.Scene(), splats: Object.assign(new THREE.Object3D(), { collection: SplatCollection.EMPTY }),
+    refCam: new THREE.PerspectiveCamera(), layers: [[]], gpu: { backend: "webgpu" },
+    fit: { depth: new THREE.Texture() }, dof: { apertureTan: { value: 0 } }, clear: 0 } as unknown as Engine;
+  const designs = designsOf("paint");
+  assert.equal(designOf(samplePaint()).id, "thermoplastic");
+  assert.deepEqual(designs.map(d => d.id), ["thermoplastic", "sprayStencil", "lightStrip", "chalk"]);
+  const cfg = {
+    items: designs.map(({ id }): PaintItem => ({ ...samplePaint(), name: id, design: id, until: 5,
+      glyphs: ["left", "right", "straight", "uturn"], treat: ["deadBulbs"], seed: 51 })),
+    fit: false, light: { exposure: 1, wb: [1, 1, 1] as const }, textured: true,
+    fonts: { head: "Arial", headWeight: 800, body: "Arial", bodyWeight: 500 },
+    colors: { plate: "#20242a", accent: "#f0c149", ink: "#f2efe8", inkDim: "#b8bec6" },
+  };
+  await assert.rejects(buildGfx({ ...e, fit: undefined }, cfg), /thermoplastic.*paint.*fitting/);
+  const gfx = await buildGfx(e, cfg);
+  assert.ok(e.paintSeat?.enabled);
+  assert.equal(e.probeTargets?.size, 4);
+  assert.equal(e.pieceLights?.slots.length, 1);
+  const shaders = new Set<string>();
+  for (const obj of gfx.objects) {
+    const mesh = obj as InstanceType<typeof THREE.Mesh>;
+    assert.ok(!Array.isArray(mesh.material) && fitSurfaces.has(mesh.material));
+    assert.equal(mesh.material.depthWrite, true);
+    for (const language of ["WGSL", "GLSL"] as const) {
+      const { fragmentShader } = buildShaders(language, mesh);
+      assert.match(fragmentShader, /vRoadLight/);
+      const cube = fragmentShader.match(language === "WGSL" ? /var (\w+)\s*:\s*texture_cube</ : /uniform\s+samplerCube\s+(\w+)/);
+      assert.ok(cube, "paint retains its reflection probe");
+      const lookup = new RegExp(`(?:textureSampleLevel|textureLod)\\(\\s*${cube[1]}\\s*,`, "g");
+      assert.equal([...fragmentShader.matchAll(lookup)].length, 1, "paint samples the probe only for reflections");
+      assert.match(fragmentShader, /discard/);
+      assert.doesNotMatch(fragmentShader, /undefined|NaN/);
+      shaders.add(fragmentShader);
+    }
+  }
+  assert.equal(shaders.size, 8);
+  const radiance = () => e.pieceLights!.slots[0].radiance.value.length();
+  gfx.update(3);
+  const lit = radiance();
+  assert.ok(lit > 0);
+  for (const t of [0, 5]) { gfx.update(t); assert.equal(radiance(), 0); }
+  gfx.update(3);
+  assert.equal(radiance(), lit);
+  gfx.setVisible(false);
+  assert.equal(e.paintSeat.enabled, false);
+  gfx.update(3);
+  assert.equal(radiance(), 0);
+  gfx.setVisible(true);
+  assert.equal(e.paintSeat.enabled, true);
+  gfx.update(3);
+  assert.equal(radiance(), lit);
+  for (const target of e.probeTargets!) target.dispose();
+});
+
+test("paint meshes the film font's ink and leaves its counters open in the reading frame", { timeout: 10_000 }, async t => {
+  const { buildPaintGeometry } = await import("../src/kinds/paint.ts");
+  const { faceOf } = await import("../src/gfxPlan.ts");
+  const it: PaintItem = { ...samplePaint(), lines: ["O"], glyphs: [], along: { u: 0, v: 3 } };
+  it.ground = { ...it.ground, holes: [] };
+  const previous = globalThis.document, draws: string[] = [];
+  // Supply a deterministic O outline at the Canvas boundary; everything from its coverage to the final mesh is real.
+  const ctx = {
+    font: "", setTransform() {},
+    measureText: () => ({ actualBoundingBoxAscent: 160, actualBoundingBoxDescent: 0, actualBoundingBoxLeft: 0, actualBoundingBoxRight: 134 }),
+    fillText(line: string) { draws.push(this.font + "/" + line); },
+    getImageData(_x: number, _y: number, w: number, h: number) {
+      const data = new Uint8ClampedArray(4 * w * h);
+      for (let j = 0; j < h; ++j) for (let i = 0; i < w; ++i) {
+        const radius = Math.hypot((i + 0.5 - w / 2) / (w / 2 - 5), (j + 0.5 - h / 2) / (h / 2 - 5));
+        data[(j * w + i) * 4 + 3] = radius >= 0.54 && radius <= 1 ? 255 : 0;
+      }
+      return { data };
+    },
+  };
+  Object.assign(globalThis, { document: { createElement: () => ({ getContext: () => ctx }) } });
+  t.after(() => { globalThis.document = previous; });
+  const geometry = buildPaintGeometry(it, '800 $px "Gfx Head"');
+  assert.deepEqual(draws, ['800 160px "Gfx Head"/O']);
+  const p = geometry.getAttribute("position"), uv = geometry.getAttribute("paintCoord"), n = geometry.getAttribute("normal");
+  assert.ok(p.count > 100);
+  const { center, corners, capM } = faceOf(it);
+  assert.deepEqual(center, [0, paintHeight(0, 0), 0]);
+  assert.equal(capM, it.cap);
+  assert.ok(corners[1][2] > corners[0][2], "line reads along +v");
+  for (let i = 0; i < uv.count; ++i) {
+    assert.ok(Math.hypot(uv.getX(i), uv.getY(i)) > 0.33, "open counter");
+    assert.ok(Math.abs(uv.getX(i) - p.getZ(i)) < 1e-6 && Math.abs(uv.getY(i) + p.getX(i)) < 1e-6);
+    assert.ok(n.getY(i) > 0, "stroke faces up");
+  }
+});

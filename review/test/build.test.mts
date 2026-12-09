@@ -77,7 +77,7 @@ test("page bundle for a Radix project holds one copy of three, includes Radix, a
   assert.equal(text.includes("class SparkRenderer"), false);
 });
 
-test("page bundle for a Radix project bundles @project/fxlib.ts instead of stubbing it", { timeout: 30_000 }, async (t) => {
+test("page bundle uses the Radix project's effects and graphics fitting rule", { timeout: 30_000 }, async (t) => {
   const dir = makeTempDir("review-build-radix-fxlib-");
   let build: Awaited<ReturnType<typeof createPageBuild>> | undefined;
   t.after(async () => {
@@ -99,11 +99,13 @@ test("page bundle for a Radix project bundles @project/fxlib.ts instead of stubb
     join(src, "fxlib.ts"),
     'export const createSkyQuad = () => "radix-real-fxlib-marker";\n',
   );
+  writeFileSync(join(src, "gfxDesign.ts"), 'export const needsFit = cfg => cfg.project === "project-fit-marker";');
 
   build = await createPageBuild(dir);
   const { js } = await build.rebuild();
   const text = Buffer.from(js).toString("utf8");
   assert.equal(text.includes("radix-real-fxlib-marker"), true);
+  assert.equal(text.includes("project-fit-marker"), true);
 });
 
 test("page bundle for a Spark project holds one copy of three, includes Spark, and omits Radix", { timeout: 30_000 }, async (t) => {
@@ -133,4 +135,34 @@ test("page bundle for a Spark project holds one copy of three, includes Spark, a
   assert.equal(text.split('REVISION = "187"').length - 1, 1);
   assert.equal(text.split("class SparkRenderer").length - 1, 1);
   assert.equal(text.includes("class SplatRenderer"), false);
+});
+
+test("page bundle stubs @project/gfxResolve.ts for older projects that have gfx.ts without gfxResolve.ts", { timeout: 30_000 }, async (t) => {
+  const dir = makeTempDir("review-build-no-gfxresolve-");
+  let build: Awaited<ReturnType<typeof createPageBuild>> | undefined;
+  t.after(async () => {
+    await build?.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const src = join(dir, "src");
+  mkdirSync(src, { recursive: true });
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fake-older-gfx", type: "module" }));
+  writeFileSync(
+    join(src, "phone.ts"),
+    [
+      'export const ENGINE_KIND = "radix";',
+      "export const getEngine = async () => ({ renderer: { domElement: null }, gpu: { backend: 'webgpu', adapter: '', software: false }, scene: { children: [] }, refCam: {}, rtRef: {}, rtA: {}, cam: {}, clear: 0, noDof: false, layers: [] });",
+      "export const renderFrame = async () => undefined;",
+    ].join("\n"),
+  );
+  writeFileSync(join(src, "gfxItems.ts"), "export const GFX = { items: [] };\n");
+  writeFileSync(
+    join(src, "gfx.ts"),
+    "export const buildGfx = async () => ({ update() {}, setVisible() {}, objects: [] });\n",
+  );
+
+  build = await createPageBuild(dir);
+  const { js, hash } = await build.rebuild();
+  assert.match(hash, /^[0-9a-f]{64}$/);
+  assert.ok(js.byteLength > 0);
 });
