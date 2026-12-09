@@ -718,7 +718,9 @@ export const startServer = async (
                     fileNightSky !== null
                       ? fileNightSky
                       : Boolean(
-                          film?.track.fx?.items.some((it) => it.kind === "night" && Boolean(it.sky)),
+                          film?.track.fx?.items.some(
+                            (it) => it.kind === "night" && Boolean(it.sky) && !(it as { draft?: boolean }).draft,
+                          ),
                         );
                   if (hasNightSky) {
                     throw new BackgroundConflictError("this film's night effect has a sky of its own");

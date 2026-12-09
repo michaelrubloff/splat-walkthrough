@@ -26,7 +26,7 @@ const usage = (): never => {
       "usage:",
       "  node review/review.mts [serve] [project] [--port <n>] [--res 720p|1080p|4k|preview] [--no-open]",
       "  node review/review.mts export [project] [--out <file>]",
-      "  node review/review.mts check-draft [project] --cue <json>",
+      "  node review/review.mts check-draft [project] --cue <json | - (read stdin)>",
       "  node review/review.mts notes [project] [--all] [--json]",
       '  node review/review.mts notes [project] --done <id> "<reply>"',
       "  node review/review.mts notes [project] --reopen <id>",
@@ -76,6 +76,7 @@ const runExport = async (rest: string[]): Promise<void> => {
 };
 
 /** Would the project's engine take this effect cue? Prints {"ok":true} or {"ok":false,"reason":"..."}. */
+const CHECK_DRAFT_MARK = "@@check-draft@@ ";
 const runCheckDraft = async (rest: string[]): Promise<void> => {
   let projectDir: string | undefined;
   let cueText: string | undefined;
@@ -93,6 +94,11 @@ const runCheckDraft = async (rest: string[]): Promise<void> => {
       process.exit(1);
     }
   }
+  if (cueText === "-") {
+    const chunks: Buffer[] = [];
+    for await (const c of process.stdin) chunks.push(Buffer.from(c));
+    cueText = Buffer.concat(chunks).toString("utf8");
+  }
   let cue: unknown;
   try {
     cue = JSON.parse(cueText ?? "");
@@ -105,7 +111,9 @@ const runCheckDraft = async (rest: string[]): Promise<void> => {
     process.exit(1);
   }
   const { checkDraftCue } = await import("./src/film.mts");
-  console.log(JSON.stringify(await checkDraftCue(resolve(projectDir ?? process.cwd()), cue as Record<string, unknown>)));
+  const result = await checkDraftCue(resolve(projectDir ?? process.cwd()), cue as Record<string, unknown>);
+  // the project's own modules may print while they load: the answer is the one marked line
+  console.log(`\n${CHECK_DRAFT_MARK}${JSON.stringify(result)}`);
 };
 
 const parseNoteId = (raw: string | undefined, flag: string): number => {

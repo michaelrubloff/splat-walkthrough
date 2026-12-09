@@ -331,11 +331,10 @@ async function handleRequests(
         return send(400, { error: d.oneLineError(err) });
       }
       // an effect the project's engine would refuse is refused now, so it can never break the film's build; a morph
-      // only ever shows a marker, and a drop that was already saved (same key) was checked when it was made
+      // is checked too (it still previews as a marker), and a drop that was already saved (same key) was checked when it was made
       if (
         draft.item?.group === "Effects" &&
         draft.cue !== null &&
-        draft.cue.kind !== "morph" &&
         !(draft.key !== undefined && loadDrafts(d.root).some((x) => x.key === draft.key))
       ) {
         const checked = await runDraftCheck(d.root, draft.cue);

@@ -1137,3 +1137,38 @@ test("appendRenderHistory and loadRenderHistory round-trip records cleanly", () 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a draft effect on an effect-less film does not change the render plan", () => {
+  const root = mkdtempSync(join(tmpdir(), "review-draft-plan-"));
+  try {
+    mkdirSync(join(root, "public"));
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "public", "scene.ply"), [
+      "ply", "format binary_little_endian 1.0", "element vertex 5000000",
+      ...Array.from({ length: 45 }, (_, i) => `property float f_rest_${i}`), "end_header", "",
+    ].join("\n"));
+    writeFileSync(join(root, "src", "phone.ts"), "export const getEngine = () => {};\n");
+    const make = () => {
+      const film = makeFilm({
+        project: { name: "rig", engine: "playcanvas" },
+        timeline: { fps: 30, frames: 1650, durationS: 55, rows: [] },
+      });
+      film.track.camera = { ...SAMPLE_CAM, k1: 0.035, ca: 0.0011, supersample: 1.3, overscanDeg: 7 };
+      return film;
+    };
+    const plain = make();
+    const drafted = make();
+    drafted.track.fx = {
+      glow: 0.5,
+      glowKey: 1.05,
+      items: [{ kind: "ripple", draft: true, draftId: 1, place: 0, t0: 1, anchor: [0, 0, 0], speed: 1, amp: 0.1, wave: 1, life: 1 }] as never,
+    };
+    const memory = (f: FilmDoc) => computeProjectRenderPlan(root, f, makeMachine()).choices.map((c) => c.memory);
+    assert.deepEqual(memory(drafted), memory(plain));
+    // a real effect still counts
+    (drafted.track.fx.items[0] as { draft?: boolean }).draft = false;
+    assert.notDeepEqual(memory(drafted), memory(plain));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

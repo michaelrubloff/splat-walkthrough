@@ -1076,10 +1076,12 @@ export const buildRenderPlan = (opts: {
   const fps = film.timeline.fps;
   const extSplats = Boolean(film.track.film?.extSplats);
   const hasPortals = Boolean(film.track.film?.portals?.length);
-  const hasEffects = Boolean(film.track.fx?.items?.length);
+  // a render never has the window's drafts: they are not counted
+  const realFx = film.track.fx?.items?.filter((it) => !(it as { draft?: boolean }).draft) ?? [];
+  const hasEffects = realFx.length > 0;
   const hasGlow = Boolean(
     (film.track.film?.look && film.track.film.look.glow > 0) ||
-      (film.track.fx && film.track.fx.glow > 0),
+      (film.track.fx && realFx.length > 0 && film.track.fx.glow > 0),
   );
   const effectiveBrowsers = engine === "remotion" ? Math.max(1, browsers) : 1;
 

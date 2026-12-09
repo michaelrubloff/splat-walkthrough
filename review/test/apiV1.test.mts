@@ -322,6 +322,7 @@ const aDraft = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+const aMorph = { kind: "morph", at: 2, to: 1, via: 0, dur: 3, mask: "radial", from: [0, 0, 1.5] };
 const R = "/api/v1/requests";
 const create = (w: Running, over: Record<string, unknown> = {}) => expectRoute(w, "POST /api/v1/drafts", "POST", "/api/v1/drafts", aDraft(over), 200);
 
@@ -591,14 +592,31 @@ test("a new draft's cue is checked by the project's own engine: a refused cue is
   assert.equal(missing.status, 422);
   assert.ok(missing.body.error.includes("from must be [u, v, y]"), missing.body.error);
   assert.ok(!existsSync(join(w.dir, "review", "drafts.json")), "still nothing saved");
-  // a morph (marker only) and a graphic are not checked here; a good cue is saved
-  assert.equal((await call(w.url + "/api/v1/drafts", "POST", aDraft({ cue: { kind: "morph", at: 2 }, key: "m" }))).status, 200);
+  // a morph is checked too (it still previews as a marker); a graphic is not checked
+  const badMorph = await call(w.url + "/api/v1/drafts", "POST", aDraft({ cue: { ...aMorph, via: 9 }, key: "bm" }));
+  assert.equal(badMorph.status, 422);
+  assert.ok(badMorph.body.error.includes("via must be an existing portal index"), badMorph.body.error);
+  assert.ok(!existsSync(join(w.dir, "review", "drafts.json")), "a refused morph is not saved either");
+  assert.equal((await call(w.url + "/api/v1/drafts", "POST", aDraft({ cue: aMorph, key: "m" }))).status, 200);
   assert.equal((await call(w.url + "/api/v1/drafts", "POST", aDraft({ item: { group: "Graphics", id: "ticker", name: "Ticker" }, cue: null, key: "g" }))).status, 200);
   assert.equal((await call(w.url + "/api/v1/drafts", "POST", aDraft({ key: "ok" }))).status, 200);
   const { runDraftCheck } = await import("../src/watch.mts");
   assert.deepEqual(await runDraftCheck(w.dir, aDraft().cue as never), { ok: true });
   const no = await runDraftCheck(w.dir, { kind: "zzz", at: 2 });
   assert.deepEqual(no, { ok: false, reason: 'unknown kind "zzz"' });
+});
+
+test("the draft check does not depend on the project printing nothing", T, async (t) => {
+  const dir = await directorFixture();
+  t.after(() => removeTempProject(dir));
+  const fx = join(dir, "src", "fxState.ts");
+  writeFileSync(fx, readFileSync(fx, "utf8") + "\nconsole.log('noise from the project'); console.log('{}');\n");
+  const { runDraftCheck } = await import("../src/watch.mts");
+  assert.deepEqual(await runDraftCheck(dir, aDraft().cue as never), { ok: true });
+  assert.deepEqual(await runDraftCheck(dir, { kind: "zzz", at: 2 }), { ok: false, reason: 'unknown kind "zzz"' });
+  // a long cue does not ride on the command line
+  const long = { ...aDraft().cue, note: "x".repeat(200_000) };
+  assert.deepEqual(await runDraftCheck(dir, long as never), { ok: true });
 });
 
 test("a project whose engine has no resolve takes any effect draft (it shows a marker)", T, async (t) => {

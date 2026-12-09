@@ -381,9 +381,11 @@ export const runDraftCheck = (
   new Promise((res, rej) => {
     const child = spawn(
       process.execPath,
-      ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", reviewCli, "check-draft", projectDir, "--cue", JSON.stringify(cue)],
-      { stdio: ["ignore", "pipe", "pipe"] },
+      ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", reviewCli, "check-draft", projectDir, "--cue", "-"],
+      { stdio: ["pipe", "pipe", "pipe"] },
     );
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(JSON.stringify(cue));
     let out = "";
     let err: Buffer = Buffer.alloc(0);
     let settled = false;
@@ -397,7 +399,10 @@ export const runDraftCheck = (
       killProcess(child);
       finish(() => rej(new Error("checking the effect took too long; try again")));
     }, CHECK_TIMEOUT_MS);
-    child.stdout?.on("data", (c: Buffer | string) => void (out += c.toString()));
+    child.stdout?.on("data", (c: Buffer | string) => {
+      out += c.toString();
+      if (out.length > 4 * MAX_STDERR_BYTES) out = out.slice(-MAX_STDERR_BYTES);
+    });
     child.stderr?.on("data", (c: Buffer | string) => {
       const part = Buffer.isBuffer(c) ? c : Buffer.from(c, "utf8");
       const all = Buffer.concat([err, part]);
@@ -409,7 +414,9 @@ export const runDraftCheck = (
         return finish(() => rej(new Error(extractStderrLine(err.toString("utf8"), `review.mts check-draft exited with code ${code}`))));
       }
       try {
-        const got = JSON.parse(out) as { ok: boolean; reason?: string };
+        const line = out.split(/\r?\n/).reverse().find((l) => l.startsWith("@@check-draft@@ "));
+        if (line === undefined) throw new Error("checking the effect gave no answer; try again");
+        const got = JSON.parse(line.slice("@@check-draft@@ ".length)) as { ok: boolean; reason?: string };
         finish(() => res(got.ok ? { ok: true } : { ok: false, reason: String(got.reason ?? "the engine refused it") }));
       } catch (e) {
         finish(() => rej(e));
