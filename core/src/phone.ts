@@ -395,8 +395,9 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
     renderer.autoClear = false;
     if (fit) fit.prepare(e);
     else {
-      // A coverage draw leaves the target transparent where the scan is not, without the film's sky.
-      renderer.setClearColor(new THREE.Color().setHex(e.clear, THREE.LinearSRGBColorSpace), coverage ? 0 : 1);
+      // A coverage draw leaves the target transparent black where the scan is not, without the film's background.
+      const clear = new THREE.Color().setHex(coverage ? 0 : e.clear, THREE.LinearSRGBColorSpace);
+      renderer.setClearColor(clear, coverage ? 0 : 1);
       renderer.clear();
       if (sky && !coverage) e.skyQuad?.(camera, sky);
     }
@@ -448,7 +449,7 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
 
 // A place draw and a phone frame share uniforms and targets, including while a
 // fallback sort is on the worker. Finish one request before starting another.
-function drawInOrder(e: Engine, draw: () => Promise<void>): Promise<void> {
+export function drawInOrder(e: Engine, draw: () => Promise<void>): Promise<void> {
   if (e.disposed) return Promise.reject(new Error("the phone renderer is disposed"));
   const next = e.pending ? e.pending.then(draw, draw) : draw();
   e.pending = next;

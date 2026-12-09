@@ -17,7 +17,7 @@ registerHooks({ resolve(name, context, next) {
   return next(name, /^(three(\/|$)|@sparkjsdev\/radix)/.test(name) ? { ...context, parentURL: review } : context);
 } });
 const THREE = await import("three/webgpu");
-const { float, mix, uniform, vec3 } = await import("three/tsl");
+const { cubeTexture, float, mix, uniform, vec3, vec4 } = await import("three/tsl");
 const { ArrayData, Splats, SplatCollection, SplatRenderer } = await import("@sparkjsdev/radix");
 const limit = { timeout: 10000 };
 
@@ -60,12 +60,13 @@ test("the film's ninth piece light names its piece, even when all lights are off
 // Evaluate the small arithmetic subset in the actual TSL color expressions. This
 // lets the CPU reference check their results without a browser or GPU readback.
 type Expr = { value?: number | { toArray(): number[] }; node?: Expr; op?: string; method?: string; isCubeTextureNode?: boolean;
-  aNode?: Expr; bNode?: Expr; cNode?: Expr; components?: string };
+  aNode?: Expr; bNode?: Expr; cNode?: Expr; components?: string; condNode?: Expr; ifNode?: Expr; elseNode?: Expr };
 function channel(e: Expr, i: number, distance = 0): number {
   const read = (n: Expr, j = i) => channel(n, j, distance);
   if (e.isCubeTextureNode) return 0; // black probe in the pre-lit surface fixture
   if (e.method === "length") return distance; // camera-to-surface distance in meters
   if (e.value !== undefined) return typeof e.value === "number" ? e.value : e.value.toArray()[i];
+  if (e.condNode) return read(e.condNode, 0) ? read(e.ifNode!) : read(e.elseNode!); // select
   if (e.components) { // a swizzle: one component broadcast, or the i-th of several
     const c = e.components.length === 1 ? e.components : e.components[i];
     return read(e.node!, Math.max("xyzw".indexOf(c), "rgba".indexOf(c)));
@@ -77,6 +78,9 @@ function channel(e: Expr, i: number, distance = 0): number {
     case "*": return a * b!;
     case "+": return a + b!;
     case "-": return a - b!;
+    case "<": return a < b! ? 1 : 0;
+    case ">": return a > b! ? 1 : 0;
+    case "&&": return a && b! ? 1 : 0;
     case "/": return a / b!;
     case "min": return Math.min(a, b!);
     case "max": return Math.max(a, b!);
@@ -599,26 +603,40 @@ test("the gain brings a 0.85 white under its own light to the measured level", l
   }
 });
 
+function probeEngine() {
+  return (async () => {
+    const { shaderHarness } = await import("./shaderBuilder.mts");
+    const { renderer } = shaderHarness("WGSL");
+    const scene = new THREE.Scene();
+    const splats = Object.assign(new THREE.Object3D(), { collection: SplatCollection.EMPTY, method: "splat-walkthrough-phone-fit" });
+    scene.add(splats);
+    const skies: number[] = [];
+    const e = { renderer, scene, splats, gpu: { backend: "webgpu" }, refCam: new THREE.PerspectiveCamera(),
+      layers: [[{ kind: "capture", captured: { generator: {}, count: 0 }, object: {}, visible: true }]],
+      fit: {}, clear: 0, dof: { apertureTan: uniform(0) },
+      skyQuad: () => { skies.push(renderer.getActiveCubeFace()); } } as unknown as Engine;
+    renderer.getContext = () => ({ finish() {} }) as WebGL2RenderingContext;
+    const alphas: number[] = [], seen = new Map<unknown, V3>(), renders: V3[] = [], reads: unknown[][] = [];
+    // Draws of anything but the engine's scene: the fill of a calibrated probe's empty sky.
+    const fills: { scene: unknown; target: unknown; face: number; mipmaps: boolean }[] = [];
+    renderer.clear = () => { alphas.push(renderer.getClearAlpha()); };
+    renderer.render = (drawn, camera) => {
+      const target = renderer.getRenderTarget()!;
+      if (drawn !== scene) {
+        fills.push({ scene: drawn, target, face: renderer.getActiveCubeFace(), mipmaps: target.texture.mipmapsAutoUpdate });
+        return;
+      }
+      const p = camera.getWorldPosition(new THREE.Vector3()).toArray();
+      renders.push(p);
+      seen.set(target, p);
+    };
+    return { e, renderer, alphas, skies, seen, renders, reads, fills };
+  })();
+}
+
 test("bakeLight reads each probe back once, lights empty sky with the white's level and calibrates once per place", limit, async () => {
-  const { bakeLight, bakeProbe, evalIrradiance, irradianceSH } = await import("../src/fitLight.ts");
-  const { shaderHarness } = await import("./shaderBuilder.mts");
-  const { renderer } = shaderHarness("WGSL");
-  const scene = new THREE.Scene();
-  const splats = Object.assign(new THREE.Object3D(), { collection: SplatCollection.EMPTY, method: "splat-walkthrough-phone-fit" });
-  scene.add(splats);
-  const skies: number[] = [];
-  const e = { renderer, scene, splats, gpu: { backend: "webgpu" }, refCam: new THREE.PerspectiveCamera(),
-    layers: [[{ kind: "capture", captured: { generator: {}, count: 0 }, object: {}, visible: true }]],
-    fit: {}, clear: 0, dof: { apertureTan: uniform(0) }, bgSky: { top: new THREE.Color(), low: new THREE.Color() },
-    skyQuad: () => { skies.push(renderer.getActiveCubeFace()); } } as unknown as Engine;
-  renderer.getContext = () => ({ finish() {} }) as WebGL2RenderingContext;
-  const alphas: number[] = [], seen = new Map<unknown, V3>(), renders: V3[] = [], reads: unknown[][] = [];
-  renderer.clear = () => { alphas.push(renderer.getClearAlpha()); };
-  renderer.render = (_s, camera) => {
-    const p = camera.getWorldPosition(new THREE.Vector3()).toArray();
-    renders.push(p);
-    seen.set(renderer.getRenderTarget(), p);
-  };
+  const { bakeLight, bakeProbe, evalIrradiance, fittedMaterial, irradianceSH } = await import("../src/fitLight.ts");
+  const { e, renderer, alphas, skies, seen, renders, reads, fills } = await probeEngine();
   const white = { level: 0.8, at: [1, 0, 2] as V3, normal: [0, 1, 0] as V3 };
   const size = 64;
   // At the white: the ground below lit and an empty sky. Elsewhere: everything lit except straight up.
@@ -642,17 +660,72 @@ test("bakeLight reads each probe back once, lights empty sky with the white's le
   assert.ok(Math.abs(0.85 * lum709(evalIrradiance(atWhite, white.normal)) * light.gain - white.level) < 1e-6);
   const expected = irradianceSH(pieceFaces, size, sky);
   light.sh.forEach((v, i) => assert.ok(Math.abs(v - expected[i]) < 1e-6, `coefficient ${i}`));
+  // Reflections come from a second cube, filled face by face from the coverage probe; mipmaps after the last face.
+  assert.deepEqual(fills.map(f => [f.face, f.mipmaps]), [0, 1, 2, 3, 4, 5].map(f => [f, f === 5]));
+  for (const fill of fills) assert.equal((fill.target as { texture: unknown }).texture, light.probe);
   assert.equal(e.probeTargets?.size, 1);
   assert.equal([...e.probeTargets!][0].texture, light.probe);
+  const cubes = new Set<unknown>();
+  (fills[0].scene as InstanceType<typeof THREE.Scene>).traverse(o => {
+    if (o instanceof THREE.Mesh) (o.material.colorNode as InstanceType<typeof THREE.Node>).traverse(n => {
+      if (n instanceof THREE.CubeTextureNode) cubes.add(n.value);
+    });
+  });
+  assert.equal(cubes.size, 1);
+  assert.notEqual([...cubes][0], light.probe); // the fill reads the coverage probe, not itself
+  // A calibrated material looks its reflections up in the filled cube.
+  const { material } = fittedMaterial({ color: [0.85, 0.85, 0.85], roughness: 0.3, metalness: 0.5 }, light);
+  const { build } = (await import("./shaderBuilder.mts")).shaderHarness("WGSL");
+  const builder = build(new THREE.Mesh(new THREE.PlaneGeometry(), material), new THREE.PerspectiveCamera());
+  const looked = new Set<unknown>();
+  (builder as unknown as { getNodeProperties(n: unknown): { outputNode: { outputNode: {
+    traverse(fn: (n: InstanceType<typeof THREE.Node>) => void): void } } } }).getNodeProperties(material.colorNode)
+    .outputNode.outputNode.traverse(n => { if (n instanceof THREE.CubeTextureNode) looked.add(n.value); });
+  assert.deepEqual([...looked], [light.probe]);
+  material.dispose();
   // A second piece in the same place reuses the place's gain.
   const second = await bakeLight(e, [0, 2, 0], 0, white);
   assert.equal(second.gain, light.gain);
-  assert.deepEqual([reads.length, renders.length, e.probeTargets?.size], [18, 18, 2]);
+  assert.deepEqual([reads.length, renders.length, fills.length, e.probeTargets?.size], [18, 18, 12, 2]);
   // bakeProbe is unchanged: an opaque clear, the film's sky, no readback.
   alphas.length = 0;
+  e.bgSky = { top: new THREE.Color(), low: new THREE.Color() };
   await bakeProbe(e, pos, 0);
   assert.deepEqual([alphas, skies, reads.length], [Array(6).fill(1), [0, 1, 2, 3, 4, 5], 18]);
   for (const target of e.probeTargets!) target.dispose();
+});
+
+test("a calibrated probe's empty texels above the horizon reflect the sky fill, not black", limit, async () => {
+  const { probeFill } = await import("../src/fitLight.ts");
+  const sky = vec3(0.8, 0.8, 0.8), up = vec3(0, 1, 0), down = vec3(0, -1, 0);
+  const coverage = new THREE.CubeTexture(); // the evaluator reads a cube lookup as an empty texel: 0 in RGBA
+  const fill = (texel: unknown, dir: unknown) => probeFill(texel as never, dir as never, sky) as unknown as Expr;
+  checkColor(fill(cubeTexture(coverage, up, float(0)), up), [0.8, 0.8, 0.8]);
+  checkColor(fill(cubeTexture(coverage, down, float(0)), down), [0, 0, 0]);
+  // The irradiance's rule: below 0.05 coverage is sky above the horizon; otherwise the scan's own color.
+  checkColor(fill(vec4(0.1, 0.2, 0.3, 0.04), up), [0.8, 0.8, 0.8]);
+  checkColor(fill(vec4(0.1, 0.2, 0.3, 0.06), up), [0.1, 0.2, 0.3]);
+  checkColor(fill(vec4(0.1, 0.2, 0.3, 0.04), down), [0.1, 0.2, 0.3]);
+  coverage.dispose();
+});
+
+test("with a film background, a calibrated probe reflects what the film draws behind the scan", limit, async () => {
+  const { bakeLight } = await import("../src/fitLight.ts");
+  for (const background of [{ bgSky: { top: new THREE.Color(), low: new THREE.Color() } }, { clear: 0x336699 }]) {
+    const { e, renderer, alphas, skies, renders, fills } = await probeEngine();
+    Object.assign(e, background);
+    Object.assign(renderer, { readRenderTargetPixelsAsync: async (_t: unknown, _x: number, _y: number, w: number, h: number) =>
+      new Uint16Array(w * h * 4) });
+    const pos: V3 = [3, 1, -4];
+    const light = await bakeLight(e, pos, 0, { level: 0.8, at: [1, 0, 2], normal: [0, 1, 0] });
+    // White probe and coverage probe (transparent, no sky), then a bake as bakeProbe draws it: the film's background.
+    assert.deepEqual(renders, [...Array(6).fill([1, 0, 2]), ...Array(12).fill(pos)]);
+    assert.deepEqual(alphas, [...Array(12).fill(0), ...Array(6).fill(1)]);
+    assert.deepEqual(skies, "bgSky" in background ? [0, 1, 2, 3, 4, 5] : []);
+    assert.deepEqual(fills, []);
+    assert.deepEqual([...e.probeTargets!].map(t => t.texture), [light.probe]);
+    for (const target of e.probeTargets!) target.dispose();
+  }
 });
 
 test("the shader's harmonics evaluate as evalIrradiance does", limit, async () => {

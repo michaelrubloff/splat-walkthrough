@@ -1,10 +1,10 @@
 import * as THREE from "three/webgpu";
-import { Fn, cameraPosition, cubeTexture, float, mix, normalWorld, positionWorld,
+import { Fn, cameraPosition, cubeTexture, float, mix, normalWorld, positionWorld, positionWorldDirection,
   reflect, texture, uniform, vec3, vec4 } from "three/tsl";
 import { nightColor, snowCold, snowHazeColor, snowSurfaceWeights } from "./fx.tsl.ts";
 import type { SceneLight } from "./fxMath.ts";
 import type { RGB, V3 } from "./gfxPlan.ts";
-import { drawPlace, type Engine } from "./phone.ts";
+import { drawInOrder, drawPlace, type Engine } from "./phone.ts";
 
 export type { SceneLight };
 
@@ -12,12 +12,14 @@ export type { SceneLight };
 export const groundDiffuseLight = (light: THREE.Node<"vec3">) => mix(vec3(0.88, 0.90, 0.94), light, 0.56);
 
 const PROBE_SIZE = 64;
+const probeTarget = (size: number) => new THREE.CubeRenderTarget(size, { type: THREE.HalfFloatType,
+  colorSpace: THREE.NoColorSpace, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter,
+  magFilter: THREE.LinearFilter });
 
 /** Renders the six faces. A coverage bake clears to transparent and leaves out the film's sky: alpha is the scan. */
 async function bakeTarget(e: Engine, at: V3, place: number, size: number, coverage: boolean) {
   if (e.gpu.backend !== "webgpu") throw new Error("scan lighting requires WebGPU");
-  const target = new THREE.CubeRenderTarget(size, { type: THREE.HalfFloatType, colorSpace: THREE.NoColorSpace,
-    generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter });
+  const target = probeTarget(size);
   const cube = new THREE.CubeCamera(Math.min(0.01, e.refCam.near), e.refCam.far, target);
   cube.coordinateSystem = e.renderer.coordinateSystem;
   cube.updateCoordinateSystem();
@@ -121,6 +123,57 @@ export function irradianceNode(sh: THREE.Node<"vec3">[], n: THREE.Node<"vec3">):
   return terms.map(([basis, scale], m) => sh[m].mul(basis.mul(scale))).reduce((sum, term) => sum.add(term)).max(0);
 }
 
+/**
+ * What a calibrated probe shows where the scan is empty, by the irradiance's rule: a texel with alpha < 0.05 above the
+ * horizon is the sky; elsewhere the scan's own color (black where it is empty below the horizon).
+ */
+export const probeFill = (texel: THREE.Node<"vec4">, dir: THREE.Node<"vec3">, sky: THREE.Node<"vec3">) =>
+  texel.a.lessThan(SKY_ALPHA).and(dir.y.greaterThan(0)).select(sky, texel.rgb);
+
+/** The fill shader: the coverage probe looked up in direction `dir`, empty sky filled. */
+export const probeFillNode = (coverage: THREE.CubeTexture, dir: THREE.Node<"vec3">, sky: THREE.Node<"vec3">) =>
+  vec4(probeFill(cubeTexture(coverage, dir, float(0)), dir, sky), 1);
+
+/** Does the film draw something behind the scan (a background color or sky), as the probes of bakeProbe show? */
+const drawsBackground = (e: Engine) => !!(e.skyDay ?? e.bgSky) || e.clear !== 0;
+
+/**
+ * A calibrated piece's reflection cube: what a camera at `at` sees. With a film background, a bake like bakeProbe's;
+ * otherwise the coverage probe with its empty sky filled (probeFill), drawn face by face into a new cube.
+ */
+async function reflectionTarget(e: Engine, at: V3, place: number, coverage: THREE.CubeRenderTarget, sky: RGB) {
+  if (drawsBackground(e)) return bakeTarget(e, at, place, coverage.width, false);
+  const target = probeTarget(coverage.width);
+  const cube = new THREE.CubeCamera(0.01, 10, target);
+  cube.position.fromArray(at);
+  cube.updateMatrixWorld(true);
+  const material = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthTest: false, depthWrite: false,
+    toneMapped: false, fog: false, blending: THREE.NoBlending });
+  material.colorNode = probeFillNode(coverage.texture, positionWorldDirection, uniform(new THREE.Vector3(...sky)));
+  const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), material);
+  box.position.fromArray(at);
+  const scene = new THREE.Scene().add(box);
+  try {
+    await drawInOrder(e, async () => {
+      const r = e.renderer, mrt = r.getMRT();
+      r.setMRT(null);
+      try {
+        cube.update(r, scene); // six faces in the probe's orientation; mipmaps after the last
+      } finally {
+        r.setMRT(mrt);
+      }
+    });
+    if (e.disposed) throw new Error("the phone renderer is disposed");
+    return target;
+  } catch (error) {
+    target.dispose();
+    throw error;
+  } finally {
+    box.geometry.dispose();
+    material.dispose();
+  }
+}
+
 async function readFaces(e: Engine, target: THREE.CubeRenderTarget): Promise<Float32Array[]> {
   const size = target.width, faces: Float32Array[] = [];
   for (let face = 0; face < 6; face++) {
@@ -169,13 +222,21 @@ function placeGain(e: Engine, place: number, white: WhitePatch): Promise<number>
 
 /**
  * A piece's light calibrated against the scan's whites: its probe at `at`, read back once for its irradiance, where
- * open sky counts as bright as the white (an open sky is at least as bright as the whitest surface it lights).
+ * open sky counts as bright as the white (an open sky is at least as bright as the whitest surface it lights). Its
+ * reflections see that sky too, or the film's own background when it draws one (reflectionTarget).
  */
 export async function bakeLight(e: Engine, at: V3, place: number, white: WhitePatch): Promise<FitLight> {
   const gain = await placeGain(e, place, white);
-  const { target, sh } = await bakeIrradiance(e, at, place, [white.level, white.level, white.level]);
-  (e.probeTargets ??= new Set()).add(target);
-  return { probe: target.texture, sh, gain };
+  const sky: RGB = [white.level, white.level, white.level];
+  const { target: coverage, sh } = await bakeIrradiance(e, at, place, sky);
+  let reflection: THREE.CubeRenderTarget;
+  try {
+    reflection = await reflectionTarget(e, at, place, coverage, sky);
+  } finally {
+    coverage.dispose();
+  }
+  (e.probeTargets ??= new Set()).add(reflection);
+  return { probe: reflection.texture, sh, gain };
 }
 
 type Scalar = THREE.Node<"float">;
