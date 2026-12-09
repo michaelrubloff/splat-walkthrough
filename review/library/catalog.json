@@ -37,6 +37,8 @@
       "treat": "Lists the item's treatments in place of those suggested by the theme.",
       "t0": "Starts the animation at this time in film seconds.",
       "until": "Removes the item at this time in film seconds. Omit it to keep the item.",
+      "wake": "Delays t0 until the camera comes within a distance in meters or the graphic comes into view.",
+      "fx": "Adds companion ripple or dissolve cues tied to this graphic's anchor and timing.",
       "faceToward": "Turns the face toward this room position in meters, where the viewer will read it.",
       "w": "Sets the plate width in meters.",
       "h": "Sets the plate height in meters.",

@@ -22,6 +22,10 @@ import type { Treatment } from "./themes.ts";
 
 export type UV = { u: number; v: number };
 export type P3 = UV & { y: number };
+export type Wake = { within: number } | { inView: true };
+export type CompanionFx =
+  | { kind: "ripple"; at: "land" | number; amp?: number; wave?: number; speed?: number; life?: number }
+  | { kind: "dissolve"; at: "rise" | number; reach?: number; speed?: number; back?: number };
 type Base = {
   name: string; // for the reports
   design?: string;
@@ -29,6 +33,8 @@ type Base = {
   treat?: Treatment[];
   t0: number; // film seconds: when it starts to draw itself
   until?: number; // film seconds: when it is taken away (default: it stays)
+  wake?: Wake;
+  fx?: CompanionFx[];
 };
 type Facing = { faceToward: UV }; // a point of the room the face is turned to (where the walker is when it reads)
 

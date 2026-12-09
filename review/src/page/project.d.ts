@@ -128,6 +128,18 @@ declare module "@project/gfx.ts" {
   export const buildGfx: (e: Engine, cfg: { items: unknown[] }) => Promise<Gfx>;
 }
 
+declare module "@project/gfxResolve.ts" {
+  export type FilmCam = {
+    fps: number;
+    frames: number;
+    frameSize: [number, number];
+    hFov: number;
+    pose(f: number): { pos: [number, number, number]; quat: [number, number, number, number] };
+  };
+
+  export const resolveGfx: <T extends { items: unknown[] }>(cfg: T, cam: FilmCam) => T;
+}
+
 declare module "@project/fxlib.ts" {
   import type * as THREE from "three";
 

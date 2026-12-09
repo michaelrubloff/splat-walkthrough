@@ -5,7 +5,7 @@
 // Exit code 1 on a FAIL. A film with no effects passes with one line.
 import * as THREE from "three";
 import SCENE from "../src/scene.json" with { type: "json" };
-import { EFFECTS_COUNT, FX, FX_WINDOWS } from "../src/fxState.ts";
+import { EFFECTS_COUNT, FX, FX_LABELS, FX_WINDOWS } from "../src/fxState.ts";
 import { FX_NEVER } from "../src/track.ts";
 import { DURATION_S, camPositionAt } from "../src/motion.ts";
 import { FAR, PLACES } from "../src/places.ts";
@@ -38,7 +38,7 @@ if (background && FX.items.some(it => it.kind === "night" && it.sky)) {
 }
 FX.items.forEach((it, i) => {
   const w = FX_WINDOWS[i];
-  const name = `EFFECTS[${i}] ${it.kind} (${w.place})`;
+  const name = `${FX_LABELS[i] ?? `EFFECTS[${i}]`} ${it.kind} (${w.place})`;
   const span = w.ends ? `${w.from.toFixed(2)}-${w.to.toFixed(2)} s` : `${w.from.toFixed(2)} s to the end`;
   say("INFO", `${name}: at work ${span} of ${DURATION_S.toFixed(2)} s`);
   if (it.kind !== "unroll" && (it.t0 < 0 || it.t0 >= DURATION_S)) say("FAIL", `${name}: it starts at ${it.t0.toFixed(2)} s, outside the film`);
@@ -97,7 +97,7 @@ for (let a = 0; a < movers.length; a++) {
     const x = movers[a];
     const y = movers[b];
     if (x.it.place === y.it.place && x.w.from < y.w.to && y.w.from < x.w.to) {
-      say("WARN", `EFFECTS[${x.i}] ${x.it.kind} and EFFECTS[${y.i}] ${y.it.kind} move the same place's splats at the same time (${Math.max(x.w.from, y.w.from).toFixed(2)}-${Math.min(x.w.to, y.w.to).toFixed(2)} s): check stills`);
+      say("WARN", `${FX_LABELS[x.i] ?? `EFFECTS[${x.i}]`} ${x.it.kind} and ${FX_LABELS[y.i] ?? `EFFECTS[${y.i}]`} ${y.it.kind} move the same place's splats at the same time (${Math.max(x.w.from, y.w.from).toFixed(2)}-${Math.min(x.w.to, y.w.to).toFixed(2)} s): check stills`);
     }
   }
 }

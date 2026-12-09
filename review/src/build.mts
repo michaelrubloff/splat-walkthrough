@@ -187,7 +187,7 @@ const createReviewPlugin = (
       path: resolveExportPath(radixPkg.root, "./core", "dist/radix-core.module.js"),
     }));
 
-    build.onResolve({ filter: /^@project\/(gfxItems|gfx|fxlib)\.ts$/ }, (args) => {
+    build.onResolve({ filter: /^@project\/(gfxItems|gfx|gfxResolve|fxlib)\.ts$/ }, (args) => {
       const rel = args.path.slice("@project/".length);
       const target = resolve(projectSrc, rel);
       if (existsSync(target)) {
@@ -231,6 +231,9 @@ const createReviewPlugin = (
     build.onLoad({ filter: /.*/, namespace: optNamespace }, (args) => {
       if (args.path === "@project/gfxItems.ts") {
         return { contents: "export const GFX = { items: [] };\n", loader: "js" };
+      }
+      if (args.path === "@project/gfxResolve.ts") {
+        return { contents: "export const resolveGfx = (cfg) => cfg;\n", loader: "js" };
       }
       if (args.path === "@project/fxlib.ts" || args.path === "@project/glow.tsl.ts") {
         return { contents: "export const createSkyQuad = undefined;\n", loader: "js" };

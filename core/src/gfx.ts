@@ -678,8 +678,14 @@ const loadFont = async (alias: string, family: string, weight: number) => {
   if (!have()) throw new Error(`src/gfxItems.ts: the font "${family}" ${weight} did not load`);
 };
 
-/** Builds the project's items into the engine's scene (once per page; src/gfxItems.ts is the list). */
+/**
+ * Builds the project's items into the engine's scene (once per page; src/gfxItems.ts is the list).
+ * Expects an already-resolved config (call resolveGfx first when any item has a wake).
+ */
 export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
+  for (const it of cfg.items) {
+    if (it.wake) throw new Error(`graphic "${it.name}": unresolved wake (call resolveGfx before buildGfx)`);
+  }
   const F = cfg.fonts;
   await loadFont("Gfx Head", F.head, F.headWeight);
   await loadFont("Gfx Body", F.body, F.bodyWeight);

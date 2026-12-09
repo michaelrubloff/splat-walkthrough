@@ -45,6 +45,7 @@ const review = new URL("../../review/package.json", import.meta.url).href;
 const hook = registerHooks({ resolve(name, context, next) {
   if (/^(three(\/|$)|@sparkjsdev\/radix)/.test(name)) return next(name, { ...context, parentURL: review });
   if (name === "./scene.json") return { url: "data:application/json," + encodeURIComponent(JSON.stringify(scene)), shortCircuit: true };
+  if (name === "../package.json") return { url: "data:application/json," + encodeURIComponent(JSON.stringify({ name: "morphlab-test" })), shortCircuit: true };
   if (name.startsWith("./generated/")) return next(new URL(name, fixture).href, context);
   return next(name, context);
 } });

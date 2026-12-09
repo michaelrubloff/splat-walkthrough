@@ -10,6 +10,9 @@
  * Runs in Node and in the browser: no DOM, no renderer.
  */
 import { EFFECTS, FX_LOOK } from "./blocking.ts";
+import { GFX } from "./gfxItems.ts";
+import { companionCues, filmCamFromMotion, resolveGfx } from "./gfxResolve.ts";
+import * as MOTION from "./motion.ts";
 import { DURATION_S, anchorTime } from "./motion.ts";
 import { MORPH_DEFAULTS, MORPH_RANGES, PATTERN_DEFAULTS, PATTERN_RAMP, PATTERN_RANGES, TIMELINE_RANGE } from "./morphlab/defaults.ts";
 import { MASK_MODES, PATTERN_MODES, REVEAL_FIELDS } from "./morphlab/modes.ts";
@@ -17,7 +20,9 @@ import { PLACES, PORTALS, placeIndex } from "./places.ts";
 import { atPlace, type Cue, type FxCue, type FxLook } from "./room.ts";
 import { FX_NEVER, fxWindow, type FxDef, type FxItem } from "./track.ts";
 
-const CUES: FxCue[] = EFFECTS;
+const RESOLVED_GFX = GFX.items.length ? resolveGfx(GFX, filmCamFromMotion(MOTION)) : GFX;
+const COMPANION_CUES = companionCues(RESOLVED_GFX);
+const CUES: FxCue[] = COMPANION_CUES.length ? [...EFFECTS, ...COMPANION_CUES] : EFFECTS;
 const LOOK: FxLook = FX_LOOK;
 
 const NEVER = FX_NEVER;
@@ -220,7 +225,12 @@ export const resolve = (c: FxCue, i: number): FxItem => {
 };
 
 const ITEMS = CUES.map(resolve);
-/** How many effects src/blocking.ts lists. */
+/** Source label for each resolved effect cue (for scripts/fxcheck.mts). */
+export const FX_LABELS: string[] = [
+  ...EFFECTS.map((_, i) => `EFFECTS[${i}]`),
+  ...RESOLVED_GFX.items.flatMap((it) => (it.fx ?? []).map((_, i) => `graphic "${it.name}" fx[${i}]`)),
+];
+/** How many effects src/blocking.ts and graphic companions list. */
 export const EFFECTS_COUNT = CUES.length;
 /** What the renderer needs to know about the film's effects (src/track.ts FxDef); undefined for a film with none. */
 export const FX: FxDef | undefined = ITEMS.length ? { items: ITEMS, glow: LOOK.glow, glowKey: LOOK.glowKey } : undefined;

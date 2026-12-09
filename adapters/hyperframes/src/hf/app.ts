@@ -7,10 +7,12 @@
  *  - the page reports "ready" through window.__hf.buildReady once the scan is loaded and the shaders are compiled;
  *  - each seek hands back a promise (waitUntil) that settles when the frame is on the canvas.
  */
+import * as MOTION from "../motion.ts";
 import { getEngine, renderFrame, type EngineDebug, type Mode } from "../phone.ts";
 import type { Track } from "../track.ts";
 import { GFX } from "../gfxItems.ts";
 import { buildGfx, type Gfx } from "../gfx.ts";
+import { filmCamFromMotion, resolveGfx } from "../gfxResolve.ts";
 import trackJson from "splat-track";
 
 // written into the page by scripts/hf-build.mts
@@ -67,7 +69,7 @@ const ready = (async () => {
   // The graphics that stand inside the scan (src/gfxItems.ts; experimental), built once, here, so their fonts and
   // textures are ready before the first seek. With no items nothing is built and no frame changes.
   if (GFX.items.length) {
-    gfx = await buildGfx(e, GFX);
+    gfx = await buildGfx(e, resolveGfx(GFX, filmCamFromMotion(MOTION)));
     gfx.setVisible(!cfg.debug?.noGfx);
     gfx.update(track.frames[0].frame / track.fps);
   }
