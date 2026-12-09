@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import type { GfxConfig } from "../src/gfxPlan.ts";
-import type { Engine } from "../src/phone.ts";
-import type { FxDef } from "../src/track.ts";
+import type { Engine, PlaceObject } from "../src/phone.ts";
+import type { FilmState, FxDef } from "../src/track.ts";
+import type { GpuArrays } from "@sparkjsdev/radix";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 registerHooks({ resolve(name, context, next) {
@@ -11,7 +12,7 @@ registerHooks({ resolve(name, context, next) {
 } });
 const THREE = await import("three/webgpu");
 const { float, mix, uniform, vec3 } = await import("three/tsl");
-const { SplatCollection, SplatRenderer } = await import("@sparkjsdev/radix");
+const { ArrayData, Splats, SplatCollection, SplatRenderer } = await import("@sparkjsdev/radix");
 const limit = { timeout: 10000 };
 
 test("the film's ninth piece light names its piece, even when all lights are off", limit, async () => {
@@ -202,7 +203,7 @@ test("the depth lookup stops at the blur footprint of visible solids", limit, as
   e.rtRef.dispose();
 });
 
-for (const enabled of [true, false]) test(`frame order and layer state with fit ${enabled ? "on" : "off"} on every seek`, limit, async () => {
+async function frameHarness(t: TestContext, enabled: boolean) {
   const { createFitLayer } = await import("../src/fitLayer.ts");
   const { renderFrame } = await import("../src/phone.ts");
   const { shaderHarness } = await import("./shaderBuilder.mts");
@@ -218,6 +219,72 @@ for (const enabled of [true, false]) test(`frame order and layer state with fit 
       sharpen: uniform(0), seed: uniform(0) }, quad: { render() {} } },
   } as unknown as Engine;
   const fit = e.fit = enabled ? createFitLayer(e) : undefined;
+  renderer.getContext = () => ({ finish() {} }) as WebGL2RenderingContext;
+  renderer.clear = renderer.render = () => {};
+  t.after(() => {
+    fit?.dispose();
+    e.rtRef.dispose();
+    e.rtA.dispose();
+  });
+  const draw = (frame: number, film?: FilmState) => renderFrame(e, { frame, film, focus: 3, pupilMm: 4,
+    pos: [0, 0, 0], quat: [0, 0, 0, 1], qTab: [], ev: 0, wb: [1, 1, 1] }, "meter");
+  return { e, fit, renderer, draw };
+}
+
+function frameCapture(place: number): Extract<PlaceObject, { kind: "capture" }> {
+  const data = new ArrayData({ count: 2 }).addBundle("capture", Splats.COV);
+  const arrays = data as unknown as GpuArrays;
+  const matrix = new THREE.Matrix4();
+  return { kind: "capture", visible: true, place, file: 0, data, arrays, matrix,
+    object: SplatCollection.arrays(arrays, { matrixWorld: matrix }) };
+}
+const frameLight = { at: [0, 0, 0] as [number, number, number], color: [1, 0, 0], radius: 2, power: (t: number) => t };
+
+test("fitted frames keep the same readers at zero and full piece-light power", limit, async t => {
+  const { setPieceLights } = await import("../src/fitShade.ts");
+  const { e, draw } = await frameHarness(t, true);
+  const capture = frameCapture(0);
+  const sky = { ...frameCapture(0), kind: "sky" as const, file: 1 };
+  e.layers = [[capture, sky]];
+  await draw(0);
+  assert.equal(e.splats.collection.objects[0].object, capture.object);
+  setPieceLights(e, [frameLight], 0);
+  await draw(0);
+  const collection = e.splats.collection;
+  for (const time of [1, 0]) {
+    setPieceLights(e, [frameLight], time);
+    await draw(time);
+    assert.equal(e.splats.collection, collection, "changing power rebuilt the reader list");
+  }
+  assert.notEqual(collection.objects[0].object.generator, capture.object.generator);
+  assert.equal(collection.objects[1].object, sky.object);
+});
+
+test("fitted portal passes wrap the capture selected by objectFor", limit, async t => {
+  const { setPieceLights } = await import("../src/fitShade.ts");
+  const { e, draw } = await frameHarness(t, true);
+  const captures = [frameCapture(0), frameCapture(1)];
+  e.layers = captures.map(c => [c]);
+  const matrix = new THREE.Matrix4().toArray();
+  e.film = { places: ["near", "far"].map(name => ({ name, files: [], matrix })), portals: [
+    { from: 0, to: 1, radius: 1, ground: 0, matrix, clock: { ignite: 0, openS: 1, close: 3, closeS: 1 } },
+  ], look: null, far: 200, extSplats: true };
+  const near = { collection: SplatCollection.EMPTY }, far = { collection: SplatCollection.EMPTY };
+  const selected = captures.map(c => ({ ...c.object, data: { place: c.place } }));
+  const objectFor = t.mock.fn((entry: PlaceObject) => selected[entry.place]);
+  e.portals = { near, far, fx: { update() {}, objectFor } } as unknown as Engine["portals"];
+  setPieceLights(e, [frameLight], 1);
+  await draw(1, { place: 0, portal: 0, planeDist: 2, radius: 1, t: 1 });
+  assert.deepEqual(objectFor.mock.calls.map(call => call.arguments[0].place), [1, 0]);
+  for (const [place, view] of [near, far].entries()) {
+    const drawn = view.collection.objects[0].object;
+    assert.equal(drawn.data, selected[place].data);
+    assert.notEqual(drawn.generator, selected[place].generator);
+  }
+});
+
+for (const enabled of [true, false]) test(`frame order and layer state with fit ${enabled ? "on" : "off"} on every seek`, limit, async t => {
+  const { e, fit, renderer, draw } = await frameHarness(t, enabled);
   const events: string[] = [];
   const targets = new Map([[e.rtRef, "splats"]]);
   if (fit) {
@@ -225,7 +292,6 @@ for (const enabled of [true, false]) test(`frame order and layer state with fit 
     targets.set(fit.reference, "reference");
   }
   const target = () => targets.get(renderer.getRenderTarget()!);
-  renderer.getContext = () => ({ finish() {} }) as WebGL2RenderingContext;
   renderer.clear = () => { events.push(`clear ${target()} ${renderer.getClearAlpha()}`); };
   e.skyQuad = Object.assign(() => { events.push(`sky ${target()}`); }, { dispose() {} });
   renderer.render = (obj, camera) => {
@@ -238,8 +304,7 @@ for (const enabled of [true, false]) test(`frame order and layer state with fit 
   };
   for (const frame of [0, 7, 0]) {
     events.length = 0;
-    await renderFrame(e, { frame, focus: 3, pupilMm: 4, pos: [0, 0, 0], quat: [0, 0, 0, 1],
-      qTab: [], ev: 0, wb: [1, 1, 1] }, "meter");
+    await draw(frame);
     assert.deepEqual(events, enabled ? ["clear pieces 0", "pieces 4", "pieceMoments quad", "blurredPiece quad",
       "clear splats 0", "splats 1", "clear reference 1", "sky reference", "reference quad", "reference 8"]
       : ["clear splats 1", "sky splats", "splats 1"]);
@@ -247,9 +312,6 @@ for (const enabled of [true, false]) test(`frame order and layer state with fit 
     assert.equal(e.refCam.layers.mask, 1);
     assert.equal(renderer.autoClear, true);
   }
-  fit?.dispose();
-  e.rtRef.dispose();
-  e.rtA.dispose();
 });
 
 for (const language of ["WGSL", "GLSL"] as const) {

@@ -398,11 +398,12 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
         const target = e.layers[pass.blendPlace];
         if (!target) throw new Error(`no capture for morph target place ${pass.blendPlace}`);
         objects = layer.concat(target).filter(o => o.visible).map(o => fx.morphObject(effect, o));
-      } else if (fit && e.pieceLights?.active) {
-        const lights = e.pieceLights;
-        objects = layer.filter(o => o.visible).map(o => o.kind === "capture" ? spillOnCapture(o.object, lights) : o.object);
       } else {
-        objects = layer.filter(o => o.visible).map(o => portals && fs ? portals.fx.objectFor(o) : o.object);
+        const lights = fit && e.pieceLights;
+        objects = layer.filter(o => o.visible).map(o => {
+          const source = portals && fs ? portals.fx.objectFor(o) : o.object;
+          return lights && o.kind === "capture" ? spillOnCapture(source, lights) : source;
+        });
       }
       const ring = fs && portals?.fx.ring;
       if (pass.cut !== "keepThrough" && ring) objects.push(ring);

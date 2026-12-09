@@ -42,8 +42,8 @@ test("piece lights seek on the film clock and wrap both daytime covariance and n
   const lights = [{ at: [1, 0, 0] as [number, number, number], color: [1, 0.5, 0], radius: 2, power: (t: number) => t }];
   for (const t of [3, 0, 2, 3]) {
     setPieceLights(e, lights, t);
-    assert.equal(e.pieceLights!.active, t > 0);
-    assert.deepEqual(e.pieceLights!.slots[0].radiance.value.toArray(), [t, t / 2, 0]);
+    assert.ok(e.pieceLights);
+    assert.deepEqual(e.pieceLights.slots[0].radiance.value.toArray(), [t, t / 2, 0]);
   }
   const { Fn, vec3, vec4, float, uint, uniform } = TSL;
   const night = createWorldModifier([items[0]], 2, uniform(3), uniform(new THREE.Vector3()), new THREE.Matrix4());

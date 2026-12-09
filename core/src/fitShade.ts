@@ -13,7 +13,6 @@ function lightSlot() {
 export type PieceLightState = {
   slots: ReturnType<typeof lightSlot>[];
   objects: WeakMap<AnySplatObject, AnySplatObject>;
-  active: boolean;
 };
 
 /** Supply the whole film's list, including sources with zero power at this time. */
@@ -24,15 +23,13 @@ export function setPieceLights(e: Engine, lights: PieceLight[], t: number): void
   }
   if (!lights.length) { e.pieceLights = undefined; return; }
   if (e.pieceLights?.slots.length !== lights.length) {
-    e.pieceLights = { slots: lights.map(lightSlot), objects: new WeakMap(), active: false };
+    e.pieceLights = { slots: lights.map(lightSlot), objects: new WeakMap() };
   }
   const state = e.pieceLights;
-  state.active = false;
   for (const [i, light] of lights.entries()) {
     const { sphere, radiance } = state.slots[i];
     sphere.value.set(...light.at, light.radius);
     radiance.value.fromArray(light.color).multiplyScalar(Math.max(0, light.power(t)));
-    if (light.radius > 0 && radiance.value.lengthSq() > 0) state.active = true;
   }
 }
 
