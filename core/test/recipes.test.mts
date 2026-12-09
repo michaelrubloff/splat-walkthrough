@@ -127,3 +127,20 @@ test("NOT_FROM_NOTE names sign, label and ticker", timeout, () => {
   for (const line of Object.values(NOT_FROM_NOTE)) assert.match(line, /guide-graphics-reference\.md/);
   assert.deepEqual(Object.keys(SHARED_FIELDS).sort(), ["design", "fx", "name", "seed", "t0", "treat", "wake"]);
 });
+
+test("today's recipes build the same piece with or without the note's point and a wall fit", timeout, () => {
+  const wall = { at: { u: 2, v: -1, y: 1.5 }, normal: { u: 0, v: 1 }, along: { u: 1, v: 0 },
+    ground: 0.1, width: 3, top: 3, rms: 0.01 };
+  for (const recipe of Object.values(RECIPES)) {
+    const input = { ...strip, underside: 3, faceToward, text: ["West hall"] };
+    assert.deepEqual(recipe.build({ ...input, at: { ...note.anchor, y: 1.5 }, wall }), recipe.build(input), recipe.kind);
+  }
+});
+
+test("a recipe that measures the wall says how wide and how high its piece is", timeout, () => {
+  // Checked by gfx-add against the measured wall (wallWarnings). No kind measures the wall yet; the signage tasks add them.
+  for (const recipe of Object.values(RECIPES)) {
+    if (recipe.measures.includes("wall")) assert.equal(typeof recipe.wallSpan, "function", recipe.kind);
+    else assert.equal(recipe.wallSpan, undefined, recipe.kind);
+  }
+});

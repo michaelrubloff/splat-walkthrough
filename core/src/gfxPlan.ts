@@ -23,6 +23,16 @@ import type { Treatment } from "./themes.ts";
 
 export type UV = { u: number; v: number };
 export type P3 = UV & { y: number };
+/** The wall at a clicked point (tools/wallat.py), for pieces that hang on it. Room frame and world heights, meters. */
+export type WallFit = {
+  at: P3; // the clicked point snapped onto the wall plane
+  normal: UV; // horizontal unit vector out of the wall, on the walker's side
+  along: UV; // horizontal unit vector along the wall, to the viewer's right when facing it
+  ground: number; // floor height at the wall's foot below `at`
+  width: number; // flat, unbroken run of wall through `at` (m)
+  top: number; // world height to which the plane continues above `at`
+  rms: number; // plane fit residual (m)
+};
 export type Wake = { within: number } | { inView: true };
 export type CompanionFx =
   | { kind: "ripple"; at: "land" | number; amp?: number; wave?: number; speed?: number; life?: number }

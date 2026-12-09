@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   anchorOf, applySet, chooseDesign, engineRefusal, insertEntries, parseArgs, pieceName,
-  preconditionWarnings, readNotes, SENTINEL,
+  preconditionWarnings, readNotes, readWallFit, SENTINEL, wallInputs, wallPoint, wallWarnings,
 } from "../src/gfxAdd.ts";
+import type { WallFit } from "../src/gfxPlan.ts";
 import { entrySource, NOT_FROM_NOTE, RECIPES } from "../src/kinds/recipes.ts";
 import * as measure from "../src/gfxAdd.ts";
 
@@ -143,6 +144,48 @@ test("anchor uses point, not where", timeout, () => {
   assert.deepEqual(anchorOf(readNotes({ notes: [pin] }), 1), { anchor: { u: 3, v: -1 }, t: 2.5 });
 });
 
+const wall: WallFit = { at: { u: 3, v: -1.02, y: 1.6 }, normal: { u: 0, v: 1 }, along: { u: 1, v: 0 },
+  ground: 0.05, width: 2.4, top: 3.1, rms: 0.012 };
+const wallJson = JSON.stringify({ at: [3, -1.02, 1.6], normal: [0, 1], along: [1, 0], ground: 0.05, width: 2.4,
+  top: 3.1, rms: 0.012 });
+
+test("wallWarnings: a 3.5 m piece on a 2.4 m wall gets the width line only; a piece above the wall the height line", timeout, () => {
+  assert.deepEqual(wallWarnings(wall, 3.5, 2.5), ["wider than the flat wall here (2.40 m): make it narrower or move it"]);
+  assert.deepEqual(wallWarnings(wall, 2.4, 3.1), []);
+  assert.deepEqual(wallWarnings(wall, 1, 3.4), ["taller than the wall here (clear to 3.10 m): make it smaller or move it"]);
+  assert.equal(wallWarnings(wall, 3.5, 3.4).length, 2);
+});
+
+test("a wall piece needs a note with a point on the scan", timeout, () => {
+  const notes = readNotes({ notes: [{ ...pin, point: null }, { ...pin, id: 2 }] });
+  assert.throws(() => wallPoint(notes, { note: 1, kind: "neon" }),
+    { message: "note 1 has no point on the scan: pin it on the wall itself" });
+  assert.throws(() => wallPoint(notes, { note: 9, kind: "neon" }), /There is no note 9\..*\?/);
+  assert.throws(() => wallPoint(notes, { kind: "neon" }), /^Error: neon goes on a wall: start it with --note N/);
+  assert.deepEqual(wallPoint(notes, { note: 2, kind: "neon" }), pin.point);
+});
+
+test("readWallFit reads wallat --json; a ground it could not measure becomes NaN", timeout, () => {
+  assert.deepEqual(readWallFit("loading splats\n" + wallJson + "\n"), wall);
+  const noGround = readWallFit(wallJson.replace('"ground":0.05', '"ground":null'));
+  assert.ok(Number.isNaN(noGround.ground));
+  for (const bad of ["", "no wall", wallJson.replace('"normal":[0,1]', '"normal":[0]'), wallJson.replace('"rms":0.012', '"rms":"x"')]) {
+    assert.throws(() => readWallFit(bad), /wallat/);
+  }
+});
+
+test("a recipe that measures the wall gets the note point and the wall fitted there; others only the point", timeout, () => {
+  const args: string[][] = [];
+  const wallat = (a: string[]) => { args.push(a); return wallJson; };
+  const point = { u: 3, v: -1, y: 1.6 };
+  assert.deepEqual(wallInputs({ measures: ["ground"] }, point, pin.where, wallat), { at: point });
+  assert.deepEqual(wallInputs({ measures: ["ground"] }, null, pin.where, wallat), {});
+  assert.deepEqual(args, []);
+  assert.deepEqual(wallInputs({ measures: ["wall"] }, point, pin.where, wallat), { at: point, wall });
+  assert.deepEqual(args, [["3,-1,1.6", "--toward", "-4,5", "--json"]]);
+  assert.throws(() => wallInputs({ measures: ["wall"] }, null, pin.where, wallat), /wall/);
+});
+
 test("warns when the walk is not approved", timeout, () => {
   for (const state of ["", "motion v2\n- Approved by the user: nothing yet", "Approved by the user: script"]) {
     assert.match(preconditionWarnings(state, {}).join(" "), /walk.*approved/i);
@@ -268,6 +311,90 @@ test("SIGINT and SIGTERM release the acquired gfx-add lock", timeout, t => {
     assert.equal(result.status, code, result.stderr);
     assert.equal(existsSync(join(root, "src/gfxItems.ts.gfx-add.lock")), false);
   }
+});
+
+test("CLI measures the wall for a recipe that measures it and refuses a note with no point", { timeout: 40_000 }, async t => {
+  const review = fileURLToPath(new URL("../../review/", import.meta.url));
+  const root = mkdtempSync(join(review, ".gfx-add-wall-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(new URL("../src/", import.meta.url), join(root, "src"), { recursive: true });
+  const fixture = join(review, "test/fixtures/radix-room/src");
+  cpSync(join(fixture, "generated"), join(root, "src/generated"), { recursive: true });
+  copyFileSync(join(fixture, "scene.json"), join(root, "src/scene.json"));
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(new URL("../scripts/gfx-add.mts", import.meta.url), join(root, "scripts/gfx-add.mts"));
+  mkdirSync(join(root, "review"));
+  const write = (file: string, value: unknown) => writeFileSync(join(root, file), JSON.stringify(value));
+  const point = { u: 1, v: 2, y: 1.6 };
+  write("review/notes.json", { notes: [{ ...pin, point: null }, { ...pin, id: 2, point },
+    { ...pin, id: 3, point, where: undefined }] });
+  write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
+  write("src/place.json", { ...sheet, setting: "station" });
+  const { PLACEHOLDER: _, ...brand } = JSON.parse(readFileSync(join(root, "src/brand.json"), "utf8"));
+  write("src/brand.json", brand);
+  writeFileSync(join(root, "STATE.md"), approved);
+  // No real kind measures the wall yet: this project's copy of the recipes gains a test-only one. Its piece is a
+  // title standing where the wall fit says, 3.5 m wide and 2 m tall.
+  appendFileSync(join(root, "src/kinds/recipes.ts"), `
+Object.assign(RECIPES, { testWall: {
+  kind: "testWall", fields: {}, measures: ["wall"], needsText: false, usesLine: false, selfLit: () => false,
+  wallSpan: item => ({ w: 3.5, top: item.base + 2 }),
+  build: input => ({ imports: [], item: { kind: "title", name: input.name, t0: input.t0, lines: ["WALL"], cap: 0.65,
+    at: { u: input.wall.at.u, v: input.wall.at.v }, base: input.ground,
+    faceToward: { u: input.wall.at.u + input.wall.normal.u, v: input.wall.at.v + input.wall.normal.v } } }),
+} });
+`);
+  writeFileSync(join(root, "tools-fixture.cjs"), `
+    const fs = require("node:fs");
+    const cp = require("node:child_process");
+    cp.execFileSync = (python, args) => {
+      fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
+      if (python !== "fixture-python" || args[0] !== "-I" || args[1] !== "tools/wallat.py") throw Error("Unexpected " + args[1]);
+      return JSON.stringify({ at: [1.01, 2.02, 1.6], normal: [0.994, -0.11], along: [-0.11, -0.994], ground: 0.05,
+        width: 2.4, top: 3.1, rms: 0.012 }) + "\\n";
+    };
+    require("node:module").syncBuiltinESMExports();`);
+  const run = (...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args],
+    { cwd: root, encoding: "utf8", timeout: 8000, env: { ...process.env, PYTHON: "fixture-python" } });
+  const calls = () => existsSync(join(root, "calls.jsonl"))
+    ? readFileSync(join(root, "calls.jsonl"), "utf8").trimEnd().split("\n").map(s => JSON.parse(s) as string[]) : [];
+  const items = () => readFileSync(join(root, "src/gfxItems.ts"), "utf8");
+  const before = items();
+  const savedPath = join(root, "tools/out/gfx/pieces.json");
+
+  const refusal = "note1-testWall  note 1 has no point on the scan: pin it on the wall itself";
+  for (const mode of ["--dry-run", "--no-stills"]) {
+    const refused = run("--note", "1", "--kind", "testWall", mode);
+    assert.equal(refused.status, 1, mode);
+    assert.equal(refused.stderr.trim(), refusal, mode);
+    assert.equal(refused.stdout, "", mode);
+    assert.equal(items(), before);
+    assert.equal(existsSync(savedPath), false);
+    assert.deepEqual(calls(), []);
+  }
+  const at = run("--at", "1,2", "--kind", "testWall", "--dry-run");
+  assert.equal(at.status, 1);
+  assert.match(at.stderr, /^at1-testWall {2}testWall goes on a wall: start it with --note N/);
+  assert.deepEqual(calls(), []);
+
+  const measured = run("--note", "2", "--kind", "testWall", "--dry-run");
+  assert.equal(measured.status, 0, measured.stderr);
+  assert.deepEqual(calls(), [["-I", "tools/wallat.py", "1,2,1.6", "--toward", "-4,5", "--json"]]);
+  assert.match(measured.stdout, /^note2-testWall {2}wall: rms 0\.012 m, faces \(0\.99, -0\.11\), flat 2\.40 m wide, clear to 3\.10 m$/m);
+  // The piece is built from the wall fit; its ground is the fit's (no vclear call above).
+  assert.ok(measured.stdout.includes('at: {"u":1.01,"v":2.02}'), measured.stdout);
+  assert.ok(measured.stdout.includes("base: 0.05"), measured.stdout);
+  assert.equal(measured.stderr.trim(), "note2-testWall  wider than the flat wall here (2.40 m): make it narrower or move it");
+  assert.equal(items(), before);
+
+  // A note without `where` faces the camera position at the note's frame.
+  const projectModule = (file: string) => import(pathToFileURL(join(root, "src", file)).href);
+  const [motion, track, room] = await Promise.all(["motion.ts", "track.ts", "room.ts"].map(projectModule));
+  const eye = track.frameInputs(pin.frame, motion, track.PHONE).pos;
+  const [u, v] = room.worldToRoom(eye[0], eye[2]);
+  const noWhere = run("--note", "3", "--kind", "testWall", "--dry-run");
+  assert.equal(noWhere.status, 0, noWhere.stderr);
+  assert.deepEqual(calls().at(-1), ["-I", "tools/wallat.py", "1,2,1.6", "--toward", `${u},${v}`, "--json"]);
 });
 
 test("CLI previews, writes, and edits from saved inputs without measuring again", { timeout: 40_000 }, async t => {

@@ -1,8 +1,8 @@
 import { createRequire } from "node:module";
 import { designsOf, itemNeedsFit, rankDesigns } from "./gfxDesign.ts";
-import type { GfxConfig, GfxItem } from "./gfxPlan.ts";
+import type { GfxConfig, GfxItem, P3, WallFit } from "./gfxPlan.ts";
 import "./kinds/designs.ts";
-import { NOT_FROM_NOTE, RECIPES, type RecipeInput, type UV } from "./kinds/recipes.ts";
+import { NOT_FROM_NOTE, RECIPES, type Recipe, type RecipeInput, type UV } from "./kinds/recipes.ts";
 import { readPlace } from "./place.ts";
 import type { Treatment } from "./themes.ts";
 
@@ -287,6 +287,57 @@ export function anchorOf(notes: Note[], id: number): { anchor: UV; t: number } |
   if (!note) return { ask: `There is no note ${id}. Which pinned note should I use?` };
   if (!note.point) return { ask: `Note ${id} has no clicked point. Could you pin the spot in the review window?` };
   return { anchor: { u: note.point.u, v: note.point.v }, t: note.t };
+}
+
+/** A piece that hangs on a wall is measured from the point its note was pinned at, on the wall itself. */
+export function wallPoint(notes: Note[], piece: Pick<Piece, "note" | "kind">): P3 {
+  if (piece.note === undefined) {
+    throw new Error(`${piece.kind} goes on a wall: start it with --note N, a note pinned on the wall itself`);
+  }
+  const note = notes.find(n => n.id === piece.note);
+  if (!note) throw new Error(`There is no note ${piece.note}. Which pinned note should I use?`);
+  if (!note.point) throw new Error(`note ${piece.note} has no point on the scan: pin it on the wall itself`);
+  return note.point;
+}
+
+/** tools/wallat.py's arguments: the wall at `point`, its normal turned toward `toward` (where the walker stands). */
+export function wallArgs(point: P3, toward: UV): string[] {
+  return [`${point.u},${point.v},${point.y}`, "--toward", `${toward.u},${toward.v}`, "--json"];
+}
+
+/** The fit tools/wallat.py --json prints (its last line). A ground it could not measure (null) becomes NaN. */
+export function readWallFit(stdout: string): WallFit {
+  const line = stdout.trim().split(/\r?\n/).at(-1) ?? "";
+  let fit: unknown;
+  try { fit = JSON.parse(line); } catch { /* reported below */ }
+  const numbers = (v: unknown, n: number): v is number[] => Array.isArray(v) && v.length === n && v.every(finite);
+  if (!record(fit) || !numbers(fit.at, 3) || !numbers(fit.normal, 2) || !numbers(fit.along, 2)
+      || !(fit.ground === null || finite(fit.ground)) || !finite(fit.width) || !finite(fit.top) || !finite(fit.rms)) {
+    throw new Error(`wallat printed no wall fit: ${line}`);
+  }
+  const [u, v, y] = fit.at;
+  return { at: { u, v, y }, normal: { u: fit.normal[0], v: fit.normal[1] }, along: { u: fit.along[0], v: fit.along[1] },
+    ground: fit.ground ?? NaN, width: fit.width, top: fit.top, rms: fit.rms };
+}
+
+/** A recipe's `at` (the note's clicked point) and, when it measures "wall", the wall fitted there by `wallat`. */
+export function wallInputs(recipe: Pick<Recipe, "measures">, point: P3 | null | undefined, toward: UV,
+    wallat: (args: string[]) => string): Pick<RecipeInput, "at" | "wall"> {
+  if (!recipe.measures.includes("wall")) return point ? { at: point } : {};
+  if (!point) throw new Error("a wall piece needs a note pinned on the wall itself");
+  return { at: point, wall: readWallFit(wallat(wallArgs(point, toward))) };
+}
+
+/** What to tell the user about a piece wider than the flat wall it is on, or reaching above it. It stays at the pin. */
+export function wallWarnings(wall: WallFit, pieceW: number, pieceTop: number): string[] {
+  const warnings: string[] = [];
+  if (pieceW > wall.width + 1e-9) {
+    warnings.push(`wider than the flat wall here (${wall.width.toFixed(2)} m): make it narrower or move it`);
+  }
+  if (pieceTop > wall.top + 1e-9) {
+    warnings.push(`taller than the wall here (clear to ${wall.top.toFixed(2)} m): make it smaller or move it`);
+  }
+  return warnings;
 }
 
 export function preconditionWarnings(state: string, brand: unknown): string[] {

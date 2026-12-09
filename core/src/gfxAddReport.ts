@@ -1,3 +1,5 @@
+import type { WallFit } from "./gfxPlan.ts";
+
 export type CheckLine = {
   name: string;
   inFrame: string;
@@ -143,6 +145,13 @@ export function nearCameraWarning(first: number, end: number, fps: number, lens:
     if (distance < closest) { closest = distance; frame = f; }
   }
   if (closest < 1) return `the walk passes ${closest.toFixed(2)} m from it at ${(frame / fps).toFixed(2)} s; ask the user before moving it`;
+}
+
+/** The report line for the wall a piece hangs on (tools/wallat.py). */
+export function wallLine(name: string, wall: WallFit): string {
+  const fixed = (x: number, digits: number) => (Math.abs(x) < 0.5 * 10 ** -digits ? 0 : x).toFixed(digits); // no "-0.00"
+  return `${name}  wall: rms ${fixed(wall.rms, 3)} m, faces (${fixed(wall.normal.u, 2)}, ${fixed(wall.normal.v, 2)}), `
+    + `flat ${fixed(wall.width, 2)} m wide, clear to ${fixed(wall.top, 2)} m`;
 }
 
 export function summarizeChecks(projection: unknown, exportText: string, cover: CoverReport, pieces: Piece[]): CheckLine[] {

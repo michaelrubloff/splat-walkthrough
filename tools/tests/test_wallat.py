@@ -1,0 +1,165 @@
+import importlib.util
+import json
+import math
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import warnings
+from pathlib import Path
+
+import numpy as np
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SCENE_PY = ROOT / "core/tools/scene.py"
+WALLAT_PY = ROOT / "core/tools/wallat.py"
+SH_C0 = 0.2820948
+
+PROPS = (
+    "x", "y", "z",
+    "f_dc_0", "f_dc_1", "f_dc_2",
+    "opacity",
+    "scale_0", "scale_1", "scale_2",
+    "rot_0", "rot_1", "rot_2", "rot_3",
+)
+
+# A room frame turned 30 degrees from the world axes (A x N = -up, as scene.py requires), so the test reads the
+# expected directions through scene.uv_to_xz instead of assuming u = x and v = z.
+TURN = math.radians(30)
+ROOM = {"C": [0.7, -0.4], "A": [math.cos(TURN), math.sin(TURN)], "N": [-math.sin(TURN), math.cos(TURN)]}
+FLOOR = 0.02
+STEP = 0.04
+
+
+def write_ply(path, xyz, opacity=0.9):
+    xyz = np.asarray(xyz, dtype=np.float32)
+    n = len(xyz)
+    data = np.zeros((n, len(PROPS)), dtype=np.float32)
+    data[:, 0:3] = xyz
+    data[:, 3:6] = (0.6 - 0.5) / SH_C0
+    data[:, 6] = math.log(opacity / (1.0 - opacity))
+    data[:, 7:10] = np.array([-4.0, -4.0, -4.0], dtype=np.float32)
+    data[:, 10] = 1.0
+    header = (
+        "ply\n"
+        "format binary_little_endian 1.0\n"
+        f"element vertex {n}\n"
+        + "".join(f"property float {p}\n" for p in PROPS)
+        + "end_header\n"
+    ).encode("ascii")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(header)
+        f.write(data.tobytes())
+
+
+def lattice(a0, a1, b0, b1, step=STEP):
+    a, b = np.meshgrid(np.arange(a0, a1 + 1e-9, step), np.arange(b0, b1 + 1e-9, step))
+    return a.ravel(), b.ravel()
+
+
+class WallAtTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.proj = Path(temp.name)
+        (self.proj / "tools").mkdir()
+        (self.proj / "src").mkdir()
+        shutil.copy2(SCENE_PY, self.proj / "tools/scene.py")
+        self.assertTrue(WALLAT_PY.exists(), f"missing {WALLAT_PY}")
+        shutil.copy2(WALLAT_PY, self.proj / "tools/wallat.py")
+        cfg = {"ply": "public/scene.ply", "scale": 1.0, "flipX": False, "rot": [0.0, 0.0, 0.0], "floor": 0.0,
+               "room": ROOM}
+        (self.proj / "src/scene.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        # The project's own scene.py, so the room frame is read exactly as the tool reads it.
+        spec = importlib.util.spec_from_file_location(f"scene_{id(self)}", self.proj / "tools/scene.py")
+        self.scene = importlib.util.module_from_spec(spec)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)  # scene.py reads scene.json without closing it
+            spec.loader.exec_module(self.scene)
+        self.rng = np.random.default_rng(7)
+
+    def splats(self, u, v, h, noise=0.01):
+        x, z = self.scene.uv_to_xz(np.asarray(u, float), np.asarray(v, float))
+        xyz = np.column_stack([x, np.asarray(h, float), z])
+        return xyz + self.rng.normal(0.0, noise, xyz.shape)
+
+    def wall(self, u0, u1, top, door=None):
+        """A wall in the plane v = 0 from u0 to u1, floor to `top`; door = (u0, u1, height) cut out of it."""
+        u, h = lattice(u0, u1, 0.0, top)
+        if door:
+            keep = ~((u > door[0]) & (u < door[1]) & (h < door[2]))
+            u, h = u[keep], h[keep]
+        return self.splats(u, np.zeros_like(u), h)
+
+    def floor(self):
+        u, v = lattice(-2.5, 3.5, 0.1, 3.0)
+        return self.splats(u, v, np.full_like(u, FLOOR))
+
+    def write_scene(self, *parts):
+        write_ply(self.proj / "public/scene.ply", np.vstack(parts))
+
+    def wallat(self, *args):
+        return subprocess.run([sys.executable, "-I", "tools/wallat.py", *args], cwd=self.proj,
+                              capture_output=True, text=True, timeout=60)
+
+    def fit(self, *args):
+        result = self.wallat(*args, "--json")
+        self.assertEqual(result.returncode, 0, f"stderr:\n{result.stderr}\nstdout:\n{result.stdout}")
+        lines = result.stdout.strip().splitlines()
+        self.assertEqual(len(lines), 1, result.stdout)
+        return json.loads(lines[0])
+
+    def expected_along(self, normal_uv):
+        """The viewer's right when facing a wall whose normal is normal_uv, worked out in the world: the viewer looks
+        along -normal, up is +Y, right = forward x up (three.js: a camera looking down -Z has +X on its right)."""
+        origin = np.array(self.scene.uv_to_xz(0.0, 0.0))
+        n_world = np.array(self.scene.uv_to_xz(*normal_uv)) - origin
+        forward = np.array([-n_world[0], 0.0, -n_world[1]])
+        right = np.cross(forward, [0.0, 1.0, 0.0])
+        return np.array(self.scene.to_uv(origin[0] + right[0], origin[1] + right[2]))
+
+    def test_wall_plane_fits_and_faces_the_walker(self):
+        self.write_scene(self.wall(-1.5, 1.5, 3.0), self.floor())
+        fit = self.fit("0.2,0.03,1.5", "--toward", "0.3,2.5")
+        self.assertEqual(set(fit), {"at", "normal", "along", "ground", "width", "top", "rms"})
+        self.assertLess(fit["rms"], 0.02)
+        self.assertAlmostEqual(fit["width"], 3.0, delta=0.1)
+        self.assertAlmostEqual(fit["top"], 3.0, delta=0.1)
+        self.assertAlmostEqual(fit["ground"], FLOOR, delta=0.01)
+        at, normal, along = np.array(fit["at"]), np.array(fit["normal"]), np.array(fit["along"])
+        # The clicked point snapped onto the plane v = 0, at the clicked height.
+        np.testing.assert_allclose(at, [0.2, 0.0, 1.5], atol=0.015)
+        np.testing.assert_allclose(normal, [0.0, 1.0], atol=0.02)
+        self.assertGreater(normal @ (np.array([0.3, 2.5]) - at[:2]), 0)
+        self.assertAlmostEqual(float(np.hypot(*normal)), 1.0, delta=1e-3)
+        np.testing.assert_allclose(along, self.expected_along(normal), atol=0.02)
+
+        behind = self.fit("0.2,0.03,1.5", "--toward", "0.3,-2.5")
+        np.testing.assert_allclose(behind["normal"], [0.0, -1.0], atol=0.02)
+        np.testing.assert_allclose(behind["along"], self.expected_along(np.array(behind["normal"])), atol=0.02)
+        np.testing.assert_allclose(behind["along"], -along, atol=0.02)
+
+    def test_doorway_cuts_the_flat_run(self):
+        # The doorway is 1 m wide and its near edge 0.5 m from the point; without it the wall runs 4.5 m.
+        self.write_scene(self.wall(-1.5, 3.0, 3.0, door=(0.7, 1.7, 2.1)), self.floor())
+        fit = self.fit("0.2,0.0,1.5", "--toward", "0.3,2.5")
+        self.assertAlmostEqual(fit["width"], 0.7 - -1.5, delta=0.1)
+        self.assertAlmostEqual(fit["top"], 3.0, delta=0.1)
+
+    def test_no_wall_in_empty_space_or_on_the_floor(self):
+        self.write_scene(self.wall(-1.5, 1.5, 3.0), self.floor())
+        cases = (("0,2,1.5", "no wall at 0.00,2.00,1.50: fewer than 150 splats within 0.5 m in the band"),
+                 (f"0,2,{FLOOR}", "no wall at 0.00,2.00,0.02: more than 20 degrees from vertical"))
+        for point, reason in cases:
+            with self.subTest(point=point):
+                result = self.wallat(point, "--toward", "0.3,2.5", "--json")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertTrue(result.stderr.strip().startswith(reason), result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

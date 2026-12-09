@@ -9,12 +9,13 @@ import { pathToFileURL } from "node:url";
 import {
   anchorOf, applySet, chooseDesign, engineRefusal, insertEntries, parseArgs, pieceName, preconditionWarnings, readNotes,
   alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundQuality, lastHeading, nextTurnTarget, SENTINEL, sentinelHint, walkPath,
+  wallInputs, wallPoint, wallWarnings,
   type AddRequest, type Note, type PaintGrid, type Piece,
 } from "../src/gfxAdd.ts";
 import { designOf } from "../src/gfxDesign.ts";
-import { buildTiles, coverage, formatReport, nearCameraWarning, summarizeChecks, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
-import type { GfxConfig, GfxItem, PaintItem, RouteItem } from "../src/gfxPlan.ts";
-import { entrySource, RECIPES, SHARED_FIELDS, type FromNoteKind, type RecipeInput, type UV } from "../src/kinds/recipes.ts";
+import { buildTiles, coverage, formatReport, nearCameraWarning, summarizeChecks, wallLine, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
+import type { GfxConfig, GfxItem, PaintItem, RouteItem, WallFit } from "../src/gfxPlan.ts";
+import { entrySource, RECIPES, SHARED_FIELDS, type Recipe, type RecipeInput, type UV } from "../src/kinds/recipes.ts";
 import { readPlace } from "../src/place.ts";
 import { treatmentsFor } from "../src/themes.ts";
 
@@ -28,11 +29,12 @@ const read = (file: string) => readFileSync(file, "utf8");
 const json = (file: string) => JSON.parse(read(file).replace(/^\uFEFF/, ""));
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-function recipeFor(kind: string) {
+function recipeFor(kind: string): Recipe {
   const refusal = engineRefusal("", kind, undefined, false);
   if (refusal) throw new Error(refusal);
-  return RECIPES[kind as FromNoteKind];
+  return RECIPES[kind as keyof typeof RECIPES];
 }
+const onWall = (kind: string) => recipeFor(kind).measures.includes("wall");
 
 function checkEngine(engine: string, kind: string, design: string | undefined, fit: boolean) {
   const refusal = engineRefusal(engine, kind, design, fit);
@@ -114,6 +116,16 @@ function measureGround(piece: Piece, name: string, anchor: UV, heading: UV, walk
     say(`${name}  underside ${underside.toFixed(2)} m.`);
   }
   return { ground, underside, fallback };
+}
+
+// A piece on a wall stands on the floor wallat measured in front of the wall.
+function wallGround(piece: Piece, name: string, wall: WallFit, walk: Walk, frame: number, say: Say):
+    { ground: number; underside?: number; fallback?: number } {
+  if (piece.ground !== undefined) return { ground: piece.ground };
+  if (Number.isFinite(wall.ground)) return { ground: wall.ground };
+  const floor = walk.floor(frame);
+  say(`${name}  no ground measured in front of the wall; using the walk floor at frame ${frame}: ${floor.toFixed(3)} m.`);
+  return { ground: floor };
 }
 
 type Line = { from: UV; to: UV };
@@ -355,18 +367,25 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
   const faceToward = note?.where ?? walk.path[frame];
   const remaining = walk.travel.slice(Math.min(frame, walk.travel.length - 1));
   const recipe = recipeFor(piece.kind);
+  // A recipe that measures "wall" gets the wall at the note's point, its normal toward where the walker stands.
+  const { at, wall } = wallInputs(recipe, note?.point, faceToward, args => pythonTool("wallat", args));
+  if (wall) placementNote(wallLine(name, wall));
+  // On a wall the clicked point is not on the floor: the ground comes from the wall fit unless the recipe measures it.
+  const groundFromWall = wall && !recipe.measures.includes("ground") ? wall : undefined;
   let heading: UV = { u: 1, v: 0 };
-  if (piece.ground === undefined || piece.kind === "dimension") {
+  if (!groundFromWall && (piece.ground === undefined || piece.kind === "dimension")) {
     if (remaining.some(p => p.u !== remaining[0].u || p.v !== remaining[0].v)) {
       const back = lastHeading([...remaining].reverse());
       heading = { u: -back.u, v: -back.v };
     } else heading = lastHeading(walk.travel);
   }
-  const { ground, underside, fallback } = measureGround(piece, name, anchor, heading, walk, frame, placementNote);
+  const { ground, underside, fallback } = groundFromWall
+    ? wallGround(piece, name, groundFromWall, walk, frame, placementNote)
+    : measureGround(piece, name, anchor, heading, walk, frame, placementNote);
   const { walkNote, stray, ...direction } = pieceDirection(piece, placement, recipe.usesLine, walk, remaining, note?.t ?? t0, frame, say);
   // The controller checks PlayCanvas's use of ground on the original ribbon.
   const input: RecipeInput = {
-    name, design, anchor, t0, faceToward, ground, underside, ...direction, text: piece.text, glyphs: piece.glyphs,
+    name, design, anchor, at, wall, t0, faceToward, ground, underside, ...direction, text: piece.text, glyphs: piece.glyphs,
     groundImport: recipe.usesLine ? name.replaceAll("-", "_") + "_ground" : undefined,
   };
   let surface: string | undefined;
@@ -472,7 +491,8 @@ async function run(request: AddRequest) {
   let validate: Awaited<ReturnType<typeof projectValidator>> | undefined;
 
   async function build(kind: string, input: RecipeInput, surface?: string) {
-    const built = recipeFor(kind).build(input);
+    const recipe = recipeFor(kind);
+    const built = recipe.build(input);
     const item = { ...built.item } as GfxItem;
     checkEngine(engine, kind, item.design, !!GFX.fit);
     designOf(item);
@@ -496,6 +516,11 @@ async function run(request: AddRequest) {
     if (surface !== undefined) surfaces.set(resolve(groundFile(input.name)), surface);
     completed.set(input.name, item);
     reportFor(input.name, headings)(`${input.name}  anchor (${input.anchor.u}, ${input.anchor.v}) ground ${input.ground} m  design ${item.design}  t0 ${item.t0}`);
+    // The piece stays at the pin; the user decides whether to change it.
+    if (input.wall && recipe.wallSpan) {
+      const { w, top } = recipe.wallSpan(built.item);
+      for (const warning of wallWarnings(input.wall, w, top)) reportFor(input.name)(`${input.name}  ${warning}`, true);
+    }
   }
 
   function failed(name: string, error: unknown) {
@@ -511,6 +536,7 @@ async function run(request: AddRequest) {
       checkEngine(engine, piece.kind, choice.design, !!GFX.fit);
       if (choice.note) reportFor(name, headings)(choice.note);
       const needsNotes = [piece.note, piece.toNote, piece.targetNote].some(id => id !== undefined);
+      if (onWall(piece.kind)) wallPoint(needsNotes ? projectNotes() : [], piece);
       const placement = placementFor(piece, needsNotes ? projectNotes() : []);
       prepared.push({ piece, name, design: choice.design, placement });
     } catch (error) { failed(name, error); }

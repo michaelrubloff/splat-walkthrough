@@ -1,11 +1,16 @@
-import type { PaintItem, UV } from "../gfxPlan.ts";
+import type { P3, PaintItem, UV, WallFit } from "../gfxPlan.ts";
 export type { UV } from "../gfxPlan.ts";
 
-export type FromNoteKind = "arrow" | "route" | "paint" | "dimension" | "title";
+/** The kinds a note can become. A signage kind has no recipe until its own task adds one (and takes it off
+ * NOT_FROM_NOTE). */
+export type FromNoteKind = "arrow" | "route" | "paint" | "dimension" | "title"
+  | "sign" | "label" | "ticker" | "neon" | "board" | "blade" | "pylon" | "marquee" | "screen";
 export type RecipeInput = {
   name: string;
   t0: number;
   anchor: UV;
+  at?: P3; // the note's clicked point
+  wall?: WallFit; // the wall fitted at `at` (tools/wallat.py), for a recipe that measures "wall"
   ground: number;
   underside?: number;
   faceToward?: UV;
@@ -21,10 +26,13 @@ export type Built = { item: Record<string, unknown>; imports: { name: string; pa
 export type Recipe = {
   kind: FromNoteKind;
   fields: Record<string, string>;
-  measures: ("ground" | "underside" | "roadsurface")[];
+  measures: ("ground" | "underside" | "roadsurface" | "wall")[];
   needsText: boolean;
   usesLine: boolean;
   selfLit: (design: string | undefined) => boolean;
+  /** A recipe that measures "wall": the built piece's width along the wall and the world height of its top, which
+   * gfx-add checks against the measured wall (wallWarnings in gfxAdd.ts). */
+  wallSpan?: (item: Record<string, unknown>) => { w: number; top: number };
   build: (input: RecipeInput) => Built;
 };
 
@@ -76,7 +84,8 @@ function lettering(input: RecipeInput) {
   return { text: input.text, faceToward: input.faceToward };
 }
 
-export const RECIPES: Record<FromNoteKind, Recipe> = {
+// One entry per kind with a recipe; a kind without one yet is simply absent (its task adds the entry).
+const recipes = {
   arrow: {
     kind: "arrow",
     fields: {
@@ -206,13 +215,15 @@ export const RECIPES: Record<FromNoteKind, Recipe> = {
       return buildItem("title", input, { at: input.anchor, faceToward, base: input.ground, lines: text, cap: TITLE_CAP });
     },
   },
-};
+} satisfies { [K in FromNoteKind]?: Recipe & { kind: K } };
+export const RECIPES: { [K in keyof typeof recipes]: Recipe } = recipes;
 
-export const NOT_FROM_NOTE: Record<"sign" | "label" | "ticker", string> = {
+// A kind leaves this list when its recipe lands.
+export const NOT_FROM_NOTE = {
   sign: "Adding a sign from a note is unsupported. Measure the overhead surface and follow guide-graphics-reference.md.",
   label: "Adding a label from a note is unsupported. Choose its anchor or post and follow guide-graphics-reference.md.",
   ticker: "Adding a ticker from a note is unsupported. Measure its two ends and follow guide-graphics-reference.md.",
-};
+} satisfies { [K in FromNoteKind]?: string };
 
 /** Print an object literal for the items array. Only the recorded ground import is source code. */
 export function entrySource({ item, imports }: Built): string {

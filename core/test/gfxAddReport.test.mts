@@ -154,3 +154,12 @@ test("the report stays within six lines per piece and retains each warning and e
   assert.equal(formatReport([title, line], extra), reports.join("\n"));
   assert.equal(formatReport([], extra), "");
 });
+
+test("the wall line names the fit's residual, facing, flat width and clear height", timeout, () => {
+  const wall = { at: { u: 1, v: 2, y: 1.6 }, normal: { u: 0.9941, v: -0.1084 }, along: { u: -0.1084, v: -0.9941 },
+    ground: 0.05, width: 2.4, top: 3.104, rms: 0.0123 };
+  assert.equal(report.wallLine("note5-neon", wall),
+    "note5-neon  wall: rms 0.012 m, faces (0.99, -0.11), flat 2.40 m wide, clear to 3.10 m");
+  assert.equal(report.wallLine("w", { ...wall, normal: { u: -0.0004, v: 1 } }),
+    "w  wall: rms 0.012 m, faces (0.00, 1.00), flat 2.40 m wide, clear to 3.10 m");
+});
