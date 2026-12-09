@@ -344,12 +344,29 @@ The HTTP server binds `127.0.0.1` only. All responses to JSON and page routes se
 | `POST /api/render/dismiss` | Resets a `done` or `failed` render state back to `idle` so the panel can show the three choices again (`200`, or `409` while a render is running). |
 | `POST /api/render/reveal` | Opens the folder containing the last finished render file in the system's file browser (`200`, `404` if none has finished, or `500` if the file browser could not be started). Takes no path from the request. |
 
+## Versioned routes (`/api/v1`)
+
+The contract for every client (the page, the MCP server, a Python bridge). Same Host and Origin checks as above (a request with no `Origin` is allowed, a foreign `Origin` on a `POST` is `403`); `POST` bodies are JSON with `Content-Type: application/json`, even an empty `{}`. Every answer is JSON and arrives within 20 s; an error is `{ "error": "<one line saying what to do next>" }`. Every route has a sample request, success answer and error answers (with status codes) in `test/contract/v1.json`; `test/contractShape.mts` (`checkShape`) compares answers against it. Format: values in a sample only show the type; `null` matches only null; `{"$nullable": <sample>}` matches null or the sample; an object may carry `"$optional": ["key"]` for keys that can be absent. The `format` entry at the top of the file says the same.
+
+**Finding the window.** Each project's window writes `review/out/window.json` (`{ port, pid, startedAt, projectDir, api }`) when it starts and removes it at a clean exit. Clients read it on every call and confirm with `GET /api/v1/hello`; a file whose pid is dead, or whose hello disagrees, means "window not running". A second window on a project whose first is alive refuses to start (`already open at http://127.0.0.1:<port>`, exit code 1).
+
+| Route | Answer |
+|---|---|
+| `GET /api/v1/hello` | The state above (`200`). |
+| `GET /api/v1/versions` | `{ "src/blocking.ts": v, "src/gfxItems.ts": v, "src/scene.json": v }`: the current version of each film file (`200`). |
+| `POST /api/v1/edit` `{ op, base }` | `op` is a `set`, `unset` or `delete` of one timeline entry (`review/src/filmEdit-types.ts`); deletes and retimes are edits. `base` holds the versions the edit was made against. `200` `{ versions, step }` (`step` is the history step recorded as `"window"`; any change made outside the window that is not yet filed is first recorded as its own `"outside"` step; if the edit landed but its step was merged with an outside change, `step` is `null` and `note` says so). `400` bad request, `409` a file changed since `base` (nothing is written; fetch versions and retry), `422` the edit cannot be made safely (the message ends "Send it to the agent instead."). |
+| `POST /api/v1/undo` `{ step }` | `step` is the id of the newest step the caller saw (from an edit answer or `GET /api/v1/history`). `200` `{ step }`, the step that was undone. Safe to retry: if that step is already gone, `200` `{ step: null, note }` and nothing else is undone. `400` without a step id; `409` when the step is not the newest, or a file changed since it (the newer text is never overwritten). |
+| `GET /api/v1/history?limit=n` | `200` `{ steps }`, the newest `n` steps, newest first (all when omitted); `400` for a bad `limit`. |
+
+Other methods on these paths are `405`; unknown paths under `/api/v1/` are JSON `404`.
+
 ## What it writes into a project
 
 Everything the review window writes lives inside `<project>/review/`, with one explicit exception when you click **Use for this film**:
 
 - `review/out/film.json`: exported film document (written to a temporary file beside `film.json` and renamed into place).
 - `review/out/render-history.json`: timing, size, and measured GPU peak history appended after each finished render.
+- `review/out/window.json`: the running window's port, process id and start time, removed at a clean exit.
 - `review/out/preview_v<N>.mp4`: preview renders started from the Render panel (final and 4K masters are written to `out/` by each engine's render command).
 - `review/notes.json`: saved review notes (written to a temporary file beside `notes.json` and renamed into place).
 - `review/notes.lock`: temporary lock file created while updating `notes.json` and removed when the write finishes (a lock left by a crashed process is cleared after the 2 s wait).

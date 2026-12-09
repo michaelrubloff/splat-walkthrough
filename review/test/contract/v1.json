@@ -1,0 +1,210 @@
+{
+  "format": {
+    "about": "One entry per route: request (null when none), status and answer of the success case, and errors (status, when, answer) for the failures a client should handle.",
+    "values": "A sample value only shows the type; checkShape compares types and keys, not values.",
+    "null": "null in a sample matches only null.",
+    "$nullable": "{\"$nullable\": <sample>} matches null or <sample>.",
+    "$optional": "An object sample may carry \"$optional\": [\"key\", ...]; those keys may be absent and are checked when present.",
+    "paths": "No absolute paths of the machine that wrote the sample."
+  },
+  "api": 1,
+  "routes": {
+    "GET /api/v1/hello": {
+      "request": null,
+      "status": 200,
+      "answer": {
+        "port": 54321,
+        "pid": 4242,
+        "startedAt": "2026-12-09T10:00:00.000Z",
+        "projectDir": "/path/to/project",
+        "api": 1
+      },
+      "errors": [
+        {
+          "status": 405,
+          "when": "another method on this path",
+          "answer": {
+            "error": "/hello takes GET."
+          }
+        }
+      ]
+    },
+    "GET /api/v1/versions": {
+      "request": null,
+      "status": 200,
+      "answer": {
+        "src/blocking.ts": "0000000000000000000000000000000000000000000000000000000000000000",
+        "src/gfxItems.ts": "0000000000000000000000000000000000000000000000000000000000000000",
+        "src/scene.json": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "errors": []
+    },
+    "POST /api/v1/edit": {
+      "request": {
+        "op": {
+          "op": "set",
+          "ref": {
+            "list": "EFFECTS",
+            "index": 0
+          },
+          "path": [
+            "speed"
+          ],
+          "value": 6
+        },
+        "base": {
+          "src/blocking.ts": "0000000000000000000000000000000000000000000000000000000000000000",
+          "src/gfxItems.ts": "0000000000000000000000000000000000000000000000000000000000000000",
+          "src/scene.json": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "versions": {
+          "src/blocking.ts": "1111111111111111111111111111111111111111111111111111111111111111",
+          "src/gfxItems.ts": "0000000000000000000000000000000000000000000000000000000000000000",
+          "src/scene.json": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "step": {
+          "$nullable": {
+            "id": 1,
+            "at": "2026-12-09T10:00:05.000Z",
+            "who": "window",
+            "label": "dissolve speed 4 -> 6",
+            "requestId": {
+              "$nullable": "request-id"
+            },
+            "files": [
+              {
+                "rel": "src/blocking.ts",
+                "before": {
+                  "$nullable": "0000000000000000000000000000000000000000000000000000000000000000"
+                },
+                "after": {
+                  "$nullable": "1111111111111111111111111111111111111111111111111111111111111111"
+                },
+                "binary": false
+              }
+            ]
+          }
+        },
+        "$optional": [
+          "note"
+        ],
+        "note": "Saved, but the history step was merged with an outside change (reason)"
+      },
+      "errors": [
+        {
+          "status": 400,
+          "when": "the body is not an edit",
+          "answer": {
+            "error": "Send {\"op\": {...}, \"base\": {...}} with versions from GET /api/v1/versions."
+          }
+        },
+        {
+          "status": 409,
+          "when": "a file changed since base; nothing was written",
+          "answer": {
+            "error": "src/blocking.ts changed since the edit was based on it. Fetch GET /api/v1/versions and try again."
+          }
+        },
+        {
+          "status": 422,
+          "when": "the writer cannot make this edit safely",
+          "answer": {
+            "error": "Cannot locate this property. Send it to the agent instead."
+          }
+        }
+      ]
+    },
+    "POST /api/v1/undo": {
+      "request": {
+        "step": 1
+      },
+      "status": 200,
+      "answer": {
+        "step": {
+          "$nullable": {
+            "id": 1,
+            "at": "2026-12-09T10:00:05.000Z",
+            "who": "window",
+            "label": "dissolve speed 4 -> 6",
+            "requestId": {
+              "$nullable": "request-id"
+            },
+            "files": [
+              {
+                "rel": "src/blocking.ts",
+                "before": {
+                  "$nullable": "0000000000000000000000000000000000000000000000000000000000000000"
+                },
+                "after": {
+                  "$nullable": "1111111111111111111111111111111111111111111111111111111111111111"
+                },
+                "binary": false
+              }
+            ]
+          }
+        },
+        "$optional": [
+          "note"
+        ],
+        "note": "Step 1 is already undone."
+      },
+      "errors": [
+        {
+          "status": 400,
+          "when": "no step id",
+          "answer": {
+            "error": "Send the step id you are undoing as {\"step\": <id>}; read it from GET /api/v1/history."
+          }
+        },
+        {
+          "status": 409,
+          "when": "the step is not the newest, or a file changed since it",
+          "answer": {
+            "error": "Step 1 is not the newest step. Read GET /api/v1/history and send the newest id."
+          }
+        }
+      ]
+    },
+    "GET /api/v1/history?limit=5": {
+      "request": null,
+      "status": 200,
+      "answer": {
+        "steps": [
+          {
+            "id": 1,
+            "at": "2026-12-09T10:00:05.000Z",
+            "who": "window",
+            "label": "dissolve speed 4 -> 6",
+            "requestId": {
+              "$nullable": "request-id"
+            },
+            "files": [
+              {
+                "rel": "src/blocking.ts",
+                "before": {
+                  "$nullable": "0000000000000000000000000000000000000000000000000000000000000000"
+                },
+                "after": {
+                  "$nullable": "1111111111111111111111111111111111111111111111111111111111111111"
+                },
+                "binary": false
+              }
+            ]
+          }
+        ]
+      },
+      "errors": [
+        {
+          "status": 400,
+          "when": "limit is not a whole number",
+          "answer": {
+            "error": "limit must be a whole number of 1 or more."
+          }
+        }
+      ]
+    }
+  }
+}

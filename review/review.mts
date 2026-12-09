@@ -255,7 +255,7 @@ try {
   if (cmd === "notes") {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`notes: ${msg.split(/\r?\n/)[0]}`);
-  } else if ((err as NodeJS.ErrnoException | null)?.code === "EADDRINUSE") {
+  } else if (["EADDRINUSE", "WINDOW_OPEN"].includes((err as NodeJS.ErrnoException | null)?.code ?? "")) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(msg.split(/\r?\n/)[0]);
   } else {
