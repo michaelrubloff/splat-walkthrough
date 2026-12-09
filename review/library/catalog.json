@@ -277,6 +277,21 @@
     },
     {
       "group": "Graphics",
+      "id": "arrow",
+      "name": "Wayfinding arrow",
+      "description": "A three-dimensional arrow drops into the scan and hovers, keeping its face turned toward the walker.",
+      "settings": {
+        "at": "Places the hovering center at room coordinates u and v and world height y.",
+        "ground": "Sets the measured floor height under the arrow for its landing ripple.",
+        "target": "Points toward a room position, or follows the next waypoint with nextTurn.",
+        "size": "Sets the length in meters. Defaults to 1.2.",
+        "drop": "Sets the time in seconds from the start of the drop to landing. Defaults to 1.1.",
+        "bob": "Sets the vertical oscillation amplitude in meters after landing. Defaults to 0.04."
+      },
+      "example": "export const arrowGraphic = {\n  kind: \"arrow\", name: \"Next turn\", t0: 2,\n  at: { u: 2, v: 1, y: 1.1 }, ground: 0, target: \"nextTurn\",\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
+    },
+    {
+      "group": "Graphics",
       "id": "ticker",
       "name": "LED ticker",
       "description": "A band of LEDs powers on in sections and scrolls a message from right to left.",

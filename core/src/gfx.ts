@@ -44,6 +44,7 @@ import { setPieceLights, type PieceLight } from "./fitShade.ts";
 import { grain, matched, plate, soften, stipple, wear } from "./gfxLook.ts";
 import { makeTicker } from "./gfxTicker.ts";
 import { createRouteMaterial, makeRoute } from "./kinds/route.ts";
+import { makeArrow } from "./kinds/arrow.ts";
 
 export { createRouteMaterial };
 
@@ -176,7 +177,7 @@ const fit = (ctx: CanvasRenderingContext2D, spec: string, text: string, size: nu
   return w > maxW ? Math.floor((size * maxW) / w) : Math.round(size);
 };
 
-export type Built = { objects: THREE.Object3D[]; step: (s: number) => void; metrics: string };
+export type Built = { objects: THREE.Object3D[]; step: (s: number) => void; metrics: string; lights?: PieceLight[] };
 
 // -------------------------------------------------------------------------------------------------------- sign
 const makeSign = (x: Ctx, it: SignItem): Built => {
@@ -536,7 +537,8 @@ const makeTitle = (x: Ctx, it: TitleItem): Built => {
 // ------------------------------------------------------------------------------------------------- all of them
 export type Gfx = { update: (t: number) => void; setVisible: (v: boolean) => void; objects: THREE.Object3D[] };
 
-const build = (x: Ctx, it: GfxItem): Built =>
+const build = (x: Ctx, it: GfxItem, walk?: typeof import("./motion.ts")): Built =>
+  it.kind === "arrow" ? makeArrow(x, it, walk!) :
   it.kind === "ticker" ? makeTicker(x.e, it, matched(1, x.cfg.light), x.fitted, x.deadBulbSeed) : it.kind === "sign" ? makeSign(x, it) : it.kind === "label" ? makeLabel(x, it) : it.kind === "dimension" ? makeDimension(x, it) : it.kind === "title" ? makeTitle(x, it) : makeRoute(x, it);
 
 function settledCenter(it: GfxItem): V3 {
@@ -547,7 +549,7 @@ function settledCenter(it: GfxItem): V3 {
     return world(...routeUV(it, s), routeGround(it, s) + r.lift);
   }
   let y: number;
-  if (it.kind === "label") y = it.at.y;
+  if (it.kind === "label" || it.kind === "arrow") y = it.at.y;
   else if (it.kind === "sign") y = it.at.y - it.h / 2;
   else if (it.kind === "dimension") y = (it.top + it.ground) / 2;
   else y = it.base + (it.cap * it.lines.length + (it.gap ?? it.cap * 0.38) * (it.lines.length - 1)) / 2;
@@ -594,10 +596,14 @@ const loadFont = async (alias: string, family: string, weight: number) => {
 export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   for (const it of cfg.items) {
     if (it.wake) throw new Error(`graphic "${it.name}": unresolved wake (call resolveGfx before buildGfx)`);
+    if (it.kind === "arrow" && (!e.fit || e.gpu.backend !== "webgpu")) throw new Error(`graphic "${it.name}" (arrow) requires scan fitting`);
   }
+  const walk = cfg.items.some(it => it.kind === "arrow") ? await import("./motion.ts") : undefined;
   const F = cfg.fonts;
-  await loadFont("Gfx Head", F.head, F.headWeight);
-  await loadFont("Gfx Body", F.body, F.bodyWeight);
+  if (cfg.items.some(it => it.kind !== "arrow")) {
+    await loadFont("Gfx Head", F.head, F.headWeight);
+    await loadFont("Gfx Body", F.body, F.bodyWeight);
+  }
   const head = `${F.headWeight} $px "Gfx Head"`;
   const body = `${F.bodyWeight} $px "Gfx Body"`;
   const colors = (look: GfxConfig) => {
@@ -616,7 +622,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   function buildItem(it: GfxItem, i: number): Built {
     const seed = itemSeed(cfg.project ?? "", it, i);
     const probe = probes[i];
-    if (!probe) return build({ ...ctx, seed }, it);
+    if (!probe) return build({ ...ctx, seed }, it, walk);
     // Debug emitter for day/night GPU stills until a production kind supplies a PieceLight.
     const debug = it.kind === "label" && e.debugPieceLight?.name === it.name ? e.debugPieceLight : undefined;
     if (debug) pieceLights.push({
@@ -640,7 +646,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
         mat.alphaTest = 0.5;
         mat.side = THREE.DoubleSide;
         return mat;
-      } }, it);
+      } }, it, walk);
   }
   let existing: Set<THREE.Object3D> | undefined;
   try {
@@ -650,6 +656,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
     // Builders add roots synchronously. A failed build can be retried on the same engine.
     existing = new Set(e.scene.children);
     for (const [i, it] of cfg.items.entries()) built.push({ it, b: buildItem(it, i) });
+    for (const { b } of built) if (b.lights) pieceLights.push(...b.lights.map(l => ({ ...l, power: (t: number) => (on ? l.power(t) : 0) })));
     if (e.fit) {
       setPieceLights(e, pieceLights, 0);
       e.fitKeyLight = cfg.place?.measured?.keyLight;
@@ -678,13 +685,13 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       on = v;
     },
     update: (t) => {
-      if (pieceLights.length) setPieceLights(e, pieceLights, t);
       if (lights.length && !e.effects) updateLights({ time: t, cues: [] });
       for (const { it, b } of built) {
         const show = on && t >= it.t0 && (it.until === undefined || t < it.until);
         for (const o of b.objects) o.visible = show;
         if (show) b.step(t - it.t0);
       }
+      if (pieceLights.length) setPieceLights(e, pieceLights, t);
     },
   };
 };

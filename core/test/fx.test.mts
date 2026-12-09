@@ -67,9 +67,9 @@ test("piece lights seek on the film clock and wrap both daytime covariance and n
 
 test("fxcheck refuses a dissolve over a shown arrow and exempts its companion ripple", { timeout: 20000 }, () => {
   // Supply the generated survey and the film's authoring inputs to the real CLI in its own process.
-  const arrow = { name: "drop-pin", kind: "arrow", t0: 1, until: 2, at: { u: 0, v: 0 },
-    fx: [{ kind: "ripple", at: 1 }] };
-  const delayed = { name: "after-wake", kind: "arrow", t0: 0, at: { u: 2, v: 0 }, wake: { within: 0.5 } };
+  const arrow = { name: "drop-pin", kind: "arrow", t0: 1, until: 2, at: { u: 0, v: 0, y: 1 }, ground: 0, target: "nextTurn",
+    drop: 0.25, fx: [{ kind: "ripple", at: "land" }] };
+  const delayed = { ...arrow, name: "after-wake", t0: 0, until: undefined, fx: [], at: { u: 2, v: 0, y: 1 }, wake: { within: 0.5 } };
   const script = `
     import { registerHooks } from "node:module";
     const inputs = {

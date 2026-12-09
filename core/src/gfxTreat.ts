@@ -17,6 +17,13 @@ export function deadMask(seed: number, count: number): boolean[] {
   return mask;
 }
 
+// The fourth draw follows the three noise offsets. Piece lights use the same phase as their emitting surfaces.
+export function flickerPhase(seed: number): number {
+  const random = rng(seed);
+  random(); random(); random();
+  return random() * Math.PI * 2;
+}
+
 export function applyTreatments(mat: Material, treatments: Treatment[], seed: number): void {
   if (!treatments.length) return;
   const s = fitSurfaces.get(mat);
@@ -55,7 +62,7 @@ export function applyTreatments(mat: Material, treatments: Treatment[], seed: nu
         break;
       }
       case "flicker": {
-        const phase = random() * Math.PI * 2;
+        const phase = flickerPhase(seed);
         const flick = sin(s.clock.mul(31).add(phase)).mul(sin(s.clock.mul(13).add(phase)));
         s.emission = s.emission.mul(flick.mul(0.28).add(0.72));
         break;

@@ -11,6 +11,7 @@
  */
 import { EFFECTS, FX_LOOK } from "./blocking.ts";
 import { GFX } from "./gfxItems.ts";
+import "./kinds/arrowMotion.ts";
 import { companionCues, filmCamFromMotion, resolveGfx } from "./gfxResolve.ts";
 import * as MOTION from "./motion.ts";
 import { DURATION_S, anchorTime } from "./motion.ts";

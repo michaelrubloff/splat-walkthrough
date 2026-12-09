@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { before, test } from "node:test";
-import type { GfxConfig, GfxItem, LabelItem, RouteItem, SignItem, TickerItem, TitleItem } from "../src/gfxPlan.ts";
+import { test } from "node:test";
+import type { ArrowItem, GfxConfig, GfxItem, LabelItem, RouteItem, SignItem, TickerItem, TitleItem } from "../src/gfxPlan.ts";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 const coreSrcUrl = new URL("../src/", import.meta.url).href;
@@ -51,23 +51,13 @@ const {
   COMPANION_RIPPLE_WAVE,
   companionCues,
   inFrame,
-  registerMoments,
   resolveGfx,
 } = await import("../src/gfxResolve.ts");
 const fxState = await import("../src/fxState.ts");
+await import("../src/kinds/arrow.ts");
 hook.deregister();
 
 type FilmCam = import("../src/gfxResolve.ts").FilmCam;
-type ArrowStandIn = {
-  kind: "arrow";
-  name: string;
-  t0: number;
-  at: { u: number; v: number };
-  ground?: number;
-  drop?: number;
-  wake?: import("../src/gfxPlan.ts").Wake;
-  fx?: import("../src/gfxPlan.ts").CompanionFx[];
-};
 
 const timeout = { timeout: 10_000 };
 
@@ -113,12 +103,6 @@ const makeSign = (name: string, u: number, v = 0, overrides: Partial<SignItem> =
   text: "Exit",
   hangTo: 3.5,
   ...overrides,
-});
-
-before(() => {
-  registerMoments<ArrowStandIn>("arrow", {
-    landAt: (it) => it.t0 + (it.drop ?? 1.1),
-  });
 });
 
 test("within wake resolves t0 to the first frame within distance and respects initial t0", timeout, () => {
@@ -235,14 +219,16 @@ test("resolveGfx is pure and idempotent", timeout, () => {
 });
 
 test("ripple companion at land on an arrow produces a ripple cue at landAt and ground height", timeout, () => {
-  const arrow: ArrowStandIn = {
+  const arrow: ArrowItem = {
     kind: "arrow",
     name: "drop-pin",
     t0: 2.0,
-    at: { u: 10, v: -3 },
+    at: { u: 10, v: -3, y: 1.4 },
+    target: "nextTurn",
+    ground: 0,
     fx: [{ kind: "ripple", at: "land" }],
   };
-  const cues = companionCues(baseCfg([arrow as unknown as GfxItem]));
+  const cues = companionCues(baseCfg([arrow]));
   assert.deepEqual(cues, [
     {
       kind: "ripple",
@@ -257,17 +243,18 @@ test("ripple companion at land on an arrow produces a ripple cue at landAt and g
 
   // Wake-resolved t0 drives landAt, and ground height + custom ripple settings flow through.
   const cam = walkAlongX(15, 30);
-  const wakeArrow: ArrowStandIn = {
+  const wakeArrow: ArrowItem = {
     kind: "arrow",
     name: "wake-pin",
     t0: 0,
-    at: { u: 10, v: 0 },
+    at: { u: 10, v: 0, y: 1.4 },
+    target: "nextTurn",
     ground: 0.25,
     drop: 0.9,
     wake: { within: 3 },
     fx: [{ kind: "ripple", at: "land", amp: 0.15, wave: 2.0, speed: 4.0, life: 2.5 }],
   };
-  const resolved = resolveGfx(baseCfg([wakeArrow as unknown as GfxItem]), cam);
+  const resolved = resolveGfx(baseCfg([wakeArrow]), cam);
   const wakeCues = companionCues(resolved);
   assert.deepEqual(wakeCues, [
     {
@@ -344,15 +331,17 @@ test("companionCues of a config with no companions is empty and fxState with no 
 
 test("fxState resolves graphic wakes from the walk before appending companion cues", timeout, async () => {
   const { GFX } = await import("../src/gfxItems.ts");
-  const wakeArrow: ArrowStandIn = {
+  const wakeArrow: ArrowItem = {
     kind: "arrow",
     name: "starter-pin",
     t0: 0,
-    at: { u: 2.0, v: 0.0 },
+    at: { u: 2.0, v: 0.0, y: 1.4 },
+    target: "nextTurn",
+    ground: 0,
     wake: { within: 0.5 },
     fx: [{ kind: "ripple", at: "land" }],
   };
-  GFX.items.push(wakeArrow as unknown as GfxItem);
+  GFX.items.push(wakeArrow);
   try {
     const freshFx = await import("../src/fxState.ts?with-companion");
     assert.equal(freshFx.EFFECTS_COUNT, 1);

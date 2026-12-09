@@ -1,6 +1,6 @@
 // Run with: node scripts/export-gfx.mts
 // The graphics inside the scan (src/gfxItems.ts; experimental), projected through the film's camera frame by frame,
-// each in its finished pose: when it draws itself, when it is wholly in the frame (a route: its middle and far end; a ticker: a
+// in its finished pose (an arrow follows its animated pose): when it draws itself, when it is wholly in the frame (a route: its middle and far end; a ticker: a
 // third of its length), and how tall its main text's
 // capitals stand on a 1080p frame (they should not be under about 18 px while it is meant to be read). The capital
 // heights here come from the layout; the render logs the measured ones as `gfx-metrics` lines.
@@ -10,6 +10,7 @@ import * as MOTION from "../src/motion.ts";
 import { PHONE, frameInputs } from "../src/track.ts";
 import { GFX } from "../src/gfxItems.ts";
 import { faceOf, settled, type V3 } from "../src/gfxPlan.ts";
+import { arrowFaceAt } from "../src/kinds/arrowMotion.ts";
 import { inFrame, projectPoint, resolveGfx, type FilmCam } from "../src/gfxResolve.ts";
 
 if (!GFX.items.length) {
@@ -53,18 +54,26 @@ const report: unknown[] = [];
 console.log(`film: ${N} frames (${(N / FPS).toFixed(2)} s); ${resolved.items.length} item(s)`);
 const inside = (p: ReturnType<typeof projectPoint>) => !!p && p.x >= 0 && p.x <= W && p.y >= 0 && p.y <= H;
 for (const it of resolved.items) {
-  const face = faceOf(it);
-  const f0 = Math.max(0, Math.round(it.t0 * FPS));
-  const f1 = Math.min(N, it.until === undefined ? N : Math.round(it.until * FPS));
-  const done = Math.min(N, Math.round((it.t0 + settled(it)) * FPS));
+  const faceAt = it.kind === "arrow" ? arrowFaceAt(it, MOTION) : undefined;
+  const face = it.kind === "arrow" ? faceAt!(it.t0 + settled(it)) : faceOf(it);
+  const coverageFaces: Record<number, typeof face> = {};
+  const frameAt = (t: number) => faceAt ? Math.ceil(t * FPS - 1e-9) : Math.round(t * FPS);
+  const f0 = Math.max(0, frameAt(it.t0));
+  const f1 = Math.min(N, it.until === undefined ? N : frameAt(it.until));
+  const done = Math.min(N, frameAt(it.t0 + settled(it)));
   const inFrameFlags: boolean[] = [];
   const capPx: number[] = [];
   const dist: number[] = [];
   for (let f = 0; f < N; f++) {
     const pose = poses[f];
-    const all = f >= f0 && f < f1 && inFrame(it, pose, filmCam);
+    const moving = faceAt?.(f / FPS);
+    const current = moving ?? face;
+    const all = f >= f0 && f < f1 && (moving
+      ? moving.bounds.every(p => inside(projectPoint(p, pose, filmCam)))
+      : inFrame(it, pose, filmCam));
+    if (moving && all && f >= done) coverageFaces[f] = { corners: moving.corners, center: moving.center, capM: 0 };
     inFrameFlags.push(all);
-    const c = projectPoint(face.center, pose, filmCam);
+    const c = projectPoint(current.center, pose, filmCam);
     dist.push(c ? c.d : NaN);
     // a face of height H meters standing upright at depth d covers H / (2 d ty) of the frame's height
     // (a ticker's letters are judged at its nearest point in view, where they are read)
@@ -82,6 +91,7 @@ for (const it of resolved.items) {
   console.log(`\n${it.kind} "${it.name}": draws ${it.t0.toFixed(2)}-${(it.t0 + settled(it)).toFixed(2)} s${it.until === undefined ? "" : `, taken away at ${it.until.toFixed(2)} s`}`);
   console.log(`  wholly in frame: ${runs(inFrameFlags)}`);
   console.log(`  finished and wholly in frame: ${runs(read)}${read.some(Boolean) ? "" : "   <-- it is never seen finished: move it, turn it, or start it earlier"}`);
+  if (it.kind === "arrow") console.log(`  ${it.design ?? "foldedMetal"}, ${it.size ?? 1.2} m long, no lettering`);
   if (face.capM > 0 && px.length) {
     const lo = Math.min(...px);
     console.log(`  capitals about ${lo.toFixed(0)}-${Math.max(...px).toFixed(0)} px on a ${W}x${H} (${MOTION.SHAPE}) frame while it can be read${lo < 18 ? "   <-- under 18 px: make it larger or bring it nearer" : ""}`);
@@ -94,6 +104,7 @@ for (const it of resolved.items) {
     done,
     center: face.center,
     corners: face.corners,
+    ...(faceAt ? { coverageFaces } : {}),
     inFrame: inFrameFlags.map((v) => (v ? 1 : 0)),
     dist: dist.map((d) => (Number.isFinite(d) ? +d.toFixed(3) : null)),
   });

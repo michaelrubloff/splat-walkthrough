@@ -26,7 +26,8 @@ if len(scene.DEFS) > 1:
     sys.exit('graphics inside the scan are for a film of one capture: this film has several places')
 P = json.load(open(src))
 fps, cams = P['fps'], np.array(P['cam'])
-allpts = np.concatenate([cams] + [np.array(it['corners'] + [it['center']]) for it in P['items']])
+allpts = np.concatenate([cams] + [np.array(face['corners'] + [face['center']])
+    for it in P['items'] for face in [it, *it.get('coverageFaces', {}).values()]])
 lo, hi = allpts.min(0) - 1.0, allpts.max(0) + 1.0
 w = scene.world(min_op=0.4)
 X = np.stack([w['x'], w['h'], w['z']], 1)  # one capture: the film's world, y = height above the floor
@@ -50,16 +51,20 @@ def covered(cam, pt):
 
 
 step = max(1, int(round(fps / 4)))
+def face_points(face):
+    c = [np.array(p) for p in face['corners']]
+    return c + [np.array(face['center']), (c[0] + c[1]) / 2, (c[2] + c[3]) / 2, (c[0] + c[2]) / 2, (c[1] + c[3]) / 2]
+
+
 for it in P['items']:
-    c = [np.array(p) for p in it['corners']]
     if it['kind'] == 'route':
         print()
         print(f'route "{it["name"]}": not tested (it lies on the ground); look at stills along it')
         continue
-    pts = c + [np.array(it['center']), (c[0] + c[1]) / 2, (c[2] + c[3]) / 2, (c[0] + c[2]) / 2, (c[1] + c[3]) / 2]
     rows = []
     for f in range(it['done'], it['f1'], step):
         if it['inFrame'][f]:
+            pts = face_points(it.get('coverageFaces', {}).get(str(f), it))
             rows.append((f / fps, float(np.mean([covered(cams[f], p) > least for p in pts]))))
     print(f'\n{it["kind"]} "{it["name"]}":')
     if not rows:

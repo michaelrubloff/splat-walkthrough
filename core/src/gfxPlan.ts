@@ -14,6 +14,7 @@
  *   dimension  a banded ranging pole from the ground to a measured height, with a plate that counts up to the value
  *   title      large letters standing on the ground, rising out of it one by one
  *   route      a ribbon laid on the ground along a line, drawing itself out and ending in an arrow
+ *   arrow      a hovering wayfinding arrow aimed at a point or the walk's next waypoint
  *   ticker     an LED band between two points, its message scrolling along it (src/gfxTicker.ts; PlayCanvas: src/pc/gfxTickerPc.ts)
  */
 import { roomToWorld } from "./room.ts";
@@ -103,7 +104,16 @@ export type TickerItem = Base & Facing & {
   scroll?: number; // columns per second, right to left (default 20)
   rods?: { toY: number; every: number }; // rods from the housing up to a measured height, one every so many meters
 };
-export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem;
+export type ArrowItem = Base & {
+  kind: "arrow";
+  at: P3;
+  ground: number;
+  target: UV | "nextTurn";
+  size?: number;
+  drop?: number;
+  bob?: number;
+};
+export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem | ArrowItem;
 
 export type GfxConfig = {
   items: GfxItem[];
@@ -265,8 +275,11 @@ export const routeState = (s: number, it: RouteItem): RouteState => {
   }
   return { head, arrow, flow };
 };
+export const arrowDefaults = (it: ArrowItem) => ({ size: it.size ?? 1.2, drop: it.drop ?? 1.1, bob: it.bob ?? 0.04 });
+
 /** Seconds after t0 at which the item has finished drawing itself. */
 export const settled = (it: GfxItem): number =>
+  it.kind === "arrow" ? arrowDefaults(it).drop :
   it.kind === "ticker" ? 1.5 : it.kind === "sign" ? 2.3 : it.kind === "label" ? 1.5 : it.kind === "dimension" ? (it.feet ? 2.45 : 2.1) : it.kind === "title" ? titleSpan(it, it.lines.length - 1)[1] : routeSettled(it);
 
 // ---- geometry the reports and the builder share ----
@@ -317,7 +330,7 @@ export const titleSize = (it: TitleItem) => {
  * meters of its main text's capitals (an estimate from the layout; the render logs the measured share as
  * gfx-metrics), and the point of the face where that text sits. A route has no face: its ends and middle.
  */
-export const faceOf = (it: GfxItem): { corners: V3[]; center: V3; capM: number } => {
+export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center: V3; capM: number } => {
   if (it.kind === "route") {
     const R = routeDefaults(it);
     const at = (s: number) => world(...routeUV(it, s), routeGround(it, s));
