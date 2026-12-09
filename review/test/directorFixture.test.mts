@@ -20,6 +20,14 @@ test("the director fixture builds a film with every row the timeline work needs"
     assert.equal(count("graphics"), 3);
     assert.equal(count("looks"), 2);
     assert.equal(count("leans"), 1);
+    const portals = row("portals");
+    assert.ok(portals && portals.kind === "segments", "a portals row");
+    assert.deepEqual(
+      portals.segments.map((s) => s.label),
+      ["ring opens", "open", "shuts"],
+      "one portal clock: ring opens, open, shuts",
+    );
+    assert.match(portals.segments[1].detail ?? "", /^crossed at /, "the walk goes through the open ring");
     assert.ok(film.track.fx !== undefined, "track.fx is defined");
     assert.equal(film.engineKey, DIRECTOR_ENGINE_KEY);
     const fx = spawnSync(process.execPath, [join(dir, "scripts", "fxcheck.mts")], { cwd: dir, encoding: "utf8", timeout: 50_000 });

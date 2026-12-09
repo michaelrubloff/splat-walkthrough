@@ -359,7 +359,7 @@ if (isMain) {
 }
 
 /** The director test project's `engineKey` as recorded when the fixture was made; a change to the fixture changes it. */
-export const DIRECTOR_ENGINE_KEY = "6a32d7357b964df467d6395756f12f98fd13dd125c194bde026eb993feedbccc";
+export const DIRECTOR_ENGINE_KEY = "7c77e441c2ff9d069a27e4394a8c556df73668103881898c914610e5ea71e6a2";
 
 /** Copy the director fixture to a fresh temp folder (node_modules linked) and return its path; tests write only to the copy. */
 export const directorFixture = async (): Promise<string> => {
