@@ -46,28 +46,28 @@ Run `node scripts/gfx-add.mts --fields <kind>` to print a kind's fields with def
    per piece plus the sheet path. Give the Bash call a 10-minute timeout (600000 ms) and never poll. Pass
    `--no-stills` to skip stills. In older projects, add `    // gfx-add: new entries go above this line` inside `items: [` when prompted, then rerun.
    If a ground piece projects too small to read from the level camera, offer a raised design or a camera glance down.
-3. **Judge the contact sheet.** Give `tools/out/gfx/sheet.jpg` and all pieces' names and wording to one side agent, once per run.
-   Use the brief below verbatim. Trust the judge's words; do not open the sheet yourself.
+3. **Look at the contact sheet.** Open `tools/out/gfx/sheet.jpg` once and answer the questions
+   below for each piece, in at most about 60 words per piece.
 4. **Adjust and re-render.** Use `--fields <kind>` to see field names, then rebuild a written piece with
    `node scripts/gfx-add.mts --set <piece>.<field>=<value>` (e.g. `--set note2-route.lane=0.8`); it rebuilds,
    rechecks and re-renders stills. After a direct edit (such as lowering `light` in `src/gfxItems.ts` when a piece
    is too bright), run `node scripts/gfx-add.mts --stills-only` to re-render the sheet. To recheck light, delete
-   `tools/out/gfx/light-checked.json` first.
-5. **Report and update `STATE.md`.** Report what was added, the helper's checks and the judge's verdict in a few
+   `tools/out/gfx/light-checked.json` first. Keep each piece where the user pinned it. When the helper warns (the walk
+   passes close, something covers it, it may not read), report the warning and offer the fix; do not move, resize or
+   retime a piece without asking.
+5. **Report and update `STATE.md`.** Report what was added, the helper's checks and your look at the sheet in a few
    lines, and update `STATE.md`. Before sending a full render, the review and engine rows in `SKILL.md` apply again.
 
-## Side-agent brief (copy verbatim)
+## Questions for the contact sheet
 
-One side agent per run, for all pieces. Pass only `tools/out/gfx/sheet.jpg` and each piece's name and wording:
+For each piece on `tools/out/gfx/sheet.jpg`:
 
-> Look at `tools/out/gfx/sheet.jpg`. The pieces and their intended wording are: `<piece names and wording>`.
-> Return at most about 60 words per piece. For each piece, answer only:
-> - Does it read?
-> - Does it sit in the place (anchored, right scale, matching light)?
-> - Is anything covering it while it is read (covered in passing is fine)?
-> - On light tiles (first piece of a project, and self-lit designs), is it brighter than real surfaces beside it?
->
-> Do not suggest new designs.
+- Does it read?
+- Does it sit in the place (anchored, right scale, matching light)?
+- Is anything covering it while it is read (covered in passing is fine)?
+- On light tiles (first piece of a project, and self-lit designs), is it brighter than real surfaces beside it?
+
+Do not suggest new designs.
 
 ## No note, or a new design
 

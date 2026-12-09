@@ -601,7 +601,7 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
     "--set", "note1-title.t0=0", "--set", `note1-title.base=${eye[1] + 4.3 - 0.35}`, "--no-stills");
   assert.equal(later.status, 0, later.stderr);
   assert.match(later.stdout, /covered later at 0\.47 s \(in passing\)/);
-  assert.match(later.stdout, /the walk passes through it \(closest 0\.\d+ m at .* s\): move it off the walk line/);
+  assert.match(later.stdout, /the walk passes 0\.\d+ m from it at .* s; ask the user before moving it/);
   assert.doesNotMatch(later.stdout, /FAIL/);
   const legacy = before.replace(SENTINEL, "// existing project");
   writeFileSync(join(root, "src/gfxItems.ts"), legacy);

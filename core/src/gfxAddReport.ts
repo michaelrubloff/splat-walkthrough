@@ -142,7 +142,7 @@ export function nearCameraWarning(first: number, end: number, fps: number, lens:
     const distance = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
     if (distance < closest) { closest = distance; frame = f; }
   }
-  if (closest < 1) return `the walk passes through it (closest ${closest.toFixed(2)} m at ${(frame / fps).toFixed(2)} s): move it off the walk line`;
+  if (closest < 1) return `the walk passes ${closest.toFixed(2)} m from it at ${(frame / fps).toFixed(2)} s; ask the user before moving it`;
 }
 
 export function summarizeChecks(projection: unknown, exportText: string, cover: CoverReport, pieces: Piece[]): CheckLine[] {

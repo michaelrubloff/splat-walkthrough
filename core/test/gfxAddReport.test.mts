@@ -99,7 +99,7 @@ test("near-camera uses moving 3D centers and the half-open drawn frame interval"
   const lens = () => [0,0,0] as const;
   const center = (f: number): [number,number,number] => [0, [0, 1, 0.6, 0][f], f === 2 ? 0.2 : 0];
   assert.equal(report.nearCameraWarning(1,3,4,lens,center),
-    "the walk passes through it (closest 0.63 m at 0.50 s): move it off the walk line");
+    "the walk passes 0.63 m from it at 0.50 s; ask the user before moving it");
   assert.equal(report.nearCameraWarning(1,2,4,lens,center), undefined);
   assert.equal(report.nearCameraWarning(2,2,4,lens,center), undefined);
 });
