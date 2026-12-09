@@ -22,35 +22,94 @@ STAGE_PAGES = {
     6: "stages/6-retro.md",
 }
 
-GATE_PHRASES = [
-    "Fix every preflight FAIL before the first render",
-    "No earlier capture's walk, script, branding or look is a template",
-    "Nothing is sent at this stage unless you have a question for the user",
-    "ask the user whether they may appear",
-    "This is a low-cost draft for the route, the stops and the framing only",
-    "gate: the user approves the motion",
-    "Lock the motion before any sound work",
-    "the user approves the text before any synthesis",
-    "gate: the user approves the sound",
-    "A FAIL is never delivered",
-    "Always pass `--version`",
-    "Files over 30 MiB stay on disk",
-    "delivered only after the user approves the fix",
-    "Your own checks are never skipped",
-    "stop and ask",
-    "never as commands to run",
-    "Every name and number shown comes from the user or a measurement",
-    "Don't cut between a PlayCanvas render and another engine's within one film",
-    # "Rules that don't bend", as they were before the split
-    "You can't see or hear the video. Measure it and look at stills before anything is sent `[measure]`.",
-    "Nothing below 1080p final mode is sent for approval. The only smaller thing the user sees is the route-check "
-    "draft, labeled as one `[route-check]` `[review-1080]`.",
-    "Never edit the original PLY. Write `*_clean.ply` and hard-link that instead `[ply-copy]`.",
-    "Never regenerate a voice line the user has approved.",
-    "API keys live only in User environment variables, never in files or memory.",
-    "Every change after approval is a new version with its own master.",
-    "Every effect is a pure function of the frame's time: frames render out of order `[pure-time]`.",
-    "People frozen in a capture appear only if the user has said they may `[frozen-people]`.",
+# Each section of SKILL.md (found by the start of its heading) and the phrases it must keep: the gates, the rules and
+# the pointers that every session needs. A phrase that moves to another section, or to a page only, fails the test.
+SECTION_PHRASES = {
+    "What to read when": [
+        "**Do not read the lessons in full at the start.**",
+        "| Before anything is sent to the user (every stage) | `lessons/review.md`. |",
+    ],
+    "Working habits": [
+        "None of them removes a check, a review gate or a look at the picture.",
+        "Two stills before a full render of an effect or a graphics shot",
+        "text reads at full size (capitals of 18 px or more)",
+        "physically grounded",
+        "clearly intended",
+        "write the project's `STATE.md` again",
+    ],
+    "Commands": ["**Which Python:**"],
+    "Engines": ["`stages/0-setup.md`", "Don't cut between a PlayCanvas render and another engine's within one film"],
+    "Stage 0:": [
+        "Ask which shape the user wants if the brief leaves it open",
+        "Ask which engine only if the user has named none",
+        "Fix every preflight FAIL before the first render",
+        "No earlier capture's walk, script, branding or look is a template",
+    ],
+    "Stage 1:": [
+        "Nothing is sent at this stage unless you have a question for the user",
+        "ask the user whether they may appear",
+        "Fill in the README's \"Scene notes\" right after the survey",
+    ],
+    "Stage 2:": [
+        "gate: the user approves the motion",
+        "This is a low-cost draft for the route, the stops and the framing only",
+        "until the user says go on",
+        "Skip it only if the user has said not to wait",
+        "Then send a 1080p render in final mode with no audio",
+        "Lock the motion before any sound work",
+    ],
+    "Glide: one constant speed": ["`guide-glide.md`"],
+    "The background": ["`guide-background.md`"],
+    "Stage 3:": [
+        "gate: the user approves the sound",
+        "the user approves the text before any synthesis",
+        "for the user to approve the sound",
+    ],
+    "Stage 4:": ["A FAIL is never delivered", "Always pass `--version`", "Files over 30 MiB stay on disk"],
+    "Stage 5:": [
+        "a new version `v<N+1>`",
+        "a full-video diff against the last approved master",
+        "delivered only after the user approves the fix",
+        "Your own checks are never skipped",
+    ],
+    "Films of more than one place": ["`guide-portals.md`"],
+    "Effects: a place turned into something else": ["`guide-effects.md`"],
+    "Graphics inside the scan": [
+        "after the walk is approved",
+        "Every name and number shown comes from the user or a measurement",
+        "`guide-graphics.md`",
+    ],
+    "The review window": ["never as commands to run", "replaces no render before a review gate"],
+    "Stage 6:": [
+        "When the user signs off",
+        "`maintainer: yes`",
+        "if it shows changes you did not make, stop and ask",
+        "any change to the skill's shared code",
+    ],
+    "Rules that don't bend": [
+        "You can't see or hear the video. Measure it and look at stills before anything is sent `[measure]`.",
+        "Nothing below 1080p final mode is sent for approval. The only smaller thing the user sees is the route-check "
+        "draft, labeled as one `[route-check]` `[review-1080]`.",
+        "Never edit the original PLY. Write `*_clean.ply` and hard-link that instead `[ply-copy]`.",
+        "Never regenerate a voice line the user has approved.",
+        "API keys live only in User environment variables, never in files or memory.",
+        "Every change after approval is a new version with its own master.",
+        "Every effect is a pure function of the frame's time: frames render out of order `[pure-time]`.",
+        "People frozen in a capture appear only if the user has said they may `[frozen-people]`.",
+    ],
+}
+
+# The session-notes template, line for line (Working habits).
+STATE_TEMPLATE = [
+    "# <project>: where this project stands",
+    "Updated: <date>, after: <what was just sent or approved>",
+    "- Approved by the user: <motion v3, script, voice takes, sound v2 ...>",
+    "- Pending (sent, waiting for notes): <file, what was asked>",
+    "- Next step, exactly: <the command or the edit>",
+    "- Standing decisions (people may appear? approved script and voice takes, never regenerated; branding):",
+    "- Key files: <the files this stage edits; the timeline or master the next stage starts from>",
+    "- Latest files (version, path, which checks passed):",
+    "- Open questions for the user:",
 ]
 
 SKILL_FILES = ("story.md", "lessons.md", "diagnose.md", "projects.md", "CHANGELOG.md", "CONTRIBUTING.md", "MAC.md",
@@ -169,10 +228,22 @@ class SkillCoreTest(unittest.TestCase):
                         continue
                     self.assertIn(item, page_text, f"{page} does not repeat the gate line: {item}")
 
-    def test_gates_and_rules_present(self):
-        text = norm(skill_text())
-        missing = [phrase for phrase in GATE_PHRASES if norm(phrase) not in text]
-        self.assertEqual(missing, [], "gate or rule phrases missing from SKILL.md")
+    def test_sections_keep_their_gates_rules_and_pointers(self):
+        text = skill_text()
+        secs = sections(text)
+        for head, phrases in SECTION_PHRASES.items():
+            with self.subTest(section=head):
+                found = [body for name, body in secs.items() if name.startswith(head)]
+                self.assertEqual(len(found), 1, f"SKILL.md needs exactly one '## {head}...' heading")
+                body = norm(found[0])
+                heading = next(name for name in secs if name.startswith(head))
+                missing = [ph for ph in phrases if norm(ph) not in body and norm(ph) not in norm(heading)]
+                self.assertEqual(missing, [], f"'## {heading}' lost these")
+
+    def test_state_template_is_kept_line_for_line(self):
+        lines = [line.strip() for line in skill_text().splitlines()]
+        missing = [line for line in STATE_TEMPLATE if line not in lines]
+        self.assertEqual(missing, [], "the STATE.md template in Working habits changed")
 
 
 if __name__ == "__main__":

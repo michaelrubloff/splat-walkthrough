@@ -16,9 +16,18 @@ First find out which file the user watched (share copy, 1080p or 4K), then look 
 1. a new version `v<N+1>`;
 2. a full-video diff against the last approved master, to prove the change stayed local `[versions]`:
        python -I tools/shotqa.py out/<name>_master_v<N+1>.mp4 -- --ref out/<name>_master_v<N>.mp4 --expect <s0-s1,...> --psnr-min 40 --no-audio-ok
-3. a 1080p share copy for the user. High-res files may render alongside it, but they are delivered only after the
-   user approves the fix. Re-make every size that was already delivered (4K, and 6K/8K if they exist), with
+3. a 1080p share copy for the user (`python -I tools/share.py out/<name>_master_v<N+1>.mp4 out/<name>_v<N+1>_share.mp4`
+   for the picture; a film with sound gets its mix, subtitles and share copy from `tools/mixvo.py` or `tools/mixbed.py`,
+   as in Stage 3; the project's `TOOLS.md` "Stage 4 and after" has the options). High-res files may render alongside
+   it, but they are delivered only after the user approves the fix. Re-make every size that was already delivered (4K, and 6K/8K if they exist), with
    `--version v<N+1>`.
 4. If the user says not to wait for their approval, deliver once every check has passed. Send the share copy with
    the paths, say that the approval step was skipped at their request, and keep the previous version's files.
    Your own checks are never skipped.
+
+## Before you send (from the earlier stages)
+- When you send or name files, say which is which: the master is the full-quality film to keep and edit from; the
+  share copy is the same film compressed under 30 MiB, for review only.
+- A project made before this tool existed has no `tools/shotqa.py`: copy it from `<skill>/core/tools/`.
+- People frozen in the capture who may not appear: the check before every send projects them into every frame; a
+  contact sheet is not that check `[frozen-people]` (`lessons/walk.md` has the method).

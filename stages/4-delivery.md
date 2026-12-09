@@ -21,3 +21,10 @@ Gates (as in `SKILL.md`):
   (vidqa with those options, plus the pop check and a contact sheet; open the dip crops it lists.)
 - A FAIL is never delivered `[pixel-radius]` `[dips-not-mean]`.
 - Files over 30 MiB stay on disk. Give the user their full local paths.
+
+## Before you send (from the earlier stages)
+- When you send or name files, say which is which: the master is the full-quality film to keep and edit from; the
+  share copy is the same film compressed under 30 MiB, for review only.
+- A project made before this tool existed has no `tools/shotqa.py`: copy it from `<skill>/core/tools/`.
+- People frozen in the capture who may not appear: the check before every send projects them into every frame; a
+  contact sheet is not that check `[frozen-people]` (`lessons/walk.md` has the method).
