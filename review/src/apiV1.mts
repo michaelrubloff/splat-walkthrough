@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { applyEdit, EditConflictError, EditRefusedError, fileVersion } from "./filmEdit.mts";
 import type { EditOp, FilmFile } from "./filmEdit-types.ts";
-import { HistoryConflictError, type History } from "./history.mts";
+import { HistoryConflictError, outsideLabel, type History } from "./history.mts";
 import type { WindowState } from "./stateFile.mts";
 
 const filmFiles: FilmFile[] = ["src/blocking.ts", "src/gfxItems.ts", "src/scene.json"];
@@ -75,6 +75,9 @@ export async function handleApiV1(
     const { op, base } = body as { op: EditOp; base: Partial<Record<FilmFile, string>> };
     try {
       // No await between the write and the record: the history's race scheme depends on it.
+      // First file any change made outside the window (an agent's write the watcher has not reported yet) as its own
+      // step, so this edit's step never carries it and undoing the edit leaves it alone.
+      d.history().record(filmFiles, "outside", outsideLabel);
       const done = applyEdit(d.root, op, base);
       let step = null;
       let note: string | undefined;
@@ -94,13 +97,33 @@ export async function handleApiV1(
     }
   } else if (route === "/undo") {
     if (!only("POST")) return true;
+    const raw = await d.readBody(req, MAX_V1_BYTES);
+    if (!raw.ok) return d.sendJson(res, raw.status, { error: raw.error }), true;
+    let body: unknown;
     try {
-      d.sendJson(res, 200, { step: d.history().undo() });
+      body = raw.text.trim() ? JSON.parse(raw.text) : {};
+    } catch {
+      return d.sendJson(res, 400, { error: "The request body is not valid JSON." }), true;
+    }
+    const id = isObject(body) ? body.step : undefined;
+    if (typeof id !== "number" || !Number.isInteger(id) || id < 1) {
+      const how = 'Send the step id you are undoing as {"step": <id>}; read it from GET /api/v1/history.';
+      return d.sendJson(res, 400, { error: how }), true;
+    }
+    try {
+      const history = d.history();
+      const newest = history.lastStepId();
+      if (id > newest) {
+        // Already undone (a retry): never fall through to the step below it.
+        d.sendJson(res, 200, { step: null, note: `Step ${id} is already undone.` });
+      } else if (id < newest) {
+        d.sendJson(res, 409, { error: `Step ${id} is not the newest step. Read GET /api/v1/history and send the newest id.` });
+      } else {
+        d.sendJson(res, 200, { step: history.undo() });
+      }
     } catch (err) {
       if (err instanceof HistoryConflictError) d.sendJson(res, err.status, { error: d.oneLineError(err) });
-      else if (err instanceof Error && err.message === "nothing to undo") {
-        d.sendJson(res, 409, { error: "Nothing to undo: no change has been recorded yet." });
-      } else d.sendJson(res, 500, { error: d.oneLineError(err) });
+      else d.sendJson(res, 500, { error: d.oneLineError(err) });
     }
   } else if (route === "/history") {
     if (!only("GET")) return true;
