@@ -164,7 +164,7 @@ class RoadSurfaceTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, f"stderr:\n{result.stderr}\nstdout:\n{result.stdout}")
         return result
 
-    def test_floor_beneath_dense_table_and_seat(self):
+    def test_slab_excludes_table_and_floor_peak_beats_in_slab_seat(self):
         u, v = grid_points(-1, 4, -1.5, 1.5)
         floor_y = 0.012
         # Some floor is visible through the table, with a fully occluded patch in the middle.
@@ -183,6 +183,93 @@ class RoadSurfaceTests(unittest.TestCase):
             self.assertLessEqual(np.max(np.abs(np.array(data[key]) - floor_y)), 0.005, key)
         self.assertEqual(data["holes"], [])
         self.assertRegex(res.stdout, r"filled h:[1-9]\d*")
+
+    def check_unoccluded_floor(self, floor_y, layer_offset, mapped=False):
+        u, v = grid_points(-0.4, 1.4, -0.8, 0.8, spacing=0.06)
+        du, dv = grid_points(-0.4, 1.4, -0.8, 0.8, spacing=0.02)
+        floor = np.column_stack((u, np.full_like(u, floor_y), v))
+        dense = np.column_stack((du, np.full_like(du, floor_y + layer_offset), dv))
+        xyz = np.vstack((floor, dense))
+        write_ply(self.proj / "public/scene.ply", xyz, np.full_like(xyz, 0.4))
+        self.write_scene()
+        generated = self.proj / "src/generated"
+        if mapped:
+            generated.mkdir()
+            grid = {"x0": -1, "z0": -1, "res": 3, "nx": 1, "nz": 1, "h": [floor_y]}
+            (generated / "floor.json").write_text(json.dumps(grid), encoding="utf-8")
+
+        result = self.run_roadsurface("0,0", "1,0", "--pad", "0", "--half", "0.3", "--name", "layers")
+        data = json.loads((generated / "paint_layers.json").read_bytes())
+        for key in ("hMed", "hTop"):
+            self.assertLessEqual(np.max(abs(np.array(data[key]) - floor_y)), 0.005, key)
+        self.assertIn("filled h:0 ", result.stdout)
+
+    def test_unoccluded_floor_under_denser_in_slab_layer(self):
+        self.check_unoccluded_floor(0.012, 0.30)
+
+    def test_glossy_floor_above_denser_reflection_without_map(self):
+        self.check_unoccluded_floor(0.012, -0.20)
+
+    def test_glossy_floor_above_denser_reflection_with_raised_map(self):
+        # The reflection is nearer world zero, so only the local map identifies the floor.
+        self.check_unoccluded_floor(0.32, -0.20, mapped=True)
+
+    def test_slab_rejects_invalid_bounds(self):
+        self.write_scene()
+        for bounds, reason in (("0,0", "LO < HI"), ("1,0", "LO < HI"), ("0,1,2", "expects LO,HI"),
+                               ("nan,0.4", "finite")):
+            with self.subTest(bounds=bounds):
+                result = self.run_roadsurface("0,0", "1,0", "--name", "bad", "--slab", bounds, check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("--slab", result.stderr)
+                self.assertIn(reason, result.stderr)
+
+    def test_null_and_outside_floor_map_cells_use_zero(self):
+        u, v = grid_points(-0.4, 3, -0.45, 0.45)
+        # Floor and raised returns coexist, so the measured height reveals which datum was used.
+        levels = [np.column_stack((u, np.full_like(u, h), v)) for h in (0.01, 0.81)]
+        xyz = np.vstack(levels)
+        write_ply(self.proj / "public/scene.ply", xyz, np.full_like(xyz, 0.4))
+        self.write_scene()
+        generated = self.proj / "src/generated"
+        generated.mkdir()
+        grid = {"x0": 0.45, "z0": -0.5, "res": 1, "nx": 2, "nz": 1, "h": [0.8, None]}
+        (generated / "floor.json").write_text(json.dumps(grid), encoding="utf-8")
+        result = self.run_roadsurface("0,0", "2.6,0", "--pad", "0", "--half", "0.2", "--name", "fallback")
+        data = json.loads((generated / "paint_fallback.json").read_bytes())
+        for key in ("hMed", "hTop"):
+            for u, expected in ((0.1, 0.01), (0.9, 0.81), (2.0, 0.01)):
+                self.assertAlmostEqual(sample_scalar(data, key, u, 0), expected, delta=0.005)
+        self.assertIn("filled h:0 ", result.stdout)
+
+    def test_unmapped_grade_warns_about_filled_share_until_slab_is_widened(self):
+        u, v = grid_points(-0.4, 4.4, -0.6, 0.6)
+        xyz = np.column_stack((u, 0.24 * u, v))
+        write_ply(self.proj / "public/scene.ply", xyz, np.full_like(xyz, 0.4))
+        self.write_scene()
+        args = ("0,0", "4,0", "--pad", "0", "--half", "0.3", "--name", "grade")
+        result = self.run_roadsurface(*args)
+        self.assertRegex(result.stdout, r"WARNING: [\d.]+% of grid cells were filled.*--slab LO,HI")
+        widened = self.run_roadsurface(*args, "--slab", "-0.45,1.2")
+        self.assertNotIn("WARNING", widened.stdout)
+        data = json.loads((self.proj / "src/generated/paint_grade.json").read_bytes())
+        self.assertAlmostEqual(sample_scalar(data, "hTop", 4, 0), 0.96, delta=0.005)
+
+    def test_warns_at_either_slab_edge_relative_to_the_mapped_floor(self):
+        u, v = grid_points(-0.4, 1.4, -0.8, 0.8)
+        xyz = np.column_stack((u, np.full_like(u, 0.91), v))
+        write_ply(self.proj / "public/scene.ply", xyz, np.full_like(xyz, 0.4))
+        self.write_scene()
+        generated = self.proj / "src/generated"
+        generated.mkdir()
+        grid = {"x0": -1, "z0": -1, "res": 3, "nx": 1, "nz": 1, "h": [0.8]}
+        (generated / "floor.json").write_text(json.dumps(grid), encoding="utf-8")
+        for bounds in ("0.09,0.45", "-0.45,0.13"):
+            with self.subTest(bounds=bounds):
+                result = self.run_roadsurface("0,0", "1,0", "--pad", "0", "--half", "0.3",
+                                              "--name", "edge", "--slab", bounds)
+                self.assertIn("filled h:0 ", result.stdout)
+                self.assertRegex(result.stdout, r"WARNING: 100(?:\.0)?% of grid cells.*3 cm.*--slab LO,HI")
 
     def test_mapped_step_uses_world_cells_and_fills_at_the_local_level(self):
         # u points along world z, with two treads meeting at z=2.05.
