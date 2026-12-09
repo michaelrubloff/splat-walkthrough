@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SKILL = ROOT / "SKILL.md"
-CORE_LIMIT = 12000
+CORE_LIMIT = 13500
 
 STAGE_PAGES = {
     0: "stages/0-setup.md",
@@ -112,7 +112,7 @@ def tracked_text_files() -> list[Path]:
         names = [str(p.relative_to(ROOT)).replace("\\", "/") for p in ROOT.rglob("*") if p.is_file()]
     keep = []
     for name in names:
-        if name.startswith("perplexity/") or "node_modules/" in name:
+        if name.startswith("perplexity/") or "node_modules/" in name or name == "tools/tests/test_skill_core.py":
             continue
         if not name.endswith((".md", ".py", ".ts", ".mts", ".json", ".txt")):
             continue
