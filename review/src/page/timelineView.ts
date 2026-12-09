@@ -949,8 +949,8 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
             } else {
               ctx.fillStyle = pal.fill;
               ctx.fillRect(left, barY, bw, barH);
-              ctx.strokeStyle = pal.stroke;
-              ctx.lineWidth = 1;
+              ctx.strokeStyle = seg.check ? "#ff6b6b" : pal.stroke; // a failed check shows on the block
+              ctx.lineWidth = seg.check ? 2 : 1;
               ctx.strokeRect(left + 0.5, barY + 0.5, Math.max(0, bw - 1), Math.max(0, barH - 1));
 
               if (bw >= 24 && seg.label) {
@@ -1377,6 +1377,7 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
         if (req?.text) lines.push(`"${req.text}"`);
       }
       if (hitSeg.detail) lines.push(hitSeg.detail);
+      if (hitSeg.check) lines.push(`Check failed: ${hitSeg.check}`);
       const timeLine =
         Math.abs(hitSeg.t1 - hitSeg.t0) < 1e-4
           ? formatClock(hitSeg.t0, 2)

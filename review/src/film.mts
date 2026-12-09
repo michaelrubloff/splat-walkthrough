@@ -38,7 +38,7 @@ type Lean = {
 
 type TimelineToolStep = { t: number; foot: -1 | 1; x: number; z: number; y: number };
 type TimelineToolStop = { wp: number; arr: number; dep: number };
-type TimelineToolLook = { t: number; dur: number; target: string };
+type TimelineToolLook = { t: number; dur: number; target: string; angDeg?: number }; // dur: the turn the camera model makes (never shorter than the written dur)
 type TimelineToolPerFrame = {
   t: number;
   x: number;
@@ -78,7 +78,7 @@ type BlockingModule = {
   LENS_MODE?: unknown;
   PATH?: WP[];
   LEANS?: Lean[];
-  LOOKS?: { a?: unknown; o?: unknown }[];
+  LOOKS?: { a?: unknown; o?: unknown; dur?: unknown }[];
   EFFECTS?: { at?: unknown; back?: unknown }[];
   PORTAL_KEYS?: { ignite?: unknown; close?: unknown }[];
   BACKGROUND?: Background | null;
@@ -654,7 +654,19 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     stops: tl.stops,
     looks: tl.looks.map((l, k) => {
       const key = blocking.LOOKS?.[k];
-      return { t: l.t, dur: l.dur, target: l.target, ...(key ? { ref: { list: "LOOKS" as const, index: k }, anchor: tieOf(key) } : {}) };
+      // the model lengthens a turn to keep it under the film's turn speed: the block shows that length, and says so
+      const asked = typeof key?.dur === "number" ? key.dur : 0;
+      const detail =
+        l.dur > asked + 0.005
+          ? `turns ${Math.round(Math.abs(l.angDeg ?? 0))} deg in ${Math.round(l.dur * 100) / 100} s (written ${Math.round(asked * 100) / 100} s; the camera model keeps turns under the film's turn speed)`
+          : undefined;
+      return {
+        t: l.t,
+        dur: l.dur,
+        target: l.target,
+        ...(detail !== undefined && (l.angDeg ?? 0) !== 0 ? { detail } : {}),
+        ...(key ? { ref: { list: "LOOKS" as const, index: k }, anchor: tieOf(key) } : {}),
+      };
     }),
     leans,
     effects,
@@ -698,6 +710,7 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     }),
     graphicFx: gfxRaw.map((g) => (g.fx ?? []).map((c) => plainValues(c))),
     looks: (blocking.LOOKS ?? []).map((c) => plainValues(c)),
+    leans: (blocking.LEANS ?? []).map((c) => plainValues(c)),
     portals: (blocking.PORTAL_KEYS ?? []).map((c) => plainValues(c)),
     theme: typeof sceneTheme === "string" ? sceneTheme : null,
   };

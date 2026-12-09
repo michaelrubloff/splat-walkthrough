@@ -65,9 +65,14 @@ import {
   describeChange,
   fieldOps,
   fixWakeOps,
+  nextChain,
+  chainAfterFilm,
+  sameFilm,
+  planBase,
   runEdits,
   WAKE_QUESTION,
   type Field,
+  type OwnChain,
   type Inspector,
   type Versions,
 } from "./inspectorView.ts";
@@ -1711,6 +1716,7 @@ const agentBar: AgentBar = createAgentBar(elAgentBar, {
   onUndo: async (stepId) => {
     try {
       const res = await undoStep(stepId);
+      ownChain = null; // undo restores the exact bytes, so an old film's versions would match again
       await Promise.all([refreshHistoryFromServer(), refreshRequestsFromServer()]);
       return { ok: true, note: res.note };
     } catch (err) {
@@ -1895,6 +1901,20 @@ elStageWrap?.addEventListener("drop", (e) => {
 let filmVersions: Versions | null = null;
 let selectedBlock: Segment | null = null;
 
+/** A film file changed only in its bytes (a comment): the film is the same but its sourceVersions moved. Refresh just those. */
+const refreshFilmVersions = async (): Promise<void> => {
+  try {
+    const next = await fetchFilm();
+    // Only the same film may take the new versions: if an entry moved, the pending film swap brings them with it.
+    if (film && next.sourceVersions && sameFilm(film, next)) {
+      film.sourceVersions = next.sourceVersions; // in place: the view holds this object
+      ownChain = chainAfterFilm(ownChain, film);
+    }
+  } catch {
+    // the next edit answers 409 and reloads
+  }
+};
+
 const refreshVersions = async (): Promise<void> => {
   try {
     filmVersions = await fetchVersions();
@@ -1956,20 +1976,33 @@ const sendChangeToAgent = async (text: string, seg: Segment): Promise<void> => {
 };
 
 /** Sends ops to the film's files; reports what happened in the inspector. Returns whether they all landed. */
-const writeFilm = async (seg: Segment, ops: EditOp[], words: string): Promise<boolean> => {
+let ownChain: OwnChain = null;
+
+const writeFilm = async (seg: Segment, ops: EditOp[], words: string, chainable = false): Promise<boolean> => {
   if (ops.length === 0) {
     inspector.setStatus("Nothing to write for this change.", "note");
     return false;
   }
-  if (!filmVersions) await refreshVersions();
-  if (!filmVersions) {
+  // The ops were computed from the film on screen, so they are based on the versions that film was built from.
+  let planned = planBase(film, filmVersions, ownChain, chainable);
+  if (!planned.base) {
+    await refreshVersions();
+    planned = planBase(film, filmVersions, ownChain, chainable);
+  }
+  const base = planned.base;
+  if (!base) {
     inspector.setStatus("Could not read the film's version; try again.", "error");
     return false;
   }
-  const outcome = await runEdits(ops, filmVersions, applyFilmEdit);
+  const outcome = await runEdits(ops, base, applyFilmEdit);
   if (outcome.kind === "done") {
     filmVersions = outcome.versions;
-    inspector.setStatus("Saved. Undo is in the agent bar.", "ok");
+    ownChain = nextChain(ownChain, planned, outcome.versions, chainable);
+    if (typeof outcome.check === "string") {
+      inspector.setStatus(`Saved, but the portal check fails: ${outcome.check} Undo is in the agent bar.`, "error");
+    } else {
+      inspector.setStatus("Saved. Undo is in the agent bar.", "ok");
+    }
     void refreshHistoryFromServer();
     return true;
   }
@@ -2004,7 +2037,8 @@ const changeField = async (seg: Segment, field: Field, value: JsonValue): Promis
     return;
   }
   if (!film) return;
-  const ok = await writeFilm(seg, fieldOps(seg, field, value, film), words);
+  // a plain setting chains on the page's own versions; a field that retimes (a start or end) is a drag in effect
+  const ok = await writeFilm(seg, fieldOps(seg, field, value, film), words, !field.retime);
   // A refused edit leaves the file as it was: put the dragged value back.
   if (!ok && film && view) view.applyValues(film.track.fx?.items ?? []);
 };
@@ -2350,6 +2384,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
           filmChangedWhileReleased = true;
         }
         film = nextFilm;
+        ownChain = chainAfterFilm(ownChain, nextFilm);
         state.stale = { ...nextFilm.stale };
         renderView.setFilm(nextFilm);
         renderFlagsStrip();
@@ -2399,6 +2434,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     const prevSound = film.sound;
     const prevBackground = film.background;
     film = nextFilm;
+    ownChain = chainAfterFilm(ownChain, nextFilm);
     void library.refresh();
     state.stale = { ...nextFilm.stale };
     view.setFilm(switches?.setProject(nextFilm) ?? nextFilm);
@@ -2600,6 +2636,8 @@ const connectEvents = (): void => {
       void refreshRequestsFromServer();
     } else if (parsed.type === "requests") {
       void refreshRequestsFromServer();
+    } else if (parsed.type === "versions") {
+      void refreshFilmVersions();
     } else if (parsed.type === "history") {
       void refreshHistoryFromServer();
     } else if (parsed.type === "agent") {

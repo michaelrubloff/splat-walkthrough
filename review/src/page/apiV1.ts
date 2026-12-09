@@ -137,8 +137,16 @@ export const fetchVersions = (): Promise<Record<FilmFile, string>> =>
     "Could not load film versions",
   );
 
-export const applyFilmEdit = (
-  op: EditOp,
+/** The body of one edit: a single change is `op`, several are `ops` (one history step, all or nothing). */
+export const editBody = (
+  ops: EditOp[],
   base: Partial<Record<FilmFile, string>>,
-): Promise<{ versions: Record<FilmFile, string>; step: HistoryStep | null; note?: string }> =>
-  postJson("api/v1/edit", { op, base }, "Could not save edit");
+): { op: EditOp; base: Partial<Record<FilmFile, string>> } | { ops: EditOp[]; base: Partial<Record<FilmFile, string>> } =>
+  ops.length === 1 ? { op: ops[0], base } : { ops, base };
+
+/** One request for all of `ops`; `check` is the portal check's first failing line (null: it found nothing). */
+export const applyFilmEdit = (
+  ops: EditOp[],
+  base: Partial<Record<FilmFile, string>>,
+): Promise<{ versions: Record<FilmFile, string>; step: HistoryStep | null; note?: string; check?: string | null }> =>
+  postJson("api/v1/edit", editBody(ops, base), "Could not save edit");

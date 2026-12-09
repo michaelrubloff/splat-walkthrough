@@ -1,6 +1,7 @@
 import { createAgentLink, type AgentLinkOptions } from "./agentLink.mts";
 import { handleApiV1 } from "./apiV1.mts";
 import { loadDrafts } from "./drafts.mts";
+import { createPortalCheckStore } from "./portalCheck.mts";
 import { listRequests, reopen } from "./requests.mts";
 import { readLiveState, removeState, writeState, type WindowState } from "./stateFile.mts";
 import { spawn } from "node:child_process";
@@ -399,6 +400,7 @@ export const startServer = async (
 
   let film: FilmDoc | null = null;
   let filmJson: Buffer | null = null;
+  const portalCheck = createPortalCheckStore();
   let bundle: { hash: string; js: Uint8Array } | null = null;
   let error: string | null = null;
   let pageBuild: PageBuild | null = null;
@@ -511,6 +513,7 @@ export const startServer = async (
           link: agentLink,
           emit: broadcastEvent,
           pages: () => pageClients.size,
+          portalCheck,
         },
         req,
         res,
@@ -595,12 +598,13 @@ export const startServer = async (
         sendJson(res, 500, { error: error ?? "film is not available" });
         return;
       }
+      const body = portalCheck.overlay(filmJson); // a failed portal check rides on the portal's blocks
       res.writeHead(200, {
         "content-type": "application/json; charset=utf-8",
-        "content-length": String(filmJson.byteLength),
+        "content-length": String(body.byteLength),
         "cache-control": "no-store",
       });
-      res.end(filmJson);
+      res.end(body);
       return;
     }
 
@@ -1084,6 +1088,7 @@ export const startServer = async (
           const nextJson = readFileSync(resolve(root, "review", "out", "film.json"));
           film = JSON.parse(nextJson.toString("utf8")) as FilmDoc;
           filmJson = nextJson;
+          broadcastEvent(event); // the page refreshes its film's sourceVersions quietly
         } catch {
           // the next film event will bring it
         }

@@ -3,8 +3,12 @@ import assert from "node:assert/strict";
 import { buildFilm } from "../src/film.mts";
 import type { FilmDoc, Segment } from "../src/film-types.ts";
 import { libraryForFilm } from "../src/library.mts";
-import { fieldsFor, fieldOps, fixWakeOps, deleteOps, describeChange, runEdits, KNOWN_THEMES, type Field, type Versions } from "../src/page/inspectorView.ts";
-import { ApiV1Error } from "../src/page/apiV1.ts";
+import { fieldsFor, fieldOps, fixWakeOps, deleteOps, describeChange, runEdits, editBase, planBase, nextChain, chainAfterFilm, sameFilm, KNOWN_THEMES, type Field, type Versions } from "../src/page/inspectorView.ts";
+import { ApiV1Error, editBody } from "../src/page/apiV1.ts";
+import { retimeOps } from "../src/retime.ts";
+import { stopsFromFilm } from "../src/page/dropView.ts";
+
+const ms = (x: number): number => Math.round(x * 1000) / 1000;
 import type { EditOp } from "../src/filmEdit-types.ts";
 import type { Request } from "../src/requests.mts";
 import { directorFixture, removeTempProject } from "./helpers.mts";
@@ -130,7 +134,7 @@ test("fieldsFor: looks, portal clocks, and blocks that need nothing", TEST_TIMEO
     assert.ok(target?.options?.includes("frame"));
     assert.equal(byPath(fields, "dur")?.value, 1.2);
     assert.deepEqual(fieldsFor({ t0: 0, t1: 1, label: "stop 0" }, film, library), [], "a block with no entry has no fields");
-    assert.deepEqual(labels(fieldsFor(segments(film, "leans")[0], film, library)).length > 0, false, "a lean is retimed, not set");
+    assert.deepEqual(labels(fieldsFor(segments(film, "leans")[0], film, library)), ["start", "end"], "a lean has a start and an end");
   } finally {
     removeTempProject(dir);
   }
@@ -164,27 +168,50 @@ const v = (n: string): Versions => ({ "src/blocking.ts": n, "src/gfxItems.ts": n
 const ref = { list: "EFFECTS", index: 0 } as const;
 const setOp = (value: number): EditOp => ({ op: "set", ref, path: ["at"], value });
 
-test("runEdits: each op is sent against the versions the last answer gave", async () => {
-  const bases: string[] = [];
-  const out = await runEdits([setOp(1), setOp(2)], v("a"), async (_op, base) => {
-    bases.push(base["src/blocking.ts"]);
-    return { versions: v(bases.length === 1 ? "b" : "c"), step: { id: bases.length } };
+test("runEdits: all the ops go in one call against the versions the page holds", async () => {
+  const calls: { ops: EditOp[]; base: string }[] = [];
+  const out = await runEdits([setOp(1), setOp(2), setOp(3)], v("a"), async (ops, base) => {
+    calls.push({ ops, base: base["src/blocking.ts"] });
+    return { versions: v("b"), step: { id: 7 }, note: "n" };
   });
-  assert.deepEqual(bases, ["a", "b"]);
-  assert.deepEqual(out, { kind: "done", versions: v("c"), step: 2, notes: [] });
+  assert.equal(calls.length, 1, "one request, so one history step and no half-done write");
+  assert.equal(calls[0].ops.length, 3);
+  assert.equal(calls[0].base, "a");
+  assert.deepEqual(out, { kind: "done", versions: v("b"), step: 7, notes: ["n"] });
 });
 
-test("runEdits: a 409 says to reload; a 422 says it was refused and how many ops landed", async () => {
+test("runEdits: a 409 says to reload; a 422 says it was refused and nothing landed", async () => {
   const conflict = await runEdits([setOp(1)], v("a"), async () => { throw new ApiV1Error(409, "src/blocking.ts changed; reload the page and try again."); });
   assert.equal(conflict.kind, "conflict");
-  let n = 0;
   const refused = await runEdits([setOp(1), setOp(2)], v("a"), async () => {
-    if (n++ === 1) throw new ApiV1Error(422, "Cannot locate this property. Send it to the agent instead.");
-    return { versions: v("b"), step: null };
+    throw new ApiV1Error(422, "Cannot locate this property. Send it to the agent instead.");
   });
-  assert.deepEqual(refused, { kind: "refused", message: "Cannot locate this property. Send it to the agent instead.", done: 1 });
+  assert.deepEqual(refused, { kind: "refused", message: "Cannot locate this property. Send it to the agent instead." });
   const failed = await runEdits([setOp(1)], v("a"), async () => { throw new Error("offline"); });
   assert.deepEqual(failed, { kind: "failed", message: "offline" });
+});
+
+test("a move with a stored end is one ops request; a single op stays an op request", () => {
+  const g = { list: "GFX", index: 0, name: "Sign" } as const;
+  const seg: Segment = { t0: 2, t1: 6, label: "Sign", ref: g, anchor: null, endAnchor: null, endAt: 6 };
+  const ops = retimeOps(seg, [], "move", 3);
+  assert.equal(ops.length, 2, "t0 and until");
+  const body = editBody(ops, v("a"));
+  assert.deepEqual(body, { ops, base: v("a") });
+  assert.equal("op" in body, false, "exactly one of op and ops");
+  const one = editBody([setOp(1)], v("a")) as { op?: EditOp; ops?: EditOp[] };
+  assert.deepEqual(one, { op: setOp(1), base: v("a") });
+  const wake = fixWakeOps({ t0: 3, t1: 8, label: "Panel", ref: g, wake: true, endAt: 8 }, 5, "move");
+  assert.equal(wake.length, 3);
+  assert.equal(((editBody(wake, v("a")) as { ops: EditOp[] }).ops).length, 3, "the wake fix is one request too");
+});
+
+test("editBase: the film's own versions are the base; the page's versions fill what the film lacks", () => {
+  const film = { sourceVersions: { "src/blocking.ts": "film-b", "src/gfxItems.ts": "film-g" } } as unknown as FilmDoc;
+  assert.deepEqual(editBase(film, v("held")), { "src/blocking.ts": "film-b", "src/gfxItems.ts": "film-g", "src/scene.json": "held" });
+  assert.deepEqual(editBase({} as FilmDoc, v("held")), v("held"), "an older server's film has none");
+  assert.equal(editBase(film, null), null, "nothing to send when neither is known");
+  assert.deepEqual(editBase({ sourceVersions: v("f") } as unknown as FilmDoc, null), v("f"));
 });
 
 test("a wake graphic fixed to a time is an unset wake then a set t0; the words for the agent name the change", () => {
@@ -234,4 +261,142 @@ test("fieldsFor: a morph's radius and softness are live; its dur is not (portal 
   } finally {
     removeTempProject(dir);
   }
+});
+
+test("looks: start keeps its tie (only o changes), duration, and a target from the film's subjects or the path", TEST_TIMEOUT, async () => {
+  const dir = await directorFixture();
+  try {
+    const film = await buildFilm(dir);
+    const library = libraryForFilm(film).entries;
+    const look = segments(film, "looks").find((s) => s.ref?.list === "LOOKS" && s.ref.index === 1)!;
+    const fields = fieldsFor(look, film, library);
+    const start = byPath(fields, "start");
+    assert.equal(start?.label, "start");
+    assert.equal(start?.value, Math.round(look.t0 * 1000) / 1000);
+    const target = byPath(fields, "target")!;
+    assert.deepEqual(target.options, [...film.subjects.map((s) => s.name), "path", "pathLow"], "no target that needs measuring the scan");
+    assert.ok(!target.options!.includes("window"), "an unknown name is not offered");
+    // the glance is tied to the departure of stop 0 with an offset of 0.3: moving it 0.5 s later changes only o
+    const ops = fieldOps(look, start!, (start!.value as number) + 0.5, film);
+    assert.deepEqual(ops, [{ op: "set", ref: look.ref!, path: ["o"], value: ms((start!.value as number) + 0.5 - stopsFromFilm(film)[0].dep) }]);
+    assert.equal(ops.length, 1, "nothing but the offset: the tie is kept");
+    // a target the film already uses stays in the list even when it is not a subject
+    const odd = { ...film, values: { ...film.values!, looks: film.values!.looks.map((l, i) => (i === 1 ? { ...l, target: "ahead" } : l)) } };
+    assert.ok(byPath(fieldsFor(look, odd, library), "target")!.options!.includes("ahead"));
+  } finally {
+    removeTempProject(dir);
+  }
+});
+
+test("leans: start and end; the end is the hold, the start keeps its tie", TEST_TIMEOUT, async () => {
+  const dir = await directorFixture();
+  try {
+    const film = await buildFilm(dir);
+    const library = libraryForFilm(film).entries;
+    const lean = segments(film, "leans")[0];
+    const fields = fieldsFor(lean, film, library);
+    assert.deepEqual(labels(fields), ["start", "end"]);
+    const [start, end] = fields;
+    assert.equal(end.value, Math.round(lean.t1 * 1000) / 1000);
+    assert.deepEqual(fieldOps(lean, start, (start.value as number) + 0.25, film), [{ op: "set", ref: lean.ref!, path: ["o"], value: ms((start.value as number) + 0.25 - stopsFromFilm(film)[2].arr) }]);
+    // inDur 0.5, hold 0.3, outDur 0.5: ending 1 s later holds about 1.3 s
+    assert.deepEqual(fieldOps(lean, end, (end.value as number) + 1, film), [{ op: "set", ref: lean.ref!, path: ["hold"], value: ms((end.value as number) + 1 - lean.t0 - 1) }]);
+    assert.deepEqual(fieldOps(lean, end, lean.t0 + 0.2, film), [], "an end before the lean has come in and out cannot be written");
+  } finally {
+    removeTempProject(dir);
+  }
+});
+
+test("portal clocks: ignite and close keep their ties; the opening and shutting durations are plain numbers", TEST_TIMEOUT, async () => {
+  const dir = await directorFixture();
+  try {
+    const film = await buildFilm(dir);
+    const library = libraryForFilm(film).entries;
+    const ring = segments(film, "portals").find((s) => s.label === "ring opens")!;
+    const open = segments(film, "portals").find((s) => s.label === "open")!;
+    for (const seg of [ring, open]) {
+      const fields = fieldsFor(seg, film, library);
+      assert.deepEqual(labels(fields), ["ignite", "close", "openS", "closeS"]);
+    }
+    const fields = fieldsFor(ring, film, library);
+    const ignite = byPath(fields, "ignite")!;
+    const close = byPath(fields, "close")!;
+    assert.equal(ignite.value, Math.round(ring.t0 * 1000) / 1000);
+    const stops = stopsFromFilm(film);
+    assert.deepEqual(fieldOps(ring, ignite, (ignite.value as number) + 0.5, film), [{ op: "set", ref: ring.ref!, path: ["ignite", "o"], value: ms((ignite.value as number) + 0.5 - stops[0].dep) }]);
+    assert.deepEqual(fieldOps(ring, close, (close.value as number) + 1, film), [{ op: "set", ref: ring.ref!, path: ["close", "o"], value: ms((close.value as number) + 1 - stops[1].dep) }]);
+    assert.deepEqual(fieldOps(ring, byPath(fields, "openS")!, 2, film), [{ op: "set", ref: ring.ref!, path: ["openS"], value: 2 }]);
+    assert.equal(byPath(fields, "closeS")!.value, 1);
+  } finally {
+    removeTempProject(dir);
+  }
+});
+
+test("a look block runs for the turn the camera model makes, and says when that is longer than what was written", TEST_TIMEOUT, async () => {
+  const dir = await directorFixture();
+  try {
+    const film = await buildFilm(dir);
+    const looks = segments(film, "looks");
+    const glance = looks.find((s) => s.ref?.list === "LOOKS" && s.ref.index === 1)!;
+    assert.ok(glance.t1 - glance.t0 > Number(film.values!.looks[1].dur) + 0.5, "the 30 deg/s cap lengthens the written 1.2 s");
+    assert.match(glance.detail ?? "", /turns \d+ deg in [\d.]+ s \(written 1\.2 s/);
+    assert.equal(looks.find((s) => s.ref?.list === "LOOKS" && s.ref.index === 0)!.detail, undefined, "an unchanged look says nothing");
+  } finally {
+    removeTempProject(dir);
+  }
+});
+
+test("quick successive value edits chain on the page's own versions; a delete or a retime does not", () => {
+  const film = { sourceVersions: v("f0") } as unknown as FilmDoc;
+  // first value edit: strict base, the film's own versions
+  const p1 = planBase(film, v("f0"), null, true);
+  assert.deepEqual(p1, { base: v("f0"), chained: false });
+  const c1 = nextChain(null, p1, v("w1"), true);
+  assert.deepEqual(c1, { from: v("f0"), writes: [v("w1")] });
+  // second, before the film was rebuilt: the film is still at f0, so the base is the page's own latest write
+  const p2 = planBase(film, v("w1"), c1, true);
+  assert.deepEqual(p2, { base: v("w1"), chained: true });
+  const c2 = nextChain(c1, p2, v("w2"), true);
+  assert.deepEqual(c2, { from: v("f0"), writes: [v("w1"), v("w2")] }, "from stays the first base");
+  assert.deepEqual(planBase(film, v("w2"), c2, true).base, v("w2"), "a third chains too");
+  // a delete (or any retime-derived edit) is never chained: strict base, and it ends the chain
+  const pd = planBase(film, v("w2"), c2, false);
+  assert.deepEqual(pd, { base: v("f0"), chained: false });
+  assert.equal(nextChain(c2, pd, v("w3"), false), null);
+  assert.deepEqual(planBase(film, v("w3"), null, true).base, v("f0"), "after it the next value edit is strict again");
+  // an outside change reached the film: no chain, the strict base (the server will say 409 if it is behind)
+  const moved = { sourceVersions: v("outside") } as unknown as FilmDoc;
+  assert.deepEqual(planBase(moved, v("w2"), c2, true), { base: v("outside"), chained: false });
+  // the rebuilt film already carries the page's own latest versions: that is just the strict base
+  assert.deepEqual(planBase({ sourceVersions: v("w2") } as unknown as FilmDoc, v("w2"), c2, true).base, v("w2"), "the same base either way");
+});
+
+test("the chain ends when a film that is not part of it arrives, and after an undo, so an undone film is never chained onto", () => {
+  const film = (n: string) => ({ sourceVersions: v(n) }) as unknown as FilmDoc;
+  const c1 = nextChain(null, planBase(film("f0"), v("f0"), null, true), v("w1"), true);
+  assert.deepEqual(chainAfterFilm(c1, film("w1")), c1, "the page's own write rebuilt: still the same chain");
+  assert.equal(chainAfterFilm(c1, film("outside")), null, "an unknown film clears it");
+  assert.equal(chainAfterFilm(c1, {} as FilmDoc), null, "a film that names no versions clears it");
+  // undo: the page clears the chain, so an edit on the film that is back at f0 is strict (the bytes, hence the versions, are f0 again)
+  assert.deepEqual(planBase(film("f0"), v("f0"), null, true), { base: v("f0"), chained: false });
+  assert.equal(chainAfterFilm(null, film("f0")), null);
+});
+
+test("three quick value edits: a film built from the middle write still chains on the latest", () => {
+  const film = (n: string) => ({ sourceVersions: v(n) }) as unknown as FilmDoc;
+  let chain = nextChain(null, planBase(film("f0"), v("f0"), null, true), v("w1"), true);
+  const p2 = planBase(film("f0"), v("w1"), chain, true);
+  chain = nextChain(chain, p2, v("w2"), true);
+  const p3 = planBase(film("w1"), v("w2"), chain, true);
+  assert.deepEqual(p3, { base: v("w2"), chained: true }, "the film at w1 is one of the page's own writes");
+  assert.equal(chainAfterFilm(chain, film("w1")) !== null, true);
+  assert.deepEqual(planBase(film("elsewhere"), v("w2"), chain, true).chained, false);
+});
+
+test("sameFilm: only the same film (apart from sourceVersions and a check) may take another's versions", () => {
+  const a = { track: { n: 1 }, sourceVersions: v("a"), timeline: { rows: [{ segments: [{ label: "x" }] }] } };
+  const b = { track: { n: 1 }, sourceVersions: v("b"), timeline: { rows: [{ segments: [{ label: "x", check: "portal 0: ..." }] }] } };
+  assert.equal(sameFilm(a as unknown as FilmDoc, b as unknown as FilmDoc), true);
+  const shifted = { ...b, timeline: { rows: [{ segments: [{ label: "y" }] }] } };
+  assert.equal(sameFilm(a as unknown as FilmDoc, shifted as unknown as FilmDoc), false, "an entry moved: wait for the film swap");
 });
