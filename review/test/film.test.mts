@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import type { FilmDoc } from "../src/film-types.ts";
@@ -52,6 +52,54 @@ const cleanupDir = (dir: string): void => {
     console.warn(`warning: failed to remove temp dir ${dir}: ${err instanceof Error ? err.message : String(err)}`);
   }
 };
+
+test("export switches perFrame.place at the end of a morph without a disc crossing", TEST_TIMEOUT, () => {
+  const dir = tempProject(RADIX_FIXTURE, { name: "film-morph" });
+  try {
+    cpSync(resolve(import.meta.dirname, "../../core/src"), join(dir, "src"), { recursive: true });
+    const path = join(dir, "src/scene.json");
+    const first = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, JSON.stringify({ ...first, places: [{ ...first, file: "second.ply" }],
+      portals: [{ from: 0, to: 1, morphOnly: true, radius: 1, center: 1, entry: { at: [80, 0], face: [1, 0] },
+        exit: { at: [2, 3], see: [0, 1] } }] }));
+    const blocking = join(dir, "src/blocking.ts");
+    writeFileSync(blocking, readFileSync(blocking, "utf8") +
+      '\nEFFECTS.push({ kind: "morph", mask: "radial", at: 1, dur: 2, from: [0, 0, 1], to: 1, via: 0 });\n');
+    const doc = exportFilm(dir);
+    const mapped = doc.track.film!.places[1].matrix;
+    // The target's [2, 1, 3] exit is the source's [80, 1, 0] entry in the shared world.
+    const exit = [0, 1, 2].map(i => 2 * mapped[i] + mapped[4+i] + 3 * mapped[8+i] + mapped[12+i]);
+    assert.ok(exit.every((n, i) => Math.abs(n - [80, 1, 0][i]) < 1e-8));
+    assert.ok(doc.track.frames.at(-1)!.film!.t > 3);
+    for (const [i, frame] of doc.track.frames.entries()) {
+      assert.equal(doc.perFrame[i].place, Number(frame.film!.t >= 3));
+      assert.equal(frame.film!.morph, frame.film!.t >= 1 && frame.film!.t < 3 ? 0 : undefined);
+    }
+    ensureTempNodeModules(dir);
+    cpSync(resolve(import.meta.dirname, "../../core/scripts/portalcheck.mts"), join(dir, "scripts/portalcheck.mts"));
+    const check = spawnSync(process.execPath, ["scripts/portalcheck.mts"], { cwd: dir, encoding: "utf8", timeout: 10_000 });
+    assert.equal(check.status, 0, check.stdout + check.stderr);
+  } finally { cleanupTempProject(dir); }
+});
+
+test("a walk and a glide without a morph retain every original camera frame", TEST_TIMEOUT, () => {
+  const dir = tempProject(RADIX_FIXTURE, { name: "film-morph-idle" });
+  try {
+    const motion = join(dir, "src/motion.ts");
+    const blocking = join(dir, "src/blocking.ts");
+    const walk = readFileSync(blocking, "utf8");
+    for (const move of ["walk", "glide"]) {
+      writeFileSync(blocking, walk.replace(/(export const MOVE\b[^=]*=\s*)"walk"/, `$1"${move}"`));
+      cpSync(join(RADIX_FIXTURE, "src/motion.ts"), motion);
+      const before = exportFilm(dir);
+      assert.equal(before.move, move);
+      cpSync(resolve(import.meta.dirname, "../../core/src/motion.ts"), motion);
+      const after = exportFilm(dir);
+      assert.deepEqual(after.track.frames, before.track.frames);
+      assert.deepEqual(after.steps, before.steps);
+    }
+  } finally { cleanupTempProject(dir); }
+});
 
 test("export writes a film whose track equals the project's own export-track output", TEST_TIMEOUT, () => {
   const tmp = mkdtempSync(join(tmpdir(), "review-film-track-"));

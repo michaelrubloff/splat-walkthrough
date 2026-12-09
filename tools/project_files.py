@@ -11,7 +11,7 @@ SCRIPTS = {".py", ".ps1"}
 TREES = (
     ("src", None, {"generated"}),
     ("scripts", None, set()),
-    ("tools", SCRIPTS | {".json"}, {"out", "__pycache__"}),
+    ("tools", SCRIPTS | {".json"}, {"out", "__pycache__", "morphlab-parity", "morphlab-stills"}),
     ("vendor", None, set()),
 )
 STALE_TOOLS = {"tools/youtube.ps1", "tools/finish.ps1"}

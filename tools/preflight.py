@@ -514,34 +514,52 @@ def check_places(root, use_node, engine="remotion"):
         report("FAIL", "[portal-through]", "portalcheck.mts stopped: " + (r.stderr.strip().splitlines() or ["?"])[-1])
 
 
-def has_fx(root):
-    """True if src/blocking.ts exports a non-empty EFFECTS list (or a non-literal expression)."""
-    if not (root / "src" / "fxState.ts").exists():
-        return False
-    b = read(root / "src" / "blocking.ts")
-    m = re.search(r"^export const EFFECTS\b", b, re.M)
+def effect_expression(root):
+    b = re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", "", read(root / "src" / "blocking.ts"))
+    m = re.search(r"^export const EFFECTS\b[^=]*=\s*", b, re.M)
     if not m:
-        return False
-    # the list's own text: from the "[" after its "=" to the matching "]", with comments left out (the starter's
-    # example lines are comments)
-    code = re.sub(r"//[^\n]*", "", b[m.end():])
-    start = code.find("[", code.find("="))
-    depth, end = 0, -1
-    for k in range(max(start, 0), len(code)):
+        return ""
+    code = b[m.end():]
+    if not code.startswith("["):
+        return code.split(";", 1)[0].strip()
+    depth = 0
+    for k in range(len(code)):
         if code[k] == "[":
             depth += 1
         elif code[k] == "]":
             depth -= 1
             if depth == 0:
-                end = k
-                break
-    # an empty list is a film with no effects. Anything else counts as effects, written out or not: a list built
-    # from named cues ([SNOW], [...NIGHT]) or an assignment with no brackets (= ALL)
-    return not (0 <= start < end and not code[start + 1:end].strip())
+                return code[1:k].strip()
+    return code
+
+
+def has_fx(root):
+    return (root / "src" / "fxState.ts").exists() and bool(effect_expression(root))
+
+
+def needs_radix_fx(root, use_node):
+    expression = effect_expression(root)
+    if not expression:
+        return False
+    if use_node:
+        # Read the actual cues as well as literal lists (authors can import, spread or compose them).
+        query = """import { EFFECTS } from './src/blocking.ts';
+            process.exit(EFFECTS.some(it => ['pattern','morph'].includes(it.kind)) ? 42 : 0)"""
+        try:
+            result = subprocess.run(["node", "--input-type=module", "-e", query], cwd=root,
+                                    capture_output=True, timeout=30)
+            if result.returncode in (0, 42):
+                return result.returncode == 42
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return bool(re.search(r"""\bkind\s*:\s*["'](?:pattern|morph)["']""", expression))
 
 
 def check_fx(root, use_node, engine="remotion"):
     """Effects (src/blocking.ts EFFECTS, src/fxMath.ts): the cues against the walk, the metering pass, the engine."""
+    if (engine == "playcanvas" or not is_radix_project(root)) and needs_radix_fx(root, use_node):
+        report("FAIL", "[fx]", "pattern and morph effects need the Radix engine")
+        return
     if not (root / "src" / "fxState.ts").exists():
         return  # a project made before effects: nothing to check
     b = read(root / "src" / "blocking.ts")

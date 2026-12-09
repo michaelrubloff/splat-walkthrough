@@ -122,6 +122,8 @@ You don't need special words. Describe what you want to see and hear, at the sta
 - **Effects and graphics.** Day turning to night, snow, a place dissolving to dust, signs and posters placed inside
   the scan, or a portal from one scan into another. These are newer and have more limits; the sections below say
   which engine does what.
+  Radix projects also include 66 pattern IDs for one scan and 70 morph masks for moving between two scans.
+  Browse them by family in the review Library and copy an example into the film. [Effects guide](guide-effects.md)
 
 **Sample scan**
 
@@ -425,6 +427,8 @@ large workstation card; measure on yours.
 ## License
 
 [Apache License 2.0](LICENSE). You may use this, change it and build on it, for commercial work too.
+
+The pattern and morph shaders are ported from Morph Lab by VibrantNebula (MIT). [Original project](https://github.com/VibrantNebula/3DGS_Morphlab)
 
 If you pass it on, whole or in part, changed or not, or inside something else, the license asks you to keep the
 `LICENSE` and `NOTICE` files with it and to say which files you changed.

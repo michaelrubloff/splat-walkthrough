@@ -15,6 +15,8 @@ none of this and renders exactly as it always did.
 | `snow` | flakes fall round the lens and snow settles on what faces up, with a cold haze | how long it takes to settle |
 | `unroll` | beyond a front that runs away along an axis, the place is wrung round it and thinned to nothing | a point on the axis, a direction, a speed |
 | `ripple` | rings of waves run out across the floor; floor, walls and ceiling rise and fall, then settle | a point on the floor, a speed, a height, a wavelength, a life |
+| `pattern` | bends, folds or recolors one scan around a point | a displacement `mode`, `at` and `from` |
+| `morph` | reveals a second place through a moving mask and continues the walk there | a `mask`, `at`, `dur`, `from`, destination `to` and connecting portal `via` |
 
 - **Write them** in `src/blocking.ts` `EFFECTS`, once the walk is blocked (Stage 2). Each has a `kind`, when it
   starts (`at`: seconds, or keyed to the walk like a gaze key), points as `[u, v, y]` in a place's room frame (y
@@ -47,8 +49,25 @@ none of this and renders exactly as it always did.
 - **People.** An effect that thins or moves what stands in front (dissolve, scan, unroll) shows what was hidden
   behind it. People frozen in a capture are checked by projection into every frame, never by "hidden behind a
   column" (`[frozen-people]`).
-- **PlayCanvas** draws all six effect kinds in a one-place film (with or without a sky file) using `--dof splat` or
+- **PlayCanvas** draws the six kinds from `dissolve` through `ripple` in a one-place film (with or without a sky file) using `--dof splat` or
   `--dof off`, with `tools/pc_render.py --mode meter --res meter --debug-opts noFx=true` for metering (`[pc-fx]`).
   Proved on one street scan at 1080p and 4K (6K/8K effects and whole-walk effects renders are untested). Preflight and
   the page refuse effects in a multi-place or portal film, effects combined with graphics inside the scan, `--dof post`,
   and sizes above 7680x4320: use `remotion` or `hyperframes` for those.
+
+## Choosing a pattern or morph
+
+In the review window, open **Library → Effects → Pattern** or **Morph**. Expand a family such as `girih` or
+`domain-warp`, or search by family, display name or ID. Select a mode to copy its example into `EFFECTS`
+in `src/blocking.ts`. The ID beside each name is the exact value for `mode` or `mask`.
+Both kinds require a Radix project running Remotion or HyperFrames.
+
+A pattern ramps up over `ramp` seconds (default 4). Add `back` to ramp down over the same interval.
+Use `from: [u, v, y]` for its center and `settings` for overrides such as `frequency`, `displacementMeters`
+and `colorIntensity`. The Library includes the upstream `off` and `screenKaleidoscope` IDs. Both leave
+the splats in place. The 2D kaleidoscope would require a screen pass. `volumetricKaleidoscope` repeats the scan in 3D.
+
+A morph starts in `place` (default 0). `via` is the zero-based index of the pair joining that place to `to`
+in `src/scene.json`. The pair aligns the scans and naming it suppresses its ring throughout the film.
+The mask grows from `from` over `dur` seconds. Its default radius is 1000 m and its softness is 0.5 m.
+Choose `clean`, `fire` or `plasma` for the edge. The default is `clean`. At the end the walk continues in `to`.

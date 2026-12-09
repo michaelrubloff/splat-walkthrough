@@ -1,5 +1,5 @@
 // These shapes exist so the type check passes; they are not the project's real files.
-// Project-generated JSON modules imported by core/src/room.ts and core/src/places.ts
+// Project-generated JSON modules imported by core/src/room.ts, core/src/places.ts and core/src/motion.ts
 // live inside each project folder, not in core/src/.
 declare module "*/scene.json" {
   const scene: {
@@ -21,4 +21,9 @@ declare module "*/generated/floor.json" {
 declare module "*/generated/floors.json" {
   const floors: unknown[];
   export default floors;
+}
+
+declare module "*/generated/afdepth.json" {
+  const af: { fps: number; frames: number; checksum: number; depth: number[] };
+  export default af;
 }

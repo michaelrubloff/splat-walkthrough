@@ -20,6 +20,9 @@ export function fxScope(
   const reject = (reason: string): never => {
     throw new Error(`[pc-fx] ${reason}`);
   };
+  if (fx.items.some(it => it.kind === "pattern" || it.kind === "morph")) {
+    reject("pattern and morph effects need the Radix engine");
+  }
   if (film && (film.portals.length > 0 || film.places.length > 1)) {
     reject("effects in a multi-place or portal film are outside the supported scope");
   }

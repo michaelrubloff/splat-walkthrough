@@ -332,7 +332,9 @@ Before any work on places or portals, read `guide-portals.md`: what changes at e
 
 ## Effects: a place turned into something else
 For part of a walk a place can dissolve to dust, show as bare points, fall to night, take snow, build itself ahead
-of the walker, or move like water (`dissolve`, `scan`, `night`, `snow`, `unroll`, `ripple`). A film with no effects
+of the walker, or move like water (`dissolve`, `scan`, `night`, `snow`, `unroll`, `ripple`). On Radix,
+`pattern` displaces one scan and `morph` reveals the place across a portal pair. Find a mode by family in the
+review Library and copy its example into `EFFECTS`. A film with no effects
 needs none of it. Before any work on effects, read `guide-effects.md`: how to write, check, light and meter them.
 
 ## Graphics inside the scan (experimental; all three engines)

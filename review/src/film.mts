@@ -443,6 +443,7 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     typeof portalState.crossTime === "function"
   ) {
     for (let i = 0; i < portalState.FILM.portals.length; i++) {
+      if (portalState.FILM.portals[i].morphOnly) continue;
       const c = portalState.clockOf(i);
       const ct = portalState.crossTime(i);
       portals.push({
