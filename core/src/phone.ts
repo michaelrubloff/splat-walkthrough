@@ -39,6 +39,7 @@ export type EngineOptions = {
 type LayerEntry = { place: number; visible: boolean; object: AnySplatObject };
 type StoredEntry = LayerEntry & {
   file: number; data: ArrayData; arrays: GpuArrays; matrix: THREE.Matrix4; leaves?: Uint32Array;
+  captured?: AnySplatObject; // Original reader even when the film swaps in an active modifier.
 };
 export type PlaceObject =
   | (StoredEntry & { kind: "capture" })
@@ -106,6 +107,7 @@ export type Engine = {
   renderer: THREE.WebGPURenderer; gpu: GpuInfo; scene: THREE.Scene; refCam: THREE.PerspectiveCamera;
   rtRef: THREE.RenderTarget; rtA: THREE.RenderTarget; cam: PhoneCam; clear: number; noDof: boolean;
   layers: PlaceObject[][]; film?: FilmDef; splats: SplatRenderer;
+  probeTargets?: Set<THREE.CubeRenderTarget>;
   fit?: FitLayer;
   passA: ReturnType<typeof createSensorPass>; passB: ReturnType<typeof createIspPass>;
   dof: ReturnType<typeof makeDof>; bgSky?: Sky; skyDay?: Sky; skyQuad?: ReturnType<typeof createSkyQuad>;
@@ -263,7 +265,7 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
         } else {
           object = SplatCollection.arrays(arrays, { matrixWorld: matrix });
         }
-        layer.push({ place, file, kind: file === 0 ? "capture" : "sky", visible: true, data, arrays, matrix, object, leaves });
+        layer.push({ place, file, kind: file === 0 ? "capture" : "sky", visible: true, data, arrays, matrix, object, leaves, captured: object });
       }
       layers.push(layer);
     }
@@ -359,7 +361,8 @@ const finish = (e: Engine) => {
 // compared fragment depth to hit depth with a small bias on either side. Its vertex shader
 // supplied NDC. Radix tests the segment to the final splat center, so a footprint crossing
 // the rim is kept or dropped as a whole. A near-side foreground splat can cover the opening.
-async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = e.skyDay ?? e.bgSky, fs?: FilmState, fit?: FitLayer) {
+async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = e.skyDay ?? e.bgSky, fs?: FilmState, fit?: FitLayer,
+  rawCapture = false) {
   const portals = e.portals;
   const passes: PortalPass[] = portals && fs ? portalPasses(e.film!, fs) : [{ place, cut: "none" }];
   camera.updateWorldMatrix(true, false);
@@ -380,7 +383,9 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
       if (!layer) throw new Error(`no capture for place ${pass.place}`);
       let objects: AnySplatObject[];
       const effect = fs?.morph, fx = e.effects;
-      if (pass.blendPlace !== undefined && effect !== undefined && fx) {
+      if (rawCapture) {
+        objects = layer.flatMap(entry => entry.kind === "effect" ? [] : [entry.captured ?? entry.object]);
+      } else if (pass.blendPlace !== undefined && effect !== undefined && fx) {
         const target = e.layers[pass.blendPlace];
         if (!target) throw new Error(`no capture for morph target place ${pass.blendPlace}`);
         objects = layer.concat(target).filter(o => o.visible).map(o => fx.morphObject(effect, o));
@@ -426,21 +431,42 @@ function drawInOrder(e: Engine, draw: () => Promise<void>): Promise<void> {
   return next;
 }
 
-export const drawPlace = (e: Engine, camera: THREE.Camera, place = 0) => {
-  const target = e.renderer.getRenderTarget();
-  const face = e.renderer.getActiveCubeFace();
-  const mip = e.renderer.getActiveMipmapLevel();
+export const drawPlace = (e: Engine, camera: THREE.Camera, place = 0, probe?: { target: THREE.CubeRenderTarget; face: number }) => {
+  const r = e.renderer;
+  const target = probe?.target ?? r.getRenderTarget();
+  const face = probe?.face ?? r.getActiveCubeFace();
+  const mip = probe ? 0 : r.getActiveMipmapLevel();
   return drawInOrder(e, async () => {
-    e.renderer.setRenderTarget(target, face, mip);
-    e.dof.apertureTan.value = 0;
-    // The survey draws straight to the caller's target with the original raw-color projection.
-    if (e.fit) e.splats.method = phoneProjection.name;
+    const prevTarget = r.getRenderTarget(), prevFace = r.getActiveCubeFace(), prevMip = r.getActiveMipmapLevel();
+    const aperture = e.dof.apertureTan.value;
+    const mrt = probe && r.getMRT();
+    const state = probe && { camera: camera.layers.mask, splats: e.splats.layers.mask,
+      clear: r.getClearColor(new THREE.Color()), alpha: r.getClearAlpha() };
     try {
-      await drawSplats(e, camera, place);
+      if (probe) {
+        // The probe camera sees only the splat renderer. Existing pieces can keep animating.
+        const probeLayer = 4;
+        camera.layers.set(probeLayer);
+        e.splats.layers.enable(probeLayer);
+        r.setMRT(null);
+      }
+      r.setRenderTarget(target, face, mip);
+      e.dof.apertureTan.value = 0;
+      // The survey draws straight to the caller's target with the original raw-color projection.
+      if (e.fit) e.splats.method = phoneProjection.name;
+      await drawSplats(e, camera, place, undefined, undefined, undefined, !!probe);
+      await finish(e);
     } finally {
       if (e.fit) e.splats.method = fitName;
+      if (state) {
+        camera.layers.mask = state.camera;
+        e.splats.layers.mask = state.splats;
+        r.setClearColor(state.clear, state.alpha);
+        e.dof.apertureTan.value = aperture;
+        r.setMRT(mrt ?? null);
+        r.setRenderTarget(prevTarget, prevFace, prevMip);
+      }
     }
-    await finish(e);
   });
 };
 
@@ -503,6 +529,8 @@ export const disposeEngine = (e: Engine) => {
     enginePromise = undefined;
   }
   const dispose = () => {
+    for (const target of e.probeTargets ?? []) target.dispose();
+    e.probeTargets?.clear();
     e.skyQuad?.dispose();
     e.splats.collection = SplatCollection.EMPTY;
     e.layers.length = 0;

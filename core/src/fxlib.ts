@@ -2,7 +2,7 @@
 // to a frame selects the same objects and uniforms as rendering it in sequence.
 import { Color, Matrix4, Quaternion, Vector3 } from "three/webgpu";
 import { GpuSplats, SplatGenerator, TSL, type AnySplatObject, type SplatGeneratorContext, type SplatModifier, type TslNode } from "@sparkjsdev/radix";
-import { FX_ON_SKY, fxDefGlows, fxMovesCapture, fxSkyAt, fxUnitColor } from "./fxMath.ts";
+import { FX_ON_SKY, fxDefGlows, fxMovesCapture, fxSkyAt, fxUnitColor, sceneLightAt, type SceneLight } from "./fxMath.ts";
 import {
   fxDissolveSplat, fxNightSplat, fxNightStarSplat, fxQuatMul, fxRippleSplat, fxScanSplat,
   fxSnowFlakeSplat, fxSnowSettleSplat, fxUnrollSplat, type FxFields,
@@ -97,6 +97,7 @@ export function createWorldModifier(items: FxItem[], glowKey: number, clock: Tsl
 export type Fx = {
   extras: Extract<PlaceObject, { kind: "effect" }>[];
   install(layers: PlaceObject[][]): void;
+  bindLight(setLight: (light: SceneLight) => void): void;
   update(t: number, lens: Vector3): void;
   morphObject(index: number, entry: PlaceObject): AnySplatObject;
   sky(t: number): { top: Color; low: Color } | null;
@@ -186,6 +187,11 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet): Fx {
 
   return {
     extras, glows: fxDefGlows(def),
+    bindLight(setLight) {
+      const draw = (t: number) => setLight(sceneLightAt(def, t));
+      draw(clock.value);
+      draws.push(draw);
+    },
     morphObject(index, entry) {
       const morph = morphs.get(index);
       if (!morph) throw new Error(`film frame names missing morph EFFECTS[${index}]`);

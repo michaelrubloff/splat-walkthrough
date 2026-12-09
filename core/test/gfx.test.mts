@@ -39,7 +39,10 @@ const hook = registerHooks({
 });
 
 const THREE = await import("three/webgpu");
-const { SplatRenderer } = await import("@sparkjsdev/radix");
+const { SplatCollection, SplatRenderer } = await import("@sparkjsdev/radix");
+const { shaderHarness } = await import("./shaderBuilder.mts");
+const { fitSurfaces } = await import("../src/fitLight.ts");
+const { createFx } = await import("../src/fxlib.ts");
 await import("../src/phone.ts"); // Register the phone's projection.
 const { buildGfx, createBasicMaterial, createCutoutMaterial, createRouteMaterial, createTexMaterial, rawColor } =
   await import("../src/gfx.ts");
@@ -319,6 +322,59 @@ test("buildGfx builds label, route, and ticker items on a WebGPURenderer-shaped 
     });
   } finally {
     (globalThis as unknown as { document: unknown }).document = prevDoc;
+  }
+});
+
+test("graphics bake once per fitted item and keep the ribbon and LED shaders when seeking", { timeout: 10000 }, async t => {
+  const previous = globalThis.document;
+  Object.assign(globalThis, { document: { fonts: [
+    { family: "Gfx Head", status: "loaded" }, { family: "Gfx Body", status: "loaded" },
+  ] } });
+  t.after(() => { globalThis.document = previous; });
+  for (const fit of [false, true]) {
+    const { renderer } = shaderHarness("WGSL");
+    const splats = Object.assign(new THREE.Object3D(), { collection: SplatCollection.EMPTY });
+    const scene = new THREE.Scene();
+    scene.add(splats);
+    const e = { renderer, scene, splats, refCam: new THREE.PerspectiveCamera(), layers: [[]], gpu: { backend: "webgpu" },
+      fit: { depth: new THREE.Texture() }, dof: { apertureTan: { value: 0 } }, clear: 0 } as unknown as Engine;
+    if (fit) e.effects = createFx({ glowKey: 1, glow: 0, items: [
+      { kind: "night", place: 0, t0: 1, fall: 2, tDawn: 8, rise: 2, sky: null, pick: null, stars: null },
+    ] }, 1);
+    const faces: number[][] = [];
+    renderer.render = (_, camera) => { faces.push(camera.getWorldPosition(new THREE.Vector3()).toArray()); };
+    renderer.clear = () => {};
+    renderer.getContext = () => ({ finish() {} }) as WebGL2RenderingContext;
+    const gfx = await buildGfx(e, { fit, items: [
+      { kind: "route", design: "alternate", name: "path", from: { u: 0, v: 0 }, to: { u: 6, v: 0 },
+        step: 1, h: [1], t0: 0 }, sampleTickerItem,
+    ], theme: "horror", light: { exposure: 0.8, wb: [1, 0.9, 0.9] }, textured: false,
+    fonts: { head: "Arial", headWeight: 800, body: "Arial", bodyWeight: 500 },
+    colors: { plate: "#888888", accent: "#bb4422", ink: "#ffffff", inkDim: "#eeeeee" } });
+    assert.deepEqual(faces.slice(0, 6), Array(6).fill([3, 1.025, 0]));
+    if (fit) assert.deepEqual(faces.slice(6), Array(6).fill([0, 3, 0]));
+    const [ribbon, ticker] = gfx.objects;
+    const face = ticker.children[1] as InstanceType<typeof THREE.Mesh>;
+    const mesh = ribbon as InstanceType<typeof THREE.Mesh>;
+    assert.ok(!Array.isArray(mesh.material));
+    assert.ok(!Array.isArray(face.material));
+    assert.ok(fitSurfaces.has(mesh.material));
+    assert.equal(fitSurfaces.has(face.material), fit);
+    const surf = fitSurfaces.get(mesh.material)!;
+    for (const time of [3, 1, 3]) {
+      gfx.update(time);
+      const midReadout = time + 0.006;
+      e.effects?.update(midReadout, e.refCam.position);
+      assert.equal(surf.clock.value, fit ? midReadout : time);
+      assert.equal(faces.length, fit ? 12 : 6);
+    }
+    for (const language of ["WGSL", "GLSL"] as const) {
+      assert.match(buildShaders(language, mesh).fragmentShader, /vArrow/);
+      const shader = buildShaders(language, face).fragmentShader;
+      assert.match(shader, /43758\.5/); // ticker's LED variation
+      assert.equal(/texture_cube<|uniform\s+samplerCube\s/.test(shader), fit);
+    }
+    for (const target of e.probeTargets!) target.dispose();
   }
 });
 
