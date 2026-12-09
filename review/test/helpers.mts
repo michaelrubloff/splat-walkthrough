@@ -375,17 +375,18 @@ export const FAKE_JPEG_BASE64 =
 /**
  * Stands in for the review page: listens to `<baseUrl>/api/events` and answers each `still` event with
  * `POST /api/v1/still/:id` carrying `FAKE_JPEG_BASE64` (at the event's `t`, or 0 for the playhead).
+ * It opens the stream as a page does (`?page=1`); `{ page: false }` makes it an ordinary listener (like the MCP server).
  * `ready` resolves once the stream is open; `events` collects what arrived; `close()` ends the stream.
  */
 export const fakePageClient = (
   baseUrl: string,
-  opts: { answer?: boolean } = {},
+  opts: { answer?: boolean; page?: boolean } = {},
 ): { close(): void; ready: Promise<void>; events: { type: string; [k: string]: unknown }[] } => {
   const ac = new AbortController();
   const events: { type: string; [k: string]: unknown }[] = [];
   const answer = opts.answer ?? true;
   const ready = (async () => {
-    const res = await fetch(`${baseUrl}/api/events`, { signal: ac.signal });
+    const res = await fetch(`${baseUrl}/api/events${opts.page === false ? "" : "?page=1"}`, { signal: ac.signal });
     const reader = res.body!.getReader();
     const decoder = new TextDecoder();
     let buf = "";

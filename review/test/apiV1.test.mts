@@ -735,7 +735,7 @@ test("undoing the agent step of a deleted draft whose close changed a film file 
 
 // ---- Task 11: the window answers the agent ----------------------------------------------------------------------
 
-const fakePage = (t: TestContext, url: string, opts?: { answer?: boolean }) => {
+const fakePage = (t: TestContext, url: string, opts?: { answer?: boolean; page?: boolean }) => {
   const page = fakePageClient(url, opts);
   t.after(() => page.close());
   return page;
@@ -759,6 +759,20 @@ test("a still with no page open is a 503 line within a second; the take still su
   const taken = await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "a" }, 200);
   assert.equal(taken.request.stage, "taken");
   assert.equal(taken.still.error, none.error);
+});
+
+test("a listener that is not a page does not count as open: the still is a 503 at once", T, async (t) => {
+  const w = await start(t);
+  const listener = fakePage(t, w.url, { page: false });
+  await listener.ready;
+  const began = Date.now();
+  const none = await expectRoute(w, "POST /api/v1/still", "POST", "/api/v1/still", { t: 1 }, 503);
+  assert.ok(Date.now() - began < 1000, "answered at once");
+  assert.match(none.error, /no page open/);
+  assert.equal(listener.events.filter((e) => e.type === "still").length, 0, "no still was asked of it");
+  const page = fakePage(t, w.url);
+  await page.ready;
+  assert.equal((await expectRoute(w, "POST /api/v1/still", "POST", "/api/v1/still", { t: 1 }, 200)).jpeg, FAKE_JPEG_BASE64);
 });
 
 test("with a page open a still returns the page's JPEG at the asked time; asking twice is fine", T, async (t) => {

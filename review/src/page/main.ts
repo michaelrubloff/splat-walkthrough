@@ -1733,8 +1733,15 @@ const answerStillEvent = async (ev: Extract<ChangeEvent, { type: "still" }>): Pr
   const reply = async (answer: { jpeg: string; t: number } | { error: string }): Promise<void> => {
     try {
       await answerStill(ev.id, answer);
-    } catch {
-      // the server gave up on this still already
+    } catch (err) {
+      // 404: the server gave up on this still already. Anything else is told to the server so the agent hears why.
+      if (err instanceof ApiV1Error && err.status === 404) return;
+      if ("error" in answer) return;
+      try {
+        await answerStill(ev.id, { error: `the still could not be sent: ${oneLineError(err)}` });
+      } catch {
+        // the server cannot be reached; it will time the still out
+      }
     }
   };
   try {
@@ -2332,7 +2339,7 @@ const handleReconnectState = async (): Promise<void> => {
 const connectEvents = (): void => {
   if (eventSourceStarted || typeof EventSource === "undefined") return;
   eventSourceStarted = true;
-  const es = new EventSource("api/events");
+  const es = new EventSource("api/events?page=1");
   let everOpened = false;
   let wasDisconnected = false;
 
