@@ -8,7 +8,7 @@ import type { EditOp, EntryRef, JsonValue } from "../src/filmEdit-types.ts";
 import { listRequests } from "../src/requests.mts";
 import type { HistoryStep } from "../src/history.mts";
 import { retimeOps } from "../src/retime.ts";
-import { WindowClosedError, WindowError, callWindow, type Checkin } from "./windowClient.mts";
+import { START_COMMAND, WindowClosedError, WindowError, callWindow, type Checkin } from "./windowClient.mts";
 
 type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 type Result = { content: Content[]; isError?: boolean };
@@ -82,7 +82,7 @@ const filmFromFile = (projectDir: string): FilmDoc => {
   try {
     return JSON.parse(readFileSync(join(projectDir, "review", "out", "film.json"), "utf8")) as FilmDoc;
   } catch {
-    throw new Error("no film.json to read: start the window once with node review/review.mts <project> so it writes review/out/film.json");
+    throw new Error(`no film.json to read: start the window once with ${START_COMMAND} so it writes review/out/film.json`);
   }
 };
 
@@ -135,20 +135,34 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
   const own = new Map<number, string>();
 
   /**
-   * One edit (or several applied together as one step) against `base`, or against fresh versions when none is given.
-   * On a 409 it re-reads nothing and tries nothing again: it reports.
+   * The versions of the film files the film the agent reads was built from. Refs are positions in that film, so an
+   * edit based on them is refused (409) when a file is newer than the film, never applied to an entry that moved. Fresh
+   * versions only when the film does not carry them (an older window, or a film file linked outside the project).
+   */
+  const filmVersions = async (): Promise<Versions> =>
+    (await win<FilmDoc>("GET", "/api/film")).sourceVersions ?? await win<Versions>("GET", "/api/v1/versions");
+
+  /**
+   * One edit (or several applied together as one step) against `base`, or against the film's versions when none is
+   * given. On a 409 it re-reads nothing and tries nothing again: it reports. The answer names the step as the window
+   * labelled it (for example "dissolve speed 4 → 6").
    */
   const edit = async (what: Edit, label: string, base?: Versions): Promise<Result> => {
-    const versions = base ?? await win<Versions>("GET", "/api/v1/versions");
+    const versions = base ?? await filmVersions();
     const caller = await callerOrFail(); // the edit is recorded as the agent's, not the user's
     try {
-      const got = await win<{ versions: Versions; step: { id: number; at: string } | null; note?: string }>(
+      const got = await win<{ versions: Versions; step: { id: number; at: string; label: string } | null; note?: string }>(
         "POST", "/api/v1/edit", { ...("ops" in what ? { ops: what.ops } : { op: what.op }), base: versions, caller });
       if (got.step) own.set(got.step.id, got.step.at);
-      return text(`${label}. ${got.step ? `Undo step ${got.step.id}: call undo with step ${got.step.id} to revert it. ` : ""}${got.note ?? ""}Check it with show_moment.`.trim());
+      if (!got.step && !got.note) return text(`Nothing changed: the film already has that (${label}).`);
+      const said = got.step ? got.step.label.replace(/^agent: /, "") : label;
+      const undo = got.step ? `Undo step ${got.step.id}: call undo with step ${got.step.id} to revert it. ` : "";
+      const note = got.note ? `${got.note}${/[.!?]$/.test(got.note) ? "" : "."} ` : "";
+      return text(`${said}. ${undo}${note}Check it with show_moment.`);
     } catch (err) {
       if (err instanceof WindowError && err.status === 409) {
-        return fail(`${err.message} A film file changed since the film you read was built (the user, or another edit); nothing was written. Wait a moment, read film_summary and the file again, then repeat the edit if it still applies.`);
+        const first = err.message.split(". ")[0].replace(/\.$/, "");
+        return fail(`${first}: a film file changed since the film you read was built (the user, or another edit); nothing was written. Wait a moment, read film_summary and the file again, then repeat the edit if it still applies.`);
       }
       throw err;
     }
@@ -211,9 +225,16 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
     const caller = await callerOrFail();
     const got = await win<TakeAnswer>("POST", "/api/v1/requests/take", { caller });
     if ("none" in got) {
-      return text(got.unsent > 0
+      const lines = [got.unsent > 0
         ? `Nothing submitted. The user has ${got.unsent} draft${got.unsent === 1 ? "" : "s"} not sent yet: tell them, and call submit_drafts only after they say yes.`
-        : "Nothing submitted.");
+        : "Nothing submitted."];
+      // Take hands this caller its own taken request first, so any still taken belongs to an earlier session or another agent.
+      const stuck = await win<{ requests: { id: string }[] }>("GET", "/api/v1/requests?stage=taken").then((r) => r.requests.map((x) => x.id), () => []);
+      if (stuck.length) {
+        const one = stuck.length === 1;
+        lines.push(`${one ? `Request ${stuck[0]} is` : `Requests ${stuck.join(", ")} are`} still taken by an earlier session (or another agent), so take_request will not hand ${one ? "it" : "them"} out. If that session has ended, call give_back_request with ${one ? `id "${stuck[0]}"` : "each id"}, then take_request again.`);
+      }
+      return text(lines.join(" "));
     }
     const { still, ...rest } = got;
     const content: Content[] = [{ type: "text", text: json(rest) }];
@@ -262,7 +283,7 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
   })());
 
   server.registerTool("set_value", {
-    description: "Set one value in a film entry (for example an effect's speed). Undo reverts it. Read film_summary and the file right before: refs are positions in a list. A file that changed since the tool read its version is refused and nothing is written.",
+    description: "Set one value in a film entry (for example an effect's speed). Undo reverts it. Read film_summary and the file right before: refs are positions in the film you read. If a film file changed since that film was built, the edit is refused and nothing is written.",
     inputSchema: { ref: entryRef, path: pathSchema, value: z.json() },
     annotations: SAFE_WRITE,
   }, async ({ ref, path, value }) => guard(() =>
@@ -324,7 +345,7 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
   })());
 
   server.registerTool("delete_entry", {
-    description: "Delete a film entry (an effect, graphic, look...). Ask the user first. Undo restores it.",
+    description: "Delete a film entry (an effect, graphic, look...). Ask the user first. Undo restores it. Refs are positions in the film you read: if a film file changed since that film was built (a delete just made, too), it is refused and nothing is deleted.",
     inputSchema: { ref: entryRef },
     annotations: DESTRUCTIVE,
   }, async ({ ref }) => guard(() => edit({ op: { op: "delete", ref: ref as EntryRef } }, `Deleted ${ref.list}`))());

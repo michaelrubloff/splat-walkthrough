@@ -512,6 +512,8 @@ export const watchProject = (
     notesTimer = setTimeout(() => {
       notesTimer = null;
       safeEmit({ type: "notes" });
+      // Notes are requests too: a Submit of notes alone writes only notes.json, and the live push listens for this.
+      safeEmit({ type: "requests" });
     }, DEBOUNCE_MS);
   };
 

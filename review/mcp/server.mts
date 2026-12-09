@@ -1,5 +1,5 @@
 // The review window's MCP server (stdio). Start: node review/mcp/server.mts --project <path> [--channel]
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -36,7 +36,19 @@ export function createReviewServer(o: ReviewServerOptions): { server: McpServer;
   return { server, checkin };
 }
 
-const isMain = process.argv[1] !== undefined && resolve(process.argv[1]).toLowerCase() === resolve(fileURLToPath(import.meta.url)).toLowerCase();
+/** The file's real path (links and junctions resolved), compared without case on Windows. */
+const realName = (path: string): string => {
+  let real = resolve(path);
+  try {
+    real = realpathSync.native(real);
+  } catch {
+    // a path that cannot be resolved is compared as it is
+  }
+  return process.platform === "win32" ? real.toLowerCase() : real;
+};
+
+// Started as a program, also through a symlink or junction to the skill folder (Node loads this file by its real path).
+const isMain = process.argv[1] !== undefined && realName(process.argv[1]) === realName(fileURLToPath(import.meta.url));
 
 if (isMain) {
   const args = process.argv.slice(2);
@@ -46,6 +58,20 @@ if (isMain) {
     console.error("usage: node review/mcp/server.mts --project <path> [--channel]");
     process.exit(1);
   }
-  const { server } = createReviewServer({ projectDir: project, channel: args.includes("--channel") });
+  const { server, checkin } = createReviewServer({ projectDir: project, channel: args.includes("--channel") });
+  // The SDK's stdio transport does not watch for its input ending, so a client that goes away would leave this server
+  // checking in ("Agent connected") and listening for pushes forever. When stdin ends, stop both and exit.
+  let leaving = false;
+  const leave = (): void => {
+    if (leaving) return;
+    leaving = true;
+    checkin.stop();
+    void server
+      .close()
+      .catch(() => {})
+      .finally(() => setTimeout(() => process.exit(0), 200).unref());
+  };
+  process.stdin.once("end", leave);
+  process.stdin.once("close", leave);
   await server.connect(new StdioServerTransport());
 }

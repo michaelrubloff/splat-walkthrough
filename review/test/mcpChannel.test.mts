@@ -6,7 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createReviewServer } from "../mcp/server.mts";
 import { startServer } from "../src/server.mts";
-import { directorFixture, removeTempProject } from "./helpers.mts";
+import { SAMPLE_NOTE, directorFixture, removeTempProject } from "./helpers.mts";
 
 const T = { timeout: 60_000 };
 const METHOD = "notifications/claude/channel";
@@ -80,6 +80,19 @@ test("a submit makes one notification naming the ids; drafts alone push nothing"
   await waitFor("a push", () => r.pushes.length >= 1);
   await pause(300);
   assert.deepEqual(r.pushes, [{ content: "2 request(s) submitted in the review window. Call take_request.", meta: { request_ids: "d1,d2" } }]);
+});
+
+test("a Submit of notes alone pushes them once", T, async (t) => {
+  const r = await rig(t, { channel: true });
+  const made = await post(r.win().url, "/api/notes", { note: SAMPLE_NOTE });
+  assert.equal(made.id, 1, JSON.stringify(made));
+  await pause(400);
+  assert.equal(r.pushes.length, 0, "a note not yet submitted is not pushed");
+  const sub = await post(r.win().url, "/api/v1/requests/submit", {});
+  assert.deepEqual(sub.requests.map((x: { id: string }) => x.id), ["n1"]);
+  await waitFor("a push", () => r.pushes.length >= 1);
+  await pause(500);
+  assert.deepEqual(r.pushes, [{ content: "1 request(s) submitted in the review window. Call take_request.", meta: { request_ids: "n1" } }]);
 });
 
 test("a dropped and reopened event stream does not repeat an id; a new one is pushed alone", T, async (t) => {
