@@ -113,7 +113,7 @@ export const anchorRoom = (it: GfxItem): V3 => {
   if (it.kind === "ticker") {
     return [(it.from.u + it.to.u) / 2, (it.from.v + it.to.v) / 2, 0];
   }
-  if (it.kind === "dimension") return [it.at.u, it.at.v, it.ground];
+  if (it.kind === "dimension" || it.kind === "arrow") return [it.at.u, it.at.v, it.ground];
   if (it.kind === "title") return [it.at.u, it.at.v, it.base];
   if (it.kind === "label") {
     if (it.post) return [it.at.u, it.at.v, it.post.floor];
@@ -156,6 +156,8 @@ export const anchorRoom = (it: GfxItem): V3 => {
 export const inFrame = (it: GfxItem, pose: CamPose, cam: CamSpec): boolean => {
   const [W, H] = cam.frameSize;
   const inside = (p: ReturnType<typeof projectPoint>) => !!p && p.x >= 0 && p.x <= W && p.y >= 0 && p.y <= H;
+  // A wake tests the hover point before the arrow starts its entrance.
+  if (it.kind === "arrow") return inside(projectPoint(world(it.at.u, it.at.v, it.at.y), pose, cam));
   if (!KNOWN_FACE_KINDS.has(it.kind)) {
     return inside(projectPoint(world(...anchorRoom(it)), pose, cam));
   }

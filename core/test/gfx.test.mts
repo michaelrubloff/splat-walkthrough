@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type { Engine } from "../src/phone.ts";
-import type { RouteItem, TickerItem } from "../src/gfxPlan.ts";
+import type { ArrowItem, RouteItem, TickerItem } from "../src/gfxPlan.ts";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 const coreSrcUrl = new URL("../src/", import.meta.url).href;
@@ -16,6 +16,7 @@ const stubJson: Record<string, string> = {
   }),
   "stub:floor.json": JSON.stringify({ res: 0.05, x0: 0, z0: 0, nx: 0, nz: 0, h: [] }),
   "stub:floors.json": "[]",
+  "stub:afdepth.json": '{"depth":[]}',
 };
 
 const hook = registerHooks({
@@ -27,6 +28,7 @@ const hook = registerHooks({
       if (name === "./scene.json") return { url: "stub:scene.json", shortCircuit: true };
       if (name === "./generated/floor.json") return { url: "stub:floor.json", shortCircuit: true };
       if (name === "./generated/floors.json") return { url: "stub:floors.json", shortCircuit: true };
+      if (name === "./generated/afdepth.json") return { url: "stub:afdepth.json", shortCircuit: true };
     }
     return next(name, context);
   },
@@ -50,7 +52,123 @@ const { createTickerMaterial, createTickerTextures, makeTicker } = await import(
 const { designOf, designsOf, rankDesigns } = await import("../src/gfxDesign.ts");
 const { readPlace } = await import("../src/place.ts");
 const { messageCells, routeDefaults, routeState } = await import("../src/gfxPlan.ts");
+const walk = await import("../src/motion.ts");
 hook.deregister();
+
+const arrow: ArrowItem = {
+  kind: "arrow", name: "exit", t0: 1, until: 10, at: { u: 0, v: 0, y: 1.4 }, ground: 0.2,
+  target: { u: 2, v: 1 },
+};
+const bearing = (degrees: number, passedAt: number) => ({
+  u: Math.cos(degrees * Math.PI / 180), v: Math.sin(degrees * Math.PI / 180), passedAt,
+});
+const angleBetween = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+for (const [start, end, duration] of [[165, -135, 1], [0, 180, 3]]) {
+  test(`arrow turns the short way from ${start} to ${end} in ${duration} s at up to 90 deg/s`, { timeout: 10000 }, async () => {
+    const { arrowHeading } = await import("../src/kinds/arrow.ts");
+    const at = arrowHeading({ ...arrow, target: "nextTurn" }, [bearing(start, 4), bearing(end, 10)]);
+    const delta = angleBetween(start * Math.PI / 180, end * Math.PI / 180);
+    const initial = at(4);
+    assert.ok(angleBetween(initial, start * Math.PI / 180) < 1e-10);
+    assert.ok(angleBetween(at(4 + 1 / walk.FPS), initial) > 0);
+    for (let f = 1; f <= duration * walk.FPS; f++) {
+      const t = 4 + f / walk.FPS, u = (t - 4) / duration;
+      assert.ok(angleBetween(at(t), at(t - 1 / walk.FPS)) * walk.FPS <= Math.PI / 2 + 1e-9);
+      assert.ok(Math.abs(angleBetween(at(t), initial) - delta * u * u * (3 - 2 * u)) < 1e-9);
+    }
+    assert.ok(angleBetween(at(4 + duration), end * Math.PI / 180) < 1e-9);
+  });
+}
+
+test("an interrupted arrow turn starts from its actual heading at the second switch", { timeout: 10000 }, async () => {
+  const { arrowHeading } = await import("../src/kinds/arrow.ts");
+  const at = arrowHeading({ ...arrow, target: "nextTurn" }, [bearing(0, 4), bearing(180, 5), bearing(-30, 9)]);
+  const interrupted = Math.PI * 7 / 27;
+  assert.ok(angleBetween(at(5), interrupted) < 1e-9);
+  assert.ok(at(5.01) < at(5) && at(5.01) > interrupted - 0.001);
+  assert.ok(angleBetween(at(9), -Math.PI / 6) < 1e-9);
+});
+
+test("nextTurn holds at the first stop until the starter walk departs", { timeout: 10000 }, async () => {
+  const { arrowHeading } = await import("../src/kinds/arrow.ts");
+  const at = arrowHeading({ ...arrow, at: { u: 1, v: Math.sqrt(3), y: 1 }, target: "nextTurn" }, walk.waypointPasses);
+  const departure = walk.anchorTime(["dep", 0], 0);
+  assert.equal(at(0), at(departure));
+  assert.ok(angleBetween(at(departure), -2 * Math.PI / 3) < 1e-9);
+  assert.ok(at(departure + 1 / walk.FPS) > at(departure));
+  assert.ok(angleBetween(at(departure + 1), -Math.PI / 3) < 1e-9);
+});
+
+test("built arrows land, face the walker, keep their fixed heading and seek identically", { timeout: 10000 }, async t => {
+  const { renderer } = shaderHarness("WGSL");
+  renderer.render = () => {};
+  renderer.clear = () => {};
+  renderer.getContext = () => ({ finish() {} }) as WebGL2RenderingContext;
+  const e = { renderer, scene: new THREE.Scene(), refCam: new THREE.PerspectiveCamera(),
+    splats: Object.assign(new THREE.Object3D(), { collection: SplatCollection.EMPTY }),
+    layers: [[]], gpu: { backend: "webgpu" }, fit: { depth: new THREE.Texture() },
+    dof: { apertureTan: { value: 0 } }, clear: 0 } as unknown as Engine;
+  const cfg = { items: [arrow, { ...arrow, design: "lightTube" }, { ...arrow, design: "chevronEdge", target: "nextTurn" as const }],
+    light: { exposure: 1, wb: [1, 1, 1] as const }, textured: true,
+    fonts: { head: "Arial", headWeight: 800, body: "Arial", bodyWeight: 500 },
+    colors: { plate: "#20242a", accent: "#d97b29", ink: "#f2efe8", inkDim: "#b8bec6" } };
+  await assert.rejects(buildGfx({ ...e, fit: undefined }, cfg), /(?=.*exit)(?=.*arrow)/);
+  const gfx = await buildGfx(e, cfg);
+  t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+  const snapshot = () => gfx.objects.map(root => [root.visible, ...root.position.toArray(), ...root.quaternion.toArray()]);
+  gfx.update(6);
+  const fresh = snapshot();
+  gfx.update(9); gfx.update(2); gfx.update(6);
+  assert.deepEqual(snapshot(), fresh);
+  const [metal, tube] = gfx.objects;
+  for (const root of gfx.objects) {
+    // In the model's own frame, include all hardware in its specified length.
+    const bounds = new THREE.Box3().setFromObject(root.children[0].clone(), true);
+    assert.ok(Math.abs(bounds.max.x - bounds.min.x - 1) < 1e-6);
+    assert.equal(root.scale.x, 1.2);
+  }
+  for (const t of [2.1, 3, 6]) {
+    gfx.update(t);
+    const axis = new THREE.Vector3(1, 0, 0).applyQuaternion(metal.quaternion);
+    assert.ok(axis.distanceTo(new THREE.Vector3(2, 0, 1).normalize()) < 1e-9);
+    const normal = new THREE.Vector3(0, 0, 1).applyQuaternion(metal.quaternion);
+    const eye = walk.camPositionAt(t).sub(metal.position);
+    assert.ok(normal.dot(eye.addScaledVector(axis, -axis.dot(eye)).normalize()) > 0.999999);
+    assert.ok(Math.abs(metal.position.y - arrow.at.y) <= 0.04);
+    if (t === 2.1) assert.equal(metal.position.y, arrow.at.y);
+  }
+  assert.equal(e.probeTargets?.size, 3);
+  assert.equal(e.pieceLights?.slots.length, 1);
+  const slot = e.pieceLights!.slots[0];
+  gfx.update(2.6);
+  assert.ok(Math.abs(tube.position.y - (arrow.at.y + 0.04)) < 1e-10);
+  gfx.update(1.5);
+  assert.ok(tube.position.y > arrow.at.y && Math.abs(slot.sphere.value.y - tube.position.y) < 1e-8);
+  assert.ok(slot.radiance.value.length() > 0);
+  for (const t of [0, 10]) {
+    gfx.update(t);
+    assert.equal(slot.radiance.value.length(), 0);
+    assert.ok(gfx.objects.every(root => !root.visible));
+  }
+  gfx.setVisible(false); gfx.update(6);
+  assert.equal(slot.radiance.value.length(), 0);
+  let glow = 0;
+  const compiled = new Set();
+  for (const root of gfx.objects) root.traverse(obj => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    assert.ok(fitSurfaces.has(obj.material));
+    if (obj.layers.isEnabled(3)) {
+      assert.equal(root, tube);
+      assert.ok(obj.material.transparent && !obj.material.depthWrite);
+      glow++;
+    }
+    if (!compiled.has(obj.material)) {
+      compiled.add(obj.material);
+      assert.doesNotMatch(buildShaders("WGSL", obj).fragmentShader, /undefined|NaN/);
+    }
+  });
+  assert.ok(glow > 0);
+});
 
 const makeRtRef = () =>
   new THREE.RenderTarget(64, 32, {
