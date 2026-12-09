@@ -14,6 +14,16 @@ const { float, mix, uniform, vec3 } = await import("three/tsl");
 const { SplatCollection, SplatRenderer } = await import("@sparkjsdev/radix");
 const limit = { timeout: 10000 };
 
+test("the film's ninth piece light names its piece, even when all lights are off", limit, async () => {
+  const { setPieceLights } = await import("../src/fitShade.ts");
+  const lights = Array.from({ length: 9 }, (_, i) => ({
+    name: `marker-${i + 1}`, at: [0, 0, 0] as [number, number, number], color: [1, 0, 0], radius: 2, power: () => 0,
+  }));
+  const e = {} as Engine;
+  assert.doesNotThrow(() => setPieceLights(e, lights.slice(0, 8), 3));
+  assert.throws(() => setPieceLights(e, lights, 3), /marker-9/);
+});
+
 // Evaluate the small arithmetic subset in the actual TSL color expressions. This
 // lets the CPU reference check their results without a browser or GPU readback.
 type Expr = { value?: number | { toArray(): number[] }; node?: Expr; op?: string; method?: string;

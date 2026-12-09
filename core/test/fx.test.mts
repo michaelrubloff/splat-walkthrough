@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type { FxItem, FxDef } from "../src/track.ts";
-import type { PlaceObject } from "../src/phone.ts";
+import type { Engine, PlaceObject } from "../src/phone.ts";
 import type { GpuArrays } from "@sparkjsdev/radix";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
@@ -12,8 +13,9 @@ const hook = registerHooks({ resolve(name, context, next) {
 const THREE = await import("three/webgpu");
 const { ArrayData, GpuSplats, SplatCollection, Splats, TSL } = await import("@sparkjsdev/radix");
 const { fxHashCpu, fxHashWordCpu } = await import("../src/fx.tsl.ts");
-const { modifiersFor, createFx, createWorldModifier } = await import("../src/fxlib.ts");
+const { modifiersFor, createFx, createWorldModifier, spillOnCapture } = await import("../src/fxlib.ts");
 const { shaderBuilder } = await import("./shaderBuilder.mts");
+const { pieceLightWeightCpu, setPieceLights } = await import("../src/fitShade.ts");
 hook.deregister();
 
 const origin = [0, 0, 0];
@@ -28,6 +30,80 @@ const items: FxItem[] = [
   { ...base, kind: "ripple", anchor: origin, speed: 1, amp: 0.2, wave: 2, life: 4 },
 ];
 const def: FxDef = { items, glowKey: 2, glow: 0.5 };
+
+test("piece spill faces the light and ends at its radius", { timeout: 5000 }, () => {
+  const toward = pieceLightWeightCpu([1, 0, 0], [1, 0, 0], 2);
+  assert.ok(toward > pieceLightWeightCpu([1, 0, 0], [-1, 0, 0], 2));
+  assert.equal(pieceLightWeightCpu([2.1, 0, 0], [1, 0, 0], 2), 0);
+});
+
+test("piece lights seek on the film clock and wrap both daytime covariance and night readers", { timeout: 10000 }, () => {
+  const e = {} as Engine;
+  const lights = [{ at: [1, 0, 0] as [number, number, number], color: [1, 0.5, 0], radius: 2, power: (t: number) => t }];
+  for (const t of [3, 0, 2, 3]) {
+    setPieceLights(e, lights, t);
+    assert.equal(e.pieceLights!.active, t > 0);
+    assert.deepEqual(e.pieceLights!.slots[0].radiance.value.toArray(), [t, t / 2, 0]);
+  }
+  const { Fn, vec3, vec4, float, uint, uniform } = TSL;
+  const night = createWorldModifier([items[0]], 2, uniform(3), uniform(new THREE.Vector3()), new THREE.Matrix4());
+  const splat = () => GpuSplats.Splat(vec3(1), vec3(0.2, 0.01, 0.2), vec4(0, 0, 0, 1), vec3(1), float(1), uint(0));
+  for (const generator of [{ generateSplat: () => night(splat()) }, { generateCovSplat: () => GpuSplats.toCov(splat()) }]) {
+    const source = { generator, count: 1 };
+    const lit = spillOnCapture(source, e.pieceLights!);
+    assert.equal(spillOnCapture(source, e.pieceLights!), lit);
+    for (const language of ["WGSL", "GLSL"] as const) {
+      const shader = shaderBuilder(language)(Fn(() => {
+        const s = lit.generator.generateCovSplat!(uint(0));
+        return vec4(s.get("rgb"), s.get("opacity"));
+      })());
+      assert.match(shader, /dot\(/);
+      assert.doesNotMatch(shader, /undefined|NaN/);
+    }
+  }
+  setPieceLights(e, [], 6);
+  assert.equal(e.pieceLights, undefined);
+});
+
+test("fxcheck refuses a dissolve over a shown arrow and exempts its companion ripple", { timeout: 20000 }, () => {
+  // Supply the generated survey and the film's authoring inputs to the real CLI in its own process.
+  const arrow = { name: "drop-pin", kind: "arrow", t0: 1, until: 2, at: { u: 0, v: 0 },
+    fx: [{ kind: "ripple", at: 1 }] };
+  const delayed = { name: "after-wake", kind: "arrow", t0: 0, at: { u: 2, v: 0 }, wake: { within: 0.5 } };
+  const script = `
+    import { registerHooks } from "node:module";
+    const inputs = {
+      "./scene.json": { scale: 1, flipX: false, rot: [0, 0, 0], floor: 0, room: { C: [0,0], A: [1,0], N: [0,1] } },
+      "./generated/floor.json": { h: [] }, "./generated/floors.json": [], "./generated/afdepth.json": { depth: [] },
+    };
+    registerHooks({ resolve(name, context, next) {
+      if (name === "../src/scene.json") name = "./scene.json";
+      if (name in inputs) return { url: "data:application/json," + encodeURIComponent(JSON.stringify(inputs[name])), shortCircuit: true };
+      if (name === "./gfxItems.ts") return { url: "data:text/javascript," + encodeURIComponent('export const GFX = ${JSON.stringify({items: [arrow, delayed]})}'), shortCircuit: true };
+      return next(name, name === "three" ? { ...context, parentURL: ${JSON.stringify(review)} } : context);
+    } });
+    const { EFFECTS } = await import("./src/blocking.ts");
+    EFFECTS.push({ kind: "dissolve", at: 0.5, back: 2, from: [0, 0, 0], reach: 2, speed: 2 });
+    const pattern = { kind: "pattern", mode: "girihDecagon", at: 1, back: 1.5, ramp: 0.5, from: [3, 0, 0] };
+    EFFECTS.push({ ...pattern, settings: { radiusMeters: 1 } }, pattern);
+    EFFECTS.push({ kind: "ripple", at: 1, life: 1, speed: 1, wave: 1, amp: 0.1, from: [0, 0, 0] });
+    EFFECTS.push({ ...pattern, at: 2, back: 2.5 });
+    await import("./scripts/fxcheck.mts");
+  `;
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: new URL("../", import.meta.url), encoding: "utf8", timeout: 15000,
+  });
+  assert.ifError(run.error);
+  assert.equal(run.stderr.trim(), "");
+  assert.match(run.stdout, /INFO\s+graphic "drop-pin" fx\[0\] ripple/);
+  assert.deepEqual(run.stdout.split(/\r?\n/).filter(s => s.startsWith("FAIL")), [
+    'FAIL  EFFECTS[0] dissolve reaches graphic "drop-pin" while it is shown (1.00-2.00 s): move one or change their times',
+    'FAIL  EFFECTS[2] pattern reaches graphic "drop-pin" while it is shown (1.00-2.00 s): move one or change their times',
+    'FAIL  EFFECTS[3] ripple reaches graphic "drop-pin" while it is shown (1.00-2.00 s): move one or change their times',
+    "FAIL  3 problem(s)",
+  ]);
+  assert.equal(run.status, 1);
+});
 
 test("capture and sky effects retain film order within their place", () => {
   const pair = { ...def, items: items.slice(0, 2) };

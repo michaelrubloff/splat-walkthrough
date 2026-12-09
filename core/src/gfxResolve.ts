@@ -102,7 +102,7 @@ export const projectPoint = (
 };
 
 /** The item's anchor on the ground as [u, v, y] in the first place's room frame (matching EFFECTS cues). */
-const anchorRoom = (it: GfxItem): V3 => {
+export const anchorRoom = (it: GfxItem): V3 => {
   if (it.kind === "route") {
     const R = routeDefaults(it);
     if (R.len <= 0) return [it.from.u, it.from.v, it.h[0] ?? 0];

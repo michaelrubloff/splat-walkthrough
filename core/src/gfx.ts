@@ -55,6 +55,7 @@ import { applyTreatments } from "./gfxTreat.ts";
 import type { SceneLight } from "./fxMath.ts";
 import { treatmentsFor } from "./themes.ts";
 import { setFitLayers } from "./fitLayer.ts";
+import { setPieceLights, type PieceLight } from "./fitShade.ts";
 import { grain, matched, plate, soften, stipple, wear } from "./gfxLook.ts";
 import { makeTicker } from "./gfxTicker.ts";
 
@@ -286,7 +287,7 @@ const makeLabel = (x: Ctx, it: LabelItem): Built => {
   x.e.scene.add(rod, pin);
   const objects: THREE.Object3D[] = [holder, rod, pin];
   let shadow: THREE.Mesh | null = null;
-  if (post) {
+  if (post && !x.e.fit) {
     shadow = groundShadow(x, 1.3, 1.3);
     shadow.position.copy(a);
     shadow.position.y += 0.02;
@@ -374,8 +375,8 @@ const makeDimension = (x: Ctx, it: DimensionItem): Built => {
   const pole = new THREE.Mesh(new THREE.BoxGeometry(pw, 1, pw), [side, side, steel, steel, x.texMat(bc.tex), side]);
   const basePlate = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.03, 0.44), steel);
   basePlate.position.set(0, 0.015, 0);
-  const shadow = groundShadow(x, 1.5, 1.5);
-  shadow.position.set(0, 0.02, 0);
+  const shadow = x.e.fit ? null : groundShadow(x, 1.5, 1.5);
+  shadow?.position.set(0, 0.02, 0);
   const topPlate = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.035, 0.3), steel);
   topPlate.position.set(0, H - 0.018, 0);
   const tick = Math.min(0.9, Math.max(0.3, H * 0.14));
@@ -398,7 +399,9 @@ const makeDimension = (x: Ctx, it: DimensionItem): Built => {
     b.position.set(0.25, P.y + k * P.h, 0.0);
     return b;
   });
-  root.add(pole, basePlate, shadow, topPlate, foot, head, holder, ...brackets);
+  root.add(pole, basePlate);
+  if (shadow) root.add(shadow);
+  root.add(topPlate, foot, head, holder, ...brackets);
   x.e.scene.add(root);
   const c = face.ctx;
   const big = Math.round(Hc * 0.5);
@@ -414,7 +417,8 @@ const makeDimension = (x: Ctx, it: DimensionItem): Built => {
       pole.scale.set(1, L, 1);
       pole.position.set(0, L / 2, 0);
       bc.tex.repeat.set(1, L / H); // the bands stay where they are as the pole rises
-      basePlate.visible = shadow.visible = st.foot > 0;
+      basePlate.visible = st.foot > 0;
+      if (shadow) shadow.visible = basePlate.visible;
       basePlate.scale.setScalar(Math.max(1e-3, Math.min(1, st.foot)));
       foot.visible = st.foot > 0;
       foot.scale.set(Math.max(1e-3, st.foot), 1, 1);
@@ -491,9 +495,10 @@ const makeTitle = (x: Ctx, it: TitleItem): Built => {
     b.position.set(0, 0, -0.11 * k);
     return b;
   });
-  const shadow = groundShadow(x, wM + 0.8, 1.3);
-  shadow.position.set(0, 0.03, 0.25);
-  root.add(...body, face, shadow);
+  const shadow = x.e.fit ? null : groundShadow(x, wM + 0.8, 1.3);
+  shadow?.position.set(0, 0.03, 0.25);
+  root.add(...body, face);
+  if (shadow) root.add(shadow);
   x.e.scene.add(root);
   // the lines' baselines, top to bottom; the last one stands on the ground
   const lineAt = lines.map((_, k) => H - (lines.length - 1 - k) * (capPx + gapPx));
@@ -503,7 +508,7 @@ const makeTitle = (x: Ctx, it: TitleItem): Built => {
     metrics: `title "${it.name}" ${wM.toFixed(2)}x${hM.toFixed(2)} m, lines ${widths.map((w) => (w / TPX).toFixed(2)).join(" and ")} m wide, capitals ${it.cap} m`,
     step: (s) => {
       const st = titleState(s, it);
-      shadow.visible = st[st.length - 1][0] > 0.5;
+      if (shadow) shadow.visible = st[st.length - 1][0] > 0.5;
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, W, H);
       ctx.font = font(x.head, size);
@@ -739,6 +744,8 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   const raw = { ...cfg, light: { exposure: 1, wb: [1, 1, 1] as const } };
   const ctx = { e, cfg, head, body, c: colors(cfg), basic: createBasicMaterial, texMat: createTexMaterial, cutout: createCutoutMaterial };
   const lights: ((l: SceneLight) => void)[] = [];
+  let on = true;
+  const pieceLights: PieceLight[] = [];
   const trim = cfg.light.wb.map(v => v * cfg.light.exposure);
   const probes: (THREE.CubeTexture | undefined)[] = [];
   const built: { it: GfxItem; b: Built }[] = [];
@@ -746,6 +753,12 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
     const seed = itemSeed(cfg.project ?? "", it, i);
     const probe = probes[i];
     if (!probe) return build({ ...ctx, seed }, it);
+    // Debug emitter for day/night GPU stills until a production kind supplies a PieceLight.
+    const debug = it.kind === "label" && e.debugPieceLight?.name === it.name ? e.debugPieceLight : undefined;
+    if (debug) pieceLights.push({
+      at: settledCenter(it), name: it.name, color: debug.color, radius: debug.radius,
+      power: t => on && t >= it.t0 && t < (it.until ?? Infinity) ? debug.power * labelState(t - it.t0).plate : 0,
+    });
     const { treatments } = treatmentsFor(cfg.theme, it.treat);
     const fitted: FitMaterialFactory = options => {
       const { material, setLight } = fittedMaterial({ ...options, trim }, probe);
@@ -754,7 +767,8 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       return material;
     };
     const paint = (color: RGB | number, map?: THREE.Texture) =>
-      fitted({ color: typeof color === "number" ? [color, color, color] : color, map, roughness: 0.9, metalness: 0 });
+      fitted({ color: typeof color === "number" ? [color, color, color] : color, map, roughness: 0.9, metalness: 0,
+        emissive: debug && map ? debug.color.map(v => v * debug.power) : undefined });
     return build({ ...ctx, cfg: raw, c: colors(raw), seed, fitted, basic: c => paint(c),
       deadBulbSeed: treatments.includes("deadBulbs") ? seed : undefined,
       texMat: (map, c = 1) => paint(c, map), cutout: (map, c = 1) => {
@@ -772,6 +786,10 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
     // Builders add roots synchronously. A failed build can be retried on the same engine.
     existing = new Set(e.scene.children);
     for (const [i, it] of cfg.items.entries()) built.push({ it, b: buildItem(it, i) });
+    if (e.fit) {
+      setPieceLights(e, pieceLights, 0);
+      e.fitKeyLight = cfg.place?.measured?.keyLight;
+    }
   } catch (error) {
     if (existing) for (const child of [...e.scene.children]) if (!existing.has(child)) child.removeFromParent();
     for (const target of e.probeTargets ?? []) if (probes.includes(target.texture)) {
@@ -785,17 +803,18 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   const objects = built.flatMap(({ b }) => b.objects);
   if (e.fit) setFitLayers(e, objects);
   const updateLights = (light: SceneLight) => {
+    e.fitDaylight = light.cues.reduce((day, cue) => cue.kind === "night" ? day * (1 - cue.weight) : day, 1);
     for (const setLight of lights) setLight(light);
   };
   // Effects use mid-readout time, while the item animation starts at the frame timestamp.
   if (lights.length) e.effects?.bindLight(updateLights);
-  let on = true;
   return {
     objects,
     setVisible: (v) => {
       on = v;
     },
     update: (t) => {
+      if (pieceLights.length) setPieceLights(e, pieceLights, t);
       if (lights.length && !e.effects) updateLights({ time: t, cues: [] });
       for (const { it, b } of built) {
         const show = on && t >= it.t0 && (it.until === undefined || t < it.until);

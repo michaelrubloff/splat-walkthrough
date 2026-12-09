@@ -1,12 +1,13 @@
 import * as THREE from "three/webgpu";
 import {
   Break, Fn, If, Loop, Var, float, int, materialOpacity, max, mrt, perspectiveDepthToViewZ, positionView, screenUV,
-  smoothstep, struct, texture, uniform, uniformTexture, vec2, vec4,
+  smoothstep, struct, texture, uniform, uniformTexture, vec2, vec3, vec4,
 } from "three/tsl";
 import { SplatRenderer } from "@sparkjsdev/radix";
 import { fullScreenPass } from "./camera-sim.tsl.ts";
 import type { Sky } from "./glow.tsl.ts";
 import type { Engine } from "./phone.ts";
+import { createFitShade } from "./fitShade.ts";
 
 export const GFX_SOLID_LAYER = 2;
 export const GFX_SEE_THROUGH_LAYER = 3;
@@ -182,11 +183,13 @@ export function createFitLayer({ rtRef, refCam, dof }: Pick<Engine, "rtRef" | "r
   blur.material.fragmentNode = mrt({ blurredPiece: sample.get("color"), pieceDepth: sample.get("meters") });
   const split = SplatRenderer.blendOutputs(mrt({ output: vec4(0), splatDepth: vec4(0), behind: vec4(0) }));
   for (const t of rtRef.textures) split.setClearColor(t.name, 0, 0);
+  const shade = createFitShade(depth, moments.texture, dof.focalPx, width, height);
   const composite = fullScreenPass(Fn(() => {
     const front = texture(rtRef.texture, screenUV);
     const g = texture(blurred.texture, screenUV);
     const back = texture(rtRef.textures[2], screenUV);
-    return front.add(g.add(back.mul(g.a.oneMinus())).mul(front.a.oneMinus()));
+    const factor = vec4(vec3(shade.factor), 1);
+    return front.mul(factor).add(g.add(back.mul(factor).mul(g.a.oneMinus())).mul(front.a.oneMinus()));
   })());
 
   composite.material.transparent = true;
@@ -226,6 +229,7 @@ export function createFitLayer({ rtRef, refCam, dof }: Pick<Engine, "rtRef" | "r
         r.setClearColor(new THREE.Color().setHex(e.clear, THREE.LinearSRGBColorSpace), 1);
         r.clear();
         if (sky) e.skyQuad?.(e.refCam, sky);
+        shade.update(e);
         composite.render(r);
         drawLayer(e, GFX_SEE_THROUGH_LAYER);
       } finally {
