@@ -12,19 +12,6 @@
  * Every frame sets every animated property from the film's time alone ([pure-time]); canvas textures are redrawn.
  */
 import * as THREE from "three/webgpu";
-import {
-  Fn,
-  abs,
-  attribute,
-  fract,
-  fwidth,
-  mix,
-  positionLocal,
-  smoothstep,
-  uniform,
-  varying,
-  vec4,
-} from "three/tsl";
 import type { Engine } from "./phone.ts";
 import { roomToWorld } from "./room.ts";
 import {
@@ -33,7 +20,6 @@ import {
   labelState,
   routeDefaults,
   routeGround,
-  routeState,
   routeUV,
   signState,
   titleState,
@@ -43,7 +29,6 @@ import {
   type GfxConfig,
   type GfxItem,
   type LabelItem,
-  type RouteItem,
   type SignItem,
   type TitleItem,
   type UV,
@@ -57,6 +42,9 @@ import { treatmentsFor } from "./themes.ts";
 import { setFitLayers } from "./fitLayer.ts";
 import { grain, matched, plate, soften, stipple, wear } from "./gfxLook.ts";
 import { makeTicker } from "./gfxTicker.ts";
+import { createRouteMaterial, makeRoute } from "./kinds/route.ts";
+
+export { createRouteMaterial };
 
 const TPX = 250; // canvas pixels per meter of a face (4 mm a pixel)
 const STEEL = [0.16, 0.17, 0.18] as const; // rods, posts, brackets and the plates' edges
@@ -120,7 +108,7 @@ const faceGroup = (pos: V3, toward: UV) => {
 };
 
 /** What the builders share: the engine, the project's look, and its colors already in the light of the place. */
-type Ctx = {
+export type Ctx = {
   e: Engine;
   cfg: GfxConfig;
   head: string; // canvas font shorthand up to the size, e.g. `800 ` ... `px "Family"`
@@ -536,130 +524,6 @@ const makeTitle = (x: Ctx, it: TitleItem): Built => {
         wear(ctx, g);
       }
       tex.needsUpdate = true;
-    },
-  };
-};
-
-// ------------------------------------------------------------------------------------------------------- route
-export const createRouteMaterial = (o: { every: number; base: RGB; light: RGB; edge: RGB }, fitted?: FitMaterialFactory) => {
-  const v3 = (rgb: RGB) => new THREE.Vector3(rgb[0], rgb[1], rgb[2]);
-  const uniforms = {
-    uArrow: uniform(0),
-    uFlow: uniform(0),
-    uEvery: uniform(o.every),
-    cBase: uniform(v3(o.base)),
-    cLight: uniform(v3(o.light)), // the chevrons: the accent lifted toward white
-    cEdge: uniform(v3(o.edge)),
-  };
-  const offs = attribute("offs", "vec3");
-  const arrowF = attribute("arrowF", "float");
-  const sAlong = attribute("sAlong", "float");
-  const across = attribute("across", "float");
-  // ribbonVert: displace along offs by mix(1, uArrow, arrowF) and forward vS, vX, vArrow
-  const vS = varying(sAlong, "vS");
-  const vX = varying(across, "vX");
-  const vArrow = varying(arrowF, "vArrow");
-  // ribbonFrag: flowing chevrons and borders on the ribbon, borders alone on the arrowhead
-  const ribbonColor = Fn(() => {
-    const ax = abs(vX).toConst();
-    const fe = fwidth(ax).mul(1.2).add(1e-4).toConst();
-    // chevrons pointing the way (toward larger s), running along with the flow
-    const ph = fract(vS.sub(uniforms.uFlow).add(ax.mul(0.42)).div(uniforms.uEvery));
-    const fp = fwidth(vS).div(uniforms.uEvery).mul(1.2).add(1e-4).toConst();
-    const band = smoothstep(0, fp, ph).mul(smoothstep(0.34, fp.add(0.34), ph).oneMinus());
-    const body = mix(uniforms.cBase, uniforms.cLight, band.mul(smoothstep(0.74, fe.add(0.74), ax).oneMinus()));
-    const ribbon = mix(body, uniforms.cEdge, smoothstep(0.86, fe.add(0.86), ax));
-    const arrow = mix(uniforms.cBase, uniforms.cEdge, smoothstep(0.8, fe.add(0.8), ax));
-    return vec4(vArrow.lessThan(0.5).select(ribbon, arrow), 1);
-  })();
-  const material = fitted ? fitted({ color: [1, 1, 1], albedoNode: ribbonColor.rgb, roughness: 0.9, metalness: 0 })
-    : new THREE.NodeMaterial();
-  if (!fitted) material.fragmentNode = ribbonColor;
-  material.side = THREE.DoubleSide;
-  material.toneMapped = false;
-  material.fog = false;
-  material.positionNode = positionLocal.add(offs.mul(mix(1, uniforms.uArrow, arrowF)));
-  return { material, uniforms };
-};
-const makeRoute = (x: Ctx, it: RouteItem): Built => {
-  const R = routeDefaults(it);
-  const step = 0.1;
-  // across the line, in the world
-  const [fx, fz] = roomToWorld(it.from.u, it.from.v);
-  const [tx, tz] = roomToWorld(it.to.u, it.to.v);
-  const along = new THREE.Vector3(tx - fx, 0, tz - fz).normalize();
-  const side = new THREE.Vector3(-along.z, 0, along.x);
-  const pos: number[] = [];
-  const offs: number[] = [];
-  const arrowF: number[] = [];
-  const sAlong: number[] = [];
-  const across: number[] = [];
-  const sections: number[] = []; // s of each section, in order
-  const section = (s: number, half: number, isArrow: boolean) => {
-    const p = world(...routeUV(it, s), routeGround(it, s) + R.lift);
-    for (const k of [-1, 1]) {
-      pos.push(...p);
-      offs.push(side.x * half * k, 0, side.z * half * k);
-      arrowF.push(isArrow ? 1 : 0);
-      sAlong.push(s);
-      across.push(k);
-    }
-    sections.push(s);
-  };
-  for (let s = R.s0; s < R.s1 - 1e-6; s += step) section(s, R.width / 2, false);
-  section(R.s1, R.width / 2, false);
-  const n = Math.max(1, Math.round(R.arrowLen / step));
-  for (let i = 0; i <= n; i++) section(R.s1 + (R.arrowLen * i) / n, (R.arrowW / 2) * (1 - i / n) + 1e-3, true);
-  const idx: number[] = [];
-  for (let i = 0; i + 1 < sections.length; i++) {
-    const a = 2 * i;
-    idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute("offs", new THREE.Float32BufferAttribute(offs, 3));
-  g.setAttribute("arrowF", new THREE.Float32BufferAttribute(arrowF, 1));
-  g.setAttribute("sAlong", new THREE.Float32BufferAttribute(sAlong, 1));
-  g.setAttribute("across", new THREE.Float32BufferAttribute(across, 1));
-  g.setIndex(idx);
-  if (x.fitted) {
-    // The ribbon winds downward. Its visible top gets the opposite normal on back faces.
-    const normals = new Float32Array(pos.length);
-    for (let i = 1; i < normals.length; i += 3) normals[i] = -1;
-    g.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
-  }
-  const { material: mat, uniforms } = createRouteMaterial({
-    every: R.chevronEvery,
-    base: x.c.accent,
-    light: x.c.accent.map((v) => v + (1 - v) * 0.62), // the chevrons: the accent lifted toward white
-    edge: x.c.ink,
-  }, x.fitted);
-  const mesh = new THREE.Mesh(g, mat);
-  mesh.frustumCulled = false;
-  const fitPoint = x.e.fit ? new THREE.Vector3() : undefined;
-  x.e.scene.add(mesh);
-  return {
-    objects: [mesh],
-    metrics: `route "${it.name}" ${R.len.toFixed(1)} m, ribbon ${R.width} m wide from ${R.s0} m, arrowhead ${R.arrowLen.toFixed(1)} m`,
-    step: (s) => {
-      const st = routeState(s, it);
-      // sections up to the head (0.1 m steps: the last one moves no further than its own place)
-      let k = 0;
-      while (k + 1 < sections.length && sections[k + 1] <= st.head + 1e-6) k++;
-      mesh.visible = s > 0 && k >= 1;
-      g.setDrawRange(0, k * 6);
-      // The fit search needs the drawn length and shader-displaced width of this ribbon.
-      if (fitPoint && mesh.visible) {
-        const bounds = g.boundingBox ??= new THREE.Box3();
-        bounds.makeEmpty();
-        for (let v = 0; v < 2 * (k + 1); v++) {
-          const i = v * 3, scale = arrowF[v] ? st.arrow : 1;
-          fitPoint.set(pos[i] + offs[i] * scale, pos[i + 1], pos[i + 2] + offs[i + 2] * scale);
-          bounds.expandByPoint(fitPoint);
-        }
-      }
-      uniforms.uArrow.value = st.arrow;
-      uniforms.uFlow.value = st.flow;
     },
   };
 };

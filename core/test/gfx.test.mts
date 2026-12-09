@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type { Engine } from "../src/phone.ts";
-import type { TickerItem } from "../src/gfxPlan.ts";
+import type { RouteItem, TickerItem } from "../src/gfxPlan.ts";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 const coreSrcUrl = new URL("../src/", import.meta.url).href;
@@ -47,7 +47,9 @@ await import("../src/phone.ts"); // Register the phone's projection.
 const { buildGfx, createBasicMaterial, createCutoutMaterial, createRouteMaterial, createTexMaterial, rawColor } =
   await import("../src/gfx.ts");
 const { createTickerMaterial, createTickerTextures, makeTicker } = await import("../src/gfxTicker.ts");
-const { messageCells } = await import("../src/gfxPlan.ts");
+const { designOf, designsOf, rankDesigns } = await import("../src/gfxDesign.ts");
+const { readPlace } = await import("../src/place.ts");
+const { messageCells, routeDefaults, routeState } = await import("../src/gfxPlan.ts");
 hook.deregister();
 
 const makeRtRef = () =>
@@ -346,16 +348,16 @@ test("graphics bake once per fitted item and keep the ribbon and LED shaders whe
     renderer.clear = () => {};
     renderer.getContext = () => ({ finish() {} }) as WebGL2RenderingContext;
     const gfx = await buildGfx(e, { fit, items: [
-      { kind: "route", design: "alternate", name: "path", from: { u: 0, v: 0 }, to: { u: 6, v: 0 },
+      { kind: "route", design: "paintedLane", name: "path", from: { u: 0, v: 0 }, to: { u: 6, v: 0 },
         step: 1, h: [1], t0: 0 }, sampleTickerItem,
     ], theme: "horror", light: { exposure: 0.8, wb: [1, 0.9, 0.9] }, textured: false,
     fonts: { head: "Arial", headWeight: 800, body: "Arial", bodyWeight: 500 },
     colors: { plate: "#888888", accent: "#bb4422", ink: "#ffffff", inkDim: "#eeeeee" } });
     assert.deepEqual(faces.slice(0, 6), Array(6).fill([3, 1.025, 0]));
     if (fit) assert.deepEqual(faces.slice(6), Array(6).fill([0, 3, 0]));
-    const [ribbon, ticker] = gfx.objects;
+    const [routeMesh, ticker] = gfx.objects;
     const face = ticker.children[1] as InstanceType<typeof THREE.Mesh>;
-    const mesh = ribbon as InstanceType<typeof THREE.Mesh>;
+    const mesh = routeMesh as InstanceType<typeof THREE.Mesh>;
     assert.ok(!Array.isArray(mesh.material));
     assert.ok(!Array.isArray(face.material));
     assert.ok(fitSurfaces.has(mesh.material));
@@ -369,7 +371,7 @@ test("graphics bake once per fitted item and keep the ribbon and LED shaders whe
       assert.equal(faces.length, fit ? 12 : 6);
     }
     for (const language of ["WGSL", "GLSL"] as const) {
-      assert.match(buildShaders(language, mesh).fragmentShader, /vArrow/);
+      assert.match(buildShaders(language, mesh).fragmentShader, /vPaintS/);
       const shader = buildShaders(language, face).fragmentShader;
       assert.match(shader, /43758\.5/); // ticker's LED variation
       assert.equal(/texture_cube<|uniform\s+samplerCube\s/.test(shader), fit);
@@ -490,3 +492,209 @@ for (const language of ["WGSL", "GLSL"] as const) {
     tex.dispose();
   });
 }
+
+const sampleRoute = (over: Partial<RouteItem> = {}): RouteItem => ({
+  kind: "route",
+  name: "hall-route",
+  t0: 1.5,
+  from: { u: 0, v: 0 },
+  to: { u: 9, v: 0 },
+  step: 1,
+  h: [0, 0.04, 0.08, 0.12, 0.16, 0.2, 0.2, 0.18, 0.14, 0.1],
+  ...over,
+});
+
+test("route designs default to ribbon, register all four designs with tags, and expose dot and lane defaults", { timeout: 10_000 }, () => {
+  assert.equal(designOf(sampleRoute()).id, "ribbon");
+  assert.deepEqual(designsOf("route").map((d) => d.id), ["ribbon", "chevronLane", "lightPath", "paintedLane"]);
+  for (const d of designsOf("route")) {
+    assert.ok(d.tags.era?.length || d.tags.setting?.length || d.tags.materials?.length || d.tags.themes?.length, d.id);
+  }
+  const gallery = readPlace({ name: "Gallery", era: "1930s", setting: "indoor gallery", materials: ["marble", "brass"], measured: null });
+  const alley = readPlace({ name: "Alley", era: "industrial", setting: "warehouse", materials: ["asphalt", "brick"], measured: null });
+  const terminal = readPlace({ name: "Terminal", era: "modern", setting: "terminal", materials: ["steel", "aluminum"], measured: null });
+  assert.equal(rankDesigns("route", gallery, ["festive"])[0].id, "lightPath");
+  assert.equal(rankDesigns("route", alley, ["grime", "neglected"])[0].id, "paintedLane");
+  assert.equal(rankDesigns("route", terminal, ["pristine"])[0].id, "chevronLane");
+
+  const def = routeDefaults(sampleRoute());
+  assert.equal(def.dot, 0.9);
+  assert.equal(def.lane, def.width);
+  const narrow = routeDefaults(sampleRoute({ width: 0.8 }));
+  assert.equal(narrow.lane, 0.8);
+  const custom = routeDefaults(sampleRoute({ dot: 1.25, lane: 1.8 }));
+  assert.equal(custom.dot, 1.25);
+  assert.equal(custom.lane, 1.8);
+});
+
+test("routeState is pure across seeks for every route design", { timeout: 10_000 }, () => {
+  for (const design of [undefined, "ribbon", "chevronLane", "lightPath", "paintedLane"] as const) {
+    const it = sampleRoute(design === undefined ? {} : { design });
+    const fresh = routeState(3, it);
+    routeState(5, it);
+    routeState(1, it);
+    const afterSeek = routeState(3, it);
+    assert.deepEqual(afterSeek, fresh, design ?? "default");
+    if (design === "chevronLane") {
+      assert.ok(fresh.chevrons && fresh.chevrons.length >= 3);
+    } else if (design === "lightPath") {
+      assert.ok(fresh.dots && fresh.dots.length >= 5);
+    } else if (design === "paintedLane") {
+      assert.equal(typeof fresh.reveal, "number");
+    }
+  }
+});
+
+test("lightPath lights its k-th dot at t0 + k * dot / flow", { timeout: 10_000 }, () => {
+  for (const cfg of [{ t0: 2.0 }, { t0: 1.25, dot: 0.75, flow: 1.5 }]) {
+    const it = sampleRoute({ design: "lightPath", ...cfg });
+    const R = routeDefaults(it);
+    const atZero = routeState(0, it);
+    assert.ok(atZero.dots && atZero.dots.length >= 5);
+    for (let k = 0; k < atZero.dots.length; k++) {
+      const turnOnFilmT = it.t0 + (k * R.dot) / R.flow;
+      const sOn = turnOnFilmT - it.t0;
+      assert.ok(Math.abs(it.t0 + atZero.dots[k].onAt - turnOnFilmT) < 1e-9, `dot ${k} onAt`);
+      const before = routeState(sOn - 1e-4, it).dots![k];
+      assert.equal(before.on, false, `dot ${k} before`);
+      assert.equal(before.lit, 0, `dot ${k} lit before`);
+      const at = routeState(sOn, it).dots![k];
+      assert.equal(at.on, true, `dot ${k} at`);
+      assert.ok(at.lit > 0, `dot ${k} lit at`);
+      const after = routeState(sOn + 0.25, it).dots![k];
+      assert.equal(after.on, true, `dot ${k} after`);
+      assert.equal(after.lit, 1, `dot ${k} full after`);
+    }
+  }
+});
+
+test("buildGfx builds all four route designs, enforces fitting rules, and compiles every shader to WGSL and GLSL", { timeout: 10_000 }, async (t) => {
+  const previous = globalThis.document;
+  Object.assign(globalThis, {
+    document: {
+      fonts: [
+        { family: "Gfx Head", status: "loaded" },
+        { family: "Gfx Body", status: "loaded" },
+      ],
+    },
+  });
+  t.after(() => {
+    globalThis.document = previous;
+  });
+
+  const makeFakeEngine = () => {
+    const { renderer } = shaderHarness("WGSL");
+    const splats = Object.assign(new THREE.Object3D(), { collection: SplatCollection.EMPTY });
+    const scene = new THREE.Scene();
+    scene.add(splats);
+    const e = {
+      renderer,
+      scene,
+      splats,
+      refCam: new THREE.PerspectiveCamera(),
+      layers: [[]],
+      gpu: { backend: "webgpu" },
+      fit: { depth: new THREE.Texture() },
+      dof: { apertureTan: { value: 0 } },
+      clear: 0,
+    } as unknown as Engine;
+    renderer.render = () => {};
+    renderer.clear = () => {};
+    renderer.getContext = () => ({ finish() {} }) as WebGL2RenderingContext;
+    return e;
+  };
+
+  const baseCfg = {
+    theme: "horror",
+    place: readPlace({ name: "Concourse", era: "1930s", setting: "station", materials: ["marble", "brass"], measured: null }),
+    light: { exposure: 0.9, wb: [1, 0.96, 0.92] as const },
+    textured: true,
+    fonts: { head: "Arial", headWeight: 800, body: "Arial", bodyWeight: 500 },
+    colors: { plate: "#20242a", accent: "#d97b29", ink: "#f2efe8", inkDim: "#b8bec6" },
+  };
+
+  const e = makeFakeEngine();
+  const gfx = await buildGfx(e, {
+    ...baseCfg,
+    fit: false,
+    items: [
+      sampleRoute({ name: "r-ribbon" }),
+      sampleRoute({ name: "r-chevrons", design: "chevronLane" }),
+      sampleRoute({ name: "r-lights", design: "lightPath", dot: 1.0, flow: 2.0 }),
+      sampleRoute({ name: "r-paint", design: "paintedLane", lane: 1.6 }),
+    ],
+  });
+  assert.equal(e.probeTargets?.size, 3); // ribbon unfitted when fit: false; the 3 new designs are always fitted
+  const [ribbonObj, chevronObj, lightObj, paintObj] = gfx.objects;
+
+  const meshesOf = (root: InstanceType<typeof THREE.Object3D>) => {
+    const out: InstanceType<typeof THREE.Mesh>[] = [];
+    root.traverse((o) => {
+      if (o instanceof THREE.Mesh) out.push(o);
+    });
+    return out;
+  };
+
+  // ribbon unfitted
+  for (const m of meshesOf(ribbonObj)) {
+    const mats = Array.isArray(m.material) ? m.material : [m.material];
+    for (const mat of mats) assert.equal(fitSurfaces.has(mat), false);
+  }
+  // chevronLane, lightPath, paintedLane fitted + shaders compile to WGSL and GLSL
+  for (const [label, root] of [["chevronLane", chevronObj], ["lightPath", lightObj], ["paintedLane", paintObj]] as const) {
+    const meshes = meshesOf(root);
+    assert.ok(meshes.length >= 1, label);
+    for (const mesh of meshes) {
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const mat of mats) assert.ok(fitSurfaces.has(mat), `${label} fitted`);
+      for (const language of ["WGSL", "GLSL"] as const) {
+        const { vertexShader, fragmentShader } = buildShaders(language, mesh);
+        assert.match(vertexShader, language === "GLSL" ? /void main/ : /@vertex/);
+        assert.match(fragmentShader, language === "GLSL" ? /void main/ : /@fragment/);
+        assert.doesNotMatch(vertexShader, /undefined|NaN/);
+        assert.doesNotMatch(fragmentShader, /undefined|NaN/);
+        assert.doesNotMatch(fragmentShader, /sRGBTransfer|ColorSpace/);
+      }
+    }
+  }
+  // lightPath uses elementMask so deadBulbs doesn't turn off the entire bank, and lens normals point upward
+  const lightMeshes = meshesOf(lightObj);
+  const lightSurfaces = lightMeshes
+    .flatMap((m) => (Array.isArray(m.material) ? m.material : [m.material]))
+    .map((mat) => fitSurfaces.get(mat)!)
+    .filter(Boolean);
+  assert.ok(lightSurfaces.some((s) => s.elementMask));
+  const lensNorm = lightMeshes[1].geometry.getAttribute("normal");
+  for (let i = 0; i < lensNorm.count; i++) assert.ok(lensNorm.getY(i) > 0.5, "lens normal points up");
+  const paintNorm = (paintObj as InstanceType<typeof THREE.Mesh>).geometry.getAttribute("normal");
+  for (let i = 0; i < paintNorm.count; i++) assert.ok(paintNorm.getY(i) > 0.5, "paintedLane normal points up");
+
+  // Stepping across seeks does not throw
+  for (const time of [0, 1.5, 5.0, 2.0, 3.5]) gfx.update(time);
+  for (const target of e.probeTargets!) target.dispose();
+
+  // ribbon becomes fitted when fit: true and preserves its vArrow ribbon shader
+  const eFit = makeFakeEngine();
+  const fitRibbonGfx = await buildGfx(eFit, {
+    ...baseCfg,
+    fit: true,
+    items: [sampleRoute({ name: "r-ribbon-fit" })],
+  });
+  assert.equal(eFit.probeTargets?.size, 1);
+  const fitRibbonMesh = fitRibbonGfx.objects[0] as InstanceType<typeof THREE.Mesh>;
+  assert.ok(!Array.isArray(fitRibbonMesh.material) && fitSurfaces.has(fitRibbonMesh.material));
+  for (const language of ["WGSL", "GLSL"] as const) {
+    const shader = buildShaders(language, fitRibbonMesh).fragmentShader;
+    assert.match(shader, /vArrow/);
+    assert.match(shader, /texture_cube<|uniform\s+samplerCube\s/);
+  }
+  for (const target of eFit.probeTargets!) target.dispose();
+
+  // Unknown route design throws a helpful error
+  const e2 = makeFakeEngine();
+  await assert.rejects(
+    buildGfx(e2, { ...baseCfg, items: [sampleRoute({ name: "bad", design: "unknownDesign" })] }),
+    /no design "unknownDesign" for route; try: ribbon, chevronLane, lightPath, paintedLane/,
+  );
+  for (const target of e2.probeTargets ?? []) target.dispose();
+});

@@ -86,6 +86,8 @@ export type RouteItem = Base & {
   arrowW?: number; // default 3.4
   draw?: number; // seconds the ribbon takes to draw itself out (default 2.1)
   flow?: number; // m/s the chevrons run (default 1.6)
+  dot?: number; // lightPath spacing in meters (default 0.9)
+  lane?: number; // paintedLane width in meters (default width)
 };
 export type TickerItem = Base & Facing & {
   kind: "ticker";
@@ -169,20 +171,103 @@ const titleSpan = (it: TitleItem, k: number): [number, number] => {
   return [a, a + TITLE_EACH + 0.1 * it.lines[k].length];
 };
 export const titleState = (s: number, it: TitleItem) => it.lines.map((l, k) => rise(s, [...l].length, ...titleSpan(it, k), TITLE_EACH));
+export type RouteChevronState = { s: number; land: number; pulse: number };
+export type RouteDotState = { s: number; onAt: number; on: boolean; lit: number };
+export type RouteState = {
+  head: number;
+  arrow: number;
+  flow: number;
+  chevrons?: RouteChevronState[];
+  dots?: RouteDotState[];
+  reveal?: number;
+};
+
 export const routeDefaults = (it: RouteItem) => {
   const len = Math.hypot(it.to.u - it.from.u, it.to.v - it.from.v);
   const arrowLen = Math.min(it.arrowLen ?? 3.3, len / 2);
-  return { len, s0: it.s0 ?? 0, s1: len - arrowLen, arrowLen, width: it.width ?? 1.2, arrowW: it.arrowW ?? 3.4, draw: it.draw ?? 2.1, flow: it.flow ?? 1.6, lift: 0.025, chevronEvery: 1.6 };
+  const width = it.width ?? 1.2;
+  return {
+    len,
+    s0: it.s0 ?? 0,
+    s1: len - arrowLen,
+    arrowLen,
+    width,
+    arrowW: it.arrowW ?? 3.4,
+    draw: it.draw ?? 2.1,
+    flow: it.flow ?? 1.6,
+    dot: it.dot ?? 0.9,
+    lane: it.lane ?? width,
+    lift: 0.025,
+    chevronEvery: 1.6,
+  };
 };
-export const routeState = (s: number, it: RouteItem) => {
+
+export const routeChevronPositions = (it: RouteItem) => {
+  const R = routeDefaults(it);
+  const span = Math.max(0, R.len - R.s0);
+  const spacing = Math.min(R.chevronEvery, Math.max(0.65, R.width * 1.35));
+  const count = Math.max(1, Math.floor(span / spacing));
+  const step = count > 0 ? span / count : 0;
+  return { spacing: step || spacing, positions: Array.from({ length: count }, (_, k) => R.s0 + (k + 0.5) * step) };
+};
+
+export const routeDotPositions = (it: RouteItem) => {
+  const R = routeDefaults(it);
+  const dot = Math.max(0.05, R.dot);
+  const span = Math.max(0, R.len - R.s0);
+  const count = Math.max(1, Math.floor(span / dot + 1e-6) + 1);
+  return { dot, positions: Array.from({ length: count }, (_, k) => Math.min(R.len, R.s0 + k * dot)) };
+};
+
+const routeSettled = (it: RouteItem): number => {
+  const R = routeDefaults(it);
+  if (it.design === "lightPath") {
+    const { dot, positions } = routeDotPositions(it);
+    const speed = Math.max(1e-6, R.flow);
+    return ((positions.length - 1) * dot) / speed + 0.2;
+  }
+  return R.draw + 0.4;
+};
+
+export const routeState = (s: number, it: RouteItem): RouteState => {
   const R = routeDefaults(it);
   const head = R.s0 + (R.len - R.s0) * easeInOutCubic(ramp(s, 0, R.draw));
   const reach = R.draw * 0.82; // the arrowhead opens out as the head reaches its base
-  return { head, arrow: s <= reach ? 0 : easeOutBack((s - reach) / 0.4, 1.6), flow: R.flow * Math.max(0, s) };
+  const arrow = s <= reach ? 0 : easeOutBack((s - reach) / 0.4, 1.6);
+  const flow = R.flow * Math.max(0, s);
+  if (it.design === "chevronLane") {
+    const { spacing, positions } = routeChevronPositions(it);
+    const count = positions.length;
+    const landDur = Math.min(0.45, R.draw * 0.45);
+    const spread = Math.max(0, R.draw - landDur);
+    const wavePeriod = Math.max(1.2, spacing * 3);
+    const chevrons = positions.map((at, k) => {
+      const start = count > 1 ? (k / (count - 1)) * spread : 0;
+      const land = s < start ? 0 : easeOutCubic(ramp(s, start, start + landDur));
+      const wave = Math.pow(0.5 + 0.5 * Math.cos((((at - R.s0) - flow) / wavePeriod) * Math.PI * 2), 4);
+      return { s: at, land, pulse: land * wave };
+    });
+    return { head, arrow, flow, chevrons };
+  }
+  if (it.design === "lightPath") {
+    const { dot, positions } = routeDotPositions(it);
+    const speed = Math.max(1e-6, R.flow);
+    const dots = positions.map((at, k) => {
+      const onAt = (k * dot) / speed;
+      const on = s >= onAt;
+      const lit = on ? 0.25 + 0.75 * easeOutCubic(ramp(s, onAt, onAt + 0.15)) : 0;
+      return { s: at, onAt, on, lit };
+    });
+    return { head, arrow, flow, dots };
+  }
+  if (it.design === "paintedLane") {
+    return { head, arrow, flow, reveal: easeInOutCubic(ramp(s, 0, R.draw)) };
+  }
+  return { head, arrow, flow };
 };
 /** Seconds after t0 at which the item has finished drawing itself. */
 export const settled = (it: GfxItem): number =>
-  it.kind === "ticker" ? 1.5 : it.kind === "sign" ? 2.3 : it.kind === "label" ? 1.5 : it.kind === "dimension" ? (it.feet ? 2.45 : 2.1) : it.kind === "title" ? titleSpan(it, it.lines.length - 1)[1] : routeDefaults(it).draw + 0.4;
+  it.kind === "ticker" ? 1.5 : it.kind === "sign" ? 2.3 : it.kind === "label" ? 1.5 : it.kind === "dimension" ? (it.feet ? 2.45 : 2.1) : it.kind === "title" ? titleSpan(it, it.lines.length - 1)[1] : routeSettled(it);
 
 // ---- geometry the reports and the builder share ----
 export const routeUV = (it: RouteItem, s: number): [number, number] => {
