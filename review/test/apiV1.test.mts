@@ -137,6 +137,66 @@ test("ops applies several edits atomically as one step; a refused op writes noth
   assert.equal(readFileSync(path, "utf8"), original, "both edits undone by one undo");
 });
 
+test("an edit with a caller is the agent's step: no request, labelled, undoable, and never a window step", T, async (t) => {
+  const w = await start(t);
+  const path = join(w.dir, blocking);
+  const original = readFileSync(path, "utf8");
+  const request = { op: speedOp(7), base: bases(w.dir), caller: "agent-1" };
+  shape("POST /api/v1/edit", "request", request);
+  const done = await call(w.url + "/api/v1/edit", "POST", request);
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  shape("POST /api/v1/edit", "answer", done.body);
+  assert.equal(done.body.step.who, "agent");
+  assert.equal(done.body.step.requestId, null);
+  assert.equal(done.body.step.caller, "agent-1");
+  assert.match(done.body.step.label, /^agent: /);
+  const history = await call(w.url + "/api/v1/history", "GET");
+  shape("GET /api/v1/history?limit=5", "answer", history.body);
+  assert.equal(history.body.steps.at(-1).who, "agent");
+  assert.equal((await call(w.url + "/api/v1/edit", "POST", { op: speedOp(7), base: bases(w.dir), caller: "" })).status, 400);
+  const undone = await call(w.url + "/api/v1/undo", "POST", { step: done.body.step.id });
+  assert.equal(undone.status, 200, JSON.stringify(undone.body));
+  assert.equal(undone.body.note, undefined, "no request to reopen, so no note");
+  assert.equal(readFileSync(path, "utf8"), original);
+  const plain = await call(w.url + "/api/v1/edit", "POST", { op: speedOp(7), base: bases(w.dir) });
+  assert.equal(plain.body.step.who, "window", "without a caller it is still the user's");
+  assert.equal(plain.body.step.caller, undefined);
+});
+
+test("a caller's own edits during a request fold into the request's one agent step; a user edit to the same file still conflicts", T, async (t) => {
+  const w = await start(t);
+  const path = join(w.dir, blocking);
+  const original = readFileSync(path, "utf8");
+  await create(w);
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
+  await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "a" }, 200);
+  writeFileSync(path, original + "\n// by hand\n");
+  const edited = await call(w.url + "/api/v1/edit", "POST", { op: speedOp(8), base: bases(w.dir), caller: "a" });
+  assert.equal(edited.status, 200, JSON.stringify(edited.body));
+  const handAndTool = readFileSync(path, "utf8");
+  assert.match(handAndTool, /speed: 8/);
+  await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d1/close", { caller: "a", reply: "Done." }, 200);
+  const steps = (await call(w.url + "/api/v1/history", "GET")).body.steps;
+  const agent = steps.filter((x: any) => x.who === "agent");
+  assert.equal(agent.length, 1, "one agent step");
+  assert.equal(agent[0].requestId, "d1");
+  assert.equal(agent[0].files.length, 1);
+  assert.equal(steps.filter((x: any) => x.who === "outside").length, 0, "the hand write is inside it");
+  const undone = await call(w.url + "/api/v1/undo", "POST", { step: agent[0].id });
+  assert.equal(undone.status, 200, JSON.stringify(undone.body));
+  assert.equal(readFileSync(path, "utf8"), original, "undo restores both");
+  assert.equal((await call(w.url + R, "GET")).body.requests[0].stage, "draft", "the request is reopened");
+
+  // another caller's edit is not folded; a user edit to the file a hand write touched still conflicts
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
+  await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "a" }, 200);
+  writeFileSync(path, original + "\n// by hand again\n");
+  const user = await call(w.url + "/api/v1/edit", "POST", { op: speedOp(9), base: bases(w.dir) });
+  assert.equal(user.status, 200, JSON.stringify(user.body));
+  const closed = await call(w.url + R + "/d1/close", "POST", { caller: "a", reply: "Done again." });
+  assert.equal(closed.status, 409, JSON.stringify(closed.body));
+});
+
 test("undo takes the id of the newest step and never undoes a different one", T, async (t) => {
   const w = await start(t);
   const edit = async (value: number) => {
@@ -213,7 +273,7 @@ test("the documented edit answers pass checkShape: no-op edit step null, note, n
   assert.deepEqual(checkShape(edit, { versions: v, step: null, note: "Saved, but merged" }), []);
   assert.deepEqual(checkShape(edit, { versions: v, step: null, note: 3 }).length, 1);
   assert.equal(checkShape(edit, { versions: v, step: null, extra: 1 }).length, 1);
-  const step = (edit as any).step.$nullable;
+  const { $optional: _opt, ...step } = (edit as any).step.$nullable;
   const added = { ...step, requestId: null, files: [{ rel: "src/new.ts", before: null, after: "abc", binary: false }] };
   assert.deepEqual(checkShape(edit, { versions: v, step: added }), []);
   assert.equal(checkShape(edit, { versions: v, step: { ...added, label: 4 } }).length, 1);

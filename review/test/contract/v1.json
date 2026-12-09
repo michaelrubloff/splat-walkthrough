@@ -45,7 +45,8 @@
       "request": {
         "$optional": [
           "op",
-          "ops"
+          "ops",
+          "caller"
         ],
         "op": {
           "op": "set",
@@ -86,7 +87,8 @@
           "src/blocking.ts": "0000000000000000000000000000000000000000000000000000000000000000",
           "src/gfxItems.ts": "0000000000000000000000000000000000000000000000000000000000000000",
           "src/scene.json": "0000000000000000000000000000000000000000000000000000000000000000"
-        }
+        },
+        "caller": "agent-1"
       },
       "status": 200,
       "answer": {
@@ -115,7 +117,11 @@
                 },
                 "binary": false
               }
-            ]
+            ],
+            "$optional": [
+              "caller"
+            ],
+            "caller": "agent-1"
           }
         },
         "$optional": [
@@ -173,7 +179,11 @@
                 },
                 "binary": false
               }
-            ]
+            ],
+            "$optional": [
+              "caller"
+            ],
+            "caller": "agent-1"
           }
         },
         "$optional": [
@@ -229,7 +239,11 @@
                     },
                     "binary": false
                   }
-                ]
+                ],
+                "$optional": [
+                  "caller"
+                ],
+                "caller": "agent-1"
               }
             },
             "$optional": [
@@ -264,7 +278,11 @@
                 },
                 "binary": false
               }
-            ]
+            ],
+            "$optional": [
+              "caller"
+            ],
+            "caller": "agent-1"
           }
         ]
       },

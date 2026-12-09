@@ -19,6 +19,7 @@ import type {
 } from "../../core/src/track.ts";
 import { hasBackgroundStatement } from "./blockingEdit.mts";
 import { loadDrafts } from "./drafts.mts";
+import { fileVersion } from "./filmEdit.mts";
 import type { Background, DraftPreview, FilmDoc, StopTie } from "./film-types.ts";
 import { rowsFromFilm, type TimelineInput } from "./timeline.ts";
 
@@ -308,6 +309,10 @@ export const checkDraftCue = async (
 export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
   ensureThreeFallback();
   const root = resolve(projectDir);
+  // The versions of the film files this export is built from, read first: a file changed meanwhile only makes them older.
+  const sourceVersions = Object.fromEntries(
+    (["src/blocking.ts", "src/gfxItems.ts", "src/scene.json"] as const).map((rel) => [rel, fileVersion(root, rel)]),
+  ) as NonNullable<FilmDoc["sourceVersions"]>;
 
   const motion = (await import(fileUrl(root, "src/motion.ts"))) as MotionModule;
   const blocking = (await import(fileUrl(root, "src/blocking.ts"))) as BlockingModule;
@@ -693,6 +698,7 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     engineKey,
     compileKey: engineKey,
     drafts: draftPreviews,
+    sourceVersions,
   };
 };
 

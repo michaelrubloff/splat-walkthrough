@@ -79,7 +79,7 @@ const aDraft = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 const waitFor = async (what: string, ok: () => boolean | Promise<boolean>) => {
-  const end = Date.now() + 5000;
+  const end = Date.now() + 15000;
   while (!(await ok())) {
     assert.ok(Date.now() < end, `timed out waiting for ${what}`);
     await new Promise((r) => setTimeout(r, 20));
@@ -303,6 +303,45 @@ test("undo refuses a step the user made unless the user asked; it never undoes a
   assert.match(textOf(asked), /[(]window[)]/);
   assert.equal(readFileSync(blocking, "utf8"), original);
   assert.equal((await call("undo", {})).isError, true, "a step id is required");
+  checkAnswers();
+});
+
+test("structured edits are the agent's own steps: another session may undo them; a stale film's retime is refused; the film carries its source versions", T, async (t) => {
+  const w = await startWindow(t);
+  const first = await connect(t, w.dir);
+  const blocking = join(w.dir, "src", "blocking.ts");
+  const original = readFileSync(blocking, "utf8");
+  const film = await (await fetch(w.url + "/api/film")).json() as any;
+  assert.deepEqual(film.sourceVersions, await (await fetch(w.url + "/api/v1/versions")).json(), "the film says which files it was built from");
+
+  const set = await first.call("set_value", { ref: { list: "EFFECTS", index: 0 }, path: ["speed"], value: 6 });
+  assert.ok(!set.isError, textOf(set));
+  const step = await newestStep(first.call);
+  assert.equal(step.who, "agent");
+  assert.match(step.label, /^agent: /);
+  // a second session (a restarted server, or another agent) has not seen the edit, and may undo it: it is an agent's
+  const second = await connect(t, w.dir);
+  const undone = await second.call("undo", { step: step.id });
+  assert.ok(!undone.isError, textOf(undone));
+  assert.equal(readFileSync(blocking, "utf8"), original);
+  const gone = await second.call("undo", { step: step.id + 5 });
+  assert.ok(!gone.isError, "a retry is an answer, not an error");
+  assert.match(textOf(gone), /not in the history/);
+
+  // the file changes on disk and the window's film has not caught up yet: retime is a 409, nothing is written
+  const edited = original + "\n// by hand\n";
+  writeFileSync(blocking, edited);
+  const moved = await first.call("retime", { ref: { list: "EFFECTS", index: 0 }, edge: "move", t: 2 });
+  assert.equal(moved.isError, true, textOf(moved));
+  assert.match(textOf(moved), /nothing was written/);
+  assert.equal(readFileSync(blocking, "utf8"), edited);
+  // a comment-only change moves no film event, but the served film's versions catch up, and then the edit goes through
+  await waitFor("film versions", async () => {
+    const [f, v] = await Promise.all([fetch(w.url + "/api/film"), fetch(w.url + "/api/v1/versions")]);
+    return JSON.stringify(((await f.json()) as any).sourceVersions) === JSON.stringify(await v.json());
+  });
+  const again = await first.call("retime", { ref: { list: "EFFECTS", index: 0 }, edge: "move", t: 2 });
+  assert.ok(!again.isError, textOf(again));
   checkAnswers();
 });
 

@@ -10,13 +10,14 @@ export type HistoryStep = {
   who: "window" | "agent" | "outside";
   label: string;
   requestId: string | null;
+  caller?: string; // an agent's own edit (not yet folded into a closed request): the caller that made it
   files: { rel: string; before: string | null; after: string | null; binary: boolean }[];
 };
 
 export type History = {
-  record(rels: string[], who: HistoryStep["who"], label: string, requestId?: string | null): HistoryStep | null;
+  record(rels: string[], who: HistoryStep["who"], label: string, requestId?: string | null, caller?: string): HistoryStep | null;
   lastStepId(): number;
-  groupAsAgent(sinceStepId: number, requestId: string, label: string): HistoryStep | null;
+  groupAsAgent(sinceStepId: number, requestId: string, label: string, caller?: string): HistoryStep | null;
   undo(): HistoryStep;
   list(limit?: number): HistoryStep[];
   onUndoAgent(cb: (requestId: string) => void): void;
@@ -191,13 +192,13 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
     return false;
   }
 
-  function makeStep(files: Change[], who: HistoryStep["who"], label: string, requestId: string | null): HistoryStep {
+  function makeStep(files: Change[], who: HistoryStep["who"], label: string, requestId: string | null, caller?: string): HistoryStep {
     if (files.some(f => f.binary)) label += " (binary file changed, binary contents are not restored)";
     replaceFile(lastIdPath, String(serial + 1));
-    return { id: ++serial, at: new Date().toISOString(), who, label, requestId, files };
+    return { id: ++serial, at: new Date().toISOString(), who, label, requestId, ...(caller ? { caller } : {}), files };
   }
 
-  function record(rels: string[], who: HistoryStep["who"], label: string, requestId: string | null = null) {
+  function record(rels: string[], who: HistoryStep["who"], label: string, requestId: string | null = null, caller?: string) {
     const updates = scan(rels);
     const files: Change[] = [];
     for (const [rel, next] of updates) {
@@ -214,7 +215,7 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
       }
     }
     if (!files.length) return null;
-    const step = makeStep(files, who, label, requestId);
+    const step = makeStep(files, who, label, requestId, caller);
     const pruned = append(step);
     remember(updates);
     if (pruned) collectBlobs();
@@ -222,13 +223,15 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
     return structuredClone(step);
   }
 
-  function groupAsAgent(sinceStepId: number, requestId: string, label: string) {
+  function groupAsAgent(sinceStepId: number, requestId: string, label: string, caller?: string) {
     // Closing a request and grouping its writes may run before fs.watch.
     record(roots, "outside", outsideLabel);
     const grouped = new Map<string, Change>();
     const keep: HistoryStep[] = [];
     for (const step of steps) {
-      if (step.id <= sinceStepId || step.who !== "outside") {
+      // Folded into the request's one step: outside writes since the take, and this caller's own edits (agent steps with no request yet).
+      const foldable = step.id > sinceStepId && (step.who === "outside" || (step.who === "agent" && step.requestId === null && caller !== undefined && step.caller === caller));
+      if (!foldable) {
         // Moving this file's earlier outside edits past a window edit would
         // break its undo chain. Leave both steps in their original order.
         for (const file of step.files) if (grouped.has(file.rel)) throw new HistoryConflictError(file.rel);

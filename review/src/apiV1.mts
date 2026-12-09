@@ -91,6 +91,7 @@ function badEdit(body: unknown): string | null {
   const how = 'Send {"op": {...}, "base": {"src/blocking.ts": "<version>", ...}} with versions from GET /api/v1/versions.';
   if (!isObject(body) || !isObject(body.base)) return how;
   if (!Object.values(body.base).every((v) => typeof v === "string")) return how;
+  if (body.caller !== undefined && (typeof body.caller !== "string" || body.caller === "")) return how;
   // exactly one of op (one change) and ops (several changes, applied together as one step)
   if ((body.op === undefined) === (body.ops === undefined)) return how;
   if (body.ops !== undefined) {
@@ -214,7 +215,7 @@ export async function handleApiV1(
     }
     const bad = badEdit(body);
     if (bad) return d.sendJson(res, 400, { error: bad }), true;
-    const { op, ops, base } = body as { op?: EditOp; ops?: EditOp[]; base: Partial<Record<FilmFile, string>> };
+    const { op, ops, base, caller } = body as { op?: EditOp; ops?: EditOp[]; base: Partial<Record<FilmFile, string>>; caller?: string };
     try {
       // No await between the write and the record: the history's race scheme depends on it.
       // First file any change made outside the window (an agent's write the watcher has not reported yet) as its own
@@ -224,7 +225,9 @@ export async function handleApiV1(
       let step = null;
       let note: string | undefined;
       try {
-        step = d.history().record(done.files, "window", done.label);
+        step = caller
+          ? d.history().record(done.files, "agent", `agent: ${done.label}`, null, caller)
+          : d.history().record(done.files, "window", done.label);
       } catch (err) {
         // The edit has landed; only its history step is in doubt, so this is not a failed edit.
         note = `Saved, but the history step was merged with an outside change (${d.oneLineError(err)})`;

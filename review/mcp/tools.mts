@@ -140,14 +140,15 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
    */
   const edit = async (what: Edit, label: string, base?: Versions): Promise<Result> => {
     const versions = base ?? await win<Versions>("GET", "/api/v1/versions");
+    const caller = await callerOrFail(); // the edit is recorded as the agent's, not the user's
     try {
       const got = await win<{ versions: Versions; step: { id: number; at: string } | null; note?: string }>(
-        "POST", "/api/v1/edit", { ...("ops" in what ? { ops: what.ops } : { op: what.op }), base: versions });
+        "POST", "/api/v1/edit", { ...("ops" in what ? { ops: what.ops } : { op: what.op }), base: versions, caller });
       if (got.step) own.set(got.step.id, got.step.at);
       return text(`${label}. ${got.step ? `Undo step ${got.step.id}: call undo with step ${got.step.id} to revert it. ` : ""}${got.note ?? ""}Check it with show_moment.`.trim());
     } catch (err) {
       if (err instanceof WindowError && err.status === 409) {
-        return fail(`${err.message} A film file changed since you read it (the user or another edit); nothing was written. Read film_summary and the file again, then repeat the edit if it still applies.`);
+        return fail(`${err.message} A film file changed since the film you read was built (the user, or another edit); nothing was written. Wait a moment, read film_summary and the file again, then repeat the edit if it still applies.`);
       }
       throw err;
     }
@@ -261,7 +262,7 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
   })());
 
   server.registerTool("set_value", {
-    description: "Set one value in a film entry (for example an effect's speed). Undo reverts it. Read film_summary and the file right before: refs are positions, and the edit is refused if a file changed.",
+    description: "Set one value in a film entry (for example an effect's speed). Undo reverts it. Read film_summary and the file right before: refs are positions in a list. A file that changed since the tool read its version is refused and nothing is written.",
     inputSchema: { ref: entryRef, path: pathSchema, value: z.json() },
     annotations: SAFE_WRITE,
   }, async ({ ref, path, value }) => guard(() =>
@@ -276,8 +277,9 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
     },
     annotations: SAFE_WRITE,
   }, async ({ ref, edge, t }) => guard(async () => {
-    const base = await win<Versions>("GET", "/api/v1/versions"); // before the film, so a change in between is a 409
     const film = await win<FilmDoc>("GET", "/api/film");
+    // The versions the film was built from: if a film file is newer than this film the edit is a 409, never an overwrite.
+    const base: Versions = film.sourceVersions ?? await win<Versions>("GET", "/api/v1/versions");
     const segs = film.timeline.rows.flatMap((r) => (r.kind === "segments" ? r.segments : []))
       .filter((s) => s.draftId === undefined && s.ref && editRefOk(ref) && sameRef(s.ref, ref as EntryRef));
     const seg = segs.find((s) => s.fxIndex === undefined) ?? segs[0];
@@ -306,6 +308,9 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
   }, async ({ step, userAsked }) => guard(async () => {
     const { steps } = await win<{ steps: HistoryStep[] }>("GET", "/api/v1/history?limit=20");
     const found = steps.find((s) => s.id === step);
+    if (!found && step > (steps[0]?.id ?? 0)) {
+      return text(`Step ${step} is not in the history: it is already undone, or the id is wrong. Nothing was undone; read history for the ids.`);
+    }
     if (found && userAsked !== true) {
       const mine = found.who === "agent" || own.get(found.id) === found.at;
       if (!mine) {
