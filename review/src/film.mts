@@ -10,6 +10,7 @@ import type {
   FilmDef,
   FilmState,
   FxDef,
+  FxItem,
   Motion,
   PhoneCam,
   PortalClock,
@@ -17,7 +18,8 @@ import type {
   Track,
 } from "../../core/src/track.ts";
 import { hasBackgroundStatement } from "./blockingEdit.mts";
-import type { Background, FilmDoc, StopTie } from "./film-types.ts";
+import { loadDrafts } from "./drafts.mts";
+import type { Background, DraftPreview, FilmDoc, StopTie } from "./film-types.ts";
 import { rowsFromFilm, type TimelineInput } from "./timeline.ts";
 
 type Anchor = ["arr" | "dep", number];
@@ -79,6 +81,7 @@ type BlockingModule = {
   EFFECTS?: { at?: unknown; back?: unknown }[];
   PORTAL_KEYS?: { ignite?: unknown; close?: unknown }[];
   BACKGROUND?: Background | null;
+  FX_LOOK?: { glow: number; glowKey: number };
 };
 
 type PortalStateModule = {
@@ -91,6 +94,7 @@ type PortalStateModule = {
 type FxStateModule = {
   FX?: FxDef;
   FX_WINDOWS?: { kind: string; place: string; from: number; to: number }[];
+  resolve?: (cue: Record<string, unknown>, i: number) => FxItem;
 };
 
 type GfxItemsModule = {
@@ -117,6 +121,15 @@ type ReviewMarksModule = {
 
 type SceneJson = SceneFrame & {
   room: { C: [number, number]; A: [number, number]; N: [number, number] };
+};
+
+export const OLDER_ENGINE_WHY = "older engine: run python tools/engine_sync.py";
+
+/** One line saying why the project's `resolve` refused a cue, without its `src/blocking.ts EFFECTS[i] (kind):` prefix. */
+export const draftReason = (err: unknown): string => {
+  const raw = err instanceof Error ? err.message : String(err);
+  const line = raw.split(/\r?\n/)[0] || "the engine refused it";
+  return line.replace(/^src\/blocking\.ts EFFECTS\[\d+\] \([^)]*\): /, "");
 };
 
 const TRACK_CONVENTIONS =
@@ -268,6 +281,27 @@ const ensureThreeFallback = (): void => {
 };
 
 /**
+ * Would the project's own engine take this effect cue? A project whose engine has no `resolve` can't say: it is
+ * taken, and shows a marker. Runs in a child process (it imports the project's modules).
+ */
+export const checkDraftCue = async (
+  projectDir: string,
+  cue: Record<string, unknown>,
+): Promise<{ ok: true } | { ok: false; reason: string }> => {
+  ensureThreeFallback();
+  const root = resolve(projectDir);
+  if (!existsSync(resolve(root, "src", "fxState.ts"))) return { ok: true };
+  const fxState = (await import(fileUrl(root, "src/fxState.ts"))) as FxStateModule;
+  if (typeof fxState.resolve !== "function") return { ok: true };
+  try {
+    fxState.resolve(cue, 0);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, reason: draftReason(err) };
+  }
+};
+
+/**
  * Build a FilmDoc by importing the project's own modules via file URL.
  * Call at most once per Node process (ES modules are cached by URL).
  */
@@ -289,6 +323,7 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
   const gfxItems = await importIfExists<GfxItemsModule>(root, "src/gfxItems.ts");
   const gfxResolve = await importIfExists<GfxResolveModule>(root, "src/gfxResolve.ts");
   const reviewMarks = await importIfExists<ReviewMarksModule>(root, "src/reviewMarks.ts");
+  const placesMod = await importIfExists<{ PLACES?: { name: string }[] }>(root, "src/places.ts");
 
   const hasTrack = existsSync(resolve(root, "src", "track.ts"));
   const trackMod = hasTrack
@@ -317,6 +352,56 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     lensFov = cam.hFov;
   }
   const size = shapeMod.shapeSize(shape, "1080p");
+
+  // Open drafts that name an effect or a graphic. They only ever show in this film: the project's files, and every
+  // render, never see them. A draft the engine can't take is a marker; the export never fails because of one.
+  const openDrafts = (() => {
+    try {
+      return loadDrafts(root).filter((d) => d.status === "open" && d.item !== null);
+    } catch {
+      return [];
+    }
+  })();
+  const baseItems: FxItem[] = fxState.FX?.items ?? [];
+  const draftItems: (FxItem & { draft: true; draftId: number })[] = [];
+  const draftWindows: { kind: string; place: string; from: number; to: number; draftId: number }[] = [];
+  const draftPreviews: DraftPreview[] = [];
+  const fxLook = blocking.FX_LOOK;
+  for (const d of openDrafts) {
+    const marker = (why: string): void => void draftPreviews.push({ id: d.id, preview: "marker", why });
+    if (d.item?.group === "Graphics") {
+      marker("graphic");
+    } else if (d.cue === null) {
+      continue;
+    } else if (d.cue.kind === "morph") {
+      marker("morph"); // when a morph plays is decided inside the project's portalState.ts from its own effects
+    } else if (typeof fxState.resolve !== "function" || typeof trackMod.fxWindow !== "function" || (!fxState.FX && !fxLook)) {
+      marker(OLDER_ENGINE_WHY);
+    } else {
+      try {
+        const item = fxState.resolve(d.cue, baseItems.length + draftItems.length);
+        const [a, b] = trackMod.fxWindow(item);
+        draftItems.push({ ...item, draft: true, draftId: d.id });
+        draftWindows.push({
+          kind: item.kind,
+          place: placesMod.PLACES?.[item.place]?.name ?? "",
+          from: a,
+          to: b,
+          draftId: d.id,
+        });
+        draftPreviews.push({ id: d.id, preview: "playing", why: null });
+      } catch (err) {
+        marker(draftReason(err));
+      }
+    }
+  }
+  const fxDef: FxDef | undefined =
+    draftItems.length === 0
+      ? fxState.FX
+      : {
+          ...(fxState.FX ?? { glow: fxLook!.glow, glowKey: fxLook!.glowKey }),
+          items: [...baseItems, ...draftItems],
+        };
 
   const total = motion.DURATION_IN_FRAMES;
   const focusSource = motion.FOCUS_SOURCE ?? "unknown (the motion model does not say)";
@@ -365,10 +450,10 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
       matrix: matrix.toArray(),
     },
     ...(portalState.FILM !== undefined ? { film: portalState.FILM } : {}),
-    ...(fxState.FX !== undefined ? { fx: fxState.FX } : {}),
+    ...(fxDef !== undefined ? { fx: fxDef } : {}),
     ...(hasTrack && background !== null ? { background } : {}),
     frames: Array.from({ length: total }, (_, i) =>
-      trackMod.frameInputs(i, motion, cam, expo, portalState.FILM_AT, !!fxState.FX),
+      trackMod.frameInputs(i, motion, cam, expo, portalState.FILM_AT, !!fxDef),
     ),
   };
 
@@ -478,6 +563,10 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     if (!c || !owner) return base;
     return { ...base, ref: { list: "GFX" as const, index: c.gfx, name: owner.name }, anchor: null, fxIndex: c.fx, ...endOf(owner.fx?.[c.fx]?.back) };
   });
+
+  for (const w of draftWindows) {
+    effects.push({ kind: w.kind, place: w.place, from: Math.max(0, w.from), to: Math.min(motion.DURATION_IN_FRAMES / motion.FPS, w.to), draftId: w.draftId } as (typeof effects)[number]);
+  }
 
   const portals: TimelineInput["portals"] = [];
   if (
@@ -603,6 +692,7 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     sound: findSound(root),
     engineKey,
     compileKey: engineKey,
+    drafts: draftPreviews,
   };
 };
 

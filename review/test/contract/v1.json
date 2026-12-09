@@ -1233,6 +1233,13 @@
           }
         },
         {
+          "status": 422,
+          "when": "the project's engine refuses the effect's cue (nothing is saved)",
+          "answer": {
+            "error": "The effect was not added: unknown kind \"zzz\". Change the cue and drop it again."
+          }
+        },
+        {
           "status": 503,
           "when": "another change is being saved",
           "answer": {

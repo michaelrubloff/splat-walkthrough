@@ -519,3 +519,144 @@ test("director fixture: every block names the entry an edit of it changes", { ti
     removeTempProject(dir);
   }
 });
+
+// ---- Task 9: effect drafts in the window's own film --------------------------------------------------------------
+
+const draftOf = (over: Record<string, unknown> = {}) => ({
+  item: { group: "Effects", id: "dissolve", name: "Dissolve" },
+  cue: { kind: "dissolve", at: 3, from: [-8, 0, 3], speed: 4, reach: 4, back: 6 },
+  text: "",
+  t: 3,
+  frame: 90,
+  anchor: null,
+  where: { u: 0, v: 0, y: 1.5, place: 0, world: [0, 1.5, 0] },
+  point: null,
+  active: { walk: null, effects: [], graphics: [], speed: 0 },
+  ...over,
+});
+
+const treeHash = async (dir: string): Promise<string> => {
+  const { createHash } = await import("node:crypto");
+  const { readdirSync, lstatSync } = await import("node:fs");
+  const h = createHash("sha256");
+  const walk = (d: string): void => {
+    for (const name of readdirSync(d).sort()) {
+      if (name === "node_modules" || name === "review") continue;
+      const p = join(d, name);
+      const st = lstatSync(p);
+      if (st.isDirectory()) walk(p);
+      else if (st.isFile()) h.update(p.slice(dir.length) + "\0").update(readFileSync(p));
+    }
+  };
+  walk(dir);
+  return h.digest("hex");
+};
+
+test("director fixture without drafts: the track is the project's own export, the engine key unchanged", { timeout: 90_000 }, async () => {
+  const { DIRECTOR_ENGINE_KEY, directorFixture } = await import("./helpers.mts");
+  const dir = await directorFixture();
+  const tmp = mkdtempSync(join(tmpdir(), "review-film-d9-"));
+  try {
+    const trackOut = join(tmp, "track.json");
+    const tr = spawnSync(process.execPath, ["scripts/export-track.mts", "--out", trackOut], { cwd: dir, encoding: "utf8", timeout: 60_000 });
+    assert.equal(tr.status, 0, `export-track.mts failed:\n${tr.stderr}\n${tr.stdout}`);
+    const film = exportFilm(dir, join(tmp, "film.json"));
+    assert.deepEqual(film.track, JSON.parse(readFileSync(trackOut, "utf8")));
+    assert.equal(film.engineKey, DIRECTOR_ENGINE_KEY);
+    assert.deepEqual(film.drafts, []);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+    removeTempProject(dir);
+  }
+});
+
+test("a dissolve draft plays: an item marked draft, a block with its id, the project's files untouched", { timeout: 90_000 }, async () => {
+  const { DIRECTOR_ENGINE_KEY, directorFixture } = await import("./helpers.mts");
+  const { addDraft, checkNewDraft } = await import("../src/drafts.mts");
+  const dir = await directorFixture();
+  const tmp = mkdtempSync(join(tmpdir(), "review-film-d9-"));
+  try {
+    const before = await treeHash(dir);
+    const made = addDraft(dir, checkNewDraft(draftOf()));
+    const draftsText = readFileSync(join(dir, "review", "drafts.json"), "utf8");
+    const film = exportFilm(dir, join(tmp, "film.json"));
+    const items = film.track.fx!.items as unknown as { kind: string; draft?: boolean; draftId?: number }[];
+    const marked = items.filter((i) => i.draft === true);
+    assert.equal(marked.length, 1);
+    assert.equal(marked[0].kind, "dissolve");
+    assert.equal(marked[0].draftId, made.id);
+    assert.equal(items.length, 5, "the film's own four effects and the draft");
+    const row = film.timeline.rows.find((r) => r.id === "effects");
+    assert.ok(row && row.kind === "segments");
+    const seg = row.segments.filter((s) => s.draftId === made.id);
+    assert.equal(seg.length, 1);
+    assert.equal(seg[0].t0, 3);
+    assert.ok(seg[0].t1 > seg[0].t0);
+    assert.equal(seg[0].ref, undefined, "a draft block is not an entry of the film files");
+    assert.deepEqual(film.drafts, [{ id: made.id, preview: "playing", why: null }]);
+    assert.notEqual(film.engineKey, DIRECTOR_ENGINE_KEY, "the page reloads to take the effect");
+    assert.equal(readFileSync(join(dir, "review", "drafts.json"), "utf8"), draftsText, "the export never writes drafts.json");
+    assert.equal(await treeHash(dir), before, "the project's files hash the same");
+    // a done draft and a draft whose cue the engine refuses do not break the export
+    addDraft(dir, checkNewDraft(draftOf({ cue: { kind: "dissolve", at: 3 }, key: "bad" })));
+    const again = exportFilm(dir, join(tmp, "film2.json"));
+    assert.equal(again.drafts.length, 2);
+    assert.equal(again.drafts[1].preview, "marker");
+    assert.match(again.drafts[1].why ?? "", /^from must be/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+    removeTempProject(dir);
+  }
+});
+
+test("an engine without resolve, a morph and a graphic show a marker; the export succeeds", { timeout: 90_000 }, async () => {
+  const { addDraft, checkNewDraft } = await import("../src/drafts.mts");
+  const dir = tempProject(RADIX_FIXTURE, { name: "d9-older" });
+  ensureTempNodeModules(dir);
+  const tmp = mkdtempSync(join(tmpdir(), "review-film-d9-"));
+  try {
+    const a = addDraft(dir, checkNewDraft(draftOf()));
+    const b = addDraft(dir, checkNewDraft(draftOf({ cue: { kind: "morph", at: 3, to: 1, via: 0 }, key: "m" })));
+    const c = addDraft(dir, checkNewDraft(draftOf({ item: { group: "Graphics", id: "ticker", name: "Ticker" }, cue: null, key: "g" })));
+    const film = exportFilm(dir, join(tmp, "film.json"));
+    assert.deepEqual(film.drafts, [
+      { id: a.id, preview: "marker", why: "older engine: run python tools/engine_sync.py" },
+      { id: b.id, preview: "marker", why: "morph" },
+      { id: c.id, preview: "marker", why: "graphic" },
+    ]);
+    assert.equal(film.track.fx, undefined, "nothing was added to the film");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+    removeTempProject(dir);
+  }
+});
+
+test("a film with no effects of its own plays a draft with the project's glow", { timeout: 90_000 }, async () => {
+  const { addDraft, checkNewDraft } = await import("../src/drafts.mts");
+  const { directorFixture } = await import("./helpers.mts");
+  const dir = await directorFixture();
+  const tmp = mkdtempSync(join(tmpdir(), "review-film-d9-"));
+  try {
+    const bl = join(dir, "src", "blocking.ts");
+    const text = readFileSync(bl, "utf8");
+    // no effects of its own: an empty EFFECTS list and no companion effect on the sign
+    const start = text.indexOf("export const EFFECTS: FxCue[] = [");
+    const end = text.indexOf("\n];", start);
+    const emptied = text.slice(0, start) + "export const EFFECTS: FxCue[] = [" + text.slice(end + 1);
+    const fxLine = /\n {2}fx: \[\{ kind: "ripple"[^\n]*\n/;
+    assert.ok(fxLine.test(emptied));
+    writeFileSync(bl, emptied.replace(fxLine, "\n"));
+    const plain = exportFilm(dir, join(tmp, "plain.json"));
+    assert.equal(plain.track.fx, undefined);
+    addDraft(dir, checkNewDraft(draftOf()));
+    const film = exportFilm(dir, join(tmp, "film.json"));
+    assert.equal(film.track.fx!.items.length, 1);
+    assert.equal(film.track.fx!.glow, 0.5);
+    assert.equal(film.track.fx!.glowKey, 1.05);
+    assert.ok(film.track.frames.every((f) => typeof f.t === "number"), "frames carry the film's clock");
+    assert.equal(plain.track.frames[0].t, undefined);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+    removeTempProject(dir);
+  }
+});

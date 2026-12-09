@@ -78,6 +78,7 @@ const makeProject = (): { dir: string; film: FilmDoc } => {
     sound: null,
     engineKey: "test-engine-key",
     compileKey: "test-engine-key",
+    drafts: [],
   };
   return { dir, film };
 };

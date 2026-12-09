@@ -1,4 +1,5 @@
 import { handleApiV1 } from "./apiV1.mts";
+import { loadDrafts } from "./drafts.mts";
 import { listRequests, reopen } from "./requests.mts";
 import { readLiveState, removeState, writeState, type WindowState } from "./stateFile.mts";
 import { spawn } from "node:child_process";
@@ -883,8 +884,23 @@ export const startServer = async (
         sendJson(res, 400, { error: "force must be a boolean" });
         return;
       }
+      if (record.confirmDrafts !== undefined && typeof record.confirmDrafts !== "boolean") {
+        sendJson(res, 400, { error: "confirmDrafts must be a boolean" });
+        return;
+      }
       if (!film) {
         sendJson(res, 500, { error: error ?? "film is not available" });
+        return;
+      }
+      // a render runs the project's own engine, which never sees drafts: ask once before leaving them out
+      let openDrafts = 0;
+      try {
+        openDrafts = loadDrafts(root).filter((d) => d.status === "open").length;
+      } catch {
+        // an unreadable drafts file is not a reason to refuse a render
+      }
+      if (openDrafts > 0 && record.confirmDrafts !== true) {
+        sendJson(res, 409, { drafts: openDrafts });
         return;
       }
       if (pendingShape !== null && !savingShape) {
