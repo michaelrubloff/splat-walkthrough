@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -246,6 +246,78 @@ const makeMinimalProject = (opts?: {
   };
 };
 
+test("a pre-save build cannot unlock rendering when the saved shape export fails", TEST_TIMEOUT, async (t) => {
+  const { dir, exportCommand } = makeMinimalProject();
+  const blocking = join(dir, "src/blocking.ts");
+  writeFileSync(blocking, 'export const SHAPE = "16:9";');
+  writeFileSync(join(dir, "src/phone.ts"), 'export const ENGINE_KIND = "radix";');
+  let builds = 0, exports = 0;
+  let recover = false;
+  const recovered = JSON.parse(readFileSync(join(dir, "review/out/film.json"), "utf8")) as FilmDoc;
+  recovered.track.shape = "9:16";
+  recovered.track.size = [1080, 1920];
+  let finish!: () => void;
+  const held = new Promise<void>(resolve => { finish = resolve; });
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  t.after(async () => {
+    finish?.();
+    await server?.close();
+    rmSync(resolve(dir, ".."), { recursive: true, force: true });
+  });
+  const waitFor = async (condition: () => boolean | Promise<boolean>) => {
+    const deadline = Date.now() + 5000;
+    while (!await condition()) {
+      assert.ok(Date.now() < deadline, "timed out waiting for the build or shape write");
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+  };
+  server = await startServer({
+    projectDir: dir, open: false, exportTimeoutMs: 3000,
+    pageBuild: { rebuild: async () => {
+      const n = ++builds;
+      if (n === 2) await held;
+      return { hash: String(n), js: new Uint8Array() };
+    }, dispose: async () => {} },
+    exportCommand: root => {
+      if (++exports <= 2) return exportCommand(root);
+      const script = recover
+        ? "require('node:fs').writeFileSync(process.argv[1], process.argv[2])"
+        : "process.exit(1)";
+      return { command: process.execPath, args: ["-e", script, join(root, "review/out/film.json"), JSON.stringify(recovered)] };
+    },
+    renderDeps: {
+      getMachineFacts: async () => GOOD_MACHINE,
+      spawn: () => createFakeChild() as unknown as ChildProcess,
+      killProcessTree: async child => { child.emit("close", 1); },
+    },
+  });
+  const post = (route: string, body: object) => fetchT(server.url + route, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  try {
+    writeFileSync(blocking, 'export const SHAPE = "16:9"; // source edit');
+    await waitFor(() => builds === 2);
+    const save = post("/api/shape", { shape: "9:16" });
+    try {
+      await waitFor(() => readFileSync(blocking, "utf8").includes('"9:16"'));
+    } finally {
+      finish();
+      assert.equal((await save).status, 500);
+    }
+    const render = await post("/api/render", { choice: "preview" });
+    assert.equal(render.status, 409);
+    assert.match((await render.json()).error, /film export/);
+    recover = true;
+    writeFileSync(blocking, 'export const SHAPE = "9:16"; // repaired source');
+    await waitFor(async () => (await (await fetchT(server.url + "/api/film")).json()).track.shape === "9:16");
+    assert.equal((await post("/api/render", { choice: "preview" })).status, 202);
+  } finally {
+    finish();
+    await server.close();
+    rmSync(resolve(dir, ".."), { recursive: true, force: true });
+  }
+});
+
 const GOOD_MACHINE: MachineFacts = {
   platform: "win32",
   gpu: {
@@ -267,7 +339,7 @@ const GOOD_MACHINE: MachineFacts = {
 test(
   "render routes: two renders in a row with dismiss, history-backed second plan, multi-GPU index, SSE, 409, and reveal",
   TEST_TIMEOUT,
-  async () => {
+  async (t) => {
     const { dir, exportCommand } = makeMinimalProject({
       engine: "remotion",
       hasPrio: true,
@@ -281,8 +353,15 @@ test(
     const revealedPaths: string[] = [];
     const sampledGpuIndices: (number | undefined)[] = [];
     let gpuUsed = 5000;
+    let s: Awaited<ReturnType<typeof startServer>> | undefined;
+    let sse: SseStream | null = null;
+    t.after(async () => {
+      sse?.close();
+      await s?.close();
+      rmSync(resolve(dir, ".."), { recursive: true, force: true });
+    });
 
-    const s = await startServer({
+    s = await startServer({
       projectDir: dir,
       res: "preview",
       open: false,
@@ -309,7 +388,6 @@ test(
       },
     });
 
-    let sse: SseStream | null = null;
     try {
       sse = await connectSse(s.url + "/api/events");
       const pageJsRes = await fetchT(s.url + "/page.js");
@@ -498,14 +576,20 @@ test(
 test(
   "DELETE /api/render kills the process tree, cleans partial files, and handles start/close races safely",
   TEST_TIMEOUT,
-  async () => {
+  async (t) => {
     const { dir, exportCommand } = makeMinimalProject({ engine: "hyperframes" });
     const spawned: FakeChild[] = [];
     let killedPid: number | undefined;
     let releaseSlowMachine: (() => void) | null = null;
     let slowFirstPlan = true;
+    let s: Awaited<ReturnType<typeof startServer>> | undefined;
+    t.after(async () => {
+      releaseSlowMachine?.();
+      await s?.close();
+      rmSync(resolve(dir, ".."), { recursive: true, force: true });
+    });
 
-    const s = await startServer({
+    s = await startServer({
       projectDir: dir,
       res: "preview",
       open: false,
@@ -603,16 +687,21 @@ test(
 test(
   "failed render removes partial output, exposes last 20 lines, and not_enough requires force: true",
   TEST_TIMEOUT,
-  async () => {
+  async (t) => {
     const { dir, exportCommand } = makeMinimalProject({ engine: "playcanvas" });
     const spawned: FakeChild[] = [];
+    let s: Awaited<ReturnType<typeof startServer>> | undefined;
+    t.after(async () => {
+      await s?.close();
+      rmSync(resolve(dir, ".."), { recursive: true, force: true });
+    });
 
     const tinyDiskMachine: MachineFacts = {
       ...GOOD_MACHINE,
       diskFreeMiB: 10,
     };
 
-    const s = await startServer({
+    s = await startServer({
       projectDir: dir,
       res: "preview",
       open: false,
@@ -647,6 +736,11 @@ test(
       assert.equal(forced.status, 202);
       assert.equal(spawned.length, 1);
 
+      const shapeDuringRender = await fetchT(s.url + "/api/shape", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ shape: "9:16" }),
+      });
+      assert.equal(shapeDuringRender.status, 409);
+
       // Simulate a partial output left behind when the render crashes mid-stitch
       const partialOut = resolve(dir, "review", "out", "preview_v1.mp4");
       writeFileSync(partialOut, "partial-mp4");
@@ -676,9 +770,14 @@ test(
 test(
   "unknown engine disables render in plan and rejects POST /api/render with 400",
   TEST_TIMEOUT,
-  async () => {
+  async (t) => {
     const { dir, exportCommand } = makeMinimalProject({ engine: "unknown" });
-    const s = await startServer({
+    let s: Awaited<ReturnType<typeof startServer>> | undefined;
+    t.after(async () => {
+      await s?.close();
+      rmSync(resolve(dir, ".."), { recursive: true, force: true });
+    });
+    s = await startServer({
       projectDir: dir,
       res: "preview",
       open: false,
@@ -707,14 +806,19 @@ test(
 test(
   "Windows npx without tools/prio.py refuses arguments containing cmd.exe metacharacters",
   TEST_TIMEOUT,
-  async () => {
+  async (t) => {
     const { dir, exportCommand } = makeMinimalProject({
       engine: "remotion",
       hasPrio: false,
       folderName: "demo&calc",
     });
     let spawnedCount = 0;
-    const s = await startServer({
+    let s: Awaited<ReturnType<typeof startServer>> | undefined;
+    t.after(async () => {
+      await s?.close();
+      rmSync(resolve(dir, ".."), { recursive: true, force: true });
+    });
+    s = await startServer({
       projectDir: dir,
       res: "preview",
       open: false,
@@ -759,11 +863,16 @@ test(
 test(
   "server close terminates an active render process tree and removes partial output",
   TEST_TIMEOUT,
-  async () => {
+  async (t) => {
     const { dir, exportCommand } = makeMinimalProject({ engine: "remotion" });
     let killedOnClose = false;
+    let s: Awaited<ReturnType<typeof startServer>> | undefined;
+    t.after(async () => {
+      await s?.close();
+      rmSync(resolve(dir, ".."), { recursive: true, force: true });
+    });
 
-    const s = await startServer({
+    s = await startServer({
       projectDir: dir,
       res: "preview",
       open: false,
@@ -801,12 +910,19 @@ test(
 test(
   "HyperFrames render reads live frame progress from tools/out/hf_render.log",
   TEST_TIMEOUT,
-  async () => {
+  async (t) => {
     const { dir, exportCommand } = makeMinimalProject({ engine: "hyperframes" });
     const logDir = resolve(dir, "tools", "out");
     mkdirSync(logDir, { recursive: true });
     const spawned: FakeChild[] = [];
-    const s = await startServer({
+    let s: Awaited<ReturnType<typeof startServer>> | undefined;
+    let sse: SseStream | null = null;
+    t.after(async () => {
+      sse?.close();
+      await s?.close();
+      rmSync(resolve(dir, ".."), { recursive: true, force: true });
+    });
+    s = await startServer({
       projectDir: dir,
       res: "preview",
       open: false,
@@ -826,7 +942,6 @@ test(
       },
     });
 
-    let sse: SseStream | null = null;
     try {
       sse = await connectSse(s.url + "/api/events");
       const startRes = await fetchT(s.url + "/api/render", {
@@ -872,7 +987,7 @@ const isPidAlive = (pid: number): boolean => {
 test(
   "real killProcessTree terminates both a parent Node process and its sleeping child process",
   TEST_TIMEOUT,
-  async () => {
+  async (t) => {
     const script = [
       "const { spawn } = require('node:child_process');",
       "const kid = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {",
@@ -906,6 +1021,11 @@ test(
         // ignore
       }
     };
+    t.after(() => {
+      parent.stdout?.destroy();
+      forceCleanupPid(childPid);
+      forceCleanupPid(parentPid);
+    });
 
     try {
       const pids = await new Promise<{ parentPid: number; childPid: number }>((res, rej) => {
@@ -952,11 +1072,18 @@ test(
 test(
   "cancel finalizes on exit even if close never arrives, and gives up with a warning after cancelTimeoutMs",
   TEST_TIMEOUT,
-  async () => {
+  async (t) => {
     const { dir, exportCommand } = makeMinimalProject({ engine: "remotion" });
     const spawned: FakeChild[] = [];
     let mode: "exit-only" | "hung" = "exit-only";
-    const s = await startServer({
+    let s: Awaited<ReturnType<typeof startServer>> | undefined;
+    let sse: SseStream | null = null;
+    t.after(async () => {
+      sse?.close();
+      await s?.close();
+      rmSync(resolve(dir, ".."), { recursive: true, force: true });
+    });
+    s = await startServer({
       projectDir: dir,
       res: "preview",
       open: false,
@@ -981,7 +1108,6 @@ test(
       },
     });
 
-    let sse: SseStream | null = null;
     try {
       sse = await connectSse(s.url + "/api/events");
 

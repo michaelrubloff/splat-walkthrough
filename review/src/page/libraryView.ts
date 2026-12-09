@@ -1,5 +1,6 @@
 import type { Library, LibraryEntry } from "../library.mts";
 import type { Mark } from "../film-types.ts";
+import { filterEntry, matchesQuery } from "./libraryFilter.ts";
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string) {
   const el = document.createElement(tag);
@@ -27,27 +28,67 @@ function moments(items: Mark[], jump: (t: number) => void) {
   return list;
 }
 
-function card(entry: LibraryEntry, jump: (t: number) => void) {
-  const box = element("details", undefined, "library-card");
-  box.dataset.id = entry.id;
-  const face = element("summary");
+function thumbnail(url: string | null) {
   const picture = element("span", undefined, "library-picture");
-  if (entry.thumbnail) {
+  if (url) {
     const img = element("img");
     img.alt = "";
     img.loading = "lazy";
     img.addEventListener("error", () => img.remove(), { once: true });
-    img.src = entry.thumbnail;
+    img.src = url;
     picture.append(img);
   }
+  return picture;
+}
+
+function example(line: string) {
+  const code = element("pre");
+  code.append(element("code", line));
+  const status = element("span");
+  status.setAttribute("role", "status");
+  const copy = action("Copy", async () => {
+    try {
+      await navigator.clipboard.writeText(line);
+      status.textContent = "Copied.";
+    } catch {
+      status.textContent = "Select the example and copy it.";
+    }
+  });
+  const block = element("div", undefined, "library-example");
+  block.append(code, copy, " ", status);
+  return block;
+}
+
+function card(entry: LibraryEntry, jump: (t: number) => void, expandFamilies: boolean) {
+  const box = element("details", undefined, "library-card");
+  box.dataset.id = entry.id;
+  const face = element("summary");
   const copy = element("span", undefined, "library-card-copy");
   copy.append(element("strong", entry.name), element("span", entry.description),
     element("small", entry.uses.length ? "Used in this film" : "Unused in this film"));
-  face.append(picture, copy);
+  face.append(thumbnail(entry.thumbnail), copy);
   box.append(face);
   box.addEventListener("toggle", () => {
     if (!box.open || box.childElementCount > 1) return;
     const detail = element("div", undefined, "library-detail");
+    for (const group of entry.modeGroups ?? []) {
+      const family = element("details", undefined, "library-family");
+      family.open = expandFamilies;
+      family.append(element("summary", group.family + " (" + group.modes.length + ")"));
+      const grid = element("div", undefined, "library-modes");
+      for (const mode of group.modes) {
+        const tile = element("details", undefined, "library-mode");
+        const face = element("summary");
+        face.append(thumbnail(mode.thumbnail), element("strong", mode.label), element("code", mode.id));
+        tile.append(face);
+        tile.addEventListener("toggle", () => {
+          if (tile.open && tile.childElementCount === 1) tile.append(example(mode.example));
+        });
+        grid.append(tile);
+      }
+      family.append(grid);
+      detail.append(family);
+    }
     const table = element("table");
     table.append(element("caption", "Settings"));
     const headers = table.createTHead().insertRow();
@@ -59,23 +100,16 @@ function card(entry: LibraryEntry, jump: (t: number) => void) {
     }
     const scroll = element("div", undefined, "library-table");
     scroll.append(table);
-    const code = element("pre");
-    code.append(element("code", entry.example));
-    const status = element("span");
-    status.setAttribute("role", "status");
-    const copyButton = action("Copy", async () => {
-      try {
-        await navigator.clipboard.writeText(entry.example);
-        status.textContent = "Copied.";
-      } catch {
-        status.textContent = "Select the example and copy it.";
-      }
-    });
     detail.append(scroll);
+    if (entry.patternDefaults) {
+      const defaults = element("details", undefined, "library-family");
+      defaults.append(element("summary", "Default pattern settings"), element("pre", JSON.stringify(entry.patternDefaults, null, 2)));
+      detail.append(defaults);
+    }
     if (entry.example) {
       detail.append(element("h3", "Example for src/blocking.ts"));
       if (entry.exampleNote) detail.append(element("p", entry.exampleNote));
-      detail.append(code, copyButton, " ", status);
+      detail.append(example(entry.example));
     }
     detail.append(element("p", `Read ${entry.lesson}.`),
       element("h3", "Used in this film"), entry.uses.length ? moments(entry.uses, jump) : element("p", "No uses in this film."));
@@ -91,7 +125,7 @@ export function createLibraryView(change: (open: boolean, time?: number) => void
   const stage = document.querySelector<HTMLElement>("main.stage-wrap")!;
   const search = element("input");
   search.type = "search";
-  search.placeholder = "Search names and descriptions";
+  search.placeholder = "Search names, mode IDs, or families";
   search.setAttribute("aria-label", "Search the library");
   const results = element("div");
   const notice = element("p");
@@ -124,19 +158,20 @@ export function createLibraryView(change: (open: boolean, time?: number) => void
     const openIds = new Set(Array.from(results.querySelectorAll<HTMLDetailsElement>("details[open]"), d => d.dataset.id));
     results.replaceChildren();
     const query = search.value.trim().toLowerCase();
-    const matches = (s: string) => s.toLowerCase().includes(query);
     for (const group of new Set(data.entries.map(e => e.group))) {
-      const entries = data.entries.filter(e => e.group === group && matches([e.id, e.name, e.description].join(" ")));
+      const entries = data.entries.filter(e => e.group === group)
+        .map(e => filterEntry(e, query)).filter((e): e is LibraryEntry => !!e);
       if (!entries.length) continue;
       const grid = element("div", undefined, "library-grid");
       for (const entry of entries) {
-        const item = card(entry, jump);
+        const expand = !!query && !!entry.modeGroups && !data.entries.includes(entry);
+        const item = card(entry, jump, expand);
         grid.append(item);
-        if (openIds.has(entry.id)) item.open = true;
+        if (expand || openIds.has(entry.id)) item.open = true;
       }
       results.append(element("h2", group), grid);
     }
-    const filmRows = data.filmRows.filter(row => matches([row.name, ...row.moments.map(m => m.label)].join(" ")));
+    const filmRows = data.filmRows.filter(row => matchesQuery(query, "This film", row.name, ...row.moments.map(m => m.label)));
     if (!query || filmRows.length) {
       results.append(element("h2", "This film"));
       if (!filmRows.length) results.append(element("p", "This film has no project marks."));

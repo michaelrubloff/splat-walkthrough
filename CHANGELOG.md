@@ -8,11 +8,28 @@ a film that already exists.
 To update: `git pull` in the skill folder. Your own lessons and project record are in files this repository never
 ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they do not conflict.
 
+## Unreleased
+
+- Radix supports 66 displacement pattern IDs and 70 morph masks from Morph Lab by VibrantNebula (MIT).
+  The review Library groups modes by family with searchable names, IDs, thumbnails and pasteable examples.
+  The developer stills tool can photograph every mode with one load of the project captures.
+
+- The Radix review window uses a smaller reference image for faster 4K playback and redraws paused frames with the project's full settings.
+- Radix is updated to commit f8a3c62, which adds app-defined splat projections. The engine now draws splats through its own projection instead of a private Radix setting; pictures are unchanged. Existing projects keep their pinned Radix until you run `python -I tools/engine_sync.py <project>` and `npm install` in the project.
+
+## 1.2.0 (the review window chooses its size and previews other shapes)
+
+- The Radix review window can switch between 720p, 1080p and 4K during playback and preview four frame shapes. Choose **Use this shape** to save the framing for renders.
+- The review Render panel uses times and GPU memory measured on Radix (WebGPU) for Radix projects; old Spark projects keep their figures. The 4K disk estimate now assumes 240 Mbit/s, as measured, instead of 120. GPU memory is sampled every 500 ms instead of every 2 s, so a short peak is not missed.
+- Every entry in the review window's Library has a picture (ten new ones, rendered on Radix).
+- `tools/new_scan.py --from <project>` keeps the scan's calibration (room transform, autofocus, floor maps, exposure, survey viewpoints) when the new project uses the same scan. With a different scan it writes the neutral placeholders as before and warns what to redo.
+- The review window's local server tells browsers that no other site may show it inside a frame (`frame-ancestors 'self'`, `X-Frame-Options: SAMEORIGIN`).
+
 ## 1.1.0 (the engine moves to Radix on WebGPU)
 
 - New Remotion and HyperFrames projects draw with Radix on WebGPU. Review playback shows fully sorted frames, and browsers without WebGPU wait for each sort on WebGL2. Large binary PLY scans load in chunks. The PlayCanvas adapter is unchanged. Existing Spark projects still render and open in review. To upgrade one, run `python -I tools/engine_sync.py <project>`, then `npm install` in the project.
 
-- Review window, **Render** button: starts the engine's own preview, 1080p final or native 4K render from the window. Each choice shows its frame size, the file it will write, the expected time, the GPU memory, system memory and disk it needs, and a verdict for this computer (ready, tight, not enough, could not check). The window frees its copy of the scan first, shows progress and time left, and can cancel. Times come from renders already timed on the computer (`review/out/render-history.json`) and from a rule of thumb before that. Measured on an 8.6 million splat scan: a 879-frame preview estimated at 1 to 7 minutes took 2 min 50 s, and its GPU memory estimated at 1.2 GB peaked at 1.4 GB. See `review/README.md` ("Render").
+- Review window, **Render** button: starts the engine's own preview, 1080p final or native 4K render from the window. Each choice shows its frame size, the file it will write, the expected time, the GPU memory, system memory and disk it needs, and a verdict for this computer (ready, tight, not enough, could not check). The window frees its copy of the scan first, shows progress and time left, and can cancel. Times come from renders already timed on the computer (`review/out/render-history.json`) and from a rule of thumb before that. On an 8.6 million splat Spark scan, an 879-frame preview estimated at 1 to 7 minutes took 2 min 50 s, and its GPU memory estimated at 1.2 GB peaked at 1.4 GB. See `review/README.md` ("Render").
 - Review window, **Library** tab: a reference of every effect, graphic inside the scan, portal, way of moving and background the skill has, with settings, defaults read from the code, an example to paste and where the open film uses each one. A project's own timeline rows (`src/reviewMarks.ts`) are listed under "This film". It places nothing and writes no file. See `review/README.md` ("Library").
 - Review window: the top bar shows the film's aspect ratio and the size of its final render next to the size the window draws at.
 - Film background (`BACKGROUND` in `src/blocking.ts`): flat RGB color (`{ color: [r, g, b] }`) or zenith-to-horizon sky gradient (`{ sky: { top, low } }`) drawn behind empty scan areas (`null` = black), checked by `scripts/fxcheck.mts` (channels 0 to 1, no overlap with a `night` effect's `sky`). Remotion and HyperFrames draw both kinds; PlayCanvas draws flat colors only. The review window flips swatches, custom colors and skies without reloading (`B` flips the last two), saves back to `src/blocking.ts` with **Use for this film**, and pins a `background:` note with **Note it**. See `SKILL.md` ("The background") and `[background]`.

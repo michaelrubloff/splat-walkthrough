@@ -14,17 +14,17 @@ export type NotePoint = {
 
 export type NotesViewOptions = {
   onRequestOpen: () => void;
-  onSeek: (frame: number) => void;
+  onSeek: (frame: number, point: NotePoint | null) => void;
   onPick: (frame: number, px: number, py: number) => Promise<PickResult | null>;
   onSave: (frame: number, text: string, point: NotePoint | null) => Promise<void>;
   onReopen: (id: number) => Promise<void>;
   onDelete: (id: number) => Promise<void>;
   onArmPickChange: (armed: boolean) => void;
-  onSpotMarkerChange: (pixel: [number, number] | null) => void;
+  onSpotMarkerChange: (pixel: [number, number] | null, point?: NotePoint, frame?: number) => void;
 };
 
 export type NotesView = {
-  setFilm: (film: FilmDoc | null) => void;
+  setFilm: (film: FilmDoc | null, preserveSpot?: boolean) => void;
   setReady: (ready: boolean) => void;
   setPlayhead: (frame: number) => void;
   setNotes: (notes: Note[]) => void;
@@ -372,14 +372,14 @@ export const createNotesView = (host: HTMLElement, o: NotesViewOptions): NotesVi
       item.title = `Jump to frame ${note.frame}`;
 
       item.addEventListener("click", () => {
-        o.onSeek(note.frame);
+        o.onSeek(note.frame, note.point);
       });
       item.addEventListener("keydown", (e) => {
         if (e.key === "Enter" || e.key === " " || e.code === "Space") {
           e.stopPropagation();
           if (e.target === item) {
             e.preventDefault();
-            o.onSeek(note.frame);
+            o.onSeek(note.frame, note.point);
           }
         }
       });
@@ -628,7 +628,7 @@ export const createNotesView = (host: HTMLElement, o: NotesViewOptions): NotesVi
           const fb = spotFeedback(film, targetFrame, res);
           spotStatusEl.textContent = fb.summary;
           setSpotWarning(fb.warning);
-          o.onSpotMarkerChange([px, py]);
+          o.onSpotMarkerChange([px, py], pickedPoint, targetFrame);
         } else {
           pickedPoint = null;
           pickedFrame = null;
@@ -753,11 +753,11 @@ export const createNotesView = (host: HTMLElement, o: NotesViewOptions): NotesVi
   renderList();
 
   return {
-    setFilm: (nextFilm: FilmDoc | null): void => {
+    setFilm: (nextFilm: FilmDoc | null, preserveSpot = false): void => {
       const filmChanged = nextFilm !== film;
       film = nextFilm;
       if (editorOpen) {
-        if (filmChanged && (pickedPoint !== null || picking)) {
+        if (filmChanged && !preserveSpot && (pickedPoint !== null || picking)) {
           clearPickedSpot();
         }
         updateEditorMeta();

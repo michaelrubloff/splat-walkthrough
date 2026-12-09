@@ -18,6 +18,23 @@
       </div>
       <div class="topbar-right">
         <span id="res-badge" class="meta"></span>
+        <template id="window-switch-template">
+          <div id="window-switches" class="window-switches">
+            <div class="look-switch" role="group" aria-label="Window size">
+              <button type="button" class="btn btn-small" data-size="720p" aria-pressed="false" disabled>720p</button>
+              <button type="button" class="btn btn-small" data-size="1080p" aria-pressed="false" disabled>1080p</button>
+              <button type="button" class="btn btn-small" data-size="4K" aria-pressed="false" disabled>4K</button>
+            </div>
+            <div class="look-switch" role="group" aria-label="Preview shape">
+              <button type="button" class="btn btn-small" data-shape="16:9" aria-pressed="false" disabled>16:9</button>
+              <button type="button" class="btn btn-small" data-shape="9:16" aria-pressed="false" disabled>9:16</button>
+              <button type="button" class="btn btn-small" data-shape="1:1" aria-pressed="false" disabled>1:1</button>
+              <button type="button" class="btn btn-small" data-shape="4:5" aria-pressed="false" disabled>4:5</button>
+            </div>
+            <button type="button" class="btn btn-small" id="use-shape" hidden>Use this shape</button>
+            <span id="shape-status" role="status"></span>
+          </div>
+        </template>
         <span id="exact-badge" class="badge" data-status="loading">loading</span>
         <button id="btn-render" type="button" class="btn" disabled>Render</button>
       </div>

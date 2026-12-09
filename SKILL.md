@@ -179,7 +179,9 @@ and renders before it is blocked. Ask which engine only if the user has named no
 - Fix every preflight FAIL before the first render. Then write the scene-specific files that new_scan prints, from the
   new brief and `story.md`. No earlier capture's walk, script, branding or look is a template.
 - `--from <project>` copies another project's code instead. Use it for a second film from the same capture, whose
-  shared files must stay identical `[multi-film]`.
+  shared files must stay identical `[multi-film]`. When `--ply` is the same scan as `<project>/public/scene.ply`,
+  `new_scan` keeps `src/scene.json` and `src/generated/` (`afdepth.json`, `floor.json`, `floors.json`, `exposure.json`,
+  `survey.json`); when the scan differs, it writes neutral placeholders and prints a warning.
 - A scan that came with a separate sky file (a street scan's dome): new_scan links only the capture, so link the sky
   too, `python -I tools/addplace.py --sky <sky.ply>`, in every project made from it. All three engines draw it with
   the capture; without it the open sky is black `[pc-sky]`.
@@ -330,7 +332,9 @@ Before any work on places or portals, read `guide-portals.md`: what changes at e
 
 ## Effects: a place turned into something else
 For part of a walk a place can dissolve to dust, show as bare points, fall to night, take snow, build itself ahead
-of the walker, or move like water (`dissolve`, `scan`, `night`, `snow`, `unroll`, `ripple`). A film with no effects
+of the walker, or move like water (`dissolve`, `scan`, `night`, `snow`, `unroll`, `ripple`). On Radix,
+`pattern` displaces one scan and `morph` reveals the place across a portal pair. Find a mode by family in the
+review Library and copy its example into `EFFECTS`. A film with no effects
 needs none of it. Before any work on effects, read `guide-effects.md`: how to write, check, light and meter them.
 
 ## Graphics inside the scan (experimental; all three engines)

@@ -1,0 +1,1040 @@
+[
+  {
+    "id": "off",
+    "label": "Off",
+    "family": "deep-fractal",
+    "file": "pattern-off.jpg",
+    "clip": "pattern-off.mp4"
+  },
+  {
+    "id": "screenKaleidoscope",
+    "label": "2D Kaleidoscope",
+    "family": "folded-ifs",
+    "file": "pattern-screenKaleidoscope.jpg",
+    "clip": "pattern-screenKaleidoscope.mp4"
+  },
+  {
+    "id": "volumetricKaleidoscope",
+    "label": "3DGS-Aware Kaleidoscope",
+    "family": "folded-ifs",
+    "file": "pattern-volumetricKaleidoscope.jpg",
+    "clip": "pattern-volumetricKaleidoscope.mp4"
+  },
+  {
+    "id": "twist",
+    "label": "Volumetric Twist",
+    "family": "deep-fractal",
+    "file": "pattern-twist.jpg",
+    "clip": "pattern-twist.mp4"
+  },
+  {
+    "id": "fractalBreathing",
+    "label": "Fractal Breathing",
+    "family": "deep-fractal",
+    "file": "pattern-fractalBreathing.jpg",
+    "clip": "pattern-fractalBreathing.mp4"
+  },
+  {
+    "id": "squareKaleidoscopicIfs",
+    "label": "Square Tiled Kaleidoscopic IFS",
+    "family": "folded-ifs",
+    "file": "pattern-squareKaleidoscopicIfs.jpg",
+    "clip": "pattern-squareKaleidoscopicIfs.mp4"
+  },
+  {
+    "id": "hexKaleidoscopicIfs",
+    "label": "Hex Tiled Kaleidoscopic IFS",
+    "family": "folded-ifs",
+    "file": "pattern-hexKaleidoscopicIfs.jpg",
+    "clip": "pattern-hexKaleidoscopicIfs.mp4"
+  },
+  {
+    "id": "fractalTruchetMaze",
+    "label": "Geary Tiles Reveal / Truchet Maze",
+    "family": "tiling",
+    "file": "pattern-fractalTruchetMaze.jpg",
+    "clip": "pattern-fractalTruchetMaze.mp4"
+  },
+  {
+    "id": "periodicDomainWarpedTessellation",
+    "label": "Periodic Domain Warped Tessellation",
+    "family": "domain-warp",
+    "file": "pattern-periodicDomainWarpedTessellation.jpg",
+    "clip": "pattern-periodicDomainWarpedTessellation.mp4"
+  },
+  {
+    "id": "polarLogRadialTunnel",
+    "label": "Polar / Log Radial Tunnel",
+    "family": "radial-polar",
+    "file": "pattern-polarLogRadialTunnel.jpg",
+    "clip": "pattern-polarLogRadialTunnel.mp4"
+  },
+  {
+    "id": "flowerOfLifeLattice",
+    "label": "Recursive Flower of Life Lattice",
+    "family": "deep-fractal",
+    "file": "pattern-flowerOfLifeLattice.jpg",
+    "clip": "pattern-flowerOfLifeLattice.mp4"
+  },
+  {
+    "id": "sierpinskiMirrorMandala",
+    "label": "Sierpinski Mirror Mandala",
+    "family": "deep-fractal",
+    "file": "pattern-sierpinskiMirrorMandala.jpg",
+    "clip": "pattern-sierpinskiMirrorMandala.mp4"
+  },
+  {
+    "id": "apollonianCirclePackingTessellation",
+    "label": "Apollonian Circle Packing Tessellation",
+    "family": "tiling",
+    "file": "pattern-apollonianCirclePackingTessellation.jpg",
+    "clip": "pattern-apollonianCirclePackingTessellation.mp4"
+  },
+  {
+    "id": "kochSnowflakeHexTiling",
+    "label": "Koch Snowflake Hex Tiling",
+    "family": "deep-fractal",
+    "file": "pattern-kochSnowflakeHexTiling.jpg",
+    "clip": "pattern-kochSnowflakeHexTiling.mp4"
+  },
+  {
+    "id": "recursiveSquareTempleTessellation",
+    "label": "Recursive Square Temple Tessellation",
+    "family": "tiling",
+    "file": "pattern-recursiveSquareTempleTessellation.jpg",
+    "clip": "pattern-recursiveSquareTempleTessellation.mp4"
+  },
+  {
+    "id": "apollonianFlowerOfLife",
+    "label": "Apollonian Flower of Life",
+    "family": "deep-fractal",
+    "file": "pattern-apollonianFlowerOfLife.jpg",
+    "clip": "pattern-apollonianFlowerOfLife.mp4"
+  },
+  {
+    "id": "breathingOvalNet",
+    "label": "Breathing Oval Net",
+    "family": "deep-fractal",
+    "file": "pattern-breathingOvalNet.jpg",
+    "clip": "pattern-breathingOvalNet.mp4"
+  },
+  {
+    "id": "radialBloomTunnel",
+    "label": "Radial Bloom Tunnel",
+    "family": "radial-polar",
+    "file": "pattern-radialBloomTunnel.jpg",
+    "clip": "pattern-radialBloomTunnel.mp4"
+  },
+  {
+    "id": "flowingRibbonLattice",
+    "label": "Flowing Ribbon Lattice",
+    "family": "ribbon",
+    "file": "pattern-flowingRibbonLattice.jpg",
+    "clip": "pattern-flowingRibbonLattice.mp4"
+  },
+  {
+    "id": "ornamentalCarpetWarp",
+    "label": "Ornamental Carpet Warp",
+    "family": "deep-fractal",
+    "file": "pattern-ornamentalCarpetWarp.jpg",
+    "clip": "pattern-ornamentalCarpetWarp.mp4"
+  },
+  {
+    "id": "geometricGlyphCathedral",
+    "label": "Geometric Glyph Cathedral",
+    "family": "deep-fractal",
+    "file": "pattern-geometricGlyphCathedral.jpg",
+    "clip": "pattern-geometricGlyphCathedral.mp4"
+  },
+  {
+    "id": "radialRibbonCarpetHybrid",
+    "label": "Radial Ribbon Carpet Hybrid",
+    "family": "ribbon",
+    "file": "pattern-radialRibbonCarpetHybrid.jpg",
+    "clip": "pattern-radialRibbonCarpetHybrid.mp4"
+  },
+  {
+    "id": "girihDecagon",
+    "label": "Girih Decagon",
+    "family": "girih",
+    "file": "pattern-girihDecagon.jpg",
+    "clip": "pattern-girihDecagon.mp4"
+  },
+  {
+    "id": "girihPentagon",
+    "label": "Girih Pentagon",
+    "family": "girih",
+    "file": "pattern-girihPentagon.jpg",
+    "clip": "pattern-girihPentagon.mp4"
+  },
+  {
+    "id": "girihRhombus",
+    "label": "Girih Rhombus",
+    "family": "girih",
+    "file": "pattern-girihRhombus.jpg",
+    "clip": "pattern-girihRhombus.mp4"
+  },
+  {
+    "id": "girihBowTie",
+    "label": "Girih Bow Tie",
+    "family": "girih",
+    "file": "pattern-girihBowTie.jpg",
+    "clip": "pattern-girihBowTie.mp4"
+  },
+  {
+    "id": "girihElongatedHexagon",
+    "label": "Girih Elongated Hexagon",
+    "family": "girih",
+    "file": "pattern-girihElongatedHexagon.jpg",
+    "clip": "pattern-girihElongatedHexagon.mp4"
+  },
+  {
+    "id": "girihTileSet",
+    "label": "Girih Tile Set",
+    "family": "girih",
+    "file": "pattern-girihTileSet.jpg",
+    "clip": "pattern-girihTileSet.mp4"
+  },
+  {
+    "id": "wallpaperP4m",
+    "label": "Wallpaper p4m",
+    "family": "wallpaper",
+    "file": "pattern-wallpaperP4m.jpg",
+    "clip": "pattern-wallpaperP4m.mp4"
+  },
+  {
+    "id": "wallpaperP6m",
+    "label": "Wallpaper p6m",
+    "family": "wallpaper",
+    "file": "pattern-wallpaperP6m.jpg",
+    "clip": "pattern-wallpaperP6m.mp4"
+  },
+  {
+    "id": "wallpaperPmm",
+    "label": "Wallpaper pmm",
+    "family": "wallpaper",
+    "file": "pattern-wallpaperPmm.jpg",
+    "clip": "pattern-wallpaperPmm.mp4"
+  },
+  {
+    "id": "wallpaperCmm",
+    "label": "Wallpaper cmm",
+    "family": "wallpaper",
+    "file": "pattern-wallpaperCmm.jpg",
+    "clip": "pattern-wallpaperCmm.mp4"
+  },
+  {
+    "id": "wallpaperP4g",
+    "label": "Wallpaper p4g",
+    "family": "wallpaper",
+    "file": "pattern-wallpaperP4g.jpg",
+    "clip": "pattern-wallpaperP4g.mp4"
+  },
+  {
+    "id": "wallpaperP3m1",
+    "label": "Wallpaper p3m1",
+    "family": "wallpaper",
+    "file": "pattern-wallpaperP3m1.jpg",
+    "clip": "pattern-wallpaperP3m1.mp4"
+  },
+  {
+    "id": "wallpaperMosqueHybrid",
+    "label": "Wallpaper Mosque Hybrid",
+    "family": "wallpaper",
+    "file": "pattern-wallpaperMosqueHybrid.jpg",
+    "clip": "pattern-wallpaperMosqueHybrid.mp4"
+  },
+  {
+    "id": "arabicStarEight",
+    "label": "Arabic 8 Point Star",
+    "family": "girih",
+    "file": "pattern-arabicStarEight.jpg",
+    "clip": "pattern-arabicStarEight.mp4"
+  },
+  {
+    "id": "arabicStarTen",
+    "label": "Arabic 10 Point Star",
+    "family": "girih",
+    "file": "pattern-arabicStarTen.jpg",
+    "clip": "pattern-arabicStarTen.mp4"
+  },
+  {
+    "id": "arabicStarTwelve",
+    "label": "Arabic 12 Point Star",
+    "family": "girih",
+    "file": "pattern-arabicStarTwelve.jpg",
+    "clip": "pattern-arabicStarTwelve.mp4"
+  },
+  {
+    "id": "arabicStarSixteen",
+    "label": "Arabic 16 Point Star",
+    "family": "girih",
+    "file": "pattern-arabicStarSixteen.jpg",
+    "clip": "pattern-arabicStarSixteen.mp4"
+  },
+  {
+    "id": "arabicRosetteCeiling",
+    "label": "Arabic Rosette Ceiling",
+    "family": "girih",
+    "file": "pattern-arabicRosetteCeiling.jpg",
+    "clip": "pattern-arabicRosetteCeiling.mp4"
+  },
+  {
+    "id": "mandelbulbBloom",
+    "label": "Mandelbulb Bloom",
+    "family": "deep-fractal",
+    "file": "pattern-mandelbulbBloom.jpg",
+    "clip": "pattern-mandelbulbBloom.mp4"
+  },
+  {
+    "id": "mengerTunnel",
+    "label": "Menger Tunnel",
+    "family": "radial-polar",
+    "file": "pattern-mengerTunnel.jpg",
+    "clip": "pattern-mengerTunnel.mp4"
+  },
+  {
+    "id": "juliaOrbitWeb",
+    "label": "Julia Orbit Web",
+    "family": "deep-fractal",
+    "file": "pattern-juliaOrbitWeb.jpg",
+    "clip": "pattern-juliaOrbitWeb.mp4"
+  },
+  {
+    "id": "kleinBottleFlow",
+    "label": "Klein Bottle Flow",
+    "family": "deep-fractal",
+    "file": "pattern-kleinBottleFlow.jpg",
+    "clip": "pattern-kleinBottleFlow.mp4"
+  },
+  {
+    "id": "hypercubeLattice",
+    "label": "Hypercube Lattice",
+    "family": "deep-fractal",
+    "file": "pattern-hypercubeLattice.jpg",
+    "clip": "pattern-hypercubeLattice.mp4"
+  },
+  {
+    "id": "strangeAttractorFog",
+    "label": "Strange Attractor Field",
+    "family": "deep-fractal",
+    "file": "pattern-strangeAttractorFog.jpg",
+    "clip": "pattern-strangeAttractorFog.mp4"
+  },
+  {
+    "id": "lyapunovGarden",
+    "label": "Lyapunov Garden",
+    "family": "deep-fractal",
+    "file": "pattern-lyapunovGarden.jpg",
+    "clip": "pattern-lyapunovGarden.mp4"
+  },
+  {
+    "id": "voronoiNebula",
+    "label": "Voronoi Nebula",
+    "family": "noise",
+    "file": "pattern-voronoiNebula.jpg",
+    "clip": "pattern-voronoiNebula.mp4"
+  },
+  {
+    "id": "ridgedNoiseTemple",
+    "label": "Ridged Noise Temple",
+    "family": "noise",
+    "file": "pattern-ridgedNoiseTemple.jpg",
+    "clip": "pattern-ridgedNoiseTemple.mp4"
+  },
+  {
+    "id": "curlStorm",
+    "label": "Curl Storm",
+    "family": "domain-warp",
+    "file": "pattern-curlStorm.jpg",
+    "clip": "pattern-curlStorm.mp4"
+  },
+  {
+    "id": "quaternionRose",
+    "label": "Quaternion Rose",
+    "family": "deep-fractal",
+    "file": "pattern-quaternionRose.jpg",
+    "clip": "pattern-quaternionRose.mp4"
+  },
+  {
+    "id": "recursiveTorusKnots",
+    "label": "Recursive Torus Knots",
+    "family": "deep-fractal",
+    "file": "pattern-recursiveTorusKnots.jpg",
+    "clip": "pattern-recursiveTorusKnots.mp4"
+  },
+  {
+    "id": "perlinMarbleVeins",
+    "label": "Perlin Marble Veins",
+    "family": "deep-fractal",
+    "file": "pattern-perlinMarbleVeins.jpg",
+    "clip": "pattern-perlinMarbleVeins.mp4"
+  },
+  {
+    "id": "cellularPulseField",
+    "label": "Cellular Pulse Field",
+    "family": "deep-fractal",
+    "file": "pattern-cellularPulseField.jpg",
+    "clip": "pattern-cellularPulseField.mp4"
+  },
+  {
+    "id": "interferenceMoire",
+    "label": "Interference Moire",
+    "family": "deep-fractal",
+    "file": "pattern-interferenceMoire.jpg",
+    "clip": "pattern-interferenceMoire.mp4"
+  },
+  {
+    "id": "phyllotaxisVortex",
+    "label": "Phyllotaxis Vortex",
+    "family": "radial-polar",
+    "file": "pattern-phyllotaxisVortex.jpg",
+    "clip": "pattern-phyllotaxisVortex.mp4"
+  },
+  {
+    "id": "cantorDustVeil",
+    "label": "Cantor Dust Veil",
+    "family": "deep-fractal",
+    "file": "pattern-cantorDustVeil.jpg",
+    "clip": "pattern-cantorDustVeil.mp4"
+  },
+  {
+    "id": "dragonCurveLattice",
+    "label": "Dragon Curve Lattice",
+    "family": "deep-fractal",
+    "file": "pattern-dragonCurveLattice.jpg",
+    "clip": "pattern-dragonCurveLattice.mp4"
+  },
+  {
+    "id": "lissajousKnotField",
+    "label": "Lissajous Knot Field",
+    "family": "deep-fractal",
+    "file": "pattern-lissajousKnotField.jpg",
+    "clip": "pattern-lissajousKnotField.mp4"
+  },
+  {
+    "id": "reactionDiffusionSkin",
+    "label": "Reaction Diffusion Skin",
+    "family": "deep-fractal",
+    "file": "pattern-reactionDiffusionSkin.jpg",
+    "clip": "pattern-reactionDiffusionSkin.mp4"
+  },
+  {
+    "id": "worleyCrackleShells",
+    "label": "Worley Crackle Shells",
+    "family": "noise",
+    "file": "pattern-worleyCrackleShells.jpg",
+    "clip": "pattern-worleyCrackleShells.mp4"
+  },
+  {
+    "id": "simplexAurora",
+    "label": "Simplex Aurora",
+    "family": "deep-fractal",
+    "file": "pattern-simplexAurora.jpg",
+    "clip": "pattern-simplexAurora.mp4"
+  },
+  {
+    "id": "logarithmicShellCascade",
+    "label": "Logarithmic Shell Cascade",
+    "family": "deep-fractal",
+    "file": "pattern-logarithmicShellCascade.jpg",
+    "clip": "pattern-logarithmicShellCascade.mp4"
+  },
+  {
+    "id": "kaleidoNoiseCathedral",
+    "label": "Kaleido Noise Cathedral",
+    "family": "noise",
+    "file": "pattern-kaleidoNoiseCathedral.jpg",
+    "clip": "pattern-kaleidoNoiseCathedral.mp4"
+  },
+  {
+    "id": "orbitTrapMandala",
+    "label": "Orbit Trap Mandala",
+    "family": "deep-fractal",
+    "file": "pattern-orbitTrapMandala.jpg",
+    "clip": "pattern-orbitTrapMandala.mp4"
+  },
+  {
+    "id": "displacementReveal",
+    "label": "Displacement Reveal",
+    "family": "deep-fractal",
+    "file": "pattern-displacementReveal.jpg",
+    "clip": "pattern-displacementReveal.mp4"
+  },
+  {
+    "id": "radial",
+    "label": "Radial Reveal",
+    "family": "radial-polar",
+    "file": "morph-radial.jpg",
+    "style": "clean",
+    "clip": "morph-radial.mp4"
+  },
+  {
+    "id": "squareIfs",
+    "label": "Square IFS Reveal",
+    "family": "folded-ifs",
+    "file": "morph-squareIfs.jpg",
+    "style": "clean",
+    "clip": "morph-squareIfs.mp4"
+  },
+  {
+    "id": "hexIfs",
+    "label": "Hex IFS Reveal",
+    "family": "folded-ifs",
+    "file": "morph-hexIfs.jpg",
+    "style": "clean",
+    "clip": "morph-hexIfs.mp4"
+  },
+  {
+    "id": "truchetMaze",
+    "label": "Truchet Maze Reveal",
+    "family": "tiling",
+    "file": "morph-truchetMaze.jpg",
+    "style": "clean",
+    "clip": "morph-truchetMaze.mp4"
+  },
+  {
+    "id": "domainWarp",
+    "label": "Domain Warp Reveal",
+    "family": "domain-warp",
+    "file": "morph-domainWarp.jpg",
+    "style": "clean",
+    "clip": "morph-domainWarp.mp4"
+  },
+  {
+    "id": "flowerOfLife",
+    "label": "Flower of Life Reveal",
+    "family": "deep-fractal",
+    "file": "morph-flowerOfLife.jpg",
+    "style": "clean",
+    "clip": "morph-flowerOfLife.mp4"
+  },
+  {
+    "id": "chrysanthemumTunnel",
+    "label": "Radial Bloom Tunnel Reveal",
+    "family": "radial-polar",
+    "file": "morph-chrysanthemumTunnel.jpg",
+    "style": "clean",
+    "clip": "morph-chrysanthemumTunnel.mp4"
+  },
+  {
+    "id": "serpentLattice",
+    "label": "Ribbon Lattice Reveal",
+    "family": "deep-fractal",
+    "file": "morph-serpentLattice.jpg",
+    "style": "clean",
+    "clip": "morph-serpentLattice.mp4"
+  },
+  {
+    "id": "girihTiles",
+    "label": "Girih Tiles Reveal",
+    "family": "girih",
+    "file": "morph-girihTiles.jpg",
+    "style": "clean",
+    "clip": "morph-girihTiles.mp4"
+  },
+  {
+    "id": "breathingGrid",
+    "label": "Breathing Grid Reveal",
+    "family": "deep-fractal",
+    "file": "morph-breathingGrid.jpg",
+    "style": "clean",
+    "clip": "morph-breathingGrid.mp4"
+  },
+  {
+    "id": "fractalVortex",
+    "label": "Fractal Vortex Reveal",
+    "family": "radial-polar",
+    "file": "morph-fractalVortex.jpg",
+    "style": "clean",
+    "clip": "morph-fractalVortex.mp4"
+  },
+  {
+    "id": "crystalMosaic",
+    "label": "Crystal Mosaic Reveal",
+    "family": "deep-fractal",
+    "file": "morph-crystalMosaic.jpg",
+    "style": "clean",
+    "clip": "morph-crystalMosaic.mp4"
+  },
+  {
+    "id": "recursiveEye",
+    "label": "Recursive Oval Reveal",
+    "family": "deep-fractal",
+    "file": "morph-recursiveEye.jpg",
+    "style": "clean",
+    "clip": "morph-recursiveEye.mp4"
+  },
+  {
+    "id": "fractalCircuit",
+    "label": "Fractal Circuit Reveal",
+    "family": "deep-fractal",
+    "file": "morph-fractalCircuit.jpg",
+    "style": "clean",
+    "clip": "morph-fractalCircuit.mp4"
+  },
+  {
+    "id": "recursiveLightning",
+    "label": "Recursive Lightning Reveal",
+    "family": "deep-fractal",
+    "file": "morph-recursiveLightning.jpg",
+    "style": "clean",
+    "clip": "morph-recursiveLightning.mp4"
+  },
+  {
+    "id": "recursiveRosette",
+    "label": "Recursive Rosette Reveal",
+    "family": "girih",
+    "file": "morph-recursiveRosette.jpg",
+    "style": "clean",
+    "clip": "morph-recursiveRosette.mp4"
+  },
+  {
+    "id": "domainMelt",
+    "label": "Domain Melt Reveal",
+    "family": "domain-warp",
+    "file": "morph-domainMelt.jpg",
+    "style": "clean",
+    "clip": "morph-domainMelt.mp4"
+  },
+  {
+    "id": "sacredSpiral",
+    "label": "Sacred Spiral Reveal",
+    "family": "deep-fractal",
+    "file": "morph-sacredSpiral.jpg",
+    "style": "clean",
+    "clip": "morph-sacredSpiral.mp4"
+  },
+  {
+    "id": "stainedGlassWeb",
+    "label": "Stained Glass Web Reveal",
+    "family": "deep-fractal",
+    "file": "morph-stainedGlassWeb.jpg",
+    "style": "clean",
+    "clip": "morph-stainedGlassWeb.mp4"
+  },
+  {
+    "id": "dendriteBloom",
+    "label": "Dendrite Bloom Reveal",
+    "family": "deep-fractal",
+    "file": "morph-dendriteBloom.jpg",
+    "style": "clean",
+    "clip": "morph-dendriteBloom.mp4"
+  },
+  {
+    "id": "arabicStarEight",
+    "label": "Arabic 8 Point Star Reveal",
+    "family": "girih",
+    "file": "morph-arabicStarEight.jpg",
+    "style": "clean",
+    "clip": "morph-arabicStarEight.mp4"
+  },
+  {
+    "id": "arabicStarTen",
+    "label": "Arabic 10 Point Star Reveal",
+    "family": "girih",
+    "file": "morph-arabicStarTen.jpg",
+    "style": "clean",
+    "clip": "morph-arabicStarTen.mp4"
+  },
+  {
+    "id": "arabicStarTwelve",
+    "label": "Arabic 12 Point Star Reveal",
+    "family": "girih",
+    "file": "morph-arabicStarTwelve.jpg",
+    "style": "clean",
+    "clip": "morph-arabicStarTwelve.mp4"
+  },
+  {
+    "id": "arabicStarSixteen",
+    "label": "Arabic 16 Point Star Reveal",
+    "family": "girih",
+    "file": "morph-arabicStarSixteen.jpg",
+    "style": "clean",
+    "clip": "morph-arabicStarSixteen.mp4"
+  },
+  {
+    "id": "arabicRosetteCeiling",
+    "label": "Arabic Rosette Ceiling Reveal",
+    "family": "girih",
+    "file": "morph-arabicRosetteCeiling.jpg",
+    "style": "clean",
+    "clip": "morph-arabicRosetteCeiling.mp4"
+  },
+  {
+    "id": "mandelbulbBloom",
+    "label": "Mandelbulb Bloom Reveal",
+    "family": "deep-fractal",
+    "file": "morph-mandelbulbBloom.jpg",
+    "style": "clean",
+    "clip": "morph-mandelbulbBloom.mp4"
+  },
+  {
+    "id": "mengerTunnel",
+    "label": "Menger Tunnel Reveal",
+    "family": "radial-polar",
+    "file": "morph-mengerTunnel.jpg",
+    "style": "clean",
+    "clip": "morph-mengerTunnel.mp4"
+  },
+  {
+    "id": "juliaOrbitWeb",
+    "label": "Julia Orbit Web Reveal",
+    "family": "deep-fractal",
+    "file": "morph-juliaOrbitWeb.jpg",
+    "style": "clean",
+    "clip": "morph-juliaOrbitWeb.mp4"
+  },
+  {
+    "id": "kleinBottleFlow",
+    "label": "Klein Bottle Flow Reveal",
+    "family": "deep-fractal",
+    "file": "morph-kleinBottleFlow.jpg",
+    "style": "clean",
+    "clip": "morph-kleinBottleFlow.mp4"
+  },
+  {
+    "id": "hypercubeLattice",
+    "label": "Hypercube Lattice Reveal",
+    "family": "deep-fractal",
+    "file": "morph-hypercubeLattice.jpg",
+    "style": "clean",
+    "clip": "morph-hypercubeLattice.mp4"
+  },
+  {
+    "id": "strangeAttractorFog",
+    "label": "Strange Attractor Reveal",
+    "family": "deep-fractal",
+    "file": "morph-strangeAttractorFog.jpg",
+    "style": "clean",
+    "clip": "morph-strangeAttractorFog.mp4"
+  },
+  {
+    "id": "lyapunovGarden",
+    "label": "Lyapunov Garden Reveal",
+    "family": "deep-fractal",
+    "file": "morph-lyapunovGarden.jpg",
+    "style": "clean",
+    "clip": "morph-lyapunovGarden.mp4"
+  },
+  {
+    "id": "voronoiNebula",
+    "label": "Voronoi Nebula Reveal",
+    "family": "noise",
+    "file": "morph-voronoiNebula.jpg",
+    "style": "clean",
+    "clip": "morph-voronoiNebula.mp4"
+  },
+  {
+    "id": "ridgedNoiseTemple",
+    "label": "Ridged Noise Temple Reveal",
+    "family": "noise",
+    "file": "morph-ridgedNoiseTemple.jpg",
+    "style": "clean",
+    "clip": "morph-ridgedNoiseTemple.mp4"
+  },
+  {
+    "id": "curlStorm",
+    "label": "Curl Storm Reveal",
+    "family": "domain-warp",
+    "file": "morph-curlStorm.jpg",
+    "style": "clean",
+    "clip": "morph-curlStorm.mp4"
+  },
+  {
+    "id": "quaternionRose",
+    "label": "Quaternion Rose Reveal",
+    "family": "deep-fractal",
+    "file": "morph-quaternionRose.jpg",
+    "style": "clean",
+    "clip": "morph-quaternionRose.mp4"
+  },
+  {
+    "id": "recursiveTorusKnots",
+    "label": "Recursive Torus Knots Reveal",
+    "family": "deep-fractal",
+    "file": "morph-recursiveTorusKnots.jpg",
+    "style": "clean",
+    "clip": "morph-recursiveTorusKnots.mp4"
+  },
+  {
+    "id": "perlinMarbleVeins",
+    "label": "Perlin Marble Veins Reveal",
+    "family": "deep-fractal",
+    "file": "morph-perlinMarbleVeins.jpg",
+    "style": "clean",
+    "clip": "morph-perlinMarbleVeins.mp4"
+  },
+  {
+    "id": "cellularPulseField",
+    "label": "Cellular Pulse Field Reveal",
+    "family": "deep-fractal",
+    "file": "morph-cellularPulseField.jpg",
+    "style": "clean",
+    "clip": "morph-cellularPulseField.mp4"
+  },
+  {
+    "id": "interferenceMoire",
+    "label": "Interference Moire Reveal",
+    "family": "deep-fractal",
+    "file": "morph-interferenceMoire.jpg",
+    "style": "clean",
+    "clip": "morph-interferenceMoire.mp4"
+  },
+  {
+    "id": "phyllotaxisVortex",
+    "label": "Phyllotaxis Vortex Reveal",
+    "family": "radial-polar",
+    "file": "morph-phyllotaxisVortex.jpg",
+    "style": "clean",
+    "clip": "morph-phyllotaxisVortex.mp4"
+  },
+  {
+    "id": "cantorDustVeil",
+    "label": "Cantor Dust Veil Reveal",
+    "family": "deep-fractal",
+    "file": "morph-cantorDustVeil.jpg",
+    "style": "clean",
+    "clip": "morph-cantorDustVeil.mp4"
+  },
+  {
+    "id": "dragonCurveLattice",
+    "label": "Dragon Curve Lattice Reveal",
+    "family": "deep-fractal",
+    "file": "morph-dragonCurveLattice.jpg",
+    "style": "clean",
+    "clip": "morph-dragonCurveLattice.mp4"
+  },
+  {
+    "id": "lissajousKnotField",
+    "label": "Lissajous Knot Field Reveal",
+    "family": "deep-fractal",
+    "file": "morph-lissajousKnotField.jpg",
+    "style": "clean",
+    "clip": "morph-lissajousKnotField.mp4"
+  },
+  {
+    "id": "reactionDiffusionSkin",
+    "label": "Reaction Diffusion Skin Reveal",
+    "family": "deep-fractal",
+    "file": "morph-reactionDiffusionSkin.jpg",
+    "style": "clean",
+    "clip": "morph-reactionDiffusionSkin.mp4"
+  },
+  {
+    "id": "worleyCrackleShells",
+    "label": "Worley Crackle Shells Reveal",
+    "family": "noise",
+    "file": "morph-worleyCrackleShells.jpg",
+    "style": "clean",
+    "clip": "morph-worleyCrackleShells.mp4"
+  },
+  {
+    "id": "simplexAurora",
+    "label": "Simplex Aurora Reveal",
+    "family": "deep-fractal",
+    "file": "morph-simplexAurora.jpg",
+    "style": "clean",
+    "clip": "morph-simplexAurora.mp4"
+  },
+  {
+    "id": "logarithmicShellCascade",
+    "label": "Logarithmic Shell Cascade Reveal",
+    "family": "deep-fractal",
+    "file": "morph-logarithmicShellCascade.jpg",
+    "style": "clean",
+    "clip": "morph-logarithmicShellCascade.mp4"
+  },
+  {
+    "id": "kaleidoNoiseCathedral",
+    "label": "Kaleido Noise Cathedral Reveal",
+    "family": "noise",
+    "file": "morph-kaleidoNoiseCathedral.jpg",
+    "style": "clean",
+    "clip": "morph-kaleidoNoiseCathedral.mp4"
+  },
+  {
+    "id": "orbitTrapMandala",
+    "label": "Orbit Trap Mandala Reveal",
+    "family": "deep-fractal",
+    "file": "morph-orbitTrapMandala.jpg",
+    "style": "clean",
+    "clip": "morph-orbitTrapMandala.mp4"
+  },
+  {
+    "id": "braidedRibbonTunnel",
+    "label": "Braided Ribbon Tunnel Reveal",
+    "family": "ribbon",
+    "file": "morph-braidedRibbonTunnel.jpg",
+    "style": "clean",
+    "clip": "morph-braidedRibbonTunnel.mp4"
+  },
+  {
+    "id": "radialRibbonBloom",
+    "label": "Radial Ribbon Bloom Reveal",
+    "family": "ribbon",
+    "file": "morph-radialRibbonBloom.jpg",
+    "style": "clean",
+    "clip": "morph-radialRibbonBloom.mp4"
+  },
+  {
+    "id": "ribbonPortalBloom",
+    "label": "Ribbon Portal Bloom Reveal",
+    "family": "ribbon",
+    "file": "morph-ribbonPortalBloom.jpg",
+    "style": "clean",
+    "clip": "morph-ribbonPortalBloom.mp4"
+  },
+  {
+    "id": "domainRibbonCurl",
+    "label": "Domain Ribbon Curl Reveal",
+    "family": "ribbon",
+    "file": "morph-domainRibbonCurl.jpg",
+    "style": "clean",
+    "clip": "morph-domainRibbonCurl.mp4"
+  },
+  {
+    "id": "ribbonRosetteField",
+    "label": "Ribbon Rosette Field Reveal",
+    "family": "ribbon",
+    "file": "morph-ribbonRosetteField.jpg",
+    "style": "clean",
+    "clip": "morph-ribbonRosetteField.mp4"
+  },
+  {
+    "id": "latticeVortexCurtain",
+    "label": "Lattice Vortex Curtain Reveal",
+    "family": "radial-polar",
+    "file": "morph-latticeVortexCurtain.jpg",
+    "style": "clean",
+    "clip": "morph-latticeVortexCurtain.mp4"
+  },
+  {
+    "id": "breathingGirihLattice",
+    "label": "Breathing Girih Lattice Reveal",
+    "family": "girih",
+    "file": "morph-breathingGirihLattice.jpg",
+    "style": "clean",
+    "clip": "morph-breathingGirihLattice.mp4"
+  },
+  {
+    "id": "girihBloomTunnel",
+    "label": "Girih Bloom Tunnel Reveal",
+    "family": "girih",
+    "file": "morph-girihBloomTunnel.jpg",
+    "style": "clean",
+    "clip": "morph-girihBloomTunnel.mp4"
+  },
+  {
+    "id": "girihWaveCascade",
+    "label": "Girih Wave Cascade Reveal",
+    "family": "girih",
+    "file": "morph-girihWaveCascade.jpg",
+    "style": "clean",
+    "clip": "morph-girihWaveCascade.mp4"
+  },
+  {
+    "id": "spiralGirihCurtain",
+    "label": "Spiral Girih Curtain Reveal",
+    "family": "girih",
+    "file": "morph-spiralGirihCurtain.jpg",
+    "style": "clean",
+    "clip": "morph-spiralGirihCurtain.mp4"
+  },
+  {
+    "id": "domainTunnelWeave",
+    "label": "Domain Tunnel Weave Reveal",
+    "family": "domain-warp",
+    "file": "morph-domainTunnelWeave.jpg",
+    "style": "clean",
+    "clip": "morph-domainTunnelWeave.mp4"
+  },
+  {
+    "id": "echoingRosetteTunnel",
+    "label": "Echoing Rosette Tunnel Reveal",
+    "family": "girih",
+    "file": "morph-echoingRosetteTunnel.jpg",
+    "style": "clean",
+    "clip": "morph-echoingRosetteTunnel.mp4"
+  },
+  {
+    "id": "foldedSilkGrid",
+    "label": "Folded Silk Grid Reveal",
+    "family": "ribbon",
+    "file": "morph-foldedSilkGrid.jpg",
+    "style": "clean",
+    "clip": "morph-foldedSilkGrid.mp4"
+  },
+  {
+    "id": "doubleHelixLattice",
+    "label": "Double Helix Lattice Reveal",
+    "family": "ribbon",
+    "file": "morph-doubleHelixLattice.jpg",
+    "style": "clean",
+    "clip": "morph-doubleHelixLattice.mp4"
+  },
+  {
+    "id": "moebiusBloomLattice",
+    "label": "Moebius Bloom Lattice Reveal",
+    "family": "deep-fractal",
+    "file": "morph-moebiusBloomLattice.jpg",
+    "style": "clean",
+    "clip": "morph-moebiusBloomLattice.mp4"
+  },
+  {
+    "id": "breathingKleinGrid",
+    "label": "Breathing Klein Grid Reveal",
+    "family": "deep-fractal",
+    "file": "morph-breathingKleinGrid.jpg",
+    "style": "clean",
+    "clip": "morph-breathingKleinGrid.mp4"
+  },
+  {
+    "id": "auroraRibbonVeil",
+    "label": "Aurora Ribbon Veil Reveal",
+    "family": "ribbon",
+    "file": "morph-auroraRibbonVeil.jpg",
+    "style": "clean",
+    "clip": "morph-auroraRibbonVeil.mp4"
+  },
+  {
+    "id": "cellularRibbonBloom",
+    "label": "Cellular Ribbon Bloom Reveal",
+    "family": "ribbon",
+    "file": "morph-cellularRibbonBloom.jpg",
+    "style": "clean",
+    "clip": "morph-cellularRibbonBloom.mp4"
+  },
+  {
+    "id": "kleinRibbonBloom",
+    "label": "Klein Ribbon Bloom Reveal",
+    "family": "ribbon",
+    "file": "morph-kleinRibbonBloom.jpg",
+    "style": "clean",
+    "clip": "morph-kleinRibbonBloom.mp4"
+  },
+  {
+    "id": "harmonicKleinBloom",
+    "label": "Harmonic Klein Bloom Reveal",
+    "family": "deep-fractal",
+    "file": "morph-harmonicKleinBloom.jpg",
+    "style": "clean",
+    "clip": "morph-harmonicKleinBloom.mp4"
+  },
+  {
+    "id": "radial",
+    "label": "Radial Reveal",
+    "family": "radial-polar",
+    "file": "morph-radial-fire.jpg",
+    "style": "fire",
+    "clip": "morph-radial-fire.mp4"
+  },
+  {
+    "id": "radial",
+    "label": "Radial Reveal",
+    "family": "radial-polar",
+    "file": "morph-radial-plasma.jpg",
+    "style": "plasma",
+    "clip": "morph-radial-plasma.mp4"
+  }
+]

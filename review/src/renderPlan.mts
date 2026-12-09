@@ -13,7 +13,7 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import { parseShape, shapeSize, type SizeTier } from "../../core/src/shape.ts";
 import type { PhoneCam } from "../../core/src/track.ts";
-import { renameWithRetry } from "./film.mts";
+import { readProjectPhone, renameWithRetry } from "./film.mts";
 import type { FilmDoc } from "./film-types.ts";
 import { formatMiB, UNKNOWN_ENGINE_REASON } from "./renderFormat.ts";
 import type {
@@ -39,17 +39,19 @@ const PLY_HEADER_READ_BYTES = 64 * 1024;
 const SPARK_TEX_WIDTH = 2048;
 const SPARK_TEX_HEIGHT = 2048;
 
+type ShDegree = 0 | 1 | 2 | 3 | 4;
+
 export type ScanFileInfo = {
   file: string;
   splatCount: number | null;
-  shDegree: 0 | 1 | 2 | 3;
+  shDegree: ShDegree;
   bytes: number;
 };
 
 export type ProjectScanInfo = {
   splatCount: number | null;
   maxPlaceSplats: number | null;
-  shDegree: 0 | 1 | 2 | 3;
+  shDegree: ShDegree;
   totalFileBytes: number;
   files: ScanFileInfo[];
 };
@@ -85,7 +87,8 @@ export const RENDER_CHOICES: readonly RenderChoiceId[] = ["preview", "final", "4
  */
 export const parsePlyHeader = (
   headerData: Buffer | string,
-): { splatCount: number; shDegree: 0 | 1 | 2 | 3 } | null => {
+  isRadix = false,
+): { splatCount: number; shDegree: ShDegree } | null => {
   const text = typeof headerData === "string" ? headerData : headerData.toString("latin1");
   const endIdx = text.search(/^end_header\r?$/m);
   if (endIdx < 0) return null;
@@ -103,20 +106,22 @@ export const parsePlyHeader = (
       fRestCount += 1;
     }
   }
-  const shDegree: 0 | 1 | 2 | 3 =
-    fRestCount >= 45 ? 3 : fRestCount >= 24 ? 2 : fRestCount >= 9 ? 1 : 0;
+  const firstDegreeProperties = isRadix ? 1 : 9;
+  const shDegree = isRadix && fRestCount >= 72 ? 4 :
+    fRestCount >= 45 ? 3 : fRestCount >= 24 ? 2 : fRestCount >= firstDegreeProperties ? 1 : 0;
   return { splatCount, shDegree };
 };
 
 const readPlyHeaderFromFile = (
   filePath: string,
-): { splatCount: number; shDegree: 0 | 1 | 2 | 3 } | null => {
+  isRadix: boolean,
+): { splatCount: number; shDegree: ShDegree } | null => {
   let fd: number | null = null;
   try {
     fd = openSync(filePath, "r");
     const buf = Buffer.allocUnsafe(PLY_HEADER_READ_BYTES);
     const bytesRead = readSync(fd, buf, 0, buf.length, 0);
-    return parsePlyHeader(buf.subarray(0, bytesRead));
+    return parsePlyHeader(buf.subarray(0, bytesRead), isRadix);
   } catch {
     return null;
   } finally {
@@ -130,7 +135,7 @@ const readPlyHeaderFromFile = (
   }
 };
 
-export const readProjectScanInfo = (projectDir: string, film: FilmDoc): ProjectScanInfo => {
+export const readProjectScanInfo = (projectDir: string, film: FilmDoc, isRadix = false): ProjectScanInfo => {
   const root = resolve(projectDir);
   const publicDir = resolve(root, "public");
   const placeFileGroups: string[][] = film.track.film?.places?.length
@@ -139,7 +144,7 @@ export const readProjectScanInfo = (projectDir: string, film: FilmDoc): ProjectS
 
   const seen = new Map<string, ScanFileInfo>();
   let totalFileBytes = 0;
-  let maxSh: 0 | 1 | 2 | 3 = 0;
+  let maxSh: ShDegree = 0;
   let allKnown = true;
   let totalSplats = 0;
 
@@ -149,12 +154,12 @@ export const readProjectScanInfo = (projectDir: string, film: FilmDoc): ProjectS
       const fullPath = resolve(publicDir, file);
       let bytes = 0;
       let splatCount: number | null = null;
-      let shDegree: 0 | 1 | 2 | 3 = 0;
+      let shDegree: ShDegree = 0;
       try {
         const st = statSync(fullPath);
         if (st.isFile()) {
           bytes = st.size;
-          const parsed = readPlyHeaderFromFile(fullPath);
+          const parsed = readPlyHeaderFromFile(fullPath, isRadix);
           if (parsed) {
             splatCount = parsed.splatCount;
             shDegree = parsed.shDegree;
@@ -192,7 +197,8 @@ export const readProjectScanInfo = (projectDir: string, film: FilmDoc): ProjectS
     maxPlaceSplats,
     shDegree: maxSh,
     totalFileBytes,
-    files: Array.from(seen.values()),
+    // The Radix phone uploads each occurrence, even when two places reference the same PLY.
+    files: isRadix ? placeFileGroups.flat().map(file => seen.get(file)!) : Array.from(seen.values()),
   };
 };
 
@@ -426,8 +432,11 @@ const choiceDisplayWord = (choice: RenderChoiceId): string =>
 //   - Start-up (scan load and bundling) term:
 //     Spark engines (lessons/rendering.md:33): ~20-25 s per tab for 10M splats -> max(5, splatCount / 10M * 22) * browsers.
 //     PlayCanvas (lessons/playcanvas.md:298): 2 s for 3.3M splats -> max(2, splatCount / 3.3M * 2).
-const FIXED_PER_FRAME_S = 0.09;
-const PIXEL_COST_1080P_S = 0.08;
+const LEGACY_FRAME_COST = { fixed: 0.09, pixelCost1080p: 0.08 };
+// Least squares on render-only seconds/frame at 360p, 1080p and 4K.
+// HyperFrames on an RTX PRO 6000 Blackwell, 1650 frames, 5M SH3 splats, one browser.
+const RADIX_FRAME_COST = { fixed: 0.05329, pixelCost1080p: 0.06419 };
+const RADIX_LOAD_PER_5M_S = 20.4; // median startup across the three renders
 
 export const modelRenderSeconds = (opts: {
   width: number;
@@ -436,19 +445,27 @@ export const modelRenderSeconds = (opts: {
   browsers: number;
   splatCount: number | null;
   engine: EngineKind;
+  isRadix?: boolean;
 }): { totalSeconds: number; loadSeconds: number; secondsPerFrame: number } => {
   const { width, height, frames, browsers, splatCount, engine } = opts;
   const pxScale = Math.max(1, width * height) / REF_1080P_PIXELS;
+  const isRadix = opts.isRadix && engine !== "playcanvas";
+  const { fixed, pixelCost1080p } = isRadix ? RADIX_FRAME_COST : LEGACY_FRAME_COST;
+  // One scan and one browser cannot refit splatFactor or tabFactor. Keep both existing factors.
   const tabFactor = browsers >= 3 ? 0.38 / 0.58 : browsers === 2 ? 0.41 / 0.58 : 1;
   const splatFactor = splatCount !== null && splatCount > 0 ? Math.max(1, splatCount / 8_000_000) : 1;
-  const secondsPerFrame = (FIXED_PER_FRAME_S + PIXEL_COST_1080P_S * pxScale) * splatFactor * tabFactor;
-  const loadSeconds =
-    engine === "playcanvas"
-      ? splatCount !== null && splatCount > 0
-        ? Math.max(2, (splatCount / 3_300_000) * 2)
-        : 5
-      : (splatCount !== null && splatCount > 0 ? Math.max(5, (splatCount / 10_000_000) * 22) : 15) *
-        Math.max(1, browsers);
+  const secondsPerFrame = (fixed + pixelCost1080p * pxScale) * splatFactor * tabFactor;
+  let loadSeconds: number;
+  if (isRadix) {
+    const perBrowser = splatCount === null ? RADIX_LOAD_PER_5M_S
+      : Math.max(5, (splatCount / 5_000_000) * RADIX_LOAD_PER_5M_S);
+    loadSeconds = perBrowser * Math.max(1, browsers);
+  } else if (engine === "playcanvas") {
+    loadSeconds = splatCount !== null && splatCount > 0 ? Math.max(2, (splatCount / 3_300_000) * 2) : 5;
+  } else {
+    const perBrowser = splatCount !== null && splatCount > 0 ? Math.max(5, (splatCount / 10_000_000) * 22) : 15;
+    loadSeconds = perBrowser * Math.max(1, browsers);
+  }
   return {
     totalSeconds: loadSeconds + frames * secondsPerFrame,
     loadSeconds,
@@ -477,11 +494,12 @@ export const estimateRenderTime = (opts: {
   history: readonly RenderHistoryRecord[];
   splatCount?: number | null;
   engine?: EngineKind;
+  isRadix?: boolean;
 }): TimeEstimate => {
-  const { choice, width, height, frames, browsers, gpuName, history } = opts;
+  const { choice, width, height, frames, browsers, gpuName, history, isRadix } = opts;
   const splatCount = opts.splatCount ?? null;
   const engine = opts.engine ?? "remotion";
-  const wantedModel = modelRenderSeconds({ width, height, frames, browsers, splatCount, engine });
+  const wantedModel = modelRenderSeconds({ width, height, frames, browsers, splatCount, engine, isRadix });
 
   // 1. Same choice, same GPU (most recent valid record; includes start-up)
   for (let i = history.length - 1; i >= 0; i--) {
@@ -500,6 +518,7 @@ export const estimateRenderTime = (opts: {
         browsers,
         splatCount: rec.splatCount ?? splatCount,
         engine: rec.engine ?? effectiveEngine,
+        isRadix,
       });
       const wantedForRec = modelRenderSeconds({
         width,
@@ -508,6 +527,7 @@ export const estimateRenderTime = (opts: {
         browsers,
         splatCount: splatCount ?? rec.splatCount ?? null,
         engine: effectiveEngine,
+        isRadix,
       });
       const ratio = recModel.totalSeconds > 0 ? rec.seconds / recModel.totalSeconds : 1;
       const expected = wantedForRec.totalSeconds * ratio;
@@ -542,6 +562,7 @@ export const estimateRenderTime = (opts: {
         browsers,
         splatCount: rec.splatCount ?? splatCount,
         engine: rec.engine ?? effectiveEngine,
+        isRadix,
       });
       const wantedForRec = modelRenderSeconds({
         width,
@@ -550,6 +571,7 @@ export const estimateRenderTime = (opts: {
         browsers,
         splatCount: splatCount ?? rec.splatCount ?? null,
         engine: effectiveEngine,
+        isRadix,
       });
       const ratio = recModel.totalSeconds > 0 ? rec.seconds / recModel.totalSeconds : 1;
       const expected = wantedForRec.totalSeconds * ratio;
@@ -589,6 +611,21 @@ export const sparkAllocatedSplats = (numSplats: number): number => {
   return w * h * d;
 };
 
+// TextureLayout.for in the vendored Radix package uses 1024-wide rows and at least two layers.
+export const radixAllocatedSplats = (numSplats: number): number => {
+  const rows = Math.max(1, Math.ceil(numSplats / 1024));
+  const height = Math.min(4096, 2 ** Math.max(0, Math.floor(Math.log2(rows / 2))));
+  const layers = Math.max(2, Math.ceil(rows / height));
+  return 1024 * height * layers;
+};
+
+export const radixGpuBytesPerSplat = (shDegree: ShDegree) => ({
+  // plyStream uploads extA/extB plus the degree's EXT_CHANNELS as uint32x4 textures.
+  sourceBytes: 32 + [0, 16, 32, 64, 96][shDegree],
+  projectedBytes: 16 + 4, // one EWA eye plus its sort key, both texture-padded
+  sorterBytes: 8 + 8, // WebGPU compaction and radix-sort key/value pairs, per active splat
+});
+
 /**
  * Compute Spark 2.4.0 GPU bytes per splat from `review/node_modules/@sparkjsdev/spark/dist/spark.module.js`:
  *
@@ -612,7 +649,7 @@ export const sparkAllocatedSplats = (numSplats: number): number => {
  * - `orderingTexture` (4 B) + `Readback` (4 B) = 8 B/splat.
  */
 export const sparkGpuBytesPerSplat = (
-  shDegree: 0 | 1 | 2 | 3,
+  shDegree: ShDegree,
   extSplats: boolean,
 ): { sourceBytes: number; rendererBytes: number; totalBytes: number } => {
   if (extSplats) {
@@ -647,7 +684,7 @@ export const sparkGpuBytesPerSplat = (
  * - Order texture (`orderTexture`, R32U): 4 B/splat.
  */
 export const playcanvasGpuBytesPerSplat = (
-  shDegree: 0 | 1 | 2 | 3,
+  shDegree: ShDegree,
   enableIds: boolean,
 ): { sourceBytes: number; rendererBytes: number; totalBytes: number } => {
   const sh = shDegree === 0 ? 0 : shDegree === 1 ? 16 : shDegree === 2 ? 36 : 64;
@@ -655,6 +692,13 @@ export const playcanvasGpuBytesPerSplat = (
   const rendererBytes = 32 + (enableIds ? 2 : 0) + 4;
   return { sourceBytes, rendererBytes, totalBytes: sourceBytes + rendererBytes };
 };
+
+const GPU_ESTIMATE_ALLOWANCE = 1.12;
+// Least-squares fit to peak GPU MiB after subtracting scan and frame buffers on the timing rig.
+// The pixel term covers WebGPU swap chain, readback and encoder staging per browser.
+const RADIX_BROWSER_MIB = 923;
+const RADIX_BYTES_PER_OUTPUT_PIXEL = 80;
+const RADIX_GPU_ALLOWANCE = 1.10;
 
 /**
  * Frame buffer GPU memory at `(width, height)`, derived from `core/src/phone.ts` (lines 153-174)
@@ -664,8 +708,6 @@ export const playcanvasGpuBytesPerSplat = (
  * - Backbuffer / `rtOut`: RGBA8 (4 B/px) x 2 (double-buffered).
  * - Optional bloom targets (when glow > 0): 2 x (refW/4 x refH/4) RGBA16F (8 B/px).
  */
-const GPU_ESTIMATE_ALLOWANCE = 1.12;
-
 export const frameBufferGpuBytes = (
   width: number,
   height: number,
@@ -690,6 +732,7 @@ export const frameBufferGpuBytes = (
 
 export const estimateRenderMemory = (opts: {
   engine: EngineKind;
+  isRadix?: boolean;
   choice: RenderChoiceId;
   width: number;
   height: number;
@@ -723,6 +766,7 @@ export const estimateRenderMemory = (opts: {
     history,
   } = opts;
 
+  const isRadix = opts.isRadix && engine !== "playcanvas";
   const durationS = fps > 0 ? frames / fps : frames / 30;
   const pxScale = (width * height) / REF_1080P_PIXELS;
 
@@ -753,8 +797,9 @@ export const estimateRenderMemory = (opts: {
     gpuMiB = null;
     gpuSource = "unknown";
   } else {
-    // Browser GPU process overhead (Chrome compositor, ANGLE, shader cache): 256 MiB per browser tab/worker.
-    const browserGpuOverheadBytes = 256 * MIB;
+    const browserGpuOverheadBytes = isRadix
+      ? RADIX_BROWSER_MIB * MIB + RADIX_BYTES_PER_OUTPUT_PIXEL * width * height
+      : 256 * MIB;
     const fbBytes = frameBufferGpuBytes(width, height, cam, hasGlow);
     let scanGpuBytes = 0;
 
@@ -763,6 +808,16 @@ export const estimateRenderMemory = (opts: {
       // In PlayCanvas, every capture/sky is uploaded as a GSplatResource; unified work buffer holds
       // all active splats (in a 2-place portal film, each place layer has its own work buffer).
       scanGpuBytes = scan.splatCount * pcPer.totalBytes;
+    } else if (isRadix) {
+      for (const file of scan.files) {
+        // GpuArrays.fromData takes ArrayData's capacity, aligned to groups of 4096 splats.
+        const capacity = Math.max(1, Math.ceil((file.splatCount ?? 0) / 4096)) * 4096;
+        scanGpuBytes += radixAllocatedSplats(capacity) * radixGpuBytesPerSplat(file.shDegree).sourceBytes;
+      }
+      const { projectedBytes, sorterBytes } = radixGpuBytesPerSplat(scan.shDegree);
+      // Portal passes share one SplatRenderer and sorter, drawing one place at a time.
+      const activeSplats = scan.maxPlaceSplats ?? scan.splatCount;
+      scanGpuBytes += radixAllocatedSplats(activeSplats) * projectedBytes + activeSplats * sorterBytes;
     } else {
       // Spark (Remotion and HyperFrames)
       // Source textures are allocated per SplatMesh rounded up via getTextureSize();
@@ -773,9 +828,7 @@ export const estimateRenderMemory = (opts: {
         const per = sparkGpuBytesPerSplat(f.shDegree, extSplats);
         sourceTotalBytes += alloc * per.sourceBytes;
       }
-      const accumSplats = hasPortals
-        ? scan.splatCount
-        : (scan.maxPlaceSplats ?? scan.splatCount);
+      const accumSplats = hasPortals ? scan.splatCount : (scan.maxPlaceSplats ?? scan.splatCount);
       const accumAlloc = sparkAllocatedSplats(accumSplats);
       const perMax = sparkGpuBytesPerSplat(scan.shDegree, extSplats);
       const rendererTotalBytes = accumAlloc * perMax.rendererBytes;
@@ -783,9 +836,9 @@ export const estimateRenderMemory = (opts: {
     }
 
     const perBrowserBytes = scanGpuBytes + fbBytes + browserGpuOverheadBytes;
-    // Measured peaks on an 8.6M-splat Remotion film ran 7 to 10% above this sum (preview 1379 MiB for 1279,
-    // 1080p 1491 for about 1400, 4K 1869 for about 1700), so allow 12% until a render of the choice is timed.
-    gpuMiB = Math.ceil((perBrowserBytes * browsers * GPU_ESTIMATE_ALLOWANCE) / MIB);
+    // An 8.6M-splat Spark film peaked 7 to 10% above its raw estimate, hence its 12% allowance.
+    const allowance = isRadix ? RADIX_GPU_ALLOWANCE : GPU_ESTIMATE_ALLOWANCE;
+    gpuMiB = Math.ceil((perBrowserBytes * browsers * allowance) / MIB);
     gpuSource = "estimated";
   }
 
@@ -814,9 +867,10 @@ export const estimateRenderMemory = (opts: {
   // Formula:
   //   outputBytes (from bitrate of an earlier render of the same choice in history when outputBytes was
   //     recorded, otherwise stated H.264 rules scaled by pixel count:
-  //     preview CRF 20 ~ 36 Mbit/s * pxScale (min 2 Mbit/s),
-  //     final CRF 12   ~ 35 Mbit/s * pxScale,
-  //     4K CRF 10      ~ 30 Mbit/s * pxScale (= 120 Mbit/s at 3840x2160))
+  //     preview CRF 20 ~ 36 Mbit/s * pxScale (min 2 Mbit/s; a generous ceiling, 0.57 measured at 640x360),
+  //     final CRF 12   ~ 35 Mbit/s * pxScale (24 measured at 1080p),
+  //     4K CRF 10      ~ 60 Mbit/s * pxScale (= 240 Mbit/s at 3840x2160, as measured on 8 Dec 2026).
+  //     The bitrate depends on the encoder and the scan, not the engine; erring high only costs disk headroom.
   //   + tempBytes:
   //     - Remotion: copies public/ into a temp bundle (scan.totalFileBytes) + in-flight PNG/JPEG frames
   //       (width * height * (choice === "preview" ? 0.35 : 1.5) * min(frames, browsers * 16))
@@ -847,7 +901,7 @@ export const estimateRenderMemory = (opts: {
     } else if (choice === "final") {
       mbps = Math.max(8, 35 * pxScale);
     } else {
-      mbps = Math.max(20, 30 * pxScale);
+      mbps = Math.max(20, 60 * pxScale);
     }
     outputBytes = Math.round(((mbps * 1_000_000) / 8) * durationS);
   }
@@ -1006,6 +1060,7 @@ export const computeVerdict = (
  */
 export const buildRenderPlan = (opts: {
   film: FilmDoc;
+  isRadix?: boolean;
   machine: MachineFacts;
   scan: ProjectScanInfo;
   hasPrio: boolean;
@@ -1049,9 +1104,11 @@ export const buildRenderPlan = (opts: {
       history,
       splatCount: scan.splatCount,
       engine,
+      isRadix: opts.isRadix,
     });
     const memory = estimateRenderMemory({
       engine,
+      isRadix: opts.isRadix,
       choice: id,
       width,
       height,
@@ -1147,7 +1204,9 @@ export const computeProjectRenderPlan = (
   opts?: { python?: string; reservedOutputs?: ReadonlySet<string> },
 ): RenderPlan => {
   const root = resolve(projectDir);
-  const scan = readProjectScanInfo(root, film);
+  const { engine } = film.project;
+  const isRadix = (engine === "hyperframes" || engine === "remotion") && readProjectPhone(root).isRadix;
+  const scan = readProjectScanInfo(root, film, isRadix);
   const hasPrio = existsSync(join(root, "tools", "prio.py"));
   const browsers = film.project.engine === "remotion" ? readRemotionConcurrency(root) : 1;
   const history = loadRenderHistory(root);
@@ -1159,6 +1218,7 @@ export const computeProjectRenderPlan = (
   };
   return buildRenderPlan({
     film,
+    isRadix,
     machine,
     scan,
     hasPrio,

@@ -78,22 +78,15 @@ declare module "@project/phone.ts" {
     dispose?: () => void;
   };
 
-  export type RadixEngine = {
-    renderer: WebGPURenderer;
-    gpu: GpuInfo;
-    scene: THREE.Scene;
-    refCam: THREE.PerspectiveCamera;
-    rtRef: THREE.RenderTarget;
-    rtA: THREE.RenderTarget;
-    cam: PhoneCam;
-    clear: number;
-    noDof: boolean;
-    layers: unknown[][];
-    film?: FilmDef;
-    bgSky?: { top: THREE.Color; low: THREE.Color };
-    skyDay?: { top: THREE.Color; low: THREE.Color };
-    skyQuad?: RadixSkyQuad;
-  };
+  export type RadixEngine = import("../../../core/src/phone.ts").Engine;
+  export const reviewOptics: {
+    makeDof: (band: number, focal: number, cap: number, eightBit: boolean) => RadixEngine["dof"];
+    refTargetSize: typeof import("../../../core/src/track.ts").refTargetSize;
+    maxSplatRadius: typeof import("../../../core/src/shape.ts").maxSplatRadius;
+    createSensorPass: typeof import("../../../core/src/camera-sim.tsl.ts").createSensorPass;
+    createIspPass: typeof import("../../../core/src/camera-sim.tsl.ts").createIspPass;
+    createBloom: typeof import("../../../core/src/glow.tsl.ts").createBloom;
+  } | undefined;
 
   export type Engine = SparkEngine | RadixEngine;
 

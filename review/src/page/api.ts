@@ -1,3 +1,4 @@
+import type { Shape } from "../../../core/src/shape.ts";
 import type { Background, FilmDoc } from "../film-types.ts";
 import type { NewNote, Note } from "../notes.mts";
 
@@ -80,4 +81,14 @@ export const saveBackground = async (background: Background | null): Promise<voi
     body: JSON.stringify({ background }),
   });
   if (!res.ok) throw new Error(await readError(res, "could not save background"));
+};
+
+export const saveShape = async (shape: Shape): Promise<FilmDoc> => {
+  const res = await fetch("api/shape", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ shape }),
+  });
+  if (!res.ok) throw new Error(await readError(res, "Could not save the shape."));
+  return (await res.json()) as FilmDoc;
 };

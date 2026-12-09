@@ -1,18 +1,28 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createPageBuild } from "../src/build.mts";
+import { createPageBuild, reviewEngineKind } from "../src/build.mts";
 import { startServer } from "../src/server.mts";
-import { SAMPLE_NOTE, TEST_PROJECT, removeTempProject, tempProject } from "./helpers.mts";
+import {
+  REVIEW_THREE_REVISION,
+  SAMPLE_NOTE,
+  SPARK_FIXTURE,
+  TEST_PROJECT,
+  removeProjectNodeModules,
+  removeTempProject,
+  replaceEffectsExport,
+  stripBackgroundExport,
+  tempProject,
+} from "./helpers.mts";
 
 const TEST_BG = process.env.REVIEW_TEST_BG || undefined;
-
 const REVIEW_CLI = resolve(import.meta.dirname, "..", "review.mts");
-const skipMsg = TEST_PROJECT ? undefined : "set REVIEW_TEST_PROJECT to a project folder";
+const TEST_TIMEOUT = { timeout: 30_000 };
 
 const cleanupTempProject = (dir: string): void => {
   try {
@@ -22,206 +32,290 @@ const cleanupTempProject = (dir: string): void => {
   }
 };
 
+const killChildSafe = async (child: ChildProcess | null | undefined): Promise<void> => {
+  if (!child) return;
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  try {
+    child.kill();
+  } catch {
+    return;
+  }
+  await new Promise<void>((res) => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      res();
+      return;
+    }
+    const onDone = (): void => {
+      clearTimeout(hardTimer);
+      clearTimeout(giveUpTimer);
+      res();
+    };
+    const hardTimer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+    }, 2_000);
+    const giveUpTimer = setTimeout(() => {
+      child.off("close", onDone);
+      child.off("exit", onDone);
+      res();
+    }, 5_000);
+    hardTimer.unref();
+    giveUpTimer.unref();
+    child.once("close", onDone);
+    child.once("exit", onDone);
+  });
+};
+
+const countThreeCopies = (bundleText: string): number =>
+  (bundleText.match(/\bREVISION\s*=\s*"\d+"/g) ?? []).length;
+
+const assertEngineBundle = (bundleText: string, kind: "radix" | "spark", expectedThreeRevision?: string): void => {
+  assert.equal(countThreeCopies(bundleText), 1, "expected exactly one copy of three in page bundle");
+  if (expectedThreeRevision) {
+    assert.equal(
+      bundleText.split(`REVISION = "${expectedThreeRevision}"`).length - 1,
+      1,
+      `expected three REVISION "${expectedThreeRevision}"`,
+    );
+  }
+  if (kind === "spark") {
+    assert.equal(bundleText.split("class SparkRenderer").length - 1, 1);
+    assert.equal(bundleText.includes("class SplatRenderer"), false);
+  } else {
+    assert.equal(bundleText.includes("SplatRenderer"), true);
+    assert.equal(bundleText.includes("class SparkRenderer"), false);
+  }
+};
+
 test(
   "the server serves the film, the bundle, the scan and notes, on localhost only",
-  { skip: skipMsg },
-  async () => {
-    const p = tempProject(TEST_PROJECT!, { name: "srv space" });
-    const s = await startServer({ projectDir: p, res: "preview", open: false });
-    try {
-      assert.match(s.url, /^http:\/\/127\.0\.0\.1:\d+$/);
-      const htmlRes = await fetch(s.url + "/");
-      assert.equal(htmlRes.status, 200);
-      const html = await htmlRes.text();
-      assert.match(html, /window\.__REVIEW__\s*=\s*\{/);
-      assert.match(html, /"size":\[640,360\]/);
-      assert.match(html, /"shape":"16:9","master":\[1920,1080\]/);
-
-      const film = (await (await fetch(s.url + "/api/film")).json()) as {
-        format: string;
-        engineKey: string;
-      };
-      assert.equal(film.format, "splat-walkthrough-film");
-      const st = (await (await fetch(s.url + "/api/state")).json()) as {
-        bundleHash: string;
-        engineKey: string;
-        error: string | null;
-      };
-      assert.match(st.bundleHash, /^[0-9a-f]{64}$/);
-      assert.equal(st.engineKey, film.engineKey);
-      assert.equal(st.error, null);
-      const pageJs = await fetch(s.url + "/page.js");
-      assert.equal(pageJs.headers.get("content-type"), "text/javascript; charset=utf-8");
-      assert.equal(pageJs.headers.get("x-content-type-options"), "nosniff");
-      const pageCss = await fetch(s.url + "/page.css");
-      assert.equal(pageCss.headers.get("content-type"), "text/css; charset=utf-8");
-      assert.equal(pageCss.headers.get("x-content-type-options"), "nosniff");
-      const head = await fetch(s.url + "/scan/scene.ply", { method: "HEAD" });
-      assert.equal(head.status, 200);
-      assert.equal(head.headers.get("x-content-type-options"), "nosniff");
-      assert.equal(Number(head.headers.get("content-length")) > 1e6, true);
-      assert.equal((await fetch(s.url + "/scan/..%2Fpackage.json")).status, 404);
-      assert.equal((await fetch(s.url + "/scan/sub/scene.ply")).status, 404);
-      assert.equal((await fetch(s.url + "/scan/missing.ply")).status, 404);
-      assert.equal((await fetch(s.url + "/src/blocking.ts")).status, 404);
-
-      const thumbBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
-      const made = (await (
-        await fetch(s.url + "/api/notes", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ note: SAMPLE_NOTE, thumb: thumbBytes.toString("base64") }),
-        })
-      ).json()) as { id: number; status: string; thumb: string | null };
-      assert.equal(made.id, 1);
-      assert.equal(made.thumb, "review/thumbs/1.jpg");
-      const list = (await (await fetch(s.url + "/api/notes")).json()) as { notes: { id: number }[] };
-      assert.equal(list.notes.length, 1);
-
-      const thumbRes = await fetch(s.url + "/thumbs/1.jpg");
-      assert.equal(thumbRes.status, 200);
-      assert.equal(thumbRes.headers.get("content-type"), "image/jpeg");
-      assert.equal(thumbRes.headers.get("x-content-type-options"), "nosniff");
-      assert.deepEqual(Buffer.from(await thumbRes.arrayBuffer()), thumbBytes);
-
-      const patched = (await (
-        await fetch(s.url + "/api/notes/1", {
-          method: "PATCH",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ status: "done", reply: "fixed" }),
-        })
-      ).json()) as { status: string; reply: string | null };
-      assert.equal(patched.status, "done");
-      assert.equal(patched.reply, "fixed");
-
-      const delRes = await fetch(s.url + "/api/notes/1", { method: "DELETE" });
-      assert.equal(delRes.ok, true);
-      const afterDel = (await (await fetch(s.url + "/api/notes")).json()) as { notes: unknown[] };
-      assert.equal(afterDel.notes.length, 0);
-      assert.equal((await fetch(s.url + "/thumbs/1.jpg")).status, 404);
-    } finally {
-      await s.close();
+  TEST_TIMEOUT,
+  async (t) => {
+    const p = tempProject(TEST_PROJECT, { name: "srv space" });
+    let s: Awaited<ReturnType<typeof startServer>> | undefined;
+    t.after(async () => {
+      await s?.close();
       cleanupTempProject(p);
+    });
+    s = await startServer({ projectDir: p, res: "preview", open: false });
+
+    assert.match(s.url, /^http:\/\/127\.0\.0\.1:\d+$/);
+    const htmlRes = await fetch(s.url + "/");
+    assert.equal(htmlRes.status, 200);
+    // No other site may frame the window: the page, the API and error responses all say so.
+    for (const r of [htmlRes, await fetch(s.url + "/api/film"), await fetch(s.url + "/no-such-path")]) {
+      assert.equal(r.headers.get("content-security-policy"), "frame-ancestors 'self'");
+      assert.equal(r.headers.get("x-frame-options"), "SAMEORIGIN");
     }
+    const html = await htmlRes.text();
+    assert.match(html, /window\.__REVIEW__\s*=\s*\{/);
+
+    const film = (await (await fetch(s.url + "/api/film")).json()) as {
+      format: string;
+      engineKey: string;
+      track: { shape?: string; size?: [number, number] };
+    };
+    assert.equal(film.format, "splat-walkthrough-film");
+    const shape = film.track.shape ?? "16:9";
+    const master = film.track.size ?? [1920, 1080];
+    // `preview` is 640 x 360 on a 16:9 Spark project and an alias of 720p on a Radix one.
+    if (shape === "16:9") {
+      const previewSize = reviewEngineKind(p) === "radix" ? "[1280,720]" : "[640,360]";
+      assert.ok(html.includes(`"size":${previewSize}`), `expected size ${previewSize}`);
+    }
+    assert.ok(
+      html.includes(`"shape":${JSON.stringify(shape)},"master":${JSON.stringify(master)}`),
+      `expected shape ${shape} and master ${JSON.stringify(master)} in window.__REVIEW__`,
+    );
+
+    const st = (await (await fetch(s.url + "/api/state")).json()) as {
+      bundleHash: string;
+      engineKey: string;
+      error: string | null;
+    };
+    assert.match(st.bundleHash, /^[0-9a-f]{64}$/);
+    assert.equal(st.engineKey, film.engineKey);
+    assert.equal(st.error, null);
+    const pageJs = await fetch(s.url + "/page.js");
+    assert.equal(pageJs.headers.get("content-type"), "text/javascript; charset=utf-8");
+    assert.equal(pageJs.headers.get("x-content-type-options"), "nosniff");
+    const pageCss = await fetch(s.url + "/page.css");
+    assert.equal(pageCss.headers.get("content-type"), "text/css; charset=utf-8");
+    assert.equal(pageCss.headers.get("x-content-type-options"), "nosniff");
+    const head = await fetch(s.url + "/scan/scene.ply", { method: "HEAD" });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get("x-content-type-options"), "nosniff");
+    const plyBytes = statSync(join(p, "public", "scene.ply")).size;
+    assert.equal(plyBytes > 0, true);
+    assert.equal(Number(head.headers.get("content-length")), plyBytes);
+    assert.equal((await fetch(s.url + "/scan/..%2Fpackage.json")).status, 404);
+    assert.equal((await fetch(s.url + "/scan/sub/scene.ply")).status, 404);
+    assert.equal((await fetch(s.url + "/scan/missing.ply")).status, 404);
+    assert.equal((await fetch(s.url + "/src/blocking.ts")).status, 404);
+
+    const thumbBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+    const made = (await (
+      await fetch(s.url + "/api/notes", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ note: SAMPLE_NOTE, thumb: thumbBytes.toString("base64") }),
+      })
+    ).json()) as { id: number; status: string; thumb: string | null };
+    assert.equal(made.id, 1);
+    assert.equal(made.thumb, "review/thumbs/1.jpg");
+    const list = (await (await fetch(s.url + "/api/notes")).json()) as { notes: { id: number }[] };
+    assert.equal(list.notes.length, 1);
+
+    const thumbRes = await fetch(s.url + "/thumbs/1.jpg");
+    assert.equal(thumbRes.status, 200);
+    assert.equal(thumbRes.headers.get("content-type"), "image/jpeg");
+    assert.equal(thumbRes.headers.get("x-content-type-options"), "nosniff");
+    assert.deepEqual(Buffer.from(await thumbRes.arrayBuffer()), thumbBytes);
+
+    const patched = (await (
+      await fetch(s.url + "/api/notes/1", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ status: "done", reply: "fixed" }),
+      })
+    ).json()) as { status: string; reply: string | null };
+    assert.equal(patched.status, "done");
+    assert.equal(patched.reply, "fixed");
+
+    const delRes = await fetch(s.url + "/api/notes/1", { method: "DELETE" });
+    assert.equal(delRes.ok, true);
+    const afterDel = (await (await fetch(s.url + "/api/notes")).json()) as { notes: unknown[] };
+    assert.equal(afterDel.notes.length, 0);
+    assert.equal((await fetch(s.url + "/thumbs/1.jpg")).status, 404);
   },
 );
 
-test("the bundle holds one three and one Spark", { skip: skipMsg }, async () => {
-  const b = await createPageBuild(TEST_PROJECT!);
-  try {
-    const { js, hash } = await b.rebuild();
-    assert.match(hash, /^[0-9a-f]{64}$/);
-    const text = Buffer.from(js).toString("utf8");
-    assert.equal(text.split('REVISION = "180"').length - 1, 1);
-    assert.equal(text.split("class SparkRenderer").length - 1, 1);
-  } finally {
+test("the bundle holds one three and one Spark", TEST_TIMEOUT, async (t) => {
+  const b = await createPageBuild(SPARK_FIXTURE);
+  t.after(async () => {
     await b.dispose();
-  }
+  });
+  const { js, hash } = await b.rebuild();
+  assert.match(hash, /^[0-9a-f]{64}$/);
+  assertEngineBundle(Buffer.from(js).toString("utf8"), "spark", REVIEW_THREE_REVISION);
+});
+
+test("the bundle holds one three and the project's engine", TEST_TIMEOUT, async (t) => {
+  const b = await createPageBuild(TEST_PROJECT);
+  t.after(async () => {
+    await b.dispose();
+  });
+  const { js, hash } = await b.rebuild();
+  assert.match(hash, /^[0-9a-f]{64}$/);
+  assertEngineBundle(Buffer.from(js).toString("utf8"), reviewEngineKind(TEST_PROJECT));
 });
 
 test(
   "the bundle builds an older project without gfxItems.ts or gfx.ts and without project node_modules",
-  { skip: skipMsg },
-  async () => {
-    const p = tempProject(TEST_PROJECT!, {
-      name: "older space",
-      drop: ["src/gfxItems.ts", "src/gfx.ts"],
-    });
-    const b = await createPageBuild(p);
-    try {
+  TEST_TIMEOUT,
+  async (t) => {
+    for (const donor of [SPARK_FIXTURE, TEST_PROJECT]) {
+      const p = tempProject(donor, {
+        name: "older space",
+        drop: ["src/gfxItems.ts", "src/gfx.ts"],
+      });
+      let b: Awaited<ReturnType<typeof createPageBuild>> | undefined;
+      t.after(async () => {
+        await b?.dispose();
+        cleanupTempProject(p);
+      });
+      removeProjectNodeModules(p);
+      assert.equal(existsSync(join(p, "node_modules")), false);
+      b = await createPageBuild(p);
       const { js } = await b.rebuild();
-      const text = Buffer.from(js).toString("utf8");
-      assert.equal(text.split('REVISION = "180"').length - 1, 1);
-      assert.equal(text.split("class SparkRenderer").length - 1, 1);
-    } finally {
+      assertEngineBundle(Buffer.from(js).toString("utf8"), reviewEngineKind(p), REVIEW_THREE_REVISION);
       await b.dispose();
+      b = undefined;
       cleanupTempProject(p);
     }
   },
 );
 
-test("media route honors Range requests", { skip: skipMsg }, async () => {
-  const p = tempProject(TEST_PROJECT!, { name: "range space" });
-  const s = await startServer({ projectDir: p, res: "preview", open: false });
-  try {
-    const partial = await fetch(s.url + "/media/scene.ply", {
-      headers: { Range: "bytes=0-31" },
-    });
-    assert.equal(partial.status, 206);
-    assert.equal(partial.headers.get("accept-ranges"), "bytes");
-    assert.equal(partial.headers.get("x-content-type-options"), "nosniff");
-    assert.match(partial.headers.get("content-range") ?? "", /^bytes 0-31\/\d+$/);
-    const buf = new Uint8Array(await partial.arrayBuffer());
-    assert.equal(buf.byteLength, 32);
-    assert.equal((await fetch(s.url + "/media/..%2Fpackage.json")).status, 404);
-  } finally {
-    await s.close();
+test("media route honors Range requests", TEST_TIMEOUT, async (t) => {
+  const p = tempProject(TEST_PROJECT, { name: "range space" });
+  let s: Awaited<ReturnType<typeof startServer>> | undefined;
+  t.after(async () => {
+    await s?.close();
     cleanupTempProject(p);
-  }
+  });
+  s = await startServer({ projectDir: p, res: "preview", open: false });
+  const partial = await fetch(s.url + "/media/scene.ply", {
+    headers: { Range: "bytes=0-31" },
+  });
+  assert.equal(partial.status, 206);
+  assert.equal(partial.headers.get("accept-ranges"), "bytes");
+  assert.equal(partial.headers.get("x-content-type-options"), "nosniff");
+  assert.match(partial.headers.get("content-range") ?? "", /^bytes 0-31\/\d+$/);
+  const buf = new Uint8Array(await partial.arrayBuffer());
+  assert.equal(buf.byteLength, 32);
+  assert.equal((await fetch(s.url + "/media/..%2Fpackage.json")).status, 404);
 });
 
-test("review.mts default command prints URL and stays up until killed", { skip: skipMsg }, async () => {
-  const p = tempProject(TEST_PROJECT!, { name: "cli space" });
-  try {
-    assert.equal(existsSync(join(p, "src", "motion.ts")), true);
-    const child = spawn(process.execPath, [REVIEW_CLI, p, "--no-open", "--port", "0"], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    try {
-      const url = await new Promise<string>((res, rej) => {
-        let out = "";
-        let err = "";
-        const timer = setTimeout(() => rej(new Error(`timed out waiting for URL\nstdout: ${out}\nstderr: ${err}`)), 15_000);
-        child.stdout.on("data", (chunk) => {
-          out += String(chunk);
-          const m = out.match(/http:\/\/127\.0\.0\.1:\d+/);
-          if (m) {
-            clearTimeout(timer);
-            res(m[0]);
-          }
-        });
-        child.stderr.on("data", (chunk) => {
-          err += String(chunk);
-        });
-        child.on("exit", (code) => {
-          clearTimeout(timer);
-          rej(new Error(`review.mts exited early with code ${code}\nstdout: ${out}\nstderr: ${err}`));
-        });
-      });
-
-      const stRes = await fetch(url + "/api/state");
-      assert.equal(stRes.status, 200);
-      const st = (await stRes.json()) as { bundleHash: string; error: string | null };
-      assert.match(st.bundleHash, /^[0-9a-f]{64}$/);
-      assert.equal(st.error, null);
-    } finally {
-      child.kill();
-      await new Promise<void>((res) => child.once("close", () => res()));
-    }
-  } finally {
+test("review.mts default command prints URL and stays up until killed", TEST_TIMEOUT, async (t) => {
+  const p = tempProject(TEST_PROJECT, { name: "cli space" });
+  let child: ChildProcess | undefined;
+  t.after(async () => {
+    await killChildSafe(child);
     cleanupTempProject(p);
-  }
+  });
+  assert.equal(existsSync(join(p, "src", "motion.ts")), true);
+  child = spawn(process.execPath, [REVIEW_CLI, p, "--no-open", "--port", "0"], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const url = await new Promise<string>((res, rej) => {
+    let out = "";
+    let err = "";
+    const timer = setTimeout(() => rej(new Error(`timed out waiting for URL\nstdout: ${out}\nstderr: ${err}`)), 15_000);
+    child!.stdout!.on("data", (chunk) => {
+      out += String(chunk);
+      const m = out.match(/http:\/\/127\.0\.0\.1:\d+/);
+      if (m) {
+        clearTimeout(timer);
+        res(m[0]);
+      }
+    });
+    child!.stderr!.on("data", (chunk) => {
+      err += String(chunk);
+    });
+    child!.on("exit", (code) => {
+      clearTimeout(timer);
+      rej(new Error(`review.mts exited early with code ${code}\nstdout: ${out}\nstderr: ${err}`));
+    });
+  });
+
+  const stRes = await fetch(url + "/api/state");
+  assert.equal(stRes.status, 200);
+  const st = (await stRes.json()) as { bundleHash: string; error: string | null };
+  assert.match(st.bundleHash, /^[0-9a-f]{64}$/);
+  assert.equal(st.error, null);
 });
 
 test(
   "the bundle falls back to review's three and Spark when the project has no node_modules",
-  { skip: skipMsg },
-  async () => {
-    const p = tempProject(TEST_PROJECT!, { name: "no nm space" });
-    try {
-      // Remove only the junction to node_modules on the temp copy
-      unlinkSync(join(p, "node_modules"));
+  TEST_TIMEOUT,
+  async (t) => {
+    for (const donor of [SPARK_FIXTURE, TEST_PROJECT]) {
+      const p = tempProject(donor, { name: "no nm space" });
+      let b: Awaited<ReturnType<typeof createPageBuild>> | undefined;
+      t.after(async () => {
+        await b?.dispose();
+        cleanupTempProject(p);
+      });
+      removeProjectNodeModules(p);
       assert.equal(existsSync(join(p, "node_modules")), false);
-      const b = await createPageBuild(p);
-      try {
-        const { js } = await b.rebuild();
-        const text = Buffer.from(js).toString("utf8");
-        assert.equal(text.split('REVISION = "180"').length - 1, 1);
-        assert.equal(text.split("class SparkRenderer").length - 1, 1);
-      } finally {
-        await b.dispose();
-      }
-    } finally {
+      b = await createPageBuild(p);
+      const { js } = await b.rebuild();
+      assertEngineBundle(Buffer.from(js).toString("utf8"), reviewEngineKind(p), REVIEW_THREE_REVISION);
+      await b.dispose();
+      b = undefined;
       cleanupTempProject(p);
     }
   },
@@ -260,202 +354,207 @@ const rawHttpRequest = (
 
 test(
   "server rejects foreign Host, foreign Origin, and non-JSON content types",
-  { skip: skipMsg },
-  async () => {
-    const p = tempProject(TEST_PROJECT!, { name: "origin check" });
-    const s = await startServer({ projectDir: p, res: "preview", open: false });
-    const port = Number(new URL(s.url).port);
-    try {
-      const evilHost = await rawHttpRequest(port, {
-        method: "GET",
-        path: "/api/state",
-        headers: { Host: "evil.example" },
-      });
-      assert.equal(evilHost.status, 403);
-
-      const localhostOk = await rawHttpRequest(port, {
-        method: "GET",
-        path: "/api/state",
-        headers: { Host: `localhost:${port}` },
-      });
-      assert.equal(localhostOk.status, 200);
-
-      const evilOrigin = await fetch(s.url + "/api/notes", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          origin: "http://evil.example",
-        },
-        body: JSON.stringify({ note: SAMPLE_NOTE }),
-      });
-      assert.equal(evilOrigin.status, 403);
-
-      const badCt = await fetch(s.url + "/api/notes", {
-        method: "POST",
-        headers: { "content-type": "text/plain" },
-        body: JSON.stringify({ note: SAMPLE_NOTE }),
-      });
-      assert.equal(badCt.status, 415);
-
-      const notesAfter = (await (await fetch(s.url + "/api/notes")).json()) as { notes: unknown[] };
-      assert.equal(notesAfter.notes.length, 0);
-
-      const ownOrigin = await fetch(s.url + "/api/notes", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          origin: s.url,
-        },
-        body: JSON.stringify({ note: SAMPLE_NOTE }),
-      });
-      assert.equal(ownOrigin.status, 201);
-
-      const evilDelete = await fetch(s.url + "/api/notes/1", {
-        method: "DELETE",
-        headers: { origin: "http://evil.example" },
-      });
-      assert.equal(evilDelete.status, 403);
-
-      const badPatchCt = await fetch(s.url + "/api/notes/1", {
-        method: "PATCH",
-        headers: { "content-type": "text/plain" },
-        body: JSON.stringify({ status: "done" }),
-      });
-      assert.equal(badPatchCt.status, 415);
-    } finally {
-      await s.close();
+  TEST_TIMEOUT,
+  async (t) => {
+    const p = tempProject(TEST_PROJECT, { name: "origin check" });
+    let s: Awaited<ReturnType<typeof startServer>> | undefined;
+    t.after(async () => {
+      await s?.close();
       cleanupTempProject(p);
-    }
+    });
+    s = await startServer({ projectDir: p, res: "preview", open: false });
+    const port = Number(new URL(s.url).port);
+
+    const evilHost = await rawHttpRequest(port, {
+      method: "GET",
+      path: "/api/state",
+      headers: { Host: "evil.example" },
+    });
+    assert.equal(evilHost.status, 403);
+
+    const localhostOk = await rawHttpRequest(port, {
+      method: "GET",
+      path: "/api/state",
+      headers: { Host: `localhost:${port}` },
+    });
+    assert.equal(localhostOk.status, 200);
+
+    const evilOrigin = await fetch(s.url + "/api/notes", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: "http://evil.example",
+      },
+      body: JSON.stringify({ note: SAMPLE_NOTE }),
+    });
+    assert.equal(evilOrigin.status, 403);
+
+    const badCt = await fetch(s.url + "/api/notes", {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: JSON.stringify({ note: SAMPLE_NOTE }),
+    });
+    assert.equal(badCt.status, 415);
+
+    const notesAfter = (await (await fetch(s.url + "/api/notes")).json()) as { notes: unknown[] };
+    assert.equal(notesAfter.notes.length, 0);
+
+    const ownOrigin = await fetch(s.url + "/api/notes", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: s.url,
+      },
+      body: JSON.stringify({ note: SAMPLE_NOTE }),
+    });
+    assert.equal(ownOrigin.status, 201);
+
+    const evilDelete = await fetch(s.url + "/api/notes/1", {
+      method: "DELETE",
+      headers: { origin: "http://evil.example" },
+    });
+    assert.equal(evilDelete.status, 403);
+
+    const badPatchCt = await fetch(s.url + "/api/notes/1", {
+      method: "PATCH",
+      headers: { "content-type": "text/plain" },
+      body: JSON.stringify({ status: "done" }),
+    });
+    assert.equal(badPatchCt.status, 415);
   },
 );
 
 test(
   "server validates POST and PATCH note bodies and enforces body size limits",
-  { skip: skipMsg },
-  async () => {
-    const p = tempProject(TEST_PROJECT!, { name: "note check" });
-    const s = await startServer({ projectDir: p, res: "preview", open: false });
-    try {
-      const noActive = { ...SAMPLE_NOTE } as Record<string, unknown>;
-      delete noActive.active;
-      const r1 = await fetch(s.url + "/api/notes", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ note: noActive }),
-      });
-      assert.equal(r1.status, 400);
-      const e1 = (await r1.json()) as { error: string };
-      assert.equal(e1.error.includes("\n"), false);
-      assert.match(e1.error, /active/);
-
-      const notJpeg = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64");
-      const r2 = await fetch(s.url + "/api/notes", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ note: SAMPLE_NOTE, thumb: notJpeg }),
-      });
-      assert.equal(r2.status, 400);
-      const e2 = (await r2.json()) as { error: string };
-      assert.equal(e2.error.includes("\n"), false);
-      assert.match(e2.error, /JPEG/i);
-
-      const notesEmpty = (await (await fetch(s.url + "/api/notes")).json()) as { notes: unknown[] };
-      assert.equal(notesEmpty.notes.length, 0);
-
-      const created = await fetch(s.url + "/api/notes", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ note: SAMPLE_NOTE }),
-      });
-      assert.equal(created.status, 201);
-
-      const badStatus = await fetch(s.url + "/api/notes/1", {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ status: "x" }),
-      });
-      assert.equal(badStatus.status, 400);
-      const e3 = (await badStatus.json()) as { error: string };
-      assert.equal(e3.error.includes("\n"), false);
-      assert.match(e3.error, /status/);
-
-      const extraField = await fetch(s.url + "/api/notes/1", {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ id: 99 }),
-      });
-      assert.equal(extraField.status, 400);
-
-      const bigPatch = await fetch(s.url + "/api/notes/1", {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ reply: "a".repeat(70 * 1024) }),
-      });
-      assert.equal(bigPatch.status, 413);
-
-      const bigPost = await fetch(s.url + "/api/notes", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ note: SAMPLE_NOTE, thumb: "A".repeat(4 * 1024 * 1024 + 100) }),
-      });
-      assert.equal(bigPost.status, 413);
-    } finally {
-      await s.close();
+  TEST_TIMEOUT,
+  async (t) => {
+    const p = tempProject(TEST_PROJECT, { name: "note check" });
+    let s: Awaited<ReturnType<typeof startServer>> | undefined;
+    t.after(async () => {
+      await s?.close();
       cleanupTempProject(p);
-    }
+    });
+    s = await startServer({ projectDir: p, res: "preview", open: false });
+
+    const noActive = { ...SAMPLE_NOTE } as Record<string, unknown>;
+    delete noActive.active;
+    const r1 = await fetch(s.url + "/api/notes", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ note: noActive }),
+    });
+    assert.equal(r1.status, 400);
+    const e1 = (await r1.json()) as { error: string };
+    assert.equal(e1.error.includes("\n"), false);
+    assert.match(e1.error, /active/);
+
+    const notJpeg = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64");
+    const r2 = await fetch(s.url + "/api/notes", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ note: SAMPLE_NOTE, thumb: notJpeg }),
+    });
+    assert.equal(r2.status, 400);
+    const e2 = (await r2.json()) as { error: string };
+    assert.equal(e2.error.includes("\n"), false);
+    assert.match(e2.error, /JPEG/i);
+
+    const notesEmpty = (await (await fetch(s.url + "/api/notes")).json()) as { notes: unknown[] };
+    assert.equal(notesEmpty.notes.length, 0);
+
+    const created = await fetch(s.url + "/api/notes", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ note: SAMPLE_NOTE }),
+    });
+    assert.equal(created.status, 201);
+
+    const badStatus = await fetch(s.url + "/api/notes/1", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ status: "x" }),
+    });
+    assert.equal(badStatus.status, 400);
+    const e3 = (await badStatus.json()) as { error: string };
+    assert.equal(e3.error.includes("\n"), false);
+    assert.match(e3.error, /status/);
+
+    const extraField = await fetch(s.url + "/api/notes/1", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: 99 }),
+    });
+    assert.equal(extraField.status, 400);
+
+    const bigPatch = await fetch(s.url + "/api/notes/1", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ reply: "a".repeat(70 * 1024) }),
+    });
+    assert.equal(bigPatch.status, 413);
+
+    const bigPost = await fetch(s.url + "/api/notes", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ note: SAMPLE_NOTE, thumb: "A".repeat(4 * 1024 * 1024 + 100) }),
+    });
+    assert.equal(bigPost.status, 413);
   },
 );
 
 test(
   "a bundle that fails to build still serves GET / with the error in words and sets /api/state error",
-  { skip: skipMsg },
-  async () => {
-    const p = tempProject(TEST_PROJECT!, { name: "bad bundle" });
+  TEST_TIMEOUT,
+  async (t) => {
+    const p = tempProject(TEST_PROJECT, { name: "bad bundle" });
+    let s: Awaited<ReturnType<typeof startServer>> | undefined;
+    t.after(async () => {
+      await s?.close();
+      cleanupTempProject(p);
+    });
     const phonePath = join(p, "src", "phone.ts");
     writeFileSync(phonePath, `${readFileSync(phonePath, "utf8")}\nexport const BROKEN = ;\n`, "utf8");
-    const s = await startServer({ projectDir: p, res: "preview", open: false });
-    try {
-      const pageRes = await fetch(s.url + "/");
-      assert.equal(pageRes.status, 200);
-      const html = await pageRes.text();
-      assert.match(html, /id="error-banner" class="error-banner">/);
-      assert.match(html, /phone\.ts/);
+    s = await startServer({ projectDir: p, res: "preview", open: false });
 
-      const st = (await (await fetch(s.url + "/api/state")).json()) as {
-        bundleHash: string;
-        error: string | null;
-      };
-      assert.equal(st.bundleHash, "");
-      assert.equal(typeof st.error, "string");
-      assert.equal(st.error!.includes("\n"), false);
-      assert.match(st.error!, /phone\.ts/);
-    } finally {
-      await s.close();
-      cleanupTempProject(p);
-    }
+    const pageRes = await fetch(s.url + "/");
+    assert.equal(pageRes.status, 200);
+    const html = await pageRes.text();
+    assert.match(html, /id="error-banner" class="error-banner">/);
+    assert.match(html, /phone\.ts/);
+
+    const st = (await (await fetch(s.url + "/api/state")).json()) as {
+      bundleHash: string;
+      error: string | null;
+    };
+    assert.equal(st.bundleHash, "");
+    assert.equal(typeof st.error, "string");
+    assert.equal(st.error!.includes("\n"), false);
+    assert.match(st.error!, /phone\.ts/);
   },
 );
 
 test(
   "review.mts exits 1 with a plain message when the port is already in use",
-  { skip: skipMsg },
-  async () => {
-    const p = tempProject(TEST_PROJECT!, { name: "port busy" });
+  TEST_TIMEOUT,
+  async (t) => {
+    const p = tempProject(TEST_PROJECT, { name: "port busy" });
     const blocker = createHttpServer((_req, res) => {
       res.end("busy");
     });
+    t.after(async () => {
+      if (blocker.listening) {
+        await new Promise<void>((res) => blocker.close(() => res()));
+      }
+      cleanupTempProject(p);
+    });
     await new Promise<void>((res) => blocker.listen(0, "127.0.0.1", () => res()));
     const port = (blocker.address() as AddressInfo).port;
-    try {
-      const res = spawnSync(process.execPath, [REVIEW_CLI, p, "--no-open", "--port", String(port)], {
-        encoding: "utf8",
-      });
-      assert.equal(res.status, 1);
-      assert.equal(res.stderr.trim(), `port ${port} is in use: pass --port with another number`);
-    } finally {
-      await new Promise<void>((res) => blocker.close(() => res()));
-      cleanupTempProject(p);
-    }
+    const res = spawnSync(process.execPath, [REVIEW_CLI, p, "--no-open", "--port", String(port)], {
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.stderr.trim(), `port ${port} is in use: pass --port with another number`);
   },
 );
 
@@ -464,9 +563,13 @@ type SseStream = {
   close: () => void;
 };
 
-const connectSse = (url: string): Promise<SseStream> =>
+const connectSse = (url: string, connectTimeoutMs = 10_000): Promise<SseStream> =>
   new Promise((resolveStream, rejectStream) => {
     const parsed = new URL(url);
+    const connectTimer = setTimeout(() => {
+      req.destroy();
+      rejectStream(new Error("timed out connecting to SSE"));
+    }, connectTimeoutMs);
     const req = httpRequest(
       {
         hostname: parsed.hostname,
@@ -475,7 +578,9 @@ const connectSse = (url: string): Promise<SseStream> =>
         method: "GET",
       },
       (res) => {
+        clearTimeout(connectTimer);
         if (res.statusCode !== 200) {
+          res.resume();
           rejectStream(new Error(`SSE failed with status ${res.statusCode}`));
           return;
         }
@@ -545,139 +650,163 @@ const connectSse = (url: string): Promise<SseStream> =>
         });
       },
     );
-    req.on("error", rejectStream);
+    req.on("error", (err) => {
+      clearTimeout(connectTimer);
+      rejectStream(err);
+    });
     req.end();
   });
 
 test(
   "POST /api/background updates only the BACKGROUND line in src/blocking.ts and emits a film event with the same engineKey",
-  { skip: TEST_BG || TEST_PROJECT ? undefined : skipMsg },
-  async () => {
-    const sourceProject = TEST_BG ?? TEST_PROJECT!;
+  TEST_TIMEOUT,
+  async (t) => {
+    const sourceProject = TEST_BG ?? TEST_PROJECT;
     const p = tempProject(sourceProject, { name: "bg save" });
+    let s: Awaited<ReturnType<typeof startServer>> | undefined;
+    let sse: SseStream | undefined;
+    t.after(async () => {
+      sse?.close();
+      await s?.close();
+      cleanupTempProject(p);
+    });
+
     const blockingPath = join(p, "src", "blocking.ts");
     if (!TEST_BG) {
       const orig = readFileSync(blockingPath, "utf8");
-      if (!orig.includes("export const BACKGROUND")) {
+      if (!/^export\s+const\s+BACKGROUND\b/m.test(orig)) {
         writeFileSync(blockingPath, `${orig}\r\nexport const BACKGROUND = { color: [1, 0, 1] };\r\n`, "utf8");
+      } else if (orig.includes("[0.2, 0.4, 0.6]")) {
+        const reset = stripBackgroundExport(orig);
+        writeFileSync(blockingPath, `${reset}\r\nexport const BACKGROUND = { color: [1, 0, 1] };\r\n`, "utf8");
       }
     }
-    const s = await startServer({ projectDir: p, res: "preview", open: false });
-    const sse = await connectSse(s.url + "/api/events");
-    try {
-      const filmBefore = (await (await fetch(s.url + "/api/film")).json()) as {
-        engineKey: string;
-        background: unknown;
-      };
-      const beforeBytes = readFileSync(blockingPath);
-      const beforeText = beforeBytes.toString("utf8");
-      const lineMatch = /^export const BACKGROUND\b[^;]*;/m.exec(beforeText);
-      assert.ok(lineMatch, "expected a single BACKGROUND statement in test blocking.ts");
-      const prefixBytes = Buffer.from(beforeText.slice(0, lineMatch.index), "utf8");
-      const suffixBytes = Buffer.from(beforeText.slice(lineMatch.index + lineMatch[0].length), "utf8");
-      assert.equal(
-        Buffer.concat([prefixBytes, Buffer.from(lineMatch[0], "utf8"), suffixBytes]).equals(beforeBytes),
-        true,
-      );
+    s = await startServer({ projectDir: p, res: "preview", open: false });
+    sse = await connectSse(s.url + "/api/events");
 
-      const badOrigin = await fetch(s.url + "/api/background", {
-        method: "POST",
-        headers: { "content-type": "application/json", origin: "http://evil.example" },
-        body: JSON.stringify({ background: { color: [0.2, 0.4, 0.6] } }),
-      });
-      assert.equal(badOrigin.status, 403);
+    const filmBefore = (await (await fetch(s.url + "/api/film")).json()) as {
+      engineKey: string;
+      background: unknown;
+    };
+    const beforeBytes = readFileSync(blockingPath);
+    const beforeText = beforeBytes.toString("utf8");
+    const lineMatch = /^export const BACKGROUND\b[^;]*;/m.exec(beforeText);
+    assert.ok(lineMatch, "expected a single BACKGROUND statement in test blocking.ts");
+    const prefixBytes = Buffer.from(beforeText.slice(0, lineMatch.index), "utf8");
+    const suffixBytes = Buffer.from(beforeText.slice(lineMatch.index + lineMatch[0].length), "utf8");
+    assert.equal(
+      Buffer.concat([prefixBytes, Buffer.from(lineMatch[0], "utf8"), suffixBytes]).equals(beforeBytes),
+      true,
+    );
 
-      const badCt = await fetch(s.url + "/api/background", {
-        method: "POST",
-        headers: { "content-type": "text/plain" },
-        body: JSON.stringify({ background: { color: [0.2, 0.4, 0.6] } }),
-      });
-      assert.equal(badCt.status, 415);
+    const badOrigin = await fetch(s.url + "/api/background", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "http://evil.example" },
+      body: JSON.stringify({ background: { color: [0.2, 0.4, 0.6] } }),
+    });
+    assert.equal(badOrigin.status, 403);
 
-      const badRange = await fetch(s.url + "/api/background", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ background: { color: [1.5, 0, 0] } }),
-      });
-      assert.equal(badRange.status, 400);
-      const badRangeBody = (await badRange.json()) as { error: string };
-      assert.equal(badRangeBody.error.includes("\n"), false);
+    const badCt = await fetch(s.url + "/api/background", {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: JSON.stringify({ background: { color: [0.2, 0.4, 0.6] } }),
+    });
+    assert.equal(badCt.status, 415);
 
-      const posted = { color: [0.2, 0.4, 0.6] as [number, number, number] };
-      const expectedColorStmt = "export const BACKGROUND: Background | null = { color: [0.2, 0.4, 0.6] };";
-      const expectedColorBytes = Buffer.concat([
-        prefixBytes,
-        Buffer.from(expectedColorStmt, "utf8"),
-        suffixBytes,
-      ]);
-      const filmEventPromise = sse.next((ev) => ev.type === "film");
-      const postRes = await fetch(s.url + "/api/background", {
-        method: "POST",
-        headers: { "content-type": "application/json", origin: s.url },
-        body: JSON.stringify({ background: posted }),
-      });
-      assert.equal(postRes.status, 200);
-      assert.deepEqual(await postRes.json(), { ok: true });
+    const badRange = await fetch(s.url + "/api/background", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ background: { color: [1.5, 0, 0] } }),
+    });
+    assert.equal(badRange.status, 400);
+    const badRangeBody = (await badRange.json()) as { error: string };
+    assert.equal(badRangeBody.error.includes("\n"), false);
 
-      assert.equal(readFileSync(blockingPath).equals(expectedColorBytes), true);
+    const posted = { color: [0.2, 0.4, 0.6] as [number, number, number] };
+    const expectedColorStmt = "export const BACKGROUND: Background | null = { color: [0.2, 0.4, 0.6] };";
+    const expectedColorBytes = Buffer.concat([
+      prefixBytes,
+      Buffer.from(expectedColorStmt, "utf8"),
+      suffixBytes,
+    ]);
+    const filmEventPromise = sse.next((ev) => ev.type === "film");
+    const postRes = await fetch(s.url + "/api/background", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: s.url },
+      body: JSON.stringify({ background: posted }),
+    });
+    assert.equal(postRes.status, 200);
+    assert.deepEqual(await postRes.json(), { ok: true });
 
-      const ev = await filmEventPromise;
-      assert.equal(ev.engineKey, filmBefore.engineKey);
+    assert.equal(readFileSync(blockingPath).equals(expectedColorBytes), true);
 
-      const filmAfter = (await (await fetch(s.url + "/api/film")).json()) as {
-        engineKey: string;
-        background: unknown;
-      };
-      assert.equal(filmAfter.engineKey, filmBefore.engineKey);
-      assert.deepEqual(filmAfter.background, posted);
+    const ev = await filmEventPromise;
+    assert.equal(ev.engineKey, filmBefore.engineKey);
 
-      const postedSky = {
-        sky: {
-          top: [0.25, 0.45, 0.9] as [number, number, number],
-          low: [0.8, 0.86, 0.95] as [number, number, number],
-        },
-      };
-      const expectedSkyStmt =
-        "export const BACKGROUND: Background | null = { sky: { top: [0.25, 0.45, 0.9], low: [0.8, 0.86, 0.95] } };";
-      const expectedSkyBytes = Buffer.concat([
-        prefixBytes,
-        Buffer.from(expectedSkyStmt, "utf8"),
-        suffixBytes,
-      ]);
-      const skyEventPromise = sse.next((ev) => ev.type === "film");
-      const skyRes = await fetch(s.url + "/api/background", {
-        method: "POST",
-        headers: { "content-type": "application/json", origin: s.url },
-        body: JSON.stringify({ background: postedSky }),
-      });
-      assert.equal(skyRes.status, 200);
-      assert.deepEqual(await skyRes.json(), { ok: true });
-      assert.equal(readFileSync(blockingPath).equals(expectedSkyBytes), true);
-      const skyEv = await skyEventPromise;
-      assert.equal(skyEv.engineKey, filmBefore.engineKey);
-      const filmSky = (await (await fetch(s.url + "/api/film")).json()) as {
-        engineKey: string;
-        background: unknown;
-      };
-      assert.equal(filmSky.engineKey, filmBefore.engineKey);
-      assert.deepEqual(filmSky.background, postedSky);
-    } finally {
-      sse.close();
-      await s.close();
-      cleanupTempProject(p);
-    }
+    const filmAfter = (await (await fetch(s.url + "/api/film")).json()) as {
+      engineKey: string;
+      background: unknown;
+    };
+    assert.equal(filmAfter.engineKey, filmBefore.engineKey);
+    assert.deepEqual(filmAfter.background, posted);
+
+    const postedSky = {
+      sky: {
+        top: [0.25, 0.45, 0.9] as [number, number, number],
+        low: [0.8, 0.86, 0.95] as [number, number, number],
+      },
+    };
+    const expectedSkyStmt =
+      "export const BACKGROUND: Background | null = { sky: { top: [0.25, 0.45, 0.9], low: [0.8, 0.86, 0.95] } };";
+    const expectedSkyBytes = Buffer.concat([
+      prefixBytes,
+      Buffer.from(expectedSkyStmt, "utf8"),
+      suffixBytes,
+    ]);
+    const skyEventPromise = sse.next((ev) => ev.type === "film");
+    const skyRes = await fetch(s.url + "/api/background", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: s.url },
+      body: JSON.stringify({ background: postedSky }),
+    });
+    assert.equal(skyRes.status, 200);
+    assert.deepEqual(await skyRes.json(), { ok: true });
+    assert.equal(readFileSync(blockingPath).equals(expectedSkyBytes), true);
+    const skyEv = await skyEventPromise;
+    assert.equal(skyEv.engineKey, filmBefore.engineKey);
+    const filmSky = (await (await fetch(s.url + "/api/film")).json()) as {
+      engineKey: string;
+      background: unknown;
+    };
+    assert.equal(filmSky.engineKey, filmBefore.engineKey);
+    assert.deepEqual(filmSky.background, postedSky);
   },
 );
 
+const NIGHT_SKY_EFFECT_ARRAY =
+  '[{ kind: "night", at: 1, fall: 1, sky: { day: [[0.2, 0.4, 0.9], [0.8, 0.85, 0.95]], night: [[0.01, 0.02, 0.05], [0.03, 0.04, 0.08]] } }]';
+
 test(
   "POST /api/background returns 409 and leaves src/blocking.ts untouched when there is no BACKGROUND line or when night has a sky",
-  { skip: skipMsg },
-  async () => {
-    const p = tempProject(TEST_PROJECT!, { name: "bg no line" });
+  TEST_TIMEOUT,
+  async (t) => {
+    const dirs: string[] = [];
+    const servers: Array<Awaited<ReturnType<typeof startServer>>> = [];
+    t.after(async () => {
+      for (const srv of servers) await srv.close();
+      for (const d of dirs) cleanupTempProject(d);
+    });
+
+    // 1. No BACKGROUND line -> 409
+    const p = tempProject(TEST_PROJECT, { name: "bg no line" });
+    dirs.push(p);
     const blockingPath = join(p, "src", "blocking.ts");
+    const noBgText = stripBackgroundExport(readFileSync(blockingPath, "utf8"));
+    writeFileSync(blockingPath, noBgText, "utf8");
     const beforeBytes = readFileSync(blockingPath);
     const s = await startServer({ projectDir: p, res: "preview", open: false });
-    try {
+    servers.push(s);
+    {
       const res = await fetch(s.url + "/api/background", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -688,22 +817,20 @@ test(
       assert.match(body.error, /made before backgrounds/);
       assert.equal(body.error.includes("\n"), false);
       assert.equal(readFileSync(blockingPath).equals(beforeBytes), true);
-    } finally {
-      await s.close();
-      cleanupTempProject(p);
     }
+    await s.close();
 
-    const pNight = tempProject(TEST_PROJECT!, { name: "bg night sky" });
+    // 2. Night effect with a sky -> 409 for non-null, 200 for null
+    const pNight = tempProject(TEST_PROJECT, { name: "bg night sky" });
+    dirs.push(pNight);
     const nightBlocking = join(pNight, "src", "blocking.ts");
-    const origNight = readFileSync(nightBlocking, "utf8");
-    const withNightSky = origNight.replace(
-      "export const EFFECTS: FxCue[] = [];",
-      'export const EFFECTS: FxCue[] = [{ kind: "night", at: 1, fall: 1, sky: { day: [[0.2, 0.4, 0.9], [0.8, 0.85, 0.95]], night: [[0.01, 0.02, 0.05], [0.03, 0.04, 0.08]] } }];\r\nexport const BACKGROUND = null;',
-    );
+    const origNight = stripBackgroundExport(readFileSync(nightBlocking, "utf8"));
+    const withNightSky = `${replaceEffectsExport(origNight, NIGHT_SKY_EFFECT_ARRAY)}\r\nexport const BACKGROUND = null;\r\n`;
     writeFileSync(nightBlocking, withNightSky, "utf8");
     const nightBeforeBytes = readFileSync(nightBlocking);
     const sNight = await startServer({ projectDir: pNight, res: "preview", open: false });
-    try {
+    servers.push(sNight);
+    {
       const res = await fetch(sNight.url + "/api/background", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -722,23 +849,25 @@ test(
       });
       assert.equal(nullRes.status, 200);
       assert.deepEqual(await nullRes.json(), { ok: true });
-    } finally {
-      await sNight.close();
-      cleanupTempProject(pNight);
     }
+    await sNight.close();
 
-    // No-semicolon BACKGROUND line and invalid UTF-8 must both return 409 and leave the file untouched.
-    const pUnsafe = tempProject(TEST_PROJECT!, { name: "bg unsafe" });
+    // 3. No-semicolon BACKGROUND line, invalid UTF-8, and live night sky on disk -> 409 and file untouched.
+    const pUnsafe = tempProject(TEST_PROJECT, { name: "bg unsafe" });
+    dirs.push(pUnsafe);
     const unsafeBlocking = join(pUnsafe, "src", "blocking.ts");
-    const origUnsafe = readFileSync(unsafeBlocking, "utf8");
-    const noSemiText = origUnsafe.replace(
-      "export const TURN_PEAK_DEG = 30;",
-      "export const BACKGROUND = null\r\nexport const TURN_PEAK_DEG = 30;",
-    );
+    const origUnsafe = stripBackgroundExport(readFileSync(unsafeBlocking, "utf8"));
+    const nextExportMatch = /^export const (?:TURN_PEAK_DEG|LENS_HFOV)\b/m.exec(origUnsafe);
+    assert.ok(nextExportMatch, "expected TURN_PEAK_DEG or LENS_HFOV export in blocking.ts");
+    const noSemiText =
+      origUnsafe.slice(0, nextExportMatch.index) +
+      "export const BACKGROUND = null\r\n" +
+      origUnsafe.slice(nextExportMatch.index);
     writeFileSync(unsafeBlocking, noSemiText, "utf8");
     const noSemiBytes = readFileSync(unsafeBlocking);
     const sUnsafe = await startServer({ projectDir: pUnsafe, res: "preview", open: false });
-    try {
+    servers.push(sUnsafe);
+    {
       const res = await fetch(sUnsafe.url + "/api/background", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -770,10 +899,7 @@ test(
       assert.equal(readFileSync(unsafeBlocking).equals(badUtf8Bytes), true);
 
       // A night sky written directly to disk (before the watcher exports) must still return 409 for a non-null save.
-      const liveNightText = origUnsafe.replace(
-        "export const EFFECTS: FxCue[] = [];",
-        'export const EFFECTS: FxCue[] = [{ kind: "night", at: 1, fall: 1, sky: { day: [[0.2, 0.4, 0.9], [0.8, 0.85, 0.95]], night: [[0.01, 0.02, 0.05], [0.03, 0.04, 0.08]] } }];\r\nexport const BACKGROUND = null;',
-      );
+      const liveNightText = `${replaceEffectsExport(origUnsafe, NIGHT_SKY_EFFECT_ARRAY)}\r\nexport const BACKGROUND = null;\r\n`;
       writeFileSync(unsafeBlocking, liveNightText, "utf8");
       const liveNightBytes = readFileSync(unsafeBlocking);
       const liveRes = await fetch(sUnsafe.url + "/api/background", {
@@ -785,9 +911,68 @@ test(
       const liveBody = (await liveRes.json()) as { error: string };
       assert.equal(liveBody.error, "this film's night effect has a sky of its own");
       assert.equal(readFileSync(unsafeBlocking).equals(liveNightBytes), true);
-    } finally {
-      await sUnsafe.close();
-      cleanupTempProject(pUnsafe);
     }
+    await sUnsafe.close();
   },
 );
+
+for (const [kind, res, startSize, width] of [
+  ["radix", "4k", "4K", 3840], ["radix", "preview", "720p", 1280],
+  ["radix", undefined, "1080p", 1920], ["spark", "preview", "720p", 640],
+] as const) {
+  test(`window config and shape route for ${kind} at ${res ?? "default"}`, { timeout: 20_000 }, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "review-shape-"));
+    let server: Awaited<ReturnType<typeof startServer>> | undefined;
+    t.after(async () => {
+      await server?.close();
+      cleanupTempProject(root);
+    });
+    mkdirSync(join(root, "src"));
+    mkdirSync(join(root, "review/out"), { recursive: true });
+    const blocking = join(root, "src/blocking.ts");
+    const source = 'export const SHAPE = "16:9"; // keep this comment\n';
+    writeFileSync(blocking, source);
+    writeFileSync(join(root, "src/motion.ts"), "");
+    writeFileSync(join(root, "src/phone.ts"), `export const ENGINE_KIND = "${kind}"; export const renderFrame = () => {};`);
+    const exporter = join(root, "export.mts");
+    writeFileSync(exporter, `import { SHAPE } from "./src/blocking.ts"; import { writeFileSync } from "node:fs";
+      writeFileSync(new URL("./review/out/film.json", import.meta.url), JSON.stringify({ track: { shape: SHAPE }, engineKey: "test" }));`);
+    server = await startServer({ projectDir: root, res, open: false,
+      exportCommand: () => ({ command: process.execPath, args: [exporter] }) });
+    const html = await (await fetch(server.url, { signal: AbortSignal.timeout(3000) })).text();
+    const cfg = JSON.parse(/window\.__REVIEW__ = (\{[^;]+\});/.exec(html)![1]);
+    assert.equal(html.includes('data-size="720p"'), kind === "radix");
+    assert.equal(html.includes('data-shape="9:16"'), kind === "radix");
+    assert.equal(cfg.engineKind, kind);
+    assert.equal(cfg.projectShape, "16:9");
+    assert.equal(cfg.startSize, startSize);
+    assert.equal(cfg.size[0], width);
+    if (kind === "spark") {
+      assert.equal(cfg.res, "preview");
+      assert.deepEqual(cfg.size, [640, 360]);
+      const phone = join(root, "src/phone.ts");
+      const config = async () => {
+        const html = await (await fetch(server!.url, { signal: AbortSignal.timeout(3000) })).text();
+        return JSON.parse(/window\.__REVIEW__ = (\{[^;]+\});/.exec(html)![1]);
+      };
+      writeFileSync(phone, 'export const ENGINE_KIND = "radix";');
+      const radix = await config();
+      assert.equal(radix.engineKind, "radix");
+      assert.deepEqual(radix.size, [1280, 720]);
+      writeFileSync(phone, 'export const ENGINE_KIND = "spark";');
+      assert.deepEqual(await config(), cfg);
+    }
+    if (res === "4k") {
+      const post = (shape: string) => fetch(server!.url + "/api/shape", { method: "POST",
+        headers: { "content-type": "application/json" }, body: JSON.stringify({ shape }), signal: AbortSignal.timeout(8000) });
+      for (const bad of ["3:2", "constructor"]) assert.equal((await post(bad)).status, 400);
+      assert.equal(readFileSync(blocking, "utf8"), source);
+      const saved = await post("9:16");
+      assert.equal(saved.status, 200, saved.ok ? undefined : await saved.text());
+      assert.equal((await saved.json()).track.shape, "9:16");
+      const current = await fetch(server.url + "/api/film", { signal: AbortSignal.timeout(3000) });
+      assert.equal((await current.json()).track.shape, "9:16");
+      assert.equal(readFileSync(blocking, "utf8"), source.replace("16:9", "9:16"));
+    }
+  });
+}

@@ -1,0 +1,170 @@
+/**
+ * The film's effects, resolved: src/blocking.ts EFFECTS says each one in a place's room frame and keyed to the walk;
+ * here they become world points and seconds on the film's clock (src/track.ts FxDef), which is all the renderer
+ * (src/fxlib.ts, through src/phone.ts) and the camera track know. Everything is a pure function of the walk.
+ *
+ *   FX          what the renderer needs; undefined for a film with no effects
+ *   FX_CLOCK    true when frames must carry the film's clock (src/track.ts frameInputs)
+ *   FX_WINDOWS  when each effect is at work, for scripts/fxcheck.mts
+ *
+ * Runs in Node and in the browser: no DOM, no renderer.
+ */
+import { EFFECTS, FX_LOOK } from "./blocking.ts";
+import { DURATION_S, anchorTime } from "./motion.ts";
+import { PLACES, placeIndex } from "./places.ts";
+import { atPlace, type Cue, type FxCue, type FxLook } from "./room.ts";
+import { FX_NEVER, fxWindow, type FxDef, type FxItem } from "./track.ts";
+
+const CUES: FxCue[] = EFFECTS;
+const LOOK: FxLook = FX_LOOK;
+
+const NEVER = FX_NEVER;
+const when = (c: Cue | undefined) => (c === undefined ? NEVER : typeof c === "number" ? c : anchorTime(c.a, c.o));
+const fail = (i: number, c: FxCue, why: string): never => {
+  throw new Error(`src/blocking.ts EFFECTS[${i}] (${c.kind}): ${why}`);
+};
+
+const resolve = (c: FxCue, i: number): FxItem => {
+  const place = placeIndex(c.place ?? 0);
+  const num = (name: string, x: unknown, min = -Infinity) => {
+    if (typeof x !== "number" || !Number.isFinite(x) || x < min) fail(i, c, `${name} must be a number${min > -Infinity ? ` of ${min} or more` : ""}`);
+    return x as number;
+  };
+  const point = (name: string, p: number[] | undefined) => {
+    if (!p || p.length !== 3 || !p.every((x) => Number.isFinite(x))) fail(i, c, `${name} must be [u, v, y]`);
+    const q = atPlace(place, p![0], p![1], p![2]);
+    return [q.x, q.y, q.z];
+  };
+  const dir = (name: string, d: number[] | undefined) => {
+    if (!d || d.length !== 2 || !(Math.hypot(d[0], d[1]) > 1e-9)) fail(i, c, `${name} must be a direction [du, dv]`);
+    const a = atPlace(place, 0, 0, 0);
+    const b = atPlace(place, d![0], d![1], 0);
+    const n = Math.hypot(b.x - a.x, b.z - a.z);
+    return [(b.x - a.x) / n, 0, (b.z - a.z) / n];
+  };
+  const rgb = (name: string, v: number[] | undefined, dflt: number[]) => {
+    const x = v ?? dflt;
+    if (x.length !== 3 || !x.every((k) => Number.isFinite(k) && k >= 0)) fail(i, c, `${name} must be [r, g, b]`);
+    return x;
+  };
+  const floorY = atPlace(place, 0, 0, 0).y; // the world height of that place's floor datum
+  // a moment keyed to a stop the walk does not have is not a number, and nothing downstream would say so
+  const moment = (name: string, cue: Cue | undefined) => {
+    const t = when(cue);
+    if (!Number.isFinite(t)) fail(i, c, `${name} is not a moment of this walk (${JSON.stringify(cue)}): check the stop's number`);
+    return t;
+  };
+  const t0 = moment("at", c.at);
+  switch (c.kind) {
+    case "dissolve":
+      return {
+        kind: "dissolve",
+        place,
+        t0,
+        tBack: moment("back", c.back),
+        anchor: point("from", c.from),
+        speed: num("speed", c.speed, 0.01),
+        reach: num("reach", c.reach, 0.1),
+        minY: c.above === undefined ? -NEVER : floorY + num("above", c.above),
+        edge: num("edge", c.edge ?? 0.7, 0),
+      };
+    case "scan":
+      return {
+        kind: "scan",
+        place,
+        t0,
+        from: point("from", c.from),
+        dir: dir("dir", c.dir),
+        speed: num("speed", c.speed, 0.01),
+        reach: num("reach", c.reach ?? 150, 1),
+        depth: num("depth", c.depth, 0.5),
+        low: rgb("colors[0]", (c.colors ?? c.colours)?.[0], [0.1, 0.85, 1.0]),
+        high: rgb("colors[1]", (c.colors ?? c.colours)?.[1], [0.75, 0.35, 1.0]),
+      };
+    case "night": {
+      const p = c.pick;
+      return {
+        kind: "night",
+        place,
+        t0,
+        fall: num("fall", c.fall, 0.05),
+        tDawn: moment("dawn", c.dawn),
+        rise: num("rise", c.rise ?? c.fall, 0.05),
+        pick: p
+          ? {
+              rgb: rgb("pick.rgb", p.rgb, [1, 0, 0]),
+              tol: num("pick.tol", p.tol ?? 0.35, 0.01),
+              minY: p.above === undefined ? -NEVER : floorY + num("pick.above", p.above),
+              at: point("pick.at", p.at),
+              normal: p.facing ? dir("pick.facing", p.facing) : null,
+              half: num("pick.half", p.half ?? 3, 0.05),
+              lit: rgb("pick.lit", p.lit, p.rgb),
+              gain: num("pick.gain", p.gain ?? 3.0, 1.2), // under the key it would darken what it lights; near it, flicker
+              reach: num("pick.reach", p.reach ?? 15, 0.1),
+            }
+          : null,
+        stars: c.stars
+          ? { count: Math.round(num("stars.count", c.stars.count, 1)), radius: num("stars.radius", c.stars.radius, 10) }
+          : null,
+        sky: c.sky
+          ? {
+              day: [rgb("sky.day[0]", c.sky.day?.[0], [0, 0, 0]), rgb("sky.day[1]", c.sky.day?.[1], [0, 0, 0])],
+              night: [rgb("sky.night[0]", c.sky.night?.[0], [0, 0, 0]), rgb("sky.night[1]", c.sky.night?.[1], [0, 0, 0])],
+            }
+          : null,
+      };
+    }
+    case "snow":
+      return {
+        kind: "snow",
+        place,
+        t0,
+        grow: num("grow", c.grow, 0.05),
+        tMelt: moment("melt", c.melt),
+        melt: num("meltS", c.meltS ?? c.grow, 0.05),
+        fog: num("fog", c.fog ?? 0.012, 0),
+        flakes: Math.round(num("flakes", c.flakes ?? 26000, 0)),
+        box: ((b) => (b.length === 3 ? b : fail(i, c, "box must be [across, up, across]")))(c.box ?? [26, 12, 26]).map((x, k) => num(`box[${k}]`, x, 1)),
+        ground: floorY,
+      };
+    case "unroll":
+      return {
+        kind: "unroll",
+        place,
+        t0,
+        from: point("from", c.from),
+        dir: dir("dir", c.dir),
+        speed: num("speed", c.speed, 0.01),
+        lead: num("lead", c.lead ?? 1.5, 0),
+        zone: num("zone", c.zone ?? 11, 0.5),
+        twist: num("twist", c.twist ?? 3.0),
+        reach: num("reach", c.reach ?? 150, 1),
+      };
+    case "ripple":
+      return {
+        kind: "ripple",
+        place,
+        t0,
+        anchor: point("from", c.from),
+        speed: num("speed", c.speed, 0.01),
+        amp: num("amp", c.amp, 0),
+        wave: num("wave", c.wave, 0.05),
+        life: num("life", c.life, 0.1),
+      };
+    default:
+      return fail(i, c, `unknown kind ${JSON.stringify((c as { kind: string }).kind)}`);
+  }
+};
+
+const ITEMS = CUES.map(resolve);
+/** How many effects src/blocking.ts lists. */
+export const EFFECTS_COUNT = CUES.length;
+/** What the renderer needs to know about the film's effects (src/track.ts FxDef); undefined for a film with none. */
+export const FX: FxDef | undefined = ITEMS.length ? { items: ITEMS, glow: LOOK.glow, glowKey: LOOK.glowKey } : undefined;
+/** For src/track.ts frameInputs: only a film with effects has a clock in each frame. */
+export const FX_CLOCK = ITEMS.length > 0;
+/** Each effect's kind, place and the seconds it is at work in (clipped to the film), for scripts/fxcheck.mts. */
+export const FX_WINDOWS = ITEMS.map((it) => {
+  const [a, b] = fxWindow(it);
+  return { kind: it.kind, place: PLACES[it.place].name, t0: it.t0, from: Math.max(0, a), to: Math.min(DURATION_S, b), ends: b < NEVER };
+});

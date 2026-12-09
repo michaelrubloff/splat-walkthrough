@@ -11,6 +11,7 @@ import {
   hasNightSkyInBlocking,
   setBackground,
   writeBlockingBackground,
+  writeBlockingShape,
 } from "../src/blockingEdit.mts";
 
 const src = (line: string) =>
@@ -179,6 +180,33 @@ test("writeBlockingBackground refuses non-UTF-8 files and concurrent edits witho
     );
     assert.equal(readFileSync(file, "utf8"), external);
     assert.deepEqual(readdirSync(srcDir), ["blocking.ts"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("shape edits preserve surrounding bytes and add a typed setting before the lens", { timeout: 10_000 }, async () => {
+  const ts = await import("typescript");
+  const dir = mkdtempSync(join(tmpdir(), "blocking-shape-"));
+  try {
+    mkdirSync(join(dir, "src"));
+    const path = join(dir, "src", "blocking.ts");
+    writeFileSync(join(dir, "src", "shape.ts"), 'export type Shape = "16:9" | "9:16";');
+    const source = '// export const SHAPE = "1:1";\r\nexport const LENS_HFOV = 64;\r\n';
+    writeFileSync(path, source);
+    writeBlockingShape(dir, "9:16");
+    const added = readFileSync(path, "utf8");
+    assert.ok(added.includes('export const SHAPE: Shape = "9:16";\r\n'));
+    assert.ok(added.indexOf("SHAPE: Shape") < added.indexOf("LENS_HFOV"));
+    const program = ts.createProgram([path], { noEmit: true, skipLibCheck: true, types: [] });
+    assert.deepEqual(ts.getPreEmitDiagnostics(program).map(d => d.messageText), []);
+    writeBlockingShape(dir, "16:9");
+    assert.equal(readFileSync(path, "utf8"), added.replace('= "9:16"', '= "16:9"'));
+    rmSync(join(dir, "src", "shape.ts"));
+    writeFileSync(path, source);
+    writeBlockingShape(dir, "4:5");
+    const legacy = ts.createProgram([path], { noEmit: true, skipLibCheck: true, types: [] });
+    assert.deepEqual(ts.getPreEmitDiagnostics(legacy).map(d => d.messageText), []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

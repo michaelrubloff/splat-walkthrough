@@ -1,14 +1,14 @@
 import * as THREE from "three/webgpu";
-import { If, max, uniform, vec3 } from "three/tsl";
+import { Discard, If, max, uniform, vec3 } from "three/tsl";
 import {
-  createRenderer, GpuArrays, loadSplats, SplatCollection, SplatGenerator, SplatRenderer, Splats,
+  createRenderer, GpuArrays, loadSplats, SplatCollection, SplatGenerator, SplatProjection, SplatRenderer, Splats,
   type AnySplatObject, type ArrayData, type CovSplatNode, type SplatView,
 } from "@sparkjsdev/radix";
 import { createIspPass, createSensorPass } from "./camera-sim.tsl.ts";
 import { loadPlyStream } from "./plyStream.ts";
 import { pickIndexedCapture } from "./capturePick.ts";
 import { createBloom, createSkyQuad, type Sky } from "./glow.tsl.ts";
-import { createFx, type Fx } from "./fxlib.ts";
+import { createFx, type Fx, type FxModeSet } from "./fxlib.ts";
 import { createPortalFx, portalPasses, type PortalPass } from "./portalFx.ts";
 import { portalGlowStrength } from "./portalMath.ts";
 import type { Background } from "./room.ts";
@@ -30,6 +30,7 @@ export type EngineOptions = {
   width: number; height: number; host: HTMLElement; plyUrl: string; scene: SceneFrame; cam: PhoneCam;
   debug?: EngineDebug; background?: Background; film?: FilmDef; fx?: FxDef;
   fileUrl?: (file: string) => string;
+  fxModes?: FxModeSet;
   onGpu?: (info: GpuInfo) => void;
 };
 type LayerEntry = { place: number; visible: boolean; object: AnySplatObject };
@@ -127,18 +128,18 @@ async function phoneRenderer(backend?: EngineDebug["backend"]) {
   return renderer;
 }
 
-// Radix decodes each splat before blending on every half-float target. The phone
-// decodes the blended reference in its sensor pass. Keep the draw uniform at zero
-// after Radix chooses its target and before three uploads uniforms for the draw.
-function blendEncoded(splats: SplatRenderer) {
-  const { encodeLinear } = splats as unknown as { encodeLinear?: { value: number } };
-  if (typeof encodeLinear?.value !== "number") throw new Error("Radix splat output color uniform changed");
-  const prepareDraw = splats.onBeforeRender.bind(splats);
-  splats.onBeforeRender = (...args) => {
-    prepareDraw(...args);
-    encodeLinear.value = 0;
-  };
-}
+// The sensor decodes the blended half-float reference. Radix's fragment.color
+// runs before its target-dependent decode, so supply the whole fragment stage.
+// Keep EWA's Gaussian coverage, alpha cap and minAlpha discard.
+const ewa = SplatProjection.get("ewa").fragment;
+const phoneProjection = SplatProjection.define("splat-walkthrough-phone", {
+  extends: "ewa",
+  fragment(ctx) {
+    const alpha = ewa.alpha({ ...ctx, distanceSquared: ewa.distanceSquared(ctx) }).min(1).toVar();
+    If(alpha.lessThan(ctx.params.minAlpha), () => { Discard(); });
+    return SplatProjection.weighted(ctx.varyings.rgb, alpha);
+  },
+});
 
 function captureMatrix(scene: SceneFrame) {
   const pose = new THREE.Object3D();
@@ -230,7 +231,7 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     const ringLook = film?.portals.length ? film.look : null;
     const ringGlow = ringLook && ringLook.glow > 0 ? ringLook : undefined;
     const glowKey = ringGlow?.glowKey ?? o.fx?.glowKey;
-    const effects = o.fx?.items.length && !debug?.noFx ? createFx(o.fx, ringGlow?.glowKey ?? o.fx.glowKey) : undefined;
+    const effects = o.fx?.items.length && !debug?.noFx ? createFx(o.fx, ringGlow?.glowKey ?? o.fx.glowKey, o.fxModes) : undefined;
     effects?.install(layers);
     const effectsGlow = !ringGlow && effects?.glows && !debug?.noGlow ? Math.max(0, o.fx!.glow) : 0;
     const glow = !debug?.noGlow && (ringGlow || effectsGlow > 0) ? own(createBloom(renderer, rtRef, glowKey)) : undefined;
@@ -238,7 +239,7 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     const dof = makeDof(cam.focusBand, refW / (2 * refTan[0]), maxSplatRadius(width, height), !film?.extSplats);
     const splats = own(new SplatRenderer({
       renderer, collection: new SplatCollection((layers[0] ?? []).filter(o => o.visible).map(o => o.object)),
-      method: "ewa", sortBits: debug?.sortBits ?? 32, autoSort: false,
+      method: phoneProjection.name, sortBits: debug?.sortBits ?? 32, autoSort: false,
       params: debug?.minAlpha === undefined ? {} : { minAlpha: debug.minAlpha },
       objectParams: {
         blurAmount: 0.3, maxPixelRadius: maxSplatRadius(width, height), focalDistance: 0, apertureTan: 0,
@@ -246,7 +247,6 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
       },
       covModifier: dof.covModifier, modifierSpace: "view",
     }));
-    blendEncoded(splats);
     scene.add(splats);
     let portals: Engine["portals"];
     if (film?.portals.length) {
@@ -333,7 +333,15 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
     for (const pass of passes) {
       const layer = e.layers[pass.place];
       if (!layer) throw new Error(`no capture for place ${pass.place}`);
-      const objects = layer.filter(o => o.visible).map(o => portals && fs ? portals.fx.objectFor(o) : o.object);
+      let objects: AnySplatObject[];
+      const effect = fs?.morph, fx = e.effects;
+      if (pass.blendPlace !== undefined && effect !== undefined && fx) {
+        const target = e.layers[pass.blendPlace];
+        if (!target) throw new Error(`no capture for morph target place ${pass.blendPlace}`);
+        objects = layer.concat(target).filter(o => o.visible).map(o => fx.morphObject(effect, o));
+      } else {
+        objects = layer.filter(o => o.visible).map(o => portals && fs ? portals.fx.objectFor(o) : o.object);
+      }
       const ring = fs && portals?.fx.ring;
       if (pass.cut !== "keepThrough" && ring) objects.push(ring);
 
@@ -404,7 +412,8 @@ export const renderFrame = (e: Engine, inp: FrameInputs, mode: Mode, pupilOverri
   if (e.portals && !fs) throw new Error(`frame ${inp.frame}: no film state for a film with portals (export the track again)`);
   await drawSplats(e, e.refCam, fs?.place ?? 0, sky, fs);
   if (e.glow) {
-    const strength = e.portals && fs && e.film?.look && e.effectsGlow === 0
+    const ringGlow = fs && e.film && (!e.film.portals[fs.portal]?.morphOnly || e.effects?.glows);
+    const strength = ringGlow && e.portals && e.film?.look && e.effectsGlow === 0
       ? portalGlowStrength(e.film.look.glow, fs.planeDist) : e.effectsGlow;
     e.glow(strength);
   }

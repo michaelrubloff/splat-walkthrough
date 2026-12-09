@@ -24,7 +24,7 @@ import type {
 } from "./render-types.ts";
 
 const MAX_LAST_LINES = 20;
-const GPU_SAMPLE_INTERVAL_MS = 2000;
+export const GPU_SAMPLE_INTERVAL_MS = 500;
 const HF_LOG_POLL_MS = 500;
 const PROGRESS_EMIT_MIN_MS = 200;
 const CANCEL_WAIT_MS = 5000;
@@ -618,7 +618,8 @@ export const createRenderRunner = (
     job.gpuTimer = setInterval(() => {
       if (active !== job || sampling) return;
       sampling = true;
-      void sampleGpuFn(job.gpuIndex)
+      void Promise.resolve()
+        .then(() => sampleGpuFn(job.gpuIndex))
         .then((used) => {
           if (active !== job || used === null || job.baselineGpuMiB === null) return;
           const delta = Math.max(0, Math.round(used - job.baselineGpuMiB));

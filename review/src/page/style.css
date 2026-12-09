@@ -31,6 +31,21 @@ body {
   border-bottom: 1px solid #262b35;
 }
 
+.topbar:has(.window-switches), .topbar-right:has(.window-switches), .window-switches {
+  flex-wrap: wrap;
+}
+
+.window-switches {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.window-switches .btn {
+  min-width: 44px;
+  min-height: 44px;
+}
+
 .topbar-left,
 .topbar-right {
   display: flex;
@@ -41,6 +56,7 @@ body {
 .view-tabs { display: flex; gap: 3px; }
 .view-tabs .btn[aria-pressed="true"] { color: #eaf3ff; background: #274368; border-color: #668ab8; }
 .library-open :is(.stage-wrap, .transport, .flags-strip, .timeline-panel, .notes-panel, .software-notice, .engine-notices) { display: none; }
+.library-open .window-switches { display: none; }
 .library-panel { flex: 1; overflow: auto; padding: 12px clamp(16px, 4vw, 64px) 48px; }
 .library-panel :is(h1, h2, h3) { line-height: 1.25; }
 .library-panel h1 { font-size: 24px; }
@@ -50,9 +66,19 @@ body {
 .library-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 10px; align-items: start; }
 .library-card { border: 1px solid #343e4b; border-radius: 6px; background: #1a1f27; }
 .library-card[open] { grid-column: 1 / -1; }
-.library-card summary { display: flex; align-items: center; padding: 12px; gap: 14px; cursor: pointer; }
-.library-card summary::after { content: "▸"; color: #a9bdd4; margin-left: auto; }
-.library-card[open] summary::after { content: "▾"; }
+.library-card > summary { display: flex; align-items: center; padding: 12px; gap: 14px; cursor: pointer; }
+.library-card > summary::after { content: "▸"; color: #a9bdd4; margin-left: auto; }
+.library-card[open] > summary::after { content: "▾"; }
+.library-family { border-top: 1px solid #343e4b; }
+.library-family > summary { cursor: pointer; padding: 10px 0; }
+.library-modes { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 12rem), 1fr)); align-items: start; gap: 10px; padding-bottom: 12px; }
+.library-mode { min-width: 0; padding: 8px; background: #11161d; border-radius: 4px; }
+.library-mode summary { display: grid; gap: 4px; cursor: pointer; overflow-wrap: anywhere; }
+.library-mode .library-picture { width: 100%; aspect-ratio: 16 / 9; }
+.library-mode code { color: #b3c5d9; }
+.library-mode[open] { grid-column: 1 / -1; }
+.library-mode[open] summary { max-width: 14rem; }
+.library-mode pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .library-card-copy { display: grid; gap: 5px; line-height: 1.45; }
 .library-card-copy strong { font-size: 16px; }
 .library-card-copy small { color: #b3c5d9; }

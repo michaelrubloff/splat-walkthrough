@@ -1,0 +1,401 @@
+/**
+ * Graphics that stand INSIDE the scan (experimental; all three engines): what an item is, where it stands and
+ * every moment of its animation, as plain numbers. No three.js and no DOM here, so scripts/export-gfx.mts can read
+ * it under Node. src/gfxItems.ts is the project's list; src/gfx.ts (Radix) or src/pc/gfxPc.ts (PlayCanvas) builds and
+ * draws the objects.
+ *
+ * Places: u, v in the room frame (src/scene.json, meters), y = world height (the floor is 0 at the room's origin;
+ * measure the ground where the item stands, it is rarely exactly 0). Times: seconds of the film; an item starts
+ * drawing itself at t0 and every later moment is a closed-form function of the film's time ([pure-time]).
+ *
+ * Kinds:
+ *   sign       a plate hung on two rods from a structure overhead; it swings down and its letters rise
+ *   label      a plate pinned to a real object by a rod (anchor), or standing on its own post (post)
+ *   dimension  a banded ranging pole from the ground to a measured height, with a plate that counts up to the value
+ *   title      large letters standing on the ground, rising out of it one by one
+ *   route      a ribbon laid on the ground along a line, drawing itself out and ending in an arrow
+ *   ticker     an LED band between two points, its message scrolling along it (src/gfxTicker.ts; PlayCanvas: src/pc/gfxTickerPc.ts)
+ */
+import { roomToWorld } from "./room.ts";
+
+export type UV = { u: number; v: number };
+export type P3 = UV & { y: number };
+type Base = {
+  name: string; // for the reports
+  t0: number; // film seconds: when it starts to draw itself
+  until?: number; // film seconds: when it is taken away (default: it stays)
+};
+type Facing = { faceToward: UV }; // a point of the room the face is turned to (where the walker is when it reads)
+
+export type SignItem = Base & Facing & {
+  kind: "sign";
+  at: P3; // center of the plate's TOP edge
+  w: number;
+  h: number;
+  text: string;
+  hangTo: number; // world height of the underside of what it hangs from (measured: tools/vclear.py)
+};
+export type LabelItem = Base & Facing & {
+  kind: "label";
+  at: P3; // center of the plate
+  w: number;
+  h: number;
+  text: string;
+  sub?: string; // a second, smaller line
+  anchor?: P3; // the point on the real object the rod is pinned to
+  attach?: number; // where the rod meets the plate's edge, as a share of its width from the left (default 0.9)
+  post?: { floor: number }; // instead of an anchor: the plate stands on a post from this ground height
+};
+export type DimensionItem = Base & Facing & {
+  kind: "dimension";
+  at: UV;
+  ground: number; // measured world height of the ground here
+  top: number; // measured world height of what it reaches (tools/vclear.py prints both)
+  caption: string; // e.g. "Clear height"
+  feet?: boolean; // also show the value in feet
+  plate?: { y: number; w: number; h: number }; // the plate's center height above the ground and its size
+};
+export type TitleItem = Base & Facing & {
+  kind: "title";
+  at: UV; // center of the lettering
+  base: number; // measured world height of the ground under it
+  lines: string[];
+  cap: number; // capital height, meters
+  gap?: number; // between lines, meters (default 0.38 x cap)
+};
+export type RouteItem = Base & {
+  kind: "route";
+  from: UV;
+  to: UV;
+  step: number; // meters between ground samples
+  h: number[]; // world height of the ground every `step` meters from `from` (tools/routeground.py --write)
+  s0?: number; // meters along the line where the ribbon starts (default 0)
+  width?: number; // default 1.2
+  arrowLen?: number; // the arrowhead is the last arrowLen meters of the line (default 3.3)
+  arrowW?: number; // default 3.4
+  draw?: number; // seconds the ribbon takes to draw itself out (default 2.1)
+  flow?: number; // m/s the chevrons run (default 1.6)
+};
+export type TickerItem = Base & Facing & {
+  kind: "ticker";
+  from: UV; // the band's two ends; its face looks to the side `faceToward` is on
+  to: UV;
+  y: number; // world height of the center of the LED area
+  message: string; // capitals, figures and - . , : ' ! ? / & +; "*" or "·" = a separator; "{X}" = X on a colored disc
+  bullets?: Record<string, { bg: string; fg: string }>; // the discs' colors, by character (#rrggbb)
+  color?: string; // the LEDs' color (default amber, #ff7a29)
+  pitch?: number; // meters between LEDs (default 0.055)
+  rows?: number; // LEDs high (default 11; 7 is the least, 9 for bullets as discs)
+  module?: number; // LEDs per module: the seams, and the order it powers on in (default 32)
+  scroll?: number; // columns per second, right to left (default 20)
+  rods?: { toY: number; every: number }; // rods from the housing up to a measured height, one every so many meters
+};
+export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem;
+
+export type GfxConfig = {
+  items: GfxItem[];
+  /** The light the objects stand in, set by eye against real surfaces beside them: 1 and [1, 1, 1] leave the colors as given. */
+  light: { exposure: number; wb: readonly [number, number, number] };
+  /** Grain, uneven shading, wear and a hair of softness. false: flat colors and vector-sharp text. */
+  textured: boolean;
+  /** Google Fonts families and the weights to draw with (src/gfx.ts loads them itself, the same in every engine). */
+  fonts: { head: string; headWeight: number; body: string; bodyWeight: number };
+  /** Colors as #rrggbb. */
+  colors: { plate: string; accent: string; ink: string; inkDim: string };
+};
+
+// ---- easing (all pure) ----
+export const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
+export const ramp = (t: number, a: number, b: number) => clamp01((t - a) / (b - a));
+export const easeOutCubic = (x: number) => 1 - Math.pow(1 - clamp01(x), 3);
+export const easeInOutCubic = (x: number) => {
+  const t = clamp01(x);
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+};
+export const easeOutBack = (x: number, s = 1.70158) => {
+  const t = clamp01(x);
+  return 1 + (s + 1) * Math.pow(t - 1, 3) + s * Math.pow(t - 1, 2);
+};
+const pop = (s: number, a: number, b: number, k = 2.0) => (s <= a ? 0 : easeOutBack(ramp(s, a, b), k));
+/** Each of n letters' rise, 0..1, over [a, b] seconds, `each` seconds per letter. */
+const rise = (s: number, n: number, a: number, b: number, each: number) => {
+  const gap = Math.max(0, (b - a - each) / Math.max(1, n - 1));
+  return Array.from({ length: n }, (_, i) => easeOutCubic((s - a - i * gap) / each));
+};
+
+// ---- places ----
+export type V3 = [number, number, number];
+export const world = (u: number, v: number, y: number): V3 => {
+  const [x, z] = roomToWorld(u, v);
+  return [x, y, z];
+};
+
+// ---- the state of each kind, s = seconds since its t0 ----
+export const signState = (s: number, letters: number) => ({
+  rods: easeInOutCubic(ramp(s, 0, 0.5)), // the rods come down from the structure
+  angle: (Math.PI / 2) * (1 - easeOutBack(ramp(s, 0.5, 1.4), 1.9)), // the plate swings down from flat
+  hung: s >= 0.5,
+  letters: rise(s, letters, 1.4, 2.3, 0.32),
+});
+export const labelState = (s: number) => ({
+  pin: pop(s, 0, 0.3, 2.4),
+  rod: easeInOutCubic(ramp(s, 0.2, 0.7)),
+  plate: easeOutCubic(ramp(s, 0.6, 1.1)),
+  text: ramp(s, 0.9, 1.5),
+});
+export const dimensionState = (s: number, meters: number) => {
+  const line = easeInOutCubic(ramp(s, 0.3, 1.8));
+  return { foot: pop(s, 0, 0.3), line, head: pop(s, 1.75, 2.1), plate: easeOutCubic(ramp(s, 0.2, 0.65)), feet: ramp(s, 2.0, 2.45), value: meters * line };
+};
+const TITLE_EACH = 0.5;
+const titleSpan = (it: TitleItem, k: number): [number, number] => {
+  let a = 0;
+  for (let i = 0; i < k; i++) a += 0.6 + 0.07 * it.lines[i].length;
+  return [a, a + TITLE_EACH + 0.1 * it.lines[k].length];
+};
+export const titleState = (s: number, it: TitleItem) => it.lines.map((l, k) => rise(s, [...l].length, ...titleSpan(it, k), TITLE_EACH));
+export const routeDefaults = (it: RouteItem) => {
+  const len = Math.hypot(it.to.u - it.from.u, it.to.v - it.from.v);
+  const arrowLen = Math.min(it.arrowLen ?? 3.3, len / 2);
+  return { len, s0: it.s0 ?? 0, s1: len - arrowLen, arrowLen, width: it.width ?? 1.2, arrowW: it.arrowW ?? 3.4, draw: it.draw ?? 2.1, flow: it.flow ?? 1.6, lift: 0.025, chevronEvery: 1.6 };
+};
+export const routeState = (s: number, it: RouteItem) => {
+  const R = routeDefaults(it);
+  const head = R.s0 + (R.len - R.s0) * easeInOutCubic(ramp(s, 0, R.draw));
+  const reach = R.draw * 0.82; // the arrowhead opens out as the head reaches its base
+  return { head, arrow: s <= reach ? 0 : easeOutBack((s - reach) / 0.4, 1.6), flow: R.flow * Math.max(0, s) };
+};
+/** Seconds after t0 at which the item has finished drawing itself. */
+export const settled = (it: GfxItem): number =>
+  it.kind === "ticker" ? 1.5 : it.kind === "sign" ? 2.3 : it.kind === "label" ? 1.5 : it.kind === "dimension" ? (it.feet ? 2.45 : 2.1) : it.kind === "title" ? titleSpan(it, it.lines.length - 1)[1] : routeDefaults(it).draw + 0.4;
+
+// ---- geometry the reports and the builder share ----
+export const routeUV = (it: RouteItem, s: number): [number, number] => {
+  const len = Math.hypot(it.to.u - it.from.u, it.to.v - it.from.v);
+  const k = s / len;
+  return [it.from.u + (it.to.u - it.from.u) * k, it.from.v + (it.to.v - it.from.v) * k];
+};
+export const routeGround = (it: RouteItem, s: number) => {
+  if (it.h.length < 2) return it.h[0] ?? 0;
+  const f = Math.min(it.h.length - 1.000001, Math.max(0, s / it.step));
+  const i = Math.floor(f);
+  return it.h[i] + (it.h[i + 1] - it.h[i]) * (f - i);
+};
+export const dimensionPlate = (it: DimensionItem) => {
+  const H = it.top - it.ground;
+  return it.plate ?? { y: H / 2, w: Math.max(1.2, H * 0.66), h: Math.max(0.52, H * 0.29) };
+};
+/**
+ * A ticker's band in the world: its center, the direction to the viewer's right as they read it, the way its face
+ * looks, and its size in LEDs and meters (whole LEDs: the band is centered between its two ends).
+ */
+export const tickerFrame = (it: TickerItem) => {
+  const pitch = it.pitch ?? 0.055;
+  const rows = it.rows ?? 11;
+  const a = roomToWorld(it.from.u, it.from.v);
+  const b = roomToWorld(it.to.u, it.to.v);
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (!(len > pitch * 20)) throw new Error(`src/gfxItems.ts: ticker "${it.name}" is shorter than 20 LEDs`);
+  const d = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+  const mid: V3 = [(a[0] + b[0]) / 2, it.y, (a[1] + b[1]) / 2];
+  const [tx, tz] = roomToWorld(it.faceToward.u, it.faceToward.v);
+  // the horizontal normal on the side the walker is on
+  let n = [-d[1], d[0]];
+  if (n[0] * (tx - mid[0]) + n[1] * (tz - mid[2]) < 0) n = [d[1], -d[0]];
+  const right: V3 = [n[1], 0, -n[0]]; // +X of an object whose +Z is n and +Y is up
+  const cols = Math.floor(len / pitch);
+  return { center: mid, right, normal: [n[0], 0, n[1]] as V3, cols, rows, pitch, w: cols * pitch, h: rows * pitch };
+};
+/** Rough title size in meters (the builder measures the real one from the font and logs it as gfx-metrics). */
+export const titleSize = (it: TitleItem) => {
+  const n = Math.max(...it.lines.map((l) => [...l].length));
+  const gap = it.gap ?? it.cap * 0.38;
+  return { w: n * it.cap * 0.82, h: it.lines.length * it.cap + (it.lines.length - 1) * gap };
+};
+/**
+ * The item's face as the walker sees it: its four corners and center in the world (finished pose), the height in
+ * meters of its main text's capitals (an estimate from the layout; the render logs the measured share as
+ * gfx-metrics), and the point of the face where that text sits. A route has no face: its ends and middle.
+ */
+export const faceOf = (it: GfxItem): { corners: V3[]; center: V3; capM: number } => {
+  if (it.kind === "route") {
+    const R = routeDefaults(it);
+    const at = (s: number) => world(...routeUV(it, s), routeGround(it, s));
+    return { corners: [at(R.s0), at((R.s0 + R.len) / 2), at(R.len)], center: at((R.s0 + R.len) / 2), capM: 0 };
+  }
+  if (it.kind === "ticker") {
+    const F = tickerFrame(it);
+    const p = (x: number, y: number): V3 => [F.center[0] + F.right[0] * x, F.center[1] + y, F.center[2] + F.right[2] * x];
+    return { corners: [p(-F.w / 2, F.h / 2), p(F.w / 2, F.h / 2), p(-F.w / 2, -F.h / 2), p(F.w / 2, -F.h / 2)], center: F.center, capM: 7 * F.pitch };
+  }
+  // the face's frame: right = to the walker's right as they look at it, up = world up
+  const o = it.kind === "sign" ? world(it.at.u, it.at.v, it.at.y) : it.kind === "label" ? world(it.at.u, it.at.v, it.at.y) : world(it.at.u, it.at.v, it.kind === "dimension" ? it.ground : it.base);
+  const [tx, tz] = roomToWorld(it.faceToward.u, it.faceToward.v);
+  const n = [tx - o[0], tz - o[2]];
+  const nl = Math.hypot(n[0], n[1]) || 1;
+  const right = [n[1] / nl, -n[0] / nl]; // +X of a three.js object whose +Z looks at the walker
+  const pt = (x: number, y: number): V3 => [o[0] + right[0] * x, o[1] + y, o[2] + right[1] * x];
+  let x0: number, x1: number, y0: number, y1: number, capM: number;
+  if (it.kind === "sign") [x0, x1, y0, y1, capM] = [-it.w / 2, it.w / 2, -it.h, 0, it.h * 0.3];
+  else if (it.kind === "label") [x0, x1, y0, y1, capM] = [-it.w / 2, it.w / 2, -it.h / 2, it.h / 2, it.h * (it.sub ? 0.25 : 0.32)];
+  else if (it.kind === "dimension") {
+    const P = dimensionPlate(it);
+    [x0, x1, y0, y1, capM] = [0.22, 0.22 + P.w, P.y - P.h / 2, P.y + P.h / 2, P.h * 0.35];
+  } else {
+    const T = titleSize(it);
+    [x0, x1, y0, y1, capM] = [-T.w / 2, T.w / 2, 0, T.h, it.cap];
+  }
+  return { corners: [pt(x0, y1), pt(x1, y1), pt(x0, y0), pt(x1, y0)], center: pt((x0 + x1) / 2, (y0 + y1) / 2), capM };
+};
+
+// ---- ticker bitmap and power-on timing (shared by Radix and PlayCanvas; no three.js, no DOM) ----
+export type RGB = readonly number[];
+
+// 5x7 dot-matrix glyphs, rows top to bottom
+export const FONT: Record<string, string[]> = {
+  A: ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
+  B: ["11110", "10001", "10001", "11110", "10001", "10001", "11110"],
+  C: ["01110", "10001", "10000", "10000", "10000", "10001", "01110"],
+  D: ["11110", "10001", "10001", "10001", "10001", "10001", "11110"],
+  E: ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
+  F: ["11111", "10000", "10000", "11110", "10000", "10000", "10000"],
+  G: ["01110", "10001", "10000", "10111", "10001", "10001", "01111"],
+  H: ["10001", "10001", "10001", "11111", "10001", "10001", "10001"],
+  I: ["11111", "00100", "00100", "00100", "00100", "00100", "11111"],
+  J: ["00111", "00010", "00010", "00010", "00010", "10010", "01100"],
+  K: ["10001", "10010", "10100", "11000", "10100", "10010", "10001"],
+  L: ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
+  M: ["10001", "11011", "10101", "10101", "10001", "10001", "10001"],
+  N: ["10001", "11001", "10101", "10011", "10001", "10001", "10001"],
+  O: ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
+  P: ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
+  Q: ["01110", "10001", "10001", "10001", "10101", "10010", "01101"],
+  R: ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
+  S: ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
+  T: ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
+  U: ["10001", "10001", "10001", "10001", "10001", "10001", "01110"],
+  V: ["10001", "10001", "10001", "10001", "10001", "01010", "00100"],
+  W: ["10001", "10001", "10001", "10101", "10101", "11011", "10001"],
+  X: ["10001", "10001", "01010", "00100", "01010", "10001", "10001"],
+  Y: ["10001", "10001", "01010", "00100", "00100", "00100", "00100"],
+  Z: ["11111", "00001", "00010", "00100", "01000", "10000", "11111"],
+  "0": ["01110", "10001", "10011", "10101", "11001", "10001", "01110"],
+  "1": ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
+  "2": ["01110", "10001", "00001", "00010", "00100", "01000", "11111"],
+  "3": ["11110", "00001", "00001", "01110", "00001", "00001", "11110"],
+  "4": ["00010", "00110", "01010", "10010", "11111", "00010", "00010"],
+  "5": ["11111", "10000", "11110", "00001", "00001", "10001", "01110"],
+  "6": ["00110", "01000", "10000", "11110", "10001", "10001", "01110"],
+  "7": ["11111", "00001", "00010", "00100", "01000", "01000", "01000"],
+  "8": ["01110", "10001", "10001", "01110", "10001", "10001", "01110"],
+  "9": ["01110", "10001", "10001", "01111", "00001", "00010", "01100"],
+  "-": ["00000", "00000", "00000", "11111", "00000", "00000", "00000"],
+  ".": ["00000", "00000", "00000", "00000", "00000", "01100", "01100"],
+  ",": ["00000", "00000", "00000", "00000", "01100", "00100", "01000"],
+  ":": ["00000", "01100", "01100", "00000", "01100", "01100", "00000"],
+  "'": ["00100", "00100", "01000", "00000", "00000", "00000", "00000"],
+  "!": ["00100", "00100", "00100", "00100", "00100", "00000", "00100"],
+  "?": ["01110", "10001", "00001", "00010", "00100", "00000", "00100"],
+  "/": ["00001", "00001", "00010", "00100", "01000", "10000", "10000"],
+  "&": ["01100", "10010", "10100", "01000", "10101", "10010", "01101"],
+  "+": ["00000", "00100", "00100", "11111", "00100", "00100", "00000"],
+};
+
+const hex = (c: string): RGB => {
+  const m = /^#?([0-9a-f]{6})$/i.exec(c.trim());
+  if (!m) throw new Error(`src/gfxItems.ts: "${c}" is not a #rrggbb color`);
+  return [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16) / 255);
+};
+
+export const TICKER_POWER = { t0: 0.15, span: 1.15, flicker: 0.2 };
+
+/**
+ * The message as LED cells, `rows` high: RGBA per cell (alpha = how lit). Letters are upper-cased; a space is a gap;
+ * "*" or "·" is a separator (a small block of LEDs); "{X}" is a bullet: the character X on a disc, in the colors
+ * the item's `bullets` gives it (default: the ticker's color, dark character). Returns the data and its width.
+ */
+export const messageCells = (it: TickerItem) => {
+  const rows = it.rows ?? 11;
+  if (rows < 7) throw new Error(`src/gfxItems.ts: ticker "${it.name}" needs at least 7 rows of LEDs`);
+  const color = hex(it.color ?? "#ff7a29");
+  type Cell = [number, number, number, number];
+  const cols: Cell[][] = []; // cols[x][y], y = 0 at the top
+  const blank = (): Cell[] => Array.from({ length: rows }, () => [0, 0, 0, 0] as Cell);
+  const top = Math.floor((rows - 7) / 2);
+  const lit: Cell = [color[0], color[1], color[2], 1];
+  const glyph = (ch: string) => {
+    const f = FONT[ch.toUpperCase()];
+    if (!f) throw new Error(`src/gfxItems.ts: ticker "${it.name}" has no glyph for "${ch}" (it has A-Z, 0-9 and - . , : ' ! ? / & +)`);
+    return f;
+  };
+  const msg = it.message;
+  let i = 0;
+  while (i < msg.length) {
+    const ch = msg[i];
+    if (ch === "{" && msg[i + 2] === "}") {
+      const g = msg[i + 1];
+      const f = glyph(g);
+      const b = it.bullets?.[g];
+      const bg = b ? hex(b.bg) : color;
+      const fg = b ? hex(b.fg) : [0.02, 0.02, 0.02];
+      if (rows >= 9) {
+        // a 9x9 disc with the character (single width) in it; a dark character is LEDs left almost off
+        const y0 = Math.floor((rows - 9) / 2);
+        for (let x = 0; x < 9; x++) {
+          const c = blank();
+          for (let y = 0; y < 9; y++) {
+            if (Math.hypot(x - 4, y - 4) > 4.6) continue;
+            const gx = x - 2;
+            const gy = y - 1;
+            const on = gx >= 0 && gx < 5 && gy >= 0 && gy < 7 && f[gy][gx] === "1";
+            c[y0 + y] = on ? [fg[0], fg[1], fg[2], Math.max(...fg) > 0.5 ? 1 : 0.06] : [bg[0], bg[1], bg[2], 1];
+          }
+          cols.push(c);
+        }
+      } else {
+        // too few rows for a disc: the character alone, in the bullet's color
+        for (let x = 0; x < 5; x++) {
+          const c = blank();
+          for (let y = 0; y < 7; y++) if (f[y][x] === "1") c[top + y] = [bg[0], bg[1], bg[2], 1];
+          cols.push(c, c);
+        }
+      }
+      for (let k = 0; k < 3; k++) cols.push(blank());
+      i += 3;
+      continue;
+    }
+    if (ch === " ") {
+      for (let k = 0; k < 5; k++) cols.push(blank());
+    } else if (ch === "*" || ch === "·") {
+      for (let k = 0; k < 4; k++) {
+        const c = blank();
+        c[top + 3] = lit;
+        c[top + 4] = lit;
+        cols.push(c);
+      }
+      for (let k = 0; k < 2; k++) cols.push(blank());
+    } else {
+      const f = glyph(ch);
+      for (let x = 0; x < 5; x++) {
+        for (let k = 0; k < 2; k++) {
+          const c = blank();
+          for (let y = 0; y < 7; y++) if (f[y][x] === "1") c[top + y] = lit;
+          cols.push(c);
+        }
+      }
+      for (let k = 0; k < 2; k++) cols.push(blank());
+    }
+    i++;
+  }
+  if (!cols.length) throw new Error(`src/gfxItems.ts: ticker "${it.name}" has an empty message`);
+  const W = cols.length;
+  const data = new Uint8Array(W * rows * 4);
+  for (let x = 0; x < W; x++) {
+    for (let y = 0; y < rows; y++) {
+      const c = cols[x][y];
+      const k = 4 * ((rows - 1 - y) * W + x); // texture row 0 is the bottom
+      for (let j = 0; j < 4; j++) data[k + j] = Math.round(c[j] * 255);
+    }
+  }
+  return { data, W, rows };
+};

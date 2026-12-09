@@ -203,7 +203,6 @@ const withTimeout = async <T,>(promise: Promise<T>, timeoutMs: number, fallback:
       promise,
       new Promise<T>((res) => {
         timer = setTimeout(() => res(fallback), timeoutMs);
-        timer.unref?.();
       }),
     ]);
   } catch {
@@ -389,7 +388,7 @@ export const getMachineFacts = async (
 };
 
 /**
- * Lightweight poll of current NVIDIA GPU memory in use (MiB), used every 2 s during a render
+ * Lightweight poll of current NVIDIA GPU memory in use (MiB), used every 500 ms during a render
  * to measure the peak above the pre-render baseline. Returns null if unavailable.
  */
 export const sampleGpuMemoryUsedMiB = async (

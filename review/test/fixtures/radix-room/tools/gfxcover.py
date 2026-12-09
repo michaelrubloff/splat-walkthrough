@@ -1,0 +1,75 @@
+"""What in the scan passes in front of each graphic that stands in it (src/gfxItems.ts), through the film.
+
+For moments a quarter of a second apart, sight lines run from the lens to nine points of each item's face (its
+corners, edge midpoints and center: tools/out/gfx_projection.json, written by `node scripts/export-gfx.mts`). The
+opaque splats are counted into cells --cell meters wide; a point counts as covered when the cells its line crosses,
+from half a meter past the lens to half a meter short of the item, hold more than --min opacity in all.
+Being covered is not a fault: a column that passes in front is what makes a graphic sit in the place. Text that is
+covered while it is meant to be read is one, and so is an item that is never clear ([gfx-depth]). This is a coarse
+test: look at stills at the moments it names.
+A route is not tested: it lies on the ground, every sight line to it grazes the ground, and the test cannot tell
+that from something standing in front. Look at stills along it. A ticker is tested at the same nine points of its
+whole band, in view or not, so its figures are rougher still.
+usage: python -I tools/gfxcover.py [--cell 0.12] [--min 3.0]"""
+import json, os, sys
+import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import scene
+
+a = sys.argv[1:]
+cell = float(a[a.index('--cell') + 1]) if '--cell' in a else 0.12
+least = float(a[a.index('--min') + 1]) if '--min' in a else 3.0
+src = os.path.join(scene.ROOT, 'tools', 'out', 'gfx_projection.json')
+if not os.path.exists(src):
+    sys.exit('run `node scripts/export-gfx.mts` first: it writes tools/out/gfx_projection.json')
+if len(scene.DEFS) > 1:
+    sys.exit('graphics inside the scan are for a film of one capture: this film has several places')
+P = json.load(open(src))
+fps, cams = P['fps'], np.array(P['cam'])
+allpts = np.concatenate([cams] + [np.array(it['corners'] + [it['center']]) for it in P['items']])
+lo, hi = allpts.min(0) - 1.0, allpts.max(0) + 1.0
+w = scene.world(min_op=0.4)
+X = np.stack([w['x'], w['h'], w['z']], 1)  # one capture: the film's world, y = height above the floor
+m = np.all((X >= lo) & (X <= hi), 1)
+dims = np.ceil((hi - lo) / cell).astype(int) + 1
+if dims.prod() > 3e8:
+    sys.exit(f'the items and the walk span {dims * cell} m: too large for {cell} m cells; pass a larger --cell')
+ijk = ((X[m] - lo) / cell).astype(int)
+grid = np.bincount(np.ravel_multi_index(ijk.T, dims), weights=w['op'][m], minlength=int(dims.prod()))
+
+
+def covered(cam, pt):
+    """Opacity in the cells the sight line crosses, between the lens and the point."""
+    d = pt - cam
+    L = float(np.linalg.norm(d))
+    if L < 1.2:
+        return 0.0
+    t = np.arange(0.5, L - 0.5, cell / 2)
+    q = ((cam + np.outer(t, d / L) - lo) / cell).astype(int)
+    return float(grid[np.unique(np.ravel_multi_index(q.T, dims))].sum())
+
+
+step = max(1, int(round(fps / 4)))
+for it in P['items']:
+    c = [np.array(p) for p in it['corners']]
+    if it['kind'] == 'route':
+        print()
+        print(f'route "{it["name"]}": not tested (it lies on the ground); look at stills along it')
+        continue
+    pts = c + [np.array(it['center']), (c[0] + c[1]) / 2, (c[2] + c[3]) / 2, (c[0] + c[2]) / 2, (c[1] + c[3]) / 2]
+    rows = []
+    for f in range(it['done'], it['f1'], step):
+        if it['inFrame'][f]:
+            rows.append((f / fps, float(np.mean([covered(cams[f], p) > least for p in pts]))))
+    print(f'\n{it["kind"]} "{it["name"]}":')
+    if not rows:
+        print('  never finished and in frame (see scripts/export-gfx.mts)')
+        continue
+    clear = [t for t, s in rows if s == 0]
+    some = [(t, s) for t, s in rows if s > 0]
+    print(f'  finished and in frame at {len(rows)} sampled moments; nothing in front at {len(clear)} of them'
+          + (f' (first {clear[0]:.2f} s, last {clear[-1]:.2f} s)' if clear else '   <-- never clear: move it or the walk'))
+    if some:
+        worst = max(some, key=lambda x: x[1])
+        print(f'  something in the scan is in front from {some[0][0]:.2f} to {some[-1][0]:.2f} s; at most '
+              f'{worst[1] * 100:.0f}% of its test points covered (at {worst[0]:.2f} s). Look at stills there.')

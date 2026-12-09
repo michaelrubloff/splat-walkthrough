@@ -3,7 +3,19 @@ import assert from "node:assert/strict";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createPageBuild } from "../src/build.mts";
+import { createPageBuild, reviewPhoneSource } from "../src/build.mts";
+
+test("custom Radix modules load when any optical factory is absent", { timeout: 2000 }, async () => {
+  const names = ["makeDof", "refTargetSize", "maxSplatRadius", "createSensorPass", "createIspPass", "createBloom"];
+  for (const missing of [...names, null]) {
+    const declarations = names.filter(n => n !== missing).map(n => "const " + n + " = () => {};");
+    const source = reviewPhoneSource(['export const ENGINE_KIND = "radix";', ...declarations].join("\n"));
+    const phone = await import("data:text/javascript," + encodeURIComponent(source));
+    assert.equal(phone.ENGINE_KIND, "radix");
+    if (missing) assert.equal(phone.reviewOptics, undefined, missing);
+    else assert.deepEqual(Object.keys(phone.reviewOptics).sort(), names.toSorted());
+  }
+});
 
 const CORE_SRC = resolve(import.meta.dirname, "..", "..", "core", "src");
 
@@ -43,91 +55,82 @@ const writeStarterPlaceholders = (srcDir: string): void => {
   );
 };
 
-test("page bundle for a Radix project holds one copy of three, includes Radix, and omits Spark", { timeout: 30_000 }, async () => {
+test("page bundle for a Radix project holds one copy of three, includes Radix, and omits Spark", { timeout: 30_000 }, async (t) => {
   const dir = makeTempDir("review-build-radix-");
-  try {
-    const src = join(dir, "src");
-    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fake-radix", type: "module" }));
-    copyCoreSrc(CORE_SRC, src);
-    writeStarterPlaceholders(src);
-
-    const build = await createPageBuild(dir);
-    try {
-      const { js, hash } = await build.rebuild();
-      assert.match(hash, /^[0-9a-f]{64}$/);
-      const text = Buffer.from(js).toString("utf8");
-      assert.equal(text.split('REVISION = "187"').length - 1, 1);
-      assert.equal(text.includes("SplatRenderer"), true);
-      assert.equal(text.includes("createFx"), true);
-      assert.equal(text.includes("class SparkRenderer"), false);
-    } finally {
-      await build.dispose();
-    }
-  } finally {
+  let build: Awaited<ReturnType<typeof createPageBuild>> | undefined;
+  t.after(async () => {
+    await build?.dispose();
     rmSync(dir, { recursive: true, force: true });
-  }
+  });
+  const src = join(dir, "src");
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fake-radix", type: "module" }));
+  copyCoreSrc(CORE_SRC, src);
+  writeStarterPlaceholders(src);
+
+  build = await createPageBuild(dir);
+  const { js, hash } = await build.rebuild();
+  assert.match(hash, /^[0-9a-f]{64}$/);
+  const text = Buffer.from(js).toString("utf8");
+  assert.equal(text.split('REVISION = "187"').length - 1, 1);
+  assert.equal(text.includes("SplatRenderer"), true);
+  assert.equal(text.includes("createFx"), true);
+  assert.equal(text.includes("class SparkRenderer"), false);
 });
 
-test("page bundle for a Radix project bundles @project/fxlib.ts instead of stubbing it", { timeout: 30_000 }, async () => {
+test("page bundle for a Radix project bundles @project/fxlib.ts instead of stubbing it", { timeout: 30_000 }, async (t) => {
   const dir = makeTempDir("review-build-radix-fxlib-");
-  try {
-    const src = join(dir, "src");
-    mkdirSync(src, { recursive: true });
-    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fake-radix-fxlib", type: "module" }));
-    writeFileSync(
-      join(src, "phone.ts"),
-      [
-        'export const ENGINE_KIND = "radix";',
-        "export const getEngine = async () => ({ renderer: { domElement: null }, gpu: { backend: 'webgpu', adapter: '', software: false }, scene: { children: [] }, refCam: {}, rtRef: {}, rtA: {}, cam: {}, clear: 0, noDof: false, layers: [] });",
-        "export const renderFrame = async () => undefined;",
-      ].join("\n"),
-    );
-    writeFileSync(
-      join(src, "fxlib.ts"),
-      'export const createSkyQuad = () => "radix-real-fxlib-marker";\n',
-    );
-
-    const build = await createPageBuild(dir);
-    try {
-      const { js } = await build.rebuild();
-      const text = Buffer.from(js).toString("utf8");
-      assert.equal(text.includes("radix-real-fxlib-marker"), true);
-    } finally {
-      await build.dispose();
-    }
-  } finally {
+  let build: Awaited<ReturnType<typeof createPageBuild>> | undefined;
+  t.after(async () => {
+    await build?.dispose();
     rmSync(dir, { recursive: true, force: true });
-  }
+  });
+  const src = join(dir, "src");
+  mkdirSync(src, { recursive: true });
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fake-radix-fxlib", type: "module" }));
+  writeFileSync(
+    join(src, "phone.ts"),
+    [
+      'export const ENGINE_KIND = "radix";',
+      "export const getEngine = async () => ({ renderer: { domElement: null }, gpu: { backend: 'webgpu', adapter: '', software: false }, scene: { children: [] }, refCam: {}, rtRef: {}, rtA: {}, cam: {}, clear: 0, noDof: false, layers: [] });",
+      "export const renderFrame = async () => undefined;",
+    ].join("\n"),
+  );
+  writeFileSync(
+    join(src, "fxlib.ts"),
+    'export const createSkyQuad = () => "radix-real-fxlib-marker";\n',
+  );
+
+  build = await createPageBuild(dir);
+  const { js } = await build.rebuild();
+  const text = Buffer.from(js).toString("utf8");
+  assert.equal(text.includes("radix-real-fxlib-marker"), true);
 });
 
-test("page bundle for a Spark project holds one copy of three, includes Spark, and omits Radix", { timeout: 30_000 }, async () => {
+test("page bundle for a Spark project holds one copy of three, includes Spark, and omits Radix", { timeout: 30_000 }, async (t) => {
   const dir = makeTempDir("review-build-spark-");
-  try {
-    const src = join(dir, "src");
-    mkdirSync(src, { recursive: true });
-    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fake-spark", type: "module" }));
-    writeFileSync(
-      join(src, "phone.ts"),
-      [
-        'import * as THREE from "three";',
-        'import { SparkRenderer } from "@sparkjsdev/spark";',
-        "export const getEngine = async () => ({ renderer: new THREE.WebGLRenderer(), spark: new SparkRenderer({ renderer: null as never }), glRenderer: '', softwareGpu: false, scene: new THREE.Scene(), refCam: new THREE.PerspectiveCamera(), cam: {}, clear: 0, noDof: false, sortGaveUp: 0 });",
-        "export const renderFrame = async () => undefined;",
-      ].join("\n"),
-    );
-
-    const build = await createPageBuild(dir);
-    try {
-      const { js, hash } = await build.rebuild();
-      assert.match(hash, /^[0-9a-f]{64}$/);
-      const text = Buffer.from(js).toString("utf8");
-      assert.equal(text.split('REVISION = "187"').length - 1, 1);
-      assert.equal(text.split("class SparkRenderer").length - 1, 1);
-      assert.equal(text.includes("class SplatRenderer"), false);
-    } finally {
-      await build.dispose();
-    }
-  } finally {
+  let build: Awaited<ReturnType<typeof createPageBuild>> | undefined;
+  t.after(async () => {
+    await build?.dispose();
     rmSync(dir, { recursive: true, force: true });
-  }
+  });
+  const src = join(dir, "src");
+  mkdirSync(src, { recursive: true });
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fake-spark", type: "module" }));
+  writeFileSync(
+    join(src, "phone.ts"),
+    [
+      'import * as THREE from "three";',
+      'import { SparkRenderer } from "@sparkjsdev/spark";',
+      "export const getEngine = async () => ({ renderer: new THREE.WebGLRenderer(), spark: new SparkRenderer({ renderer: null as never }), glRenderer: '', softwareGpu: false, scene: new THREE.Scene(), refCam: new THREE.PerspectiveCamera(), cam: {}, clear: 0, noDof: false, sortGaveUp: 0 });",
+      "export const renderFrame = async () => undefined;",
+    ].join("\n"),
+  );
+
+  build = await createPageBuild(dir);
+  const { js, hash } = await build.rebuild();
+  assert.match(hash, /^[0-9a-f]{64}$/);
+  const text = Buffer.from(js).toString("utf8");
+  assert.equal(text.split('REVISION = "187"').length - 1, 1);
+  assert.equal(text.split("class SparkRenderer").length - 1, 1);
+  assert.equal(text.includes("class SplatRenderer"), false);
 });

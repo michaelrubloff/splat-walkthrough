@@ -16,6 +16,7 @@ import type * as THREE from "three";
 import type { WebGPURenderer } from "three/webgpu";
 import { QTAB } from "./camera-sim.ts";
 import type { Background } from "./room.ts";
+import type { PatternSettings } from "./morphlab/defaults.ts";
 import type { LensMode, Shape } from "./shape.ts";
 
 // The phone: a 1x main camera at 30 fps with standard stabilization. The field of view is per film (LENS_HFOV in
@@ -101,13 +102,14 @@ export type FilmDef = {
   places: { name: string; files: string[]; matrix: number[] }[];
   // matrix: the disc's frame in the world: origin at its center, +Z toward the `from` side, +Y up.
   // ground: the floor's height in that frame (minus the center's height above the floor)
-  portals: { from: number; to: number; radius: number; matrix: number[]; ground: number; clock: PortalClock }[];
+  portals: { from: number; to: number; radius: number; matrix: number[]; ground: number; clock: PortalClock; morphOnly?: boolean }[];
   look: PortalLook | null; // null = a bare disc
 };
 // One frame's state of the film, a pure function of the frame's time (frames render out of order)
 export type FilmState = {
   t: number; // the film's clock at mid-readout, seconds
   place: number; // the place the lens is in
+  morph?: number; // EFFECTS index while both ends of this pair share the draw
   portal: number; // the portal whose turn it is: the last one whose ring has begun to ignite (0 before the first)
   radius: number; // that portal's ring radius now, meters (0 = shut)
   planeDist: number; // the lens's signed distance to that portal's plane (> 0 on its `from` side)
@@ -151,7 +153,14 @@ export type FxItem =
   | { kind: "unroll"; place: number; t0: number; from: number[]; dir: number[]; speed: number; lead: number; zone: number; twist: number; reach: number }
   // rings of waves run out from `anchor` at `speed` m/s: everything rises and falls `amp` meters with wavelength
   // `wave`, and it dies away after `life` seconds
-  | { kind: "ripple"; place: number; t0: number; anchor: number[]; speed: number; amp: number; wave: number; life: number };
+  | { kind: "ripple"; place: number; t0: number; anchor: number[]; speed: number; amp: number; wave: number; life: number }
+  // Displace about center with the shader's mode and settings. Progress rises from t0 and falls from tBack,
+  // taking ramp seconds in each direction.
+  // The volumetric layout instances a capture. It shares shader number zero with the two passthrough modes.
+  | { kind: "pattern"; place: number; t0: number; tBack: number; ramp: number; mode: number; layout?: "volumetricKaleidoscope"; center: number[]; settings: PatternSettings }
+  // From t0 over dur seconds, reveal place to through portal via. The mask expands about center to radius meters
+  // with a softness-meter edge. style: 0 clean, 1 fire, 2 plasma.
+  | { kind: "morph"; place: number; to: number; via: number; t0: number; dur: number; mask: number; style: 0 | 1 | 2; center: number[]; radius: number; softness: number };
 // glow: the strength of the bloom on what the effects light; glowKey: only values this far above black bloom (1.0 =
 // white), so it must sit above the brightest thing the captures themselves draw ([glow-key]). In a film that also has
 // portals with a look of their own, that look sets both (PortalLook) and these two are not used.
@@ -176,6 +185,10 @@ export const fxWindow = (it: FxItem): [number, number] => {
       return [-FX_NEVER, it.t0 + (it.reach - it.lead) / it.speed + 1.1];
     case "ripple":
       return [it.t0, it.t0 + it.life + 1.3];
+    case "pattern":
+      return [it.t0, it.tBack >= FX_NEVER ? FX_NEVER : it.tBack + it.ramp];
+    case "morph":
+      return [it.t0, it.t0 + it.dur];
   }
 };
 

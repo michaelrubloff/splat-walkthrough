@@ -30,11 +30,12 @@ with its numbers, and how it is enforced. Before you send it:
 
 Radix has no tagged releases yet. The Remotion adapter, the HyperFrames adapter and the review window
 each keep the same tarball under `vendor/radix/`. The filename records the upstream commit, currently
-`86e8b40`. To update it:
+`f8a3c62`. To update it:
 
-1. Check out the chosen commit of `sparkjsdev/radix`. First check `SplatRenderer.encodeLinear`.
-   The phone renderer uses this private field to keep splat colors sRGB-encoded while blending into its
-   half-float target. If the field changes, the engine stops with `Radix splat output color uniform changed`.
+1. Check out the chosen commit of `sparkjsdev/radix`. Compare the phone projection in `core/src/phone.ts`
+   with the built-in `ewa` fragment and its output in Radix. Check the Gaussian coverage, alpha cap,
+   `minAlpha` discard and premultiplication. The phone must blend sRGB-encoded RGB into its half-float
+   reference target and decode it in the sensor pass.
 2. With the checkout's dependencies installed, run `npm run build` and then `npm pack`. Include the short commit hash in
    the tarball name. Replace the archive in all three copies and update each vendor notice.
 3. Point each `package.json` dependency at the new `file:vendor/radix/...` path. Run `npm install` in each

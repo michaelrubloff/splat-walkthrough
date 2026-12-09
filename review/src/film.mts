@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { basename, dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as THREE from "three";
@@ -203,16 +204,15 @@ const readLegacyPhoneCam = (root: string): PhoneCam => {
   return Object.fromEntries(Object.entries(names).map(([k, n]) => [k, readConst(n)])) as PhoneCam;
 };
 
-/**
- * Build a FilmDoc by importing the project's own modules via file URL.
- * Call at most once per Node process (ES modules are cached by URL).
- */
-export const detectBackgroundSupport = (root: string): { sky: boolean; background: boolean } => {
+export const readProjectPhone = (root: string): { source: string; isRadix: boolean } => {
   const phonePath = resolve(root, "src", "phone.ts");
-  if (!existsSync(phonePath)) return { sky: false, background: false };
-  const phoneSource = readFileSync(phonePath, "utf8");
-  if (!phoneSource.includes("bgSky")) return { sky: false, background: false };
-  const isRadix = /\bENGINE_KIND\s*=\s*["']radix["']/.test(phoneSource);
+  const source = existsSync(phonePath) ? readFileSync(phonePath, "utf8") : "";
+  return { source, isRadix: /\bENGINE_KIND\s*=\s*["']radix["']/.test(source) };
+};
+
+export const detectBackgroundSupport = (root: string): { sky: boolean; background: boolean } => {
+  const { source, isRadix } = readProjectPhone(root);
+  if (!source.includes("bgSky")) return { sky: false, background: false };
   const skyPath = resolve(root, "src", isRadix ? "glow.tsl.ts" : "fxlib.ts");
   const sky = existsSync(skyPath) && readFileSync(skyPath, "utf8").includes("createSkyQuad");
   if (!sky) return { sky: false, background: false };
@@ -222,7 +222,32 @@ export const detectBackgroundSupport = (root: string): { sky: boolean; backgroun
   return { sky, background };
 };
 
+let threeFallbackRegistered = false;
+
+const ensureThreeFallback = (): void => {
+  if (threeFallbackRegistered) return;
+  threeFallbackRegistered = true;
+  if (typeof registerHooks !== "function") return;
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      try {
+        return nextResolve(specifier, context);
+      } catch (err) {
+        if (specifier === "three" || specifier.startsWith("three/")) {
+          return nextResolve(specifier, { ...context, parentURL: import.meta.url });
+        }
+        throw err;
+      }
+    },
+  });
+};
+
+/**
+ * Build a FilmDoc by importing the project's own modules via file URL.
+ * Call at most once per Node process (ES modules are cached by URL).
+ */
 export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
+  ensureThreeFallback();
   const root = resolve(projectDir);
 
   const motion = (await import(fileUrl(root, "src/motion.ts"))) as MotionModule;
@@ -418,6 +443,7 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     typeof portalState.crossTime === "function"
   ) {
     for (let i = 0; i < portalState.FILM.portals.length; i++) {
+      if (portalState.FILM.portals[i].morphOnly) continue;
       const c = portalState.clockOf(i);
       const ct = portalState.crossTime(i);
       portals.push({

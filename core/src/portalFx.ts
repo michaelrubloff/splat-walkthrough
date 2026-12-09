@@ -5,7 +5,7 @@ import { createPortalShaders } from "./portal.tsl.ts";
 import { PORTAL_TIMING, portalPoseFromDef, portalRingCount, type Vec3Tuple } from "./portalMath.ts";
 import type { FilmDef, FilmState } from "./track.ts";
 
-export type PortalPass = { place: number; cut: "none" | "keepThrough" | "dropThrough" };
+export type PortalPass = { place: number; blendPlace?: number; cut: "none" | "keepThrough" | "dropThrough" };
 
 // Signed distances give the fraction of the segment from the lens to the plane.
 // Centers on the plane stay in the near pass. The circumference belongs to the disc.
@@ -24,6 +24,8 @@ export function discSide(lens: Vec3Tuple, splat: Vec3Tuple, center: Vec3Tuple, n
 export function portalPasses(film: FilmDef, fs: FilmState): PortalPass[] {
   const p = film.portals[fs.portal];
   if (!p || !film.places[fs.place]) throw new Error(`invalid portal ${fs.portal} or place ${fs.place} in frame state`);
+  if (fs.morph !== undefined) return [{ place: fs.place, blendPlace: fs.place === p.from ? p.to : p.from, cut: "none" }];
+  if (p.morphOnly) return [{ place: fs.place, cut: "none" }];
   const facing = (fs.place === p.from && fs.planeDist > 0) || (fs.place === p.to && fs.planeDist < 0);
   if (!facing || fs.radius < PORTAL_TIMING.openRadius) return [{ place: fs.place, cut: "none" }];
   return [{ place: fs.place === p.from ? p.to : p.from, cut: "keepThrough" }, { place: fs.place, cut: "dropThrough" }];
@@ -51,9 +53,15 @@ export function createPortalFx(film: FilmDef) {
   let ringVisible = false;
   let lighting = false;
   const wrapped = new WeakMap<AnySplatObject, AnySplatObject>();
+  const readers = new WeakMap<PlaceObject, WeakMap<AnySplatObject["generator"], AnySplatObject["generator"]>>();
 
   function update(fs: FilmState, camera: Camera) {
     const p = film.portals[fs.portal];
+    if (p.morphOnly || fs.morph !== undefined) {
+      ringVisible = lighting = false;
+      peelPlace.value = -1;
+      return;
+    }
     const pose = poses[fs.portal];
     camera.updateWorldMatrix(true, false);
     cam.value.setFromMatrixPosition(camera.matrixWorld);
@@ -83,6 +91,16 @@ export function createPortalFx(film: FilmDef) {
     if (!placeSplat || entry.kind !== "capture" || (!lighting && peelPlace.value !== entry.place)) return source;
     const cached = wrapped.get(source);
     if (cached) return cached;
+    // A volumetric pattern can select several draw counts for the same generator and place matrix.
+    // Keep its portal shader when the instance count changes.
+    let byGenerator = readers.get(entry);
+    if (!byGenerator) readers.set(entry, byGenerator = new WeakMap());
+    const reader = byGenerator.get(source.generator);
+    if (reader) {
+      const modified = { ...source, generator: reader };
+      wrapped.set(source, modified);
+      return modified;
+    }
     const world = mat4(entry.matrix), local = mat4(entry.matrix.clone().invert());
     const scale = entry.matrix.getMaxScaleOnAxis();
     const tear = peelPlace.equal(float(entry.place)).select(float(1), float(0));
@@ -105,6 +123,7 @@ export function createPortalFx(film: FilmDef) {
       },
     };
     const modified = { ...source, generator };
+    byGenerator.set(source.generator, generator);
     wrapped.set(source, modified);
     return modified;
   }
