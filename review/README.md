@@ -380,6 +380,36 @@ The contract for every client (the page, the MCP server, a Python bridge). Same 
 
 A request or draft route, or an undo that has to reopen a request, that finds the request store busy (another process is writing it) answers `503` `{ error }`: try again in a moment (an undo that gets this changes nothing). Other methods on these paths are `405`; unknown paths under `/api/v1/` are JSON `404`.
 
+## The MCP server (`review/mcp/`)
+
+Any coding agent can work the requests you submit in the window. The stdio MCP server is a thin client of the `/api/v1` routes above: it finds the window through `review/out/window.json`, checks in every 15 s so the window shows an agent connected, and never writes a film file itself (the agent edits the files, or uses `set_value`, `retime` and `delete_entry`, which go through the window's edit route and its undo history).
+
+```
+node review/mcp/server.mts --project <path> [--channel]
+```
+
+Add it to your agent as a stdio server with that command, using absolute paths for `server.mts` and the project:
+
+- Claude Code: `claude mcp add splat-review -- node /path/to/review/mcp/server.mts --project /path/to/project`
+- Codex: `codex mcp add splat-review -- node /path/to/review/mcp/server.mts --project /path/to/project`
+- Antigravity, and any client that reads an `mcpServers` JSON file: `{ "mcpServers": { "splat-review": { "command": "node", "args": ["/path/to/review/mcp/server.mts", "--project", "/path/to/project"] } } }`
+
+Then start the window (`node review/review.mts <project>`), press Submit on your drafts and notes, and tell the agent "do my notes". If you have unsent drafts the agent tells you and asks before submitting them.
+
+`--channel` is Claude Code's live push (a research preview): it declares the `claude/channel` capability and tells the window push is on. It needs Claude Code started with the development-channels flag for this server; nothing confirms a push arrived, so a submitted request that is not taken within about a minute shows "not picked up" in the window.
+
+| Tool | What it does | Asks you first |
+|---|---|---|
+| `film_summary`, `list_requests`, `active_at` | Read the film and the open requests; work from the files (`window closed, from files`) when the window is closed. Draft blocks are left out. | no |
+| `library_search` | Library items by words, with the exact example line and settings. | no |
+| `take_request`, `give_back_request`, `close_request` | Take the oldest submitted request with its context and a still; give it back; close it with a one-line reply. | no |
+| `submit_drafts` | Send your unsent drafts to the agent. | only after you say yes |
+| `show_moment`, `grab_still` | Move the window's playhead and highlight a block; a picture of the preview (needs the window open in a browser tab). | no |
+| `set_value`, `retime`, `undo` | Small edits through the window; undo reverts them. | no |
+| `delete_entry`, `delete_note`, `render` | Heavy or destructive. | yes |
+
+Edits and stills need the window: without it they fail with `window not running: start it with node review/review.mts <project>`. The server's instructions (`review/mcp/instructions.md`) tell the agent how to work a request.
+
 ## What it writes into a project
 
 Everything the review window writes lives inside `<project>/review/`, with one explicit exception when you click **Use for this film**:

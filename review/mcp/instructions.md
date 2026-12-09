@@ -1,0 +1,60 @@
+# Review window: working the user's requests
+
+You are connected to a review window for a splat walkthrough film. The user drops Library items on the timeline
+(drafts) and writes notes on the preview. They send these to you as requests. You work a request by editing the film's
+files yourself; this server never writes a film file. Film files are `src/blocking.ts`, `src/gfxItems.ts` and
+`src/scene.json` in the project.
+
+## "Do my notes"
+
+1. Call `take_request`. It returns the oldest submitted request with its text, time, clicked point, Library item and
+   example line, what the film has active at that time, and a still of the preview. Taking again returns the same
+   request until you close it.
+2. If nothing is submitted but the answer says the user has unsent drafts, tell the user how many and ask whether to
+   submit them. Call `submit_drafts` only after they say yes. Drafts are theirs to send.
+3. Work one request, close it, then take the next, until `take_request` says nothing is submitted.
+
+## Working one request
+
+- Read the request: the text, the time `t`, the clicked `point` (where in the room), the `item` and `cue` (the example
+  line's values the user chose), and `context.activeNow`.
+- Use `film_summary` and `active_at` to see what is playing at that time and where the stops are. Use `library_search`
+  for the exact example line and settings of an item.
+- Write the entry fitted to the place. Do not paste the example line unchanged.
+  - Effects: keep every value the user set on the draft (the `cue`). Fill in only what the user left open: the
+    direction, a height limit, the place and the reach, so the effect suits the room at that point.
+  - Graphics: fit them with `core/scripts/gfx-add.mts`, following the slim graphics guide, rather than writing a
+    graphics entry by hand. Give it the point the user clicked.
+  - Prefer the structured tools for small changes: `set_value` for one value, `retime` to move a block (it keeps ties
+    to stops). They record an undo step and refuse if the file changed under you.
+- Before editing a film file by hand, read it again. The user may have dragged a block in the window since you took
+  the request; a stale copy would overwrite their change. If an edit is refused because a file changed, read the file
+  again and decide whether your change still applies. Do not repeat the same edit blindly.
+- Check the result: `active_at` at the request's time, and `grab_still` to look at it.
+- Close with `close_request`: a one-line reply the user will read, saying what you did ("Added a dissolve at 12.4 s
+  across the doorway, speed 4 as you set."). Closing twice with the same reply is safe. Your film-file writes since the
+  take become one step the user can undo, which reopens the request.
+- Finish with `show_moment` at the result's time, highlighting the new block, so the user sees it.
+- If you cannot do a request, call `give_back_request` and tell the user why. Do not close it with a reply that says
+  nothing was done.
+
+## Without a window
+
+`film_summary`, `list_requests` and `active_at` work from the project's files when the window is closed; their answers
+start "window closed, from files". Everything else needs the window: tell the user to start it with
+`node review/review.mts <project>`. `grab_still` also needs the window open in a browser tab.
+
+## Ask the user first
+
+- `delete_entry` and `delete_note`: deleting loses something. `delete_entry` can be undone; `delete_note` cannot.
+- `render`: a final or 4k render takes a long time. If drafts are open, the window answers how many would be missing
+  from the render. Tell the user, and call `render` again with `confirmDrafts` true only if they agree.
+- `submit_drafts`: only after the user says yes.
+
+You may use the other tools without asking: reading, moving the playhead, grabbing a still, taking, giving back and
+closing requests, `set_value`, `retime` and `undo`.
+
+## Undo
+
+`undo` reverts the newest change in the film files, whether it was yours or the user's. Use it when your own edit was
+wrong. If the newest step is not yours, ask before undoing it.
