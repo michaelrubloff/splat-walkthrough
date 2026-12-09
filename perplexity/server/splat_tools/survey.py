@@ -119,15 +119,18 @@ def _orientation(h, low, high, low_votes, high_votes, band, upside_down, metric,
         return upside_down, "set by upside_down"
     if high_votes > 2 * low_votes or low_votes > 2 * high_votes:
         return high_votes > low_votes, "plane support"
-    if high_votes > low_votes:
+    if high_votes != low_votes:
         # Furniture can confirm a leaning plane vote. Overhead ducts alone cannot flip a room.
         units_per_metre = 1 if metric else (high - low) / (ceiling_height_m or 2.6)
         near = max(.1 * units_per_metre, 2 * band)
         far = min(units_per_metre, .45 * (high - low))
         low_inside = np.count_nonzero((h > low + near) & (h < low + far))
         high_inside = np.count_nonzero((h < high - near) & (h > high - far))
-        if high_votes * high_inside > 2.5 * low_votes * low_inside:
+        low_support, high_support = low_votes * low_inside, high_votes * high_inside
+        if high_votes > low_votes and high_support > 2.5 * low_support:
             return True, "plane and furniture"
+        if low_votes > high_votes and low_support > 2.5 * high_support:
+            return False, "plane and furniture"
     return False, AMBIGUOUS_ORIENTATION
 
 

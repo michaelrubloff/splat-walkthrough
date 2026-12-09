@@ -163,11 +163,16 @@ def validate(project, portal):
                    longest_wall_m=options.get("longest_wall_m"))
     published_ply = project / "public" / f"{name}.ply"
     correcting = bool(scene.get("places") or scene.get("portals") or published_ply.exists())
-    if correcting and not (options["upside_down"] is True and len(scene.get("places", [])) == 1
-                           and len(scene.get("portals", [])) == 1 and scene["places"][0]["name"] == name
-                           and (stored.get("portals") or {}).get("orientation_retry") == request
-                           and published_ply.is_file() and published_ply.samefile(path)):
-        raise ValueError("This walk already has a second place or a file with that name.")
+    if correcting:
+        recorded = (stored.get("portals") or {}).get("orientation_retry")
+        if options["upside_down"] is not True or not recorded:
+            raise ValueError("This walk already has a second place or a file with that name.")
+        if (dict(recorded, to_scan=os.path.normcase(recorded["to_scan"])) !=
+                dict(request, to_scan=os.path.normcase(request["to_scan"]))):
+            raise ValueError("Repeat the same portal with only to_upside_down added and set to true.")
+        if not (len(scene.get("places", [])) == 1 and len(scene.get("portals", [])) == 1
+                and scene["places"][0]["name"] == name and published_ply.is_file() and published_ply.samefile(path)):
+            raise ValueError("This walk already has a second place or a file with that name.")
     i = portal.get("open_at_stop")
     if type(i) is not int or not 1 <= i <= len(plan["stops"]):
         raise ValueError(f"Choose an open_at_stop from 1 to {len(plan['stops'])}.")

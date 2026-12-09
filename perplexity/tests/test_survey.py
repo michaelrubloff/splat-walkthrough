@@ -11,6 +11,10 @@ from room_fixture import write_room
 
 def test_measures_geometry_and_colours(project_with_room):
     s = survey.run(project_with_room, ceiling_height_m=2.6)
+    assert any(c["name"] == "orientation" and c["value"] == "plane and furniture" for c in s["checks"])
+    assert all(c["status"] != "WARN" for c in s["checks"]), s["checks"]
+    scene = json.loads((project_with_room / "src/scene.json").read_text(encoding="utf-8"))
+    assert Rotation.from_euler("XYZ", scene["rot"]).apply([0, 1, 0])[1] > .99
     assert abs(s["room"]["length_m"] - 6) < .3 and abs(s["room"]["width_m"] - 4) < .3
     assert abs(s["room"]["floor_slope_deg"]) < .5
     by_kind = {c["kind"]: c for c in s["candidates"]}
@@ -153,6 +157,8 @@ def test_busy_ceiling_keeps_positive_y(tmp_path, duct_samples):
 
 @pytest.mark.parametrize("low,high,low_inside,high_inside,flipped,rule", [
     (100, 170, 50, 90, True, "plane and furniture"),               # 3.06x combined
+    (150, 100, 90, 50, False, "plane and furniture"),              # 2.7x in the upright direction
+    (4545, 3779, 5459, 2887, False, "kept the capture's axis (ambiguous)"),  # 2.27x
     (100, 125, 50, 40, False, "kept the capture's axis (ambiguous)"),  # 1x combined
     (120, 100, 10, 80, False, "kept the capture's axis (ambiguous)"),  # furniture cannot reverse the plane vote
     (10470, 110702, 82168, 113400, True, "plane support"),          # house

@@ -145,7 +145,8 @@ def test_doorway_rolls_back_failure_then_crosses_once(configured, surveyed_proje
     if override is None:
         with Client(configured) as client:
             corrected = dict(inputs, to_upside_down=True)
-            assert "already" in failure(client, client.call("add_doorway", portal=dict(corrected, open_at_stop=1)))
+            assert "same portal with only to_upside_down" in failure(
+                client, client.call("add_doorway", portal=dict(corrected, open_at_stop=1)))
             answer = wait(client, client.call("add_doorway", portal=corrected))
             assert answer["ok"] and all(c["name"] != "orientation-ambiguous" for c in answer["checks"])
             assert any(c["name"] == "orientation" and c["value"] == "set by upside_down" for c in answer["checks"])

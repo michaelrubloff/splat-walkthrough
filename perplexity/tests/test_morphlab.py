@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -232,3 +233,62 @@ def test_morph_doorway_on_a_measured_walk(configured, surveyed_project, good_pla
         assert state["r"] == 0 and state["place"] == int(frame["t"] >= end)
         if abs(frame["t"] - end) > 1 / timeline["fps"]:
             assert state["body"] == state["place"]
+
+
+@pytest.mark.node
+def test_morph_orientation_retry_preserves_project_and_resolves_saved_sheet(
+        configured, surveyed_project, good_plan, monkeypatch):
+    p = surveyed_project
+    walkplan.write(p, good_plan)
+    workspace.set_state(p, walk_plan=True)
+    second = write_room(p.parent / "Two Floors.ply", two_floors=True)
+    portal = dict(name="studio", style="morph", mask="tunnel weave", edge="fire", ring_near="c3",
+                  open_at_stop=1, to_scan=str(second), to_ceiling_height_m=2.6)
+    corrected = dict(portal, to_upside_down=True)
+    sheet = cue("pattern", 2, "walker", look="rose")
+    plan_file = p / "perplexity_plan.json"
+    sheet_file = p / "perplexity_effects.json"
+
+    with Client(configured) as client:
+        answer = wait(client, client.call("add_doorway", portal=portal))
+        assert any(c["name"] == "orientation-ambiguous" for c in answer["checks"])
+        wait(client, client.call("submit_effects", sheet=sheet))
+        saved_sheet = sheet_file.read_bytes()
+        plan = json.loads(plan_file.read_bytes())
+        old_pattern, old_morph = plan["effects"]
+        assert old_pattern["place"] == 1 and old_morph["kind"] == "morph"
+        if os.name == "nt":
+            # A previously recorded Windows path can differ in case from today's resolved path.
+            plan["portals"]["orientation_retry"]["to_scan"] = str(second.resolve()).swapcase()
+            plan_file.write_text(json.dumps(plan), encoding="utf-8")
+
+        reply = client.call("add_doorway", portal=dict(corrected, edge="plasma"))
+        assert not reply["ok"] and "same portal with only to_upside_down" in reply["summary"]
+
+        def published_files():
+            globs = ("perplexity*.json", "src/*", "tools/subjects.json", "tools/out/*", "out/*", "public/*")
+            return {f: f.read_bytes() for pattern in globs for f in p.glob(pattern) if f.is_file()}
+
+        before = published_files()
+        replace = Path.replace
+
+        def fail_after_scene_update(src, dst):
+            if dst == p / "src/blocking.ts":
+                raise OSError("simulated publish failure")
+            return replace(src, dst)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "replace", fail_after_scene_update)
+            with pytest.raises(OSError, match="simulated publish failure"):
+                doorway.build(p, corrected)
+        assert published_files() == before
+        assert (p / "public/studio.ply").samefile(second)
+
+        answer = wait(client, client.call("add_doorway", portal=corrected))
+        assert any(c["name"] == "orientation" and c["value"] == "set by upside_down" for c in answer["checks"])
+    assert sheet_file.read_bytes() == saved_sheet
+    plan, near = tools_fx.inputs(p)
+    pattern, morph = plan["effects"]
+    assert morph == old_morph and "orientation_retry" not in plan["portals"]
+    assert [pattern] == tools_fx.sheet_cues(p, sheet, plan, near)
+    assert pattern["place"] == 1 and not np.allclose(pattern["from"], old_pattern["from"])

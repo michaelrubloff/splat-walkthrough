@@ -38,6 +38,9 @@ def write_room(path, density=1, stray_splats=False, upside_down=False, duct_samp
         # Ducts or deck beams provide interior evidence just below the upper plane.
         for z in (-1.4, -.9, .9, 1.4):
             face(duct_samples or 700, [-2.5, 1.9, z], [2.5, 2.3, z], [.6, .6, .6])
+    if not (upside_down or duct_samples or two_floors):
+        # In an ordinary furnished room the lower plane has about 1.5x the upper plane's support.
+        face(1100, [-3,0,-2], [3,0,2], [.4, .4, .4])
     p = np.concatenate(points) + rng.normal(scale=.001, size=(sum(map(len, points)),3))
     a = np.deg2rad(3)
     xyz = .5 * (p @ [[1,0,0],[0,np.cos(a),np.sin(a)],[0,-np.sin(a),np.cos(a)]])
