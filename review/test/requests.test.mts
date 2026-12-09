@@ -9,14 +9,16 @@ import {
   addDraft,
   deleteDraft,
   loadDrafts,
+  mutateDrafts,
   updateDraft,
   withDraftsLock,
   type NewDraft,
 } from "../src/drafts.mts";
-import { HistoryConflictError, openHistory } from "../src/history.mts";
+import { openHistory, outsideLabel } from "../src/history.mts";
 import { addNote, formatNotes, loadNotes, type Note } from "../src/notes.mts";
 import {
   close,
+  closeRequest,
   giveBack,
   listRequests,
   reopen,
@@ -486,7 +488,7 @@ test("request filters, idempotent transitions, atomic submit, and note reopen/gi
   }
 });
 
-test("close retries groupAsAgent when an earlier attempt threw, then stays idempotent", TEST_TIMEOUT, () => {
+test("a close whose step cannot be saved leaves the request taken; the retry makes the step, then stays idempotent", TEST_TIMEOUT, () => {
   const dir = mkdtempSync(join(tmpdir(), "req-retry-group-"));
   try {
     for (const kind of ["draft", "note"] as const) {
@@ -509,9 +511,15 @@ test("close retries groupAsAgent when an earlier attempt threw, then stays idemp
       assert.ok(!("none" in taken));
       assert.equal(taken.id, id);
 
-      // First close saves done + reply, then groupAsAgent throws
-      assert.throws(() => close(dir, flakyHistory, id, `agent-${kind}`, "fitted piece"), /grouping conflict/);
+      // The first close cannot save its step: nothing is saved, the request stays taken, and the error says what to do
+      assert.throws(
+        () => close(dir, flakyHistory, id, `agent-${kind}`, "fitted piece"),
+        (err: Error & { status?: number }) =>
+          err.name === "CloseConflictError" && err.status === 409 && /still taken.*grouping conflict.*close it again/.test(err.message),
+      );
       assert.equal(calls.length, 1);
+      const still = listRequests(dir, { status: "all" }).find((r) => r.id === id)!;
+      assert.deepEqual([still.status, still.stage, still.reply], ["open", "taken", null], "not left done");
 
       // Retry with the same reply retries groupAsAgent with the kept takenAt and succeeds
       const retried = close(dir, flakyHistory, id, `agent-${kind}`, "fitted piece");
@@ -532,63 +540,79 @@ test("close retries groupAsAgent when an earlier attempt threw, then stays idemp
   }
 });
 
-test("close with real History retries after conflict, survives restart, and undo reopens draft", TEST_TIMEOUT, () => {
+test("a user edit after the agent's write: close still makes the agent step and names the write it leaves; restart adds none; each step undoes alone", TEST_TIMEOUT, () => {
   const dir = mkdtempSync(join(tmpdir(), "req-real-history-"));
   try {
     mkdirSync(join(dir, "src"), { recursive: true });
     const blockingPath = join(dir, "src", "blocking.ts");
+    const otherPath = join(dir, "src", "other.ts");
     writeFileSync(blockingPath, "// original\n", "utf8");
 
     let history = openHistory(dir);
     addDraft(dir, SAMPLE_DRAFT);
     submit(dir);
-    history.record(["review/drafts.json"], "window", "you: submit draft");
-
     const taken = takeNext(dir, history, "agent-1");
     assert.ok(!("none" in taken));
     assert.equal(taken.id, "d1");
-    history.record(["review/drafts.json"], "outside", "file changed outside the window");
 
-    // Agent edits blocking.ts, then a conflicting window edit touches blocking.ts
+    // The agent edits blocking.ts and adds a file; then the user's window edit touches blocking.ts
     writeFileSync(blockingPath, "// agent edit\n", "utf8");
-    history.record(["src/blocking.ts"], "outside", "file changed outside the window");
-    writeFileSync(blockingPath, "// window conflict\n", "utf8");
-    history.record(["src/blocking.ts"], "window", "you: conflicting edit");
+    writeFileSync(otherPath, "// agent's own file\n", "utf8");
+    const agentWrite = history.record(["src/blocking.ts", "src/other.ts"], "outside", outsideLabel)!;
+    writeFileSync(blockingPath, "// window edit\n", "utf8");
+    const windowStep = history.record(["src/blocking.ts"], "window", "you: later edit")!;
 
-    // First close hits HistoryConflictError inside groupAsAgent while draft is already marked done on disk
-    assert.throws(() => close(dir, history, "d1", "agent-1", "dissolve added"), HistoryConflictError);
-    assert.equal(loadDrafts(dir)[0].status, "done");
+    const closed = closeRequest(dir, history, "d1", "agent-1", "dissolve added");
+    assert.equal(closed.request.status, "done");
+    assert.equal(closed.note, `Kept as separate undo steps, because the same file was edited after them (by the user or another agent): src/blocking.ts (step ${agentWrite.id}). Undoing this request leaves them.`);
+    const steps = history.list();
+    assert.deepEqual(steps.map((s) => [s.id, s.who]), [[steps[0].id, "agent"], [windowStep.id, "window"], [agentWrite.id, "outside"]]);
+    assert.equal(steps[0].requestId, "d1");
+    assert.equal(steps[0].label, "agent: request d1, dissolve added");
+    assert.deepEqual(steps[0].files.map((f) => f.rel), ["src/other.ts"], "the part no later step touched is folded");
+    assert.deepEqual(steps[2].files.map((f) => f.rel), ["src/blocking.ts"], "the agent's write keeps its id with only the file left out");
 
-    // Retrying close while the conflict persists (even after restart) must NOT silently succeed
+    // Restarting history and repeating close with the same reply is a no-op (no duplicate step, no note)
     history = openHistory(dir);
-    assert.throws(() => close(dir, history, "d1", "agent-1", "dissolve added"), HistoryConflictError);
+    const again = closeRequest(dir, history, "d1", "agent-1", "dissolve added");
+    assert.equal(again.note, undefined);
+    assert.equal(history.list().length, 3);
 
-    // Undo back past the conflicting window edit, then retry close on a restarted history
-    while (history.list().some((s) => s.label === "you: conflicting edit")) {
-      history.undo();
-    }
-    history = openHistory(dir);
-    const closed = close(dir, history, "d1", "agent-1", "dissolve added");
-    assert.equal(closed.status, "done");
-    const topStep = history.list(1)[0];
-    assert.equal(topStep.who, "agent");
-    assert.equal(topStep.requestId, "d1");
-    assert.equal(topStep.label, "agent: request d1, dissolve added");
-
-    // Restarting history and repeating close with the same reply is a no-op (no duplicate step)
-    const countBefore = history.list().length;
-    history = openHistory(dir);
-    close(dir, history, "d1", "agent-1", "dissolve added");
-    assert.equal(history.list().length, countBefore);
-
-    // Undo restores blocking.ts and reopens d1 to draft/open
+    // Undo the agent step: it reopens d1 and removes its file; the user's edit and the earlier write stay
     history.onUndoAgent((requestId) => reopen(dir, requestId));
     history.undo();
-    assert.equal(readFileSync(blockingPath, "utf8"), "// original\n");
+    assert.equal(existsSync(otherPath), false);
+    assert.equal(readFileSync(blockingPath, "utf8"), "// window edit\n");
     const draft = loadDrafts(dir).find((d) => d.id === 1)!;
-    assert.equal(draft.status, "open");
-    assert.equal(draft.stage, "draft");
-    assert.equal(draft.reply, null);
+    assert.deepEqual([draft.status, draft.stage, draft.reply], ["open", "draft", null]);
+    history.undo();
+    assert.equal(readFileSync(blockingPath, "utf8"), "// agent edit\n", "the user's step undoes on its own");
+    history.undo();
+    assert.equal(readFileSync(blockingPath, "utf8"), "// original\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a request left done without its step gets the step on a repeated close, or goes back to taken when it cannot", TEST_TIMEOUT, () => {
+  const dir = mkdtempSync(join(tmpdir(), "req-done-no-step-"));
+  try {
+    addDraft(dir, SAMPLE_DRAFT);
+    submit(dir);
+    const ok = makeFakeHistory(4);
+    takeNext(dir, ok.history, "agent-1");
+    // as an older window left it: done, with no agent step
+    mutateDrafts(dir, (drafts) => {
+      drafts[0].status = "done";
+      drafts[0].reply = "fitted";
+      return { save: true, value: null };
+    });
+    const failing: RequestHistory = { lastStepId: () => 4, groupAsAgent: () => { throw new Error("disk full"); } };
+    assert.throws(() => close(dir, failing, "d1", "agent-1", "fitted"), /d1 is still taken.*disk full/);
+    assert.deepEqual([loadDrafts(dir)[0].status, loadDrafts(dir)[0].stage, loadDrafts(dir)[0].reply], ["open", "taken", null]);
+    const closed = close(dir, ok.history, "d1", "agent-1", "fitted");
+    assert.equal(closed.status, "done");
+    assert.deepEqual(ok.calls, [{ sinceStepId: 4, requestId: "d1", label: "agent: request d1, fitted" }]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

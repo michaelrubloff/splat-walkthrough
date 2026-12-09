@@ -1,6 +1,7 @@
 import { createAgentLink, type AgentLinkOptions } from "./agentLink.mts";
 import { handleApiV1 } from "./apiV1.mts";
 import { loadDrafts } from "./drafts.mts";
+import { outsideLabel } from "./history.mts";
 import { createPortalCheckStore } from "./portalCheck.mts";
 import { listRequests, reopen } from "./requests.mts";
 import { readLiveState, removeState, writeState, type WindowState } from "./stateFile.mts";
@@ -373,6 +374,17 @@ const renderIndexHtml = (
   return html;
 };
 
+const BLOCKING_FILE = "src/blocking.ts";
+const hexColor = (v: readonly number[]): string =>
+  "#" + v.map((c) => Math.round(Math.min(1, Math.max(0, c)) * 255).toString(16).padStart(2, "0")).join("");
+/** The history label of a saved background (the page shows a window step as "Undo you: <label>"). */
+const backgroundLabel = (bg: ReturnType<typeof checkBackgroundBody>): string =>
+  bg === null
+    ? "background → none"
+    : "color" in bg
+      ? `background → color ${hexColor(bg.color)}`
+      : `background → sky ${hexColor(bg.sky.top)} over ${hexColor(bg.sky.low)}`;
+
 export const startServer = async (
   o: ServerOptions,
 ): Promise<{ url: string; close: () => Promise<void> }> => {
@@ -394,6 +406,14 @@ export const startServer = async (
   let savingShape = false;
   let pendingShape: Shape | null = null;
   let startingRenders = 0;
+  /** Files the page's own write of blocking.ts (shape, background) as the user's step; call it right after the write. */
+  const recordWindowStep = (label: string): void => {
+    try {
+      watcher.history.record([BLOCKING_FILE], "window", label);
+    } catch {
+      // The write has landed; only its step is in doubt (it was merged with an outside change), as with /api/v1/edit.
+    }
+  };
   const publicDir = resolve(root, "public");
   const thumbsDir = resolve(root, "review", "thumbs");
   const libraryPicturesDir = o.libraryPicturesDir ?? resolve(pageDir, "../../library/thumbs");
@@ -687,7 +707,10 @@ export const startServer = async (
       }
       savingShape = true;
       try {
+        // The user's own step, recorded as /api/v1/edit does: no await from the first record to the last.
+        watcher.history.record([BLOCKING_FILE], "outside", outsideLabel);
         writeBlockingShape(root, shape);
+        recordWindowStep(`frame shape ${film?.track.shape ?? "16:9"} → ${shape}`);
         pendingShape = shape;
         const { film: saved, json } = await watcher.refresh();
         if (saved.track.shape !== shape) throw new Error("The exported film did not use the saved shape.");
@@ -724,6 +747,8 @@ export const startServer = async (
         return;
       }
       try {
+        // The user's own step, recorded as /api/v1/edit does: no await from the first record to the last.
+        watcher.history.record([BLOCKING_FILE], "outside", outsideLabel);
         writeBlockingBackground(root, bg, {
           checkNightSky:
             bg === null
@@ -743,6 +768,7 @@ export const startServer = async (
                   }
                 },
         });
+        recordWindowStep(backgroundLabel(bg));
         sendJson(res, 200, { ok: true });
       } catch (err) {
         if (err instanceof BackgroundConflictError) {
@@ -1139,7 +1165,11 @@ export const startServer = async (
     if (closed) return;
     closed = true;
     clearInterval(keepaliveTimer);
-    removeState(root, { pid: windowState.pid, port: windowState.port });
+    try {
+      removeState(root, { pid: windowState.pid, port: windowState.port });
+    } catch {
+      // A state file that cannot be removed reads as stale to clients (its pid is gone); close still finishes.
+    }
     watcher.close();
     agentLink.close();
     await renderRunner.close();

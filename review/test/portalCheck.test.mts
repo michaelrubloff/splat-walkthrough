@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createPortalCheckStore, runPortalCheck, touchesPortals } from "../src/portalCheck.mts";
+import { couldNotRun, createPortalCheckStore, runPortalCheck, touchesPortals } from "../src/portalCheck.mts";
 import type { EditOp } from "../src/filmEdit-types.ts";
 
 const T = { timeout: 30_000 };
@@ -30,19 +30,24 @@ test("the first FAIL line is the answer; a pass and a project with no check scri
   }
 });
 
-test("a check that never ends is stopped at the bound and said so; a crash gives its last line", T, async () => {
+test("a check that never ends is stopped at the bound; it and a crash could not run, which is not a failing portal", T, async () => {
   const slow = project("setInterval(() => {}, 1000);");
   const crash = project('console.error("boom: cannot read x"); process.exit(2);');
+  const thrown = project("throw new Error(\"Cannot find package 'three'\");");
   try {
     const t0 = Date.now();
     const got = await runPortalCheck(slow, 300);
     assert.ok(Date.now() - t0 < 10_000, "killed, not waited for");
-    assert.equal(got?.ok, false);
-    assert.match((got as { line: string }).line, /did not finish/);
-    assert.deepEqual(await runPortalCheck(crash), { ok: false, line: "boom: cannot read x" });
+    assert.equal(got !== null && "ran" in got && got.ran, false, JSON.stringify(got));
+    assert.match((got as { reason: string }).reason, /did not finish/);
+    assert.deepEqual(await runPortalCheck(crash), { ran: false, reason: "boom: cannot read x" });
+    const threw = await runPortalCheck(thrown);
+    assert.equal(threw !== null && "ran" in threw, true, JSON.stringify(threw));
+    assert.match((threw as { reason: string }).reason, /Cannot find package 'three'/);
+    assert.equal(couldNotRun("boom"), "The portal check could not run: boom");
   } finally {
-    rmSync(slow, { recursive: true, force: true });
-    rmSync(crash, { recursive: true, force: true });
+    // the stopped check may still hold its folder for a moment on Windows
+    for (const dir of [slow, crash, thrown]) rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 });
 

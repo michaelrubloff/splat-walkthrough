@@ -847,7 +847,10 @@ const editBlocking = (
       return next;
     });
   } catch (err) {
-    if (err instanceof EditConflictError) throw new BackgroundConflictError(err.message);
+    // The page's own routes (shape, background) send no versions: its next step is just another try.
+    if (err instanceof EditConflictError) {
+      throw new BackgroundConflictError(err.changed ? "src/blocking.ts changed on disk while saving; try again." : err.message);
+    }
     throw err;
   }
 };

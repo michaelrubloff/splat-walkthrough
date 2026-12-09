@@ -1085,7 +1085,11 @@
           "reply": {
             "$nullable": "Added a dissolve at 2 s."
           }
-        }
+        },
+        "$optional": [
+          "note"
+        ],
+        "note": "Kept as separate undo steps, because the same file was edited after them (by the user or another agent): src/blocking.ts (step 3). Undoing this request leaves them."
       },
       "errors": [
         {
