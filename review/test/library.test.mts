@@ -179,6 +179,11 @@ test("localhost serves the library for an exported starter film and only serves 
   writeFileSync(join(src, "generated/afdepth.json"), '{"fps":30,"frames":0,"checksum":0,"depth":[]}');
   writeFileSync(join(src, "generated/floor.json"), '{"res":0.05,"x0":0,"z0":0,"nx":0,"nz":0,"h":[]}');
   writeFileSync(join(src, "generated/floors.json"), "[]");
+  writeFileSync(join(src, "generated/paint_crossing.json"), JSON.stringify({
+    name: "crossing", place: "first", from: [-4, 0], to: [4, 0], origin: [-4, -4],
+    along: [1, 0], across: [0, 1], step: 8, ns: 2, nd: 2, hMed: [0, 0, 0, 0], hTop: [0, 0, 0, 0],
+    light: Array(12).fill(1), sun: [0, 0, 0, 0], holes: [], note: "flat test crossing",
+  }));
   writeFileSync(join(src, "reviewMarks.ts"), 'export const REVIEW_MARKS = [{ row: "Ghost", t: 1.5, label: "First glimpse" }];');
   // Use the examples exactly as an author would, including the graphics registration.
   const catalog = readCatalog();

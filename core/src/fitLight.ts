@@ -40,8 +40,9 @@ export type FitSurface = {
 // Treatments are composed at build time, before Three compiles the material.
 export const fitSurfaces = new WeakMap<THREE.Material, FitSurface>();
 const rgb = (v: RGB) => vec3(v[0], v[1], v[2]);
+const scalar = (v: number | Scalar) => typeof v === "number" ? float(v) : v;
 export type FitMaterialOptions = {
-  map?: THREE.Texture; color: RGB; roughness: number; metalness: number; emissive?: RGB; seeThrough?: boolean;
+  map?: THREE.Texture; color: RGB; roughness: number | Scalar; metalness: number | Scalar; emissive?: RGB; seeThrough?: boolean;
   albedoNode?: THREE.Node<"vec3">; emissionNode?: THREE.Node<"vec3">; elementMask?: boolean; trim?: RGB;
 };
 
@@ -53,8 +54,8 @@ export function fittedMaterial(o: FitMaterialOptions, probe: THREE.CubeTexture) 
   const map = o.map && texture(o.map);
   const clock = uniform(0);
   const s: FitSurface = { albedo: o.albedoNode ?? (map ? rgb(o.color).mul(map.rgb) : rgb(o.color)),
-    emission: o.emissionNode ?? rgb(o.emissive ?? [0, 0, 0]), roughness: float(o.roughness),
-    metalness: float(o.metalness), clock, elementMask: !!o.elementMask };
+    emission: o.emissionNode ?? rgb(o.emissive ?? [0, 0, 0]), roughness: scalar(o.roughness),
+    metalness: scalar(o.metalness), clock, elementMask: !!o.elementMask };
   fitSurfaces.set(material, s);
   // A film's ordered cue list is fixed even when a cue is idle. Bind it before the first draw.
   const slots: { kind: "night" | "snow"; weight: typeof clock; fog: typeof clock }[] = [];

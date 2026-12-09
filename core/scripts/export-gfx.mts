@@ -9,7 +9,7 @@ import { writeFileSync, mkdirSync } from "node:fs";
 import * as MOTION from "../src/motion.ts";
 import { PHONE, frameInputs } from "../src/track.ts";
 import { GFX } from "../src/gfxItems.ts";
-import { faceOf, settled, type V3 } from "../src/gfxPlan.ts";
+import { faceOf, paintGroundAt, paintLayout, settled, world, type V3 } from "../src/gfxPlan.ts";
 import { inFrame, projectPoint, resolveGfx, type FilmCam } from "../src/gfxResolve.ts";
 
 if (!GFX.items.length) {
@@ -54,6 +54,14 @@ console.log(`film: ${N} frames (${(N / FPS).toFixed(2)} s); ${resolved.items.len
 const inside = (p: ReturnType<typeof projectPoint>) => !!p && p.x >= 0 && p.x <= W && p.y >= 0 && p.y <= H;
 for (const it of resolved.items) {
   const face = faceOf(it);
+  // A capital lying on the road foreshortens with the viewing angle. Measure its projected endpoints.
+  const paintCap = it.kind === "paint" ? (() => {
+    const { cap, room } = paintLayout(it);
+    return [-cap / 2, cap / 2].map(y => {
+      const [u, v] = room(0, y);
+      return world(u, v, paintGroundAt(it.ground, u, v).y);
+    });
+  })() : undefined;
   const f0 = Math.max(0, Math.round(it.t0 * FPS));
   const f1 = Math.min(N, it.until === undefined ? N : Math.round(it.until * FPS));
   const done = Math.min(N, Math.round((it.t0 + settled(it)) * FPS));
@@ -75,7 +83,10 @@ for (const it of resolved.items) {
           )
         : [];
     const near = it.kind === "ticker" ? Math.min(...along.filter(inside).map((p) => p!.d), Infinity) : c ? c.d : Infinity;
-    capPx.push(Number.isFinite(near) && face.capM > 0 ? (face.capM / (2 * near * ty)) * H : 0);
+    if (paintCap) {
+      const [a, b] = paintCap.map(p => projectPoint(p, pose, filmCam));
+      capPx.push(a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0);
+    } else capPx.push(Number.isFinite(near) && face.capM > 0 ? (face.capM / (2 * near * ty)) * H : 0);
   }
   const read = inFrameFlags.map((v, f) => v && f >= done);
   const px = capPx.filter((_, f) => read[f]);

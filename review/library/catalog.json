@@ -277,6 +277,22 @@
     },
     {
       "group": "Graphics",
+      "id": "paint",
+      "name": "Street paint",
+      "description": "Lettering and arrows pour across the measured ground. The surface follows the scan's grade, light and gaps around covers.",
+      "settings": {
+        "at": "Centers the inscription at this room point in meters.",
+        "along": "Sets the left-to-right reading and pour direction as a room vector.",
+        "ground": "Supplies the parsed paint_<name>.json from roadsurface.py, including measured heights, light and cover cutouts.",
+        "lines": "Sets the words on each line in the film's heading font.",
+        "glyphs": "Adds a row of left, right, straight or U-turn arrows below the words.",
+        "cap": "Sets capital height in meters. The default is 1.6.",
+        "pour": "Sets the time in seconds for the pour to reach the far edge. The default is 3.6."
+      },
+      "example": "import crossingGround from \"./generated/paint_crossing.json\" with { type: \"json\" };\nexport const paintGraphic = {\n  kind: \"paint\", name: \"Crossing\", t0: 1, at: { u: 0, v: 0 },\n  along: { u: 1, v: 0 }, ground: crossingGround, lines: [\"LOOK\"], glyphs: [\"left\"],\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
+    },
+    {
+      "group": "Graphics",
       "id": "ticker",
       "name": "LED ticker",
       "description": "A band of LEDs powers on in sections and scrolls a message from right to left.",

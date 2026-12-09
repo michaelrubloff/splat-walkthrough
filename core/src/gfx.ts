@@ -18,6 +18,7 @@ import {
   dimensionPlate,
   dimensionState,
   labelState,
+  paintGroundAt,
   routeDefaults,
   routeGround,
   routeUV,
@@ -44,6 +45,7 @@ import { setPieceLights, type PieceLight } from "./fitShade.ts";
 import { grain, matched, plate, soften, stipple, wear } from "./gfxLook.ts";
 import { makeTicker } from "./gfxTicker.ts";
 import { createRouteMaterial, makeRoute } from "./kinds/route.ts";
+import { makePaint } from "./kinds/paint.ts";
 
 export { createRouteMaterial };
 
@@ -176,7 +178,7 @@ const fit = (ctx: CanvasRenderingContext2D, spec: string, text: string, size: nu
   return w > maxW ? Math.floor((size * maxW) / w) : Math.round(size);
 };
 
-export type Built = { objects: THREE.Object3D[]; step: (s: number) => void; metrics: string };
+export type Built = { objects: THREE.Object3D[]; step: (s: number) => void; metrics: string; lights?: PieceLight[] };
 
 // -------------------------------------------------------------------------------------------------------- sign
 const makeSign = (x: Ctx, it: SignItem): Built => {
@@ -537,9 +539,11 @@ const makeTitle = (x: Ctx, it: TitleItem): Built => {
 export type Gfx = { update: (t: number) => void; setVisible: (v: boolean) => void; objects: THREE.Object3D[] };
 
 const build = (x: Ctx, it: GfxItem): Built =>
+  it.kind === "paint" ? makePaint(x, it) :
   it.kind === "ticker" ? makeTicker(x.e, it, matched(1, x.cfg.light), x.fitted, x.deadBulbSeed) : it.kind === "sign" ? makeSign(x, it) : it.kind === "label" ? makeLabel(x, it) : it.kind === "dimension" ? makeDimension(x, it) : it.kind === "title" ? makeTitle(x, it) : makeRoute(x, it);
 
 function settledCenter(it: GfxItem): V3 {
+  if (it.kind === "paint") return world(it.at.u, it.at.v, paintGroundAt(it.ground, it.at.u, it.at.v).y);
   if (it.kind === "ticker") return tickerFrame(it).center;
   if (it.kind === "route") {
     const r = routeDefaults(it);
@@ -593,6 +597,7 @@ const loadFont = async (alias: string, family: string, weight: number) => {
  */
 export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   for (const it of cfg.items) {
+    if (it.kind === "paint" && !e.fit) throw new Error(`graphic "${it.name}" (paint) requires fitting`);
     if (it.wake) throw new Error(`graphic "${it.name}": unresolved wake (call resolveGfx before buildGfx)`);
   }
   const F = cfg.fonts;
@@ -650,6 +655,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
     // Builders add roots synchronously. A failed build can be retried on the same engine.
     existing = new Set(e.scene.children);
     for (const [i, it] of cfg.items.entries()) built.push({ it, b: buildItem(it, i) });
+    for (const { b } of built) if (b.lights) pieceLights.push(...b.lights.map(l => ({ ...l, power: (t: number) => (on ? l.power(t) : 0) })));
     if (e.fit) {
       setPieceLights(e, pieceLights, 0);
       e.fitKeyLight = cfg.place?.measured?.keyLight;
