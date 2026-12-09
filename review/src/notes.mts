@@ -11,9 +11,9 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { Background, Vec3 } from "./film-types.ts";
-import { formatNotes, type NewNote, type Note, type NotePatch } from "./notesFormat.ts";
+import { formatNotes, type NewNote, type Note, type NotePatch, type Stage } from "./notesFormat.ts";
 
-export { formatNotes, type NewNote, type Note, type NotePatch };
+export { formatNotes, type NewNote, type Note, type NotePatch, type Stage };
 
 const MAX_NOTE_TEXT_LEN = 4000;
 const MAX_THUMB_BYTES = 2 * 1024 * 1024;
@@ -412,6 +412,7 @@ export const addNote = (projectDir: string, n: NewNote, thumbJpeg?: Uint8Array):
       ...copy,
       id,
       status: "open",
+      stage: "draft",
       thumb,
       made: new Date().toISOString(),
       reply: null,
@@ -426,7 +427,7 @@ export const addNote = (projectDir: string, n: NewNote, thumbJpeg?: Uint8Array):
 export const updateNote = (
   projectDir: string,
   id: number,
-  patch: Partial<Pick<Note, "text" | "status" | "reply">>,
+  patch: Partial<Pick<Note, "text" | "status" | "reply" | "stage" | "takenBy" | "takenAt">>,
 ): Note => {
   const { reviewDir, notesPath, lockPath } = notesPaths(projectDir);
   return withLock(reviewDir, lockPath, () => {
@@ -441,6 +442,9 @@ export const updateNote = (
       ...(patch.text !== undefined ? { text: patch.text } : {}),
       ...(patch.status !== undefined ? { status: patch.status } : {}),
       ...(patch.reply !== undefined ? { reply: patch.reply } : {}),
+      ...(patch.stage !== undefined ? { stage: patch.stage } : {}),
+      ...(patch.takenBy !== undefined ? { takenBy: patch.takenBy } : {}),
+      ...(patch.takenAt !== undefined ? { takenAt: patch.takenAt } : {}),
     };
     doc.notes[idx] = updated;
     writeDoc(notesPath, doc);
@@ -461,5 +465,20 @@ export const deleteNote = (projectDir: string, id: number): void => {
     if (removed.thumb) {
       rmSync(resolve(root, removed.thumb), { force: true });
     }
+  });
+};
+
+export const mutateNotes = <T,>(
+  projectDir: string,
+  fn: (notes: Note[]) => { save: boolean; value: T },
+): T => {
+  const { reviewDir, notesPath, lockPath } = notesPaths(projectDir);
+  return withLock(reviewDir, lockPath, () => {
+    const doc = readDoc(notesPath);
+    const res = fn(doc.notes);
+    if (res.save) {
+      writeDoc(notesPath, doc);
+    }
+    return res.value;
   });
 };
