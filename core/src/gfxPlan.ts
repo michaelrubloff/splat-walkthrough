@@ -17,11 +17,16 @@
  *   ticker     an LED band between two points, its message scrolling along it (src/gfxTicker.ts; PlayCanvas: src/pc/gfxTickerPc.ts)
  */
 import { roomToWorld } from "./room.ts";
+import type { PlaceSheet } from "./place.ts";
+import type { Treatment } from "./themes.ts";
 
 export type UV = { u: number; v: number };
 export type P3 = UV & { y: number };
 type Base = {
   name: string; // for the reports
+  design?: string;
+  seed?: number;
+  treat?: Treatment[];
   t0: number; // film seconds: when it starts to draw itself
   until?: number; // film seconds: when it is taken away (default: it stays)
 };
@@ -94,6 +99,10 @@ export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteIt
 
 export type GfxConfig = {
   items: GfxItem[];
+  theme?: string;
+  place?: PlaceSheet;
+  fit?: boolean;
+  project?: string;
   /** The light the objects stand in, set by eye against real surfaces beside them: 1 and [1, 1, 1] leave the colors as given. */
   light: { exposure: number; wb: readonly [number, number, number] };
   /** Grain, uneven shading, wear and a hair of softness. false: flat colors and vector-sharp text. */

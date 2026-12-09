@@ -48,6 +48,7 @@ import {
   type UV,
   type V3,
 } from "./gfxPlan.ts";
+import { itemSeed } from "./gfxDesign.ts";
 import { grain, matched, plate, soften, stipple, wear } from "./gfxLook.ts";
 import { makeTicker } from "./gfxTicker.ts";
 
@@ -687,7 +688,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   const m = (c: RGB | number) => matched(c, cfg.light);
   const C = cfg.colors;
   const c = { plate: m(hex(C.plate)), accent: m(hex(C.accent)), ink: m(hex(C.ink)), inkDim: m(hex(C.inkDim)), steel: m(STEEL), dark: m([0.05, 0.052, 0.056]) };
-  const built = cfg.items.map((it, i) => ({ it, b: build({ e, cfg, head, body, c, seed: 40 + 17 * i }, it) }));
+  const built = cfg.items.map((it, i) => ({ it, b: build({ e, cfg, head, body, c, seed: itemSeed(cfg.project ?? "", it, i) }, it) }));
   // one line per item in the render log: the text's measured size (scripts/export-gfx.mts estimates it)
   for (const { b } of built) console.log(`gfx-metrics ${b.metrics}`);
   const objects = built.flatMap(({ b }) => b.objects);

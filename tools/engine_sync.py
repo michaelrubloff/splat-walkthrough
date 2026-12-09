@@ -15,6 +15,7 @@ from project_files import PACKAGE_NAMES, SCENE_FILES, starter_entries, with_pack
 
 ROOT = TOOLS.parent
 ENGINES = {"remotion", "hyperframes", "playcanvas"}
+KEEP_IF_PRESENT = {"src/gfxItems.ts", "src/place.json"}
 
 
 def project_adapter(project, package):
@@ -76,7 +77,7 @@ def sync(project, dry_run):
     for root in (ROOT / "core", ROOT / "adapters" / adapter):
         for relative in starter_entries(root):
             source = root / relative
-            if source.is_file() and relative.as_posix() not in SCENE_FILES:
+            if source.is_file() and (relative.as_posix() not in SCENE_FILES or relative.as_posix() in KEEP_IF_PRESENT):
                 sources[relative] = source
 
     changed = []
@@ -84,6 +85,8 @@ def sync(project, dry_run):
         target = project / relative
         if target.resolve() != target:
             raise ValueError(f"Cannot sync through a link at {relative.as_posix()}")
+        if relative.as_posix() in KEEP_IF_PRESENT and target.is_file():
+            continue
         content = source.read_bytes()
         if relative.as_posix() in PACKAGE_NAMES and name:
             content = with_package_name(content, relative.name, name)

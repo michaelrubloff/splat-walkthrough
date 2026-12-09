@@ -9,7 +9,11 @@
  * src/gfxPlan.ts says what each kind is and what its fields mean.
  */
 import BRAND from "./brand.json" with { type: "json" };
+import PKG from "../package.json" with { type: "json" };
+import SCENE from "./scene.json" with { type: "json" };
+import PLACE from "./place.json" with { type: "json" };
 import type { GfxConfig, GfxItem } from "./gfxPlan.ts";
+import { readPlace } from "./place.ts";
 
 /**
  * AN EXAMPLE TO COPY FROM, not this scan's: a label pinned to a real object, a measured clear height and an LED
@@ -57,6 +61,9 @@ export const EXAMPLE: GfxItem[] = [
 
 export const GFX: GfxConfig = {
   items: [],
+  project: PKG.name,
+  theme: (SCENE as { theme?: string }).theme,
+  place: readPlace(PLACE),
   // the light the objects stand in, set by eye against real surfaces beside them (open shade is about 0.85 and a
   // touch blue; full sun is 1). Compare a still with and without (debug.noGfx) before trusting it.
   light: { exposure: 1, wb: [1, 1, 1] },

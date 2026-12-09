@@ -74,6 +74,24 @@ class ProjectTests(unittest.TestCase):
         self.assertIn("0", second[0])
         self.assertEqual((project / "tsconfig.json").stat().st_mtime_ns, stamp)
 
+    def test_sync_preserves_graphics_and_adds_missing_place_sheet(self):
+        project = self.make_project("remotion")
+        items = project / "src/gfxItems.ts"
+        place = project / "src/place.json"
+        authored = items.read_bytes().replace(b"items: []", b"items: [stationSign]") + b"\r\n"
+        items.write_bytes(authored)
+        place.unlink(missing_ok=True)
+        self.run_tool("engine_sync.py", project)
+        self.assertEqual(items.read_bytes(), authored)
+        self.assertEqual(json.loads(place.read_bytes()), {"name": "", "measured": None})
+
+        local_sheet = b'{ "name": "Station", "measured": null }\r\n'
+        place.write_bytes(local_sheet)
+        items.unlink()
+        self.run_tool("engine_sync.py", project)
+        self.assertEqual(place.read_bytes(), local_sheet)
+        self.assertEqual(items.read_bytes(), (ROOT / "core/src/gfxItems.ts").read_bytes())
+
     def test_adapter_fallback_and_package_names(self):
         project = self.make_project("playcanvas")
         (project / "ENGINE.md").unlink()
