@@ -1,0 +1,595 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+import {
+  addDraft,
+  deleteDraft,
+  loadDrafts,
+  updateDraft,
+  withDraftsLock,
+  type NewDraft,
+} from "../src/drafts.mts";
+import { HistoryConflictError, openHistory } from "../src/history.mts";
+import { addNote, formatNotes, loadNotes, type Note } from "../src/notes.mts";
+import {
+  close,
+  giveBack,
+  listRequests,
+  reopen,
+  submit,
+  takeNext,
+  withdraw,
+  type RequestHistory,
+} from "../src/requests.mts";
+import { SAMPLE_NOTE } from "./helpers.mts";
+
+const TEST_TIMEOUT = { timeout: 20_000 };
+const DRAFTS_MOD_URL = pathToFileURL(resolve(import.meta.dirname, "..", "src", "drafts.mts")).href;
+
+const SAMPLE_DRAFT: NewDraft = {
+  item: { group: "Effects", id: "dissolve", name: "Dissolve" },
+  cue: { kind: "dissolve", at: 2, from: [2, 0, 3], speed: 4, reach: 12, back: 7 },
+  text: "dissolve from the doorway",
+  t: 2,
+  frame: 60,
+  anchor: { a: ["arr", 1], o: 0.5 },
+  where: SAMPLE_NOTE.where,
+  point: SAMPLE_NOTE.point,
+  active: SAMPLE_NOTE.active,
+};
+
+type GroupCall = { sinceStepId: number; requestId: string; label: string };
+
+const makeFakeHistory = (initialStepId = 10) => {
+  let stepId = initialStepId;
+  const calls: GroupCall[] = [];
+  const history: RequestHistory = {
+    lastStepId: () => stepId,
+    groupAsAgent: (sinceStepId: number, requestId: string, label: string) => {
+      calls.push({ sinceStepId, requestId, label });
+    },
+  };
+  return {
+    history,
+    calls,
+    setStepId: (n: number) => {
+      stepId = n;
+    },
+  };
+};
+
+test("draft lifecycle: draft -> submitted -> taken -> done -> reopen", TEST_TIMEOUT, () => {
+  const dir = mkdtempSync(join(tmpdir(), "req-lifecycle-"));
+  try {
+    const fake = makeFakeHistory(7);
+    const created = addDraft(dir, SAMPLE_DRAFT);
+    assert.equal(created.id, 1);
+    assert.equal(created.status, "open");
+    assert.equal(created.stage, "draft");
+    assert.equal(created.takenBy, null);
+    assert.equal(created.takenAt, null);
+    assert.equal(created.reply, null);
+
+    // Editable while in draft stage
+    const edited = updateDraft(dir, created.id, { text: "slower dissolve", t: 3.5 });
+    assert.equal(edited.text, "slower dissolve");
+    assert.equal(edited.t, 3.5);
+
+    // Submit transitions draft -> submitted
+    const submitted = submit(dir);
+    assert.equal(submitted.length, 1);
+    assert.equal(submitted[0].id, "d1");
+    assert.equal(submitted[0].kind, "draft");
+    assert.equal(submitted[0].stage, "submitted");
+    assert.equal(submitted[0].status, "open");
+
+    // Cannot edit once submitted
+    assert.throws(() => updateDraft(dir, created.id, { text: "nope" }), /submitted/i);
+
+    // Withdraw brings it back to draft and makes it editable again
+    const withdrawn = withdraw(dir, "d1");
+    assert.equal(withdrawn.stage, "draft");
+    assert.equal(updateDraft(dir, created.id, { text: "adjusted after withdraw" }).text, "adjusted after withdraw");
+
+    // Re-submit specific id, then takeNext
+    submit(dir, ["d1"]);
+    fake.setStepId(12);
+    const taken = takeNext(dir, fake.history, "caller-a");
+    assert.ok(!("none" in taken));
+    assert.equal(taken.id, "d1");
+    assert.equal(taken.stage, "taken");
+    assert.equal(taken.status, "open");
+    assert.equal(loadDrafts(dir)[0].takenBy, "caller-a");
+    assert.equal(loadDrafts(dir)[0].takenAt, 12);
+
+    // updateDraft on a taken draft throws
+    assert.throws(() => updateDraft(dir, created.id, { text: "cant edit" }), /taken/i);
+    // withdraw on a taken draft throws
+    assert.throws(() => withdraw(dir, "d1"), /taken/i);
+
+    // Close transitions to done and groups agent history
+    fake.setStepId(15);
+    const closed = close(dir, fake.history, "d1", "caller-a", "dissolve added\nsecond line detail");
+    assert.equal(closed.status, "done");
+    assert.equal(closed.reply, "dissolve added\nsecond line detail");
+    assert.deepEqual(fake.calls, [
+      { sinceStepId: 12, requestId: "d1", label: "agent: request d1, dissolve added" },
+    ]);
+
+    // Close twice with the same reply is fine and does not re-group history
+    const closedAgain = close(dir, fake.history, "d1", "caller-a", "dissolve added\nsecond line detail");
+    assert.equal(closedAgain.status, "done");
+    assert.equal(fake.calls.length, 1);
+
+    // Close with a different reply throws
+    assert.throws(() => close(dir, fake.history, "d1", "caller-a", "different reply"), /done|reply/i);
+
+    // Reopen brings it back to draft & open, editable again
+    const reopened = reopen(dir, "d1");
+    assert.equal(reopened.status, "open");
+    assert.equal(reopened.stage, "draft");
+    assert.equal(updateDraft(dir, created.id, { text: "edited after reopen" }).text, "edited after reopen");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("takeNext: same caller gets same request; another caller gets next; giveBack returns to submitted", TEST_TIMEOUT, () => {
+  const dir = mkdtempSync(join(tmpdir(), "req-takenext-"));
+  try {
+    const fake = makeFakeHistory(1);
+    addDraft(dir, { ...SAMPLE_DRAFT, text: "first" });
+    addDraft(dir, { ...SAMPLE_DRAFT, text: "second" });
+    submit(dir);
+
+    fake.setStepId(5);
+    const r1 = takeNext(dir, fake.history, "agent-1");
+    assert.ok(!("none" in r1));
+    assert.equal(r1.id, "d1");
+
+    // Calling takeNext twice by same caller returns the same request and preserves takenAt
+    fake.setStepId(99);
+    const r1Again = takeNext(dir, fake.history, "agent-1");
+    assert.ok(!("none" in r1Again));
+    assert.equal(r1Again.id, "d1");
+    assert.equal(loadDrafts(dir).find((d) => d.id === 1)?.takenAt, 5);
+
+    // Calling takeNext by another caller returns the next request
+    fake.setStepId(10);
+    const r2 = takeNext(dir, fake.history, "agent-2");
+    assert.ok(!("none" in r2));
+    assert.equal(r2.id, "d2");
+    assert.equal(loadDrafts(dir).find((d) => d.id === 2)?.takenAt, 10);
+
+    // Another caller trying to close agent-1's request fails
+    assert.throws(() => close(dir, fake.history, "d1", "agent-2", "hijack"), /caller|taken/i);
+
+    // Third caller sees nothing submitted and 0 unsent
+    const r3 = takeNext(dir, fake.history, "agent-3");
+    assert.deepEqual(r3, { none: true, unsent: 0 });
+
+    // giveBack returns d1 to submitted so agent-3 can take it
+    const returned = giveBack(dir, "d1");
+    assert.equal(returned.stage, "submitted");
+    fake.setStepId(20);
+    const r3After = takeNext(dir, fake.history, "agent-3");
+    assert.ok(!("none" in r3After));
+    assert.equal(r3After.id, "d1");
+    assert.equal(loadDrafts(dir).find((d) => d.id === 1)?.takenBy, "agent-3");
+    assert.equal(loadDrafts(dir).find((d) => d.id === 1)?.takenAt, 20);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("takeNext with only unsent drafts returns { none: true, unsent: 2 }", TEST_TIMEOUT, () => {
+  const dir = mkdtempSync(join(tmpdir(), "req-unsent-"));
+  try {
+    const fake = makeFakeHistory(1);
+    addDraft(dir, { ...SAMPLE_DRAFT, text: "draft one" });
+    addDraft(dir, { ...SAMPLE_DRAFT, item: null, cue: null, text: "@make it brighter" });
+    const res = takeNext(dir, fake.history, "agent-1");
+    assert.deepEqual(res, { none: true, unsent: 2 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("notes without stage list as submitted and work through takeNext and close", TEST_TIMEOUT, () => {
+  const dir = mkdtempSync(join(tmpdir(), "req-legacy-notes-"));
+  try {
+    const reviewDir = join(dir, "review");
+    mkdirSync(reviewDir, { recursive: true });
+    // Pre-version notes.json without stage/takenBy/takenAt fields
+    const legacyDoc = {
+      format: "splat-walkthrough-notes",
+      version: 1,
+      nextId: 2,
+      notes: [
+        {
+          ...SAMPLE_NOTE,
+          id: 1,
+          status: "open",
+          thumb: null,
+          made: "2026-12-01T10:00:00.000Z",
+          reply: null,
+        },
+      ],
+    };
+    writeFileSync(join(reviewDir, "notes.json"), `${JSON.stringify(legacyDoc, null, 2)}\n`, "utf8");
+
+    const list = listRequests(dir);
+    assert.equal(list.length, 1);
+    assert.equal(list[0].id, "n1");
+    assert.equal(list[0].kind, "note");
+    assert.equal(list[0].stage, "submitted");
+    assert.equal(list[0].status, "open");
+    assert.equal(list[0].item, null);
+    assert.equal(list[0].cue, null);
+    assert.equal(list[0].anchor, null);
+
+    // Can be taken directly without calling submit
+    const fake = makeFakeHistory(3);
+    const taken = takeNext(dir, fake.history, "agent-1");
+    assert.ok(!("none" in taken));
+    assert.equal(taken.id, "n1");
+    assert.equal(taken.stage, "taken");
+    assert.equal(loadNotes(dir)[0].takenBy, "agent-1");
+    assert.equal(loadNotes(dir)[0].takenAt, 3);
+
+    // Close updates note and groups history
+    const closed = close(dir, fake.history, "n1", "agent-1", "adjusted look timing");
+    assert.equal(closed.status, "done");
+    assert.equal(closed.reply, "adjusted look timing");
+    assert.deepEqual(fake.calls, [
+      { sinceStepId: 3, requestId: "n1", label: "agent: request n1, adjusted look timing" },
+    ]);
+    assert.equal(loadNotes(dir)[0].status, "done");
+    assert.equal(loadNotes(dir)[0].reply, "adjusted look timing");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("new notes start as draft and submit moves both drafts and notes", TEST_TIMEOUT, () => {
+  const dir = mkdtempSync(join(tmpdir(), "req-new-note-"));
+  try {
+    const fake = makeFakeHistory(4);
+    const note = addNote(dir, SAMPLE_NOTE);
+    const draft = addDraft(dir, SAMPLE_DRAFT);
+    assert.equal(note.stage, "draft");
+    assert.equal(draft.stage, "draft");
+
+    // Both count as unsent before submit
+    assert.deepEqual(takeNext(dir, fake.history, "agent-1"), { none: true, unsent: 2 });
+
+    const submitted = submit(dir);
+    assert.equal(submitted.length, 2);
+    assert.deepEqual(
+      submitted.map((r) => r.id).sort(),
+      ["d1", "n1"],
+    );
+    assert.equal(listRequests(dir, { stage: "submitted" }).length, 2);
+    assert.equal(listRequests(dir, { kind: "draft" }).length, 1);
+    assert.equal(listRequests(dir, { kind: "note" }).length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("formatNotes output for notes with stages is byte-identical to notes without them", TEST_TIMEOUT, () => {
+  const plain: Note[] = [
+    { ...SAMPLE_NOTE, id: 1, status: "open", made: "2026-12-09T10:00:00.000Z", reply: null, thumb: null },
+    { ...SAMPLE_NOTE, id: 2, status: "done", made: "2026-12-09T10:01:00.000Z", reply: "fixed", thumb: null },
+  ];
+  const staged: Note[] = [
+    { ...plain[0], stage: "taken", takenBy: "agent-1", takenAt: 4 },
+    { ...plain[1], stage: "taken", takenBy: "agent-1", takenAt: 2 },
+  ];
+  const film = { durationS: 20, frames: 600 };
+  assert.equal(formatNotes(staged, film), formatNotes(plain, film));
+  assert.equal(formatNotes(staged, film, { all: true }), formatNotes(plain, film, { all: true }));
+  assert.equal(formatNotes(staged, null), formatNotes(plain, null));
+});
+
+test("draft ids rise and are never reused after deleting the highest id", TEST_TIMEOUT, () => {
+  const dir = mkdtempSync(join(tmpdir(), "drafts-ids-"));
+  try {
+    const a = addDraft(dir, SAMPLE_DRAFT);
+    const b = addDraft(dir, SAMPLE_DRAFT);
+    deleteDraft(dir, b.id);
+    const c = addDraft(dir, SAMPLE_DRAFT);
+    assert.deepEqual([a.id, b.id, c.id], [1, 2, 3]);
+    assert.deepEqual(
+      loadDrafts(dir).map((x) => x.id),
+      [1, 3],
+    );
+    assert.throws(() => deleteDraft(dir, 99), /no draft 99/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("withDraftsLock serializes access and cleans up lock on error", TEST_TIMEOUT, () => {
+  const dir = mkdtempSync(join(tmpdir(), "drafts-lock-"));
+  const lockPath = join(dir, "review", "drafts.lock");
+  try {
+    const val = withDraftsLock(dir, () => {
+      assert.equal(existsSync(lockPath), true);
+      return 42;
+    });
+    assert.equal(val, 42);
+    assert.equal(existsSync(lockPath), false);
+
+    assert.throws(
+      () =>
+        withDraftsLock(dir, () => {
+          assert.equal(existsSync(lockPath), true);
+          throw new Error("boom");
+        }),
+      /boom/,
+    );
+    assert.equal(existsSync(lockPath), false);
+
+    // Stale lock (dead PID) is cleared; live PID throws
+    mkdirSync(join(dir, "review"), { recursive: true });
+    const exited = spawnSync(process.execPath, ["-e", ""], { encoding: "utf8", timeout: 10_000 });
+    writeFileSync(lockPath, `${exited.pid}\n`, "utf8");
+    assert.equal(addDraft(dir, SAMPLE_DRAFT).id, 1);
+    assert.equal(existsSync(lockPath), false);
+
+    writeFileSync(lockPath, `${process.pid}\n`, "utf8");
+    assert.throws(
+      () => addDraft(dir, SAMPLE_DRAFT),
+      /another process is writing review\/drafts\.json; if none is, delete review\/drafts\.lock/,
+    );
+  } finally {
+    rmSync(lockPath, { force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("two concurrent draft writers lose neither draft", TEST_TIMEOUT, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "drafts-race-"));
+  const children: ReturnType<typeof spawn>[] = [];
+  try {
+    const sampleJson = JSON.stringify(SAMPLE_DRAFT);
+    const script = [
+      `import { addDraft } from ${JSON.stringify(DRAFTS_MOD_URL)};`,
+      `addDraft(process.argv[1], ${sampleJson});`,
+    ].join("\n");
+
+    const runOne = () =>
+      new Promise<void>((res, rej) => {
+        const child = spawn(process.execPath, ["--input-type=module", "-e", script, dir], {
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        children.push(child);
+        let stderr = "";
+        child.stderr.on("data", (chunk) => {
+          stderr += String(chunk);
+        });
+        child.on("error", rej);
+        child.on("close", (code) => {
+          if (code === 0) res();
+          else rej(new Error(`child exited ${code}: ${stderr}`));
+        });
+      });
+
+    await Promise.all(Array.from({ length: 6 }, () => runOne()));
+    const drafts = loadDrafts(dir);
+    assert.equal(drafts.length, 6);
+    assert.deepEqual(
+      drafts.map((x) => x.id).sort((a, b) => a - b),
+      [1, 2, 3, 4, 5, 6],
+    );
+    assert.equal(existsSync(join(dir, "review", "drafts.lock")), false);
+  } finally {
+    for (const c of children) {
+      if (c.exitCode === null && c.signalCode === null) {
+        try {
+          c.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
+      }
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("damaged drafts.json throws and leaves the file unchanged", TEST_TIMEOUT, () => {
+  const dir = mkdtempSync(join(tmpdir(), "drafts-bad-"));
+  try {
+    const draftsPath = join(dir, "review", "drafts.json");
+    mkdirSync(join(dir, "review"), { recursive: true });
+    writeFileSync(draftsPath, "not json", "utf8");
+    assert.throws(() => addDraft(dir, SAMPLE_DRAFT), /review\/drafts\.json is damaged/);
+    assert.equal(readFileSync(draftsPath, "utf8"), "not json");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("request filters, idempotent transitions, atomic submit, and note reopen/giveBack", TEST_TIMEOUT, () => {
+  const dir = mkdtempSync(join(tmpdir(), "req-edges-"));
+  try {
+    const fake = makeFakeHistory(10);
+    // Missing drafts.json loads empty without creating files
+    assert.deepEqual(loadDrafts(dir), []);
+    assert.equal(existsSync(join(dir, "review", "drafts.json")), false);
+
+    // "@" line with null item/cue/anchor/point and empty text
+    const atDraft = addDraft(dir, {
+      ...SAMPLE_DRAFT,
+      item: null,
+      cue: null,
+      anchor: null,
+      point: null,
+      text: "",
+    });
+    const note = addNote(dir, SAMPLE_NOTE);
+
+    // Atomic submit: invalid second id throws and leaves d1 in draft stage
+    assert.throws(() => submit(dir, ["d1", "d99"]), /no request d99/);
+    assert.equal(loadDrafts(dir)[0].stage, "draft");
+
+    // Empty ids list submits nothing
+    assert.deepEqual(submit(dir, []), []);
+    assert.equal(loadDrafts(dir)[0].stage, "draft");
+
+    // Idempotent submit on specific id
+    assert.equal(submit(dir, [`d${atDraft.id}`])[0].stage, "submitted");
+    assert.equal(submit(dir, [`d${atDraft.id}`])[0].stage, "submitted");
+
+    // Idempotent withdraw
+    assert.equal(withdraw(dir, `n${note.id}`).stage, "draft");
+
+    // Submit note, take it, giveBack, re-take, close, reopen
+    submit(dir, [`n${note.id}`]);
+    takeNext(dir, fake.history, "agent-a"); // takes d1
+    const takenNote = takeNext(dir, fake.history, "agent-b"); // takes n1
+    assert.ok(!("none" in takenNote));
+    assert.equal(takenNote.id, `n${note.id}`);
+
+    // giveBack on note (and idempotent repeat)
+    assert.equal(giveBack(dir, `n${note.id}`).stage, "submitted");
+    assert.equal(giveBack(dir, `n${note.id}`).stage, "submitted");
+
+    // Close d1 -> should not appear in stage: "taken" filter once done
+    close(dir, fake.history, `d${atDraft.id}`, "agent-a", "handled");
+    assert.equal(listRequests(dir, { stage: "taken" }).length, 0);
+    assert.equal(listRequests(dir, { status: "done" }).length, 1);
+    assert.equal(listRequests(dir, { status: "open" }).length, 1);
+    assert.equal(listRequests(dir, { stage: ["draft", "submitted"] }).length, 1);
+
+    // Take and close note, then reopen it
+    const takenNote2 = takeNext(dir, fake.history, "agent-b");
+    assert.ok(!("none" in takenNote2));
+    assert.equal(takenNote2.id, `n${note.id}`);
+    close(dir, fake.history, `n${note.id}`, "agent-b", "fixed note");
+    const reopenedNote = reopen(dir, `n${note.id}`);
+    assert.equal(reopenedNote.status, "open");
+    assert.equal(reopenedNote.stage, "draft");
+    assert.equal(reopenedNote.reply, null);
+
+    // Invalid ids throw clearly
+    assert.throws(() => withdraw(dir, "x1"), /invalid request id/);
+    assert.throws(() => giveBack(dir, "d0"), /invalid request id/);
+    assert.throws(() => close(dir, fake.history, `n${note.id}`, "agent-b", "too early"), /not taken/i);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("close retries groupAsAgent when an earlier attempt threw, then stays idempotent", TEST_TIMEOUT, () => {
+  const dir = mkdtempSync(join(tmpdir(), "req-retry-group-"));
+  try {
+    for (const kind of ["draft", "note"] as const) {
+      let failuresLeft = 1;
+      const calls: GroupCall[] = [];
+      const flakyHistory: RequestHistory = {
+        lastStepId: () => (kind === "draft" ? 21 : 31),
+        groupAsAgent: (sinceStepId, requestId, label) => {
+          calls.push({ sinceStepId, requestId, label });
+          if (failuresLeft > 0) {
+            failuresLeft -= 1;
+            throw new Error("grouping conflict");
+          }
+        },
+      };
+
+      const id = kind === "draft" ? `d${addDraft(dir, SAMPLE_DRAFT).id}` : `n${addNote(dir, SAMPLE_NOTE).id}`;
+      submit(dir, [id]);
+      const taken = takeNext(dir, flakyHistory, `agent-${kind}`);
+      assert.ok(!("none" in taken));
+      assert.equal(taken.id, id);
+
+      // First close saves done + reply, then groupAsAgent throws
+      assert.throws(() => close(dir, flakyHistory, id, `agent-${kind}`, "fitted piece"), /grouping conflict/);
+      assert.equal(calls.length, 1);
+
+      // Retry with the same reply retries groupAsAgent with the kept takenAt and succeeds
+      const retried = close(dir, flakyHistory, id, `agent-${kind}`, "fitted piece");
+      assert.equal(retried.status, "done");
+      assert.equal(retried.reply, "fitted piece");
+      assert.deepEqual(calls, [
+        { sinceStepId: kind === "draft" ? 21 : 31, requestId: id, label: `agent: request ${id}, fitted piece` },
+        { sinceStepId: kind === "draft" ? 21 : 31, requestId: id, label: `agent: request ${id}, fitted piece` },
+      ]);
+
+      // A third idempotent call after grouping succeeded does NOT re-call groupAsAgent
+      const third = close(dir, flakyHistory, id, `agent-${kind}`, "fitted piece");
+      assert.equal(third.status, "done");
+      assert.equal(calls.length, 2);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("close with real History retries after conflict, survives restart, and undo reopens draft", TEST_TIMEOUT, () => {
+  const dir = mkdtempSync(join(tmpdir(), "req-real-history-"));
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    const blockingPath = join(dir, "src", "blocking.ts");
+    writeFileSync(blockingPath, "// original\n", "utf8");
+
+    let history = openHistory(dir);
+    addDraft(dir, SAMPLE_DRAFT);
+    submit(dir);
+    history.record(["review/drafts.json"], "window", "you: submit draft");
+
+    const taken = takeNext(dir, history, "agent-1");
+    assert.ok(!("none" in taken));
+    assert.equal(taken.id, "d1");
+    history.record(["review/drafts.json"], "outside", "file changed outside the window");
+
+    // Agent edits blocking.ts, then a conflicting window edit touches blocking.ts
+    writeFileSync(blockingPath, "// agent edit\n", "utf8");
+    history.record(["src/blocking.ts"], "outside", "file changed outside the window");
+    writeFileSync(blockingPath, "// window conflict\n", "utf8");
+    history.record(["src/blocking.ts"], "window", "you: conflicting edit");
+
+    // First close hits HistoryConflictError inside groupAsAgent while draft is already marked done on disk
+    assert.throws(() => close(dir, history, "d1", "agent-1", "dissolve added"), HistoryConflictError);
+    assert.equal(loadDrafts(dir)[0].status, "done");
+
+    // Retrying close while the conflict persists (even after restart) must NOT silently succeed
+    history = openHistory(dir);
+    assert.throws(() => close(dir, history, "d1", "agent-1", "dissolve added"), HistoryConflictError);
+
+    // Undo back past the conflicting window edit, then retry close on a restarted history
+    while (history.list().some((s) => s.label === "you: conflicting edit")) {
+      history.undo();
+    }
+    history = openHistory(dir);
+    const closed = close(dir, history, "d1", "agent-1", "dissolve added");
+    assert.equal(closed.status, "done");
+    const topStep = history.list(1)[0];
+    assert.equal(topStep.who, "agent");
+    assert.equal(topStep.requestId, "d1");
+    assert.equal(topStep.label, "agent: request d1, dissolve added");
+
+    // Restarting history and repeating close with the same reply is a no-op (no duplicate step)
+    const countBefore = history.list().length;
+    history = openHistory(dir);
+    close(dir, history, "d1", "agent-1", "dissolve added");
+    assert.equal(history.list().length, countBefore);
+
+    // Undo restores blocking.ts and reopens d1 to draft/open
+    history.onUndoAgent((requestId) => reopen(dir, requestId));
+    history.undo();
+    assert.equal(readFileSync(blockingPath, "utf8"), "// original\n");
+    const draft = loadDrafts(dir).find((d) => d.id === 1)!;
+    assert.equal(draft.status, "open");
+    assert.equal(draft.stage, "draft");
+    assert.equal(draft.reply, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -7,6 +7,8 @@ import { PATTERN_DEFAULTS, PATTERN_SHOWCASE } from "../../core/src/morphlab/defa
 import type { PatternMode } from "../../core/src/morphlab/modes.ts";
 import { readSchema, type Field, type Group } from "./librarySchema.mts";
 
+export { cueFromExample } from "./cueFromExample.ts";
+
 export const libraryDir = resolve(import.meta.dirname, "../library");
 type Copy = {
   id: string; group: Group; name: string; description: string; example: string;

@@ -5,7 +5,8 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import ts from "typescript";
 import type { FilmDoc, TimelineRow } from "../src/film-types.ts";
-import { libraryForFilm, readCatalog, readCatalogCopy, type Library } from "../src/library.mts";
+import { cueFromExample, libraryForFilm, readCatalog, readCatalogCopy, type Library } from "../src/library.mts";
+import { cueFromExample as cueFromExamplePure } from "../src/cueFromExample.ts";
 import { readSchema } from "../src/librarySchema.mts";
 import { filterEntry } from "../src/page/libraryFilter.ts";
 import { MASK_FAMILY, MASK_LABEL, PATTERN_FAMILY, PATTERN_LABEL } from "../../core/src/morphlab/modes.ts";
@@ -263,4 +264,45 @@ test("localhost serves the library for an exported starter film and only serves 
     const head = await get("/library/thumbs/snow.jpg", { method: "HEAD" });
     assert.equal(head.status, 200);
     assert.equal(await head.text(), "");
+});
+
+test("cueFromExample parses dissolve, every Effects catalog entry, and edge cases", { timeout: 20_000 }, () => {
+  assert.equal(cueFromExample, cueFromExamplePure);
+  const copy = readCatalogCopy();
+  const effects = copy.entries.filter(e => e.group === "Effects");
+  assert.equal(effects.length, 8);
+
+  const dissolve = effects.find(e => e.id === "dissolve")!;
+  assert.deepEqual(cueFromExample(dissolve.example), {
+    kind: "dissolve",
+    at: 2,
+    from: [2, 0, 3],
+    speed: 4,
+    reach: 12,
+    back: 7,
+  });
+
+  for (const entry of effects) {
+    const cue = cueFromExample(entry.example);
+    assert.equal(cue.kind, entry.id, `expected kind === ${entry.id}`);
+  }
+
+  // Negatives, decimals, booleans, null, nested objects, arrays, trailing commas, comments
+  assert.deepEqual(
+    cueFromExample(`// comment with { fake: 1 }\n/* block { fake: 2 } */\n{ a: -3.5, b: true, c: null, d: [1, -2.25,], e: { x: "hi\\n", }, },`),
+    { a: -3.5, b: true, c: null, d: [1, -2.25], e: { x: "hi\n" } },
+  );
+
+  // Example with no object literal returns an empty object
+  assert.deepEqual(cueFromExample('// Replace MOVE\nexport const MOVE: Move = "walk";'), {});
+  assert.deepEqual(cueFromExample(""), {});
+
+  // Non-literal values inside an object literal are refused
+  assert.throws(() => cueFromExample('{ kind: "dissolve", speed: someVar }'), /literal/i);
+  assert.throws(() => cueFromExample('{ kind: "dissolve", speed: fn() }'), /literal/i);
+  assert.throws(() => cueFromExample('{ kind: "dissolve"'), /unclosed/i);
+
+  // Strings before the object literal containing braces are skipped; empty object parses
+  assert.deepEqual(cueFromExample('const s = "ignore {this}"; const x = {};'), {});
+  assert.deepEqual(cueFromExample(`{ 'quoted-key': 'val}', n: 1.5e-2 }`), { "quoted-key": "val}", n: 0.015 });
 });
