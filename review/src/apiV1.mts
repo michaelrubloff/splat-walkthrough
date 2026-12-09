@@ -1,8 +1,9 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { applyEdit, EditConflictError, EditRefusedError, fileVersion } from "./filmEdit.mts";
-import type { EditOp, FilmFile } from "./filmEdit-types.ts";
+import type { EditOp, EntryRef, FilmFile } from "./filmEdit-types.ts";
 import type { FilmDoc } from "./film-types.ts";
-import { runDraftCheck } from "./watch.mts";
+import { NO_PAGE, type AgentLink, type StillResult } from "./agentLink.mts";
+import { runDraftCheck, type ChangeEvent } from "./watch.mts";
 import { addDraft, checkDraftPatch, checkNewDraft, loadDrafts, mutateDrafts, updateDraft } from "./drafts.mts";
 import { HistoryConflictError, outsideLabel, type History } from "./history.mts";
 import {
@@ -20,6 +21,7 @@ import type { WindowState } from "./stateFile.mts";
 
 const filmFiles: FilmFile[] = ["src/blocking.ts", "src/gfxItems.ts", "src/scene.json"];
 const MAX_V1_BYTES = 64 * 1024;
+const MAX_STILL_BYTES = 4 * 1024 * 1024;
 
 export type ApiV1Deps = {
   root: string;
@@ -30,9 +32,59 @@ export type ApiV1Deps = {
   sendJson: (res: ServerResponse, status: number, value: unknown) => void;
   readBody: (req: IncomingMessage, maxBytes: number) => Promise<{ ok: true; text: string } | { ok: false; status: number; error: string }>;
   oneLineError: (err: unknown) => string;
+  /** The agent link: check-ins and the stills the page owes. */
+  link: AgentLink;
+  /** Sends an event to every page listening on /api/events. */
+  emit: (event: ChangeEvent) => void;
+  /** How many pages (event streams) are listening now. */
+  pages: () => number;
 };
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** The JSON body of a small POST (an empty body is {}); sends the 400 itself and returns undefined when it is not an object. */
+async function readObject(
+  d: ApiV1Deps,
+  req: IncomingMessage,
+  res: ServerResponse,
+  maxBytes = MAX_V1_BYTES,
+): Promise<Record<string, unknown> | undefined> {
+  const raw = await d.readBody(req, maxBytes);
+  if (!raw.ok) return d.sendJson(res, raw.status, { error: raw.error }), undefined;
+  let parsed: unknown;
+  try {
+    parsed = raw.text.trim() ? JSON.parse(raw.text) : {};
+  } catch {
+    return d.sendJson(res, 400, { error: NOT_JSON }), undefined;
+  }
+  if (!isObject(parsed)) return d.sendJson(res, 400, { error: "Send a JSON object as the request body." }), undefined;
+  return parsed;
+}
+
+const LISTS = ["EFFECTS", "LOOKS", "LEANS", "PORTAL_KEYS"];
+const isIndex = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
+const HIGHLIGHT_HELP = 'highlight must be an entry such as {"list": "EFFECTS", "index": 0}, a graphic {"list": "GFX", "index": 0, "name": "<name>"} or {"draftId": 1}.';
+
+/** The block a seek highlights, or null when the value is not one. */
+function checkHighlight(v: unknown): EntryRef | { draftId: number } | null {
+  if (!isObject(v)) return null;
+  if ("draftId" in v) return Number.isInteger(v.draftId) && (v.draftId as number) > 0 ? { draftId: v.draftId as number } : null;
+  if (typeof v.list === "string" && LISTS.includes(v.list) && isIndex(v.index)) {
+    return { list: v.list as "EFFECTS", index: v.index };
+  }
+  if (v.list === "GFX" && isIndex(v.index) && typeof v.name === "string" && v.name) {
+    return { list: "GFX", index: v.index, name: v.name };
+  }
+  return null;
+}
+
+const STILL_ID = /^s[1-9]\d{0,8}$/;
+
+/** A still of the live preview at `t` (the playhead when null), asked of the page; a 503 line at once when none is open. */
+export async function grabStill(d: ApiV1Deps, t: number | null): Promise<StillResult> {
+  if (d.pages() === 0) return { ok: false, status: 503, error: NO_PAGE };
+  return d.link.askStill((id) => d.emit({ type: "still", id, t }));
+}
 
 /** The one-line reason a request body is not an edit, or null when it can be tried. */
 function badEdit(body: unknown): string | null {
@@ -214,6 +266,63 @@ export async function handleApiV1(
       return d.sendJson(res, 400, { error: "limit must be a whole number of 1 or more." }), true;
     }
     d.sendJson(res, 200, { steps: d.history().list(raw === null ? undefined : Number(raw)) });
+  } else if (route === "/agent" || route === "/agent/checkin") {
+    if (route === "/agent") {
+      if (only("GET")) d.sendJson(res, 200, d.link.status());
+      return true;
+    }
+    if (!only("POST")) return true;
+    const b = await readObject(d, req, res);
+    if (!b) return true;
+    const caller = b.caller;
+    if (typeof b.push !== "boolean" || (caller !== undefined && (typeof caller !== "string" || caller.trim() === ""))) {
+      return d.sendJson(res, 400, { error: 'Send {"push": true or false, "caller": "<your caller id>"}; leave caller out on the first check-in.' }), true;
+    }
+    const got = d.link.checkin(caller as string | undefined, b.push);
+    if (got.changed) d.emit({ type: "agent" });
+    d.sendJson(res, 200, { caller: got.caller });
+  } else if (route === "/seek") {
+    if (!only("POST")) return true;
+    const b = await readObject(d, req, res);
+    if (!b) return true;
+    if (typeof b.t !== "number" || !Number.isFinite(b.t) || b.t < 0) {
+      return d.sendJson(res, 400, { error: 't must be a time in seconds, 0 or more: {"t": 12.5}.' }), true;
+    }
+    let highlight: EntryRef | { draftId: number } | undefined;
+    if (b.highlight !== undefined) {
+      highlight = checkHighlight(b.highlight) ?? undefined;
+      if (!highlight) return d.sendJson(res, 400, { error: HIGHLIGHT_HELP }), true;
+    }
+    d.emit({ type: "seek", t: b.t, ...(highlight ? { highlight } : {}) });
+    d.sendJson(res, 200, { ok: true });
+  } else if (route === "/still") {
+    if (!only("POST")) return true;
+    const b = await readObject(d, req, res);
+    if (!b) return true;
+    if (b.t !== undefined && (typeof b.t !== "number" || !Number.isFinite(b.t) || b.t < 0)) {
+      return d.sendJson(res, 400, { error: 't must be a time in seconds, 0 or more, or left out for the playhead.' }), true;
+    }
+    const got = await grabStill(d, (b.t as number | undefined) ?? null);
+    if (got.ok) d.sendJson(res, 200, { jpeg: got.jpeg, t: got.t });
+    else d.sendJson(res, got.status, { error: got.error });
+  } else if (route.startsWith("/still/")) {
+    // The page's answer to a still the server asked for.
+    const id = route.slice("/still/".length);
+    if (!only("POST")) return true;
+    if (!STILL_ID.test(id)) return d.sendJson(res, 400, { error: "Still ids look like s3; the page gets one in the still event." }), true;
+    const b = await readObject(d, req, res, MAX_STILL_BYTES);
+    if (!b) return true;
+    let answer: { jpeg: string; t: number } | { error: string };
+    if (typeof b.error === "string" && b.error.trim() !== "") answer = { error: b.error };
+    else if (
+      typeof b.jpeg === "string" && b.jpeg.startsWith("/9j/") && /^[A-Za-z0-9+/]+={0,2}$/.test(b.jpeg) &&
+      typeof b.t === "number" && Number.isFinite(b.t)
+    ) answer = { jpeg: b.jpeg, t: b.t };
+    else return d.sendJson(res, 400, { error: 'Send {"jpeg": "<base64 JPEG>", "t": <seconds>} or {"error": "<why not>"}.' }), true;
+    const got = d.link.answerStill(id, answer);
+    if (got === "unknown") {
+      d.sendJson(res, 404, { error: `no still ${id} is waiting; it may have timed out. Ask for a new still.` });
+    } else d.sendJson(res, 200, { ok: true });
   } else if (/^\/(requests|drafts)(\/|$)/.test(route)) {
     await handleRequests(d, req, res, method, route, url);
   } else {
@@ -296,7 +405,13 @@ async function handleRequests(
         // and the user's own film edit is not swept into the agent's step.
         d.history().record(["src"], "outside", outsideLabel);
         const taken = takeNext(d.root, d.history(), b.caller);
-        return send(200, "none" in taken ? taken : await withContext(taken));
+        if ("none" in taken) return send(200, taken);
+        // The still shows the film at the request's time; a missing page or a slow one is the still's error, never the take's.
+        const [full, shot] = await Promise.all([withContext(taken), grabStill(d, taken.t)]);
+        return send(200, {
+          ...full,
+          still: shot.ok ? { jpeg: shot.jpeg, t: shot.t } : { error: shot.error },
+        });
       }
       if (!first || !REQUEST_ID.test(first)) return send(400, { error: ID_HELP });
       if (parts.length === 2) {

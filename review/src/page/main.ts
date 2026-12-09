@@ -8,6 +8,7 @@ import type { NewNote, Note } from "../notesFormat.ts";
 import { staleWarningLines } from "../renderFormat.ts";
 import type { RenderPanelState } from "../render-types.ts";
 import type { Request } from "../requests.mts";
+import type { EntryRef } from "../filmEdit-types.ts";
 import type { ChangeEvent } from "../watch.mts";
 import {
   checkScan,
@@ -23,8 +24,10 @@ import {
 } from "./api.ts";
 import {
   ApiV1Error,
+  answerStill,
   createDraft,
   deleteDraft,
+  fetchAgentStatus,
   fetchHistory,
   fetchRequests,
   giveBackRequest,
@@ -1693,6 +1696,91 @@ const agentBar: AgentBar = createAgentBar(elAgentBar, {
   },
 });
 
+/** The timeline block an agent's seek names, or null when this film has no such block (a draft block is built from its request). */
+const segmentFor = (ref: EntryRef | { draftId: number }): Segment | null => {
+  if ("draftId" in ref) {
+    const r = requests.find((x) => x.kind === "draft" && x.id === `d${ref.draftId}`);
+    return r ? { t0: r.t, t1: r.t, label: r.item?.name ?? "draft", draftId: ref.draftId } : null;
+  }
+  if (!film) return null;
+  for (const row of film.timeline.rows) {
+    if (row.kind !== "segments") continue;
+    for (const seg of row.segments) {
+      const r = seg.ref;
+      if (!r || r.list !== ref.list || !("index" in r) || !("index" in ref) || r.index !== ref.index) continue;
+      if (r.list === "GFX" && ref.list === "GFX" && r.name !== ref.name) continue;
+      return seg;
+    }
+  }
+  return null;
+};
+
+/** The agent asked the window to jump: move the playhead and highlight the block it named. */
+const applySeekEvent = async (ev: Extract<ChangeEvent, { type: "seek" }>): Promise<void> => {
+  if (!state.ready || !film) return;
+  const fps = film.timeline.fps > 0 ? film.timeline.fps : 30;
+  if (state.playing) await pausePlayback();
+  await seekTo(Math.round(ev.t * fps));
+  const seg = ev.highlight ? segmentFor(ev.highlight) : null;
+  timeline.setSelected(seg);
+  dropView.selectDraft(seg && seg.draftId !== undefined && seg.draftId >= 0 ? seg.draftId : null);
+  dropView.updateMarkers(switches?.film ?? film, state.frame, currentSize());
+  if (ev.highlight && !seg) agentBar.setStatus("The agent pointed at a block this film does not have.", "note");
+};
+
+/** The agent asked for a still: draw the frame at `t` (the playhead when null) and send the live canvas back as a JPEG. */
+const answerStillEvent = async (ev: Extract<ChangeEvent, { type: "still" }>): Promise<void> => {
+  const reply = async (answer: { jpeg: string; t: number } | { error: string }): Promise<void> => {
+    try {
+      await answerStill(ev.id, answer);
+    } catch (err) {
+      // 404: the server gave up on this still already. Anything else is told to the server so the agent hears why.
+      if (err instanceof ApiV1Error && err.status === 404) return;
+      if ("error" in answer) return;
+      try {
+        await answerStill(ev.id, { error: `the still could not be sent: ${oneLineError(err)}` });
+      } catch {
+        // the server cannot be reached; it will time the still out
+      }
+    }
+  };
+  try {
+    if (!state.ready || !film || !view || fatalError !== null) throw new Error("the preview is not ready yet; wait for it to load");
+    const fps = film.timeline.fps > 0 ? film.timeline.fps : 30;
+    const before = state.frame;
+    const maxFrame = Math.max(0, film.track.frames.length - 1);
+    const frame = ev.t === null ? before : Math.max(0, Math.min(maxFrame, Math.round(ev.t * fps)));
+    if (frame !== before) {
+      if (state.playing) await pausePlayback();
+      await seekTo(frame);
+    }
+    if (pendingExact) {
+      await new Promise<void>((resolve, reject) => {
+        pendingExact!.resolvers.push(resolve);
+        pendingExact!.rejectors.push(reject);
+      });
+    }
+    const url = await view.canvasJpeg();
+    const comma = url.indexOf(",");
+    if (!url.startsWith("data:image/jpeg") || comma < 0) throw new Error("the preview could not make a JPEG");
+    const at = playheadTime(state.frame);
+    await reply({ jpeg: url.slice(comma + 1), t: at });
+    // the page goes back to where the user had it
+    if (frame !== before && state.ready) await seekTo(before);
+  } catch (err) {
+    await reply({ error: oneLineError(err) });
+  }
+};
+
+let agentPollTimer: number | null = null;
+const refreshAgentStatus = async (): Promise<void> => {
+  try {
+    agentBar.setConnection(await fetchAgentStatus());
+  } catch {
+    // keep the line as it is when the server cannot be reached
+  }
+};
+
 const handleLibraryDrop = async (_row: string, t: number, data: LibraryDragData): Promise<void> => {
   if (!state.ready || !film || !view || !player) return;
   const entries = library.getEntries().length > 0 ? library.getEntries() : await library.loadEntries();
@@ -2226,6 +2314,7 @@ const handleReconnectState = async (): Promise<void> => {
     refreshNotesFromServer();
     void refreshRequestsFromServer();
     void refreshHistoryFromServer();
+    void refreshAgentStatus();
     if (!await currentFilmEvent(s) || reloading) return;
     if (s.error) {
       showWatchError(s.error);
@@ -2250,7 +2339,7 @@ const handleReconnectState = async (): Promise<void> => {
 const connectEvents = (): void => {
   if (eventSourceStarted || typeof EventSource === "undefined") return;
   eventSourceStarted = true;
-  const es = new EventSource("api/events");
+  const es = new EventSource("api/events?page=1");
   let everOpened = false;
   let wasDisconnected = false;
 
@@ -2296,6 +2385,12 @@ const connectEvents = (): void => {
       void refreshRequestsFromServer();
     } else if (parsed.type === "history") {
       void refreshHistoryFromServer();
+    } else if (parsed.type === "agent") {
+      void refreshAgentStatus();
+    } else if (parsed.type === "seek") {
+      void applySeekEvent(parsed).catch((err) => showError(err));
+    } else if (parsed.type === "still") {
+      void answerStillEvent(parsed);
     } else if (parsed.type === "render") {
       renderView.applyServerState(parsed.state);
     }
@@ -2540,7 +2635,11 @@ const init = async (): Promise<void> => {
   } catch {
     syncNotes([]);
   }
-  await Promise.all([refreshRequestsFromServer(), refreshHistoryFromServer()]);
+  await Promise.all([refreshRequestsFromServer(), refreshHistoryFromServer(), refreshAgentStatus()]);
+  if (agentPollTimer === null) {
+    // a check-in that stopped arriving, and a request left waiting, only show when this runs again
+    agentPollTimer = window.setInterval(() => void refreshAgentStatus(), 5000);
+  }
   void library.loadEntries().catch(() => {});
   renderFlagsStrip();
   fitStage();

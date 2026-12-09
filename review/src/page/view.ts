@@ -67,6 +67,8 @@ export type View = {
   isBusy?: () => boolean;
   idle?: () => Promise<void>;
   canvasPng: () => Promise<string>;
+  /** The canvas as a JPEG data URL (for stills sent to the agent). */
+  canvasJpeg: (maxSide?: number) => Promise<string>;
   bench: (frames: number[], mode: Mode) => Promise<BenchResult>;
   canvasThumbJpeg: (targetWidth?: number) => Promise<string>;
   sortsPerSecond: () => number;
@@ -121,6 +123,15 @@ const makeThumbJpeg = (
   }
   ctx.drawImage(src, 0, 0, thumbW, thumbH);
   return tmp.toDataURL("image/jpeg", 0.85);
+};
+
+/** The canvas as a JPEG whose long side is at most `maxSide` px (never enlarged). */
+const makeCappedJpeg = (src: HTMLCanvasElement, fallbackW: number, fallbackH: number, maxSide: number): string => {
+  const srcW = src.width || fallbackW;
+  const srcH = src.height || fallbackH;
+  const long = Math.max(srcW, srcH);
+  if (long <= maxSide) return src.toDataURL("image/jpeg", 0.85);
+  return makeThumbJpeg(src, fallbackW, fallbackH, (srcW * maxSide) / long);
 };
 
 const createRadixView = async (
@@ -291,6 +302,9 @@ const createRadixView = async (
       enqueueOp(async () => {
         return engine.renderer.domElement.toDataURL("image/png");
       }),
+
+    canvasJpeg: (maxSide = 1600): Promise<string> =>
+      enqueueOp(async () => makeCappedJpeg(engine.renderer.domElement, width, height, maxSide)),
 
     bench: (frames: number[], mode: Mode): Promise<BenchResult> =>
       enqueueOp(async () => {
@@ -533,6 +547,9 @@ const createSparkView = async (
 
     canvasPng: (): Promise<string> =>
       enqueue(async () => engine.renderer.domElement.toDataURL("image/png")),
+
+    canvasJpeg: (maxSide = 1600): Promise<string> =>
+      enqueue(async () => makeCappedJpeg(engine.renderer.domElement, width, height, maxSide)),
 
     bench: (frames: number[], mode: Mode): Promise<BenchResult> =>
       enqueue(async () => {

@@ -41,6 +41,16 @@ const postJson = <T>(path: string, body: unknown, fallback: string): Promise<T> 
     fallback,
   );
 
+export type AgentStatus = { connected: boolean; push: boolean };
+
+export const fetchAgentStatus = (): Promise<AgentStatus> =>
+  v1Json<AgentStatus>("api/v1/agent", { cache: "no-store" }, "Could not read the agent connection");
+
+/** Answers a still the server asked for: the JPEG (base64, no data-URL prefix) at `t` seconds, or why there is none. */
+export const answerStill = async (id: string, answer: { jpeg: string; t: number } | { error: string }): Promise<void> => {
+  await postJson<{ ok: true }>(`api/v1/still/${encodeURIComponent(id)}`, answer, "Could not send the still");
+};
+
 export const fetchRequests = async (stage?: Stage): Promise<Request[]> => {
   const qs = stage ? `?stage=${encodeURIComponent(stage)}` : "";
   const data = await v1Json<{ requests: Request[] }>(

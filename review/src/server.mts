@@ -1,3 +1,4 @@
+import { createAgentLink, type AgentLinkOptions } from "./agentLink.mts";
 import { handleApiV1 } from "./apiV1.mts";
 import { loadDrafts } from "./drafts.mts";
 import { listRequests, reopen } from "./requests.mts";
@@ -51,6 +52,8 @@ export type ServerOptions = {
   exportCommand?: (projectDir: string) => ExportCommandSpec;
   renderDeps?: RenderRunnerDeps;
   pageBuild?: PageBuild;
+  /** Clock and timeouts of the agent link (tests make them fast). */
+  agentLink?: AgentLinkOptions;
 };
 
 const pageDir = resolve(import.meta.dirname, "page");
@@ -425,6 +428,9 @@ export const startServer = async (
   let boundPort = 0;
   let closed = false;
   const sseClients = new Set<ServerResponse>();
+  /** The event streams opened by a page (`/api/events?page=1`); other listeners, such as the MCP server, are not a page. */
+  const pageClients = new Set<ServerResponse>();
+  const agentLink = createAgentLink(o.agentLink);
 
   const broadcastEvent = (event: ChangeEvent): void => {
     const payload = `data: ${JSON.stringify(event)}\n\n`;
@@ -502,6 +508,9 @@ export const startServer = async (
           sendJson,
           readBody,
           oneLineError,
+          link: agentLink,
+          emit: broadcastEvent,
+          pages: () => pageClients.size,
         },
         req,
         res,
@@ -617,8 +626,10 @@ export const startServer = async (
       });
       res.write(": ok\n\n");
       sseClients.add(res);
+      if (new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("page") === "1") pageClients.add(res);
       const cleanup = (): void => {
         sseClients.delete(res);
+        pageClients.delete(res);
       };
       req.on("close", cleanup);
       res.on("close", cleanup);
@@ -1113,6 +1124,7 @@ export const startServer = async (
     clearInterval(keepaliveTimer);
     removeState(root, { pid: windowState.pid, port: windowState.port });
     watcher.close();
+    agentLink.close();
     await renderRunner.close();
     for (const client of Array.from(sseClients)) {
       try {
@@ -1122,6 +1134,7 @@ export const startServer = async (
       }
     }
     sseClients.clear();
+    pageClients.clear();
     server.closeAllConnections();
     await new Promise<void>((res) => server.close(() => res()));
     if (activeRebuild) {
