@@ -62,3 +62,44 @@ items renders exactly as it always did, in every engine (`[gfx-idle]`).
 - **What it does not do yet:** films of several places; sound for the items; autofocus on an item (focus reads the
   capture as it is). The metering pass sees the items: after adding a large bright one, run the exposure step again.
   Untested in `playcanvas`: see-through or glowing parts.
+
+## Place sheet
+
+`src/place.json` holds what the place looks like, so graphics and pieces placed in the scan can match its colors, light
+and character. It has two parts: `measured` (from the scan itself) and the descriptive fields (`name`, `location`,
+`era`, `setting`, `materials`, `mood`, from a side agent looking at scouting stills).
+
+- **Measured part:** run `python -I tools/placesheet.py [--place <name|index>]` from the project folder. It reads the
+  opaque splats and writes `measured` into `src/place.json` (`palette` of six `#rrggbb` colors most common first,
+  `brightness` 0..1, gray-world `kelvin` rounded to 100, and `keyLight` as a unit `[x, y, z]` vector rounded to 0.01 or
+  `null` when up-facing and side-facing splats do not differ clearly in brightness), keeping every other field. If
+  `src/place.json` is missing, it creates `{ "name": "", "measured": { ... } }`.
+- **Survey stills:** `src/generated/survey.json` holds the survey camera views written by `tools/mkviews.py` (for
+  example `python -I tools/mkviews.py uvpano <U,V>` for 8 views), not image files. Produce the stills before launching
+  the side agent:
+  - Remotion: `npx remotion render Survey tools/out/sv --sequence` writes one image per view of
+    `src/generated/survey.json` into `tools/out/sv/` (in view order). Skip this if `tools/out/sv/` already holds the
+    rendered stills for the current `src/generated/survey.json`.
+  - HyperFrames / PlayCanvas (no `Survey` composition yet): render six to eight stills spread across the space into
+    `tools/out/sv/` with `python -I tools/hf_render.py --out tools/out/sv/f<frame> --frames <frame>-<frame> --png` or
+    `python -I tools/pc_render.py --out tools/out/sv/f<frame> --frames <frame>-<frame> --png`.
+  Pick six to eight image files from `tools/out/sv/` that cover the views in `src/generated/survey.json` and pass their
+  paths, the place's name (if known), and `README.md` ("Scene notes") to a side agent.
+- **Descriptive part (side agent's brief, copy verbatim):**
+
+  > Look at the six to eight rendered survey stills in `tools/out/sv/` (corresponding to the views listed in `src/generated/survey.json`), plus the place's name (if given) and the user's notes in `README.md` under "Scene notes".
+  > Return ONLY a JSON object with these fields:
+  > - `name` (string: the place's name if given in the prompt or "Scene notes", otherwise `""`)
+  > - `location` (string: city, region or general location only if stated in the notes; omit if unknown)
+  > - `era` (string: architectural or stylistic era visible in the place, e.g. `"1930s"`, `"contemporary"`)
+  > - `setting` (string: kind of place, e.g. `"indoor gallery"`, `"covered street arcade"`, `"courtyard"`)
+  > - `materials` (array of up to six short strings naming the dominant visible materials)
+  > - `mood` (one-line string describing the light and atmosphere)
+  >
+  > Rules:
+  > - Never name a business, person, or brand from how it looks (`[gfx-facts]`): use only names explicitly given by the user or in "Scene notes".
+  > - Do not include `measured` (the Python tool writes that field).
+  > - Keep the survey stills in your own context; return ONLY the JSON object, with no prose around it.
+
+- **Merge:** write the returned JSON fields into `src/place.json`, keeping `measured` intact (either run
+  `tools/placesheet.py` after merging, or merge into the file `tools/placesheet.py` already wrote).
