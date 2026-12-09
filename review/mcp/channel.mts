@@ -39,7 +39,11 @@ export function watchSubmissions(
     } catch {
       return; // window gone or busy: the next event or reconnect lists again
     }
-    const ids = (listed.requests ?? []).map((r) => r.id).filter((id): id is string => typeof id === "string" && !pushed.has(id));
+    const submitted = (listed.requests ?? []).map((r) => r.id).filter((id): id is string => typeof id === "string");
+    // An id that left `submitted` (withdrawn, taken) is forgotten: submitting it again is a new event.
+    const now = new Set(submitted);
+    for (const id of pushed) if (!now.has(id)) pushed.delete(id);
+    const ids = submitted.filter((id) => !pushed.has(id));
     if (ids.length === 0) return;
     try {
       await onNew(ids);
@@ -77,7 +81,10 @@ export function watchSubmissions(
   /** Reads one connection until it ends; true when it was up. */
   const listen = async (port: number): Promise<boolean> => {
     const res = await fetch(`http://127.0.0.1:${port}/api/events`, { signal: stop.signal, headers: { accept: "text/event-stream" } });
-    if (!res.ok || !res.body) return false;
+    if (!res.ok || !res.body) {
+      void res.body?.cancel().catch(() => {});
+      return false;
+    }
     // Connected: list now (covers requests submitted while the stream was down), then on every `requests` event.
     void requestSync();
     const reader = res.body.getReader();

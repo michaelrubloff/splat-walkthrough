@@ -136,3 +136,19 @@ test("without --channel the capability is absent", T, async (t) => {
   });
   assert.equal(client.getServerCapabilities()?.experimental?.["claude/channel"], undefined);
 });
+
+test("a withdrawn and resubmitted request is pushed again; a reconnect while it stays submitted is not", T, async (t) => {
+  const r = await rig(t, { channel: true });
+  await post(r.win().url, "/api/v1/drafts", aDraft("one"));
+  await post(r.win().url, "/api/v1/requests/submit", {});
+  await waitFor("first push", () => r.pushes.length === 1);
+  await post(r.win().url, "/api/v1/requests/d1/withdraw", {});
+  await pause(500);
+  await post(r.win().url, "/api/v1/requests/submit", {});
+  await waitFor("second push", () => r.pushes.length === 2);
+  assert.equal(r.pushes[1]!.meta.request_ids, "d1");
+  await r.win().close();
+  await r.restart();
+  await pause(1500);
+  assert.equal(r.pushes.length, 2, "still submitted across the reconnect: skipped");
+});
