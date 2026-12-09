@@ -10,6 +10,7 @@ import {
 } from "@project/phone.ts";
 import { GFX } from "@project/gfxItems.ts";
 import { needsFit } from "@project/gfxDesign.ts";
+import { cappedSize, thumbSize } from "./stillSize.ts";
 import { buildGfx, type Gfx } from "@project/gfx.ts";
 import { resolveGfx } from "@project/gfxResolve.ts";
 import type { Background, FilmDoc, Vec3 } from "../film-types.ts";
@@ -104,35 +105,39 @@ const yieldToPaint = (): Promise<void> =>
     window.setTimeout(finish, 50);
   });
 
+/**
+ * The source canvas as a picture the 2D canvas can draw. A WebGPU canvas drawn straight into a 2D canvas comes out
+ * black, so read it with toDataURL and decode that (this also works for WebGL canvases).
+ */
+const readCanvasImage = async (src: HTMLCanvasElement): Promise<HTMLImageElement> => {
+  const img = new Image();
+  img.src = src.toDataURL("image/png");
+  await img.decode();
+  return img;
+};
+
+/** The canvas as a JPEG data URL drawn at `size` (via a decoded copy, see readCanvasImage). */
+const jpegAt = async (src: HTMLCanvasElement, size: [number, number]): Promise<string> => {
+  const img = await readCanvasImage(src);
+  const tmp = document.createElement("canvas");
+  tmp.width = size[0];
+  tmp.height = size[1];
+  const ctx = tmp.getContext("2d");
+  if (!ctx) return src.toDataURL("image/jpeg", 0.85);
+  ctx.drawImage(img, 0, 0, size[0], size[1]);
+  return tmp.toDataURL("image/jpeg", 0.85);
+};
+
 const makeThumbJpeg = (
   src: HTMLCanvasElement,
   fallbackW: number,
   fallbackH: number,
   targetWidth: number,
-): string => {
-  const srcW = src.width || fallbackW;
-  const srcH = src.height || fallbackH;
-  const thumbW = Math.max(1, Math.round(targetWidth));
-  const thumbH = Math.max(1, Math.round((srcH * thumbW) / Math.max(1, srcW)));
-  const tmp = document.createElement("canvas");
-  tmp.width = thumbW;
-  tmp.height = thumbH;
-  const ctx = tmp.getContext("2d");
-  if (!ctx) {
-    return src.toDataURL("image/jpeg", 0.85);
-  }
-  ctx.drawImage(src, 0, 0, thumbW, thumbH);
-  return tmp.toDataURL("image/jpeg", 0.85);
-};
+): Promise<string> => jpegAt(src, thumbSize(src.width || fallbackW, src.height || fallbackH, targetWidth));
 
 /** The canvas as a JPEG whose long side is at most `maxSide` px (never enlarged). */
-const makeCappedJpeg = (src: HTMLCanvasElement, fallbackW: number, fallbackH: number, maxSide: number): string => {
-  const srcW = src.width || fallbackW;
-  const srcH = src.height || fallbackH;
-  const long = Math.max(srcW, srcH);
-  if (long <= maxSide) return src.toDataURL("image/jpeg", 0.85);
-  return makeThumbJpeg(src, fallbackW, fallbackH, (srcW * maxSide) / long);
-};
+const makeCappedJpeg = (src: HTMLCanvasElement, fallbackW: number, fallbackH: number, maxSide: number): Promise<string> =>
+  jpegAt(src, cappedSize(src.width || fallbackW, src.height || fallbackH, maxSide));
 
 const createRadixView = async (
   host: HTMLElement,
