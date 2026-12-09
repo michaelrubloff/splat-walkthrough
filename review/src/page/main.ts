@@ -2,10 +2,12 @@ import type { Shape } from "../../../core/src/shape.ts";
 import { previewFilm, windowSizePx, type WindowSize } from "./previewShape.ts";
 import { createSwitches, filmEventIsCurrent } from "./switches.ts";
 import type { Mode } from "@project/phone.ts";
-import type { Background, FilmDoc, Stale } from "../film-types.ts";
+import type { Background, FilmDoc, Segment, Stale } from "../film-types.ts";
+import type { HistoryStep } from "../history.mts";
 import type { NewNote, Note } from "../notesFormat.ts";
 import { staleWarningLines } from "../renderFormat.ts";
 import type { RenderPanelState } from "../render-types.ts";
+import type { Request } from "../requests.mts";
 import type { ChangeEvent } from "../watch.mts";
 import {
   checkScan,
@@ -20,6 +22,18 @@ import {
   saveShape,
 } from "./api.ts";
 import {
+  ApiV1Error,
+  createDraft,
+  deleteDraft,
+  fetchHistory,
+  fetchRequests,
+  giveBackRequest,
+  submitRequests,
+  undoStep,
+  withdrawRequest,
+} from "./apiV1.ts";
+import { createAgentBar, type AgentBar } from "./agentBar.ts";
+import {
   createBackgroundView,
   FLAT_ONLY_REASON,
   NO_BACKGROUND_LINE_REASON,
@@ -28,11 +42,26 @@ import {
   type LookMode,
 } from "./backgroundView.ts";
 import { cloneBackground, literalOf, parseBackground, sameBackground } from "./color.ts";
+import {
+  createDropView,
+  draftFromAtLine,
+  draftFromDrop,
+  draftPreviews,
+  needsPoint,
+  stopsFromFilm,
+  type DropLibraryEntry,
+  type DropView,
+} from "./dropView.ts";
 import { noteAt, projectPoint } from "./noteData.ts";
 import { createNotesView, type NotePoint, type NotesView } from "./notesView.ts";
 import { createPlayer, type Player } from "./player.ts";
 import { createRenderView, type RenderView, type RenderViewApi } from "./renderView.ts";
-import { createLibraryView } from "./libraryView.ts";
+import {
+  createLibraryView,
+  LIBRARY_DRAG_MIME,
+  parseLibraryDragData,
+  type LibraryDragData,
+} from "./libraryView.ts";
 import { createTimeline, type TimelineInfo, type TimelineView } from "./timelineView.ts";
 import { createView, supportsRadixResize, type BenchResult, type PickResult, type View } from "./view.ts";
 
@@ -230,6 +259,7 @@ const elExact = document.getElementById("exact-badge");
 const elRes = document.getElementById("res-badge");
 const elStage = document.getElementById("stage");
 const elStageWrap = document.querySelector<HTMLElement>("main.stage-wrap");
+const elLibraryPanel = document.getElementById("library-panel");
 const elError = document.getElementById("error-banner");
 const elSoftwareNotice = document.getElementById("software-notice");
 const elEngineNotices = document.getElementById("engine-notices");
@@ -238,6 +268,25 @@ const DEFAULT_SOFTWARE_NOTICE =
 const elAudio = document.getElementById("film-audio") as HTMLAudioElement | null;
 const elSoundHint = document.getElementById("sound-hint");
 const elTransport = document.querySelector<HTMLElement>("footer.transport");
+
+if (elLibraryPanel && elStageWrap && elTransport) {
+  const elWorkspace = document.createElement("div");
+  elWorkspace.className = "workspace";
+  const elReviewPane = document.createElement("div");
+  elReviewPane.className = "review-pane";
+  elLibraryPanel.insertAdjacentElement("beforebegin", elWorkspace);
+  elWorkspace.append(elLibraryPanel, elReviewPane);
+  elReviewPane.append(elStageWrap, elTransport);
+}
+
+const elDropPrompt = document.createElement("div");
+elDropPrompt.id = "drop-prompt-host";
+elDropPrompt.className = "drop-prompt-host";
+if (elStageWrap) {
+  elStageWrap.insertAdjacentElement("beforebegin", elDropPrompt);
+} else {
+  document.body.appendChild(elDropPrompt);
+}
 
 const elWatchError = document.createElement("div");
 elWatchError.id = "watch-error-banner";
@@ -270,14 +319,26 @@ if (elStageWrap) {
   document.body.appendChild(elFlagsStrip);
 }
 
+const elAgentBar = document.createElement("section");
+elAgentBar.id = "agent-bar";
+elAgentBar.className = "agent-bar";
+elAgentBar.setAttribute("aria-label", "Agent bar");
+if (elTransport) {
+  elTransport.insertAdjacentElement("afterend", elAgentBar);
+} else {
+  document.body.appendChild(elAgentBar);
+}
+
+const elDraftMenu = document.createElement("div");
+elDraftMenu.id = "draft-menu-host";
+elDraftMenu.className = "draft-menu-host";
+elAgentBar.insertAdjacentElement("afterend", elDraftMenu);
+
 const elTimeline = document.createElement("section");
 elTimeline.id = "timeline-panel";
 elTimeline.className = "timeline-panel";
-if (elTransport) {
-  elTransport.insertAdjacentElement("afterend", elTimeline);
-} else {
-  document.body.appendChild(elTimeline);
-}
+elDraftMenu.insertAdjacentElement("afterend", elTimeline);
+
 const elNotes = document.createElement("section");
 elNotes.id = "notes-panel";
 elNotes.className = "notes-panel";
@@ -389,7 +450,7 @@ const mountWindowSwitches = (doc: FilmDoc): void => {
   switches = createSwitches(cfg.engineKind, doc, {
     storage, startSize: cfg.startSize ?? "1080p", view: () => view,
     unavailable: () => !state.ready || Boolean(fatalError) || scanReleasing || state.render.scanReleased
-      || state.render.render.status === "running" || swapInFlight || pickingSpot,
+      || state.render.render.status === "running" || swapInFlight || pickingSpot || dropView.isPickArmed(),
     save: saveShape,
     saved: savedFilm => {
       // The normal film event still updates notes, sound and timing. Keep the
@@ -434,6 +495,8 @@ const mountWindowSwitches = (doc: FilmDoc): void => {
   syncSwitches();
 };
 let notes: Note[] = [];
+let requests: Request[] = [];
+let newestStep: HistoryStep | null = null;
 let softwareRenderer = false;
 let lookMode: LookMode = "draft";
 let fatalError: string | null = null;
@@ -448,6 +511,8 @@ const currentMode = (): Mode => (lookMode === "final" ? "final" : "meter");
 const eventHistory: ChangeEvent[] = [];
 let updateToastTimer: number | null = null;
 let notesFetchSeq = 0;
+let requestsFetchSeq = 0;
+let historyFetchSeq = 0;
 
 let canvasFrame = -1;
 let renderVersion = 0;
@@ -826,10 +891,12 @@ const updateHud = (): void => {
   timeline.setLoop(state.loop);
   notesView.setPlayhead(state.frame);
   notesView.setReady(controlsReady);
+  agentBar.setReady(controlsReady);
   bgView.setReady(controlsReady);
   renderView.setReady(controlsReady && !switches?.busy);
   syncSwitches();
   projectMarker();
+  dropView.updateMarkers(switches?.film ?? film, state.frame, currentSize());
   updateSoundUi();
 };
 
@@ -955,8 +1022,6 @@ const runExactDraw = async (
 };
 
 const requestExact = (target: number): Promise<void> => {
-  // Opening Library pauses the clock. Finish a light-to-exact transition even if the canvas is hidden.
-  if (library.active && !view?.liveLight) return Promise.resolve();
   if (drawInFlight || swapWaitingForDraw) {
     return new Promise<void>((resolve, reject) => {
       if (pendingExact) {
@@ -1111,7 +1176,6 @@ const requireReady = (): { film: FilmDoc; view: View; player: Player } => {
 };
 
 const startPlay = (rewindIfEnded: boolean): void => {
-  if (library.active) return;
   const ready = requireReady();
   elReloadNotice.hidden = true;
   if (state.playing) return;
@@ -1276,6 +1340,42 @@ const syncNotes = (nextNotes: Note[]): void => {
   notes = nextNotes;
   timeline.setNotes(notes);
   notesView.setNotes(notes);
+};
+
+const syncRequests = (nextRequests: Request[]): void => {
+  requests = nextRequests;
+  const previews = draftPreviews(film);
+  timeline.setDrafts(requests, previews);
+  dropView.setRequests(requests, film);
+  agentBar.setRequests(requests);
+  dropView.updateMarkers(switches?.film ?? film, state.frame, currentSize());
+};
+
+const syncHistory = (steps: HistoryStep[]): void => {
+  newestStep = steps[0] ?? null;
+  agentBar.setNewestStep(newestStep);
+};
+
+const refreshRequestsFromServer = async (): Promise<void> => {
+  const seq = ++requestsFetchSeq;
+  try {
+    const next = await fetchRequests();
+    if (seq !== requestsFetchSeq) return;
+    syncRequests(next);
+  } catch {
+    // keep existing requests if a transient fetch fails
+  }
+};
+
+const refreshHistoryFromServer = async (): Promise<void> => {
+  const seq = ++historyFetchSeq;
+  try {
+    const steps = await fetchHistory(1);
+    if (seq !== historyFetchSeq) return;
+    syncHistory(steps);
+  } catch {
+    // keep existing undo label if a transient fetch fails
+  }
 };
 
 const ensureExactFrame = async (targetFrame: number): Promise<void> => {
@@ -1451,6 +1551,24 @@ const openNoteEditor = (): void => {
   notesView.openEditor(state.frame);
 };
 
+const syncPickArmedClass = (): void => {
+  elStage?.classList.toggle("stage-pick-armed", notesView.isPickArmed() || dropView.isPickArmed());
+  syncSwitches();
+};
+
+const pickSpotAt = async (frame: number, px: number, py: number): Promise<PickResult | null> => {
+  const ready = requireReady();
+  pickingSpot = true;
+  syncSwitches();
+  try {
+    await ensureExactFrame(frame);
+    return await ready.view.pick(state.frame, px, py);
+  } finally {
+    pickingSpot = false;
+    syncSwitches();
+  }
+};
+
 const notesView: NotesView = createNotesView(elNotes, {
   onRequestOpen: () => {
     openNoteEditor();
@@ -1466,18 +1584,7 @@ const notesView: NotesView = createNotesView(elNotes, {
       showError(err);
     });
   },
-  onPick: async (frame, px, py) => {
-    const ready = requireReady();
-    pickingSpot = true;
-    syncSwitches();
-    try {
-      await ensureExactFrame(frame);
-      return await ready.view.pick(state.frame, px, py);
-    } finally {
-      pickingSpot = false;
-      syncSwitches();
-    }
-  },
+  onPick: pickSpotAt,
   onSave: async (frame, text, point) => {
     await saveNoteAtFrame(frame, text, point);
   },
@@ -1490,7 +1597,8 @@ const notesView: NotesView = createNotesView(elNotes, {
     syncNotes(notes.filter((n) => n.id !== id));
   },
   onArmPickChange: (armed) => {
-    elStage?.classList.toggle("stage-pick-armed", armed);
+    if (armed) dropView.cancelPick();
+    syncPickArmedClass();
   },
   onSpotMarkerChange: (pixel, point, frame) => {
     marker = switches && point && frame !== undefined ? { point, frame } : null;
@@ -1499,14 +1607,172 @@ const notesView: NotesView = createNotesView(elNotes, {
   },
 });
 
+const dropView: DropView = createDropView(
+  {
+    stage: elStage ?? document.body,
+    promptHost: elDropPrompt,
+    menuHost: elDraftMenu,
+  },
+  {
+    onPick: pickSpotAt,
+    onCommitDraft: async (draft) => {
+      const created = await createDraft(draft);
+      await refreshRequestsFromServer();
+      agentBar.setStatus(`${draft.item?.name ?? created.id} draft added`, "ok");
+      return created;
+    },
+    onDeleteDraft: async (id) => {
+      try {
+        await deleteDraft(id);
+      } finally {
+        await refreshRequestsFromServer();
+      }
+    },
+    onWithdrawRequest: async (id) => {
+      try {
+        await withdrawRequest(id);
+      } finally {
+        await refreshRequestsFromServer();
+      }
+    },
+    onGiveBackRequest: async (id) => {
+      try {
+        await giveBackRequest(id);
+      } finally {
+        await refreshRequestsFromServer();
+      }
+    },
+    onPickArmedChange: (armed) => {
+      if (armed) notesView.disarmPick();
+      syncPickArmedClass();
+    },
+    onPendingChange: (pending) => {
+      timeline.setPendingDraft(pending);
+    },
+    onCloseSelection: () => {
+      timeline.setSelected(null);
+      dropView.updateMarkers(switches?.film ?? film, state.frame, currentSize());
+    },
+  },
+);
+
+const agentBar: AgentBar = createAgentBar(elAgentBar, {
+  onAtLine: async (raw) => {
+    const ready = requireReady();
+    const entries = library.getEntries().length > 0 ? library.getEntries() : await library.loadEntries();
+    const base = noteAt(ready.film, state.frame);
+    const stops = stopsFromFilm(ready.film);
+    const built = draftFromAtLine(raw, entries, base.t, base.frame, stops, base.where, base.active);
+    if (!built) return;
+    if (built.needsPoint && built.entry) {
+      if (state.playing) {
+        await pausePlayback();
+      }
+      dropView.startPointPick(built.draft, built.entry, { commitOnCancel: true });
+      return "picking";
+    }
+    await createDraft(built.draft);
+    await refreshRequestsFromServer();
+  },
+  onSubmit: async () => {
+    await submitRequests();
+    await refreshRequestsFromServer();
+  },
+  onUndo: async (stepId) => {
+    try {
+      const res = await undoStep(stepId);
+      await Promise.all([refreshHistoryFromServer(), refreshRequestsFromServer()]);
+      return { ok: true, note: res.note };
+    } catch (err) {
+      if (err instanceof ApiV1Error && err.status === 409) {
+        await refreshHistoryFromServer();
+        return { ok: false, message: err.message };
+      }
+      throw err;
+    }
+  },
+});
+
+const handleLibraryDrop = async (_row: string, t: number, data: LibraryDragData): Promise<void> => {
+  if (!state.ready || !film || !view || !player) return;
+  const entries = library.getEntries().length > 0 ? library.getEntries() : await library.loadEntries();
+  const entry = entries.find((e) => e.group === data.group && e.id === data.id);
+  if (!entry || (entry.group !== "Effects" && entry.group !== "Graphics")) return;
+
+  const dropEntry: DropLibraryEntry = {
+    group: entry.group,
+    id: entry.id,
+    name: data.mode ? `${entry.name}: ${data.mode}` : entry.name,
+    example: data.example ?? entry.example,
+    settings: entry.settings,
+  };
+  const fps = film.timeline.fps > 0 ? film.timeline.fps : 30;
+  const maxFrame = Math.max(0, film.track.frames.length - 1);
+  const clampedT = Math.max(0, Math.min(film.timeline.durationS, t));
+  const frame = Math.max(0, Math.min(maxFrame, Math.round(clampedT * fps)));
+  const base = noteAt(film, frame);
+  const stops = stopsFromFilm(film);
+  const draft = draftFromDrop(dropEntry, clampedT, frame, stops, base.where, base.active);
+
+  if (needsPoint(dropEntry, draft.cue)) {
+    if (state.playing) {
+      await pausePlayback();
+    }
+    if (frame !== state.frame) {
+      await seekTo(frame);
+    }
+    dropView.startPointPick(draft, dropEntry);
+    return;
+  }
+
+  try {
+    await createDraft(draft);
+    await refreshRequestsFromServer();
+    agentBar.setStatus(`${dropEntry.name} draft added`, "ok");
+  } catch (err) {
+    agentBar.setStatus(oneLineError(err), "error");
+  }
+};
+
 elStage?.addEventListener("click", (e) => {
-  if (!notesView.isPickArmed() || !view || switches?.busy) return;
+  if ((!notesView.isPickArmed() && !dropView.isPickArmed()) || !view || switches?.busy) return;
   const rect = view.canvas.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return;
   const [w, h] = currentSize();
   const px = Math.max(0, Math.min(w, ((e.clientX - rect.left) / rect.width) * w));
   const py = Math.max(0, Math.min(h, ((e.clientY - rect.top) / rect.height) * h));
+  if (dropView.isPickArmed()) {
+    dropView.handleCanvasClick(px, py);
+    return;
+  }
   notesView.handleCanvasClick(px, py);
+});
+
+const hasLibraryDrag = (e: DragEvent): boolean =>
+  Boolean(e.dataTransfer && Array.from(e.dataTransfer.types).includes(LIBRARY_DRAG_MIME));
+
+elStageWrap?.addEventListener("dragover", (e) => {
+  if (!state.ready || !film || !hasLibraryDrag(e)) return;
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+  elStageWrap.classList.add("stage-drop-active");
+});
+
+elStageWrap?.addEventListener("dragleave", (e) => {
+  if (e.relatedTarget instanceof Node && elStageWrap.contains(e.relatedTarget)) return;
+  elStageWrap.classList.remove("stage-drop-active");
+});
+
+elStageWrap?.addEventListener("drop", (e) => {
+  elStageWrap.classList.remove("stage-drop-active");
+  if (!state.ready || !film || !e.dataTransfer) return;
+  const data = parseLibraryDragData(e.dataTransfer.getData(LIBRARY_DRAG_MIME));
+  if (!data) return;
+  e.preventDefault();
+  const row = data.group === "Graphics" ? "graphics" : "effects";
+  void handleLibraryDrop(row, playheadTime(state.frame), data).catch((err) => {
+    agentBar.setStatus(oneLineError(err), "error");
+  });
 });
 
 const timeline: TimelineView = createTimeline(elTimeline, {
@@ -1535,6 +1801,19 @@ const timeline: TimelineView = createTimeline(elTimeline, {
     void seekTo(hit.frame).catch((err) => {
       showError(err);
     });
+  },
+  onDrop: (row, t, data) => {
+    void handleLibraryDrop(row, t, data).catch((err) => {
+      agentBar.setStatus(oneLineError(err), "error");
+    });
+  },
+  onSelect: (seg: Segment | null) => {
+    if (seg && seg.draftId !== undefined && seg.draftId >= 0) {
+      dropView.selectDraft(seg.draftId);
+    } else {
+      dropView.selectDraft(null);
+    }
+    dropView.updateMarkers(switches?.film ?? film, state.frame, currentSize());
   },
 });
 
@@ -1628,6 +1907,11 @@ window.addEventListener("keydown", (e) => {
     }
     return;
   }
+  if (e.key === "Escape" && !e.repeat && dropView.isPickArmed()) {
+    e.preventDefault();
+    dropView.cancelPick();
+    return;
+  }
   if (library.active) return;
   if ((e.key === "Enter" || e.key === " " || e.code === "Space") &&
       e.target instanceof Element && e.target.closest(".view-tabs button, #window-switches button")) return;
@@ -1685,7 +1969,14 @@ window.addEventListener("keydown", (e) => {
   } else if (e.key === "Escape") {
     e.preventDefault();
     if (e.repeat) return;
-    if (timeline.cancelDrag()) {
+    if (dropView.cancelPick()) {
+      return;
+    } else if (dropView.hasSelectedDraft()) {
+      dropView.selectDraft(null);
+      timeline.setSelected(null);
+      dropView.updateMarkers(switches?.film ?? film, state.frame, currentSize());
+      return;
+    } else if (timeline.cancelDrag()) {
       return;
     } else if (notesView.isPickArmed()) {
       notesView.disarmPick();
@@ -1854,11 +2145,14 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     }
 
     timeline.setFilm(nextFilm);
+    timeline.setDrafts(requests, draftPreviews(nextFilm));
     timeline.setPlayhead(state.frame);
     timeline.setLoop(state.loop);
+    dropView.setRequests(requests, nextFilm);
     notesView.setFilm(nextFilm, nextFilm.engineKey === savedShapeKey);
     savedShapeKey = null;
     renderView.setFilm(nextFilm);
+    void refreshHistoryFromServer();
     if (nextFilm.sound !== prevSound) {
       syncSoundElement(nextFilm.sound, state.frame);
     }
@@ -1930,6 +2224,8 @@ const handleReconnectState = async (): Promise<void> => {
     const s = await fetchState();
     if (reloading) return;
     refreshNotesFromServer();
+    void refreshRequestsFromServer();
+    void refreshHistoryFromServer();
     if (!await currentFilmEvent(s) || reloading) return;
     if (s.error) {
       showWatchError(s.error);
@@ -1995,6 +2291,11 @@ const connectEvents = (): void => {
       }
     } else if (parsed.type === "notes") {
       refreshNotesFromServer();
+      void refreshRequestsFromServer();
+    } else if (parsed.type === "requests") {
+      void refreshRequestsFromServer();
+    } else if (parsed.type === "history") {
+      void refreshHistoryFromServer();
     } else if (parsed.type === "render") {
       renderView.applyServerState(parsed.state);
     }
@@ -2239,6 +2540,8 @@ const init = async (): Promise<void> => {
   } catch {
     syncNotes([]);
   }
+  await Promise.all([refreshRequestsFromServer(), refreshHistoryFromServer()]);
+  void library.loadEntries().catch(() => {});
   renderFlagsStrip();
   fitStage();
 
