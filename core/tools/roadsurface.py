@@ -1,13 +1,13 @@
 """Measure the ground surface, baked bare-ground illumination and holes (manholes, grates) under a line for street paint.
 
-Reads the place's splats via tools/scene.py (opacity > 0.35, ground slab y in [-1.5, 1.5] m) inside a rectangle aligned
+Reads the place's splats via tools/scene.py (opacity > 0.35, within a slab around the local floor) inside a rectangle aligned
 with the line from (u0, v0) to (u1, v1) in room (u, v) meters, padded by --pad at both ends along the line and --half
 on each side across it. Writes `src/generated/paint_<item>.json`, which the `paint` graphics kind reads to lay
 conforming street paint, lettering and arrows onto the ground while cutting out manholes and grates.
 
 usage:
   python -I tools/roadsurface.py <u0>,<v0> <u1>,<v1> --name <item>
-                                 [--pad 1.0] [--half 2.0] [--step 0.1]
+                                 [--pad 1.0] [--half 2.0] [--step 0.1] [--slab LO,HI]
                                  [--hole u,v,r ...] [--no-detect]
                                  [--place <name|index>] [--debug <out_dir>]
 
@@ -17,6 +17,10 @@ Options:
   --pad <m>             Padding beyond both ends along the line, meters (default 1.0).
   --half <m>            Half-width on each side across the line, meters (default 2.0).
   --step <m>            Grid spacing along and across the line, meters (default 0.1).
+  --slab LO,HI          Inclusive height offsets from the place's floor map, or y=0 without a map
+                        (default -0.45,0.45 m). Widen the bounds when a hill, camber or kerb
+                        leaves that range. On an unmapped street, include the full rise and fall
+                        from y=0 along the strip, or the tool may fill that ground from neighbors.
   --hole u,v,r          Hand-measured hole disk in room meters (repeatable; always written with
                         source="given", superseding any overlapping detected hole).
   --no-detect           Disable automatic hole detection (only --hole entries, if any, are written).
@@ -37,7 +41,7 @@ Output JSON format (`src/generated/paint_<item>.json`):
   Coordinate frame:
     - Room plan coordinates (u, v) in meters, matching src/scene.json:
       world (x, z) = C + u * A + v * N.
-    - Vertical height y in meters, world +Y up, above the place's floor datum (scene.json "floor" = 0).
+    - Vertical height y in meters, world +Y up. The place's floor datum is y=0 after the scene transform.
 
   Fields:
     name   (string)              Item name passed to --name.
@@ -111,11 +115,15 @@ from scipy.spatial import cKDTree
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scene  # noqa: E402
+import stairs  # noqa: E402
 
 
 # ---- Surface measurement constants ----
 MIN_OPACITY = 0.35
-H_MIN, H_MAX = -1.5, 1.5
+DEFAULT_SLAB = (-0.45, 0.45)
+SLAB_FILL_WARN_FRACTION = 0.25
+SLAB_EDGE_WARN_FRACTION = 0.10
+SLAB_EDGE_DISTANCE_M = 0.03
 HIST_BIN_M = 0.025
 LAYER_HALF_M = 0.055
 SURFACE_TOL_M = 0.07
@@ -210,6 +218,7 @@ def parse_args(argv):
     pad = 1.0
     half = 2.0
     step = 0.1
+    slab = DEFAULT_SLAB
     debug_dir = None
     no_detect = False
     given_holes = []
@@ -243,6 +252,13 @@ def parse_args(argv):
                 half = _parse_float(val, opt)
             elif opt == "--step":
                 step = _parse_float(val, opt)
+            elif opt == "--slab":
+                bounds = val.split(",")
+                if len(bounds) != 2:
+                    sys.exit("roadsurface: --slab expects LO,HI in meters")
+                slab = tuple(_parse_float(b, opt) for b in bounds)
+                if slab[0] >= slab[1]:
+                    sys.exit("roadsurface: --slab requires LO < HI")
             elif opt == "--hole":
                 given_holes.append(_parse_hole(val))
             elif opt == "--debug":
@@ -280,6 +296,7 @@ def parse_args(argv):
         "pad": pad,
         "half": half,
         "step": step,
+        "slab": slab,
         "no_detect": no_detect,
         "given_holes": given_holes,
         "debug_dir": debug_dir,
@@ -363,6 +380,77 @@ def local_plane_detrend(ds, dd, hh, op):
         a *= scale
         b *= scale
     return hh - (a * ds + b * dd)
+
+
+def floor_band(s, d, offset, step):
+    """Estimate the extent of the floor layer in heights relative to the survey map."""
+    # Split one vote per occupied plan cell between its observed heights. Duplicating
+    # the tabletop splats cannot drown out a sparse floor seen through the same cell.
+    width = HIST_BIN_M / 2
+    along = np.rint(s / step).astype(np.int64)
+    across = np.rint(d / step).astype(np.int64)
+    bins, height_index = np.unique(np.rint(offset / width).astype(np.int64), return_inverse=True)
+    # Pack (along, across, height) in lexicographic order. Height ranks also work
+    # for sparse, widely separated bins with a custom slab.
+    plan_cell = (along - along.min()) * (np.ptp(across) + 1) + (across - across.min())
+    occupied = np.unique(plan_cell * len(bins) + height_index)
+    cell, index = np.divmod(occupied, len(bins))
+    _, cell, count = np.unique(cell, return_inverse=True, return_counts=True)
+    votes = np.bincount(index, weights=1.0 / count[cell])
+    # A supported peak closer to the surveyed floor takes precedence over a higher peak.
+    peaks = (votes >= np.r_[0, np.where(np.diff(bins) == 1, votes[:-1], 0)])
+    peaks &= votes >= np.r_[np.where(np.diff(bins) == 1, votes[1:], 0), 0]
+    candidates = np.flatnonzero(peaks & (votes >= 0.1 * votes.max()))
+    peak = candidates[np.argmin(abs(bins[candidates]))]
+    left = right = peak
+    half = votes[peak] / 2
+    while left and bins[left - 1] == bins[left] - 1 and votes[left - 1] >= half:
+        left -= 1
+    while right + 1 < len(bins) and bins[right + 1] == bins[right] + 1 and votes[right + 1] >= half:
+        right += 1
+    # A single broad road surface can have long tails from grade and kerbs. Tighten
+    # the search only when a separate, spatially supported layer rises beyond a valley.
+    for other in candidates:
+        if abs(bins[other] - bins[peak]) * width <= 2 * LAYER_HALF_M:
+            continue
+        a, b = sorted((peak, other))
+        gap = np.any(np.diff(bins[a:b + 1]) > 1)
+        if gap or votes[a:b + 1].min() < 0.5 * votes[other]:
+            # Two adjoining levels can also produce two peaks. Only exclude a
+            # second peak where the scan actually sees both levels in the same columns.
+            floor_cells = cell[(index >= left) & (index <= right)]
+            other_cells = cell[index == other]
+            if np.isin(other_cells, floor_cells).mean() >= 0.25:
+                return (bins[left] - 0.5) * width - HIST_BIN_M, (bins[right] + 0.5) * width + HIST_BIN_M
+    return -np.inf, np.inf
+
+
+def heights_at_node_floor(heights, sample_floor, floor_y, stepped):
+    """Align heights across a mapped riser, including a tread just outside the grid."""
+    if stepped or np.any(abs(sample_floor - floor_y) > LAYER_HALF_M):
+        return heights - sample_floor + floor_y
+    return heights
+
+
+def ground_layer(hh, op, ds, dd, floor_y):
+    """Return the local surface layer, resolving overlapping strata toward the floor."""
+    bins, index = np.unique(np.floor(hh / HIST_BIN_M).astype(np.int64), return_inverse=True)
+    centers = (bins + 0.5) * HIST_BIN_M
+    weights = np.bincount(index, weights=op)
+    center = centers[np.argmax(weights)]
+    # Peaks with overlapping sampling bands can describe the same rough road.
+    # Across a clear air gap, require support around the node from the nearer stratum.
+    breaks = np.flatnonzero(np.diff(bins) * HIST_BIN_M > 2 * LAYER_HALF_M)
+    if breaks.size:
+        for group in np.split(np.arange(len(bins)), breaks + 1):
+            candidate = centers[group[weights[group].argmax()]]
+            if abs(candidate - floor_y) >= abs(center - floor_y):
+                continue
+            support = np.abs(hh - candidate) < HIST_BIN_M
+            quadrants = (ds[support] > 0).astype(int) + 2 * (dd[support] > 0)
+            if np.bincount(quadrants, minlength=4).min() >= 2:
+                center = candidate
+    return abs(hh - center) < LAYER_HALF_M
 
 
 def build_bare_ground(tree, S, D, H, COL, LUMA, OP, SMAX, h_med_f, s_coords, d_coords, step):
@@ -989,17 +1077,36 @@ def measure_road(cfg):
     d_max = (nd - 1) * step
     margin = max(0.6, 3.0 * step)
 
-    keep = (
+    footprint = (
         (S_all >= -margin) & (S_all <= s_max + margin)
         & (D_all >= -margin) & (D_all <= d_max + margin)
-        & (H >= H_MIN) & (H <= H_MAX)
     )
-    if not keep.any():
+    try:
+        floor_grid, floor_h = stairs.load_floor()
+    except FileNotFoundError:
+        floor_grid = None
+
+    def floor_at(x, z):
+        if floor_grid is None or not floor_h.size:
+            return np.zeros_like(x)
+        return np.nan_to_num(stairs.floor_at(floor_grid, floor_h, x, z))
+
+    footprint_idx = np.flatnonzero(footprint)
+    ref = floor_at(w["x"][footprint_idx], w["z"][footprint_idx])
+    offset = H[footprint_idx] - ref
+    lo, hi = cfg["slab"]
+    in_slab = (offset >= lo) & (offset <= hi)
+    keep = footprint_idx[in_slab]
+    if not keep.size:
         sys.exit(
             f"roadsurface: no ground splats found under line ({u0:g},{v0:g}) -> ({u1:g},{v1:g}) "
-            f"within y in [{H_MIN:g}, {H_MAX:g}] m"
+            f"within [{lo:g}, {hi:g}] m of the local floor"
         )
 
+    band_lo, band_hi = floor_band(S_all[keep], D_all[keep], offset[in_slab], step)
+    in_band = (offset[in_slab] >= band_lo) & (offset[in_slab] <= band_hi)
+    keep = keep[in_band]
+    sample_floor = ref[in_slab][in_band]
     S = S_all[keep]
     D = D_all[keep]
     H = H[keep]
@@ -1017,7 +1124,11 @@ def measure_road(cfg):
     # 1. Ground surface heights (hMed, hTop) with local plane detrending so slopes do not bias p50 or inflate p90.
     r_h = max(0.20, 1.5 * step)
     nbrs_h = tree.query_ball_point(grid_pts, r_h)
-    bins = np.arange(H_MIN, H_MAX + 1e-9, HIST_BIN_M)
+    grid_floor = floor_at(*scene.uv_to_xz(ou + au * grid_s + cu * grid_d, ov + av * grid_s + cv * grid_d))
+    # Work in floor-relative heights across a mapped riser. Neighbor fill and smoothing
+    # then transfer the measured surface offset across the step without rounding its edge.
+    # On a continuous grade, fit world heights directly to avoid imprinting map quantization.
+    stepped = any(np.any(np.abs(np.diff(grid_floor, axis=ax)) > LAYER_HALF_M) for ax in (0, 1))
 
     h_med = np.full(nd * ns, np.nan, dtype=np.float64)
     h_top = np.full(nd * ns, np.nan, dtype=np.float64)
@@ -1028,17 +1139,15 @@ def measure_road(cfg):
         if len(idx) < 6:
             continue
         ia = np.asarray(idx, dtype=np.intp)
-        hh = H[ia]
+        floor_y = grid_floor.flat[k]
+        hh = heights_at_node_floor(H[ia], sample_floor[ia], floor_y, stepped)
         op = OP[ia]
-        hist, ed = np.histogram(hh, bins=bins, weights=op)
-        c0 = ed[int(hist.argmax())] + 0.5 * HIST_BIN_M
-        near = np.abs(hh - c0) < LAYER_HALF_M
-        if int(near.sum()) < 4:
+        ds, dd = S[ia] - gs_flat[k], D[ia] - gd_flat[k]
+        near = ground_layer(hh, op, ds, dd, floor_y)
+        if near.sum() < 4:
             continue
-        ia_n = ia[near]
-        hn = H[ia_n]
-        opn = OP[ia_n]
-        hn_adj = local_plane_detrend(S[ia_n] - gs_flat[k], D[ia_n] - gd_flat[k], hn, opn)
+        opn = op[near]
+        hn_adj = local_plane_detrend(ds[near], dd[near], hh[near], opn)
         h_med[k] = wpercentile(hn_adj, opn, 0.50)
         h_top[k] = wpercentile(hn_adj, opn, 0.90)
 
@@ -1053,9 +1162,17 @@ def measure_road(cfg):
     n_miss_h = int(np.isnan(h_med).sum())
 
     sigma_h = max(0.8, 0.12 / step)
-    h_med_f = smooth_surface(h_med, sigma_h)
-    h_top_f = smooth_surface(h_top, sigma_h)
+    datum = grid_floor if stepped else 0.0
+    h_med_f = smooth_surface(h_med - datum, sigma_h) + datum
+    h_top_f = smooth_surface(h_top - datum, sigma_h) + datum
+    # Slope extrapolation at the border can otherwise push a fitted height outside the slab.
+    h_med_f = np.clip(h_med_f, grid_floor + lo, grid_floor + hi)
+    h_top_f = np.clip(h_top_f, grid_floor + lo, grid_floor + hi)
     h_top_f = np.maximum(h_top_f, h_med_f)
+    # Count each measured node once, whether the raw measurement or its fitted
+    # surface reaches an edge. NaNs in the raw grids exclude neighbor-filled nodes.
+    near_lo = np.minimum(h_med, h_med_f) <= grid_floor + lo + SLAB_EDGE_DISTANCE_M
+    near_hi = np.maximum(h_top, h_top_f) >= grid_floor + hi - SLAB_EDGE_DISTANCE_M
 
     # 2. Shared bare-ground model (used by both hole detection and light/sun estimation).
     bare = build_bare_ground(tree, S, D, H, COL, LUMA, OP, SMAX, h_med_f, s_coords, d_coords, step)
@@ -1090,11 +1207,13 @@ def measure_road(cfg):
         "holes": holes,
         "note": (
             f"Ground surface (hMed, hTop), bare-ground illumination (light RGB, sun) and holes along "
-            f"({u0:g},{v0:g}) -> ({u1:g},{v1:g}) (pad {pad:g} m, half {half:g} m, step {step:g} m; tools/roadsurface.py)"
+            f"({u0:g},{v0:g}) -> ({u1:g},{v1:g}) (pad {pad:g} m, half {half:g} m, step {step:g} m, "
+            f"slab {lo:g},{hi:g} m relative to floor; tools/roadsurface.py)"
         ),
     }
     stats = {
         "n_miss_h": n_miss_h,
+        "n_slab_edge": int(np.count_nonzero(near_lo | near_hi)),
         "n_miss_l": bare["n_miss_l"],
         "h_min": float(h_med_f.min()),
         "h_max": float(h_med_f.max()),
@@ -1138,6 +1257,15 @@ def main():
         f"y=[{stats['h_min']:+.3f}..{stats['h_max']:+.3f}] m, "
         f"holes={len(payload['holes'])}, filled h:{stats['n_miss_h']} light:{stats['n_miss_l']}"
     )
+    n_cells = payload["ns"] * payload["nd"]
+    filled_fraction = stats["n_miss_h"] / n_cells
+    if filled_fraction >= SLAB_FILL_WARN_FRACTION:
+        print(f"  WARNING: {filled_fraction:.1%} of grid cells were filled from neighbors. "
+              "If the ground leaves the slab, widen --slab LO,HI to include its full height range.")
+    edge_fraction = stats["n_slab_edge"] / n_cells
+    if edge_fraction >= SLAB_EDGE_WARN_FRACTION:
+        print(f"  WARNING: {edge_fraction:.1%} of grid cells have measured surfaces within "
+              f"{SLAB_EDGE_DISTANCE_M * 100:g} cm of a slab edge. Check the bounds and widen --slab LO,HI if needed.")
     for h in payload["holes"]:
         if h["source"] == "detected":
             print(
