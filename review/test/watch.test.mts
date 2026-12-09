@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
@@ -41,6 +42,14 @@ type EventStream = {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+const waitFor = async (ready: () => boolean) => {
+  const deadline = Date.now() + 4_000;
+  while (!ready()) {
+    assert.ok(Date.now() < deadline, "timed out waiting for watch event");
+    await sleep(20);
+  }
+};
+
 const cleanupTempProject = (dir: string): void => {
   try {
     removeTempProject(dir);
@@ -55,7 +64,7 @@ const fetchState = async (url: string): Promise<ServerState> => {
   return (await res.json()) as ServerState;
 };
 
-const openEvents = async (url: string): Promise<EventStream> => {
+const openEvents = async (url: string, includeHistory = false): Promise<EventStream> => {
   const ac = new AbortController();
   const res = await fetch(url + "/api/events", { signal: ac.signal });
   assert.equal(res.status, 200);
@@ -97,6 +106,8 @@ const openEvents = async (url: string): Promise<EventStream> => {
           }
           if (dataLines.length > 0) {
             const parsed = JSON.parse(dataLines.join("\n")) as ChangeEvent;
+            // Film, error and notes tests assert ordering within their original stream.
+            if (parsed.type === "history" && !includeHistory) continue;
             push(parsed);
           }
           idx = buf.indexOf("\n\n");
@@ -175,6 +186,86 @@ const bundleIncludesBlocking = async (url: string): Promise<boolean> => {
 test("watchProject is exported as a function", () => {
   assert.equal(typeof watchProject, "function");
 });
+
+test("watched film files enter history and a drafts write emits requests and starts one export", TEST_TIMEOUT, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "watch-history-"));
+  const events: ChangeEvent[] = [];
+  let watcher: ReturnType<typeof watchProject> | undefined;
+  let exports = 0;
+  try {
+    mkdirSync(join(dir, "src/generated"), { recursive: true });
+    mkdirSync(join(dir, "review/out"), { recursive: true });
+    writeFileSync(join(dir, "review/out/film.json"), '{"engineKey":"test"}');
+    watcher = watchProject(dir, {
+      rebuild: async () => ({ hash: "test", js: new Uint8Array() }),
+      dispose: async () => {},
+    }, event => events.push(event), {
+      exportCommand: () => {
+        exports++;
+        return { command: process.execPath, args: ["-e", ""] };
+      },
+    });
+    writeFileSync(join(dir, "src/generated/exposure.json"), "{}");
+    writeFileSync(join(dir, "src/blocking.ts"), "// outside");
+    await waitFor(() => events.some(e => e.type === "film"));
+    assert.deepEqual(watcher.history.list().map(s => [s.who, s.label, s.files[0].rel]), [
+      ["outside", "file changed outside the window", "src/blocking.ts"],
+    ]);
+    assert.ok(events.some(e => e.type === "history"));
+    const previous = exports;
+    events.length = 0;
+    writeFileSync(join(dir, "review/drafts.json"), "[]");
+    await waitFor(() => events.some(e => e.type === "requests") && exports > previous);
+    await sleep(500);
+    assert.equal(exports, previous + 1);
+    assert.ok(events.some(e => e.type === "history"));
+    assert.equal(watcher.history.list(1)[0].files[0].rel, "review/drafts.json");
+  } finally {
+    watcher?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+for (const watcherFirst of [true, false]) {
+  test(`draft attribution with a real watcher (watcher first: ${watcherFirst})`, TEST_TIMEOUT, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "watch-window-"));
+    const rel = "review/drafts.json";
+    const events: ChangeEvent[] = [];
+    let watcher: ReturnType<typeof watchProject> | undefined;
+    try {
+      mkdirSync(join(dir, "review/out"), { recursive: true });
+      writeFileSync(join(dir, "review/out/film.json"), "{}");
+      watcher = watchProject(dir, {
+        rebuild: async () => ({ hash: "test", js: new Uint8Array() }),
+        dispose: async () => {},
+      }, ev => events.push(ev), { exportCommand: () => ({ command: process.execPath, args: ["-e", ""] }) });
+      const history = watcher.history;
+      const release = history.expectWrite(rel, createHash("sha256").update("[]").digest("hex"));
+      try {
+        writeFileSync(join(dir, rel), "[]");
+        if (watcherFirst) {
+          await waitFor(() => events.some(e => e.type === "requests"));
+          assert.deepEqual(history.list(), []);
+        }
+        const step = history.record([rel], "window", "you: add draft");
+        assert.equal(step?.who, "window");
+      } finally {
+        release();
+      }
+      await waitFor(() => events.some(e => e.type === "requests"));
+      assert.equal(events.filter(e => e.type === "history").length, 1);
+      assert.equal(history.list().length, 1);
+      events.length = 0;
+      history.undo();
+      await waitFor(() => events.some(e => e.type === "requests"));
+      assert.deepEqual(history.list(), []);
+      assert.equal(events.filter(e => e.type === "history").length, 1);
+    } finally {
+      watcher?.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
 
 test("extractStderrLine skips Node MODULE_TYPELESS_PACKAGE_JSON warnings and returns the real error line", () => {
   const stderr = [
@@ -592,14 +683,14 @@ test(
       cleanupTempProject(p);
     });
     s = await startServer({ projectDir: p, res: "preview", open: false });
-    stream = await openEvents(s.url);
+    stream = await openEvents(s.url, true);
 
     const blockingPath = join(p, "src", "blocking.ts");
     const orig = readFileSync(blockingPath, "utf8");
     writeFileSync(blockingPath, `${orig}\n// comment that changes nothing in film.json\n`, "utf8");
 
     await sleep(1200);
-    assert.deepEqual(stream.drain(), []);
+    assert.deepEqual(stream.drain(), [{ type: "history" }]);
 
     const tmpFile = join(p, "src", "editor-scratch.tmp");
     writeFileSync(tmpFile, "temp", "utf8");
@@ -610,6 +701,7 @@ test(
 
     // A real look change still emits a film event.
     writeFileSync(blockingPath, editFirstLookOffset(orig, 0.45), "utf8");
+    assert.equal((await stream.next()).type, "history");
     const ev = await stream.next(10_000);
     assert.equal(ev.type, "film");
   },

@@ -3,12 +3,15 @@ import { existsSync, lstatSync, readdirSync, readFileSync, watch, type FSWatcher
 import { basename, join, relative, resolve, sep } from "node:path";
 import type { PageBuild } from "./build.mts";
 import type { FilmDoc } from "./film-types.ts";
+import { coveredPath, openHistory, outsideLabel } from "./history.mts";
 import type { RenderState } from "./render-types.ts";
 
 export type ChangeEvent =
   | { type: "film"; engineKey: string; bundleHash: string; ms: number }
   | { type: "error"; message: string }
   | { type: "notes" }
+  | { type: "requests" }
+  | { type: "history" }
   | { type: "render"; state: RenderState };
 
 export type ExportCommandSpec = {
@@ -180,7 +183,7 @@ const ERROR_HEAD_RE = /^(?:[A-Z]\w*Error|Error)\b/;
 const TYPELESS_CONT_RE =
   /^(?:Reparsing as ES module because module syntax was detected\.|To eliminate this warning, add "type": "module" to )/;
 
-const sameName = (actual: string | null | undefined, expected: string): boolean => {
+export const sameName = (actual: string | null | undefined, expected: string): boolean => {
   if (!actual) return false;
   const base = basename(actual);
   return process.platform === "win32"
@@ -392,7 +395,7 @@ export const watchProject = (
   build: PageBuild,
   emit: (e: ChangeEvent) => void,
   testOpts?: WatchTestOptions,
-): { close: () => void; refresh: () => Promise<FilmExport> } => {
+) => {
   const root = resolve(projectDir);
   const srcDir = join(root, "src");
   const publicDir = join(root, "public");
@@ -437,6 +440,16 @@ export const watchProject = (
       notesTimer = null;
       safeEmit({ type: "notes" });
     }, DEBOUNCE_MS);
+  };
+
+  const history = openHistory(root, () => safeEmit({ type: "history" }));
+  const observeHistory = (rels: string[]) => {
+    try {
+      return history.record(rels, "outside", outsideLabel);
+    } catch (err) {
+      safeEmit({ type: "error", message: oneLineError(err) });
+      return null;
+    }
   };
 
   const scheduleFilm = (): void => {
@@ -570,6 +583,7 @@ export const watchProject = (
           message: `stopped watching ${slot.label}: watching again when it is back`,
         });
       }
+      if (slot.dir === srcDir && !existsSync(srcDir)) observeHistory(["src"]);
     }
     startSlotRetry(slot);
   };
@@ -650,10 +664,13 @@ export const watchProject = (
     label: "src",
     dir: srcDir,
     recursive: true,
-    onChange: () => {
+    onChange: (filename) => {
+      const rel = filename ? "src/" + filename : "src";
+      if (!filename || coveredPath(rel)) observeHistory([rel]);
       scheduleFilm();
     },
     onRecover: () => {
+      observeHistory(["src"]);
       scheduleFilm();
     },
     watcher: null,
@@ -704,12 +721,23 @@ export const watchProject = (
     recursive: false,
     onChange: (filename) => {
       if (sameName(filename, "notes.json")) {
+        observeHistory(["review/notes.json"]);
         scheduleNotes();
+      }
+      if (sameName(filename, "drafts.json")) {
+        observeHistory(["review/drafts.json"]);
+        safeEmit({ type: "requests" });
+        scheduleFilm();
       }
     },
     onRecover: () => {
+      const changes = observeHistory(["review/notes.json", "review/drafts.json"]);
       if (existsSync(join(reviewOutDir, "notes.json"))) {
         scheduleNotes();
+      }
+      if (existsSync(join(reviewOutDir, "drafts.json")) || changes?.files.some(f => f.rel === "review/drafts.json")) {
+        safeEmit({ type: "requests" });
+        scheduleFilm();
       }
     },
     watcher: null,
@@ -816,6 +844,7 @@ export const watchProject = (
   }
 
   return {
+    history,
     refresh: () => new Promise<FilmExport>((resolve, reject) => {
       if (closed) {
         reject(new Error("The window closed."));
