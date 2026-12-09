@@ -391,6 +391,11 @@ const withLock = <T,>(reviewDir: string, lockPath: string, fn: () => T): T => {
   }
 };
 
+export const withNotesLock = <T,>(projectDir: string, fn: () => T): T => {
+  const { reviewDir, lockPath } = notesPaths(projectDir);
+  return withLock(reviewDir, lockPath, fn);
+};
+
 export const loadNotes = (projectDir: string): Note[] => {
   const { notesPath } = notesPaths(projectDir);
   return readDoc(notesPath).notes;
