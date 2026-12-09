@@ -78,7 +78,7 @@ def estimate_palette(col, op, k=6, merge_dist=0.05):
             break
 
     weights = np.array([float(op[labels == j].sum()) for j in range(k)], dtype=np.float64)
-    order = np.argsort(-weights)
+    order = np.argsort(-weights, kind="stable")
 
     # Collapse near-identical clusters so a scene with fewer than k distinct hues keeps
     # distinct dominant colors at the front of the palette.
@@ -104,7 +104,7 @@ def estimate_palette(col, op, k=6, merge_dist=0.05):
             kept_centers.append(c)
             kept_weights.append(w)
 
-    final_order = np.argsort(-np.array(kept_weights, dtype=np.float64))
+    final_order = np.argsort(-np.array(kept_weights, dtype=np.float64), kind="stable")
     ordered = [kept_centers[i] for i in final_order] + extras
     return [rgb_to_hex(c) for c in ordered[:k]]
 
@@ -205,7 +205,7 @@ def estimate_key_light(ply_path, rot_mat, min_op=MIN_OPACITY):
     if count == 0:
         return None
     prop_idx = {p: i for i, p in enumerate(props)}
-    needed = ("opacity", "f_dc_0", "f_dc_1", "f_dc_2", "scale_0", "scale_1", "scale_2",
+    needed = ("x", "y", "z", "opacity", "f_dc_0", "f_dc_1", "f_dc_2", "scale_0", "scale_1", "scale_2",
               "rot_0", "rot_1", "rot_2", "rot_3")
     if not all(k in prop_idx for k in needed):
         return None
@@ -221,13 +221,20 @@ def estimate_key_light(ply_path, rot_mat, min_op=MIN_OPACITY):
     op = 1.0 / (1.0 + np.exp(-d[rows, prop_idx["opacity"]].astype(np.float64)))
     col = np.clip(0.5 + SH_C0 * np.stack([d[rows, prop_idx[f"f_dc_{i}"]] for i in range(3)], axis=1), 0.0, 1.0)
     lum = col.astype(np.float64) @ LUMA_WEIGHTS
+    xyz = np.stack([d[rows, prop_idx[k]] for k in ("x", "y", "z")], axis=1).astype(np.float64)
+    pw = xyz @ rot_mat.T
     nw = _shortest_axis_normals(d, prop_idx, rows, rot_mat)
     del d
 
+    # 3DGS ellipsoid normals have a +-180 deg sign ambiguity. Orient each normal toward the
+    # interior midpoint of the central 5%-95% bounding box so floors face +Y, ceilings face -Y,
+    # and walls face into the room or street even when one surface holds >50% of the splats.
+    center = 0.5 * (np.percentile(pw, 5, axis=0) + np.percentile(pw, 95, axis=0))
+    flip = np.einsum("ij,ij->i", nw, center - pw) < 0.0
+    nw = np.where(flip[:, None], -nw, nw)
+
     min_count = max(10, int(0.01 * len(rows)))
     up = nw[:, 1] >= 0.7
-    if int(up.sum()) < min_count:
-        up = np.abs(nw[:, 1]) >= 0.7
     side = np.abs(nw[:, 1]) <= 0.4
     if int(up.sum()) < min_count or int(side.sum()) < min_count:
         return None
@@ -238,25 +245,25 @@ def estimate_key_light(ply_path, rot_mat, min_op=MIN_OPACITY):
     if abs(diff) < 0.05 or abs(diff) < 0.10 * max(lum_up, lum_side, 1e-6):
         return None
 
-    # Weighted 2D regression of side-facing luminance onto horizontal normal (nx, nz).
-    sw = op[side]
-    wsum = float(sw.sum())
-    snx, snz, sl = nw[side, 0], nw[side, 2], lum[side]
-    dx = snx - float(np.dot(sw, snx) / wsum)
-    dz = snz - float(np.dot(sw, snz) / wsum)
-    dl = sl - float(np.dot(sw, sl) / wsum)
-    ridge = 1e-4
-    a00 = float(np.dot(sw, dx * dx) / wsum) + ridge
-    a01 = float(np.dot(sw, dx * dz) / wsum)
-    a11 = float(np.dot(sw, dz * dz) / wsum) + ridge
-    b0 = float(np.dot(sw, dx * dl) / wsum)
-    b1 = float(np.dot(sw, dz * dl) / wsum)
-    det = a00 * a11 - a01 * a01
-    gx = (a11 * b0 - a01 * b1) / det
-    gz = (a00 * b1 - a01 * b0) / det
+    # Unified weighted 3D linear regression L ~ c0 + g . n over non-down-facing splats (n_y >= -0.4),
+    # keeping gx, gy, gz in identical units (luminance per unit normal) while excluding ceilings.
+    fit = nw[:, 1] >= -0.4
+    w = op[fit]
+    wsum = float(w.sum())
+    nf = nw[fit]
+    lf = lum[fit]
+    dn = nf - (w @ nf) / wsum
+    dl = lf - float(np.dot(w, lf) / wsum)
+    gram = (dn.T * w) @ dn / wsum + 1e-4 * np.eye(3)
+    rhs = (dn.T * w) @ dl / wsum
+    g = np.linalg.solve(gram, rhs)
 
+    gx, gy, gz = float(g[0]), float(g[1]), float(g[2])
     horiz = float(np.hypot(gx, gz))
-    gy = max(0.0, diff) if (diff < 0.0 and horiz >= 0.05) else diff
+    if gy < 0.0:
+        if horiz < 0.05:
+            return None
+        gy = 0.0
     vec = np.array([gx, gy, gz], dtype=np.float64)
     norm = float(np.linalg.norm(vec))
     if norm <= 1e-9:
