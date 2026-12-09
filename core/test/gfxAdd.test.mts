@@ -3,18 +3,76 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   anchorOf, applySet, chooseDesign, engineRefusal, insertEntries, parseArgs, pieceName,
   preconditionWarnings, readNotes, SENTINEL,
 } from "../src/gfxAdd.ts";
 import { entrySource, NOT_FROM_NOTE, RECIPES } from "../src/kinds/recipes.ts";
+import * as measure from "../src/gfxAdd.ts";
 
 const timeout = { timeout: 10_000 };
 const pin = { id: 1, t: 2.5, frame: 75, text: "here", point: { u: 3, v: -1, y: 10 }, where: { u: -4, v: 5 } };
 const sheet = { name: "Station", measured: { palette: [], brightness: 0.5, kelvin: 5600, keyLight: null } };
 const approved = "- Approved by the user: motion v3, script";
 const starter = new URL("../src/gfxItems.ts", import.meta.url);
+
+test("ground points within 3 cm agree", timeout, () => {
+  const agreed = measure.groundAgreement([4.30, 4.32, 4.33]);
+  assert.ok(agreed.ok && agreed.ground >= 4.30 && agreed.ground <= 4.33);
+});
+
+test("5 cm apart stop the piece", timeout, () => {
+  assert.equal(measure.groundAgreement([0, 0.02, 0.05]).ok, false);
+});
+
+function strip(): measure.PaintGrid {
+  return { ns: 13, nd: 5, from: [0, 0], to: [5, 0], origin: [-0.5, -1], step: 0.5,
+    hMed: Array(65).fill(0), hTop: Array(65).fill(0), captured: Array(65).fill(1) };
+}
+
+test("coverage counts filled cells inside the lane and locates a 2.5 m span", timeout, () => {
+  const grid = strip();
+  grid.captured!.fill(0, 0, grid.ns); // outside the lane
+  grid.captured!.fill(0, 2 * grid.ns + 4, 2 * grid.ns + 9);
+  const result = measure.groundQuality(grid, 0.5);
+  assert.equal(result.coverage, 6 / 11);
+  assert.deepEqual(result.uncaptured, [[1.25, 3.75]]);
+  delete grid.captured;
+  assert.equal(measure.groundQuality(grid, 0.5).coverage, null);
+});
+
+test("a stair edge is an outlier", timeout, () => {
+  const grid = strip();
+  grid.hMed[4] = 0.051;
+  grid.hMed[5] = 0.05;
+  assert.equal(measure.groundQuality(grid, 0.5).outlierCells, 1);
+});
+
+const origin = { u: 0, v: 0 };
+const bend = [origin, { u: 0, v: 2 }, { u: -2, v: 2 }];
+test("alongWalk on a curved fixture walk reports stray", timeout, () => {
+  const result = measure.alongWalk(bend, { u: 5, v: 1 }, 3);
+  assert.deepEqual(result.to, { u: 4, v: 3 });
+  assert.ok(Math.abs(result.stray - 2 / Math.sqrt(5)) < 1e-9);
+});
+
+test("alongWalk past the end extends along the last heading", timeout, () => {
+  const result = measure.alongWalk(bend.slice(1), origin, 6);
+  assert.equal(result.followed, 2);
+  assert.equal(result.extended, 4);
+  assert.deepEqual(result.to, { u: -6, v: 0 });
+  assert.ok(result.note);
+});
+
+test("lastHeading of a walk that ends heading -u is (-1, 0)", timeout, () => {
+  assert.deepEqual(measure.lastHeading([...bend, bend[2]]), { u: -1, v: 0 });
+});
+
+test("nextTurn after the last waypoint becomes a point along the last heading", timeout, () => {
+  assert.deepEqual(measure.nextTurnTarget(bend, origin, [{ passedAt: 3 }], 4), { u: -3, v: 0 });
+  assert.equal(measure.nextTurnTarget(bend, origin, [{ passedAt: 3 }], 2), undefined);
+});
 
 test("parseArgs groups flags by piece", timeout, () => {
   const req = parseArgs("--note 1 --kind arrow --note 2 --kind route --design paintedLane --along-walk 6".split(" "));
@@ -138,7 +196,7 @@ test("the starter gfxItems.ts has the sentinel and an empty items list", timeout
   assert.ok(readFileSync(starter, "utf8").replaceAll("\r\n", "\n").includes("  items: [\n    " + SENTINEL + "\n  ],"));
 });
 
-test("CLI previews, writes, and edits from saved inputs without measuring again", { timeout: 40_000 }, t => {
+test("CLI previews, writes, and edits from saved inputs without measuring again", { timeout: 40_000 }, async t => {
   const review = fileURLToPath(new URL("../../review/", import.meta.url));
   const root = mkdtempSync(join(review, ".gfx-add-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -154,7 +212,37 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
   write("src/place.json", sheet);
   writeFileSync(join(root, "STATE.md"), approved);
-  const run = (...args: string[]) => spawnSync(process.execPath, ["scripts/gfx-add.mts", ...args], { cwd: root, encoding: "utf8", timeout: 8000 });
+  // Exercise the normal CLI and file lifecycle using the tools' stdout and JSON contracts.
+  writeFileSync(join(root, "tools-fixture.cjs"), `
+    const fs = require("node:fs");
+    require("node:child_process").execFileSync = (python, args) => {
+      if (python !== "fixture-python" || args[0] !== "-I") throw Error("Wrong Python invocation");
+      const fixture = JSON.parse(fs.readFileSync("measure.json", "utf8"));
+      fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
+      if (args[1] === "tools/vclear.py") return fixture.samples.map((g, i) =>
+        "UV (" + args[2+i*2] + ", " + args[3+i*2] + ") r 0.35: 100 splats; ground " + g +
+        " m; underside overhead 7.20 m; clear 2.90 m; opacity in the gap 0.0 (near 0 = nothing hangs between)"
+      ).join("\\n");
+      if (args[1] !== "tools/roadsurface.py") throw Error("Unexpected " + args[1]);
+      const name = args[args.indexOf("--name") + 1];
+      const from = args[2].split(",").map(Number), to = args[3].split(",").map(Number);
+      const du = to[0]-from[0], dv = to[1]-from[1], len = Math.hypot(du, dv), step = 0.1;
+      const half = +args[args.indexOf("--half")+1], ns = Math.ceil(len / step)+1, nd = Math.ceil(2*half/step)+1;
+      const origin = [from[0]+half*dv/len, from[1]-half*du/len];
+      const h = Array(ns*nd).fill(fixture.floor ?? 0);
+      if (fixture.edge) h[0] += 0.1;
+      const captured = h.map((_, k) => Number(!fixture.empty && k%ns < ns/2));
+      const grid = { from, to, origin, step, ns, nd, along:[du/len,dv/len], across:[-dv/len,du/len],
+        hMed:h, hTop:h, holes:[], captured:fixture.legacy ? undefined : captured };
+      fs.writeFileSync("src/generated/paint_" + name + ".json", JSON.stringify(grid));
+      return "wrote src/generated/paint_" + name + ".json (1 KB): " + ns + "x" + nd + " at 0.1 m, " +
+        "y=[+0.000..+0.000] m, holes=0, filled h:0 light:0";
+    };
+    require("node:module").syncBuiltinESMExports();`);
+  write("measure.json", { edge: true, samples: ["-0.030", "-0.031", "-0.032"] });
+  const run = (...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args],
+    { cwd: root, encoding: "utf8", timeout: 8000, env: { ...process.env, PYTHON: "fixture-python" } });
+  const calls = () => readFileSync(join(root, "calls.jsonl"), "utf8").trimEnd().split("\n").map(s => JSON.parse(s) as string[]);
   const items = () => readFileSync(join(root, "src/gfxItems.ts"), "utf8");
   const savedPath = join(root, "tools/out/gfx/pieces.json");
   const args = ["--note", "1", "--kind", "title", "--ground", "-0.3", "--text", "West"];
@@ -165,20 +253,77 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   const dry = run(...args, "--dry-run");
   assert.equal(dry.status, 0, dry.stderr);
   assert.match(dry.stdout, /token estimate/i);
-  assert.match(dry.stdout, /\(not measured yet\)/);
+  assert.equal(existsSync(join(root, "calls.jsonl")), false);
   assert.equal(items(), before);
   assert.equal(existsSync(savedPath), false);
-  const at = run("--at", "3,-1", "--kind", "title", "--text", "West", "--ground", "0", "--dry-run");
+  assert.match(run("--help").stdout, /use this height instead of measuring/);
+  const at = run("--at", "3,-1", "--kind", "title", "--text", "West", "--ground", "0", "--t0", "1", "--dry-run");
   assert.equal(at.status, 0, at.stderr);
-  assert.match(at.stdout, /faceToward: \{"u":3,"v":-4\}/);
-  const batch = run("--note", "1", "--kind", "arrow", "--ground", "0", "--target-note", "2",
-    "--note", "2", "--kind", "route", "--design", "paintedLane", "--along-walk", "6", "--ground", "-0.1", "--dry-run");
+  const projectModule = (file: string) => import(pathToFileURL(join(root, "src", file)).href);
+  const [motion, track, room] = await Promise.all(["motion.ts", "track.ts", "room.ts"].map(projectModule));
+  const { pos } = track.frameInputs(motion.FPS, motion, track.PHONE);
+  const [u, v] = room.worldToRoom(pos[0], pos[2]);
+  assert.ok(at.stdout.includes("faceToward: " + JSON.stringify({ u, v })));
+  const batch = run("--note", "1", "--kind", "arrow", "--target-note", "2",
+    "--note", "2", "--kind", "route", "--design", "paintedLane", "--along-walk", "6", "--ground", "0", "--dry-run");
   assert.equal(batch.status, 0, batch.stderr);
   assert.match(batch.stdout, /target: \{"u":1,"v":2\}/);
   assert.match(batch.stdout, /import note2_route_ground from "\.\/generated\/paint_note2-route\.json"/);
   assert.match(batch.stdout, /lane: 0\.5/);
+  assert.match(batch.stderr, /uncaptured along/);
+  assert.match(batch.stderr, /shorter or moved/);
+  assert.match(batch.stdout, /extended.*last heading/);
+  const [clear, ...roads] = calls();
+  assert.equal(clear[1], "tools/vclear.py");
+  assert.equal(clear.length, 8);
+  for (const i of [4, 6]) assert.ok(Math.abs(Math.hypot(+clear[i]-3, +clear[i+1]+1) - 0.25) < 1e-9);
+  assert.deepEqual(roads.map(a => a[a.indexOf("--half") + 1]), ["0.55", "0.5", "0.45", "0.4"]);
+  assert.ok(roads.slice(1).every(a => a[a.indexOf("--slab") + 1] === "-0.06,0.08"));
+  assert.equal(existsSync(join(root, "src/generated/paint_note2-route.json")), false);
   assert.equal(items(), before);
   assert.equal(existsSync(savedPath), false);
+  write("measure.json", { samples: ["+0.000", "+0.030", "+0.050"] });
+  const disagree = run("--note", "1", "--kind", "dimension", "--text", "Clearance", "--no-stills");
+  assert.equal(disagree.status, 1);
+  assert.match(disagree.stderr, /differ by 0\.050/);
+  assert.equal(items(), before);
+  write("measure.json", { samples: ["+0.000", "+0.005", "+0.010"] });
+  const dimension = run("--note", "1", "--kind", "dimension", "--text", "Clearance", "--no-stills");
+  assert.equal(dimension.status, 0, dimension.stderr);
+  assert.match(items(), /top: 7\.2/);
+  write("src/generated/floor.json", { x0: -100, z0: -100, res: 200, nx: 1, nz: 1, h: [4.3] });
+  write("measure.json", { samples: ["+nan", "+nan", "+nan"], floor: 4.3 });
+  const upper = run("--note", "2", "--kind", "route", "--along-walk", "6", "--no-stills");
+  assert.equal(upper.status, 0, upper.stderr);
+  assert.match(upper.stdout, /walk floor at frame 75: 4\.30/);
+  // The slab is relative to the mapped 4.3 m floor at the anchor.
+  const mappedArgs = calls().at(-1)!;
+  const bounds = mappedArgs[mappedArgs.indexOf("--slab") + 1].split(",").map(Number);
+  assert.ok(Math.abs(bounds[0] + 0.06) < 0.01 && Math.abs(bounds[1] - 0.08) < 0.01);
+  const unmapped = run("--at", "300,300", "--kind", "title", "--text", "Hall", "--dry-run");
+  assert.equal(unmapped.status, 0, unmapped.stderr);
+  const probeArgs = calls().at(-1)!;
+  const absoluteBounds = probeArgs[probeArgs.indexOf("--slab") + 1].split(",").map(Number);
+  assert.ok(Math.abs(absoluteBounds[0] - 4.24) < 0.01 && Math.abs(absoluteBounds[1] - 4.38) < 0.01);
+  assert.equal(existsSync(join(root, "src/generated/paint_at1-title.json")), false);
+  const surfaceFile = join(root, "src/generated/paint_note2-route.json");
+  const prior = readFileSync(surfaceFile, "utf8");
+  write("measure.json", { samples: ["+nan", "+nan", "+nan"], floor: 4.3, empty: true });
+  const empty = run("--note", "2", "--kind", "route", "--to", "1,4", "--no-stills");
+  assert.equal(empty.status, 1);
+  assert.match(empty.stderr, /No captured floor splats/);
+  assert.equal(readFileSync(surfaceFile, "utf8"), prior);
+  const upperArrow = run("--at", "0,0", "--t0", "100", "--kind", "arrow", "--dry-run");
+  assert.equal(upperArrow.status, 1);
+  assert.match(upperArrow.stdout, /aiming 3 m along the last heading/);
+  assert.match(upperArrow.stderr, /No captured floor splats/);
+  const hold = run("--at", "3,4", "--t0", "100", "--kind", "route", "--along-walk", "6", "--ground", "4.3", "--dry-run");
+  assert.equal(hold.status, 0, hold.stderr);
+  assert.match(hold.stdout, /Followed 0\.00 m of walk, extended 6\.00 m/);
+  write("measure.json", { samples: ["+0.000", "+0.000", "+0.000"], legacy: true });
+  const legacyGrid = run("--note", "2", "--kind", "paint", "--glyph", "left", "--to", "1,4", "--dry-run");
+  assert.equal(legacyGrid.status, 0, legacyGrid.stderr);
+  assert.match(legacyGrid.stdout, /coverage unknown/);
   const add = run("--note", "9", "--kind", "arrow", ...args, "--no-stills");
   assert.equal(add.status, 1);
   assert.match(add.stderr, /9.*\?/);

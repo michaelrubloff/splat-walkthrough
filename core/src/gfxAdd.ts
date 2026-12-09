@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { designsOf, itemNeedsFit, rankDesigns } from "./gfxDesign.ts";
 import type { GfxConfig, GfxItem } from "./gfxPlan.ts";
 import "./kinds/designs.ts";
@@ -17,6 +18,136 @@ export type AddRequest = {
 export type Note = {
   id: number; t: number; frame: number; text: string; point: (UV & { y: number }) | null; where?: UV;
 };
+
+function median(values: number[]) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+export function groundAgreement(samples: number[]) {
+  const spread = Math.max(...samples) - Math.min(...samples);
+  return { ok: samples.length > 0 && spread <= 0.03 + 1e-12, ground: median(samples), spread };
+}
+
+export type PaintGrid = {
+  ns: number; nd: number; step: number; hMed: (number | null)[]; hTop: (number | null)[];
+  from: [number, number]; to: [number, number]; origin?: [number, number]; captured?: number[];
+};
+
+// Project the true grid origin. roadsurface rounds the number of rows/columns up.
+function stripAxes(grid: PaintGrid) {
+  const du = grid.to[0] - grid.from[0], dv = grid.to[1] - grid.from[1];
+  const length = Math.hypot(du, dv);
+  if (!length) throw new Error("Ground strip needs distinct endpoints");
+  if (!grid.origin) return { length, s0: (length - (grid.ns - 1) * grid.step) / 2,
+    d0: -(grid.nd - 1) * grid.step / 2 };
+  const x = grid.origin[0] - grid.from[0], y = grid.origin[1] - grid.from[1];
+  return { length, s0: (x * du + y * dv) / length, d0: (y * du - x * dv) / length };
+}
+
+export function capturedAtStart(grid: PaintGrid, ground: number) {
+  const { s0, d0 } = stripAxes(grid);
+  const k = Math.round(-d0 / grid.step) * grid.ns + Math.round(-s0 / grid.step);
+  const height = grid.hMed[k];
+  return grid.captured?.[k] === 1 && height != null && Math.abs(height - ground) <= 0.08 + 1e-5;
+}
+
+export function groundQuality(grid: PaintGrid, lane: number) {
+  const { ns, nd, step, captured } = grid;
+  const { length, s0, d0 } = stripAxes(grid);
+  const heights = grid.hMed.filter((h): h is number => h !== null && Number.isFinite(h));
+  const middle = median(heights);
+  const outlierCells = heights.filter(h => h - middle > 0.05 + 1e-12).length;
+  const uncaptured: [number, number][] = [];
+  if (!captured) return { coverage: null, uncaptured, outlierCells };
+  if (captured.length !== ns * nd) throw new Error("Incomplete roadsurface capture mask");
+  let total = 0, seen = 0;
+  // Allow for the tool's rounded room coordinates in the JSON.
+  const epsilon = 0.0001;
+  for (let i = 0; i < ns; i++) {
+    const s = s0 + i * step;
+    if (s < -epsilon || s > length + epsilon) continue;
+    let missing = false;
+    for (let j = 0; j < nd; j++) {
+      if (Math.abs(d0 + j * step) > lane / 2 + epsilon) continue;
+      total++;
+      if (captured[j * ns + i]) seen++;
+      else missing = true;
+    }
+    if (missing) {
+      const lo = Math.max(0, s - step / 2), hi = Math.min(length, s + step / 2);
+      const previous = uncaptured.at(-1);
+      if (previous && lo <= previous[1] + epsilon) previous[1] = hi;
+      else uncaptured.push([lo, hi]);
+    }
+  }
+  return { coverage: total ? seen / total : null, uncaptured, outlierCells };
+}
+
+export function walkPath(poses: { pos: [number, number, number] }[], fromFrame: number): UV[] {
+  // The starter has no scene.json until it becomes a project. Load the room only for walk operations.
+  const { worldToRoom } = createRequire(import.meta.url)("./room.ts") as typeof import("./room.ts");
+  return poses.slice(Math.max(0, Math.min(poses.length - 1, fromFrame))).map(({ pos }) => {
+    const [u, v] = worldToRoom(pos[0], pos[2]);
+    return { u, v };
+  });
+}
+
+const distance = (a: UV, b: UV) => Math.hypot(b.u - a.u, b.v - a.v);
+const towards = (a: UV, b: UV, k: number) => ({ u: a.u + k * (b.u - a.u), v: a.v + k * (b.v - a.v) });
+
+export function lastHeading(path: UV[]): UV {
+  let remaining = 1;
+  const end = path.at(-1);
+  if (end) {
+    let start = end;
+    for (let i = path.length - 2; i >= 0 && remaining > 0; i--) {
+      const leg = distance(path[i], path[i + 1]);
+      if (leg === 0) continue;
+      start = towards(path[i + 1], path[i], Math.min(1, remaining / leg));
+      remaining -= leg;
+    }
+    const len = distance(start, end);
+    if (len > 0) return { u: (end.u - start.u) / len, v: (end.v - start.v) / len };
+  }
+  throw new Error("The walk has no heading here. Give an explicit endpoint or target.");
+}
+
+export function nextTurnTarget(path: UV[], anchor: UV, passes: { passedAt: number }[], t: number) {
+  if (passes.some(p => p.passedAt > t && Number.isFinite(p.passedAt))) return undefined;
+  const heading = lastHeading(path);
+  return { u: anchor.u + 3 * heading.u, v: anchor.v + 3 * heading.v };
+}
+
+export function alongWalk(path: UV[], start: UV, length: number, fullPath = path) {
+  if (!(length > 0)) throw new Error("--along-walk needs a positive length in meters.");
+  let followed = 0;
+  const points = [start];
+  for (let i = 1; i < path.length && followed < length; i++) {
+    const leg = distance(path[i - 1], path[i]);
+    if (!leg) continue;
+    const take = Math.min(leg, length - followed);
+    const p = towards(path[i - 1], path[i], take / leg);
+    points.push({ u: start.u + (p.u - path[0].u), v: start.v + (p.v - path[0].v) });
+    followed += take;
+  }
+  let to = points.at(-1)!;
+  const extended = length - followed;
+  let note: string | undefined;
+  if (extended > 1e-9) {
+    const heading = lastHeading(fullPath);
+    to = { u: to.u + heading.u * extended, v: to.v + heading.v * extended };
+    note = `Followed ${followed.toFixed(2)} m of walk, extended ${extended.toFixed(2)} m along the last heading.`;
+  }
+  const du = to.u - start.u, dv = to.v - start.v, chord2 = du * du + dv * dv;
+  let stray = 0;
+  for (const p of points) {
+    const k = chord2 ? ((p.u - start.u) * du + (p.v - start.v) * dv) / chord2 : 0;
+    stray = Math.max(stray, distance(p, towards(start, to, Math.max(0, Math.min(1, k)))));
+  }
+  return { to, followed, extended, stray, note };
+}
 
 function numberArg(flag: string, arg: string): number {
   const value = Number(arg);
