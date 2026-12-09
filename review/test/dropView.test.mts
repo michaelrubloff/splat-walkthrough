@@ -9,6 +9,7 @@ import {
   draftFromDrop,
   draftMenuAction,
   draftPreviews,
+  draftTagText,
   finalizeDraftPoint,
   markerDraftsForDisplay,
   needsPoint,
@@ -270,4 +271,17 @@ test("draftFromAtLine: @dissolve from here needs a point; picked sets cue.from; 
 
   // Empty / bare "@" returns null
   assert.equal(draftFromAtLine("@  ", catalog, 4, 120, stops, lens, active), null);
+});
+
+test("draftTagText turns the engine's reason codes into user text", { timeout: 5000 }, () => {
+  assert.equal(draftTagText("graphic"), "waiting for the agent");
+  assert.equal(draftTagText("morph"), "morph: plays once the agent writes it");
+  assert.equal(
+    draftTagText("older engine: run python tools/engine_sync.py"),
+    "older engine: run python tools/engine_sync.py",
+  );
+  assert.equal(draftTagText(null), "waiting for the agent");
+  assert.equal(draftTagText(undefined), "waiting for the agent");
+  assert.equal(draftTagText(""), "waiting for the agent");
+  assert.equal(draftTagText("speed must be positive"), "speed must be positive");
 });

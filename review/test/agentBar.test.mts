@@ -7,6 +7,7 @@ import {
   parseAtLine,
   submitButtonState,
   undoButtonState,
+  undoLabel,
   type AtLineEntry,
 } from "../src/page/agentBar.ts";
 
@@ -117,7 +118,7 @@ test("undoButtonState shows the newest step label and disables when empty or bus
     undoButtonState({ id: 7, who: "window", label: "dissolve speed 4 -> 6" }),
     {
       stepId: 7,
-      label: "Undo: dissolve speed 4 -> 6",
+      label: "Undo you: dissolve speed 4 -> 6",
       disabled: false,
     },
   );
@@ -126,7 +127,7 @@ test("undoButtonState shows the newest step label and disables when empty or bus
     undoButtonState({ id: 7, who: "window", label: "dissolve speed 4 -> 6" }, true),
     {
       stepId: 7,
-      label: "Undo: dissolve speed 4 -> 6",
+      label: "Undo you: dissolve speed 4 -> 6",
       disabled: true,
     },
   );
@@ -156,4 +157,12 @@ test("a submitted request waiting over 60 s adds 'not picked up'; taken or withd
   assert.equal(seen.size, 0);
   assert.equal(anyNotPickedUp([sub], seen, 300_000), false, "submitted again: the clock starts over");
   assert.equal(anyNotPickedUp([{ id: "d2", status: "open", stage: "draft" }], seen, 400_000), false, "a draft is not waiting");
+});
+
+test("undoLabel says who made the step without doubling a prefix", { timeout: 5000 }, () => {
+  assert.equal(undoLabel({ who: "window", label: "dissolve speed 4 -> 6" }), "Undo you: dissolve speed 4 -> 6");
+  assert.equal(undoLabel({ who: "agent", label: "request #12, sign fitted" }), "Undo agent: request #12, sign fitted");
+  assert.equal(undoLabel({ who: "agent", label: "agent: request #12, sign fitted" }), "Undo agent: request #12, sign fitted");
+  assert.equal(undoLabel({ who: "outside", label: "file changed outside the window" }), "Undo: file changed outside the window");
+  assert.equal(undoButtonState({ id: 7, who: "window", label: "x" }).label, "Undo you: x");
 });

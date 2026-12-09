@@ -97,6 +97,13 @@ export type DropView = {
 const STOP_TIE_WINDOW_S = 0.5;
 const WAITING_TAG = "waiting for the agent";
 
+/** User text for a draft's machine-code `why` (`film.drafts[].why`); no reason means it waits for the agent. */
+export const draftTagText = (why: string | null | undefined): string => {
+  if (!why || why === "graphic") return WAITING_TAG;
+  if (why === "morph") return "morph: plays once the agent writes it";
+  return why;
+};
+
 const cleanZero = (n: number): number => (n === 0 ? 0 : n);
 const round3 = (n: number): number => cleanZero(Math.round(n * 1000) / 1000);
 
@@ -333,7 +340,7 @@ export const markerDraftsForDisplay = (
       r.item.id === "morph";
     if (!isMarker) continue;
     const name = r.item ? r.item.name : r.text || r.id;
-    const tag = preview?.why || WAITING_TAG;
+    const tag = draftTagText(preview?.why);
     out.push({
       id: r.id,
       draftId,
@@ -513,7 +520,7 @@ export const createDropView = (hosts: DropViewHosts, o: DropViewOptions): DropVi
     menuMeta.textContent = formatAnchor(req.anchor, req.t);
 
     const detailParts: string[] = [];
-    if (preview?.why) detailParts.push(preview.why);
+    if (preview?.why) detailParts.push(draftTagText(preview.why));
     else if (req.item?.group === "Graphics") detailParts.push(WAITING_TAG);
     if (req.item && req.text) detailParts.push(`"${req.text}"`);
     if (detailParts.length > 0) {
