@@ -111,7 +111,7 @@ def _boundary_planes(heights, band):
     return planes
 
 
-def _fit(points, up_axis=None, upside_down=False, metric=False, ceiling_height_m=None):
+def _fit(points, up_axis=None, upside_down=None, metric=False, ceiling_height_m=None):
     """Find supported parallel floor planes, including upside-down camera reconstructions.
     up_axis: 'x', 'y' or 'z' to name the capture's vertical axis; None picks it from the scan."""
     rng = np.random.default_rng(174)
@@ -135,8 +135,8 @@ def _fit(points, up_axis=None, upside_down=False, metric=False, ceiling_height_m
         raise ValueError("Could not identify a floor plane. Call survey_scan again with up_axis x, y or z.")
     h = points @ normal
     (low, low_votes), (high, high_votes) = _boundary_planes(h, band)
-    inverted = upside_down or high_votes > 2 * low_votes
-    if not inverted and low_votes <= 2 * high_votes:
+    inverted = high_votes > 2 * low_votes if upside_down is None else upside_down
+    if upside_down is None and not inverted and low_votes <= 2 * high_votes:
         # For comparable planes, furniture sits just inside the floor. Retain the capture's
         # positive axis when the two interior bands are also comparable.
         units_per_metre = 1 if metric else (high - low) / (ceiling_height_m or 2.6)
@@ -144,7 +144,7 @@ def _fit(points, up_axis=None, upside_down=False, metric=False, ceiling_height_m
         far = min(units_per_metre, .45 * (high - low))
         low_inside = np.count_nonzero((h > low + near) & (h < low + far))
         high_inside = np.count_nonzero((h < high - near) & (h > high - far))
-        inverted = high_inside > 1.25 * low_inside
+        inverted = high_inside > 1.9 * low_inside
     if inverted:
         normal, h, peak = -normal, -h, -high
     else:
@@ -378,10 +378,12 @@ def validate_size(ceiling_height_m=None, longest_wall_m=None, size=None, up_axis
                          f"(positive metres), or {prefix}size set to 'as captured' or 'assume 2.6 m ceiling'.")
     if isinstance(up_axis, str):
         up_axis = up_axis.strip() or None
-    axis = morphlab_menu.match_name(up_axis, ("x", "y", "z"))
-    if up_axis is not None and axis is None:
-        raise ValueError(f"Choose x, y or z for {prefix}up_axis, or omit it for automatic detection.")
-    return choice, axis
+        if up_axis is not None:
+            up_axis = re.sub(r"[\s_]+", "", up_axis).casefold()
+    if up_axis not in (None, "x", "y", "z"):
+        raise ValueError(f"Choose x, y or z without a sign for {prefix}up_axis, or omit it for automatic detection. "
+                         f"Set {prefix}upside_down to true for negative up or false for positive up.")
+    return choice, up_axis
 
 
 def _floor_coverage(grid, center, a, n, half):
@@ -393,7 +395,7 @@ def _floor_coverage(grid, center, a, n, half):
     return np.count_nonzero(walkable & (grid["floorcnt"] > 0)) / max(1, np.count_nonzero(walkable))
 
 
-def run(project, ceiling_height_m=None, longest_wall_m=None, place=None, up_axis=None, size=None, upside_down=False):
+def run(project, ceiling_height_m=None, longest_wall_m=None, place=None, up_axis=None, size=None, upside_down=None):
     size, up_axis = validate_size(ceiling_height_m, longest_wall_m, size, up_axis)
     project = Path(project)
     cfg = json.loads((project / "src/scene.json").read_text(encoding="utf-8"))
@@ -454,7 +456,8 @@ def run(project, ceiling_height_m=None, longest_wall_m=None, place=None, up_axis
         axis, inverted = ("to_up_axis", "to_upside_down") if index else ("up_axis", "upside_down")
         checks.append(check("floor-support", "WARN", f"{coverage:.1%} of walkable cells have floor splats",
                             "10%", "[floor]", f"Check the floor in the capture. For sideways views choose {axis}. "
-                            f"For an inverted capture set {inverted} to true. Crop exterior voids or use a scan with more floor coverage."))
+                            f"Set {inverted} to true for an inverted capture or false to keep an upright capture upright. "
+                            "Crop exterior voids or use a scan with more floor coverage."))
     if ceiling_height_m is None and longest_wall_m is None and size != "as captured":
         fix = ("Compare the reported dimensions with the second place. Its scale uses the chosen 2.6 m ceiling." if index else
                "Ask for one measured dimension or confirm the scan is in metres and call survey_scan with size 'as captured'.")

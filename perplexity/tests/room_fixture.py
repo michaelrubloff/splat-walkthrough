@@ -2,7 +2,7 @@
 import numpy as np
 
 
-def write_room(path, density=1, stray_splats=False, upside_down=False):
+def write_room(path, density=1, stray_splats=False, upside_down=False, duct_samples=0):
     rng = np.random.default_rng(721)
     points, colors = [], []
 
@@ -33,6 +33,10 @@ def write_room(path, density=1, stray_splats=False, upside_down=False):
             face(3, [x, .9, z], [x + .01, 1.1, z + .01], [.7, .7, .7])
     if upside_down:
         face(240, [-3, -1.5, -2], [3, -.3, 2], [.6, .6, .6])
+    if duct_samples:
+        # Two ducts hang below the ceiling, with splats on their long sides.
+        for z in (-1.4, -.9, .9, 1.4):
+            face(duct_samples, [-2.5, 1.9, z], [2.5, 2.3, z], [.6, .6, .6])
     p = np.concatenate(points) + rng.normal(scale=.001, size=(sum(map(len, points)),3))
     a = np.deg2rad(3)
     xyz = .5 * (p @ [[1,0,0],[0,np.cos(a),np.sin(a)],[0,-np.sin(a),np.cos(a)]])

@@ -131,6 +131,11 @@ def test_bad_doorway_choices_through_mcp(configured, project_with_room):
                                            ("to_size", "as captured", "to_longest_wall_m", "to_ceiling_height_m"))
         reply = client.call("add_doorway", portal={"to_up_axis": "w"})
         assert not reply["ok"] and "x, y or z" in reply["summary"]
+        for signed in ("-y", " Y-", "+z", "x+"):
+            reply = client.call("survey_scan", up_axis=signed)
+            assert not reply["ok"] and "upside_down" in reply["summary"] and "job_id" not in reply
+            reply = client.call("add_doorway", portal={"to_up_axis": signed})
+            assert not reply["ok"] and "to_upside_down" in reply["summary"] and "job_id" not in reply
         reply = client.call("survey_scan", size="as captured", ceiling_height_m=3)
         assert not reply["ok"] and "as captured" in reply["summary"]
 

@@ -4,6 +4,7 @@ import time
 
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 from client import Client
 from room_fixture import write_room
@@ -66,8 +67,8 @@ def failure(client, reply):
 
 
 @pytest.mark.node
-@pytest.mark.parametrize("explicit_ring", [False, True])
-def test_doorway_rolls_back_failure_then_crosses_once(configured, surveyed_project, good_plan, room_ply, explicit_ring):
+@pytest.mark.parametrize("override", [None, True, False])
+def test_doorway_rolls_back_failure_then_crosses_once(configured, surveyed_project, good_plan, room_ply, override):
     project = surveyed_project
     walkplan.write(project, good_plan)
     workspace.set_state(project, walk_plan=True)
@@ -85,8 +86,8 @@ def test_doorway_rolls_back_failure_then_crosses_once(configured, surveyed_proje
                    ("to_ceiling_height_m", "to_longest_wall_m", "as captured", "phone-app captures", "assume 2.6 m ceiling"))
         assert originals == (source.read_bytes(), blocking.read_bytes(), (project / "perplexity_plan.json").read_bytes())
         assert not (project / "public/studio.ply").exists()
-        if explicit_ring:
-            inputs.update(style="ring", to_size="As_captured", to_up_axis=" Y-", **{"To Upside-Down": True})
+        if override is not None:
+            inputs.update(style="ring", to_size="As_captured", to_up_axis=" Y ", **{"To Upside-Down": override})
         else:
             inputs.update(to_size="Assume_2.6-m ceiling")
         assert "PLY" in failure(client, client.call("add_doorway", portal=inputs))
@@ -95,10 +96,13 @@ def test_doorway_rolls_back_failure_then_crosses_once(configured, surveyed_proje
         assert not (project / "perplexity_survey_1.json").exists()
         # A second capture with the same surveyed geometry and visibly different colors.
         second = project.parent / "second room.ply"
-        data = room_ply.read_bytes().split(b"end_header\n", 1)
+        # A densely captured ceiling makes automatic orientation disagree with forced positive up.
+        capture = room_ply if override is True else write_room(project.parent / "ducts.ply", duct_samples=3200)
+        data = capture.read_bytes().split(b"end_header\n", 1)
         points = np.frombuffer(data[1], dtype="<f4").reshape(-1, 14).copy()
-        if explicit_ring:
+        if override is not None:
             points[:, :3] *= 2  # This version of the fixture stores the room in metres.
+        if override is True:
             points[:, 1:3] *= -1  # Upside-down phone export.
         points[:, [3, 4]] = points[:, [4, 3]]
         second.write_bytes(data[0] + b"end_header\n" + points.tobytes())
@@ -117,7 +121,9 @@ def test_doorway_rolls_back_failure_then_crosses_once(configured, surveyed_proje
     far = next(c for c in survey_far["candidates"] if f"facing {c['id']}." in answer["summary"])
     route = json.loads((project / "perplexity_plan.json").read_text())["portals"]
     assert np.linalg.norm(np.array(route["far_stop"]) - [far["u"], far["v"]]) >= 1.2
-    if explicit_ring:
+    expected_sign = 1 if override is False else -1
+    assert expected_sign * Rotation.from_euler("XYZ", cfg["places"][0]["rot"]).apply([0, 1, 0])[1] > .99
+    if override is not None:
         assert cfg["places"][0]["scale"] == 1
         assert all(c["name"] != "scale-assumed" for c in answer["checks"])
     else:

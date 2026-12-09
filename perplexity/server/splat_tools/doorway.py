@@ -75,7 +75,7 @@ def landing_point(stage, room, frame, far):
     candidates = available >= .65
     if not candidates.any():
         raise ValueError("There is no clear, floor-supported landing facing the largest subject in the second scan. "
-                         "Check to_up_axis and set to_upside_down to true if the capture is inverted.")
+                         "Check to_up_axis. Use to_upside_down true for an inverted capture or false if the survey flipped an upright capture.")
     clearance = np.minimum(clear, 1.5)
     best = candidates & (clearance == clearance[candidates].max())
     idx = np.unravel_index(np.where(best, length, np.inf).argmin(), clear.shape)
@@ -134,9 +134,9 @@ def validate(project, portal):
     options = {k: portal["to_" + k] for k in ("size", "ceiling_height_m", "longest_wall_m", "up_axis")
                if "to_" + k in portal}
     options["size"], options["up_axis"] = survey.validate_size(**options, prefix="to_")
-    options["upside_down"] = portal.get("to_upside_down", False)
-    if not isinstance(options["upside_down"], bool):
-        raise ValueError("Choose true or false for to_upside_down.")
+    options["upside_down"] = portal.get("to_upside_down")
+    if options["upside_down"] is not None and not isinstance(options["upside_down"], bool):
+        raise ValueError("Choose true or false for to_upside_down, or omit it for automatic orientation.")
     if all(options.get(k) is None for k in ("ceiling_height_m", "longest_wall_m", "size")):
         raise ValueError("Ask the user how to size the second place before adding the doorway. "
                          "Use to_ceiling_height_m for a measured ceiling height in metres. "
@@ -303,7 +303,8 @@ def add_doorway(portal: dict) -> str:
     style is ring (default) or morph. For morph choose mask and edge (default clean) from list_effects.
     Ask the user first. Supply exactly one size: positive to_ceiling_height_m or to_longest_wall_m,
     or to_size 'as captured' for metres or 'assume 2.6 m ceiling' for an estimated size.
-    Omit to_up_axis to detect it, or choose x, y or z. Set to_upside_down to true for an inverted capture."""
+    Omit to_up_axis to detect it, or choose x, y or z. Omit to_upside_down for automatic orientation,
+    use true to flip the capture axis or false to keep it upright."""
     from .tools_fx import guard
     project = workspace.current()
     if error := guard(project, "walk_plan"):

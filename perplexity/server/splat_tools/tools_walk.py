@@ -8,23 +8,23 @@ from .app import tool
 from .result import check, result
 
 
-def survey_and_stills(project, ceiling_height_m, longest_wall_m, up_axis="", size=None, upside_down=False):
+def survey_and_stills(project, ceiling_height_m, longest_wall_m, up_axis="", size=None, upside_down=None):
     data = survey.run(project,ceiling_height_m,longest_wall_m,up_axis=up_axis,size=size,upside_down=upside_down)
     survey.render_stills(project)
     ids = [f"{c['id']} {c['colour']} {c['kind']} {c['width_m']:.1f} m" for c in data["candidates"]]
     room = data["room"]
     return dict(summary=f"Measured a {room['length_m']} by {room['width_m']} m room with {len(ids)} candidates.",
-                checks=data["checks"], next='Call look for plan and each candidate, then name_subjects and ask what matters. If the views are sideways or the room size is absurd, call survey_scan again with up_axis x, y or z. For an upside-down capture set upside_down to true.',
+                checks=data["checks"], next='Call look for plan and each candidate, then name_subjects and ask what matters. If the views are sideways or the room size is absurd, call survey_scan again with up_axis x, y or z. Use upside_down true for an inverted capture or false if the survey flipped an upright capture.',
                 candidates=ids)
 
 
 @tool("walk")
 def survey_scan(ceiling_height_m: StrictFloat | None = None, longest_wall_m: StrictFloat | None = None,
-                up_axis: str = "", size: str | None = None, upside_down: StrictBool = False) -> str:
+                up_axis: str = "", size: str | None = None, upside_down: StrictBool | None = None) -> str:
     """Measure the room and render numbered candidate views in a background job.
     Supply one positive ceiling_height_m or longest_wall_m, or size 'as captured' for scans in metres.
     The default size is 'assume 2.6 m ceiling'. Leave up_axis empty to detect it, or choose x, y or z.
-    Set upside_down to true to force the negative capture axis up before fitting the floor."""
+    Omit upside_down for automatic orientation, use true to flip the capture axis or false to keep it upright."""
     from .background import start_action
     project = workspace.current()
     need = workspace.require(project,"project")

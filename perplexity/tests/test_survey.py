@@ -1,6 +1,7 @@
 import asyncio
 import json
 import numpy as np
+import pytest
 from PIL import Image
 from scipy.spatial.transform import Rotation
 from splat_tools import survey
@@ -35,7 +36,9 @@ def test_survey_finds_inverted_floor_beneath_furniture_despite_floaters(project_
     report = survey.run(project_with_room, ceiling_height_m=2.6)
     scene = json.loads(scene_file.read_text(encoding="utf-8"))
     points, rgb = survey._points(path)
-    heights = Rotation.from_euler("XYZ", scene["rot"]).apply(points)[:, 1] * scene["scale"] - scene["floor"]
+    rotation = Rotation.from_euler("XYZ", scene["rot"])
+    assert rotation.apply([0, 1, 0])[1] < -.99
+    heights = rotation.apply(points)[:, 1] * scene["scale"] - scene["floor"]
     floor = np.all(np.isclose(rgb, .4), axis=1)
     cabinet = rgb[:, 0] > rgb[:, 1] + .5
     assert abs(np.median(heights[floor])) < .02
@@ -68,20 +71,28 @@ def test_survey_warns_when_the_open_area_lacks_floor_splats(project_with_room, t
     assert "walkable cells" in warning["value"]
 
 
-def test_survey_scan_keeps_capture_units(project_with_room, monkeypatch):
+@pytest.mark.parametrize("override,expected_sign", [(None, -1), (False, 1), (True, -1)])
+def test_survey_scan_keeps_capture_units(project_with_room, monkeypatch, tmp_path, override, expected_sign):
     from splat_tools import app, background, tools_walk
     # Exercise the public argument and worker with a real survey, omitting the GPU stills.
     monkeypatch.setattr(survey, "render_stills", lambda project: None)
     monkeypatch.setattr(background, "start_action", lambda kind, project, handler, **kw:
                         json.dumps(handler(project, **kw)))
-    args = {"size": "As_captured", "up_axis": " Y-", "Upside-Down": "T_R UE"}
+    args = {"size": "As_captured", "up_axis": " Y "}
+    if override is not True:
+        # The automatic vote favours the densely scanned overhead ducts. False must override it.
+        scene_file = project_with_room / "src/scene.json"
+        scene = json.loads(scene_file.read_text(encoding="utf-8"))
+        scene["ply"] = str(write_room(tmp_path / "ducts.ply", duct_samples=3200))
+        scene_file.write_text(json.dumps(scene), encoding="utf-8")
+    if override is not None:
+        args["Upside-Down"] = "T_R UE" if override else False
     reply = asyncio.run(app.server.call_tool(tools_walk.survey_scan.__name__, args))
     report = json.loads(reply.content[0].text)
     assert not any(c["name"] == "scale-assumed" for c in report["checks"])
     scene = json.loads((project_with_room / "src/scene.json").read_text())
     assert scene["scale"] == 1
-    # Force the negative axis even though the furniture vote in this fixture favours positive Y.
-    assert Rotation.from_euler("XYZ", scene["rot"]).apply([0, 1, 0])[1] < -.99
+    assert expected_sign * Rotation.from_euler("XYZ", scene["rot"]).apply([0, 1, 0])[1] > .99
     room = json.loads((project_with_room / "perplexity_survey.json").read_text())["room"]
     assert abs(room["length_m"] - 3) < .1
 
@@ -108,7 +119,7 @@ def test_fit_finds_the_vertical_axis_of_a_z_up_capture():
     import numpy as np
     rng = np.random.default_rng(3)
     rotation, floor, ceiling, *_ = survey._fit(_box(rng, np.array([22., 15., 3.5]), 2))
-    assert abs(abs(rotation.apply([0, 0, 1.])[1]) - 1) < .02
+    assert rotation.apply([0, 0, 1.])[1] > .98
     assert abs((ceiling - floor) - 3.5) < .2
 
 
@@ -116,8 +127,14 @@ def test_fit_keeps_a_y_up_capture_and_honours_a_named_axis():
     import numpy as np
     rng = np.random.default_rng(4)
     points = _box(rng, np.array([6., 2.6, 4.]), 1)
-    assert abs(abs(survey._fit(points)[0].apply([0, 1., 0])[1]) - 1) < .02
-    assert abs(abs(survey._fit(points, "x")[0].apply([1., 0, 0])[1]) - 1) < .02
+    assert survey._fit(points)[0].apply([0, 1., 0])[1] > .98
+    assert survey._fit(points, "x")[0].apply([1., 0, 0])[1] > .98
+
+
+def test_busy_ceiling_keeps_positive_y(tmp_path):
+    points, _ = survey._points(write_room(tmp_path / "busy-ceiling.ply", duct_samples=1500))
+    rotation, *_ = survey._fit(points)
+    assert rotation.apply([0, 1, 0])[1] > .99
 
 
 
