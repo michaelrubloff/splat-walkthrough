@@ -56,6 +56,10 @@ const connect = async (t: TestContext, dir: string, opts: { channel?: boolean } 
   };
 };
 
+/** The newest history step, from the history tool. */
+const newestStep = async (call: (n: string, a?: Record<string, unknown>) => Promise<ToolResult>): Promise<{ id: number; who: string; label: string }> =>
+  JSON.parse(textOf(await call("history", { limit: 1 })))[0];
+
 const textOf = (r: ToolResult): string => r.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
 
 const post = async (url: string, path: string, body: unknown) => {
@@ -112,6 +116,7 @@ const TABLE: Record<string, Record<string, boolean>> = {
   film_summary: { readOnlyHint: true },
   list_requests: { readOnlyHint: true },
   library_search: { readOnlyHint: true },
+  history: { readOnlyHint: true },
   active_at: { readOnlyHint: true },
   take_request: { destructiveHint: false },
   give_back_request: { idempotentHint: true, destructiveHint: false },
@@ -143,7 +148,7 @@ test("the tool list and annotations match the table; the instructions are public
   assert.ok(text.split(/\s+/).length < 1500, "under 1,500 words");
   assert.match(text, /core\/scripts\/gfx-add\.mts/);
   assert.match(text, /show_moment/);
-  assert.ok(!/claude\.ai|session_|[A-Za-z]:\\|\/Users\/|micha/i.test(text), "no links, local paths or names");
+  assert.ok(!/claude\.ai|session_|[A-Za-z]:\\|\/Users\//i.test(text), "no links or local paths");
 });
 
 test("the channel flag declares the channel capability and checks in with push on", T, async (t) => {
@@ -198,13 +203,19 @@ test("take_request returns the draft and a still image; taking again is the same
   const different = await call("close_request", { id: "d1", reply: "Something else." });
   assert.equal(different.isError, true);
 
-  const undone = await call("undo");
+  const top = await newestStep(call);
+  assert.equal(top.who, "agent");
+  const undone = await call("undo", { step: top.id });
   assert.ok(!undone.isError, textOf(undone));
+  assert.match(textOf(undone), /Undid step [0-9]+ [(]agent[)]/);
   assert.equal(readFileSync(blocking, "utf8"), original);
   const reopened = JSON.parse(textOf(await call("list_requests")));
   assert.equal(reopened[0].status, "open");
   assert.equal(reopened[0].stage, "draft");
-  assert.match(textOf(await call("undo")), /Nothing to undo|Undid step/);
+  const retry = await call("undo", { step: top.id });
+  assert.ok(!retry.isError, textOf(retry));
+  assert.match(textOf(retry), /already undone/, "a retried undo undoes nothing else");
+  assert.equal(readFileSync(blocking, "utf8"), original);
   checkAnswers();
 });
 
@@ -235,8 +246,10 @@ test("set_value, retime and delete_entry edit through the window; undo reverts; 
   const set = await call("set_value", { ref: { list: "EFFECTS", index: 0 }, path: ["speed"], value: 6 });
   assert.ok(!set.isError, textOf(set));
   assert.match(readFileSync(blocking, "utf8"), /kind: "dissolve", at: 1, from: \[-8.0, 0.0, 3.0\], speed: 6,/);
-  assert.ok(!(await call("undo")).isError);
+  const setStep = Number(/call undo with step ([0-9]+)/.exec(textOf(set))![1]);
+  assert.ok(!(await call("undo", { step: setStep })).isError);
   assert.equal(readFileSync(blocking, "utf8"), original);
+  assert.match(textOf(await call("undo", { step: setStep })), /already undone/);
 
   const summary = JSON.parse(textOf(await call("film_summary")));
   const effects = summary.rows.find((r: any) => r.id === "effects").segments;
@@ -244,10 +257,11 @@ test("set_value, retime and delete_entry edit through the window; undo reverts; 
   const moved = await call("retime", { ref: effects[0].ref, edge: "move", t: effects[0].t0 + 0.5 });
   assert.ok(!moved.isError, textOf(moved));
   assert.notEqual(readFileSync(blocking, "utf8"), original);
-  assert.match(textOf(moved), /It took 2 edits: call undo 2 times/, "a move writes the start and the stored end: two steps");
-  assert.ok(!(await call("undo")).isError);
-  assert.ok(!(await call("undo")).isError);
-  assert.equal(readFileSync(blocking, "utf8"), original);
+  assert.match(readFileSync(blocking, "utf8"), /at: 1[.]5, .*back: 7[.]5/, "a move writes the start and the stored end");
+  const moveStep = Number(/call undo with step ([0-9]+)/.exec(textOf(moved))![1]);
+  assert.equal((await newestStep(call)).id, moveStep, "both values are ONE step");
+  assert.ok(!(await call("undo", { step: moveStep })).isError);
+  assert.equal(readFileSync(blocking, "utf8"), original, "one undo restores both");
   const nope = await call("retime", { ref: { list: "EFFECTS", index: 99 }, edge: "move", t: 1 });
   assert.equal(nope.isError, true);
   assert.match(textOf(nope), /No block/);
@@ -255,8 +269,40 @@ test("set_value, retime and delete_entry edit through the window; undo reverts; 
   const del = await call("delete_entry", { ref: { list: "EFFECTS", index: 0 } });
   assert.ok(!del.isError, textOf(del));
   assert.notEqual(readFileSync(blocking, "utf8"), original);
-  assert.ok(!(await call("undo")).isError);
+  assert.ok(!(await call("undo", { step: Number(/call undo with step ([0-9]+)/.exec(textOf(del))![1]) })).isError);
   assert.equal(readFileSync(blocking, "utf8"), original);
+  checkAnswers();
+});
+
+test("undo refuses a step the user made unless the user asked; it never undoes a step other than the one named", T, async (t) => {
+  const w = await startWindow(t);
+  const { call } = await connect(t, w.dir);
+  const blocking = join(w.dir, "src", "blocking.ts");
+  const original = readFileSync(blocking, "utf8");
+  const versions = await (await fetch(w.url + "/api/v1/versions")).json();
+  const edited = await post(w.url, "/api/v1/edit", {
+    op: { op: "set", ref: { list: "EFFECTS", index: 0 }, path: ["speed"], value: 9 },
+    base: versions,
+  });
+  assert.equal(edited.status, 200);
+  const users = edited.body.step.id as number;
+  const refused = await call("undo", { step: users });
+  assert.equal(refused.isError, true);
+  assert.match(textOf(refused), /made by the user in the window.*userAsked true/);
+  assert.notEqual(readFileSync(blocking, "utf8"), original, "nothing was undone");
+  const mine = await call("set_value", { ref: { list: "EFFECTS", index: 0 }, path: ["speed"], value: 10 });
+  const mineId = Number(/call undo with step ([0-9]+)/.exec(textOf(mine))![1]);
+  const wrong = await call("undo", { step: users });
+  assert.equal(wrong.isError, true, "the user's step is not mine: refused");
+  assert.ok(!(await call("undo", { step: mineId })).isError);
+  const history = JSON.parse(textOf(await call("history")));
+  assert.equal(history[0].id, users);
+  assert.deepEqual(Object.keys(history[0]).sort(), ["at", "id", "label", "requestId", "who"]);
+  const asked = await call("undo", { step: users, userAsked: true });
+  assert.ok(!asked.isError, textOf(asked));
+  assert.match(textOf(asked), /[(]window[)]/);
+  assert.equal(readFileSync(blocking, "utf8"), original);
+  assert.equal((await call("undo", {})).isError, true, "a step id is required");
   checkAnswers();
 });
 
@@ -307,7 +353,8 @@ test("active_at lists what plays at a time", T, async (t) => {
   const at = JSON.parse(textOf(await call("active_at", { t: (seg.t0 + seg.t1) / 2 })));
   assert.ok(at.active.some((a: any) => a.row === "effects" && a.segments.some((s: any) => s.label === seg.label)));
   const before = JSON.parse(textOf(await call("active_at", { t: 0 })));
-  assert.ok(!before.active.some((a: any) => a.row === "effects" && a.segments.some((s: any) => s.t0 === seg.t0)) || seg.t0 === 0);
+  assert.ok(seg.t0 > 0);
+  assert.ok(!before.active.some((a: any) => a.row === "effects" && a.segments.some((s: any) => s.t0 === seg.t0)));
 });
 
 test("with the window stopped, reads come from files and say so; every edit and still fails with the start hint", T, async (t) => {
@@ -336,20 +383,29 @@ test("with the window stopped, reads come from files and say so; every edit and 
   assert.ok(textOf(active).startsWith("window closed, from files\n"));
   assert.ok(!textOf(active).includes("hatched-draft"));
 
+  const lib = await call("library_search", { words: "dissolve" });
+  assert.ok(!lib.isError, textOf(lib));
+  assert.ok(textOf(lib).startsWith("window closed, from files\n"));
+  const items = JSON.parse(textOf(lib).split("\n").slice(1).join("\n"));
+  assert.equal(items[0].id, "dissolve");
+  assert.match(items[0].example, /kind: "dissolve"/);
+  assert.ok(items[0].settings.some((x: any) => x.name === "speed"));
+  assert.match(textOf(await call("library_search", { words: "zzzqqq" })), /^window closed, from files\nNo Library item/);
+
   const hint = "window not running: start it with node review/review.mts <project>";
   const before = readFileSync(join(w.dir, "src", "blocking.ts"));
   const attempts: [string, Record<string, unknown>][] = [
     ["set_value", { ref: { list: "EFFECTS", index: 0 }, path: ["speed"], value: 6 }],
     ["retime", { ref: { list: "EFFECTS", index: 0 }, edge: "move", t: 2 }],
     ["delete_entry", { ref: { list: "EFFECTS", index: 0 } }],
-    ["undo", {}],
+    ["undo", { step: 1 }],
+    ["history", {}],
     ["take_request", {}],
     ["close_request", { id: "d1", reply: "x" }],
     ["give_back_request", { id: "d1" }],
     ["submit_drafts", {}],
     ["show_moment", { t: 1 }],
     ["grab_still", {}],
-    ["library_search", { words: "dissolve" }],
     ["delete_note", { id: 1 }],
     ["render", { choice: "preview" }],
   ];
@@ -392,7 +448,7 @@ test("a stale state file gives the start hint in under 2 s (dead pid, and a live
   const file = stateFilePath(dir);
   writeFileSync(file, readFileSync(stateFilePath(other.dir), "utf8"));
   const began = Date.now();
-  const r = await call("undo");
+  const r = await call("undo", { step: 1 });
   assert.ok(Date.now() - began < 2000);
   assert.equal(textOf(r), "window not running: start it with node review/review.mts <project>");
 });

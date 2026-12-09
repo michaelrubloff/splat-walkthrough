@@ -104,6 +104,39 @@ test("edit writes the file and records a window step; the same call again is a 4
   shape("POST /api/v1/undo", "answer", retry.body);
 });
 
+test("ops applies several edits atomically as one step; a refused op writes nothing; undo restores both", T, async (t) => {
+  const w = await start(t);
+  const path = join(w.dir, blocking);
+  const original = readFileSync(path, "utf8");
+  const ref = { list: "EFFECTS", index: 0 };
+  const ops = [{ op: "set", ref, path: ["at"], value: 3 }, { op: "set", ref, path: ["back"], value: 8 }];
+  shape("POST /api/v1/edit", "request", { ops, base: bases(w.dir) });
+  const before = (await call(w.url + "/api/v1/history", "GET")).body.steps.length;
+  const done = await call(w.url + "/api/v1/edit", "POST", { ops, base: bases(w.dir) });
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  shape("POST /api/v1/edit", "answer", done.body);
+  assert.match(readFileSync(path, "utf8"), /kind: "dissolve", at: 3, from: \[-8.0, 0.0, 3.0\], speed: 4, reach: 4, back: 8 \}/);
+  assert.match(done.body.step.label, /at 1 → 3, .*back 7 → 8/);
+  const steps = (await call(w.url + "/api/v1/history", "GET")).body.steps;
+  assert.equal(steps.length, before + 1, "one history step");
+  const edited = readFileSync(path, "utf8");
+  const refused = await call(w.url + "/api/v1/edit", "POST", {
+    ops: [{ op: "set", ref, path: ["at"], value: 5 }, { op: "set", ref, path: ["nope", "x"], value: 1 }],
+    base: bases(w.dir),
+  });
+  assert.equal(refused.status, 422, JSON.stringify(refused.body));
+  assert.equal(readFileSync(path, "utf8"), edited, "nothing written");
+  assert.equal((await call(w.url + "/api/v1/history", "GET")).body.steps.length, before + 1);
+  const stale = await call(w.url + "/api/v1/edit", "POST", { ops, base: { ...bases(w.dir), [blocking]: "stale" } });
+  assert.equal(stale.status, 409);
+  for (const bad of [{ ops, op: ops[0], base: bases(w.dir) }, { ops: [], base: bases(w.dir) }, { ops: [{ op: "zap" }], base: bases(w.dir) }, { base: bases(w.dir) }]) {
+    assert.equal((await call(w.url + "/api/v1/edit", "POST", bad)).status, 400);
+  }
+  const undone = await call(w.url + "/api/v1/undo", "POST", { step: done.body.step.id });
+  assert.equal(undone.status, 200, JSON.stringify(undone.body));
+  assert.equal(readFileSync(path, "utf8"), original, "both edits undone by one undo");
+});
+
 test("undo takes the id of the newest step and never undoes a different one", T, async (t) => {
   const w = await start(t);
   const edit = async (value: number) => {

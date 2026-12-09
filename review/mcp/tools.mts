@@ -6,12 +6,14 @@ import { z } from "zod";
 import type { FilmDoc, Segment } from "../src/film-types.ts";
 import type { EditOp, EntryRef, JsonValue } from "../src/filmEdit-types.ts";
 import { listRequests } from "../src/requests.mts";
+import type { HistoryStep } from "../src/history.mts";
 import { retimeOps } from "../src/retime.ts";
 import { WindowClosedError, WindowError, callWindow, type Checkin } from "./windowClient.mts";
 
 type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 type Result = { content: Content[]; isError?: boolean };
 type Versions = Record<string, string | number>;
+type Edit = { op: EditOp } | { ops: EditOp[] };
 
 export const FROM_FILES = "window closed, from files";
 
@@ -129,16 +131,23 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
     return caller;
   };
 
-  /** One edit with fresh versions; on a 409 re-reads the versions and reports instead of trying again. */
-  const edit = async (op: EditOp, what: string): Promise<Result> => {
-    const base = await win<Versions>("GET", "/api/v1/versions");
+  /** Steps this server made (id -> the step's time), so `undo` can tell its own from the user's. */
+  const own = new Map<number, string>();
+
+  /**
+   * One edit (or several applied together as one step) against `base`, or against fresh versions when none is given.
+   * On a 409 it re-reads nothing and tries nothing again: it reports.
+   */
+  const edit = async (what: Edit, label: string, base?: Versions): Promise<Result> => {
+    const versions = base ?? await win<Versions>("GET", "/api/v1/versions");
     try {
-      const got = await win<{ versions: Versions; step: { id: number } | null; note?: string }>("POST", "/api/v1/edit", { op, base });
-      return text(`${what}. ${got.step ? `Undo step ${got.step.id} (undo reverts it). ` : ""}${got.note ?? ""}Check it with show_moment.`.trim());
+      const got = await win<{ versions: Versions; step: { id: number; at: string } | null; note?: string }>(
+        "POST", "/api/v1/edit", { ...("ops" in what ? { ops: what.ops } : { op: what.op }), base: versions });
+      if (got.step) own.set(got.step.id, got.step.at);
+      return text(`${label}. ${got.step ? `Undo step ${got.step.id}: call undo with step ${got.step.id} to revert it. ` : ""}${got.note ?? ""}Check it with show_moment.`.trim());
     } catch (err) {
       if (err instanceof WindowError && err.status === 409) {
-        await win<Versions>("GET", "/api/v1/versions");
-        return fail(`${err.message} A film file changed since you read it (the user or another edit): read the file again, then repeat the edit if it still applies.`);
+        return fail(`${err.message} A film file changed since you read it (the user or another edit); nothing was written. Read film_summary and the file again, then repeat the edit if it still applies.`);
       }
       throw err;
     }
@@ -167,20 +176,22 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
   })());
 
   server.registerTool("library_search", {
-    description: "Find Library items (effects, graphics, portals, movement, backgrounds) by words. Returns each match's exact example line and its settings.",
+    description: "Find Library items (effects, graphics, portals, movement, backgrounds) by words. Returns each match's exact example line and its settings. Works from files when the window is closed.",
     inputSchema: { words: z.string().min(1).describe('For example "dissolve" or "ticker sign".') },
     annotations: READ,
   }, async ({ words }) => guard(async () => {
-    const lib = await win<{ entries: LibraryItem[] }>("GET", "/api/library");
-    const wanted = words.toLowerCase().split(/\s+/).filter(Boolean);
-    const scored = lib.entries.map((e) => {
-      const hay = `${e.group} ${e.id} ${e.name} ${e.description} ${(e.modeGroups ?? []).flatMap((g) => [g.family, ...g.modes.map((m) => m.id + " " + m.label)]).join(" ")}`.toLowerCase();
-      const name = `${e.id} ${e.name}`.toLowerCase();
-      const hits = wanted.filter((w) => hay.includes(w));
-      return { e, score: hits.length === wanted.length ? hits.length * 2 + wanted.filter((w) => name.includes(w)).length : 0 };
-    }).filter((s) => s.score > 0).sort((a, b) => b.score - a.score).slice(0, 5);
-    if (!scored.length) return text(`No Library item matches "${words}". Try one word.`);
-    return text(json(scored.map(({ e }) => ({ group: e.group, id: e.id, name: e.name, description: e.description, example: e.example, settings: e.settings }))));
+    let entries: LibraryItem[];
+    let closed = false;
+    try {
+      entries = (await win<{ entries: LibraryItem[] }>("GET", "/api/library")).entries;
+    } catch (err) {
+      if (!(err instanceof WindowClosedError)) throw err;
+      closed = true;
+      entries = await libraryFromFiles(projectDir);
+    }
+    const found = searchLibrary(entries, words);
+    const prefix = closed ? FROM_FILES + "\n" : "";
+    return text(found.length ? prefix + json(found) : `${prefix}No Library item matches "${words}". Try one word.`);
   })());
 
   server.registerTool("active_at", {
@@ -250,14 +261,14 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
   })());
 
   server.registerTool("set_value", {
-    description: "Set one value in a film entry (for example an effect's speed). Undo reverts it. Read the film file first if you are unsure of the path.",
+    description: "Set one value in a film entry (for example an effect's speed). Undo reverts it. Read film_summary and the file right before: refs are positions, and the edit is refused if a file changed.",
     inputSchema: { ref: entryRef, path: pathSchema, value: z.json() },
     annotations: SAFE_WRITE,
   }, async ({ ref, path, value }) => guard(() =>
-    edit({ op: "set", ref: ref as EntryRef, path, value: value as JsonValue }, `Set ${ref.list} ${path.join(".")}`))());
+    edit({ op: { op: "set", ref: ref as EntryRef, path, value: value as JsonValue } }, `Set ${ref.list} ${path.join(".")}`))());
 
   server.registerTool("retime", {
-    description: "Move a timeline block's start or end, or the whole block, to a time in seconds. Ties to a stop are kept. Undo reverts it.",
+    description: "Move a timeline block's start or end, or the whole block, to a time in seconds. Ties to a stop are kept. It is one change and one undo step, even when it writes two values. Read film_summary right before: refs are positions.",
     inputSchema: {
       ref: entryRef,
       edge: z.enum(["move", "start", "end"]).describe("move: the whole block; start; end."),
@@ -265,6 +276,7 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
     },
     annotations: SAFE_WRITE,
   }, async ({ ref, edge, t }) => guard(async () => {
+    const base = await win<Versions>("GET", "/api/v1/versions"); // before the film, so a change in between is a 409
     const film = await win<FilmDoc>("GET", "/api/film");
     const segs = film.timeline.rows.flatMap((r) => (r.kind === "segments" ? r.segments : []))
       .filter((s) => s.draftId === undefined && s.ref && editRefOk(ref) && sameRef(s.ref, ref as EntryRef));
@@ -272,30 +284,45 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
     if (!seg) return fail("No block on the timeline has that ref: read film_summary for the refs.");
     const ops = retimeOps(seg, stopsOf(film), edge, t);
     if (!ops.length) return fail(`That block's ${edge} cannot be moved by time (it may be tied by wake, or have no stored end). Use set_value on the field, or ask the user.`);
-    let last: Result = text("");
-    for (const op of ops) {
-      last = await edit(op, `Moved ${seg.label} ${edge} to ${t} s`);
-      if (last.isError) return last;
-    }
-    // each op is its own undo step
-    return ops.length > 1 ? text(`${(last.content[0] as { text: string }).text} It took ${ops.length} edits: call undo ${ops.length} times to revert it.`) : last;
+    return edit(ops.length === 1 ? { op: ops[0] } : { ops }, `Moved ${seg.label} ${edge} to ${t} s`, base);
+  })());
+
+  server.registerTool("history", {
+    description: "The newest steps of the film files' undo history, newest first: id, who made it (agent, window or outside), what it did, and the request it closed. Use it to find the step id for undo.",
+    inputSchema: { limit: z.number().int().min(1).max(50).optional().describe("How many steps; 10 when left out.") },
+    annotations: READ,
+  }, async ({ limit }) => guard(async () => {
+    const { steps } = await win<{ steps: HistoryStep[] }>("GET", `/api/v1/history?limit=${limit ?? 10}`);
+    return text(steps.length ? json(steps.map(({ id, at, who, label, requestId }) => ({ id, at, who, label, requestId }))) : "The history is empty.");
   })());
 
   server.registerTool("undo", {
-    description: "Undo the newest change in the film files (yours or the user's). Undoing a closed request's step reopens that request. Refuses rather than overwrite newer text.",
+    description: "Undo one step of the film files, by id: the id from \"Undo step N\" after your own edit, or from history. Safe to repeat: a step already undone answers so and undoes nothing else. Only the newest step can be undone. It refuses a step that is not yours (made by the user or outside the window) unless the user asked you to undo it: then set userAsked true. Undoing a closed request's step reopens that request.",
+    inputSchema: {
+      step: z.number().int().min(1).describe("The step id."),
+      userAsked: z.boolean().optional().describe("True only when the user asked you to undo this step, though it is not yours."),
+    },
     annotations: SAFE_WRITE,
-  }, guard(async () => {
-    const { steps } = await win<{ steps: { id: number }[] }>("GET", "/api/v1/history?limit=1");
-    if (!steps.length) return text("Nothing to undo.");
-    const got = await win<{ step: { id: number } | null; note?: string }>("POST", "/api/v1/undo", { step: steps[0].id });
-    return text(got.step ? `Undid step ${got.step.id}. ${got.note ?? ""}`.trim() : got.note ?? "That step was already undone.");
-  }));
+  }, async ({ step, userAsked }) => guard(async () => {
+    const { steps } = await win<{ steps: HistoryStep[] }>("GET", "/api/v1/history?limit=20");
+    const found = steps.find((s) => s.id === step);
+    if (found && userAsked !== true) {
+      const mine = found.who === "agent" || own.get(found.id) === found.at;
+      if (!mine) {
+        return fail(`Step ${step} ("${found.label}") was made by ${found.who === "outside" ? "a change outside the window" : "the user in the window"}, not by you. Ask the user; if they want it undone, call undo again with userAsked true.`);
+      }
+    }
+    const got = await win<{ step: HistoryStep | null; note?: string }>("POST", "/api/v1/undo", { step });
+    if (!got.step) return text(got.note ?? `Step ${step} is already undone.`);
+    own.delete(got.step.id);
+    return text(`Undid step ${got.step.id} (${got.step.who}): ${got.step.label}. ${got.note ?? ""}`.trim());
+  })());
 
   server.registerTool("delete_entry", {
     description: "Delete a film entry (an effect, graphic, look...). Ask the user first. Undo restores it.",
     inputSchema: { ref: entryRef },
     annotations: DESTRUCTIVE,
-  }, async ({ ref }) => guard(() => edit({ op: "delete", ref: ref as EntryRef }, `Deleted ${ref.list}`))());
+  }, async ({ ref }) => guard(() => edit({ op: { op: "delete", ref: ref as EntryRef } }, `Deleted ${ref.list}`))());
 
   server.registerTool("delete_note", {
     description: "Delete a note (and its thumbnail). Ask the user first. This cannot be undone.",
@@ -327,6 +354,27 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
     }
   })());
 }
+
+const searchLibrary = (entries: LibraryItem[], words: string) => {
+  const wanted = words.toLowerCase().split(/\s+/).filter(Boolean);
+  return entries.map((e) => {
+    const hay = `${e.group} ${e.id} ${e.name} ${e.description} ${(e.modeGroups ?? []).flatMap((g) => [g.family, ...g.modes.map((m) => m.id + " " + m.label)]).join(" ")}`.toLowerCase();
+    const name = `${e.id} ${e.name}`.toLowerCase();
+    const hits = wanted.filter((w) => hay.includes(w));
+    return { e, score: hits.length === wanted.length ? hits.length * 2 + wanted.filter((w) => name.includes(w)).length : 0 };
+  }).filter((x) => x.score > 0).sort((a, b) => b.score - a.score).slice(0, 5)
+    .map(({ e }) => ({ group: e.group, id: e.id, name: e.name, description: e.description, example: e.example, settings: e.settings }));
+};
+
+/** The Library as the window would list it, built from the catalog on disk (and film.json for the film's own rows when it exists). */
+const libraryFromFiles = async (projectDir: string): Promise<LibraryItem[]> => {
+  const lib = await import("../src/library.mts");
+  try {
+    return lib.libraryForFilm(filmFromFile(projectDir)).entries as unknown as LibraryItem[];
+  } catch {
+    return lib.readCatalog() as unknown as LibraryItem[];
+  }
+};
 
 type LibraryItem = {
   group: string; id: string; name: string; description: string; example: string;

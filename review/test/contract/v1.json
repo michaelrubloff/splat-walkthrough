@@ -43,6 +43,10 @@
     },
     "POST /api/v1/edit": {
       "request": {
+        "$optional": [
+          "op",
+          "ops"
+        ],
         "op": {
           "op": "set",
           "ref": {
@@ -54,6 +58,30 @@
           ],
           "value": 6
         },
+        "ops": [
+          {
+            "op": "set",
+            "ref": {
+              "list": "EFFECTS",
+              "index": 0
+            },
+            "path": [
+              "at"
+            ],
+            "value": 3
+          },
+          {
+            "op": "set",
+            "ref": {
+              "list": "EFFECTS",
+              "index": 0
+            },
+            "path": [
+              "back"
+            ],
+            "value": 8
+          }
+        ],
         "base": {
           "src/blocking.ts": "0000000000000000000000000000000000000000000000000000000000000000",
           "src/gfxItems.ts": "0000000000000000000000000000000000000000000000000000000000000000",

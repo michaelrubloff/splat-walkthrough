@@ -26,7 +26,9 @@ files yourself; this server never writes a film file. Film files are `src/blocki
   - Graphics: fit them with `core/scripts/gfx-add.mts`, following the slim graphics guide, rather than writing a
     graphics entry by hand. Give it the point the user clicked.
   - Prefer the structured tools for small changes: `set_value` for one value, `retime` to move a block (it keeps ties
-    to stops). They record an undo step and refuse if the file changed under you.
+    to stops, and is one change even when it writes two values). They record an undo step. Refs are positions in a
+    list, so call `film_summary` right before a structured edit: if an entry was added or removed since, the ref may
+    point at a different one. A file that changed since the tool read it is refused and nothing is written.
 - Before editing a film file by hand, read it again. The user may have dragged a block in the window since you took
   the request; a stale copy would overwrite their change. If an edit is refused because a file changed, read the file
   again and decide whether your change still applies. Do not repeat the same edit blindly.
@@ -40,7 +42,7 @@ files yourself; this server never writes a film file. Film files are `src/blocki
 
 ## Without a window
 
-`film_summary`, `list_requests` and `active_at` work from the project's files when the window is closed; their answers
+`film_summary`, `list_requests`, `active_at` and `library_search` work from the project's files when the window is closed; their answers
 start "window closed, from files". Everything else needs the window: tell the user to start it with
 `node review/review.mts <project>`. `grab_still` also needs the window open in a browser tab.
 
@@ -56,5 +58,8 @@ closing requests, `set_value`, `retime` and `undo`.
 
 ## Undo
 
-`undo` reverts the newest change in the film files, whether it was yours or the user's. Use it when your own edit was
-wrong. If the newest step is not yours, ask before undoing it.
+`undo` takes the id of the step to undo: the id in "Undo step N" after your own `set_value`, `retime` or
+`delete_entry`, or from `history` (id, who, what it did). Only the newest step can be undone; repeating an undo is
+safe, because a step already undone answers so and nothing else is undone. It refuses a step the user made (in the
+window or by hand): ask the user first, and pass `userAsked` true only if they asked you to undo it. A closed
+request's step has who `agent`; undoing it reopens the request.

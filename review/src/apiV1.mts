@@ -89,15 +89,31 @@ export async function grabStill(d: ApiV1Deps, t: number | null): Promise<StillRe
 /** The one-line reason a request body is not an edit, or null when it can be tried. */
 function badEdit(body: unknown): string | null {
   const how = 'Send {"op": {...}, "base": {"src/blocking.ts": "<version>", ...}} with versions from GET /api/v1/versions.';
-  if (!isObject(body) || !isObject(body.op) || !isObject(body.base)) return how;
-  const op = body.op;
+  if (!isObject(body) || !isObject(body.base)) return how;
+  if (!Object.values(body.base).every((v) => typeof v === "string")) return how;
+  // exactly one of op (one change) and ops (several changes, applied together as one step)
+  if ((body.op === undefined) === (body.ops === undefined)) return how;
+  if (body.ops !== undefined) {
+    if (!Array.isArray(body.ops) || body.ops.length === 0 || body.ops.length > MAX_OPS) return `ops must be a list of 1 to ${MAX_OPS} edits.`;
+    for (const op of body.ops) {
+      const bad = badOp(op);
+      if (bad) return bad;
+    }
+    return null;
+  }
+  return badOp(body.op);
+}
+
+const MAX_OPS = 20;
+
+function badOp(op: unknown): string | null {
+  if (!isObject(op)) return 'op must be {"op": "set" | "unset" | "delete", "ref": {...}, ...}.';
   if (op.op !== "set" && op.op !== "unset" && op.op !== "delete") return 'op.op must be "set", "unset" or "delete".';
   if (!isObject(op.ref) || typeof op.ref.list !== "string") return "op.ref must name an entry, such as {list, index}.";
   if (op.op !== "delete" && (!Array.isArray(op.path) || !op.path.every((p) => typeof p === "string" || Number.isInteger(p)))) {
     return "op.path must be a list of keys and indexes.";
   }
   if (op.op === "set" && !("value" in op)) return 'op needs a "value" to set.';
-  if (!Object.values(body.base).every((v) => typeof v === "string")) return how;
   return null;
 }
 
@@ -198,13 +214,13 @@ export async function handleApiV1(
     }
     const bad = badEdit(body);
     if (bad) return d.sendJson(res, 400, { error: bad }), true;
-    const { op, base } = body as { op: EditOp; base: Partial<Record<FilmFile, string>> };
+    const { op, ops, base } = body as { op?: EditOp; ops?: EditOp[]; base: Partial<Record<FilmFile, string>> };
     try {
       // No await between the write and the record: the history's race scheme depends on it.
       // First file any change made outside the window (an agent's write the watcher has not reported yet) as its own
       // step, so this edit's step never carries it and undoing the edit leaves it alone.
       d.history().record(filmFiles, "outside", outsideLabel);
-      const done = applyEdit(d.root, op, base);
+      const done = applyEdit(d.root, ops ?? op!, base);
       let step = null;
       let note: string | undefined;
       try {
