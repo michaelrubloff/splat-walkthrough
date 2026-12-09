@@ -3,15 +3,137 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type { GfxConfig } from "../src/gfxPlan.ts";
 import type { Engine } from "../src/phone.ts";
+import type { FxDef } from "../src/track.ts";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 registerHooks({ resolve(name, context, next) {
   return next(name, /^(three(\/|$)|@sparkjsdev\/radix)/.test(name) ? { ...context, parentURL: review } : context);
 } });
 const THREE = await import("three/webgpu");
-const { uniform } = await import("three/tsl");
+const { float, mix, uniform, vec3 } = await import("three/tsl");
 const { SplatCollection, SplatRenderer } = await import("@sparkjsdev/radix");
 const limit = { timeout: 10000 };
+
+// Evaluate the small arithmetic subset in the actual TSL color expressions. This
+// lets the CPU reference check their results without a browser or GPU readback.
+type Expr = { value?: number | { toArray(): number[] }; node?: Expr; op?: string; method?: string;
+  aNode?: Expr; bNode?: Expr; cNode?: Expr };
+function channel(e: Expr, i: number): number {
+  if (e.value !== undefined) return typeof e.value === "number" ? e.value : e.value.toArray()[i];
+  if (e.node) return channel(e.node, i); // scalar-to-vector conversion
+  const a = channel(e.aNode!, i);
+  const b = e.bNode && channel(e.bNode, i);
+  switch (e.op ?? e.method) {
+    case "*": return a * b!;
+    case "+": return a + b!;
+    case "/": return a / b!;
+    case "min": return Math.min(a, b!);
+    case "max": return Math.max(a, b!);
+    case "oneMinus": return 1 - a;
+    case "negate": return -a;
+    case "exp": return Math.exp(a);
+    case "mix": return a + (b! - a) * channel(e.cNode!, i);
+    case "dot": return [0, 1, 2].reduce((n, k) => n + channel(e.aNode!, k) * channel(e.bNode!, k), 0);
+    default: throw new Error(`unexpected color expression ${e.op ?? e.method}`);
+  }
+}
+const checkColor = (expr: Expr, expected: number[]) => expected.forEach((v, i) =>
+  assert.ok(Math.abs(channel(expr, i) - v) < 1e-7, `channel ${i}: ${channel(expr, i)} vs ${v}`));
+
+test("probe samples follow capture nightfall and dawn, including mixing red into blue", limit, async () => {
+  const { sceneLightAt } = await import("../src/fxMath.ts");
+  const { nightColor } = await import("../src/fx.tsl.ts");
+  const def: FxDef = { glow: 0, glowKey: 1, items: [
+    { kind: "night", place: 0, t0: 2, fall: 2, tDawn: 8, rise: 2, sky: null, pick: null, stars: null },
+  ] };
+  // CPU twin of the capture's dark mix, with the Rec. 601 weights and raw tints.
+  const night = (rgb: number[], n: number) => {
+    const lum = Math.min(1, 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]);
+    return rgb.map((v, i) => v + n * (Math.min(1, lum * [0.1, 0.14, 0.3][i]
+      + Math.min(v, 1) * [0.05, 0.06, 0.1][i]) - v));
+  };
+  const idle = sceneLightAt({ ...def, items: [] }, 3);
+  assert.deepEqual(idle.cues, []);
+  for (const [t, expected] of [[1.9, 0], [2.5, 0.15625], [3, 0.5], [5, 1], [9, 0.5], [11, 0], [3, 0.5]]) {
+    const { cues } = sceneLightAt(def, t);
+    assert.equal(cues[0].kind, "night");
+    for (const rgb of [[1, 0, 0], [0.5, 0.5, 0.5], [0.2, 0.4, 0.9]]) {
+      checkColor(nightColor(vec3(...rgb as [number, number, number]), float(cues[0].weight)), night(rgb, expected));
+    }
+  }
+});
+
+test("snow haze follows capture fog at 2 and 10 meters during growth and melt", limit, async () => {
+  const { sceneLightAt } = await import("../src/fxMath.ts");
+  const { snowCold, snowHaze, snowHazeColor, snowSurfaceWeights } = await import("../src/fx.tsl.ts");
+  const def: FxDef = { glow: 0, glowKey: 1, items: [
+    { kind: "snow", place: 0, t0: 2, grow: 2, tMelt: 8, melt: 2, box: [2, 4, 2], ground: 0, flakes: 0, fog: 0.125 },
+  ] };
+  for (const [t, w] of [[0, 0], [2.5, 0.15625], [3, 0.5], [6, 1], [9, 0.5], [10, 0]]) {
+    const [snow] = sceneLightAt(def, t).cues;
+    assert.equal(snow.kind, "snow");
+    for (const d of [2, 10]) {
+      const weight = float(snow.weight), distance = float(d), fog = float(snow.fog);
+      const h = w * (1 - Math.exp(-d * 0.125)), r = Math.min(1, w * 4);
+      assert.ok(Math.abs(channel(snowHaze(weight, distance, fog), 0) - h) < 1e-7);
+      const split = snowSurfaceWeights(weight, distance, fog);
+      const base = vec3(1, 0, 0);
+      const rgb = snowHazeColor(mix(base, snowCold(base, weight), split.cold), split.haze);
+      checkColor(rgb, [1, 0, 0].map((v, i) => {
+        const cold = v + (0.299 * [0.86, 0.92, 1.05][i] - v) * w * 0.55;
+        return v + r * (cold + h * ([0.8, 0.84, 0.9][i] - cold) - v);
+      }));
+    }
+  }
+});
+
+test("probe bakes six raw faces at the settled position and restores the caller on failure", limit, async () => {
+  const { bakeProbe } = await import("../src/fitLight.ts");
+  const { shaderHarness } = await import("./shaderBuilder.mts");
+  const { renderer } = shaderHarness("WGSL");
+  const scene = new THREE.Scene(), piece = new THREE.Mesh();
+  const original = { generator: {}, count: 0 };
+  const splats = Object.assign(new THREE.Object3D(), { collection: SplatCollection.EMPTY, method: "splat-walkthrough-phone-fit" });
+  scene.add(splats, piece);
+  const e = { renderer, scene, splats, gpu: { backend: "webgpu" }, refCam: new THREE.PerspectiveCamera(),
+    layers: [[], [{ kind: "capture", captured: original, object: {}, visible: true }, { kind: "effect", visible: true }]],
+    fit: {}, clear: 0, dof: { apertureTan: uniform(0.02) } } as unknown as Engine;
+  const before = new THREE.CubeRenderTarget(16);
+  renderer.setRenderTarget(before, 2, 1);
+  renderer.clear = () => {};
+  renderer.getContext = () => ({ finish() {} }) as WebGL2RenderingContext;
+  const directions: number[][] = [], pos: [number, number, number] = [3, 2, -4];
+  renderer.render = (_s, camera) => {
+    const target = renderer.getRenderTarget()!;
+    assert.equal(target.width, 64);
+    assert.equal(renderer.getActiveCubeFace(), directions.length);
+    assert.equal(renderer.getActiveMipmapLevel(), 0);
+    assert.equal(target.texture.mipmapsAutoUpdate, directions.length === 5);
+    assert.deepEqual(camera.getWorldPosition(new THREE.Vector3()).toArray(), pos);
+    directions.push(camera.getWorldDirection(new THREE.Vector3()).toArray().map(v => Math.round(v) || 0));
+    assert.equal(camera.layers.test(piece.layers), false);
+    assert.equal(camera.layers.test(splats.layers), true);
+    assert.equal(splats.collection.objects.length, 1);
+    assert.equal(e.dof.apertureTan.value, 0);
+    assert.equal(splats.collection.objects[0].object, original);
+    assert.equal(splats.method, "splat-walkthrough-phone");
+  };
+  const probe = await bakeProbe(e, pos, 1);
+  assert.deepEqual(directions, [[-1, 0, 0], [1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]);
+  assert.equal(e.probeTargets?.size, 1);
+  assert.equal([...e.probeTargets!][0].texture, probe);
+  renderer.render = () => { throw new Error("face failed"); };
+  await assert.rejects(bakeProbe(e, pos, 1, 8), /face failed/);
+  assert.equal(e.probeTargets?.size, 1);
+  assert.equal(renderer.getRenderTarget(), before);
+  assert.equal(renderer.getActiveCubeFace(), 2);
+  assert.equal(renderer.getActiveMipmapLevel(), 1);
+  assert.equal(e.dof.apertureTan.value, 0.02);
+  assert.equal(piece.visible, true);
+  assert.equal(splats.method, "splat-walkthrough-phone-fit");
+  for (const target of e.probeTargets!) target.dispose();
+  before.dispose();
+});
 
 test("default graphics stay idle and fit follows the flag, kind or design", limit, async () => {
   const { needsFit } = await import("../src/gfxDesign.ts");

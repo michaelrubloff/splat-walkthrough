@@ -37,6 +37,7 @@ import {
   routeUV,
   signState,
   titleState,
+  tickerFrame,
   world,
   type DimensionItem,
   type GfxConfig,
@@ -48,7 +49,11 @@ import {
   type UV,
   type V3,
 } from "./gfxPlan.ts";
-import { itemSeed } from "./gfxDesign.ts";
+import { itemNeedsFit, itemSeed } from "./gfxDesign.ts";
+import { bakeProbe, fittedMaterial, type FitMaterialFactory } from "./fitLight.ts";
+import { applyTreatments } from "./gfxTreat.ts";
+import type { SceneLight } from "./fxMath.ts";
+import { treatmentsFor } from "./themes.ts";
 import { setFitLayers } from "./fitLayer.ts";
 import { grain, matched, plate, soften, stipple, wear } from "./gfxLook.ts";
 import { makeTicker } from "./gfxTicker.ts";
@@ -76,7 +81,6 @@ export const rawColor = (rgb: RGB | number) => {
 };
 export const createBasicMaterial = (rgb: RGB | number) =>
   new THREE.MeshBasicNodeMaterial({ color: rawColor(rgb), toneMapped: false, fog: false });
-const basic = createBasicMaterial;
 const canvasTex = (w: number, h: number, renderer: THREE.WebGPURenderer) => {
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(2, Math.round(w));
@@ -95,7 +99,6 @@ export const createTexMaterial = (tex: THREE.Texture, tint: RGB | number = 1) =>
   mat.color = rawColor(tint);
   return mat;
 };
-const texMat = createTexMaterial;
 export const createCutoutMaterial = (tex: THREE.Texture, tint: RGB | number = 1) => {
   const m = new THREE.MeshBasicNodeMaterial({
     map: tex,
@@ -107,7 +110,6 @@ export const createCutoutMaterial = (tex: THREE.Texture, tint: RGB | number = 1)
   m.color = rawColor(tint);
   return m;
 };
-const cutout = createCutoutMaterial;
 /** A group at `pos` whose +Z looks at a point of the room: +X is then the walker's right, +Y up. */
 const faceGroup = (pos: V3, toward: UV) => {
   const g = new THREE.Group();
@@ -125,16 +127,19 @@ type Ctx = {
   body: string;
   c: { plate: RGB; accent: RGB; ink: RGB; inkDim: RGB; steel: RGB; dark: RGB };
   seed: number;
+  basic: typeof createBasicMaterial; texMat: typeof createTexMaterial; cutout: typeof createCutoutMaterial;
+  fitted?: FitMaterialFactory;
+  deadBulbSeed?: number;
 };
 const font = (spec: string, px: number) => spec.replace("$", String(Math.round(px)));
 
 /** A plate with thickness: the drawn face toward +Z, steel edges, a dark back. Its origin is the middle of its LEFT edge. */
 const plateBox = (x: Ctx, w: number, h: number, depth: number, tex: THREE.Texture) => {
-  const edge = basic(x.c.steel);
-  const dark = basic(x.c.dark);
+  const edge = x.basic(x.c.steel);
+  const dark = x.basic(x.c.dark);
   const g = new THREE.BoxGeometry(w, h, depth);
   g.translate(w / 2, 0, -depth / 2);
-  return new THREE.Mesh(g, [edge, edge, edge, dark, texMat(tex), dark]);
+  return new THREE.Mesh(g, [edge, edge, edge, dark, x.texMat(tex), dark]);
 };
 /** A dithered contact shadow lying on the ground under an object (sx by sz meters). */
 const groundShadow = (x: Ctx, sx: number, sz: number) => {
@@ -142,7 +147,7 @@ const groundShadow = (x: Ctx, sx: number, sz: number) => {
   ctx.drawImage(stipple(ctx.canvas.width, ctx.canvas.height, x.seed + 5, 0.85), 0, 0);
   tex.needsUpdate = true;
   tex.magFilter = THREE.NearestFilter;
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(sx, sz), cutout(tex, 0.02));
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(sx, sz), x.cutout(tex, 0.02));
   mesh.rotation.x = -Math.PI / 2;
   return mesh;
 };
@@ -197,12 +202,12 @@ const makeSign = (x: Ctx, it: SignItem): Built => {
   const panel = plateBox(x, it.w, it.h, depth, face.tex);
   panel.position.set(-it.w / 2, -it.h / 2, 0);
   hinge.add(panel);
-  const bar = new THREE.Mesh(new THREE.BoxGeometry(it.w * 0.94, 0.06, 0.06), basic(x.c.steel));
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(it.w * 0.94, 0.06, 0.06), x.basic(x.c.steel));
   bar.position.set(0, 0.02, -depth / 2);
   outer.add(bar);
   const rodLen = Math.max(0.05, it.hangTo - it.at.y);
   const rods = [-0.42, 0.42].map((k) => {
-    const r = new THREE.Mesh(new THREE.BoxGeometry(0.045, 1, 0.045), basic(x.c.steel));
+    const r = new THREE.Mesh(new THREE.BoxGeometry(0.045, 1, 0.045), x.basic(x.c.steel));
     r.position.set(k * it.w, 0, -depth / 2);
     outer.add(r);
     return r;
@@ -272,10 +277,10 @@ const makeLabel = (x: Ctx, it: LabelItem): Built => {
     ? new THREE.Vector3(...world(it.at.u, it.at.v, it.at.y + it.h * 0.42))
     : new THREE.Vector3(it.w * (it.attach ?? 0.9), it.anchor!.y > it.at.y ? it.h / 2 : -it.h / 2, -0.025).applyMatrix4(panel.matrixWorld);
   const rodW = post ? 0.06 : 0.035;
-  const rod = new THREE.Mesh(new THREE.BoxGeometry(rodW, 1, rodW), basic(x.c.steel));
+  const rod = new THREE.Mesh(new THREE.BoxGeometry(rodW, 1, rodW), x.basic(x.c.steel));
   const pin = post
-    ? new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.03, 0.42), basic(x.c.steel)) // a base plate
-    : new THREE.Mesh(new THREE.SphereGeometry(0.1, 24, 16), basic(x.c.accent));
+    ? new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.03, 0.42), x.basic(x.c.steel)) // a base plate
+    : new THREE.Mesh(new THREE.SphereGeometry(0.1, 24, 16), x.basic(x.c.accent));
   pin.position.copy(a);
   if (post) pin.position.y += 0.015;
   x.e.scene.add(rod, pin);
@@ -364,9 +369,9 @@ const makeDimension = (x: Ctx, it: DimensionItem): Built => {
     }
     bc.tex.needsUpdate = true;
   }
-  const side = texMat(bc.tex, 0.62);
-  const steel = basic(x.c.steel);
-  const pole = new THREE.Mesh(new THREE.BoxGeometry(pw, 1, pw), [side, side, steel, steel, texMat(bc.tex), side]);
+  const side = x.texMat(bc.tex, 0.62);
+  const steel = x.basic(x.c.steel);
+  const pole = new THREE.Mesh(new THREE.BoxGeometry(pw, 1, pw), [side, side, steel, steel, x.texMat(bc.tex), side]);
   const basePlate = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.03, 0.44), steel);
   basePlate.position.set(0, 0.015, 0);
   const shadow = groundShadow(x, 1.5, 1.5);
@@ -374,7 +379,7 @@ const makeDimension = (x: Ctx, it: DimensionItem): Built => {
   const topPlate = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.035, 0.3), steel);
   topPlate.position.set(0, H - 0.018, 0);
   const tick = Math.min(0.9, Math.max(0.3, H * 0.14));
-  const tickMat = basic(x.c.accent);
+  const tickMat = x.basic(x.c.accent);
   const foot = new THREE.Mesh(new THREE.BoxGeometry(tick, 0.05, 0.05), tickMat);
   foot.position.set(0, 0.06, 0.03);
   const head = new THREE.Mesh(new THREE.BoxGeometry(tick, 0.05, 0.05), tickMat);
@@ -479,10 +484,10 @@ const makeTitle = (x: Ctx, it: TitleItem): Built => {
   const root = faceGroup(world(it.at.u, it.at.v, it.base), it.faceToward);
   const geo = new THREE.PlaneGeometry(wM, hM);
   geo.translate(0, hM / 2, 0);
-  const face = new THREE.Mesh(geo, cutout(tex));
+  const face = new THREE.Mesh(geo, x.cutout(tex));
   // the letters' body: the same cut-out four times behind the face, dark, so the lettering has thickness from the side
   const body = [0.25, 0.5, 0.75, 1].map((k) => {
-    const b = new THREE.Mesh(geo, cutout(tex, 0.2));
+    const b = new THREE.Mesh(geo, x.cutout(tex, 0.2));
     b.position.set(0, 0, -0.11 * k);
     return b;
   });
@@ -536,7 +541,7 @@ const makeTitle = (x: Ctx, it: TitleItem): Built => {
 };
 
 // ------------------------------------------------------------------------------------------------------- route
-export const createRouteMaterial = (o: { every: number; base: RGB; light: RGB; edge: RGB }) => {
+export const createRouteMaterial = (o: { every: number; base: RGB; light: RGB; edge: RGB }, fitted?: FitMaterialFactory) => {
   const v3 = (rgb: RGB) => new THREE.Vector3(rgb[0], rgb[1], rgb[2]);
   const uniforms = {
     uArrow: uniform(0),
@@ -554,13 +559,8 @@ export const createRouteMaterial = (o: { every: number; base: RGB; light: RGB; e
   const vS = varying(sAlong, "vS");
   const vX = varying(across, "vX");
   const vArrow = varying(arrowF, "vArrow");
-  const material = new THREE.NodeMaterial();
-  material.side = THREE.DoubleSide;
-  material.toneMapped = false;
-  material.fog = false;
-  material.positionNode = positionLocal.add(offs.mul(mix(1, uniforms.uArrow, arrowF)));
   // ribbonFrag: flowing chevrons and borders on the ribbon, borders alone on the arrowhead
-  material.fragmentNode = Fn(() => {
+  const ribbonColor = Fn(() => {
     const ax = abs(vX).toConst();
     const fe = fwidth(ax).mul(1.2).add(1e-4).toConst();
     // chevrons pointing the way (toward larger s), running along with the flow
@@ -572,6 +572,13 @@ export const createRouteMaterial = (o: { every: number; base: RGB; light: RGB; e
     const arrow = mix(uniforms.cBase, uniforms.cEdge, smoothstep(0.8, fe.add(0.8), ax));
     return vec4(vArrow.lessThan(0.5).select(ribbon, arrow), 1);
   })();
+  const material = fitted ? fitted({ color: [1, 1, 1], albedoNode: ribbonColor.rgb, roughness: 0.9, metalness: 0 })
+    : new THREE.NodeMaterial();
+  if (!fitted) material.fragmentNode = ribbonColor;
+  material.side = THREE.DoubleSide;
+  material.toneMapped = false;
+  material.fog = false;
+  material.positionNode = positionLocal.add(offs.mul(mix(1, uniforms.uArrow, arrowF)));
   return { material, uniforms };
 };
 const makeRoute = (x: Ctx, it: RouteItem): Built => {
@@ -615,12 +622,18 @@ const makeRoute = (x: Ctx, it: RouteItem): Built => {
   g.setAttribute("sAlong", new THREE.Float32BufferAttribute(sAlong, 1));
   g.setAttribute("across", new THREE.Float32BufferAttribute(across, 1));
   g.setIndex(idx);
+  if (x.fitted) {
+    // The ribbon winds downward. Its visible top gets the opposite normal on back faces.
+    const normals = new Float32Array(pos.length);
+    for (let i = 1; i < normals.length; i += 3) normals[i] = -1;
+    g.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
+  }
   const { material: mat, uniforms } = createRouteMaterial({
     every: R.chevronEvery,
     base: x.c.accent,
     light: x.c.accent.map((v) => v + (1 - v) * 0.62), // the chevrons: the accent lifted toward white
     edge: x.c.ink,
-  });
+  }, x.fitted);
   const mesh = new THREE.Mesh(g, mat);
   mesh.frustumCulled = false;
   const fitPoint = x.e.fit ? new THREE.Vector3() : undefined;
@@ -655,7 +668,22 @@ const makeRoute = (x: Ctx, it: RouteItem): Built => {
 export type Gfx = { update: (t: number) => void; setVisible: (v: boolean) => void; objects: THREE.Object3D[] };
 
 const build = (x: Ctx, it: GfxItem): Built =>
-  it.kind === "ticker" ? makeTicker(x.e, it, matched(1, x.cfg.light)) : it.kind === "sign" ? makeSign(x, it) : it.kind === "label" ? makeLabel(x, it) : it.kind === "dimension" ? makeDimension(x, it) : it.kind === "title" ? makeTitle(x, it) : makeRoute(x, it);
+  it.kind === "ticker" ? makeTicker(x.e, it, matched(1, x.cfg.light), x.fitted, x.deadBulbSeed) : it.kind === "sign" ? makeSign(x, it) : it.kind === "label" ? makeLabel(x, it) : it.kind === "dimension" ? makeDimension(x, it) : it.kind === "title" ? makeTitle(x, it) : makeRoute(x, it);
+
+function settledCenter(it: GfxItem): V3 {
+  if (it.kind === "ticker") return tickerFrame(it).center;
+  if (it.kind === "route") {
+    const r = routeDefaults(it);
+    const s = (r.s0 + r.len) / 2;
+    return world(...routeUV(it, s), routeGround(it, s) + r.lift);
+  }
+  let y: number;
+  if (it.kind === "label") y = it.at.y;
+  else if (it.kind === "sign") y = it.at.y - it.h / 2;
+  else if (it.kind === "dimension") y = (it.top + it.ground) / 2;
+  else y = it.base + (it.cap * it.lines.length + (it.gap ?? it.cap * 0.38) * (it.lines.length - 1)) / 2;
+  return world(it.at.u, it.at.v, y);
+}
 
 /**
  * The graphics' fonts, loaded here so that every engine draws the same glyphs: the latin file of each Google Fonts
@@ -703,14 +731,64 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   await loadFont("Gfx Body", F.body, F.bodyWeight);
   const head = `${F.headWeight} $px "Gfx Head"`;
   const body = `${F.bodyWeight} $px "Gfx Body"`;
-  const m = (c: RGB | number) => matched(c, cfg.light);
-  const C = cfg.colors;
-  const c = { plate: m(hex(C.plate)), accent: m(hex(C.accent)), ink: m(hex(C.ink)), inkDim: m(hex(C.inkDim)), steel: m(STEEL), dark: m([0.05, 0.052, 0.056]) };
-  const built = cfg.items.map((it, i) => ({ it, b: build({ e, cfg, head, body, c, seed: itemSeed(cfg.project ?? "", it, i) }, it) }));
+  const colors = (look: GfxConfig) => {
+    const m = (c: RGB) => matched(c, look.light), C = look.colors;
+    return { plate: m(hex(C.plate)), accent: m(hex(C.accent)), ink: m(hex(C.ink)), inkDim: m(hex(C.inkDim)),
+      steel: m(STEEL), dark: m([0.05, 0.052, 0.056]) };
+  };
+  const raw = { ...cfg, light: { exposure: 1, wb: [1, 1, 1] as const } };
+  const ctx = { e, cfg, head, body, c: colors(cfg), basic: createBasicMaterial, texMat: createTexMaterial, cutout: createCutoutMaterial };
+  const lights: ((l: SceneLight) => void)[] = [];
+  const trim = cfg.light.wb.map(v => v * cfg.light.exposure);
+  const probes: (THREE.CubeTexture | undefined)[] = [];
+  const built: { it: GfxItem; b: Built }[] = [];
+  function buildItem(it: GfxItem, i: number): Built {
+    const seed = itemSeed(cfg.project ?? "", it, i);
+    const probe = probes[i];
+    if (!probe) return build({ ...ctx, seed }, it);
+    const { treatments } = treatmentsFor(cfg.theme, it.treat);
+    const fitted: FitMaterialFactory = options => {
+      const { material, setLight } = fittedMaterial({ ...options, trim }, probe);
+      applyTreatments(material, treatments, seed);
+      lights.push(setLight);
+      return material;
+    };
+    const paint = (color: RGB | number, map?: THREE.Texture) =>
+      fitted({ color: typeof color === "number" ? [color, color, color] : color, map, roughness: 0.9, metalness: 0 });
+    return build({ ...ctx, cfg: raw, c: colors(raw), seed, fitted, basic: c => paint(c),
+      deadBulbSeed: treatments.includes("deadBulbs") ? seed : undefined,
+      texMat: (map, c = 1) => paint(c, map), cutout: (map, c = 1) => {
+        const mat = paint(c, map);
+        mat.alphaTest = 0.5;
+        mat.side = THREE.DoubleSide;
+        return mat;
+      } }, it);
+  }
+  let existing: Set<THREE.Object3D> | undefined;
+  try {
+    for (const it of cfg.items) {
+      probes.push(e.fit && itemNeedsFit(cfg, it) ? await bakeProbe(e, settledCenter(it), 0) : undefined);
+    }
+    // Builders add roots synchronously. A failed build can be retried on the same engine.
+    existing = new Set(e.scene.children);
+    for (const [i, it] of cfg.items.entries()) built.push({ it, b: buildItem(it, i) });
+  } catch (error) {
+    if (existing) for (const child of [...e.scene.children]) if (!existing.has(child)) child.removeFromParent();
+    for (const target of e.probeTargets ?? []) if (probes.includes(target.texture)) {
+      e.probeTargets!.delete(target);
+      target.dispose();
+    }
+    throw error;
+  }
   // one line per item in the render log: the text's measured size (scripts/export-gfx.mts estimates it)
   for (const { b } of built) console.log(`gfx-metrics ${b.metrics}`);
   const objects = built.flatMap(({ b }) => b.objects);
   if (e.fit) setFitLayers(e, objects);
+  const updateLights = (light: SceneLight) => {
+    for (const setLight of lights) setLight(light);
+  };
+  // Effects use mid-readout time, while the item animation starts at the frame timestamp.
+  if (lights.length) e.effects?.bindLight(updateLights);
   let on = true;
   return {
     objects,
@@ -718,6 +796,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       on = v;
     },
     update: (t) => {
+      if (lights.length && !e.effects) updateLights({ time: t, cues: [] });
       for (const { it, b } of built) {
         const show = on && t >= it.t0 && (it.until === undefined || t < it.until);
         for (const o of b.objects) o.visible = show;

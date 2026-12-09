@@ -35,6 +35,8 @@ import {
   vec4,
 } from "three/tsl";
 import type { Engine } from "./phone.ts";
+import type { FitMaterialFactory } from "./fitLight.ts";
+import { deadMask } from "./gfxTreat.ts";
 import { messageCells, TICKER_POWER, tickerFrame, type RGB, type TickerItem } from "./gfxPlan.ts";
 
 export const createTickerTextures = (data: Uint8Array, width: number, rows: number) => {
@@ -66,8 +68,18 @@ export const createTickerMaterial = (o: {
   module: number;
   nModules: number;
   power?: { t0: number; span: number; flicker: number };
-}) => {
+}, fitted?: FitMaterialFactory, deadBulbSeed?: number) => {
   const power = o.power ?? TICKER_POWER;
+  // One texel per physical LED. Scrolling changes the message, never the broken bulbs.
+  let bulbMask: THREE.DataTexture | undefined;
+  if (deadBulbSeed !== undefined) {
+    const data = Uint8Array.from(deadMask(deadBulbSeed, o.cols * o.rows), off => off ? 0 : 255);
+    bulbMask = new THREE.DataTexture(data, o.cols, o.rows, THREE.RedFormat);
+    bulbMask.generateMipmaps = true;
+    bulbMask.minFilter = THREE.LinearMipmapLinearFilter;
+    bulbMask.magFilter = THREE.NearestFilter;
+    bulbMask.needsUpdate = true;
+  }
   const uniforms = {
     tMsg: texture(o.tMsg), // nearest: one texel per LED
     tMsgAvg: texture(o.tMsgAvg), // the same, filtered: what the band shows where LEDs are smaller than a pixel
@@ -90,11 +102,8 @@ export const createTickerMaterial = (o: {
   // frag hash(vec2): per-LED and per-module pseudo-random value in [0, 1)
   const hash = (p: THREE.Node<"vec2">) => fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453123));
 
-  const material = new THREE.NodeMaterial();
-  material.toneMapped = false;
-  material.fog = false;
   // vert passes geometry uv; frag draws the LED matrix, power-on flicker, module seams, and far average
-  material.fragmentNode = Fn(() => {
+  const display = (part: "face" | "emission" | "both") => Fn(() => {
     const vUv = uv();
     const g = vec2(vUv.x.mul(uniforms.cols), vUv.y.mul(uniforms.rows));
     const cell = floor(g);
@@ -114,7 +123,7 @@ export const createTickerMaterial = (o: {
       vec2(mc.add(0.5).div(uniforms.msgCols), cell.y.add(0.5).div(uniforms.rows)),
     );
     const ledVar = hash(cell).mul(0.2).add(0.8);
-    const dead = step(0.004, hash(cell.add(31.7)));
+    const dead = bulbMask ? 1 : step(0.004, hash(cell.add(31.7)));
     const weak = mix(0.35, 1, step(0.012, hash(cell.add(77.1))));
     const lit = m.a.mul(on).mul(ledVar).mul(dead).mul(weak).mul(modGain);
     const d = length(f);
@@ -135,13 +144,24 @@ export const createTickerMaterial = (o: {
       vec2(g.x.add(uniforms.scrollCols).div(uniforms.msgCols), g.y.div(uniforms.rows)),
     );
     const avg = vec3(0.03, 0.026, 0.024).add(a.rgb.mul(a.a).mul(on).mul(modGain).mul(0.5));
+    if (part === "face") return vec4(mix(face, vec3(0.03, 0.026, 0.024), k), 1);
+    if (part === "emission") {
+      const emission = mix(led, a.rgb.mul(a.a).mul(on).mul(modGain).mul(0.5), k);
+      return vec4(bulbMask ? emission.mul(texture(bulbMask, vUv).r) : emission, 1);
+    }
     return vec4(mix(dotted, avg, k), 1);
   })();
+  const material = fitted ? fitted({ color: [1, 1, 1], albedoNode: display("face").rgb,
+    emissionNode: display("emission").rgb, elementMask: true, roughness: 0.8, metalness: 0 }) : new THREE.NodeMaterial();
+  if (!fitted) material.fragmentNode = display("both");
+  if (bulbMask) material.addEventListener("dispose", () => bulbMask.dispose());
+  material.toneMapped = false;
+  material.fog = false;
   return { material, uniforms };
 };
 
 /** Builds the ticker into the engine's scene. `steelGain` is the light of the place (src/gfxItems.ts `light`) on its housing. */
-export const makeTicker = (e: Engine, it: TickerItem, steelGain: RGB) => {
+export const makeTicker = (e: Engine, it: TickerItem, steelGain: RGB, fitted?: FitMaterialFactory, deadBulbSeed?: number) => {
   const F = tickerFrame(it);
   const { data, W, rows } = messageCells(it);
   const { tMsg, tMsgAvg } = createTickerTextures(data, W, rows);
@@ -160,8 +180,9 @@ export const makeTicker = (e: Engine, it: TickerItem, steelGain: RGB) => {
     msgCols: W,
     module,
     nModules: Math.ceil(F.cols / module),
-  });
+  }, fitted, deadBulbSeed);
   const steel = (v: number) => {
+    if (fitted) return fitted({ color: [v, v * 1.02, v * 1.04], roughness: 0.65, metalness: 0.6 });
     const m = new THREE.MeshBasicNodeMaterial({ toneMapped: false, fog: false });
     m.color.setRGB(v * steelGain[0], v * 1.02 * steelGain[1], v * 1.04 * steelGain[2], THREE.NoColorSpace);
     return m;
