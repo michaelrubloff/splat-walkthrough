@@ -1,7 +1,8 @@
 import { createRequire } from "node:module";
 import { SHAPE_LIST, type Shape } from "../../core/src/shape.ts";
-import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { EditConflictError, editProjectFile } from "./filmEdit.mts";
 import type { Background, Vec3 } from "./film-types.ts";
 import { literalOf } from "./page/color.ts";
 
@@ -17,11 +18,6 @@ export class BackgroundConflictError extends Error {
     this.name = "BackgroundConflictError";
   }
 }
-
-const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
-const sleepSync = (ms: number): void => {
-  Atomics.wait(sleepBuf, 0, 0, ms);
-};
 
 const isIdentChar = (ch: string | undefined): boolean => ch !== undefined && /[\w$]/.test(ch);
 const isIdentStart = (ch: string | undefined): boolean => ch !== undefined && /[A-Za-z_$]/.test(ch);
@@ -843,75 +839,15 @@ const editBlocking = (
   missingFileError: string,
   beforeRename?: () => void,
 ): void => {
-  const blockingPath = resolve(projectDir, "src", "blocking.ts");
-  let origStat;
-  let origBytes: Buffer;
   try {
-    origStat = statSync(blockingPath);
-    origBytes = readFileSync(blockingPath);
+    editProjectFile(projectDir, "src/blocking.ts", source => {
+      if (source === null) throw new BackgroundConflictError(missingFileError);
+      const next = edit(source);
+      beforeRename?.();
+      return next;
+    });
   } catch (err) {
-    const code = (err as NodeJS.ErrnoException | null)?.code;
-    if (code === "ENOENT") {
-      throw new BackgroundConflictError(missingFileError);
-    }
-    throw err;
-  }
-
-  const origText = origBytes.toString("utf8");
-  if (!Buffer.from(origText, "utf8").equals(origBytes)) {
-    throw new BackgroundConflictError("src/blocking.ts is not valid UTF-8 text");
-  }
-
-  const nextText = edit(origText);
-  const nextBytes = Buffer.from(nextText, "utf8");
-
-  const tmp = join(
-    dirname(blockingPath),
-    `.blocking.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`,
-  );
-
-  const verifyUnchanged = (): void => {
-    let curStat;
-    let curBytes: Buffer;
-    try {
-      curStat = statSync(blockingPath);
-      curBytes = readFileSync(blockingPath);
-    } catch {
-      throw new BackgroundConflictError("src/blocking.ts changed on disk while saving; try again");
-    }
-    if (
-      curStat.size !== origStat.size ||
-      curStat.mtimeMs !== origStat.mtimeMs ||
-      !curBytes.equals(origBytes)
-    ) {
-      throw new BackgroundConflictError("src/blocking.ts changed on disk while saving; try again");
-    }
-  };
-
-  try {
-    writeFileSync(tmp, nextBytes);
-    beforeRename?.();
-    const deadline = Date.now() + 500;
-    while (true) {
-      verifyUnchanged();
-      try {
-        renameSync(tmp, blockingPath);
-        break;
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException | null)?.code;
-        if ((code === "EPERM" || code === "EACCES" || code === "EBUSY") && Date.now() < deadline) {
-          sleepSync(10);
-          continue;
-        }
-        throw err;
-      }
-    }
-  } catch (err) {
-    try {
-      rmSync(tmp, { force: true });
-    } catch {
-      // preserve the original error
-    }
+    if (err instanceof EditConflictError) throw new BackgroundConflictError(err.message);
     throw err;
   }
 };
