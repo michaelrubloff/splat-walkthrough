@@ -35,6 +35,7 @@ function buildMaskShader(language: "WGSL" | "GLSL", modes: number[], includeStyl
   const compile = shaderBuilder(language);
   const { Fn, uniform, vec4 } = TSL;
   const u = createMorphUniforms();
+  u.progress.setName("maskProgress");
   const pos = uniform(new THREE.Vector3(1, 2, 3));
   const rgb = uniform(new THREE.Vector3(0.4, 0.5, 0.6));
   return compile(Fn(() => {
@@ -79,6 +80,13 @@ test("MASK_MODES keys and numbers match Morph Lab's MORPH_MASK_SHADER_MODES", { 
 });
 
 for (const language of ["WGSL", "GLSL"] as const) {
+  test(`radial and fractal morph edges fade over the final fifth of progress in ${language}`, () => {
+    for (const mode of [MASK_MODES.radial, MASK_MODES.domainTunnelWeave]) {
+      const shader = buildMaskShader(language, [mode], false);
+      assert.match(shader, /\w+\s*\*\s*\(\s*1\.0\s*-\s*smoothstep\(\s*0\.8,\s*1\.0,\s*[\w.]*maskProgress\s*\)/);
+    }
+  });
+
   test(`morphMask with ALL 70 modes and morphStyleColor builds cleanly to ${language}`, { timeout: 20000 }, () => {
     const shader = buildMaskShader(language, ALL_MODES, true);
     assert.match(shader, language === "GLSL" ? /void main/ : /@fragment/);
