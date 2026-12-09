@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Morph Lab field parity</title>
+<script type="importmap">
+{"imports":{"three":"/vendor/three.webgpu.js","three/webgpu":"/vendor/three.webgpu.js","three/tsl":"/vendor/three.tsl.js","@sparkjsdev/radix":"/vendor/radix.module.js"}}
+</script>
+<script type="module">
+  const endpoint = location.pathname;
+  let result;
+  try {
+    const { run } = await import("/core/tools/morphlab-parity/parity.ts");
+    result = await run(await (await fetch(endpoint + "/inputs")).json());
+  } catch (error) {
+    result = { passed: false, error: String(error.stack || error) };
+  }
+  await fetch(endpoint + "/result", { method: "POST", body: JSON.stringify(result) });
+</script>

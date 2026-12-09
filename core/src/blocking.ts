@@ -72,7 +72,8 @@ export const TURN_PEAK_DEG = 30;
 // One clock per portal, in scene.json's order: when its ring ignites and when it starts to shut, each a time in
 // seconds or keyed to the walk like a gaze key ({ a: ["arr" | "dep", stop], o: seconds }), and how long opening and
 // shutting take. Example: { ignite: { a: ["dep", 0], o: 6.0 }, openS: 2.4, close: { a: ["arr", 1], o: 6.0 }, closeS: 1.3 }
-export const PORTAL_KEYS: PortalKey[] = [];
+// A morph's via pair uses its mapping only. Leave its clock null if a later ring needs its own slot.
+export const PORTAL_KEYS: (PortalKey | null)[] = [];
 // PlayCanvas checks the starter values independently in src/pc/portal-scope.ts.
 // The rings' look (src/track.ts PortalLook says what each number is; src/portalFx.ts draws it). PLACEHOLDER: a ring
 // of sparks in fire colors, enough to see a portal work. It is a starting point, not a house style: tune it for
@@ -103,7 +104,7 @@ export const PORTAL_LOOK: PortalLook | null = {
 };
 
 // ---- Effects (SKILL.md "Effects: a place turned into something else"; leave EFFECTS empty for a plain film) ----
-// Each entry turns the captured place into something else for a while: src/room.ts FxCue lists the six kinds and
+// Each entry turns the captured place into something else for a while: src/room.ts FxCue lists the kinds and
 // every number. Points are [u, v, y] in a place's room frame, y above its floor; moments are seconds or keyed to the
 // walk like a gaze key. Examples (the numbers are only a format):
 //   { kind: "dissolve", at: { a: ["dep", 0], o: 1.0 }, from: [2.0, 0.0, 5.0], speed: 10, reach: 20, above: 3.0, back: { a: ["arr", 1], o: 0.5 } }
@@ -112,6 +113,8 @@ export const PORTAL_LOOK: PortalLook | null = {
 //   { kind: "snow", at: 1.0, grow: 4.0 }
 //   { kind: "unroll", at: 0.5, from: [0.0, 0.0, 1.4], dir: [1, 0], speed: 5 }
 //   { kind: "ripple", at: { a: ["arr", 1], o: 0.3 }, from: [4.0, 0.0, 0.0], speed: 3.2, amp: 0.2, wave: 2.1, life: 3.4 }
+//   { kind: "pattern", mode: "girihDecagon", at: 1, back: 8, ramp: 2, from: [4, 0, 1.5], settings: { frequency: 2.5 } }
+//   { kind: "morph", mask: "girihTiles", style: "fire", place: 0, to: 1, via: 0, at: 3, dur: 4, from: [4, 0, 1.5], radius: 20, softness: 0.5 }
 // Check them with node scripts/fxcheck.mts, and look at stills before a full render (debug.shots).
 export const EFFECTS: FxCue[] = [];
 // The glow on what the effects light: its strength, and the key above which a value blooms (1.0 = white). The key

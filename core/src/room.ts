@@ -8,6 +8,8 @@
  */
 import SCENE from "./scene.json" with { type: "json" };
 import { inPlace, placeY } from "./places.ts";
+import type { PatternSettings } from "./morphlab/defaults.ts";
+import type { MaskMode, MorphStyle, PatternMode } from "./morphlab/modes.ts";
 
 const RC = SCENE.room.C;
 const RA = SCENE.room.A;
@@ -110,6 +112,12 @@ export type FxCue =
   | (FxOn & { kind: "unroll"; from: number[]; dir: number[]; speed: number; lead?: number; zone?: number; twist?: number; reach?: number })
   // Ripple: rings of waves run out from `from` (a point on the floor) at `speed`: floor, walls and ceiling rise and
   // fall `amp` meters with wavelength `wave`, and settle after `life` seconds.
-  | (FxOn & { kind: "ripple"; from: number[]; speed: number; amp: number; wave: number; life: number });
+  | (FxOn & { kind: "ripple"; from: number[]; speed: number; amp: number; wave: number; life: number })
+  // Pattern: the named displacement grows around `from` over `ramp` seconds (default 4). At `back` it begins
+  // to fade over the same interval. settings: overrides for Morph Lab's displacement controls (morphlab/defaults.ts).
+  | { kind: "pattern"; mode: PatternMode; from: number[]; place?: number; at: Cue; back?: Cue; ramp?: number; settings?: Partial<PatternSettings> }
+  // Morph: over `dur` seconds the named mask reveals place `to` from `from` in the source place. via: index of
+  // the portal joining the places. radius and softness: extent and edge width in meters. style: edge color treatment.
+  | { kind: "morph"; mask: MaskMode; style?: MorphStyle; from: number[]; place?: number; to: number; via: number; at: Cue; dur: number; radius?: number; softness?: number };
 // The glow on what the effects light (src/track.ts FxDef). Not used in a film whose portals have a look: it sets it.
 export type FxLook = { glow: number; glowKey: number };

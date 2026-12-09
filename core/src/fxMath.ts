@@ -220,7 +220,7 @@ export const fxDefGlows = (def: Pick<FxDef, "items">): boolean => def.items.some
 
 /** True if this effect kind displaces capture splat centers. */
 export const fxMovesCapture = (kind: FxItem["kind"]): boolean =>
-  kind === "dissolve" || kind === "unroll" || kind === "ripple";
+  kind === "dissolve" || kind === "unroll" || kind === "ripple" || kind === "pattern";
 
 /** True if this effect item has its own procedural splat cloud (stars or snowflakes). */
 export const fxHasProceduralSplats = (it: FxItem): boolean =>

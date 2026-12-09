@@ -14,7 +14,7 @@
 import { DURATION_IN_FRAMES, DURATION_S, FPS, bodyPlaceAt } from "../src/motion.ts";
 import { PORTAL_LOOK } from "../src/blocking.ts";
 import { PLACES, PORTALS, UNREACHED } from "../src/places.ts";
-import { PLANE_CROSSINGS, SPARE_KEYS, THROUGH, UNKEYED, clockOf, placeAt, radiusAt } from "../src/portalState.ts";
+import { PLANE_CROSSINGS, SPARE_KEYS, THROUGH, UNKEYED, clockOf, morphOnly, placeAt, radiusAt } from "../src/portalState.ts";
 import type { PortalLook } from "../src/track.ts";
 
 // sparks leave the ring until it has shut and then live up to 1.45 s (src/portalFx.ts): the next ring waits for them
@@ -45,11 +45,11 @@ if (SPARE_KEYS) fail(`src/blocking.ts PORTAL_KEYS has ${SPARE_KEYS} more clock(s
 
 const seen = new Set<number>([0]);
 for (const c of THROUGH) {
-  if (seen.has(c.to)) fail(`at ${c.t.toFixed(2)} s the walk returns to ${name(c.to)}, a place it has left`);
+  if (!morphOnly(c.portal) && seen.has(c.to)) fail(`at ${c.t.toFixed(2)} s the walk returns to ${name(c.to)}, a place it has left`);
   seen.add(c.to);
 }
 PORTALS.forEach((p, i) => {
-  if (UNKEYED.includes(i)) return;
+  if (UNKEYED.includes(i) || morphOnly(i)) return;
   const fail = (m: string) => failAll(`portal ${i}: ${m}`);
   const ck = clockOf(i);
   const shut = ck.close + ck.closeS;
@@ -83,7 +83,7 @@ PORTALS.forEach((p, i) => {
 });
 // one ring at a time
 const order = PORTALS.map((_, i) => i)
-  .filter((i) => !UNKEYED.includes(i))
+  .filter((i) => !UNKEYED.includes(i) && !morphOnly(i))
   .sort((a, b) => clockOf(a).ignite - clockOf(b).ignite);
 for (let k = 1; k < order.length; k++) {
   const prev = clockOf(order[k - 1]);

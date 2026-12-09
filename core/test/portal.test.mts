@@ -10,8 +10,9 @@ const hook = registerHooks({ resolve(name, context, next) {
   return next(name, /^(three(\/|$)|@sparkjsdev\/radix)/.test(name) ? { ...context, parentURL: review } : context);
 } });
 const THREE = await import("three/webgpu");
-const { ArrayData, GpuSplats, SplatCollection, TSL } = await import("@sparkjsdev/radix");
+const { ArrayData, GpuSplats, SplatCollection, SplatGenerator, TSL } = await import("@sparkjsdev/radix");
 const { renderFrame } = await import("../src/phone.ts");
+const { createFx } = await import("../src/fxlib.ts");
 const { discSide, portalPasses, createPortalFx } = await import("../src/portalFx.ts");
 const { shaderBuilder } = await import("./shaderBuilder.mts");
 hook.deregister();
@@ -45,7 +46,7 @@ test("open discs draw far then near only from the current place's face", () => {
   assert.deepEqual(plan({ place: 2 }), [{ place: 2, cut: "none" }]);
 });
 
-test("a frame clears once, draws the sky, sorts each visible place, then blooms the reference", async () => {
+test("a frame clears once, draws the sky, sorts each visible place, then blooms the reference", { timeout: 10000 }, async () => {
   const events: string[] = [];
   const cam = new THREE.PerspectiveCamera();
   const view = (name: string) => ({
@@ -64,7 +65,7 @@ test("a frame clears once, draws the sky, sorts each visible place, then blooms 
   const strengths: number[] = [];
   const engine = {
     film, refCam: cam, gpu: { backend: "webgl2" }, splats, portals: { near, far, fx },
-    layers: [3, 5].map(count => [{ kind: "sky", visible: true, object: { count, generator: {} } }]),
+    layers: [3, 5].map((count, place) => [{ kind: "sky", place, visible: true, object: { count, generator: {} } }]),
     renderer: {
       autoClear: true, setRenderTarget() {}, setClearColor() {}, clear() { events.push("clear"); },
       render(_scene: unknown, camera: typeof cam) {
@@ -95,6 +96,43 @@ test("a frame clears once, draws the sky, sorts each visible place, then blooms 
   assert.ok(strengths[1] < strengths[0]);
   assert.deepEqual(await draw(state), open);
   assert.equal(strengths[2], strengths[0]);
+
+  const morphFilm = { ...film, portals: [{ ...film.portals[0], morphOnly: true }] };
+  engine.film = morphFilm;
+  engine.portals!.fx = createPortalFx(morphFilm);
+  engine.effects = createFx({ items: [{ kind: "morph", via: 0, place: 0, to: 1, mask: 0, center: [0, 0, 0],
+    t0: 1, dur: 2, style: 1, radius: 2, softness: 0.3 }], glow: 0, glowKey: 1 }, 1);
+  for (const [t, place, count] of [[0, 0, 3], [2, 0, 8], [3, 1, 5], [2, 0, 8], [0, 0, 3]]) {
+    const events = await draw({ ...state, t, place, ...(t === 2 && { morph: 0 }) });
+    assert.deepEqual(events.filter(e => e.startsWith("sort")), [`sort near ${count}`]);
+    assert.equal(engine.portals!.fx.ring, undefined);
+  }
+});
+
+test("morph readers preserve covariance and apply complementary masks in the unfolded world", { timeout: 10000 }, () => {
+  const it = { kind: "morph" as const, place: 0, to: 1, via: 0, mask: 0, center: [3, 2, 1],
+    t0: 0, dur: 4, style: 1 as const, radius: 3, softness: 0.6 };
+  const fx = createFx({ items: [it], glow: 0, glowKey: 1 }, 1);
+  fx.update(2, new THREE.Vector3());
+  const { Fn, vec3, vec4, uint, uniform } = TSL;
+  for (const target of [false, true]) {
+    const generator = { generateCovSplat: () => GpuSplats.CovSplat(vec3(1), vec3(1), vec3(0), vec3(0.4), 0.8, vec3(0, 1, 0), uint(0)) };
+    const entry: PlaceObject = { kind: "effect", place: Number(target), visible: true, object: { generator, count: 1 } };
+    const object = fx.morphObject(0, entry);
+    assert.equal(fx.morphObject(0, entry), object);
+    for (const language of ["GLSL", "WGSL"] as const) {
+      const code = shaderBuilder(language)(Fn(() => {
+        const world = uniform(new THREE.Matrix4().makeTranslation(5, 0, -6)).setName("placeToWorld");
+        const context = { ...SplatGenerator.context, objectToWorld: world };
+        const s = object.generator.generateCovSplat!(uint(0), context);
+        return vec4(s.get("rgb"), s.get("opacity"));
+      })());
+      assert.match(code, /placeToWorld/);
+      assert.match(code, /mlSphereMask/);
+      assert.equal(code.includes("mlFireColor"), target);
+      assert.match(code, target ? /\.opacity \* nodeVar\d+ \)/ : /\.opacity \* \( 1\.0 - nodeVar\d+ \)/);
+    }
+  }
 });
 
 for (const language of ["WGSL", "GLSL"] as const) {

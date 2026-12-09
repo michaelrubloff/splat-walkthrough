@@ -28,7 +28,7 @@ import {
 } from "./blocking.ts";
 import { frameHFov, parseLensMode, parseShape, shapeSize, type LensMode, type Shape } from "./shape.ts";
 import { floorAt, floorSlopeAhead } from "./floor.ts";
-import { placesAlong } from "./places.ts";
+import { PORTALS, placesAlong } from "./places.ts";
 import AF_JSON from "./generated/afdepth.json" with { type: "json" };
 // explicit shape: a new fork's placeholder ({"depth": []}) would otherwise type the depth array as never[]
 const AF = AF_JSON as { fps: number; frames: number; checksum: number; depth: number[] };
@@ -178,7 +178,10 @@ const routeFloor = new Float64Array(N_ROUTE);
 // In a film of several places (src/places.ts) the floor is that of the place this part of the route is in: the place
 // changes where the route passes through a portal's disc. One place: all zeros.
 const routePts = Array.from({ length: N_ROUTE }, (_, k) => routePoint(k * ROUTE_DS));
-const routePlace = placesAlong(routePts);
+// The walk clock can key a morph to a stop. Resolve its end after the route timing is known.
+const morphCues = (BLOCKING.EFFECTS ?? []).filter(it => it.kind === "morph");
+const morphPairs = new Set(morphCues.map(it => it.via));
+let routePlace = placesAlong(routePts, [], morphPairs);
 for (let k = 0; k < N_ROUTE; k++) {
   const p = routePts[k];
   routeFloor[k] = floorAt(p.x, p.z, routePlace[k]);
@@ -186,40 +189,6 @@ for (let k = 0; k < N_ROUTE; k++) {
 const routeIdx = (s: number) => Math.max(0, Math.min(N_ROUTE - 1, Math.round(s / ROUTE_DS)));
 const floorAtS = (s: number) => routeFloor[routeIdx(s)];
 const placeAtS = (s: number) => routePlace[routeIdx(s)];
-const RISERS: number[] = [];
-for (let k = 1; k < N_ROUTE; k++) {
-  if (Math.abs(routeFloor[k] - routeFloor[k - 1]) <= 0.06) continue;
-  const s = (k - 0.5) * ROUTE_DS;
-  if (!RISERS.length || s - RISERS[RISERS.length - 1] > 0.08) RISERS.push(s);
-}
-// flights -> planned footfall positions (arc length)
-const FLIGHTS: number[][] = [];
-{
-  let k = 0;
-  while (k < RISERS.length) {
-    const edges = [RISERS[k]];
-    while (k + 1 < RISERS.length && RISERS[k + 1] - RISERS[k] < STAIR_GAP) edges.push(RISERS[++k]);
-    k++;
-    const f: number[] = [edges[0] - STAIR_STRIDE / 2];
-    for (let j = 0; j + 1 < edges.length; j++) {
-      const depth = edges[j + 1] - edges[j];
-      const n = Math.max(1, Math.round(depth / STAIR_STRIDE));
-      for (let m = 0; m < n; m++) f.push(edges[j] + (depth * (m + 0.5)) / n);
-    }
-    f.push(edges[edges.length - 1] + STAIR_STRIDE / 2);
-    FLIGHTS.push(f);
-  }
-}
-export const STAIR_FLIGHTS = FLIGHTS.map((f) => ({ from: f[0], to: f[f.length - 1], footfalls: f.length }));
-// the planned footfall after arc length s, if s is on (or one stride before) a flight
-const nextPlanned = (s: number): { at: number; prev: number } | null => {
-  for (const f of FLIGHTS) {
-    if (s < f[0] - STAIR_STRIDE || s >= f[f.length - 1]) continue;
-    for (let j = 0; j < f.length; j++) if (f[j] > s) return { at: f[j], prev: j > 0 ? f[j - 1] : f[0] - STAIR_STRIDE };
-  }
-  return null;
-};
-
 // ------------------------------------------------------------- simulation --
 // y = the height of the tread (or floor) the foot lands on
 export type Step = { t: number; foot: -1 | 1; x: number; z: number; y: number; strength: number; pivot?: boolean };
@@ -242,18 +211,22 @@ const walkAmt: number[] = [];
 const glideBase: number[] = [];
 let glideRouteAt: (t: number) => { s: number; base: number };
 let glideSpeedAt: (t: number) => number;
-if (MOVE === "glide") {
-  const { speed, height, ease } = GLIDE;
-  if (!(Number.isFinite(speed) && speed > 0 && Number.isFinite(ease) && ease >= 0 && Number.isFinite(height)))
-    throw new Error("glide: speed must be positive, ease nonnegative, and all settings finite");
+function smoothRouteFloor(floors = routeFloor) {
   const floorSum = new Float64Array(N_ROUTE + 1);
-  for (let k = 0; k < N_ROUTE; k++) floorSum[k + 1] = floorSum[k] + routeFloor[k];
+  for (let k = 0; k < N_ROUTE; k++) floorSum[k + 1] = floorSum[k] + floors[k];
   const radius = Math.round(0.75 / ROUTE_DS);
-  const smoothFloor = routeFloor.map((_, k) => {
+  return floors.map((_, k) => {
     const lo = Math.max(0, k - radius);
     const hi = Math.min(N_ROUTE - 1, k + radius);
     return (floorSum[hi + 1] - floorSum[lo]) / (hi + 1 - lo);
   });
+}
+let smoothFloor: Float64Array;
+if (MOVE === "glide") {
+  const { speed, height, ease } = GLIDE;
+  if (!(Number.isFinite(speed) && speed > 0 && Number.isFinite(ease) && ease >= 0 && Number.isFinite(height)))
+    throw new Error("glide: speed must be positive, ease nonnegative, and all settings finite");
+  smoothFloor = smoothRouteFloor();
   const floorSmooth = (s: number) => {
     const k = Math.min(N_ROUTE - 2, Math.floor(s / ROUTE_DS));
     const u = (s - k * ROUTE_DS) / Math.min(ROUTE_DS, ROUTE_LEN - k * ROUTE_DS);
@@ -330,12 +303,7 @@ if (MOVE === "glide") {
   }
 } else {
   let s = 0;
-  let sPrev = 0;
   let v = 0;
-  let phase = 0.55; // first heel strike comes shortly after starting
-  let foot: -1 | 1 = 1;
-  let stepJit = 1;
-  let ampJit = 1;
   let stop = 0; // index into STOPS: the stop we're at / heading to
   let dwellUntil = STOPS[0].dwell;
   arr.push(0);
@@ -389,6 +357,98 @@ if (MOVE === "glide") {
       }
     }
 
+    T.push(t);
+    S.push(s);
+    V.push(v);
+    if (t > 180) break;
+  }
+}
+const N = T.length;
+export const DURATION_S = T[N - 1];
+export const DURATION_IN_FRAMES = Math.floor(DURATION_S * FPS);
+const idxAt = (t: number) => Math.max(0, Math.min(N - 1, Math.round(t * SR)));
+const anchorT = (a: Anchor, o: number) => (a[0] === "arr" ? arr[a[1]] : dep[a[1]]) + o;
+// a moment keyed to the walk, as gaze keys are: for anything else timed against it (a portal's clock)
+export const anchorTime = anchorT;
+
+// Apply the same timed handoff to the ground underfoot. A stationary walker can
+// change places without advancing even one sample along the floor plan.
+const sampleAt = (t: number) => Math.max(0, Math.min(N, Math.ceil(t * SR)));
+const morphWindows = morphCues.flatMap(c => {
+  const pair = PORTALS[c.via], from = c.place ?? 0;
+  if (!pair || !(pair.from === from && pair.to === c.to || pair.to === from && pair.from === c.to)) return [];
+  const start = typeof c.at === "number" ? c.at : c.at?.a ? anchorT(c.at.a, c.at.o) : NaN;
+  return [{ from, to: c.to, start: sampleAt(start), end: sampleAt(start + c.dur) }];
+});
+let bodyPlaces: Int32Array | undefined;
+if (morphWindows.length) {
+  bodyPlaces = placesAlong(S.map(s => routePoint(s)), morphWindows, morphPairs);
+  const distanceIndex = (k: number) => k < N ? routeIdx(S[k]) : N_ROUTE;
+  routePlace = placesAlong(routePts, morphWindows.map(m => ({
+    ...m, start: distanceIndex(m.start), end: distanceIndex(m.end),
+  })), morphPairs);
+  routePts.forEach((p, k) => { routeFloor[k] = floorAt(p.x, p.z, routePlace[k]); });
+  if (MOVE === "glide") {
+    smoothFloor = smoothRouteFloor();
+    // During a dwell both places have the same route distance. Choose the floor by time.
+    const floors = new Map<number, Float64Array>();
+    const sample = glideRouteAt!;
+    glideRouteAt = t => {
+      const frame = sample(t);
+      const place = bodyPlaces![Math.min(N - 1, Math.max(0, Math.floor(t * SR)))];
+      if (place === placeAtS(frame.s)) return frame;
+      let floor = floors.get(place);
+      if (!floor) {
+        floor = smoothRouteFloor(Float64Array.from(routePts, p => floorAt(p.x, p.z, place)));
+        floors.set(place, floor);
+      }
+      return { s: frame.s, base: floor[routeIdx(frame.s)] };
+    };
+    T.forEach((t, i) => { glideBase[i] = glideRouteAt(t).base; });
+  }
+}
+
+const RISERS: number[] = [];
+for (let k = 1; k < N_ROUTE; k++) {
+  if (Math.abs(routeFloor[k] - routeFloor[k - 1]) <= 0.06) continue;
+  const s = (k - 0.5) * ROUTE_DS;
+  if (!RISERS.length || s - RISERS[RISERS.length - 1] > 0.08) RISERS.push(s);
+}
+// flights -> planned footfall positions (arc length)
+const FLIGHTS: number[][] = [];
+{
+  let k = 0;
+  while (k < RISERS.length) {
+    const edges = [RISERS[k]];
+    while (k + 1 < RISERS.length && RISERS[k + 1] - RISERS[k] < STAIR_GAP) edges.push(RISERS[++k]);
+    k++;
+    const f: number[] = [edges[0] - STAIR_STRIDE / 2];
+    for (let j = 0; j + 1 < edges.length; j++) {
+      const depth = edges[j + 1] - edges[j];
+      const n = Math.max(1, Math.round(depth / STAIR_STRIDE));
+      for (let m = 0; m < n; m++) f.push(edges[j] + (depth * (m + 0.5)) / n);
+    }
+    f.push(edges[edges.length - 1] + STAIR_STRIDE / 2);
+    FLIGHTS.push(f);
+  }
+}
+export const STAIR_FLIGHTS = FLIGHTS.map((f) => ({ from: f[0], to: f[f.length - 1], footfalls: f.length }));
+// the planned footfall after arc length s, if s is on (or one stride before) a flight
+const nextPlanned = (s: number): { at: number; prev: number } | null => {
+  for (const f of FLIGHTS) {
+    if (s < f[0] - STAIR_STRIDE || s >= f[f.length - 1]) continue;
+    for (let j = 0; j < f.length; j++) if (f[j] > s) return { at: f[j], prev: j > 0 ? f[j - 1] : f[0] - STAIR_STRIDE };
+  }
+  return null;
+};
+
+if (MOVE === "walk") {
+  let phase = 0.55; // first heel strike comes shortly after starting
+  let foot: -1 | 1 = 1;
+  let stepJit = 1;
+  let ampJit = 1;
+  for (let i = 0; i < N; i++) {
+    const t = T[i], s = S[i], v = V[i], sPrev = S[Math.max(0, i - 1)];
     // gait: cadence rises with speed; a stationary person doesn't step. On a flight of stairs the footfalls are
     // planned (one per tread position), so the strike comes when the body reaches the next planned position.
     const w = smoothstep(0.04, 0.4, v);
@@ -426,36 +486,24 @@ if (MOVE === "glide") {
         foot,
         x: p.x - tan.z * half * foot,
         z: p.z + tan.x * half * foot,
-        y: floorAtS(strikeAt),
+        y: bodyPlaces ? floorAt(p.x, p.z, bodyPlaces[i]) : floorAtS(strikeAt),
         strength: w * rand(0.8, 1.15),
       });
     }
-    sPrev = s;
     const stepLen = cadence > 0 ? v / cadence : 0;
     // inverted-pendulum head path: lowest just after heel strike, highest mid-stance
     const vert = -0.5 * 0.045 * stepLen * ampJit * w * Math.cos(2 * Math.PI * (phase - 0.06));
     const lat = 0.013 * w * ampJit * foot * Math.sin(Math.PI * phase);
     const fwd = 0.004 * w * Math.sin(2 * Math.PI * phase);
 
-    T.push(t);
-    S.push(s);
-    V.push(v);
     gUp.push(vert);
     gLat.push(lat);
     gFwd.push(fwd);
     gYaw.push(0.45 * DEG * w * foot * Math.sin(Math.PI * phase + 0.5)); // shoulder counter-rotation
     gRoll.push(0.55 * DEG * w * foot * Math.sin(Math.PI * phase)); // lean over stance foot
     walkAmt.push(w);
-    if (t > 180) break;
   }
 }
-const N = T.length;
-export const DURATION_S = T[N - 1];
-export const DURATION_IN_FRAMES = Math.floor(DURATION_S * FPS);
-const idxAt = (t: number) => Math.max(0, Math.min(N - 1, Math.round(t * SR)));
-const anchorT = (a: Anchor, o: number) => (a[0] === "arr" ? arr[a[1]] : dep[a[1]]) + o;
-// a moment keyed to the walk, as gaze keys are: for anything else timed against it (a portal's clock)
-export const anchorTime = anchorT;
 
 // ------------------------------------------------------------- heading --
 // Body heading: look ~2 m ahead along the route, smoothed (people round corners).
@@ -501,20 +549,27 @@ if (MOVE === "glide") {
   const st = steps.filter((x) => !x.pivot);
   let k = 0;
   let prevT = 0;
-  let prevY = floorAtS(S[0]);
+  let prevY = bodyPlaces ? floorAt(PX[0], PZ[0], bodyPlaces[0]) : floorAtS(S[0]);
   for (let i = 0; i < N; i++) {
     while (k < st.length && st[k].t <= T[i]) {
       prevT = st[k].t;
       prevY = st[k].y;
       k++;
     }
+    // A morph can switch floors between footfalls, including while standing still.
+    const place = bodyPlaces?.[i];
+    const last = st[k - 1];
+    const y0 = place !== undefined && place !== bodyPlaces![idxAt(prevT)]
+      ? floorAt(last?.x ?? PX[0], last?.z ?? PZ[0], place) : prevY;
     if (k >= st.length) {
-      baseY[i] = prevY;
+      baseY[i] = y0;
       continue;
     }
     const tau = Math.min(1, Math.max(0, (T[i] - prevT) / Math.max(1e-3, st[k].t - prevT)));
     const b = STAIR_STEPPINESS * minJerk(tau) + (1 - STAIR_STEPPINESS) * tau;
-    baseY[i] = prevY + (st[k].y - prevY) * b;
+    const next = st[k];
+    const y1 = place !== undefined && place !== bodyPlaces![idxAt(next.t)] ? floorAt(next.x, next.z, place) : next.y;
+    baseY[i] = y0 + (y1 - y0) * b;
   }
 }
 
@@ -522,7 +577,7 @@ if (MOVE === "glide") {
 const targetDir = (target: Target, i: number): [number, number] => {
   // walking, look where you're going: a little down, and further down when descending stairs (half the slope ahead)
   if (target === "path")
-    return [heading[i], -2 * DEG - 5 * DEG * walkAmt[i] + 0.5 * floorSlopeAhead(PX[i], PZ[i], heading[i], 2.4, placeAtS(S[i]))];
+    return [heading[i], -2 * DEG - 5 * DEG * walkAmt[i] + 0.5 * floorSlopeAhead(PX[i], PZ[i], heading[i], 2.4, bodyPlaces?.[i] ?? placeAtS(S[i]))];
   if (target === "pathLow") return [heading[i] + 6 * DEG, -24 * DEG];
   const g = SUBJ[target];
   const dist = Math.hypot(g.x - PX[i], g.z - PZ[i]);
@@ -986,7 +1041,7 @@ export const virtQuatAt = (t: number) =>
 export const virtYawAt = (t: number) => lerpArr(virtYaw, t);
 export const speedAt = (t: number) => MOVE === "glide" ? glideSpeedAt(t) : lerpArr(V, t);
 // the place the walker's feet are in (src/places.ts placesAlong): 0 in a film of one place
-export const bodyPlaceAt = (t: number) => placeAtS(lerpArr(S, t));
+export const bodyPlaceAt = (t: number) => bodyPlaces?.[Math.max(0, Math.min(N - 1, Math.floor(t * SR)))] ?? placeAtS(lerpArr(S, t));
 // meters from the lens to what the phone is focused on, and the lens's entrance pupil in mm (depth of field)
 export const focusAt = (t: number) => lerpArr(focusDist, t);
 export const pupilAt = (t: number) => lerpArr(pupilMm, t);

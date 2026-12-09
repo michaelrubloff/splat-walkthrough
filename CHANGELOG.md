@@ -10,6 +10,10 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- Radix supports 66 displacement pattern IDs and 70 morph masks from Morph Lab by VibrantNebula (MIT).
+  The review Library groups modes by family with searchable names, IDs, thumbnails and pasteable examples.
+  The developer stills tool can photograph every mode with one load of the project captures.
+
 - The Radix review window uses a smaller reference image for faster 4K playback and redraws paused frames with the project's full settings.
 - Radix is updated to commit f8a3c62, which adds app-defined splat projections. The engine now draws splats through its own projection instead of a private Radix setting; pictures are unchanged. Existing projects keep their pinned Radix until you run `python -I tools/engine_sync.py <project>` and `npm install` in the project.
 

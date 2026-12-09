@@ -161,6 +161,39 @@
       "example": "// Add to EFFECTS in src/blocking.ts.\n{ kind: \"ripple\", at: 2, from: [2, 0, 0], speed: 3, amp: 0.2, wave: 2, life: 3 },"
     },
     {
+      "group": "Effects",
+      "id": "pattern",
+      "modeField": "mode",
+      "name": "Pattern",
+      "description": "Reshapes a scan around a point using a Morph Lab displacement pattern, such as a twist or a Girih tiling.",
+      "settings": {
+        "mode": "Selects the displacement pattern by its Morph Lab ID.",
+        "place": "Selects the scan by index. Zero is the first place.",
+        "back": "Starts the fade back to the original scan. Omit it to hold the pattern.",
+        "ramp": "Sets the time in seconds to reach full strength or fade back. Defaults to 4 seconds.",
+        "settings": "Overrides the pattern controls, such as frequency or displacement in meters. Omitted controls use Morph Lab's defaults."
+      },
+      "example": "// Add to EFFECTS in src/blocking.ts.\n{ kind: \"pattern\", mode: \"girihDecagon\", at: 1, back: 8, ramp: 2, from: [4, 0, 1.5], settings: { frequency: 2.5 } },"
+    },
+    {
+      "group": "Effects",
+      "id": "morph",
+      "modeField": "mask",
+      "name": "Morph",
+      "description": "A growing mask reveals a second scan. A portal aligns the two places as the mask spreads from its center.",
+      "settings": {
+        "mask": "Selects the reveal mask by its Morph Lab ID.",
+        "style": "Sets the edge treatment to clean, fire, or plasma. Defaults to clean.",
+        "place": "Selects the starting place by index. Zero is the first place.",
+        "to": "Selects the destination place by index.",
+        "via": "Selects the portal joining the two places by its index in scene.json.",
+        "dur": "Sets the transition length in seconds.",
+        "radius": "Sets the mask radius in meters. Defaults to 1000 meters.",
+        "softness": "Sets the width of the mask edge in meters. Defaults to 0.5 meters."
+      },
+      "example": "// With places 0 and 1 joined by portal 0 in src/scene.json, add to EFFECTS in src/blocking.ts.\n{ kind: \"morph\", mask: \"girihTiles\", style: \"fire\", place: 0, to: 1, via: 0, at: 3, dur: 4, from: [4, 0, 1.5], radius: 20, softness: 0.5 },"
+    },
+    {
       "group": "Graphics",
       "id": "sign",
       "name": "Hanging sign",
@@ -260,6 +293,7 @@
         "scene.center": "Sets the center height above the local floor in meters.",
         "scene.radius": "Sets the fully open radius in meters.",
         "scene.entry": "Places the entry at [u, v]. The direction face points toward the approaching viewer.",
+        "scene.morphOnly": "Uses the pair to align two places without a ring. A morph effect that names this pair also selects this behavior.",
         "scene.exit": "Places the exit at [u, v]. The direction see points into the destination.",
         "ignite": "Starts opening the disc. Use film seconds or a stop anchor with a time offset.",
         "openS": "Sets the opening time in seconds.",
