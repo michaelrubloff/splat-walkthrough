@@ -371,11 +371,11 @@ const anchorT = (a: Anchor, o: number) => (a[0] === "arr" ? arr[a[1]] : dep[a[1]
 // a moment keyed to the walk, as gaze keys are: for anything else timed against it (a portal's clock)
 export const anchorTime = anchorT;
 
-// The walker passes a stop on departure. Between stops, interpolate the actual
-// crossing of the waypoint's arc length on the simulated distance clock.
+// Keep aiming at a stop until departure, or until arrival at the final stop.
+// Between stops, interpolate the crossing on the simulated distance clock.
 export const waypointPasses = PATH.map((point, k) => {
   const stop = STOPS.findIndex(stop => stop.k === k);
-  let passedAt = dep[stop] ?? Infinity;
+  let passedAt = (k === PATH.length - 1 ? arr[stop] : dep[stop]) ?? Infinity;
   if (stop < 0) {
     const after = S.findIndex(s => s > WP_S[k]);
     if (after > 0) {

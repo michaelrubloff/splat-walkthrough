@@ -1,6 +1,11 @@
 // These shapes exist so the type check passes; they are not the project's real files.
 // Project-generated JSON modules imported by core/src/room.ts, core/src/places.ts and core/src/motion.ts
 // live inside each project folder, not in core/src/.
+declare module "*/package.json" {
+  const pkg: { name: string };
+  export default pkg;
+}
+
 declare module "*/scene.json" {
   const scene: {
     scale: number;

@@ -275,7 +275,7 @@ export const companionCues = (cfg: GfxConfig): FxCue[] => {
         }
         if (at !== expected) fail(`at must be a finite number or "${expected}"`);
         const fn = expected === "land" ? momentsRegistry.get(it.kind)?.landAt : momentsRegistry.get(it.kind)?.riseAt;
-        if (!fn) fail(`${it.kind} has no "${expected}" moment`);
+        if (!fn) return fail(`${it.kind} has no "${expected}" moment`);
         const t = fn(it);
         if (!Number.isFinite(t)) fail(`${it.kind} "${expected}" moment is not finite`);
         return t;

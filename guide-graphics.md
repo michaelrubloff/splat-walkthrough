@@ -30,8 +30,9 @@ items renders exactly as it always did, in every engine (`[gfx-idle]`).
 - **The steps for each item:**
   1. Find the anchor in stills of the approved walk, and its place in the room frame: the README's Scene notes
      first, then `tools/locate.py`, the survey views and `tools/pick.py` for what they do not give.
-     When the user points in the review window, take the note's `where` (`u`, `v`, `y`, `place`) as the
-     anchor. Snap it to the measured ground, wall or structure. The note's `t` is the moment.
+     For a review-window note, anchor at the clicked `point` (`u`, `v`, `y`) and snap it to the measured ground,
+     wall or structure. If `point` is null, ask the user where to place the item. `where` records the lens position
+     and `t` is the moment.
   2. Measure it: `python -I tools/vclear.py <u> <v>` prints the ground and the underside of what is overhead at a
      point (measure two or three points on the same structure; they should agree to a few centimeters);
      `python -I tools/routeground.py U0,V0 U1,V1 --write` measures the ground under a route's line.

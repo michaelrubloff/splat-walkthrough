@@ -12,29 +12,43 @@ const smooth = (u: number) => u * u * (3 - 2 * u);
 
 /** World heading in radians, from +X toward +Z. Each turn starts from the previous turn sampled at the switch. */
 export function arrowHeading(it: ArrowItem, path: readonly Waypoint[]) {
-  const [x, , z] = world(it.at.u, it.at.v, it.at.y);
-  const bearing = (target: UV, fallback: number) => {
+  const bearing = (origin: UV, target: UV, fallback: number) => {
+    const [x, , z] = world(origin.u, origin.v, 0);
     const [tx, , tz] = world(target.u, target.v, 0);
     return tx === x && tz === z ? fallback : Math.atan2(tz - z, tx - x);
   };
-  const initial = bearing(it.target === "nextTurn" ? path[0] : it.target, 0);
+  const initial = bearing(it.at, it.target === "nextTurn" ? path[0] : it.target, 0);
   type Turn = { start: number; from: number; delta: number; duration: number };
   const angle = (turn: Turn, t: number) =>
     turn.from + turn.delta * smooth(clamp01((t - turn.start) / turn.duration));
   const turns: Turn[] = [];
-  if (it.target === "nextTurn") for (let i = 1; i < path.length; i++) {
-    const start = path[i - 1].passedAt;
-    if (!Number.isFinite(start)) break;
-    const previous = turns.at(-1);
-    const from = previous ? angle(previous, start) : initial;
-    const diff = bearing(path[i], from) - from;
+  const headingAt = (t: number) => {
+    for (let i = turns.length - 1; i >= 0; i--) {
+      if (turns[i].start <= t) return angle(turns[i], t);
+    }
+    return initial;
+  };
+  const turnTo = (start: number, origin: UV, target: UV) => {
+    const from = headingAt(start);
+    const diff = bearing(origin, target, from) - from;
     const delta = Math.atan2(Math.sin(diff), Math.cos(diff));
     turns.push({ start, from, delta, duration: Math.max(1, 1.5 * Math.abs(delta) / (Math.PI / 2)) });
-  }
-  return (t: number) => {
-    const turn = turns.findLast(turn => turn.start <= t);
-    return turn ? angle(turn, t) : initial;
   };
+  if (it.target === "nextTurn" && path.length >= 2) {
+    const last = path[path.length - 1];
+    const previous = path[path.length - 2];
+    for (let i = 1; i < path.length; i++) {
+      const start = path[i - 1].passedAt;
+      if (!Number.isFinite(start)) return headingAt;
+      turnTo(start, it.at, path[i]);
+    }
+    if (it.t0 >= last.passedAt) {
+      const final = bearing(previous, last, headingAt(last.passedAt));
+      return () => final;
+    }
+    if (Number.isFinite(last.passedAt)) turnTo(last.passedAt, previous, last);
+  }
+  return headingAt;
 }
 
 /** The local +X axis points at the target. The painted +Z face rolls toward the lens about that axis. */

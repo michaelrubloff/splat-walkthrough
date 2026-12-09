@@ -343,7 +343,7 @@ test("fxState resolves graphic wakes from the walk before appending companion cu
   };
   GFX.items.push(wakeArrow);
   try {
-    const freshFx = await import("../src/fxState.ts?with-companion");
+    const freshFx: typeof fxState = await import(new URL("../src/fxState.ts?with-companion", import.meta.url).href);
     assert.equal(freshFx.EFFECTS_COUNT, 1);
     assert.equal(freshFx.FX_CLOCK, true);
     assert.ok(freshFx.FX);

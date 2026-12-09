@@ -99,6 +99,36 @@ test("nextTurn holds at the first stop until the starter walk departs", { timeou
   assert.ok(angleBetween(at(departure + 1), -Math.PI / 3) < 1e-9);
 });
 
+test("nextTurn eases onto the final leg at arrival and seeks identically", async () => {
+  const { arrowHeading } = await import("../src/kinds/arrow.ts");
+  // The starter's last leg is +X. From this arrow the last waypoint is due -Z.
+  const item: ArrowItem = { ...arrow, at: { u: 2, v: 2, y: 1 }, target: "nextTurn" };
+  const arrival = walk.anchorTime(["arr", 1], 0);
+  const at = arrowHeading(item, walk.waypointPasses);
+  const midTurn = at(arrival + 0.75);
+  let previous = at(arrival);
+  assert.ok(angleBetween(previous, -Math.PI / 2) < 1e-9);
+  for (let frame = 1; frame <= 1.5 * walk.FPS; frame++) {
+    const elapsed = frame / walk.FPS;
+    const heading = at(arrival + elapsed);
+    const u = elapsed / 1.5;
+    assert.ok(angleBetween(heading, previous) * walk.FPS <= Math.PI / 2 + 1e-9);
+    assert.ok(angleBetween(heading, (u * u * (3 - 2 * u) - 1) * Math.PI / 2) < 1e-9);
+    previous = heading;
+  }
+  assert.ok(angleBetween(at(arrival + 2), 0) < 1e-9);
+  assert.equal(at(arrival + 0.75), midTurn);
+});
+
+test("nextTurn first shown during the last dwell starts along the final leg", async () => {
+  const { arrowHeading } = await import("../src/kinds/arrow.ts");
+  const t0 = walk.anchorTime(["arr", 1], 0) + 1 / walk.FPS;
+  const item: ArrowItem = { ...arrow, at: { u: 2, v: 2, y: 1 }, target: "nextTurn", t0, until: t0 + 1 };
+  const path = walk.waypointPasses.map(point => ({ ...point, v: point.u }));
+  const at = arrowHeading(item, path);
+  for (const t of [t0, t0 + 1, t0 + 0.5]) assert.ok(angleBetween(at(t), Math.PI / 4) < 1e-9);
+});
+
 test("built arrows land, face the walker, keep their fixed heading and seek identically", { timeout: 10000 }, async t => {
   const { renderer } = shaderHarness("WGSL");
   renderer.render = () => {};
