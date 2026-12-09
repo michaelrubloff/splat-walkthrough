@@ -25,7 +25,9 @@ class GraphicsReportTests(unittest.TestCase):
     def export_items(self, expression):
         items = self.project / "src/gfxItems.ts"
         source = (ROOT / "core/src/gfxItems.ts").read_text(encoding="utf-8")
-        items.write_text(source.replace("items: []", "items: " + expression), encoding="utf-8")
+        sentinel = "// gfx-add: new entries go above this line"
+        self.assertEqual(source.count(sentinel), 1)
+        items.write_text(source.replace(sentinel, "..." + expression + ","), encoding="utf-8")
         # Use the review installation of three for a freshly generated project.
         loader = """import { registerHooks } from 'node:module';
             registerHooks({ resolve(id, ctx, next) {

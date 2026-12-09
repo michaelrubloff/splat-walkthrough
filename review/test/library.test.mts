@@ -8,6 +8,7 @@ import type { FilmDoc, TimelineRow } from "../src/film-types.ts";
 import { libraryForFilm, readCatalog, readCatalogCopy, type Library } from "../src/library.mts";
 import { readSchema } from "../src/librarySchema.mts";
 import { filterEntry } from "../src/page/libraryFilter.ts";
+import { SENTINEL } from "../../core/src/gfxAdd.ts";
 import { NOT_FROM_NOTE, RECIPES } from "../../core/src/kinds/recipes.ts";
 import { MASK_FAMILY, MASK_LABEL, PATTERN_FAMILY, PATTERN_LABEL } from "../../core/src/morphlab/modes.ts";
 import { PATTERN_DEFAULTS, PATTERN_SHOWCASE } from "../../core/src/morphlab/defaults.ts";
@@ -232,7 +233,7 @@ test("localhost serves the library for an exported starter film and only serves 
   const blocking = readFileSync(join(src, "blocking.ts"), "utf8")
     .replace("EFFECTS: FxCue[] = []", `EFFECTS: FxCue[] = [\n${effects}\n]`);
   writeFileSync(join(src, "blocking.ts"), [blocking, ...graphics.map(e => e.example)].join("\n"));
-  const items = readFileSync(join(src, "gfxItems.ts"), "utf8").replace("items: []", `items: [${names}]`);
+  const items = readFileSync(join(src, "gfxItems.ts"), "utf8").replace(SENTINEL, `${names},`);
   writeFileSync(join(src, "gfxItems.ts"), `import { ${names} } from "./blocking.ts";\n${items}`);
   server = await startServer({ projectDir: project, res: "preview", open: false, libraryPicturesDir: pictures });
   const get = (path: string, init?: RequestInit) => fetch(server!.url + path, init);
