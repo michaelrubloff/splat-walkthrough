@@ -24,7 +24,7 @@ PROPS = (
 )
 
 
-def write_ply(path, xyz, rgb, opacity=0.9):
+def write_ply(path, xyz, rgb, opacity=0.9, scales=None):
     xyz = np.asarray(xyz, dtype=np.float32)
     rgb = np.asarray(rgb, dtype=np.float32)
     n = len(xyz)
@@ -35,7 +35,10 @@ def write_ply(path, xyz, rgb, opacity=0.9):
     data[:, 3:6] = (rgb - 0.5) / SH_C0
     op_clipped = np.clip(op, 1e-5, 1.0 - 1e-5)
     data[:, 6] = np.log(op_clipped / (1.0 - op_clipped))
-    data[:, 7:10] = np.array([-3.0, -4.5, -3.0], dtype=np.float32)
+    if scales is None:
+        data[:, 7:10] = np.array([-3.0, -4.5, -3.0], dtype=np.float32)
+    else:
+        data[:, 7:10] = np.asarray(scales, dtype=np.float32)
     data[:, 10] = 1.0
 
     header = (
@@ -197,6 +200,9 @@ class RoadSurfaceTests(unittest.TestCase):
         self.assertEqual(len(holes), 1, f"expected 1 hole, got {holes}")
         h = holes[0]
         self.assertEqual(h.get("source"), "detected")
+        self.assertEqual(h.get("cue"), "dark")
+        self.assertIsInstance(h.get("score"), float)
+        self.assertIsInstance(h.get("fit"), float)
         center_err = math.hypot(h["u"] - disk_u, h["v"] - disk_v)
         radius_err = abs(h["r"] - disk_r)
         self.assertLessEqual(center_err, 0.05, f"hole center off by {center_err:.3f} m: {h}")
@@ -396,13 +402,17 @@ class RoadSurfaceTests(unittest.TestCase):
         self.write_scene()
 
         debug_dir = self.proj / "tools/out/debug_real"
-        self.run_roadsurface("0,0", "6,0", "--name", "realcover", "--debug", str(debug_dir))
+        res = self.run_roadsurface("0,0", "6,0", "--name", "realcover", "--debug", str(debug_dir))
         data = json.loads((self.proj / "src/generated/paint_realcover.json").read_text(encoding="utf-8"))
 
         holes = data["holes"]
         self.assertEqual(len(holes), 1, f"expected 1 cover, got {holes}")
         h = holes[0]
         self.assertEqual(h.get("source"), "detected")
+        self.assertEqual(h.get("cue"), "dark")
+        self.assertIsInstance(h.get("score"), float)
+        self.assertIsInstance(h.get("fit"), float)
+        self.assertIn("WARNING", res.stdout)
         center_err = math.hypot(h["u"] - disk_u, h["v"] - disk_v)
         radius_err = abs(h["r"] - disk_r)
         self.assertLessEqual(center_err, 0.05, f"center off by {center_err:.3f} m: {h}")
@@ -459,13 +469,52 @@ class RoadSurfaceTests(unittest.TestCase):
             ],
         )
 
-        # 3) Detection enabled + one given hole elsewhere -> both given and detected holes written.
+        # 3) Detection enabled + one given hole elsewhere -> both given and detected holes written;
+        # detected carries cue/score/fit, given carries none of them.
         self.run_roadsurface("0,0", "6,0", "--name", "mixed", "--hole", "4.8,0.6,0.40")
         d2 = json.loads((self.proj / "src/generated/paint_mixed.json").read_text(encoding="utf-8"))
         self.assertEqual(len(d2["holes"]), 2, d2["holes"])
         self.assertEqual(d2["holes"][0]["source"], "detected")
+        self.assertEqual(d2["holes"][0]["cue"], "dark")
+        self.assertIsInstance(d2["holes"][0]["score"], float)
+        self.assertIsInstance(d2["holes"][0]["fit"], float)
         self.assertAlmostEqual(d2["holes"][0]["u"], 2.5, delta=0.05)
         self.assertEqual(d2["holes"][1], {"u": 4.8, "v": 0.6, "r": 0.4, "source": "given"})
+        for key in ("cue", "score", "fit"):
+            self.assertNotIn(key, d2["holes"][1])
+
+    def test_mottled_tiled_floor_gives_no_hole(self):
+        rng = np.random.default_rng(211)
+        u, v = grid_points(-1.5, 6.5, -2.5, 2.5, spacing=0.05, rng=rng, jitter=0.015)
+        y = rng.normal(0.0, 0.002, u.size)
+
+        # Flat tiled station floor (0.40 m tiles): mottled tile albedos + darker grout seams + finer splats on grout
+        # and occasional mottled tile patches (exercises both rim and dark cues with no real cover).
+        tile_u = np.floor(u / 0.40).astype(int)
+        tile_v = np.floor(v / 0.40).astype(int)
+        tile_hash = np.sin(tile_u * 12.9898 + tile_v * 78.233) * 43758.5453
+        tile_tone = (tile_hash - np.floor(tile_hash)) * 0.14 - 0.07  # +/-0.07 per tile
+        mottle = 0.04 * np.sin(u * 2.1) * np.cos(v * 2.3) + 0.03 * np.cos(u * 3.7 + v * 1.9)
+        on_grout = (np.abs((u / 0.40) - np.round(u / 0.40)) < 0.06) | (np.abs((v / 0.40) - np.round(v / 0.40)) < 0.06)
+
+        luma = 0.46 + tile_tone + mottle + rng.normal(0.0, 0.025, u.size)
+        luma[on_grout] -= 0.10
+        luma = np.clip(luma, 0.05, 0.92)
+        rgb = np.repeat(luma[:, None], 3, axis=1).astype(np.float32)
+
+        # Varied splat scales: smaller splats along tile grout lines and mottled patches (typical 3DGS floor scan).
+        s_log = np.full(u.size, math.log(0.065), dtype=np.float32)
+        s_log[on_grout] = math.log(0.028)
+        patch = (np.sin(u * 1.8) * np.sin(v * 2.2)) > 0.55
+        s_log[patch] = math.log(0.036)
+        scales = np.column_stack([s_log, np.full(u.size, -4.5, dtype=np.float32), s_log])
+
+        write_ply(self.proj / "public/scene.ply", np.column_stack([u, y, v]), rgb, opacity=0.9, scales=scales)
+        self.write_scene()
+
+        self.run_roadsurface("0,0", "5,0", "--name", "tiles")
+        data = json.loads((self.proj / "src/generated/paint_tiles.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["holes"], [], f"false hole on mottled tiled floor: {data['holes']}")
 
 
 if __name__ == "__main__":

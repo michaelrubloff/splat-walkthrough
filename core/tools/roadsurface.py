@@ -61,9 +61,19 @@ Output JSON format (`src/generated/paint_<item>.json`):
                                  to ambient ground brightness, so painted graphics inherit real shadows and sun.
     sun    (number[nd * ns])     Row-major (idx = j * ns + i), dimensionless direct-sunlight mask in [0, 1] from
                                  bare-ground brightness above ambient, driving specular gloss on sunlit paint.
-    holes  ({u, v, r, source}[]) Manholes, drain grates and other circular cutouts in the ground layer, sorted by
+    holes  ({u, v, r, source, ...}[])
+                                 Manholes, drain grates and other circular cutouts in the ground layer, sorted by
                                  distance along `along` then `across`. Each entry is a disk in room meters: center
                                  (u, v), radius r, and source ("detected" from splats or "given" via --hole).
+                                 Detected holes also carry:
+                                   cue   ("rim" | "dark")  Which detector cue matched the cover.
+                                   score (number)          Cue detection strength (rim: sector detail ratio,
+                                                           typically 3.8..15+; dark: relative contrast in 0..1).
+                                   fit   (number)          Edge/collar circle-fit objective value.
+                                 Given holes (--hole) carry none of cue, score or fit.
+                                 stdout warns on any low-confidence detected hole (rim score < 6.0 or dark
+                                 score < 0.30) so the user can confirm it in --debug road_holes_log.txt and
+                                 road_luma_map.png, pass --hole u,v,r, or turn detection off with --no-detect.
                                  Paint readers should leave no triangles or pigment inside
                                  `(u - h.u)^2 + (v - h.v)^2 < h.r^2`.
     note   (string)              Human-readable provenance note.
@@ -139,7 +149,10 @@ RIM_DET_FLOOR_FRAC = 0.20
 RIM_MIN_VALID_SECTORS = 6    # out of 8 angular sectors
 RIM_MAX_STRIPE_FRAC = 0.25
 RIM_MIN_SEC2_RATIO = 1.70    # 2nd-weakest sector ring/outer detail ratio
-RIM_MIN_MED_RATIO = 3.20     # median sector ring/outer detail ratio
+# Provisional thresholds calibrated between 1 tiled-floor negative (sc=3.44) and 3 real covers (sc=4.27, 8.85, 11.18):
+RIM_MIN_MED_RATIO = 3.80     # provisional median sector ring/outer detail ratio
+RIM_MIN_SCORE = 3.80         # provisional combined rim score (0.4*sec2 + 0.6*med) floor
+RIM_WARN_SCORE = 6.0         # stdout low-confidence warning threshold for rim detections
 RIM_MAX_BRIGHT_RATIO = 1.35  # reject bright road markings (luma > 1.35x surrounding bare ground)
 
 # Dark-disk relative-contrast cue (no absolute luma cap; relaxed density gate for dark metal)
@@ -152,6 +165,7 @@ DARK_RAY_SEC2_CONTRAST = 0.12
 DARK_RAY_MED_CONTRAST = 0.16
 DARK_EDGE_POS_FRAC = 0.78    # fraction of 36 circumference points with positive outward luma gradient
 DARK_EDGE_MIN_GRAD = 0.05
+DARK_WARN_SCORE = 0.30       # stdout low-confidence warning threshold for subtle dark-disk detections
 
 
 def _parse_uv(token, label):
@@ -620,13 +634,15 @@ def detect_holes(bare, origin, along, across, step):
 
         rw_all = ring_m / ring_m.sum()
         ring_sz = ndimage.convolve(stripe_zone.astype(np.float64), rw_all, mode="nearest")
+        raw_rim_sc = rim_2nd * 0.4 + rim_med * 0.6
         rim_ok = (
             (n_ok_rim >= RIM_MIN_VALID_SECTORS)
             & (ring_sz < RIM_MAX_STRIPE_FRAC)
             & (rim_2nd >= RIM_MIN_SEC2_RATIO)
             & (rim_med >= RIM_MIN_MED_RATIO)
+            & (raw_rim_sc >= RIM_MIN_SCORE)
         )
-        rim_sc = np.where(rim_ok, rim_2nd * 0.4 + rim_med * 0.6, 0.0)
+        rim_sc = np.where(rim_ok, raw_rim_sc, 0.0)
         better = rim_sc > best_rim
         best_rim = np.where(better, rim_sc, best_rim)
         best_rim_r = np.where(better, r, best_rim_r)
@@ -832,7 +848,7 @@ def detect_holes(bare, origin, along, across, step):
                 )
                 continue
         log.append(f"ACCEPT [rim]  ({pu:.2f},{pv:.2f},r={rr:.2f}) sc={ac_r[j, i]:.2f} fit={fsc:.2f}")
-        cands.append(("rim", float(ac_r[j, i]), rs, rd, pu, pv, rr))
+        cands.append(("rim", float(ac_r[j, i]), float(fsc), rs, rd, pu, pv, rr))
 
     # 2) Dark-disk candidates
     ac_d = np.where(core, best_dark, 0.0)
@@ -845,26 +861,29 @@ def detect_holes(bare, origin, along, across, step):
         if fit is None:
             log.append(f"REJECT [dark] ({pu0:.2f},{pv0:.2f},r={r0:.2f}) sc={ac_d[j, i]:.2f}: {msg}")
             continue
-        rs, rd, rr, _ = fit
+        rs, rd, rr, fsc = fit
         pu, pv = ou + rs * au + rd * cu, ov + rs * av + rd * cv
-        log.append(f"ACCEPT [dark] ({pu:.2f},{pv:.2f},r={rr:.2f}) sc={ac_d[j, i]:.2f}: {msg}")
-        cands.append(("dark", float(ac_d[j, i]), rs, rd, pu, pv, rr))
+        log.append(f"ACCEPT [dark] ({pu:.2f},{pv:.2f},r={rr:.2f}) sc={ac_d[j, i]:.2f} fit={fsc:.2f}: {msg}")
+        cands.append(("dark", float(ac_d[j, i]), float(fsc), rs, rd, pu, pv, rr))
 
     # Non-maximum suppression across cues (rim fits take precedence when both fire on the same cover).
     cands.sort(key=lambda x: (0 if x[0] == "rim" else 1, -x[1]))
     kept = []
     for c in cands:
-        if any(math.hypot(c[4] - k[4], c[5] - k[5]) < HOLE_MERGE_DIST_M for k in kept):
-            log.append(f"MERGE  [{c[0]:4s}] ({c[4]:.2f},{c[5]:.2f},r={c[6]:.2f}) duplicate")
+        if any(math.hypot(c[5] - k[5], c[6] - k[6]) < HOLE_MERGE_DIST_M for k in kept):
+            log.append(f"MERGE  [{c[0]:4s}] ({c[5]:.2f},{c[6]:.2f},r={c[7]:.2f}) duplicate")
             continue
         kept.append(c)
 
     holes = [
         {
-            "u": round(float(c[4]), 3),
-            "v": round(float(c[5]), 3),
-            "r": round(float(c[6]), 3),
+            "u": round(float(c[5]), 3),
+            "v": round(float(c[6]), 3),
+            "r": round(float(c[7]), 3),
             "source": "detected",
+            "cue": c[0],
+            "score": round(float(c[1]), 2),
+            "fit": round(float(c[2]), 2),
         }
         for c in kept
     ]
@@ -1120,7 +1139,20 @@ def main():
         f"holes={len(payload['holes'])}, filled h:{stats['n_miss_h']} light:{stats['n_miss_l']}"
     )
     for h in payload["holes"]:
-        print(f"  hole ({h['u']:+.3f}, {h['v']:+.3f}) r={h['r']:.3f} m [{h['source']}]")
+        if h["source"] == "detected":
+            print(
+                f"  hole ({h['u']:+.3f}, {h['v']:+.3f}) r={h['r']:.3f} m "
+                f"[detected, cue={h['cue']}, score={h['score']:.2f}, fit={h['fit']:.2f}]"
+            )
+            warn_floor = RIM_WARN_SCORE if h["cue"] == "rim" else DARK_WARN_SCORE
+            if h["score"] < warn_floor:
+                print(
+                    f"  WARNING: low-confidence hole at ({h['u']:+.3f}, {h['v']:+.3f}) "
+                    f"(cue={h['cue']}, score={h['score']:.2f} < {warn_floor:g}); confirm in --debug "
+                    f"road_holes_log.txt / road_luma_map.png, or specify --hole u,v,r (or --no-detect)"
+                )
+        else:
+            print(f"  hole ({h['u']:+.3f}, {h['v']:+.3f}) r={h['r']:.3f} m [given]")
 
 
 if __name__ == "__main__":
