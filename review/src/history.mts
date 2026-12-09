@@ -1,6 +1,6 @@
 import { isUtf8 } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { EditConflictError, editProjectFile, fileVersion } from "./filmEdit.mts";
 import { withNotesLock } from "./notes.mts";
@@ -30,6 +30,9 @@ type Snapshot = { hash: string; binary: boolean };
 const notes = "review/notes.json";
 const drafts = "review/drafts.json";
 const roots = ["src", notes, drafts];
+const maxSteps = 500;
+const stepsAfterPruning = 400;
+const hashPattern = /^[0-9a-f]{64}$/;
 export const outsideLabel = "file changed outside the window";
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const posix = (rel: string) => rel.replaceAll("\\", "/");
@@ -52,6 +55,30 @@ export function coveredPath(rel: string): boolean {
     (key.startsWith("src/") && key !== "src/generated" && !key.startsWith("src/generated/"));
 }
 
+function readJournal(path: string) {
+  const steps: HistoryStep[] = [];
+  const contents = existsSync(path) ? readFileSync(path, "utf8") : "";
+  const validHash = (v: unknown) => v === null || (typeof v === "string" && hashPattern.test(v));
+  let damaged = false;
+  for (const line of contents.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const step: HistoryStep = JSON.parse(line);
+      if (step && Number.isSafeInteger(step.id) && step.id > (steps.at(-1)?.id ?? 0) &&
+          ["window", "agent", "outside"].includes(step.who) && typeof step.at === "string" &&
+          typeof step.label === "string" && (step.requestId === null || typeof step.requestId === "string") &&
+          Array.isArray(step.files) && step.files.every(f => f && typeof f.rel === "string" && coveredPath(f.rel) &&
+            validHash(f.before) && validHash(f.after) && typeof f.binary === "boolean")) {
+        steps.push(step);
+        continue;
+      }
+    } catch { /* Keep complete steps on either side of a torn record. */ }
+    damaged = true;
+  }
+  if (damaged) console.warn("Skipped damaged review history entries in steps.jsonl. Some undo steps may be missing.");
+  return { steps, needsRewrite: damaged || (contents.length > 0 && !contents.endsWith("\n")) };
+}
+
 export class HistoryConflictError extends Error {
   override name = "HistoryConflictError";
   readonly status = 409;
@@ -70,15 +97,18 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
   const store = join(root, "review/out/history");
   const blobs = join(store, "blobs");
   const journal = join(store, "steps.jsonl");
+  const lastIdPath = join(store, "last-id");
   for (const dir of [join(root, "review"), join(root, "review/out"), store, blobs]) {
     const stat = lstatSync(dir, { throwIfNoEntry: false });
     if (stat && !stat.isDirectory()) throw new Error("Choose a project-local directory for review history.");
   }
   mkdirSync(blobs, { recursive: true });
-  let steps: HistoryStep[] = existsSync(journal)
-    ? readFileSync(journal, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line))
-    : [];
-  let serial = steps.at(-1)?.id ?? 0;
+  const loaded = readJournal(journal);
+  let steps = loaded.steps;
+  const lastId = existsSync(lastIdPath) ? Number(readFileSync(lastIdPath, "utf8")) : 0;
+  let serial = Math.max(steps.at(-1)?.id ?? 0, Number.isSafeInteger(lastId) ? lastId : 0);
+  // Migrate an existing project before an undo or repair can remove its highest id.
+  if (serial !== lastId) replaceFile(lastIdPath, String(serial));
   let reopen: ((requestId: string) => void) | undefined;
   const known = new Map<string, Snapshot>();
   const expected = new Map<string, { after: string | null }>();
@@ -137,15 +167,40 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
       else known.delete(rel);
     }
   }
-  remember(scan(roots));
-
   function save(next: HistoryStep[]) {
     replaceFile(journal, next.map(s => JSON.stringify(s) + "\n").join(""));
     steps = next;
   }
 
+  function collectBlobs() {
+    const referenced = new Set<string | null>();
+    for (const snapshot of known.values()) referenced.add(snapshot.hash);
+    for (const step of steps) {
+      for (const f of step.files) {
+        referenced.add(f.before);
+        referenced.add(f.after);
+      }
+    }
+    for (const entry of readdirSync(blobs, { withFileTypes: true })) {
+      if (entry.isFile() && hashPattern.test(entry.name) && !referenced.has(entry.name)) {
+        rmSync(join(blobs, entry.name), { force: true });
+      }
+    }
+  }
+
+  function append(step: HistoryStep) {
+    if (steps.length >= maxSteps) {
+      save([...steps.slice(1 - stepsAfterPruning), step]);
+      return true;
+    }
+    appendFileSync(journal, JSON.stringify(step) + "\n");
+    steps.push(step);
+    return false;
+  }
+
   function makeStep(files: Change[], who: HistoryStep["who"], label: string, requestId: string | null): HistoryStep {
     if (files.some(f => f.binary)) label += " (binary file changed, binary contents are not restored)";
+    replaceFile(lastIdPath, String(serial + 1));
     return { id: ++serial, at: new Date().toISOString(), who, label, requestId, files };
   }
 
@@ -167,8 +222,9 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
     }
     if (!files.length) return null;
     const step = makeStep(files, who, label, requestId);
-    save([...steps, step]);
+    const pruned = append(step);
     remember(updates);
+    if (pruned) collectBlobs();
     onChange?.();
     return structuredClone(step);
   }
@@ -198,13 +254,14 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
     if (!grouped.size) return null;
     const step = makeStep([...grouped.values()], "agent", label, requestId);
     save([...keep, step]);
+    collectBlobs();
     onChange?.();
     return structuredClone(step);
   }
 
   function blob(hash: string | null) {
     if (hash === null) return null;
-    if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error("Invalid history blob hash.");
+    if (!hashPattern.test(hash)) throw new Error("Invalid history blob hash.");
     const bytes = readFileSync(join(blobs, hash));
     if (digest(bytes) !== hash) throw new Error("History blob contents changed.");
     return bytes.toString("utf8");
@@ -224,10 +281,11 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
       withLocks(() => {
         const edits = [];
         for (const file of step.files) {
+          if (file.binary) continue;
           if (!coveredPath(file.rel) || fileVersion(root, file.rel) !== (file.after ?? "")) {
             throw new HistoryConflictError(file.rel);
           }
-          if (!file.binary) edits.push({ ...file, previous: blob(file.before) });
+          edits.push({ ...file, previous: blob(file.before) });
         }
         for (const edit of edits) {
           try {
@@ -263,9 +321,32 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
       throw err;
     }
     remember(restored);
+    collectBlobs();
     onChange?.();
     return structuredClone(step);
   }
+
+  remember(scan(roots));
+  const latestByFile = new Map<string, Change>();
+  for (const step of steps) {
+    for (const file of step.files) latestByFile.set(canonicalName(file.rel), file);
+  }
+  const offline: Change[] = [];
+  for (const [rel, file] of latestByFile) {
+    const current = known.get(rel);
+    const after = current?.hash ?? null;
+    if (file.after === after) continue;
+    // An edge may be marked binary because of its before-side only. Its
+    // after-side was text if we have its blob, including for older journals.
+    const wasBinary = file.binary && file.after !== null && !existsSync(join(blobs, file.after));
+    offline.push({ rel, before: file.after, after, binary: wasBinary || !!current?.binary });
+  }
+  if (loaded.needsRewrite || steps.length > maxSteps) save(steps.slice(-maxSteps));
+  if (offline.length) {
+    append(makeStep(offline, "outside", outsideLabel, null));
+    onChange?.();
+  }
+  collectBlobs();
 
   return {
     record, groupAsAgent, undo,

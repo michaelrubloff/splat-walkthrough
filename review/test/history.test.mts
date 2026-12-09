@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -183,4 +183,120 @@ test("undo respects the notes lock and a failed reopen can be retried", timeout,
   history.onUndoAgent(() => { assert.equal(existsSync(lock), false); });
   assert.deepEqual(history.undo(), step);
   assert.equal(readFileSync(join(dir, blocking), "utf8"), original);
+}));
+
+test("restart records offline changes together and keeps the older undo chain intact", timeout, () => project(dir => {
+  const other = "src/other.ts";
+  const deleted = "review/drafts.json";
+  writeFileSync(join(dir, deleted), "draft");
+  let history = openHistory(dir);
+  writeFileSync(join(dir, blocking), "B");
+  writeFileSync(join(dir, other), "added");
+  unlinkSync(join(dir, deleted));
+  const first = history.record([blocking, other, deleted], "window", "you: edit");
+  writeFileSync(join(dir, blocking), "C");
+  unlinkSync(join(dir, other));
+  writeFileSync(join(dir, deleted), "offline");
+  history = openHistory(dir);
+  const [drift, prior] = history.list();
+  assert.deepEqual(prior, first);
+  assert.equal(drift.who, "outside");
+  assert.equal(drift.label, outside);
+  assert.deepEqual(drift.files.map(f => [f.rel, f.before, f.after]), [
+    [blocking, hash("B"), hash("C")], [other, hash("added"), null], [deleted, null, hash("offline")],
+  ]);
+  history = openHistory(dir);
+  assert.deepEqual(history.list(), [drift, first]);
+  writeFileSync(join(dir, blocking), "D");
+  history.record([blocking], "outside", outside);
+  history.undo();
+  assert.equal(readFileSync(join(dir, blocking), "utf8"), "C");
+  assert.deepEqual(history.undo(), drift);
+  assert.equal(readFileSync(join(dir, blocking), "utf8"), "B");
+  assert.equal(readFileSync(join(dir, other), "utf8"), "added");
+  assert.equal(existsSync(join(dir, deleted)), false);
+  assert.deepEqual(history.undo(), first);
+  assert.equal(readFileSync(join(dir, blocking), "utf8"), original);
+}));
+
+test("successive mixed text and binary steps undo without checking or restoring the binary", timeout, () => project(dir => {
+  const texture = "src/tex.bin";
+  const history = openHistory(dir);
+  for (const n of [1, 2]) {
+    writeFileSync(join(dir, blocking), String(n));
+    writeFileSync(join(dir, texture), Buffer.from([0, n]));
+    history.record([blocking, texture], "window", "you: edit");
+  }
+  history.undo();
+  assert.equal(readFileSync(join(dir, blocking), "utf8"), "1");
+  history.undo();
+  assert.equal(readFileSync(join(dir, blocking), "utf8"), original);
+  assert.deepEqual(readFileSync(join(dir, texture)), Buffer.from([0, 2]));
+}));
+
+test("retention bounds the journal, appends ordinary records and collects only unreferenced blobs", timeout, () => project(dir => {
+  const store = join(dir, "review/out/history");
+  const journal = join(store, "steps.jsonl");
+  const linked = join(dir, "journal-link");
+  const stored = (value: string) => existsSync(join(store, "blobs", hash(value)));
+  writeFileSync(join(dir, "src/still.ts"), original);
+  const history = openHistory(dir);
+  const record = (text: string) => {
+    writeFileSync(join(dir, blocking), text);
+    history.record([blocking], "outside", outside);
+  };
+  record("1");
+  const prefix = readFileSync(journal);
+  linkSync(journal, linked);
+  record("2");
+  const appended = readFileSync(journal);
+  assert.ok(appended.length > prefix.length);
+  assert.deepEqual(appended.subarray(0, prefix.length), prefix);
+  assert.deepEqual(readFileSync(linked), appended, "append to the same journal file");
+  unlinkSync(linked);
+  for (let n = 3; n <= 505; n++) record(String(n));
+  const retained = history.list();
+  assert.ok(retained.length >= 200 && retained.length <= 500);
+  assert.deepEqual(readFileSync(journal, "utf8").trimEnd().split("\n").map(line => JSON.parse(line)), retained.slice().reverse());
+  assert.equal(stored("1"), false);
+  assert.equal(stored(original), true, "another file still has this baseline");
+  assert.ok(existsSync(join(store, "blobs", retained.at(-1)!.files[0].before!)));
+  history.undo();
+  assert.equal(stored("505"), false, "an undone version is unreferenced");
+  assert.equal(stored("504"), true);
+}));
+
+test("step ids survive undo and restart so a saved agent boundary still selects new writes", timeout, () => project(dir => {
+  let history = openHistory(dir);
+  writeFileSync(join(dir, blocking), "mark");
+  history.record([blocking], "window", "you: edit");
+  const takenAt = history.lastStepId();
+  history.undo();
+  history = openHistory(dir);
+  writeFileSync(join(dir, blocking), "agent");
+  const step = history.record([blocking], "outside", outside);
+  assert.ok(step && step.id > takenAt);
+  assert.equal(history.groupAsAgent(takenAt, "n1", "agent: request n1")?.files[0].after, hash("agent"));
+}));
+
+test("a damaged journal warns once, preserves valid steps and accepts new records", timeout, t => project(dir => {
+  const warnings = t.mock.method(console, "warn", () => {});
+  const journal = join(dir, "review/out/history/steps.jsonl");
+  let history = openHistory(dir);
+  writeFileSync(join(dir, blocking), "one");
+  const first = history.record([blocking], "outside", outside);
+  appendFileSync(journal, "null\ninvalid\n");
+  writeFileSync(join(dir, blocking), "two");
+  const second = history.record([blocking], "outside", outside);
+  appendFileSync(journal, '{"id":');
+  history = openHistory(dir);
+  assert.equal(warnings.mock.callCount(), 1);
+  assert.deepEqual(history.list(), [second, first]);
+  writeFileSync(join(dir, blocking), "three");
+  const third = history.record([blocking], "outside", outside);
+  history = openHistory(dir);
+  assert.equal(warnings.mock.callCount(), 1);
+  assert.deepEqual(history.list(), [third, second, first]);
+  history.undo();
+  assert.equal(readFileSync(join(dir, blocking), "utf8"), "two");
 }));
