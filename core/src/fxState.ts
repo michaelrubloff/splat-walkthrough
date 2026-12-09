@@ -20,7 +20,7 @@ import { PLACES, PORTALS, placeIndex } from "./places.ts";
 import { atPlace, type Cue, type FxCue, type FxLook } from "./room.ts";
 import { FX_NEVER, fxWindow, type FxDef, type FxItem } from "./track.ts";
 
-const RESOLVED_GFX = GFX.items.length ? resolveGfx(GFX, filmCamFromMotion(MOTION)) : GFX;
+export const RESOLVED_GFX = GFX.items.length ? resolveGfx(GFX, filmCamFromMotion(MOTION)) : GFX;
 const COMPANION_CUES = companionCues(RESOLVED_GFX);
 const CUES: FxCue[] = COMPANION_CUES.length ? [...EFFECTS, ...COMPANION_CUES] : EFFECTS;
 const LOOK: FxLook = FX_LOOK;

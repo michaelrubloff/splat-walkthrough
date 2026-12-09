@@ -10,7 +10,9 @@ import { dofRadius } from "./dof.ts";
 import { loadPlyStream } from "./plyStream.ts";
 import { pickIndexedCapture } from "./capturePick.ts";
 import { createBloom, createSkyQuad, type Sky } from "./glow.tsl.ts";
-import { createFx, type Fx, type FxModeSet } from "./fxlib.ts";
+import { createFx, spillOnCapture, type Fx, type FxModeSet } from "./fxlib.ts";
+import type { PieceLightState } from "./fitShade.ts";
+import type { V3 } from "./gfxPlan.ts";
 import { createPortalFx, portalPasses, type PortalPass } from "./portalFx.ts";
 import { portalGlowStrength } from "./portalMath.ts";
 import type { Background } from "./room.ts";
@@ -24,6 +26,8 @@ export { backendPlan, refTargetSize };
 export const ENGINE_KIND = "radix";
 export type Mode = "final" | "meter";
 export type EngineDebug = {
+  /** GPU stills only. Make this fitted label's face emissive and spill onto the surrounding scan. */
+  pieceLight?: { name: string; color: V3; radius: number; power: number };
   backend?: "webgl2";
   maxSh?: number; clear?: number; noDof?: boolean; minAlpha?: number;
   noGlow?: boolean; noFx?: boolean; sortBits?: 24 | 32;
@@ -109,6 +113,10 @@ export type Engine = {
   layers: PlaceObject[][]; film?: FilmDef; splats: SplatRenderer;
   probeTargets?: Set<THREE.CubeRenderTarget>;
   fit?: FitLayer;
+  fitKeyLight?: V3 | null;
+  fitDaylight?: number;
+  pieceLights?: PieceLightState;
+  debugPieceLight?: EngineDebug["pieceLight"];
   passA: ReturnType<typeof createSensorPass>; passB: ReturnType<typeof createIspPass>;
   dof: ReturnType<typeof makeDof>; bgSky?: Sky; skyDay?: Sky; skyQuad?: ReturnType<typeof createSkyQuad>;
   portals?: { fx: ReturnType<typeof createPortalFx>; near: SplatView; far: SplatView; drop: ReturnType<typeof makeDof>["covModifier"] };
@@ -335,6 +343,7 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     return {
       renderer, gpu, scene, refCam, rtRef, rtA, cam, clear: debug?.clear ?? bgClear, noDof: debug?.noDof ?? false,
       layers, film, splats, passA, passB, dof, skyDay, bgSky, skyQuad, portals, effects, effectsGlow, glow, fit, release,
+      debugPieceLight: debug?.pieceLight,
     };
   } catch (error) {
     release();
@@ -390,7 +399,11 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
         if (!target) throw new Error(`no capture for morph target place ${pass.blendPlace}`);
         objects = layer.concat(target).filter(o => o.visible).map(o => fx.morphObject(effect, o));
       } else {
-        objects = layer.filter(o => o.visible).map(o => portals && fs ? portals.fx.objectFor(o) : o.object);
+        const lights = fit && e.pieceLights;
+        objects = layer.filter(o => o.visible).map(o => {
+          const source = portals && fs ? portals.fx.objectFor(o) : o.object;
+          return lights && o.kind === "capture" ? spillOnCapture(source, lights) : source;
+        });
       }
       const ring = fs && portals?.fx.ring;
       if (pass.cut !== "keepThrough" && ring) objects.push(ring);

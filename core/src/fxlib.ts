@@ -8,6 +8,7 @@ import {
   fxSnowFlakeSplat, fxSnowSettleSplat, fxUnrollSplat, type FxFields,
 } from "./fx.tsl.ts";
 import type { PlaceObject } from "./phone.ts";
+import type { PieceLightState } from "./fitShade.ts";
 import { patternSplat, volumetricEye } from "./morphlab/patterns.tsl.ts";
 import { createMorphUniforms, morphMask, morphStyleColor } from "./morphlab/masks.tsl.ts";
 import { createPatternUniforms, setMorphUniforms, setPatternUniforms, type PatternUniforms } from "./morphlab/uniforms.ts";
@@ -15,6 +16,41 @@ import { fxWindow, type FxDef, type FxItem } from "./track.ts";
 
 const { If, float, mat4, uint, uniform, vec3, vec4 } = TSL;
 const v3 = (v: readonly number[]) => vec3(v[0], v[1], v[2]);
+
+/** The selected source already contains the ordered capture effects, including night. */
+export function spillOnCapture(source: AnySplatObject, state: PieceLightState): AnySplatObject {
+  const cached = state.objects.get(source);
+  if (cached) return cached;
+  const generator = source.generator;
+  const object = { ...source, generator: {
+    bind: generator.bind,
+    generateCovSplat(index: TslNode, ctx = SplatGenerator.context) {
+      // Keep native covariance intact. Only the surface normal needs the shortest principal axis.
+      const splat = generator.generateCovSplat ? undefined : generator.generateSplat!(index, ctx).toVar();
+      const out = (splat ? GpuSplats.toCov(splat) : generator.generateCovSplat!(index, ctx)).toVar();
+      const center = out.get("center");
+      const position = ctx.objectToWorld.mul(vec4(center, 1)).xyz.toVar();
+      const samples = state.slots.map(({ sphere, radiance }) => {
+        const delta = sphere.xyz.sub(position).toVar();
+        const d = delta.length().toVar();
+        return { delta, d, radius: sphere.w, radiance };
+      });
+      If(samples.map(s => s.d.lessThan(s.radius)).reduce((a, b) => a.or(b)), () => {
+        const axis = GpuSplats.normalOf(splat ?? GpuSplats.fromCov(out));
+        const facing = axis.dot(ctx.viewOrigin.sub(center)).lessThan(0).select(axis.negate(), axis);
+        const normal = ctx.objectToWorld.mul(vec4(facing, 0)).xyz.normalize().toVar();
+        for (const { delta, d, radius, radiance } of samples) {
+          const cosine = delta.dot(normal).div(d.max(1e-6)).max(0);
+          const falloff = d.div(radius.max(1e-6)).oneMinus().max(0);
+          out.get("rgb").addAssign(radiance.mul(cosine).mul(falloff.mul(falloff)));
+        }
+      });
+      return out;
+    },
+  } };
+  state.objects.set(source, object);
+  return object;
+}
 
 export const modifiersFor = (def: FxDef, place: number, fileIndex: number): FxItem[] =>
   def.items.filter(it => it.kind !== "morph" && it.place === place && (fileIndex === 0 || FX_ON_SKY.includes(it.kind)));
