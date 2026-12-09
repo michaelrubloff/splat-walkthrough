@@ -97,6 +97,8 @@ on WebGPU in Remotion or HyperFrames.
 
 ```
 src/gfxItems.ts                       the items: places in the room frame (meters), sizes, text, the second each starts
+node scripts/gfx-add.mts              add, check and render stills for Library pieces from notes (--fields, --set, --dry-run, --stills-only, --no-stills)
+tools/gfxstills.py                    render the selected graphics frames in one launch and tile tools/out/gfx/sheet.jpg
 tools/vclear.py <u> <v> ...           the ground and the underside of what is overhead at points of the room frame
 tools/routeground.py U0,V0 U1,V1      the ground under a line, for a route item (--write stores it)
 tools/placesheet.py                   measure the palette and light in src/place.json before choosing a design
