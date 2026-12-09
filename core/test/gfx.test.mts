@@ -743,6 +743,7 @@ test("buildGfx builds all four route designs, enforces fitting rules, and compil
     ],
   });
   assert.equal(e.probeTargets?.size, 3); // ribbon unfitted when fit: false; the 3 new designs are always fitted
+  assert.ok(e.paintSeat?.enabled, "fitted routes install the capture seat");
   const [ribbonObj, chevronObj, lightObj, paintObj] = gfx.objects;
 
   const meshesOf = (root: InstanceType<typeof THREE.Object3D>) => {
@@ -755,6 +756,7 @@ test("buildGfx builds all four route designs, enforces fitting rules, and compil
 
   // ribbon unfitted
   for (const m of meshesOf(ribbonObj)) {
+    assert.ok(Math.abs(m.geometry.getAttribute("position").getY(0) - 0.025) < 1e-6);
     const mats = Array.isArray(m.material) ? m.material : [m.material];
     for (const mat of mats) assert.equal(fitSurfaces.has(mat), false);
   }
@@ -786,6 +788,8 @@ test("buildGfx builds all four route designs, enforces fitting rules, and compil
   for (let i = 0; i < lensNorm.count; i++) assert.ok(lensNorm.getY(i) > 0.5, "lens normal points up");
   const paintNorm = (paintObj as InstanceType<typeof THREE.Mesh>).geometry.getAttribute("normal");
   for (let i = 0; i < paintNorm.count; i++) assert.ok(paintNorm.getY(i) > 0.5, "paintedLane normal points up");
+  const paintPos = (paintObj as InstanceType<typeof THREE.Mesh>).geometry.getAttribute("position");
+  assert.ok(Math.abs(paintPos.getY(0) - 0.002) < 1e-6, "paint sits 2 mm above the sampled floor");
 
   // Stepping across seeks does not throw
   for (const time of [0, 1.5, 5.0, 2.0, 3.5]) gfx.update(time);
@@ -799,7 +803,9 @@ test("buildGfx builds all four route designs, enforces fitting rules, and compil
     items: [sampleRoute({ name: "r-ribbon-fit" })],
   });
   assert.equal(eFit.probeTargets?.size, 1);
+  assert.ok(eFit.paintSeat?.enabled, "the fitted ribbon seats the floor");
   const fitRibbonMesh = fitRibbonGfx.objects[0] as InstanceType<typeof THREE.Mesh>;
+  assert.ok(Math.abs(fitRibbonMesh.geometry.getAttribute("position").getY(0) - 0.002) < 1e-6);
   assert.ok(!Array.isArray(fitRibbonMesh.material) && fitSurfaces.has(fitRibbonMesh.material));
   for (const language of ["WGSL", "GLSL"] as const) {
     const shader = buildShaders(language, fitRibbonMesh).fragmentShader;
@@ -863,6 +869,31 @@ test("capture seat lowers only road centers inside the measured slab and eases o
   for (const panels of [[it, other], [other, it]]) close(seatedHeightCpu(panels, 0.41, 0.22, y), y);
 });
 
+test("route seats follow h and step along the rotated lane, fading beyond each design's width", async () => {
+  const { seatedHeightCpu } = await import("../src/kinds/paintSeat.ts");
+  // A 5 m route with a 3:4 heading. The visible lane starts at s0 but h starts at from.
+  const base = sampleRoute({ from: { u: 2, v: -3 }, to: { u: 5, v: 1 }, s0: 0.5, width: 1, lane: 2,
+    h: [0, 0.2, 0.4], step: 0.5 });
+  const close = (actual: number, expected: number) => assert.ok(Math.abs(actual - expected) < 1e-8, `${actual} vs ${expected}`);
+  for (const [design, halfWidth] of [["paintedLane", 1], ["chevronLane", 0.48], ["lightPath", 0.098]] as const) {
+    const it = { ...base, design };
+    const at = (s: number, d: number, y: number) => seatedHeightCpu([it], 2 + 0.6 * s - 0.8 * d, -3 + 0.8 * s + 0.6 * d, y);
+    close(at(0.75, halfWidth, 0.4), 0.3 - 0.032);
+    close(at(0.75, halfWidth + 0.15, 0.4), (0.4 + 0.3 - 0.032) / 2);
+    close(at(0.75, halfWidth + 0.31, 0.4), 0.4);
+    close(at(0.75, 0, 0.49), 0.49);
+    close(at(0.75, 0, 0.21), 0.21);
+    close(at(0, 0, 0.1), 0.1);
+    close(at(4.9, 0, 0.5), 0.4 - 0.032);
+    close(at(5.31, 0, 0.5), 0.5);
+  }
+  const ribbon = { ...base, h: [0.4], arrowLen: 2, arrowW: 3 };
+  const at = (s: number, d: number) => seatedHeightCpu([ribbon], 2 + 0.6 * s - 0.8 * d, -3 + 0.8 * s + 0.6 * d, 0.5);
+  close(at(2, 1.1), 0.5); // outside the shaft
+  close(at(3.1, 1.1), 0.4 - 0.032); // inside the arrowhead
+  close(at(4.9, 1.1), 0.5); // outside the tapered tip
+});
+
 test("every paint vertex sits within 1 cm above the rotated measured grid and carries its light", { timeout: 10_000 }, async () => {
   const { buildPaintGeometry } = await import("../src/kinds/paint.ts");
   for (const design of ["thermoplastic", "sprayStencil", "lightStrip", "chalk"]) {
@@ -878,11 +909,12 @@ test("every paint vertex sits within 1 cm above the rotated measured grid and ca
   }
 });
 
-test("paint seat compiles measured heights and the center displacement in both Radix reader formats", { timeout: 10_000 }, async t => {
+test("one paint and route seat compiles measured heights and center displacement in both Radix reader formats", { timeout: 10_000 }, async t => {
   const { createPaintSeat } = await import("../src/kinds/paintSeat.ts");
   assert.equal(createPaintSeat([]), undefined);
   const it = samplePaint();
-  const seat = createPaintSeat([it, { ...it, at: { u: 1.2, v: -0.7 } }], [{ name: "first" }, { name: "elsewhere" }])!;
+  const seat = createPaintSeat([it, { ...it, at: { u: 1.2, v: -0.7 } }, sampleRoute({ design: "paintedLane" }),
+    sampleRoute({ design: "ribbon" })], [{ name: "first" }, { name: "elsewhere" }])!;
   t.after(() => seat.dispose());
   const { Fn, vec3, vec4, float, uint } = TSL;
   const splat = () => GpuSplats.Splat(vec3(1, 0, 2), vec3(0.1, 0.01, 0.2), vec4(0, 0, 0, 1), vec3(1), float(1), uint(0));
@@ -898,6 +930,8 @@ test("paint seat compiles measured heights and the center displacement in both R
         return vec4(s.get("center"), s.get("opacity"));
       })());
       assert.match(code, language === "WGSL" ? /textureLoad\(/ : /texelFetch\(/);
+      const textures = code.match(language === "WGSL" ? /:\s*texture_2d</g : /uniform\s+\w*\s*sampler2D\s/g);
+      assert.equal(textures?.length, 1, "all footprints share one packed height texture");
       assert.match(code, /smoothstep\(/);
       assert.doesNotMatch(code, /undefined|NaN/);
     }

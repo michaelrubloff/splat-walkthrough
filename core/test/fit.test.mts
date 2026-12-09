@@ -319,6 +319,28 @@ function frameCapture(place: number): Extract<PlaceObject, { kind: "capture" }> 
 }
 const frameLight = { at: [0, 0, 0] as [number, number, number], color: [1, 0, 0], radius: 2, power: (t: number) => t };
 
+test("a film containing only an unfitted ribbon keeps the original capture reader across seeks", limit, async t => {
+  const { buildGfx } = await import("../src/gfx.ts");
+  const { e, draw } = await frameHarness(t, true);
+  const capture = frameCapture(0);
+  e.layers = [[capture]];
+  const previous = globalThis.document;
+  Object.assign(globalThis, { document: { fonts: [
+    { family: "Gfx Head", status: "loaded" }, { family: "Gfx Body", status: "loaded" },
+  ] } });
+  t.after(() => { globalThis.document = previous; });
+  const gfx = await buildGfx(e, { items: [{ kind: "route", name: "ribbon", t0: 0, from: { u: 0, v: 0 },
+    to: { u: 3, v: 0 }, h: [0], step: 1 }], fit: false, light: { exposure: 1, wb: [1, 1, 1] }, textured: false,
+    fonts: { head: "Arial", headWeight: 800, body: "Arial", bodyWeight: 500 },
+    colors: { plate: "#111111", accent: "#999999", ink: "#ffffff", inkDim: "#cccccc" } });
+  assert.equal(e.paintSeat, undefined);
+  for (const time of [3, 0, 3]) {
+    gfx.update(time);
+    await draw(time);
+    assert.equal(e.splats.collection.objects[0].object, capture.object);
+  }
+});
+
 test("nonemissive paint selects its capture seat on every seek and bypasses it when graphics are hidden", limit, async t => {
   const { e, draw } = await frameHarness(t, true);
   const capture = frameCapture(0), sky = { ...frameCapture(0), kind: "sky" as const, file: 1 };
