@@ -196,6 +196,7 @@ class RoadSurfaceTests(unittest.TestCase):
         holes = data["holes"]
         self.assertEqual(len(holes), 1, f"expected 1 hole, got {holes}")
         h = holes[0]
+        self.assertEqual(h.get("source"), "detected")
         center_err = math.hypot(h["u"] - disk_u, h["v"] - disk_v)
         radius_err = abs(h["r"] - disk_r)
         self.assertLessEqual(center_err, 0.05, f"hole center off by {center_err:.3f} m: {h}")
@@ -364,11 +365,107 @@ class RoadSurfaceTests(unittest.TestCase):
         data = json.loads(first_bytes.decode("utf-8"))
         self.assertEqual(data["place"], "plaza")
         self.assertAlmostEqual(sample_scalar(data, "hMed", 2.0, 0.0), 0.35, delta=0.005)
-        for png in ("road_height_map.png", "road_light_map.png", "road_sun_map.png", "road_holes_map.png"):
+        for png in ("road_height_map.png", "road_luma_map.png", "road_light_map.png", "road_sun_map.png", "road_holes_map.png"):
             self.assertTrue((debug_dir / png).is_file(), f"missing debug map {png}")
+        self.assertTrue((debug_dir / "road_holes_log.txt").is_file(), "missing debug candidate log")
 
         self.run_roadsurface("0,0", "4,0", "--name", "p2", "--place", "plaza")
         self.assertEqual(first_bytes, out_path.read_bytes())
+
+    def test_realistic_cover_with_blurred_edge_texture_noise_and_nearby_stripe(self):
+        rng = np.random.default_rng(123)
+        u, v = grid_points(-1.5, 7.5, -2.5, 2.5, spacing=0.05, rng=rng, jitter=0.015)
+        y = rng.normal(0.0, 0.003, u.size)
+        op = rng.uniform(0.7, 0.95, u.size)
+
+        # Asphalt (~0.40 luma with noise) + realistic cover at (3.00, 0.35), r=0.50:
+        # ~0.75 contrast ratio, 6 cm blurred edge, embossed waffle texture, and a bright white stripe nearby.
+        disk_u, disk_v, disk_r = 3.00, 0.35, 0.50
+        luma = 0.40 + rng.normal(0.0, 0.025, u.size)
+        dist = np.hypot(u - disk_u, v - disk_v)
+        blend = 1.0 / (1.0 + np.exp((dist - disk_r) / 0.025))
+        emboss = 0.035 * np.sin(u * 38.0) * np.cos(v * 38.0)
+        luma = luma * (1.0 - 0.25 * blend) + emboss * blend
+
+        stripe = (u >= 1.4) & (u <= 2.1) & (v >= -1.5) & (v <= 1.5)
+        luma[stripe] = 0.88 + rng.normal(0.0, 0.02, int(stripe.sum()))
+        luma = np.clip(luma, 0.02, 0.98)
+        rgb = np.repeat(luma[:, None], 3, axis=1).astype(np.float32)
+
+        write_ply(self.proj / "public/scene.ply", np.column_stack([u, y, v]), rgb, opacity=op)
+        self.write_scene()
+
+        debug_dir = self.proj / "tools/out/debug_real"
+        self.run_roadsurface("0,0", "6,0", "--name", "realcover", "--debug", str(debug_dir))
+        data = json.loads((self.proj / "src/generated/paint_realcover.json").read_text(encoding="utf-8"))
+
+        holes = data["holes"]
+        self.assertEqual(len(holes), 1, f"expected 1 cover, got {holes}")
+        h = holes[0]
+        self.assertEqual(h.get("source"), "detected")
+        center_err = math.hypot(h["u"] - disk_u, h["v"] - disk_v)
+        radius_err = abs(h["r"] - disk_r)
+        self.assertLessEqual(center_err, 0.05, f"center off by {center_err:.3f} m: {h}")
+        self.assertLessEqual(radius_err, 0.05, f"radius off by {radius_err:.3f} m: {h}")
+        self.assertTrue((debug_dir / "road_luma_map.png").is_file())
+        log_txt = (debug_dir / "road_holes_log.txt").read_text(encoding="utf-8")
+        self.assertIn("ACCEPT", log_txt)
+
+    def test_plain_asphalt_beside_white_stripe_gives_no_hole(self):
+        rng = np.random.default_rng(141)
+        u, v = grid_points(-1.5, 7.5, -2.5, 2.5, spacing=0.05, rng=rng, jitter=0.015)
+        y = rng.normal(0.0, 0.002, u.size)
+        luma = 0.38 + rng.normal(0.0, 0.025, u.size)
+        # Zebra-style bright white stripes across the road, plain asphalt beside and between them.
+        for v_bar in (-1.0, 0.0, 1.0):
+            stripe = (u >= 1.2) & (u <= 2.4) & (np.abs(v - v_bar) <= 0.25)
+            luma[stripe] = 0.90 + rng.normal(0.0, 0.02, int(stripe.sum()))
+        luma = np.clip(luma, 0.02, 0.98)
+        rgb = np.repeat(luma[:, None], 3, axis=1).astype(np.float32)
+
+        write_ply(self.proj / "public/scene.ply", np.column_stack([u, y, v]), rgb, opacity=0.9)
+        self.write_scene()
+
+        self.run_roadsurface("0,0", "6,0", "--name", "plainstripe")
+        data = json.loads((self.proj / "src/generated/paint_plainstripe.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["holes"], [], f"false holes beside white stripes: {data['holes']}")
+
+    def test_given_holes_and_no_detect_flag(self):
+        rng = np.random.default_rng(167)
+        u, v = grid_points(-1.5, 7.5, -2.5, 2.5, spacing=0.06, rng=rng)
+        y = np.zeros_like(u)
+        rgb = np.tile(np.array([0.42, 0.42, 0.42], dtype=np.float32), (u.size, 1))
+        # One real dark disk at (2.5, 0.0, r=0.45).
+        rgb[np.hypot(u - 2.5, v - 0.0) <= 0.45] = np.array([0.08, 0.08, 0.08], dtype=np.float32)
+        write_ply(self.proj / "public/scene.ply", np.column_stack([u, y, v]), rgb, opacity=0.9)
+        self.write_scene()
+
+        # 1) --no-detect alone returns no holes even with the dark disk present.
+        self.run_roadsurface("0,0", "6,0", "--name", "nodet", "--no-detect")
+        d0 = json.loads((self.proj / "src/generated/paint_nodet.json").read_text(encoding="utf-8"))
+        self.assertEqual(d0["holes"], [])
+
+        # 2) --no-detect + repeatable --hole returns only the given holes marked source="given".
+        self.run_roadsurface(
+            "0,0", "6,0", "--name", "givenonly", "--no-detect",
+            "--hole", "4.2,-0.3,0.48", "--hole", "1.1,0.5,0.35",
+        )
+        d1 = json.loads((self.proj / "src/generated/paint_givenonly.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            d1["holes"],
+            [
+                {"u": 1.1, "v": 0.5, "r": 0.35, "source": "given"},
+                {"u": 4.2, "v": -0.3, "r": 0.48, "source": "given"},
+            ],
+        )
+
+        # 3) Detection enabled + one given hole elsewhere -> both given and detected holes written.
+        self.run_roadsurface("0,0", "6,0", "--name", "mixed", "--hole", "4.8,0.6,0.40")
+        d2 = json.loads((self.proj / "src/generated/paint_mixed.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(d2["holes"]), 2, d2["holes"])
+        self.assertEqual(d2["holes"][0]["source"], "detected")
+        self.assertAlmostEqual(d2["holes"][0]["u"], 2.5, delta=0.05)
+        self.assertEqual(d2["holes"][1], {"u": 4.8, "v": 0.6, "r": 0.4, "source": "given"})
 
 
 if __name__ == "__main__":

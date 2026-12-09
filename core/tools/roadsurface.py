@@ -8,6 +8,7 @@ conforming street paint, lettering and arrows onto the ground while cutting out 
 usage:
   python -I tools/roadsurface.py <u0>,<v0> <u1>,<v1> --name <item>
                                  [--pad 1.0] [--half 2.0] [--step 0.1]
+                                 [--hole u,v,r ...] [--no-detect]
                                  [--place <name|index>] [--debug <out_dir>]
 
 Options:
@@ -16,8 +17,12 @@ Options:
   --pad <m>             Padding beyond both ends along the line, meters (default 1.0).
   --half <m>            Half-width on each side across the line, meters (default 2.0).
   --step <m>            Grid spacing along and across the line, meters (default 0.1).
+  --hole u,v,r          Hand-measured hole disk in room meters (repeatable; always written with
+                        source="given", superseding any overlapping detected hole).
+  --no-detect           Disable automatic hole detection (only --hole entries, if any, are written).
   --place <name|index>  Place to measure in a multi-place film (handled by tools/scene.py).
-  --debug <out_dir>     Optional folder for diagnostic PNG maps (height, light, sun, holes).
+  --debug <out_dir>     Optional folder for diagnostic PNG maps (height, bare-ground luma, light,
+                        sun, holes) and per-candidate detection log (road_holes_log.txt).
 
 Why --step 0.1 m (10 cm) is fine enough:
   Bilinear interpolation on a regular grid is exact (0 mm error) on any flat or linearly sloping plane (any constant
@@ -56,10 +61,11 @@ Output JSON format (`src/generated/paint_<item>.json`):
                                  to ambient ground brightness, so painted graphics inherit real shadows and sun.
     sun    (number[nd * ns])     Row-major (idx = j * ns + i), dimensionless direct-sunlight mask in [0, 1] from
                                  bare-ground brightness above ambient, driving specular gloss on sunlit paint.
-    holes  ({u, v, r}[])         Detected manholes, drain grates and other dense, dark, roughly round patches in
-                                 the ground layer, sorted by distance along `along` then `across`. Each entry is a
-                                 disk in room meters: center (u, v) and radius r. Paint readers should leave no
-                                 triangles or pigment inside `(u - h.u)^2 + (v - h.v)^2 < h.r^2`.
+    holes  ({u, v, r, source}[]) Manholes, drain grates and other circular cutouts in the ground layer, sorted by
+                                 distance along `along` then `across`. Each entry is a disk in room meters: center
+                                 (u, v), radius r, and source ("detected" from splats or "given" via --hole).
+                                 Paint readers should leave no triangles or pigment inside
+                                 `(u - h.u)^2 + (v - h.v)^2 < h.r^2`.
     note   (string)              Human-readable provenance note.
 
   How a reader samples height (or sun / light) at any room point (u, v):
@@ -97,6 +103,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scene  # noqa: E402
 
 
+# ---- Surface measurement constants ----
 MIN_OPACITY = 0.35
 H_MIN, H_MAX = -1.5, 1.5
 HIST_BIN_M = 0.025
@@ -104,6 +111,47 @@ LAYER_HALF_M = 0.055
 SURFACE_TOL_M = 0.07
 HOLE_TOL_M = 0.08
 MAX_LOCAL_SLOPE = 0.35
+
+# ---- Shared bare-ground & paint-stripe exclusion constants ----
+BARE_LUMA_MIN = 0.04
+BARE_LUMA_FLOOR = 0.56
+BARE_LUMA_MULT = 1.30
+BARE_LUMA_CEIL = 0.95
+STRIPE_REL_BRIGHT = 1.65     # cell luma / local bare-ground luma for white paint stripes (sun or shade)
+STRIPE_DETAIL_MULT = 1.75    # splat luma / local bare-ground luma cap for fine-detail rim map (keeps sunlit metal)
+STRIPE_MIN_AREA_M2 = 0.12    # minimum painted patch area so tiny metal rim glints are not masked
+STRIPE_DILATE_M = 0.10       # border dilation around painted stripes to suppress antialiased halos
+PAINT_CELL_FRAC = 0.45       # cell paint opacity fraction above which a cell is treated as paint
+DETAIL_SMAX_FLOOR_M = 0.015  # lower bound on splat scale when weighting fine-detail density op/smax
+
+# ---- Hole detection constants (plausible cover radii 0.3..0.7 m) ----
+COVER_RADII_M = (0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65)
+HOLE_MIN_RADIUS_M = 0.28
+HOLE_MAX_RADIUS_M = 0.75
+HOLE_MERGE_DIST_M = 0.55
+HOLE_BORDER_CELLS = 2
+
+# Circular fine-detail rim cue (3DGS splits splats around cast-iron rims/embossing regardless of metal albedo)
+RIM_RING_SIGMA_M = 0.07
+RIM_OUT_INNER_M = 0.14
+RIM_OUT_OUTER_M = 0.42
+RIM_DET_FLOOR_FRAC = 0.20
+RIM_MIN_VALID_SECTORS = 6    # out of 8 angular sectors
+RIM_MAX_STRIPE_FRAC = 0.25
+RIM_MIN_SEC2_RATIO = 1.70    # 2nd-weakest sector ring/outer detail ratio
+RIM_MIN_MED_RATIO = 3.20     # median sector ring/outer detail ratio
+RIM_MAX_BRIGHT_RATIO = 1.35  # reject bright road markings (luma > 1.35x surrounding bare ground)
+
+# Dark-disk relative-contrast cue (no absolute luma cap; relaxed density gate for dark metal)
+DARK_MIN_OCC = 0.70          # minimum occupied cell fraction inside disk (rejects sparse empty shadow gaps)
+DARK_MIN_OP_RATIO = 0.15     # relaxed interior opacity density vs grid median
+DARK_PROPOSAL_CONTRAST = 0.16
+DARK_MIN_VALID_RAYS = 12     # out of 16 point-probe outer rays
+DARK_RAY_MIN_CONTRAST = 0.08
+DARK_RAY_SEC2_CONTRAST = 0.12
+DARK_RAY_MED_CONTRAST = 0.16
+DARK_EDGE_POS_FRAC = 0.78    # fraction of 36 circumference points with positive outward luma gradient
+DARK_EDGE_MIN_GRAD = 0.05
 
 
 def _parse_uv(token, label):
@@ -119,6 +167,29 @@ def _parse_uv(token, label):
     return u, v
 
 
+def _parse_hole(token):
+    parts = token.split(",")
+    if len(parts) != 3:
+        sys.exit(f"roadsurface: --hole expects u,v,r (got {token!r})")
+    try:
+        u, v, r = float(parts[0]), float(parts[1]), float(parts[2])
+    except ValueError:
+        sys.exit(f"roadsurface: invalid --hole value {token!r}")
+    if not (math.isfinite(u) and math.isfinite(v) and math.isfinite(r)) or r <= 0.0:
+        sys.exit(f"roadsurface: --hole requires finite u,v and r > 0 (got {token!r})")
+    return (u, v, r)
+
+
+def _parse_float(val, opt):
+    try:
+        x = float(val)
+    except ValueError:
+        sys.exit(f"roadsurface: {opt} must be a number (got {val!r})")
+    if not math.isfinite(x):
+        sys.exit(f"roadsurface: {opt} must be finite (got {val!r})")
+    return x
+
+
 def parse_args(argv):
     """Parse CLI arguments without tripping on negative coordinate tokens like '-2.5,3.0'."""
     name = None
@@ -126,6 +197,8 @@ def parse_args(argv):
     half = 2.0
     step = 0.1
     debug_dir = None
+    no_detect = False
+    given_holes = []
     pos = []
 
     i = 0
@@ -134,6 +207,10 @@ def parse_args(argv):
         if tok in ("-h", "--help"):
             print(__doc__.rstrip())
             sys.exit(0)
+        if tok == "--no-detect":
+            no_detect = True
+            i += 1
+            continue
         if tok.startswith("--"):
             if "=" in tok:
                 opt, val = tok.split("=", 1)
@@ -152,6 +229,8 @@ def parse_args(argv):
                 half = _parse_float(val, opt)
             elif opt == "--step":
                 step = _parse_float(val, opt)
+            elif opt == "--hole":
+                given_holes.append(_parse_hole(val))
             elif opt == "--debug":
                 debug_dir = val
             else:
@@ -187,18 +266,10 @@ def parse_args(argv):
         "pad": pad,
         "half": half,
         "step": step,
+        "no_detect": no_detect,
+        "given_holes": given_holes,
         "debug_dir": debug_dir,
     }
-
-
-def _parse_float(val, opt):
-    try:
-        x = float(val)
-    except ValueError:
-        sys.exit(f"roadsurface: {opt} must be a number (got {val!r})")
-    if not math.isfinite(x):
-        sys.exit(f"roadsurface: {opt} must be finite (got {val!r})")
-    return x
 
 
 def wpercentile(vals, weights, q):
@@ -262,7 +333,6 @@ def local_plane_detrend(ds, dd, hh, op):
     s_ss = float(np.dot(op, xs * xs) / wsum)
     s_dd = float(np.dot(op, xd * xd) / wsum)
     s_sd = float(np.dot(op, xs * xd) / wsum)
-    # Require real 2D spread so collinear or clustered splats fall back to a flat patch.
     tr = s_ss + s_dd
     det = s_ss * s_dd - s_sd * s_sd
     disc = max(0.0, tr * tr - 4.0 * det)
@@ -281,141 +351,567 @@ def local_plane_detrend(ds, dd, hh, op):
     return hh - (a * ds + b * dd)
 
 
-def detect_holes(tree, S, D, H, LUMA, OP, h_med_f, grid_s, grid_d, origin, along, across, step):
-    """Find manholes and grates as dense, dark, roughly round patches in the ground layer."""
+def build_bare_ground(tree, S, D, H, COL, LUMA, OP, SMAX, h_med_f, s_coords, d_coords, step):
+    """Build the shared bare-ground model used by both light/sun estimation and hole detection.
+
+    Excludes bright road paint/stripes consistently:
+      1. Uniform-area cell luma determines the bare-ground ceiling `hi_luma` without dense stripes skewing it.
+      2. Bare-ground RGB (`asph_f`) is measured via 45th-percentile bare-ground splats (lu < hi_luma, lu > 0.04)
+         and smoothed at 0.40 m (matching the Queensboro Plaza light model).
+      3. Large painted stripes are identified relative to the local bare-ground background (`cell_luma >= 1.45 * bg`)
+         so both sunlit and shaded white stripes are masked without any absolute exposure assumption.
+    """
     nd, ns = h_med_f.shape
-    r_hole = max(0.10, 1.15 * step)
-    pts = np.column_stack([grid_s.ravel(), grid_d.ravel()])
-    nbrs = tree.query_ball_point(pts, r_hole)
+    cell_area = step * step
 
-    cell_luma = np.full(nd * ns, np.nan, dtype=np.float64)
-    cell_w = np.zeros(nd * ns, dtype=np.float64)
-    cell_n = np.zeros(nd * ns, dtype=np.int32)
-    h_flat = h_med_f.ravel()
+    # 1. Uniform-area ground-layer binning on the (nd, ns) grid.
+    in_g = (
+        (S >= -0.5 * step) & (S <= (ns - 0.5) * step)
+        & (D >= -0.5 * step) & (D <= (nd - 0.5) * step)
+    )
+    si = np.clip(np.round(S[in_g] / step).astype(int), 0, ns - 1)
+    di = np.clip(np.round(D[in_g] / step).astype(int), 0, nd - 1)
+    hh = H[in_g]
+    lu = LUMA[in_g]
+    op = OP[in_g]
+    sm = SMAX[in_g]
+    surf = np.abs(hh - h_med_f[di, si]) < HOLE_TOL_M
 
-    for k, idx in enumerate(nbrs):
-        if len(idx) < 3:
+    op_all = np.zeros((nd, ns), dtype=np.float64)
+    cnt_all = np.zeros((nd, ns), dtype=np.int32)
+    lu_all_sum = np.zeros((nd, ns), dtype=np.float64)
+    np.add.at(op_all, (di[surf], si[surf]), op[surf])
+    np.add.at(cnt_all, (di[surf], si[surf]), 1)
+    np.add.at(lu_all_sum, (di[surf], si[surf]), lu[surf] * op[surf])
+    has_all = op_all > 0.1
+    cell_lu_all = np.where(has_all, lu_all_sum / np.maximum(op_all, 1e-6), np.nan)
+
+    if has_all.any():
+        med_cell_lu = float(np.nanmedian(cell_lu_all))
+    else:
+        med_cell_lu = float(np.median(LUMA))
+    hi_luma = min(BARE_LUMA_CEIL, max(BARE_LUMA_FLOOR, med_cell_lu * BARE_LUMA_MULT))
+
+    # 2. Bare-ground RGB field (shared light model: 0.45 m neighborhood, ~0.20 m subgrid, 0.40 m Gaussian).
+    r_l = max(0.45, 2.0 * step)
+    stride_l = max(1, int(round(0.20 / step))) if step < 0.15 else 1
+    l_js = np.unique(np.append(np.arange(0, nd, stride_l), nd - 1))
+    l_is = np.unique(np.append(np.arange(0, ns, stride_l), ns - 1))
+    l_grid_s, l_grid_d = np.meshgrid(s_coords[l_is], d_coords[l_js])
+    l_pts = np.column_stack([l_grid_s.ravel(), l_grid_d.ravel()])
+    l_h = h_med_f[np.ix_(l_js, l_is)].ravel()
+    nbrs_l = tree.query_ball_point(l_pts, r_l)
+
+    asph_sub = np.full((len(l_js) * len(l_is), 3), np.nan, dtype=np.float64)
+    for k, idx in enumerate(nbrs_l):
+        if len(idx) < 6:
             continue
         ia = np.asarray(idx, dtype=np.intp)
-        surf = np.abs(H[ia] - h_flat[k]) < HOLE_TOL_M
-        cnt = int(surf.sum())
-        if cnt < 3:
+        if len(ia) > 512:
+            ia = ia[:: len(ia) // 512]
+        hh_k = H[ia]
+        lu_k = LUMA[ia]
+        bare_k = (np.abs(hh_k - l_h[k]) < SURFACE_TOL_M) & (lu_k < hi_luma) & (lu_k > BARE_LUMA_MIN)
+        if int(bare_k.sum()) < 6:
+            bare_k = np.abs(hh_k - l_h[k]) < SURFACE_TOL_M
+        if int(bare_k.sum()) < 4:
             continue
-        ia = ia[surf]
-        op = OP[ia]
-        cell_n[k] = cnt
-        cell_w[k] = float(op.sum())
-        cell_luma[k] = wpercentile(LUMA[ia], op, 0.50)
+        ia_s = ia[bare_k]
+        if len(ia_s) > 256:
+            ia_s = ia_s[:: len(ia_s) // 256]
+        op_s = OP[ia_s]
+        cc_s = COL[ia_s]
+        for ch in range(3):
+            asph_sub[k, ch] = wpercentile(cc_s[:, ch], op_s, 0.45)
 
-    cell_luma = cell_luma.reshape(nd, ns)
-    cell_w = cell_w.reshape(nd, ns)
-    cell_n = cell_n.reshape(nd, ns)
-    valid = ~np.isnan(cell_luma)
-    if not valid.any():
-        return [], np.zeros((nd, ns), dtype=bool)
+    asph_sub = asph_sub.reshape(len(l_js), len(l_is), 3)
+    n_miss_l = int(np.isnan(asph_sub[:, :, 0]).sum())
 
-    med_w = float(np.median(cell_w[valid]))
-    dense = valid & (cell_n >= 3) & (cell_w >= 0.25 * med_w)
+    if np.isnan(asph_sub[:, :, 0]).all():
+        asph_f = None
+        bg_luma = np.full((nd, ns), max(med_cell_lu, 0.1), dtype=np.float64)
+    else:
+        sub_filled = np.stack([fill_nan_2d(asph_sub[:, :, c]) for c in range(3)], axis=-1)
+        if stride_l > 1:
+            sub_j = np.interp(np.arange(nd, dtype=np.float64), l_js.astype(np.float64), np.arange(len(l_js), dtype=np.float64))
+            sub_i = np.interp(np.arange(ns, dtype=np.float64), l_is.astype(np.float64), np.arange(len(l_is), dtype=np.float64))
+            jj, ii = np.meshgrid(sub_j, sub_i, indexing="ij")
+            asph_full = np.stack(
+                [ndimage.map_coordinates(sub_filled[:, :, c], [jj, ii], order=1, mode="nearest") for c in range(3)],
+                axis=-1,
+            )
+        else:
+            asph_full = sub_filled
+        sigma_l = max(0.8, 0.40 / step)
+        asph_f = np.stack(
+            [ndimage.gaussian_filter(asph_full[:, :, c], sigma=sigma_l, mode="nearest") for c in range(3)],
+            axis=-1,
+        )
+        bg_luma = 0.2126 * asph_f[:, :, 0] + 0.7152 * asph_f[:, :, 1] + 0.0722 * asph_f[:, :, 2]
 
-    # Local ground brightness from a wide normalized Gaussian so a manhole (< 1 m) barely depresses it.
-    sigma_bg = 1.2 / step
-    bg_num = ndimage.gaussian_filter(np.where(valid, cell_luma, 0.0), sigma=sigma_bg, mode="nearest")
-    bg_den = ndimage.gaussian_filter(valid.astype(np.float64), sigma=sigma_bg, mode="nearest")
-    local_bg = bg_num / np.maximum(bg_den, 1e-6)
+    bg_luma_wide = ndimage.gaussian_filter(bg_luma, sigma=max(1.0, 1.2 / step), mode="nearest")
 
-    dark_dense = dense & (cell_luma < local_bg * 0.65) & ((local_bg - cell_luma) > 0.06) & (cell_luma < 0.35)
-    dark_filled = ndimage.binary_fill_holes(dark_dense)
+    # 3. Relative paint-stripe mask (flags both sunlit and shaded painted markings, ignores small metal glints).
+    is_paint = surf & (lu >= hi_luma)
+    non_paint = surf & (lu < hi_luma)
+    non_stripe = surf & (lu < np.minimum(BARE_LUMA_CEIL, bg_luma_wide[di, si] * STRIPE_DETAIL_MULT))
 
-    labeled, n_comp = ndimage.label(dark_filled)
-    r_min = max(0.15, 1.5 * step)
-    r_max = 1.25
+    paint_op = np.zeros((nd, ns), dtype=np.float64)
+    bare_op = np.zeros((nd, ns), dtype=np.float64)
+    bare_lu_sum = np.zeros((nd, ns), dtype=np.float64)
+    detail_map = np.zeros((nd, ns), dtype=np.float64)
 
-    holes = []
-    hole_mask = np.zeros((nd, ns), dtype=bool)
+    np.add.at(paint_op, (di[is_paint], si[is_paint]), op[is_paint])
+    np.add.at(bare_op, (di[non_paint], si[non_paint]), op[non_paint])
+    np.add.at(bare_lu_sum, (di[non_paint], si[non_paint]), lu[non_paint] * op[non_paint])
+    np.add.at(detail_map, (di[non_stripe], si[non_stripe]), op[non_stripe] / np.maximum(sm[non_stripe], DETAIL_SMAX_FLOOR_M))
+
+    paint_frac = paint_op / np.maximum(op_all, 1e-6)
+    op_dens = op_all / cell_area
+    detail_map /= cell_area
+
+    raw_stripe = has_all & (cell_lu_all >= bg_luma_wide * STRIPE_REL_BRIGHT)
+    lbl_s, n_s = ndimage.label(raw_stripe)
+    min_stripe_cells = max(4, int(round(STRIPE_MIN_AREA_M2 / cell_area)))
+    big_stripe = np.zeros((nd, ns), dtype=bool)
+    for cid in range(1, n_s + 1):
+        comp = lbl_s == cid
+        if int(comp.sum()) >= min_stripe_cells:
+            big_stripe |= comp
+    dil_iters = max(1, int(round(STRIPE_DILATE_M / step)))
+    stripe_zone = ndimage.binary_dilation(big_stripe, iterations=dil_iters) if big_stripe.any() else big_stripe
+
+    # Bare-ground luma field (excluding bright stripes and their dilated borders, smoothed at 6 cm).
+    valid_l = (bare_op > 0.1) & (paint_frac < PAINT_CELL_FRAC) & (~stripe_zone)
+    if valid_l.any():
+        luma_raw = np.where(valid_l, bare_lu_sum / np.maximum(bare_op, 1e-6), np.nan)
+        luma_fill = fill_nan_2d(luma_raw)
+        luma_bare = ndimage.gaussian_filter(luma_fill, sigma=max(0.6, 0.06 / step), mode="nearest")
+    else:
+        luma_bare = bg_luma.copy()
+
+    return {
+        "hi_luma": hi_luma,
+        "asph_f": asph_f,
+        "bg_luma": bg_luma,
+        "bg_luma_wide": bg_luma_wide,
+        "n_miss_l": n_miss_l,
+        "cell_lu_all": cell_lu_all,
+        "has_all": has_all,
+        "cnt_all": cnt_all,
+        "op_dens": op_dens,
+        "paint_frac": paint_frac,
+        "stripe_zone": stripe_zone,
+        "valid_l": valid_l,
+        "luma_bare": luma_bare,
+        "detail_map": detail_map,
+    }
+
+
+def compute_light_sun(bare, hole_mask):
+    """Build normalized RGB illumination multiplier (`light`) and direct-sunlight mask (`sun`) from bare ground."""
+    asph_f = bare["asph_f"]
+    nd, ns = bare["bg_luma"].shape
+    if asph_f is None:
+        light = np.tile(np.array([0.92, 0.94, 0.98], dtype=np.float64), (nd, ns, 1))
+        sun = np.zeros((nd, ns), dtype=np.float64)
+        return light, sun, np.array([0.5, 0.5, 0.5], dtype=np.float64), 0.5
+
+    asph_luma = bare["bg_luma"]
+    ref_mask = ~hole_mask if int((~hole_mask).sum()) >= max(4, int(0.2 * nd * ns)) else np.ones((nd, ns), dtype=bool)
+    ref_luma = float(np.percentile(asph_luma[ref_mask], 45))
+    ref_rgb = np.array([float(np.percentile(asph_f[:, :, c][ref_mask], 45)) for c in range(3)])
+    ratio = np.clip(asph_f / np.maximum(ref_rgb[None, None, :], 0.05), 0.35, 2.2)
+    light = np.clip(np.power(ratio, 0.52) * np.array([0.92, 0.94, 0.98])[None, None, :], 0.52, 1.18)
+    sun = np.clip((asph_luma - ref_luma * 1.05) / max(0.08, ref_luma * 0.75), 0.0, 1.0)
+    return light, sun, ref_rgb, ref_luma
+
+
+def detect_holes(bare, origin, along, across, step):
+    """Detect manholes and grates using two complementary circular matched filters + edge fitting.
+
+    1. Fine-detail rim matched filter: 3DGS splits splats around cast-iron rims and embossed lids, producing
+       a closed 360-degree ring of small dense splats (op / smax) regardless of metal albedo.
+    2. Dark-disk relative-contrast filter: detects darker covers/grates relative to surrounding bare ground
+       with no absolute luma cap, verified by 16 outer point-probe rays and edge circularity to reject
+       shadow bars, shadow gradients and painted stripe gaps.
+    Returns (holes, log_lines).
+    """
+    luma_bare = bare["luma_bare"]
+    valid_l = bare["valid_l"]
+    stripe_zone = bare["stripe_zone"]
+    detail_map = bare["detail_map"]
+    op_dens = bare["op_dens"]
+    paint_frac = bare["paint_frac"]
+    cnt_all = bare["cnt_all"]
+    cell_lu_all = bare["cell_lu_all"]
+    has_all = bare["has_all"]
+
+    nd, ns = luma_bare.shape
+    ou, ov = origin
+    au, av = along
+    cu, cv = across
+    log = [f"hi_luma={bare['hi_luma']:.3f}, grid={ns}x{nd}, step={step:g} m"]
+
+    if not valid_l.any():
+        log.append("no valid bare-ground cells for hole detection")
+        return [], log
+
+    valid_det = ~stripe_zone
+    detail_valid_f = valid_det.astype(np.float64)
+    detail_masked = np.where(valid_det, detail_map, 0.0)
+    detail_s = ndimage.gaussian_filter(detail_masked, sigma=max(0.45, 0.045 / step), mode="nearest")
+
+    valid_l_f = valid_l.astype(np.float64)
+    inb_ones = np.ones((nd, ns), dtype=np.float64)
+    pos_op = op_dens[op_dens > 0]
+    med_op = float(np.median(pos_op)) if len(pos_op) > 0 else 1.0
+    pos_det = detail_map[valid_det & (detail_map > 0)]
+    med_det = float(np.median(pos_det)) if len(pos_det) > 0 else 1.0
+    det_floor = max(1.0, RIM_DET_FLOOR_FRAC * med_det)
+
+    best_rim = np.zeros((nd, ns), dtype=np.float64)
+    best_rim_r = np.zeros((nd, ns), dtype=np.float64)
+    best_dark = np.zeros((nd, ns), dtype=np.float64)
+    best_dark_r = np.zeros((nd, ns), dtype=np.float64)
+
+    for r in COVER_RADII_M:
+        rad_k = int(math.ceil((r + RIM_OUT_OUTER_M + 0.05) / step))
+        ky, kx = np.mgrid[-rad_k:rad_k + 1, -rad_k:rad_k + 1] * step
+        kr = np.hypot(kx, ky)
+        ang = np.arctan2(ky, kx)
+
+        ring_m = np.exp(-0.5 * ((kr - r) / RIM_RING_SIGMA_M) ** 2)
+        out_m = ((kr >= r + RIM_OUT_INNER_M) & (kr <= r + RIM_OUT_OUTER_M)).astype(np.float64)
+        in_m = (kr <= r * 0.85).astype(np.float64)
+
+        # --- Cue B: 8-sector circular fine-detail rim ---
+        sec_r_det = []
+        sec_o_det = []
+        sec_ok = []
+        for k_sec in range(8):
+            a0 = -math.pi + k_sec * (math.pi / 4.0)
+            a1 = a0 + math.pi / 4.0
+            am = (ang >= a0) & (ang < a1)
+            sw = ring_m * am
+            ow = out_m * am
+            sw /= sw.sum()
+            ow /= ow.sum()
+
+            r_v = ndimage.convolve(detail_valid_f, sw, mode="constant", cval=0.0)
+            o_v = ndimage.convolve(detail_valid_f, ow, mode="constant", cval=0.0)
+            r_inb = ndimage.convolve(inb_ones, sw, mode="constant", cval=0.0)
+            o_inb = ndimage.convolve(inb_ones, ow, mode="constant", cval=0.0)
+            r_d = ndimage.convolve(detail_masked, sw, mode="constant", cval=0.0) / np.maximum(r_v, 1e-6)
+            o_d = ndimage.convolve(detail_masked, ow, mode="constant", cval=0.0) / np.maximum(o_v, 1e-6)
+            sec_r_det.append(r_d)
+            sec_o_det.append(o_d)
+            sec_ok.append((r_inb > 0.5) & (o_inb > 0.35) & (r_v > 0.35) & (o_v > 0.30))
+
+        sec_r_det = np.stack(sec_r_det, axis=0)
+        sec_o_det = np.stack(sec_o_det, axis=0)
+        sec_ok = np.stack(sec_ok, axis=0)
+        n_ok_rim = sec_ok.sum(axis=0)
+        raw_ratio = sec_r_det / np.maximum(sec_o_det, det_floor)
+        dr_sort = np.sort(np.where(sec_ok, raw_ratio, np.inf), axis=0)
+        rim_2nd = dr_sort[1]
+        mid_idx = np.clip((n_ok_rim - 1) // 2, 0, 7)
+        rim_med = np.take_along_axis(dr_sort, mid_idx[None, :, :], axis=0)[0]
+
+        rw_all = ring_m / ring_m.sum()
+        ring_sz = ndimage.convolve(stripe_zone.astype(np.float64), rw_all, mode="nearest")
+        rim_ok = (
+            (n_ok_rim >= RIM_MIN_VALID_SECTORS)
+            & (ring_sz < RIM_MAX_STRIPE_FRAC)
+            & (rim_2nd >= RIM_MIN_SEC2_RATIO)
+            & (rim_med >= RIM_MIN_MED_RATIO)
+        )
+        rim_sc = np.where(rim_ok, rim_2nd * 0.4 + rim_med * 0.6, 0.0)
+        better = rim_sc > best_rim
+        best_rim = np.where(better, rim_sc, best_rim)
+        best_rim_r = np.where(better, r, best_rim_r)
+
+        # --- Cue A: coarse dark-disk proposal (relative bare-ground contrast, no absolute luma cap) ---
+        iw = in_m / in_m.sum()
+        ow_all = out_m / out_m.sum()
+        in_v = ndimage.convolve(valid_l_f, iw, mode="constant", cval=0.0)
+        out_v = ndimage.convolve(valid_l_f, ow_all, mode="constant", cval=0.0)
+        in_l = ndimage.convolve(np.where(valid_l, luma_bare, 0.0), iw, mode="constant", cval=0.0) / np.maximum(in_v, 1e-6)
+        out_l = ndimage.convolve(np.where(valid_l, luma_bare, 0.0), ow_all, mode="constant", cval=0.0) / np.maximum(out_v, 1e-6)
+        in_op = ndimage.convolve(op_dens, iw, mode="constant", cval=0.0)
+        in_pf = ndimage.convolve(paint_frac, iw, mode="constant", cval=0.0)
+
+        rel_c = (out_l - in_l) / np.maximum(out_l, 0.05)
+        dark_ok = (
+            (in_v >= 0.65)
+            & (out_v > 0.40)
+            & (in_op >= DARK_MIN_OP_RATIO * med_op)
+            & (in_pf < 0.30)
+            & (rel_c >= DARK_PROPOSAL_CONTRAST)
+        )
+        dark_sc = np.where(dark_ok, rel_c, 0.0)
+        better_d = dark_sc > best_dark
+        best_dark = np.where(better_d, dark_sc, best_dark)
+        best_dark_r = np.where(better_d, r, best_dark_r)
+
+    g_lum_d, g_lum_s = np.gradient(luma_bare, step)
+    thetas36 = np.linspace(0.0, 2.0 * math.pi, 36, endpoint=False)
+    cos36, sin36 = np.cos(thetas36), np.sin(thetas36)
+    thetas16 = np.linspace(0.0, 2.0 * math.pi, 16, endpoint=False)
+    cos16, sin16 = np.cos(thetas16), np.sin(thetas16)
+    ys_g, xs_g = np.mgrid[0:nd, 0:ns]
+
+    def fit_rim(s0, d0, r0):
+        def ring_obj(sc, dc, rr):
+            xs = (sc + rr * cos36) / step
+            yd = (dc + rr * sin36) / step
+            if xs.min() < 0 or xs.max() > ns - 1 or yd.min() < 0 or yd.max() > nd - 1:
+                return -1e9
+            v_ring = ndimage.map_coordinates(detail_s, [yd, xs], order=1, mode="nearest")
+            xo = (sc + (rr + 0.25) * cos36) / step
+            yo = (dc + (rr + 0.25) * sin36) / step
+            inb_o = (xo >= 0) & (xo <= ns - 1) & (yo >= 0) & (yo <= nd - 1)
+            if int(inb_o.sum()) < 24:
+                return -1e9
+            v_out = ndimage.map_coordinates(detail_s, [yo[inb_o], xo[inb_o]], order=1, mode="nearest")
+            diff = np.log(np.maximum(v_ring[inb_o], det_floor)) - np.log(np.maximum(v_out, det_floor))
+            dsort = np.sort(diff)
+            lo = max(1, int(0.15 * len(dsort)))
+            hi = max(lo + 1, int(0.85 * len(dsort)))
+            return float(np.mean(dsort[lo:hi]))
+
+        best = (-1e9, s0, d0, r0)
+        for dso in np.arange(-0.20, 0.201, 0.05):
+            for ddo in np.arange(-0.20, 0.201, 0.05):
+                for rr in np.arange(HOLE_MIN_RADIUS_M, 0.641, 0.04):
+                    val = ring_obj(s0 + dso, d0 + ddo, rr)
+                    if val > best[0]:
+                        best = (val, s0 + dso, d0 + ddo, rr)
+        _, bs, bd, br = best
+        for dso in np.arange(-0.04, 0.041, 0.01):
+            for ddo in np.arange(-0.04, 0.041, 0.01):
+                for rr in np.arange(max(0.26, br - 0.05), min(0.70, br + 0.05) + 1e-6, 0.01):
+                    val = ring_obj(bs + dso, bd + ddo, rr)
+                    if val > best[0]:
+                        best = (val, bs + dso, bd + ddo, rr)
+        _, sc, dc, r_pk = best
+
+        # Fit outer cover radius from the half-maximum drop of the radial detail profile.
+        rs_prof = np.arange(0.15, 0.90, 0.02)
+        prof = []
+        for rr in rs_prof:
+            xs = (sc + rr * cos36) / step
+            yd = (dc + rr * sin36) / step
+            inb = (xs >= 0) & (xs <= ns - 1) & (yd >= 0) & (yd <= nd - 1)
+            if int(inb.sum()) < 18:
+                prof.append(np.nan)
+            else:
+                prof.append(float(np.median(ndimage.map_coordinates(detail_s, [yd[inb], xs[inb]], order=1, mode="nearest"))))
+        prof = np.array(prof, dtype=np.float64)
+        pk_mask = (rs_prof >= 0.24) & (rs_prof <= 0.62) & (~np.isnan(prof))
+        if not pk_mask.any():
+            return sc, dc, r_pk, best[0]
+        pk_idx = int(np.where(pk_mask)[0][np.argmax(prof[pk_mask])])
+        r_peak = float(rs_prof[pk_idx])
+        v_peak = float(prof[pk_idx])
+        out_mask = (rs_prof >= r_peak + 0.22) & (rs_prof <= r_peak + 0.50) & (~np.isnan(prof))
+        v_out = float(np.nanmedian(prof[out_mask])) if out_mask.any() else 0.0
+        half_v = 0.5 * (v_peak + v_out)
+        r_edge = r_peak
+        for m in range(pk_idx, len(rs_prof) - 1):
+            if math.isnan(prof[m]) or math.isnan(prof[m + 1]):
+                break
+            if prof[m] >= half_v and prof[m + 1] <= half_v:
+                denom = max(prof[m] - prof[m + 1], 1e-9)
+                t = (prof[m] - half_v) / denom
+                r_edge = float(rs_prof[m] + t * (rs_prof[m + 1] - rs_prof[m]))
+                break
+        return sc, dc, r_edge, best[0]
+
+    def fit_dark_and_verify(s0, d0, r0):
+        def grad_obj(sc, dc, rr):
+            xs = (sc + rr * cos36) / step
+            yd = (dc + rr * sin36) / step
+            inb = (xs >= 0) & (xs <= ns - 1) & (yd >= 0) & (yd <= nd - 1)
+            if int(inb.sum()) < 24:
+                return -1e9
+            gs = ndimage.map_coordinates(g_lum_s, [yd[inb], xs[inb]], order=1, mode="nearest")
+            gd = ndimage.map_coordinates(g_lum_d, [yd[inb], xs[inb]], order=1, mode="nearest")
+            return float(np.mean(gs * cos36[inb] + gd * sin36[inb]))
+
+        best = (-1e9, s0, d0, r0)
+        for dso in np.arange(-0.16, 0.161, 0.04):
+            for ddo in np.arange(-0.16, 0.161, 0.04):
+                for rr in np.arange(max(0.26, r0 - 0.12), min(0.74, r0 + 0.18) + 1e-6, 0.02):
+                    val = grad_obj(s0 + dso, d0 + ddo, rr)
+                    if val > best[0]:
+                        best = (val, s0 + dso, d0 + ddo, rr)
+        _, bs, bd, br = best
+        for dso in np.arange(-0.04, 0.041, 0.01):
+            for ddo in np.arange(-0.04, 0.041, 0.01):
+                for rr in np.arange(max(0.24, br - 0.04), min(0.76, br + 0.04) + 1e-6, 0.01):
+                    val = grad_obj(bs + dso, bd + ddo, rr)
+                    if val > best[0]:
+                        best = (val, bs + dso, bd + ddo, rr)
+        _, sc, dc, rr = best
+
+        if not (HOLE_MIN_RADIUS_M <= rr <= HOLE_MAX_RADIUS_M):
+            return None, f"radius {rr:.2f} m outside [{HOLE_MIN_RADIUS_M:.2f}, {HOLE_MAX_RADIUS_M:.2f}]"
+
+        dist_g = np.hypot(xs_g * step - sc, ys_g * step - dc)
+        in_disk = dist_g <= rr
+        occ = float((cnt_all[in_disk] > 0).mean()) if in_disk.any() else 0.0
+        if occ < DARK_MIN_OCC:
+            return None, f"sparse interior (occupancy {occ:.2f} < {DARK_MIN_OCC:.2f})"
+
+        in_mask = (dist_g <= 0.65 * rr) & valid_l
+        if int(in_mask.sum()) < 4:
+            return None, "too few valid interior bare-ground cells"
+        in_lum = float(np.median(luma_bare[in_mask]))
+
+        ray_contrasts = []
+        for k_ray in range(16):
+            vals = []
+            for r_probe in (rr + 0.20, rr + 0.34):
+                xp = (sc + r_probe * cos16[k_ray]) / step
+                yp = (dc + r_probe * sin16[k_ray]) / step
+                ix, iy = int(round(xp)), int(round(yp))
+                if 0 <= ix < ns and 0 <= iy < nd and valid_l[iy, ix]:
+                    vals.append(float(ndimage.map_coordinates(luma_bare, [[yp], [xp]], order=1, mode="nearest")[0]))
+            if vals:
+                ol = float(np.mean(vals))
+                ray_contrasts.append((ol - in_lum) / max(ol, 0.05))
+
+        if len(ray_contrasts) < DARK_MIN_VALID_RAYS:
+            return None, f"only {len(ray_contrasts)}/16 valid outer bare-ground rays"
+        rc_sort = sorted(ray_contrasts)
+        rc_med = float(np.median(rc_sort))
+        if rc_sort[0] < DARK_RAY_MIN_CONTRAST or rc_sort[1] < DARK_RAY_SEC2_CONTRAST or rc_med < DARK_RAY_MED_CONTRAST:
+            return None, f"open side/shadow bar (ray min={rc_sort[0]:.2f}, 2nd={rc_sort[1]:.2f}, med={rc_med:.2f})"
+
+        xs = (sc + rr * cos36) / step
+        yd = (dc + rr * sin36) / step
+        inb = (xs >= 0) & (xs <= ns - 1) & (yd >= 0) & (yd <= nd - 1)
+        gs = ndimage.map_coordinates(g_lum_s, [yd[inb], xs[inb]], order=1, mode="nearest")
+        gd = ndimage.map_coordinates(g_lum_d, [yd[inb], xs[inb]], order=1, mode="nearest")
+        edge = gs * cos36[inb] + gd * sin36[inb]
+        pos_frac = float((edge > DARK_EDGE_MIN_GRAD).mean())
+        if pos_frac < DARK_EDGE_POS_FRAC:
+            return None, f"weak circular edge ({pos_frac * 100:.0f}% positive)"
+
+        return (sc, dc, rr, best[0]), f"occ={occ:.2f}, ray min={rc_sort[0]:.2f}, med={rc_med:.2f}, edge={pos_frac * 100:.0f}%"
+
+    core = np.zeros((nd, ns), dtype=bool)
+    if nd > 2 * HOLE_BORDER_CELLS and ns > 2 * HOLE_BORDER_CELLS:
+        core[HOLE_BORDER_CELLS:-HOLE_BORDER_CELLS, HOLE_BORDER_CELLS:-HOLE_BORDER_CELLS] = True
+
+    cands = []
+    # 1) Fine-detail rim candidates
+    ac_r = np.where(core, best_rim, 0.0)
+    mf_r = ndimage.maximum_filter(ac_r, size=11)
+    pjs, pis = np.nonzero((ac_r == mf_r) & (ac_r > 0.0))
+    for j, i in zip(pjs, pis):
+        s0, d0, r0 = float(i * step), float(j * step), float(best_rim_r[j, i])
+        rs, rd, rr, fsc = fit_rim(s0, d0, r0)
+        pu, pv = ou + rs * au + rd * cu, ov + rs * av + rd * cv
+        if not (HOLE_MIN_RADIUS_M <= rr <= HOLE_MAX_RADIUS_M):
+            log.append(f"REJECT [rim]  ({pu:.2f},{pv:.2f},r={rr:.2f}) sc={ac_r[j, i]:.2f}: radius out of range")
+            continue
+        # Reject bright painted road markings (e.g., shaded white crosswalk stripes).
+        dist_g = np.hypot(xs_g * step - rs, ys_g * step - rd)
+        in_all = (dist_g <= rr) & has_all
+        out_bare = (dist_g >= rr + 0.15) & (dist_g <= rr + 0.45) & valid_l
+        if in_all.any() and out_bare.any():
+            in_lu = float(np.nanmedian(cell_lu_all[in_all]))
+            out_lu = float(np.median(luma_bare[out_bare]))
+            bright_ratio = in_lu / max(out_lu, 0.05)
+            if bright_ratio > RIM_MAX_BRIGHT_RATIO:
+                log.append(
+                    f"REJECT [rim]  ({pu:.2f},{pv:.2f},r={rr:.2f}) sc={ac_r[j, i]:.2f}: "
+                    f"bright paint marking (in/out luma={bright_ratio:.2f} > {RIM_MAX_BRIGHT_RATIO:.2f})"
+                )
+                continue
+        log.append(f"ACCEPT [rim]  ({pu:.2f},{pv:.2f},r={rr:.2f}) sc={ac_r[j, i]:.2f} fit={fsc:.2f}")
+        cands.append(("rim", float(ac_r[j, i]), rs, rd, pu, pv, rr))
+
+    # 2) Dark-disk candidates
+    ac_d = np.where(core, best_dark, 0.0)
+    mf_d = ndimage.maximum_filter(ac_d, size=11)
+    pjs, pis = np.nonzero((ac_d == mf_d) & (ac_d > 0.0))
+    for j, i in zip(pjs, pis):
+        s0, d0, r0 = float(i * step), float(j * step), float(best_dark_r[j, i])
+        pu0, pv0 = ou + s0 * au + d0 * cu, ov + s0 * av + d0 * cv
+        fit, msg = fit_dark_and_verify(s0, d0, r0)
+        if fit is None:
+            log.append(f"REJECT [dark] ({pu0:.2f},{pv0:.2f},r={r0:.2f}) sc={ac_d[j, i]:.2f}: {msg}")
+            continue
+        rs, rd, rr, _ = fit
+        pu, pv = ou + rs * au + rd * cu, ov + rs * av + rd * cv
+        log.append(f"ACCEPT [dark] ({pu:.2f},{pv:.2f},r={rr:.2f}) sc={ac_d[j, i]:.2f}: {msg}")
+        cands.append(("dark", float(ac_d[j, i]), rs, rd, pu, pv, rr))
+
+    # Non-maximum suppression across cues (rim fits take precedence when both fire on the same cover).
+    cands.sort(key=lambda x: (0 if x[0] == "rim" else 1, -x[1]))
+    kept = []
+    for c in cands:
+        if any(math.hypot(c[4] - k[4], c[5] - k[5]) < HOLE_MERGE_DIST_M for k in kept):
+            log.append(f"MERGE  [{c[0]:4s}] ({c[4]:.2f},{c[5]:.2f},r={c[6]:.2f}) duplicate")
+            continue
+        kept.append(c)
+
+    holes = [
+        {
+            "u": round(float(c[4]), 3),
+            "v": round(float(c[5]), 3),
+            "r": round(float(c[6]), 3),
+            "source": "detected",
+        }
+        for c in kept
+    ]
+    return holes, log
+
+
+def merge_holes(detected, given_tuples, origin, along, across, grid_s, grid_d):
+    """Combine hand-given (--hole) and detected holes, sorted along `along` then `across`."""
     ou, ov = origin
     au, av = along
     cu, cv = across
 
-    for cid in range(1, n_comp + 1):
-        comp = labeled == cid
-        count = int(comp.sum())
-        r_eq = math.sqrt(count * step * step / math.pi)
-        if not (r_min <= r_eq <= r_max):
+    merged = []
+    for gu, gv, gr in given_tuples:
+        merged.append({
+            "u": round(float(gu), 3),
+            "v": round(float(gv), 3),
+            "r": round(float(gr), 3),
+            "source": "given",
+        })
+
+    for dh in detected:
+        if any(
+            math.hypot(dh["u"] - gh["u"], dh["v"] - gh["v"]) < max(HOLE_MERGE_DIST_M, dh["r"], gh["r"])
+            for gh in merged
+        ):
             continue
+        merged.append(dh)
 
-        # Require the patch to be genuinely dense (not mostly hollow filled interior).
-        if int((comp & dense).sum()) < 0.6 * count:
-            continue
+    def sort_key(h):
+        du = h["u"] - ou
+        dv = h["v"] - ov
+        return (du * au + dv * av, du * cu + dv * cv)
 
-        sc = grid_s[comp]
-        dc = grid_d[comp]
-        s_mean = float(sc.mean())
-        d_mean = float(dc.mean())
+    merged.sort(key=sort_key)
 
-        # Shape compactness: axis ratio from 2D covariance + IoU with equal-area ideal disk.
-        ds = sc - s_mean
-        dd = dc - d_mean
-        cov_ss = float(np.mean(ds * ds))
-        cov_dd = float(np.mean(dd * dd))
-        cov_sd = float(np.mean(ds * dd))
-        tr = cov_ss + cov_dd
-        det = cov_ss * cov_dd - cov_sd * cov_sd
-        disc = max(0.0, tr * tr - 4.0 * det)
-        lam_max = 0.5 * (tr + math.sqrt(disc))
-        lam_min = 0.5 * (tr - math.sqrt(disc))
-        if lam_min <= 1e-9 or math.sqrt(lam_max / lam_min) > 2.2:
-            continue
-
-        dist = np.hypot(grid_s - s_mean, grid_d - d_mean)
-        ideal = dist <= r_eq
-        inter = int(np.logical_and(comp, ideal).sum())
-        union = int(np.logical_or(comp, ideal).sum())
-        if inter / max(union, 1) < 0.55:
-            continue
-
-        # Photometric enclosure: the patch must be darker than the surrounding ground ring on most sides
-        # (rejects step-edge shadow strips that are only bright on one side).
-        ring = valid & (~comp) & (dist >= r_eq + max(0.12, step)) & (dist <= r_eq + 0.60)
-        if int(ring.sum()) < 6:
-            continue
-        comp_luma = float(np.median(cell_luma[comp & valid]))
-        ring_luma = float(np.median(cell_luma[ring]))
-        if not (comp_luma < ring_luma * 0.65 and (ring_luma - comp_luma) > 0.06 and comp_luma < 0.35):
-            continue
-
-        rs = grid_s[ring] - s_mean
-        rd = grid_d[ring] - d_mean
-        rl = cell_luma[ring]
-        quad_masks = [
-            (rs >= 0.0) & (rd >= 0.0),
-            (rs < 0.0) & (rd >= 0.0),
-            (rs < 0.0) & (rd < 0.0),
-            (rs >= 0.0) & (rd < 0.0),
-        ]
-        pop_quads = 0
-        bright_quads = 0
-        for qm in quad_masks:
-            if int(qm.sum()) >= 2:
-                pop_quads += 1
-                if float(np.median(rl[qm])) > comp_luma + 0.05:
-                    bright_quads += 1
-        if pop_quads < 2 or bright_quads < math.ceil(0.75 * pop_quads):
-            continue
-
-        hu = ou + s_mean * au + d_mean * cu
-        hv = ov + s_mean * av + d_mean * cv
-        holes.append((s_mean, d_mean, {
-            "u": round(float(hu), 3),
-            "v": round(float(hv), 3),
-            "r": round(float(r_eq), 3),
-        }))
-        hole_mask |= ideal
-
-    holes.sort(key=lambda item: (item[0], item[1]))
-    return [item[2] for item in holes], hole_mask
+    hole_mask = np.zeros(grid_s.shape, dtype=bool)
+    for h in merged:
+        du = h["u"] - ou
+        dv = h["v"] - ov
+        hs = du * au + dv * av
+        hd = du * cu + dv * cv
+        hole_mask |= ((grid_s - hs) ** 2 + (grid_d - hd) ** 2) <= (h["r"] ** 2)
+    return merged, hole_mask
 
 
-def save_debug_maps(debug_dir, h_med_f, light, sun, hole_mask):
+def save_debug_maps(debug_dir, h_med_f, luma_bare, light, sun, hole_mask, hole_log):
     from PIL import Image
 
     os.makedirs(debug_dir, exist_ok=True)
@@ -428,6 +924,9 @@ def save_debug_maps(debug_dir, h_med_f, light, sun, hole_mask):
     Image.fromarray((np.clip(h_norm, 0, 1) * 255).astype(np.uint8)).resize(size, Image.NEAREST).save(
         os.path.join(debug_dir, "road_height_map.png")
     )
+    Image.fromarray((np.clip(luma_bare, 0, 1) * 255).astype(np.uint8)).resize(size, Image.NEAREST).save(
+        os.path.join(debug_dir, "road_luma_map.png")
+    )
     Image.fromarray((np.clip(light / 1.18, 0, 1) * 255).astype(np.uint8)).resize(size, Image.NEAREST).save(
         os.path.join(debug_dir, "road_light_map.png")
     )
@@ -437,6 +936,9 @@ def save_debug_maps(debug_dir, h_med_f, light, sun, hole_mask):
     Image.fromarray((hole_mask.astype(np.uint8) * 255)).resize(size, Image.NEAREST).save(
         os.path.join(debug_dir, "road_holes_map.png")
     )
+    with open(os.path.join(debug_dir, "road_holes_log.txt"), "w", encoding="utf-8", newline="\n") as f:
+        for line in hole_log:
+            f.write(line + "\n")
 
 
 def measure_road(cfg):
@@ -460,6 +962,7 @@ def measure_road(cfg):
     H = np.asarray(w["h"], dtype=np.float64)
     COL = np.asarray(w["col"], dtype=np.float64)
     OP = np.asarray(w["op"], dtype=np.float64)
+    SMAX = np.asarray(w["smax"], dtype=np.float64)
 
     S_all = (U - ou) * au + (V - ov) * av
     D_all = (U - ou) * cu + (V - ov) * cv
@@ -483,6 +986,7 @@ def measure_road(cfg):
     H = H[keep]
     COL = COL[keep]
     OP = OP[keep]
+    SMAX = SMAX[keep]
     LUMA = 0.2126 * COL[:, 0] + 0.7152 * COL[:, 1] + 0.0722 * COL[:, 2]
 
     tree = cKDTree(np.column_stack([S, D]))
@@ -534,81 +1038,20 @@ def measure_road(cfg):
     h_top_f = smooth_surface(h_top, sigma_h)
     h_top_f = np.maximum(h_top_f, h_med_f)
 
-    # 2. Detect dense dark round holes (manholes, drain grates) in the ground layer.
-    holes, hole_mask = detect_holes(
-        tree, S, D, H, LUMA, OP, h_med_f, grid_s, grid_d, (ou, ov), (au, av), (cu, cv), step
-    )
+    # 2. Shared bare-ground model (used by both hole detection and light/sun estimation).
+    bare = build_bare_ground(tree, S, D, H, COL, LUMA, OP, SMAX, h_med_f, s_coords, d_coords, step)
 
-    # 3. Bare-ground illumination (light RGB, sun mask), keeping the Queensboro Plaza bare-asphalt model.
-    # Adaptive upper luma cap keeps the exact 0.56 white-stripe rejection on dark asphalt while still working on
-    # brighter concrete or stone surfaces. Illumination is smoothed at 0.40 m, so sampling on a ~0.20 m subgrid
-    # when step is finer keeps dense real scans fast without losing shadow sharpness.
-    hi_luma = max(0.56, min(0.95, float(np.percentile(LUMA, 75)) * 1.35))
-    r_l = max(0.45, 2.0 * step)
-    stride_l = max(1, int(round(0.20 / step))) if step < 0.15 else 1
-    l_js = np.unique(np.append(np.arange(0, nd, stride_l), nd - 1))
-    l_is = np.unique(np.append(np.arange(0, ns, stride_l), ns - 1))
-    l_grid_s, l_grid_d = np.meshgrid(s_coords[l_is], d_coords[l_js])
-    l_pts = np.column_stack([l_grid_s.ravel(), l_grid_d.ravel()])
-    l_h = h_med_f[np.ix_(l_js, l_is)].ravel()
-    nbrs_l = tree.query_ball_point(l_pts, r_l)
-
-    asph_sub = np.full((len(l_js) * len(l_is), 3), np.nan, dtype=np.float64)
-    for k, idx in enumerate(nbrs_l):
-        if len(idx) < 6:
-            continue
-        ia = np.asarray(idx, dtype=np.intp)
-        if len(ia) > 512:
-            ia = ia[:: len(ia) // 512]
-        hh = H[ia]
-        lu = LUMA[ia]
-        surf = (np.abs(hh - l_h[k]) < SURFACE_TOL_M) & (lu < hi_luma) & (lu > 0.04)
-        if int(surf.sum()) < 6:
-            surf = np.abs(hh - l_h[k]) < SURFACE_TOL_M
-        if int(surf.sum()) < 4:
-            continue
-        ia_s = ia[surf]
-        if len(ia_s) > 256:
-            ia_s = ia_s[:: len(ia_s) // 256]
-        op_s = OP[ia_s]
-        cc_s = COL[ia_s]
-        for ch in range(3):
-            asph_sub[k, ch] = wpercentile(cc_s[:, ch], op_s, 0.45)
-
-    asph_sub = asph_sub.reshape(len(l_js), len(l_is), 3)
-    n_miss_l = int(np.isnan(asph_sub[:, :, 0]).sum())
-
-    if np.isnan(asph_sub[:, :, 0]).all():
-        light = np.tile(np.array([0.92, 0.94, 0.98], dtype=np.float64), (nd, ns, 1))
-        sun = np.zeros((nd, ns), dtype=np.float64)
-        ref_rgb = np.array([0.5, 0.5, 0.5], dtype=np.float64)
-        ref_luma = 0.5
+    # 3. Hole detection (unless --no-detect) + hand-given holes (--hole).
+    if cfg["no_detect"]:
+        detected_holes = []
+        hole_log = ["detection disabled (--no-detect)"]
     else:
-        sub_filled = np.stack([fill_nan_2d(asph_sub[:, :, c]) for c in range(3)], axis=-1)
-        if stride_l > 1:
-            # Upsample the subgrid linearly to the full (nd, ns) grid before applying the 0.40 m Gaussian.
-            sub_j = np.interp(np.arange(nd, dtype=np.float64), l_js.astype(np.float64), np.arange(len(l_js), dtype=np.float64))
-            sub_i = np.interp(np.arange(ns, dtype=np.float64), l_is.astype(np.float64), np.arange(len(l_is), dtype=np.float64))
-            jj, ii = np.meshgrid(sub_j, sub_i, indexing="ij")
-            asph_full = np.stack(
-                [ndimage.map_coordinates(sub_filled[:, :, c], [jj, ii], order=1, mode="nearest") for c in range(3)],
-                axis=-1,
-            )
-        else:
-            asph_full = sub_filled
-        sigma_l = max(0.8, 0.40 / step)
-        asph_f = np.stack(
-            [ndimage.gaussian_filter(asph_full[:, :, c], sigma=sigma_l, mode="nearest") for c in range(3)],
-            axis=-1,
-        )
-        asph_luma = 0.2126 * asph_f[:, :, 0] + 0.7152 * asph_f[:, :, 1] + 0.0722 * asph_f[:, :, 2]
-        ref_mask = ~hole_mask if int((~hole_mask).sum()) >= max(4, int(0.2 * nd * ns)) else np.ones((nd, ns), dtype=bool)
-        ref_luma = float(np.percentile(asph_luma[ref_mask], 45))
-        ref_rgb = np.array([float(np.percentile(asph_f[:, :, c][ref_mask], 45)) for c in range(3)])
+        detected_holes, hole_log = detect_holes(bare, (ou, ov), (au, av), (cu, cv), step)
 
-        ratio = np.clip(asph_f / np.maximum(ref_rgb[None, None, :], 0.05), 0.35, 2.2)
-        light = np.clip(np.power(ratio, 0.52) * np.array([0.92, 0.94, 0.98])[None, None, :], 0.52, 1.18)
-        sun = np.clip((asph_luma - ref_luma * 1.05) / max(0.08, ref_luma * 0.75), 0.0, 1.0)
+    holes, hole_mask = merge_holes(detected_holes, cfg["given_holes"], (ou, ov), (au, av), (cu, cv), grid_s, grid_d)
+
+    # 4. Bare-ground illumination (light RGB, sun mask) from the shared bare-ground model.
+    light, sun, ref_rgb, ref_luma = compute_light_sun(bare, hole_mask)
 
     payload = {
         "name": cfg["name"],
@@ -633,15 +1076,17 @@ def measure_road(cfg):
     }
     stats = {
         "n_miss_h": n_miss_h,
-        "n_miss_l": n_miss_l,
+        "n_miss_l": bare["n_miss_l"],
         "h_min": float(h_med_f.min()),
         "h_max": float(h_med_f.max()),
         "ref_rgb": ref_rgb,
         "ref_luma": ref_luma,
         "h_med_f": h_med_f,
+        "luma_bare": bare["luma_bare"],
         "light": light,
         "sun": sun,
         "hole_mask": hole_mask,
+        "hole_log": hole_log,
     }
     return payload, stats
 
@@ -657,7 +1102,15 @@ def main():
         f.write("\n")
 
     if cfg["debug_dir"]:
-        save_debug_maps(cfg["debug_dir"], stats["h_med_f"], stats["light"], stats["sun"], stats["hole_mask"])
+        save_debug_maps(
+            cfg["debug_dir"],
+            stats["h_med_f"],
+            stats["luma_bare"],
+            stats["light"],
+            stats["sun"],
+            stats["hole_mask"],
+            stats["hole_log"],
+        )
 
     rel = os.path.relpath(out_path, scene.ROOT).replace("\\", "/")
     print(
@@ -666,6 +1119,8 @@ def main():
         f"y=[{stats['h_min']:+.3f}..{stats['h_max']:+.3f}] m, "
         f"holes={len(payload['holes'])}, filled h:{stats['n_miss_h']} light:{stats['n_miss_l']}"
     )
+    for h in payload["holes"]:
+        print(f"  hole ({h['u']:+.3f}, {h['v']:+.3f}) r={h['r']:.3f} m [{h['source']}]")
 
 
 if __name__ == "__main__":
