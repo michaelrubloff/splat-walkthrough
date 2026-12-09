@@ -269,7 +269,9 @@
         "arrowLen": "Sets the arrowhead length in meters, capped at half the line length.",
         "arrowW": "Sets the arrowhead width in meters.",
         "draw": "Sets the drawing time in seconds.",
-        "flow": "Sets the chevron speed in meters per second."
+        "flow": "Sets the chevron speed in meters per second.",
+        "dot": "Sets the spacing between floor lights in meters for the lightPath design.",
+        "lane": "Sets the painted lane width in meters for the paintedLane design."
       },
       "example": "export const routeGraphic = {\n  kind: \"route\", name: \"Route ribbon\", t0: 2,\n  from: { u: 0, v: 0 }, to: { u: 4, v: 0 }, step: 1,\n  h: [0, 0.02, 0.03, 0.04, 0.05], width: 0.6, arrowW: 1.2,\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
     },
