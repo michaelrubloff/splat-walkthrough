@@ -4,13 +4,16 @@ point and within a height band --band tall centred on it (PCA in the floor plane
 splats within 0.15 m of the line drop what stands in front). A fit whose rms is too high is tried once more within
 0.25 m: a pillar or column face is often narrower than 1 m, and a wider circle takes in its corners. It then turns the
 normal toward --toward (where the walker stands) and follows the flat wall from the point: sideways at the point's
-height for `width`, and upward for `top` (splats within 0.05 m of the plane; a gap over 0.3 m ends the run). The ground
-is the floor 0.4 m in front of the wall: the highest dense, level layer within 3 m below the point (an upper floor on
-an upper level, not the street under it).
+height for `width`, and upward for `top` (splats within 0.05 m of the plane; a gap over 0.3 m ends the run). `at` is
+the point moved onto the front of the wall the camera sees (the 95th percentile of the band's splats along the normal,
+within the radius used), so a piece's standoff is measured from there even on a curved column. The ground is the
+floor 0.4 m in front of the wall: the highest dense, level layer within 8 m below the point (an upper floor on an upper
+level rather than the street under it; the street under a sign high on a facade).
 usage: python -I tools/wallat.py U,V,Y --toward U,V [--r 0.5] [--band 0.6] [--json] [--place <name|index>]
 --json prints one line: {"at": [u, v, y], "normal": [u, v], "along": [u, v], "ground", "width", "top", "rms", "r"} in
-the room frame (meters); `at` is the point snapped onto the wall, `along` the viewer's right when facing it, `r` the
-radius the fit used. No wall at the point: prints "no wall at <u>,<v>,<y>: <reason>" and exits 2."""
+the room frame (meters); `at` is the point snapped onto the wall, `along` the viewer's right when facing it, `rms` the
+plane fit's residual, `r` the radius the fit used. No wall at the point: prints "no wall at <u>,<v>,<y>: <reason>"
+and exits 2."""
 import json, os, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -25,7 +28,8 @@ ON_PLANE = 0.05  # m: a splat this close to the plane is part of the flat wall
 MAX_GAP = 0.3  # m: a longer gap between such splats ends the flat run
 GROUND_OUT = 0.4  # m in front of the wall where the floor is measured
 GROUND_R = 0.35  # m around that point (vclear's radius)
-FLOOR_BELOW = 3.0  # m: how far below the point the floor may be
+FLOOR_BELOW = 8.0  # m: how far below the point the floor may be (a sign high on a facade over a street)
+FRONT = 95  # percentile of the band's splats along the normal that `at` is moved to: the surface the camera sees
 LAYER = 0.05  # m: the height step of the floor search
 CELL = 0.1  # m: a floor layer must reach FLOOR_COVER of these cells around the point (level, not a pipe or a ledge)
 FLOOR_COVER = 0.4
@@ -83,8 +87,8 @@ def run(values, start):
 
 
 def fit_within(radius):
-    """The wall's line fitted to the band's splats within `radius`: {'c', 'n', 'rms'}, plus 'fail' (the reason) when it
-    is no wall; a fit that failed on its rms keeps 'rms'."""
+    """The wall's line fitted to the band's splats within `radius`: {'c', 'n', 'rms', 'q' (those splats in x, z)}, plus
+    'fail' (the reason) when it is no wall; a fit that failed on its rms keeps 'rms'."""
     near = solid & (np.hypot(X - p[0], Z - p[1]) < radius) & (np.abs(H - y) <= band / 2)
     count = int(near.sum())
     if count < MIN_SPLATS:
@@ -108,7 +112,7 @@ def fit_within(radius):
     tilt = float(np.degrees(np.arcsin(min(1.0, abs(V3[1, 0])))))
     if tilt > MAX_TILT:
         return {'fail': f'more than {MAX_TILT:g} degrees from vertical ({tilt:.0f} degrees)'}
-    fit = {'c': c, 'n': n, 'rms': float(np.sqrt(max(ev[0], 0.0)))}
+    fit = {'c': c, 'n': n, 'rms': float(np.sqrt(max(ev[0], 0.0))), 'q': q}
     if fit['rms'] > MAX_RMS:
         fit['fail'] = f'rms above {MAX_RMS:g} m ({fit["rms"]:.3f} m)'
     return fit
@@ -155,13 +159,15 @@ if 'fail' in fit:
     no_wall(fit['fail'])
 c, n, rms = fit['c'], fit['n'], fit['rms']
 
-at = p - ((p - c) @ n) * n
-if (toward - at) @ n < 0:
+on_plane = p - ((p - c) @ n) * n  # the point on the fitted plane: width and top are measured from it
+if (toward - on_plane) @ n < 0:
     n = -n
 right = np.array([n[1], -n[0]])  # facing the wall (along -n) with up = +Y: right = forward x up, in world x, z
+# A curved or rough surface stands in front of the plane through it: `at` goes to its front, as the camera sees it.
+at = on_plane + float(np.percentile((fit['q'] - on_plane) @ n, FRONT)) * n
 
-d = (X - at[0]) * n[0] + (Z - at[1]) * n[1]
-s = (X - at[0]) * right[0] + (Z - at[1]) * right[1]
+d = (X - on_plane[0]) * n[0] + (Z - on_plane[1]) * n[1]
+s = (X - on_plane[0]) * right[0] + (Z - on_plane[1]) * right[1]
 on = solid & (np.abs(d) <= ON_PLANE)
 lo, hi = run(s[on & (np.abs(H - y) <= band / 2)], 0.0)
 _, top = run(H[on & (np.abs(s) <= used) & (H >= y)], y)

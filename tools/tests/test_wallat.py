@@ -132,8 +132,10 @@ class WallAtTests(unittest.TestCase):
         self.assertAlmostEqual(fit["top"], 3.0, delta=0.1)
         self.assertAlmostEqual(fit["ground"], FLOOR, delta=0.01)
         at, normal, along = np.array(fit["at"]), np.array(fit["normal"]), np.array(fit["along"])
-        # The clicked point snapped onto the plane v = 0, at the clicked height.
-        np.testing.assert_allclose(at, [0.2, 0.0, 1.5], atol=0.015)
+        # The clicked point snapped onto the wall at v = 0, at the clicked height: onto the visible front of its splats
+        # (0.01 m noise puts their 95th percentile about 0.016 m out on the walker's side).
+        np.testing.assert_allclose(at[[0, 2]], [0.2, 1.5], atol=0.015)
+        self.assertTrue(0.005 < at[1] < 0.025, at)
         np.testing.assert_allclose(normal, [0.0, 1.0], atol=0.02)
         self.assertGreater(normal @ (np.array([0.3, 2.5]) - at[:2]), 0)
         self.assertAlmostEqual(float(np.hypot(*normal)), 1.0, delta=1e-3)
@@ -144,6 +146,7 @@ class WallAtTests(unittest.TestCase):
         np.testing.assert_allclose(behind["along"], self.expected_along(np.array(behind["normal"])), atol=0.02)
         np.testing.assert_allclose(behind["along"], -along, atol=0.02)
         self.assertAlmostEqual(behind["ground"], FLOOR, delta=0.01)
+        self.assertTrue(-0.025 < behind["at"][1] < -0.005, behind["at"])  # the front seen from that side
 
     def test_ground_is_the_floor_below_the_point_on_an_upper_level(self):
         # A wall standing on an upper floor at 4.3 m, the lower level's floor at 0 below it; nothing behind the wall.
@@ -153,7 +156,14 @@ class WallAtTests(unittest.TestCase):
         result = self.wallat("0.2,0.0,5.5", "--toward", "0.3,-2.5", "--json")
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(result.stdout, "")
-        self.assertEqual(result.stderr.strip().splitlines()[-1], "no wall at 0.20,0.00,5.50: no floor within 3 m below")
+        self.assertEqual(result.stderr.strip().splitlines()[-1], "no wall at 0.20,0.00,5.50: no floor within 8 m below")
+
+    def test_ground_under_a_sign_high_on_a_facade_is_the_street(self):
+        # A facade 8 m tall over a street at 0: a point 5.5 m up still finds the street.
+        self.write_scene(self.wall(-1.5, 1.5, 8.0), self.floor(level=0.0))
+        fit = self.fit("0.2,0.0,5.5", "--toward", "0.3,2.5")
+        self.assertAlmostEqual(fit["ground"], 0.0, delta=0.05)
+        self.assertAlmostEqual(fit["top"], 8.0, delta=0.1)
 
     def test_a_pillar_face_is_fitted_again_within_a_quarter_meter(self):
         # A pillar 0.9 m wide: its front face at v = 0 and two side faces going back. Within 0.5 m the fit takes in the
@@ -178,13 +188,24 @@ class WallAtTests(unittest.TestCase):
         self.assertEqual(quiet.stderr, "")
         self.assertEqual(json.loads(quiet.stdout)["r"], 0.25)
 
+    def column(self, radius):
+        """A round column 3 m tall whose front (toward +v) touches v = 0 at u = 0; splats about 2 cm apart."""
+        a, h = np.meshgrid(np.arange(0.0, 2 * math.pi, 0.02 / radius), np.arange(0.0, 3.0, 0.02))
+        a, h = a.ravel(), h.ravel()
+        return self.splats(radius * np.cos(a), radius * np.sin(a) - radius, h)
+
+    def test_a_round_column_is_measured_from_its_visible_front(self):
+        # A column 0.3 m in radius passes within a quarter meter, but its fitted plane cuts the curve about 0.035 m
+        # behind the front. `at` is put on the front the camera sees, so a piece's standoff is measured from there.
+        self.write_scene(self.column(0.3), self.floor())
+        fit = self.fit("0,0,1.5", "--toward", "0.3,2.5")
+        self.assertEqual(fit["r"], 0.25)
+        self.assertGreater(fit["rms"], 0.02)  # the curve is still in the plane fit's residual
+        np.testing.assert_allclose(fit["at"], [0.0, 0.0, 1.5], atol=0.01)
+
     def test_a_round_post_is_refused_within_both_radii(self):
         # A round post 0.3 m across is curved within a quarter meter too: refused with both fits' rms.
-        radius = 0.15
-        a, h = np.meshgrid(np.arange(0.0, 2 * math.pi, 0.02 / radius), np.arange(0.0, 3.0, 0.02))  # 2 cm apart
-        a, h = a.ravel(), h.ravel()
-        post = self.splats(radius * np.cos(a), radius * np.sin(a) - radius, h)
-        self.write_scene(post, self.floor())
+        self.write_scene(self.column(0.15), self.floor())
         result = self.wallat("0,0,1.5", "--toward", "0.3,2.5", "--json")
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(result.stdout, "")

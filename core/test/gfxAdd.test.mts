@@ -630,6 +630,19 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   const mappedArgs = calls().filter(a => a[1] === "tools/roadsurface.py").at(-1)!;
   const bounds = mappedArgs[mappedArgs.indexOf("--slab") + 1].split(",").map(Number);
   assert.ok(Math.abs(bounds[0] + 0.06) < 0.01 && Math.abs(bounds[1] - 0.08) < 0.01);
+  // Only wall recipes take the ground from wallat: every other kind still falls back to the walk's floor at the note's
+  // frame when vclear finds no ground (an upper level), and says so.
+  write("measure.json", { samples: ["+nan", "+nan", "+nan"], floor: 4.3 });
+  for (const extra of [["arrow"], ["route", "--to", "1,4"], ["paint", "--glyph", "left", "--to", "1,4"],
+    ["dimension", "--text", "Clearance"], ["title", "--text", "Hall"]]) {
+    const kind = extra[0], beforeFallback = calls().length;
+    const fallback = run("--note", "2", "--kind", ...extra, "--dry-run");
+    assert.equal(fallback.status, 0, `${kind}: ${fallback.stderr}`);
+    assert.match(fallback.stdout,
+      new RegExp(`^note2-${kind} {2}vclear ground \\+nan; using the walk floor at frame 75: 4\\.30\\d m\\.$`, "m"), kind);
+    const used = calls().slice(beforeFallback).map(a => a[1]);
+    assert.ok(used.includes("tools/vclear.py") && !used.includes("tools/wallat.py"), `${kind}: ${used}`);
+  }
   const unmapped = run("--at", "300,300", "--kind", "title", "--text", "Hall", "--dry-run");
   assert.equal(unmapped.status, 0, unmapped.stderr);
   const probeArgs = calls().at(-1)!;
