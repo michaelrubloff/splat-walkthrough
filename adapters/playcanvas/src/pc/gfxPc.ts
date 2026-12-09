@@ -34,6 +34,7 @@ import {
   type V3,
 } from "../gfxPlan.ts";
 import { itemSeed } from "../gfxDesign.ts";
+import { resolveGfx, type FilmCam } from "../gfxResolve.ts";
 import { roomToWorld } from "../room.ts";
 import { makeTicker } from "./gfxTickerPc.ts";
 
@@ -925,7 +926,8 @@ const build = (x: Ctx, it: GfxItem): Built => {
 };
 
 /** Builds the project's items into the PlayCanvas scene (once per page; src/gfxItems.ts is the list). */
-export const buildGfx = async (e: GfxEngine, cfg: GfxConfig): Promise<Gfx> => {
+export const buildGfx = async (e: GfxEngine, authored: GfxConfig, camera: FilmCam): Promise<Gfx> => {
+  const cfg = resolveGfx(authored, camera);
   const F = cfg.fonts;
   await loadFont("Gfx Head", F.head, F.headWeight);
   await loadFont("Gfx Body", F.body, F.bodyWeight);

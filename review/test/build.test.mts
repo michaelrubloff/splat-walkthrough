@@ -77,7 +77,7 @@ test("page bundle for a Radix project holds one copy of three, includes Radix, a
   assert.equal(text.includes("class SparkRenderer"), false);
 });
 
-test("page bundle for a Radix project bundles @project/fxlib.ts instead of stubbing it", { timeout: 30_000 }, async (t) => {
+test("page bundle uses the Radix project's effects and graphics fitting rule", { timeout: 30_000 }, async (t) => {
   const dir = makeTempDir("review-build-radix-fxlib-");
   let build: Awaited<ReturnType<typeof createPageBuild>> | undefined;
   t.after(async () => {
@@ -99,11 +99,13 @@ test("page bundle for a Radix project bundles @project/fxlib.ts instead of stubb
     join(src, "fxlib.ts"),
     'export const createSkyQuad = () => "radix-real-fxlib-marker";\n',
   );
+  writeFileSync(join(src, "gfxDesign.ts"), 'export const needsFit = cfg => cfg.project === "project-fit-marker";');
 
   build = await createPageBuild(dir);
   const { js } = await build.rebuild();
   const text = Buffer.from(js).toString("utf8");
   assert.equal(text.includes("radix-real-fxlib-marker"), true);
+  assert.equal(text.includes("project-fit-marker"), true);
 });
 
 test("page bundle for a Spark project holds one copy of three, includes Spark, and omits Radix", { timeout: 30_000 }, async (t) => {

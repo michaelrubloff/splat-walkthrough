@@ -63,8 +63,6 @@ export function registerMoments<T = GfxItem>(kind: string, moments: Moments<T>):
 
 registerMoments<PaintItem>("paint", { riseAt: it => it.t0 });
 
-const KNOWN_FACE_KINDS = new Set(["sign", "label", "dimension", "title", "route", "ticker", "paint"]);
-
 const mid = (a: V3, b: V3): V3 => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
 const lerp3 = (a: V3, b: V3, k: number): V3 => [
   a[0] + (b[0] - a[0]) * k,
@@ -125,33 +123,7 @@ export const anchorRoom = (it: GfxItem): V3 => {
     if (it.anchor) return [it.anchor.u, it.anchor.v, it.anchor.y];
     return [it.at.u, it.at.v, 0];
   }
-  if (it.kind === "sign") return [it.at.u, it.at.v, 0];
-  // Future kinds (e.g. arrow, paint) with room coordinates in `at` (or `from`/`to`) and optional ground height.
-  const ext = it as unknown as {
-    at?: { u: number; v: number; y?: number };
-    from?: { u: number; v: number };
-    to?: { u: number; v: number };
-    ground?: number;
-    base?: number;
-    y?: number;
-  };
-  if (ext.at && Number.isFinite(ext.at.u) && Number.isFinite(ext.at.v)) {
-    const y = Number.isFinite(ext.ground)
-      ? ext.ground!
-      : Number.isFinite(ext.base)
-        ? ext.base!
-        : Number.isFinite(ext.at.y)
-          ? ext.at.y!
-          : Number.isFinite(ext.y)
-            ? ext.y!
-            : 0;
-    return [ext.at.u, ext.at.v, y];
-  }
-  if (ext.from && ext.to) {
-    const y = Number.isFinite(ext.ground) ? ext.ground! : Number.isFinite(ext.base) ? ext.base! : 0;
-    return [(ext.from.u + ext.to.u) / 2, (ext.from.v + ext.to.v) / 2, y];
-  }
-  return [0, 0, 0];
+  return [it.at.u, it.at.v, 0]; // sign
 };
 
 /**
@@ -163,9 +135,6 @@ export const inFrame = (it: GfxItem, pose: CamPose, cam: CamSpec): boolean => {
   const inside = (p: ReturnType<typeof projectPoint>) => !!p && p.x >= 0 && p.x <= W && p.y >= 0 && p.y <= H;
   // A wake tests the hover point before the arrow starts its entrance.
   if (it.kind === "arrow") return inside(projectPoint(world(it.at.u, it.at.v, it.at.y), pose, cam));
-  if (!KNOWN_FACE_KINDS.has(it.kind)) {
-    return inside(projectPoint(world(...anchorRoom(it)), pose, cam));
-  }
   const face = faceOf(it);
   if (it.kind === "ticker") {
     const left = mid(face.corners[0], face.corners[2]);

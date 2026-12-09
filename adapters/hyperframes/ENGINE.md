@@ -37,6 +37,9 @@ shape. At 9:16 the default master is 1080×1920 and 4K is 2160×3840. The uprigh
 - Diagnostics: `--debug-opts maxSh=0`, `clear=16711935` (magenta behind the splats), `noDof=true`, `minAlpha=<n>`,
   `noGlow=true` (a film without its bloom, `[glow-key]`), `noFx=true` (a film without its effects: add it to the
   metering render, `[fx-meter]`), `noGfx=true` (without its graphics inside the scan); several with commas.
+- For diagnostic compositions, the page config accepts `debug.pieceLight` with a fitted label's `name`,
+  RGB `color`, `radius` in meters and numeric `power`. The label face emits light onto the nearby scan.
+  Supply this object in the page config built by `scripts/hf-build.mts`. The CLI debug options take scalar values.
 - A film with effects (SKILL.md "Effects") renders like any other. The track carries the effects and each frame's
   clock. In the earlier Spark test, fifteen effect stills covering all six kinds matched Remotion's in every pixel.
 - A film of several places joined by portals renders like any other: the track carries the places, the portals,

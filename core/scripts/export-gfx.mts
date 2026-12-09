@@ -9,10 +9,16 @@ import { writeFileSync, mkdirSync } from "node:fs";
 import * as MOTION from "../src/motion.ts";
 import { PHONE, frameInputs } from "../src/track.ts";
 import { GFX } from "../src/gfxItems.ts";
+import "../src/kinds/designs.ts";
+import { designOf } from "../src/gfxDesign.ts";
+import { treatmentsFor } from "../src/themes.ts";
 import { faceOf, paintGroundAt, paintLayout, settled, world, type V3 } from "../src/gfxPlan.ts";
 import { arrowFaceAt } from "../src/kinds/arrowMotion.ts";
 import { inFrame, projectPoint, resolveGfx, type FilmCam } from "../src/gfxResolve.ts";
 
+const { unknown } = treatmentsFor(GFX.theme);
+if (unknown.length) console.warn(`Warning: unknown theme words: ${unknown.join(", ")}`);
+for (const it of GFX.items) designOf(it);
 if (!GFX.items.length) {
   console.log("src/gfxItems.ts has no items: nothing to project");
   process.exit(0);

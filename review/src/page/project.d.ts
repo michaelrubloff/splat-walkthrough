@@ -142,6 +142,10 @@ declare module "@project/gfxResolve.ts" {
   export const resolveGfx: <T extends { items: unknown[] }>(cfg: T, cam: FilmCam) => T;
 }
 
+declare module "@project/gfxDesign.ts" {
+  export const needsFit: typeof import("../../../core/src/gfxDesign.ts").needsFit;
+}
+
 declare module "@project/fxlib.ts" {
   import type * as THREE from "three";
 

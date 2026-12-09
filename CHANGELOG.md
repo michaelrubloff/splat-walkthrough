@@ -13,12 +13,16 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 - The review Library groups Graphics under **Arrows and paths** and **Signage**. Search by family, design name, ID or material.
 - Graphics accept a `design` ID. `rankDesigns` suggests designs from the place sheet and theme treatments.
 - Graphics can take a `seed` to repeat the same wear and variation across items or projects.
+- On upgrade, `tools/engine_sync.py` keeps authored graphics and lists any missing `project`, `theme` and
+  `place` fields. Copy their imports and values from the starter's `core/src/gfxItems.ts` to enable project
+  seeds, scene themes and the place sheet in the existing film.
 - Theme words in `src/scene.json` give fitted graphics treatments such as frost, rust or flickering lights. Each item can override them with `treat`.
 - The place sheet (`src/place.json`) records the character of the scan. `tools/placesheet.py` measures its palette, brightness, color temperature and light direction. A side agent fills in descriptions from scouting stills.
 - A graphic's `wake` can delay its entrance until the camera comes within a measured distance or brings it into view.
 - A graphic can start a companion ripple or dissolve at its anchor, timed to its animation or to a film second.
 - Radix on WebGPU fits pieces to the scan's occlusion and depth of field. Use `GFX.fit` to fit the original designs too.
-- Fitted surfaces reflect the light at their position and follow nightfall and snow. Luminous designs can light nearby splats, and solid pieces cast contact shadows.
+- Fitted surfaces reflect the light at their position and follow nightfall and snow. The `lightTube` arrow and
+  `lightStrip` paint light nearby splats. Solid pieces cast contact shadows.
 - Routes can draw raised chevrons (`chevronLane`), a sequence of floor lights (`lightPath`) or a worn painted lane (`paintedLane`). The default is `ribbon`.
 - The `paint` graphic pours lettering and directional glyphs onto the ground as thermoplastic, spray stencil, inlaid lights or chalk.
 - `tools/roadsurface.py` measures the ground and light under paint, cuts out covers and grates, and flags uncertain detections for confirmation.

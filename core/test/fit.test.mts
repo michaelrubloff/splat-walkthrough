@@ -234,9 +234,20 @@ test("default graphics stay idle and fit follows the flag, kind or design", limi
   for (const kind of ["sign", "label", "dimension", "title", "route", "ticker"]) {
     assert.equal(needsFit(cfg([{ kind }])), false);
     assert.equal(needsFit(cfg([{ kind, design: kind === "route" ? "ribbon" : "classic" }])), false);
-    assert.equal(needsFit(cfg([{ kind, design: "alternate" }], false)), true);
   }
-  assert.equal(needsFit(cfg([{ kind: "future" }], false)), true);
+  for (const kind of ["paint", "arrow"]) assert.equal(needsFit(cfg([{ kind }], false)), true);
+  assert.equal(needsFit(cfg([{ kind: "route", design: "paintedLane" }], false)), true);
+});
+
+test("buildGfx lists valid designs before fitting or loading fonts", limit, async () => {
+  const { buildGfx } = await import("../src/gfx.ts");
+  for (const kind of ["sign", "label", "dimension", "title", "ticker", "route"]) {
+    const config = { items: [{ kind, name: "marker", design: "typo" }] } as GfxConfig;
+    const valid = kind === "route" ? "ribbon, chevronLane, lightPath, paintedLane" : "classic";
+    await assert.rejects(buildGfx({ gpu: { backend: "webgl2" } } as Engine, config), {
+      message: `graphic "marker": no design "typo" for ${kind}; try: ${valid}`,
+    });
+  }
 });
 
 test("piece and splat circle of confusion agree in reference pixels", limit, async () => {

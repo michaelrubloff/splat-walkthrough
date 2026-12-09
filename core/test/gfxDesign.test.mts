@@ -13,7 +13,14 @@ test("old kinds keep today's seeds", timeout, () => {
   assert.equal(itemSeed("p", { kind: "route", name: "r", seed: 9 } as GfxItem, 0), 9);
   const arrow = { kind: "arrow", name: "x" } as unknown as GfxItem;
   assert.notEqual(itemSeed("p1", arrow, 0), itemSeed("p2", arrow, 0));
-  const named = { kind: "sign", name: "café", design: "classic" } as GfxItem;
+  assert.equal(itemSeed("p1", { ...arrow, design: "foldedMetal" }, 0), itemSeed("p1", arrow, 0));
+  for (const kind of ["sign", "label", "ticker", "title", "dimension", "route"] as const) {
+    const item = { kind, name: "marker" } as GfxItem;
+    const design = kind === "route" ? "ribbon" : "classic";
+    assert.equal(itemSeed("p", item, 5), 125);
+    assert.equal(itemSeed("p", { ...item, design }, 5), 125);
+  }
+  const named = { kind: "paint", name: "café" } as GfxItem;
   assert.equal(itemSeed("p", named, 5), 0xffc744e6);
   assert.equal(itemSeed("p", { ...named, seed: 0 }, 5), 0);
 });
