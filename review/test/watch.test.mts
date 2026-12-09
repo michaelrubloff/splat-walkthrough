@@ -483,7 +483,9 @@ test("a hung export times out at start-up and during watching without freezing l
     projectDir: p,
     res: "preview",
     open: false,
-    exportTimeoutMs: 400,
+    // Long enough that the real export below finishes on a slow Windows runner (one timed out at 400 ms),
+    // short enough that the hung ones still time out well inside the test's limit.
+    exportTimeoutMs: 3000,
     exportCommand: (dir) =>
       shouldHang
         ? { command: process.execPath, args: ["-e", "setTimeout(() => {}, 30000)"] }
