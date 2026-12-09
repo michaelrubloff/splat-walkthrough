@@ -1,11 +1,11 @@
 import * as THREE from "three/webgpu";
-import { Discard, If, max, sRGBTransferOETF, uniform, vec3 } from "three/tsl";
+import { Discard, If, max, uniform, vec3, vec4 } from "three/tsl";
 import {
   createRenderer, GpuArrays, loadSplats, SplatCollection, SplatGenerator, SplatProjection, SplatRenderer, Splats,
   type AnySplatObject, type ArrayData, type CovSplatNode, type SplatView,
 } from "@sparkjsdev/radix";
 import { createIspPass, createSensorPass } from "./camera-sim.tsl.ts";
-import { cocNode, createFitLayer, type FitLayer } from "./fitLayer.ts";
+import { cocNode, createFitLayer, fitPieceDepth, type FitLayer } from "./fitLayer.ts";
 import { dofRadius } from "./dof.ts";
 import { loadPlyStream } from "./plyStream.ts";
 import { pickIndexedCapture } from "./capturePick.ts";
@@ -148,9 +148,8 @@ const phoneProjection = SplatProjection.define("splat-walkthrough-phone", {
 });
 
 const fitName = "splat-walkthrough-phone-fit";
-export const enginePlan = (o: EngineOptions) => ({
-  projection: o.fit ? fitName : phoneProjection.name, colorTargets: o.fit ? 2 : 1,
-});
+export const enginePlan = (o: EngineOptions, backend: GpuInfo["backend"]) =>
+  o.fit && backend === "webgpu" ? { projection: fitName, colorTargets: 3 } : { projection: phoneProjection.name, colorTargets: 1 };
 
 export function fitProjection() {
   if (SplatProjection.names().includes(fitName)) return SplatProjection.get(fitName);
@@ -162,11 +161,19 @@ export function fitProjection() {
       vertex.placeCorner(ctx);
       ctx.out.get("viewDepth").assign(vertex.center(ctx).z.negate());
     } },
-    fragment: {
-      // Radix decodes color on a half-float MRT. Keep the phone's raw RGB through that transfer.
-      color: ({ rgb, alpha }) => ({ rgb: sRGBTransferOETF(rgb), alpha }),
-      // Radix reserves "depth" for hardware depth, so the weighted color attachment is named "splatDepth".
-      outputs: ({ varyings, alpha }) => ({ splatDepth: SplatProjection.weighted(varyings.viewDepth, alpha) }),
+    fragment(ctx) {
+      const alpha = ewa.alpha({ ...ctx, distanceSquared: ewa.distanceSquared(ctx) }).min(1).toVar();
+      If(alpha.lessThan(ctx.params.minAlpha), () => { Discard(); });
+      const z = ctx.varyings.viewDepth;
+      const piece = fitPieceDepth().toVar();
+      const behind = piece.greaterThan(0).and(z.greaterThanEqual(piece));
+      const color = SplatProjection.weighted(ctx.varyings.rgb, alpha);
+      return {
+        output: behind.select(vec4(0), color),
+        behind: behind.select(color, vec4(0)),
+        // Radix reserves "depth" for hardware depth, so weighted scan depth is named "splatDepth".
+        splatDepth: SplatProjection.weighted(z, alpha),
+      };
     },
   });
 }
@@ -205,9 +212,6 @@ async function loadScan(url: string) {
 
 export const createEngine = async (o: EngineOptions): Promise<Engine> => {
   const { cam, debug, film, width, height } = o;
-  const plan = enginePlan(o);
-  if (o.fit) fitProjection();
-
   const renderer = await phoneRenderer(debug?.backend);
   const cleanup: (() => void)[] = [];
   const own = <T extends { dispose(): void }>(resource: T) => {
@@ -219,6 +223,8 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
   };
   try {
     const gpu = gpuInfo(renderer);
+    const plan = enginePlan(o, gpu.backend);
+    if (plan.projection === fitName) fitProjection();
     o.onGpu?.(gpu);
     renderer.setPixelRatio(1);
     renderer.setSize(width, height, false);
@@ -231,7 +237,7 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     const rtRef = own(new THREE.RenderTarget(refW, refH, {
       count: plan.colorTargets,
       type: THREE.HalfFloatType, colorSpace: THREE.NoColorSpace, generateMipmaps: true,
-      minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true,
+      minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, depthBuffer: plan.colorTargets === 1,
     }));
     const rtA = own(new THREE.RenderTarget(width, height, {
       type: THREE.HalfFloatType, colorSpace: THREE.NoColorSpace, depthBuffer: false,
@@ -269,7 +275,7 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     const effectsGlow = !ringGlow && effects?.glows && !debug?.noGlow ? Math.max(0, o.fx!.glow) : 0;
     const scene = new THREE.Scene();
     const dof = makeDof(cam.focusBand, refW / (2 * refTan[0]), maxSplatRadius(width, height), !film?.extSplats);
-    const fit = o.fit ? own(createFitLayer({ rtRef, refCam, dof })) : undefined;
+    const fit = plan.projection === fitName ? own(createFitLayer({ rtRef, refCam, dof })) : undefined;
     const reference = fit?.reference ?? rtRef;
     const glow = !debug?.noGlow && (ringGlow || effectsGlow > 0) ? own(createBloom(renderer, reference, glowKey)) : undefined;
     const splats = own(new SplatRenderer({
@@ -399,6 +405,8 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
       if (backendPlan(e.gpu) === "exact-wait") {
         view!.apply(await view!.sort(camera));
       }
+      // A render-pass clear honors the transparent clear color on all three MRT attachments.
+      if (fit) renderer.autoClear = pass === passes[0];
       renderer.render(e.scene, camera);
     }
   } finally {

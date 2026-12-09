@@ -51,6 +51,7 @@ for (const design of originals) registerDesigns(design.kind, [design]);
 const legacyDefaults = new Map(originals.map(d => [d.kind, d.id]));
 
 export function needsFit(cfg: GfxConfig): boolean {
+  if (cfg.items.length === 0) return false;
   return cfg.fit === true || cfg.items.some(it => !legacyDefaults.has(it.kind)
     || (it.design !== undefined && it.design !== legacyDefaults.get(it.kind)));
 }

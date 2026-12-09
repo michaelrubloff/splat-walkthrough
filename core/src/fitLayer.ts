@@ -1,7 +1,7 @@
 import * as THREE from "three/webgpu";
 import {
-  Break, Fn, If, Loop, bool, float, materialOpacity, max, mrt, perspectiveDepthToViewZ, positionView, screenUV,
-  smoothstep, texture, vec2, vec4,
+  Break, Fn, If, Loop, Var, float, int, materialOpacity, max, mrt, perspectiveDepthToViewZ, positionView, screenUV,
+  smoothstep, struct, texture, uniform, uniformTexture, vec2, vec4,
 } from "three/tsl";
 import { SplatRenderer } from "@sparkjsdev/radix";
 import { fullScreenPass } from "./camera-sim.tsl.ts";
@@ -13,6 +13,19 @@ export const GFX_SEE_THROUGH_LAYER = 3;
 
 export const cocPx = (depth: number, focus: number, apertureTan: number, focalPx: number, focusBand: number) =>
   depth > 0 && apertureTan > 0 ? Math.max(0, Math.abs(depth - focus) / depth - focusBand) * apertureTan * focalPx : 0;
+
+/** One channel of the depth split and source-over composite, with straight input colors. */
+export function fitPixelCpu(coverage: number, pieceDepth: number, piece: number, splatDepth: number,
+  splat: number, alpha: number, background: number) {
+  const over = (color: number, opacity: number, under: number) => color * opacity + under * (1 - opacity);
+  return pieceDepth > 0 && splatDepth >= pieceDepth
+    ? over(piece, coverage, over(splat, alpha, background))
+    : over(splat, alpha, over(piece, coverage, background));
+}
+
+// A Radix projection is registered globally. Each splat draw binds its own engine's current blur target.
+const depthBindings = new WeakMap<THREE.Object3D, ReturnType<typeof uniformTexture>>();
+export const fitPieceDepth = Fn(builder => depthBindings.get(builder.object)!.sample(screenUV).r);
 
 type Scalar = THREE.Node<"float">;
 export const cocNode = (depth: Scalar, focus: Scalar, apertureTan: Scalar, focalPx: number, band: Scalar | number) =>
@@ -69,11 +82,37 @@ function drawLayer(e: Engine, layer: number) {
   }
 }
 
+/** Highest useful coverage mip, from the depth interval of each visible solid. */
+export function pieceSearchLod({ scene, refCam, rtRef, dof }: Engine): number {
+  if (dof.apertureTan.value <= 0) return 0;
+  const bounds = new THREE.Box3(), toView = new THREE.Matrix4();
+  const frustum = new THREE.Frustum().setFromProjectionMatrix(refCam.projectionMatrix, refCam.coordinateSystem, refCam.reversedDepth);
+  let radius = 0;
+  scene.traverseVisible(obj => {
+    if (!(obj instanceof THREE.Mesh) || !obj.layers.isEnabled(GFX_SOLID_LAYER)) return;
+    const geo = obj.geometry;
+    if (!geo.boundingBox) geo.computeBoundingBox();
+    toView.multiplyMatrices(refCam.matrixWorldInverse, obj.matrixWorld);
+    bounds.copy(geo.boundingBox!).applyMatrix4(toView);
+    if (!frustum.intersectsBox(bounds)) return;
+    // CoC is monotonic on each side of focus, so its maximum is at an endpoint.
+    for (const z of [Math.max(refCam.near, -bounds.max.z), Math.min(refCam.far, -bounds.min.z)]) {
+      radius = Math.max(radius, cocPx(z, dof.focus.value, dof.apertureTan.value, dof.focalPx, dof.band));
+    }
+  });
+  if (radius === 0) return 0;
+  // Sample a mip wide enough to see a source within three sigma on either side of the pixel.
+  return Math.min(Math.floor(Math.log2(Math.max(rtRef.width, rtRef.height))),
+    Math.max(1, Math.ceil(Math.log2(6 * Math.min(radius, dof.radiusCapPx)))));
+}
+
 export function createFitLayer({ rtRef, refCam, dof }: Pick<Engine, "rtRef" | "refCam" | "dof">): FitLayer {
   const { width, height } = rtRef;
   const depth = rtRef.textures[1];
+  // Radix matches MRT textures by name and looks for "output". Nearest keeps textureLoad in composite branches.
   rtRef.texture.name = "output";
   depth.name = "splatDepth";
+  rtRef.textures[2].name = "behind";
   for (const attachment of rtRef.textures) {
     attachment.generateMipmaps = false;
     attachment.minFilter = THREE.NearestFilter;
@@ -85,66 +124,79 @@ export function createFitLayer({ rtRef, refCam, dof }: Pick<Engine, "rtRef" | "r
     ...options, depthTexture: new THREE.DepthTexture(width, height, THREE.UnsignedIntType),
   });
   const reference = new THREE.RenderTarget(width, height, options);
-  const pieceDepth = texture(pieces.depthTexture!);
-  const hardwareDepth = pieceDepth.sample(screenUV).r;
-  const outputs = SplatRenderer.blendOutputs(mrt({ output: vec4(0), splatDepth: vec4(0) }));
-  const transfer = fullScreenPass(vec4(0));
-  transfer.material.blending = THREE.NoBlending;
-  transfer.material.fragmentNode = outputs;
+  const moments = new THREE.RenderTarget(width, height, { ...options, format: THREE.RGFormat, depthBuffer: false });
+  moments.texture.name = "pieceMoments";
+  const blurred = new THREE.RenderTarget(width, height, { type: THREE.HalfFloatType, count: 2, depthBuffer: false,
+    minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+  blurred.texture.name = "blurredPiece";
+  blurred.textures[1].name = "pieceDepth";
+  blurred.textures[1].format = THREE.RedFormat;
+  const hardwareDepth = texture(pieces.depthTexture!, screenUV).r;
+  const meters = perspectiveDepthToViewZ(hardwareDepth, float(refCam.near), float(refCam.far)).negate();
   const pieceColor = texture(pieces.texture);
+  const sharp = pieceColor.sample(screenUV).level(float(0));
+  // Filtering both moments with color gives thin rods and cutouts a depth even outside their sharp outline.
+  const pack = fullScreenPass(vec4(meters.mul(sharp.a), sharp.a, 0, 0));
+  const sourceDepth = texture(moments.texture);
   const texel = vec2(1 / width, 1 / height);
-  const composite = fullScreenPass(Fn(() => {
-    const near = float(refCam.near), far = float(refCam.far);
-    const radius = (z: Scalar) => cocNode(z, dof.focus, dof.apertureTan, dof.focalPx, dof.band).min(dof.radiusCapPx);
-    const meters = (d: Scalar) => perspectiveDepthToViewZ(d, near, far).negate();
-    const splat = texture(rtRef.texture, screenUV);
-    const under = pieceColor.sample(screenUV).level(float(0)).toVar();
-    const sigma = float(0).toVar();
-    If(dof.apertureTan.greaterThan(0).and(splat.a.lessThan(1)), () => {
-      If(under.a.greaterThan(0), () => { sigma.assign(radius(meters(hardwareDepth))); }).Else(() => {
-        // Just outside a silhouette, blur at the neighboring solid's depth. Empty pixels have no focus distance.
-        const reach = max(radius(near), radius(far)).mul(3);
-        const nearby = pieceColor.sample(screenUV).level(max(reach.mul(2), 1).log2()).a;
-        If(nearby.greaterThan(0), () => {
-          Loop(Math.ceil(Math.log2(3 * dof.radiusCapPx + 1)) + 1, ({ i }) => {
-            const step = float(i).exp2();
-            If(step.greaterThan(reach.ceil()), () => { Break(); });
-            const found = bool(false).toVar();
-            for (const [x, y] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]]) {
-              const uv = screenUV.add(texel.mul(vec2(x, y)).mul(step));
-              const d = pieceDepth.sample(uv).r;
-              If(d.lessThan(1), () => {
-                sigma.assign(max(sigma, radius(meters(d))));
-                found.assign(true);
-              });
-            }
-            If(found, () => { Break(); });
+  const maxLod = uniform(0, "int");
+  const blurredSample = struct({ color: "vec4", meters: "float" }, "BlurredPieceSample");
+  const sample = Var(Fn(() => {
+    const color = sharp.toVar();
+    const mass = sourceDepth.sample(screenUV).level(float(0)).rg.toVar();
+    const guide = mass.toVar();
+    const firstOccupiedLod = int(0).toVar();
+    // Usually the first coarse lookup rules out the whole neighborhood.
+    If(guide.y.equal(0).and(maxLod.greaterThan(0)), () => {
+      If(sourceDepth.sample(screenUV).level(float(maxLod)).g.greaterThan(0), () => {
+        Loop({ start: 1, end: maxLod, condition: "<=" }, ({ i }) => {
+          guide.assign(sourceDepth.sample(screenUV).level(float(i)).rg);
+          If(guide.y.greaterThan(0), () => {
+            firstOccupiedLod.assign(i);
+            Break();
           });
         });
       });
     });
-    If(sigma.greaterThan(0), () => {
-      // This five-tap binomial kernel has unit variance per axis. Mips integrate the gaps at large radii.
-      const weights = [1, 4, 6, 4, 1];
-      const lod = max(sigma.log2(), 0);
-      under.assign(0);
-      for (const [y, wy] of weights.entries()) for (const [x, wx] of weights.entries()) {
-        const uv = screenUV.add(texel.mul(vec2(x - 2, y - 2)).mul(sigma));
-        under.addAssign(pieceColor.sample(uv).level(lod).mul(wx * wy / 256));
-      }
+    If(guide.y.greaterThan(0).and(dof.apertureTan.greaterThan(0)), () => {
+      const z = guide.x.div(guide.y);
+      const sigma = cocNode(z, dof.focus, dof.apertureTan, dof.focalPx, dof.band).min(dof.radiusCapPx);
+      // A near object can widen the scene bound. Only filter pixels within this source's own blur reach.
+      const localLod = max(sigma.mul(6), 2).log2().ceil();
+      If(sigma.greaterThan(0).and(float(firstOccupiedLod).lessThanEqual(localLod)), () => {
+        color.assign(0);
+        mass.assign(0);
+        const lod = max(sigma.log2(), 0);
+        // Pair adjacent taps of [1,4,6,4,1] with bilinear sampling on the selected mip.
+        const taps = [[-1.2, 5], [0, 6], [1.2, 5]];
+        for (const [y, wy] of taps) for (const [x, wx] of taps) {
+          const uv = screenUV.add(texel.mul(vec2(x, y)).mul(sigma));
+          color.addAssign(pieceColor.sample(uv).level(lod).mul(wx * wy / 256));
+          mass.addAssign(sourceDepth.sample(uv).level(lod).rg.mul(wx * wy / 256));
+        }
+      });
     });
-    return splat.add(under.mul(splat.a.oneMinus()));
+    return blurredSample(color, mass.y.greaterThan(0).select(mass.x.div(max(mass.y, 1e-8)), 0));
   })());
+  const blur = fullScreenPass(vec4(0));
+  blur.material.fragmentNode = mrt({ blurredPiece: sample.get("color"), pieceDepth: sample.get("meters") });
+  const split = SplatRenderer.blendOutputs(mrt({ output: vec4(0), splatDepth: vec4(0), behind: vec4(0) }));
+  for (const t of rtRef.textures) split.setClearColor(t.name, 0, 0);
+  const composite = fullScreenPass(Fn(() => {
+    const front = texture(rtRef.texture, screenUV);
+    const g = texture(blurred.texture, screenUV);
+    const back = texture(rtRef.textures[2], screenUV);
+    return front.add(g.add(back.mul(g.a.oneMinus())).mul(front.a.oneMinus()));
+  })());
+
   composite.material.transparent = true;
   composite.material.blending = THREE.CustomBlending;
   composite.material.blendSrc = THREE.OneFactor;
   composite.material.blendDst = THREE.OneMinusSrcAlphaFactor;
-  // Both destination depth buffers receive the exact tested surface, including holes in cutouts.
-  for (const quad of [transfer, composite]) {
-    quad.material.depthTest = quad.material.depthWrite = true;
-    quad.material.depthFunc = THREE.AlwaysDepth;
-    quad.material.depthNode = hardwareDepth;
-  }
+  // Only the last, see-through draw depth-tests against the sharp geometry.
+  composite.material.depthTest = composite.material.depthWrite = true;
+  composite.material.depthFunc = THREE.AlwaysDepth;
+  composite.material.depthNode = hardwareDepth;
   return {
     pieces, depth, reference,
     prepare(e) {
@@ -154,9 +206,16 @@ export function createFitLayer({ rtRef, refCam, dof }: Pick<Engine, "rtRef" | "r
       r.setClearColor(0, 0);
       r.clear();
       drawLayer(e, GFX_SOLID_LAYER);
+      maxLod.value = pieceSearchLod(e);
+      r.setRenderTarget(moments);
+      pack.render(r);
+      r.setRenderTarget(blurred);
+      blur.render(r);
+      const binding = depthBindings.get(e.splats);
+      if (binding) binding.value = blurred.textures[1];
+      else depthBindings.set(e.splats, uniformTexture(blurred.textures[1]));
       r.setRenderTarget(rtRef);
-      r.setMRT(outputs);
-      transfer.render(r);
+      r.setMRT(split);
     },
     composite(e, sky) {
       const r = e.renderer;
@@ -174,7 +233,9 @@ export function createFitLayer({ rtRef, refCam, dof }: Pick<Engine, "rtRef" | "r
       }
     },
     dispose() {
-      for (const quad of [transfer, composite]) quad.material.dispose();
+      for (const quad of [pack, blur, composite]) quad.material.dispose();
+      blurred.dispose();
+      moments.dispose();
       reference.dispose();
       pieces.dispose();
     },

@@ -623,6 +623,7 @@ const makeRoute = (x: Ctx, it: RouteItem): Built => {
   });
   const mesh = new THREE.Mesh(g, mat);
   mesh.frustumCulled = false;
+  const fitPoint = x.e.fit ? new THREE.Vector3() : undefined;
   x.e.scene.add(mesh);
   return {
     objects: [mesh],
@@ -634,6 +635,16 @@ const makeRoute = (x: Ctx, it: RouteItem): Built => {
       while (k + 1 < sections.length && sections[k + 1] <= st.head + 1e-6) k++;
       mesh.visible = s > 0 && k >= 1;
       g.setDrawRange(0, k * 6);
+      // The fit search needs the drawn length and shader-displaced width of this ribbon.
+      if (fitPoint && mesh.visible) {
+        const bounds = g.boundingBox ??= new THREE.Box3();
+        bounds.makeEmpty();
+        for (let v = 0; v < 2 * (k + 1); v++) {
+          const i = v * 3, scale = arrowF[v] ? st.arrow : 1;
+          fitPoint.set(pos[i] + offs[i] * scale, pos[i + 1], pos[i + 2] + offs[i + 2] * scale);
+          bounds.expandByPoint(fitPoint);
+        }
+      }
       uniforms.uArrow.value = st.arrow;
       uniforms.uFlow.value = st.flow;
     },

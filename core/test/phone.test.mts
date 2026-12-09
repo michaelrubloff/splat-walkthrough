@@ -12,9 +12,9 @@ test("the engine opts into the second projection and reference attachment togeth
   } });
   t.after(() => hook.deregister());
   const { enginePlan } = await import("../src/phone.ts");
-  for (const fit of [undefined, false, true]) {
-    assert.deepEqual(enginePlan({ fit } as Parameters<typeof enginePlan>[0]), fit
-      ? { projection: "splat-walkthrough-phone-fit", colorTargets: 2 }
+  for (const backend of ["webgl2", "webgpu"] as const) for (const fit of [undefined, false, true]) {
+    assert.deepEqual(enginePlan({ fit } as Parameters<typeof enginePlan>[0], backend), fit && backend === "webgpu"
+      ? { projection: "splat-walkthrough-phone-fit", colorTargets: 3 }
       : { projection: "splat-walkthrough-phone", colorTargets: 1 });
   }
 });
