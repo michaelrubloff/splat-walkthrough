@@ -13,7 +13,7 @@ that starts with `[rm-` are Remotion's, every tag that starts with `[hf-` is Hyp
 with `[pc-` is PlayCanvas's. The Spark measurements and workarounds below describe older Remotion and HyperFrames projects.
 New projects use Radix. Their renderer and per-frame sort are described in each adapter's `ENGINE.md`.
 
-A habit lesson that gets broken again should become a check (see SKILL.md, Stage 6).
+A habit lesson that gets broken again should become a check (see `stages/6-retro.md`).
 
 "Scan 1", "scan 2" and so on are only labels, so that lessons from the same capture can be told apart. They say
 nothing about what or where the captures were.
@@ -28,7 +28,7 @@ Add new lessons in the same shape:
 The lessons are in `lessons/`, one file per topic. Below, every tag with its one-line rule, under the file that
 holds it. To look a tag up, find it here and read that one lesson (search the file for the tag in square
 brackets). Do not read every file at the start: SKILL.md, "What to read when", names the files for each stage.
-Lessons from your own films are in `lessons/my-lessons.md`, which has its own index (SKILL.md, Stage 6); this file
+Lessons from your own films are in `lessons/my-lessons.md`, which has its own index (`stages/6-retro.md`); this file
 and the topic files are replaced by updates.
 
 ### `lessons/walk.md`: the walk, the camera and focus
