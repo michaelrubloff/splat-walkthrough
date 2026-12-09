@@ -32,6 +32,10 @@ test("the director fixture builds a film with every row the timeline work needs"
     assert.equal(film.engineKey, DIRECTOR_ENGINE_KEY);
     const fx = spawnSync(process.execPath, [join(dir, "scripts", "fxcheck.mts")], { cwd: dir, encoding: "utf8", timeout: 50_000 });
     assert.equal(fx.status, 0, `fxcheck failed:\n${fx.stdout}\n${fx.stderr}`);
+    // the command the fixture README gives, on the copy
+    const pc = spawnSync("node scripts/export-timeline.mts && node scripts/portalcheck.mts", { cwd: dir, encoding: "utf8", timeout: 50_000, shell: true });
+    assert.equal(pc.status, 0, `portal check failed:\n${pc.stdout}\n${pc.stderr}`);
+    assert.match(pc.stdout, /PASS/, "portalcheck prints PASS");
   } finally {
     removeTempProject(dir);
   }
