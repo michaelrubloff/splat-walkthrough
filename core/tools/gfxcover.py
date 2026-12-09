@@ -10,7 +10,7 @@ test: look at stills at the moments it names.
 Routes and paint lie on the ground. Sight lines graze the ground and cannot distinguish it from an obstruction.
 Check their coverage in stills. A ticker is tested at the same nine points of its
 whole band, in view or not, so its figures are rougher still.
-usage: python -I tools/gfxcover.py [--cell 0.12] [--min 3.0]"""
+usage: python -I tools/gfxcover.py [--cell 0.12] [--min 3.0] [--json <path>]"""
 import json, os, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -19,6 +19,12 @@ import scene
 a = sys.argv[1:]
 cell = float(a[a.index('--cell') + 1]) if '--cell' in a else 0.12
 least = float(a[a.index('--min') + 1]) if '--min' in a else 3.0
+json_path = None
+if '--json' in a:
+    i = a.index('--json') + 1
+    if i == len(a) or a[i].startswith('--'):
+        sys.exit('--json needs an output path')
+    json_path = a[i]
 src = os.path.join(scene.ROOT, 'tools', 'out', 'gfx_projection.json')
 if not os.path.exists(src):
     sys.exit('run `node scripts/export-gfx.mts` first: it writes tools/out/gfx_projection.json')
@@ -56,12 +62,16 @@ def face_points(face):
     return c + [np.array(face['center']), (c[0] + c[1]) / 2, (c[2] + c[3]) / 2, (c[0] + c[2]) / 2, (c[1] + c[3]) / 2]
 
 
+report_items = []
 for it in P['items']:
-    if it['kind'] in ('route', 'paint'):
+    ground = it['kind'] in ('route', 'paint')
+    rows = []
+    if json_path is not None:
+        report_items.append(dict(name=it['name'], kind=it['kind'], ground=ground, rows=rows))
+    if ground:
         print()
         print(f'{it["kind"]} "{it["name"]}": not tested (it lies on the ground); look at stills along it')
         continue
-    rows = []
     for f in range(it['done'], it['f1'], step):
         if it['inFrame'][f]:
             pts = face_points(it.get('coverageFaces', {}).get(str(f), it))
@@ -78,3 +88,7 @@ for it in P['items']:
         worst = max(some, key=lambda x: x[1])
         print(f'  something in the scan is in front from {some[0][0]:.2f} to {some[-1][0]:.2f} s; at most '
               f'{worst[1] * 100:.0f}% of its test points covered (at {worst[0]:.2f} s). Look at stills there.')
+
+if json_path is not None:
+    with open(json_path, 'w', encoding='utf-8') as output:
+        json.dump(dict(fps=fps, step=step, items=report_items), output)
