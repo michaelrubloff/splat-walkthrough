@@ -14,6 +14,12 @@ const filmFiles = [blocking, gfx, scene] as const;
 export class EditConflictError extends Error {
   override name = "EditConflictError";
   readonly status = 409;
+  /** True when the file changed under the write (not, say, a file that is not UTF-8 text). */
+  readonly changed: boolean;
+  constructor(message: string, changed = false) {
+    super(message);
+    this.changed = changed;
+  }
 }
 
 export class EditRefusedError extends Error {
@@ -29,7 +35,8 @@ function refuse(reason: string): never {
 }
 
 function conflict(rel: string): never {
-  throw new EditConflictError(`${rel} changed on disk while saving; try again`);
+  // The same text as the v1.json sample: the next step for a client of the routes.
+  throw new EditConflictError(`${rel} changed since the edit was based on it. Fetch GET /api/v1/versions and try again.`, true);
 }
 
 function checkInside(root: string, path: string) {

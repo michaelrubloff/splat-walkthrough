@@ -6,9 +6,10 @@ import { NO_PAGE, type AgentLink, type StillResult } from "./agentLink.mts";
 import { runDraftCheck, type ChangeEvent } from "./watch.mts";
 import { addDraft, checkDraftPatch, checkNewDraft, loadDrafts, mutateDrafts, updateDraft } from "./drafts.mts";
 import { HistoryConflictError, outsideLabel, type History } from "./history.mts";
-import { runPortalCheck, touchesPortals, type PortalCheckStore } from "./portalCheck.mts";
+import { couldNotRun, runPortalCheck, touchesPortals, type PortalCheckStore } from "./portalCheck.mts";
 import {
-  close,
+  CloseConflictError,
+  closeRequest,
   draftToRequest,
   giveBack,
   listRequests,
@@ -44,19 +45,29 @@ export type ApiV1Deps = {
 };
 
 /**
- * Runs the project's portal check and files its first failing line (or none) in the store. Undefined when the project
- * has no check to run, so the answer carries no `check`; null is a check that found nothing.
+ * Runs the project's portal check and files its first failing line (or none) in the store, as the answer's fields:
+ * `check` is that line, or null for a check that found nothing; none when the project has no check to run. A check
+ * that could not run (the script crashed, say) gives a `note` instead and leaves the store as it was: it says
+ * nothing about the portals, so it never marks their blocks.
  */
-async function recheckPortals(d: ApiV1Deps): Promise<string | null | undefined> {
+async function recheckPortals(d: ApiV1Deps): Promise<{ check?: string | null; note?: string }> {
   const store = d.portalCheck;
-  if (!store) return undefined;
+  if (!store) return {};
   const run = store.begin();
   const got = await runPortalCheck(d.root);
-  if (got === null) return undefined;
+  if (got === null) return {};
+  if ("ran" in got) return { note: couldNotRun(got.reason) };
   const line = got.ok ? null : got.line;
   // a slower, older run never overwrites a newer answer; it answers with its own result
-  return store.finish(run, line) ? store.held() : line;
+  return { check: store.finish(run, line) ? store.held() : line };
 }
+
+/** The answer's `note`: the notes that apply, as one line (a single note is sent as it is). */
+const notes = (...lines: (string | undefined | false)[]): { note?: string } => {
+  const kept = lines.filter((l): l is string => typeof l === "string" && l.length > 0);
+  if (kept.length <= 1) return kept.length ? { note: kept[0] } : {};
+  return { note: kept.map((l) => (/[.!?]$/.test(l) ? l : l + ".")).join(" ") };
+};
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -178,7 +189,7 @@ const isBusy = (err: unknown): boolean => err instanceof Error && /^another proc
 
 /** The status a store error maps to. The stores throw plain Errors with a next step in the message. */
 function storeStatus(err: unknown): number {
-  if (err instanceof HistoryConflictError) return err.status;
+  if (err instanceof HistoryConflictError || err instanceof CloseConflictError) return err.status;
   const msg = err instanceof Error ? err.message : "";
   if (/^no (request|draft) /.test(msg)) return 404;
   if (/^invalid request id|must be a (non-empty )?string/.test(msg)) return 400;
@@ -252,12 +263,12 @@ export async function handleApiV1(
         note = `Saved, but the history step was merged with an outside change (${d.oneLineError(err)})`;
       }
       // A portal edit runs the project's portal check; the edit stays whatever it says. While a failure is held, any edit re-runs it.
-      const check = d.portalCheck && (touchesPortals(list) || d.portalCheck.held() !== null) ? await recheckPortals(d) : undefined;
+      const portals = d.portalCheck && (touchesPortals(list) || d.portalCheck.held() !== null) ? await recheckPortals(d) : {};
       d.sendJson(res, 200, {
         versions: done.versions,
         step,
-        ...(note ? { note } : {}),
-        ...(check !== undefined ? { check } : {}),
+        ...notes(note, portals.note),
+        ...(portals.check !== undefined ? { check: portals.check } : {}),
       });
     } catch (err) {
       if (err instanceof EditConflictError || err instanceof EditRefusedError || err instanceof HistoryConflictError) {
@@ -296,13 +307,13 @@ export async function handleApiV1(
           !listRequests(d.root, { status: "all" }).some((r) => r.id === top.requestId);
         const step = history.undo();
         // Undo may fix or break the portals (undoing a fix brings the failure back): look again after any undo of a source file.
-        const check = d.portalCheck && (d.portalCheck.held() !== null || step?.files.some((f) => f.rel.startsWith("src/")))
+        const portals = d.portalCheck && (d.portalCheck.held() !== null || step?.files.some((f) => f.rel.startsWith("src/")))
           ? await recheckPortals(d)
-          : undefined;
+          : {};
         d.sendJson(res, 200, {
           step,
-          ...(gone ? { note: `Request ${top.requestId} was deleted, so there was nothing to reopen; its film changes were undone.` } : {}),
-          ...(check !== undefined ? { check } : {}),
+          ...notes(gone && `Request ${top.requestId} was deleted, so there was nothing to reopen; its film changes were undone.`, portals.note),
+          ...(portals.check !== undefined ? { check: portals.check } : {}),
         });
       }
     } catch (err) {
@@ -480,7 +491,8 @@ async function handleRequests(
         if (typeof b.caller !== "string" || b.caller.trim() === "" || typeof b.reply !== "string" || b.reply.trim() === "") {
           return send(400, { error: 'Send {"caller": "<your caller id>", "reply": "<what you did>"}.' });
         }
-        return send(200, { request: close(d.root, d.history(), first, b.caller, b.reply) });
+        // `note` names the agent's writes that stay their own undo steps (a later edit touched the same file).
+        return send(200, closeRequest(d.root, d.history(), first, b.caller, b.reply));
       }
       return send(404, { error: `No route /api/v1${route}. See review/README.md for /api/v1.` });
     }

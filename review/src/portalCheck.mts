@@ -10,7 +10,14 @@ import { extractStderrLine } from "./watch.mts";
 export const PORTAL_CHECK_TIMEOUT_MS = 15_000;
 const MAX_OUT = 64 * 1024;
 
-export type PortalCheckResult = { ok: true } | { ok: false; line: string };
+/**
+ * `ok: false` is the script's own first `FAIL:` line: a portal that fails. `ran: false` is a check that could not run
+ * (it crashed before printing a `FAIL:` line, could not start, or did not finish): it says nothing about the portals.
+ */
+export type PortalCheckResult = { ok: true } | { ok: false; line: string } | { ran: false; reason: string };
+
+/** The notice for a check that could not run (shown as a note, never on the portal's blocks). */
+export const couldNotRun = (reason: string): string => `The portal check could not run: ${reason}`;
 
 /**
  * Runs `node scripts/portalcheck.mts` in the project folder, bounded at `timeoutMs`. Null when the project has no such
@@ -39,7 +46,7 @@ export const runPortalCheck = (projectDir: string, timeoutMs = PORTAL_CHECK_TIME
       } catch {
         // already gone
       }
-      finish({ ok: false, line: `The portal check did not finish in ${Math.round(timeoutMs / 100) / 10} s; run node scripts/portalcheck.mts in the project.` });
+      finish({ ran: false, reason: `it did not finish in ${Math.round(timeoutMs / 100) / 10} s; run node scripts/portalcheck.mts in the project.` });
     }, timeoutMs);
     child.stdout?.on("data", (c: Buffer | string) => {
       out = (out + c.toString()).slice(-MAX_OUT);
@@ -47,12 +54,13 @@ export const runPortalCheck = (projectDir: string, timeoutMs = PORTAL_CHECK_TIME
     child.stderr?.on("data", (c: Buffer | string) => {
       err = (err + c.toString()).slice(-MAX_OUT);
     });
-    child.on("error", (e) => finish({ ok: false, line: `The portal check could not start: ${e.message}` }));
+    child.on("error", (e) => finish({ ran: false, reason: `it could not start (${e.message})` }));
     child.on("close", (code) => {
+      // Only the script's own FAIL lines mark a portal; a crash (a missing package, say) is a notice instead.
       const fail = out.split(/\r?\n/).find((l) => /^\s*FAIL:/.test(l));
       if (fail) return finish({ ok: false, line: fail.replace(/^\s*FAIL:\s*/, "").trim() });
       if (code === 0) return finish({ ok: true });
-      finish({ ok: false, line: extractStderrLine(err, `The portal check exited with code ${code}.`) });
+      finish({ ran: false, reason: extractStderrLine(err, `it exited with code ${code}`) });
     });
   });
 };

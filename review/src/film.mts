@@ -324,9 +324,16 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
   ensureThreeFallback();
   const root = resolve(projectDir);
   // The versions of the film files this export is built from, read first: a file changed meanwhile only makes them older.
-  const sourceVersions = Object.fromEntries(
-    (["src/blocking.ts", "src/gfxItems.ts", "src/scene.json"] as const).map((rel) => [rel, fileVersion(root, rel)]),
-  ) as NonNullable<FilmDoc["sourceVersions"]>;
+  // A film file linked from outside the project has no version (the edit routes refuse it): the field is then left out,
+  // and a client bases its edit on GET /api/v1/versions instead. The export itself goes on.
+  let sourceVersions: FilmDoc["sourceVersions"];
+  try {
+    sourceVersions = Object.fromEntries(
+      (["src/blocking.ts", "src/gfxItems.ts", "src/scene.json"] as const).map((rel) => [rel, fileVersion(root, rel)]),
+    ) as NonNullable<FilmDoc["sourceVersions"]>;
+  } catch {
+    sourceVersions = undefined;
+  }
 
   const motion = (await import(fileUrl(root, "src/motion.ts"))) as MotionModule;
   const blocking = (await import(fileUrl(root, "src/blocking.ts"))) as BlockingModule;
@@ -737,7 +744,7 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     compileKey,
     drafts: draftPreviews,
     values: filmValues,
-    sourceVersions,
+    ...(sourceVersions ? { sourceVersions } : {}),
   };
 };
 

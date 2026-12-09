@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createReviewServer } from "../mcp/server.mts";
-import { setAnswerTap } from "../mcp/windowClient.mts";
+import { START_HINT, setAnswerTap } from "../mcp/windowClient.mts";
+import { killProcessTreeSync } from "../src/renderRunner.mts";
 import { startServer } from "../src/server.mts";
 import { stateFilePath } from "../src/stateFile.mts";
 import { checkShape } from "./contractShape.mts";
@@ -85,6 +87,12 @@ const waitFor = async (what: string, ok: () => boolean | Promise<boolean>) => {
     await new Promise((r) => setTimeout(r, 20));
   }
 };
+
+/** Waits until the window's film was built from the film files as they are now. */
+const filmCaughtUp = (url: string) => waitFor("film versions", async () => {
+  const [f, v] = await Promise.all([fetch(url + "/api/film"), fetch(url + "/api/v1/versions")]);
+  return JSON.stringify(((await f.json()) as any).sourceVersions) === JSON.stringify(await v.json());
+});
 
 /** Every answer of a /api/v1 route that the server used matches its sample in v1.json. */
 const contractKey = (method: string, path: string): string | undefined => {
@@ -237,6 +245,21 @@ test("give_back_request returns a taken request; with no page open the take stil
   checkAnswers();
 });
 
+test("a request still taken by an earlier session is named on take_request, with how to give it back", T, async (t) => {
+  const w = await startWindow(t);
+  await post(w.url, "/api/v1/drafts", aDraft());
+  const earlier = await connect(t, w.dir);
+  await earlier.call("submit_drafts", { ids: ["d1"] });
+  assert.ok(!(await earlier.call("take_request")).isError);
+  const later = await connect(t, w.dir); // a new session: a new caller id
+  const none = textOf(await later.call("take_request"));
+  assert.match(none, /^Nothing submitted\. Request d1 is still taken by an earlier session/);
+  assert.match(none, /give_back_request with id "d1", then take_request again/);
+  assert.ok(!(await later.call("give_back_request", { id: "d1" })).isError);
+  assert.equal(JSON.parse((await later.call("take_request")).content[0].text!).request.id, "d1", "the new session takes it");
+  checkAnswers();
+});
+
 test("set_value, retime and delete_entry edit through the window; undo reverts; the server writes no file itself", T, async (t) => {
   const w = await startWindow(t);
   const { call } = await connect(t, w.dir);
@@ -290,6 +313,7 @@ test("undo refuses a step the user made unless the user asked; it never undoes a
   assert.equal(refused.isError, true);
   assert.match(textOf(refused), /made by the user in the window.*userAsked true/);
   assert.notEqual(readFileSync(blocking, "utf8"), original, "nothing was undone");
+  await filmCaughtUp(w.url); // set_value is based on the film the agent reads: wait until it shows the user's edit
   const mine = await call("set_value", { ref: { list: "EFFECTS", index: 0 }, path: ["speed"], value: 10 });
   const mineId = Number(/call undo with step ([0-9]+)/.exec(textOf(mine))![1]);
   const wrong = await call("undo", { step: users });
@@ -431,7 +455,11 @@ test("with the window stopped, reads come from files and say so; every edit and 
   assert.ok(items[0].settings.some((x: any) => x.name === "speed"));
   assert.match(textOf(await call("library_search", { words: "zzzqqq" })), /^window closed, from files\nNo Library item/);
 
-  const hint = "window not running: start it with node review/review.mts <project>";
+  const hint = START_HINT;
+  // the hint names this skill's own review.mts by its full path, so it works from any folder
+  const cli = join(import.meta.dirname, "..", "review.mts").replaceAll("\\", "/");
+  assert.ok(hint === `window not running: start it with node ${cli} <project>` || hint === `window not running: start it with node "${cli}" <project>`, hint);
+  assert.ok(existsSync(cli));
   const before = readFileSync(join(w.dir, "src", "blocking.ts"));
   const attempts: [string, Record<string, unknown>][] = [
     ["set_value", { ref: { list: "EFFECTS", index: 0 }, path: ["speed"], value: 6 }],
@@ -480,7 +508,7 @@ test("a stale state file gives the start hint in under 2 s (dead pid, and a live
     const r = await call("set_value", { ref: { list: "EFFECTS", index: 0 }, path: ["speed"], value: 6 });
     assert.ok(Date.now() - began < 2000, `pid ${pid}: answered in ${Date.now() - began} ms`);
     assert.equal(r.isError, true);
-    assert.equal(textOf(r), "window not running: start it with node review/review.mts <project>");
+    assert.equal(textOf(r), START_HINT);
   }
   // a window that is up but is not this project's: hello disagrees
   const other = await startWindow(t);
@@ -489,7 +517,7 @@ test("a stale state file gives the start hint in under 2 s (dead pid, and a live
   const began = Date.now();
   const r = await call("undo", { step: 1 });
   assert.ok(Date.now() - began < 2000);
-  assert.equal(textOf(r), "window not running: start it with node review/review.mts <project>");
+  assert.equal(textOf(r), START_HINT);
 });
 
 const mkdirSyncFor = (file: string) => mkdirSync(dirname(file), { recursive: true });
@@ -507,4 +535,125 @@ test("started as a program over stdio it lists the tools and reads the files", T
   assert.equal((await client.listTools()).tools.length, Object.keys(TABLE).length);
   const r = (await client.callTool({ name: "list_requests", arguments: {} })) as ToolResult;
   assert.match(textOf(r), /^window closed, from files\n/);
+});
+
+const SERVER = join(import.meta.dirname, "..", "mcp", "server.mts");
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** The MCP server as a program, sent `initialize`. Always stop it with `stop()` (it kills the whole process tree). */
+const launch = (entry: string, args: string[]) => {
+  const child = spawn(process.execPath, [entry, ...args], { stdio: ["pipe", "pipe", "pipe"] });
+  let out = "";
+  let err = "";
+  child.stdout.on("data", (c) => (out += c));
+  child.stderr.on("data", (c) => (err += c));
+  const exited = new Promise<number | null>((r) => child.once("exit", (code) => r(code)));
+  child.stdin.write(JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "initialize",
+    params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } },
+  }) + "\n");
+  return {
+    child,
+    /** Whether it answered `initialize` within `ms`. */
+    answered: async (ms: number): Promise<boolean> => {
+      const end = Date.now() + ms;
+      while (!out.includes('"serverInfo"') && child.exitCode === null && Date.now() < end) await sleep(20);
+      return out.includes('"serverInfo"');
+    },
+    /** The exit code, or "running" when it has not ended within `ms`. */
+    exitWithin: (ms: number) => Promise.race([exited, sleep(ms).then(() => "running" as const)]),
+    stderr: () => err,
+    stop: () => {
+      if (child.exitCode === null && child.signalCode === null && child.pid) killProcessTreeSync(child.pid);
+    },
+  };
+};
+
+test("started through a junction or symlink to the skill folder, the server still runs and answers", T, async (t) => {
+  const dir = await directorFixture();
+  const links = mkdtempSync(join(tmpdir(), "mcp-link-"));
+  const link = join(links, "review");
+  try {
+    try {
+      symlinkSync(join(import.meta.dirname, ".."), link, "junction");
+    } catch (err) {
+      t.skip(`this system refused to make a link, so the check did not run: ${(err as Error).message}`);
+      return;
+    }
+    const run = launch(join(link, "mcp", "server.mts"), ["--project", dir]);
+    try {
+      assert.equal(await run.answered(15_000), true, `no answer through the link; stderr: ${run.stderr()}`);
+    } finally {
+      run.stop();
+    }
+  } finally {
+    try { unlinkSync(link); } catch { /* not made */ }
+    rmdirSync(links);
+    removeTempProject(dir);
+  }
+});
+
+test("when its client goes away (stdin ends) the server exits, with and without --channel, and the window's agent lapses", T, async () => {
+  let now = 1_000_000;
+  const dir = await directorFixture();
+  const s = await startServer({ projectDir: dir, res: "preview", open: false, agentLink: { now: () => now } });
+  const agent = async () => (await (await fetch(s.url + "/api/v1/agent")).json()) as { connected: boolean; push: boolean };
+  try {
+    for (const channel of [true, false]) {
+      const run = launch(SERVER, ["--project", dir, ...(channel ? ["--channel"] : [])]);
+      try {
+        assert.equal(await run.answered(15_000), true, run.stderr());
+        await waitFor("the agent's check-in", async () => (await agent()).connected);
+        assert.equal((await agent()).push, channel);
+        run.child.stdin.end();
+        const code = await run.exitWithin(5_000);
+        assert.notEqual(code, "running", `channel ${channel}: still running 5 s after its stdin ended`);
+        now += 46_000;
+        assert.deepEqual(await agent(), { connected: false, push: false });
+        await sleep(300);
+        assert.equal((await agent()).connected, false, "no check-in after it went away");
+      } finally {
+        run.stop();
+      }
+    }
+  } finally {
+    await s.close();
+    removeTempProject(dir);
+  }
+});
+
+test("set_value and delete_entry are based on the film the agent read: a stale film is refused, a retried delete never takes the next entry", T, async (t) => {
+  const w = await startWindow(t);
+  const { call } = await connect(t, w.dir);
+  const blocking = join(w.dir, "src", "blocking.ts");
+  const original = readFileSync(blocking, "utf8");
+  const caughtUp = () => filmCaughtUp(w.url);
+
+  const set = await call("set_value", { ref: { list: "EFFECTS", index: 0 }, path: ["speed"], value: 6 });
+  assert.ok(!set.isError, textOf(set));
+  assert.match(textOf(set), /^dissolve speed 4 → 6\. /, "the window's own label for the step");
+  assert.ok(!(await call("undo", { step: Number(/call undo with step ([0-9]+)/.exec(textOf(set))![1]) })).isError);
+  assert.equal(readFileSync(blocking, "utf8"), original);
+  await caughtUp();
+
+  // the file changes on disk and the film has not caught up yet: set_value is refused and nothing is written
+  const edited = original + "\n// by hand\n";
+  writeFileSync(blocking, edited);
+  const stale = await call("set_value", { ref: { list: "EFFECTS", index: 0 }, path: ["speed"], value: 7 });
+  assert.equal(stale.isError, true, textOf(stale));
+  assert.match(textOf(stale), /nothing was written/);
+  assert.equal(readFileSync(blocking, "utf8"), edited);
+  await caughtUp();
+
+  // a delete sent twice: the second is refused, so the entry that moved up into index 0 stays
+  const del = await call("delete_entry", { ref: { list: "EFFECTS", index: 0 } });
+  assert.ok(!del.isError, textOf(del));
+  assert.match(textOf(del), /^delete /);
+  const afterOne = readFileSync(blocking, "utf8");
+  assert.ok(!afterOne.includes('kind: "dissolve", at: 1'), "the dissolve is gone");
+  assert.ok(afterOne.includes('kind: "pattern"'));
+  const retry = await call("delete_entry", { ref: { list: "EFFECTS", index: 0 } });
+  assert.equal(retry.isError, true, textOf(retry));
+  assert.equal(readFileSync(blocking, "utf8"), afterOne, "the next entry was not deleted");
+  checkAnswers();
 });

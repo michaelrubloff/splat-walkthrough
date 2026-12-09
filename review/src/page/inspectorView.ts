@@ -394,7 +394,11 @@ export const createInspector = (host: HTMLElement, o: InspectorOptions): Inspect
       btn.textContent = "Send it to the agent";
       btn.addEventListener("click", () => {
         btn.disabled = true;
-        void Promise.resolve(o.onSendToAgent(agentText, current)).then(() => setStatus("Sent to the agent as a draft.", "ok"));
+        // A draft waits for the user's Submit; nothing is sent to the agent yet.
+        void Promise.resolve()
+          .then(() => o.onSendToAgent(agentText, current))
+          .then(() => setStatus("Saved as a draft: press Submit to send it.", "ok"))
+          .catch((err: unknown) => setStatus(`Could not save the draft: ${err instanceof Error ? err.message : String(err)}`, "error"));
       });
       status.append(" ", btn);
     }

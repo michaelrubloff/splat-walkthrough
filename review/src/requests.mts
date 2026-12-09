@@ -6,9 +6,16 @@ export type { Stage };
 
 export type RequestHistory = {
   lastStepId(): number;
-  groupAsAgent(sinceStepId: number, requestId: string, label: string, caller?: string): unknown;
+  /** Makes the request's one agent step; `separate` names the agent's writes left as their own steps (see history.mts). */
+  groupAsAgent(sinceStepId: number, requestId: string, label: string, caller?: string): { separate?: { rel: string; steps: number[] }[] } | void;
   list?(limit?: number): { id: number; who: string; requestId: string | null }[];
 };
+
+/** A close whose history step could not be saved: the request is still taken, and the message says what to do. */
+export class CloseConflictError extends Error {
+  override name = "CloseConflictError";
+  readonly status = 409;
+}
 
 const groupedClosures = new WeakMap<RequestHistory, Set<string>>();
 
@@ -409,13 +416,28 @@ export const giveBack = (projectDir: string, id: string): Request => {
   });
 };
 
-export const close = (
+/** The close answer: the request, and a one-line `note` when some of the agent's writes stay their own undo steps. */
+export type CloseResult = { request: Request; note?: string };
+
+const separateNote = (separate: { rel: string; steps: number[] }[]): string | undefined =>
+  separate.length === 0
+    ? undefined
+    : `Kept as separate undo steps, because the same file was edited after them (by the user or another agent): ${separate
+        .map((s) => `${s.rel} (step${s.steps.length === 1 ? "" : "s"} ${s.steps.join(", ")})`)
+        .join("; ")}. Undoing this request leaves them.`;
+
+/**
+ * Closes a taken request with the agent's reply. A close always makes the request's one agent step (see
+ * history.mts groupAsAgent), filed before the request is saved as done: if the step cannot be saved, the request stays
+ * taken and the error says what to do. A repeated close with the same reply is answered and makes no second step.
+ */
+export const closeRequest = (
   projectDir: string,
   history: RequestHistory,
   id: string,
   caller: string,
   reply: string,
-): Request => {
+): CloseResult => {
   const { kind, num } = parseRequestId(id);
   if (typeof caller !== "string" || caller.trim().length === 0) {
     throw new Error("caller must be a non-empty string");
@@ -423,72 +445,92 @@ export const close = (
   if (typeof reply !== "string") {
     throw new Error("reply must be a string");
   }
+  const firstLine = reply.split(/\r?\n/, 1)[0].trim();
+  const label = firstLine.length > 0 ? `agent: request ${id}, ${firstLine}` : `agent: request ${id}`;
+  let note: string | undefined;
+  /** Files the step unless it exists; false when it could not be saved (`failure` holds why). */
+  let failure = "";
+  const group = (takenAt: number, open: boolean): boolean => {
+    // An open request has its step only when the journal holds it (a save of the request that failed after the step):
+    // the in-memory mark is not asked, as a reopened request taken again can repeat an old takenAt.
+    const filed = open
+      ? typeof history.list === "function" && history.list().some((s) => s.who === "agent" && s.requestId === id && s.id > takenAt)
+      : isAlreadyGrouped(history, projectDir, id, takenAt);
+    if (filed) return true;
+    try {
+      const got = history.groupAsAgent(takenAt, id, label, caller);
+      note = separateNote((got && got.separate) || []);
+    } catch (err) {
+      // its first sentence only: the next step is this error's own
+      failure = (err instanceof Error ? err.message : String(err)).split(/\r?\n/, 1)[0].split(". ", 1)[0].replace(/[.\s]+$/, "");
+      return false;
+    }
+    markGrouped(history, projectDir, id, takenAt);
+    return true;
+  };
+  const refused = (): CloseConflictError =>
+    new CloseConflictError(
+      `request ${id} is still taken: its undo step could not be saved (${failure}). Wait a moment and close it again, or give it back.`,
+    );
+
+  type Outcome = { request: Request; refused: boolean };
+  // Called with the store's lock held. A request someone else took, or one done with another reply, throws as before.
+  const settle = <T extends Draft | Note>(entry: T, stage: Stage, toRequest: (x: T) => Request): { save: boolean; value: Outcome } => {
+    const takenBy = entry.takenBy ?? null;
+    if (entry.status === "done") {
+      if (entry.reply !== reply) {
+        throw new Error(`request ${id} is already done with a different reply; send the same reply, or read it from GET /api/v1/requests/${id}`);
+      }
+      if (takenBy !== null && takenBy !== caller) {
+        throw new Error(`request ${id} is taken by another caller; close it with the caller id that took it`);
+      }
+      // A request left done without its step (an older window, or a save that failed): file it now, or take it back to taken.
+      if (entry.takenAt === null || entry.takenAt === undefined || group(entry.takenAt, false)) {
+        return { save: false, value: { request: toRequest(entry), refused: false } };
+      }
+      entry.status = "open";
+      entry.reply = null;
+      return { save: true, value: { request: toRequest(entry), refused: true } };
+    }
+    if (stage !== "taken") {
+      throw new Error(`request ${id} is not taken; take it before closing`);
+    }
+    if (takenBy !== null && takenBy !== caller) {
+      throw new Error(`request ${id} is taken by another caller; close it with the caller id that took it`);
+    }
+    const takenAt = entry.takenAt ?? history.lastStepId();
+    // The step first: if it cannot be saved, nothing is saved and the request stays taken.
+    if (!group(takenAt, true)) return { save: false, value: { request: toRequest(entry), refused: true } };
+    entry.takenAt = takenAt;
+    entry.status = "done";
+    entry.reply = reply;
+    return { save: true, value: { request: toRequest(entry), refused: false } };
+  };
 
   const outcome =
     kind === "draft"
       ? mutateDrafts(projectDir, (drafts) => {
           const d = drafts.find((x) => x.id === num);
           if (!d) throw new Error(`no request ${id}; read GET /api/v1/requests for the ids`);
-          if (d.status === "done") {
-            if (d.reply !== reply) {
-              throw new Error(`request ${id} is already done with a different reply; send the same reply, or read it from GET /api/v1/requests/${id}`);
-            }
-            if (d.takenBy !== null && d.takenBy !== caller) {
-              throw new Error(`request ${id} is taken by another caller; close it with the caller id that took it`);
-            }
-            return { save: false, value: { request: draftToRequest(d), wasOpen: false, takenAt: d.takenAt } };
-          }
-          if (d.stage !== "taken") {
-            throw new Error(`request ${id} is not taken; take it before closing`);
-          }
-          if (d.takenBy !== null && d.takenBy !== caller) {
-            throw new Error(`request ${id} is taken by another caller; close it with the caller id that took it`);
-          }
-          const takenAt = d.takenAt ?? history.lastStepId();
-          d.takenAt = takenAt;
-          d.status = "done";
-          d.reply = reply;
-          return { save: true, value: { request: draftToRequest(d), wasOpen: true, takenAt } };
+          return settle(d, d.stage, draftToRequest);
         })
       : mutateNotes(projectDir, (notes) => {
           const n = notes.find((x) => x.id === num);
           if (!n) throw new Error(`no request ${id}; read GET /api/v1/requests for the ids`);
-          if (n.status === "done") {
-            if (n.reply !== reply) {
-              throw new Error(`request ${id} is already done with a different reply; send the same reply, or read it from GET /api/v1/requests/${id}`);
-            }
-            if (n.takenBy !== null && n.takenBy !== undefined && n.takenBy !== caller) {
-              throw new Error(`request ${id} is taken by another caller; close it with the caller id that took it`);
-            }
-            return {
-              save: false,
-              value: { request: noteToRequest(n), wasOpen: false, takenAt: n.takenAt ?? null },
-            };
-          }
-          if (noteStage(n) !== "taken") {
-            throw new Error(`request ${id} is not taken; take it before closing`);
-          }
-          if (n.takenBy !== null && n.takenBy !== undefined && n.takenBy !== caller) {
-            throw new Error(`request ${id} is taken by another caller; close it with the caller id that took it`);
-          }
-          const takenAt = n.takenAt ?? history.lastStepId();
-          n.takenAt = takenAt;
-          n.status = "done";
-          n.reply = reply;
-          return { save: true, value: { request: noteToRequest(n), wasOpen: true, takenAt } };
+          return settle(n, noteStage(n), noteToRequest);
         });
-
-  const needsGroup =
-    outcome.wasOpen ||
-    (outcome.takenAt !== null && !isAlreadyGrouped(history, projectDir, id, outcome.takenAt));
-  if (needsGroup && outcome.takenAt !== null) {
-    const firstLine = reply.split(/\r?\n/, 1)[0].trim();
-    const label = firstLine.length > 0 ? `agent: request ${id}, ${firstLine}` : `agent: request ${id}`;
-    history.groupAsAgent(outcome.takenAt, id, label, caller);
-    markGrouped(history, projectDir, id, outcome.takenAt);
-  }
-  return outcome.request;
+  if (outcome.refused) throw refused();
+  return { request: outcome.request, ...(note ? { note } : {}) };
 };
+
+/** `closeRequest`'s request alone. */
+export const close = (
+  projectDir: string,
+  history: RequestHistory,
+  id: string,
+  caller: string,
+  reply: string,
+): Request => closeRequest(projectDir, history, id, caller, reply).request;
 
 export const reopen = (projectDir: string, id: string): Request => {
   const { kind, num } = parseRequestId(id);

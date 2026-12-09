@@ -1998,8 +1998,12 @@ const writeFilm = async (seg: Segment, ops: EditOp[], words: string, chainable =
   if (outcome.kind === "done") {
     filmVersions = outcome.versions;
     ownChain = nextChain(ownChain, planned, outcome.versions, chainable);
+    // A note is a notice (a portal check that could not run, say), never a failure: only `check` is.
+    const said = outcome.notes.map((n) => (/[.!?]$/.test(n) ? n : n + ".")).join(" ");
     if (typeof outcome.check === "string") {
-      inspector.setStatus(`Saved, but the portal check fails: ${outcome.check} Undo is in the agent bar.`, "error");
+      inspector.setStatus(`Saved, but the portal check fails: ${outcome.check} ${said ? said + " " : ""}Undo is in the agent bar.`, "error");
+    } else if (said) {
+      inspector.setStatus(`${said.startsWith("Saved") ? "" : "Saved. "}${said} Undo is in the agent bar.`, "note");
     } else {
       inspector.setStatus("Saved. Undo is in the agent bar.", "ok");
     }

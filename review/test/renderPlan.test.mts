@@ -1168,6 +1168,11 @@ test("a draft effect on an effect-less film does not change the render plan", ()
     // a real effect still counts
     (drafted.track.fx.items[0] as { draft?: boolean }).draft = false;
     assert.notDeepEqual(memory(drafted), memory(plain));
+    // with no drafts at all the glow counts exactly as before, even with no effect items
+    const glowOnly = make();
+    glowOnly.track.fx = { glow: 0.5, glowKey: 1.05, items: [] };
+    const bloom = (f: FilmDoc) => memory(f).map((m) => JSON.stringify(m));
+    assert.notDeepEqual(bloom(glowOnly), bloom(plain), "a glow with no items still counts its bloom");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

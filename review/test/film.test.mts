@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import type { FilmDoc } from "../src/film-types.ts";
@@ -173,6 +173,29 @@ test("buildFilm falls back to review's three when the project has no node_module
     assert.equal(film.timeline.frames > 0, true);
   } finally {
     cleanupTempProject(p);
+  }
+});
+
+test("a film file linked from outside the project: the export still runs and leaves out sourceVersions", TEST_TIMEOUT, (t) => {
+  const p = tempProject(TEST_PROJECT, { name: "film-linked" });
+  const outside = mkdtempSync(join(tmpdir(), "film-linked-out-"));
+  try {
+    const scene = join(p, "src", "scene.json");
+    const moved = join(outside, "scene.json");
+    cpSync(scene, moved);
+    rmSync(scene);
+    try {
+      symlinkSync(moved, scene, "file");
+    } catch (err) {
+      t.skip(`this system refused to make a file link, so the check did not run: ${(err as Error).message}`);
+      return;
+    }
+    const film = exportFilm(p);
+    assert.equal(film.timeline.frames > 0, true);
+    assert.equal("sourceVersions" in film, false, "no version for a file outside the project");
+  } finally {
+    cleanupTempProject(p);
+    cleanupDir(outside);
   }
 });
 

@@ -92,7 +92,8 @@ test("grouping catches a pending request close, survives restart and reopens onc
   writeFileSync(join(dir, blocking), "second");
   history.record([blocking], "outside", outside);
   writeFileSync(join(dir, request), "closed");
-  const group = history.groupAsAgent(marker, "draft:1", "agent: request draft:1, done");
+  const { step: group, separate } = history.groupAsAgent(marker, "draft:1", "agent: request draft:1, done");
+  assert.deepEqual(separate, []);
   assert.equal(group?.who, "agent");
   assert.equal(group.requestId, "draft:1");
   // The request file is not covered by the history: it is in no step.
@@ -109,6 +110,37 @@ test("grouping catches a pending request close, survives restart and reopens onc
   assert.equal(history.record([request], "outside", outside), null, "the reopen is not a history step");
   assert.equal(readFileSync(join(dir, blocking), "utf8"), original);
   assert.deepEqual(history.list().at(-1), keep);
+}));
+
+test("grouping leaves the agent's writes to a file the user edited after them as their own step; the rest folds", timeout, () => project(dir => {
+  let history = openHistory(dir);
+  const other = "src/other.ts";
+  const marker = history.lastStepId();
+  writeFileSync(join(dir, blocking), "agent");
+  writeFileSync(join(dir, other), "agent's own");
+  const agentWrite = history.record([blocking, other], "outside", outside)!;
+  writeFileSync(join(dir, blocking), "user");
+  const user = history.record([blocking], "window", "you: edit")!;
+  writeFileSync(join(dir, blocking), "agent again");
+  history.record([blocking], "outside", outside);
+  const { step, separate } = history.groupAsAgent(marker, "d1", "agent: request d1, done");
+  assert.deepEqual(separate, [{ rel: blocking, steps: [agentWrite.id] }]);
+  assert.deepEqual(step.files.map(f => [f.rel, f.before, f.after]), [
+    [other, null, hash("agent's own")],
+    [blocking, hash("user"), hash("agent again")],
+  ], "a write after the user's edit still folds");
+  history = openHistory(dir);
+  const steps = history.list();
+  assert.deepEqual(steps.map(s => [s.id, s.who]), [[step.id, "agent"], [user.id, "window"], [agentWrite.id, "outside"]]);
+  assert.deepEqual(steps[2].files.map(f => f.rel), [blocking], "the split step keeps its id and only the file left out");
+  history.onUndoAgent(() => {});
+  history.undo();
+  assert.equal(readFileSync(join(dir, blocking), "utf8"), "user");
+  assert.equal(existsSync(join(dir, other)), false);
+  history.undo();
+  assert.equal(readFileSync(join(dir, blocking), "utf8"), "agent");
+  history.undo();
+  assert.equal(readFileSync(join(dir, blocking), "utf8"), original);
 }));
 
 test("multi-file undo refuses a later hand edit before restoring any file", timeout, () => project(dir => {
@@ -168,7 +200,7 @@ test("releasing an unclaimed matching write records it once", timeout, () => pro
 test("a failed reopen leaves the agent step in place and can be retried", timeout, () => project(dir => {
   const history = openHistory(dir);
   writeFileSync(join(dir, blocking), "fitted");
-  const step = history.groupAsAgent(0, "n7", "agent: request n7, done");
+  const { step } = history.groupAsAgent(0, "n7", "agent: request n7, done");
   assert.deepEqual(step?.files.map(f => f.rel), [blocking]);
   history.onUndoAgent(() => { throw new Error("reopen failed"); });
   assert.throws(() => history.undo(), /reopen failed/);
@@ -184,7 +216,7 @@ test("a failed reopen leaves the agent step in place and can be retried", timeou
 test("a close with no film change still makes one agent step, with no files, and undo reopens through it", timeout, () => project(dir => {
   const history = openHistory(dir);
   const marker = history.lastStepId();
-  const step = history.groupAsAgent(marker, "d1", "agent: request d1, looked");
+  const { step } = history.groupAsAgent(marker, "d1", "agent: request d1, looked");
   assert.deepEqual(step?.files, []);
   assert.equal(step?.requestId, "d1");
   assert.deepEqual(history.list(), [step]);
@@ -199,7 +231,7 @@ test("a close with no film change still makes one agent step, with no files, and
 test("undoing an agent step puts no step on top of the history", timeout, () => project(dir => {
   const history = openHistory(dir);
   writeFileSync(join(dir, blocking), "fitted");
-  const step = history.groupAsAgent(0, "d1", "agent: request d1, fitted");
+  const { step } = history.groupAsAgent(0, "d1", "agent: request d1, fitted");
   history.onUndoAgent(() => { writeFileSync(join(dir, "review/drafts.json"), "reopened"); });
   const newest = history.lastStepId();
   history.undo();
@@ -301,7 +333,7 @@ test("step ids survive undo and restart so a saved agent boundary still selects 
   writeFileSync(join(dir, blocking), "agent");
   const step = history.record([blocking], "outside", outside);
   assert.ok(step && step.id > takenAt);
-  assert.equal(history.groupAsAgent(takenAt, "n1", "agent: request n1")?.files[0].after, hash("agent"));
+  assert.equal(history.groupAsAgent(takenAt, "n1", "agent: request n1").step.files[0].after, hash("agent"));
 }));
 
 test("a damaged journal warns once, preserves valid steps and accepts new records", timeout, t => project(dir => {

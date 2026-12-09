@@ -6,6 +6,7 @@ import { request as httpRequest } from "node:http";
 import { test, type TestContext } from "node:test";
 import { deleteDraft } from "../src/drafts.mts";
 import { fileVersion } from "../src/filmEdit.mts";
+import { killProcessTreeSync } from "../src/renderRunner.mts";
 import { startServer, type ServerOptions } from "../src/server.mts";
 import { stateFilePath, writeState } from "../src/stateFile.mts";
 import { checkShape } from "./contractShape.mts";
@@ -163,7 +164,7 @@ test("an edit with a caller is the agent's step: no request, labelled, undoable,
   assert.equal(plain.body.step.caller, undefined);
 });
 
-test("a caller's own edits during a request fold into the request's one agent step; a user edit to the same file still conflicts", T, async (t) => {
+test("a caller's own edits during a request fold into the request's one agent step; a user edit to the same file leaves the earlier hand write its own step", T, async (t) => {
   const w = await start(t);
   const path = join(w.dir, blocking);
   const original = readFileSync(path, "utf8");
@@ -187,14 +188,107 @@ test("a caller's own edits during a request fold into the request's one agent st
   assert.equal(readFileSync(path, "utf8"), original, "undo restores both");
   assert.equal((await call(w.url + R, "GET")).body.requests[0].stage, "draft", "the request is reopened");
 
-  // another caller's edit is not folded; a user edit to the file a hand write touched still conflicts
+  // a user edit to the file a hand write touched: the close still makes its step, and the hand write stays its own
   await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
   await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "a" }, 200);
   writeFileSync(path, original + "\n// by hand again\n");
   const user = await call(w.url + "/api/v1/edit", "POST", { op: speedOp(9), base: bases(w.dir) });
   assert.equal(user.status, 200, JSON.stringify(user.body));
   const closed = await call(w.url + R + "/d1/close", "POST", { caller: "a", reply: "Done again." });
-  assert.equal(closed.status, 409, JSON.stringify(closed.body));
+  assert.equal(closed.status, 200, JSON.stringify(closed.body));
+  assert.match(closed.body.note, /src\/blocking\.ts/);
+});
+
+test("a user's window edit during a request: close still makes the one agent step and says which writes stay separate; undo reopens the request", T, async (t) => {
+  const w = await start(t);
+  const path = join(w.dir, blocking);
+  const extra = join(w.dir, "src", "agent-notes.txt");
+  const original = readFileSync(path, "utf8");
+  await create(w);
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
+  const caller = (await expectRoute(w, "POST /api/v1/agent/checkin", "POST", "/api/v1/agent/checkin", { push: false }, 200)).caller as string;
+  await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller }, 200);
+  // the agent writes blocking.ts by hand and adds a file of its own
+  const agentText = original + "\r\n// agent was here\r\n";
+  writeFileSync(path, agentText);
+  writeFileSync(extra, "fitted\n");
+  await new Promise((r) => setTimeout(r, 300));
+  // the user changes the dissolve's speed in the window while the request is taken
+  const user = await call(w.url + "/api/v1/edit", "POST", { op: speedOp(5), base: bases(w.dir) });
+  assert.equal(user.status, 200, JSON.stringify(user.body));
+  assert.equal(user.body.step.who, "window");
+  const userStep = user.body.step.id as number;
+
+  const closed = await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d1/close", { caller, reply: "Added it." }, 200);
+  assert.equal(closed.request.status, "done");
+  assert.equal(typeof closed.note, "string", JSON.stringify(closed));
+  assert.match(closed.note, /src\/blocking\.ts/, "the note names the file whose writes stay separate");
+  assert.ok(!/[\r\n]/.test(closed.note), "one line");
+  const again = await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d1/close", { caller, reply: "Added it." }, 200);
+  assert.equal(again.request.status, "done", "closing twice is fine");
+
+  type Step = { id: number; who: string; requestId: string | null; files: { rel: string }[] };
+  const steps = (await call(w.url + "/api/v1/history", "GET")).body.steps as Step[];
+  const agent = steps.filter((s) => s.who === "agent");
+  assert.equal(agent.length, 1, JSON.stringify(steps));
+  assert.equal(steps[0].id, agent[0].id, "the agent step is the newest");
+  assert.equal(agent[0].requestId, "d1");
+  assert.deepEqual(agent[0].files.map((f) => f.rel), ["src/agent-notes.txt"], "only what no later step touched is folded");
+  assert.ok(steps.some((s) => s.id === userStep && s.who === "window"), "the user's step stays");
+  const separate = steps.filter((s) => s.who === "outside" && s.files.some((f) => f.rel === blocking));
+  assert.equal(separate.length, 1, "the agent's earlier write to blocking.ts stays its own step");
+  assert.ok(separate[0].id < userStep);
+
+  // undo the agent step: the request reopens and the folded part goes; the user's edit and the hand write stay
+  const undone = await call(w.url + "/api/v1/undo", "POST", { step: agent[0].id });
+  assert.equal(undone.status, 200, JSON.stringify(undone.body));
+  assert.equal(existsSync(extra), false, "the folded file is undone");
+  const back = (await call(w.url + R + "/d1", "GET")).body.request;
+  assert.deepEqual([back.status, back.stage, back.reply], ["open", "draft", null]);
+  assert.match(readFileSync(path, "utf8"), /speed: 5, reach: 4/);
+  assert.match(readFileSync(path, "utf8"), /\/\/ agent was here/);
+  // the user's step is undoable on its own, then the hand write
+  const mine = await call(w.url + "/api/v1/undo", "POST", { step: userStep });
+  assert.equal(mine.status, 200, JSON.stringify(mine.body));
+  assert.equal(readFileSync(path, "utf8"), agentText);
+  const hand = await call(w.url + "/api/v1/undo", "POST", { step: separate[0].id });
+  assert.equal(hand.status, 200, JSON.stringify(hand.body));
+  assert.equal(readFileSync(path, "utf8"), original);
+});
+
+test("a background or frame shape change in the window is the user's own step: undoing the agent's request leaves it", T, async (t) => {
+  const w = await start(t);
+  const path = join(w.dir, blocking);
+  const original = readFileSync(path, "utf8");
+  await create(w);
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
+  await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "a" }, 200);
+  const bg = await call(w.url + "/api/background", "POST", { background: { color: [0.2, 0.4, 0.6] } });
+  assert.equal(bg.status, 200, JSON.stringify(bg.body));
+  const withBackground = readFileSync(path, "utf8");
+  assert.ok(withBackground.includes("export const BACKGROUND: Background | null = { color: [0.2, 0.4, 0.6] };"));
+  type Step = { id: number; who: string; label: string; requestId: string | null; files: { rel: string }[] };
+  const steps = async () => (await call(w.url + "/api/v1/history", "GET")).body.steps as Step[];
+  const mine = (await steps())[0];
+  assert.equal(mine?.who, "window", JSON.stringify(mine));
+  assert.equal(mine.label, "background → color #336699");
+
+  await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d1/close", { caller: "a", reply: "Looked." }, 200);
+  const agent = (await steps()).find((s) => s.who === "agent")!;
+  assert.deepEqual(agent.files, [], "the background change is not folded into the agent's step");
+  const undone = await call(w.url + "/api/v1/undo", "POST", { step: agent.id });
+  assert.equal(undone.status, 200, JSON.stringify(undone.body));
+  assert.equal(readFileSync(path, "utf8"), withBackground, "undoing the agent leaves the user's background");
+  assert.equal((await call(w.url + "/api/v1/undo", "POST", { step: mine.id })).status, 200);
+  assert.equal(readFileSync(path, "utf8"), original, "the background step undoes on its own");
+
+  const shaped = await call(w.url + "/api/shape", "POST", { shape: "9:16" });
+  assert.equal(shaped.status, 200, JSON.stringify(shaped.body));
+  const shapeStep = (await steps())[0];
+  assert.equal(shapeStep.who, "window");
+  assert.equal(shapeStep.label, "frame shape 16:9 → 9:16");
+  assert.equal((await call(w.url + "/api/v1/undo", "POST", { step: shapeStep.id })).status, 200);
+  assert.equal(readFileSync(path, "utf8"), original);
 });
 
 test("undo takes the id of the newest step and never undoes a different one", T, async (t) => {
@@ -254,6 +348,8 @@ test("every error sample in v1.json matches a real answer with its status", T, a
     const got = await run();
     assert.equal(got.status, status, route);
     assert.deepEqual(checkShape(sample.answer, got.body), [], `${route} ${status}`);
+    // a stale base: the sample shows the very line sent, with its next step
+    if (route === "POST /api/v1/edit" && status === 409) assert.equal((got.body as { error: string }).error, (sample.answer as { error: string }).error);
   }
   const edit = await call(w.url + "/api/v1/edit", "POST", { op: speedOp(3), base });
   assert.equal(edit.status, 200);
@@ -370,12 +466,19 @@ test("a second window on a live first one refuses and says where the first is", 
   assert.equal(hello.status, 200, "the first window is untouched");
   assert.ok(existsSync(stateFilePath(w.dir)));
   const cli = spawn(process.execPath, [join(import.meta.dirname, "..", "review.mts"), w.dir, "--no-open"], { stdio: ["ignore", "pipe", "pipe"] });
-  t.after(() => { cli.kill(); });
-  let err = "";
-  cli.stderr.on("data", (c) => (err += c));
-  const code = await new Promise<number | null>((r) => cli.once("exit", r));
-  assert.notEqual(code, 0);
-  assert.ok(err.includes(`already open at ${w.url}`), err);
+  const exited = new Promise<number | null>((r) => cli.once("exit", r));
+  try {
+    let err = "";
+    cli.stderr.on("data", (c) => (err += c));
+    // bounded: a CLI that wrongly starts a second window would otherwise keep this test (and the run) waiting
+    const code = await Promise.race([exited, new Promise<"running">((r) => setTimeout(() => r("running"), 20_000).unref())]);
+    assert.notEqual(code, "running", "the second window did not exit within 20 s");
+    assert.notEqual(code, 0);
+    assert.ok(err.includes(`already open at ${w.url}`), err);
+  } finally {
+    // the whole tree: on Windows a plain kill leaves the CLI's own children running
+    if (cli.exitCode === null && cli.signalCode === null && cli.pid) killProcessTreeSync(cli.pid);
+  }
 });
 
 // ---- Task 8: request routes -------------------------------------------------------------------------------------
@@ -1033,6 +1136,24 @@ test("an edit that touches no portal and holds no check answers as before, with 
   const res = await call(w.url + "/api/v1/edit", "POST", { op: speedOp(6), base: bases(w.dir) });
   assert.equal(res.status, 200);
   assert.equal("check" in res.body, false);
+});
+
+test("a portal check script that crashes is a notice, never a failing portal: no mark on the blocks, the edit is kept", T, async (t) => {
+  const w = await start(t);
+  // as in a project with no node_modules: the script itself throws before it checks anything
+  writeFileSync(join(w.dir, "scripts", "portalcheck.mts"), "throw new Error(\"Cannot find package 'three' imported from scripts/portalcheck.mts\");\n");
+  const edit = await call(w.url + "/api/v1/edit", "POST", { op: portalOp(["closeS"], 1.2), base: bases(w.dir) });
+  assert.equal(edit.status, 200, JSON.stringify(edit.body));
+  shape("POST /api/v1/edit", "answer", edit.body);
+  assert.equal("check" in edit.body, false, "the check did not run, so there is no check result: " + JSON.stringify(edit.body));
+  assert.match(edit.body.note, /^The portal check could not run: .*Cannot find package 'three'/);
+  assert.deepEqual((await portalChecks(w.url)).filter(Boolean), [], "no portal block is marked");
+  assert.match(readFileSync(join(w.dir, blocking), "utf8"), /closeS: 1\.2/, "the edit is kept");
+  const undone = await call(w.url + "/api/v1/undo", "POST", { step: edit.body.step.id });
+  assert.equal(undone.status, 200, JSON.stringify(undone.body));
+  assert.equal("check" in undone.body, false);
+  assert.match(undone.body.note, /^The portal check could not run/);
+  assert.deepEqual((await portalChecks(w.url)).filter(Boolean), []);
 });
 
 test("undoing the fix of a failing portal brings the failure and its marker back", T, async (t) => {

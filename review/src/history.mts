@@ -14,10 +14,16 @@ export type HistoryStep = {
   files: { rel: string; before: string | null; after: string | null; binary: boolean }[];
 };
 
+/**
+ * A closed request's one agent step, and the writes left out of it: the agent's own writes to a file that a later step
+ * (the user's window edit, or another agent's) also changed stay their own steps, per file with their step ids.
+ */
+export type GroupResult = { step: HistoryStep; separate: { rel: string; steps: number[] }[] };
+
 export type History = {
   record(rels: string[], who: HistoryStep["who"], label: string, requestId?: string | null, caller?: string): HistoryStep | null;
   lastStepId(): number;
-  groupAsAgent(sinceStepId: number, requestId: string, label: string, caller?: string): HistoryStep | null;
+  groupAsAgent(sinceStepId: number, requestId: string, label: string, caller?: string): GroupResult;
   undo(): HistoryStep;
   list(limit?: number): HistoryStep[];
   onUndoAgent(cb: (requestId: string) => void): void;
@@ -82,7 +88,7 @@ export class HistoryConflictError extends Error {
   override name = "HistoryConflictError";
   readonly status = 409;
   constructor(rel: string) {
-    super(`${rel} changed on disk. Reload the history and try again.`);
+    super(`${rel} changed on disk since the history last saw it. Read GET /api/v1/history again in a moment and use the newest step.`);
   }
 }
 
@@ -223,22 +229,31 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
     return structuredClone(step);
   }
 
-  function groupAsAgent(sinceStepId: number, requestId: string, label: string, caller?: string) {
+  function groupAsAgent(sinceStepId: number, requestId: string, label: string, caller?: string): GroupResult {
     // Closing a request and grouping its writes may run before fs.watch.
     record(roots, "outside", outsideLabel);
+    // Folded into the request's one step: outside writes since the take, and this caller's own edits (agent steps with no request yet).
+    const foldable = (step: HistoryStep) => step.id > sinceStepId &&
+      (step.who === "outside" || (step.who === "agent" && step.requestId === null && caller !== undefined && step.caller === caller));
+    // Per file, the newest step that is not folded (the user's window edit, another agent's, another request's).
+    // Moving a write to that file past it would break the file's undo chain, so earlier writes to it stay where they are.
+    const lastKept = new Map<string, number>();
+    for (const step of steps) if (!foldable(step)) for (const file of step.files) lastKept.set(file.rel, step.id);
     const grouped = new Map<string, Change>();
+    const separate = new Map<string, number[]>();
     const keep: HistoryStep[] = [];
     for (const step of steps) {
-      // Folded into the request's one step: outside writes since the take, and this caller's own edits (agent steps with no request yet).
-      const foldable = step.id > sinceStepId && (step.who === "outside" || (step.who === "agent" && step.requestId === null && caller !== undefined && step.caller === caller));
-      if (!foldable) {
-        // Moving this file's earlier outside edits past a window edit would
-        // break its undo chain. Leave both steps in their original order.
-        for (const file of step.files) if (grouped.has(file.rel)) throw new HistoryConflictError(file.rel);
+      if (!foldable(step)) {
         keep.push(step);
         continue;
       }
+      const stays: Change[] = [];
       for (const file of step.files) {
+        if ((lastKept.get(file.rel) ?? 0) > step.id) {
+          stays.push(file);
+          separate.set(file.rel, [...(separate.get(file.rel) ?? []), step.id]);
+          continue;
+        }
         const first = grouped.get(file.rel);
         if (first) {
           if (first.after !== file.before) throw new HistoryConflictError(file.rel);
@@ -246,13 +261,15 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
           first.binary ||= file.binary;
         } else grouped.set(file.rel, { ...file });
       }
+      // A step whose files are all left out stays whole; one with some folded keeps the rest under its own id.
+      if (stays.length) keep.push(stays.length === step.files.length ? step : { ...step, files: stays });
     }
-    // Always one agent step per close, even when the agent changed no film file: undo reopens the request through it.
+    // Always one agent step per close, even when it folds no film file: undo reopens the request through it.
     const step = makeStep([...grouped.values()], "agent", label, requestId);
     save([...keep, step]);
     collectBlobs();
     onChange?.();
-    return structuredClone(step);
+    return { step: structuredClone(step), separate: [...separate].map(([rel, ids]) => ({ rel, steps: ids })) };
   }
 
   function blob(hash: string | null) {
