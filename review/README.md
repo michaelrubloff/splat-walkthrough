@@ -389,13 +389,39 @@ Any coding agent can work the requests you submit in the window. The stdio MCP s
 node review/mcp/server.mts --project <path> [--channel]
 ```
 
-Add it to your agent as a stdio server with that command, using absolute paths for `server.mts` and the project:
+Add it to your agent as a stdio server with that command, using absolute paths for `server.mts` (`<skill>/review/mcp/server.mts`) and the project (`<project>`). The start line is the same for every agent: `node <skill>/review/mcp/server.mts --project <project>`.
 
-- Claude Code: `claude mcp add splat-review -- node /path/to/review/mcp/server.mts --project /path/to/project`
-- Codex: `codex mcp add splat-review -- node /path/to/review/mcp/server.mts --project /path/to/project`
-- Antigravity, and any client that reads an `mcpServers` JSON file: `{ "mcpServers": { "splat-review": { "command": "node", "args": ["/path/to/review/mcp/server.mts", "--project", "/path/to/project"] } } }`
+**Claude Code.** One command (`-s project` writes `.mcp.json` in the folder you run it from; the default scope is yours alone):
 
-Then start the window (`node review/review.mts <project>`), press Submit on your drafts and notes, and tell the agent "do my notes". If you have unsent drafts the agent tells you and asks before submitting them.
+```
+claude mcp add -s project splat-review -- node <skill>/review/mcp/server.mts --project <project>
+```
+
+or write the file yourself, `.mcp.json` in the project folder:
+
+```json
+{ "mcpServers": { "splat-review": { "command": "node", "args": ["<skill>/review/mcp/server.mts", "--project", "<project>"] } } }
+```
+
+**Codex.** `codex mcp add splat-review -- node <skill>/review/mcp/server.mts --project <project>`, or add this to `config.toml` (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.splat-review]
+command = "node"
+args = ["<skill>/review/mcp/server.mts", "--project", "<project>"]
+```
+
+**Antigravity.** `agy mcp add splat-review -- node <skill>/review/mcp/server.mts --project <project>` (flags go before the name; `agy mcp list` shows the result). Any other client that reads an `mcpServers` JSON file takes the same JSON as `.mcp.json` above.
+
+### "Do my notes"
+
+1. Start the window: `node review/review.mts <project>`. Your agent shows as connected in the window's agent bar.
+2. Drop Library items on the timeline, type an "@" line, or pin a note on the preview. Each becomes a draft or a note.
+3. Press **Submit**. Drafts you have not submitted are never sent to the agent.
+4. Tell your agent "do my notes". It takes the requests one at a time, fits each to its place, closes each with a one-line reply and moves the playhead to the result. If you have unsent drafts it tells you how many and asks before submitting them.
+5. Watch the result in the preview. **Undo** in the window covers the agent's work too: one step per request, and it reopens that request so the agent can try again.
+
+The agent asks before it deletes, renders or submits for you (the table below). Its own instructions are in `review/mcp/instructions.md`.
 
 `--channel` is Claude Code's live push, off unless you pass it. Limits, plainly:
 

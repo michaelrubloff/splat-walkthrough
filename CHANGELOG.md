@@ -10,6 +10,7 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- The review window takes timeline edits: drop Library items as drafts, drag blocks, then press Submit and tell your agent "do my notes". Claude Code, Codex and Antigravity connect through a bundled MCP server (setup in `review/README.md`), and Undo covers the agent too.
 - The review Library groups Graphics under **Arrows and paths** and **Signage**. Search by family, design name, ID or material.
 - Graphics accept a `design` ID. `rankDesigns` suggests designs from the place sheet and theme treatments.
 - Graphics can take a `seed` to repeat the same wear and variation across items or projects.
