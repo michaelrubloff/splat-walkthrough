@@ -62,12 +62,12 @@ export const GFX: GfxConfig = {
     signGraphic,
     {
       kind: "label", name: "Pedestal label", t0: 1, until: 6, seed: 7,
-      faceToward: { u: 0, v: 4 }, at: { u: 3.6, v: 0.6, y: 1.9 },
+      faceToward: { u: 0, v: 4 }, at: { u: 3.6, v: 0.6, y: 1.9 }, anchor: { u: 3.2, v: 0.5, y: 1.2 },
       w: 1.6, h: 0.5, text: "Pedestal",
     },
     {
       kind: "label", name: "Panel label", t0: 3, wake: { within: 4 },
-      faceToward: { u: 0, v: 2 }, at: { u: 2.4, v: -1.5, y: 1.9 },
+      faceToward: { u: 0, v: 2 }, at: { u: 2.4, v: -1.5, y: 1.9 }, anchor: { u: 2.1, v: -1.4, y: 1.2 },
       w: 1.6, h: 0.5, text: "Panel",
     },
   ],

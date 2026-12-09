@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { buildFilm } from "../src/film.mts";
+import { pathToFileURL } from "node:url";
 import { DIRECTOR_ENGINE_KEY, directorFixture, removeTempProject } from "./helpers.mts";
 
 const TEST_TIMEOUT = { timeout: 60_000 };
@@ -36,6 +37,21 @@ test("the director fixture builds a film with every row the timeline work needs"
     const pc = spawnSync("node scripts/export-timeline.mts && node scripts/portalcheck.mts", { cwd: dir, encoding: "utf8", timeout: 50_000, shell: true });
     assert.equal(pc.status, 0, `portal check failed:\n${pc.stdout}\n${pc.stderr}`);
     assert.match(pc.stdout, /PASS/, "portalcheck prints PASS");
+  } finally {
+    removeTempProject(dir);
+  }
+});
+
+test("the director fixture's graphics pass the check the page's graphics build runs", TEST_TIMEOUT, async () => {
+  const dir = await directorFixture();
+  try {
+    const mod = await import(pathToFileURL(join(dir, "src", "gfxItems.ts")).href);
+    const items = mod.GFX.items as { kind: string; name: string; anchor?: unknown; post?: unknown }[];
+    assert.equal(items.length, 3);
+    for (const it of items) {
+      // core/src/gfx.ts makeLabel refuses: `label "<name>" needs an anchor or a post` (the build itself needs a GPU)
+      if (it.kind === "label") assert.ok(it.anchor || it.post, `label "${it.name}" needs an anchor or a post`);
+    }
   } finally {
     removeTempProject(dir);
   }

@@ -166,6 +166,13 @@ export const submitButtonState = (
   };
 };
 
+/** "Undo you: ..." for the window's steps, "Undo agent: ..." for the agent's; an outside change keeps its own label. */
+export const undoLabel = (step: Pick<HistoryStep, "who" | "label">): string => {
+  if (step.who === "window") return `Undo you: ${step.label}`;
+  if (step.who === "agent") return `Undo ${step.label.startsWith("agent: ") ? "" : "agent: "}${step.label}`;
+  return `Undo: ${step.label}`;
+};
+
 /** Label and enabled state for the Undo button from the newest history step. */
 export const undoButtonState = (
   step: Pick<HistoryStep, "id" | "who" | "label"> | null,
@@ -176,7 +183,7 @@ export const undoButtonState = (
   }
   return {
     stepId: step.id,
-    label: `Undo: ${step.label}`,
+    label: undoLabel(step),
     disabled: busy,
   };
 };
