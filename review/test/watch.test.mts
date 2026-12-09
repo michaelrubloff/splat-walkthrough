@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
@@ -187,7 +186,7 @@ test("watchProject is exported as a function", () => {
   assert.equal(typeof watchProject, "function");
 });
 
-test("watched film files enter history and a drafts write emits requests and starts one export", TEST_TIMEOUT, async () => {
+test("watched film files enter history; a drafts write emits requests and starts one export but is no history step", TEST_TIMEOUT, async () => {
   const dir = mkdtempSync(join(tmpdir(), "watch-history-"));
   const events: ChangeEvent[] = [];
   let watcher: ReturnType<typeof watchProject> | undefined;
@@ -218,54 +217,12 @@ test("watched film files enter history and a drafts write emits requests and sta
     await waitFor(() => events.some(e => e.type === "requests") && exports > previous);
     await sleep(500);
     assert.equal(exports, previous + 1);
-    assert.ok(events.some(e => e.type === "history"));
-    assert.equal(watcher.history.list(1)[0].files[0].rel, "review/drafts.json");
+    assert.equal(watcher.history.list().length, 1, "a drafts write is not a history step: only the film file is");
   } finally {
     watcher?.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
-
-for (const watcherFirst of [true, false]) {
-  test(`draft attribution with a real watcher (watcher first: ${watcherFirst})`, TEST_TIMEOUT, async () => {
-    const dir = mkdtempSync(join(tmpdir(), "watch-window-"));
-    const rel = "review/drafts.json";
-    const events: ChangeEvent[] = [];
-    let watcher: ReturnType<typeof watchProject> | undefined;
-    try {
-      mkdirSync(join(dir, "review/out"), { recursive: true });
-      writeFileSync(join(dir, "review/out/film.json"), "{}");
-      watcher = watchProject(dir, {
-        rebuild: async () => ({ hash: "test", js: new Uint8Array() }),
-        dispose: async () => {},
-      }, ev => events.push(ev), { exportCommand: () => ({ command: process.execPath, args: ["-e", ""] }) });
-      const history = watcher.history;
-      const release = history.expectWrite(rel, createHash("sha256").update("[]").digest("hex"));
-      try {
-        writeFileSync(join(dir, rel), "[]");
-        if (watcherFirst) {
-          await waitFor(() => events.some(e => e.type === "requests"));
-          assert.deepEqual(history.list(), []);
-        }
-        const step = history.record([rel], "window", "you: add draft");
-        assert.equal(step?.who, "window");
-      } finally {
-        release();
-      }
-      await waitFor(() => events.some(e => e.type === "requests"));
-      assert.equal(events.filter(e => e.type === "history").length, 1);
-      assert.equal(history.list().length, 1);
-      events.length = 0;
-      history.undo();
-      await waitFor(() => events.some(e => e.type === "requests"));
-      assert.deepEqual(history.list(), []);
-      assert.equal(events.filter(e => e.type === "history").length, 1);
-    } finally {
-      watcher?.close();
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-}
 
 test("extractStderrLine skips Node MODULE_TYPELESS_PACKAGE_JSON warnings and returns the real error line", () => {
   const stderr = [

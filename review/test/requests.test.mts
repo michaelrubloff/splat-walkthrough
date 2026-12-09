@@ -593,3 +593,38 @@ test("close with real History retries after conflict, survives restart, and undo
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a close with no film change makes one agent step; after a restart a repeated close adds none and sweeps no later edit", TEST_TIMEOUT, () => {
+  const dir = mkdtempSync(join(tmpdir(), "req-real-empty-"));
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    const blockingPath = join(dir, "src", "blocking.ts");
+    writeFileSync(blockingPath, "// original\n", "utf8");
+    let history = openHistory(dir);
+    addDraft(dir, SAMPLE_DRAFT);
+    submit(dir);
+    takeNext(dir, history, "agent-1");
+    close(dir, history, "d1", "agent-1", "looked, nothing to change");
+    const steps = history.list();
+    assert.equal(steps.length, 1);
+    assert.equal(steps[0].who, "agent");
+    assert.equal(steps[0].requestId, "d1");
+    assert.deepEqual(steps[0].files, []);
+
+    // The user edits the film in an editor, the window restarts, the agent repeats its close.
+    writeFileSync(blockingPath, "// the user's own edit\n", "utf8");
+    history = openHistory(dir);
+    const again = close(dir, history, "d1", "agent-1", "looked, nothing to change");
+    assert.equal(again.status, "done");
+    assert.deepEqual(history.list().map((s) => s.who), ["agent"], "no second agent step");
+    assert.deepEqual(history.list()[0].files, [], "the user's edit was not swept into the agent step");
+
+    history.onUndoAgent((requestId) => reopen(dir, requestId));
+    history.undo();
+    assert.equal(readFileSync(blockingPath, "utf8").trim(), "// the user's own edit", "undo leaves the user's edit");
+    assert.equal(loadDrafts(dir)[0].status, "open");
+    assert.equal(loadDrafts(dir)[0].stage, "draft");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

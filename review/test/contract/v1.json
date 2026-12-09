@@ -5,7 +5,9 @@
     "null": "null in a sample matches only null.",
     "$nullable": "{\"$nullable\": <sample>} matches null or <sample>.",
     "$optional": "An object sample may carry \"$optional\": [\"key\", ...]; those keys may be absent and are checked when present.",
-    "paths": "No absolute paths of the machine that wrote the sample."
+    "paths": "No absolute paths of the machine that wrote the sample.",
+    "$any": "{\"$any\": \"text\"} matches any value (free-form data such as a draft's cue values).",
+    "also": "A route may list `also`: other success answers (status, when, answer) a client should handle."
   },
   "api": 1,
   "routes": {
@@ -165,6 +167,48 @@
           "answer": {
             "error": "Step 1 is not the newest step. Read GET /api/v1/history and send the newest id."
           }
+        },
+        {
+          "status": 503,
+          "when": "the request store is busy (nothing is undone)",
+          "answer": {
+            "error": "Busy: another change is being saved. Try again in a moment."
+          }
+        }
+      ],
+      "also": [
+        {
+          "status": 200,
+          "when": "the step's request was deleted since: its film changes are undone and there is nothing to reopen",
+          "answer": {
+            "step": {
+              "$nullable": {
+                "id": 1,
+                "at": "2026-12-09T10:00:05.000Z",
+                "who": "window",
+                "label": "dissolve speed 4 -> 6",
+                "requestId": {
+                  "$nullable": "request-id"
+                },
+                "files": [
+                  {
+                    "rel": "src/blocking.ts",
+                    "before": {
+                      "$nullable": "0000000000000000000000000000000000000000000000000000000000000000"
+                    },
+                    "after": {
+                      "$nullable": "1111111111111111111111111111111111111111111111111111111111111111"
+                    },
+                    "binary": false
+                  }
+                ]
+              }
+            },
+            "$optional": [
+              "note"
+            ],
+            "note": "Request n1 was deleted, so there was nothing to reopen; its film changes were undone."
+          }
         }
       ]
     },
@@ -202,6 +246,1240 @@
           "when": "limit is not a whole number",
           "answer": {
             "error": "limit must be a whole number of 1 or more."
+          }
+        }
+      ]
+    },
+    "GET /api/v1/requests?stage=submitted": {
+      "request": null,
+      "status": 200,
+      "answer": {
+        "requests": [
+          {
+            "id": "d1",
+            "kind": "draft",
+            "stage": "draft",
+            "status": "open",
+            "t": 2,
+            "frame": 60,
+            "text": "slower",
+            "item": {
+              "$nullable": {
+                "group": "Effects",
+                "id": "dissolve",
+                "name": "Dissolve"
+              }
+            },
+            "cue": {
+              "$nullable": {
+                "$any": "the example line's literal values, e.g. {kind, at, from, speed}"
+              }
+            },
+            "anchor": {
+              "$nullable": {
+                "a": [
+                  "arr",
+                  0
+                ],
+                "o": 0.5
+              }
+            },
+            "where": {
+              "u": 0.1,
+              "v": 0.2,
+              "y": 1.5,
+              "place": 0,
+              "world": [
+                1,
+                1.5,
+                2
+              ]
+            },
+            "point": {
+              "$nullable": {
+                "u": 0.1,
+                "v": 0.2,
+                "y": 1,
+                "world": [
+                  1,
+                  1,
+                  2
+                ],
+                "$optional": [
+                  "dist"
+                ],
+                "dist": 3.5
+              }
+            },
+            "active": {
+              "walk": {
+                "$nullable": "walk 1.50 m/s"
+              },
+              "effects": [
+                "snow"
+              ],
+              "graphics": [
+                "ticker"
+              ],
+              "speed": 1.5
+            },
+            "reply": {
+              "$nullable": "Added a dissolve at 2 s."
+            }
+          }
+        ]
+      },
+      "errors": [
+        {
+          "status": 400,
+          "when": "stage is not draft, submitted or taken",
+          "answer": {
+            "error": "stage must be draft, submitted or taken."
+          }
+        }
+      ]
+    },
+    "GET /api/v1/requests/:id": {
+      "request": null,
+      "status": 200,
+      "answer": {
+        "request": {
+          "id": "d1",
+          "kind": "draft",
+          "stage": "draft",
+          "status": "open",
+          "t": 2,
+          "frame": 60,
+          "text": "slower",
+          "item": {
+            "$nullable": {
+              "group": "Effects",
+              "id": "dissolve",
+              "name": "Dissolve"
+            }
+          },
+          "cue": {
+            "$nullable": {
+              "$any": "the example line's literal values, e.g. {kind, at, from, speed}"
+            }
+          },
+          "anchor": {
+            "$nullable": {
+              "a": [
+                "arr",
+                0
+              ],
+              "o": 0.5
+            }
+          },
+          "where": {
+            "u": 0.1,
+            "v": 0.2,
+            "y": 1.5,
+            "place": 0,
+            "world": [
+              1,
+              1.5,
+              2
+            ]
+          },
+          "point": {
+            "$nullable": {
+              "u": 0.1,
+              "v": 0.2,
+              "y": 1,
+              "world": [
+                1,
+                1,
+                2
+              ],
+              "$optional": [
+                "dist"
+              ],
+              "dist": 3.5
+            }
+          },
+          "active": {
+            "walk": {
+              "$nullable": "walk 1.50 m/s"
+            },
+            "effects": [
+              "snow"
+            ],
+            "graphics": [
+              "ticker"
+            ],
+            "speed": 1.5
+          },
+          "reply": {
+            "$nullable": "Added a dissolve at 2 s."
+          }
+        },
+        "context": {
+          "activeNow": {
+            "walk": {
+              "$nullable": "walk 1.50 m/s"
+            },
+            "effects": [
+              "snow"
+            ],
+            "graphics": [
+              "ticker"
+            ],
+            "speed": 1.5
+          },
+          "library": {
+            "$nullable": {
+              "example": "// Add to EFFECTS in src/blocking.ts.\n{ kind: \"dissolve\", at: 2 },",
+              "settings": [
+                {
+                  "name": "speed",
+                  "type": "number",
+                  "default": "4",
+                  "description": "How fast the wave travels in meters per second."
+                }
+              ]
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "status": 400,
+          "when": "the id is not like d12 or n7",
+          "answer": {
+            "error": "Request ids look like d12 (draft) or n7 (note)."
+          }
+        },
+        {
+          "status": 404,
+          "when": "no request has that id",
+          "answer": {
+            "error": "no request d99; read GET /api/v1/requests for the ids"
+          }
+        }
+      ]
+    },
+    "POST /api/v1/requests/submit": {
+      "request": {
+        "ids": [
+          "d1"
+        ],
+        "$optional": [
+          "ids"
+        ]
+      },
+      "status": 200,
+      "answer": {
+        "requests": [
+          {
+            "id": "d1",
+            "kind": "draft",
+            "stage": "draft",
+            "status": "open",
+            "t": 2,
+            "frame": 60,
+            "text": "slower",
+            "item": {
+              "$nullable": {
+                "group": "Effects",
+                "id": "dissolve",
+                "name": "Dissolve"
+              }
+            },
+            "cue": {
+              "$nullable": {
+                "$any": "the example line's literal values, e.g. {kind, at, from, speed}"
+              }
+            },
+            "anchor": {
+              "$nullable": {
+                "a": [
+                  "arr",
+                  0
+                ],
+                "o": 0.5
+              }
+            },
+            "where": {
+              "u": 0.1,
+              "v": 0.2,
+              "y": 1.5,
+              "place": 0,
+              "world": [
+                1,
+                1.5,
+                2
+              ]
+            },
+            "point": {
+              "$nullable": {
+                "u": 0.1,
+                "v": 0.2,
+                "y": 1,
+                "world": [
+                  1,
+                  1,
+                  2
+                ],
+                "$optional": [
+                  "dist"
+                ],
+                "dist": 3.5
+              }
+            },
+            "active": {
+              "walk": {
+                "$nullable": "walk 1.50 m/s"
+              },
+              "effects": [
+                "snow"
+              ],
+              "graphics": [
+                "ticker"
+              ],
+              "speed": 1.5
+            },
+            "reply": {
+              "$nullable": "Added a dissolve at 2 s."
+            }
+          }
+        ]
+      },
+      "errors": [
+        {
+          "status": 400,
+          "when": "ids is not a list of request ids",
+          "answer": {
+            "error": "ids must be a list of request ids such as [\"d1\", \"n2\"], or left out to submit every draft."
+          }
+        },
+        {
+          "status": 404,
+          "when": "an id names no request (nothing is submitted)",
+          "answer": {
+            "error": "no request d99; read GET /api/v1/requests for the ids"
+          }
+        },
+        {
+          "status": 409,
+          "when": "a request is already done or taken (nothing is submitted)",
+          "answer": {
+            "error": "request d1 is already taken by the agent; wait for its reply or give it back first"
+          }
+        },
+        {
+          "status": 409,
+          "when": "a request is done (nothing is submitted)",
+          "answer": {
+            "error": "request d1 is done; undo the agent's step in the window to reopen it"
+          }
+        },
+        {
+          "status": 503,
+          "when": "another change is being saved",
+          "answer": {
+            "error": "Busy: another change is being saved. Try again in a moment."
+          }
+        }
+      ]
+    },
+    "POST /api/v1/requests/:id/withdraw": {
+      "request": null,
+      "status": 200,
+      "answer": {
+        "request": {
+          "id": "d1",
+          "kind": "draft",
+          "stage": "draft",
+          "status": "open",
+          "t": 2,
+          "frame": 60,
+          "text": "slower",
+          "item": {
+            "$nullable": {
+              "group": "Effects",
+              "id": "dissolve",
+              "name": "Dissolve"
+            }
+          },
+          "cue": {
+            "$nullable": {
+              "$any": "the example line's literal values, e.g. {kind, at, from, speed}"
+            }
+          },
+          "anchor": {
+            "$nullable": {
+              "a": [
+                "arr",
+                0
+              ],
+              "o": 0.5
+            }
+          },
+          "where": {
+            "u": 0.1,
+            "v": 0.2,
+            "y": 1.5,
+            "place": 0,
+            "world": [
+              1,
+              1.5,
+              2
+            ]
+          },
+          "point": {
+            "$nullable": {
+              "u": 0.1,
+              "v": 0.2,
+              "y": 1,
+              "world": [
+                1,
+                1,
+                2
+              ],
+              "$optional": [
+                "dist"
+              ],
+              "dist": 3.5
+            }
+          },
+          "active": {
+            "walk": {
+              "$nullable": "walk 1.50 m/s"
+            },
+            "effects": [
+              "snow"
+            ],
+            "graphics": [
+              "ticker"
+            ],
+            "speed": 1.5
+          },
+          "reply": {
+            "$nullable": "Added a dissolve at 2 s."
+          }
+        }
+      },
+      "errors": [
+        {
+          "status": 400,
+          "when": "the id is not like d12 or n7",
+          "answer": {
+            "error": "Request ids look like d12 (draft) or n7 (note)."
+          }
+        },
+        {
+          "status": 404,
+          "when": "no request has that id",
+          "answer": {
+            "error": "no request d99; read GET /api/v1/requests for the ids"
+          }
+        },
+        {
+          "status": 409,
+          "when": "the request is taken or done",
+          "answer": {
+            "error": "request d1 is already taken by the agent; give it back first"
+          }
+        },
+        {
+          "status": 409,
+          "when": "the request is done",
+          "answer": {
+            "error": "request d1 is already done; undo the agent's step in the window to reopen it"
+          }
+        },
+        {
+          "status": 503,
+          "when": "another change is being saved",
+          "answer": {
+            "error": "Busy: another change is being saved. Try again in a moment."
+          }
+        }
+      ]
+    },
+    "POST /api/v1/requests/take": {
+      "request": {
+        "caller": "agent-1"
+      },
+      "status": 200,
+      "answer": {
+        "request": {
+          "id": "d1",
+          "kind": "draft",
+          "stage": "draft",
+          "status": "open",
+          "t": 2,
+          "frame": 60,
+          "text": "slower",
+          "item": {
+            "$nullable": {
+              "group": "Effects",
+              "id": "dissolve",
+              "name": "Dissolve"
+            }
+          },
+          "cue": {
+            "$nullable": {
+              "$any": "the example line's literal values, e.g. {kind, at, from, speed}"
+            }
+          },
+          "anchor": {
+            "$nullable": {
+              "a": [
+                "arr",
+                0
+              ],
+              "o": 0.5
+            }
+          },
+          "where": {
+            "u": 0.1,
+            "v": 0.2,
+            "y": 1.5,
+            "place": 0,
+            "world": [
+              1,
+              1.5,
+              2
+            ]
+          },
+          "point": {
+            "$nullable": {
+              "u": 0.1,
+              "v": 0.2,
+              "y": 1,
+              "world": [
+                1,
+                1,
+                2
+              ],
+              "$optional": [
+                "dist"
+              ],
+              "dist": 3.5
+            }
+          },
+          "active": {
+            "walk": {
+              "$nullable": "walk 1.50 m/s"
+            },
+            "effects": [
+              "snow"
+            ],
+            "graphics": [
+              "ticker"
+            ],
+            "speed": 1.5
+          },
+          "reply": {
+            "$nullable": "Added a dissolve at 2 s."
+          }
+        },
+        "context": {
+          "activeNow": {
+            "walk": {
+              "$nullable": "walk 1.50 m/s"
+            },
+            "effects": [
+              "snow"
+            ],
+            "graphics": [
+              "ticker"
+            ],
+            "speed": 1.5
+          },
+          "library": {
+            "$nullable": {
+              "example": "// Add to EFFECTS in src/blocking.ts.\n{ kind: \"dissolve\", at: 2 },",
+              "settings": [
+                {
+                  "name": "speed",
+                  "type": "number",
+                  "default": "4",
+                  "description": "How fast the wave travels in meters per second."
+                }
+              ]
+            }
+          }
+        }
+      },
+      "also": [
+        {
+          "status": 200,
+          "when": "nothing is submitted; unsent counts the drafts the user has not submitted",
+          "answer": {
+            "none": true,
+            "unsent": 0
+          }
+        }
+      ],
+      "errors": [
+        {
+          "status": 400,
+          "when": "caller is missing",
+          "answer": {
+            "error": "Send {\"caller\": \"<your caller id>\"}."
+          }
+        },
+        {
+          "status": 503,
+          "when": "another change is being saved",
+          "answer": {
+            "error": "Busy: another change is being saved. Try again in a moment."
+          }
+        }
+      ]
+    },
+    "POST /api/v1/requests/:id/give-back": {
+      "request": null,
+      "status": 200,
+      "answer": {
+        "request": {
+          "id": "d1",
+          "kind": "draft",
+          "stage": "draft",
+          "status": "open",
+          "t": 2,
+          "frame": 60,
+          "text": "slower",
+          "item": {
+            "$nullable": {
+              "group": "Effects",
+              "id": "dissolve",
+              "name": "Dissolve"
+            }
+          },
+          "cue": {
+            "$nullable": {
+              "$any": "the example line's literal values, e.g. {kind, at, from, speed}"
+            }
+          },
+          "anchor": {
+            "$nullable": {
+              "a": [
+                "arr",
+                0
+              ],
+              "o": 0.5
+            }
+          },
+          "where": {
+            "u": 0.1,
+            "v": 0.2,
+            "y": 1.5,
+            "place": 0,
+            "world": [
+              1,
+              1.5,
+              2
+            ]
+          },
+          "point": {
+            "$nullable": {
+              "u": 0.1,
+              "v": 0.2,
+              "y": 1,
+              "world": [
+                1,
+                1,
+                2
+              ],
+              "$optional": [
+                "dist"
+              ],
+              "dist": 3.5
+            }
+          },
+          "active": {
+            "walk": {
+              "$nullable": "walk 1.50 m/s"
+            },
+            "effects": [
+              "snow"
+            ],
+            "graphics": [
+              "ticker"
+            ],
+            "speed": 1.5
+          },
+          "reply": {
+            "$nullable": "Added a dissolve at 2 s."
+          }
+        }
+      },
+      "errors": [
+        {
+          "status": 400,
+          "when": "the id is not like d12 or n7",
+          "answer": {
+            "error": "Request ids look like d12 (draft) or n7 (note)."
+          }
+        },
+        {
+          "status": 404,
+          "when": "no request has that id",
+          "answer": {
+            "error": "no request d99; read GET /api/v1/requests for the ids"
+          }
+        },
+        {
+          "status": 409,
+          "when": "the request is a draft (not taken) or done",
+          "answer": {
+            "error": "request d1 is a draft, not taken; there is nothing to give back"
+          }
+        },
+        {
+          "status": 409,
+          "when": "the request is done",
+          "answer": {
+            "error": "request d1 is already done; undo the agent's step in the window to reopen it"
+          }
+        },
+        {
+          "status": 503,
+          "when": "another change is being saved",
+          "answer": {
+            "error": "Busy: another change is being saved. Try again in a moment."
+          }
+        }
+      ]
+    },
+    "POST /api/v1/requests/:id/close": {
+      "request": {
+        "caller": "agent-1",
+        "reply": "Added a dissolve at 2 s."
+      },
+      "status": 200,
+      "answer": {
+        "request": {
+          "id": "d1",
+          "kind": "draft",
+          "stage": "draft",
+          "status": "open",
+          "t": 2,
+          "frame": 60,
+          "text": "slower",
+          "item": {
+            "$nullable": {
+              "group": "Effects",
+              "id": "dissolve",
+              "name": "Dissolve"
+            }
+          },
+          "cue": {
+            "$nullable": {
+              "$any": "the example line's literal values, e.g. {kind, at, from, speed}"
+            }
+          },
+          "anchor": {
+            "$nullable": {
+              "a": [
+                "arr",
+                0
+              ],
+              "o": 0.5
+            }
+          },
+          "where": {
+            "u": 0.1,
+            "v": 0.2,
+            "y": 1.5,
+            "place": 0,
+            "world": [
+              1,
+              1.5,
+              2
+            ]
+          },
+          "point": {
+            "$nullable": {
+              "u": 0.1,
+              "v": 0.2,
+              "y": 1,
+              "world": [
+                1,
+                1,
+                2
+              ],
+              "$optional": [
+                "dist"
+              ],
+              "dist": 3.5
+            }
+          },
+          "active": {
+            "walk": {
+              "$nullable": "walk 1.50 m/s"
+            },
+            "effects": [
+              "snow"
+            ],
+            "graphics": [
+              "ticker"
+            ],
+            "speed": 1.5
+          },
+          "reply": {
+            "$nullable": "Added a dissolve at 2 s."
+          }
+        }
+      },
+      "errors": [
+        {
+          "status": 400,
+          "when": "caller or reply is missing",
+          "answer": {
+            "error": "Send {\"caller\": \"<your caller id>\", \"reply\": \"<what you did>\"}."
+          }
+        },
+        {
+          "status": 404,
+          "when": "no request has that id",
+          "answer": {
+            "error": "no request d99; read GET /api/v1/requests for the ids"
+          }
+        },
+        {
+          "status": 409,
+          "when": "the request is not taken, is taken by another caller, or is done with a different reply",
+          "answer": {
+            "error": "request d1 is not taken; take it before closing"
+          }
+        },
+        {
+          "status": 409,
+          "when": "the request is taken by another caller",
+          "answer": {
+            "error": "request d1 is taken by another caller; close it with the caller id that took it"
+          }
+        },
+        {
+          "status": 409,
+          "when": "the request is done with a different reply",
+          "answer": {
+            "error": "request d1 is already done with a different reply; send the same reply, or read it from GET /api/v1/requests/d1"
+          }
+        },
+        {
+          "status": 503,
+          "when": "another change is being saved",
+          "answer": {
+            "error": "Busy: another change is being saved. Try again in a moment."
+          }
+        }
+      ]
+    },
+    "POST /api/v1/drafts": {
+      "request": {
+        "key": "drop-1",
+        "$optional": [
+          "key"
+        ],
+        "item": {
+          "$nullable": {
+            "group": "Effects",
+            "id": "dissolve",
+            "name": "Dissolve"
+          }
+        },
+        "cue": {
+          "$nullable": {
+            "$any": "the example line's literal values, e.g. {kind, at, from, speed}"
+          }
+        },
+        "text": "slower",
+        "t": 2,
+        "frame": 60,
+        "anchor": {
+          "$nullable": {
+            "a": [
+              "arr",
+              0
+            ],
+            "o": 0.5
+          }
+        },
+        "where": {
+          "u": 0.1,
+          "v": 0.2,
+          "y": 1.5,
+          "place": 0,
+          "world": [
+            1,
+            1.5,
+            2
+          ]
+        },
+        "point": {
+          "$nullable": {
+            "u": 0.1,
+            "v": 0.2,
+            "y": 1,
+            "world": [
+              1,
+              1,
+              2
+            ],
+            "$optional": [
+              "dist"
+            ],
+            "dist": 3.5
+          }
+        },
+        "active": {
+          "walk": {
+            "$nullable": "walk 1.50 m/s"
+          },
+          "effects": [
+            "snow"
+          ],
+          "graphics": [
+            "ticker"
+          ],
+          "speed": 1.5
+        }
+      },
+      "status": 200,
+      "answer": {
+        "request": {
+          "id": "d1",
+          "kind": "draft",
+          "stage": "draft",
+          "status": "open",
+          "t": 2,
+          "frame": 60,
+          "text": "slower",
+          "item": {
+            "$nullable": {
+              "group": "Effects",
+              "id": "dissolve",
+              "name": "Dissolve"
+            }
+          },
+          "cue": {
+            "$nullable": {
+              "$any": "the example line's literal values, e.g. {kind, at, from, speed}"
+            }
+          },
+          "anchor": {
+            "$nullable": {
+              "a": [
+                "arr",
+                0
+              ],
+              "o": 0.5
+            }
+          },
+          "where": {
+            "u": 0.1,
+            "v": 0.2,
+            "y": 1.5,
+            "place": 0,
+            "world": [
+              1,
+              1.5,
+              2
+            ]
+          },
+          "point": {
+            "$nullable": {
+              "u": 0.1,
+              "v": 0.2,
+              "y": 1,
+              "world": [
+                1,
+                1,
+                2
+              ],
+              "$optional": [
+                "dist"
+              ],
+              "dist": 3.5
+            }
+          },
+          "active": {
+            "walk": {
+              "$nullable": "walk 1.50 m/s"
+            },
+            "effects": [
+              "snow"
+            ],
+            "graphics": [
+              "ticker"
+            ],
+            "speed": 1.5
+          },
+          "reply": {
+            "$nullable": "Added a dissolve at 2 s."
+          }
+        }
+      },
+      "errors": [
+        {
+          "status": 400,
+          "when": "the body is not a draft",
+          "answer": {
+            "error": "draft.t must be a finite number"
+          }
+        },
+        {
+          "status": 400,
+          "when": "the key is empty or over 100 characters",
+          "answer": {
+            "error": "draft.key must be a string of 1 to 100 characters"
+          }
+        },
+        {
+          "status": 503,
+          "when": "another change is being saved",
+          "answer": {
+            "error": "Busy: another change is being saved. Try again in a moment."
+          }
+        }
+      ]
+    },
+    "PATCH /api/v1/drafts/:id": {
+      "request": {
+        "$optional": [
+          "item",
+          "cue",
+          "text",
+          "t",
+          "frame",
+          "anchor",
+          "where",
+          "point",
+          "active"
+        ],
+        "item": {
+          "$nullable": {
+            "group": "Effects",
+            "id": "dissolve",
+            "name": "Dissolve"
+          }
+        },
+        "cue": {
+          "$nullable": {
+            "$any": "the example line's literal values, e.g. {kind, at, from, speed}"
+          }
+        },
+        "text": "slower",
+        "t": 2,
+        "frame": 60,
+        "anchor": {
+          "$nullable": {
+            "a": [
+              "arr",
+              0
+            ],
+            "o": 0.5
+          }
+        },
+        "where": {
+          "u": 0.1,
+          "v": 0.2,
+          "y": 1.5,
+          "place": 0,
+          "world": [
+            1,
+            1.5,
+            2
+          ]
+        },
+        "point": {
+          "$nullable": {
+            "u": 0.1,
+            "v": 0.2,
+            "y": 1,
+            "world": [
+              1,
+              1,
+              2
+            ],
+            "$optional": [
+              "dist"
+            ],
+            "dist": 3.5
+          }
+        },
+        "active": {
+          "walk": {
+            "$nullable": "walk 1.50 m/s"
+          },
+          "effects": [
+            "snow"
+          ],
+          "graphics": [
+            "ticker"
+          ],
+          "speed": 1.5
+        }
+      },
+      "status": 200,
+      "answer": {
+        "request": {
+          "id": "d1",
+          "kind": "draft",
+          "stage": "draft",
+          "status": "open",
+          "t": 2,
+          "frame": 60,
+          "text": "slower",
+          "item": {
+            "$nullable": {
+              "group": "Effects",
+              "id": "dissolve",
+              "name": "Dissolve"
+            }
+          },
+          "cue": {
+            "$nullable": {
+              "$any": "the example line's literal values, e.g. {kind, at, from, speed}"
+            }
+          },
+          "anchor": {
+            "$nullable": {
+              "a": [
+                "arr",
+                0
+              ],
+              "o": 0.5
+            }
+          },
+          "where": {
+            "u": 0.1,
+            "v": 0.2,
+            "y": 1.5,
+            "place": 0,
+            "world": [
+              1,
+              1.5,
+              2
+            ]
+          },
+          "point": {
+            "$nullable": {
+              "u": 0.1,
+              "v": 0.2,
+              "y": 1,
+              "world": [
+                1,
+                1,
+                2
+              ],
+              "$optional": [
+                "dist"
+              ],
+              "dist": 3.5
+            }
+          },
+          "active": {
+            "walk": {
+              "$nullable": "walk 1.50 m/s"
+            },
+            "effects": [
+              "snow"
+            ],
+            "graphics": [
+              "ticker"
+            ],
+            "speed": 1.5
+          },
+          "reply": {
+            "$nullable": "Added a dissolve at 2 s."
+          }
+        }
+      },
+      "errors": [
+        {
+          "status": 400,
+          "when": "the body names a field a draft does not have",
+          "answer": {
+            "error": "unknown patch field: nope"
+          }
+        },
+        {
+          "status": 404,
+          "when": "no draft has that id",
+          "answer": {
+            "error": "no draft d99; read GET /api/v1/requests for the ids"
+          }
+        },
+        {
+          "status": 409,
+          "when": "the request is submitted, taken or done, so the window keeps it as it is",
+          "answer": {
+            "error": "Request d1 is submitted. Withdraw it first."
+          }
+        },
+        {
+          "status": 400,
+          "when": "a field has the wrong type",
+          "answer": {
+            "error": "patch.t must be a finite number"
+          }
+        },
+        {
+          "status": 503,
+          "when": "another change is being saved",
+          "answer": {
+            "error": "Busy: another change is being saved. Try again in a moment."
+          }
+        }
+      ]
+    },
+    "DELETE /api/v1/drafts/:id": {
+      "request": null,
+      "status": 200,
+      "answer": {
+        "deleted": true
+      },
+      "also": [
+        {
+          "status": 200,
+          "when": "the draft is already gone (a repeated delete)",
+          "answer": {
+            "deleted": false
+          }
+        }
+      ],
+      "errors": [
+        {
+          "status": 400,
+          "when": "the id is not like d12 or n7",
+          "answer": {
+            "error": "Request ids look like d12 (draft) or n7 (note)."
+          }
+        },
+        {
+          "status": 409,
+          "when": "the request is submitted, taken or done, so the window keeps it as it is",
+          "answer": {
+            "error": "Request d1 is taken by the agent. Wait for its reply, or give it back first."
+          }
+        },
+        {
+          "status": 409,
+          "when": "the request is submitted",
+          "answer": {
+            "error": "Request d1 is submitted. Withdraw it first."
+          }
+        },
+        {
+          "status": 409,
+          "when": "the request is done",
+          "answer": {
+            "error": "Request d1 is done. Undo the agent's step in the window to reopen it."
+          }
+        },
+        {
+          "status": 503,
+          "when": "another change is being saved",
+          "answer": {
+            "error": "Busy: another change is being saved. Try again in a moment."
           }
         }
       ]

@@ -8,9 +8,11 @@ const isObject = (v: unknown): v is Record<string, unknown> => kind(v) === "obje
  * - Arrays are checked element by element against the sample's first element; an empty sample array accepts any elements.
  * - `null` in a sample matches only null.
  * - `{"$nullable": <sample>}` matches null or <sample>.
+ * - `{"$any": <description>}` matches any value (free-form data).
  * - An object sample may carry `"$optional": ["key", ...]`: those keys may be absent, and are checked when present.
  */
 export function checkShape(sample: unknown, actual: unknown, at = "$"): string[] {
+  if (isObject(sample) && Object.keys(sample).length === 1 && "$any" in sample) return [];
   if (isObject(sample) && Object.keys(sample).length === 1 && "$nullable" in sample) {
     return actual === null ? [] : checkShape(sample.$nullable, actual, at);
   }

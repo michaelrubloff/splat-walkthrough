@@ -2,9 +2,7 @@ import { isUtf8 } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { withDraftsLock } from "./drafts.mts";
 import { EditConflictError, editProjectFile, fileVersion } from "./filmEdit.mts";
-import { withNotesLock } from "./notes.mts";
 
 export type HistoryStep = {
   id: number;
@@ -28,9 +26,9 @@ type WindowHistory = History & { expectWrite(rel: string, after: string | null):
 
 type Change = HistoryStep["files"][number];
 type Snapshot = { hash: string; binary: boolean };
-const notes = "review/notes.json";
-const drafts = "review/drafts.json";
-const roots = ["src", notes, drafts];
+// The history covers the film's own files only. Requests (review/drafts.json, review/notes.json) are not snapshotted:
+// their transitions and edits are never undo steps; undoing an agent step reopens its request instead.
+const roots = ["src"];
 const maxSteps = 500;
 const stepsAfterPruning = 400;
 const hashPattern = /^[0-9a-f]{64}$/;
@@ -52,8 +50,7 @@ export function coveredPath(rel: string): boolean {
   const name = posix(rel);
   if (name.split("/").some(part => !part || part === "." || part === ".." || /[:\0]/.test(part))) return false;
   const key = process.platform === "win32" ? name.toLowerCase() : name;
-  return key === notes || key === drafts ||
-    (key.startsWith("src/") && key !== "src/generated" && !key.startsWith("src/generated/"));
+  return key.startsWith("src/") && key !== "src/generated" && !key.startsWith("src/generated/");
 }
 
 function readJournal(path: string) {
@@ -88,10 +85,6 @@ export class HistoryConflictError extends Error {
   }
 }
 
-function withDraftsRestoreLock<T>(projectDir: string, restore: () => T): T {
-  return withDraftsLock(projectDir, restore);
-}
-
 export function openHistory(projectDir: string, onChange?: () => void): WindowHistory {
   const root = resolve(projectDir);
   const store = join(root, "review/out/history");
@@ -117,7 +110,7 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
     const name = posix(input);
     if (process.platform !== "win32") return name;
     const key = name.toLowerCase();
-    if (key === notes || key === drafts || key === "src") return key;
+    if (key === "src") return key;
     for (const rel of known.keys()) if (rel.toLowerCase() === key) return rel;
     for (const rel of expected.keys()) if (rel.toLowerCase() === key) return rel;
     return name;
@@ -251,7 +244,7 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
         } else grouped.set(file.rel, { ...file });
       }
     }
-    if (!grouped.size) return null;
+    // Always one agent step per close, even when the agent changed no film file: undo reopens the request through it.
     const step = makeStep([...grouped.values()], "agent", label, requestId);
     save([...keep, step]);
     collectBlobs();
@@ -270,16 +263,10 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
   function undo(): HistoryStep {
     const step = steps.at(-1);
     if (!step) throw new Error("nothing to undo");
-    // Global lock order shared with requests.mts: drafts.lock before notes.lock.
-    const withLocks = (work: () => void) => {
-      const lockNotes = () => step.files.some(f => f.rel === notes) ? withNotesLock(root, work) : work();
-      if (step.files.some(f => f.rel === drafts)) withDraftsRestoreLock(root, lockNotes);
-      else lockNotes();
-    };
     const written: Change[] = [];
     const restored = new Map<string, Snapshot | null>();
     try {
-      withLocks(() => {
+      {
         const edits = [];
         for (const file of step.files) {
           if (file.binary) continue;
@@ -298,27 +285,15 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
           written.push(edit);
           restored.set(edit.rel, edit.before === null ? null : { hash: edit.before, binary: false });
         }
-      });
-      // Reopen takes its own store lock. A busy lock leaves the group retryable.
-      if (step.who === "agent" && step.requestId !== null && reopen) {
-        const requests = step.files.map(f => f.rel).filter(rel => rel === notes || rel === drafts);
-        const before = scan(requests);
-        reopen(step.requestId);
-        for (const [rel, next] of scan(requests)) {
-          const prior = before.get(rel)?.hash ?? null;
-          if (prior === (next?.hash ?? null)) continue;
-          restored.set(rel, next);
-          written.push({ rel, before: next?.hash ?? null, after: prior, binary: false });
-        }
       }
+      // Reopen takes the store lock. A busy lock leaves the group retryable; its write is not a history step.
+      if (step.who === "agent" && step.requestId !== null && reopen) reopen(step.requestId);
       save(steps.slice(0, -1));
     } catch (err) {
-      if (written.length) withLocks(() => {
-        for (const edit of written.reverse()) {
-          try { editProjectFile(root, edit.rel, () => blob(edit.after), edit.before ?? ""); }
-          catch { /* Preserve an intervening edit and surface the original failure. */ }
-        }
-      });
+      for (const edit of written.reverse()) {
+        try { editProjectFile(root, edit.rel, () => blob(edit.after), edit.before ?? ""); }
+        catch { /* Preserve an intervening edit and surface the original failure. */ }
+      }
       throw err;
     }
     remember(restored);
