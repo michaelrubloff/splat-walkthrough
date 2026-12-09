@@ -1,3 +1,5 @@
+import { handleApiV1 } from "./apiV1.mts";
+import { readLiveState, removeState, writeState, type WindowState } from "./stateFile.mts";
 import { spawn } from "node:child_process";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -375,6 +377,12 @@ export const startServer = async (
   if ((o.res === "720p" || o.res === "4k") && reviewEngineKind(root) === "spark") {
     throw new Error("Spark projects support preview or 1080p for --res.");
   }
+  const live = await readLiveState(root);
+  if (live) {
+    const wrapped = new Error(`already open at http://127.0.0.1:${live.port}`);
+    (wrapped as NodeJS.ErrnoException).code = "WINDOW_OPEN";
+    throw wrapped;
+  }
   const startSize: WindowSize = o.res === "4k" ? "4K" :
     o.res === "preview" || o.res === "720p" ? "720p" : "1080p";
   let savingShape = false;
@@ -479,6 +487,24 @@ export const startServer = async (
       pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
     } catch {
       sendNotFound(res);
+      return;
+    }
+
+    if (pathname === "/api/v1" || pathname.startsWith("/api/v1/")) {
+      await handleApiV1(
+        {
+          root,
+          state: () => windowState,
+          history: () => watcher.history,
+          sendJson,
+          readBody,
+          oneLineError,
+        },
+        req,
+        res,
+        method,
+        new URL(req.url ?? "/", "http://127.0.0.1"),
+      );
       return;
     }
 
@@ -958,6 +984,13 @@ export const startServer = async (
   }
   boundPort = addr.port;
   const url = `http://127.0.0.1:${addr.port}`;
+  const windowState: WindowState = {
+    port: addr.port,
+    pid: process.pid,
+    startedAt: new Date().toISOString(),
+    projectDir: root,
+    api: 1,
+  };
 
   let stagedBundle: { hash: string; js: Uint8Array } | null = null;
   let activeRebuild: Promise<{ hash: string; js: Uint8Array }> | null = null;
@@ -1043,6 +1076,8 @@ export const startServer = async (
   }, SSE_KEEPALIVE_MS);
   keepaliveTimer.unref();
 
+  writeState(root, windowState);
+
   if (o.open) {
     openBrowser(url);
   }
@@ -1051,6 +1086,7 @@ export const startServer = async (
     if (closed) return;
     closed = true;
     clearInterval(keepaliveTimer);
+    removeState(root, { pid: windowState.pid, port: windowState.port });
     watcher.close();
     await renderRunner.close();
     for (const client of Array.from(sseClients)) {
