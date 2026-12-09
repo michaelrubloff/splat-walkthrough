@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -196,6 +197,38 @@ test("the starter gfxItems.ts has the sentinel and an empty items list", timeout
   assert.ok(readFileSync(starter, "utf8").replaceAll("\r\n", "\n").includes("  items: [\n    " + SENTINEL + "\n  ],"));
 });
 
+test("an existing gfx-add lock gives recovery instructions and stays in place", timeout, t => {
+  const root = mkdtempSync(join(tmpdir(), "gfx-add-lock-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "src"));
+  const lock = "src/gfxItems.ts.gfx-add.lock";
+  writeFileSync(join(root, lock), "owned by another process");
+  const cli = fileURLToPath(new URL("../scripts/gfx-add.mts", import.meta.url));
+  const result = spawnSync(process.execPath, [cli, "--at", "0,0", "--kind", "arrow"],
+    { cwd: root, encoding: "utf8", timeout: 5000 });
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr.trim(), `another gfx-add is running; delete ${lock} if not`);
+  assert.equal(readFileSync(join(root, lock), "utf8"), "owned by another process");
+});
+
+test("SIGINT and SIGTERM release the acquired gfx-add lock", timeout, t => {
+  const root = mkdtempSync(join(tmpdir(), "gfx-add-signal-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "src"));
+  writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module", dependencies: { remotion: "*" } }));
+  writeFileSync(join(root, "src/place.json"), JSON.stringify(sheet));
+  writeFileSync(join(root, "src/brand.json"), "{}");
+  const cli = fileURLToPath(new URL("../scripts/gfx-add.mts", import.meta.url));
+  for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
+    // Importing the project config happens while the lock is held. Deliver the Node signal event on all platforms.
+    writeFileSync(join(root, "src/gfxItems.ts"), `process.emit("${signal}"); throw Error("signal ignored");`);
+    const result = spawnSync(process.execPath, [cli, "--at", "0,0", "--kind", "arrow"],
+      { cwd: root, encoding: "utf8", timeout: 4000 });
+    assert.equal(result.status, code, result.stderr);
+    assert.equal(existsSync(join(root, "src/gfxItems.ts.gfx-add.lock")), false);
+  }
+});
+
 test("CLI previews, writes, and edits from saved inputs without measuring again", { timeout: 40_000 }, async t => {
   const review = fileURLToPath(new URL("../../review/", import.meta.url));
   const root = mkdtempSync(join(review, ".gfx-add-test-"));
@@ -247,6 +280,14 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   const savedPath = join(root, "tools/out/gfx/pieces.json");
   const args = ["--note", "1", "--kind", "title", "--ground", "-0.3", "--text", "West"];
   const before = items();
+  write("package.json", { name: "fixture", type: "module", dependencies: { playcanvas: "*" } });
+  const refusedBatch = run("--note", "1", "--kind", "title", "--text", "West", "--note", "2", "--kind", "arrow");
+  assert.equal(refusedBatch.status, 1);
+  assert.match(refusedBatch.stderr, /PlayCanvas/);
+  assert.equal(items(), before);
+  assert.equal(existsSync(savedPath), false);
+  assert.equal(existsSync(join(root, "calls.jsonl")), false);
+  write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
   const fields = run("--fields", "paint");
   assert.equal(fields.status, 0, fields.stderr);
   assert.match(fields.stdout, /glyphs.*left/);
@@ -324,9 +365,27 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   const legacyGrid = run("--note", "2", "--kind", "paint", "--glyph", "left", "--to", "1,4", "--dry-run");
   assert.equal(legacyGrid.status, 0, legacyGrid.stderr);
   assert.match(legacyGrid.stdout, /coverage unknown/);
-  const add = run("--note", "9", "--kind", "arrow", ...args, "--no-stills");
-  assert.equal(add.status, 1);
-  assert.match(add.stderr, /9.*\?/);
+  const beforeBadNote = items();
+  const savedBeforeBadNote = readFileSync(savedPath, "utf8");
+  const callsBeforeBadNote = calls();
+  write("package.json", { name: "fixture", type: "module", dependencies: { playcanvas: "*" } });
+  const refusedEdit = run(...args, "--set", "note2-route.design=paintedLane");
+  assert.equal(refusedEdit.status, 1);
+  assert.match(refusedEdit.stderr, /PlayCanvas/);
+  assert.equal(items(), beforeBadNote);
+  assert.equal(readFileSync(savedPath, "utf8"), savedBeforeBadNote);
+  write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
+  for (const invalid of [["--note", "9", "--kind", "arrow"], ["--at", "0,0", "--kind", "arrow", "--target-note", "9"],
+    ["--at", "0,0", "--kind", "route", "--to-note", "9"]]) {
+    const badNote = run(...args, ...invalid, "--no-stills");
+    assert.equal(badNote.status, 1);
+    assert.match(badNote.stderr, /9.*\?/);
+    assert.equal(items(), beforeBadNote);
+    assert.equal(readFileSync(savedPath, "utf8"), savedBeforeBadNote);
+    assert.deepEqual(calls(), callsBeforeBadNote);
+  }
+  const add = run(...args, "--no-stills");
+  assert.equal(add.status, 0, add.stderr);
   const saved = JSON.parse(readFileSync(savedPath, "utf8"))["note1-title"];
   assert.deepEqual(saved.faceToward, pin.where);
   assert.deepEqual(saved.anchor, { u: 3, v: -1 });

@@ -162,9 +162,21 @@ function measureRoadSurface(name: string, line: Line, lane: number, center: numb
   }
 }
 
-function pieceDirection(piece: Piece, anchor: UV, notes: Note[], usesLine: boolean, walk: Walk, remaining: UV[], t: number) {
+function placementFor(piece: Piece, notes: Note[]) {
+  const pin = (id: number | undefined, at: UV | undefined) => id === undefined ? at : pinned(notes, id).anchor;
+  return {
+    ...(piece.at ? { anchor: piece.at, t: 0 } : pinned(notes, piece.note!)),
+    note: notes.find(n => n.id === piece.note),
+    target: pin(piece.targetNote, piece.target),
+    to: pin(piece.toNote, piece.to),
+  };
+}
+type Placement = ReturnType<typeof placementFor>;
+
+function pieceDirection(piece: Piece, placement: Placement, usesLine: boolean, walk: Walk, remaining: UV[], t: number) {
+  const { anchor } = placement;
   if (piece.targetNote !== undefined && piece.target) throw new Error("Choose one of --target and --target-note.");
-  let target = piece.targetNote === undefined ? piece.target : pinned(notes, piece.targetNote).anchor;
+  let target = placement.target;
   if (!target && piece.kind === "arrow") {
     target = nextTurnTarget(walk.travel, anchor, walk.passes, t);
     if (target) console.log("No waypoint follows the note; aiming 3 m along the last heading.");
@@ -173,8 +185,7 @@ function pieceDirection(piece: Piece, anchor: UV, notes: Note[], usesLine: boole
   if ([piece.to, piece.toNote, piece.alongWalk].filter(x => x !== undefined).length !== 1) {
     throw new Error("Choose one endpoint with --to u,v, --to-note N or --along-walk L.");
   }
-  let to = piece.to;
-  if (piece.toNote !== undefined) to = pinned(notes, piece.toNote).anchor;
+  let to = placement.to;
   if (piece.alongWalk !== undefined) {
     const result = alongWalk(remaining, anchor, piece.alongWalk, walk.travel);
     to = result.to;
@@ -193,15 +204,14 @@ function renderStills(names: string[]) {
   return null;
 }
 
-async function inputFor(piece: Piece, name: string, design: string | undefined, notes: Note[], walk: Walk) {
-  const { anchor, t } = piece.at ? { anchor: piece.at, t: 0 } : pinned(notes, piece.note!);
+async function inputFor(piece: Piece, name: string, design: string | undefined, placement: Placement, walk: Walk) {
+  const { anchor, t, note } = placement;
   const t0 = piece.t0 ?? t;
-  const note = notes.find(n => n.id === piece.note);
   const frame = note ? Math.max(0, Math.min(walk.path.length - 1, Math.round(note.frame))) : walk.frameAt(t0);
   const faceToward = piece.at ? walk.path[frame] : note?.where;
   const remaining = walk.travel.slice(Math.min(frame, walk.travel.length - 1));
   const recipe = recipeFor(piece.kind);
-  const direction = pieceDirection(piece, anchor, notes, recipe.usesLine, walk, remaining, note?.t ?? t0);
+  const direction = pieceDirection(piece, placement, recipe.usesLine, walk, remaining, note?.t ?? t0);
   let heading: UV = { u: 1, v: 0 };
   if (piece.ground === undefined || piece.kind === "dimension") {
     if (remaining.some(p => p.u !== remaining[0].u || p.v !== remaining[0].v)) {
@@ -337,6 +347,7 @@ async function run(request: AddRequest) {
     console.error(`${name}  ${message(error)}`);
     process.exitCode = 1;
   }
+  const prepared: { piece: Piece; name: string; design?: string; placement: Placement }[] = [];
   for (const [index, piece] of request.pieces.entries()) {
     const name = pieceName(piece.note, piece.kind, index);
     try {
@@ -345,12 +356,31 @@ async function run(request: AddRequest) {
       checkEngine(engine, piece.kind, choice.design, !!GFX.fit);
       if (choice.note) console.log(choice.note);
       const needsNotes = [piece.note, piece.toNote, piece.targetNote].some(id => id !== undefined);
+      const placement = placementFor(piece, needsNotes ? projectNotes() : []);
+      prepared.push({ piece, name, design: choice.design, placement });
+    } catch (error) { failed(name, error); }
+  }
+  // A saved piece can also acquire a fitted design through --set in this batch.
+  const editedNames = new Set(request.set.map(edit => edit.name));
+  for (const name of editedNames) {
+    const fresh = prepared.find(p => p.name === name);
+    if (!fresh && !Object.hasOwn(saved, name)) continue;
+    const base = fresh ?? { ...saved[name], ...saved[name].set };
+    const edit = request.set.filter(e => e.name === name && e.field === "design").at(-1);
+    const design = edit ? edit.value : base.design;
+    try { checkEngine(engine, name.split("-").pop()!, design as string | undefined, !!GFX.fit); }
+    catch (error) { failed(name, error); }
+  }
+  if (process.exitCode) return;
+
+  for (const { piece, name, design, placement } of prepared) {
+    try {
       walk ??= await projectWalk();
-      const { input, surface } = await inputFor(piece, name, choice.design, needsNotes ? projectNotes() : [], walk);
+      const { input, surface } = await inputFor(piece, name, design, placement, walk);
       await build(piece.kind, input, surface);
     } catch (error) { failed(name, error); }
   }
-  for (const name of new Set(request.set.map(edit => edit.name))) {
+  for (const name of editedNames) {
     try {
       if (!Object.hasOwn(saved, name)) throw new Error(`No saved input in ${savedFile}`);
       let input = saved[name];
@@ -382,6 +412,33 @@ async function run(request: AddRequest) {
   }
 }
 
+async function runWithLock(request: AddRequest) {
+  const lock = itemsFile + ".gfx-add.lock";
+  let fd: number;
+  try {
+    fd = openSync(lock, "wx");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new Error(`another gfx-add is running; delete ${lock} if not`);
+    }
+    throw error;
+  }
+  const release = () => { closeSync(fd); rmSync(lock); };
+  const interrupt = () => process.exit(130);
+  const terminate = () => process.exit(143);
+  process.once("exit", release);
+  process.once("SIGINT", interrupt);
+  process.once("SIGTERM", terminate);
+  try {
+    await run(request);
+  } finally {
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", terminate);
+    process.off("exit", release);
+    release();
+  }
+}
+
 try {
   if (process.argv.includes("--help")) {
     console.log("Usage: node scripts/gfx-add.mts (--note N | --at u,v) --kind KIND [--ground <m>] [--dry-run]\n" +
@@ -392,9 +449,7 @@ try {
   if (request.fields !== undefined || (!request.pieces.length && !request.set.length)) {
     await run(request);
   } else {
-    const lock = itemsFile + ".gfx-add.lock";
-    const fd = openSync(lock, "wx");
-    try { await run(request); } finally { closeSync(fd); rmSync(lock); }
+    await runWithLock(request);
   }
 } catch (error) {
   console.error(message(error));

@@ -78,7 +78,11 @@ class ProjectTests(unittest.TestCase):
         project = self.make_project("remotion")
         items = project / "src/gfxItems.ts"
         place = project / "src/place.json"
-        authored = items.read_bytes().replace(b"items: []", b"items: [stationSign]") + b"\r\n"
+        starter = items.read_bytes()
+        sentinel = b"    // gfx-add: new entries go above this line"
+        self.assertEqual(starter.count(sentinel), 1)
+        authored = starter.replace(sentinel, b'    { ...EXAMPLE[0], name: "stationSign" },')
+        self.assertNotEqual(authored, starter)
         items.write_bytes(authored)
         place.unlink(missing_ok=True)
         self.run_tool("engine_sync.py", project)
