@@ -138,6 +138,25 @@ test("within wake resolves t0 to the first frame within distance and respects in
   });
 });
 
+test("wake resolved at or after until throws and before until resolves", timeout, () => {
+  const cam = walkAlongX(15, 30);
+  const tooLate = makeLabel("pillar", 10, 0, { t0: 0, wake: { within: 3 }, until: 5 });
+  assert.throws(() => resolveGfx(baseCfg([tooLate]), cam), {
+    message: 'graphic "pillar": its wake happens at 7.00 s, after its until (5.00 s)',
+  });
+
+  const equal = makeLabel("equal-until", 10, 0, { t0: 0, wake: { within: 3 }, until: 7 });
+  assert.throws(() => resolveGfx(baseCfg([equal]), cam), {
+    message: 'graphic "equal-until": its wake happens at 7.00 s, after its until (7.00 s)',
+  });
+
+  const valid = makeLabel("pillar", 10, 0, { t0: 0, wake: { within: 3 }, until: 9 });
+  const resolved = resolveGfx(baseCfg([valid]), cam);
+  assert.ok(Math.abs(resolved.items[0].t0 - 7.0) <= 1 / cam.fps);
+  assert.equal(resolved.items[0].until, 9);
+  assert.equal("wake" in resolved.items[0], false);
+});
+
 test("inView wake throws when behind the walk and resolves when entering frame", timeout, () => {
   const cam = walkAlongX(15, 30);
   const behind = makeLabel("behind-start", -5, 0, { t0: 0, wake: { inView: true } });

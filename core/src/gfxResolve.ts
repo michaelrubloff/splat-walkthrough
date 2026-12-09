@@ -213,6 +213,12 @@ export const resolveGfx = (cfg: GfxConfig, cam: FilmCam): GfxConfig => {
   const items = cfg.items.map((it): GfxItem => {
     const { wake, ...rest } = it;
     if (!wake) return rest as GfxItem;
+    const finish = (t: number): GfxItem => {
+      if (it.until !== undefined && t >= it.until) {
+        throw new Error(`graphic "${it.name}": its wake happens at ${t.toFixed(2)} s, after its until (${it.until.toFixed(2)} s)`);
+      }
+      return { ...rest, t0: t } as GfxItem;
+    };
     const start = Math.max(0, Math.ceil(it.t0 * cam.fps - 1e-9));
     if ("within" in wake) {
       if (!(typeof wake.within === "number" && Number.isFinite(wake.within) && wake.within >= 0)) {
@@ -223,14 +229,14 @@ export const resolveGfx = (cfg: GfxConfig, cam: FilmCam): GfxConfig => {
         const pos = poseAt(f).pos;
         // Horizontal distance along the walk so an eye-height camera triggers floor and overhead graphics cleanly.
         if (Math.hypot(pos[0] - anchor[0], pos[2] - anchor[2]) <= wake.within) {
-          return { ...rest, t0: f / cam.fps } as GfxItem;
+          return finish(f / cam.fps);
         }
       }
       throw new Error(`graphic "${it.name}": its wake never happens in this walk (camera never within ${wake.within} m)`);
     }
     for (let f = start; f < cam.frames; f++) {
       if (inFrame(it, poseAt(f), cam)) {
-        return { ...rest, t0: f / cam.fps } as GfxItem;
+        return finish(f / cam.fps);
       }
     }
     throw new Error(`graphic "${it.name}": its wake never happens in this walk (never in view)`);
