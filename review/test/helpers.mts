@@ -20,6 +20,7 @@ export const REVIEW_DIR = resolve(import.meta.dirname, "..");
 export const REVIEW_NODE_MODULES = resolve(REVIEW_DIR, "node_modules");
 export const FIXTURES_DIR = resolve(import.meta.dirname, "fixtures");
 export const RADIX_FIXTURE = resolve(FIXTURES_DIR, "radix-room");
+export const DIRECTOR_FIXTURE = resolve(FIXTURES_DIR, "director-room");
 export const SPARK_FIXTURE = resolve(FIXTURES_DIR, "spark-minimal");
 
 export const TEST_PROJECT: string = process.env.REVIEW_TEST_PROJECT || RADIX_FIXTURE;
@@ -356,3 +357,13 @@ if (isMain) {
   const dir = tempProject(project, into ? { name, into } : { name });
   console.log(dir);
 }
+
+/** The director test project's `engineKey` as recorded when the fixture was made; a change to the fixture changes it. */
+export const DIRECTOR_ENGINE_KEY = "6a32d7357b964df467d6395756f12f98fd13dd125c194bde026eb993feedbccc";
+
+/** Copy the director fixture to a fresh temp folder (node_modules linked) and return its path; tests write only to the copy. */
+export const directorFixture = async (): Promise<string> => {
+  const dir = tempProject(DIRECTOR_FIXTURE, { name: "director" });
+  ensureTempNodeModules(dir);
+  return dir;
+};
