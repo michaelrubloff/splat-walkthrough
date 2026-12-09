@@ -1,6 +1,6 @@
 import type { P3, PaintItem, UV, WallFit } from "../gfxPlan.ts";
 import { labelSize } from "./labelSize.ts";
-import { signSize } from "./signSize.ts";
+import { signCapHeight, signSize } from "./signSize.ts";
 export type { UV } from "../gfxPlan.ts";
 
 /** The kinds a note can become. A signage kind has no recipe until its own task adds one (and takes it off
@@ -12,6 +12,7 @@ export type RecipeInput = {
   t0: number;
   anchor: UV;
   at?: P3; // the note's clicked point
+  viewer?: { u: number; v: number; hFov: number }; // the camera at the note's frame and the film's lens, to size lettering
   wall?: WallFit; // the wall fitted at `at` (tools/wallat.py), for a recipe that measures "wall"
   ground: number;
   underside?: number;
@@ -240,8 +241,11 @@ const recipes = {
       }
       const { text, faceToward } = lettering(input);
       const words = text.join(" ");
+      // Capitals tall enough to read from where the note was pinned (24 px at 1080p), when the camera is known.
+      const { viewer } = input;
+      const size = viewer ? signSize(words, signCapHeight(Math.hypot(u - viewer.u, v - viewer.v), viewer.hFov)) : signSize(words);
       return buildItem("sign", input, {
-        at: { ...input.anchor, y: input.underside - 0.45 }, faceToward, ...signSize(words), text: words,
+        at: { ...input.anchor, y: input.underside - 0.45 }, faceToward, ...size, text: words,
         hangTo: input.underside,
       });
     },

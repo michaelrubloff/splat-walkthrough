@@ -8,13 +8,13 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   anchorOf, applySet, chooseDesign, engineRefusal, insertEntries, parseArgs, pieceName, preconditionWarnings, readNotes,
-  alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundQuality, lastHeading, nextTurnTarget, SENTINEL, sentinelHint, walkPath,
+  alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundQuality, lastHeading, nextTurnTarget, SENTINEL, denseLayers, signHang, sentinelHint, walkPath,
   wallInputs, wallPoint, wallWarnings,
   type AddRequest, type Note, type PaintGrid, type Piece,
 } from "../src/gfxAdd.ts";
 import { designOf } from "../src/gfxDesign.ts";
 import { buildTiles, coverage, formatReport, nearCameraWarning, summarizeChecks, wallLine, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
-import type { GfxConfig, GfxItem, PaintItem, RouteItem, WallFit } from "../src/gfxPlan.ts";
+import type { GfxConfig, GfxItem, P3, PaintItem, RouteItem, WallFit } from "../src/gfxPlan.ts";
 import { entrySource, RECIPES, SHARED_FIELDS, type Recipe, type RecipeInput, type UV } from "../src/kinds/recipes.ts";
 import { readPlace } from "../src/place.ts";
 import { treatmentsFor } from "../src/themes.ts";
@@ -70,7 +70,7 @@ async function projectWalk() {
   // The lens can sway during the final hold even after the walker has arrived.
   const travel = path.slice(0, frameAt(passes.at(-1)!.passedAt) + 1);
   let timeline: ReturnType<typeof motion.timelineForTools> | undefined;
-  return { path, travel, passes, frameAt,
+  return { path, travel, passes, frameAt, hFov: motion.FRAME_HFOV,
     floor(frame: number) {
       timeline ??= motion.timelineForTools();
       const { y, base } = timeline.perFrame[frame];
@@ -85,17 +85,22 @@ type Walk = Awaited<ReturnType<typeof projectWalk>>;
 function clearance(anchor: UV, heading: UV, above?: number) {
   const args = [0, 0.25, -0.25].flatMap(d => [String(anchor.u - d * heading.v), String(anchor.v + d * heading.u)]);
   if (above !== undefined) args.push("--above", String(above));
-  const lines = pythonTool("vclear", args).split(/\r?\n/).filter(line => line.startsWith("UV ("));
+  const out = pythonTool("vclear", args).split(/\r?\n/);
+  const lines = out.filter(line => line.startsWith("UV ("));
   if (lines.length !== 3) throw new Error("Expected three vclear measurements.");
   return lines.map(line => {
     const match = /; ground ([+-](?:\d+\.\d+|nan)) m; /.exec(line);
     if (!match) throw new Error(line);
     const under = /; underside overhead (\d+\.\d+) m;/.exec(line);
-    return { ground: Number(match[1]), underside: under ? Number(under[1]) : NaN };
+    // The profile line after a point's own line lists the heights with splats above 2 m, a count each.
+    const next = out[out.indexOf(line) + 1];
+    const layers = under && next?.includes("opacity by height") ? denseLayers(next) : undefined;
+    return { ground: Number(match[1]), underside: under ? Number(under[1]) : NaN, layers };
   });
 }
 
-function measureGround(piece: Piece, name: string, anchor: UV, heading: UV, walk: Walk, frame: number, say: Say) {
+function measureGround(piece: Piece, name: string, anchor: UV, heading: UV, walk: Walk, frame: number, say: Say,
+    point?: P3 | null) {
   const hangs = recipeFor(piece.kind).measures.includes("underside"); // a dimension's top, a sign's hangTo
   if (piece.ground !== undefined && !hangs) return { ground: piece.ground };
   let samples = clearance(anchor, heading);
@@ -111,10 +116,12 @@ function measureGround(piece: Piece, name: string, anchor: UV, heading: UV, walk
   if (hangs) {
     // On an upper level the default overhead search can find the floor itself.
     if (ground > 1) samples = clearance(anchor, heading, ground + 2.5);
-    const top = groundAgreement(samples.map(p => p.underside));
-    // A sign with nothing overhead is left without an underside: its recipe stops with the words for that.
-    const nothing = piece.kind === "sign" && samples.every(p => Number.isNaN(p.underside));
-    if (!nothing) {
+    if (piece.kind === "sign") {
+      // A sign hangs from the click if it is overhead, else the lowest dense layer; with nothing overhead its recipe stops.
+      underside = signHang(ground, point, samples);
+      if (underside !== undefined) say(`${name}  hangs from ${underside.toFixed(2)} m${point && underside === point.y ? " (the clicked point)" : ""}.`);
+    } else {
+      const top = groundAgreement(samples.map(p => p.underside));
       if (!top.ok || !(top.ground > ground)) throw new Error("No agreeing measured underside above the ground at the three points.");
       underside = top.ground;
       say(`${name}  underside ${underside.toFixed(2)} m.`);
@@ -381,11 +388,12 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
   }
   const { ground, underside, fallback } = groundFromWall
     ? wallGround(piece, groundFromWall)
-    : measureGround(piece, name, anchor, heading, walk, frame, placementNote);
+    : measureGround(piece, name, anchor, heading, walk, frame, placementNote, note?.point);
   const { walkNote, stray, ...direction } = pieceDirection(piece, placement, recipe.usesLine, walk, remaining, note?.t ?? t0, frame, say);
   // The controller checks PlayCanvas's use of ground on the original ribbon.
   const input: RecipeInput = {
-    name, design, anchor, at, wall, t0, faceToward, ground, underside, ...direction, text: piece.text, glyphs: piece.glyphs,
+    name, design, anchor, at, wall, t0, faceToward, ground, underside, ...direction,
+    viewer: { u: walk.path[frame].u, v: walk.path[frame].v, hFov: walk.hFov }, text: piece.text, glyphs: piece.glyphs,
     post: piece.post,
     groundImport: recipe.usesLine ? name.replaceAll("-", "_") + "_ground" : undefined,
   };

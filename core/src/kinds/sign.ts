@@ -4,13 +4,14 @@
  * light falls on them, and the lightbox lights the scan back.
  */
 import * as THREE from "three/webgpu";
-import { exp, float, mix, mx_noise_float, normalLocal, positionLocal, texture, vec3 } from "three/tsl";
+import { exp, float, mix, mx_noise_float, normalLocal, positionLocal, smoothstep, texture, uv, vec3 } from "three/tsl";
 import type { Built, Ctx } from "../gfx.ts";
 import { accentBar, canvasTex, css, faceGroup, faceOfPlate, fit, font, plateBox, TPX } from "../gfxFace.ts";
 import { designOf } from "../gfxDesign.ts";
 import { grain, kelvinColor, rng, soften } from "../gfxLook.ts";
 import { deadMask, flickerPhase } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
+import { GFX_SEE_THROUGH_LAYER } from "../fitLayer.ts";
 import type { FitMaterialFactory } from "../fitLight.ts";
 import type { PieceLight } from "../fitShade.ts";
 import { ramp, signLightAt, signState, world, type RGB, type SignItem } from "../gfxPlan.ts";
@@ -185,6 +186,14 @@ function lettering(c: CanvasRenderingContext2D, x: Ctx, text: string, letters: n
 
 // ---------------------------------------------------------------------------------------------- lightbox
 const BOX_DEPTH = 0.12;
+const FACE_WHITE: RGB = [0.97, 0.97, 0.95]; // the diffuser's own color: a milky white print
+const FACE_GLOW = 1.5; // what its backlit emission is times its print
+
+/** The emission of a lightbox's bare face (before the tubes' bands), for a light of color `tint`. */
+export const lightboxGlow = (tint: RGB): RGB => tint.map((v, i) => v * FACE_WHITE[i] * FACE_GLOW);
+/** A lightbox's light, in the film's units at its settled spot: its color's power and the reach it lights to. */
+export const lightboxLight = (it: Pick<SignItem, "w" | "h">, live: number) => ({
+  radius: 5 + 0.8 * it.w, power: live * 1.6 * Math.sqrt(Math.min(2.5, Math.max(0.5, it.w * it.h))) });
 const BOX_FRAME = 0.04;
 
 /** Brightness down a face lit by `levels.length` horizontal tubes, each 1 (lit) or 0 (dead): the diffuser spreads each tube's light over a band. */
@@ -207,12 +216,12 @@ function makeLightbox(x: Fitted, it: SignItem): Built {
   const fw = it.w - 2 * BOX_FRAME, fh = it.h - 2 * BOX_FRAME;
   const W = Math.round(fw * TPX), H = Math.round(fh * TPX);
   const face = canvasTex(W, H, x.e.renderer);
-  // The diffuser's print: the film's plate color with its lettering and accent bar, drawn once and lit from behind.
+  // The diffuser's print: milky white with dark vinyl lettering and the accent bar, lit from behind.
   const base = document.createElement("canvas");
   base.width = W;
   base.height = H;
   const g = base.getContext("2d")!;
-  g.fillStyle = css(x.c.plate);
+  g.fillStyle = css(FACE_WHITE);
   g.fillRect(0, 0, W, H);
   if (x.cfg.textured) {
     g.globalCompositeOperation = "multiply";
@@ -236,7 +245,7 @@ function makeLightbox(x: Fitted, it: SignItem): Built {
     albedoNode: rgb([0.74, 0.75, 0.77]).mul(mx_noise_float(positionLocal.mul(vec3(3, 160, 3)).add(x.seed % 97)).mul(0.07).add(0.93)) });
   const print = texture(face.tex);
   const diffuser = x.fitted({ color: [1, 1, 1], map: face.tex, roughness: 0.34, metalness: 0,
-    emissionNode: print.rgb.mul(tubeLight(levels, fh)).mul(rgb(tint)).mul(1.1), elementMask: true });
+    emissionNode: print.rgb.mul(tubeLight(levels, fh)).mul(rgb(tint)).mul(FACE_GLOW), elementMask: true });
   const frame = (w: number, h: number, px: number, py: number) => {
     const bar = new THREE.Mesh(new THREE.BoxGeometry(w, h, BOX_DEPTH), aluminium);
     bar.position.set(px, py, -BOX_DEPTH / 2);
@@ -248,6 +257,14 @@ function makeLightbox(x: Fitted, it: SignItem): Built {
   const screen = new THREE.Mesh(new THREE.PlaneGeometry(fw, fh), diffuser);
   screen.position.set(0, -it.h / 2, -0.022);
   hinge.add(screen);
+  // The glow bleeding past the face: drawn on the see-through layer, soft at its edges.
+  const haze = x.fitted({ color: tint, emissive: tint.map(v => v * 0.6), roughness: 1, metalness: 0, seeThrough: true, elementMask: true });
+  const edge = uv().sub(0.5).abs().mul(2);
+  haze.opacityNode = float(1).sub(smoothstep(0.45, 1, edge.x.max(edge.y))).mul(0.32);
+  const glow = new THREE.Mesh(new THREE.PlaneGeometry(it.w + 0.6, it.h + 0.6), haze);
+  glow.position.set(0, -it.h / 2, 0.03);
+  glow.layers.set(GFX_SEE_THROUGH_LAYER);
+  hinge.add(glow);
   const dark = x.fitted({ color: x.c.dark, roughness: 0.5, metalness: 0.4 });
   for (const s of [-1, 1]) { // the mounting lugs the hangers carry the box by
     const lug = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.03, 0.07), dark);
@@ -258,9 +275,10 @@ function makeLightbox(x: Fitted, it: SignItem): Built {
   const live = levels.reduce((sum, v) => sum + v, 0) / tubes;
   const flicker = treatments.includes("flicker");
   const phase = flickerPhase(x.seed);
-  const light: PieceLight = { name: it.name, at: signLightAt(it), color: tint, radius: 2.5 + 0.5 * it.w,
-    power: t => t < it.t0 || t >= (it.until ?? Infinity) ? 0 : live * 0.85 * Math.sqrt(Math.min(2.5, Math.max(0.5, it.w * it.h))) *
-      ramp(t - it.t0, 1.4, 2) * (flicker ? 0.72 + 0.28 * Math.sin(31 * t + phase) * Math.sin(13 * t + phase) : 1) };
+  const { radius, power } = lightboxLight(it, live);
+  const light: PieceLight = { name: it.name, at: signLightAt(it), color: tint, radius,
+    power: t => t < it.t0 || t >= (it.until ?? Infinity) ? 0 : power * ramp(t - it.t0, 1.4, 2) *
+      (flicker ? 0.72 + 0.28 * Math.sin(31 * t + phase) * Math.sin(13 * t + phase) : 1) };
   const letters = [...it.text];
   return {
     objects: [outer], lights: [light],
@@ -273,7 +291,7 @@ function makeLightbox(x: Fitted, it: SignItem): Built {
       c.setTransform(1, 0, 0, 1, 0, 0);
       c.drawImage(base, 0, 0);
       accentBar(x, c, H);
-      lettering(c, x, it.text, st.letters, size, x0, baseY, W, x.c.ink);
+      lettering(c, x, it.text, st.letters, size, x0, baseY, W, x.c.dark);
       if (x.cfg.textured) soften(c, 0.8);
       face.tex.needsUpdate = true;
     },

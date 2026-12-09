@@ -641,20 +641,31 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   const dimension = run("--note", "1", "--kind", "dimension", "--text", "Clearance", "--no-stills");
   assert.equal(dimension.status, 0, dimension.stderr);
   assert.match(items(), /top: 7\.2/);
-  // A sign hangs 0.45 m under the measured underside; with nothing overhead the recipe stops and nothing is written.
+  // A sign pinned on what it hangs from (the click is overhead) hangs from the click, with no vclear underside needed.
   const beforeSign = items();
   const sign = run("--note", "1", "--kind", "sign", "--design", "lightbox", "--text", "Exit", "--no-stills");
   assert.equal(sign.status, 0, sign.stderr);
   assert.match(items(), /kind: "sign"/);
-  assert.match(items(), /hangTo: 7\.2/);
+  assert.match(items(), /hangTo: 10\b/);
   assert.match(items(), /design: "lightbox"/);
+  assert.match(items(), /"y":9\.55/);
+  assert.match(sign.stdout, /hangs from 10\.00 m \(the clicked point\)/);
+  // A click below the structure: the measured underside, 0.45 m above the plate's top edge.
+  const notes = (point: unknown) => write("review/notes.json", { notes: [{ ...pin, point }, { ...pin, id: 2, point: { u: 1, v: 2, y: 11 } }, { ...pin, id: 3, where: undefined }] });
+  notes({ u: 3, v: -1, y: 1.2 });
+  const low = run("--note", "1", "--kind", "sign", "--text", "Exit", "--no-stills");
+  assert.equal(low.status, 0, low.stderr);
+  assert.match(items(), /hangTo: 7\.2\b/);
   assert.match(items(), /"y":6\.75/);
+  // With nothing overhead the recipe stops and nothing is written.
   write("measure.json", { samples: ["+0.000", "+0.005", "+0.010"], noOverhead: true });
+  const sizeBefore = items();
   const noRoof = run("--note", "1", "--kind", "sign", "--text", "Exit", "--no-stills");
   assert.equal(noRoof.status, 1);
   assert.match(noRoof.stderr, /nothing to hang from above [-\d.]+,[-\d.]+: choose a spot under a ceiling or beam/);
-  assert.notEqual(items(), beforeSign, "the first sign stays");
-  assert.equal(items().match(/kind: "sign"/g)?.length, 1);
+  assert.equal(items(), sizeBefore);
+  assert.notEqual(items(), beforeSign);
+  write("review/notes.json", { notes: [pin, { ...pin, id: 2, point: { u: 1, v: 2, y: 11 } }, { ...pin, id: 3, where: undefined }] });
   write("measure.json", { samples: ["+0.000", "+0.005", "+0.010"] });
   // A label sits 0.5 m from the pin toward where the walker stood and 0.25 m up; with a post, 1.1 m over the ground.
   const callout = run("--note", "1", "--kind", "label", "--design", "callout", "--text", "Pillar", "--text", "Cast iron", "--no-stills");
@@ -841,4 +852,23 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   const noSheet = run("--at", "1,1", "--kind", "title", "--ground", "0");
   assert.match(noSheet.stderr, /python -I tools\/placesheet.py/);
   assert.equal(items(), before);
+});
+
+test("a sign hangs from the clicked point when it is overhead, else from the lowest dense layer", timeout, async () => {
+  const { signHang, denseLayers } = await import("../src/gfxAdd.ts");
+  // (a) the click is 2.2 m or more above the ground: that is what it hangs from, whatever vclear found
+  assert.equal(signHang(0, { y: 3.4 }, [{ underside: 2.5 }, { underside: NaN }, { underside: NaN }]), 3.4);
+  assert.equal(signHang(0, { y: 2.3 }, []), 2.3);
+  assert.notEqual(signHang(0.1, { y: 2.2 }, [{ underside: 5 }]), 2.2, "2.1 m above the ground is not overhead");
+  // the profile line lists splat counts per 0.1 m: a sparse layer at 2.5 m (cables) is skipped for the vault at 2.9 m
+  const profile = "   opacity by height above 2 m: 2.5:9 2.9:310 3.0:420 3.4:380 3.9:60";
+  assert.deepEqual(denseLayers(profile), [2.9, 3.0, 3.4]);
+  // (b) two of three points agree on the dense vault within 0.3 m: its height, not the first thin layer
+  const layers = denseLayers(profile);
+  assert.equal(signHang(0, { y: 1.5 }, [{ underside: 2.5, layers }, { underside: 2.5, layers: [3.0, 3.4] }, { underside: 2.5, layers: [2.9] }]), 2.9);
+  assert.equal(signHang(0, null, [{ underside: 2.5 }, { underside: 2.55 }, { underside: 4.9 }]), 2.525, "without profiles, the reported layers");
+  // girders: the points disagree, so the clicked point's own (the first sample) is used, not an average
+  assert.equal(signHang(-0.1, { y: 1.6 }, [{ underside: 4.7 }, { underside: 5.4 }, { underside: 6.2 }]), 4.7);
+  assert.equal(signHang(-0.1, { y: 1.6 }, [{ underside: 4.7, layers: [4.7] }, { underside: 4.8, layers: [4.8] }, { underside: 6.2 }]), 4.75);
+  assert.equal(signHang(0, null, [{ underside: NaN }, { underside: NaN }, { underside: NaN }]), undefined);
 });

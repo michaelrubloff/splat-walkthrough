@@ -31,6 +31,40 @@ export function groundAgreement(samples: number[]) {
   return { ok: samples.length > 0 && spread <= 0.03 + 1e-12, ground: median(samples), spread };
 }
 
+/** One vclear point: its first overhead layer and the dense layers it lists (heights, lowest first). */
+export type HangSample = { underside: number; layers?: number[] };
+const HANG_AGREE = 0.3; // m: two points are on one structure when their layers are this close
+const HANG_DENSE = 0.25; // a layer is dense with at least this share of the profile's peak
+
+/** The dense layers of a vclear profile line ("   opacity by height above 2 m: 2.5:9 2.9:310 ..."), lowest first. */
+export function denseLayers(profile: string): number[] {
+  const bins = [...profile.matchAll(/(\d+(?:\.\d+)?):(\d+)/g)].map(m => [Number(m[1]), Number(m[2])] as const);
+  const peak = Math.max(0, ...bins.map(([, count]) => count));
+  return bins.filter(([, count]) => count >= HANG_DENSE * peak).map(([height]) => height).sort((a, b) => a - b);
+}
+
+/**
+ * What a sign hangs from. A click overhead (2.2 m or more above the ground) is the user pointing at it: its height.
+ * Otherwise the lowest dense layer two of the points agree on within 0.3 m, not the first thin layer (cables, another
+ * sign); where the points disagree (girders), the middle point's own, which sits at the clicked u,v. The samples are
+ * the clicked point first. None when nothing dense is overhead.
+ */
+export function signHang(ground: number, point: { y: number } | null | undefined, samples: HangSample[]): number | undefined {
+  if (point && Number.isFinite(point.y) && point.y >= ground + 2.2) return point.y;
+  const layersOf = (s: HangSample) =>
+    (s.layers?.length ? s.layers : Number.isFinite(s.underside) ? [s.underside] : []).filter(h => h > ground + 1);
+  const all = samples.map(layersOf);
+  const heights = all.flat().sort((a, b) => a - b);
+  for (const c of heights) {
+    const near = all.flatMap(layers => {
+      const hit = layers.filter(h => Math.abs(h - c) <= HANG_AGREE).sort((a, b) => Math.abs(a - c) - Math.abs(b - c))[0];
+      return hit === undefined ? [] : [hit];
+    });
+    if (near.length >= 2) return median(near);
+  }
+  return all[0]?.[0];
+}
+
 export type PaintGrid = {
   ns: number; nd: number; step: number; hMed: (number | null)[]; hTop: (number | null)[];
   from: [number, number]; to: [number, number]; origin?: [number, number]; captured?: number[];

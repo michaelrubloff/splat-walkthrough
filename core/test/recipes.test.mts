@@ -4,7 +4,7 @@ import { designOf } from "../src/gfxDesign.ts";
 import type { GfxItem, PaintGround } from "../src/gfxPlan.ts";
 import "../src/kinds/designs.ts";
 import { entrySource, NOT_FROM_NOTE, RECIPES, SHARED_FIELDS } from "../src/kinds/recipes.ts";
-import { signSize } from "../src/kinds/signSize.ts";
+import { signCapHeight, signSize } from "../src/kinds/signSize.ts";
 import { labelSize } from "../src/kinds/labelSize.ts";
 
 const timeout = { timeout: 10_000 };
@@ -165,7 +165,7 @@ test("sign recipe hangs the plate 0.45 m under the measured underside, sized to 
   assert.equal(designOf(item as GfxItem).id, "enamel");
   // Longer words make a wider plate, within limits.
   assert.ok(signSize("Exit").w >= 1.2 && signSize("Exit").w < signSize("Departures and arrivals").w);
-  assert.equal(signSize("x".repeat(80)).w, 3.6);
+  assert.equal(signSize("x".repeat(80)).w, 8);
   assert.deepEqual(Object.keys(RECIPES.sign.fields).sort(), ["at", "h", "hangTo", "rods", "text", "w"]);
 });
 
@@ -235,4 +235,21 @@ test("labelSize fits the plate to its words, within limits per design", timeout,
   assert.ok(labelSize("Pillar", "Cast iron", "placard").w <= 1.1);
   assert.ok(labelSize("Pillar", "Cast iron", "placard").h < labelSize("Pillar", "Cast iron", "callout").h);
   assert.ok(labelSize("", undefined, "callout").w >= 0.9);
+});
+
+test("sign capitals are sized from the reading distance: 24 px at 1080p, 0.35 m at most", timeout, () => {
+  const hFov = 70, focal = 960 / Math.tan(hFov / 2 * Math.PI / 180);
+  const px = (cap: number, d: number) => cap * focal / d;
+  assert.ok(px(signCapHeight(6, hFov), 6) >= 24 - 1e-9);
+  assert.ok(signCapHeight(15, hFov) > 0.18, "taller than the default 0.6 m plate's when far");
+  assert.equal(signCapHeight(30, hFov), 0.35);
+  assert.equal(signCapHeight(1, hFov), 0.6 * 0.3, "near, the default size");
+  const input = { ...note, name: "note3-sign", underside: 3.6, faceToward, text: ["Exit"] };
+  const near = RECIPES.sign.build(input).item, far = RECIPES.sign.build({ ...input, viewer: { u: 2, v: 14, hFov } }).item;
+  assert.equal(near.h, 0.6);
+  const cap = (far.h as number) * 0.3;
+  assert.ok(px(cap, 15) >= 24 - 0.1 && cap > 0.18, `${cap}`);
+  assert.ok((far.w as number) > (near.w as number));
+  const none = RECIPES.sign.build({ ...input, viewer: { u: 2, v: 35, hFov } }).item;
+  assert.ok(Math.abs((none.h as number) * 0.3 - 0.35) < 0.002);
 });

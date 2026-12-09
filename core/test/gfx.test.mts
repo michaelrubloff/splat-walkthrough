@@ -1982,3 +1982,31 @@ test("the placard stands on its post, with the plate slanted back toward the wal
     assert.ok(tip > 15 && tip < 40, `tipped ${tip} degrees`);
   });
 });
+
+test("a lightbox face glows: bright against the classic plate, with a haze on the see-through layer and light on the floor", { timeout: 30_000 }, async t => {
+  const { lightboxGlow, lightboxLight } = await import("../src/kinds/sign.ts");
+  const { pieceLightWeightCpu } = await import("../src/fitShade.ts");
+  const luma = (c: readonly number[]) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  const plate = [0x20, 0x24, 0x2a].map(v => v / 255); // signCfg's plate, which a classic sign shows
+  for (const kelvin of [2200, 3500, 5600, 9000]) {
+    assert.ok(luma(lightboxGlow(kelvinColor(kelvin))) >= 3 * luma(plate), `${kelvin} K`);
+  }
+  await withSignDoc(async () => {
+    const { e, gfx } = await buildSigns([fittedSign("lightbox"), fittedSign("enamel", { name: "plate" }), fittedSign("classic", { name: "old" })], t);
+    const hazy = gfx.objects.map(root => {
+      let n = 0;
+      root.traverse(o => { if (o instanceof THREE.Mesh && o.layers.isEnabled(3)) n++; });
+      return n;
+    });
+    assert.deepEqual(hazy, [1, 0, 0]);
+    gfx.update(baseSign.t0 + 3);
+    const slot = e.pieceLights!.slots[0];
+    // The CPU twin of the piece light's weight: a floor point 2.5 m under the light, facing up.
+    const light = slot.sphere.value;
+    const weight = pieceLightWeightCpu([0, 2.5, 0], [0, 1, 0], light.w);
+    const lit = Math.max(...slot.radiance.value.toArray()) * weight;
+    assert.ok(lit >= 0.3, `${lit} on the floor 2.5 m below`);
+    const { radius, power } = lightboxLight(baseSign, 1);
+    assert.ok(Math.abs(light.w - radius) < 1e-9 && power * weight > 0.3);
+  });
+});
