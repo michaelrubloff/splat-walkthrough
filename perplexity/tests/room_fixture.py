@@ -2,7 +2,7 @@
 import numpy as np
 
 
-def write_room(path, density=1, stray_splats=False):
+def write_room(path, density=1, stray_splats=False, upside_down=False):
     rng = np.random.default_rng(721)
     points, colors = [], []
 
@@ -31,9 +31,13 @@ def write_room(path, density=1, stray_splats=False):
     if stray_splats:
         for x, z in [(-14.7, -4.55), (14.7, 4.55)]:
             face(3, [x, .9, z], [x + .01, 1.1, z + .01], [.7, .7, .7])
+    if upside_down:
+        face(240, [-3, -1.5, -2], [3, -.3, 2], [.6, .6, .6])
     p = np.concatenate(points) + rng.normal(scale=.001, size=(sum(map(len, points)),3))
     a = np.deg2rad(3)
     xyz = .5 * (p @ [[1,0,0],[0,np.cos(a),np.sin(a)],[0,-np.sin(a),np.cos(a)]])
+    if upside_down:
+        xyz[:, 1:] *= -1
     f = "x y z f_dc_0 f_dc_1 f_dc_2 opacity scale_0 scale_1 scale_2 rot_0 rot_1 rot_2 rot_3".split()
     data = np.zeros((len(p), len(f)), dtype="<f4")
     data[:, :3] = xyz

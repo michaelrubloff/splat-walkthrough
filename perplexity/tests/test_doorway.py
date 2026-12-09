@@ -11,8 +11,7 @@ from test_fx_e2e import wait
 from splat_tools import doorway, proc, survey, workspace, walkplan
 
 
-@pytest.mark.parametrize("standoff", [.32, 1.15], ids=["ring", "morph"])
-def test_landing_stays_on_captured_floor_with_stray_splats(project_with_room, tmp_path, standoff):
+def test_landing_stays_on_captured_floor_with_stray_splats(project_with_room, tmp_path):
     project = project_with_room
     far_scan = write_room(tmp_path / "strays.ply", density=4, stray_splats=True)
     survey.run_tool(project, "addplace", "far", str(far_scan))
@@ -24,8 +23,9 @@ def test_landing_stays_on_captured_floor_with_stray_splats(project_with_room, tm
     survey.run_tool(project, "plan", "-14.75,14.75,-4.6,4.6", place="far")
     frame = dict(C=[0, 0], A=[1, 0], N=[0, 1])
     far = dict(u=2.9, v=0)
-    landing, length = doorway.landing_point(project, dict(length_m=29.4, width_m=9.1), frame, far, standoff)
+    landing, length = doorway.landing_point(project, dict(length_m=29.4, width_m=9.1), frame, far)
     direction = np.array([far["u"], far["v"]]) - landing
+    assert np.linalg.norm(direction) - length >= 1.2
     with np.load(project / "tools/out/clearance_1.npz") as grid:
         floor = grid["floorcnt"]
         for step in np.linspace(0, length, round(length / .05) + 1):
@@ -33,6 +33,9 @@ def test_landing_stays_on_captured_floor_with_stray_splats(project_with_room, tm
             i, j = int((z-grid["Z0"])/grid["RES"]), int((x-grid["X0"])/grid["RES"])
             patch = floor[max(i-2, 0):i+3, max(j-2, 0):j+3]
             assert np.count_nonzero(patch) >= 3, f"No supported floor at ({x:.2f}, {z:.2f}), step {step:.2f} m"
+    # The same clearance grid includes a wide empty stretch past the room.
+    with pytest.raises(ValueError, match="no clear, floor-supported landing"):
+        doorway.landing_point(project, dict(length_m=5, width_m=4), dict(frame, C=[10, 0]), far)
 
 
 def test_ring_faces_the_approach_and_exit_faces_next_subject():
@@ -83,7 +86,7 @@ def test_doorway_rolls_back_failure_then_crosses_once(configured, surveyed_proje
         assert originals == (source.read_bytes(), blocking.read_bytes(), (project / "perplexity_plan.json").read_bytes())
         assert not (project / "public/studio.ply").exists()
         if explicit_ring:
-            inputs.update(style="ring", to_size="As_captured", to_up_axis=" Y-")
+            inputs.update(style="ring", to_size="As_captured", to_up_axis=" Y-", **{"To Upside-Down": True})
         else:
             inputs.update(to_size="Assume_2.6-m ceiling")
         assert "PLY" in failure(client, client.call("add_doorway", portal=inputs))
@@ -96,6 +99,7 @@ def test_doorway_rolls_back_failure_then_crosses_once(configured, surveyed_proje
         points = np.frombuffer(data[1], dtype="<f4").reshape(-1, 14).copy()
         if explicit_ring:
             points[:, :3] *= 2  # This version of the fixture stores the room in metres.
+            points[:, 1:3] *= -1  # Upside-down phone export.
         points[:, [3, 4]] = points[:, [4, 3]]
         second.write_bytes(data[0] + b"end_header\n" + points.tobytes())
         original_hash = hashlib.sha256(second.read_bytes()).digest()
@@ -109,6 +113,10 @@ def test_doorway_rolls_back_failure_then_crosses_once(configured, surveyed_proje
     cfg = json.loads(source.read_text())
     assert len(cfg["places"]) == len(cfg["portals"]) == 1
     assert not cfg["portals"][0].get("morphOnly")
+    survey_far = json.loads((project / "perplexity_survey_1.json").read_text())
+    far = next(c for c in survey_far["candidates"] if f"facing {c['id']}." in answer["summary"])
+    route = json.loads((project / "perplexity_plan.json").read_text())["portals"]
+    assert np.linalg.norm(np.array(route["far_stop"]) - [far["u"], far["v"]]) >= 1.2
     if explicit_ring:
         assert cfg["places"][0]["scale"] == 1
         assert all(c["name"] != "scale-assumed" for c in answer["checks"])

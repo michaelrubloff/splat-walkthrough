@@ -1,29 +1,30 @@
 import json
 from pathlib import Path
 import re
-from pydantic import StrictFloat
+from pydantic import StrictBool, StrictFloat
 from . import config, survey, walk_backup, workspace
 from . import proc
 from .app import tool
 from .result import check, result
 
 
-def survey_and_stills(project, ceiling_height_m, longest_wall_m, up_axis="", size=None):
-    data = survey.run(project,ceiling_height_m,longest_wall_m,up_axis=up_axis,size=size)
+def survey_and_stills(project, ceiling_height_m, longest_wall_m, up_axis="", size=None, upside_down=False):
+    data = survey.run(project,ceiling_height_m,longest_wall_m,up_axis=up_axis,size=size,upside_down=upside_down)
     survey.render_stills(project)
     ids = [f"{c['id']} {c['colour']} {c['kind']} {c['width_m']:.1f} m" for c in data["candidates"]]
     room = data["room"]
     return dict(summary=f"Measured a {room['length_m']} by {room['width_m']} m room with {len(ids)} candidates.",
-                checks=data["checks"], next='Call look for plan and each candidate, then name_subjects and ask what matters. If the views are sideways or the room size is absurd, call survey_scan again with up_axis x, y or z.',
+                checks=data["checks"], next='Call look for plan and each candidate, then name_subjects and ask what matters. If the views are sideways or the room size is absurd, call survey_scan again with up_axis x, y or z. For an upside-down capture set upside_down to true.',
                 candidates=ids)
 
 
 @tool("walk")
 def survey_scan(ceiling_height_m: StrictFloat | None = None, longest_wall_m: StrictFloat | None = None,
-                up_axis: str = "", size: str | None = None) -> str:
+                up_axis: str = "", size: str | None = None, upside_down: StrictBool = False) -> str:
     """Measure the room and render numbered candidate views in a background job.
     Supply one positive ceiling_height_m or longest_wall_m, or size 'as captured' for scans in metres.
-    The default size is 'assume 2.6 m ceiling'. Leave up_axis empty to detect it, or choose x, y or z."""
+    The default size is 'assume 2.6 m ceiling'. Leave up_axis empty to detect it, or choose x, y or z.
+    Set upside_down to true to force the negative capture axis up before fitting the floor."""
     from .background import start_action
     project = workspace.current()
     need = workspace.require(project,"project")
@@ -31,7 +32,7 @@ def survey_scan(ceiling_height_m: StrictFloat | None = None, longest_wall_m: Str
         return result(False,"Open a project to survey its scan.",need)
     size, up_axis = survey.validate_size(ceiling_height_m, longest_wall_m, size, up_axis)
     return start_action("survey_scan",project,survey_and_stills,ceiling_height_m=ceiling_height_m,
-                        longest_wall_m=longest_wall_m, up_axis=up_axis, size=size)
+                        longest_wall_m=longest_wall_m, up_axis=up_axis, size=size, upside_down=upside_down)
 
 
 @tool("walk")

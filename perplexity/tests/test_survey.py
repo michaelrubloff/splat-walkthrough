@@ -1,7 +1,11 @@
+import asyncio
 import json
+import numpy as np
 from PIL import Image
+from scipy.spatial.transform import Rotation
 from splat_tools import survey
 from client import Client
+from room_fixture import write_room
 
 
 def test_measures_geometry_and_colours(project_with_room):
@@ -22,15 +26,62 @@ def test_scale_assumed_warns(project_with_room):
     assert any(k["name"] == "scale-assumed" and k["status"] == "WARN" for k in s["checks"])
 
 
+def test_survey_finds_inverted_floor_beneath_furniture_despite_floaters(project_with_room, tmp_path):
+    path = write_room(tmp_path / "inverted.ply", upside_down=True)
+    scene_file = project_with_room / "src/scene.json"
+    scene = json.loads(scene_file.read_text(encoding="utf-8"))
+    scene["ply"] = str(path)
+    scene_file.write_text(json.dumps(scene), encoding="utf-8")
+    report = survey.run(project_with_room, ceiling_height_m=2.6)
+    scene = json.loads(scene_file.read_text(encoding="utf-8"))
+    points, rgb = survey._points(path)
+    heights = Rotation.from_euler("XYZ", scene["rot"]).apply(points)[:, 1] * scene["scale"] - scene["floor"]
+    floor = np.all(np.isclose(rgb, .4), axis=1)
+    cabinet = rgb[:, 0] > rgb[:, 1] + .5
+    assert abs(np.median(heights[floor])) < .02
+    assert .4 < np.median(heights[cabinet]) < .6
+    assert abs(report["room"]["length_m"] - 6) < .1
+    assert all(c["name"] != "floor-support" for c in report["checks"])
+    # In a dense phone capture the same floor can occupy over 80% of the height samples.
+    dense = np.vstack([points, np.repeat(points[floor], 25, axis=0)])
+    rotation, bottom, top, *_ = survey._fit(dense)
+    assert rotation.apply([0, 1, 0])[1] < -.99
+    assert abs((top - bottom) - 1.3) < .02  # The 2.6 m room is 1.3 units tall in the PLY.
+
+
+def test_survey_warns_when_the_open_area_lacks_floor_splats(project_with_room, tmp_path):
+    path = write_room(tmp_path / "sparse-floor.ply", upside_down=True)
+    with path.open("rb") as stream:
+        for line in stream:
+            if line == b"end_header\n":
+                break
+        offset = stream.tell()
+    points = np.memmap(path, dtype="<f4", mode="r+", offset=offset).reshape(-1, 14)
+    floor = np.isclose(.5 + .2820948 * points[:, 3], .4)
+    points[floor & (abs(points[:, 0]) > .05), 6] = -20
+    points.flush()
+    del points
+    survey.run_tool(project_with_room, "addplace", "sparse", str(path))
+    report = survey.run(project_with_room, place="sparse", upside_down=True, ceiling_height_m=2.6)
+    warning, = (c for c in report["checks"] if c["name"] == "floor-support")
+    assert warning["status"] == "WARN" and "to_upside_down" in warning["fix"]
+    assert "walkable cells" in warning["value"]
+
+
 def test_survey_scan_keeps_capture_units(project_with_room, monkeypatch):
-    from splat_tools import background, tools_walk
+    from splat_tools import app, background, tools_walk
     # Exercise the public argument and worker with a real survey, omitting the GPU stills.
     monkeypatch.setattr(survey, "render_stills", lambda project: None)
     monkeypatch.setattr(background, "start_action", lambda kind, project, handler, **kw:
                         json.dumps(handler(project, **kw)))
-    report = json.loads(tools_walk.survey_scan(size="As_captured", up_axis=" Y-"))
+    args = {"size": "As_captured", "up_axis": " Y-", "Upside-Down": "T_R UE"}
+    reply = asyncio.run(app.server.call_tool(tools_walk.survey_scan.__name__, args))
+    report = json.loads(reply.content[0].text)
     assert not any(c["name"] == "scale-assumed" for c in report["checks"])
-    assert json.loads((project_with_room / "src/scene.json").read_text())["scale"] == 1
+    scene = json.loads((project_with_room / "src/scene.json").read_text())
+    assert scene["scale"] == 1
+    # Force the negative axis even though the furniture vote in this fixture favours positive Y.
+    assert Rotation.from_euler("XYZ", scene["rot"]).apply([0, 1, 0])[1] < -.99
     room = json.loads((project_with_room / "perplexity_survey.json").read_text())["room"]
     assert abs(room["length_m"] - 3) < .1
 

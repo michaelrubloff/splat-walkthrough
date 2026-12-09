@@ -95,7 +95,23 @@ def _floor_normal(sample, triples, axis):
     return normals[best], int(support[best])
 
 
-def _fit(points, up_axis=None):
+def _boundary_planes(heights, band):
+    # Search for concentrated planes on both sides, ignoring the outermost floaters.
+    ordered = np.sort(heights)
+    lower = np.quantile(ordered, np.linspace(.02, .20, 37), method="nearest")
+    upper = np.quantile(ordered, np.linspace(.98, .80, 37), method="nearest")
+    middle = (lower[0] + upper[0]) / 2
+    planes = []
+    # A densely scanned floor can occupy both percentile bands; compare opposite sides of the room.
+    for candidates in (lower[lower <= middle], upper[upper >= middle]):
+        left = ordered.searchsorted(candidates - band)
+        right = ordered.searchsorted(candidates + band, side="right")
+        best = (right - left).argmax()
+        planes.append((np.median(ordered[left[best]:right[best]]), right[best] - left[best]))
+    return planes
+
+
+def _fit(points, up_axis=None, upside_down=False, metric=False, ceiling_height_m=None):
     """Find supported parallel floor planes, including upside-down camera reconstructions.
     up_axis: 'x', 'y' or 'z' to name the capture's vertical axis; None picks it from the scan."""
     rng = np.random.default_rng(174)
@@ -118,17 +134,21 @@ def _fit(points, up_axis=None):
     if normal is None:
         raise ValueError("Could not identify a floor plane. Call survey_scan again with up_axis x, y or z.")
     h = points @ normal
-    low, high = np.quantile(h,[.01,.99])
-    margin = .035*(high-low)
-    low_votes = np.count_nonzero(abs(h-low)<margin)
-    high_votes = np.count_nonzero(abs(h-high)<margin)
-    # If both planes have substantial support, keep +Y up. A dominant floor at the
-    # upper boundary with an open opposite side is common in COLMAP's Y-down frame.
-    if high_votes > 2*low_votes:
-        normal, h = -normal, -h
-    band_h = np.quantile(h,[.01,.15])
-    hist, edges = np.histogram(h,bins=160,range=tuple(band_h))
-    peak = (edges[hist.argmax()]+edges[hist.argmax()+1])/2
+    (low, low_votes), (high, high_votes) = _boundary_planes(h, band)
+    inverted = upside_down or high_votes > 2 * low_votes
+    if not inverted and low_votes <= 2 * high_votes:
+        # For comparable planes, furniture sits just inside the floor. Retain the capture's
+        # positive axis when the two interior bands are also comparable.
+        units_per_metre = 1 if metric else (high - low) / (ceiling_height_m or 2.6)
+        near = max(.1 * units_per_metre, 2 * band)
+        far = min(units_per_metre, .45 * (high - low))
+        low_inside = np.count_nonzero((h > low + near) & (h < low + far))
+        high_inside = np.count_nonzero((h < high - near) & (h > high - far))
+        inverted = high_inside > 1.25 * low_inside
+    if inverted:
+        normal, h, peak = -normal, -h, -high
+    else:
+        peak = low
     floor_points = points[abs(h-peak) < 2*band]
     if len(floor_points)>12:
         _, axes = np.linalg.eigh(np.cov(floor_points.T))
@@ -364,7 +384,16 @@ def validate_size(ceiling_height_m=None, longest_wall_m=None, size=None, up_axis
     return choice, axis
 
 
-def run(project, ceiling_height_m=None, longest_wall_m=None, place=None, up_axis=None, size=None):
+def _floor_coverage(grid, center, a, n, half):
+    clear = grid["clear"]
+    i, j = np.ogrid[:clear.shape[0], :clear.shape[1]]
+    x = grid["X0"] + (j + .5) * grid["RES"] - center[0]
+    z = grid["Z0"] + (i + .5) * grid["RES"] - center[1]
+    walkable = ((clear >= .32) & (abs(a[0]*x + a[1]*z) < half[0]) & (abs(n[0]*x + n[1]*z) < half[1]))
+    return np.count_nonzero(walkable & (grid["floorcnt"] > 0)) / max(1, np.count_nonzero(walkable))
+
+
+def run(project, ceiling_height_m=None, longest_wall_m=None, place=None, up_axis=None, size=None, upside_down=False):
     size, up_axis = validate_size(ceiling_height_m, longest_wall_m, size, up_axis)
     project = Path(project)
     cfg = json.loads((project / "src/scene.json").read_text(encoding="utf-8"))
@@ -375,13 +404,14 @@ def run(project, ceiling_height_m=None, longest_wall_m=None, place=None, up_axis
     path = Path(scene["ply"])
     run_tool(project, "plystats", path)
     points, rgb = _points(path)
-    rotation, floor, ceiling, a, n, lo, hi = _fit(points, up_axis or None)
+    fit_options = dict(upside_down=upside_down, metric=size == "as captured", ceiling_height_m=ceiling_height_m)
+    rotation, floor, ceiling, a, n, lo, hi = _fit(points, up_axis, **fit_options)
     captured = _captured(points, rotation)
     if captured is not None:
         # Fit again on the place itself, about the vertical axis the whole scan settled on.
         vertical = "xyz"[int(np.argmax(abs(rotation.inv().apply([0., 1., 0.]))))]
         points, rgb = points[captured], rgb[captured]
-        rotation, floor, ceiling, a, n, lo, hi = _fit(points, up_axis or vertical)
+        rotation, floor, ceiling, a, n, lo, hi = _fit(points, up_axis or vertical, **fit_options)
     if size == "as captured":
         scale = 1.0
     elif longest_wall_m is not None:
@@ -408,6 +438,7 @@ def run(project, ceiling_height_m=None, longest_wall_m=None, place=None, up_axis
     suffix = f"_{index}" if index else ""
     with np.load(project/f"tools/out/clearance{suffix}.npz") as cl:
         candidates = _objects(uvh,rgb,a,n,center,dims,cl)
+        coverage = _floor_coverage(cl, center, a, n, half)
     seeds = []
     for axis in (0,1):
         for side in (-1,1):
@@ -419,6 +450,11 @@ def run(project, ceiling_height_m=None, longest_wall_m=None, place=None, up_axis
             candidates.extend(_wall_candidates(uvh,rgb,dims,axis,side,slab["counts"],slab["edges"]))
     walls = json.loads(run_tool(project,"walls",arg(.15,min(2.15,dims[2]-.1)),*seeds,"--json",place=place))
     checks = []
+    if coverage < .10:
+        axis, inverted = ("to_up_axis", "to_upside_down") if index else ("up_axis", "upside_down")
+        checks.append(check("floor-support", "WARN", f"{coverage:.1%} of walkable cells have floor splats",
+                            "10%", "[floor]", f"Check the floor in the capture. For sideways views choose {axis}. "
+                            f"For an inverted capture set {inverted} to true. Crop exterior voids or use a scan with more floor coverage."))
     if ceiling_height_m is None and longest_wall_m is None and size != "as captured":
         fix = ("Compare the reported dimensions with the second place. Its scale uses the chosen 2.6 m ceiling." if index else
                "Ask for one measured dimension or confirm the scan is in metres and call survey_scan with size 'as captured'.")

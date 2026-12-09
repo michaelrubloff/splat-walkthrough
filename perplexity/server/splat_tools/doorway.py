@@ -43,7 +43,7 @@ def geometry(near, far, approach, landing, name, open_at_stop, landing_length=1.
     return portal, route
 
 
-def landing_point(stage, room, frame, far, min_standoff=.32):
+def landing_point(stage, room, frame, far):
     """Find a clear, floor-supported landing and continuation toward the subject."""
     with np.load(stage / "tools/out/clearance_1.npz") as grid:
         clear = grid["clear"]
@@ -60,7 +60,7 @@ def landing_point(stage, room, frame, far, min_standoff=.32):
     du, dv = far["u"] - u, far["v"] - v
     length = np.hypot(du, dv)
     du, dv = du / np.maximum(length, .01), dv / np.maximum(length, .01)
-    viable = length > .95
+    viable = walkable.copy()
     available = np.zeros_like(length)
     for step in np.linspace(0, 1.15, 24):
         su, sv = u + step * du, v + step * dv
@@ -70,11 +70,12 @@ def landing_point(stage, room, frame, far, min_standoff=.32):
         height, width = clear.shape
         viable &= (ci >= 0) & (ci < height) & (cj >= 0) & (cj < width)
         viable &= walkable[np.clip(ci, 0, height - 1), np.clip(cj, 0, width - 1)]
-        viable &= length - step > min_standoff
+        viable &= length - step >= 1.2
         available[viable] = step
     candidates = available >= .65
     if not candidates.any():
-        raise ValueError("There is no clear, floor-supported landing facing the largest subject in the second scan.")
+        raise ValueError("There is no clear, floor-supported landing facing the largest subject in the second scan. "
+                         "Check to_up_axis and set to_upside_down to true if the capture is inverted.")
     clearance = np.minimum(clear, 1.5)
     best = candidates & (clearance == clearance[candidates].max())
     idx = np.unravel_index(np.where(best, length, np.inf).argmin(), clear.shape)
@@ -133,6 +134,9 @@ def validate(project, portal):
     options = {k: portal["to_" + k] for k in ("size", "ceiling_height_m", "longest_wall_m", "up_axis")
                if "to_" + k in portal}
     options["size"], options["up_axis"] = survey.validate_size(**options, prefix="to_")
+    options["upside_down"] = portal.get("to_upside_down", False)
+    if not isinstance(options["upside_down"], bool):
+        raise ValueError("Choose true or false for to_upside_down.")
     if all(options.get(k) is None for k in ("ceiling_height_m", "longest_wall_m", "size")):
         raise ValueError("Ask the user how to size the second place before adding the doorway. "
                          "Use to_ceiling_height_m for a measured ceiling height in metres. "
@@ -233,9 +237,7 @@ def build(project, portal):
             candidates = [c for c in candidates if c["kind"] != "opening"] or candidates
         far = max(candidates, key=lambda c: c["width_m"]*c["height_m"])
         cfg = read(stage / "src/scene.json")
-        # The morph resumes facing the subject. Leave its 0.6 m near limit plus room for the lens ahead of the feet.
-        standoff = 1.15 if morph else .32
-        landing, length = landing_point(stage, far_survey["room"], cfg["places"][0]["room"], far, standoff)
+        landing, length = landing_point(stage, far_survey["room"], cfg["places"][0]["room"], far)
         if morph:
             disc, route = morph_geometry(portal, near, subject, approach, far, landing, length)
         else:
@@ -301,7 +303,7 @@ def add_doorway(portal: dict) -> str:
     style is ring (default) or morph. For morph choose mask and edge (default clean) from list_effects.
     Ask the user first. Supply exactly one size: positive to_ceiling_height_m or to_longest_wall_m,
     or to_size 'as captured' for metres or 'assume 2.6 m ceiling' for an estimated size.
-    Omit to_up_axis to detect it, or choose x, y or z."""
+    Omit to_up_axis to detect it, or choose x, y or z. Set to_upside_down to true for an inverted capture."""
     from .tools_fx import guard
     project = workspace.current()
     if error := guard(project, "walk_plan"):

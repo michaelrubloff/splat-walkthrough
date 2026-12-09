@@ -11,6 +11,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
 
 from . import config, jobs, runlog
+from .morphlab_menu import match_name
 from .result import result
 
 
@@ -18,6 +19,19 @@ GROUPS = {}
 ENTRIES = {"walk-director": "walk", "sound-stage": "sound", "place-shifter": "fx", "splat-doctor": "doctor"}
 NAVIGATION = {"how_to", "job_status", "start_project", "list_projects", "open_project"}
 IN_PROJECT = {"how_to", "job_status", "lesson", "look", "open_project"}
+
+
+def _orientation_field(fields, name):
+    keys = [key for key in fields if match_name(key, (name,))]
+    if not keys:
+        return fields
+    if len(keys) > 1:
+        raise ValueError(f"Supply {name} only once.")
+    fields = fields.copy()
+    value = fields.pop(keys[0])
+    named = match_name(value, ("true", "false"))
+    fields[name] = named == "true" if named else value
+    return fields
 
 
 class EntryServer(MCPServer):
@@ -42,6 +56,14 @@ class EntryServer(MCPServer):
         return [t for t in await super().list_tools() if t.name in allowed]
 
     async def call_tool(self, name, arguments, context=None):
+        try:
+            if name == "survey_scan":
+                arguments = _orientation_field(arguments, "upside_down")
+            elif name == "add_doorway" and isinstance(arguments.get("portal"), dict):
+                arguments = {**arguments, "portal": _orientation_field(arguments["portal"], "to_upside_down")}
+        except ValueError as exc:
+            answer = result(False, str(exc), f"Correct the request and call {name} again.")
+            return CallToolResult(content=[TextContent(type="text", text=answer)])
         try:
             reply = await super().call_tool(name, arguments, context)
         except ToolError as exc:
