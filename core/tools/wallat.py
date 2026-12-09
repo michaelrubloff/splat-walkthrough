@@ -1,13 +1,16 @@
 """The wall at a point the user clicked, for graphics that hang on it (src/gfxPlan.ts WallFit; node scripts/gfx-add.mts
 runs it for the kinds that measure "wall"). Fits the wall's line in the floor plan to the splats within --r of the
 point and within a height band --band tall centred on it (PCA in the floor plane, as tools/walls.py; two refits on the
-splats within 0.15 m of the line drop what stands in front), turns its normal toward --toward (where the walker
-stands), then follows the flat wall from the point: sideways at the point's height for `width`, and upward for `top`
-(splats within 0.05 m of the plane; a gap over 0.3 m ends the run). The ground is vclear's, 0.4 m in front of the wall.
+splats within 0.15 m of the line drop what stands in front). A fit whose rms is too high is tried once more within
+0.25 m: a pillar or column face is often narrower than 1 m, and a wider circle takes in its corners. It then turns the
+normal toward --toward (where the walker stands) and follows the flat wall from the point: sideways at the point's
+height for `width`, and upward for `top` (splats within 0.05 m of the plane; a gap over 0.3 m ends the run). The ground
+is the floor 0.4 m in front of the wall: the highest dense, level layer within 3 m below the point (an upper floor on
+an upper level, not the street under it).
 usage: python -I tools/wallat.py U,V,Y --toward U,V [--r 0.5] [--band 0.6] [--json] [--place <name|index>]
---json prints one line: {"at": [u, v, y], "normal": [u, v], "along": [u, v], "ground", "width", "top", "rms"} in the
-room frame (meters); `at` is the point snapped onto the wall, `along` the viewer's right when facing it, `ground` null
-when there is no floor to measure there. No wall at the point: prints "no wall at <u>,<v>,<y>: <reason>" and exits 2."""
+--json prints one line: {"at": [u, v, y], "normal": [u, v], "along": [u, v], "ground", "width", "top", "rms", "r"} in
+the room frame (meters); `at` is the point snapped onto the wall, `along` the viewer's right when facing it, `r` the
+radius the fit used. No wall at the point: prints "no wall at <u>,<v>,<y>: <reason>" and exits 2."""
 import json, os, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -16,10 +19,16 @@ import scene
 MIN_SPLATS = 150  # within --r of the point in the band
 MAX_RMS = 0.04  # m, the plane fit's residual
 MAX_TILT = 20.0  # degrees from vertical
+RETRY_R = 0.25  # m: the radius of the second try when the rms is too high
 TRIM = (0.15, 0.15)  # m: each refit keeps the splats this close to the previous line
 ON_PLANE = 0.05  # m: a splat this close to the plane is part of the flat wall
 MAX_GAP = 0.3  # m: a longer gap between such splats ends the flat run
-GROUND_OUT = 0.4  # m in front of the wall where the ground is measured (vclear's radius and method)
+GROUND_OUT = 0.4  # m in front of the wall where the floor is measured
+GROUND_R = 0.35  # m around that point (vclear's radius)
+FLOOR_BELOW = 3.0  # m: how far below the point the floor may be
+LAYER = 0.05  # m: the height step of the floor search
+CELL = 0.1  # m: a floor layer must reach FLOOR_COVER of these cells around the point (level, not a pipe or a ledge)
+FLOOR_COVER = 0.4
 
 a = list(sys.argv[1:])
 
@@ -73,53 +82,78 @@ def run(values, start):
     return float(lo), float(hi)
 
 
-def ground_at(x, z):
-    """vclear.py's ground: the densest thin layer below 1 m within 0.35 m (opacity-weighted), or None."""
-    m = np.hypot(X - x, Z - z) < 0.35
+def fit_within(radius):
+    """The wall's line fitted to the band's splats within `radius`: {'c', 'n', 'rms'}, plus 'fail' (the reason) when it
+    is no wall; a fit that failed on its rms keeps 'rms'."""
+    near = solid & (np.hypot(X - p[0], Z - p[1]) < radius) & (np.abs(H - y) <= band / 2)
+    count = int(near.sum())
+    if count < MIN_SPLATS:
+        return {'fail': f'fewer than {MIN_SPLATS} splats within {radius:g} m in the band ({count} in a band {band:g} m tall)'}
+    q, qh = np.stack([X[near], Z[near]], 1), H[near]
+    keep = np.ones(len(q), bool)
+    for trim in TRIM + (None,):
+        c = q[keep].mean(0)
+        ev, V = np.linalg.eigh(np.cov((q[keep] - c).T))
+        t = V[:, 1]
+        n = np.array([-t[1], t[0]])
+        if trim is None:
+            break
+        closer = np.abs((q - c) @ n) < trim
+        if closer.sum() < 3:
+            break
+        keep = closer
+    # How far the plane leans: the least spread direction of the same splats in 3D.
+    p3 = np.column_stack([q[keep][:, 0], qh[keep], q[keep][:, 1]])
+    _, V3 = np.linalg.eigh(np.cov((p3 - p3.mean(0)).T))
+    tilt = float(np.degrees(np.arcsin(min(1.0, abs(V3[1, 0])))))
+    if tilt > MAX_TILT:
+        return {'fail': f'more than {MAX_TILT:g} degrees from vertical ({tilt:.0f} degrees)'}
+    fit = {'c': c, 'n': n, 'rms': float(np.sqrt(max(ev[0], 0.0)))}
+    if fit['rms'] > MAX_RMS:
+        fit['fail'] = f'rms above {MAX_RMS:g} m ({fit["rms"]:.3f} m)'
+    return fit
+
+
+def floor_below(x, z, top):
+    """The floor at (x, z): the highest layer within FLOOR_BELOW under `top` that is dense (vclear's threshold) and
+    level (it reaches FLOOR_COVER of the cells around the point). Its opacity-weighted height, or None."""
+    m = (np.hypot(X - x, Z - z) < GROUND_R) & (H <= top) & (H > top - FLOOR_BELOW)
     if m.sum() < 50:
         return None
     h, op = H[m], OP[m]
-    edges = np.arange(-1.0, 30.0, 0.05)
-    lo_edge = edges[:-1]
+    cell = np.stack([np.rint((X[m] - x) / CELL), np.rint((Z[m] - z) / CELL)], 1).astype(int)
+    span = int(np.ceil(GROUND_R / CELL))
+    grid = np.arange(-span, span + 1)
+    inside = np.hypot(*np.meshgrid(grid, grid)) * CELL < GROUND_R  # [z, x] cells whose centre is within GROUND_R
+    edges = top - FLOOR_BELOW + LAYER * np.arange(int(round(FLOOR_BELOW / LAYER)) + 1)
     hist, _ = np.histogram(h, bins=edges, weights=op)
-    low = lo_edge < 1.0
-    g = lo_edge[low][np.argmax(hist[low])] + 0.025
-    k = np.abs(h - g) < 0.1
-    return float(np.average(h[k], weights=op[k])) if k.sum() else None
+    for i in np.where(hist > max(3.0, 0.15 * hist.max()))[0][::-1]:
+        layer = cell[(h >= edges[i]) & (h <= edges[i + 1])]
+        layer = layer[(np.abs(layer) <= span).all(1)]
+        layer = layer[inside[layer[:, 1] + span, layer[:, 0] + span]]
+        if len(np.unique(layer, axis=0)) >= FLOOR_COVER * inside.sum():
+            k = np.abs(h - (edges[i] + edges[i + 1]) / 2) < 0.1
+            return float(np.average(h[k], weights=op[k]))
+    return None
 
 
 w = scene.world(min_op=0.3)  # vclear's splats; the wall itself uses the opaque ones, as walls.py
 X, Z, H, OP = w['x'], w['z'], w['h'], w['op']
 solid = OP > 0.5
 p = np.array(scene.uv_to_xz(u, v))
-near = solid & (np.hypot(X - p[0], Z - p[1]) < r) & (np.abs(H - y) <= band / 2)
-count = int(near.sum())
-if count < MIN_SPLATS:
-    no_wall(f'fewer than {MIN_SPLATS} splats within {r:g} m in the band ({count} in a band {band:g} m tall)')
 
-q, qh = np.stack([X[near], Z[near]], 1), H[near]
-keep = np.ones(len(q), bool)
-for trim in TRIM + (None,):
-    c = q[keep].mean(0)
-    ev, V = np.linalg.eigh(np.cov((q[keep] - c).T))
-    t = V[:, 1]
-    n = np.array([-t[1], t[0]])
-    if trim is None:
-        break
-    closer = np.abs((q - c) @ n) < trim
-    if closer.sum() < 3:
-        break
-    keep = closer
-
-# How far the plane leans: the least spread direction of the same splats in 3D.
-p3 = np.column_stack([q[keep][:, 0], qh[keep], q[keep][:, 1]])
-_, V3 = np.linalg.eigh(np.cov((p3 - p3.mean(0)).T))
-tilt = float(np.degrees(np.arcsin(min(1.0, abs(V3[1, 0])))))
-if tilt > MAX_TILT:
-    no_wall(f'more than {MAX_TILT:g} degrees from vertical ({tilt:.0f} degrees)')
-rms = float(np.sqrt(max(ev[0], 0.0)))
-if rms > MAX_RMS:
-    no_wall(f'rms above {MAX_RMS:g} m ({rms:.3f} m)')
+used = r
+fit = fit_within(r)
+if 'fail' in fit and 'rms' in fit and r > RETRY_R:
+    print(f'wallat: rms {fit["rms"]:.3f} m within {r:g} m is above {MAX_RMS:g} m (a corner or an edge in the circle?); '
+          f'fitting again within {RETRY_R:g} m', file=sys.stderr)
+    first, fit, used = fit, fit_within(RETRY_R), RETRY_R
+    if 'fail' in fit:
+        no_wall(f'rms above {MAX_RMS:g} m ({first["rms"]:.3f} m at r {r:g}, {fit["rms"]:.3f} m at r {RETRY_R:g})'
+                if 'rms' in fit else f'rms above {MAX_RMS:g} m ({first["rms"]:.3f} m at r {r:g}); at r {RETRY_R:g} {fit["fail"]}')
+if 'fail' in fit:
+    no_wall(fit['fail'])
+c, n, rms = fit['c'], fit['n'], fit['rms']
 
 at = p - ((p - c) @ n) * n
 if (toward - at) @ n < 0:
@@ -130,18 +164,19 @@ d = (X - at[0]) * n[0] + (Z - at[1]) * n[1]
 s = (X - at[0]) * right[0] + (Z - at[1]) * right[1]
 on = solid & (np.abs(d) <= ON_PLANE)
 lo, hi = run(s[on & (np.abs(H - y) <= band / 2)], 0.0)
-_, top = run(H[on & (np.abs(s) <= r) & (H >= y)], y)
-ground = ground_at(*(at + GROUND_OUT * n))
+_, top = run(H[on & (np.abs(s) <= used) & (H >= y)], y)
+ground = floor_below(*(at + GROUND_OUT * n), y)
+if ground is None:
+    no_wall(f'no floor within {FLOOR_BELOW:g} m below')
 
 au, av = scene.to_uv(at[0], at[1])
-dir_uv = lambda dxz: [round(float(dxz @ scene.A), 4), round(float(dxz @ scene.N), 4)]  # noqa: E731
-fit = {'at': [round(float(au), 4), round(float(av), 4), round(y, 4)], 'normal': dir_uv(n), 'along': dir_uv(right),
-       'ground': None if ground is None else round(ground, 4), 'width': round(hi - lo, 3), 'top': round(top, 3),
-       'rms': round(rms, 4)}
+r4 = lambda x: round(float(x), 4) + 0.0  # noqa: E731  (+ 0.0: no "-0.0")
+dir_uv = lambda dxz: [r4(dxz @ scene.A), r4(dxz @ scene.N)]  # noqa: E731
+out = {'at': [r4(au), r4(av), r4(y)], 'normal': dir_uv(n), 'along': dir_uv(right), 'ground': r4(ground),
+       'width': round(hi - lo, 3), 'top': round(top, 3), 'rms': r4(rms), 'r': round(used, 3)}
 if as_json:
-    print(json.dumps(fit))
+    print(json.dumps(out))
 else:
-    g = 'not measured' if ground is None else f'{ground:+.3f} m'
-    print(f'wall at {au:.2f},{av:.2f},{y:.2f}: rms {rms:.3f} m from {count} splats, faces ({fit["normal"][0]:.2f}, '
-          f'{fit["normal"][1]:.2f}), along ({fit["along"][0]:.2f}, {fit["along"][1]:.2f}); flat {hi - lo:.2f} m wide '
-          f'({-lo:.2f} m to the left, {hi:.2f} m to the right), clear to {top:.2f} m; ground {g}')
+    print(f'wall at {au:.2f},{av:.2f},{y:.2f}: rms {rms:.3f} m within {used:g} m, faces ({out["normal"][0]:.2f}, '
+          f'{out["normal"][1]:.2f}), along ({out["along"][0]:.2f}, {out["along"][1]:.2f}); flat {hi - lo:.2f} m wide '
+          f'({-lo:.2f} m to the left, {hi:.2f} m to the right), clear to {top:.2f} m; ground {ground:+.3f} m')

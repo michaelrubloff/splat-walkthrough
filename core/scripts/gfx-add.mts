@@ -118,14 +118,9 @@ function measureGround(piece: Piece, name: string, anchor: UV, heading: UV, walk
   return { ground, underside, fallback };
 }
 
-// A piece on a wall stands on the floor wallat measured in front of the wall.
-function wallGround(piece: Piece, name: string, wall: WallFit, walk: Walk, frame: number, say: Say):
-    { ground: number; underside?: number; fallback?: number } {
-  if (piece.ground !== undefined) return { ground: piece.ground };
-  if (Number.isFinite(wall.ground)) return { ground: wall.ground };
-  const floor = walk.floor(frame);
-  say(`${name}  no ground measured in front of the wall; using the walk floor at frame ${frame}: ${floor.toFixed(3)} m.`);
-  return { ground: floor };
+// A piece on a wall stands on the floor wallat measured in front of the wall (it refuses a wall with none).
+function wallGround(piece: Piece, wall: WallFit): { ground: number; underside?: number; fallback?: number } {
+  return { ground: piece.ground ?? wall.ground };
 }
 
 type Line = { from: UV; to: UV };
@@ -380,7 +375,7 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
     } else heading = lastHeading(walk.travel);
   }
   const { ground, underside, fallback } = groundFromWall
-    ? wallGround(piece, name, groundFromWall, walk, frame, placementNote)
+    ? wallGround(piece, groundFromWall)
     : measureGround(piece, name, anchor, heading, walk, frame, placementNote);
   const { walkNote, stray, ...direction } = pieceDirection(piece, placement, recipe.usesLine, walk, remaining, note?.t ?? t0, frame, say);
   // The controller checks PlayCanvas's use of ground on the original ribbon.

@@ -32,6 +32,7 @@ export type WallFit = {
   width: number; // flat, unbroken run of wall through `at` (m)
   top: number; // world height to which the plane continues above `at`
   rms: number; // plane fit residual (m)
+  r?: number; // radius it was fitted within (m): wallat's --r, or 0.25 when that took in a corner
 };
 export type Wake = { within: number } | { inView: true };
 export type CompanionFx =

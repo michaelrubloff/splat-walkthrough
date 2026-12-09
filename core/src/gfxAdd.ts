@@ -305,19 +305,19 @@ export function wallArgs(point: P3, toward: UV): string[] {
   return [`${point.u},${point.v},${point.y}`, "--toward", `${toward.u},${toward.v}`, "--json"];
 }
 
-/** The fit tools/wallat.py --json prints (its last line). A ground it could not measure (null) becomes NaN. */
+/** The fit tools/wallat.py --json prints (its last line). */
 export function readWallFit(stdout: string): WallFit {
   const line = stdout.trim().split(/\r?\n/).at(-1) ?? "";
   let fit: unknown;
   try { fit = JSON.parse(line); } catch { /* reported below */ }
   const numbers = (v: unknown, n: number): v is number[] => Array.isArray(v) && v.length === n && v.every(finite);
-  if (!record(fit) || !numbers(fit.at, 3) || !numbers(fit.normal, 2) || !numbers(fit.along, 2)
-      || !(fit.ground === null || finite(fit.ground)) || !finite(fit.width) || !finite(fit.top) || !finite(fit.rms)) {
+  if (!record(fit) || !numbers(fit.at, 3) || !numbers(fit.normal, 2) || !numbers(fit.along, 2) || !finite(fit.ground)
+      || !finite(fit.width) || !finite(fit.top) || !finite(fit.rms) || !(fit.r === undefined || finite(fit.r))) {
     throw new Error(`wallat printed no wall fit: ${line}`);
   }
   const [u, v, y] = fit.at;
   return { at: { u, v, y }, normal: { u: fit.normal[0], v: fit.normal[1] }, along: { u: fit.along[0], v: fit.along[1] },
-    ground: fit.ground ?? NaN, width: fit.width, top: fit.top, rms: fit.rms };
+    ground: fit.ground, width: fit.width, top: fit.top, rms: fit.rms, ...(fit.r !== undefined && { r: fit.r }) };
 }
 
 /** A recipe's `at` (the note's clicked point) and, when it measures "wall", the wall fitted there by `wallat`. */

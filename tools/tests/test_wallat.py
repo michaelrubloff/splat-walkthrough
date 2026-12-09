@@ -86,17 +86,18 @@ class WallAtTests(unittest.TestCase):
         xyz = np.column_stack([x, np.asarray(h, float), z])
         return xyz + self.rng.normal(0.0, noise, xyz.shape)
 
-    def wall(self, u0, u1, top, door=None):
-        """A wall in the plane v = 0 from u0 to u1, floor to `top`; door = (u0, u1, height) cut out of it."""
-        u, h = lattice(u0, u1, 0.0, top)
+    def wall(self, u0, u1, top, door=None, bottom=0.0):
+        """A wall in the plane v = 0 from u0 to u1, `bottom` to `top`; door = (u0, u1, height) cut out of it."""
+        u, h = lattice(u0, u1, bottom, top)
         if door:
             keep = ~((u > door[0]) & (u < door[1]) & (h < door[2]))
             u, h = u[keep], h[keep]
         return self.splats(u, np.zeros_like(u), h)
 
-    def floor(self):
-        u, v = lattice(-2.5, 3.5, 0.1, 3.0)
-        return self.splats(u, v, np.full_like(u, FLOOR))
+    def floor(self, level=FLOOR, v0=0.1, v1=3.0):
+        """A floor at `level` from v0 to v1 (in front of the wall at v = 0 by default)."""
+        u, v = lattice(-2.5, 3.5, v0, v1)
+        return self.splats(u, v, np.full_like(u, level))
 
     def write_scene(self, *parts):
         write_ply(self.proj / "public/scene.ply", np.vstack(parts))
@@ -122,9 +123,10 @@ class WallAtTests(unittest.TestCase):
         return np.array(self.scene.to_uv(origin[0] + right[0], origin[1] + right[2]))
 
     def test_wall_plane_fits_and_faces_the_walker(self):
-        self.write_scene(self.wall(-1.5, 1.5, 3.0), self.floor())
+        self.write_scene(self.wall(-1.5, 1.5, 3.0), self.floor(), self.floor(v0=-3.0, v1=-0.1))
         fit = self.fit("0.2,0.03,1.5", "--toward", "0.3,2.5")
-        self.assertEqual(set(fit), {"at", "normal", "along", "ground", "width", "top", "rms"})
+        self.assertEqual(set(fit), {"at", "normal", "along", "ground", "width", "top", "rms", "r"})
+        self.assertEqual(fit["r"], 0.5)
         self.assertLess(fit["rms"], 0.02)
         self.assertAlmostEqual(fit["width"], 3.0, delta=0.1)
         self.assertAlmostEqual(fit["top"], 3.0, delta=0.1)
@@ -141,6 +143,53 @@ class WallAtTests(unittest.TestCase):
         np.testing.assert_allclose(behind["normal"], [0.0, -1.0], atol=0.02)
         np.testing.assert_allclose(behind["along"], self.expected_along(np.array(behind["normal"])), atol=0.02)
         np.testing.assert_allclose(behind["along"], -along, atol=0.02)
+        self.assertAlmostEqual(behind["ground"], FLOOR, delta=0.01)
+
+    def test_ground_is_the_floor_below_the_point_on_an_upper_level(self):
+        # A wall standing on an upper floor at 4.3 m, the lower level's floor at 0 below it; nothing behind the wall.
+        self.write_scene(self.wall(-1.5, 1.5, 7.3, bottom=4.3), self.floor(level=4.3), self.floor(level=0.0))
+        fit = self.fit("0.2,0.0,5.5", "--toward", "0.3,2.5")
+        self.assertAlmostEqual(fit["ground"], 4.3, delta=0.05)
+        result = self.wallat("0.2,0.0,5.5", "--toward", "0.3,-2.5", "--json")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr.strip().splitlines()[-1], "no wall at 0.20,0.00,5.50: no floor within 3 m below")
+
+    def test_a_pillar_face_is_fitted_again_within_a_quarter_meter(self):
+        # A pillar 0.9 m wide: its front face at v = 0 and two side faces going back. Within 0.5 m the fit takes in the
+        # sides (rms above 0.04 m); within 0.25 m it sees the front face alone.
+        step = 0.03
+        u, h = lattice(-0.45, 0.45, 0.0, 3.0, step)
+        front = self.splats(u, np.zeros_like(u), h)
+        v, h = lattice(-0.9, 0.0, 0.0, 3.0, step)
+        sides = [self.splats(np.full_like(v, side), v, h) for side in (-0.45, 0.45)]
+        self.write_scene(front, *sides, self.floor())
+        result = self.wallat("0,0,1.5", "--toward", "0.3,2.5", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(result.stderr, r"rms 0\.0\d+ m within 0\.5 m is above 0\.04 m")
+        fit = json.loads(result.stdout)
+        self.assertEqual(fit["r"], 0.25)
+        self.assertLess(fit["rms"], 0.02)
+        self.assertAlmostEqual(fit["width"], 0.9, delta=0.1)
+        np.testing.assert_allclose(fit["normal"], [0.0, 1.0], atol=0.02)
+        # Asked for a quarter meter at once, it fits there without a retry.
+        quiet = self.wallat("0,0,1.5", "--toward", "0.3,2.5", "--r", "0.25", "--json")
+        self.assertEqual(quiet.returncode, 0, quiet.stderr)
+        self.assertEqual(quiet.stderr, "")
+        self.assertEqual(json.loads(quiet.stdout)["r"], 0.25)
+
+    def test_a_round_post_is_refused_within_both_radii(self):
+        # A round post 0.3 m across is curved within a quarter meter too: refused with both fits' rms.
+        radius = 0.15
+        a, h = np.meshgrid(np.arange(0.0, 2 * math.pi, 0.02 / radius), np.arange(0.0, 3.0, 0.02))  # 2 cm apart
+        a, h = a.ravel(), h.ravel()
+        post = self.splats(radius * np.cos(a), radius * np.sin(a) - radius, h)
+        self.write_scene(post, self.floor())
+        result = self.wallat("0,0,1.5", "--toward", "0.3,2.5", "--json")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertRegex(result.stderr.strip().splitlines()[-1],
+                         r"^no wall at 0\.00,0\.00,1\.50: rms above 0\.04 m \(0\.\d{3} m at r 0\.5, 0\.\d{3} m at r 0\.25\)$")
 
     def test_doorway_cuts_the_flat_run(self):
         # The doorway is 1 m wide and its near edge 0.5 m from the point; without it the wall runs 4.5 m.

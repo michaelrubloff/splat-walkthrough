@@ -145,9 +145,9 @@ test("anchor uses point, not where", timeout, () => {
 });
 
 const wall: WallFit = { at: { u: 3, v: -1.02, y: 1.6 }, normal: { u: 0, v: 1 }, along: { u: 1, v: 0 },
-  ground: 0.05, width: 2.4, top: 3.1, rms: 0.012 };
+  ground: 0.05, width: 2.4, top: 3.1, rms: 0.012, r: 0.25 };
 const wallJson = JSON.stringify({ at: [3, -1.02, 1.6], normal: [0, 1], along: [1, 0], ground: 0.05, width: 2.4,
-  top: 3.1, rms: 0.012 });
+  top: 3.1, rms: 0.012, r: 0.25 });
 
 test("wallWarnings: a 3.5 m piece on a 2.4 m wall gets the width line only; a piece above the wall the height line", timeout, () => {
   assert.deepEqual(wallWarnings(wall, 3.5, 2.5), ["wider than the flat wall here (2.40 m): make it narrower or move it"]);
@@ -165,11 +165,12 @@ test("a wall piece needs a note with a point on the scan", timeout, () => {
   assert.deepEqual(wallPoint(notes, { note: 2, kind: "neon" }), pin.point);
 });
 
-test("readWallFit reads wallat --json; a ground it could not measure becomes NaN", timeout, () => {
+test("readWallFit reads wallat --json with the radius it fitted within", timeout, () => {
   assert.deepEqual(readWallFit("loading splats\n" + wallJson + "\n"), wall);
-  const noGround = readWallFit(wallJson.replace('"ground":0.05', '"ground":null'));
-  assert.ok(Number.isNaN(noGround.ground));
-  for (const bad of ["", "no wall", wallJson.replace('"normal":[0,1]', '"normal":[0]'), wallJson.replace('"rms":0.012', '"rms":"x"')]) {
+  const { r: _, ...withoutRadius } = wall;
+  assert.deepEqual(readWallFit(wallJson.replace(',"r":0.25', "")), withoutRadius);
+  for (const bad of ["", "no wall", wallJson.replace('"normal":[0,1]', '"normal":[0]'), wallJson.replace('"rms":0.012', '"rms":"x"'),
+    wallJson.replace('"ground":0.05', '"ground":null'), wallJson.replace('"r":0.25', '"r":null')]) {
     assert.throws(() => readWallFit(bad), /wallat/);
   }
 });
@@ -313,7 +314,7 @@ test("SIGINT and SIGTERM release the acquired gfx-add lock", timeout, t => {
   }
 });
 
-test("CLI measures the wall for a recipe that measures it and refuses a note with no point", { timeout: 40_000 }, async t => {
+test("CLI measures the wall for a recipe that measures it; a note with no point or no wall there writes nothing", { timeout: 40_000 }, async t => {
   const review = fileURLToPath(new URL("../../review/", import.meta.url));
   const root = mkdtempSync(join(review, ".gfx-add-wall-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -350,8 +351,13 @@ Object.assign(RECIPES, { testWall: {
     cp.execFileSync = (python, args) => {
       fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
       if (python !== "fixture-python" || args[0] !== "-I" || args[1] !== "tools/wallat.py") throw Error("Unexpected " + args[1]);
+      if (fs.existsSync("wallat-refuses.txt")) {
+        // As execFileSync reports a tool that exits 2: the command line in the message, its stderr on the error.
+        throw Object.assign(new Error("Command failed: fixture-python " + args.join(" ")),
+          { status: 2, stdout: "", stderr: fs.readFileSync("wallat-refuses.txt", "utf8") });
+      }
       return JSON.stringify({ at: [1.01, 2.02, 1.6], normal: [0.994, -0.11], along: [-0.11, -0.994], ground: 0.05,
-        width: 2.4, top: 3.1, rms: 0.012 }) + "\\n";
+        width: 2.4, top: 3.1, rms: 0.012, r: 0.25 }) + "\\n";
     };
     require("node:module").syncBuiltinESMExports();`);
   const run = (...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args],
@@ -377,10 +383,27 @@ Object.assign(RECIPES, { testWall: {
   assert.match(at.stderr, /^at1-testWall {2}testWall goes on a wall: start it with --note N/);
   assert.deepEqual(calls(), []);
 
+  // wallat finds no wall there: the piece stops with wallat's own line and nothing is written.
+  writeFileSync(join(root, "wallat-refuses.txt"), "wallat: rms 0.080 m within 0.5 m is above 0.04 m; fitting again "
+    + "within 0.25 m\nno wall at 1.00,2.00,1.50: rms above 0.04 m (0.080 m)\n");
+  for (const mode of ["--dry-run", "--no-stills"]) {
+    const noWall = run("--note", "2", "--kind", "testWall", mode);
+    assert.equal(noWall.status, 1, mode);
+    assert.equal(noWall.stderr.trim(), "note2-testWall  no wall at 1.00,2.00,1.50: rms above 0.04 m (0.080 m)", mode);
+    // A dry run still ends with its estimate line; no entry is previewed.
+    assert.equal(noWall.stdout.trim(), mode === "--dry-run" ? "estimate: about 30k tokens per piece with a note; without "
+      + "a note expect about 45k (finding the spot); a new design is far more" : "", mode);
+    assert.equal(items(), before);
+    assert.equal(existsSync(savedPath), false);
+    assert.equal(existsSync(join(root, "src/gfxItems.ts.gfx-add.lock")), false);
+  }
+  assert.equal(calls().length, 2);
+  rmSync(join(root, "wallat-refuses.txt"));
+
   const measured = run("--note", "2", "--kind", "testWall", "--dry-run");
   assert.equal(measured.status, 0, measured.stderr);
-  assert.deepEqual(calls(), [["-I", "tools/wallat.py", "1,2,1.6", "--toward", "-4,5", "--json"]]);
-  assert.match(measured.stdout, /^note2-testWall {2}wall: rms 0\.012 m, faces \(0\.99, -0\.11\), flat 2\.40 m wide, clear to 3\.10 m$/m);
+  assert.deepEqual(calls().slice(2), [["-I", "tools/wallat.py", "1,2,1.6", "--toward", "-4,5", "--json"]]);
+  assert.match(measured.stdout, /^note2-testWall {2}wall: rms 0\.012 m, faces \(0\.99, -0\.11\), flat 2\.40 m wide, clear to 3\.10 m, r 0\.25 m$/m);
   // The piece is built from the wall fit; its ground is the fit's (no vclear call above).
   assert.ok(measured.stdout.includes('at: {"u":1.01,"v":2.02}'), measured.stdout);
   assert.ok(measured.stdout.includes("base: 0.05"), measured.stdout);

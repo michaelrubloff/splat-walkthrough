@@ -151,7 +151,8 @@ export function nearCameraWarning(first: number, end: number, fps: number, lens:
 export function wallLine(name: string, wall: WallFit): string {
   const fixed = (x: number, digits: number) => (Math.abs(x) < 0.5 * 10 ** -digits ? 0 : x).toFixed(digits); // no "-0.00"
   return `${name}  wall: rms ${fixed(wall.rms, 3)} m, faces (${fixed(wall.normal.u, 2)}, ${fixed(wall.normal.v, 2)}), `
-    + `flat ${fixed(wall.width, 2)} m wide, clear to ${fixed(wall.top, 2)} m`;
+    + `flat ${fixed(wall.width, 2)} m wide, clear to ${fixed(wall.top, 2)} m`
+    + (wall.r === undefined ? "" : `, r ${fixed(wall.r, 2)} m`);
 }
 
 export function summarizeChecks(projection: unknown, exportText: string, cover: CoverReport, pieces: Piece[]): CheckLine[] {
