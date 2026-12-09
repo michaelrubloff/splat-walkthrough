@@ -1,0 +1,186 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { coveredPath, HistoryConflictError, openHistory } from "../src/history.mts";
+
+const timeout = { timeout: 20_000 };
+const blocking = "src/blocking.ts";
+const outside = "file changed outside the window";
+const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+const original = "// original\r\n";
+
+function project(run: (dir: string) => void) {
+  const dir = mkdtempSync(join(tmpdir(), "review-history-"));
+  try {
+    mkdirSync(join(dir, "src/generated"), { recursive: true });
+    mkdirSync(join(dir, "review"));
+    writeFileSync(join(dir, blocking), original);
+    run(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+for (const watcherFirst of [true, false]) {
+  test(`window edit keeps its label and undo bytes (watcher first: ${watcherFirst})`, timeout, () => project(dir => {
+    const history = openHistory(dir);
+    const next = "// changed\n";
+    const release = history.expectWrite(blocking, hash(next));
+    try {
+      writeFileSync(join(dir, blocking), next);
+      if (watcherFirst) assert.equal(history.record([blocking], "outside", outside), null);
+      const step = history.record([blocking], "window", "you: move cue");
+      assert.equal(step?.label, "you: move cue");
+      assert.deepEqual(step.files, [{ rel: blocking, before: hash(original), after: hash(next), binary: false }]);
+      if (!watcherFirst) assert.equal(history.record([blocking], "outside", outside), null);
+      assert.deepEqual(history.list(), [step]);
+      assert.deepEqual(history.undo(), step);
+      assert.equal(readFileSync(join(dir, blocking), "utf8"), original);
+      assert.equal(history.record([blocking], "outside", outside), null);
+      assert.throws(() => history.undo(), /nothing to undo/);
+    } finally {
+      release();
+    }
+  }));
+}
+
+test("coverage, POSIX paths, binary metadata and content-addressed storage", timeout, () => project(dir => {
+  for (const rel of [blocking, "src\\nested\\item", "review/drafts.json", "review/notes.json"]) assert.ok(coveredPath(rel));
+  for (const rel of ["src/generated/item", "src\\generated\\item", "review/out/item", "src/../private", "/src/a"]) {
+    assert.equal(coveredPath(rel), false);
+  }
+  const history = openHistory(dir);
+  writeFileSync(join(dir, "src/generated/exposure.json"), "{}");
+  assert.equal(history.record(["src/generated/exposure.json"], "outside", outside), null);
+  const bytes = Buffer.from([0, 3, 255]);
+  writeFileSync(join(dir, "src/image"), bytes);
+  const step = history.record(["src\\image"], "outside", outside);
+  assert.match(step!.label, /binary file/i);
+  assert.deepEqual(step!.files, [{ rel: "src/image", before: null, after: hash(bytes), binary: true }]);
+  const store = join(dir, "review/out/history");
+  assert.equal(existsSync(join(store, "blobs", hash(bytes))), false);
+  assert.equal(readFileSync(join(store, "blobs", hash(original)), "utf8"), original);
+  assert.deepEqual(openHistory(dir).list(), [step]);
+  assert.deepEqual(history.undo(), step);
+  assert.deepEqual(readFileSync(join(dir, "src/image")), bytes);
+}));
+
+test("the most recent 200 steps remain individually undoable after reopening", timeout, () => project(dir => {
+  let history = openHistory(dir);
+  for (let n = 1; n <= 201; n++) {
+    writeFileSync(join(dir, blocking), String(n));
+    history.record([blocking], "outside", outside);
+  }
+  history = openHistory(dir);
+  const last200 = history.list(200);
+  assert.equal(last200.length, 200);
+  for (const step of last200) assert.deepEqual(history.undo(), step);
+  assert.equal(readFileSync(join(dir, blocking), "utf8"), "1");
+}));
+
+test("grouping catches a pending request close, survives restart and reopens once", timeout, () => project(dir => {
+  let history = openHistory(dir);
+  const request = "review/drafts.json";
+  const marker = history.lastStepId();
+  writeFileSync(join(dir, blocking), "first");
+  history.record([blocking], "outside", outside);
+  writeFileSync(join(dir, "src/other"), "keep");
+  const keep = history.record(["src/other"], "window", "you: add");
+  writeFileSync(join(dir, blocking), "second");
+  history.record([blocking], "outside", outside);
+  writeFileSync(join(dir, request), "closed");
+  const group = history.groupAsAgent(marker, "draft:1", "agent: request draft:1, done");
+  assert.equal(group?.who, "agent");
+  assert.equal(group.requestId, "draft:1");
+  history = openHistory(dir);
+  assert.deepEqual(history.list(), [group, keep]);
+  const calls: string[] = [];
+  history.onUndoAgent(id => {
+    calls.push(id);
+    assert.equal(existsSync(join(dir, request)), false);
+    writeFileSync(join(dir, request), "reopened");
+  });
+  assert.deepEqual(history.undo(), group);
+  assert.deepEqual(calls, ["draft:1"]);
+  assert.equal(history.record([request], "outside", outside), null);
+  assert.equal(readFileSync(join(dir, blocking), "utf8"), original);
+  assert.deepEqual(history.list(), [keep]);
+}));
+
+test("multi-file undo refuses a later hand edit before restoring any file", timeout, () => project(dir => {
+  const history = openHistory(dir);
+  const notes = "review/notes.json";
+  writeFileSync(join(dir, blocking), "saved");
+  writeFileSync(join(dir, notes), "notes");
+  const step = history.record([blocking, notes], "window", "you: edit");
+  writeFileSync(join(dir, notes), "hand edit");
+  assert.throws(() => history.undo(), HistoryConflictError);
+  assert.equal(readFileSync(join(dir, blocking), "utf8"), "saved");
+  assert.equal(readFileSync(join(dir, notes), "utf8"), "hand edit");
+  assert.deepEqual(history.list(), [step]);
+}));
+
+test("undo recreates deleted text only while absent and deletes newly created text", timeout, () => project(dir => {
+  const history = openHistory(dir);
+  unlinkSync(join(dir, blocking));
+  writeFileSync(join(dir, "review/notes.json"), "[]");
+  history.record([blocking, "review/notes.json"], "outside", outside);
+  writeFileSync(join(dir, blocking), "hand edit");
+  assert.throws(() => history.undo(), HistoryConflictError);
+  unlinkSync(join(dir, blocking));
+  history.undo();
+  assert.equal(readFileSync(join(dir, blocking), "utf8"), original);
+  assert.equal(existsSync(join(dir, "review/notes.json")), false);
+}));
+
+test("a write intent preserves unseen hand edits and only suppresses the expected version", timeout, () => project(dir => {
+  const history = openHistory(dir);
+  writeFileSync(join(dir, blocking), "before intent");
+  const release = history.expectWrite(blocking, hash("intended"));
+  try {
+    assert.equal(history.list(1)[0]?.files[0].after, hash("before intent"));
+    writeFileSync(join(dir, blocking), "outside wins");
+    assert.equal(history.record([blocking], "outside", outside)?.who, "outside");
+    assert.throws(() => history.record([blocking], "window", "you: change"), HistoryConflictError);
+    assert.equal(history.list().length, 2);
+  } finally {
+    release();
+  }
+}));
+
+test("releasing an unclaimed matching write records it once", timeout, () => project(dir => {
+  const history = openHistory(dir);
+  const release = history.expectWrite(blocking, hash("saved"));
+  try {
+    writeFileSync(join(dir, blocking), "saved");
+    assert.equal(history.record([blocking], "outside", outside), null);
+  } finally {
+    release();
+  }
+  assert.equal(history.list(1)[0]?.who, "outside");
+  assert.equal(history.record([blocking], "outside", outside), null);
+}));
+
+test("undo respects the notes lock and a failed reopen can be retried", timeout, () => project(dir => {
+  const history = openHistory(dir);
+  const lock = join(dir, "review/notes.lock");
+  const notesPath = join(dir, "review/notes.json");
+  writeFileSync(notesPath, "done");
+  writeFileSync(join(dir, blocking), "fitted");
+  const step = history.groupAsAgent(0, "n7", "agent: request n7, done");
+  writeFileSync(lock, String(process.pid));
+  assert.throws(() => history.undo(), /another process is writing/);
+  assert.equal(readFileSync(join(dir, blocking), "utf8"), "fitted");
+  unlinkSync(lock);
+  history.onUndoAgent(() => { throw new Error("reopen failed"); });
+  assert.throws(() => history.undo(), /reopen failed/);
+  assert.equal(readFileSync(notesPath, "utf8"), "done");
+  assert.equal(readFileSync(join(dir, blocking), "utf8"), "fitted");
+  assert.deepEqual(history.list(), [step]);
+  history.onUndoAgent(() => { assert.equal(existsSync(lock), false); });
+  assert.deepEqual(history.undo(), step);
+  assert.equal(readFileSync(join(dir, blocking), "utf8"), original);
+}));
