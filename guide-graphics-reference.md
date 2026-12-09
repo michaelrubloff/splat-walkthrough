@@ -141,7 +141,7 @@ and character. It has two parts: `measured` (from the scan itself) and the descr
   `null` when up-facing and side-facing splats do not differ clearly in brightness, `white`: the brightest flat,
   low-saturation patch of 0.25 m2 or more that does not face down and is not clipped, as its median color `rgb`, that
   color's luminance `level`, its center `at` and `normal`, or `null` when there is none, and `whites`: up to 48 such
-  patches spread over the scan that stand out from what is around them, each with its `area` and whether it is
+  patches spread over the scan, at least 0.7 times as bright as `white`, each with its `area` and whether it is
   `clipped`. It prints the white's area and median), keeping every other field. If
   `src/place.json` is missing, it creates `{ "name": "", "measured": { ... } }`.
 - **Survey stills:** `src/generated/survey.json` holds the survey camera views written by `tools/mkviews.py` (for

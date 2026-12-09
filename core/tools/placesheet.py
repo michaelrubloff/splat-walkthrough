@@ -323,9 +323,8 @@ WHITE_MIN_AREA = 0.25     # square meters: smaller patches (fixtures, spots) are
 WHITE_CLIPPED = 0.98      # a patch whose median luminance or any channel of its median color reaches this is clipped
 WHITE_DOWN = -0.5         # a patch whose normal points further down than this (a ceiling light) is not the white
 WHITE_AREA_BIN = 0.1      # meters: the grid on which a patch's area is counted
-WHITE_CONTRAST = 1.3      # a local white's median is at least this times that of the scan within 3 m around it
-WHITE_LOCAL = 3.0         # meters: that neighborhood, and the least distance between two listed whites
-WHITE_MIN_AROUND = 200    # the fewest splats around a patch to judge its contrast (fewer: an isolated surface)
+WHITE_RELATIVE = 0.7      # a listed white's level is at least this times the place's best unclipped patch's
+WHITE_LOCAL = 3.0         # meters: the least distance between two listed whites
 WHITE_MAX = 48            # the most whites listed
 WHITE_SAMPLES = 1_000_000
 
@@ -399,11 +398,10 @@ def _join_cells(keys, cells, normal, center, median):
 
 
 def white_patches(pw, nw, col, lum, sat):
-    """Flat, low-saturation patches of the scan: per patch its splats' median luminance and median color, area, center,
-    normal (toward the side its splats face) and contrast (its median over that of every other splat within 3 m of its
-    center, NaN when there are fewer than 200), best first: patches facing down or under 0.25 m2 left out, and
-    unclipped patches (median luminance and every channel of the median color below 0.98) before clipped ones, the
-    brightest first."""
+    """Flat, low-saturation patches of the scan: per patch its splats' median luminance and median color, level (that
+    color's luminance), area, center and normal (toward the side its splats face), best first: patches facing down or
+    under 0.25 m2 left out, and unclipped patches (median luminance and every channel of the median color below 0.98)
+    before clipped ones, the brightest first."""
     cells = flat_cells(pw)
     inv, n = cells["inv"], cells["n"]
     good = (n >= max(WHITE_MIN_SPLATS, 0.5 * float(np.median(n)))) & (cells["rms"] <= WHITE_MAX_RMS) & \
@@ -439,24 +437,23 @@ def white_patches(pw, nw, col, lum, sat):
         flat = np.floor(np.stack([pw[band] @ e1, pw[band] @ e2], axis=1) / WHITE_AREA_BIN).astype(np.int64)
         area = len(np.unique(flat, axis=0)) * WHITE_AREA_BIN ** 2
         rgb = np.median(col[band], axis=0)
-        patches.append({"median": mid, "rgb": rgb, "area": area, "at": pw[band].mean(axis=0), "normal": nrm,
+        patches.append({"median": mid, "rgb": rgb, "level": float(rgb @ LUMA_WEIGHTS), "area": area,
+                        "at": pw[band].mean(axis=0), "normal": nrm,
                         "clipped": bool(mid >= WHITE_CLIPPED or rgb.max() >= WHITE_CLIPPED)})
-        patches[-1]["label"] = int(patch)
     usable = [p for p in patches if p["area"] >= WHITE_MIN_AREA and p["normal"][1] >= WHITE_DOWN]
-    splat_patch = label[inv]
-    for p in usable:
-        around = (np.sum((pw - p["at"]) ** 2, axis=1) <= WHITE_LOCAL ** 2) & (splat_patch != p["label"])
-        background = float(np.median(lum[around])) if int(around.sum()) >= WHITE_MIN_AROUND else float("nan")
-        p["contrast"] = p["median"] / background if background > 1e-6 else float("nan")
     return sorted(usable, key=lambda p: (p["clipped"], -p["median"], -p["area"]))
 
 
 def local_whites(patches):
-    """The patches that stand out as white against the scan around them (contrast at least 1.3),
-    spread over the scan: larger and unclipped first, none within 3 m of one already listed, at most 48."""
+    """The patches bright enough to be whites (level at least 0.7 times the place's best unclipped patch's, or its best
+    patch's when all are clipped; clipped ones included and flagged), spread over the scan: unclipped first, then the
+    brighter (within 3 m the light is about the same, so the brighter neutral surface is the whiter one), then the
+    larger; none within 3 m of one already listed, at most 48. `patches` is white_patches' list, best first."""
+    if not patches:
+        return []
+    least = WHITE_RELATIVE * patches[0]["level"]
     chosen = []
-    for p in sorted((p for p in patches if p["contrast"] >= WHITE_CONTRAST),
-                    key=lambda p: (p["clipped"], -p["area"], -p["median"])):
+    for p in sorted((p for p in patches if p["level"] >= least), key=lambda p: (p["clipped"], -p["level"], -p["area"])):
         if all(float(np.linalg.norm(p["at"] - q["at"])) >= WHITE_LOCAL for q in chosen):
             chosen.append(p)
             if len(chosen) == WHITE_MAX:
