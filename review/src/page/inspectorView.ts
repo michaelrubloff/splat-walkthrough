@@ -268,6 +268,33 @@ export const editBase = (film: FilmDoc | null, held: Versions | null): Versions 
   return files.every((f) => typeof merged[f] === "string") ? (merged as Versions) : null;
 };
 
+/** What the page's own successful edits have written since the film on screen was built: `from` is the base of the first, `to` the versions the latest left. */
+export type OwnChain = { from: Versions; to: Versions } | null;
+
+const sameVersions = (a: Partial<Versions> | undefined, b: Versions): boolean =>
+  !!a && (Object.keys(b) as FilmFile[]).every((f) => a[f] === b[f]);
+
+/**
+ * The base for the next edit. Plain field edits (`chainable`) made before the film is rebuilt chain on the page's own
+ * latest versions (the film on screen is one write behind the page, and the page's own edit is no outside change); the
+ * server still refuses with a 409 if anything else touched the files. Deletes, drags and retimes keep the strict base.
+ */
+export const planBase = (
+  film: FilmDoc | null,
+  held: Versions | null,
+  chain: OwnChain,
+  chainable: boolean,
+): { base: Versions | null; chained: boolean } => {
+  if (chainable && chain && sameVersions(film?.sourceVersions, chain.from)) return { base: chain.to, chained: true };
+  return { base: editBase(film, held), chained: false };
+};
+
+/** The chain after an edit that landed with `result` versions. Only a plain field edit extends (or starts) it. */
+export const nextChain = (chain: OwnChain, planned: { base: Versions | null; chained: boolean }, result: Versions, chainable: boolean): OwnChain => {
+  if (!chainable || !planned.base) return null;
+  return { from: planned.chained && chain ? chain.from : planned.base, to: result };
+};
+
 /**
  * Sends `ops` as ONE edit (one history step, written whole or not at all) against `base`. A 409 says the film
  * changed under the page; a 422 says the writer would not make it, and nothing was written.

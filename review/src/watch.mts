@@ -9,7 +9,7 @@ import type { RenderState } from "./render-types.ts";
 
 export type ChangeEvent =
   | { type: "film"; engineKey: string; compileKey?: string; bundleHash: string; ms: number }
-  | { type: "versions" } // only the film files' versions changed (a comment or spacing): the server updates its film quietly, nothing is broadcast
+  | { type: "versions" } // only the film files' versions changed (a comment or spacing): the server updates its film quietly and tells the pages, which refresh only the film's sourceVersions
   | { type: "error"; message: string }
   | { type: "notes" }
   | { type: "requests" }

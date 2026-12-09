@@ -6,7 +6,8 @@ import { resolve } from "node:path";
 import type { EditOp } from "./filmEdit-types.ts";
 import { extractStderrLine } from "./watch.mts";
 
-export const PORTAL_CHECK_TIMEOUT_MS = 20_000;
+// Under the routes' 20 s answer budget, with room for the edit itself.
+export const PORTAL_CHECK_TIMEOUT_MS = 15_000;
 const MAX_OUT = 64 * 1024;
 
 export type PortalCheckResult = { ok: true } | { ok: false; line: string };
@@ -62,10 +63,19 @@ export const touchesPortals = (ops: EditOp[]): boolean => ops.some((o) => o.ref.
 /** The failing line the window holds for the film as it is now, and the film JSON it is put into. */
 export const createPortalCheckStore = () => {
   let held: string | null = null;
+  let issued = 0;
   return {
     held: (): string | null => held,
     set: (line: string | null): void => {
       held = line;
+    },
+    /** Starts a check run; only the newest run may file its answer (see `finish`). */
+    begin: (): number => ++issued,
+    /** Files a run's answer unless a newer run has started since; says whether it was filed. */
+    finish: (run: number, line: string | null): boolean => {
+      if (run !== issued) return false;
+      held = line;
+      return true;
     },
     /** `json` with the held line on the blocks of the portal it names (every portal's when it names none). */
     overlay: (json: Buffer): Buffer => {

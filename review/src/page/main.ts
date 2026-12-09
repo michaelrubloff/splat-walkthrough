@@ -64,11 +64,13 @@ import {
   deleteOps,
   describeChange,
   fieldOps,
-  editBase,
   fixWakeOps,
+  nextChain,
+  planBase,
   runEdits,
   WAKE_QUESTION,
   type Field,
+  type OwnChain,
   type Inspector,
   type Versions,
 } from "./inspectorView.ts";
@@ -1896,6 +1898,16 @@ elStageWrap?.addEventListener("drop", (e) => {
 let filmVersions: Versions | null = null;
 let selectedBlock: Segment | null = null;
 
+/** A film file changed only in its bytes (a comment): the film is the same but its sourceVersions moved. Refresh just those. */
+const refreshFilmVersions = async (): Promise<void> => {
+  try {
+    const next = await fetchFilm();
+    if (film && next.sourceVersions) film.sourceVersions = next.sourceVersions; // in place: the view holds this object
+  } catch {
+    // the next edit answers 409 and reloads
+  }
+};
+
 const refreshVersions = async (): Promise<void> => {
   try {
     filmVersions = await fetchVersions();
@@ -1957,17 +1969,20 @@ const sendChangeToAgent = async (text: string, seg: Segment): Promise<void> => {
 };
 
 /** Sends ops to the film's files; reports what happened in the inspector. Returns whether they all landed. */
-const writeFilm = async (seg: Segment, ops: EditOp[], words: string): Promise<boolean> => {
+let ownChain: OwnChain = null;
+
+const writeFilm = async (seg: Segment, ops: EditOp[], words: string, chainable = false): Promise<boolean> => {
   if (ops.length === 0) {
     inspector.setStatus("Nothing to write for this change.", "note");
     return false;
   }
   // The ops were computed from the film on screen, so they are based on the versions that film was built from.
-  let base = editBase(film, filmVersions);
-  if (!base) {
+  let planned = planBase(film, filmVersions, ownChain, chainable);
+  if (!planned.base) {
     await refreshVersions();
-    base = editBase(film, filmVersions);
+    planned = planBase(film, filmVersions, ownChain, chainable);
   }
+  const base = planned.base;
   if (!base) {
     inspector.setStatus("Could not read the film's version; try again.", "error");
     return false;
@@ -1975,6 +1990,7 @@ const writeFilm = async (seg: Segment, ops: EditOp[], words: string): Promise<bo
   const outcome = await runEdits(ops, base, applyFilmEdit);
   if (outcome.kind === "done") {
     filmVersions = outcome.versions;
+    ownChain = nextChain(ownChain, planned, outcome.versions, chainable);
     if (typeof outcome.check === "string") {
       inspector.setStatus(`Saved, but the portal check fails: ${outcome.check} Undo is in the agent bar.`, "error");
     } else {
@@ -2014,7 +2030,8 @@ const changeField = async (seg: Segment, field: Field, value: JsonValue): Promis
     return;
   }
   if (!film) return;
-  const ok = await writeFilm(seg, fieldOps(seg, field, value, film), words);
+  // a plain setting chains on the page's own versions; a field that retimes (a start or end) is a drag in effect
+  const ok = await writeFilm(seg, fieldOps(seg, field, value, film), words, !field.retime);
   // A refused edit leaves the file as it was: put the dragged value back.
   if (!ok && film && view) view.applyValues(film.track.fx?.items ?? []);
 };
@@ -2610,6 +2627,8 @@ const connectEvents = (): void => {
       void refreshRequestsFromServer();
     } else if (parsed.type === "requests") {
       void refreshRequestsFromServer();
+    } else if (parsed.type === "versions") {
+      void refreshFilmVersions();
     } else if (parsed.type === "history") {
       void refreshHistoryFromServer();
     } else if (parsed.type === "agent") {

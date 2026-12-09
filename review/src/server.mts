@@ -1088,6 +1088,7 @@ export const startServer = async (
           const nextJson = readFileSync(resolve(root, "review", "out", "film.json"));
           film = JSON.parse(nextJson.toString("utf8")) as FilmDoc;
           filmJson = nextJson;
+          broadcastEvent(event); // the page refreshes its film's sourceVersions quietly
         } catch {
           // the next film event will bring it
         }

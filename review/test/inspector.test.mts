@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { buildFilm } from "../src/film.mts";
 import type { FilmDoc, Segment } from "../src/film-types.ts";
 import { libraryForFilm } from "../src/library.mts";
-import { fieldsFor, fieldOps, fixWakeOps, deleteOps, describeChange, runEdits, editBase, KNOWN_THEMES, type Field, type Versions } from "../src/page/inspectorView.ts";
+import { fieldsFor, fieldOps, fixWakeOps, deleteOps, describeChange, runEdits, editBase, planBase, nextChain, KNOWN_THEMES, type Field, type Versions } from "../src/page/inspectorView.ts";
 import { ApiV1Error, editBody } from "../src/page/apiV1.ts";
 import { retimeOps } from "../src/retime.ts";
 import { stopsFromFilm } from "../src/page/dropView.ts";
@@ -344,4 +344,29 @@ test("a look block runs for the turn the camera model makes, and says when that 
   } finally {
     removeTempProject(dir);
   }
+});
+
+test("quick successive value edits chain on the page's own versions; a delete or a retime does not", () => {
+  const film = { sourceVersions: v("f0") } as unknown as FilmDoc;
+  // first value edit: strict base, the film's own versions
+  const p1 = planBase(film, v("f0"), null, true);
+  assert.deepEqual(p1, { base: v("f0"), chained: false });
+  const c1 = nextChain(null, p1, v("w1"), true);
+  assert.deepEqual(c1, { from: v("f0"), to: v("w1") });
+  // second, before the film was rebuilt: the film is still at f0, so the base is the page's own latest write
+  const p2 = planBase(film, v("w1"), c1, true);
+  assert.deepEqual(p2, { base: v("w1"), chained: true });
+  const c2 = nextChain(c1, p2, v("w2"), true);
+  assert.deepEqual(c2, { from: v("f0"), to: v("w2") }, "from stays the first base");
+  assert.deepEqual(planBase(film, v("w2"), c2, true).base, v("w2"), "a third chains too");
+  // a delete (or any retime-derived edit) is never chained: strict base, and it ends the chain
+  const pd = planBase(film, v("w2"), c2, false);
+  assert.deepEqual(pd, { base: v("f0"), chained: false });
+  assert.equal(nextChain(c2, pd, v("w3"), false), null);
+  assert.deepEqual(planBase(film, v("w3"), null, true).base, v("f0"), "after it the next value edit is strict again");
+  // an outside change reached the film: no chain, the strict base (the server will say 409 if it is behind)
+  const moved = { sourceVersions: v("outside") } as unknown as FilmDoc;
+  assert.deepEqual(planBase(moved, v("w2"), c2, true), { base: v("outside"), chained: false });
+  // the rebuilt film already carries the page's own latest versions: that is just the strict base
+  assert.deepEqual(planBase({ sourceVersions: v("w2") } as unknown as FilmDoc, v("w2"), c2, true), { base: v("w2"), chained: false });
 });

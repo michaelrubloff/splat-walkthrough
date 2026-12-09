@@ -1034,3 +1034,17 @@ test("an edit that touches no portal and holds no check answers as before, with 
   assert.equal(res.status, 200);
   assert.equal("check" in res.body, false);
 });
+
+test("undoing the fix of a failing portal brings the failure and its marker back", T, async (t) => {
+  const w = await start(t);
+  const bad = await call(w.url + "/api/v1/edit", "POST", { op: portalOp(["openS"], 7), base: bases(w.dir) });
+  assert.match(bad.body.check, /^portal 0: /, JSON.stringify(bad.body));
+  const fix = await call(w.url + "/api/v1/edit", "POST", { op: portalOp(["openS"], 1.5), base: bases(w.dir) });
+  assert.equal(fix.body.check, null, "the fix passes");
+  assert.deepEqual((await portalChecks(w.url)).filter(Boolean), []);
+  const undone = await call(w.url + "/api/v1/undo", "POST", { step: fix.body.step.id });
+  assert.equal(undone.status, 200, JSON.stringify(undone.body));
+  assert.equal(undone.body.check, bad.body.check, "disk is back at the failing value, so the check says so");
+  const marked = await portalChecks(w.url);
+  assert.ok(marked.length >= 3 && marked.every((c) => c === bad.body.check), "and the blocks carry it");
+});

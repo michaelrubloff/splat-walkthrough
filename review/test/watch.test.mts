@@ -647,7 +647,8 @@ test(
     writeFileSync(blockingPath, `${orig}\n// comment that changes nothing in film.json\n`, "utf8");
 
     await sleep(1200);
-    assert.deepEqual(stream.drain(), [{ type: "history" }]);
+    // no film event; the pages are told only that the film files' versions moved (they refresh the film's sourceVersions)
+    assert.deepEqual(stream.drain(), [{ type: "history" }, { type: "versions" }]);
 
     const tmpFile = join(p, "src", "editor-scratch.tmp");
     writeFileSync(tmpFile, "temp", "utf8");

@@ -84,3 +84,15 @@ test("the store puts a check on the portals' blocks of a film and takes it off a
   store.set(null);
   assert.equal(store.overlay(json), json);
 });
+
+test("only the newest check may set the held line", () => {
+  const store = createPortalCheckStore();
+  const older = store.begin();
+  const newer = store.begin();
+  assert.equal(store.finish(newer, null), true);
+  assert.equal(store.finish(older, "stale line from a slower run"), false);
+  assert.equal(store.held(), null);
+  const third = store.begin();
+  assert.equal(store.finish(third, "portal 0: x"), true);
+  assert.equal(store.held(), "portal 0: x");
+});

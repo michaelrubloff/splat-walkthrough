@@ -50,9 +50,10 @@ export type ApiV1Deps = {
 async function recheckPortals(d: ApiV1Deps): Promise<string | null | undefined> {
   const store = d.portalCheck;
   if (!store) return undefined;
+  const run = store.begin();
   const got = await runPortalCheck(d.root);
   if (got === null) return undefined;
-  store.set(got.ok ? null : got.line);
+  store.finish(run, got.ok ? null : got.line); // a slower, older run never overwrites a newer answer
   return store.held();
 }
 
@@ -293,8 +294,10 @@ export async function handleApiV1(
         const gone = top?.who === "agent" && top.requestId !== null &&
           !listRequests(d.root, { status: "all" }).some((r) => r.id === top.requestId);
         const step = history.undo();
-        // Undo may be what fixes (or breaks) the portals: look again while a failure is held.
-        const check = d.portalCheck && d.portalCheck.held() !== null ? await recheckPortals(d) : undefined;
+        // Undo may fix or break the portals (undoing a fix brings the failure back): look again after any undo of a source file.
+        const check = d.portalCheck && (d.portalCheck.held() !== null || step?.files.some((f) => f.rel.startsWith("src/")))
+          ? await recheckPortals(d)
+          : undefined;
         d.sendJson(res, 200, {
           step,
           ...(gone ? { note: `Request ${top.requestId} was deleted, so there was nothing to reopen; its film changes were undone.` } : {}),
