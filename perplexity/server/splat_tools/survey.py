@@ -111,6 +111,26 @@ def _boundary_planes(heights, band):
     return planes
 
 
+AMBIGUOUS_ORIENTATION = "kept the capture's axis (ambiguous)"
+
+
+def _orientation(h, low, high, low_votes, high_votes, band, upside_down, metric, ceiling_height_m):
+    if upside_down is not None:
+        return upside_down, "set by upside_down"
+    if high_votes > 2 * low_votes or low_votes > 2 * high_votes:
+        return high_votes > low_votes, "plane support"
+    if high_votes > low_votes:
+        # Furniture can confirm a leaning plane vote. Overhead ducts alone cannot flip a room.
+        units_per_metre = 1 if metric else (high - low) / (ceiling_height_m or 2.6)
+        near = max(.1 * units_per_metre, 2 * band)
+        far = min(units_per_metre, .45 * (high - low))
+        low_inside = np.count_nonzero((h > low + near) & (h < low + far))
+        high_inside = np.count_nonzero((h < high - near) & (h > high - far))
+        if high_votes * high_inside > 2.5 * low_votes * low_inside:
+            return True, "plane and furniture"
+    return False, AMBIGUOUS_ORIENTATION
+
+
 def _fit(points, up_axis=None, upside_down=None, metric=False, ceiling_height_m=None):
     """Find supported parallel floor planes, including upside-down camera reconstructions.
     up_axis: 'x', 'y' or 'z' to name the capture's vertical axis; None picks it from the scan."""
@@ -135,16 +155,7 @@ def _fit(points, up_axis=None, upside_down=None, metric=False, ceiling_height_m=
         raise ValueError("Could not identify a floor plane. Call survey_scan again with up_axis x, y or z.")
     h = points @ normal
     (low, low_votes), (high, high_votes) = _boundary_planes(h, band)
-    inverted = high_votes > 2 * low_votes if upside_down is None else upside_down
-    if upside_down is None and not inverted and low_votes <= 2 * high_votes:
-        # For comparable planes, furniture sits just inside the floor. Retain the capture's
-        # positive axis when the two interior bands are also comparable.
-        units_per_metre = 1 if metric else (high - low) / (ceiling_height_m or 2.6)
-        near = max(.1 * units_per_metre, 2 * band)
-        far = min(units_per_metre, .45 * (high - low))
-        low_inside = np.count_nonzero((h > low + near) & (h < low + far))
-        high_inside = np.count_nonzero((h < high - near) & (h > high - far))
-        inverted = high_inside > 1.9 * low_inside
+    inverted, rule = _orientation(h, low, high, low_votes, high_votes, band, upside_down, metric, ceiling_height_m)
     if inverted:
         normal, h, peak = -normal, -h, -high
     else:
@@ -199,7 +210,7 @@ def _fit(points, up_axis=None, upside_down=None, metric=False, ceiling_height_m=
                 boundary = np.median(uv[points_in_bin,axis])
                 (lo if side<0 else hi)[axis] = boundary
                 break
-    return rotation, floor, ceiling, a, n, lo, hi
+    return rotation, floor, ceiling, a, n, lo, hi, rule
 
 
 def _captured(points, rotation):
@@ -407,13 +418,13 @@ def run(project, ceiling_height_m=None, longest_wall_m=None, place=None, up_axis
     run_tool(project, "plystats", path)
     points, rgb = _points(path)
     fit_options = dict(upside_down=upside_down, metric=size == "as captured", ceiling_height_m=ceiling_height_m)
-    rotation, floor, ceiling, a, n, lo, hi = _fit(points, up_axis, **fit_options)
+    rotation, floor, ceiling, a, n, lo, hi, rule = _fit(points, up_axis, **fit_options)
     captured = _captured(points, rotation)
     if captured is not None:
         # Fit again on the place itself, about the vertical axis the whole scan settled on.
         vertical = "xyz"[int(np.argmax(abs(rotation.inv().apply([0., 1., 0.]))))]
         points, rgb = points[captured], rgb[captured]
-        rotation, floor, ceiling, a, n, lo, hi = _fit(points, up_axis or vertical, **fit_options)
+        rotation, floor, ceiling, a, n, lo, hi, rule = _fit(points, up_axis or vertical, **fit_options)
     if size == "as captured":
         scale = 1.0
     elif longest_wall_m is not None:
@@ -451,7 +462,12 @@ def run(project, ceiling_height_m=None, longest_wall_m=None, place=None, up_axis
                                        arg(-extent,extent),".10","--json",place=place))
             candidates.extend(_wall_candidates(uvh,rgb,dims,axis,side,slab["counts"],slab["edges"]))
     walls = json.loads(run_tool(project,"walls",arg(.15,min(2.15,dims[2]-.1)),*seeds,"--json",place=place))
-    checks = []
+    checks = [check("orientation", "PASS", rule)]
+    if rule == AMBIGUOUS_ORIENTATION:
+        fix = ("Ask the user whether the second capture is upside down. If it is, call add_doorway again "
+               "with the same portal and to_upside_down true." if index else
+               "Look at the survey views. If they are upside down, call survey_scan again with the same size and upside_down true.")
+        checks.append(check("orientation-ambiguous", "WARN", "The capture's positive axis was kept.", fix=fix))
     if coverage < .10:
         axis, inverted = ("to_up_axis", "to_upside_down") if index else ("up_axis", "upside_down")
         checks.append(check("floor-support", "WARN", f"{coverage:.1%} of walkable cells have floor splats",

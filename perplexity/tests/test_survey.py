@@ -34,6 +34,7 @@ def test_survey_finds_inverted_floor_beneath_furniture_despite_floaters(project_
     scene["ply"] = str(path)
     scene_file.write_text(json.dumps(scene), encoding="utf-8")
     report = survey.run(project_with_room, ceiling_height_m=2.6)
+    assert any(c["name"] == "orientation" and c["value"] == "plane support" for c in report["checks"])
     scene = json.loads(scene_file.read_text(encoding="utf-8"))
     points, rgb = survey._points(path)
     rotation = Rotation.from_euler("XYZ", scene["rot"])
@@ -45,6 +46,8 @@ def test_survey_finds_inverted_floor_beneath_furniture_despite_floaters(project_
     assert .4 < np.median(heights[cabinet]) < .6
     assert abs(report["room"]["length_m"] - 6) < .1
     assert all(c["name"] != "floor-support" for c in report["checks"])
+    as_captured, *_ = survey._fit(points, upside_down=False)
+    assert as_captured.apply([0, 1, 0])[1] > .99
     # In a dense phone capture the same floor can occupy over 80% of the height samples.
     dense = np.vstack([points, np.repeat(points[floor], 25, axis=0)])
     rotation, bottom, top, *_ = survey._fit(dense)
@@ -71,7 +74,7 @@ def test_survey_warns_when_the_open_area_lacks_floor_splats(project_with_room, t
     assert "walkable cells" in warning["value"]
 
 
-@pytest.mark.parametrize("override,expected_sign", [(None, -1), (False, 1), (True, -1)])
+@pytest.mark.parametrize("override,expected_sign", [(None, 1), (False, 1), (True, -1)])
 def test_survey_scan_keeps_capture_units(project_with_room, monkeypatch, tmp_path, override, expected_sign):
     from splat_tools import app, background, tools_walk
     # Exercise the public argument and worker with a real survey, omitting the GPU stills.
@@ -80,15 +83,25 @@ def test_survey_scan_keeps_capture_units(project_with_room, monkeypatch, tmp_pat
                         json.dumps(handler(project, **kw)))
     args = {"size": "As_captured", "up_axis": " Y "}
     if override is not True:
-        # The automatic vote favours the densely scanned overhead ducts. False must override it.
         scene_file = project_with_room / "src/scene.json"
         scene = json.loads(scene_file.read_text(encoding="utf-8"))
-        scene["ply"] = str(write_room(tmp_path / "ducts.ply", duct_samples=3200))
+        capture = (write_room(tmp_path / "two-floors.ply", two_floors=True) if override is None else
+                   write_room(tmp_path / "ducts.ply", duct_samples=3200))
+        scene["ply"] = str(capture)
         scene_file.write_text(json.dumps(scene), encoding="utf-8")
     if override is not None:
         args["Upside-Down"] = "T_R UE" if override else False
     reply = asyncio.run(app.server.call_tool(tools_walk.survey_scan.__name__, args))
     report = json.loads(reply.content[0].text)
+    checks = {c["name"]: c for c in report["checks"]}
+    if override is None:
+        assert checks["orientation"]["value"] == "kept the capture's axis (ambiguous)"
+        warning = checks["orientation-ambiguous"]
+        assert warning["status"] == "WARN" and "Look at the survey views" in warning["fix"]
+        assert "survey_scan again" in warning["fix"] and "upside_down true" in warning["fix"]
+    else:
+        assert checks["orientation"]["value"] == "set by upside_down"
+        assert "orientation-ambiguous" not in checks
     assert not any(c["name"] == "scale-assumed" for c in report["checks"])
     scene = json.loads((project_with_room / "src/scene.json").read_text())
     assert scene["scale"] == 1
@@ -131,10 +144,23 @@ def test_fit_keeps_a_y_up_capture_and_honours_a_named_axis():
     assert survey._fit(points, "x")[0].apply([1., 0, 0])[1] > .98
 
 
-def test_busy_ceiling_keeps_positive_y(tmp_path):
-    points, _ = survey._points(write_room(tmp_path / "busy-ceiling.ply", duct_samples=1500))
+@pytest.mark.parametrize("duct_samples", [1500, 3200])
+def test_busy_ceiling_keeps_positive_y(tmp_path, duct_samples):
+    points, _ = survey._points(write_room(tmp_path / "busy-ceiling.ply", duct_samples=duct_samples))
     rotation, *_ = survey._fit(points)
     assert rotation.apply([0, 1, 0])[1] > .99
+
+
+@pytest.mark.parametrize("low,high,low_inside,high_inside,flipped,rule", [
+    (100, 170, 50, 90, True, "plane and furniture"),               # 3.06x combined
+    (100, 125, 50, 40, False, "kept the capture's axis (ambiguous)"),  # 1x combined
+    (120, 100, 10, 80, False, "kept the capture's axis (ambiguous)"),  # furniture cannot reverse the plane vote
+    (10470, 110702, 82168, 113400, True, "plane support"),          # house
+    (25646, 36700, 9791, 9080, False, "kept the capture's axis (ambiguous)"),  # subway, metric
+])
+def test_orientation_evidence(low, high, low_inside, high_inside, flipped, rule):
+    heights = np.repeat([.5, 2.1], [low_inside, high_inside])
+    assert survey._orientation(heights, 0, 2.6, low, high, .01, None, True, None) == (flipped, rule)
 
 
 

@@ -96,8 +96,11 @@ def test_doorway_rolls_back_failure_then_crosses_once(configured, surveyed_proje
         assert not (project / "perplexity_survey_1.json").exists()
         # A second capture with the same surveyed geometry and visibly different colors.
         second = project.parent / "second room.ply"
-        # A densely captured ceiling makes automatic orientation disagree with forced positive up.
-        capture = room_ply if override is True else write_room(project.parent / "ducts.ply", duct_samples=3200)
+        capture = room_ply
+        if override is None:
+            capture = write_room(project.parent / "two-floors.ply", two_floors=True)
+        elif override is False:
+            capture = write_room(project.parent / "ducts.ply", duct_samples=3200)
         data = capture.read_bytes().split(b"end_header\n", 1)
         points = np.frombuffer(data[1], dtype="<f4").reshape(-1, 14).copy()
         if override is not None:
@@ -121,12 +124,16 @@ def test_doorway_rolls_back_failure_then_crosses_once(configured, surveyed_proje
     far = next(c for c in survey_far["candidates"] if f"facing {c['id']}." in answer["summary"])
     route = json.loads((project / "perplexity_plan.json").read_text())["portals"]
     assert np.linalg.norm(np.array(route["far_stop"]) - [far["u"], far["v"]]) >= 1.2
-    expected_sign = 1 if override is False else -1
+    expected_sign = -1 if override is True else 1
     assert expected_sign * Rotation.from_euler("XYZ", cfg["places"][0]["rot"]).apply([0, 1, 0])[1] > .99
     if override is not None:
         assert cfg["places"][0]["scale"] == 1
+        assert any(c["name"] == "orientation" and c["value"] == "set by upside_down" for c in answer["checks"])
         assert all(c["name"] != "scale-assumed" for c in answer["checks"])
     else:
+        warning, = [c for c in answer["checks"] if c["name"] == "orientation-ambiguous"]
+        assert warning["status"] == "WARN" and "Ask the user" in warning["fix"]
+        assert "add_doorway again" in warning["fix"] and "to_upside_down true" in warning["fix"]
         assert cfg["places"][0]["scale"] == pytest.approx(2, abs=.03)
         assert any(c["name"] == "scale-assumed" and c["status"] == "WARN" for c in answer["checks"])
     r = proc.run(proc.node_cmd("scripts/portalcheck.mts"), project, 120)
@@ -135,3 +142,15 @@ def test_doorway_rolls_back_failure_then_crosses_once(configured, surveyed_proje
     sides = [f["place"] for f in film]
     assert sides[0] == 0 and sides[-1] == 1 and sides.count(0) + sides.count(1) == len(sides)
     assert sides == sorted(sides)
+    if override is None:
+        with Client(configured) as client:
+            corrected = dict(inputs, to_upside_down=True)
+            assert "already" in failure(client, client.call("add_doorway", portal=dict(corrected, open_at_stop=1)))
+            answer = wait(client, client.call("add_doorway", portal=corrected))
+            assert answer["ok"] and all(c["name"] != "orientation-ambiguous" for c in answer["checks"])
+            assert any(c["name"] == "orientation" and c["value"] == "set by upside_down" for c in answer["checks"])
+            assert "already" in failure(client, client.call("add_doorway", portal=corrected))
+        cfg = json.loads(source.read_text())
+        assert len(cfg["places"]) == len(cfg["portals"]) == 1
+        assert Rotation.from_euler("XYZ", cfg["places"][0]["rot"]).apply([0, 1, 0])[1] < -.99
+        assert (project / "public/studio.ply").samefile(second)

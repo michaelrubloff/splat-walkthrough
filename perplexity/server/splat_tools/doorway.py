@@ -148,22 +148,33 @@ def validate(project, portal):
             Path(name).is_reserved() or name.lower() in {"first", "scene"} or name.isdigit()):
         raise ValueError("Give the second place a unique name using letters, digits, hyphens or underscores.")
     scene = read(project / "src/scene.json")
-    if scene.get("places") or scene.get("portals") or (project / "public" / f"{name}.ply").exists():
-        raise ValueError("This walk already has a second place or a file with that name.")
     raw = portal.get("to_scan")
     path = Path(raw) if isinstance(raw, str) and raw else None
     if not path or not path.is_absolute() or path.suffix.lower() != ".ply" or not path.is_file():
         raise ValueError("to_scan needs the absolute path of a second Gaussian PLY.")
     if path.samefile(scene["ply"]):
         raise ValueError("Choose a different capture for the second place.")
-    plan = read(project / "perplexity_plan.json")["plan"]
+    stored = read(project / "perplexity_plan.json")
+    plan = stored["plan"]
+    # Only a warned doorway can be corrected in place, with the same capture, cue and size.
+    request = dict(name=name, to_scan=str(path.resolve()), ring_near=portal.get("ring_near"),
+                   open_at_stop=portal.get("open_at_stop"), style=style, mask=portal.get("mask"), edge=portal.get("edge"),
+                   size=options["size"], up_axis=options["up_axis"], ceiling_height_m=options.get("ceiling_height_m"),
+                   longest_wall_m=options.get("longest_wall_m"))
+    published_ply = project / "public" / f"{name}.ply"
+    correcting = bool(scene.get("places") or scene.get("portals") or published_ply.exists())
+    if correcting and not (options["upside_down"] is True and len(scene.get("places", [])) == 1
+                           and len(scene.get("portals", [])) == 1 and scene["places"][0]["name"] == name
+                           and (stored.get("portals") or {}).get("orientation_retry") == request
+                           and published_ply.is_file() and published_ply.samefile(path)):
+        raise ValueError("This walk already has a second place or a file with that name.")
     i = portal.get("open_at_stop")
     if type(i) is not int or not 1 <= i <= len(plan["stops"]):
         raise ValueError(f"Choose an open_at_stop from 1 to {len(plan['stops'])}.")
     subjects = {c["id"]: c for c in read(project / "perplexity_survey.json")["candidates"]}
     if not isinstance(portal.get("ring_near"), str) or portal["ring_near"] not in subjects:
         raise ValueError(f"Choose a ring_near from {', '.join(subjects)}.")
-    return path.resolve(), plan, subjects, portal, options
+    return path.resolve(), plan, subjects, portal, options, request, correcting
 
 
 def morph_geometry(portal, near, subject, stand, far, landing, length):
@@ -208,7 +219,19 @@ def publish(project, stage, paths):
 
 
 def build(project, portal):
-    capture, plan, subjects, portal, options = validate(project, portal)
+    checks = []
+    try:
+        return _build(project, portal, checks)
+    except ValueError as exc:
+        # A later landing or route failure must still deliver the far survey's orientation warning.
+        warning = next((c for c in checks if c["name"] == "orientation-ambiguous"), None)
+        if warning:
+            return dict(ok=False, summary=str(exc), checks=checks, next=warning["fix"])
+        raise
+
+
+def _build(project, portal, checks):
+    capture, plan, subjects, portal, options, request, correcting = validate(project, portal)
     name, stop_number = portal["name"], portal["open_at_stop"]
     morph = portal.get("style") == "morph"
     stop = plan["stops"][stop_number-1]
@@ -226,9 +249,14 @@ def build(project, portal):
         for folder in ["out", "tools/out", "public"]:
             (stage/folder).mkdir()
         shutil.copy2(project/"tools/out/clearance.npz", stage/"tools/out/clearance.npz")
-        survey.run_tool(stage, "addplace", name, str(capture))
+        if correcting:
+            os.link(capture, stage / "public" / f"{name}.ply")
+        else:
+            survey.run_tool(stage, "addplace", name, str(capture))
         header(capture)  # Older project copies of plystats expect a complete header.
         far_survey = survey.run(stage, place=name, **options)
+        checks.extend(far_survey["checks"])
+        warning = next((c for c in checks if c["name"] == "orientation-ambiguous"), None)
         if not far_survey["candidates"]:
             raise ValueError("Survey found no subject to face in the second place.")
         candidates = far_survey["candidates"]
@@ -249,11 +277,13 @@ def build(project, portal):
                                          near_survey["room"],name,stop_number,anchor)
             route["keys"] = [dict(ignite=dict(a=["arr",anchor],o=arrival["o"]), openS=.75,
                                   close=dict(a=["dep",anchor+1],o=-.60), closeS=.5)]
+        if warning:
+            route["orientation_retry"] = request
         cfg["portals"] = [disc]
         config.write_json(stage/"src/scene.json", cfg)
         fit = walkplan.write(stage, plan, portals=route)
         sheet_file = project / "perplexity_effects.json"
-        if morph and sheet_file.is_file():
+        if (morph or correcting) and sheet_file.is_file():
             from .tools_fx import sheet_cues
             # A sheet may already place a pattern at the walker. Resolve it against the new two-place timeline.
             cues = sheet_cues(stage, read(sheet_file), read(stage / "perplexity_plan.json"), near_survey)
@@ -274,10 +304,12 @@ def build(project, portal):
             timing = f" Morph duration {cue['dur']:.2f} s."
             if fit.get("sweep_extension"):
                 timing += " " + fit["sweep_extension"]
-        paths = [f"public/{name}.ply", "perplexity_survey_1.json", "out/survey_plan_1.png",
+        paths = ["perplexity_survey_1.json", "out/survey_plan_1.png",
                  *(str(p.relative_to(stage)) for p in (stage/"tools/out").glob("*_1.*")),
                  "src/scene.json", "src/blocking.ts", "perplexity_plan.json", "tools/subjects.json",
                  "tools/out/timeline.json", "tools/out/places.json"]
+        if not correcting:
+            paths.insert(0, f"public/{name}.ply")
         with jobs.transaction():
             state = workspace.state(project)
             if morph:
@@ -288,12 +320,14 @@ def build(project, portal):
             publish(project, stage, [*paths, "perplexity_state.json"])
     room = far_survey["room"]
     next_step = "Call check_effects." if workspace.state(project).get("effects") else "Call submit_effects."
+    if warning:
+        next_step = warning["fix"] + " Otherwise " + next_step.lower()
     distance = np.linalg.norm(np.array(landing) - [far["u"], far["v"]])
     return dict(summary=f"The walk crosses once into {name} at {crossing:.2f} s, facing {far['id']}. "
                         f"The second place measures {room['length_m']:.2f} x {room['width_m']:.2f} x "
                         f"{room['height_m']:.2f} m (length x width x height). "
                         f"The landing is {distance:.2f} m from {far['id']}.{timing}",
-                checks=[*far_survey["checks"], check("crossing", "PASS", round(crossing,2),tag="[portal-through]")],
+                checks=[*checks, check("crossing", "PASS", round(crossing,2),tag="[portal-through]")],
                 next=next_step)
 
 

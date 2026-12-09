@@ -2,7 +2,7 @@
 import numpy as np
 
 
-def write_room(path, density=1, stray_splats=False, upside_down=False, duct_samples=0):
+def write_room(path, density=1, stray_splats=False, upside_down=False, duct_samples=0, two_floors=False):
     rng = np.random.default_rng(721)
     points, colors = [], []
 
@@ -16,8 +16,9 @@ def write_room(path, density=1, stray_splats=False, upside_down=False, duct_samp
         points.append(p)
         colors.append(rgb)
 
-    for y, col in [(0, [.4, .4, .4]), (2.6, [.92, .92, .92])]:
-        face(3700, [-3,y,-2], [3,y,2], col)
+    face(11000 if upside_down else 3700, [-3,0,-2], [3,0,2], [.4, .4, .4])
+    # In the station variant the upper boundary is another concrete deck above the lower floor.
+    face(6500 if two_floors else 3700, [-3,2.6,-2], [3,2.6,2], [.4]*3 if two_floors else [.92]*3)
     for z in [-2, 2]:
         face(2200, [-3,0,z], [3,2.6,z], [.92, .92, .92])
     for x in [-3,3]:
@@ -32,11 +33,11 @@ def write_room(path, density=1, stray_splats=False, upside_down=False, duct_samp
         for x, z in [(-14.7, -4.55), (14.7, 4.55)]:
             face(3, [x, .9, z], [x + .01, 1.1, z + .01], [.7, .7, .7])
     if upside_down:
-        face(240, [-3, -1.5, -2], [3, -.3, 2], [.6, .6, .6])
-    if duct_samples:
-        # Two ducts hang below the ceiling, with splats on their long sides.
+        face(320, [-3, -1.5, -2], [3, -.3, 2], [.6, .6, .6])
+    if duct_samples or two_floors:
+        # Ducts or deck beams provide interior evidence just below the upper plane.
         for z in (-1.4, -.9, .9, 1.4):
-            face(duct_samples, [-2.5, 1.9, z], [2.5, 2.3, z], [.6, .6, .6])
+            face(duct_samples or 700, [-2.5, 1.9, z], [2.5, 2.3, z], [.6, .6, .6])
     p = np.concatenate(points) + rng.normal(scale=.001, size=(sum(map(len, points)),3))
     a = np.deg2rad(3)
     xyz = .5 * (p @ [[1,0,0],[0,np.cos(a),np.sin(a)],[0,-np.sin(a),np.cos(a)]])
