@@ -156,7 +156,8 @@ const createRadixView = async (
 
   const makeEngine = projectPhone.createEngine ?? projectPhone.getEngine;
   const canReloadInPlace = typeof projectPhone.createEngine === "function";
-  const liveFx = currentFilm.track.fx; // the object the engine reads its effect values from every frame
+  // The engine's own copy: it reads its effect values from these items every frame, and the page's film must stay the file's values.
+  const liveFx = structuredClone(currentFilm.track.fx);
   const engine = (await makeEngine({
     width,
     height,
@@ -166,7 +167,7 @@ const createRadixView = async (
     scene: currentFilm.track.scene,
     cam: currentFilm.track.camera,
     film: currentFilm.track.film,
-    fx: currentFilm.track.fx,
+    fx: liveFx,
     fit: needsFit(GFX),
     onGpu: (info) => {
       console.log(`[review] gpu: ${info.backend}, software=${info.software}, adapter=${info.adapter}`);
@@ -437,7 +438,8 @@ const createSparkView = async (
 
   const makeEngine = projectPhone.createEngine ?? projectPhone.getEngine;
   const canReloadInPlace = typeof projectPhone.createEngine === "function";
-  const liveFx = currentFilm.track.fx; // the object the engine reads its effect values from every frame
+  // The engine's own copy: it reads its effect values from these items every frame, and the page's film must stay the file's values.
+  const liveFx = structuredClone(currentFilm.track.fx);
   const engine = (await makeEngine({
     width,
     height,
@@ -447,7 +449,7 @@ const createSparkView = async (
     scene: currentFilm.track.scene,
     cam: currentFilm.track.camera,
     film: currentFilm.track.film,
-    fx: currentFilm.track.fx,
+    fx: liveFx,
   })) as SparkEngine;
 
   const supportsSky = (): boolean => currentFilm.supports.sky ?? currentFilm.supports.background;

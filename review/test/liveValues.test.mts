@@ -56,3 +56,14 @@ test("filmChangeNeedsReload: the compile key or the bundle, not the engine key",
   assert.equal(filmChangeNeedsReload(cur, { engineKey: "e", compileKey: "c", bundleHash: "b2" }), true);
   assert.equal(filmChangeNeedsReload({ compileKey: "e", bundleHash: "b" }, { engineKey: "e", bundleHash: "b" }), false, "an older film event has no compile key");
 });
+
+test("the reveal field (settings.pattern) and non-numeric settings are never set live", () => {
+  const p = pattern();
+  (p as { settings: Record<string, unknown> }).settings.pattern = "girihTiles";
+  assert.equal(setItemValue(p, "pattern", 3), false);
+  assert.equal(setItemValue(p, "axis", 3), false);
+  applyItemValues([p], [{ ...pattern(), settings: { radiusMeters: 1, pattern: "other" } } as unknown as FxItem]);
+  const s = (p as { settings: Record<string, unknown> }).settings;
+  assert.equal(s.pattern, "girihTiles");
+  assert.equal(s.radiusMeters, 1);
+});

@@ -32,7 +32,7 @@ const EFFECT_NUMBERS: Record<string, string[]> = {
   pattern: ["ramp"],
   morph: ["dur", "radius", "softness"],
 };
-const LIVE_KEYS: Record<string, string[]> = { morph: ["dur", "radius", "softness"] }; // Morph Lab uniforms
+const LIVE_KEYS: Record<string, string[]> = { morph: ["radius", "softness"] }; // Morph Lab uniforms
 const MORPH_LAB_SETTINGS = "settings";
 
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
@@ -350,7 +350,10 @@ export const createInspector = (host: HTMLElement, o: InspectorOptions): Inspect
         el.value = String(f.value);
         return;
       }
-      if (v === f.value) return;
+      if (v === f.value) {
+        if (f.live) o.onLive?.(current, f, v); // dragged back to the file's value
+        return;
+      }
       setStatus(null);
       void Promise.resolve(o.onChange(current, f, v));
     });

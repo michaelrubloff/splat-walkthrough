@@ -728,3 +728,11 @@ test("export: a pattern setting changes engineKey but not compileKey; the mode c
   assert.notEqual(a.compileKey, c.compileKey);
   assert.notEqual(a.engineKey, c.engineKey);
 });
+
+test("compileKey changes with a pattern's reveal field (settings.pattern is compiled into the shader)", () => {
+  const withPattern = (pattern: string) => [{ ...FAKE_PATTERN, settings: { ...FAKE_PATTERN.settings, pattern } }, FAKE_MORPH];
+  const a = keysOf(withPattern("girihTiles"));
+  const b = keysOf(withPattern("hexKaleidoscopicIfs"));
+  assert.notEqual(a.compile, b.compile);
+  assert.notEqual(a.engine, b.engine);
+});

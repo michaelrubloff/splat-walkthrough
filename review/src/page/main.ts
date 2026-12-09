@@ -2064,7 +2064,7 @@ const liveField = (seg: Segment, field: Field, value: JsonValue): void => {
   const index = fxIndexOfSegment(seg);
   if (!view || index === undefined || typeof value !== "number") return;
   view.setLiveValue(index, String(field.path[field.path.length - 1]), value);
-  void redrawCurrentFrame();
+  redrawCurrentFrame().catch(showError);
 };
 
 const inspector: Inspector = createInspector(elInspector, {

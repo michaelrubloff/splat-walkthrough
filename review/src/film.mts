@@ -733,8 +733,8 @@ export const engineKeyOf = (track: FilmDoc["track"], reviewKey: unknown): string
 /**
  * What the project's own engine was compiled from: the engine key with the Morph Lab fields the engine reads through
  * uniforms every frame left out (`setPatternUniforms`, `setMorphUniforms` in core/src/morphlab/uniforms.ts): a
- * pattern's `settings` (every number, axis, pattern, mirror and debug flag) and a morph's `radius`, `softness` and
- * `style`. The mode, mask, timing (`t0`, `ramp`, `back`, `dur`), centre, layout and places stay in the key: they pick
+ * pattern's `settings` except `pattern` (the numbers, axis, mirror and debug flags) and a morph's `radius`, `softness` and
+ * `style`. The mode, `settings.pattern` (the reveal field is compiled in), mask, timing (`t0`, `ramp`, `back`, `dur`), centre, layout and places stay in the key: they pick
  * the compiled shader, the portal timing or the film's places. A film with no pattern or morph has compileKey === engineKey.
  */
 export const compileKeyOf = (track: FilmDoc["track"], reviewKey: unknown): string => {
@@ -742,8 +742,9 @@ export const compileKeyOf = (track: FilmDoc["track"], reviewKey: unknown): strin
   if (!fx || !fx.items.some((it) => it.kind === "pattern" || it.kind === "morph")) return engineKeyOf(track, reviewKey);
   const items = fx.items.map((it) => {
     if (it.kind === "pattern") {
-      const { settings: _settings, ...rest } = it;
-      return rest;
+      // settings.pattern picks the reveal field the shader is built with, so it stays in the key
+      const { settings, ...rest } = it;
+      return { ...rest, settings: { pattern: settings?.pattern } };
     }
     if (it.kind === "morph") {
       const { radius: _radius, softness: _softness, style: _style, ...rest } = it;
