@@ -234,7 +234,18 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
     record(roots, "outside", outsideLabel);
     const grouped = new Map<string, Change>();
     const keep: HistoryStep[] = [];
-    for (const step of steps) {
+    // The user's drafts and notes are never part of an agent step: the page writes them while the agent works, and
+    // undoing the agent must not delete them. The request's own close is reverted by reopen (onUndoAgent).
+    const isStore = (f: Change) => f.rel === notes || f.rel === drafts;
+    for (const original of steps) {
+      let step = original;
+      if (step.id > sinceStepId && step.who === "outside" && step.files.some(isStore)) {
+        const own = step.files.filter(isStore);
+        keep.push({ ...step, files: own });
+        const rest = step.files.filter(f => !isStore(f));
+        if (!rest.length) continue;
+        step = { ...step, files: rest };
+      }
       if (step.id <= sinceStepId || step.who !== "outside") {
         // Moving this file's earlier outside edits past a window edit would
         // break its undo chain. Leave both steps in their original order.

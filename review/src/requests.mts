@@ -169,22 +169,22 @@ export const submit = (projectDir: string, ids?: string[]): Request[] => {
         for (const item of unique) {
           if (item.kind === "draft") {
             const d = drafts.find((x) => x.id === item.num);
-            if (!d) throw new Error(`no request ${item.id}`);
+            if (!d) throw new Error(`no request ${item.id}; read GET /api/v1/requests for the ids`);
             if (d.status !== "open") {
               throw new Error(`request ${item.id} is done; undo the agent's step in the window to reopen it`);
             }
             if (d.stage === "taken") {
-              throw new Error(`request ${item.id} is already taken by the agent`);
+              throw new Error(`request ${item.id} is already taken by the agent; wait for its reply or give it back first`);
             }
             targets.push({ kind: "draft", draft: d, id: item.id });
           } else {
             const n = notes.find((x) => x.id === item.num);
-            if (!n) throw new Error(`no request ${item.id}`);
+            if (!n) throw new Error(`no request ${item.id}; read GET /api/v1/requests for the ids`);
             if (n.status !== "open") {
               throw new Error(`request ${item.id} is done; undo the agent's step in the window to reopen it`);
             }
             if (noteStage(n) === "taken") {
-              throw new Error(`request ${item.id} is already taken by the agent`);
+              throw new Error(`request ${item.id} is already taken by the agent; wait for its reply or give it back first`);
             }
             targets.push({ kind: "note", note: n, id: item.id });
           }
@@ -250,7 +250,7 @@ export const withdraw = (projectDir: string, id: string): Request => {
   if (kind === "draft") {
     return mutateDrafts(projectDir, (drafts) => {
       const d = drafts.find((x) => x.id === num);
-      if (!d) throw new Error(`no request ${id}`);
+      if (!d) throw new Error(`no request ${id}; read GET /api/v1/requests for the ids`);
       if (d.status !== "open") {
         throw new Error(`request ${id} is already done; undo the agent's step in the window to reopen it`);
       }
@@ -268,7 +268,7 @@ export const withdraw = (projectDir: string, id: string): Request => {
   }
   return mutateNotes(projectDir, (notes) => {
     const n = notes.find((x) => x.id === num);
-    if (!n) throw new Error(`no request ${id}`);
+    if (!n) throw new Error(`no request ${id}; read GET /api/v1/requests for the ids`);
     if (n.status !== "open") {
       throw new Error(`request ${id} is already done; undo the agent's step in the window to reopen it`);
     }
@@ -373,12 +373,12 @@ export const giveBack = (projectDir: string, id: string): Request => {
   if (kind === "draft") {
     return mutateDrafts(projectDir, (drafts) => {
       const d = drafts.find((x) => x.id === num);
-      if (!d) throw new Error(`no request ${id}`);
+      if (!d) throw new Error(`no request ${id}; read GET /api/v1/requests for the ids`);
       if (d.status !== "open") {
         throw new Error(`request ${id} is already done; undo the agent's step in the window to reopen it`);
       }
       if (d.stage === "draft") {
-        throw new Error(`request ${id} is a draft, not taken`);
+        throw new Error(`request ${id} is a draft, not taken; there is nothing to give back`);
       }
       if (d.stage === "submitted") {
         return { save: false, value: draftToRequest(d) };
@@ -391,13 +391,13 @@ export const giveBack = (projectDir: string, id: string): Request => {
   }
   return mutateNotes(projectDir, (notes) => {
     const n = notes.find((x) => x.id === num);
-    if (!n) throw new Error(`no request ${id}`);
+    if (!n) throw new Error(`no request ${id}; read GET /api/v1/requests for the ids`);
     if (n.status !== "open") {
       throw new Error(`request ${id} is already done; undo the agent's step in the window to reopen it`);
     }
     const st = noteStage(n);
     if (st === "draft") {
-      throw new Error(`request ${id} is a draft, not taken`);
+      throw new Error(`request ${id} is a draft, not taken; there is nothing to give back`);
     }
     if (st === "submitted") {
       return { save: false, value: noteToRequest(n) };
@@ -428,13 +428,13 @@ export const close = (
     kind === "draft"
       ? mutateDrafts(projectDir, (drafts) => {
           const d = drafts.find((x) => x.id === num);
-          if (!d) throw new Error(`no request ${id}`);
+          if (!d) throw new Error(`no request ${id}; read GET /api/v1/requests for the ids`);
           if (d.status === "done") {
             if (d.reply !== reply) {
-              throw new Error(`request ${id} is already done with a different reply`);
+              throw new Error(`request ${id} is already done with a different reply; send the same reply, or read it from GET /api/v1/requests/${id}`);
             }
             if (d.takenBy !== null && d.takenBy !== caller) {
-              throw new Error(`request ${id} is taken by another caller`);
+              throw new Error(`request ${id} is taken by another caller; close it with the caller id that took it`);
             }
             return { save: false, value: { request: draftToRequest(d), wasOpen: false, takenAt: d.takenAt } };
           }
@@ -442,7 +442,7 @@ export const close = (
             throw new Error(`request ${id} is not taken; take it before closing`);
           }
           if (d.takenBy !== null && d.takenBy !== caller) {
-            throw new Error(`request ${id} is taken by another caller`);
+            throw new Error(`request ${id} is taken by another caller; close it with the caller id that took it`);
           }
           const takenAt = d.takenAt ?? history.lastStepId();
           d.takenAt = takenAt;
@@ -452,13 +452,13 @@ export const close = (
         })
       : mutateNotes(projectDir, (notes) => {
           const n = notes.find((x) => x.id === num);
-          if (!n) throw new Error(`no request ${id}`);
+          if (!n) throw new Error(`no request ${id}; read GET /api/v1/requests for the ids`);
           if (n.status === "done") {
             if (n.reply !== reply) {
-              throw new Error(`request ${id} is already done with a different reply`);
+              throw new Error(`request ${id} is already done with a different reply; send the same reply, or read it from GET /api/v1/requests/${id}`);
             }
             if (n.takenBy !== null && n.takenBy !== undefined && n.takenBy !== caller) {
-              throw new Error(`request ${id} is taken by another caller`);
+              throw new Error(`request ${id} is taken by another caller; close it with the caller id that took it`);
             }
             return {
               save: false,
@@ -469,7 +469,7 @@ export const close = (
             throw new Error(`request ${id} is not taken; take it before closing`);
           }
           if (n.takenBy !== null && n.takenBy !== undefined && n.takenBy !== caller) {
-            throw new Error(`request ${id} is taken by another caller`);
+            throw new Error(`request ${id} is taken by another caller; close it with the caller id that took it`);
           }
           const takenAt = n.takenAt ?? history.lastStepId();
           n.takenAt = takenAt;
@@ -495,7 +495,7 @@ export const reopen = (projectDir: string, id: string): Request => {
   if (kind === "draft") {
     return mutateDrafts(projectDir, (drafts) => {
       const d = drafts.find((x) => x.id === num);
-      if (!d) throw new Error(`no request ${id}`);
+      if (!d) throw new Error(`no request ${id}; read GET /api/v1/requests for the ids`);
       d.status = "open";
       d.stage = "draft";
       d.takenBy = null;
@@ -506,7 +506,7 @@ export const reopen = (projectDir: string, id: string): Request => {
   }
   return mutateNotes(projectDir, (notes) => {
     const n = notes.find((x) => x.id === num);
-    if (!n) throw new Error(`no request ${id}`);
+    if (!n) throw new Error(`no request ${id}; read GET /api/v1/requests for the ids`);
     n.status = "open";
     n.stage = "draft";
     n.takenBy = null;

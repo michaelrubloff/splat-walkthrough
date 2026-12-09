@@ -85,6 +85,9 @@ async function contextFor(film: FilmDoc | null, request: Request): Promise<Reque
   return { activeNow, library };
 }
 
+const BUSY = "Busy: another change is being saved. Try again in a moment.";
+const isBusy = (err: unknown): boolean => err instanceof Error && /^another process is writing /.test(err.message);
+
 /** The status a store error maps to. The stores throw plain Errors with a next step in the message. */
 function storeStatus(err: unknown): number {
   if (err instanceof HistoryConflictError) return err.status;
@@ -193,6 +196,7 @@ export async function handleApiV1(
       }
     } catch (err) {
       if (err instanceof HistoryConflictError) d.sendJson(res, err.status, { error: d.oneLineError(err) });
+      else if (isBusy(err)) d.sendJson(res, 503, { error: BUSY });
       else d.sendJson(res, 500, { error: d.oneLineError(err) });
     }
   } else if (route === "/history") {
@@ -221,6 +225,7 @@ async function handleRequests(
 ): Promise<void> {
   const send = (status: number, value: unknown): void => d.sendJson(res, status, value);
   const fail = (err: unknown): void => {
+    if (isBusy(err)) return send(503, { error: BUSY });
     const status = storeStatus(err);
     send(status, { error: d.oneLineError(err) });
   };
@@ -248,7 +253,7 @@ async function handleRequests(
     context: await contextFor(d.film(), request),
   });
   const find = (id: string): Request | undefined => listRequests(d.root, { status: "all" }).find((r) => r.id === id);
-  const missing = (id: string): string => `No request ${id}. Read GET /api/v1/requests for the ids.`;
+  const missing = (id: string): string => `no request ${id}; read GET /api/v1/requests for the ids`;
 
   try {
     const parts = route.split("/").slice(1); // ["requests", ...] or ["drafts", ...]
@@ -279,8 +284,9 @@ async function handleRequests(
         if (typeof b.caller !== "string" || b.caller.trim() === "") {
           return send(400, { error: 'Send {"caller": "<your caller id>"}.' });
         }
-        // File any draft or note change the watcher has not reported yet, so the take marks a clean point in the history.
-        d.history().record(["review/drafts.json", "review/notes.json"], "outside", outsideLabel);
+        // File what the watcher has not reported yet (film files, drafts, notes), so the take marks a clean point in the history
+        // and the user's own film edit is not swept into the agent's step.
+        d.history().record(["src", "review/drafts.json", "review/notes.json"], "outside", outsideLabel);
         const taken = takeNext(d.root, d.history(), b.caller);
         return send(200, "none" in taken ? taken : await withContext(taken));
       }
@@ -333,7 +339,7 @@ async function handleRequests(
           return send(400, { error: d.oneLineError(err) });
         }
         const current = loadDrafts(d.root).find((x) => x.id === num);
-        if (!current) return send(404, { error: `No draft ${id}. Read GET /api/v1/requests for the ids.` });
+        if (!current) return send(404, { error: `no draft ${id}; read GET /api/v1/requests for the ids` });
         const locked = lockedLine({ id, stage: current.stage, status: current.status });
         if (locked) return send(409, { error: locked });
         return send(200, { request: draftToRequest(updateDraft(d.root, num, patch)) });

@@ -95,19 +95,22 @@ test("grouping catches a pending request close, survives restart and reopens onc
   const group = history.groupAsAgent(marker, "draft:1", "agent: request draft:1, done");
   assert.equal(group?.who, "agent");
   assert.equal(group.requestId, "draft:1");
+  // The request file's change stays its own step: it is never part of the agent's group.
+  assert.deepEqual(group.files.map(f => f.rel), [blocking]);
   history = openHistory(dir);
-  assert.deepEqual(history.list(), [group, keep]);
+  const [first, filed, rest] = history.list();
+  assert.deepEqual([first, rest], [group, keep]);
+  assert.deepEqual(filed.files.map(f => f.rel), [request]);
   const calls: string[] = [];
   history.onUndoAgent(id => {
     calls.push(id);
-    assert.equal(existsSync(join(dir, request)), false);
     writeFileSync(join(dir, request), "reopened");
   });
   assert.deepEqual(history.undo(), group);
   assert.deepEqual(calls, ["draft:1"]);
-  assert.equal(history.record([request], "outside", outside), null);
+  assert.equal(history.record([request], "outside", outside)?.files.length, 1, "the reopen is filed on its own");
   assert.equal(readFileSync(join(dir, blocking), "utf8"), original);
-  assert.deepEqual(history.list(), [keep]);
+  assert.deepEqual(history.list().at(-1), keep);
 }));
 
 test("multi-file undo refuses a later hand edit before restoring any file", timeout, () => project(dir => {
@@ -171,15 +174,12 @@ test("undo respects the notes lock and a failed reopen can be retried", timeout,
   writeFileSync(notesPath, "done");
   writeFileSync(join(dir, blocking), "fitted");
   const step = history.groupAsAgent(0, "n7", "agent: request n7, done");
-  writeFileSync(lock, String(process.pid));
-  assert.throws(() => history.undo(), /another process is writing/);
-  assert.equal(readFileSync(join(dir, blocking), "utf8"), "fitted");
-  unlinkSync(lock);
+  assert.deepEqual(step?.files.map(f => f.rel), [blocking], "notes.json stays out of the agent step");
   history.onUndoAgent(() => { throw new Error("reopen failed"); });
   assert.throws(() => history.undo(), /reopen failed/);
   assert.equal(readFileSync(notesPath, "utf8"), "done");
   assert.equal(readFileSync(join(dir, blocking), "utf8"), "fitted");
-  assert.deepEqual(history.list(), [step]);
+  assert.deepEqual(history.list()[0], step);
   history.onUndoAgent(() => { assert.equal(existsSync(lock), false); });
   assert.deepEqual(history.undo(), step);
   assert.equal(readFileSync(join(dir, blocking), "utf8"), original);
@@ -199,17 +199,9 @@ test("undo respects the drafts lock and restores drafts.json once unlocked", tim
   writeFileSync(join(dir, blocking), "fitted");
   const step = history.groupAsAgent(0, "d1", "agent: request d1, done");
 
-  // While drafts.lock is held by a live PID, undo refuses and leaves both files untouched
-  writeFileSync(draftsLock, String(process.pid));
-  try {
-    assert.throws(() => history.undo(), /another process is writing review\/drafts\.json/);
-    assert.equal(readFileSync(draftsPath, "utf8"), "after-drafts");
-    assert.equal(readFileSync(join(dir, blocking), "utf8"), "fitted");
-  } finally {
-    rmSync(draftsLock, { force: true });
-  }
+  assert.deepEqual(step?.files.map(f => f.rel), [blocking], "drafts.json stays out of the agent step");
 
-  // Once unlocked, undo restores drafts.json and blocking.ts, releasing drafts.lock before reopen runs
+  // Undo restores blocking.ts and runs reopen with drafts.lock free; drafts.json is left to reopen
   let reopenCalled = false;
   history.onUndoAgent(id => {
     reopenCalled = true;
@@ -218,8 +210,10 @@ test("undo respects the drafts lock and restores drafts.json once unlocked", tim
   });
   assert.deepEqual(history.undo(), step);
   assert.equal(reopenCalled, true);
-  assert.equal(readFileSync(draftsPath, "utf8"), "before-drafts");
+  assert.equal(readFileSync(draftsPath, "utf8"), "after-drafts");
   assert.equal(readFileSync(join(dir, blocking), "utf8"), original);
+  history.undo(); // the drafts.json step filed on its own
+  assert.equal(readFileSync(draftsPath, "utf8"), "before-drafts");
 
   // Step 2: multi-store step touching both drafts.json and notes.json honours both locks
   writeFileSync(draftsPath, "drafts-2");

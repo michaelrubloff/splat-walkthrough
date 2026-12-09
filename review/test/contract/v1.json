@@ -413,7 +413,7 @@
           "status": 404,
           "when": "no request has that id",
           "answer": {
-            "error": "No request d99. Read GET /api/v1/requests for the ids."
+            "error": "no request d99; read GET /api/v1/requests for the ids"
           }
         }
       ]
@@ -516,14 +516,28 @@
           "status": 404,
           "when": "an id names no request (nothing is submitted)",
           "answer": {
-            "error": "No request d99. Read GET /api/v1/requests for the ids."
+            "error": "no request d99; read GET /api/v1/requests for the ids"
           }
         },
         {
           "status": 409,
           "when": "a request is already done or taken (nothing is submitted)",
           "answer": {
-            "error": "request d1 is already taken by the agent"
+            "error": "request d1 is already taken by the agent; wait for its reply or give it back first"
+          }
+        },
+        {
+          "status": 409,
+          "when": "a request is done (nothing is submitted)",
+          "answer": {
+            "error": "request d1 is done; undo the agent's step in the window to reopen it"
+          }
+        },
+        {
+          "status": 503,
+          "when": "another change is being saved",
+          "answer": {
+            "error": "Busy: another change is being saved. Try again in a moment."
           }
         }
       ]
@@ -617,7 +631,7 @@
           "status": 404,
           "when": "no request has that id",
           "answer": {
-            "error": "No request d99. Read GET /api/v1/requests for the ids."
+            "error": "no request d99; read GET /api/v1/requests for the ids"
           }
         },
         {
@@ -625,6 +639,20 @@
           "when": "the request is taken or done",
           "answer": {
             "error": "request d1 is already taken by the agent; give it back first"
+          }
+        },
+        {
+          "status": 409,
+          "when": "the request is done",
+          "answer": {
+            "error": "request d1 is already done; undo the agent's step in the window to reopen it"
+          }
+        },
+        {
+          "status": 503,
+          "when": "another change is being saved",
+          "answer": {
+            "error": "Busy: another change is being saved. Try again in a moment."
           }
         }
       ]
@@ -752,6 +780,13 @@
           "answer": {
             "error": "Send {\"caller\": \"<your caller id>\"}."
           }
+        },
+        {
+          "status": 503,
+          "when": "another change is being saved",
+          "answer": {
+            "error": "Busy: another change is being saved. Try again in a moment."
+          }
         }
       ]
     },
@@ -844,14 +879,28 @@
           "status": 404,
           "when": "no request has that id",
           "answer": {
-            "error": "No request d99. Read GET /api/v1/requests for the ids."
+            "error": "no request d99; read GET /api/v1/requests for the ids"
           }
         },
         {
           "status": 409,
           "when": "the request is a draft (not taken) or done",
           "answer": {
-            "error": "request d1 is a draft, not taken"
+            "error": "request d1 is a draft, not taken; there is nothing to give back"
+          }
+        },
+        {
+          "status": 409,
+          "when": "the request is done",
+          "answer": {
+            "error": "request d1 is already done; undo the agent's step in the window to reopen it"
+          }
+        },
+        {
+          "status": 503,
+          "when": "another change is being saved",
+          "answer": {
+            "error": "Busy: another change is being saved. Try again in a moment."
           }
         }
       ]
@@ -948,7 +997,7 @@
           "status": 404,
           "when": "no request has that id",
           "answer": {
-            "error": "No request d99. Read GET /api/v1/requests for the ids."
+            "error": "no request d99; read GET /api/v1/requests for the ids"
           }
         },
         {
@@ -957,11 +1006,36 @@
           "answer": {
             "error": "request d1 is not taken; take it before closing"
           }
+        },
+        {
+          "status": 409,
+          "when": "the request is taken by another caller",
+          "answer": {
+            "error": "request d1 is taken by another caller; close it with the caller id that took it"
+          }
+        },
+        {
+          "status": 409,
+          "when": "the request is done with a different reply",
+          "answer": {
+            "error": "request d1 is already done with a different reply; send the same reply, or read it from GET /api/v1/requests/d1"
+          }
+        },
+        {
+          "status": 503,
+          "when": "another change is being saved",
+          "answer": {
+            "error": "Busy: another change is being saved. Try again in a moment."
+          }
         }
       ]
     },
     "POST /api/v1/drafts": {
       "request": {
+        "key": "drop-1",
+        "$optional": [
+          "key"
+        ],
         "item": {
           "$nullable": {
             "group": "Effects",
@@ -1108,13 +1182,99 @@
           "answer": {
             "error": "draft.t must be a finite number"
           }
+        },
+        {
+          "status": 400,
+          "when": "the key is empty or over 100 characters",
+          "answer": {
+            "error": "draft.key must be a string of 1 to 100 characters"
+          }
+        },
+        {
+          "status": 503,
+          "when": "another change is being saved",
+          "answer": {
+            "error": "Busy: another change is being saved. Try again in a moment."
+          }
         }
       ]
     },
     "PATCH /api/v1/drafts/:id": {
       "request": {
-        "text": "faster",
-        "t": 3
+        "$optional": [
+          "item",
+          "cue",
+          "text",
+          "t",
+          "frame",
+          "anchor",
+          "where",
+          "point",
+          "active"
+        ],
+        "item": {
+          "$nullable": {
+            "group": "Effects",
+            "id": "dissolve",
+            "name": "Dissolve"
+          }
+        },
+        "cue": {
+          "$nullable": {
+            "$any": "the example line's literal values, e.g. {kind, at, from, speed}"
+          }
+        },
+        "text": "slower",
+        "t": 2,
+        "frame": 60,
+        "anchor": {
+          "$nullable": {
+            "a": [
+              "arr",
+              0
+            ],
+            "o": 0.5
+          }
+        },
+        "where": {
+          "u": 0.1,
+          "v": 0.2,
+          "y": 1.5,
+          "place": 0,
+          "world": [
+            1,
+            1.5,
+            2
+          ]
+        },
+        "point": {
+          "$nullable": {
+            "u": 0.1,
+            "v": 0.2,
+            "y": 1,
+            "world": [
+              1,
+              1,
+              2
+            ],
+            "$optional": [
+              "dist"
+            ],
+            "dist": 3.5
+          }
+        },
+        "active": {
+          "walk": {
+            "$nullable": "walk 1.50 m/s"
+          },
+          "effects": [
+            "snow"
+          ],
+          "graphics": [
+            "ticker"
+          ],
+          "speed": 1.5
+        }
       },
       "status": 200,
       "answer": {
@@ -1194,7 +1354,7 @@
       "errors": [
         {
           "status": 400,
-          "when": "the body is not a draft change",
+          "when": "the body names a field a draft does not have",
           "answer": {
             "error": "unknown patch field: nope"
           }
@@ -1203,7 +1363,7 @@
           "status": 404,
           "when": "no draft has that id",
           "answer": {
-            "error": "No draft d99. Read GET /api/v1/requests for the ids."
+            "error": "no draft d99; read GET /api/v1/requests for the ids"
           }
         },
         {
@@ -1211,6 +1371,20 @@
           "when": "the request is submitted, taken or done, so the window keeps it as it is",
           "answer": {
             "error": "Request d1 is submitted. Withdraw it first."
+          }
+        },
+        {
+          "status": 400,
+          "when": "a field has the wrong type",
+          "answer": {
+            "error": "patch.t must be a finite number"
+          }
+        },
+        {
+          "status": 503,
+          "when": "another change is being saved",
+          "answer": {
+            "error": "Busy: another change is being saved. Try again in a moment."
           }
         }
       ]
@@ -1243,6 +1417,27 @@
           "when": "the request is submitted, taken or done, so the window keeps it as it is",
           "answer": {
             "error": "Request d1 is taken by the agent. Wait for its reply, or give it back first."
+          }
+        },
+        {
+          "status": 409,
+          "when": "the request is submitted",
+          "answer": {
+            "error": "Request d1 is submitted. Withdraw it first."
+          }
+        },
+        {
+          "status": 409,
+          "when": "the request is done",
+          "answer": {
+            "error": "Request d1 is done. Undo the agent's step in the window to reopen it."
+          }
+        },
+        {
+          "status": 503,
+          "when": "another change is being saved",
+          "answer": {
+            "error": "Busy: another change is being saved. Try again in a moment."
           }
         }
       ]

@@ -28,9 +28,11 @@ export type Draft = {
   where: Note["where"]; // lens at the drop
   point: Note["point"]; // clicked point; null until picked
   active: Note["active"]; // what was active at the drop
+  key?: string; // the client's own key for this drop: the same key again is the same draft
 };
 
 export type NewDraft = Omit<Draft, "id" | "made" | "status" | "stage" | "takenBy" | "takenAt" | "reply">;
+const MAX_DRAFT_KEY_LEN = 100;
 
 export type DraftPatch = Partial<
   Pick<Draft, "item" | "cue" | "text" | "t" | "frame" | "anchor" | "where" | "point" | "active">
@@ -114,7 +116,11 @@ export const checkNewDraft = (raw: unknown): NewDraft => {
   if (typeof raw.text !== "string" || raw.text.length > MAX_DRAFT_TEXT_LEN) {
     throw new Error(`draft.text must be a string of at most ${MAX_DRAFT_TEXT_LEN} characters`);
   }
+  if (raw.key !== undefined && (typeof raw.key !== "string" || raw.key.length === 0 || raw.key.length > MAX_DRAFT_KEY_LEN)) {
+    throw new Error(`draft.key must be a string of 1 to ${MAX_DRAFT_KEY_LEN} characters`);
+  }
   return {
+    ...(raw.key !== undefined ? { key: raw.key } : {}),
     item: checkItem(raw.item),
     cue: checkCue(raw.cue),
     text: raw.text,
@@ -178,6 +184,10 @@ export const loadDrafts = (projectDir: string): Draft[] => draftsStore.load(proj
 
 export const addDraft = (projectDir: string, d: NewDraft): Draft =>
   draftsStore.mutate(projectDir, (doc) => {
+    if (d.key !== undefined) {
+      const same = doc.items.find((x) => x.key === d.key);
+      if (same) return { save: false, value: same };
+    }
     const id = doc.nextId;
     const copy = structuredClone(d);
     const draft: Draft = {

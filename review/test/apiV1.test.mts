@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { request as httpRequest } from "node:http";
 import { test, type TestContext } from "node:test";
@@ -295,10 +295,11 @@ async function expectRoute(w: Running, route: string, method: string, path: stri
   const entry = (contract as Contract).routes[route];
   assert.ok(entry, `v1.json has ${route}`);
   if (status >= 400) {
-    const sample = entry.errors.find((e) => e.status === status);
-    assert.ok(sample, `${route} has a ${status} sample`);
-    assert.deepEqual(checkShape(sample.answer, got.body), [], `${route} ${status}`);
-    assert.match(got.body.error, /^[^\r\n]+$/, "one line");
+    const samples = entry.errors.filter((e) => e.status === status);
+    assert.ok(samples.length > 0, route + " has a " + status + " sample");
+    assert.ok(!got.body.error.includes(String.fromCharCode(10)), "one line");
+    assert.deepEqual(samples.filter((e) => checkShape(e.answer, got.body).length === 0).length > 0, true, route + " " + status + " shape");
+    assert.ok(samples.some((e) => (e.answer as { error: string }).error === got.body.error), route + " " + status + ": v1.json shows the text the route sends: " + got.body.error);
     exercised.add(`${route} ${status}`);
   } else {
     const all = [(contract.routes[route] as any).answer, ...(entry.also ?? []).map((a) => a.answer)];
@@ -364,7 +365,7 @@ test("take, edit as the agent, close: one agent step; undo restores the file and
   assert.equal(agent.length, 1, JSON.stringify(steps.map((s) => s.who)));
   assert.equal(agent[0].requestId, "d1");
   assert.ok(agent[0].files.some((f) => f.rel === blocking));
-  assert.ok(agent[0].files.some((f) => f.rel === "review/drafts.json"));
+  assert.ok(!agent[0].files.some((f) => f.rel === "review/drafts.json"), "the user's drafts are never in the agent's step");
 
   const undone = await call(w.url + "/api/v1/undo", "POST", { step: steps[0].id });
   assert.equal(undone.status, 200, JSON.stringify(undone.body));
@@ -423,13 +424,14 @@ test("withdraw works from submitted only; give-back and withdraw repeated change
   await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", { ids: ["d1", "d2"] }, 200);
   await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "a" }, 200);
   await expectRoute(w, "POST /api/v1/requests/:id/withdraw", "POST", R + "/d1/withdraw", {}, 409);
-  await expectRoute(w, "POST /api/v1/requests/:id/give-back", "POST", R + "/d3/give-back", {}, 409);
   const g1 = await expectRoute(w, "POST /api/v1/requests/:id/give-back", "POST", R + "/d1/give-back", {}, 200);
   assert.equal(g1.request.stage, "submitted");
   const g2 = await expectRoute(w, "POST /api/v1/requests/:id/give-back", "POST", R + "/d1/give-back", {}, 200);
   assert.deepEqual(g2.request, g1.request);
   const all = (await expectRoute(w, "GET /api/v1/requests?stage=submitted", "GET", R + "?stage=submitted", undefined, 200)).requests;
   assert.deepEqual(all.map((r: any) => [r.id, r.stage]), [["d1", "submitted"], ["d2", "submitted"]]);
+  await expectRoute(w, "POST /api/v1/requests/:id/withdraw", "POST", R + "/d1/withdraw", {}, 200);
+  await expectRoute(w, "POST /api/v1/requests/:id/give-back", "POST", R + "/d1/give-back", {}, 409);
 });
 
 test("PATCH and DELETE act on drafts at stage draft only; DELETE twice is fine; bodies are checked", T, async (t) => {
@@ -491,12 +493,6 @@ test("the request routes' errors: bad ids, unknown ids, wrong caller, wrong repl
   await expectRoute(w, "POST /api/v1/requests/:id/withdraw", "POST", R + "/d1/withdraw", {}, 409);
   assert.equal((await call(w.url + R + "/take", "GET")).status, 405);
   assert.equal((await call(w.url + R, "POST", {})).status, 405);
-  // every new error sample in v1.json was matched by a real answer
-  const listed = Object.entries(contract.routes)
-    .filter(([key]) => /requests|drafts/.test(key))
-    .flatMap(([key, r]) => r.errors.map((e) => `${key} ${e.status}`));
-  assert.ok(listed.length >= 20);
-  assert.deepEqual(listed.filter((k) => !exercised.has(k)), [], "every documented error was seen");
 });
 
 test("a request route answers a body that is not JSON with a 400 line", T, async (t) => {
@@ -504,4 +500,92 @@ test("a request route answers a body that is not JSON with a 400 line", T, async
   const res = await fetch(w.url + R + "/take", { method: "POST", headers: { "content-type": "application/json" }, body: "{nope" });
   assert.equal(res.status, 400);
   assert.match(((await res.json()) as any).error, /JSON/);
+});
+
+test("a draft and a note made after take survive undoing the agent's step", T, async (t) => {
+  const w = await start(t);
+  await create(w);
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
+  await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "a" }, 200);
+  const second = await create(w, { text: "made while the agent works" });
+  assert.equal(second.request.id, "d2");
+  const note = await call(w.url + "/api/notes", "POST", { note: {
+    t: 1, frame: 30, text: "a note made while the agent works", point: null, background: null,
+    where: { u: 0, v: 0, y: 1, place: 0, world: [0, 1, 0] },
+    looking: { yawDeg: 0, pitchDeg: 0, target: null },
+    active: { walk: null, effects: [], graphics: [], speed: 0 },
+  } });
+  assert.equal(note.status, 201);
+  const path = join(w.dir, blocking);
+  const original = readFileSync(path, "utf8");
+  writeFileSync(path, original + "\n// agent\n");
+  await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d1/close", { caller: "a", reply: "Done." }, 200);
+  const agent = (await call(w.url + "/api/v1/history", "GET")).body.steps.find((s: any) => s.who === "agent");
+  assert.deepEqual(agent.files.map((f: any) => f.rel), [blocking]);
+  assert.equal((await call(w.url + "/api/v1/undo", "POST", { step: agent.id })).status, 200);
+  assert.equal(readFileSync(path, "utf8"), original);
+  const open = (await call(w.url + R, "GET")).body.requests as { id: string; stage: string }[];
+  assert.deepEqual(open.map((r) => [r.id, r.stage]), [["d1", "draft"], ["d2", "draft"], ["n" + note.body.id, "draft"]], "d1 reopened; d2 and the note kept");
+});
+
+test("POST /drafts with the same key twice is one draft; PATCH bodies match the sample; a user film edit before take is not swept into the agent step", T, async (t) => {
+  const w = await start(t);
+  shape("POST /api/v1/drafts", "request", aDraft({ key: "drop-7" }));
+  const one = await create(w, { key: "drop-7" });
+  const two = await create(w, { key: "drop-7" });
+  assert.deepEqual(two.request, one.request, "a repeat returns the draft that exists");
+  assert.equal((await call(w.url + R, "GET")).body.requests.length, 1);
+  await expectRoute(w, "POST /api/v1/drafts", "POST", "/api/v1/drafts", { ...aDraft(), key: "" }, 400);
+  const { key: _k, ...fields } = aDraft({ text: "all nine", t: 5, frame: 150 }) as Record<string, unknown>;
+  shape("PATCH /api/v1/drafts/:id", "request", fields);
+  for (const part of [{ cue: { kind: "snow" } }, { item: null }, { point: null }, { anchor: null }, {}, fields]) {
+    shape("PATCH /api/v1/drafts/:id", "request", part);
+    assert.equal((await call(w.url + "/api/v1/drafts/d1", "PATCH", part)).status, 200, JSON.stringify(part));
+  }
+  // an unreported film edit made by the user before the take stays out of the agent's step
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
+  const path = join(w.dir, blocking);
+  const original = readFileSync(path, "utf8");
+  const mine = original + "\n// my own edit\n";
+  writeFileSync(path, mine);
+  await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "a" }, 200);
+  writeFileSync(path, mine + "// agent\n");
+  await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d1/close", { caller: "a", reply: "Done." }, 200);
+  const steps = (await call(w.url + "/api/v1/history", "GET")).body.steps as { id: number; who: string }[];
+  assert.equal((await call(w.url + "/api/v1/undo", "POST", { step: steps.find((s) => s.who === "agent")!.id })).status, 200);
+  assert.equal(readFileSync(path, "utf8"), mine, "undo leaves the user's edit");
+});
+
+test("a busy store is a 503 line on every route that writes it, and it never mentions a lock file", T, async (t) => {
+  const w = await start(t);
+  await create(w);
+  const lock = join(w.dir, "review", "drafts.lock");
+  const hold = () => writeFileSync(lock, String(process.pid)); // a live holder, fresh mtime
+  t.after(() => rmSync(lock, { force: true }));
+  const cases: [string, string, string, unknown][] = [
+    ["POST /api/v1/requests/submit", "POST", R + "/submit", {}],
+    ["POST /api/v1/requests/:id/withdraw", "POST", R + "/d1/withdraw", {}],
+    ["POST /api/v1/requests/take", "POST", R + "/take", { caller: "a" }],
+    ["POST /api/v1/requests/:id/give-back", "POST", R + "/d1/give-back", {}],
+    ["POST /api/v1/requests/:id/close", "POST", R + "/d1/close", { caller: "a", reply: "x" }],
+    ["POST /api/v1/drafts", "POST", "/api/v1/drafts", aDraft()],
+    ["PATCH /api/v1/drafts/:id", "PATCH", "/api/v1/drafts/d1", { text: "x" }],
+    ["DELETE /api/v1/drafts/:id", "DELETE", "/api/v1/drafts/d1", undefined],
+  ];
+  for (const [route, method, path, body] of cases) {
+    hold();
+    const got = await expectRoute(w, route, method, path, body, 503);
+    assert.ok(!/lock/i.test(got.error));
+  }
+  rmSync(lock, { force: true });
+  assert.equal((await call(w.url + R + "/d1", "GET")).body.request.stage, "draft", "nothing moved");
+});
+
+test("every error documented for the request routes in v1.json was seen on a real answer", T, () => {
+  // every new error sample in v1.json was matched by a real answer
+  const listed = Object.entries(contract.routes)
+    .filter(([key]) => /requests|drafts/.test(key))
+    .flatMap(([key, r]) => r.errors.map((e) => `${key} ${e.status}`));
+  assert.ok(listed.length >= 20);
+  assert.deepEqual(listed.filter((k) => !exercised.has(k)), [], "every documented error was seen");
 });
