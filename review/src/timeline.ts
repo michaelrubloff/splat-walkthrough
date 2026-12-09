@@ -1,4 +1,15 @@
-import type { Mark, Segment, TimelineRow } from "./film-types.ts";
+import type { Mark, Segment, StopTie, TimelineRow } from "./film-types.ts";
+import type { EntryRef } from "./filmEdit-types.ts";
+
+/** What a block edits and how its start is tied; optional on every input record. */
+export type Edits = { ref?: EntryRef; anchor?: StopTie | null; endAnchor?: StopTie | null; endAt?: number };
+
+const edits = (e: Edits): Pick<Segment, "ref" | "anchor" | "endAnchor" | "endAt"> => ({
+  ...(e.ref !== undefined ? { ref: e.ref } : {}),
+  ...(e.anchor !== undefined ? { anchor: e.anchor } : {}),
+  ...(e.endAnchor !== undefined ? { endAnchor: e.endAnchor } : {}),
+  ...(e.endAt !== undefined ? { endAt: e.endAt } : {}),
+});
 
 export type TimelineInput = {
   fps: number;
@@ -6,11 +17,20 @@ export type TimelineInput = {
   durationS: number;
   move: "walk" | "glide";
   stops: { wp: number; arr: number; dep: number }[];
-  looks: { t: number; dur: number; target: string }[];
-  leans: { t0: number; t1: number; label: string }[];
-  effects: { kind: string; place: string; from: number; to: number }[];
-  portals: { ignite: number; openS: number; close: number; closeS: number; cross: number | null }[];
-  graphics: { name: string; kind: string; t0: number }[];
+  looks: ({ t: number; dur: number; target: string } & Edits)[];
+  leans: ({ t0: number; t1: number; label: string } & Edits)[];
+  effects: ({ kind: string; place: string; from: number; to: number; fxIndex?: number } & Edits)[];
+  portals: {
+    ignite: number;
+    openS: number;
+    close: number;
+    closeS: number;
+    cross: number | null;
+    ref?: EntryRef;
+    igniteAnchor?: StopTie | null;
+    closeAnchor?: StopTie | null;
+  }[];
+  graphics: { name: string; kind: string; t0: number; until?: number; wake?: boolean; ref?: EntryRef }[];
   speed: number[]; // per frame, m/s
   steps: { t: number }[];
   voice: { t0: number; t1: number; text: string }[];
@@ -52,7 +72,7 @@ export const rowsFromFilm = (i: TimelineInput): TimelineRow[] => {
       id: "looks",
       label: "Looks",
       kind: "segments",
-      segments: i.looks.map((l) => ({ t0: l.t, t1: l.t + l.dur, label: l.target })),
+      segments: i.looks.map((l) => ({ t0: l.t, t1: l.t + l.dur, label: l.target, ...edits(l) })),
     });
   }
 
@@ -61,7 +81,7 @@ export const rowsFromFilm = (i: TimelineInput): TimelineRow[] => {
       id: "leans",
       label: "Leans",
       kind: "segments",
-      segments: i.leans.map((l) => ({ t0: l.t0, t1: l.t1, label: l.label })),
+      segments: i.leans.map((l) => ({ t0: l.t0, t1: l.t1, label: l.label, ...edits(l) })),
     });
   }
 
@@ -71,7 +91,8 @@ export const rowsFromFilm = (i: TimelineInput): TimelineRow[] => {
       const t0 = Math.max(0, e.from);
       const t1 = Math.min(i.durationS, e.to);
       if (t1 <= t0) continue;
-      segments.push(e.place ? { t0, t1, label: e.kind, detail: e.place } : { t0, t1, label: e.kind });
+      const extra = { ...edits(e), ...(e.fxIndex !== undefined ? { fxIndex: e.fxIndex } : {}) };
+      segments.push(e.place ? { t0, t1, label: e.kind, detail: e.place, ...extra } : { t0, t1, label: e.kind, ...extra });
     }
     if (segments.length > 0) {
       rows.push({ id: "effects", label: "Effects", kind: "segments", segments });
@@ -80,18 +101,18 @@ export const rowsFromFilm = (i: TimelineInput): TimelineRow[] => {
 
   if (i.portals.length > 0) {
     const segments: Segment[] = [];
-    const pushClipped = (rawT0: number, rawT1: number, label: string, detail?: string) => {
+    const pushClipped = (rawT0: number, rawT1: number, label: string, extra: Edits, detail?: string) => {
       const t0 = Math.max(0, rawT0);
       const t1 = Math.min(i.durationS, rawT1);
       if (t1 <= t0) return;
-      segments.push(detail !== undefined ? { t0, t1, label, detail } : { t0, t1, label });
+      segments.push(detail !== undefined ? { t0, t1, label, detail, ...edits(extra) } : { t0, t1, label, ...edits(extra) });
     };
     for (const p of i.portals) {
       const openAt = p.ignite + p.openS;
-      pushClipped(p.ignite, openAt, "ring opens");
+      pushClipped(p.ignite, openAt, "ring opens", { ref: p.ref, anchor: p.igniteAnchor });
       const detail = p.cross !== null ? `crossed at ${p.cross.toFixed(2)} s` : undefined;
-      pushClipped(openAt, p.close, "open", detail);
-      pushClipped(p.close, p.close + p.closeS, "shuts");
+      pushClipped(openAt, p.close, "open", p.ref ? { ref: p.ref, endAnchor: p.closeAnchor, endAt: p.close } : {}, detail);
+      pushClipped(p.close, p.close + p.closeS, "shuts", { ref: p.ref, anchor: p.closeAnchor });
     }
     if (segments.length > 0) {
       rows.push({ id: "portals", label: "Portals", kind: "segments", segments });
@@ -103,7 +124,17 @@ export const rowsFromFilm = (i: TimelineInput): TimelineRow[] => {
     for (const g of i.graphics) {
       const t0 = Math.max(0, g.t0);
       if (t0 >= i.durationS) continue;
-      segments.push({ t0, t1: i.durationS, label: g.name, detail: g.kind });
+      const t1 = g.until !== undefined ? Math.min(i.durationS, g.until) : i.durationS;
+      if (t1 <= t0) continue;
+      segments.push({
+        t0,
+        t1,
+        label: g.name,
+        detail: g.kind,
+        ...(g.ref !== undefined ? { ref: g.ref } : {}),
+        ...(g.ref !== undefined && g.until !== undefined ? { endAnchor: null, endAt: g.until } : {}),
+        ...(g.wake ? { wake: true } : {}),
+      });
     }
     if (segments.length > 0) {
       rows.push({ id: "graphics", label: "Graphics", kind: "segments", segments });

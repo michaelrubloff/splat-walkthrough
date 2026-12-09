@@ -89,6 +89,7 @@ const makeFilm = (overrides?: Partial<FilmDoc>): FilmDoc => {
     stale: { focus: null, exposure: null, sound: null },
     sound: null,
     engineKey: "abc",
+    compileKey: "abc",
   };
 
   return { ...base, ...overrides };

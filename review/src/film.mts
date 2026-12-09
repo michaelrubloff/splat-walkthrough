@@ -17,7 +17,7 @@ import type {
   Track,
 } from "../../core/src/track.ts";
 import { hasBackgroundStatement } from "./blockingEdit.mts";
-import type { Background, FilmDoc } from "./film-types.ts";
+import type { Background, FilmDoc, StopTie } from "./film-types.ts";
 import { rowsFromFilm, type TimelineInput } from "./timeline.ts";
 
 type Anchor = ["arr" | "dep", number];
@@ -75,6 +75,9 @@ type BlockingModule = {
   LENS_MODE?: unknown;
   PATH?: WP[];
   LEANS?: Lean[];
+  LOOKS?: { a?: unknown; o?: unknown }[];
+  EFFECTS?: { at?: unknown; back?: unknown }[];
+  PORTAL_KEYS?: { ignite?: unknown; close?: unknown }[];
   BACKGROUND?: Background | null;
 };
 
@@ -91,7 +94,7 @@ type FxStateModule = {
 };
 
 type GfxItemsModule = {
-  GFX?: { items?: { name: string; kind: string; t0: number }[] };
+  GFX?: { items?: { name: string; kind: string; t0: number; until?: number; wake?: unknown; fx?: { back?: unknown }[] }[] };
 };
 
 type GfxResolveModule = {
@@ -123,6 +126,15 @@ const TRACK_CONVENTIONS =
 
 const SOUND_CANDIDATES = ["mix.wav", "audio.wav", "ambience.wav"] as const;
 const RAD_TO_DEG = 180 / Math.PI;
+
+/** A cue time that is keyed to a stop ({ a: ["arr" | "dep", stop], o }), or null for a clock time. */
+const tieOf = (x: unknown): StopTie | null => {
+  const t = x as { a?: unknown; o?: unknown } | null | undefined;
+  if (t && typeof t === "object" && Array.isArray(t.a) && (t.a[0] === "arr" || t.a[0] === "dep") && typeof t.a[1] === "number" && typeof t.o === "number") {
+    return { a: [t.a[0], t.a[1]], o: t.o };
+  }
+  return null;
+};
 
 const readJson = (file: string): unknown => JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
 const fileUrl = (root: string, rel: string): string => pathToFileURL(resolve(root, rel)).href;
@@ -432,23 +444,40 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
 
   const leans =
     typeof motion.anchorTime === "function"
-      ? (blocking.LEANS ?? []).map((l) => {
+      ? (blocking.LEANS ?? []).map((l, k) => {
           const lt0 = motion.anchorTime!(l.a, l.o);
           const lt1 = lt0 + l.inDur + l.hold + l.outDur;
           const parts = ["lean"];
           if (l.fwd) parts.push(`fwd ${l.fwd}`);
           if (l.side) parts.push(`side ${l.side}`);
           if (l.down) parts.push(`down ${l.down}`);
-          return { t0: lt0, t1: lt1, label: parts.join(" ") };
+          return { t0: lt0, t1: lt1, label: parts.join(" "), ref: { list: "LEANS" as const, index: k }, anchor: tieOf(l) };
         })
       : [];
 
-  const effects = (fxState.FX_WINDOWS ?? []).map((w) => ({
-    kind: w.kind,
-    place: w.place,
-    from: w.from,
-    to: w.to,
-  }));
+  // FX_WINDOWS lists EFFECTS first, then the graphics' companion cues in graphic order (core/src/fxState.ts).
+  const blockEffects = blocking.EFFECTS ?? [];
+  // a stored end (`back`): its tie (null = a clock time) and the time it resolves to
+  const endOf = (x: unknown): { endAnchor?: StopTie | null; endAt?: number } => {
+    const tie = tieOf(x);
+    if (tie) {
+      const stop = tl.stops[tie.a[1]];
+      return stop ? { endAnchor: tie, endAt: stop[tie.a[0]] + tie.o } : {};
+    }
+    return typeof x === "number" && Number.isFinite(x) ? { endAnchor: null, endAt: x } : {};
+  };
+  const companions: { gfx: number; fx: number }[] = [];
+  (gfxItems.GFX?.items ?? []).forEach((it, gi) => (it.fx ?? []).forEach((_, fi) => companions.push({ gfx: gi, fx: fi })));
+  const effects = (fxState.FX_WINDOWS ?? []).map((w, i) => {
+    const base = { kind: w.kind, place: w.place, from: w.from, to: w.to };
+    if (i < blockEffects.length) {
+      return { ...base, ref: { list: "EFFECTS" as const, index: i }, anchor: tieOf(blockEffects[i].at), ...endOf(blockEffects[i].back) };
+    }
+    const c = companions[i - blockEffects.length];
+    const owner = c ? gfxItems.GFX?.items?.[c.gfx] : undefined;
+    if (!c || !owner) return base;
+    return { ...base, ref: { list: "GFX" as const, index: c.gfx, name: owner.name }, anchor: null, fxIndex: c.fx, ...endOf(owner.fx?.[c.fx]?.back) };
+  });
 
   const portals: TimelineInput["portals"] = [];
   if (
@@ -466,6 +495,9 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
         close: c.close,
         closeS: c.closeS,
         cross: Number.isFinite(ct) ? ct : null,
+        ref: { list: "PORTAL_KEYS" as const, index: i },
+        igniteAnchor: tieOf(blocking.PORTAL_KEYS?.[i]?.ignite),
+        closeAnchor: tieOf(blocking.PORTAL_KEYS?.[i]?.close),
       });
     }
   }
@@ -481,10 +513,14 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
           pose: (f) => ({ pos: track.frames[f].pos, quat: track.frames[f].quat }),
         })
       : rawGfx;
-  const graphics = (resolvedGfx?.items ?? []).map((it) => ({
+  // resolveGfx drops `wake`, so it is read from the raw items (same order).
+  const graphics = (resolvedGfx?.items ?? []).map((it, gi) => ({
     name: it.name,
     kind: it.kind,
     t0: it.t0,
+    ...(typeof it.until === "number" ? { until: it.until } : {}),
+    ...(rawGfx?.items?.[gi]?.wake ? { wake: true } : {}),
+    ref: { list: "GFX" as const, index: gi, name: it.name },
   }));
 
   const folderSrtPath = resolve(root, "out", `${basename(root)}_vo.srt`);
@@ -508,7 +544,10 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     durationS: tl.durationS,
     move,
     stops: tl.stops,
-    looks: tl.looks.map((l) => ({ t: l.t, dur: l.dur, target: l.target })),
+    looks: tl.looks.map((l, k) => {
+      const key = blocking.LOOKS?.[k];
+      return { t: l.t, dur: l.dur, target: l.target, ...(key ? { ref: { list: "LOOKS" as const, index: k }, anchor: tieOf(key) } : {}) };
+    }),
     leans,
     effects,
     portals,
@@ -563,6 +602,7 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     stale: { focus: staleFocus, exposure: staleExposure, sound: staleSound },
     sound: findSound(root),
     engineKey,
+    compileKey: engineKey,
   };
 };
 

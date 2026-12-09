@@ -77,6 +77,7 @@ const makeProject = (): { dir: string; film: FilmDoc } => {
     stale: { focus: null, exposure: null, sound: null },
     sound: null,
     engineKey: "test-engine-key",
+    compileKey: "test-engine-key",
   };
   return { dir, film };
 };

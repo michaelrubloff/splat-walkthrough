@@ -468,3 +468,54 @@ test("renameWithRetry retries transient EPERM and EBUSY errors and stops on othe
   );
   assert.equal(nonRetryCalls, 1);
 });
+
+test("director fixture: every block names the entry an edit of it changes", { timeout: 60_000 }, async () => {
+  const { buildFilm } = await import("../src/film.mts");
+  const { DIRECTOR_ENGINE_KEY, directorFixture } = await import("./helpers.mts");
+  const dir = await directorFixture();
+  try {
+    const film = await buildFilm(dir);
+    assert.equal(film.engineKey, DIRECTOR_ENGINE_KEY);
+    assert.equal(film.compileKey, film.engineKey);
+    const segs = (id: string) => {
+      const r = film.timeline.rows.find((x) => x.id === id);
+      assert.ok(r && r.kind === "segments", `row ${id}`);
+      return r.segments;
+    };
+    const fx = segs("effects");
+    assert.deepEqual(fx[0].ref, { list: "EFFECTS", index: 0 });
+    assert.equal(fx[0].anchor, null);
+    assert.deepEqual(fx[1].ref, { list: "EFFECTS", index: 1 });
+    assert.deepEqual(fx[1].anchor, { a: ["dep", 0], o: 0.5 });
+    assert.deepEqual(fx[2].ref, { list: "EFFECTS", index: 2 });
+    assert.deepEqual(fx[3].ref, { list: "GFX", index: 0, name: "Hanging sign" }, "the companion ripple belongs to the sign");
+    assert.equal(fx[3].fxIndex, 0);
+    assert.deepEqual([fx[0].endAnchor, fx[0].endAt], [null, 7], "the dissolve's back is a clock time");
+    assert.equal(fx[1].endAt, undefined, "a ripple has no back");
+    const gfxSegs = segs("graphics");
+    assert.deepEqual([gfxSegs[1].endAnchor, gfxSegs[1].endAt], [null, 6]);
+    assert.deepEqual(segs("portals")[1].endAt, segs("portals")[2].t0, "open ends where shuts starts (close)");
+    assert.deepEqual(segs("portals")[1].endAnchor, { a: ["dep", 1], o: 4 });
+    assert.deepEqual(segs("looks").map((s) => s.ref), [{ list: "LOOKS", index: 0 }, { list: "LOOKS", index: 1 }]);
+    assert.deepEqual(segs("looks")[1].anchor, { a: ["dep", 0], o: 0.3 });
+    assert.deepEqual(segs("leans")[0].ref, { list: "LEANS", index: 0 });
+    assert.deepEqual(segs("leans")[0].anchor, { a: ["arr", 2], o: 0.1 });
+    const portals = segs("portals");
+    assert.equal(portals.length, 3);
+    for (const s of portals) assert.deepEqual(s.ref, { list: "PORTAL_KEYS", index: 0 });
+    assert.deepEqual(portals[0].anchor, { a: ["dep", 0], o: 1 });
+    assert.deepEqual(portals[2].anchor, { a: ["dep", 1], o: 4 });
+    const g = segs("graphics");
+    assert.deepEqual(g.map((s) => s.ref), [
+      { list: "GFX", index: 0, name: "Hanging sign" },
+      { list: "GFX", index: 1, name: "Pedestal label" },
+      { list: "GFX", index: 2, name: "Panel label" },
+    ]);
+    assert.equal(g[1].t1, 6, "an until graphic ends at until");
+    assert.equal(g[0].t1, film.timeline.durationS);
+    assert.deepEqual(g.map((s) => s.wake === true), [false, false, true], "wake read from the raw items");
+    for (const id of ["walk", "voice"]) for (const s of film.timeline.rows.find((x) => x.id === id)?.kind === "segments" ? segs(id) : []) assert.equal(s.ref, undefined);
+  } finally {
+    removeTempProject(dir);
+  }
+});
