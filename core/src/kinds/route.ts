@@ -34,6 +34,7 @@ import {
 import { roomToWorld } from "../room.ts";
 import {
   clamp01,
+  ROUTE_MARKING_LIFT,
   routeChevronPositions,
   routeDefaults,
   routeDotPositions,
@@ -199,7 +200,7 @@ const makeRibbon = (x: Ctx, it: RouteItem): Built => {
   const across: number[] = [];
   const sections: number[] = []; // s of each section, in order
   const section = (s: number, half: number, isArrow: boolean) => {
-    const p = world(...routeUV(it, s), routeGround(it, s) + R.lift);
+    const p = world(...routeUV(it, s), routeGround(it, s) + (x.fitted ? ROUTE_MARKING_LIFT : R.lift));
     for (const k of [-1, 1]) {
       pos.push(...p);
       offs.push(side.x * half * k, 0, side.z * half * k);
@@ -309,7 +310,7 @@ const makeChevronLane = (x: Ctx, it: RouteItem): Built => {
   const pristine = treatments.includes("pristine");
   const rand = rng(x.seed + 101);
 
-  const w = Math.max(0.45, R.width * 0.92);
+  const w = R.chevronWidth;
   const sweep = w * 0.34;
   const band = w * 0.22;
 
@@ -468,7 +469,7 @@ const makeLightPath = (x: Ctx, it: RouteItem): Built => {
   const rand = rng(x.seed + 211);
   const count = positions.length;
 
-  const outerR = Math.min(0.155, Math.max(0.088, R.width * 0.098));
+  const outerR = R.lightRadius;
   const innerR = outerR * 0.65;
   const housingProto = buildLightHousingProto(outerR, innerR);
   const lensProto = buildLightLensProto(innerR);
@@ -625,7 +626,7 @@ const makeLightPath = (x: Ctx, it: RouteItem): Built => {
 
 const makePaintedLane = (x: Ctx, it: RouteItem): Built => {
   const R = routeDefaults(it);
-  const laneW = Math.max(0.25, R.lane);
+  const laneW = R.lane;
   const span = Math.max(0.01, R.len - R.s0);
   const step = 0.1;
   const { along, side } = routeAxes(it);
@@ -642,7 +643,7 @@ const makePaintedLane = (x: Ctx, it: RouteItem): Built => {
   const pushSection = (s: number) => {
     const frame = sampleFrame(it, s, R.len, along, side);
     const half = laneW * 0.5;
-    const p = [frame.pos.x, frame.pos.y + 0.022, frame.pos.z];
+    const p = [frame.pos.x, frame.pos.y + ROUTE_MARKING_LIFT, frame.pos.z];
     for (const k of [-1, 1]) {
       pos.push(p[0] + side.x * half * k, p[1], p[2] + side.z * half * k);
       norm.push(frame.up.x, frame.up.y, frame.up.z);

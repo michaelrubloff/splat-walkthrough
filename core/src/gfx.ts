@@ -30,6 +30,8 @@ import {
   type GfxConfig,
   type GfxItem,
   type LabelItem,
+  type PaintItem,
+  type RouteItem,
   type SignItem,
   type TitleItem,
   type UV,
@@ -668,7 +670,9 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
     for (const [i, it] of cfg.items.entries()) built.push({ it, b: buildItem(it, i) });
     for (const { b } of built) if (b.lights) pieceLights.push(...b.lights.map(l => ({ ...l, power: (t: number) => (on ? l.power(t) : 0) })));
     if (e.fit) {
-      seat = createPaintSeat(cfg.items.filter(it => it.kind === "paint"), e.film?.places);
+      const ground = cfg.items.filter((it): it is PaintItem | RouteItem =>
+        it.kind === "paint" || (it.kind === "route" && itemNeedsFit(cfg, it)));
+      seat = createPaintSeat(ground, e.film?.places);
       setPieceLights(e, pieceLights, 0);
       e.fitKeyLight = cfg.place?.measured?.keyLight;
     }

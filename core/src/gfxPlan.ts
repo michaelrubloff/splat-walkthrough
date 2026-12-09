@@ -215,6 +215,7 @@ export type RouteState = {
   reveal?: number;
 };
 
+export const ROUTE_MARKING_LIFT = 0.002; // Thin fitted markings above the measured floor, in meters.
 export const routeDefaults = (it: RouteItem) => {
   const len = Math.hypot(it.to.u - it.from.u, it.to.v - it.from.v);
   const arrowLen = Math.min(it.arrowLen ?? 3.3, len / 2);
@@ -229,7 +230,9 @@ export const routeDefaults = (it: RouteItem) => {
     draw: it.draw ?? 2.1,
     flow: it.flow ?? 1.6,
     dot: it.dot ?? 0.9,
-    lane: it.lane ?? width,
+    lane: Math.max(0.25, it.lane ?? width),
+    chevronWidth: Math.max(0.45, width * 0.92),
+    lightRadius: Math.min(0.155, Math.max(0.088, width * 0.098)),
     lift: 0.025,
     chevronEvery: 1.6,
   };
@@ -351,7 +354,8 @@ export const titleSize = (it: TitleItem) => {
 };
 
 /** Project a room point into the measurement grid once for all sampled channels. */
-export function paintGridSampler(g: PaintGround, u: number, v: number) {
+type Grid = Pick<PaintGround, "origin" | "along" | "across" | "step" | "ns" | "nd">;
+export function paintGridSampler(g: Grid, u: number, v: number) {
   const du = u - g.origin[0], dv = v - g.origin[1];
   const coord = (axis: readonly number[], n: number) =>
     Math.max(0, Math.min(n - 1, (du * axis[0] + dv * axis[1]) / g.step));
