@@ -146,7 +146,7 @@ function parse(sources: FilmSources, name: FilmFile): TS.SourceFile {
   }
   const file = name === scene ? ts.parseJsonText(name, source) : ts.createSourceFile(name, source, ts.ScriptTarget.Latest, true);
   // The compiler records syntax diagnostics on the parsed tree without building a program.
-  if ((file as TS.SourceFile & { parseDiagnostics: TS.Diagnostic[] }).parseDiagnostics.length) {
+  if ((file as TS.SourceFile & { parseDiagnostics?: readonly TS.Diagnostic[] }).parseDiagnostics?.length) {
     refuse(`${name} contains invalid syntax.`);
   }
   return file;
@@ -295,12 +295,38 @@ function insertField(file: TS.SourceFile, obj: TS.ObjectLiteralExpression, key: 
   return [replace(at, at, prefix + field + (comma !== undefined ? "," : ""))];
 }
 
+function checkedJsonValue(value: unknown, ancestors = new Set<object>()): JsonValue {
+  if (value === null || typeof value === "boolean" || typeof value === "string") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  const invalid = "Choose a value that JSON can represent.";
+  if (typeof value !== "object" || ancestors.has(value)) refuse(invalid);
+
+  // Serialize a checked copy so getters and toJSON hooks cannot substitute a different value.
+  ancestors.add(value);
+  let copy: JsonValue;
+  if (Array.isArray(value)) {
+    if (Reflect.ownKeys(value).length !== value.length + 1) refuse(invalid);
+    copy = Array.from({ length: value.length }, (_, i) => {
+      if (!Object.hasOwn(value, i)) refuse(invalid);
+      return checkedJsonValue(value[i], ancestors);
+    });
+  } else {
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) refuse(invalid);
+    const keys = Object.keys(value);
+    if (keys.length !== Reflect.ownKeys(value).length) refuse(invalid);
+    copy = Object.fromEntries(keys.map(key => [key, checkedJsonValue(Reflect.get(value, key), ancestors)]));
+  }
+  ancestors.delete(value);
+  return copy;
+}
+
 function editValue(file: TS.SourceFile, root: TS.Expression, path: (string | number)[], op: Exclude<EditOp, { op: "delete" }>, subject: string) {
   let node = unwrap(root);
   let prop: TS.PropertyAssignment | undefined;
   let parent: TS.ObjectLiteralExpression | undefined;
   const heading = [subject, ...path.slice(-1)].join(" ");
-  const next = op.op === "set" ? JSON.stringify(op.value) : "unset";
+  const next = op.op === "set" ? JSON.stringify(checkedJsonValue(op.value)) : "unset";
   for (const [index, segment] of path.entries()) {
     prop = undefined;
     parent = undefined;
@@ -335,7 +361,7 @@ function checkUses(file: TS.SourceFile, names: string[], allowed: TS.Node[]) {
   visit(file);
 }
 
-export function applyToSources(sources: FilmSources, op: EditOp): { sources: FilmSources; label: string } {
+function editSources(sources: FilmSources, op: EditOp): { sources: FilmSources; label: string } {
   const ref = op.ref;
   if (ref.list === "SCENE") {
     const file = parse(sources, scene);
@@ -386,6 +412,14 @@ export function applyToSources(sources: FilmSources, op: EditOp): { sources: Fil
   }
   next[ref.list === "GFX" ? gfx : blocking] = splice(listFile, removals);
   return { sources: next, label: `delete ${subject}` };
+}
+
+export function applyToSources(sources: FilmSources, op: EditOp): { sources: FilmSources; label: string } {
+  const result = editSources(sources, op);
+  for (const file of filmFiles) {
+    if (result.sources[file] !== sources[file]) parse(result.sources, file);
+  }
+  return result;
 }
 
 export function applyEdit(projectDir: string, op: EditOp, base: Partial<Record<FilmFile, string>>): {

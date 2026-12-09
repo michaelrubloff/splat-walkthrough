@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { buildFilm } from "../src/film.mts";
 import { applyEdit, applyToSources, EditConflictError, EditRefusedError, editProjectFile, filesFor, fileVersion } from "../src/filmEdit.mts";
-import type { EntryRef, FilmSources } from "../src/filmEdit-types.ts";
+import type { EntryRef, FilmSources, JsonValue } from "../src/filmEdit-types.ts";
 import { directorFixture, removeTempProject } from "./helpers.mts";
 
 const blocking = "src/blocking.ts";
@@ -93,6 +93,27 @@ test("nonliteral or ambiguous edits refuse with the agent handoff", () => {
     assert.throws(() => applyToSources({ [blocking]: `export const EFFECTS = [${expr}];` },
       { op: "set", ref: effect, path: ["speed"], value: 6 }), refused, expr);
   }
+});
+
+test("set refuses non-JSON values at any depth and preserves the file", t => {
+  const dir = project(t, { [blocking]: cueText });
+  const base = { [blocking]: fileVersion(dir, blocking) };
+  const cyclic: unknown[] = [];
+  cyclic.push(cyclic);
+  const values = [undefined, NaN, Infinity, -Infinity, { speed: undefined }, [undefined],
+    { nested: [NaN] }, () => 4, Symbol("speed"), 4n, cyclic];
+  for (const value of values) {
+    assert.throws(() => applyEdit(dir, {
+      op: "set", ref: effect, path: ["speed"], value: value as JsonValue,
+    }, base), (err: unknown) => refused(err) && err instanceof Error && !/[\r\n]/.test(err.message));
+    assert.deepEqual(fs.readFileSync(join(dir, blocking)), Buffer.from(cueText));
+  }
+});
+
+test("set refuses when the replacement and surrounding TypeScript no longer parse", () => {
+  // A string can touch the 'as' keyword. A number in the same span would produce '4as'.
+  const sources = { [blocking]: "export const EFFECTS = [{ speed: 'fast'as const }];" };
+  assert.throws(() => applyToSources(sources, { op: "set", ref: effect, path: ["speed"], value: 4 }), refused);
 });
 
 test("named graphics resolve by the item name and inline items use only gfxItems.ts", () => {
