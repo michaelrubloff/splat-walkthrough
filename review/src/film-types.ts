@@ -34,6 +34,7 @@ export type FilmValues = {
   graphics: (EntryValues & { fx?: never })[]; // one per GFX item
   graphicFx: EntryValues[][]; // per GFX item, its companion effects
   looks: EntryValues[]; // one per LOOKS entry
+  leans: EntryValues[]; // one per LEANS entry
   portals: EntryValues[]; // one per PORTAL_KEYS entry
   theme: string | null; // src/scene.json theme
 };

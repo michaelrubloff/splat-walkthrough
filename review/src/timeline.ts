@@ -17,7 +17,7 @@ export type TimelineInput = {
   durationS: number;
   move: "walk" | "glide";
   stops: { wp: number; arr: number; dep: number }[];
-  looks: ({ t: number; dur: number; target: string } & Edits)[];
+  looks: ({ t: number; dur: number; target: string; detail?: string } & Edits)[];
   leans: ({ t0: number; t1: number; label: string } & Edits)[];
   effects: ({ kind: string; place: string; from: number; to: number; fxIndex?: number; draftId?: number } & Edits)[];
   portals: {
@@ -72,7 +72,7 @@ export const rowsFromFilm = (i: TimelineInput): TimelineRow[] => {
       id: "looks",
       label: "Looks",
       kind: "segments",
-      segments: i.looks.map((l) => ({ t0: l.t, t1: l.t + l.dur, label: l.target, ...edits(l) })),
+      segments: i.looks.map((l) => ({ t0: l.t, t1: l.t + l.dur, label: l.target, ...(l.detail ? { detail: l.detail } : {}), ...edits(l) })),
     });
   }
 

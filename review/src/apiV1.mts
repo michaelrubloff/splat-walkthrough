@@ -6,6 +6,7 @@ import { NO_PAGE, type AgentLink, type StillResult } from "./agentLink.mts";
 import { runDraftCheck, type ChangeEvent } from "./watch.mts";
 import { addDraft, checkDraftPatch, checkNewDraft, loadDrafts, mutateDrafts, updateDraft } from "./drafts.mts";
 import { HistoryConflictError, outsideLabel, type History } from "./history.mts";
+import { runPortalCheck, touchesPortals, type PortalCheckStore } from "./portalCheck.mts";
 import {
   close,
   draftToRequest,
@@ -38,7 +39,22 @@ export type ApiV1Deps = {
   emit: (event: ChangeEvent) => void;
   /** How many pages (event streams) are listening now. */
   pages: () => number;
+  /** The portal check's failing line, when the window holds one (set after a portal edit). */
+  portalCheck?: PortalCheckStore;
 };
+
+/**
+ * Runs the project's portal check and files its first failing line (or none) in the store. Undefined when the project
+ * has no check to run, so the answer carries no `check`; null is a check that found nothing.
+ */
+async function recheckPortals(d: ApiV1Deps): Promise<string | null | undefined> {
+  const store = d.portalCheck;
+  if (!store) return undefined;
+  const got = await runPortalCheck(d.root);
+  if (got === null) return undefined;
+  store.set(got.ok ? null : got.line);
+  return store.held();
+}
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -221,6 +237,7 @@ export async function handleApiV1(
       // First file any change made outside the window (an agent's write the watcher has not reported yet) as its own
       // step, so this edit's step never carries it and undoing the edit leaves it alone.
       d.history().record(filmFiles, "outside", outsideLabel);
+      const list = ops ?? [op!];
       const done = applyEdit(d.root, ops ?? op!, base);
       let step = null;
       let note: string | undefined;
@@ -232,7 +249,14 @@ export async function handleApiV1(
         // The edit has landed; only its history step is in doubt, so this is not a failed edit.
         note = `Saved, but the history step was merged with an outside change (${d.oneLineError(err)})`;
       }
-      d.sendJson(res, 200, note ? { versions: done.versions, step, note } : { versions: done.versions, step });
+      // A portal edit runs the project's portal check; the edit stays whatever it says. While a failure is held, any edit re-runs it.
+      const check = d.portalCheck && (touchesPortals(list) || d.portalCheck.held() !== null) ? await recheckPortals(d) : undefined;
+      d.sendJson(res, 200, {
+        versions: done.versions,
+        step,
+        ...(note ? { note } : {}),
+        ...(check !== undefined ? { check } : {}),
+      });
     } catch (err) {
       if (err instanceof EditConflictError || err instanceof EditRefusedError || err instanceof HistoryConflictError) {
         d.sendJson(res, err.status, { error: d.oneLineError(err) });
@@ -269,9 +293,13 @@ export async function handleApiV1(
         const gone = top?.who === "agent" && top.requestId !== null &&
           !listRequests(d.root, { status: "all" }).some((r) => r.id === top.requestId);
         const step = history.undo();
-        d.sendJson(res, 200, gone
-          ? { step, note: `Request ${top.requestId} was deleted, so there was nothing to reopen; its film changes were undone.` }
-          : { step });
+        // Undo may be what fixes (or breaks) the portals: look again while a failure is held.
+        const check = d.portalCheck && d.portalCheck.held() !== null ? await recheckPortals(d) : undefined;
+        d.sendJson(res, 200, {
+          step,
+          ...(gone ? { note: `Request ${top.requestId} was deleted, so there was nothing to reopen; its film changes were undone.` } : {}),
+          ...(check !== undefined ? { check } : {}),
+        });
       }
     } catch (err) {
       if (err instanceof HistoryConflictError) d.sendJson(res, err.status, { error: d.oneLineError(err) });

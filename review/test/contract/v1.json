@@ -125,9 +125,13 @@
           }
         },
         "$optional": [
-          "note"
+          "note",
+          "check"
         ],
-        "note": "Saved, but the history step was merged with an outside change (reason)"
+        "note": "Saved, but the history step was merged with an outside change (reason)",
+        "check": {
+          "$nullable": "portal 0: the ring is not fully open at the crossing"
+        }
       },
       "errors": [
         {
@@ -187,9 +191,13 @@
           }
         },
         "$optional": [
-          "note"
+          "note",
+          "check"
         ],
-        "note": "Step 1 is already undone."
+        "note": "Step 1 is already undone.",
+        "check": {
+          "$nullable": "portal 0: the ring is not fully open at the crossing"
+        }
       },
       "errors": [
         {

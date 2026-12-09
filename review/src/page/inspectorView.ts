@@ -6,7 +6,9 @@ import type { EditOp, EntryRef, JsonValue } from "../filmEdit-types.ts";
 import type { LibraryEntry } from "../library.mts";
 import type { FilmFile } from "../filmEdit-types.ts";
 import type { Request } from "../requests.mts";
+import { retimeOps } from "../retime.ts";
 import { ApiV1Error } from "./apiV1.ts";
+import { stopsFromFilm } from "./dropView.ts";
 
 export type Field = {
   path: (string | number)[];
@@ -17,7 +19,15 @@ export type Field = {
   live: boolean;
   /** The entry the path is in when it is not the block's own (the film theme lives in src/scene.json). */
   ref?: EntryRef;
+  /**
+   * A time on the film's clock rather than a stored number: the edit keeps the block's tie to a stop (only the offset
+   * changes). `start`: the start of `seg`; `leanEnd`: the end of a lean, which is its `hold`.
+   */
+  retime?: { seg: Segment; edge: "start" | "leanEnd" };
 };
+
+/** The turn targets a look may take without the scan being measured again (a new one is the agent's job). */
+export const PATH_TARGETS = ["path", "pathLow"];
 
 export const KNOWN_THEMES: string[] = Object.keys(THEME_WORDS);
 
@@ -39,6 +49,8 @@ const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFin
 const num = (v: unknown): number | undefined => (isNum(v) ? v : undefined);
 const record = (v: unknown): EntryValues | undefined =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as EntryValues) : undefined;
+
+const ms = (x: number): number => Math.round(x * 1000) / 1000;
 
 const prefixed = (prefix: (string | number)[], key: string): (string | number)[] => [...prefix, key];
 
@@ -119,22 +131,44 @@ export const fieldsFor = (seg: Segment, film: FilmDoc, library: LibraryEntry[], 
     case "LOOKS": {
       const v = values.looks[ref.index];
       if (!v) return [];
-      const fields: Field[] = [];
+      const fields: Field[] = [{ path: ["start"], label: "start", kind: "number", value: ms(seg.t0), live: false, retime: { seg, edge: "start" } }];
+      if (isNum(v.dur)) fields.push({ path: ["dur"], label: "dur", kind: "number", value: v.dur, live: false });
       if (typeof v.target === "string") {
-        const options = film.subjects.map((s) => s.name);
+        const options = [...new Set([...film.subjects.map((s) => s.name), ...PATH_TARGETS])];
         if (!options.includes(v.target)) options.push(v.target);
         fields.push({ path: ["target"], label: "target", kind: "pick", value: v.target, options, live: false });
       }
-      if (isNum(v.dur)) fields.push({ path: ["dur"], label: "dur", kind: "number", value: v.dur, live: false });
       return fields;
+    }
+    case "LEANS": {
+      if (!values.leans?.[ref.index]) return [];
+      return [
+        { path: ["start"], label: "start", kind: "number", value: ms(seg.t0), live: false, retime: { seg, edge: "start" } },
+        { path: ["end"], label: "end", kind: "number", value: ms(seg.t1), live: false, retime: { seg, edge: "leanEnd" } },
+      ];
     }
     case "PORTAL_KEYS": {
       const v = values.portals[ref.index];
       if (!v) return [];
-      return ["openS", "closeS"].flatMap((key): Field[] => {
+      const fields: Field[] = [];
+      // ignite and close are the starts of the ring-opens and shuts blocks of this portal
+      const blockOf = (label: string): Segment | undefined => {
+        for (const row of film.timeline.rows) {
+          if (row.id !== "portals" || row.kind !== "segments") continue;
+          const hit = row.segments.find((s) => s.label === label && s.ref?.list === "PORTAL_KEYS" && s.ref.index === ref.index);
+          if (hit) return hit;
+        }
+        return undefined;
+      };
+      for (const [key, label] of [["ignite", "ring opens"], ["close", "shuts"]] as const) {
+        const block = blockOf(label);
+        if (block) fields.push({ path: [key], label: key, kind: "number", value: ms(block.t0), live: false, retime: { seg: block, edge: "start" } });
+      }
+      for (const key of ["openS", "closeS"]) {
         const n = num(v[key]);
-        return n === undefined ? [] : [{ path: [key], label: key, kind: "number", value: n, live: false }];
-      });
+        if (n !== undefined) fields.push({ path: [key], label: key, kind: "number", value: n, live: false });
+      }
+      return fields;
     }
     default:
       return [];
@@ -145,6 +179,18 @@ export const fieldsFor = (seg: Segment, film: FilmDoc, library: LibraryEntry[], 
 export const fieldOps = (seg: Segment, field: Field, value: JsonValue, film: FilmDoc): EditOp[] => {
   const ref = field.ref ?? seg.ref;
   if (!ref) return [];
+  if (field.retime) {
+    if (typeof value !== "number" || !Number.isFinite(value)) return [];
+    const { seg: block, edge } = field.retime;
+    if (edge === "start") return retimeOps(block, stopsFromFilm(film), "start", value);
+    // a lean ends when it has come in, held and gone out: its end moves by changing the hold
+    const lean = ref.list === "LEANS" ? film.values?.leans?.[ref.index] : undefined;
+    const inDur = num(lean?.inDur);
+    const outDur = num(lean?.outDur);
+    if (inDur === undefined || outDur === undefined) return [];
+    const hold = ms(value - block.t0 - inDur - outDur);
+    return hold >= 0 ? [{ op: "set", ref, path: ["hold"], value: hold }] : [];
+  }
   // a Morph Lab setting on a pattern that has no `settings` object yet: write the object itself
   if (ref.list === "EFFECTS" && field.path.length === 2 && field.path[0] === MORPH_LAB_SETTINGS) {
     if (!record(film.values?.effects[ref.index]?.[MORPH_LAB_SETTINGS])) {
@@ -206,37 +252,46 @@ export const deleteOps = (seg: Segment): EditOp[] | null =>
 
 export type Versions = Record<FilmFile, string>;
 export type EditOutcome =
-  | { kind: "done"; versions: Versions; step: number | null; notes: string[] }
-  | { kind: "conflict"; message: string } // a film file changed since the page last saw it: reload and try again
-  | { kind: "refused"; message: string; done: number } // the writer would not make it safely; `done` ops before it were written
+  | { kind: "done"; versions: Versions; step: number | null; notes: string[]; check?: string | null }
+  | { kind: "conflict"; message: string } // a film file changed since the film the page shows was built: reload and try again
+  | { kind: "refused"; message: string } // the writer would not make it safely; nothing was written
   | { kind: "failed"; message: string };
 
 /**
- * Sends `ops` one after another, each against the versions the previous answer gave (the first against the versions
- * the page last saw). Stops at the first op that is refused or conflicts.
+ * The versions an edit computed from the film on screen is based on: the film's own (`sourceVersions`), so a film
+ * older than the disk is a 409 and a reload, never an overwrite; the versions the page holds fill any file the film
+ * does not name (an older server's film names none). Null when neither side knows all three.
+ */
+export const editBase = (film: FilmDoc | null, held: Versions | null): Versions | null => {
+  const merged = { ...(held ?? {}), ...(film?.sourceVersions ?? {}) } as Partial<Versions>;
+  const files: FilmFile[] = ["src/blocking.ts", "src/gfxItems.ts", "src/scene.json"];
+  return files.every((f) => typeof merged[f] === "string") ? (merged as Versions) : null;
+};
+
+/**
+ * Sends `ops` as ONE edit (one history step, written whole or not at all) against `base`. A 409 says the film
+ * changed under the page; a 422 says the writer would not make it, and nothing was written.
  */
 export const runEdits = async (
   ops: EditOp[],
-  versions: Versions,
-  apply: (op: EditOp, base: Versions) => Promise<{ versions: Versions; step: { id: number } | null; note?: string }>,
+  base: Versions,
+  apply: (ops: EditOp[], base: Versions) => Promise<{ versions: Versions; step: { id: number } | null; note?: string; check?: string | null }>,
 ): Promise<EditOutcome> => {
-  let current = versions;
-  let step: number | null = null;
-  const notes: string[] = [];
-  for (const [i, op] of ops.entries()) {
-    try {
-      const res = await apply(op, current);
-      current = res.versions;
-      if (res.step) step = res.step.id;
-      if (res.note) notes.push(res.note);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (err instanceof ApiV1Error && err.status === 409) return { kind: "conflict", message };
-      if (err instanceof ApiV1Error && err.status === 422) return { kind: "refused", message, done: i };
-      return { kind: "failed", message };
-    }
+  try {
+    const res = await apply(ops, base);
+    return {
+      kind: "done",
+      versions: res.versions,
+      step: res.step ? res.step.id : null,
+      notes: res.note ? [res.note] : [],
+      ...(res.check !== undefined ? { check: res.check } : {}),
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (err instanceof ApiV1Error && err.status === 409) return { kind: "conflict", message };
+    if (err instanceof ApiV1Error && err.status === 422) return { kind: "refused", message };
+    return { kind: "failed", message };
   }
-  return { kind: "done", versions: current, step, notes };
 };
 
 export type InspectorOptions = {

@@ -994,3 +994,43 @@ test("every error documented for the request routes in v1.json was seen on a rea
   assert.ok(listed.length >= 20);
   assert.deepEqual(listed.filter((k) => !exercised.has(k)), [], "every documented error was seen");
 });
+
+const portalOp = (path: string[], value: number) => ({ op: "set", ref: { list: "PORTAL_KEYS", index: 0 }, path, value });
+const portalChecks = async (url: string): Promise<(string | undefined)[]> => {
+  const film = (await (await fetch(url + "/api/film")).json()) as { timeline: { rows: { id: string; segments?: { check?: string }[] }[] } };
+  return film.timeline.rows.find((r) => r.id === "portals")!.segments!.map((x) => x.check);
+};
+
+test("a portal edit that leaves the ring shut at the crossing keeps the edit, shows the check on the portal's blocks, and undo clears it", T, async (t) => {
+  const w = await start(t);
+  const path = join(w.dir, blocking);
+  const original = readFileSync(path, "utf8");
+  const clean = await call(w.url + "/api/v1/edit", "POST", { op: portalOp(["closeS"], 1.2), base: bases(w.dir) });
+  assert.equal(clean.status, 200, JSON.stringify(clean.body));
+  assert.equal(clean.body.check, null, "the check ran and found nothing");
+  assert.deepEqual((await portalChecks(w.url)).filter(Boolean), []);
+  const bad = await call(w.url + "/api/v1/edit", "POST", { op: portalOp(["openS"], 7), base: bases(w.dir) });
+  assert.equal(bad.status, 200, JSON.stringify(bad.body));
+  assert.match(bad.body.check, /^portal 0: .*(not fully open|too near)/, JSON.stringify(bad.body));
+  assert.match(readFileSync(path, "utf8"), /openS: 7/, "the edit is kept");
+  const marked = await portalChecks(w.url);
+  assert.ok(marked.length >= 3 && marked.every((c) => c === bad.body.check), "every block of the portal carries the line");
+  const plain = await call(w.url + "/api/v1/edit", "POST", { op: speedOp(7), base: bases(w.dir) });
+  assert.equal(plain.status, 200);
+  assert.equal(plain.body.check, bad.body.check, "an edit elsewhere re-runs the held check");
+  const undoPlain = await call(w.url + "/api/v1/undo", "POST", { step: plain.body.step.id });
+  assert.equal(undoPlain.body.check, bad.body.check);
+  const undone = await call(w.url + "/api/v1/undo", "POST", { step: bad.body.step.id });
+  assert.equal(undone.status, 200, JSON.stringify(undone.body));
+  assert.equal(undone.body.check, null);
+  assert.deepEqual((await portalChecks(w.url)).filter(Boolean), [], "undo clears it");
+  assert.doesNotMatch(readFileSync(path, "utf8"), /openS: 7/);
+  assert.notEqual(readFileSync(path, "utf8"), original, "the first (clean) edit is still there");
+});
+
+test("an edit that touches no portal and holds no check answers as before, with no check", T, async (t) => {
+  const w = await start(t);
+  const res = await call(w.url + "/api/v1/edit", "POST", { op: speedOp(6), base: bases(w.dir) });
+  assert.equal(res.status, 200);
+  assert.equal("check" in res.body, false);
+});

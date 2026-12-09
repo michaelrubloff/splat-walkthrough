@@ -64,6 +64,7 @@ import {
   deleteOps,
   describeChange,
   fieldOps,
+  editBase,
   fixWakeOps,
   runEdits,
   WAKE_QUESTION,
@@ -1961,15 +1962,24 @@ const writeFilm = async (seg: Segment, ops: EditOp[], words: string): Promise<bo
     inspector.setStatus("Nothing to write for this change.", "note");
     return false;
   }
-  if (!filmVersions) await refreshVersions();
-  if (!filmVersions) {
+  // The ops were computed from the film on screen, so they are based on the versions that film was built from.
+  let base = editBase(film, filmVersions);
+  if (!base) {
+    await refreshVersions();
+    base = editBase(film, filmVersions);
+  }
+  if (!base) {
     inspector.setStatus("Could not read the film's version; try again.", "error");
     return false;
   }
-  const outcome = await runEdits(ops, filmVersions, applyFilmEdit);
+  const outcome = await runEdits(ops, base, applyFilmEdit);
   if (outcome.kind === "done") {
     filmVersions = outcome.versions;
-    inspector.setStatus("Saved. Undo is in the agent bar.", "ok");
+    if (typeof outcome.check === "string") {
+      inspector.setStatus(`Saved, but the portal check fails: ${outcome.check} Undo is in the agent bar.`, "error");
+    } else {
+      inspector.setStatus("Saved. Undo is in the agent bar.", "ok");
+    }
     void refreshHistoryFromServer();
     return true;
   }
