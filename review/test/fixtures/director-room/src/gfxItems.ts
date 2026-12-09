@@ -61,7 +61,7 @@ export const GFX: GfxConfig = {
   items: [
     signGraphic,
     {
-      kind: "label", name: "Pedestal label", t0: 1, until: 6,
+      kind: "label", name: "Pedestal label", t0: 1, until: 6, seed: 7,
       faceToward: { u: 0, v: 4 }, at: { u: 3.6, v: 0.6, y: 1.9 },
       w: 1.6, h: 0.5, text: "Pedestal",
     },

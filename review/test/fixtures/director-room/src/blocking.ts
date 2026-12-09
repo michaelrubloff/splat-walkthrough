@@ -121,7 +121,15 @@ export const PORTAL_LOOK: PortalLook | null = {
 export const EFFECTS: FxCue[] = [
   { kind: "dissolve", at: 1, from: [-8.0, 0.0, 3.0], speed: 4, reach: 4, back: 7 },
   // a ripple that starts when the walker leaves the first stop
-  { kind: "ripple", at: { a: ["dep", 0], o: 0.5 }, from: [-8.0, 6.0, 0.0], speed: 1.5, amp: 0.2, wave: 2.1, life: 2 },
+  {
+    kind: 'ripple',
+    at: { a: ['dep', 0], o: 0.5 },
+    from: [-8.0, 6.0, 0.0],
+    speed: 1.5,
+    amp: 0.2,
+    wave: 2.1,
+    life: 2,
+  },
   { kind: "pattern", mode: "twist", at: 2, back: 8, ramp: 2, from: [-8, -6, 1.5], settings: { radiusMeters: 3 } },
 ];
 // The glow on what the effects light: its strength, and the key above which a value blooms (1.0 = white). The key
