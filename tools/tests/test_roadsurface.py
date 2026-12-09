@@ -135,6 +135,7 @@ class RoadSurfaceTests(unittest.TestCase):
         (self.proj / "tools").mkdir()
         (self.proj / "src").mkdir()
         shutil.copy2(SCENE_PY, self.proj / "tools/scene.py")
+        shutil.copy2(SCENE_PY.with_name("stairs.py"), self.proj / "tools/stairs.py")
         self.assertTrue(ROADSURFACE_PY.exists(), f"missing {ROADSURFACE_PY}")
         shutil.copy2(ROADSURFACE_PY, self.proj / "tools/roadsurface.py")
 
@@ -162,6 +163,72 @@ class RoadSurfaceTests(unittest.TestCase):
         if check:
             self.assertEqual(result.returncode, 0, f"stderr:\n{result.stderr}\nstdout:\n{result.stdout}")
         return result
+
+    def test_floor_beneath_dense_table_and_seat(self):
+        u, v = grid_points(-1, 4, -1.5, 1.5)
+        floor_y = 0.012
+        # Some floor is visible through the table, with a fully occluded patch in the middle.
+        visible = np.hypot(u - 1.0, v) > 0.38
+        floor = np.column_stack([u[visible], np.full(visible.sum(), floor_y), v[visible]])
+        tu, tv = grid_points(0.4, 1.6, -0.7, 0.7, spacing=0.022)
+        table = np.column_stack([tu, np.full_like(tu, 0.75), tv])
+        seat = np.column_stack([tu + 1.4, np.full_like(tu, 0.40), tv])
+        xyz = np.vstack([floor, table, seat])
+        write_ply(self.proj / "public/scene.ply", xyz, np.full_like(xyz, 0.4))
+        self.write_scene()
+
+        res = self.run_roadsurface("0,0", "3,0", "--half", "0.7", "--name", "table")
+        data = json.loads((self.proj / "src/generated/paint_table.json").read_bytes())
+        for key in ("hMed", "hTop"):
+            self.assertLessEqual(np.max(np.abs(np.array(data[key]) - floor_y)), 0.005, key)
+        self.assertEqual(data["holes"], [])
+        self.assertRegex(res.stdout, r"filled h:[1-9]\d*")
+
+    def test_mapped_step_uses_world_cells_and_fills_at_the_local_level(self):
+        # u points along world z, with two treads meeting at z=2.05.
+        u, v = grid_points(-1, 4, -1.5, 1.5)
+        x, z = 3 - v, 1 + u
+        raised = z >= 2.05
+        keep = np.hypot(u - 1.4, v) > 0.36
+        xyz = np.column_stack((x, np.where(raised, 0.813, 0.013), z))
+        table = xyz[raised].copy()
+        table[:, 1] += 0.75
+        xyz = np.vstack((xyz[keep], table))
+        write_ply(self.proj / "public/scene.ply", xyz, np.full_like(xyz, 0.4))
+        room = {"C": [3, 1], "A": [0, 1], "N": [-1, 0]}
+        self.write_scene(extra={"room": room})
+        generated = self.proj / "src/generated"
+        generated.mkdir()
+        # The first row is level zero. Rows 1 and 2 are the raised floor.
+        grid = {"x0": 0, "z0": 0.05, "res": 2, "nx": 3, "nz": 3, "h": [0]*3 + [0.8]*6}
+        (generated / "floor.json").write_text(json.dumps(grid), encoding="utf-8")
+        res = self.run_roadsurface("0,0", "3,0", "--pad", "0", "--half", "0.5", "--name", "step")
+        data = json.loads((generated / "paint_step.json").read_bytes())
+        expected = np.where(np.arange(data["ns"]) * data["step"] >= 1.05, 0.813, 0.013)
+        for key in ("hMed", "hTop"):
+            actual = np.array(data[key]).reshape(data["nd"], data["ns"])
+            self.assertLessEqual(np.max(abs(actual - expected)), 0.005, key)
+        self.assertRegex(res.stdout, r"filled h:[1-9]\d*")
+
+    def test_place_floor_map_and_asymmetric_slab_override(self):
+        u, v = grid_points(-1, 2, -1, 1)
+        xyz = np.column_stack((u, np.full_like(u, 1.36), v))
+        write_ply(self.proj / "public/scene.ply", xyz, np.full_like(xyz, 0.4))
+        self.write_scene()
+        cfg = json.loads((self.proj / "src/scene.json").read_bytes())
+        self.write_scene(extra={"places": [dict(cfg, name="upper")]})
+        generated = self.proj / "src/generated"
+        generated.mkdir()
+        grid = {"x0": -2, "z0": -2, "res": 5, "nx": 1, "nz": 1, "h": [0.80]}
+        (generated / "floors.json").write_text(json.dumps([None, grid]), encoding="utf-8")
+        args = ("0,0", "1,0", "--pad", "0", "--half", "0.3", "--name", "upper", "--place", "upper")
+        default = self.run_roadsurface(*args, check=False)
+        self.assertNotEqual(default.returncode, 0)
+        self.assertIn("no ground", default.stderr)
+        self.run_roadsurface(*args, "--slab", "0.50,0.61")
+        data = json.loads((generated / "paint_upper.json").read_bytes())
+        for key in ("hMed", "hTop"):
+            self.assertLessEqual(np.max(abs(np.array(data[key]) - 1.36)), 0.005, key)
 
     def test_flat_plane_with_one_dark_disk(self):
         rng = np.random.default_rng(7)
