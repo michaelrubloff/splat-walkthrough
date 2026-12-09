@@ -1,7 +1,20 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { applyEdit, EditConflictError, EditRefusedError, fileVersion } from "./filmEdit.mts";
 import type { EditOp, FilmFile } from "./filmEdit-types.ts";
+import type { FilmDoc } from "./film-types.ts";
+import { addDraft, checkDraftPatch, checkNewDraft, loadDrafts, mutateDrafts, updateDraft } from "./drafts.mts";
 import { HistoryConflictError, outsideLabel, type History } from "./history.mts";
+import {
+  close,
+  draftToRequest,
+  giveBack,
+  listRequests,
+  submit,
+  takeNext,
+  withdraw,
+  type Request,
+  type Stage,
+} from "./requests.mts";
 import type { WindowState } from "./stateFile.mts";
 
 const filmFiles: FilmFile[] = ["src/blocking.ts", "src/gfxItems.ts", "src/scene.json"];
@@ -10,6 +23,8 @@ const MAX_V1_BYTES = 64 * 1024;
 export type ApiV1Deps = {
   root: string;
   state: () => WindowState;
+  /** The film as last built (null before the first build): the source of a request's `activeNow`. */
+  film: () => FilmDoc | null;
   history: () => History;
   sendJson: (res: ServerResponse, status: number, value: unknown) => void;
   readBody: (req: IncomingMessage, maxBytes: number) => Promise<{ ok: true; text: string } | { ok: false; status: number; error: string }>;
@@ -30,6 +45,61 @@ function badEdit(body: unknown): string | null {
   }
   if (op.op === "set" && !("value" in op)) return 'op needs a "value" to set.';
   if (!Object.values(body.base).every((v) => typeof v === "string")) return how;
+  return null;
+}
+
+const ID_HELP = "Request ids look like d12 (draft) or n7 (note).";
+const REQUEST_ID = /^[dn][1-9]\d{0,8}$/;
+const DRAFT_ID = /^d[1-9]\d{0,8}$/;
+const STAGES: Stage[] = ["draft", "submitted", "taken"];
+const NOT_JSON = "The request body is not valid JSON.";
+
+type Active = { walk: string | null; effects: string[]; graphics: string[]; speed: number };
+export type RequestContext = {
+  activeNow: Active;
+  library: { example: string; settings: { name: string; type: string; default: string; description: string }[] } | null;
+};
+
+/** What was active at the request's time in the film as built now, and the Library entry its item names. */
+async function contextFor(film: FilmDoc | null, request: Request): Promise<RequestContext> {
+  let activeNow: Active = structuredClone(request.active);
+  if (film) {
+    try {
+      const { noteAt } = await import("./page/noteData.ts");
+      activeNow = noteAt(film, request.frame).active;
+    } catch {
+      // A film with no frames yet: the values recorded with the request stand in.
+    }
+  }
+  let library: RequestContext["library"] = null;
+  if (request.item) {
+    const { libraryEntry } = await import("./library.mts");
+    const entry = libraryEntry(request.item.group, request.item.id);
+    if (entry) {
+      library = {
+        example: entry.example,
+        settings: entry.settings.map(({ name, type, default: dflt, description }) => ({ name, type, default: dflt, description })),
+      };
+    }
+  }
+  return { activeNow, library };
+}
+
+/** The status a store error maps to. The stores throw plain Errors with a next step in the message. */
+function storeStatus(err: unknown): number {
+  if (err instanceof HistoryConflictError) return err.status;
+  const msg = err instanceof Error ? err.message : "";
+  if (/^no (request|draft) /.test(msg)) return 404;
+  if (/^invalid request id|must be a (non-empty )?string/.test(msg)) return 400;
+  if (/already|is taken|not taken|is a draft|is done|cannot be edited|cannot be changed|^Request /.test(msg)) return 409;
+  return 500;
+}
+
+/** Why a request cannot be changed from the window, as one line with the next step; null at stage draft. */
+function lockedLine(r: Pick<Request, "id" | "stage" | "status">): string | null {
+  if (r.status === "done") return `Request ${r.id} is done. Undo the agent's step in the window to reopen it.`;
+  if (r.stage === "taken") return `Request ${r.id} is taken by the agent. Wait for its reply, or give it back first.`;
+  if (r.stage === "submitted") return `Request ${r.id} is submitted. Withdraw it first.`;
   return null;
 }
 
@@ -132,8 +202,154 @@ export async function handleApiV1(
       return d.sendJson(res, 400, { error: "limit must be a whole number of 1 or more." }), true;
     }
     d.sendJson(res, 200, { steps: d.history().list(raw === null ? undefined : Number(raw)) });
+  } else if (/^\/(requests|drafts)(\/|$)/.test(route)) {
+    await handleRequests(d, req, res, method, route, url);
   } else {
     d.sendJson(res, 404, { error: `No route ${path}. See review/README.md for /api/v1.` });
   }
   return true;
+}
+
+/** `/requests…` and `/drafts…`: the request stores behind the window's routes. */
+async function handleRequests(
+  d: ApiV1Deps,
+  req: IncomingMessage,
+  res: ServerResponse,
+  method: string,
+  route: string,
+  url: URL,
+): Promise<void> {
+  const send = (status: number, value: unknown): void => d.sendJson(res, status, value);
+  const fail = (err: unknown): void => {
+    const status = storeStatus(err);
+    send(status, { error: d.oneLineError(err) });
+  };
+  const allow = (allowed: string): boolean => {
+    if (allowed.split(", ").includes(method)) return true;
+    res.setHeader("allow", allowed);
+    send(405, { error: `${route} takes ${allowed}.` });
+    return false;
+  };
+  /** The JSON body (an empty body is {}), or undefined after the 400 has been sent. */
+  const body = async (): Promise<Record<string, unknown> | undefined> => {
+    const raw = await d.readBody(req, MAX_V1_BYTES);
+    if (!raw.ok) return send(raw.status, { error: raw.error }), undefined;
+    let parsed: unknown;
+    try {
+      parsed = raw.text.trim() ? JSON.parse(raw.text) : {};
+    } catch {
+      return send(400, { error: NOT_JSON }), undefined;
+    }
+    if (!isObject(parsed)) return send(400, { error: "Send a JSON object as the request body." }), undefined;
+    return parsed;
+  };
+  const withContext = async (request: Request): Promise<{ request: Request; context: RequestContext }> => ({
+    request,
+    context: await contextFor(d.film(), request),
+  });
+  const find = (id: string): Request | undefined => listRequests(d.root, { status: "all" }).find((r) => r.id === id);
+  const missing = (id: string): string => `No request ${id}. Read GET /api/v1/requests for the ids.`;
+
+  try {
+    const parts = route.split("/").slice(1); // ["requests", ...] or ["drafts", ...]
+    if (parts[0] === "requests") {
+      const [, first, action] = parts;
+      if (parts.length === 1) {
+        if (!allow("GET")) return;
+        const stage = url.searchParams.get("stage");
+        if (stage !== null && !STAGES.includes(stage as Stage)) {
+          return send(400, { error: "stage must be draft, submitted or taken." });
+        }
+        return send(200, { requests: listRequests(d.root, { status: "open", ...(stage ? { stage: stage as Stage } : {}) }) });
+      }
+      if (parts.length === 2 && first === "submit") {
+        if (!allow("POST")) return;
+        const b = await body();
+        if (!b) return;
+        const ids = b.ids;
+        if (ids !== undefined && !(Array.isArray(ids) && ids.every((x) => typeof x === "string" && REQUEST_ID.test(x)))) {
+          return send(400, { error: 'ids must be a list of request ids such as ["d1", "n2"], or left out to submit every draft.' });
+        }
+        return send(200, { requests: submit(d.root, ids as string[] | undefined) });
+      }
+      if (parts.length === 2 && first === "take") {
+        if (!allow("POST")) return;
+        const b = await body();
+        if (!b) return;
+        if (typeof b.caller !== "string" || b.caller.trim() === "") {
+          return send(400, { error: 'Send {"caller": "<your caller id>"}.' });
+        }
+        // File any draft or note change the watcher has not reported yet, so the take marks a clean point in the history.
+        d.history().record(["review/drafts.json", "review/notes.json"], "outside", outsideLabel);
+        const taken = takeNext(d.root, d.history(), b.caller);
+        return send(200, "none" in taken ? taken : await withContext(taken));
+      }
+      if (!first || !REQUEST_ID.test(first)) return send(400, { error: ID_HELP });
+      if (parts.length === 2) {
+        if (!allow("GET")) return;
+        const found = find(first);
+        return found ? send(200, await withContext(found)) : send(404, { error: missing(first) });
+      }
+      if (parts.length === 3 && (action === "withdraw" || action === "give-back" || action === "close")) {
+        if (!allow("POST")) return;
+        const b = await body();
+        if (!b) return;
+        if (!find(first)) return send(404, { error: missing(first) });
+        if (action === "withdraw") return send(200, { request: withdraw(d.root, first) });
+        if (action === "give-back") return send(200, { request: giveBack(d.root, first) });
+        if (typeof b.caller !== "string" || b.caller.trim() === "" || typeof b.reply !== "string" || b.reply.trim() === "") {
+          return send(400, { error: 'Send {"caller": "<your caller id>", "reply": "<what you did>"}.' });
+        }
+        return send(200, { request: close(d.root, d.history(), first, b.caller, b.reply) });
+      }
+      return send(404, { error: `No route /api/v1${route}. See review/README.md for /api/v1.` });
+    }
+
+    // /drafts and /drafts/:id: the page's own routes.
+    if (parts.length === 1) {
+      if (!allow("POST")) return;
+      const b = await body();
+      if (!b) return;
+      let draft;
+      try {
+        draft = checkNewDraft(b);
+      } catch (err) {
+        return send(400, { error: d.oneLineError(err) });
+      }
+      return send(200, { request: draftToRequest(addDraft(d.root, draft)) });
+    }
+    if (parts.length === 2) {
+      if (!allow("PATCH, DELETE")) return;
+      const id = parts[1];
+      if (!DRAFT_ID.test(id)) return send(400, { error: ID_HELP });
+      const num = Number(id.slice(1));
+      if (method === "PATCH") {
+        const b = await body();
+        if (!b) return;
+        let patch;
+        try {
+          patch = checkDraftPatch(b);
+        } catch (err) {
+          return send(400, { error: d.oneLineError(err) });
+        }
+        const current = loadDrafts(d.root).find((x) => x.id === num);
+        if (!current) return send(404, { error: `No draft ${id}. Read GET /api/v1/requests for the ids.` });
+        const locked = lockedLine({ id, stage: current.stage, status: current.status });
+        if (locked) return send(409, { error: locked });
+        return send(200, { request: draftToRequest(updateDraft(d.root, num, patch)) });
+      }
+      const outcome = mutateDrafts<{ deleted: boolean; locked?: string }>(d.root, (drafts) => {
+        const idx = drafts.findIndex((x) => x.id === num);
+        if (idx < 0) return { save: false, value: { deleted: false } };
+        const locked = lockedLine({ id, stage: drafts[idx].stage, status: drafts[idx].status });
+        if (locked) return { save: false, value: { deleted: false, locked } };
+        drafts.splice(idx, 1);
+        return { save: true, value: { deleted: true } };
+      });
+      return outcome.locked ? send(409, { error: outcome.locked }) : send(200, outcome);
+    }
+    send(404, { error: `No route /api/v1${route}. See review/README.md for /api/v1.` });
+  } catch (err) {
+    fail(err);
+  }
 }

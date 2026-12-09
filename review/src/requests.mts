@@ -80,7 +80,7 @@ const parseRequestId = (id: string): { kind: "draft" | "note"; num: number } => 
 
 const noteStage = (n: Note): Stage => n.stage ?? "submitted";
 
-const draftToRequest = (d: Draft): Request => ({
+export const draftToRequest = (d: Draft): Request => ({
   id: `d${d.id}`,
   kind: "draft",
   stage: d.stage,
@@ -171,7 +171,7 @@ export const submit = (projectDir: string, ids?: string[]): Request[] => {
             const d = drafts.find((x) => x.id === item.num);
             if (!d) throw new Error(`no request ${item.id}`);
             if (d.status !== "open") {
-              throw new Error(`request ${item.id} is done; reopen it before submitting`);
+              throw new Error(`request ${item.id} is done; undo the agent's step in the window to reopen it`);
             }
             if (d.stage === "taken") {
               throw new Error(`request ${item.id} is already taken by the agent`);
@@ -181,7 +181,7 @@ export const submit = (projectDir: string, ids?: string[]): Request[] => {
             const n = notes.find((x) => x.id === item.num);
             if (!n) throw new Error(`no request ${item.id}`);
             if (n.status !== "open") {
-              throw new Error(`request ${item.id} is done; reopen it before submitting`);
+              throw new Error(`request ${item.id} is done; undo the agent's step in the window to reopen it`);
             }
             if (noteStage(n) === "taken") {
               throw new Error(`request ${item.id} is already taken by the agent`);
@@ -252,7 +252,7 @@ export const withdraw = (projectDir: string, id: string): Request => {
       const d = drafts.find((x) => x.id === num);
       if (!d) throw new Error(`no request ${id}`);
       if (d.status !== "open") {
-        throw new Error(`request ${id} is already done; use reopen to return it to draft`);
+        throw new Error(`request ${id} is already done; undo the agent's step in the window to reopen it`);
       }
       if (d.stage === "taken") {
         throw new Error(`request ${id} is already taken by the agent; give it back first`);
@@ -270,7 +270,7 @@ export const withdraw = (projectDir: string, id: string): Request => {
     const n = notes.find((x) => x.id === num);
     if (!n) throw new Error(`no request ${id}`);
     if (n.status !== "open") {
-      throw new Error(`request ${id} is already done; use reopen to return it to draft`);
+      throw new Error(`request ${id} is already done; undo the agent's step in the window to reopen it`);
     }
     const st = noteStage(n);
     if (st === "taken") {
@@ -375,7 +375,7 @@ export const giveBack = (projectDir: string, id: string): Request => {
       const d = drafts.find((x) => x.id === num);
       if (!d) throw new Error(`no request ${id}`);
       if (d.status !== "open") {
-        throw new Error(`request ${id} is already done; use reopen to return it to draft`);
+        throw new Error(`request ${id} is already done; undo the agent's step in the window to reopen it`);
       }
       if (d.stage === "draft") {
         throw new Error(`request ${id} is a draft, not taken`);
@@ -393,7 +393,7 @@ export const giveBack = (projectDir: string, id: string): Request => {
     const n = notes.find((x) => x.id === num);
     if (!n) throw new Error(`no request ${id}`);
     if (n.status !== "open") {
-      throw new Error(`request ${id} is already done; use reopen to return it to draft`);
+      throw new Error(`request ${id} is already done; undo the agent's step in the window to reopen it`);
     }
     const st = noteStage(n);
     if (st === "draft") {

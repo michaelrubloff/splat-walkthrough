@@ -119,3 +119,9 @@ export function libraryForFilm(
     uses: (uses.get(entry.id) ?? []).sort((a, b) => a.t - b.t),
   })) };
 }
+
+/** The catalog entry (description, settings, example) for a Library item id, or null when the catalog has none. */
+export function libraryEntry(group: Group, id: string): Entry | null {
+  cached ??= readCatalog();
+  return cached.find(entry => entry.group === group && entry.id === id) ?? null;
+}

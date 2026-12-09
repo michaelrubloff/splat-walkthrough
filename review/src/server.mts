@@ -1,4 +1,5 @@
 import { handleApiV1 } from "./apiV1.mts";
+import { reopen } from "./requests.mts";
 import { readLiveState, removeState, writeState, type WindowState } from "./stateFile.mts";
 import { spawn } from "node:child_process";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
@@ -495,6 +496,7 @@ export const startServer = async (
         {
           root,
           state: () => windowState,
+          film: () => film,
           history: () => watcher.history,
           sendJson,
           readBody,
@@ -1060,6 +1062,10 @@ export const startServer = async (
       initialBundleHash: bundle ? bundle.hash : null,
     },
   );
+  // Undoing an agent's step puts its request back to draft (spec 6.5). This is the watcher's history: the only one.
+  watcher.history.onUndoAgent((requestId) => {
+    reopen(root, requestId);
+  });
 
   const keepaliveTimer = setInterval(() => {
     for (const client of Array.from(sseClients)) {

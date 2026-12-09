@@ -223,15 +223,19 @@ test("bad requests, nothing to undo, wrong method and unknown routes are short J
   assert.equal((await call(w.url + "/api/v1/nope", "GET")).status, 404);
 });
 
-test("a foreign Origin is a 403 on every v1 POST; no Origin and the window's own Origin pass", T, async (t) => {
+test("a foreign Origin is a 403 on every v1 POST, PATCH and DELETE in v1.json; no Origin and the window's own Origin pass", T, async (t) => {
   const w = await start(t);
   const base = bases(w.dir);
-  for (const path of ["edit", "undo"]) {
-    const body = path === "edit" ? { op: speedOp(5), base } : { step: 1 };
-    const r = await call(w.url + `/api/v1/${path}`, "POST", body, { origin: "http://evil.example" });
-    assert.equal(r.status, 403, path);
+  const writes = Object.entries(contract.routes).filter(([key]) => /^(POST|PATCH|DELETE) /.test(key));
+  assert.ok(writes.length >= 10, "the contract lists the write routes");
+  for (const [key, sample] of writes) {
+    const [method, route] = key.split(" ");
+    const path = route.replace(/\?.*$/, "").replace(":id", "d1");
+    const r = await call(w.url + path, method, method === "DELETE" ? undefined : (sample.request ?? {}), { origin: "http://evil.example" });
+    assert.equal(r.status, 403, key);
   }
   assert.equal(fileVersion(w.dir, blocking), base[blocking], "nothing was written");
+  assert.ok(!existsSync(join(w.dir, "review", "drafts.json")), "no draft was made");
   const own = await call(w.url + "/api/v1/edit", "POST", { op: speedOp(5), base }, { origin: w.url });
   assert.equal(own.status, 200);
   const status = await new Promise<number>((resolve, reject) => {
@@ -278,4 +282,226 @@ test("a second window on a live first one refuses and says where the first is", 
   const code = await new Promise<number | null>((r) => cli.once("exit", r));
   assert.notEqual(code, 0);
   assert.ok(err.includes(`already open at ${w.url}`), err);
+});
+
+// ---- Task 8: request routes -------------------------------------------------------------------------------------
+
+type Contract = { routes: Record<string, { errors: { status: number; answer: unknown }[]; also?: { status: number; answer: unknown }[] }> };
+const exercised = new Set<string>();
+/** Calls a route and checks status and, when the contract has a sample for that status, the answer's shape. */
+async function expectRoute(w: Running, route: string, method: string, path: string, body: unknown, status: number, headers: Record<string, string> = {}) {
+  const got = await call(w.url + path, method, body, headers);
+  assert.equal(got.status, status, `${route} -> ${JSON.stringify(got.body)}`);
+  const entry = (contract as Contract).routes[route];
+  assert.ok(entry, `v1.json has ${route}`);
+  if (status >= 400) {
+    const sample = entry.errors.find((e) => e.status === status);
+    assert.ok(sample, `${route} has a ${status} sample`);
+    assert.deepEqual(checkShape(sample.answer, got.body), [], `${route} ${status}`);
+    assert.match(got.body.error, /^[^\r\n]+$/, "one line");
+    exercised.add(`${route} ${status}`);
+  } else {
+    const all = [(contract.routes[route] as any).answer, ...(entry.also ?? []).map((a) => a.answer)];
+    assert.ok(all.some((a) => checkShape(a, got.body).length === 0), `${route} answer ${JSON.stringify(checkShape(all[0], got.body))}`);
+  }
+  return got.body as any;
+}
+
+const aDraft = (over: Record<string, unknown> = {}) => ({
+  item: { group: "Effects", id: "dissolve", name: "Dissolve" },
+  cue: { kind: "dissolve", at: 2, from: [2, 0, 3], speed: 4 },
+  text: "slower",
+  t: 2,
+  frame: 60,
+  anchor: null,
+  where: { u: 0.1, v: 0.2, y: 1.5, place: 0, world: [1, 1.5, 2] },
+  point: null,
+  active: { walk: null, effects: [], graphics: [], speed: 0 },
+  ...over,
+});
+
+const R = "/api/v1/requests";
+const create = (w: Running, over: Record<string, unknown> = {}) => expectRoute(w, "POST /api/v1/drafts", "POST", "/api/v1/drafts", aDraft(over), 200);
+
+test("take, edit as the agent, close: one agent step; undo restores the file and reopens the draft", T, async (t) => {
+  const w = await start(t);
+  shape("POST /api/v1/drafts", "request", aDraft());
+  const made = await create(w);
+  assert.equal(made.request.id, "d1");
+  assert.equal(made.request.stage, "draft");
+  const nothing = await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "agent-1" }, 200);
+  assert.deepEqual(nothing, { none: true, unsent: 1 }, "an unsent draft is counted, not taken");
+  const listed = await expectRoute(w, "GET /api/v1/requests?stage=submitted", "GET", R + "?stage=submitted", undefined, 200);
+  assert.deepEqual(listed.requests, []);
+  const sub = await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
+  assert.deepEqual(sub.requests.map((r: any) => [r.id, r.stage]), [["d1", "submitted"]]);
+  const again = await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", { ids: ["d1"] }, 200);
+  assert.equal(again.requests[0].stage, "submitted", "a repeated submit changes nothing");
+  const one = await expectRoute(w, "GET /api/v1/requests/:id", "GET", R + "/d1", undefined, 200);
+  assert.equal(one.request.stage, "submitted");
+  const taken = await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "agent-1" }, 200);
+  assert.equal(taken.request.id, "d1");
+  assert.equal(taken.request.stage, "taken");
+  assert.equal(taken.context.library.settings.some((s: any) => s.name === "speed"), true);
+  assert.match(taken.context.library.example, /kind: "dissolve"/);
+  assert.equal(typeof taken.context.activeNow.speed, "number");
+  assert.ok(Array.isArray(taken.context.activeNow.effects));
+  const retake = await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "agent-1" }, 200);
+  assert.deepEqual(retake.request, taken.request, "the same caller gets the same request again");
+
+  const path = join(w.dir, blocking);
+  const original = readFileSync(path, "utf8");
+  writeFileSync(path, original + "\n// the agent was here\n");
+  const reply = "Dissolve added at 2 s.";
+  const closed = await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d1/close", { caller: "agent-1", reply }, 200);
+  assert.equal(closed.request.status, "done");
+  assert.equal(closed.request.reply, reply);
+  const twice = await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d1/close", { caller: "agent-1", reply }, 200);
+  assert.deepEqual(twice.request, closed.request, "closing twice with the same reply is fine");
+
+  const steps = (await call(w.url + "/api/v1/history", "GET")).body.steps as { id: number; who: string; requestId: string | null; files: { rel: string }[] }[];
+  const agent = steps.filter((s) => s.who === "agent");
+  assert.equal(agent.length, 1, JSON.stringify(steps.map((s) => s.who)));
+  assert.equal(agent[0].requestId, "d1");
+  assert.ok(agent[0].files.some((f) => f.rel === blocking));
+  assert.ok(agent[0].files.some((f) => f.rel === "review/drafts.json"));
+
+  const undone = await call(w.url + "/api/v1/undo", "POST", { step: steps[0].id });
+  assert.equal(undone.status, 200, JSON.stringify(undone.body));
+  assert.equal(readFileSync(path, "utf8"), original, "the film file is back");
+  const back = await expectRoute(w, "GET /api/v1/requests/:id", "GET", R + "/d1", undefined, 200);
+  assert.equal(back.request.stage, "draft");
+  assert.equal(back.request.status, "open");
+  assert.equal(back.request.reply, null);
+  const drafts = JSON.parse(readFileSync(join(w.dir, "review", "drafts.json"), "utf8"));
+  assert.equal(drafts.drafts[0].stage, "draft");
+  assert.equal(drafts.drafts[0].status, "open");
+});
+
+test("a note takes the same road and undo reopens it too; a note names no item, so it has no library context", T, async (t) => {
+  const w = await start(t);
+  const note = await call(w.url + "/api/notes", "POST", { note: {
+    t: 1, frame: 30, text: "make it slower", point: null, background: null,
+    where: { u: 0, v: 0, y: 1, place: 0, world: [0, 1, 0] },
+    looking: { yawDeg: 0, pitchDeg: 0, target: null },
+    active: { walk: null, effects: [], graphics: [], speed: 0 },
+  } });
+  assert.equal(note.status, 201, JSON.stringify(note.body));
+  const id = "n" + note.body.id;
+  assert.equal((await call(w.url + R + "/" + id, "GET")).body.request.stage, "draft", "a new note is the user's until submitted");
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", { ids: [id] }, 200);
+  const listed = await expectRoute(w, "GET /api/v1/requests?stage=submitted", "GET", R + "?stage=submitted", undefined, 200);
+  assert.deepEqual(listed.requests.map((r: any) => r.id), [id], "a note made without a stage counts as submitted");
+  const taken = await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "a" }, 200);
+  assert.equal(taken.request.id, id);
+  assert.equal(taken.context.library, null);
+  const path = join(w.dir, blocking);
+  const original = readFileSync(path, "utf8");
+  writeFileSync(path, original + "\n// slower\n");
+  await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", `${R}/${id}/close`, { caller: "a", reply: "Slowed it." }, 200);
+  const step = (await call(w.url + "/api/v1/history", "GET")).body.steps.find((s: any) => s.who === "agent");
+  assert.ok(step);
+  assert.equal((await call(w.url + "/api/v1/undo", "POST", { step: step.id })).status, 200);
+  const back = await expectRoute(w, "GET /api/v1/requests/:id", "GET", `${R}/${id}`, undefined, 200);
+  assert.equal(back.request.stage, "draft");
+  assert.equal(back.request.status, "open");
+  assert.equal(readFileSync(path, "utf8"), original);
+});
+
+test("withdraw works from submitted only; give-back and withdraw repeated change nothing else", T, async (t) => {
+  const w = await start(t);
+  await create(w);
+  await create(w, { text: "second" });
+  await create(w, { text: "third stays a draft" });
+  const draftWithdraw = await expectRoute(w, "POST /api/v1/requests/:id/withdraw", "POST", R + "/d1/withdraw", {}, 200);
+  assert.equal(draftWithdraw.request.stage, "draft", "withdrawing a draft is a no-op, not an error");
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", { ids: ["d1"] }, 200);
+  const w1 = await expectRoute(w, "POST /api/v1/requests/:id/withdraw", "POST", R + "/d1/withdraw", {}, 200);
+  assert.equal(w1.request.stage, "draft");
+  const w2 = await expectRoute(w, "POST /api/v1/requests/:id/withdraw", "POST", R + "/d1/withdraw", {}, 200);
+  assert.deepEqual(w2.request, w1.request);
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", { ids: ["d1", "d2"] }, 200);
+  await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "a" }, 200);
+  await expectRoute(w, "POST /api/v1/requests/:id/withdraw", "POST", R + "/d1/withdraw", {}, 409);
+  await expectRoute(w, "POST /api/v1/requests/:id/give-back", "POST", R + "/d3/give-back", {}, 409);
+  const g1 = await expectRoute(w, "POST /api/v1/requests/:id/give-back", "POST", R + "/d1/give-back", {}, 200);
+  assert.equal(g1.request.stage, "submitted");
+  const g2 = await expectRoute(w, "POST /api/v1/requests/:id/give-back", "POST", R + "/d1/give-back", {}, 200);
+  assert.deepEqual(g2.request, g1.request);
+  const all = (await expectRoute(w, "GET /api/v1/requests?stage=submitted", "GET", R + "?stage=submitted", undefined, 200)).requests;
+  assert.deepEqual(all.map((r: any) => [r.id, r.stage]), [["d1", "submitted"], ["d2", "submitted"]]);
+});
+
+test("PATCH and DELETE act on drafts at stage draft only; DELETE twice is fine; bodies are checked", T, async (t) => {
+  const w = await start(t);
+  await create(w);
+  const patched = await expectRoute(w, "PATCH /api/v1/drafts/:id", "PATCH", "/api/v1/drafts/d1", { text: "faster", t: 3 }, 200);
+  assert.equal(patched.request.text, "faster");
+  assert.equal(patched.request.t, 3);
+  await expectRoute(w, "PATCH /api/v1/drafts/:id", "PATCH", "/api/v1/drafts/d1", { nope: 1 }, 400);
+  await expectRoute(w, "PATCH /api/v1/drafts/:id", "PATCH", "/api/v1/drafts/d1", { t: "soon" }, 400);
+  await expectRoute(w, "PATCH /api/v1/drafts/:id", "PATCH", "/api/v1/drafts/d99", { text: "x" }, 404);
+  await expectRoute(w, "POST /api/v1/drafts", "POST", "/api/v1/drafts", { ...aDraft(), t: "soon" }, 400);
+  await expectRoute(w, "POST /api/v1/drafts", "POST", "/api/v1/drafts", { text: "only words" }, 400);
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
+  const submitted = await call(w.url + "/api/v1/drafts/d1", "PATCH", { text: "late" });
+  assert.equal(submitted.status, 409);
+  assert.match(submitted.body.error, /[Ww]ithdraw/);
+  await expectRoute(w, "PATCH /api/v1/drafts/:id", "PATCH", "/api/v1/drafts/d1", { text: "late" }, 409);
+  await expectRoute(w, "DELETE /api/v1/drafts/:id", "DELETE", "/api/v1/drafts/d1", undefined, 409);
+  await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "a" }, 200);
+  const taken = await call(w.url + "/api/v1/drafts/d1", "DELETE");
+  assert.equal(taken.status, 409);
+  assert.match(taken.body.error, /agent/);
+  const kept = await expectRoute(w, "GET /api/v1/requests/:id", "GET", R + "/d1", undefined, 200);
+  assert.equal(kept.request.text, "faster", "a taken request is untouched");
+  await expectRoute(w, "POST /api/v1/requests/:id/give-back", "POST", R + "/d1/give-back", {}, 200);
+  await expectRoute(w, "POST /api/v1/requests/:id/withdraw", "POST", R + "/d1/withdraw", {}, 200);
+  await expectRoute(w, "DELETE /api/v1/drafts/:id", "DELETE", "/api/v1/drafts/d1", undefined, 200);
+  const twice = await expectRoute(w, "DELETE /api/v1/drafts/:id", "DELETE", "/api/v1/drafts/d1", undefined, 200);
+  assert.deepEqual(twice, { deleted: false });
+  await expectRoute(w, "DELETE /api/v1/drafts/:id", "DELETE", "/api/v1/drafts/zz", undefined, 400);
+  assert.equal((await call(w.url + "/api/v1/drafts/d1", "GET")).status, 405);
+});
+
+test("the request routes' errors: bad ids, unknown ids, wrong caller, wrong reply, bad bodies", T, async (t) => {
+  const w = await start(t);
+  await create(w);
+  await expectRoute(w, "GET /api/v1/requests?stage=submitted", "GET", R + "?stage=nope", undefined, 400);
+  await expectRoute(w, "GET /api/v1/requests/:id", "GET", R + "/x1", undefined, 400);
+  await expectRoute(w, "GET /api/v1/requests/:id", "GET", R + "/d99", undefined, 404);
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", { ids: "d1" }, 400);
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", { ids: ["d1", "d99"] }, 404);
+  assert.equal((await call(w.url + R + "/d1", "GET")).body.request.stage, "draft", "a refused submit moves nothing");
+  await expectRoute(w, "POST /api/v1/requests/:id/withdraw", "POST", R + "/x1/withdraw", {}, 400);
+  await expectRoute(w, "POST /api/v1/requests/:id/withdraw", "POST", R + "/d99/withdraw", {}, 404);
+  await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", {}, 400);
+  await expectRoute(w, "POST /api/v1/requests/:id/give-back", "POST", R + "/x1/give-back", {}, 400);
+  await expectRoute(w, "POST /api/v1/requests/:id/give-back", "POST", R + "/d99/give-back", {}, 404);
+  await expectRoute(w, "POST /api/v1/requests/:id/give-back", "POST", R + "/d1/give-back", {}, 409);
+  await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d1/close", { caller: "a" }, 400);
+  await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d99/close", { caller: "a", reply: "x" }, 404);
+  await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d1/close", { caller: "a", reply: "x" }, 409);
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
+  await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "a" }, 200);
+  await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d1/close", { caller: "b", reply: "x" }, 409);
+  await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d1/close", { caller: "a", reply: "done" }, 200);
+  await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d1/close", { caller: "a", reply: "other" }, 409);
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", { ids: ["d1"] }, 409);
+  await expectRoute(w, "POST /api/v1/requests/:id/withdraw", "POST", R + "/d1/withdraw", {}, 409);
+  assert.equal((await call(w.url + R + "/take", "GET")).status, 405);
+  assert.equal((await call(w.url + R, "POST", {})).status, 405);
+  // every new error sample in v1.json was matched by a real answer
+  const listed = Object.entries(contract.routes)
+    .filter(([key]) => /requests|drafts/.test(key))
+    .flatMap(([key, r]) => r.errors.map((e) => `${key} ${e.status}`));
+  assert.ok(listed.length >= 20);
+  assert.deepEqual(listed.filter((k) => !exercised.has(k)), [], "every documented error was seen");
+});
+
+test("a request route answers a body that is not JSON with a 400 line", T, async (t) => {
+  const w = await start(t);
+  const res = await fetch(w.url + R + "/take", { method: "POST", headers: { "content-type": "application/json" }, body: "{nope" });
+  assert.equal(res.status, 400);
+  assert.match(((await res.json()) as any).error, /JSON/);
 });
