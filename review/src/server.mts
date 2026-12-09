@@ -607,6 +607,7 @@ export const startServer = async (
     if (method === "GET" && pathname === "/api/state") {
       sendJson(res, 200, {
         engineKey: film ? film.engineKey : "",
+        compileKey: film ? (film.compileKey ?? film.engineKey) : "",
         bundleHash: bundle ? bundle.hash : "",
         error,
       });

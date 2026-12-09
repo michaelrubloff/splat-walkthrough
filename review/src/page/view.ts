@@ -13,7 +13,9 @@ import { needsFit } from "@project/gfxDesign.ts";
 import { cappedSize, thumbSize } from "./stillSize.ts";
 import { buildGfx, type Gfx } from "@project/gfx.ts";
 import { resolveGfx } from "@project/gfxResolve.ts";
+import type { FxItem } from "../../../core/src/track.ts";
 import type { Background, FilmDoc, Vec3 } from "../film-types.ts";
+import { applyItemValues, setItemValue } from "./liveValues.ts";
 import { scanUrl } from "./api.ts";
 import {
   runRadixBench,
@@ -76,6 +78,10 @@ export type View = {
   sortError: () => string | null;
   resize?: (size: [number, number]) => Promise<void>;
   setFilm: (film: FilmDoc) => void;
+  /** Change one Morph Lab value of the effect at `fxIndex` (an index into the film's fx items) now, without a reload. */
+  setLiveValue: (fxIndex: number, key: string, value: number) => void;
+  /** Take the live values of these fx items (the new film's) onto the items the engine reads. */
+  applyValues: (items: FxItem[]) => void;
   setBackground: (bg: Background | null) => Promise<void>;
   pick: (frame: number, px: number, py: number) => Promise<PickResult | null>;
   dispose: () => Promise<void>;
@@ -150,6 +156,8 @@ const createRadixView = async (
 
   const makeEngine = projectPhone.createEngine ?? projectPhone.getEngine;
   const canReloadInPlace = typeof projectPhone.createEngine === "function";
+  // The engine's own copy: it reads its effect values from these items every frame, and the page's film must stay the file's values.
+  const liveFx = structuredClone(currentFilm.track.fx);
   const engine = (await makeEngine({
     width,
     height,
@@ -159,7 +167,7 @@ const createRadixView = async (
     scene: currentFilm.track.scene,
     cam: currentFilm.track.camera,
     film: currentFilm.track.film,
-    fx: currentFilm.track.fx,
+    fx: liveFx,
     fit: needsFit(GFX),
     onGpu: (info) => {
       console.log(`[review] gpu: ${info.backend}, software=${info.software}, adapter=${info.adapter}`);
@@ -334,6 +342,14 @@ const createRadixView = async (
 
     sortError: (): string | null => null,
 
+    setLiveValue: (fxIndex, key, value) => {
+      setItemValue(liveFx?.items[fxIndex], key, value);
+    },
+
+    applyValues: (items) => {
+      if (liveFx) applyItemValues(liveFx.items, items);
+    },
+
     setFilm: (nextFilm: FilmDoc): void => {
       pendingFilm = nextFilm;
       if (nextFilm.track.shape === currentFilm.track.shape) currentFilm = nextFilm;
@@ -422,6 +438,8 @@ const createSparkView = async (
 
   const makeEngine = projectPhone.createEngine ?? projectPhone.getEngine;
   const canReloadInPlace = typeof projectPhone.createEngine === "function";
+  // The engine's own copy: it reads its effect values from these items every frame, and the page's film must stay the file's values.
+  const liveFx = structuredClone(currentFilm.track.fx);
   const engine = (await makeEngine({
     width,
     height,
@@ -431,7 +449,7 @@ const createSparkView = async (
     scene: currentFilm.track.scene,
     cam: currentFilm.track.camera,
     film: currentFilm.track.film,
-    fx: currentFilm.track.fx,
+    fx: liveFx,
   })) as SparkEngine;
 
   const supportsSky = (): boolean => currentFilm.supports.sky ?? currentFilm.supports.background;
@@ -589,6 +607,14 @@ const createSparkView = async (
     sortsPerSecond: (): number => sortLoop.perSecond(),
 
     sortError: (): string | null => sortLoop.repeatedError(),
+
+    setLiveValue: (fxIndex, key, value) => {
+      setItemValue(liveFx?.items[fxIndex], key, value);
+    },
+
+    applyValues: (items) => {
+      if (liveFx) applyItemValues(liveFx.items, items);
+    },
 
     setFilm: (nextFilm: FilmDoc): void => {
       currentFilm = nextFilm;

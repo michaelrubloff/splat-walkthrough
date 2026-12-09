@@ -218,3 +218,20 @@ test("deleting a companion effect is never a delete of its graphic", () => {
   assert.deepEqual(deleteOps({ t0: 2, t1: 9, label: "Sign", ref: g }), [{ op: "delete", ref: g }]);
   assert.equal(deleteOps({ t0: 0, t1: 1, label: "stop 0" }), null);
 });
+
+test("fieldsFor: a morph's radius and softness are live; its dur is not (portal timing derives from it)", TEST_TIMEOUT, async () => {
+  const dir = await directorFixture();
+  try {
+    const film = await buildFilm(dir);
+    const library = libraryForFilm(film).entries;
+    const seg = segments(film, "effects").find((s) => s.ref?.list === "EFFECTS" && s.ref.index === 0)!;
+    const values = { ...film.values!, effects: [{ kind: "morph", dur: 2, radius: 5, softness: 0.5 }, ...film.values!.effects.slice(1)] };
+    const fields = fieldsFor(seg, { ...film, values }, library);
+    assert.equal(byPath(fields, "radius")?.live, true);
+    assert.equal(byPath(fields, "softness")?.live, true);
+    assert.equal(byPath(fields, "dur")?.live, false);
+    assert.equal(byPath(fields, "dur")?.value, 2);
+  } finally {
+    removeTempProject(dir);
+  }
+});

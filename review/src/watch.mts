@@ -8,7 +8,7 @@ import { coveredPath, openHistory, outsideLabel } from "./history.mts";
 import type { RenderState } from "./render-types.ts";
 
 export type ChangeEvent =
-  | { type: "film"; engineKey: string; bundleHash: string; ms: number }
+  | { type: "film"; engineKey: string; compileKey?: string; bundleHash: string; ms: number }
   | { type: "error"; message: string }
   | { type: "notes" }
   | { type: "requests" }
@@ -577,6 +577,7 @@ export const watchProject = (
           safeEmit({
             type: "film",
             engineKey: expRes.value.film.engineKey,
+            compileKey: expRes.value.film.compileKey,
             bundleHash: nextHash,
             ms: Math.round(performance.now() - started),
           });

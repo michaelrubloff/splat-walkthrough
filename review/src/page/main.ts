@@ -73,6 +73,7 @@ import {
 } from "./inspectorView.ts";
 import { retimeOps } from "../retime.ts";
 import type { EditOp, JsonValue } from "../filmEdit-types.ts";
+import { filmChangeNeedsReload, fxIndexOfSegment } from "./liveValues.ts";
 import { noteAt, projectPoint } from "./noteData.ts";
 import { createNotesView, type NotePoint, type NotesView } from "./notesView.ts";
 import { createPlayer, type Player } from "./player.ts";
@@ -116,6 +117,7 @@ export type ReviewState = {
   fpsLive: number;
   loop: [number, number] | null;
   engineKey: string;
+  compileKey: string;
   bundleHash: string;
   error: string | null;
   reloads: number;
@@ -249,6 +251,7 @@ const state: ReviewState = {
   fpsLive: 0,
   loop: null,
   engineKey: "",
+  compileKey: "",
   bundleHash: "",
   error: null,
   reloads: countReloads(),
@@ -484,6 +487,7 @@ const mountWindowSwitches = (doc: FilmDoc): void => {
       const inputs = (track: FilmDoc["track"]) => [track.scene, track.camera, track.size, track.film, track.fx];
       if (before && JSON.stringify(inputs(before)) === JSON.stringify(inputs(savedFilm.track))) {
         state.engineKey = savedFilm.engineKey;
+        state.compileKey = savedFilm.compileKey ?? savedFilm.engineKey;
         savedShapeKey = savedFilm.engineKey;
       }
       renderView.setFilm(savedFilm);
@@ -2000,7 +2004,9 @@ const changeField = async (seg: Segment, field: Field, value: JsonValue): Promis
     return;
   }
   if (!film) return;
-  await writeFilm(seg, fieldOps(seg, field, value, film), words);
+  const ok = await writeFilm(seg, fieldOps(seg, field, value, film), words);
+  // A refused edit leaves the file as it was: put the dragged value back.
+  if (!ok && film && view) view.applyValues(film.track.fx?.items ?? []);
 };
 
 const retimeBlock = async (seg: Segment, edge: "move" | "start" | "end", t: number): Promise<void> => {
@@ -2053,8 +2059,17 @@ const deleteBlock = async (seg: Segment): Promise<void> => {
   }
 };
 
+/** While a Morph Lab slider is dragged: move the effect now. The release writes the value (one edit). */
+const liveField = (seg: Segment, field: Field, value: JsonValue): void => {
+  const index = fxIndexOfSegment(seg);
+  if (!view || index === undefined || typeof value !== "number") return;
+  view.setLiveValue(index, String(field.path[field.path.length - 1]), value);
+  redrawCurrentFrame().catch(showError);
+};
+
 const inspector: Inspector = createInspector(elInspector, {
   onChange: (seg, field, value) => changeField(seg, field, value),
+  onLive: (seg, field, value) => liveField(seg, field, value),
   onDelete: (seg) => deleteBlock(seg),
   onSendToAgent: (text, seg) => sendChangeToAgent(text, seg),
 });
@@ -2319,11 +2334,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     return;
   }
   if (reloading) return;
-  if (
-    state.engineKey &&
-    state.bundleHash &&
-    (ev.engineKey !== state.engineKey || ev.bundleHash !== state.bundleHash)
-  ) {
+  if (state.compileKey && state.bundleHash && filmChangeNeedsReload(state, ev)) {
     saveSessionAndReload();
     return;
   }
@@ -2351,7 +2362,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     return;
   }
 
-  if (ev.engineKey !== state.engineKey || ev.bundleHash !== state.bundleHash) {
+  if (filmChangeNeedsReload(state, ev)) {
     saveSessionAndReload();
     return;
   }
@@ -2365,7 +2376,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
   }
   if (reloading) return;
 
-  if (nextFilm.engineKey !== state.engineKey) {
+  if (filmChangeNeedsReload(state, { ...nextFilm, bundleHash: state.bundleHash })) {
     saveSessionAndReload();
     return;
   }
@@ -2391,6 +2402,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     void library.refresh();
     state.stale = { ...nextFilm.stale };
     view.setFilm(switches?.setProject(nextFilm) ?? nextFilm);
+    view.applyValues(nextFilm.track.fx?.items ?? []); // a Morph Lab value changed by an edit, the agent or undo
     bgView.setSupportsBackground(nextFilm.supports.background, canDrawSky(nextFilm));
 
     const prevLiteral = literalOf(prevBackground);
@@ -2526,7 +2538,7 @@ const handleReconnectState = async (): Promise<void> => {
       return;
     }
     if (
-      (state.engineKey && s.engineKey && s.engineKey !== state.engineKey) ||
+      (state.compileKey && s.engineKey && (s.compileKey ?? s.engineKey) !== state.compileKey) ||
       (state.bundleHash && s.bundleHash && s.bundleHash !== state.bundleHash) ||
       (fatalError !== null && s.engineKey !== "" && s.bundleHash !== "")
     ) {
@@ -2534,7 +2546,7 @@ const handleReconnectState = async (): Promise<void> => {
       return;
     }
     if (s.engineKey && s.bundleHash) {
-      enqueueFilmEvent({ type: "film", engineKey: s.engineKey, bundleHash: s.bundleHash, ms: 0 });
+      enqueueFilmEvent({ type: "film", engineKey: s.engineKey, compileKey: s.compileKey, bundleHash: s.bundleHash, ms: 0 });
     }
   } catch {
     // ignore transient reconnect state errors
@@ -2792,6 +2804,7 @@ const init = async (): Promise<void> => {
 
   const serverState = await fetchState();
   state.engineKey = serverState.engineKey;
+  state.compileKey = serverState.compileKey ?? serverState.engineKey;
   state.bundleHash = serverState.bundleHash;
   connectEvents();
 
@@ -2806,6 +2819,7 @@ const init = async (): Promise<void> => {
   film = await fetchFilm();
   mountWindowSwitches(film);
   state.engineKey = film.engineKey;
+  state.compileKey = film.compileKey ?? film.engineKey;
   state.stale = { ...film.stale };
   document.title = `${film.project.name} - review`;
 
