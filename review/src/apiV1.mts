@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { applyEdit, EditConflictError, EditRefusedError, fileVersion } from "./filmEdit.mts";
 import type { EditOp, FilmFile } from "./filmEdit-types.ts";
 import type { FilmDoc } from "./film-types.ts";
+import { runDraftCheck } from "./watch.mts";
 import { addDraft, checkDraftPatch, checkNewDraft, loadDrafts, mutateDrafts, updateDraft } from "./drafts.mts";
 import { HistoryConflictError, outsideLabel, type History } from "./history.mts";
 import {
@@ -328,6 +329,18 @@ async function handleRequests(
         draft = checkNewDraft(b);
       } catch (err) {
         return send(400, { error: d.oneLineError(err) });
+      }
+      // an effect the project's engine would refuse is refused now, so it can never break the film's build; a morph
+      // is checked too (it still previews as a marker), and a drop that was already saved (same key) was checked when it was made
+      if (
+        draft.item?.group === "Effects" &&
+        draft.cue !== null &&
+        !(draft.key !== undefined && loadDrafts(d.root).some((x) => x.key === draft.key))
+      ) {
+        const checked = await runDraftCheck(d.root, draft.cue);
+        if (!checked.ok) {
+          return send(422, { error: `The effect was not added: ${checked.reason}. Change the cue and drop it again.` });
+        }
       }
       return send(200, { request: draftToRequest(addDraft(d.root, draft)) });
     }

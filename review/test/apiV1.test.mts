@@ -9,7 +9,7 @@ import { fileVersion } from "../src/filmEdit.mts";
 import { startServer } from "../src/server.mts";
 import { stateFilePath, writeState } from "../src/stateFile.mts";
 import { checkShape } from "./contractShape.mts";
-import { directorFixture, removeTempProject } from "./helpers.mts";
+import { RADIX_FIXTURE, directorFixture, ensureTempNodeModules, removeTempProject, tempProject } from "./helpers.mts";
 
 const T = { timeout: 90_000 };
 const blocking = "src/blocking.ts";
@@ -311,7 +311,7 @@ async function expectRoute(w: Running, route: string, method: string, path: stri
 
 const aDraft = (over: Record<string, unknown> = {}) => ({
   item: { group: "Effects", id: "dissolve", name: "Dissolve" },
-  cue: { kind: "dissolve", at: 2, from: [2, 0, 3], speed: 4 },
+  cue: { kind: "dissolve", at: 2, from: [2, 0, 3], speed: 4, reach: 4 },
   text: "slower",
   t: 2,
   frame: 60,
@@ -322,6 +322,7 @@ const aDraft = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+const aMorph = { kind: "morph", at: 2, to: 1, via: 0, dur: 3, mask: "radial", from: [0, 0, 1.5] };
 const R = "/api/v1/requests";
 const create = (w: Running, over: Record<string, unknown> = {}) => expectRoute(w, "POST /api/v1/drafts", "POST", "/api/v1/drafts", aDraft(over), 200);
 
@@ -580,6 +581,57 @@ test("a busy store is a 503 line on every route that writes it, and it never men
   }
   rmSync(lock, { force: true });
   assert.equal((await call(w.url + R + "/d1", "GET")).body.request.stage, "draft", "nothing moved");
+});
+
+test("a new draft's cue is checked by the project's own engine: a refused cue is a 422 and nothing is saved", T, async (t) => {
+  const w = await start(t);
+  const refused = await expectRoute(w, "POST /api/v1/drafts", "POST", "/api/v1/drafts", aDraft({ cue: { kind: "zzz", at: 2 } }), 422);
+  assert.ok(!refused.error.includes("blocking.ts"), "the project's file prefix is dropped");
+  assert.ok(!existsSync(join(w.dir, "review", "drafts.json")), "nothing was saved");
+  const missing = await call(w.url + "/api/v1/drafts", "POST", aDraft({ cue: { kind: "dissolve", at: 2 } }));
+  assert.equal(missing.status, 422);
+  assert.ok(missing.body.error.includes("from must be [u, v, y]"), missing.body.error);
+  assert.ok(!existsSync(join(w.dir, "review", "drafts.json")), "still nothing saved");
+  // a morph is checked too (it still previews as a marker); a graphic is not checked
+  const badMorph = await call(w.url + "/api/v1/drafts", "POST", aDraft({ cue: { ...aMorph, via: 9 }, key: "bm" }));
+  assert.equal(badMorph.status, 422);
+  assert.ok(badMorph.body.error.includes("via must be an existing portal index"), badMorph.body.error);
+  assert.ok(!existsSync(join(w.dir, "review", "drafts.json")), "a refused morph is not saved either");
+  assert.equal((await call(w.url + "/api/v1/drafts", "POST", aDraft({ cue: aMorph, key: "m" }))).status, 200);
+  assert.equal((await call(w.url + "/api/v1/drafts", "POST", aDraft({ item: { group: "Graphics", id: "ticker", name: "Ticker" }, cue: null, key: "g" }))).status, 200);
+  assert.equal((await call(w.url + "/api/v1/drafts", "POST", aDraft({ key: "ok" }))).status, 200);
+  const { runDraftCheck } = await import("../src/watch.mts");
+  assert.deepEqual(await runDraftCheck(w.dir, aDraft().cue as never), { ok: true });
+  const no = await runDraftCheck(w.dir, { kind: "zzz", at: 2 });
+  assert.deepEqual(no, { ok: false, reason: 'unknown kind "zzz"' });
+});
+
+test("the draft check does not depend on the project printing nothing", T, async (t) => {
+  const dir = await directorFixture();
+  t.after(() => removeTempProject(dir));
+  const fx = join(dir, "src", "fxState.ts");
+  writeFileSync(fx, readFileSync(fx, "utf8") + "\nconsole.log('noise from the project'); console.log('{}');\n");
+  const { runDraftCheck } = await import("../src/watch.mts");
+  assert.deepEqual(await runDraftCheck(dir, aDraft().cue as never), { ok: true });
+  assert.deepEqual(await runDraftCheck(dir, { kind: "zzz", at: 2 }), { ok: false, reason: 'unknown kind "zzz"' });
+  // a long cue does not ride on the command line
+  const long = { ...aDraft().cue, note: "x".repeat(200_000) };
+  assert.deepEqual(await runDraftCheck(dir, long as never), { ok: true });
+});
+
+test("a project whose engine has no resolve takes any effect draft (it shows a marker)", T, async (t) => {
+  const dir = tempProject(RADIX_FIXTURE, { name: "d9-api-older" });
+  ensureTempNodeModules(dir);
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  t.after(async () => {
+    await server?.close();
+    removeTempProject(dir);
+  });
+  server = await startServer({ projectDir: dir, res: "preview", open: false });
+  const got = await call(server.url + "/api/v1/drafts", "POST", aDraft({ cue: { kind: "zzz", at: 2 } }));
+  assert.equal(got.status, 200, JSON.stringify(got.body));
+  const { runDraftCheck } = await import("../src/watch.mts");
+  assert.deepEqual(await runDraftCheck(dir, { kind: "zzz" }), { ok: true });
 });
 
 test("every error documented for the request routes in v1.json was seen on a real answer", T, () => {

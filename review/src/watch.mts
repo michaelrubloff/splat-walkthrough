@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, watch, type FSWatcher
 import { basename, join, relative, resolve, sep } from "node:path";
 import type { PageBuild } from "./build.mts";
 import type { FilmDoc } from "./film-types.ts";
+import type { JsonValue } from "./filmEdit-types.ts";
 import { coveredPath, openHistory, outsideLabel } from "./history.mts";
 import type { RenderState } from "./render-types.ts";
 
@@ -364,6 +365,64 @@ export const runExportChild = (
     });
   });
 };
+
+const CHECK_TIMEOUT_MS = 15_000;
+
+/**
+ * Would the project's own engine take this effect cue? Runs `review.mts check-draft` as a child, the way the
+ * export runs (the server can't import project modules itself). A project whose engine has no `resolve` can't be
+ * checked: it answers ok, and the draft shows a marker. `reason` is the engine's text without its
+ * `src/blocking.ts EFFECTS[i] (kind):` prefix.
+ */
+export const runDraftCheck = (
+  projectDir: string,
+  cue: Record<string, JsonValue>,
+): Promise<{ ok: true } | { ok: false; reason: string }> =>
+  new Promise((res, rej) => {
+    const child = spawn(
+      process.execPath,
+      ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", reviewCli, "check-draft", projectDir, "--cue", "-"],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(JSON.stringify(cue));
+    let out = "";
+    let err: Buffer = Buffer.alloc(0);
+    let settled = false;
+    const finish = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+    const timer = setTimeout(() => {
+      killProcess(child);
+      finish(() => rej(new Error("checking the effect took too long; try again")));
+    }, CHECK_TIMEOUT_MS);
+    child.stdout?.on("data", (c: Buffer | string) => {
+      out += c.toString();
+      if (out.length > 4 * MAX_STDERR_BYTES) out = out.slice(-MAX_STDERR_BYTES);
+    });
+    child.stderr?.on("data", (c: Buffer | string) => {
+      const part = Buffer.isBuffer(c) ? c : Buffer.from(c, "utf8");
+      const all = Buffer.concat([err, part]);
+      err = all.byteLength > MAX_STDERR_BYTES ? all.subarray(all.byteLength - MAX_STDERR_BYTES) : all;
+    });
+    child.on("error", (e) => finish(() => rej(e)));
+    child.on("close", (code) => {
+      if (code !== 0) {
+        return finish(() => rej(new Error(extractStderrLine(err.toString("utf8"), `review.mts check-draft exited with code ${code}`))));
+      }
+      try {
+        const line = out.split(/\r?\n/).reverse().find((l) => l.startsWith("@@check-draft@@ "));
+        if (line === undefined) throw new Error("checking the effect gave no answer; try again");
+        const got = JSON.parse(line.slice("@@check-draft@@ ".length)) as { ok: boolean; reason?: string };
+        finish(() => res(got.ok ? { ok: true } : { ok: false, reason: String(got.reason ?? "the engine refused it") }));
+      } catch (e) {
+        finish(() => rej(e));
+      }
+    });
+  });
 
 type FilmExport = Awaited<ReturnType<typeof runExportChild>>;
 

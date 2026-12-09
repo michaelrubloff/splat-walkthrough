@@ -229,6 +229,7 @@ const makeMinimalProject = (opts?: {
     sound: null,
     engineKey: "test-engine-key",
     compileKey: "test-engine-key",
+    drafts: [],
   };
 
   const filmFile = join(dir, "review", "out", "film.json");
@@ -1199,3 +1200,49 @@ test(
     }
   },
 );
+
+test("a render with open drafts asks first (409 with the count); confirmDrafts starts it and the render never mentions drafts", TEST_TIMEOUT, async (t) => {
+  const { addDraft, checkNewDraft } = await import("../src/drafts.mts");
+  const { dir, exportCommand } = makeMinimalProject({ engine: "remotion", hasPrio: true });
+  const spawned: { command: string; args: string[] }[] = [];
+  let s: Awaited<ReturnType<typeof startServer>> | undefined;
+  t.after(async () => {
+    await s?.close();
+    rmSync(resolve(dir, ".."), { recursive: true, force: true });
+  });
+  s = await startServer({
+    projectDir: dir,
+    res: "preview",
+    open: false,
+    exportCommand,
+    renderDeps: {
+      getMachineFacts: async () => GOOD_MACHINE,
+      spawn: (command: string, args: string[]) => {
+        spawned.push({ command, args });
+        return createFakeChild(2000) as unknown as ChildProcess;
+      },
+      killProcessTree: async (child) => { child.emit("close", 1); },
+    },
+  });
+  const post = (body: object) => fetchT(s!.url + "/api/render", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  addDraft(dir, checkNewDraft({
+    item: { group: "Effects", id: "dissolve", name: "Dissolve" },
+    cue: { kind: "dissolve", at: 3 },
+    text: "", t: 3, frame: 90, anchor: null,
+    where: { u: 0, v: 0, y: 1.5, place: 0, world: [0, 1.5, 0] },
+    point: null,
+    active: { walk: null, effects: [], graphics: [], speed: 0 },
+  }));
+  const asked = await post({ choice: "preview" });
+  assert.equal(asked.status, 409);
+  assert.deepEqual(await asked.json(), { drafts: 1 });
+  assert.equal(spawned.length, 0, "nothing started");
+  assert.equal((await post({ choice: "preview", confirmDrafts: "yes" })).status, 400);
+  const started = await post({ choice: "preview", confirmDrafts: true });
+  assert.equal(started.status, 202);
+  assert.equal(spawned.length, 1);
+  assert.ok(!JSON.stringify(spawned).toLowerCase().includes("draft"), "the render plan never mentions drafts");
+  assert.equal((await fetchT(s.url + "/api/render", { method: "DELETE" })).status, 200);
+});
