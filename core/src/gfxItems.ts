@@ -3,7 +3,7 @@
  * Paint, arrow, alternate route designs and fitting need Radix on WebGPU in Remotion or HyperFrames.
  * With `items` empty nothing is built and the film's frames are exactly what they were.
  *
- * add pieces with `node scripts/gfx-add.mts` (see `guide-graphics.md`); `--fields <kind>` lists a kind's fields.
+ * Add pieces with `node scripts/gfx-add.mts` (see `guide-graphics.md`); `--fields <kind>` lists a kind's fields.
  */
 import BRAND from "./brand.json" with { type: "json" };
 import PKG from "../package.json" with { type: "json" };

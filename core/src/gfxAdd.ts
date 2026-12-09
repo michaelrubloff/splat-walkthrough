@@ -7,6 +7,7 @@ import { readPlace } from "./place.ts";
 import type { Treatment } from "./themes.ts";
 
 export const SENTINEL = "// gfx-add: new entries go above this line";
+export const sentinelHint = `Add this line inside items: [ in src/gfxItems.ts:\n    ${SENTINEL}\nthen rerun`;
 export type Piece = {
   note?: number; at?: UV; kind: string; design?: string; text?: string[]; glyphs?: string[];
   alongWalk?: number; to?: UV; toNote?: number; target?: UV; targetNote?: number; t0?: number; ground?: number;
@@ -53,15 +54,29 @@ export function capturedAtStart(grid: PaintGrid, ground: number) {
   return grid.captured?.[k] === 1 && height != null && Math.abs(height - ground) <= 0.08 + 1e-5;
 }
 
+export function floorChangeDistance(grid: PaintGrid, ground: number): number | undefined {
+  const { length, s0, d0 } = stripAxes(grid);
+  // With an even number of rows the line can run exactly between two cell centers.
+  const middle = -d0 / grid.step;
+  const rows = [...new Set([Math.round(middle - 0.0001 / grid.step), Math.round(middle + 0.0001 / grid.step)])];
+  for (let i = 0; i < grid.ns; i++) {
+    const s = s0 + i * grid.step;
+    if (s < -0.0001 || s > length + 0.0001) continue;
+    for (const row of rows) {
+      const k = row * grid.ns + i, h = grid.hMed[k];
+      if (grid.captured?.[k] && h != null && Math.abs(h - ground) > 0.10 + 1e-12) {
+        return Math.max(0, Math.min(length, s));
+      }
+    }
+  }
+}
+
 export function groundQuality(grid: PaintGrid, lane: number) {
   const { ns, nd, step, captured } = grid;
   const { length, s0, d0 } = stripAxes(grid);
-  const heights = grid.hMed.filter((h): h is number => h !== null && Number.isFinite(h));
-  const middle = median(heights);
-  const outlierCells = heights.filter(h => h - middle > 0.05 + 1e-12).length;
+  const heights: number[] = [];
   const uncaptured: [number, number][] = [];
-  if (!captured) return { coverage: null, uncaptured, outlierCells };
-  if (captured.length !== ns * nd) throw new Error("Incomplete roadsurface capture mask");
+  if (captured && captured.length !== ns * nd) throw new Error("Incomplete roadsurface capture mask");
   let total = 0, seen = 0;
   // Allow for the tool's rounded room coordinates in the JSON.
   const epsilon = 0.0001;
@@ -71,8 +86,11 @@ export function groundQuality(grid: PaintGrid, lane: number) {
     let missing = false;
     for (let j = 0; j < nd; j++) {
       if (Math.abs(d0 + j * step) > lane / 2 + epsilon) continue;
+      const k = j * ns + i, h = grid.hMed[k];
+      if (h != null && Number.isFinite(h)) heights.push(h);
+      if (!captured) continue;
       total++;
-      if (captured[j * ns + i]) seen++;
+      if (captured[k]) seen++;
       else missing = true;
     }
     if (missing) {
@@ -82,6 +100,8 @@ export function groundQuality(grid: PaintGrid, lane: number) {
       else uncaptured.push([lo, hi]);
     }
   }
+  const middle = median(heights);
+  const outlierCells = heights.filter(h => h - middle > 0.05 + 1e-12).length;
   return { coverage: total ? seen / total : null, uncaptured, outlierCells };
 }
 
@@ -114,43 +134,43 @@ export function lastHeading(path: UV[]): UV {
   throw new Error("The walk has no heading here. Give an explicit endpoint or target.");
 }
 
-export function nextTurnTarget(path: UV[], anchor: UV, passes: { passedAt: number }[], t: number) {
-  if (passes.some(p => p.passedAt > t && Number.isFinite(p.passedAt))) return undefined;
-  const heading = lastHeading(path);
-  return { u: anchor.u + 3 * heading.u, v: anchor.v + 3 * heading.v };
+export function nextTurnTarget(path: UV[], anchor: UV, future: (UV & { frame: number })[]): UV | "nextTurn" | undefined {
+  // Project the anchor onto the remaining sampled walk. Waypoint frames index this same distance clock.
+  const distances = [0];
+  let closest = Infinity, anchorDistance = 0;
+  for (let i = 1; i < path.length; i++) {
+    const previous = path[i - 1], point = path[i];
+    const leg = distance(previous, point);
+    const fraction = leg ? Math.max(0, Math.min(1, ((anchor.u - previous.u) * (point.u - previous.u)
+      + (anchor.v - previous.v) * (point.v - previous.v)) / (leg * leg))) : 0;
+    const offset = distance(anchor, towards(previous, point, fraction));
+    if (offset < closest) {
+      closest = offset;
+      anchorDistance = distances[i - 1] + leg * fraction;
+    }
+    distances.push(distances[i - 1] + leg);
+  }
+  const index = future.findIndex(p => distances[p.frame] - anchorDistance >= 2 - 1e-9);
+  if (index === 0) return "nextTurn";
+  if (index > 0) return { u: future[index].u, v: future[index].v };
 }
 
-export function alongWalk(path: UV[], start: UV, length: number, fullPath = path,
-    level?: { ground: number; floorAt: (index: number) => number }) {
+export function alongWalk(path: UV[], start: UV, length: number, fullPath = path) {
   if (!(length > 0)) throw new Error("--along-walk needs a positive length in meters.");
   let followed = 0;
   const points = [start];
-  let delta = level ? level.floorAt(0) - level.ground : 0;
-  let levelChange = Math.abs(delta) > 0.10 + 1e-12;
-  for (let i = 1; i < path.length && followed < length && !levelChange; i++) {
+  for (let i = 1; i < path.length && followed < length; i++) {
     const leg = distance(path[i - 1], path[i]);
-    const next = level ? level.floorAt(i) - level.ground : 0;
-    let take = Math.min(leg, length - followed);
-    if (Math.abs(next) > 0.10 + 1e-12) {
-      const limit = leg * (Math.sign(next) * 0.10 - delta) / (next - delta);
-      if (!leg || limit < take) {
-        take = Math.max(0, limit);
-        levelChange = true;
-      }
-    }
-    delta = next;
+    const take = Math.min(leg, length - followed);
     if (!leg) continue;
     const p = towards(path[i - 1], path[i], take / leg);
     points.push({ u: start.u + (p.u - path[0].u), v: start.v + (p.v - path[0].v) });
     followed += take;
   }
   let to = points.at(-1)!;
-  const extended = levelChange ? 0 : length - followed;
+  const extended = length - followed;
   let note: string | undefined;
-  if (levelChange) {
-    note = `the walk changes level after ${followed.toFixed(2)} m; the lane stops there`;
-    if (followed < 1 - 1e-12) throw new Error(`${note} (under 1 m)`);
-  } else if (extended > 1e-9) {
+  if (extended > 1e-9) {
     const heading = lastHeading(fullPath);
     to = { u: to.u + heading.u * extended, v: to.v + heading.v * extended };
     note = `Followed ${followed.toFixed(2)} m of walk, extended ${extended.toFixed(2)} m along the last heading.`;
@@ -231,6 +251,13 @@ export function parseArgs(argv: string[]): AddRequest {
   if (request.stillsOnly && (request.noStills || request.pieces.length)) {
     throw new Error("--stills-only takes existing entries or --set edits");
   }
+  for (const [i, item] of request.pieces.entries()) {
+    if (item.kind) continue;
+    const previous = request.pieces[i - 1];
+    const hint = item.note && previous?.kind === "arrow" ? " Use --target-note <N> to aim the previous arrow."
+      : item.note && ["paint", "route"].includes(previous?.kind) ? " Use --to-note <N> to end the previous path." : "";
+    throw new Error(`Each --note or --at starts a piece and needs --kind.${hint}`);
+  }
   return request;
 }
 
@@ -291,7 +318,7 @@ export function chooseDesign(kind: string, given: string | undefined, place: unk
     return { design: rankDesigns(kind, sheet, treatments as Treatment[])[0]?.id };
   }
   const design = designsOf(kind)[0]?.id;
-  return { design, note: `Using the default design ${design} for ${kind}. Describe the scouting stills in src/place.json (see guide-graphics.md).` };
+  return { design, note: `Using the default design ${design} for ${kind}. Describe the scouting stills in src/place.json (see guide-graphics-reference.md#place-sheet).` };
 }
 
 export function applySet(saved: RecipeInput, field: string, value: unknown): RecipeInput {
@@ -300,18 +327,18 @@ export function applySet(saved: RecipeInput, field: string, value: unknown): Rec
 }
 
 export function insertEntries(source: string, entries: { name: string; src: string }[], imports: string[]):
-    { text: string } | { paste: string } {
+    { text: string } {
   const eol = source.includes("\r\n") ? "\r\n" : "\n";
   const lines = source.split(/(?<=\n)/);
   let sentinel = lines.findIndex(line => line.trim() === SENTINEL);
-  const indent = sentinel < 0 ? "    " : lines[sentinel].slice(0, lines[sentinel].indexOf(SENTINEL));
+  if (sentinel < 0) throw new Error(sentinelHint);
+  const indent = lines[sentinel].slice(0, lines[sentinel].indexOf(SENTINEL));
   const additions = [...new Set(imports)].filter(line => !lines.some(existing => existing.trimEnd() === line));
   const blocks = entries.map(({ name, src }) => {
     if (!/^[\w-]+$/.test(name)) throw new Error(`Invalid graphic name "${name}"`);
     const begin = indent + "// gfx-add: begin " + name, end = indent + "// gfx-add: end " + name;
     return [begin, ...(src.trimEnd() + ",").split(/\r?\n/).map(line => indent + line), end];
   });
-  if (sentinel < 0) return { paste: [...additions, ...blocks.flat()].join(eol) };
   for (const block of blocks) {
     const start = lines.findIndex(line => line.trimEnd() === block[0]);
     const end = lines.findIndex(line => line.trimEnd() === block[block.length - 1]);

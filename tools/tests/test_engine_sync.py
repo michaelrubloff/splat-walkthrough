@@ -85,7 +85,9 @@ class ProjectTests(unittest.TestCase):
         self.assertNotEqual(authored, starter)
         items.write_bytes(authored)
         place.unlink(missing_ok=True)
-        self.run_tool("engine_sync.py", project)
+        output = self.run_tool("engine_sync.py", project).stdout
+        self.assertIn("Add this line inside items: [ in src/gfxItems.ts:\n"
+                      "    // gfx-add: new entries go above this line\nthen rerun\n", output)
         self.assertEqual(items.read_bytes(), authored)
         self.assertEqual(json.loads(place.read_bytes()), {"name": "", "measured": None})
 

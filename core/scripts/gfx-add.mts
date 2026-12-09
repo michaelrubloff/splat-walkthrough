@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   anchorOf, applySet, chooseDesign, engineRefusal, insertEntries, parseArgs, pieceName, preconditionWarnings, readNotes,
-  alongWalk, capturedAtStart, groundAgreement, groundQuality, lastHeading, nextTurnTarget, walkPath,
+  alongWalk, capturedAtStart, floorChangeDistance, groundAgreement, groundQuality, lastHeading, nextTurnTarget, SENTINEL, sentinelHint, walkPath,
   type AddRequest, type Note, type PaintGrid, type Piece,
 } from "../src/gfxAdd.ts";
 import { designOf } from "../src/gfxDesign.ts";
@@ -119,13 +119,15 @@ function measureGround(piece: Piece, name: string, anchor: UV, heading: UV, walk
 type Line = { from: UV; to: UV };
 const groundFile = (name: string) => `src/generated/paint_${name}.json`;
 
-function measureRoadSurface(name: string, line: Line, lane: number, center: number | undefined, say: Say, fallback?: number, probe = false) {
+function measureRoadSurface(name: string, line: Line, lane: number, center: number | undefined, say: Say,
+    fallback?: number, probe = false, alongGround?: number) {
   const path = groundFile(name);
   const original = existsSync(path) ? read(path) : undefined;
-  const { from, to } = line;
+  const { from } = line;
+  let to = line.to, cut: string | undefined;
   const reruns: string[] = [];
   try {
-    for (let attempt = 0; ; attempt++) {
+    for (let attempt = 0; ;) {
       const half = Math.max(lane / 2 + 0.05, lane / 2 + 0.30 - 0.05 * attempt);
       const args = [`${from.u},${from.v}`, `${to.u},${to.v}`, "--name", name, "--half", String(+half.toFixed(5))];
       if (probe) args.push("--pad", "0", "--no-detect");
@@ -153,15 +155,25 @@ function measureRoadSurface(name: string, line: Line, lane: number, center: numb
         if (!capturedAtStart(grid, fallback)) throw new Error(`No captured floor splats near ${fallback.toFixed(3)} m at the anchor.`);
       }
       if (probe) return;
+      if (!cut && attempt === 0 && alongGround !== undefined) {
+        const stop = floorChangeDistance(grid, alongGround);
+        if (stop !== undefined) {
+          cut = `the floor changes level after ${stop.toFixed(2)} m; the lane stops there`;
+          if (stop < 1 - 0.0001) throw new Error(`${cut} (under 1 m)`);
+          const ratio = stop / Math.hypot(to.u - from.u, to.v - from.v);
+          to = { u: from.u + (to.u - from.u) * ratio, v: from.v + (to.v - from.v) * ratio };
+          continue;
+        }
+      }
       const { coverage, uncaptured, outlierCells } = groundQuality(grid, lane);
-      if (outlierCells && attempt < 3) continue;
+      if (!cut && outlierCells && attempt < 3) { attempt++; continue; }
       const spans = uncaptured.map(([lo, hi]) => `${lo.toFixed(2)}-${hi.toFixed(2)} m`).join(", ");
       const summary = coverage === null ? "coverage unknown (no capture data)" : `${(coverage * 100).toFixed(1)}% captured`;
       const retry = reruns.length ? ` (roadsurface reruns: ${reruns.join(" -> ")})` : "";
       const quality = `${name}  ${summary}, ${outlierCells} outlier cells${spans ? "; uncaptured along " + spans : ""}${retry}.`;
       const warn = outlierCells > 0 || (coverage !== null && coverage < 0.75);
       say(quality + (warn ? " Consider a shorter or moved piece." : ""), warn);
-      return source;
+      return { source, to, cut };
     }
   } finally {
     // The Python tool writes directly to the import path. Stage only a validated piece for save().
@@ -182,13 +194,21 @@ function placementFor(piece: Piece, notes: Note[]) {
 type Placement = ReturnType<typeof placementFor>;
 
 function pieceDirection(piece: Piece, placement: Placement, usesLine: boolean, walk: Walk, remaining: UV[], t: number,
-    frame: number, ground: number, say: Say) {
+    frame: number, say: Say) {
   const { anchor } = placement;
   if (piece.targetNote !== undefined && piece.target) throw new Error("Choose one of --target and --target-note.");
   let target = placement.target;
   if (!target && piece.kind === "arrow") {
-    target = nextTurnTarget(walk.travel, anchor, walk.passes, t);
-    if (target) say("No waypoint follows the note; aiming 3 m along the last heading.");
+    const future = walk.passes.filter(p => p.passedAt > t && Number.isFinite(p.passedAt))
+      .map(p => ({ ...p, frame: walk.frameAt(p.passedAt) - frame }));
+    const turn = nextTurnTarget(remaining, anchor, future);
+    if (turn === "nextTurn") return {};
+    target = turn;
+    if (!turn) {
+      const heading = lastHeading(walk.travel);
+      target = { u: anchor.u + 3 * heading.u, v: anchor.v + 3 * heading.v };
+      say("No waypoint at least 2 m ahead; aiming 3 m along the last heading.");
+    }
   }
   if (!usesLine) return target ? { target } : {};
   if ([piece.to, piece.toNote, piece.alongWalk].filter(x => x !== undefined).length !== 1) {
@@ -196,9 +216,9 @@ function pieceDirection(piece: Piece, placement: Placement, usesLine: boolean, w
   }
   let to = placement.to;
   if (piece.alongWalk !== undefined) {
-    const result = alongWalk(remaining, anchor, piece.alongWalk, walk.travel, { ground, floorAt: i => walk.floor(frame + i) });
+    const result = alongWalk(remaining, anchor, piece.alongWalk, walk.travel);
     to = result.to;
-    say(`${piece.kind}  walk strays ${result.stray.toFixed(2)} m from the straight line.${result.note ? " " + result.note : ""}`);
+    return { line: { from: anchor, to }, walkNote: result.note, stray: result.stray };
   }
   return { line: { from: anchor, to: to! } };
 }
@@ -242,7 +262,7 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, check
   let projection: Projection | undefined;
   let exportText = "";
   if (checks) {
-    exportText = execFileSync(process.execPath, ["scripts/export-gfx.mts"], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+    exportText = execFileSync(process.execPath, ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "scripts/export-gfx.mts"], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
     pythonTool("gfxcover", ["--json", coverFile]);
   }
   if (checks || existsSync(projectionFile)) projection = json(projectionFile);
@@ -330,7 +350,7 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
   const { anchor, t, note } = placement;
   const t0 = piece.t0 ?? t;
   const frame = note ? Math.max(0, Math.min(walk.path.length - 1, Math.round(note.frame))) : walk.frameAt(t0);
-  const faceToward = piece.at ? walk.path[frame] : note?.where;
+  const faceToward = note?.where ?? walk.path[frame];
   const remaining = walk.travel.slice(Math.min(frame, walk.travel.length - 1));
   const recipe = recipeFor(piece.kind);
   let heading: UV = { u: 1, v: 0 };
@@ -341,7 +361,7 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
     } else heading = lastHeading(walk.travel);
   }
   const { ground, underside, fallback } = measureGround(piece, name, anchor, heading, walk, frame, placementNote);
-  const direction = pieceDirection(piece, placement, recipe.usesLine, walk, remaining, note?.t ?? t0, frame, ground, say);
+  const { walkNote, stray, ...direction } = pieceDirection(piece, placement, recipe.usesLine, walk, remaining, note?.t ?? t0, frame, say);
   // The controller checks PlayCanvas's use of ground on the original ribbon.
   const input: RecipeInput = {
     name, design, anchor, t0, faceToward, ground, underside, ...direction, text: piece.text, glyphs: piece.glyphs,
@@ -354,7 +374,12 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
     const { paintLayout, routeDefaults } = await import("../src/gfxPlan.ts");
     const item = recipe.build(input).item as PaintItem | RouteItem;
     const lane = item.kind === "paint" ? paintLayout(item).height : routeDefaults(item).lane;
-    surface = measureRoadSurface(name, input.line, lane, center, say, fallback);
+    const measured = measureRoadSurface(name, input.line, lane, center, say, fallback, false,
+      piece.alongWalk === undefined ? undefined : ground)!;
+    input.line.to = measured.to;
+    surface = measured.source;
+    if (measured.cut) say(measured.cut);
+    else if (stray !== undefined) say(`${piece.kind}  walk strays ${stray.toFixed(2)} m from the straight line.${walkNote ? " " + walkNote : ""}`);
   } else if (fallback !== undefined) {
     const to = { u: anchor.u + 0.25 * heading.u, v: anchor.v + 0.25 * heading.v };
     measureRoadSurface(name, { from: anchor, to }, 0.5, center, say, fallback, true);
@@ -413,6 +438,8 @@ async function run(request: AddRequest) {
     await finish(cfg, items, {}, false, true);
     return;
   }
+  const source = read(itemsFile);
+  if (!source.split(/\r?\n/).some(line => line.trim() === SENTINEL)) throw new Error(sentinelHint);
   const deps = json("package.json").dependencies ?? {};
   const engines = ["remotion", "hyperframes", "playcanvas"].filter(engine => Object.hasOwn(deps, engine));
   if (engines.length !== 1) throw new Error("Cannot identify the project engine from package.json dependencies.");
@@ -427,7 +454,6 @@ async function run(request: AddRequest) {
   const GFX = await projectConfig();
   const projectItems = new Map(GFX.items.map(it => [it.name, it]));
   const { treatments } = treatmentsFor(GFX.theme);
-  const source = read(itemsFile);
   let updated = source;
   const saved: Record<string, RecipeInput> = existsSync(savedFile) ? json(savedFile) : {};
   let notes: Note[] | undefined;
@@ -462,10 +488,6 @@ async function run(request: AddRequest) {
     if (request.dryRun) {
       const preview = [...imports, src].join("\n");
       console.log(preview);
-    }
-    if ("paste" in result) {
-      if (!request.dryRun) console.log(result.paste);
-      throw new Error("Paste the imports at the top of src/gfxItems.ts and the entry in GFX.items (missing sentinel).");
     }
     updated = result.text;
     saved[input.name] = input;
@@ -569,8 +591,26 @@ async function runWithLock(request: AddRequest) {
 
 try {
   if (process.argv.includes("--help")) {
-    console.log("Usage: node scripts/gfx-add.mts (--note N | --at u,v) --kind KIND [--ground <m>] [--dry-run]\n" +
-      "--ground <m>  use this height instead of measuring\n--fields KIND  list fields and defaults");
+    console.log(`Usage: node scripts/gfx-add.mts [options]
+--note <N>         start a piece at a pinned note
+--at <u,v>         start a piece at room coordinates
+--kind <kind>      choose the piece's kind
+--design <id>      choose a design
+--text <words>     add a line of text (repeatable)
+--glyph <name>     add a paint glyph (repeatable)
+--along-walk <m>   follow the walk for this distance
+--to <u,v>         end a route or paint strip at room coordinates
+--to-note <N>      end a route or paint strip at a pinned note
+--target <u,v>     aim an arrow at room coordinates
+--target-note <N>  aim an arrow at a pinned note
+--t0 <s>           set the start time in seconds
+--ground <m>       use this height instead of measuring
+--fields <kind>    list fields and defaults
+--set <name>.<field>=<value>  rebuild a saved piece with an edit
+--dry-run          preview entries and estimate without writing
+--no-stills        skip rendering the contact sheet
+--stills-only      render the sheet from recorded pieces
+--help             show these options`);
     process.exit(0);
   }
   const request = parseArgs(process.argv.slice(2));

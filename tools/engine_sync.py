@@ -68,6 +68,9 @@ def graphics_upgrade_hint(path):
     gfx = re.search(r"\bexport\s+const\s+GFX\b[^=]*=\s*\{", text)
     if not gfx:
         return
+    sentinel = "// gfx-add: new entries go above this line"
+    if not any(line.strip() == sentinel for line in source.splitlines()):
+        print(f"Add this line inside items: [ in src/gfxItems.ts:\n    {sentinel}\nthen rerun")
     fields = {"project": "PKG.name", "theme": "(SCENE as { theme?: string }).theme", "place": "readPlace(PLACE)"}
     missing = [f"{key}: {value}," for key, value in fields.items()
                if not re.search(rf"(?:^|,)\s*['\"]?{key}['\"]?\s*[:,}}]", text[gfx.end():])]

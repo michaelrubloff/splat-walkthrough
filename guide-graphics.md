@@ -12,9 +12,9 @@ only.
 
 | Kind | What it is | User must say | Key helper flags |
 |---|---|---|---|
-| `arrow` | hovering arrow that drops in and turns toward a target | design (`foldedMetal`, `lightTube`, `chevronEdge`) or target if not next turn | `--design`, `--target <u,v>` |
-| `route` | ground path (`ribbon`, `chevronLane`, `lightPath`, `paintedLane`) | design (optional) and length or endpoint | `--design`, `--along-walk <m>` or `--to <u,v>` |
-| `paint` | ground lettering and arrows (`thermoplastic`, `sprayStencil`, `lightStrip`, `chalk`) | exact words and/or glyph (`left`, `right`, `straight`, `uturn`) | `--design`, `--text`, `--glyph`, `--along-walk <m>` or `--to <u,v>` |
+| `arrow` | hovering arrow (`foldedMetal`, `lightTube`, `chevronEdge`) | target only if overriding the next turn | optional `--design`, `--target <u,v>` or `--target-note <N>` |
+| `route` | ground path (`ribbon`, `chevronLane`, `lightPath`, `paintedLane`) | length or endpoint | `--design`, `--along-walk <m>`, `--to <u,v>` or `--to-note <N>` |
+| `paint` | ground lettering and arrows (`thermoplastic`, `sprayStencil`, `lightStrip`, `chalk`) | exact words and/or glyph (`left`, `right`, `straight`, `uturn`) | `--design`, `--text`, `--glyph`, `--along-walk <m>`, `--to <u,v>` or `--to-note <N>` |
 | `dimension` | banded pole from ground to measured top with a counting plate | caption words | `--text "<words>"` |
 | `title` | large letters standing on and rising from the ground | title words | `--text "<words>"` |
 | `sign` | hanging plate on two rods | Not from a note yet; see [reference](guide-graphics-reference.md). | — |
@@ -27,11 +27,11 @@ Run `node scripts/gfx-add.mts --fields <kind>` to print a kind's fields with def
 
 1. **Ask for words and numbers.** Ask the user for every word, caption or number that will show on screen, and for
    the spot if a note has a null `point`. Read the project's `README.md` Scene notes only if you need space context.
-2. **Run the helper once for all notes.** Repeat `--note` in one run; flags after a `--note` belong to that piece
-   (a second `--note` can also aim an arrow or end a path):
+2. **Run the helper once for all notes.** Each `--note` starts a new piece and needs its own `--kind`.
+   Use `--target-note <N>` to aim an arrow at another pin or `--to-note <N>` to end a path there.
 
    ```
-   node scripts/gfx-add.mts --note <N> --kind <kind> [--design <id>] [--text "<words>"] [--glyph <name>] [--along-walk <m>] [--to <u,v>] [--target <u,v>] [--t0 <s>]
+   node scripts/gfx-add.mts --note <N> --kind <kind> [--design <id>] [--text "<words>"] [--glyph <name>] [--along-walk <m> | --to <u,v> | --to-note <N>] [--target <u,v> | --target-note <N>] [--t0 <s>]
    ```
 
    Example (Chambers Street):
@@ -43,15 +43,16 @@ Run `node scripts/gfx-add.mts --fields <kind>` to print a kind's fields with def
    Pieces are named `note<N>-<kind>` (rerunning replaces that piece). The helper checks the engine and
    `src/place.json`, measures ground and surface quality, writes `src/gfxItems.ts`, checks framing, letter height,
    occlusion and ground area, and renders one contact sheet at `tools/out/gfx/sheet.jpg`. It prints about six lines
-   per piece plus the sheet path. Stills are one blocking call: it prints the expected time first; give the Bash
-   call a timeout above that time and never poll. Pass `--no-stills` to skip stills. If it warns that a ground
-   piece projects too small to read from the level camera, offer a raised design or a camera glance down.
-3. **Judge the contact sheet.** Give `tools/out/gfx/sheet.jpg` and the pieces' names and wording to one side agent
-   for all pieces, using the brief below verbatim.
+   per piece plus the sheet path. Give the Bash call a 10-minute timeout (600000 ms) and never poll. Pass
+   `--no-stills` to skip stills. In older projects, add `    // gfx-add: new entries go above this line` inside `items: [` when prompted, then rerun.
+   If a ground piece projects too small to read from the level camera, offer a raised design or a camera glance down.
+3. **Judge the contact sheet.** Give `tools/out/gfx/sheet.jpg` and all pieces' names and wording to one side agent, once per run.
+   Use the brief below verbatim. Trust the judge's words; do not open the sheet yourself.
 4. **Adjust and re-render.** Use `--fields <kind>` to see field names, then rebuild a written piece with
    `node scripts/gfx-add.mts --set <piece>.<field>=<value>` (e.g. `--set note2-route.lane=0.8`); it rebuilds,
    rechecks and re-renders stills. After a direct edit (such as lowering `light` in `src/gfxItems.ts` when a piece
-   is too bright), run `node scripts/gfx-add.mts --stills-only` to re-render the sheet, then re-judge.
+   is too bright), run `node scripts/gfx-add.mts --stills-only` to re-render the sheet. To recheck light, delete
+   `tools/out/gfx/light-checked.json` first.
 5. **Report and update `STATE.md`.** Report what was added, the helper's checks and the judge's verdict in a few
    lines, and update `STATE.md`. Before sending a full render, the review and engine rows in `SKILL.md` apply again.
 
@@ -70,7 +71,7 @@ One side agent per run, for all pieces. Pass only `tools/out/gfx/sheet.jpg` and 
 
 ## No note, or a new design
 
-- **No note:** run `node scripts/gfx-add.mts --at <u,v> --kind <kind> --dry-run` (with any piece flags). It prints
+- **No note:** run `node scripts/gfx-add.mts --at <u,v> --t0 <s> --kind <kind> --dry-run` (with any piece flags). It prints
   the entry and an estimate without writing anything; give the user the estimate before going on.
 - **A new design:** building a new design outside the Library is the expensive path (the LED ticker took roughly
   120k-590k tokens). Say so and give an estimate before starting, then use
