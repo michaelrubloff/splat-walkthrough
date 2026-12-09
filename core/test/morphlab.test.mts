@@ -305,6 +305,18 @@ for (const language of ["WGSL", "GLSL"] as const) {
       : "b0dbb1d34827b3151c10b5868820837e0e72b54f7e4e4ac61ec6b4f763d525c3";
     assert.equal(createHash("sha256").update(code).digest("hex"), baseline);
   });
+  test(`volumetric kaleidoscope fades only the extra sectors in ${language}`, timeout, () => {
+    const { Fn, uniform, vec3, vec4 } = TSL;
+    const u = createPatternUniforms();
+    u.progress.setName("sectorProgress");
+    const code = shaderBuilder(language)(Fn(() => {
+      const f = patternSplat([PATTERN_MODES.volumetricKaleidoscope], u, {
+        pos: vec3(1).toVar(), scl: vec3(1).toVar(), rgba: vec4(0.5).toVar("sectorColor"), quat: vec4(0, 0, 0, 1).toVar(),
+      }, uniform(1, "int").setName("sectorIndex"));
+      return f.rgba;
+    })());
+    assert.match(code, /sectorIndex\s*!=\s*0\s*\)[^{]*\{\s*sectorColor\.w\s*=\s*\(\s*sectorColor\.w\s*\*\s*[\w.]*sectorProgress\s*\)/);
+  });
   test(`all pattern IDs and a single twist build to ${language}`, timeout, t => {
     const compile = shaderBuilder(language);
     const { Fn, vec3, vec4 } = TSL;
