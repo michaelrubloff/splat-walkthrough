@@ -935,7 +935,6 @@ export function morphMask(modes: number[], u: MorphUniforms, p: TslNode): { visi
   const revealRadius = mix(safeSoftness.negate(), u.radius, u.progress);
   const edgeBand = smoothstep(0, safeSoftness.mul(2.5), abs(distanceToPivot.sub(revealRadius))).oneMinus()
     .mul(smoothstep(0.001, 0.04, u.progress))
-    .mul(step(0.999, u.progress).oneMinus())
     .toVar();
 
   if (hasFractal && fieldFn) {
@@ -947,11 +946,12 @@ export function morphMask(modes: number[], u: MorphUniforms, p: TslNode): { visi
           .sub(revealPatternThreshold(u.progress)),
         safeSoftness.mul(0.72),
       );
-      edgeBand.assign(max(edgeBand, detailEdge.mul(detailStage).mul(step(0.999, u.progress).oneMinus())));
+      edgeBand.assign(max(edgeBand, detailEdge.mul(detailStage)));
     });
   }
 
-  return { visible: targetMask, edge: edgeBand };
+  // Upstream cuts the edge in one frame. Fade the combined band before the film switches places.
+  return { visible: targetMask, edge: edgeBand.mul(smoothstep(0.8, 1, u.progress).oneMinus()) };
 }
 
 export function morphStyleColor(u: MorphUniforms, rgb: TslNode, p: TslNode, edge: TslNode): TslNode {
