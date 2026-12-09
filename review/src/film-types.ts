@@ -1,9 +1,22 @@
 import type { Track } from "../../core/src/track.ts";
+import type { EntryRef } from "./filmEdit-types.ts";
 
 export type Vec3 = [number, number, number];
 export type Background = { color: Vec3 } | { sky: { top: Vec3; low: Vec3 } };
 export type GlideSettings = { speed: number; height: number; ease: number };
-export type Segment = { t0: number; t1: number; label: string; detail?: string };
+export type StopTie = { a: ["arr" | "dep", number]; o: number };
+export type Segment = {
+  t0: number;
+  t1: number;
+  label: string;
+  detail?: string;
+  ref?: EntryRef; // the film-file entry an edit of this block changes
+  anchor?: StopTie | null; // the stop tie of its start; null = a clock time; absent = not retimable by its start
+  wake?: boolean; // a graphic timed by `wake`
+  fxIndex?: number; // a graphic's companion effect: its index in that graphic's `fx` list
+  draftId?: number; // a draft block (Task 9)
+  check?: string; // a failed check's one-line reason (Task 15)
+};
 export type Mark = { t: number; label: string };
 export type TimelineRow =
   | { id: string; label: string; kind: "segments"; segments: Segment[] }
@@ -32,4 +45,5 @@ export type FilmDoc = {
   stale: Stale;
   sound: string | null; // a file name in public/
   engineKey: string; // sha256 of what the engine was built from; a change means the page must reload
+  compileKey: string; // what the project's own engine was compiled from; equal to engineKey for now
 };
