@@ -350,17 +350,20 @@ export const titleSize = (it: TitleItem) => {
   return { w: n * it.cap * 0.82, h: it.lines.length * it.cap + (it.lines.length - 1) * gap };
 };
 
-/** Sample the upper surface and both lighting fields with the same projected, clamped bilinear weights. */
-export function paintGroundAt(g: PaintGround, u: number, v: number) {
+/** Project a room point into the measurement grid once for all sampled channels. */
+export function paintGridSampler(g: PaintGround, u: number, v: number) {
   const du = u - g.origin[0], dv = v - g.origin[1];
   const coord = (axis: readonly number[], n: number) =>
     Math.max(0, Math.min(n - 1, (du * axis[0] + dv * axis[1]) / g.step));
   const s = coord(g.along, g.ns), d = coord(g.across, g.nd);
   const i = Math.min(Math.floor(s), g.ns - 2), j = Math.min(Math.floor(d), g.nd - 2);
   const a = s - i, b = d - j, k = j * g.ns + i;
-  const sample = (values: readonly number[], stride = 1, c = 0) =>
+  return (values: readonly number[], stride = 1, c = 0) =>
     (1 - b) * ((1 - a) * values[stride * k + c] + a * values[stride * (k + 1) + c])
     + b * ((1 - a) * values[stride * (k + g.ns) + c] + a * values[stride * (k + g.ns + 1) + c]);
+}
+export function paintGroundAt(g: PaintGround, u: number, v: number) {
+  const sample = paintGridSampler(g, u, v);
   return { y: sample(g.hTop), light: [sample(g.light, 3, 0), sample(g.light, 3, 1), sample(g.light, 3, 2)],
     sun: sample(g.sun) };
 }

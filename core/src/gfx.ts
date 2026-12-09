@@ -47,6 +47,7 @@ import { makeTicker } from "./gfxTicker.ts";
 import { createRouteMaterial, makeRoute } from "./kinds/route.ts";
 import { makeArrow } from "./kinds/arrow.ts";
 import { makePaint } from "./kinds/paint.ts";
+import { createPaintSeat } from "./kinds/paintSeat.ts";
 
 export { createRouteMaterial };
 
@@ -626,6 +627,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   const pieceLights: PieceLight[] = [];
   const trim = cfg.light.wb.map(v => v * cfg.light.exposure);
   const probes: (THREE.CubeTexture | undefined)[] = [];
+  let seat: Engine["paintSeat"];
   const built: { it: GfxItem; b: Built }[] = [];
   function buildItem(it: GfxItem, i: number): Built {
     const seed = itemSeed(cfg.project ?? "", it, i);
@@ -666,10 +668,12 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
     for (const [i, it] of cfg.items.entries()) built.push({ it, b: buildItem(it, i) });
     for (const { b } of built) if (b.lights) pieceLights.push(...b.lights.map(l => ({ ...l, power: (t: number) => (on ? l.power(t) : 0) })));
     if (e.fit) {
+      seat = createPaintSeat(cfg.items.filter(it => it.kind === "paint"), e.film?.places);
       setPieceLights(e, pieceLights, 0);
       e.fitKeyLight = cfg.place?.measured?.keyLight;
     }
   } catch (error) {
+    seat?.dispose();
     if (existing) for (const child of [...e.scene.children]) if (!existing.has(child)) child.removeFromParent();
     for (const target of e.probeTargets ?? []) if (probes.includes(target.texture)) {
       e.probeTargets!.delete(target);
@@ -681,6 +685,8 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   for (const { b } of built) console.log(`gfx-metrics ${b.metrics}`);
   const objects = built.flatMap(({ b }) => b.objects);
   if (e.fit) setFitLayers(e, objects);
+  e.paintSeat?.dispose();
+  e.paintSeat = seat;
   const updateLights = (light: SceneLight) => {
     e.fitDaylight = light.cues.reduce((day, cue) => cue.kind === "night" ? day * (1 - cue.weight) : day, 1);
     for (const setLight of lights) setLight(light);
@@ -691,6 +697,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
     objects,
     setVisible: (v) => {
       on = v;
+      if (seat) seat.enabled = v;
     },
     update: (t) => {
       if (lights.length && !e.effects) updateLights({ time: t, cues: [] });

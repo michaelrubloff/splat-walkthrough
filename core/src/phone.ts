@@ -12,6 +12,7 @@ import { pickIndexedCapture } from "./capturePick.ts";
 import { createBloom, createSkyQuad, type Sky } from "./glow.tsl.ts";
 import { createFx, spillOnCapture, type Fx, type FxModeSet } from "./fxlib.ts";
 import type { PieceLightState } from "./fitShade.ts";
+import type { PaintSeat } from "./kinds/paintSeat.ts";
 import type { V3 } from "./gfxPlan.ts";
 import { createPortalFx, portalPasses, type PortalPass } from "./portalFx.ts";
 import { portalGlowStrength } from "./portalMath.ts";
@@ -116,6 +117,7 @@ export type Engine = {
   fitKeyLight?: V3 | null;
   fitDaylight?: number;
   pieceLights?: PieceLightState;
+  paintSeat?: PaintSeat;
   debugPieceLight?: EngineDebug["pieceLight"];
   passA: ReturnType<typeof createSensorPass>; passB: ReturnType<typeof createIspPass>;
   dof: ReturnType<typeof makeDof>; bgSky?: Sky; skyDay?: Sky; skyQuad?: ReturnType<typeof createSkyQuad>;
@@ -379,6 +381,9 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
   const renderer = e.renderer;
   const previous = renderer.autoClear;
   const previousMrt = fit ? renderer.getMRT() : null;
+  const seat = fit && e.paintSeat;
+  const seated = (entry: PlaceObject, selected: AnySplatObject) =>
+    seat?.enabled && entry.kind === "capture" ? seat.objectFor(entry.place, selected) : selected;
   try {
     renderer.autoClear = false;
     if (fit) fit.prepare(e);
@@ -397,11 +402,11 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
       } else if (pass.blendPlace !== undefined && effect !== undefined && fx) {
         const target = e.layers[pass.blendPlace];
         if (!target) throw new Error(`no capture for morph target place ${pass.blendPlace}`);
-        objects = layer.concat(target).filter(o => o.visible).map(o => fx.morphObject(effect, o));
+        objects = layer.concat(target).filter(o => o.visible).map(o => seated(o, fx.morphObject(effect, o)));
       } else {
         const lights = fit && e.pieceLights;
         objects = layer.filter(o => o.visible).map(o => {
-          const source = portals && fs ? portals.fx.objectFor(o) : o.object;
+          const source = seated(o, portals && fs ? portals.fx.objectFor(o) : o.object);
           return lights && o.kind === "capture" ? spillOnCapture(source, lights) : source;
         });
       }
@@ -542,6 +547,7 @@ export const disposeEngine = (e: Engine) => {
     enginePromise = undefined;
   }
   const dispose = () => {
+    e.paintSeat?.dispose();
     for (const target of e.probeTargets ?? []) target.dispose();
     e.probeTargets?.clear();
     e.skyQuad?.dispose();
