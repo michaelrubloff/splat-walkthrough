@@ -1,5 +1,5 @@
 import { handleApiV1 } from "./apiV1.mts";
-import { reopen } from "./requests.mts";
+import { listRequests, reopen } from "./requests.mts";
 import { readLiveState, removeState, writeState, type WindowState } from "./stateFile.mts";
 import { spawn } from "node:child_process";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
@@ -1064,7 +1064,8 @@ export const startServer = async (
   );
   // Undoing an agent's step puts its request back to draft (spec 6.5). This is the watcher's history: the only one.
   watcher.history.onUndoAgent((requestId) => {
-    reopen(root, requestId);
+    // A request the user has since deleted has nothing to reopen; the undo still restores the film files.
+    if (listRequests(root, { status: "all" }).some((r) => r.id === requestId)) reopen(root, requestId);
   });
 
   const keepaliveTimer = setInterval(() => {

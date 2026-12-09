@@ -175,6 +175,41 @@
             "error": "Busy: another change is being saved. Try again in a moment."
           }
         }
+      ],
+      "also": [
+        {
+          "status": 200,
+          "when": "the step's request was deleted since: its film changes are undone and there is nothing to reopen",
+          "answer": {
+            "step": {
+              "$nullable": {
+                "id": 1,
+                "at": "2026-12-09T10:00:05.000Z",
+                "who": "window",
+                "label": "dissolve speed 4 -> 6",
+                "requestId": {
+                  "$nullable": "request-id"
+                },
+                "files": [
+                  {
+                    "rel": "src/blocking.ts",
+                    "before": {
+                      "$nullable": "0000000000000000000000000000000000000000000000000000000000000000"
+                    },
+                    "after": {
+                      "$nullable": "1111111111111111111111111111111111111111111111111111111111111111"
+                    },
+                    "binary": false
+                  }
+                ]
+              }
+            },
+            "$optional": [
+              "note"
+            ],
+            "note": "Request n1 was deleted, so there was nothing to reopen; its film changes were undone."
+          }
+        }
       ]
     },
     "GET /api/v1/history?limit=5": {

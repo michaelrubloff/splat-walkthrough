@@ -192,7 +192,14 @@ export async function handleApiV1(
       } else if (id < newest) {
         d.sendJson(res, 409, { error: `Step ${id} is not the newest step. Read GET /api/v1/history and send the newest id.` });
       } else {
-        d.sendJson(res, 200, { step: history.undo() });
+        // Ask before undoing: the undo itself reopens the step's request when it still exists.
+        const top = history.list(1)[0];
+        const gone = top?.who === "agent" && top.requestId !== null &&
+          !listRequests(d.root, { status: "all" }).some((r) => r.id === top.requestId);
+        const step = history.undo();
+        d.sendJson(res, 200, gone
+          ? { step, note: `Request ${top.requestId} was deleted, so there was nothing to reopen; its film changes were undone.` }
+          : { step });
       }
     } catch (err) {
       if (err instanceof HistoryConflictError) d.sendJson(res, err.status, { error: d.oneLineError(err) });

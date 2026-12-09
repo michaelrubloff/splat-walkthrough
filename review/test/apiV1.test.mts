@@ -4,6 +4,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { request as httpRequest } from "node:http";
 import { test, type TestContext } from "node:test";
+import { deleteDraft } from "../src/drafts.mts";
 import { fileVersion } from "../src/filmEdit.mts";
 import { startServer } from "../src/server.mts";
 import { stateFilePath, writeState } from "../src/stateFile.mts";
@@ -633,4 +634,58 @@ test("undo answers 503 when the request store is busy, puts the film file back, 
   rmSync(lock, { force: true });
   assert.equal((await call(w.url + "/api/v1/undo", "POST", { step: step.id })).status, 200);
   assert.equal(readFileSync(path, "utf8"), original);
+});
+
+const aNote = {
+  t: 1, frame: 30, text: "answered, then deleted", point: null, background: null,
+  where: { u: 0, v: 0, y: 1, place: 0, world: [0, 1, 0] },
+  looking: { yawDeg: 0, pitchDeg: 0, target: null },
+  active: { walk: null, effects: [], graphics: [], speed: 0 },
+};
+
+test("undoing the agent step of a deleted note still succeeds, with a note; the step below stays reachable", T, async (t) => {
+  const w = await start(t);
+  const path = join(w.dir, blocking);
+  const original = readFileSync(path, "utf8");
+  const edit = await call(w.url + "/api/v1/edit", "POST", { op: speedOp(6), base: bases(w.dir) });
+  assert.equal(edit.status, 200, JSON.stringify(edit.body));
+  const edited = readFileSync(path, "utf8");
+  const note = await call(w.url + "/api/notes", "POST", { note: aNote });
+  const id = "n" + note.body.id;
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", { ids: [id] }, 200);
+  await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "a" }, 200);
+  await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", `${R}/${id}/close`, { caller: "a", reply: "Looked; fine." }, 200);
+  const del = await fetch(w.url + "/api/notes/" + note.body.id, { method: "DELETE" });
+  assert.equal(del.status, 204);
+  const steps = (await call(w.url + "/api/v1/history", "GET")).body.steps as { id: number; who: string }[];
+  assert.deepEqual(steps.map((s) => s.who), ["agent", "window"]);
+  const first = await call(w.url + "/api/v1/undo", "POST", { step: steps[0].id });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(first.body.step.id, steps[0].id);
+  assert.match(first.body.note, new RegExp(`Request ${id} was deleted`));
+  const sample = (contract.routes["POST /api/v1/undo"] as any).also[0].answer;
+  assert.deepEqual(checkShape(sample, first.body), []);
+  assert.equal(readFileSync(path, "utf8"), edited, "the window's edit is still applied");
+  const second = await call(w.url + "/api/v1/undo", "POST", { step: steps[1].id });
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  assert.equal(second.body.note, undefined);
+  assert.equal(readFileSync(path, "utf8"), original);
+});
+
+test("undoing the agent step of a deleted draft whose close changed a film file restores the file and says so", T, async (t) => {
+  const w = await start(t);
+  await create(w);
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
+  await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "a" }, 200);
+  const path = join(w.dir, blocking);
+  const original = readFileSync(path, "utf8");
+  writeFileSync(path, original + "\n// agent\n");
+  await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d1/close", { caller: "a", reply: "Done." }, 200);
+  deleteDraft(w.dir, 1);
+  const step = (await call(w.url + "/api/v1/history", "GET")).body.steps[0];
+  const undone = await call(w.url + "/api/v1/undo", "POST", { step: step.id });
+  assert.equal(undone.status, 200, JSON.stringify(undone.body));
+  assert.match(undone.body.note, /Request d1 was deleted/);
+  assert.equal(readFileSync(path, "utf8"), original);
+  assert.deepEqual((await call(w.url + R, "GET")).body.requests, []);
 });
