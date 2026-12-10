@@ -242,6 +242,53 @@ class WallAtTests(unittest.TestCase):
         self.assertEqual(quiet.returncode, 0, quiet.stderr)
         self.assertEqual(quiet.stderr, "")
 
+    TAKEN = (r"wallat: the splats taken for the wall stand 0\.\d\d m in front of its fitted plane within 0\.5 m of the "
+             r"point \(a conduit, a ledge or a frame close to the wall\?\); `at` is on their front")
+
+    def test_a_conduit_close_to_the_wall_is_taken_for_it_and_warned(self):
+        # A conduit within the trim (0.15 m) of the wall is kept with the wall's own splats, so the fit cannot tell it
+        # from the wall: `clutter` reads 0, and `at` goes to its front. Before, nothing said so. Now wallat warns when
+        # the front of the splats it kept stands more than 0.05 m off the plane fitted to them.
+        for off in (0.06, 0.08):
+            with self.subTest(off=off):
+                self.write_scene(self.wall(-1.5, 1.5, 3.0), self.pipe(off), self.floor())
+                result = self.wallat("0.2,0.03,1.5", "--toward", "0.3,2.5", "--json")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                fit = json.loads(result.stdout)
+                self.assertGreater(fit["at"][1], off - 0.02, fit)  # on the conduit's front, not the wall's (v = 0)
+                self.assertLess(abs(fit["clutter"]), 0.01, fit)  # what the clutter warning reads: nothing
+                self.assertRegex(result.stderr, self.TAKEN)
+                self.assertNotIn("in front of the wall", result.stderr)
+        # 0.1 m out, decided: a conduit as dense as the wall makes the band too rough for a plane, and it is refused
+        # with its rms; a sparser one (a quarter of the splats) is taken for the wall, `at` on its front, and warned.
+        self.write_scene(self.wall(-1.5, 1.5, 3.0), self.pipe(0.1), self.floor())
+        dense = self.wallat("0.2,0.03,1.5", "--toward", "0.3,2.5", "--json")
+        self.assertEqual(dense.returncode, 2, dense.stderr)
+        self.assertRegex(dense.stderr.strip().splitlines()[-1], r"^no wall at 0\.20,0\.03,1\.50: rms above 0\.04 m")
+        self.write_scene(self.wall(-1.5, 1.5, 3.0), self.pipe(0.1)[::4], self.floor())
+        sparse = self.wallat("0.2,0.03,1.5", "--toward", "0.3,2.5", "--json")
+        self.assertEqual(sparse.returncode, 0, sparse.stderr)
+        self.assertGreater(json.loads(sparse.stdout)["at"][1], 0.05, sparse.stdout)
+        self.assertRegex(sparse.stderr, self.TAKEN)
+
+    def test_splats_behind_the_wall_are_said_to_stand_behind_it(self):
+        # A surface 0.26 m behind the wall (dropped by the trim) and a sparse conduit 0.11 m in front of it (kept): the
+        # front of all the band's splats is 0.07 m further back than the kept ones', so `clutter` is negative. It was
+        # printed as "splats stand -0.07 m in front of the wall"; it says where they stand now.
+        u, h = lattice(-1.5, 1.5, 0.0, 3.0, 0.06)
+        back = self.splats(u, np.full_like(u, -0.26), h)
+        self.write_scene(self.wall(-1.5, 1.5, 3.0), back, self.pipe(0.11)[::4], self.floor())
+        result = self.wallat("0.2,0.03,1.5", "--toward", "0.3,2.5", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        fit = json.loads(result.stdout)
+        self.assertLess(fit["clutter"], -0.05, fit)
+        self.assertRegex(result.stderr, r"wallat: splats stand behind the wall within 0\.5 m of the point \(a recess, "
+                         r"a window, the far side of a thin wall\?\); counted with it, they would put `at` 0\.0\d m "
+                         r"further back")
+        self.assertRegex(result.stderr, self.TAKEN)  # and the conduit it kept is named too
+        self.assertNotIn("in front of the wall", result.stderr)
+        self.assertNotRegex(result.stderr, r"-\d")  # no negative distance is printed
+
     def test_doorway_cuts_the_flat_run(self):
         # The doorway is 1 m wide and its near edge 0.5 m from the point; without it the wall runs 4.5 m.
         self.write_scene(self.wall(-1.5, 3.0, 3.0, door=(0.7, 1.7, 2.1)), self.floor())
