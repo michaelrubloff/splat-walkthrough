@@ -72,6 +72,31 @@ export function spillColorNode(stored: TslNode, gain: TslNode): TslNode {
 }
 
 /**
+ * The pieces' shade (src/fitShade.ts) on a part of the scan that piece lights reach by `gain` on each channel: it keeps
+ * the place's light off it, not the pieces' own, so (shade + gain) / (1 + gain), the gain held to SPILL_MAX.
+ * src/lightBudget.ts spillShade is its twin.
+ */
+export function spillShadeNode(shade: TslNode, gain: TslNode): TslNode {
+  const g = gain.min(SPILL_MAX);
+  return g.add(shade).div(g.add(1));
+}
+
+/**
+ * The gain a film's piece lights give the scan at `position`, on each channel, for spillShadeNode. The shade pass has
+ * no splat normal, so it takes a surface facing each light: the most a splat there takes, and about a tenth more than
+ * the spill's (70 % of it ignores the normal). The shade it sets, (s + g) / (1 + g), moves by under 1 % for that.
+ */
+export function spillGainNode(state: PieceLightState, position: TslNode): TslNode {
+  const gain = vec3(0).toVar();
+  for (const slot of state.slots) {
+    const reach = spillReach(slot, position);
+    const toward = reach.nearest.sub(position).div(reach.d.max(1e-6));
+    gain.addAssign(slot.radiance.mul(spillIrradianceNode(slot, position, toward, reach)));
+  }
+  return gain;
+}
+
+/**
  * The selected source already contains the ordered capture effects, including night. Each piece light multiplies a
  * splat's color, in linear light, by 1 + its tint times its irradiance there over the place's light ([spill];
  * src/lightBudget.ts spillIrradiance is this shader's twin and says why).

@@ -1,6 +1,7 @@
 import * as THREE from "three/webgpu";
-import { Fn, If, float, max, screenUV, smoothstep, texture, uniform, vec2, vec3 } from "three/tsl";
+import { Fn, If, float, max, screenUV, smoothstep, texture, uniform, vec2, vec3, vec4 } from "three/tsl";
 import type { AnySplatObject } from "@sparkjsdev/radix";
+import { spillGainNode, spillShadeNode } from "./fxlib.ts";
 import { budgetLights, lightsLine, spillTint, type PieceLight } from "./lightBudget.ts";
 import type { Engine } from "./phone.ts";
 
@@ -88,8 +89,26 @@ export function createFitShade(depth: THREE.Texture, pieceMoments: THREE.Texture
     });
     return shade;
   })();
-  return { factor, update(e: Engine) {
+  // The capture camera's view to the world: where a receiver of the scan stands, for the piece lights.
+  const viewToWorld = uniform(new THREE.Matrix4());
+  /**
+   * The shade on each channel where a film's piece lights reach the scan: a piece's shadow keeps the place's light off
+   * the scan, not the pieces' own light ([spill]; src/lightBudget.ts spillShade). Elsewhere, and on a channel no light
+   * reaches, the shade itself.
+   */
+  const lit = (state: PieceLightState) => Fn(() => {
+    const shade = vec3(factor).toVar();
+    const splat = texture(depth, screenUV);
+    If(splat.a.greaterThan(0).and(factor.lessThan(1)), () => {
+      const z = splat.r.div(max(splat.a, 1e-6)).max(1e-4);
+      const position = viewToWorld.mul(vec4(viewPosition(screenUV, z), 1)).xyz.toVar();
+      shade.assign(spillShadeNode(shade, spillGainNode(state, position)));
+    });
+    return shade;
+  })();
+  return { factor, lit, update(e: Engine) {
     keyView.value.fromArray(e.fitKeyLight ?? [0, 1, 0]).transformDirection(e.refCam.matrixWorldInverse);
     daylight.value = e.fitDaylight ?? 1;
+    viewToWorld.value.copy(e.refCam.matrixWorld);
   } };
 }

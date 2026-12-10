@@ -394,7 +394,7 @@ const finish = (e: Engine) => {
 // supplied NDC. Radix tests the segment to the final splat center, so a footprint crossing
 // the rim is kept or dropped as a whole. A near-side foreground splat can cover the opening.
 async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = e.skyDay ?? e.bgSky, fs?: FilmState, fit?: FitLayer,
-  rawCapture = false, coverage = false) {
+  rawCapture = false, coverage = false): Promise<PieceLightState | undefined> {
   const portals = e.portals;
   const passes: PortalPass[] = portals && fs ? portalPasses(e.film!, fs) : [{ place, cut: "none" }];
   camera.updateWorldMatrix(true, false);
@@ -407,6 +407,7 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
     seat?.enabled && entry.kind === "capture" ? seat.objectFor(entry.place, selected) : selected;
   try {
     renderer.autoClear = false;
+    let spilled: PieceLightState | undefined; // the piece lights a pass lit the scan's captures with
     if (fit) fit.prepare(e);
     else {
       // A coverage draw leaves the target transparent black where the scan is not, without the film's background.
@@ -428,6 +429,7 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
         objects = layer.concat(target).filter(o => o.visible).map(o => seated(o, fx.morphObject(effect, o)));
       } else {
         const lights = fit && !e.debugNoSpill && e.pieceLights;
+        if (lights && lights.slots.length && layer.some(o => o.visible && o.kind === "capture")) spilled = lights;
         objects = layer.filter(o => o.visible).map(o => {
           const source = seated(o, portals && fs ? portals.fx.objectFor(o) : o.object);
           return withSpill(source, o.kind, lights);
@@ -455,6 +457,7 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
       if (fit) renderer.autoClear = pass === passes[0];
       renderer.render(e.scene, camera);
     }
+    return spilled;
   } finally {
     if (fit) renderer.setMRT(previousMrt);
     renderer.autoClear = previous;
@@ -532,8 +535,8 @@ export const renderFrame = (e: Engine, inp: FrameInputs, mode: Mode, pupilOverri
   }
   const fs = inp.film;
   if (e.portals && !fs) throw new Error(`frame ${inp.frame}: no film state for a film with portals (export the track again)`);
-  await drawSplats(e, e.refCam, fs?.place ?? 0, sky, fs, e.fit);
-  e.fit?.composite(e, sky);
+  const spilled = await drawSplats(e, e.refCam, fs?.place ?? 0, sky, fs, e.fit);
+  e.fit?.composite(e, sky, spilled);
   if (e.glow) {
     const ringGlow = fs && e.film && (!e.film.portals[fs.portal]?.morphOnly || e.effects?.glows);
     const strength = ringGlow && e.portals && e.film?.look && e.effectsGlow === 0

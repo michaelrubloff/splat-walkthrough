@@ -28,6 +28,13 @@ test("5 cm apart stop the piece", timeout, () => {
   assert.equal(measure.groundAgreement([0, 0.02, 0.05]).ok, false);
 });
 
+test("ground that disagrees round a note (a stair head) stops with the walk's floor offered as the fix", timeout, () => {
+  // Chambers note 3: the tiled column at the stair head, probes 0.41 to 0.98 m, the walk on the floor at 0
+  const message = measure.groundDisagreement([0.41, 0.98, 0.62], 0, 312);
+  assert.match(message, /^Ground samples differ by 0\.570 m \(limit 0\.03 m\): 0\.41, 0\.98, 0\.62 m round the note/);
+  assert.match(message, /The walk's floor at frame 312 is 0\.000 m: pass --ground 0\.000 if the piece stands on that floor/);
+});
+
 function strip(): measure.PaintGrid {
   return { ns: 13, nd: 5, from: [0, 0], to: [5, 0], origin: [-0.5, -1], step: 0.5,
     hMed: Array(65).fill(0), hTop: Array(65).fill(0), captured: Array(65).fill(1) };

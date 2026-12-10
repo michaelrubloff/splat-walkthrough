@@ -736,10 +736,25 @@ export function lightSpots(it: GfxItem, design: string): { name: string; at: V3 
   if (it.kind === "marquee") return [{ name: it.name, at: marqueeLightAt(it) }];
   if (it.kind === "screen") return [{ name: it.name, at: screenLightAt(it) }]; // every design lights the scan
   if (it.kind === "ticker" && design !== "classic") return [{ name: it.name, at: tickerLightAt(it) }];
-  if (it.kind === "paint" && design === "lightStrip") {
-    return [{ name: it.name, at: world(it.at.u, it.at.v, paintGroundAt(it.ground, it.at.u, it.at.v).y + 0.09) }];
-  }
+  if (it.kind === "paint" && design === "lightStrip") return [{ name: it.name, at: paintLightLine(it).at }];
   return [];
+}
+
+/** How far a light strip's diffusers stand over the floor (src/kinds/paint.ts buildPaintGeometry's lift and seat). */
+export const LIGHT_STRIP_TOP = 0.0049;
+/**
+ * A light strip inscription's piece light: a line along its reading direction through the middle of its lettering, at
+ * the diffusers' top over the measured floor, from a quarter capital in from each end of its widest line.
+ */
+export function paintLightLine(it: PaintItem): { at: V3; span: V3 } {
+  const { width, cap, room } = paintLayout(it);
+  const half = Math.max(0, width / 2 - cap / 4);
+  const end = (x: number): V3 => {
+    const [u, v] = room(x, 0);
+    return world(u, v, paintGroundAt(it.ground, u, v).y + LIGHT_STRIP_TOP);
+  };
+  const a = end(-half), b = end(half);
+  return { at: [0, 1, 2].map(i => (a[i] + b[i]) / 2) as V3, span: [0, 1, 2].map(i => (b[i] - a[i]) / 2) as V3 };
 }
 
 // ---- ticker bitmap and power-on timing (shared by Radix and PlayCanvas; no three.js, no DOM) ----

@@ -10,7 +10,8 @@
  * cancels out, so a sign lights a dim station and a sunny street by the same share, as its face is drawn against the
  * same white in both. E falls with the square of the distance (softened over SPILL_SOFT for the source's own size);
  * a long piece (a neon word, a ticker, a box's face) is a line light along `span`, which near it falls only with the
- * distance. The light ends at `radius` (lightReach: where it has fallen to 2 % of the place's light), smoothly.
+ * distance. The light ends at `radius` (lightReach: where it has fallen to 2 % of the place's light), smoothly. The
+ * pieces' contact and cast shadows on the scan (src/fitShade.ts) dim the place's light, not the pieces' own (spillShade).
  */
 import type { RGB, V3 } from "./gfxPlan.ts";
 
@@ -112,6 +113,20 @@ export function spillColor(stored: readonly number[], gain: readonly number[]): 
     const linear = c >= 0.04045 ? ((c + 0.055) / 1.055) ** 2.4 : c / 12.92;
     const lit = linear * (Math.min(SPILL_MAX, gain[i]) + 1);
     return lit >= 0.0031308 ? 1.055 * Math.max(lit, 1e-9) ** (1 / 2.4) - 0.055 : lit * 12.92;
+  }) as V3;
+}
+
+/**
+ * The pieces' shade on the scan (src/fitShade.ts: their contact and cast shadows, 1 where there are none) where piece
+ * lights reach, on each channel, as src/fxlib.ts spillShadeNode draws it. A shadow keeps the place's light off a
+ * surface, not the pieces' own light: a surface the spill draws 1 + gain times as bright (spillColor, in linear light),
+ * in a shade s, ends s + gain times as bright, so the shade on it is (s + gain) / (1 + gain), the gain held to
+ * SPILL_MAX as spillColor holds it. Where no light reaches (gain 0) or nothing shades (s = 1), it is s itself.
+ */
+export function spillShade(shade: number, gain: readonly number[]): V3 {
+  return [0, 1, 2].map(i => {
+    const g = Math.min(SPILL_MAX, gain[i]);
+    return (shade + g) / (g + 1);
   }) as V3;
 }
 

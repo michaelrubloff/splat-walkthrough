@@ -25,7 +25,10 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 - Lit pieces light the scan near them as lights do: the scan's color is multiplied in linear light by the piece's
   irradiance over the place's own, falling with distance (a line light along long pieces) and ending where it falls to
   2 %. Before, it was added to the stored color out to 2 to 7 m, which washed out whole frames (a lightbox) or lifted
-  everything evenly. `--debug-opts noSpill=true` renders without it.
+  everything evenly. `--debug-opts noSpill=true` renders without it. A piece's shadow no longer dims its own light, and
+  a `lightStrip` inscription lights the floor along it a little instead of a pool 2 m round one point.
+- `gfx-add` stopped on uneven ground round a note (a stair head) without a way on; it now offers the walk's floor
+  there as `--ground`.
 - A lightbox's face (`sign`, `blade`) is drawn at most 1.3 times the local white, so it no longer blows out to white
   with a bloom over its lettering.
 - `gfx-add` fails a piece that is never wholly in frame from its front once finished (a plate seen only from behind

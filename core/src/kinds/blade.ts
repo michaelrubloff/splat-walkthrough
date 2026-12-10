@@ -209,8 +209,10 @@ function enamelShop(x: Fitted, it: BladeItem, rig: Rig, place: Place, iron: THRE
 }
 
 /**
- * How bright an edge-lit panel is, on average over its face, against the local white: its LEDs light the etched lettering
- * and rules (a quarter or so of the panel) at 250 cd/m2 or so by a lit wall's 50, so about as bright as a lightbox face.
+ * How bright an edge-lit panel is, on average over its face, against the local white. Measured on the Chambers check
+ * ("Chambers", capitals 0.33 of the panel, frame 572): the etching covers 21 % of the panel and edgeLit's glow draws
+ * it at 2.86 in linear light over the glass (1.7 x nearEdge, before the display clips it) by a white of 0.40, so 1.46;
+ * the display clips 84 % of it. 1.3 stays under that (fewer letters etch less of the panel).
  */
 export const EDGE_LIT_GLOW = 1.3;
 /**

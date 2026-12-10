@@ -424,6 +424,27 @@ test("fitted frames keep the same readers at zero and full piece-light power", l
   assert.equal(collection.objects[1].object, sky.object);
 });
 
+test("the composite spares the piece lights the frame's passes lit the scan with, and only those", limit, async t => {
+  const { setPieceLights } = await import("../src/fitShade.ts");
+  const { e, fit, draw } = await frameHarness(t, true);
+  const composite = t.mock.method(fit!, "composite");
+  const capture = frameCapture(0), sky = { ...frameCapture(0), kind: "sky" as const, file: 1 };
+  const lit = () => composite.mock.calls.at(-1)!.arguments[2];
+  e.layers = [[capture, sky]];
+  await draw(1);
+  assert.equal(lit(), undefined, "no piece lights");
+  setPieceLights(e, [frameLight], 1);
+  await draw(1);
+  assert.equal(lit(), e.pieceLights);
+  e.debugNoSpill = true;
+  await draw(1);
+  assert.equal(lit(), undefined, "the debug option noSpill draws neither");
+  e.debugNoSpill = false;
+  e.layers = [[sky]];
+  await draw(1);
+  assert.equal(lit(), undefined, "no capture took the light");
+});
+
 test("fitted portal passes wrap the capture selected by objectFor", limit, async t => {
   const { setPieceLights } = await import("../src/fitShade.ts");
   const { e, draw } = await frameHarness(t, true);
@@ -523,6 +544,18 @@ for (const language of ["WGSL", "GLSL"] as const) {
       fit.composite(e);
       assert.equal(draws.length, 3);
       assert.match(draws[2], language === "WGSL" ? /frag_depth/ : /gl_FragDepth/);
+      // With piece lights the composite's shade spares their light: its own shader, built once for the film's lights;
+      // without them (or with none lit), the plain composite.
+      const { setPieceLights } = await import("../src/fitShade.ts");
+      setPieceLights(e, [{ name: "lit", at: [0, 1, -2], span: [0.5, 0, 0], color: [1, 0.8, 0.6], radius: 2, power: () => 1 }], 0);
+      fit.composite(e, undefined, e.pieceLights);
+      fit.composite(e, undefined, e.pieceLights);
+      fit.composite(e);
+      fit.composite(e, undefined, { slots: [], objects: new WeakMap() });
+      assert.equal(draws.length, 7);
+      assert.notEqual(draws[3], draws[2]);
+      assert.deepEqual([draws[4], draws[5], draws[6]], [draws[3], draws[2], draws[2]]);
+      assert.match(draws[3], language === "WGSL" ? /frag_depth/ : /gl_FragDepth/);
       for (const shader of draws) {
         assert.match(shader, language === "WGSL" ? /textureLoad|textureSample/ : /texture(Lod|Grad|Fetch)?\(/);
         assert.doesNotMatch(shader, /undefined|NaN/);

@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   anchorOf, applySet, boardMount, chooseDesign, engineRefusal, insertEntries, parseArgs, pieceName, preconditionWarnings, readNotes,
-  alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundQuality, lastHeading, nextTurnTarget, SENTINEL, denseLayers, signHang, sentinelHint, walkPath,
+  alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundDisagreement, groundQuality, lastHeading, nextTurnTarget, SENTINEL, denseLayers, signHang, sentinelHint, walkPath,
   wallInputs, wallPoint, wallWarnings,
   type AddRequest, type Note, type PaintGrid, type Piece,
 } from "../src/gfxAdd.ts";
@@ -109,9 +109,10 @@ function measureGround(piece: Piece, name: string, anchor: UV, heading: UV, walk
   let samples = clearance(anchor, heading);
   const fallback = piece.ground === undefined && samples.some(p => Number.isNaN(p.ground)) ? walk.floor(frame) : undefined;
   if (fallback !== undefined) say(`${name}  vclear ground +nan; using the walk floor at frame ${frame}: ${fallback.toFixed(3)} m.`);
-  const result = groundAgreement(samples.map(p => Number.isNaN(p.ground) ? fallback ?? NaN : p.ground));
+  const grounds = samples.map(p => Number.isNaN(p.ground) ? fallback ?? NaN : p.ground);
+  const result = groundAgreement(grounds);
   if (piece.ground === undefined) {
-    if (!result.ok) throw new Error(`Ground samples differ by ${result.spread.toFixed(3)} m (limit 0.03 m).`);
+    if (!result.ok) throw new Error(groundDisagreement(grounds, walk.floor(frame), frame));
     if (fallback === undefined) say(`${name}  ground ${result.ground.toFixed(3)} m, three points within ${(result.spread * 1000).toFixed(0)} mm.`);
   }
   const ground = piece.ground ?? result.ground;

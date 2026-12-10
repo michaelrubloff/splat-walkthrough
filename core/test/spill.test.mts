@@ -4,7 +4,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import {
   SPILL_FLOOR, SPILL_MAX, SPILL_SOFT, SPILL_WRAP, budgetLights, lightGap, lightLine, lightPower, lightReach, nearestOnLight, spillColor,
-  spillGain, spillIrradiance, spillTint, type PieceLight,
+  spillGain, spillIrradiance, spillShade, spillTint, type PieceLight,
 } from "../src/lightBudget.ts";
 import type { V3 } from "../src/gfxPlan.ts";
 
@@ -32,6 +32,45 @@ test("a point light falls with the square of the distance, faces its surfaces, a
   assert.ok(facing(5.9) < 0.05 * facing(5.9 * 0.5));
   assert.equal(facing(6), 0);
   assert.equal(facing(7), 0);
+});
+
+test("the far side of a thin wall takes at most SPILL_WRAP of the light where it stands, and none past the reach", limit, () => {
+  // No occlusion. The far side of a 0.2 m wall a piece hangs on (z = 0, its light 0.3 m out) takes the share of the
+  // light that ignores the normal, less what its turned-away normal takes off: at most SPILL_WRAP (0.7) of what a
+  // surface facing the light there takes, 2 SPILL_WRAP - 1 (0.4) with the light square behind it; and it ends where
+  // the light does. Pinned here, it is what the far side of a wall shows (0.6 of its front 1 m along, 0.8 2 m along).
+  for (const light of [{ at: [0, 2, 0.3] as V3, radius: 3 }, { at: [0, 2, 0.3] as V3, span: [1.2, 0, 0] as V3, radius: 4 }]) {
+    for (const x of [0, 0.4, 1, 2, 2.8, 3.5, 5]) {
+      const p: V3 = [x, 2, -0.2], q = nearestOnLight(light, p);
+      const d = Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]);
+      const facing = spillIrradiance(light, p, [(q[0] - p[0]) / d, (q[1] - p[1]) / d, (q[2] - p[2]) / d]);
+      const back = spillIrradiance(light, p, [0, 0, -1]);
+      assert.ok(back <= SPILL_WRAP * facing + 1e-12, `behind at ${x} m: ${back} vs ${facing} facing the light`);
+      if (x === 0 && !light.span) assert.ok(close(back, (2 * SPILL_WRAP - 1) * facing, 1e-9), "square behind");
+      if (d >= light.radius) assert.equal(back, 0, `behind at ${x} m, past the reach`);
+    }
+    const front = (x: number) => spillIrradiance(light, [x, 2, 0], [0, 0, 1]);
+    const back = (x: number) => spillIrradiance(light, [x, 2, -0.2], [0, 0, -1]);
+    if (!light.span) for (const [x, share] of [[1, 0.62], [2, 0.78]]) assert.ok(close(back(x) / front(x), share, 0.03), `${x}: ${back(x) / front(x)}`);
+  }
+});
+
+test("a piece's shadow keeps the place's light off the scan, not the pieces' own", limit, () => {
+  // in linear light: a surface the spill draws 1 + g times as bright, in a shade s, ends s + g times as bright
+  for (const s of [0.34, 0.5, 0.68, 0.9]) for (const g of [0.05, 0.2, 1.5]) {
+    const shade = spillShade(s, [g, g / 2, 0]);
+    assert.ok(close(shade[0] * (1 + g), s + g, 1e-12) && close(shade[1] * (1 + g / 2), s + g / 2, 1e-12));
+    assert.equal(shade[2], s, "a channel no light reaches keeps the shade");
+    assert.ok(shade[0] > s && shade[0] < 1);
+  }
+  // unshaded, or unlit: the shade itself, exactly
+  assert.deepEqual(spillShade(1, [0.3, 2, 9]), [1, 1, 1]);
+  assert.deepEqual(spillShade(0.42, [0, 0, 0]), [0.42, 0.42, 0.42]);
+  // the gain is held to SPILL_MAX, as the spill holds it
+  assert.deepEqual(spillShade(0.5, [99, 99, 99]), spillShade(0.5, [SPILL_MAX, SPILL_MAX, SPILL_MAX]));
+  // so the gain a shaded surface shows over its unlit self is g / s, not g: the share of its light the piece's is
+  const shown = (s: number, g: number) => spillShade(s, [g, g, g])[0] * (1 + g) / s - 1;
+  assert.ok(close(shown(0.75, 0.15), 0.2, 1e-12));
 });
 
 test("a line light is a point far off, and near its middle falls only with the distance", limit, () => {
@@ -115,6 +154,7 @@ const { bladeLight } = await import("../src/kinds/blade.ts");
 const { neonLight } = await import("../src/kinds/neon.ts");
 const { tickerLight } = await import("../src/kinds/ticker.ts");
 const { CALLOUT_LIGHT } = await import("../src/kinds/label.ts");
+const { LIGHT_STRIP_FLOOR, LIGHT_STRIP_GLOW } = await import("../src/kinds/paint.ts");
 
 /**
  * The mean gain on a wall (the plane z = 0, facing +z) over its points within 0.5 m of a piece's lit part (the segment
@@ -165,6 +205,26 @@ test("every lit kind brightens the scan within 0.5 m of its lit parts by at leas
   }
 });
 
+test("a light strip lights the floor round it a little, along its length, not a pool 2 m wide", limit, () => {
+  // the inscription of the Chambers check: 5.38 m across at 1.6 m capitals, on a floor (y = 0) facing up
+  const width = 5.38, cap = 1.6, full = lightPower(width * cap * 0.4, LIGHT_STRIP_GLOW);
+  const half = width / 2 - cap / 4;
+  const strip: PieceLight = { name: "strip", at: [0, 0.0049, 0], span: [half, 0, 0], color: [1, 1, 1],
+    radius: lightReach(full * LIGHT_STRIP_FLOOR), power: () => full * LIGHT_STRIP_FLOOR };
+  const floor = (x: number, z: number) => spillGain([strip], [x, 0, z], [0, 1, 0], 0);
+  // a faint pool along it: 5 to 20 % within 0.3 m of its middle, a few percent 1 m off, under 2 % at 2 m
+  for (const x of [-1.5, 0, 1.5]) {
+    assert.ok(floor(x, 0.3) > 0.05 && floor(x, 0.3) < 0.2, `${x}: ${floor(x, 0.3)} at 0.3 m`);
+    assert.ok(floor(x, 1) < 0.06, `${x}: ${floor(x, 1)} at 1 m`);
+    assert.ok(floor(x, 2) < 0.02, `${x}: ${floor(x, 2)} at 2 m`);
+  }
+  assert.equal(floor(0, strip.radius + 0.01), 0);
+  // where the old light, all its power at a point 9 cm over the floor, lit the floor 1-2 m off by 40 % and more
+  const point: PieceLight = { ...strip, at: [0, 0.09, 0], span: undefined, radius: lightReach(full), power: () => full };
+  assert.ok(spillGain([point], [0, 0, 1.5], [0, 1, 0], 0) > 0.4);
+  assert.ok(floor(0, 1.5) < 0.1 * spillGain([point], [0, 0, 1.5], [0, 1, 0], 0));
+});
+
 test("a merged light runs from the one to the other, so each keeps a light as near as its own", limit, () => {
   const a: PieceLight = { name: "a", at: [0, 0, 0], span: [0.5, 0, 0], color: [1, 1, 1], radius: 2, power: () => 1 };
   const b: PieceLight = { name: "b", at: [3, 0, 0], color: [1, 1, 1], radius: 3, power: () => 2 };
@@ -202,7 +262,7 @@ test("two lights farther apart than their reach do not light the space between t
 // The spill's shader (src/fxlib.ts) built from fixed inputs and evaluated here, node by node, against its CPU twin.
 const THREE = await import("three/webgpu");
 const { TSL } = await import("@sparkjsdev/radix");
-const { spillColorNode, spillIrradianceNode, withSpill } = await import("../src/fxlib.ts");
+const { spillColorNode, spillIrradianceNode, spillShadeNode, withSpill } = await import("../src/fxlib.ts");
 const { setPieceLights } = await import("../src/fitShade.ts");
 
 type Node = { value?: number | { toArray(): number[] }; node?: Node; nodes?: Node[]; op?: string; method?: string;
@@ -280,6 +340,17 @@ test("the shader lights a stored color as its CPU twin does, and leaves it as st
   assert.ok(close(decode(spillColor([0.5, 0.5, 0.5], [0.25, 0.25, 0.25])[0]), 1.25 * decode(0.5), 1e-12));
   assert.ok(close(decode(spillColor([0.5, 0.5, 0.5], [99, 99, 99])[0]), (1 + SPILL_MAX) * decode(0.5), 1e-12));
   assert.deepEqual(spillColor([0.31, -0.2, 0.7], [0, 0, 0]), [0.31, -0.2, 0.7]);
+});
+
+test("the composite's shade spares the pieces' light as its CPU twin does", limit, () => {
+  const { vec3, float } = TSL;
+  for (const shade of [1, 0.9, 0.68, 0.34]) for (const gain of [[0, 0, 0], [0.15, 0.4, 0.02], [9, 0.5, 2]] as V3[]) {
+    const node = spillShadeNode(vec3(float(shade)), vec3(...gain)) as Node;
+    const cpu = spillShade(shade, gain);
+    for (let i = 0; i < 3; i++) {
+      assert.ok(Math.abs(evaluate(node, i) - cpu[i]) < 1e-12, `${shade} by ${gain}, channel ${i}: ${evaluate(node, i)} vs ${cpu[i]}`);
+    }
+  }
 });
 
 test("a film without lit pieces draws its captures untouched ([gfx-idle])", limit, () => {

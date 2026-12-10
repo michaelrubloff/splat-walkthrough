@@ -31,6 +31,18 @@ export function groundAgreement(samples: number[]) {
   return { ok: samples.length > 0 && spread <= 0.03 + 1e-12, ground: median(samples), spread };
 }
 
+/**
+ * The stop when the ground round a note disagrees (a step or a stair head beside the piece), with the fix offered: the
+ * walk's own floor where the walker stood (`--ground`), or a note pinned over even floor.
+ */
+export function groundDisagreement(samples: number[], walkFloor: number, frame: number): string {
+  const { spread } = groundAgreement(samples);
+  const floor = walkFloor.toFixed(3);
+  return `Ground samples differ by ${spread.toFixed(3)} m (limit 0.03 m): ${samples.map(g => g.toFixed(2)).join(", ")} m `
+    + `round the note, a step or stairs. The walk's floor at frame ${frame} is ${floor} m: pass --ground ${floor} if the `
+    + "piece stands on that floor, or pin the note over even floor.";
+}
+
 /** One vclear point: its first overhead layer and the dense layers it lists (heights, lowest first). */
 export type HangSample = { underside: number; layers?: number[] };
 const HANG_AGREE = 0.3; // m: two points are on one structure when their layers are this close
