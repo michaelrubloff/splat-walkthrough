@@ -125,9 +125,10 @@ def stop_tree(child):
 def run(cmd, root, log, timeout=ENGINE_TIMEOUT):
     # Keep the caller's stdout for the estimate, sheet and checks. The engine writes to a log
     # file, not a pipe: node and the browser inherit it, and a wait on a pipe would wait for
-    # them too. Its own process group lets a hung render be stopped with all it started.
-    group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
-             else {"start_new_session": True})
+    # them too. On POSIX its own session lets a hung render be stopped with all it started. On
+    # Windows it stays in this console's group so Ctrl+C still reaches it; taskkill /T finds the
+    # tree by parent PID.
+    group = {} if os.name == "nt" else {"start_new_session": True}
     with open(log, "wb") as out:
         child = subprocess.Popen(cmd, cwd=root, stdout=out, stderr=subprocess.STDOUT, **group)
         try:
@@ -136,7 +137,7 @@ def run(cmd, root, log, timeout=ENGINE_TIMEOUT):
             stop_tree(child)
             code = None
         except BaseException:
-            stop_tree(child)  # Ctrl+C no longer reaches the engine's group
+            stop_tree(child)  # on POSIX, Ctrl+C does not reach the engine's own session
             raise
     # Include the engine's diagnostics, including when an adapter writes its error to stdout.
     tail = Path(log).read_text(encoding="utf-8", errors="replace")[-3000:]
@@ -320,6 +321,9 @@ def main(argv=None):
 if __name__ == "__main__":
     if os.name != "nt":
         # The engine has a session of its own, so a signal to this group misses it; leave through run()'s cleanup.
+        # A signal already ignored (nohup) stays ignored.
         for name in ("SIGTERM", "SIGHUP"):
-            signal.signal(getattr(signal, name), lambda number, _frame: sys.exit(128 + number))
+            sig = getattr(signal, name)
+            if signal.getsignal(sig) is not signal.SIG_IGN:
+                signal.signal(sig, lambda number, _frame: sys.exit(128 + number))
     main()
