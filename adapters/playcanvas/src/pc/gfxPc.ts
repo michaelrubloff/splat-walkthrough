@@ -33,6 +33,8 @@ import {
   type UV,
   type V3,
 } from "../gfxPlan.ts";
+import { itemSeed } from "../gfxDesign.ts";
+import { resolveGfx, type FilmCam } from "../gfxResolve.ts";
 import { roomToWorld } from "../room.ts";
 import { makeTicker } from "./gfxTickerPc.ts";
 
@@ -822,7 +824,7 @@ const makeRoute = (x: Ctx, it: RouteItem): Built => {
   const data: number[] = [];
   const sections: number[] = []; // s of each section, in order
   const section = (s: number, half: number, isArrow: boolean) => {
-    const p = world(...routeUV(it, s), routeGround(it, s) + R.lift);
+    const p = world(...routeUV(it, s), routeGround(it, s, { fitted: false }) + R.lift);
     for (const k of [-1, 1]) {
       pos.push(...p);
       offs.push(sideX * half * k, 0, sideZ * half * k);
@@ -924,7 +926,8 @@ const build = (x: Ctx, it: GfxItem): Built => {
 };
 
 /** Builds the project's items into the PlayCanvas scene (once per page; src/gfxItems.ts is the list). */
-export const buildGfx = async (e: GfxEngine, cfg: GfxConfig): Promise<Gfx> => {
+export const buildGfx = async (e: GfxEngine, authored: GfxConfig, camera: FilmCam): Promise<Gfx> => {
+  const cfg = resolveGfx(authored, camera);
   const F = cfg.fonts;
   await loadFont("Gfx Head", F.head, F.headWeight);
   await loadFont("Gfx Body", F.body, F.bodyWeight);
@@ -934,7 +937,7 @@ export const buildGfx = async (e: GfxEngine, cfg: GfxConfig): Promise<Gfx> => {
   const m = (col: RGB | number) => matched(col, cfg.light);
   const C = cfg.colors;
   const c = { plate: m(hex(C.plate)), accent: m(hex(C.accent)), ink: m(hex(C.ink)), inkDim: m(hex(C.inkDim)), steel: m(STEEL), dark: m([0.05, 0.052, 0.056]) };
-  const built = cfg.items.map((it, i) => ({ it, b: build({ e, cfg, head, body, c, seed: 40 + 17 * i }, it) }));
+  const built = cfg.items.map((it, i) => ({ it, b: build({ e, cfg, head, body, c, seed: itemSeed(cfg.project ?? "", it, i) }, it) }));
   // one line per item in the render log: the text's measured size (scripts/export-gfx.mts estimates it)
   for (const { b } of built) console.log(`gfx-metrics ${b.metrics}`);
   const objects = built.flatMap(({ b }) => b.objects);

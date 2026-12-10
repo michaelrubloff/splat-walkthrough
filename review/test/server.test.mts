@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -89,6 +89,34 @@ const assertEngineBundle = (bundleText: string, kind: "radix" | "spark", expecte
     assert.equal(bundleText.includes("class SparkRenderer"), false);
   }
 };
+
+test("the server serves a screen's manifest and numbered frames from public/screens/<name>/, and nothing else below public/", TEST_TIMEOUT, async (t) => {
+  const p = tempProject(TEST_PROJECT, { name: "screens space" });
+  let s: Awaited<ReturnType<typeof startServer>> | undefined;
+  t.after(async () => {
+    await s?.close();
+    cleanupTempProject(p);
+  });
+  // public/ is a junction to the fixture's: give this copy a folder of its own before writing into it
+  unlinkSync(join(p, "public"));
+  mkdirSync(join(p, "public", "screens", "tv"), { recursive: true });
+  copyFileSync(join(TEST_PROJECT, "public", "scene.ply"), join(p, "public", "scene.ply"));
+  writeFileSync(join(p, "public", "screens", "tv", "manifest.json"), '{"fps":30}');
+  writeFileSync(join(p, "public", "screens", "tv", "00007.jpg"), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+  writeFileSync(join(p, "public", "screens", "tv", "notes.txt"), "private");
+  s = await startServer({ projectDir: p, res: "preview", open: false });
+  const screenFile = (rel: string) => fetch(s!.url + "/scan/" + encodeURIComponent(rel));
+  assert.equal(await (await screenFile("screens/tv/manifest.json")).text(), '{"fps":30}');
+  const frame = await screenFile("screens/tv/00007.jpg");
+  assert.equal(frame.status, 200);
+  assert.equal(frame.headers.get("content-type"), "image/jpeg");
+  for (const bad of ["screens/tv/notes.txt", "screens/tv/../../package.json", "screens/../package.json", "screens/tv/sub/00001.jpg",
+    "screens/tv/7.jpg", "screens/t v/00007.jpg", "src/blocking.ts"]) {
+    assert.equal((await screenFile(bad)).status, 404, bad);
+  }
+  assert.equal((await fetch(s.url + "/scan/screens/tv/00007.jpg")).status, 404, "only as one encoded segment");
+  assert.ok(!existsSync(join(TEST_PROJECT, "public", "screens")), "the fixture is untouched");
+});
 
 test(
   "the server serves the film, the bundle, the scan and notes, on localhost only",
@@ -421,6 +449,20 @@ test(
       body: JSON.stringify({ status: "done" }),
     });
     assert.equal(badPatchCt.status, 415);
+
+    // Another site's no-cors GET carries no Origin but does carry Sec-Fetch-Site: refused on /api/*. The page's own
+    // requests (same-origin), a typed address ("none") and Node clients (no such header) pass.
+    for (const [site, status] of [["cross-site", 403], ["same-site", 403], ["same-origin", 200], ["none", 200], [undefined, 200]] as const) {
+      const r = await rawHttpRequest(port, {
+        method: "GET",
+        path: "/api/state",
+        headers: { Host: `127.0.0.1:${port}`, ...(site ? { "Sec-Fetch-Site": site } : {}) },
+      });
+      assert.equal(r.status, status, `Sec-Fetch-Site ${site}`);
+    }
+    // Every method but GET and HEAD checks Origin, not just POST, PATCH and DELETE
+    const evilPut = await fetch(s.url + "/api/v1/hello", { method: "PUT", headers: { origin: "http://evil.example" } });
+    assert.equal(evilPut.status, 403);
   },
 );
 

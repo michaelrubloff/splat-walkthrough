@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createPageBuild, reviewPhoneSource } from "../src/build.mts";
+import { blankMorphLabValues, createPageBuild, reviewPhoneSource } from "../src/build.mts";
 
 test("custom Radix modules load when any optical factory is absent", { timeout: 2000 }, async () => {
   const names = ["makeDof", "refTargetSize", "maxSplatRadius", "createSensorPass", "createIspPass", "createBloom"];
@@ -77,7 +78,7 @@ test("page bundle for a Radix project holds one copy of three, includes Radix, a
   assert.equal(text.includes("class SparkRenderer"), false);
 });
 
-test("page bundle for a Radix project bundles @project/fxlib.ts instead of stubbing it", { timeout: 30_000 }, async (t) => {
+test("page bundle uses the Radix project's effects and graphics fitting rule", { timeout: 30_000 }, async (t) => {
   const dir = makeTempDir("review-build-radix-fxlib-");
   let build: Awaited<ReturnType<typeof createPageBuild>> | undefined;
   t.after(async () => {
@@ -99,11 +100,13 @@ test("page bundle for a Radix project bundles @project/fxlib.ts instead of stubb
     join(src, "fxlib.ts"),
     'export const createSkyQuad = () => "radix-real-fxlib-marker";\n',
   );
+  writeFileSync(join(src, "gfxDesign.ts"), 'export const needsFit = cfg => cfg.project === "project-fit-marker";');
 
   build = await createPageBuild(dir);
   const { js } = await build.rebuild();
   const text = Buffer.from(js).toString("utf8");
   assert.equal(text.includes("radix-real-fxlib-marker"), true);
+  assert.equal(text.includes("project-fit-marker"), true);
 });
 
 test("page bundle for a Spark project holds one copy of three, includes Spark, and omits Radix", { timeout: 30_000 }, async (t) => {
@@ -133,4 +136,86 @@ test("page bundle for a Spark project holds one copy of three, includes Spark, a
   assert.equal(text.split('REVISION = "187"').length - 1, 1);
   assert.equal(text.split("class SparkRenderer").length - 1, 1);
   assert.equal(text.includes("class SplatRenderer"), false);
+});
+
+test("page bundle stubs @project/gfxResolve.ts for older projects that have gfx.ts without gfxResolve.ts", { timeout: 30_000 }, async (t) => {
+  const dir = makeTempDir("review-build-no-gfxresolve-");
+  let build: Awaited<ReturnType<typeof createPageBuild>> | undefined;
+  t.after(async () => {
+    await build?.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const src = join(dir, "src");
+  mkdirSync(src, { recursive: true });
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fake-older-gfx", type: "module" }));
+  writeFileSync(
+    join(src, "phone.ts"),
+    [
+      'export const ENGINE_KIND = "radix";',
+      "export const getEngine = async () => ({ renderer: { domElement: null }, gpu: { backend: 'webgpu', adapter: '', software: false }, scene: { children: [] }, refCam: {}, rtRef: {}, rtA: {}, cam: {}, clear: 0, noDof: false, layers: [] });",
+      "export const renderFrame = async () => undefined;",
+    ].join("\n"),
+  );
+  writeFileSync(join(src, "gfxItems.ts"), "export const GFX = { items: [] };\n");
+  writeFileSync(
+    join(src, "gfx.ts"),
+    "export const buildGfx = async () => ({ update() {}, setVisible() {}, objects: [] });\n",
+  );
+
+  build = await createPageBuild(dir);
+  const { js, hash } = await build.rebuild();
+  assert.match(hash, /^[0-9a-f]{64}$/);
+  assert.ok(js.byteLength > 0);
+});
+
+test("a Morph Lab value edit changes neither compileKey nor the page bundle's hash; a graphic edit changes the hash", { timeout: 120_000 }, async (t) => {
+  const { directorFixture, removeTempProject } = await import("./helpers.mts");
+  const dir = await directorFixture();
+  let build: Awaited<ReturnType<typeof createPageBuild>> | undefined;
+  t.after(async () => {
+    await build?.dispose();
+    removeTempProject(dir);
+  });
+  // buildFilm runs once per process (ES modules are cached), so each export is a new process.
+  const buildFilm = async (d: string): Promise<{ engineKey: string; compileKey: string }> => {
+    const res = spawnSync(process.execPath, [resolve(import.meta.dirname, "..", "review.mts"), "export", d], { encoding: "utf8", timeout: 30_000 });
+    assert.equal(res.status, 0, res.stderr);
+    return JSON.parse(readFileSync(join(d, "review", "out", "film.json"), "utf8"));
+  };
+  const file = join(dir, "src", "blocking.ts");
+  const original = readFileSync(file, "utf8");
+  const edit = (from: string, to: string): void => {
+    assert.ok(original.includes(from), `fixture has ${from}`);
+    writeFileSync(file, original.replace(from, to));
+  };
+  build = await createPageBuild(dir);
+  const before = { film: await buildFilm(dir), hash: (await build.rebuild()).hash };
+
+  edit("settings: { radiusMeters: 3 }", "settings: { radiusMeters: 4, effectScale: 3 }");
+  const value = { film: await buildFilm(dir), hash: (await build.rebuild()).hash };
+  assert.notEqual(value.film.engineKey, before.film.engineKey);
+  assert.equal(value.film.compileKey, before.film.compileKey);
+  assert.equal(value.hash, before.hash, "a slider release must not change the bundle");
+
+  edit("kind: \"pattern\", mode: \"twist\"", "kind: \"pattern\", mode: \"fractalBreathing\"");
+  assert.notEqual((await buildFilm(dir)).compileKey, before.film.compileKey);
+  assert.notEqual((await build.rebuild()).hash, before.hash, "a mode change still reloads");
+
+  edit("kind: \"sign\", name: \"Hanging sign\", t0: 2,", "kind: \"sign\", name: \"Hanging sign\", t0: 3,");
+  assert.notEqual((await build.rebuild()).hash, before.hash, "a graphic's field is in the bundle");
+});
+
+test("blankMorphLabValues blanks only a pattern's settings and a morph's radius, softness and style", () => {
+  const source = `export const EFFECTS: FxCue[] = [
+  { kind: "dissolve", at: 1, speed: 4 },
+  { kind: "pattern", mode: "twist", ramp: 2, settings: { radiusMeters: 3 } },
+  { kind: "morph", mask: "radial", dur: 2, radius: 5, softness: 0.5, style: "fire" },
+];
+export const OTHER = [{ kind: "pattern", settings: { a: 1 } }];
+`;
+  const out = blankMorphLabValues(source);
+  assert.equal(out, source
+    .replace("{ radiusMeters: 3 }", "{}").replace("radius: 5", "radius: 0").replace("softness: 0.5", "softness: 0").replace('"fire"', "0"));
+  const odd = `export const EFFECTS = makeEffects();`;
+  assert.equal(blankMorphLabValues(odd), odd);
 });

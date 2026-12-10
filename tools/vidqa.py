@@ -165,12 +165,14 @@ def check_ref(path, ref, fps, frames, vw, vh, args):
         for line in open(os.path.join(tmp, "psnr.log")):
             kv = dict(p.split(":", 1) for p in line.split() if ":" in p)
             vals.append(float(kv["psnr_avg"]))  # 'inf' for identical frames
-    p = np.array(vals)
+    # psnr repeats the shorter film's last frame: compare only the frames both films have
+    common = min(frames, rframes) if frames and rframes else len(vals)
+    p = np.array(vals[:common])
     fin = p[np.isfinite(p)]
     ident = int(np.sum(~np.isfinite(p)))
     med = float(np.median(np.where(np.isfinite(p), p, 99)))
     worst = np.argsort(np.where(np.isfinite(p), p, 1e9))[:5]
-    msg = (f"{len(p)} frames ({cw}x{ch}): median {med:.2f} dB, min {fin.min() if len(fin) else float('inf'):.2f} dB, "
+    msg = (f"{len(p)} frames{' (the first, which both films have)' if len(vals) > len(p) else ''} ({cw}x{ch}): median {med:.2f} dB, min {fin.min() if len(fin) else float('inf'):.2f} dB, "
            f"{ident} identical; worst " + ", ".join(f"#{i} {i / fps:.2f} s {p[i]:.1f}" for i in worst))
     expected = np.zeros(len(p), bool)
     for rng in (args.expect.split(",") if args.expect else []):
@@ -178,12 +180,18 @@ def check_ref(path, ref, fps, frames, vw, vh, args):
         a, b = int(t0 * fps), min(len(p), int(np.ceil(t1 * fps)))
         expected[a:b] = True
         seg = p[a:b]
+        if not len(seg):  # e.g. the ending was made longer and the fix given as its new seconds
+            report("INFO", "expect", f"{t0:g}-{t1:g} s: " + (f"past the {len(p)} frames both films have "
+                   f"({len(p) / fps:.2f} s), nothing to compare" if a >= len(p) else "ends before it starts"))
+            continue
         changed = int(np.sum(seg < 45))
         st = "INFO" if changed else "WARN"
         report(st, "expect", f"{t0:g}-{t1:g} s: {changed}/{len(seg)} frames changed (< 45 dB), min "
                f"{np.min(seg):.1f} dB" + ("" if changed else "  -- no change where the fix should be: is it in this render?"))
     low = np.flatnonzero((p < args.psnr_min) & ~expected)
-    if expected.any():
+    if expected.all():
+        msg = "every frame both films have is in the expected ranges"
+    elif expected.any():
         out = p[~expected]
         msg = (f"outside the expected ranges: {len(out)} frames, min {np.min(out):.2f} dB, "
                f"{int(np.sum(~np.isfinite(out)))} identical")

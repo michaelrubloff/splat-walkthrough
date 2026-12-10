@@ -55,3 +55,18 @@ test("a portal gives: ring opens, open, shuts, and a crossing mark inside the op
     { t0: 1, t1: 3, label: "ring opens" }, { t0: 3, t1: 6, label: "open", detail: "crossed at 4.50 s" }, { t0: 6, t1: 7, label: "shuts" },
   ] });
 });
+
+test("refs, anchors, until and wake given with the input ride on the segments; none given, none added", () => {
+  const ref = { list: "EFFECTS", index: 2 } as const;
+  const rows = rowsFromFilm({ ...base,
+    effects: [{ kind: "snow", place: "hall", from: 1, to: 3, ref, anchor: { a: ["dep", 0], o: 1 } }],
+    graphics: [{ name: "a", kind: "label", t0: 1, until: 4, ref: { list: "GFX", index: 0, name: "a" } }, { name: "b", kind: "label", t0: 2, wake: true }],
+  });
+  const fx = row(rows, "effects");
+  assert.deepEqual(fx?.kind === "segments" && fx.segments[0], { t0: 1, t1: 3, label: "snow", detail: "hall", ref, anchor: { a: ["dep", 0], o: 1 } });
+  const g = row(rows, "graphics");
+  assert.deepEqual(g?.kind === "segments" && g.segments, [
+    { t0: 1, t1: 4, label: "a", detail: "label", ref: { list: "GFX", index: 0, name: "a" }, endAnchor: null, endAt: 4 },
+    { t0: 2, t1: 10, label: "b", detail: "label", wake: true },
+  ]);
+});

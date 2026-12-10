@@ -1,6 +1,41 @@
 import type { Library, LibraryEntry } from "../library.mts";
 import type { Mark } from "../film-types.ts";
 import { filterEntry, matchesQuery } from "./libraryFilter.ts";
+import { byFamily } from "../libraryModes.ts";
+
+export const LIBRARY_DRAG_MIME = "application/x-review-library";
+
+export type LibraryDragData = {
+  group: string;
+  id: string;
+  mode?: string;
+  example?: string;
+};
+
+export const parseLibraryDragData = (raw: string): LibraryDragData | null => {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      typeof parsed.group !== "string" ||
+      typeof parsed.id !== "string" ||
+      !parsed.group ||
+      !parsed.id
+    ) {
+      return null;
+    }
+    return {
+      group: parsed.group,
+      id: parsed.id,
+      ...(typeof parsed.mode === "string" ? { mode: parsed.mode } : {}),
+      ...(typeof parsed.example === "string" ? { example: parsed.example } : {}),
+    };
+  } catch {
+    return null;
+  }
+};
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string) {
   const el = document.createElement(tag);
@@ -59,9 +94,28 @@ function example(line: string) {
   return block;
 }
 
+function familyGroup(name: string, count: number, grid: HTMLElement, open: boolean) {
+  const family = element("details", undefined, "library-family");
+  family.open = open;
+  family.append(element("summary", `${name} (${count})`), grid);
+  return family;
+}
+
 function card(entry: LibraryEntry, jump: (t: number) => void, expandFamilies: boolean) {
   const box = element("details", undefined, "library-card");
   box.dataset.id = entry.id;
+  const droppable = entry.group === "Effects" || entry.group === "Graphics";
+  if (droppable) {
+    box.draggable = true;
+    box.classList.add("library-card-draggable");
+    box.addEventListener("dragstart", (e) => {
+      if (!e.dataTransfer) return;
+      const payload: LibraryDragData = { group: entry.group, id: entry.id };
+      e.dataTransfer.setData(LIBRARY_DRAG_MIME, JSON.stringify(payload));
+      e.dataTransfer.setData("text/plain", `${entry.group}:${entry.id}`);
+      e.dataTransfer.effectAllowed = "copy";
+    });
+  }
   const face = element("summary");
   const copy = element("span", undefined, "library-card-copy");
   copy.append(element("strong", entry.name), element("span", entry.description),
@@ -71,13 +125,37 @@ function card(entry: LibraryEntry, jump: (t: number) => void, expandFamilies: bo
   box.addEventListener("toggle", () => {
     if (!box.open || box.childElementCount > 1) return;
     const detail = element("div", undefined, "library-detail");
+    if (entry.designs?.length) {
+      const grid = element("div", undefined, "library-modes");
+      for (const design of entry.designs) {
+        const tile = element("div", undefined, "library-mode library-design");
+        if (design.thumb) tile.append(thumbnail(design.thumb));
+        tile.append(element("strong", design.name), element("code", design.id));
+        grid.append(tile);
+      }
+      detail.append(element("h3", "Designs"), grid);
+    }
     for (const group of entry.modeGroups ?? []) {
-      const family = element("details", undefined, "library-family");
-      family.open = expandFamilies;
-      family.append(element("summary", group.family + " (" + group.modes.length + ")"));
       const grid = element("div", undefined, "library-modes");
       for (const mode of group.modes) {
         const tile = element("details", undefined, "library-mode");
+        if (droppable) {
+          tile.draggable = true;
+          tile.classList.add("library-mode-draggable");
+          tile.addEventListener("dragstart", (e) => {
+            e.stopPropagation();
+            if (!e.dataTransfer) return;
+            const payload: LibraryDragData = {
+              group: entry.group,
+              id: entry.id,
+              mode: mode.id,
+              example: mode.example,
+            };
+            e.dataTransfer.setData(LIBRARY_DRAG_MIME, JSON.stringify(payload));
+            e.dataTransfer.setData("text/plain", `${entry.group}:${entry.id}:${mode.id}`);
+            e.dataTransfer.effectAllowed = "copy";
+          });
+        }
         const face = element("summary");
         face.append(thumbnail(mode.thumbnail), element("strong", mode.label), element("code", mode.id));
         tile.append(face);
@@ -86,8 +164,7 @@ function card(entry: LibraryEntry, jump: (t: number) => void, expandFamilies: bo
         });
         grid.append(tile);
       }
-      family.append(grid);
-      detail.append(family);
+      detail.append(familyGroup(group.family, group.modes.length, grid, expandFamilies));
     }
     const table = element("table");
     table.append(element("caption", "Settings"));
@@ -125,7 +202,7 @@ export function createLibraryView(change: (open: boolean, time?: number) => void
   const stage = document.querySelector<HTMLElement>("main.stage-wrap")!;
   const search = element("input");
   search.type = "search";
-  search.placeholder = "Search names, mode IDs, or families";
+  search.placeholder = "Search names, designs, modes or families";
   search.setAttribute("aria-label", "Search the library");
   const results = element("div");
   const notice = element("p");
@@ -136,6 +213,7 @@ export function createLibraryView(change: (open: boolean, time?: number) => void
   let active = false;
   let data: Library | undefined;
   let request = 0;
+  let pendingLoad: Promise<LibraryEntry[]> | null = null;
   const switchView = (open: boolean, time?: number) => {
     if (active === open) return;
     active = open;
@@ -153,6 +231,30 @@ export function createLibraryView(change: (open: boolean, time?: number) => void
     }
   };
   const jump = (t: number) => switchView(false, t);
+  const fetchLibraryData = async (): Promise<Library> => {
+    const response = await fetch("api/library", { cache: "no-store" });
+    if (!response.ok) {
+      const body = response.headers.get("content-type")?.includes("application/json")
+        ? await response.json().catch(() => null) : null;
+      throw new Error(body?.error || response.statusText || `HTTP ${response.status}`);
+    }
+    return (await response.json()) as Library;
+  };
+  async function loadEntries(): Promise<LibraryEntry[]> {
+    if (data) return data.entries;
+    if (!pendingLoad) {
+      pendingLoad = fetchLibraryData()
+        .then((next) => {
+          data = next;
+          if (active) render();
+          return next.entries;
+        })
+        .finally(() => {
+          pendingLoad = null;
+        });
+    }
+    return pendingLoad;
+  }
   function render() {
     if (!data) return;
     const openIds = new Set(Array.from(results.querySelectorAll<HTMLDetailsElement>("details[open]"), d => d.dataset.id));
@@ -162,14 +264,17 @@ export function createLibraryView(change: (open: boolean, time?: number) => void
       const entries = data.entries.filter(e => e.group === group)
         .map(e => filterEntry(e, query)).filter((e): e is LibraryEntry => !!e);
       if (!entries.length) continue;
-      const grid = element("div", undefined, "library-grid");
-      for (const entry of entries) {
-        const expand = !!query && !!entry.modeGroups && !data.entries.includes(entry);
-        const item = card(entry, jump, expand);
-        grid.append(item);
-        if (expand || openIds.has(entry.id)) item.open = true;
+      results.append(element("h2", group));
+      for (const [family, members] of byFamily(entries, entry => entry.family ?? "")) {
+        const grid = element("div", undefined, "library-grid");
+        for (const entry of members) {
+          const expand = !!query && !data.entries.includes(entry);
+          const item = card(entry, jump, expand);
+          grid.append(item);
+          if (expand || openIds.has(entry.id)) item.open = true;
+        }
+        results.append(family ? familyGroup(family, members.length, grid, true) : grid);
       }
-      results.append(element("h2", group), grid);
     }
     const filmRows = data.filmRows.filter(row => matchesQuery(query, "This film", row.name, ...row.moments.map(m => m.label)));
     if (!query || filmRows.length) {
@@ -187,13 +292,7 @@ export function createLibraryView(change: (open: boolean, time?: number) => void
       notice.hidden = false;
     }
     try {
-      const response = await fetch("api/library", { cache: "no-store" });
-      if (!response.ok) {
-        const body = response.headers.get("content-type")?.includes("application/json")
-          ? await response.json().catch(() => null) : null;
-        throw new Error(body?.error || response.statusText || `HTTP ${response.status}`);
-      }
-      const next: Library = await response.json();
+      const next = await fetchLibraryData();
       if (id !== request) return;
       data = next;
       notice.hidden = true;
@@ -209,5 +308,10 @@ export function createLibraryView(change: (open: boolean, time?: number) => void
   library.addEventListener("click", () => switchView(true));
   review.addEventListener("click", () => switchView(false));
   search.addEventListener("input", render);
-  return { get active() { return active; }, refresh };
+  return {
+    get active() { return active; },
+    refresh,
+    getEntries: (): LibraryEntry[] => data?.entries ?? [],
+    loadEntries,
+  };
 }

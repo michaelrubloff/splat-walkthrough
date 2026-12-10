@@ -1,7 +1,7 @@
 # Projects
 
 What a record of films looks like, and the skill's backlog of ideas. Your own record is `my-projects.md`: Stage 6 of
-each project (`SKILL.md`, "Retro") makes it from the table below and adds a row. This repository never ships that
+each project (`stages/6-retro.md`) makes it from the table below and adds a row. This repository never ships that
 file, so an update never conflicts with it. No tool reads either file; the per-machine details (each project's
 folder, the voice environment) go in `projects.local.md`, which git ignores.
 

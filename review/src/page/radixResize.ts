@@ -12,7 +12,7 @@ type GPUCanvas = { getConfiguration(): { device: {
   pushErrorScope(filter: "out-of-memory" | "validation"): void;
   popErrorScope(): Promise<{ message: string } | null>;
 } } | null };
-type Optics = Pick<RadixEngine, "rtRef" | "rtA" | "passA" | "passB" | "cam" | "dof" | "glow">;
+type Optics = Pick<RadixEngine, "rtRef" | "rtA" | "passA" | "passB" | "cam" | "dof" | "glow" | "fit">;
 
 const release = (resources: ({ dispose(): void } | undefined)[]): void => {
   for (const resource of resources) {
@@ -79,8 +79,8 @@ export const createRadixResize = (
     let rollback = async () => {};
     return resizeWithRollback(size, async () => {
       if (!optics) throw new Error("This project's phone engine cannot resize its image.");
-      const { rtRef, rtA, passA, passB, cam, dof, glow } = engine;
-      const previous = { rtRef, rtA, passA, passB, cam, dof, glow };
+      const { rtRef, rtA, passA, passB, cam, dof, glow, fit } = engine;
+      const previous = { rtRef, rtA, passA, passB, cam, dof, glow, fit };
       const oldSize: Size = [rtA.width, rtA.height];
       const oldLight = liveLight;
       const { fov, aspect } = engine.refCam;
@@ -107,23 +107,26 @@ export const createRadixResize = (
         const sensor = rtA.clone();
         pending.push(sensor);
         sensor.setSize(...size);
-        const a = optics.createSensorPass(camera, ...size, ref.texture, refTan, outTan);
+        const nextDof = optics.makeDof(camera.focusBand, refW / (2 * refTan[0]), cap, !engine.film?.extSplats);
+        const nextFit = fit && optics.createFitLayer!({ rtRef: ref, refCam: engine.refCam, dof: nextDof });
+        if (nextFit) pending.push(nextFit);
+        const reference = nextFit?.reference ?? ref;
+        const a = optics.createSensorPass(camera, ...size, reference.texture, refTan, outTan);
         pending.push(a.quad.material);
         const b = optics.createIspPass(camera, ...size, sensor.texture);
         pending.push(b.quad.material);
         const key = engine.film?.look && engine.film.portals.length && engine.film.look.glow > 0
           ? engine.film.look.glowKey : film.track.fx?.glowKey;
-        const bloom = glow ? optics.createBloom(engine.renderer, ref, key) : undefined;
+        const bloom = glow ? optics.createBloom(engine.renderer, reference, key) : undefined;
         if (bloom) pending.push(bloom);
-        const nextDof = optics.makeDof(camera.focusBand, refW / (2 * refTan[0]), cap, !engine.film?.extSplats);
         installed = true;
-        install({ rtRef: ref, rtA: sensor, cam: camera, passA: a, passB: b, dof: nextDof, glow: bloom },
+        install({ rtRef: ref, rtA: sensor, cam: camera, passA: a, passB: b, dof: nextDof, glow: bloom, fit: nextFit },
           size, 2 * Math.atan(refTan[1]) * (180 / Math.PI), refTan[0] / refTan[1], cap);
         liveLight = light;
         await draw(film);
       });
       disposeReplacement = () => release(pending);
-      release([glow, passA.quad.material, passB.quad.material, rtA, rtRef]);
+      release([glow, passA.quad.material, passB.quad.material, fit, rtA, rtRef]);
     }, () => rollback());
   };
   return {

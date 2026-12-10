@@ -20,6 +20,7 @@ export const REVIEW_DIR = resolve(import.meta.dirname, "..");
 export const REVIEW_NODE_MODULES = resolve(REVIEW_DIR, "node_modules");
 export const FIXTURES_DIR = resolve(import.meta.dirname, "fixtures");
 export const RADIX_FIXTURE = resolve(FIXTURES_DIR, "radix-room");
+export const DIRECTOR_FIXTURE = resolve(FIXTURES_DIR, "director-room");
 export const SPARK_FIXTURE = resolve(FIXTURES_DIR, "spark-minimal");
 
 export const TEST_PROJECT: string = process.env.REVIEW_TEST_PROJECT || RADIX_FIXTURE;
@@ -356,3 +357,66 @@ if (isMain) {
   const dir = tempProject(project, into ? { name, into } : { name });
   console.log(dir);
 }
+
+/** The director test project's `engineKey` as recorded when the fixture was made; a change to the fixture changes it. */
+export const DIRECTOR_ENGINE_KEY = "7c77e441c2ff9d069a27e4394a8c556df73668103881898c914610e5ea71e6a2";
+
+/** Copy the director fixture to a fresh temp folder (node_modules linked) and return its path; tests write only to the copy. */
+export const directorFixture = async (): Promise<string> => {
+  const dir = tempProject(DIRECTOR_FIXTURE, { name: "director" });
+  ensureTempNodeModules(dir);
+  return dir;
+};
+
+/** A tiny valid JPEG (1x1, base64) that `fakePageClient` answers every still request with. */
+export const FAKE_JPEG_BASE64 =
+  "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=";
+
+/**
+ * Stands in for the review page: listens to `<baseUrl>/api/events` and answers each `still` event with
+ * `POST /api/v1/still/:id` carrying `FAKE_JPEG_BASE64` (at the event's `t`, or 0 for the playhead).
+ * It opens the stream as a page does (`?page=1`); `{ page: false }` makes it an ordinary listener (like the MCP server).
+ * `ready` resolves once the stream is open; `events` collects what arrived; `close()` ends the stream.
+ */
+export const fakePageClient = (
+  baseUrl: string,
+  opts: { answer?: boolean; page?: boolean } = {},
+): { close(): void; ready: Promise<void>; events: { type: string; [k: string]: unknown }[] } => {
+  const ac = new AbortController();
+  const events: { type: string; [k: string]: unknown }[] = [];
+  const answer = opts.answer ?? true;
+  const ready = (async () => {
+    const res = await fetch(`${baseUrl}/api/events${opts.page === false ? "" : "?page=1"}`, { signal: ac.signal });
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    void (async () => {
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) return;
+          buf += decoder.decode(value, { stream: true });
+          let at: number;
+          while ((at = buf.indexOf("\n\n")) >= 0) {
+            const block = buf.slice(0, at);
+            buf = buf.slice(at + 2);
+            if (!block.startsWith("data: ")) continue;
+            const ev = JSON.parse(block.slice(6)) as { type: string; id?: string; t?: number | null };
+            events.push(ev);
+            if (ev.type === "still" && answer) {
+              void fetch(`${baseUrl}/api/v1/still/${ev.id}`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ jpeg: FAKE_JPEG_BASE64, t: ev.t ?? 0 }),
+                signal: ac.signal,
+              }).catch(() => {});
+            }
+          }
+        }
+      } catch {
+        // closed
+      }
+    })();
+  })();
+  return { close: () => ac.abort(), ready, events };
+};

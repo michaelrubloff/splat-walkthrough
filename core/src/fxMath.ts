@@ -243,6 +243,39 @@ const smooth64 = (x: number): number => {
   return c * c * (3 - 2 * c);
 };
 
+/** Film seconds and an ordered, fixed list of capture cues for one place. Weight is
+ * the fall/grow envelope times the remaining dawn/melt envelope. Fog is per meter.
+ * Color coefficients stay in FX_NIGHT and FX_SNOW and are constants in both shaders. */
+export type SceneLight = { time: number; cues: (
+  | { kind: "night"; weight: number }
+  | { kind: "snow"; weight: number; fog: number }
+)[] };
+
+/** Same expression for scalar film time and shader nodes; each backend supplies its own arithmetic. */
+export function weatherEnvelope<T>(start: T, grow: T, end: T, melt: T,
+  ramp: (start: T, span: T) => T, fade: (up: T, down: T) => T): T {
+  return fade(ramp(start, grow), ramp(end, melt));
+}
+
+export function sceneLightAt(def: FxDef, t: number, place = 0): SceneLight {
+  const cues: SceneLight["cues"] = [];
+  const time = Math.fround(t);
+  const ramp = (start: number, span: number) =>
+    portalSmooth(Math.fround(Math.fround(time - Math.fround(start)) / Math.fround(span)));
+  const fade = (up: number, down: number) => Math.fround(up * Math.fround(1 - down));
+  for (const it of def.items) {
+    if (it.place !== place || (it.kind !== "night" && it.kind !== "snow")) continue;
+    const [a, b] = fxWindow(it);
+    const active = time > Math.fround(a) && time < Math.fround(b);
+    if (it.kind === "night") {
+      cues.push({ kind: it.kind, weight: active ? weatherEnvelope(it.t0, it.fall, it.tDawn, it.rise, ramp, fade) : 0 });
+    } else {
+      cues.push({ kind: it.kind, weight: active ? weatherEnvelope(it.t0, it.grow, it.tMelt, it.melt, ramp, fade) : 0, fog: it.fog });
+    }
+  }
+  return { time: t, cues };
+}
+
 /** Zenith and horizon RGB colors for a night sky backdrop at time `t`, or `null` if none is configured. */
 export const fxNightSky = (
   it: Pick<FxItemOf<"night">, "t0" | "fall" | "tDawn" | "rise" | "sky">,

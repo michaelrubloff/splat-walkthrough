@@ -1,15 +1,18 @@
 /**
- * This project's graphics inside the scan (experimental; all three engines; SKILL.md "Graphics inside the scan").
+ * This project's graphics inside the scan (experimental). The kinds are arrow, route, paint, dimension, title, sign,
+ * label, neon, board, blade, pylon, marquee, screen and ticker; `guide-graphics.md` has a row for each. All three engines
+ * draw the original designs. Paint, arrow, alternate route and signage designs, fitting and the neon, board, blade,
+ * pylon, marquee and screen kinds need Radix on WebGPU in Remotion or HyperFrames.
  * With `items` empty nothing is built and the film's frames are exactly what they were.
  *
- * Every number here is measured in THIS scan, and every name and figure shown comes from the person the film is for
- * or from a measurement ([gfx-facts]): find the anchor in stills, measure it (tools/vclear.py for heights,
- * tools/routeground.py for the ground under a line, the survey tools for anything else), add the item, run
- * `node scripts/export-gfx.mts` and `python -I tools/gfxcover.py`, then look at stills before sending a preview.
- * src/gfxPlan.ts says what each kind is and what its fields mean.
+ * Add pieces with `node scripts/gfx-add.mts` (see `guide-graphics.md`); `--fields <kind>` lists a kind's fields.
  */
 import BRAND from "./brand.json" with { type: "json" };
+import PKG from "../package.json" with { type: "json" };
+import SCENE from "./scene.json" with { type: "json" };
+import PLACE from "./place.json" with { type: "json" };
 import type { GfxConfig, GfxItem } from "./gfxPlan.ts";
+import { readPlace } from "./place.ts";
 
 /**
  * AN EXAMPLE TO COPY FROM, not this scan's: a label pinned to a real object, a measured clear height and an LED
@@ -56,7 +59,12 @@ export const EXAMPLE: GfxItem[] = [
 ];
 
 export const GFX: GfxConfig = {
-  items: [],
+  items: [
+    // gfx-add: new entries go above this line
+  ],
+  project: PKG.name,
+  theme: (SCENE as { theme?: string }).theme,
+  place: readPlace(PLACE),
   // the light the objects stand in, set by eye against real surfaces beside them (open shade is about 0.85 and a
   // touch blue; full sun is 1). Compare a still with and without (debug.noGfx) before trusting it.
   light: { exposure: 1, wb: [1, 1, 1] },

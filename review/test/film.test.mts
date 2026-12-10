@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import type { FilmDoc } from "../src/film-types.ts";
-import { renameWithRetry } from "../src/film.mts";
+import { compileKeyOf, engineKeyOf, renameWithRetry } from "../src/film.mts";
 import {
   RADIX_FIXTURE,
   SPARK_FIXTURE,
@@ -173,6 +173,29 @@ test("buildFilm falls back to review's three when the project has no node_module
     assert.equal(film.timeline.frames > 0, true);
   } finally {
     cleanupTempProject(p);
+  }
+});
+
+test("a film file linked from outside the project: the export still runs and leaves out sourceVersions", TEST_TIMEOUT, (t) => {
+  const p = tempProject(TEST_PROJECT, { name: "film-linked" });
+  const outside = mkdtempSync(join(tmpdir(), "film-linked-out-"));
+  try {
+    const scene = join(p, "src", "scene.json");
+    const moved = join(outside, "scene.json");
+    cpSync(scene, moved);
+    rmSync(scene);
+    try {
+      symlinkSync(moved, scene, "file");
+    } catch (err) {
+      t.skip(`this system refused to make a file link, so the check did not run: ${(err as Error).message}`);
+      return;
+    }
+    const film = exportFilm(p);
+    assert.equal(film.timeline.frames > 0, true);
+    assert.equal("sourceVersions" in film, false, "no version for a file outside the project");
+  } finally {
+    cleanupTempProject(p);
+    cleanupDir(outside);
   }
 });
 
@@ -467,4 +490,272 @@ test("renameWithRetry retries transient EPERM and EBUSY errors and stops on othe
     { code: "ENOENT" },
   );
   assert.equal(nonRetryCalls, 1);
+});
+
+test("director fixture: every block names the entry an edit of it changes", { timeout: 60_000 }, async () => {
+  const { buildFilm } = await import("../src/film.mts");
+  const { DIRECTOR_ENGINE_KEY, directorFixture } = await import("./helpers.mts");
+  const dir = await directorFixture();
+  try {
+    const film = await buildFilm(dir);
+    assert.equal(film.engineKey, DIRECTOR_ENGINE_KEY);
+    // the fixture has a pattern and a morph, whose uniform-only fields the compile key leaves out
+    assert.match(film.compileKey, /^[0-9a-f]{64}$/);
+    assert.notEqual(film.compileKey, film.engineKey);
+    const segs = (id: string) => {
+      const r = film.timeline.rows.find((x) => x.id === id);
+      assert.ok(r && r.kind === "segments", `row ${id}`);
+      return r.segments;
+    };
+    const fx = segs("effects");
+    assert.deepEqual(fx[0].ref, { list: "EFFECTS", index: 0 });
+    assert.equal(fx[0].anchor, null);
+    assert.deepEqual(fx[1].ref, { list: "EFFECTS", index: 1 });
+    assert.deepEqual(fx[1].anchor, { a: ["dep", 0], o: 0.5 });
+    assert.deepEqual(fx[2].ref, { list: "EFFECTS", index: 2 });
+    assert.deepEqual(fx[3].ref, { list: "GFX", index: 0, name: "Hanging sign" }, "the companion ripple belongs to the sign");
+    assert.equal(fx[3].fxIndex, 0);
+    assert.deepEqual([fx[0].endAnchor, fx[0].endAt], [null, 7], "the dissolve's back is a clock time");
+    assert.equal(fx[1].endAt, undefined, "a ripple has no back");
+    const gfxSegs = segs("graphics");
+    assert.deepEqual([gfxSegs[1].endAnchor, gfxSegs[1].endAt], [null, 6]);
+    assert.deepEqual(segs("portals")[1].endAt, segs("portals")[2].t0, "open ends where shuts starts (close)");
+    assert.deepEqual(segs("portals")[1].endAnchor, { a: ["dep", 1], o: 4 });
+    assert.deepEqual(segs("looks").map((s) => s.ref), [{ list: "LOOKS", index: 0 }, { list: "LOOKS", index: 1 }]);
+    assert.deepEqual(segs("looks")[1].anchor, { a: ["dep", 0], o: 0.3 });
+    assert.deepEqual(segs("leans")[0].ref, { list: "LEANS", index: 0 });
+    assert.deepEqual(segs("leans")[0].anchor, { a: ["arr", 2], o: 0.1 });
+    const portals = segs("portals");
+    assert.equal(portals.length, 3);
+    for (const s of portals) assert.deepEqual(s.ref, { list: "PORTAL_KEYS", index: 0 });
+    assert.deepEqual(portals[0].anchor, { a: ["dep", 0], o: 1 });
+    assert.deepEqual(portals[2].anchor, { a: ["dep", 1], o: 4 });
+    const g = segs("graphics");
+    assert.deepEqual(g.map((s) => s.ref), [
+      { list: "GFX", index: 0, name: "Hanging sign" },
+      { list: "GFX", index: 1, name: "Pedestal label" },
+      { list: "GFX", index: 2, name: "Panel label" },
+    ]);
+    assert.equal(g[1].t1, 6, "an until graphic ends at until");
+    assert.equal(g[0].t1, film.timeline.durationS);
+    assert.deepEqual(g.map((s) => s.wake === true), [false, false, true], "wake read from the raw items");
+    for (const id of ["walk", "voice"]) for (const s of film.timeline.rows.find((x) => x.id === id)?.kind === "segments" ? segs(id) : []) assert.equal(s.ref, undefined);
+  } finally {
+    removeTempProject(dir);
+  }
+});
+
+// ---- Task 9: effect drafts in the window's own film --------------------------------------------------------------
+
+const draftOf = (over: Record<string, unknown> = {}) => ({
+  item: { group: "Effects", id: "dissolve", name: "Dissolve" },
+  cue: { kind: "dissolve", at: 3, from: [-8, 0, 3], speed: 4, reach: 4, back: 6 },
+  text: "",
+  t: 3,
+  frame: 90,
+  anchor: null,
+  where: { u: 0, v: 0, y: 1.5, place: 0, world: [0, 1.5, 0] },
+  point: null,
+  active: { walk: null, effects: [], graphics: [], speed: 0 },
+  ...over,
+});
+
+const treeHash = async (dir: string): Promise<string> => {
+  const { createHash } = await import("node:crypto");
+  const { readdirSync, lstatSync } = await import("node:fs");
+  const h = createHash("sha256");
+  const walk = (d: string): void => {
+    for (const name of readdirSync(d).sort()) {
+      if (name === "node_modules" || name === "review") continue;
+      const p = join(d, name);
+      const st = lstatSync(p);
+      if (st.isDirectory()) walk(p);
+      else if (st.isFile()) h.update(p.slice(dir.length) + "\0").update(readFileSync(p));
+    }
+  };
+  walk(dir);
+  return h.digest("hex");
+};
+
+test("director fixture without drafts: the track is the project's own export, the engine key unchanged", { timeout: 90_000 }, async () => {
+  const { DIRECTOR_ENGINE_KEY, directorFixture } = await import("./helpers.mts");
+  const dir = await directorFixture();
+  const tmp = mkdtempSync(join(tmpdir(), "review-film-d9-"));
+  try {
+    const trackOut = join(tmp, "track.json");
+    const tr = spawnSync(process.execPath, ["scripts/export-track.mts", "--out", trackOut], { cwd: dir, encoding: "utf8", timeout: 60_000 });
+    assert.equal(tr.status, 0, `export-track.mts failed:\n${tr.stderr}\n${tr.stdout}`);
+    const film = exportFilm(dir, join(tmp, "film.json"));
+    assert.deepEqual(film.track, JSON.parse(readFileSync(trackOut, "utf8")));
+    assert.equal(film.engineKey, DIRECTOR_ENGINE_KEY);
+    assert.deepEqual(film.drafts, []);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+    removeTempProject(dir);
+  }
+});
+
+test("a dissolve draft plays: an item marked draft, a block with its id, the project's files untouched", { timeout: 90_000 }, async () => {
+  const { DIRECTOR_ENGINE_KEY, directorFixture } = await import("./helpers.mts");
+  const { addDraft, checkNewDraft } = await import("../src/drafts.mts");
+  const dir = await directorFixture();
+  const tmp = mkdtempSync(join(tmpdir(), "review-film-d9-"));
+  try {
+    const before = await treeHash(dir);
+    const made = addDraft(dir, checkNewDraft(draftOf()));
+    const draftsText = readFileSync(join(dir, "review", "drafts.json"), "utf8");
+    const film = exportFilm(dir, join(tmp, "film.json"));
+    const items = film.track.fx!.items as unknown as { kind: string; draft?: boolean; draftId?: number }[];
+    const marked = items.filter((i) => i.draft === true);
+    assert.equal(marked.length, 1);
+    assert.equal(marked[0].kind, "dissolve");
+    assert.equal(marked[0].draftId, made.id);
+    assert.equal(items.length, 5, "the film's own four effects and the draft");
+    const row = film.timeline.rows.find((r) => r.id === "effects");
+    assert.ok(row && row.kind === "segments");
+    const seg = row.segments.filter((s) => s.draftId === made.id);
+    assert.equal(seg.length, 1);
+    assert.equal(seg[0].t0, 3);
+    assert.ok(seg[0].t1 > seg[0].t0);
+    assert.equal(seg[0].ref, undefined, "a draft block is not an entry of the film files");
+    assert.deepEqual(film.drafts, [{ id: made.id, preview: "playing", why: null }]);
+    assert.notEqual(film.engineKey, DIRECTOR_ENGINE_KEY, "the page reloads to take the effect");
+    assert.equal(readFileSync(join(dir, "review", "drafts.json"), "utf8"), draftsText, "the export never writes drafts.json");
+    assert.equal(await treeHash(dir), before, "the project's files hash the same");
+    // a done draft and a draft whose cue the engine refuses do not break the export
+    addDraft(dir, checkNewDraft(draftOf({ cue: { kind: "dissolve", at: 3 }, key: "bad" })));
+    const again = exportFilm(dir, join(tmp, "film2.json"));
+    assert.equal(again.drafts.length, 2);
+    assert.equal(again.drafts[1].preview, "marker");
+    assert.match(again.drafts[1].why ?? "", /^from must be/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+    removeTempProject(dir);
+  }
+});
+
+test("an engine without resolve, a morph and a graphic show a marker; the export succeeds", { timeout: 90_000 }, async () => {
+  const { addDraft, checkNewDraft } = await import("../src/drafts.mts");
+  const dir = tempProject(RADIX_FIXTURE, { name: "d9-older" });
+  ensureTempNodeModules(dir);
+  const tmp = mkdtempSync(join(tmpdir(), "review-film-d9-"));
+  try {
+    const a = addDraft(dir, checkNewDraft(draftOf()));
+    const b = addDraft(dir, checkNewDraft(draftOf({ cue: { kind: "morph", at: 3, to: 1, via: 0 }, key: "m" })));
+    const c = addDraft(dir, checkNewDraft(draftOf({ item: { group: "Graphics", id: "ticker", name: "Ticker" }, cue: null, key: "g" })));
+    const film = exportFilm(dir, join(tmp, "film.json"));
+    assert.deepEqual(film.drafts, [
+      { id: a.id, preview: "marker", why: "older engine: run python tools/engine_sync.py" },
+      { id: b.id, preview: "marker", why: "morph" },
+      { id: c.id, preview: "marker", why: "graphic" },
+    ]);
+    assert.equal(film.track.fx, undefined, "nothing was added to the film");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+    removeTempProject(dir);
+  }
+});
+
+test("a film with no effects of its own plays a draft with the project's glow", { timeout: 90_000 }, async () => {
+  const { addDraft, checkNewDraft } = await import("../src/drafts.mts");
+  const { directorFixture } = await import("./helpers.mts");
+  const dir = await directorFixture();
+  const tmp = mkdtempSync(join(tmpdir(), "review-film-d9-"));
+  try {
+    const bl = join(dir, "src", "blocking.ts");
+    const text = readFileSync(bl, "utf8");
+    // no effects of its own: an empty EFFECTS list and no companion effect on the sign
+    const start = text.indexOf("export const EFFECTS: FxCue[] = [");
+    const end = text.indexOf("\n];", start);
+    const emptied = text.slice(0, start) + "export const EFFECTS: FxCue[] = [" + text.slice(end + 1);
+    const fxLine = /\n {2}fx: \[\{ kind: "ripple"[^\n]*\n/;
+    assert.ok(fxLine.test(emptied));
+    writeFileSync(bl, emptied.replace(fxLine, "\n"));
+    const plain = exportFilm(dir, join(tmp, "plain.json"));
+    assert.equal(plain.track.fx, undefined);
+    addDraft(dir, checkNewDraft(draftOf()));
+    const film = exportFilm(dir, join(tmp, "film.json"));
+    assert.equal(film.track.fx!.items.length, 1);
+    assert.equal(film.track.fx!.glow, 0.5);
+    assert.equal(film.track.fx!.glowKey, 1.05);
+    assert.ok(film.track.frames.every((f) => typeof f.t === "number"), "frames carry the film's clock");
+    assert.equal(plain.track.frames[0].t, undefined);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+    removeTempProject(dir);
+  }
+});
+
+const FAKE_PATTERN = {
+  kind: "pattern", place: 0, t0: 1, tBack: 1e9, ramp: 4, mode: 3, center: [0, 0, 0],
+  settings: { radiusMeters: 12, frequency: 4, axis: "y", debugTint: false },
+};
+const FAKE_MORPH = {
+  kind: "morph", place: 0, to: 1, via: 0, t0: 1, dur: 2, mask: 1, style: 0, center: [0, 0, 0], radius: 10, softness: 0.5,
+};
+const fakeTrack = (items: unknown[]) =>
+  ({ scene: { a: 1 }, camera: { hFov: 70 }, size: [10, 10], film: null, fx: { items, glow: 1, glowKey: 1 } }) as unknown as FilmDoc["track"];
+const keysOf = (items: unknown[]) => {
+  const track = fakeTrack(items);
+  return { engine: engineKeyOf(track, "k"), compile: compileKeyOf(track, "k") };
+};
+
+test("compileKey ignores a pattern's settings and a morph's radius, softness and style; engineKey does not", () => {
+  const base = keysOf([FAKE_PATTERN, FAKE_MORPH]);
+  const tweaked = keysOf([
+    { ...FAKE_PATTERN, settings: { ...FAKE_PATTERN.settings, radiusMeters: 30, axis: "x", debugTint: true } },
+    { ...FAKE_MORPH, radius: 99, softness: 2, style: 2 },
+  ]);
+  assert.equal(tweaked.compile, base.compile);
+  assert.notEqual(tweaked.engine, base.engine);
+});
+
+test("compileKey changes with a pattern's mode, its timing and a morph's mask or duration", () => {
+  const base = keysOf([FAKE_PATTERN, FAKE_MORPH]).compile;
+  for (const items of [
+    [{ ...FAKE_PATTERN, mode: 4 }, FAKE_MORPH],
+    [{ ...FAKE_PATTERN, t0: 2 }, FAKE_MORPH],
+    [{ ...FAKE_PATTERN, ramp: 5 }, FAKE_MORPH],
+    [FAKE_PATTERN, { ...FAKE_MORPH, mask: 2 }],
+    [FAKE_PATTERN, { ...FAKE_MORPH, dur: 3 }],
+  ]) assert.notEqual(keysOf(items).compile, base);
+});
+
+test("compileKey equals engineKey when the film has no pattern or morph", () => {
+  const none = keysOf([{ kind: "snow", place: 0, t0: 1 }]);
+  assert.equal(none.compile, none.engine);
+  const empty = engineKeyOf({ ...fakeTrack([]), fx: undefined }, undefined);
+  assert.equal(compileKeyOf({ ...fakeTrack([]), fx: undefined }, undefined), empty);
+});
+
+test("export: a pattern setting changes engineKey but not compileKey; the mode changes both", TEST_TIMEOUT, () => {
+  const exportWith = (cue: string) => {
+    const dir = tempProject(RADIX_FIXTURE, { name: "film-compile-key" });
+    try {
+      cpSync(resolve(import.meta.dirname, "../../core/src"), join(dir, "src"), { recursive: true });
+      const blocking = join(dir, "src/blocking.ts");
+      writeFileSync(blocking, readFileSync(blocking, "utf8") + `\nEFFECTS.push(${cue});\n`);
+      return exportFilm(dir);
+    } finally {
+      cleanupTempProject(dir);
+    }
+  };
+  const cue = (mode: string, radius: number) =>
+    `{ kind: "pattern", mode: "${mode}", at: 1, from: [0, 0, 1], settings: { radiusMeters: ${radius} } }`;
+  const a = exportWith(cue("fractalBreathing", 12));
+  const b = exportWith(cue("fractalBreathing", 20));
+  const c = exportWith(cue("hexKaleidoscopicIfs", 12));
+  assert.notEqual(a.engineKey, b.engineKey);
+  assert.equal(a.compileKey, b.compileKey);
+  assert.notEqual(a.compileKey, a.engineKey);
+  assert.notEqual(a.compileKey, c.compileKey);
+  assert.notEqual(a.engineKey, c.engineKey);
+});
+
+test("compileKey changes with a pattern's reveal field (settings.pattern is compiled into the shader)", () => {
+  const withPattern = (pattern: string) => [{ ...FAKE_PATTERN, settings: { ...FAKE_PATTERN.settings, pattern } }, FAKE_MORPH];
+  const a = keysOf(withPattern("girihTiles"));
+  const b = keysOf(withPattern("hexKaleidoscopicIfs"));
+  assert.notEqual(a.compile, b.compile);
+  assert.notEqual(a.engine, b.engine);
 });

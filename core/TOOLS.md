@@ -45,10 +45,10 @@ src/fxMath.ts          effect per-splat equations (explicit-input GLSL, float32 
 src/fxlib.ts           effects: a place dissolved, scanned, at night, under snow, unrolled, rippling; Radix modifiers and generators (with fx.tsl.ts) over src/fxMath.ts
 src/fxState.ts         the film's effects (src/blocking.ts EFFECTS) resolved to world points and seconds
 src/gfxItems.ts        experimental: this project's graphics inside the scan (signs, labels, a dimension, a title,
-                       a route, an LED ticker); empty = none. Every engine draws all six kinds
+                       routes, tickers, paint and arrows). Empty = none. Fitted graphics need Radix on WebGPU
 src/gfxPlan.ts         what an item is and every moment of its animation (no three.js, no DOM)
 src/gfx.ts, gfxLook.ts, gfxTicker.ts   the items as opaque three.js objects in the Radix scene, their painted
-                       look, the ticker's LEDs; they load their own fonts. A PlayCanvas project draws the same items
+                       look, the ticker's LEDs; they load their own fonts. PlayCanvas draws the original six designs
                        with src/pc/gfxPc.ts and src/pc/gfxTickerPc.ts (its ENGINE.md)
 src/generated/         tool outputs: floor.json (floormap.py), afdepth.json (afdepth.py), exposure.json, survey.json,
                        floors.json (the floor maps of the places after the first)
@@ -90,15 +90,27 @@ still have to open: no check judges what is in the picture. It does not cover pe
 (`[frozen-people]`: the projection check has no tool yet), sound (`stepcheck.py`, `bedcheck.py`, `mixcheck.py`), or
 the checks of the walk made before a render (`qa.py`, `turncheck.py`, `focuscheck.py`).
 
-## Graphics inside the scan (SKILL.md "Graphics inside the scan"; experimental; all three engines)
+## Graphics inside the scan (experimental)
+
+All three engines draw the original six designs. Paint, arrow, alternate route designs and fitting need Radix
+on WebGPU in Remotion or HyperFrames.
 
 ```
 src/gfxItems.ts                       the items: places in the room frame (meters), sizes, text, the second each starts
+node scripts/gfx-add.mts              add, check and render stills for Library pieces from notes (--fields, --set, --dry-run, --stills-only, --no-stills, --python)
+tools/gfxstills.py --tiles-file <f>   render the selected frames with graphics on and off (a launch per state, per frame
+                                      on PlayCanvas; it prints an estimate) and tile tools/out/gfx/sheet.jpg; gfx-add writes
+                                      the tiles to tools/out/gfx/tiles.json (--tiles <json> takes them inline)
 tools/vclear.py <u> <v> ...           the ground and the underside of what is overhead at points of the room frame
+tools/wallat.py U,V,Y --toward U,V    the wall at a clicked point: which way it faces, how wide and how high it is flat
 tools/routeground.py U0,V0 U1,V1      the ground under a line, for a route item (--write stores it)
+tools/placesheet.py                   measure the palette and light in src/place.json before choosing a design
+tools/roadsurface.py U0,V0 U1,V1 --name <item>   measure ground height, light and holes for paint or a fitted route
 node scripts/export-gfx.mts           when each item draws, when it is in frame, how tall its text is
 tools/gfxcover.py                     when something in the scan is in front of an item (coarse: look at stills)
+tools/screenframes.py <clip> --name <n> --fps 30   a clip's (or a picture's) frames for a screen: public/screens/<n>/ (git-ignored); --probe: its size only
 debug noGfx                           the film without its graphics, to compare a still (ENGINE.md)
+debug screenTest                      a plain quad playing public/screens/<name>/ from tOn, to check playback (ENGINE.md)
 ```
 
 ## Effects (SKILL.md "Effects: a place turned into something else")

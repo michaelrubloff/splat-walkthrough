@@ -1,7 +1,7 @@
 # Lessons: effects (a place turned into something else)
 
 Part of the skill's lessons; `lessons.md` is the index of every tag and says what a lesson is and how to add
-one. Read this file when you enter the stage it serves (SKILL.md, "What to read when").
+one. Read this file when you enter the stage it serves (SKILL.md: "What to read when" and the stage's "Read first").
 
 ## Effects: a place turned into something else
 Six effects were tried on a throwaway reel (several captures, a plain lens), all six were kept, and they were then built

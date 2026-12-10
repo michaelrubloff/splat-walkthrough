@@ -65,6 +65,10 @@ export const BACKGROUND: Background | null = null;
 // review and suits most; say in the README why a film uses another.
 export const TURN_PEAK_DEG = 30;
 
+// Each step, pivot and hand correction draws its random values from itself (src/motion.ts), so a later fix to the walk
+// or a gaze moves the camera only around the fix. A film without this line keeps the one sequence it was made with.
+export const RANDOM_DRAWS = "per-event";
+
 // ---- A film of several places (SKILL.md "Films of more than one place"; leave both as they are for one capture) ----
 // src/scene.json lists the places and the portals that join them. Points of another place are written in THAT
 // place's room frame and brought here with atPlace(place, u, v, y) and wpPlace(place, u, v, { speed, dwell })

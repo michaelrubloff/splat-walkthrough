@@ -18,7 +18,9 @@ usage: python -I tools/hf_render.py --out out/<name>_master_v<N>.mp4 [--res 1080
   --workers     browsers rendering in parallel. Each one loads the whole scan on the GPU ([concurrency])
   --track       render this track file as it is (for example another project's walk: export-track.mts --from)
   --debug-opts  diagnostics: maxSh=0 (view-independent color), clear=16711935 (magenta behind the splats),
-                noDof=true, minAlpha=<n>, noGfx=true (without the graphics inside the scan)
+                noDof=true, minAlpha=<n>, noGfx=true (without the graphics inside the scan), noSpill=true (the
+                graphics without the light they throw on the scan); a JSON value
+                passes as JSON: 'whitePlate={"at":{"u":1,"v":2,"y":0.1}}' (the calibration check plate)
   --browser     a Chrome or chrome-headless-shell to use instead of the one HyperFrames finds
   --png         lossless PNG frames instead of a video (stills, exact comparisons)
 """

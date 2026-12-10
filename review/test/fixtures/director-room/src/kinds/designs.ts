@@ -1,0 +1,72 @@
+// Shared by the renderer and the review Library, which has no scene or GPU.
+import { registerDesigns, type DesignInfo } from "../gfxDesign.ts";
+
+export const ROUTE_DESIGNS: DesignInfo[] = [
+  {
+    kind: "route",
+    id: "ribbon",
+    name: "Route ribbon",
+    tags: {
+      era: ["modern", "contemporary"],
+      setting: ["street", "plaza", "courtyard", "promenade"],
+      materials: ["asphalt", "concrete", "stone"],
+      themes: ["pristine"],
+    },
+  },
+  {
+    kind: "route",
+    id: "chevronLane",
+    name: "Chevron lane",
+    tags: {
+      era: ["contemporary", "modern", "industrial"],
+      setting: ["station", "concourse", "warehouse", "garage", "terminal", "corridor"],
+      materials: ["steel", "concrete", "metal", "aluminum", "terrazzo"],
+      themes: ["pristine", "festive", "rust"],
+    },
+  },
+  {
+    kind: "route",
+    id: "lightPath",
+    name: "Light path",
+    tags: {
+      era: ["contemporary", "modern", "1930s", "historic"],
+      setting: ["gallery", "indoor gallery", "museum", "theater", "station", "concourse", "courtyard", "arcade", "covered street arcade", "lobby"],
+      materials: ["marble", "limestone", "granite", "stone", "brass", "terrazzo", "glass", "wood"],
+      themes: ["festive", "flicker", "deadBulbs", "frost", "snowCap"],
+    },
+  },
+  {
+    kind: "route",
+    id: "paintedLane",
+    name: "Painted lane",
+    tags: {
+      era: ["1930s", "1950s", "1970s", "industrial", "vintage", "historic"],
+      setting: ["street", "alley", "parking", "warehouse", "garage", "courtyard", "factory", "platform", "market"],
+      materials: ["asphalt", "concrete", "brick", "cobblestone", "stone", "paint", "wood"],
+      themes: ["grime", "neglected", "rust", "drained", "snowCap"],
+    },
+  },
+];
+
+registerDesigns("route", ROUTE_DESIGNS);
+
+export const PAINT_DESIGNS: DesignInfo[] = [
+  { kind: "paint", id: "thermoplastic", name: "Worn thermoplastic",
+    tags: { setting: ["street", "crossing"], materials: ["asphalt", "concrete"], themes: ["grime", "neglected"] } },
+  { kind: "paint", id: "sprayStencil", name: "Spray stencil",
+    tags: { era: ["industrial"], setting: ["garage", "warehouse"], materials: ["concrete", "steel"] } },
+  { kind: "paint", id: "lightStrip", name: "Inlaid floor light",
+    tags: { era: ["contemporary"], setting: ["station", "concourse", "gallery"], materials: ["terrazzo", "marble"], themes: ["deadBulbs", "flicker"] } },
+  { kind: "paint", id: "chalk", name: "Pavement chalk",
+    tags: { setting: ["plaza", "courtyard", "market"], materials: ["stone", "brick"], themes: ["festive"] } },
+];
+registerDesigns("paint", PAINT_DESIGNS);
+
+registerDesigns("arrow", [
+  { kind: "arrow", id: "foldedMetal", name: "Folded metal",
+    tags: { era: ["historic", "industrial"], materials: ["steel", "paint"], setting: ["station", "warehouse"], themes: ["grime", "rust"] } },
+  { kind: "arrow", id: "lightTube", name: "Light tube",
+    tags: { era: ["vintage", "contemporary"], materials: ["glass", "brass"], setting: ["arcade", "theater"], themes: ["flicker", "deadBulbs", "festive"] } },
+  { kind: "arrow", id: "chevronEdge", name: "Chevron edge",
+    tags: { era: ["modern"], materials: ["aluminum", "stone"], setting: ["concourse", "gallery"], themes: ["pristine", "frost"] } },
+]);

@@ -4,7 +4,7 @@ The Spark fields and shader patch below describe the original tests. Radix appli
 per-splat blur and opacity adjustment in `src/phone.ts`.
 
 Part of the skill's lessons; `lessons.md` is the index of every tag and says what a lesson is and how to add
-one. Read this file when you enter the stage it serves (SKILL.md, "What to read when").
+one. Read this file when you enter the stage it serves (SKILL.md: "What to read when" and the stage's "Read first").
 
 ## Blocking and camera
 
@@ -186,8 +186,9 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
 - **[focus-band] Keep the subject and its surroundings sharp together.** Scan 2 v12.
   - The reviewer liked the detail around an object in focus, but wanted the object too. A physical lens at this strength
     keeps only ±10% of the focus distance sharp (±9 cm at 0.9 m).
-  - Rule: a sharp zone, as in iPhone Portrait/Cinematic mode: blur starts beyond |d − f| / d = 0.2. It is patched
-    into Spark's splat shader at startup (`FOCUS_BAND`), and the patch throws if Spark's shader changes.
+  - Rule: a sharp zone, as in iPhone Portrait/Cinematic mode: blur starts beyond |d − f| / d = 0.2: the camera's
+    `PHONE.focusBand` in `src/track.ts`. The oldest Spark projects have it as `FOCUS_BAND`, patched into Spark's splat
+    shader at startup; that patch throws if Spark's shader changes.
   - *Enforced: preflight warns about depth of field without it.*
 - **[depth-grid] Depth from splat centers misses flat walls.**
   - An occupancy grid of splat centers with opacity ≥ 0.5 and ≥ 2 per voxel let rays pass through a plain wall (a

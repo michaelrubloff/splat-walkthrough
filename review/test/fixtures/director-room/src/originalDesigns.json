@@ -1,0 +1,8 @@
+[
+  { "kind": "sign", "id": "classic", "name": "Hanging sign", "tags": { "materials": ["steel"] } },
+  { "kind": "label", "id": "classic", "name": "Label plate", "tags": { "materials": ["steel"] } },
+  { "kind": "ticker", "id": "classic", "name": "LED ticker", "tags": { "materials": ["steel"], "setting": ["station"] } },
+  { "kind": "title", "id": "classic", "name": "Standing title", "tags": { "materials": ["paint"] } },
+  { "kind": "dimension", "id": "classic", "name": "Ranging pole", "tags": { "materials": ["steel"] } },
+  { "kind": "route", "id": "ribbon", "name": "Route ribbon", "tags": { "setting": ["street"] } }
+]

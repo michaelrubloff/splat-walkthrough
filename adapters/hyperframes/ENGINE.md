@@ -24,7 +24,7 @@ shape. At 9:16 the default master is 1080×1920 and 4K is 2160×3840. The uprigh
 
 ## Commands (run in the project folder; 30 fps; masters are BT.709)
 
-    python -I tools/hf_render.py --out tools/out/pv.mp4 --res preview --mode meter --crf 20       # internal preview only
+    python -I tools/hf_render.py --out tools/out/pv.mp4 --res preview --mode meter --crf 20       # draft: route check only
     python -I tools/vsheet.py tools/out/pv.mp4 tools/out/pv.png 1.0 0 <seconds>                # contact sheet, 1 s step
     python -I tools/hf_render.py --out out/<name>_master_v<N>.mp4                               # 1080p final master (CRF 12)
     python -I tools/hf_render.py --out out/f<frame> --frames <frame>-<frame> --png              # a 1080p final still
@@ -37,6 +37,17 @@ shape. At 9:16 the default master is 1080×1920 and 4K is 2160×3840. The uprigh
 - Diagnostics: `--debug-opts maxSh=0`, `clear=16711935` (magenta behind the splats), `noDof=true`, `minAlpha=<n>`,
   `noGlow=true` (a film without its bloom, `[glow-key]`), `noFx=true` (a film without its effects: add it to the
   metering render, `[fx-meter]`), `noGfx=true` (without its graphics inside the scan); several with commas.
+- For diagnostic compositions, the page config accepts `debug.pieceLight` with a fitted label's `name`,
+  RGB `color`, `radius` in meters and numeric `power`. The label face emits light onto the nearby scan.
+  A debug option whose value parses as JSON passes as JSON, so objects go on the command line too:
+  `--debug-opts 'pieceLight={"name":"beam","color":[1,0.8,0.5],"radius":2,"power":3}'`, or the calibration plate
+  `--debug-opts 'whitePlate={"at":{"u":1,"v":2,"y":0.1}}'` (guide-graphics-reference.md). In PowerShell 5.1 write each
+  `"` inside the JSON as `\"`, or the quotes are stripped and the option is lost (hf-build prints a warning).
+- A screen's playback check: `--debug-opts 'screenTest={"name":"pattern","tOn":2}'` plays the frames in
+  `public/screens/pattern/` (`tools/screenframes.py`; `--test-clip` makes a numbered test pattern) on a plain quad
+  0.35 m in front of the lens from film time 2 s; add `"at"`, `"normal"` and `"w"` to stand it in the scan instead.
+  hf-build links `public/screens/` into `hyperframes/assets/screens/`; each frame's picture is loaded inside the seek's
+  `waitUntil`, so a frame rendered alone equals the same frame in a run.
 - A film with effects (SKILL.md "Effects") renders like any other. The track carries the effects and each frame's
   clock. In the earlier Spark test, fifteen effect stills covering all six kinds matched Remotion's in every pixel.
 - A film of several places joined by portals renders like any other: the track carries the places, the portals,

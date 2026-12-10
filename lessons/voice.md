@@ -1,7 +1,7 @@
 # Lessons: voiceover, subtitles and branding
 
 Part of the skill's lessons; `lessons.md` is the index of every tag and says what a lesson is and how to add
-one. Read this file when you enter the stage it serves (SKILL.md, "What to read when").
+one. Read this file when you enter the stage it serves (SKILL.md: "What to read when" and the stage's "Read first").
 
 ## Voiceover and subtitles
 

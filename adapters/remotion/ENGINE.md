@@ -28,7 +28,7 @@ letter edges on the opening title and end card fell below 36 dB. Inspect those c
 
     python -I tools/prio.py -- npx remotion render Preview tools/out/pv.mp4 --codec=h264 --crf=20                  # draft: route check only
     python -I tools/vsheet.py tools/out/pv.mp4 tools/out/pv.png 1.0 0 <seconds>         # contact sheet, 1 s step
-    python -I tools/prio.py -- npx remotion render Walkthrough out/<name>_master_v<N>.mp4 --props=tools/props_noaudio.json --codec=h264 --crf=12 --image-format=png
+    python -I tools/prio.py -- npx remotion render Walkthrough out/<name>_master_v<N>.mp4 --props=tools/props_noaudio.json --codec=h264 --crf=12 --image-format=png   # 1080p final master
     npx remotion still Walkthrough out/f<frame>.png --frame=<frame> --props=<props.json> # a 1080p final still
     npx remotion render Survey tools/out/sv --sequence                                  # scouting views (tools/mkviews.py)
     npx remotion render Meter tools/out/meter.mp4                                       # metering pass for tools/exposure.py
@@ -40,6 +40,13 @@ letter edges on the opening title and end card fell below 36 dB. Inspect those c
   be inside `public/`. `"shots": [{ "f": 120 }, { "f": 300, "pupilMm": 0 }]` renders chosen frames as test stills,
   in any order. `{ "noGlow": true }` renders a film without its bloom (a portal's embers, an effect's light:
   `[glow-key]`), `{ "noFx": true }` without its effects, and `{ "noGfx": true }` without its graphics inside the scan.
+  For a lighting check, set `debug.pieceLight` to an object with the fitted label's `name`, RGB `color` (three
+  channels from 0 to 1), `radius` in meters and numeric `power`. The label face emits that color and lights
+  nearby splats as it appears. Enable `GFX.fit` for the label.
+  A screen's playback check: `"debug": { "screenTest": { "name": "pattern", "tOn": 2 } }` plays the frames in
+  `public/screens/pattern/` (`tools/screenframes.py`; `--test-clip` makes a numbered test pattern) on a plain quad
+  0.35 m in front of the lens from film time 2 s; add `at`, `normal` and `w` to stand it in the scan instead. Each
+  frame's picture loads under that frame's `delayRender`.
   `"allowSoftwareGpu": true` (top-level or inside `debug`) allows a diagnostic render on a software GPU
   (`[rm-gpu]`). The `Meter` composition has `noFx` built in (`[fx-meter]`).
 - A `--sequence` output folder must not have a dot in its name: Remotion takes `out/key_1.5` for a file.

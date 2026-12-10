@@ -197,7 +197,9 @@ export async function decodePlyStream(stream: ReadableStream<Uint8Array>,
   { totalBytes, onProgress, sh }: Options & { totalBytes?: number } = {}): Promise<SplatData> {
   const { reader, read } = chunkReader(stream);
   try {
-    let { vertex, comments, skip, headerBytes: consumed, tail } = await readHeader(read);
+    const header = await readHeader(read);
+    const { vertex, comments } = header;
+    let { skip, headerBytes: consumed } = header;
     const { data, write } = vertexDecoder(vertex, comments, sh);
     const partial = new Uint8Array(vertex.stride);
     const partialView = new DataView(partial.buffer);
@@ -233,8 +235,8 @@ export async function decodePlyStream(stream: ReadableStream<Uint8Array>,
       }
     }
 
-    consume(tail);
-    tail = new Uint8Array(0); // Release the header chunk before requesting the next one.
+    consume(header.tail);
+    header.tail = new Uint8Array(0); // Release the header chunk before requesting the next one.
     for (;;) {
       const { value, done } = await read();
       if (done) break;

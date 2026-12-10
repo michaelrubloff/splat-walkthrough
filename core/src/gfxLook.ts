@@ -12,6 +12,16 @@
  *  - matched(): a color pulled toward the light of the place (exposure and white balance of the surroundings)
  */
 
+/** A piece's lamp color in the same stored RGB units as the scan. */
+export function lampColor(it: { name: string; kind: string; color?: string }, fallback: readonly number[]) {
+  const color = it.color;
+  if (color === undefined) return fallback;
+  if (typeof color !== "string" || !/^#[0-9a-f]{6}$/i.test(color)) {
+    throw new Error(`graphic "${it.name}" (${it.kind}): color ${JSON.stringify(it.color)} is not #rrggbb`);
+  }
+  return [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16) / 255);
+}
+
 export const rng = (seed: number) => () => {
   seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
   return seed / 4294967296;
@@ -197,3 +207,14 @@ export const matched = (rgb: readonly number[] | number, light: { exposure: numb
   const c = typeof rgb === "number" ? [rgb, rgb, rgb] : rgb;
   return c.map((v, i) => Math.min(1, v * light.exposure * light.wb[i])) as [number, number, number];
 };
+
+/** A black body's color at `kelvin`, scaled so its largest channel is 1 (Tanner Helland's fit, good from 1000 to 40000 K). */
+export function kelvinColor(kelvin: number): [number, number, number] {
+  const t = Math.min(400, Math.max(10, kelvin / 100));
+  const red = t <= 66 ? 255 : 329.698727446 * Math.pow(t - 60, -0.1332047592);
+  const green = t <= 66 ? 99.4708025861 * Math.log(t) - 161.1195681661 : 288.1221695283 * Math.pow(t - 60, -0.0755148492);
+  const blue = t >= 66 ? 255 : t <= 19 ? 0 : 138.5177312231 * Math.log(t - 10) - 305.0447927307;
+  const c = [red, green, blue].map(v => Math.min(255, Math.max(0, v)) / 255);
+  const top = Math.max(...c);
+  return c.map(v => v / top) as [number, number, number];
+}

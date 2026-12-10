@@ -8,14 +8,137 @@ a film that already exists.
 To update: `git pull` in the skill folder. Your own lessons and project record are in files this repository never
 ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they do not conflict.
 
-## Unreleased
+## 1.3.0 (signage in the scan, timeline edits your agent carries out, and a shorter SKILL.md)
 
+- Lightbox signs and blades have brighter backlit faces, and digital pylons show bright type and running chevrons on a mid-blue screen. All three accept a lamp color and cast an additive edge glow and stronger spill. The self-lit still check switches off the named piece's light while keeping its hardware in view.
+- Fitted pieces warn once per unusable local white and stop with a place-sheet correction if the place white itself has an unusable gain. The focus check reports when no depth fits its printed precision. Both gfx-add and direct screen extraction add `/public/screens/` to an older project's `.gitignore` before writing footage.
+- When a sign, board or screen has nothing to hang from at its pin, gfx-add reports the nearest measured spot under a ceiling or beam within 10 m, with room coordinates, distance and direction.
+- Timing edits keep the piece's geometry and measure its new reading distance. If it calls for a visibly different size, gfx-add gives the `--set` values to apply it. When you apply the focus check's suggested times, the report explains that it kept the geometry used to verify that window. Changing a board's design refits its grid and scale. Signs and screens keep their saved dimensions across design changes.
+- Neon signs default to pink glass, red-orange bare tubes and blue LED flex. Each has a hot core and a colored halo that adds light over bright surfaces. Unlit tubes show pale gray. Set `color` to choose your own hue. Darker colors cast less light onto the scan.
+- gfx-add checks for half a second of consecutive sharp, clear lettering. It reports usable camera depths and capital heights, suggests verified timing edits, and identifies lettering drawn after depth-of-field blur. Dead LEDs on an edgeLit blade dim the etching above them while keeping the letter visible.
+- Under `flicker` (horror) a `lightbox` sign stays lit: one live tube fails and stutters, the rest hold, and its light dips by that tube's share only; a dead tube still shows under `deadBulbs`. A `classic` sign drawn without fitting now wears under `grime`, `rust` or `neglected`: the shader's wear field is multiplied onto its face.
+- A hung `board` wider than 3 m stays as built and warns, naming its width and the `--set` of `cols` or `scale` that narrows it.
+- gfx-add's check judges a piece's capitals on the frames it is read clear of the scan, as its reading distance is (export-gfx writes them per frame); with no such frame, on every frame it is read, as before.
+- A saved `sign`, `screen` or `board` rebuilt by `--set` keeps the size it was first written with: the 2.1 m limits, a board's columns and a disc wall's rows are fitted only when the entry is first written (saved as `sized` in pieces.json), and a rebuild only warns.
+- A `board` from a note with no `cols` widens to fit its longest line (to 128 columns), so "UPTOWN 2 MIN" fits a dot board; a hung `discWall` takes as many rows as keep it 2.1 m over the floor, at least its lettering's, never reaching below the floor.
+- A hung `sign` or `screen` keeps its bottom at least 2.1 m over the floor, like a hung board: a sign grows to read no lower than that, a screen narrows to fit, and either warns where its own size still hangs lower.
+- gfx-add sizes a piece's lettering from the farthest moment it is seen finished, whole, from its front and with nothing in the scan in front of it (gfxcover tests the piece before it is written, `--projection`); the done and self-lit stills show it at the first such moment. A piece hidden whenever it is finished keeps the note's camera, as before.
+- `grime`, `rust` and `neglected` are soft weathering at edges, bottoms and drips (at most 30 % darker, oxide brown), not decals; `deadBulbs` now leaves at least one dead in any bank of three or more, so banks of 3 and 4 look different from before.
+- Wear is decided per mesh: a plate keeps grime and rust beside a round part (a rod, a bolt, a bulb) that shares its
+  material, so under a wear theme marquees, blades, pylon steel, board cases, neon backings and the `foldedMetal` and
+  `chevronEdge` arrows now show them; tubes, bulbs and rods stay clean.
+- `sign` gains the `lightbox` and `enamel` designs and comes from a note: hung from a ceiling or beam; pin the note under it.
+- `label` gains the `callout` and `placard` designs and comes from a note: beside an object; pin the note on the object.
+- `ticker` gains the `fullColor` and `newsCrawl` designs and comes from two notes: a scrolling LED band between them.
+- New `neon` graphic (`glassTube`, `ledFlex`, `bareTube`): words or a shape in wall tubes.
+- New `board` graphic (`flipDot`, `splitFlap`, `discWall`): flips to its words; on the wall if pinned on one, else hung.
+- New `blade` graphic (`enamelShop`, `lightbox`, `wroughtIron`, `edgeLit`): a sign on a bracket out from a wall.
+- New `pylon` graphic (`transitEnamel`, `parkTimber`, `glassSteel`, `digital`): a totem rising from the ground.
+- New `marquee` graphic (`theater`, `carnival`, `cagedIndustrial`): bulb letters on a wall that come on, then chase.
+- New `screen` graphic (`ledWall`, `bezel`, `crtStack`): the user's clip or picture, frame-exact, on a wall or hung; it lights the scan.
+- The new signage kinds and designs draw with Radix on WebGPU in Remotion or HyperFrames only; the classic `sign`,
+  `label` and `ticker` still draw in every engine.
+- A sign, a board or a screen hangs from what is overhead up to 6 m above the floor at its note (a note clicked on the floor under a ceiling or a deck); `tools/vclear.py --profile` prints the whole height profile the helper reads.
+- `gfx-add.mts` sizes lettering (sign, label, blade, board, pylon, marquee) to read from the farthest point it is seen finished and whole on the walk, and warns when a kind's largest size is still too small. A board grows by `scale`, and hung, no lower than 2.1 m over the floor (it warns when it hangs lower at its own size); a
+  split-flap board has a row for each line.
+- A board pinned where the walk never comes within 6 m (across a platform or a plaza) flips at its t0 and says so; its
+  6 m wake would never happen and stopped the film.
+- A ticker pinned on two faces of a corner stays at its pins and warns that it cuts into the corner, with the
+  distance and the `--set` of `from` and `to` that stand its housing 0.08 m clear of each face.
+- Wall pieces use `tools/wallat.py` to measure the wall at the note's point. Pin the note on the wall itself; a piece wider than the flat wall warns and stays where it was pinned. Wall pieces stand at least 0.08 m off the wall.
+- `tools/wallat.py` puts `at` on the wall's own splats: a pipe, a lamp or a sign in front of the wall no longer pulls a
+  piece 0.2 to 0.45 m off it. It warns when something stands more than 0.05 m out (`clutter` in its JSON), and names
+  splats behind the wall (a recess, a window) as behind it. When the splats it kept for the wall stand more than
+  0.05 m off their fitted plane (a rough wall, a column's curve, or a conduit, a ledge or a frame close to it), it
+  warns that `at` is on their front. `gfx-add` passes wallat's own warnings on as the piece's, once each.
+- A film draws at most 8 piece lights; more merge, closest first, and the report names them. Two lights out of each
+  other's reach do not merge into a line across the gap: the one that reaches further keeps its light.
+- Lit pieces light the scan near them as lights do: the scan's color is multiplied in linear light by the piece's
+  irradiance over the place's own, falling with distance (a line light along long pieces) and ending where it falls to
+  2 %. Before, it was added to the stored color out to 2 to 7 m, which washed out whole frames (a lightbox) or lifted
+  everything evenly. `--debug-opts noSpill=true` renders without it. A piece's shadow no longer dims its own light, and
+  a `lightStrip` inscription lights the floor along it a little instead of a pool 2 m round one point.
+- Paint from a note reads across the walk toward the walker (it read along the walk, so a `straight` glyph pointed
+  to the walker's left): `straight` points ahead, `right` and `left` to the walker's right and left. `gfx-add` measures
+  the floor as wide as the words across the walk; lettering longer along the walk than its strip warns with both
+  lengths and the capitals that fit, and is not resized. A `--set` that makes the words wider than that floor (a
+  larger `cap`, longer `lines`) warns with both widths and the `roadsurface.py` run that measures it again.
+- `gfx-add` stopped on uneven ground round a note (a stair head) without a way on; it now offers the walk's floor
+  there as `--ground`. A floor piece (arrow, route, paint, dimension, title, pylon) whose measured ground agrees but
+  lies over 0.3 m from its pin (stray splats under stairs) also stops, offering `--ground <the pin's height>`.
+- `gfx-add` refuses a flag the piece's kind does not take (`--mount` on a title, `--to-note` on an arrow, `--ground` on
+  a wall piece or a ticker), as it did `--post` and `--src`; an `--at` piece without `--t0` warns that it starts at 0 s.
+- `gfx-add --set` refuses a value of another type than the field's (a word where the field takes a list, a number or
+  a point), naming the type, before anything is written.
+- With no `--design`, `gfx-add` picks a design the engine draws (a route at a station is `ribbon` on PlayCanvas) and
+  names the one that suits the place best.
+- `gfx-add` passes roadsurface's warnings on as the piece's, with the `--half` and `--slab` it ran; a lane cut short at
+  a level change is a warning. A board or screen note with no point offers `--at <u,v> ... --mount hang` in place of
+  the note.
+- `gfx-add`'s report checks the capitals of neon, blade, marquee and ticker words too, and how near the walk passes
+  every upright piece (a board and a screen too); it prints its checks before the stills render, and a piece never
+  wholly in frame reads `never wholly in frame`. The tiles go to `tools/gfxstills.py` in `tools/out/gfx/tiles.json`
+  (`--tiles-file`). The light check is taken where a ground piece is in view, and a pair that changes nothing is not
+  spent: the next run checks it again.
+- Every fitted piece's `flicker` now dips to 0.24 of its steady light (it was 0.44), and `drained` keeps 0.4 of a
+  color's saturation (it was 0.6). A flickering `digital` pylon's screen dims with its light, at film time, in the
+  same phase and by the same factor.
+- A lightbox's face (`sign`, `blade`) is drawn at most 1.3 times the local white, so it no longer blows out to white
+  with a bloom over its lettering.
+- `gfx-add` fails a piece that is never wholly in frame from its front once finished (a plate seen only from behind
+  counted as in frame), and its done tile shows the piece where it first is in frame. A neon's tubes and a marquee's
+  bulbs count from either side. A view wake (`wake: { inView: true }`) counts a piece seen from either side, as
+  before; only the helper's checks and the reading distance count its front.
+- Fitted pieces take the light of the nearest measured white within 20 m. Run `tools/placesheet.py` again on an existing project to record `measured.whites`; without it pieces render as before. `debug.whitePlate` checks the calibration.
+- Theme words act on signage (`flicker`, `deadBulbs`, `neglected`, `festive` and the rest); the table is in `guide-graphics-reference.md`.
+- `tools/screenframes.py` turns a clip into numbered frames under the project's git-ignored `public/screens/`, resampled to the film's frame rate, so a screen's frame depends on film time alone.
+- The neon letters use the Hershey stroke font; its notice is in `NOTICE`.
+- The review window takes timeline edits: drop Library items as drafts, drag blocks, then press Submit and tell your agent "do my notes". Claude Code, Codex and Antigravity connect through a bundled MCP server (setup in `review/README.md`), and Undo covers the agent too.
+- `guide-graphics.md` is now the short path for adding Library pieces with `node scripts/gfx-add.mts` and `tools/gfxstills.py`; the full reference moved to `guide-graphics-reference.md`.
+- The review Library groups Graphics under **Arrows and paths** and **Signage**. Search by family, design name, ID or material.
+- Graphics accept a `design` ID. `rankDesigns` suggests designs from the place sheet and theme treatments.
+- Graphics can take a `seed` to repeat the same wear and variation across items or projects.
+- On upgrade, `tools/engine_sync.py` keeps authored graphics and lists any missing `project`, `theme` and
+  `place` fields. Copy their imports and values from the starter's `core/src/gfxItems.ts` to enable project
+  seeds, scene themes and the place sheet in the existing film.
+- Theme words in `src/scene.json` give fitted graphics treatments such as frost, rust or flickering lights. Each item can override them with `treat`.
+- The place sheet (`src/place.json`) records the character of the scan. `tools/placesheet.py` measures its palette, brightness, color temperature and light direction. A side agent fills in descriptions from scouting stills.
+- A graphic's `wake` can delay its entrance until the camera comes within a measured distance or brings it into view.
+- A graphic can start a companion ripple or dissolve at its anchor, timed to its animation or to a film second.
+- Radix on WebGPU fits pieces to the scan's occlusion and depth of field. Use `GFX.fit` to fit the original designs too.
+- Fitted surfaces reflect the light at their position and follow nightfall and snow. The `lightTube` arrow and
+  `lightStrip` paint light nearby splats. Solid pieces cast contact shadows.
+- Routes can draw raised chevrons (`chevronLane`), a sequence of floor lights (`lightPath`) or a worn painted lane (`paintedLane`). The default is `ribbon`.
+- The `paint` graphic pours lettering and directional glyphs onto the ground as thermoplastic, spray stencil, inlaid lights or chalk.
+- `tools/roadsurface.py` measures the ground and light under paint, cuts out covers and grates, and flags uncertain detections for confirmation.
+- The `arrow` graphic drops into view and points toward a room position or the next waypoint in folded metal, light tube or chevron-edge designs.
+- Preflight and PlayCanvas name graphics that require Radix. A WebGL2 fallback names the fitted item that needs WebGPU.
 - Radix supports 66 displacement pattern IDs and 70 morph masks from Morph Lab by VibrantNebula (MIT).
   The review Library groups modes by family with searchable names, IDs, thumbnails and pasteable examples.
   The developer stills tool can photograph every mode with one load of the project captures.
-
+- Two Morph Lab effects no longer jump in one frame. The volumetric kaleidoscope's extra copies fade in and out with the cue's ramp instead of appearing whole on its first frame, and a morph's edge (and its `fire` or `plasma` tint) fades out over the last fifth of the sweep instead of switching off at the end. Full strength is unchanged.
 - The Radix review window uses a smaller reference image for faster 4K playback and redraws paused frames with the project's full settings.
 - Radix is updated to commit f8a3c62, which adds app-defined splat projections. The engine now draws splats through its own projection instead of a private Radix setting; pictures are unchanged. Existing projects keep their pinned Radix until you run `python -I tools/engine_sync.py <project>` and `npm install` in the project.
+- `SKILL.md` is now a short core (about a third of its old size) that every session reads: the gates, what to read when,
+  the working habits and the rules that don't bend. Each stage's steps moved word for word to `stages/0-setup.md` ..
+  `stages/6-retro.md`, glide and background to `guide-glide.md` and `guide-background.md`; the render commands are in each
+  project's `ENGINE.md` and `TOOLS.md`. Every section heading other files refer to is still in `SKILL.md`.
+- `diagnose.md` starts with an index (its first 30 lines): fix sessions read it, search the file for the reviewer's
+  words and read only those rows, instead of the whole file.
+- `node scripts/gfx-add.mts` runs the tools with the Python that `tools/setup.py` installed (the `venv:` line in
+  `projects.local.md`; `--python <path>` overrides it) and stops before writing anything if that Python lacks numpy,
+  scipy or Pillow. A second free-placed (`--at`) piece no longer replaces the first, and a film of several places is
+  refused before any piece is written.
+- The high-res `--version` gate names `youtube4k.py` (HyperFrames and PlayCanvas put `v<N>` in the `--out` name).
+  Stage 5 sends a fix that changes the walk back to Stage 2's checks, and says what the diff can cover when a fix
+  changes the film's length; `tools/vidqa.py --ref` no longer stops with an error when the two lengths differ.
+  `diagnose.md`'s index works in PowerShell and has rows for graphics and gaze-timing notes, and a case it lacks
+  goes to `lessons/my-lessons.md` at the retro.
+- New films (`RANDOM_DRAWS = "per-event"` in `src/blocking.ts`) draw each step's, pivot's and hand correction's random
+  values from the event itself, so a later fix to the walk or a gaze moves the camera only around the fix. Films made
+  before keep their motion. Adding the line to an older film changes its motion once, so do that as a version of its
+  own, never inside a fix.
+- A request held by an agent session that has ended (a resumed or restarted agent) goes to the next session that takes or closes it, with its earlier edits, so one undo still reverts the whole request; the MCP server checks out as it exits, so the handover is at once. A note reopened from the page gets a new undo step when its agent closes it again.
 
 ## 1.2.0 (the review window chooses its size and previews other shapes)
 

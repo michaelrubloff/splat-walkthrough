@@ -105,6 +105,51 @@ class NewScanFromTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
 
+    def test_generated_project_typechecks(self):
+        review = ROOT / "review"
+        tsc = review / "node_modules/typescript/bin/tsc"
+        if not tsc.is_file():
+            self.skipTest("install review dependencies to type-check a generated project")
+        # HyperFrames and review share the packages needed by tsc. A child project resolves those directly.
+        with tempfile.TemporaryDirectory(dir=review) as temp:
+            ply = Path(temp) / "scan.ply"
+            ply.write_bytes(PLY_A)
+            self.run_new_scan("--name", "Typecheck", "--engine", "hyperframes", "--ply", ply)
+            result = subprocess.run(["node", tsc, "--noEmit"], cwd=ply.parent / "Typecheck",
+                                    text=True, capture_output=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            # A film made before RANDOM_DRAWS gets this motion.ts from tools/engine_sync.py with its own blocking.ts.
+            blocking = ply.parent / "Typecheck" / "src" / "blocking.ts"
+            text = blocking.read_text(encoding="utf-8")
+            older = "".join(line for line in text.splitlines(keepends=True) if "RANDOM_DRAWS" not in line)
+            self.assertNotEqual(older, text)
+            blocking.write_text(older, encoding="utf-8")
+            result = subprocess.run(["node", tsc, "--noEmit"], cwd=ply.parent / "Typecheck",
+                                    text=True, capture_output=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_generated_playcanvas_project_typechecks(self):
+        adapter = ROOT / "adapters" / "playcanvas"
+        tsc = adapter / "node_modules/typescript/bin/tsc"
+        if not tsc.is_file():
+            self.skipTest("install the PlayCanvas adapter's dependencies to type-check a PlayCanvas project")
+        # A child folder of the adapter resolves the adapter's node_modules (playcanvas, three, @types/node).
+        with tempfile.TemporaryDirectory(dir=adapter) as temp:
+            ply = Path(temp) / "scan.ply"
+            ply.write_bytes(PLY_A)
+            self.run_new_scan("--name", "Typecheck", "--engine", "playcanvas", "--ply", ply)
+            result = subprocess.run(["node", tsc, "--noEmit"], cwd=ply.parent / "Typecheck",
+                                    text=True, capture_output=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_readme_sends_lessons_where_the_retro_says(self):
+        # stages/6-retro.md step 1 decides where a lesson goes (lessons/my-lessons.md unless the copy is the
+        # maintainer's); the README must not send it to the shipped lessons.md
+        self.run_new_scan("--name", "Lessons", "--engine", "remotion", "--ply", self.ply_a)
+        readme = (self.folder / "Lessons" / "README.md").read_text(encoding="utf-8")
+        self.assertIn("`stages/6-retro.md` step 1", readme)
+        self.assertNotRegex(readme, r"(?<![\w/-])lessons\.md")
+
     def make_calibrated_source(self):
         self.run_new_scan("--name", "Source", "--engine", "remotion", "--ply", self.ply_a)
         src = self.folder / "Source"

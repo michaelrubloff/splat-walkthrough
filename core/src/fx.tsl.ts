@@ -1,7 +1,7 @@
 import { TSL, type TslNode as N } from "@sparkjsdev/radix";
 import {
   FX_DISSOLVE as Dissolve, FX_FLOW as Flow, FX_HASH as Hash, FX_LUMA, FX_NIGHT as Night, FX_RIPPLE as Ripple,
-  FX_SCAN as Scan, FX_SNOW as Snow, FX_UNROLL as Unroll,
+  FX_SCAN as Scan, FX_SNOW as Snow, FX_UNROLL as Unroll, weatherEnvelope,
 } from "./fxMath.ts";
 
 const { If, abs, asin, clamp, cos, cross, dot, exp, float, length, max, min, mix, mod,
@@ -122,16 +122,40 @@ export function fxScanSplat(i: N, t: N, t0: N, fromPos: N, dir: N, speed: N, rea
   return fields;
 }
 
+const weatherWeight = (t: N, start: N, grow: N, end: N, melt: N) =>
+  weatherEnvelope<N>(start, grow, end, melt, (a, span) => fxSmooth(t.sub(a).div(span)), (up, down) => up.mul(down.oneMinus()));
+
+export const nightDark = (base: N, lum = min(fxLum(base), 1)) =>
+  vec3(lum).mul(vec3(...Night.darkLumTint)).add(min(base, vec3(1)).mul(vec3(...Night.darkBaseTint)));
+export const nightColor = (base: N, n: N, dark = nightDark(base)) => mix(base, min(dark, vec3(1)), n);
+export function snowCold(rgb: N, w: N) {
+  const base = min(rgb, vec3(1));
+  return mix(base, min(vec3(fxLum(base)).mul(vec3(...Snow.coldLumTint)), vec3(1)), w.mul(Snow.coldMix));
+}
+export const snowHaze = (w: N, distance: N, fog: N) => w.mul(exp(distance.negate().mul(fog)).oneMinus());
+export const snowHazeColor = (rgb: N, haze: N) => mix(rgb, vec3(...Snow.hazeRgb), haze);
+export const snowBlend = (w: N) => min(1, w.mul(Snow.settleRamp));
+
+/** Split the capture's mix(raw, mix(cold, hazeColor, h), r) around surface shading.
+ * At full haze the sample contributes zero, so its cold weight can also be zero. */
+export function snowSurfaceWeights(w: N, distance: N, fog: N) {
+  const h = snowHaze(w, distance, fog);
+  const r = snowBlend(w);
+  const haze = r.mul(h);
+  const cold = r.mul(h.oneMinus()).div(max(haze.oneMinus(), 1e-20));
+  return { cold, haze };
+}
+
 // GLSL twin: fxNightSplat.
 export function fxNightSplat(t: N, t0: N, fall: N, tDawn: N, rise: N, hasPick: boolean, pickUnitRgb: N,
   pickTol: N, pickMinY: N, pickAt: N, hasPickNormal: boolean, pickNormal: N, pickHalf: N, pickUnitLit: N,
   pickGain: N, pickReach: N, glowKey: N, fields: FxFields) {
   const { pos, rgba } = fields;
-  const n = fxSmooth(t.sub(t0).div(fall)).mul(fxSmooth(t.sub(tDawn).div(rise)).oneMinus());
+  const n = weatherWeight(t, t0, fall, tDawn, rise);
   If(n.greaterThan(0), () => {
     const base = rgba.rgb.toVar();
     const lum = min(fxLum(base), 1);
-    const dark = vec3(lum).mul(vec3(...Night.darkLumTint)).add(min(base, vec3(1)).mul(vec3(...Night.darkBaseTint))).toVar();
+    const dark = nightDark(base, lum).toVar();
     const match = float(0).toVar();
     const lit = vec3(0).toVar();
     if (hasPick) {
@@ -146,7 +170,7 @@ export function fxNightSplat(t: N, t0: N, fall: N, tDawn: N, rise: N, hasPick: b
         .mul(sin(t.mul(Night.pickFlickFreq2))).add(Night.pickFlickBase);
       lit.assign(fxLit(pickUnitLit, pickGain.mul(flick), glowKey));
     }
-    rgba.rgb.assign(mix(mix(base, min(dark, vec3(1)), n), mix(base, lit, n), match));
+    rgba.rgb.assign(mix(nightColor(base, n, dark), mix(base, lit, n), match));
   });
   return fields;
 }
@@ -170,7 +194,7 @@ export function fxNightStarSplat(i: N, t: N, cam: N, t0: N, fall: N, tDawn: N, r
 // GLSL twin: fxSnowSettleSplat.
 export function fxSnowSettleSplat(t: N, cam: N, t0: N, grow: N, tMelt: N, melt: N, fog: N, fields: FxFields) {
   const { pos, scl, quat, rgba } = fields;
-  const w = fxSmooth(t.sub(t0).div(grow)).mul(fxSmooth(t.sub(tMelt).div(melt)).oneMinus());
+  const w = weatherWeight(t, t0, grow, tMelt, melt);
   If(w.greaterThan(0), () => {
     const normal = fxNormal(quat, scl).toVar();
     If(dot(normal, cam.sub(pos)).lessThan(0), () => { normal.assign(normal.negate()); });
@@ -178,11 +202,10 @@ export function fxSnowSettleSplat(t: N, cam: N, t0: N, grow: N, tMelt: N, melt: 
       .mul(sin(pos.z.mul(Snow.patchFreqZ))).add(Snow.patchBase);
     const snow = w.mul(smoothstep(Snow.upEdge0, Snow.upEdge1, normal.y))
       .mul(smoothstep(Snow.patchEdge0, Snow.patchEdge1, patch.add(w.mul(Snow.patchGrowBias))));
-    const base = min(rgba.rgb, vec3(1));
-    const cold = mix(base, min(vec3(fxLum(base)).mul(vec3(...Snow.coldLumTint)), vec3(1)), w.mul(Snow.coldMix));
+    const cold = snowCold(rgba.rgb, w);
     const c = mix(cold, vec3(...Snow.snowRgb), snow);
-    const haze = w.mul(exp(length(pos.sub(cam)).negate().mul(fog)).oneMinus());
-    rgba.rgb.assign(mix(rgba.rgb, mix(c, vec3(...Snow.hazeRgb), haze), min(1, w.mul(Snow.settleRamp))));
+    const haze = snowHaze(w, length(pos.sub(cam)), fog);
+    rgba.rgb.assign(mix(rgba.rgb, snowHazeColor(c, haze), snowBlend(w)));
   });
   return fields;
 }
