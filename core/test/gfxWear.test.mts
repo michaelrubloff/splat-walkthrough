@@ -139,17 +139,61 @@ test("uv sanity: only plate-spanning flat uv gets wear", limit, async () => {
   assert.equal(uvSpansPlate(geo("BufferGeometry", [[0, 0], [5, 0], [0, 5], [5, 5]])), false, "tiled uv");
 });
 
-test("gateWear closes the wear of a worn material on tube or uv-less meshes only", limit, async () => {
+test("gateWear shuts wear per mesh: a tube or uv-less mesh gets a twin without wear, plates sharing its material keep it", limit, async () => {
   const THREE = await import("three/webgpu");
-  const { fittedMaterial } = await import("../src/fitLight.ts");
+  const { fittedMaterial, fitSurfaces } = await import("../src/fitLight.ts");
   const { applyTreatments, gateWear } = await import("../src/gfxTreat.ts");
+  const { shaderHarness } = await import("./shaderBuilder.mts");
   const cube = new THREE.CubeTexture();
   const worn = () => { const { material } = fittedMaterial({ color: [0.8, 0.8, 0.8], roughness: 0.5, metalness: 0 }, cube);
-    applyTreatments(material, ["grime"], 7); return material; };
-  const plateMat = worn(), tubeMat = worn(), bareMat = worn(), clean = fittedMaterial({ color: [1, 1, 1], roughness: 0.5, metalness: 0 }, cube).material;
-  const roots = [new THREE.Mesh(new THREE.PlaneGeometry(1, 1), plateMat),
-    new THREE.Mesh(new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(), new THREE.Vector3(1, 0, 0)), 4, 0.1, 6), tubeMat),
-    new THREE.Mesh(new THREE.BufferGeometry(), bareMat), new THREE.Mesh(new THREE.PlaneGeometry(1, 1), clean)];
-  const shut = gateWear(roots);
-  assert.deepEqual(new Set(shut), new Set([tubeMat, bareMat]));
+    applyTreatments(material, ["grime", "rust"], 7); return material; };
+  const steel = worn(), clean = fittedMaterial({ color: [1, 1, 1], roughness: 0.5, metalness: 0 }, cube).material;
+  const tubeGeometry = new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(), new THREE.Vector3(1, 0, 0)), 4, 0.1, 6);
+  // one steel material on a plate, a box, a tube and a mesh with no uv, as builders share it between plates and rods
+  const plate = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), steel), box = new THREE.Mesh(new THREE.BoxGeometry(), steel);
+  const tube = new THREE.Mesh(tubeGeometry, steel), bare = new THREE.Mesh(new THREE.BufferGeometry(), steel);
+  const plain = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), clean);
+  const group = new THREE.Group();
+  group.add(box, tube);
+  const roots = [plate, group, bare, plain];
+  const { open, shut } = gateWear(roots);
+  assert.deepEqual(open, [plate, box]);
+  assert.deepEqual(shut, [tube, bare]);
+  assert.equal(plate.material, steel, "the plates keep the worn material");
+  assert.equal(box.material, steel);
+  assert.equal(steel.userData.wearGate, 1, "and its wear stays open");
+  const twin = tube.material as InstanceType<typeof THREE.Material>;
+  assert.notEqual(twin, steel);
+  assert.equal(bare.material, twin, "one twin a material");
+  assert.equal(twin.userData.wearGate, 0, "the twin's wear is shut");
+  assert.equal(fitSurfaces.get(twin), fitSurfaces.get(steel), "the twin is the same fitted surface");
+  assert.equal(plain.material, clean, "a material with no wear is left alone");
+  // asked again it changes nothing and says the same
+  assert.deepEqual(gateWear(roots), { open: [plate, box], shut: [tube, bare] });
+  assert.equal(tube.material, twin);
+  // the gate is a uniform read from each drawn material: the twin builds the same shader, so it costs no new program
+  const { build } = shaderHarness("WGSL");
+  const camera = new THREE.PerspectiveCamera();
+  const shader = (mesh: InstanceType<typeof THREE.Mesh>) => build(new THREE.Mesh(mesh.geometry, mesh.material as typeof steel), camera).fragmentShader;
+  assert.equal(shader(new THREE.Mesh(tubeGeometry, twin)), shader(new THREE.Mesh(tubeGeometry, steel)));
+});
+
+test("the wear gate is the drawn material's userData.wearGate (three's materialReference reads the dotted path)", limit, async () => {
+  const THREE = await import("three/webgpu");
+  const { materialReference } = await import("three/tsl");
+  const { fittedMaterial } = await import("../src/fitLight.ts");
+  const { applyTreatments, gateWear } = await import("../src/gfxTreat.ts");
+  const { material } = fittedMaterial({ color: [0.8, 0.8, 0.8], roughness: 0.5, metalness: 0 }, new THREE.CubeTexture());
+  applyTreatments(material, ["grime"], 7);
+  const tube = new THREE.Mesh(new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(), new THREE.Vector3(1, 0, 0)), 4, 0.1, 6), material);
+  gateWear([tube]);
+  // the value three's node frame reads for each drawn object (MaterialReferenceNode.updateReference(frame))
+  const gate = materialReference("userData.wearGate", "float");
+  const read = (m: unknown) => {
+    gate.updateReference({ material: m } as never);
+    gate.update({ material: m } as never);
+    return (gate.node as unknown as { value: number }).value;
+  };
+  assert.equal(read(material), 1);
+  assert.equal(read(tube.material), 0);
 });

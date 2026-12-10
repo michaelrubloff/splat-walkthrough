@@ -29,7 +29,7 @@ import type { PieceLight } from "../fitShade.ts";
 import type { Built, Ctx } from "../gfx.ts";
 import { marqueeFrame, marqueeLightAt, world, type MarqueeItem, type RGB } from "../gfxPlan.ts";
 import { lightPower, lightReach } from "../lightBudget.ts";
-import { deadMask, flickerGain, flickerPhase } from "../gfxTreat.ts";
+import { deadMask, flickerGain, flickerPhase, plateUv } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
 import {
   bulbLevels, CARNIVAL, INDUSTRIAL, letterLevel, marqueeCheck, marqueeLayout, marqueeRgb, THEATER, type MarqueeDesign, type MarqueeLayout,
@@ -154,7 +154,7 @@ class Solid {
       g.setAttribute("mqColor", new THREE.Float32BufferAttribute(this.color, 3));
     }
     g.setIndex(this.index);
-    return g;
+    return plateUv(g); // wear (grime, rust) finds the solid's edges and bottom on its face
   }
 }
 
@@ -259,7 +259,11 @@ function bulbParts(x: Fitted, design: MarqueeDesign, layout: MarqueeLayout, zBas
   const halo = place(haloGeometry(), haloMaterial);
   for (const mesh of [glass, halo]) mesh.layers.set(GFX_SEE_THROUGH_LAYER);
   const meshes = [flange, socket, filament, glass, halo];
-  if (caged) meshes.push(place(cageGeometry(), plain([0.5, 0.5, 0.52], 0.45, 0.85)));
+  if (caged) {
+    const cage = place(cageGeometry(), plain([0.5, 0.5, 0.52], 0.45, 0.85));
+    cage.name = "cage"; // round wire: it gets no plate wear (gateWear)
+    meshes.push(cage);
+  }
   // what the meshes were given, for a test to read back
   for (const mesh of meshes) Object.assign(mesh.userData, { marqueeLit: lit.array, marqueeTint: tintArray });
   return { meshes, lit };

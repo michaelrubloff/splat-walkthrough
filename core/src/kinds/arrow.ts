@@ -3,7 +3,7 @@ import { dot, mix, mx_noise_float, normalWorld, positionLocal, positionWorld, ca
 import { designOf } from "../gfxDesign.ts";
 import "./designs.ts";
 import { rng } from "../gfxLook.ts";
-import { deadMask, flickerGain, flickerPhase } from "../gfxTreat.ts";
+import { deadMask, flickerGain, flickerPhase, plateUv } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
 import { GFX_SEE_THROUGH_LAYER } from "../fitLayer.ts";
 import type { FitMaterialFactory } from "../fitLight.ts";
@@ -21,9 +21,10 @@ const rgb = (color: RGB) => vec3(color[0], color[1], color[2]);
 function plate(points: Point[], thickness: number, bevel: number) {
   const shape = new THREE.Shape(points.map(([x, y]) => new THREE.Vector2(x, y)));
   shape.closePath();
-  return new THREE.ExtrudeGeometry(shape, {
+  // the extrusion's own uv is in meters; wear (grime, rust) needs one that spans the plate
+  return plateUv(new THREE.ExtrudeGeometry(shape, {
     depth: thickness, bevelEnabled: true, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 2, curveSegments: 1,
-  });
+  }));
 }
 
 function foldedMetal(root: THREE.Group, x: Fitted) {

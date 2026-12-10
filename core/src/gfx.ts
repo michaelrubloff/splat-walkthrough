@@ -567,7 +567,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
         mat.side = THREE.DoubleSide;
         return mat;
       } }, it, walk);
-    gateWear(made.objects); // wear needs a plate-spanning uv: tubes, bulbs and uv-less meshes stay neutral
+    gateWear(made.objects); // per mesh: plates keep wear; tubes, bulbs and uv-less meshes get the material without it
     return made;
   }
   let existing: Set<THREE.Object3D> | undefined;

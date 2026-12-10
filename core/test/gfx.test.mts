@@ -4097,3 +4097,69 @@ test("PlayCanvas refuses every pylon design before writing, Radix takes them", {
   }
   assert.match(engineRefusal("playcanvas", "pylon", undefined, false)!, /PlayCanvas cannot draw pylon/);
 });
+
+// ------------------------------------------------------------------------------------ wear on every kind and design
+/** Parts that get no plate wear by design: their uv wraps a curved surface (gfxWear.ts), or they are swept tubes. */
+const ROUND = /^(Tube|Sphere|Cylinder|Lathe|Torus|Cone|Capsule|Circle)Geometry$/;
+const roundPart = (mesh: InstanceType<typeof THREE.Mesh>) => ROUND.test(mesh.geometry.type)
+  || !!mesh.geometry.getAttribute("neonLit") // a neon tube or LED flex, swept along its path
+  || mesh.name === "cage"; // a caged bulb's wire guard: tubes and rings in one geometry
+
+test("under grime every kind and design keeps wear on every flat part; only round parts go without", { timeout: 120_000 }, async t => {
+  const { gateWear } = await import("../src/gfxTreat.ts");
+  const log = t.mock.method(console, "log", () => {});
+  const title = { kind: "title", name: "west", t0: 1, at: { u: 1, v: 0 }, faceToward: { u: 0, v: 5 }, base: 0, lines: ["West"], cap: 0.6 } as GfxItem;
+  const dimension = { kind: "dimension", name: "clear", t0: 1, at: { u: 1, v: 0 }, faceToward: { u: 0, v: 5 }, ground: 0, top: 3,
+    caption: "Clear height" } as GfxItem;
+  // piece: [meshes that keep wear, meshes]. Every flat part keeps it (plates, boxes, cases, letters, extruded outlines);
+  // the rest are the round parts named here, which would get a seam-shaped wear (gfxWear.ts). Bolts, rods and bulbs
+  // are many small meshes, so a share by count is low where they are; the plates are what the eye reads.
+  const expected: [string, GfxItem, Record<string, unknown>, number, number][] = [
+    ["sign classic", fittedSign("classic"), { fit: true }, 4, 4],
+    ["sign lightbox", fittedSign("lightbox"), { fit: true }, 8, 10], // two rods
+    ["sign enamel", fittedSign("enamel"), { fit: true }, 1, 5], // the plate; two eyelets and two chains
+    ["label classic", fittedLabel("classic"), { fit: true }, 2, 3], // the pin's head
+    ["label callout", fittedLabel("callout"), { fit: true }, 1, 4], // the plate; its leader, dot and halo
+    ["label placard", fittedLabel("placard"), { fit: true }, 2, 4], // its post and the post's flange
+    ["ticker classic", fittedTicker("classic"), { fit: true }, 6, 6],
+    ["ticker fullColor", fittedTicker("fullColor"), { fit: true }, 14, 14],
+    ["ticker newsCrawl", fittedTicker("newsCrawl"), { fit: true }, 8, 11], // three cables
+    ["title", title, { fit: true }, 5, 5], ["dimension", dimension, { fit: true }, 8, 8],
+    ["arrow foldedMetal", { ...arrow, design: "foldedMetal" }, {}, 4, 8], // both folds' skin and enamel; four rivets
+    ["arrow lightTube", { ...arrow, design: "lightTube" }, {}, 1, 17], // the bridge; seven glass tubes, their haze, two collars
+    ["arrow chevronEdge", { ...arrow, design: "chevronEdge" }, {}, 4, 4],
+    ["neon glassTube", neonItem("glassTube"), {}, 7, 13], // tubes, rubber collars, supports and clips
+    ["neon ledFlex", neonItem("ledFlex"), {}, 7, 13], // the flex, the bolts and their heads, rubber feeds
+    ["neon bareTube", neonItem("bareTube"), {}, 3, 13], // tubes, wires, knockouts, boots, supports and clips
+    ["marquee theater", marqueeItem("theater"), {}, 6, 10], // each bulb's socket, filament, glass and halo
+    ["marquee carnival", marqueeItem("carnival"), {}, 7, 11],
+    ["marquee cagedIndustrial", marqueeItem("cagedIndustrial"), {}, 4, 9], // and its wire cage
+    ["blade enamelShop", bladeItem("enamelShop"), {}, 6, 21], // the scrolled bracket's bars, scrolls, rings and pins
+    ["blade lightbox", bladeItem("lightbox"), {}, 14, 21], // the bar and its pins
+    ["blade wroughtIron", bladeItem("wroughtIron"), {}, 12, 24], // the swinging bar, scrolls and rings
+    ["blade edgeLit", bladeItem("edgeLit"), {}, 10, 21], // the standoff rods
+    ["board flipDot", boardItem("flipDot"), {}, 3, 6], ["hung board flipDot", hungBoard("flipDot"), {}, 3, 7], // dots, cups, bolts or rods
+    ["board splitFlap", boardItem("splitFlap"), {}, 7, 9], ["hung board splitFlap", hungBoard("splitFlap"), {}, 7, 10],
+    ["board discWall", boardItem("discWall"), {}, 3, 6], ["hung board discWall", hungBoard("discWall"), {}, 3, 7],
+    ["pylon transitEnamel", pylonItem("transitEnamel"), {}, 4, 12], // eight bolt heads
+    ["pylon parkTimber", pylonItem("parkTimber"), {}, 6, 13], // six bolt heads; the pyramid cap is a four-sided cone
+    ["pylon glassSteel", pylonItem("glassSteel"), {}, 7, 19], // eight bolt heads and four studs
+    ["pylon digital", pylonItem("digital"), {}, 9, 9],
+  ];
+  await withSignDoc(async () => {
+    for (const [label, item, more, keep, all] of expected) {
+      const { gfx } = await buildSigns([{ ...item, treat: ["grime"] } as SignItem], t, more);
+      const { open, shut } = gateWear(gfx.objects); // asked again after the build: what it kept and what it shut
+      assert.deepEqual(shut.filter(mesh => !roundPart(mesh)).map(mesh => mesh.geometry.type), [], `${label}: only round parts lose wear`);
+      assert.deepEqual([open.length, open.length + shut.length], [keep, all],
+        `${label}: ${open.length} of ${open.length + shut.length} meshes keep wear, ${keep} of ${all} expected`);
+      // the meshes that kept it still wear the worn material; the shut ones wear its twin without wear
+      for (const mesh of open) assert.ok([mesh.material].flat().some(material => material.userData.wearGate === 1), label);
+      for (const mesh of shut) for (const material of [mesh.material].flat()) assert.notEqual(material.userData.wearGate, 1, label);
+      // no treatment: nothing worn, nothing to keep or shut, no material swapped
+      const { gfx: plain } = await buildSigns([{ ...item, treat: [] } as SignItem], t, more);
+      assert.deepEqual(gateWear(plain.objects), { open: [], shut: [] }, `${label} with treat []`);
+    }
+  });
+  log.mock.restore();
+});

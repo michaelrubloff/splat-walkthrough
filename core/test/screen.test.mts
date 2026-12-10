@@ -492,3 +492,27 @@ test("a default screen of each design costs a handful of draw calls", { timeout:
     }
   });
 });
+
+test("under grime every screen design keeps wear on its cases, bezels and panels; only round parts go without", { timeout: 60_000 }, async t => {
+  const { gateWear } = await import("../src/gfxTreat.ts");
+  const log = t.mock.method(console, "log", () => {});
+  // [item, meshes that keep wear, meshes]: the rest are round (gfxWear.ts), named here
+  const expected: [ScreenItem, number, number][] = [
+    [screen("ledWall"), 5, 6], // the module bolts
+    [screen("bezel"), 7, 8], // the power light
+    [screen("crtStack"), 10, 10],
+    [hung("ledWall"), 4, 6], [hung("bezel"), 7, 9], [hung("crtStack"), 10, 12], // and the rods and their flanges
+  ];
+  await withFrames(async () => {
+    for (const [item, keep, all] of expected) {
+      const label = `${item.design} ${item.mount}`;
+      const { gfx } = await build([{ ...item, treat: ["grime"] }], t);
+      const { open, shut } = gateWear(gfx.objects); // asked again after the build: what it kept and what it shut
+      assert.deepEqual(shut.map(mesh => mesh.geometry.type).filter(type => !/^(Cylinder|Sphere)Geometry$/.test(type)), [], label);
+      assert.deepEqual([open.length, open.length + shut.length], [keep, all], label);
+      const { gfx: plain } = await build([{ ...item, treat: [] }], t);
+      assert.deepEqual(gateWear(plain.objects), { open: [], shut: [] }, `${label} with treat []`);
+    }
+  });
+  log.mock.restore();
+});

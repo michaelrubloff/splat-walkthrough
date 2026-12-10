@@ -1,8 +1,8 @@
 import type { Material } from "three/webgpu";
 import type { Node } from "three/webgpu";
-import { Mesh, type Object3D } from "three/webgpu";
-import { abs, cameraPosition, dot, float, floor, fract, max, min, mix, normalWorld, positionWorld,
-  sin, smoothstep, step, uniform, uv, vec3 } from "three/tsl";
+import { BufferAttribute, type BufferGeometry, Mesh, type Object3D } from "three/webgpu";
+import { abs, cameraPosition, dot, float, floor, fract, materialReference, max, min, mix, normalWorld, positionWorld,
+  sin, smoothstep, step, uv, vec3 } from "three/tsl";
 import { fitSurfaces } from "./fitLight.ts";
 import { FX_LUMA } from "./fxMath.ts";
 import { rng } from "./gfxLook.ts";
@@ -46,23 +46,65 @@ const nodeOps: Ops<N> = {
 /** How much grime and rust each wear treatment brings (rust never touches rustproof glass; see below). */
 const WEAR_STRENGTH = { grime: { grime: 1, rust: 0 }, neglected: { grime: 0.8, rust: 0 }, rust: { grime: 0, rust: 1 } } as const;
 
-/** Per material: 1 lets wear show, 0 makes it neutral. gateWear() closes it where the uv does not span a plate. */
-const wearGates = new WeakMap<Material, ReturnType<typeof uniform<"float", number>>>();
+/**
+ * A worn material's gate: its own `userData.wearGate`, read per drawn object (1 lets wear show, 0 makes it neutral).
+ * A material and its twin without wear (gateWear) share one node graph and one program, and differ in this value only.
+ */
+const wearGates = new WeakMap<Material, N>();
+const gateOf = (mat: Material): number | undefined => mat.userData.wearGate;
+
+/** Each worn material's twin without wear, made once and shared by all the meshes that need it. */
+const unworn = new WeakMap<Material, Material>();
+function twinWithoutWear(mat: Material): Material {
+  let twin = unworn.get(mat);
+  if (!twin) {
+    twin = mat.clone();
+    twin.userData.wearGate = 0;
+    const s = fitSurfaces.get(mat);
+    if (s) fitSurfaces.set(twin, s);
+    unworn.set(mat, twin);
+  }
+  return twin;
+}
 
 /**
- * Check, once a piece is built, that each worn material sits only on geometry whose uv spans a plate (flat, 0..1).
- * Tubes, bulbs, barrels and meshes with no (or partial) uv get no wear instead of a seam-shaped or constant one.
- * A constant per film, so frames stay a pure function of film time. Returns the materials it neutralised.
+ * Gate wear per mesh, once a piece is built: a mesh whose uv spans a plate (flat, 0..1) keeps its worn material; any
+ * other mesh (a tube, a bulb, a barrel, or no or partial uv) is given the material's twin without wear instead of a
+ * seam-shaped or constant wear, and the plates that share the material keep theirs. A constant per film, so frames stay
+ * a pure function of film time. Asked again, it changes nothing and says the same: the meshes that keep wear (`open`)
+ * and the ones that go without (`shut`). Meshes with no worn material are in neither.
  */
-export function gateWear(roots: Object3D[]): Material[] {
-  const shut = new Set<Material>();
+export function gateWear(roots: Object3D[]): { open: Mesh[]; shut: Mesh[] } {
+  const open: Mesh[] = [], shut: Mesh[] = [];
   for (const root of roots) root.traverse(o => {
     if (!(o instanceof Mesh)) return;
-    const mats = Array.isArray(o.material) ? o.material : [o.material];
-    for (const m of mats) if (wearGates.has(m) && !uvSpansPlate(o.geometry)) shut.add(m);
+    const mats: Material[] = Array.isArray(o.material) ? o.material : [o.material];
+    if (!mats.some(m => gateOf(m) !== undefined)) return;
+    if (mats.some(m => gateOf(m) === 1) && uvSpansPlate(o.geometry)) { open.push(o); return; }
+    const bare = mats.map(m => gateOf(m) === 1 ? twinWithoutWear(m) : m);
+    o.material = Array.isArray(o.material) ? bare : bare[0];
+    shut.push(o);
   });
-  for (const m of shut) wearGates.get(m)!.value = 0;
-  return [...shut];
+  return { open, shut };
+}
+
+/**
+ * Give a geometry a plate uv, so wear can find its edges and its bottom: its local x and y over its own bounds (0..1
+ * both ways, v up), a flat projection onto the face. For a piece's plates whose own uv is missing or in meters (solids
+ * built by hand, extruded outlines). Nothing reads it but wear, so an untreated piece draws as before.
+ */
+export function plateUv<G extends BufferGeometry>(g: G): G {
+  const p = g.getAttribute("position");
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i);
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+  }
+  const sx = Math.max(x1 - x0, 1e-9), sy = Math.max(y1 - y0, 1e-9);
+  const uvs = new Float32Array(2 * p.count);
+  for (let i = 0; i < p.count; i++) { uvs[2 * i] = (p.getX(i) - x0) / sx; uvs[2 * i + 1] = (p.getY(i) - y0) / sy; }
+  g.setAttribute("uv", new BufferAttribute(uvs, 2));
+  return g;
 }
 
 export function applyTreatments(mat: Material, treatments: Treatment[], seed: number): void {
@@ -94,7 +136,10 @@ export function applyTreatments(mat: Material, treatments: Treatment[], seed: nu
         const q = uv();
         const w = wearField(nodeOps, q.x, q.y, smoothstep(0, 1, normalWorld.y), seed, strength);
         let gate = wearGates.get(mat);
-        if (!gate) wearGates.set(mat, gate = uniform(1));
+        if (!gate) {
+          mat.userData.wearGate = 1;
+          wearGates.set(mat, gate = materialReference("userData.wearGate", "float") as unknown as N);
+        }
         const g = gate;
         const grime = strength.grime, rust = strength.rust;
         const tint = w.factor.map(f => mix(float(1), f, g)) as [N, N, N];
