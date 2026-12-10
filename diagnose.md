@@ -1,5 +1,23 @@
 # Diagnose: what the reviewer says → what to run
 
+## Index: read this, then only the rows you need
+This file is long; do not read it whole. Find the topic, search the file for the reviewer's words or a row's first
+words (`grep -n -i "<words>" diagnose.md`), and read those rows and any procedure they name.
+
+| Topic | Rows that start with |
+|---|---|
+| Holes, blotches, bright or dark patches | "a hole of splats", "hot white blotch", "a bright patch", "a dark gap"; the procedure "Baked reflections" below the table |
+| Focus and depth of field | "out of focus", "missing focus", "the surround is sharp", "depth of field isn't strong enough", "hide that poorly captured area" |
+| Height, turns and stops | "short", "too fast side to side", "abruptly comes to a halt", "the walker floats or sinks", "plain walking fails the lurch check" |
+| The route and what it shows | "not intentional", "moving laterally", "boring" |
+| Branding, versions | "did you do any research for the branding", "did you offset the start?" |
+| Sound and voice | "water drop", "sandpaper", "dead space", "an accent", "a word misheard", "I didn't notice the sound change" |
+| Subtitles, color, delivery | "red fringe", "colors off", "warm highlights blown", "end cut off" |
+| The capture and people in it | "text on a sign is garbled", "a person is visible", "a dark shape that might be a person" |
+| Effects | "the sky glows", "Radix embers", "the night looks gray", "what an effect moves", "an effect looks like", "snow, sparks or motes", "the build stops with", "something shows before an effect starts" |
+| Portals and rings | "a flash, a jump or a black frame", "the ring or its sparks differ", "goes white near the ring", "lamps, sky or white type glow", "not creative-looking enough" |
+| Nothing matches | "When nothing matches", below the table |
+
 Before anything else:
 - Ask, or work out, which file the reviewer watched: the share copy, the 1080p or the 4K. A problem seen only in the
   4K points to the renderer, not the data.

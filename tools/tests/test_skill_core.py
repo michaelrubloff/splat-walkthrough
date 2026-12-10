@@ -240,6 +240,22 @@ class SkillCoreTest(unittest.TestCase):
                 missing = [ph for ph in phrases if norm(ph) not in body and norm(ph) not in norm(heading)]
                 self.assertEqual(missing, [], f"'## {heading}' lost these")
 
+    def test_diagnose_index_fits_its_pointer(self):
+        """SKILL.md and stages/5-fixes.md send fix sessions to diagnose.md's first 30 lines for its index; the index
+        and the "Before anything else" block must fit there, and every row of the table must be named in the index."""
+        text = (ROOT / "diagnose.md").read_text(encoding="utf-8")
+        head = "\n".join(text.splitlines()[:30])
+        self.assertIn("## Index", head)
+        self.assertIn("Before anything else", head)
+        self.assertIn("first 30 lines", norm(stage_section(skill_text(), 5)))
+        index = text[text.index("## Index"):text.index("Before anything else")]
+        phrases = [p.lower() for p in re.findall(r'"([^"|]+?)"(?=[,;|]| below| \|)', index)]
+        table = text[text.index("| The reviewer says"):]
+        rows = [line for line in table.splitlines()
+                if line.startswith("| ") and not line.startswith(("| The reviewer says", "|---"))]
+        missing = [row[:60] for row in rows if not any(p in row.lower()[:200] for p in phrases)]
+        self.assertEqual(missing, [], "diagnose.md rows that its index does not name")
+
     def test_state_template_is_kept_line_for_line(self):
         lines = [line.strip() for line in skill_text().splitlines()]
         missing = [line for line in STATE_TEMPLATE if line not in lines]

@@ -34,6 +34,7 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 - Radix supports 66 displacement pattern IDs and 70 morph masks from Morph Lab by VibrantNebula (MIT).
   The review Library groups modes by family with searchable names, IDs, thumbnails and pasteable examples.
   The developer stills tool can photograph every mode with one load of the project captures.
+- Two Morph Lab effects no longer jump in one frame. The volumetric kaleidoscope's extra copies fade in and out with the cue's ramp instead of appearing whole on its first frame, and a morph's edge (and its `fire` or `plasma` tint) fades out over the last fifth of the sweep instead of switching off at the end. Full strength is unchanged.
 
 - The Radix review window uses a smaller reference image for faster 4K playback and redraws paused frames with the project's full settings.
 - Radix is updated to commit f8a3c62, which adds app-defined splat projections. The engine now draws splats through its own projection instead of a private Radix setting; pictures are unchanged. Existing projects keep their pinned Radix until you run `python -I tools/engine_sync.py <project>` and `npm install` in the project.
@@ -41,6 +42,8 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
   the working habits and the rules that don't bend. Each stage's steps moved word for word to `stages/0-setup.md` ..
   `stages/6-retro.md`, glide and background to `guide-glide.md` and `guide-background.md`; the render commands are in each
   project's `ENGINE.md` and `TOOLS.md`. Every section heading other files refer to is still in `SKILL.md`.
+- `diagnose.md` starts with an index (its first 30 lines): fix sessions read it, search the file for the reviewer's
+  words and read only those rows, instead of the whole file.
 - A request held by an agent session that has ended (a resumed or restarted agent) goes to the next session that takes or closes it, with its earlier edits, so one undo still reverts the whole request; the MCP server checks out as it exits, so the handover is at once. A note reopened from the page gets a new undo step when its agent closes it again.
 
 ## 1.2.0 (the review window chooses its size and previews other shapes)
