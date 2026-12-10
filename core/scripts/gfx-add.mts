@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   anchorOf, applySet, boardMount, chooseDesign, engineRefusal, flagRefusal, insertEntries, paintGroundWarning, paintLane, parseArgs, pieceName, preconditionWarnings, readNotes, setValueProblem,
-  alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundQuality, groundStop, hangReach, lastHeading, nextTurnTarget, SENTINEL, denseLayers, profileBins, signHang, sentinelHint, STANDS_AT_PIN, walkPath,
+  alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundQuality, groundStop, hangReach, HANG_WITHIN, lastHeading, nextTurnTarget, SENTINEL, denseLayers, profileBins, signHang, sentinelHint, STANDS_AT_PIN, walkPath,
   readWallFit, wallArgs, wallInputs, wallPoint, wallWarnings,
   type AddRequest, type Note, type PaintGrid, type Piece,
 } from "../src/gfxAdd.ts";
@@ -17,7 +17,7 @@ import { pythonAdvice, pythonFor, type PythonChoice } from "../src/gfxAddPython.
 import { designOf } from "../src/gfxDesign.ts";
 import { buildTiles, coverage, formatReport, hasWords, nearCameraWarning, onGround, summarizeChecks, doneTileFrame, uncoveredAt, wallLine, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
 import type { GfxConfig, GfxItem, P3, PaintItem, RouteItem, WallFit } from "../src/gfxPlan.ts";
-import { entrySource, RECIPES, SHARED_FIELDS, type Recipe, type RecipeInput, type UV } from "../src/kinds/recipes.ts";
+import { entrySource, noHangAt, RECIPES, SHARED_FIELDS, type Recipe, type RecipeInput, type UV } from "../src/kinds/recipes.ts";
 import { readPlace } from "../src/place.ts";
 import { treatmentsFor } from "../src/themes.ts";
 
@@ -127,8 +127,31 @@ async function projectWalk() {
 }
 type Walk = Awaited<ReturnType<typeof projectWalk>>;
 
+function clearancePoints(anchor: UV, heading: UV) {
+  return [0, 0.25, -0.25].flatMap(d => [String(anchor.u - d * heading.v), String(anchor.v + d * heading.u)]);
+}
+
+function nearbyHangHint(anchor: UV, heading: UV, fixedGround?: number) {
+  const args = [...clearancePoints(anchor, heading), "--nearby", String(HANG_WITHIN)];
+  if (fixedGround !== undefined) {
+    args.push("--ground", String(fixedGround));
+    if (fixedGround > 1) args.push("--above", String(fixedGround + 2.5));
+  }
+  try {
+    const at = JSON.parse(pythonTool("vclear", args));
+    if (!at) return "";
+    if (![at.u, at.v, at.y].every(Number.isFinite)) throw new Error("expected a measured point");
+    const du = at.u - anchor.u, dv = at.v - anchor.v;
+    const direction = ([[du, "U"], [dv, "V"]] as const).filter(([delta]) => Math.abs(delta) >= 0.001)
+      .map(([delta, axis]) => `${delta > 0 ? "+" : "-"}${Math.abs(delta).toFixed(2)} m in ${axis}`).join(", ");
+    return `. Nearest measured spot under a ceiling or beam: (${at.u.toFixed(3)}, ${at.v.toFixed(3)}), ${Math.hypot(du, dv).toFixed(2)} m away (${direction}), underside at y=${at.y.toFixed(2)} m`;
+  } catch (error) {
+    return `. Nearby ceiling search unavailable: ${message(error)}`;
+  }
+}
+
 function clearance(anchor: UV, heading: UV, above?: number) {
-  const args = [0, 0.25, -0.25].flatMap(d => [String(anchor.u - d * heading.v), String(anchor.v + d * heading.u)]);
+  const args = clearancePoints(anchor, heading);
   if (above !== undefined) args.push("--above", String(above));
   args.push("--profile"); // the whole opacity-by-height profile: the line for people stops at 400 characters
   const out = pythonTool("vclear", args).split(/\r?\n/);
@@ -528,7 +551,10 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
     } else if (piece.mount === "hang") overhead = measureGround(piece, name, anchor, pathHeading(), walk, frame, keep, note?.point);
     const choice = boardMount(piece.mount, note?.point, overhead?.ground, overhead?.underside, piece.mount === undefined && note?.point ? !!fitted : undefined);
     mount = choice.mount;
-    if (mount === "wall" && !fitted && refused) throw new Error(`${message(refused)}; it does not hang either: ${choice.why}`); // wallat's own message
+    if (mount === "wall" && !fitted && refused) {
+      const hint = overhead ? nearbyHangHint(anchor, pathHeading(), piece.ground ?? overhead.fallback) : "";
+      throw new Error(`${message(refused)}; it does not hang either: ${choice.why}${hint}`);
+    }
     placementNote(`${name}  mount ${mount}: ${choice.why}.`);
     if (mount === "hang" && overhead) {
       hung = overhead;
@@ -558,6 +584,9 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
   const { ground, underside, fallback } = groundFromWall
     ? wallGround(piece, groundFromWall)
     : hung ?? measureGround(piece, name, anchor, heading, walk, frame, placementNote, note?.point);
+  if (underside === undefined && (piece.kind === "sign" || mount === "hang")) {
+    throw new Error(noHangAt(anchor, mount === "hang") + nearbyHangHint(anchor, heading, piece.ground ?? fallback));
+  }
   const { walkNote, stray, ...direction } = pieceDirection(piece, placement, recipe.usesLine, walk, remaining, note?.t ?? t0, frame, say);
   // A board writes its 6 m wake only when the walk surely comes that near after t0; otherwise it flips at t0.
   const nearest = piece.kind === "board" ? walk.nearest(anchor, t0) : undefined;

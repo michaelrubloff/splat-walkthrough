@@ -37,6 +37,7 @@ class VclearProfileTests(unittest.TestCase):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", ResourceWarning)
             spec.loader.exec_module(scene)
+        self.scene = scene
         rng = np.random.default_rng(3)
 
         def disk(n, h, radius=0.3, noise=0.002):
@@ -51,11 +52,32 @@ class VclearProfileTests(unittest.TestCase):
         parts += [disk(900, DECK + 0.025)]  # the deck: dense
         write_ply(self.proj / "public/scene.ply", np.vstack(parts))
 
-    def vclear(self, *args):
-        result = subprocess.run([sys.executable, "-I", "tools/vclear.py", "0", "0", *args], cwd=self.proj,
+    def vclear(self, *args, at=("0", "0")):
+        result = subprocess.run([sys.executable, "-I", "tools/vclear.py", *at, *args], cwd=self.proj,
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.splitlines()
+
+    def test_nearest_captured_underside_within_ten_meters(self):
+        def patch(u_min, u_max, y):
+            u, v = np.meshgrid(np.arange(u_min, u_max, 0.025), np.arange(-0.6, 0.61, 0.025))
+            x, z = self.scene.uv_to_xz(u.ravel(), v.ravel())
+            return np.column_stack([x, np.full_like(x, y), z])
+
+        # A few nearer floaters and a high roof, then a beam and a second, farther ceiling.
+        floor = patch(-14, 4, -0.1)
+        x, z = self.scene.uv_to_xz(np.array([-0.2, -0.21, -0.22]), np.array([0, -0.01, 0.01]))
+        floaters = np.column_stack([x, np.full_like(x, 4.72), z])
+        write_ply(self.proj / "public/scene.ply", np.vstack([floor, floaters, patch(0.4, 0.8, 7.52),
+                                                             patch(-2, -0.9, 4.72), patch(2, 3, 3.52)]))
+
+        def nearest(u, reach):
+            lines = self.vclear(str(u), "0.25", str(u), "-0.25", "--nearby", str(reach), at=(str(u), "0"))
+            return json.loads(lines[0])
+
+        self.assertEqual(nearest(0, 6), {"u": -1, "v": 0, "y": 4.7})
+        self.assertEqual(nearest(0, 4), {"u": 2.1, "v": 0, "y": 3.5})
+        self.assertIsNone(nearest(-13, 6))
 
     def test_the_line_for_people_is_cut_and_says_so(self):
         lines = self.vclear()

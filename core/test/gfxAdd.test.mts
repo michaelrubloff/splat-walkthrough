@@ -521,6 +521,7 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
         return "";
       }
       if (python !== "fixture-python" || args[0] !== "-I") throw Error("Wrong Python invocation");
+      if (args[1] === "tools/vclear.py" && args.includes("--nearby")) return JSON.stringify(fixture.nearby ?? null);
       if (args[1] === "tools/vclear.py") return fixture.samples.map((g, i) =>
         "UV (" + args[2+i*2] + ", " + args[3+i*2] + ") r 0.35: 100 splats; ground " + g +
         (fixture.noOverhead ? " m; nothing dense overhead above 2.5 m" :
@@ -707,11 +708,14 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   assert.match(lofty.stderr, /the nearest underside is 7\.\d\d m above the ground \(more than 6 m\).*nothing to hang from above/);
   assert.match(items(), /hangTo: 3\.4\b/, "nothing written");
   // With nothing overhead the recipe stops and nothing is written.
-  write("measure.json", { samples: ["+0.000", "+0.005", "+0.010"], noOverhead: true });
+  notes({ u: 0.811, v: -2.247, y: -0.099 });
+  write("measure.json", { samples: ["-0.105", "-0.116", "-0.099"], noOverhead: true,
+    nearby: { u: 0.211, v: -2.247, y: 4.65 } });
   const sizeBefore = items();
   const noRoof = run("--note", "1", "--kind", "sign", "--text", "Exit", "--no-stills");
   assert.equal(noRoof.status, 1);
   assert.match(noRoof.stderr, /nothing to hang from above [-\d.]+,[-\d.]+: choose a spot under a ceiling or beam/);
+  assert.ok(noRoof.stderr.includes("(0.211, -2.247), 0.60 m away (-0.60 m in U), underside at y=4.65 m"));
   assert.equal(items(), sizeBefore);
   assert.notEqual(items(), beforeSign);
   write("review/notes.json", { notes: [pin, { ...pin, id: 2, point: { u: 1, v: 2, y: 11 } }, { ...pin, id: 3, where: undefined }] });
@@ -1161,6 +1165,7 @@ test("CLI makes a board hung when an underside is within 6 m above the ground at
       }
       if (args[1] !== "tools/vclear.py") throw Error("Unexpected " + args[1]);
       const under = process.env.UNDERSIDE;
+      if (args.includes("--nearby")) return JSON.stringify({ u: 1.3, v: 1.6, y: 4.75 });
       const lines = [];
       for (let k = 0; k < 3; k++) {
         lines.push("UV (" + args[2 + 2 * k] + ", " + args[3 + 2 * k] + "); ground +0.050 m; " +
@@ -1198,6 +1203,7 @@ test("CLI makes a board hung when an underside is within 6 m above the ground at
   const bare = floor(undefined);
   assert.equal(bare.status, 1);
   assert.match(bare.stderr, /no wall at 1,2,1\.6: the plane fit is 0\.31 m off; it does not hang either: nothing to hang from overhead/);
+  assert.ok(bare.stderr.includes("0.50 m away (+0.30 m in U, -0.40 m in V)"));
   // the Queensboro deck, 4.95 m over a floor click, hangs it; past 6 m nothing does
   assert.match(floor("5.00").stdout, /mount: "hang"/);
   const high6 = floor("6.10");
@@ -1223,6 +1229,7 @@ test("CLI makes a board hung when an underside is within 6 m above the ground at
   assert.match(board("3.40", "--mount", "wall").stdout, /mount: "wall"/);
   const forced = floor(undefined, "--mount", "hang");
   assert.equal(forced.status, 1);
+  assert.ok(forced.stderr.includes("0.50 m away (+0.30 m in U, -0.40 m in V)"));
   assert.match(forced.stderr, /nothing to hang from above [-\d.]+,[-\d.]+: choose a spot under a ceiling or beam, or use --mount wall/);
   assert.equal(run("3.4", "--note", "2", "--kind", "board", "--text", "X", "--mount", "sideways", "--dry-run").status, 1);
   // a message too long for the columns stops, naming the board and the limit

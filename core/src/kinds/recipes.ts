@@ -11,6 +11,11 @@ import { readingCap, readWarning, SIGN_CAP_SHARE, SIGN_MAX_CAP, signCapHeight, s
 import { tickerCorner, TICKER_CLEAR, tickerMessageProblem, tickerTopAbove } from "./tickerText.ts";
 export type { UV } from "../gfxPlan.ts";
 
+export function noHangAt({ u, v }: UV, wallOption: boolean) {
+  return `nothing to hang from above ${u.toFixed(2)},${v.toFixed(2)}: choose a spot under a ceiling or beam`
+    + (wallOption ? ", or use --mount wall" : "");
+}
+
 /** The kinds a note can become. A signage kind has no recipe until its own task adds one (and takes it off
  * NOT_FROM_NOTE). */
 export type FromNoteKind = "arrow" | "route" | "paint" | "dimension" | "title"
@@ -434,7 +439,7 @@ const recipes = {
       const u = measuredNumber(input.anchor?.u, input.name, "anchor.u");
       const v = measuredNumber(input.anchor?.v, input.name, "anchor.v");
       if (typeof input.underside !== "number" || !Number.isFinite(input.underside)) {
-        throw new Error(`nothing to hang from above ${u.toFixed(2)},${v.toFixed(2)}: choose a spot under a ceiling or beam`);
+        throw new Error(noHangAt({ u, v }, false));
       }
       const { text, faceToward } = lettering(input);
       const words = text.join(" ");
@@ -817,7 +822,7 @@ const recipes = {
         const u = measuredNumber(input.anchor?.u, input.name, "anchor.u");
         const v = measuredNumber(input.anchor?.v, input.name, "anchor.v");
         if (typeof input.underside !== "number" || !Number.isFinite(input.underside)) {
-          throw new Error(`nothing to hang from above ${u.toFixed(2)},${v.toFixed(2)}: choose a spot under a ceiling or beam, or use --mount wall`);
+          throw new Error(noHangAt({ u, v }, true));
         }
         if (!input.faceToward) throw new Error(`${input.name} needs faceToward`);
         const at = { ...input.anchor, y: micrometers(input.underside - BOARD_HANG_DROP) };
@@ -900,7 +905,7 @@ const recipes = {
         const u = measuredNumber(input.anchor?.u, input.name, "anchor.u");
         const v = measuredNumber(input.anchor?.v, input.name, "anchor.v");
         if (typeof input.underside !== "number" || !Number.isFinite(input.underside)) {
-          throw new Error(`nothing to hang from above ${u.toFixed(2)},${v.toFixed(2)}: choose a spot under a ceiling or beam, or use --mount wall`);
+          throw new Error(noHangAt({ u, v }, true));
         }
         if (!input.faceToward) throw new Error(`${input.name} needs faceToward`);
         built = buildItem("screen", input, {
