@@ -41,6 +41,7 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
   the working habits and the rules that don't bend. Each stage's steps moved word for word to `stages/0-setup.md` ..
   `stages/6-retro.md`, glide and background to `guide-glide.md` and `guide-background.md`; the render commands are in each
   project's `ENGINE.md` and `TOOLS.md`. Every section heading other files refer to is still in `SKILL.md`.
+- A request held by an agent session that has ended (a resumed or restarted agent) goes to the next session that takes or closes it, with its earlier edits, so one undo still reverts the whole request.
 
 ## 1.2.0 (the review window chooses its size and previews other shapes)
 
