@@ -49,13 +49,19 @@ function pinned(notes: Note[], id: number) {
 
 let python: PythonChoice = { exe: "python", from: "the PATH" }; // run() sets it once
 
-// Before any measuring or writing: the tools need numpy and scipy, which the skill's setup puts only in its venv.
+// Before any measuring or writing: the tools need numpy, scipy and Pillow, which the skill's setup puts only in its venv.
 function checkPython() {
   try {
-    execFileSync(python.exe, ["-I", "-c", "import numpy, scipy"], { stdio: "ignore" });
+    execFileSync(python.exe, ["-I", "-c", "import numpy, scipy, PIL"], { stdio: "ignore" });
   } catch (error) {
-    const reason = (error as NodeJS.ErrnoException).code === "ENOENT" ? "was not found" : "cannot import numpy and scipy";
-    throw new Error(`Python ${python.exe} (from ${python.from}) ${reason}. Pass --python <the venv's python> (the venv: line in the skill's projects.local.md).`);
+    // A spawn error has a code and no exit status: the interpreter never started.
+    const { code, status } = error as { code?: string; status?: number | null };
+    const reason = code === "ENOENT" ? "was not found"
+      : code && status == null ? `could not be run (${code})` : "cannot import numpy, scipy and Pillow";
+    const advice = python.from.startsWith("the PATH")
+      ? "Run python tools/setup.py in the skill folder (it makes the venv and writes the venv: line), or pass --python <a Python with numpy, scipy and Pillow>."
+      : "Pass --python <the venv's python> (the venv: line in the skill's projects.local.md).";
+    throw new Error(`Python ${python.exe} (from ${python.from}) ${reason}. ${advice}`);
   }
 }
 

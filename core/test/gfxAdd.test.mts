@@ -292,7 +292,7 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
     const cp = require("node:child_process");
     const record = args => fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
     cp.execFileSync = (python, args) => {
-      if (python === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy") return ""; // gfx-add's check
+      if (python === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return ""; // gfx-add's check
       const fixture = JSON.parse(fs.readFileSync("measure.json", "utf8"));
       record(args);
       if (args[1] === "scripts/export-gfx.mts" || args[1] === "tools/gfxcover.py") {

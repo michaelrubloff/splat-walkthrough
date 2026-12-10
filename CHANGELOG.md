@@ -44,9 +44,9 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 - `diagnose.md` starts with an index (its first 30 lines): fix sessions read it, search the file for the reviewer's
   words and read only those rows, instead of the whole file.
 - `node scripts/gfx-add.mts` runs the tools with the Python that `tools/setup.py` installed (the `venv:` line in
-  `projects.local.md`; `--python <path>` overrides it) and stops before writing anything if that Python lacks numpy
-  or scipy. A second free-placed (`--at`) piece no longer replaces the first, and a film of several places is refused
-  before any piece is written.
+  `projects.local.md`; `--python <path>` overrides it) and stops before writing anything if that Python lacks numpy,
+  scipy or Pillow. A second free-placed (`--at`) piece no longer replaces the first, and a film of several places is
+  refused before any piece is written.
 - The high-res `--version` gate names `youtube4k.py` (HyperFrames and PlayCanvas put `v<N>` in the `--out` name).
   Stage 5 sends a fix that changes the walk back to Stage 2's checks, and says what the diff can cover when a fix
   changes the film's length; `tools/vidqa.py --ref` no longer stops with an error when the two lengths differ.

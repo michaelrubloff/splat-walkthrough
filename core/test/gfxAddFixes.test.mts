@@ -90,7 +90,7 @@ const FIXTURE = String.raw`
   const fs = require("node:fs");
   const cp = require("node:child_process");
   cp.execFileSync = (exe, args) => {
-    if (exe === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy") return "";
+    if (exe === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return "";
     fs.appendFileSync("calls.jsonl", JSON.stringify([exe, ...args]) + "\n");
     if (args[1] !== "scripts/export-gfx.mts" && args[1] !== "tools/gfxcover.py") throw Error("Unexpected " + args[1]);
     const names = Object.keys(JSON.parse(fs.readFileSync("tools/out/gfx/pieces.json", "utf8")));
@@ -132,7 +132,7 @@ function project(t: TestContext) {
   return { root, run, text, saved, calls, write, env };
 }
 
-test("a Python without numpy and scipy stops gfx-add before anything is written", { timeout: 60_000 }, t => {
+test("a Python without numpy, scipy and Pillow stops gfx-add before anything is written", { timeout: 60_000 }, t => {
   const { root, run, text, env } = project(t);
   const first = run(["--at", "3,-1", "--kind", "title", "--text", "West", "--ground", "0", "--t0", "1", "--no-stills"]);
   assert.equal(first.status, 0, first.stderr);
@@ -151,8 +151,8 @@ test("a Python without numpy and scipy stops gfx-add before anything is written"
   const cases: [string[], { real?: boolean; env?: NodeJS.ProcessEnv }, RegExp][] = [
     [[...add, "--python", missing], { real: true }, /^Python .*no-such-python \(from --python\) was not found\. /],
     [[...add, "--no-stills"], { real: true, env: { ...env, PYTHON: process.execPath } },
-      /^Python .* \(from PYTHON\) cannot import numpy and scipy\. /],
-    [[...add, "--dry-run"], { real: true }, /^Python .*venv.* \(from the venv: line in .*skill.projects\.local\.md\) cannot import /],
+      /^Python .* \(from PYTHON\) cannot import numpy, scipy and Pillow\. /],
+    [[...add, "--dry-run"], { real: true }, /^Python .*venv.* \(from the venv: line in .*skill.projects\.local\.md\) could not be run \(\w+\)\. /],
     [["--set", "at1-title.cap=2"], { real: true }, /\(from the venv: line in /],
     [["--stills-only"], { real: true }, /\(from the venv: line in /],
   ];
@@ -166,8 +166,28 @@ test("a Python without numpy and scipy stops gfx-add before anything is written"
     assert.equal(text("tools/out/gfx/pieces.json"), pieces);
     assert.equal(existsSync(join(root, "tools/out/gfx/sheet.jpg")), false);
   }
+  // Without a venv: line (and no python on the PATH) the advice is the skill's setup.
+  rmSync(join(root, ".forked_from"));
+  const bare = join(root, "bare");
+  mkdirSync(bare);
+  const away = Object.fromEntries(Object.entries(env).filter(([key]) => !/^(path|home|userprofile)$/i.test(key)));
+  const result = run([...add, "--no-stills"], { real: true, env: { ...away, PATH: bare, HOME: bare, USERPROFILE: bare } });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stderr.trim().split(/\r?\n/).at(-1), "Python python (from the PATH; no --python, PYTHON or venv: line) "
+    + "was not found. Run python tools/setup.py in the skill folder (it makes the venv and writes the venv: line), "
+    + "or pass --python <a Python with numpy, scipy and Pillow>.");
+  assert.equal(text("tools/out/gfx/pieces.json"), pieces);
   const fields = run(["--fields", "title", "--python", missing], { real: true });
   assert.equal(fields.status, 0, fields.stderr);
+});
+
+test("the Python check comes before any measuring", { timeout: 60_000 }, t => {
+  const { run, calls, env } = project(t);
+  // Without --ground the title's ground is measured with vclear; the fake tools fail any Python but fixture-python.
+  const result = run(["--at", "1,2", "--kind", "title", "--text", "Hall", "--no-stills"], { env: { ...env, PYTHON: "other-python" } });
+  assert.equal(result.status, 1, result.stderr);
+  assert.deepEqual(calls(), [JSON.stringify(["other-python", "-I", "-c", "import numpy, scipy, PIL"])]);
+  assert.match(result.stderr.trim().split(/\r?\n/).at(-1)!, /^Python other-python \(from PYTHON\) cannot import numpy, scipy and Pillow\. /);
 });
 
 test("a piece without a note takes the lowest free at<N>-<kind>; a note piece keeps its name", timeout, () => {
