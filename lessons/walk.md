@@ -4,7 +4,7 @@ The Spark fields and shader patch below describe the original tests. Radix appli
 per-splat blur and opacity adjustment in `src/phone.ts`.
 
 Part of the skill's lessons; `lessons.md` is the index of every tag and says what a lesson is and how to add
-one. Read this file when you enter the stage it serves (SKILL.md, "What to read when").
+one. Read this file when you enter the stage it serves (SKILL.md: "What to read when" and the stage's "Read first").
 
 ## Blocking and camera
 

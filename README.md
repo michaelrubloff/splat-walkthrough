@@ -408,15 +408,18 @@ large workstation card; measure on yours.
 
 | Path | What it holds |
 |---|---|
-| `SKILL.md` | The process the agent follows, stage by stage. |
+| `SKILL.md` | The process the agent follows: the gates of each stage, the rules, and what to read when. |
+| `stages/` | One page per stage (`0-setup.md` to `6-retro.md`): its steps and commands. The agent reads a stage's page when that stage begins. |
 | `CHANGELOG.md`, `CONTRIBUTING.md` | What each version changed, and how to send a lesson or a fix back. |
-| `guide-portals.md`, `guide-effects.md`, `guide-graphics.md` | The process for films of several places, effects, and graphics inside the scan. The agent reads one only when a film needs it. |
+| `guide-portals.md`, `guide-effects.md`, `guide-graphics.md`, `guide-glide.md`, `guide-background.md` | The process for films of several places, effects, graphics inside the scan, a constant-speed glide, and the background. The agent reads one only when a film needs it. |
+| `guide-graphics-reference.md` | The long reference for graphics inside the scan: new designs, fitting and the place sheet. |
 | `story.md` | The principles of a good walkthrough story. |
 | `lessons.md`, `lessons/` | Every rule learned so far: symptom, cause, rule and check, each with a tag such as `[pixel-radius]`. `lessons.md` is the index of the tags; the lessons are in `lessons/`, one file per topic. |
 | `diagnose.md` | A reviewer's words → the test to run → the fix. |
 | `projects.md` | A template for your own record of past projects, and the backlog. |
 | `core/` | The starting code every engine shares: the walker, the phone camera, the camera track, and the survey, QA, sound, voice and delivery tools. `core/TOOLS.md` lists every tool. |
 | `adapters/` | One thin adapter per engine (`remotion`, `hyperframes`, `playcanvas`), each with an `ENGINE.md`. `adapters/README.md` says what an adapter must do and how one is proved. |
+| `review/` | The review window: a browser preview of a project's walk, timeline, sound and notes. `review/README.md` has its commands. |
 | `tools/new_scan.py` | Makes a new project from `core/` plus one adapter. |
 | `tools/preflight.py` | Lints a project for known pitfalls. |
 | `tools/vidqa.py` | Checks a video before it is sent. |
