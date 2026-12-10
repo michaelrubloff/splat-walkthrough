@@ -529,7 +529,7 @@ test("take, edit as the agent, close: one agent step; undo restores the file and
   assert.equal(made.request.id, "d1");
   assert.equal(made.request.stage, "draft");
   const nothing = await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "agent-1" }, 200);
-  assert.deepEqual(nothing, { none: true, unsent: 1 }, "an unsent draft is counted, not taken");
+  assert.deepEqual(nothing, { none: true, unsent: 1, held: [] }, "an unsent draft is counted, not taken; held is always sent");
   const listed = await expectRoute(w, "GET /api/v1/requests?stage=submitted", "GET", R + "?stage=submitted", undefined, 200);
   assert.deepEqual(listed.requests, []);
   const sub = await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);

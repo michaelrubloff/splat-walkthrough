@@ -118,12 +118,22 @@ const sameRef = (a: EntryRef, b: EntryRef): boolean =>
 
 // ---- registration ---------------------------------------------------------------------------------------------
 
+/**
+ * How close_request waits when the window says another session holds the request: an agent only closes a request it
+ * believes it took, so this is most likely its own session from before a restart or resume that the window has not
+ * yet counted as gone (45 s without a sign of life, when it was killed before it could check out). Tests make it short.
+ */
+export const CLOSE_RETRY = { everyMs: 5_000, forMs: 50_000 };
+export type ToolOptions = { closeRetry?: { everyMs: number; forMs: number } };
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
 const READ = { readOnlyHint: true } as const;
 const SAFE_WRITE = { destructiveHint: false } as const;
 const IDEMPOTENT = { idempotentHint: true, destructiveHint: false } as const;
 const DESTRUCTIVE = { destructiveHint: true } as const;
 
-export function registerTools(server: McpServer, projectDir: string, agent: Checkin): void {
+export function registerTools(server: McpServer, projectDir: string, agent: Checkin, o: ToolOptions = {}): void {
   const win = <T,>(method: string, path: string, body?: unknown) => callWindow<T>(projectDir, method, path, body);
   const callerOrFail = async (): Promise<string> => {
     const caller = await agent.caller();
@@ -228,13 +238,16 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
       const lines = [got.unsent > 0
         ? `Nothing submitted. The user has ${got.unsent} draft${got.unsent === 1 ? "" : "s"} not sent yet: tell them, and call submit_drafts only after they say yes.`
         : "Nothing submitted."];
-      if (got.held) {
-        // Take hands this caller its own request first and adopts any whose session has ended, so these are other agents'.
+      if (Array.isArray(got.held)) {
+        // Take hands this caller its own request first and adopts any whose session has ended, so these are held by
+        // sessions the window heard from lately: another agent's, or this agent's own from before a restart or resume
+        // (killed before it could check out, it counts as gone 45 s after its last sign of life).
         const live = got.held.filter((h) => h.connected).map((h) => h.id);
         const unheard = got.held.filter((h) => !h.connected).map((h) => h.id);
         if (live.length) {
           const one = live.length === 1;
-          lines.push(`${one ? `Request ${live[0]} is` : `Requests ${live.join(", ")} are`} taken by another agent that is still connected: another agent is working on ${one ? "it" : "them"}, so take_request will not hand ${one ? "it" : "them"} out. Do not give ${one ? "it" : "them"} back; ask the user.`);
+          const it = one ? "it" : "them";
+          lines.push(`${one ? `Request ${live[0]} is` : `Requests ${live.join(", ")} are`} taken by another session the window heard from in the last 45 s, so take_request will not hand ${it} out. If you took ${it} yourself before a restart or resume, finish ${it} and close ${it} with close_request: ${one ? "it is" : "they are"} handed to you once that session has ended. Otherwise another agent is working on ${it}: do not give ${it} back; ask the user.`);
         }
         if (unheard.length) {
           const one = unheard.length === 1;
@@ -268,19 +281,26 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
   }, async ({ id }) => guard(async () => text(json(await win("POST", `/api/v1/requests/${id}/give-back`, {}))))());
 
   server.registerTool("close_request", {
-    description: "Close a request you took, with a one-line reply for the user. Your film-file writes since the take become one undo step the user can reverse. Closing twice with the same reply is fine. A request taken by a session that has ended (your own, before a restart or resume) is yours to close: its earlier edits go in the same step.",
+    description: "Close a request you took, with a one-line reply for the user. Your film-file writes since the take become one undo step the user can reverse. Closing twice with the same reply is fine. A request taken by a session that has ended (your own, before a restart or resume) is yours to close: its earlier edits go in the same step. If the window still counts that session as live, this waits up to a minute for it.",
     inputSchema: { id: requestId, reply: z.string().min(1).describe("One line saying what you did.") },
     annotations: IDEMPOTENT,
   }, async ({ id, reply }) => guard(async () => {
     const caller = await callerOrFail();
+    const { everyMs, forMs } = o.closeRetry ?? CLOSE_RETRY;
+    const until = Date.now() + forMs;
     let got: { adopted?: boolean };
-    try {
-      got = await win<{ adopted?: boolean }>("POST", `/api/v1/requests/${id}/close`, { caller, reply });
-    } catch (err) {
-      if (err instanceof WindowError && err.status === 409 && / is taken by another caller/.test(err.message)) {
-        return fail(`${err.message.replace(/[.\s]+$/, "")}. Another agent session that is still connected holds it (or one the window has not heard from since it started): do not give it back; ask the user. A session that has ended hands its request over within a minute; then close it again.`);
+    for (;;) {
+      try {
+        got = await win<{ adopted?: boolean }>("POST", `/api/v1/requests/${id}/close`, { caller, reply });
+        break;
+      } catch (err) {
+        // Only another session's hold is waited out: if that session goes quiet meanwhile, the close adopts the request.
+        if (!(err instanceof WindowError && err.status === 409 && / is taken by another caller/.test(err.message))) throw err;
+        if (Date.now() >= until) {
+          return fail(`${err.message.replace(/[.\s]+$/, "")}. If you took it yourself before a restart or resume, close it again in a minute; otherwise another agent is working on it: do not give it back; ask the user.`);
+        }
+        await sleep(everyMs);
       }
-      throw err;
     }
     const answer: Result = text(json(got));
     if (got.adopted) answer.content.push({ type: "text", text: `Request ${id} was taken by a session that has ended; you closed it, and its earlier edits are in the same undo step.` });

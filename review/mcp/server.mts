@@ -5,13 +5,15 @@ import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { channelParams, watchSubmissions } from "./channel.mts";
-import { registerTools } from "./tools.mts";
+import { registerTools, type ToolOptions } from "./tools.mts";
 import { startCheckin, type Checkin } from "./windowClient.mts";
 
 export type ReviewServerOptions = {
   projectDir: string;
   /** Claude Code's live push (research preview): declares the channel capability and tells the window push is on. */
   channel?: boolean;
+  /** How close_request waits out another session's hold (tools.mts CLOSE_RETRY); tests make it short. */
+  closeRetry?: ToolOptions["closeRetry"];
 };
 
 export function createReviewServer(o: ReviewServerOptions): { server: McpServer; checkin: Checkin } {
@@ -22,7 +24,7 @@ export function createReviewServer(o: ReviewServerOptions): { server: McpServer;
     { instructions, ...(o.channel ? { capabilities: { experimental: { "claude/channel": {} } } } : {}) },
   );
   const checkin = startCheckin(projectDir, o.channel === true);
-  registerTools(server, projectDir, checkin);
+  registerTools(server, projectDir, checkin, { closeRetry: o.closeRetry });
   const stopWatching = o.channel
     ? watchSubmissions(projectDir, (ids) =>
         // A custom method outside the SDK's notification union: the capability check lets it through.

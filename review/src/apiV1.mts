@@ -481,9 +481,10 @@ async function handleRequests(
         // A request whose taker's session has ended (no check-in for 45 s) is handed over, adopted, with its takenAt.
         const taken = takeRequest(d.root, d.history(), b.caller, isGone);
         if ("none" in taken) {
-          // `held`: the requests other callers hold; `connected` false while the window has not heard from one since it started.
-          const held = (taken.held ?? []).map((h) => ({ id: h.id, connected: d.link.isConnected(h.takenBy) }));
-          return send(200, { none: true, unsent: taken.unsent, ...(held.length ? { held } : {}) });
+          // `held` (always sent, possibly empty): the requests other callers hold; `connected` false while the window has
+          // not heard from one since it started.
+          const held = taken.held.map((h) => ({ id: h.id, connected: d.link.isConnected(h.takenBy) }));
+          return send(200, { none: true, unsent: taken.unsent, held });
         }
         // The still shows the film at the request's time; a missing page or a slow one is the still's error, never the take's.
         const [full, shot] = await Promise.all([withContext(taken.request), grabStill(d, taken.request.t)]);

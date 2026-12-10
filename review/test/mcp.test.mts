@@ -42,8 +42,11 @@ const startWindow = async (t: TestContext, extra: Partial<ServerOptions> = {}): 
   return { dir, url: server.url, close };
 };
 
-const connect = async (t: TestContext, dir: string, opts: { channel?: boolean } = {}) => {
-  const { server, checkin } = createReviewServer({ projectDir: dir, ...opts });
+/** close_request's wait for a request another session holds, made short for tests (5 s for 50 s in use). */
+const FAST_RETRY = { everyMs: 40, forMs: 400 };
+
+const connect = async (t: TestContext, dir: string, opts: { channel?: boolean; closeRetry?: { everyMs: number; forMs: number } } = {}) => {
+  const { server, checkin } = createReviewServer({ projectDir: dir, closeRetry: FAST_RETRY, ...opts });
   const client = new Client({ name: "test", version: "1" });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await Promise.all([client.connect(a), server.server.connect(b)]);
@@ -159,6 +162,9 @@ test("the tool list and annotations match the table; the instructions are public
   assert.match(text, /scripts\/gfx-add\.mts/);
   assert.ok(!/core\/scripts\/gfx-add/.test(text), "the project's script path, not core/");
   assert.match(text, /show_moment/);
+  const flat = text.replace(/\s+/g, " ");
+  assert.ok(flat.includes("After a restart or resume, finish the request you had taken and close it with `close_request`; do not call `take_request` first."));
+  assert.ok(flat.includes("if you took it yourself before a restart or resume, finish it and close it with `close_request`; otherwise another agent is working on it: do not give it back; ask the user."));
   assert.ok(!/claude\.ai|session_|[A-Za-z]:\\|\/Users\//i.test(text), "no links or local paths");
 });
 
@@ -248,7 +254,7 @@ test("give_back_request returns a taken request; with no page open the take stil
   checkAnswers();
 });
 
-test("a request another agent that is still connected holds is named on take_request as its work: ask the user; a give-back still hands it over", T, async (t) => {
+test("a request a session the window heard from lately holds is named on take_request by the two-way rule; close_request waits for it, then says the same; a give-back still hands it over", T, async (t) => {
   const w = await startWindow(t);
   await post(w.url, "/api/v1/drafts", aDraft());
   const earlier = await connect(t, w.dir);
@@ -256,12 +262,15 @@ test("a request another agent that is still connected holds is named on take_req
   assert.ok(!(await earlier.call("take_request")).isError);
   const later = await connect(t, w.dir); // a new session: a new caller id, while the earlier one is still connected
   const none = textOf(await later.call("take_request"));
-  assert.match(none, /^Nothing submitted\. Request d1 is taken by another agent that is still connected/);
-  assert.match(none, /Do not give it back; ask the user\./);
+  assert.match(none, /^Nothing submitted\. Request d1 is taken by another session the window heard from in the last 45 s, so take_request will not hand it out\. If you took it yourself before a restart or resume, finish it and close it with close_request: it is handed to you once that session has ended\. Otherwise another agent is working on it: do not give it back; ask the user\.$/);
   assert.doesNotMatch(none, /give_back_request/);
+  assert.ok(!answers.some((a) => a.path.startsWith("/api/v1/requests?stage=taken")), "the window names the holders: no second look");
+  const began = Date.now();
   const refused = await later.call("close_request", { id: "d1", reply: "Mine now." });
   assert.equal(refused.isError, true);
-  assert.match(textOf(refused), /^request d1 is taken by another caller.*ask the user/);
+  assert.match(textOf(refused), /^request d1 is taken by another caller; close it with the caller id that took it\. If you took it yourself before a restart or resume, close it again in a minute; otherwise another agent is working on it: do not give it back; ask the user\.$/);
+  const tries = answers.filter((a) => a.path === "/api/v1/requests/d1/close" && a.status === 409).length;
+  assert.ok(tries >= 5 && Date.now() - began >= FAST_RETRY.forMs, `it tried again for the whole wait (${tries} tries in ${Date.now() - began} ms)`);
   // The user says to take it over: a give-back still works on purpose
   assert.ok(!(await later.call("give_back_request", { id: "d1" })).isError);
   assert.equal(JSON.parse((await later.call("take_request")).content[0].text!).request.id, "d1", "the new session takes it");
@@ -322,9 +331,50 @@ test("a request whose session has ended is adopted: the resumed session closes i
   assert.ok(!(await third.call("close_request", { id: "d2", reply: "Done." })).isError);
   const none = textOf(await third.call("take_request"));
   assert.match(none, /^Nothing submitted\. The user has 1 draft not sent yet/);
-  assert.match(none, /Request d3 is taken by another agent that is still connected: another agent is working on it/);
-  assert.match(none, /Do not give it back; ask the user\./);
+  assert.match(none, /Request d3 is taken by another session the window heard from in the last 45 s, so take_request will not hand it out\. If you took it yourself before a restart or resume/);
+  assert.match(none, /Otherwise another agent is working on it: do not give it back; ask the user\./);
   checkAnswers();
+});
+
+test("a session resumed right after the old one was killed (no check-out): its close waits and adopts the request once the old session counts as gone; take_request does not call it another agent's work", T, async (t) => {
+  let now = 1_000_000;
+  const w = await startWindow(t, { agentLink: { now: () => now } });
+  await post(w.url, "/api/v1/drafts", aDraft());
+  const first = await connect(t, w.dir);
+  await first.call("submit_drafts");
+  assert.equal(JSON.parse((await first.call("take_request")).content[0].text!).request.id, "d1");
+  first.stop(); // killed outright: no check-out
+  now += 20_000; // `claude -p --resume` right after run 1 ended
+  const resumed = await connect(t, w.dir, { closeRetry: { everyMs: 40, forMs: 10_000 } });
+  const took = textOf(await resumed.call("take_request"));
+  assert.match(took, /If you took it yourself before a restart or resume, finish it and close it with close_request/);
+  const tried = () => answers.filter((a) => a.path === "/api/v1/requests/d1/close" && a.status === 409).length;
+  const closing = resumed.call("close_request", { id: "d1", reply: "Done." });
+  await waitFor("a refused close and a retry", () => tried() >= 2);
+  now += 26_000; // 46 s since the old session's last check-in
+  const closed = await closing;
+  assert.ok(!closed.isError, textOf(closed));
+  assert.equal(JSON.parse(closed.content[0].text!).adopted, true);
+  assert.match(textOf(closed), /Request d1 was taken by a session that has ended; you closed it/);
+  checkAnswers();
+});
+
+test("close_request does not wait on a refusal other than another session's hold: holding another request is said at once", T, async (t) => {
+  let now = 1_000_000;
+  const w = await startWindow(t, { agentLink: { now: () => now } });
+  for (const text of ["first", "second"]) await post(w.url, "/api/v1/drafts", aDraft({ text }));
+  const first = await connect(t, w.dir);
+  await first.call("submit_drafts");
+  assert.equal(JSON.parse((await first.call("take_request")).content[0].text!).request.id, "d1");
+  first.stop();
+  const resumed = await connect(t, w.dir, { closeRetry: { everyMs: 40, forMs: 10_000 } });
+  assert.equal(JSON.parse((await resumed.call("take_request")).content[0].text!).request.id, "d2", "it took before d1 was handed on");
+  now += 46_000;
+  const began = Date.now();
+  const refused = await resumed.call("close_request", { id: "d1", reply: "Done." });
+  assert.equal(refused.isError, true);
+  assert.equal(textOf(refused), "request d1 is taken by a session that has ended, but you hold d2: close d2 or give it back before closing d1");
+  assert.ok(Date.now() - began < 2_000, "no wait");
 });
 
 test("after a window restart a taker that has not checked in again is named as unheard-of; once the window has been up 45 s its request is adopted", T, async (t) => {
