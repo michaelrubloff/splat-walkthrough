@@ -851,7 +851,7 @@ try {
 --target-note <N>  aim an arrow at a pinned note
 --t0 <s>           set the start time in seconds
 --ground <m>       use this height instead of measuring
---fields <kind>    list fields and defaults
+--fields <kind>    list a kind's fields (defaults where set)
 --set <name>.<field>=<value>  rebuild a saved piece with an edit
 --dry-run          preview entries and estimate without writing
 --no-stills        skip rendering the contact sheet

@@ -575,6 +575,7 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   assert.equal(existsSync(savedPath), false);
   const help = run("--help").stdout;
   assert.match(help, /use this height instead of measuring/);
+  assert.match(help, /^--fields <kind> +list a kind's fields \(defaults where set\)$/m, "as guide-graphics.md says");
   assert.deepEqual(help.split(/\r?\n/).flatMap(line => line.match(/^--[\w-]+/) ?? []).sort(),
     "--help --at --note --kind --design --post --mount --src --text --glyph --along-walk --target --target-note --to --to-note --ground --t0 --fields --set --dry-run --no-stills --stills-only".split(" ").sort());
   const at = run("--at", "3,-1", "--kind", "title", "--text", "West", "--ground", "0", "--t0", "1", "--dry-run");
