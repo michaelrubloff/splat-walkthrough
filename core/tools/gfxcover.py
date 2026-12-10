@@ -10,7 +10,7 @@ test: look at stills at the moments it names.
 Routes and paint lie on the ground. Sight lines graze the ground and cannot distinguish it from an obstruction.
 Check their coverage in stills. A ticker is tested at the same nine points of its
 whole band, in view or not, so its figures are rougher still.
-usage: python -I tools/gfxcover.py [--cell 0.12] [--min 3.0] [--json <path>]"""
+usage: python -I tools/gfxcover.py [--cell 0.12] [--min 3.0] [--json <path>] [--projection <path>]"""
 import json, os, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -26,6 +26,11 @@ if '--json' in a:
         sys.exit('--json needs an output path')
     json_path = a[i]
 src = os.path.join(scene.ROOT, 'tools', 'out', 'gfx_projection.json')
+if '--projection' in a:  # one piece before it is written (scripts/gfx-add.mts: where it is read from)
+    i = a.index('--projection') + 1
+    if i == len(a) or a[i].startswith('--'):
+        sys.exit('--projection needs a path')
+    src = a[i]
 if not os.path.exists(src):
     sys.exit('run `node scripts/export-gfx.mts` first: it writes tools/out/gfx_projection.json')
 if len(scene.DEFS) > 1:

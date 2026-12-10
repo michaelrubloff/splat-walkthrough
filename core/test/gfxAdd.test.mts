@@ -14,6 +14,17 @@ import { entrySource, NOT_FROM_NOTE, RECIPES } from "../src/kinds/recipes.ts";
 import * as measure from "../src/gfxAdd.ts";
 
 const timeout = { timeout: 10_000 };
+/**
+ * A fixture's answer to gfx-add's probe of one piece before it is written (gfxcover --projection, where it is read from):
+ * nothing in front of it, or, with HIDDEN="a-b", the scan in front of it from a s until b s. Not recorded as a call.
+ */
+const PROBE_ANSWER = `if (args[1] === "tools/gfxcover.py" && args[2] === "--projection") {
+  const fs = require("node:fs"), p = JSON.parse(fs.readFileSync(args[3], "utf8")), it = p.items[0];
+  const step = Math.max(1, Math.round(p.fps / 4)), [a, b] = (process.env.HIDDEN || "0-0").split("-").map(Number), rows = [];
+  for (let f = it.done; f < it.f1; f += step) if (it.inFrame[f]) rows.push([f / p.fps, f / p.fps >= a && f / p.fps < b ? 1 : 0]);
+  fs.writeFileSync(args[5], JSON.stringify({ fps: p.fps, step, items: [{ name: it.name, kind: it.kind, ground: false, rows }] }));
+  return "";
+}`;
 const pin = { id: 1, t: 2.5, frame: 75, text: "here", point: { u: 3, v: -1, y: 10 }, where: { u: -4, v: 5 } };
 const sheet = { name: "Station", measured: { palette: [], brightness: 0.5, kelvin: 5600, keyLight: null } };
 const approved = "- Approved by the user: motion v3, script";
@@ -391,6 +402,7 @@ Object.assign(RECIPES, { testWall: {
     const cp = require("node:child_process");
     cp.execFileSync = (python, args) => {
       if (python === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return ""; // gfx-add's check
+      ${PROBE_ANSWER}
       fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
       if (python !== "fixture-python" || args[0] !== "-I" || args[1] !== "tools/wallat.py") throw Error("Unexpected " + args[1]);
       if (fs.existsSync("wallat-refuses.txt")) {
@@ -489,6 +501,7 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
     const record = args => fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
     cp.execFileSync = (python, args) => {
       if (python === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return ""; // gfx-add's check
+      ${PROBE_ANSWER}
       const fixture = JSON.parse(fs.readFileSync("measure.json", "utf8"));
       record(args);
       if (args[1] === "scripts/export-gfx.mts" || args[1] === "tools/gfxcover.py") {
@@ -971,6 +984,7 @@ test("CLI makes a neon from a note pinned on a wall: 0.01 m off the visible fron
     const cp = require("node:child_process");
     cp.execFileSync = (python, args) => {
       if (python === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return ""; // gfx-add's check
+      ${PROBE_ANSWER}
       if (python !== "fixture-python" || args[1] !== "tools/wallat.py") throw Error("Unexpected " + args[1]);
       return JSON.stringify({ at: [1.01, 2.02, 1.6], normal: [0, -1], along: [-1, 0], ground: 0.05, width: 2.4, top: 3.1, rms: 0.012, r: 0.25 }) + "\\n";
     };
@@ -1026,6 +1040,7 @@ test("CLI makes a marquee from a note pinned on a wall: 0.01 m off the visible f
     const cp = require("node:child_process");
     cp.execFileSync = (python, args) => {
       if (python === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return ""; // gfx-add's check
+      ${PROBE_ANSWER}
       if (python !== "fixture-python" || args[1] !== "tools/wallat.py") throw Error("Unexpected " + args[1]);
       return JSON.stringify({ at: [1.01, 2.02, 1.6], normal: [0, -1], along: [-1, 0], ground: 0.05, width: 2.4, top: 3.1, rms: 0.012, r: 0.25 }) + "\\n";
     };
@@ -1077,6 +1092,7 @@ test("CLI makes a blade from a note pinned on a wall: the plate 0.01 m off the v
     const cp = require("node:child_process");
     cp.execFileSync = (python, args) => {
       if (python === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return ""; // gfx-add's check
+      ${PROBE_ANSWER}
       if (python !== "fixture-python" || args[1] !== "tools/wallat.py") throw Error("Unexpected " + args[1]);
       return JSON.stringify({ at: [1.01, 2.02, 1.6], normal: [0, -1], along: [-1, 0], ground: 0.05, width: 2.4, top: 3.1, rms: 0.012, r: 0.25 }) + "\\n";
     };
@@ -1137,6 +1153,7 @@ test("CLI makes a board hung when an underside is within 6 m above the ground at
     const cp = require("node:child_process");
     cp.execFileSync = (python, args) => {
       if (python === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return ""; // gfx-add's check
+      ${PROBE_ANSWER}
       if (python !== "fixture-python") throw Error("Unexpected " + python);
       if (args[1] === "tools/wallat.py") {
         if (process.env.NOWALL) throw Error("no wall at " + args[2] + ": the plane fit is 0.31 m off");
@@ -1281,6 +1298,7 @@ test("CLI makes a pylon from a note pinned on the ground: its point, the measure
     const cp = require("node:child_process");
     cp.execFileSync = (python, args) => {
       if (python === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return ""; // gfx-add's check
+      ${PROBE_ANSWER}
       if (python !== "fixture-python" || args[1] !== "tools/vclear.py") throw Error("Unexpected " + args[1]);
       return [0, 1, 2].map(i => "UV (" + args[2 + i * 2] + ", " + args[3 + i * 2] + ") r 0.35: 100 splats; ground +0.050 m; nothing dense overhead above 2.5 m").join("\\n");
     };
@@ -1338,6 +1356,7 @@ test("CLI makes a screen from the user's clip: --src extracts it at the film's r
     const record = args => fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
     cp.execFileSync = (cmd, args) => {
       if (cmd === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return ""; // gfx-add's check
+      ${PROBE_ANSWER}
       if (args[1] === "scripts/export-gfx.mts" || args[1] === "tools/gfxcover.py") {
         const names = Object.keys(JSON.parse(fs.readFileSync("tools/out/gfx/pieces.json")));
         const items = names.map(name => ({ name, kind: "screen", f0: 0, done: 6, f1: 20, inFrame: Array(20).fill(1), ground: false, rows: [] }));
@@ -1445,6 +1464,7 @@ test("CLI reads vclear's whole profile, hangs from a deck over a floor click, si
     const cp = require("node:child_process");
     cp.execFileSync = (python, args) => {
       if (python === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return ""; // gfx-add's check
+      ${PROBE_ANSWER}
       if (python !== "fixture-python") throw Error("Unexpected " + python);
       fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
       if (args[1] === "tools/wallat.py") {
@@ -1513,8 +1533,24 @@ test("CLI reads vclear's whole profile, hangs from a deck over a floor click, si
   const read = check(plate);
   assert.ok(read.distance > 19 && read.distance < 20, `${read.distance}`);
   assert.ok(read.px >= 24 - 0.1 && read.px < 25.5, `${read.px} px from ${read.distance} m`);
-  assert.match(sign.stdout, new RegExp(`note7-sign {2}lettering sized to read from ${read.distance.toFixed(1)} m, the farthest it is seen finished and whole \\(3\\.\\d\\d s\\)\\.`));
+  assert.match(sign.stdout, new RegExp(`note7-sign {2}lettering sized to read from ${read.distance.toFixed(1)} m, the farthest it is seen finished and whole with nothing in front \\(3\\.\\d\\d s\\)\\.`));
   assert.ok((plate.h as number) * 0.3 * focal / 17.68 > 25, "larger than the note's camera asked for");
+  // the probe asked gfxcover about this piece before it was written: where it is read, the face it shows from the front
+  const probe = JSON.parse(readFileSync(join(root, "tools/out/gfx/reading-probe.json"), "utf8"));
+  assert.equal(probe.items[0].name, "note7-sign");
+  assert.equal(probe.cam.length, cam.frames);
+  // (e) the scan in front of it from 3 to 4 s (a stair, a column): those frames are not where it is read, however far;
+  // it is sized from the farthest frame nothing hides it on, nearer, so it is smaller
+  const hidden = run({ HIDDEN: "3-4" }, "--note", "7", "--kind", "sign", "--text", "Exit", "--t0", "1", "--dry-run");
+  assert.equal(hidden.status, 0, hidden.stderr);
+  const moment = /note7-sign {2}lettering sized to read from ([\d.]+) m, the farthest it is seen finished and whole with nothing in front \((\d+\.\d\d) s\)\./.exec(hidden.stdout);
+  assert.ok(moment, hidden.stdout);
+  assert.ok(Number(moment[2]) >= 4 && Number(moment[1]) < read.distance, moment[0]);
+  assert.ok((entry(hidden.stdout, "sign").h as number) < (plate.h as number), "sized for nearer");
+  // hidden the whole time it is finished: today's fallback, the note's camera, and its line
+  const never = run({ HIDDEN: "0-99" }, "--note", "7", "--kind", "sign", "--text", "Exit", "--t0", "1", "--dry-run");
+  assert.equal(never.status, 0, never.stderr);
+  assert.match(never.stdout, /note7-sign {2}never seen finished, whole and clear of the scan on the walk: lettering sized from the note's camera\./);
 
   // (b) a board clicked on the floor under a 2.9 m ceiling, where wallat finds no wall: it hangs; its one line is one row
   // of flaps, grown to read from where it is read once it wakes and flips

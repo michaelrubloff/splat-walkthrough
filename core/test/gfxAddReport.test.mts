@@ -185,6 +185,13 @@ test("a piece never in frame once finished fails, and its done tile shows it whe
   assert.equal(report.doneTileFrame([1, 1, 1, 1, 1, 1, 1, 1, 1, 1], 4, 10), 4);
   assert.equal(report.doneTileFrame(Array(10).fill(0), 4, 10), 4, "never: the finished frame");
   assert.equal(report.doneTileFrame([0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 4, 9), 4, "not after it is taken away");
+  // covered by the scan where it is first whole (frames 4-5, sampled every 2 frames at 30 fps): the done tile (and its
+  // self-lit pair) waits for the first frame nothing is in front of it, as the reading moment does
+  const clear = report.uncoveredAt({ rows: [[4 / 30, 0.5], [6 / 30, 0], [8 / 30, 0.2]] }, 30, 2);
+  assert.deepEqual([3, 4, 5, 6, 7, 8, 9, 10].map(clear), [false, false, false, true, true, false, false, false],
+    "a frame takes the sample at or before it, less than a step back; an untested frame is not clear");
+  assert.equal(report.doneTileFrame(Array(10).fill(1), 4, 10, clear), 6);
+  assert.equal(report.doneTileFrame(Array(10).fill(1), 4, 10, () => false), 4, "never clear: the first whole frame");
   // a ground piece is judged by its footprint instead
   const [ground] = summarizeChecks(film(Array(10).fill(0), "paint"), exportText, cover("paint", true),
     [{ name: "West", kind: "paint", hasText: false }]);

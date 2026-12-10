@@ -14,6 +14,17 @@ import { formatReport, hasWords, onGround } from "../src/gfxAddReport.ts";
 import type { GfxItem } from "../src/gfxPlan.ts";
 
 const timeout = { timeout: 10_000 };
+/**
+ * A fixture's answer to gfx-add's probe of one piece before it is written (gfxcover --projection, where it is read from):
+ * nothing in front of it, or, with HIDDEN="a-b", the scan in front of it from a s until b s. Not recorded as a call.
+ */
+const PROBE_ANSWER = `if (args[1] === "tools/gfxcover.py" && args[2] === "--projection") {
+  const fs = require("node:fs"), p = JSON.parse(fs.readFileSync(args[3], "utf8")), it = p.items[0];
+  const step = Math.max(1, Math.round(p.fps / 4)), [a, b] = (process.env.HIDDEN || "0-0").split("-").map(Number), rows = [];
+  for (let f = it.done; f < it.f1; f += step) if (it.inFrame[f]) rows.push([f / p.fps, f / p.fps >= a && f / p.fps < b ? 1 : 0]);
+  fs.writeFileSync(args[5], JSON.stringify({ fps: p.fps, step, items: [{ name: it.name, kind: it.kind, ground: false, rows }] }));
+  return "";
+}`;
 const sheet = { name: "Station", measured: { palette: [], brightness: 0.5, kelvin: 5600, keyLight: null } };
 const station = { ...sheet, setting: "station" };
 
@@ -145,6 +156,7 @@ const record = args => fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "
 const config = () => fs.existsSync("measure.json") ? JSON.parse(fs.readFileSync("measure.json", "utf8")) : {};
 cp.execFileSync = (cmd, args, opts) => {
   if (cmd === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return ""; // gfx-add's check
+  ${PROBE_ANSWER}
   const fixture = config();
   record(args);
   if (args[1] === "scripts/export-gfx.mts" || args[1] === "tools/gfxcover.py") {

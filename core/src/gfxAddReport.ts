@@ -70,11 +70,30 @@ export const seenFinished = (inFrame: readonly number[], done: number, f1: numbe
   firstSeenFinished(inFrame, done, f1) !== undefined;
 
 /**
- * The frame a piece's "done" tile shows: the first on which it is wholly in frame (from its front) once finished, or
- * `done` when it never is (a tile of a piece out of frame shows only the scan).
+ * The frame a piece's "done" tile shows (and its self-lit pair): the first on which it is wholly in frame (from its
+ * front) once finished and, given `clear` (uncoveredAt), nothing in the scan is in front of it; else the first on which
+ * it is wholly in frame; else `done` (a tile of a piece out of frame shows only the scan).
  */
-export const doneTileFrame = (inFrame: readonly number[], done: number, f1: number): number =>
-  firstSeenFinished(inFrame, done, f1) ?? done;
+export function doneTileFrame(inFrame: readonly number[], done: number, f1: number, clear?: (frame: number) => boolean): number {
+  if (clear) for (let f = Math.max(0, done); f < Math.min(f1, inFrame.length); f++) if (inFrame[f] && clear(f)) return f;
+  return firstSeenFinished(inFrame, done, f1) ?? done;
+}
+
+/**
+ * Whether nothing in the scan is in front of a piece on a frame, from tools/gfxcover.py's samples (one every `step`
+ * frames while it is finished and wholly in frame): a frame takes the latest sample at or before it, less than `step`
+ * frames back. A frame no sample answers for is not clear: it was never tested.
+ */
+export function uncoveredAt(item: Pick<CoverItem, "rows">, fps: number, step: number): (frame: number) => boolean {
+  const sampled = new Map(item.rows.map(([t, fraction]) => [Math.round(t * fps), fraction]));
+  return frame => {
+    for (let f = frame; f > frame - Math.max(1, step); f--) {
+      const fraction = sampled.get(f);
+      if (fraction !== undefined) return fraction <= 0;
+    }
+    return false;
+  };
+}
 
 export function buildTiles(pieces: TilePiece[], lightChecked: boolean): Tile[] {
   const tiles: Tile[] = [];

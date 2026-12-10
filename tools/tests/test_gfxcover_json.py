@@ -85,3 +85,33 @@ class GfxCoverJsonTests(unittest.TestCase):
             item, = json.loads((out / "c.json").read_bytes())["items"]
             self.assertEqual((item["kind"], item["ground"]), ("screen", False))
             self.assertTrue(item["rows"], "its face is sampled")
+
+    def test_projection_tests_one_piece_before_it_is_written(self):
+        # gfx-add tests a piece before writing it, to choose the moment it is read from: --projection names its probe,
+        # and the film's own projection is neither read nor needed
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            out = root / "tools/out"
+            (out / "gfx").mkdir(parents=True)
+            (root / "src").mkdir()
+            for script in ("gfxcover.py", "scene.py"):
+                shutil.copyfile(TOOLS / script, out.parent / script)
+            write_ply(root / "scan.ply", [[0, 1.6, -2]], [[0.5, 0.5, 0.5]])
+            (root / "src/scene.json").write_text('{"ply":"scan.ply","scale":1,"floor":0}', encoding="utf-8")
+            face = {"center": [0, 1.6, -4], "corners": [[dx, 1.6 + dy, -4] for dy in (0.01, -0.01) for dx in (-0.01, 0.01)]}
+            # frames 0-3 the lens looks past the splat at 2 m; frames 4-7 it stands beyond it, 1 m from the face
+            cams = [[0, 1.6, 0]] * 4 + [[0, 1.6, -2.8]] * 4
+            probe = {"fps": 8, "frames": 8, "cam": cams,
+                     "items": [dict(face, kind="sign", name="exit", f0=0, done=0, f1=8, inFrame=[1] * 8)]}
+            (out / "gfx/reading-probe.json").write_text(json.dumps(probe), encoding="utf-8")
+            run = subprocess.run([sys.executable, "-I", "tools/gfxcover.py", "--min", "0.5", "--projection",
+                                  "tools/out/gfx/reading-probe.json", "--json", "tools/out/gfx/reading-cover.json"],
+                                 cwd=root, capture_output=True, text=True, timeout=20)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertFalse((out / "gfx_projection.json").exists())
+            item, = json.loads((out / "gfx/reading-cover.json").read_bytes())["items"]
+            self.assertEqual(item["rows"], [[0.0, 1.0], [0.25, 1.0], [0.5, 0.0], [0.75, 0.0]])
+            missing = subprocess.run([sys.executable, "-I", "tools/gfxcover.py", "--projection"],
+                                     cwd=root, capture_output=True, text=True, timeout=20)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("--projection needs a path", missing.stderr)

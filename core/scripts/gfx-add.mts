@@ -15,7 +15,7 @@ import {
 } from "../src/gfxAdd.ts";
 import { pythonAdvice, pythonFor, type PythonChoice } from "../src/gfxAddPython.ts";
 import { designOf } from "../src/gfxDesign.ts";
-import { buildTiles, coverage, formatReport, hasWords, nearCameraWarning, onGround, summarizeChecks, doneTileFrame, wallLine, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
+import { buildTiles, coverage, formatReport, hasWords, nearCameraWarning, onGround, summarizeChecks, doneTileFrame, uncoveredAt, wallLine, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
 import type { GfxConfig, GfxItem, P3, PaintItem, RouteItem, WallFit } from "../src/gfxPlan.ts";
 import { entrySource, RECIPES, SHARED_FIELDS, type Recipe, type RecipeInput, type UV } from "../src/kinds/recipes.ts";
 import { readPlace } from "../src/place.ts";
@@ -26,6 +26,8 @@ const savedFile = "tools/out/gfx/pieces.json";
 const projectionFile = "tools/out/gfx_projection.json";
 const coverFile = "tools/out/gfx_cover.json";
 const tilesFile = "tools/out/gfx/tiles.json"; // the contact sheet's tiles, for tools/gfxstills.py
+const probeFile = "tools/out/gfx/reading-probe.json"; // one piece before it is written, for gfxcover --projection
+const probeCoverFile = "tools/out/gfx/reading-cover.json";
 const estimate = "estimate: about 30k tokens per piece with a note; without a note expect about 45k (finding the spot); a new design is far more";
 type Say = (text: string, warning?: boolean) => void;
 const read = (file: string) => readFileSync(file, "utf8");
@@ -381,7 +383,10 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, check
     const sample = cover?.items.find(p => p.name === it.name && p.kind === it.kind);
     const coverFrame = cover && sample && measured ? coverage(sample, cover.fps, cover.step, measured).frame : undefined;
     // The done tile shows the piece once it is finished and in frame (from its front), when it ever is.
-    const shown = measured && Array.isArray(measured.inFrame) ? doneTileFrame(measured.inFrame, done, measured.f1) : done;
+    // The done tile (and its self-lit pair) shows the piece once it is finished, in frame (from its front) and, when the
+    // cover was tested, with nothing in the scan in front of it: where it is read.
+    const clear = cover && sample ? uncoveredAt(sample, cover.fps, cover.step) : undefined;
+    const shown = measured && Array.isArray(measured.inFrame) ? doneTileFrame(measured.inFrame, done, measured.f1, clear) : done;
     const piece: TilePiece = { name: it.name, done: inFilm(shown), draws: inFilm(Math.round((it.t0 + drawTime / 2) * cam.fps)),
       cover: coverFrame === undefined ? undefined : inFilm(coverFrame), selfLit: recipeFor(it.kind).selfLit(it.design) };
     // One table (gfxAddReport's) says which kinds lie on the ground and which show words.
@@ -646,9 +651,9 @@ function save(source: string, updated: string, saved: Record<string, RecipeInput
 
 async function projectFilm() {
   const { filmCamFromMotion, resolveGfx } = await import("../src/gfxResolve.ts");
-  const { readingDistance } = await import("../src/gfxReading.ts");
+  const { readingDistance, readingProbe } = await import("../src/gfxReading.ts");
   const camera = filmCamFromMotion(await import("../src/motion.ts"));
-  return { camera, readingDistance, validate: (cfg: GfxConfig) => resolveGfx(cfg, camera) };
+  return { camera, readingDistance, readingProbe, validate: (cfg: GfxConfig) => resolveGfx(cfg, camera) };
 }
 
 async function run(request: AddRequest) {
@@ -709,31 +714,43 @@ async function run(request: AddRequest) {
 
   /**
    * How far a piece's lettering is read from, measured on the walk before its entry is written: the farthest the camera
-   * is while the built piece is finished and wholly in frame (src/gfxReading.ts), where the check judges its capitals.
+   * is while the built piece is finished, wholly in frame from its front and clear of the scan (src/gfxReading.ts; the
+   * scan's cover is tools/gfxcover.py's, the check's "covered while read"), where the check judges its capitals.
    * Sized from that, the piece grows and may be whole in fewer frames, so it is measured again until the distance
    * stops growing (three rounds at most). Without such a moment the note's camera sizes it.
    */
   async function withReading(recipe: Recipe, input: RecipeInput): Promise<RecipeInput> {
     film ??= await projectFilm();
-    const { camera, readingDistance, validate } = film;
+    const { camera, readingDistance, readingProbe, validate } = film;
     const { u, v, hFov } = input.viewer!;
     const viewer = { u, v, hFov, width: camera.frameSize[0] };
-    let read: number | undefined, frame = 0;
+    const say = reportFor(input.name, headings);
+    let read: number | undefined, frame = 0, untested: string | undefined;
     for (let round = 0; round < 3; round++) {
       let seen: ReturnType<typeof readingDistance>;
+      let resolved: Parameters<typeof readingDistance>[0];
       try {
         const item = recipe.build({ ...input, viewer: { ...viewer, ...(read !== undefined && { read }) } }).item as GfxItem;
-        seen = readingDistance(validate({ ...GFX, items: [item] }).items[0] as Parameters<typeof readingDistance>[0], camera);
+        resolved = validate({ ...GFX, items: [item] }).items[0] as typeof resolved;
       } catch { break; } // the build reports its own error
+      let clear: ((f: number) => boolean) | undefined;
+      try {
+        mkdirSync("tools/out/gfx", { recursive: true });
+        writeFileSync(probeFile, JSON.stringify(readingProbe(resolved, camera)));
+        pythonTool("gfxcover", ["--projection", probeFile, "--json", probeCoverFile]);
+        const probed: CoverReport = json(probeCoverFile);
+        clear = uncoveredAt(probed.items[0], probed.fps, probed.step);
+      } catch (error) { untested = message(error); } // sized from the frustum alone, and said so
+      seen = readingDistance(resolved, camera, clear);
       if (!seen || (read !== undefined && seen.distance <= read + 1e-6)) break;
       ({ distance: read, frame } = seen);
     }
-    const say = reportFor(input.name, headings);
+    if (untested !== undefined) say(`${input.name}  Warning - the scan's cover was not tested for its reading moment: ${untested}`, true);
     if (read === undefined) {
-      say(`${input.name}  never seen finished and whole on the walk: lettering sized from the note's camera.`);
+      say(`${input.name}  never seen finished, whole and clear of the scan on the walk: lettering sized from the note's camera.`);
       return { ...input, viewer };
     }
-    say(`${input.name}  lettering sized to read from ${read.toFixed(1)} m, the farthest it is seen finished and whole (${(frame / camera.fps).toFixed(2)} s).`);
+    say(`${input.name}  lettering sized to read from ${read.toFixed(1)} m, the farthest it is seen finished and whole${untested === undefined ? " with nothing in front" : ""} (${(frame / camera.fps).toFixed(2)} s).`);
     return { ...input, viewer: { ...viewer, read: Math.ceil(read * 1000) / 1000 } }; // to the mm, never nearer
   }
 

@@ -30,7 +30,8 @@ const hook = registerHooks({
     return next(url, context);
   },
 });
-const { readingDistance } = await import("../src/gfxReading.ts");
+const gfxReading = await import("../src/gfxReading.ts");
+const { readingDistance } = gfxReading;
 const { faceOf } = await import("../src/gfxPlan.ts");
 const { projectPoint } = await import("../src/gfxResolve.ts");
 hook.deregister();
@@ -72,4 +73,26 @@ test("only the front of a face that reads one way counts: a sign seen from behin
   const back = { ...sign, faceToward: { u: 0, v: -20 } };
   assert.equal(readingDistance(back, cam(f => f * 0.1)), undefined, "its back");
   assert.equal(readingDistance(sign, cam(f => f * 0.1))?.frame, 99, "its front");
+});
+
+test("a frame the scan hides the piece on is not a reading moment: the farthest clear frame is", timeout, () => {
+  // walking backwards away from it; from frame 60 a column of the scan stands in front of it
+  const away = cam(f => f * 0.1);
+  const seen = readingDistance(sign, away, f => f < 60);
+  assert.equal(seen?.frame, 59);
+  assert.ok(Math.abs(seen!.distance - (10 + 5.9)) < 1e-9, `${seen?.distance}`);
+  // hidden the whole time it is finished and in frame: no reading moment (gfx-add falls back to the note's camera)
+  assert.equal(readingDistance(sign, away, () => false), undefined);
+  // the probe gfxcover tests it with: the film's lens, its face and the frames it is finished and wholly in frame
+  const { readingProbe } = gfxReading;
+  const probe = readingProbe(sign, away);
+  assert.equal(probe.frames, 100);
+  assert.equal(probe.cam.length, 100);
+  assert.deepEqual(probe.cam[10], [0, 1.6, 1]);
+  const [item] = probe.items;
+  assert.equal(item.name, "far");
+  assert.equal(item.done, 23);
+  assert.deepEqual(item.corners, faceOf(sign).corners);
+  assert.equal(item.inFrame.filter(Boolean).length, 100, "wholly in frame from its front the whole walk");
+  assert.equal(readingProbe({ ...sign, until: 5 }, away).items[0].inFrame.lastIndexOf(1), 49);
 });
