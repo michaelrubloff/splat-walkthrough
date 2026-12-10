@@ -135,7 +135,8 @@ export const anchorRoom = (it: GfxItem): V3 => {
 
 /**
  * True when the item counts as in frame for this camera pose: all four corners for plates/titles, the middle and far
- * end for a route, and at least a third of a ticker's length (matching scripts/export-gfx.mts).
+ * end for a route, and at least a third of a ticker's length. From either side: a view wake (resolveGfx) wakes on it,
+ * as it did before the front rule. The reports and the reading distance ask inFrameFromFront.
  */
 export const inFrame = (it: GfxItem, pose: CamPose, cam: CamSpec): boolean => {
   const [W, H] = cam.frameSize;
@@ -143,9 +144,6 @@ export const inFrame = (it: GfxItem, pose: CamPose, cam: CamSpec): boolean => {
   // A wake tests the hover point before the arrow starts its entrance.
   if (it.kind === "arrow") return inside(projectPoint(world(it.at.u, it.at.v, it.at.y), pose, cam));
   const face = faceOf(it);
-  // A face that reads one way is in view only from its front: from behind, the walker sees its back.
-  const front = readableFacing(it);
-  if (front && front.reduce((sum, v, i) => sum + v * (pose.pos[i] - face.center[i]), 0) <= 0) return false;
   if (it.kind === "ticker") {
     const left = mid(face.corners[0], face.corners[2]);
     const right = mid(face.corners[1], face.corners[3]);
@@ -157,6 +155,20 @@ export const inFrame = (it: GfxItem, pose: CamPose, cam: CamSpec): boolean => {
   }
   const pts = it.kind === "route" ? face.corners.slice(1) : face.corners;
   return pts.every((p) => inside(projectPoint(p, pose, cam)));
+};
+
+/**
+ * inFrame, and seen from its front when its face reads one way (readableFacing): from behind, the walker sees its
+ * back. What scripts/export-gfx.mts reports as in frame (and gfx-add's checks read) and what the reading distance
+ * (gfxReading.ts) is measured over. A view wake does not ask it.
+ */
+export const inFrameFromFront = (it: GfxItem, pose: CamPose, cam: CamSpec): boolean => {
+  if (!inFrame(it, pose, cam)) return false;
+  if (it.kind === "arrow") return true; // read from anywhere
+  const front = readableFacing(it);
+  if (!front) return true;
+  const { center } = faceOf(it);
+  return front.reduce((sum, v, i) => sum + v * (pose.pos[i] - center[i]), 0) > 0;
 };
 
 /** Builds a lazy, frame-cached FilmCam from the walker model and src/track.ts frameInputs. */

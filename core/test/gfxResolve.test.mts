@@ -51,6 +51,7 @@ const {
   COMPANION_RIPPLE_WAVE,
   companionCues,
   inFrame,
+  inFrameFromFront,
   resolveGfx,
 } = await import("../src/gfxResolve.ts");
 const fxState = await import("../src/fxState.ts");
@@ -426,14 +427,17 @@ test("a pylon registers its rise moment at t0, so a companion dissolve at \"rise
   });
 });
 
-test("a face that reads one way is in frame only from its front; one read from either side from both", timeout, () => {
+test("for the reports a face that reads one way is in frame only from its front; one read from either side from both", timeout, () => {
   // a camera at the origin looking down +x, a pose for each side of the pieces 4 m along
   const front = { pos: [0, 1.6, 0] as [number, number, number], quat: LOOK_POS_X };
   const cam = walkAlongX(15, 30);
   // facing the camera (toward u = -1), and the same plate turned away from it (toward u = 9): its back
-  assert.equal(inFrame(makeLabel("toward", 4, 0, { faceToward: { u: -1, v: 0 } }), front, cam), true);
-  assert.equal(inFrame(makeLabel("away", 4, 0, { faceToward: { u: 9, v: 0 } }), front, cam), false);
-  assert.equal(inFrame(makeSign("away", 4, 0, { faceToward: { u: 9, v: 0 } }), front, cam), false);
+  assert.equal(inFrameFromFront(makeLabel("toward", 4, 0, { faceToward: { u: -1, v: 0 } }), front, cam), true);
+  assert.equal(inFrameFromFront(makeLabel("away", 4, 0, { faceToward: { u: 9, v: 0 } }), front, cam), false);
+  assert.equal(inFrameFromFront(makeSign("away", 4, 0, { faceToward: { u: 9, v: 0 } }), front, cam), false);
+  // a wake counts either side, as it did before the front rule (7687ced)
+  assert.equal(inFrame(makeLabel("away", 4, 0, { faceToward: { u: 9, v: 0 } }), front, cam), true);
+  assert.equal(inFrame(makeSign("away", 4, 0, { faceToward: { u: 9, v: 0 } }), front, cam), true);
   assert.deepEqual(readableFacing(makeLabel("toward", 4, 0, { faceToward: { u: -1, v: 0 } })), world(-1, 0, 0).map((v, i) => v - world(0, 0, 0)[i]));
   // read from either side, from above or from anywhere: no facing
   for (const kind of ["arrow", "route", "paint", "blade", "pylon"]) {
@@ -463,6 +467,37 @@ test("every kind's readable face: a blank back reads one way; lit tubes and bulb
   const front = { pos: [0, 1.6, 0] as [number, number, number], quat: LOOK_POS_X };
   const away = { kind: "neon", name: "open", t0: 0, at: { u: 6, v: 0, y: 1.8 }, normal: { u: 1, v: 0 }, text: "OPEN" } as GfxItem;
   assert.equal(inFrame(away, front, walkAlongX(15, 30)), true);
+  assert.equal(inFrameFromFront(away, front, walkAlongX(15, 30)), true);
+});
+
+test("a sign, label, dimension, title or ticker first seen from behind wakes at the frame it did on 7687ced", timeout, () => {
+  // the camera stands at the origin looking down +z, and turns to look down +x at 4.0 s (frame 120); every piece
+  // stands down +x with its back to the camera (it faces +x, away), so it is first wholly in frame, from behind, then
+  const turning: FilmCam = { fps: 30, frames: 300, frameSize: [1920, 1080], hFov: 64,
+    pose: (f) => ({ pos: [0, 1.6, 0], quat: f < 120 ? [0, 1, 0, 0] : LOOK_POS_X }) };
+  const away = { u: 20, v: 0 }, toward = { u: -5, v: 0 };
+  const pieces = (faceToward: { u: number; v: number }): GfxItem[] => [
+    makeSign("sign", 7, 0, { faceToward }),
+    makeLabel("label", 6, 0, { faceToward }),
+    { kind: "dimension", name: "dimension", t0: 0, at: { u: 8, v: 0 }, faceToward, ground: 0, top: 3, caption: "Clear height" },
+    { kind: "title", name: "title", t0: 0, at: { u: 7, v: 0 }, faceToward, base: 0, lines: ["West"], cap: 0.6 },
+    { kind: "ticker", name: "ticker", t0: 0, faceToward, from: { u: 8, v: -2 }, to: { u: 8, v: 2 }, y: 2, message: "EXIT " },
+  ];
+  for (const it of pieces(away)) {
+    const [resolved] = resolveGfx(baseCfg([{ ...it, wake: { inView: true } } as GfxItem]), turning).items;
+    assert.equal(resolved.t0, 4, `${it.kind}: wakes when first wholly in frame, from behind`);
+    // the reports and the reading distance count only its front: from here it is never in frame for them
+    for (const f of [119, 120, 200, 299]) {
+      assert.equal(inFrame(it, turning.pose(f), turning), f >= 120, `${it.kind} at frame ${f}`);
+      assert.equal(inFrameFromFront(it, turning.pose(f), turning), false, `${it.kind} at frame ${f}: its back`);
+    }
+  }
+  // turned toward the camera, each wakes at the very same frame: a wake does not ask which side shows
+  for (const it of pieces(toward)) {
+    const [resolved] = resolveGfx(baseCfg([{ ...it, wake: { inView: true } } as GfxItem]), turning).items;
+    assert.equal(resolved.t0, 4, it.kind);
+    assert.equal(inFrameFromFront(it, turning.pose(120), turning), true, it.kind);
+  }
 });
 
 test("faceOf names an unknown design of a wall piece instead of measuring it as another; a marquee's frame is a neon's", timeout, () => {

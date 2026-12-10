@@ -21,7 +21,7 @@ import { screenOn, screenSpan } from "../src/kinds/screenPlan.ts";
 import { faceOf, lightSpots, paintGroundAt, paintLayout, readableFacing, settled, world, type GfxItem, type V3 } from "../src/gfxPlan.ts";
 import { budgetLights, lightsLine } from "../src/lightBudget.ts";
 import { arrowFaceAt } from "../src/kinds/arrowMotion.ts";
-import { inFrame, projectPoint, resolveGfx, type FilmCam } from "../src/gfxResolve.ts";
+import { inFrameFromFront, projectPoint, resolveGfx, type FilmCam } from "../src/gfxResolve.ts";
 
 const { unknown } = treatmentsFor(GFX.theme);
 if (unknown.length) console.warn(`Warning: unknown theme words: ${unknown.join(", ")}`);
@@ -102,7 +102,7 @@ for (const it of resolved.items) {
     const current = moving ?? face;
     const all = f >= f0 && f < f1 && (moving
       ? moving.bounds.every(p => inside(projectPoint(p, pose, filmCam)))
-      : inFrame(it, pose, filmCam));
+      : inFrameFromFront(it, pose, filmCam)); // a face that reads one way: from its front (a wake counts either side)
     if (moving && all && f >= done) coverageFaces[f] = { corners: moving.corners, center: moving.center, capM: 0 };
     inFrameFlags.push(all);
     backFlags.push(!all && !!front && f >= f0 && f < f1 && face.corners.every(p => inside(projectPoint(p, pose, filmCam)))

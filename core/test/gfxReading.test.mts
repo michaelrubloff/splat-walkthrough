@@ -66,3 +66,10 @@ test("the reading distance is the farthest the camera is from the face while the
   assert.equal(readingDistance({ ...sign, t0: 9 }, cam(f => 10 - f * 0.1)), undefined, "finished at 11.3 s, after the film");
   assert.equal(readingDistance(sign, cam(f => f * 0.1, () => BEHIND)), undefined, "never in frame");
 });
+
+test("only the front of a face that reads one way counts: a sign seen from behind has no reading distance", timeout, () => {
+  // the same sign turned to face away from the camera (toward -z): the camera sees its back the whole film
+  const back = { ...sign, faceToward: { u: 0, v: -20 } };
+  assert.equal(readingDistance(back, cam(f => f * 0.1)), undefined, "its back");
+  assert.equal(readingDistance(sign, cam(f => f * 0.1))?.frame, 99, "its front");
+});
