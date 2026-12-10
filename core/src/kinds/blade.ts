@@ -22,7 +22,7 @@ import type { PieceLight } from "../fitShade.ts";
 import type { Built, Ctx } from "../gfx.ts";
 import { bladeFrame, bladeLightAt, world, type BladeItem, type RGB } from "../gfxPlan.ts";
 import { lightPower, lightReach } from "../lightBudget.ts";
-import { deadMask, flickerPhase } from "../gfxTreat.ts";
+import { deadMask, flickerGain, flickerPhase } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
 import {
   bladeAngle, bladeCheck, bladeDefaults, bladeLean, bladeLettering, bladeLit, bladePanel, bladeSway, BLADE_HINGE, type BladeDesign,
@@ -449,7 +449,7 @@ export function makeBlade(x: Ctx, it: BladeItem): Built {
     const { n } = bladeFrame(it), half = w / 2 - 0.04; // the light runs out from the wall along the sign's width
     lights.push({ name: it.name, at: bladeLightAt(it), span: [n[0] * half, 0, n[2] * half], color: made.lit.tint, radius,
       power: t => t < it.t0 || t >= (it.until ?? Infinity) ? 0 : power * bladeLit(x.seed, t - it.t0) *
-        (flicker ? 0.72 + 0.28 * Math.sin(31 * t + phase) * Math.sin(13 * t + phase) : 1) });
+        (flicker ? flickerGain(t, phase) : 1) });
   }
   const panel = bladePanel(it, design);
   const capM = made.cap / BTPX;

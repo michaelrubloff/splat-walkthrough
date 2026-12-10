@@ -41,7 +41,7 @@ const plan = await import("../src/kinds/screenPlan.ts");
 const { makeScreen } = await import("../src/kinds/screen.ts");
 const { GFX_SEE_THROUGH_LAYER } = await import("../src/fitLayer.ts");
 const { engineRefusal } = await import("../src/gfxAdd.ts");
-const { deadMask, flickerPhase } = await import("../src/gfxTreat.ts");
+const { deadMask, flickerGain, flickerPhase } = await import("../src/gfxTreat.ts");
 const { resolveGfx } = await import("../src/gfxResolve.ts");
 const { spillTint } = await import("../src/lightBudget.ts");
 hook.deregister();
@@ -421,7 +421,7 @@ test("dead bulbs: 12 % of the LED modules, a few dead rows on the panel, one mon
     for (const time of [tOn + 1, tOn + 1.1, tOn + 1.2]) {
       const power = (await lit(screen("bezel", { seed: 5, treat: ["flicker"] }), time)).power;
       const steady = (await lit(screen("bezel", { seed: 5, treat: [] }), time)).power;
-      assert.ok(Math.abs(power / steady - (0.72 + 0.28 * Math.sin(31 * time + phase) * Math.sin(13 * time + phase))) < 1e-3, `${time}`);
+      assert.ok(Math.abs(power / steady - flickerGain(time, phase)) < 1e-3, `${time}`);
     }
   });
 });

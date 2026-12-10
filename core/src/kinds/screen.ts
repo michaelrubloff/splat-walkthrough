@@ -31,7 +31,7 @@ import type { PieceLight } from "../fitShade.ts";
 import type { Built, Ctx } from "../gfx.ts";
 import { screenAxes, screenLightAt, world, type RGB, type ScreenItem } from "../gfxPlan.ts";
 import { lightReach } from "../lightBudget.ts";
-import { deadMask, flickerPhase } from "../gfxTreat.ts";
+import { DRAIN_KEEP, deadMask, flickerGain, flickerPhase } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
 import type { ScreenFrames } from "./screenFrames.ts";
 import {
@@ -469,7 +469,7 @@ export function makeScreen(x: Ctx, it: ScreenItem): Built {
   const drain = (c: number[]): RGB => {
     if (!drained) return c;
     const l = c[0] * LUMA[0] + c[1] * LUMA[1] + c[2] * LUMA[2];
-    return c.map(v => l + 0.6 * (v - l));
+    return c.map(v => l + DRAIN_KEEP * (v - l));
   };
   const shownAt = (t: number) => clipFrame(t, tOn, fps, count, loop);
   const flicker = treatments.includes("flicker");
@@ -488,7 +488,7 @@ export function makeScreen(x: Ctx, it: ScreenItem): Built {
     name: it.name, at: screenLightAt(it, aspect), color: mean, radius: lightReach(power),
     span: [right[0] * span.picture.w / 2, 0, right[2] * span.picture.w / 2],
     power: t => t < tOn || t >= (it.until ?? Infinity) ? 0
-      : power * shownLuma(t) * (flicker ? 0.72 + 0.28 * Math.sin(31 * t + phase) * Math.sin(13 * t + phase) : 1),
+      : power * shownLuma(t) * (flicker ? flickerGain(t, phase) : 1),
     colorAt: t => { const k = shownAt(t); return k === undefined ? [0, 0, 0] : drain(avg[k]); },
   };
   root.userData.screen = {

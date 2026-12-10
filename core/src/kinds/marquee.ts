@@ -29,7 +29,7 @@ import type { PieceLight } from "../fitShade.ts";
 import type { Built, Ctx } from "../gfx.ts";
 import { marqueeFrame, marqueeLightAt, world, type MarqueeItem, type RGB } from "../gfxPlan.ts";
 import { lightPower, lightReach } from "../lightBudget.ts";
-import { deadMask, flickerPhase } from "../gfxTreat.ts";
+import { deadMask, flickerGain, flickerPhase } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
 import {
   bulbLevels, CARNIVAL, INDUSTRIAL, letterLevel, marqueeCheck, marqueeLayout, marqueeRgb, THEATER, type MarqueeDesign, type MarqueeLayout,
@@ -497,7 +497,7 @@ export function makeMarquee(x: Ctx, it: MarqueeItem): Built {
     power: t => {
       if (t < it.t0 || t >= (it.until ?? Infinity)) return 0;
       const lit = letters.reduce((sum, l) => sum + letterLevel(l.lit, t - it.t0), 0) / Math.max(1, letters.length);
-      return lit * aliveShare * drive * (flicker ? 0.72 + 0.28 * Math.sin(31 * t + phase) * Math.sin(13 * t + phase) : 1);
+      return lit * aliveShare * drive * (flicker ? flickerGain(t, phase) : 1);
     },
     colorAt: t => meanColor(letters.map(l => letterLevel(l.lit, Math.max(0, t - it.t0)))),
   };

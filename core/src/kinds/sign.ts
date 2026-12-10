@@ -9,7 +9,7 @@ import type { Built, Ctx } from "../gfx.ts";
 import { accentBar, canvasTex, css, faceGroup, faceOfPlate, fit, font, plateBox, TPX } from "../gfxFace.ts";
 import { designOf } from "../gfxDesign.ts";
 import { grain, kelvinColor, rng, soften } from "../gfxLook.ts";
-import { deadMask, flickerPhase } from "../gfxTreat.ts";
+import { deadMask, flickerGain, flickerPhase } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
 import { GFX_SEE_THROUGH_LAYER } from "../fitLayer.ts";
 import { UNCALIBRATED_BACKLIGHT, type FitMaterialFactory } from "../fitLight.ts";
@@ -310,7 +310,7 @@ function makeLightbox(x: Fitted, it: SignItem): Built {
   const { radius, power } = lightboxLight(it, live);
   const light: PieceLight = { name: it.name, at: signLightAt(it), span: signLightSpan(it, it.w / 2 - BOX_FRAME), color: tint, radius,
     power: t => t < it.t0 || t >= (it.until ?? Infinity) ? 0 : power * ramp(t - it.t0, 1.4, 2) *
-      (flicker ? 0.72 + 0.28 * Math.sin(31 * t + phase) * Math.sin(13 * t + phase) : 1) };
+      (flicker ? flickerGain(t, phase) : 1) };
   const letters = [...it.text];
   return {
     objects: [outer], lights: [light],

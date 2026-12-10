@@ -13,7 +13,7 @@ import type { Built, Ctx } from "../gfx.ts";
 import { canvasTex, css, fit, font, TPX } from "../gfxFace.ts";
 import { designOf } from "../gfxDesign.ts";
 import { kelvinColor, matched } from "../gfxLook.ts";
-import { deadMask, flickerPhase } from "../gfxTreat.ts";
+import { deadMask, flickerGain, flickerPhase } from "../gfxTreat.ts";
 import { createTickerTextures, makeTicker as makeClassicTicker } from "../gfxTicker.ts";
 import { treatmentsFor } from "../themes.ts";
 import type { FitMaterialFactory } from "../fitLight.ts";
@@ -307,7 +307,7 @@ function makeBoard(x: Fitted, it: TickerItem, news: boolean): Built {
     ...(news ? {} : { colorAt: (t: number) => follow(Math.floor(scroll * Math.max(0, t - it.t0)), crawlCols) }),
     power: t => t < it.t0 || t >= (it.until ?? Infinity) ? 0 : live * full.power *
       ramp(t - it.t0, TICKER_POWER.t0, TICKER_POWER.t0 + TICKER_POWER.span) *
-      (flicker ? 0.72 + 0.28 * Math.sin(31 * t + phase) * Math.sin(13 * t + phase) : 1) };
+      (flicker ? flickerGain(t, phase) : 1) };
   return {
     objects: [root], lights: [light],
     metrics: `ticker "${it.name}" ${news ? "newsCrawl" : "fullColor"} ${F.w.toFixed(2)}x${F.h.toFixed(2)} m, ${F.cols}x${rows} LEDs at ${(F.pitch * 1000).toFixed(0)} mm, ` +

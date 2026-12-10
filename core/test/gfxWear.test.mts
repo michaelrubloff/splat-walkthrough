@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+const review = new URL("../../review/package.json", import.meta.url).href;
+registerHooks({ resolve(name, context, next) {
+  return next(name, /^(three(\/|$)|@sparkjsdev\/radix)/.test(name) ? { ...context, parentURL: review } : context);
+} });
+const limit = { timeout: 20000 };
+const DEFAULT_SEED = 7;
+const W = 160, H = 80;
+
+const lum = (f: number[]) => 0.299 * f[0] + 0.587 * f[1] + 0.114 * f[2];
+const chroma = (f: number[]) => (Math.max(...f) - Math.min(...f)) / Math.max(...f);
+
+/** Capitals in two rows across the middle of a face, as a sign, label, ticker, board or blade sets them. */
+function lettering(u: number, v: number): boolean {
+  const rows = [[0.62, 0.8], [0.3, 0.48]];
+  if (!rows.some(([a, b]) => v >= a && v <= b) || u < 0.08 || u > 0.92) return false;
+  const cell = Math.floor((u - 0.08) / 0.84 * 14);
+  return cell % 5 !== 4 && ((u - 0.08) / 0.84 * 14) % 1 < 0.7;
+}
+
+async function load() { return await import("../src/gfxWear.ts"); }
+
+test("grime and rust together cover at most 15% of a face's lettering at the default seed", limit, async () => {
+  const { wearAt } = await load();
+  for (const up of [0, 0.5, 1]) {
+    let letters = 0, covered = 0;
+    for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+      const u = (i + 0.5) / W, v = (j + 0.5) / H;
+      if (!lettering(u, v)) continue;
+      letters++;
+      if (1 - lum(wearAt(u, v, up, DEFAULT_SEED).factor) > 0.05) covered++;
+    }
+    assert.ok(letters > 500);
+    assert.ok(covered / letters <= 0.15, `up ${up}: ${(100 * covered / letters).toFixed(1)}% of the lettering is weathered`);
+  }
+});
+
+test("weathering darkens by at most 30% and stays low in chroma, at every seed", limit, async () => {
+  const { wearAt } = await load();
+  let worst = 1, chromaWorst = 0, rustChroma = 0;
+  for (const seed of [1, 7, 42, 1234, 99999]) for (let j = 0; j < 40; j++) for (let i = 0; i < 80; i++) {
+    const w = wearAt((i + 0.5) / 80, (j + 0.5) / 40, (i % 3) / 2, seed);
+    worst = Math.min(worst, lum(w.factor));
+    chromaWorst = Math.max(chromaWorst, chroma(w.factor));
+    for (const c of w.factor) assert.ok(c > 0 && c <= 1);
+    rustChroma = Math.max(rustChroma, chroma(wearAt((i + 0.5) / 80, 0.02, 0, seed, { grime: false, rust: true }).factor));
+  }
+  assert.ok(worst >= 0.7 - 1e-9, `darkest luminance factor ${worst}`);
+  assert.ok(chromaWorst <= 0.3, `most saturated factor ${chromaWorst}`);
+  assert.ok(rustChroma <= 0.3 && rustChroma > 0.05, `rust chroma ${rustChroma}: low-chroma oxide brown, still brown`);
+});
+
+test("weathering gathers at edges and bottoms, not in the middle of a face", limit, async () => {
+  const { wearAt } = await load();
+  const mean = (inside: (u: number, v: number) => boolean) => {
+    let s = 0, n = 0;
+    for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+      const u = (i + 0.5) / W, v = (j + 0.5) / H;
+      if (inside(u, v)) { s += 1 - lum(wearAt(u, v, 0.5, DEFAULT_SEED).factor); n++; }
+    }
+    return s / n;
+  };
+  const edge = mean((u, v) => Math.max(Math.abs(u - 0.5), Math.abs(v - 0.5)) > 0.45);
+  const middle = mean((u, v) => Math.abs(u - 0.5) < 0.3 && Math.abs(v - 0.5) < 0.2);
+  assert.ok(edge > 3 * middle, `edge ${edge.toFixed(3)} vs middle ${middle.toFixed(3)}`);
+  const bottom = mean((u, v) => v < 0.15 && u > 0.2 && u < 0.8);
+  const top = mean((u, v) => v > 0.85 && u > 0.2 && u < 0.8);
+  assert.ok(bottom > 1.5 * top, `bottom ${bottom.toFixed(3)} vs top ${top.toFixed(3)}`);
+});
+
+test("weathering is seeded: same seed repeats, another seed differs, and it is soft not stepped", limit, async () => {
+  const { wearAt } = await load();
+  const a = wearAt(0.31, 0.07, 0.4, 7), b = wearAt(0.31, 0.07, 0.4, 7), c = wearAt(0.31, 0.07, 0.4, 8);
+  assert.deepEqual(a, b);
+  const grid = (seed: number) => Array.from({ length: 200 }, (_, i) => wearAt((i + 0.5) / 200, 0.04, 0, seed).grime);
+  assert.notDeepEqual(grid(7), grid(8));
+  assert.notDeepEqual(a, c);
+  // No hard-edged decal: neighbouring samples (1/400 of the face) never jump by more than 0.15.
+  let jump = 0;
+  for (let j = 0; j < 400; j++) for (const v of [0.03, 0.5]) {
+    jump = Math.max(jump, Math.abs(wearAt(j / 400, v, 0.5, 7).grime - wearAt((j + 1) / 400, v, 0.5, 7).grime));
+  }
+  assert.ok(jump < 0.15, `largest step ${jump}`);
+});
+
+test("rust-only and grime-only requests leave the other out; neither leaves albedo alone", limit, async () => {
+  const { wearAt } = await load();
+  const none = wearAt(0.02, 0.02, 0, 7, { grime: false, rust: false });
+  assert.deepEqual(none.factor, [1, 1, 1]);
+  const grimeOnly = wearAt(0.02, 0.02, 0, 7, { grime: true, rust: false });
+  assert.ok(Math.abs(grimeOnly.factor[0] - grimeOnly.factor[2]) < 1e-9, "grime is grey");
+  assert.ok(grimeOnly.factor[0] < 1);
+});
+
+test("dead tubes, flicker and drained colour stay visible", limit, async () => {
+  const { deadMask, flickerGain, DRAIN_KEEP } = await import("../src/gfxTreat.ts");
+  for (const n of [3, 4, 6, 8]) assert.ok(deadMask(7, n).some(Boolean), `at least one of ${n} is dead`);
+  assert.equal(deadMask(7, 100).filter(Boolean).length, 12);
+  assert.equal(deadMask(7, 2).filter(Boolean).length, 0, "a pair stays lit");
+  let lo = 1, hi = 0;
+  for (let t = 0; t < 20; t += 0.01) { const g = flickerGain(t, 1.3); lo = Math.min(lo, g); hi = Math.max(hi, g); }
+  assert.ok(lo <= 0.3 && hi <= 1 + 1e-9 && hi > 0.9, `flicker range ${lo}..${hi}`);
+  assert.ok(DRAIN_KEEP <= 0.45 && DRAIN_KEEP > 0.2, "drained keeps some colour but clearly less");
+});

@@ -4084,7 +4084,7 @@ test("digital pixel rows go dead (12 % of 24 bands, seeded) and dim the light; f
     const glows = [];
     for (const at of [6, 6.013, 6.041, 6.09]) glows.push(await glowAt(["flicker"], at));
     assert.ok(Math.max(...glows) - Math.min(...glows) > 0.02, glows.join());
-    assert.ok(glows.every(g => g >= 0.44 - 1e-9 && g <= 1 + 1e-9), glows.join());
+    assert.ok(glows.every(g => g >= 0.24 - 1e-9 && g <= 1 + 1e-9), glows.join());
     for (const at of [6, 6.013, 6.041]) assert.equal(await glowAt([], at), 1);
   });
 });

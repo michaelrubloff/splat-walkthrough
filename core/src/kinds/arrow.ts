@@ -3,7 +3,7 @@ import { dot, mix, mx_noise_float, normalWorld, positionLocal, positionWorld, ca
 import { designOf } from "../gfxDesign.ts";
 import "./designs.ts";
 import { rng } from "../gfxLook.ts";
-import { deadMask, flickerPhase } from "../gfxTreat.ts";
+import { deadMask, flickerGain, flickerPhase } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
 import { GFX_SEE_THROUGH_LAYER } from "../fitLayer.ts";
 import type { FitMaterialFactory } from "../fitLight.ts";
@@ -106,7 +106,7 @@ function lightTube(root: THREE.Group, x: Fitted, it: ArrowItem): PieceLight {
   const size = arrowDefaults(it).size, full = lightPower(0.036 * size * 2.5 * size, ARROW_TUBE_GLOW);
   return { name: it.name, at: world(it.at.u, it.at.v, it.at.y), color: glass, radius: lightReach(full),
     power: t => t < it.t0 || t >= (it.until ?? Infinity) ? 0 : level * full *
-      (flicker ? 0.72 + 0.28 * Math.sin(31 * t + phase) * Math.sin(13 * t + phase) : 1) };
+      (flicker ? flickerGain(t, phase) : 1) };
 }
 
 function chevronEdge(root: THREE.Group, x: Fitted) {

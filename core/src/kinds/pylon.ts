@@ -19,7 +19,7 @@ import { float, mix, mx_noise_float, normalLocal, positionLocal, smoothstep, tex
 import { designOf } from "../gfxDesign.ts";
 import { canvasTex, css, faceGroup, font, TPX } from "../gfxFace.ts";
 import { grain, kelvinColor, rng, soften } from "../gfxLook.ts";
-import { deadMask, flickerPhase } from "../gfxTreat.ts";
+import { deadMask, flickerGain, flickerPhase } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
 import { GFX_SEE_THROUGH_LAYER } from "../fitLayer.ts";
 import type { FitMaterialFactory } from "../fitLight.ts";
@@ -386,7 +386,7 @@ function makeDigital(k: Common): Part {
   const live = (BANDS - dead) / BANDS;
   const flicker = treatments.includes("flicker");
   const phase = flickerPhase(x.seed);
-  const flickerAt = (t: number) => flicker ? 0.72 + 0.28 * Math.sin(31 * t + phase) * Math.sin(13 * t + phase) : 1;
+  const flickerAt = (t: number) => flicker ? flickerGain(t, phase) : 1;
   const { radius, power } = digitalLight(w, layout.zone.top - layout.zone.bottom, live);
   const { right } = pylonFrame(it);
   const light: PieceLight = { name: it.name, at: pylonLightAt(it), span: [right[0] * w / 2, 0, right[2] * w / 2], color: tint, radius,

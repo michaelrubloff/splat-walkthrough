@@ -22,7 +22,7 @@ import type { PieceLight } from "../fitShade.ts";
 import type { Built, Ctx } from "../gfx.ts";
 import { neonFrame, neonLightAt, world, type NeonItem, type RGB } from "../gfxPlan.ts";
 import { lightPower, lightReach } from "../lightBudget.ts";
-import { deadMask, flickerPhase } from "../gfxTreat.ts";
+import { deadMask, flickerGain, flickerPhase } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
 import {
   BARE, bentPath, FLEX, GLASS, NEON_BEND, NEON_TUBE_D, neonCenterZ, neonCheck, neonLayout, type NeonLayout, neonLevels, neonRgb, neonSpan,
@@ -418,7 +418,7 @@ export function makeNeon(x: Ctx, it: NeonItem): Built {
       if (t < it.t0 || t >= (it.until ?? Infinity)) return 0;
       const levels = neonLevels(it, x.seed, t - it.t0, alive);
       return weigh(levels) * full.power *
-        (flicker ? 0.72 + 0.28 * Math.sin(31 * t + phase) * Math.sin(13 * t + phase) : 1);
+        (flicker ? flickerGain(t, phase) : 1);
     },
     colorAt: t => {
       const levels = neonLevels(it, x.seed, Math.max(0, t - it.t0), alive);

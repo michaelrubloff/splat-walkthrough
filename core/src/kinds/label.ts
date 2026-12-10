@@ -8,7 +8,7 @@ import type { Built, Ctx } from "../gfx.ts";
 import { accentBar, canvasTex, css, faceGroup, faceOfPlate, fit, font, groundShadow, plateBox, TPX } from "../gfxFace.ts";
 import { designOf } from "../gfxDesign.ts";
 import { grain, rng } from "../gfxLook.ts";
-import { flickerPhase } from "../gfxTreat.ts";
+import { flickerGain, flickerPhase } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
 import type { FitMaterialFactory } from "../fitLight.ts";
 import type { PieceLight } from "../fitShade.ts";
@@ -245,7 +245,7 @@ function makeCallout(x: Fitted, it: LabelItem): Built {
   const light: PieceLight = { name: it.name, at: calloutLightAt(it), color: x.c.accent.map(v => v / top) as unknown as RGB,
     radius: CALLOUT_LIGHT.radius,
     power: t => dead || t < it.t0 || t >= (it.until ?? Infinity) ? 0 : CALLOUT_LIGHT.power * ramp(t - it.t0, 0.05, 0.5) *
-      (flicker ? 0.72 + 0.28 * Math.sin(31 * t + phase) * Math.sin(13 * t + phase) : 1) };
+      (flicker ? flickerGain(t, phase) : 1) };
   return {
     objects: [holder], lights: [light],
     metrics: `label "${it.name}" callout ${it.w}x${it.h} m, capitals ${((cap / H) * flat.h).toFixed(3)} m (${(cap / H * flat.h / it.h).toFixed(3)} of the plate), dot ${dead ? "dead" : "lit"}`,
