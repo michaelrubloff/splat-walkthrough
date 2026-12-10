@@ -2,6 +2,7 @@
 to its page. These tests fail when the core grows back, a gate or rule leaves it, a heading other files name
 disappears, or a stage page drifts from the core's gate lines."""
 
+import itertools
 import re
 import subprocess
 import unittest
@@ -241,20 +242,30 @@ class SkillCoreTest(unittest.TestCase):
                 self.assertEqual(missing, [], f"'## {heading}' lost these")
 
     def test_diagnose_index_fits_its_pointer(self):
-        """SKILL.md and stages/5-fixes.md send fix sessions to diagnose.md's first 30 lines for its index; the index
-        and the "Before anything else" block must fit there, and every row of the table must be named in the index."""
+        """SKILL.md and stages/5-fixes.md send fix sessions to diagnose.md's first 30 lines for its index, then to the
+        rows that hold the reviewer's words. The index, the names of the table's columns and the "Before anything
+        else" block must fit in those lines. Each index entry must start a row of the table (or a procedure below it),
+        and each row must start with an index entry."""
         text = (ROOT / "diagnose.md").read_text(encoding="utf-8")
-        head = "\n".join(text.splitlines()[:30])
+        lines = text.splitlines()
+        head = "\n".join(lines[:30])
         self.assertIn("## Index", head)
         self.assertIn("Before anything else", head)
         self.assertIn("first 30 lines", norm(stage_section(skill_text(), 5)))
+        self.assertIn("first 30 lines", norm((ROOT / STAGE_PAGES[5]).read_text(encoding="utf-8")))
+        top = next(i for i, line in enumerate(lines) if line.startswith("| ") and "| First test |" in line)
+        columns = " | ".join(cell.strip() for cell in lines[top].strip("| ").split(" | ")).lower()
+        self.assertTrue(columns in norm(head).lower(), f"the first 30 lines must name the columns: {columns}")
+        rows = list(itertools.takewhile(lambda line: line.startswith("| "), lines[top + 2:]))
+        starts = [row[2:].split(" | ")[0].lstrip('"').lower() for row in rows]
+        below = [line.lstrip("# ").lower() for line in lines[top + 2 + len(rows):]]
         index = text[text.index("## Index"):text.index("Before anything else")]
-        phrases = [p.lower() for p in re.findall(r'"([^"|]+?)"(?=[,;|]| below| \|)', index)]
-        table = text[text.index("| The reviewer says"):]
-        rows = [line for line in table.splitlines()
-                if line.startswith("| ") and not line.startswith(("| The reviewer says", "|---"))]
-        missing = [row[:60] for row in rows if not any(p in row.lower()[:200] for p in phrases)]
-        self.assertEqual(missing, [], "diagnose.md rows that its index does not name")
+        entries = [p.lower() for p in re.findall(r'"([^"|]+?)"(?=[,;|]| below| \|)', index)]
+        self.assertTrue(rows and entries, "diagnose.md: no table rows or no index entries found")
+        no_row = [e for e in entries if not any(s.startswith(e) for s in starts + below)]
+        self.assertEqual(no_row, [], "diagnose.md index entries that start no row (nor a procedure below the table)")
+        unnamed = [row[:60] for row, s in zip(rows, starts) if not any(s.startswith(e) for e in entries)]
+        self.assertEqual(unnamed, [], "diagnose.md rows that start with no index entry")
 
     def test_state_template_is_kept_line_for_line(self):
         lines = [line.strip() for line in skill_text().splitlines()]

@@ -487,6 +487,7 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
     const cp = require("node:child_process");
     const record = args => fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
     cp.execFileSync = (python, args) => {
+      if (python === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return ""; // gfx-add's check
       const fixture = JSON.parse(fs.readFileSync("measure.json", "utf8"));
       record(args);
       if (args[1] === "scripts/export-gfx.mts" || args[1] === "tools/gfxcover.py") {
@@ -577,7 +578,7 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   assert.match(help, /use this height instead of measuring/);
   assert.match(help, /^--fields <kind> +list a kind's fields \(defaults where set\)$/m, "as guide-graphics.md says");
   assert.deepEqual(help.split(/\r?\n/).flatMap(line => line.match(/^--[\w-]+/) ?? []).sort(),
-    "--help --at --note --kind --design --post --mount --src --text --glyph --along-walk --target --target-note --to --to-note --ground --t0 --fields --set --dry-run --no-stills --stills-only".split(" ").sort());
+    "--help --at --note --kind --design --post --mount --src --text --glyph --along-walk --target --target-note --to --to-note --ground --t0 --fields --set --dry-run --no-stills --stills-only --python".split(" ").sort());
   const at = run("--at", "3,-1", "--kind", "title", "--text", "West", "--ground", "0", "--t0", "1", "--dry-run");
   assert.equal(at.status, 0, at.stderr);
   const projectModule = (file: string) => import(pathToFileURL(join(root, "src", file)).href);

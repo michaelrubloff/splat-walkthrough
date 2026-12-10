@@ -394,7 +394,7 @@ def main(argv=None):
 - Review renders: {review}, share copy via `tools/share.py`.
 - Before sending: `python -I <skill>/tools/vidqa.py <file> ...`
 
-## Lessons from this scan (at the retro, copy each into the skill's `lessons/` file for its topic and add its line to `lessons.md`)
+## Lessons from this scan (at the retro, copy each where the skill's `stages/6-retro.md` step 1 says: `lessons/my-lessons.md` on your own copy)
 """)
     # 8. the session notes: rewritten at every review gate, so the next stage can start in a fresh session
     write(os.path.join(dest, "STATE.md"), f"""# {name}: where this project stands
