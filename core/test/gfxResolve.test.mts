@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
-import type { ArrowItem, BoardItem, GfxConfig, GfxItem, LabelItem, PylonItem, RouteItem, SignItem, TickerItem, TitleItem } from "../src/gfxPlan.ts";
+import type { ArrowItem, BladeItem, BoardItem, GfxConfig, GfxItem, LabelItem, MarqueeItem, NeonItem, PylonItem, RouteItem, SignItem, TickerItem, TitleItem } from "../src/gfxPlan.ts";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 const coreSrcUrl = new URL("../src/", import.meta.url).href;
@@ -54,7 +54,7 @@ const {
   resolveGfx,
 } = await import("../src/gfxResolve.ts");
 const fxState = await import("../src/fxState.ts");
-const { boardFrame, readableFacing, screenAxes, tickerFrame, world } = await import("../src/gfxPlan.ts");
+const { boardFrame, faceOf, marqueeFrame, neonFrame, readableFacing, screenAxes, tickerFrame, world } = await import("../src/gfxPlan.ts");
 await import("../src/kinds/arrow.ts");
 hook.deregister();
 
@@ -463,4 +463,16 @@ test("every kind's readable face: a blank back reads one way; lit tubes and bulb
   const front = { pos: [0, 1.6, 0] as [number, number, number], quat: LOOK_POS_X };
   const away = { kind: "neon", name: "open", t0: 0, at: { u: 6, v: 0, y: 1.8 }, normal: { u: 1, v: 0 }, text: "OPEN" } as GfxItem;
   assert.equal(inFrame(away, front, walkAlongX(15, 30)), true);
+});
+
+test("faceOf names an unknown design of a wall piece instead of measuring it as another; a marquee's frame is a neon's", timeout, () => {
+  const onWall = { t0: 0, at: { u: 1, v: 2, y: 1.6 }, normal: { u: 0, v: 1 } };
+  const neon: NeonItem = { kind: "neon", name: "open", text: "OPEN", ...onWall };
+  const marquee: MarqueeItem = { kind: "marquee", name: "cinema", text: "CINEMA", ...onWall };
+  const blade: BladeItem = { kind: "blade", name: "inn", text: "INN", ...onWall };
+  for (const it of [neon, marquee, blade]) {
+    assert.doesNotThrow(() => faceOf(it), `${it.kind}: its first design when none is named`);
+    assert.throws(() => faceOf({ ...it, design: "neonish" }), new RegExp(`^Error: graphic "${it.name}": no design "neonish" for ${it.kind}; try: `));
+  }
+  assert.deepEqual(marqueeFrame(marquee), neonFrame(marquee));
 });

@@ -29,10 +29,10 @@
 import { FONT } from "./dotFont.ts";
 import { roomToWorld } from "./room.ts";
 import { boardCap, boardFront, boardGrid, boardScale, boardSettle, boardSpan } from "./kinds/boardPlan.ts";
-import { bladeDefaults, bladeLettering, BLADE_SETTLE, type BladeDesign } from "./kinds/bladePlan.ts";
+import { bladeDefaults, bladeLettering, BLADE_DESIGN_IDS, BLADE_SETTLE } from "./kinds/bladePlan.ts";
 import { PYLON_CAP_DEFAULT as PYLON_CAP, PYLON_H_DEFAULT, PYLON_SETTLE, pylonLayout } from "./kinds/pylonPlan.ts";
-import { MARQUEE_CAP_DEFAULT, marqueeFront, marqueeLayout, marqueeSettled, type MarqueeDesign } from "./kinds/marqueePlan.ts";
-import { neonChaseCycle, neonFront, neonLayout, NEON_CAP_DEFAULT, NEON_SETTLE, NEON_STRIKE, type NeonDesign } from "./kinds/neonPlan.ts";
+import { MARQUEE_CAP_DEFAULT, MARQUEE_DESIGN_IDS, marqueeFront, marqueeLayout, marqueeSettled } from "./kinds/marqueePlan.ts";
+import { neonChaseCycle, neonFront, neonLayout, NEON_CAP_DEFAULT, NEON_DESIGN_IDS, NEON_SETTLE, NEON_STRIKE } from "./kinds/neonPlan.ts";
 import { screenSpan, SCREEN_LIGHT_OUT, SCREEN_POWER_ON } from "./kinds/screenPlan.ts";
 import { PAINT_CAP_DEFAULT, paintLineWidth, paintSize } from "./kinds/paintPlan.ts";
 import type { PlaceSheet } from "./place.ts";
@@ -345,7 +345,7 @@ export const pylonLightAt = (it: PylonItem): V3 => {
   return [o[0] + PYLON_LIGHT_OUT * n[0], o[1] + (zone.bottom + zone.top) / 2, o[2] + PYLON_LIGHT_OUT * n[2]];
 };
 /** A marquee piece's frame in the world: its back center, the way it faces (horizontal) and the viewer's right as they face it. */
-export const marqueeFrame = (it: MarqueeItem) => neonFrame(it as unknown as NeonItem);
+export const marqueeFrame = (it: MarqueeItem) => neonFrame(it);
 /** How far in front of a marquee piece's back its light sits (m). */
 export const MARQUEE_LIGHT_OUT = 0.45;
 /** Where a marquee's light sits: in front of its middle, off the wall. */
@@ -610,6 +610,12 @@ export function paintLayout(it: PaintItem) {
     [it.at.u + u * x - hand * v * y, it.at.v + v * x + hand * u * y];
   return { room, ...paintSize(it) };
 }
+/** The item's design among its kind's (the first when it names none), checked before it is used as one of them. */
+function designAmong<T extends string>(it: { kind: string; name: string; design?: string }, ids: readonly T[]): T {
+  const design = it.design ?? ids[0];
+  if (!(ids as readonly string[]).includes(design)) throw new Error(`graphic "${it.name}": no design "${design}" for ${it.kind}; try: ${ids.join(", ")}`);
+  return design as T;
+}
 /**
  * The item's face as the walker sees it: its four corners and center in the world (finished pose), the height in
  * meters of its main text's capitals (an estimate from the layout; the render logs the measured share as
@@ -655,7 +661,7 @@ export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center
   if (it.kind === "neon") {
     const { w, h } = neonLayout(it);
     const { o, n, right } = neonFrame(it);
-    const front = neonFront((it.design ?? "glassTube") as NeonDesign).face; // the design's front-most tube
+    const front = neonFront(designAmong(it, NEON_DESIGN_IDS)).face; // the design's front-most tube
     const c: V3 = [o[0] + front * n[0], o[1], o[2] + front * n[2]];
     const p = (x: number, y: number): V3 => [c[0] + right[0] * x, c[1] + y, c[2] + right[2] * x];
     return { corners: [p(-w / 2, h / 2), p(w / 2, h / 2), p(-w / 2, -h / 2), p(w / 2, -h / 2)], center: c,
@@ -667,7 +673,7 @@ export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center
     const { o, n } = bladeFrame(it);
     const p = (z: number, y: number): V3 => [o[0] + n[0] * z, o[1] + y, o[2] + n[2] * z];
     return { corners: [p(out, h / 2), p(out - w, h / 2), p(out, -h / 2), p(out - w, -h / 2)], center: bladeCenter(it),
-      capM: bladeLettering(it, (it.design ?? "enamelShop") as BladeDesign).cap };
+      capM: bladeLettering(it, designAmong(it, BLADE_DESIGN_IDS)).cap };
   }
   if (it.kind === "pylon") {
     // an upright piece: its width and its height, from the ground up, standing square to the viewer
@@ -680,7 +686,7 @@ export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center
   if (it.kind === "marquee") {
     const { w, h } = marqueeLayout(it);
     const { o, n, right } = marqueeFrame(it);
-    const front = marqueeFront((it.design ?? "theater") as MarqueeDesign).face; // the lettering's face
+    const front = marqueeFront(designAmong(it, MARQUEE_DESIGN_IDS)).face; // the lettering's face
     const c: V3 = [o[0] + front * n[0], o[1], o[2] + front * n[2]];
     const p = (x: number, y: number): V3 => [c[0] + right[0] * x, c[1] + y, c[2] + right[2] * x];
     return { corners: [p(-w / 2, h / 2), p(w / 2, h / 2), p(-w / 2, -h / 2), p(w / 2, -h / 2)], center: c, capM: it.cap ?? MARQUEE_CAP_DEFAULT };
