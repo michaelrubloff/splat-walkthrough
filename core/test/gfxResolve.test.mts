@@ -54,6 +54,7 @@ const {
   resolveGfx,
 } = await import("../src/gfxResolve.ts");
 const fxState = await import("../src/fxState.ts");
+const { readableFacing, world } = await import("../src/gfxPlan.ts");
 await import("../src/kinds/arrow.ts");
 hook.deregister();
 
@@ -410,4 +411,19 @@ test("a pylon registers its rise moment at t0, so a companion dissolve at \"rise
   assert.throws(() => companionCues(baseCfg([{ ...pylon, fx: [{ kind: "ripple", at: "land" }] }])), {
     message: 'graphic "totem" fx[0]: pylon has no "land" moment',
   });
+});
+
+test("a face that reads one way is in frame only from its front; one read from either side from both", timeout, () => {
+  // a camera at the origin looking down +x, a pose for each side of the pieces 4 m along
+  const front = { pos: [0, 1.6, 0] as [number, number, number], quat: LOOK_POS_X };
+  const cam = walkAlongX(15, 30);
+  // facing the camera (toward u = -1), and the same plate turned away from it (toward u = 9): its back
+  assert.equal(inFrame(makeLabel("toward", 4, 0, { faceToward: { u: -1, v: 0 } }), front, cam), true);
+  assert.equal(inFrame(makeLabel("away", 4, 0, { faceToward: { u: 9, v: 0 } }), front, cam), false);
+  assert.equal(inFrame(makeSign("away", 4, 0, { faceToward: { u: 9, v: 0 } }), front, cam), false);
+  assert.deepEqual(readableFacing(makeLabel("toward", 4, 0, { faceToward: { u: -1, v: 0 } })), world(-1, 0, 0).map((v, i) => v - world(0, 0, 0)[i]));
+  // read from either side, from above or from anywhere: no facing
+  for (const kind of ["arrow", "route", "paint", "blade", "pylon"]) {
+    assert.equal(readableFacing({ kind } as unknown as GfxItem), undefined, kind);
+  }
 });

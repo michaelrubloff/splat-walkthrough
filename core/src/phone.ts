@@ -41,6 +41,8 @@ export type EngineDebug = {
    * wide (0.3), so every frame of a walk sees it whole.
    */
   screenTest?: { name: string; tOn: number; w?: number; at?: P3; normal?: UV; dist?: number };
+  /** The graphics without the light they throw on the scan (their piece lights), to compare a frame with it. */
+  noSpill?: boolean;
   backend?: "webgl2";
   maxSh?: number; clear?: number; noDof?: boolean; minAlpha?: number;
   noGlow?: boolean; noFx?: boolean; sortBits?: 24 | 32;
@@ -132,6 +134,7 @@ export type Engine = {
   paintSeat?: PaintSeat;
   disposeGfxPieces?: () => void;
   debugPieceLight?: EngineDebug["pieceLight"];
+  debugNoSpill?: boolean;
   debugWhitePlate?: EngineDebug["whitePlate"];
   debugScreenTest?: EngineDebug["screenTest"];
   /** Where the page serves a file of public/ (EngineOptions.fileUrl): a screen's frames, a place's capture. */
@@ -363,7 +366,7 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
       renderer, gpu, scene, refCam, rtRef, rtA, cam, clear: debug?.clear ?? bgClear, noDof: debug?.noDof ?? false,
       layers, film, splats, passA, passB, dof, skyDay, bgSky, skyQuad, portals, effects, effectsGlow, glow, fit, release,
       debugPieceLight: debug?.pieceLight, debugWhitePlate: debug?.whitePlate, debugScreenTest: debug?.screenTest,
-      fileUrl: o.fileUrl,
+      debugNoSpill: debug?.noSpill, fileUrl: o.fileUrl,
     };
   } catch (error) {
     release();
@@ -424,7 +427,7 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
         if (!target) throw new Error(`no capture for morph target place ${pass.blendPlace}`);
         objects = layer.concat(target).filter(o => o.visible).map(o => seated(o, fx.morphObject(effect, o)));
       } else {
-        const lights = fit && e.pieceLights;
+        const lights = fit && !e.debugNoSpill && e.pieceLights;
         objects = layer.filter(o => o.visible).map(o => {
           const source = seated(o, portals && fs ? portals.fx.objectFor(o) : o.object);
           return lights && o.kind === "capture" ? spillOnCapture(source, lights) : source;

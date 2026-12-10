@@ -9,19 +9,25 @@ import {
 } from "./fx.tsl.ts";
 import type { PlaceObject } from "./phone.ts";
 import type { PieceLightState } from "./fitShade.ts";
+import { SPILL_MAX, SPILL_SOFT, SPILL_WRAP } from "./lightBudget.ts";
 import { patternSplat, volumetricEye } from "./morphlab/patterns.tsl.ts";
 import { createMorphUniforms, morphMask, morphStyleColor } from "./morphlab/masks.tsl.ts";
 import { createPatternUniforms, setMorphUniforms, setPatternUniforms, type PatternUniforms } from "./morphlab/uniforms.ts";
 import { fxWindow, type FxDef, type FxItem } from "./track.ts";
 
-const { If, float, mat4, uint, uniform, vec3, vec4 } = TSL;
+const { If, float, mat4, mix, step, uint, uniform, vec3, vec4 } = TSL;
 const v3 = (v: readonly number[]) => vec3(v[0], v[1], v[2]);
 
-/** The selected source already contains the ordered capture effects, including night. */
+/**
+ * The selected source already contains the ordered capture effects, including night. Each piece light multiplies a
+ * splat's color, in linear light, by 1 + its tint times its irradiance there over the place's light ([spill];
+ * src/lightBudget.ts spillIrradiance is this shader's twin and says why).
+ */
 export function spillOnCapture(source: AnySplatObject, state: PieceLightState): AnySplatObject {
   const cached = state.objects.get(source);
   if (cached) return cached;
   const generator = source.generator;
+  const soft2 = SPILL_SOFT * SPILL_SOFT;
   const object = { ...source, generator: {
     bind: generator.bind,
     generateCovSplat(index: TslNode, ctx = SplatGenerator.context) {
@@ -30,20 +36,49 @@ export function spillOnCapture(source: AnySplatObject, state: PieceLightState): 
       const out = (splat ? GpuSplats.toCov(splat) : generator.generateCovSplat!(index, ctx)).toVar();
       const center = out.get("center");
       const position = ctx.objectToWorld.mul(vec4(center, 1)).xyz.toVar();
-      const samples = state.slots.map(({ sphere, radiance }) => {
-        const delta = sphere.xyz.sub(position).toVar();
-        const d = delta.length().toVar();
-        return { delta, d, radius: sphere.w, radiance };
+      const samples = state.slots.map(({ sphere, radiance, span }) => {
+        const length = span.length().toVar();
+        const k = position.sub(sphere.xyz).dot(span).div(length.mul(length).max(1e-12)).clamp(-1, 1);
+        const nearest = sphere.xyz.add(span.mul(k)).toVar();
+        const d = nearest.sub(position).length().toVar();
+        return { at: sphere.xyz, radius: sphere.w, radiance, span, length, nearest, d };
       });
       If(samples.map(s => s.d.lessThan(s.radius)).reduce((a, b) => a.or(b)), () => {
         const axis = GpuSplats.normalOf(splat ?? GpuSplats.fromCov(out));
         const facing = axis.dot(ctx.viewOrigin.sub(center)).lessThan(0).select(axis.negate(), axis);
         const normal = ctx.objectToWorld.mul(vec4(facing, 0)).xyz.normalize().toVar();
-        for (const { delta, d, radius, radiance } of samples) {
-          const cosine = delta.dot(normal).div(d.max(1e-6)).max(0);
-          const falloff = d.div(radius.max(1e-6)).oneMinus().max(0);
-          out.get("rgb").addAssign(radiance.mul(cosine).mul(falloff.mul(falloff)));
+        const gain = vec3(0).toVar();
+        for (const { at, radius, radiance, span, length, nearest, d } of samples) {
+          const toward = nearest.sub(position).div(d.max(1e-6));
+          // a point: the softened inverse square
+          const v = at.sub(position);
+          const r2 = v.dot(v).add(soft2), r3 = r2.mul(r2.sqrt());
+          // a line: the closed form of a uniform line light, across it and along it
+          const u = span.div(length.max(1e-6));
+          const a = at.sub(span), b = at.add(span);
+          const sa = a.sub(position).dot(u), sb = b.sub(position).dot(u);
+          const h = a.sub(position).sub(u.mul(sa)).toVar();
+          const hs2 = h.dot(h).add(soft2);
+          const ra = hs2.add(sa.mul(sa)).sqrt(), rb = hs2.add(sb.mul(sb)).sqrt();
+          const across = sb.div(rb).sub(sa.div(ra)).div(hs2), along = float(1).div(ra).sub(float(1).div(rb));
+          const perMeter = float(1).div(length.mul(2).max(1e-6));
+          const isLine = length.greaterThanEqual(1e-3);
+          const irradiance = (m: TslNode) => isLine.select(
+            m.dot(h).mul(across).add(m.dot(u).mul(along)).mul(perMeter), m.dot(v).div(r3));
+          const e = irradiance(normal).mul(1 - SPILL_WRAP).add(irradiance(toward).mul(SPILL_WRAP)).max(0);
+          const q = d.div(radius.max(1e-6)), q2 = q.mul(q);
+          const fade = float(1).sub(q2.mul(q2)).max(0);
+          gain.addAssign(radiance.mul(e.mul(fade.mul(fade))));
         }
+        // Only where a light reaches (a dark light leaves the stored color exactly as it was, below zero too).
+        If(gain.x.max(gain.y).max(gain.z).greaterThan(0), () => {
+          const stored = out.get("rgb").toVar();
+          const rgb = stored.max(0);
+          const linear = mix(rgb.div(12.92), rgb.add(0.055).div(1.055).pow(2.4), step(0.04045, rgb));
+          const lit = linear.mul(gain.min(SPILL_MAX).add(1));
+          const encoded = mix(lit.mul(12.92), lit.max(1e-9).pow(1 / 2.4).mul(1.055).sub(0.055), step(0.0031308, lit));
+          out.get("rgb").assign(mix(encoded, stored, step(stored, vec3(0))));
+        });
       });
       return out;
     },

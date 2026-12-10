@@ -959,11 +959,13 @@ test("ten piece lights merge the two closest pairs into eight, keeping the order
   assert.deepEqual(result.merged, [["b", "c"], ["f", "g"]]);
   assert.equal(lightsLine(result), "lights: 8 (merged: b+c, f+g)");
   const bc = result.lights[1];
+  // a line light from the one to the other, each of the two at an end; their radius (measured from the line)
   assert.deepEqual(bc.at, [20.25, 1, 0]);
-  assert.equal(bc.radius, 1.25);
+  assert.deepEqual(bc.span, [0.25, 0, 0]);
+  assert.equal(bc.radius, 1);
   assert.equal(bc.power(0), 4);
   assert.deepEqual(bc.colorAt!(0), [0.25, 0, 0.75]); // weighted by power
-  assert.ok(Math.abs(result.lights[4].radius - 1.4) < 1e-12);
+  assert.ok(Math.abs(result.lights[4].span![0] - 0.4) < 1e-12);
   for (const [out, input] of [[0, 0], [2, 3], [3, 4], [5, 7], [6, 8], [7, 9]]) assert.equal(result.lights[out], ten[input]);
   // Deterministic, and the same pair wins in any input order.
   assert.deepEqual(budgetLights(ten).lights.map(l => l.name), result.lights.map(l => l.name));
@@ -990,7 +992,8 @@ test("a merged light follows its moving parts and the power of each at the frame
   const [merged] = budgetLights([moving, still], 1).lights;
   moving.at[1] = 3; // a builder's step moves its light
   assert.deepEqual(merged.at, [0.5, 2, 0]);
-  assert.ok(Math.abs(merged.radius - (1 + Math.hypot(1, 2) / 2)) < 1e-12);
+  assert.deepEqual(merged.span, [0.5, -1, 0]); // still a line from the one to the other
+  assert.equal(merged.radius, 1);
   assert.equal(merged.power(2), 4);
   assert.deepEqual(merged.colorAt!(2), [1, 0.5, 0.5]);
   assert.deepEqual(merged.colorAt!(0), [0, 0, 1]);
@@ -998,15 +1001,20 @@ test("a merged light follows its moving parts and the power of each at the frame
 
 test("setPieceLights uses a light's colorAt for the frame's time", limit, async () => {
   const { setPieceLights } = await import("../src/fitShade.ts");
+  const { spillTint } = await import("../src/lightBudget.ts");
   const e = {} as Engine;
   const screen = { name: "screen", at: [0, 0, 0] as V3, color: [1, 1, 1], radius: 2, power: () => 2,
-    colorAt: (t: number) => [t, 0.5, 1 - t] };
-  for (const [t, expected] of [[0.25, [0.5, 1, 1.5]], [0.75, [1.5, 1, 0.5]]] as const) {
+    colorAt: (t: number) => [t, 0.5, 1 - t], span: [0.4, 0, 0] as V3 };
+  const close = (a: number[], b: number[]) => a.every((v, i) => Math.abs(v - b[i]) < 1e-6);
+  for (const t of [0.25, 0.75]) {
     setPieceLights(e, [screen], t);
-    assert.deepEqual(e.pieceLights!.slots[0].radiance.value.toArray(), expected);
+    // the color in linear light at a luminance of 1 (spillTint), times the power
+    assert.ok(close(e.pieceLights!.slots[0].radiance.value.toArray(), spillTint([t, 0.5, 1 - t]).map(v => 2 * v)));
+    assert.deepEqual(e.pieceLights!.slots[0].span.value.toArray(), [0.4, 0, 0]);
   }
-  setPieceLights(e, [{ ...screen, colorAt: undefined }], 0.25);
-  assert.deepEqual(e.pieceLights!.slots[0].radiance.value.toArray(), [2, 2, 2]);
+  setPieceLights(e, [{ ...screen, colorAt: undefined, span: undefined }], 0.25);
+  assert.ok(close(e.pieceLights!.slots[0].radiance.value.toArray(), [2, 2, 2]));
+  assert.deepEqual(e.pieceLights!.slots[0].span.value.toArray(), [0, 0, 0]);
 });
 
 test("export-gfx finds the lights of lit designs where they will stand", limit, async () => {

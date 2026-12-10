@@ -71,7 +71,7 @@ For each piece:
 ## Rules for this path
 
 - Words and numbers come from the user or a measurement (`[gfx-facts]`).
-- Capitals must be at least 18 px while read.
+- Capitals must be at least 18 px while read, from the piece's front.
 - Covered while read is a fault; covered in passing is the point (`[gfx-depth]`).
 - No brighter than real surfaces beside it (`[gfx-look]`). The graphics-on/off light check runs once per project,
   except self-lit designs (`lightTube` arrow, `lightStrip` paint, `lightbox` sign), which keep it per piece.

@@ -13,7 +13,7 @@ import {
   type AddRequest, type Note, type PaintGrid, type Piece,
 } from "../src/gfxAdd.ts";
 import { designOf } from "../src/gfxDesign.ts";
-import { buildTiles, coverage, formatReport, nearCameraWarning, summarizeChecks, wallLine, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
+import { buildTiles, coverage, formatReport, nearCameraWarning, summarizeChecks, doneTileFrame, wallLine, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
 import type { GfxConfig, GfxItem, P3, PaintItem, RouteItem, WallFit } from "../src/gfxPlan.ts";
 import { entrySource, RECIPES, SHARED_FIELDS, type Recipe, type RecipeInput, type UV } from "../src/kinds/recipes.ts";
 import { readPlace } from "../src/place.ts";
@@ -314,7 +314,9 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, check
     const done = measured?.done ?? (it.kind === "arrow" ? Math.ceil(endTime * cam.fps - 1e-9) : Math.round(endTime * cam.fps));
     const sample = cover?.items.find(p => p.name === it.name && p.kind === it.kind);
     const coverFrame = cover && sample && measured ? coverage(sample, cover.fps, cover.step, measured).frame : undefined;
-    const piece: TilePiece = { name: it.name, done: inFilm(done), draws: inFilm(Math.round((it.t0 + drawTime / 2) * cam.fps)),
+    // The done tile shows the piece once it is finished and in frame (from its front), when it ever is.
+    const shown = measured && Array.isArray(measured.inFrame) ? doneTileFrame(measured.inFrame, done, measured.f1) : done;
+    const piece: TilePiece = { name: it.name, done: inFilm(shown), draws: inFilm(Math.round((it.t0 + drawTime / 2) * cam.fps)),
       cover: coverFrame === undefined ? undefined : inFilm(coverFrame), selfLit: recipeFor(it.kind).selfLit(it.design) };
     if (it.kind === "paint" || it.kind === "route") {
       const end = measured?.f1 ?? Math.min(cam.frames, Math.round((it.until ?? Infinity) * cam.fps));

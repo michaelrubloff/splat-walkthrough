@@ -13,6 +13,7 @@ import { screenCheck } from "./kinds/screenPlan.ts";
 import {
   faceOf,
   paintGroundAt,
+  readableFacing,
   routeDefaults,
   routeGround,
   routeUV,
@@ -142,6 +143,9 @@ export const inFrame = (it: GfxItem, pose: CamPose, cam: CamSpec): boolean => {
   // A wake tests the hover point before the arrow starts its entrance.
   if (it.kind === "arrow") return inside(projectPoint(world(it.at.u, it.at.v, it.at.y), pose, cam));
   const face = faceOf(it);
+  // A face that reads one way is in view only from its front: from behind, the walker sees its back.
+  const front = readableFacing(it);
+  if (front && front.reduce((sum, v, i) => sum + v * (pose.pos[i] - face.center[i]), 0) <= 0) return false;
   if (it.kind === "ticker") {
     const left = mid(face.corners[0], face.corners[2]);
     const right = mid(face.corners[1], face.corners[3]);

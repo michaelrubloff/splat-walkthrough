@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type { Engine } from "../src/phone.ts";
-import type { ArrowItem, BladeItem, BoardItem, GfxConfig, GfxItem, MarqueeItem, NeonItem, LabelItem, PaintItem, PylonItem, RouteItem, SignItem, TickerItem } from "../src/gfxPlan.ts";
+import type { ArrowItem, BladeItem, BoardItem, GfxConfig, GfxItem, MarqueeItem, NeonItem, LabelItem, PaintItem, PylonItem, RouteItem, SignItem, TickerItem, V3 } from "../src/gfxPlan.ts";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 const coreSrcUrl = new URL("../src/", import.meta.url).href;
@@ -44,7 +44,7 @@ const hook = registerHooks({
 const THREE = await import("three/webgpu");
 const { GpuSplats, SplatCollection, SplatRenderer, TSL } = await import("@sparkjsdev/radix");
 const { shaderBuilder, shaderHarness } = await import("./shaderBuilder.mts");
-const { fitSurfaces } = await import("../src/fitLight.ts");
+const { FACE_GLOW, UNCALIBRATED_BACKLIGHT, backlight, fitSurfaces } = await import("../src/fitLight.ts");
 const { createFx } = await import("../src/fxlib.ts");
 await import("../src/phone.ts"); // Register the phone's projection.
 const { buildGfx, createBasicMaterial, createCutoutMaterial, createRouteMaterial, createTexMaterial, rawColor } =
@@ -1478,7 +1478,7 @@ test("a sign with no design, or classic, builds as it did on slim-guide", { time
   });
 });
 
-const { lightSpots, signLightAt } = await import("../src/gfxPlan.ts");
+const { lightSpots, signFacing, signLightAt } = await import("../src/gfxPlan.ts");
 const { itemNeedsFit } = await import("../src/gfxDesign.ts");
 const { makeSign } = await import("../src/kinds/sign.ts");
 const { kelvinColor } = await import("../src/gfxLook.ts");
@@ -1758,7 +1758,7 @@ test("a label with no design, or classic, builds as it did before it moved", { t
 });
 
 const { calloutLightAt } = await import("../src/gfxPlan.ts");
-const { makeLabel } = await import("../src/kinds/label.ts");
+const { CALLOUT_LIGHT, makeLabel } = await import("../src/kinds/label.ts");
 const labelDesigns = ["classic", "callout", "placard"] as const;
 const basePlacard: LabelItem = { ...basePost, name: "stand", at: { u: 1, v: 0, y: 1.2 }, sub: "Cast iron, 1904" };
 const fittedLabel = (design: string, more: Partial<LabelItem> = {}): LabelItem =>
@@ -1805,7 +1805,7 @@ test("the callout's planned light spot is where its builder puts the light", { t
       const [spot] = lightSpots(item, "callout");
       assert.equal(spot.name, item.name);
       assert.ok(Math.hypot(slot.x - spot.at[0], slot.y - spot.at[1], slot.z - spot.at[2]) < 0.001, `${slot.toArray()} vs ${spot.at}`);
-      assert.equal(slot.w, 0.6, "radius 0.6 m");
+      assert.equal(slot.w, CALLOUT_LIGHT.radius, "its reach");
       // 0.1 m from the dot toward the walker, level with it
       const toward = new THREE.Vector3(...world(item.faceToward.u, item.faceToward.v, item.anchor!.y)).sub(labelAnchor(item)).normalize();
       assert.ok(labelAnchor(item).addScaledVector(toward, 0.1).distanceTo(new THREE.Vector3(...spot.at)) < 1e-9);
@@ -1989,14 +1989,9 @@ test("the placard stands on its post, with the plate slanted back toward the wal
   });
 });
 
-test("a lightbox face glows: bright against the classic plate, with a haze on the see-through layer and light on the floor", { timeout: 30_000 }, async t => {
-  const { lightboxGlow, lightboxLight } = await import("../src/kinds/sign.ts");
-  const { pieceLightWeightCpu } = await import("../src/fitShade.ts");
-  const luma = (c: readonly number[]) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-  const plate = [0x20, 0x24, 0x2a].map(v => v / 255); // signCfg's plate, which a classic sign shows
-  for (const kelvin of [2200, 3500, 5600, 9000]) {
-    assert.ok(luma(lightboxGlow(kelvinColor(kelvin))) >= 3 * luma(plate), `${kelvin} K`);
-  }
+test("a lightbox lights the scan as a face of its size at 1.3 times the local white: a pool near it, nothing past its reach", { timeout: 30_000 }, async t => {
+  const { lightboxLight, LIGHTBOX_FACE_GLOW } = await import("../src/kinds/sign.ts");
+  const { lightPower, spillIrradiance } = await import("../src/lightBudget.ts");
   await withSignDoc(async () => {
     const { e, gfx } = await buildSigns([fittedSign("lightbox"), fittedSign("enamel", { name: "plate" }), fittedSign("classic", { name: "old" })], t);
     const hazy = gfx.objects.map(root => {
@@ -2007,14 +2002,47 @@ test("a lightbox face glows: bright against the classic plate, with a haze on th
     assert.deepEqual(hazy, [1, 0, 0]);
     gfx.update(baseSign.t0 + 3);
     const slot = e.pieceLights!.slots[0];
-    // The CPU twin of the piece light's weight: a floor point 2.5 m under the light, facing up.
-    const light = slot.sphere.value;
-    const weight = pieceLightWeightCpu([0, 2.5, 0], [0, 1, 0], light.w);
-    const lit = Math.max(...slot.radiance.value.toArray()) * weight;
-    assert.ok(lit >= 0.3, `${lit} on the floor 2.5 m below`);
     const { radius, power } = lightboxLight(baseSign, 1);
-    assert.ok(Math.abs(light.w - radius) < 1e-9 && power * weight > 0.3);
+    // its face inside the 4 cm frame, 1.3 times the local white: the power, and a reach where it falls to 2 %
+    assert.ok(Math.abs(power - lightPower((baseSign.w - 0.08) * (baseSign.h - 0.08), LIGHTBOX_FACE_GLOW)) < 1e-12);
+    assert.equal(LIGHTBOX_FACE_GLOW, 1.3);
+    // (its tubes are 92 to 100 % alive, so it reaches a little less than a box at full)
+    assert.ok(slot.sphere.value.w <= radius && slot.sphere.value.w > 0.9 * radius, `${slot.sphere.value.w} vs ${radius}`);
+    // a line light along the face, as wide as it
+    const span = slot.span.value;
+    assert.ok(Math.abs(span.length() - (baseSign.w / 2 - 0.04)) < 1e-9 && Math.abs(span.y) < 1e-12);
+    const light = { at: slot.sphere.value.toArray().slice(0, 3) as V3, span: span.toArray() as V3, radius };
+    const lit = slot.radiance.value.length() / Math.hypot(1, 1, 1); // about its power (a near-white tint)
+    assert.ok(lit > 0.8 * power && lit < 1.2 * power, `${lit} vs ${power}`);
+    // a surface half a meter in front of it, facing it, gains well over 15 %; one past its reach nothing
+    const out = signFacing(baseSign);
+    const at = (k: number): V3 => light.at.map((v, i) => v + out[i] * k) as V3;
+    const back: V3 = out.map(v => -v) as V3;
+    assert.ok(power * spillIrradiance(light, at(0.5), back) > 0.3, "half a meter in front");
+    assert.equal(spillIrradiance(light, at(radius + 0.01), back), 0);
+    // falling as a light does: under a fifth of the near value at 2 m
+    assert.ok(spillIrradiance(light, at(2), back) < 0.2 * spillIrradiance(light, at(0.5), back));
   });
+});
+
+test("a lit face is drawn 1.3 times the local white with what it reflects, and gets no backlight where it already reflects that much", { timeout: 10_000 }, () => {
+  const sh = (level: number) => { const c = new Float32Array(27); c.fill(0); for (let k = 0; k < 3; k++) c[k] = level / 0.282095; return c; };
+  const decode = (c: number) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  const probe = {} as InstanceType<typeof THREE.CubeTexture>;
+  // a uniform light of 0.9 brought by a gain of 1 to a white drawn at 0.8 (stored values)
+  for (const [level, white, gain] of [[0.9, 0.8, 1], [0.5, 0.6, 1.1], [0.2, 0.95, 4]] as const) {
+    const light = { probe, sh: sh(level), gain: [gain, gain, gain] as V3, white: [white, white, white] as V3 };
+    const albedo = 0.96;
+    const reflected = albedo * level * gain;
+    const back = backlight(light, [0, 0, 1], albedo);
+    const face = decode(reflected + back);
+    assert.ok(Math.abs(face - FACE_GLOW * decode(white)) < 1e-6, `${level} ${white}: ${face} vs ${FACE_GLOW * decode(white)}`);
+  }
+  // a place so bright the face already reflects 1.3 times the white: no backlight
+  assert.equal(backlight({ probe, sh: sh(1.4), gain: [1, 1, 1], white: [0.8, 0.8, 0.8] }, [0, 0, 1], 0.96), 0);
+  // without a calibration
+  assert.equal(backlight(probe, [0, 0, 1], 0.96), UNCALIBRATED_BACKLIGHT);
+  assert.equal(FACE_GLOW, 1.3);
 });
 
 // ---------------------------------------------------------------------------------------------------- neon designs
@@ -2688,7 +2716,7 @@ test("marquee letters, boxes and standoffs are closed surfaces facing outward: e
 const { bladeCenter, bladeLightAt } = await import("../src/gfxPlan.ts");
 const { signCapHeight } = await import("../src/kinds/signSize.ts");
 const { bladeAngle, bladeDefaults, bladeLettering, bladeLit, bladePanel, bladeSize, bladeSway, BLADE_SETTLE } = await import("../src/kinds/bladePlan.ts");
-const { makeBlade } = await import("../src/kinds/blade.ts");
+const { bladeLight, makeBlade } = await import("../src/kinds/blade.ts");
 const bladeDesigns = ["enamelShop", "lightbox", "wroughtIron", "edgeLit"] as const;
 const baseBlade: BladeItem = { kind: "blade", name: "shop", t0: 1, seed: 5, at: { u: 1, v: 2, y: 2.4 }, normal: { u: 0, v: 1 },
   text: "Chemist", sub: "Since 1904" };
@@ -2855,7 +2883,9 @@ test("a lit blade is dark through the swing, strikes on after 0.9 s and is stead
       assert.ok(new Set(readings.map(v => v.toFixed(3))).size >= 3, `${design}: stutters`);
       gfx.update(baseBlade.t0 + 1.5);
       const steady = light();
-      assert.ok(steady > 0.5, `${design}: ${steady}`);
+      // its face (or etched glass) as a light ([spill]); a tint of luminance 1 is at least 1 long
+      const full = bladeLight(bladeDefaults(baseBlade), design, 1).power;
+      assert.ok(steady > 0.8 * full && steady < 4 * full, `${design}: ${steady} vs ${full}`);
       gfx.update(baseBlade.t0 + 4);
       assert.equal(light(), steady);
       assert.equal(gfx.objects[0].userData.lit.value, bladeLit(5, 3));

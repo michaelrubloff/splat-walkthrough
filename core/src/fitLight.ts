@@ -49,9 +49,10 @@ export async function bakeProbe(e: Engine, at: V3, place: number, size = PROBE_S
 
 /**
  * A probe, its cosine-weighted irradiance as L2 spherical harmonics, and the place's gain for each channel; `drawn` is
- * the white as the renderer draws it (drawnWhite), the gain's target, when the white's probe saw enough of it.
+ * the white as the renderer draws it (drawnWhite), the gain's target, when the white's probe saw enough of it; `white`
+ * the local white the gain brings a 0.85 white to (drawn, else the sheet's color or level), in stored values.
  */
-export type FitLight = { probe: THREE.CubeTexture; sh: Float32Array; gain: V3; drawn?: V3 };
+export type FitLight = { probe: THREE.CubeTexture; sh: Float32Array; gain: V3; drawn?: V3; white?: V3 };
 /** src/place.json measured.white: the scan's whites (tools/placesheet.py). */
 export type WhitePatch = { level: number; at: V3; normal: V3; rgb?: V3 };
 /** src/place.json measured.whites: local whites spread over the scan (tools/placesheet.py). */
@@ -200,6 +201,26 @@ export function whiteGain(sh: Float32Array, white: Omit<WhitePatch, "at"> & { at
   return [0, 1, 2].map(c => rgb[c] / (WHITE_ALBEDO * irradiance[c])) as V3;
 }
 
+/** The most a face lit from within is drawn: this many times the local white, in linear light ([face-glow]). */
+export const FACE_GLOW = 1.3;
+/** A lit face's backlight (stored values) where the scan's white is unknown (a light without calibration). */
+export const UNCALIBRATED_BACKLIGHT = 0.5;
+
+/**
+ * The light a face lit from within adds (stored values, luminance; FitMaterialOptions.emission takes it) so that the
+ * part of it printed `albedo` (a diffuser's milky white), facing `normal`, is drawn at `glow` times the local white in
+ * linear light, counting what it reflects of the place's light (the calibrated diffuse: albedo times the probe's
+ * irradiance times the gain). A place bright enough that the face already reflects that much gets no backlight: a
+ * lightbox in the sun looks unlit. Without a calibration (a bare probe), UNCALIBRATED_BACKLIGHT.
+ */
+export function backlight(light: THREE.CubeTexture | FitLight | undefined, normal: V3, albedo: number, glow = FACE_GLOW): number {
+  if (!light || !("sh" in light) || !light.white) return UNCALIBRATED_BACKLIGHT;
+  const target = encodeSrgb(glow * luminance(light.white.map(decodeSrgb)));
+  const irradiance = evalIrradiance(light.sh, normal);
+  const diffuse = albedo * luminance(irradiance.map((v, c) => v * light.gain[c]));
+  return Math.max(0, target - diffuse);
+}
+
 /** The shader twin of evalIrradiance: nine RGB coefficients and a unit normal. */
 export function irradianceNode(sh: THREE.Node<"vec3">[], n: THREE.Node<"vec3">): THREE.Node<"vec3"> {
   const { x, y, z } = n;
@@ -332,7 +353,8 @@ export async function bakeLight(e: Engine, at: V3, place: number, white: WhitePa
     coverage.dispose();
   }
   (e.probeTargets ??= new Set()).add(reflection);
-  return { probe: reflection.texture, sh, gain, ...(drawn ? { drawn } : {}) };
+  const local: V3 = drawn ?? white.rgb ?? [white.level, white.level, white.level];
+  return { probe: reflection.texture, sh, gain, ...(drawn ? { drawn } : {}), white: local };
 }
 
 type Scalar = THREE.Node<"float">;

@@ -27,7 +27,8 @@ import { GFX_SEE_THROUGH_LAYER } from "../fitLayer.ts";
 import type { FitMaterialFactory } from "../fitLight.ts";
 import type { PieceLight } from "../fitShade.ts";
 import type { Built, Ctx } from "../gfx.ts";
-import { marqueeLightAt, world, type MarqueeItem, type RGB } from "../gfxPlan.ts";
+import { marqueeFrame, marqueeLightAt, world, type MarqueeItem, type RGB } from "../gfxPlan.ts";
+import { lightPower, lightReach } from "../lightBudget.ts";
 import { deadMask, flickerPhase } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
 import {
@@ -312,6 +313,9 @@ function anchors(letter: Letter): [number, number][] {
 }
 
 // ------------------------------------------------------------------------------------------------ build
+/** How bright a lit bulb's glass is over the local white. */
+export const MARQUEE_BULB_GLOW = 15;
+
 export function makeMarquee(x: Ctx, it: MarqueeItem): Built {
   marqueeCheck(it);
   const design = designOf(it).id as MarqueeDesign;
@@ -474,6 +478,7 @@ export function makeMarquee(x: Ctx, it: MarqueeItem): Built {
   };
 
   // ---------------------------------------------------------------------------------------- the light
+  // (MARQUEE_BULB_GLOW: a lit bulb over the local white; a filament is far brighter, its frosted glass less)
   const phase = flickerPhase(x.seed);
   const aliveShare = n > 0 ? alive.filter(Boolean).length / n : 0;
   const sums = letters.map(l => [0, 0, 0, 0]); // per letter: the live bulbs' summed color and their count
@@ -484,9 +489,11 @@ export function makeMarquee(x: Ctx, it: MarqueeItem): Built {
     weights.forEach((wt, j) => { for (let k = 0; k < 3; k++) c[k] += wt * sums[j][k]; total += wt * sums[j][3]; });
     return total > 0 ? c.map(v => v / total) : lampA;
   };
-  const drive = 0.6 * Math.min(1.8, Math.max(0.8, Math.sqrt(n / 60)));
+  // [spill] a line light along the piece: every bulb's glass (its disc) at MARQUEE_BULB_GLOW times the local white
+  const drive = lightPower(n * Math.PI * layout.rb ** 2, MARQUEE_BULB_GLOW);
   const light: PieceLight = {
-    name: it.name, at: marqueeLightAt(it), color: meanColor(letters.map(() => 1)), radius: 2.5 + 1.2 * Math.min(2.5, Math.max(w, h)),
+    name: it.name, at: marqueeLightAt(it), span: marqueeFrame(it).right.map(v => v * w / 2) as [number, number, number],
+    color: meanColor(letters.map(() => 1)), radius: lightReach(drive),
     power: t => {
       if (t < it.t0 || t >= (it.until ?? Infinity)) return 0;
       const lit = letters.reduce((sum, l) => sum + letterLevel(l.lit, t - it.t0), 0) / Math.max(1, letters.length);

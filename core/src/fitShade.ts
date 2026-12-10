@@ -1,14 +1,14 @@
 import * as THREE from "three/webgpu";
 import { Fn, If, float, max, screenUV, smoothstep, texture, uniform, vec2, vec3 } from "three/tsl";
 import type { AnySplatObject } from "@sparkjsdev/radix";
-import type { V3 } from "./gfxPlan.ts";
-import { budgetLights, lightsLine, type PieceLight } from "./lightBudget.ts";
+import { budgetLights, lightsLine, spillTint, type PieceLight } from "./lightBudget.ts";
 import type { Engine } from "./phone.ts";
 
 export { budgetLights, lightsLine, type PieceLight };
 
+// sphere: where the light is and its radius; radiance: its tint (spillTint) times its power; span: half its length.
 function lightSlot() {
-  return { sphere: uniform(new THREE.Vector4()), radiance: uniform(new THREE.Vector3()) };
+  return { sphere: uniform(new THREE.Vector4()), radiance: uniform(new THREE.Vector3()), span: uniform(new THREE.Vector3()) };
 }
 
 export type PieceLightState = {
@@ -28,16 +28,11 @@ export function setPieceLights(e: Engine, lights: PieceLight[], t: number): void
   }
   const state = e.pieceLights;
   for (const [i, light] of lights.entries()) {
-    const { sphere, radiance } = state.slots[i];
+    const { sphere, radiance, span } = state.slots[i];
     sphere.value.set(...light.at, light.radius);
-    radiance.value.fromArray(light.colorAt?.(t) ?? light.color).multiplyScalar(Math.max(0, light.power(t)));
+    span.value.fromArray(light.span ?? [0, 0, 0]);
+    radiance.value.fromArray(spillTint(light.colorAt?.(t) ?? light.color)).multiplyScalar(Math.max(0, light.power(t)));
   }
-}
-
-export function pieceLightWeightCpu(delta: V3, normal: V3, radius: number): number {
-  const d = Math.hypot(...delta);
-  const facing = Math.max(0, delta.reduce((n, v, i) => n + v * normal[i], 0) / Math.max(d, 1e-6));
-  return facing * Math.max(0, 1 - d / Math.max(radius, 1e-6)) ** 2;
 }
 
 // Screen-space receivers use the capture camera. Full-screen passes draw with their own orthographic camera.

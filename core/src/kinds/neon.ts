@@ -20,7 +20,8 @@ import { GFX_SEE_THROUGH_LAYER } from "../fitLayer.ts";
 import type { FitMaterialFactory } from "../fitLight.ts";
 import type { PieceLight } from "../fitShade.ts";
 import type { Built, Ctx } from "../gfx.ts";
-import { neonLightAt, world, type NeonItem, type RGB } from "../gfxPlan.ts";
+import { neonFrame, neonLightAt, world, type NeonItem, type RGB } from "../gfxPlan.ts";
+import { lightPower, lightReach } from "../lightBudget.ts";
 import { deadMask, flickerPhase } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
 import {
@@ -340,6 +341,14 @@ function hardwareFor(design: NeonDesign, group: THREE.Group, p: Parts, size: { W
   }
 }
 
+/** How bright a lit tube is over the local white: 1,000 cd/m2 or more of gas or LED light by a lit wall's 50 or so (the render clips it). */
+export const NEON_GLOW = 20;
+/** A neon piece's light at full ([spill]): its tubes (13 mm across, `tubeLength` meters in all) at NEON_GLOW. */
+export function neonLight(tubeLength: number) {
+  const power = lightPower(NEON_TUBE_D * tubeLength, NEON_GLOW);
+  return { power, radius: lightReach(power) };
+}
+
 // ------------------------------------------------------------------------------------------------ build
 export function makeNeon(x: Ctx, it: NeonItem): Built {
   neonCheck(it);
@@ -399,12 +408,16 @@ export function makeNeon(x: Ctx, it: NeonItem): Built {
   const phase = flickerPhase(x.seed);
   const totalLength = lengths.reduce((s, v) => s + v, 0);
   const weigh = (levels: number[]) => levels.reduce((s, v, i) => s + v * lengths[i], 0) / totalLength;
+  // [spill] a line light along the piece: its tubes' glowing area at NEON_GLOW times the local white
+  const full = neonLight(totalLength);
+  const { right } = neonFrame(it);
   const light: PieceLight = {
-    name: it.name, at: neonLightAt(it), color: base, radius: 2 + 1.2 * Math.min(2.5, Math.max(span.w, span.h)),
+    name: it.name, at: neonLightAt(it), span: right.map(v => v * span.w / 2) as [number, number, number], color: base,
+    radius: full.radius,
     power: t => {
       if (t < it.t0 || t >= (it.until ?? Infinity)) return 0;
       const levels = neonLevels(it, x.seed, t - it.t0, alive);
-      return weigh(levels) * 0.6 * Math.min(1.6, Math.max(0.8, Math.sqrt(totalLength))) *
+      return weigh(levels) * full.power *
         (flicker ? 0.72 + 0.28 * Math.sin(31 * t + phase) * Math.sin(13 * t + phase) : 1);
     },
     colorAt: t => {

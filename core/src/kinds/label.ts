@@ -12,6 +12,7 @@ import { flickerPhase } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
 import type { FitMaterialFactory } from "../fitLight.ts";
 import type { PieceLight } from "../fitShade.ts";
+import { lightPower, lightReach } from "../lightBudget.ts";
 import { calloutLightAt, labelState, ramp, world, type LabelItem, type RGB } from "../gfxPlan.ts";
 import "./designs.ts";
 
@@ -101,6 +102,15 @@ const makeClassic = (x: Ctx, it: LabelItem): Built => {
     },
   };
 };
+
+/**
+ * A callout's light at full ([spill]): its dot (22 mm round) an LED at 120 times the local white (5,000 cd/m2 or so)
+ * and its ring (55 mm round, 7 mm thick) at 15: a pool of light on the object round the pin.
+ */
+export const CALLOUT_LIGHT = (() => {
+  const power = lightPower(Math.PI * 0.022 ** 2, 120) + lightPower(2 * Math.PI * 0.055 * 0.007, 15);
+  return { power, radius: lightReach(power) };
+})();
 
 // ------------------------------------------------------------------------------------------- shared parts
 function check(it: LabelItem, design: string) {
@@ -232,8 +242,9 @@ function makeCallout(x: Fitted, it: LabelItem): Built {
   const flicker = treatments.includes("flicker");
   const phase = flickerPhase(x.seed);
   const top = Math.max(...x.c.accent, 1e-3);
-  const light: PieceLight = { name: it.name, at: calloutLightAt(it), color: x.c.accent.map(v => v / top) as unknown as RGB, radius: 0.6,
-    power: t => dead || t < it.t0 || t >= (it.until ?? Infinity) ? 0 : 0.3 * ramp(t - it.t0, 0.05, 0.5) *
+  const light: PieceLight = { name: it.name, at: calloutLightAt(it), color: x.c.accent.map(v => v / top) as unknown as RGB,
+    radius: CALLOUT_LIGHT.radius,
+    power: t => dead || t < it.t0 || t >= (it.until ?? Infinity) ? 0 : CALLOUT_LIGHT.power * ramp(t - it.t0, 0.05, 0.5) *
       (flicker ? 0.72 + 0.28 * Math.sin(31 * t + phase) * Math.sin(13 * t + phase) : 1) };
   return {
     objects: [holder], lights: [light],

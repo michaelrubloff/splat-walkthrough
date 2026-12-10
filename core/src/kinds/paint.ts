@@ -8,6 +8,7 @@ import { rng } from "../gfxLook.ts";
 import { deadMask } from "../gfxTreat.ts";
 import { groundDiffuseLight } from "../fitLight.ts";
 import type { PieceLight } from "../fitShade.ts";
+import { lightPower, lightReach } from "../lightBudget.ts";
 
 export { PAINT_DESIGNS } from "./designs.ts";
 
@@ -222,6 +223,9 @@ export function buildPaintGeometry(it: PaintItem, font: string) {
 
 const color = (rgb: readonly number[]) => vec3(rgb[0], rgb[1], rgb[2]);
 
+/** How bright a light strip's diffusers are over the local white. */
+export const LIGHT_STRIP_GLOW = 3;
+
 export function makePaint(x: Ctx, it: PaintItem): Built {
   if (!x.fitted) throw new Error(`graphic "${it.name}" (paint) requires fitting`);
   const geometry = buildPaintGeometry(it, x.head);
@@ -315,10 +319,12 @@ export function makePaint(x: Ctx, it: PaintItem): Built {
     }
     if (chosen >= 0) {
       const p = geometry.getAttribute("position"), at: V3 = [p.getX(chosen), p.getY(chosen) + 0.09, p.getZ(chosen)];
-      lights.push({ name: it.name, at, color: x.c.accent.map(c => c * 0.77 + 0.23), radius: 1.25, power(t) {
+      // [spill] the inscription's lit diffusers (about 40 % of its width by its capital height) at LIGHT_STRIP_GLOW
+      const full = lightPower(width * cap * 0.4, LIGHT_STRIP_GLOW);
+      lights.push({ name: it.name, at, color: x.c.accent.map(c => c * 0.77 + 0.23), radius: lightReach(full), power(t) {
         if (t < it.t0 || t >= (it.until ?? Infinity)) return 0;
         const k = Math.max(0, Math.min(1, (t - it.t0 - sectionOn) / 0.15));
-        return 0.75 * k * k * (3 - 2 * k);
+        return full * k * k * (3 - 2 * k);
       } });
     }
   }

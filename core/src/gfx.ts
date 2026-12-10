@@ -43,13 +43,14 @@ import {
 } from "./gfxPlan.ts";
 import { designOf, itemNeedsFit, itemSeed } from "./gfxDesign.ts";
 import {
-  WHITE_ALBEDO, bakeLight, bakeProbe, fittedMaterial, nearestWhite, type FitLight, type FitMaterialFactory,
+  WHITE_ALBEDO, backlight, bakeLight, bakeProbe, fittedMaterial, nearestWhite, type FitLight, type FitMaterialFactory,
 } from "./fitLight.ts";
 import { applyTreatments } from "./gfxTreat.ts";
 import type { SceneLight } from "./fxMath.ts";
 import { treatmentsFor } from "./themes.ts";
 import { setFitLayers } from "./fitLayer.ts";
 import { budgetLights, lightsLine, setPieceLights, type PieceLight } from "./fitShade.ts";
+import { lightLine } from "./lightBudget.ts";
 import { grain, matched, soften, wear } from "./gfxLook.ts";
 import { makeTicker } from "./kinds/ticker.ts";
 import { createRouteMaterial, makeRoute } from "./kinds/route.ts";
@@ -114,6 +115,8 @@ export type Ctx = {
   seed: number;
   basic: typeof createBasicMaterial; texMat: typeof createTexMaterial; cutout: typeof createCutoutMaterial;
   fitted?: FitMaterialFactory;
+  /** A fitted face lit from within: the light it adds so it is drawn FACE_GLOW times the local white (fitLight.ts backlight). */
+  backlight?: (normal: V3, albedo: number) => number;
   deadBulbSeed?: number;
   frames?: ScreenFrames; // a screen's clip (src/kinds/screenFrames.ts), loaded by buildGfx before it builds
 };
@@ -556,6 +559,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       fitted({ color: typeof color === "number" ? [color, color, color] : color, map, roughness: 0.9, metalness: 0,
         emissive: debug && map ? debug.color.map(v => v * debug.power) : undefined });
     return build({ ...ctx, cfg: raw, c: colors(raw), seed, fitted, basic: c => paint(c), frames: clips.get(it),
+      backlight: (normal, albedo) => backlight(probe, normal, albedo),
       deadBulbSeed: treatments.includes("deadBulbs") ? seed : undefined,
       texMat: (map, c = 1) => paint(c, map), cutout: (map, c = 1) => {
         const mat = paint(c, map);
@@ -601,6 +605,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       budgeted = budget.lights;
       const line = lightsLine(budget);
       if (line) console.log(`gfx-${line}`);
+      for (const light of budgeted) console.log(lightLine(light));
       setPieceLights(e, budgeted, 0);
       e.fitKeyLight = cfg.place?.measured?.keyLight;
     }

@@ -25,7 +25,8 @@ import { GFX_SEE_THROUGH_LAYER } from "../fitLayer.ts";
 import type { FitMaterialFactory } from "../fitLight.ts";
 import type { PieceLight } from "../fitShade.ts";
 import type { Built, Ctx } from "../gfx.ts";
-import { pylonLightAt, ramp, world, type PylonItem, type RGB } from "../gfxPlan.ts";
+import { pylonFrame, pylonLightAt, ramp, world, type PylonItem, type RGB } from "../gfxPlan.ts";
+import { lightPower, lightReach } from "../lightBudget.ts";
 import {
   addBox, addMesh, arrowShape, bolt, capFont, chevrons, cut, measuredProblems, rowSpots, scale, slab,
 } from "./pylonParts.ts";
@@ -334,9 +335,13 @@ const BANDS = 24; // the screen's driver bands, 12 % of which die
 const CABINET = 0.14;
 const BEZEL = 0.03;
 
-/** A digital pylon's light, in the film's units at its settled spot: the radius it reaches and the power at full. */
-export const digitalLight = (w: number, zoneHeight: number, live: number) => ({
-  radius: 4 + 1.2 * w, power: 0.9 * live * Math.sqrt(Math.min(2, Math.max(0.3, w * zoneHeight))) });
+/** How bright a digital pylon's screen is, on average, over the local white. */
+export const PYLON_SCREEN_GLOW = 1.2;
+/** A digital pylon's light at full ([spill]): its lettering's zone of screen at PYLON_SCREEN_GLOW; the reach follows. */
+export const digitalLight = (w: number, zoneHeight: number, live: number) => {
+  const power = lightPower(w * zoneHeight, PYLON_SCREEN_GLOW) * live;
+  return { radius: lightReach(power), power };
+};
 
 function makeDigital(k: Common): Part {
   const { x, it, layout, body, surface, treatments, h } = k;
@@ -383,7 +388,8 @@ function makeDigital(k: Common): Part {
   const phase = flickerPhase(x.seed);
   const flickerAt = (t: number) => flicker ? 0.72 + 0.28 * Math.sin(31 * t + phase) * Math.sin(13 * t + phase) : 1;
   const { radius, power } = digitalLight(w, layout.zone.top - layout.zone.bottom, live);
-  const light: PieceLight = { name: it.name, at: pylonLightAt(it), color: tint, radius,
+  const { right } = pylonFrame(it);
+  const light: PieceLight = { name: it.name, at: pylonLightAt(it), span: [right[0] * w / 2, 0, right[2] * w / 2], color: tint, radius,
     power: t => t < it.t0 || t >= (it.until ?? Infinity) ? 0 : power * ramp(t - it.t0, 1.2, 1.8) *
       flickerAt(t) };
   return { problems, detail: `${dead} dead`, built: {

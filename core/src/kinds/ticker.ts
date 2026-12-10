@@ -18,6 +18,7 @@ import { createTickerTextures, makeTicker as makeClassicTicker } from "../gfxTic
 import { treatmentsFor } from "../themes.ts";
 import type { FitMaterialFactory } from "../fitLight.ts";
 import type { PieceLight } from "../fitShade.ts";
+import { lightPower, lightReach } from "../lightBudget.ts";
 import { messageCells, ramp, tickerFrame, tickerLabelCols, tickerLightAt, tickerTopAbove, TICKER_POWER, type RGB, type TickerItem } from "../gfxPlan.ts";
 import "./designs.ts";
 
@@ -73,6 +74,18 @@ function colorFollower(data: Uint8Array, W: number, rows: number) {
     const top = Math.max(use[0], use[1], use[2], 1e-9);
     return [use[0] / top, use[1] / top, use[2] / top];
   };
+}
+
+/**
+ * A ticker panel's average glow over the local white while its message runs: a quarter or so of its LEDs lit, each far
+ * brighter than a lit wall, averaged over the dark band (about 150 cd/m2 by a wall's 50; a newsCrawl's thinner white
+ * crawl lights less of it).
+ */
+export const TICKER_GLOW = { fullColor: 3, newsCrawl: 2.5 } as const;
+/** A ticker's light at full ([spill]): its face's area at its design's average glow. */
+export function tickerLight(w: number, h: number, news: boolean) {
+  const power = lightPower(w * h, news ? TICKER_GLOW.newsCrawl : TICKER_GLOW.fullColor);
+  return { power, radius: lightReach(power) };
 }
 
 /** One display's LED shader: a cell per LED, a message that steps by whole columns, module power-on and seams. */
@@ -286,11 +299,13 @@ function makeBoard(x: Fitted, it: TickerItem, news: boolean): Built {
   const phase = flickerPhase(x.seed);
   const tint = kelvinColor(x.cfg.place?.measured?.kelvin ?? 6500);
   const follow = colorFollower(data, W, rows);
-  const area = Math.min(2.5, Math.max(0.5, F.w * F.h));
-  const light: PieceLight = { name: it.name, at: tickerLightAt(it), radius: 2.5 + 0.3 * F.w,
+  // [spill] a line light along its face: the panel's area at its average glow over the local white
+  const full = tickerLight(F.w, F.h, news);
+  const light: PieceLight = { name: it.name, at: tickerLightAt(it), radius: full.radius,
+    span: [F.right[0] * F.w / 2, 0, F.right[2] * F.w / 2],
     color: news ? tint : follow(0, W),
     ...(news ? {} : { colorAt: (t: number) => follow(Math.floor(scroll * Math.max(0, t - it.t0)), crawlCols) }),
-    power: t => t < it.t0 || t >= (it.until ?? Infinity) ? 0 : live * (news ? 0.3 : 0.4) * Math.sqrt(area) *
+    power: t => t < it.t0 || t >= (it.until ?? Infinity) ? 0 : live * full.power *
       ramp(t - it.t0, TICKER_POWER.t0, TICKER_POWER.t0 + TICKER_POWER.span) *
       (flicker ? 0.72 + 0.28 * Math.sin(31 * t + phase) * Math.sin(13 * t + phase) : 1) };
   return {

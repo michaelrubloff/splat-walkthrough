@@ -21,6 +21,14 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 - Signage draws with Radix on WebGPU in Remotion or HyperFrames only.
 - Wall pieces use `tools/wallat.py` to measure the wall at the note's point. Pin the note on the wall itself; a piece wider than the flat wall warns and stays where it was pinned. Wall pieces stand at least 0.08 m off the wall.
 - A film draws at most 8 piece lights; more merge, closest first, and the report names them.
+- Lit pieces light the scan near them as lights do: the scan's color is multiplied in linear light by the piece's
+  irradiance over the place's own, falling with distance (a line light along long pieces) and ending where it falls to
+  2 %. Before, it was added to the stored color out to 2 to 7 m, which washed out whole frames (a lightbox) or lifted
+  everything evenly. `--debug-opts noSpill=true` renders without it.
+- A lightbox's face (`sign`, `blade`) is drawn at most 1.3 times the local white, so it no longer blows out to white
+  with a bloom over its lettering.
+- `gfx-add` fails a piece that is never wholly in frame from its front once finished (a plate seen only from behind
+  counted as in frame), and its done tile shows the piece where it first is in frame.
 - Fitted pieces take the light of the nearest measured white within 20 m. Run `tools/placesheet.py` again on an existing project to record `measured.whites`; without it pieces render as before. `debug.whitePlate` checks the calibration.
 - Theme words act on signage (`flicker`, `deadBulbs`, `neglected`, `festive` and the rest); the table is in `guide-graphics-reference.md`.
 - `tools/screenframes.py` turns a clip into numbered frames under the project's git-ignored `public/screens/`, resampled to the film's frame rate, so a screen's frame depends on film time alone.

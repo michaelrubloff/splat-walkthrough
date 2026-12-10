@@ -17,16 +17,17 @@ import { designOf } from "../gfxDesign.ts";
 import { canvasTex, css, faceGroup, fit, font } from "../gfxFace.ts";
 import { kelvinColor, rng, soften } from "../gfxLook.ts";
 import { GFX_SEE_THROUGH_LAYER } from "../fitLayer.ts";
-import type { FitMaterialFactory } from "../fitLight.ts";
+import { UNCALIBRATED_BACKLIGHT, type FitMaterialFactory } from "../fitLight.ts";
 import type { PieceLight } from "../fitShade.ts";
 import type { Built, Ctx } from "../gfx.ts";
-import { bladeLightAt, world, type BladeItem, type RGB } from "../gfxPlan.ts";
+import { bladeFrame, bladeLightAt, world, type BladeItem, type RGB } from "../gfxPlan.ts";
+import { lightPower, lightReach } from "../lightBudget.ts";
 import { deadMask, flickerPhase } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
 import {
   bladeAngle, bladeCheck, bladeDefaults, bladeLean, bladeLettering, bladeLit, bladePanel, bladeSway, BLADE_HINGE, type BladeDesign,
 } from "./bladePlan.ts";
-import { ENAMEL_DEPTH, ENAMEL_ROLL, enamelFace, enamelPlate, lightboxLight } from "./sign.ts";
+import { DIFFUSER_REFLECTANCE, ENAMEL_DEPTH, ENAMEL_ROLL, LIGHTBOX_FACE_GLOW, enamelFace, enamelPlate, haloOpacity, unitTint } from "./sign.ts";
 import "./designs.ts";
 
 type Fitted = Ctx & { fitted: FitMaterialFactory };
@@ -205,6 +206,17 @@ function enamelShop(x: Fitted, it: BladeItem, rig: Rig, place: Place, iron: THRE
   return { cap };
 }
 
+/** How bright an edge-lit panel's etched glass is, on average, over the local white. */
+export const EDGE_LIT_GLOW = 1;
+/**
+ * A lit blade's light, at full ([spill]): a lightbox's face (each side looks one way) at FACE_GLOW times the local
+ * white, or an edge-lit panel's etched glass at EDGE_LIT_GLOW; the reach is where it falls to 2 % of the place's light.
+ */
+export function bladeLight({ w, h }: { w: number; h: number }, design: BladeDesign, live: number) {
+  const power = lightPower(Math.max(0, w - 0.08) * Math.max(0, h - 0.08), design === "lightbox" ? LIGHTBOX_FACE_GLOW : EDGE_LIT_GLOW) * live;
+  return { radius: lightReach(power), power };
+}
+
 function lightbox(x: Fitted, it: BladeItem, rig: Rig, place: Place, iron: THREE.Material, steel: THREE.Material, deadSeed: number | undefined): Made {
   const { h, w } = bladeDefaults(it), P = bladePanel(it, "lightbox");
   const { fitted } = x;
@@ -243,16 +255,26 @@ function lightbox(x: Fitted, it: BladeItem, rig: Rig, place: Place, iron: THREE.
   const tint = kelvinColor(kelvin ?? 3500);
   const lit = uniform(0);
   const print = texture(face.tex);
-  const diffuser = fitted({ color: [1, 1, 1], map: face.tex, roughness: 0.34, metalness: 0,
-    emissionNode: print.rgb.mul(bands(levels, fh, positionLocal.y)).mul(rgb(tint)).mul(1.5).mul(lit),
+  // The tubes' light through the print: a milky white part is drawn FACE_GLOW times the local white, the lettering
+  // stays dark ([face-glow]). The two faces look both ways along the wall and share the backlight: the face that
+  // reflects more of the place's light sets it, so neither is drawn brighter.
+  const white = 0.2126 * 0.97 + 0.7152 * 0.97 + 0.0722 * 0.95;
+  const along = bladeFrame(it).right, r = DIFFUSER_REFLECTANCE;
+  const back = Math.min(x.backlight?.(along, r * white) ?? UNCALIBRATED_BACKLIGHT,
+    x.backlight?.(along.map(v => -v) as typeof along, r * white) ?? UNCALIBRATED_BACKLIGHT);
+  const diffuser = fitted({ color: [r, r, r], map: face.tex, roughness: 0.34, metalness: 0,
+    emissionNode: print.rgb.mul(bands(levels, fh, positionLocal.y)).mul(rgb(unitTint(tint))).mul(back / white).mul(lit),
     elementMask: true });
   faces(rig.hung, fw, fh, diffuser, D / 2 - 0.02, 0, mid, rig.armY);
-  // the glow bleeding past the face, soft at its edges, on the see-through layer
-  const haze = fitted({ color: tint, emissive: tint.map(v => v * 0.6), roughness: 1, metalness: 0, seeThrough: true, elementMask: true });
+  // the glow bleeding past the box (not over its faces, which it would wash out), on the see-through layer
+  const haze = fitted({ color: [0, 0, 0], emissive: unitTint(tint).map(v => v * back), roughness: 1, metalness: 0,
+    seeThrough: true, elementMask: true });
   haze.side = THREE.DoubleSide;
-  const edge = uv().sub(0.5).abs().mul(2);
-  haze.opacityNode = float(1).sub(smoothstep(0.45, 1, edge.x.max(edge.y))).mul(0.3).mul(lit);
-  rig.hung.add(hazePlane(haze, w + 0.6, h + 0.6, mid, rig.armY));
+  const plane = hazePlane(haze, w + 0.6, h + 0.6, mid, rig.armY);
+  const planeW = (plane.geometry as THREE.PlaneGeometry).parameters.width;
+  // the plane's local x runs against the sign's z (hazePlane turns it a quarter round)
+  haze.opacityNode = haloOpacity(w, h, 0.3, 0.3, { w: planeW, h: h + 0.6, x: plane.position.z - mid }).mul(lit);
+  rig.hung.add(plane);
   rig.lit = lit;
   return { cap, lit: { levels, tint, live: levels.reduce((s, v) => s + v, 0) / tubes, what: `${tubes} tubes, ${dead.filter(Boolean).length} dead` } };
 }
@@ -416,11 +438,10 @@ export function makeBlade(x: Ctx, it: BladeItem): Built {
   const phase = flickerPhase(x.seed);
   const lights: PieceLight[] = [];
   if (made.lit) {
-    const live = made.lit.live;
-    const { radius, power } = lightboxLight({ w, h }, live);
-    const scale = design === "lightbox" ? 1.3 : 0.55; // a box lights both ways; an edge-lit panel is dimmer
-    lights.push({ name: it.name, at: bladeLightAt(it), color: made.lit.tint, radius,
-      power: t => t < it.t0 || t >= (it.until ?? Infinity) ? 0 : power * scale * bladeLit(x.seed, t - it.t0) *
+    const { radius, power } = bladeLight({ w, h }, design, made.lit.live);
+    const { n } = bladeFrame(it), half = w / 2 - 0.04; // the light runs out from the wall along the sign's width
+    lights.push({ name: it.name, at: bladeLightAt(it), span: [n[0] * half, 0, n[2] * half], color: made.lit.tint, radius,
+      power: t => t < it.t0 || t >= (it.until ?? Infinity) ? 0 : power * bladeLit(x.seed, t - it.t0) *
         (flicker ? 0.72 + 0.28 * Math.sin(31 * t + phase) * Math.sin(13 * t + phase) : 1) });
   }
   const panel = bladePanel(it, design);

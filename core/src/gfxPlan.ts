@@ -272,6 +272,18 @@ export const signLightAt = (it: SignItem): V3 => {
   const len = Math.hypot(tx - o[0], tz - o[2]) || 1;
   return [o[0] + 0.2 * (tx - o[0]) / len, o[1] - it.h / 2, o[2] + 0.2 * (tz - o[2]) / len];
 };
+/** The way a sign's face looks once it hangs: level, toward its faceToward (a unit vector). */
+export const signFacing = (it: SignItem): V3 => {
+  const o = world(it.at.u, it.at.v, it.at.y);
+  const [tx, tz] = roomToWorld(it.faceToward.u, it.faceToward.v);
+  const len = Math.hypot(tx - o[0], tz - o[2]) || 1;
+  return [(tx - o[0]) / len, 0, (tz - o[2]) / len];
+};
+/** Half a lightbox's light: along its face, `half` meters each way of its middle ([spill] line light). */
+export const signLightSpan = (it: SignItem, half: number): V3 => {
+  const n = signFacing(it);
+  return [n[2] * half, 0, -n[0] * half];
+};
 /** Where a callout's piece light sits: 0.1 m from its glowing dot toward the walker, level with it. */
 export const calloutLightAt = (it: LabelItem): V3 => {
   const a = it.anchor ?? it.at;
@@ -691,6 +703,24 @@ export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center
   }
   return { corners: [pt(x0, y1), pt(x1, y1), pt(x0, y0), pt(x1, y0)], center: pt((x0 + x1) / 2, (y0 + y1) / 2), capM };
 };
+
+/**
+ * The way a piece's one readable face looks (level, unit): a plate (label, sign, dimension, title), a ticker, a neon,
+ * a marquee, a board on a wall and a screen; seen from behind, it shows its back. Undefined for a piece read from
+ * either side (a blade, a pylon, a hung board), from above (paint, a route) or from anywhere (an arrow).
+ */
+export function readableFacing(it: GfxItem): V3 | undefined {
+  if (it.kind === "neon") return neonFrame(it).n;
+  if (it.kind === "marquee") return marqueeFrame(it).n;
+  if (it.kind === "board") return it.mount === "wall" ? boardFrame(it).n : undefined;
+  if (it.kind === "screen") return screenAxes(it).n;
+  if (it.kind === "ticker") return tickerFrame(it).normal;
+  if (it.kind !== "label" && it.kind !== "sign" && it.kind !== "dimension" && it.kind !== "title") return undefined;
+  const o = world(it.at.u, it.at.v, 0);
+  const [tx, tz] = roomToWorld(it.faceToward.u, it.faceToward.v);
+  const len = Math.hypot(tx - o[0], tz - o[2]);
+  return len > 1e-9 ? [(tx - o[0]) / len, 0, (tz - o[2]) / len] : undefined;
+}
 
 // ---- piece lights ----
 /**

@@ -12,13 +12,13 @@
  * line); the clip starts at tOn = t0 + 0.6 s and is dark before it.
  */
 import type { ScreenItem } from "../gfxPlan.ts";
+import { lightPower } from "../lightBudget.ts";
 
 export const SCREEN_DESIGN_IDS = ["ledWall", "bezel", "crtStack"] as const;
 export type ScreenDesign = typeof SCREEN_DESIGN_IDS[number];
 export const SCREEN_POWER_ON = 0.6; // s from t0 to the first clip frame
 export const SCREEN_W = 1.6; // m: the picture's width when the user gives none
 export const SCREEN_ASPECT = 9 / 16; // the picture's height over its width until the clip's manifest is read
-export const SCREEN_LIGHT_RADIUS = 3; // m
 export const SCREEN_LIGHT_OUT = 0.3; // m in front of the face's middle
 export const SCREEN_STANDOFF = 0.01; // the recipe puts the back this far off the wall's visible front
 export const SCREEN_HANG_DROP = 0.45; // m a hung screen's top edge hangs below what it hangs from
@@ -37,7 +37,10 @@ export const CRT = { across: 3, high: 2, caseH: 0.88, caseD: 0.9, tube: 0.76, ga
 export const SCREEN_LIMITS: Record<ScreenDesign, { w: [number, number]; h?: [number, number] }> = {
   ledWall: { w: [0.4, 12], h: [0.2, 6] }, bezel: { w: [0.3, 3], h: [0.2, 2] }, crtStack: { w: [0.9, 3] },
 };
-/** How bright the picture glows (times its own values) and how strongly the screen lights the scan. */
+/**
+ * How bright the picture glows (times its own values), and how strongly the screen lights the scan: a white frame's
+ * glow over the local white, which the frame on show scales by its luminance ([spill]).
+ */
 export const SCREEN_GLOW: Record<ScreenDesign, { picture: number; light: number }> = {
   ledWall: { picture: 1.45, light: 2.6 }, bezel: { picture: 1.25, light: 2.0 }, crtStack: { picture: 1.05, light: 1.3 },
 };
@@ -161,5 +164,5 @@ export function screenState(it: ScreenItem, t: number, clip: { fps: number; coun
 export function screenLightPower(it: ScreenItem, alive: number, aspect = SCREEN_ASPECT): number {
   const span = screenSpan(it, aspect);
   const area = span.picture.w * span.picture.h * (span.design === "crtStack" ? CRT.across * CRT.high : 1);
-  return SCREEN_GLOW[span.design].light * alive * Math.sqrt(Math.min(4, Math.max(0.25, area)));
+  return lightPower(area, SCREEN_GLOW[span.design].light) * alive;
 }

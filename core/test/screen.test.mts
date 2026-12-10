@@ -43,6 +43,7 @@ const { GFX_SEE_THROUGH_LAYER } = await import("../src/fitLayer.ts");
 const { engineRefusal } = await import("../src/gfxAdd.ts");
 const { deadMask, flickerPhase } = await import("../src/gfxTreat.ts");
 const { resolveGfx } = await import("../src/gfxResolve.ts");
+const { spillTint } = await import("../src/lightBudget.ts");
 hook.deregister();
 
 type Obj = InstanceType<typeof THREE.Object3D>;
@@ -128,7 +129,7 @@ test("every screen design draws with the scan's light, and the first is ledWall"
   for (const design of designs) assert.equal(itemNeedsFit(cfg, screen(design)), true, design);
 });
 
-test("a screen makes one piece light, 3 m in reach, planned where its builder puts it (within 1 mm)", { timeout: 60_000 }, async t => {
+test("a screen makes one piece light, reaching as far as its power, planned where its builder puts it (within 1 mm)", { timeout: 60_000 }, async t => {
   await withFrames(async () => {
     t.mock.method(console, "log", () => {});
     for (const design of designs) {
@@ -141,7 +142,10 @@ test("a screen makes one piece light, 3 m in reach, planned where its builder pu
         const [spot] = lightSpots(item, design);
         assert.equal(spot.name, item.name);
         assert.ok(Math.hypot(sphere.x - spot.at[0], sphere.y - spot.at[1], sphere.z - spot.at[2]) < 0.001, `${design}: ${sphere.toArray()} vs ${spot.at}`);
-        assert.equal(sphere.w, 3, "radius 3 m");
+        assert.ok(sphere.w >= 0.6 && sphere.w <= 6, `its reach ${sphere.w}`);
+        // a line light across its picture
+        const span = e.pieceLights!.slots[0].span.value;
+        assert.ok(span.length() > 0.1 && Math.abs(span.y) < 1e-12, `${design}: span ${span.toArray()}`);
         // 0.3 m in front of the middle of its face
         const c = screenCenter(item), { n } = screenAxes(item);
         assert.ok(Math.hypot(spot.at[0] - c[0] - 0.3 * n[0], spot.at[1] - c[1], spot.at[2] - c[2] - 0.3 * n[2]) < 1e-9);
@@ -163,11 +167,13 @@ test("the light is the clip's mean color at the frame shown: dark before tOn, th
       const radiance = async (time: number) => { await at(gfx, time); return e.pieceLights!.slots[0].radiance.value.toArray(); };
       assert.deepEqual(await radiance(0.5), [0, 0, 0], "before t0");
       assert.deepEqual(await radiance(item.t0 + 0.3), [0, 0, 0], "dark while it powers on");
-      for (const k of [0, 1, 45, 89]) assert.ok(close(unit(await radiance(tOn + k / FPS)), unit(clips.clip.avg[k])), `${design} frame ${k}`);
-      assert.ok(close(unit(await radiance(tOn + 200 / FPS)), unit(clips.clip.avg[89])), "it holds the last frame");
+      // the color of the frame on show, in linear light (spillTint)
+      const tint = (c: number[]) => unit(spillTint(c));
+      for (const k of [0, 1, 45, 89]) assert.ok(close(unit(await radiance(tOn + k / FPS)), tint(clips.clip.avg[k])), `${design} frame ${k}`);
+      assert.ok(close(unit(await radiance(tOn + 200 / FPS)), tint(clips.clip.avg[89])), "it holds the last frame");
       const looped = await build([screen(design, { name: "loop", loop: true, treat: [] })], t);
       await at(looped.gfx, tOn + 100 / FPS);
-      assert.ok(close(unit(looped.e.pieceLights!.slots[0].radiance.value.toArray()), unit(clips.clip.avg[10])), "it wraps with loop");
+      assert.ok(close(unit(looped.e.pieceLights!.slots[0].radiance.value.toArray()), tint(clips.clip.avg[10])), "it wraps with loop");
       const drained = await build([screen(design, { name: "drained", treat: ["drained"] })], t);
       await at(drained.gfx, tOn);
       const [r, g, b] = drained.e.pieceLights!.slots[0].radiance.value.toArray(), [r0, g0, b0] = await radiance(tOn);

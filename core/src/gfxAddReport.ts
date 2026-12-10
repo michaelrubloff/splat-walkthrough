@@ -31,6 +31,21 @@ type Pair = "ground" | "selflit" | "light";
 type Tile = { piece: string; label: string; frame: number; gfx: boolean;
   role: "draws" | "done" | "cover" | Pair; check?: Pair; box?: Box; poly?: Polygon; exclude?: Box[] };
 
+/** Whether a piece is wholly in frame (from its front) on some frame from `done` until it is taken away (f1). */
+export function seenFinished(inFrame: readonly number[], done: number, f1: number): boolean {
+  for (let f = Math.max(0, done); f < Math.min(f1, inFrame.length); f++) if (inFrame[f]) return true;
+  return false;
+}
+
+/**
+ * The frame a piece's "done" tile shows: the first on which it is wholly in frame (from its front) once finished, or
+ * `done` when it never is (a tile of a piece out of frame shows only the scan).
+ */
+export function doneTileFrame(inFrame: readonly number[], done: number, f1: number): number {
+  for (let f = Math.max(0, done); f < Math.min(f1, inFrame.length); f++) if (inFrame[f]) return f;
+  return done;
+}
+
 export function buildTiles(pieces: TilePiece[], lightChecked: boolean): Tile[] {
   const tiles: Tile[] = [];
   for (const [index, p] of pieces.entries()) {
@@ -179,6 +194,10 @@ export function summarizeChecks(projection: unknown, exportText: string, cover: 
       if (piece.hasText && caps.under18) line.warnings.push("FAIL - capitals under 18 px while read");
     } else if (piece.hasText) line.missingCaps = true;
     if (covered.startsWith("covered while read")) line.warnings.push(`FAIL - ${covered}`);
+    // A piece that is never wholly in frame (from its front) once finished cannot be read in the film.
+    if (!sample.ground && !seenFinished(item.inFrame, item.done, item.f1)) {
+      line.warnings.push("FAIL - never seen finished from the front: move it, turn it, or start it earlier");
+    }
     if (sample.ground && item.groundAreaPx !== undefined) {
       line.groundAreaPx = item.groundAreaPx;
       if (item.done < item.f1 && item.groundAreaPx < 2000) line.warnings.push("Warning - ground footprint under 2,000 px2");

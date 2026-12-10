@@ -15,7 +15,8 @@ const { ArrayData, GpuSplats, SplatCollection, Splats, TSL } = await import("@sp
 const { fxHashCpu, fxHashWordCpu } = await import("../src/fx.tsl.ts");
 const { modifiersFor, createFx, createWorldModifier, spillOnCapture } = await import("../src/fxlib.ts");
 const { shaderBuilder } = await import("./shaderBuilder.mts");
-const { pieceLightWeightCpu, setPieceLights } = await import("../src/fitShade.ts");
+const { setPieceLights } = await import("../src/fitShade.ts");
+const { spillIrradiance, spillTint } = await import("../src/lightBudget.ts");
 hook.deregister();
 
 const origin = [0, 0, 0];
@@ -32,9 +33,10 @@ const items: FxItem[] = [
 const def: FxDef = { items, glowKey: 2, glow: 0.5 };
 
 test("piece spill faces the light and ends at its radius", { timeout: 5000 }, () => {
-  const toward = pieceLightWeightCpu([1, 0, 0], [1, 0, 0], 2);
-  assert.ok(toward > pieceLightWeightCpu([1, 0, 0], [-1, 0, 0], 2));
-  assert.equal(pieceLightWeightCpu([2.1, 0, 0], [1, 0, 0], 2), 0);
+  const light = { at: [1, 0, 0] as [number, number, number], radius: 2 };
+  const toward = spillIrradiance(light, [0, 0, 0], [1, 0, 0]);
+  assert.ok(toward > spillIrradiance(light, [0, 0, 0], [-1, 0, 0]));
+  assert.equal(spillIrradiance(light, [-1.1, 0, 0], [1, 0, 0]), 0);
 });
 
 test("piece lights seek on the film clock and wrap both daytime covariance and night readers", { timeout: 10000 }, () => {
@@ -43,7 +45,8 @@ test("piece lights seek on the film clock and wrap both daytime covariance and n
   for (const t of [3, 0, 2, 3]) {
     setPieceLights(e, lights, t);
     assert.ok(e.pieceLights);
-    assert.deepEqual(e.pieceLights.slots[0].radiance.value.toArray(), [t, t / 2, 0]);
+    const expected = spillTint([1, 0.5, 0]).map(v => v * t);
+    e.pieceLights.slots[0].radiance.value.toArray().forEach((v, i) => assert.ok(Math.abs(v - expected[i]) < 1e-6));
   }
   const { Fn, vec3, vec4, float, uint, uniform } = TSL;
   const night = createWorldModifier([items[0]], 2, uniform(3), uniform(new THREE.Vector3()), new THREE.Matrix4());
@@ -58,6 +61,7 @@ test("piece lights seek on the film clock and wrap both daytime covariance and n
         return vec4(s.get("rgb"), s.get("opacity"));
       })());
       assert.match(shader, /dot\(/);
+      assert.match(shader, /pow\(/); // the spill works in linear light
       assert.doesNotMatch(shader, /undefined|NaN/);
     }
   }

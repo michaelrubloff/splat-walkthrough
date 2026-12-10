@@ -1,7 +1,7 @@
 // Run with: node scripts/export-gfx.mts
 // The graphics inside the scan (src/gfxItems.ts; experimental), projected through the film's camera frame by frame,
 // in its finished pose (an arrow follows its animated pose): when it draws itself, when it is wholly in the frame (a route: its middle and far end; a ticker: a
-// third of its length), and how tall its main text's
+// third of its length; a face that reads one way, from its front: from behind the walker sees its back), and how tall its main text's
 // capitals stand on a 1080p frame (they should not be under about 18 px while it is meant to be read). The capital
 // heights here come from the layout; the render logs the measured ones as `gfx-metrics` lines.
 // Writes tools/out/gfx_projection.json, which tools/gfxcover.py reads to find what in the scan passes in front.
@@ -18,7 +18,7 @@ import { neonChaseCycle, neonFront, neonSpan, type NeonDesign } from "../src/kin
 import { bladeDefaults, bladeLettering, type BladeDesign } from "../src/kinds/bladePlan.ts";
 import { PYLON_RISE, PYLON_SETTLE, pylonLayout, pylonProblems } from "../src/kinds/pylonPlan.ts";
 import { screenOn, screenSpan } from "../src/kinds/screenPlan.ts";
-import { faceOf, lightSpots, paintGroundAt, paintLayout, settled, world, type GfxItem, type V3 } from "../src/gfxPlan.ts";
+import { faceOf, lightSpots, paintGroundAt, paintLayout, readableFacing, settled, world, type GfxItem, type V3 } from "../src/gfxPlan.ts";
 import { budgetLights, lightsLine } from "../src/lightBudget.ts";
 import { arrowFaceAt } from "../src/kinds/arrowMotion.ts";
 import { inFrame, projectPoint, resolveGfx, type FilmCam } from "../src/gfxResolve.ts";
@@ -92,6 +92,8 @@ for (const it of resolved.items) {
     });
   })() : undefined;
   const inFrameFlags: boolean[] = [];
+  const backFlags: boolean[] = []; // wholly in frame, but from behind
+  const front = it.kind === "arrow" ? undefined : readableFacing(it);
   const capPx: number[] = [];
   const dist: number[] = [];
   for (let f = 0; f < N; f++) {
@@ -103,6 +105,8 @@ for (const it of resolved.items) {
       : inFrame(it, pose, filmCam));
     if (moving && all && f >= done) coverageFaces[f] = { corners: moving.corners, center: moving.center, capM: 0 };
     inFrameFlags.push(all);
+    backFlags.push(!all && !!front && f >= f0 && f < f1 && face.corners.every(p => inside(projectPoint(p, pose, filmCam)))
+      && front.reduce((sum, v, i) => sum + v * (pose.pos[i] - face.center[i]), 0) <= 0);
     const c = projectPoint(current.center, pose, filmCam);
     dist.push(c ? c.d : NaN);
     // a face of height H meters standing upright at depth d covers H / (2 d ty) of the frame's height
@@ -124,6 +128,7 @@ for (const it of resolved.items) {
   console.log(`\n${it.kind} "${it.name}": draws ${it.t0.toFixed(2)}-${(it.t0 + settled(it)).toFixed(2)} s${it.until === undefined ? "" : `, taken away at ${it.until.toFixed(2)} s`}`);
   console.log(`  wholly in frame: ${runs(inFrameFlags)}`);
   console.log(`  finished and wholly in frame: ${runs(read)}${read.some(Boolean) ? "" : "   <-- it is never seen finished: move it, turn it, or start it earlier"}`);
+  if (backFlags.some(Boolean)) console.log(`  seen only from behind (its back): ${runs(backFlags)}`);
   if (it.kind === "arrow") console.log(`  ${it.design ?? "foldedMetal"}, ${it.size ?? 1.2} m long, no lettering`);
   if (it.kind === "neon") {
     const span = neonSpan(it);

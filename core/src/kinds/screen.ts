@@ -29,13 +29,14 @@ import { GFX_SEE_THROUGH_LAYER } from "../fitLayer.ts";
 import type { FitMaterialFactory } from "../fitLight.ts";
 import type { PieceLight } from "../fitShade.ts";
 import type { Built, Ctx } from "../gfx.ts";
-import { screenLightAt, world, type RGB, type ScreenItem } from "../gfxPlan.ts";
+import { screenAxes, screenLightAt, world, type RGB, type ScreenItem } from "../gfxPlan.ts";
+import { lightReach } from "../lightBudget.ts";
 import { deadMask, flickerPhase } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
 import type { ScreenFrames } from "./screenFrames.ts";
 import {
   backlightAt, BEZEL, clipFrame, CRT, crtOpen, LED, ledTrim, ledWake, screenCheck, screenLightPower, screenOn, screenSpan,
-  SCREEN_GLOW, SCREEN_LIGHT_RADIUS, SCREEN_POWER_ON, type ScreenDesign, type ScreenSpan,
+  SCREEN_GLOW, SCREEN_POWER_ON, type ScreenDesign, type ScreenSpan,
 } from "./screenPlan.ts";
 import "./designs.ts";
 
@@ -475,10 +476,19 @@ export function makeScreen(x: Ctx, it: ScreenItem): Built {
   const phase = flickerPhase(x.seed);
   const power = screenLightPower(it, body.alive, aspect);
   const mean = drain([0, 1, 2].map(k => avg.reduce((s, c) => s + c[k], 0) / avg.length));
+  // [spill] a line light across the picture, as bright as the frame on show (its luminance, stored values)
+  const shownLuma = (t: number) => {
+    const k = shownAt(t);
+    if (k === undefined) return 0;
+    const c = drain(avg[k]);
+    return c[0] * LUMA[0] + c[1] * LUMA[1] + c[2] * LUMA[2];
+  };
+  const { right } = screenAxes(it);
   const light: PieceLight = {
-    name: it.name, at: screenLightAt(it, aspect), color: mean, radius: SCREEN_LIGHT_RADIUS,
+    name: it.name, at: screenLightAt(it, aspect), color: mean, radius: lightReach(power),
+    span: [right[0] * span.picture.w / 2, 0, right[2] * span.picture.w / 2],
     power: t => t < tOn || t >= (it.until ?? Infinity) ? 0
-      : power * (flicker ? 0.72 + 0.28 * Math.sin(31 * t + phase) * Math.sin(13 * t + phase) : 1),
+      : power * shownLuma(t) * (flicker ? 0.72 + 0.28 * Math.sin(31 * t + phase) * Math.sin(13 * t + phase) : 1),
     colorAt: t => { const k = shownAt(t); return k === undefined ? [0, 0, 0] : drain(avg[k]); },
   };
   root.userData.screen = {

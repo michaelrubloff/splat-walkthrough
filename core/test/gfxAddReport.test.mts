@@ -164,3 +164,26 @@ test("the wall line names the fit's residual, facing, flat width, clear height a
   assert.equal(report.wallLine("w", { ...withoutRadius, normal: { u: -0.0004, v: 1 } }),
     "w  wall: rms 0.012 m, faces (0.00, 1.00), flat 2.40 m wide, clear to 3.10 m");
 });
+
+test("a piece never in frame once finished fails, and its done tile shows it where it first is", timeout, () => {
+  const exportText = "";
+  const film = (inFrame: number[], kind = "title") => ({ fps: 4, frames: 10, cam: Array(10).fill([0, 1, 0]),
+    items: [{ name: "West", kind, f0: 0, f1: 10, done: 4, inFrame, dist: Array(10).fill(4) }] });
+  const cover = (kind = "title", ground = false) => ({ fps: 4, step: 1, items: [{ name: "West", kind, ground, rows: [] as [number, number][] }] });
+  const piece = { name: "West", kind: "title", hasText: false };
+  const fail = /FAIL - never seen finished from the front/;
+  // seen only while it draws (frames 1-3): never read
+  const [early] = summarizeChecks(film([0, 1, 1, 1, 0, 0, 0, 0, 0, 0]), exportText, cover(), [piece]);
+  assert.ok(early.warnings.some(w => fail.test(w)), early.warnings.join("; "));
+  // seen once finished (frame 7): read; the done tile moves there
+  const [late] = summarizeChecks(film([0, 0, 0, 0, 0, 0, 0, 1, 1, 0]), exportText, cover(), [piece]);
+  assert.ok(!late.warnings.some(w => fail.test(w)));
+  assert.equal(report.doneTileFrame([0, 0, 0, 0, 0, 0, 0, 1, 1, 0], 4, 10), 7);
+  assert.equal(report.doneTileFrame([1, 1, 1, 1, 1, 1, 1, 1, 1, 1], 4, 10), 4);
+  assert.equal(report.doneTileFrame(Array(10).fill(0), 4, 10), 4, "never: the finished frame");
+  assert.equal(report.doneTileFrame([0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 4, 9), 4, "not after it is taken away");
+  // a ground piece is judged by its footprint instead
+  const [ground] = summarizeChecks(film(Array(10).fill(0), "paint"), exportText, cover("paint", true),
+    [{ name: "West", kind: "paint", hasText: false }]);
+  assert.ok(!ground.warnings.some(w => fail.test(w)));
+});

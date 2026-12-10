@@ -8,6 +8,7 @@ import { treatmentsFor } from "../themes.ts";
 import { GFX_SEE_THROUGH_LAYER } from "../fitLayer.ts";
 import type { FitMaterialFactory } from "../fitLight.ts";
 import type { PieceLight } from "../fitShade.ts";
+import { lightPower, lightReach } from "../lightBudget.ts";
 import type { Built, Ctx } from "../gfx.ts";
 import { arrowDefaults, world, type ArrowItem, type RGB } from "../gfxPlan.ts";
 import { arrowPose, type ArrowWalk } from "./arrowMotion.ts";
@@ -55,6 +56,9 @@ function foldedMetal(root: THREE.Group, x: Fitted) {
   }
 }
 
+/** How bright a lit tube arrow's glass is over the local white. */
+export const ARROW_TUBE_GLOW = 4;
+
 function lightTube(root: THREE.Group, x: Fitted, it: ArrowItem): PieceLight {
   const random = rng(x.seed);
   const points = [[-0.46, -0.071], [0.073, -0.071], [0.073, -0.247], [0.47, 0],
@@ -98,8 +102,10 @@ function lightTube(root: THREE.Group, x: Fitted, it: ArrowItem): PieceLight {
   const { treatments } = treatmentsFor(x.cfg.theme, it.treat);
   const flicker = treatments.includes("flicker");
   const phase = flickerPhase(x.seed);
-  return { name: it.name, at: world(it.at.u, it.at.v, it.at.y), color: glass, radius: 2.5 * arrowDefaults(it).size,
-    power: t => t < it.t0 || t >= (it.until ?? Infinity) ? 0 : level * 0.85 *
+  // [spill] its glass (36 mm across, about 2.5 lengths of the arrow in all) at ARROW_TUBE_GLOW times the local white
+  const size = arrowDefaults(it).size, full = lightPower(0.036 * size * 2.5 * size, ARROW_TUBE_GLOW);
+  return { name: it.name, at: world(it.at.u, it.at.v, it.at.y), color: glass, radius: lightReach(full),
+    power: t => t < it.t0 || t >= (it.until ?? Infinity) ? 0 : level * full *
       (flicker ? 0.72 + 0.28 * Math.sin(31 * t + phase) * Math.sin(13 * t + phase) : 1) };
 }
 
