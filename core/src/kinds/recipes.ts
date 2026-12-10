@@ -636,7 +636,7 @@ const recipes = {
       const larger = reading && reach.cap > 0 ? Math.min(BOARD_SCALE_RANGE[1], upCm(needed(reading) / reach.cap)) : undefined;
       return listed(readWarning(boardCap(it), reading, reach.floor ? "hung here, it would reach the floor any larger"
         : `a board's capitals are ${SIGN_MAX_CAP} m at most`, reach.floor ? "pin it under something higher, or use --mount wall"
-        : larger && `make it larger with --set ${it.name}.scale=${larger}`));
+        : larger ? `make it larger with --set ${it.name}.scale=${larger}` : undefined));
     },
     wallSpan(item) {
       const span = boardSpan(item as unknown as BoardItem);
