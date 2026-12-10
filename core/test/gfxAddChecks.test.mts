@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  chooseDesign, flagRefusal, groundDisagreement, groundStop, parseArgs, readNotes, setValueProblem, wallPoint,
+  chooseDesign, flagRefusal, groundDisagreement, groundStop, paintLane, parseArgs, readNotes, setValueProblem, wallPoint,
 } from "../src/gfxAdd.ts";
 import { formatReport, hasWords, onGround } from "../src/gfxAddReport.ts";
 import type { GfxItem } from "../src/gfxPlan.ts";
@@ -412,6 +412,34 @@ test("CLI adds a board pinned where the walk never comes within 6 m: no wake, it
   assert.equal(near.status, 0, near.stderr);
   assert.match(near.stdout, /wake: \{"within":6\}/);
   assert.doesNotMatch(near.stderr, /flips at t0/);
+});
+
+test("a paint's lane is the extent of its page across the strip, whichever way the page lies", timeout, () => {
+  // src/gfxPlan.ts paintLayout: the page's right is `along`, its bottom hand * perp(along) (perp(p) = (-p.v, p.u)).
+  const layout = (at: { u: number; v: number }, along: { u: number; v: number }, width: number, height: number, hand = 1) => ({
+    width, height, room: (x: number, y: number): [number, number] => [at.u + along.u * x - hand * along.v * y, at.v + along.v * x + hand * along.u * y],
+  });
+  const line = { from: { u: 0, v: 0 }, to: { u: 0, v: 3 } }, at = { u: 0, v: 1.5 };
+  const close = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+  for (const hand of [1, -1]) {
+    close(paintLane(layout(at, { u: -hand, v: 0 }, 5.376, 1.6, hand), line), 5.376); // the words across the walk
+    close(paintLane(layout(at, { u: 0, v: 1 }, 5.376, 1.6, hand), line), 1.6); // the words along it (before H3)
+  }
+  // off the line (a --set at) the far side counts
+  close(paintLane(layout({ u: 0.5, v: 1.5 }, { u: -1, v: 0 }, 2, 1), line), 3);
+});
+
+test("CLI measures a paint strip's ground across the whole width of its words", { timeout: 120_000 }, async t => {
+  const p = project(t, "paint-lane");
+  p.measure({ samples: ["+0.000", "+0.005", "+0.010"] });
+  const dry = p.run("--note", "1", "--kind", "paint", "--text", "EXIT", "--to", "6,-1", "--ground", "0", "--dry-run");
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /along: \{"u":0,"v":-?1\}/, "the words run across the strip, which runs along u");
+  const [road] = p.calls().filter(call => call[1] === "tools/roadsurface.py") as string[][];
+  const half = Number(road[road.indexOf("--half") + 1]);
+  const words = 4 * 1.6 * 0.84; // EXIT at the default capitals (src/kinds/paintPlan.ts)
+  assert.ok(half >= words / 2 + 0.05, `--half ${half}: the letters reach ${(words / 2).toFixed(3)} m from the strip's line`);
+  assert.equal(half, +(words / 2 + 0.3).toFixed(5));
 });
 
 test("CLI measures overhead once for a hung board", { timeout: 120_000 }, async t => {

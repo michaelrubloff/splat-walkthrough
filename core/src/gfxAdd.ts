@@ -209,6 +209,23 @@ export function groundQuality(grid: PaintGrid, lane: number) {
   return { coverage: total ? seen / total : null, uncaptured, outlierCells };
 }
 
+/**
+ * The width of ground a paint's lettering needs measured across its strip: twice the farthest a corner of its page
+ * (src/gfxPlan.ts paintLayout: `room` lays the page's x right along `width`, its y down along `height`) lies from the
+ * strip's line. A note's words run across the walk, so that is their width; their height runs along the strip.
+ */
+export function paintLane(layout: { room: (x: number, y: number) => [number, number]; width: number; height: number },
+    line: { from: UV; to: UV }): number {
+  const du = line.to.u - line.from.u, dv = line.to.v - line.from.v, length = Math.hypot(du, dv);
+  if (!(length > 0)) throw new Error("A paint strip needs distinct endpoints");
+  const across = (x: number, y: number) => {
+    const [u, v] = layout.room(x, y);
+    return Math.abs((v - line.from.v) * du - (u - line.from.u) * dv) / length;
+  };
+  const w = layout.width / 2, h = layout.height / 2;
+  return 2 * Math.max(across(-w, -h), across(w, -h), across(-w, h), across(w, h));
+}
+
 export function walkPath(poses: { pos: [number, number, number] }[], fromFrame: number): UV[] {
   // The starter has no scene.json until it becomes a project. Load the room only for walk operations.
   const { worldToRoom } = createRequire(import.meta.url)("./room.ts") as typeof import("./room.ts");

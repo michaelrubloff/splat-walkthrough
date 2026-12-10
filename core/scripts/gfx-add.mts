@@ -7,7 +7,7 @@ import {
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-  anchorOf, applySet, boardMount, chooseDesign, engineRefusal, flagRefusal, insertEntries, parseArgs, pieceName, preconditionWarnings, readNotes, setValueProblem,
+  anchorOf, applySet, boardMount, chooseDesign, engineRefusal, flagRefusal, insertEntries, paintLane, parseArgs, pieceName, preconditionWarnings, readNotes, setValueProblem,
   alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundQuality, groundStop, hangReach, lastHeading, nextTurnTarget, SENTINEL, denseLayers, profileBins, signHang, sentinelHint, STANDS_AT_PIN, walkPath,
   readWallFit, wallArgs, wallInputs, wallPoint, wallWarnings,
   type AddRequest, type Note, type PaintGrid, type Piece,
@@ -526,7 +526,8 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
   if (input.line) {
     const { paintLayout, routeDefaults } = await import("../src/gfxPlan.ts");
     const item = recipe.build(input).item as PaintItem | RouteItem;
-    const lane = item.kind === "paint" ? paintLayout(item).height : routeDefaults(item).lane;
+    // Paint's words run across the walk: the lane is the lettering's extent across the strip, not along it.
+    const lane = item.kind === "paint" ? paintLane(paintLayout(item), input.line) : routeDefaults(item).lane;
     const measured = measureRoadSurface(name, input.line, lane, center, say, fallback, false,
       piece.alongWalk === undefined ? undefined : ground)!;
     input.line.to = measured.to;
