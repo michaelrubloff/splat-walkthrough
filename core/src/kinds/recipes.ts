@@ -2,6 +2,7 @@ import type { NeonItem, P3, PaintItem, UV, WallFit } from "../gfxPlan.ts";
 import { labelSize } from "./labelSize.ts";
 import { NEON_DESIGN_IDS, NEON_SHAPES, NEON_STANDOFF, neonSpan } from "./neonPlan.ts";
 import { signCapHeight, signSize } from "./signSize.ts";
+import { tickerMessageProblem } from "./tickerText.ts";
 export type { UV } from "../gfxPlan.ts";
 
 /** The kinds a note can become. A signage kind has no recipe until its own task adds one (and takes it off
@@ -23,6 +24,7 @@ export type RecipeInput = {
   text?: string[];
   glyphs?: string[];
   line?: { from: UV; to: UV };
+  end?: P3; // a recipe that spans two notes (usesEnd): the second note's clicked point, `at` being the first's
   target?: UV;
   groundImport?: string;
   set?: Record<string, unknown>;
@@ -31,9 +33,14 @@ export type Built = { item: Record<string, unknown>; imports: { name: string; pa
 export type Recipe = {
   kind: FromNoteKind;
   fields: Record<string, string>;
-  measures: ("ground" | "underside" | "roadsurface" | "wall")[];
+  /** "midspan" is the underside overhead at the middle between a recipe's two notes (see usesEnd). */
+  measures: ("ground" | "underside" | "roadsurface" | "wall" | "midspan")[];
   needsText: boolean;
   usesLine: boolean;
+  /** A piece between two notes (--note A --to-note B), the second arriving as `end` with its height. */
+  usesEnd?: boolean;
+  /** What to tell the user about a built piece (it stays where it is). */
+  warn?: (item: Record<string, unknown>) => string[];
   selfLit: (design: string | undefined) => boolean;
   /** A recipe that measures "wall": the built piece's width along the wall and the world height of its top, which
    * gfx-add checks against the measured wall (wallWarnings in gfxAdd.ts). */
@@ -326,13 +333,69 @@ const recipes = {
       });
     },
   },
+  ticker: {
+    kind: "ticker",
+    fields: {
+      from: "Sets one end of the band: the first note's point in room coordinates u and v.",
+      to: "Sets the other end: the second note's point.",
+      y: "Sets the world height of the center of the LEDs in meters. A note gives the mean of the two points' heights.",
+      message: "Sets the scrolling text. Use {X} for a marked character, * for a separator and {#rrggbb} to color what follows until the next mark.",
+      label: "Sets the fixed block of words at the left end of a newsCrawl. A note takes it from the first of two --text lines.",
+      bullets: "Sets background (bg) and letter (fg) hex colors for each marked character.",
+      color: "Sets the main LED color in hex. A newsCrawl defaults to white.",
+      pitch: "Sets the distance between LEDs in meters.",
+      rows: "Sets the height in LED rows. Use at least seven, or nine for discs.",
+      module: "Sets the number of columns in each power-on section.",
+      scroll: "Sets the scrolling speed in LED columns per second.",
+      rods: "Set toY to the world height where the rods attach. Set every to the spacing between rods in meters. A note takes the overhead surface at the middle, when within 1.5 m above.",
+    },
+    measures: ["midspan"],
+    needsText: true,
+    usesLine: false,
+    usesEnd: true,
+    selfLit: design => design === "fullColor" || design === "newsCrawl",
+    warn: item => item.rods ? [] : ["nothing within 1.5 m above the middle of the band to hang it from: it floats at the pins. "
+      + "Pin both notes under a beam, or hang it yourself with --set <name>.rods={\"toY\":<height>,\"every\":2}"],
+    build(input) {
+      const { at, end } = input;
+      const point = (p: P3 | undefined, which: string): P3 => {
+        if (!p || ![p.u, p.v, p.y].every(Number.isFinite)) {
+          throw new Error(`${input.name} needs ${which} note's clicked point: pin it on the structure the band runs along`);
+        }
+        return p;
+      };
+      const a = point(at, "the first"), b = point(end, "the second");
+      const run = Math.hypot(b.u - a.u, b.v - a.v);
+      if (!(run >= 1 - 1e-9)) throw new Error(`the two notes are ${run.toFixed(2)} m apart: a ticker needs at least 1 m between them`);
+      const rise = Math.abs(b.y - a.y);
+      if (rise > 0.3 + 1e-9) throw new Error(`the two notes differ by ${rise.toFixed(2)} m in height (limit 0.3 m): pin both on the same run`);
+      if (!input.text?.some(line => line.trim())) throw new Error(`${input.name} needs text`);
+      if (!input.faceToward) throw new Error(`${input.name} needs faceToward`);
+      const design = input.set?.design ?? input.design;
+      const news = design === "newsCrawl";
+      // A newsCrawl with two or more lines takes the first as its fixed label.
+      const lines = input.text.map(line => line.trim()).filter(Boolean);
+      const label = news && lines.length > 1 ? lines.shift() : undefined;
+      const message = lines.join(" * ") + " * ";
+      const problem = tickerMessageProblem(message) ?? (label === undefined ? undefined : tickerMessageProblem(label));
+      if (problem) throw new Error(`${input.name}: ${problem}`);
+      const y = (a.y + b.y) / 2;
+      // The housing's top is half the band plus its rim above y; rods need a hand's width of reach above it.
+      const [pitch, rows] = news ? [0.05, 9] : [0.055, 11];
+      const reach = input.underside !== undefined && Number.isFinite(input.underside) ? input.underside : undefined;
+      const rods = reach !== undefined && reach > y && reach - y <= 1.5 && reach - (y + pitch * rows / 2 + 0.07) >= 0.1
+        ? { toY: reach, every: 2 } : undefined;
+      const item = { kind: "ticker", name: input.name, t0: input.t0, ...(input.design !== undefined && { design: input.design }),
+        faceToward: input.faceToward, from: { u: a.u, v: a.v }, to: { u: b.u, v: b.v }, y, message,
+        ...(label !== undefined && { label }), ...(news && { pitch, rows }), ...(rods && { rods }), ...input.set };
+      return { item, imports: [] };
+    },
+  },
 } satisfies { [K in FromNoteKind]?: Recipe & { kind: K } };
 export const RECIPES: { [K in keyof typeof recipes]: Recipe } = recipes;
 
-// A kind leaves this list when its recipe lands.
-export const NOT_FROM_NOTE = {
-  ticker: "Adding a ticker from a note is unsupported. Measure its two ends and follow guide-graphics-reference.md.",
-} satisfies { [K in FromNoteKind]?: string };
+// A kind leaves this list when its recipe lands; every kind has one now.
+export const NOT_FROM_NOTE: { [K in FromNoteKind]?: string } = {};
 
 /** Print an object literal for the items array. Only the recorded ground import is source code. */
 export function entrySource({ item, imports }: Built): string {

@@ -2309,3 +2309,304 @@ test("neon tubes are closed surfaces facing outward: every triangle's winding ag
     }
   });
 });
+
+// ---------------------------------------------------------------------------------------------------- ticker designs
+const baseTicker: TickerItem = { ...sampleTickerItem, name: "board", y: 2.4, message: "MAIN HALL * ",
+  from: { u: -3, v: 0 }, to: { u: 3, v: 0 }, rods: { toY: 3.1, every: 2 } };
+
+test("a ticker with no design, or classic, builds as it did on slim-guide", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const [label, item, cfg, expected] of [
+      ["plain", baseTicker, {}, "8a92200c534b4dd7dc6b986e877c128a9e6703a1e4aeaa7f0e6ff649f15063f2"],
+      ["classic named", { ...baseTicker, design: "classic" }, {}, "8a92200c534b4dd7dc6b986e877c128a9e6703a1e4aeaa7f0e6ff649f15063f2"],
+      ["fitted by the film", baseTicker, { fit: true }, "8d85c13d0ca99c0228537b990a9b60042927eb333311102d3bb44d837fc73975"],
+      ["dead bulbs", { ...baseTicker, treat: ["deadBulbs"] }, { fit: true }, "f3f7ad5d6f5d1770c5f24aef360c69512c8ed1beb19630f917f04429839e2b8d"],
+      ["bullets, no rods", { ...sampleTickerItem, rods: undefined }, {}, "8baa04add4544cdb66c9eeea926efaa41772c315ee1502a42bac9ad8ef25197c"],
+    ] as [string, TickerItem, Record<string, unknown>, string][]) {
+      const e = sceneEngine();
+      const gfx = await buildGfx(e, signCfg([item], cfg));
+      t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+      // the unfitted material's program key counts nodes made so far in the process, so every case is pinned by its WGSL
+      const got = fingerprint(gfx, [0, 0.3, 1.2, 2.5, 6], true);
+      assert.equal(got, expected, label);
+    }
+  });
+});
+
+const { tickerLabelCols, tickerLightAt, tickerFrame } = await import("../src/gfxPlan.ts");
+const { makeTicker: makeBoardTicker } = await import("../src/kinds/ticker.ts");
+const tickerDesigns = ["classic", "fullColor", "newsCrawl"] as const;
+const fittedTicker = (design: string, more: Partial<TickerItem> = {}): TickerItem => ({ ...baseTicker, design, ...more });
+const buildTickers = async (items: TickerItem[], t: { after: (fn: () => void) => void }, more: Record<string, unknown> = {}) => {
+  const e = sceneEngine();
+  const gfx = await buildGfx(e, signCfg(items, more));
+  t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+  return { e, gfx };
+};
+/** The RGBA of an LED cell: `row` counts from the top, as the message is drawn. */
+const ledAt = (cells: { data: Uint8Array; W: number; rows: number }, col: number, row: number) =>
+  Array.from(cells.data.slice(4 * ((cells.rows - 1 - row) * cells.W + col), 4 * ((cells.rows - 1 - row) * cells.W + col) + 4));
+
+test("ticker designs: classic first, the others draw with the scan's light", { timeout: 10_000 }, () => {
+  const cfg = { items: [] } as unknown as GfxConfig;
+  assert.deepEqual(designsOf("ticker").map(d => d.id), [...tickerDesigns]);
+  assert.equal(itemNeedsFit(cfg, baseTicker), false);
+  assert.equal(itemNeedsFit(cfg, fittedTicker("classic")), false);
+  assert.equal(itemNeedsFit(cfg, fittedTicker("fullColor")), true);
+  assert.equal(itemNeedsFit(cfg, fittedTicker("newsCrawl")), true);
+});
+
+test("a {#rrggbb} mark colors every LED after it, until the next mark", { timeout: 10_000 }, () => {
+  const item = fittedTicker("fullColor", { message: "A{#00ff00}B{#ff0000}C", color: "#ffffff" });
+  const cells = messageCells(item);
+  // a letter is 5 glyph columns, each LED twice, and 2 blank columns: 12 columns
+  assert.equal(cells.W, 36);
+  const lit = (group: number) => {
+    const colors = new Set<string>();
+    for (let col = group * 12; col < group * 12 + 12; col++) for (let row = 0; row < cells.rows; row++) {
+      const [r, g, b, a] = ledAt(cells, col, row);
+      if (a > 0) colors.add([r, g, b].join());
+    }
+    return [...colors];
+  };
+  assert.deepEqual(lit(0), ["255,255,255"], "before any mark: the item's color");
+  assert.deepEqual(lit(1), ["0,255,0"], "after {#00ff00}");
+  assert.deepEqual(lit(2), ["255,0,0"], "after {#ff0000}");
+  // separators and bullets take the color in force too
+  const marked = messageCells(fittedTicker("fullColor", { message: "{#0000ff}*" }));
+  assert.deepEqual([...new Set(Array.from({ length: marked.rows }, (_, row) => ledAt(marked, 0, row)).filter(c => c[3]).map(c => c.join()))], ["0,0,255,255"]);
+  assert.throws(() => messageCells(fittedTicker("fullColor", { message: "A{#12}B" })), /ticker "board" has a color mark that is not \{#rrggbb\}/);
+  assert.throws(() => messageCells(fittedTicker("fullColor", { message: "A{#00ff0g}" })), /color mark/);
+});
+
+test("every ticker design builds; a newsCrawl builds without a label and with one, which takes a block of the band", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const log = t.mock.method(console, "log", () => {});
+    const { gfx } = await buildTickers([fittedTicker("classic"), fittedTicker("fullColor", { name: "board" }),
+      fittedTicker("newsCrawl", { name: "plain" }), fittedTicker("newsCrawl", { name: "news", label: "Breaking" })], t);
+    const metrics = log.mock.calls.map(c => String(c.arguments[0])).filter(l => l.startsWith("gfx-metrics"));
+    assert.equal(metrics.length, 4);
+    assert.match(metrics[1], /fullColor .*109x11 LEDs at 55 mm/);
+    assert.doesNotMatch(metrics[2], /label block/);
+    const F = tickerFrame(fittedTicker("newsCrawl", { label: "Breaking" }));
+    const labelCols = tickerLabelCols(fittedTicker("newsCrawl", { label: "Breaking" }), F.cols);
+    assert.ok(labelCols >= 14 && labelCols <= F.cols * 0.3, `${labelCols}`);
+    assert.match(metrics[3], new RegExp(`label block ${labelCols} LEDs`));
+    assert.equal(tickerLabelCols(fittedTicker("newsCrawl"), F.cols), 0);
+    assert.ok(meshesOf({ objects: [gfx.objects[3]] }).length > meshesOf({ objects: [gfx.objects[2]] }).length, "the label block is a part of its own");
+    for (const root of gfx.objects) assert.equal(root.children.length > 3, true);
+  });
+});
+
+test("a full color board and a news crawl each make one piece light, a classic ticker none", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const [design, lights] of [["fullColor", 1], ["newsCrawl", 1], ["classic", 0]] as const) {
+      const { e } = await buildTickers([fittedTicker(design)], t);
+      assert.equal(e.pieceLights?.slots.length ?? 0, lights, design);
+    }
+  });
+});
+
+test("a ticker's planned light spot is where its builder puts the light", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const design of ["fullColor", "newsCrawl"] as const) {
+      for (const item of [fittedTicker(design), fittedTicker(design, { from: { u: -2, v: 1.5 }, to: { u: 3, v: -2 }, y: 3.1, faceToward: { u: 4, v: 6 }, rods: { toY: 4.2, every: 2 } })]) {
+        const { e, gfx } = await buildTickers([item], t);
+        gfx.update(item.t0 + 3);
+        const slot = e.pieceLights!.slots[0].sphere.value;
+        const [spot] = lightSpots(item, design);
+        assert.equal(spot.name, item.name);
+        assert.ok(Math.hypot(slot.x - spot.at[0], slot.y - spot.at[1], slot.z - spot.at[2]) < 0.001, `${design}: ${slot.toArray()} vs ${spot.at}`);
+        // 0.25 m in front of the middle of the face, on the walker's side
+        const F = tickerFrame(item);
+        const expected = new THREE.Vector3(...F.center).addScaledVector(new THREE.Vector3(...F.normal), 0.25);
+        assert.ok(expected.distanceTo(new THREE.Vector3(...spot.at)) < 1e-9);
+        assert.deepEqual(tickerLightAt(item), spot.at);
+        const toward = new THREE.Vector3(...world(item.faceToward.u, item.faceToward.v, item.y)).sub(new THREE.Vector3(...F.center));
+        assert.ok(toward.dot(new THREE.Vector3(...F.normal)) > 0, "on the walker's side");
+      }
+    }
+    assert.deepEqual(lightSpots(baseTicker, "classic"), []);
+    assert.deepEqual(lightSpots(fittedTicker("classic"), "classic"), []);
+  });
+});
+
+test("the board's light follows the colors on show; the panel's is a cool white; both fade in with the ticker", { timeout: 30_000 }, async t => {
+  const { readPlace } = await import("../src/place.ts");
+  await withSignDoc(async () => {
+    const green = "{#00ff00}" + "A".repeat(70), red = "{#ff0000}" + "A".repeat(70);
+    const item = fittedTicker("fullColor", { message: `${green} ${red} ` });
+    const { e, gfx } = await buildTickers([item], t);
+    gfx.update(0);
+    assert.equal(e.pieceLights!.slots[0].radiance.value.length(), 0, "dark before it powers on");
+    const hue = (at: number) => {
+      gfx.update(item.t0 + at);
+      const [r, g, b] = e.pieceLights!.slots[0].radiance.value.toArray();
+      assert.ok(r + g + b > 0, `lit at ${at}`);
+      return { r, g, b };
+    };
+    const early = hue(3), late = hue(3 + 840 / 20);
+    assert.ok(early.g > 4 * early.r && early.g > 4 * early.b, `green first: ${JSON.stringify(early)}`);
+    assert.ok(late.r > 4 * late.g && late.r > 4 * late.b, `red later: ${JSON.stringify(late)}`);
+    const again = hue(3);
+    assert.deepEqual(again, early, "seeking back gives the same color");
+    // the news panel: kelvin white, cooler for a cooler place
+    const place = (kelvin: number) => readPlace({ name: "", measured: { palette: [], brightness: 0.5, kelvin, keyLight: null } });
+    const tints: number[][] = [];
+    for (const more of [{}, { place: place(3000) }, { place: place(9000) }]) {
+      const built = await buildTickers([fittedTicker("newsCrawl")], t, more);
+      built.gfx.update(baseTicker.t0 + 3);
+      tints.push(built.e.pieceLights!.slots[0].radiance.value.toArray());
+    }
+    assert.ok(tints[1][2] / tints[1][0] < tints[0][2] / tints[0][0], "3000 K is warmer than the default");
+    assert.ok(tints[2][2] / tints[2][0] > tints[0][2] / tints[0][0], "9000 K is cooler");
+  });
+});
+
+test("a ticker's state is a pure function of film time for every design", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const items = [fittedTicker("classic"), fittedTicker("fullColor", { name: "a" }), fittedTicker("newsCrawl", { name: "b", label: "Live" })];
+    const { e, gfx } = await buildTickers(items, t);
+    const lights = () => e.pieceLights!.slots.map(slot => [...slot.sphere.value.toArray(), ...slot.radiance.value.toArray()]);
+    gfx.update(6);
+    const fresh = [snapshotOf(gfx), lights()];
+    gfx.update(9); gfx.update(2); gfx.update(6);
+    assert.deepEqual([snapshotOf(gfx), lights()], fresh);
+    gfx.update(baseTicker.t0 - 1);
+    assert.ok(gfx.objects.every(root => !root.visible));
+  });
+});
+
+for (const language of ["WGSL", "GLSL"] as const) {
+  test(`every ticker design builds to ${language}`, { timeout: 60_000 }, async t => {
+    await withSignDoc(async () => {
+      const { gfx } = await buildTickers(tickerDesigns.map(design => fittedTicker(design, { name: design,
+        ...(design === "newsCrawl" ? { label: "Live" } : {}) })), t, { fit: true });
+      gfx.update(6);
+      const seen = new Set<unknown>();
+      for (const root of gfx.objects) root.traverse(o => {
+        if (!(o instanceof THREE.Mesh)) return;
+        for (const material of Array.isArray(o.material) ? o.material : [o.material]) {
+          if (seen.has(material)) continue;
+          seen.add(material);
+          assert.ok(fitSurfaces.has(material), `${root.name} fitted`);
+          const probe = Array.isArray(o.material) ? new THREE.Mesh(o.geometry, material) : o;
+          const { fragmentShader, vertexShader } = buildShaders(language, probe);
+          assert.doesNotMatch(fragmentShader + vertexShader, /undefined|NaN/);
+        }
+      });
+      assert.ok(seen.size > 10);
+    });
+  });
+}
+
+test("an unknown design or a setting out of range names the ticker and fails", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const cases: [Partial<TickerItem>, RegExp][] = [
+      [{ design: "neon" }, /graphic "board": no design "neon" for ticker; try: classic, fullColor, newsCrawl/],
+      [{ design: "fullColor", pitch: 0.25 }, /graphic "board" \(ticker\): pitch must be a number from 0\.01 to 0\.2, not 0\.25/],
+      [{ design: "newsCrawl", rows: 5 }, /graphic "board" \(ticker\): rows must be a whole number from 7 to 40, not 5/],
+      [{ design: "fullColor", rows: 9.5 }, /graphic "board" \(ticker\): rows must be a whole number/],
+      [{ design: "fullColor", scroll: 0 }, /graphic "board" \(ticker\): scroll must be a number from 1 to 200/],
+      [{ design: "newsCrawl", module: 2 }, /graphic "board" \(ticker\): module must be a whole number from 4 to 128/],
+      [{ design: "fullColor", rods: { toY: 3.1, every: 0 } }, /graphic "board" \(ticker\): rods\.every must be a positive/],
+      [{ design: "newsCrawl", label: "" }, /graphic "board" \(ticker\): label must be one to 24 characters/],
+      [{ design: "newsCrawl", label: "A".repeat(25) }, /graphic "board" \(ticker\): label must be one to 24 characters/],
+      [{ design: "fullColor", label: "Live" }, /graphic "board" \(ticker\): a label belongs to the newsCrawl design, not fullColor/],
+      [{ label: "Live" }, /graphic "board" \(ticker\): a label belongs to the newsCrawl design, not classic/],
+      [{ design: "newsCrawl", label: "Live", from: { u: 0, v: 0 }, to: { u: 1.8, v: 0 } }, /a 32 LED band is too short for a label/],
+      [{ design: "fullColor", rods: { toY: 2.5, every: 2 } }, /ticker "board" rods\.toY 2\.5 is not above its housing/],
+    ];
+    for (const [change, message] of cases) {
+      await assert.rejects(buildGfx(sceneEngine(), signCfg([{ ...baseTicker, ...change } as TickerItem])), message);
+    }
+    const bare = { e: sceneEngine(), cfg: signCfg([]), head: "800 $px x", body: "500 $px x", seed: 1,
+      c: { plate: [0, 0, 0], accent: [0, 0, 0], ink: [1, 1, 1], inkDim: [1, 1, 1], steel: [0, 0, 0], dark: [0, 0, 0] } } as unknown as Parameters<typeof makeBoardTicker>[0];
+    assert.throws(() => makeBoardTicker(bare, fittedTicker("fullColor")), /graphic "board" \(ticker\) requires scan fitting/);
+  });
+});
+
+test("a ticker design with a new treatment changes its material, and an empty list changes nothing", { timeout: 180_000 }, async t => {
+  const treatments = ["flicker", "deadBulbs", "grime", "rust", "frost", "snowCap", "drained", "festive", "neglected", "pristine"] as const;
+  const signature = async (item: TickerItem, theme?: string) => {
+    const { gfx } = await buildTickers([item], t, { theme }); // an explicit list overrides the theme
+    gfx.update(6);
+    const shaders = new Map<unknown, string>();
+    for (const mesh of meshesOf(gfx)) {
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const material of materials) {
+        if (!shaders.has(material)) shaders.set(material,
+          buildShaders("WGSL", Array.isArray(mesh.material) ? new THREE.Mesh(mesh.geometry, material) : mesh).fragmentShader);
+      }
+    }
+    return createHash("sha256").update([...shaders.values()].join("\n")).update(JSON.stringify(snapshotOf(gfx))).digest("hex");
+  };
+  await withSignDoc(async () => {
+    for (const design of ["fullColor", "newsCrawl"] as const) {
+      const more = design === "newsCrawl" ? { label: "Live" } : {};
+      const none = await signature(fittedTicker(design, { ...more, treat: [] }));
+      assert.equal(await signature(fittedTicker(design, { ...more, treat: [] })), none, `${design}: repeatable`);
+      assert.notEqual(await signature(fittedTicker(design, more), "abandoned"), none, `${design}: the theme does act`);
+      assert.equal(await signature(fittedTicker(design, { ...more, treat: [] }), "abandoned"), none, `${design}: [] changes nothing`);
+      for (const treatment of treatments) {
+        if (design === "newsCrawl" && treatment === "festive") continue; // the crawl is white: only the board's palette warms
+        assert.notEqual(await signature(fittedTicker(design, { ...more, treat: [treatment] })), none, `${design} ${treatment}`);
+      }
+    }
+  });
+});
+
+test("dead LEDs are 12 % of the crawl, seeded, and dim the light; flicker moves it", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    const log = t.mock.method(console, "log", () => {});
+    const radiance = async (item: TickerItem, at: number) => {
+      const { e } = await buildTickers([item], t).then(async built => { built.gfx.update(at); return built; });
+      return e.pieceLights!.slots[0].radiance.value.length();
+    };
+    const dead = () => Number(/, (\d+) dead/.exec(String(log.mock.calls.map(c => c.arguments[0]).filter(l => String(l).startsWith("gfx-metrics")).at(-1)))?.[1]);
+    const live = await radiance(fittedTicker("fullColor", { treat: [] }), 6);
+    assert.equal(dead(), 0);
+    const dim = await radiance(fittedTicker("fullColor", { treat: ["deadBulbs"] }), 6);
+    assert.equal(dead(), Math.round(0.12 * 109 * 11));
+    assert.ok(dim < live * 0.95 && dim > live * 0.8, `${dim} of ${live}`);
+    const news = fittedTicker("newsCrawl", { treat: ["deadBulbs"], label: "Live" });
+    await radiance(news, 6);
+    const crawl = 109 - tickerLabelCols(news, 109);
+    assert.equal(dead(), Math.round(0.12 * crawl * 11), "the label block is not LEDs");
+    const lengths = [];
+    for (const at of [6, 6.013, 6.041, 6.09]) lengths.push(await radiance(fittedTicker("newsCrawl", { treat: ["flicker"] }), at));
+    assert.ok(Math.max(...lengths) - Math.min(...lengths) > 0.02 * lengths[0], lengths.join());
+  });
+});
+
+test("a ticker hangs from rods, or cables for the panel, up to the measured height, and from nothing without rods", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const { gfx } = await buildTickers([fittedTicker("fullColor"), fittedTicker("newsCrawl", { name: "b" }),
+      fittedTicker("fullColor", { name: "c", rods: undefined }), fittedTicker("newsCrawl", { name: "d", rods: undefined })], t);
+    const hangers = (root: InstanceType<typeof THREE.Object3D>) => {
+      let cables = 0, bars = 0;
+      root.traverse(o => {
+        if (!(o instanceof THREE.Mesh)) return;
+        if (o.geometry instanceof THREE.CylinderGeometry) cables++;
+        else if (o.geometry instanceof THREE.BoxGeometry && o.geometry.parameters.width === 0.035) bars++;
+      });
+      return [cables, bars];
+    };
+    assert.deepEqual(hangers(gfx.objects[0]), [0, 3]);
+    assert.deepEqual(hangers(gfx.objects[1]), [3, 0]);
+    assert.deepEqual(hangers(gfx.objects[2]), [0, 0]);
+    assert.deepEqual(hangers(gfx.objects[3]), [0, 0]);
+    // the rods reach the measured height
+    for (const root of [gfx.objects[0], gfx.objects[1]]) {
+      root.updateMatrixWorld(true);
+      let top = -Infinity;
+      root.traverse(o => {
+        if (o instanceof THREE.Mesh && (o.geometry instanceof THREE.CylinderGeometry || (o.geometry instanceof THREE.BoxGeometry && o.geometry.parameters.width === 0.035))) {
+          o.geometry.computeBoundingBox();
+          top = Math.max(top, o.geometry.boundingBox!.max.clone().applyMatrix4(o.matrixWorld).y);
+        }
+      });
+      assert.ok(Math.abs(top - baseTicker.rods!.toY) < 0.001, `${top}`);
+    }
+  });
+});

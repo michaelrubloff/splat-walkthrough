@@ -106,7 +106,7 @@ test("recipes reject nonfinite anchor, ground and underside", timeout, () => {
 test("every recipe's built entry passes designOf", timeout, () => {
   for (const recipe of Object.values(RECIPES)) {
     if (recipe.measures.includes("wall")) continue; // a wall recipe needs the wall fit
-    const input = { ...strip, underside: 3, faceToward, text: ["West hall"], at: { ...note.anchor, y: 1.3 } };
+    const input = { ...strip, underside: 3, faceToward, text: ["West hall"], at: { ...note.anchor, y: 1.3 }, end: { u: 5, v: -1, y: 1.3 } };
     const { item } = recipe.build(input);
     assert.equal(item.kind, recipe.kind);
     assert.equal(item.name, input.name);
@@ -119,21 +119,24 @@ test("every recipe's built entry passes designOf", timeout, () => {
   }
 });
 
-test("only lightTube arrows, lightStrip paint, lightbox signs, callout labels and every neon are self-lit", timeout, () => {
+test("only lightTube arrows, lightStrip paint, lightbox signs, callout labels, every neon and the lit ticker designs are self-lit", timeout, () => {
   for (const recipe of Object.values(RECIPES)) {
     assert.equal(recipe.selfLit("lightTube"), recipe.kind === "arrow");
     assert.equal(recipe.selfLit("lightStrip"), recipe.kind === "paint");
     assert.equal(recipe.selfLit("lightbox"), recipe.kind === "sign");
     assert.equal(recipe.selfLit("callout"), recipe.kind === "label");
     assert.equal(recipe.selfLit("placard"), false);
+    assert.equal(recipe.selfLit("fullColor"), recipe.kind === "ticker");
+    assert.equal(recipe.selfLit("newsCrawl"), recipe.kind === "ticker");
+    assert.equal(recipe.selfLit("classic"), false);
     for (const design of ["glassTube", "ledFlex", "bareTube"]) assert.equal(recipe.selfLit(design), recipe.kind === "neon", design);
     assert.equal(recipe.selfLit(undefined), recipe.kind === "neon"); // a neon's first design lights the scan
   }
 });
 
-test("NOT_FROM_NOTE names ticker", timeout, () => {
-  assert.deepEqual(Object.keys(NOT_FROM_NOTE).sort(), ["ticker"]);
-  for (const line of Object.values(NOT_FROM_NOTE)) assert.match(line, /guide-graphics-reference\.md/);
+test("every kind has a recipe now, so NOT_FROM_NOTE is empty", timeout, () => {
+  assert.deepEqual(Object.keys(NOT_FROM_NOTE), []);
+  assert.ok(Object.keys(RECIPES).includes("ticker"));
   assert.deepEqual(Object.keys(SHARED_FIELDS).sort(), ["design", "fx", "name", "seed", "t0", "treat", "wake"]);
 });
 
@@ -141,7 +144,7 @@ test("today's recipes build the same piece with or without the note's point and 
   const wall = { at: { u: 2, v: -1, y: 1.5 }, normal: { u: 0, v: 1 }, along: { u: 1, v: 0 },
     ground: 0.1, width: 3, top: 3, rms: 0.01 };
   for (const recipe of Object.values(RECIPES)) {
-    if (recipe.kind === "label") continue; // it is built on the clicked point itself
+    if (recipe.kind === "label" || recipe.kind === "ticker") continue; // built on the clicked points themselves
     if (recipe.measures.includes("wall")) continue; // a wall recipe needs the wall fit
     const input = { ...strip, underside: 3, faceToward, text: ["West hall"], at: { ...note.anchor, y: 1.3 } };
     assert.deepEqual(recipe.build({ ...input, at: { ...note.anchor, y: 1.5 }, wall }), recipe.build(input), recipe.kind);
@@ -303,4 +306,86 @@ test("neon says how wide and how high it stands, for the wall check", timeout, (
   const tall = RECIPES.neon.build({ ...note, name: "note4-neon", at: { u: 2, v: -1, y: 1.6 }, wall, text: undefined, glyphs: ["arrowUp"],
     set: { cap: 1.6 } }).item;
   assert.match(wallWarnings(wall, 0.1, RECIPES.neon.wallSpan!(tall).top)[0], /^taller than the wall here/);
+});
+
+// A ticker runs between two pinned notes: `at` is the first's point, `end` the second's.
+const run = { ...note, name: "note5-ticker", at: { u: 2, v: -1, y: 2.4 }, end: { u: 7, v: -1, y: 2.5 }, faceToward: { u: 4, v: 3 },
+  text: ["Main hall"], underside: 3.1 };
+
+test("ticker recipe runs from the first note's point to the second's, at their mean height, facing the first's walker", timeout, () => {
+  const { item } = RECIPES.ticker.build(run);
+  assert.equal(item.kind, "ticker");
+  assert.deepEqual(item.from, { u: 2, v: -1 });
+  assert.deepEqual(item.to, { u: 7, v: -1 });
+  assert.ok(Math.abs((item.y as number) - 2.45) < 1e-12);
+  assert.deepEqual(item.faceToward, run.faceToward);
+  assert.equal(item.message, "Main hall * ");
+  assert.equal(item.design, undefined);
+  assert.equal(item.label, undefined);
+  assert.equal(RECIPES.ticker.build({ ...run, text: ["Main hall", "Gate 4"] }).item.message, "Main hall * Gate 4 * ");
+  assert.equal(designOf(item as GfxItem).id, "classic");
+  assert.deepEqual(Object.keys(RECIPES.ticker.fields).sort(),
+    ["bullets", "color", "from", "label", "message", "module", "pitch", "rods", "rows", "scroll", "to", "y"]);
+  assert.equal(RECIPES.ticker.usesEnd, true);
+  assert.equal(RECIPES.ticker.usesLine, false);
+  assert.deepEqual(RECIPES.ticker.measures, ["midspan"]);
+});
+
+test("ticker recipe hangs rods from the underside at the middle when it is within 1.5 m above", timeout, () => {
+  const toY = (underside: number | undefined) => (RECIPES.ticker.build({ ...run, underside }).item.rods as { toY: number } | undefined)?.toY;
+  assert.equal(toY(3.1), 3.1);
+  assert.deepEqual(RECIPES.ticker.build(run).item.rods, { toY: 3.1, every: 2 });
+  assert.equal(toY(3.95), 3.95, "exactly 1.5 m up still counts");
+  assert.equal(toY(3.96), undefined);
+  for (const none of [undefined, NaN, Infinity, 2.3, 2.45]) assert.equal(toY(none), undefined, String(none));
+  assert.equal(toY(2.45 + 0.37), undefined, "under the housing's top, where no rod fits");
+  assert.equal(toY(3.05), 3.05);
+  // the report says what to do when it floats
+  assert.match(RECIPES.ticker.warn!(RECIPES.ticker.build({ ...run, underside: undefined }).item)[0], /floats at the pins.*--set <name>\.rods=/);
+  assert.deepEqual(RECIPES.ticker.warn!(RECIPES.ticker.build(run).item), []);
+});
+
+test("ticker recipe stops with each refusal", timeout, () => {
+  const refuses = (change: Record<string, unknown>, message: RegExp) =>
+    assert.throws(() => RECIPES.ticker.build({ ...run, ...change } as typeof run), message);
+  refuses({ end: { u: 2.9, v: -1, y: 2.4 } }, /the two notes are 0\.90 m apart: a ticker needs at least 1 m between them/);
+  refuses({ end: { u: 2, v: -1.99, y: 2.4 } }, /0\.99 m apart/);
+  refuses({ end: { u: 7, v: -1, y: 2.71 } }, /the two notes differ by 0\.31 m in height \(limit 0\.3 m\): pin both on the same run/);
+  refuses({ end: { u: 7, v: -1, y: 2.09 } }, /differ by 0\.31 m/);
+  refuses({ end: undefined }, /note5-ticker needs the second note's clicked point/);
+  refuses({ at: undefined }, /note5-ticker needs the first note's clicked point/);
+  refuses({ end: { u: NaN, v: 0, y: 1 } }, /second note's clicked point/);
+  refuses({ text: [] }, /needs text/);
+  refuses({ text: ["  "] }, /needs text/);
+  refuses({ faceToward: undefined }, /faceToward/);
+  refuses({ text: ["Gate #4"] }, /no glyph for "#"/);
+  refuses({ text: ["Gate {#12}"] }, /not a \{#rrggbb\} color mark/);
+  refuses({ text: ["Gate {ab}"] }, /not a \{X\} bullet/);
+  assert.doesNotThrow(() => RECIPES.ticker.build({ ...run, end: { u: 7, v: -1, y: 2.7 } }), "exactly 0.3 m is allowed");
+  assert.doesNotThrow(() => RECIPES.ticker.build({ ...run, end: { u: 3, v: -1, y: 2.4 } }), "exactly 1 m is allowed");
+  assert.doesNotThrow(() => RECIPES.ticker.build({ ...run, text: ["{#00ff00}Open {#ff0000}Closed {A}"] }));
+});
+
+test("a newsCrawl note takes its label from the first of two lines and a slimmer band", timeout, () => {
+  const { item } = RECIPES.ticker.build({ ...run, design: "newsCrawl", text: ["Live", "Trains running", "Gate 4 open"] });
+  assert.equal(item.design, "newsCrawl");
+  assert.equal(item.label, "Live");
+  assert.equal(item.message, "Trains running * Gate 4 open * ");
+  assert.deepEqual([item.pitch, item.rows], [0.05, 9]);
+  assert.deepEqual(item.rods, { toY: 3.1, every: 2 });
+  // a single line is the crawl, with no label; the board keeps the original band size
+  const plain = RECIPES.ticker.build({ ...run, design: "newsCrawl", text: ["Trains running"] }).item;
+  assert.equal(plain.label, undefined);
+  assert.equal(plain.message, "Trains running * ");
+  const board = RECIPES.ticker.build({ ...run, design: "fullColor", text: ["Live", "Trains running"] }).item;
+  assert.equal(board.label, undefined);
+  assert.equal(board.pitch, undefined);
+  assert.equal(board.message, "Live * Trains running * ");
+  assert.throws(() => RECIPES.ticker.build({ ...run, design: "newsCrawl", text: ["Gate #4", "Open"] }), /no glyph for "#"|label/);
+  // --set wins last
+  assert.equal(RECIPES.ticker.build({ ...run, set: { scroll: 30, design: "newsCrawl", label: "Late" } }).item.label, "Late");
+  assert.equal(RECIPES.ticker.build({ ...run, set: { scroll: 30 } }).item.scroll, 30);
+  // the housing's reach grows with the slimmer band: rods fit sooner
+  assert.deepEqual(RECIPES.ticker.build({ ...run, design: "newsCrawl", underside: 2.9 }).item.rods, { toY: 2.9, every: 2 });
+  assert.equal(RECIPES.ticker.build({ ...run, underside: 2.9 }).item.rods, undefined, "the taller board has no room yet");
 });

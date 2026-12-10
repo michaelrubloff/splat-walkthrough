@@ -70,7 +70,8 @@ class PreflightEngineTests(unittest.TestCase):
                                   ("sign", ', design: "lightbox"', False), ("sign", ', design: "enamel"', False),
                                   ("neon", ', text: "Open"', False), ("neon", ', design: "bareTube", shape: "heart"', False),
                                   ("label", ', design: "alternate"', False), ("label", ', design: "callout"', False),
-                                  ("label", ', design: "placard"', False), ("future", "", False)]:
+                                  ("label", ', design: "placard"', False), ("ticker", ', design: "fullColor"', False),
+                                  ("ticker", ', design: "newsCrawl"', False), ("future", "", False)]:
             with self.subTest(kind=kind):
                 write(project / "src/gfxItems.ts", 'export const GFX = { '
                       f'items: [{{kind: "{kind}"{fields}}}], fit: {str(fit).lower()} }};\n')
@@ -81,7 +82,7 @@ class PreflightEngineTests(unittest.TestCase):
 
         gfx = project / "src/gfxItems.ts"
         write(gfx, 'export const GFX = {items: [{kind: "sign"}, {kind: "sign", design: "classic"}, {kind: "label"}, '
-              '{kind: "label", design: "classic"}], fit: false};\n')
+              '{kind: "label", design: "classic"}, {kind: "ticker"}, {kind: "ticker", design: "classic"}], fit: false};\n')
         self.assertFalse(status_lines(run_preflight(project).stdout, "[gfx]"))
         write(gfx, 'const unused = {kind: "paint"};\n'
               'export const GFX = {items: [/* {kind: "arrow"} */ {kind: "route", design: "ribbon", '

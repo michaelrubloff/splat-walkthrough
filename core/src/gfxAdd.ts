@@ -295,7 +295,7 @@ export function parseArgs(argv: string[]): AddRequest {
     if (item.kind) continue;
     const previous = request.pieces[i - 1];
     const hint = item.note && previous?.kind === "arrow" ? " Use --target-note <N> to aim the previous arrow."
-      : item.note && ["paint", "route"].includes(previous?.kind) ? " Use --to-note <N> to end the previous path." : "";
+      : item.note && ["paint", "route", "ticker"].includes(previous?.kind) ? " Use --to-note <N> to end the previous piece." : "";
     throw new Error(`Each --note or --at starts a piece and needs --kind.${hint}`);
   }
   return request;
@@ -389,7 +389,7 @@ export function preconditionWarnings(state: string, brand: unknown): string[] {
 }
 
 export function engineRefusal(engine: string, kind: string, design: string | undefined, fit: boolean): string | null {
-  if (Object.hasOwn(NOT_FROM_NOTE, kind)) return NOT_FROM_NOTE[kind as keyof typeof NOT_FROM_NOTE];
+  if (Object.hasOwn(NOT_FROM_NOTE, kind)) return NOT_FROM_NOTE[kind as keyof typeof NOT_FROM_NOTE] ?? null;
   if (!Object.hasOwn(RECIPES, kind)) return `Unknown graphic kind "${kind}". Choose one of ${Object.keys(RECIPES).join(", ")}.`;
   if (engine.toLowerCase() === "playcanvas" && itemNeedsFit({ fit } as GfxConfig, { kind, design } as GfxItem)) {
     return `PlayCanvas cannot draw ${kind} (${design ?? "default"}) with fitting. Use Radix in Remotion or HyperFrames.`;

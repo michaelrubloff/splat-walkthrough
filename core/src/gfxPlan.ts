@@ -15,7 +15,8 @@
  *   title      large letters standing on the ground, rising out of it one by one
  *   route      a ribbon laid on the ground along a line, drawing itself out and ending in an arrow
  *   arrow      a hovering wayfinding arrow aimed at a point or the walk's next waypoint
- *   ticker     an LED band between two points, its message scrolling along it (src/gfxTicker.ts; PlayCanvas: src/pc/gfxTickerPc.ts)
+ *   ticker     an LED band between two points, its message scrolling along it: the original amber band (src/gfxTicker.ts; PlayCanvas: src/pc/gfxTickerPc.ts),
+ *              an RGB full color board or a news crawl with a label block (src/kinds/ticker.ts)
  *   neon       glowing tubes on a wall forming a word, an arrow or a shape; they strike on, and arrows chase (src/kinds/neon.ts)
  */
 import { roomToWorld } from "./room.ts";
@@ -110,7 +111,8 @@ export type TickerItem = Base & Facing & {
   from: UV; // the band's two ends; its face looks to the side `faceToward` is on
   to: UV;
   y: number; // world height of the center of the LED area
-  message: string; // capitals, figures and - . , : ' ! ? / & +; "*" or "·" = a separator; "{X}" = X on a colored disc
+  message: string; // capitals, figures and - . , : ' ! ? / & +; "*" or "·" = a separator; "{X}" = X on a colored disc; "{#rrggbb}" = the color of what follows (fullColor and every design)
+  label?: string; // newsCrawl: a fixed block of words at the band's left end, on the film's accent color
   bullets?: Record<string, { bg: string; fg: string }>; // the discs' colors, by character (#rrggbb)
   color?: string; // the LEDs' color (default amber, #ff7a29)
   pitch?: number; // meters between LEDs (default 0.055)
@@ -409,6 +411,14 @@ export const tickerFrame = (it: TickerItem) => {
   const cols = Math.floor(len / pitch);
   return { center: mid, right, normal: [n[0], 0, n[1]] as V3, cols, rows, pitch, w: cols * pitch, h: rows * pitch };
 };
+/** LEDs across a newsCrawl's fixed label block: about 4.6 LEDs a letter and 8 of margin, at most 30 % of the band. */
+export const tickerLabelCols = (it: TickerItem, cols: number) =>
+  it.label ? Math.min(Math.floor(cols * 0.3), Math.max(14, Math.ceil([...it.label].length * 4.6 + 8))) : 0;
+/** Where a ticker design's piece light sits: 0.25 m in front of the middle of its face, toward the walker. */
+export const tickerLightAt = (it: TickerItem): V3 => {
+  const F = tickerFrame(it);
+  return [F.center[0] + 0.25 * F.normal[0], F.center[1], F.center[2] + 0.25 * F.normal[2]];
+};
 /** Rough title size in meters (the builder measures the real one from the font and logs it as gfx-metrics). */
 export const titleSize = (it: TitleItem) => {
   const n = Math.max(...it.lines.map((l) => [...l].length));
@@ -524,6 +534,7 @@ export function lightSpots(it: GfxItem, design: string): { name: string; at: V3 
   if (it.kind === "sign" && design === "lightbox") return [{ name: it.name, at: signLightAt(it) }];
   if (it.kind === "label" && design === "callout" && it.anchor) return [{ name: it.name, at: calloutLightAt(it) }];
   if (it.kind === "neon") return [{ name: it.name, at: neonLightAt(it) }];
+  if (it.kind === "ticker" && design !== "classic") return [{ name: it.name, at: tickerLightAt(it) }];
   if (it.kind === "paint" && design === "lightStrip") {
     return [{ name: it.name, at: world(it.at.u, it.at.v, paintGroundAt(it.ground, it.at.u, it.at.v).y + 0.09) }];
   }
@@ -599,12 +610,12 @@ export const TICKER_POWER = { t0: 0.15, span: 1.15, flicker: 0.2 };
 export const messageCells = (it: TickerItem) => {
   const rows = it.rows ?? 11;
   if (rows < 7) throw new Error(`src/gfxItems.ts: ticker "${it.name}" needs at least 7 rows of LEDs`);
-  const color = hex(it.color ?? "#ff7a29");
+  let color = hex(it.color ?? "#ff7a29");
   type Cell = [number, number, number, number];
   const cols: Cell[][] = []; // cols[x][y], y = 0 at the top
   const blank = (): Cell[] => Array.from({ length: rows }, () => [0, 0, 0, 0] as Cell);
   const top = Math.floor((rows - 7) / 2);
-  const lit: Cell = [color[0], color[1], color[2], 1];
+  let lit: Cell = [color[0], color[1], color[2], 1];
   const glyph = (ch: string) => {
     const f = FONT[ch.toUpperCase()];
     if (!f) throw new Error(`src/gfxItems.ts: ticker "${it.name}" has no glyph for "${ch}" (it has A-Z, 0-9 and - . , : ' ! ? / & +)`);
@@ -614,6 +625,15 @@ export const messageCells = (it: TickerItem) => {
   let i = 0;
   while (i < msg.length) {
     const ch = msg[i];
+    if (ch === "{" && msg[i + 1] === "#") {
+      // "{#rrggbb}": everything after it, up to the next mark, is lit in that color
+      const mark = /^\{(#[0-9a-f]{6})\}/i.exec(msg.slice(i, i + 9));
+      if (!mark) throw new Error(`src/gfxItems.ts: ticker "${it.name}" has a color mark that is not {#rrggbb} (at "${msg.slice(i, i + 9)}")`);
+      color = hex(mark[1]);
+      lit = [color[0], color[1], color[2], 1];
+      i += 9;
+      continue;
+    }
     if (ch === "{" && msg[i + 2] === "}") {
       const g = msg[i + 1];
       const f = glyph(g);

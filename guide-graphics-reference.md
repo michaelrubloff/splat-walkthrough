@@ -23,7 +23,7 @@ items renders exactly as it always did, in every engine (`[gfx-idle]`).
 | `route` | a ribbon, raised chevrons, floor lights or a painted lane along a line | the line's two ends and the ground measured under it |
 | `paint` | lettering and directional arrows poured across the ground, with cutouts for covers and grates | the center, reading direction, measured ground from `roadsurface.py`, and words or glyphs |
 | `arrow` | a hovering arrow that drops into view and turns toward its target | the hover point, measured ground height and a room point or `"nextTurn"` for the next waypoint |
-| `ticker` | an LED band along a structure, its message scrolling in dot-matrix letters; it powers on module by module | its two ends, its height, the message (with optional colored bullets) |
+| `ticker` | an LED band along a structure, its message scrolling in dot-matrix letters; it powers on module by module. Designs `classic` (amber), `fullColor` (RGB board; `{#rrggbb}` in the message colors what follows; its light follows the colors) and `newsCrawl` (backlit panel: a fixed `label` block at the left and a white crawl) | its two ends, its height, the message (with optional colored bullets) |
 
 - **When:** after the walk is approved (Stage 2). The items ride on the approved motion; they never change it.
 - **Ask first** what each one should say. Every name and every number on screen comes from the user or from a

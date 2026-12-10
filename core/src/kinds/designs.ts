@@ -102,3 +102,14 @@ registerDesigns("neon", [
     tags: { era: ["industrial", "1950s", "1970s", "vintage"], materials: ["brick", "concrete", "steel", "tile", "iron"],
       setting: ["street", "alley", "market", "platform", "subway", "warehouse", "garage"], themes: ["grime", "rust", "neglected", "deadBulbs", "flicker"] } },
 ]);
+
+registerDesigns("ticker", [
+  { kind: "ticker", id: "fullColor", name: "Full color board",
+    tags: { era: ["modern", "contemporary"], materials: ["aluminum", "steel", "glass", "concrete"],
+      setting: ["station", "concourse", "terminal", "plaza", "street", "arcade", "lobby"],
+      themes: ["flicker", "deadBulbs", "festive", "drained", "frost", "snowCap"] } },
+  { kind: "ticker", id: "newsCrawl", name: "News crawl",
+    tags: { era: ["modern", "contemporary"], materials: ["aluminum", "glass", "steel", "stone"],
+      setting: ["station", "concourse", "lobby", "gallery", "museum", "plaza", "arcade"],
+      themes: ["flicker", "deadBulbs", "pristine", "frost", "drained"] } },
+]);

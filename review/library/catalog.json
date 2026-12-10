@@ -344,19 +344,22 @@
       "id": "ticker",
       "family": "Signage",
       "name": "LED ticker",
-      "description": "A band of LEDs powers on in sections and scrolls a message from right to left.",
+      "description": "A band of LEDs powers on in sections and scrolls a message from right to left. Choose the original amber band, a full color board whose message colors its LEDs and light, or a slim news crawl with a fixed label block and a white crawl. Both new designs light the scan a little.",
       "settings": {
+        "from": "Sets one end of the band in room coordinates u and v.",
+        "to": "Sets the other end of the band in room coordinates u and v.",
         "y": "Sets the world height of the center of the LEDs in meters.",
-        "message": "Sets the scrolling text. Use {X} for a marked character and * for a separator.",
+        "message": "Sets the scrolling text. Use {X} for a marked character, * for a separator and {#rrggbb} to color what follows until the next mark.",
+        "label": "Sets the fixed block of words at the left end of a newsCrawl.",
         "bullets": "Sets background (bg) and letter (fg) hex colors for each marked character.",
-        "color": "Sets the main LED color in hex.",
+        "color": "Sets the main LED color in hex. A newsCrawl defaults to white.",
         "pitch": "Sets the distance between LEDs in meters.",
         "rows": "Sets the height in LED rows. Use at least seven, or nine for discs.",
         "module": "Sets the number of columns in each power-on section.",
         "scroll": "Sets the scrolling speed in LED columns per second.",
         "rods": "Set toY to the world height where the rods attach. Set every to the spacing between rods in meters."
       },
-      "example": "export const tickerGraphic = {\n  kind: \"ticker\", name: \"LED ticker\", t0: 2,\n  faceToward: { u: 0, v: 4 }, from: { u: -3, v: 0 },\n  to: { u: 3, v: 0 }, y: 2.4, message: \"MAIN HALL * \",\n  rods: { toY: 3, every: 2 },\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
+      "example": "export const tickerGraphic = {\n  kind: \"ticker\", name: \"LED ticker\", t0: 2, design: \"newsCrawl\",\n  faceToward: { u: 0, v: 4 }, from: { u: -3, v: 0 },\n  to: { u: 3, v: 0 }, y: 2.4, label: \"Live\", pitch: 0.05, rows: 9,\n  message: \"TRAINS RUNNING * GATE 4 OPEN * \",\n  rods: { toY: 3, every: 2 },\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
     },
     {
       "group": "Portals",

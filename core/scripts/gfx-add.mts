@@ -207,6 +207,7 @@ function placementFor(piece: Piece, notes: Note[]) {
   return {
     ...(piece.at ? { anchor: piece.at, t: 0 } : pinned(notes, piece.note!)),
     note: notes.find(n => n.id === piece.note),
+    endNote: notes.find(n => n.id === piece.toNote),
     target: pin(piece.targetNote, piece.target),
     to: pin(piece.toNote, piece.to),
   };
@@ -367,6 +368,29 @@ function recordedItems(saved: Record<string, RecipeInput>, items: Map<string, Gf
   });
 }
 
+/** The second note's clicked point for a piece between two notes: only --to-note names it. */
+function endPoint(piece: Piece, placement: Placement) {
+  if (piece.toNote === undefined) throw new Error(`${piece.kind} runs between two notes: add --to-note N (the other end), after --note ${piece.note ?? "N"}`);
+  if (piece.to || piece.alongWalk !== undefined) throw new Error(`${piece.kind} takes its other end from --to-note only`);
+  const point = placement.endNote?.point;
+  if (!point) throw new Error(`note ${piece.toNote} has no point on the scan: pin it on the structure the band runs along`);
+  return point;
+}
+
+/** The underside overhead at the middle of a band, searched from its height up; undefined (said) where nothing is found within reach. */
+function midspanUnderside(name: string, a: P3, b: P3, say: Say): number | undefined {
+  const y = (a.y + b.y) / 2;
+  const du = b.u - a.u, dv = b.v - a.v, length = Math.hypot(du, dv);
+  if (!(length > 0)) return undefined;
+  const middle = { u: (a.u + b.u) / 2, v: (a.v + b.v) / 2 };
+  const samples = clearance(middle, { u: du / length, v: dv / length }, y);
+  const top = groundAgreement(samples.map(p => p.underside));
+  if (samples.every(p => Number.isNaN(p.underside))) { say(`${name}  nothing overhead at the middle of the band.`); return undefined; }
+  if (!top.ok) { say(`${name}  the three overhead readings at the middle differ by ${(top.spread * 1000).toFixed(0)} mm (limit 30 mm): no rods.`, true); return undefined; }
+  say(`${name}  underside ${top.ground.toFixed(2)} m at the middle of the band.`);
+  return top.ground;
+}
+
 async function inputFor(piece: Piece, name: string, design: string | undefined, placement: Placement, walk: Walk, say: Say, placementNote: Say) {
   const { anchor, t, note } = placement;
   const t0 = piece.t0 ?? t;
@@ -376,6 +400,14 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
   const recipe = recipeFor(piece.kind);
   // A recipe that measures "wall" gets the wall at the note's point, its normal toward where the walker stands.
   const { at, wall } = wallInputs(recipe, note?.point, faceToward, args => pythonTool("wallat", args));
+  if (recipe.usesEnd) {
+    const end = endPoint(piece, placement);
+    const underside = at && recipe.measures.includes("midspan") ? midspanUnderside(name, at, end, say) : undefined;
+    // A band between two notes stands on no ground: the recipe takes the two points and the height overhead.
+    const input: RecipeInput = { name, design, anchor, at, end, t0, faceToward, ground: piece.ground ?? 0, underside,
+      text: piece.text, groundImport: undefined };
+    return { input, surface: undefined };
+  }
   if (wall) placementNote(wallLine(name, wall));
   // On a wall the clicked point is not on the floor: the ground comes from the wall fit unless the recipe measures it.
   const groundFromWall = wall && !recipe.measures.includes("ground") ? wall : undefined;
@@ -524,7 +556,9 @@ async function run(request: AddRequest) {
     saved[input.name] = input;
     if (surface !== undefined) surfaces.set(resolve(groundFile(input.name)), surface);
     completed.set(input.name, item);
-    reportFor(input.name, headings)(`${input.name}  anchor (${input.anchor.u}, ${input.anchor.v}) ground ${input.ground} m  design ${item.design}  t0 ${item.t0}`);
+    const ground = recipe.usesEnd ? "" : ` ground ${input.ground} m`;
+    reportFor(input.name, headings)(`${input.name}  anchor (${input.anchor.u}, ${input.anchor.v})${ground}  design ${item.design}  t0 ${item.t0}`);
+    for (const warning of recipe.warn?.(built.item) ?? []) reportFor(input.name)(`${input.name}  ${warning}`, true);
     // The piece stays at the pin; the user decides whether to change it.
     if (input.wall && recipe.wallSpan) {
       const { w, top } = recipe.wallSpan(built.item);
@@ -639,7 +673,7 @@ try {
 --glyph <name>     add a paint glyph (repeatable)
 --along-walk <m>   follow the walk for this distance
 --to <u,v>         end a route or paint strip at room coordinates
---to-note <N>      end a route or paint strip at a pinned note
+--to-note <N>      end a route, a paint strip or a ticker at a pinned note
 --target <u,v>     aim an arrow at room coordinates
 --target-note <N>  aim an arrow at a pinned note
 --t0 <s>           set the start time in seconds

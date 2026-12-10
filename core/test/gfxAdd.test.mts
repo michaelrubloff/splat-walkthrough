@@ -227,8 +227,21 @@ test("PlayCanvas refuses fitted label designs and takes the classic one", timeou
   assert.equal(engineRefusal("remotion", "label", "callout", false), null);
 });
 
-test("ticker is refused with its NOT_FROM_NOTE line", timeout, () => {
-  for (const [kind, line] of Object.entries(NOT_FROM_NOTE)) assert.equal(engineRefusal("remotion", kind, undefined, false), line);
+test("PlayCanvas refuses fitted ticker designs and takes the classic one", timeout, () => {
+  for (const design of ["fullColor", "newsCrawl"]) {
+    assert.equal(engineRefusal("playcanvas", "ticker", design, false), `PlayCanvas cannot draw ticker (${design}) with fitting. Use Radix in Remotion or HyperFrames.`);
+    assert.equal(engineRefusal("remotion", "ticker", design, false), null);
+  }
+  assert.equal(engineRefusal("playcanvas", "ticker", "classic", false), null);
+  assert.equal(engineRefusal("playcanvas", "ticker", undefined, false), null);
+  assert.deepEqual(Object.keys(NOT_FROM_NOTE), [], "every kind comes from a note now");
+  assert.equal(engineRefusal("remotion", "ticker", undefined, false), null);
+});
+
+test("--to-note also ends a ticker, and the hint for a stray second note says so", timeout, () => {
+  const req = parseArgs("--note 1 --kind ticker --design fullColor --text Hall --to-note 2".split(" "));
+  assert.deepEqual(req.pieces, [{ note: 1, kind: "ticker", design: "fullColor", text: ["Hall"], toNote: 2 }]);
+  assert.throws(() => parseArgs("--note 1 --kind ticker --note 2".split(" ")), /Use --to-note <N> to end the previous piece/);
 });
 
 test("a given design wins; with no place description the default design is used and said", timeout, () => {
@@ -453,7 +466,9 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   copyFileSync(new URL("../scripts/gfx-add.mts", import.meta.url), join(root, "scripts/gfx-add.mts"));
   mkdirSync(join(root, "review"));
   const write = (file: string, value: unknown) => writeFileSync(join(root, file), JSON.stringify(value));
-  write("review/notes.json", { notes: [pin, { ...pin, id: 2, point: { u: 1, v: 2, y: 11 } }, { ...pin, id: 3, where: undefined }] });
+  write("review/notes.json", { notes: [pin, { ...pin, id: 2, point: { u: 1, v: 2, y: 11 } }, { ...pin, id: 3, where: undefined },
+    { ...pin, id: 4, point: { u: 6, v: -1, y: 10.1 } }, { ...pin, id: 5, point: { u: 6, v: -1, y: 10.5 } },
+    { ...pin, id: 6, point: { u: 3.5, v: -1, y: 10 } }] });
   write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
   write("src/place.json", sheet);
   writeFileSync(join(root, "STATE.md"), approved);
@@ -485,7 +500,7 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
       if (args[1] === "tools/vclear.py") return fixture.samples.map((g, i) =>
         "UV (" + args[2+i*2] + ", " + args[3+i*2] + ") r 0.35: 100 splats; ground " + g +
         (fixture.noOverhead ? " m; nothing dense overhead above 2.5 m" :
-          " m; underside overhead 7.20 m; clear 2.90 m; opacity in the gap 0.0 (near 0 = nothing hangs between)")
+          " m; underside overhead " + (fixture.underside ?? "7.20") + " m; clear 2.90 m; opacity in the gap 0.0 (near 0 = nothing hangs between)")
       ).join("\\n");
       if (args[1] !== "tools/roadsurface.py") throw Error("Unexpected " + args[1]);
       const name = args[args.indexOf("--name") + 1];
@@ -682,6 +697,46 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   const stray = run("--note", "1", "--kind", "title", "--post", "--text", "Hall", "--no-stills");
   assert.equal(stray.status, 1);
   assert.match(stray.stderr, /--post only applies to a label/);
+  // A ticker runs between two notes at their mean height, with rods up to the underside at the middle of the band.
+  write("review/notes.json", { notes: [pin, { ...pin, id: 2, point: { u: 1, v: 2, y: 11 } }, { ...pin, id: 3, where: undefined },
+    { ...pin, id: 4, point: { u: 6, v: -1, y: 10.1 } }, { ...pin, id: 5, point: { u: 6, v: -1, y: 10.5 } },
+    { ...pin, id: 6, point: { u: 3.5, v: -1, y: 10 } }] });
+  write("measure.json", { samples: ["+0.000", "+0.005", "+0.010"], underside: "11.00" });
+  const beforeTicker = calls().length;
+  const ticker = run("--note", "1", "--kind", "ticker", "--design", "newsCrawl", "--text", "Live", "--text", "Trains running",
+    "--to-note", "4", "--no-stills");
+  assert.equal(ticker.status, 0, ticker.stderr);
+  assert.match(items(), /kind: "ticker"/);
+  assert.match(items(), /design: "newsCrawl"/);
+  assert.match(items(), /label: "Live"/);
+  assert.match(items(), /message: "Trains running \* "/);
+  assert.match(items(), /from: \{"u":3,"v":-1\}/);
+  assert.match(items(), /to: \{"u":6,"v":-1\}/);
+  assert.match(items(), /y: 10\.05/);
+  assert.match(items(), /rods: \{"toY":11,"every":2\}/);
+  assert.match(ticker.stdout, /underside 11\.00 m at the middle of the band/);
+  const [middle] = calls().slice(beforeTicker).filter(a => a[1] === "tools/vclear.py");
+  assert.deepEqual([middle[2], middle[3], middle.at(-2), middle.at(-1)], ["4.5", "-1", "--above", "10.05"]);
+  assert.equal(calls().slice(beforeTicker).filter(a => a[1] === "tools/vclear.py").length, 1, "no ground reading for a band");
+  assert.doesNotMatch(ticker.stdout, /ground/);
+  write("measure.json", { samples: ["+0.000", "+0.005", "+0.010"], noOverhead: true });
+  const floating = run("--note", "1", "--kind", "ticker", "--text", "Live", "--to-note", "4", "--no-stills");
+  assert.equal(floating.status, 0, floating.stderr);
+  assert.match(floating.stdout + floating.stderr, /nothing overhead at the middle of the band/);
+  assert.match(floating.stdout + floating.stderr, /floats at the pins.*--set <name>\.rods=/);
+  assert.doesNotMatch(items().slice(items().indexOf("gfx-add: begin note1-ticker")), /rods/);
+  for (const [args, message] of [
+    [["--to-note", "5"], /differ by 0\.50 m in height \(limit 0\.3 m\)/],
+    [["--to-note", "6"], /the two notes are 0\.50 m apart: a ticker needs at least 1 m/],
+    [[], /ticker runs between two notes: add --to-note N \(the other end\), after --note 1/],
+    [["--to", "5,5"], /ticker runs between two notes|takes its other end from --to-note only/],
+    [["--to-note", "4", "--to", "5,5"], /takes its other end from --to-note only/],
+    [["--to-note", "4", "--along-walk", "3"], /takes its other end from --to-note only/],
+  ] as [string[], RegExp][]) {
+    const refused = run("--note", "1", "--kind", "ticker", "--text", "Live", ...args, "--no-stills");
+    assert.equal(refused.status, 1, args.join(" "));
+    assert.match(refused.stderr, message, args.join(" "));
+  }
   write("src/generated/floor.json", { x0: -100, z0: -100, res: 200, nx: 1, nz: 1, h: [4.3] });
   write("measure.json", { samples: ["+nan", "+nan", "+nan"], floor: 4.3, stepAt: 2.3 });
   const upper = run("--note", "2", "--kind", "route", "--along-walk", "6", "--no-stills");

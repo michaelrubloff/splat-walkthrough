@@ -46,7 +46,7 @@ import { treatmentsFor } from "./themes.ts";
 import { setFitLayers } from "./fitLayer.ts";
 import { budgetLights, lightsLine, setPieceLights, type PieceLight } from "./fitShade.ts";
 import { grain, matched, soften, wear } from "./gfxLook.ts";
-import { makeTicker } from "./gfxTicker.ts";
+import { makeTicker } from "./kinds/ticker.ts";
 import { createRouteMaterial, makeRoute } from "./kinds/route.ts";
 import { makeArrow } from "./kinds/arrow.ts";
 import { makeSign } from "./kinds/sign.ts";
@@ -342,7 +342,7 @@ const build = (x: Ctx, it: GfxItem, walk?: typeof import("./motion.ts")): Built 
   it.kind === "arrow" ? makeArrow(x, it, walk!) :
   it.kind === "paint" ? makePaint(x, it) :
   it.kind === "neon" ? makeNeon(x, it) :
-  it.kind === "ticker" ? makeTicker(x.e, it, matched(1, x.cfg.light), x.fitted, x.deadBulbSeed) : it.kind === "sign" ? makeSign(x, it) : it.kind === "label" ? makeLabel(x, it) : it.kind === "dimension" ? makeDimension(x, it) : it.kind === "title" ? makeTitle(x, it) : makeRoute(x, it);
+  it.kind === "ticker" ? makeTicker(x, it) : it.kind === "sign" ? makeSign(x, it) : it.kind === "label" ? makeLabel(x, it) : it.kind === "dimension" ? makeDimension(x, it) : it.kind === "title" ? makeTitle(x, it) : makeRoute(x, it);
 
 function settledCenter(it: GfxItem): V3 {
   if (it.kind === "paint") return world(it.at.u, it.at.v, paintGroundAt(it.ground, it.at.u, it.at.v).y);

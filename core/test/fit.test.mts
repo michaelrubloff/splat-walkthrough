@@ -38,8 +38,8 @@ test("buildGfx names the graphic that needs WebGPU after a WebGL2 fallback", lim
 test("PlayCanvas checks graphic scope even in a film without effects", limit, async () => {
   const { fxScope } = await import("../../adapters/playcanvas/src/pc/fx-scope.ts");
   const options = { dof: "off", width: 640, height: 360 };
-  for (const kind of ["arrow", "paint", "route", "label", "sign", "neon"]) {
-    const design = kind === "route" ? "lightPath" : kind === "sign" ? "lightbox" : undefined;
+  for (const kind of ["arrow", "paint", "route", "label", "sign", "neon", "ticker"]) {
+    const design = kind === "route" ? "lightPath" : kind === "sign" ? "lightbox" : kind === "ticker" ? "fullColor" : undefined;
     const cfg = { fit: kind === "label", items: [{ kind, design }] } as GfxConfig;
     assert.throws(() => fxScope(undefined, undefined, cfg, options), {
       message: `graphics kind ${kind} (and the fitting layer) needs the Radix engine in Remotion or HyperFrames`,
@@ -50,8 +50,12 @@ test("PlayCanvas checks graphic scope even in a film without effects", limit, as
   assert.throws(() => fxScope(undefined, undefined, callout, options), {
     message: "graphics kind label (and the fitting layer) needs the Radix engine in Remotion or HyperFrames",
   });
+  const newsCrawl = { items: [{ kind: "ticker", design: "newsCrawl" }] } as GfxConfig;
+  assert.throws(() => fxScope(undefined, undefined, newsCrawl, options), {
+    message: "graphics kind ticker (and the fitting layer) needs the Radix engine in Remotion or HyperFrames",
+  });
   const classic = { items: [{ kind: "route", design: "ribbon" }, { kind: "sign", design: "classic" }, { kind: "sign" },
-    { kind: "label" }, { kind: "label", design: "classic" }] } as GfxConfig;
+    { kind: "label" }, { kind: "label", design: "classic" }, { kind: "ticker" }, { kind: "ticker", design: "classic" }] } as GfxConfig;
   assert.doesNotThrow(() => fxScope(undefined, undefined, classic, options));
 });
 
@@ -260,7 +264,7 @@ test("buildGfx lists valid designs before fitting or loading fonts", limit, asyn
   const { buildGfx } = await import("../src/gfx.ts");
   for (const kind of ["sign", "label", "dimension", "title", "ticker", "route"]) {
     const config = { items: [{ kind, name: "marker", design: "typo" }] } as GfxConfig;
-    const valid = kind === "route" ? "ribbon, chevronLane, lightPath, paintedLane" : kind === "sign" ? "classic, lightbox, enamel" : kind === "label" ? "classic, callout, placard" : "classic";
+    const valid = kind === "route" ? "ribbon, chevronLane, lightPath, paintedLane" : kind === "sign" ? "classic, lightbox, enamel" : kind === "label" ? "classic, callout, placard" : kind === "ticker" ? "classic, fullColor, newsCrawl" : "classic";
     await assert.rejects(buildGfx({ gpu: { backend: "webgl2" } } as Engine, config), {
       message: `graphic "marker": no design "typo" for ${kind}; try: ${valid}`,
     });

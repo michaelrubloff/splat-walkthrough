@@ -20,7 +20,7 @@ only.
 | `sign` | plate hung from the ceiling or a beam (`classic`, `lightbox`, `enamel`) | exact words; the note must sit under something to hang from | `--design`, `--text "<words>"` |
 | `label` | plate beside an object (`classic`, `callout` with a glowing dot, `placard` on a post) | one or two lines of words; pin the note on the object itself | `--design`, `--text "<line>"` (twice for a second line), `--post` |
 | `neon` | glowing tubes on a wall: words, or an arrow, heart or star (`glassTube`, `ledFlex`, `bareTube`) | exact words or a shape (`arrowLeft`, `arrowRight`, `arrowUp`, `heart`, `star`); the note must be pinned on the wall itself | `--design`, `--text "<words>"` or `--glyph <shape>` |
-| `ticker` | scrolling LED band along a structure | Not from a note yet; see [reference](guide-graphics-reference.md). | — |
+| `ticker` | scrolling LED band between two notes (`classic` amber, `fullColor`, `newsCrawl` with a label block) | the message; pin one note at each end on the structure | `--to-note B`, `--design`, `--text "<message>"` (newsCrawl: the first of two lines is its label) |
 
 Run `node scripts/gfx-add.mts --fields <kind>` to print a kind's fields with defaults.
 
