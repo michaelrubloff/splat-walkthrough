@@ -706,7 +706,7 @@ async function run(request: AddRequest) {
       if (piece.post && piece.kind !== "label") throw new Error("--post only applies to a label");
       if (piece.src !== undefined && piece.kind !== "screen") throw new Error("--src only applies to a screen");
       checkEngine(engine, piece.kind, piece.design, !!GFX.fit);
-      const choice = chooseDesign(piece.kind, piece.design, place, treatments);
+      const choice = chooseDesign(piece.kind, piece.design, place, treatments, engine, !!GFX.fit);
       checkEngine(engine, piece.kind, choice.design, !!GFX.fit);
       if (choice.note) reportFor(name, headings)(choice.note);
       const needsNotes = [piece.note, piece.toNote, piece.targetNote].some(id => id !== undefined);

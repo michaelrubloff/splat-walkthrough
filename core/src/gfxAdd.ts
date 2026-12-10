@@ -489,14 +489,25 @@ export function pieceName(note: number | undefined, kind: string, index: number)
   return `${note === undefined ? "at" + (index + 1) : "note" + note}-${kind}`;
 }
 
-export function chooseDesign(kind: string, given: string | undefined, place: unknown, treatments: string[]):
+/**
+ * The design for a piece: the one given, else the place's best (its sheet described) or the kind's default, among
+ * those the engine draws (engineRefusal): PlayCanvas draws a route as ribbon even at a station. When the engine draws
+ * none of the kind's designs, the pick stands and the engine check refuses it.
+ */
+export function chooseDesign(kind: string, given: string | undefined, place: unknown, treatments: string[], engine = "", fit = false):
     { design: string | undefined; note?: string } {
   if (given !== undefined) return { design: given };
+  const drawn = (id: string) => engineRefusal(engine, kind, id, fit) === null;
   const sheet = readPlace({ name: "", measured: null, ...(record(place) ? place : {}) });
   if (sheet.era || sheet.setting || sheet.materials?.length || sheet.mood || sheet.location) {
-    return { design: rankDesigns(kind, sheet, treatments as Treatment[])[0]?.id };
+    const ranked = rankDesigns(kind, sheet, treatments as Treatment[]).map(d => d.id);
+    const design = ranked.find(drawn) ?? ranked[0];
+    if (design === ranked[0]) return { design };
+    const which = engine.toLowerCase() === "playcanvas" ? "PlayCanvas" : engine;
+    return { design, note: `${which} draws ${design} of the ${kind} designs; ${ranked[0]} suits the place best (Radix in Remotion or HyperFrames draws it).` };
   }
-  const design = designsOf(kind)[0]?.id;
+  const ids = designsOf(kind).map(d => d.id);
+  const design = ids.find(drawn) ?? ids[0];
   return { design, note: `Using the default design ${design} for ${kind}. Describe the scouting stills in src/place.json (see guide-graphics-reference.md#place-sheet).` };
 }
 

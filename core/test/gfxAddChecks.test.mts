@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  groundDisagreement, groundStop, setValueProblem,
+  chooseDesign, groundDisagreement, groundStop, setValueProblem,
 } from "../src/gfxAdd.ts";
 
 const timeout = { timeout: 10_000 };
@@ -51,6 +51,21 @@ test("--set refuses a value of another type than the field's, naming the type", 
   assert.equal(setValueProblem("note1-arrow", "target", "nextTurn", { u: 1, v: 2 }), undefined);
   assert.equal(setValueProblem("note1-arrow", "target", { u: 1, v: 2 }, "nextTurn"), undefined);
   assert.match(setValueProblem("note1-arrow", "target", "nextTurn", 3)!, /takes words/);
+});
+
+test("on PlayCanvas the helper picks a design PlayCanvas draws: ribbon for a route at a station", timeout, () => {
+  // Radix (any other engine) keeps the place's best design
+  assert.equal(chooseDesign("route", undefined, station, []).design, "chevronLane");
+  const route = chooseDesign("route", undefined, station, [], "playcanvas", false);
+  assert.equal(route.design, "ribbon");
+  assert.match(route.note!, /PlayCanvas draws ribbon of the route designs; chevronLane suits the place best/);
+  assert.equal(chooseDesign("sign", undefined, station, [], "playcanvas", false).design, "classic");
+  assert.equal(chooseDesign("label", undefined, station, [], "playcanvas", false).design, "classic");
+  assert.deepEqual(chooseDesign("route", undefined, station, [], "remotion", false), { design: "chevronLane" });
+  assert.deepEqual(chooseDesign("route", "lightPath", station, [], "playcanvas", false), { design: "lightPath" }, "a given design is the user's");
+  // with fitting on, PlayCanvas draws no design: the pick stays and the engine check refuses it
+  assert.equal(chooseDesign("route", undefined, station, [], "playcanvas", true).design, "chevronLane");
+  assert.equal(chooseDesign("paint", undefined, station, [], "playcanvas", false).design, "lightStrip");
 });
 
 // ---- the helper itself, on a project whose Python tools and renders answer from measure.json ----
@@ -199,4 +214,17 @@ test("CLI refuses --set lines=East for a title, naming the field's type, and wri
   const repaired = p.run("--set", 'note1-title.lines=["Hall"]', "--no-stills");
   assert.equal(repaired.status, 0, repaired.stderr);
   assert.match(p.items(), /lines: \["Hall"\]/);
+});
+
+test("CLI on PlayCanvas with a station's place sheet draws a route as ribbon instead of refusing the batch", { timeout: 120_000 }, async t => {
+  const p = project(t, "playcanvas");
+  p.write("package.json", { name: "fixture", type: "module", dependencies: { playcanvas: "*" } });
+  p.write("src/place.json", station);
+  p.measure({ samples: ["+0.000", "+0.005", "+0.010"] });
+  const batch = p.run("--note", "1", "--kind", "route", "--to", "6,-1", "--ground", "0", "--note", "4", "--kind", "title", "--text", "Hall", "--ground", "0", "--dry-run");
+  assert.equal(batch.status, 0, batch.stderr);
+  assert.match(batch.stdout, /design: "ribbon"/);
+  assert.doesNotMatch(batch.stderr, /PlayCanvas cannot draw/);
+  assert.match(batch.stdout + batch.stderr, /PlayCanvas draws ribbon of the route designs/);
+  assert.match(batch.stdout, /kind: "title"/, "the batch goes on");
 });
