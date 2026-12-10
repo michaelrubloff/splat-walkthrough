@@ -10,10 +10,6 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
-- `SKILL.md` is now a short core (about a third of its old size) that every session reads: the gates, what to read when,
-  the working habits and the rules that don't bend. Each stage's steps moved word for word to `stages/0-setup.md` ..
-  `stages/6-retro.md`, glide and background to `guide-glide.md` and `guide-background.md`; the render commands are in each
-  project's `ENGINE.md` and `TOOLS.md`. Every section heading other files refer to is still in `SKILL.md`.
 - `guide-graphics.md` is now the short path for adding Library pieces with `node scripts/gfx-add.mts` and `tools/gfxstills.py`; the full reference moved to `guide-graphics-reference.md`.
 - The review Library groups Graphics under **Arrows and paths** and **Signage**. Search by family, design name, ID or material.
 - Graphics accept a `design` ID. `rankDesigns` suggests designs from the place sheet and theme treatments.
@@ -40,6 +36,10 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 - The Radix review window uses a smaller reference image for faster 4K playback and redraws paused frames with the project's full settings.
 - Radix is updated to commit f8a3c62, which adds app-defined splat projections. The engine now draws splats through its own projection instead of a private Radix setting; pictures are unchanged. Existing projects keep their pinned Radix until you run `python -I tools/engine_sync.py <project>` and `npm install` in the project.
+- `SKILL.md` is now a short core (about a third of its old size) that every session reads: the gates, what to read when,
+  the working habits and the rules that don't bend. Each stage's steps moved word for word to `stages/0-setup.md` ..
+  `stages/6-retro.md`, glide and background to `guide-glide.md` and `guide-background.md`; the render commands are in each
+  project's `ENGINE.md` and `TOOLS.md`. Every section heading other files refer to is still in `SKILL.md`.
 
 ## 1.2.0 (the review window chooses its size and previews other shapes)
 
