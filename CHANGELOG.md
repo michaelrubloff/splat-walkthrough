@@ -52,6 +52,10 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
   changes the film's length; `tools/vidqa.py --ref` no longer stops with an error when the two lengths differ.
   `diagnose.md`'s index works in PowerShell and has rows for graphics and gaze-timing notes, and a case it lacks
   goes to `lessons/my-lessons.md` at the retro.
+- New films (`RANDOM_DRAWS = "per-event"` in `src/blocking.ts`) draw each step's, pivot's and hand correction's random
+  values from the event itself, so a later fix to the walk or a gaze moves the camera only around the fix. Films made
+  before keep their motion. Adding the line to an older film changes its motion once, so do that as a version of its
+  own, never inside a fix.
 
 ## 1.2.0 (the review window chooses its size and previews other shapes)
 
