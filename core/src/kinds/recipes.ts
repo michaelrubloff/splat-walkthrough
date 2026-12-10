@@ -45,7 +45,7 @@ export type Recipe = {
   /** A piece between two notes (--note A --to-note B), the second arriving as `end` with its height. */
   usesEnd?: boolean;
   /** What to tell the user about a built piece (it stays where it is). */
-  warn?: (item: Record<string, unknown>) => string[];
+  warn?: (item: Record<string, unknown>, input?: RecipeInput) => string[];
   selfLit: (design: string | undefined) => boolean;
   /** A recipe that measures "wall": the built piece's width along the wall and the world height of its top, which
    * gfx-add checks against the measured wall (wallWarnings in gfxAdd.ts). */
