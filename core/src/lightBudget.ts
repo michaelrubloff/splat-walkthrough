@@ -47,6 +47,10 @@ export const lightReach = (power: number) => Math.min(6, Math.max(0.6, Math.sqrt
 
 const decode = (c: number) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
 
+/** Relative power of an RGB lamp, before spillTint normalizes its hue. */
+export const lampLuminance = (color: RGB) =>
+  0.2126 * decode(color[0]) + 0.7152 * decode(color[1]) + 0.0722 * decode(color[2]);
+
 /**
  * A light's color as the spill multiplies a surface by: the color (stored values, as a piece's colors are) in linear
  * light, scaled to a luminance of 1, so a power of E brightens a gray surface by E in luminance. A deep color keeps

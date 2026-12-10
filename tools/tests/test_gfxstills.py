@@ -166,7 +166,7 @@ class GfxStillsTests(unittest.TestCase):
         for f, color in enumerate(("red", "blue")):
             path = self.root / f"{f}.png"
             Image.new("RGB", (160, 90), color).save(path)
-            images[f, True] = path
+            images[f, (True, None)] = path
         sheet = self.root / "sheet.jpg"
         tiles = [tile("East platform", 0), tile("Exit", 1)]
         self.tool.write_sheet(tiles, images, sheet)
@@ -282,10 +282,10 @@ class GfxStillsTests(unittest.TestCase):
                     mask = {"poly": [[x0,y0], [x1,y0], [x1,y1], [x0,y1]], "exclude": []}
                 tiles.append(tile(label, 7, gfx, check=check, piece=piece, box=box, **mask))
         lines = self.run_tool("playcanvas", tiles, renderer=self.pc_png)
-        self.assertEqual(len(self.calls), 2)
-        self.assertEqual(lines, ["expected 40 s", f"sheet {self.out} (8 tiles)", "changed lane done 1 px",
+        self.assertEqual(len(self.calls), 3)
+        self.assertEqual(lines, ["expected 60 s", f"sheet {self.out} (8 tiles)", "changed lane done 1 px",
                                  "warning: lane may not read (1 px changed)", "changed path done 500 px",
-                                 "changed arrow done 1 px"])
+                                 "changed arrow done 0 px"])
         self.assertFalse(self.marker.exists())
 
     def test_hyperframes_subset_track_keeps_only_chosen_frames(self):
@@ -317,6 +317,45 @@ class GfxStillsTests(unittest.TestCase):
         with Image.open(self.root / self.out) as sheet:
             self.assertGreater(sheet.getpixel((50, 50))[0], 240)
             self.assertGreater(sheet.getpixel((600, 50))[2], 240)
+
+    def test_selflit_pairs_at_one_frame_render_each_named_lamp_separately(self):
+        props = self.root / "tools/props_noaudio.json"
+        props.parent.mkdir()
+        props.write_text("{}")
+        names = ["wall, west", "display"]
+        tiles = [tile(name, 7, on, piece=name, check="selflit") for name in names for on in (True, False)]
+        tiles.extend(tile("all graphics", 7, on, check="light") for on in (True, False))
+        for engine in ("hyperframes", "remotion"):
+            modes = []
+
+            def fake_run(cmd, **kwargs):
+                if cmd[:2] == ["node", "scripts/export-track.mts"]:
+                    Path(cmd[-1]).write_text(json.dumps({"frames": [{"frame": 7}]}))
+                    return
+                if engine == "hyperframes":
+                    folder = Path(cmd[cmd.index("--out") + 1])
+                    option = cmd[cmd.index("--debug-opts") + 1] if "--debug-opts" in cmd else ""
+                    off = option == "noGfx=true"
+                    muted = json.loads(option.split("=", 1)[1]) if option.startswith("unlitPiece=") else None
+                else:
+                    folder = Path(cmd[cmd.index("Walkthrough") + 1])
+                    debug = json.loads(Path(next(x[8:] for x in cmd if x.startswith("--props="))).read_bytes())["debug"]
+                    off, muted = debug["noGfx"], debug.get("unlitPiece")
+                modes.append((off, muted))
+                folder.mkdir()
+                image = Image.new("RGB", (16, 9), "black" if off else "white")
+                if muted:
+                    image.putpixel((0, 0), (0, 0, 0))
+                    if muted == "display":
+                        image.putpixel((1, 0), (0, 0, 0))
+                image.save(folder / "frame0.png")
+
+            with self.subTest(engine=engine), patch.object(self.tool.ff, "node_cli", return_value=["node", "cli"]):
+                lines = self.run_tool(engine, tiles, renderer=fake_run)
+                self.assertCountEqual(modes, [(False, None), (False, names[0]), (False, names[1]), (True, None)])
+                self.assertIn("changed wall, west 1 px", lines)
+                self.assertIn("changed display 2 px", lines)
+                self.assertIn("changed all graphics 144 px", lines)
 
     def test_remotion_shots_use_two_short_png_sequences(self):
         props_dir = self.root / "tools"

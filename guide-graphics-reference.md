@@ -211,8 +211,8 @@ name the merged pieces. Nothing is thrown at render.
 
 **Light on the scan** (`[spill]`, `src/lightBudget.ts`). A lit piece multiplies the scan's color, in linear light, by
 1 + its irradiance over the place's own: a surface takes the light in proportion to its albedo, as it would, and black
-stays black. A light's power is its glowing area times its glow over the local white times 0.85 / pi (a lightbox face 1.3,
-an edge-lit panel 1.3, a ticker panel 3 (`fullColor`) or 2.5, a digital pylon 1.2, neon tubes 20, bulbs 15, a callout's LED
+stays black. A light's power is its glowing area times its glow over the local white times 0.85 / pi (a lightbox face 4,
+an edge-lit panel 1.3, a ticker panel 3 (`fullColor`) or 2.5, a digital pylon 2.4, neon tubes 20, bulbs 15, a callout's LED
 dot 120); long pieces (neon, ticker, lightbox, blade, marquee, screen, pylon) are line lights along their length. A
 `lightStrip` inscription is a line along it on the floor with 5 % of its diffusers' light: they face up, flush, and
 light their own floor little. It falls with the square of the distance (with the distance near a long piece), softened
@@ -224,10 +224,11 @@ meter or two off by a few percent (a long ticker's by about 20 %), and nothing p
 `gfx-light-spill` lines give each light's place, length and reach; render a still with `--debug-opts noSpill=true` to
 compare without it.
 
-**Lit faces** (`[face-glow]`). A lightbox's face (`sign` and `blade`) is drawn at most 1.3 times the local white as the
-renderer draws it, in linear light, counting what its opal diffuser reflects of the place's light; its lettering stays
-dark (above 4:1). In a place bright enough that the face already reflects that much, it gets no backlight. The glow on
-the see-through layer rings the box and never covers its face.
+**Lit faces** (`[face-glow]`). A lightbox's tubes illuminate its print at four times the local white in linear light,
+with a minimum output in dim places. The opal face also reflects light from the room. Dark vinyl blocks the tubes.
+A digital pylon draws its picture with emissive pixels. Both lightboxes and the digital pylon accept a lamp `color`
+as `#rrggbb`. Their edge glow adds light outside the face. In the self-lit still pair the off tile keeps the piece
+at the same film time and turns off its emission, edge glow and spill. Other pieces keep their lighting.
 
 **Calibrated local light.** See [Choosing a design](#choosing-a-design): fitted pieces take the nearest of
 `measured.whites` within 20 m that faces their way, else `measured.white` (run `placesheet.py` again to add them).

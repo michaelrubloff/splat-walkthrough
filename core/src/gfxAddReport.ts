@@ -122,6 +122,7 @@ export function buildTiles(pieces: TilePiece[], lightChecked: boolean): Tile[] {
       // A ground piece can be out of view at its finish frame: all its pairs are where its footprint is largest, the
       // ground pair masked to the footprint, the self-lit and light pairs over the whole frame (light falls round it).
       const view = !p.footprint ? { frame: p.done } : check === "ground" ? p.footprint : { frame: p.footprint.frame };
+      // gfx labels the two comparison states. For selflit, gfxstills switches only this piece's lamp.
       for (const gfx of [true, false]) tiles.push({ piece: p.name, label: `${p.name} ${check} ${gfx ? "on" : "off"}`,
         ...view, gfx, role: check, check });
     };

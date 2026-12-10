@@ -12,6 +12,16 @@
  *  - matched(): a color pulled toward the light of the place (exposure and white balance of the surroundings)
  */
 
+/** A piece's lamp color in the same stored RGB units as the scan. */
+export function lampColor(it: { name: string; kind: string; color?: string }, fallback: readonly number[]) {
+  const color = it.color;
+  if (color === undefined) return fallback;
+  if (typeof color !== "string" || !/^#[0-9a-f]{6}$/i.test(color)) {
+    throw new Error(`graphic "${it.name}" (${it.kind}): color ${JSON.stringify(it.color)} is not #rrggbb`);
+  }
+  return [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16) / 255);
+}
+
 export const rng = (seed: number) => () => {
   seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
   return seed / 4294967296;

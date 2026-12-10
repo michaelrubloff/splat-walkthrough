@@ -115,8 +115,8 @@ export type Ctx = {
   seed: number;
   basic: typeof createBasicMaterial; texMat: typeof createTexMaterial; cutout: typeof createCutoutMaterial;
   fitted?: FitMaterialFactory;
-  /** A fitted face lit from within: the light it adds so it is drawn FACE_GLOW times the local white (fitLight.ts backlight). */
-  backlight?: (normal: V3, albedo: number) => number;
+  /** Lamp emission in stored color units for a given multiple of the local white (fitLight.ts). */
+  backlight?: (glow?: number) => number;
   deadBulbSeed?: number;
   frames?: ScreenFrames; // a screen's clip (src/kinds/screenFrames.ts), loaded by buildGfx before it builds
 };
@@ -558,19 +558,23 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   const built: { it: GfxItem; b: Built }[] = [];
   // A screen's clip: its manifest now, each frame in prepare(t) (public/screens/<src>/, tools/screenframes.py).
   const clips = new Map<GfxItem, ScreenFrames>();
+  const lampsOff = (it: GfxItem) => e.debugUnlitPiece === true || it.name === e.debugUnlitPiece;
   function buildItem(it: GfxItem, i: number): Built {
     const seed = itemSeed(cfg.project ?? "", it, i);
     const probe = probes[i];
     if (!probe) return build({ ...ctx, seed }, it, walk);
     // Let a fitted label act as a controlled light source in diagnostic stills.
-    const debug = it.kind === "label" && e.debugPieceLight?.name === it.name ? e.debugPieceLight : undefined;
+    const unlit = lampsOff(it);
+    const debug = !unlit && it.kind === "label" && e.debugPieceLight?.name === it.name ? e.debugPieceLight : undefined;
     if (debug) pieceLights.push({
       at: settledCenter(it), name: it.name, color: debug.color, radius: debug.radius,
       power: t => on && t >= it.t0 && t < (it.until ?? Infinity) ? debug.power * labelState(t - it.t0).plate : 0,
     });
     const { treatments } = treatmentsFor(cfg.theme, it.treat);
     const fitted: FitMaterialFactory = options => {
-      const { material, setLight } = fittedMaterial({ ...options, trim }, probe);
+      const { material, setLight } = fittedMaterial({ ...options, trim,
+        ...(unlit && { emissionNode: undefined, emissive: undefined }) }, probe);
+      if (unlit && options.haloOnly) material.visible = false;
       applyTreatments(material, treatments, seed, options.wearRivets);
       lights.push(setLight);
       return material;
@@ -579,7 +583,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       fitted({ color: typeof color === "number" ? [color, color, color] : color, map, roughness: 0.9, metalness: 0,
         emissive: debug && map ? debug.color.map(v => v * debug.power) : undefined });
     const made = build({ ...ctx, cfg: raw, c: colors(raw), seed, fitted, basic: c => paint(c), frames: clips.get(it),
-      backlight: (normal, albedo) => backlight(probe, normal, albedo),
+      backlight: glow => backlight(probe, glow),
       deadBulbSeed: treatments.includes("deadBulbs") ? seed : undefined,
       texMat: (map, c = 1) => paint(c, map), cutout: (map, c = 1) => {
         const mat = paint(c, map);
@@ -617,7 +621,10 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       lights.push(whitePlate.setLight);
     }
     if (e.debugScreenTest) screenTest = await makeScreenTest(e, e.debugScreenTest);
-    for (const { b } of built) if (b.lights) pieceLights.push(...b.lights.map(l => ({ ...l, power: (t: number) => (on ? l.power(t) : 0) })));
+    for (const { it, b } of built) if (b.lights) {
+      const unlit = lampsOff(it);
+      pieceLights.push(...b.lights.map(l => ({ ...l, power: (t: number) => on && !unlit ? l.power(t) : 0 })));
+    }
     if (e.fit) {
       const ground = cfg.items.filter((it): it is PaintItem | RouteItem =>
         it.kind === "paint" || (it.kind === "route" && itemNeedsFit(cfg, it)));

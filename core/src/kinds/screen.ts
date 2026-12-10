@@ -236,7 +236,7 @@ function bezelBody(x: Fitted, it: ScreenItem, span: ScreenSpan, frames: ScreenFr
   // blended over what is behind it, so it is faint and bright (close to adding light) and stays a glow over a lit wall.
   const halo = 0.3;
   const haze = x.fitted({ color: [0, 0, 0], emissionNode: encoded(u.avg).mul(2.6).add(vec3(0.05, 0.055, 0.065)).mul(u.backlight), roughness: 1,
-    metalness: 0, seeThrough: true, elementMask: true, rustproof: true });
+    metalness: 0, seeThrough: true, haloOnly: true, elementMask: true, rustproof: true });
   const out = q.sub(0.5).abs().mul(vec2(pw + 2 * halo, ph + 2 * halo)).sub(vec2(pw / 2, ph / 2)).max(0); // meters outside the panel
   haze.opacityNode = exp(length(out).mul(-1 / 0.08)).mul(0.14).mul(step(1e-4, length(out)).mul(0.8).add(0.2));
   const bloom = new THREE.Mesh(new THREE.PlaneGeometry(pw + 2 * halo, ph + 2 * halo), haze);
@@ -350,7 +350,7 @@ function crtBody(x: Fitted, it: ScreenItem, span: ScreenSpan, frames: ScreenFram
   glass.userData.picture = frames.texture;
   // each live tube's glow past its glass, on the see-through layer
   const haze = x.fitted({ color: [0, 0, 0], emissionNode: encoded(u.avg).mul(2.2).add(boot.mul(0.4)).mul(live), roughness: 1, metalness: 0,
-    seeThrough: true, elementMask: true, rustproof: true });
+    seeThrough: true, haloOnly: true, elementMask: true, rustproof: true });
   const halo = 0.12, outside = c.abs().mul(vec2(gw + 2 * halo, gh + 2 * halo)).sub(vec2(gw / 2, gh / 2)).max(0);
   haze.opacityNode = exp(length(outside).mul(-1 / 0.035)).mul(0.16).mul(live);
   const glows = instances(new THREE.PlaneGeometry(gw + 2 * halo, gh + 2 * halo), haze, glassAt.map(mx => mx.clone().multiply(new THREE.Matrix4().makeTranslation(0, 0, sag + 0.004))));

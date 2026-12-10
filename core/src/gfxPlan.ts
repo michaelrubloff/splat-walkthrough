@@ -72,6 +72,7 @@ type Facing = { faceToward: UV }; // a point of the room the face is turned to (
 
 export type SignItem = Base & Facing & {
   kind: "sign";
+  color?: string; // #rrggbb lamp color on a lightbox or digital screen
   at: P3; // center of the plate's TOP edge
   w: number;
   h: number;
@@ -183,6 +184,7 @@ export type BoardItem = Base & {
 } & ({ mount: "wall"; normal: UV } | { mount: "hang"; hangTo: number; faceToward: UV });
 export type BladeItem = Base & OnWall & {
   kind: "blade";
+  color?: string; // #rrggbb lamp color on a lightbox or digital screen
   text: string; // the first line, on both faces
   sub?: string; // a second, smaller line
   out?: number; // how far the sign's far edge stands from the wall, meters (default 0.9)
@@ -192,6 +194,7 @@ export type BladeItem = Base & OnWall & {
 };
 export type PylonItem = Base & Facing & {
   kind: "pylon";
+  color?: string; // #rrggbb lamp color on a lightbox or digital screen
   at: UV; // the pylon's foot
   ground: number; // measured world height of the ground there
   lines: string[]; // the words, a row each

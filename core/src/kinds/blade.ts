@@ -14,21 +14,21 @@
 import * as THREE from "three/webgpu";
 import { cameraPosition, dot, exp, float, normalWorld, positionLocal, positionWorld, smoothstep, texture, uniform, uv, vec3 } from "three/tsl";
 import { designOf } from "../gfxDesign.ts";
-import { canvasTex, css, faceGroup, fit, font } from "../gfxFace.ts";
-import { kelvinColor, rng, soften } from "../gfxLook.ts";
+import { canvasTex, css, faceGroup, fit, font, haloOpacity } from "../gfxFace.ts";
+import { kelvinColor, lampColor, rng, soften } from "../gfxLook.ts";
 import { GFX_SEE_THROUGH_LAYER } from "../fitLayer.ts";
 import { UNCALIBRATED_BACKLIGHT, type FitMaterialFactory } from "../fitLight.ts";
 import type { PieceLight } from "../fitShade.ts";
 import type { Built, Ctx } from "../gfx.ts";
 import { bladeFrame, bladeLightAt, world, type BladeItem, type RGB } from "../gfxPlan.ts";
-import { lightPower, lightReach } from "../lightBudget.ts";
+import { lampLuminance, lightPower, lightReach } from "../lightBudget.ts";
 import { deadMask, flickerGain, flickerPhase } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
 import {
   bladeAngle, bladeCheck, bladeDefaults, bladeLean, bladeLettering, bladeLit, bladePanel, bladeSway, edgeEtchLevels, BLADE_HINGE, type BladeDesign,
 } from "./bladePlan.ts";
 import {
-  DIFFUSER_REFLECTANCE, ENAMEL_DEPTH, ENAMEL_ROLL, FACE_WHITE_LUMA, LIGHTBOX_FACE_GLOW, enamelFace, enamelPlate, haloOpacity, unitTint,
+  DIFFUSER_REFLECTANCE, ENAMEL_DEPTH, ENAMEL_ROLL, FACE_WHITE_LUMA, LIGHTBOX_FACE_GLOW, enamelFace, enamelPlate, unitTint,
 } from "./sign.ts";
 import "./designs.ts";
 
@@ -259,23 +259,21 @@ function lightbox(x: Fitted, it: BladeItem, rig: Rig, place: Place, iron: THREE.
   const random = rng(x.seed + 91);
   const levels = dead.map(isDead => isDead ? 0 : 0.92 + 0.08 * random());
   const kelvin = x.cfg.place?.measured?.kelvin;
-  const tint = kelvinColor(kelvin ?? 3500);
+  const tint = lampColor(it, kelvinColor(kelvin ?? 3500));
+  const lamp = it.color === undefined ? unitTint(tint) : tint;
   const lit = uniform(0);
   const print = texture(face.tex);
-  // The tubes' light through the print: a milky white part is drawn FACE_GLOW times the local white, the lettering
-  // stays dark ([face-glow]). The two faces look both ways along the wall and share the backlight: the face that
-  // reflects more of the place's light sets it, so neither is drawn brighter.
-  const white = FACE_WHITE_LUMA;
-  const along = bladeFrame(it).right, r = DIFFUSER_REFLECTANCE;
-  const back = Math.min(x.backlight?.(along, r * white) ?? UNCALIBRATED_BACKLIGHT,
-    x.backlight?.(along.map(v => -v) as typeof along, r * white) ?? UNCALIBRATED_BACKLIGHT);
+  // The same tubes illuminate both prints. Each face reflects its own side of the room.
+  const white = FACE_WHITE_LUMA, r = DIFFUSER_REFLECTANCE;
+  const back = x.backlight?.() ?? UNCALIBRATED_BACKLIGHT;
   const diffuser = fitted({ color: [r, r, r], map: face.tex, roughness: 0.34, metalness: 0,
-    emissionNode: print.rgb.mul(bands(levels, fh, positionLocal.y)).mul(rgb(unitTint(tint))).mul(back / white).mul(lit),
+    emissionNode: print.rgb.mul(bands(levels, fh, positionLocal.y)).mul(rgb(lamp)).mul(back / white).mul(lit),
     elementMask: true });
   faces(rig.hung, fw, fh, diffuser, D / 2 - 0.02, 0, mid, rig.armY);
   // the glow bleeding past the box (not over its faces, which it would wash out), on the see-through layer
-  const haze = fitted({ color: [0, 0, 0], emissive: unitTint(tint).map(v => v * back), roughness: 1, metalness: 0,
-    seeThrough: true, elementMask: true });
+  const haze = fitted({ color: [0, 0, 0], emissive: lamp.map(v => v * back), roughness: 1, metalness: 0,
+    seeThrough: true, haloOnly: true, elementMask: true });
+  haze.blending = THREE.AdditiveBlending;
   haze.side = THREE.DoubleSide;
   const plane = hazePlane(haze, w + 0.6, h + 0.6, mid, rig.armY);
   const planeW = (plane.geometry as THREE.PlaneGeometry).parameters.width;
@@ -283,7 +281,8 @@ function lightbox(x: Fitted, it: BladeItem, rig: Rig, place: Place, iron: THREE.
   haze.opacityNode = haloOpacity(w, h, 0.3, 0.3, { w: planeW, h: h + 0.6, x: plane.position.z - mid }).mul(lit);
   rig.hung.add(plane);
   rig.lit = lit;
-  return { cap, lit: { levels, tint, live: levels.reduce((s, v) => s + v, 0) / tubes, what: `${tubes} tubes, ${dead.filter(Boolean).length} dead` } };
+  const live = levels.reduce((s, v) => s + v, 0) / tubes * (it.color === undefined ? 1 : lampLuminance(tint));
+  return { cap, lit: { levels, tint, live, what: `${tubes} tubes, ${dead.filter(Boolean).length} dead` } };
 }
 
 function wroughtIron(x: Fitted, it: BladeItem, rig: Rig, place: Place, iron: THREE.Material): Made {
@@ -391,7 +390,7 @@ function edgeLit(x: Fitted, it: BladeItem, rig: Rig, place: Place, steel: THREE.
     plane.position.set(side * (T / 2 + 0.0008), py - rig.armY, mid);
     rig.hung.add(plane);
   });
-  const haze = fitted({ color: tint, emissive: tint.map(v => v * 0.5), roughness: 1, metalness: 0, seeThrough: true, elementMask: true });
+  const haze = fitted({ color: tint, emissive: tint.map(v => v * 0.5), roughness: 1, metalness: 0, seeThrough: true, haloOnly: true, elementMask: true });
   haze.side = THREE.DoubleSide;
   const edge = uv().sub(0.5).abs().mul(2);
   haze.opacityNode = float(1).sub(smoothstep(0.4, 1, edge.x.max(edge.y))).mul(0.2).mul(lit);

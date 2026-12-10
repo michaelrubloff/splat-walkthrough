@@ -182,7 +182,7 @@ function glowMaterials(x: Fitted, design: NeonDesign) {
   const core = x.fitted({ color: off, roughness: flex ? 0.5 : 0.1, metalness: 0,
     albedoNode: mix(rgb(off), color.mul(0.08), lit), emissionNode: glow, elementMask: true });
   const haze = (opacity: number, grow: number) => {
-    const material = x.fitted({ color: [0, 0, 0], roughness: 1, metalness: 0, emissionNode: color.mul(1.15), seeThrough: true, elementMask: true });
+    const material = x.fitted({ color: [0, 0, 0], roughness: 1, metalness: 0, emissionNode: color.mul(1.15), seeThrough: true, haloOnly: true, elementMask: true });
     material.blending = THREE.AdditiveBlending;
     // On a round shell, 1 - cos^2 is squared distance from the projected centerline in shell radii.
     // Leave the hot center visible, then feather the colored halo down to zero at the silhouette.

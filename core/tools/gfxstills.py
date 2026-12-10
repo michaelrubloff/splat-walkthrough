@@ -164,6 +164,12 @@ def sequence(folder, frames):
     return dict(zip(frames, sorted(files, key=number), strict=True))
 
 
+def render_state(tile):
+    if tile.get("check") == "selflit" and not tile["gfx"]:
+        return True, tile.get("piece", True)  # an unnamed comparison switches every lamp
+    return tile["gfx"], None
+
+
 def render_images(root, engine, groups, work):
     images = {}
     log = work / "engine.log"
@@ -172,10 +178,12 @@ def render_images(root, engine, groups, work):
         run(["node", "scripts/export-track.mts", "--out", str(full)], root, log)
         track = json.loads(full.read_bytes())
         by_frame = {f["frame"]: f for f in track["frames"]}
-    for gfx, frames in groups.items():
-        state = "on" if gfx else "off"
+    for index, ((gfx, unlit_piece), frames) in enumerate(groups.items()):
+        state = f"set-{index}"
         folder = work / state
         debug = [] if gfx else ["--debug-opts", "noGfx=true"]
+        if unlit_piece is not None:
+            debug = ["--debug-opts", "unlitPiece=" + json.dumps(unlit_piece)]
         if engine == "hyperframes":
             missing = set(frames).difference(by_frame)
             if missing:
@@ -188,6 +196,8 @@ def render_images(root, engine, groups, work):
         elif engine == "remotion":
             props = json.loads((root / "tools/props_noaudio.json").read_bytes())
             props["debug"] = {**props.get("debug", {}), "shots": [{"f": f} for f in frames], "noGfx": not gfx}
+            if unlit_piece is not None:
+                props["debug"]["unlitPiece"] = unlit_piece
             selected = work / f"{state}.json"
             selected.write_text(json.dumps(props), encoding="utf-8")
             span = "0" if len(frames) == 1 else f"0-{len(frames) - 1}"
@@ -198,9 +208,9 @@ def render_images(root, engine, groups, work):
                 dest = folder / str(f)
                 run([sys.executable, "-I", "tools/pc_render.py", "--frames", f"{f}-{f}", "--png",
                      "--out", str(dest), *debug], root, log)
-                images[f, gfx] = sequence(dest, [f])[f]
+                images[f, (gfx, unlit_piece)] = sequence(dest, [f])[f]
             continue
-        images.update({(frame, gfx): path for frame, path in sequence(folder, frames).items()})
+        images.update({(frame, (gfx, unlit_piece)): path for frame, path in sequence(folder, frames).items()})
     return images
 
 
@@ -253,7 +263,7 @@ def write_sheet(tiles, images, out):
     draw = ImageDraw.Draw(sheet)
     for i, (t, label) in enumerate(zip(tiles, labels)):
         x, y = (i % cols) * width, (i // cols) * cell_height
-        with Image.open(images[t["frame"], t["gfx"]]) as im:
+        with Image.open(images[t["frame"], render_state(t)]) as im:
             sheet.paste(im.convert("RGB").resize((width, height), Image.Resampling.LANCZOS), (x, y))
         draw.multiline_text((x + 8, y + height + 5), label, font=font, fill="white")
     sheet.save(out, format="JPEG", quality=92)
@@ -278,10 +288,10 @@ def main(argv=None):
             raise ValueError("package.json must identify a HyperFrames, Remotion or PlayCanvas project")
         engine, = engines
         groups = {}
-        for gfx in (True, False):
-            frames = list(dict.fromkeys(t["frame"] for t in tiles if t["gfx"] == gfx))
-            if frames:
-                groups[gfx] = frames
+        for tile in tiles:
+            frames = groups.setdefault(render_state(tile), [])
+            if tile["frame"] not in frames:
+                frames.append(tile["frame"])
         launch, per_frame = TIMING[engine]
         seconds = sum(launch + per_frame * len(frames) for frames in groups.values())
         print(f"expected {seconds} s", flush=True)
@@ -298,7 +308,7 @@ def main(argv=None):
             for (frame, check, piece), pair in pairs.items():
                 on = pair[True]
                 mask = {**pair[False], **on}
-                count = changed_pixels(images[frame, True], images[frame, False], mask.get("box"),
+                count = changed_pixels(images[frame, render_state(on)], images[frame, render_state(pair[False])], mask.get("box"),
                                        mask.get("poly"), mask.get("exclude", []))
                 messages.append(f"changed {on['label']} {count} px")
                 if check == "ground" and count < 500:
