@@ -27,8 +27,12 @@ type Pending = { resolve: (r: StillResult) => void; timer: NodeJS.Timeout };
 
 /** How many checked-out callers the link remembers. */
 const MAX_LEFT = 1000;
+/** Past this many callers heard from, a sign of life also drops the ones gone by the time rule. */
+const MAX_HEARD = 1000;
 
-const oneLine = (s: string): string => s.replace(/\s+/g, " ").trim().slice(0, 300) || "the page could not make a still";
+const CLOSING = "the window is closing: start it again and retry";
+
+const oneLine = (s: unknown): string => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, 300) || "the page could not make a still";
 
 /** The window's side of the agent link: who has checked in, and the stills the page owes. */
 export function createAgentLink(o: AgentLinkOptions = {}) {
@@ -46,6 +50,12 @@ export function createAgentLink(o: AgentLinkOptions = {}) {
   const pending = new Map<string, Pending>();
   const answered = new Set<string>();
   let stillSeq = 0;
+  let closed = false;
+
+  // A caller last heard from 45 s ago is gone by the time rule alone (its time is never before the start).
+  const pruneHeard = (t: number): void => {
+    for (const [id, at] of heard) if (t - at >= connectedMs) heard.delete(id);
+  };
 
   const status = (): AgentStatus => {
     let connected = false;
@@ -59,8 +69,7 @@ export function createAgentLink(o: AgentLinkOptions = {}) {
       connected = true;
       if (c.push) push = true;
     }
-    // A caller last heard from 45 s ago is gone by the time rule alone (its time is never before the start).
-    for (const [id, at] of heard) if (t - at >= connectedMs) heard.delete(id);
+    pruneHeard(t);
     return { connected, push };
   };
   const shown = (change: () => void): boolean => {
@@ -119,7 +128,15 @@ export function createAgentLink(o: AgentLinkOptions = {}) {
      * out stays gone until it checks in again.
      */
     touch(caller: string): void {
-      if (!left.has(caller)) heard.set(caller, now());
+      if (left.has(caller)) return;
+      const t = now();
+      // Only `status` pruned before, and nothing calls it per tool call: a client with a new id on every call grew this.
+      if (heard.size >= MAX_HEARD) pruneHeard(t);
+      heard.set(caller, t);
+    },
+    /** How many callers the link remembers hearing from (it stays bounded; for tests). */
+    heardCount(): number {
+      return heard.size;
     },
     /**
      * Asks the page for a still: `ask` sends the event with the new id. Resolves when the page answers, or with
@@ -128,6 +145,8 @@ export function createAgentLink(o: AgentLinkOptions = {}) {
     askStill(ask: (id: string) => void): Promise<StillResult> {
       const id = `s${++stillSeq}`;
       return new Promise<StillResult>((resolve) => {
+        // After close no page will answer, and a 15 s timer would hold the closing process up.
+        if (closed) return resolve({ ok: false, status: 503, error: CLOSING });
         const timer = setTimeout(() => {
           pending.delete(id);
           resolve({ ok: false, status: 504, error: STILL_LATE });
@@ -146,19 +165,22 @@ export function createAgentLink(o: AgentLinkOptions = {}) {
     answerStill(id: string, answer: { jpeg: string; t: number } | { error: string }): "ok" | "again" | "unknown" {
       const p = pending.get(id);
       if (!p) return answered.has(id) ? "again" : "unknown";
+      // Built before the wait is cleared: should it throw, the still still times out instead of hanging.
+      const result: StillResult = "error" in answer ? { ok: false, status: 503, error: oneLine(answer.error) } : { ok: true, ...answer };
       clearTimeout(p.timer);
       pending.delete(id);
       answered.add(id);
       if (answered.size > 200) answered.delete(answered.values().next().value as string);
-      p.resolve("error" in answer ? { ok: false, status: 503, error: oneLine(answer.error) } : { ok: true, ...answer });
+      p.resolve(result);
       return "ok";
     },
-    /** Ends every wait (the window is closing). */
+    /** Ends every wait and refuses new ones (the window is closing). */
     close(): void {
+      closed = true;
       for (const [id, p] of pending) {
         clearTimeout(p.timer);
         pending.delete(id);
-        p.resolve({ ok: false, status: 503, error: "the window is closing: start it again and retry" });
+        p.resolve({ ok: false, status: 503, error: CLOSING });
       }
     },
   };

@@ -807,6 +807,39 @@ test("when its client goes away (stdin ends) the server checks out and exits, wi
   }
 });
 
+test("stopped by a signal (SIGINT, SIGTERM) the server still checks out and exits: its request goes to the next take at once", { ...T, skip: process.platform === "win32" ? "Windows has no catchable SIGINT or SIGTERM for a child: kill() ends it outright" : false }, async () => {
+  const now = 1_000_000; // the window's clock stands still: only the check-out can end the agent
+  const dir = await directorFixture();
+  const s = await startServer({ projectDir: dir, res: "preview", open: false, agentLink: { now: () => now } });
+  const agent = async () => (await (await fetch(s.url + "/api/v1/agent")).json()) as { connected: boolean; push: boolean };
+  try {
+    for (const signal of ["SIGINT", "SIGTERM"] as const) {
+      await post(s.url, "/api/v1/drafts", aDraft({ text: signal }));
+      await post(s.url, "/api/v1/requests/submit", {});
+      const run = launch(SERVER, ["--project", dir]);
+      try {
+        assert.equal(await run.answered(15_000), true, run.stderr());
+        await waitFor("the agent's check-in", async () => (await agent()).connected);
+        const took = await run.callTool("take_request");
+        assert.ok(!took.isError, textOf(took));
+        const id = JSON.parse(took.content[0].text!).request.id as string;
+        run.child.kill(signal);
+        const code = await run.exitWithin(5_000);
+        assert.equal(code, 0, `${signal}: it left by its own exit, not the signal's default (${run.stderr()})`);
+        assert.equal((await agent()).connected, false, `${signal}: it checked out on its way`);
+        const next = await post(s.url, "/api/v1/requests/take", { caller: `script-${signal}` });
+        assert.deepEqual([next.body.request?.id, next.body.adopted], [id, true], `${signal}: its request goes to the next take at once`);
+        await post(s.url, `/api/v1/requests/${id}/close`, { caller: `script-${signal}`, reply: "Done." });
+      } finally {
+        run.stop();
+      }
+    }
+  } finally {
+    await s.close();
+    removeTempProject(dir);
+  }
+});
+
 test("check-out waits for a check-in still on its way, then tells the window the caller has left; no check-in follows; a window that does not answer costs at most the cap", T, async (t) => {
   const now = 1_000_000;
   const w = await startWindow(t, { agentLink: { now: () => now } });

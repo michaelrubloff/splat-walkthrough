@@ -504,7 +504,17 @@ export const startServer = async (
       return;
     }
 
-    if ((method === "POST" || method === "PATCH" || method === "DELETE") && !isAllowedOrigin(req.headers.origin)) {
+    // A browser marks every request with where it came from. Another site's no-cors GET (an <img> of /api/events, say)
+    // carries no Origin, so it would pass the check below; it does carry Sec-Fetch-Site. The window's own page is
+    // same-origin, a typed address is "none", and Node clients (the MCP server) send no such header.
+    const fetchSite = req.headers["sec-fetch-site"];
+    if (typeof fetchSite === "string" && fetchSite !== "same-origin" && fetchSite !== "none" && (req.url ?? "").startsWith("/api/")) {
+      sendJson(res, 403, { error: "forbidden origin" });
+      return;
+    }
+
+    // Every method a page can send with a body or an effect: only GET and HEAD are left to the routes.
+    if (method !== "GET" && method !== "HEAD" && !isAllowedOrigin(req.headers.origin)) {
       sendJson(res, 403, { error: "forbidden origin" });
       return;
     }
@@ -947,7 +957,10 @@ export const startServer = async (
         // an unreadable drafts file is not a reason to refuse a render
       }
       if (openDrafts > 0 && record.confirmDrafts !== true) {
-        sendJson(res, 409, { drafts: openDrafts });
+        sendJson(res, 409, {
+          drafts: openDrafts,
+          error: `${openDrafts} draft${openDrafts === 1 ? " is" : "s are"} not in the film yet: send confirmDrafts: true to render without ${openDrafts === 1 ? "it" : "them"}.`,
+        });
         return;
       }
       if (pendingShape !== null && !savingShape) {

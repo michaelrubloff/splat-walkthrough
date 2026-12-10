@@ -3,7 +3,9 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { mock, test } from "node:test";
 import { coveredPath, HistoryConflictError, openHistory } from "../src/history.mts";
 
 const timeout = { timeout: 20_000 };
@@ -427,4 +429,55 @@ test("grouping folds the own edits of every caller it is given (an adopted reque
   assert.deepEqual(separate, []);
   assert.deepEqual(step.files.map(f => f.rel).sort(), [blocking, "src/third"]);
   assert.deepEqual(history.list().map(s => s.id), [step.id, x.id], "the unrelated caller's edit stays its own step");
+}));
+
+test("a close still folds a binary file whose step the user undid in between (binaries are never restored, so their chain has a gap)", timeout, () => project(dir => {
+  const sign = "src/sign.png";
+  const history = openHistory(dir);
+  const marker = history.lastStepId();
+  writeFileSync(join(dir, sign), Buffer.from([0, 1]));
+  history.record([sign], "outside", outside);
+  writeFileSync(join(dir, sign), Buffer.from([0, 2]));
+  history.record([sign], "outside", outside);
+  history.undo(); // skips the binary: the file stays [0, 2] while its step leaves the journal
+  writeFileSync(join(dir, sign), Buffer.from([0, 3]));
+  history.record([sign], "outside", outside);
+  const { step } = history.groupAsAgent(marker, "d1", "agent: request d1, done");
+  assert.deepEqual(step.files, [{ rel: sign, before: null, after: hash(Buffer.from([0, 3])), binary: true }]);
+}));
+
+test("on Windows a case-only rename under src/ is no change: no step, and the step below it still undoes", { ...timeout, skip: process.platform === "win32" ? false : "the history maps letter case on Windows only" }, () => project(dir => {
+  const history = openHistory(dir);
+  writeFileSync(join(dir, "src/Foo.ts"), "foo");
+  const made = history.record(["src/Foo.ts"], "window", "you: add Foo");
+  renameSync(join(dir, "src/Foo.ts"), join(dir, "src/foo.ts"));
+  // a full scan, as at every take and close, lists the new name
+  assert.equal(history.record(["src"], "outside", outside), null, "no delete-and-create step");
+  assert.deepEqual(history.list().at(-1), made);
+  assert.deepEqual(history.undo(), made, "the step below undoes (the file system finds the renamed file)");
+  assert.equal(existsSync(join(dir, "src/foo.ts")), false);
+}));
+
+test("a journal write retries while Windows holds the file for a moment (EPERM), as film writes do", timeout, () => project(dir => {
+  const history = openHistory(dir);
+  const realRename = fs.renameSync;
+  let refused = 0;
+  const renames = mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+    if (String(to).endsWith("last-id") && refused < 2) {
+      refused++;
+      throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" });
+    }
+    return realRename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    writeFileSync(join(dir, blocking), "next");
+    const step = history.record([blocking], "window", "you: edit");
+    assert.equal(step?.label, "you: edit");
+    assert.equal(refused, 2, "refused twice, then saved");
+    assert.deepEqual(history.list().at(-1), step);
+  } finally {
+    renames.mock.restore();
+    syncBuiltinESMExports();
+  }
 }));
