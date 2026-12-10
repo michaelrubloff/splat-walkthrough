@@ -228,3 +228,20 @@ test("CLI on PlayCanvas with a station's place sheet draws a route as ribbon ins
   assert.match(batch.stdout + batch.stderr, /PlayCanvas draws ribbon of the route designs/);
   assert.match(batch.stdout, /kind: "title"/, "the batch goes on");
 });
+
+test("CLI passes roadsurface's warnings on as the piece's warnings, with the half width and slab it used", { timeout: 120_000 }, async t => {
+  const p = project(t, "roadwarn");
+  const hole = "low-confidence hole at (+4.000, -1.000) (cue=dark, score=0.31 < 0.5); confirm in --debug road_holes_log.txt / road_luma_map.png, or specify --hole u,v,r (or --no-detect)";
+  p.measure({ samples: ["+0.000", "+0.005", "+0.010"], roadWarnings: [hole] });
+  const dry = p.run("--note", "1", "--kind", "route", "--to", "6,-1", "--ground", "0", "--dry-run");
+  assert.equal(dry.status, 0, dry.stderr);
+  const lines = dry.stderr.split(/\r?\n/).filter(line => line.includes("roadsurface:"));
+  assert.equal(lines.length, 1, dry.stderr);
+  const road = p.calls().filter(call => call[1] === "tools/roadsurface.py") as string[][];
+  assert.equal(road.length, 1);
+  const used = (flag: string) => road[0][road[0].indexOf(flag) + 1];
+  assert.equal(lines[0], `note1-route  roadsurface: ${hole} (gfx-add ran it with --half ${used("--half")} --slab ${used("--slab")})`);
+  const real = p.run("--note", "1", "--kind", "route", "--to", "6,-1", "--ground", "0", "--no-stills");
+  assert.equal(real.status, 0, real.stderr);
+  assert.match(real.stdout, /^ {2}roadsurface: low-confidence hole at \(\+4\.000, -1\.000\)/m);
+});

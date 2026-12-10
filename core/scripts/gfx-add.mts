@@ -212,6 +212,13 @@ function measureRoadSurface(name: string, line: Line, lane: number, center: numb
       const quality = `${name}  ${summary}, ${outlierCells} outlier cells${spans ? "; uncaptured along " + spans : ""}${retry}.`;
       const warn = outlierCells > 0 || (coverage !== null && coverage < 0.75);
       say(quality + (warn ? " Consider a shorter or moved piece." : ""), warn);
+      // roadsurface's own warnings (a low-confidence hole cut from the lettering, a slab edge) are the piece's, with the
+      // width and slab it ran with so that a rerun by hand (--hole, --no-detect) can match them.
+      const ran = ["--half", "--slab"].flatMap(flag => args.includes(flag) ? [`${flag} ${args[args.indexOf(flag) + 1]}`] : []).join(" ");
+      for (const line of output.split(/\r?\n/)) {
+        const warning = /^\s*WARNING:\s*(.+)$/.exec(line);
+        if (warning) say(`${name}  roadsurface: ${warning[1].trim()} (gfx-add ran it with ${ran})`, true);
+      }
       return { source, to, cut };
     }
   } finally {
