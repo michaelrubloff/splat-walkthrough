@@ -5,10 +5,10 @@ description: Use when making a video from a Gaussian splat, 3DGS or radiance-fie
 
 # Splat walkthrough: from scan to finished video
 
-Each review has taught us something about what makes these films work. This skill keeps that knowledge, independent
-of any one capture, so every new scan starts where the last one ended and adds one thing. Read `story.md` (the
-principles of a good walkthrough story) at the start of a film. The lessons (the rules and checks that serve the
-principles) are read stage by stage, never all at once: "What to read when" below says which. Add to both at the end.
+This skill keeps what each review has taught about these films, independent of any one capture, so every new scan
+starts where the last one ended and adds one thing. Read `story.md` (the principles of a good walkthrough story) at
+the start of a film. The lessons (the rules and checks that serve the principles) are read stage by stage, never all
+at once: "What to read when" below says which. Add to both at the end.
 
 Skill folder: where this skill is installed, usually `~/.claude/skills/splat-walkthrough` (`<skill>` below). Beside
 `story.md` and the lessons it holds `diagnose.md` (the user's words → the fix), `stages/` (each stage's steps), the
@@ -124,8 +124,8 @@ first: `guide-background.md`, `lessons/review.md` (`[background]`).
 - High-res files are delivered only after the user approves the fix.
 - If the user says not to wait for their approval, deliver once every check has passed, and say that the approval
   step was skipped at their request. Your own checks are never skipped.
-- Read first: `stages/5-fixes.md` (the steps and the diff command), `diagnose.md` and the lessons it names,
-  `lessons/delivery.md` (`[versions]`).
+- Read first: `stages/5-fixes.md` (the steps and the diff command); `diagnose.md`'s index (first 30 lines), then
+  only the rows for the user's words and the lessons they name; `lessons/delivery.md`.
 
 ## Films of more than one place: places and portals
 Several captures ("places") joined by portals and walked in one take; a film of one capture needs none of it. Read
