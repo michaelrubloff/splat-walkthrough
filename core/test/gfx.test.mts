@@ -2515,7 +2515,7 @@ test("an unknown design or a setting out of range names the ticker and fails", {
       [{ design: "fullColor", label: "Live" }, /graphic "board" \(ticker\): a label belongs to the newsCrawl design, not fullColor/],
       [{ label: "Live" }, /graphic "board" \(ticker\): a label belongs to the newsCrawl design, not classic/],
       [{ design: "newsCrawl", label: "Live", from: { u: 0, v: 0 }, to: { u: 1.8, v: 0 } }, /a 32 LED band is too short for a label/],
-      [{ design: "fullColor", rods: { toY: 2.5, every: 2 } }, /ticker "board" rods\.toY 2\.5 is not above its housing/],
+      [{ design: "fullColor", rods: { toY: 2.5, every: 2 } }, /graphic "board" \(ticker\): rods\.toY 2\.5 is not above its housing/],
     ];
     for (const [change, message] of cases) {
       await assert.rejects(buildGfx(sceneEngine(), signCfg([{ ...baseTicker, ...change } as TickerItem])), message);

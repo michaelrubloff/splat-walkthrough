@@ -16,3 +16,7 @@ export const tickerMessageProblem = (message: string): string | undefined => {
   }
   return undefined;
 };
+
+/** Height of a ticker design's housing top above the middle of its LEDs, where its rods start (the one place this is decided). */
+export const tickerTopAbove = (design: string | undefined, rows: number, pitch: number) =>
+  rows * pitch / 2 + (design === "fullColor" ? 0.09 : design === "newsCrawl" ? 0.05 : 0.07); // rim, and the board's lugs

@@ -18,7 +18,7 @@ import { createTickerTextures, makeTicker as makeClassicTicker } from "../gfxTic
 import { treatmentsFor } from "../themes.ts";
 import type { FitMaterialFactory } from "../fitLight.ts";
 import type { PieceLight } from "../fitShade.ts";
-import { messageCells, ramp, tickerFrame, tickerLabelCols, tickerLightAt, TICKER_POWER, type RGB, type TickerItem } from "../gfxPlan.ts";
+import { messageCells, ramp, tickerFrame, tickerLabelCols, tickerLightAt, tickerTopAbove, TICKER_POWER, type RGB, type TickerItem } from "../gfxPlan.ts";
 import "./designs.ts";
 
 type Fitted = Ctx & { fitted: FitMaterialFactory };
@@ -262,9 +262,9 @@ function makeBoard(x: Fitted, it: TickerItem, news: boolean): Built {
 
   // what it hangs from, where that height was measured: square bars (the board) or thin steel cables (the panel)
   if (it.rods) {
-    const topY = F.h / 2 + rim + (news ? 0 : 0.05);
+    const topY = tickerTopAbove(news ? "newsCrawl" : "fullColor", rows, F.pitch);
     const L = it.rods.toY - (it.y + topY);
-    if (!(L > 0)) throw new Error(`src/gfxItems.ts: ticker "${it.name}" rods.toY ${it.rods.toY} is not above its housing`);
+    if (!(L > 0)) throw new Error(`graphic "${it.name}" (ticker): rods.toY ${it.rods.toY} is not above its housing`);
     const every = Math.max(0.5, it.rods.every);
     const n = Math.max(2, Math.floor(F.w / every) + 1);
     const hanger = metal(news ? 0.45 : 0.1, 0.4, 0.9);

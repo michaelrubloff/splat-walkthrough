@@ -2,7 +2,7 @@ import type { NeonItem, P3, PaintItem, UV, WallFit } from "../gfxPlan.ts";
 import { labelSize } from "./labelSize.ts";
 import { NEON_DESIGN_IDS, NEON_SHAPES, NEON_STANDOFF, neonSpan } from "./neonPlan.ts";
 import { signCapHeight, signSize } from "./signSize.ts";
-import { tickerMessageProblem } from "./tickerText.ts";
+import { tickerMessageProblem, tickerTopAbove } from "./tickerText.ts";
 export type { UV } from "../gfxPlan.ts";
 
 /** The kinds a note can become. A signage kind has no recipe until its own task adds one (and takes it off
@@ -380,10 +380,10 @@ const recipes = {
       const problem = tickerMessageProblem(message) ?? (label === undefined ? undefined : tickerMessageProblem(label));
       if (problem) throw new Error(`${input.name}: ${problem}`);
       const y = (a.y + b.y) / 2;
-      // The housing's top is half the band plus its rim above y; rods need a hand's width of reach above it.
+      // Rods need a hand's width of reach above the housing's top.
       const [pitch, rows] = news ? [0.05, 9] : [0.055, 11];
       const reach = input.underside !== undefined && Number.isFinite(input.underside) ? input.underside : undefined;
-      const rods = reach !== undefined && reach > y && reach - y <= 1.5 && reach - (y + pitch * rows / 2 + 0.07) >= 0.1
+      const rods = reach !== undefined && reach > y && reach - y <= 1.5 && reach - (y + tickerTopAbove(typeof design === "string" ? design : undefined, rows, pitch)) >= 0.1
         ? { toY: reach, every: 2 } : undefined;
       const item = { kind: "ticker", name: input.name, t0: input.t0, ...(input.design !== undefined && { design: input.design }),
         faceToward: input.faceToward, from: { u: a.u, v: a.v }, to: { u: b.u, v: b.v }, y, message,

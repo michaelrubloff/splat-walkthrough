@@ -414,6 +414,7 @@ export const tickerFrame = (it: TickerItem) => {
 /** LEDs across a newsCrawl's fixed label block: about 4.6 LEDs a letter and 8 of margin, at most 30 % of the band. */
 export const tickerLabelCols = (it: TickerItem, cols: number) =>
   it.label ? Math.min(Math.floor(cols * 0.3), Math.max(14, Math.ceil([...it.label].length * 4.6 + 8))) : 0;
+export { tickerTopAbove } from "./kinds/tickerText.ts"; // plain numbers, so the recipes can use it without a scene
 /** Where a ticker design's piece light sits: 0.25 m in front of the middle of its face, toward the walker. */
 export const tickerLightAt = (it: TickerItem): V3 => {
   const F = tickerFrame(it);
