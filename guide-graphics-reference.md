@@ -139,7 +139,8 @@ a new design, announce it and give a token estimate.
 ## Signage
 
 The wall and hanging kinds (`sign`, `label`, `ticker`, `neon`, `board`, `blade`, `pylon`, `marquee`, `screen`) take
-their size and place from measurements; the guide's kinds table says where to pin each note.
+their size and place from measurements; the guide's kinds table says where to pin each note (`screen` is a wall kind:
+pin its note on the wall).
 
 **Wall measuring.** For a wall kind, `gfx-add.mts` runs `tools/wallat.py U,V,Y --toward U,V` at the note's point
 (`--toward` is where the walker stands). It fits the wall's line in the floor plan to the splats within `--r` (0.5 m)
@@ -161,12 +162,16 @@ The front face of a wall piece stands at least 0.08 m off `at`, on mounting hard
 swallowed by the wall's own splats). A piece wider than `width` warns `wider than the flat wall here (<w> m): make it
 narrower or move it`; it stays at the pin until the user says otherwise.
 
-**Hanging.** A `sign` (and a hung `board`) hangs 0.45 m under the measured underside above the note, on rods or chains.
-With nothing overhead the recipe stops. A `board` goes on the wall when `wallat` accepts the point and hangs only when it
+**Hanging.** A `sign` (and a hung `board`) hangs 0.45 m under its hang height, on rods or chains. The hang height is the
+clicked point itself when the note was pinned overhead (2.2 m or more above the ground). Otherwise it is the lowest dense
+layer overhead that at least two of the three sample points agree on within 0.3 m (the median of those that agree;
+`signHang` in `core/src/gfxAdd.ts`), and the helper says `hangs from <h> m`. If the samples find nothing overhead, there is
+no height and the recipe stops: ask the user to pin the note under the beam or ceiling it should hang from. A `board` goes on the wall when `wallat` accepts the point and hangs only when it
 refuses and something is within 2 m above; `--mount wall|hang` overrides.
 
 **Lettering** is sized from the reading distance: a note sizes capitals to about 24 px on a 1920x1080 frame at the distance from the
-camera to the note (a sign: 0.18 to 0.35 m). Kinds with a `cap` field warn when they come to under 24 px and leave them as
+camera to the note (a sign: 0.18 to 0.35 m). 24 px is the sizing target and a warning line; the rule the guide holds a
+piece to is 18 px while its words are read. Kinds with a `cap` field warn when they come to under 24 px and leave them as
 they are; set `cap` with `--set <piece>.cap=<m>`. A board's columns and a
 marquee's wall width are fixed: words that do not fit fail when the film is resolved, naming the piece and the limit.
 Letters on `neon` come from the public-domain Hershey stroke font (see `NOTICE`).

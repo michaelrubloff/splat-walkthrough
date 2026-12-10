@@ -10,7 +10,15 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
-- New signage graphics, each with at least three designs: `sign` (`classic`, `lightbox`, `enamel`), `label` (`classic`, `callout`, `placard`), `ticker` (`classic`, `fullColor`, `newsCrawl`), `neon`, `board`, `blade`, `pylon` and `marquee`. They draw with Radix on WebGPU in Remotion or HyperFrames only.
+- New `sign` graphic (`classic`, `lightbox`, `enamel`) hung from a ceiling or beam; pin the note under it.
+- New `label` graphic (`classic`, `callout`, `placard`) beside an object; pin the note on the object.
+- New `ticker` graphic (`classic`, `fullColor`, `newsCrawl`): a scrolling LED band between two notes.
+- New `neon` graphic (`glassTube`, `ledFlex`, `bareTube`): words or a shape in wall tubes.
+- New `board` graphic (`flipDot`, `splitFlap`, `discWall`): flips to its words; on the wall if pinned on one, else hung.
+- New `blade` graphic (`enamelShop`, `lightbox`, `wroughtIron`, `edgeLit`): a sign on a bracket out from a wall.
+- New `pylon` graphic (`transitEnamel`, `parkTimber`, `glassSteel`, `digital`): a totem rising from the ground.
+- New `marquee` graphic (`theater`, `carnival`, `cagedIndustrial`): bulb letters on a wall that come on, then chase.
+- Signage draws with Radix on WebGPU in Remotion or HyperFrames only.
 - Wall pieces use `tools/wallat.py` to measure the wall at the note's point. Pin the note on the wall itself; a piece wider than the flat wall warns and stays where it was pinned. Wall pieces stand at least 0.08 m off the wall.
 - A film draws at most 8 piece lights; more merge, closest first, and the report names them.
 - Fitted pieces take the light of the nearest measured white within 20 m. Run `tools/placesheet.py` again on an existing project to record `measured.whites`; without it pieces render as before. `debug.whitePlate` checks the calibration.

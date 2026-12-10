@@ -42,19 +42,17 @@ route designs and fitting need Radix on WebGPU (Remotion or HyperFrames); PlayCa
 
    Pieces are named `note<N>-<kind>` (a rerun replaces it). The helper checks the engine and
    `src/place.json`, measures ground and surface, writes `src/gfxItems.ts`, checks framing, letter height,
-   occlusion and ground area, and renders one contact sheet at `tools/out/gfx/sheet.jpg`. It prints about six lines per piece and the sheet path. Give the Bash call a 10-minute timeout and never poll.
+   occlusion and ground area, and renders one contact sheet at `tools/out/gfx/sheet.jpg`. It prints about six lines per piece and the sheet path. Give the Bash call a 10-minute timeout; never poll.
    `--no-stills` skips stills. In older projects, add `    // gfx-add: new entries go above this line` inside `items: [` when prompted, then rerun.
    A ground piece too small to read: offer a raised design or a glance down.
 3. **Look at the contact sheet.** Open `tools/out/gfx/sheet.jpg` once and answer the questions
    below for each piece in about 60 words.
 4. **Adjust and re-render.** Use `--fields <kind>` for field names, then rebuild a piece with
-   `node scripts/gfx-add.mts --set <piece>.<field>=<value>` (e.g. `--set note2-route.lane=0.8`); it rebuilds
-   and re-renders stills. After a direct edit (such as lowering `light` in `src/gfxItems.ts` when a piece
+   `node scripts/gfx-add.mts --set <piece>.<field>=<value>` (e.g. `--set note2-route.lane=0.8`); it re-renders stills. After a direct edit (such as lowering `light` in `src/gfxItems.ts` when a piece
    is too bright), run `node scripts/gfx-add.mts --stills-only` to re-render the sheet. To recheck light, delete
-   `tools/out/gfx/light-checked.json` first. Keep each piece where the user pinned it. When the helper warns (the walk
-   passes close, something covers it, it may not read), report it and offer the fix; never move, resize or
+   `tools/out/gfx/light-checked.json` first. Keep each piece where the user pinned it. When the helper warns, report it and offer the fix; never move, resize or
    retime a piece without asking.
-5. **Report and update `STATE.md`.** Report what was added, the helper's checks and your sheet look briefly; update `STATE.md`. Before sending a full render, the review and engine rows in `SKILL.md` apply again.
+5. **Report and update `STATE.md`.** Report what was added, the helper's checks and your sheet look briefly; update `STATE.md`. Before a full render, the review and engine rows in `SKILL.md` apply again.
 
 ## Questions for the contact sheet
 
@@ -64,8 +62,6 @@ For each piece on `tools/out/gfx/sheet.jpg`:
 - Does it sit in the place (anchored, right scale, matching light)?
 - Is anything covering it while it is read (covered in passing is fine)?
 - On light tiles (a project's first piece, self-lit designs), is it brighter than real surfaces beside it?
-
-No new designs.
 
 ## No note, or a new design
 
