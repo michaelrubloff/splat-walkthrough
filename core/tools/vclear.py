@@ -58,6 +58,6 @@ for u, v in pts:
     prof = ' '.join(f'{lo_edge[i]:.1f}:{hist[i]:.0f}' for i in range(len(hist)) if hist[i] > 2 and lo_edge[i] > 2.0)
     print('   opacity by height above 2 m:', prof if len(prof) <= 400 else prof[:400] + ' ...')
     if whole:  # every bin from 2 m up, for a program: nothing is cut
-        bins = [[round(float(lo_edge[i]), 2), round(float(hist[i]), 1)] for i in range(len(hist))
-                if hist[i] > 0 and lo_edge[i] > 2.0 - 1e-6]
-        print('   profile:', json.dumps(bins))
+        pairs = [[round(float(lo_edge[i]), 2), round(float(hist[i]), 1)] for i in range(len(hist))
+                 if hist[i] > 0 and lo_edge[i] > 2.0 - 1e-6]  # not `bins`: the next point's histogram needs the edges
+        print('   profile:', json.dumps(pairs))

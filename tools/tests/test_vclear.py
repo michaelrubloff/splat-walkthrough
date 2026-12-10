@@ -80,6 +80,24 @@ class VclearProfileTests(unittest.TestCase):
         # the profile line follows its point's line, so a reader pairs them
         self.assertTrue(lines[lines.index(profile[0]) - 1].startswith("   opacity by height"))
 
+    def test_profile_for_several_points_as_gfx_add_asks(self):
+        # gfx-add measures three points with --profile; the profile must not replace the histogram's edges
+        lines = self.vclear("0.05", "0", "0", "0.05", "--profile")
+        firsts = [line for line in lines if line.startswith("UV ")]
+        self.assertEqual(len(firsts), 3, lines)
+        for line in firsts:
+            self.assertIn(f"underside overhead {DECK:.2f} m", line)
+        profiles = [json.loads(line[len("   profile: "):]) for line in lines if line.startswith("   profile: ")]
+        self.assertEqual(len(profiles), 3)
+        for bins in profiles:
+            self.assertAlmostEqual(max(bins, key=lambda b: b[1])[0], DECK, delta=0.051)
+
+
+class VclearCopyTests(unittest.TestCase):
+    def test_the_review_fixture_copy_matches(self):
+        fixture = ROOT / "review/test/fixtures/radix-room/tools/vclear.py"
+        self.assertEqual(VCLEAR_PY.read_bytes(), fixture.read_bytes(), "change both copies of vclear.py")
+
 
 if __name__ == "__main__":
     unittest.main()
