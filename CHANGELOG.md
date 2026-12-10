@@ -24,6 +24,8 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 - `gfx-add.mts` sizes lettering (sign, label, blade, board, pylon, marquee) to read from the farthest point it is seen finished and whole on the walk, and warns when a kind's largest size is still too small. A board grows by `scale`; a split-flap board has a row for each line.
 - A ticker pinned on two faces of a corner stands out from them so its housing clears each face by 0.08 m, and says so.
 - Wall pieces use `tools/wallat.py` to measure the wall at the note's point. Pin the note on the wall itself; a piece wider than the flat wall warns and stays where it was pinned. Wall pieces stand at least 0.08 m off the wall.
+- `tools/wallat.py` puts `at` on the wall's own splats: a pipe, a lamp or a sign in front of the wall no longer pulls a
+  piece 0.2 to 0.45 m off it. It warns when something stands more than 0.05 m out (`clutter` in its JSON).
 - A film draws at most 8 piece lights; more merge, closest first, and the report names them. Two lights out of each
   other's reach do not merge into a line across the gap: the one that reaches further keeps its light.
 - Lit pieces light the scan near them as lights do: the scan's color is multiplied in linear light by the piece's

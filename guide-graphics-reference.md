@@ -153,7 +153,7 @@ point on the scan stops with `pin it on the wall itself`; nothing is placed in t
 
 | Field | Meaning |
 |---|---|
-| `at` | the clicked point snapped onto the front of the wall the camera sees |
+| `at` | the clicked point snapped onto the front of the wall the camera sees, from the wall's own splats: a pipe, lamp or sign in front of it does not pull it off the wall (wallat warns when one stands over 0.05 m out; its JSON's `clutter` says how far) |
 | `normal` | horizontal unit vector out of the wall, toward the walker |
 | `along` | horizontal unit vector along the wall, to the viewer's right |
 | `ground` | the floor 0.4 m in front of the wall, found within 8 m below the point (a sign high on a facade over a street) |

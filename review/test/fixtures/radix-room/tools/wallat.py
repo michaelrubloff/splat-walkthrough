@@ -5,15 +5,18 @@ splats within 0.15 m of the line drop what stands in front). A fit whose rms is 
 0.25 m: a pillar or column face is often narrower than 1 m, and a wider circle takes in its corners. It then turns the
 normal toward --toward (where the walker stands) and follows the flat wall from the point: sideways at the point's
 height for `width`, and upward for `top` (splats within 0.05 m of the plane; a gap over 0.3 m ends the run). `at` is
-the point moved onto the front of the wall the camera sees (the 95th percentile of the band's splats along the normal,
-within the radius used), so a piece's standoff is measured from there even on a curved column. The ground is the
+the point moved onto the front of the wall the camera sees (the 95th percentile along the normal of the splats the fit
+kept, within the radius used), so a piece's standoff is measured from there even on a curved column, and a pipe, a lamp
+or a sign standing in front of the wall does not pull it off the wall: when the front of all the band's splats is more
+than 0.05 m from it, a warning on stderr says how far (`clutter`). The ground is the
 floor 0.4 m in front of the wall: the highest dense, level layer within 8 m below the point (an upper floor on an upper
 level rather than the street under it; the street under a sign high on a facade).
 usage: python -I tools/wallat.py U,V,Y --toward U,V [--r 0.5] [--band 0.6] [--json] [--place <name|index>]
---json prints one line: {"at": [u, v, y], "normal": [u, v], "along": [u, v], "ground", "width", "top", "rms", "r"} in
-the room frame (meters); `at` is the point snapped onto the wall, `along` the viewer's right when facing it, `rms` the
-plane fit's residual, `r` the radius the fit used. No wall at the point: prints "no wall at <u>,<v>,<y>: <reason>"
-and exits 2."""
+--json prints one line: {"at": [u, v, y], "normal": [u, v], "along": [u, v], "ground", "width", "top", "rms", "r",
+"clutter"} in the room frame (meters); `at` is the point snapped onto the wall, `along` the viewer's right when facing
+it, `rms` the plane fit's residual, `r` the radius the fit used, `clutter` how far the front of all the band's splats
+stands out from `at` (something in front of the wall when over 0.05 m). No wall at the point: prints
+"no wall at <u>,<v>,<y>: <reason>" and exits 2."""
 import json, os, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -29,7 +32,8 @@ MAX_GAP = 0.3  # m: a longer gap between such splats ends the flat run
 GROUND_OUT = 0.4  # m in front of the wall where the floor is measured
 GROUND_R = 0.35  # m around that point (vclear's radius)
 FLOOR_BELOW = 8.0  # m: how far below the point the floor may be (a sign high on a facade over a street)
-FRONT = 95  # percentile of the band's splats along the normal that `at` is moved to: the surface the camera sees
+FRONT = 95  # percentile of the kept splats along the normal that `at` is moved to: the surface the camera sees
+CLUTTER = 0.05  # m: the front of all the band's splats this far from `at` is something in front of the wall (warned)
 LAYER = 0.05  # m: the height step of the floor search
 CELL = 0.1  # m: a floor layer must reach FLOOR_COVER of these cells around the point (level, not a pipe or a ledge)
 FLOOR_COVER = 0.4
@@ -87,8 +91,9 @@ def run(values, start):
 
 
 def fit_within(radius):
-    """The wall's line fitted to the band's splats within `radius`: {'c', 'n', 'rms', 'q' (those splats in x, z)}, plus
-    'fail' (the reason) when it is no wall; a fit that failed on its rms keeps 'rms'."""
+    """The wall's line fitted to the band's splats within `radius`: {'c', 'n', 'rms', 'q' (those splats in x, z), 'keep'
+    (which of them the last refit kept: the wall, not what stands in front of it)}, plus 'fail' (the reason) when it is
+    no wall; a fit that failed on its rms keeps 'rms'."""
     near = solid & (np.hypot(X - p[0], Z - p[1]) < radius) & (np.abs(H - y) <= band / 2)
     count = int(near.sum())
     if count < MIN_SPLATS:
@@ -112,7 +117,7 @@ def fit_within(radius):
     tilt = float(np.degrees(np.arcsin(min(1.0, abs(V3[1, 0])))))
     if tilt > MAX_TILT:
         return {'fail': f'more than {MAX_TILT:g} degrees from vertical ({tilt:.0f} degrees)'}
-    fit = {'c': c, 'n': n, 'rms': float(np.sqrt(max(ev[0], 0.0))), 'q': q}
+    fit = {'c': c, 'n': n, 'rms': float(np.sqrt(max(ev[0], 0.0))), 'q': q, 'keep': keep}
     if fit['rms'] > MAX_RMS:
         fit['fail'] = f'rms above {MAX_RMS:g} m ({fit["rms"]:.3f} m)'
     return fit
@@ -163,8 +168,14 @@ on_plane = p - ((p - c) @ n) * n  # the point on the fitted plane: width and top
 if (toward - on_plane) @ n < 0:
     n = -n
 right = np.array([n[1], -n[0]])  # facing the wall (along -n) with up = +Y: right = forward x up, in world x, z
-# A curved or rough surface stands in front of the plane through it: `at` goes to its front, as the camera sees it.
-at = on_plane + float(np.percentile((fit['q'] - on_plane) @ n, FRONT)) * n
+# A curved or rough surface stands in front of the plane through it: `at` goes to its front, as the camera sees it,
+# taken over the splats the fit kept, so a pipe or a lamp in front of the wall does not pull it off the wall.
+front = lambda splats: float(np.percentile((splats - on_plane) @ n, FRONT))  # noqa: E731
+at = on_plane + front(fit['q'][fit['keep']]) * n
+clutter = front(fit['q']) - front(fit['q'][fit['keep']])  # where all the band's splats would have put it, beyond `at`
+if abs(clutter) > CLUTTER:
+    print(f'wallat: splats stand {clutter:.2f} m in front of the wall within {used:g} m of the point (a pipe, a lamp, '
+          f'a sign?); `at` is on the wall itself', file=sys.stderr)
 
 d = (X - on_plane[0]) * n[0] + (Z - on_plane[1]) * n[1]
 s = (X - on_plane[0]) * right[0] + (Z - on_plane[1]) * right[1]
@@ -179,7 +190,7 @@ au, av = scene.to_uv(at[0], at[1])
 r4 = lambda x: round(float(x), 4) + 0.0  # noqa: E731  (+ 0.0: no "-0.0")
 dir_uv = lambda dxz: [r4(dxz @ scene.A), r4(dxz @ scene.N)]  # noqa: E731
 out = {'at': [r4(au), r4(av), r4(y)], 'normal': dir_uv(n), 'along': dir_uv(right), 'ground': r4(ground),
-       'width': round(hi - lo, 3), 'top': round(top, 3), 'rms': r4(rms), 'r': round(used, 3)}
+       'width': round(hi - lo, 3), 'top': round(top, 3), 'rms': r4(rms), 'r': round(used, 3), 'clutter': r4(clutter)}
 if as_json:
     print(json.dumps(out))
 else:

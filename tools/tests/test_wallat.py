@@ -15,6 +15,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 SCENE_PY = ROOT / "core/tools/scene.py"
 WALLAT_PY = ROOT / "core/tools/wallat.py"
+FIXTURE_WALLAT_PY = ROOT / "review/test/fixtures/radix-room/tools/wallat.py"  # the review fixture's copy
 SH_C0 = 0.2820948
 
 PROPS = (
@@ -101,6 +102,7 @@ class WallAtTests(unittest.TestCase):
 
     def write_scene(self, *parts):
         write_ply(self.proj / "public/scene.ply", np.vstack(parts))
+        shutil.rmtree(self.proj / "tools/out", ignore_errors=True)  # scene.py caches the splats there
 
     def wallat(self, *args):
         return subprocess.run([sys.executable, "-I", "tools/wallat.py", *args], cwd=self.proj,
@@ -125,7 +127,8 @@ class WallAtTests(unittest.TestCase):
     def test_wall_plane_fits_and_faces_the_walker(self):
         self.write_scene(self.wall(-1.5, 1.5, 3.0), self.floor(), self.floor(v0=-3.0, v1=-0.1))
         fit = self.fit("0.2,0.03,1.5", "--toward", "0.3,2.5")
-        self.assertEqual(set(fit), {"at", "normal", "along", "ground", "width", "top", "rms", "r"})
+        self.assertEqual(set(fit), {"at", "normal", "along", "ground", "width", "top", "rms", "r", "clutter"})
+        self.assertLess(abs(fit["clutter"]), 0.01)  # nothing stands in front of this wall
         self.assertEqual(fit["r"], 0.5)
         self.assertLess(fit["rms"], 0.02)
         self.assertAlmostEqual(fit["width"], 3.0, delta=0.1)
@@ -212,6 +215,33 @@ class WallAtTests(unittest.TestCase):
         self.assertRegex(result.stderr.strip().splitlines()[-1],
                          r"^no wall at 0\.00,0\.00,1\.50: rms above 0\.04 m \(0\.\d{3} m at r 0\.5, 0\.\d{3} m at r 0\.25\)$")
 
+    def pipe(self, off, height=1.4, radius=0.02):
+        """A pipe 2 * radius thick running along the wall, `off` in front of it at `height`: four splats round it every
+        STEP, about the wall's own density."""
+        u, a = np.meshgrid(np.arange(-1.5, 1.5 + 1e-9, STEP), np.arange(0.0, 2 * math.pi, math.pi / 2))
+        u, a = u.ravel(), a.ravel()
+        return self.splats(u, off + radius * np.cos(a), height + radius * np.sin(a))
+
+    def test_a_pipe_in_front_of_the_wall_leaves_at_on_the_wall_and_warns(self):
+        # Before, `at` was the front of every splat in the band, so a pipe 0.2 to 0.4 m out pulled it 0.2 to 0.43 m off
+        # the wall (the final review's check): a piece hung in the air. Now it is the front of the splats the fit kept.
+        for off in (0.2, 0.3, 0.4):
+            with self.subTest(off=off):
+                self.write_scene(self.wall(-1.5, 1.5, 3.0), self.pipe(off), self.floor())
+                result = self.wallat("0.2,0.03,1.5", "--toward", "0.3,2.5", "--json")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                fit = json.loads(result.stdout)
+                self.assertLess(abs(fit["at"][1]), 0.05, fit)  # the wall's plane is v = 0
+                self.assertLess(fit["rms"], 0.02)
+                self.assertAlmostEqual(fit["ground"], FLOOR, delta=0.01)
+                self.assertAlmostEqual(fit["clutter"], off, delta=0.05)  # how far the pipe would have pulled it
+                self.assertRegex(result.stderr, r"wallat: splats stand 0\.\d\d m in front of the wall within 0\.5 m "
+                                 r"of the point \(a pipe, a lamp, a sign\?\); `at` is on the wall itself")
+        self.write_scene(self.wall(-1.5, 1.5, 3.0), self.floor())
+        quiet = self.wallat("0.2,0.03,1.5", "--toward", "0.3,2.5", "--json")
+        self.assertEqual(quiet.returncode, 0, quiet.stderr)
+        self.assertEqual(quiet.stderr, "")
+
     def test_doorway_cuts_the_flat_run(self):
         # The doorway is 1 m wide and its near edge 0.5 m from the point; without it the wall runs 4.5 m.
         self.write_scene(self.wall(-1.5, 3.0, 3.0, door=(0.7, 1.7, 2.1)), self.floor())
@@ -229,6 +259,14 @@ class WallAtTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertEqual(result.stdout, "")
                 self.assertTrue(result.stderr.strip().startswith(reason), result.stderr)
+
+
+class WallAtCopyTests(unittest.TestCase):
+    def test_the_review_fixture_carries_the_same_wallat(self):
+        # A plain read of two files: nothing here can wait, so it needs no timeout of its own.
+        self.assertTrue(FIXTURE_WALLAT_PY.exists(), f"missing {FIXTURE_WALLAT_PY}")
+        self.assertEqual(FIXTURE_WALLAT_PY.read_bytes(), WALLAT_PY.read_bytes(),
+                         "the review fixture's tools/wallat.py differs from core/tools/wallat.py: copy it over")
 
 
 if __name__ == "__main__":
