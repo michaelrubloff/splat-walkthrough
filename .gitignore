@@ -3,3 +3,4 @@ projects.local.md
 __pycache__/
 *.pyc
 *_dips.png
+node_modules/
