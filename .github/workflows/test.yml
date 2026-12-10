@@ -63,5 +63,10 @@ jobs:
       - name: Install Python tool requirements
         run: python -m pip install -r requirements.txt
 
+      # The runner images have no ffmpeg; without it test_vidqa_ref.py is skipped. One leg is enough.
+      - name: Install ffmpeg (vidqa --ref test)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
       - name: Run Python tool tests
         run: python -m unittest discover -s tools/tests -t tools/tests
