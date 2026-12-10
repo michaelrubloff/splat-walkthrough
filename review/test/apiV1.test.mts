@@ -133,6 +133,11 @@ test("ops applies several edits atomically as one step; a refused op writes noth
   for (const bad of [{ ops, op: ops[0], base: bases(w.dir) }, { ops: [], base: bases(w.dir) }, { ops: [{ op: "zap" }], base: bases(w.dir) }, { base: bases(w.dir) }]) {
     assert.equal((await call(w.url + "/api/v1/edit", "POST", bad)).status, 400);
   }
+  // only the lists an entry ref names: another exported array of src/blocking.ts is not reachable through the route
+  const otherList = await call(w.url + "/api/v1/edit", "POST", { op: { op: "delete", ref: { list: "WALK", index: 0 } }, base: bases(w.dir) });
+  assert.equal(otherList.status, 400, JSON.stringify(otherList.body));
+  assert.match(otherList.body.error, /op\.ref\.list must be one of EFFECTS, LOOKS, LEANS, PORTAL_KEYS, GFX, SCENE/);
+  assert.equal(readFileSync(path, "utf8"), edited, "nothing written");
   const undone = await call(w.url + "/api/v1/undo", "POST", { step: done.body.step.id });
   assert.equal(undone.status, 200, JSON.stringify(undone.body));
   assert.equal(readFileSync(path, "utf8"), original, "both edits undone by one undo");

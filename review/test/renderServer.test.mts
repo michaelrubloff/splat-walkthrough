@@ -1237,7 +1237,8 @@ test("a render with open drafts asks first (409 with the count); confirmDrafts s
   }));
   const asked = await post({ choice: "preview" });
   assert.equal(asked.status, 409);
-  assert.deepEqual(await asked.json(), { drafts: 1 });
+  // the count for the page, and an error line like every other refusal (a client that prints `error` says what to do)
+  assert.deepEqual(await asked.json(), { drafts: 1, error: "1 draft is not in the film yet: send confirmDrafts: true to render without it." });
   assert.equal(spawned.length, 0, "nothing started");
   assert.equal((await post({ choice: "preview", confirmDrafts: "yes" })).status, 400);
   const started = await post({ choice: "preview", confirmDrafts: true });
