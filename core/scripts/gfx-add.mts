@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url";
 import {
   anchorOf, applySet, boardMount, chooseDesign, engineRefusal, flagRefusal, insertEntries, paintGroundWarning, paintLane, parseArgs, pieceName, preconditionWarnings, readNotes, setValueProblem,
   alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundQuality, groundStop, hangReach, HANG_WITHIN, lastHeading, nextTurnTarget, SENTINEL, denseLayers, profileBins, signHang, sentinelHint, STANDS_AT_PIN, walkPath,
-  readWallFit, wallArgs, wallInputs, wallPoint, wallWarnings,
+  readWallFit, rebuildInput, wallArgs, wallInputs, wallPoint, wallWarnings,
   type AddRequest, type Note, type PaintGrid, type Piece,
 } from "../src/gfxAdd.ts";
 import { pythonAdvice, pythonFor, type PythonChoice } from "../src/gfxAddPython.ts";
@@ -776,17 +776,15 @@ async function run(request: AddRequest) {
     }
     if (untested !== undefined) say(`${input.name}  Warning - the scan's cover was not tested for its reading moment: ${untested}`, true);
     if (read === undefined) {
-      say(`${input.name}  never seen finished, whole and clear of the scan on the walk: lettering sized from the note's camera.`);
+      say(`${input.name}  never seen finished, whole and clear of the scan on the walk: using the note's camera for the reading distance.`);
       return { ...input, viewer };
     }
-    say(`${input.name}  lettering sized to read from ${read.toFixed(1)} m, the farthest it is seen finished and whole${untested === undefined ? " with nothing in front" : ""} (${(frame / camera.fps).toFixed(2)} s).`);
+    say(`${input.name}  reading distance ${read.toFixed(1)} m, the farthest it is seen finished and whole${untested === undefined ? " with nothing in front" : ""} (${(frame / camera.fps).toFixed(2)} s).`);
     return { ...input, viewer: { ...viewer, read: Math.ceil(read * 1000) / 1000 } }; // to the mm, never nearer
   }
 
-  /** `first`: the entry is being written from its note. Else a saved entry is rebuilt and keeps its size (RecipeInput.rebuild). */
-  async function build(kind: string, input: RecipeInput, surface?: string, first = false) {
+  async function build(kind: string, input: RecipeInput, surface?: string) {
     const recipe = recipeFor(kind);
-    if (!first) input = { ...input, rebuild: true };
     // A screen's height follows its clip: read again when --set names another folder (or none was read yet).
     if (kind === "screen" && (typeof input.set?.src === "string" || input.aspect === undefined)) {
       const aspect = clipAspect(input.set?.src ?? input.src);
@@ -815,7 +813,7 @@ async function run(request: AddRequest) {
     updated = result.text;
     // What the first write chose for its size is saved with it, so every rebuild keeps it.
     const { rebuild: _rebuild, sized: _sized, ...kept } = input;
-    const sized = first ? recipe.sized?.(built.item, input) : input.sized;
+    const sized = input.rebuild ? input.sized : recipe.sized?.(built.item, input);
     saved[input.name] = { ...kept, ...(sized && { sized }) };
     if (surface !== undefined) surfaces.set(resolve(groundFile(input.name)), surface);
     completed.set(input.name, item);
@@ -884,7 +882,7 @@ async function run(request: AddRequest) {
       walk ??= await projectWalk();
       const { input, surface } = await inputFor(piece, name, design, placement, walk, reportFor(name), reportFor(name, headings));
       if (piece.kind === "screen") Object.assign(input, await screenClip(piece, name, request.dryRun, reportFor(name, headings)));
-      await build(piece.kind, input, surface, true);
+      await build(piece.kind, input, surface);
     } catch (error) { failed(name, error); }
   }
   for (const name of editedNames) {
@@ -895,7 +893,7 @@ async function run(request: AddRequest) {
       const recipe = recipeFor(kind);
       // A paint saved before gfx-add passed the room's handedness takes it now.
       if (kind === "paint" && input.hand === undefined) input = { ...input, hand: await roomHand() };
-      const current = recipe.build(input).item;
+      const current = completed.get(name) ?? projectItems.get(name) ?? recipe.build(input).item;
       for (const edit of request.set.filter(edit => edit.name === name)) {
         if (![SHARED_FIELDS, recipe.fields, current].some(fields => Object.hasOwn(fields, edit.field)) && edit.field !== "until") {
           throw new Error(`Unknown ${kind} field "${edit.field}". See --fields ${kind}.`);
@@ -905,7 +903,7 @@ async function run(request: AddRequest) {
         if (problem) throw new Error(problem);
         input = applySet(input, edit.field, edit.value);
       }
-      await build(kind, input);
+      await build(kind, rebuildInput(recipe, saved[name], input));
     } catch (error) { failed(name, error); }
   }
   if (request.dryRun) {

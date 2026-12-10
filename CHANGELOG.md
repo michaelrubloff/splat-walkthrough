@@ -11,6 +11,8 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 ## Unreleased
 
 - When a sign, board or screen has nothing to hang from at its pin, gfx-add reports the nearest measured spot under a ceiling or beam within 10 m, with room coordinates, distance and direction.
+- Changing a board's design with `--set` fits its grid in the new design's units. Timing edits keep a newly added board's scale and a sign's plate dimensions. If the new reading distance calls for a different size, gfx-add reports the dimensions and the `--set` to apply them.
+
 - Under `flicker` (horror) a `lightbox` sign stays lit: one live tube fails and stutters, the rest hold, and its light dips by that tube's share only; a dead tube still shows under `deadBulbs`. A `classic` sign drawn without fitting now wears under `grime`, `rust` or `neglected`: the shader's wear field is multiplied onto its face.
 - A hung `board` wider than 3 m stays as built and warns, naming its width and the `--set` of `cols` or `scale` that narrows it.
 - gfx-add's check judges a piece's capitals on the frames it is read clear of the scan, as its reading distance is (export-gfx writes them per frame); with no such frame, on every frame it is read, as before.

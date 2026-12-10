@@ -35,9 +35,7 @@ export type RecipeInput = {
   aspect?: number; // a screen: its clip's height over its width (from the folder's manifest.json)
   ground: number;
   underside?: number;
-  // A saved entry rebuilt (gfx-add's --set): it keeps the size it was first written with, so nothing is fitted again
-  // (the 2.1 m limits, a board's columns or a disc wall's rows); it only warns. `sized` is what its first write fixed
-  // (Recipe.sized), which every rebuild keeps.
+  // A rebuild of the same design keeps the fitted fields in sized. A newly selected design fits afresh.
   rebuild?: boolean;
   sized?: Record<string, unknown>;
   faceToward?: UV;
@@ -182,6 +180,18 @@ function signRoom(input: RecipeInput | undefined) {
   if (!input || !Number.isFinite(input.underside) || !Number.isFinite(input.ground)) return Infinity;
   return Math.floor((input.underside! - SIGN_HANG_DROP - input.ground - BOARD_HEADROOM) * 1000 + 1e-6) / 1000;
 }
+
+function signFitCap(input: RecipeInput) {
+  return Math.min(signWanted(input, input.anchor), Math.max(SIGN_DEFAULT_H, signRoom(input)) * SIGN_CAP_SHARE);
+}
+
+/** Offer the current reading's fit only for dimensions that are still under the recipe's control. */
+function readingFitWarning(input: RecipeInput, item: Record<string, unknown>, fit: Record<string, number>) {
+  const edits = Object.entries(fit).filter(([field, value]) => input.set?.[field] === undefined && item[field] !== value);
+  return edits.length ? [`Warning - kept the saved size. The current reading would choose a different size. `
+    + `To apply it, use ${edits.map(([field, value]) => `--set ${input.name}.${field}=${value}`).join(" ")}`] : [];
+}
+
 const hungOver = (item: BoardItem, input: RecipeInput | undefined) =>
   item.mount === "hang" && input && Number.isFinite(input.underside) && Number.isFinite(input.ground)
     ? input.underside! - BOARD_HANG_DROP - input.ground : undefined; // from its top edge down to the floor
@@ -196,6 +206,10 @@ function boardReach(item: BoardItem, input: RecipeInput | undefined) {
   const over = hungOver(item, input);
   const room = over === undefined ? Infinity : (over - BOARD_HEADROOM) / boardSpan(unit).h;
   return { cap, most: Math.min(BOARD_SCALE_RANGE[1], downCm(Math.min(most, room))), headroom: room < most };
+}
+
+function boardFitScale(reach: ReturnType<typeof boardReach>, reading: Reading) {
+  return reach.cap > 0 ? Math.max(1, Math.min(reach.most, upCm(needed(reading) / reach.cap))) : 1;
 }
 
 /** m: a hung board wider than this warns (it stays as built): over a walk, it reads as a bar across the frame. */
@@ -420,8 +434,10 @@ const recipes = {
     reads: true,
     selfLit: design => design === "lightbox",
     sized(item, input) {
-      const plate = item.h as number;
-      return input.set?.h === undefined && plate * SIGN_CAP_SHARE < signWanted(input, item.at as UV) - 1e-9 ? { h: plate } : undefined;
+      return {
+        ...(input.set?.h === undefined && { h: item.h }),
+        ...(input.set?.w === undefined && { w: item.w }),
+      };
     },
     warn(item, input) {
       const reading = readingOf(input, item.at as UV);
@@ -431,6 +447,9 @@ const recipes = {
       const bottom = input && Number.isFinite(input.ground) ? top - plate - input.ground : undefined;
       const low = bottom !== undefined && bottom < BOARD_HEADROOM - 1e-9 ? [lowLine(bottom, "pin it under something higher")] : [];
       const room = signRoom(input), headroom = room * SIGN_CAP_SHARE < SIGN_MAX_CAP && plate >= room - 1e-9;
+      const fit = input?.rebuild && input.sized && input.text && reading
+        ? readingFitWarning(input, item, signSize(input.text.join(" "), signFitCap(input))) : [];
+      if (fit.length) return [...low, ...fit];
       return [...low, ...listed(readWarning(plate * SIGN_CAP_SHARE, reading, headroom
         ? `hung here, any larger it would hang lower than ${BOARD_HEADROOM} m over the floor` : `a sign's capitals are ${SIGN_MAX_CAP} m at most`,
         headroom ? "pin it under something higher" : `set a taller plate with --set ${item.name}.h=${h}`))];
@@ -445,10 +464,9 @@ const recipes = {
       const words = text.join(" ");
       // Capitals tall enough to read (24 px at 1080p) from where it is read, when the camera is known, and its bottom no
       // lower than 2.1 m over the floor (the default plate stays, and warns, where even that hangs lower).
-      const wanted = signWanted(input, { u, v });
-      // A rebuild keeps the plate its first write chose (sized.h), else sizes as a sign always has, without the limit.
+      // Older saves with only h derive the matching width from it. Without saved sizes a rebuild uses the old fit.
       const kept = typeof input.sized?.h === "number" ? input.sized.h * SIGN_CAP_SHARE : undefined;
-      const size = signSize(words, kept ?? (input.rebuild ? wanted : Math.min(wanted, Math.max(SIGN_DEFAULT_H, signRoom(input)) * SIGN_CAP_SHARE)));
+      const size = signSize(words, kept ?? (input.rebuild ? signWanted(input, { u, v }) : signFitCap(input)));
       return buildItem("sign", input, {
         at: { ...input.anchor, y: micrometers(input.underside - SIGN_HANG_DROP) }, faceToward, ...size, text: words,
         hangTo: input.underside,
@@ -778,6 +796,7 @@ const recipes = {
     selfLit: () => false, // no design is lit from within: the scan's light falls on it
     sized(item, input) {
       const fixed = {
+        ...(input.set?.scale === undefined && { scale: item.scale ?? 1 }),
         ...(item.cols !== undefined && input.set?.cols === undefined && { cols: item.cols }),
         ...(item.rows !== undefined && input.set?.rows === undefined && item.design === "discWall" && { rows: item.rows }),
       };
@@ -794,7 +813,11 @@ const recipes = {
       const low = bottom !== undefined && bottom < BOARD_HEADROOM - 1e-9
         ? [`hung here its bottom is ${bottom.toFixed(2)} m over the floor, under the ${BOARD_HEADROOM} m a walker passes beneath: `
           + "pin it under something higher, or use --mount wall"] : [];
-      return [...flipsAtT0, ...low, ...hungWidthLine(it), ...listed(readWarning(boardCap(it), reading, reach.headroom
+      const fit = input?.rebuild && input.sized?.scale !== undefined && reading
+        ? readingFitWarning(input, item, { scale: boardFitScale(reach, reading) }) : [];
+      const warnings = [...flipsAtT0, ...low, ...hungWidthLine(it)];
+      if (fit.length) return [...warnings, ...fit];
+      return [...warnings, ...listed(readWarning(boardCap(it), reading, reach.headroom
         ? `hung here, any larger it would hang lower than ${BOARD_HEADROOM} m over the floor` : `a board's capitals are ${SIGN_MAX_CAP} m at most`,
         reach.headroom ? "pin it under something higher, or use --mount wall"
         : larger ? `make it larger with --set ${it.name}.scale=${larger}` : undefined))];
@@ -839,9 +862,8 @@ const recipes = {
       // Cells large enough to read (24 px at 1080p) from where it is read: capitals of 0.35 m at most, and hung, its bottom
       // 2.1 m over the floor.
       const reading = readingOf(input, built.item.at as UV);
-      const reach = boardReach(built.item as unknown as BoardItem, input);
-      if (reading && reach.cap > 0 && input.set?.scale === undefined) {
-        const scale = Math.min(reach.most, upCm(needed(reading) / reach.cap));
+      if (reading && built.item.scale === undefined) {
+        const scale = boardFitScale(boardReach(built.item as unknown as BoardItem, input), reading);
         if (scale > 1) built.item.scale = scale;
       }
       return built;

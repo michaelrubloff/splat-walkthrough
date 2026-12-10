@@ -1529,9 +1529,10 @@ test("CLI reads vclear's whole profile, hangs from a deck over a floor click, si
   const run = (env: Record<string, string>, ...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args],
     { cwd: root, encoding: "utf8", timeout: 60_000, env: { ...process.env, PYTHON: "fixture-python", CEILING: "", ...env } });
   const calls = () => existsSync(join(root, "calls.jsonl")) ? readFileSync(join(root, "calls.jsonl"), "utf8").trimEnd().split("\n").map(l => JSON.parse(l) as string[]) : [];
-  /** The entry a dry run previews, as an object (its fields are JSON after their names). */
+  /** The last entry a dry run previews, after any --set in the batch. Its fields are JSON after their names. */
   const entry = (stdout: string, kind: string) => {
-    const block = new RegExp(`^\\{\\n  kind: "${kind}"[\\s\\S]*?\\n\\}$`, "m").exec(stdout.replaceAll("\r\n", "\n"));
+    const pattern = new RegExp(`^\\{\\n  kind: "${kind}"[\\s\\S]*?\\n\\}$`, "gm");
+    const block = [...stdout.replaceAll("\r\n", "\n").matchAll(pattern)].at(-1);
     assert.ok(block, stdout);
     return JSON.parse(block[0].replace(/^ {2}(\w+): /gm, '  "$1": '));
   };
@@ -1561,7 +1562,7 @@ test("CLI reads vclear's whole profile, hangs from a deck over a floor click, si
   const read = check(plate);
   assert.ok(read.distance > 19 && read.distance < 20, `${read.distance}`);
   assert.ok(read.px >= 24 - 0.1 && read.px < 25.5, `${read.px} px from ${read.distance} m`);
-  assert.match(sign.stdout, new RegExp(`note7-sign {2}lettering sized to read from ${read.distance.toFixed(1)} m, the farthest it is seen finished and whole with nothing in front \\(3\\.\\d\\d s\\)\\.`));
+  assert.match(sign.stdout, new RegExp(`note7-sign {2}reading distance ${read.distance.toFixed(1)} m, the farthest it is seen finished and whole with nothing in front \\(3\\.\\d\\d s\\)\\.`));
   assert.ok((plate.h as number) * 0.3 * focal / 17.68 > 25, "larger than the note's camera asked for");
   // the probe asked gfxcover about this piece before it was written: where it is read, the face it shows from the front
   const probe = JSON.parse(readFileSync(join(root, "tools/out/gfx/reading-probe.json"), "utf8"));
@@ -1571,14 +1572,14 @@ test("CLI reads vclear's whole profile, hangs from a deck over a floor click, si
   // it is sized from the farthest frame nothing hides it on, nearer, so it is smaller
   const hidden = run({ HIDDEN: "3-4" }, "--note", "7", "--kind", "sign", "--text", "Exit", "--t0", "1", "--dry-run");
   assert.equal(hidden.status, 0, hidden.stderr);
-  const moment = /note7-sign {2}lettering sized to read from ([\d.]+) m, the farthest it is seen finished and whole with nothing in front \((\d+\.\d\d) s\)\./.exec(hidden.stdout);
+  const moment = /note7-sign {2}reading distance ([\d.]+) m, the farthest it is seen finished and whole with nothing in front \((\d+\.\d\d) s\)\./.exec(hidden.stdout);
   assert.ok(moment, hidden.stdout);
   assert.ok(Number(moment[2]) >= 4 && Number(moment[1]) < read.distance, moment[0]);
   assert.ok((entry(hidden.stdout, "sign").h as number) < (plate.h as number), "sized for nearer");
   // hidden the whole time it is finished: today's fallback, the note's camera, and its line
   const never = run({ HIDDEN: "0-99" }, "--note", "7", "--kind", "sign", "--text", "Exit", "--t0", "1", "--dry-run");
   assert.equal(never.status, 0, never.stderr);
-  assert.match(never.stdout, /note7-sign {2}never seen finished, whole and clear of the scan on the walk: lettering sized from the note's camera\./);
+  assert.match(never.stdout, /note7-sign {2}never seen finished, whole and clear of the scan on the walk: using the note's camera for the reading distance\./);
 
   // (b) a board clicked on the floor under a 2.9 m ceiling, where wallat finds no wall: it hangs; its one line is one row
   // of flaps, grown to read from where it is read once it wakes and flips
@@ -1592,6 +1593,18 @@ test("CLI reads vclear's whole profile, hangs from a deck over a floor click, si
   const flapRead = check(flaps);
   assert.ok(flapRead.px >= 24 - 0.1, `${flapRead.px} px`);
   assert.match(board.stdout, /mount hang: an underside 2\.90 m is 2\.85 m above the ground/);
+  // A timing edit in the same batch rebuilds the saved first write at a different reading distance.
+  const laterSign = run({}, "--note", "7", "--kind", "sign", "--text", "Exit", "--t0", "1", "--set", "note7-sign.t0=5", "--dry-run");
+  assert.equal(laterSign.status, 0, laterSign.stderr);
+  const keptPlate = entry(laterSign.stdout, "sign");
+  assert.deepEqual([keptPlate.t0, keptPlate.w, keptPlate.h], [5, plate.w, plate.h]);
+  assert.match(laterSign.stderr, /current reading would choose .*--set note7-sign\.h=[\d.]+/);
+  const laterBoard = run({ CEILING: "2.9" }, "--note", "8", "--kind", "board", "--design", "splitFlap", "--text", "Gate 7",
+    "--set", "note8-board.t0=8", "--dry-run");
+  assert.equal(laterBoard.status, 0, laterBoard.stderr);
+  const keptBoard = entry(laterBoard.stdout, "board");
+  assert.deepEqual([keptBoard.t0, keptBoard.scale], [8, flaps.scale]);
+  assert.match(laterBoard.stderr, /current reading would choose .*--set note8-board\.scale=[\d.]+/);
   // more than 6 m up, nothing hangs it and wallat's refusal says so
   const lofty = run({ CEILING: "6.2" }, "--note", "8", "--kind", "board", "--text", "Gate 7", "--dry-run");
   assert.equal(lofty.status, 1);

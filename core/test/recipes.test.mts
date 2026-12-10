@@ -13,7 +13,7 @@ import { PYLON_CAP_DEFAULT, pylonProblems } from "../src/kinds/pylonPlan.ts";
 import { boardCap, boardGrid, boardSpan } from "../src/kinds/boardPlan.ts";
 import { screenSpan } from "../src/kinds/screenPlan.ts";
 import type { PylonItem } from "../src/gfxPlan.ts";
-import { wallWarnings } from "../src/gfxAdd.ts";
+import { applySet, rebuildInput, wallWarnings } from "../src/gfxAdd.ts";
 
 const timeout = { timeout: 10_000 };
 const note = { name: "note1-arrow", t0: 3.5, anchor: { u: 2, v: -1 }, ground: -0.2 };
@@ -1120,21 +1120,64 @@ test("a saved hung screen or disc wall rebuilt by --set keeps its size and only 
   assert.ok(RECIPES.board.warn!(wall, saved).some(line => /^hung here its bottom is 1\.40 m over the floor/.test(line)), RECIPES.board.warn!(wall, saved).join("\n"));
   const fresh = RECIPES.board.build(disc).item;
   assert.equal(fresh.rows, 21);
-  assert.deepEqual(RECIPES.board.sized!(fresh, disc), { rows: 21 });
+  assert.deepEqual(RECIPES.board.sized!(fresh, disc), { rows: 21, scale: 1 });
   assert.equal(RECIPES.board.build({ ...disc, sized: { rows: 21 }, set: { t0: 5 }, rebuild: true }).item.rows, 21);
   // a board widened to its line keeps its columns; a saved one never widens
   const flat = { ...note, name: "note4-board", at: { u: 2, v: -1, y: 1.6 }, wall: { at: { u: 2, v: -1, y: 1.6 }, normal: { u: 0, v: 1 },
     along: { u: 1, v: 0 }, ground: 0.1, width: 3, top: 3.1, rms: 0.01 }, mount: "wall" as const, text: ["UPTOWN 2 MIN"] };
-  assert.deepEqual(RECIPES.board.sized!(RECIPES.board.build(flat).item, flat), { cols: 71 });
+  assert.deepEqual(RECIPES.board.sized!(RECIPES.board.build(flat).item, flat), { cols: 71, scale: 1 });
   assert.throws(() => RECIPES.board.build({ ...flat, rebuild: true }), /the board fits 9/);
   // a sign capped at 2.1 m keeps its plate height on a rebuild, its width refitted to its words
   const sign = { ...note, name: "note3-sign", underside: 3.4, ground: 0, faceToward, text: ["Exit"], viewer: readFrom(40) };
   const capped = RECIPES.sign.build(sign).item;
   const signSized = RECIPES.sign.sized!(capped, sign);
-  assert.deepEqual(signSized, { h: capped.h });
+  assert.deepEqual(signSized, { h: capped.h, w: capped.w });
   const again = RECIPES.sign.build({ ...sign, sized: signSized, set: { rods: "chains" }, rebuild: true }).item;
   assert.deepEqual([again.h, again.w], [capped.h, capped.w]);
-  assert.equal(RECIPES.sign.sized!(RECIPES.sign.build({ ...sign, viewer: readFrom(6) }).item, { ...sign, viewer: readFrom(6) }), undefined);
+  const near = { ...sign, viewer: readFrom(6) };
+  assert.deepEqual(RECIPES.sign.sized!(RECIPES.sign.build(near).item, near), signSize("Exit"));
+});
+
+test("changing a saved board's design refits its columns and rows in the new units", timeout, () => {
+  const board = RECIPES.board;
+  const dots = { ...reading.flipDot, text: ["UPTOWN 2 MIN"], sized: { cols: 71 } }; // also covers old pieces.json
+  const swap = rebuildInput(board, dots, applySet(dots, "design", "splitFlap"));
+  const flaps = board.build(swap).item;
+  assert.equal(boardGrid(flaps as never).cols, 20);
+  const saved = { ...swap, sized: board.sized!(flaps, swap) };
+  const again = rebuildInput(board, saved, applySet(saved, "design", "flipDot"));
+  assert.equal(board.build(again).item.cols, 71);
+  assert.equal(board.build({ ...again, set: { ...again.set, cols: 90 } }).item.cols, 90);
+
+  const long = { ...reading.splitFlap, text: ["A line much too long to fit"], sized: { cols: 27 } };
+  const reverse = rebuildInput(board, long, applySet(long, "design", "flipDot"));
+  assert.throws(() => board.build(reverse), /line 1 has 27 characters, the board fits 21$/); // 128 dot columns
+  const disc = { ...note, faceToward, text: ["GATE"], design: "discWall", mount: "hang" as const, underside: 4, sized: { rows: 21 } };
+  const flipped = rebuildInput(board, disc, applySet(disc, "design", "flipDot"));
+  assert.equal(boardGrid(board.build(flipped).item as never).rows, 14);
+});
+
+test("a board saved at scale one and an uncapped sign keep their sizes and offer the new reading's fit", timeout, () => {
+  for (const [recipe, input] of [[RECIPES.board, reading.splitFlap], [RECIPES.sign, reading.sign]] as const) {
+    const near = { ...input, viewer: readFrom(2) }, far = { ...input, viewer: readFrom(15) };
+    const original = recipe.build(near).item, wanted = recipe.build(far).item;
+    const saved = { ...near, sized: recipe.sized!(original, near) };
+    const edited = rebuildInput(recipe, saved, applySet({ ...saved, viewer: far.viewer }, "t0", 5));
+    const kept = recipe.build(edited).item;
+    const offers = recipe.warn!(kept, edited).join("\n");
+    const fields = recipe.kind === "board" ? ["scale"] : ["w", "h"];
+    let accepted = edited;
+    for (const k of fields) {
+      assert.equal(kept[k], original[k] ?? 1);
+      assert.notEqual(kept[k], wanted[k]);
+      assert.ok(offers.includes(`--set ${input.name}.${k}=${wanted[k]}`), offers);
+      accepted = applySet(accepted, k, wanted[k]);
+      assert.equal(recipe.build({ ...edited, sized: undefined }).item[k], wanted[k], "legacy reading");
+    }
+    const applied = recipe.build(accepted).item;
+    for (const k of fields) assert.equal(applied[k], wanted[k]);
+    assert.doesNotMatch(recipe.warn!(applied, accepted).join("\n"), /current reading would choose/);
+  }
 });
 
 test("a hung board wider than 3 m stays as built and warns, naming its width and the --set that narrows it", timeout, () => {
