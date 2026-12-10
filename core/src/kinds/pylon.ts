@@ -15,7 +15,7 @@
  * render log, never resized (src/kinds/pylonPlan.ts).
  */
 import * as THREE from "three/webgpu";
-import { float, mix, mx_noise_float, normalLocal, positionLocal, positionWorld, smoothstep, texture, uv, vec3 } from "three/tsl";
+import { float, mix, mx_noise_float, normalLocal, positionLocal, smoothstep, texture, uniform, uv, vec3 } from "three/tsl";
 import { designOf } from "../gfxDesign.ts";
 import { canvasTex, css, faceGroup, font, TPX } from "../gfxFace.ts";
 import { grain, kelvinColor, rng, soften } from "../gfxLook.ts";
@@ -27,14 +27,16 @@ import type { PieceLight } from "../fitShade.ts";
 import type { Built, Ctx } from "../gfx.ts";
 import { pylonLightAt, ramp, world, type PylonItem, type RGB } from "../gfxPlan.ts";
 import {
-  PYLON_ARROW_W, PYLON_MARGIN, PYLON_TIP, pylonCheck, pylonLayout, pylonLean, pylonProblems, pylonState, type PylonDesign,
-  type PylonLayout, type PylonRow,
+  addBox, addMesh, arrowShape, bolt, capFont, chevrons, cut, measuredProblems, rowSpots, scale, slab,
+} from "./pylonParts.ts";
+import {
+  PYLON_TIP, pylonCheck, pylonLayout, pylonLean, pylonProblems, pylonState, type PylonDesign,
+  type PylonLayout,
 } from "./pylonPlan.ts";
 import "./designs.ts";
 
 type Fitted = Ctx & { fitted: FitMaterialFactory };
 const rgb = (c: RGB) => vec3(c[0], c[1], c[2]);
-const scale = (c: RGB, k: number): RGB => c.map(v => Math.min(1, v * k));
 
 // ------------------------------------------------------------------------------------------------ shared parts
 /** The root at the pylon's foot, the lean a neglected one stands with, and the body that rises out of the ground. */
@@ -54,116 +56,6 @@ function scaffold(x: Fitted, it: PylonItem) {
   return { outer, body, treatments };
 }
 
-/** Cuts away what is below the ground: the pylon rises out of it, and a lean sinks a corner into it. */
-const cut = <M extends THREE.MeshBasicNodeMaterial>(material: M, ground: number): M => {
-  material.maskNode = positionWorld.y.greaterThanEqual(float(ground - 1e-4)) as unknown as typeof material.maskNode;
-  return material;
-};
-
-const addMesh = (parent: THREE.Object3D, geometry: THREE.BufferGeometry, material: THREE.Material | THREE.Material[],
-    px: number, py: number, pz: number) => {
-  const mesh = new THREE.Mesh(geometry, material);
-  mesh.position.set(px, py, pz);
-  parent.add(mesh);
-  return mesh;
-};
-const addBox = (parent: THREE.Object3D, w: number, h: number, d: number, material: THREE.Material, px: number, py: number, pz: number) =>
-  addMesh(parent, new THREE.BoxGeometry(w, h, d), material, px, py, pz);
-
-/** A bolt head standing out of a face: a shallow dome, its axis along z. */
-const bolt = (parent: THREE.Object3D, material: THREE.Material, px: number, py: number, pz: number, r = 0.011) => {
-  const head = addMesh(parent, new THREE.SphereGeometry(r, 10, 6), material, px, py, pz);
-  head.scale.z = 0.45;
-  return head;
-};
-
-/** The font size whose capitals are `capPx` tall, and the capital height it gives. */
-function capFont(x: Ctx, c: CanvasRenderingContext2D, capPx: number) {
-  c.font = font(x.head, 100);
-  const ratio = c.measureText("H").actualBoundingBoxAscent / 100;
-  const size = Math.max(4, Math.round(capPx / (ratio || 0.7)));
-  c.font = font(x.head, size);
-  return { size, cap: c.measureText("H").actualBoundingBoxAscent };
-}
-
-type Arrow = "left" | "right" | "up";
-/** A solid arrow pointing `dir`, `size` px long, centered on (cx, cy). */
-function arrowShape(c: CanvasRenderingContext2D, dir: Arrow, cx: number, cy: number, size: number, fill: string) {
-  c.save();
-  c.translate(cx, cy);
-  c.rotate(dir === "right" ? 0 : dir === "left" ? Math.PI : -Math.PI / 2);
-  c.fillStyle = fill;
-  c.beginPath();
-  c.moveTo(-0.5 * size, -0.13 * size);
-  c.lineTo(0.06 * size, -0.13 * size);
-  c.lineTo(0.06 * size, -0.36 * size);
-  c.lineTo(0.55 * size, 0);
-  c.lineTo(0.06 * size, 0.36 * size);
-  c.lineTo(0.06 * size, 0.13 * size);
-  c.lineTo(-0.5 * size, 0.13 * size);
-  c.closePath();
-  c.fill();
-  c.restore();
-}
-
-/** A train of three chevrons pointing `dir`, each at its own brightness (0..1) of `color`. */
-function chevrons(c: CanvasRenderingContext2D, dir: Arrow, cx: number, cy: number, size: number, levels: number[], color: RGB) {
-  c.save();
-  c.translate(cx, cy);
-  c.rotate(dir === "right" ? 0 : dir === "left" ? Math.PI : -Math.PI / 2);
-  c.lineWidth = size * 0.17;
-  c.lineJoin = "miter";
-  levels.forEach((level, k) => {
-    const at = (k - 1) * 0.42 * size;
-    c.strokeStyle = css(scale(color, 0.15 + 0.85 * level));
-    c.beginPath();
-    c.moveTo(at - 0.17 * size, -0.36 * size);
-    c.lineTo(at + 0.17 * size, 0);
-    c.lineTo(at - 0.17 * size, 0.36 * size);
-    c.stroke();
-  });
-  c.restore();
-}
-
-/** Where a row's words and arrow stand on a face `W` px wide: the words' left edge, the arrow's middle, the arrow's size (px). */
-function rowSpots(row: PylonRow, W: number, cap: number) {
-  const margin = PYLON_MARGIN * cap * TPX, room = PYLON_ARROW_W * cap * TPX;
-  const size = 1.2 * cap * TPX;
-  if (row.arrow === "right") return { textX: margin, arrowX: W - margin - room / 2, size };
-  return { textX: margin + (row.arrow === "none" ? 0 : room), arrowX: margin + room / 2, size };
-}
-
-/** What the font measures against what the panel was planned for: a line wider than its plan is reported, not shrunk. */
-function measuredProblems(c: CanvasRenderingContext2D, layout: PylonLayout) {
-  return layout.rows.flatMap(row => {
-    const wide = c.measureText(row.text).width / TPX;
-    return wide > row.textW * 1.02 ? [`line "${row.text}" measures ${wide.toFixed(2)} m in the font, more than the ${row.textW.toFixed(2)} m its panel was planned for`] : [];
-  });
-}
-
-/** A rounded slab of two corner radii, rolled at its edge: its front cap carries the print, the roll is plain. The front is z = 0. */
-function slab(w: number, h: number, roll: number, depth: number, rTop: number, rBottom: number) {
-  const hw = w / 2 - roll, hh = h / 2 - roll;
-  const top = Math.min(rTop, hw), bottom = Math.min(rBottom, hw);
-  const shape = new THREE.Shape();
-  shape.moveTo(-hw + bottom, -hh);
-  shape.lineTo(hw - bottom, -hh);
-  shape.quadraticCurveTo(hw, -hh, hw, -hh + bottom);
-  shape.lineTo(hw, hh - top);
-  shape.quadraticCurveTo(hw, hh, hw - top, hh);
-  shape.lineTo(-hw + top, hh);
-  shape.quadraticCurveTo(-hw, hh, -hw, hh - top);
-  shape.lineTo(-hw, -hh + bottom);
-  shape.quadraticCurveTo(-hw, -hh, -hw + bottom, -hh);
-  const geometry = new THREE.ExtrudeGeometry(shape, { depth, curveSegments: 6, bevelEnabled: true,
-    bevelThickness: roll, bevelSize: roll, bevelSegments: 5 });
-  geometry.translate(0, 0, -(depth + roll));
-  const position = geometry.getAttribute("position"), coords = geometry.getAttribute("uv");
-  for (let i = 0; i < position.count; i++) {
-    coords.setXY(i, THREE.MathUtils.clamp((position.getX(i) + hw) / (2 * hw), 0, 1), THREE.MathUtils.clamp((position.getY(i) + hh) / (2 * hh), 0, 1));
-  }
-  return { geometry, flat: { w: 2 * hw, h: 2 * hh } };
-}
 
 type Common = ReturnType<typeof scaffold> & {
   x: Fitted; it: PylonItem; layout: PylonLayout; h: number;
@@ -351,11 +243,9 @@ function makeTimber(k: Common): Part {
         c.textAlign = "left";
         c.textBaseline = "alphabetic";
         // the words and the arrow sit toward the tip, clear of the post
-        const margin = PYLON_MARGIN * layout.cap * TPX, room = row.arrow === "none" ? 0 : PYLON_ARROW_W * layout.cap * TPX;
         const tip = row.arrow === "left" || row.arrow === "right" ? PYLON_TIP * layout.cap * TPX : 0;
-        const textX = row.arrow === "left" ? tip + margin + room : row.arrow === "right" ? margin : margin + room;
-        const arrowX = row.arrow === "left" ? tip + margin + room / 2 : row.arrow === "right" ? W - tip - margin - room / 2 : margin + room / 2;
-        const size1 = 1.2 * layout.cap * TPX * (1 + 0.1 * st.pulse), cy = H / 2;
+        const spot = rowSpots(row, W, layout.cap, tip), textX = spot.textX, arrowX = spot.arrowX;
+        const size1 = spot.size * (1 + 0.1 * st.pulse), cy = H / 2;
         // routed: the shadow of the cut along the top, the paint a hair lower
         c.fillStyle = ROUTED_SHADOW;
         c.fillText(row.text, textX, cy + cap / 2);
@@ -469,8 +359,10 @@ function makeDigital(k: Common): Part {
   const deadBands = x.deadBulbSeed === undefined ? Array<boolean>(BANDS).fill(false) : deadMask(x.deadBulbSeed, BANDS);
   const dead = deadBands.filter(Boolean).length;
   const print = texture(face.tex);
+  const glow = uniform(1); // the screen's backlight: follows the flicker phase, as the piece light does
   const glass = cut(x.fitted({ color: [0.02, 0.02, 0.025], roughness: 0.1, metalness: 0,
-    emissionNode: print.rgb.mul(SCREEN_GLOW), elementMask: true }), it.ground);
+    emissionNode: print.rgb.mul(SCREEN_GLOW).mul(glow), elementMask: true }), it.ground);
+  glass.userData.screenGlow = glow; // read by the tests
   const panel = new THREE.Group();
   panel.position.set(0, (y0 + y1) / 2, CABINET / 2 + 0.002);
   body.add(panel);
@@ -489,16 +381,18 @@ function makeDigital(k: Common): Part {
   const live = (BANDS - dead) / BANDS;
   const flicker = treatments.includes("flicker");
   const phase = flickerPhase(x.seed);
+  const flickerAt = (t: number) => flicker ? 0.72 + 0.28 * Math.sin(31 * t + phase) * Math.sin(13 * t + phase) : 1;
   const { radius, power } = digitalLight(w, layout.zone.top - layout.zone.bottom, live);
   const light: PieceLight = { name: it.name, at: pylonLightAt(it), color: tint, radius,
     power: t => t < it.t0 || t >= (it.until ?? Infinity) ? 0 : power * ramp(t - it.t0, 1.2, 1.8) *
-      (flicker ? 0.72 + 0.28 * Math.sin(31 * t + phase) * Math.sin(13 * t + phase) : 1) };
+      flickerAt(t) };
   return { problems, detail: `${dead} dead`, built: {
     objects: [k.outer], lights: [light], metrics: "",
     step: s => {
       const st = pylonState(s, it, 1);
       body.position.y = st.rise - h;
       panel.rotation.y = st.turn[0];
+      glow.value = flickerAt(s);
       c.setTransform(1, 0, 0, 1, 0, 0);
       c.fillStyle = css(SCREEN_NAVY);
       c.fillRect(0, 0, W, H);

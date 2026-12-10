@@ -1,5 +1,5 @@
 /**
- * A wayfinding pylon on the ground, as plain numbers (no three.js, no DOM), so scripts/export-gfx.mts, the recipe and the
+ * A wayfinding pylon on the ground, as plain numbers (no three.js, no DOM; gfxLook's seeded `rng` is plain numbers too), so scripts/export-gfx.mts, the recipe and the
  * tests can read them under Node: the checks on an item, how it rises out of the ground and turns its panels into place,
  * how its arrows pulse, and how the words are laid out on it. src/kinds/pylon.ts draws it.
  *

@@ -3580,8 +3580,9 @@ test("a pylon design with a new treatment changes its material or state, and an 
       const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       for (const material of materials) if (!shaders.has(material)) shaders.set(material, buildShaders("WGSL", mesh).fragmentShader);
     }
+    const glows = [...shaders.keys()].map(m => (m as { userData: { screenGlow?: { value: number } } }).userData.screenGlow?.value);
     const lights = (e.pieceLights?.slots ?? []).map(s => [s.radiance.value.toArray(), s.sphere.value.toArray()]);
-    return createHash("sha256").update([...shaders.values()].join("\n")).update(JSON.stringify([snapshotOf(gfx), lights])).digest("hex");
+    return createHash("sha256").update([...shaders.values()].join("\n")).update(JSON.stringify([snapshotOf(gfx), lights, glows])).digest("hex");
   };
   await withSignDoc(async () => {
     t.mock.method(console, "log", () => {});
@@ -3612,6 +3613,15 @@ test("a neglected pylon leans between 1 and 2 degrees about its foot, seeded; th
       assert.ok(lean >= 1 - 1e-6 && lean <= 2 + 1e-6, `${design}: ${lean}`);
       assert.equal(await tilt({ treat: ["neglected"], seed: 3 }), lean);
       assert.notEqual(await tilt({ treat: ["neglected"], seed: 4 }), lean);
+      // the lean sinks a corner of the foot into the ground, and every material of it is masked at the ground to cut that away
+      const item = pylonItem(design, { treat: ["neglected"], seed: 3 });
+      const { gfx } = await buildPylons([item], t);
+      gfx.update(6);
+      const ground = world(item.at.u, item.at.v, item.ground)[1];
+      assert.ok(boxOf(gfx).min.y < ground - 1e-4, `${design}: no corner sunk`);
+      for (const mesh of meshesOf(gfx)) for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+        assert.ok((material as InstanceType<typeof THREE.MeshBasicNodeMaterial>).maskNode, `${design}: unmasked material on a leaning pylon`);
+      }
     }
   });
 });
@@ -3633,6 +3643,21 @@ test("digital pixel rows go dead (12 % of 24 bands, seeded) and dim the light; f
     const lengths = [];
     for (const at of [6, 6.013, 6.041, 6.09]) lengths.push(await radiance(pylonItem("digital", { treat: ["flicker"] }), at));
     assert.ok(Math.max(...lengths) - Math.min(...lengths) > 0.02 * lengths[0], lengths.join());
+    // the screen's own picture flickers with the light: its backlight uniform follows the same phase, and steady without it
+    const glowAt = async (treat: PylonItem["treat"], at: number) => {
+      const { gfx } = await buildPylons([pylonItem("digital", { treat })], t);
+      gfx.update(at);
+      for (const mesh of meshesOf(gfx)) for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+        const glow = material.userData.screenGlow as { value: number } | undefined;
+        if (glow) return glow.value;
+      }
+      throw new Error("no screen");
+    };
+    const glows = [];
+    for (const at of [6, 6.013, 6.041, 6.09]) glows.push(await glowAt(["flicker"], at));
+    assert.ok(Math.max(...glows) - Math.min(...glows) > 0.02, glows.join());
+    assert.ok(glows.every(g => g >= 0.44 - 1e-9 && g <= 1 + 1e-9), glows.join());
+    for (const at of [6, 6.013, 6.041]) assert.equal(await glowAt([], at), 1);
   });
 });
 
