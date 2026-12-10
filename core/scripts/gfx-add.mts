@@ -76,6 +76,14 @@ async function projectWalk() {
   const travel = path.slice(0, frameAt(passes.at(-1)!.passedAt) + 1);
   let timeline: ReturnType<typeof motion.timelineForTools> | undefined;
   return { path, travel, passes, frameAt, hFov: motion.FRAME_HFOV,
+    /**
+     * How near the walk comes to `p` horizontally from time t on, from the frame resolveGfx starts a wake's search at,
+     * to the mm and never nearer; undefined when the film ends first.
+     */
+    nearest(p: UV, t: number) {
+      const after = path.slice(Math.max(0, Math.ceil(t * motion.FPS - 1e-9)));
+      return after.length ? Math.ceil(Math.min(...after.map(q => Math.hypot(q.u - p.u, q.v - p.v))) * 1000) / 1000 : undefined;
+    },
     floor(frame: number) {
       timeline ??= motion.timelineForTools();
       const { y, base } = timeline.perFrame[frame];
@@ -502,12 +510,15 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
     ? wallGround(piece, groundFromWall)
     : hung ?? measureGround(piece, name, anchor, heading, walk, frame, placementNote, note?.point);
   const { walkNote, stray, ...direction } = pieceDirection(piece, placement, recipe.usesLine, walk, remaining, note?.t ?? t0, frame, say);
+  // A board writes its 6 m wake only when the walk surely comes that near after t0; otherwise it flips at t0.
+  const nearest = piece.kind === "board" ? walk.nearest(anchor, t0) : undefined;
   // The controller checks PlayCanvas's use of ground on the original ribbon.
   const input: RecipeInput = {
     name, design, anchor, at, wall, mount, t0, faceToward, ground, underside, ...direction,
     viewer: { u: walk.path[frame].u, v: walk.path[frame].v, hFov: walk.hFov }, text: piece.text, glyphs: piece.glyphs,
     post: piece.post,
     groundImport: recipe.usesLine ? name.replaceAll("-", "_") + "_ground" : undefined,
+    ...(nearest !== undefined && { nearest }),
   };
   let surface: string | undefined;
   const slabGround = fallback ?? piece.ground;

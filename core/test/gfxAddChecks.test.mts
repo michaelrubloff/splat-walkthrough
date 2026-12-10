@@ -380,6 +380,40 @@ test("CLI warns when a lane stops short of a level change", { timeout: 120_000 }
   assert.doesNotMatch(cut.stdout, /the floor changes level/);
 });
 
+test("CLI adds a board pinned where the walk never comes within 6 m: no wake, it flips at its t0 and says so", { timeout: 120_000 }, async t => {
+  const p = project(t, "far-board");
+  const projectModule = (file: string) => import(pathToFileURL(join(p.root, "src", file)).href);
+  const [motion, track, room] = await Promise.all(["motion.ts", "track.ts", "room.ts"].map(projectModule));
+  const walk = Array.from({ length: motion.DURATION_IN_FRAMES }, (_, f) => {
+    const pos = track.frameInputs(f, motion, { ...track.PHONE, hFov: motion.FRAME_HFOV }).pos;
+    const [u, v] = room.worldToRoom(pos[0], pos[2]);
+    return { u, v };
+  });
+  // A wall 9 m past the farthest the walk goes; the note was taken at 2.5 s.
+  const far = { u: Math.max(...walk.map(q => q.u)) + 9, v: walk[0].v, y: 1.6 };
+  p.write("review/notes.json", { notes: [...NOTES, { ...pin, id: 5, point: far }] });
+  const wallAt = (q: { u: number; v: number }) => ({ at: [q.u, q.v, 1.6], normal: [-1, 0], along: [0, -1], ground: 0.05, width: 4, top: 3.1, rms: 0.01 });
+  p.measure({ wall: wallAt(far) });
+  const dry = p.run("--note", "5", "--kind", "board", "--text", "Gate 7", "--dry-run");
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /mount: "wall"/);
+  assert.doesNotMatch(dry.stdout, /wake/);
+  assert.match(dry.stderr, /^note5-board {2}after t0 the walk comes no nearer than 9\.\d\d m to the pin, so a 6 m wake might never happen: it flips at t0 \(2\.5 s\)$/m);
+  // how near the walk comes from t0's frame on (where resolveGfx starts looking), to the mm and never nearer
+  const from = Math.ceil(pin.t * motion.FPS - 1e-9);
+  const nearest = Math.min(...walk.slice(from).map(q => Math.hypot(q.u - far.u, q.v - far.v)));
+  const real = p.run("--note", "5", "--kind", "board", "--text", "Gate 7", "--no-stills");
+  assert.equal(real.status, 0, real.stderr);
+  assert.equal(JSON.parse(p.saved()!)["note5-board"].nearest, Math.ceil(nearest * 1000) / 1000);
+  assert.doesNotMatch(p.items(), /wake/);
+  // a board on a wall the walk passes within 6 m of keeps its wake
+  p.measure({ wall: wallAt(NOTES[3].point!) });
+  const near = p.run("--note", "4", "--kind", "board", "--text", "Gate 7", "--dry-run");
+  assert.equal(near.status, 0, near.stderr);
+  assert.match(near.stdout, /wake: \{"within":6\}/);
+  assert.doesNotMatch(near.stderr, /flips at t0/);
+});
+
 test("CLI measures overhead once for a hung board", { timeout: 120_000 }, async t => {
   const p = project(t, "hang-once");
   p.measure({ samples: ["+0.050", "+0.050", "+0.050"], underside: "3.40" });
