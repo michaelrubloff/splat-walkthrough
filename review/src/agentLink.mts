@@ -30,6 +30,8 @@ export function createAgentLink(o: AgentLinkOptions = {}) {
   const connectedMs = o.connectedMs ?? CONNECTED_MS;
   const stillMs = o.stillTimeoutMs ?? STILL_TIMEOUT_MS;
   const callers = new Map<string, { at: number; push: boolean }>();
+  // Check-ins live in memory only: after a window restart every caller is unseen until it checks in again.
+  const startedAt = now();
   const pending = new Map<string, Pending>();
   const answered = new Set<string>();
   let stillSeq = 0;
@@ -51,6 +53,22 @@ export function createAgentLink(o: AgentLinkOptions = {}) {
 
   return {
     status,
+    /** Whether `caller` checked in within the last 45 s. */
+    isConnected(caller: string): boolean {
+      const c = callers.get(caller);
+      return c !== undefined && now() - c.at < connectedMs;
+    },
+    /**
+     * Whether `caller`'s session has ended: 45 s without a check-in (live agents check in every 15 s). A caller this
+     * window has not heard from (it restarted since, or the caller never checked in) counts as gone only once the
+     * window itself has been up 45 s, so a live agent has time to check in again with its id. A request a gone caller
+     * holds is handed to the next caller that takes or closes it (see requests.mts).
+     */
+    isGone(caller: string): boolean {
+      const t = now();
+      const c = callers.get(caller);
+      return t - (c ? c.at : startedAt) >= connectedMs;
+    },
     /** Records a check-in; `changed` says whether what the window shows (connected, push) moved. */
     checkin(caller: string | undefined, push: boolean): { caller: string; changed: boolean } {
       const before = status();
