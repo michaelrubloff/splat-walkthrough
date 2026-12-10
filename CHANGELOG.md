@@ -8,12 +8,10 @@ a film that already exists.
 To update: `git pull` in the skill folder. Your own lessons and project record are in files this repository never
 ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they do not conflict.
 
-## Unreleased
+## 1.3.0 (signage in the scan, timeline edits your agent carries out, and a shorter SKILL.md)
 
 - Lightbox signs and blades have brighter backlit faces, and digital pylons show bright type and running chevrons on a mid-blue screen. All three accept a lamp color and cast an additive edge glow and stronger spill. The self-lit still check switches off the named piece's light while keeping its hardware in view.
-
 - Fitted pieces warn once per unusable local white and stop with a place-sheet correction if the place white itself has an unusable gain. The focus check reports when no depth fits its printed precision. Both gfx-add and direct screen extraction add `/public/screens/` to an older project's `.gitignore` before writing footage.
-
 - When a sign, board or screen has nothing to hang from at its pin, gfx-add reports the nearest measured spot under a ceiling or beam within 10 m, with room coordinates, distance and direction.
 - Timing edits keep the piece's geometry and measure its new reading distance. If it calls for a visibly different size, gfx-add gives the `--set` values to apply it. When you apply the focus check's suggested times, the report explains that it kept the geometry used to verify that window. Changing a board's design refits its grid and scale. Signs and screens keep their saved dimensions across design changes.
 - Neon signs default to pink glass, red-orange bare tubes and blue LED flex. Each has a hot core and a colored halo that adds light over bright surfaces. Unlit tubes show pale gray. Set `color` to choose your own hue. Darker colors cast less light onto the scan.
@@ -115,12 +113,10 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 - `tools/roadsurface.py` measures the ground and light under paint, cuts out covers and grates, and flags uncertain detections for confirmation.
 - The `arrow` graphic drops into view and points toward a room position or the next waypoint in folded metal, light tube or chevron-edge designs.
 - Preflight and PlayCanvas name graphics that require Radix. A WebGL2 fallback names the fitted item that needs WebGPU.
-
 - Radix supports 66 displacement pattern IDs and 70 morph masks from Morph Lab by VibrantNebula (MIT).
   The review Library groups modes by family with searchable names, IDs, thumbnails and pasteable examples.
   The developer stills tool can photograph every mode with one load of the project captures.
 - Two Morph Lab effects no longer jump in one frame. The volumetric kaleidoscope's extra copies fade in and out with the cue's ramp instead of appearing whole on its first frame, and a morph's edge (and its `fire` or `plasma` tint) fades out over the last fifth of the sweep instead of switching off at the end. Full strength is unchanged.
-
 - The Radix review window uses a smaller reference image for faster 4K playback and redraws paused frames with the project's full settings.
 - Radix is updated to commit f8a3c62, which adds app-defined splat projections. The engine now draws splats through its own projection instead of a private Radix setting; pictures are unchanged. Existing projects keep their pinned Radix until you run `python -I tools/engine_sync.py <project>` and `npm install` in the project.
 - `SKILL.md` is now a short core (about a third of its old size) that every session reads: the gates, what to read when,
