@@ -1068,6 +1068,62 @@ test("check-in: connected for 45 s after the last one, then not; push follows th
   await expectRoute(w, "POST /api/v1/agent/checkin", "POST", "/api/v1/agent/checkin", { push: "yes" }, 400);
 });
 
+test("check-out: the caller counts as gone at once, also in the window's first 45 s, so its request goes to the next take; the page is told; a check-in makes it live again", T, async (t) => {
+  const now = 1_000_000; // the window has been up 0 s throughout
+  const w = await start(t, { agentLink: { now: () => now } });
+  const page = fakePage(t, w.url);
+  await page.ready;
+  const agent = () => call(w.url + "/api/v1/agent", "GET").then((r) => r.body as { connected: boolean; push: boolean });
+  const checkin = async (caller?: string): Promise<string> =>
+    (await call(w.url + "/api/v1/agent/checkin", "POST", { ...(caller ? { caller } : {}), push: false })).body.caller;
+  for (const text of ["first", "second"]) await create(w, { text });
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
+  const a = await checkin();
+  assert.equal((await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: a }, 200)).request.id, "d1");
+  const told = page.events.filter((e) => e.type === "agent").length;
+
+  shape("POST /api/v1/agent/checkout", "request", { caller: a });
+  assert.deepEqual(await expectRoute(w, "POST /api/v1/agent/checkout", "POST", "/api/v1/agent/checkout", { caller: a }, 200), { ok: true });
+  assert.deepEqual(await agent(), { connected: false, push: false }, "no agent connected at once");
+  await waitFor("the page is told", () => page.events.filter((e) => e.type === "agent").length > told);
+  const b = await checkin();
+  const adopted = await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: b }, 200);
+  assert.deepEqual([adopted.request.id, adopted.adopted], ["d1", true], "a's request goes to the next take at once");
+  assert.deepEqual(await expectRoute(w, "POST /api/v1/agent/checkout", "POST", "/api/v1/agent/checkout", { caller: "agent-never-seen" }, 200), { ok: true });
+
+  // a checks in again with its id: live again, it takes d2 and keeps it
+  await checkin(a);
+  assert.equal((await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: a }, 200)).request.id, "d2");
+  const c = await checkin();
+  const none = await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: c }, 200);
+  assert.deepEqual(none, { none: true, unsent: 0, held: [{ id: "d1", connected: true }, { id: "d2", connected: true }] });
+  await expectRoute(w, "POST /api/v1/agent/checkout", "POST", "/api/v1/agent/checkout", {}, 400);
+  await expectRoute(w, "POST /api/v1/agent/checkout", "POST", "/api/v1/agent/checkout", { caller: " " }, 400);
+});
+
+test("a caller that never checks in keeps the request it took while it keeps calling: its take, close and edit are signs of life", T, async (t) => {
+  let now = 1_000_000;
+  const w = await start(t, { agentLink: { now: () => now } });
+  for (const text of ["one", "two", "three"]) await create(w, { text });
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
+  now += 60_000; // the window has been up a minute
+  assert.equal((await call(w.url + R + "/take", "POST", { caller: "script-x" })).body.request.id, "d1");
+  now += 1_000;
+  const y = await call(w.url + R + "/take", "POST", { caller: "script-y" });
+  assert.equal(y.body.request?.id, "d2", "the next submitted request, not script-x's: " + JSON.stringify(y.body));
+  now += 40_000;
+  const edited = await call(w.url + "/api/v1/edit", "POST", { op: speedOp(6), base: bases(w.dir), caller: "script-x" });
+  assert.equal(edited.status, 200, JSON.stringify(edited.body));
+  now += 40_000; // 80 s after its take, 40 s after its edit
+  const z = await call(w.url + R + "/take", "POST", { caller: "script-z" });
+  assert.deepEqual([z.body.request?.id, z.body.adopted], ["d2", true], "script-y went quiet 80 s ago; script-x's edit kept d1 its own");
+  now += 44_000;
+  const closed = await call(w.url + R + "/d1/close", "POST", { caller: "script-x", reply: "Faster." });
+  assert.equal(closed.status, 200, JSON.stringify(closed.body));
+  assert.equal(closed.body.adopted, undefined);
+  assert.equal((await call(w.url + "/api/v1/agent", "GET")).body.connected, false, "none of them is shown as connected");
+});
+
 test("seek sends a seek event to the page, with the highlighted block when one is named", T, async (t) => {
   const w = await start(t);
   const page = fakePage(t, w.url);

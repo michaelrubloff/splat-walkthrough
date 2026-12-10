@@ -1596,6 +1596,24 @@
         }
       ]
     },
+    "POST /api/v1/agent/checkout": {
+      "request": {
+        "caller": "agent-1"
+      },
+      "status": 200,
+      "answer": {
+        "ok": true
+      },
+      "errors": [
+        {
+          "status": 400,
+          "when": "caller is missing or empty",
+          "answer": {
+            "error": "Send {\"caller\": \"<your caller id>\"}."
+          }
+        }
+      ]
+    },
     "POST /api/v1/seek": {
       "request": {
         "t": 12.5,

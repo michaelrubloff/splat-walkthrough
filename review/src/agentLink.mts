@@ -9,7 +9,10 @@ export const NO_PAGE = "no page open: open the window in a browser";
 export const STILL_LATE = "the page did not answer in time: check the window is open and visible, then try again";
 
 export type AgentLinkOptions = {
-  /** Clock in ms; tests pass a fake one. */
+  /**
+   * Clock in ms; tests pass a fake one. The link only compares its own times with each other, so the default is a
+   * monotonic clock: a change of the system clock neither ends a live caller nor keeps a gone one.
+   */
   now?: () => number;
   connectedMs?: number;
   stillTimeoutMs?: number;
@@ -22,15 +25,23 @@ export type StillResult = { ok: true; jpeg: string; t: number } | { ok: false; s
 
 type Pending = { resolve: (r: StillResult) => void; timer: NodeJS.Timeout };
 
+/** How many checked-out callers the link remembers. */
+const MAX_LEFT = 1000;
+
 const oneLine = (s: string): string => s.replace(/\s+/g, " ").trim().slice(0, 300) || "the page could not make a still";
 
 /** The window's side of the agent link: who has checked in, and the stills the page owes. */
 export function createAgentLink(o: AgentLinkOptions = {}) {
-  const now = o.now ?? Date.now;
+  const now = o.now ?? (() => performance.now());
   const connectedMs = o.connectedMs ?? CONNECTED_MS;
   const stillMs = o.stillTimeoutMs ?? STILL_TIMEOUT_MS;
+  /** Check-ins: what the window shows (connected, push). */
   const callers = new Map<string, { at: number; push: boolean }>();
-  // Check-ins live in memory only: after a window restart every caller is unseen until it checks in again.
+  /** The last sign of life of each caller: a check-in, or its own take, close or edit. */
+  const heard = new Map<string, number>();
+  /** Callers that checked out (their session ended): gone at once, until they check in again. */
+  const left = new Set<string>();
+  // All of this lives in memory only: after a window restart every caller is unseen until it checks in again.
   const startedAt = now();
   const pending = new Map<string, Pending>();
   const answered = new Set<string>();
@@ -48,34 +59,67 @@ export function createAgentLink(o: AgentLinkOptions = {}) {
       connected = true;
       if (c.push) push = true;
     }
+    // A caller last heard from 45 s ago is gone by the time rule alone (its time is never before the start).
+    for (const [id, at] of heard) if (t - at >= connectedMs) heard.delete(id);
     return { connected, push };
+  };
+  const shown = (change: () => void): boolean => {
+    const before = status();
+    change();
+    const after = status();
+    return before.connected !== after.connected || before.push !== after.push;
   };
 
   return {
     status,
-    /** Whether `caller` checked in within the last 45 s. */
+    /** Whether the window heard from `caller` (a check-in, or its own take, close or edit) within the last 45 s. */
     isConnected(caller: string): boolean {
-      const c = callers.get(caller);
-      return c !== undefined && now() - c.at < connectedMs;
+      const at = heard.get(caller);
+      return !left.has(caller) && at !== undefined && now() - at < connectedMs;
     },
     /**
-     * Whether `caller`'s session has ended: 45 s without a check-in (live agents check in every 15 s). A caller this
-     * window has not heard from (it restarted since, or the caller never checked in) counts as gone only once the
-     * window itself has been up 45 s, so a live agent has time to check in again with its id. A request a gone caller
-     * holds is handed to the next caller that takes or closes it (see requests.mts).
+     * Whether `caller`'s session has ended: it checked out, or 45 s passed without a sign of life (live agents check in
+     * every 15 s). A caller this window has not heard from (it restarted since, or the caller never checked in)
+     * counts as gone only once the window itself has been up 45 s, so a live agent has time to check in again with
+     * its id. A request a gone caller holds is handed to the next caller that takes or closes it (see requests.mts).
      */
     isGone(caller: string): boolean {
-      const t = now();
-      const c = callers.get(caller);
-      return t - (c ? c.at : startedAt) >= connectedMs;
+      if (left.has(caller)) return true;
+      return now() - (heard.get(caller) ?? startedAt) >= connectedMs;
     },
     /** Records a check-in; `changed` says whether what the window shows (connected, push) moved. */
     checkin(caller: string | undefined, push: boolean): { caller: string; changed: boolean } {
-      const before = status();
       const id = caller ?? `agent-${randomBytes(3).toString("hex")}`;
-      callers.set(id, { at: now(), push });
-      const after = status();
-      return { caller: id, changed: before.connected !== after.connected || before.push !== after.push };
+      const changed = shown(() => {
+        const t = now();
+        left.delete(id);
+        callers.set(id, { at: t, push });
+        heard.set(id, t);
+      });
+      return { caller: id, changed };
+    },
+    /**
+     * Records that `caller`'s session has ended (its MCP server checks out as it exits): it is gone at once, also in
+     * the window's first 45 s, until it checks in again. `changed` as for a check-in.
+     */
+    checkout(caller: string): { changed: boolean } {
+      return {
+        changed: shown(() => {
+          callers.delete(caller);
+          heard.delete(caller);
+          left.add(caller);
+          // ids are never reused; the oldest marks go first (such a caller is gone by the time rule anyway)
+          if (left.size > MAX_LEFT) left.delete(left.values().next().value as string);
+        }),
+      };
+    },
+    /**
+     * A caller's own take, close or edit: a sign of life for `isGone`, so a client that does not check in keeps its
+     * request for 45 s after its last call. What the window shows (check-ins) does not change; a caller that checked
+     * out stays gone until it checks in again.
+     */
+    touch(caller: string): void {
+      if (!left.has(caller)) heard.set(caller, now());
     },
     /**
      * Asks the page for a still: `ask` sends the event with the new id. Resolves when the page answers, or with
