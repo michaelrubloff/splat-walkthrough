@@ -709,9 +709,10 @@ test("bakeLight reads each probe back once, lights empty sky with the white's le
   assert.deepEqual([alphas, skies], [Array(12).fill(0), []]);
   const sky = [white.level, white.level, white.level];
   const atWhite = irradianceSH(whiteFaces, size, sky);
-  // Without a measured color, every channel takes the scalar gain.
-  assert.deepEqual([light.gain[1], light.gain[2]], [light.gain[0], light.gain[0]]);
-  assert.ok(Math.abs(0.85 * lum709(evalIrradiance(atWhite, white.normal)) * light.gain[0] - white.level) < 1e-6);
+  // The white's probe sees the white below it drawn at 0.25: each channel brings a 0.85 white there to that.
+  light.drawn!.forEach(v => assert.ok(Math.abs(v - 0.25) < 1e-9));
+  evalIrradiance(atWhite, white.normal).forEach((v, c) =>
+    assert.ok(Math.abs(0.85 * v * light.gain[c] - 0.25) < 1e-6, `channel ${c}`));
   const expected = irradianceSH(pieceFaces, size, sky);
   light.sh.forEach((v, i) => assert.ok(Math.abs(v - expected[i]) < 1e-6, `coefficient ${i}`));
   // Reflections come from a second cube, filled face by face from the coverage probe; mipmaps after the last face.
@@ -741,12 +742,12 @@ test("bakeLight reads each probe back once, lights empty sky with the white's le
   const second = await bakeLight(e, [0, 2, 0], 0, white);
   assert.deepEqual(second.gain, light.gain);
   assert.deepEqual([reads.length, renders.length, fills.length, e.probeTargets?.size], [18, 18, 12, 2]);
-  // With the white's color measured, each channel brings a 0.85 white at the white to that color.
+  // A sheet with the white's color is a new calibration, but the white as drawn stays the target.
   const tinted = { ...white, rgb: [0.82, 0.8, 0.76] as V3 };
   const third = await bakeLight(e, pos, 0, tinted);
-  assert.equal(reads.length, 30); // a new calibration for the new white
+  assert.equal(reads.length, 30);
   evalIrradiance(atWhite, white.normal).forEach((v, c) =>
-    assert.ok(Math.abs(0.85 * v * third.gain[c] - tinted.rgb[c]) < 1e-6, `channel ${c}`));
+    assert.ok(Math.abs(0.85 * v * third.gain[c] - 0.25) < 1e-6, `channel ${c}`));
   // bakeProbe is unchanged: an opaque clear, the film's sky, no readback.
   alphas.length = 0;
   e.bgSky = { top: new THREE.Color(), low: new THREE.Color() };
@@ -778,7 +779,48 @@ test("the white's probe stands 0.1 m out along its normal, clear of the surface'
   const light = await bakeLight(e, [0.1, 1, 0], 0, white);
   assert.deepEqual(renders.slice(0, 6), Array(6).fill([0.1, 1, 0])); // the white's probe
   const plate = evalIrradiance(light.sh, white.normal).map((v, c) => 0.85 * v * light.gain[c]);
-  plate.forEach((v, c) => assert.ok(Math.abs(v - white.rgb[c]) < 1e-6, `channel ${c}: ${v} for ${white.rgb[c]}`));
+  plate.forEach((v, c) => assert.ok(Math.abs(v - white.rgb[c]) < 1e-3, `channel ${c}: ${v} for ${white.rgb[c]}`));
+  for (const target of e.probeTargets!) target.dispose();
+});
+
+test("the gain's target is the white as the renderer draws it, averaged in linear light", limit, async () => {
+  const { bakeLight, cubeTexelDirection, drawnWhite, evalIrradiance, irradianceSH, whiteGain } =
+    await import("../src/fitLight.ts");
+  const size = 64, up: V3 = [0, 1, 0];
+  const decode = (c: number) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  const encode = (l: number) => l <= 0.0031308 ? l * 12.92 : 1.055 * l ** (1 / 2.4) - 0.055;
+  // A worn stop line under its probe: bright paint where x > 0, a dark crack where x < 0 (equal halves of the view
+  // down), in the probe's sRGB values; above, a dimmer, bluer street.
+  const paint = [0.9, 0.9, 0.95], crack = [0.3, 0.3, 0.35], street = [0.45, 0.5, 0.6, 1];
+  const worn = cubeFaces(size, (face, row, col) => {
+    const d = cubeTexelDirection(face, col, row, size);
+    return d[1] < 0 ? [...(d[0] > 0 ? paint : crack), 1] : street;
+  });
+  // Averaged as the film's sensor blends them (linear light), not as stored: about 0.69, not 0.6.
+  const expected = paint.map((p, c) => encode((decode(p) + decode(crack[c])) / 2));
+  drawnWhite(worn, size, up)!.forEach((v, c) => assert.ok(Math.abs(v - expected[c]) < 1e-6, `channel ${c}: ${v}`));
+  // Half covered (premultiplied, as the probe reads back), the surface keeps its color; under half, none.
+  const covered = (alpha: number) => cubeFaces(size, () => [0.5 * alpha, 0.5 * alpha, 0.5 * alpha, alpha]);
+  drawnWhite(covered(0.5), size, up)!.forEach(v => assert.ok(Math.abs(v - 0.5) < 1e-6));
+  assert.equal(drawnWhite(covered(0.4), size, up), undefined);
+  // The sheet's color (the median of its brightest low-saturation splats) is brighter than the line is drawn: a plate
+  // at the white takes the drawn color, which the light carries for the log.
+  const { e, renderer, seen } = await probeEngine();
+  const white = { level: 0.91, rgb: [0.907, 0.912, 0.961] as V3, at: [0, 0, 0] as V3, normal: up };
+  const empty = cubeFaces(size, () => [0, 0, 0, 0]);
+  const half = (data: Float32Array) => Uint16Array.from(data, THREE.DataUtils.toHalfFloat);
+  Object.assign(renderer, { readRenderTargetPixelsAsync: async (target: unknown, ...args: number[]) =>
+    half((seen.get(target)![1] < 2 ? worn : empty)[args[5]]) });
+  const light = await bakeLight(e, [0, 0.1, 0], 0, white);
+  const plate = evalIrradiance(light.sh, up).map((v, c) => 0.85 * v * light.gain[c]);
+  plate.forEach((v, c) => assert.ok(Math.abs(v - expected[c]) < 1e-3, `plate ${c}: ${v} for ${expected[c]}`));
+  light.drawn!.forEach((v, c) => assert.ok(Math.abs(v - expected[c]) < 1e-3));
+  // Where the probe sees too little of the white, the sheet's color stays the target.
+  const away = { ...white, at: [0, 5, 0] as V3 };
+  const fallback = await bakeLight(e, [0, 0.1, 0], 0, away);
+  assert.equal(fallback.drawn, undefined);
+  const atAway = irradianceSH(empty, size, [0.91, 0.91, 0.91]);
+  whiteGain(atAway, away).forEach((g, c) => assert.ok(Math.abs(fallback.gain[c] - g) < 1e-9, `fallback ${c}`));
   for (const target of e.probeTargets!) target.dispose();
 });
 

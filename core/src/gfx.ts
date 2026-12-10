@@ -451,7 +451,8 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
     if (!white) return bakeProbe(e, at, 0);
     const local = nearestWhite(whites, at, facing) ?? white;
     const light = await bakeLight(e, at, 0, local, white.level);
-    calibrations.push(`gfx-light "${name}": the white at [${local.at.join(", ")}] (level ${local.level}), `
+    const drawn = light.drawn ? `, drawn [${light.drawn.map(v => v.toFixed(3)).join(", ")}]` : "";
+    calibrations.push(`gfx-light "${name}": the white at [${local.at.join(", ")}] (level ${local.level}${drawn}), `
       + `gain [${light.gain.map(g => g.toFixed(3)).join(", ")}]`);
     return light;
   };

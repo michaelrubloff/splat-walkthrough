@@ -107,7 +107,10 @@ Spark projects can use the original six designs.
 
 When `src/place.json` has `measured.white`, fitted pieces take the probe's light scaled, channel by channel, so that
 a 0.85 white there takes the color of the scan's own white, with open sky as bright as it; a sheet without it keeps
-the earlier light (run `placesheet.py` again to add it). To check the calibration, render a still with `debug.whitePlate`
+the earlier light (run `placesheet.py` again to add it). The white's probe stands 0.1 m out from it (on the surface its
+own splats fill the probe's view) and takes the white's color as the renderer draws it there, averaged in linear light
+(the sheet's `rgb` only when the probe sees too little of it); the `gfx-light` line prints it as `drawn`. To check the
+calibration, render a still with `debug.whitePlate`
 (`{ "at": { "u", "v", "y" }, "normal": { "u", "v" } }`, without `normal` it lies flat): a matte white plate, 0.4 m
 square, drawn like a fitted piece, in a film with one. Beside the scan's whites (a tiled wall, a street marking) its
 luminance should be within 15 % of theirs. Calibration is local: each piece takes the nearest of `measured.whites`

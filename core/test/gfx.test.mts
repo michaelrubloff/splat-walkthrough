@@ -1269,8 +1269,11 @@ test("paint meshes the film font's ink and leaves its counters open in the readi
   }
 });
 
-/** A fitted engine whose probes read back a uniform scene: 0.5, or what `value` gives for the probe's position. */
-function litEngine(value: (at: number[]) => number = () => 0.5) {
+/**
+ * A fitted engine whose probes read back a uniform scene: 0.5, or what `value` gives for the probe's position, above or
+ * below its horizon.
+ */
+function litEngine(value: (at: number[], below: boolean) => number = () => 0.5) {
   const { renderer } = shaderHarness("WGSL");
   const e = { renderer, scene: new THREE.Scene(), refCam: new THREE.PerspectiveCamera(),
     splats: Object.assign(new THREE.Object3D(), { collection: SplatCollection.EMPTY }),
@@ -1288,8 +1291,10 @@ function litEngine(value: (at: number[]) => number = () => 0.5) {
     _index: number, face: number) => {
     reads.push(face);
     if (face === 0) at.push(seen.get(target)!);
-    const texel = THREE.DataUtils.toHalfFloat(value(seen.get(target)!));
-    return Uint16Array.from({ length: w * h * 4 }, (_, i) => i % 4 === 3 ? one : texel);
+    const texels = [false, true].map(below => THREE.DataUtils.toHalfFloat(value(seen.get(target)!, below)));
+    // Face 2 looks up and face 3 down; on the side faces the second half of the rows looks below the horizon.
+    const below = (i: number) => face === 3 || (face !== 2 && Math.floor(i / 4 / w) >= h / 2);
+    return Uint16Array.from({ length: w * h * 4 }, (_, i) => i % 4 === 3 ? one : texels[Number(below(i))]);
   } });
   return { e, reads, at };
 }
@@ -1326,7 +1331,7 @@ test("a measured white calibrates every fitted piece; a sheet without it bakes a
   assert.deepEqual(calibrated.reads, [0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5]);
   assert.equal(calibrated.e.probeTargets?.size, 1);
   assert.ok(log.mock.calls.some(call => String(call.arguments[0])
-    === 'gfx-light "exit": the white at [1, 0, 2] (level 0.8), gain [1.882, 1.882, 1.882]'));
+    === 'gfx-light "exit": the white at [1, 0, 2] (level 0.8, drawn [0.500, 0.500, 0.500]), gain [1.176, 1.176, 1.176]'));
   for (const sheet of [undefined, null]) {
     const plain = litEngine();
     await buildGfx(plain.e, litCfg([arrow], sheet));
@@ -1340,9 +1345,9 @@ test("each fitted piece takes the gain of the nearest white in range; beyond 20 
   const white = { level: 0.8, at: [0.5, 0, 0], normal: [0, 1, 0] };
   const patch = (x: number) => ({ level: 0.6, rgb: [0.6, 0.6, 0.6], at: [x, 0, 0], normal: [0, 1, 0], area: 1, clipped: false });
   const whites = [patch(0.5), patch(12)];
-  // Under the first white the probe sees 0.5 everywhere, under the second 0.25: two gains. A white's probe stands
-  // 0.1 m out along its normal.
-  const lit = (p: number[]) => p[0] === 12 && p[1] === 0.1 ? 0.25 : 0.5;
+  // The first white's probe sees 0.5 everywhere; the second's sees its white drawn at 0.25 below it, in the same light:
+  // two gains. A white's probe stands 0.1 m out along its normal.
+  const lit = (p: number[], below: boolean) => p[0] === 12 && p[1] === 0.1 && below ? 0.25 : 0.5;
   const pieces = [{ ...arrow, name: "near", at: { u: 0, v: 0, y: 1.4 } }, { ...arrow, name: "far", at: { u: 13, v: 0, y: 1.4 } },
     { ...arrow, name: "away", at: { u: 40, v: 0, y: 1.4 } }];
   const { e, at } = litEngine(lit);
@@ -1352,9 +1357,9 @@ test("each fitted piece takes the gain of the nearest white in range; beyond 20 
   assert.deepEqual(at, [[0.5, 0.1, 0], [0, 1.4, 0], [12, 0.1, 0], [13, 1.4, 0], [0.5, 0.1, 0], [40, 1.4, 0]]);
   const lines = log.mock.calls.map(call => String(call.arguments[0])).filter(line => line.startsWith("gfx-light"));
   assert.deepEqual(lines, [
-    'gfx-light "near": the white at [0.5, 0, 0] (level 0.6), gain [1.412, 1.412, 1.412]',
-    'gfx-light "far": the white at [12, 0, 0] (level 0.6), gain [2.824, 2.824, 2.824]',
-    'gfx-light "away": the white at [0.5, 0, 0] (level 0.8), gain [1.882, 1.882, 1.882]',
+    'gfx-light "near": the white at [0.5, 0, 0] (level 0.6, drawn [0.500, 0.500, 0.500]), gain [1.176, 1.176, 1.176]',
+    'gfx-light "far": the white at [12, 0, 0] (level 0.6, drawn [0.250, 0.250, 0.250]), gain [0.588, 0.588, 0.588]',
+    'gfx-light "away": the white at [0.5, 0, 0] (level 0.8, drawn [0.500, 0.500, 0.500]), gain [1.176, 1.176, 1.176]',
   ]);
 });
 

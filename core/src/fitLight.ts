@@ -47,8 +47,11 @@ export async function bakeProbe(e: Engine, at: V3, place: number, size = PROBE_S
 
 // ---- calibrated light: the probe's irradiance, scaled so a 0.85 white matches the scan's own whites ----
 
-/** A probe, its cosine-weighted irradiance as L2 spherical harmonics, and the place's gain for each channel. */
-export type FitLight = { probe: THREE.CubeTexture; sh: Float32Array; gain: V3 };
+/**
+ * A probe, its cosine-weighted irradiance as L2 spherical harmonics, and the place's gain for each channel; `drawn` is
+ * the white as the renderer draws it (drawnWhite), the gain's target, when the white's probe saw enough of it.
+ */
+export type FitLight = { probe: THREE.CubeTexture; sh: Float32Array; gain: V3; drawn?: V3 };
 /** src/place.json measured.white: the scan's whites (tools/placesheet.py). */
 export type WhitePatch = { level: number; at: V3; normal: V3; rgb?: V3 };
 /** src/place.json measured.whites: local whites spread over the scan (tools/placesheet.py). */
@@ -106,6 +109,12 @@ const shBasis = (x: number, y: number, z: number) => [0.282095, 0.488603 * y, 0.
   1.092548 * x * y, 1.092548 * y * z, 0.315392 * (3 * z * z - 1), 1.092548 * x * z, 0.546274 * (x * x - y * y)];
 const SH_BAND = [1, 2 / 3, 2 / 3, 2 / 3, 1 / 4, 1 / 4, 1 / 4, 1 / 4, 1 / 4];
 const SKY_ALPHA = 0.05;
+/** A probe texel's solid angle, up to a constant. */
+const texelWeight = (col: number, row: number, size: number) => {
+  const s = (2 * (col + 0.5)) / size - 1, t = (2 * (row + 0.5)) / size - 1;
+  const r2 = 1 + s * s + t * t;
+  return 1 / (r2 * Math.sqrt(r2));
+};
 
 /**
  * Cosine-weighted irradiance of a probe as 27 floats (nine RGB coefficients). faces: six RGBA faces as read back
@@ -117,8 +126,7 @@ export function irradianceSH(faces: Float32Array[], size: number, sky: RGB): Flo
   for (let face = 0; face < 6; face++) {
     const data = faces[face];
     for (let row = 0; row < size; row++) for (let col = 0; col < size; col++) {
-      const s = (2 * (col + 0.5)) / size - 1, t = (2 * (row + 0.5)) / size - 1;
-      const r2 = 1 + s * s + t * t, weight = 1 / (r2 * Math.sqrt(r2)); // the texel's solid angle, up to a constant
+      const weight = texelWeight(col, row, size);
       const [x, y, z] = cubeTexelDirection(face, col, row, size);
       const k = (row * size + col) * 4;
       const color = data[k + 3] < SKY_ALPHA && y > 0 ? sky : data.subarray(k, k + 3);
@@ -132,6 +140,36 @@ export function irradianceSH(faces: Float32Array[], size: number, sky: RGB): Flo
     sh[m * 3 + c] = (acc[m * 3 + c] * 4 * Math.PI / total) * SH_BAND[m];
   }
   return sh;
+}
+
+const DRAWN_CONE = Math.cos(Math.PI / 3); // the white's probe looks back at it within 60 degrees
+const decodeSrgb = (c: number) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+const encodeSrgb = (l: number) => l <= 0.0031308 ? l * 12.92 : 1.055 * l ** (1 / 2.4) - 0.055;
+
+/**
+ * The white as the renderer draws it, seen from its probe (whiteProbeAt), in the probe's own values: the texels within
+ * 60 degrees of the way back to the surface, each by its solid angle and coverage, averaged in linear light and encoded
+ * again. The film's sensor decodes these sRGB values before it blends them, so a camera a few meters away sees tiles and
+ * grout, or paint and cracks, mixed that way. The renderer blends every splat there, darker and bluer ones too:
+ * Queensboro's stop line is drawn at [0.711, 0.721, 0.792] where its sheet's `rgb` (the median of its brightest
+ * low-saturation splats) says [0.907, 0.912, 0.961]. Undefined where the scan covers less than half of that view.
+ */
+export function drawnWhite(faces: Float32Array[], size: number, normal: V3): V3 | undefined {
+  const length = Math.hypot(...normal) || 1;
+  const back = normal.map(c => -c / length);
+  const linear = [0, 0, 0];
+  let covered = 0, total = 0;
+  for (let face = 0; face < 6; face++) for (let row = 0; row < size; row++) for (let col = 0; col < size; col++) {
+    const d = cubeTexelDirection(face, col, row, size);
+    if (d[0] * back[0] + d[1] * back[1] + d[2] * back[2] < DRAWN_CONE) continue;
+    const weight = texelWeight(col, row, size), k = (row * size + col) * 4, alpha = faces[face][k + 3];
+    total += weight;
+    if (!(alpha > 0)) continue;
+    // Read back premultiplied: the surface's own color is the texel over its coverage.
+    for (let c = 0; c < 3; c++) linear[c] += weight * alpha * decodeSrgb(Math.max(0, faces[face][k + c] / alpha));
+    covered += weight * alpha;
+  }
+  return covered >= 0.5 * total ? linear.map(v => encodeSrgb(v / covered)) as V3 : undefined;
 }
 
 /** Irradiance (over pi) on a surface facing n, from irradianceSH's coefficients. */
@@ -235,31 +273,38 @@ async function readFaces(e: Engine, target: THREE.CubeRenderTarget): Promise<Flo
 async function bakeIrradiance(e: Engine, at: V3, place: number, sky: RGB) {
   const target = await bakeTarget(e, at, place, PROBE_SIZE, true);
   try {
-    return { target, sh: irradianceSH(await readFaces(e, target), target.width, sky) };
+    const faces = await readFaces(e, target);
+    return { target, faces, sh: irradianceSH(faces, target.width, sky) };
   } catch (error) {
     target.dispose();
     throw error;
   }
 }
 
+type Calibration = { gain: V3; drawn?: V3 };
 // One calibration per engine, place and white: later pieces of the same place reuse it.
-const gains = new WeakMap<Engine, Map<string, Promise<V3>>>();
+const gains = new WeakMap<Engine, Map<string, Promise<Calibration>>>();
 
-function placeGain(e: Engine, place: number, white: WhitePatch, skyLevel: number): Promise<V3> {
-  const byKey = gains.get(e) ?? new Map<string, Promise<V3>>();
+/**
+ * The gain that brings a 0.85 white, standing where the white's probe stands, to the white as the renderer draws it
+ * (drawnWhite); to the sheet's color (or level) when the probe sees too little of the white.
+ */
+function placeGain(e: Engine, place: number, white: WhitePatch, skyLevel: number): Promise<Calibration> {
+  const byKey = gains.get(e) ?? new Map<string, Promise<Calibration>>();
   gains.set(e, byKey);
   const key = JSON.stringify([place, white.level, white.at, white.normal, white.rgb ?? null, skyLevel]);
   let gain = byKey.get(key);
   if (!gain) {
     gain = (async () => {
-      const { target, sh } = await bakeIrradiance(e, whiteProbeAt(white), place, [skyLevel, skyLevel, skyLevel]);
+      const { target, faces, sh } = await bakeIrradiance(e, whiteProbeAt(white), place, [skyLevel, skyLevel, skyLevel]);
       target.dispose();
-      const value = whiteGain(sh, white);
+      const drawn = drawnWhite(faces, target.width, white.normal);
+      const value = whiteGain(sh, drawn ? { ...white, rgb: drawn } : white);
       if (!value.every(v => Number.isFinite(v) && v > 0)) {
         throw new Error(`src/place.json: measured.white at [${white.at}] gets no light from the scan; `
           + "run python -I tools/placesheet.py again");
       }
-      return value;
+      return { gain: value, drawn };
     })();
     const pending = gain;
     byKey.set(key, pending);
@@ -271,12 +316,13 @@ function placeGain(e: Engine, place: number, white: WhitePatch, skyLevel: number
 /**
  * A piece's light calibrated against a white of the scan (the place's, or a local one: nearestWhite): its probe at
  * `at`, read back once for its irradiance, where open sky counts as bright as the place's white `skyLevel` (an open
- * sky is at least as bright as the whitest surface it lights). The gain comes from a probe at the white, once per
- * white. Its reflections see that sky too, or the film's own background when it draws one (reflectionTarget).
+ * sky is at least as bright as the whitest surface it lights). The gain comes from a probe 0.1 m in front of the white
+ * (whiteProbeAt), once per white, and brings a 0.85 white there to the white as drawn (placeGain). Its reflections see
+ * that sky too, or the film's own background when it draws one (reflectionTarget).
  */
 export async function bakeLight(e: Engine, at: V3, place: number, white: WhitePatch,
   skyLevel = white.level): Promise<FitLight> {
-  const gain = await placeGain(e, place, white, skyLevel);
+  const { gain, drawn } = await placeGain(e, place, white, skyLevel);
   const sky: RGB = [skyLevel, skyLevel, skyLevel];
   const { target: coverage, sh } = await bakeIrradiance(e, at, place, sky);
   let reflection: THREE.CubeRenderTarget;
@@ -286,7 +332,7 @@ export async function bakeLight(e: Engine, at: V3, place: number, white: WhitePa
     coverage.dispose();
   }
   (e.probeTargets ??= new Set()).add(reflection);
-  return { probe: reflection.texture, sh, gain };
+  return { probe: reflection.texture, sh, gain, ...(drawn ? { drawn } : {}) };
 }
 
 type Scalar = THREE.Node<"float">;
