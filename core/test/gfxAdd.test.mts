@@ -390,6 +390,7 @@ Object.assign(RECIPES, { testWall: {
     const fs = require("node:fs");
     const cp = require("node:child_process");
     cp.execFileSync = (python, args) => {
+      if (python === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return ""; // gfx-add's check
       fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
       if (python !== "fixture-python" || args[0] !== "-I" || args[1] !== "tools/wallat.py") throw Error("Unexpected " + args[1]);
       if (fs.existsSync("wallat-refuses.txt")) {
@@ -969,6 +970,7 @@ test("CLI makes a neon from a note pinned on a wall: 0.01 m off the visible fron
   writeFileSync(join(root, "tools-fixture.cjs"), `
     const cp = require("node:child_process");
     cp.execFileSync = (python, args) => {
+      if (python === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return ""; // gfx-add's check
       if (python !== "fixture-python" || args[1] !== "tools/wallat.py") throw Error("Unexpected " + args[1]);
       return JSON.stringify({ at: [1.01, 2.02, 1.6], normal: [0, -1], along: [-1, 0], ground: 0.05, width: 2.4, top: 3.1, rms: 0.012, r: 0.25 }) + "\\n";
     };
@@ -1023,6 +1025,7 @@ test("CLI makes a marquee from a note pinned on a wall: 0.01 m off the visible f
   writeFileSync(join(root, "tools-fixture.cjs"), `
     const cp = require("node:child_process");
     cp.execFileSync = (python, args) => {
+      if (python === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return ""; // gfx-add's check
       if (python !== "fixture-python" || args[1] !== "tools/wallat.py") throw Error("Unexpected " + args[1]);
       return JSON.stringify({ at: [1.01, 2.02, 1.6], normal: [0, -1], along: [-1, 0], ground: 0.05, width: 2.4, top: 3.1, rms: 0.012, r: 0.25 }) + "\\n";
     };
@@ -1073,6 +1076,7 @@ test("CLI makes a blade from a note pinned on a wall: the plate 0.01 m off the v
   writeFileSync(join(root, "tools-fixture.cjs"), `
     const cp = require("node:child_process");
     cp.execFileSync = (python, args) => {
+      if (python === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return ""; // gfx-add's check
       if (python !== "fixture-python" || args[1] !== "tools/wallat.py") throw Error("Unexpected " + args[1]);
       return JSON.stringify({ at: [1.01, 2.02, 1.6], normal: [0, -1], along: [-1, 0], ground: 0.05, width: 2.4, top: 3.1, rms: 0.012, r: 0.25 }) + "\\n";
     };
@@ -1132,6 +1136,7 @@ test("CLI makes a board hung when an underside is within 6 m above the ground at
   writeFileSync(join(root, "tools-fixture.cjs"), `
     const cp = require("node:child_process");
     cp.execFileSync = (python, args) => {
+      if (python === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return ""; // gfx-add's check
       if (python !== "fixture-python") throw Error("Unexpected " + python);
       if (args[1] === "tools/wallat.py") {
         if (process.env.NOWALL) throw Error("no wall at " + args[2] + ": the plane fit is 0.31 m off");
@@ -1275,6 +1280,7 @@ test("CLI makes a pylon from a note pinned on the ground: its point, the measure
   writeFileSync(join(root, "tools-fixture.cjs"), `
     const cp = require("node:child_process");
     cp.execFileSync = (python, args) => {
+      if (python === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return ""; // gfx-add's check
       if (python !== "fixture-python" || args[1] !== "tools/vclear.py") throw Error("Unexpected " + args[1]);
       return [0, 1, 2].map(i => "UV (" + args[2 + i * 2] + ", " + args[3 + i * 2] + ") r 0.35: 100 splats; ground +0.050 m; nothing dense overhead above 2.5 m").join("\\n");
     };
@@ -1331,6 +1337,7 @@ test("CLI makes a screen from the user's clip: --src extracts it at the film's r
     const cp = require("node:child_process");
     const record = args => fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
     cp.execFileSync = (cmd, args) => {
+      if (cmd === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return ""; // gfx-add's check
       if (args[1] === "scripts/export-gfx.mts" || args[1] === "tools/gfxcover.py") {
         const names = Object.keys(JSON.parse(fs.readFileSync("tools/out/gfx/pieces.json")));
         const items = names.map(name => ({ name, kind: "screen", f0: 0, done: 6, f1: 20, inFrame: Array(20).fill(1), ground: false, rows: [] }));
@@ -1437,6 +1444,7 @@ test("CLI reads vclear's whole profile, hangs from a deck over a floor click, si
     const fs = require("node:fs");
     const cp = require("node:child_process");
     cp.execFileSync = (python, args) => {
+      if (python === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return ""; // gfx-add's check
       if (python !== "fixture-python") throw Error("Unexpected " + python);
       fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
       if (args[1] === "tools/wallat.py") {

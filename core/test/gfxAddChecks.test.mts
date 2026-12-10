@@ -144,6 +144,7 @@ const cp = require("node:child_process");
 const record = args => fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
 const config = () => fs.existsSync("measure.json") ? JSON.parse(fs.readFileSync("measure.json", "utf8")) : {};
 cp.execFileSync = (cmd, args) => {
+  if (cmd === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return ""; // gfx-add's check
   const fixture = config();
   record(args);
   if (args[1] === "scripts/export-gfx.mts" || args[1] === "tools/gfxcover.py") {
