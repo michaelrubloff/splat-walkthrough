@@ -566,7 +566,7 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   const help = run("--help").stdout;
   assert.match(help, /use this height instead of measuring/);
   assert.deepEqual(help.split(/\r?\n/).flatMap(line => line.match(/^--[\w-]+/) ?? []).sort(),
-    "--help --at --note --kind --design --post --text --glyph --along-walk --target --target-note --to --to-note --ground --t0 --fields --set --dry-run --no-stills --stills-only".split(" ").sort());
+    "--help --at --note --kind --design --post --mount --text --glyph --along-walk --target --target-note --to --to-note --ground --t0 --fields --set --dry-run --no-stills --stills-only".split(" ").sort());
   const at = run("--at", "3,-1", "--kind", "title", "--text", "West", "--ground", "0", "--t0", "1", "--dry-run");
   assert.equal(at.status, 0, at.stderr);
   const projectModule = (file: string) => import(pathToFileURL(join(root, "src", file)).href);
@@ -979,4 +979,102 @@ test("CLI makes a neon from a note pinned on a wall: 0.01 m off the visible fron
   const both = run("--note", "2", "--kind", "neon", "--text", "Open", "--glyph", "star", "--dry-run");
   assert.equal(both.status, 1);
   assert.match(both.stderr, /takes text or a shape, not both/);
+});
+
+test("CLI makes a board hung when an underside is within 2 m above the note's point, else on the wall, as --mount says", { timeout: 60_000 }, async t => {
+  const review = fileURLToPath(new URL("../../review/", import.meta.url));
+  const root = mkdtempSync(join(review, ".gfx-add-board-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(new URL("../src/", import.meta.url), join(root, "src"), { recursive: true });
+  const fixture = join(review, "test/fixtures/radix-room/src");
+  cpSync(join(fixture, "generated"), join(root, "src/generated"), { recursive: true });
+  copyFileSync(join(fixture, "scene.json"), join(root, "src/scene.json"));
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(new URL("../scripts/gfx-add.mts", import.meta.url), join(root, "scripts/gfx-add.mts"));
+  mkdirSync(join(root, "review"));
+  const write = (file: string, value: unknown) => writeFileSync(join(root, file), JSON.stringify(value));
+  write("review/notes.json", { notes: [{ ...pin, point: null }, { ...pin, id: 2, point: { u: 1, v: 2, y: 1.6 } }, { ...pin, id: 3, point: { u: 1, v: 2, y: 3.1 } }] });
+  write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
+  write("src/place.json", { ...sheet, setting: "station" });
+  const { PLACEHOLDER: _, ...brand } = JSON.parse(readFileSync(join(root, "src/brand.json"), "utf8"));
+  write("src/brand.json", brand);
+  writeFileSync(join(root, "STATE.md"), approved);
+  // vclear says the ground is 0.05 m and, when UNDERSIDE is set, that there is a ceiling at that height; wallat fits a flat wall 2.4 m wide
+  writeFileSync(join(root, "tools-fixture.cjs"), `
+    const cp = require("node:child_process");
+    cp.execFileSync = (python, args) => {
+      if (python !== "fixture-python") throw Error("Unexpected " + python);
+      if (args[1] === "tools/wallat.py") {
+        return JSON.stringify({ at: [1.01, 2.02, 1.6], normal: [0, -1], along: [-1, 0], ground: 0.05, width: 2.4, top: 3.1, rms: 0.012, r: 0.25 }) + "\\n";
+      }
+      if (args[1] !== "tools/vclear.py") throw Error("Unexpected " + args[1]);
+      const under = process.env.UNDERSIDE;
+      const lines = [];
+      for (let k = 0; k < 3; k++) {
+        lines.push("UV (" + args[2 + 2 * k] + ", " + args[3 + 2 * k] + "); ground +0.050 m; " +
+          (under ? "underside overhead " + under + " m; clear 3.0 m; opacity in the gap 0.0" : "nothing dense overhead above 2.5 m"));
+      }
+      return lines.join("\\n") + "\\n";
+    };
+    require("node:module").syncBuiltinESMExports();`);
+  const run = (under: string | undefined, ...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args],
+    { cwd: root, encoding: "utf8", timeout: 30_000, env: { ...process.env, PYTHON: "fixture-python", ...(under ? { UNDERSIDE: under } : { UNDERSIDE: "" }) } });
+  const board = (under: string | undefined, ...more: string[]) =>
+    run(under, "--note", "2", "--kind", "board", "--text", "Gate 7", ...more, "--dry-run");
+
+  // 1.8 m above the point: hung, from the underside, 0.45 m of rod, facing where the note was read from
+  const hung = board("3.40");
+  assert.equal(hung.status, 0, hung.stderr);
+  assert.match(hung.stdout, /kind: "board"/);
+  assert.match(hung.stdout, /mount: "hang"/);
+  assert.match(hung.stdout, /hangTo: 3\.4\b/);
+  assert.match(hung.stdout, /at: \{"u":1,"v":2,"y":2\.95\}/);
+  assert.match(hung.stdout, /faceToward: \{"u":-4,"v":5\}/);
+  assert.match(hung.stdout, /message: \["Gate 7"\]/);
+  assert.match(hung.stdout, /wake: \{"within":6\}/, "ruling R3: it flips as the camera comes within 6 m");
+  assert.match(hung.stderr + hung.stdout, /mount hang: an underside 3\.40 m is 1\.80 m above the point/);
+  // 3.4 m above it: the wall, 0.01 m off its visible front, facing the walker
+  const high = board("5.00");
+  assert.equal(high.status, 0, high.stderr);
+  assert.match(high.stdout, /mount: "wall"/);
+  assert.match(high.stdout, /at: \{"u":1\.01,"v":2\.01,"y":1\.6\}/);
+  assert.match(high.stdout, /normal: \{"u":0,"v":-1\}/);
+  assert.doesNotMatch(high.stdout, /hangTo/);
+  assert.match(high.stderr + high.stdout, /mount wall: the nearest underside is 3\.40 m above the point \(more than 2 m\)/);
+  assert.equal(board(undefined).status, 0);
+  assert.match(board(undefined).stdout, /mount: "wall"/, "nothing overhead: the wall");
+  // a click overhead is its own underside
+  const overhead = run("3.40", "--note", "3", "--kind", "board", "--text", "Gate 7", "--dry-run");
+  assert.equal(overhead.status, 0, overhead.stderr);
+  assert.match(overhead.stdout, /mount: "hang"/);
+  assert.match(overhead.stdout, /hangTo: 3\.1\b/);
+  // --mount decides
+  assert.match(board("3.40", "--mount", "wall").stdout, /mount: "wall"/);
+  const forced = board(undefined, "--mount", "hang");
+  assert.equal(forced.status, 1);
+  assert.match(forced.stderr, /nothing to hang from above [-\d.]+,[-\d.]+: choose a spot under a ceiling or beam, or use --mount wall/);
+  assert.equal(run("3.4", "--note", "2", "--kind", "board", "--text", "X", "--mount", "sideways", "--dry-run").status, 1);
+  // a message too long for the columns stops, naming the board and the limit
+  const long = board("3.40", "--text", "A line much too long to fit");
+  assert.equal(long.status, 1);
+  assert.match(long.stderr, /board "note2-board": line 2 has 27 characters, the board fits 9/);
+  const wide = board("5.00", "--design", "discWall", "--text", "WIDE");
+  assert.equal(wide.status, 0, wide.stderr);
+  assert.match(wide.stderr, /note2-board {2}wider than the flat wall here \(2\.40 m\): make it narrower or move it/);
+  assert.match(wide.stdout, /design: "discWall"/);
+  assert.equal(run("3.40", "--kind", "board", "--at", "1,2", "--text", "Gate", "--mount", "wall", "--dry-run").status, 1);
+});
+
+test("a board goes where it was asked, else hung under an underside within 2 m above the point", { timeout: 10_000 }, () => {
+  assert.deepEqual(measure.boardMount("wall", { y: 1.6 }, 0, 3.4), { mount: "wall", why: "--mount wall" });
+  assert.equal(measure.boardMount("hang", { y: 1.6 }, 0, undefined).mount, "hang");
+  assert.equal(measure.boardMount(undefined, { y: 1.6 }, 0.05, 3.6).mount, "hang"); // exactly 2 m
+  assert.equal(measure.boardMount(undefined, { y: 1.6 }, 0.05, 3.61).mount, "wall");
+  assert.equal(measure.boardMount(undefined, { y: 3.1 }, 0.05, 3.1).mount, "hang"); // the click is overhead
+  assert.match(measure.boardMount(undefined, { y: 3.1 }, 0.05, 3.1).why, /the click is overhead/);
+  assert.equal(measure.boardMount(undefined, { y: 1.6 }, 0.05, undefined).mount, "wall");
+  assert.equal(measure.boardMount(undefined, null, 0, 3.0).mount, "hang"); // no point: from 1.5 m over the ground
+  assert.equal(measure.boardMount(undefined, null, 0, 3.6).mount, "wall");
+  assert.deepEqual(measure.parseArgs(["--note", "2", "--kind", "board", "--mount", "hang"]).pieces[0].mount, "hang");
+  assert.throws(() => measure.parseArgs(["--note", "2", "--kind", "board", "--mount", "up"]), /--mount needs wall or hang/);
 });

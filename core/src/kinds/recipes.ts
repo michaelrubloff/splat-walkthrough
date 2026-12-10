@@ -1,4 +1,5 @@
-import type { NeonItem, P3, PaintItem, UV, WallFit } from "../gfxPlan.ts";
+import type { BoardItem, NeonItem, P3, PaintItem, UV, WallFit } from "../gfxPlan.ts";
+import { BOARD_HANG_DROP, BOARD_STANDOFF, boardCheck, boardSpan } from "./boardPlan.ts";
 import { labelSize } from "./labelSize.ts";
 import { NEON_DESIGN_IDS, NEON_SHAPES, NEON_STANDOFF, neonSpan } from "./neonPlan.ts";
 import { signCapHeight, signSize } from "./signSize.ts";
@@ -16,6 +17,7 @@ export type RecipeInput = {
   at?: P3; // the note's clicked point
   viewer?: { u: number; v: number; hFov: number }; // the camera at the note's frame and the film's lens, to size lettering
   wall?: WallFit; // the wall fitted at `at` (tools/wallat.py), for a recipe that measures "wall"
+  mount?: "wall" | "hang"; // a board: where it goes (gfx-add picks it from the measured underside, or --mount)
   ground: number;
   underside?: number;
   faceToward?: UV;
@@ -389,6 +391,61 @@ const recipes = {
         faceToward: input.faceToward, from: { u: a.u, v: a.v }, to: { u: b.u, v: b.v }, y, message,
         ...(label !== undefined && { label }), ...(news && { pitch, rows }), ...(rods && { rods }), ...input.set };
       return { item, imports: [] };
+    },
+  },
+  board: {
+    kind: "board",
+    fields: {
+      at: "Places a wall board's back center on the wall, or a hung board's top edge middle, at room coordinates u and v and world height y. A note puts a wall board 0.01 m off the wall's visible front at the pinned height, and a hung one 0.45 m under what it hangs from.",
+      mount: "Chooses wall or hang. A note hangs the board when an underside is within 2 m above its point, and otherwise puts it on the wall.",
+      normal: "Sets the horizontal direction out of the wall as a room vector. A note takes it from the measured wall.",
+      hangTo: "Sets the measured world height of the overhead surface in meters. A hung board hangs on rods from it.",
+      faceToward: "Turns a hung board to face this room point, where the walker stands.",
+      message: "Sets one string per line; a dot board's lines are seven dot rows each, and a message too long for the columns stops the film. On a dot board, \"shape: heart\" (or star, ring, diamond, arrow) draws a shape.",
+      cols: "Sets dots across, or characters across a split-flap board. Defaults to 56, 20 or 64 by design.",
+      rows: "Sets dot rows, or lines of a split-flap board. Defaults to 14, 4 or 32 by design.",
+    },
+    measures: ["wall", "underside"], // gfx-add measures one or the other, by the mount
+    needsText: true,
+    usesLine: false,
+    selfLit: () => false, // no design is lit from within: the scan's light falls on it
+    wallSpan(item) {
+      const span = boardSpan(item as unknown as BoardItem);
+      return { w: span.w, top: (item.at as P3).y + span.h / 2 };
+    },
+    build(input) {
+      if (!input.text?.some(line => line.trim())) throw new Error(`${input.name} needs text (--text "<line>", once for each line)`);
+      const mount = input.set?.mount ?? input.mount ?? (input.wall ? "wall" : "hang"); // --set <name>.mount=... asks for the other
+      const common = { message: input.text, wake: { within: 6 } }; // it flips as the camera comes within 6 m (ruling R3)
+      let built: Built;
+      if (mount === "wall") {
+        const { wall } = input;
+        if (!wall) throw new Error(`${input.name} needs the wall at its point: pin a note on the wall itself`);
+        const { normal } = wall;
+        built = buildItem("board", input, {
+          at: { u: micrometers(wall.at.u + BOARD_STANDOFF * normal.u), v: micrometers(wall.at.v + BOARD_STANDOFF * normal.v), y: wall.at.y },
+          mount, normal, ...common,
+        });
+      } else {
+        const u = measuredNumber(input.anchor?.u, input.name, "anchor.u");
+        const v = measuredNumber(input.anchor?.v, input.name, "anchor.v");
+        if (typeof input.underside !== "number" || !Number.isFinite(input.underside)) {
+          throw new Error(`nothing to hang from above ${u.toFixed(2)},${v.toFixed(2)}: choose a spot under a ceiling or beam, or use --mount wall`);
+        }
+        if (!input.faceToward) throw new Error(`${input.name} needs faceToward`);
+        built = buildItem("board", input, {
+          at: { ...input.anchor, y: micrometers(input.underside - BOARD_HANG_DROP) }, mount, hangTo: input.underside,
+          faceToward: input.faceToward, ...common,
+        });
+        const { h } = boardSpan(built.item as unknown as BoardItem);
+        const bottom = input.underside - BOARD_HANG_DROP - h;
+        if (bottom < input.ground) {
+          throw new Error(`${input.name} would hang down to ${bottom.toFixed(2)} m, below the floor (${input.ground.toFixed(2)} m): `
+            + "use --mount wall, fewer rows (--set <name>.rows=N) or a higher spot");
+        }
+      }
+      boardCheck(built.item as unknown as BoardItem); // a message too long for the columns stops here, naming the board and the limit
+      return built;
     },
   },
 } satisfies { [K in FromNoteKind]?: Recipe & { kind: K } };

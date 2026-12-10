@@ -27,7 +27,8 @@ test("buildGfx names the graphic that needs WebGPU after a WebGL2 fallback", lim
   const debug = { backend: "webgl2" } as const;
   const engine = { gpu: { backend: debug.backend } } as Engine;
   for (const item of [{ kind: "arrow" }, { kind: "paint" }, { kind: "route", design: "lightPath" }, { kind: "label" },
-    { kind: "neon" }, { kind: "neon", design: "ledFlex" }, { kind: "neon", design: "bareTube" }]) {
+    { kind: "neon" }, { kind: "neon", design: "ledFlex" }, { kind: "neon", design: "bareTube" },
+    { kind: "board" }, { kind: "board", design: "splitFlap" }, { kind: "board", design: "discWall" }]) {
     const cfg = { fit: item.kind === "label", items: [{ ...item, name: "marker" }] } as GfxConfig;
     await assert.rejects(buildGfx(engine, cfg), {
       message: `graphic "marker" (${item.kind}) needs WebGPU; this browser fell back to WebGL2`,
@@ -38,7 +39,7 @@ test("buildGfx names the graphic that needs WebGPU after a WebGL2 fallback", lim
 test("PlayCanvas checks graphic scope even in a film without effects", limit, async () => {
   const { fxScope } = await import("../../adapters/playcanvas/src/pc/fx-scope.ts");
   const options = { dof: "off", width: 640, height: 360 };
-  for (const kind of ["arrow", "paint", "route", "label", "sign", "neon", "ticker"]) {
+  for (const kind of ["arrow", "paint", "route", "label", "sign", "neon", "ticker", "board"]) {
     const design = kind === "route" ? "lightPath" : kind === "sign" ? "lightbox" : kind === "ticker" ? "fullColor" : undefined;
     const cfg = { fit: kind === "label", items: [{ kind, design }] } as GfxConfig;
     assert.throws(() => fxScope(undefined, undefined, cfg, options), {

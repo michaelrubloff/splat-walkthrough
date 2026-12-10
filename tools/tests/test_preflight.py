@@ -69,6 +69,8 @@ class PreflightEngineTests(unittest.TestCase):
                                   ("route", ', design: "lightPath"', False), ("sign", "", True),
                                   ("sign", ', design: "lightbox"', False), ("sign", ', design: "enamel"', False),
                                   ("neon", ', text: "Open"', False), ("neon", ', design: "bareTube", shape: "heart"', False),
+                                  ("board", ', message: ["Gate 7"]', False), ("board", ', design: "splitFlap"', False),
+                                  ("board", ', design: "discWall"', False),
                                   ("label", ', design: "alternate"', False), ("label", ', design: "callout"', False),
                                   ("label", ', design: "placard"', False), ("ticker", ', design: "fullColor"', False),
                                   ("ticker", ', design: "newsCrawl"', False), ("future", "", False)]:

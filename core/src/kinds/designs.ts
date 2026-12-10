@@ -113,3 +113,15 @@ registerDesigns("ticker", [
       setting: ["station", "concourse", "lobby", "gallery", "museum", "plaza", "arcade"],
       themes: ["flicker", "deadBulbs", "pristine", "frost", "drained"] } },
 ]);
+
+registerDesigns("board", [
+  { kind: "board", id: "flipDot", name: "Flip-dot sign",
+    tags: { era: ["historic", "1970s", "1980s", "vintage", "industrial", "contemporary"], materials: ["concrete", "steel", "tile", "brick", "aluminum"],
+      setting: ["station", "platform", "subway", "concourse", "street", "garage", "terminal"], themes: ["grime", "rust", "deadBulbs", "neglected", "snowCap", "drained"] } },
+  { kind: "board", id: "splitFlap", name: "Split-flap board",
+    tags: { era: ["historic", "1950s", "1960s", "1970s", "vintage"], materials: ["tile", "marble", "stone", "brick", "plaster"],
+      setting: ["station", "concourse", "terminal", "arcade", "lobby", "airport"], themes: ["grime", "neglected", "deadBulbs", "rust", "pristine"] } },
+  { kind: "board", id: "discWall", name: "Flip-disc wall",
+    tags: { era: ["modern", "contemporary"], materials: ["concrete", "glass", "aluminum", "steel", "marble"],
+      setting: ["lobby", "gallery", "plaza", "atrium", "museum", "concourse", "street"], themes: ["pristine", "frost", "drained", "deadBulbs"] } },
+]);

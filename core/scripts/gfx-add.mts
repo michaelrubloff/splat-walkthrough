@@ -7,7 +7,7 @@ import {
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-  anchorOf, applySet, chooseDesign, engineRefusal, insertEntries, parseArgs, pieceName, preconditionWarnings, readNotes,
+  anchorOf, applySet, boardMount, chooseDesign, engineRefusal, insertEntries, parseArgs, pieceName, preconditionWarnings, readNotes,
   alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundQuality, lastHeading, nextTurnTarget, SENTINEL, denseLayers, signHang, sentinelHint, walkPath,
   wallInputs, wallPoint, wallWarnings,
   type AddRequest, type Note, type PaintGrid, type Piece,
@@ -34,7 +34,8 @@ function recipeFor(kind: string): Recipe {
   if (refusal) throw new Error(refusal);
   return RECIPES[kind as keyof typeof RECIPES];
 }
-const onWall = (kind: string) => recipeFor(kind).measures.includes("wall");
+// A board is on a wall or hung: it needs a note on the wall only when it goes there (inputFor decides when `--mount` is not given).
+const onWall = (piece: Piece) => recipeFor(piece.kind).measures.includes("wall") && (piece.kind !== "board" || piece.mount === "wall");
 
 function checkEngine(engine: string, kind: string, design: string | undefined, fit: boolean) {
   const refusal = engineRefusal(engine, kind, design, fit);
@@ -116,8 +117,8 @@ function measureGround(piece: Piece, name: string, anchor: UV, heading: UV, walk
   if (hangs) {
     // On an upper level the default overhead search can find the floor itself.
     if (ground > 1) samples = clearance(anchor, heading, ground + 2.5);
-    if (piece.kind === "sign") {
-      // A sign hangs from the click if it is overhead, else the lowest dense layer; with nothing overhead its recipe stops.
+    if (piece.kind === "sign" || piece.kind === "board") {
+      // A sign or a board hangs from the click if it is overhead, else the lowest dense layer; with nothing overhead its recipe stops.
       underside = signHang(ground, point, samples);
       if (underside !== undefined) say(`${name}  hangs from ${underside.toFixed(2)} m${point && underside === point.y ? " (the clicked point)" : ""}.`);
     } else {
@@ -330,6 +331,7 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, check
     }
     tilePieces.push(piece);
     const hasText = it.kind === "dimension" ? !!it.caption?.trim() : it.kind === "sign" || it.kind === "label" ? !!it.text.trim() :
+      it.kind === "board" ? it.message.some(line => line.trim() && !/^\s*shape\s*:/i.test(line)) :
       (it.kind === "title" || it.kind === "paint") && !!it.lines?.some(line => line.trim());
     descriptors.push({ name: it.name, kind: it.kind, hasText });
     if (!checks && (!sample || !measured) && it.kind !== "route" && it.kind !== "paint") extras[it.name].push("No saved reading window for this piece.");
@@ -398,8 +400,27 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
   const faceToward = note?.where ?? walk.path[frame];
   const remaining = walk.travel.slice(Math.min(frame, walk.travel.length - 1));
   const recipe = recipeFor(piece.kind);
+  const pathHeading = (): UV => {
+    if (remaining.some(p => p.u !== remaining[0].u || p.v !== remaining[0].v)) {
+      const back = lastHeading([...remaining].reverse());
+      return { u: -back.u, v: -back.v };
+    }
+    return lastHeading(walk.travel);
+  };
+  // A board is hung when something to hang from stands within 2 m above its note's point, else it goes on the wall.
+  let mount: "wall" | "hang" | undefined;
+  if (piece.kind === "board") {
+    let overhead: ReturnType<typeof measureGround> | undefined;
+    if (piece.mount !== "wall") {
+      try { overhead = measureGround(piece, name, anchor, pathHeading(), walk, frame, () => {}, note?.point); }
+      catch (error) { if (piece.mount === "hang") throw error; }
+    }
+    const choice = boardMount(piece.mount, note?.point, overhead?.ground, overhead?.underside);
+    mount = choice.mount;
+    placementNote(`${name}  mount ${mount}: ${choice.why}.`);
+  }
   // A recipe that measures "wall" gets the wall at the note's point, its normal toward where the walker stands.
-  const { at, wall } = wallInputs(recipe, note?.point, faceToward, args => pythonTool("wallat", args));
+  const { at, wall } = wallInputs(mount === "hang" ? { measures: [] } : recipe, note?.point, faceToward, args => pythonTool("wallat", args));
   if (recipe.usesEnd) {
     const end = endPoint(piece, placement);
     const underside = at && recipe.measures.includes("midspan") ? midspanUnderside(name, at, end, say) : undefined;
@@ -412,19 +433,14 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
   // On a wall the clicked point is not on the floor: the ground comes from the wall fit unless the recipe measures it.
   const groundFromWall = wall && !recipe.measures.includes("ground") ? wall : undefined;
   let heading: UV = { u: 1, v: 0 };
-  if (!groundFromWall && (piece.ground === undefined || recipe.measures.includes("underside"))) {
-    if (remaining.some(p => p.u !== remaining[0].u || p.v !== remaining[0].v)) {
-      const back = lastHeading([...remaining].reverse());
-      heading = { u: -back.u, v: -back.v };
-    } else heading = lastHeading(walk.travel);
-  }
+  if (!groundFromWall && (piece.ground === undefined || recipe.measures.includes("underside"))) heading = pathHeading();
   const { ground, underside, fallback } = groundFromWall
     ? wallGround(piece, groundFromWall)
     : measureGround(piece, name, anchor, heading, walk, frame, placementNote, note?.point);
   const { walkNote, stray, ...direction } = pieceDirection(piece, placement, recipe.usesLine, walk, remaining, note?.t ?? t0, frame, say);
   // The controller checks PlayCanvas's use of ground on the original ribbon.
   const input: RecipeInput = {
-    name, design, anchor, at, wall, t0, faceToward, ground, underside, ...direction,
+    name, design, anchor, at, wall, mount, t0, faceToward, ground, underside, ...direction,
     viewer: { u: walk.path[frame].u, v: walk.path[frame].v, hFov: walk.hFov }, text: piece.text, glyphs: piece.glyphs,
     post: piece.post,
     groundImport: recipe.usesLine ? name.replaceAll("-", "_") + "_ground" : undefined,
@@ -580,7 +596,7 @@ async function run(request: AddRequest) {
       checkEngine(engine, piece.kind, choice.design, !!GFX.fit);
       if (choice.note) reportFor(name, headings)(choice.note);
       const needsNotes = [piece.note, piece.toNote, piece.targetNote].some(id => id !== undefined);
-      if (onWall(piece.kind)) wallPoint(needsNotes ? projectNotes() : [], piece);
+      if (onWall(piece)) wallPoint(needsNotes ? projectNotes() : [], piece);
       const placement = placementFor(piece, needsNotes ? projectNotes() : []);
       prepared.push({ piece, name, design: choice.design, placement });
     } catch (error) { failed(name, error); }
@@ -671,6 +687,7 @@ try {
 --post             stand a label on a post (a placard always does)
 --text <words>     add a line of text (repeatable)
 --glyph <name>     add a paint glyph (repeatable)
+--mount <wall|hang> put a board on the wall or hang it (default: hang when something overhead is within 2 m)
 --along-walk <m>   follow the walk for this distance
 --to <u,v>         end a route or paint strip at room coordinates
 --to-note <N>      end a route, a paint strip or a ticker at a pinned note

@@ -389,3 +389,73 @@ test("a newsCrawl note takes its label from the first of two lines and a slimmer
   assert.deepEqual(RECIPES.ticker.build({ ...run, design: "newsCrawl", underside: 2.9 }).item.rods, { toY: 2.9, every: 2 });
   assert.equal(RECIPES.ticker.build({ ...run, underside: 2.9 }).item.rods, undefined, "the taller board has no room yet");
 });
+
+test("board recipe on a wall: 0.01 m off the visible front at the pinned height, facing the walker, flipping as the camera nears", timeout, () => {
+  const input = { ...note, name: "note4-board", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Gate 7"], design: "splitFlap", mount: "wall" as const };
+  const { item } = RECIPES.board.build(input);
+  assert.equal(item.kind, "board");
+  assert.equal(item.design, "splitFlap");
+  assert.equal(item.mount, "wall");
+  assert.deepEqual(item.at, { u: 2, v: -0.99, y: 1.6 });
+  assert.deepEqual(item.normal, wall.normal);
+  assert.deepEqual(item.message, ["Gate 7"]);
+  assert.deepEqual(item.wake, { within: 6 }, "ruling R3: the recipe writes the wake");
+  assert.equal(item.hangTo, undefined);
+  assert.equal(designOf(item as GfxItem).id, "splitFlap");
+  // the wall is the default mount when it is measured and nothing overhead is
+  assert.equal(RECIPES.board.build({ ...input, mount: undefined }).item.mount, "wall");
+  const slanted = RECIPES.board.build({ ...input, wall: { ...wall, normal: { u: 0.6, v: -0.8 } }, text: ["A", "B"] }).item;
+  assert.ok(Math.abs((slanted.at as { u: number }).u - (2 + 0.006)) < 1e-12 && Math.abs((slanted.at as { v: number }).v - (-1 - 0.008)) < 1e-12);
+  assert.deepEqual(slanted.message, ["A", "B"]);
+  assert.deepEqual(Object.keys(RECIPES.board.fields).sort(), ["at", "cols", "faceToward", "hangTo", "message", "mount", "normal", "rows"]);
+  assert.deepEqual(RECIPES.board.measures, ["wall", "underside"]);
+  assert.equal(RECIPES.board.needsText, true);
+});
+
+test("board recipe hung: 0.45 m under what it hangs from, facing where it is read, from rods", timeout, () => {
+  const input = { ...note, name: "note4-board", underside: 3.4, faceToward, text: ["Gate 7"], mount: "hang" as const, ground: 0.05 };
+  const { item } = RECIPES.board.build(input);
+  assert.equal(item.mount, "hang");
+  assert.deepEqual(item.at, { u: 2, v: -1, y: 2.95 });
+  assert.equal(item.hangTo, 3.4);
+  assert.deepEqual(item.faceToward, faceToward);
+  assert.equal(item.normal, undefined);
+  assert.deepEqual(item.wake, { within: 6 });
+  assert.equal(RECIPES.board.build({ ...input, mount: undefined }).item.mount, "hang", "no wall measured: hung");
+  assert.throws(() => RECIPES.board.build({ ...input, underside: undefined }), /nothing to hang from above 2\.00,-1\.00: choose a spot under a ceiling or beam, or use --mount wall/);
+  assert.throws(() => RECIPES.board.build({ ...input, faceToward: undefined }), /note4-board needs faceToward/);
+  // a board that would reach the floor stops, with the ways out
+  assert.throws(() => RECIPES.board.build({ ...input, design: "discWall", underside: 2.4 }),
+    /note4-board would hang down to -0\.18 m, below the floor \(0\.05 m\): use --mount wall, fewer rows \(--set <name>\.rows=N\) or a higher spot/);
+  assert.equal(RECIPES.board.build({ ...input, design: "discWall", underside: 2.4, set: { rows: 8 }, ground: -1 }).item.rows, 8);
+});
+
+test("board recipe stops without text, without its wall, or with a message too long, naming the board", timeout, () => {
+  const input = { ...note, name: "note4-board", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Gate 7"], mount: "wall" as const };
+  assert.throws(() => RECIPES.board.build({ ...input, text: undefined }), /note4-board needs text/);
+  assert.throws(() => RECIPES.board.build({ ...input, text: ["  "] }), /note4-board needs text/);
+  assert.throws(() => RECIPES.board.build({ ...input, wall: undefined }), /note4-board needs the wall at its point/);
+  assert.throws(() => RECIPES.board.build({ ...input, text: ["Departures today"] }), { message: 'board "note4-board": line 1 has 16 characters, the board fits 9' });
+  assert.throws(() => RECIPES.board.build({ ...input, design: "splitFlap", text: ["A destination far too long for it"] }),
+    { message: 'board "note4-board": line 1 has 33 characters, the board fits 20' });
+  assert.throws(() => RECIPES.board.build({ ...input, text: ["a", "b", "c"] }), /board "note4-board": 3 lines need 21 rows, the board has 14/);
+  assert.deepEqual(RECIPES.board.build({ ...input, text: ["NINE CHAR"] }).item.message, ["NINE CHAR"]);
+  // --set <name>.mount=hang asks for the other mount
+  assert.throws(() => RECIPES.board.build({ ...input, set: { mount: "hang" } }), /nothing to hang from above/);
+  assert.equal(RECIPES.board.build({ ...input, underside: 3.4, faceToward, ground: 0.05, set: { mount: "hang" } }).item.mount, "hang");
+});
+
+test("a board says how wide and how high it stands, for the wall check, and no design is lit from within", timeout, () => {
+  const input = { ...note, name: "note4-board", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Gate 7"], mount: "wall" as const };
+  for (const [design, w, h] of [["flipDot", 2.0, 0.55], ["splitFlap", 1.4, 0.5], ["discWall", 4.2, 2.1]] as const) {
+    const built = RECIPES.board.build({ ...input, design }).item;
+    const { w: width, top } = RECIPES.board.wallSpan!(built);
+    assert.ok(Math.abs(width - w) < 0.1, `${design}: ${width}`);
+    assert.ok(Math.abs(top - (1.6 + h / 2)) < 0.06, `${design}: ${top}`);
+    assert.equal(RECIPES.board.selfLit(design), false);
+  }
+  assert.equal(RECIPES.board.selfLit(undefined), false);
+  const wide = RECIPES.board.build({ ...input, design: "discWall" }).item;
+  assert.match(wallWarnings(wall, RECIPES.board.wallSpan!(wide).w, RECIPES.board.wallSpan!(wide).top)[0], /^wider than the flat wall here \(3\.00 m\)/);
+  assert.match(wallWarnings({ ...wall, top: 2 }, 1, RECIPES.board.wallSpan!(wide).top).join(), /taller than the wall here/);
+});

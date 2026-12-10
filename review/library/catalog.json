@@ -237,6 +237,24 @@
     },
     {
       "group": "Graphics",
+      "id": "board",
+      "family": "Signage",
+      "name": "Flip board",
+      "description": "A board that flips to its message when the camera comes near: a yellow flip-dot sign, a split-flap departure board whose flaps step through the alphabet, or a large two-color flip-disc wall that spells words or draws a shape. Hung on rods or carried off a wall on rails; the scan's light glints off the turning discs and flaps.",
+      "settings": {
+        "at": "Places a wall board's back center on the wall, or a hung board's top edge middle, at room coordinates u and v and world height y. A note puts a wall board 0.01 m off the wall's visible front at the pinned height, and a hung one 0.45 m under what it hangs from.",
+        "mount": "Chooses wall or hang. A note hangs the board when an underside is within 2 m above its point, and otherwise puts it on the wall.",
+        "normal": "Sets the horizontal direction out of the wall as a room vector. A note takes it from the measured wall.",
+        "hangTo": "Sets the measured world height of the overhead surface in meters. A hung board hangs on rods from it.",
+        "faceToward": "Turns a hung board to face this room point, where the walker stands.",
+        "message": "Sets one string per line; a dot board's lines are seven dot rows each, and a message too long for the columns stops the film. On a dot board, \"shape: heart\" (or star, ring, diamond, arrow) draws a shape.",
+        "cols": "Sets dots across, or characters across a split-flap board. Defaults to 56, 20 or 64 by design.",
+        "rows": "Sets dot rows, or lines of a split-flap board. Defaults to 14, 4 or 32 by design."
+      },
+      "example": "export const boardGraphic = {\n  kind: \"board\", name: \"Departures\", t0: 2,\n  at: { u: 0, v: 0, y: 2.6 }, mount: \"hang\", hangTo: 3.05,\n  faceToward: { u: 0, v: 5 }, message: [\"Gate 7\", \"On time\"],\n  wake: { within: 6 },\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
+    },
+    {
+      "group": "Graphics",
       "id": "label",
       "family": "Signage",
       "name": "Label",

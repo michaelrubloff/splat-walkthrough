@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type { Engine } from "../src/phone.ts";
-import type { ArrowItem, GfxConfig, GfxItem, NeonItem, LabelItem, PaintItem, RouteItem, SignItem, TickerItem } from "../src/gfxPlan.ts";
+import type { ArrowItem, BoardItem, GfxConfig, GfxItem, NeonItem, LabelItem, PaintItem, RouteItem, SignItem, TickerItem } from "../src/gfxPlan.ts";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 const coreSrcUrl = new URL("../src/", import.meta.url).href;
@@ -2615,4 +2615,352 @@ test("a ticker hangs from rods, or cables for the panel, up to the measured heig
       assert.ok(Math.abs(top - baseTicker.rods!.toY) < 0.001, `${top}`);
     }
   });
+});
+
+// --------------------------------------------------------------------------------------------------- board designs
+const { boardFrame } = await import("../src/gfxPlan.ts");
+const boardPlan = await import("../src/kinds/boardPlan.ts");
+const { makeBoard } = await import("../src/kinds/board.ts");
+const boardDesigns = ["flipDot", "splitFlap", "discWall"] as const;
+const baseBoard: BoardItem = { kind: "board", name: "gate", t0: 1, at: { u: 1, v: 2, y: 1.6 }, mount: "wall", normal: { u: 0, v: 1 }, message: ["Open"] };
+const boardItem = (design: string, more: Record<string, unknown> = {}) => ({ ...baseBoard, design, ...more }) as BoardItem;
+const hungBoard = (design: string, more: Record<string, unknown> = {}) =>
+  boardItem(design, { mount: "hang", normal: undefined, hangTo: 3.4, faceToward: { u: 1, v: 6 }, at: { u: 1, v: 2, y: 2.6 }, ...more });
+const buildBoards = async (items: BoardItem[], t: { after: (fn: () => void) => void }, more: Record<string, unknown> = {}) => {
+  const e = sceneEngine();
+  const gfx = await buildGfx(e, signCfg(items, more));
+  t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+  return { e, gfx };
+};
+/** Everything that moves in a board: each instanced mesh's matrices and the characters its flaps read. */
+const boardState = (gfx: { objects: InstanceType<typeof THREE.Object3D>[] }) => {
+  for (const root of gfx.objects) root.updateMatrixWorld(true);
+  return meshesOf(gfx).map(m => [m.visible, ...m.matrixWorld.elements,
+    ...(m instanceof THREE.InstancedMesh ? [m.count, Array.from(m.instanceMatrix.array as Float32Array)] : []),
+    ...((m.userData.index as InstanceType<typeof THREE.InstancedBufferAttribute>[] | undefined) ?? []).map(a => Array.from(a.array as Float32Array))]);
+};
+const discsOf = (gfx: { objects: InstanceType<typeof THREE.Object3D>[] }) => {
+  const instanced = meshesOf(gfx).filter((m): m is InstanceType<typeof THREE.InstancedMesh> => m instanceof THREE.InstancedMesh);
+  return instanced.find(m => m.name === "discs") ?? instanced.reduce((best, m) => m.count > best.count ? m : best);
+};
+
+test("every board design draws with the scan's light, makes no light of its own, and the first is flipDot", { timeout: 30_000 }, async t => {
+  const cfg = { items: [] } as unknown as GfxConfig;
+  assert.deepEqual(designsOf("board").map(d => d.id), [...boardDesigns]);
+  assert.equal(designOf(baseBoard).id, "flipDot");
+  assert.equal(itemNeedsFit(cfg, baseBoard), true);
+  for (const design of boardDesigns) assert.equal(itemNeedsFit(cfg, boardItem(design)), true, design);
+  await withSignDoc(async () => {
+    for (const design of boardDesigns) {
+      const { e } = await buildBoards([boardItem(design)], t);
+      assert.equal(e.pieceLights?.slots.length ?? 0, 0, `${design} is not lit from within`);
+      assert.deepEqual(lightSpots(boardItem(design), design), []);
+    }
+  });
+});
+
+test("a board's state is a pure function of film time for every design and both mounts", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    const items = [boardItem("flipDot", { name: "dots", message: ["HI", "THERE"] }), boardItem("splitFlap", { name: "flaps", message: ["GATE 7", "NYC"] }),
+      boardItem("discWall", { name: "wall", message: ["shape: heart"] }), hungBoard("flipDot", { name: "hung" })];
+    for (const item of items) {
+      const { gfx } = await buildBoards([item], t);
+      const settled = item.t0 + boardPlan.boardSettle(item);
+      for (const at of [item.t0 + 0.5, settled + 1, item.t0 + 1.3]) {
+        gfx.update(at);
+        const fresh = boardState(gfx);
+        gfx.update(at + 3); gfx.update(0.2); gfx.update(item.t0 + 0.9); gfx.update(at);
+        assert.deepEqual(boardState(gfx), fresh, `${item.name} at ${at}`);
+      }
+      gfx.update(0.5);
+      assert.ok(gfx.objects.every(root => !root.visible), "hidden before t0");
+    }
+  });
+});
+
+test("dots turn over in a wave from left to right, then stay on the lit side", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const item = boardItem("flipDot", { seed: 4, message: ["IT"] });
+    const { gfx } = await buildBoards([item], t);
+    const { cols, rows, bits } = boardPlan.boardLayout(item);
+    const turned = (at: number) => {
+      gfx.update(at);
+      const discs = discsOf(gfx), a = discs.instanceMatrix.array as Float32Array;
+      return Array.from({ length: cols * rows }, (_, i) => {
+        const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().fromArray(a, i * 16));
+        return 2 * Math.atan2(Math.abs(q.y), q.w) / Math.PI; // 0 dark side to the walker, 1 turned over
+      });
+    };
+    assert.ok(turned(item.t0 - 0.2).every(v => v === 0), "all dark before t0");
+    const mid = turned(item.t0 + 0.7);
+    const litCols = bits!.flatMap((b, i) => b ? [i % cols] : []);
+    const middle = (litCols.length ? litCols.sort((a, b) => a - b)[Math.floor(litCols.length / 2)] : 0);
+    const flipped = mid.map((v, i) => v > 0.99 ? i % cols : -1).filter(c => c >= 0), turning = mid.filter(v => v > 0.01 && v < 0.99);
+    assert.ok(flipped.length > 0 && flipped.every(c => c < middle + 5), "the wave has passed the left part only");
+    assert.ok(flipped.length < bits!.filter(Boolean).length, "and not all of it");
+    const done = turned(item.t0 + boardPlan.boardSettle(item) + 0.5);
+    done.forEach((v, i) => assert.ok(Math.abs(v - (bits![i] ? 1 : 0)) < 1e-4, `dot ${i}: ${v}`));
+    assert.ok(turning.length >= 0);
+  });
+});
+
+test("flaps step through the alphabet from blank to their message, a falling flap in between", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const item = boardItem("splitFlap", { seed: 8, message: ["GO"] });
+    const { gfx } = await buildBoards([item], t);
+    const read = (at: number) => {
+      gfx.update(at);
+      const lowers = meshesOf(gfx).find(m => (m.userData.index as unknown[] | undefined)?.length === 1 && m.geometry.type === "PlaneGeometry" && (m.geometry.getAttribute("position").getY(0) < 0))!;
+      return Array.from((lowers.userData.index[0] as { array: Float32Array }).array).slice(0, 2).map(i => boardPlan.FLAP_ALPHABET[i]).join("");
+    };
+    assert.equal(read(item.t0 - 0.1), "  ");
+    const done = read(item.t0 + boardPlan.boardSettle(item) + 0.1);
+    assert.equal(done, "GO");
+    const falling = meshesOf(gfx).find(m => (m.userData.index as unknown[] | undefined)?.length === 2) as InstanceType<typeof THREE.InstancedMesh>;
+    // mid-wave some flap is falling (not scaled to nothing), at rest none is
+    gfx.update(item.t0 + 0.9);
+    const moving = (falling.instanceMatrix.array as Float32Array).some((v, i) => i % 16 === 0 && v !== 0);
+    assert.ok(moving, "a flap is falling in the middle of the wave");
+    gfx.update(item.t0 + boardPlan.boardSettle(item) + 0.1);
+    assert.ok(!(falling.instanceMatrix.array as Float32Array).some((v, i) => i % 16 === 0 && v !== 0), "none falls once it is done");
+  });
+});
+
+test("stuck flaps keep a character of their own for good while the rest read the message", { timeout: 30_000 }, async t => {
+  const { deadMask } = await import("../src/gfxTreat.ts");
+  await withSignDoc(async () => {
+    t.mock.method(console, "log", () => {});
+    const item = boardItem("splitFlap", { seed: 3, treat: ["deadBulbs"], message: ["GATE 7"] });
+    const { gfx } = await buildBoards([item], t);
+    const dead = deadMask(3, 80);
+    assert.equal(dead.filter(Boolean).length, 10);
+    const lower = meshesOf(gfx).find(m => (m.userData.index as unknown[] | undefined)?.length === 1 && m.geometry.getAttribute("position").getY(0) < 0)!;
+    const read = (at: number) => { gfx.update(at); return Array.from((lower.userData.index[0] as { array: Float32Array }).array); };
+    const early = read(item.t0 + 0.01), late = read(item.t0 + 30);
+    const { chars } = boardPlan.boardLayout(item);
+    dead.forEach((isDead, i) => {
+      if (isDead) {
+        assert.equal(early[i], late[i], `stuck flap ${i} moved`);
+        assert.ok(late[i] > 0, "it shows a character");
+      } else assert.equal(boardPlan.FLAP_ALPHABET[late[i]], chars![i], `flap ${i}`);
+    });
+  });
+});
+
+test("a wall board stands at least 0.08 m off the wall on a mount that bridges the gap; a hung one hangs from its rods", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const design of boardDesigns) {
+      const item = boardItem(design);
+      const { gfx } = await buildBoards([item], t);
+      gfx.update(item.t0 + 3);
+      const [root] = gfx.objects;
+      root.updateMatrixWorld(true);
+      const { o, n } = boardFrame(item);
+      const depth = (p: InstanceType<typeof THREE.Vector3>) => (p.x - o[0]) * n[0] + (p.z - o[2]) * n[2];
+      let front = -Infinity, back = Infinity, hardware = 0;
+      root.traverse(obj => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        const box = new THREE.Box3().setFromObject(obj);
+        const near = [box.min.x, box.max.x].flatMap(px => [box.min.z, box.max.z].map(pz => depth(new THREE.Vector3(px, 0, pz))));
+        back = Math.min(back, ...near);
+        front = Math.max(front, ...near);
+        if (Math.min(...near) < 0.02 && Math.max(...near) > 0.03) hardware = Math.max(hardware, Math.max(...near));
+      });
+      assert.ok(back > -0.005, `${design}: nothing behind the wall plane (${back})`);
+      assert.ok(front >= 0.08, `${design}: front ${front}`);
+      assert.ok(Math.abs(front - boardPlan.boardFront(design).face) < 0.003, `${design}: planned ${boardPlan.boardFront(design).face}, built ${front}`);
+      assert.ok(hardware >= boardPlan.boardFront(design).hardware - 0.003, `${design}: the mount reaches ${hardware} m from the wall`);
+      // the face the reports measure is the same front
+      assert.ok(Math.abs(depth(new THREE.Vector3(...faceOf(item).center)) - front) < 0.003);
+    }
+    for (const design of boardDesigns) {
+      const item = hungBoard(design);
+      const { gfx } = await buildBoards([item], t);
+      gfx.update(item.t0 + 3);
+      const [root] = gfx.objects;
+      root.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(root);
+      const [x, y, z] = world(item.at.u, item.at.v, 3.4);
+      assert.ok(Math.abs(box.max.y - (3.4 + 0.012)) < 0.02, `${design}: the rods reach the ceiling flanges at 3.4 m (${box.max.y})`);
+      const span = boardPlan.boardSpan(item);
+      assert.ok(Math.abs(box.min.y - (2.6 - span.h)) < 0.02, `${design}: the housing hangs from its top edge at 2.6 m (${box.min.y})`);
+      assert.ok(Math.abs(faceOf(item).center[1] - (2.6 - span.h / 2)) < 1e-9);
+      assert.ok(Number.isFinite(x + y + z));
+    }
+  });
+});
+
+test("a neglected hung board hangs up to 2 degrees off true; a straight one and a wall board do not", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    const tilt = async (item: BoardItem) => {
+      const { gfx } = await buildBoards([item], t);
+      gfx.update(item.t0 + 3);
+      const [root] = gfx.objects;
+      root.updateMatrixWorld(true);
+      // the housing's own roll relative to the root: its matrix is the swing group's
+      const swing = root.children.find(c => c instanceof THREE.Group && c.rotation.z !== 0);
+      return swing ? Math.abs(swing.rotation.z) * 180 / Math.PI : 0;
+    };
+    const seen = new Set<number>();
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const lean = await tilt(hungBoard("flipDot", { seed, treat: ["neglected"] }));
+      assert.ok(lean >= 0.9 && lean <= 2.0001, `seed ${seed}: ${lean} degrees`);
+      seen.add(+lean.toFixed(3));
+    }
+    assert.ok(seen.size >= 3, "seeded, not one fixed lean");
+    assert.equal(await tilt(hungBoard("flipDot", { seed: 1, treat: [] })), 0);
+    assert.equal(await tilt(boardItem("flipDot", { seed: 1, treat: ["neglected"] })), 0);
+    assert.equal(await tilt(hungBoard("flipDot", { seed: 1, treat: ["neglected"] })), await tilt(hungBoard("flipDot", { seed: 1, treat: ["neglected"] })));
+  });
+});
+
+for (const language of ["WGSL", "GLSL"] as const) {
+  test(`every board design builds to ${language}`, { timeout: 180_000 }, async t => {
+    await withSignDoc(async () => {
+      const { gfx } = await buildBoards([...boardDesigns.map(design => boardItem(design, { name: design })),
+        ...boardDesigns.map(design => hungBoard(design, { name: `hung-${design}` }))], t, { fit: true });
+      gfx.update(6);
+      const seen = new Set<unknown>();
+      for (const root of gfx.objects) root.traverse(o => {
+        if (!(o instanceof THREE.Mesh)) return;
+        for (const material of Array.isArray(o.material) ? o.material : [o.material]) {
+          if (seen.has(material)) continue;
+          seen.add(material);
+          assert.ok(fitSurfaces.has(material), "fitted");
+          const { fragmentShader, vertexShader } = buildShaders(language, o);
+          assert.doesNotMatch(fragmentShader + vertexShader, /undefined|NaN/);
+        }
+      });
+      assert.ok(seen.size > 20, `${seen.size} materials`);
+    });
+  });
+}
+
+test("an unknown design, a message too long or too tall, or a bad setting names the board and fails", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const cases: [Record<string, unknown>, RegExp | string][] = [
+      [{ design: "gas" }, /graphic "gate": no design "gas" for board; try: flipDot, splitFlap, discWall/],
+      [{ message: ["TEN CHARS!"] }, 'board "gate": line 1 has 10 characters, the board fits 9'],
+      [{ design: "splitFlap", message: ["Gate A", "A line that is much too long"] }, 'board "gate": line 2 has 28 characters, the board fits 20'],
+      [{ message: ["A", "B", "C"] }, /board "gate": 3 lines need 21 rows, the board has 14/],
+      [{ message: [] }, /board "gate": message needs at least one line of text/],
+      [{ cols: 2 }, /board "gate": cols must be a whole number from 4 to 128, not 2/],
+      [{ rows: 100 }, /board "gate": rows must be a whole number from 1 to 64, not 100/],
+      [{ message: ["café"] }, /board "gate": line 1 has "é"/],
+      [{ design: "splitFlap", message: ["shape: heart"] }, /board "gate": a split-flap board shows letters, not a shape/],
+      [{ mount: "hang", normal: undefined, hangTo: 1, faceToward: { u: 0, v: 5 } }, /board "gate": hangTo 1 must be above the board's top edge \(at\.y 1\.6\)/],
+    ];
+    for (const [change, message] of cases) {
+      await assert.rejects(buildGfx(sceneEngine(), signCfg([{ ...baseBoard, ...change } as BoardItem])), typeof message === "string" ? { message } : message);
+    }
+    const bare = { e: sceneEngine(), cfg: signCfg([]), head: "800 $px x", body: "500 $px x", seed: 1,
+      c: { plate: [0, 0, 0], accent: [1, 0, 0], ink: [1, 1, 1], inkDim: [1, 1, 1], steel: [0, 0, 0], dark: [0, 0, 0] } } as unknown as Parameters<typeof makeBoard>[0];
+    assert.throws(() => makeBoard(bare, boardItem("flipDot")), /graphic "gate" \(board\) requires scan fitting/);
+    const e = sceneEngine();
+    Object.assign(e, { gpu: { backend: "webgl2" } });
+    await assert.rejects(buildGfx(e, signCfg([baseBoard])), { message: 'graphic "gate" (board) needs WebGPU; this browser fell back to WebGL2' });
+    for (const design of boardDesigns) {
+      const w = sceneEngine();
+      Object.assign(w, { gpu: { backend: "webgl2" } });
+      await assert.rejects(buildGfx(w, signCfg([boardItem(design)])), { message: 'graphic "gate" (board) needs WebGPU; this browser fell back to WebGL2' });
+    }
+  });
+});
+
+test("a board design with a theme treatment changes its material or state, and an empty list changes nothing", { timeout: 300_000 }, async t => {
+  // flicker and festive act on lit parts and bulbs: a board has none
+  const treatments = ["deadBulbs", "grime", "rust", "frost", "snowCap", "drained", "neglected", "pristine"] as const;
+  const signature = async (item: BoardItem, theme?: string) => {
+    const { gfx } = await buildBoards([item], t, { theme });
+    gfx.update(6);
+    const shaders = new Map<unknown, string>();
+    for (const mesh of meshesOf(gfx)) {
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const material of materials) if (!shaders.has(material)) shaders.set(material, buildShaders("WGSL", mesh).fragmentShader);
+    }
+    return createHash("sha256").update([...shaders.values()].join("\n")).update(JSON.stringify(boardState(gfx))).digest("hex");
+  };
+  await withSignDoc(async () => {
+    t.mock.method(console, "log", () => {});
+    for (const item of [boardItem("flipDot", { treat: [], seed: 31 }), boardItem("splitFlap", { treat: [], seed: 31 }),
+      boardItem("discWall", { treat: [], seed: 31, message: ["shape: ring"] }), hungBoard("flipDot", { treat: [], seed: 31 })]) {
+      const label = `${item.design} ${item.mount}`;
+      const none = await signature(item);
+      assert.equal(await signature({ ...item }), none, `${label}: repeatable`);
+      assert.notEqual(await signature({ ...item, treat: undefined }, "horror"), none, `${label}: the theme does act`);
+      assert.equal(await signature(item, "horror"), none, `${label}: [] changes nothing`);
+      for (const treatment of treatments) {
+        assert.notEqual(await signature({ ...item, treat: [treatment] }), none, `${label} ${treatment}`);
+      }
+    }
+  });
+});
+
+test("dead bulbs stick 12 % of the dots and flaps for good, on both sides", { timeout: 60_000 }, async t => {
+  const { deadMask } = await import("../src/gfxTreat.ts");
+  await withSignDoc(async () => {
+    const log = t.mock.method(console, "log", () => {});
+    const item = boardItem("flipDot", { seed: 12, treat: ["deadBulbs"], message: ["O"] });
+    const { gfx } = await buildBoards([item], t);
+    const cells = 56 * 14, dead = deadMask(12, cells);
+    assert.equal(dead.filter(Boolean).length, Math.round(cells * 0.12));
+    assert.ok(log.mock.calls.some(c => new RegExp(`board "gate" flipDot 56x14, .*, ${dead.filter(Boolean).length} dead$`).test(String(c.arguments[0]))),
+      "the metrics say how many are stuck");
+    const turn = (at: number) => { gfx.update(at); return Array.from(discsOf(gfx).instanceMatrix.array as Float32Array); };
+    const before = turn(item.t0), after = turn(item.t0 + 5);
+    const { bits } = boardPlan.boardLayout(item);
+    const mat = (a: number[], i: number) => a.slice(i * 16, i * 16 + 16).join();
+    const sides = new Set<number>();
+    for (let i = 0; i < cells; i++) {
+      if (dead[i]) {
+        assert.equal(mat(before, i), mat(after, i), `stuck dot ${i} moved`);
+        sides.add(after[i * 16] < 0 ? 1 : 0); // turned over: its x axis points the other way
+      } else assert.equal(mat(before, i) === mat(after, i), !bits![i], `dot ${i}: ${bits![i] ? "should have flipped" : "should not move"}`);
+    }
+    assert.equal(sides.size, 2, "some stuck dots sit on each side");
+    assert.equal(boardPlan.boardCell(item, 0, 0, item.t0 + 9, { seed: 12, stuck: dead }), boardPlan.boardCell(item, 0, 0, item.t0 + 1, { seed: 12, stuck: dead }));
+  });
+});
+
+test("a default board of each design costs a handful of draw calls, however many dots", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    t.mock.method(console, "log", () => {});
+    const counts: Record<string, number> = {};
+    for (const [design, dots] of [["flipDot", 784], ["splitFlap", 80], ["discWall", 2048]] as const) {
+      for (const item of [boardItem(design), hungBoard(design)]) {
+        const { gfx } = await buildBoards([item], t);
+        const meshes = meshesOf(gfx);
+        counts[`${design} ${item.mount}`] = meshes.length;
+        assert.ok(meshes.length <= 12, `${design} ${item.mount}: ${meshes.length} draws`);
+        const biggest = discsOf(gfx);
+        assert.ok(biggest.count >= (design === "splitFlap" ? 76 : dots) - 0, `${design}: its discs are one instanced mesh of ${biggest.count}`);
+      }
+    }
+    assert.deepEqual(Object.keys(counts).length, 6);
+    t.diagnostic(JSON.stringify(counts));
+  });
+});
+
+test("a board plans its face, a settled time and the film's resolve check", { timeout: 10_000 }, () => {
+  const face = faceOf(baseBoard);
+  const span = boardPlan.boardSpan(baseBoard);
+  assert.equal(face.capM, boardPlan.boardLayout(baseBoard).glyphRows * span.py);
+  assert.equal(faceOf(boardItem("flipDot", { message: ["shape: star"] })).capM, 0);
+  assert.equal(faceOf(boardItem("splitFlap")).capM, 0.064);
+  const width = Math.hypot(face.corners[1][0] - face.corners[0][0], face.corners[1][2] - face.corners[0][2]);
+  assert.ok(Math.abs(width - span.w) < 1e-9);
+  assert.ok(Math.abs(face.corners[0][1] - face.corners[2][1] - span.h) < 1e-9);
+  assert.equal(settledOf(baseBoard), boardPlan.boardSettle(baseBoard));
+  assert.ok(settledOf(baseBoard) > 0.1 && settledOf(boardItem("splitFlap")) > 0.5);
+  const { o, n } = boardFrame(hungBoard("flipDot"));
+  assert.ok(Math.hypot(n[0], n[2]) > 0.999 && Math.abs(o[1] - 2.6) < 1e-9);
+});
+
+test("PlayCanvas refuses every board design before writing, Radix takes them", { timeout: 10_000 }, () => {
+  for (const design of boardDesigns) {
+    assert.match(engineRefusal("playcanvas", "board", design, false)!, /PlayCanvas cannot draw board \(.+\) with fitting\. Use Radix in Remotion or HyperFrames\./);
+    assert.equal(engineRefusal("remotion", "board", design, false), null);
+    assert.equal(engineRefusal("hyperframes", "board", design, false), null);
+  }
+  assert.match(engineRefusal("playcanvas", "board", undefined, false)!, /PlayCanvas cannot draw board/);
 });

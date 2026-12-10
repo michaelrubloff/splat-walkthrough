@@ -10,7 +10,7 @@ export const SENTINEL = "// gfx-add: new entries go above this line";
 export const sentinelHint = `Add this line inside items: [ in src/gfxItems.ts:\n    ${SENTINEL}\nthen rerun`;
 export type Piece = {
   note?: number; at?: UV; kind: string; design?: string; text?: string[]; glyphs?: string[];
-  post?: boolean; alongWalk?: number; to?: UV; toNote?: number; target?: UV; targetNote?: number; t0?: number; ground?: number;
+  post?: boolean; mount?: "wall" | "hang"; alongWalk?: number; to?: UV; toNote?: number; target?: UV; targetNote?: number; t0?: number; ground?: number;
 };
 export type AddRequest = {
   pieces: Piece[]; dryRun: boolean; fields?: string; stillsOnly: boolean; noStills: boolean;
@@ -270,6 +270,10 @@ export function parseArgs(argv: string[]): AddRequest {
     }
     if (!piece) throw new Error(`Start a piece with --note or --at before ${flag}`);
     switch (flag) {
+      case "--mount":
+        if (arg !== "wall" && arg !== "hang") throw new Error("--mount needs wall or hang");
+        piece.mount = arg;
+        break;
       case "--kind":
         if (piece.kind) throw new Error("Give --kind only once per piece.");
         if (!arg.trim()) throw new Error("--kind needs a graphic kind.");
@@ -326,6 +330,25 @@ export function anchorOf(notes: Note[], id: number): { anchor: UV; t: number } |
   if (!note) return { ask: `There is no note ${id}. Which pinned note should I use?` };
   if (!note.point) return { ask: `Note ${id} has no clicked point. Could you pin the spot in the review window?` };
   return { anchor: { u: note.point.u, v: note.point.v }, t: note.t };
+}
+
+export const BOARD_HANG_WITHIN = 2; // m: a board hangs when an underside is this close above its note's point
+
+/**
+ * Where a board goes: as asked (--mount), else hung when something to hang from was measured within 2 m above the
+ * note's point (a click overhead is its own underside), else on the wall. `underside` is signHang's answer.
+ */
+export function boardMount(requested: "wall" | "hang" | undefined, point: { y: number } | null | undefined, ground: number | undefined,
+    underside: number | undefined): { mount: "wall" | "hang"; why: string } {
+  if (requested) return { mount: requested, why: `--mount ${requested}` };
+  if (underside !== undefined && Number.isFinite(underside)) {
+    const above = underside - (point && Number.isFinite(point.y) ? point.y : (ground ?? 0) + 1.5);
+    if (above <= BOARD_HANG_WITHIN + 1e-9) {
+      return { mount: "hang", why: above <= 1e-9 ? "the click is overhead" : `an underside ${underside.toFixed(2)} m is ${above.toFixed(2)} m above the point` };
+    }
+    return { mount: "wall", why: `the nearest underside is ${above.toFixed(2)} m above the point (more than ${BOARD_HANG_WITHIN} m)` };
+  }
+  return { mount: "wall", why: "nothing to hang from overhead" };
 }
 
 /** A piece that hangs on a wall is measured from the point its note was pinned at, on the wall itself. */

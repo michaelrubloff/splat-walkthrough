@@ -379,3 +379,20 @@ test("fxState resolves graphic wakes from the walk before appending companion cu
     GFX.items.length = 0;
   }
 });
+
+test("a board's wake resolves like any piece's, and a message too long stops the film at resolve, naming the board", timeout, () => {
+  const cam = walkAlongX(15, 30);
+  const board = (name: string, message: string[], more: Record<string, unknown> = {}): GfxItem =>
+    ({ kind: "board", name, t0: 0, at: { u: 10, v: 0, y: 1.6 }, mount: "wall", normal: { u: -1, v: 0 }, message, wake: { within: 6 }, ...more }) as GfxItem;
+  const resolved = resolveGfx(baseCfg([board("gate", ["Gate 7"])]), cam).items[0];
+  assert.ok(Math.abs(resolved.t0 - 4) <= 1 / cam.fps, `it wakes 6 m out, at about 4 s: ${resolved.t0}`);
+  assert.equal("wake" in resolved, false);
+  const hung = resolveGfx(baseCfg([board("hung", ["Gate 7"], { mount: "hang", normal: undefined, hangTo: 3.5, faceToward: { u: 5, v: 0 }, at: { u: 10, v: 0, y: 3 } })]), cam).items[0];
+  assert.ok(Math.abs(hung.t0 - 4) <= 1 / cam.fps);
+  assert.throws(() => resolveGfx(baseCfg([board("gate", ["A message far too long"])]), cam),
+    { message: 'board "gate": line 1 has 22 characters, the board fits 9' });
+  assert.throws(() => resolveGfx(baseCfg([board("gate", ["A message far too long"], { wake: undefined })]), cam),
+    { message: 'board "gate": line 1 has 22 characters, the board fits 9' }, "with no wake too");
+  assert.throws(() => resolveGfx(baseCfg([board("gate", ["Gate 7"], { design: "splitFlap", cols: 5 })]), cam),
+    { message: 'board "gate": line 1 has 6 characters, the board fits 5' });
+});

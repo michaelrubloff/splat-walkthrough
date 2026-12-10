@@ -18,8 +18,11 @@
  *   ticker     an LED band between two points, its message scrolling along it: the original amber band (src/gfxTicker.ts; PlayCanvas: src/pc/gfxTickerPc.ts),
  *              an RGB full color board or a news crawl with a label block (src/kinds/ticker.ts)
  *   neon       glowing tubes on a wall forming a word, an arrow or a shape; they strike on, and arrows chase (src/kinds/neon.ts)
+ *   board      a flip-dot sign, a split-flap departure board or a flip-disc wall that flips to its message (src/kinds/board.ts)
  */
+import { FONT } from "./dotFont.ts";
 import { roomToWorld } from "./room.ts";
+import { boardFront, boardGrid, boardLayout, boardSettle, boardSpan, FLAP_CAP } from "./kinds/boardPlan.ts";
 import { neonChaseCycle, neonFront, neonLayout, NEON_CAP_DEFAULT, NEON_SETTLE, NEON_STRIKE, type NeonDesign } from "./kinds/neonPlan.ts";
 import type { PlaceSheet } from "./place.ts";
 import type { Treatment } from "./themes.ts";
@@ -158,7 +161,14 @@ export type NeonItem = Base & OnWall & {
   cap?: number; // capital height of the letters, or the breadth of a shape, meters (default 0.35)
   chase?: number; // seconds a cycle: the tubes light one after another (arrows default to 1.2; text stays lit without it)
 };
-export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem | ArrowItem | PaintItem | NeonItem;
+export type BoardItem = Base & {
+  kind: "board";
+  at: P3; // on a wall: the back center on the wall plane; hung: the middle of the housing's top edge
+  message: string[]; // one line per row of text (a dot board: seven rows a line); "shape: heart" draws a shape on a dot board instead
+  cols?: number; // dots or characters across (default by design: 56, 20 or 64)
+  rows?: number; // dots or lines down (default by design: 14, 4 or 32)
+} & ({ mount: "wall"; normal: UV } | { mount: "hang"; hangTo: number; faceToward: UV });
+export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem | ArrowItem | PaintItem | NeonItem | BoardItem;
 
 export type GfxConfig = {
   items: GfxItem[];
@@ -241,6 +251,16 @@ export const NEON_LIGHT_OUT = 0.3;
 export const neonLightAt = (it: NeonItem): V3 => {
   const { o, n } = neonFrame(it);
   return [o[0] + NEON_LIGHT_OUT * n[0], o[1], o[2] + NEON_LIGHT_OUT * n[2]];
+};
+/** A board's frame in the world: where its origin is (wall: the back center; hung: the top edge's middle), the way it faces (horizontal) and the viewer's right. */
+export const boardFrame = (it: BoardItem) => {
+  const o = world(it.at.u, it.at.v, it.at.y);
+  const [x0, z0] = roomToWorld(0, 0);
+  const [x1, z1] = it.mount === "wall" ? roomToWorld(it.normal.u, it.normal.v) : roomToWorld(it.faceToward.u, it.faceToward.v);
+  const [dx, dz] = it.mount === "wall" ? [x1 - x0, z1 - z0] : [x1 - o[0], z1 - o[2]];
+  const len = Math.hypot(dx, dz) || 1;
+  const n: V3 = [dx / len, 0, dz / len];
+  return { o, n, right: [n[2], 0, -n[0]] as V3 };
 };
 export const labelState = (s: number) => ({
   pin: pop(s, 0, 0.3, 2.4),
@@ -367,6 +387,7 @@ export const arrowDefaults = (it: ArrowItem) => ({ size: it.size ?? 1.2, drop: i
 export const settled = (it: GfxItem): number =>
   it.kind === "arrow" ? arrowDefaults(it).drop :
   it.kind === "paint" ? (it.pour ?? 3.6) :
+  it.kind === "board" ? boardSettle(it) :
   it.kind === "neon" ? (neonChaseCycle(it) === undefined ? NEON_STRIKE : NEON_STRIKE + NEON_SETTLE) :
   it.kind === "ticker" ? 1.5 : it.kind === "sign" ? 2.3 : it.kind === "label" ? 1.5 : it.kind === "dimension" ? (it.feet ? 2.45 : 2.1) : it.kind === "title" ? titleSpan(it, it.lines.length - 1)[1] : routeSettled(it);
 
@@ -496,6 +517,18 @@ export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center
     const p = (x: number, y: number): V3 => [F.center[0] + F.right[0] * x, F.center[1] + y, F.center[2] + F.right[2] * x];
     return { corners: [p(-F.w / 2, F.h / 2), p(F.w / 2, F.h / 2), p(-F.w / 2, -F.h / 2), p(F.w / 2, -F.h / 2)], center: F.center, capM: 7 * F.pitch };
   }
+  if (it.kind === "board") {
+    const { w, h, depth, py } = boardSpan(it);
+    const { design } = boardGrid(it);
+    const { o, n, right } = boardFrame(it);
+    const front = it.mount === "wall" ? boardFront(design).face : depth / 2; // the housing's front
+    const cy = it.mount === "wall" ? o[1] : o[1] - h / 2;
+    const c: V3 = [o[0] + front * n[0], cy, o[2] + front * n[2]];
+    const p = (x: number, y: number): V3 => [c[0] + right[0] * x, c[1] + y, c[2] + right[2] * x];
+    const layout = boardLayout(it);
+    const capM = design === "splitFlap" ? FLAP_CAP : layout.shape ? 0 : layout.glyphRows * py;
+    return { corners: [p(-w / 2, h / 2), p(w / 2, h / 2), p(-w / 2, -h / 2), p(w / 2, -h / 2)], center: c, capM };
+  }
   if (it.kind === "neon") {
     const { w, h } = neonLayout(it);
     const { o, n, right } = neonFrame(it);
@@ -545,55 +578,7 @@ export function lightSpots(it: GfxItem, design: string): { name: string; at: V3 
 // ---- ticker bitmap and power-on timing (shared by Radix and PlayCanvas; no three.js, no DOM) ----
 export type RGB = readonly number[];
 
-// 5x7 dot-matrix glyphs, rows top to bottom
-export const FONT: Record<string, string[]> = {
-  A: ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
-  B: ["11110", "10001", "10001", "11110", "10001", "10001", "11110"],
-  C: ["01110", "10001", "10000", "10000", "10000", "10001", "01110"],
-  D: ["11110", "10001", "10001", "10001", "10001", "10001", "11110"],
-  E: ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
-  F: ["11111", "10000", "10000", "11110", "10000", "10000", "10000"],
-  G: ["01110", "10001", "10000", "10111", "10001", "10001", "01111"],
-  H: ["10001", "10001", "10001", "11111", "10001", "10001", "10001"],
-  I: ["11111", "00100", "00100", "00100", "00100", "00100", "11111"],
-  J: ["00111", "00010", "00010", "00010", "00010", "10010", "01100"],
-  K: ["10001", "10010", "10100", "11000", "10100", "10010", "10001"],
-  L: ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
-  M: ["10001", "11011", "10101", "10101", "10001", "10001", "10001"],
-  N: ["10001", "11001", "10101", "10011", "10001", "10001", "10001"],
-  O: ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
-  P: ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
-  Q: ["01110", "10001", "10001", "10001", "10101", "10010", "01101"],
-  R: ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
-  S: ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
-  T: ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
-  U: ["10001", "10001", "10001", "10001", "10001", "10001", "01110"],
-  V: ["10001", "10001", "10001", "10001", "10001", "01010", "00100"],
-  W: ["10001", "10001", "10001", "10101", "10101", "11011", "10001"],
-  X: ["10001", "10001", "01010", "00100", "01010", "10001", "10001"],
-  Y: ["10001", "10001", "01010", "00100", "00100", "00100", "00100"],
-  Z: ["11111", "00001", "00010", "00100", "01000", "10000", "11111"],
-  "0": ["01110", "10001", "10011", "10101", "11001", "10001", "01110"],
-  "1": ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
-  "2": ["01110", "10001", "00001", "00010", "00100", "01000", "11111"],
-  "3": ["11110", "00001", "00001", "01110", "00001", "00001", "11110"],
-  "4": ["00010", "00110", "01010", "10010", "11111", "00010", "00010"],
-  "5": ["11111", "10000", "11110", "00001", "00001", "10001", "01110"],
-  "6": ["00110", "01000", "10000", "11110", "10001", "10001", "01110"],
-  "7": ["11111", "00001", "00010", "00100", "01000", "01000", "01000"],
-  "8": ["01110", "10001", "10001", "01110", "10001", "10001", "01110"],
-  "9": ["01110", "10001", "10001", "01111", "00001", "00010", "01100"],
-  "-": ["00000", "00000", "00000", "11111", "00000", "00000", "00000"],
-  ".": ["00000", "00000", "00000", "00000", "00000", "01100", "01100"],
-  ",": ["00000", "00000", "00000", "00000", "01100", "00100", "01000"],
-  ":": ["00000", "01100", "01100", "00000", "01100", "01100", "00000"],
-  "'": ["00100", "00100", "01000", "00000", "00000", "00000", "00000"],
-  "!": ["00100", "00100", "00100", "00100", "00100", "00000", "00100"],
-  "?": ["01110", "10001", "00001", "00010", "00100", "00000", "00100"],
-  "/": ["00001", "00001", "00010", "00100", "01000", "10000", "10000"],
-  "&": ["01100", "10010", "10100", "01000", "10101", "10010", "01101"],
-  "+": ["00000", "00100", "00100", "11111", "00100", "00100", "00000"],
-};
+export { FONT } from "./dotFont.ts"; // 5x7 dot-matrix glyphs, rows top to bottom
 
 const hex = (c: string): RGB => {
   const m = /^#?([0-9a-f]{6})$/i.exec(c.trim());

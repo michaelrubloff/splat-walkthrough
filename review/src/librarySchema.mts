@@ -157,6 +157,24 @@ export function readSchema(): Record<Group, Map<string, Field[]>> {
       if (field.name === "ground") Object.assign(field, { type: "PaintGround", default: "Omitted" });
       if (field.name === "h" || field.name === "step") field.default = "Required without ground";
     }
+    // A board has one declaration for each mount: one Library entry lists the fields of both.
+    if (kind === "board") {
+      for (const field of itemFields) {
+        if (field.name === "cols") field.default = "56, 20 or 64 by design";
+        if (field.name === "rows") field.default = "14, 4 or 32 by design";
+      }
+      const first = graphics.get(kind);
+      if (first) {
+        for (const field of first.splice(0, first.length - gfxConfig.length)) {
+          if (!itemFields.some(f => f.name === field.name)) itemFields.push(field);
+        }
+        for (const field of itemFields) {
+          if (field.name === "mount") field.type = '"wall" | "hang"';
+          if (field.name === "normal") field.default = 'Required with mount "wall"';
+          if (field.name === "hangTo" || field.name === "faceToward") field.default = 'Required with mount "hang"';
+        }
+      }
+    }
     graphics.set(kind, [...itemFields, ...gfxConfig]);
   }
   const portals = new Map([["portal", [

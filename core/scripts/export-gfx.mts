@@ -12,6 +12,7 @@ import { GFX } from "../src/gfxItems.ts";
 import "../src/kinds/designs.ts";
 import { designOf } from "../src/gfxDesign.ts";
 import { treatmentsFor } from "../src/themes.ts";
+import { boardFront, boardGrid, boardSettle, boardSpan } from "../src/kinds/boardPlan.ts";
 import { neonChaseCycle, neonFront, neonSpan, type NeonDesign } from "../src/kinds/neonPlan.ts";
 import { faceOf, lightSpots, paintGroundAt, paintLayout, settled, world, type V3 } from "../src/gfxPlan.ts";
 import { budgetLights, lightsLine } from "../src/lightBudget.ts";
@@ -115,6 +116,12 @@ for (const it of resolved.items) {
     const span = neonSpan(it);
     console.log(`  ${designOf(it).id}, ${it.text === undefined ? it.shape : `"${it.text}"`}, tubes ${span.w.toFixed(2)} x ${span.h.toFixed(2)} m with backing, `
       + `front ${neonFront(designOf(it).id as NeonDesign).face.toFixed(3)} m off the wall${neonChaseCycle(it) ? `, chase ${neonChaseCycle(it)} s` : ""}`);
+  }
+  if (it.kind === "board") {
+    const { design, cols, rows } = boardGrid(it), span = boardSpan(it);
+    console.log(`  ${design}, ${cols} x ${rows}, ${span.w.toFixed(2)} x ${span.h.toFixed(2)} m, `
+      + (it.mount === "wall" ? `on the wall, front ${boardFront(design).face.toFixed(3)} m off it` : `hung ${(it.hangTo - it.at.y).toFixed(2)} m from rods`)
+      + `, flips for ${boardSettle(it).toFixed(1)} s from t0`);
   }
   if (face.capM > 0 && px.length) {
     const lo = Math.min(...px);
