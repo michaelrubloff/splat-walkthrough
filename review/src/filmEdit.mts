@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { linkSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, linkSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type * as TS from "typescript";
@@ -96,6 +96,34 @@ export function fileVersion(projectDir: string, rel: string): string {
 }
 
 const sleepBuffer = new Int32Array(new SharedArrayBuffer(4));
+const BUSY = ["EPERM", "EACCES", "EBUSY"];
+
+/**
+ * Runs `step` until it succeeds, for up to half a second while Windows holds the file (an indexer, a virus scanner or an
+ * editor locks it for a moment: EPERM, EACCES, EBUSY). Any other error is thrown at once.
+ */
+export function retryWhileBusy<T>(step: () => T, ms = 500): T {
+  const deadline = Date.now() + ms;
+  while (true) {
+    try {
+      return step();
+    } catch (err) {
+      if (!BUSY.includes(errorCode(err) ?? "") || Date.now() >= deadline) throw err;
+      Atomics.wait(sleepBuffer, 0, 0, 10);
+    }
+  }
+}
+
+// Creates `path` from `temp` only if the path is still absent. A file system without hard links (exFAT, FAT32 on an
+// external drive) refuses the link: copy instead, also create-only.
+function createOnly(temp: string, path: string): void {
+  try {
+    linkSync(temp, path);
+  } catch (err) {
+    if (errorCode(err) === "EEXIST" || errorCode(err) === "ENOENT") throw err;
+    copyFileSync(temp, path, constants.COPYFILE_EXCL);
+  }
+}
 
 export function editProjectFile(projectDir: string, rel: string, edit: (src: string | null) => string | null, baseVersion?: string): string {
   const path = projectPath(projectDir, rel);
@@ -121,12 +149,11 @@ export function editProjectFile(projectDir: string, rel: string, edit: (src: str
       temp = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
       writeFileSync(temp, bytes, { flag: "wx" });
     }
-    const deadline = Date.now() + 500;
-    while (true) {
+    return retryWhileBusy(() => {
       verify();
       try {
         if (!temp) unlinkSync(path);
-        else if (!before) linkSync(temp, path); // Create only if the path is still absent.
+        else if (!before) createOnly(temp, path);
         else {
           renameSync(temp, path);
           temp = undefined;
@@ -134,10 +161,9 @@ export function editProjectFile(projectDir: string, rel: string, edit: (src: str
         return version(bytes);
       } catch (err) {
         if (errorCode(err) === "EEXIST" || errorCode(err) === "ENOENT") conflict(rel);
-        if (!["EPERM", "EACCES", "EBUSY"].includes(errorCode(err) ?? "") || Date.now() >= deadline) throw err;
-        Atomics.wait(sleepBuffer, 0, 0, 10);
+        throw err;
       }
-    }
+    });
   } finally {
     if (temp) {
       try { unlinkSync(temp); } catch { /* Preserve the write error. */ }
