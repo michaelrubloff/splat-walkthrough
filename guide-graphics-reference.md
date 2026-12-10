@@ -105,8 +105,9 @@ and `corporate` or `pristine` gives `pristine`. An item's `treat` list overrides
 
 Paint, arrows and alternate route designs use the fitting layer automatically. Set `GFX.fit` to `true` in
 `src/gfxItems.ts` to fit original designs too. Fitted pieces pick up local light and reflections, pass behind
-nearer splats and blur when they are out of focus. Nightfall and snow affect their light. The `lightTube` arrow
-and `lightStrip` paint are the two designs that light nearby splats. A film draws at most 8 such lights: more merge,
+nearer splats and blur when they are out of focus. Nightfall and snow affect their light. Self-lit designs (the
+`lightTube` arrow, `lightStrip` paint and the lit signage: neon, marquees, screens, lightboxes and the rest) light nearby
+splats. A film draws at most 8 such lights: more merge,
 closest first, and `export-gfx.mts` and the render log name the merged pieces. Once any piece is fitted, every piece in the film
 goes through the fitting layer. Original pieces that used a stippled ground shadow lose it in that pass.
 Fitting needs Radix on WebGPU in Remotion or HyperFrames. PlayCanvas and earlier
@@ -182,8 +183,9 @@ and measures again until the distance stops growing. It says `lettering sized to
 finished and whole is sized from the note's camera. A `sign`, `label`, `pylon` and `board` grow to capitals of 0.35 m at
 most (a board by `scale`, and hung, no lower than the floor), a `blade` to 1.4 x 1.0 m, a `marquee` from 0.6 m to 2 m;
 past that the piece keeps its largest lettering and warns with what to do. 24 px is the sizing target; the rule the guide
-holds a piece to is 18 px while its words are read. Set a size yourself with `--set <piece>.<field>=<value>`. A board's columns and a
-marquee's wall width are fixed: words that do not fit fail when the film is resolved, naming the piece and the limit.
+holds a piece to is 18 px while its words are read. Set a size yourself with `--set <piece>.<field>=<value>`. A board's columns are
+fixed: words that do not fit fail when the film is resolved, naming the piece and the limit. A marquee wider than its
+wall warns in `gfx-add.mts` and stays as built.
 Letters on `neon` come from the public-domain Hershey stroke font (see `NOTICE`).
 
 **Light budget.** A film draws at most 8 piece lights. With more, the two closest merge until 8 remain: into one line

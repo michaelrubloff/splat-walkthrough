@@ -11,15 +11,17 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 ## Unreleased
 
 - `grime`, `rust` and `neglected` are soft weathering at edges, bottoms and drips (at most 30 % darker, oxide brown), not decals; `deadBulbs` now leaves at least one dead in any bank of three or more, so banks of 3 and 4 look different from before.
-- New `sign` graphic (`classic`, `lightbox`, `enamel`) hung from a ceiling or beam; pin the note under it.
-- New `label` graphic (`classic`, `callout`, `placard`) beside an object; pin the note on the object.
-- New `ticker` graphic (`classic`, `fullColor`, `newsCrawl`): a scrolling LED band between two notes.
+- `sign` gains the `lightbox` and `enamel` designs and comes from a note: hung from a ceiling or beam; pin the note under it.
+- `label` gains the `callout` and `placard` designs and comes from a note: beside an object; pin the note on the object.
+- `ticker` gains the `fullColor` and `newsCrawl` designs and comes from two notes: a scrolling LED band between them.
 - New `neon` graphic (`glassTube`, `ledFlex`, `bareTube`): words or a shape in wall tubes.
 - New `board` graphic (`flipDot`, `splitFlap`, `discWall`): flips to its words; on the wall if pinned on one, else hung.
 - New `blade` graphic (`enamelShop`, `lightbox`, `wroughtIron`, `edgeLit`): a sign on a bracket out from a wall.
 - New `pylon` graphic (`transitEnamel`, `parkTimber`, `glassSteel`, `digital`): a totem rising from the ground.
 - New `marquee` graphic (`theater`, `carnival`, `cagedIndustrial`): bulb letters on a wall that come on, then chase.
-- Signage draws with Radix on WebGPU in Remotion or HyperFrames only.
+- New `screen` graphic (`ledWall`, `bezel`, `crtStack`): the user's clip or picture, frame-exact, on a wall or hung; it lights the scan.
+- The new signage kinds and designs draw with Radix on WebGPU in Remotion or HyperFrames only; the classic `sign`,
+  `label` and `ticker` still draw in every engine.
 - A sign, a board or a screen hangs from what is overhead up to 6 m above the floor at its note (a note clicked on the floor under a ceiling or a deck); `tools/vclear.py --profile` prints the whole height profile the helper reads.
 - `gfx-add.mts` sizes lettering (sign, label, blade, board, pylon, marquee) to read from the farthest point it is seen finished and whole on the walk, and warns when a kind's largest size is still too small. A board grows by `scale`; a split-flap board has a row for each line.
 - A board pinned where the walk never comes within 6 m (across a platform or a plaza) flips at its t0 and says so; its

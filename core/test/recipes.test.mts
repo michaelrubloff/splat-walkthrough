@@ -122,6 +122,18 @@ test("paint larger than its strip warns with the words' length and the strip's, 
   assert.deepEqual(RECIPES.paint.warn!(RECIPES.paint.build(small).item, small), []);
 });
 
+test("--fields route and arrow give their defaults, and say gfx-add measures a route's ground", timeout, () => {
+  // src/gfxPlan.ts routeDefaults; the arrow recipe's 1.3 m
+  const route = RECIPES.route.fields;
+  for (const [field, value] of [["s0", "0"], ["width", "1.2"], ["arrowLen", "3.3"], ["arrowW", "3.4"], ["draw", "2.1"], ["flow", "1.6"], ["dot", "0.9"]]) {
+    assert.match(route[field], new RegExp(`Defaults to ${value.replace(".", "\\.")}\\b`), field);
+  }
+  assert.match(route.lane, /Defaults to the width; a note's paintedLane gets 0\.5\b/);
+  assert.match(route.ground, /gfx-add measures it/);
+  assert.doesNotMatch(route.ground, /--name crossing/);
+  assert.match(RECIPES.arrow.fields.at, /1\.3 m over the measured ground/);
+});
+
 test("route recipe carries the ground import", timeout, () => {
   const built = RECIPES.route.build({ ...strip, design: "paintedLane" });
   assert.deepEqual(built.item.from, line.from);
