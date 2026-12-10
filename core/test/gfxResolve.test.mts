@@ -398,6 +398,19 @@ test("a board's wake resolves like any piece's, and a message too long stops the
     { message: 'board "gate": line 1 has 6 characters, the board fits 5' });
 });
 
+test("a board pinned 9 m from the walk, which never comes within 6 m, resolves: the recipe writes no wake", timeout, async () => {
+  const { RECIPES } = await import("../src/kinds/recipes.ts");
+  const cam = walkAlongX(15, 30); // along u at v = 0, from u 0 to 15: 9 m from a wall at v = 9 at the nearest
+  const wall = { at: { u: 5, v: 9, y: 1.6 }, normal: { u: 0, v: -1 }, along: { u: -1, v: 0 }, ground: 0, width: 4, top: 3, rms: 0.01 };
+  const input = { name: "note4-board", t0: 2, anchor: { u: 5, v: 9 }, at: wall.at, wall, mount: "wall" as const, ground: 0, text: ["Gate 7"] };
+  const far = RECIPES.board.build({ ...input, nearest: 9 }).item as unknown as GfxItem;
+  const resolved = resolveGfx(baseCfg([far]), cam).items[0];
+  assert.equal(resolved.t0, 2, "it flips at t0");
+  assert.equal("wake" in resolved, false);
+  // Before, every board had the 6 m wake, and the film stopped on it.
+  assert.throws(() => resolveGfx(baseCfg([RECIPES.board.build(input).item as unknown as GfxItem]), cam), /never within 6 m/);
+});
+
 test("a pylon registers its rise moment at t0, so a companion dissolve at \"rise\" works and a ripple at \"land\" does not", timeout, () => {
   const pylon: PylonItem = { kind: "pylon", name: "totem", t0: 2.5, at: { u: 6, v: 1 }, ground: 0.2, faceToward: { u: 0, v: 0 },
     lines: ["Exit"], fx: [{ kind: "dissolve", at: "rise" }] };

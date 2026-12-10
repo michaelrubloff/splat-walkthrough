@@ -22,6 +22,8 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 - Signage draws with Radix on WebGPU in Remotion or HyperFrames only.
 - A sign, a board or a screen hangs from what is overhead up to 6 m above the floor at its note (a note clicked on the floor under a ceiling or a deck); `tools/vclear.py --profile` prints the whole height profile the helper reads.
 - `gfx-add.mts` sizes lettering (sign, label, blade, board, pylon, marquee) to read from the farthest point it is seen finished and whole on the walk, and warns when a kind's largest size is still too small. A board grows by `scale`; a split-flap board has a row for each line.
+- A board pinned where the walk never comes within 6 m (across a platform or a plaza) flips at its t0 and says so; its
+  6 m wake would never happen and stopped the film.
 - A ticker pinned on two faces of a corner stands out from them so its housing clears each face by 0.08 m, and says so.
 - Wall pieces use `tools/wallat.py` to measure the wall at the note's point. Pin the note on the wall itself; a piece wider than the flat wall warns and stays where it was pinned. Wall pieces stand at least 0.08 m off the wall.
 - `tools/wallat.py` puts `at` on the wall's own splats: a pipe, a lamp or a sign in front of the wall no longer pulls a

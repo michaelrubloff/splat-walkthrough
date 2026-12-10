@@ -644,6 +644,29 @@ test("a board says how wide and how high it stands, for the wall check, and no d
   assert.match(wallWarnings({ ...wall, top: 2 }, 1, RECIPES.board.wallSpan!(wide).top).join(), /taller than the wall here/);
 });
 
+test("a board the walk never surely comes within 6 m of flips at t0 and says so; one it comes near flips as it comes", timeout, () => {
+  // nearest: how near the walk comes to the note's pin from t0 on (gfx-add measures it on the walk).
+  const input = { ...note, name: "note4-board", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Gate 7"], mount: "wall" as const };
+  const far = { ...input, nearest: 9 };
+  const { item } = RECIPES.board.build(far);
+  assert.equal(item.wake, undefined, "no wake that never happens");
+  assert.equal(item.t0, note.t0);
+  assert.ok(RECIPES.board.warn!(item, far).some(line =>
+    /after t0 the walk comes no nearer than 9\.00 m to the pin, so a 6 m wake might never happen: it flips at t0 \(3\.5 s\)/.test(line)));
+  for (const nearest of [4, 5.98, undefined]) { // undefined: the review Library, or an input made by hand
+    const near = { ...input, ...(nearest === undefined ? {} : { nearest }) };
+    const built = RECIPES.board.build(near).item;
+    assert.deepEqual(built.wake, { within: 6 }, `nearest ${nearest}`);
+    assert.ok(!RECIPES.board.warn!(built, near).some(line => /flips at t0/.test(line)), `nearest ${nearest}`);
+  }
+  // The board stands 0.01 m off the pin (wall.at is the pin here): at 5.995 m from the pin the walk may pass 6.005 m
+  // from the board, where resolveGfx measures the wake, so it is not written.
+  assert.equal(RECIPES.board.build({ ...input, nearest: 5.995 }).item.wake, undefined);
+  const hung = { ...note, name: "note4-board", underside: 3.4, faceToward, text: ["Gate 7"], mount: "hang" as const, ground: 0.05, nearest: 12 };
+  assert.equal(RECIPES.board.build(hung).item.wake, undefined);
+  assert.deepEqual(RECIPES.board.build({ ...far, set: { wake: { inView: true } } }).item.wake, { inView: true }, "--set still sets one");
+});
+
 // A pylon stands on the ground at the note's point, facing where the walker stood.
 const totem = { ...note, name: "note6-pylon", faceToward: { u: 2, v: 6 }, text: ["Exit", "Hall 4"], glyphs: ["left", "up"] };
 

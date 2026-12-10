@@ -40,6 +40,9 @@ export type RecipeInput = {
   // The room frame's handedness (src/gfxPlan.ts roomHand), which turns paint across its strip. Without it the paint
   // recipe reads it from the project's room (a project has src/scene.json; the starter does not).
   hand?: 1 | -1;
+  // How near the walk comes to the pin (`anchor`) from t0 on, horizontally (m). A board writes its 6 m wake only when
+  // that surely happens; without it (the review Library, a hand-made input) it always does.
+  nearest?: number;
   end?: P3; // a recipe that spans two notes (usesEnd): the second note's clicked point, `at` being the first's
   target?: UV;
   groundImport?: string;
@@ -135,6 +138,17 @@ function handOf(input: RecipeInput): 1 | -1 {
   const hand = input.hand ?? (createRequire(import.meta.url)("../gfxPlan.ts") as typeof import("../gfxPlan.ts")).roomHand();
   if (hand !== 1 && hand !== -1) throw new Error(`${input.name} needs the room's handedness as 1 or -1, not ${JSON.stringify(hand)}`);
   return hand;
+}
+
+/** A board flips as the camera comes within this of it (ruling R3). */
+const BOARD_WAKE = 6;
+/**
+ * Whether a board standing at `at` surely wakes: the walk's nearest approach to the pin plus the board's distance from
+ * the pin (resolveGfx measures from the board) is within BOARD_WAKE. A wake that never happens would stop the film, so a
+ * board pinned farther from the walk (across a platform or a plaza) flips at its t0 instead. Unmeasured, it wakes.
+ */
+function boardWakes(input: RecipeInput, at: UV) {
+  return input.nearest === undefined || input.nearest + Math.hypot(at.u - input.anchor.u, at.v - input.anchor.v) <= BOARD_WAKE + 1e-9;
 }
 
 /** A board as large as it can grow from `item` (its own size): to capitals of 0.35 m, and hung, no lower than the floor. */
@@ -664,9 +678,12 @@ const recipes = {
     warn(item, input) {
       const it = item as unknown as BoardItem, reach = boardReach(it, input), reading = readingOf(input, it.at);
       const larger = reading && reach.cap > 0 ? Math.min(BOARD_SCALE_RANGE[1], upCm(needed(reading) / reach.cap)) : undefined;
-      return listed(readWarning(boardCap(it), reading, reach.floor ? "hung here, it would reach the floor any larger"
+      const flipsAtT0 = input && it.wake === undefined && !boardWakes(input, it.at)
+        ? [`after t0 the walk comes no nearer than ${input.nearest!.toFixed(2)} m to the pin, so a ${BOARD_WAKE} m wake might never happen: it flips at t0 (${it.t0} s)`]
+        : [];
+      return [...flipsAtT0, ...listed(readWarning(boardCap(it), reading, reach.floor ? "hung here, it would reach the floor any larger"
         : `a board's capitals are ${SIGN_MAX_CAP} m at most`, reach.floor ? "pin it under something higher, or use --mount wall"
-        : larger ? `make it larger with --set ${it.name}.scale=${larger}` : undefined));
+        : larger ? `make it larger with --set ${it.name}.scale=${larger}` : undefined))];
     },
     wallSpan(item) {
       const span = boardSpan(item as unknown as BoardItem);
@@ -675,16 +692,15 @@ const recipes = {
     build(input) {
       if (!input.text?.some(line => line.trim())) throw new Error(`${input.name} needs text (--text "<line>", once for each line)`);
       const mount = input.set?.mount ?? input.mount ?? (input.wall ? "wall" : "hang"); // --set <name>.mount=... asks for the other
-      const common = { message: input.text, wake: { within: 6 } }; // it flips as the camera comes within 6 m (ruling R3)
+      // It flips as the camera comes within 6 m (ruling R3), when the walk surely does.
+      const common = (at: UV) => ({ message: input.text, ...(boardWakes(input, at) && { wake: { within: BOARD_WAKE } }) });
       let built: Built;
       if (mount === "wall") {
         const { wall } = input;
         if (!wall) throw new Error(`${input.name} needs the wall at its point: pin a note on the wall itself`);
         const { normal } = wall;
-        built = buildItem("board", input, {
-          at: { u: micrometers(wall.at.u + BOARD_STANDOFF * normal.u), v: micrometers(wall.at.v + BOARD_STANDOFF * normal.v), y: wall.at.y },
-          mount, normal, ...common,
-        });
+        const at = { u: micrometers(wall.at.u + BOARD_STANDOFF * normal.u), v: micrometers(wall.at.v + BOARD_STANDOFF * normal.v), y: wall.at.y };
+        built = buildItem("board", input, { at, mount, normal, ...common(at) });
       } else {
         const u = measuredNumber(input.anchor?.u, input.name, "anchor.u");
         const v = measuredNumber(input.anchor?.v, input.name, "anchor.v");
@@ -692,10 +708,8 @@ const recipes = {
           throw new Error(`nothing to hang from above ${u.toFixed(2)},${v.toFixed(2)}: choose a spot under a ceiling or beam, or use --mount wall`);
         }
         if (!input.faceToward) throw new Error(`${input.name} needs faceToward`);
-        built = buildItem("board", input, {
-          at: { ...input.anchor, y: micrometers(input.underside - BOARD_HANG_DROP) }, mount, hangTo: input.underside,
-          faceToward: input.faceToward, ...common,
-        });
+        const at = { ...input.anchor, y: micrometers(input.underside - BOARD_HANG_DROP) };
+        built = buildItem("board", input, { at, mount, hangTo: input.underside, faceToward: input.faceToward, ...common(at) });
         const { h } = boardSpan(built.item as unknown as BoardItem);
         const bottom = input.underside - BOARD_HANG_DROP - h;
         if (bottom < input.ground) {
