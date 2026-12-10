@@ -6,7 +6,7 @@ import { MARQUEE_CAP_DEFAULT, MARQUEE_CAP_MAX, MARQUEE_DESIGN_IDS, MARQUEE_STAND
 import { NEON_DESIGN_IDS, NEON_SHAPES, NEON_STANDOFF, neonSpan } from "./neonPlan.ts";
 import { paintSize } from "./paintPlan.ts";
 import { PYLON_ARROWS, PYLON_CAP_DEFAULT, PYLON_MAX_LINES, pylonProblems } from "./pylonPlan.ts";
-import { screenCheck, screenSpan, SCREEN_DESIGN_IDS, SCREEN_HANG_DROP, SCREEN_STANDOFF, SCREEN_W } from "./screenPlan.ts";
+import { screenCheck, screenDesign, screenSpan, SCREEN_DESIGN_IDS, SCREEN_HANG_DROP, SCREEN_LIMITS, SCREEN_STANDOFF, SCREEN_W } from "./screenPlan.ts";
 import { readingCap, readWarning, SIGN_CAP_SHARE, SIGN_MAX_CAP, signCapHeight, signSize, type Reading } from "./signSize.ts";
 import { tickerCorner, TICKER_CLEAR, tickerMessageProblem, tickerTopAbove } from "./tickerText.ts";
 export type { UV } from "../gfxPlan.ts";
@@ -30,6 +30,8 @@ export type RecipeInput = {
   aspect?: number; // a screen: its clip's height over its width (from the folder's manifest.json)
   ground: number;
   underside?: number;
+  // A hung sign: the clear width (m) of the space it hangs in, across the walk at its height. Unmeasured, nothing is said.
+  space?: number;
   faceToward?: UV;
   design?: string;
   post?: boolean; // a label stands on a post (the placard design always does)
@@ -153,8 +155,18 @@ function boardWakes(input: RecipeInput, at: UV) {
   return input.nearest === undefined || input.nearest + Math.hypot(at.u - input.anchor.u, at.v - input.anchor.v) <= BOARD_WAKE + 1e-9;
 }
 
-/** m: a hung board's bottom stays this far over the floor under it, where a walker passes beneath (review minor 10). */
+/** m: a hung board's, sign's or screen's bottom stays this far over the floor under it, where a walker passes beneath (review minor 10). */
 const BOARD_HEADROOM = 2.1;
+const lowLine = (bottom: number, fix: string) =>
+  `hung here its bottom is ${bottom.toFixed(2)} m over the floor, under the ${BOARD_HEADROOM} m a walker passes beneath: ${fix}`;
+/** m: a hung sign's top edge hangs this far under what it hangs from. */
+const SIGN_HANG_DROP = 0.45;
+const SIGN_DEFAULT_H = 0.6;
+/** A hung sign's tallest plate that keeps its bottom 2.1 m over the floor (to the mm); Infinity unmeasured. */
+function signRoom(input: RecipeInput | undefined) {
+  if (!input || !Number.isFinite(input.underside) || !Number.isFinite(input.ground)) return Infinity;
+  return Math.floor((input.underside! - SIGN_HANG_DROP - input.ground - BOARD_HEADROOM) * 1000 + 1e-6) / 1000;
+}
 const hungOver = (item: BoardItem, input: RecipeInput | undefined) =>
   item.mount === "hang" && input && Number.isFinite(input.underside) && Number.isFinite(input.ground)
     ? input.underside! - BOARD_HANG_DROP - input.ground : undefined; // from its top edge down to the floor
@@ -352,8 +364,18 @@ const recipes = {
     warn(item, input) {
       const reading = readingOf(input, item.at as UV);
       const h = reading && upCm(needed(reading) / SIGN_CAP_SHARE);
-      return listed(readWarning((item.h as number) * SIGN_CAP_SHARE, reading, `a sign's capitals are ${SIGN_MAX_CAP} m at most`,
-        `set a taller plate with --set ${item.name}.h=${h}`));
+      // hung lower than a walker passes beneath at its own size (or the user's): it stays, and says so
+      const plate = item.h as number, w = item.w as number, top = (item.at as P3).y;
+      const bottom = input && Number.isFinite(input.ground) ? top - plate - input.ground : undefined;
+      const low = bottom !== undefined && bottom < BOARD_HEADROOM - 1e-9 ? [lowLine(bottom, "pin it under something higher")] : [];
+      const room = signRoom(input), headroom = room * SIGN_CAP_SHARE < SIGN_MAX_CAP && plate >= room - 1e-9;
+      const space = input?.space;
+      const wide = space !== undefined && Number.isFinite(space) && w > space + 1e-9
+        ? [`the plate is ${w.toFixed(2)} m wide, wider than the ${space.toFixed(2)} m space it hangs in: fewer words, or pin it where the space is wider`]
+        : [];
+      return [...low, ...wide, ...listed(readWarning(plate * SIGN_CAP_SHARE, reading, headroom
+        ? `hung here, any larger it would hang lower than ${BOARD_HEADROOM} m over the floor` : `a sign's capitals are ${SIGN_MAX_CAP} m at most`,
+        headroom ? "pin it under something higher" : `set a taller plate with --set ${item.name}.h=${h}`))];
     },
     build(input) {
       const u = measuredNumber(input.anchor?.u, input.name, "anchor.u");
@@ -363,11 +385,13 @@ const recipes = {
       }
       const { text, faceToward } = lettering(input);
       const words = text.join(" ");
-      // Capitals tall enough to read (24 px at 1080p) from where it is read, when the camera is known.
+      // Capitals tall enough to read (24 px at 1080p) from where it is read, when the camera is known, and its bottom no
+      // lower than 2.1 m over the floor (the default plate stays, and warns, where even that hangs lower).
       const reading = readingOf(input, { u, v });
-      const size = reading ? signSize(words, signCapHeight(reading.distance, reading.hFov, reading.width)) : signSize(words);
+      const wanted = reading ? signCapHeight(reading.distance, reading.hFov, reading.width) : SIGN_DEFAULT_H * SIGN_CAP_SHARE;
+      const size = signSize(words, Math.min(wanted, Math.max(SIGN_DEFAULT_H, signRoom(input)) * SIGN_CAP_SHARE));
       return buildItem("sign", input, {
-        at: { ...input.anchor, y: micrometers(input.underside - 0.45) }, faceToward, ...size, text: words,
+        at: { ...input.anchor, y: micrometers(input.underside - SIGN_HANG_DROP) }, faceToward, ...size, text: words,
         hangTo: input.underside,
       });
     },
@@ -776,6 +800,16 @@ const recipes = {
       const span = screenSpan(item as unknown as ScreenItem);
       return { w: span.w, top: (item.at as P3).y + span.h / 2 };
     },
+    warn(item, input) {
+      const it = item as unknown as ScreenItem;
+      if (it.mount !== "hang" || !input || !Number.isFinite(input.ground)) return [];
+      const bottom = it.at.y - screenSpan(it, input.aspect).h - input.ground;
+      const narrowed = typeof input.set?.w !== "number" && it.w < SCREEN_W - 1e-9
+        ? [`narrowed to ${it.w} m wide so its bottom stays ${BOARD_HEADROOM} m over the floor, where a walker passes beneath: `
+          + "pin it under something higher for a wider one, or use --mount wall"] : [];
+      const low = bottom < BOARD_HEADROOM - 1e-9 ? [lowLine(bottom, "pin it under something higher, or use --mount wall")] : [];
+      return [...narrowed, ...low];
+    },
     build(input) {
       const src = input.set?.src ?? input.src;
       if (typeof src !== "string" || !src) throw new Error(`${input.name} needs --src <clip or image>: the user's own footage or picture`);
@@ -808,6 +842,24 @@ const recipes = {
           faceToward: input.faceToward, ...size,
         });
         screenCheck(built.item as unknown as ScreenItem);
+        // Its bottom no lower than 2.1 m over the floor: narrowed by the cm until it fits (the user's own w stays). Where
+        // not even the narrowest fits, it keeps its width and warns.
+        if (typeof input.set?.w !== "number") {
+          const room = input.underside - SCREEN_HANG_DROP - input.ground - BOARD_HEADROOM + 1e-9;
+          const shape = typeof built.item.h === "number" ? built.item.h / (built.item.w as number) : undefined; // the picture's h over w
+          const at = (cm: number) => ({ ...built.item, w: cm / 100,
+            ...(shape !== undefined && { h: micrometers(cm / 100 * shape) }) }) as unknown as ScreenItem;
+          if (screenSpan(built.item as unknown as ScreenItem, input.aspect).h > room) {
+            const least = Math.ceil(SCREEN_LIMITS[screenDesign(built.item as unknown as ScreenItem)].w[0] * 100);
+            for (let cm = Math.round((built.item.w as number) * 100) - 1; cm >= least; cm--) {
+              const trial = at(cm);
+              if (screenSpan(trial, input.aspect).h > room) continue;
+              try { screenCheck(trial); } catch { continue; } // a picture too short for the design
+              Object.assign(built.item, { w: trial.w, ...(trial.h !== undefined && { h: trial.h }) });
+              break;
+            }
+          }
+        }
         const bottom = input.underside - SCREEN_HANG_DROP - screenSpan(built.item as unknown as ScreenItem, input.aspect).h;
         if (bottom < input.ground) {
           throw new Error(`${input.name} would hang down to ${bottom.toFixed(2)} m, below the floor (${input.ground.toFixed(2)} m): `

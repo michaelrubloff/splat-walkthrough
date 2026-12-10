@@ -10,6 +10,7 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- A hung `sign` or `screen` keeps its bottom at least 2.1 m over the floor, like a hung board: a sign grows to read no lower than that, a screen narrows to fit, and either warns where its own size still hangs lower. A sign wider than a measured `space` it hangs in warns, naming both widths.
 - gfx-add sizes a piece's lettering from the farthest moment it is seen finished, whole, from its front and with nothing in the scan in front of it (gfxcover tests the piece before it is written, `--projection`); the done and self-lit stills show it at the first such moment. A piece hidden whenever it is finished keeps the note's camera, as before.
 - `grime`, `rust` and `neglected` are soft weathering at edges, bottoms and drips (at most 30 % darker, oxide brown), not decals; `deadBulbs` now leaves at least one dead in any bank of three or more, so banks of 3 and 4 look different from before.
 - Wear is decided per mesh: a plate keeps grime and rust beside a round part (a rod, a bolt, a bulb) that shares its

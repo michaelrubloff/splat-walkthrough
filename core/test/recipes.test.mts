@@ -11,6 +11,7 @@ import { marqueeCapPx, marqueeSpan } from "../src/kinds/marqueePlan.ts";
 import { bladeDefaults, bladeLettering, BLADE_H, BLADE_OUT, BLADE_PLATE_W, BLADE_W } from "../src/kinds/bladePlan.ts";
 import { PYLON_CAP_DEFAULT, pylonProblems } from "../src/kinds/pylonPlan.ts";
 import { boardCap, boardGrid, boardSpan } from "../src/kinds/boardPlan.ts";
+import { screenSpan } from "../src/kinds/screenPlan.ts";
 import type { PylonItem } from "../src/gfxPlan.ts";
 import { wallWarnings } from "../src/gfxAdd.ts";
 
@@ -996,4 +997,63 @@ test("a ticker pinned on the two walls of an inside corner stays at its pins and
   // two faces turned away from each other (the two sides of a thin wall) cannot carry one band
   assert.throws(() => RECIPES.ticker.build({ ...input, endWall: fit(inside.end, { u: -1, v: 0 }) }),
     /note5-ticker: the two notes are on faces 180 degrees apart: pin both on the same side/);
+});
+
+// ------------------------------------------------------------------------------------- hung signs and screens keep 2.1 m
+test("a hung sign grows no lower than 2.1 m over the floor, says so, and warns when it is wider than the space it hangs in", timeout, () => {
+  // round 4: a sign sized to read from far off hung with its underside at about eye height
+  const hung = { ...note, name: "note3-sign", underside: 3.4, ground: 0, faceToward, text: ["Exit"] };
+  const far = { ...hung, viewer: readFrom(40) };
+  const item = RECIPES.sign.build(far).item;
+  const bottom = 3.4 - 0.45 - (item.h as number);
+  assert.ok(bottom >= 2.1 - 1e-9 && bottom < 2.1 + 0.01, `${bottom}`);
+  assert.match(RECIPES.sign.warn!(item, far).join("\n"),
+    /hung here, any larger it would hang lower than 2\.1 m over the floor: pin the note nearer the walk, or pin it under something higher/);
+  // under a 2.9 m underside even the default 0.6 m plate hangs lower: it keeps that plate and says where its bottom is
+  const low = { ...hung, underside: 2.9 };
+  const under = RECIPES.sign.build(low).item;
+  assert.equal(under.h, 0.6);
+  assert.ok(RECIPES.sign.warn!(under, low).includes("hung here its bottom is 1.85 m over the floor, under the 2.1 m a walker passes "
+    + "beneath: pin it under something higher"), RECIPES.sign.warn!(under, low).join("\n"));
+  // with room, neither line
+  const near = { ...hung, viewer: readFrom(6) };
+  assert.deepEqual(RECIPES.sign.warn!(RECIPES.sign.build(near).item, near).filter(line => /2\.1 m/.test(line)), []);
+  // wider than the space it hangs in (measured across the walk at its height): it stays, and says both widths
+  const words = { ...hung, text: ["Departures and arrivals"] };
+  const wide = RECIPES.sign.build(words).item;
+  assert.ok((wide.w as number) > 3);
+  assert.ok(RECIPES.sign.warn!(wide, { ...words, space: 3 }).includes(`the plate is ${(wide.w as number).toFixed(2)} m wide, wider than `
+    + "the 3.00 m space it hangs in: fewer words, or pin it where the space is wider"), RECIPES.sign.warn!(wide, { ...words, space: 3 }).join("\n"));
+  assert.deepEqual(RECIPES.sign.warn!(wide, { ...words, space: 9 }).filter(line => /space it hangs in/.test(line)), []);
+  assert.deepEqual(RECIPES.sign.warn!(wide, words).filter(line => /space it hangs in/.test(line)), [], "unmeasured: no line");
+});
+
+test("a hung screen narrows until its bottom is 2.1 m over the floor, and says so; one that cannot fit keeps its size and says where", timeout, () => {
+  // round 4: a 1.6 m LED wall hung from 2.45 m with its bottom at about 1.1 m across the turnstiles
+  const hung = { ...note, name: "note6-screen", underside: 3.4, ground: 0.05, faceToward, mount: "hang" as const, src: "note6-screen", aspect: 9 / 16 };
+  for (const design of ["ledWall", "bezel", "crtStack"]) {
+    const input = { ...hung, design };
+    const item = RECIPES.screen.build(input).item;
+    const bottom = 3.4 - 0.45 - screenSpan(item as never, 9 / 16).h;
+    assert.ok(bottom >= 0.05 + 2.1 - 1e-9, `${design} ${bottom}`);
+    assert.ok((item.w as number) < 1.6, `${design} ${item.w}`);
+    assert.ok(RECIPES.screen.warn!(item, input).some(line => line.startsWith(`narrowed to ${item.w} m wide so its bottom stays 2.1 m over the floor`)),
+      RECIPES.screen.warn!(item, input).join("\n"));
+  }
+  // with room it stays 1.6 m wide and says nothing about it
+  const tall = { ...hung, underside: 4.5 };
+  const roomy = RECIPES.screen.build(tall).item;
+  assert.equal(roomy.w, 1.6);
+  assert.deepEqual(RECIPES.screen.warn!(roomy, tall).filter(line => /2\.1 m/.test(line)), []);
+  // under 2.45 m nothing fits: it keeps 1.6 m and says where its bottom is
+  const low = { ...hung, underside: 2.45, ground: 0.02 };
+  const under = RECIPES.screen.build(low).item;
+  assert.equal(under.w, 1.6);
+  const lowest = 2.45 - 0.45 - screenSpan(under as never, 9 / 16).h - 0.02;
+  assert.ok(RECIPES.screen.warn!(under, low).includes(`hung here its bottom is ${lowest.toFixed(2)} m over the floor, under the 2.1 m a walker `
+    + "passes beneath: pin it under something higher, or use --mount wall"), RECIPES.screen.warn!(under, low).join("\n"));
+  // the user's own w stays, and warns the same way
+  const set = { ...hung, set: { w: 1.6 } };
+  assert.equal(RECIPES.screen.build(set).item.w, 1.6);
+  assert.ok(RECIPES.screen.warn!(RECIPES.screen.build(set).item, set).some(line => /under the 2\.1 m a walker passes beneath/.test(line)));
 });

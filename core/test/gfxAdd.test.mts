@@ -1406,12 +1406,14 @@ test("CLI makes a screen from the user's clip: --src extracts it at the film's r
   assert.match(run({}, "--note", "2", "--kind", "screen", "--dry-run").stderr, /note2-screen needs --src <clip or image>: the user's own footage or picture/);
   assert.match(run({}, "--note", "2", "--kind", "neon", "--text", "Open", "--src", "clip.mp4", "--dry-run").stderr, /--src only applies to a screen/);
   assert.match(run({}, "--note", "2", "--kind", "screen", "--src", "nothing.mp4", "--dry-run").stderr, /--src nothing\.mp4: no such file/);
-  // hung when wallat refuses and a ceiling is near; a square clip makes a square picture
+  // hung when wallat refuses and a ceiling is near; a square clip makes a square picture, narrowed so its bottom stays
+  // 2.1 m over the floor
   const hung = run({ NOWALL: "1", UNDERSIDE: "3.40", SQUARE: "1" }, "--note", "2", "--kind", "screen", "--design", "bezel", "--src", "clip.mp4", "--dry-run");
   assert.equal(hung.status, 0, hung.stderr);
   assert.match(hung.stdout, /mount: "hang"/);
   assert.match(hung.stdout, /hangTo: 3\.4/);
-  assert.match(hung.stdout, /w: 1\.6,\n {2}h: 1\.6,/);
+  assert.match(hung.stdout, /w: 0\.76,\n {2}h: 0\.76,/);
+  assert.match(hung.stderr + hung.stdout, /note2-screen {2}narrowed to 0\.76 m wide so its bottom stays 2\.1 m over the floor/);
   // the real run extracts the clip at the film's frame rate into the piece's folder, then writes the entry
   const real = run({}, "--note", "2", "--kind", "screen", "--src", "clip.mp4", "--no-stills");
   assert.equal(real.status, 0, real.stderr + real.stdout);
