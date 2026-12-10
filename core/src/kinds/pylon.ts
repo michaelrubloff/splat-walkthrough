@@ -328,7 +328,8 @@ function makeGlass(k: Common): Part {
 }
 
 // -------------------------------------------------------------------------------------------------- digital
-export const SCREEN_BLUE: RGB = [0.37, 0.63, 0.86];
+const SCREEN_FIELD: RGB = [0.08, 0.19, 0.32]; // stored pixel values before the lamp and the camera shoulder
+const SCREEN_SPILL: RGB = [0.37, 0.63, 0.86]; // blue field and bright type together
 const SCREEN_WHITE: RGB = [0.96, 0.97, 0.98];
 const PIXEL_WHITE_GLOW = 6; // peak lettering relative to the scan white, in linear light
 const BANDS = 24; // the screen's driver bands, 12 % of which die
@@ -365,7 +366,8 @@ function makeDigital(k: Common): Part {
   const dead = deadBands.filter(Boolean).length;
   const print = texture(face.tex);
   const tint = lampColor(it, [0.96, 0.98, 1]);
-  const spillTint = it.color === undefined ? SCREEN_BLUE : tint;
+  const spillTint = it.color === undefined ? SCREEN_SPILL : tint;
+  const field = css(it.color === undefined ? SCREEN_FIELD : 0.25); // the lamp colors a neutral field for a chosen hue
   const peak = x.backlight?.(PIXEL_WHITE_GLOW) ?? UNCALIBRATED_BACKLIGHT;
   const glow = uniform(0); // power-on envelope; flicker is applied once by the material treatment
   // The narrow gaps between 3 mm pixels resolve up close. At a distance use their average coverage.
@@ -396,7 +398,8 @@ function makeDigital(k: Common): Part {
   const flicker = treatments.includes("flicker");
   const phase = flickerPhase(x.seed);
   const flickerAt = (t: number) => flicker ? flickerGain(t, phase) : 1;
-  const { radius, power } = digitalLight(w, sh, live * (it.color === undefined ? 1 : lampLuminance(tint)));
+  const relativePower = Math.min(1, lampLuminance(spillTint) / lampLuminance(SCREEN_SPILL));
+  const { radius, power } = digitalLight(w, sh, live * relativePower);
   const { right } = pylonFrame(it);
   const light: PieceLight = { name: it.name, at: pylonLightAt(it), span: [right[0] * w / 2, 0, right[2] * w / 2], color: spillTint, radius,
     power: t => t < it.t0 || t >= (it.until ?? Infinity) ? 0 : power * ramp(t - it.t0, 1.2, 1.8) *
@@ -409,9 +412,9 @@ function makeDigital(k: Common): Part {
       panel.rotation.y = st.turn[0];
       c.setTransform(1, 0, 0, 1, 0, 0);
       glow.value = ramp(s, 1.2, 1.8);
-      c.fillStyle = css(it.color === undefined ? SCREEN_BLUE : 0.52);
+      c.fillStyle = field;
       c.fillRect(0, 0, W, H);
-      c.fillStyle = css(x.c.accent); // a rule across the top of the picture
+      c.fillStyle = css(SCREEN_WHITE); // a rule across the top of the picture
       c.fillRect(0, 0, W, Math.max(2, Math.round(0.02 * TPX)));
       c.font = font(x.head, size);
       c.textAlign = "left";
@@ -423,7 +426,7 @@ function makeDigital(k: Common): Part {
         if (row.arrow !== "none") {
           // three chevrons, each brightest in turn: the arrow runs toward where it points
           const levels = [0, 1, 2].map(n => 0.5 + 0.5 * Math.cos(2 * Math.PI * (st.phase - n / 3)));
-          chevrons(c, row.arrow, spot.arrowX, cy, spot.size, row.arrow === "left" ? [...levels].reverse() : levels, x.c.accent);
+          chevrons(c, row.arrow, spot.arrowX, cy, spot.size, row.arrow === "left" ? [...levels].reverse() : levels, SCREEN_WHITE);
         }
         c.fillStyle = css(scale(SCREEN_WHITE, 0.16)); // the rule under a row
         c.fillRect(Math.round(0.03 * TPX), Math.round(cy + layout.pitch * TPX / 2), W - Math.round(0.06 * TPX), 1);

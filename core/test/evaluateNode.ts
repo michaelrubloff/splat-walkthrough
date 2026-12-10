@@ -30,6 +30,7 @@ export function evaluate(e: Node, i: number, sample?: (node: Node, channel: numb
     case "abs": return Math.abs(a());
     case "fract": return a() - Math.floor(a());
     case "exp": return Math.exp(a());
+    case "tanh": return Math.tanh(a());
     case "sin": return Math.sin(a());
     case "smoothstep": {
       const t = Math.min(1, Math.max(0, (c() - a()) / (b() - a())));

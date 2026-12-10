@@ -46,6 +46,7 @@ const THREE = await import("three/webgpu");
 const { GpuSplats, SplatCollection, SplatRenderer, TSL } = await import("@sparkjsdev/radix");
 const { shaderBuilder, shaderHarness } = await import("./shaderBuilder.mts");
 const { FACE_GLOW, UNCALIBRATED_BACKLIGHT, backlight, fitSurfaces } = await import("../src/fitLight.ts");
+const { toLinear, shoulder } = await import("../src/camera-sim.tsl.ts");
 const { createFx } = await import("../src/fxlib.ts");
 await import("../src/phone.ts"); // Register the phone's projection.
 const { buildGfx, createBasicMaterial, createCutoutMaterial, createRouteMaterial, createTexMaterial, rawColor } =
@@ -3935,8 +3936,8 @@ test("PlayCanvas refuses every board design before writing, Radix takes them", {
 
 // ---------------------------------------------------------------------------------------------------- pylon designs
 const { pylonFrame, pylonLightAt } = await import("../src/gfxPlan.ts");
-const { PYLON_RISE, PYLON_SETTLE, pylonLayout } = await import("../src/kinds/pylonPlan.ts");
-const { makePylon, SCREEN_BLUE } = await import("../src/kinds/pylon.ts");
+const { PYLON_PULSE, PYLON_RISE, PYLON_SETTLE, pylonLayout } = await import("../src/kinds/pylonPlan.ts");
+const { makePylon } = await import("../src/kinds/pylon.ts");
 const { mainFacing } = await import("../src/gfx.ts");
 const pylonDesigns = ["transitEnamel", "parkTimber", "glassSteel", "digital"] as const;
 const basePylon: PylonItem = { kind: "pylon", name: "totem", t0: 1, at: { u: 2, v: 1 }, ground: 0.1, faceToward: { u: 2, v: 6 },
@@ -4389,20 +4390,21 @@ test("selflit off extinguishes only the named piece and preserves its geometry a
   });
 });
 
-const emittedLuma = (emission: TestNode, pixel: readonly number[], y = 0) =>
-  [0.2126, 0.7152, 0.0722].reduce((sum, weight, ch) =>
-    sum + weight * evaluate(emission, ch, (node, channel) => {
-      if (node.value instanceof THREE.Texture) return pixel[channel];
-      if (node === TSL.positionLocal) return channel === 1 ? y : 0;
-      if (node.method === "fwidth") return 1; // distant pixels cover one display sample
-      return undefined;
-    }), 0);
+const samplePixel = (pixel: readonly number[], y = 0) => (node: TestNode, channel: number) => {
+  if (node.value instanceof THREE.Texture) return pixel[channel];
+  if (node === TSL.positionLocal) return channel === 1 ? y : 0;
+  if (node.method === "fwidth") return 1; // distant pixels cover one display sample
+  return undefined;
+};
 
-test("the lamp alone makes a lit print or screen brighter than the frame under the same probe", { timeout: 30_000 }, async t => {
+const emittedLuma = (emission: TestNode, pixel: readonly number[], y = 0) =>
+  [0.2126, 0.7152, 0.0722].reduce((sum, weight, ch) => sum + weight * evaluate(emission, ch, samplePixel(pixel, y)), 0);
+
+test("the lamp alone makes a lightbox print brighter than the frame under the same probe", { timeout: 30_000 }, async t => {
   await withSignDoc(async () => {
     // A uniform gray environment. Every channel reflected by the metal frame is at most the probe value.
     const room = 0.52;
-    for (const item of [fittedSign("lightbox"), bladeItem("lightbox"), pylonItem("digital")]) {
+    for (const item of [fittedSign("lightbox"), bladeItem("lightbox")]) {
       const e = sceneEngine();
       const gfx = await buildGfx(e, signCfg([item]));
       t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
@@ -4411,12 +4413,83 @@ test("the lamp alone makes a lit print or screen brighter than the frame under t
       assert.equal(faces.length, item.kind === "blade" ? 2 : 1);
       for (const mesh of faces) {
         const surface = fitSurfaces.get(mesh.material as InstanceType<typeof THREE.Material>)!;
-        const face = item.kind === "pylon" ? SCREEN_BLUE : FACE_WHITE;
         const luminance = (pixel: readonly number[]) => emittedLuma(surface.emission as TestNode, pixel);
-        assert.ok(luminance(face) > room, item.kind);
+        assert.ok(luminance(FACE_WHITE) > room, item.kind);
         assert.ok(luminance([1, 1, 1]) > 10 * luminance([0.05, 0.05, 0.05]), "letter contrast");
       }
     }
+  });
+});
+
+test("digital pylon type and running chevrons clear 3:1 against their field after the camera shoulder", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    let field = "", type = "";
+    const strokes: string[] = [];
+    // Capture the colors the pylon actually paints onto its screen texture.
+    t.mock.method(document, "createElement", () => {
+      const canvas = signCanvasDoc().createElement();
+      const ctx = { ...canvas.getContext(), strokeStyle: "",
+        fillRect(_x: number, _y: number, w: number, h: number) {
+          if (w === canvas.width && h === canvas.height) field = this.fillStyle;
+        },
+        fillText() { type = this.fillStyle; }, stroke() { strokes.push(this.strokeStyle); },
+      };
+      return Object.assign(canvas, { getContext: () => ctx });
+    });
+    const white = { level: 0.85, at: [1, 0, 2], normal: [0, 1, 0] };
+    const { place, colors } = litCfg([], white);
+    for (const color of [undefined, "#ffa624"]) {
+      const { e } = litEngine(() => white.level);
+      Object.assign(e.renderer, { getMaxAnisotropy: () => 8 });
+      const item = pylonItem("digital", { color, t0: 4, lines: ["Uptown"], arrows: ["up"] });
+      const gfx = await buildGfx(e, signCfg([item], { place, colors: { ...colors, accent: "#8FA3B8" } }));
+      t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+      const screen = meshesOf(gfx).find(m => !Array.isArray(m.material) && m.material.userData.screenGlow)!;
+      const surface = fitSurfaces.get(screen.material as InstanceType<typeof THREE.Material>)!;
+      const rgb = (css: string) => {
+        assert.match(css, /^rgb\(\d+,\d+,\d+\)$/);
+        return css.match(/\d+/g)!.map(v => Number(v) / 255);
+      };
+      // Flat central pixel, neutral white balance. Allow 0.05 stored units for the glass's diffuse and reflection.
+      for (const gain of [1, 2]) {
+        const linear = toLinear(surface.emission.add(0.05)).mul(gain);
+        const exposed = TSL.vec3(shoulder(linear.r), shoulder(linear.g), shoulder(linear.b));
+        const sample = (pixel: number[]) => [0, 1, 2].map(ch => evaluate(exposed as TestNode, ch, samplePixel(pixel)));
+        const luma = (rgb: number[]) => 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+        let typeContrast = 0, lowestChevron = Infinity;
+        // Note 8's still, then the exact low point of each of the three phase-shifted chevrons.
+        const trough = item.t0 + PYLON_SETTLE + PYLON_PULSE / 2;
+        for (const time of [9.9, trough, trough + PYLON_PULSE / 3, trough + 2 * PYLON_PULSE / 3]) {
+          strokes.length = 0;
+          gfx.update(time);
+          assert.equal(strokes.length, 3);
+          const fieldPixel = rgb(field), typePixel = rgb(type);
+          const fraction = Math.max(...fieldPixel) / Math.max(...typePixel);
+          assert.ok(fraction >= 0.25 && fraction <= 0.35, `field peak is ${fraction} of type`);
+          const bg = sample(fieldPixel);
+          assert.ok(color ? bg[0] > bg[2] : bg[2] > bg[1] && bg[1] > bg[0] && bg[2] < 0.88, "field hue and headroom");
+          const fieldLuma = luma(bg);
+          typeContrast = luma(sample(typePixel)) / fieldLuma;
+          lowestChevron = Math.min(lowestChevron, ...strokes.map(ink => luma(sample(rgb(ink))) / fieldLuma));
+          assert.ok(Math.min(typeContrast, lowestChevron) >= 3, `${color ?? "default"} at ${gain}x: type ${typeContrast}, chevrons ${lowestChevron}`);
+        }
+        t.diagnostic(`${color ?? "default blue"} at ${gain}x exposure: type ${typeContrast.toFixed(2)}:1, dimmest sampled chevron ${lowestChevron.toFixed(2)}:1`);
+      }
+    }
+  });
+});
+
+test("choosing the default digital blue preserves spill power, while a darker blue dims it", { timeout: 10_000 }, async t => {
+  await withSignDoc(async () => {
+    const powers = [];
+    for (const color of [undefined, "#5fa1db", "#101b24"]) {
+      const { gfx, e } = await buildPylons([pylonItem("digital", { color })], t);
+      gfx.update(9.9);
+      powers.push(e.pieceLights!.slots[0].radiance.value.length());
+    }
+    const [standard, chosen, dark] = powers;
+    assert.ok(standard > 0 && Math.abs(chosen / standard - 1) < 0.01);
+    assert.ok(dark > 0 && dark < chosen / 2);
   });
 });
 

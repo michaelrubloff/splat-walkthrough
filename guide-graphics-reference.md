@@ -219,13 +219,13 @@ light their own floor little. It falls with the square of the distance (with the
 over 0.1 m, and ends smoothly at its reach, where it has fallen to 2 % of the place's light (0.6 to 6 m). A scan's
 splat normals are rough, so 70 % of a surface's light ignores its normal; nothing occludes it, so the far side of a
 thin wall takes up to 70 % of the light where it stands. A piece's contact and cast shadows dim the place's light, not
-the pieces' own: in a shadow the light shows more. Surfaces within 0.5 m of a lit part brighten by about 15 to 50 %, a
-meter or two off by a few percent (a long ticker's by about 20 %), and nothing past the reach. The render log's
+the pieces' own: in a shadow the light shows more. The gain near a piece depends on its emitting area, power, and the receiving surface's
+distance and orientation. It falls to zero at the light's reach. The render log's
 `gfx-light-spill` lines give each light's place, length and reach; render a still with `--debug-opts noSpill=true` to
 compare without it.
 
-**Lit faces** (`[face-glow]`). A lightbox's tubes illuminate its print at four times the local white in linear light,
-with a minimum output in dim places. The opal face also reflects light from the room. Dark vinyl blocks the tubes.
+**Lit faces** (`[face-glow]`). A lightbox's tubes target four times the local white in linear light. In dim places their
+minimum output can exceed that ratio. The opal face also reflects light from the room. Dark vinyl blocks the tubes.
 A digital pylon draws its picture with emissive pixels. Both lightboxes and the digital pylon accept a lamp `color`
 as `#rrggbb`. Their edge glow adds light outside the face. In the self-lit still pair the off tile keeps the piece
 at the same film time and turns off its emission, edge glow and spill. Other pieces keep their lighting.
