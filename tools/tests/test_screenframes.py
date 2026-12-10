@@ -22,6 +22,8 @@ def linear(rgb8):
     return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
 
 
+# The Windows CI runner has no ffmpeg (CI installs it on the Linux leg only), as for test_vidqa_ref.py.
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg and ffprobe")
 class ScreenFramesTests(unittest.TestCase):
     """tools/screenframes.py on its own test pattern: testsrc2 with a 16-bit bar strip that encodes the frame number."""
 
