@@ -166,7 +166,7 @@ class GfxStillsTests(unittest.TestCase):
         for f, color in enumerate(("red", "blue")):
             path = self.root / f"{f}.png"
             Image.new("RGB", (160, 90), color).save(path)
-            images[f, True] = path
+            images[f, (True, None)] = path
         sheet = self.root / "sheet.jpg"
         tiles = [tile("East platform", 0), tile("Exit", 1)]
         self.tool.write_sheet(tiles, images, sheet)
@@ -225,6 +225,36 @@ class GfxStillsTests(unittest.TestCase):
         self.assertEqual(marker["frame"], 17)
         self.assertIsNotNone(datetime.fromisoformat(marker["at"]).tzinfo)
 
+    def test_light_pair_that_changes_nothing_warns_and_leaves_light_unchecked(self):
+        # The piece out of view in that frame: the project's one light check must not be spent on it.
+        def same(cmd, **kwargs):
+            folder = Path(cmd[cmd.index("--out") + 1])
+            folder.mkdir(parents=True, exist_ok=True)
+            start = cmd[cmd.index("--frames") + 1].split("-")[0]
+            Image.new("RGB", (192, 108), "gray").save(folder / f"f{int(start):05}.png")
+
+        tiles = [tile("light on", 21, check="light"), tile("light off", 21, False, check="light")]
+        lines = self.run_tool("playcanvas", tiles, renderer=same)
+        self.assertEqual(lines, ["expected 40 s", f"sheet {self.out} (2 tiles)", "changed light on 0 px",
+                                 "warning: light not checked: the pair changed 0 px at frame 21; the next run checks it again"])
+        self.assertTrue((self.root / self.out).is_file())
+        self.assertFalse(self.marker.exists())
+
+    def test_tiles_file_is_read_from_the_project(self):
+        tiles_file = self.root / "tools/out/gfx/tiles.json"
+        tiles_file.parent.mkdir(parents=True)
+        tiles_file.write_text(json.dumps([tile("Entry", 9), tile("Exit", 3)]), encoding="utf-8")
+        (self.root / "package.json").write_text(json.dumps({"dependencies": {"remotion": "1"}}))
+        stream = io.StringIO()
+        with redirect_stdout(stream):
+            self.tool.main(["--tiles-file", "tools/out/gfx/tiles.json", "--out", self.out, "--expect-only"])
+        self.assertEqual(stream.getvalue().splitlines(), ["expected 36 s"])
+        with self.assertRaisesRegex(SystemExit, "1"), patch("sys.stderr", new_callable=io.StringIO) as errors:
+            self.tool.main(["--tiles-file", "tools/out/gfx/none.json", "--out", self.out, "--expect-only"])
+        self.assertIn("gfxstills: ", errors.getvalue())
+        with self.assertRaises(SystemExit), patch("sys.stderr", new_callable=io.StringIO):
+            self.tool.main(["--tiles", "[]", "--tiles-file", "tools/out/gfx/tiles.json", "--out", self.out])
+
     def test_missing_off_png_preserves_previous_sheet_and_leaves_light_unchecked(self):
         def missing_off(cmd, **kwargs):
             if "noGfx=true" not in cmd:
@@ -252,10 +282,10 @@ class GfxStillsTests(unittest.TestCase):
                     mask = {"poly": [[x0,y0], [x1,y0], [x1,y1], [x0,y1]], "exclude": []}
                 tiles.append(tile(label, 7, gfx, check=check, piece=piece, box=box, **mask))
         lines = self.run_tool("playcanvas", tiles, renderer=self.pc_png)
-        self.assertEqual(len(self.calls), 2)
-        self.assertEqual(lines, ["expected 40 s", f"sheet {self.out} (8 tiles)", "changed lane done 1 px",
+        self.assertEqual(len(self.calls), 3)
+        self.assertEqual(lines, ["expected 60 s", f"sheet {self.out} (8 tiles)", "changed lane done 1 px",
                                  "warning: lane may not read (1 px changed)", "changed path done 500 px",
-                                 "changed arrow done 1 px"])
+                                 "changed arrow done 0 px"])
         self.assertFalse(self.marker.exists())
 
     def test_hyperframes_subset_track_keeps_only_chosen_frames(self):
@@ -287,6 +317,45 @@ class GfxStillsTests(unittest.TestCase):
         with Image.open(self.root / self.out) as sheet:
             self.assertGreater(sheet.getpixel((50, 50))[0], 240)
             self.assertGreater(sheet.getpixel((600, 50))[2], 240)
+
+    def test_selflit_pairs_at_one_frame_render_each_named_lamp_separately(self):
+        props = self.root / "tools/props_noaudio.json"
+        props.parent.mkdir()
+        props.write_text("{}")
+        names = ["wall, west", "display"]
+        tiles = [tile(name, 7, on, piece=name, check="selflit") for name in names for on in (True, False)]
+        tiles.extend(tile("all graphics", 7, on, check="light") for on in (True, False))
+        for engine in ("hyperframes", "remotion"):
+            modes = []
+
+            def fake_run(cmd, **kwargs):
+                if cmd[:2] == ["node", "scripts/export-track.mts"]:
+                    Path(cmd[-1]).write_text(json.dumps({"frames": [{"frame": 7}]}))
+                    return
+                if engine == "hyperframes":
+                    folder = Path(cmd[cmd.index("--out") + 1])
+                    option = cmd[cmd.index("--debug-opts") + 1] if "--debug-opts" in cmd else ""
+                    off = option == "noGfx=true"
+                    muted = json.loads(option.split("=", 1)[1]) if option.startswith("unlitPiece=") else None
+                else:
+                    folder = Path(cmd[cmd.index("Walkthrough") + 1])
+                    debug = json.loads(Path(next(x[8:] for x in cmd if x.startswith("--props="))).read_bytes())["debug"]
+                    off, muted = debug["noGfx"], debug.get("unlitPiece")
+                modes.append((off, muted))
+                folder.mkdir()
+                image = Image.new("RGB", (16, 9), "black" if off else "white")
+                if muted:
+                    image.putpixel((0, 0), (0, 0, 0))
+                    if muted == "display":
+                        image.putpixel((1, 0), (0, 0, 0))
+                image.save(folder / "frame0.png")
+
+            with self.subTest(engine=engine), patch.object(self.tool.ff, "node_cli", return_value=["node", "cli"]):
+                lines = self.run_tool(engine, tiles, renderer=fake_run)
+                self.assertCountEqual(modes, [(False, None), (False, names[0]), (False, names[1]), (True, None)])
+                self.assertIn("changed wall, west 1 px", lines)
+                self.assertIn("changed display 2 px", lines)
+                self.assertIn("changed all graphics 144 px", lines)
 
     def test_remotion_shots_use_two_short_png_sequences(self):
         props_dir = self.root / "tools"

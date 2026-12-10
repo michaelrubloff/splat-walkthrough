@@ -42,7 +42,7 @@ function fallbacks(node: ts.Node): Defaults {
 export function readSchema(): Record<Group, Map<string, Field[]>> {
   const dir = resolve(import.meta.dirname, "../../core/src");
   const files = ["room", "blocking", "motion", "fxState", "gfxPlan", "gfx", "gfxItems", "gfxTicker",
-    "gfxDesign", "kinds/route", "kinds/paint", "kinds/arrow", "places", "track"];
+    "gfxDesign", "kinds/route", "kinds/paint", "kinds/arrow", "kinds/label", "places", "track"];
   const program = ts.createProgram(files.map(f => resolve(dir, f + ".ts")), {
     types: [], noResolve: true, noLib: true, strictNullChecks: true, target: ts.ScriptTarget.Latest,
   });
@@ -147,7 +147,7 @@ export function readSchema(): Record<Group, Map<string, Field[]>> {
   for (const type of variants("gfxPlan", "GfxItem")) {
     const kind = kindOf(type);
     const values = { ...gfxDefaults, design: designsOf(kind)[0]?.id ?? "Omitted" };
-    if (["route", "paint", "arrow"].includes(kind)) Object.assign(values, fallbacks(source("kinds/" + kind)));
+    if (["route", "paint", "arrow", "label"].includes(kind)) Object.assign(values, fallbacks(source("kinds/" + kind)));
     const itemFields = fields(type, values);
     for (const field of itemFields) {
       if (!(type.getProperty(field.name)!.flags & ts.SymbolFlags.Optional)) field.default = "Required";
@@ -156,6 +156,28 @@ export function readSchema(): Record<Group, Map<string, Field[]>> {
     if (kind === "route") for (const field of itemFields) {
       if (field.name === "ground") Object.assign(field, { type: "PaintGround", default: "Omitted" });
       if (field.name === "h" || field.name === "step") field.default = "Required without ground";
+    }
+    // A board and a screen have one declaration for each mount: one Library entry lists the fields of both.
+    if (kind === "board" || kind === "screen") {
+      for (const field of itemFields) {
+        if (field.name === "cols") field.default = "56, 20 or 64 by design";
+        if (field.name === "rows") field.default = "14, a row for each line, or 32 by design";
+        if (kind === "board" && field.name === "scale") field.default = "1 (a note grows it to read)";
+        if (kind === "screen" && field.name === "w") field.default = "Required (a note gives 1.6)";
+        if (kind === "screen" && field.name === "h") field.default = "w times the clip's aspect";
+        if (kind === "screen" && field.name === "loop") field.default = "false (the last frame holds)";
+      }
+      const first = graphics.get(kind);
+      if (first) {
+        for (const field of first.splice(0, first.length - gfxConfig.length)) {
+          if (!itemFields.some(f => f.name === field.name)) itemFields.push(field);
+        }
+        for (const field of itemFields) {
+          if (field.name === "mount") field.type = '"wall" | "hang"';
+          if (field.name === "normal") field.default = 'Required with mount "wall"';
+          if (field.name === "hangTo" || field.name === "faceToward") field.default = 'Required with mount "hang"';
+        }
+      }
     }
     graphics.set(kind, [...itemFields, ...gfxConfig]);
   }

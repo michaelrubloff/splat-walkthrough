@@ -7,6 +7,7 @@ export type DesignInfo = {
   id: string;
   kind: GfxItem["kind"];
   name: string;
+  seeThroughLetters?: "etching" | "frit";
   tags: { era?: string[]; setting?: string[]; materials?: string[]; themes?: Treatment[] };
 };
 

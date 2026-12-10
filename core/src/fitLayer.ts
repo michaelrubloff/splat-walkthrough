@@ -7,7 +7,7 @@ import { SplatRenderer } from "@sparkjsdev/radix";
 import { fullScreenPass } from "./camera-sim.tsl.ts";
 import type { Sky } from "./glow.tsl.ts";
 import type { Engine } from "./phone.ts";
-import { createFitShade } from "./fitShade.ts";
+import { createFitShade, type PieceLightState } from "./fitShade.ts";
 
 export const GFX_SOLID_LAYER = 2;
 export const GFX_SEE_THROUGH_LAYER = 3;
@@ -38,7 +38,8 @@ export type FitLayer = {
   pieces: THREE.RenderTarget;
   reference: THREE.RenderTarget;
   prepare(e: Engine): void;
-  composite(e: Engine, sky?: Sky): void;
+  /** `lights`: the piece lights the frame's passes lit the scan with (their shade then spares that light). */
+  composite(e: Engine, sky?: Sky, lights?: PieceLightState): void;
   dispose(): void;
 };
 
@@ -184,22 +185,35 @@ export function createFitLayer({ rtRef, refCam, dof }: Pick<Engine, "rtRef" | "r
   const split = SplatRenderer.blendOutputs(mrt({ output: vec4(0), splatDepth: vec4(0), behind: vec4(0) }));
   for (const t of rtRef.textures) split.setClearColor(t.name, 0, 0);
   const shade = createFitShade(depth, moments.texture, dof.focalPx, width, height);
-  const composite = fullScreenPass(Fn(() => {
-    const front = texture(rtRef.texture, screenUV);
-    const g = texture(blurred.texture, screenUV);
-    const back = texture(rtRef.textures[2], screenUV);
-    const factor = vec4(vec3(shade.factor), 1);
-    return front.mul(factor).add(g.add(back.mul(factor).mul(g.a.oneMinus())).mul(front.a.oneMinus()));
-  })());
-
-  composite.material.transparent = true;
-  composite.material.blending = THREE.CustomBlending;
-  composite.material.blendSrc = THREE.OneFactor;
-  composite.material.blendDst = THREE.OneMinusSrcAlphaFactor;
-  // Only the last, see-through draw depth-tests against the sharp geometry.
-  composite.material.depthTest = composite.material.depthWrite = true;
-  composite.material.depthFunc = THREE.AlwaysDepth;
-  composite.material.depthNode = hardwareDepth;
+  const compositePass = (shaded: THREE.Node<"vec3">) => {
+    const quad = fullScreenPass(Fn(() => {
+      const front = texture(rtRef.texture, screenUV);
+      const g = texture(blurred.texture, screenUV);
+      const back = texture(rtRef.textures[2], screenUV);
+      const factor = vec4(shaded, 1);
+      return front.mul(factor).add(g.add(back.mul(factor).mul(g.a.oneMinus())).mul(front.a.oneMinus()));
+    })());
+    quad.material.transparent = true;
+    quad.material.blending = THREE.CustomBlending;
+    quad.material.blendSrc = THREE.OneFactor;
+    quad.material.blendDst = THREE.OneMinusSrcAlphaFactor;
+    // Only the last, see-through draw depth-tests against the sharp geometry.
+    quad.material.depthTest = quad.material.depthWrite = true;
+    quad.material.depthFunc = THREE.AlwaysDepth;
+    quad.material.depthNode = hardwareDepth;
+    return quad;
+  };
+  const composite = compositePass(vec3(shade.factor));
+  // With piece lights: the same composite, its shade sparing their light; one per film's set of lights.
+  let litComposite: { state: PieceLightState; quad: ReturnType<typeof compositePass> } | undefined;
+  const compositeFor = (lights: PieceLightState | undefined) => {
+    if (!lights?.slots.length) return composite;
+    if (litComposite?.state !== lights) {
+      litComposite?.quad.material.dispose();
+      litComposite = { state: lights, quad: compositePass(shade.lit(lights)) };
+    }
+    return litComposite.quad;
+  };
   return {
     pieces, depth, reference,
     prepare(e) {
@@ -220,7 +234,7 @@ export function createFitLayer({ rtRef, refCam, dof }: Pick<Engine, "rtRef" | "r
       r.setRenderTarget(rtRef);
       r.setMRT(split);
     },
-    composite(e, sky) {
+    composite(e, sky, lights) {
       const r = e.renderer;
       const previous = r.autoClear;
       try {
@@ -230,14 +244,15 @@ export function createFitLayer({ rtRef, refCam, dof }: Pick<Engine, "rtRef" | "r
         r.clear();
         if (sky) e.skyQuad?.(e.refCam, sky);
         shade.update(e);
-        composite.render(r);
+        compositeFor(lights).render(r);
         drawLayer(e, GFX_SEE_THROUGH_LAYER);
       } finally {
         r.autoClear = previous;
       }
     },
     dispose() {
-      for (const quad of [pack, blur, composite]) quad.material.dispose();
+      for (const quad of [pack, blur, composite, ...(litComposite ? [litComposite.quad] : [])]) quad.material.dispose();
+      litComposite = undefined;
       blurred.dispose();
       moments.dispose();
       reference.dispose();

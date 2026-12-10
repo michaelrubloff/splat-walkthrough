@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
-import type { ArrowItem, GfxConfig, GfxItem, LabelItem, RouteItem, SignItem, TickerItem, TitleItem } from "../src/gfxPlan.ts";
+import type { ArrowItem, BladeItem, BoardItem, GfxConfig, GfxItem, LabelItem, MarqueeItem, NeonItem, PylonItem, RouteItem, SignItem, TickerItem, TitleItem } from "../src/gfxPlan.ts";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 const coreSrcUrl = new URL("../src/", import.meta.url).href;
@@ -51,9 +51,11 @@ const {
   COMPANION_RIPPLE_WAVE,
   companionCues,
   inFrame,
+  inFrameFromFront,
   resolveGfx,
 } = await import("../src/gfxResolve.ts");
 const fxState = await import("../src/fxState.ts");
+const { boardFrame, faceOf, marqueeFrame, neonFrame, readableFacing, screenAxes, tickerFrame, world } = await import("../src/gfxPlan.ts");
 await import("../src/kinds/arrow.ts");
 hook.deregister();
 
@@ -378,4 +380,134 @@ test("fxState resolves graphic wakes from the walk before appending companion cu
   } finally {
     GFX.items.length = 0;
   }
+});
+
+test("a board's wake resolves like any piece's, and a message too long stops the film at resolve, naming the board", timeout, () => {
+  const cam = walkAlongX(15, 30);
+  const board = (name: string, message: string[], more: Record<string, unknown> = {}): GfxItem =>
+    ({ kind: "board", name, t0: 0, at: { u: 10, v: 0, y: 1.6 }, mount: "wall", normal: { u: -1, v: 0 }, message, wake: { within: 6 }, ...more }) as GfxItem;
+  const resolved = resolveGfx(baseCfg([board("gate", ["Gate 7"])]), cam).items[0];
+  assert.ok(Math.abs(resolved.t0 - 4) <= 1 / cam.fps, `it wakes 6 m out, at about 4 s: ${resolved.t0}`);
+  assert.equal("wake" in resolved, false);
+  const hung = resolveGfx(baseCfg([board("hung", ["Gate 7"], { mount: "hang", normal: undefined, hangTo: 3.5, faceToward: { u: 5, v: 0 }, at: { u: 10, v: 0, y: 3 } })]), cam).items[0];
+  assert.ok(Math.abs(hung.t0 - 4) <= 1 / cam.fps);
+  assert.throws(() => resolveGfx(baseCfg([board("gate", ["A message far too long"])]), cam),
+    { message: 'board "gate": line 1 has 22 characters, the board fits 9' });
+  assert.throws(() => resolveGfx(baseCfg([board("gate", ["A message far too long"], { wake: undefined })]), cam),
+    { message: 'board "gate": line 1 has 22 characters, the board fits 9' }, "with no wake too");
+  assert.throws(() => resolveGfx(baseCfg([board("gate", ["Gate 7"], { design: "splitFlap", cols: 5 })]), cam),
+    { message: 'board "gate": line 1 has 6 characters, the board fits 5' });
+});
+
+test("a board pinned 9 m from the walk, which never comes within 6 m, resolves: the recipe writes no wake", timeout, async () => {
+  const { RECIPES } = await import("../src/kinds/recipes.ts");
+  const cam = walkAlongX(15, 30); // along u at v = 0, from u 0 to 15: 9 m from a wall at v = 9 at the nearest
+  const wall = { at: { u: 5, v: 9, y: 1.6 }, normal: { u: 0, v: -1 }, along: { u: -1, v: 0 }, ground: 0, width: 4, top: 3, rms: 0.01 };
+  const input = { name: "note4-board", t0: 2, anchor: { u: 5, v: 9 }, at: wall.at, wall, mount: "wall" as const, ground: 0, text: ["Gate 7"] };
+  const far = RECIPES.board.build({ ...input, nearest: 9 }).item as unknown as GfxItem;
+  const resolved = resolveGfx(baseCfg([far]), cam).items[0];
+  assert.equal(resolved.t0, 2, "it flips at t0");
+  assert.equal("wake" in resolved, false);
+  // Before, every board had the 6 m wake, and the film stopped on it.
+  assert.throws(() => resolveGfx(baseCfg([RECIPES.board.build(input).item as unknown as GfxItem]), cam), /never within 6 m/);
+});
+
+test("a pylon registers its rise moment at t0, so a companion dissolve at \"rise\" works and a ripple at \"land\" does not", timeout, () => {
+  const pylon: PylonItem = { kind: "pylon", name: "totem", t0: 2.5, at: { u: 6, v: 1 }, ground: 0.2, faceToward: { u: 0, v: 0 },
+    lines: ["Exit"], fx: [{ kind: "dissolve", at: "rise" }] };
+  const cues = companionCues(baseCfg([pylon]));
+  assert.deepEqual(cues, [{ kind: "dissolve", at: 2.5, from: [6, 1, 0.2], speed: COMPANION_DISSOLVE_SPEED,
+    reach: COMPANION_DISSOLVE_REACH, back: 2.5 + COMPANION_DISSOLVE_BACK_S }]);
+  // after a wake it follows the wake-resolved t0
+  const woken = resolveGfx(baseCfg([{ ...pylon, t0: 0, wake: { within: 3 } }]), walkAlongX(15));
+  assert.ok(woken.items[0].t0 > 2 && woken.items[0].t0 < 4.5, String(woken.items[0].t0));
+  assert.equal(companionCues(woken)[0].at, woken.items[0].t0);
+  assert.throws(() => companionCues(baseCfg([{ ...pylon, fx: [{ kind: "ripple", at: "land" }] }])), {
+    message: 'graphic "totem" fx[0]: pylon has no "land" moment',
+  });
+});
+
+test("for the reports a face that reads one way is in frame only from its front; one read from either side from both", timeout, () => {
+  // a camera at the origin looking down +x, a pose for each side of the pieces 4 m along
+  const front = { pos: [0, 1.6, 0] as [number, number, number], quat: LOOK_POS_X };
+  const cam = walkAlongX(15, 30);
+  // facing the camera (toward u = -1), and the same plate turned away from it (toward u = 9): its back
+  assert.equal(inFrameFromFront(makeLabel("toward", 4, 0, { faceToward: { u: -1, v: 0 } }), front, cam), true);
+  assert.equal(inFrameFromFront(makeLabel("away", 4, 0, { faceToward: { u: 9, v: 0 } }), front, cam), false);
+  assert.equal(inFrameFromFront(makeSign("away", 4, 0, { faceToward: { u: 9, v: 0 } }), front, cam), false);
+  // a wake counts either side, as it did before the front rule (7687ced)
+  assert.equal(inFrame(makeLabel("away", 4, 0, { faceToward: { u: 9, v: 0 } }), front, cam), true);
+  assert.equal(inFrame(makeSign("away", 4, 0, { faceToward: { u: 9, v: 0 } }), front, cam), true);
+  assert.deepEqual(readableFacing(makeLabel("toward", 4, 0, { faceToward: { u: -1, v: 0 } })), world(-1, 0, 0).map((v, i) => v - world(0, 0, 0)[i]));
+  // read from either side, from above or from anywhere: no facing
+  for (const kind of ["arrow", "route", "paint", "blade", "pylon"]) {
+    assert.equal(readableFacing({ kind } as unknown as GfxItem), undefined, kind);
+  }
+});
+
+test("every kind's readable face: a blank back reads one way; lit tubes and bulbs, and faces both ways, read from either side", timeout, () => {
+  const plate = (kind: string) => ({ kind, name: kind, t0: 0, at: { u: 4, v: 0, y: 2 }, faceToward: { u: 4, v: 5 } }) as unknown as GfxItem;
+  const toward: [number, number, number] = [0, 0, world(0, 1, 0)[2] - world(0, 0, 0)[2]];
+  for (const kind of ["label", "sign", "dimension", "title"]) assert.deepEqual(readableFacing(plate(kind)), toward, kind);
+  const ticker: TickerItem = { kind: "ticker", name: "display", t0: 1, from: { u: 9, v: 0 }, to: { u: 11, v: 0 }, y: 2,
+    message: "EXIT", faceToward: { u: 10, v: 2 } };
+  assert.deepEqual(readableFacing(ticker), tickerFrame(ticker).normal, "ticker: a housing behind its face");
+  const screen = { kind: "screen", name: "wall", t0: 1, at: { u: 1, v: 2, y: 1.8 }, mount: "wall", normal: { u: 0, v: 1 }, w: 1.6, src: "clip" } as const;
+  assert.deepEqual(readableFacing(screen), screenAxes(screen).n, "screen: a housing behind its picture");
+  const board: BoardItem = { kind: "board", name: "info", t0: 2, at: { u: 1, v: 2, y: 1.6 }, mount: "wall", normal: { u: 0, v: 1 }, message: ["Open"] };
+  assert.deepEqual(readableFacing(board), boardFrame(board).n, "a board on a wall");
+  const hung: BoardItem = { kind: "board", name: "info", t0: 2, at: { u: 1, v: 2, y: 2.4 }, mount: "hang", hangTo: 3, faceToward: { u: 0, v: 5 }, message: ["Open"] };
+  assert.equal(readableFacing(hung), undefined, "a hung board: both faces");
+  // a neon's tubes and a marquee's bulbs glow toward the walker from behind too: in frame from either side
+  for (const kind of ["neon", "marquee"]) {
+    const it = { kind, name: kind, t0: 0, at: { u: 4, v: 0, y: 2 }, normal: { u: -1, v: 0 }, text: "OPEN" } as unknown as GfxItem;
+    assert.equal(readableFacing(it), undefined, kind);
+  }
+  // a neon turned away from the camera still counts as in frame (its back shows lit tubes, not a blank)
+  const front = { pos: [0, 1.6, 0] as [number, number, number], quat: LOOK_POS_X };
+  const away = { kind: "neon", name: "open", t0: 0, at: { u: 6, v: 0, y: 1.8 }, normal: { u: 1, v: 0 }, text: "OPEN" } as GfxItem;
+  assert.equal(inFrame(away, front, walkAlongX(15, 30)), true);
+  assert.equal(inFrameFromFront(away, front, walkAlongX(15, 30)), true);
+});
+
+test("a sign, label, dimension, title or ticker first seen from behind wakes at the frame it did on 7687ced", timeout, () => {
+  // the camera stands at the origin looking down +z, and turns to look down +x at 4.0 s (frame 120); every piece
+  // stands down +x with its back to the camera (it faces +x, away), so it is first wholly in frame, from behind, then
+  const turning: FilmCam = { fps: 30, frames: 300, frameSize: [1920, 1080], hFov: 64,
+    pose: (f) => ({ pos: [0, 1.6, 0], quat: f < 120 ? [0, 1, 0, 0] : LOOK_POS_X }) };
+  const away = { u: 20, v: 0 }, toward = { u: -5, v: 0 };
+  const pieces = (faceToward: { u: number; v: number }): GfxItem[] => [
+    makeSign("sign", 7, 0, { faceToward }),
+    makeLabel("label", 6, 0, { faceToward }),
+    { kind: "dimension", name: "dimension", t0: 0, at: { u: 8, v: 0 }, faceToward, ground: 0, top: 3, caption: "Clear height" },
+    { kind: "title", name: "title", t0: 0, at: { u: 7, v: 0 }, faceToward, base: 0, lines: ["West"], cap: 0.6 },
+    { kind: "ticker", name: "ticker", t0: 0, faceToward, from: { u: 8, v: -2 }, to: { u: 8, v: 2 }, y: 2, message: "EXIT " },
+  ];
+  for (const it of pieces(away)) {
+    const [resolved] = resolveGfx(baseCfg([{ ...it, wake: { inView: true } } as GfxItem]), turning).items;
+    assert.equal(resolved.t0, 4, `${it.kind}: wakes when first wholly in frame, from behind`);
+    // the reports and the reading distance count only its front: from here it is never in frame for them
+    for (const f of [119, 120, 200, 299]) {
+      assert.equal(inFrame(it, turning.pose(f), turning), f >= 120, `${it.kind} at frame ${f}`);
+      assert.equal(inFrameFromFront(it, turning.pose(f), turning), false, `${it.kind} at frame ${f}: its back`);
+    }
+  }
+  // turned toward the camera, each wakes at the very same frame: a wake does not ask which side shows
+  for (const it of pieces(toward)) {
+    const [resolved] = resolveGfx(baseCfg([{ ...it, wake: { inView: true } } as GfxItem]), turning).items;
+    assert.equal(resolved.t0, 4, it.kind);
+    assert.equal(inFrameFromFront(it, turning.pose(120), turning), true, it.kind);
+  }
+});
+
+test("faceOf names an unknown design of a wall piece instead of measuring it as another; a marquee's frame is a neon's", timeout, () => {
+  const onWall = { t0: 0, at: { u: 1, v: 2, y: 1.6 }, normal: { u: 0, v: 1 } };
+  const neon: NeonItem = { kind: "neon", name: "open", text: "OPEN", ...onWall };
+  const marquee: MarqueeItem = { kind: "marquee", name: "cinema", text: "CINEMA", ...onWall };
+  const blade: BladeItem = { kind: "blade", name: "inn", text: "INN", ...onWall };
+  for (const it of [neon, marquee, blade]) {
+    assert.doesNotThrow(() => faceOf(it), `${it.kind}: its first design when none is named`);
+    assert.throws(() => faceOf({ ...it, design: "neonish" }), new RegExp(`^Error: graphic "${it.name}": no design "neonish" for ${it.kind}; try: `));
+  }
+  assert.deepEqual(marqueeFrame(marquee), neonFrame(marquee));
 });

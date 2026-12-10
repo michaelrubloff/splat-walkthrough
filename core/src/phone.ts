@@ -6,14 +6,14 @@ import {
 } from "@sparkjsdev/radix";
 import { createIspPass, createSensorPass } from "./camera-sim.tsl.ts";
 import { cocNode, createFitLayer, fitPieceDepth, type FitLayer } from "./fitLayer.ts";
-import { dofRadius } from "./dof.ts";
+import { apertureFor, dofRadius } from "./dof.ts";
 import { loadPlyStream } from "./plyStream.ts";
 import { pickIndexedCapture } from "./capturePick.ts";
 import { createBloom, createSkyQuad, type Sky } from "./glow.tsl.ts";
-import { createFx, spillOnCapture, type Fx, type FxModeSet } from "./fxlib.ts";
+import { createFx, withSpill, type Fx, type FxModeSet } from "./fxlib.ts";
 import type { PieceLightState } from "./fitShade.ts";
 import type { PaintSeat } from "./kinds/paintSeat.ts";
-import type { V3 } from "./gfxPlan.ts";
+import type { P3, UV, V3 } from "./gfxPlan.ts";
 import { createPortalFx, portalPasses, type PortalPass } from "./portalFx.ts";
 import { portalGlowStrength } from "./portalMath.ts";
 import type { Background } from "./room.ts";
@@ -29,6 +29,21 @@ export type Mode = "final" | "meter";
 export type EngineDebug = {
   /** Diagnostic light on a named fitted label. Its face emits color and lights the scan within radius meters. */
   pieceLight?: { name: string; color: V3; radius: number; power: number };
+  /**
+   * Calibration check: a matte fitted plate of albedo 0.85, 0.4 m square, centered at `at` and facing the room
+   * direction `normal` (flat on its back, facing up, without one). It needs a film with a fitted piece.
+   */
+  whitePlate?: { at: P3; normal?: UV };
+  /**
+   * Playback check of a screen's frames (public/screens/<name>/, tools/screenframes.py): a plain quad showing clip
+   * frame frameIndex(t, tOn, ...) from film time tOn. With `at` it stands in the scan, centered there and facing the
+   * room direction `normal`, `w` meters wide (1.6); without, it rides `dist` meters (0.35) in front of the lens, `w`
+   * wide (0.3), so every frame of a walk sees it whole.
+   */
+  screenTest?: { name: string; tOn: number; w?: number; at?: P3; normal?: UV; dist?: number };
+  /** The graphics without the light they throw on the scan (their piece lights), to compare a frame with it. */
+  noSpill?: boolean;
+  unlitPiece?: string | true; // keep this piece in the still with its lamps off; true switches off all lamps
   backend?: "webgl2";
   maxSh?: number; clear?: number; noDof?: boolean; minAlpha?: number;
   noGlow?: boolean; noFx?: boolean; sortBits?: 24 | 32;
@@ -119,7 +134,13 @@ export type Engine = {
   pieceLights?: PieceLightState;
   paintSeat?: PaintSeat;
   disposeGfxPieces?: () => void;
+  debugUnlitPiece?: EngineDebug["unlitPiece"];
   debugPieceLight?: EngineDebug["pieceLight"];
+  debugNoSpill?: boolean;
+  debugWhitePlate?: EngineDebug["whitePlate"];
+  debugScreenTest?: EngineDebug["screenTest"];
+  /** Where the page serves a file of public/ (EngineOptions.fileUrl): a screen's frames, a place's capture. */
+  fileUrl?: (file: string) => string;
   passA: ReturnType<typeof createSensorPass>; passB: ReturnType<typeof createIspPass>;
   dof: ReturnType<typeof makeDof>; bgSky?: Sky; skyDay?: Sky; skyQuad?: ReturnType<typeof createSkyQuad>;
   portals?: { fx: ReturnType<typeof createPortalFx>; near: SplatView; far: SplatView; drop: ReturnType<typeof makeDof>["covModifier"] };
@@ -346,7 +367,8 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     return {
       renderer, gpu, scene, refCam, rtRef, rtA, cam, clear: debug?.clear ?? bgClear, noDof: debug?.noDof ?? false,
       layers, film, splats, passA, passB, dof, skyDay, bgSky, skyQuad, portals, effects, effectsGlow, glow, fit, release,
-      debugPieceLight: debug?.pieceLight,
+      debugUnlitPiece: debug?.unlitPiece, debugPieceLight: debug?.pieceLight, debugWhitePlate: debug?.whitePlate, debugScreenTest: debug?.screenTest,
+      debugNoSpill: debug?.noSpill, fileUrl: o.fileUrl,
     };
   } catch (error) {
     release();
@@ -374,7 +396,7 @@ const finish = (e: Engine) => {
 // supplied NDC. Radix tests the segment to the final splat center, so a footprint crossing
 // the rim is kept or dropped as a whole. A near-side foreground splat can cover the opening.
 async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = e.skyDay ?? e.bgSky, fs?: FilmState, fit?: FitLayer,
-  rawCapture = false) {
+  rawCapture = false, coverage = false): Promise<PieceLightState | undefined> {
   const portals = e.portals;
   const passes: PortalPass[] = portals && fs ? portalPasses(e.film!, fs) : [{ place, cut: "none" }];
   camera.updateWorldMatrix(true, false);
@@ -387,11 +409,14 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
     seat?.enabled && entry.kind === "capture" ? seat.objectFor(entry.place, selected) : selected;
   try {
     renderer.autoClear = false;
+    let spilled: PieceLightState | undefined; // the piece lights a pass lit the scan's captures with
     if (fit) fit.prepare(e);
     else {
-      renderer.setClearColor(new THREE.Color().setHex(e.clear, THREE.LinearSRGBColorSpace), 1);
+      // A coverage draw leaves the target transparent black where the scan is not, without the film's background.
+      const clear = new THREE.Color().setHex(coverage ? 0 : e.clear, THREE.LinearSRGBColorSpace);
+      renderer.setClearColor(clear, coverage ? 0 : 1);
       renderer.clear();
-      if (sky) e.skyQuad?.(camera, sky);
+      if (sky && !coverage) e.skyQuad?.(camera, sky);
     }
     for (const pass of passes) {
       const layer = e.layers[pass.place];
@@ -405,10 +430,11 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
         if (!target) throw new Error(`no capture for morph target place ${pass.blendPlace}`);
         objects = layer.concat(target).filter(o => o.visible).map(o => seated(o, fx.morphObject(effect, o)));
       } else {
-        const lights = fit && e.pieceLights;
+        const lights = fit && !e.debugNoSpill && e.pieceLights;
+        if (lights && lights.slots.length && layer.some(o => o.visible && o.kind === "capture")) spilled = lights;
         objects = layer.filter(o => o.visible).map(o => {
           const source = seated(o, portals && fs ? portals.fx.objectFor(o) : o.object);
-          return lights && o.kind === "capture" ? spillOnCapture(source, lights) : source;
+          return withSpill(source, o.kind, lights);
         });
       }
       const ring = fs && portals?.fx.ring;
@@ -433,6 +459,7 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
       if (fit) renderer.autoClear = pass === passes[0];
       renderer.render(e.scene, camera);
     }
+    return spilled;
   } finally {
     if (fit) renderer.setMRT(previousMrt);
     renderer.autoClear = previous;
@@ -441,7 +468,7 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
 
 // A place draw and a phone frame share uniforms and targets, including while a
 // fallback sort is on the worker. Finish one request before starting another.
-function drawInOrder(e: Engine, draw: () => Promise<void>): Promise<void> {
+export function drawInOrder(e: Engine, draw: () => Promise<void>): Promise<void> {
   if (e.disposed) return Promise.reject(new Error("the phone renderer is disposed"));
   const next = e.pending ? e.pending.then(draw, draw) : draw();
   e.pending = next;
@@ -450,7 +477,8 @@ function drawInOrder(e: Engine, draw: () => Promise<void>): Promise<void> {
   return next;
 }
 
-export const drawPlace = (e: Engine, camera: THREE.Camera, place = 0, probe?: { target: THREE.CubeRenderTarget; face: number }) => {
+export const drawPlace = (e: Engine, camera: THREE.Camera, place = 0,
+  probe?: { target: THREE.CubeRenderTarget; face: number; coverage?: boolean }) => {
   const r = e.renderer;
   const target = probe?.target ?? r.getRenderTarget();
   const face = probe?.face ?? r.getActiveCubeFace();
@@ -473,7 +501,7 @@ export const drawPlace = (e: Engine, camera: THREE.Camera, place = 0, probe?: { 
       e.dof.apertureTan.value = 0;
       // The survey draws straight to the caller's target with the original raw-color projection.
       if (e.fit) e.splats.method = phoneProjection.name;
-      await drawSplats(e, camera, place, undefined, undefined, undefined, !!probe);
+      await drawSplats(e, camera, place, undefined, undefined, undefined, !!probe, !!probe?.coverage);
       await finish(e);
     } finally {
       if (e.fit) e.splats.method = fitName;
@@ -488,9 +516,6 @@ export const drawPlace = (e: Engine, camera: THREE.Camera, place = 0, probe?: { 
     }
   });
 };
-
-const apertureFor = (pupilMm: number, focus: number) =>
-  pupilMm > 0 ? 2 * Math.atan(pupilMm / 1000 / (4 * Math.max(0.2, focus))) : 0;
 
 export const renderFrame = (e: Engine, inp: FrameInputs, mode: Mode, pupilOverride?: number) => drawInOrder(e, async () => {
   if (!Number.isFinite(inp.focus) || inp.focus <= 0) throw new Error(`frame ${inp.frame}: no valid focus distance (${inp.focus})`);
@@ -509,8 +534,8 @@ export const renderFrame = (e: Engine, inp: FrameInputs, mode: Mode, pupilOverri
   }
   const fs = inp.film;
   if (e.portals && !fs) throw new Error(`frame ${inp.frame}: no film state for a film with portals (export the track again)`);
-  await drawSplats(e, e.refCam, fs?.place ?? 0, sky, fs, e.fit);
-  e.fit?.composite(e, sky);
+  const spilled = await drawSplats(e, e.refCam, fs?.place ?? 0, sky, fs, e.fit);
+  e.fit?.composite(e, sky, spilled);
   if (e.glow) {
     const ringGlow = fs && e.film && (!e.film.portals[fs.portal]?.morphOnly || e.effects?.glows);
     const strength = ringGlow && e.portals && e.film?.look && e.effectsGlow === 0

@@ -3,11 +3,12 @@ import { dot, mix, mx_noise_float, normalWorld, positionLocal, positionWorld, ca
 import { designOf } from "../gfxDesign.ts";
 import "./designs.ts";
 import { rng } from "../gfxLook.ts";
-import { deadMask, flickerPhase } from "../gfxTreat.ts";
+import { deadMask, flickerGain, flickerPhase, plateUv } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
 import { GFX_SEE_THROUGH_LAYER } from "../fitLayer.ts";
 import type { FitMaterialFactory } from "../fitLight.ts";
 import type { PieceLight } from "../fitShade.ts";
+import { lightPower, lightReach } from "../lightBudget.ts";
 import type { Built, Ctx } from "../gfx.ts";
 import { arrowDefaults, world, type ArrowItem, type RGB } from "../gfxPlan.ts";
 import { arrowPose, type ArrowWalk } from "./arrowMotion.ts";
@@ -20,9 +21,10 @@ const rgb = (color: RGB) => vec3(color[0], color[1], color[2]);
 function plate(points: Point[], thickness: number, bevel: number) {
   const shape = new THREE.Shape(points.map(([x, y]) => new THREE.Vector2(x, y)));
   shape.closePath();
-  return new THREE.ExtrudeGeometry(shape, {
+  // the extrusion's own uv is in meters; wear (grime, rust) needs one that spans the plate
+  return plateUv(new THREE.ExtrudeGeometry(shape, {
     depth: thickness, bevelEnabled: true, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 2, curveSegments: 1,
-  });
+  }));
 }
 
 function foldedMetal(root: THREE.Group, x: Fitted) {
@@ -55,6 +57,9 @@ function foldedMetal(root: THREE.Group, x: Fitted) {
   }
 }
 
+/** How bright a lit tube arrow's glass is over the local white. */
+export const ARROW_TUBE_GLOW = 4;
+
 function lightTube(root: THREE.Group, x: Fitted, it: ArrowItem): PieceLight {
   const random = rng(x.seed);
   const points = [[-0.46, -0.071], [0.073, -0.071], [0.073, -0.247], [0.47, 0],
@@ -76,7 +81,7 @@ function lightTube(root: THREE.Group, x: Fitted, it: ArrowItem): PieceLight {
     root.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 28, 0.018, 12, false), core));
     if (strength[i]) {
       const haze = x.fitted({ color: x.c.accent, emissive: emission, roughness: 0.86, metalness: 0,
-        seeThrough: true, elementMask: true });
+        seeThrough: true, haloOnly: true, elementMask: true });
       const facing = dot(normalWorld, cameraPosition.sub(positionWorld).normalize()).abs();
       haze.opacityNode = facing.pow(1.6).mul(0.22 * strength[i]);
       const halo = new THREE.Mesh(new THREE.TubeGeometry(curve, 28, 0.032, 12, false), haze);
@@ -98,9 +103,11 @@ function lightTube(root: THREE.Group, x: Fitted, it: ArrowItem): PieceLight {
   const { treatments } = treatmentsFor(x.cfg.theme, it.treat);
   const flicker = treatments.includes("flicker");
   const phase = flickerPhase(x.seed);
-  return { name: it.name, at: world(it.at.u, it.at.v, it.at.y), color: glass, radius: 2.5 * arrowDefaults(it).size,
-    power: t => t < it.t0 || t >= (it.until ?? Infinity) ? 0 : level * 0.85 *
-      (flicker ? 0.72 + 0.28 * Math.sin(31 * t + phase) * Math.sin(13 * t + phase) : 1) };
+  // [spill] its glass (36 mm across, about 2.5 lengths of the arrow in all) at ARROW_TUBE_GLOW times the local white
+  const size = arrowDefaults(it).size, full = lightPower(0.036 * size * 2.5 * size, ARROW_TUBE_GLOW);
+  return { name: it.name, at: world(it.at.u, it.at.v, it.at.y), color: glass, radius: lightReach(full),
+    power: t => t < it.t0 || t >= (it.until ?? Infinity) ? 0 : level * full *
+      (flicker ? flickerGain(t, phase) : 1) };
 }
 
 function chevronEdge(root: THREE.Group, x: Fitted) {

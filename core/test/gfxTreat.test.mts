@@ -48,3 +48,46 @@ for (const language of ["WGSL", "GLSL"] as const) test(`fitted material and ever
   assert.equal(material.customProgramCacheKey(), key);
   assert.equal(material.version, version);
 });
+
+test("rust leaves a rustproof surface (a screen's glass) alone and still rusts the rest", limit, async () => {
+  const { fittedMaterial, fitSurfaces } = await import("../src/fitLight.ts");
+  const { applyTreatments } = await import("../src/gfxTreat.ts");
+  const albedo = (rustproof: boolean, list: Treatment[]) => {
+    const { material } = fittedMaterial({ color: [0.02, 0.02, 0.02], roughness: 0.3, metalness: 0, rustproof }, new THREE.CubeTexture());
+    const before = fitSurfaces.get(material)!.albedo;
+    applyTreatments(material, list, 7);
+    return fitSurfaces.get(material)!.albedo === before;
+  };
+  assert.equal(albedo(true, ["rust"]), true, "glass keeps its albedo");
+  assert.equal(albedo(false, ["rust"]), false, "steel rusts");
+  assert.equal(albedo(true, ["grime"]), false, "glass still gets dirty");
+});
+
+test("flicker hands its gain to a surface that flickers its own way, and picks a live tube for it", limit, async () => {
+  // round 4: under horror a lightbox's whole face dimmed with the flicker, a dead grey slab; it now flickers one tube
+  const { applyTreatments, failingTube } = await import("../src/gfxTreat.ts");
+  const { fitSurfaces } = await import("../src/fitLight.ts");
+  const own = new THREE.MeshBasicNodeMaterial(), plain = new THREE.MeshBasicNodeMaterial();
+  const handed: unknown[] = [];
+  const surface = (flicker?: (emission: unknown, gain: unknown) => unknown) => ({
+    albedo: THREE.TSL.vec3(1), emission: THREE.TSL.vec3(1), roughness: THREE.TSL.float(1), metalness: THREE.TSL.float(0),
+    clock: THREE.TSL.uniform(0), elementMask: true, ...(flicker && { flicker }) });
+  fitSurfaces.set(own, surface((emission, gain) => { handed.push(emission, gain); return "own"; }) as never);
+  fitSurfaces.set(plain, surface() as never);
+  applyTreatments(own, ["flicker"], 5);
+  assert.equal(fitSurfaces.get(own)!.emission, "own");
+  assert.equal(handed.length, 2);
+  applyTreatments(plain, ["flicker"], 5);
+  assert.notEqual(fitSurfaces.get(plain)!.emission, "own");
+  // the failing tube is a live one, seeded; none live, none fails
+  const dead = [false, true, false, false, false];
+  const picks = new Set<number>();
+  for (let seed = 1; seed < 40; seed++) {
+    const k = failingTube(dead, seed)!;
+    assert.equal(dead[k], false, `${seed}`);
+    assert.equal(failingTube(dead, seed), k);
+    picks.add(k);
+  }
+  assert.ok(picks.size >= 3, "seeded, so boxes differ");
+  assert.equal(failingTube([true, true], 3), undefined);
+});

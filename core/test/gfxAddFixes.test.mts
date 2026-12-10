@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, pieceName, SENTINEL } from "../src/gfxAdd.ts";
 import { pythonAdvice, pythonFor } from "../src/gfxAddPython.ts";
 
@@ -118,11 +118,29 @@ const FIXTURE = String.raw`
     if (exe === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return "";
     fs.appendFileSync("calls.jsonl", JSON.stringify([exe, ...args]) + "\n");
     if (args[1] !== "scripts/export-gfx.mts" && args[1] !== "tools/gfxcover.py") throw Error("Unexpected " + args[1]);
-    const names = Object.keys(JSON.parse(fs.readFileSync("tools/out/gfx/pieces.json", "utf8")));
-    const items = names.map(name => ({ name, kind: name.split("-").pop(), f0: 0, done: 6, f1: 20,
+    if (args.includes("--projection")) {
+      const { fps, frames, items } = JSON.parse(fs.readFileSync(args[3], "utf8"));
+      const rows = Array.from({ length: frames }, (_, f) => [f / fps, 0]);
+      fs.writeFileSync(args[5], JSON.stringify({ fps, step: 1, items: items.map(it => ({ ...it, rows })) }));
+      return "";
+    }
+    const saved = JSON.parse(fs.readFileSync("tools/out/gfx/pieces.json", "utf8"));
+    const items = Object.keys(saved).map(name => ({ name, kind: name.split("-").pop(), f0: 0, done: 6, f1: 20,
       inFrame: Array(20).fill(1), ground: false, rows: [] }));
+    const focus = fs.existsSync("sharp-frames.json") && JSON.parse(fs.readFileSync("sharp-frames.json", "utf8"));
+    if (focus) {
+      const { first, end, frames, settle } = focus;
+      for (const it of items) {
+        const input = saved[it.name], t0 = input.set?.t0 ?? input.t0;
+        Object.assign(it, { settle, done: Math.round((t0 + settle) * 30), f0: Math.round(t0 * 30),
+          f1: Math.round((input.set?.until ?? frames / 30) * 30), sharpClearRuns: [[first, end]],
+          caps: Array(frames).fill(28), blurPx: Array.from({ length: frames }, (_, f) => f >= first && f < end ? 0 : 8),
+          inFrame: Array(frames).fill(1), rows: Array.from({ length: frames }, (_, f) => [f / 30, 0]) });
+      }
+    }
     if (args[1] === "tools/gfxcover.py") { fs.writeFileSync(args[3], JSON.stringify({ fps: 30, step: 8, items })); return ""; }
-    fs.writeFileSync("tools/out/gfx_projection.json", JSON.stringify({ fps: 30, frames: 20, items }));
+    const frames = focus ? focus.frames : 20;
+    fs.writeFileSync("tools/out/gfx_projection.json", JSON.stringify({ fps: 30, frames, focus: Array(frames).fill(5), items }));
     return items.map(it => it.kind + ' "' + it.name + '": draws 0.00-0.20 s\n' +
       "  capitals about 28-30 px on a 1920x1080 frame while it can be read").join("\n");
   };
@@ -156,6 +174,45 @@ function project(t: TestContext) {
   const calls = () => (text("calls.jsonl") ?? "").split("\n").filter(Boolean);
   return { root, run, text, saved, calls, write, env };
 }
+
+test("ordinary timing edits report a new fit and the printed focus edit keeps its checked geometry, including legacy blades", { timeout: 30_000 }, async t => {
+  const { root, run, text, write, saved } = project(t);
+  const name = "note1-blade", at = { u: 0, v: -1, y: 1.6 }, normal = { u: 0, v: 1 };
+  const blade = { kind: "blade", name, at, normal, text: "Queens", w: 1.15, h: 0.5, out: 1.35, t0: 16.5 };
+  const source = text("src/gfxItems.ts")!.replace(SENTINEL,
+    `// gfx-add: begin ${name}\n    ${JSON.stringify(blade)},\n    // gfx-add: end ${name}\n    ${SENTINEL}`);
+  writeFileSync(join(root, "src/gfxItems.ts"), source);
+  mkdirSync(join(root, "tools/out/gfx"), { recursive: true });
+  const viewer = { u: 35, v: 0, hFov: 70, read: 15 };
+  write("tools/out/gfx/pieces.json", { [name]: { name, text: ["Queens"], t0: 16.5, anchor: at, ground: 0, viewer,
+    wall: { at, normal, along: { u: 1, v: 0 }, top: 4, width: 2, ground: 0, rms: 0.01 } } });
+  write("sharp-frames.json", { first: 60, end: 90, frames: 120, settle: 1.5 });
+  const first = run(["--set", `${name}.t0=1.6`, "--no-stills"]);
+  assert.equal(first.status, 0, first.stderr);
+  const pair = /Sharp and clear .*? with (--set \S+ --set \S+)/.exec(first.stdout)?.[1];
+  assert.ok(pair, first.stdout);
+  assert.match(first.stdout, /current reading would choose .*--set note1-blade\./);
+  const ordinary = run(["--set", `${name}.t0=0.5`, "--set", `${name}.until=3.1`, "--dry-run"]);
+  assert.equal(ordinary.status, 0, ordinary.stderr);
+  assert.match(ordinary.stderr, /current reading would choose .*--set note1-blade\./);
+  const wake = run(["--set", `${name}.wake={"within":100}`, "--dry-run"]);
+  assert.equal(wake.status, 0, wake.stderr);
+  assert.match(wake.stderr, /current reading would choose .*--set note1-blade\./);
+  assert.match(wake.stdout, /w: 1\.15/);
+  const edit = run([...pair.split(" "), "--no-stills"]);
+  assert.equal(edit.status, 0, edit.stderr);
+  assert.match(edit.stdout, /current reading would choose .*Kept the geometry used to verify the suggested focus window/);
+  assert.doesNotMatch(edit.stdout, /To apply it, use|lacks 0\.5 s/);
+  assert.equal(saved()[name].focusTiming, undefined);
+  assert.deepEqual(saved()[name].viewer, viewer);
+  const load = (file: string) => import(pathToFileURL(join(root, "src", file)).href);
+  const { GFX } = await load("gfxItems.ts");
+  assert.deepEqual(GFX.items.find((it: { name: string }) => it.name === name), { ...blade, t0: 0.5, until: 3 });
+  const { faceOf } = await load("gfxPlan.ts");
+  const probe = JSON.parse(text("tools/out/gfx/reading-probe.json")!).items[0];
+  assert.deepEqual(probe.corners, faceOf(blade).corners);
+  assert.deepEqual([probe.f0, probe.f1], [15, 90]);
+});
 
 test("a Python without numpy, scipy and Pillow stops gfx-add before anything is written", { timeout: 60_000 }, t => {
   const { root, run, text, env } = project(t);

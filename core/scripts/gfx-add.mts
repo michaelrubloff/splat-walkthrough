@@ -2,39 +2,48 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import {
-  closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync,
+  closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-  anchorOf, applySet, chooseDesign, engineRefusal, insertEntries, parseArgs, pieceName, preconditionWarnings, readNotes,
-  alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundQuality, lastHeading, nextTurnTarget, SENTINEL, sentinelHint, walkPath,
+  anchorOf, applySet, boardMount, chooseDesign, engineRefusal, flagRefusal, insertEntries, paintGroundWarning, paintLane, parseArgs, pieceName, preconditionWarnings, readNotes, setValueProblem,
+  alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundQuality, groundStop, hangReach, HANG_WITHIN, lastHeading, nextTurnTarget, SENTINEL, denseLayers, profileBins, signHang, sentinelHint, STANDS_AT_PIN, walkPath,
+  readWallFit, rebuildInput, wallArgs, wallInputs, wallPoint, wallWarnings,
   type AddRequest, type Note, type PaintGrid, type Piece,
 } from "../src/gfxAdd.ts";
 import { pythonAdvice, pythonFor, type PythonChoice } from "../src/gfxAddPython.ts";
 import { designOf } from "../src/gfxDesign.ts";
-import { buildTiles, coverage, formatReport, nearCameraWarning, summarizeChecks, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
-import type { GfxConfig, GfxItem, PaintItem, RouteItem } from "../src/gfxPlan.ts";
-import { entrySource, RECIPES, SHARED_FIELDS, type FromNoteKind, type RecipeInput, type UV } from "../src/kinds/recipes.ts";
+import { buildTiles, coverage, formatReport, hasWords, nearCameraWarning, onGround, summarizeChecks, doneTileFrame, uncoveredAt, seeThroughNote, wallLine, type CheckLine, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
+import type { GfxConfig, GfxItem, P3, PaintItem, RouteItem, WallFit } from "../src/gfxPlan.ts";
+import { entrySource, noHangAt, RECIPES, SHARED_FIELDS, type Recipe, type RecipeInput, type UV } from "../src/kinds/recipes.ts";
 import { readPlace } from "../src/place.ts";
 import { treatmentsFor } from "../src/themes.ts";
 
 const itemsFile = "src/gfxItems.ts";
 const savedFile = "tools/out/gfx/pieces.json";
+type SavedPieces = Record<string, RecipeInput & Pick<CheckLine, "focusTiming">>;
 const projectionFile = "tools/out/gfx_projection.json";
 const coverFile = "tools/out/gfx_cover.json";
+const tilesFile = "tools/out/gfx/tiles.json"; // the contact sheet's tiles, for tools/gfxstills.py
+const probeFile = "tools/out/gfx/reading-probe.json"; // one piece before it is written, for gfxcover --projection
+const probeCoverFile = "tools/out/gfx/reading-cover.json";
 const estimate = "estimate: about 30k tokens per piece with a note; without a note expect about 45k (finding the spot); a new design is far more";
 type Say = (text: string, warning?: boolean) => void;
 const read = (file: string) => readFileSync(file, "utf8");
 const json = (file: string) => JSON.parse(read(file).replace(/^\uFEFF/, ""));
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-function recipeFor(kind: string) {
+function recipeFor(kind: string): Recipe {
   const refusal = engineRefusal("", kind, undefined, false);
   if (refusal) throw new Error(refusal);
-  return RECIPES[kind as FromNoteKind];
+  return RECIPES[kind as keyof typeof RECIPES];
 }
+// A board or a screen is on a wall or hung: it needs a note on the wall only when it goes there (inputFor decides when
+// `--mount` is not given).
+const mounted = (kind: string) => kind === "board" || kind === "screen";
+const onWall = (piece: Piece) => recipeFor(piece.kind).measures.includes("wall") && (!mounted(piece.kind) || piece.mount === "wall");
 
 function checkEngine(engine: string, kind: string, design: string | undefined, fit: boolean) {
   const refusal = engineRefusal(engine, kind, design, fit);
@@ -62,13 +71,27 @@ function checkPython() {
   }
 }
 
-function pythonTool(tool: string, args: string[]) {
+/**
+ * A Python tool's stdout; one that fails says why on the last line of its stderr. With `said`, the lines a tool that
+ * succeeds starts with its own name (`wallat: ...`: its warnings) go into `said`, once each: execFileSync drops a piped
+ * stderr on success, so it is written to a file instead.
+ */
+function pythonTool(tool: string, args: string[], said?: Set<string>) {
+  const dir = said && mkdtempSync(join(tmpdir(), "gfx-add-"));
+  const file = dir && join(dir, "stderr.txt");
+  const fd = file ? openSync(file, "w") : undefined;
+  const stderr = () => file ? read(file) : "";
   try {
-    return execFileSync(python.exe, ["-I", `tools/${tool}.py`, ...args],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const out = execFileSync(python.exe, ["-I", `tools/${tool}.py`, ...args],
+      { encoding: "utf8", stdio: ["ignore", "pipe", fd ?? "pipe"] });
+    for (const line of stderr().split(/\r?\n/)) if (line.startsWith(`${tool}: `)) said!.add(line.trim());
+    return out;
   } catch (error) {
-    const detail = (error as { stderr?: string }).stderr?.trim().split(/\r?\n/).at(-1);
+    const detail = (stderr() || (error as { stderr?: string | null }).stderr)?.trim().split(/\r?\n/).at(-1);
     throw new Error(detail || message(error));
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+    if (dir) rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -85,7 +108,15 @@ async function projectWalk() {
   // The lens can sway during the final hold even after the walker has arrived.
   const travel = path.slice(0, frameAt(passes.at(-1)!.passedAt) + 1);
   let timeline: ReturnType<typeof motion.timelineForTools> | undefined;
-  return { path, travel, passes, frameAt,
+  return { path, travel, passes, frameAt, hFov: motion.FRAME_HFOV,
+    /**
+     * How near the walk comes to `p` horizontally from time t on, from the frame resolveGfx starts a wake's search at,
+     * to the mm and never nearer; undefined when the film ends first.
+     */
+    nearest(p: UV, t: number) {
+      const after = path.slice(Math.max(0, Math.ceil(t * motion.FPS - 1e-9)));
+      return after.length ? Math.ceil(Math.min(...after.map(q => Math.hypot(q.u - p.u, q.v - p.v))) * 1000) / 1000 : undefined;
+    },
     floor(frame: number) {
       timeline ??= motion.timelineForTools();
       const { y, base } = timeline.perFrame[frame];
@@ -97,40 +128,95 @@ async function projectWalk() {
 }
 type Walk = Awaited<ReturnType<typeof projectWalk>>;
 
+function clearancePoints(anchor: UV, heading: UV) {
+  return [0, 0.25, -0.25].flatMap(d => [String(anchor.u - d * heading.v), String(anchor.v + d * heading.u)]);
+}
+
+function nearbyHangHint(anchor: UV, heading: UV, fixedGround?: number) {
+  const args = [...clearancePoints(anchor, heading), "--nearby", String(HANG_WITHIN)];
+  if (fixedGround !== undefined) {
+    args.push("--ground", String(fixedGround));
+    if (fixedGround > 1) args.push("--above", String(fixedGround + 2.5));
+  }
+  try {
+    const at = JSON.parse(pythonTool("vclear", args));
+    if (!at) return "";
+    if (![at.u, at.v, at.y].every(Number.isFinite)) throw new Error("expected a measured point");
+    const du = at.u - anchor.u, dv = at.v - anchor.v;
+    const direction = ([[du, "U"], [dv, "V"]] as const).filter(([delta]) => Math.abs(delta) >= 0.001)
+      .map(([delta, axis]) => `${delta > 0 ? "+" : "-"}${Math.abs(delta).toFixed(2)} m in ${axis}`).join(", ");
+    return `. Nearest measured spot under a ceiling or beam: (${at.u.toFixed(3)}, ${at.v.toFixed(3)}), ${Math.hypot(du, dv).toFixed(2)} m away (${direction}), underside at y=${at.y.toFixed(2)} m`;
+  } catch (error) {
+    return `. Nearby ceiling search unavailable: ${message(error)}`;
+  }
+}
+
 function clearance(anchor: UV, heading: UV, above?: number) {
-  const args = [0, 0.25, -0.25].flatMap(d => [String(anchor.u - d * heading.v), String(anchor.v + d * heading.u)]);
+  const args = clearancePoints(anchor, heading);
   if (above !== undefined) args.push("--above", String(above));
-  const lines = pythonTool("vclear", args).split(/\r?\n/).filter(line => line.startsWith("UV ("));
-  if (lines.length !== 3) throw new Error("Expected three vclear measurements.");
-  return lines.map(line => {
+  args.push("--profile"); // the whole opacity-by-height profile: the line for people stops at 400 characters
+  const out = pythonTool("vclear", args).split(/\r?\n/);
+  const starts = out.flatMap((line, i) => line.startsWith("UV (") ? [i] : []);
+  if (starts.length !== 3) throw new Error("Expected three vclear measurements.");
+  return starts.map((start, k) => {
+    const line = out[start];
     const match = /; ground ([+-](?:\d+\.\d+|nan)) m; /.exec(line);
     if (!match) throw new Error(line);
+    const ground = Number(match[1]);
     const under = /; underside overhead (\d+\.\d+) m;/.exec(line);
-    return { ground: Number(match[1]), underside: under ? Number(under[1]) : NaN };
+    // The lines after a point's own: the heights with splats above 2 m for people, then all of them for us.
+    const own = out.slice(start + 1, starts[k + 1] ?? out.length);
+    const bins = own.map(profileBins).find(Boolean);
+    const human = own.find(l => l.includes("opacity by height"));
+    // Dense against what is overhead, not the floor (on an upper level the profile from 2 m holds the floor itself).
+    const layers = !under ? undefined : bins ? denseLayers(bins.filter(([h]) => !(h <= ground + 1))) : human ? denseLayers(human) : undefined;
+    return { ground, underside: under ? Number(under[1]) : NaN, layers };
   });
 }
 
-function measureGround(piece: Piece, name: string, anchor: UV, heading: UV, walk: Walk, frame: number, say: Say) {
-  if (piece.ground !== undefined && piece.kind !== "dimension") return { ground: piece.ground };
+function measureGround(piece: Piece, name: string, anchor: UV, heading: UV, walk: Walk, frame: number, say: Say,
+    point?: P3 | null) {
+  const hangs = recipeFor(piece.kind).measures.includes("underside"); // a dimension's top, a sign's hangTo
+  if (piece.ground !== undefined && !hangs) return { ground: piece.ground };
   let samples = clearance(anchor, heading);
   const fallback = piece.ground === undefined && samples.some(p => Number.isNaN(p.ground)) ? walk.floor(frame) : undefined;
   if (fallback !== undefined) say(`${name}  vclear ground +nan; using the walk floor at frame ${frame}: ${fallback.toFixed(3)} m.`);
-  const result = groundAgreement(samples.map(p => Number.isNaN(p.ground) ? fallback ?? NaN : p.ground));
+  const grounds = samples.map(p => Number.isNaN(p.ground) ? fallback ?? NaN : p.ground);
+  const result = groundAgreement(grounds);
   if (piece.ground === undefined) {
-    if (!result.ok) throw new Error(`Ground samples differ by ${result.spread.toFixed(3)} m (limit 0.03 m).`);
+    // A piece standing at its pin is measured near the pin's own height: stray splats under stairs agree with each other.
+    const pin = fallback === undefined && STANDS_AT_PIN.has(piece.kind) ? point?.y : undefined;
+    const stop = groundStop(grounds, () => walk.floor(frame), frame, pin);
+    if (stop) throw new Error(stop);
     if (fallback === undefined) say(`${name}  ground ${result.ground.toFixed(3)} m, three points within ${(result.spread * 1000).toFixed(0)} mm.`);
   }
   const ground = piece.ground ?? result.ground;
   let underside: number | undefined;
-  if (piece.kind === "dimension") {
+  if (hangs) {
     // On an upper level the default overhead search can find the floor itself.
     if (ground > 1) samples = clearance(anchor, heading, ground + 2.5);
-    const top = groundAgreement(samples.map(p => p.underside));
-    if (!top.ok || !(top.ground > ground)) throw new Error("No agreeing measured underside above the ground at the three points.");
-    underside = top.ground;
-    say(`${name}  underside ${underside.toFixed(2)} m.`);
+    if (piece.kind === "sign" || mounted(piece.kind)) {
+      // A sign, a board or a screen hangs from the click if it is overhead, else the lowest dense layer; with nothing overhead its recipe stops.
+      underside = signHang(ground, point, samples);
+      const reach = underside === undefined ? undefined : hangReach(ground, point, underside);
+      if (piece.kind === "sign" && reach && !reach.ok) { // more than 6 m up: too high to hang from (boardMount decides a board's)
+        say(`${name}  ${reach.why}.`);
+        underside = undefined;
+      }
+      if (underside !== undefined) say(`${name}  hangs from ${underside.toFixed(2)} m${point && underside === point.y ? " (the clicked point)" : ""}.`);
+    } else {
+      const top = groundAgreement(samples.map(p => p.underside));
+      if (!top.ok || !(top.ground > ground)) throw new Error("No agreeing measured underside above the ground at the three points.");
+      underside = top.ground;
+      say(`${name}  underside ${underside.toFixed(2)} m.`);
+    }
   }
   return { ground, underside, fallback };
+}
+
+// A piece on a wall stands on the floor wallat measured in front of the wall (it refuses a wall with none).
+function wallGround(piece: Piece, wall: WallFit): { ground: number; underside?: number; fallback?: number } {
+  return { ground: piece.ground ?? wall.ground };
 }
 
 type Line = { from: UV; to: UV };
@@ -191,6 +277,13 @@ function measureRoadSurface(name: string, line: Line, lane: number, center: numb
       const quality = `${name}  ${summary}, ${outlierCells} outlier cells${spans ? "; uncaptured along " + spans : ""}${retry}.`;
       const warn = outlierCells > 0 || (coverage !== null && coverage < 0.75);
       say(quality + (warn ? " Consider a shorter or moved piece." : ""), warn);
+      // roadsurface's own warnings (a low-confidence hole cut from the lettering, a slab edge) are the piece's, with the
+      // width and slab it ran with so that a rerun by hand (--hole, --no-detect) can match them.
+      const ran = ["--half", "--slab"].flatMap(flag => args.includes(flag) ? [`${flag} ${args[args.indexOf(flag) + 1]}`] : []).join(" ");
+      for (const line of output.split(/\r?\n/)) {
+        const warning = /^\s*WARNING:\s*(.+)$/.exec(line);
+        if (warning) say(`${name}  roadsurface: ${warning[1].trim()} (gfx-add ran it with ${ran})`, true);
+      }
       return { source, to, cut };
     }
   } finally {
@@ -205,6 +298,7 @@ function placementFor(piece: Piece, notes: Note[]) {
   return {
     ...(piece.at ? { anchor: piece.at, t: 0 } : pinned(notes, piece.note!)),
     note: notes.find(n => n.id === piece.note),
+    endNote: notes.find(n => n.id === piece.toNote),
     target: pin(piece.targetNote, piece.target),
     to: pin(piece.toNote, piece.to),
   };
@@ -248,7 +342,10 @@ type Projection = { fps: number; frames: number; items: {
 
 async function renderStills(pieces: TilePiece[], extras: Extras): Promise<string> {
   const tiles = buildTiles(pieces, existsSync("tools/out/gfx/light-checked.json"));
-  const child = spawn(python.exe, ["-I", "tools/gfxstills.py", "--tiles", JSON.stringify(tiles),
+  // In a file, not on the command line: a dozen ground pieces in view of each other pass Windows' 32,767 characters.
+  mkdirSync("tools/out/gfx", { recursive: true });
+  writeFileSync(tilesFile, JSON.stringify(tiles));
+  const child = spawn(python.exe, ["-I", "tools/gfxstills.py", "--tiles-file", tilesFile,
     "--out", "tools/out/gfx/sheet.jpg"], { stdio: ["ignore", "pipe", "inherit"] });
   const labels = new Map(tiles.map(t => [t.label, t]));
   const light: string[] = [];
@@ -262,6 +359,7 @@ async function renderStills(pieces: TilePiece[], extras: Extras): Promise<string
     if (changed && tile?.check === "ground") visible.set(tile.piece, `visible: ${changed[2]} px in its footprint`);
     else if (changed && tile?.check === "light") light.push(`project light: ${changed[2]} px changed`);
     else if (changed && tile) extras[tile.piece].push(line);
+    else if (line.startsWith("warning: light not checked")) light.push(line.slice("warning: ".length)); // nothing changed: not spent
     else if (warning && visible.has(warning[1])) visible.set(warning[1], visible.get(warning[1]) + "; may not read");
     else if (line.startsWith("sheet ")) sheet = line;
     else console.log(line); // Forward the flushed time estimate before the engine starts.
@@ -275,7 +373,8 @@ async function renderStills(pieces: TilePiece[], extras: Extras): Promise<string
   return [sheet, ...light].join("; ");
 }
 
-async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, checks: boolean, stills: boolean, headings: Extras = {}) {
+async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, savedForChecks: SavedPieces | undefined, stills: boolean, headings: Extras = {}) {
+  const checks = savedForChecks !== undefined;
   if (!selected.length) throw new Error(`No saved pieces in ${savedFile} to render.`);
   let projection: Projection | undefined;
   let exportText = "";
@@ -308,9 +407,15 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, check
     const done = measured?.done ?? (it.kind === "arrow" ? Math.ceil(endTime * cam.fps - 1e-9) : Math.round(endTime * cam.fps));
     const sample = cover?.items.find(p => p.name === it.name && p.kind === it.kind);
     const coverFrame = cover && sample && measured ? coverage(sample, cover.fps, cover.step, measured).frame : undefined;
-    const piece: TilePiece = { name: it.name, done: inFilm(done), draws: inFilm(Math.round((it.t0 + drawTime / 2) * cam.fps)),
+    // The done tile shows the piece once it is finished and in frame (from its front), when it ever is.
+    // The done tile (and its self-lit pair) shows the piece once it is finished, in frame (from its front) and, when the
+    // cover was tested, with nothing in the scan in front of it: where it is read.
+    const clear = cover && sample ? uncoveredAt(sample, cover.fps, cover.step) : undefined;
+    const shown = measured && Array.isArray(measured.inFrame) ? doneTileFrame(measured.inFrame, done, measured.f1, clear) : done;
+    const piece: TilePiece = { name: it.name, done: inFilm(shown), draws: inFilm(Math.round((it.t0 + drawTime / 2) * cam.fps)),
       cover: coverFrame === undefined ? undefined : inFilm(coverFrame), selfLit: recipeFor(it.kind).selfLit(it.design) };
-    if (it.kind === "paint" || it.kind === "route") {
+    // One table (gfxAddReport's) says which kinds lie on the ground and which show words.
+    if (onGround(it)) {
       const end = measured?.f1 ?? Math.min(cam.frames, Math.round((it.until ?? Infinity) * cam.fps));
       const footprint = measureFootprint(it, cam, done, end);
       if (footprint.frame !== undefined) {
@@ -318,7 +423,7 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, check
           exclude: otherPieceBoxes(all, name, footprint.frame, cam, motion) };
       } else extras[name].push("The piece never finishes in the film.");
       if (measured) measured.groundAreaPx = footprint.area;
-    } else if (checks && measured && (it.kind === "arrow" || it.kind === "dimension" || it.kind === "title")) {
+    } else if (checks && measured) { // every upright piece: how near the walk passes it
       const pose = it.kind === "arrow" ? arrowPose(it, motion) : undefined;
       const center = it.kind !== "arrow" ? faceOf(it).center : undefined;
       const warning = nearCameraWarning(Math.max(0, measured.f0), Math.min(cam.frames, measured.f1), cam.fps,
@@ -326,21 +431,34 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, check
       if (warning) extras[name].push(warning);
     }
     tilePieces.push(piece);
-    const hasText = it.kind === "dimension" ? !!it.caption?.trim() :
-      (it.kind === "title" || it.kind === "paint") && !!it.lines?.some(line => line.trim());
-    descriptors.push({ name: it.name, kind: it.kind, hasText });
-    if (!checks && (!sample || !measured) && it.kind !== "route" && it.kind !== "paint") extras[it.name].push("No saved reading window for this piece.");
+    descriptors.push({ name: it.name, kind: it.kind, hasText: hasWords(it) });
+    const seeThroughLetters = designOf(it).seeThroughLetters;
+    if (!checks && seeThroughLetters && hasWords(it)) extras[name].push(seeThroughNote(seeThroughLetters));
+    if (!checks && (!sample || !measured) && !onGround(it)) extras[it.name].push("No saved reading window for this piece.");
   }
-  const lines = checks && projection && cover ? summarizeChecks(projection, exportText, cover, descriptors) : [];
+  const lines = checks && projection && cover ? summarizeChecks(projection, exportText, cover, descriptors, (name, t0, until) => {
+    const original = cfg.items.find(it => it.name === name)!;
+    try {
+      return resolveGfx({ ...cfg, items: [{ ...original, t0, until }] }, cam).items[0].t0;
+    } catch {
+      return undefined; // The wake may never trigger in the proposed window.
+    }
+  }) : [];
   if (lines.some(l => l.warnings.some(w => w.startsWith("FAIL")))) process.exitCode = 1;
-  let sheet: string | undefined;
-  try {
-    if (stills) sheet = await renderStills(tilePieces, extras);
-  } finally {
-    if (lines.length) console.log(formatReport(lines, extras, headings));
-    else for (const it of selected) console.log([it.name, ...extras[it.name].map(s => "  " + s)].join("\n"));
+  // The checks print before the stills render (minutes): a stills run that is stopped keeps them. What the stills add
+  // follows, then the sheet.
+  const printed = new Map(selected.map(it => [it.name, extras[it.name].length]));
+  if (lines.length) console.log(formatReport(lines, extras, headings));
+  else for (const it of selected) console.log([it.name, ...extras[it.name].map(s => "  " + s)].join("\n"));
+  // Remember only the timing pairs actually printed, so an ordinary retime still gets its resize advice.
+  if (savedForChecks && lines.some(line => line.focusTiming || savedForChecks[line.name].focusTiming)) {
+    for (const { name, focusTiming } of lines) savedForChecks[name].focusTiming = focusTiming;
+    replaceFile(savedFile, JSON.stringify(savedForChecks, null, 2) + "\n");
   }
-  if (sheet) console.log(sheet);
+  if (!stills) return;
+  const sheet = await renderStills(tilePieces, extras);
+  for (const it of selected) for (const added of extras[it.name].slice(printed.get(it.name))) console.log(`${it.name}  ${added}`);
+  console.log(sheet);
 }
 
 async function projectConfig(): Promise<GfxConfig> {
@@ -355,6 +473,17 @@ async function projectConfig(): Promise<GfxConfig> {
   }
 }
 
+/** The project room's handedness (src/gfxPlan.ts loads src/scene.json, which a project has). */
+async function roomHand(): Promise<1 | -1> {
+  return (await import("../src/gfxPlan.ts")).roomHand();
+}
+
+/** A field's value as the recipe builds it without any --set of that field; undefined when it has none. */
+function recipeValue(recipe: Recipe, input: RecipeInput, field: string): unknown {
+  const { [field]: _, ...set } = input.set ?? {};
+  try { return recipe.build({ ...input, set }).item[field]; } catch { return undefined; }
+}
+
 function recordedItems(saved: Record<string, RecipeInput>, items: Map<string, GfxItem>) {
   const hand = [...items.keys()].filter(name => !Object.hasOwn(saved, name));
   if (hand.length) console.log(`not in pieces.json: ${hand.join(", ")} (left as is)`);
@@ -365,6 +494,42 @@ function recordedItems(saved: Record<string, RecipeInput>, items: Map<string, Gf
   });
 }
 
+/** The second note's clicked point for a piece between two notes: only --to-note names it. */
+function endPoint(piece: Piece, placement: Placement) {
+  if (piece.toNote === undefined) throw new Error(`${piece.kind} runs between two notes: add --to-note N (the other end), after --note ${piece.note ?? "N"}`);
+  if (piece.to || piece.alongWalk !== undefined) throw new Error(`${piece.kind} takes its other end from --to-note only`);
+  const point = placement.endNote?.point;
+  if (!point) throw new Error(`note ${piece.toNote} has no point on the scan: pin it on the structure the band runs along`);
+  return point;
+}
+
+/**
+ * The walls wallat fits at a band's two notes, when it finds one at both (a pin on a beam's underside has none); what
+ * wallat says about them then goes into `said`.
+ */
+function endWalls(at: P3, end: P3, toward: UV, said: Set<string>): Pick<RecipeInput, "wall" | "endWall"> {
+  const lines = new Set<string>();
+  const fit = (p: P3) => { try { return readWallFit(pythonTool("wallat", wallArgs(p, toward), lines)); } catch { return undefined; } };
+  const wall = fit(at), endWall = wall && fit(end);
+  if (!wall || !endWall) return {};
+  for (const line of lines) said.add(line);
+  return { wall, endWall };
+}
+
+/** The underside overhead at the middle of a band, searched from its height up; undefined (said) where nothing is found within reach. */
+function midspanUnderside(name: string, a: P3, b: P3, say: Say): number | undefined {
+  const y = (a.y + b.y) / 2;
+  const du = b.u - a.u, dv = b.v - a.v, length = Math.hypot(du, dv);
+  if (!(length > 0)) return undefined;
+  const middle = { u: (a.u + b.u) / 2, v: (a.v + b.v) / 2 };
+  const samples = clearance(middle, { u: du / length, v: dv / length }, y);
+  const top = groundAgreement(samples.map(p => p.underside));
+  if (samples.every(p => Number.isNaN(p.underside))) { say(`${name}  nothing overhead at the middle of the band.`); return undefined; }
+  if (!top.ok) { say(`${name}  the three overhead readings at the middle differ by ${(top.spread * 1000).toFixed(0)} mm (limit 30 mm): no rods.`, true); return undefined; }
+  say(`${name}  underside ${top.ground.toFixed(2)} m at the middle of the band.`);
+  return top.ground;
+}
+
 async function inputFor(piece: Piece, name: string, design: string | undefined, placement: Placement, walk: Walk, say: Say, placementNote: Say) {
   const { anchor, t, note } = placement;
   const t0 = piece.t0 ?? t;
@@ -372,19 +537,84 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
   const faceToward = note?.where ?? walk.path[frame];
   const remaining = walk.travel.slice(Math.min(frame, walk.travel.length - 1));
   const recipe = recipeFor(piece.kind);
-  let heading: UV = { u: 1, v: 0 };
-  if (piece.ground === undefined || piece.kind === "dimension") {
+  const pathHeading = (): UV => {
     if (remaining.some(p => p.u !== remaining[0].u || p.v !== remaining[0].v)) {
       const back = lastHeading([...remaining].reverse());
-      heading = { u: -back.u, v: -back.v };
-    } else heading = lastHeading(walk.travel);
+      return { u: -back.u, v: -back.v };
+    }
+    return lastHeading(walk.travel);
+  };
+  // What wallat says on stderr about the walls this piece is measured on (a retry within 0.25 m, something in front of
+  // or behind the wall, its own splats off the plane): the piece's warnings, once each.
+  const wallSaid = new Set<string>();
+  const wallat = (args: string[]) => pythonTool("wallat", args, wallSaid);
+  const sayWallat = () => { for (const line of wallSaid) say(`${name}  ${line}`, true); };
+  // A board or a screen goes on the wall when wallat accepts the click as one; only when it refuses does it hang (an
+  // underside within 6 m above the ground at the click, or a click overhead). --mount decides either way (ruling R15).
+  let mount: "wall" | "hang" | undefined;
+  let fitted: ReturnType<typeof wallInputs> | undefined;
+  let hung: ReturnType<typeof measureGround> | undefined; // a hung piece's ground and underside, measured once
+  if (mounted(piece.kind)) {
+    let refused: unknown;
+    if (piece.mount !== "hang" && note?.point) {
+      try { fitted = wallInputs(recipe, note.point, faceToward, wallat); } catch (error) { refused = error; wallSaid.clear(); }
+    }
+    let overhead: ReturnType<typeof measureGround> | undefined;
+    const said: [string, boolean | undefined][] = []; // its lines, said once the piece hangs
+    const keep: Say = (text, warning) => { said.push([text, warning]); };
+    if (piece.mount === undefined && !fitted) {
+      try { overhead = measureGround(piece, name, anchor, pathHeading(), walk, frame, keep, note?.point); } catch { /* none */ }
+    } else if (piece.mount === "hang") overhead = measureGround(piece, name, anchor, pathHeading(), walk, frame, keep, note?.point);
+    const choice = boardMount(piece.mount, note?.point, overhead?.ground, overhead?.underside, piece.mount === undefined && note?.point ? !!fitted : undefined);
+    mount = choice.mount;
+    if (mount === "wall" && !fitted && refused) {
+      const hint = overhead ? nearbyHangHint(anchor, pathHeading(), piece.ground ?? overhead.fallback) : "";
+      throw new Error(`${message(refused)}; it does not hang either: ${choice.why}${hint}`);
+    }
+    placementNote(`${name}  mount ${mount}: ${choice.why}.`);
+    if (mount === "hang" && overhead) {
+      hung = overhead;
+      for (const [text, warning] of said) placementNote(text, warning);
+    }
   }
-  const { ground, underside, fallback } = measureGround(piece, name, anchor, heading, walk, frame, placementNote);
+  // A recipe that measures "wall" gets the wall at the note's point, its normal toward where the walker stands.
+  const { at, wall } = fitted ?? wallInputs(mount === "hang" ? { measures: [] } : recipe, note?.point, faceToward, wallat);
+  if (recipe.usesEnd) {
+    const end = endPoint(piece, placement);
+    const ends = at && recipe.measures.includes("ends") ? endWalls(at, end, faceToward, wallSaid) : {};
+    sayWallat();
+    // The band stays at its pins, even on two faces of a corner (ruling R23: the recipe warns and offers the move), so
+    // the underside is measured there.
+    const underside = at && recipe.measures.includes("midspan") ? midspanUnderside(name, at, end, say) : undefined;
+    // A band between two notes stands on no ground: the recipe takes the two points and the height overhead.
+    const input: RecipeInput = { name, design, anchor, at, end, t0, faceToward, ground: piece.ground ?? 0, underside,
+      text: piece.text, groundImport: undefined, ...ends };
+    return { input, surface: undefined };
+  }
+  if (wall) placementNote(wallLine(name, wall));
+  sayWallat();
+  // On a wall the clicked point is not on the floor: the ground comes from the wall fit unless the recipe measures it.
+  const groundFromWall = wall && !recipe.measures.includes("ground") ? wall : undefined;
+  let heading: UV = { u: 1, v: 0 };
+  if (!groundFromWall && (piece.ground === undefined || recipe.measures.includes("underside"))) heading = pathHeading();
+  const { ground, underside, fallback } = groundFromWall
+    ? wallGround(piece, groundFromWall)
+    : hung ?? measureGround(piece, name, anchor, heading, walk, frame, placementNote, note?.point);
+  if (underside === undefined && (piece.kind === "sign" || mount === "hang")) {
+    throw new Error(noHangAt(anchor, mount === "hang") + nearbyHangHint(anchor, heading, piece.ground ?? fallback));
+  }
   const { walkNote, stray, ...direction } = pieceDirection(piece, placement, recipe.usesLine, walk, remaining, note?.t ?? t0, frame, say);
+  // A board writes its 6 m wake only when the walk surely comes that near after t0; otherwise it flips at t0.
+  const nearest = piece.kind === "board" ? walk.nearest(anchor, t0) : undefined;
+  // Paint turns its words across the strip by the room's handedness; the recipe loads no room of its own.
+  const hand = piece.kind === "paint" ? await roomHand() : undefined;
   // The controller checks PlayCanvas's use of ground on the original ribbon.
   const input: RecipeInput = {
-    name, design, anchor, t0, faceToward, ground, underside, ...direction, text: piece.text, glyphs: piece.glyphs,
+    name, design, anchor, at, wall, mount, t0, faceToward, ground, underside, ...direction,
+    viewer: { u: walk.path[frame].u, v: walk.path[frame].v, hFov: walk.hFov }, text: piece.text, glyphs: piece.glyphs,
+    post: piece.post,
     groundImport: recipe.usesLine ? name.replaceAll("-", "_") + "_ground" : undefined,
+    ...(nearest !== undefined && { nearest }), ...(hand !== undefined && { hand }),
   };
   let surface: string | undefined;
   const slabGround = fallback ?? piece.ground;
@@ -392,18 +622,48 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
   if (input.line) {
     const { paintLayout, routeDefaults } = await import("../src/gfxPlan.ts");
     const item = recipe.build(input).item as PaintItem | RouteItem;
-    const lane = item.kind === "paint" ? paintLayout(item).height : routeDefaults(item).lane;
+    // Paint's words run across the walk: the lane is the lettering's extent across the strip, not along it.
+    const lane = item.kind === "paint" ? paintLane(paintLayout(item), input.line) : routeDefaults(item).lane;
     const measured = measureRoadSurface(name, input.line, lane, center, say, fallback, false,
       piece.alongWalk === undefined ? undefined : ground)!;
     input.line.to = measured.to;
     surface = measured.source;
-    if (measured.cut) say(measured.cut);
+    if (measured.cut) say(`${name}  Warning - ${measured.cut}`, true); // the piece stays at its pin; the user decides on the rest
     else if (stray !== undefined) say(`${piece.kind}  walk strays ${stray.toFixed(2)} m from the straight line.${walkNote ? " " + walkNote : ""}`);
   } else if (fallback !== undefined) {
     const to = { u: anchor.u + 0.25 * heading.u, v: anchor.v + 0.25 * heading.v };
     measureRoadSurface(name, { from: anchor, to }, 0.5, center, say, fallback, true);
   }
   return { input, surface };
+}
+
+/** A screen's clip's height over its width, from its folder's manifest.json (undefined while there is none). */
+function clipAspect(src: unknown): number | undefined {
+  const file = `public/screens/${src}/manifest.json`;
+  if (typeof src !== "string" || !/^[\w-]+$/.test(src) || !existsSync(file)) return undefined;
+  const { w, h } = json(file);
+  return Number.isFinite(h / w) && h > 0 && w > 0 ? h / w : undefined;
+}
+
+/**
+ * A screen's clip: the user's footage or picture (--src) extracted by tools/screenframes.py at the film's frame rate
+ * into public/screens/<piece>/ (git-ignored: never committed). A dry run only reads its size.
+ */
+async function screenClip(piece: Piece, name: string, dryRun: boolean, say: Say): Promise<Pick<RecipeInput, "src" | "aspect">> {
+  if (!piece.src) throw new Error(`${name} needs --src <clip or image>: the user's own footage or picture`);
+  const clip = resolve(piece.src);
+  if (!existsSync(clip)) throw new Error(`--src ${piece.src}: no such file`);
+  const { FPS } = await import("../src/motion.ts");
+  if (dryRun) {
+    const { w, h } = JSON.parse(pythonTool("screenframes", [clip, "--probe"]).trim().split(/\r?\n/).at(-1)!);
+    say(`${name}  clip ${w}x${h}; a dry run extracts nothing (the run writes public/screens/${name}/ at ${FPS} fps).`);
+    return { src: name, aspect: h / w };
+  }
+  const output = pythonTool("screenframes", [clip, "--name", name, "--fps", String(FPS)]);
+  for (const line of output.trim().split(/\r?\n/)) say(`${name}  ${line}`);
+  const aspect = clipAspect(name);
+  if (aspect === undefined) throw new Error(`tools/screenframes.py wrote no public/screens/${name}/manifest.json`);
+  return { src: name, aspect };
 }
 
 function replaceFile(file: string, content: string) {
@@ -434,10 +694,11 @@ function save(source: string, updated: string, saved: Record<string, RecipeInput
   }
 }
 
-async function projectValidator() {
+async function projectFilm() {
   const { filmCamFromMotion, resolveGfx } = await import("../src/gfxResolve.ts");
+  const { readingDistance, readingProbe } = await import("../src/gfxReading.ts");
   const camera = filmCamFromMotion(await import("../src/motion.ts"));
-  return (cfg: GfxConfig) => resolveGfx(cfg, camera);
+  return { camera, readingDistance, readingProbe, validate: (cfg: GfxConfig) => resolveGfx(cfg, camera) };
 }
 
 async function run(request: AddRequest) {
@@ -462,7 +723,7 @@ async function run(request: AddRequest) {
     const cfg = await projectConfig();
     const items = recordedItems(saved, new Map(cfg.items.map(it => [it.name, it])));
     checkPython();
-    await finish(cfg, items, {}, false, true);
+    await finish(cfg, items, {}, undefined, true);
     return;
   }
   const source = read(itemsFile);
@@ -482,7 +743,7 @@ async function run(request: AddRequest) {
   const projectItems = new Map(GFX.items.map(it => [it.name, it]));
   const { treatments } = treatmentsFor(GFX.theme);
   let updated = source;
-  const saved: Record<string, RecipeInput> = existsSync(savedFile) ? json(savedFile) : {};
+  const saved: SavedPieces = existsSync(savedFile) ? json(savedFile) : {};
   let notes: Note[] | undefined;
   const projectNotes = () => notes ??= existsSync("review/notes.json") ? readNotes(json("review/notes.json")) : [];
   const completed = new Map<string, GfxItem>();
@@ -494,10 +755,77 @@ async function run(request: AddRequest) {
   };
   const surfaces = new Map<string, string>();
   let walk: Walk | undefined;
-  let validate: Awaited<ReturnType<typeof projectValidator>> | undefined;
+  let film: Awaited<ReturnType<typeof projectFilm>> | undefined;
+
+  /**
+   * How far a piece's lettering is read from, measured on the walk before its entry is written: the farthest the camera
+   * is while the built piece is finished, wholly in frame from its front and clear of the scan (src/gfxReading.ts; the
+   * scan's cover is tools/gfxcover.py's, the check's "covered while read"), where the check judges its capitals.
+   * Sized from that, the piece grows and may be whole in fewer frames, so it is measured again until the distance
+   * stops growing (three rounds at most). Without such a moment the note's camera sizes it.
+   */
+  async function withReading(recipe: Recipe, input: RecipeInput, fixed?: GfxItem): Promise<RecipeInput> {
+    film ??= await projectFilm();
+    const { camera, readingDistance, readingProbe, validate } = film;
+    const lens = { hFov: input.viewer?.hFov ?? camera.hFov, width: camera.frameSize[0] };
+    const viewer = input.viewer && { u: input.viewer.u, v: input.viewer.v, ...lens };
+    const say = reportFor(input.name, headings);
+    let read: number | undefined, frame = 0, untested: string | undefined;
+    for (let round = 0; round < (fixed ? 1 : 3); round++) {
+      let seen: ReturnType<typeof readingDistance>;
+      let resolved: Parameters<typeof readingDistance>[0];
+      try {
+        const item = fixed ?? recipe.build({ ...input, viewer: viewer && { ...viewer, read } }).item as GfxItem;
+        resolved = validate({ ...GFX, items: [item] }).items[0] as typeof resolved;
+      } catch { break; } // the build reports its own error
+      let clear: ((f: number) => boolean) | undefined;
+      try {
+        mkdirSync("tools/out/gfx", { recursive: true });
+        writeFileSync(probeFile, JSON.stringify(readingProbe(resolved, camera)));
+        pythonTool("gfxcover", ["--projection", probeFile, "--json", probeCoverFile]);
+        const probed: CoverReport = json(probeCoverFile);
+        clear = uncoveredAt(probed.items[0], probed.fps, probed.step);
+      } catch (error) { untested = message(error); } // sized from the frustum alone, and said so
+      seen = readingDistance(resolved, camera, clear);
+      if (!seen || (read !== undefined && seen.distance <= read + 1e-6)) break;
+      ({ distance: read, frame } = seen);
+    }
+    if (untested !== undefined) say(`${input.name}  Warning - the scan's cover was not tested for its reading moment: ${untested}`, true);
+    if (read === undefined) {
+      if (!viewer) {
+        say(`${input.name}  no clear reading moment or saved note camera for a size comparison.`);
+        return input;
+      }
+      say(`${input.name}  never seen finished, whole and clear of the scan on the walk: using the note's camera for the reading distance.`);
+      return { ...input, viewer };
+    }
+    say(`${input.name}  reading distance ${read.toFixed(1)} m, the farthest it is seen finished and whole${untested === undefined ? " with nothing in front" : ""} (${(frame / camera.fps).toFixed(2)} s).`);
+    const at = viewer ?? walkPath([camera.pose(frame)], 0)[0];
+    return { ...input, viewer: { ...at, ...lens, read: Math.ceil(read * 1000) / 1000 } }; // to the mm, never nearer
+  }
 
   async function build(kind: string, input: RecipeInput, surface?: string) {
-    const built = recipeFor(kind).build(input);
+    const recipe = recipeFor(kind);
+    // A screen's height follows its clip: read again when --set names another folder (or none was read yet).
+    if (kind === "screen" && (typeof input.set?.src === "string" || input.aspect === undefined)) {
+      const aspect = clipAspect(input.set?.src ?? input.src);
+      if (aspect !== undefined) input = { ...input, aspect };
+    }
+    // A timing-only edit uses the geometry that the check projected. Re-sizing the letters for the new
+    // reading distance would change both the proposed window and the coverage of the piece.
+    const edits = request.set.filter(edit => edit.name === input.name);
+    const existing = input.rebuild && edits.length && edits.every(edit => ["t0", "until", "wake"].includes(edit.field))
+      ? completed.get(input.name) ?? projectItems.get(input.name) : undefined;
+    const times = Object.fromEntries(edits.map(edit => [edit.field, edit.value]));
+    const retimed = existing ? { ...existing, ...times } as GfxItem : undefined;
+    const advice = saved[input.name]?.focusTiming;
+    const appliedFocusTiming = !!(retimed && advice && times.t0 === advice.t0 && times.until === advice.until && !("wake" in times));
+    const measured = recipe.reads && (retimed || input.viewer) ? await withReading(recipe, input, retimed) : input;
+    if (!retimed) input = measured;
+    const built = recipe.build(input);
+    if (retimed) {
+      built.item = { ...retimed, ...(built.imports.length ? { ground: built.item.ground } : {}) };
+    }
     const item = { ...built.item } as GfxItem;
     checkEngine(engine, kind, item.design, !!GFX.fit);
     designOf(item);
@@ -508,8 +836,8 @@ async function run(request: AddRequest) {
       if (measured === undefined && !existsSync(file)) throw new Error(`Missing ground import ${path}. Rerun roadsurface.py for ${input.name}.`);
       Object.assign(item, { ground: measured === undefined ? json(file) : JSON.parse(measured) });
     }
-    validate ??= await projectValidator();
-    validate({ ...GFX, items: [item] });
+    film ??= await projectFilm();
+    film.validate({ ...GFX, items: [item] });
     const src = entrySource(built);
     const result = insertEntries(updated, [{ name: input.name, src }], imports);
     if (request.dryRun) {
@@ -517,10 +845,30 @@ async function run(request: AddRequest) {
       console.log(preview);
     }
     updated = result.text;
-    saved[input.name] = input;
+    // What the first write chose for its size is saved with it, so every rebuild keeps it.
+    const { rebuild: _rebuild, sized: _sized, ...kept } = input;
+    const sized = input.rebuild ? input.sized : recipe.sized?.(built.item, input);
+    saved[input.name] = { ...kept, ...(sized && { sized }) };
     if (surface !== undefined) surfaces.set(resolve(groundFile(input.name)), surface);
     completed.set(input.name, item);
-    reportFor(input.name, headings)(`${input.name}  anchor (${input.anchor.u}, ${input.anchor.v}) ground ${input.ground} m  design ${item.design}  t0 ${item.t0}`);
+    const ground = recipe.usesEnd ? "" : ` ground ${input.ground} m`;
+    reportFor(input.name, headings)(`${input.name}  anchor (${input.anchor.u}, ${input.anchor.v})${ground}  design ${item.design}  t0 ${item.t0}`);
+    // Older entries have no sized record. Compare the new fit to the dimensions of the actual piece.
+    const reportInput = retimed ? { ...measured, appliedFocusTiming, sized: input.sized ?? recipe.sized?.(built.item, input) } : input;
+    for (const warning of recipe.warn?.(built.item, reportInput) ?? []) reportFor(input.name)(`${input.name}  ${warning}`, true);
+    // An edit can make a paint's words wider than the floor measured for them when the note was added (`--set` of cap
+    // or lines rebuilds on that grid): say so, with the run that measures it again. The piece stays as built.
+    if (item.kind === "paint" && input.line && built.imports.length) {
+      const { paintLayout } = await import("../src/gfxPlan.ts");
+      const grid = item.ground as unknown as Parameters<typeof paintGroundWarning>[2];
+      const warning = paintGroundWarning(input.name, paintLane(paintLayout(item), input.line), grid, python.exe);
+      if (warning) reportFor(input.name)(`${input.name}  ${warning}`, true);
+    }
+    // The piece stays at the pin; the user decides whether to change it.
+    if (input.wall && recipe.wallSpan) {
+      const { w, top } = recipe.wallSpan(built.item);
+      for (const warning of wallWarnings(input.wall, w, top)) reportFor(input.name)(`${input.name}  ${warning}`, true);
+    }
   }
 
   function failed(name: string, error: unknown) {
@@ -534,12 +882,19 @@ async function run(request: AddRequest) {
     const name = pieceName(piece.note, piece.kind, 0, taken);
     taken.add(name);
     try {
+      const refusal = flagRefusal(piece); // a flag the kind does not take stops it, as --post and --src always did
+      if (refusal) throw new Error(refusal);
       checkEngine(engine, piece.kind, piece.design, !!GFX.fit);
-      const choice = chooseDesign(piece.kind, piece.design, place, treatments);
+      const choice = chooseDesign(piece.kind, piece.design, place, treatments, engine, !!GFX.fit);
       checkEngine(engine, piece.kind, choice.design, !!GFX.fit);
       if (choice.note) reportFor(name, headings)(choice.note);
       const needsNotes = [piece.note, piece.toNote, piece.targetNote].some(id => id !== undefined);
+      // A wall piece needs its note's point on the wall; a board or a screen from a note needs one either way.
+      if (onWall(piece) || (mounted(piece.kind) && piece.note !== undefined)) wallPoint(needsNotes ? projectNotes() : [], piece);
       const placement = placementFor(piece, needsNotes ? projectNotes() : []);
+      if (piece.at && piece.t0 === undefined) {
+        reportFor(name)(`${name}  no --t0: it starts at 0 s, facing where the walker is then; give --t0 <s> to start it later`, true);
+      }
       prepared.push({ piece, name, design: choice.design, placement });
     } catch (error) { failed(name, error); }
   }
@@ -562,23 +917,30 @@ async function run(request: AddRequest) {
     try {
       walk ??= await projectWalk();
       const { input, surface } = await inputFor(piece, name, design, placement, walk, reportFor(name), reportFor(name, headings));
+      if (piece.kind === "screen") Object.assign(input, await screenClip(piece, name, request.dryRun, reportFor(name, headings)));
       await build(piece.kind, input, surface);
     } catch (error) { failed(name, error); }
   }
   for (const name of editedNames) {
     try {
       if (!Object.hasOwn(saved, name)) throw new Error(`No saved input in ${savedFile}`);
-      let input = saved[name];
+      const { focusTiming: _previousAdvice, ...prior } = saved[name];
+      let input = prior;
       const kind = completed.get(name)?.kind ?? projectItems.get(name)?.kind ?? name.split("-").pop()!;
       const recipe = recipeFor(kind);
-      const current = recipe.build(input).item;
+      // A paint saved before gfx-add passed the room's handedness takes it now.
+      if (kind === "paint" && input.hand === undefined) input = { ...input, hand: await roomHand() };
+      const current = completed.get(name) ?? projectItems.get(name) ?? recipe.build(input).item;
       for (const edit of request.set.filter(edit => edit.name === name)) {
         if (![SHARED_FIELDS, recipe.fields, current].some(fields => Object.hasOwn(fields, edit.field)) && edit.field !== "until") {
           throw new Error(`Unknown ${kind} field "${edit.field}". See --fields ${kind}.`);
         }
+        // Of the field's type, as the recipe builds it (an earlier --set of it may be the broken value being fixed).
+        const problem = setValueProblem(name, edit.field, recipeValue(recipe, input, edit.field), edit.value);
+        if (problem) throw new Error(problem);
         input = applySet(input, edit.field, edit.value);
       }
-      await build(kind, input);
+      await build(kind, rebuildInput(recipe, saved[name], input));
     } catch (error) { failed(name, error); }
   }
   if (request.dryRun) {
@@ -589,7 +951,7 @@ async function run(request: AddRequest) {
     save(source, updated, saved, surfaces);
     for (const [name, item] of completed) projectItems.set(name, item);
     const items = request.stillsOnly ? recordedItems(saved, projectItems) : [...completed.values()];
-    await finish({ ...GFX, items: [...projectItems.values()] }, items, extras, true, !request.noStills, headings);
+    await finish({ ...GFX, items: [...projectItems.values()] }, items, extras, saved, !request.noStills, headings);
   }
 }
 
@@ -627,16 +989,19 @@ try {
 --at <u,v>         start a piece at room coordinates
 --kind <kind>      choose the piece's kind
 --design <id>      choose a design
+--post             stand a label on a post (a placard always does)
 --text <words>     add a line of text (repeatable)
---glyph <name>     add a paint glyph (repeatable)
+--glyph <name>     add a paint glyph, a neon shape, or a pylon line's arrow: left, right, up or none (repeatable)
+--mount <wall|hang> put a board or a screen on the wall or hang it (by default: the wall when the note is on one, else hung from what is overhead within 6 m)
+--src <clip or image> a screen's footage: extracted at the film's frame rate into public/screens/<piece>/ (never committed)
 --along-walk <m>   follow the walk for this distance
 --to <u,v>         end a route or paint strip at room coordinates
---to-note <N>      end a route or paint strip at a pinned note
+--to-note <N>      end a route, a paint strip or a ticker at a pinned note
 --target <u,v>     aim an arrow at room coordinates
 --target-note <N>  aim an arrow at a pinned note
 --t0 <s>           set the start time in seconds
 --ground <m>       use this height instead of measuring
---fields <kind>    list fields and defaults
+--fields <kind>    list a kind's fields (defaults where set)
 --set <name>.<field>=<value>  rebuild a saved piece with an edit
 --dry-run          preview entries and estimate without writing
 --no-stills        skip rendering the contact sheet

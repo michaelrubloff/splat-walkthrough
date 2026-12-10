@@ -9,20 +9,51 @@
  * drawing itself at t0 and every later moment is a closed-form function of the film's time ([pure-time]).
  *
  * Kinds:
- *   sign       a plate hung on two rods from a structure overhead; it swings down and its letters rise
- *   label      a plate pinned to a real object by a rod (anchor), or standing on its own post (post)
+ *   sign       a plate hung on two rods (or chains) from a structure overhead; it swings down and its letters rise
+ *   label      a plate pinned to a real object by a rod (anchor), a callout with a glowing dot on it, or a placard on its own post (post)
  *   dimension  a banded ranging pole from the ground to a measured height, with a plate that counts up to the value
  *   title      large letters standing on the ground, rising out of it one by one
  *   route      a ribbon laid on the ground along a line, drawing itself out and ending in an arrow
  *   arrow      a hovering wayfinding arrow aimed at a point or the walk's next waypoint
- *   ticker     an LED band between two points, its message scrolling along it (src/gfxTicker.ts; PlayCanvas: src/pc/gfxTickerPc.ts)
+ *   ticker     an LED band between two points, its message scrolling along it: the original amber band (src/gfxTicker.ts; PlayCanvas: src/pc/gfxTickerPc.ts),
+ *              an RGB full color board or a news crawl with a label block (src/kinds/ticker.ts)
+ *   neon       glowing tubes on a wall forming a word, an arrow or a shape; they strike on, and arrows chase (src/kinds/neon.ts)
+ *   board      a flip-dot sign, a split-flap departure board or a flip-disc wall that flips to its message (src/kinds/board.ts)
+ *   blade      a sign standing out from a wall on a bracket, its face square to the wall so it reads from both sides; the bracket swings out (src/kinds/blade.ts)
+ *   pylon      a wayfinding totem standing on the ground (transit enamel, park timber, glass and steel, or a digital screen);
+ *              it rises out of the ground, its panels turn into place and its arrows pulse (src/kinds/pylon.ts)
+ *   marquee    bulb letters on a wall (theater channel letters in a box, painted carnival wood, caged industrial steel); the letters come on one by one, then the bulbs chase (src/kinds/marquee.ts)
+ *   screen     an LED wall, a display in a bezel or a stack of old CRT monitors playing the user's own clip frame-exact
+ *              (src/kinds/screen.ts; its frames: src/kinds/screenFrames.ts)
  */
+import { FONT } from "./dotFont.ts";
 import { roomToWorld } from "./room.ts";
+import { boardCap, boardFront, boardGrid, boardScale, boardSettle, boardSpan } from "./kinds/boardPlan.ts";
+import { bladeDefaults, bladeLettering, BLADE_DESIGN_IDS, BLADE_SETTLE } from "./kinds/bladePlan.ts";
+import { PYLON_CAP_DEFAULT as PYLON_CAP, PYLON_H_DEFAULT, PYLON_SETTLE, pylonLayout } from "./kinds/pylonPlan.ts";
+import { MARQUEE_CAP_DEFAULT, MARQUEE_DESIGN_IDS, marqueeFront, marqueeLayout, marqueeSettled } from "./kinds/marqueePlan.ts";
+import { neonChaseCycle, neonFront, neonLayout, NEON_CAP_DEFAULT, NEON_DESIGN_IDS, NEON_SETTLE, NEON_STRIKE } from "./kinds/neonPlan.ts";
+import { screenSpan, SCREEN_LIGHT_OUT, SCREEN_POWER_ON } from "./kinds/screenPlan.ts";
+import { PAINT_CAP_DEFAULT, paintLineWidth, paintSize } from "./kinds/paintPlan.ts";
 import type { PlaceSheet } from "./place.ts";
 import type { Treatment } from "./themes.ts";
 
 export type UV = { u: number; v: number };
 export type P3 = UV & { y: number };
+/** The wall at a clicked point (tools/wallat.py), for pieces that hang on it. Room frame and world heights, meters. */
+export type WallFit = {
+  at: P3; // the clicked point snapped onto the wall plane
+  normal: UV; // horizontal unit vector out of the wall, on the walker's side
+  along: UV; // horizontal unit vector along the wall, to the viewer's right when facing it
+  ground: number; // floor height at the wall's foot below `at`
+  width: number; // flat, unbroken run of wall through `at` (m)
+  top: number; // world height to which the plane continues above `at`
+  rms: number; // plane fit residual (m)
+  r?: number; // radius it was fitted within (m): wallat's --r, or 0.25 when that took in a corner
+  clutter?: number; // how far splats before the wall (a pipe, a lamp) stand out from `at` (m); wallat warns over 0.05
+};
+/** A piece that stands on a wall: its back center on the wall plane (the front is `at` + the design's depth along `normal`) and the way it faces. */
+export type OnWall = { at: P3; normal: UV };
 export type Wake = { within: number } | { inView: true };
 export type CompanionFx =
   | { kind: "ripple"; at: "land" | number; amp?: number; wave?: number; speed?: number; life?: number }
@@ -41,11 +72,13 @@ type Facing = { faceToward: UV }; // a point of the room the face is turned to (
 
 export type SignItem = Base & Facing & {
   kind: "sign";
+  color?: string; // #rrggbb lamp color on a lightbox or digital screen
   at: P3; // center of the plate's TOP edge
   w: number;
   h: number;
   text: string;
   hangTo: number; // world height of the underside of what it hangs from (measured: tools/vclear.py)
+  rods?: "rods" | "chains"; // what it hangs on; lightbox: rods, enamel: chains. classic always hangs on rods
 };
 export type LabelItem = Base & Facing & {
   kind: "label";
@@ -94,7 +127,8 @@ export type TickerItem = Base & Facing & {
   from: UV; // the band's two ends; its face looks to the side `faceToward` is on
   to: UV;
   y: number; // world height of the center of the LED area
-  message: string; // capitals, figures and - . , : ' ! ? / & +; "*" or "·" = a separator; "{X}" = X on a colored disc
+  message: string; // capitals, figures and - . , : ' ! ? / & +; "*" or "·" = a separator; "{X}" = X on a colored disc; "{#rrggbb}" = the color of what follows (fullColor and every design)
+  label?: string; // newsCrawl: a fixed block of words at the band's left end, on the film's accent color
   bullets?: Record<string, { bg: string; fg: string }>; // the discs' colors, by character (#rrggbb)
   color?: string; // the LEDs' color (default amber, #ff7a29)
   pitch?: number; // meters between LEDs (default 0.055)
@@ -132,7 +166,58 @@ export type PaintItem = Base & {
   cap?: number; // capital height in meters (default 1.6)
   pour?: number; // seconds to reach the far end (default 3.6)
 };
-export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem | ArrowItem | PaintItem;
+export type NeonItem = Base & OnWall & {
+  kind: "neon";
+  text?: string; // one line of ASCII 32-126, bent in single-stroke letters; or a shape, not both
+  shape?: "arrowLeft" | "arrowRight" | "arrowUp" | "heart" | "star";
+  color?: string; // #rrggbb, the tubes' glow (defaults by design)
+  cap?: number; // capital height of the letters, or the breadth of a shape, meters (default 0.35)
+  chase?: number; // seconds a cycle: the tubes light one after another (arrows default to 1.2; text stays lit without it)
+};
+export type BoardItem = Base & {
+  kind: "board";
+  at: P3; // on a wall: the back center on the wall plane; hung: the middle of the housing's top edge
+  message: string[]; // one line per row of text (a dot board: seven rows a line); "shape: heart" draws a shape on a dot board instead
+  cols?: number; // dots or characters across (default by design: 56, 20 or 64)
+  rows?: number; // dots or lines down (default by design: 14, a split-flap board's lines, or 32)
+  scale?: number; // the cells and housing at this multiple of the design's size (default 1; a note sizes it so its capitals read)
+} & ({ mount: "wall"; normal: UV } | { mount: "hang"; hangTo: number; faceToward: UV });
+export type BladeItem = Base & OnWall & {
+  kind: "blade";
+  color?: string; // #rrggbb lamp color on a lightbox or digital screen
+  text: string; // the first line, on both faces
+  sub?: string; // a second, smaller line
+  out?: number; // how far the sign's far edge stands from the wall, meters (default 0.9)
+  w?: number; // the sign's width, out from the wall, meters (default 0.7)
+  h?: number; // its height with what it hangs by, meters (default 0.5)
+  swing?: number; // a wrought-iron frame's sway about its bar, degrees (default 3)
+};
+export type PylonItem = Base & Facing & {
+  kind: "pylon";
+  color?: string; // #rrggbb lamp color on a lightbox or digital screen
+  at: UV; // the pylon's foot
+  ground: number; // measured world height of the ground there
+  lines: string[]; // the words, a row each
+  arrows?: ("left" | "right" | "up" | "none")[]; // one per line, in order; a line past the end has none
+  h?: number; // height in meters (default 2.4)
+  cap?: number; // capital height in meters (default 0.18; a note sizes it to read from where it was pinned)
+};
+export type MarqueeItem = Base & OnWall & {
+  kind: "marquee";
+  text: string; // one line of ASCII 32-126 in capitals and figures (the font's), in bulb letters
+  cap?: number; // capital height of the letters in meters (default 0.6)
+  chase?: number; // bulbs a second the chase moves, after the last letter is on (default 6)
+  bulbColor?: string; // #rrggbb, every bulb's glow (default warm white; carnival bulbs default to a palette of colors)
+};
+export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem | ArrowItem | PaintItem | NeonItem | BoardItem | BladeItem | PylonItem | MarqueeItem | ScreenItem;
+export type ScreenItem = Base & {
+  kind: "screen";
+  at: P3; // on a wall: the back center on the wall plane; hung: the middle of the housing's top edge
+  w: number; // the picture's width in meters (a crtStack: the three monitors')
+  h?: number; // the picture's height (default: w times the clip's aspect; gfx-add writes it)
+  src: string; // the clip's folder in public/screens/ (tools/screenframes.py; gfx-add --src makes it)
+  loop?: boolean; // wrap past the clip's end (default: hold its last frame)
+} & ({ mount: "wall"; normal: UV } | { mount: "hang"; hangTo: number; faceToward: UV });
 
 export type GfxConfig = {
   items: GfxItem[];
@@ -186,6 +271,114 @@ export const signState = (s: number, letters: number) => ({
   hung: s >= 0.5,
   letters: rise(s, letters, 1.4, 2.3, 0.32),
 });
+/** Where a lightbox's piece light sits: in front of its face's center, 0.2 m out toward the viewer. */
+export const signLightAt = (it: SignItem): V3 => {
+  const o = world(it.at.u, it.at.v, it.at.y);
+  const [tx, tz] = roomToWorld(it.faceToward.u, it.faceToward.v);
+  const len = Math.hypot(tx - o[0], tz - o[2]) || 1;
+  return [o[0] + 0.2 * (tx - o[0]) / len, o[1] - it.h / 2, o[2] + 0.2 * (tz - o[2]) / len];
+};
+/** The way a sign's face looks once it hangs: level, toward its faceToward (a unit vector). */
+export const signFacing = (it: SignItem): V3 => {
+  const o = world(it.at.u, it.at.v, it.at.y);
+  const [tx, tz] = roomToWorld(it.faceToward.u, it.faceToward.v);
+  const len = Math.hypot(tx - o[0], tz - o[2]) || 1;
+  return [(tx - o[0]) / len, 0, (tz - o[2]) / len];
+};
+/** Half a lightbox's light: along its face, `half` meters each way of its middle ([spill] line light). */
+export const signLightSpan = (it: SignItem, half: number): V3 => {
+  const n = signFacing(it);
+  return [n[2] * half, 0, -n[0] * half];
+};
+/** Where a callout's piece light sits: 0.1 m from its glowing dot toward the walker, level with it. */
+export const calloutLightAt = (it: LabelItem): V3 => {
+  const a = it.anchor ?? it.at;
+  const o = world(a.u, a.v, a.y);
+  const [tx, tz] = roomToWorld(it.faceToward.u, it.faceToward.v);
+  const len = Math.hypot(tx - o[0], tz - o[2]) || 1;
+  return [o[0] + 0.1 * (tx - o[0]) / len, o[1], o[2] + 0.1 * (tz - o[2]) / len];
+};
+/** A wall piece's frame in the world: its back center, the way it faces (horizontal) and the viewer's right as they face it. */
+export const neonFrame = (it: OnWall) => {
+  const o = world(it.at.u, it.at.v, it.at.y);
+  const [x0, z0] = roomToWorld(0, 0), [x1, z1] = roomToWorld(it.normal.u, it.normal.v);
+  const len = Math.hypot(x1 - x0, z1 - z0) || 1;
+  const n: V3 = [(x1 - x0) / len, 0, (z1 - z0) / len];
+  return { o, n, right: [n[2], 0, -n[0]] as V3 };
+};
+/** How far in front of a neon piece's back its light sits (m). */
+export const NEON_LIGHT_OUT = 0.3;
+/** Where a neon piece's light sits: in front of its middle, off the wall. */
+export const neonLightAt = (it: NeonItem): V3 => {
+  const { o, n } = neonFrame(it);
+  return [o[0] + NEON_LIGHT_OUT * n[0], o[1], o[2] + NEON_LIGHT_OUT * n[2]];
+};
+/** A board's frame in the world: where its origin is (wall: the back center; hung: the top edge's middle), the way it faces (horizontal) and the viewer's right. */
+export const boardFrame = (it: BoardItem) => {
+  const o = world(it.at.u, it.at.v, it.at.y);
+  const [x0, z0] = roomToWorld(0, 0);
+  const [x1, z1] = it.mount === "wall" ? roomToWorld(it.normal.u, it.normal.v) : roomToWorld(it.faceToward.u, it.faceToward.v);
+  const [dx, dz] = it.mount === "wall" ? [x1 - x0, z1 - z0] : [x1 - o[0], z1 - o[2]];
+  const len = Math.hypot(dx, dz) || 1;
+  const n: V3 = [dx / len, 0, dz / len];
+  return { o, n, right: [n[2], 0, -n[0]] as V3 };
+};
+/** A blade's frame: the same as a neon's (its back center on the wall, out of the wall, along the wall to the viewer's right). */
+export const bladeFrame = neonFrame;
+/** The middle of a blade's sign in the world (it stands out from the wall by `out - w / 2`): where its light sits and the face is centered. */
+export const bladeCenter = (it: BladeItem): V3 => {
+  const { o, n } = neonFrame(it);
+  const { out, w } = bladeDefaults(it);
+  return [o[0] + (out - w / 2) * n[0], o[1], o[2] + (out - w / 2) * n[2]];
+};
+export const bladeLightAt = bladeCenter;
+/** A pylon's frame in the world: its foot on the ground, the way it faces (horizontal) and the viewer's right as they face it. */
+export const pylonFrame = (it: PylonItem) => {
+  const o = world(it.at.u, it.at.v, it.ground);
+  const [tx, tz] = roomToWorld(it.faceToward.u, it.faceToward.v);
+  const len = Math.hypot(tx - o[0], tz - o[2]) || 1;
+  const n: V3 = [(tx - o[0]) / len, 0, (tz - o[2]) / len];
+  return { o, n, right: [n[2], 0, -n[0]] as V3 };
+};
+/** How far in front of a digital pylon's screen its light sits (m). */
+export const PYLON_LIGHT_OUT = 0.3;
+/** Where a digital pylon's piece light sits: in front of the middle of its lettering, toward the viewer. */
+export const pylonLightAt = (it: PylonItem): V3 => {
+  const { o, n } = pylonFrame(it);
+  const { zone } = pylonLayout(it);
+  return [o[0] + PYLON_LIGHT_OUT * n[0], o[1] + (zone.bottom + zone.top) / 2, o[2] + PYLON_LIGHT_OUT * n[2]];
+};
+/** A marquee piece's frame in the world: its back center, the way it faces (horizontal) and the viewer's right as they face it. */
+export const marqueeFrame = (it: MarqueeItem) => neonFrame(it);
+/** How far in front of a marquee piece's back its light sits (m). */
+export const MARQUEE_LIGHT_OUT = 0.45;
+/** Where a marquee's light sits: in front of its middle, off the wall. */
+export const marqueeLightAt = (it: MarqueeItem): V3 => {
+  const { o, n } = marqueeFrame(it);
+  return [o[0] + MARQUEE_LIGHT_OUT * n[0], o[1], o[2] + MARQUEE_LIGHT_OUT * n[2]];
+};
+/** A screen's frame in the world: its origin (wall: the back center; hung: the top edge's middle), the way it faces and the viewer's right. */
+export const screenAxes = (it: ScreenItem) => {
+  const o = world(it.at.u, it.at.v, it.at.y);
+  const [x0, z0] = roomToWorld(0, 0);
+  const [x1, z1] = it.mount === "wall" ? roomToWorld(it.normal.u, it.normal.v) : roomToWorld(it.faceToward.u, it.faceToward.v);
+  const [dx, dz] = it.mount === "wall" ? [x1 - x0, z1 - z0] : [x1 - o[0], z1 - o[2]];
+  const len = Math.hypot(dx, dz) || 1;
+  const n: V3 = [dx / len, 0, dz / len];
+  return { o, n, right: [n[2], 0, -n[0]] as V3 };
+};
+/** The middle of a screen's front in the world, for a clip of `aspect` (height over width; the item's h wins). */
+export const screenCenter = (it: ScreenItem, aspect?: number): V3 => {
+  const span = screenSpan(it, aspect);
+  const { o, n } = screenAxes(it);
+  const front = it.mount === "wall" ? span.face : span.depth / 2;
+  return [o[0] + front * n[0], it.mount === "wall" ? o[1] : o[1] - span.h / 2, o[2] + front * n[2]];
+};
+/** Where a screen's piece light sits: 0.3 m in front of the middle of its face. */
+export const screenLightAt = (it: ScreenItem, aspect?: number): V3 => {
+  const c = screenCenter(it, aspect), { n } = screenAxes(it);
+  return [c[0] + SCREEN_LIGHT_OUT * n[0], c[1], c[2] + SCREEN_LIGHT_OUT * n[2]];
+};
 export const labelState = (s: number) => ({
   pin: pop(s, 0, 0.3, 2.4),
   rod: easeInOutCubic(ramp(s, 0.2, 0.7)),
@@ -311,6 +504,12 @@ export const arrowDefaults = (it: ArrowItem) => ({ size: it.size ?? 1.2, drop: i
 export const settled = (it: GfxItem): number =>
   it.kind === "arrow" ? arrowDefaults(it).drop :
   it.kind === "paint" ? (it.pour ?? 3.6) :
+  it.kind === "board" ? boardSettle(it) :
+  it.kind === "pylon" ? PYLON_SETTLE :
+  it.kind === "screen" ? SCREEN_POWER_ON :
+  it.kind === "neon" ? (neonChaseCycle(it) === undefined ? NEON_STRIKE : NEON_STRIKE + NEON_SETTLE) :
+  it.kind === "blade" ? BLADE_SETTLE :
+  it.kind === "marquee" ? marqueeSettled(it) :
   it.kind === "ticker" ? 1.5 : it.kind === "sign" ? 2.3 : it.kind === "label" ? 1.5 : it.kind === "dimension" ? (it.feet ? 2.45 : 2.1) : it.kind === "title" ? titleSpan(it, it.lines.length - 1)[1] : routeSettled(it);
 
 // ---- geometry the reports and the builder share ----
@@ -354,6 +553,15 @@ export const tickerFrame = (it: TickerItem) => {
   const cols = Math.floor(len / pitch);
   return { center: mid, right, normal: [n[0], 0, n[1]] as V3, cols, rows, pitch, w: cols * pitch, h: rows * pitch };
 };
+/** LEDs across a newsCrawl's fixed label block: about 4.6 LEDs a letter and 8 of margin, at most 30 % of the band. */
+export const tickerLabelCols = (it: TickerItem, cols: number) =>
+  it.label ? Math.min(Math.floor(cols * 0.3), Math.max(14, Math.ceil([...it.label].length * 4.6 + 8))) : 0;
+export { tickerTopAbove } from "./kinds/tickerText.ts"; // plain numbers, so the recipes can use it without a scene
+/** Where a ticker design's piece light sits: 0.25 m in front of the middle of its face, toward the walker. */
+export const tickerLightAt = (it: TickerItem): V3 => {
+  const F = tickerFrame(it);
+  return [F.center[0] + 0.25 * F.normal[0], F.center[1], F.center[2] + 0.25 * F.normal[2]];
+};
 /** Rough title size in meters (the builder measures the real one from the font and logs it as gfx-metrics). */
 export const titleSize = (it: TitleItem) => {
   const n = Math.max(...it.lines.map((l) => [...l].length));
@@ -385,25 +593,32 @@ export function paintGroundAt(g: PaintGround, u: number, v: number) {
     sun: sample(g.sun) };
 }
 
-export const paintLineWidth = (line: string, cap: number) => [...line].length * cap * 0.84;
+export { paintLineWidth };
+/**
+ * The room frame's handedness: 1 when u turns into v as world x turns into z, -1 when the frame is mirrored. A direction
+ * d's right in the room (as a walker going along d sees it) is roomHand() * (-d.v, d.u).
+ */
+export function roomHand(): 1 | -1 {
+  const o = roomToWorld(0, 0), a = roomToWorld(1, 0), n = roomToWorld(0, 1);
+  return (a[0] - o[0]) * (n[1] - o[1]) - (a[1] - o[1]) * (n[0] - o[0]) < 0 ? -1 : 1;
+}
 /** Artwork coordinates are meters right and down the page, so lettering reads from above in either room handedness. */
 export function paintLayout(it: PaintItem) {
-  const cap = it.cap ?? 1.6, len = Math.hypot(it.along.u, it.along.v);
+  const cap = it.cap ?? PAINT_CAP_DEFAULT, len = Math.hypot(it.along.u, it.along.v);
   if (!(Number.isFinite(cap) && cap > 0 && Number.isFinite(len) && len > 0 && Number.isFinite(it.pour ?? 3.6) && (it.pour ?? 3.6) >= 0)) {
     throw new Error(`paint "${it.name}" needs a positive cap, a direction and a nonnegative pour`);
   }
   const u = it.along.u / len, v = it.along.v / len;
-  const o = roomToWorld(0, 0), a = roomToWorld(1, 0), n = roomToWorld(0, 1);
-  const hand = Math.sign((a[0] - o[0]) * (n[1] - o[1]) - (a[1] - o[1]) * (n[0] - o[0]));
+  const hand = roomHand();
   const room = (x: number, y: number): [number, number] =>
     [it.at.u + u * x - hand * v * y, it.at.v + v * x + hand * u * y];
-  const lines = it.lines ?? [], glyphs = it.glyphs ?? [];
-  const rows = lines.length + Number(glyphs.length > 0);
-  if (!lines.some(line => line.trim()) && !glyphs.length) throw new Error(`paint "${it.name}" needs lettering or glyphs`);
-  const pitch = cap * 1.45, height = cap + (rows - 1) * pitch;
-  const glyphPitch = cap * 1.25;
-  const width = Math.max((glyphs.length - 1) * glyphPitch + cap, ...lines.map(line => paintLineWidth(line, cap)));
-  return { room, cap, width, height, pitch, glyphPitch };
+  return { room, ...paintSize(it) };
+}
+/** The item's design among its kind's (the first when it names none), checked before it is used as one of them. */
+function designAmong<T extends string>(it: { kind: string; name: string; design?: string }, ids: readonly T[]): T {
+  const design = it.design ?? ids[0];
+  if (!(ids as readonly string[]).includes(design)) throw new Error(`graphic "${it.name}": no design "${design}" for ${it.kind}; try: ${ids.join(", ")}`);
+  return design as T;
 }
 /**
  * The item's face as the walker sees it: its four corners and center in the world (finished pose), the height in
@@ -430,6 +645,56 @@ export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center
     const p = (x: number, y: number): V3 => [F.center[0] + F.right[0] * x, F.center[1] + y, F.center[2] + F.right[2] * x];
     return { corners: [p(-F.w / 2, F.h / 2), p(F.w / 2, F.h / 2), p(-F.w / 2, -F.h / 2), p(F.w / 2, -F.h / 2)], center: F.center, capM: 7 * F.pitch };
   }
+  if (it.kind === "board") {
+    const { w, h, depth } = boardSpan(it);
+    const { design } = boardGrid(it);
+    const { o, n, right } = boardFrame(it);
+    const front = it.mount === "wall" ? boardFront(design, boardScale(it)).face : depth / 2; // the housing's front
+    const cy = it.mount === "wall" ? o[1] : o[1] - h / 2;
+    const c: V3 = [o[0] + front * n[0], cy, o[2] + front * n[2]];
+    const p = (x: number, y: number): V3 => [c[0] + right[0] * x, c[1] + y, c[2] + right[2] * x];
+    return { corners: [p(-w / 2, h / 2), p(w / 2, h / 2), p(-w / 2, -h / 2), p(w / 2, -h / 2)], center: c, capM: boardCap(it) };
+  }
+  if (it.kind === "screen") {
+    const span = screenSpan(it);
+    const { right } = screenAxes(it);
+    const c = screenCenter(it);
+    const p = (x: number, y: number): V3 => [c[0] + right[0] * x, c[1] + y, c[2] + right[2] * x];
+    return { corners: [p(-span.w / 2, span.h / 2), p(span.w / 2, span.h / 2), p(-span.w / 2, -span.h / 2), p(span.w / 2, -span.h / 2)], center: c, capM: 0 };
+  }
+  if (it.kind === "neon") {
+    const { w, h } = neonLayout(it);
+    const { o, n, right } = neonFrame(it);
+    const front = neonFront(designAmong(it, NEON_DESIGN_IDS)).face; // the design's front-most tube
+    const c: V3 = [o[0] + front * n[0], o[1], o[2] + front * n[2]];
+    const p = (x: number, y: number): V3 => [c[0] + right[0] * x, c[1] + y, c[2] + right[2] * x];
+    return { corners: [p(-w / 2, h / 2), p(w / 2, h / 2), p(-w / 2, -h / 2), p(w / 2, -h / 2)], center: c,
+      capM: it.text === undefined ? 0 : it.cap ?? NEON_CAP_DEFAULT };
+  }
+  if (it.kind === "blade") {
+    // the sign's face, in the plane square to the wall; its right is toward the wall, as a walker on the +along side sees it
+    const { out, w, h } = bladeDefaults(it);
+    const { o, n } = bladeFrame(it);
+    const p = (z: number, y: number): V3 => [o[0] + n[0] * z, o[1] + y, o[2] + n[2] * z];
+    return { corners: [p(out, h / 2), p(out - w, h / 2), p(out, -h / 2), p(out - w, -h / 2)], center: bladeCenter(it),
+      capM: bladeLettering(it, designAmong(it, BLADE_DESIGN_IDS)).cap };
+  }
+  if (it.kind === "pylon") {
+    // an upright piece: its width and its height, from the ground up, standing square to the viewer
+    const { w } = pylonLayout(it);
+    const { o, right } = pylonFrame(it);
+    const p = (x: number, y: number): V3 => [o[0] + right[0] * x, o[1] + y, o[2] + right[2] * x];
+    const h = it.h ?? PYLON_H_DEFAULT;
+    return { corners: [p(-w / 2, h), p(w / 2, h), p(-w / 2, 0), p(w / 2, 0)], center: p(0, h / 2), capM: it.cap ?? PYLON_CAP };
+  }
+  if (it.kind === "marquee") {
+    const { w, h } = marqueeLayout(it);
+    const { o, n, right } = marqueeFrame(it);
+    const front = marqueeFront(designAmong(it, MARQUEE_DESIGN_IDS)).face; // the lettering's face
+    const c: V3 = [o[0] + front * n[0], o[1], o[2] + front * n[2]];
+    const p = (x: number, y: number): V3 => [c[0] + right[0] * x, c[1] + y, c[2] + right[2] * x];
+    return { corners: [p(-w / 2, h / 2), p(w / 2, h / 2), p(-w / 2, -h / 2), p(w / 2, -h / 2)], center: c, capM: it.cap ?? MARQUEE_CAP_DEFAULT };
+  }
   // the face's frame: right = to the walker's right as they look at it, up = world up
   const o = it.kind === "sign" ? world(it.at.u, it.at.v, it.at.y) : it.kind === "label" ? world(it.at.u, it.at.v, it.at.y) : world(it.at.u, it.at.v, it.kind === "dimension" ? it.ground : it.base);
   const [tx, tz] = roomToWorld(it.faceToward.u, it.faceToward.v);
@@ -450,58 +715,63 @@ export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center
   return { corners: [pt(x0, y1), pt(x1, y1), pt(x0, y0), pt(x1, y0)], center: pt((x0 + x1) / 2, (y0 + y1) / 2), capM };
 };
 
+/**
+ * The way a piece's one readable face looks (level, unit) when its back is blank: a plate (label, sign, dimension,
+ * title), a ticker's and a screen's housing, a board on a wall; seen from behind, it shows that back. Undefined for a
+ * piece read from either side (a blade, a pylon, a hung board), one whose lit tubes and bulbs show from behind too (a
+ * neon, a marquee), one read from above (paint, a route) or from anywhere (an arrow).
+ */
+export function readableFacing(it: GfxItem): V3 | undefined {
+  if (it.kind === "board") return it.mount === "wall" ? boardFrame(it).n : undefined;
+  if (it.kind === "screen") return screenAxes(it).n;
+  if (it.kind === "ticker") return tickerFrame(it).normal;
+  if (it.kind !== "label" && it.kind !== "sign" && it.kind !== "dimension" && it.kind !== "title") return undefined;
+  const o = world(it.at.u, it.at.v, 0);
+  const [tx, tz] = roomToWorld(it.faceToward.u, it.faceToward.v);
+  const len = Math.hypot(tx - o[0], tz - o[2]);
+  return len > 1e-9 ? [(tx - o[0]) / len, 0, (tz - o[2]) / len] : undefined;
+}
+
+// ---- piece lights ----
+/**
+ * Where an item's design lights the scan, for reports made without building it (scripts/export-gfx.mts): one entry
+ * per piece light its builder makes, at its settled spot. A kind whose designs light the scan adds them here.
+ */
+export function lightSpots(it: GfxItem, design: string): { name: string; at: V3 }[] {
+  if (it.kind === "arrow" && design === "lightTube") return [{ name: it.name, at: world(it.at.u, it.at.v, it.at.y) }];
+  if (it.kind === "sign" && design === "lightbox") return [{ name: it.name, at: signLightAt(it) }];
+  if (it.kind === "label" && design === "callout" && it.anchor) return [{ name: it.name, at: calloutLightAt(it) }];
+  if (it.kind === "neon") return [{ name: it.name, at: neonLightAt(it) }];
+  if (it.kind === "blade" && (design === "lightbox" || design === "edgeLit")) return [{ name: it.name, at: bladeLightAt(it) }];
+  if (it.kind === "pylon" && design === "digital") return [{ name: it.name, at: pylonLightAt(it) }];
+  if (it.kind === "marquee") return [{ name: it.name, at: marqueeLightAt(it) }];
+  if (it.kind === "screen") return [{ name: it.name, at: screenLightAt(it) }]; // every design lights the scan
+  if (it.kind === "ticker" && design !== "classic") return [{ name: it.name, at: tickerLightAt(it) }];
+  if (it.kind === "paint" && design === "lightStrip") return [{ name: it.name, at: paintLightLine(it).at }];
+  return [];
+}
+
+/** How far a light strip's diffusers stand over the floor (src/kinds/paint.ts buildPaintGeometry's lift and seat). */
+export const LIGHT_STRIP_TOP = 0.0049;
+/**
+ * A light strip inscription's piece light: a line along its reading direction through the middle of its lettering, at
+ * the diffusers' top over the measured floor, from a quarter capital in from each end of its widest line.
+ */
+export function paintLightLine(it: PaintItem): { at: V3; span: V3 } {
+  const { width, cap, room } = paintLayout(it);
+  const half = Math.max(0, width / 2 - cap / 4);
+  const end = (x: number): V3 => {
+    const [u, v] = room(x, 0);
+    return world(u, v, paintGroundAt(it.ground, u, v).y + LIGHT_STRIP_TOP);
+  };
+  const a = end(-half), b = end(half);
+  return { at: [0, 1, 2].map(i => (a[i] + b[i]) / 2) as V3, span: [0, 1, 2].map(i => (b[i] - a[i]) / 2) as V3 };
+}
+
 // ---- ticker bitmap and power-on timing (shared by Radix and PlayCanvas; no three.js, no DOM) ----
 export type RGB = readonly number[];
 
-// 5x7 dot-matrix glyphs, rows top to bottom
-export const FONT: Record<string, string[]> = {
-  A: ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
-  B: ["11110", "10001", "10001", "11110", "10001", "10001", "11110"],
-  C: ["01110", "10001", "10000", "10000", "10000", "10001", "01110"],
-  D: ["11110", "10001", "10001", "10001", "10001", "10001", "11110"],
-  E: ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
-  F: ["11111", "10000", "10000", "11110", "10000", "10000", "10000"],
-  G: ["01110", "10001", "10000", "10111", "10001", "10001", "01111"],
-  H: ["10001", "10001", "10001", "11111", "10001", "10001", "10001"],
-  I: ["11111", "00100", "00100", "00100", "00100", "00100", "11111"],
-  J: ["00111", "00010", "00010", "00010", "00010", "10010", "01100"],
-  K: ["10001", "10010", "10100", "11000", "10100", "10010", "10001"],
-  L: ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
-  M: ["10001", "11011", "10101", "10101", "10001", "10001", "10001"],
-  N: ["10001", "11001", "10101", "10011", "10001", "10001", "10001"],
-  O: ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
-  P: ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
-  Q: ["01110", "10001", "10001", "10001", "10101", "10010", "01101"],
-  R: ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
-  S: ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
-  T: ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
-  U: ["10001", "10001", "10001", "10001", "10001", "10001", "01110"],
-  V: ["10001", "10001", "10001", "10001", "10001", "01010", "00100"],
-  W: ["10001", "10001", "10001", "10101", "10101", "11011", "10001"],
-  X: ["10001", "10001", "01010", "00100", "01010", "10001", "10001"],
-  Y: ["10001", "10001", "01010", "00100", "00100", "00100", "00100"],
-  Z: ["11111", "00001", "00010", "00100", "01000", "10000", "11111"],
-  "0": ["01110", "10001", "10011", "10101", "11001", "10001", "01110"],
-  "1": ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
-  "2": ["01110", "10001", "00001", "00010", "00100", "01000", "11111"],
-  "3": ["11110", "00001", "00001", "01110", "00001", "00001", "11110"],
-  "4": ["00010", "00110", "01010", "10010", "11111", "00010", "00010"],
-  "5": ["11111", "10000", "11110", "00001", "00001", "10001", "01110"],
-  "6": ["00110", "01000", "10000", "11110", "10001", "10001", "01110"],
-  "7": ["11111", "00001", "00010", "00100", "01000", "01000", "01000"],
-  "8": ["01110", "10001", "10001", "01110", "10001", "10001", "01110"],
-  "9": ["01110", "10001", "10001", "01111", "00001", "00010", "01100"],
-  "-": ["00000", "00000", "00000", "11111", "00000", "00000", "00000"],
-  ".": ["00000", "00000", "00000", "00000", "00000", "01100", "01100"],
-  ",": ["00000", "00000", "00000", "00000", "01100", "00100", "01000"],
-  ":": ["00000", "01100", "01100", "00000", "01100", "01100", "00000"],
-  "'": ["00100", "00100", "01000", "00000", "00000", "00000", "00000"],
-  "!": ["00100", "00100", "00100", "00100", "00100", "00000", "00100"],
-  "?": ["01110", "10001", "00001", "00010", "00100", "00000", "00100"],
-  "/": ["00001", "00001", "00010", "00100", "01000", "10000", "10000"],
-  "&": ["01100", "10010", "10100", "01000", "10101", "10010", "01101"],
-  "+": ["00000", "00100", "00100", "11111", "00100", "00100", "00000"],
-};
+export { FONT } from "./dotFont.ts"; // 5x7 dot-matrix glyphs, rows top to bottom
 
 const hex = (c: string): RGB => {
   const m = /^#?([0-9a-f]{6})$/i.exec(c.trim());
@@ -519,12 +789,12 @@ export const TICKER_POWER = { t0: 0.15, span: 1.15, flicker: 0.2 };
 export const messageCells = (it: TickerItem) => {
   const rows = it.rows ?? 11;
   if (rows < 7) throw new Error(`src/gfxItems.ts: ticker "${it.name}" needs at least 7 rows of LEDs`);
-  const color = hex(it.color ?? "#ff7a29");
+  let color = hex(it.color ?? "#ff7a29");
   type Cell = [number, number, number, number];
   const cols: Cell[][] = []; // cols[x][y], y = 0 at the top
   const blank = (): Cell[] => Array.from({ length: rows }, () => [0, 0, 0, 0] as Cell);
   const top = Math.floor((rows - 7) / 2);
-  const lit: Cell = [color[0], color[1], color[2], 1];
+  let lit: Cell = [color[0], color[1], color[2], 1];
   const glyph = (ch: string) => {
     const f = FONT[ch.toUpperCase()];
     if (!f) throw new Error(`src/gfxItems.ts: ticker "${it.name}" has no glyph for "${ch}" (it has A-Z, 0-9 and - . , : ' ! ? / & +)`);
@@ -534,6 +804,15 @@ export const messageCells = (it: TickerItem) => {
   let i = 0;
   while (i < msg.length) {
     const ch = msg[i];
+    if (ch === "{" && msg[i + 1] === "#") {
+      // "{#rrggbb}": everything after it, up to the next mark, is lit in that color
+      const mark = /^\{(#[0-9a-f]{6})\}/i.exec(msg.slice(i, i + 9));
+      if (!mark) throw new Error(`src/gfxItems.ts: ticker "${it.name}" has a color mark that is not {#rrggbb} (at "${msg.slice(i, i + 9)}")`);
+      color = hex(mark[1]);
+      lit = [color[0], color[1], color[2], 1];
+      i += 9;
+      continue;
+    }
     if (ch === "{" && msg[i + 2] === "}") {
       const g = msg[i + 1];
       const f = glyph(g);

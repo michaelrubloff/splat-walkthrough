@@ -626,6 +626,46 @@ def check_graphics_scope(root, use_node, engine):
             report("WARN", "[gfx]", "omit --no-node to check computed graphics in src/gfxItems.ts")
 
 
+SCREEN_PROBE = "public/screens/clip/00000.jpg"  # a frame as tools/screenframes.py writes it
+SCREEN_IGNORES = {f"{lead}{path}{tail}" for lead in ("", "/") for path in ("public", "public/screens")
+                  for tail in ("", "/", "/*", "/**")}
+
+
+def screens_ignored(root):
+    """True when git ignores a screen's frames in this project; outside a git repository, when .gitignore has a line
+    that ignores public/ or public/screens/ (and no later line takes it back)."""
+    try:
+        inside = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=root, capture_output=True, text=True,
+                                timeout=15)
+        if inside.returncode == 0 and inside.stdout.strip() == "true":
+            res = subprocess.run(["git", "check-ignore", "-q", "--no-index", SCREEN_PROBE], cwd=root,
+                                 capture_output=True, timeout=15)
+            if res.returncode in (0, 1):
+                return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        pass
+    ignored = False
+    for line in read(root / ".gitignore").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and line.lstrip("!") in SCREEN_IGNORES:
+            ignored = not line.startswith("!")
+    return ignored
+
+
+def check_screens(root):
+    """A screen's frames (public/screens/, tools/screenframes.py) are the user's own footage: never committed."""
+    uses = (root / "public" / "screens").is_dir() or re.search(r"""\bkind\s*:\s*["']screen["']""",
+                                                                read(root / "src" / "gfxItems.ts"))
+    if screens_ignored(root):
+        if uses:
+            report("PASS", "[screens]", "public/screens/ is git-ignored: the user's footage stays out of the repository")
+    elif uses:
+        report("FAIL", "[screens]", "public/screens/ must be git-ignored: the user's footage never goes in the repository")
+    else:
+        report("WARN", "[screens]", "public/screens/ is not git-ignored: add /public/screens/ to .gitignore before "
+                                    "adding a screen (the user's footage never goes in the repository)")
+
+
 def needs_radix_fx(root, use_node):
     expression = effect_expression(root)
     if not expression:
@@ -1109,6 +1149,7 @@ def main():
     check_focus(root, engine)
     check_places(root, not args.no_node, engine)
     check_graphics_scope(root, not args.no_node, engine)
+    check_screens(root)
     check_fx(root, not args.no_node, engine)
     check_leftovers(root)
     check_disk(root)

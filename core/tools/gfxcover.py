@@ -10,7 +10,7 @@ test: look at stills at the moments it names.
 Routes and paint lie on the ground. Sight lines graze the ground and cannot distinguish it from an obstruction.
 Check their coverage in stills. A ticker is tested at the same nine points of its
 whole band, in view or not, so its figures are rougher still.
-usage: python -I tools/gfxcover.py [--cell 0.12] [--min 3.0] [--json <path>]"""
+usage: python -I tools/gfxcover.py [--cell 0.12] [--min 3.0] [--json <path>] [--projection <path>]"""
 import json, os, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -26,6 +26,11 @@ if '--json' in a:
         sys.exit('--json needs an output path')
     json_path = a[i]
 src = os.path.join(scene.ROOT, 'tools', 'out', 'gfx_projection.json')
+if '--projection' in a:  # one piece before it is written (scripts/gfx-add.mts: where it is read from)
+    i = a.index('--projection') + 1
+    if i == len(a) or a[i].startswith('--'):
+        sys.exit('--projection needs a path')
+    src = a[i]
 if not os.path.exists(src):
     sys.exit('run `node scripts/export-gfx.mts` first: it writes tools/out/gfx_projection.json')
 if len(scene.DEFS) > 1:
@@ -72,10 +77,37 @@ for it in P['items']:
         print()
         print(f'{it["kind"]} "{it["name"]}": not tested (it lies on the ground); look at stills along it')
         continue
+    fractions = {}
+
+    def fraction_at(f):
+        if f not in fractions:
+            pts = face_points(it.get('coverageFaces', {}).get(str(f), it))
+            fractions[f] = float(np.mean([covered(cams[f], p) > least for p in pts]))
+        return fractions[f]
+
     for f in range(it['done'], it['f1'], step):
         if it['inFrame'][f]:
-            pts = face_points(it.get('coverageFaces', {}).get(str(f), it))
-            rows.append((f / fps, float(np.mean([covered(cams[f], p) > least for p in pts]))))
+            rows.append((f / fps, fraction_at(f)))
+    if json_path is not None and 'sharpRuns' in it:
+        # Probe the settled face even outside its saved times. Start a new coverage grid at each candidate
+        # settle frame, just as a rerun with that t0 will. A wake can shift the grid, so test every frame there.
+        clear_runs = []
+        for first, end in it['sharpRuns']:
+            start = None
+            f = first
+            while f < end:
+                if fraction_at(f) == 0:
+                    if start is None:
+                        start = f
+                    f += 1 if it.get('hasWake') else step
+                else:
+                    if start is not None:
+                        clear_runs.append([start, f])
+                    start = None
+                    f += 1
+            if start is not None:
+                clear_runs.append([start, end])
+        report_items[-1]['sharpClearRuns'] = clear_runs
     print(f'\n{it["kind"]} "{it["name"]}":')
     if not rows:
         print('  never finished and in frame (see scripts/export-gfx.mts)')

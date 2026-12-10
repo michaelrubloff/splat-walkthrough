@@ -3,11 +3,12 @@ import * as THREE from "three/webgpu";
 import { attribute, float, fwidth, mix, mx_noise_float, smoothstep, texture, uniform, varying, vec2, vec3 } from "three/tsl";
 import type { Built, Ctx } from "../gfx.ts";
 import { designOf } from "../gfxDesign.ts";
-import { checkGroundGrid, paintGroundAt, paintLayout, paintLineWidth, paintState, world, type PaintItem, type V3 } from "../gfxPlan.ts";
+import { checkGroundGrid, paintGroundAt, paintLayout, paintLightLine, paintLineWidth, paintState, world, type PaintItem } from "../gfxPlan.ts";
 import { rng } from "../gfxLook.ts";
 import { deadMask } from "../gfxTreat.ts";
 import { groundDiffuseLight } from "../fitLight.ts";
 import type { PieceLight } from "../fitShade.ts";
+import { lightPower, lightReach } from "../lightBudget.ts";
 
 export { PAINT_DESIGNS } from "./designs.ts";
 
@@ -222,6 +223,16 @@ export function buildPaintGeometry(it: PaintItem, font: string) {
 
 const color = (rgb: readonly number[]) => vec3(rgb[0], rgb[1], rgb[2]);
 
+/** How bright a light strip's diffusers are over the local white. */
+export const LIGHT_STRIP_GLOW = 3;
+/**
+ * The share of a light strip's light the floor round it takes. Its diffusers face up, flush in the floor inside their
+ * metal lips, and a face lights its own plane not at all: the floor beside them takes only what scatters off the lips
+ * at grazing. A chosen small share (a face sends 5 % of its light within 13 degrees of its plane); the rest goes up,
+ * where a station's ceiling is out of the strip's reach. A wall or column beside the strip takes the same share.
+ */
+export const LIGHT_STRIP_FLOOR = 0.05;
+
 export function makePaint(x: Ctx, it: PaintItem): Built {
   if (!x.fitted) throw new Error(`graphic "${it.name}" (paint) requires fitting`);
   const geometry = buildPaintGeometry(it, x.head);
@@ -304,21 +315,21 @@ export function makePaint(x: Ctx, it: PaintItem): Built {
     metalness = mix(0.78, 0.02, diffuser);
     keep = edge.greaterThanEqual(0);
 
-    // One spill per inscription. Pick a point actually inside a live diffuser, even when the center is a counter or a cover.
-    const uv = geometry.getAttribute("paintCoord"), dist = geometry.getAttribute("paintEdge");
-    let nearest = Infinity, chosen = -1, sectionOn = 0;
-    for (let i = 0; i < uv.count; ++i) {
-      const u = uv.getX(i), v = uv.getY(i);
-      const s = Math.max(0, Math.min(count - 0.00001, (u / width + 0.5) * count)), k = Math.floor(s);
-      if (dead[k] || dist.getX(i) <= cap * 0.018 || Math.abs(s - k - 0.5) > 0.474) continue;
-      if (u * u + v * v < nearest) { nearest = u * u + v * v; chosen = i; sectionOn = pour * k / count; }
-    }
-    if (chosen >= 0) {
-      const p = geometry.getAttribute("position"), at: V3 = [p.getX(chosen), p.getY(chosen) + 0.09, p.getZ(chosen)];
-      lights.push({ name: it.name, at, color: x.c.accent.map(c => c * 0.77 + 0.23), radius: 1.25, power(t) {
+    // [spill] One light per inscription: a line along it on the floor (paintLightLine), each live section's diffusers
+    // (about 40 % of its share of the width by the capital height, at LIGHT_STRIP_GLOW) coming on as the pour reaches
+    // it, of which the floor takes LIGHT_STRIP_FLOOR.
+    const full = lightPower(width * cap * 0.4, LIGHT_STRIP_GLOW) * LIGHT_STRIP_FLOOR;
+    const sections = dead.flatMap((off, k) => off ? [] : [pour * k / count]);
+    if (sections.length) {
+      const { at, span } = paintLightLine(it);
+      lights.push({ name: it.name, at, span, color: x.c.accent.map(c => c * 0.77 + 0.23), radius: lightReach(full), power(t) {
         if (t < it.t0 || t >= (it.until ?? Infinity)) return 0;
-        const k = Math.max(0, Math.min(1, (t - it.t0 - sectionOn) / 0.15));
-        return 0.75 * k * k * (3 - 2 * k);
+        let on = 0;
+        for (const start of sections) {
+          const k = Math.max(0, Math.min(1, (t - it.t0 - start) / 0.15));
+          on += k * k * (3 - 2 * k);
+        }
+        return full * on / count;
       } });
     }
   }

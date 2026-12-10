@@ -65,6 +65,53 @@ class GraphicsReportTests(unittest.TestCase):
         self.assertEqual(good.returncode, 0, good.stderr)
         self.assertIn("unknown theme words: evening", good.stderr)
         self.assertEqual(good.stderr.count("evening"), 1)
+        classic, = json.loads((self.project / "tools/out/gfx_projection.json").read_bytes())["items"]
+        self.assertNotIn("blurPx", classic)
+
+    def test_export_measures_blur_only_for_letters_drawn_in_the_solid_pass(self):
+        blade = '{kind: "blade", name: "%s", design: "%s", t0: 0, at: {u: 2, v: 0, y: 1.6}, normal: {u: 0, v: 1}, text: "West"}'
+        run = self.export_items("[" + ", ".join(blade % (d, d) for d in ("lightbox", "edgeLit")) + ", EXAMPLE[0]]")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        film = json.loads((self.project / "tools/out/gfx_projection.json").read_bytes())
+        solid, etched, classic_in_fit_scene = film["items"]
+        self.assertEqual(len(film["focus"]), film["frames"])
+        self.assertEqual(len(solid["blurPx"]), len(solid["caps"]))
+        self.assertGreater(max(solid["blurPx"]), 0)
+        self.assertNotIn("blurPx", etched)
+        self.assertEqual(etched["seeThroughLetters"], "etching")
+        self.assertIn("blurPx", classic_in_fit_scene)
+
+    def test_export_names_the_lights_merged_to_keep_a_film_at_eight(self):
+        arrows = ", ".join(f'{{ kind: "arrow", name: "lit-{i + 1}", design: "lightTube", t0: 0, '
+                           f'at: {{u: {u}, v: 0, y: 1.5}}, ground: 0, target: {{u: {u}, v: 2}} }}'
+                           for i, u in enumerate([0, 3, 3.4, 6, 9, 12, 15, 18, 21]))
+        run = self.export_items(f"[{arrows}]")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("\nlights: 8 (merged: lit-2+lit-3)\n", run.stdout)
+        few = self.export_items('[{ kind: "arrow", name: "lit", design: "lightTube", t0: 0, '
+                                'at: {u: 0, v: 0, y: 1.5}, ground: 0, target: {u: 0, v: 2} }]')
+        self.assertEqual(few.returncode, 0, few.stderr)
+        self.assertNotIn("lights:", few.stdout)
+
+    def test_export_reports_a_screen_with_its_clip_and_takes_its_shape_from_the_manifest(self):
+        frames = self.project / "public/screens/square"
+        frames.mkdir(parents=True)
+        (frames / "manifest.json").write_text(json.dumps({"fps": 30, "count": 12, "w": 512, "h": 512,
+                                                          "avg": [[0.2, 0.2, 0.2]] * 12}), encoding="utf-8")
+        screen = ('{ kind: "screen", name: "tv", design: "bezel", t0: 1, at: {u: 0, v: -3, y: 1.6}, mount: "wall", '
+                  'normal: {u: 0, v: 1}, w: 1.6, src: "%s", loop: true }')
+        run = self.export_items(f"[{screen % 'square'}]")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn('screen "tv": draws 1.00-1.60 s', run.stdout)
+        self.assertIn('  bezel, picture 1.60 x 1.60 m, 1.63 x 1.64 m in all, on the wall, front 0.112 m off it, '
+                      'clip "square" 12 frames at 30 fps from 1.60 s, looping', run.stdout)
+        item, = json.loads((self.project / "tools/out/gfx_projection.json").read_bytes())["items"]
+        self.assertEqual(item["kind"], "screen")
+        ys = [corner[1] for corner in item["corners"]]
+        self.assertAlmostEqual(max(ys) - min(ys), 1.6 + 0.014 + 0.022, places=6)  # the square clip's shape, with its bezel
+        missing = self.export_items(f"[{screen % 'later'}]")
+        self.assertEqual(missing.returncode, 0, missing.stderr)
+        self.assertIn('no public/screens/later/manifest.json yet: add the clip with gfx-add --src', missing.stdout)
 
     def test_export_records_the_moving_face_for_each_visible_settled_arrow_frame(self):
         run = self.export_items('[{ kind: "arrow", name: "marker", t0: 0, at: {u: 5, v: 0, y: 1.5}, '

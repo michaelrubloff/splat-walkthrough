@@ -8,9 +8,12 @@
  *
  * Runs in Node and in the browser: no DOM, no three.js.
  */
+import { boardCheck } from "./kinds/boardPlan.ts";
+import { screenCheck } from "./kinds/screenPlan.ts";
 import {
   faceOf,
   paintGroundAt,
+  readableFacing,
   routeDefaults,
   routeGround,
   routeUV,
@@ -19,8 +22,10 @@ import {
   type GfxConfig,
   type GfxItem,
   type PaintItem,
+  type PylonItem,
   type V3,
 } from "./gfxPlan.ts";
+import { marqueeCheck } from "./kinds/marqueePlan.ts";
 import type { FxCue } from "./room.ts";
 import { PHONE, frameInputs, type Motion, type PhoneCam } from "./track.ts";
 
@@ -62,6 +67,7 @@ export function registerMoments<T = GfxItem>(kind: string, moments: Moments<T>):
 }
 
 registerMoments<PaintItem>("paint", { riseAt: it => it.t0 });
+registerMoments<PylonItem>("pylon", { riseAt: it => it.t0 }); // it starts to rise out of the ground at t0
 
 const mid = (a: V3, b: V3): V3 => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
 const lerp3 = (a: V3, b: V3, k: number): V3 => [
@@ -116,19 +122,21 @@ export const anchorRoom = (it: GfxItem): V3 => {
   if (it.kind === "ticker") {
     return [(it.from.u + it.to.u) / 2, (it.from.v + it.to.v) / 2, 0];
   }
-  if (it.kind === "dimension" || it.kind === "arrow") return [it.at.u, it.at.v, it.ground];
+  if (it.kind === "dimension" || it.kind === "arrow" || it.kind === "pylon") return [it.at.u, it.at.v, it.ground];
   if (it.kind === "title") return [it.at.u, it.at.v, it.base];
   if (it.kind === "label") {
     if (it.post) return [it.at.u, it.at.v, it.post.floor];
     if (it.anchor) return [it.anchor.u, it.anchor.v, it.anchor.y];
     return [it.at.u, it.at.v, 0];
   }
+  if (it.kind === "neon" || it.kind === "board" || it.kind === "blade" || it.kind === "marquee" || it.kind === "screen") return [it.at.u, it.at.v, it.at.y];
   return [it.at.u, it.at.v, 0]; // sign
 };
 
 /**
  * True when the item counts as in frame for this camera pose: all four corners for plates/titles, the middle and far
- * end for a route, and at least a third of a ticker's length (matching scripts/export-gfx.mts).
+ * end for a route, and at least a third of a ticker's length. From either side: a view wake (resolveGfx) wakes on it,
+ * as it did before the front rule. The reports and the reading distance ask inFrameFromFront.
  */
 export const inFrame = (it: GfxItem, pose: CamPose, cam: CamSpec): boolean => {
   const [W, H] = cam.frameSize;
@@ -147,6 +155,20 @@ export const inFrame = (it: GfxItem, pose: CamPose, cam: CamSpec): boolean => {
   }
   const pts = it.kind === "route" ? face.corners.slice(1) : face.corners;
   return pts.every((p) => inside(projectPoint(p, pose, cam)));
+};
+
+/**
+ * inFrame, and seen from its front when its face reads one way (readableFacing): from behind, the walker sees its
+ * back. What scripts/export-gfx.mts reports as in frame (and gfx-add's checks read) and what the reading distance
+ * (gfxReading.ts) is measured over. A view wake does not ask it.
+ */
+export const inFrameFromFront = (it: GfxItem, pose: CamPose, cam: CamSpec): boolean => {
+  if (!inFrame(it, pose, cam)) return false;
+  if (it.kind === "arrow") return true; // read from anywhere
+  const front = readableFacing(it);
+  if (!front) return true;
+  const { center } = faceOf(it);
+  return front.reduce((sum, v, i) => sum + v * (pose.pos[i] - center[i]), 0) > 0;
 };
 
 /** Builds a lazy, frame-cached FilmCam from the walker model and src/track.ts frameInputs. */
@@ -186,7 +208,11 @@ export const resolveGfx = (cfg: GfxConfig, cam: FilmCam): GfxConfig => {
     }
     return p;
   };
+  // a marquee with too many bulbs, or letters it cannot draw, stops the film here, naming it
+  for (const it of cfg.items) if (it.kind === "marquee") marqueeCheck(it);
   const items = cfg.items.map((it): GfxItem => {
+    if (it.kind === "board") boardCheck(it); // a message the board cannot hold stops the film here, naming the board
+    if (it.kind === "screen") screenCheck(it); // so does a screen it cannot draw (its size, its clip's folder)
     const { wake, ...rest } = it;
     if (!wake) return rest as GfxItem;
     const finish = (t: number): GfxItem => {

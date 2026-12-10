@@ -24,6 +24,14 @@ test("every Graphics catalog entry has a recipe or a not-from-note line, and no 
   assert.deepEqual([...Object.keys(RECIPES), ...Object.keys(NOT_FROM_NOTE)].sort(), graphics.map(entry => entry.id).sort());
 });
 
+test("guide-graphics.md stays under 7,500 characters and has a kinds-table row for every Graphics catalog entry", { timeout: 10_000 }, () => {
+  const guide = readFileSync(resolve(review, "../guide-graphics.md"), "utf8").replace(/\r\n/g, "\n"); // a Windows checkout has CRLF; count the text as committed
+  assert.ok(guide.length < 7500, `guide-graphics.md is ${guide.length} characters`);
+  const rows = new Set([...guide.matchAll(/^\| `([a-z]+)` \|/gm)].map(match => match[1]));
+  const missing = readCatalogCopy().entries.filter(entry => entry.group === "Graphics" && !rows.has(entry.id)).map(entry => entry.id);
+  assert.deepEqual(missing, [], `kinds table lacks rows for: ${missing.join(", ")}`);
+});
+
 test("a recipe's fields match its catalog settings keys", { timeout: 10_000 }, () => {
   const graphics = readCatalogCopy().entries.filter(entry => entry.group === "Graphics");
   for (const recipe of Object.values(RECIPES)) {
@@ -52,6 +60,39 @@ test("Graphics families list and filter registered designs without requiring a t
   assert.deepEqual(designs?.map(d => d.id), ["sprayStencil"]);
   assert.equal(designs?.[0].thumb, undefined);
   assert.ok(filterEntry(paint, "steel")?.designs?.some(d => d.id === "sprayStencil"));
+});
+
+test("the board entry lists the fields of both mounts, with its own defaults", { timeout: 20_000 }, () => {
+  const entry = readCatalog().find(e => e.id === "board")!;
+  const setting = (name: string) => entry.settings.find(s => s.name === name);
+  assert.equal(entry.family, "Signage");
+  assert.deepEqual(entry.designs?.map(d => d.id), ["flipDot", "splitFlap", "discWall"]);
+  for (const field of ["at", "message", "cols", "rows", "scale", "mount", "normal", "hangTo", "faceToward"]) assert.ok(setting(field), field);
+  assert.equal(setting("mount")?.type, '"wall" | "hang"');
+  assert.equal(setting("normal")?.default, 'Required with mount "wall"');
+  assert.equal(setting("hangTo")?.default, 'Required with mount "hang"');
+  assert.equal(setting("rows")?.default, "14, a row for each line, or 32 by design");
+  assert.equal(setting("scale")?.default, "1 (a note grows it to read)");
+  assert.equal(entry.settings.filter(s => s.name === "mount").length, 1);
+  assert.match(entry.example, /kind: "board"/);
+});
+
+test("the screen entry lists the fields of both mounts, with its own defaults", { timeout: 20_000 }, () => {
+  const entry = readCatalog().find(e => e.id === "screen")!;
+  const setting = (name: string) => entry.settings.find(s => s.name === name);
+  assert.equal(entry.group, "Graphics");
+  assert.equal(entry.family, "Signage");
+  assert.deepEqual(entry.designs?.map(d => d.id), ["ledWall", "bezel", "crtStack"]);
+  for (const field of ["at", "w", "h", "src", "loop", "mount", "normal", "hangTo", "faceToward"]) assert.ok(setting(field), field);
+  assert.equal(setting("mount")?.type, '"wall" | "hang"');
+  assert.equal(setting("normal")?.default, 'Required with mount "wall"');
+  assert.equal(setting("hangTo")?.default, 'Required with mount "hang"');
+  assert.equal(setting("w")?.default, "Required (a note gives 1.6)");
+  assert.equal(setting("h")?.default, "w times the clip's aspect");
+  assert.equal(setting("loop")?.default, "false (the last frame holds)");
+  assert.equal(entry.settings.filter(s => s.name === "mount").length, 1);
+  assert.match(entry.example, /kind: "screen"/);
+  assert.match(entry.example, /src: "/);
 });
 
 test("catalog IDs match the core kind declarations in both directions", () => {

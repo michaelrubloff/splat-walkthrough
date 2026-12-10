@@ -60,6 +60,8 @@ export type ServerOptions = {
 
 const pageDir = resolve(import.meta.dirname, "page");
 const SAFE_PUBLIC_NAME = /^[\w .-]+$/;
+// A screen's frames and manifest (core/tools/screenframes.py), one folder down: the page asks for them as one segment.
+const SCREEN_FILE = /^screens\/[\w-]+\/(?:manifest\.json|\d{5}\.jpg)$/;
 const MAX_POST_BYTES = 4 * 1024 * 1024;
 const MAX_PATCH_BYTES = 64 * 1024;
 const SSE_KEEPALIVE_MS = 20_000;
@@ -173,7 +175,7 @@ const resolveSafePublicFile = (publicDir: string, rawSegment: string): string | 
   } catch {
     return null;
   }
-  if (!SAFE_PUBLIC_NAME.test(decoded) || decoded === "." || decoded === "..") {
+  if (!(SAFE_PUBLIC_NAME.test(decoded) || SCREEN_FILE.test(decoded)) || decoded === "." || decoded === "..") {
     return null;
   }
   const full = resolve(publicDir, decoded);
