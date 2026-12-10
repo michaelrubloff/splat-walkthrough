@@ -622,6 +622,7 @@ export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center
     const p = (x: number, y: number): V3 => [o[0] + right[0] * x, o[1] + y, o[2] + right[2] * x];
     const h = it.h ?? PYLON_H_DEFAULT;
     return { corners: [p(-w / 2, h), p(w / 2, h), p(-w / 2, 0), p(w / 2, 0)], center: p(0, h / 2), capM: it.cap ?? PYLON_CAP };
+  }
   if (it.kind === "marquee") {
     const { w, h } = marqueeLayout(it);
     const { o, n, right } = marqueeFrame(it);
