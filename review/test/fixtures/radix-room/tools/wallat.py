@@ -9,8 +9,9 @@ the point moved onto the front of the wall the camera sees (the 95th percentile 
 kept, within the radius used), so a piece's standoff is measured from there even on a curved column, and a pipe, a lamp
 or a sign standing in front of the wall does not pull it off the wall: when the front of all the band's splats is more
 than 0.05 m in front of it, a warning on stderr says how far (`clutter`; splats behind the wall are named as such). What
-stands within 0.15 m of the wall (a conduit, a ledge, a frame) is kept with it and does move `at` onto its front: when
-that front stands more than 0.05 m off the fitted plane, a warning says so. The ground is the
+stands within 0.15 m of the wall (a conduit, a ledge, a frame) is kept with it and does move `at` onto its front, as a
+rough wall or a column's curve does: when that front stands more than 0.05 m off the fitted plane, a warning says so,
+naming all three (the fit cannot tell them apart). The ground is the
 floor 0.4 m in front of the wall: the highest dense, level layer within 8 m below the point (an upper floor on an upper
 level rather than the street under it; the street under a sign high on a facade).
 usage: python -I tools/wallat.py U,V,Y --toward U,V [--r 0.5] [--band 0.6] [--json] [--place <name|index>]
@@ -184,12 +185,14 @@ if clutter > CLUTTER:
 elif clutter < -CLUTTER:
     print(f'wallat: splats stand behind the wall within {used:g} m of the point (a recess, a window, the far side of a '
           f'thin wall?); counted with it, they would put `at` {-clutter:.2f} m further back', file=sys.stderr)
-# Within the trim, a conduit, a ledge or a frame is kept with the wall's own splats and `at` goes to its front.
+# Within the trim, a conduit, a ledge or a frame is kept with the wall's own splats and `at` goes to its front. A wall
+# that is only rough (an rms over about 0.03 m) or curved (a broad column) puts its front as far off the plane, and the
+# fit cannot tell these apart: the warning names all three.
 if abs(proud) > PROUD:
     side = 'in front of' if proud > 0 else 'behind'
     print(f'wallat: the splats taken for the wall stand {abs(proud):.2f} m {side} its fitted plane within '
-          f'{used:g} m of the point (a conduit, a ledge or a frame close to the wall?); `at` is on their front',
-          file=sys.stderr)
+          f'{used:g} m of the point (a rough wall, a curved one such as a column, or a conduit, a ledge or a frame '
+          f'close to it); `at` is on their front', file=sys.stderr)
 
 d = (X - on_plane[0]) * n[0] + (Z - on_plane[1]) * n[1]
 s = (X - on_plane[0]) * right[0] + (Z - on_plane[1]) * right[1]

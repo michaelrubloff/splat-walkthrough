@@ -191,11 +191,11 @@ class WallAtTests(unittest.TestCase):
         self.assertEqual(quiet.stderr, "")
         self.assertEqual(json.loads(quiet.stdout)["r"], 0.25)
 
-    def column(self, radius):
+    def column(self, radius, noise=0.01):
         """A round column 3 m tall whose front (toward +v) touches v = 0 at u = 0; splats about 2 cm apart."""
         a, h = np.meshgrid(np.arange(0.0, 2 * math.pi, 0.02 / radius), np.arange(0.0, 3.0, 0.02))
         a, h = a.ravel(), h.ravel()
-        return self.splats(radius * np.cos(a), radius * np.sin(a) - radius, h)
+        return self.splats(radius * np.cos(a), radius * np.sin(a) - radius, h, noise)
 
     def test_a_round_column_is_measured_from_its_visible_front(self):
         # A column 0.3 m in radius passes within a quarter meter, but its fitted plane cuts the curve about 0.035 m
@@ -243,7 +243,26 @@ class WallAtTests(unittest.TestCase):
         self.assertEqual(quiet.stderr, "")
 
     TAKEN = (r"wallat: the splats taken for the wall stand 0\.\d\d m in front of its fitted plane within 0\.5 m of the "
-             r"point \(a conduit, a ledge or a frame close to the wall\?\); `at` is on their front")
+             r"point \(a rough wall, a curved one such as a column, or a conduit, a ledge or a frame close to it\); "
+             r"`at` is on their front")
+
+    def test_a_rough_wall_or_a_broad_column_is_warned_in_words_true_of_them(self):
+        # The kept splats' front stands off their plane by about 1.6 times the rms on a wall that is only rough: one
+        # accepted at an rms of 0.031 to 0.04 m is warned, and so is a broad column fitted within 0.5 m. The warning
+        # guessed "a conduit, a ledge or a frame", which is wrong there; its words now name each case.
+        u, h = lattice(-1.5, 1.5, 0.0, 3.0)
+        rough = self.splats(u, np.zeros_like(u), h, noise=0.035)
+        cases = (("rough wall", rough, "0.2,0.03,1.5"), ("column 1.2 m in radius", self.column(1.2, 0.022), "0,0,1.5"))
+        for name, scene, point in cases:
+            with self.subTest(name):
+                self.write_scene(scene, self.floor())
+                result = self.wallat(point, "--toward", "0.3,2.5", "--json")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                fit = json.loads(result.stdout)
+                self.assertEqual(fit["r"], 0.5)
+                self.assertTrue(0.031 < fit["rms"] < 0.04, fit)
+                self.assertRegex(result.stderr, self.TAKEN)
+                self.assertNotIn("close to the wall?", result.stderr)
 
     def test_a_conduit_close_to_the_wall_is_taken_for_it_and_warned(self):
         # A conduit within the trim (0.15 m) of the wall is kept with the wall's own splats, so the fit cannot tell it

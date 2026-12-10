@@ -50,7 +50,7 @@ export type WallFit = {
   top: number; // world height to which the plane continues above `at`
   rms: number; // plane fit residual (m)
   r?: number; // radius it was fitted within (m): wallat's --r, or 0.25 when that took in a corner
-  clutter?: number; // how far splats before the wall (a pipe, a lamp) stand out from `at` (m); gfx-add warns over 0.05
+  clutter?: number; // how far splats before the wall (a pipe, a lamp) stand out from `at` (m); wallat warns over 0.05
 };
 /** A piece that stands on a wall: its back center on the wall plane (the front is `at` + the design's depth along `normal`) and the way it faces. */
 export type OnWall = { at: P3; normal: UV };

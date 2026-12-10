@@ -143,7 +143,7 @@ const fs = require("node:fs");
 const cp = require("node:child_process");
 const record = args => fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
 const config = () => fs.existsSync("measure.json") ? JSON.parse(fs.readFileSync("measure.json", "utf8")) : {};
-cp.execFileSync = (cmd, args) => {
+cp.execFileSync = (cmd, args, opts) => {
   if (cmd === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return ""; // gfx-add's check
   const fixture = config();
   record(args);
@@ -165,9 +165,18 @@ cp.execFileSync = (cmd, args) => {
     + fixture.samples[k] + " m; " + (fixture.underside ? "underside overhead " + fixture.underside + " m; clear 2.90 m; opacity in the gap 0.0"
     : "nothing dense overhead above 2.5 m")).join("\\n") + "\\n";
   if (args[1] === "tools/wallat.py") {
-    if (fixture.walls?.[args[2]]) return JSON.stringify(fixture.walls[args[2]]) + "\\n"; // a wall at this point only
-    if (!fixture.wall) throw Object.assign(new Error("Command failed"), { status: 2, stdout: "", stderr: "no wall at " + args[2] + ": the plane fit is 0.31 m off\\n" });
-    return JSON.stringify(fixture.wall) + "\\n";
+    // What wallat says on stderr goes where execFileSync sends it: to a file descriptor given as stdio[2]; when piped, it
+    // is dropped on success and is the error's stderr on failure.
+    const says = (fixture.wallatSays ?? []).map(line => line + "\\n").join("");
+    const stderr = (text, error) => {
+      if (typeof opts?.stdio?.[2] === "number") fs.writeSync(opts.stdio[2], text);
+      else if (error) error.stderr = text;
+      return error;
+    };
+    const fit = fixture.walls?.[args[2]] ?? fixture.wall; // a wall at this point only, or everywhere
+    if (!fit) throw stderr(says + "no wall at " + args[2] + ": the plane fit is 0.31 m off\\n", Object.assign(new Error("Command failed"), { status: 2, stdout: "" }));
+    stderr(says);
+    return JSON.stringify(fit) + "\\n";
   }
   if (args[1] === "tools/screenframes.py" && args[3] === "--probe") return JSON.stringify({ w: 1920, h: 1080 }) + "\\n";
   if (args[1] !== "tools/roadsurface.py") throw Error("Unexpected " + args[1]);
@@ -570,29 +579,61 @@ test("CLI keeps a corner ticker at its pins and warns with the --set that moves 
   assert.doesNotMatch(moved.stdout, /a corner/);
 });
 
-test("wallat's clutter is kept, and over 0.05 m in front of the wall it is a warning for the piece", timeout, () => {
+test("wallat's clutter is kept, fields a later wallat adds are let through, and the warning about clutter is wallat's own", timeout, () => {
   const fit = { at: [1.01, 2.02, 1.6], normal: [0, -1], along: [-1, 0], ground: 0.05, width: 2.4, top: 3.1, rms: 0.012, r: 0.5 };
   const wall = readWallFit("wallat: splats stand 0.31 m in front of the wall\n" + JSON.stringify({ ...fit, clutter: 0.31 }));
   assert.equal(wall.clutter, 0.31);
   assert.equal(readWallFit(JSON.stringify(fit)).clutter, undefined, "an older wallat prints none");
   assert.throws(() => readWallFit(JSON.stringify({ ...fit, clutter: "far" })), /wallat printed no wall fit/);
-  assert.deepEqual(wallWarnings(wall, 1, 2), ["something stands 0.31 m in front of the wall here; the piece is on the wall behind it"]);
-  for (const clutter of [0.05, 0.01, -0.2, undefined]) assert.deepEqual(wallWarnings({ ...wall, clutter }, 1, 2), [], `clutter ${clutter}`);
+  assert.deepEqual(readWallFit(JSON.stringify({ ...fit, clutter: 0.31, proud: 0.06, warnings: ["wallat: ..."], next: { a: 1 } })), wall);
+  // gfx-add passes wallat's stderr on (the CLI test below), so it does not say the clutter a second time
+  for (const clutter of [0.31, 0.05, -0.2, undefined]) assert.deepEqual(wallWarnings({ ...wall, clutter }, 1, 2), [], `clutter ${clutter}`);
 });
 
-test("CLI passes wallat's clutter on as the piece's warning", { timeout: 120_000 }, async t => {
-  const p = project(t, "clutter");
-  const wall = { at: [1.01, 2.02, 1.6], normal: [0, -1], along: [-1, 0], ground: 0.05, width: 2.4, top: 3.1, rms: 0.012, r: 0.5 };
-  p.measure({ wall: { ...wall, clutter: 0.31 } });
-  const line = "note4-neon  something stands 0.31 m in front of the wall here; the piece is on the wall behind it";
+test("CLI passes wallat's own warnings on as the piece's, once each, for the walls it is measured on", { timeout: 120_000 }, async t => {
+  const p = project(t, "wallat-says");
+  const wall = { at: [1.01, 2.02, 1.6], normal: [0, -1], along: [-1, 0], ground: 0.05, width: 2.4, top: 3.1, rms: 0.031, r: 0.25 };
+  const says = [
+    "wallat: rms 0.062 m within 0.5 m is above 0.04 m (a corner or an edge in the circle?); fitting again within 0.25 m",
+    "wallat: splats stand 0.31 m in front of the wall within 0.25 m of the point (a pipe, a lamp, a sign?); `at` is on the wall itself",
+    "wallat: the splats taken for the wall stand 0.06 m in front of its fitted plane within 0.25 m of the point (a rough wall, a curved one such as a column, or a conduit, a ledge or a frame close to it); `at` is on their front",
+  ];
+  // a field this gfx-add does not know (a later wallat's) is let through
+  p.measure({ wall: { ...wall, clutter: 0.31, proud: 0.06 }, wallatSays: [...says, "RuntimeWarning: numpy says something"] });
+  const once = (text: string, prefix: string) => says.every(said => text.split(/\r?\n/).filter(line => line === prefix + said).length === 1);
   const dry = p.run("--note", "4", "--kind", "neon", "--text", "Open", "--dry-run");
   assert.equal(dry.status, 0, dry.stderr);
-  assert.ok(dry.stderr.split(/\r?\n/).includes(line), dry.stderr);
+  assert.ok(once(dry.stderr, "note4-neon  "), dry.stderr);
+  assert.doesNotMatch(dry.stderr, /numpy|something stands/, "only wallat's own lines, and the clutter once");
   const real = p.run("--note", "4", "--kind", "neon", "--text", "Open", "--no-stills");
-  assert.match(real.stdout, /^ {2}something stands 0\.31 m in front of the wall here; the piece is on the wall behind it$/m);
+  assert.equal(real.status, 0, real.stderr);
+  assert.ok(once(real.stdout, "  "), real.stdout);
   assert.equal(JSON.parse(p.saved()!)["note4-neon"].wall.clutter, 0.31);
-  p.measure({ wall: { ...wall, clutter: 0.02 } });
-  assert.doesNotMatch(p.run("--note", "4", "--kind", "neon", "--text", "Open", "--dry-run").stderr, /in front of the wall/);
+  // a board on the wall says them too
+  const board = p.run("--note", "4", "--kind", "board", "--text", "Gate 7", "--dry-run");
+  assert.equal(board.status, 0, board.stderr);
+  assert.match(board.stdout, /mount: "wall"/);
+  assert.ok(once(board.stderr, "note4-board  "), board.stderr);
+  // a ticker measures a wall at each of its notes: what both say is said once
+  const a = { u: 0.5, v: 2, y: 2.4 }, b = { u: 2.5, v: 2, y: 2.4 };
+  p.write("review/notes.json", { notes: [...NOTES, { ...pin, id: 5, point: a }, { ...pin, id: 6, point: b }] });
+  const face = (q: typeof a) => ({ ...wall, at: [q.u, q.v, q.y], normal: [0, 1], along: [1, 0], ground: 0 }); // toward the walker
+  p.measure({ samples: ["+0.000", "+0.000", "+0.000"], underside: "3.40", walls: { "0.5,2,2.4": face(a), "2.5,2,2.4": face(b) }, wallatSays: says });
+  const ticker = p.run("--note", "5", "--kind", "ticker", "--text", "Main hall", "--to-note", "6", "--dry-run");
+  assert.equal(ticker.status, 0, ticker.stderr);
+  assert.equal(p.calls().filter(call => call[1] === "tools/wallat.py" && call[2] !== "1,2,1.6").length, 2);
+  assert.ok(once(ticker.stderr, "note5-ticker  "), ticker.stderr);
+  // a board that wallat refuses hangs, and what wallat said about the wall it did not take is not the board's
+  p.measure({ samples: ["+0.050", "+0.050", "+0.050"], underside: "3.40", wallatSays: says });
+  const hung = p.run("--note", "1", "--kind", "board", "--text", "Gate 7", "--dry-run");
+  assert.equal(hung.status, 0, hung.stderr);
+  assert.match(hung.stdout, /mount: "hang"/);
+  assert.doesNotMatch(hung.stdout + hung.stderr, /wallat:/);
+  // and a wall piece wallat refuses stops with its last line, as before
+  const refused = p.run("--note", "4", "--kind", "neon", "--text", "Open", "--dry-run");
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /^note4-neon {2}.*no wall at 1,2,1\.6: the plane fit is 0\.31 m off$/m);
+  assert.doesNotMatch(refused.stderr, /fitting again/);
 });
 
 test("CLI measures overhead once for a hung board", { timeout: 120_000 }, async t => {

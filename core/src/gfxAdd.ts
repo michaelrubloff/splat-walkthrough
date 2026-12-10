@@ -502,9 +502,6 @@ export function readWallFit(stdout: string): WallFit {
     ...(fit.clutter !== undefined && { clutter: fit.clutter }) };
 }
 
-/** tools/wallat.py's limit: splats standing out farther than this before the wall are something in front of it. */
-const WALL_CLUTTER = 0.05;
-
 /** A recipe's `at` (the note's clicked point) and, when it measures "wall", the wall fitted there by `wallat`. */
 export function wallInputs(recipe: Pick<Recipe, "measures">, point: P3 | null | undefined, toward: UV,
     wallat: (args: string[]) => string): Pick<RecipeInput, "at" | "wall"> {
@@ -514,8 +511,8 @@ export function wallInputs(recipe: Pick<Recipe, "measures">, point: P3 | null | 
 }
 
 /**
- * What to tell the user about a piece wider than the flat wall it is on, or reaching above it, or on a wall with
- * something standing in front of it (wallat's `clutter`: the piece is on the wall, behind it). It stays at the pin.
+ * What to tell the user about a piece wider than the flat wall it is on, or reaching above it. It stays at the pin.
+ * What stands in front of the wall or behind it (`clutter`) is wallat's to say: gfx-add passes its stderr on.
  */
 export function wallWarnings(wall: WallFit, pieceW: number, pieceTop: number): string[] {
   const warnings: string[] = [];
@@ -524,9 +521,6 @@ export function wallWarnings(wall: WallFit, pieceW: number, pieceTop: number): s
   }
   if (pieceTop > wall.top + 1e-9) {
     warnings.push(`taller than the wall here (clear to ${wall.top.toFixed(2)} m): make it smaller or move it`);
-  }
-  if (wall.clutter !== undefined && wall.clutter > WALL_CLUTTER + 1e-9) {
-    warnings.push(`something stands ${wall.clutter.toFixed(2)} m in front of the wall here; the piece is on the wall behind it`);
   }
   return warnings;
 }

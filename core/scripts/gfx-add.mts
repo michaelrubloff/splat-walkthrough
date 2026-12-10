@@ -2,10 +2,10 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import {
-  closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync,
+  closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   anchorOf, applySet, boardMount, chooseDesign, engineRefusal, flagRefusal, insertEntries, paintGroundWarning, paintLane, parseArgs, pieceName, preconditionWarnings, readNotes, setValueProblem,
@@ -68,13 +68,27 @@ function checkPython() {
   }
 }
 
-function pythonTool(tool: string, args: string[]) {
+/**
+ * A Python tool's stdout; one that fails says why on the last line of its stderr. With `said`, the lines a tool that
+ * succeeds starts with its own name (`wallat: ...`: its warnings) go into `said`, once each: execFileSync drops a piped
+ * stderr on success, so it is written to a file instead.
+ */
+function pythonTool(tool: string, args: string[], said?: Set<string>) {
+  const dir = said && mkdtempSync(join(tmpdir(), "gfx-add-"));
+  const file = dir && join(dir, "stderr.txt");
+  const fd = file ? openSync(file, "w") : undefined;
+  const stderr = () => file ? read(file) : "";
   try {
-    return execFileSync(python.exe, ["-I", `tools/${tool}.py`, ...args],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const out = execFileSync(python.exe, ["-I", `tools/${tool}.py`, ...args],
+      { encoding: "utf8", stdio: ["ignore", "pipe", fd ?? "pipe"] });
+    for (const line of stderr().split(/\r?\n/)) if (line.startsWith(`${tool}: `)) said!.add(line.trim());
+    return out;
   } catch (error) {
-    const detail = (error as { stderr?: string }).stderr?.trim().split(/\r?\n/).at(-1);
+    const detail = (stderr() || (error as { stderr?: string | null }).stderr)?.trim().split(/\r?\n/).at(-1);
     throw new Error(detail || message(error));
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+    if (dir) rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -445,11 +459,17 @@ function endPoint(piece: Piece, placement: Placement) {
   return point;
 }
 
-/** The walls wallat fits at a band's two notes, when it finds one at both (a pin on a beam's underside has none). */
-function endWalls(at: P3, end: P3, toward: UV): Pick<RecipeInput, "wall" | "endWall"> {
-  const fit = (p: P3) => { try { return readWallFit(pythonTool("wallat", wallArgs(p, toward))); } catch { return undefined; } };
+/**
+ * The walls wallat fits at a band's two notes, when it finds one at both (a pin on a beam's underside has none); what
+ * wallat says about them then goes into `said`.
+ */
+function endWalls(at: P3, end: P3, toward: UV, said: Set<string>): Pick<RecipeInput, "wall" | "endWall"> {
+  const lines = new Set<string>();
+  const fit = (p: P3) => { try { return readWallFit(pythonTool("wallat", wallArgs(p, toward), lines)); } catch { return undefined; } };
   const wall = fit(at), endWall = wall && fit(end);
-  return wall && endWall ? { wall, endWall } : {};
+  if (!wall || !endWall) return {};
+  for (const line of lines) said.add(line);
+  return { wall, endWall };
 }
 
 /** The underside overhead at the middle of a band, searched from its height up; undefined (said) where nothing is found within reach. */
@@ -480,6 +500,11 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
     }
     return lastHeading(walk.travel);
   };
+  // What wallat says on stderr about the walls this piece is measured on (a retry within 0.25 m, something in front of
+  // or behind the wall, its own splats off the plane): the piece's warnings, once each.
+  const wallSaid = new Set<string>();
+  const wallat = (args: string[]) => pythonTool("wallat", args, wallSaid);
+  const sayWallat = () => { for (const line of wallSaid) say(`${name}  ${line}`, true); };
   // A board or a screen goes on the wall when wallat accepts the click as one; only when it refuses does it hang (an
   // underside within 6 m above the ground at the click, or a click overhead). --mount decides either way (ruling R15).
   let mount: "wall" | "hang" | undefined;
@@ -488,7 +513,7 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
   if (mounted(piece.kind)) {
     let refused: unknown;
     if (piece.mount !== "hang" && note?.point) {
-      try { fitted = wallInputs(recipe, note.point, faceToward, args => pythonTool("wallat", args)); } catch (error) { refused = error; }
+      try { fitted = wallInputs(recipe, note.point, faceToward, wallat); } catch (error) { refused = error; wallSaid.clear(); }
     }
     let overhead: ReturnType<typeof measureGround> | undefined;
     const said: [string, boolean | undefined][] = []; // its lines, said once the piece hangs
@@ -506,10 +531,11 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
     }
   }
   // A recipe that measures "wall" gets the wall at the note's point, its normal toward where the walker stands.
-  const { at, wall } = fitted ?? wallInputs(mount === "hang" ? { measures: [] } : recipe, note?.point, faceToward, args => pythonTool("wallat", args));
+  const { at, wall } = fitted ?? wallInputs(mount === "hang" ? { measures: [] } : recipe, note?.point, faceToward, wallat);
   if (recipe.usesEnd) {
     const end = endPoint(piece, placement);
-    const ends = at && recipe.measures.includes("ends") ? endWalls(at, end, faceToward) : {};
+    const ends = at && recipe.measures.includes("ends") ? endWalls(at, end, faceToward, wallSaid) : {};
+    sayWallat();
     // The band stays at its pins, even on two faces of a corner (ruling R23: the recipe warns and offers the move), so
     // the underside is measured there.
     const underside = at && recipe.measures.includes("midspan") ? midspanUnderside(name, at, end, say) : undefined;
@@ -519,6 +545,7 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
     return { input, surface: undefined };
   }
   if (wall) placementNote(wallLine(name, wall));
+  sayWallat();
   // On a wall the clicked point is not on the floor: the ground comes from the wall fit unless the recipe measures it.
   const groundFromWall = wall && !recipe.measures.includes("ground") ? wall : undefined;
   let heading: UV = { u: 1, v: 0 };
