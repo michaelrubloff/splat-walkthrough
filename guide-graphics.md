@@ -2,7 +2,8 @@
 
 A graphic stands inside the capture instead of lying on top of the video: real things pass in front of it, and the
 phone's lens, exposure and motion blur treat it like the scan. Add graphics only after the walk is approved
-(Stage 2). This page is the whole path for adding a Library piece; use
+(Stage 2). Library pieces are only for a film of one capture (the helper refuses a film of several places).
+This page is the whole path for adding a Library piece; use
 [guide-graphics-reference.md](guide-graphics-reference.md) for new designs, fitting details, the
 [place-sheet brief](guide-graphics-reference.md#place-sheet) and failures the helper names. Paint, arrows, alternate
 route designs and fitting need Radix on WebGPU (Remotion or HyperFrames); PlayCanvas draws the original six designs
@@ -40,7 +41,9 @@ Run `node scripts/gfx-add.mts --fields <kind>` to print a kind's fields with def
    node scripts/gfx-add.mts --note 1 --kind arrow --note 2 --kind route --design paintedLane --along-walk 6
    ```
 
-   Pieces are named `note<N>-<kind>` (rerunning replaces that piece). The helper checks the engine and
+   Pieces are named `note<N>-<kind>` (rerunning replaces that piece). A piece placed with `--at` is named
+   `at<N>-<kind>` with the lowest free N; rerunning `--at` adds another piece, so change a written one with
+   `--set at<N>-<kind>.<field>=<value>`. The helper checks the engine and
    `src/place.json`, measures ground and surface quality, writes `src/gfxItems.ts`, checks framing, letter height,
    occlusion and ground area, and renders one contact sheet at `tools/out/gfx/sheet.jpg`. It prints about six lines
    per piece plus the sheet path. Give the Bash call a 10-minute timeout (600000 ms) and never poll. Pass

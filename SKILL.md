@@ -27,7 +27,7 @@ message names a tag you have not read (`[pixel-radius]`), find it in `lessons.md
 | Any session, if `lessons/my-lessons.md` exists | Its index (the list at its top). Whenever you read a topic file from `lessons/`, read the section of the same name in `my-lessons.md` too. |
 | Before anything is sent to the user (every stage) | `lessons/review.md`. |
 | Motion preview and the user's notes | `lessons/review.md`, `lessons/rendering.md`; for each note, its row in `diagnose.md` and the tag it names. |
-| Review window (route check or notes) | `review/README.md`. |
+| Review window (route check) | `review/README.md`. |
 | Voice, subtitles and branding (Stage 3, and whenever `src/brand.json` is written, in a film with no voice too) | `story.md` 7–8; `lessons/voice.md` (it holds `[brand-research]` and `[brand-layer]`). |
 | Engine, once before the first render | The project's `ENGINE.md`; `lessons/engines.md`; then `[colorspace]` `[concurrency]` (`remotion`), `lessons/hyperframes.md` (`hyperframes`) or `lessons/playcanvas.md` (`playcanvas`). |
 
@@ -113,8 +113,8 @@ first: `guide-background.md`, `lessons/review.md` (`[background]`).
 
 ## Stage 4: Masters and high-res files
 - A FAIL is never delivered `[pixel-radius]` `[dips-not-mean]`.
-- Always pass `--version` to a high-res render: without it, the script overwrites the last files of that size, which
-  may be the ones the user already has.
+- Always pass `--version` to `youtube4k.py` (HyperFrames, PlayCanvas: `v<N>` in the `--out` name): never overwrite
+  high-res files the user may have.
 - Files over 30 MiB stay on disk. Give the user their full local paths.
 - Read first: `stages/4-delivery.md`, `lessons/delivery.md`, `lessons/rendering.md`.
 
@@ -142,8 +142,8 @@ walker or move like water; on Radix it can bend (`pattern`) or be revealed acros
 Added after the walk is approved. Every name and number shown comes from the user or a measurement (`[gfx-facts]`).
 Fitted graphics need Radix on WebGPU.
 - A Library piece with `node scripts/gfx-add.mts`: read `guide-graphics.md` and the project's README Scene notes
-  only. Exempt from the "Before anything is sent to the user" row and the engine rows until a render is sent;
-  `guide-graphics.md` and the helper's checks stand in.
+  only. Until a render is sent, just the "Any session" rows of "What to read when" apply; `guide-graphics.md` and
+  the helper's checks stand in.
 - New designs, the place sheet, seeds, themes, camera triggers, companion effects, fitting, renders: also
   `guide-graphics-reference.md`, `lessons/graphics.md`, `[pure-time]`; in a `playcanvas` project also `[pc-gfx]`.
 

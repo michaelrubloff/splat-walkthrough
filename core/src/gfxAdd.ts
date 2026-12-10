@@ -15,6 +15,7 @@ export type Piece = {
 export type AddRequest = {
   pieces: Piece[]; dryRun: boolean; fields?: string; stillsOnly: boolean; noStills: boolean;
   set: { name: string; field: string; value: unknown }[];
+  python?: string;
 };
 export type Note = {
   id: number; t: number; frame: number; text: string; point: (UV & { y: number }) | null; where?: UV;
@@ -224,6 +225,7 @@ export function parseArgs(argv: string[]): AddRequest {
     if (arg === undefined || arg.startsWith("--")) throw new Error(`${flag} needs a value`);
     if (flag === "--fields") { request.fields = arg; continue; }
     if (flag === "--set") { request.set.push(parseSet(arg)); continue; }
+    if (flag === "--python") { request.python = arg; continue; }
     if (flag === "--note" || flag === "--at") {
       piece = flag === "--note" ? { note: noteId(flag, arg), kind: "" } : { at: coordinate(flag, arg), kind: "" };
       request.pieces.push(piece);
@@ -307,7 +309,9 @@ export function engineRefusal(engine: string, kind: string, design: string | und
   return null;
 }
 
-export function pieceName(note: number | undefined, kind: string, index: number): string {
+export function pieceName(note: number | undefined, kind: string, index: number, taken: ReadonlySet<string> = new Set()): string {
+  // A piece without a note takes the first at<N>-<kind> from N = index + 1 on that no other piece has.
+  while (note === undefined && taken.has(`at${index + 1}-${kind}`)) index++;
   return `${note === undefined ? "at" + (index + 1) : "note" + note}-${kind}`;
 }
 

@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "scripts/gfx-add.mts",
+    "src/gfxAdd.ts",
+    "src/gfxAddReport.ts",
+    "src/gfxAddFootprint.ts",
+    "test/gfxAdd*.test.mts",
+    "test/recipes.test.mts",
+    "../review/src/core-json.d.ts"
+  ]
+}

@@ -44,6 +44,19 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
   project's `ENGINE.md` and `TOOLS.md`. Every section heading other files refer to is still in `SKILL.md`.
 - `diagnose.md` starts with an index (its first 30 lines): fix sessions read it, search the file for the reviewer's
   words and read only those rows, instead of the whole file.
+- `node scripts/gfx-add.mts` runs the tools with the Python that `tools/setup.py` installed (the `venv:` line in
+  `projects.local.md`; `--python <path>` overrides it) and stops before writing anything if that Python lacks numpy,
+  scipy or Pillow. A second free-placed (`--at`) piece no longer replaces the first, and a film of several places is
+  refused before any piece is written.
+- The high-res `--version` gate names `youtube4k.py` (HyperFrames and PlayCanvas put `v<N>` in the `--out` name).
+  Stage 5 sends a fix that changes the walk back to Stage 2's checks, and says what the diff can cover when a fix
+  changes the film's length; `tools/vidqa.py --ref` no longer stops with an error when the two lengths differ.
+  `diagnose.md`'s index works in PowerShell and has rows for graphics and gaze-timing notes, and a case it lacks
+  goes to `lessons/my-lessons.md` at the retro.
+- New films (`RANDOM_DRAWS = "per-event"` in `src/blocking.ts`) draw each step's, pivot's and hand correction's random
+  values from the event itself, so a later fix to the walk or a gaze moves the camera only around the fix. Films made
+  before keep their motion. Adding the line to an older film changes its motion once, so do that as a version of its
+  own, never inside a fix.
 - A request held by an agent session that has ended (a resumed or restarted agent) goes to the next session that takes or closes it, with its earlier edits, so one undo still reverts the whole request; the MCP server checks out as it exits, so the handover is at once. A note reopened from the page gets a new undo step when its agent closes it again.
 
 ## 1.2.0 (the review window chooses its size and previews other shapes)

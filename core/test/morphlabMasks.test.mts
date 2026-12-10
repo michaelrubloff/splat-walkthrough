@@ -161,3 +161,15 @@ for (const language of ["WGSL", "GLSL"] as const) {
     assert.doesNotMatch(shader, /mlFavoriteField_/);
   });
 }
+
+// A fractal mode folds its detail edge into the edge band with max(). The fade has to act on what max() returns,
+// or the detail edge stays at full strength until the film switches places.
+for (const language of ["WGSL", "GLSL"] as const) {
+  test(`the fractal morph edge fades after max() folds in its detail edge in ${language}`, { timeout: 20000 }, () => {
+    const shader = buildMaskShader(language, [MASK_MODES.domainTunnelWeave], false);
+    const fold = /\b(\w+)\s*=\s*max\(\s*\1\s*,[^;]*mlExperimentalField_[^;]*;/.exec(shader);
+    assert.ok(fold, "no max() folds the fractal detail edge into the edge band");
+    const fade = String.raw`\s*\*\s*\(\s*1\.0\s*-\s*smoothstep\(\s*0\.8,\s*1\.0,\s*[\w.]*maskProgress\s*\)`;
+    assert.match(shader.slice(fold.index + fold[0].length), new RegExp(String.raw`\b${fold[1]}` + fade));
+  });
+}

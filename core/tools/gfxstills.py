@@ -8,9 +8,12 @@ and any other graphics' bounding boxes (exclude). Coordinates use a 1920x1080
 reference frame, with right and bottom box edges excluded.
 """
 import argparse
+import contextlib
 import json
 import math
+import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -27,6 +30,7 @@ import ff
 
 # Seconds per launch and per distinct PNG, respectively.
 TIMING = {"hyperframes": (18, 2), "remotion": (30, 3), "playcanvas": (0, 20)}
+ENGINE_TIMEOUT = 15 * 60  # seconds for one engine step
 
 
 def select_tiles(tiles):
@@ -81,16 +85,67 @@ def check_pairs(tiles):
     return pairs
 
 
-def run(cmd, root):
-    # Keep the caller's stdout for the estimate, sheet and checks. Include the engine's
-    # diagnostics if it failed, including when an adapter writes its error to stdout.
+def descendants(pid):
+    """Every process below pid, from ps. Puppeteer starts the browser in a process group of its own."""
     try:
-        subprocess.run(cmd, cwd=root, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       encoding="utf-8", errors="replace", timeout=15 * 60)
-    except subprocess.TimeoutExpired as exc:
-        raise ValueError(f"{Path(cmd[0]).name} exceeded the engine timeout of 15 minutes") from exc
-    except subprocess.CalledProcessError as exc:
-        raise ValueError(f"{Path(cmd[0]).name} exited {exc.returncode}\n{(exc.stdout or '')[-3000:]}") from exc
+        table = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="], capture_output=True, text=True,
+                               timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    children = {}
+    for line in table.splitlines():
+        fields = line.split()
+        if len(fields) == 2 and all(field.isdigit() for field in fields):
+            children.setdefault(int(fields[1]), []).append(int(fields[0]))
+    found, stack = [], [pid]
+    while stack:
+        for child in children.get(stack.pop(), []):
+            found.append(child)
+            stack.append(child)
+    return found
+
+
+def stop_tree(child):
+    """Kill the engine and everything it started (node, the browser), then reap it."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(child.pid)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        below = descendants(child.pid)
+        with contextlib.suppress(OSError):
+            os.killpg(child.pid, signal.SIGKILL)
+        for pid in below:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+    with contextlib.suppress(OSError):
+        child.kill()
+    child.wait()
+
+
+def run(cmd, root, log, timeout=ENGINE_TIMEOUT):
+    # Keep the caller's stdout for the estimate, sheet and checks. The engine writes to a log
+    # file, not a pipe: node and the browser inherit it, and a wait on a pipe would wait for
+    # them too. On POSIX its own session lets a hung render be stopped with all it started. On
+    # Windows it stays in this console's group so Ctrl+C still reaches it; taskkill /T finds the
+    # tree by parent PID.
+    group = {} if os.name == "nt" else {"start_new_session": True}
+    with open(log, "wb") as out:
+        child = subprocess.Popen(cmd, cwd=root, stdout=out, stderr=subprocess.STDOUT, **group)
+        try:
+            code = child.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            stop_tree(child)
+            code = None
+        except BaseException:
+            stop_tree(child)  # on POSIX, Ctrl+C does not reach the engine's own session
+            raise
+    # Include the engine's diagnostics, including when an adapter writes its error to stdout.
+    tail = Path(log).read_text(encoding="utf-8", errors="replace")[-3000:]
+    if code is None:
+        limit = f"{timeout // 60:g} minutes" if timeout % 60 == 0 else f"{timeout:g} s"
+        raise ValueError(f"{Path(cmd[0]).name} exceeded the engine timeout of {limit}\n{tail}")
+    if code:
+        raise ValueError(f"{Path(cmd[0]).name} exited {code}\n{tail}")
 
 
 def sequence(folder, frames):
@@ -109,9 +164,10 @@ def sequence(folder, frames):
 
 def render_images(root, engine, groups, work):
     images = {}
+    log = work / "engine.log"
     if engine == "hyperframes":
         full = work / "track.json"
-        run(["node", "scripts/export-track.mts", "--out", str(full)], root)
+        run(["node", "scripts/export-track.mts", "--out", str(full)], root, log)
         track = json.loads(full.read_bytes())
         by_frame = {f["frame"]: f for f in track["frames"]}
     for gfx, frames in groups.items():
@@ -126,7 +182,7 @@ def render_images(root, engine, groups, work):
             selected = work / f"{state}.json"
             selected.write_text(json.dumps(subset), encoding="utf-8")
             run([sys.executable, "-I", "tools/hf_render.py", "--track", str(selected), "--mode", "final",
-                 "--res", "1080p", "--workers", "1", "--png", "--out", str(folder), *debug], root)
+                 "--res", "1080p", "--workers", "1", "--png", "--out", str(folder), *debug], root, log)
         elif engine == "remotion":
             props = json.loads((root / "tools/props_noaudio.json").read_bytes())
             props["debug"] = {**props.get("debug", {}), "shots": [{"f": f} for f in frames], "noGfx": not gfx}
@@ -134,12 +190,12 @@ def render_images(root, engine, groups, work):
             selected.write_text(json.dumps(props), encoding="utf-8")
             span = "0" if len(frames) == 1 else f"0-{len(frames) - 1}"
             run([*ff.node_cli("@remotion/cli", "remotion"), "render", "Walkthrough", str(folder),
-                 "--sequence", "--image-format=png", f"--props={selected}", f"--frames={span}"], root)
+                 "--sequence", "--image-format=png", f"--props={selected}", f"--frames={span}"], root, log)
         else:
             for f in frames:
                 dest = folder / str(f)
                 run([sys.executable, "-I", "tools/pc_render.py", "--frames", f"{f}-{f}", "--png",
-                     "--out", str(dest), *debug], root)
+                     "--out", str(dest), *debug], root, log)
                 images[f, gfx] = sequence(dest, [f])[f]
             continue
         images.update({(frame, gfx): path for frame, path in sequence(folder, frames).items()})
@@ -263,4 +319,11 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    if os.name != "nt":
+        # The engine has a session of its own, so a signal to this group misses it; leave through run()'s cleanup.
+        # A signal already ignored (nohup) stays ignored.
+        for name in ("SIGTERM", "SIGHUP"):
+            sig = getattr(signal, name)
+            if signal.getsignal(sig) is not signal.SIG_IGN:
+                signal.signal(sig, lambda number, _frame: sys.exit(128 + number))
     main()

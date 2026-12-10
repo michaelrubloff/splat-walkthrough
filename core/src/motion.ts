@@ -36,7 +36,7 @@ const AF = AF_JSON as { fps: number; frames: number; checksum: number; depth: nu
 export const FPS = 30;
 export const SR = 240;
 // Output shape and lens conversion from src/blocking.ts (defaults: "16:9", "diagonal" for older projects).
-const _blk = BLOCKING as { SHAPE?: unknown; LENS_MODE?: unknown; MOVE?: unknown; GLIDE?: Glide };
+const _blk = BLOCKING as { SHAPE?: unknown; LENS_MODE?: unknown; MOVE?: unknown; GLIDE?: Glide; RANDOM_DRAWS?: unknown };
 const move = "MOVE" in _blk ? _blk.MOVE : "walk";
 if (move !== "walk" && move !== "glide") throw new Error('MOVE must be "walk" or "glide"');
 export const MOVE: Move = move;
@@ -78,6 +78,7 @@ const PEAK_PAN = TURN_CAP * DEG;
 const MAX_TURN_S = 8; // longest single turn (a 117° sweep needs ~7.3 s at 30°/s)
 
 // ------------------------------------------------------------ randomness --
+const SEED = 20261103;
 const mulberry32 = (seed: number) => () => {
   seed |= 0;
   seed = (seed + 0x6d2b79f5) | 0;
@@ -85,8 +86,42 @@ const mulberry32 = (seed: number) => () => {
   t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
-const rng = mulberry32(20261103);
+// A film made before RANDOM_DRAWS (src/blocking.ts) draws every value from one sequence, in order: three for each heel
+// strike, one for each pivot step, then the hand's corrections. A step added or dropped shifts every later draw, so a
+// local fix moves the whole film a little. Such films keep it, so that they still match their approved versions.
+const rng = mulberry32(SEED);
 const rand = (a: number, b: number) => a + (b - a) * rng();
+// RANDOM_DRAWS = "per-event" (new films): each value comes from a generator of its own, seeded by a hash of the event
+// (its kind, its simulation sample or the correction's number, and which of its values), in the same range as before.
+// A fix then changes only the events it touches.
+const randomDraws = _blk.RANDOM_DRAWS;
+if (randomDraws !== undefined && randomDraws !== "per-event") throw new Error('RANDOM_DRAWS must be "per-event" or left out');
+const PER_EVENT = randomDraws === "per-event";
+const mix32 = (h: number) => {
+  // murmur3's finalizer
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return h ^ (h >>> 16);
+};
+const STRIKE = 1;
+const PIVOT = 2;
+const CORRECTION = 3;
+const randAt = (stream: number, index: number, draw: number, a: number, b: number) =>
+  a + (b - a) * mulberry32(mix32(mix32(mix32(SEED ^ stream) + index) + draw))();
+// The values of one event in a per-event film: a walking heel strike or a pivot step at simulation sample i, and the
+// operator's k-th correction (gap: seconds after the one before, or after the start for the first).
+export const eventDraws = {
+  strike: (i: number) => ({
+    stepJit: randAt(STRIKE, i, 0, 0.95, 1.05),
+    ampJit: randAt(STRIKE, i, 1, 0.85, 1.15),
+    strength: randAt(STRIKE, i, 2, 0.8, 1.15),
+  }),
+  pivot: (i: number) => randAt(PIVOT, i, 0, 0.35, 0.5),
+  correction: (k: number) => ({
+    gap: k === 0 ? randAt(CORRECTION, 0, 0, 1.2, 2.2) : randAt(CORRECTION, k, 0, 2.2, 4.2),
+    dur: randAt(CORRECTION, k, 1, 0.22, 0.38),
+  }),
+};
 
 // 1D gradient noise + fBm (≈ 1/f spectrum, like real hand drift)
 const makeNoise = (seed: number) => {
@@ -489,8 +524,11 @@ if (MOVE === "walk") {
     }
     if (strike) {
       foot = foot === 1 ? -1 : 1;
-      stepJit = rand(0.95, 1.05);
-      ampJit = rand(0.85, 1.15);
+      const draw = PER_EVENT
+        ? eventDraws.strike(i)
+        : { stepJit: rand(0.95, 1.05), ampJit: rand(0.85, 1.15), strength: rand(0.8, 1.15) };
+      stepJit = draw.stepJit;
+      ampJit = draw.ampJit;
       const p = routePoint(strikeAt);
       const tan = curve.getTangentAt(Math.min(1, strikeAt / ROUTE_LEN));
       // on stairs the planned footfall is on the walking line itself: riser lines can cross the route at an angle (at
@@ -502,7 +540,7 @@ if (MOVE === "walk") {
         x: p.x - tan.z * half * foot,
         z: p.z + tan.x * half * foot,
         y: bodyPlaces ? floorAt(p.x, p.z, bodyPlaces[i]) : floorAtS(strikeAt),
-        strength: w * rand(0.8, 1.15),
+        strength: w * draw.strength,
       });
     }
     const stepLen = cadence > 0 ? v / cadence : 0;
@@ -655,8 +693,13 @@ if (MOVE !== "glide") {
   let pivotTo = 0;
   let pivotT = -1;
   let foot: -1 | 1 = 1;
+  // Per-event: a stop's first pivot step is taken with the other foot from the last walking strike's, so a pivot added
+  // or dropped at one stop leaves the feet at the others as they were. With one sequence the feet alternate all film.
+  const strikes = steps.length; // so far steps holds the walking strikes, in time order
+  let nextStrike = 0;
   for (let i = 0; i < N; i++) {
     const t = T[i];
+    while (PER_EVENT && nextStrike < strikes && steps[nextStrike].t <= t) foot = steps[nextStrike++].foot;
     if (walkAmt[i] > 0.3) {
       by = by + wrap(heading[i] - by) * Math.min(1, 6 * dt);
       pivotT = -1;
@@ -672,7 +715,8 @@ if (MOVE !== "glide") {
           pivotTo = by + off - Math.sign(off) * 8 * DEG;
           pivotT = t;
           foot = foot === 1 ? -1 : 1;
-          steps.push({ t, foot, x: PX[i], z: PZ[i], y: baseY[i], strength: rand(0.35, 0.5), pivot: true });
+          const strength = PER_EVENT ? eventDraws.pivot(i) : rand(0.35, 0.5);
+          steps.push({ t, foot, x: PX[i], z: PZ[i], y: baseY[i], strength, pivot: true });
         }
       }
     }
@@ -745,7 +789,16 @@ const swayF = fbm(42, 3);
 // Operator re-framing: every few seconds they nudge the phone back toward the subject,
 // canceling part of the accumulated drift with a quick, minimum-jerk correction.
 const corrections: { t: number; dy: number; dp: number; dur: number }[] = [];
-if (MOVE !== "glide") {
+if (MOVE !== "glide" && PER_EVENT) {
+  // correction k depends only on k, so a longer film keeps the old ones
+  let t = 0;
+  for (let k = 0; ; k++) {
+    const { gap, dur } = eventDraws.correction(k);
+    t += gap;
+    if (t >= DURATION_S) break;
+    corrections.push({ t, dy: 0, dp: 0, dur });
+  }
+} else if (MOVE !== "glide") {
   let t = rand(1.2, 2.2);
   while (t < DURATION_S) {
     corrections.push({ t, dy: 0, dp: 0, dur: rand(0.22, 0.38) });
