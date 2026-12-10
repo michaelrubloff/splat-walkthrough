@@ -1,6 +1,8 @@
 /**
- * This project's graphics inside the scan (experimental). All three engines draw the original six designs.
- * Paint, arrow, alternate route designs and fitting need Radix on WebGPU in Remotion or HyperFrames.
+ * This project's graphics inside the scan (experimental). The kinds are arrow, route, paint, dimension, title, sign,
+ * label, neon, board, blade, pylon, marquee and ticker; `guide-graphics.md` has a row for each. All three engines draw
+ * the original designs. Paint, arrow, alternate route designs, fitting and the neon, board, blade, pylon and marquee
+ * kinds need Radix on WebGPU in Remotion or HyperFrames.
  * With `items` empty nothing is built and the film's frames are exactly what they were.
  *
  * Add pieces with `node scripts/gfx-add.mts` (see `guide-graphics.md`); `--fields <kind>` lists a kind's fields.

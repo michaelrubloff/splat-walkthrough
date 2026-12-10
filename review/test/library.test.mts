@@ -23,6 +23,14 @@ test("every Graphics catalog entry has a recipe or a not-from-note line, and no 
   assert.deepEqual([...Object.keys(RECIPES), ...Object.keys(NOT_FROM_NOTE)].sort(), graphics.map(entry => entry.id).sort());
 });
 
+test("guide-graphics.md stays under 7,500 characters and has a kinds-table row for every Graphics catalog entry", { timeout: 10_000 }, () => {
+  const guide = readFileSync(resolve(review, "../guide-graphics.md"), "utf8");
+  assert.ok(guide.length < 7500, `guide-graphics.md is ${guide.length} characters`);
+  const rows = new Set([...guide.matchAll(/^\| `([a-z]+)` \|/gm)].map(match => match[1]));
+  const missing = readCatalogCopy().entries.filter(entry => entry.group === "Graphics" && !rows.has(entry.id)).map(entry => entry.id);
+  assert.deepEqual(missing, [], `kinds table lacks rows for: ${missing.join(", ")}`);
+});
+
 test("a recipe's fields match its catalog settings keys", { timeout: 10_000 }, () => {
   const graphics = readCatalogCopy().entries.filter(entry => entry.group === "Graphics");
   for (const recipe of Object.values(RECIPES)) {

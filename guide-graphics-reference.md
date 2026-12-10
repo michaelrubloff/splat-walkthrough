@@ -136,6 +136,69 @@ in seconds. The companion effect uses the item's anchor.
 Keep an entry to a few lines. Give stills to a side agent to judge and have it return words. Before building
 a new design, announce it and give a token estimate.
 
+## Signage
+
+The wall and hanging kinds (`sign`, `label`, `ticker`, `neon`, `board`, `blade`, `pylon`, `marquee`, `screen`) take
+their size and place from measurements; the guide's kinds table says where to pin each note.
+
+**Wall measuring.** For a wall kind, `gfx-add.mts` runs `tools/wallat.py U,V,Y --toward U,V` at the note's point
+(`--toward` is where the walker stands). It fits the wall's line in the floor plan to the splats within `--r` (0.5 m)
+of the point and 0.6 m of height around it. A fit that is too rough is tried once more at r 0.25 (a pillar face is
+often narrower than 1 m). With no wall there it stops with `no wall at <u>,<v>,<y>: <reason>`, and a note with no
+point on the scan stops with `pin it on the wall itself`; nothing is placed in the air. It returns a `WallFit`:
+
+| Field | Meaning |
+|---|---|
+| `at` | the clicked point snapped onto the front of the wall the camera sees |
+| `normal` | horizontal unit vector out of the wall, toward the walker |
+| `along` | horizontal unit vector along the wall, to the viewer's right |
+| `ground` | the floor 0.4 m in front of the wall, found within 8 m below the point (a sign high on a facade over a street) |
+| `width` | the flat, unbroken run of wall through `at` |
+| `top` | the world height to which the plane continues above `at` |
+| `rms` | the plane fit's residual in meters |
+
+The front face of a wall piece stands at least 0.08 m off `at`, on mounting hardware that bridges the gap (0.03 m was
+swallowed by the wall's own splats). A piece wider than `width` warns `wider than the flat wall here (<w> m): make it
+narrower or move it`; it stays at the pin until the user says otherwise.
+
+**Hanging.** A `sign` (and a hung `board`) hangs 0.45 m under the measured underside above the note, on rods or chains.
+With nothing overhead the recipe stops. A `board` goes on the wall when `wallat` accepts the point and hangs only when it
+refuses and something is within 2 m above; `--mount wall|hang` overrides.
+
+**Lettering** is sized from the reading distance: a note sizes capitals to about 24 px on a 1920x1080 frame at the distance from the
+camera to the note (a sign: 0.18 to 0.35 m). Kinds with a `cap` field warn when they come to under 24 px and leave them as
+they are; set `cap` with `--set <piece>.cap=<m>`. A board's columns and a
+marquee's wall width are fixed: words that do not fit fail when the film is resolved, naming the piece and the limit.
+Letters on `neon` come from the public-domain Hershey stroke font (see `NOTICE`).
+
+**Light budget.** A film draws at most 8 piece lights. With more, the two closest merge until 8 remain; `export-gfx.mts`
+and the render log name the merged pieces. Nothing is thrown at render.
+
+**Calibrated local light.** See [Choosing a design](#choosing-a-design): fitted pieces take the nearest of
+`measured.whites` within 20 m that faces their way, else `measured.white` (run `placesheet.py` again to add them).
+The probe stands 0.1 m out from the white. To check, render a still with `debug.whitePlate` (a 0.4 m matte plate; in
+PowerShell 5.1 write each `"` inside `--debug-opts` as `\"`) and compare it with the scan's whites within 15 %.
+
+**Theme responses.** `src/scene.json`'s theme (or an item's `treat`) acts on signage like this:
+
+| Treatment | Effect |
+|---|---|
+| `flicker` | lit parts (tubes, bulbs, lightbox faces, screen backlight) flicker |
+| `deadBulbs` | 12 % of emissive elements go dark: neon segments, bulbs, LEDs, flip dots stuck on one side, a dead monitor in a stack |
+| `grime`, `rust` | enamel, iron and steel get seeded darkening and rust patches |
+| `frost`, `snowCap` | upper faces and top edges |
+| `drained` | emissive colors at 0.6 saturation |
+| `festive` | marquee and neon: warmer, richer colors; bulbs alternate two colors |
+| `neglected` | hung and blade pieces hang up to 2 degrees off true; dull finish |
+| `pristine` | glossier finish, no wear |
+
+**Screen footage.** A screen shows the user's own clip, never something we supply. Put it under the project's
+`public/screens/`, which is git-ignored: the footage and images are never committed. Make the frames with
+`python -I tools/screenframes.py <clip> --name <name> --fps <film fps> [--in <s>] [--out <s>]`; it writes numbered JPEGs
+and a `manifest.json` (with each frame's mean color, for the screen's light). The clip is resampled to the film's rate, so
+the frame rule is `i = clamp(floor((t - tOn) * fps + 1e-6), 0, count - 1)`: film frame k after the screen comes on shows
+file k, a clip shorter than the screen's time holds its last frame, and a frame depends on film time alone.
+
 ## Place sheet
 
 `src/place.json` holds what the place looks like, so graphics and pieces placed in the scan can match its colors, light

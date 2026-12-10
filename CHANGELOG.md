@@ -10,6 +10,13 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- New signage graphics, each with at least three designs: `sign` (`classic`, `lightbox`, `enamel`), `label` (`classic`, `callout`, `placard`), `ticker` (`classic`, `fullColor`, `newsCrawl`), `neon`, `board`, `blade`, `pylon` and `marquee`. They draw with Radix on WebGPU in Remotion or HyperFrames only.
+- Wall pieces use `tools/wallat.py` to measure the wall at the note's point. Pin the note on the wall itself; a piece wider than the flat wall warns and stays where it was pinned. Wall pieces stand at least 0.08 m off the wall.
+- A film draws at most 8 piece lights; more merge, closest first, and the report names them.
+- Fitted pieces take the light of the nearest measured white within 20 m. Run `tools/placesheet.py` again on an existing project to record `measured.whites`; without it pieces render as before. `debug.whitePlate` checks the calibration.
+- Theme words act on signage (`flicker`, `deadBulbs`, `neglected`, `festive` and the rest); the table is in `guide-graphics-reference.md`.
+- `tools/screenframes.py` turns a clip into numbered frames under the project's git-ignored `public/screens/`, resampled to the film's frame rate, so a screen's frame depends on film time alone.
+- The neon letters use the Hershey stroke font; its notice is in `NOTICE`.
 - `guide-graphics.md` is now the short path for adding Library pieces with `node scripts/gfx-add.mts` and `tools/gfxstills.py`; the full reference moved to `guide-graphics-reference.md`.
 - The review Library groups Graphics under **Arrows and paths** and **Signage**. Search by family, design name, ID or material.
 - Graphics accept a `design` ID. `rankDesigns` suggests designs from the place sheet and theme treatments.
