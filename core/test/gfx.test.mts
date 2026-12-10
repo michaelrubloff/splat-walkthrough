@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type { Engine } from "../src/phone.ts";
-import type { ArrowItem, GfxConfig, GfxItem, LabelItem, PaintItem, RouteItem, SignItem, TickerItem } from "../src/gfxPlan.ts";
+import type { ArrowItem, GfxConfig, GfxItem, NeonItem, LabelItem, PaintItem, RouteItem, SignItem, TickerItem } from "../src/gfxPlan.ts";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 const coreSrcUrl = new URL("../src/", import.meta.url).href;
@@ -2008,5 +2008,301 @@ test("a lightbox face glows: bright against the classic plate, with a haze on th
     assert.ok(lit >= 0.3, `${lit} on the floor 2.5 m below`);
     const { radius, power } = lightboxLight(baseSign, 1);
     assert.ok(Math.abs(light.w - radius) < 1e-9 && power * weight > 0.3);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------- neon designs
+const { neonLightAt, neonFrame, faceOf, settled: settledOf } = await import("../src/gfxPlan.ts");
+const { neonLayout, neonLevels, neonFront, strikeAt: neonStrike, NEON_STRIKE } = await import("../src/kinds/neonPlan.ts");
+const { makeNeon } = await import("../src/kinds/neon.ts");
+const { engineRefusal } = await import("../src/gfxAdd.ts");
+const neonDesigns = ["glassTube", "ledFlex", "bareTube"] as const;
+const baseNeon: NeonItem = { kind: "neon", name: "open", t0: 1, at: { u: 1, v: 2, y: 1.8 }, normal: { u: 0, v: 1 }, text: "OPEN" };
+const neonItem = (design: string, more: Partial<NeonItem> = {}): NeonItem => ({ ...baseNeon, design, ...more });
+const arrowNeon = (design: string, more: Partial<NeonItem> = {}): NeonItem =>
+  ({ ...baseNeon, design, text: undefined, shape: "arrowRight", name: "go", ...more });
+const buildNeons = async (items: NeonItem[], t: { after: (fn: () => void) => void }, more: Record<string, unknown> = {}) => {
+  const e = sceneEngine();
+  const gfx = await buildGfx(e, signCfg(items, more));
+  t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+  return { e, gfx };
+};
+const litState = (gfx: { objects: InstanceType<typeof THREE.Object3D>[] }) => {
+  const lit: number[][] = [];
+  for (const mesh of meshesOf(gfx)) {
+    const attr = mesh.geometry.getAttribute("neonLit");
+    if (attr) lit.push(Array.from(attr.array as Float32Array));
+  }
+  return lit;
+};
+
+test("every neon design draws with the scan's light, and the first is glass", { timeout: 10_000 }, () => {
+  const cfg = { items: [] } as unknown as GfxConfig;
+  assert.deepEqual(designsOf("neon").map(d => d.id), [...neonDesigns]);
+  assert.equal(designOf(baseNeon).id, "glassTube");
+  assert.equal(itemNeedsFit(cfg, baseNeon), true);
+  for (const design of neonDesigns) assert.equal(itemNeedsFit(cfg, neonItem(design)), true, design);
+  assert.equal(itemNeedsFit(cfg, arrowNeon("ledFlex")), true);
+});
+
+test("a neon piece makes one piece light, planned where its builder puts it (within 1 mm)", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const item of [neonItem("glassTube"), neonItem("ledFlex", { at: { u: -2, v: 1.5, y: 2.4 }, normal: { u: 0.6, v: -0.8 } }),
+      arrowNeon("bareTube", { at: { u: 3, v: -1, y: 1.2 }, normal: { u: -1, v: 0 } })]) {
+      const { e, gfx } = await buildNeons([item], t);
+      assert.equal(e.pieceLights?.slots.length, 1, item.design);
+      gfx.update(item.t0 + 3);
+      const slot = e.pieceLights!.slots[0].sphere.value;
+      const [spot] = lightSpots(item, item.design!);
+      assert.equal(spot.name, item.name);
+      assert.ok(Math.hypot(slot.x - spot.at[0], slot.y - spot.at[1], slot.z - spot.at[2]) < 0.001, `${slot.toArray()} vs ${spot.at}`);
+      // 0.3 m in front of the piece's back center, along its normal
+      const { o, n } = neonFrame(item);
+      assert.ok(Math.hypot(spot.at[0] - o[0] - 0.3 * n[0], spot.at[1] - o[1], spot.at[2] - o[2] - 0.3 * n[2]) < 1e-9);
+      assert.deepEqual(neonLightAt(item), spot.at);
+      const toWorld = world(item.at.u + item.normal.u, item.at.v + item.normal.v, item.at.y);
+      assert.ok(Math.hypot(toWorld[0] - o[0] - n[0] * Math.hypot(item.normal.u, item.normal.v), toWorld[2] - o[2] - n[2] * Math.hypot(item.normal.u, item.normal.v)) < 1e-9);
+    }
+  });
+});
+
+test("the neon light is the tube color, dark before the strike, and follows the chase", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const { e, gfx } = await buildNeons([neonItem("glassTube", { color: "#3366ff" })], t);
+    gfx.update(0);
+    assert.equal(e.pieceLights!.slots[0].radiance.value.length(), 0, "dark before t0");
+    gfx.update(baseNeon.t0 + 3);
+    const rgb = e.pieceLights!.slots[0].radiance.value.toArray();
+    assert.ok(rgb[2] > rgb[0] * 2 && rgb[2] > rgb[1], `blue: ${rgb}`);
+    // an arrow's light follows its chase: it moves from step to step, and the same time gives the same light
+    const arrow = await buildNeons([arrowNeon("glassTube")], t);
+    const at = (s: number) => { arrow.gfx.update(baseNeon.t0 + s); return arrow.e.pieceLights!.slots[0].radiance.value.length(); };
+    const readings = [2, 2.2, 2.4, 2.6, 2.8, 3].map(at);
+    assert.ok(Math.max(...readings) - Math.min(...readings) > 0.01, readings.join());
+    assert.equal(at(2.4), readings[2]);
+  });
+});
+
+test("a neon piece's state is a pure function of film time for every design", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const items = [neonItem("glassTube"), neonItem("ledFlex", { name: "flex", text: "Bar" }), neonItem("bareTube", { name: "bare" }),
+      arrowNeon("glassTube", { name: "g-arrow" }), arrowNeon("ledFlex", { name: "f-arrow", shape: "heart" }),
+      arrowNeon("bareTube", { name: "b-star", shape: "star", chase: 2 })];
+    const { e, gfx } = await buildNeons(items, t);
+    const state = () => [snapshotOf(gfx), litState(gfx), e.pieceLights!.slots.map(s => [s.radiance.value.toArray(), s.sphere.value.toArray()])];
+    gfx.update(6);
+    const fresh = state();
+    gfx.update(9); gfx.update(2); gfx.update(6);
+    assert.deepEqual(state(), fresh);
+    gfx.update(1.3); // mid-stutter
+    const early = state();
+    gfx.update(6); gfx.update(1.3);
+    assert.deepEqual(state(), early);
+    gfx.update(0.5);
+    assert.ok(gfx.objects.every(root => !root.visible));
+  });
+});
+
+test("tubes strike on with a stutter from t0, then stay lit; arrows chase", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const { gfx } = await buildNeons([neonItem("glassTube", { seed: 5 }), arrowNeon("glassTube", { seed: 5 })], t);
+    const levels = (s: number) => { gfx.update(baseNeon.t0 + s); return litState(gfx).map(v => [Math.min(...v), Math.max(...v)]); };
+    gfx.update(baseNeon.t0 - 0.01);
+    assert.ok(gfx.objects.every(root => !root.visible), "hidden before t0");
+    const seen = new Set<string>();
+    for (let s = 0; s < NEON_STRIKE; s += 0.01) seen.add(String(levels(s)[0][1].toFixed(2)));
+    assert.ok(seen.size >= 3, [...seen].join());
+    assert.deepEqual(levels(NEON_STRIKE + 0.5)[0], [1, 1], "steady once struck");
+    gfx.update(baseNeon.t0 + 0.3); // the stutter is the plan's, tube for tube
+    const planned = neonLevels(baseNeon, 5, 0.3, Array(neonLayout(baseNeon).strokes.length).fill(true));
+    assert.equal(Math.max(...litState(gfx)[0]), Math.fround(Math.max(...planned)));
+    assert.equal(planned[0], neonStrike(5, 0.3));
+    // the arrow's tubes are not all lit at once on the chase
+    const arrow = levels(3)[3];
+    assert.ok(arrow[0] < 0.2 && arrow[1] > 0.9, arrow.join());
+  });
+});
+
+test("the front of every neon design stands 0.08 m off the wall on hardware that reaches it", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const design of neonDesigns) for (const item of [neonItem(design), arrowNeon(design), arrowNeon(design, { shape: "star", name: "star" })]) {
+      const { gfx } = await buildNeons([item], t);
+      gfx.update(item.t0 + 3);
+      const [root] = gfx.objects;
+      root.updateMatrixWorld(true);
+      const { o, n } = neonFrame(item);
+      const depth = (p: InstanceType<typeof THREE.Vector3>) => (p.x - o[0]) * n[0] + (p.z - o[2]) * n[2];
+      // measure each mesh's box in the piece's frame: no hardware stands behind the wall plane, the front reaches 0.08 m
+      let front = -Infinity, back = Infinity, hardware = 0;
+      root.traverse(obj => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        const box = new THREE.Box3().setFromObject(obj);
+        const near = [box.min.x, box.max.x].flatMap(px => [box.min.z, box.max.z].map(pz => depth(new THREE.Vector3(px, 0, pz))));
+        back = Math.min(back, ...near);
+        front = Math.max(front, ...near);
+        if (obj.layers.mask & (1 << 3)) return; // glow is not hardware
+        if (Math.min(...near) < 0.02 && Math.max(...near) > 0.04) hardware = Math.max(hardware, Math.max(...near));
+      });
+      assert.ok(back > -0.005, `${design}: nothing behind the wall plane (${back})`);
+      assert.ok(front >= 0.08, `${design}: front ${front}`);
+      assert.ok(front >= neonFront(design).face - 0.003, `${design}: planned front ${neonFront(design).face}, built ${front}`);
+      assert.ok(hardware >= 0.05, `${design}: hardware from the wall reaches ${hardware}`);
+    }
+  });
+});
+
+for (const language of ["WGSL", "GLSL"] as const) {
+  test(`every neon design builds to ${language}`, { timeout: 120_000 }, async t => {
+    await withSignDoc(async () => {
+      const { gfx } = await buildNeons([...neonDesigns.map(design => neonItem(design, { name: design })),
+        ...neonDesigns.map(design => arrowNeon(design, { name: `arrow-${design}`, shape: "heart" }))], t, { fit: true });
+      gfx.update(6);
+      const seen = new Set<unknown>();
+      for (const root of gfx.objects) root.traverse(o => {
+        if (!(o instanceof THREE.Mesh)) return;
+        for (const material of Array.isArray(o.material) ? o.material : [o.material]) {
+          if (seen.has(material)) continue;
+          seen.add(material);
+          assert.ok(fitSurfaces.has(material), "fitted");
+          const { fragmentShader, vertexShader } = buildShaders(language, o);
+          assert.doesNotMatch(fragmentShader + vertexShader, /undefined|NaN/);
+        }
+      });
+      assert.ok(seen.size > 20, `${seen.size} materials`);
+    });
+  });
+}
+
+test("an unknown design, a missing or doubled subject or a bad setting names the neon and fails", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const cases: [Record<string, unknown>, RegExp][] = [
+      [{ design: "gas" }, /graphic "open": no design "gas" for neon; try: glassTube, ledFlex, bareTube/],
+      [{ text: undefined }, /graphic "open" \(neon\): needs text or a shape/],
+      [{ text: undefined, shape: "triangle" }, /graphic "open" \(neon\): shape must be one of arrowLeft/],
+      [{ shape: "heart" }, /graphic "open" \(neon\): give text or a shape, not both/],
+      [{ text: "Café" }, /graphic "open" \(neon\): "é" is not in the font/],
+      [{ cap: 3 }, /graphic "open" \(neon\): cap must be between 0\.12 and 2 m/],
+      [{ chase: -1 }, /graphic "open" \(neon\): chase must be a positive number of seconds/],
+      [{ color: "magenta" }, /graphic "open" \(neon\): color "magenta" is not #rrggbb/],
+    ];
+    for (const [change, message] of cases) {
+      await assert.rejects(buildGfx(sceneEngine(), signCfg([{ ...baseNeon, ...change } as NeonItem])), message);
+    }
+    const bare = { e: sceneEngine(), cfg: signCfg([]), head: "800 $px x", body: "500 $px x", seed: 1,
+      c: { plate: [0, 0, 0], accent: [1, 0, 0], ink: [1, 1, 1], inkDim: [1, 1, 1], steel: [0, 0, 0], dark: [0, 0, 0] } } as unknown as Parameters<typeof makeNeon>[0];
+    assert.throws(() => makeNeon(bare, neonItem("glassTube")), /graphic "open" \(neon\) requires scan fitting/);
+    // on WebGL2 a neon piece is refused with plan 1's text
+    const e = sceneEngine();
+    Object.assign(e, { gpu: { backend: "webgl2" } });
+    await assert.rejects(buildGfx(e, signCfg([baseNeon])), { message: 'graphic "open" (neon) needs WebGPU; this browser fell back to WebGL2' });
+  });
+});
+
+test("a neon design with a new treatment changes its material or state, and an empty list changes nothing", { timeout: 240_000 }, async t => {
+  const treatments = ["flicker", "deadBulbs", "grime", "rust", "frost", "snowCap", "drained", "festive", "neglected", "pristine"] as const;
+  const signature = async (item: NeonItem, theme?: string) => {
+    const { e, gfx } = await buildNeons([item], t, { theme });
+    gfx.update(6);
+    const shaders = new Map<unknown, string>();
+    for (const mesh of meshesOf(gfx)) {
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const material of materials) if (!shaders.has(material)) shaders.set(material, buildShaders("WGSL", mesh).fragmentShader);
+    }
+    const lights = e.pieceLights!.slots.map(s => [s.radiance.value.toArray(), s.sphere.value.toArray()]);
+    return createHash("sha256").update([...shaders.values()].join("\n")).update(JSON.stringify([snapshotOf(gfx), litState(gfx), lights])).digest("hex");
+  };
+  await withSignDoc(async () => {
+    t.mock.method(console, "log", () => {});
+    for (const design of neonDesigns) {
+      const none = await signature(neonItem(design, { treat: [], seed: 31 }));
+      assert.equal(await signature(neonItem(design, { treat: [], seed: 31 })), none, `${design}: repeatable`);
+      assert.notEqual(await signature(neonItem(design, { seed: 31 }), "horror"), none, `${design}: the theme does act`);
+      assert.equal(await signature(neonItem(design, { treat: [], seed: 31 }), "horror"), none, `${design}: [] changes nothing`);
+      for (const treatment of treatments) {
+        assert.notEqual(await signature(neonItem(design, { treat: [treatment], seed: 31 })), none, `${design} ${treatment}`);
+      }
+    }
+  });
+});
+
+test("dead tubes go dark and dim the light, flicker moves it, festive warms and alternates the colors", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    const log = t.mock.method(console, "log", () => {});
+    const measure = async (item: NeonItem, at: number) => {
+      const { e, gfx } = await buildNeons([item], t);
+      gfx.update(at);
+      return { length: e.pieceLights!.slots[0].radiance.value.length(), rgb: e.pieceLights!.slots[0].radiance.value.toArray(), gfx };
+    };
+    const live = (await measure(neonItem("glassTube", { treat: [] }), 6)).length;
+    assert.ok(live > 0);
+    const dead = await measure(neonItem("glassTube", { treat: ["deadBulbs"] }), 6);
+    assert.ok(dead.length < live * 0.97, `${dead.length} vs ${live}`);
+    assert.ok(litState(dead.gfx)[0].includes(0), "a dead tube is dark");
+    assert.ok(log.mock.calls.some(call => /neon "open" glassTube .*, \d+ tubes, [1-9]\d* dead$/.test(String(call.arguments[0]))));
+    const lengths = [];
+    for (const at of [6, 6.013, 6.041, 6.09]) lengths.push((await measure(neonItem("glassTube", { treat: ["flicker"] }), at)).length);
+    assert.ok(Math.max(...lengths) - Math.min(...lengths) > 0.02 * live, lengths.join());
+    assert.ok(lengths.every(v => v <= live * 1.001));
+    const plain = await measure(neonItem("glassTube", { treat: [], color: "#ff4020" }), 6);
+    const festive = await measure(neonItem("glassTube", { treat: ["festive"], color: "#ff4020" }), 6);
+    assert.notDeepEqual(festive.rgb.map(v => +(v / festive.length).toFixed(3)), plain.rgb.map(v => +(v / plain.length).toFixed(3)));
+    // the colors of the tubes alternate between two warm ones
+    const colors = new Set<string>();
+    const { gfx } = await buildNeons([neonItem("glassTube", { treat: ["festive"], color: "#2060ff" })], t);
+    gfx.update(6);
+    for (const mesh of meshesOf(gfx)) {
+      const attr = mesh.geometry.getAttribute("neonColor");
+      if (!attr || (attr.array as Float32Array).length < 30) continue;
+      for (let k = 0; k < attr.count; k += 40) colors.add([0, 1, 2].map(c => attr.getX === undefined ? 0 : (attr.array as Float32Array)[3 * k + c].toFixed(2)).join());
+    }
+    assert.ok(colors.size >= 2, [...colors].join(" | "));
+  });
+});
+
+test("neon plans its face and settles: sized by its tubes, finished once struck (or chasing)", { timeout: 10_000 }, () => {
+  const face = faceOf(baseNeon);
+  assert.equal(face.capM, 0.35);
+  assert.equal(faceOf(arrowNeon("glassTube")).capM, 0);
+  const { w, h } = neonLayout(baseNeon);
+  const size = Math.hypot(face.corners[1][0] - face.corners[0][0], face.corners[1][2] - face.corners[0][2]);
+  assert.ok(Math.abs(size - w) < 1e-9);
+  assert.ok(Math.abs(face.corners[0][1] - face.corners[2][1] - h) < 1e-9);
+  assert.ok(Math.abs(face.center[2] - (2 + 0.09)) < 1e-9, "its tubes' plane, in front of the wall");
+  assert.equal(settledOf(baseNeon), NEON_STRIKE);
+  assert.equal(settledOf(arrowNeon("glassTube")), NEON_STRIKE + 0.3);
+  assert.equal(neonLevels(baseNeon, 1, 0.3, [true, true, true, true, true, true, true, true, true, true]).length, neonLayout(baseNeon).strokes.length);
+});
+
+test("PlayCanvas refuses every neon design before writing, Radix takes them", { timeout: 10_000 }, () => {
+  for (const design of neonDesigns) {
+    assert.match(engineRefusal("playcanvas", "neon", design, false)!, /PlayCanvas cannot draw neon \(.+\) with fitting\. Use Radix in Remotion or HyperFrames\./);
+    assert.equal(engineRefusal("remotion", "neon", design, false), null);
+    assert.equal(engineRefusal("hyperframes", "neon", design, false), null);
+  }
+  assert.match(engineRefusal("playcanvas", "neon", undefined, false)!, /PlayCanvas cannot draw neon/);
+});
+
+test("neon tubes are closed surfaces facing outward: every triangle's winding agrees with its normals", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const design of neonDesigns) for (const item of [neonItem(design, { text: "Bar&G5" }), arrowNeon(design, { shape: "heart" })]) {
+      const { gfx } = await buildNeons([item], t);
+      let triangles = 0, wrong = 0;
+      for (const mesh of meshesOf(gfx)) {
+        const g = mesh.geometry, position = g.getAttribute("position"), normal = g.getAttribute("normal"), index = g.getIndex();
+        if (!g.getAttribute("neonLit") || !index || mesh.layers.isEnabled(3)) continue;
+        const p = (i: number) => new THREE.Vector3().fromBufferAttribute(position, i);
+        for (let k = 0; k < index.count; k += 3) {
+          const [a, b, c] = [index.getX(k), index.getX(k + 1), index.getX(k + 2)];
+          const face = p(b).sub(p(a)).cross(p(c).sub(p(a)));
+          if (face.lengthSq() < 1e-14) continue; // a sliver where the tube's profile closes on itself
+          const vertex = new THREE.Vector3().fromBufferAttribute(normal, a);
+          triangles++;
+          if (face.dot(vertex) < 0) wrong++;
+        }
+      }
+      assert.ok(triangles > 200, `${design}: ${triangles} triangles`);
+      // a tight bend folds the inside of its ring a little, hidden inside the tube; more than that is a wrong winding
+      assert.ok(wrong <= triangles * 0.05, `${design}: ${wrong} of ${triangles} triangles face inward`);
+    }
   });
 });

@@ -16,8 +16,10 @@
  *   route      a ribbon laid on the ground along a line, drawing itself out and ending in an arrow
  *   arrow      a hovering wayfinding arrow aimed at a point or the walk's next waypoint
  *   ticker     an LED band between two points, its message scrolling along it (src/gfxTicker.ts; PlayCanvas: src/pc/gfxTickerPc.ts)
+ *   neon       glowing tubes on a wall forming a word, an arrow or a shape; they strike on, and arrows chase (src/kinds/neon.ts)
  */
 import { roomToWorld } from "./room.ts";
+import { neonChaseCycle, neonLayout, NEON_CAP_DEFAULT, NEON_STRIKE } from "./kinds/neonPlan.ts";
 import type { PlaceSheet } from "./place.ts";
 import type { Treatment } from "./themes.ts";
 
@@ -34,6 +36,8 @@ export type WallFit = {
   rms: number; // plane fit residual (m)
   r?: number; // radius it was fitted within (m): wallat's --r, or 0.25 when that took in a corner
 };
+/** A piece that stands on a wall: its back center on the wall plane (the front is `at` + the design's depth along `normal`) and the way it faces. */
+export type OnWall = { at: P3; normal: UV };
 export type Wake = { within: number } | { inView: true };
 export type CompanionFx =
   | { kind: "ripple"; at: "land" | number; amp?: number; wave?: number; speed?: number; life?: number }
@@ -144,7 +148,15 @@ export type PaintItem = Base & {
   cap?: number; // capital height in meters (default 1.6)
   pour?: number; // seconds to reach the far end (default 3.6)
 };
-export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem | ArrowItem | PaintItem;
+export type NeonItem = Base & OnWall & {
+  kind: "neon";
+  text?: string; // one line of ASCII 32-126, bent in single-stroke letters; or a shape, not both
+  shape?: "arrowLeft" | "arrowRight" | "arrowUp" | "heart" | "star";
+  color?: string; // #rrggbb, the tubes' glow (default the film's accent)
+  cap?: number; // capital height of the letters, or the breadth of a shape, meters (default 0.35)
+  chase?: number; // seconds a cycle: the tubes light one after another (arrows default to 1.2; text stays lit without it)
+};
+export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem | ArrowItem | PaintItem | NeonItem;
 
 export type GfxConfig = {
   items: GfxItem[];
@@ -212,6 +224,21 @@ export const calloutLightAt = (it: LabelItem): V3 => {
   const [tx, tz] = roomToWorld(it.faceToward.u, it.faceToward.v);
   const len = Math.hypot(tx - o[0], tz - o[2]) || 1;
   return [o[0] + 0.1 * (tx - o[0]) / len, o[1], o[2] + 0.1 * (tz - o[2]) / len];
+};
+/** A neon piece's frame in the world: its back center, the way it faces (horizontal) and the viewer's right as they face it. */
+export const neonFrame = (it: NeonItem) => {
+  const o = world(it.at.u, it.at.v, it.at.y);
+  const [x0, z0] = roomToWorld(0, 0), [x1, z1] = roomToWorld(it.normal.u, it.normal.v);
+  const len = Math.hypot(x1 - x0, z1 - z0) || 1;
+  const n: V3 = [(x1 - x0) / len, 0, (z1 - z0) / len];
+  return { o, n, right: [n[2], 0, -n[0]] as V3 };
+};
+/** How far in front of a neon piece's back its light sits (m). */
+export const NEON_LIGHT_OUT = 0.3;
+/** Where a neon piece's light sits: in front of its middle, off the wall. */
+export const neonLightAt = (it: NeonItem): V3 => {
+  const { o, n } = neonFrame(it);
+  return [o[0] + NEON_LIGHT_OUT * n[0], o[1], o[2] + NEON_LIGHT_OUT * n[2]];
 };
 export const labelState = (s: number) => ({
   pin: pop(s, 0, 0.3, 2.4),
@@ -338,6 +365,7 @@ export const arrowDefaults = (it: ArrowItem) => ({ size: it.size ?? 1.2, drop: i
 export const settled = (it: GfxItem): number =>
   it.kind === "arrow" ? arrowDefaults(it).drop :
   it.kind === "paint" ? (it.pour ?? 3.6) :
+  it.kind === "neon" ? (neonChaseCycle(it) === undefined ? NEON_STRIKE : NEON_STRIKE + 0.3) :
   it.kind === "ticker" ? 1.5 : it.kind === "sign" ? 2.3 : it.kind === "label" ? 1.5 : it.kind === "dimension" ? (it.feet ? 2.45 : 2.1) : it.kind === "title" ? titleSpan(it, it.lines.length - 1)[1] : routeSettled(it);
 
 // ---- geometry the reports and the builder share ----
@@ -457,6 +485,14 @@ export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center
     const p = (x: number, y: number): V3 => [F.center[0] + F.right[0] * x, F.center[1] + y, F.center[2] + F.right[2] * x];
     return { corners: [p(-F.w / 2, F.h / 2), p(F.w / 2, F.h / 2), p(-F.w / 2, -F.h / 2), p(F.w / 2, -F.h / 2)], center: F.center, capM: 7 * F.pitch };
   }
+  if (it.kind === "neon") {
+    const { w, h } = neonLayout(it);
+    const { o, n, right } = neonFrame(it);
+    const c: V3 = [o[0] + 0.09 * n[0], o[1], o[2] + 0.09 * n[2]]; // the tubes' plane
+    const p = (x: number, y: number): V3 => [c[0] + right[0] * x, c[1] + y, c[2] + right[2] * x];
+    return { corners: [p(-w / 2, h / 2), p(w / 2, h / 2), p(-w / 2, -h / 2), p(w / 2, -h / 2)], center: c,
+      capM: it.text === undefined ? 0 : it.cap ?? NEON_CAP_DEFAULT };
+  }
   // the face's frame: right = to the walker's right as they look at it, up = world up
   const o = it.kind === "sign" ? world(it.at.u, it.at.v, it.at.y) : it.kind === "label" ? world(it.at.u, it.at.v, it.at.y) : world(it.at.u, it.at.v, it.kind === "dimension" ? it.ground : it.base);
   const [tx, tz] = roomToWorld(it.faceToward.u, it.faceToward.v);
@@ -486,6 +522,7 @@ export function lightSpots(it: GfxItem, design: string): { name: string; at: V3 
   if (it.kind === "arrow" && design === "lightTube") return [{ name: it.name, at: world(it.at.u, it.at.v, it.at.y) }];
   if (it.kind === "sign" && design === "lightbox") return [{ name: it.name, at: signLightAt(it) }];
   if (it.kind === "label" && design === "callout" && it.anchor) return [{ name: it.name, at: calloutLightAt(it) }];
+  if (it.kind === "neon") return [{ name: it.name, at: neonLightAt(it) }];
   if (it.kind === "paint" && design === "lightStrip") {
     return [{ name: it.name, at: world(it.at.u, it.at.v, paintGroundAt(it.ground, it.at.u, it.at.v).y + 0.09) }];
   }

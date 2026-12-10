@@ -90,3 +90,15 @@ registerDesigns("label", [
       setting: ["museum", "gallery", "courtyard", "plaza", "park", "arcade", "lobby", "subway", "platform"],
       themes: ["grime", "neglected", "rust", "drained", "snowCap"] } },
 ]);
+
+registerDesigns("neon", [
+  { kind: "neon", id: "glassTube", name: "Glass neon",
+    tags: { era: ["historic", "1930s", "1950s", "vintage", "contemporary"], materials: ["glass", "brick", "tile", "stone", "plaster"],
+      setting: ["street", "arcade", "theater", "bar", "market", "station", "subway"], themes: ["flicker", "deadBulbs", "festive", "grime", "rust", "snowCap"] } },
+  { kind: "neon", id: "ledFlex", name: "LED flex on acrylic",
+    tags: { era: ["modern", "contemporary"], materials: ["glass", "aluminum", "steel", "concrete", "marble"],
+      setting: ["lobby", "concourse", "gallery", "plaza", "street", "station"], themes: ["pristine", "frost", "festive", "drained"] } },
+  { kind: "neon", id: "bareTube", name: "Bare tubes on a raceway",
+    tags: { era: ["industrial", "1950s", "1970s", "vintage"], materials: ["brick", "concrete", "steel", "tile", "iron"],
+      setting: ["street", "alley", "market", "platform", "subway", "warehouse", "garage"], themes: ["grime", "rust", "neglected", "deadBulbs", "flicker"] } },
+]);

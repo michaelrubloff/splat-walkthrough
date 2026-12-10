@@ -1,5 +1,6 @@
-import type { P3, PaintItem, UV, WallFit } from "../gfxPlan.ts";
+import type { NeonItem, P3, PaintItem, UV, WallFit } from "../gfxPlan.ts";
 import { labelSize } from "./labelSize.ts";
+import { NEON_DESIGN_IDS, NEON_SHAPES, NEON_STANDOFF, neonSpan } from "./neonPlan.ts";
 import { signCapHeight, signSize } from "./signSize.ts";
 export type { UV } from "../gfxPlan.ts";
 
@@ -51,6 +52,7 @@ export const SHARED_FIELDS: Record<string, string> = {
   treat: "Lists the item's treatments in place of those suggested by the theme.",
 };
 
+const micrometers = (v: number) => Math.round(v * 1e6) / 1e6; // keeps 1.01 + 0.01 from printing as 2.0100000000000002
 const TITLE_CAP = 0.65;
 const PAINT_GLYPHS = ["left", "right", "straight", "uturn"] satisfies NonNullable<PaintItem["glyphs"]>;
 
@@ -284,6 +286,43 @@ const recipes = {
         faceToward, ...size, text: first,
         ...(second?.trim() ? { sub: second } : {}),
         ...(post ? { post: { floor: input.ground } } : { anchor: at }),
+      });
+    },
+  },
+  neon: {
+    kind: "neon",
+    fields: {
+      at: "Places the piece's back center on the wall at room coordinates u and v and world height y. A note puts it 0.01 m off the wall's visible front, at the pinned height.",
+      normal: "Sets the horizontal direction out of the wall as a room vector. A note takes it from the measured wall.",
+      text: "Sets one line of words (ASCII letters, digits and punctuation) in single-stroke tube letters. Give text or a shape.",
+      shape: "Draws arrowLeft, arrowRight, arrowUp, heart or star instead of words.",
+      color: "Sets the tubes' glow as #rrggbb. Defaults to the film's accent color.",
+      cap: "Sets the capital height in meters, or a shape's breadth. Defaults to 0.35.",
+      chase: "Sets seconds per cycle for the tubes to light one after another. Arrows default to 1.2; words stay lit without it.",
+    },
+    measures: ["wall"],
+    needsText: false, // A shape (--glyph) can stand alone.
+    usesLine: false,
+    selfLit: design => design === undefined || (NEON_DESIGN_IDS as readonly string[]).includes(design),
+    wallSpan(item) {
+      const span = neonSpan(item as unknown as NeonItem);
+      return { w: span.w, top: (item.at as P3).y + span.h / 2 };
+    },
+    build(input) {
+      const { wall } = input;
+      if (!wall) throw new Error(`${input.name} needs the wall at its point: pin a note on the wall itself`);
+      const words = input.text?.map(line => line.trim()).filter(Boolean).join(" ");
+      const shape = input.glyphs?.[0];
+      if (!words && !shape) throw new Error(`${input.name} needs text or a shape (--text, or --glyph ${NEON_SHAPES.join("|")})`);
+      if (words && shape) throw new Error(`${input.name} takes text or a shape, not both`);
+      if (input.glyphs && input.glyphs.length > 1) throw new Error(`${input.name} takes one shape`);
+      if (shape && !(NEON_SHAPES as readonly string[]).includes(shape)) {
+        throw new Error(`${input.name} needs a shape from ${NEON_SHAPES.join(", ")}`);
+      }
+      const { normal } = wall;
+      return buildItem("neon", input, {
+        at: { u: micrometers(wall.at.u + NEON_STANDOFF * normal.u), v: micrometers(wall.at.v + NEON_STANDOFF * normal.v), y: wall.at.y }, normal,
+        ...(words ? { text: words } : { shape }),
       });
     },
   },

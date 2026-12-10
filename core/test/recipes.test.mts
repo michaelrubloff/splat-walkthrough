@@ -6,6 +6,8 @@ import "../src/kinds/designs.ts";
 import { entrySource, NOT_FROM_NOTE, RECIPES, SHARED_FIELDS } from "../src/kinds/recipes.ts";
 import { signCapHeight, signSize } from "../src/kinds/signSize.ts";
 import { labelSize } from "../src/kinds/labelSize.ts";
+import * as neonPlan from "../src/kinds/neonPlan.ts";
+import { wallWarnings } from "../src/gfxAdd.ts";
 
 const timeout = { timeout: 10_000 };
 const note = { name: "note1-arrow", t0: 3.5, anchor: { u: 2, v: -1 }, ground: -0.2 };
@@ -103,6 +105,7 @@ test("recipes reject nonfinite anchor, ground and underside", timeout, () => {
 
 test("every recipe's built entry passes designOf", timeout, () => {
   for (const recipe of Object.values(RECIPES)) {
+    if (recipe.measures.includes("wall")) continue; // a wall recipe needs the wall fit
     const input = { ...strip, underside: 3, faceToward, text: ["West hall"], at: { ...note.anchor, y: 1.3 } };
     const { item } = recipe.build(input);
     assert.equal(item.kind, recipe.kind);
@@ -116,14 +119,15 @@ test("every recipe's built entry passes designOf", timeout, () => {
   }
 });
 
-test("only lightTube arrows, lightStrip paint, lightbox signs and callout labels are self-lit", timeout, () => {
+test("only lightTube arrows, lightStrip paint, lightbox signs, callout labels and every neon are self-lit", timeout, () => {
   for (const recipe of Object.values(RECIPES)) {
     assert.equal(recipe.selfLit("lightTube"), recipe.kind === "arrow");
     assert.equal(recipe.selfLit("lightStrip"), recipe.kind === "paint");
     assert.equal(recipe.selfLit("lightbox"), recipe.kind === "sign");
     assert.equal(recipe.selfLit("callout"), recipe.kind === "label");
     assert.equal(recipe.selfLit("placard"), false);
-    assert.equal(recipe.selfLit(undefined), false);
+    for (const design of ["glassTube", "ledFlex", "bareTube"]) assert.equal(recipe.selfLit(design), recipe.kind === "neon", design);
+    assert.equal(recipe.selfLit(undefined), recipe.kind === "neon"); // a neon's first design lights the scan
   }
 });
 
@@ -138,6 +142,7 @@ test("today's recipes build the same piece with or without the note's point and 
     ground: 0.1, width: 3, top: 3, rms: 0.01 };
   for (const recipe of Object.values(RECIPES)) {
     if (recipe.kind === "label") continue; // it is built on the clicked point itself
+    if (recipe.measures.includes("wall")) continue; // a wall recipe needs the wall fit
     const input = { ...strip, underside: 3, faceToward, text: ["West hall"], at: { ...note.anchor, y: 1.3 } };
     assert.deepEqual(recipe.build({ ...input, at: { ...note.anchor, y: 1.5 }, wall }), recipe.build(input), recipe.kind);
   }
@@ -252,4 +257,50 @@ test("sign capitals are sized from the reading distance: 24 px at 1080p, 0.35 m 
   assert.ok((far.w as number) > (near.w as number));
   const none = RECIPES.sign.build({ ...input, viewer: { u: 2, v: 35, hFov } }).item;
   assert.ok(Math.abs((none.h as number) * 0.3 - 0.35) < 0.002);
+});
+
+const wall = { at: { u: 2, v: -1, y: 1.6 }, normal: { u: 0, v: 1 }, along: { u: 1, v: 0 }, ground: 0.1, width: 3, top: 3.1, rms: 0.01 };
+
+test("neon recipe puts the tubes 0.01 m off the wall's visible front at the pinned height, facing the walker", timeout, () => {
+  const input = { ...note, name: "note4-neon", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Open"], design: "bareTube" };
+  const { item } = RECIPES.neon.build(input);
+  assert.equal(item.kind, "neon");
+  assert.equal(item.design, "bareTube");
+  assert.deepEqual(item.at, { u: 2, v: -0.99, y: 1.6 });
+  assert.deepEqual(item.normal, wall.normal);
+  assert.equal(item.text, "Open");
+  assert.equal(item.shape, undefined);
+  assert.equal(designOf(item as GfxItem).id, "bareTube");
+  const slanted = RECIPES.neon.build({ ...input, wall: { ...wall, normal: { u: 0.6, v: -0.8 } }, text: ["Open", "24 h"] }).item;
+  assert.ok(Math.abs((slanted.at as { u: number }).u - (2 + 0.006)) < 1e-12 && Math.abs((slanted.at as { v: number }).v - (-1 - 0.008)) < 1e-12);
+  assert.equal(slanted.text, "Open 24 h");
+  const arrow = RECIPES.neon.build({ ...input, text: undefined, glyphs: ["arrowLeft"] }).item;
+  assert.equal(arrow.shape, "arrowLeft");
+  assert.equal(arrow.text, undefined);
+  assert.deepEqual(Object.keys(RECIPES.neon.fields).sort(), ["at", "cap", "chase", "color", "normal", "shape", "text"]);
+  assert.deepEqual(RECIPES.neon.measures, ["wall"]);
+});
+
+test("neon recipe stops without the wall, without text or a shape, or with both", timeout, () => {
+  const input = { ...note, name: "note4-neon", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Open"] };
+  assert.throws(() => RECIPES.neon.build({ ...input, wall: undefined }), /note4-neon needs the wall at its point/);
+  assert.throws(() => RECIPES.neon.build({ ...input, text: undefined }), /note4-neon needs text or a shape/);
+  assert.throws(() => RECIPES.neon.build({ ...input, text: [" "] }), /note4-neon needs text or a shape/);
+  assert.throws(() => RECIPES.neon.build({ ...input, glyphs: ["heart"] }), /note4-neon takes text or a shape, not both/);
+  assert.throws(() => RECIPES.neon.build({ ...input, text: undefined, glyphs: ["circle"] }), /note4-neon needs a shape from arrowLeft/);
+  assert.throws(() => RECIPES.neon.build({ ...input, text: undefined, glyphs: ["heart", "star"] }), /note4-neon takes one shape/);
+});
+
+test("neon says how wide and how high it stands, for the wall check", timeout, () => {
+  const built = RECIPES.neon.build({ ...note, name: "note4-neon", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Open"] }).item;
+  const { w, top } = RECIPES.neon.wallSpan!(built);
+  const { neonSpan } = neonPlan;
+  assert.equal(w, neonSpan(built as never).w);
+  assert.ok(w > 0.5 && w < 1.5, `${w}`);
+  assert.ok(Math.abs(top - (1.6 + neonSpan(built as never).h / 2)) < 1e-12);
+  assert.deepEqual(wallWarnings(wall, w, top), []);
+  assert.match(wallWarnings({ ...wall, width: w - 0.1 }, w, top)[0], /^wider than the flat wall here/);
+  const tall = RECIPES.neon.build({ ...note, name: "note4-neon", at: { u: 2, v: -1, y: 1.6 }, wall, text: undefined, glyphs: ["arrowUp"],
+    set: { cap: 1.6 } }).item;
+  assert.match(wallWarnings(wall, 0.1, RECIPES.neon.wallSpan!(tall).top)[0], /^taller than the wall here/);
 });

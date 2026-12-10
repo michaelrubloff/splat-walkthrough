@@ -12,6 +12,7 @@ import { GFX } from "../src/gfxItems.ts";
 import "../src/kinds/designs.ts";
 import { designOf } from "../src/gfxDesign.ts";
 import { treatmentsFor } from "../src/themes.ts";
+import { neonChaseCycle, neonFront, neonSpan, type NeonDesign } from "../src/kinds/neonPlan.ts";
 import { faceOf, lightSpots, paintGroundAt, paintLayout, settled, world, type V3 } from "../src/gfxPlan.ts";
 import { budgetLights, lightsLine } from "../src/lightBudget.ts";
 import { arrowFaceAt } from "../src/kinds/arrowMotion.ts";
@@ -110,6 +111,11 @@ for (const it of resolved.items) {
   console.log(`  wholly in frame: ${runs(inFrameFlags)}`);
   console.log(`  finished and wholly in frame: ${runs(read)}${read.some(Boolean) ? "" : "   <-- it is never seen finished: move it, turn it, or start it earlier"}`);
   if (it.kind === "arrow") console.log(`  ${it.design ?? "foldedMetal"}, ${it.size ?? 1.2} m long, no lettering`);
+  if (it.kind === "neon") {
+    const span = neonSpan(it);
+    console.log(`  ${designOf(it).id}, ${it.text === undefined ? it.shape : `"${it.text}"`}, tubes ${span.w.toFixed(2)} x ${span.h.toFixed(2)} m with backing, `
+      + `front ${neonFront(designOf(it).id as NeonDesign).face.toFixed(3)} m off the wall${neonChaseCycle(it) ? `, chase ${neonChaseCycle(it)} s` : ""}`);
+  }
   if (face.capM > 0 && px.length) {
     const lo = Math.min(...px);
     console.log(`  capitals about ${lo.toFixed(0)}-${Math.max(...px).toFixed(0)} px on a ${W}x${H} (${MOTION.SHAPE}) frame while it can be read${lo < 18 ? "   <-- under 18 px: make it larger or bring it nearer" : ""}`);

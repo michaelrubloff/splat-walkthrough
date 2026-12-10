@@ -123,6 +123,7 @@ export const anchorRoom = (it: GfxItem): V3 => {
     if (it.anchor) return [it.anchor.u, it.anchor.v, it.anchor.y];
     return [it.at.u, it.at.v, 0];
   }
+  if (it.kind === "neon") return [it.at.u, it.at.v, it.at.y];
   return [it.at.u, it.at.v, 0]; // sign
 };
 

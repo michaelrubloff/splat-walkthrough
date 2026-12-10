@@ -17,7 +17,9 @@ import { roomToWorld } from "./room.ts";
 import {
   dimensionPlate,
   dimensionState,
+  faceOf,
   labelState,
+  neonFrame,
   paintGroundAt,
   routeDefaults,
   routeGround,
@@ -50,6 +52,7 @@ import { makeArrow } from "./kinds/arrow.ts";
 import { makeSign } from "./kinds/sign.ts";
 import { accentBar, canvasTex, css, faceGroup, faceOfPlate, fit, font, groundShadow, plateBox, TPX } from "./gfxFace.ts";
 import { makeLabel } from "./kinds/label.ts";
+import { makeNeon } from "./kinds/neon.ts";
 import { makePaint } from "./kinds/paint.ts";
 import { createPaintSeat } from "./kinds/paintSeat.ts";
 
@@ -338,11 +341,13 @@ export type Gfx = { update: (t: number) => void; setVisible: (v: boolean) => voi
 const build = (x: Ctx, it: GfxItem, walk?: typeof import("./motion.ts")): Built =>
   it.kind === "arrow" ? makeArrow(x, it, walk!) :
   it.kind === "paint" ? makePaint(x, it) :
+  it.kind === "neon" ? makeNeon(x, it) :
   it.kind === "ticker" ? makeTicker(x.e, it, matched(1, x.cfg.light), x.fitted, x.deadBulbSeed) : it.kind === "sign" ? makeSign(x, it) : it.kind === "label" ? makeLabel(x, it) : it.kind === "dimension" ? makeDimension(x, it) : it.kind === "title" ? makeTitle(x, it) : makeRoute(x, it);
 
 function settledCenter(it: GfxItem): V3 {
   if (it.kind === "paint") return world(it.at.u, it.at.v, paintGroundAt(it.ground, it.at.u, it.at.v).y);
   if (it.kind === "ticker") return tickerFrame(it).center;
+  if (it.kind === "neon") return faceOf(it).center;
   if (it.kind === "route") {
     const r = routeDefaults(it);
     const s = (r.s0 + r.len) / 2;
@@ -363,6 +368,7 @@ function settledCenter(it: GfxItem): V3 {
 function mainFacing(it: GfxItem, center: V3): V3 | undefined {
   if (it.kind === "paint" || it.kind === "route") return [0, 1, 0];
   if (it.kind === "arrow") return undefined;
+  if (it.kind === "neon") return neonFrame(it).n; // its normal, out of the wall
   const [x, , z] = world(it.faceToward.u, it.faceToward.v, 0);
   const d: V3 = [x - center[0], 0, z - center[2]];
   return Math.hypot(...d) > 1e-6 ? d : undefined;

@@ -68,6 +68,7 @@ class PreflightEngineTests(unittest.TestCase):
         for kind, fields, fit in [("arrow", "", False), ("paint", "", False),
                                   ("route", ', design: "lightPath"', False), ("sign", "", True),
                                   ("sign", ', design: "lightbox"', False), ("sign", ', design: "enamel"', False),
+                                  ("neon", ', text: "Open"', False), ("neon", ', design: "bareTube", shape: "heart"', False),
                                   ("label", ', design: "alternate"', False), ("label", ', design: "callout"', False),
                                   ("label", ', design: "placard"', False), ("future", "", False)]:
             with self.subTest(kind=kind):

@@ -872,3 +872,56 @@ test("a sign hangs from the clicked point when it is overhead, else from the low
   assert.equal(signHang(-0.1, { y: 1.6 }, [{ underside: 4.7, layers: [4.7] }, { underside: 4.8, layers: [4.8] }, { underside: 6.2 }]), 4.75);
   assert.equal(signHang(0, null, [{ underside: NaN }, { underside: NaN }, { underside: NaN }]), undefined);
 });
+
+test("CLI makes a neon from a note pinned on a wall: 0.01 m off the visible front, facing the walker, warning when too wide", { timeout: 40_000 }, async t => {
+  const review = fileURLToPath(new URL("../../review/", import.meta.url));
+  const root = mkdtempSync(join(review, ".gfx-add-neon-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(new URL("../src/", import.meta.url), join(root, "src"), { recursive: true });
+  const fixture = join(review, "test/fixtures/radix-room/src");
+  cpSync(join(fixture, "generated"), join(root, "src/generated"), { recursive: true });
+  copyFileSync(join(fixture, "scene.json"), join(root, "src/scene.json"));
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(new URL("../scripts/gfx-add.mts", import.meta.url), join(root, "scripts/gfx-add.mts"));
+  mkdirSync(join(root, "review"));
+  const write = (file: string, value: unknown) => writeFileSync(join(root, file), JSON.stringify(value));
+  write("review/notes.json", { notes: [{ ...pin, point: null }, { ...pin, id: 2, point: { u: 1, v: 2, y: 1.6 } }] });
+  write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
+  write("src/place.json", { ...sheet, setting: "station" });
+  const { PLACEHOLDER: _, ...brand } = JSON.parse(readFileSync(join(root, "src/brand.json"), "utf8"));
+  write("src/brand.json", brand);
+  writeFileSync(join(root, "STATE.md"), approved);
+  writeFileSync(join(root, "tools-fixture.cjs"), `
+    const cp = require("node:child_process");
+    cp.execFileSync = (python, args) => {
+      if (python !== "fixture-python" || args[1] !== "tools/wallat.py") throw Error("Unexpected " + args[1]);
+      return JSON.stringify({ at: [1.01, 2.02, 1.6], normal: [0, -1], along: [-1, 0], ground: 0.05, width: 2.4, top: 3.1, rms: 0.012, r: 0.25 }) + "\\n";
+    };
+    require("node:module").syncBuiltinESMExports();`);
+  const run = (...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args],
+    { cwd: root, encoding: "utf8", timeout: 15_000, env: { ...process.env, PYTHON: "fixture-python" } });
+  const word = run("--note", "2", "--kind", "neon", "--design", "bareTube", "--text", "Open", "--dry-run");
+  assert.equal(word.status, 0, word.stderr);
+  assert.match(word.stdout, /kind: "neon"/);
+  assert.match(word.stdout, /design: "bareTube"/);
+  assert.match(word.stdout, /at: \{"u":1\.01,"v":2\.01,"y":1\.6\}/); // 0.01 m out of the wall along its normal
+  assert.match(word.stdout, /normal: \{"u":0,"v":-1\}/);
+  assert.match(word.stdout, /text: "Open"/);
+  assert.equal(word.stderr.trim(), "", "a short word fits the wall");
+  const heart = run("--note", "2", "--kind", "neon", "--glyph", "heart", "--dry-run");
+  assert.equal(heart.status, 0, heart.stderr);
+  assert.match(heart.stdout, /shape: "heart"/);
+  const long = run("--note", "2", "--kind", "neon", "--text", "Open all night every night", "--dry-run");
+  assert.equal(long.status, 0, long.stderr);
+  assert.match(long.stderr, /note2-neon {2}wider than the flat wall here \(2\.40 m\): make it narrower or move it/);
+  assert.match(long.stdout, /text: "Open all night every night"/, "it stays at the pin");
+  const none = run("--note", "2", "--kind", "neon", "--dry-run");
+  assert.equal(none.status, 1);
+  assert.match(none.stderr, /note2-neon {2}note2-neon needs text or a shape/);
+  const air = run("--note", "1", "--kind", "neon", "--text", "Open", "--dry-run");
+  assert.equal(air.status, 1);
+  assert.equal(air.stderr.trim(), "note1-neon  note 1 has no point on the scan: pin it on the wall itself");
+  const both = run("--note", "2", "--kind", "neon", "--text", "Open", "--glyph", "star", "--dry-run");
+  assert.equal(both.status, 1);
+  assert.match(both.stderr, /takes text or a shape, not both/);
+});

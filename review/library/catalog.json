@@ -220,6 +220,23 @@
     },
     {
       "group": "Graphics",
+      "id": "neon",
+      "family": "Signage",
+      "name": "Neon sign",
+      "description": "Glowing tubes on a wall spell a word or draw an arrow, heart or star. They strike on with a stutter and light the wall around them; arrows chase. Choose glass tubes on a dark backing tray, LED flex on clear acrylic, or bare tubes on a raceway with wired electrode caps.",
+      "settings": {
+        "at": "Places the piece's back center on the wall at room coordinates u and v and world height y. A note puts it 0.01 m off the wall's visible front, at the pinned height.",
+        "normal": "Sets the horizontal direction out of the wall as a room vector. A note takes it from the measured wall.",
+        "text": "Sets one line of words (ASCII letters, digits and punctuation) in single-stroke tube letters. Give text or a shape.",
+        "shape": "Draws arrowLeft, arrowRight, arrowUp, heart or star instead of words.",
+        "color": "Sets the tubes' glow as #rrggbb. Defaults to the film's accent color.",
+        "cap": "Sets the capital height in meters, or a shape's breadth. Defaults to 0.35.",
+        "chase": "Sets seconds per cycle for the tubes to light one after another. Arrows default to 1.2; words stay lit without it."
+      },
+      "example": "export const neonGraphic = {\n  kind: \"neon\", name: \"Open sign\", t0: 2,\n  at: { u: 0, v: 0, y: 1.8 }, normal: { u: 0, v: 1 },\n  text: \"OPEN\", color: \"#ff3b5c\",\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
+    },
+    {
+      "group": "Graphics",
       "id": "label",
       "family": "Signage",
       "name": "Label",
