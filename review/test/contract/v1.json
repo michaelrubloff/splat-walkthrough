@@ -862,8 +862,10 @@
           "$any": "the JPEG at the request's time as {jpeg, t} (jpeg is base64), or {error} when no page is open or it did not answer; the take itself still succeeded"
         },
         "$optional": [
-          "still"
-        ]
+          "still",
+          "adopted"
+        ],
+        "adopted": true
       },
       "also": [
         {
@@ -871,7 +873,16 @@
           "when": "nothing is submitted; unsent counts the drafts the user has not submitted",
           "answer": {
             "none": true,
-            "unsent": 0
+            "unsent": 0,
+            "$optional": [
+              "held"
+            ],
+            "held": [
+              {
+                "id": "d1",
+                "connected": true
+              }
+            ]
           }
         }
       ],
@@ -1087,9 +1098,11 @@
           }
         },
         "$optional": [
-          "note"
+          "note",
+          "adopted"
         ],
-        "note": "Kept as separate undo steps, because the same file was edited after them (by the user or another agent): src/blocking.ts (step 3). Undoing this request leaves them."
+        "note": "Kept as separate undo steps, because the same file was edited after them (by the user or another agent): src/blocking.ts (step 3). Undoing this request leaves them.",
+        "adopted": true
       },
       "errors": [
         {
@@ -1118,6 +1131,13 @@
           "when": "the request is taken by another caller",
           "answer": {
             "error": "request d1 is taken by another caller; close it with the caller id that took it"
+          }
+        },
+        {
+          "status": 409,
+          "when": "the request's taker has gone, but the closing caller holds another open request (it would fold that one's work into this step)",
+          "answer": {
+            "error": "request d1 is taken by a session that has ended, but you hold d2: close d2 or give it back before closing d1"
           }
         },
         {
@@ -1579,6 +1599,24 @@
           "when": "push is missing or not true/false, or caller is empty",
           "answer": {
             "error": "Send {\"push\": true or false, \"caller\": \"<your caller id>\"}; leave caller out on the first check-in."
+          }
+        }
+      ]
+    },
+    "POST /api/v1/agent/checkout": {
+      "request": {
+        "caller": "agent-1"
+      },
+      "status": 200,
+      "answer": {
+        "ok": true
+      },
+      "errors": [
+        {
+          "status": 400,
+          "when": "caller is missing or empty",
+          "answer": {
+            "error": "Send {\"caller\": \"<your caller id>\"}."
           }
         }
       ]

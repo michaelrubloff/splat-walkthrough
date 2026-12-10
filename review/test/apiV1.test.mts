@@ -529,7 +529,7 @@ test("take, edit as the agent, close: one agent step; undo restores the file and
   assert.equal(made.request.id, "d1");
   assert.equal(made.request.stage, "draft");
   const nothing = await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: "agent-1" }, 200);
-  assert.deepEqual(nothing, { none: true, unsent: 1 }, "an unsent draft is counted, not taken");
+  assert.deepEqual(nothing, { none: true, unsent: 1, held: [] }, "an unsent draft is counted, not taken; held is always sent");
   const listed = await expectRoute(w, "GET /api/v1/requests?stage=submitted", "GET", R + "?stage=submitted", undefined, 200);
   assert.deepEqual(listed.requests, []);
   const sub = await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
@@ -1068,6 +1068,82 @@ test("check-in: connected for 45 s after the last one, then not; push follows th
   await expectRoute(w, "POST /api/v1/agent/checkin", "POST", "/api/v1/agent/checkin", { push: "yes" }, 400);
 });
 
+test("a caller that holds a request is refused when it closes another whose taker has gone: the 409 names the one it holds; closed, the adoption goes through", T, async (t) => {
+  let now = 1_000_000;
+  const w = await start(t, { agentLink: { now: () => now } });
+  const checkin = async (caller?: string): Promise<string> =>
+    (await call(w.url + "/api/v1/agent/checkin", "POST", { ...(caller ? { caller } : {}), push: false })).body.caller;
+  for (const text of ["first", "second"]) await create(w, { text });
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
+  const a = await checkin();
+  const b = await checkin();
+  assert.equal((await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: a }, 200)).request.id, "d1");
+  assert.equal((await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: b }, 200)).request.id, "d2");
+  now += 46_000; // a's session has ended; b is working d2
+  await checkin(b);
+  const refused = await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d1/close", { caller: b, reply: "Closed d1." }, 409);
+  assert.equal(refused.error, "request d1 is taken by a session that has ended, but you hold d2: close d2 or give it back before closing d1");
+  await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d2/close", { caller: b, reply: "Did d2." }, 200);
+  const closed = await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d1/close", { caller: b, reply: "Closed d1." }, 200);
+  assert.equal(closed.adopted, true);
+});
+
+test("check-out: the caller counts as gone at once, also in the window's first 45 s, so its request goes to the next take; the page is told; a check-in makes it live again", T, async (t) => {
+  const now = 1_000_000; // the window has been up 0 s throughout
+  const w = await start(t, { agentLink: { now: () => now } });
+  const page = fakePage(t, w.url);
+  await page.ready;
+  const agent = () => call(w.url + "/api/v1/agent", "GET").then((r) => r.body as { connected: boolean; push: boolean });
+  const checkin = async (caller?: string): Promise<string> =>
+    (await call(w.url + "/api/v1/agent/checkin", "POST", { ...(caller ? { caller } : {}), push: false })).body.caller;
+  for (const text of ["first", "second"]) await create(w, { text });
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
+  const a = await checkin();
+  assert.equal((await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: a }, 200)).request.id, "d1");
+  const told = page.events.filter((e) => e.type === "agent").length;
+
+  shape("POST /api/v1/agent/checkout", "request", { caller: a });
+  assert.deepEqual(await expectRoute(w, "POST /api/v1/agent/checkout", "POST", "/api/v1/agent/checkout", { caller: a }, 200), { ok: true });
+  assert.deepEqual(await agent(), { connected: false, push: false }, "no agent connected at once");
+  await waitFor("the page is told", () => page.events.filter((e) => e.type === "agent").length > told);
+  const b = await checkin();
+  const adopted = await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: b }, 200);
+  assert.deepEqual([adopted.request.id, adopted.adopted], ["d1", true], "a's request goes to the next take at once");
+  assert.deepEqual(await expectRoute(w, "POST /api/v1/agent/checkout", "POST", "/api/v1/agent/checkout", { caller: "agent-never-seen" }, 200), { ok: true });
+
+  // a checks in again with its id: live again, it takes d2 and keeps it
+  await checkin(a);
+  assert.equal((await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: a }, 200)).request.id, "d2");
+  const c = await checkin();
+  const none = await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: c }, 200);
+  assert.deepEqual(none, { none: true, unsent: 0, held: [{ id: "d1", connected: true }, { id: "d2", connected: true }] });
+  await expectRoute(w, "POST /api/v1/agent/checkout", "POST", "/api/v1/agent/checkout", {}, 400);
+  await expectRoute(w, "POST /api/v1/agent/checkout", "POST", "/api/v1/agent/checkout", { caller: " " }, 400);
+});
+
+test("a caller that never checks in keeps the request it took while it keeps calling: its take, close and edit are signs of life", T, async (t) => {
+  let now = 1_000_000;
+  const w = await start(t, { agentLink: { now: () => now } });
+  for (const text of ["one", "two", "three"]) await create(w, { text });
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
+  now += 60_000; // the window has been up a minute
+  assert.equal((await call(w.url + R + "/take", "POST", { caller: "script-x" })).body.request.id, "d1");
+  now += 1_000;
+  const y = await call(w.url + R + "/take", "POST", { caller: "script-y" });
+  assert.equal(y.body.request?.id, "d2", "the next submitted request, not script-x's: " + JSON.stringify(y.body));
+  now += 40_000;
+  const edited = await call(w.url + "/api/v1/edit", "POST", { op: speedOp(6), base: bases(w.dir), caller: "script-x" });
+  assert.equal(edited.status, 200, JSON.stringify(edited.body));
+  now += 40_000; // 80 s after its take, 40 s after its edit
+  const z = await call(w.url + R + "/take", "POST", { caller: "script-z" });
+  assert.deepEqual([z.body.request?.id, z.body.adopted], ["d2", true], "script-y went quiet 80 s ago; script-x's edit kept d1 its own");
+  now += 44_000;
+  const closed = await call(w.url + R + "/d1/close", "POST", { caller: "script-x", reply: "Faster." });
+  assert.equal(closed.status, 200, JSON.stringify(closed.body));
+  assert.equal(closed.body.adopted, undefined);
+  assert.equal((await call(w.url + "/api/v1/agent", "GET")).body.connected, false, "none of them is shown as connected");
+});
+
 test("seek sends a seek event to the page, with the highlighted block when one is named", T, async (t) => {
   const w = await start(t);
   const page = fakePage(t, w.url);
@@ -1168,4 +1244,93 @@ test("undoing the fix of a failing portal brings the failure and its marker back
   assert.equal(undone.body.check, bad.body.check, "disk is back at the failing value, so the check says so");
   const marked = await portalChecks(w.url);
   assert.ok(marked.length >= 3 && marked.every((c) => c === bad.body.check), "and the blocks carry it");
+});
+
+test("a request whose taker has been quiet for 45 s is adopted by the next close or take, keeping its step start; held names the live takers; a live taker's request is still a 409", T, async (t) => {
+  let now = 1_000_000;
+  const w = await start(t, { agentLink: { now: () => now } });
+  const checkin = async (caller?: string): Promise<string> =>
+    (await call(w.url + "/api/v1/agent/checkin", "POST", { ...(caller ? { caller } : {}), push: false })).body.caller;
+  const stored = (num: number) => JSON.parse(readFileSync(join(w.dir, "review", "drafts.json"), "utf8")).drafts.find((d: any) => d.id === num);
+  const TAKE = "POST /api/v1/requests/take";
+  const CLOSE = "POST /api/v1/requests/:id/close";
+  for (const text of ["first", "second", "third"]) await create(w, { text });
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
+  const a = await checkin();
+  const b = await checkin();
+  assert.equal((await expectRoute(w, TAKE, "POST", R + "/take", { caller: a }, 200)).request.id, "d1");
+  const path = join(w.dir, blocking);
+  const original = readFileSync(path, "utf8");
+  writeFileSync(path, original + "\n// a was here\n");
+  assert.equal((await expectRoute(w, TAKE, "POST", R + "/take", { caller: b }, 200)).request.id, "d2");
+  const d1TakenAt = stored(1).takenAt;
+  const d2TakenAt = stored(2).takenAt;
+
+  // a's session ends; b keeps checking in; a new session c starts
+  now += 46_000;
+  await checkin(b);
+  const c = await checkin();
+  const refused = await call(w.url + R + "/d2/close", "POST", { caller: c, reply: "Mine." });
+  assert.deepEqual([refused.status, refused.body], [409, { error: "request d2 is taken by another caller; close it with the caller id that took it" }]);
+  assert.equal(stored(2).takenBy, b, "a live taker keeps its request");
+  writeFileSync(path, original + "\n// a was here\n// c too\n");
+  const closed = await expectRoute(w, CLOSE, "POST", R + "/d1/close", { caller: c, reply: "Fitted." }, 200);
+  assert.equal(closed.request.status, "done");
+  assert.equal(closed.adopted, true);
+  assert.deepEqual([stored(1).takenBy, stored(1).takenAt], [c, d1TakenAt]);
+  assert.deepEqual(stored(1).takenFrom.map((e: { caller: string }) => e.caller), [a], "the earlier taker");
+  assert.ok(stored(1).takenFrom[0].until >= d1TakenAt, "with the step its edits count to");
+  const steps = (await call(w.url + "/api/v1/history", "GET")).body.steps as { who: string; requestId: string | null; files: { rel: string }[] }[];
+  assert.deepEqual([steps[0].who, steps[0].requestId], ["agent", "d1"]);
+  assert.ok(steps[0].files.some((f) => f.rel === blocking), "a's write and c's are in the step");
+  assert.ok(!steps.some((s) => s.who === "outside" && s.files.some((f) => f.rel === blocking)), "none is left outside it");
+
+  // a comes back: d1 is c's now, so a gets the normal 409 even with the same reply
+  await checkin(a);
+  await expectRoute(w, CLOSE, "POST", R + "/d1/close", { caller: a, reply: "Fitted." }, 409);
+  assert.equal((await expectRoute(w, TAKE, "POST", R + "/take", { caller: c }, 200)).request.id, "d3");
+  const none = await expectRoute(w, TAKE, "POST", R + "/take", { caller: a }, 200);
+  assert.deepEqual(none, { none: true, unsent: 0, held: [{ id: "d2", connected: true }, { id: "d3", connected: true }] });
+
+  // b's session ends: a's next take adopts d2 with b's step start
+  now += 46_000;
+  await checkin(a);
+  await checkin(c);
+  const adopted = await expectRoute(w, TAKE, "POST", R + "/take", { caller: a }, 200);
+  assert.deepEqual([adopted.request.id, adopted.request.stage, adopted.adopted], ["d2", "taken", true]);
+  assert.deepEqual([stored(2).takenBy, stored(2).takenAt], [a, d2TakenAt]);
+  const repeat = await expectRoute(w, TAKE, "POST", R + "/take", { caller: a }, 200);
+  assert.deepEqual([repeat.request.id, "adopted" in repeat], ["d2", false]);
+});
+
+test("a note reopened from the page (PATCH status open) starts a new round for its taker: the same caller takes it again and its close makes a new undo step; undoing it leaves the first round's work", T, async (t) => {
+  const w = await start(t);
+  const path = join(w.dir, blocking);
+  const original = readFileSync(path, "utf8");
+  const note = await call(w.url + "/api/notes", "POST", { note: aNote });
+  const id = "n" + note.body.id;
+  assert.equal((await call(w.url + R + "/submit", "POST", { ids: [id] })).status, 200);
+  assert.equal((await call(w.url + R + "/take", "POST", { caller: "a" })).body.request.id, id);
+  writeFileSync(path, original + "\n// first round\n");
+  assert.equal((await call(w.url + `${R}/${id}/close`, "POST", { caller: "a", reply: "First." })).status, 200);
+  const history = async () => (await call(w.url + "/api/v1/history", "GET")).body.steps as { id: number; who: string; requestId: string | null; label: string }[];
+  const first = (await history())[0];
+  assert.deepEqual([first.who, first.requestId], ["agent", id]);
+
+  const reopened = await call(w.url + "/api/notes/" + note.body.id, "PATCH", { status: "open" });
+  assert.equal(reopened.status, 200);
+  assert.deepEqual(
+    [reopened.body.status, reopened.body.stage, reopened.body.takenBy, reopened.body.takenAt, reopened.body.reply],
+    ["open", "taken", "a", first.id, "First."],
+    "its taker and reply are kept, and the new round starts at the history's last step",
+  );
+  assert.equal((await call(w.url + R + "/take", "POST", { caller: "a" })).body.request.id, id, "its taker gets it again");
+  writeFileSync(path, original + "\n// first round\n// second round\n");
+  const second = await call(w.url + `${R}/${id}/close`, "POST", { caller: "a", reply: "Second." });
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  const newest = (await history())[0];
+  assert.deepEqual([newest.who, newest.requestId, newest.label], ["agent", id, `agent: request ${id}, Second.`], "the second round's own step");
+  assert.ok(newest.id > first.id);
+  assert.equal((await call(w.url + "/api/v1/undo", "POST", { step: newest.id })).status, 200);
+  assert.equal(readFileSync(path, "utf8"), original + "\n// first round\n", "undoing it leaves the first round's work");
 });

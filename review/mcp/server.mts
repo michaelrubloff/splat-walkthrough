@@ -5,13 +5,15 @@ import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { channelParams, watchSubmissions } from "./channel.mts";
-import { registerTools } from "./tools.mts";
+import { registerTools, type ToolOptions } from "./tools.mts";
 import { startCheckin, type Checkin } from "./windowClient.mts";
 
 export type ReviewServerOptions = {
   projectDir: string;
   /** Claude Code's live push (research preview): declares the channel capability and tells the window push is on. */
   channel?: boolean;
+  /** How close_request waits out another session's hold (tools.mts CLOSE_RETRY); tests make it short. */
+  closeRetry?: ToolOptions["closeRetry"];
 };
 
 export function createReviewServer(o: ReviewServerOptions): { server: McpServer; checkin: Checkin } {
@@ -22,7 +24,7 @@ export function createReviewServer(o: ReviewServerOptions): { server: McpServer;
     { instructions, ...(o.channel ? { capabilities: { experimental: { "claude/channel": {} } } } : {}) },
   );
   const checkin = startCheckin(projectDir, o.channel === true);
-  registerTools(server, projectDir, checkin);
+  registerTools(server, projectDir, checkin, { closeRetry: o.closeRetry });
   const stopWatching = o.channel
     ? watchSubmissions(projectDir, (ids) =>
         // A custom method outside the SDK's notification union: the capability check lets it through.
@@ -60,14 +62,16 @@ if (isMain) {
   }
   const { server, checkin } = createReviewServer({ projectDir: project, channel: args.includes("--channel") });
   // The SDK's stdio transport does not watch for its input ending, so a client that goes away would leave this server
-  // checking in ("Agent connected") and listening for pushes forever. When stdin ends, stop both and exit.
+  // checking in ("Agent connected") and listening for pushes forever. When stdin ends, check out (the window hands a
+  // request this session holds to the next one at once; a client may kill this process about 1.5 s after closing its
+  // input, so the check-out is capped at half a second), stop both and exit. Killed outright, the 45 s rule applies.
   let leaving = false;
   const leave = (): void => {
     if (leaving) return;
     leaving = true;
-    checkin.stop();
-    void server
-      .close()
+    void checkin
+      .checkout()
+      .then(() => server.close())
       .catch(() => {})
       .finally(() => setTimeout(() => process.exit(0), 200).unref());
   };

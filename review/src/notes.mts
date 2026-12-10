@@ -177,10 +177,18 @@ export const addNote = (projectDir: string, n: NewNote, thumbJpeg?: Uint8Array):
     return { save: true, value: note };
   });
 
+/**
+ * Changes note `id`. A done note turned open again (the page's Reopen, `notes --reopen`) keeps its stage, taker and
+ * reply. Given `lastStepId` (the history's newest step id now), a note an agent took also starts a new round there:
+ * its `takenAt` moves to it and its earlier takers are dropped, so the taker's next close makes the new round's own
+ * undo step, of what is written from now on (left at the old `takenAt`, the close would find the first round's step
+ * and make none).
+ */
 export const updateNote = (
   projectDir: string,
   id: number,
   patch: Partial<Pick<Note, "text" | "status" | "reply" | "stage" | "takenBy" | "takenAt">>,
+  lastStepId?: () => number,
 ): Note =>
   notesStore.mutate(projectDir, (doc) => {
     const idx = doc.items.findIndex((x) => x.id === id);
@@ -188,6 +196,7 @@ export const updateNote = (
       throw new Error(`no note ${id}`);
     }
     const cur = doc.items[idx];
+    const newRound = lastStepId !== undefined && cur.status === "done" && patch.status === "open" && typeof cur.takenAt === "number";
     const updated: Note = {
       ...cur,
       ...(patch.text !== undefined ? { text: patch.text } : {}),
@@ -196,7 +205,9 @@ export const updateNote = (
       ...(patch.stage !== undefined ? { stage: patch.stage } : {}),
       ...(patch.takenBy !== undefined ? { takenBy: patch.takenBy } : {}),
       ...(patch.takenAt !== undefined ? { takenAt: patch.takenAt } : {}),
+      ...(newRound ? { takenAt: lastStepId() } : {}),
     };
+    if (newRound) delete updated.takenFrom;
     doc.items[idx] = updated;
     return { save: true, value: updated };
   });

@@ -14,7 +14,7 @@ import {
   giveBack,
   listRequests,
   submit,
-  takeNext,
+  takeRequest,
   withdraw,
   type Request,
   type Stage,
@@ -245,6 +245,8 @@ export async function handleApiV1(
     const bad = badEdit(body);
     if (bad) return d.sendJson(res, 400, { error: bad }), true;
     const { op, ops, base, caller } = body as { op?: EditOp; ops?: EditOp[]; base: Partial<Record<FilmFile, string>>; caller?: string };
+    // An agent's own edit is a sign of life: a request it holds is not handed on while it keeps working.
+    if (caller) d.link.touch(caller);
     try {
       // No await between the write and the record: the history's race scheme depends on it.
       // First file any change made outside the window (an agent's write the watcher has not reported yet) as its own
@@ -328,7 +330,7 @@ export async function handleApiV1(
       return d.sendJson(res, 400, { error: "limit must be a whole number of 1 or more." }), true;
     }
     d.sendJson(res, 200, { steps: d.history().list(raw === null ? undefined : Number(raw)) });
-  } else if (route === "/agent" || route === "/agent/checkin") {
+  } else if (route === "/agent" || route === "/agent/checkin" || route === "/agent/checkout") {
     if (route === "/agent") {
       if (only("GET")) d.sendJson(res, 200, d.link.status());
       return true;
@@ -337,6 +339,14 @@ export async function handleApiV1(
     const b = await readObject(d, req, res);
     if (!b) return true;
     const caller = b.caller;
+    if (route === "/agent/checkout") {
+      // The agent's session is ending (its MCP server's input closed): its requests go to the next caller at once.
+      if (typeof caller !== "string" || caller.trim() === "") {
+        return d.sendJson(res, 400, { error: 'Send {"caller": "<your caller id>"}.' }), true;
+      }
+      if (d.link.checkout(caller).changed) d.emit({ type: "agent" });
+      return d.sendJson(res, 200, { ok: true }), true;
+    }
     if (typeof b.push !== "boolean" || (caller !== undefined && (typeof caller !== "string" || caller.trim() === ""))) {
       return d.sendJson(res, 400, { error: 'Send {"push": true or false, "caller": "<your caller id>"}; leave caller out on the first check-in.' }), true;
     }
@@ -432,6 +442,7 @@ async function handleRequests(
     context: await contextFor(d.film(), request),
   });
   const find = (id: string): Request | undefined => listRequests(d.root, { status: "all" }).find((r) => r.id === id);
+  const isGone = (caller: string): boolean => d.link.isGone(caller);
   const missing = (id: string): string => `no request ${id}; read GET /api/v1/requests for the ids`;
 
   try {
@@ -463,16 +474,24 @@ async function handleRequests(
         if (typeof b.caller !== "string" || b.caller.trim() === "") {
           return send(400, { error: 'Send {"caller": "<your caller id>"}.' });
         }
+        d.link.touch(b.caller); // a sign of life, as a check-in is, without showing the caller as connected
         // File film-file changes the watcher has not reported yet, so the take marks a clean point in the history
         // and the user's own film edit is not swept into the agent's step.
         d.history().record(["src"], "outside", outsideLabel);
-        const taken = takeNext(d.root, d.history(), b.caller);
-        if ("none" in taken) return send(200, taken);
+        // A request whose taker's session has ended (no check-in for 45 s) is handed over, adopted, with its takenAt.
+        const taken = takeRequest(d.root, d.history(), b.caller, isGone);
+        if ("none" in taken) {
+          // `held` (always sent, possibly empty): the requests other callers hold; `connected` false while the window has
+          // not heard from one since it started.
+          const held = taken.held.map((h) => ({ id: h.id, connected: d.link.isConnected(h.takenBy) }));
+          return send(200, { none: true, unsent: taken.unsent, held });
+        }
         // The still shows the film at the request's time; a missing page or a slow one is the still's error, never the take's.
-        const [full, shot] = await Promise.all([withContext(taken), grabStill(d, taken.t)]);
+        const [full, shot] = await Promise.all([withContext(taken.request), grabStill(d, taken.request.t)]);
         return send(200, {
           ...full,
           still: shot.ok ? { jpeg: shot.jpeg, t: shot.t } : { error: shot.error },
+          ...(taken.adopted ? { adopted: true } : {}),
         });
       }
       if (!first || !REQUEST_ID.test(first)) return send(400, { error: ID_HELP });
@@ -491,8 +510,10 @@ async function handleRequests(
         if (typeof b.caller !== "string" || b.caller.trim() === "" || typeof b.reply !== "string" || b.reply.trim() === "") {
           return send(400, { error: 'Send {"caller": "<your caller id>", "reply": "<what you did>"}.' });
         }
-        // `note` names the agent's writes that stay their own undo steps (a later edit touched the same file).
-        return send(200, closeRequest(d.root, d.history(), first, b.caller, b.reply));
+        d.link.touch(b.caller);
+        // `note` names the agent's writes that stay their own undo steps (a later edit touched the same file); `adopted`
+        // says the request was taken by a caller whose session has ended and is this caller's now.
+        return send(200, closeRequest(d.root, d.history(), first, b.caller, b.reply, isGone));
       }
       return send(404, { error: `No route /api/v1${route}. See review/README.md for /api/v1.` });
     }

@@ -20,10 +20,17 @@ export type HistoryStep = {
  */
 export type GroupResult = { step: HistoryStep; separate: { rel: string; steps: number[] }[] };
 
+/**
+ * Whose own edits (agent steps with no request yet) a request's step folds in: a caller id (every edit since the
+ * take), or an earlier taker of an adopted request, whose edits count only up to step `until` (the handover).
+ */
+export type FoldCaller = string | { caller: string; until: number };
+
 export type History = {
   record(rels: string[], who: HistoryStep["who"], label: string, requestId?: string | null, caller?: string): HistoryStep | null;
   lastStepId(): number;
-  groupAsAgent(sinceStepId: number, requestId: string, label: string, caller?: string): GroupResult;
+  /** `caller`: whose own edits fold in, one caller or several (an adopted request's earlier takers too, each up to its handover). */
+  groupAsAgent(sinceStepId: number, requestId: string, label: string, caller?: FoldCaller | readonly FoldCaller[]): GroupResult;
   undo(): HistoryStep;
   list(limit?: number): HistoryStep[];
   onUndoAgent(cb: (requestId: string) => void): void;
@@ -90,6 +97,17 @@ export class HistoryConflictError extends Error {
   constructor(rel: string) {
     super(`${rel} changed on disk since the history last saw it. Read GET /api/v1/history again in a moment and use the newest step.`);
   }
+}
+
+/**
+ * The newest step id a project's history has given out (0 when it has none), read from its files: for a process that
+ * does not hold the window's history (`notes --reopen`). Any step made later gets a higher id.
+ */
+export function lastIssuedStepId(projectDir: string): number {
+  const store = join(resolve(projectDir), "review/out/history");
+  const lastIdPath = join(store, "last-id");
+  const lastId = existsSync(lastIdPath) ? Number(readFileSync(lastIdPath, "utf8")) : 0;
+  return Math.max(Number.isSafeInteger(lastId) ? lastId : 0, readJournal(join(store, "steps.jsonl")).steps.at(-1)?.id ?? 0);
 }
 
 export function openHistory(projectDir: string, onChange?: () => void): WindowHistory {
@@ -229,12 +247,18 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
     return structuredClone(step);
   }
 
-  function groupAsAgent(sinceStepId: number, requestId: string, label: string, caller?: string): GroupResult {
+  function groupAsAgent(sinceStepId: number, requestId: string, label: string, caller?: FoldCaller | readonly FoldCaller[]): GroupResult {
     // Closing a request and grouping its writes may run before fs.watch.
     record(roots, "outside", outsideLabel);
-    // Folded into the request's one step: outside writes since the take, and this caller's own edits (agent steps with no request yet).
+    // Per caller, the newest of its own steps that folds in (no limit for the closing caller).
+    const upTo = new Map<string, number>();
+    for (const c of (caller === undefined ? [] : typeof caller === "string" || !Array.isArray(caller) ? [caller] : caller) as FoldCaller[]) {
+      const [id, until] = typeof c === "string" ? [c, Infinity] : [c.caller, c.until];
+      upTo.set(id, Math.max(upTo.get(id) ?? -Infinity, until));
+    }
+    // Folded into the request's one step: outside writes since the take, and the callers' own edits (agent steps with no request yet).
     const foldable = (step: HistoryStep) => step.id > sinceStepId &&
-      (step.who === "outside" || (step.who === "agent" && step.requestId === null && caller !== undefined && step.caller === caller));
+      (step.who === "outside" || (step.who === "agent" && step.requestId === null && step.caller !== undefined && step.id <= (upTo.get(step.caller) ?? -Infinity)));
     // Per file, the newest step that is not folded (the user's window edit, another agent's, another request's).
     // Moving a write to that file past it would break the file's undo chain, so earlier writes to it stay where they are.
     const lastKept = new Map<string, number>();
@@ -264,8 +288,10 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
       // A step whose files are all left out stays whole; one with some folded keeps the rest under its own id.
       if (stays.length) keep.push(stays.length === step.files.length ? step : { ...step, files: stays });
     }
+    // A file created and deleted inside the request (an editor's or sed's temp file, a lock) is no change: it is left out.
+    const files = [...grouped.values()].filter((f) => f.before !== null || f.after !== null);
     // Always one agent step per close, even when it folds no film file: undo reopens the request through it.
-    const step = makeStep([...grouped.values()], "agent", label, requestId);
+    const step = makeStep(files, "agent", label, requestId);
     save([...keep, step]);
     collectBlobs();
     onChange?.();

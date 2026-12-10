@@ -18,6 +18,9 @@ export type Draft = {
   stage: Stage;
   takenBy: string | null;
   takenAt: number | null; // history step id when taken
+  // earlier takers whose sessions ended (the request was adopted from them): their own edits fold in too, up to step
+  // `until` (the history's last step at the handover), so work one of them does later for another request stays out
+  takenFrom?: { caller: string; until: number }[];
   reply: string | null;
   item: { group: "Effects" | "Graphics"; id: string; name: string } | null; // null: "@" line naming nothing
   cue: Record<string, JsonValue> | null; // effects: literal values incl. kind, at, from
@@ -31,7 +34,7 @@ export type Draft = {
   key?: string; // the client's own key for this drop: the same key again is the same draft
 };
 
-export type NewDraft = Omit<Draft, "id" | "made" | "status" | "stage" | "takenBy" | "takenAt" | "reply">;
+export type NewDraft = Omit<Draft, "id" | "made" | "status" | "stage" | "takenBy" | "takenAt" | "takenFrom" | "reply">;
 const MAX_DRAFT_KEY_LEN = 100;
 
 export type DraftPatch = Partial<

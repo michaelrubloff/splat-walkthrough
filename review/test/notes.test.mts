@@ -13,6 +13,7 @@ import {
   deleteNote,
   formatNotes,
   loadNotes,
+  mutateNotes,
   updateNote,
   type Note,
 } from "../src/notes.mts";
@@ -331,6 +332,34 @@ test("review.mts notes CLI: done, reopen, json", TEST_TIMEOUT, () => {
       badIdRes.stderr.split(/\r?\n/).some((line) => line.startsWith("    at ")),
       false,
     );
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("review.mts notes --reopen starts a new round for a note an agent took, as the page's Reopen does: takenAt moves to the history's newest step id and earlier takers are dropped", TEST_TIMEOUT, () => {
+  const d = mkdtempSync(join(tmpdir(), "notes-cli-round-"));
+  try {
+    mkdirSync(join(d, "src"), { recursive: true });
+    writeFileSync(join(d, "src", "motion.ts"), "", "utf8");
+    addNote(d, n);
+    addNote(d, { ...n, text: "never taken" });
+    updateNote(d, 1, { status: "done", reply: "did it", stage: "taken", takenBy: "agent-b", takenAt: 3 });
+    mutateNotes(d, (notes) => {
+      notes[0].takenFrom = [{ caller: "agent-a", until: 4 }];
+      return { save: true, value: undefined };
+    });
+    updateNote(d, 2, { status: "done" });
+    mkdirSync(join(d, "review", "out", "history"), { recursive: true });
+    writeFileSync(join(d, "review", "out", "history", "last-id"), "12", "utf8");
+    for (const id of ["1", "2"]) {
+      const res = spawnSync(process.execPath, [REVIEW_CLI, "notes", d, "--reopen", id], { encoding: "utf8", timeout: 15_000 });
+      assert.equal(res.status, 0, res.stderr);
+    }
+    const [taken, never] = loadNotes(d);
+    assert.deepEqual([taken.status, taken.stage, taken.takenBy, taken.takenAt, taken.reply], ["open", "taken", "agent-b", 12, "did it"]);
+    assert.equal("takenFrom" in taken, false);
+    assert.deepEqual([never.status, never.takenAt ?? null], ["open", null], "a note no agent took has no round to start");
   } finally {
     rmSync(d, { recursive: true, force: true });
   }

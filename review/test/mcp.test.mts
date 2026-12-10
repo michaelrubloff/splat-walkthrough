@@ -9,10 +9,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createReviewServer } from "../mcp/server.mts";
-import { START_HINT, setAnswerTap } from "../mcp/windowClient.mts";
+import { START_HINT, setAnswerTap, startCheckin } from "../mcp/windowClient.mts";
 import { killProcessTreeSync } from "../src/renderRunner.mts";
-import { startServer } from "../src/server.mts";
-import { stateFilePath } from "../src/stateFile.mts";
+import { startServer, type ServerOptions } from "../src/server.mts";
+import { stateFilePath, writeState } from "../src/stateFile.mts";
 import { checkShape } from "./contractShape.mts";
 import { FAKE_JPEG_BASE64, SAMPLE_NOTE, directorFixture, fakePageClient, removeTempProject } from "./helpers.mts";
 
@@ -26,9 +26,9 @@ type ToolResult = { content: { type: string; text?: string; data?: string; mimeT
 
 const answers: { method: string; path: string; status: number; body: unknown }[] = [];
 
-const startWindow = async (t: TestContext): Promise<Window> => {
+const startWindow = async (t: TestContext, extra: Partial<ServerOptions> = {}): Promise<Window> => {
   const dir = await directorFixture();
-  const server = await startServer({ projectDir: dir, res: "preview", open: false });
+  const server = await startServer({ projectDir: dir, res: "preview", open: false, ...extra });
   let closed = false;
   const close = async () => {
     if (closed) return;
@@ -42,8 +42,11 @@ const startWindow = async (t: TestContext): Promise<Window> => {
   return { dir, url: server.url, close };
 };
 
-const connect = async (t: TestContext, dir: string, opts: { channel?: boolean } = {}) => {
-  const { server, checkin } = createReviewServer({ projectDir: dir, ...opts });
+/** close_request's wait for a request another session holds, made short for tests (5 s for 50 s in use). */
+const FAST_RETRY = { everyMs: 40, forMs: 400 };
+
+const connect = async (t: TestContext, dir: string, opts: { channel?: boolean; closeRetry?: { everyMs: number; forMs: number } } = {}) => {
+  const { server, checkin } = createReviewServer({ projectDir: dir, closeRetry: FAST_RETRY, ...opts });
   const client = new Client({ name: "test", version: "1" });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await Promise.all([client.connect(a), server.server.connect(b)]);
@@ -55,6 +58,8 @@ const connect = async (t: TestContext, dir: string, opts: { channel?: boolean } 
   return {
     client,
     call: async (name: string, args: Record<string, unknown> = {}) => (await client.callTool({ name, arguments: args })) as ToolResult,
+    /** Stops this server's check-ins, as when its session ends. */
+    stop: () => checkin.stop(),
   };
 };
 
@@ -157,6 +162,9 @@ test("the tool list and annotations match the table; the instructions are public
   assert.match(text, /scripts\/gfx-add\.mts/);
   assert.ok(!/core\/scripts\/gfx-add/.test(text), "the project's script path, not core/");
   assert.match(text, /show_moment/);
+  const flat = text.replace(/\s+/g, " ");
+  assert.ok(flat.includes("After a restart or resume, finish the request you had taken and close it with `close_request`; do not call `take_request` first."));
+  assert.ok(flat.includes("if you took it yourself before a restart or resume, finish it and close it with `close_request`; otherwise another agent is working on it: do not give it back; ask the user."));
   assert.ok(!/claude\.ai|session_|[A-Za-z]:\\|\/Users\//i.test(text), "no links or local paths");
 });
 
@@ -246,18 +254,175 @@ test("give_back_request returns a taken request; with no page open the take stil
   checkAnswers();
 });
 
-test("a request still taken by an earlier session is named on take_request, with how to give it back", T, async (t) => {
+test("a request a session the window heard from lately holds is named on take_request by the two-way rule; close_request waits for it, then says the same; a give-back still hands it over", T, async (t) => {
   const w = await startWindow(t);
   await post(w.url, "/api/v1/drafts", aDraft());
   const earlier = await connect(t, w.dir);
   await earlier.call("submit_drafts", { ids: ["d1"] });
   assert.ok(!(await earlier.call("take_request")).isError);
-  const later = await connect(t, w.dir); // a new session: a new caller id
+  const later = await connect(t, w.dir); // a new session: a new caller id, while the earlier one is still connected
   const none = textOf(await later.call("take_request"));
-  assert.match(none, /^Nothing submitted\. Request d1 is still taken by an earlier session/);
-  assert.match(none, /give_back_request with id "d1", then take_request again/);
+  assert.match(none, /^Nothing submitted\. Request d1 is taken by another session the window heard from in the last 45 s, so take_request will not hand it out\. If you took it yourself before a restart or resume, finish it and close it with close_request: it is handed to you once that session has ended\. Otherwise another agent is working on it: do not give it back; ask the user\.$/);
+  assert.doesNotMatch(none, /give_back_request/);
+  assert.ok(!answers.some((a) => a.path.startsWith("/api/v1/requests?stage=taken")), "the window names the holders: no second look");
+  const began = Date.now();
+  const refused = await later.call("close_request", { id: "d1", reply: "Mine now." });
+  assert.equal(refused.isError, true);
+  assert.match(textOf(refused), /^request d1 is taken by another caller; close it with the caller id that took it\. If you took it yourself before a restart or resume, close it again in a minute; otherwise another agent is working on it: do not give it back; ask the user\.$/);
+  const tries = answers.filter((a) => a.path === "/api/v1/requests/d1/close" && a.status === 409).length;
+  assert.ok(tries >= 5 && Date.now() - began >= FAST_RETRY.forMs, `it tried again for the whole wait (${tries} tries in ${Date.now() - began} ms)`);
+  // The user says to take it over: a give-back still works on purpose
   assert.ok(!(await later.call("give_back_request", { id: "d1" })).isError);
   assert.equal(JSON.parse((await later.call("take_request")).content[0].text!).request.id, "d1", "the new session takes it");
+  checkAnswers();
+});
+
+test("a request whose session has ended is adopted: the resumed session closes it with no give-back and its one undo step holds both sessions' edits; take_request says so; only live takers are named", T, async (t) => {
+  let now = 1_000_000;
+  const w = await startWindow(t, { agentLink: { now: () => now } });
+  for (const text of ["first", "second", "third"]) await post(w.url, "/api/v1/drafts", aDraft({ text }));
+  const first = await connect(t, w.dir);
+  await first.call("submit_drafts");
+  assert.equal(JSON.parse((await first.call("take_request")).content[0].text!).request.id, "d1");
+  const blocking = join(w.dir, "src", "blocking.ts");
+  const original = readFileSync(blocking, "utf8");
+  writeFileSync(blocking, original + "\n// first session\n");
+  // another agent, still connected, takes d2
+  const other = (await post(w.url, "/api/v1/agent/checkin", { push: false })).body.caller as string;
+  assert.equal((await post(w.url, "/api/v1/requests/take", { caller: other })).body.request.id, "d2");
+
+  // The first session ends; 46 s later a resumed session (a new MCP server, a new caller id) carries on and closes d1
+  first.stop();
+  now += 46_000;
+  await post(w.url, "/api/v1/agent/checkin", { caller: other, push: false });
+  const resumed = await connect(t, w.dir);
+  writeFileSync(blocking, original + "\n// first session\n// resumed session\n");
+  const closed = await resumed.call("close_request", { id: "d1", reply: "Hung the sign at 7.5 s." });
+  assert.ok(!closed.isError, textOf(closed));
+  const answer = JSON.parse(closed.content[0].text!);
+  assert.equal(answer.request.status, "done");
+  assert.equal(answer.adopted, true);
+  assert.match(textOf(closed), /Request d1 was taken by a session that has ended; you closed it/);
+  const steps = (await (await fetch(w.url + "/api/v1/history")).json()).steps as { id: number; who: string; requestId: string | null; files: { rel: string }[] }[];
+  assert.equal(steps[0].who, "agent");
+  assert.equal(steps[0].requestId, "d1");
+  assert.deepEqual(steps[0].files.map((f) => f.rel), ["src/blocking.ts"], "the film file is in the request's step");
+  assert.ok(!steps.some((s) => s.who === "outside" && s.files.some((f) => f.rel === "src/blocking.ts")), "no write of blocking.ts is left outside it");
+  const undone = await resumed.call("undo", { step: steps[0].id });
+  assert.ok(!undone.isError, textOf(undone));
+  assert.equal(readFileSync(blocking, "utf8"), original, "undo of the one step removes both sessions' edits");
+  assert.equal(JSON.parse(textOf(await resumed.call("list_requests"))).find((r: any) => r.id === "d1").stage, "draft", "and reopens the request");
+
+  // The other agent ends too: the next take adopts its d2 before the oldest submitted d3, and says so
+  now += 46_000;
+  const third = await connect(t, w.dir);
+  const adopted = await third.call("take_request");
+  assert.ok(!adopted.isError, textOf(adopted));
+  assert.equal(JSON.parse(adopted.content[0].text!).request.id, "d2");
+  assert.equal(JSON.parse(adopted.content[0].text!).adopted, true);
+  assert.match(textOf(adopted), /Request d2 was taken by a session that has ended; it is yours now, with its earlier edits\./);
+  const again = await third.call("take_request");
+  assert.equal(JSON.parse(again.content[0].text!).request.id, "d2");
+  assert.doesNotMatch(textOf(again), /has ended/, "taking again is its own request, nothing adopted");
+
+  // A live agent holds d3: once third closes d2 there is nothing to hand out, and the line names d3 as another agent's work
+  const fourth = (await post(w.url, "/api/v1/agent/checkin", { push: false })).body.caller as string;
+  assert.equal((await post(w.url, "/api/v1/requests/take", { caller: fourth })).body.request.id, "d3");
+  assert.ok(!(await third.call("close_request", { id: "d2", reply: "Done." })).isError);
+  const none = textOf(await third.call("take_request"));
+  assert.match(none, /^Nothing submitted\. The user has 1 draft not sent yet/);
+  assert.match(none, /Request d3 is taken by another session the window heard from in the last 45 s, so take_request will not hand it out\. If you took it yourself before a restart or resume/);
+  assert.match(none, /Otherwise another agent is working on it: do not give it back; ask the user\./);
+  checkAnswers();
+});
+
+test("a session resumed right after the old one was killed (no check-out): its close waits and adopts the request once the old session counts as gone; take_request does not call it another agent's work", T, async (t) => {
+  let now = 1_000_000;
+  const w = await startWindow(t, { agentLink: { now: () => now } });
+  await post(w.url, "/api/v1/drafts", aDraft());
+  const first = await connect(t, w.dir);
+  await first.call("submit_drafts");
+  assert.equal(JSON.parse((await first.call("take_request")).content[0].text!).request.id, "d1");
+  first.stop(); // killed outright: no check-out
+  now += 20_000; // `claude -p --resume` right after run 1 ended
+  const resumed = await connect(t, w.dir, { closeRetry: { everyMs: 40, forMs: 10_000 } });
+  const took = textOf(await resumed.call("take_request"));
+  assert.match(took, /If you took it yourself before a restart or resume, finish it and close it with close_request/);
+  const tried = () => answers.filter((a) => a.path === "/api/v1/requests/d1/close" && a.status === 409).length;
+  const closing = resumed.call("close_request", { id: "d1", reply: "Done." });
+  await waitFor("a refused close and a retry", () => tried() >= 2);
+  now += 26_000; // 46 s since the old session's last check-in
+  const closed = await closing;
+  assert.ok(!closed.isError, textOf(closed));
+  assert.equal(JSON.parse(closed.content[0].text!).adopted, true);
+  assert.match(textOf(closed), /Request d1 was taken by a session that has ended; you closed it/);
+  checkAnswers();
+});
+
+test("close_request does not wait on a refusal other than another session's hold: holding another request is said at once", T, async (t) => {
+  let now = 1_000_000;
+  const w = await startWindow(t, { agentLink: { now: () => now } });
+  for (const text of ["first", "second"]) await post(w.url, "/api/v1/drafts", aDraft({ text }));
+  const first = await connect(t, w.dir);
+  await first.call("submit_drafts");
+  assert.equal(JSON.parse((await first.call("take_request")).content[0].text!).request.id, "d1");
+  first.stop();
+  const resumed = await connect(t, w.dir, { closeRetry: { everyMs: 40, forMs: 10_000 } });
+  assert.equal(JSON.parse((await resumed.call("take_request")).content[0].text!).request.id, "d2", "it took before d1 was handed on");
+  now += 46_000;
+  const began = Date.now();
+  const refused = await resumed.call("close_request", { id: "d1", reply: "Done." });
+  assert.equal(refused.isError, true);
+  assert.equal(textOf(refused), "request d1 is taken by a session that has ended, but you hold d2: close d2 or give it back before closing d1");
+  assert.ok(Date.now() - began < 2_000, "no wait");
+});
+
+test("close_request's wait for another session's hold is timed on a monotonic clock: the system clock set back during the wait does not stretch it", T, async (t) => {
+  const now = 1_000_000;
+  const w = await startWindow(t, { agentLink: { now: () => now } });
+  await post(w.url, "/api/v1/drafts", aDraft());
+  await post(w.url, "/api/v1/requests/submit", {});
+  const other = (await post(w.url, "/api/v1/agent/checkin", { push: false })).body.caller as string;
+  assert.equal((await post(w.url, "/api/v1/requests/take", { caller: other })).body.request.id, "d1", "a live session holds d1");
+  const agent = await connect(t, w.dir, { closeRetry: { everyMs: 50, forMs: 500 } });
+  const realNow = Date.now;
+  t.after(() => { Date.now = realNow; });
+  const refusals = () => answers.filter((a) => a.path === "/api/v1/requests/d1/close" && a.status === 409).length;
+  const closing = agent.call("close_request", { id: "d1", reply: "Done." });
+  await waitFor("the wait to begin", () => refusals() >= 1);
+  Date.now = () => realNow() - 3_600_000; // the system clock is set back an hour
+  const outcome = await Promise.race([closing.then(() => "returned"), new Promise<string>((r) => setTimeout(() => r("still waiting"), 5_000))]);
+  Date.now = realNow;
+  assert.equal(outcome, "returned", "the 500 ms wait ends near 500 ms");
+  const refused = await closing;
+  assert.equal(refused.isError, true);
+  assert.match(textOf(refused), /^request d1 is taken by another caller/);
+});
+
+test("after a window restart a taker that has not checked in again is named as unheard-of; once the window has been up 45 s its request is adopted", T, async (t) => {
+  let now = 1_000_000;
+  const dir = await directorFixture();
+  let s = await startServer({ projectDir: dir, res: "preview", open: false, agentLink: { now: () => now } });
+  t.after(async () => {
+    await s.close();
+    removeTempProject(dir);
+  });
+  await post(s.url, "/api/v1/drafts", aDraft());
+  const earlier = await connect(t, dir);
+  await earlier.call("submit_drafts");
+  assert.equal(JSON.parse((await earlier.call("take_request")).content[0].text!).request.id, "d1");
+  earlier.stop(); // its session ends while the window restarts
+  await s.close();
+  s = await startServer({ projectDir: dir, res: "preview", open: false, agentLink: { now: () => now } });
+  const later = await connect(t, dir);
+  const none = textOf(await later.call("take_request"));
+  assert.match(none, /^Nothing submitted\. Request d1 is taken by a session the window has not heard from since it started/);
+  assert.match(none, /call take_request again in a minute/);
+  now += 45_000;
+  const adopted = await later.call("take_request");
+  assert.ok(!adopted.isError, textOf(adopted));
+  assert.equal(JSON.parse(adopted.content[0].text!).request.id, "d1");
+  assert.match(textOf(adopted), /Request d1 was taken by a session that has ended; it is yours now/);
   checkAnswers();
 });
 
@@ -549,10 +714,9 @@ const launch = (entry: string, args: string[]) => {
   child.stdout.on("data", (c) => (out += c));
   child.stderr.on("data", (c) => (err += c));
   const exited = new Promise<number | null>((r) => child.once("exit", (code) => r(code)));
-  child.stdin.write(JSON.stringify({
-    jsonrpc: "2.0", id: 1, method: "initialize",
-    params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } },
-  }) + "\n");
+  const send = (message: Record<string, unknown>) => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+  send({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } } });
+  let nextId = 2;
   return {
     child,
     /** Whether it answered `initialize` within `ms`. */
@@ -560,6 +724,19 @@ const launch = (entry: string, args: string[]) => {
       const end = Date.now() + ms;
       while (!out.includes('"serverInfo"') && child.exitCode === null && Date.now() < end) await sleep(20);
       return out.includes('"serverInfo"');
+    },
+    /** Calls a tool over stdio (after `answered`) and returns its result. */
+    callTool: async (name: string, args: Record<string, unknown> = {}): Promise<ToolResult> => {
+      if (nextId === 2) send({ method: "notifications/initialized" });
+      const id = nextId++;
+      send({ id, method: "tools/call", params: { name, arguments: args } });
+      const end = Date.now() + 15_000;
+      for (;;) {
+        const line = out.split("\n").find((l) => l.startsWith("{") && JSON.parse(l).id === id);
+        if (line) return JSON.parse(line).result as ToolResult;
+        assert.ok(Date.now() < end && child.exitCode === null, `no answer to ${name}; stderr: ${err}`);
+        await sleep(20);
+      }
     },
     /** The exit code, or "running" when it has not ended within `ms`. */
     exitWithin: (ms: number) => Promise.race([exited, sleep(ms).then(() => "running" as const)]),
@@ -594,23 +771,30 @@ test("started through a junction or symlink to the skill folder, the server stil
   }
 });
 
-test("when its client goes away (stdin ends) the server exits, with and without --channel, and the window's agent lapses", T, async () => {
-  let now = 1_000_000;
+test("when its client goes away (stdin ends) the server checks out and exits, with and without --channel: the window stops showing it at once and hands its request on", T, async () => {
+  const now = 1_000_000; // the window's clock stands still: only the check-out can end the agent
   const dir = await directorFixture();
   const s = await startServer({ projectDir: dir, res: "preview", open: false, agentLink: { now: () => now } });
   const agent = async () => (await (await fetch(s.url + "/api/v1/agent")).json()) as { connected: boolean; push: boolean };
   try {
     for (const channel of [true, false]) {
+      await post(s.url, "/api/v1/drafts", aDraft({ text: `channel ${channel}` }));
+      await post(s.url, "/api/v1/requests/submit", {});
       const run = launch(SERVER, ["--project", dir, ...(channel ? ["--channel"] : [])]);
       try {
         assert.equal(await run.answered(15_000), true, run.stderr());
         await waitFor("the agent's check-in", async () => (await agent()).connected);
         assert.equal((await agent()).push, channel);
+        const took = await run.callTool("take_request");
+        assert.ok(!took.isError, textOf(took));
+        const id = JSON.parse(took.content[0].text!).request.id as string;
         run.child.stdin.end();
         const code = await run.exitWithin(5_000);
         assert.notEqual(code, "running", `channel ${channel}: still running 5 s after its stdin ended`);
-        now += 46_000;
-        assert.deepEqual(await agent(), { connected: false, push: false });
+        assert.deepEqual(await agent(), { connected: false, push: false }, "it checked out on its way: no agent shown at once");
+        const next = await post(s.url, "/api/v1/requests/take", { caller: `script-${channel}` });
+        assert.deepEqual([next.body.request?.id, next.body.adopted], [id, true], "its request goes to the next take at once");
+        await post(s.url, `/api/v1/requests/${id}/close`, { caller: `script-${channel}`, reply: "Done." });
         await sleep(300);
         assert.equal((await agent()).connected, false, "no check-in after it went away");
       } finally {
@@ -621,6 +805,40 @@ test("when its client goes away (stdin ends) the server exits, with and without 
     await s.close();
     removeTempProject(dir);
   }
+});
+
+test("check-out waits for a check-in still on its way, then tells the window the caller has left; no check-in follows; a window that does not answer costs at most the cap", T, async (t) => {
+  const now = 1_000_000;
+  const w = await startWindow(t, { agentLink: { now: () => now } });
+  const agent = async () => (await (await fetch(w.url + "/api/v1/agent")).json()) as { connected: boolean; push: boolean };
+  const checkin = startCheckin(w.dir, false); // its first check-in is on its way now
+  t.after(() => checkin.stop());
+  await checkin.checkout(2_000);
+  const caller = await checkin.caller();
+  assert.match(caller ?? "", /^agent-/, "the check-in on its way landed and named the caller");
+  assert.ok(answers.some((a) => a.path === "/api/v1/agent/checkout" && a.status === 200), "the check-out was sent");
+  assert.deepEqual(await agent(), { connected: false, push: false }, "the check-in did not land after the check-out");
+  await sleep(300);
+  assert.equal((await agent()).connected, false);
+  checkAnswers();
+
+  // a window that takes the call and never answers: the check-out gives up at its cap
+  const held = new Set<import("node:net").Socket>();
+  const hung = createServer((socket) => void held.add(socket));
+  await new Promise<void>((r) => hung.listen(0, "127.0.0.1", r));
+  t.after(() => new Promise<void>((r) => {
+    for (const socket of held) socket.destroy();
+    hung.close(() => r());
+  }));
+  const port = (hung.address() as { port: number }).port;
+  const dir = await directorFixture();
+  t.after(() => removeTempProject(dir));
+  writeState(dir, { port, pid: process.pid, startedAt: new Date().toISOString(), projectDir: dir, api: 1 });
+  const silent = startCheckin(dir, false);
+  t.after(() => silent.stop());
+  const began = Date.now();
+  await silent.checkout(300);
+  assert.ok(Date.now() - began < 1_500, `gave up after ${Date.now() - began} ms`);
 });
 
 test("set_value and delete_entry are based on the film the agent read: a stale film is refused, a retried delete never takes the next entry", T, async (t) => {

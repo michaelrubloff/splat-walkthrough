@@ -71,26 +71,64 @@ export async function callWindow<T>(projectDir: string, method: string, path: st
 export type Checkin = {
   /** The caller id the window gave this server (checks in first if there is none yet); undefined when the window is closed. */
   caller(): Promise<string | undefined>;
+  /** Stops checking in; a check-in already on its way no longer sets anything that would be sent again. */
   stop(): void;
+  /**
+   * Stops checking in and tells the window this caller has left, so a request it holds goes to the next session at
+   * once rather than after 45 s. It first waits for a check-in already on its way (it must not land after the
+   * check-out). Never throws, and gives up after `ms`.
+   */
+  checkout(ms?: number): Promise<void>;
 };
+
+/** How long a check-out may hold up this server's exit. */
+export const CHECKOUT_MS = 500;
 
 /** Checks in now and every 15 s while the window is up, so the window shows an agent connected. */
 export function startCheckin(projectDir: string, push: boolean): Checkin {
   let id: string | undefined;
-  const beat = async (): Promise<string | undefined> => {
-    try {
-      const got = await callWindow<{ caller: string }>(projectDir, "POST", "/api/v1/agent/checkin", { ...(id ? { caller: id } : {}), push });
-      id = got.caller;
-    } catch {
-      // window closed or busy: try again at the next beat
-    }
-    return id;
+  let stopped = false;
+  let onTheWay: Promise<string | undefined> | null = null;
+  const beat = (): Promise<string | undefined> => {
+    if (stopped) return Promise.resolve(id);
+    if (onTheWay) return onTheWay;
+    onTheWay = (async () => {
+      try {
+        const got = await callWindow<{ caller: string }>(projectDir, "POST", "/api/v1/agent/checkin", { ...(id ? { caller: id } : {}), push });
+        id = got.caller;
+      } catch {
+        // window closed or busy: try again at the next beat
+      } finally {
+        onTheWay = null;
+      }
+      return id;
+    })();
+    return onTheWay;
   };
   void beat();
   const timer = setInterval(() => void beat(), CHECKIN_MS);
   timer.unref();
+  const stop = (): void => {
+    stopped = true;
+    clearInterval(timer);
+  };
   return {
     caller: () => (id ? Promise.resolve(id) : beat()),
-    stop: () => clearInterval(timer),
+    stop,
+    checkout: async (ms = CHECKOUT_MS) => {
+      stop();
+      let late: NodeJS.Timeout | undefined;
+      const cap = new Promise<void>((r) => {
+        late = setTimeout(r, ms);
+        late.unref();
+      });
+      const out = (async () => {
+        if (onTheWay) await onTheWay; // the window must see this check-in before the check-out, never after
+        if (!id) return;
+        await callWindow(projectDir, "POST", "/api/v1/agent/checkout", { caller: id }).catch(() => {});
+      })();
+      await Promise.race([out, cap]);
+      clearTimeout(late);
+    },
   };
 }
