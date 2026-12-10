@@ -10,7 +10,7 @@ A film of several places joined by portals (src/scene.json "places" / "portals")
 capture linked into public/, Spark pinned exactly (on Spark projects), no teleporting, and the crossing check
 (scripts/portalcheck.mts).
 
-Add a check here whenever a lesson can be verified by code (SKILL.md, Stage 6).
+Add a check here whenever a lesson can be verified by code (stages/6-retro.md).
 """
 import argparse
 import json

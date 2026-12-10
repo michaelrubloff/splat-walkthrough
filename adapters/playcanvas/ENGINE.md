@@ -50,7 +50,7 @@ Square and 4:5 framing were checked with one still each.
 
 ## Commands (run in the project folder; 30 fps; masters are BT.709)
 
-    python -I tools/pc_render.py --out tools/out/pv.mp4 --res preview --mode meter --crf 20       # internal preview only
+    python -I tools/pc_render.py --out tools/out/pv.mp4 --res preview --mode meter --crf 20       # draft: route check only
     python -I tools/vsheet.py tools/out/pv.mp4 tools/out/pv.png 1.0 0 <seconds>                # contact sheet, 1 s step
     python -I tools/pc_render.py --out out/<name>_master_v<N>.mp4                               # 1080p final master (CRF 12)
     python -I tools/pc_render.py --out out/f<frame> --frames <frame>-<frame> --png              # a 1080p final still

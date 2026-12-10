@@ -25,7 +25,7 @@ Current projects draw with Radix on WebGPU and use the same sorted frame for pla
     metering, 4K, debug stills, survey views) and 90 HyperFrames PNGs had the same hashes before and after, the
     timeline and the track were the same files, and every survey and check tool printed the same lines. Make the
     "before" project from `git archive` of the skill before the first edit.
-  - *Enforced: habit (SKILL.md, Stage 6).*
+  - *Enforced: habit (`stages/6-retro.md`).*
 - **[engine-track] Every engine draws from one sampler.** HyperFrames adapter, 2026-11-17.
   - The timeline that the checks read (`tools/out/timeline.json`) cannot drive a renderer: it has one sample per
     frame, at the frame's start. The picture needs the stabilized camera at mid-readout (6 ms later) and 16 raw

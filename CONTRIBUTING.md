@@ -3,7 +3,7 @@
 The skill grows from what films teach. If yours taught something, it is welcome here.
 
 ## Where your own additions live
-The retro at the end of each film (`SKILL.md`, Stage 6) writes to two files that this repository never ships, so
+The retro at the end of each film (`stages/6-retro.md`) writes to two files that this repository never ships, so
 they never conflict with an update:
 - `lessons/my-lessons.md`: your lessons, in the same shape as the shipped ones;
 - `my-projects.md`: your record of films and your own backlog.

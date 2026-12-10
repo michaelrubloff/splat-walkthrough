@@ -67,8 +67,8 @@ Afterward, add the case to this table and to the lessons (the topic's file in `l
 
 ## Baked reflections: the procedure (scan 2, v8)
 
-The debug props are on `Walkthrough`: `debug: { maxSh?, clear?, ply? }`. Pass them in a props file (see
-SKILL.md, Commands). The tools `blotch.py`, `patchsplats.py` and `reflections.py` come with every project (`core/tools`):
+The debug props are on `Walkthrough`: `debug: { maxSh?, clear?, ply? }`. Pass them in a props file (see the
+project's `ENGINE.md`). The tools `blotch.py`, `patchsplats.py` and `reflections.py` come with every project (`core/tools`):
 - `blotch.py <frame> x0,y0,x1,y1 [master]` and `patchsplats.py <frame> x0,y0,x1,y1 [master]` take a box in
   960×540 coordinates. Always pass your current master explicitly.
 - The "patch list" is simply every `tools/out/patches/patch_<frame>_<x0>.npz` file. `reflections.py` rebuilds
