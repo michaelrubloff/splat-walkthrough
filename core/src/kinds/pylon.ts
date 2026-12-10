@@ -364,7 +364,9 @@ function makeDigital(k: Common): Part {
   const deadBands = x.deadBulbSeed === undefined ? Array<boolean>(BANDS).fill(false) : deadMask(x.deadBulbSeed, BANDS);
   const dead = deadBands.filter(Boolean).length;
   const print = texture(face.tex);
-  const glow = uniform(1); // the screen's backlight: follows the flicker phase, as the piece light does
+  // The screen's backlight, held at 1: the flicker treatment already dims the glass's emission in the shader, at film
+  // time in the light's phase, so the picture dips with the light by one factor (driven here too, it dipped twice).
+  const glow = uniform(1);
   const glass = cut(x.fitted({ color: [0.02, 0.02, 0.025], roughness: 0.1, metalness: 0,
     emissionNode: print.rgb.mul(SCREEN_GLOW).mul(glow), elementMask: true }), it.ground);
   glass.userData.screenGlow = glow; // read by the tests
@@ -398,7 +400,6 @@ function makeDigital(k: Common): Part {
       const st = pylonState(s, it, 1);
       body.position.y = st.rise - h;
       panel.rotation.y = st.turn[0];
-      glow.value = flickerAt(it.t0 + s); // film time, as the light's power reads it
       c.setTransform(1, 0, 0, 1, 0, 0);
       c.fillStyle = css(SCREEN_NAVY);
       c.fillRect(0, 0, W, H);

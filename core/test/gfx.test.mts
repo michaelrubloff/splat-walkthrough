@@ -4071,7 +4071,8 @@ test("digital pixel rows go dead (12 % of 24 bands, seeded) and dim the light; f
     const lengths = [];
     for (const at of [6, 6.013, 6.041, 6.09]) lengths.push(await radiance(pylonItem("digital", { treat: ["flicker"] }), at));
     assert.ok(Math.max(...lengths) - Math.min(...lengths) > 0.02 * lengths[0], lengths.join());
-    // the screen's own picture flickers with the light: its backlight uniform follows the same phase, and steady without it
+    // the screen's own picture flickers with the light through the flicker treatment alone (the next test): its glow
+    // uniform stays at 1, flickering or not
     const glowAt = async (treat: PylonItem["treat"], at: number) => {
       const { gfx } = await buildPylons([pylonItem("digital", { treat })], t);
       gfx.update(at);
@@ -4081,31 +4082,42 @@ test("digital pixel rows go dead (12 % of 24 bands, seeded) and dim the light; f
       }
       throw new Error("no screen");
     };
-    const glows = [];
-    for (const at of [6, 6.013, 6.041, 6.09]) glows.push(await glowAt(["flicker"], at));
-    assert.ok(Math.max(...glows) - Math.min(...glows) > 0.02, glows.join());
-    assert.ok(glows.every(g => g >= 0.24 - 1e-9 && g <= 1 + 1e-9), glows.join());
+    for (const at of [6, 6.013, 6.041, 6.09]) assert.equal(await glowAt(["flicker"], at), 1, `${at} s`);
     for (const at of [6, 6.013, 6.041]) assert.equal(await glowAt([], at), 1);
   });
 });
 
-test("a flickering digital pylon's screen glow and its light flicker in one phase, at film time", { timeout: 60_000 }, async t => {
+test("a flickering digital pylon's picture and its light dip by one factor at film time, the flicker's lowest point too", { timeout: 60_000 }, async t => {
   const { flickerGain, flickerPhase } = await import("../src/gfxTreat.ts");
+  const phase = flickerPhase(9);
+  // The flicker's lowest point from 6 to 16 s, to a tenth of a millisecond: about 0.24.
+  let low = 6;
+  for (let time = 6; time < 16; time += 1e-4) if (flickerGain(time, phase) < flickerGain(low, phase)) low = time;
+  assert.ok(flickerGain(low, phase) < 0.25, `${flickerGain(low, phase)}`);
   await withSignDoc(async () => {
     const log = t.mock.method(console, "log", () => {});
     const at = async (treat: PylonItem["treat"], time: number) => {
       const { e, gfx } = await buildPylons([pylonItem("digital", { treat, seed: 9, t0: 1.7 })], t);
       gfx.update(time);
-      const glow = meshesOf(gfx).map(mesh => mesh.material as InstanceType<typeof THREE.Material>)
-        .find(material => material.userData.screenGlow)!.userData.screenGlow as { value: number };
-      return { glow: glow.value, light: e.pieceLights!.slots[0].radiance.value.length() };
+      const mesh = meshesOf(gfx).find(m => (m.material as InstanceType<typeof THREE.Material>).userData.screenGlow)!;
+      const glass = mesh.material as InstanceType<typeof THREE.Material>;
+      // the flicker treatment's factor in the glass's shader: sin(clock * 31 + phase) * sin(clock * 13 + phase)
+      const flickers = buildShaders("WGSL", mesh).fragmentShader.match(/ \* 31\.0 \) \+ /g)?.length ?? 0;
+      return { glow: (glass.userData.screenGlow as { value: number }).value, clock: fitSurfaces.get(glass)!.clock.value,
+        flickers, light: e.pieceLights!.slots[0].radiance.value.length() };
     };
-    const phase = flickerPhase(9);
-    for (const time of [6, 6.013, 6.041, 6.09, 7.3]) {
+    for (const time of [low, 6, 6.041, 7.3]) {
       const flicker = await at(["flicker"], time), steady = await at([], time);
-      const gain = flickerGain(time, phase);
-      assert.ok(Math.abs(flicker.glow - gain) < 1e-9, `${time} s: the screen at ${flicker.glow}, the flicker at ${gain}`);
-      assert.ok(Math.abs(flicker.light / steady.light - gain) < 1e-6, `${time} s: the light at ${flicker.light / steady.light}, the flicker at ${gain}`);
+      const light = flicker.light / steady.light;
+      assert.ok(Math.abs(light - flickerGain(time, phase)) < 1e-6, `${time} s: the light at ${light}`);
+      // The glass's emission is its picture times the glow uniform times the treatment's flicker, which the shader takes
+      // once, at the material's clock (film time) in the light's phase: the picture dips by glow x gain, the light by gain.
+      assert.equal(flicker.flickers, 1);
+      assert.equal(steady.flickers, 0);
+      assert.equal(flicker.clock, time);
+      const picture = flicker.glow * flickerGain(flicker.clock, phase);
+      assert.ok(Math.abs(picture - light) < 1e-6, `${time} s: the picture at ${picture}, the light at ${light}`);
+      assert.equal(steady.glow, 1);
     }
     log.mock.restore();
   });
