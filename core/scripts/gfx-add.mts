@@ -15,7 +15,7 @@ import {
 } from "../src/gfxAdd.ts";
 import { pythonAdvice, pythonFor, type PythonChoice } from "../src/gfxAddPython.ts";
 import { designOf } from "../src/gfxDesign.ts";
-import { buildTiles, coverage, formatReport, hasWords, nearCameraWarning, onGround, summarizeChecks, doneTileFrame, uncoveredAt, seeThroughNote, wallLine, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
+import { buildTiles, coverage, formatReport, hasWords, nearCameraWarning, onGround, summarizeChecks, doneTileFrame, uncoveredAt, seeThroughNote, wallLine, type CheckLine, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
 import type { GfxConfig, GfxItem, P3, PaintItem, RouteItem, WallFit } from "../src/gfxPlan.ts";
 import { entrySource, noHangAt, RECIPES, SHARED_FIELDS, type Recipe, type RecipeInput, type UV } from "../src/kinds/recipes.ts";
 import { readPlace } from "../src/place.ts";
@@ -23,6 +23,7 @@ import { treatmentsFor } from "../src/themes.ts";
 
 const itemsFile = "src/gfxItems.ts";
 const savedFile = "tools/out/gfx/pieces.json";
+type SavedPieces = Record<string, RecipeInput & Pick<CheckLine, "focusTiming">>;
 const projectionFile = "tools/out/gfx_projection.json";
 const coverFile = "tools/out/gfx_cover.json";
 const tilesFile = "tools/out/gfx/tiles.json"; // the contact sheet's tiles, for tools/gfxstills.py
@@ -372,7 +373,8 @@ async function renderStills(pieces: TilePiece[], extras: Extras): Promise<string
   return [sheet, ...light].join("; ");
 }
 
-async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, checks: boolean, stills: boolean, headings: Extras = {}) {
+async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, savedForChecks: SavedPieces | undefined, stills: boolean, headings: Extras = {}) {
+  const checks = savedForChecks !== undefined;
   if (!selected.length) throw new Error(`No saved pieces in ${savedFile} to render.`);
   let projection: Projection | undefined;
   let exportText = "";
@@ -448,6 +450,11 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, check
   const printed = new Map(selected.map(it => [it.name, extras[it.name].length]));
   if (lines.length) console.log(formatReport(lines, extras, headings));
   else for (const it of selected) console.log([it.name, ...extras[it.name].map(s => "  " + s)].join("\n"));
+  // Remember only the timing pairs actually printed, so an ordinary retime still gets its resize advice.
+  if (savedForChecks && lines.some(line => line.focusTiming || savedForChecks[line.name].focusTiming)) {
+    for (const { name, focusTiming } of lines) savedForChecks[name].focusTiming = focusTiming;
+    replaceFile(savedFile, JSON.stringify(savedForChecks, null, 2) + "\n");
+  }
   if (!stills) return;
   const sheet = await renderStills(tilePieces, extras);
   for (const it of selected) for (const added of extras[it.name].slice(printed.get(it.name))) console.log(`${it.name}  ${added}`);
@@ -716,7 +723,7 @@ async function run(request: AddRequest) {
     const cfg = await projectConfig();
     const items = recordedItems(saved, new Map(cfg.items.map(it => [it.name, it])));
     checkPython();
-    await finish(cfg, items, {}, false, true);
+    await finish(cfg, items, {}, undefined, true);
     return;
   }
   const source = read(itemsFile);
@@ -736,7 +743,7 @@ async function run(request: AddRequest) {
   const projectItems = new Map(GFX.items.map(it => [it.name, it]));
   const { treatments } = treatmentsFor(GFX.theme);
   let updated = source;
-  const saved: Record<string, RecipeInput> = existsSync(savedFile) ? json(savedFile) : {};
+  const saved: SavedPieces = existsSync(savedFile) ? json(savedFile) : {};
   let notes: Note[] | undefined;
   const projectNotes = () => notes ??= existsSync("review/notes.json") ? readNotes(json("review/notes.json")) : [];
   const completed = new Map<string, GfxItem>();
@@ -757,18 +764,18 @@ async function run(request: AddRequest) {
    * Sized from that, the piece grows and may be whole in fewer frames, so it is measured again until the distance
    * stops growing (three rounds at most). Without such a moment the note's camera sizes it.
    */
-  async function withReading(recipe: Recipe, input: RecipeInput): Promise<RecipeInput> {
+  async function withReading(recipe: Recipe, input: RecipeInput, fixed?: GfxItem): Promise<RecipeInput> {
     film ??= await projectFilm();
     const { camera, readingDistance, readingProbe, validate } = film;
-    const { u, v, hFov } = input.viewer!;
-    const viewer = { u, v, hFov, width: camera.frameSize[0] };
+    const lens = { hFov: input.viewer?.hFov ?? camera.hFov, width: camera.frameSize[0] };
+    const viewer = input.viewer && { u: input.viewer.u, v: input.viewer.v, ...lens };
     const say = reportFor(input.name, headings);
     let read: number | undefined, frame = 0, untested: string | undefined;
-    for (let round = 0; round < 3; round++) {
+    for (let round = 0; round < (fixed ? 1 : 3); round++) {
       let seen: ReturnType<typeof readingDistance>;
       let resolved: Parameters<typeof readingDistance>[0];
       try {
-        const item = recipe.build({ ...input, viewer: { ...viewer, ...(read !== undefined && { read }) } }).item as GfxItem;
+        const item = fixed ?? recipe.build({ ...input, viewer: viewer && { ...viewer, read } }).item as GfxItem;
         resolved = validate({ ...GFX, items: [item] }).items[0] as typeof resolved;
       } catch { break; } // the build reports its own error
       let clear: ((f: number) => boolean) | undefined;
@@ -785,11 +792,16 @@ async function run(request: AddRequest) {
     }
     if (untested !== undefined) say(`${input.name}  Warning - the scan's cover was not tested for its reading moment: ${untested}`, true);
     if (read === undefined) {
+      if (!viewer) {
+        say(`${input.name}  no clear reading moment or saved note camera for a size comparison.`);
+        return input;
+      }
       say(`${input.name}  never seen finished, whole and clear of the scan on the walk: using the note's camera for the reading distance.`);
       return { ...input, viewer };
     }
     say(`${input.name}  reading distance ${read.toFixed(1)} m, the farthest it is seen finished and whole${untested === undefined ? " with nothing in front" : ""} (${(frame / camera.fps).toFixed(2)} s).`);
-    return { ...input, viewer: { ...viewer, read: Math.ceil(read * 1000) / 1000 } }; // to the mm, never nearer
+    const at = viewer ?? walkPath([camera.pose(frame)], 0)[0];
+    return { ...input, viewer: { ...at, ...lens, read: Math.ceil(read * 1000) / 1000 } }; // to the mm, never nearer
   }
 
   async function build(kind: string, input: RecipeInput, surface?: string) {
@@ -802,13 +814,17 @@ async function run(request: AddRequest) {
     // A timing-only edit uses the geometry that the check projected. Re-sizing the letters for the new
     // reading distance would change both the proposed window and the coverage of the piece.
     const edits = request.set.filter(edit => edit.name === input.name);
-    const existing = input.rebuild && edits.length && edits.every(edit => edit.field === "t0" || edit.field === "until")
+    const existing = input.rebuild && edits.length && edits.every(edit => ["t0", "until", "wake"].includes(edit.field))
       ? completed.get(input.name) ?? projectItems.get(input.name) : undefined;
-    if (!existing && recipe.reads && input.viewer) input = await withReading(recipe, input);
+    const times = Object.fromEntries(edits.map(edit => [edit.field, edit.value]));
+    const retimed = existing ? { ...existing, ...times } as GfxItem : undefined;
+    const advice = saved[input.name]?.focusTiming;
+    const appliedFocusTiming = !!(retimed && advice && times.t0 === advice.t0 && times.until === advice.until && !("wake" in times));
+    const measured = recipe.reads && (retimed || input.viewer) ? await withReading(recipe, input, retimed) : input;
+    if (!retimed) input = measured;
     const built = recipe.build(input);
-    if (existing) {
-      const times = Object.fromEntries(edits.map(edit => [edit.field, edit.value]));
-      built.item = { ...existing, ...times, ...(built.imports.length ? { ground: built.item.ground } : {}) };
+    if (retimed) {
+      built.item = { ...retimed, ...(built.imports.length ? { ground: built.item.ground } : {}) };
     }
     const item = { ...built.item } as GfxItem;
     checkEngine(engine, kind, item.design, !!GFX.fit);
@@ -837,7 +853,9 @@ async function run(request: AddRequest) {
     completed.set(input.name, item);
     const ground = recipe.usesEnd ? "" : ` ground ${input.ground} m`;
     reportFor(input.name, headings)(`${input.name}  anchor (${input.anchor.u}, ${input.anchor.v})${ground}  design ${item.design}  t0 ${item.t0}`);
-    for (const warning of recipe.warn?.(built.item, input) ?? []) reportFor(input.name)(`${input.name}  ${warning}`, true);
+    // Older entries have no sized record. Compare the new fit to the dimensions of the actual piece.
+    const reportInput = retimed ? { ...measured, appliedFocusTiming, sized: input.sized ?? recipe.sized?.(built.item, input) } : input;
+    for (const warning of recipe.warn?.(built.item, reportInput) ?? []) reportFor(input.name)(`${input.name}  ${warning}`, true);
     // An edit can make a paint's words wider than the floor measured for them when the note was added (`--set` of cap
     // or lines rebuilds on that grid): say so, with the run that measures it again. The piece stays as built.
     if (item.kind === "paint" && input.line && built.imports.length) {
@@ -906,7 +924,8 @@ async function run(request: AddRequest) {
   for (const name of editedNames) {
     try {
       if (!Object.hasOwn(saved, name)) throw new Error(`No saved input in ${savedFile}`);
-      let input = saved[name];
+      const { focusTiming: _previousAdvice, ...prior } = saved[name];
+      let input = prior;
       const kind = completed.get(name)?.kind ?? projectItems.get(name)?.kind ?? name.split("-").pop()!;
       const recipe = recipeFor(kind);
       // A paint saved before gfx-add passed the room's handedness takes it now.
@@ -932,7 +951,7 @@ async function run(request: AddRequest) {
     save(source, updated, saved, surfaces);
     for (const [name, item] of completed) projectItems.set(name, item);
     const items = request.stillsOnly ? recordedItems(saved, projectItems) : [...completed.values()];
-    await finish({ ...GFX, items: [...projectItems.values()] }, items, extras, true, !request.noStills, headings);
+    await finish({ ...GFX, items: [...projectItems.values()] }, items, extras, saved, !request.noStills, headings);
   }
 }
 

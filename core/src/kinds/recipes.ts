@@ -37,6 +37,7 @@ export type RecipeInput = {
   underside?: number;
   // A rebuild keeps the fitted fields in sized. A board changing designs needs a new grid and scale.
   rebuild?: boolean;
+  appliedFocusTiming?: boolean; // report only: the edit applies the focus check's suggested times
   sized?: Record<string, unknown>;
   faceToward?: UV;
   design?: string;
@@ -203,14 +204,15 @@ function readingFitWarning(input: RecipeInput, item: Record<string, unknown>, fi
   const edits: string[] = [];
   let significant = false;
   for (const [field, value] of Object.entries(fit)) {
-    const kept = item[field];
+    const kept = item[field] ?? input.sized?.[field];
     if (input.set?.[field] !== undefined || typeof value !== "number" || typeof kept !== "number" || kept === value) continue;
     if (Math.abs(value - kept) > Math.max(0.005, kept * 0.02)) significant = true;
     // Once any change is visible, include the whole fit (a blade's width and reach, for example).
     edits.push(`--set ${input.name}.${field}=${value}`);
   }
-  return significant ? [`Warning - kept the saved size. The current reading would choose a different size. `
-    + `To apply it, use ${edits.join(" ")}`] : [];
+  if (!significant) return [];
+  if (input.appliedFocusTiming) return ["The current reading would choose a different size. Kept the geometry used to verify the suggested focus window."];
+  return [`Warning - kept the saved size. The current reading would choose a different size. To apply it, use ${edits.join(" ")}`];
 }
 
 /** Run the same recipe at the new reading to get its suggested dimensions, including any unwritten defaults. */

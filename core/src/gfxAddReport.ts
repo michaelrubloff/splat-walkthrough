@@ -38,6 +38,7 @@ export type CheckLine = {
   capsPx?: number;
   covered: string;
   focusNote?: string;
+  focusTiming?: { t0: number; until: number };
   groundAreaPx?: number;
   missingCaps?: true;
   missingFootprint?: true;
@@ -254,7 +255,7 @@ function clearCaps(item: ProjectionItem, sample: CoverItem, cover: CoverReport) 
 
 type WakeTime = (name: string, t0: number, until: number) => number | undefined;
 
-function timingAdvice(item: ProjectionItem, sample: CoverItem, fps: number, step: number, wakeTime?: WakeTime): string | undefined {
+function timingAdvice(item: ProjectionItem, sample: CoverItem, fps: number, step: number, wakeTime?: WakeTime) {
   if (item.settle === undefined) return;
   const runs = sample.ground ? item.sharpRuns : sample.sharpClearRuns;
   for (const [first, end] of runs ?? []) {
@@ -274,13 +275,14 @@ function timingAdvice(item: ProjectionItem, sample: CoverItem, fps: number, step
       }
       if ((!item.hasWake && done !== first) || end - shown < readingFrames(fps)) continue;
       const view = sample.ground ? "Sharp and in frame (ground cover untested)" : "Sharp and clear";
-      return `${view} ${timeRange(shown / fps, end / fps)} with --set ${item.name}.t0=${t0} --set ${item.name}.until=${until}`;
+      return { focusTiming: { t0, until },
+        note: `${view} ${timeRange(shown / fps, end / fps)} with --set ${item.name}.t0=${t0} --set ${item.name}.until=${until}` };
     }
   }
 }
 
 function checkFocus(item: ProjectionItem, clear: number[], sample: CoverItem, cover: CoverReport, focus?: number[], lens?: FocusLens,
-  wakeTime?: WakeTime): { warning?: string; note?: string } {
+  wakeTime?: WakeTime): { warning?: string; note?: string; focusTiming?: CheckLine["focusTiming"] } {
   const { fps, step } = cover;
   const { caps, blurPx } = item;
   if (!caps || blurPx?.length !== caps.length || focus?.length !== caps.length) return {};
@@ -289,8 +291,8 @@ function checkFocus(item: ProjectionItem, clear: number[], sample: CoverItem, co
   const [run] = frameRuns(sharp, readingFrames(fps));
   if (run && sharp[clear[0]]) return {};
   const timing = timingAdvice(item, sample, fps, step, wakeTime);
-  if (run) return { note: `First clear frame is soft. ${timing ?? `Lettering is sharp ${timeRange(run[0] / fps, run[1] / fps)}.`}` };
-  if (!clear.length) return { note: timing };
+  if (run) return { ...timing, note: `First clear frame is soft. ${timing?.note ?? `Lettering is sharp ${timeRange(run[0] / fps, run[1] / fps)}.`}` };
+  if (!clear.length) return timing ?? {};
   const ratio = (f: number) => caps[f] > 0 ? blurPx[f] / caps[f] : Infinity;
   const best = clear.reduce((a, b) => ratio(b) < ratio(a) ? b : a);
   const scale = Array.isArray(item.capScale) ? item.capScale[best] : item.capScale;
@@ -298,7 +300,7 @@ function checkFocus(item: ProjectionItem, clear: number[], sample: CoverItem, co
     ? depthAdvice(focus[best], lens.gainPx[best], lens.band, lens.blurCapPx, scale, item.paintHalfDepth?.[best]) : "";
   const warning = `WARNING - lettering lacks 0.5 s of continuous sharp, clear reading time. Best at ${(best / fps).toFixed(2)} s, `
     + `blur radius ${blurPx[best].toFixed(1)} px against ${caps[best].toFixed(1)} px capitals. ${depth}`;
-  return { warning: warning.trimEnd(), note: timing ?? "No verified timing edit gives 0.5 s of sharp, clear lettering at 18 px or larger." };
+  return { warning: warning.trimEnd(), ...(timing ?? { note: "No verified timing edit gives 0.5 s of sharp, clear lettering at 18 px or larger." }) };
 }
 
 export function summarizeChecks(projection: unknown, exportText: string, cover: CoverReport, pieces: Piece[], wakeTime?: WakeTime): CheckLine[] {
@@ -331,6 +333,7 @@ export function summarizeChecks(projection: unknown, exportText: string, cover: 
       const result = checkFocus(item, measured.clearFrames, sample, cover, data.focus, data.lens, wakeTime);
       if (result.warning) line.warnings.push(result.warning);
       if (result.note) line.focusNote = result.note;
+      if (result.focusTiming) line.focusTiming = result.focusTiming;
     }
     if (covered.startsWith("covered while read")) line.warnings.push(`FAIL - ${covered}`);
     // A piece that is never wholly in frame (from its front) once finished cannot be read in the film.
