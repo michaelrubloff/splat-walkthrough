@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -356,4 +356,75 @@ test("a damaged journal warns once, preserves valid steps and accepts new record
   assert.deepEqual(history.list(), [third, second, first]);
   history.undo();
   assert.equal(readFileSync(join(dir, blocking), "utf8"), "two");
+}));
+
+test("grouping leaves out files created and deleted inside the request (null → null) and leaves no empty outside step; undo still works", timeout, () => project(dir => {
+  const history = openHistory(dir);
+  const marker = history.lastStepId();
+  // Edit writes a temp file and renames it over the file; sed -i writes its own temp file (no extension) and renames it too
+  const editTemp = "src/blocking.ts.tmp.13168.b1cf449f6eb9";
+  writeFileSync(join(dir, editTemp), "edited");
+  history.record(["src"], "outside", outside);
+  renameSync(join(dir, editTemp), join(dir, blocking));
+  history.record(["src"], "outside", outside);
+  writeFileSync(join(dir, "src/sedyiCAAT"), "edited, sed");
+  history.record(["src"], "outside", outside);
+  renameSync(join(dir, "src/sedyiCAAT"), join(dir, blocking));
+  history.record(["src"], "outside", outside);
+  // gfx-add's lock file comes and goes
+  writeFileSync(join(dir, "src/gfxItems.ts.gfx-add.lock"), "1234");
+  history.record(["src"], "outside", outside);
+  unlinkSync(join(dir, "src/gfxItems.ts.gfx-add.lock"));
+  history.record(["src"], "outside", outside);
+  assert.ok(history.list().length >= 6);
+  const { step, separate } = history.groupAsAgent(marker, "d1", "agent: request d1, done");
+  assert.deepEqual(separate, []);
+  assert.deepEqual(step.files.map(f => [f.rel, f.before, f.after]), [[blocking, hash(original), hash("edited, sed")]]);
+  assert.deepEqual(history.list(), [step], "every outside step folded; none is left, empty or not");
+  history.onUndoAgent(() => {});
+  assert.deepEqual(history.undo(), step);
+  assert.equal(readFileSync(join(dir, blocking), "utf8"), original);
+}));
+
+test("with a user edit in the request, the agent's earlier write stays separate and a temp file is still left out", timeout, () => project(dir => {
+  let history = openHistory(dir);
+  const marker = history.lastStepId();
+  writeFileSync(join(dir, blocking), "agent");
+  const agentWrite = history.record([blocking], "outside", outside)!;
+  writeFileSync(join(dir, "src/sed7h6PRc"), "agent");
+  history.record(["src"], "outside", outside);
+  writeFileSync(join(dir, blocking), "user");
+  const user = history.record([blocking], "window", "you: edit")!;
+  unlinkSync(join(dir, "src/sed7h6PRc"));
+  history.record(["src"], "outside", outside);
+  const { step, separate } = history.groupAsAgent(marker, "d1", "agent: request d1, done");
+  assert.deepEqual(separate, [{ rel: blocking, steps: [agentWrite.id] }]);
+  assert.deepEqual(step.files, [], "the temp file is not in the agent step");
+  history = openHistory(dir);
+  const steps = history.list();
+  assert.deepEqual(steps.map(s => [s.id, s.who]), [[step.id, "agent"], [user.id, "window"], [agentWrite.id, "outside"]]);
+  assert.ok(steps.every(s => s.who !== "outside" || s.files.length > 0), "no empty outside step");
+  history.onUndoAgent(() => {});
+  history.undo();
+  assert.equal(readFileSync(join(dir, blocking), "utf8"), "user");
+  history.undo();
+  assert.equal(readFileSync(join(dir, blocking), "utf8"), "agent");
+  history.undo();
+  assert.equal(readFileSync(join(dir, blocking), "utf8"), original);
+  assert.equal(existsSync(join(dir, "src/sed7h6PRc")), false);
+}));
+
+test("grouping folds the own edits of every caller it is given (an adopted request's earlier taker) and no one else's", timeout, () => project(dir => {
+  const history = openHistory(dir);
+  const marker = history.lastStepId();
+  writeFileSync(join(dir, blocking), "a");
+  history.record([blocking], "agent", "agent: a", null, "agent-a");
+  writeFileSync(join(dir, "src/other"), "x");
+  const x = history.record(["src/other"], "agent", "agent: x", null, "agent-x")!;
+  writeFileSync(join(dir, "src/third"), "b");
+  history.record(["src/third"], "agent", "agent: b", null, "agent-b");
+  const { step, separate } = history.groupAsAgent(marker, "d1", "agent: request d1, done", ["agent-b", "agent-a"]);
+  assert.deepEqual(separate, []);
+  assert.deepEqual(step.files.map(f => f.rel).sort(), [blocking, "src/third"]);
+  assert.deepEqual(history.list().map(s => s.id), [step.id, x.id], "the unrelated caller's edit stays its own step");
 }));
