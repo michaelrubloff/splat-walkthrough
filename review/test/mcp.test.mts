@@ -377,6 +377,28 @@ test("close_request does not wait on a refusal other than another session's hold
   assert.ok(Date.now() - began < 2_000, "no wait");
 });
 
+test("close_request's wait for another session's hold is timed on a monotonic clock: the system clock set back during the wait does not stretch it", T, async (t) => {
+  const now = 1_000_000;
+  const w = await startWindow(t, { agentLink: { now: () => now } });
+  await post(w.url, "/api/v1/drafts", aDraft());
+  await post(w.url, "/api/v1/requests/submit", {});
+  const other = (await post(w.url, "/api/v1/agent/checkin", { push: false })).body.caller as string;
+  assert.equal((await post(w.url, "/api/v1/requests/take", { caller: other })).body.request.id, "d1", "a live session holds d1");
+  const agent = await connect(t, w.dir, { closeRetry: { everyMs: 50, forMs: 500 } });
+  const realNow = Date.now;
+  t.after(() => { Date.now = realNow; });
+  const refusals = () => answers.filter((a) => a.path === "/api/v1/requests/d1/close" && a.status === 409).length;
+  const closing = agent.call("close_request", { id: "d1", reply: "Done." });
+  await waitFor("the wait to begin", () => refusals() >= 1);
+  Date.now = () => realNow() - 3_600_000; // the system clock is set back an hour
+  const outcome = await Promise.race([closing.then(() => "returned"), new Promise<string>((r) => setTimeout(() => r("still waiting"), 5_000))]);
+  Date.now = realNow;
+  assert.equal(outcome, "returned", "the 500 ms wait ends near 500 ms");
+  const refused = await closing;
+  assert.equal(refused.isError, true);
+  assert.match(textOf(refused), /^request d1 is taken by another caller/);
+});
+
 test("after a window restart a taker that has not checked in again is named as unheard-of; once the window has been up 45 s its request is adopted", T, async (t) => {
   let now = 1_000_000;
   const dir = await directorFixture();

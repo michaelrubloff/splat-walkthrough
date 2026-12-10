@@ -287,7 +287,8 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
   }, async ({ id, reply }) => guard(async () => {
     const caller = await callerOrFail();
     const { everyMs, forMs } = o.closeRetry ?? CLOSE_RETRY;
-    const until = Date.now() + forMs;
+    // A monotonic clock: a system clock set back during the wait must not stretch it.
+    const until = performance.now() + forMs;
     let got: { adopted?: boolean };
     for (;;) {
       try {
@@ -296,7 +297,7 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
       } catch (err) {
         // Only another session's hold is waited out: if that session goes quiet meanwhile, the close adopts the request.
         if (!(err instanceof WindowError && err.status === 409 && / is taken by another caller/.test(err.message))) throw err;
-        if (Date.now() >= until) {
+        if (performance.now() >= until) {
           return fail(`${err.message.replace(/[.\s]+$/, "")}. If you took it yourself before a restart or resume, close it again in a minute; otherwise another agent is working on it: do not give it back; ask the user.`);
         }
         await sleep(everyMs);
