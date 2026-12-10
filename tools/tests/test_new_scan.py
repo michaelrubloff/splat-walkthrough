@@ -118,6 +118,15 @@ class NewScanFromTests(unittest.TestCase):
             result = subprocess.run(["node", tsc, "--noEmit"], cwd=ply.parent / "Typecheck",
                                     text=True, capture_output=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            # A film made before RANDOM_DRAWS gets this motion.ts from tools/engine_sync.py with its own blocking.ts.
+            blocking = ply.parent / "Typecheck" / "src" / "blocking.ts"
+            text = blocking.read_text(encoding="utf-8")
+            older = "".join(line for line in text.splitlines(keepends=True) if "RANDOM_DRAWS" not in line)
+            self.assertNotEqual(older, text)
+            blocking.write_text(older, encoding="utf-8")
+            result = subprocess.run(["node", tsc, "--noEmit"], cwd=ply.parent / "Typecheck",
+                                    text=True, capture_output=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_generated_playcanvas_project_typechecks(self):
         adapter = ROOT / "adapters" / "playcanvas"
