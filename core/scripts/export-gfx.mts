@@ -14,6 +14,7 @@ import { designOf } from "../src/gfxDesign.ts";
 import { treatmentsFor } from "../src/themes.ts";
 import { boardFront, boardGrid, boardSettle, boardSpan } from "../src/kinds/boardPlan.ts";
 import { neonChaseCycle, neonFront, neonSpan, type NeonDesign } from "../src/kinds/neonPlan.ts";
+import { bladeDefaults, bladeLettering, type BladeDesign } from "../src/kinds/bladePlan.ts";
 import { faceOf, lightSpots, paintGroundAt, paintLayout, settled, world, type V3 } from "../src/gfxPlan.ts";
 import { budgetLights, lightsLine } from "../src/lightBudget.ts";
 import { arrowFaceAt } from "../src/kinds/arrowMotion.ts";
@@ -122,6 +123,11 @@ for (const it of resolved.items) {
     console.log(`  ${design}, ${cols} x ${rows}, ${span.w.toFixed(2)} x ${span.h.toFixed(2)} m, `
       + (it.mount === "wall" ? `on the wall, front ${boardFront(design).face.toFixed(3)} m off it` : `hung ${(it.hangTo - it.at.y).toFixed(2)} m from rods`)
       + `, flips for ${boardSettle(it).toFixed(1)} s from t0`);
+  }
+  if (it.kind === "blade") {
+    const { out, w, h } = bladeDefaults(it), design = designOf(it).id as BladeDesign;
+    console.log(`  ${design}, "${it.text}"${it.sub ? ` / "${it.sub}"` : ""}, sign ${w} x ${h} m out to ${out} m from the wall (face square to the wall: it reads along the wall, from both sides, and is edge-on to a camera facing the wall), `
+      + `capitals ${bladeLettering(it, design).cap.toFixed(3)} m`);
   }
   if (face.capM > 0 && px.length) {
     const lo = Math.min(...px);

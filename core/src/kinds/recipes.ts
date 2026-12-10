@@ -1,5 +1,6 @@
-import type { BoardItem, NeonItem, P3, PaintItem, UV, WallFit } from "../gfxPlan.ts";
+import type { BladeItem, BoardItem, NeonItem, P3, PaintItem, UV, WallFit } from "../gfxPlan.ts";
 import { BOARD_HANG_DROP, BOARD_STANDOFF, boardCheck, boardSpan } from "./boardPlan.ts";
+import { BLADE_DESIGN_IDS, BLADE_H, BLADE_OUT, BLADE_PLATE_W, BLADE_STANDOFF, BLADE_W, bladeDefaults, bladeLettering, bladeSize, type BladeDesign } from "./bladePlan.ts";
 import { labelSize } from "./labelSize.ts";
 import { NEON_DESIGN_IDS, NEON_SHAPES, NEON_STANDOFF, neonSpan } from "./neonPlan.ts";
 import { signCapHeight, signSize } from "./signSize.ts";
@@ -332,6 +333,58 @@ const recipes = {
       return buildItem("neon", input, {
         at: { u: micrometers(wall.at.u + NEON_STANDOFF * normal.u), v: micrometers(wall.at.v + NEON_STANDOFF * normal.v), y: wall.at.y }, normal,
         ...(words ? { text: words } : { shape }),
+      });
+    },
+  },
+  blade: {
+    kind: "blade",
+    fields: {
+      at: "Places the bracket plate's back center on the wall at room coordinates u and v, and the middle of the sign at world height y. A note puts it 0.01 m off the wall's visible front, at the pinned height.",
+      normal: "Sets the horizontal direction out of the wall as a room vector. A note takes it from the measured wall.",
+      text: "Sets the first line of words, on both faces of the sign.",
+      sub: "Sets a second, smaller line.",
+      out: `Sets how far the sign's far edge stands from the wall in meters. Defaults to ${BLADE_OUT}. A note makes it wider when the words need a wider sign.`,
+      w: `Sets the sign's width, out from the wall, in meters. Defaults to ${BLADE_W}. A note makes it wider so the words read from where it was pinned.`,
+      h: `Sets the sign's height, with what it hangs by, in meters. Defaults to ${BLADE_H}. A note makes it taller so the words read from where it was pinned.`,
+      swing: "Sets how far a wrought-iron frame sways about its bar in degrees. Defaults to 3.",
+    },
+    measures: ["wall"],
+    needsText: true,
+    usesLine: false,
+    selfLit: design => design === "lightbox" || design === "edgeLit",
+    // The sign stands square to the wall, so it needs only its bracket plate of the wall's width.
+    wallSpan(item) {
+      return { w: BLADE_PLATE_W, top: (item.at as P3).y + bladeDefaults(item as Pick<BladeItem, "h">).h / 2 };
+    },
+    warn(item) {
+      const it = item as unknown as BladeItem, { w, h, out } = bladeDefaults(it), warnings: string[] = [];
+      if (w > BLADE_W || h > BLADE_H) {
+        warnings.push(`the blade is ${w} x ${h} m, out to ${out} m (defaults ${BLADE_W} x ${BLADE_H}, out to ${BLADE_OUT} m)`);
+      }
+      const letters = bladeLettering(it, (BLADE_DESIGN_IDS as readonly string[]).includes(it.design ?? "") ? it.design as BladeDesign : "enamelShop");
+      if (letters.limited && letters.cap < signCapHeight(0, 70) - 1e-6) { // narrower than the width of the widest blade can carry
+        warnings.push(`the words are too long for a blade: the lettering is ${(letters.cap * 100).toFixed(0)} cm high on a sign ${w} m wide; shorten them or set a wider sign with --set ${it.name}.w=<m>`);
+      }
+      return warnings;
+    },
+    build(input) {
+      const { wall } = input;
+      if (!wall) throw new Error(`${input.name} needs the wall at its point: pin a note on the wall itself`);
+      const lines = (input.text ?? []).map(line => line.trim()).filter(Boolean);
+      if (!lines.length) throw new Error(`${input.name} needs text`);
+      if (lines.length > 2) throw new Error(`${input.name} takes one or two lines of text, not ${lines.length}`);
+      const [text, sub] = lines;
+      const design = input.set?.design ?? input.design;
+      const id = (BLADE_DESIGN_IDS as readonly unknown[]).includes(design) ? design as BladeDesign : "enamelShop";
+      // Capitals tall enough to read from where the note was pinned (24 px at 1080p), as a sign's are.
+      const { viewer } = input;
+      const distance = viewer ? Math.hypot(wall.at.u - viewer.u, wall.at.v - viewer.v) : 0;
+      const size = bladeSize(text, sub, signCapHeight(distance, viewer?.hFov ?? 70), id);
+      const { normal } = wall;
+      return buildItem("blade", input, {
+        at: { u: micrometers(wall.at.u + BLADE_STANDOFF * normal.u), v: micrometers(wall.at.v + BLADE_STANDOFF * normal.v), y: wall.at.y }, normal,
+        text, ...(sub !== undefined && { sub }),
+        ...(size.out > BLADE_OUT && { out: size.out }), ...(size.w > BLADE_W && { w: size.w }), ...(size.h > BLADE_H && { h: size.h }),
       });
     },
   },

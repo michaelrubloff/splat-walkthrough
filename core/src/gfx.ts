@@ -15,6 +15,8 @@ import * as THREE from "three/webgpu";
 import type { Engine } from "./phone.ts";
 import { roomToWorld } from "./room.ts";
 import {
+  bladeCenter,
+  bladeFrame,
   dimensionPlate,
   dimensionState,
   boardFrame,
@@ -54,6 +56,7 @@ import { makeSign } from "./kinds/sign.ts";
 import { accentBar, canvasTex, css, faceGroup, faceOfPlate, fit, font, groundShadow, plateBox, TPX } from "./gfxFace.ts";
 import { makeLabel } from "./kinds/label.ts";
 import { makeBoard } from "./kinds/board.ts";
+import { makeBlade } from "./kinds/blade.ts";
 import { makeNeon } from "./kinds/neon.ts";
 import { makePaint } from "./kinds/paint.ts";
 import { createPaintSeat } from "./kinds/paintSeat.ts";
@@ -391,12 +394,14 @@ const build = (x: Ctx, it: GfxItem, walk?: typeof import("./motion.ts")): Built 
   it.kind === "paint" ? makePaint(x, it) :
   it.kind === "neon" ? makeNeon(x, it) :
   it.kind === "board" ? makeBoard(x, it) :
+  it.kind === "blade" ? makeBlade(x, it) :
   it.kind === "ticker" ? makeTicker(x, it) : it.kind === "sign" ? makeSign(x, it) : it.kind === "label" ? makeLabel(x, it) : it.kind === "dimension" ? makeDimension(x, it) : it.kind === "title" ? makeTitle(x, it) : makeRoute(x, it);
 
 function settledCenter(it: GfxItem): V3 {
   if (it.kind === "paint") return world(it.at.u, it.at.v, paintGroundAt(it.ground, it.at.u, it.at.v).y);
   if (it.kind === "ticker") return tickerFrame(it).center;
   if (it.kind === "neon" || it.kind === "board") return faceOf(it).center;
+  if (it.kind === "blade") return bladeCenter(it);
   if (it.kind === "route") {
     const r = routeDefaults(it);
     const s = (r.s0 + r.len) / 2;
@@ -419,6 +424,7 @@ function mainFacing(it: GfxItem, center: V3): V3 | undefined {
   if (it.kind === "arrow") return undefined;
   if (it.kind === "neon") return neonFrame(it).n; // its normal, out of the wall
   if (it.kind === "board") return boardFrame(it).n; // out of the wall, or toward where it is read
+  if (it.kind === "blade") return bladeFrame(it).right; // its face is square to the wall: it faces along it
   const [x, , z] = world(it.faceToward.u, it.faceToward.v, 0);
   const d: V3 = [x - center[0], 0, z - center[2]];
   return Math.hypot(...d) > 1e-6 ? d : undefined;

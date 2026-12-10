@@ -125,3 +125,18 @@ registerDesigns("board", [
     tags: { era: ["modern", "contemporary"], materials: ["concrete", "glass", "aluminum", "steel", "marble"],
       setting: ["lobby", "gallery", "plaza", "atrium", "museum", "concourse", "street"], themes: ["pristine", "frost", "drained", "deadBulbs"] } },
 ]);
+
+registerDesigns("blade", [
+  { kind: "blade", id: "enamelShop", name: "Enamel shop sign on a scrolled bracket",
+    tags: { era: ["historic", "1930s", "1950s", "vintage", "victorian"], materials: ["brick", "stone", "plaster", "tile", "iron"],
+      setting: ["street", "market", "arcade", "alley", "station", "subway"], themes: ["grime", "rust", "neglected", "snowCap", "frost"] } },
+  { kind: "blade", id: "lightbox", name: "Double-sided lightbox on a flat bracket",
+    tags: { era: ["1950s", "1970s", "modern", "contemporary"], materials: ["brick", "concrete", "steel", "glass", "tile"],
+      setting: ["street", "market", "arcade", "concourse", "station", "subway"], themes: ["flicker", "deadBulbs", "grime", "pristine", "drained"] } },
+  { kind: "blade", id: "wroughtIron", name: "Wrought-iron frame on a swinging bar",
+    tags: { era: ["historic", "victorian", "1930s", "vintage"], materials: ["brick", "stone", "plaster", "iron", "timber"],
+      setting: ["street", "market", "alley", "courtyard", "plaza", "arcade"], themes: ["rust", "neglected", "snowCap", "frost", "grime"] } },
+  { kind: "blade", id: "edgeLit", name: "Edge-lit acrylic panel on standoff rods",
+    tags: { era: ["modern", "contemporary"], materials: ["glass", "aluminum", "steel", "concrete", "marble"],
+      setting: ["lobby", "concourse", "plaza", "street", "gallery", "station"], themes: ["pristine", "frost", "drained", "flicker", "deadBulbs"] } },
+]);

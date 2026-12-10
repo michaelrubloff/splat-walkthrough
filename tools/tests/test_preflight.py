@@ -71,6 +71,7 @@ class PreflightEngineTests(unittest.TestCase):
                                   ("neon", ', text: "Open"', False), ("neon", ', design: "bareTube", shape: "heart"', False),
                                   ("board", ', message: ["Gate 7"]', False), ("board", ', design: "splitFlap"', False),
                                   ("board", ', design: "discWall"', False),
+                                  ("blade", ', text: "Chemist"', False), ("blade", ', design: "wroughtIron", text: "Bar"', False),
                                   ("label", ', design: "alternate"', False), ("label", ', design: "callout"', False),
                                   ("label", ', design: "placard"', False), ("ticker", ', design: "fullColor"', False),
                                   ("ticker", ', design: "newsCrawl"', False), ("future", "", False)]:

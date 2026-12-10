@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type { Engine } from "../src/phone.ts";
-import type { ArrowItem, BoardItem, GfxConfig, GfxItem, NeonItem, LabelItem, PaintItem, RouteItem, SignItem, TickerItem } from "../src/gfxPlan.ts";
+import type { ArrowItem, BladeItem, BoardItem, GfxConfig, GfxItem, NeonItem, LabelItem, PaintItem, RouteItem, SignItem, TickerItem } from "../src/gfxPlan.ts";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 const coreSrcUrl = new URL("../src/", import.meta.url).href;
@@ -2018,7 +2018,7 @@ test("a lightbox face glows: bright against the classic plate, with a haze on th
 });
 
 // ---------------------------------------------------------------------------------------------------- neon designs
-const { neonLightAt, neonFrame, faceOf, settled: settledOf } = await import("../src/gfxPlan.ts");
+const { neonLightAt, neonFrame, bladeFrame, faceOf, settled: settledOf } = await import("../src/gfxPlan.ts");
 const { neonLayout, neonLevels, neonFront, strikeAt: neonStrike, NEON_STRIKE, NEON_SETTLE } = await import("../src/kinds/neonPlan.ts");
 const { makeNeon } = await import("../src/kinds/neon.ts");
 const { GFX_SEE_THROUGH_LAYER } = await import("../src/fitLayer.ts");
@@ -2314,6 +2314,405 @@ test("neon tubes are closed surfaces facing outward: every triangle's winding ag
       assert.ok(wrong <= triangles * 0.05, `${design}: ${wrong} of ${triangles} triangles face inward`);
     }
   });
+});
+
+// ---------------------------------------------------------------------------------------------------- blade designs
+const { bladeCenter, bladeLightAt } = await import("../src/gfxPlan.ts");
+const { signCapHeight } = await import("../src/kinds/signSize.ts");
+const { bladeAngle, bladeDefaults, bladeLettering, bladeLit, bladePanel, bladeSize, bladeSway, BLADE_SETTLE } = await import("../src/kinds/bladePlan.ts");
+const { makeBlade } = await import("../src/kinds/blade.ts");
+const bladeDesigns = ["enamelShop", "lightbox", "wroughtIron", "edgeLit"] as const;
+const baseBlade: BladeItem = { kind: "blade", name: "shop", t0: 1, seed: 5, at: { u: 1, v: 2, y: 2.4 }, normal: { u: 0, v: 1 },
+  text: "Chemist", sub: "Since 1904" };
+const bladeItem = (design: string, more: Partial<BladeItem> = {}): BladeItem => ({ ...baseBlade, design, ...more });
+const buildBlades = async (items: BladeItem[], t: { after: (fn: () => void) => void }, more: Record<string, unknown> = {}) => {
+  const e = sceneEngine();
+  const gfx = await buildGfx(e, signCfg(items, more));
+  t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+  return { e, gfx };
+};
+const bladeState = (e: Engine, gfx: { objects: InstanceType<typeof THREE.Object3D>[] }) =>
+  [snapshotOf(gfx), gfx.objects.map(root => root.userData.lit?.value ?? null),
+    e.pieceLights?.slots.map(s => [s.radiance.value.toArray(), s.sphere.value.toArray()]) ?? []];
+const part = (gfx: { objects: InstanceType<typeof THREE.Object3D>[] }, name: string) => gfx.objects[0].getObjectByName(name)!;
+/** A canvas whose text measures in proportion to its font size, so the lettering fits as it would in a browser. */
+const scaledDoc = () => {
+  const doc = signCanvasDoc(), make = doc.createElement;
+  doc.createElement = () => {
+    const c = make(), real = c.getContext;
+    c.getContext = () => {
+      const g = real() as unknown as Record<string, unknown> & { font: string };
+      g.measureText = (text: string) => {
+        const px = Number(/(\d+)px/.exec(g.font)?.[1] ?? 10);
+        return { width: text.length * 0.62 * px, actualBoundingBoxAscent: 0.72 * px };
+      };
+      return g as unknown as ReturnType<typeof real>;
+    };
+    return c;
+  };
+  return doc;
+};
+
+test("every blade design draws with the scan's light, the first is the enamel shop sign, and lit ones are named", { timeout: 10_000 }, () => {
+  const cfg = { items: [] } as unknown as GfxConfig;
+  assert.deepEqual(designsOf("blade").map(d => d.id), [...bladeDesigns]);
+  assert.equal(designOf(baseBlade).id, "enamelShop");
+  assert.equal(itemNeedsFit(cfg, baseBlade), true);
+  for (const design of bladeDesigns) assert.equal(itemNeedsFit(cfg, bladeItem(design)), true, design);
+  for (const d of designsOf("blade")) assert.ok(d.tags.themes?.length && d.tags.setting?.length && d.tags.era?.length, d.id);
+});
+
+test("the lightbox and the edge-lit panel make one piece light each, planned where the builder puts it (within 1 mm)", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const [design, lights] of [["enamelShop", 0], ["lightbox", 1], ["wroughtIron", 0], ["edgeLit", 1]] as const) {
+      for (const item of [bladeItem(design), bladeItem(design, { at: { u: -2, v: 1.5, y: 3.1 }, normal: { u: 0.6, v: -0.8 }, out: 1.3, w: 1 })]) {
+        const { e, gfx } = await buildBlades([item], t);
+        assert.equal(e.pieceLights?.slots.length ?? 0, lights, design);
+        const spots = lightSpots(item, design);
+        assert.equal(spots.length, lights, design);
+        if (!lights) continue;
+        gfx.update(item.t0 + 3);
+        const slot = e.pieceLights!.slots[0].sphere.value;
+        assert.equal(spots[0].name, item.name);
+        assert.ok(Math.hypot(slot.x - spots[0].at[0], slot.y - spots[0].at[1], slot.z - spots[0].at[2]) < 0.001, `${slot.toArray()} vs ${spots[0].at}`);
+        assert.deepEqual(bladeLightAt(item), spots[0].at);
+        // the middle of the sign: out - w / 2 from the wall along its normal, at the pinned height
+        const { o, n } = bladeFrame(item), { out, w } = bladeDefaults(item);
+        assert.ok(Math.hypot(spots[0].at[0] - o[0] - (out - w / 2) * n[0], spots[0].at[1] - o[1], spots[0].at[2] - o[2] - (out - w / 2) * n[2]) < 1e-9);
+        assert.deepEqual(bladeCenter(item), spots[0].at);
+      }
+    }
+  });
+});
+
+test("the bracket swings out from flat against the wall: 0 degrees at t0, 90 +- 0.5 after t0 + 1.5, never above 100", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const design of bladeDesigns) {
+      const { gfx } = await buildBlades([bladeItem(design)], t);
+      const swing = part(gfx, "blade-swing");
+      const angle = () => 90 - swing.rotation.y * 180 / Math.PI; // out from the wall, in degrees
+      gfx.update(baseBlade.t0);
+      assert.ok(Math.abs(angle()) < 1e-9, `${design}: ${angle()} at t0`);
+      let peak = 0;
+      for (let s = 0; s <= 6; s += 0.01) {
+        gfx.update(baseBlade.t0 + s);
+        peak = Math.max(peak, angle());
+        assert.ok(Math.abs(angle() - bladeAngle(s)) < 1e-9, `${design} at ${s}`);
+        assert.ok(angle() <= 100 && angle() >= 0, `${design} at ${s}: ${angle()}`);
+        if (s >= BLADE_SETTLE) assert.ok(Math.abs(angle() - 90) <= 0.5, `${design} at ${s}: ${angle()}`);
+      }
+      assert.ok(peak > 90.5, `${design} swings a little past`);
+    }
+  });
+});
+
+test("the face stands square to the wall: its normal is perpendicular to the wall's, and it reads from both sides", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const normal of [{ u: 0, v: 1 }, { u: 0.6, v: -0.8 }, { u: -1, v: 0 }]) for (const design of bladeDesigns) {
+      const item = bladeItem(design, { normal });
+      const { gfx } = await buildBlades([item], t);
+      gfx.update(item.t0 + 3);
+      gfx.objects[0].updateMatrixWorld(true);
+      const { n, right } = bladeFrame(item);
+      const faces: number[] = []; // each face plane's normal along the wall
+      for (const mesh of meshesOf(gfx)) {
+        if (!(mesh.geometry instanceof THREE.PlaneGeometry) || mesh.userData.haze) continue;
+        const toward = new THREE.Vector3(0, 0, 1).transformDirection(mesh.matrixWorld);
+        assert.ok(Math.abs(toward.x * n[0] + toward.z * n[2]) < 1e-3, `${design}: a face is not square to the wall`); // the swing has settled to within 0.001 degrees
+        assert.ok(Math.abs(toward.y) < 0.06, "upright, but for a frame swaying about its bar (3 degrees)");
+        faces.push(Math.sign(Math.round((toward.x * right[0] + toward.z * right[2]) * 1e3) / 1e3));
+      }
+      assert.ok(faces.includes(1) && faces.includes(-1) && faces.every(f => f !== 0), `${design}: ${faces}`);
+      // the plan's face agrees: it runs along the wall's normal, its normal along the wall
+      const face = faceOf(item), run = [face.corners[1][0] - face.corners[0][0], face.corners[1][2] - face.corners[0][2]];
+      assert.ok(Math.abs(run[0] * right[0] + run[1] * right[2]) < 1e-9, "the face's width runs out from the wall");
+      assert.ok(Math.abs(Math.hypot(...run) - bladeDefaults(item).w) < 1e-9);
+      assert.ok(Math.abs(face.corners[0][1] - face.corners[2][1] - bladeDefaults(item).h) < 1e-9);
+    }
+  });
+});
+
+test("a blade's state is a pure function of film time for every design, wrought-iron sway included", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    const items = [bladeItem("enamelShop"), bladeItem("lightbox", { name: "box" }), bladeItem("wroughtIron", { name: "iron", swing: 7 }),
+      bladeItem("edgeLit", { name: "edge" }), bladeItem("wroughtIron", { name: "old", treat: ["neglected"], seed: 9 })];
+    const { e, gfx } = await buildBlades(items, t);
+    for (const at of [6, 1.2, 2.8]) {
+      gfx.update(at);
+      const fresh = bladeState(e, gfx);
+      gfx.update(9); gfx.update(2); gfx.update(0.2); gfx.update(at);
+      assert.deepEqual(bladeState(e, gfx), fresh, `t = ${at}`);
+    }
+    gfx.update(6);
+    const iron = gfx.objects[2].getObjectByName("blade-sway")!.rotation.z;
+    assert.ok(Math.abs(iron) > 0, "the frame swings");
+    assert.ok(Math.abs(iron * 180 / Math.PI - bladeSway(7, 5, 5, false)) < 1e-9, "closed form in film time");
+    gfx.update(0.5);
+    assert.ok(gfx.objects.every(root => !root.visible));
+  });
+});
+
+test("the wrought-iron frame sways about its bar by `swing` degrees at most, 3 by default; a neglected one sways more", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    const peak = async (item: BladeItem) => {
+      const { gfx } = await buildBlades([item], t);
+      const sway = gfx.objects[0].getObjectByName("blade-sway")!;
+      let top = 0;
+      for (let s = 0; s < 40; s += 0.05) { gfx.update(item.t0 + s); top = Math.max(top, Math.abs(sway.rotation.z) * 180 / Math.PI); }
+      return top;
+    };
+    const calm = await peak(bladeItem("wroughtIron", { treat: [] }));
+    assert.ok(calm <= 3 + 1e-6 && calm > 1.2, `${calm}`);
+    assert.ok(await peak(bladeItem("wroughtIron", { treat: [], swing: 6 })) > 1.9 * calm * 0.9);
+    const wild = await peak(bladeItem("wroughtIron", { treat: ["neglected"] }));
+    assert.ok(wild > calm * 1.4 && wild <= 6 + 1e-6, `${wild} vs ${calm}`);
+    for (const design of ["enamelShop", "lightbox", "edgeLit"] as const) {
+      const { gfx } = await buildBlades([bladeItem(design)], t);
+      assert.equal(gfx.objects[0].getObjectByName("blade-sway"), undefined, `${design} is rigid`);
+    }
+  });
+});
+
+test("a lit blade is dark through the swing, strikes on after 0.9 s and is steady from 1.5 s, following the tint", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    const warmth: Record<string, number> = {};
+    for (const design of ["lightbox", "edgeLit"] as const) {
+      const { e, gfx } = await buildBlades([bladeItem(design)], t);
+      const light = () => e.pieceLights!.slots[0].radiance.value.length();
+      gfx.update(0.2);
+      assert.equal(light(), 0, `${design}: dark before t0`);
+      for (const s of [0, 0.5, 0.89]) { gfx.update(baseBlade.t0 + s); assert.equal(light(), 0, `${design}: dark at ${s}`); }
+      const readings = [];
+      for (let s = 0.9; s < 1.5; s += 0.01) { gfx.update(baseBlade.t0 + s); readings.push(light()); }
+      assert.ok(new Set(readings.map(v => v.toFixed(3))).size >= 3, `${design}: stutters`);
+      gfx.update(baseBlade.t0 + 1.5);
+      const steady = light();
+      assert.ok(steady > 0.5, `${design}: ${steady}`);
+      gfx.update(baseBlade.t0 + 4);
+      assert.equal(light(), steady);
+      assert.equal(gfx.objects[0].userData.lit.value, bladeLit(5, 3));
+      const rgb = e.pieceLights!.slots[0].radiance.value.toArray();
+      warmth[design] = rgb[0] / rgb[2];
+    }
+    assert.ok(warmth.lightbox > warmth.edgeLit * 1.1, `the box is a warm white, the edge LEDs a cooler one: ${JSON.stringify(warmth)}`);
+    const unlit = await buildBlades([bladeItem("enamelShop")], t);
+    unlit.gfx.update(5);
+    assert.equal(unlit.gfx.objects[0].userData.lit, undefined);
+  });
+});
+
+test("the lit designs put a soft glow on the see-through layer; the others none", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const design of bladeDesigns) {
+      const { gfx } = await buildBlades([bladeItem(design)], t);
+      let hazy = 0;
+      gfx.objects[0].traverse(o => {
+        if (!(o instanceof THREE.Mesh && o.userData.haze)) return;
+        hazy++;
+        assert.ok(o.layers.isEnabled(GFX_SEE_THROUGH_LAYER) && o.material instanceof THREE.Material && o.material.transparent, "the glow is see-through");
+      });
+      assert.equal(hazy, design === "lightbox" || design === "edgeLit" ? 1 : 0, design);
+    }
+  });
+});
+
+test("the sign stands 0.08 m off the wall on hardware that reaches it: only the plate, its lugs and the arms are near", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const normal of [{ u: 0, v: 1 }, { u: 1, v: 0 }]) for (const design of bladeDesigns) for (const more of [{}, { w: 1.1, out: 1.4, h: 0.7 }]) {
+      const item = bladeItem(design, { ...more, normal });
+      const { gfx } = await buildBlades([item], t);
+      gfx.update(item.t0 + 3);
+      const [root] = gfx.objects;
+      root.updateMatrixWorld(true);
+      const { o, n } = bladeFrame(item);
+      const depth = (p: InstanceType<typeof THREE.Vector3>) => (p.x - o[0]) * n[0] + (p.z - o[2]) * n[2];
+      const near = (obj: InstanceType<typeof THREE.Mesh>) => {
+        const box = new THREE.Box3().setFromObject(obj);
+        return [box.min.x, box.max.x].flatMap(px => [box.min.z, box.max.z].map(pz => depth(new THREE.Vector3(px, 0, pz))));
+      };
+      const panel = bladePanel(item, design);
+      let back = Infinity, bridge = 0, wallPart = false, signs = 0;
+      root.traverse(obj => {
+        if (!(obj instanceof THREE.Mesh) || obj.userData.haze) return; // the glow is not a part
+        const depths = near(obj);
+        back = Math.min(back, ...depths);
+        if (obj.userData.hardware) {
+          if (Math.min(...depths) < 0.02) wallPart = true;
+          bridge = Math.max(bridge, Math.max(...depths));
+        } else {
+          signs++;
+          assert.ok(Math.min(...depths) >= 0.08 - 0.003, `${design}: a part of the sign is ${Math.min(...depths)} m off the wall`);
+          assert.ok(Math.min(...depths) >= panel.zNear - 0.01, `${design}: the sign's near edge`);
+        }
+      });
+      assert.ok(back > -0.005, `${design}: nothing behind the wall plane (${back})`);
+      assert.ok(wallPart, `${design}: a plate on the wall`);
+      assert.ok(bridge >= panel.zNear - 0.003, `${design}: the arms reach the sign (${bridge} vs ${panel.zNear})`);
+      assert.ok(signs >= 3, `${design}: ${signs} sign parts`);
+    }
+  });
+});
+
+for (const language of ["WGSL", "GLSL"] as const) {
+  test(`every blade design builds to ${language}`, { timeout: 120_000 }, async t => {
+    await withSignDoc(async () => {
+      const { gfx } = await buildBlades([...bladeDesigns.map(design => bladeItem(design, { name: design })),
+        ...bladeDesigns.map(design => bladeItem(design, { name: `one-${design}`, sub: undefined, text: "Bar" }))], t, { fit: true });
+      gfx.update(6);
+      const seen = new Set<unknown>();
+      for (const root of gfx.objects) root.traverse(o => {
+        if (!(o instanceof THREE.Mesh)) return;
+        for (const material of Array.isArray(o.material) ? o.material : [o.material]) {
+          if (seen.has(material)) continue;
+          seen.add(material);
+          assert.ok(fitSurfaces.has(material), "fitted");
+          const { fragmentShader, vertexShader } = buildShaders(language, o);
+          assert.doesNotMatch(fragmentShader + vertexShader, /undefined|NaN/);
+        }
+      });
+      assert.ok(seen.size > 20, `${seen.size} materials`);
+    });
+  });
+}
+
+test("an unknown design, a missing text or an impossible size names the blade and fails", { timeout: 30_000 }, async () => {
+  await withSignDoc(async () => {
+    const cases: [Record<string, unknown>, RegExp][] = [
+      [{ design: "gas" }, /graphic "shop": no design "gas" for blade; try: enamelShop, lightbox, wroughtIron, edgeLit/],
+      [{ text: "" }, /graphic "shop" \(blade\): needs text/],
+      [{ w: 0.1 }, /graphic "shop" \(blade\): w must be between 0\.3 and 2\.4/],
+      [{ h: 9 }, /graphic "shop" \(blade\): h must be between 0\.2 and 1\.6/],
+      [{ swing: 20 }, /graphic "shop" \(blade\): swing must be between 0 and 15/],
+      [{ out: 0.5 }, /graphic "shop" \(blade\): out 0\.5 must be at least w \+ 0\.12/],
+    ];
+    for (const [change, message] of cases) {
+      await assert.rejects(buildGfx(sceneEngine(), signCfg([{ ...baseBlade, ...change } as BladeItem])), message);
+    }
+    const bare = { e: sceneEngine(), cfg: signCfg([]), head: "800 $px x", body: "500 $px x", seed: 1,
+      c: { plate: [0, 0, 0], accent: [1, 0, 0], ink: [1, 1, 1], inkDim: [1, 1, 1], steel: [0, 0, 0], dark: [0, 0, 0] } } as unknown as Parameters<typeof makeBlade>[0];
+    assert.throws(() => makeBlade(bare, bladeItem("lightbox")), /graphic "shop" \(blade\) requires scan fitting/);
+    const e = sceneEngine();
+    Object.assign(e, { gpu: { backend: "webgl2" } });
+    await assert.rejects(buildGfx(e, signCfg([baseBlade])), { message: 'graphic "shop" (blade) needs WebGPU; this browser fell back to WebGL2' });
+  });
+});
+
+test("a blade design with a new treatment changes its material or state, and an empty list changes nothing", { timeout: 300_000 }, async t => {
+  const treatments = ["flicker", "deadBulbs", "grime", "rust", "frost", "snowCap", "drained", "festive", "neglected", "pristine"] as const;
+  const signature = async (item: BladeItem, theme?: string) => {
+    const { e, gfx } = await buildBlades([item], t, { theme });
+    gfx.update(6);
+    const shaders = new Map<unknown, string>();
+    for (const mesh of meshesOf(gfx)) {
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const material of materials) if (!shaders.has(material)) shaders.set(material, buildShaders("WGSL", new THREE.Mesh(mesh.geometry, material)).fragmentShader);
+    }
+    return createHash("sha256").update([...shaders.values()].join("\n")).update(JSON.stringify(bladeState(e, gfx))).digest("hex");
+  };
+  await withSignDoc(async () => {
+    t.mock.method(console, "log", () => {});
+    for (const design of bladeDesigns) {
+      const lit = design === "lightbox" || design === "edgeLit";
+      const none = await signature(bladeItem(design, { treat: [] }));
+      assert.equal(await signature(bladeItem(design, { treat: [] })), none, `${design}: repeatable`);
+      assert.notEqual(await signature(bladeItem(design), "horror"), none, `${design}: the theme does act`);
+      assert.equal(await signature(bladeItem(design, { treat: [] }), "horror"), none, `${design}: [] changes nothing`);
+      for (const treatment of treatments) {
+        if (!lit && (treatment === "flicker" || treatment === "deadBulbs")) continue; // nothing on it is lit
+        assert.notEqual(await signature(bladeItem(design, { treat: [treatment] })), none, `${design} ${treatment}`);
+      }
+    }
+  });
+});
+
+test("dead tubes darken the lit faces and their light, flicker moves it, neglected hangs every design off true by 1 to 2 degrees", { timeout: 120_000 }, async t => {
+  await withSignDoc(async () => {
+    const log = t.mock.method(console, "log", () => {});
+    for (const design of ["lightbox", "edgeLit"] as const) {
+      const measure = async (treat: BladeItem["treat"], at: number) => {
+        const { e, gfx } = await buildBlades([bladeItem(design, { treat })], t);
+        gfx.update(at);
+        return e.pieceLights!.slots[0].radiance.value.length();
+      };
+      const live = await measure([], 6);
+      assert.ok(live > 0);
+      assert.ok(await measure(["deadBulbs"], 6) < live * 0.97, `${design}: dead`);
+      const lengths = [];
+      for (const at of [6, 6.013, 6.041, 6.09]) lengths.push(await measure(["flicker"], at));
+      assert.ok(Math.max(...lengths) - Math.min(...lengths) > 0.02 * live, `${design}: ${lengths}`);
+      assert.ok(lengths.every(v => v <= live * 1.001));
+    }
+    assert.ok(log.mock.calls.some(call => /blade "shop" lightbox .*, \d+ tubes, [1-9]\d* dead$/.test(String(call.arguments[0]))));
+    assert.ok(log.mock.calls.some(call => /blade "shop" edgeLit .*, \d+ LEDs, [1-9]\d* dead$/.test(String(call.arguments[0]))));
+    const seen = new Set<number>();
+    for (const seed of [11, 40021, 913345, 2845611, 71231111, 305419896]) for (const design of bladeDesigns) {
+      const hung = async (treat: BladeItem["treat"]) => {
+        const { gfx } = await buildBlades([bladeItem(design, { treat, seed })], t);
+        return part(gfx, "blade-lean").rotation.z * 180 / Math.PI;
+      };
+      assert.equal(await hung([]), 0, `${design}: hangs true`);
+      const angle = Math.abs(await hung(["neglected"]));
+      assert.ok(angle >= 0.99 && angle <= 2.0001, `${design} ${seed}: ${angle}`);
+      seen.add(+angle.toFixed(4));
+    }
+    assert.ok(seen.size >= 5, "seeded, so each sign leans its own way");
+  });
+});
+
+test("the lettering reads: capitals as tall as the recipe sized the blade for, on both faces", { timeout: 60_000 }, async t => {
+  const doc = scaledDoc();
+  const previous = globalThis.document;
+  Object.assign(globalThis, { document: doc });
+  try {
+    const log = t.mock.method(console, "log", () => {});
+    for (const [text, sub, distance] of [["Bar", undefined, 25], ["Chemist", "Since 1904", 8], ["Baker", undefined, 4]] as const) for (const design of bladeDesigns) {
+      const cap = signCapHeight(distance, 70), size = bladeSize(text, sub, cap, design);
+      const item = bladeItem(design, { text, sub, name: `${text}-${design}`, ...(size.w > 0.7 && { w: size.w }), ...(size.h > 0.5 && { h: size.h }), out: size.out });
+      await buildBlades([item], t);
+      const line = String(log.mock.calls.map(call => String(call.arguments[0])).findLast(l => l.includes(`blade "${item.name}"`)));
+      const built = Number(/capitals ([\d.]+) m/.exec(line)![1]);
+      assert.ok(size.fits && built >= cap - 0.004, `${design} ${text} at ${distance} m: capitals ${built} m for ${cap}; ${line}`);
+      assert.ok(Math.abs(built - bladeLettering(item, design).cap) < 0.004, `${line} vs ${bladeLettering(item, design).cap}`);
+    }
+  } finally { Object.assign(globalThis, { document: previous }); }
+});
+
+test("blade plans its face and settles: the face is the sign's, finished when swung out and struck", { timeout: 10_000 }, () => {
+  assert.equal(settledOf(baseBlade), BLADE_SETTLE);
+  for (const design of bladeDesigns) {
+    const item = bladeItem(design, { w: 1, out: 1.3, h: 0.6 });
+    const face = faceOf(item);
+    assert.deepEqual(face.center, bladeCenter(item));
+    assert.ok(Math.abs(face.capM - bladeLettering(item, design).cap) < 1e-12);
+    assert.ok(face.capM > 0.1, `${face.capM}`);
+  }
+  assert.ok(faceOf(bladeItem("wroughtIron", { text: "Bar", sub: undefined })).capM < faceOf(bladeItem("lightbox", { text: "Bar", sub: undefined })).capM, "a hung frame's panel is shorter than a box's");
+});
+
+test("a blade takes the white that faces along the wall, the way its face looks, not the one that faces out of the wall", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    const log = t.mock.method(console, "log", () => {});
+    const white = { level: 0.8, at: [0, 0, 0], normal: [0, 1, 0] };
+    const patch = (at: number[], normal: number[]) => ({ level: 0.6, rgb: [0.6, 0.6, 0.6], at, normal, area: 1, clipped: false });
+    // the blade's face looks along x (the wall faces +z): the nearer white faces out of the wall, the farther one along x
+    const whites = [patch([0.3, 1.4, 0.5], [0, 0, 1]), patch([4, 1.4, 0.5], [1, 0, 0]), patch([-4, 1.4, 0.5], [-1, 0, 0])];
+    const { e } = litEngine();
+    Object.assign(e.renderer, { getMaxAnisotropy: () => 8 });
+    const item = bladeItem("enamelShop", { at: { u: 0, v: 0, y: 1.4 }, normal: { u: 0, v: 1 } });
+    await buildGfx(e, { ...litCfg([item as never], white, whites), textured: false });
+    t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+    const lines = log.mock.calls.map(call => String(call.arguments[0])).filter(line => line.startsWith("gfx-light"));
+    assert.match(lines[0], /^gfx-light "shop": the white at \[(4|-4), 1\.4, 0\.5\] /);
+  });
+});
+
+test("PlayCanvas refuses every blade design before writing, Radix takes them", { timeout: 10_000 }, () => {
+  for (const design of bladeDesigns) {
+    assert.match(engineRefusal("playcanvas", "blade", design, false)!, /PlayCanvas cannot draw blade \(.+\) with fitting\. Use Radix in Remotion or HyperFrames\./);
+    assert.equal(engineRefusal("remotion", "blade", design, false), null);
+    assert.equal(engineRefusal("hyperframes", "blade", design, false), null);
+  }
+  assert.match(engineRefusal("playcanvas", "blade", undefined, false)!, /PlayCanvas cannot draw blade/);
 });
 
 // ---------------------------------------------------------------------------------------------------- ticker designs

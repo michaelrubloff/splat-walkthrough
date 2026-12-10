@@ -7,6 +7,7 @@ import { entrySource, NOT_FROM_NOTE, RECIPES, SHARED_FIELDS } from "../src/kinds
 import { signCapHeight, signSize } from "../src/kinds/signSize.ts";
 import { labelSize } from "../src/kinds/labelSize.ts";
 import * as neonPlan from "../src/kinds/neonPlan.ts";
+import { bladeDefaults, bladeLettering, BLADE_H, BLADE_OUT, BLADE_PLATE_W, BLADE_W } from "../src/kinds/bladePlan.ts";
 import { wallWarnings } from "../src/gfxAdd.ts";
 
 const timeout = { timeout: 10_000 };
@@ -119,11 +120,13 @@ test("every recipe's built entry passes designOf", timeout, () => {
   }
 });
 
-test("only lightTube arrows, lightStrip paint, lightbox signs, callout labels, every neon and the lit ticker designs are self-lit", timeout, () => {
+test("only lightTube arrows, lightStrip paint, lightbox signs, callout labels, every neon, lit blades and the lit ticker designs are self-lit", timeout, () => {
   for (const recipe of Object.values(RECIPES)) {
     assert.equal(recipe.selfLit("lightTube"), recipe.kind === "arrow");
     assert.equal(recipe.selfLit("lightStrip"), recipe.kind === "paint");
-    assert.equal(recipe.selfLit("lightbox"), recipe.kind === "sign");
+    assert.equal(recipe.selfLit("lightbox"), recipe.kind === "sign" || recipe.kind === "blade");
+    assert.equal(recipe.selfLit("edgeLit"), recipe.kind === "blade");
+    for (const design of ["enamelShop", "wroughtIron"]) assert.equal(recipe.selfLit(design), false, design);
     assert.equal(recipe.selfLit("callout"), recipe.kind === "label");
     assert.equal(recipe.selfLit("placard"), false);
     assert.equal(recipe.selfLit("fullColor"), recipe.kind === "ticker");
@@ -306,6 +309,73 @@ test("neon says how wide and how high it stands, for the wall check", timeout, (
   const tall = RECIPES.neon.build({ ...note, name: "note4-neon", at: { u: 2, v: -1, y: 1.6 }, wall, text: undefined, glyphs: ["arrowUp"],
     set: { cap: 1.6 } }).item;
   assert.match(wallWarnings(wall, 0.1, RECIPES.neon.wallSpan!(tall).top)[0], /^taller than the wall here/);
+});
+
+test("blade recipe puts the bracket plate 0.01 m off the wall's visible front at the pinned height, with the wall's normal", timeout, () => {
+  const input = { ...note, name: "note4-blade", at: { u: 2, v: -1, y: 2.6 }, wall: { ...wall, at: { u: 2, v: -1, y: 2.6 } }, text: ["Bar"], design: "lightbox" };
+  const { item } = RECIPES.blade.build(input);
+  assert.equal(item.kind, "blade");
+  assert.equal(item.design, "lightbox");
+  assert.deepEqual(item.at, { u: 2, v: -0.99, y: 2.6 });
+  assert.deepEqual(item.normal, wall.normal);
+  assert.equal(item.text, "Bar");
+  assert.equal(item.sub, undefined);
+  for (const key of ["out", "w", "h"]) assert.equal(item[key], undefined, `${key}: a short word up close keeps the default`);
+  assert.equal(designOf(item as GfxItem).id, "lightbox");
+  const two = RECIPES.blade.build({ ...input, text: [" Chemist ", "Since 1904"] }).item;
+  assert.equal(two.text, "Chemist");
+  assert.equal(two.sub, "Since 1904");
+  const slanted = RECIPES.blade.build({ ...input, wall: { ...wall, at: input.at, normal: { u: 0.6, v: -0.8 } } }).item;
+  assert.ok(Math.abs((slanted.at as { u: number }).u - (2 + 0.006)) < 1e-12 && Math.abs((slanted.at as { v: number }).v - (-1 - 0.008)) < 1e-12);
+  assert.deepEqual(Object.keys(RECIPES.blade.fields).sort(), ["at", "h", "normal", "out", "sub", "swing", "text", "w"]);
+  assert.deepEqual(RECIPES.blade.measures, ["wall"]);
+  assert.equal(RECIPES.blade.needsText, true);
+});
+
+test("blade recipe stops without the wall, without text, or with more than two lines", timeout, () => {
+  const input = { ...note, name: "note4-blade", at: { u: 2, v: -1, y: 2.6 }, wall, text: ["Bar"] };
+  assert.throws(() => RECIPES.blade.build({ ...input, wall: undefined }), /note4-blade needs the wall at its point/);
+  assert.throws(() => RECIPES.blade.build({ ...input, text: undefined }), /note4-blade needs text/);
+  assert.throws(() => RECIPES.blade.build({ ...input, text: [" ", ""] }), /note4-blade needs text/);
+  assert.throws(() => RECIPES.blade.build({ ...input, text: ["a", "b", "c"] }), /note4-blade takes one or two lines of text, not 3/);
+});
+
+test("blade recipe sizes the sign so its words read from the note's camera, growing past the defaults and saying so", timeout, () => {
+  const hFov = 70, focal = 960 / Math.tan(hFov / 2 * Math.PI / 180);
+  const input = { ...note, name: "note4-blade", at: { u: 2, v: -1, y: 2.6 }, wall: { ...wall, at: { u: 2, v: -1, y: 2.6 } }, text: ["Chemist"] };
+  const near = RECIPES.blade.build({ ...input, text: ["Bar"], viewer: { u: 2, v: 1, hFov } }).item;
+  assert.deepEqual([near.w, near.h, near.out], [undefined, undefined, undefined]);
+  assert.deepEqual(RECIPES.blade.warn!(near), []);
+  const far = RECIPES.blade.build({ ...input, text: ["Bar"], viewer: { u: 2, v: 15, hFov } }).item;
+  const { w, h, out } = bladeDefaults(far as never);
+  assert.ok(h > BLADE_H && out >= w + 0.12, JSON.stringify(far));
+  // the lettering is 24 px tall at 1080p from where it was pinned (16 m away)
+  const cap = bladeLettering(far as never, "enamelShop").cap;
+  assert.ok(cap * focal / 16 >= 24 - 0.1, `${cap * focal / 16} px`);
+  const long = RECIPES.blade.build({ ...input, viewer: { u: 2, v: 5, hFov } }).item;
+  assert.ok((long.w as number) > BLADE_W && (long.out as number) > BLADE_OUT, JSON.stringify(long));
+  assert.match(RECIPES.blade.warn!(long)[0], /^the blade is [\d.]+ x [\d.]+ m, out to [\d.]+ m \(defaults 0\.7 x 0\.5, out to 0\.9 m\)$/);
+  // a design with a hung frame is a little taller for the same words
+  const hung = RECIPES.blade.build({ ...input, text: ["Bar"], design: "wroughtIron", viewer: { u: 2, v: 20, hFov } }).item;
+  assert.ok((hung.h as number) >= (RECIPES.blade.build({ ...input, text: ["Bar"], design: "lightbox", viewer: { u: 2, v: 20, hFov } }).item.h as number));
+  // words too long for the widest blade keep it and say how small the lettering is
+  const huge = RECIPES.blade.build({ ...input, text: ["The Old Apothecary Dispensing Chemist"], viewer: { u: 2, v: 12, hFov } }).item;
+  assert.equal(huge.w, 1.4);
+  assert.ok(RECIPES.blade.warn!(huge).some(line => /too long for a blade: the lettering is \d+ cm high on a sign 1\.4 m wide/.test(line)), RECIPES.blade.warn!(huge).join("|"));
+});
+
+test("blade says how wide and how high it stands, for the wall check: its bracket plate, and the sign's top", timeout, () => {
+  const input = { ...note, name: "note4-blade", at: { u: 2, v: -1, y: 2.6 }, wall: { ...wall, at: { u: 2, v: -1, y: 2.6 } }, text: ["Bar"] };
+  const built = RECIPES.blade.build(input).item;
+  const { w, top } = RECIPES.blade.wallSpan!(built);
+  assert.equal(w, BLADE_PLATE_W);
+  assert.equal(w, 0.2);
+  assert.ok(Math.abs(top - (2.6 + 0.5 / 2)) < 1e-12);
+  assert.deepEqual(wallWarnings(wall, w, top), []);
+  assert.match(wallWarnings({ ...wall, width: 0.15 }, w, top)[0], /^wider than the flat wall here/);
+  assert.match(wallWarnings({ ...wall, top: 2.7 }, w, top)[0], /^taller than the wall here \(clear to 2\.70 m\)/);
+  const tall = RECIPES.blade.build({ ...input, set: { h: 0.9 } }).item;
+  assert.ok(Math.abs(RECIPES.blade.wallSpan!(tall).top - (2.6 + 0.45)) < 1e-12);
 });
 
 // A ticker runs between two pinned notes: `at` is the first's point, `end` the second's.

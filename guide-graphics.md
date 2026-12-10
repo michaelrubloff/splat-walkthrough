@@ -21,6 +21,7 @@ only.
 | `label` | plate beside an object (`classic`, `callout` with a glowing dot, `placard` on a post) | one or two lines of words; pin the note on the object itself | `--design`, `--text "<line>"` (twice for a second line), `--post` |
 | `neon` | glowing tubes on a wall: words, or an arrow, heart or star (`glassTube`, `ledFlex`, `bareTube`) | exact words or a shape (`arrowLeft`, `arrowRight`, `arrowUp`, `heart`, `star`); the note must be pinned on the wall itself | `--design`, `--text "<words>"` or `--glyph <shape>` |
 | `board` | flip-dot sign, split-flap departure board or flip-disc wall that flips to its words or a shape (`flipDot`, `splitFlap`, `discWall`) | exact words, one line per row; on the wall when the note is pinned on one, else hung from a ceiling or beam within 2 m above it; `discWall` is 4.2 x 2.1 m by default and wants a wide wall | `--design`, `--text "<line>"` (once per line), `--mount wall\|hang` |
+| `blade` | sign standing out from a wall on a bracket, face square to it, reading from both sides (`enamelShop`, `lightbox`, `wroughtIron` swings, `edgeLit`) | one or two lines of words; pin the note on the wall itself | `--design`, `--text "<line>"` (twice for a second line) |
 | `ticker` | scrolling LED band between two notes (`classic` amber, `fullColor`, `newsCrawl` with a label block) | the message; pin one note at each end on the structure | `--to-note B`, `--design`, `--text "<message>"` (newsCrawl: the first of two lines is its label) |
 
 Run `node scripts/gfx-add.mts --fields <kind>` to print a kind's fields with defaults.

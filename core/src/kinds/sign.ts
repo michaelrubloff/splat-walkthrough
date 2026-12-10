@@ -299,11 +299,11 @@ function makeLightbox(x: Fitted, it: SignItem): Built {
 }
 
 // ------------------------------------------------------------------------------------------------ enamel
-const ENAMEL_DEPTH = 0.006;
-const ENAMEL_ROLL = 0.011;
+export const ENAMEL_DEPTH = 0.006;
+export const ENAMEL_ROLL = 0.011;
 
 /** A porcelain enamel sign's face: the plate color, an inset border band, and chips at its corners where the enamel flew off. */
-function enamelFace(x: Ctx, W: number, H: number, random: () => number) {
+export function enamelFace(x: Ctx, W: number, H: number, random: () => number) {
   const base = document.createElement("canvas");
   base.width = W;
   base.height = H;
@@ -348,7 +348,7 @@ function enamelFace(x: Ctx, W: number, H: number, random: () => number) {
 }
 
 /** A rounded plate with rolled edges: the front cap carries the print, the roll is plain enamel. Its front is z = 0. */
-function enamelPlate(w: number, h: number) {
+export function enamelPlate(w: number, h: number) {
   const hw = w / 2 - ENAMEL_ROLL, hh = h / 2 - ENAMEL_ROLL, r = Math.min(0.04, hh / 2);
   const shape = new THREE.Shape();
   shape.moveTo(-hw + r, -hh);

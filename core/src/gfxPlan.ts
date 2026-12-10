@@ -19,10 +19,12 @@
  *              an RGB full color board or a news crawl with a label block (src/kinds/ticker.ts)
  *   neon       glowing tubes on a wall forming a word, an arrow or a shape; they strike on, and arrows chase (src/kinds/neon.ts)
  *   board      a flip-dot sign, a split-flap departure board or a flip-disc wall that flips to its message (src/kinds/board.ts)
+ *   blade      a sign standing out from a wall on a bracket, its face square to the wall so it reads from both sides; the bracket swings out (src/kinds/blade.ts)
  */
 import { FONT } from "./dotFont.ts";
 import { roomToWorld } from "./room.ts";
 import { boardFront, boardGrid, boardLayout, boardSettle, boardSpan, FLAP_CAP } from "./kinds/boardPlan.ts";
+import { bladeDefaults, bladeLettering, BLADE_SETTLE, type BladeDesign } from "./kinds/bladePlan.ts";
 import { neonChaseCycle, neonFront, neonLayout, NEON_CAP_DEFAULT, NEON_SETTLE, NEON_STRIKE, type NeonDesign } from "./kinds/neonPlan.ts";
 import type { PlaceSheet } from "./place.ts";
 import type { Treatment } from "./themes.ts";
@@ -168,7 +170,16 @@ export type BoardItem = Base & {
   cols?: number; // dots or characters across (default by design: 56, 20 or 64)
   rows?: number; // dots or lines down (default by design: 14, 4 or 32)
 } & ({ mount: "wall"; normal: UV } | { mount: "hang"; hangTo: number; faceToward: UV });
-export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem | ArrowItem | PaintItem | NeonItem | BoardItem;
+export type BladeItem = Base & OnWall & {
+  kind: "blade";
+  text: string; // the first line, on both faces
+  sub?: string; // a second, smaller line
+  out?: number; // how far the sign's far edge stands from the wall, meters (default 0.9)
+  w?: number; // the sign's width, out from the wall, meters (default 0.7)
+  h?: number; // its height with what it hangs by, meters (default 0.5)
+  swing?: number; // a wrought-iron frame's sway about its bar, degrees (default 3)
+};
+export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem | ArrowItem | PaintItem | NeonItem | BoardItem | BladeItem;
 
 export type GfxConfig = {
   items: GfxItem[];
@@ -237,8 +248,8 @@ export const calloutLightAt = (it: LabelItem): V3 => {
   const len = Math.hypot(tx - o[0], tz - o[2]) || 1;
   return [o[0] + 0.1 * (tx - o[0]) / len, o[1], o[2] + 0.1 * (tz - o[2]) / len];
 };
-/** A neon piece's frame in the world: its back center, the way it faces (horizontal) and the viewer's right as they face it. */
-export const neonFrame = (it: NeonItem) => {
+/** A wall piece's frame in the world: its back center, the way it faces (horizontal) and the viewer's right as they face it. */
+export const neonFrame = (it: OnWall) => {
   const o = world(it.at.u, it.at.v, it.at.y);
   const [x0, z0] = roomToWorld(0, 0), [x1, z1] = roomToWorld(it.normal.u, it.normal.v);
   const len = Math.hypot(x1 - x0, z1 - z0) || 1;
@@ -262,6 +273,15 @@ export const boardFrame = (it: BoardItem) => {
   const n: V3 = [dx / len, 0, dz / len];
   return { o, n, right: [n[2], 0, -n[0]] as V3 };
 };
+/** A blade's frame: the same as a neon's (its back center on the wall, out of the wall, along the wall to the viewer's right). */
+export const bladeFrame = neonFrame;
+/** The middle of a blade's sign in the world (it stands out from the wall by `out - w / 2`): where its light sits and the face is centered. */
+export const bladeCenter = (it: BladeItem): V3 => {
+  const { o, n } = neonFrame(it);
+  const { out, w } = bladeDefaults(it);
+  return [o[0] + (out - w / 2) * n[0], o[1], o[2] + (out - w / 2) * n[2]];
+};
+export const bladeLightAt = bladeCenter;
 export const labelState = (s: number) => ({
   pin: pop(s, 0, 0.3, 2.4),
   rod: easeInOutCubic(ramp(s, 0.2, 0.7)),
@@ -389,6 +409,7 @@ export const settled = (it: GfxItem): number =>
   it.kind === "paint" ? (it.pour ?? 3.6) :
   it.kind === "board" ? boardSettle(it) :
   it.kind === "neon" ? (neonChaseCycle(it) === undefined ? NEON_STRIKE : NEON_STRIKE + NEON_SETTLE) :
+  it.kind === "blade" ? BLADE_SETTLE :
   it.kind === "ticker" ? 1.5 : it.kind === "sign" ? 2.3 : it.kind === "label" ? 1.5 : it.kind === "dimension" ? (it.feet ? 2.45 : 2.1) : it.kind === "title" ? titleSpan(it, it.lines.length - 1)[1] : routeSettled(it);
 
 // ---- geometry the reports and the builder share ----
@@ -538,6 +559,14 @@ export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center
     return { corners: [p(-w / 2, h / 2), p(w / 2, h / 2), p(-w / 2, -h / 2), p(w / 2, -h / 2)], center: c,
       capM: it.text === undefined ? 0 : it.cap ?? NEON_CAP_DEFAULT };
   }
+  if (it.kind === "blade") {
+    // the sign's face, in the plane square to the wall; its right is toward the wall, as a walker on the +along side sees it
+    const { out, w, h } = bladeDefaults(it);
+    const { o, n } = bladeFrame(it);
+    const p = (z: number, y: number): V3 => [o[0] + n[0] * z, o[1] + y, o[2] + n[2] * z];
+    return { corners: [p(out, h / 2), p(out - w, h / 2), p(out, -h / 2), p(out - w, -h / 2)], center: bladeCenter(it),
+      capM: bladeLettering(it, (it.design ?? "enamelShop") as BladeDesign).cap };
+  }
   // the face's frame: right = to the walker's right as they look at it, up = world up
   const o = it.kind === "sign" ? world(it.at.u, it.at.v, it.at.y) : it.kind === "label" ? world(it.at.u, it.at.v, it.at.y) : world(it.at.u, it.at.v, it.kind === "dimension" ? it.ground : it.base);
   const [tx, tz] = roomToWorld(it.faceToward.u, it.faceToward.v);
@@ -568,6 +597,7 @@ export function lightSpots(it: GfxItem, design: string): { name: string; at: V3 
   if (it.kind === "sign" && design === "lightbox") return [{ name: it.name, at: signLightAt(it) }];
   if (it.kind === "label" && design === "callout" && it.anchor) return [{ name: it.name, at: calloutLightAt(it) }];
   if (it.kind === "neon") return [{ name: it.name, at: neonLightAt(it) }];
+  if (it.kind === "blade" && (design === "lightbox" || design === "edgeLit")) return [{ name: it.name, at: bladeLightAt(it) }];
   if (it.kind === "ticker" && design !== "classic") return [{ name: it.name, at: tickerLightAt(it) }];
   if (it.kind === "paint" && design === "lightStrip") {
     return [{ name: it.name, at: world(it.at.u, it.at.v, paintGroundAt(it.ground, it.at.u, it.at.v).y + 0.09) }];
