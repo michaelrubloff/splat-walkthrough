@@ -13,6 +13,5 @@
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true
   },
-  "include": ["src", "scripts"],
-  "exclude": ["versions", "src/phone.ts", "src/portalFx.ts", "src/fxlib.ts", "src/gfx.ts", "src/gfxTicker.ts"]
+  "include": ["src/pc", "scripts"]
 }
