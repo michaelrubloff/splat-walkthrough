@@ -485,6 +485,46 @@ export function engineRefusal(engine: string, kind: string, design: string | und
   return null;
 }
 
+// The piece flags and the kinds that take them (`only`), or that do not (`not`); every kind takes --kind, --design and --t0.
+const FLAG_KINDS: { key: keyof Piece; flag: string; only?: string[]; not?: string[] }[] = [
+  { key: "post", flag: "--post", only: ["label"] },
+  { key: "src", flag: "--src", only: ["screen"] },
+  { key: "mount", flag: "--mount", only: ["board", "screen"] },
+  { key: "target", flag: "--target", only: ["arrow"] },
+  { key: "targetNote", flag: "--target-note", only: ["arrow"] },
+  { key: "to", flag: "--to", only: ["route", "paint"] },
+  { key: "toNote", flag: "--to-note", only: ["route", "paint", "ticker"] },
+  { key: "alongWalk", flag: "--along-walk", only: ["route", "paint"] },
+  { key: "glyphs", flag: "--glyph", only: ["paint", "neon", "pylon"] },
+  { key: "text", flag: "--text", not: ["arrow", "route", "screen"] },
+  { key: "ground", flag: "--ground", not: ["neon", "blade", "marquee", "ticker"] },
+];
+const aKind = (kind: string) => (kind === "arrow" ? "an " : "a ") + (kind === "paint" ? "paint strip" : kind);
+const orList = (items: string[]) => items.length > 1 ? `${items.slice(0, -1).join(", ")} or ${items.at(-1)}` : items[0];
+
+function flagHint(kind: string, flag: string): string {
+  if (kind === "arrow" && ["--to", "--to-note", "--along-walk"].includes(flag)) return ". Use --target <u,v> or --target-note <N> to aim an arrow.";
+  if ((kind === "route" || kind === "paint") && flag.startsWith("--target")) return ". Use --to <u,v>, --to-note <N> or --along-walk <m> to end a path.";
+  if (kind === "ticker" && (flag === "--to" || flag === "--along-walk")) return ". A ticker takes its other end from --to-note only.";
+  if (kind === "screen" && flag === "--text") return ": it shows the clip given with --src";
+  if (flag === "--ground") return kind === "ticker" ? ": it runs between its two notes' points" : ": it goes on the wall at the pin";
+  return "";
+}
+
+/**
+ * The refusal for a flag the piece's kind does not take, if any: a flag given to the wrong kind is never dropped
+ * silently (an arrow given --to-note pointed at the next turn instead). An unknown kind is the engine check's to refuse.
+ */
+export function flagRefusal(piece: Piece): string | undefined {
+  if (!Object.hasOwn(RECIPES, piece.kind)) return undefined;
+  for (const { key, flag, only, not } of FLAG_KINDS) {
+    if (piece[key] === undefined || piece[key] === false) continue;
+    if (only && !only.includes(piece.kind)) return `${flag} only applies to ${orList(only.map(aKind))}${flagHint(piece.kind, flag)}`;
+    if (not?.includes(piece.kind)) return `${aKind(piece.kind)} takes no ${flag}${flagHint(piece.kind, flag)}`;
+  }
+  return undefined;
+}
+
 export function pieceName(note: number | undefined, kind: string, index: number): string {
   return `${note === undefined ? "at" + (index + 1) : "note" + note}-${kind}`;
 }

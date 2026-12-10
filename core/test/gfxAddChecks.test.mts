@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  chooseDesign, groundDisagreement, groundStop, setValueProblem,
+  chooseDesign, flagRefusal, groundDisagreement, groundStop, parseArgs, setValueProblem,
 } from "../src/gfxAdd.ts";
 
 const timeout = { timeout: 10_000 };
@@ -66,6 +66,30 @@ test("on PlayCanvas the helper picks a design PlayCanvas draws: ribbon for a rou
   // with fitting on, PlayCanvas draws no design: the pick stays and the engine check refuses it
   assert.equal(chooseDesign("route", undefined, station, [], "playcanvas", true).design, "chevronLane");
   assert.equal(chooseDesign("paint", undefined, station, [], "playcanvas", false).design, "lightStrip");
+});
+
+test("a flag the kind does not take is refused, as --post and --src always were", timeout, () => {
+  const refusal = (args: string) => flagRefusal(parseArgs(args.split(" ")).pieces[0]);
+  assert.equal(refusal("--note 1 --kind title --post"), "--post only applies to a label");
+  assert.equal(refusal("--note 1 --kind neon --src a.mp4"), "--src only applies to a screen");
+  assert.equal(refusal("--note 1 --kind title --text Hall --mount wall"), "--mount only applies to a board or a screen");
+  assert.equal(refusal("--note 1 --kind arrow --to-note 2"),
+    "--to-note only applies to a route, a paint strip or a ticker. Use --target <u,v> or --target-note <N> to aim an arrow.");
+  assert.equal(refusal("--note 1 --kind route --target-note 2"),
+    "--target-note only applies to an arrow. Use --to <u,v>, --to-note <N> or --along-walk <m> to end a path.");
+  assert.match(refusal("--note 1 --kind ticker --text Live --to 5,5")!, /^--to only applies to a route or a paint strip\. A ticker takes its other end from --to-note only\.$/);
+  assert.match(refusal("--note 1 --kind ticker --text Live --to-note 2 --along-walk 3")!, /^--along-walk only applies to a route or a paint strip\. A ticker/);
+  assert.equal(refusal("--note 1 --kind title --text Hall --glyph left"), "--glyph only applies to a paint strip, a neon or a pylon");
+  assert.equal(refusal("--note 1 --kind arrow --text Hi"), "an arrow takes no --text");
+  assert.equal(refusal("--note 1 --kind screen --src a.mp4 --text Hi"), "a screen takes no --text: it shows the clip given with --src");
+  assert.equal(refusal("--note 1 --kind neon --text Open --ground 0"), "a neon takes no --ground: it goes on the wall at the pin");
+  assert.equal(refusal("--note 1 --kind ticker --text Live --to-note 2 --ground 0"), "a ticker takes no --ground: it runs between its two notes' points");
+  for (const fine of ["--note 1 --kind arrow --target-note 2 --ground 0 --t0 1 --design lightTube", "--note 1 --kind paint --text Exit --glyph left --to-note 2",
+    "--note 1 --kind board --text Gate --mount hang --ground 0", "--note 1 --kind screen --src a.mp4 --mount wall", "--note 1 --kind label --text A --post",
+    "--note 1 --kind route --along-walk 6", "--note 1 --kind pylon --text Exit --glyph left", "--note 1 --kind ticker --text Live --to-note 2"]) {
+    assert.equal(refusal(fine), undefined, fine);
+  }
+  assert.equal(refusal("--note 1 --kind gizmo --mount wall"), undefined, "an unknown kind is the engine check's to refuse");
 });
 
 // ---- the helper itself, on a project whose Python tools and renders answer from measure.json ----
@@ -244,4 +268,26 @@ test("CLI passes roadsurface's warnings on as the piece's warnings, with the hal
   const real = p.run("--note", "1", "--kind", "route", "--to", "6,-1", "--ground", "0", "--no-stills");
   assert.equal(real.status, 0, real.stderr);
   assert.match(real.stdout, /^ {2}roadsurface: low-confidence hole at \(\+4\.000, -1\.000\)/m);
+});
+
+test("CLI refuses a flag the kind does not take before measuring or writing anything", { timeout: 120_000 }, async t => {
+  const p = project(t, "flags");
+  p.measure({ samples: ["+0.000", "+0.005", "+0.010"] });
+  const before = p.items();
+  for (const [args, message] of [
+    [["--note", "1", "--kind", "title", "--text", "Hall", "--mount", "wall"], /--mount only applies to a board or a screen/],
+    [["--note", "1", "--kind", "arrow", "--to-note", "4"], /--to-note only applies to a route, a paint strip or a ticker\. Use --target/],
+    [["--note", "1", "--kind", "route", "--along-walk", "6", "--target", "1,1"], /--target only applies to an arrow/],
+    [["--note", "1", "--kind", "arrow", "--text", "Hi"], /an arrow takes no --text/],
+  ] as [string[], RegExp][]) {
+    const refused = p.run(...args, "--no-stills");
+    assert.equal(refused.status, 1, args.join(" "));
+    assert.match(refused.stderr, message, args.join(" "));
+  }
+  assert.equal(p.items(), before);
+  assert.deepEqual(p.calls(), [], "nothing measured");
+  // --at with no --t0 starts at 0 s, and says so
+  const at = p.run("--at", "3,-1", "--kind", "title", "--text", "Hall", "--ground", "0", "--dry-run");
+  assert.equal(at.status, 0, at.stderr);
+  assert.match(at.stderr, /^at1-title {2}no --t0: it starts at 0 s, facing where the walker is then; give --t0 <s> to start it later$/m);
 });

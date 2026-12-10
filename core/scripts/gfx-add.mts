@@ -7,7 +7,7 @@ import {
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-  anchorOf, applySet, boardMount, chooseDesign, engineRefusal, insertEntries, parseArgs, pieceName, preconditionWarnings, readNotes, setValueProblem,
+  anchorOf, applySet, boardMount, chooseDesign, engineRefusal, flagRefusal, insertEntries, parseArgs, pieceName, preconditionWarnings, readNotes, setValueProblem,
   alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundQuality, groundStop, hangReach, lastHeading, nextTurnTarget, SENTINEL, denseLayers, profileBins, signHang, sentinelHint, STANDS_AT_PIN, walkPath,
   readWallFit, wallArgs, wallInputs, wallPoint, wallWarnings,
   type AddRequest, type Note, type PaintGrid, type Piece,
@@ -710,8 +710,8 @@ async function run(request: AddRequest) {
   for (const [index, piece] of request.pieces.entries()) {
     const name = pieceName(piece.note, piece.kind, index);
     try {
-      if (piece.post && piece.kind !== "label") throw new Error("--post only applies to a label");
-      if (piece.src !== undefined && piece.kind !== "screen") throw new Error("--src only applies to a screen");
+      const refusal = flagRefusal(piece); // a flag the kind does not take stops it, as --post and --src always did
+      if (refusal) throw new Error(refusal);
       checkEngine(engine, piece.kind, piece.design, !!GFX.fit);
       const choice = chooseDesign(piece.kind, piece.design, place, treatments, engine, !!GFX.fit);
       checkEngine(engine, piece.kind, choice.design, !!GFX.fit);
@@ -719,6 +719,9 @@ async function run(request: AddRequest) {
       const needsNotes = [piece.note, piece.toNote, piece.targetNote].some(id => id !== undefined);
       if (onWall(piece)) wallPoint(needsNotes ? projectNotes() : [], piece);
       const placement = placementFor(piece, needsNotes ? projectNotes() : []);
+      if (piece.at && piece.t0 === undefined) {
+        reportFor(name)(`${name}  no --t0: it starts at 0 s, facing where the walker is then; give --t0 <s> to start it later`, true);
+      }
       prepared.push({ piece, name, design: choice.design, placement });
     } catch (error) { failed(name, error); }
   }
