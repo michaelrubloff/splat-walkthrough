@@ -132,6 +132,11 @@ For paint, run `python -I tools/roadsurface.py U0,V0 U1,V1 --name <item>` along 
 Import `src/generated/paint_<item>.json` as the item's `ground`. Confirm any low-confidence detected hole
 printed as a warning against the scan. Supply a measured center and radius with `--hole u,v,r` (repeatable).
 Use `--no-detect` to keep only the holes you supply.
+Through the helper, roadsurface's warnings come back as the piece's (`roadsurface: ...`) with the `--half` and `--slab`
+it used: check the cutout on the sheet, and to change holes rerun `python -I tools/roadsurface.py <from> <to> --name
+<piece> --half H --slab A,B --hole u,v,r` (or `--no-detect`), then `node scripts/gfx-add.mts --stills-only`. Report it;
+do not change it without asking. The helper measures a paint strip's floor as wide as its words, which run across the
+walk (`--half` is half their width plus 0.3 m).
 
 To time an entrance to the walk, use `wake: { within: distance }` for horizontal distance in meters or
 `wake: { inView: true }` for the first frame in view. Both start looking at `t0`. An item's `fx` list can
@@ -162,6 +167,7 @@ point on the scan stops with `pin it on the wall itself`; nothing is placed in t
 | `width` | the flat, unbroken run of wall through `at` |
 | `top` | the world height to which the plane continues above `at` |
 | `rms` | the plane fit's residual in meters |
+| `clutter` | how far the front of everything in the band stands out from `at`: over 0.05 m, something stands in front of the wall, and the helper warns `something stands <c> m in front of the wall here; the piece is on the wall behind it` |
 
 The front face of a wall piece stands at least 0.08 m off `at`, on mounting hardware that bridges the gap (0.03 m was
 swallowed by the wall's own splats). A piece wider than `width` warns `wider than the flat wall here (<w> m): make it
@@ -227,7 +233,7 @@ PowerShell 5.1 write each `"` inside `--debug-opts` as `\"`) and compare it with
 | `deadBulbs` | 12 % of emissive elements go dark (at least one in any bank of three or more): neon segments, bulbs, LEDs, flip dots stuck on one side, a dead monitor in a stack |
 | `grime`, `rust` | enamel, iron and steel get seeded weathering: a soft multiplicative tint (at most 30 % darker, rust a low-chroma oxide brown) gathered at edges, rivets, bottoms and drip lines, kept off lettering. Tubes, bulbs and meshes without a plate-spanning uv stay clean |
 | `frost`, `snowCap` | upper faces and top edges |
-| `drained` | emissive colors at 0.6 saturation |
+| `drained` | emissive colors keep 0.4 of their saturation |
 | `festive` | marquee and neon: warmer, richer colors; bulbs alternate two colors |
 | `neglected` | hung and blade pieces hang up to 2 degrees off true; dull finish |
 | `pristine` | glossier finish, no wear |
@@ -238,6 +244,31 @@ PowerShell 5.1 write each `"` inside `--debug-opts` as `\"`) and compare it with
 and a `manifest.json` (with each frame's mean color, for the screen's light). The clip is resampled to the film's rate, so
 the frame rule is `i = clamp(floor((t - tOn) * fps + 1e-6), 0, count - 1)`: film frame k after the screen comes on shows
 file k, a clip shorter than the screen's time holds its last frame, and a frame depends on film time alone.
+
+## The helper's stops and warnings
+
+What `node scripts/gfx-add.mts` refuses, and what it reports, beyond the guide's steps:
+
+- **Flags.** A flag the piece's kind does not take is refused (`--mount` on a title, `--to-note` on an arrow,
+  `--ground` on a wall piece or a ticker); an `--at` piece without `--t0` starts at 0 s and the helper says so.
+- **Ground at the pin.** When the ground the helper measures round a floor piece's note (arrow, route, paint, dimension,
+  title, pylon) lies more than 0.3 m from the pinned point, as stray splats under stairs can make it, the helper stops:
+  pass `--ground <the pin's height>` if the piece stands where the note is pinned, or pin the note over even floor.
+- **`--set` types.** `--set` takes JSON for lists and points (`--set 'note1-title.lines=["East"]'`; in PowerShell 5.1
+  write each inner quote as `\"`) and refuses a value of another type than the field's.
+- **Design.** With no `--design` the helper picks a design the engine draws (a PlayCanvas route is `ribbon`) and names
+  the one that suits the place best.
+- **A board or a screen whose note has no point** stops: pin the note on the wall itself or on the floor under what it
+  hangs from, or start the piece with `--at <u,v> --t0 <the note's t> --mount hang` instead of `--note N` to hang it
+  at a spot the user gives.
+- **A board the walk never comes within 6 m of** after its t0 gets no wake: it flips at its t0, and the helper says how
+  near the walk comes.
+- **Order of the report.** The helper prints its checks first, then renders the stills; what they add and the sheet path
+  follow.
+- **Level change.** A lane run `--along-walk` stops short of a level change and warns (`the floor changes level after X m;
+  the lane stops at Y m`): offer `--to u,v` to run past the step.
+- **Light check.** A light pair that changed nothing (the piece out of view there) is not counted; the helper says `light
+  not checked` and the next run checks it again.
 
 ## Place sheet
 

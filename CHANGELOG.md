@@ -31,7 +31,8 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
   distance and the `--set` of `from` and `to` that stand its housing 0.08 m clear of each face.
 - Wall pieces use `tools/wallat.py` to measure the wall at the note's point. Pin the note on the wall itself; a piece wider than the flat wall warns and stays where it was pinned. Wall pieces stand at least 0.08 m off the wall.
 - `tools/wallat.py` puts `at` on the wall's own splats: a pipe, a lamp or a sign in front of the wall no longer pulls a
-  piece 0.2 to 0.45 m off it. It warns when something stands more than 0.05 m out (`clutter` in its JSON).
+  piece 0.2 to 0.45 m off it. It warns when something stands more than 0.05 m out (`clutter` in its JSON), and
+  `gfx-add` passes that on as the piece's warning.
 - A film draws at most 8 piece lights; more merge, closest first, and the report names them. Two lights out of each
   other's reach do not merge into a line across the gap: the one that reaches further keeps its light.
 - Lit pieces light the scan near them as lights do: the scan's color is multiplied in linear light by the piece's
@@ -40,10 +41,28 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
   everything evenly. `--debug-opts noSpill=true` renders without it. A piece's shadow no longer dims its own light, and
   a `lightStrip` inscription lights the floor along it a little instead of a pool 2 m round one point.
 - Paint from a note reads across the walk toward the walker (it read along the walk, so a `straight` glyph pointed
-  to the walker's left): `straight` points ahead, `right` and `left` to the walker's right and left. Lettering larger
-  than its strip warns with both lengths and the capitals that fit; it is not resized.
+  to the walker's left): `straight` points ahead, `right` and `left` to the walker's right and left. `gfx-add` measures
+  the floor as wide as the words across the walk; lettering longer along the walk than its strip warns with both
+  lengths and the capitals that fit, and is not resized.
 - `gfx-add` stopped on uneven ground round a note (a stair head) without a way on; it now offers the walk's floor
-  there as `--ground`.
+  there as `--ground`. A floor piece (arrow, route, paint, dimension, title, pylon) whose measured ground agrees but
+  lies over 0.3 m from its pin (stray splats under stairs) also stops, offering `--ground <the pin's height>`.
+- `gfx-add` refuses a flag the piece's kind does not take (`--mount` on a title, `--to-note` on an arrow, `--ground` on
+  a wall piece or a ticker), as it did `--post` and `--src`; an `--at` piece without `--t0` warns that it starts at 0 s.
+- `gfx-add --set` refuses a value of another type than the field's (a word where the field takes a list, a number or
+  a point), naming the type, before anything is written.
+- With no `--design`, `gfx-add` picks a design the engine draws (a route at a station is `ribbon` on PlayCanvas) and
+  names the one that suits the place best.
+- `gfx-add` passes roadsurface's warnings on as the piece's, with the `--half` and `--slab` it ran; a lane cut short at
+  a level change is a warning. A board or screen note with no point offers `--at <u,v> ... --mount hang` in place of
+  the note.
+- `gfx-add`'s report checks the capitals of neon, blade, marquee and ticker words too, and how near the walk passes
+  every upright piece (a board and a screen too); it prints its checks before the stills render, and a piece never
+  wholly in frame reads `never wholly in frame`. The tiles go to `tools/gfxstills.py` in `tools/out/gfx/tiles.json`
+  (`--tiles-file`). The light check is taken where a ground piece is in view, and a pair that changes nothing is not
+  spent: the next run checks it again.
+- Every fitted piece's `flicker` now dips to 0.24 of its steady light (it was 0.44), and `drained` keeps 0.4 of a
+  color's saturation (it was 0.6).
 - A lightbox's face (`sign`, `blade`) is drawn at most 1.3 times the local white, so it no longer blows out to white
   with a bloom over its lettering.
 - `gfx-add` fails a piece that is never wholly in frame from its front once finished (a plate seen only from behind
