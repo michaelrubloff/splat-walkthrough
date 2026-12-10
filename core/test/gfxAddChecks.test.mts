@@ -1,0 +1,153 @@
+// gfx-add's guards and report: the ground at the pin, --set types, the PlayCanvas pick, roadsurface's warnings, flags a
+// kind does not take, the report's lists and its order, the light check's frame and the hung board's one measurement.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  groundDisagreement, groundStop,
+} from "../src/gfxAdd.ts";
+
+const timeout = { timeout: 10_000 };
+const sheet = { name: "Station", measured: { palette: [], brightness: 0.5, kelvin: 5600, keyLight: null } };
+const station = { ...sheet, setting: "station" };
+
+test("ground that agrees round the note but lies far from the pin (stray splats under stairs) stops, offering the pin's height", timeout, () => {
+  // Chambers Street stairs: vclear builds a ground from a few stray splats under the step, the three probes agree
+  // within 26 mm, and the note is pinned on the step at 1.5 m.
+  const stop = groundStop([0.088, 0.062, 0.081], () => 0, 312, 1.5);
+  assert.ok(stop);
+  assert.match(stop, /^Ground measured at 0\.081 m round the note is 1\.42 m below the pinned point \(1\.500 m\)/);
+  assert.match(stop, /pass --ground 1\.500 if the piece stands where the note is pinned, or pin the note over even floor/);
+  assert.equal(groundStop([0.088, 0.062, 0.081], () => 0, 312, 0.38), undefined, "0.30 m apart is within the limit");
+  assert.equal(groundStop([0.088, 0.062, 0.081], () => 0, 312), undefined, "no pin (--at): nothing to compare");
+  assert.match(groundStop([4.3, 4.31, 4.3], () => 4.3, 1, 3.9)!, /0\.40 m above the pinned point \(3\.900 m\)/);
+  // A stair head beside the note: the samples disagree, and the stop is fix-light's, with the walk's floor offered.
+  assert.equal(groundStop([0.41, 0.98, 0.62], () => 0, 312, 0.5), groundDisagreement([0.41, 0.98, 0.62], 0, 312));
+});
+
+// ---- the helper itself, on a project whose Python tools and renders answer from measure.json ----
+
+const pin = { t: 2.5, frame: 75, text: "here", where: { u: -4, v: 5 } };
+const NOTES = [
+  { ...pin, id: 1, point: { u: 3, v: -1, y: 0 } }, // on the floor
+  { ...pin, id: 2, point: { u: 3, v: -1, y: 1.5 } }, // on a step of the stairs, over stray splats at the floor
+  { ...pin, id: 3, point: null },
+  { ...pin, id: 4, point: { u: 1, v: 2, y: 1.6 } }, // on a wall
+];
+const fixtureTools = `
+const fs = require("node:fs");
+const cp = require("node:child_process");
+const record = args => fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
+const config = () => fs.existsSync("measure.json") ? JSON.parse(fs.readFileSync("measure.json", "utf8")) : {};
+cp.execFileSync = (cmd, args) => {
+  const fixture = config();
+  record(args);
+  if (args[1] === "scripts/export-gfx.mts" || args[1] === "tools/gfxcover.py") {
+    const names = Object.keys(JSON.parse(fs.readFileSync("tools/out/gfx/pieces.json")));
+    const items = names.map(name => ({ name, kind: name.split("-").pop(), f0: 0, done: 6, f1: 20, inFrame: Array(20).fill(1),
+      ground: /-(route|paint)$/.test(name), rows: fixture.covered ? [[0.2, 1]] : [] }));
+    if (args[1] === "scripts/export-gfx.mts") {
+      fs.writeFileSync("tools/out/gfx_projection.json", JSON.stringify({ fps: 30, frames: 20, items }));
+      return items.map(it => it.kind + ' "' + it.name + '": draws 0.00-0.20 s\\n' + (fixture.smallCaps
+        ? "  capitals about 17-30 px on a 1920x1080 frame while it can be read   <-- under 18 px: make it larger or bring it nearer"
+        : "  capitals about 28-30 px on a 1920x1080 frame while it can be read")).join("\\n");
+    }
+    fs.writeFileSync(args[3], JSON.stringify({ fps: 30, step: 8, items }));
+    return "";
+  }
+  if (cmd !== "fixture-python" || args[0] !== "-I") throw Error("Unexpected " + cmd);
+  if (args[1] === "tools/vclear.py") return [0, 1, 2].map(k => "UV (" + args[2 + 2 * k] + ", " + args[3 + 2 * k] + ") r 0.35: 100 splats; ground "
+    + fixture.samples[k] + " m; " + (fixture.underside ? "underside overhead " + fixture.underside + " m; clear 2.90 m; opacity in the gap 0.0"
+    : "nothing dense overhead above 2.5 m")).join("\\n") + "\\n";
+  if (args[1] === "tools/wallat.py") {
+    if (!fixture.wall) throw Object.assign(new Error("Command failed"), { status: 2, stdout: "", stderr: "no wall at " + args[2] + ": the plane fit is 0.31 m off\\n" });
+    return JSON.stringify(fixture.wall) + "\\n";
+  }
+  if (args[1] !== "tools/roadsurface.py") throw Error("Unexpected " + args[1]);
+  const name = args[args.indexOf("--name") + 1];
+  const from = args[2].split(",").map(Number), to = args[3].split(",").map(Number);
+  const du = to[0] - from[0], dv = to[1] - from[1], len = Math.hypot(du, dv), step = 0.1;
+  const half = +args[args.indexOf("--half") + 1], ns = Math.ceil(len / step) + 1, nd = Math.ceil(2 * half / step) + 1;
+  const h = Array(ns * nd).fill(0);
+  if (fixture.stepAt !== undefined) for (let k = 0; k < h.length; k++) if (k % ns * step >= fixture.stepAt - 1e-9) h[k] += 0.16;
+  const grid = { from, to, origin: [from[0] + half * dv / len, from[1] - half * du / len], step, ns, nd, along: [du / len, dv / len],
+    across: [-dv / len, du / len], hMed: h, hTop: h, holes: [], captured: h.map(() => 1) };
+  fs.writeFileSync("src/generated/paint_" + name + ".json", JSON.stringify(grid));
+  return ["wrote src/generated/paint_" + name + ".json (1 KB): " + ns + "x" + nd + " at 0.1 m, y=[+0.000..+0.000] m, holes=0, filled h:0 light:0",
+    ...(fixture.roadWarnings ?? []).map(w => "  WARNING: " + w)].join("\\n") + "\\n";
+};
+cp.spawn = (cmd, args) => {
+  if (cmd !== "fixture-python" || args[1] !== "tools/gfxstills.py" || args[2] !== "--tiles-file" || args[4] !== "--out"
+      || args[5] !== "tools/out/gfx/sheet.jpg") throw Error("Wrong stills invocation " + JSON.stringify(args));
+  const fixture = config();
+  const tiles = JSON.parse(fs.readFileSync(args[3], "utf8"));
+  record([...args, tiles]);
+  const lines = ["expected 44 s", "sheet tools/out/gfx/sheet.jpg (" + tiles.length + " tiles)"];
+  for (const t of tiles.filter(t => t.gfx && t.check)) {
+    const px = t.check === "light" && fixture.darkLight ? 0 : 42;
+    lines.push("changed " + t.label + " " + px + " px");
+    if (t.check === "ground") lines.push("warning: " + t.piece + " may not read (42 px changed)");
+    if (t.check === "light" && !px) lines.push("warning: light not checked: the pair changed 0 px at frame " + t.frame + "; the next run checks it again");
+  }
+  const child = new (require("node:events").EventEmitter)();
+  child.stdout = require("node:stream").Readable.from([lines.join("\\n") + "\\n"]);
+  child.stdout.on("end", () => setImmediate(() => child.emit("close", 0)));
+  return child;
+};
+require("node:module").syncBuiltinESMExports();
+`;
+
+/** A project with core's sources and gfx-add, the fixture room, these notes, and fake tools that answer from measure.json. */
+function project(t: TestContext, name: string) {
+  const review = fileURLToPath(new URL("../../review/", import.meta.url));
+  const root = mkdtempSync(join(review, `.gfx-add-${name}-test-`));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(new URL("../src/", import.meta.url), join(root, "src"), { recursive: true });
+  const fixture = join(review, "test/fixtures/radix-room/src");
+  cpSync(join(fixture, "generated"), join(root, "src/generated"), { recursive: true });
+  copyFileSync(join(fixture, "scene.json"), join(root, "src/scene.json"));
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(new URL("../scripts/gfx-add.mts", import.meta.url), join(root, "scripts/gfx-add.mts"));
+  mkdirSync(join(root, "review"));
+  const write = (file: string, value: unknown) => writeFileSync(join(root, file), JSON.stringify(value));
+  write("review/notes.json", { notes: NOTES });
+  write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
+  write("src/place.json", sheet);
+  const { PLACEHOLDER: _, ...brand } = JSON.parse(readFileSync(join(root, "src/brand.json"), "utf8"));
+  write("src/brand.json", brand);
+  writeFileSync(join(root, "STATE.md"), "- Approved by the user: motion v3, script");
+  writeFileSync(join(root, "tools-fixture.cjs"), fixtureTools);
+  const file = (path: string) => existsSync(join(root, path)) ? readFileSync(join(root, path), "utf8") : undefined;
+  return {
+    root, write, file,
+    measure: (value: Record<string, unknown>) => write("measure.json", value),
+    run: (...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args],
+      { cwd: root, encoding: "utf8", timeout: 60_000, env: { ...process.env, PYTHON: "fixture-python" } }),
+    calls: () => (file("calls.jsonl") ?? "").split("\n").filter(Boolean).map(line => JSON.parse(line) as unknown[]),
+    items: () => file("src/gfxItems.ts")!,
+    saved: () => file("tools/out/gfx/pieces.json"),
+  };
+}
+const stairs = ["+0.088", "+0.062", "+0.081"];
+
+test("CLI stops a floor piece whose measured ground is far from its pin, and says to pass --ground", { timeout: 120_000 }, async t => {
+  const p = project(t, "pin");
+  p.measure({ samples: stairs });
+  const before = p.items();
+  for (const kind of [["arrow"], ["title", "--text", "Exit"]]) {
+    const stopped = p.run("--note", "2", "--kind", ...kind, "--no-stills");
+    assert.equal(stopped.status, 1, kind[0]);
+    assert.match(stopped.stderr, new RegExp(`^note2-${kind[0]} {2}.*Ground measured at 0\\.081 m round the note is 1\\.42 m below the pinned point \\(1\\.500 m\\).*pass --ground 1\\.500`, "m"));
+    assert.equal(p.items(), before, "nothing written");
+    assert.equal(p.saved(), undefined);
+  }
+  // with the pin's height it goes on; a piece pinned on the floor there, and a label pinned on an object, are not stopped
+  assert.equal(p.run("--note", "2", "--kind", "arrow", "--ground", "1.5", "--dry-run").status, 0);
+  const floor = p.run("--note", "1", "--kind", "arrow", "--dry-run");
+  assert.equal(floor.status, 0, floor.stderr);
+  const label = p.run("--note", "2", "--kind", "label", "--text", "Step", "--dry-run");
+  assert.equal(label.status, 0, label.stderr);
+});

@@ -43,6 +43,25 @@ export function groundDisagreement(samples: number[], walkFloor: number, frame: 
     + "piece stands on that floor, or pin the note over even floor.";
 }
 
+/** The kinds whose note is pinned on the ground they stand on (a label's is on its object, a sign's on or under what it hangs from). */
+export const STANDS_AT_PIN: ReadonlySet<string> = new Set(["arrow", "route", "paint", "dimension", "title", "pylon"]);
+const PIN_GROUND = 0.3; // m: a pin farther than this from the ground measured round it is not on that ground
+
+/**
+ * The stop for the ground measured round a note, if any: the samples disagree (groundDisagreement), or, for a piece
+ * standing at its pin (`pin`, the pinned point's height), they agree more than 0.3 m from it. On the Chambers Street
+ * stairs vclear builds a ground from a few stray splats below the step, and its three probes agree on it.
+ */
+export function groundStop(samples: number[], walkFloor: () => number, frame: number, pin?: number): string | undefined {
+  const { ok, ground } = groundAgreement(samples);
+  if (!ok) return groundDisagreement(samples, walkFloor(), frame);
+  if (pin === undefined || !Number.isFinite(pin) || Math.abs(ground - pin) <= PIN_GROUND + 1e-9) return undefined;
+  const off = pin - ground, at = pin.toFixed(3);
+  return `Ground measured at ${ground.toFixed(3)} m round the note is ${Math.abs(off).toFixed(2)} m ${off > 0 ? "below" : "above"} the `
+    + `pinned point (${at} m), more than the ${PIN_GROUND} m allowed (stray splats under stairs or a step?): pass --ground ${at} if `
+    + "the piece stands where the note is pinned, or pin the note over even floor.";
+}
+
 /** One vclear point: its first overhead layer and the dense layers it lists (heights, lowest first). */
 export type HangSample = { underside: number; layers?: number[] };
 const HANG_AGREE = 0.3; // m: two points are on one structure when their layers are this close

@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   anchorOf, applySet, boardMount, chooseDesign, engineRefusal, insertEntries, parseArgs, pieceName, preconditionWarnings, readNotes,
-  alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundDisagreement, groundQuality, hangReach, lastHeading, nextTurnTarget, SENTINEL, denseLayers, profileBins, signHang, sentinelHint, walkPath,
+  alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundQuality, groundStop, hangReach, lastHeading, nextTurnTarget, SENTINEL, denseLayers, profileBins, signHang, sentinelHint, STANDS_AT_PIN, walkPath,
   readWallFit, wallArgs, wallInputs, wallPoint, wallWarnings,
   type AddRequest, type Note, type PaintGrid, type Piece,
 } from "../src/gfxAdd.ts";
@@ -119,7 +119,10 @@ function measureGround(piece: Piece, name: string, anchor: UV, heading: UV, walk
   const grounds = samples.map(p => Number.isNaN(p.ground) ? fallback ?? NaN : p.ground);
   const result = groundAgreement(grounds);
   if (piece.ground === undefined) {
-    if (!result.ok) throw new Error(groundDisagreement(grounds, walk.floor(frame), frame));
+    // A piece standing at its pin is measured near the pin's own height: stray splats under stairs agree with each other.
+    const pin = fallback === undefined && STANDS_AT_PIN.has(piece.kind) ? point?.y : undefined;
+    const stop = groundStop(grounds, () => walk.floor(frame), frame, pin);
+    if (stop) throw new Error(stop);
     if (fallback === undefined) say(`${name}  ground ${result.ground.toFixed(3)} m, three points within ${(result.spread * 1000).toFixed(0)} mm.`);
   }
   const ground = piece.ground ?? result.ground;

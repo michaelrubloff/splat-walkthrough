@@ -473,9 +473,11 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   copyFileSync(new URL("../scripts/gfx-add.mts", import.meta.url), join(root, "scripts/gfx-add.mts"));
   mkdirSync(join(root, "review"));
   const write = (file: string, value: unknown) => writeFileSync(join(root, file), JSON.stringify(value));
+  // Note 7 is pinned on the floor: a floor piece measured there stands within 0.3 m of its pin.
+  const floorPin = { ...pin, id: 7, point: { u: 3, v: -1, y: 0 } };
   write("review/notes.json", { notes: [pin, { ...pin, id: 2, point: { u: 1, v: 2, y: 11 } }, { ...pin, id: 3, where: undefined },
     { ...pin, id: 4, point: { u: 6, v: -1, y: 10.1 } }, { ...pin, id: 5, point: { u: 6, v: -1, y: 10.5 } },
-    { ...pin, id: 6, point: { u: 3.5, v: -1, y: 10 } }] });
+    { ...pin, id: 6, point: { u: 3.5, v: -1, y: 10 } }, floorPin] });
   write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
   write("src/place.json", sheet);
   writeFileSync(join(root, "STATE.md"), approved);
@@ -617,7 +619,7 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
     assert.ok(noWhere.stdout.includes("faceToward: " + JSON.stringify({ u: nu, v: nv })));
   }
   const beforeBatch = calls().length;
-  const batch = run("--note", "1", "--kind", "arrow", "--target-note", "2",
+  const batch = run("--note", "7", "--kind", "arrow", "--target-note", "2",
     "--note", "2", "--kind", "route", "--design", "paintedLane", "--along-walk", "6", "--ground", "0", "--dry-run");
   assert.equal(batch.status, 0, batch.stderr);
   assert.match(batch.stdout, /target: \{"u":1,"v":2\}/);
@@ -661,7 +663,7 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   assert.match(disagree.stderr, /differ by 0\.050/);
   assert.equal(items(), before);
   write("measure.json", { samples: ["+0.000", "+0.005", "+0.010"] });
-  const dimension = run("--note", "1", "--kind", "dimension", "--text", "Clearance", "--no-stills");
+  const dimension = run("--note", "7", "--kind", "dimension", "--text", "Clearance", "--no-stills");
   assert.equal(dimension.status, 0, dimension.stderr);
   assert.match(items(), /top: 7\.2/);
   // A sign pinned on what it hangs from (the click is overhead) hangs from the click, with no vclear underside needed.
@@ -715,7 +717,7 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   // A ticker runs between two notes at their mean height, with rods up to the underside at the middle of the band.
   write("review/notes.json", { notes: [pin, { ...pin, id: 2, point: { u: 1, v: 2, y: 11 } }, { ...pin, id: 3, where: undefined },
     { ...pin, id: 4, point: { u: 6, v: -1, y: 10.1 } }, { ...pin, id: 5, point: { u: 6, v: -1, y: 10.5 } },
-    { ...pin, id: 6, point: { u: 3.5, v: -1, y: 10 } }] });
+    { ...pin, id: 6, point: { u: 3.5, v: -1, y: 10 } }, floorPin] });
   write("measure.json", { samples: ["+0.000", "+0.005", "+0.010"], underside: "11.00" });
   const beforeTicker = calls().length;
   const ticker = run("--note", "1", "--kind", "ticker", "--design", "newsCrawl", "--text", "Live", "--text", "Trains running",
@@ -806,7 +808,7 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   assert.equal(hold.status, 0, hold.stderr);
   assert.match(hold.stdout, /Followed 0\.00 m of walk, extended 6\.00 m/);
   write("measure.json", { samples: ["+0.000", "+0.000", "+0.000"], legacy: true });
-  const legacyGrid = run("--note", "2", "--kind", "paint", "--glyph", "left", "--to", "1,4", "--dry-run");
+  const legacyGrid = run("--note", "7", "--kind", "paint", "--glyph", "left", "--to", "1,4", "--dry-run");
   assert.equal(legacyGrid.status, 0, legacyGrid.stderr);
   assert.match(legacyGrid.stdout, /coverage unknown/);
   const beforeBadNote = items();
