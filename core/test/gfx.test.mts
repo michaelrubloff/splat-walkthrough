@@ -4089,6 +4089,28 @@ test("digital pixel rows go dead (12 % of 24 bands, seeded) and dim the light; f
   });
 });
 
+test("a flickering digital pylon's screen glow and its light flicker in one phase, at film time", { timeout: 60_000 }, async t => {
+  const { flickerGain, flickerPhase } = await import("../src/gfxTreat.ts");
+  await withSignDoc(async () => {
+    const log = t.mock.method(console, "log", () => {});
+    const at = async (treat: PylonItem["treat"], time: number) => {
+      const { e, gfx } = await buildPylons([pylonItem("digital", { treat, seed: 9, t0: 1.7 })], t);
+      gfx.update(time);
+      const glow = meshesOf(gfx).map(mesh => mesh.material as InstanceType<typeof THREE.Material>)
+        .find(material => material.userData.screenGlow)!.userData.screenGlow as { value: number };
+      return { glow: glow.value, light: e.pieceLights!.slots[0].radiance.value.length() };
+    };
+    const phase = flickerPhase(9);
+    for (const time of [6, 6.013, 6.041, 6.09, 7.3]) {
+      const flicker = await at(["flicker"], time), steady = await at([], time);
+      const gain = flickerGain(time, phase);
+      assert.ok(Math.abs(flicker.glow - gain) < 1e-9, `${time} s: the screen at ${flicker.glow}, the flicker at ${gain}`);
+      assert.ok(Math.abs(flicker.light / steady.light - gain) < 1e-6, `${time} s: the light at ${flicker.light / steady.light}, the flicker at ${gain}`);
+    }
+    log.mock.restore();
+  });
+});
+
 test("PlayCanvas refuses every pylon design before writing, Radix takes them", { timeout: 10_000 }, () => {
   for (const design of pylonDesigns) {
     assert.match(engineRefusal("playcanvas", "pylon", design, false)!, /PlayCanvas cannot draw pylon \(.+\) with fitting\. Use Radix in Remotion or HyperFrames\./);

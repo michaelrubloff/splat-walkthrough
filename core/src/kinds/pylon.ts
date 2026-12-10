@@ -398,7 +398,7 @@ function makeDigital(k: Common): Part {
       const st = pylonState(s, it, 1);
       body.position.y = st.rise - h;
       panel.rotation.y = st.turn[0];
-      glow.value = flickerAt(s);
+      glow.value = flickerAt(it.t0 + s); // film time, as the light's power reads it
       c.setTransform(1, 0, 0, 1, 0, 0);
       c.fillStyle = css(SCREEN_NAVY);
       c.fillRect(0, 0, W, H);
