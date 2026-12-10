@@ -2,7 +2,8 @@
 
 A graphic stands inside the capture instead of lying on top of the video: real things pass in front of it, and the
 phone's lens, exposure and motion blur treat it like the scan. Add graphics only after the walk is approved
-(Stage 2). This page is the whole path for adding a Library piece; use
+(Stage 2). Library pieces are only for a film of one capture (the helper refuses a film of several places).
+This page is the whole path for adding a Library piece; use
 [guide-graphics-reference.md](guide-graphics-reference.md) for new designs, fitting details, the
 [place-sheet brief](guide-graphics-reference.md#place-sheet) and failures the helper names. Paint, arrows, alternate
 route designs and fitting need Radix on WebGPU (Remotion or HyperFrames); PlayCanvas draws the original six designs

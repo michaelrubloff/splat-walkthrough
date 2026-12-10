@@ -211,3 +211,29 @@ test("a later --at piece of the same kind gets the next free name instead of rep
   assert.equal(afterHand.status, 0, afterHand.stderr);
   assert.match(afterHand.stdout, /name: "at6-title"/);
 });
+
+test("a film of several places is refused before anything is measured or written", { timeout: 60_000 }, t => {
+  const { root, run, text, calls } = project(t);
+  const add = ["--at", "3,-1", "--kind", "title", "--text", "West", "--ground", "0", "--t0", "1"];
+  const first = run([...add, "--no-stills"]);
+  assert.equal(first.status, 0, first.stderr);
+  const items = text("src/gfxItems.ts"), pieces = text("tools/out/gfx/pieces.json"), made = calls().length;
+  const scene = JSON.parse(text("src/scene.json")!);
+  writeFileSync(join(root, "src/scene.json"), JSON.stringify({ ...scene, places: [{ ply: "public/platform.ply" }] }));
+  for (const args of [add, [...add, "--dry-run"], ["--set", "at1-title.cap=2"], ["--stills-only"], ["--stills-only", "--dry-run"]]) {
+    const result = run(args);
+    assert.equal(result.status, 1, args.join(" "));
+    assert.equal(result.stderr.trim(), "graphics inside the scan are for a film of one capture: this film has several places");
+    assert.equal(result.stdout, "");
+    assert.equal(text("src/gfxItems.ts"), items);
+    assert.equal(text("tools/out/gfx/pieces.json"), pieces);
+    assert.equal(calls().length, made);
+  }
+  const fields = run(["--fields", "title"]);
+  assert.equal(fields.status, 0, fields.stderr);
+  // An empty places list is a film of one place, and a project without src/scene.json is not refused here.
+  writeFileSync(join(root, "src/scene.json"), JSON.stringify({ ...scene, places: [] }));
+  assert.equal(run([...add, "--dry-run"]).status, 0);
+  rmSync(join(root, "src/scene.json"));
+  assert.doesNotMatch(run([...add, "--dry-run"]).stderr, /several places/);
+});

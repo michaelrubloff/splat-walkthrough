@@ -446,6 +446,11 @@ async function run(request: AddRequest) {
   if (!request.pieces.length && !request.set.length && !request.stillsOnly) {
     throw new Error("Give --note N or --at u,v and --kind, or use --fields, --set or --stills-only.");
   }
+  // Every measurement is in the first place; gfxcover would refuse only after the pieces were written.
+  const scene = existsSync("src/scene.json") ? json("src/scene.json") : {};
+  if (Array.isArray(scene.places) && scene.places.length) {
+    throw new Error("graphics inside the scan are for a film of one capture: this film has several places");
+  }
   const readText = (file: string) => { try { return read(file); } catch { return undefined; } };
   python = pythonFor(request.python, process.env, process.platform, readText, existsSync, homedir());
   if (request.stillsOnly && !request.set.length) {
