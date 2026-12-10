@@ -249,20 +249,19 @@ const recipes = {
     needsText: false, // A row of glyphs can stand alone.
     usesLine: true,
     selfLit: design => design === "lightStrip",
-    // The words run across the walk, so a strip shorter than them (a level change cuts it) leaves them past its ends or
-    // off the floor measured for them: say so, with what fits. The piece stays as built.
+    // The words run across the walk (gfx-add measures the floor as wide as they are) and their rows along the strip: rows
+    // longer than the strip (a level change cuts it) run past its ends, off the floor measured for them. Say so, with
+    // the capitals that fit. The piece stays as built.
     warn(item, input) {
       const line = input?.line;
       if (!line) return [];
       const strip = Math.hypot(line.to.u - line.from.u, line.to.v - line.from.v);
-      const { cap, width, height } = paintSize(item as unknown as PaintItem);
-      const along = height > strip + 1e-9;
-      if (width <= strip + 1e-9 && !along) return [];
-      const fits = downCm(cap * strip / Math.max(width, height));
-      const words = (item.lines as string[] | undefined)?.some(line => line.trim()) ? "words are" : "glyphs are";
-      return [`the ${words} ${width.toFixed(2)} m long across the walk and the lettering ${height.toFixed(2)} m along it, `
-        + `on a strip ${strip.toFixed(2)} m long: it runs past the strip. Offer capitals of ${fits} m (--set ${item.name}.cap=${fits}), `
-        + `shorter words${along ? " or a longer strip" : ""}`];
+      const { cap, height } = paintSize(item as unknown as PaintItem);
+      if (height <= strip + 1e-9) return [];
+      const fits = downCm(cap * strip / height);
+      const rows = ((item.lines as string[] | undefined)?.length ?? 0) + Number(!!(item.glyphs as string[] | undefined)?.length);
+      return [`the lettering runs ${height.toFixed(2)} m along the walk, past the ends of its ${strip.toFixed(2)} m strip: `
+        + `offer capitals of ${fits} m (--set ${item.name}.cap=${fits})${rows > 1 ? ", fewer lines" : ""} or a longer strip`];
     },
     build(input) {
       const { from, to } = measuredLine(input);
@@ -702,7 +701,9 @@ const recipes = {
     },
     build(input) {
       if (!input.text?.some(line => line.trim())) throw new Error(`${input.name} needs text (--text "<line>", once for each line)`);
-      const mount = input.set?.mount ?? input.mount ?? (input.wall ? "wall" : "hang"); // --set <name>.mount=... asks for the other
+      // --set <name>.mount= takes "wall" or "hang", but a saved board has only its own mount's measurement (the wall, or
+      // what it hangs from), so the other stops below on the one it lacks: rerun its note with --mount to change it.
+      const mount = input.set?.mount ?? input.mount ?? (input.wall ? "wall" : "hang");
       // It flips as the camera comes within 6 m (ruling R3), when the walk surely does.
       const common = (at: UV) => ({ message: input.text, ...(boardWakes(input, at) && { wake: { within: BOARD_WAKE } }) });
       let built: Built;
@@ -763,7 +764,9 @@ const recipes = {
     build(input) {
       const src = input.set?.src ?? input.src;
       if (typeof src !== "string" || !src) throw new Error(`${input.name} needs --src <clip or image>: the user's own footage or picture`);
-      const mount = input.set?.mount ?? input.mount ?? (input.wall ? "wall" : "hang"); // --set <name>.mount=... asks for the other
+      // --set <name>.mount= takes "wall" or "hang", but a saved screen has only its own mount's measurement (the wall, or
+      // what it hangs from), so the other stops below on the one it lacks: rerun its note with --mount to change it.
+      const mount = input.set?.mount ?? input.mount ?? (input.wall ? "wall" : "hang");
       const design = input.set?.design ?? input.design;
       const w = typeof input.set?.w === "number" ? input.set.w : SCREEN_W;
       // The picture's height is the clip's shape at this width, written into the entry so every report sees it.

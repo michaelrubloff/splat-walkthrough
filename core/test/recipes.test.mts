@@ -111,27 +111,27 @@ test("paint with no hand outside a project names `hand`, not a module it could n
   });
 });
 
-test("paint larger than its strip warns with the words' length and the strip's, and stays as built", timeout, () => {
-  // EXIT is 4 x 1.6 x 0.84 = 5.38 m long; a level change cut the Chambers Street strip to 2.45 m.
+test("paint lettering longer along the walk than its strip warns with both lengths and the capitals that fit, and stays as built", timeout, () => {
+  // EXIT over a straight glyph: two rows, 1.6 + 1.45 x 1.6 = 3.92 m along the walk; a level change cut the Chambers
+  // Street strip to 2.45 m.
   const from = { u: 0, v: 0 }, cut = { from, to: { u: 0, v: 2.45 } };
-  const input = { ...strip, name: "note2-paint", anchor: from, line: cut, text: ["EXIT"] };
+  const input = { ...strip, name: "note2-paint", anchor: from, line: cut, text: ["EXIT"], glyphs: ["straight"] };
   const { item } = RECIPES.paint.build(input);
-  const [warning, ...more] = RECIPES.paint.warn!(item, input);
-  assert.deepEqual(more, []);
-  assert.match(warning, /\b5\.38 m\b/);
-  assert.match(warning, /\b2\.45 m\b/);
-  assert.match(warning, /--set note2-paint\.cap=0\.72\b/); // 1.6 x 2.45 / 5.38, to the cm below
+  assert.deepEqual(RECIPES.paint.warn!(item, input), ["the lettering runs 3.92 m along the walk, past the ends of its 2.45 m "
+    + "strip: offer capitals of 1 m (--set note2-paint.cap=1), fewer lines or a longer strip"]); // 1.6 x 2.45 / 3.92
   assert.equal(item.cap, undefined, "not resized");
-  // Under it, the straight glyph's row makes it 3.92 m along the walk: past the strip's ends too.
-  const glyph = { ...input, glyphs: ["straight"] };
-  const [tall] = RECIPES.paint.warn!(RECIPES.paint.build(glyph).item, glyph);
-  assert.match(tall, /\b3\.92 m along\b/);
-  assert.match(tall, /longer strip/);
-  // The words that fit, or a strip as long as the lettering, say nothing.
-  const long = { ...input, line: { from, to: { u: 0, v: 6 } } };
-  assert.deepEqual(RECIPES.paint.warn!(RECIPES.paint.build(long).item, long), []);
-  const small = { ...input, set: { cap: 0.72 } };
+  // the capitals it offers fit, and so does a strip as long as the lettering
+  const small = { ...input, set: { cap: 1 } };
   assert.deepEqual(RECIPES.paint.warn!(RECIPES.paint.build(small).item, small), []);
+  const long = { ...input, line: { from, to: { u: 0, v: 3.92 } } };
+  assert.deepEqual(RECIPES.paint.warn!(RECIPES.paint.build(long).item, long), []);
+  // EXIT alone is one row, 1.6 m along the strip: its 5.38 m across the walk is the lane gfx-add measures, not a fault
+  const words = { ...input, glyphs: undefined };
+  assert.deepEqual(RECIPES.paint.warn!(RECIPES.paint.build(words).item, words), []);
+  // one row of glyphs has no lines to drop
+  const arrows = { ...input, text: undefined, glyphs: ["left"], line: { from, to: { u: 0, v: 1.2 } } };
+  assert.deepEqual(RECIPES.paint.warn!(RECIPES.paint.build(arrows).item, arrows), ["the lettering runs 1.60 m along the walk, past "
+    + "the ends of its 1.20 m strip: offer capitals of 1.2 m (--set note2-paint.cap=1.2) or a longer strip"]);
 });
 
 test("--fields route and arrow give their defaults, and say gfx-add measures a route's ground", timeout, () => {
