@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseArgs, pieceName, SENTINEL } from "../src/gfxAdd.ts";
-import { pythonFor } from "../src/gfxAddPython.ts";
+import { pythonAdvice, pythonFor } from "../src/gfxAddPython.ts";
 
 const timeout = { timeout: 10_000 };
 const sheet = { name: "Station", measured: { palette: [], brightness: 0.5, kelvin: 5600, keyLight: null } };
@@ -60,15 +60,15 @@ test("without a skill in .forked_from the usual install place is read", timeout,
   }
 });
 
-test("tts-venv: is not the tools' venv, and a venv without its interpreter falls through to python", timeout, () => {
+test("tts-venv: is not the tools' venv, and a venv without its interpreter falls through to the PATH", timeout, () => {
   const home = "/home/u";
   const md = `${home}/.claude/skills/splat-walkthrough/projects.local.md`;
   const voiceOnly = disk({ [md]: "tts-venv: /home/u/voice\n  venv: /home/u/indented\n", "/home/u/voice/bin/python": "" });
   assert.deepEqual(pythonFor(undefined, {}, "linux", voiceOnly.read, voiceOnly.exists, home),
-    { exe: "python", from: "the PATH; no --python, PYTHON or venv: line" });
+    { exe: "python3", from: "the PATH; no --python, PYTHON or venv: line" });
   const gone = disk({ [md]: "venv: /home/u/splat-venv\n" });
   const fallback = pythonFor(undefined, { PYTHON: "" }, "linux", gone.read, gone.exists, home);
-  assert.equal(fallback.exe, "python");
+  assert.equal(fallback.exe, "python3");
   assert.match(fallback.from, /venv: line in .*projects\.local\.md names \/home\/u\/splat-venv\/bin\/python, which does not exist/);
 });
 
@@ -82,7 +82,32 @@ test("the venv's interpreter is Scripts\\python.exe on Windows and bin/python el
   assert.equal(pythonFor(undefined, {}, "win32", both.read, both.exists, "E:\\profile").exe, "C:\\splat-venv\\Scripts\\python.exe");
   assert.equal(pythonFor(undefined, {}, "linux", both.read, both.exists, "/home/u").exe, "/srv/splat-venv/bin/python");
   const windowsOnly = disk({ [posixMd]: "venv: /srv/splat-venv\n", "/srv/splat-venv/Scripts/python.exe": "" });
-  assert.equal(pythonFor(undefined, {}, "linux", windowsOnly.read, windowsOnly.exists, "/home/u").exe, "python");
+  assert.equal(pythonFor(undefined, {}, "linux", windowsOnly.read, windowsOnly.exists, "/home/u").exe, "python3");
+});
+
+test("on the PATH it is python3 off Windows (a stock Mac or Ubuntu has no python) and python on Windows", timeout, () => {
+  const none = disk({});
+  assert.equal(pythonFor(undefined, {}, "darwin", none.read, none.exists, "/Users/u").exe, "python3");
+  assert.equal(pythonFor(undefined, {}, "linux", none.read, none.exists, "/home/u").exe, "python3");
+  assert.equal(pythonFor(undefined, {}, "win32", none.read, none.exists, "E:\\profile").exe, "python");
+});
+
+test("the advice fits where the Python came from, with the setup command of the system", timeout, () => {
+  const named = "Pass --python <the venv's python> (the venv: line in the skill's projects.local.md).";
+  for (const platform of ["win32", "darwin", "linux"]) {
+    assert.equal(pythonAdvice({ exe: "x", from: "--python" }, platform), named);
+    assert.equal(pythonAdvice({ exe: "x", from: "PYTHON" }, platform), named);
+  }
+  const venv = { exe: "/home/u/splat-venv/bin/python", from: "the venv: line in /s/projects.local.md" };
+  assert.equal(pythonAdvice(venv, "darwin"), "Run python3.12 tools/setup.py in the skill folder again (it installs "
+    + "what the venv lacks, or says how to make it again), or pass --python <a Python with numpy, scipy and Pillow>.");
+  assert.match(pythonAdvice(venv, "win32"), /^Run py -3\.12 tools\/setup\.py in the skill folder again /);
+  const path = { exe: "python3", from: "the PATH; no --python, PYTHON or venv: line" };
+  assert.equal(pythonAdvice(path, "linux"), "Run python3.12 tools/setup.py in the skill folder (it makes the venv "
+    + "and writes the venv: line), or pass --python <a Python with numpy, scipy and Pillow>.");
+  assert.match(pythonAdvice(path, "win32"), /^Run py -3\.12 tools\/setup\.py in the skill folder \(it makes /);
+  const gone = { exe: "python3", from: "the PATH; the venv: line in /s/projects.local.md names /v/bin/python, which does not exist" };
+  assert.equal(pythonAdvice(gone, "darwin"), pythonAdvice(path, "darwin"));
 });
 
 // The fake tools answer gfx-add's Python check and the two check steps, and record every other call.
@@ -148,20 +173,23 @@ test("a Python without numpy, scipy and Pillow stops gfx-add before anything is 
   writeFileSync(join(skill, "projects.local.md"), `# Local settings\n\ntts-venv: ${root}\nvenv: ${venv}\n`);
   writeFileSync(join(root, ".forked_from"), `${join(skill, "core")}\n2026-12-09T10:00:00\nengine: remotion\n`);
   const add = ["--at", "1,2", "--kind", "title", "--text", "Hall", "--ground", "0"];
-  const cases: [string[], { real?: boolean; env?: NodeJS.ProcessEnv }, RegExp][] = [
-    [[...add, "--python", missing], { real: true }, /^Python .*no-such-python \(from --python\) was not found\. /],
+  const named = / Pass --python <the venv's python> \(the venv: line in the skill's projects\.local\.md\)\.$/;
+  // The venv: line's interpreter is the one that failed: setup mends the venv, so the advice is not --python <it>.
+  const setupAgain = / Run (py -3\.12|python3\.12) tools\/setup\.py in the skill folder again \(it installs what the venv lacks, or says how to make it again\), or pass --python <a Python with numpy, scipy and Pillow>\.$/;
+  const cases: [string[], { real?: boolean; env?: NodeJS.ProcessEnv }, RegExp, RegExp][] = [
+    [[...add, "--python", missing], { real: true }, /^Python .*no-such-python \(from --python\) was not found\. /, named],
     [[...add, "--no-stills"], { real: true, env: { ...env, PYTHON: process.execPath } },
-      /^Python .* \(from PYTHON\) cannot import numpy, scipy and Pillow\. /],
-    [[...add, "--dry-run"], { real: true }, /^Python .*venv.* \(from the venv: line in .*skill.projects\.local\.md\) could not be run \(\w+\)\. /],
-    [["--set", "at1-title.cap=2"], { real: true }, /\(from the venv: line in /],
-    [["--stills-only"], { real: true }, /\(from the venv: line in /],
+      /^Python .* \(from PYTHON\) cannot import numpy, scipy and Pillow\. /, named],
+    [[...add, "--dry-run"], { real: true }, /^Python .*venv.* \(from the venv: line in .*skill.projects\.local\.md\) could not be run \(\w+\)\. /, setupAgain],
+    [["--set", "at1-title.cap=2"], { real: true }, /\(from the venv: line in /, setupAgain],
+    [["--stills-only"], { real: true }, /\(from the venv: line in /, setupAgain],
   ];
-  for (const [args, options, expected] of cases) {
+  for (const [args, options, expected, advice] of cases) {
     const result = run(args, options);
     assert.equal(result.status, 1, result.stderr);
     const last = result.stderr.trim().split(/\r?\n/).at(-1)!;
     assert.match(last, expected);
-    assert.match(last, / Pass --python <the venv's python> \(the venv: line in the skill's projects\.local\.md\)\.$/);
+    assert.match(last, advice);
     assert.equal(text("src/gfxItems.ts"), items);
     assert.equal(text("tools/out/gfx/pieces.json"), pieces);
     assert.equal(existsSync(join(root, "tools/out/gfx/sheet.jpg")), false);
@@ -173,8 +201,9 @@ test("a Python without numpy, scipy and Pillow stops gfx-add before anything is 
   const away = Object.fromEntries(Object.entries(env).filter(([key]) => !/^(path|home|userprofile)$/i.test(key)));
   const result = run([...add, "--no-stills"], { real: true, env: { ...away, PATH: bare, HOME: bare, USERPROFILE: bare } });
   assert.equal(result.status, 1, result.stderr);
-  assert.equal(result.stderr.trim().split(/\r?\n/).at(-1), "Python python (from the PATH; no --python, PYTHON or venv: line) "
-    + "was not found. Run python tools/setup.py in the skill folder (it makes the venv and writes the venv: line), "
+  const [onPath, setup] = process.platform === "win32" ? ["python", "py -3.12"] : ["python3", "python3.12"];
+  assert.equal(result.stderr.trim().split(/\r?\n/).at(-1), `Python ${onPath} (from the PATH; no --python, PYTHON or venv: line) `
+    + `was not found. Run ${setup} tools/setup.py in the skill folder (it makes the venv and writes the venv: line), `
     + "or pass --python <a Python with numpy, scipy and Pillow>.");
   assert.equal(text("tools/out/gfx/pieces.json"), pieces);
   const fields = run(["--fields", "title", "--python", missing], { real: true });

@@ -12,7 +12,7 @@ import {
   alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundQuality, lastHeading, nextTurnTarget, SENTINEL, sentinelHint, walkPath,
   type AddRequest, type Note, type PaintGrid, type Piece,
 } from "../src/gfxAdd.ts";
-import { pythonFor, type PythonChoice } from "../src/gfxAddPython.ts";
+import { pythonAdvice, pythonFor, type PythonChoice } from "../src/gfxAddPython.ts";
 import { designOf } from "../src/gfxDesign.ts";
 import { buildTiles, coverage, formatReport, nearCameraWarning, summarizeChecks, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
 import type { GfxConfig, GfxItem, PaintItem, RouteItem } from "../src/gfxPlan.ts";
@@ -58,10 +58,7 @@ function checkPython() {
     const { code, status } = error as { code?: string; status?: number | null };
     const reason = code === "ENOENT" ? "was not found"
       : code && status == null ? `could not be run (${code})` : "cannot import numpy, scipy and Pillow";
-    const advice = python.from.startsWith("the PATH")
-      ? "Run python tools/setup.py in the skill folder (it makes the venv and writes the venv: line), or pass --python <a Python with numpy, scipy and Pillow>."
-      : "Pass --python <the venv's python> (the venv: line in the skill's projects.local.md).";
-    throw new Error(`Python ${python.exe} (from ${python.from}) ${reason}. ${advice}`);
+    throw new Error(`Python ${python.exe} (from ${python.from}) ${reason}. ${pythonAdvice(python, process.platform)}`);
   }
 }
 
