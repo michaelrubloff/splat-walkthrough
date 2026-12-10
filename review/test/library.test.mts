@@ -25,7 +25,7 @@ test("every Graphics catalog entry has a recipe or a not-from-note line, and no 
 });
 
 test("guide-graphics.md stays under 7,500 characters and has a kinds-table row for every Graphics catalog entry", { timeout: 10_000 }, () => {
-  const guide = readFileSync(resolve(review, "../guide-graphics.md"), "utf8");
+  const guide = readFileSync(resolve(review, "../guide-graphics.md"), "utf8").replace(/\r\n/g, "\n"); // a Windows checkout has CRLF; count the text as committed
   assert.ok(guide.length < 7500, `guide-graphics.md is ${guide.length} characters`);
   const rows = new Set([...guide.matchAll(/^\| `([a-z]+)` \|/gm)].map(match => match[1]));
   const missing = readCatalogCopy().entries.filter(entry => entry.group === "Graphics" && !rows.has(entry.id)).map(entry => entry.id);
