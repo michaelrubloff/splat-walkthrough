@@ -77,5 +77,10 @@ if (isMain) {
   };
   process.stdin.once("end", leave);
   process.stdin.once("close", leave);
+  // Ctrl+C on a non-interactive run reaches the whole process group, and some clients stop their servers by signal; an
+  // answer written to a client that has gone fails (EPIPE). Each would end this server with no check-out, and the
+  // request it holds would wait out the 45 s rule. A second signal ends it at once (the listeners run once).
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, leave);
+  process.stdout.on("error", leave);
   await server.connect(new StdioServerTransport());
 }
