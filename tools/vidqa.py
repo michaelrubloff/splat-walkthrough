@@ -180,12 +180,18 @@ def check_ref(path, ref, fps, frames, vw, vh, args):
         a, b = int(t0 * fps), min(len(p), int(np.ceil(t1 * fps)))
         expected[a:b] = True
         seg = p[a:b]
+        if not len(seg):  # e.g. the ending was made longer and the fix given as its new seconds
+            report("INFO", "expect", f"{t0:g}-{t1:g} s: " + (f"past the {len(p)} frames both films have "
+                   f"({len(p) / fps:.2f} s), nothing to compare" if a >= len(p) else "ends before it starts"))
+            continue
         changed = int(np.sum(seg < 45))
         st = "INFO" if changed else "WARN"
         report(st, "expect", f"{t0:g}-{t1:g} s: {changed}/{len(seg)} frames changed (< 45 dB), min "
                f"{np.min(seg):.1f} dB" + ("" if changed else "  -- no change where the fix should be: is it in this render?"))
     low = np.flatnonzero((p < args.psnr_min) & ~expected)
-    if expected.any():
+    if expected.all():
+        msg = "every frame both films have is in the expected ranges"
+    elif expected.any():
         out = p[~expected]
         msg = (f"outside the expected ranges: {len(out)} frames, min {np.min(out):.2f} dB, "
                f"{int(np.sum(~np.isfinite(out)))} identical")
