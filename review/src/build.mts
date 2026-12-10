@@ -3,6 +3,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { context, type Plugin } from "esbuild";
+import ts from "typescript";
 
 export type PageBuild = {
   rebuild: () => Promise<{ hash: string; js: Uint8Array }>;
@@ -150,6 +151,46 @@ export const reviewPhoneSource = (source: string): string => {
   return source + `\nexport const reviewOptics = ${available} ? { ${names.join(", ")}, ...(typeof createFitLayer === "function" && { createFitLayer }) } : undefined;\n`;
 };
 
+/**
+ * The page never reads the Morph Lab values written in blocking.ts's EFFECTS: it gets them from film.json and the engine
+ * reads its own copy. Those values would still change the bundle's bytes, and so its hash, so every slider release
+ * reloaded the page. Blank them (a pattern's `settings`, a morph's `radius`, `softness` and `style`) in the source the
+ * bundle is built from, leaving every other byte, so that only a change the bundle really depends on changes the hash.
+ * An EFFECTS that is not a plain array literal is left as it is (then every edit reloads, as before).
+ */
+export const blankMorphLabValues = (source: string): string => {
+  const file = ts.createSourceFile("blocking.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const cuts: { start: number; end: number; text: string }[] = [];
+  for (const stmt of file.statements) {
+    if (!ts.isVariableStatement(stmt)) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      if (!ts.isIdentifier(decl.name) || decl.name.text !== "EFFECTS") continue;
+      let init: ts.Expression | undefined = decl.initializer;
+      while (init && (ts.isAsExpression(init) || ts.isSatisfiesExpression(init) || ts.isParenthesizedExpression(init))) init = init.expression;
+      if (!init || !ts.isArrayLiteralExpression(init)) continue;
+      for (const el of init.elements) {
+        if (!ts.isObjectLiteralExpression(el)) continue;
+        const name = (prop: ts.ObjectLiteralElementLike): string | undefined =>
+          ts.isPropertyAssignment(prop) && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) ? prop.name.text : undefined;
+        const kind = el.properties.find((prop) => name(prop) === "kind");
+        const kindText = kind && ts.isPropertyAssignment(kind) && ts.isStringLiteralLike(kind.initializer) ? kind.initializer.text : undefined;
+        for (const prop of el.properties) {
+          if (!ts.isPropertyAssignment(prop)) continue;
+          const key = name(prop);
+          const blank =
+            kindText === "pattern" && key === "settings" ? "{}"
+            : kindText === "morph" && (key === "radius" || key === "softness" || key === "style") ? "0"
+            : undefined;
+          if (blank !== undefined) cuts.push({ start: prop.initializer.getStart(file), end: prop.initializer.end, text: blank });
+        }
+      }
+    }
+  }
+  let out = source;
+  for (const cut of cuts.sort((a, b) => b.start - a.start)) out = out.slice(0, cut.start) + cut.text + out.slice(cut.end);
+  return out;
+};
+
 const createReviewPlugin = (
   projectSrc: string,
   threePkg: ResolvedPkg,
@@ -218,6 +259,12 @@ const createReviewPlugin = (
         return { path: resolvePhonePath(projectSrc).path };
       }
       return { path: resolve(projectSrc, rel) };
+    });
+
+    // Values the page never reads must not change the bundle's hash (see blankMorphLabValues).
+    build.onLoad({ filter: /[\\/]blocking\.ts$/ }, (args) => {
+      if (resolve(args.path) !== resolve(projectSrc, "blocking.ts")) return;
+      return { loader: "ts", contents: blankMorphLabValues(readFileSync(args.path, "utf8")) };
     });
 
     // Expose the project's optical pass factories only in the review bundle. The

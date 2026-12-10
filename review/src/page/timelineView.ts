@@ -1,12 +1,21 @@
 import type { FilmDoc, Mark, Segment } from "../film-types.ts";
 import type { Note } from "../notes.mts";
+import type { Request, Stage } from "../requests.mts";
 import { mediaUrl } from "./api.ts";
+import type { DraftPreview, PendingDraft } from "./dropView.ts";
+import { LIBRARY_DRAG_MIME, parseLibraryDragData, type LibraryDragData } from "./libraryView.ts";
 import { clampOffset, frameAt, MAX_ZOOM, MIN_ZOOM, tOf, xOf, zoomAt, type Scale } from "./scale.ts";
 
 export type TimelineOptions = {
   onSeek: (frame: number) => void;
   onLoop: (a: number, b: number) => void;
   onPin: (noteId: number) => void;
+  onDrop?: (row: string, t: number, data: LibraryDragData) => void;
+  onSelect?: (seg: Segment | null) => void;
+  /** The selected block was dragged: `edge` says what moved, `t` is the new time (seconds) of that edge. */
+  onRetime?: (seg: Segment, edge: "move" | "start" | "end", t: number) => void;
+  /** Delete was pressed with a block selected. */
+  onDeleteSelected?: (seg: Segment) => void;
 };
 
 export type TimelineRowInfo = {
@@ -28,6 +37,9 @@ export type TimelineView = {
   setPlayhead: (frame: number) => void;
   setLoop: (loop: [number, number] | null) => void;
   setNotes: (notes: Note[]) => void;
+  setDrafts: (requests: Request[], previews?: DraftPreview[]) => void;
+  setPendingDraft: (pending: PendingDraft | null) => void;
+  setSelected: (seg: Segment | null) => void;
   setView: (zoom: number, offsetS: number) => void;
   info: () => TimelineInfo;
   dragRuler: (t0: number, t1: number) => void;
@@ -313,6 +325,11 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
   let lanes: DisplayLane[] = [];
   let lanesHeight = 0;
   let notes: Note[] = [];
+  let draftRequests: Request[] = [];
+  let draftPreviewList: DraftPreview[] = [];
+  let pendingDraft: PendingDraft | null = null;
+  let selectedSeg: Segment | null = null;
+  let dragHover: { laneId: string; t: number } | null = null;
   let playheadFrame = 0;
   let loop: [number, number] | null = null;
   let scale: Scale = { durationS: 0, widthPx: 0, zoom: 1, offsetS: 0 };
@@ -327,9 +344,62 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
   let laneScrubbing = false;
   let lanePointerId: number | null = null;
   let lastScrubFrame = -1;
+  let pointerDownPos: { x: number; y: number } | null = null;
+  let pointerDownSeg: Segment | null = null;
+  type BlockDrag = {
+    seg: Segment;
+    edge: "move" | "start" | "end";
+    startX: number;
+    curX: number;
+    moved: boolean;
+    pointerId: number;
+    laneTop: number;
+    laneHeight: number;
+  };
+  let blockDrag: BlockDrag | null = null;
   let hoveredPinId: number | null = null;
   let syncingScroll = false;
   let destroyed = false;
+
+  const sameSegment = (a: Segment | null, b: Segment | null): boolean => {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    if (a.draftId !== undefined && b.draftId !== undefined) return a.draftId === b.draftId;
+    return a.t0 === b.t0 && a.t1 === b.t1 && a.label === b.label && a.detail === b.detail;
+  };
+
+  const draftStageOf = (draftId: number): Stage | "pending" => {
+    if (draftId < 0) return "pending";
+    const req = draftRequests.find((r) => r.kind === "draft" && r.id === `d${draftId}`);
+    return req?.stage ?? "draft";
+  };
+
+  const draftRequestOf = (draftId: number): Request | undefined =>
+    draftId >= 0 ? draftRequests.find((r) => r.kind === "draft" && r.id === `d${draftId}`) : undefined;
+
+  const ensureSegmentLane = (
+    list: DisplayLane[],
+    id: "effects" | "graphics",
+    label: string,
+    afterIds: string[],
+  ): Extract<DisplayLane, { kind: "segments" }> => {
+    const existing = list.find((l) => l.id === id && l.kind === "segments");
+    if (existing && existing.kind === "segments") return existing;
+    const lane: Extract<DisplayLane, { kind: "segments" }> = {
+      id,
+      label,
+      kind: "segments",
+      segments: [],
+      top: 0,
+      height: SEG_LANE_HEIGHT,
+    };
+    let insertAt = 0;
+    for (let i = 0; i < list.length; i++) {
+      if (afterIds.includes(list[i].id)) insertAt = i + 1;
+    }
+    list.splice(insertAt, 0, lane);
+    return lane;
+  };
 
   const graphValueEls = new Map<string, HTMLDivElement>();
 
@@ -553,6 +623,66 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
       }
     }
 
+    const effectsLane = ensureSegmentLane(next, "effects", "Effects", ["walk", "looks", "leans"]);
+    const graphicsLane = ensureSegmentLane(next, "graphics", "Graphics", ["walk", "looks", "leans", "effects", "portals"]);
+
+    // Merge open drafts that do not yet have a resolved segment in film.timeline.rows (graphics, markers, @ lines).
+    const presentDraftIds = new Set<number>();
+    for (const lane of next) {
+      if (lane.kind !== "segments") continue;
+      for (const seg of lane.segments) {
+        if (seg.draftId !== undefined) presentDraftIds.add(seg.draftId);
+      }
+    }
+    const dur = doc.timeline.durationS > 0 ? doc.timeline.durationS : frameCount() / fpsOf();
+    const defaultSpan = Math.max(1.2, Math.min(3, dur * 0.1));
+    const previewById = new Map<number, DraftPreview>();
+    for (const p of draftPreviewList) previewById.set(p.id, p);
+
+    for (const r of draftRequests) {
+      if (r.kind !== "draft" || r.status !== "open") continue;
+      const draftId = Number(r.id.slice(1));
+      if (!Number.isInteger(draftId) || presentDraftIds.has(draftId)) continue;
+      const t0 = Math.max(0, Math.min(dur, r.t));
+      let t1 = Math.min(dur, t0 + defaultSpan);
+      if (r.cue && typeof r.cue.back === "number" && Number.isFinite(r.cue.back) && r.cue.back > t0) {
+        t1 = Math.min(dur, r.cue.back);
+      } else if (r.cue && typeof r.cue.dur === "number" && Number.isFinite(r.cue.dur) && r.cue.dur > 0) {
+        t1 = Math.min(dur, t0 + r.cue.dur);
+      }
+      const preview = previewById.get(draftId);
+      const label = r.item ? r.item.name : r.text || r.id;
+      const detail =
+        preview?.why ??
+        (r.item?.group === "Graphics"
+          ? "waiting for the agent"
+          : r.stage === "taken"
+            ? "agent working"
+            : r.stage);
+      const targetLane = r.item?.group === "Graphics" ? graphicsLane : effectsLane;
+      targetLane.segments.push({
+        t0,
+        t1,
+        label,
+        detail,
+        draftId,
+        ...(r.anchor !== null ? { anchor: r.anchor } : {}),
+      });
+    }
+
+    if (pendingDraft) {
+      const t0 = Math.max(0, Math.min(dur, pendingDraft.t));
+      const t1 = Math.min(dur, t0 + defaultSpan);
+      const targetLane = pendingDraft.group === "Graphics" ? graphicsLane : effectsLane;
+      targetLane.segments.push({
+        t0,
+        t1,
+        label: pendingDraft.label,
+        detail: "click where it starts",
+        draftId: -1,
+      });
+    }
+
     next.push({
       id: "notes",
       label: "Notes",
@@ -689,6 +819,38 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
     }
   };
 
+  const BLOCK_EDGE_PX = 6;
+  const BLOCK_DRAG_PX = 3;
+
+  /** The time the dragged edge (or the block's start, for a move) is at now. */
+  const blockDragT = (d: BlockDrag): number => {
+    const dt = tOf(scale, d.curX) - tOf(scale, d.startX);
+    const base = d.edge === "end" ? d.seg.t1 : d.seg.t0;
+    const fps = fpsOf();
+    return Math.max(0, Math.min(scale.durationS, Math.round((base + dt) * fps) / fps));
+  };
+
+  const blockDragSpan = (d: BlockDrag): { x0: number; x1: number } => {
+    const t = blockDragT(d);
+    const len = d.seg.t1 - d.seg.t0;
+    if (d.edge === "start") return { x0: xOf(scale, t), x1: xOf(scale, d.seg.t1) };
+    if (d.edge === "end") return { x0: xOf(scale, d.seg.t0), x1: xOf(scale, t) };
+    return { x0: xOf(scale, t), x1: xOf(scale, t + len) };
+  };
+
+  const retimable = (seg: Segment | null): seg is Segment =>
+    seg !== null && seg.ref !== undefined && seg.draftId === undefined && o.onRetime !== undefined;
+
+  /** Which part of the selected block x is on: its start edge, its end edge, or the body. */
+  const blockPartAt = (seg: Segment, x: number): "move" | "start" | "end" => {
+    const x0 = xOf(scale, seg.t0);
+    const x1 = xOf(scale, seg.t1);
+    if (x1 - x0 < BLOCK_EDGE_PX * 3) return "move";
+    if (Math.abs(x - x0) <= BLOCK_EDGE_PX) return "start";
+    if (Math.abs(x - x1) <= BLOCK_EDGE_PX) return "end";
+    return "move";
+  };
+
   const drawLanes = (): void => {
     const w = scale.widthPx;
     if (w <= 0 || lanesHeight <= 0) return;
@@ -718,29 +880,99 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
           for (let j = 0; j < lane.segments.length; j++) {
             const seg = lane.segments[j];
             if (seg.t1 < viewT0 || seg.t0 > viewT1) continue;
+            const isDraft = seg.draftId !== undefined;
             const rawX0 = xOf(scale, seg.t0);
             const rawX1 = xOf(scale, seg.t1);
-            const isMarkWidth = rawX1 - rawX0 < MIN_BAR_PX;
-            const x0 = isMarkWidth ? rawX0 - MIN_BAR_PX * 0.5 : rawX0;
-            const x1 = isMarkWidth ? rawX0 + MIN_BAR_PX * 0.5 : rawX1;
+            const minPx = isDraft ? 10 : MIN_BAR_PX;
+            const isMarkWidth = rawX1 - rawX0 < minPx;
+            const x0 = isMarkWidth ? (isDraft ? rawX0 : rawX0 - MIN_BAR_PX * 0.5) : rawX0;
+            const x1 = isMarkWidth ? (isDraft ? rawX0 + minPx : rawX0 + MIN_BAR_PX * 0.5) : rawX1;
             const left = Math.max(0, x0);
             const right = Math.min(w, x1);
             const bw = right - left;
             if (bw <= 0) continue;
 
             const pal = segmentPalette(lane.id, seg.label);
-            ctx.fillStyle = pal.fill;
-            ctx.fillRect(left, barY, bw, barH);
-            ctx.strokeStyle = pal.stroke;
-            ctx.lineWidth = 1;
-            ctx.strokeRect(left + 0.5, barY + 0.5, Math.max(0, bw - 1), Math.max(0, barH - 1));
+            if (isDraft) {
+              const stage = draftStageOf(seg.draftId!);
+              const borderColor =
+                stage === "taken" ? "#6ed6a0" : stage === "submitted" ? "#7dd3fc" : "#f5c96b";
+              const stripeColor =
+                stage === "taken"
+                  ? "rgba(110, 214, 160, 0.28)"
+                  : stage === "submitted"
+                    ? "rgba(125, 211, 252, 0.28)"
+                    : "rgba(245, 201, 107, 0.28)";
 
-            if (bw >= 24 && seg.label) {
-              const clipped = clipText(ctx, seg.label, bw - 8);
-              if (clipped) {
-                ctx.fillStyle = pal.text;
-                ctx.fillText(clipped, left + 4, barY + barH * 0.5 + 0.5);
+              ctx.save();
+              ctx.beginPath();
+              ctx.rect(left, barY, bw, barH);
+              ctx.clip();
+              ctx.fillStyle = pal.fill;
+              ctx.globalAlpha = 0.72;
+              ctx.fillRect(left, barY, bw, barH);
+              ctx.globalAlpha = 1;
+              ctx.strokeStyle = stripeColor;
+              ctx.lineWidth = 2;
+              ctx.beginPath();
+              const step = 7;
+              for (let sx = left - barH; sx < left + bw + barH; sx += step) {
+                ctx.moveTo(sx, barY + barH);
+                ctx.lineTo(sx + barH, barY);
               }
+              ctx.stroke();
+              ctx.restore();
+
+              ctx.save();
+              ctx.strokeStyle = borderColor;
+              ctx.lineWidth = 1.25;
+              ctx.setLineDash([4, 2]);
+              ctx.strokeRect(left + 0.5, barY + 0.5, Math.max(0, bw - 1), Math.max(0, barH - 1));
+              ctx.restore();
+
+              const stagePrefix =
+                stage === "pending"
+                  ? ""
+                  : stage === "taken"
+                    ? "agent: "
+                    : stage === "submitted"
+                      ? "submitted: "
+                      : "draft: ";
+              const displayLabel = `${stagePrefix}${seg.label}`;
+              if (bw >= 24 && displayLabel) {
+                const clipped = clipText(ctx, displayLabel, bw - 8);
+                if (clipped) {
+                  ctx.fillStyle = "#f4f7fb";
+                  ctx.fillText(clipped, left + 4, barY + barH * 0.5 + 0.5);
+                }
+              }
+            } else {
+              ctx.fillStyle = pal.fill;
+              ctx.fillRect(left, barY, bw, barH);
+              ctx.strokeStyle = seg.check ? "#ff6b6b" : pal.stroke; // a failed check shows on the block
+              ctx.lineWidth = seg.check ? 2 : 1;
+              ctx.strokeRect(left + 0.5, barY + 0.5, Math.max(0, bw - 1), Math.max(0, barH - 1));
+
+              if (bw >= 24 && seg.label) {
+                const clipped = clipText(ctx, seg.label, bw - 8);
+                if (clipped) {
+                  ctx.fillStyle = pal.text;
+                  ctx.fillText(clipped, left + 4, barY + barH * 0.5 + 0.5);
+                }
+              }
+            }
+
+            if (seg.anchor) {
+              ctx.fillStyle = "#fdecc8";
+              ctx.beginPath();
+              ctx.arc(left + 3, barY + 3, 2, 0, Math.PI * 2);
+              ctx.fill();
+            }
+
+            if (sameSegment(seg, selectedSeg)) {
+              ctx.strokeStyle = "#ffffff";
+              ctx.lineWidth = 2;
+              ctx.strokeRect(left + 1, barY + 1, Math.max(0, bw - 2), Math.max(0, barH - 2));
             }
           }
         } else if (lane.kind === "marks") {
@@ -877,6 +1109,35 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
       ctx.stroke();
     }
 
+    if (blockDrag && blockDrag.moved) {
+      const { x0, x1 } = blockDragSpan(blockDrag);
+      ctx.save();
+      ctx.fillStyle = "rgba(255, 255, 255, 0.16)";
+      ctx.fillRect(x0, blockDrag.laneTop + 3, Math.max(2, x1 - x0), blockDrag.laneHeight - 6);
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 2]);
+      ctx.strokeRect(x0 + 0.5, blockDrag.laneTop + 3.5, Math.max(1, x1 - x0 - 1), blockDrag.laneHeight - 7);
+      ctx.restore();
+    }
+
+    if (dragHover && film && scale.durationS > 0) {
+      const hoveredLane = lanes.find((l) => l.id === dragHover!.laneId);
+      if (hoveredLane) {
+        ctx.fillStyle = "rgba(125, 211, 252, 0.14)";
+        ctx.fillRect(0, hoveredLane.top, w, hoveredLane.height);
+      }
+      const dropX = Math.round(xOf(scale, dragHover.t)) + 0.5;
+      if (dropX >= 0 && dropX <= w) {
+        ctx.strokeStyle = "#7dd3fc";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(dropX, 0);
+        ctx.lineTo(dropX, lanesHeight);
+        ctx.stroke();
+      }
+    }
+
     if (film && scale.durationS > 0) {
       const range = activeLoopFrames();
       if (range) {
@@ -968,6 +1229,25 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
   const laneAtY = (y: number): DisplayLane | null => {
     for (const lane of lanes) {
       if (y >= lane.top && y < lane.top + lane.height) return lane;
+    }
+    return null;
+  };
+
+  const findSegmentAt = (x: number, y: number): Segment | null => {
+    const lane = laneAtY(y);
+    if (!lane || lane.kind !== "segments" || !film || scale.durationS <= 0) return null;
+    for (let j = lane.segments.length - 1; j >= 0; j--) {
+      const seg = lane.segments[j];
+      const isDraft = seg.draftId !== undefined;
+      const rawX0 = xOf(scale, seg.t0);
+      const rawX1 = xOf(scale, seg.t1);
+      const minPx = isDraft ? 10 : MIN_BAR_PX;
+      const isMarkWidth = rawX1 - rawX0 < minPx;
+      const left = isMarkWidth ? (isDraft ? rawX0 : rawX0 - MIN_BAR_PX) : rawX0;
+      const right = isMarkWidth ? (isDraft ? rawX0 + minPx : rawX0 + MIN_BAR_PX) : rawX1;
+      if (x >= left && x <= right) {
+        return seg;
+      }
     }
     return null;
   };
@@ -1078,25 +1358,26 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
     lanesCanvas.style.cursor = "crosshair";
 
     if (lane.kind === "segments") {
-      let hitSeg: Segment | null = null;
-      for (let j = lane.segments.length - 1; j >= 0; j--) {
-        const seg = lane.segments[j];
-        const rawX0 = xOf(scale, seg.t0);
-        const rawX1 = xOf(scale, seg.t1);
-        const isMarkWidth = rawX1 - rawX0 < MIN_BAR_PX;
-        const left = isMarkWidth ? rawX0 - MIN_BAR_PX : rawX0;
-        const right = isMarkWidth ? rawX0 + MIN_BAR_PX : rawX1;
-        if (x >= left && x <= right) {
-          hitSeg = seg;
-          break;
-        }
-      }
+      const hitSeg = findSegmentAt(x, y);
       if (!hitSeg) {
         hideTooltip();
         return;
       }
+      lanesCanvas.style.cursor = hitSeg.draftId !== undefined ? "pointer" : "crosshair";
+      if (retimable(hitSeg) && sameSegment(hitSeg, selectedSeg)) {
+        const part = blockPartAt(hitSeg, x);
+        lanesCanvas.style.cursor = part === "move" ? "grab" : "ew-resize";
+      }
       const lines = [hitSeg.label];
+      if (hitSeg.draftId !== undefined) {
+        const req = draftRequestOf(hitSeg.draftId);
+        const st = draftStageOf(hitSeg.draftId);
+        const stText = st === "taken" ? "agent working" : st;
+        lines[0] = req ? `${req.id} · ${hitSeg.label} (${stText})` : `${hitSeg.label} (${stText})`;
+        if (req?.text) lines.push(`"${req.text}"`);
+      }
       if (hitSeg.detail) lines.push(hitSeg.detail);
+      if (hitSeg.check) lines.push(`Check failed: ${hitSeg.check}`);
       const timeLine =
         Math.abs(hitSeg.t1 - hitSeg.t0) < 1e-4
           ? formatClock(hitSeg.t0, 2)
@@ -1157,14 +1438,26 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
     laneScrubbing = false;
     lanePointerId = null;
     lastScrubFrame = -1;
+    pointerDownPos = null;
+    pointerDownSeg = null;
     releaseCapture(lanesCanvas, pid);
+    return true;
+  };
+
+  const cancelBlockDrag = (): boolean => {
+    if (!blockDrag) return false;
+    const pid = blockDrag.pointerId;
+    blockDrag = null;
+    releaseCapture(lanesCanvas, pid);
+    drawLanes();
     return true;
   };
 
   const cancelActiveDrag = (): boolean => {
     const cancelledRuler = cancelRulerDrag();
     const cancelledLane = cancelLaneScrub();
-    return cancelledRuler || cancelledLane;
+    const cancelledBlock = cancelBlockDrag();
+    return cancelledRuler || cancelledLane || cancelledBlock;
   };
 
   // Ruler drag handlers shared between live pointer drags and __review.dragRuler.
@@ -1248,6 +1541,29 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
       o.onPin(hitNote.id);
       return;
     }
+    const downHit = findSegmentAt(x, y);
+    const lane = laneAtY(y);
+    if (downHit && lane && sameSegment(downHit, selectedSeg) && retimable(downHit)) {
+      blockDrag = {
+        seg: downHit,
+        edge: blockPartAt(downHit, x),
+        startX: x,
+        curX: x,
+        moved: false,
+        pointerId: e.pointerId,
+        laneTop: lane.top,
+        laneHeight: lane.height,
+      };
+      hideTooltip();
+      try {
+        lanesCanvas.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore synthetic events without an active pointer.
+      }
+      return;
+    }
+    pointerDownPos = { x, y };
+    pointerDownSeg = downHit;
     laneScrubbing = true;
     lanePointerId = e.pointerId;
     hideTooltip();
@@ -1262,6 +1578,14 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
   });
 
   lanesCanvas.addEventListener("pointermove", (e) => {
+    if (blockDrag) {
+      if (e.pointerId !== blockDrag.pointerId) return;
+      const rect = lanesCanvas.getBoundingClientRect();
+      blockDrag.curX = e.clientX - rect.left;
+      if (Math.abs(blockDrag.curX - blockDrag.startX) > BLOCK_DRAG_PX) blockDrag.moved = true;
+      if (blockDrag.moved) drawLanes();
+      return;
+    }
     if (laneScrubbing) {
       if (lanePointerId !== null && e.pointerId !== lanePointerId) return;
       if (!film) return;
@@ -1276,11 +1600,100 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
     updateHover(e);
   });
 
+  const endBlockDrag = (e: PointerEvent): boolean => {
+    if (!blockDrag) return false;
+    if (e.pointerId !== blockDrag.pointerId) return true;
+    const d = blockDrag;
+    blockDrag = null;
+    releaseCapture(lanesCanvas, d.pointerId);
+    if (e.type === "pointerup") {
+      const rect = lanesCanvas.getBoundingClientRect();
+      d.curX = e.clientX - rect.left;
+      if (d.moved || Math.abs(d.curX - d.startX) > BLOCK_DRAG_PX) {
+        const t = blockDragT(d);
+        drawLanes();
+        o.onRetime?.(d.seg, d.edge, t);
+        return true;
+      }
+    }
+    drawLanes();
+    return true;
+  };
+
   const endLaneScrub = (e: PointerEvent): void => {
+    if (endBlockDrag(e)) return;
     if (!laneScrubbing) return;
     if (lanePointerId !== null && e.pointerId !== lanePointerId) return;
+    const downPos = pointerDownPos;
+    const downSeg = pointerDownSeg;
     cancelLaneScrub();
+    if (e.type === "pointerup" && downPos) {
+      const rect = lanesCanvas.getBoundingClientRect();
+      const dist = Math.hypot(e.clientX - rect.left - downPos.x, e.clientY - rect.top - downPos.y);
+      if (dist <= 4) {
+        if (downSeg && (downSeg.draftId === undefined || downSeg.draftId >= 0)) {
+          selectedSeg = downSeg;
+          drawLanes();
+          o.onSelect?.(selectedSeg);
+        } else if (!downSeg && selectedSeg !== null) {
+          selectedSeg = null;
+          drawLanes();
+          o.onSelect?.(null);
+        }
+      }
+    }
   };
+
+  lanesCanvas.addEventListener("contextmenu", (e) => {
+    if (!film) return;
+    const rect = lanesCanvas.getBoundingClientRect();
+    const hit = findSegmentAt(e.clientX - rect.left, e.clientY - rect.top);
+    if (!hit || hit.draftId === undefined || hit.draftId < 0) return;
+    e.preventDefault();
+    selectedSeg = hit;
+    drawLanes();
+    o.onSelect?.(hit);
+  });
+
+  const hasLibraryDrag = (e: DragEvent): boolean =>
+    Boolean(e.dataTransfer && Array.from(e.dataTransfer.types).includes(LIBRARY_DRAG_MIME));
+
+  lanesWrap.addEventListener("dragover", (e) => {
+    if (!film || scale.durationS <= 0 || !hasLibraryDrag(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    const rect = lanesCanvas.getBoundingClientRect();
+    const x = Math.max(0, Math.min(scale.widthPx, e.clientX - rect.left));
+    const y = e.clientY - rect.top;
+    const lane = laneAtY(y);
+    const t = Math.max(0, Math.min(scale.durationS, tOf(scale, x)));
+    dragHover = { laneId: lane?.id ?? "effects", t };
+    drawLanes();
+  });
+
+  lanesWrap.addEventListener("dragleave", (e) => {
+    if (!dragHover) return;
+    if (e.relatedTarget instanceof Node && lanesWrap.contains(e.relatedTarget)) return;
+    dragHover = null;
+    drawLanes();
+  });
+
+  lanesWrap.addEventListener("drop", (e) => {
+    if (!film || scale.durationS <= 0 || !e.dataTransfer) return;
+    const raw = e.dataTransfer.getData(LIBRARY_DRAG_MIME);
+    const data = parseLibraryDragData(raw);
+    dragHover = null;
+    drawLanes();
+    if (!data) return;
+    e.preventDefault();
+    const rect = lanesCanvas.getBoundingClientRect();
+    const x = Math.max(0, Math.min(scale.widthPx, e.clientX - rect.left));
+    const y = e.clientY - rect.top;
+    const lane = laneAtY(y);
+    const t = Math.max(0, Math.min(scale.durationS, tOf(scale, x)));
+    const rowId = lane?.id ?? (data.group === "Graphics" ? "graphics" : "effects");
+    o.onDrop?.(rowId, t, data);
+  });
 
   lanesCanvas.addEventListener("pointerup", endLaneScrub);
   lanesCanvas.addEventListener("pointercancel", endLaneScrub);
@@ -1344,6 +1757,13 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
   };
 
   const onWindowKeyDown = (e: KeyboardEvent): void => {
+    if (e.key === "Delete" && selectedSeg && o.onDeleteSelected) {
+      const el = e.target instanceof HTMLElement ? e.target : null;
+      if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
+      e.preventDefault();
+      o.onDeleteSelected(selectedSeg);
+      return;
+    }
     if (e.key !== "Escape") return;
     if (cancelActiveDrag()) {
       e.preventDefault();
@@ -1420,6 +1840,32 @@ export const createTimeline = (host: HTMLElement, o: TimelineOptions): TimelineV
     setNotes: (nextNotes: Note[]): void => {
       notes = nextNotes.slice();
       updateCanvasAria();
+      drawLanes();
+    },
+
+    setDrafts: (nextRequests: Request[], previews?: DraftPreview[]): void => {
+      draftRequests = nextRequests.slice();
+      if (previews !== undefined) draftPreviewList = previews.slice();
+      if (film) {
+        buildLanes(film);
+        updateCanvasAria();
+        measureWidth();
+        draw();
+      }
+    },
+
+    setPendingDraft: (nextPending: PendingDraft | null): void => {
+      pendingDraft = nextPending;
+      if (film) {
+        buildLanes(film);
+        updateCanvasAria();
+        measureWidth();
+        draw();
+      }
+    },
+
+    setSelected: (seg: Segment | null): void => {
+      selectedSeg = seg;
       drawLanes();
     },
 

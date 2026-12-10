@@ -7,6 +7,8 @@ import { PATTERN_DEFAULTS, PATTERN_SHOWCASE } from "../../core/src/morphlab/defa
 import type { PatternMode } from "../../core/src/morphlab/modes.ts";
 import { readSchema, type Field, type Group } from "./librarySchema.mts";
 
+export { cueFromExample } from "./cueFromExample.ts";
+
 export const libraryDir = resolve(import.meta.dirname, "../library");
 type Copy = {
   id: string; group: Group; name: string; description: string; example: string;
@@ -116,4 +118,10 @@ export function libraryForFilm(
     thumbnail: existsSync(resolve(picturesDir, entry.id + ".jpg")) ? `/library/thumbs/${entry.id}.jpg` : null,
     uses: (uses.get(entry.id) ?? []).sort((a, b) => a.t - b.t),
   })) };
+}
+
+/** The catalog entry (description, settings, example) for a Library item id, or null when the catalog has none. */
+export function libraryEntry(group: Group, id: string): Entry | null {
+  cached ??= readCatalog();
+  return cached.find(entry => entry.group === group && entry.id === id) ?? null;
 }

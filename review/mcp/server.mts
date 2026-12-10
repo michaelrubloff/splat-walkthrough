@@ -1,0 +1,81 @@
+// The review window's MCP server (stdio). Start: node review/mcp/server.mts --project <path> [--channel]
+import { readFileSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { channelParams, watchSubmissions } from "./channel.mts";
+import { registerTools, type ToolOptions } from "./tools.mts";
+import { startCheckin, type Checkin } from "./windowClient.mts";
+
+export type ReviewServerOptions = {
+  projectDir: string;
+  /** Claude Code's live push (research preview): declares the channel capability and tells the window push is on. */
+  channel?: boolean;
+  /** How close_request waits out another session's hold (tools.mts CLOSE_RETRY); tests make it short. */
+  closeRetry?: ToolOptions["closeRetry"];
+};
+
+export function createReviewServer(o: ReviewServerOptions): { server: McpServer; checkin: Checkin } {
+  const projectDir = resolve(o.projectDir);
+  const instructions = readFileSync(join(import.meta.dirname, "instructions.md"), "utf8");
+  const server = new McpServer(
+    { name: "splat-walkthrough-review", version: "1.0.0" },
+    { instructions, ...(o.channel ? { capabilities: { experimental: { "claude/channel": {} } } } : {}) },
+  );
+  const checkin = startCheckin(projectDir, o.channel === true);
+  registerTools(server, projectDir, checkin, { closeRetry: o.closeRetry });
+  const stopWatching = o.channel
+    ? watchSubmissions(projectDir, (ids) =>
+        // A custom method outside the SDK's notification union: the capability check lets it through.
+        server.server.notification({ method: "notifications/claude/channel", params: channelParams(ids) } as never),
+      )
+    : () => {};
+  server.server.onclose = () => {
+    checkin.stop();
+    stopWatching();
+  };
+  return { server, checkin };
+}
+
+/** The file's real path (links and junctions resolved), compared without case on Windows. */
+const realName = (path: string): string => {
+  let real = resolve(path);
+  try {
+    real = realpathSync.native(real);
+  } catch {
+    // a path that cannot be resolved is compared as it is
+  }
+  return process.platform === "win32" ? real.toLowerCase() : real;
+};
+
+// Started as a program, also through a symlink or junction to the skill folder (Node loads this file by its real path).
+const isMain = process.argv[1] !== undefined && realName(process.argv[1]) === realName(fileURLToPath(import.meta.url));
+
+if (isMain) {
+  const args = process.argv.slice(2);
+  const at = args.indexOf("--project");
+  const project = at >= 0 ? args[at + 1] : undefined;
+  if (!project) {
+    console.error("usage: node review/mcp/server.mts --project <path> [--channel]");
+    process.exit(1);
+  }
+  const { server, checkin } = createReviewServer({ projectDir: project, channel: args.includes("--channel") });
+  // The SDK's stdio transport does not watch for its input ending, so a client that goes away would leave this server
+  // checking in ("Agent connected") and listening for pushes forever. When stdin ends, check out (the window hands a
+  // request this session holds to the next one at once; a client may kill this process about 1.5 s after closing its
+  // input, so the check-out is capped at half a second), stop both and exit. Killed outright, the 45 s rule applies.
+  let leaving = false;
+  const leave = (): void => {
+    if (leaving) return;
+    leaving = true;
+    void checkin
+      .checkout()
+      .then(() => server.close())
+      .catch(() => {})
+      .finally(() => setTimeout(() => process.exit(0), 200).unref());
+  };
+  process.stdin.once("end", leave);
+  process.stdin.once("close", leave);
+  await server.connect(new StdioServerTransport());
+}

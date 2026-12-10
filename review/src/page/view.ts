@@ -10,9 +10,12 @@ import {
 } from "@project/phone.ts";
 import { GFX } from "@project/gfxItems.ts";
 import { needsFit } from "@project/gfxDesign.ts";
+import { cappedSize, thumbSize } from "./stillSize.ts";
 import { buildGfx, type Gfx } from "@project/gfx.ts";
 import { resolveGfx } from "@project/gfxResolve.ts";
+import type { FxItem } from "../../../core/src/track.ts";
 import type { Background, FilmDoc, Vec3 } from "../film-types.ts";
+import { applyItemValues, setItemValue } from "./liveValues.ts";
 import { scanUrl } from "./api.ts";
 import { gfxAt } from "./gfxFrame.ts";
 import {
@@ -68,12 +71,18 @@ export type View = {
   isBusy?: () => boolean;
   idle?: () => Promise<void>;
   canvasPng: () => Promise<string>;
+  /** The canvas as a JPEG data URL (for stills sent to the agent). */
+  canvasJpeg: (maxSide?: number) => Promise<string>;
   bench: (frames: number[], mode: Mode) => Promise<BenchResult>;
   canvasThumbJpeg: (targetWidth?: number) => Promise<string>;
   sortsPerSecond: () => number;
   sortError: () => string | null;
   resize?: (size: [number, number]) => Promise<void>;
   setFilm: (film: FilmDoc) => void;
+  /** Change one Morph Lab value of the effect at `fxIndex` (an index into the film's fx items) now, without a reload. */
+  setLiveValue: (fxIndex: number, key: string, value: number) => void;
+  /** Take the live values of these fx items (the new film's) onto the items the engine reads. */
+  applyValues: (items: FxItem[]) => void;
   setBackground: (bg: Background | null) => Promise<void>;
   pick: (frame: number, px: number, py: number) => Promise<PickResult | null>;
   dispose: () => Promise<void>;
@@ -103,26 +112,39 @@ const yieldToPaint = (): Promise<void> =>
     window.setTimeout(finish, 50);
   });
 
+/**
+ * The source canvas as a picture the 2D canvas can draw. A WebGPU canvas drawn straight into a 2D canvas comes out
+ * black, so read it with toDataURL and decode that (this also works for WebGL canvases).
+ */
+const readCanvasImage = async (src: HTMLCanvasElement): Promise<HTMLImageElement> => {
+  const img = new Image();
+  img.src = src.toDataURL("image/png");
+  await img.decode();
+  return img;
+};
+
+/** The canvas as a JPEG data URL drawn at `size` (via a decoded copy, see readCanvasImage). */
+const jpegAt = async (src: HTMLCanvasElement, size: [number, number]): Promise<string> => {
+  const img = await readCanvasImage(src);
+  const tmp = document.createElement("canvas");
+  tmp.width = size[0];
+  tmp.height = size[1];
+  const ctx = tmp.getContext("2d");
+  if (!ctx) return src.toDataURL("image/jpeg", 0.85);
+  ctx.drawImage(img, 0, 0, size[0], size[1]);
+  return tmp.toDataURL("image/jpeg", 0.85);
+};
+
 const makeThumbJpeg = (
   src: HTMLCanvasElement,
   fallbackW: number,
   fallbackH: number,
   targetWidth: number,
-): string => {
-  const srcW = src.width || fallbackW;
-  const srcH = src.height || fallbackH;
-  const thumbW = Math.max(1, Math.round(targetWidth));
-  const thumbH = Math.max(1, Math.round((srcH * thumbW) / Math.max(1, srcW)));
-  const tmp = document.createElement("canvas");
-  tmp.width = thumbW;
-  tmp.height = thumbH;
-  const ctx = tmp.getContext("2d");
-  if (!ctx) {
-    return src.toDataURL("image/jpeg", 0.85);
-  }
-  ctx.drawImage(src, 0, 0, thumbW, thumbH);
-  return tmp.toDataURL("image/jpeg", 0.85);
-};
+): Promise<string> => jpegAt(src, thumbSize(src.width || fallbackW, src.height || fallbackH, targetWidth));
+
+/** The canvas as a JPEG whose long side is at most `maxSide` px (never enlarged). */
+const makeCappedJpeg = (src: HTMLCanvasElement, fallbackW: number, fallbackH: number, maxSide: number): Promise<string> =>
+  jpegAt(src, cappedSize(src.width || fallbackW, src.height || fallbackH, maxSide));
 
 const createRadixView = async (
   host: HTMLElement,
@@ -135,6 +157,8 @@ const createRadixView = async (
 
   const makeEngine = projectPhone.createEngine ?? projectPhone.getEngine;
   const canReloadInPlace = typeof projectPhone.createEngine === "function";
+  // The engine's own copy: it reads its effect values from these items every frame, and the page's film must stay the file's values.
+  const liveFx = structuredClone(currentFilm.track.fx);
   const engine = (await makeEngine({
     width,
     height,
@@ -144,7 +168,7 @@ const createRadixView = async (
     scene: currentFilm.track.scene,
     cam: currentFilm.track.camera,
     film: currentFilm.track.film,
-    fx: currentFilm.track.fx,
+    fx: liveFx,
     fit: needsFit(GFX),
     onGpu: (info) => {
       console.log(`[review] gpu: ${info.backend}, software=${info.software}, adapter=${info.adapter}`);
@@ -293,6 +317,9 @@ const createRadixView = async (
         return engine.renderer.domElement.toDataURL("image/png");
       }),
 
+    canvasJpeg: (maxSide = 1600): Promise<string> =>
+      enqueueOp(async () => makeCappedJpeg(engine.renderer.domElement, width, height, maxSide)),
+
     bench: (frames: number[], mode: Mode): Promise<BenchResult> =>
       enqueueOp(async () => {
         runner.cancelPending();
@@ -315,6 +342,14 @@ const createRadixView = async (
     sortsPerSecond: (): number => 0,
 
     sortError: (): string | null => null,
+
+    setLiveValue: (fxIndex, key, value) => {
+      setItemValue(liveFx?.items[fxIndex], key, value);
+    },
+
+    applyValues: (items) => {
+      if (liveFx) applyItemValues(liveFx.items, items);
+    },
 
     setFilm: (nextFilm: FilmDoc): void => {
       pendingFilm = nextFilm;
@@ -404,6 +439,8 @@ const createSparkView = async (
 
   const makeEngine = projectPhone.createEngine ?? projectPhone.getEngine;
   const canReloadInPlace = typeof projectPhone.createEngine === "function";
+  // The engine's own copy: it reads its effect values from these items every frame, and the page's film must stay the file's values.
+  const liveFx = structuredClone(currentFilm.track.fx);
   const engine = (await makeEngine({
     width,
     height,
@@ -413,7 +450,7 @@ const createSparkView = async (
     scene: currentFilm.track.scene,
     cam: currentFilm.track.camera,
     film: currentFilm.track.film,
-    fx: currentFilm.track.fx,
+    fx: liveFx,
   })) as SparkEngine;
 
   const supportsSky = (): boolean => currentFilm.supports.sky ?? currentFilm.supports.background;
@@ -535,6 +572,9 @@ const createSparkView = async (
     canvasPng: (): Promise<string> =>
       enqueue(async () => engine.renderer.domElement.toDataURL("image/png")),
 
+    canvasJpeg: (maxSide = 1600): Promise<string> =>
+      enqueue(async () => makeCappedJpeg(engine.renderer.domElement, width, height, maxSide)),
+
     bench: (frames: number[], mode: Mode): Promise<BenchResult> =>
       enqueue(async () => {
         if (useBackgroundSort) await sortLoop.idle();
@@ -568,6 +608,14 @@ const createSparkView = async (
     sortsPerSecond: (): number => sortLoop.perSecond(),
 
     sortError: (): string | null => sortLoop.repeatedError(),
+
+    setLiveValue: (fxIndex, key, value) => {
+      setItemValue(liveFx?.items[fxIndex], key, value);
+    },
+
+    applyValues: (items) => {
+      if (liveFx) applyItemValues(liveFx.items, items);
+    },
 
     setFilm: (nextFilm: FilmDoc): void => {
       currentFilm = nextFilm;

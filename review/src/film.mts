@@ -10,6 +10,7 @@ import type {
   FilmDef,
   FilmState,
   FxDef,
+  FxItem,
   Motion,
   PhoneCam,
   PortalClock,
@@ -17,7 +18,9 @@ import type {
   Track,
 } from "../../core/src/track.ts";
 import { hasBackgroundStatement } from "./blockingEdit.mts";
-import type { Background, FilmDoc } from "./film-types.ts";
+import { loadDrafts } from "./drafts.mts";
+import { fileVersion } from "./filmEdit.mts";
+import type { Background, DraftPreview, EntryValues, FilmDoc, FilmValues, StopTie } from "./film-types.ts";
 import { rowsFromFilm, type TimelineInput } from "./timeline.ts";
 
 type Anchor = ["arr" | "dep", number];
@@ -35,7 +38,7 @@ type Lean = {
 
 type TimelineToolStep = { t: number; foot: -1 | 1; x: number; z: number; y: number };
 type TimelineToolStop = { wp: number; arr: number; dep: number };
-type TimelineToolLook = { t: number; dur: number; target: string };
+type TimelineToolLook = { t: number; dur: number; target: string; angDeg?: number }; // dur: the turn the camera model makes (never shorter than the written dur)
 type TimelineToolPerFrame = {
   t: number;
   x: number;
@@ -75,7 +78,11 @@ type BlockingModule = {
   LENS_MODE?: unknown;
   PATH?: WP[];
   LEANS?: Lean[];
+  LOOKS?: { a?: unknown; o?: unknown; dur?: unknown }[];
+  EFFECTS?: { at?: unknown; back?: unknown }[];
+  PORTAL_KEYS?: { ignite?: unknown; close?: unknown }[];
   BACKGROUND?: Background | null;
+  FX_LOOK?: { glow: number; glowKey: number };
 };
 
 type PortalStateModule = {
@@ -88,10 +95,11 @@ type PortalStateModule = {
 type FxStateModule = {
   FX?: FxDef;
   FX_WINDOWS?: { kind: string; place: string; from: number; to: number }[];
+  resolve?: (cue: Record<string, unknown>, i: number) => FxItem;
 };
 
 type GfxItemsModule = {
-  GFX?: { items?: { name: string; kind: string; t0: number }[] };
+  GFX?: { items?: { name: string; kind: string; t0: number; until?: number; wake?: unknown; fx?: { back?: unknown }[] }[]; theme?: unknown };
 };
 
 type GfxResolveModule = {
@@ -116,6 +124,29 @@ type SceneJson = SceneFrame & {
   room: { C: [number, number]; A: [number, number]; N: [number, number] };
 };
 
+/** The numbers, words and flags of an entry, and of an object inside it (`settings`); ties, points and lists are left out. */
+const plainValues = (raw: unknown, depth = 0): EntryValues => {
+  const out: EntryValues = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === "number" ? Number.isFinite(v) : typeof v === "string" || typeof v === "boolean") out[k] = v as number | string | boolean;
+    else if (depth < 1 && v && typeof v === "object" && !Array.isArray(v) && !("a" in v)) {
+      const inner = plainValues(v, depth + 1);
+      if (Object.keys(inner).length > 0) out[k] = inner;
+    }
+  }
+  return out;
+};
+
+export const OLDER_ENGINE_WHY = "older engine: run python tools/engine_sync.py";
+
+/** One line saying why the project's `resolve` refused a cue, without its `src/blocking.ts EFFECTS[i] (kind):` prefix. */
+export const draftReason = (err: unknown): string => {
+  const raw = err instanceof Error ? err.message : String(err);
+  const line = raw.split(/\r?\n/)[0] || "the engine refused it";
+  return line.replace(/^src\/blocking\.ts EFFECTS\[\d+\] \([^)]*\): /, "");
+};
+
 const TRACK_CONVENTIONS =
   "Right-handed, +Y up, meters, lowest floor at y = 0. The camera looks down its local -Z; quaternions are [x, y, z, w]. " +
   "pos/quat: the stabilized camera at mid-readout. qTab: raw orientations relative to quat over [qTab.t0, qTab.t1] s " +
@@ -123,6 +154,15 @@ const TRACK_CONVENTIONS =
 
 const SOUND_CANDIDATES = ["mix.wav", "audio.wav", "ambience.wav"] as const;
 const RAD_TO_DEG = 180 / Math.PI;
+
+/** A cue time that is keyed to a stop ({ a: ["arr" | "dep", stop], o }), or null for a clock time. */
+const tieOf = (x: unknown): StopTie | null => {
+  const t = x as { a?: unknown; o?: unknown } | null | undefined;
+  if (t && typeof t === "object" && Array.isArray(t.a) && (t.a[0] === "arr" || t.a[0] === "dep") && typeof t.a[1] === "number" && typeof t.o === "number") {
+    return { a: [t.a[0], t.a[1]], o: t.o };
+  }
+  return null;
+};
 
 const readJson = (file: string): unknown => JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
 const fileUrl = (root: string, rel: string): string => pathToFileURL(resolve(root, rel)).href;
@@ -256,12 +296,44 @@ const ensureThreeFallback = (): void => {
 };
 
 /**
+ * Would the project's own engine take this effect cue? A project whose engine has no `resolve` can't say: it is
+ * taken, and shows a marker. Runs in a child process (it imports the project's modules).
+ */
+export const checkDraftCue = async (
+  projectDir: string,
+  cue: Record<string, unknown>,
+): Promise<{ ok: true } | { ok: false; reason: string }> => {
+  ensureThreeFallback();
+  const root = resolve(projectDir);
+  if (!existsSync(resolve(root, "src", "fxState.ts"))) return { ok: true };
+  const fxState = (await import(fileUrl(root, "src/fxState.ts"))) as FxStateModule;
+  if (typeof fxState.resolve !== "function") return { ok: true };
+  try {
+    fxState.resolve(cue, 0);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, reason: draftReason(err) };
+  }
+};
+
+/**
  * Build a FilmDoc by importing the project's own modules via file URL.
  * Call at most once per Node process (ES modules are cached by URL).
  */
 export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
   ensureThreeFallback();
   const root = resolve(projectDir);
+  // The versions of the film files this export is built from, read first: a file changed meanwhile only makes them older.
+  // A film file linked from outside the project has no version (the edit routes refuse it): the field is then left out,
+  // and a client bases its edit on GET /api/v1/versions instead. The export itself goes on.
+  let sourceVersions: FilmDoc["sourceVersions"];
+  try {
+    sourceVersions = Object.fromEntries(
+      (["src/blocking.ts", "src/gfxItems.ts", "src/scene.json"] as const).map((rel) => [rel, fileVersion(root, rel)]),
+    ) as NonNullable<FilmDoc["sourceVersions"]>;
+  } catch {
+    sourceVersions = undefined;
+  }
 
   const motion = (await import(fileUrl(root, "src/motion.ts"))) as MotionModule;
   const blocking = (await import(fileUrl(root, "src/blocking.ts"))) as BlockingModule;
@@ -277,6 +349,7 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
   const gfxItems = await importIfExists<GfxItemsModule>(root, "src/gfxItems.ts");
   const gfxResolve = await importIfExists<GfxResolveModule>(root, "src/gfxResolve.ts");
   const reviewMarks = await importIfExists<ReviewMarksModule>(root, "src/reviewMarks.ts");
+  const placesMod = await importIfExists<{ PLACES?: { name: string }[] }>(root, "src/places.ts");
 
   const hasTrack = existsSync(resolve(root, "src", "track.ts"));
   const trackMod = hasTrack
@@ -305,6 +378,56 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     lensFov = cam.hFov;
   }
   const size = shapeMod.shapeSize(shape, "1080p");
+
+  // Open drafts that name an effect or a graphic. They only ever show in this film: the project's files, and every
+  // render, never see them. A draft the engine can't take is a marker; the export never fails because of one.
+  const openDrafts = (() => {
+    try {
+      return loadDrafts(root).filter((d) => d.status === "open" && d.item !== null);
+    } catch {
+      return [];
+    }
+  })();
+  const baseItems: FxItem[] = fxState.FX?.items ?? [];
+  const draftItems: (FxItem & { draft: true; draftId: number })[] = [];
+  const draftWindows: { kind: string; place: string; from: number; to: number; draftId: number }[] = [];
+  const draftPreviews: DraftPreview[] = [];
+  const fxLook = blocking.FX_LOOK;
+  for (const d of openDrafts) {
+    const marker = (why: string): void => void draftPreviews.push({ id: d.id, preview: "marker", why });
+    if (d.item?.group === "Graphics") {
+      marker("graphic");
+    } else if (d.cue === null) {
+      continue;
+    } else if (d.cue.kind === "morph") {
+      marker("morph"); // when a morph plays is decided inside the project's portalState.ts from its own effects
+    } else if (typeof fxState.resolve !== "function" || typeof trackMod.fxWindow !== "function" || (!fxState.FX && !fxLook)) {
+      marker(OLDER_ENGINE_WHY);
+    } else {
+      try {
+        const item = fxState.resolve(d.cue, baseItems.length + draftItems.length);
+        const [a, b] = trackMod.fxWindow(item);
+        draftItems.push({ ...item, draft: true, draftId: d.id });
+        draftWindows.push({
+          kind: item.kind,
+          place: placesMod.PLACES?.[item.place]?.name ?? "",
+          from: a,
+          to: b,
+          draftId: d.id,
+        });
+        draftPreviews.push({ id: d.id, preview: "playing", why: null });
+      } catch (err) {
+        marker(draftReason(err));
+      }
+    }
+  }
+  const fxDef: FxDef | undefined =
+    draftItems.length === 0
+      ? fxState.FX
+      : {
+          ...(fxState.FX ?? { glow: fxLook!.glow, glowKey: fxLook!.glowKey }),
+          items: [...baseItems, ...draftItems],
+        };
 
   const total = motion.DURATION_IN_FRAMES;
   const focusSource = motion.FOCUS_SOURCE ?? "unknown (the motion model does not say)";
@@ -353,10 +476,10 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
       matrix: matrix.toArray(),
     },
     ...(portalState.FILM !== undefined ? { film: portalState.FILM } : {}),
-    ...(fxState.FX !== undefined ? { fx: fxState.FX } : {}),
+    ...(fxDef !== undefined ? { fx: fxDef } : {}),
     ...(hasTrack && background !== null ? { background } : {}),
     frames: Array.from({ length: total }, (_, i) =>
-      trackMod.frameInputs(i, motion, cam, expo, portalState.FILM_AT, !!fxState.FX),
+      trackMod.frameInputs(i, motion, cam, expo, portalState.FILM_AT, !!fxDef),
     ),
   };
 
@@ -432,23 +555,44 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
 
   const leans =
     typeof motion.anchorTime === "function"
-      ? (blocking.LEANS ?? []).map((l) => {
+      ? (blocking.LEANS ?? []).map((l, k) => {
           const lt0 = motion.anchorTime!(l.a, l.o);
           const lt1 = lt0 + l.inDur + l.hold + l.outDur;
           const parts = ["lean"];
           if (l.fwd) parts.push(`fwd ${l.fwd}`);
           if (l.side) parts.push(`side ${l.side}`);
           if (l.down) parts.push(`down ${l.down}`);
-          return { t0: lt0, t1: lt1, label: parts.join(" ") };
+          return { t0: lt0, t1: lt1, label: parts.join(" "), ref: { list: "LEANS" as const, index: k }, anchor: tieOf(l) };
         })
       : [];
 
-  const effects = (fxState.FX_WINDOWS ?? []).map((w) => ({
-    kind: w.kind,
-    place: w.place,
-    from: w.from,
-    to: w.to,
-  }));
+  // FX_WINDOWS lists EFFECTS first, then the graphics' companion cues in graphic order (core/src/fxState.ts).
+  const blockEffects = blocking.EFFECTS ?? [];
+  // a stored end (`back`): its tie (null = a clock time) and the time it resolves to
+  const endOf = (x: unknown): { endAnchor?: StopTie | null; endAt?: number } => {
+    const tie = tieOf(x);
+    if (tie) {
+      const stop = tl.stops[tie.a[1]];
+      return stop ? { endAnchor: tie, endAt: stop[tie.a[0]] + tie.o } : {};
+    }
+    return typeof x === "number" && Number.isFinite(x) ? { endAnchor: null, endAt: x } : {};
+  };
+  const companions: { gfx: number; fx: number }[] = [];
+  (gfxItems.GFX?.items ?? []).forEach((it, gi) => (it.fx ?? []).forEach((_, fi) => companions.push({ gfx: gi, fx: fi })));
+  const effects = (fxState.FX_WINDOWS ?? []).map((w, i) => {
+    const base = { kind: w.kind, place: w.place, from: w.from, to: w.to };
+    if (i < blockEffects.length) {
+      return { ...base, ref: { list: "EFFECTS" as const, index: i }, anchor: tieOf(blockEffects[i].at), ...endOf(blockEffects[i].back) };
+    }
+    const c = companions[i - blockEffects.length];
+    const owner = c ? gfxItems.GFX?.items?.[c.gfx] : undefined;
+    if (!c || !owner) return base;
+    return { ...base, ref: { list: "GFX" as const, index: c.gfx, name: owner.name }, anchor: null, fxIndex: c.fx, ...endOf(owner.fx?.[c.fx]?.back) };
+  });
+
+  for (const w of draftWindows) {
+    effects.push({ kind: w.kind, place: w.place, from: Math.max(0, w.from), to: Math.min(motion.DURATION_IN_FRAMES / motion.FPS, w.to), draftId: w.draftId } as (typeof effects)[number]);
+  }
 
   const portals: TimelineInput["portals"] = [];
   if (
@@ -466,6 +610,9 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
         close: c.close,
         closeS: c.closeS,
         cross: Number.isFinite(ct) ? ct : null,
+        ref: { list: "PORTAL_KEYS" as const, index: i },
+        igniteAnchor: tieOf(blocking.PORTAL_KEYS?.[i]?.ignite),
+        closeAnchor: tieOf(blocking.PORTAL_KEYS?.[i]?.close),
       });
     }
   }
@@ -481,10 +628,14 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
           pose: (f) => ({ pos: track.frames[f].pos, quat: track.frames[f].quat }),
         })
       : rawGfx;
-  const graphics = (resolvedGfx?.items ?? []).map((it) => ({
+  // resolveGfx drops `wake`, so it is read from the raw items (same order).
+  const graphics = (resolvedGfx?.items ?? []).map((it, gi) => ({
     name: it.name,
     kind: it.kind,
     t0: it.t0,
+    ...(typeof it.until === "number" ? { until: it.until } : {}),
+    ...(rawGfx?.items?.[gi]?.wake ? { wake: true } : {}),
+    ref: { list: "GFX" as const, index: gi, name: it.name },
   }));
 
   const folderSrtPath = resolve(root, "out", `${basename(root)}_vo.srt`);
@@ -508,7 +659,22 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     durationS: tl.durationS,
     move,
     stops: tl.stops,
-    looks: tl.looks.map((l) => ({ t: l.t, dur: l.dur, target: l.target })),
+    looks: tl.looks.map((l, k) => {
+      const key = blocking.LOOKS?.[k];
+      // the model lengthens a turn to keep it under the film's turn speed: the block shows that length, and says so
+      const asked = typeof key?.dur === "number" ? key.dur : 0;
+      const detail =
+        l.dur > asked + 0.005
+          ? `turns ${Math.round(Math.abs(l.angDeg ?? 0))} deg in ${Math.round(l.dur * 100) / 100} s (written ${Math.round(asked * 100) / 100} s; the camera model keeps turns under the film's turn speed)`
+          : undefined;
+      return {
+        t: l.t,
+        dur: l.dur,
+        target: l.target,
+        ...(detail !== undefined && (l.angDeg ?? 0) !== 0 ? { detail } : {}),
+        ...(key ? { ref: { list: "LOOKS" as const, index: k }, anchor: tieOf(key) } : {}),
+      };
+    }),
     leans,
     effects,
     portals,
@@ -526,23 +692,35 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
       : null;
   const staleSound = checkStaleSound(root, tl.durationS, steps);
 
-  const engineKey = createHash("sha256")
-    .update(
-      JSON.stringify([
-        track.scene,
-        track.camera,
-        track.size,
-        track.film ?? null,
-        track.fx ?? null,
-        reviewMarks.REVIEW_ENGINE_KEY ?? null,
-      ]),
-    )
-    .digest("hex");
+  const engineKey = engineKeyOf(track, reviewMarks.REVIEW_ENGINE_KEY);
+  const compileKey = compileKeyOf(track, reviewMarks.REVIEW_ENGINE_KEY);
 
   const glide =
     move === "glide" && tl.glide
       ? { speed: tl.glide.speed, height: tl.glide.height, ease: tl.glide.ease }
       : undefined;
+
+  const gfxRaw = gfxItems.GFX?.items ?? [];
+  let sceneTheme: unknown = gfxItems.GFX?.theme;
+  if (typeof sceneTheme !== "string") {
+    try {
+      sceneTheme = (readJson(resolve(root, "src", "scene.json")) as { theme?: unknown }).theme;
+    } catch {
+      sceneTheme = undefined;
+    }
+  }
+  const filmValues: FilmValues = {
+    effects: (blocking.EFFECTS ?? []).map((c) => plainValues(c)),
+    graphics: gfxRaw.map((g) => {
+      const { fx: _fx, ...rest } = plainValues(g);
+      return rest;
+    }),
+    graphicFx: gfxRaw.map((g) => (g.fx ?? []).map((c) => plainValues(c))),
+    looks: (blocking.LOOKS ?? []).map((c) => plainValues(c)),
+    leans: (blocking.LEANS ?? []).map((c) => plainValues(c)),
+    portals: (blocking.PORTAL_KEYS ?? []).map((c) => plainValues(c)),
+    theme: typeof sceneTheme === "string" ? sceneTheme : null,
+  };
 
   return {
     format: "splat-walkthrough-film",
@@ -563,7 +741,44 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     stale: { focus: staleFocus, exposure: staleExposure, sound: staleSound },
     sound: findSound(root),
     engineKey,
+    compileKey,
+    drafts: draftPreviews,
+    values: filmValues,
+    ...(sourceVersions ? { sourceVersions } : {}),
   };
+};
+
+const hashKey = (track: FilmDoc["track"], fx: unknown, reviewKey: unknown): string =>
+  createHash("sha256")
+    .update(JSON.stringify([track.scene, track.camera, track.size, track.film ?? null, fx ?? null, reviewKey ?? null]))
+    .digest("hex");
+
+/** Everything the page was built from: a change means the page must reload. */
+export const engineKeyOf = (track: FilmDoc["track"], reviewKey: unknown): string => hashKey(track, track.fx, reviewKey);
+
+/**
+ * What the project's own engine was compiled from: the engine key with the Morph Lab fields the engine reads through
+ * uniforms every frame left out (`setPatternUniforms`, `setMorphUniforms` in core/src/morphlab/uniforms.ts): a
+ * pattern's `settings` except `pattern` (the numbers, axis, mirror and debug flags) and a morph's `radius`, `softness` and
+ * `style`. The mode, `settings.pattern` (the reveal field is compiled in), mask, timing (`t0`, `ramp`, `back`, `dur`), centre, layout and places stay in the key: they pick
+ * the compiled shader, the portal timing or the film's places. A film with no pattern or morph has compileKey === engineKey.
+ */
+export const compileKeyOf = (track: FilmDoc["track"], reviewKey: unknown): string => {
+  const fx = track.fx;
+  if (!fx || !fx.items.some((it) => it.kind === "pattern" || it.kind === "morph")) return engineKeyOf(track, reviewKey);
+  const items = fx.items.map((it) => {
+    if (it.kind === "pattern") {
+      // settings.pattern picks the reveal field the shader is built with, so it stays in the key
+      const { settings, ...rest } = it;
+      return { ...rest, settings: { pattern: settings?.pattern } };
+    }
+    if (it.kind === "morph") {
+      const { radius: _radius, softness: _softness, style: _style, ...rest } = it;
+      return rest;
+    }
+    return it;
+  });
+  return hashKey(track, { ...fx, items }, reviewKey);
 };
 
 const sleepBuf = new Int32Array(new SharedArrayBuffer(4));

@@ -2,10 +2,13 @@ import type { Shape } from "../../../core/src/shape.ts";
 import { previewFilm, windowSizePx, type WindowSize } from "./previewShape.ts";
 import { createSwitches, filmEventIsCurrent } from "./switches.ts";
 import type { Mode } from "@project/phone.ts";
-import type { Background, FilmDoc, Stale } from "../film-types.ts";
+import type { Background, FilmDoc, Segment, Stale } from "../film-types.ts";
+import type { HistoryStep } from "../history.mts";
 import type { NewNote, Note } from "../notesFormat.ts";
 import { staleWarningLines } from "../renderFormat.ts";
 import type { RenderPanelState } from "../render-types.ts";
+import type { Request } from "../requests.mts";
+import type { EntryRef } from "../filmEdit-types.ts";
 import type { ChangeEvent } from "../watch.mts";
 import {
   checkScan,
@@ -20,6 +23,23 @@ import {
   saveShape,
 } from "./api.ts";
 import {
+  ApiV1Error,
+  answerStill,
+  createDraft,
+  deleteDraft,
+  fetchAgentStatus,
+  fetchHistory,
+  applyFilmEdit,
+  fetchRequests,
+  fetchVersions,
+  giveBackRequest,
+  patchDraft,
+  submitRequests,
+  undoStep,
+  withdrawRequest,
+} from "./apiV1.ts";
+import { createAgentBar, type AgentBar } from "./agentBar.ts";
+import {
   createBackgroundView,
   FLAT_ONLY_REASON,
   NO_BACKGROUND_LINE_REASON,
@@ -28,11 +48,47 @@ import {
   type LookMode,
 } from "./backgroundView.ts";
 import { cloneBackground, literalOf, parseBackground, sameBackground } from "./color.ts";
+import {
+  createDropView,
+  draftFromAtLine,
+  draftFromDrop,
+  draftPreviews,
+  needsPoint,
+  stopsFromFilm,
+  type DropLibraryEntry,
+  type DropView,
+} from "./dropView.ts";
+import {
+  createInspector,
+  cueWith,
+  deleteOps,
+  describeChange,
+  fieldOps,
+  fixWakeOps,
+  nextChain,
+  chainAfterFilm,
+  sameFilm,
+  planBase,
+  runEdits,
+  WAKE_QUESTION,
+  type Field,
+  type OwnChain,
+  type Inspector,
+  type Versions,
+} from "./inspectorView.ts";
+import { retimeOps } from "../retime.ts";
+import type { EditOp, JsonValue } from "../filmEdit-types.ts";
+import { filmChangeNeedsReload, fxIndexOfSegment } from "./liveValues.ts";
 import { noteAt, projectPoint } from "./noteData.ts";
 import { createNotesView, type NotePoint, type NotesView } from "./notesView.ts";
 import { createPlayer, type Player } from "./player.ts";
 import { createRenderView, type RenderView, type RenderViewApi } from "./renderView.ts";
-import { createLibraryView } from "./libraryView.ts";
+import {
+  createLibraryView,
+  LIBRARY_DRAG_MIME,
+  parseLibraryDragData,
+  type LibraryDragData,
+} from "./libraryView.ts";
 import { createTimeline, type TimelineInfo, type TimelineView } from "./timelineView.ts";
 import { createView, supportsRadixResize, type BenchResult, type PickResult, type View } from "./view.ts";
 
@@ -66,6 +122,7 @@ export type ReviewState = {
   fpsLive: number;
   loop: [number, number] | null;
   engineKey: string;
+  compileKey: string;
   bundleHash: string;
   error: string | null;
   reloads: number;
@@ -199,6 +256,7 @@ const state: ReviewState = {
   fpsLive: 0,
   loop: null,
   engineKey: "",
+  compileKey: "",
   bundleHash: "",
   error: null,
   reloads: countReloads(),
@@ -230,6 +288,7 @@ const elExact = document.getElementById("exact-badge");
 const elRes = document.getElementById("res-badge");
 const elStage = document.getElementById("stage");
 const elStageWrap = document.querySelector<HTMLElement>("main.stage-wrap");
+const elLibraryPanel = document.getElementById("library-panel");
 const elError = document.getElementById("error-banner");
 const elSoftwareNotice = document.getElementById("software-notice");
 const elEngineNotices = document.getElementById("engine-notices");
@@ -238,6 +297,25 @@ const DEFAULT_SOFTWARE_NOTICE =
 const elAudio = document.getElementById("film-audio") as HTMLAudioElement | null;
 const elSoundHint = document.getElementById("sound-hint");
 const elTransport = document.querySelector<HTMLElement>("footer.transport");
+
+if (elLibraryPanel && elStageWrap && elTransport) {
+  const elWorkspace = document.createElement("div");
+  elWorkspace.className = "workspace";
+  const elReviewPane = document.createElement("div");
+  elReviewPane.className = "review-pane";
+  elLibraryPanel.insertAdjacentElement("beforebegin", elWorkspace);
+  elWorkspace.append(elLibraryPanel, elReviewPane);
+  elReviewPane.append(elStageWrap, elTransport);
+}
+
+const elDropPrompt = document.createElement("div");
+elDropPrompt.id = "drop-prompt-host";
+elDropPrompt.className = "drop-prompt-host";
+if (elStageWrap) {
+  elStageWrap.insertAdjacentElement("beforebegin", elDropPrompt);
+} else {
+  document.body.appendChild(elDropPrompt);
+}
 
 const elWatchError = document.createElement("div");
 elWatchError.id = "watch-error-banner";
@@ -270,14 +348,30 @@ if (elStageWrap) {
   document.body.appendChild(elFlagsStrip);
 }
 
+const elAgentBar = document.createElement("section");
+elAgentBar.id = "agent-bar";
+elAgentBar.className = "agent-bar";
+elAgentBar.setAttribute("aria-label", "Agent bar");
+if (elTransport) {
+  elTransport.insertAdjacentElement("afterend", elAgentBar);
+} else {
+  document.body.appendChild(elAgentBar);
+}
+
+const elDraftMenu = document.createElement("div");
+elDraftMenu.id = "draft-menu-host";
+elDraftMenu.className = "draft-menu-host";
+elAgentBar.insertAdjacentElement("afterend", elDraftMenu);
+
 const elTimeline = document.createElement("section");
 elTimeline.id = "timeline-panel";
 elTimeline.className = "timeline-panel";
-if (elTransport) {
-  elTransport.insertAdjacentElement("afterend", elTimeline);
-} else {
-  document.body.appendChild(elTimeline);
-}
+elDraftMenu.insertAdjacentElement("afterend", elTimeline);
+
+const elInspector = document.createElement("section");
+elInspector.id = "inspector-panel";
+elTimeline.insertAdjacentElement("afterend", elInspector);
+
 const elNotes = document.createElement("section");
 elNotes.id = "notes-panel";
 elNotes.className = "notes-panel";
@@ -389,7 +483,7 @@ const mountWindowSwitches = (doc: FilmDoc): void => {
   switches = createSwitches(cfg.engineKind, doc, {
     storage, startSize: cfg.startSize ?? "1080p", view: () => view,
     unavailable: () => !state.ready || Boolean(fatalError) || scanReleasing || state.render.scanReleased
-      || state.render.render.status === "running" || swapInFlight || pickingSpot,
+      || state.render.render.status === "running" || swapInFlight || pickingSpot || dropView.isPickArmed(),
     save: saveShape,
     saved: savedFilm => {
       // The normal film event still updates notes, sound and timing. Keep the
@@ -398,6 +492,7 @@ const mountWindowSwitches = (doc: FilmDoc): void => {
       const inputs = (track: FilmDoc["track"]) => [track.scene, track.camera, track.size, track.film, track.fx];
       if (before && JSON.stringify(inputs(before)) === JSON.stringify(inputs(savedFilm.track))) {
         state.engineKey = savedFilm.engineKey;
+        state.compileKey = savedFilm.compileKey ?? savedFilm.engineKey;
         savedShapeKey = savedFilm.engineKey;
       }
       renderView.setFilm(savedFilm);
@@ -434,6 +529,8 @@ const mountWindowSwitches = (doc: FilmDoc): void => {
   syncSwitches();
 };
 let notes: Note[] = [];
+let requests: Request[] = [];
+let newestStep: HistoryStep | null = null;
 let softwareRenderer = false;
 let lookMode: LookMode = "draft";
 let fatalError: string | null = null;
@@ -448,6 +545,8 @@ const currentMode = (): Mode => (lookMode === "final" ? "final" : "meter");
 const eventHistory: ChangeEvent[] = [];
 let updateToastTimer: number | null = null;
 let notesFetchSeq = 0;
+let requestsFetchSeq = 0;
+let historyFetchSeq = 0;
 
 let canvasFrame = -1;
 let renderVersion = 0;
@@ -826,10 +925,12 @@ const updateHud = (): void => {
   timeline.setLoop(state.loop);
   notesView.setPlayhead(state.frame);
   notesView.setReady(controlsReady);
+  agentBar.setReady(controlsReady);
   bgView.setReady(controlsReady);
   renderView.setReady(controlsReady && !switches?.busy);
   syncSwitches();
   projectMarker();
+  dropView.updateMarkers(switches?.film ?? film, state.frame, currentSize());
   updateSoundUi();
 };
 
@@ -955,8 +1056,6 @@ const runExactDraw = async (
 };
 
 const requestExact = (target: number): Promise<void> => {
-  // Opening Library pauses the clock. Finish a light-to-exact transition even if the canvas is hidden.
-  if (library.active && !view?.liveLight) return Promise.resolve();
   if (drawInFlight || swapWaitingForDraw) {
     return new Promise<void>((resolve, reject) => {
       if (pendingExact) {
@@ -1111,7 +1210,6 @@ const requireReady = (): { film: FilmDoc; view: View; player: Player } => {
 };
 
 const startPlay = (rewindIfEnded: boolean): void => {
-  if (library.active) return;
   const ready = requireReady();
   elReloadNotice.hidden = true;
   if (state.playing) return;
@@ -1276,6 +1374,42 @@ const syncNotes = (nextNotes: Note[]): void => {
   notes = nextNotes;
   timeline.setNotes(notes);
   notesView.setNotes(notes);
+};
+
+const syncRequests = (nextRequests: Request[]): void => {
+  requests = nextRequests;
+  const previews = draftPreviews(film);
+  timeline.setDrafts(requests, previews);
+  dropView.setRequests(requests, film);
+  agentBar.setRequests(requests);
+  dropView.updateMarkers(switches?.film ?? film, state.frame, currentSize());
+};
+
+const syncHistory = (steps: HistoryStep[]): void => {
+  newestStep = steps[0] ?? null;
+  agentBar.setNewestStep(newestStep);
+};
+
+const refreshRequestsFromServer = async (): Promise<void> => {
+  const seq = ++requestsFetchSeq;
+  try {
+    const next = await fetchRequests();
+    if (seq !== requestsFetchSeq) return;
+    syncRequests(next);
+  } catch {
+    // keep existing requests if a transient fetch fails
+  }
+};
+
+const refreshHistoryFromServer = async (): Promise<void> => {
+  const seq = ++historyFetchSeq;
+  try {
+    const steps = await fetchHistory(1);
+    if (seq !== historyFetchSeq) return;
+    syncHistory(steps);
+  } catch {
+    // keep existing undo label if a transient fetch fails
+  }
 };
 
 const ensureExactFrame = async (targetFrame: number): Promise<void> => {
@@ -1451,6 +1585,24 @@ const openNoteEditor = (): void => {
   notesView.openEditor(state.frame);
 };
 
+const syncPickArmedClass = (): void => {
+  elStage?.classList.toggle("stage-pick-armed", notesView.isPickArmed() || dropView.isPickArmed());
+  syncSwitches();
+};
+
+const pickSpotAt = async (frame: number, px: number, py: number): Promise<PickResult | null> => {
+  const ready = requireReady();
+  pickingSpot = true;
+  syncSwitches();
+  try {
+    await ensureExactFrame(frame);
+    return await ready.view.pick(state.frame, px, py);
+  } finally {
+    pickingSpot = false;
+    syncSwitches();
+  }
+};
+
 const notesView: NotesView = createNotesView(elNotes, {
   onRequestOpen: () => {
     openNoteEditor();
@@ -1466,18 +1618,7 @@ const notesView: NotesView = createNotesView(elNotes, {
       showError(err);
     });
   },
-  onPick: async (frame, px, py) => {
-    const ready = requireReady();
-    pickingSpot = true;
-    syncSwitches();
-    try {
-      await ensureExactFrame(frame);
-      return await ready.view.pick(state.frame, px, py);
-    } finally {
-      pickingSpot = false;
-      syncSwitches();
-    }
-  },
+  onPick: pickSpotAt,
   onSave: async (frame, text, point) => {
     await saveNoteAtFrame(frame, text, point);
   },
@@ -1490,7 +1631,8 @@ const notesView: NotesView = createNotesView(elNotes, {
     syncNotes(notes.filter((n) => n.id !== id));
   },
   onArmPickChange: (armed) => {
-    elStage?.classList.toggle("stage-pick-armed", armed);
+    if (armed) dropView.cancelPick();
+    syncPickArmedClass();
   },
   onSpotMarkerChange: (pixel, point, frame) => {
     marker = switches && point && frame !== undefined ? { point, frame } : null;
@@ -1499,14 +1641,475 @@ const notesView: NotesView = createNotesView(elNotes, {
   },
 });
 
+const dropView: DropView = createDropView(
+  {
+    stage: elStage ?? document.body,
+    promptHost: elDropPrompt,
+    menuHost: elDraftMenu,
+  },
+  {
+    onPick: pickSpotAt,
+    onCommitDraft: async (draft) => {
+      const created = await createDraft(draft);
+      await refreshRequestsFromServer();
+      agentBar.setStatus(`${draft.item?.name ?? created.id} draft added`, "ok");
+      return created;
+    },
+    onDeleteDraft: async (id) => {
+      try {
+        await deleteDraft(id);
+      } finally {
+        await refreshRequestsFromServer();
+      }
+    },
+    onWithdrawRequest: async (id) => {
+      try {
+        await withdrawRequest(id);
+      } finally {
+        await refreshRequestsFromServer();
+      }
+    },
+    onGiveBackRequest: async (id) => {
+      try {
+        await giveBackRequest(id);
+      } finally {
+        await refreshRequestsFromServer();
+      }
+    },
+    onPickArmedChange: (armed) => {
+      if (armed) notesView.disarmPick();
+      syncPickArmedClass();
+    },
+    onPendingChange: (pending) => {
+      timeline.setPendingDraft(pending);
+    },
+    onCloseSelection: () => {
+      timeline.setSelected(null);
+      showInspector(null);
+      dropView.updateMarkers(switches?.film ?? film, state.frame, currentSize());
+    },
+  },
+);
+
+const agentBar: AgentBar = createAgentBar(elAgentBar, {
+  onAtLine: async (raw) => {
+    const ready = requireReady();
+    const entries = library.getEntries().length > 0 ? library.getEntries() : await library.loadEntries();
+    const base = noteAt(ready.film, state.frame);
+    const stops = stopsFromFilm(ready.film);
+    const built = draftFromAtLine(raw, entries, base.t, base.frame, stops, base.where, base.active);
+    if (!built) return;
+    if (built.needsPoint && built.entry) {
+      if (state.playing) {
+        await pausePlayback();
+      }
+      dropView.startPointPick(built.draft, built.entry, { commitOnCancel: true });
+      return "picking";
+    }
+    await createDraft(built.draft);
+    await refreshRequestsFromServer();
+  },
+  onSubmit: async () => {
+    await submitRequests();
+    await refreshRequestsFromServer();
+  },
+  onUndo: async (stepId) => {
+    try {
+      const res = await undoStep(stepId);
+      ownChain = null; // undo restores the exact bytes, so an old film's versions would match again
+      await Promise.all([refreshHistoryFromServer(), refreshRequestsFromServer()]);
+      return { ok: true, note: res.note };
+    } catch (err) {
+      if (err instanceof ApiV1Error && err.status === 409) {
+        await refreshHistoryFromServer();
+        return { ok: false, message: err.message };
+      }
+      throw err;
+    }
+  },
+});
+
+/** The timeline block an agent's seek names, or null when this film has no such block (a draft block is built from its request). */
+const segmentFor = (ref: EntryRef | { draftId: number }): Segment | null => {
+  if ("draftId" in ref) {
+    const r = requests.find((x) => x.kind === "draft" && x.id === `d${ref.draftId}`);
+    return r ? { t0: r.t, t1: r.t, label: r.item?.name ?? "draft", draftId: ref.draftId } : null;
+  }
+  if (!film) return null;
+  for (const row of film.timeline.rows) {
+    if (row.kind !== "segments") continue;
+    for (const seg of row.segments) {
+      const r = seg.ref;
+      if (!r || r.list !== ref.list || !("index" in r) || !("index" in ref) || r.index !== ref.index) continue;
+      if (r.list === "GFX" && ref.list === "GFX" && r.name !== ref.name) continue;
+      return seg;
+    }
+  }
+  return null;
+};
+
+/** The agent asked the window to jump: move the playhead and highlight the block it named. */
+const applySeekEvent = async (ev: Extract<ChangeEvent, { type: "seek" }>): Promise<void> => {
+  if (!state.ready || !film) return;
+  const fps = film.timeline.fps > 0 ? film.timeline.fps : 30;
+  if (state.playing) await pausePlayback();
+  await seekTo(Math.round(ev.t * fps));
+  const seg = ev.highlight ? segmentFor(ev.highlight) : null;
+  timeline.setSelected(seg);
+  dropView.selectDraft(seg && seg.draftId !== undefined && seg.draftId >= 0 ? seg.draftId : null);
+  showInspector(seg);
+  dropView.updateMarkers(switches?.film ?? film, state.frame, currentSize());
+  if (ev.highlight && !seg) agentBar.setStatus("The agent pointed at a block this film does not have.", "note");
+};
+
+/** The agent asked for a still: draw the frame at `t` (the playhead when null) and send the live canvas back as a JPEG. */
+const answerStillEvent = async (ev: Extract<ChangeEvent, { type: "still" }>): Promise<void> => {
+  const reply = async (answer: { jpeg: string; t: number } | { error: string }): Promise<void> => {
+    try {
+      await answerStill(ev.id, answer);
+    } catch (err) {
+      // 404: the server gave up on this still already. Anything else is told to the server so the agent hears why.
+      if (err instanceof ApiV1Error && err.status === 404) return;
+      if ("error" in answer) return;
+      try {
+        await answerStill(ev.id, { error: `the still could not be sent: ${oneLineError(err)}` });
+      } catch {
+        // the server cannot be reached; it will time the still out
+      }
+    }
+  };
+  try {
+    if (!state.ready || !film || !view || fatalError !== null) throw new Error("the preview is not ready yet; wait for it to load");
+    const fps = film.timeline.fps > 0 ? film.timeline.fps : 30;
+    const before = state.frame;
+    const maxFrame = Math.max(0, film.track.frames.length - 1);
+    const frame = ev.t === null ? before : Math.max(0, Math.min(maxFrame, Math.round(ev.t * fps)));
+    if (frame !== before) {
+      if (state.playing) await pausePlayback();
+      await seekTo(frame);
+    }
+    if (pendingExact) {
+      await new Promise<void>((resolve, reject) => {
+        pendingExact!.resolvers.push(resolve);
+        pendingExact!.rejectors.push(reject);
+      });
+    }
+    const url = await view.canvasJpeg();
+    const comma = url.indexOf(",");
+    if (!url.startsWith("data:image/jpeg") || comma < 0) throw new Error("the preview could not make a JPEG");
+    const at = playheadTime(state.frame);
+    await reply({ jpeg: url.slice(comma + 1), t: at });
+    // the page goes back to where the user had it
+    if (frame !== before && state.ready) await seekTo(before);
+  } catch (err) {
+    await reply({ error: oneLineError(err) });
+  }
+};
+
+let agentPollTimer: number | null = null;
+const refreshAgentStatus = async (): Promise<void> => {
+  try {
+    agentBar.setConnection(await fetchAgentStatus());
+  } catch {
+    // keep the line as it is when the server cannot be reached
+  }
+};
+
+const handleLibraryDrop = async (_row: string, t: number, data: LibraryDragData): Promise<void> => {
+  if (!state.ready || !film || !view || !player) return;
+  const entries = library.getEntries().length > 0 ? library.getEntries() : await library.loadEntries();
+  const entry = entries.find((e) => e.group === data.group && e.id === data.id);
+  if (!entry || (entry.group !== "Effects" && entry.group !== "Graphics")) return;
+
+  const dropEntry: DropLibraryEntry = {
+    group: entry.group,
+    id: entry.id,
+    name: data.mode ? `${entry.name}: ${data.mode}` : entry.name,
+    example: data.example ?? entry.example,
+    settings: entry.settings,
+  };
+  const fps = film.timeline.fps > 0 ? film.timeline.fps : 30;
+  const maxFrame = Math.max(0, film.track.frames.length - 1);
+  const clampedT = Math.max(0, Math.min(film.timeline.durationS, t));
+  const frame = Math.max(0, Math.min(maxFrame, Math.round(clampedT * fps)));
+  const base = noteAt(film, frame);
+  const stops = stopsFromFilm(film);
+  const draft = draftFromDrop(dropEntry, clampedT, frame, stops, base.where, base.active);
+
+  if (needsPoint(dropEntry, draft.cue)) {
+    if (state.playing) {
+      await pausePlayback();
+    }
+    if (frame !== state.frame) {
+      await seekTo(frame);
+    }
+    dropView.startPointPick(draft, dropEntry);
+    return;
+  }
+
+  try {
+    await createDraft(draft);
+    await refreshRequestsFromServer();
+    agentBar.setStatus(`${dropEntry.name} draft added`, "ok");
+  } catch (err) {
+    agentBar.setStatus(oneLineError(err), "error");
+  }
+};
+
 elStage?.addEventListener("click", (e) => {
-  if (!notesView.isPickArmed() || !view || switches?.busy) return;
+  if ((!notesView.isPickArmed() && !dropView.isPickArmed()) || !view || switches?.busy) return;
   const rect = view.canvas.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return;
   const [w, h] = currentSize();
   const px = Math.max(0, Math.min(w, ((e.clientX - rect.left) / rect.width) * w));
   const py = Math.max(0, Math.min(h, ((e.clientY - rect.top) / rect.height) * h));
+  if (dropView.isPickArmed()) {
+    dropView.handleCanvasClick(px, py);
+    return;
+  }
   notesView.handleCanvasClick(px, py);
+});
+
+const hasLibraryDrag = (e: DragEvent): boolean =>
+  Boolean(e.dataTransfer && Array.from(e.dataTransfer.types).includes(LIBRARY_DRAG_MIME));
+
+elStageWrap?.addEventListener("dragover", (e) => {
+  if (!state.ready || !film || !hasLibraryDrag(e)) return;
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+  elStageWrap.classList.add("stage-drop-active");
+});
+
+elStageWrap?.addEventListener("dragleave", (e) => {
+  if (e.relatedTarget instanceof Node && elStageWrap.contains(e.relatedTarget)) return;
+  elStageWrap.classList.remove("stage-drop-active");
+});
+
+elStageWrap?.addEventListener("drop", (e) => {
+  elStageWrap.classList.remove("stage-drop-active");
+  if (!state.ready || !film || !e.dataTransfer) return;
+  const data = parseLibraryDragData(e.dataTransfer.getData(LIBRARY_DRAG_MIME));
+  if (!data) return;
+  e.preventDefault();
+  const row = data.group === "Graphics" ? "graphics" : "effects";
+  void handleLibraryDrop(row, playheadTime(state.frame), data).catch((err) => {
+    agentBar.setStatus(oneLineError(err), "error");
+  });
+});
+
+// ---- the inspector: edits the selected block, retimes it, deletes it ----
+let filmVersions: Versions | null = null;
+let selectedBlock: Segment | null = null;
+
+/** A film file changed only in its bytes (a comment): the film is the same but its sourceVersions moved. Refresh just those. */
+const refreshFilmVersions = async (): Promise<void> => {
+  try {
+    const next = await fetchFilm();
+    // Only the same film may take the new versions: if an entry moved, the pending film swap brings them with it.
+    if (film && next.sourceVersions && sameFilm(film, next)) {
+      film.sourceVersions = next.sourceVersions; // in place: the view holds this object
+      ownChain = chainAfterFilm(ownChain, film);
+    }
+  } catch {
+    // the next edit answers 409 and reloads
+  }
+};
+
+const refreshVersions = async (): Promise<void> => {
+  try {
+    filmVersions = await fetchVersions();
+  } catch {
+    // the next edit answers 409 and reloads
+  }
+};
+
+const draftRequestFor = (seg: Segment): Request | undefined =>
+  seg.draftId !== undefined ? requests.find((r) => r.kind === "draft" && r.id === `d${seg.draftId}`) : undefined;
+
+const showInspector = (seg: Segment | null): void => {
+  selectedBlock = seg;
+  if (!film) return;
+  inspector.show(seg, film, library.getEntries(), requests);
+};
+
+/** After a film swap the selected block has new numbers: find it again, or let go of it. */
+const reselectAfterFilmChange = (nextFilm: FilmDoc): void => {
+  const was = selectedBlock;
+  if (!was) return;
+  if (was.draftId !== undefined) {
+    showInspector(was);
+    return;
+  }
+  let found: Segment | null = null;
+  for (const row of nextFilm.timeline.rows) {
+    if (row.kind !== "segments") continue;
+    for (const seg of row.segments) {
+      const a = seg.ref;
+      const b = was.ref;
+      if (!a || !b || a.list !== b.list || seg.fxIndex !== was.fxIndex || seg.label !== was.label) continue;
+      if (("index" in a ? a.index : -1) !== ("index" in b ? b.index : -1)) continue;
+      found = seg;
+    }
+  }
+  timeline.setSelected(found);
+  showInspector(found);
+};
+
+/** Hands a refused change to the agent as a draft carrying the user's words (spec section 6.3). */
+const sendChangeToAgent = async (text: string, seg: Segment): Promise<void> => {
+  const ready = requireReady();
+  const fps = ready.film.timeline.fps > 0 ? ready.film.timeline.fps : 30;
+  const frame = Math.max(0, Math.min(ready.film.track.frames.length - 1, Math.round(seg.t0 * fps)));
+  const base = noteAt(ready.film, frame);
+  let item: { group: "Effects" | "Graphics"; id: string; name: string } | null = null;
+  const values = ready.film.values;
+  const r = seg.ref;
+  if (r?.list === "EFFECTS" && values?.effects[r.index]) {
+    const kind = String(values.effects[r.index].kind ?? seg.label);
+    item = { group: "Effects", id: kind, name: kind };
+  } else if (r?.list === "GFX" && values?.graphics[r.index]) {
+    const kind = String(values.graphics[r.index].kind ?? seg.label);
+    item = { group: "Graphics", id: kind, name: r.name };
+  }
+  await createDraft({ item, cue: null, text, t: Math.round(seg.t0 * 1000) / 1000, frame, anchor: null, where: base.where, point: null, active: base.active });
+  await refreshRequestsFromServer();
+};
+
+/** Sends ops to the film's files; reports what happened in the inspector. Returns whether they all landed. */
+let ownChain: OwnChain = null;
+
+const writeFilm = async (seg: Segment, ops: EditOp[], words: string, chainable = false): Promise<boolean> => {
+  if (ops.length === 0) {
+    inspector.setStatus("Nothing to write for this change.", "note");
+    return false;
+  }
+  // The ops were computed from the film on screen, so they are based on the versions that film was built from.
+  let planned = planBase(film, filmVersions, ownChain, chainable);
+  if (!planned.base) {
+    await refreshVersions();
+    planned = planBase(film, filmVersions, ownChain, chainable);
+  }
+  const base = planned.base;
+  if (!base) {
+    inspector.setStatus("Could not read the film's version; try again.", "error");
+    return false;
+  }
+  const outcome = await runEdits(ops, base, applyFilmEdit);
+  if (outcome.kind === "done") {
+    filmVersions = outcome.versions;
+    ownChain = nextChain(ownChain, planned, outcome.versions, chainable);
+    // A note is a notice (a portal check that could not run, say), never a failure: only `check` is.
+    const said = outcome.notes.map((n) => (/[.!?]$/.test(n) ? n : n + ".")).join(" ");
+    if (typeof outcome.check === "string") {
+      inspector.setStatus(`Saved, but the portal check fails: ${outcome.check} ${said ? said + " " : ""}Undo is in the agent bar.`, "error");
+    } else if (said) {
+      inspector.setStatus(`${said.startsWith("Saved") ? "" : "Saved. "}${said} Undo is in the agent bar.`, "note");
+    } else {
+      inspector.setStatus("Saved. Undo is in the agent bar.", "ok");
+    }
+    void refreshHistoryFromServer();
+    return true;
+  }
+  if (outcome.kind === "conflict") {
+    inspector.setStatus("The film changed under you; reloading so you can try again.", "error");
+    window.setTimeout(saveSessionAndReload, 400);
+    return false;
+  }
+  if (outcome.kind === "refused") {
+    inspector.setStatus(outcome.message, "error", words);
+    return false;
+  }
+  inspector.setStatus(outcome.message, "error");
+  return false;
+};
+
+const changeField = async (seg: Segment, field: Field, value: JsonValue): Promise<void> => {
+  const words = describeChange(seg, { field, value });
+  if (seg.draftId !== undefined) {
+    const req = draftRequestFor(seg);
+    if (!req || req.stage !== "draft") {
+      inspector.setStatus("This draft has gone to the agent; withdraw it to change it.", "note");
+      return;
+    }
+    try {
+      await patchDraft(req.id, { cue: cueWith((req.cue ?? {}) as Record<string, JsonValue>, field, value) });
+      await refreshRequestsFromServer();
+      inspector.setStatus("Draft updated.", "ok");
+    } catch (err) {
+      inspector.setStatus(oneLineError(err), "error");
+    }
+    return;
+  }
+  if (!film) return;
+  // a plain setting chains on the page's own versions; a field that retimes (a start or end) is a drag in effect
+  const ok = await writeFilm(seg, fieldOps(seg, field, value, film), words, !field.retime);
+  // A refused edit leaves the file as it was: put the dragged value back.
+  if (!ok && film && view) view.applyValues(film.track.fx?.items ?? []);
+};
+
+const retimeBlock = async (seg: Segment, edge: "move" | "start" | "end", t: number): Promise<void> => {
+  if (!film) return;
+  const stops = stopsFromFilm(film);
+  let ops: EditOp[];
+  const label = edge === "end" ? "Change the end of" : "Move";
+  if (seg.wake && seg.ref && edge !== "end") {
+    if (!window.confirm(WAKE_QUESTION)) return;
+    ops = fixWakeOps(seg, t, edge);
+  } else {
+    ops = retimeOps(seg, stops, edge, t);
+  }
+  if (ops.length === 0) {
+    inspector.setStatus(edge === "end" ? "This block's end is not set by a time, so it cannot be dragged." : "This block cannot be moved by dragging.", "note");
+    return;
+  }
+  await writeFilm(seg, ops, describeChange(seg, { retime: label, t }));
+};
+
+const deleteBlock = async (seg: Segment): Promise<void> => {
+  if (seg.draftId !== undefined) {
+    const req = draftRequestFor(seg);
+    if (!req || req.stage !== "draft") {
+      inspector.setStatus("This draft has gone to the agent; withdraw it to delete it.", "note");
+      return;
+    }
+    try {
+      await deleteDraft(req.id);
+    } finally {
+      await refreshRequestsFromServer();
+    }
+    timeline.setSelected(null);
+    showInspector(null);
+    return;
+  }
+  const ops = deleteOps(seg);
+  if (!ops) {
+    inspector.setStatus(
+      "The writer cannot remove one of a graphic's own effects. Send it to the agent instead.",
+      "error",
+      describeChange(seg, { remove: true }),
+    );
+    return;
+  }
+  const ok = await writeFilm(seg, ops, describeChange(seg, { remove: true }));
+  if (ok) {
+    timeline.setSelected(null);
+    showInspector(null);
+  }
+};
+
+/** While a Morph Lab slider is dragged: move the effect now. The release writes the value (one edit). */
+const liveField = (seg: Segment, field: Field, value: JsonValue): void => {
+  const index = fxIndexOfSegment(seg);
+  if (!view || index === undefined || typeof value !== "number") return;
+  view.setLiveValue(index, String(field.path[field.path.length - 1]), value);
+  redrawCurrentFrame().catch(showError);
+};
+
+const inspector: Inspector = createInspector(elInspector, {
+  onChange: (seg, field, value) => changeField(seg, field, value),
+  onLive: (seg, field, value) => liveField(seg, field, value),
+  onDelete: (seg) => deleteBlock(seg),
+  onSendToAgent: (text, seg) => sendChangeToAgent(text, seg),
 });
 
 const timeline: TimelineView = createTimeline(elTimeline, {
@@ -1535,6 +2138,26 @@ const timeline: TimelineView = createTimeline(elTimeline, {
     void seekTo(hit.frame).catch((err) => {
       showError(err);
     });
+  },
+  onDrop: (row, t, data) => {
+    void handleLibraryDrop(row, t, data).catch((err) => {
+      agentBar.setStatus(oneLineError(err), "error");
+    });
+  },
+  onSelect: (seg: Segment | null) => {
+    if (seg && seg.draftId !== undefined && seg.draftId >= 0) {
+      dropView.selectDraft(seg.draftId);
+    } else {
+      dropView.selectDraft(null);
+    }
+    dropView.updateMarkers(switches?.film ?? film, state.frame, currentSize());
+    showInspector(seg);
+  },
+  onRetime: (seg, edge, t) => {
+    void retimeBlock(seg, edge, t);
+  },
+  onDeleteSelected: (seg) => {
+    void deleteBlock(seg);
   },
 });
 
@@ -1628,6 +2251,11 @@ window.addEventListener("keydown", (e) => {
     }
     return;
   }
+  if (e.key === "Escape" && !e.repeat && dropView.isPickArmed()) {
+    e.preventDefault();
+    dropView.cancelPick();
+    return;
+  }
   if (library.active) return;
   if ((e.key === "Enter" || e.key === " " || e.code === "Space") &&
       e.target instanceof Element && e.target.closest(".view-tabs button, #window-switches button")) return;
@@ -1685,7 +2313,14 @@ window.addEventListener("keydown", (e) => {
   } else if (e.key === "Escape") {
     e.preventDefault();
     if (e.repeat) return;
-    if (timeline.cancelDrag()) {
+    if (dropView.cancelPick()) {
+      return;
+    } else if (dropView.hasSelectedDraft()) {
+      dropView.selectDraft(null);
+      timeline.setSelected(null);
+      dropView.updateMarkers(switches?.film ?? film, state.frame, currentSize());
+      return;
+    } else if (timeline.cancelDrag()) {
       return;
     } else if (notesView.isPickArmed()) {
       notesView.disarmPick();
@@ -1737,11 +2372,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     return;
   }
   if (reloading) return;
-  if (
-    state.engineKey &&
-    state.bundleHash &&
-    (ev.engineKey !== state.engineKey || ev.bundleHash !== state.bundleHash)
-  ) {
+  if (state.compileKey && state.bundleHash && filmChangeNeedsReload(state, ev)) {
     saveSessionAndReload();
     return;
   }
@@ -1757,6 +2388,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
           filmChangedWhileReleased = true;
         }
         film = nextFilm;
+        ownChain = chainAfterFilm(ownChain, nextFilm);
         state.stale = { ...nextFilm.stale };
         renderView.setFilm(nextFilm);
         renderFlagsStrip();
@@ -1769,7 +2401,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     return;
   }
 
-  if (ev.engineKey !== state.engineKey || ev.bundleHash !== state.bundleHash) {
+  if (filmChangeNeedsReload(state, ev)) {
     saveSessionAndReload();
     return;
   }
@@ -1783,7 +2415,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
   }
   if (reloading) return;
 
-  if (nextFilm.engineKey !== state.engineKey) {
+  if (filmChangeNeedsReload(state, { ...nextFilm, bundleHash: state.bundleHash })) {
     saveSessionAndReload();
     return;
   }
@@ -1806,9 +2438,11 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     const prevSound = film.sound;
     const prevBackground = film.background;
     film = nextFilm;
+    ownChain = chainAfterFilm(ownChain, nextFilm);
     void library.refresh();
     state.stale = { ...nextFilm.stale };
     view.setFilm(switches?.setProject(nextFilm) ?? nextFilm);
+    view.applyValues(nextFilm.track.fx?.items ?? []); // a Morph Lab value changed by an edit, the agent or undo
     bgView.setSupportsBackground(nextFilm.supports.background, canDrawSky(nextFilm));
 
     const prevLiteral = literalOf(prevBackground);
@@ -1854,11 +2488,16 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     }
 
     timeline.setFilm(nextFilm);
+    timeline.setDrafts(requests, draftPreviews(nextFilm));
+    void refreshVersions();
+    reselectAfterFilmChange(nextFilm);
     timeline.setPlayhead(state.frame);
     timeline.setLoop(state.loop);
+    dropView.setRequests(requests, nextFilm);
     notesView.setFilm(nextFilm, nextFilm.engineKey === savedShapeKey);
     savedShapeKey = null;
     renderView.setFilm(nextFilm);
+    void refreshHistoryFromServer();
     if (nextFilm.sound !== prevSound) {
       syncSoundElement(nextFilm.sound, state.frame);
     }
@@ -1930,13 +2569,16 @@ const handleReconnectState = async (): Promise<void> => {
     const s = await fetchState();
     if (reloading) return;
     refreshNotesFromServer();
+    void refreshRequestsFromServer();
+    void refreshHistoryFromServer();
+    void refreshAgentStatus();
     if (!await currentFilmEvent(s) || reloading) return;
     if (s.error) {
       showWatchError(s.error);
       return;
     }
     if (
-      (state.engineKey && s.engineKey && s.engineKey !== state.engineKey) ||
+      (state.compileKey && s.engineKey && (s.compileKey ?? s.engineKey) !== state.compileKey) ||
       (state.bundleHash && s.bundleHash && s.bundleHash !== state.bundleHash) ||
       (fatalError !== null && s.engineKey !== "" && s.bundleHash !== "")
     ) {
@@ -1944,7 +2586,7 @@ const handleReconnectState = async (): Promise<void> => {
       return;
     }
     if (s.engineKey && s.bundleHash) {
-      enqueueFilmEvent({ type: "film", engineKey: s.engineKey, bundleHash: s.bundleHash, ms: 0 });
+      enqueueFilmEvent({ type: "film", engineKey: s.engineKey, compileKey: s.compileKey, bundleHash: s.bundleHash, ms: 0 });
     }
   } catch {
     // ignore transient reconnect state errors
@@ -1954,7 +2596,7 @@ const handleReconnectState = async (): Promise<void> => {
 const connectEvents = (): void => {
   if (eventSourceStarted || typeof EventSource === "undefined") return;
   eventSourceStarted = true;
-  const es = new EventSource("api/events");
+  const es = new EventSource("api/events?page=1");
   let everOpened = false;
   let wasDisconnected = false;
 
@@ -1995,6 +2637,19 @@ const connectEvents = (): void => {
       }
     } else if (parsed.type === "notes") {
       refreshNotesFromServer();
+      void refreshRequestsFromServer();
+    } else if (parsed.type === "requests") {
+      void refreshRequestsFromServer();
+    } else if (parsed.type === "versions") {
+      void refreshFilmVersions();
+    } else if (parsed.type === "history") {
+      void refreshHistoryFromServer();
+    } else if (parsed.type === "agent") {
+      void refreshAgentStatus();
+    } else if (parsed.type === "seek") {
+      void applySeekEvent(parsed).catch((err) => showError(err));
+    } else if (parsed.type === "still") {
+      void answerStillEvent(parsed);
     } else if (parsed.type === "render") {
       renderView.applyServerState(parsed.state);
     }
@@ -2191,6 +2846,7 @@ const init = async (): Promise<void> => {
 
   const serverState = await fetchState();
   state.engineKey = serverState.engineKey;
+  state.compileKey = serverState.compileKey ?? serverState.engineKey;
   state.bundleHash = serverState.bundleHash;
   connectEvents();
 
@@ -2205,6 +2861,7 @@ const init = async (): Promise<void> => {
   film = await fetchFilm();
   mountWindowSwitches(film);
   state.engineKey = film.engineKey;
+  state.compileKey = film.compileKey ?? film.engineKey;
   state.stale = { ...film.stale };
   document.title = `${film.project.name} - review`;
 
@@ -2239,6 +2896,12 @@ const init = async (): Promise<void> => {
   } catch {
     syncNotes([]);
   }
+  await Promise.all([refreshRequestsFromServer(), refreshHistoryFromServer(), refreshAgentStatus(), refreshVersions()]);
+  if (agentPollTimer === null) {
+    // a check-in that stopped arriving, and a request left waiting, only show when this runs again
+    agentPollTimer = window.setInterval(() => void refreshAgentStatus(), 5000);
+  }
+  void library.loadEntries().catch(() => {});
   renderFlagsStrip();
   fitStage();
 
