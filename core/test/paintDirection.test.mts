@@ -79,33 +79,4 @@ test("paint from a note reads across the walk toward the walker in either room h
   }
 });
 
-test("the paint recipe takes the project's room handedness when it is not given", timeout, () => {
-  // gfx-add passes none: the recipe loads src/gfxPlan.ts for it, as a project has its scene. Here that is the
-  // mirrored room above, loaded once more without the query (a recipe that took 1 for granted would fail).
-  const input = { name: "note2-paint", t0: 1, anchor: { u: 0, v: 0 }, ground: 0, line: { from: { u: 0, v: 0 }, to: { u: 0, v: 3 } },
-    groundImport: "note2_paint_ground", text: ["GO"] };
-  const again = registerHooks({
-    resolve(name, context, next) {
-      if (/^(three(\/|$)|@sparkjsdev\/radix)/.test(name)) return next(name, { ...context, parentURL: review });
-      if (context.parentURL?.startsWith(coreSrc)) {
-        if (name === "./scene.json") return { url: "stub:scene.json?hand=-1", shortCircuit: true };
-        if (name === "./generated/floor.json") return { url: "stub:floor.json", shortCircuit: true };
-        if (name === "./generated/floors.json") return { url: "stub:floors.json", shortCircuit: true };
-      }
-      return next(name, context);
-    },
-    load(url, context, next) {
-      if (url === "stub:scene.json?hand=-1") {
-        return { format: "json", source: JSON.stringify({ scale: 1, flipX: false, rot: [0, 0, 0], floor: 0, room: rooms["-1"] }), shortCircuit: true };
-      }
-      if (url in stub) return { format: "json", source: stub[url], shortCircuit: true };
-      return next(url, context);
-    },
-  });
-  try {
-    assert.deepEqual(RECIPES.paint.build(input).item.along, RECIPES.paint.build({ ...input, hand: -1 }).item.along);
-    assert.notDeepEqual(RECIPES.paint.build(input).item.along, RECIPES.paint.build({ ...input, hand: 1 }).item.along);
-  } finally {
-    again.deregister();
-  }
-});
+// The recipe loads no room of its own: gfx-add passes roomHand() (test/gfxAddChecks.test.mts, a mirrored project room).

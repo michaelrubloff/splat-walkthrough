@@ -176,7 +176,7 @@ cp.execFileSync = (cmd, args) => {
   const h = Array(ns * nd).fill(0);
   if (fixture.stepAt !== undefined) for (let k = 0; k < h.length; k++) if (k % ns * step >= fixture.stepAt - 1e-9) h[k] += 0.16;
   const grid = { from, to, origin: [from[0] + half * dv / len, from[1] - half * du / len], step, ns, nd, along: [du / len, dv / len],
-    across: [-dv / len, du / len], hMed: h, hTop: h, holes: [], captured: h.map(() => 1) };
+    across: [-dv / len, du / len], hMed: h, hTop: h, holes: [], captured: h.map(() => 1), light: h.flatMap(() => [1, 1, 1]), sun: h.map(() => 0) };
   fs.writeFileSync("src/generated/paint_" + name + ".json", JSON.stringify(grid));
   return ["wrote src/generated/paint_" + name + ".json (1 KB): " + ns + "x" + nd + " at 0.1 m, y=[+0.000..+0.000] m, holes=0, filled h:0 light:0",
     ...(fixture.roadWarnings ?? []).map(w => "  WARNING: " + w)].join("\\n") + "\\n";
@@ -455,6 +455,28 @@ test("CLI measures a paint strip's ground across the whole width of its words", 
   const words = 4 * 1.6 * 0.84; // EXIT at the default capitals (src/kinds/paintPlan.ts)
   assert.ok(half >= words / 2 + 0.05, `--half ${half}: the letters reach ${(words / 2).toFixed(3)} m from the strip's line`);
   assert.equal(half, +(words / 2 + 0.3).toFixed(5));
+});
+
+test("CLI passes the project room's handedness to paint, mirrored room or not, and to a saved paint that lacks it", { timeout: 120_000 }, async t => {
+  const p = project(t, "paint-hand");
+  p.measure({ samples: ["+0.000", "+0.005", "+0.010"] });
+  const scene = JSON.parse(p.file("src/scene.json")!);
+  // the strip runs along +u from note 1; the words read to the walker's right, hand * (0, 1) in the room (gfxPlan roomHand)
+  for (const N of [[0, 1], [0, -1]]) {
+    p.write("src/scene.json", { ...scene, room: { ...scene.room, N } });
+    const A = scene.room.A, hand = A[0] * N[1] - A[1] * N[0] < 0 ? -1 : 1;
+    const paint = p.run("--note", "1", "--kind", "paint", "--text", "EXIT", "--to", "6,-1", "--ground", "0", "--no-stills");
+    assert.equal(paint.status, 0, paint.stderr);
+    assert.ok(p.items().includes(`along: ${JSON.stringify({ u: 0, v: hand })}`), `hand ${hand}: ${p.items()}`);
+    assert.equal(JSON.parse(p.saved()!)["note1-paint"].hand, hand);
+  }
+  // saved before gfx-add passed it: an edit takes the room's
+  const saved = JSON.parse(p.saved()!);
+  delete saved["note1-paint"].hand;
+  p.write("tools/out/gfx/pieces.json", saved);
+  const edit = p.run("--set", "note1-paint.cap=1.2", "--no-stills");
+  assert.equal(edit.status, 0, edit.stderr);
+  assert.match(p.items(), /along: \{"u":0,"v":-1\}/);
 });
 
 test("wallat's clutter is kept, and over 0.05 m in front of the wall it is a warning for the piece", timeout, () => {

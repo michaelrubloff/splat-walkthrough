@@ -99,14 +99,13 @@ test("paint reads across its strip toward the walker: straight points along it, 
   assert.throws(() => RECIPES.paint.build({ ...strip, glyphs: ["left"], hand: 0 as unknown as 1 }), /handedness/);
 });
 
-test("paint with no hand outside a project names `hand`, not a module it could not load", timeout, () => {
-  // core has no src/scene.json (only a project does), so the room's handedness cannot be read here
+test("paint with no hand is refused, naming `hand`: the recipe loads no room of its own", timeout, () => {
+  // gfx-add passes the room's handedness; the recipe never loads src/gfxPlan.ts (CI's Node 22 cannot require a .ts)
   const { hand: _, ...input } = { ...strip, name: "note2-paint", text: ["EXIT"] };
   assert.throws(() => RECIPES.paint.build(input), (error: Error) => {
-    assert.match(error.message, /^note2-paint needs the room's handedness: pass hand \(1 or -1\), or build it in a project/);
-    assert.match(error.message, /src\/scene\.json/);
-    assert.doesNotMatch(error.message, /Cannot find module|ERR_/);
-    assert.equal((error.cause as NodeJS.ErrnoException | undefined)?.code, "ERR_MODULE_NOT_FOUND", "the load error stays as its cause");
+    assert.equal(error.message, "note2-paint needs the room's handedness: pass hand (1 or -1), roomHand() of src/gfxPlan.ts, "
+      + "as gfx-add does");
+    assert.equal(error.cause, undefined, "nothing was loaded");
     return true;
   });
 });

@@ -399,6 +399,11 @@ async function projectConfig(): Promise<GfxConfig> {
   }
 }
 
+/** The project room's handedness (src/gfxPlan.ts loads src/scene.json, which a project has). */
+async function roomHand(): Promise<1 | -1> {
+  return (await import("../src/gfxPlan.ts")).roomHand();
+}
+
 /** A field's value as the recipe builds it without any --set of that field; undefined when it has none. */
 function recipeValue(recipe: Recipe, input: RecipeInput, field: string): unknown {
   const { [field]: _, ...set } = input.set ?? {};
@@ -512,13 +517,15 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
   const { walkNote, stray, ...direction } = pieceDirection(piece, placement, recipe.usesLine, walk, remaining, note?.t ?? t0, frame, say);
   // A board writes its 6 m wake only when the walk surely comes that near after t0; otherwise it flips at t0.
   const nearest = piece.kind === "board" ? walk.nearest(anchor, t0) : undefined;
+  // Paint turns its words across the strip by the room's handedness; the recipe loads no room of its own.
+  const hand = piece.kind === "paint" ? await roomHand() : undefined;
   // The controller checks PlayCanvas's use of ground on the original ribbon.
   const input: RecipeInput = {
     name, design, anchor, at, wall, mount, t0, faceToward, ground, underside, ...direction,
     viewer: { u: walk.path[frame].u, v: walk.path[frame].v, hFov: walk.hFov }, text: piece.text, glyphs: piece.glyphs,
     post: piece.post,
     groundImport: recipe.usesLine ? name.replaceAll("-", "_") + "_ground" : undefined,
-    ...(nearest !== undefined && { nearest }),
+    ...(nearest !== undefined && { nearest }), ...(hand !== undefined && { hand }),
   };
   let surface: string | undefined;
   const slabGround = fallback ?? piece.ground;
@@ -776,6 +783,8 @@ async function run(request: AddRequest) {
       let input = saved[name];
       const kind = completed.get(name)?.kind ?? projectItems.get(name)?.kind ?? name.split("-").pop()!;
       const recipe = recipeFor(kind);
+      // A paint saved before gfx-add passed the room's handedness takes it now.
+      if (kind === "paint" && input.hand === undefined) input = { ...input, hand: await roomHand() };
       const current = recipe.build(input).item;
       for (const edit of request.set.filter(edit => edit.name === name)) {
         if (![SHARED_FIELDS, recipe.fields, current].some(fields => Object.hasOwn(fields, edit.field)) && edit.field !== "until") {

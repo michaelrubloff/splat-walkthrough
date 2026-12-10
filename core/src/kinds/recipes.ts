@@ -1,4 +1,3 @@
-import { createRequire } from "node:module";
 import type { BladeItem, BoardItem, MarqueeItem, NeonItem, P3, PaintItem, PylonItem, ScreenItem, UV, WallFit } from "../gfxPlan.ts";
 import { BOARD_HANG_DROP, BOARD_SCALE_RANGE, BOARD_STANDOFF, boardCap, boardCheck, boardSpan } from "./boardPlan.ts";
 import { BLADE_DESIGN_IDS, BLADE_H, BLADE_MAX_H, BLADE_MAX_W, BLADE_OUT, BLADE_PLATE_W, BLADE_STANDOFF, BLADE_W, bladeDefaults, bladeLettering, bladeSize, type BladeDesign } from "./bladePlan.ts";
@@ -37,8 +36,8 @@ export type RecipeInput = {
   text?: string[];
   glyphs?: string[];
   line?: { from: UV; to: UV };
-  // The room frame's handedness (src/gfxPlan.ts roomHand), which turns paint across its strip. Without it the paint
-  // recipe reads it from the project's room (a project has src/scene.json; the starter does not).
+  // The room frame's handedness (src/gfxPlan.ts roomHand), which turns paint across its strip: gfx-add passes it, and
+  // the paint recipe refuses without it (it loads no room of its own).
   hand?: 1 | -1;
   // How near the walk comes to the pin (`anchor`) from t0 on, horizontally (m). A board writes its 6 m wake only when
   // that surely happens; without it (the review Library, a hand-made input) it always does.
@@ -133,19 +132,11 @@ const needed = (reading: Reading) => readingCap(reading.distance, reading.hFov, 
 const upCm = (v: number) => Math.ceil(v * 100 - 1e-6) / 100, downCm = (v: number) => Math.floor(v * 100 + 1e-6) / 100;
 const listed = (warning: string | undefined) => warning === undefined ? [] : [warning];
 
-/**
- * The handedness given, or the project's room's: src/gfxPlan.ts loads src/scene.json, which only a project has. Where
- * it cannot be loaded (the starter, core's own tests) the error names `hand`, with the load error as its cause.
- */
+/** The handedness given (gfx-add passes roomHand()). Without it the paint recipe stops, naming `hand`. */
 function handOf(input: RecipeInput): 1 | -1 {
-  let hand = input.hand;
+  const { hand } = input;
   if (hand === undefined) {
-    try {
-      hand = (createRequire(import.meta.url)("../gfxPlan.ts") as typeof import("../gfxPlan.ts")).roomHand();
-    } catch (error) {
-      throw new Error(`${input.name} needs the room's handedness: pass hand (1 or -1), or build it in a project, whose `
-        + "src/scene.json gives the room's", { cause: error });
-    }
+    throw new Error(`${input.name} needs the room's handedness: pass hand (1 or -1), roomHand() of src/gfxPlan.ts, as gfx-add does`);
   }
   if (hand !== 1 && hand !== -1) throw new Error(`${input.name} needs the room's handedness as 1 or -1, not ${JSON.stringify(hand)}`);
   return hand;
