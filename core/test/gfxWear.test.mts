@@ -197,3 +197,25 @@ test("the wear gate is the drawn material's userData.wearGate (three's materialR
   assert.equal(read(material), 1);
   assert.equal(read(tube.material), 0);
 });
+
+test("wearTint is the wear field as canvas bytes: darker at a plate's border than its middle, white without wear", limit, async () => {
+  // round 4: the classic sign, drawn without fitting, ignored a horror theme; its plate now takes the same field
+  const { wearTint, wearAt } = await import("../src/gfxWear.ts");
+  const bytes = wearTint(W, H, DEFAULT_SEED, ["grime", "rust"])!;
+  assert.equal(bytes.length, 4 * W * H);
+  const at = (x: number, y: number) => [0, 1, 2].map(k => bytes[4 * (y * W + x) + k]);
+  const field = wearAt((5 + 0.5) / W, 1 - (H - 3 + 0.5) / H, 0, DEFAULT_SEED, { grime: 1, rust: 0 }).factor
+    .map((g, k) => g * wearAt((5 + 0.5) / W, 1 - (H - 3 + 0.5) / H, 0, DEFAULT_SEED, { grime: 0, rust: 1 }).factor[k]);
+  assert.deepEqual(at(5, H - 3), field.map(f => Math.round(f * 255)), "row 0 is the top, v up");
+  const mean = (pick: (x: number, y: number) => boolean) => {
+    let sum = 0, n = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (pick(x, y)) { sum += lum(at(x, y)); n++; }
+    return sum / n;
+  };
+  const border = mean((x, y) => x < 4 || y < 4 || x >= W - 4 || y >= H - 4);
+  const middle = mean((x, y) => Math.abs(x - W / 2) < W / 8 && Math.abs(y - H / 2) < H / 8);
+  assert.ok(border < middle - 20, `border ${border}, middle ${middle}`);
+  for (let i = 0; i < W * H; i++) assert.ok(lum([bytes[4 * i], bytes[4 * i + 1], bytes[4 * i + 2]]) >= 255 * 0.7 - 1.5, "at most 30 % darker");
+  assert.equal(wearTint(W, H, DEFAULT_SEED, ["flicker", "drained"]), undefined, "nothing that wears");
+  assert.ok(wearTint(W, H, DEFAULT_SEED, ["neglected"]), "neglected wears too");
+});

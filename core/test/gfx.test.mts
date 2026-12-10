@@ -4197,3 +4197,58 @@ test("under grime every kind and design keeps wear on every flat part; only roun
   });
   log.mock.restore();
 });
+
+// ------------------------------------------------------------------------------------ horror on lit and classic signs
+test("under horror a lightbox stays lit: one tube flickers, one is dead, and its light never falls below 60 % of full", { timeout: 60_000 }, async t => {
+  // round 4: the whole box dimmed with the flicker to a dead grey slab (self-lit area 0 px)
+  await withSignDoc(async () => {
+    t.mock.method(console, "log", () => {});
+    const { e, gfx } = await buildSigns([fittedSign("lightbox")], t, { theme: "horror" });
+    const { e: e0, gfx: full } = await buildSigns([fittedSign("lightbox", { treat: [] })], t);
+    full.update(6);
+    const live = e0.pieceLights!.slots[0].radiance.value.length();
+    const lengths: number[] = [];
+    for (let f = 0; f < 60; f++) {
+      gfx.update(6 + f / 30);
+      lengths.push(e.pieceLights!.slots[0].radiance.value.length());
+    }
+    assert.ok(Math.min(...lengths) >= 0.6 * live, `${Math.min(...lengths) / live}`);
+    assert.ok(Math.max(...lengths) <= 0.85 * live, `one tube is dead: ${Math.max(...lengths) / live}`);
+    assert.ok(Math.max(...lengths) - Math.min(...lengths) > 0.05 * live, "it flickers");
+  });
+});
+
+test("under a wear theme the classic plate drawn without fitting multiplies the wear field onto its face", { timeout: 60_000 }, async t => {
+  // round 4: the classic sign's horror sheet was byte-identical to the plain one
+  const drawn = async (more: Record<string, unknown>, treat?: SignItem["treat"]) => {
+    const log: string[] = [];
+    const doc = signCanvasDoc();
+    const make = doc.createElement;
+    const spy = { ...doc, createElement: () => {
+      const canvas = make() as ReturnType<typeof make> & { worn?: boolean };
+      const get = canvas.getContext;
+      canvas.getContext = () => {
+        const g = get() as Record<string, unknown>;
+        return Object.assign(g, {
+          createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(4 * w * h), width: w, height: h }),
+          putImageData() { canvas.worn = true; },
+          drawImage(image: { worn?: boolean }) { log.push(`${g.globalCompositeOperation ?? "source-over"} ${image?.worn ? "wear" : "-"}`); },
+        }) as never;
+      };
+      return canvas;
+    } };
+    const previous = globalThis.document;
+    Object.assign(globalThis, { document: spy });
+    try {
+      const { gfx } = await buildSigns([fittedSign("classic", treat ? { treat } : {})], t, more);
+      gfx.update(6);
+    } finally { Object.assign(globalThis, { document: previous }); }
+    return log.filter(line => line.endsWith("wear"));
+  };
+  assert.deepEqual(await drawn({ theme: "horror" }), ["multiply wear"]);
+  assert.deepEqual(await drawn({}, ["rust"]), ["multiply wear"]);
+  assert.deepEqual(await drawn({ theme: "abandoned" }), ["multiply wear"]);
+  assert.deepEqual(await drawn({}), [], "plain: nothing");
+  assert.deepEqual(await drawn({ theme: "festive" }), [], "nothing that wears");
+  assert.deepEqual(await drawn({ theme: "horror", fit: true }), [], "fitted, its materials wear in the shader");
+});

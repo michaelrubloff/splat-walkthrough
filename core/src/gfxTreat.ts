@@ -6,7 +6,7 @@ import { abs, cameraPosition, dot, float, floor, fract, materialReference, max, 
 import { fitSurfaces } from "./fitLight.ts";
 import { FX_LUMA } from "./fxMath.ts";
 import { rng } from "./gfxLook.ts";
-import { type Ops, uvSpansPlate, wearField } from "./gfxWear.ts";
+import { type Ops, uvSpansPlate, WEAR_STRENGTH, wearField } from "./gfxWear.ts";
 import type { Treatment } from "./themes.ts";
 
 /** Choose without replacement so even short runs have a predictable dead count. */
@@ -19,6 +19,17 @@ export function deadMask(seed: number, count: number): boolean[] {
     if (random() * (count - i) < left) { mask[i] = true; left--; }
   }
   return mask;
+}
+
+/**
+ * Which of a bank's tubes fails under flicker (seeded): a live one, so a box keeps its light and one tube stutters.
+ * Undefined when none is live.
+ */
+export function failingTube(dead: readonly boolean[], seed: number): number | undefined {
+  const live = dead.flatMap((isDead, i) => isDead ? [] : [i]);
+  const random = rng(Math.imul(seed ^ 0x2f6b, 0x9e3779b1) >>> 0); // spread: an LCG's first draw barely moves with the seed
+  random();
+  return live.length ? live[Math.floor(random() * live.length)] : undefined;
 }
 
 // The fourth draw follows the three noise offsets. Piece lights use the same phase as their emitting surfaces.
@@ -43,8 +54,6 @@ const nodeOps: Ops<N> = {
   smooth: (e0, e1, x) => smoothstep(e0, e1, x),
 };
 
-/** How much grime and rust each wear treatment brings (rust never touches rustproof glass; see below). */
-const WEAR_STRENGTH = { grime: { grime: 1, rust: 0 }, neglected: { grime: 0.8, rust: 0 }, rust: { grime: 0, rust: 1 } } as const;
 
 /**
  * A worn material's gate: its own `userData.wearGate`, read per drawn object (1 lets wear show, 0 makes it neutral).
@@ -155,7 +164,9 @@ export function applyTreatments(mat: Material, treatments: Treatment[], seed: nu
       case "flicker": {
         const phase = flickerPhase(seed);
         const flick = sin(s.clock.mul(31).add(phase)).mul(sin(s.clock.mul(13).add(phase)));
-        s.emission = s.emission.mul(flick.mul(0.38).add(0.62));
+        const gain = flick.mul(0.38).add(0.62); // flickerGain
+        // A surface that flickers its own way (a lightbox: one failing tube) takes the gain; the rest dim whole.
+        s.emission = s.flicker ? s.flicker(s.emission, gain) : s.emission.mul(gain);
         break;
       }
       case "deadBulbs":

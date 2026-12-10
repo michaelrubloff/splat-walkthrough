@@ -9,7 +9,8 @@ import type { Built, Ctx } from "../gfx.ts";
 import { accentBar, canvasTex, css, faceGroup, faceOfPlate, fit, font, plateBox, TPX } from "../gfxFace.ts";
 import { designOf } from "../gfxDesign.ts";
 import { grain, kelvinColor, rng, soften } from "../gfxLook.ts";
-import { deadMask, flickerGain, flickerPhase } from "../gfxTreat.ts";
+import { deadMask, failingTube, flickerGain, flickerPhase } from "../gfxTreat.ts";
+import { wearTint } from "../gfxWear.ts";
 import { treatmentsFor } from "../themes.ts";
 import { GFX_SEE_THROUGH_LAYER } from "../fitLayer.ts";
 import { UNCALIBRATED_BACKLIGHT, type FitMaterialFactory } from "../fitLight.ts";
@@ -52,6 +53,19 @@ const makeClassic = (x: Ctx, it: SignItem): Built => {
   c.font = font(x.head, size);
   const cap = c.measureText("H").actualBoundingBoxAscent;
   const baseY = Math.round(H / 2 + cap / 2);
+  // Drawn without fitting, its plain materials take no treatment: a wear theme's grime and rust are multiplied onto the
+  // face instead, the shader's own field (fitted, the materials wear in the shader).
+  const tint = x.fitted ? undefined : wearTint(W, H, x.seed, treatmentsFor(x.cfg.theme, it.treat).treatments);
+  let wear: HTMLCanvasElement | undefined;
+  if (tint) {
+    wear = document.createElement("canvas");
+    wear.width = W;
+    wear.height = H;
+    const g = wear.getContext("2d")!;
+    const image = g.createImageData(W, H);
+    image.data.set(tint);
+    g.putImageData(image, 0, 0);
+  }
   return {
     objects: [outer],
     metrics: `sign "${it.name}" ${it.w}x${it.h} m, capitals ${((cap / H) * it.h).toFixed(3)} m (${(cap / H).toFixed(3)} of the plate)`,
@@ -83,6 +97,11 @@ const makeClassic = (x: Ctx, it: SignItem): Built => {
       });
       c.restore();
       finish(c, 1.0);
+      if (wear) {
+        c.globalCompositeOperation = "multiply";
+        c.drawImage(wear, 0, 0);
+        c.globalCompositeOperation = "source-over";
+      }
       face.tex.needsUpdate = true;
     },
   };
@@ -266,6 +285,11 @@ function makeLightbox(x: Fitted, it: SignItem): Built {
   const tubes = Math.min(12, Math.max(5, Math.round(fh / 0.12)));
   const dead = x.deadBulbSeed === undefined ? Array<boolean>(tubes).fill(false) : deadMask(x.deadBulbSeed, tubes);
   const levels = dead.map(isDead => isDead ? 0 : 0.92 + 0.08 * roll());
+  // Under flicker one live tube fails and stutters; the others hold, so a horror box stays lit ([horror]).
+  const flicker = treatments.includes("flicker");
+  const failing = flicker ? failingTube(dead, x.seed) : undefined;
+  const total = levels.reduce((sum, v) => sum + v, 0);
+  const failingPart = failing === undefined || !(total > 0) ? 0 : levels[failing] / total; // its share of the box's light
   const kelvin = x.cfg.place?.measured?.kelvin;
   const tint = kelvinColor(kelvin ?? WARM_WHITE_K);
 
@@ -275,8 +299,12 @@ function makeLightbox(x: Fitted, it: SignItem): Built {
   // The tubes' light through the print: a milky white part is drawn FACE_GLOW times the local white, the vinyl
   // lettering stays dark ([face-glow]).
   const back = x.backlight?.(signFacing(it), DIFFUSER_REFLECTANCE * FACE_WHITE_LUMA) ?? UNCALIBRATED_BACKLIGHT;
+  const steady = tubeLight(levels, fh);
+  // The failing tube's share down the face takes the flicker's gain (gfxTreat.ts), not the whole face.
+  const share = failing === undefined ? undefined : tubeLight(levels.map((v, i) => i === failing ? v : 0), fh).div(steady.max(1e-4));
   const diffuser = x.fitted({ color: [DIFFUSER_REFLECTANCE, DIFFUSER_REFLECTANCE, DIFFUSER_REFLECTANCE], map: face.tex, roughness: 0.34, metalness: 0,
-    emissionNode: print.rgb.mul(tubeLight(levels, fh)).mul(rgb(unitTint(tint))).mul(back / FACE_WHITE_LUMA), elementMask: true });
+    emissionNode: print.rgb.mul(steady).mul(rgb(unitTint(tint))).mul(back / FACE_WHITE_LUMA), elementMask: true,
+    ...(share && { flicker: (emission, gain) => emission.mul(float(1).sub(share.mul(gain.oneMinus()))) }) });
   const frame = (w: number, h: number, px: number, py: number) => {
     const bar = new THREE.Mesh(new THREE.BoxGeometry(w, h, BOX_DEPTH), aluminium);
     bar.position.set(px, py, -BOX_DEPTH / 2);
@@ -291,7 +319,8 @@ function makeLightbox(x: Fitted, it: SignItem): Built {
   // The glow bleeding past the face: drawn on the see-through layer round the box (not over its face, which it would
   // wash out), as bright as the backlight and gone 0.3 m out.
   const haze = x.fitted({ color: [0, 0, 0], emissive: unitTint(tint).map(v => v * back), roughness: 1, metalness: 0,
-    seeThrough: true, elementMask: true });
+    seeThrough: true, elementMask: true,
+    ...(failing !== undefined && { flicker: (emission, gain) => emission.mul(float(1).sub(gain.oneMinus().mul(failingPart))) }) });
   haze.opacityNode = haloOpacity(it.w, it.h, 0.3, 0.32);
   const glow = new THREE.Mesh(new THREE.PlaneGeometry(it.w + 0.6, it.h + 0.6), haze);
   glow.position.set(0, -it.h / 2, 0.03);
@@ -304,13 +333,12 @@ function makeLightbox(x: Fitted, it: SignItem): Built {
     hinge.add(lug);
   }
 
-  const live = levels.reduce((sum, v) => sum + v, 0) / tubes;
-  const flicker = treatments.includes("flicker");
+  const live = total / tubes;
   const phase = flickerPhase(x.seed);
   const { radius, power } = lightboxLight(it, live);
   const light: PieceLight = { name: it.name, at: signLightAt(it), span: signLightSpan(it, it.w / 2 - BOX_FRAME), color: tint, radius,
     power: t => t < it.t0 || t >= (it.until ?? Infinity) ? 0 : power * ramp(t - it.t0, 1.4, 2) *
-      (flicker ? flickerGain(t, phase) : 1) };
+      (failing === undefined ? 1 : 1 - failingPart * (1 - flickerGain(t, phase))) };
   const letters = [...it.text];
   return {
     objects: [outer], lights: [light],

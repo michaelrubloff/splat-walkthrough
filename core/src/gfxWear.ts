@@ -114,6 +114,28 @@ export function uvSpansPlate(g: UvGeometry): boolean {
   return u0 >= -tol && v0 >= -tol && u1 <= 1 + tol && v1 <= 1 + tol && u1 - u0 >= 0.9 && v1 - v0 >= 0.9;
 }
 
+/** How much grime and rust each wear treatment brings (gfxTreat.ts applies the same, one after another). */
+export const WEAR_STRENGTH = { grime: { grime: 1, rust: 0 }, neglected: { grime: 0.8, rust: 0 }, rust: { grime: 0, rust: 1 } } as const;
+
+/**
+ * The wear field of `treatments` over a face W x H px as canvas bytes (RGBA, row 0 the top, v up), for a plate drawn
+ * without fitting to multiply onto its face: the shader's tint for a flat, upright plate. Undefined when nothing wears.
+ */
+export function wearTint(W: number, H: number, seed: number, treatments: readonly string[]): Uint8ClampedArray | undefined {
+  const wears = treatments.filter((t): t is keyof typeof WEAR_STRENGTH => Object.prototype.hasOwnProperty.call(WEAR_STRENGTH, t));
+  if (!wears.length) return undefined;
+  const bytes = new Uint8ClampedArray(4 * W * H);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const u = (x + 0.5) / W, v = 1 - (y + 0.5) / H, f = [1, 1, 1];
+      for (const t of wears) wearField(numberOps, u, v, 0, seed, WEAR_STRENGTH[t]).factor.forEach((k, i) => { f[i] *= k; });
+      const at = 4 * (y * W + x);
+      bytes[at] = Math.round(f[0] * 255); bytes[at + 1] = Math.round(f[1] * 255); bytes[at + 2] = Math.round(f[2] * 255); bytes[at + 3] = 255;
+    }
+  }
+  return bytes;
+}
+
 /** The same field as plain numbers: what the shader multiplies albedo by at this point of a face. */
 export function wearAt(u: number, v: number, up: number, seed: number, which: { grime?: boolean | number; rust?: boolean | number } = {},
   ops: Ops<number> = numberOps) {
