@@ -14,6 +14,16 @@ def test_failure_retains_actionable_information():
     assert len(payload) <= 2000 and json.loads(payload)["checks"][0]["fix"] == "Lower the lens."
 
 
+def test_long_reports_keep_orientation_relinks_and_job_id():
+    warnings = [check("orientation-ambiguous", "WARN", fix="Ask about orientation."),
+                check("scan relinked", "WARN", "old -> public")]
+    payload = result(True, "Started.", "Call job_status with j2.",
+                     [check("measurement", "PASS")] * 40 + warnings, job_id="j2")
+    assert len(payload) <= 2000
+    answer = json.loads(payload)
+    assert answer["checks"] == warnings and answer["job_id"] == "j2"
+
+
 def test_real_mcp_exception_and_log(configured):
     client = Client(configured, test_tools=True)
     assert "_raise_for_test" in client.names()

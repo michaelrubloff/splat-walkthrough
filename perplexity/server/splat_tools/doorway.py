@@ -13,11 +13,19 @@ from . import config, jobs, morphlab_menu as menu, proc, survey, walkplan, works
 from .app import tool
 from .background import start_action
 from .project_job import header
-from .result import check
+from .result import check, result
 
 
 def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+class FarLandingError(ValueError):
+    """Far-place geometry that could change if the far scan were inverted."""
+
+
+class PortalRequestError(ValueError):
+    """A doorway request field has a correction named in the message."""
 
 
 def geometry(near, far, approach, landing, name, open_at_stop, landing_length=1.15):
@@ -25,14 +33,14 @@ def geometry(near, far, approach, landing, name, open_at_stop, landing_length=1.
     forward = target - approach
     distance = np.linalg.norm(forward)
     if distance < 2.15:
-        raise ValueError("Choose a ring_near subject at least 2.15 m from the stop's approach.")
+        raise PortalRequestError("Choose a ring_near subject at least 2.15 m from the stop's approach.")
     # Unit vectors in each room's surveyed frame.
     forward = forward / distance
     ring = target - 1.5 * forward
     exit_at = np.array(landing)
     see = np.array([far["u"], far["v"]]) - exit_at
     if np.linalg.norm(see) < .01:
-        raise ValueError("The exit and far subject coincide.")
+        raise FarLandingError("The exit and far subject coincide.")
     see = see / np.linalg.norm(see)
     portal = dict(to=name, radius=.90, center=1.55,
                   entry=dict(at=ring.tolist(), face=(-forward).tolist()),
@@ -74,8 +82,8 @@ def landing_point(stage, room, frame, far):
         available[viable] = step
     candidates = available >= .65
     if not candidates.any():
-        raise ValueError("There is no clear, floor-supported landing facing the largest subject in the second scan. "
-                         "Check to_up_axis. Use to_upside_down true for an inverted capture or false if the survey flipped an upright capture.")
+        raise FarLandingError("There is no clear, floor-supported landing facing the largest subject in the second scan. "
+                              "Check to_up_axis. Use to_upside_down true for an inverted capture or false if the survey flipped an upright capture.")
     clearance = np.minimum(clear, 1.5)
     best = candidates & (clearance == clearance[candidates].max())
     idx = np.unravel_index(np.where(best, length, np.inf).argmin(), clear.shape)
@@ -91,7 +99,7 @@ def entry_geometry(project, near, far, approach, landing, length, frame, room, n
     target = np.array([near["u"], near["v"]])
     direct = target - approach
     if np.linalg.norm(direct) < .01:
-        raise ValueError("Choose a ring_near away from the walker's approach.")
+        raise PortalRequestError("Choose a ring_near away from the walker's approach.")
     with np.load(project / "tools/out/clearance.npz") as grid:
         clear = grid["clear"]
         origin = np.array([grid["X0"], grid["Z0"]])
@@ -116,29 +124,32 @@ def entry_geometry(project, near, far, approach, landing, length, frame, room, n
         hits = body[k] + (body[k + 1] - body[k]) * fraction
         if not np.any(np.linalg.norm(hits - ring, axis=1) < disc["radius"] + .15):
             return disc, route
-    raise ValueError("The earlier walk or obstacles occupy this ring. Choose a different ring_near or stop.")
+    raise PortalRequestError("The earlier walk or obstacles occupy this ring. Choose a different ring_near or stop.")
 
 
 def validate(project, portal):
     style = menu.match_name(portal.get("style", "ring"), ("ring", "morph"))
     if style is None:
-        raise ValueError("Choose a doorway style from ring, morph.")
+        raise PortalRequestError("Choose a doorway style from ring, morph.")
     portal = dict(portal, style=style)
     if style == "morph":
         portal["mask"] = menu.match_name(portal.get("mask"), menu.MASKS)
         if portal["mask"] is None:
-            raise ValueError("Choose a morph mask from " + ", ".join(menu.MASKS) + ".")
+            raise PortalRequestError("Choose a morph mask from " + ", ".join(menu.MASKS) + ".")
         portal["edge"] = menu.match_name(portal.get("edge", "clean"), menu.EDGES)
         if portal["edge"] is None:
-            raise ValueError("Choose a morph edge from " + ", ".join(menu.EDGES) + ".")
+            raise PortalRequestError("Choose a morph edge from " + ", ".join(menu.EDGES) + ".")
     options = {k: portal["to_" + k] for k in ("size", "ceiling_height_m", "longest_wall_m", "up_axis")
                if "to_" + k in portal}
-    options["size"], options["up_axis"] = survey.validate_size(**options, prefix="to_")
+    try:
+        options["size"], options["up_axis"] = survey.validate_size(**options, prefix="to_")
+    except ValueError as exc:
+        raise PortalRequestError(str(exc)) from exc
     options["upside_down"] = portal.get("to_upside_down")
     if options["upside_down"] is not None and not isinstance(options["upside_down"], bool):
-        raise ValueError("Choose true or false for to_upside_down, or omit it for automatic orientation.")
+        raise PortalRequestError("Choose true or false for to_upside_down, or omit it for automatic orientation.")
     if all(options.get(k) is None for k in ("ceiling_height_m", "longest_wall_m", "size")):
-        raise ValueError("Ask the user how to size the second place before adding the doorway. "
+        raise PortalRequestError("Ask the user how to size the second place before adding the doorway. "
                          "Use to_ceiling_height_m for a measured ceiling height in metres. "
                          "Use to_longest_wall_m for a measured longest wall in metres. "
                          "Choose to_size 'as captured' for scans already in metres, such as phone-app captures. "
@@ -146,14 +157,14 @@ def validate(project, portal):
     name = portal.get("name")
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", name) or (
             Path(name).is_reserved() or name.lower() in {"first", "scene"} or name.isdigit()):
-        raise ValueError("Give the second place a unique name using letters, digits, hyphens or underscores.")
+        raise PortalRequestError("Give the second place a unique name using letters, digits, hyphens or underscores.")
     scene = read(project / "src/scene.json")
     raw = portal.get("to_scan")
     path = Path(raw) if isinstance(raw, str) and raw else None
     if not path or not path.is_absolute() or path.suffix.lower() != ".ply" or not path.is_file():
-        raise ValueError("to_scan needs the absolute path of a second Gaussian PLY.")
+        raise PortalRequestError("to_scan needs the absolute path of a second Gaussian PLY.")
     if path.samefile(scene["ply"]):
-        raise ValueError("Choose a different capture for the second place.")
+        raise PortalRequestError("Choose a different capture for to_scan.")
     stored = read(project / "perplexity_plan.json")
     plan = stored["plan"]
     # Only a warned doorway can be corrected in place, with the same capture, cue and size.
@@ -169,16 +180,16 @@ def validate(project, portal):
             raise ValueError("This walk already has a second place or a file with that name.")
         if (dict(recorded, to_scan=os.path.normcase(recorded["to_scan"])) !=
                 dict(request, to_scan=os.path.normcase(request["to_scan"]))):
-            raise ValueError("Repeat the same portal with only to_upside_down added and set to true.")
+            raise PortalRequestError("Repeat the same portal with only to_upside_down added and set to true.")
         if not (len(scene.get("places", [])) == 1 and len(scene.get("portals", [])) == 1
                 and scene["places"][0]["name"] == name and published_ply.is_file() and published_ply.samefile(path)):
             raise ValueError("This walk already has a second place or a file with that name.")
     i = portal.get("open_at_stop")
     if type(i) is not int or not 1 <= i <= len(plan["stops"]):
-        raise ValueError(f"Choose an open_at_stop from 1 to {len(plan['stops'])}.")
+        raise PortalRequestError(f"Choose an open_at_stop from 1 to {len(plan['stops'])}.")
     subjects = {c["id"]: c for c in read(project / "perplexity_survey.json")["candidates"]}
     if not isinstance(portal.get("ring_near"), str) or portal["ring_near"] not in subjects:
-        raise ValueError(f"Choose a ring_near from {', '.join(subjects)}.")
+        raise PortalRequestError(f"Choose a ring_near from {', '.join(subjects)}.")
     return path.resolve(), plan, subjects, portal, options, request, correcting
 
 
@@ -186,7 +197,7 @@ def morph_geometry(portal, near, subject, stand, far, landing, length):
     # Align the two floors at the held stop, facing the far subject when the walk resumes.
     facing = np.array([subject["u"], subject["v"]]) - stand
     if np.linalg.norm(facing) < .01:
-        raise ValueError("Choose a stop with room to face its subject.")
+        raise PortalRequestError("Choose an open_at_stop with room to face its subject.")
     see = np.array([far["u"], far["v"]]) - landing
     see /= np.linalg.norm(see)
     name = portal["name"]
@@ -223,16 +234,23 @@ def publish(project, stage, paths):
         raise
 
 
+def failure(exc, checks):
+    warning = next((c for c in checks if c["name"] == "orientation-ambiguous"), None)
+    if warning and isinstance(exc, FarLandingError):
+        after = warning["fix"]
+    elif isinstance(exc, PortalRequestError):
+        after = "Correct the named request field and call add_doorway again."
+    else:
+        after = "Stop and tell the user what failed."
+    return dict(ok=False, summary=str(exc) or type(exc).__name__, checks=checks, next=after)
+
+
 def build(project, portal):
     checks = []
     try:
         return _build(project, portal, checks)
-    except ValueError as exc:
-        # A later landing or route failure must still deliver the far survey's orientation warning.
-        warning = next((c for c in checks if c["name"] == "orientation-ambiguous"), None)
-        if warning:
-            return dict(ok=False, summary=str(exc), checks=checks, next=warning["fix"])
-        raise
+    except Exception as exc:
+        return failure(exc, checks)
 
 
 def _build(project, portal, checks):
@@ -263,7 +281,7 @@ def _build(project, portal, checks):
         checks.extend(far_survey["checks"])
         warning = next((c for c in checks if c["name"] == "orientation-ambiguous"), None)
         if not far_survey["candidates"]:
-            raise ValueError("Survey found no subject to face in the second place.")
+            raise FarLandingError("Survey found no subject to face in the second place.")
         candidates = far_survey["candidates"]
         if morph:
             # Give the walker a surface to focus on as the new place appears.
@@ -304,7 +322,7 @@ def _build(project, portal, checks):
             frames = film["perFrame"]
             landed = int(crossing * film["fps"]) + 1 if crossing is not None else len(frames)
             if landed >= len(frames) or any(f["body"] != 1 or f["place"] != 1 for f in frames[landed:]):
-                raise ValueError("The morph must finish with the walker on the second place's floor.")
+                raise FarLandingError("The morph must finish with the walker on the second place's floor.")
             cue = next(c for c in read(stage/"perplexity_plan.json")["effects"] if c["kind"] == "morph")
             timing = f" Morph duration {cue['dur']:.2f} s."
             if fit.get("sweep_extension"):
@@ -336,7 +354,7 @@ def _build(project, portal, checks):
                 next=next_step)
 
 
-@tool("fx")
+@tool("fx", engine=True, scans=True)
 def add_doorway(portal: dict) -> str:
     """Connect to_scan (absolute PLY path), named name, near subject ring_near at open_at_stop.
     style is ring (default) or morph. For morph choose mask and edge (default clean) from list_effects.
@@ -348,5 +366,8 @@ def add_doorway(portal: dict) -> str:
     project = workspace.current()
     if error := guard(project, "walk_plan"):
         return error
-    validate(project, portal)
+    try:
+        validate(project, portal)
+    except Exception as exc:
+        return result(**failure(exc, []))
     return start_action("add_doorway", project, build, portal=portal)

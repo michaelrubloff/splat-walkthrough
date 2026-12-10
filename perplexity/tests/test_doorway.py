@@ -55,6 +55,71 @@ def test_invalid_approach_rejected():
         doorway.geometry(p, p, [1, 1], [-1, 0], "second", 1)
 
 
+@pytest.mark.parametrize("landing", [False, True])
+def test_ambiguous_orientation_only_redirects_landing_failures(monkeypatch, tmp_path, landing):
+    warning = dict(name="orientation-ambiguous", status="WARN", fix="Ask if the scan is upside down.")
+    def after_survey(project, portal, checks):
+        checks.append(warning)
+        if landing:
+            (project / "tools/out").mkdir(parents=True)
+            np.savez(project / "tools/out/clearance_1.npz", clear=np.zeros((5, 5)), floorcnt=np.zeros((5, 5)),
+                     RES=.05, X0=0, Z0=0)
+            doorway.landing_point(project, dict(length_m=2, width_m=2),
+                                  dict(C=[0, 0], A=[1, 0], N=[0, 1]), dict(u=1, v=0))
+        raise ValueError("portal 0 has no clock in src/blocking.ts PORTAL_KEYS")
+    monkeypatch.setattr(doorway, "_build", after_survey)
+    answer = doorway.build(tmp_path, {})
+    assert not answer["ok"] and warning in answer["checks"]
+    assert ("upside down" in answer["next"]) == landing
+    assert ("floor-supported landing" if landing else "PORTAL_KEYS") in answer["summary"]
+    if not landing:
+        assert answer["next"] == "Stop and tell the user what failed."
+
+
+def test_ambiguous_orientation_survives_io_failure(monkeypatch, tmp_path):
+    def write_failed(project, portal, checks):
+        checks.append(dict(name="orientation-ambiguous", status="WARN", fix="Ask about upside down."))
+        raise OSError("Cannot write the staged route")
+    monkeypatch.setattr(doorway, "_build", write_failed)
+    answer = doorway.build(tmp_path, {})
+    assert not answer["ok"] and "Cannot write" in answer["summary"]
+    assert answer["checks"][0]["status"] == "WARN" and "upside down" not in answer["next"]
+    assert answer["next"] == "Stop and tell the user what failed."
+
+
+@pytest.mark.parametrize("ambiguous", [True, False])
+def test_build_routes_empty_far_survey(project_with_room, room_ply, monkeypatch, ambiguous):
+    p = project_with_room
+    (p / "perplexity_plan.json").write_text(json.dumps({"plan": {"stops": [{"subject": "c1"}]}}))
+    (p / "perplexity_survey.json").write_text(json.dumps({"candidates": [{"id": "c1", "stand_uv": [0, 0]}]}))
+    (p / "tools/out/clearance.npz").touch()
+    far = room_ply.with_name("second.ply")
+    far.write_bytes(room_ply.read_bytes())
+    warning = dict(name="orientation-ambiguous", status="WARN", fix="Ask if the second scan is upside down.")
+    checks = [warning] if ambiguous else []
+    monkeypatch.setattr(survey, "run", lambda *args, **kwargs: dict(checks=checks, candidates=[]))
+    answer = doorway.build(p, dict(name="studio", to_size="as captured", to_scan=str(far),
+                                   ring_near="c1", open_at_stop=1))
+    assert not answer["ok"] and "no subject" in answer["summary"] and answer["checks"] == checks
+    assert answer["next"] == (warning["fix"] if ambiguous else "Stop and tell the user what failed.")
+    assert not (p / "public/studio.ply").exists()
+
+
+def test_build_names_actionable_request_field(tmp_path):
+    answer = doorway.build(tmp_path, dict(style="wrong"))
+    assert not answer["ok"] and "style" in answer["summary"]
+    assert "request" in answer["next"] and "add_doorway" in answer["next"]
+
+
+def test_doorway_validation_stops_at_missing_project_data(project_with_room, tmp_path):
+    workspace.set_state(project_with_room, walk_plan=True)
+    far = tmp_path / "second.ply"
+    far.touch()
+    reply = json.loads(doorway.add_doorway(dict(name="studio", to_size="as captured", to_scan=str(far))))
+    assert not reply["ok"] and "perplexity_plan.json" in reply["summary"]
+    assert reply["next"] == "Stop and tell the user what failed."
+
+
 def failure(client, reply):
     deadline = time.monotonic() + 60
     job_id = reply.get("job_id")

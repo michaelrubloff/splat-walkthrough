@@ -3,6 +3,8 @@ name: place-shifter
 description: Time snow, nightfall, waves or a Morph Lab pattern to a walk. Enter a second scan through a ring or a moving mask.
 ---
 
+Change the project only through these tools. If a check fails and no tool fixes it, stop and tell the user what failed.
+
 1. Call `how_to("place-shifter")`. Ask which finished walk to edit, which subject matters and what should happen there. Ask for the second PLY if the request includes a doorway.
 2. Call `open_project` for the blocked project. Use HyperFrames or Remotion. If the user has only a scan, ask them to block a walk with Walk Director first.
 3. Call `walk_moments`. Match the requested moment to a stop. Stop zero is the opening. Write down the subject ID and when the viewer reaches it.

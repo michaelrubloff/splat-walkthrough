@@ -134,7 +134,7 @@ def speak(project):
                 next="Call floor_under_steps." if ok else "Correct the flagged lines with submit_script.", checks=checks)
 
 
-@tool("sound")
+@tool("sound", engine=True)
 def speak_script() -> str:
     """Speak the saved lines with local Kokoro, then check each take with local Whisper."""
     p, error = _ready("script")
@@ -151,7 +151,7 @@ def _colour(r, g, b):
             "blue", "purple", "purple", "red")[int(hue * 12) % 12]
 
 
-@tool("sound")
+@tool("sound", engine=True, scans=True)
 def floor_under_steps(page: int = 1) -> str:
     """Measure floor colours under footsteps to guide the choice of surface."""
     p, error = _ready()
@@ -216,7 +216,7 @@ def build(project):
                 next="Call mix." if ok else "Revise the room with submit_sound_sheet.", checks=checks)
 
 
-@tool("sound")
+@tool("sound", engine=True, scans=True)
 def build_bed() -> str:
     """Synthesize and measure footsteps, room tone and reverberation."""
     p, error = _ready()
@@ -307,7 +307,7 @@ def mix_tracks(project, narration_wanted=True):
                 next="Call sound_summary.", files=[str(p) for p in paths])
 
 
-@tool("sound")
+@tool("sound", engine=True)
 def mix(narration: bool = True) -> str:
     """Mix the latest master with the approved bed. Saved narration and subtitles are added unless
     narration is false: pass false for a sound-only film, because a project keeps its earlier narration."""

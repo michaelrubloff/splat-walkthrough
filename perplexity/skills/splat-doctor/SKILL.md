@@ -5,6 +5,8 @@ description: Investigate a Gaussian splat walkthrough or scan using local measur
 
 # Splat Doctor
 
+Change the project only through these tools. If a check fails and no tool fixes it, stop and tell the user what failed.
+
 1. Ask which exact file the viewer watched, the time of the defect, and what it looked or sounded like. Distinguish the share copy, 1080p master and higher-resolution master. For a scan-only request, ask for the scan path and, if available, its measured ceiling height.
 2. Call `diagnose` with the viewer's own words. Choose the row that fits the file and time. If the complaint has no match, ask for a concrete example. Say when the available checks cannot establish the cause.
 3. For a scan, call `scan_stats`. Report the count, opaque-splat bounds, colors above white and scale spread. A concurrency warning means the model and renderer may exceed the available GPU memory.

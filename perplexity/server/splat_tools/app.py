@@ -10,7 +10,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
 
-from . import config, jobs, runlog
+from . import config, jobs, maintenance, runlog, workspace
 from .morphlab_menu import match_name
 from .result import result
 
@@ -18,7 +18,7 @@ from .result import result
 GROUPS = {}
 ENTRIES = {"walk-director": "walk", "sound-stage": "sound", "place-shifter": "fx", "splat-doctor": "doctor"}
 NAVIGATION = {"how_to", "job_status", "start_project", "list_projects", "open_project"}
-IN_PROJECT = {"how_to", "job_status", "lesson", "look", "open_project"}
+IN_PROJECT = {"how_to", "job_status", "lesson", "look", "open_project", "update_engine", "start_project"}
 
 
 def _orientation_field(fields, name):
@@ -35,7 +35,7 @@ def _orientation_field(fields, name):
 
 
 class EntryServer(MCPServer):
-    """Advertise the selected skill and five shared tools appropriate to the current step."""
+    """Advertise the selected skill and shared tools appropriate to the current step."""
 
     def menu(self):
         try:
@@ -48,6 +48,8 @@ class EntryServer(MCPServer):
         menu = self.menu()
         group = ENTRIES.get(menu.get("entry"))
         allowed = set(IN_PROJECT if menu.get("in_project") else NAVIGATION)
+        if group and workspace.current():
+            allowed.add("update_engine")
         if menu.get("in_project"):
             allowed.update(name for name, lane in GROUPS.items() if lane == "review")
         allowed.update(name for name, lane in GROUPS.items() if lane in (group, "test"))
@@ -72,7 +74,6 @@ class EntryServer(MCPServer):
             reason = "Check the arguments" + (": " + ", ".join(fields) if fields else "") + "."
             answer = result(False, reason, f"Correct the request and call {name} again.")
             try:
-                from . import workspace
                 runlog.write(workspace.current(), name, arguments, answer, 0)
             except config.ConfigurationError:
                 answer = result(False, "Tool paths are unavailable.", config.SETUP)
@@ -101,24 +102,41 @@ class EntryServer(MCPServer):
 server = EntryServer("splat-tools")
 
 
-def tool(group):
+def tool(group, *, engine=False, scans=False):
     def register(fn):
         @wraps(fn)
         def wrapped(*args, **kwargs):
             start = time.monotonic()
             try:
-                cfg = config.load()
+                config.load()
             except config.ConfigurationError as exc:
                 return result(False, str(exc), config.SETUP)
+            warnings = []
             try:
-                answer = fn(*args, **kwargs)
+                if engine:
+                    with workspace.pin_current() as project:
+                        if project and scans:
+                            warnings = maintenance.relink_scans(project)
+                        outdated = maintenance.engine_warning(project, warnings) if project else None
+                        if outdated:
+                            maintenance.remember_refusal(project, fn.__name__)
+                            answer = result(False, outdated["name"], maintenance.UPDATE, [outdated])
+                        else:
+                            answer = fn(*args, **kwargs)
+                else:
+                    answer = fn(*args, **kwargs)
+            except maintenance.MissingScan as exc:
+                answer = result(False, str(exc), exc.next, exc.checks)
             except jobs.Busy as exc:
                 answer = result(False, f"Job {exc.running_id} is already running.",
                                 f"Call job_status with {exc.running_id}.", job_id=exc.running_id)
             except Exception as exc:
                 answer = result(False, str(exc) or type(exc).__name__, f"Correct the request and call {fn.__name__} again.")
             try:
-                from . import workspace
+                if warnings:
+                    report = json.loads(answer)
+                    report["checks"] = warnings + report["checks"]
+                    answer = result(**report)
                 project = workspace.current()
                 text = answer if isinstance(answer, str) else answer[0].text
                 runlog.write(project, fn.__name__, dict(inspect.signature(fn).bind(*args, **kwargs).arguments),

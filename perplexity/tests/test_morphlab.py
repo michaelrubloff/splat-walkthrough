@@ -279,8 +279,9 @@ def test_morph_orientation_retry_preserves_project_and_resolves_saved_sheet(
 
         with monkeypatch.context() as patch:
             patch.setattr(Path, "replace", fail_after_scene_update)
-            with pytest.raises(OSError, match="simulated publish failure"):
-                doorway.build(p, corrected)
+            failure = doorway.build(p, corrected)
+            assert not failure["ok"] and "simulated publish failure" in failure["summary"]
+            assert failure["next"] == "Stop and tell the user what failed."
         assert published_files() == before
         assert (p / "public/studio.ply").samefile(second)
 

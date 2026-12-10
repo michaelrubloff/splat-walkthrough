@@ -1,4 +1,6 @@
 import json
+from contextlib import redirect_stdout
+import io
 import subprocess
 import sys
 import tempfile
@@ -44,6 +46,20 @@ class ProjectTests(unittest.TestCase):
                 source = ROOT / "adapters" / engine
                 self.assertEqual((project / tarball).read_bytes(), (source / tarball).read_bytes())
                 self.assertTrue((project / "vendor/radix/NOTICE.md").is_file())
+
+    def test_changed_files_matches_dry_run_without_output(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        self.addCleanup(sys.path.pop, 0)
+        import engine_sync
+        project = self.make_project("hyperframes")
+        (project / "tools/scene.py").write_bytes(b"old")
+        (project / "scripts/portalcheck.mts").unlink()
+        output = io.StringIO()
+        with redirect_stdout(output):
+            changes = engine_sync.changed_files(project)
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(changes, self.run_tool("engine_sync.py", project, "--dry-run").stdout.splitlines()[:-1])
+        self.assertEqual(set(changes), {"tools/scene.py", "scripts/portalcheck.mts"})
 
     def test_sync_and_dry_run(self):
         project = self.make_project("remotion")

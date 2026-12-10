@@ -139,7 +139,9 @@ def test_blotch_and_patch_preserve_original(configured, faulty_project):
 
 
 def test_measured_video_returns_check_for_each_test(configured, faulty_project):
-    _, _, video = faulty_project
+    project, _, video = faulty_project
+    for name in ("dupes", "popcheck", "clipcheck"):
+        (project / "tools" / f"{name}.py").write_bytes(b"raise RuntimeError('obsolete project tool')")
     with Client(configured) as client:
         r = finish(client, "measure_video", video=str(video))
         assert {"vidqa", "dupes", "pops", "exposure"} <= {c["name"] for c in r["checks"]}, r

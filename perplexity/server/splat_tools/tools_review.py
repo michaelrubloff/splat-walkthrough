@@ -78,7 +78,7 @@ def _start(project, script, record):
         raise
 
 
-@tool("review")
+@tool("review", engine=True, scans=True)
 def open_review() -> str:
     """Open the current project's walk in the review window or return its existing URL."""
     project, script, error = _inputs("walk_plan")

@@ -4,6 +4,8 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import urllib.request
 import zipfile
@@ -43,7 +45,7 @@ def fetch(workspace):
         project = path.with_suffix("")
         if path.suffix == ".zip" and not project.exists():
             with tempfile.TemporaryDirectory(dir=samples) as scratch, zipfile.ZipFile(path) as archive:
-                folder = Path(scratch) / "project"
+                folder = Path(scratch) / project.name
                 for member in archive.namelist():
                     if not (folder / member).resolve().is_relative_to(folder):
                         raise ValueError("Invalid path in project archive")
@@ -58,6 +60,8 @@ def fetch(workspace):
                         raise ValueError(f"Expected a bundled out/ video for {key}")
                     state[key] = str(project / relative)
                 state_file.write_text(json.dumps(state), encoding="utf-8")
+                sync = Path(__file__).resolve().parents[2] / "tools/engine_sync.py"
+                subprocess.run([sys.executable, "-I", sync, folder], check=True)
                 folder.rename(project)
         print(f"Verified {path}")
 

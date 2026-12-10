@@ -111,7 +111,7 @@ def main():
         for lock in (workspace / "samples").glob("*/package-lock.json"):
             if not (lock.parent / "node_modules").is_dir():
                 run(paths["npm"], "ci", "--no-audit", "--no-fund", cwd=lock.parent)
-        settings = {k: paths[k] for k in ("node", "npx", "ffmpeg")}
+        settings = {k: paths[k] for k in ("node", "npm", "npx", "ffmpeg")}
         settings.update(tools_python=str(tools), tts_python=str(tts), workspace=str(workspace), repo=str(HERE.parent))
         config = HERE / "server/local_config.json"
         with tempfile.TemporaryDirectory(dir=config.parent) as scratch:

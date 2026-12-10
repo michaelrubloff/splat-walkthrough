@@ -67,6 +67,9 @@ def test_verified_sample_download(tmp_path, fetch):
 def test_finished_release_relocates_outputs(tmp_path, fetch):
     source = tmp_path / "sample-walk.zip"
     with zipfile.ZipFile(source, "w") as archive:
+        archive.writestr("ENGINE.md", "# Engine: HyperFrames\n")
+        archive.writestr("package.json", '{"name": "sample-walk"}')
+        archive.writestr("scripts/portalcheck.mts", "old engine")
         archive.writestr("src/scene.json", "{}")
         state = {"project": True, "master": True,
                  "master_path": "out/sample-walk_master_v1.mp4", "share_path": "out/sample-walk_share_v1.mp4"}
@@ -78,6 +81,7 @@ def test_finished_release_relocates_outputs(tmp_path, fetch):
     root = tmp_path / "installed"
     fetch.fetch(root)
     project = root / "samples/sample-walk"
+    assert (project / "scripts/portalcheck.mts").read_bytes() == (ROOT.parent / "core/scripts/portalcheck.mts").read_bytes()
     installed = json.loads((project / "perplexity_state.json").read_text())
     assert Path(installed["master_path"]) == project / state["master_path"]
     (project / "src/scene.json").write_text("edited")

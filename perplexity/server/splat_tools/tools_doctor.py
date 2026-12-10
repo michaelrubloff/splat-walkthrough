@@ -46,7 +46,8 @@ def _run(project, script, *args, require_success=True):
     repo = Path(config.load()["repo"])
     path = repo / ("tools/vidqa.py" if script == "vidqa" else f"core/tools/{script}.py")
     local = project / "tools" / f"{script}.py"
-    if script != "vidqa" and local.is_file():
+    # Finished-film measurements depend only on the video and the checkout's analysis tools.
+    if script not in ("vidqa", "dupes", "popcheck", "clipcheck") and local.is_file():
         path = local
     cmd = proc.python_cmd(path, *args)
     p = subprocess.run(cmd, cwd=project, env=proc.child_env(), stdin=subprocess.DEVNULL,
@@ -223,7 +224,7 @@ def _softness(project):
                   softest=[dict(frame=int(i), seconds=round(i / fps, 2), pixels=float(sigma[i])) for i in worst])
 
 
-@tool("doctor")
+@tool("doctor", engine=True, scans=True)
 def measure_softness() -> str:
     """List the softest times from the open walk's focus and measured scene depth."""
     return _job("measure_softness", _softness, _project())
@@ -299,7 +300,7 @@ def _blotch(project, frame, box, video):
                   white_depth_m=round(white, 3), surface_depth_m=surface, offset_m=offset)
 
 
-@tool("doctor")
+@tool("doctor", engine=True, scans=True)
 def find_blotch(frame: int, box: str, video: str = "") -> str:
     """Locate the bright patch relative to its surrounding surface using camera depth."""
     return _job("find_blotch", _blotch, _project(), frame=frame, box=box, video=video)
@@ -358,7 +359,7 @@ def _repair(project, frame, box, video):
                   clean_ply=str(saved), before_count=before, after_count=after, recolored=recolored)
 
 
-@tool("doctor")
+@tool("doctor", engine=True, scans=True)
 def patch_blotch(frame: int, box: str, video: str = "") -> str:
     """Recolor the patch's white contributors in a new PLY and relink this project."""
     return _job("patch_blotch", _repair, _project(), frame=frame, box=box, video=video)

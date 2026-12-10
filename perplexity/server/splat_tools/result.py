@@ -17,18 +17,17 @@ def result(ok, summary, next, checks=None, *, required=None, **extra):
     if len(encode()) <= 2000:
         return encode()
     payload["trimmed"] = True
-    for key in sorted(extra, key=lambda k: len(json.dumps(extra[k])), reverse=True):
+    for key in sorted(extra.keys() - {"job_id"}, key=lambda k: len(json.dumps(extra[k])), reverse=True):
         del payload[key]
         if len(encode()) <= 2000:
             return encode()
-    failures = [c for c in payload["checks"] if c["status"] == "FAIL"]
+    actionable = [c for status in ("FAIL", "WARN") for c in payload["checks"] if c["status"] == status]
     payload["checks"] = []
     for key in ("summary", "next"):
         while len(encode()) > 2000 and len(payload[key]) > 64:
             payload[key] = payload[key][:len(payload[key]) // 2] + "..."
-    for failure in failures:
-        payload["checks"].append(failure)
+    for row in actionable:
+        payload["checks"].append(row)
         if len(encode()) > 2000:
             payload["checks"].pop()
-            break
     return encode()

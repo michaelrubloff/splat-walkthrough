@@ -238,10 +238,12 @@ async def test_menu(session, project):
         assert (await call(session, "how_to", entry=entry))["ok"]
         menu = await names()
         assert TOOLS.isdisjoint(menu)
+        assert "update_engine" in menu
         assert ("restore_walk_plan" in menu) == ("submit_walk_plan" in menu)
         assert (await call(session, "open_project", name=project.name))["ok"]
         menu = await names()
         assert TOOLS <= menu
+        assert "update_engine" in menu
         assert ("restore_walk_plan" in menu) == ("submit_walk_plan" in menu)
         assert (await call(session, "open_project"))["ok"]
         assert TOOLS.isdisjoint(await names())

@@ -18,7 +18,7 @@ def survey_and_stills(project, ceiling_height_m, longest_wall_m, up_axis="", siz
                 candidates=ids)
 
 
-@tool("walk")
+@tool("walk", engine=True, scans=True)
 def survey_scan(ceiling_height_m: StrictFloat | None = None, longest_wall_m: StrictFloat | None = None,
                 up_axis: str = "", size: str | None = None, upside_down: StrictBool | None = None) -> str:
     """Measure the room and render numbered candidate views in a background job.
@@ -62,7 +62,7 @@ def write_plan(project, plan):
     return dict(summary=f"Wrote a {measures['length_s']:.1f} second walk.",next="Call check_walk.",**measures)
 
 
-@tool("walk")
+@tool("walk", engine=True, scans=True)
 def submit_walk_plan(plan: dict) -> str:
     """Choose the film's promise, start, end, two to six subject stops and their pauses.
     Example: {"promise": "Show the hall, then the mural.", "viewer": "first-time visitor", "length_s": 20,
@@ -189,7 +189,7 @@ def measure_walk(project):
     return dict(ok=False, summary=summary, checks=rows, next=after)
 
 
-@tool("walk")
+@tool("walk", engine=True, scans=True)
 def check_walk() -> str:
     """Measure focus, clearance, speed, height, aim, budget and TypeScript compilation."""
     from .background import start_action
@@ -274,7 +274,7 @@ def build_preview(project):
                 video=str(video),sheet=str(sheet))
 
 
-@tool("walk")
+@tool("walk", engine=True, scans=True)
 def render_preview() -> str:
     """Render the internal 640-wide route check, a contact sheet and its video measurements."""
     from .background import start_action
@@ -309,7 +309,7 @@ def build_master(project):
                 next="Call walk_summary." if ok else "Inspect the failed measurement with check_video.")
 
 
-@tool("walk")
+@tool("walk", engine=True, scans=True)
 def render_master() -> str:
     """Render and check a new 1080p master and share copy; preserve prior versions."""
     from .background import start_action

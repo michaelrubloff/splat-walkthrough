@@ -132,7 +132,7 @@ def write_effects(project, sheet):
     return dict(summary=f"Saved {len(cues)} effects.", checks=doorway_warnings(project, sheet), next="Call check_effects.")
 
 
-@tool("fx")
+@tool("fx", engine=True, scans=True)
 def submit_effects(sheet: dict) -> str:
     """Set the effects on the saved walk from stop times, candidate IDs and strengths."""
     p = workspace.current()
@@ -162,7 +162,7 @@ def measure_effects(project):
                 next="Call render_effect_stills." if ok else "Use the reported fixes and call submit_effects.")
 
 
-@tool("fx")
+@tool("fx", engine=True, scans=True)
 def check_effects() -> str:
     """Check effect cues, portal crossings and the walk before rendering."""
     p = workspace.current()
@@ -246,7 +246,7 @@ def render_stills(project):
                 next="Call render_master." if ok else "Apply the fixes and call submit_effects.")
 
 
-@tool("fx")
+@tool("fx", engine=True, scans=True)
 def render_effect_stills() -> str:
     """Render effect-on and effect-off stills and compare the idle glow pixel by pixel."""
     p = workspace.current()

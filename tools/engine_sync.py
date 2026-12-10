@@ -1,5 +1,6 @@
 """Update the engine files in an existing scan project."""
 import argparse
+from functools import lru_cache
 import json
 import os
 import re
@@ -80,7 +81,25 @@ def graphics_upgrade_hint(path):
         print("\n".join("  " + field for field in missing))
 
 
-def sync(project, dry_run):
+def stamp(path):
+    stat = path.stat()
+    return stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino
+
+
+def contents(source, name):
+    data = source.read_bytes()
+    return with_package_name(data, source.name, name) if name else data
+
+
+@lru_cache(maxsize=4096)
+def matches(source, target, name, source_stamp, target_stamp):
+    # Most tool calls revisit identical files. Invalidate on changes to either side.
+    if not name and source_stamp[0] != target_stamp[0]:
+        return False
+    return target.read_bytes() == contents(source, name)
+
+
+def differences(project):
     if not project.is_dir():
         raise ValueError("The project folder does not exist")
     package = read_package(project / "package.json")
@@ -98,23 +117,33 @@ def sync(project, dry_run):
             if source.is_file() and (relative.as_posix() not in SCENE_FILES or relative.as_posix() in KEEP_IF_PRESENT):
                 sources[relative] = source
 
-    changed = []
-    kept_graphics = (project / "src/gfxItems.ts").is_file()
     for relative, source in sorted(sources.items()):
         target = project / relative
         if target.resolve() != target:
             raise ValueError(f"Cannot sync through a link at {relative.as_posix()}")
         if relative.as_posix() in KEEP_IF_PRESENT and target.is_file():
             continue
-        content = source.read_bytes()
-        if relative.as_posix() in PACKAGE_NAMES and name:
-            content = with_package_name(content, relative.name, name)
-        if target.is_file() and target.read_bytes() == content:
+        package_name = name if relative.as_posix() in PACKAGE_NAMES else None
+        if target.is_file() and matches(source, target, package_name, stamp(source), stamp(target)):
             continue
+        yield relative.as_posix(), source, package_name
+
+
+def changed_files(project):
+    """Return the paths a sync would change, without writing or printing."""
+    return [relative for relative, _, _ in differences(project)]
+
+
+def sync(project, dry_run, *, changes=None):
+    changed = []
+    kept_graphics = (project / "src/gfxItems.ts").is_file()
+    if changes is None:
+        changes = differences(project)
+    for relative, source, name in changes:
         if not dry_run:
-            replace_file(source, target, content)
-        changed.append(relative.as_posix())
-        print(changed[-1])
+            replace_file(source, project / relative, contents(source, name))
+        changed.append(relative)
+        print(relative)
 
     action = "would change" if dry_run else "changed"
     print(f"{len(changed)} file{'s' if len(changed) != 1 else ''} {action}.")

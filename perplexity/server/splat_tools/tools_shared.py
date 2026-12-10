@@ -12,7 +12,7 @@ from mcp.types import ImageContent, TextContent
 from PIL import Image, ImageOps
 import base64
 
-from . import config, jobs, knowledge, proc, workspace
+from . import config, jobs, knowledge, maintenance, proc, workspace
 from .app import tool
 from .result import check, result
 
@@ -63,10 +63,25 @@ def open_project(name: str = "") -> str:
     project = workspace.named(name)
     if not workspace.state(project).get("project") and not (project / "src/scene.json").is_file():
         return result(False, "Project is unavailable.", "Call list_projects.")
+    checks = maintenance.relink_scans(project)
+    outdated = maintenance.engine_warning(project, checks)
+    if outdated:
+        checks.append(outdated)
     workspace.select(project)
     if not workspace.state(project):
         workspace.set_state(project, project=True)
-    return result(True, f"Opened {name}.", "Call how_to for your entry.", state=workspace.state(project))
+    return result(True, f"Opened {name}.", maintenance.UPDATE if outdated else "Call how_to for your entry.",
+                  checks, state=workspace.state(project))
+
+
+@tool("shared")
+def update_engine() -> str:
+    """Back up and update the open project's engine after the user agrees."""
+    from .background import start_action
+    project = workspace.current()
+    if not project:
+        return result(False, "There is no open project.", "Call open_project.")
+    return start_action("update_engine", project, maintenance.update)
 
 
 @tool("shared")
@@ -89,11 +104,18 @@ def start_project(name: str, scan_path: str, engine: str = "hyperframes", from_p
     if project.exists():
         return result(False, "That project name already exists.", "Call open_project or start_project with a new name.")
     source = ""
+    checks = []
     if from_project:
         source = workspace.named(Path(from_project).name)
         if (Path(from_project).is_absolute() and Path(from_project).resolve() != source
                 or not (source / "src/scene.json").is_file()):
             return result(False, "Choose an existing workspace project as the source.", "Call list_projects.")
+        checks = maintenance.relink_scans(source)
+        if outdated := maintenance.engine_warning(source, checks):
+            maintenance.remember_refusal(source, "start_project")
+            after = (f"Ask the user whether to update the engine for {source.name}. If they agree, call open_project "
+                     f"with name {source.name}, then update_engine. When it finishes, call start_project again.")
+            return result(False, f"{source.name}: {outdated['name']}.", after, [{**outdated, "fix": after}, *checks])
     cfg = config.load()
     root = workspace.root()
     root.mkdir(parents=True, exist_ok=True)
@@ -101,7 +123,7 @@ def start_project(name: str, scan_path: str, engine: str = "hyperframes", from_p
     cmd = [sys.executable, "-I", str(Path(__file__).with_name("project_job.py")), str(config.CONFIG_FILE),
            name, str(scan), engine, str(source), "copy" if copy_scan else "link", str(report)]
     job_id = jobs.start("start_project", cmd, root, [report])
-    return result(True, f"Started installation for {name}.", f"Call job_status with {job_id}.", job_id=job_id)
+    return result(True, f"Started installation for {name}.", f"Call job_status with {job_id}.", checks, job_id=job_id)
 
 
 @tool("shared")

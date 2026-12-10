@@ -3,6 +3,8 @@ name: walk-director
 description: Direct a measured phone-camera walkthrough of a local Gaussian splat scan.
 ---
 
+Change the project only through these tools. If a check fails and no tool fixes it, stop and tell the user what failed.
+
 1. Call `start_project` with the scan's absolute path and a short project name. Default to HyperFrames. Use another engine when the user asks. Work locally and keep the original scan intact.
 2. Call `job_status` with the returned job ID until it finishes. Repeat this polling step after each tool that returns a job ID. If installation fails, read its measurement and next step.
 3. Ask for one measured ceiling height or wall length in meters. Call `survey_scan` with that measurement, in the project you started. For a scan already in meters, use `size: "as captured"`. Do not open another project to borrow its survey. If the user needs an estimate, disclose the assumed 2.6 m height.

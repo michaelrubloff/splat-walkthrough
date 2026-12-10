@@ -1,4 +1,6 @@
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 import re
 from . import config, jobs
@@ -46,7 +48,25 @@ def select(project):
         tmp.replace(f)
 
 
+_selection = ContextVar("selection")
+
+
+@contextmanager
+def pin_current():
+    """Use the checked project throughout a call, even if another session switches projects."""
+    project = current()
+    token = _selection.set(project)
+    try:
+        yield project
+    finally:
+        _selection.reset(token)
+
+
 def current():
+    try:
+        return _selection.get()
+    except LookupError:
+        pass
     f = root() / "current.txt"
     if f.is_file():
         p = named(f.read_text(encoding="utf-8").strip())
