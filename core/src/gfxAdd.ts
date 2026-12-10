@@ -309,7 +309,9 @@ export function engineRefusal(engine: string, kind: string, design: string | und
   return null;
 }
 
-export function pieceName(note: number | undefined, kind: string, index: number): string {
+export function pieceName(note: number | undefined, kind: string, index: number, taken: ReadonlySet<string> = new Set()): string {
+  // A piece without a note takes the first at<N>-<kind> from N = index + 1 on that no other piece has.
+  while (note === undefined && taken.has(`at${index + 1}-${kind}`)) index++;
   return `${note === undefined ? "at" + (index + 1) : "note" + note}-${kind}`;
 }
 

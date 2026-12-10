@@ -4,7 +4,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "../src/gfxAdd.ts";
+import { parseArgs, pieceName, SENTINEL } from "../src/gfxAdd.ts";
 import { pythonFor } from "../src/gfxAddPython.ts";
 
 const timeout = { timeout: 10_000 };
@@ -168,4 +168,46 @@ test("a Python without numpy and scipy stops gfx-add before anything is written"
   }
   const fields = run(["--fields", "title", "--python", missing], { real: true });
   assert.equal(fields.status, 0, fields.stderr);
+});
+
+test("a piece without a note takes the lowest free at<N>-<kind>; a note piece keeps its name", timeout, () => {
+  const taken = new Set(["at1-title", "at2-title", "at4-title", "at1-arrow", "note2-title"]);
+  assert.equal(pieceName(undefined, "title", 0, taken), "at3-title");
+  assert.equal(pieceName(undefined, "arrow", 0, taken), "at2-arrow");
+  assert.equal(pieceName(undefined, "route", 0, taken), "at1-route");
+  assert.equal(pieceName(2, "title", 0, taken), "note2-title");
+  assert.equal(pieceName(undefined, "title", 1), "at2-title");
+});
+
+test("a later --at piece of the same kind gets the next free name instead of replacing the first", { timeout: 60_000 }, t => {
+  const { root, run, text, saved } = project(t);
+  const title = (at: string, words: string) => ["--at", at, "--kind", "title", "--text", words, "--ground", "0", "--t0", "1"];
+  const first = run([...title("3,-1", "West"), "--no-stills"]);
+  assert.equal(first.status, 0, first.stderr);
+  assert.deepEqual(Object.keys(saved()), ["at1-title"]);
+  const second = run([...title("1,2", "Hall"), "--no-stills"]);
+  assert.equal(second.status, 0, second.stderr);
+  assert.deepEqual(Object.keys(saved()), ["at1-title", "at2-title"]);
+  assert.deepEqual(saved()["at1-title"].anchor, { u: 3, v: -1 });
+  assert.deepEqual(saved()["at1-title"].text, ["West"]);
+  const items = text("src/gfxItems.ts")!;
+  for (const name of ["at1-title", "at2-title"]) assert.ok(items.includes(`// gfx-add: begin ${name}`), name);
+  assert.match(items, /lines: \["West"\]/);
+  assert.match(items, /lines: \["Hall"\]/);
+  // A dry run names a batch as the real run does.
+  const batch = [...title("0,1", "North"), ...title("0,2", "South")];
+  const dry = run([...batch, "--dry-run"]);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /name: "at3-title"[\s\S]*name: "at4-title"/);
+  assert.equal(text("src/gfxItems.ts"), items);
+  const real = run([...batch, "--no-stills"]);
+  assert.equal(real.status, 0, real.stderr);
+  assert.deepEqual(Object.keys(saved()), ["at1-title", "at2-title", "at3-title", "at4-title"]);
+  assert.deepEqual(saved()["at3-title"].text, ["North"]);
+  // A hand-written item's name is taken too.
+  writeFileSync(join(root, "src/gfxItems.ts"), text("src/gfxItems.ts")!.replace(SENTINEL,
+    '{ kind: "title", name: "at5-title", t0: 0, at: {u:2,v:0}, faceToward:{u:0,v:0}, cap:30, base:-10, lines:["Hall"] },\n    ' + SENTINEL));
+  const afterHand = run([...title("0,3", "East"), "--dry-run"]);
+  assert.equal(afterHand.status, 0, afterHand.stderr);
+  assert.match(afterHand.stdout, /name: "at6-title"/);
 });

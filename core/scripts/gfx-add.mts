@@ -520,8 +520,11 @@ async function run(request: AddRequest) {
     process.exitCode = 1;
   }
   const prepared: { piece: Piece; name: string; design?: string; placement: Placement }[] = [];
-  for (const [index, piece] of request.pieces.entries()) {
-    const name = pieceName(piece.note, piece.kind, index);
+  // An --at piece never takes the name of a saved piece, a project item or another piece in this batch.
+  const taken = new Set([...Object.keys(saved), ...projectItems.keys()]);
+  for (const piece of request.pieces) {
+    const name = pieceName(piece.note, piece.kind, 0, taken);
+    taken.add(name);
     try {
       checkEngine(engine, piece.kind, piece.design, !!GFX.fit);
       const choice = chooseDesign(piece.kind, piece.design, place, treatments);
