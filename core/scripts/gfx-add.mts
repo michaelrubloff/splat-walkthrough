@@ -407,20 +407,26 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
     }
     return lastHeading(walk.travel);
   };
-  // A board is hung when something to hang from stands within 2 m above its note's point, else it goes on the wall.
+  // A board goes on the wall when wallat accepts the click as one; only when it refuses does it hang (an underside within
+  // 2 m above the point, or a click overhead). --mount decides either way.
   let mount: "wall" | "hang" | undefined;
+  let fitted: ReturnType<typeof wallInputs> | undefined;
   if (piece.kind === "board") {
-    let overhead: ReturnType<typeof measureGround> | undefined;
-    if (piece.mount !== "wall") {
-      try { overhead = measureGround(piece, name, anchor, pathHeading(), walk, frame, () => {}, note?.point); }
-      catch (error) { if (piece.mount === "hang") throw error; }
+    let refused: unknown;
+    if (piece.mount !== "hang" && note?.point) {
+      try { fitted = wallInputs(recipe, note.point, faceToward, args => pythonTool("wallat", args)); } catch (error) { refused = error; }
     }
-    const choice = boardMount(piece.mount, note?.point, overhead?.ground, overhead?.underside);
+    let overhead: ReturnType<typeof measureGround> | undefined;
+    if (piece.mount === undefined && !fitted) {
+      try { overhead = measureGround(piece, name, anchor, pathHeading(), walk, frame, () => {}, note?.point); } catch { /* none */ }
+    } else if (piece.mount === "hang") overhead = measureGround(piece, name, anchor, pathHeading(), walk, frame, () => {}, note?.point);
+    const choice = boardMount(piece.mount, note?.point, overhead?.ground, overhead?.underside, piece.mount === undefined && note?.point ? !!fitted : undefined);
     mount = choice.mount;
+    if (mount === "wall" && !fitted && refused) throw refused; // wallat refused and nothing hangs: its own message
     placementNote(`${name}  mount ${mount}: ${choice.why}.`);
   }
   // A recipe that measures "wall" gets the wall at the note's point, its normal toward where the walker stands.
-  const { at, wall } = wallInputs(mount === "hang" ? { measures: [] } : recipe, note?.point, faceToward, args => pythonTool("wallat", args));
+  const { at, wall } = fitted ?? wallInputs(mount === "hang" ? { measures: [] } : recipe, note?.point, faceToward, args => pythonTool("wallat", args));
   if (recipe.usesEnd) {
     const end = endPoint(piece, placement);
     const underside = at && recipe.measures.includes("midspan") ? midspanUnderside(name, at, end, say) : undefined;

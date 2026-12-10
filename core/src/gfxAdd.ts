@@ -335,12 +335,14 @@ export function anchorOf(notes: Note[], id: number): { anchor: UV; t: number } |
 export const BOARD_HANG_WITHIN = 2; // m: a board hangs when an underside is this close above its note's point
 
 /**
- * Where a board goes: as asked (--mount), else hung when something to hang from was measured within 2 m above the
+ * Where a board goes: as asked (--mount), else on the wall when wallat accepts the click as one (`wallOk`, ruling R15),
+ * else hung when something to hang from was measured within 2 m above the
  * note's point (a click overhead is its own underside), else on the wall. `underside` is signHang's answer.
  */
 export function boardMount(requested: "wall" | "hang" | undefined, point: { y: number } | null | undefined, ground: number | undefined,
-    underside: number | undefined): { mount: "wall" | "hang"; why: string } {
+    underside: number | undefined, wallOk?: boolean): { mount: "wall" | "hang"; why: string } {
   if (requested) return { mount: requested, why: `--mount ${requested}` };
+  if (wallOk) return { mount: "wall", why: "wallat accepts the click as a wall" }; // ruling R15: a wall wins
   if (underside !== undefined && Number.isFinite(underside)) {
     const above = underside - (point && Number.isFinite(point.y) ? point.y : (ground ?? 0) + 1.5);
     if (above <= BOARD_HANG_WITHIN + 1e-9) {

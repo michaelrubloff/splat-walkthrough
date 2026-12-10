@@ -52,7 +52,7 @@ function instances(geometry: THREE.BufferGeometry, material: THREE.Material, par
 const unitBox = () => new THREE.BoxGeometry(1, 1, 1);
 const unitRod = () => new THREE.CylinderGeometry(1, 1, 1, 10); // along y
 
-type Materials = { case: THREE.Material; plate: THREE.Material; trim: THREE.Material; steel: THREE.Material; rubber: THREE.Material };
+type Materials = { case: THREE.Material; plate: THREE.Material; trim: THREE.Material; steel: THREE.Material };
 /** The pieces every design stands on: the case, its front frame, and where the discs or flaps go. */
 type Body = { group: THREE.Group; step: (t: number) => void; capM: number };
 
@@ -295,7 +295,7 @@ export function makeBoard(x: Ctx, it: BoardItem): Built {
   const metal = (color: RGB, roughness: number, metalness: number) => fitted.fitted({ color, roughness, metalness });
   const m: Materials = {
     case: metal([0.045, 0.047, 0.05], 0.5, 0.6), plate: metal([0.012, 0.012, 0.014], 0.86, 0), trim: metal([0.07, 0.072, 0.078], 0.34, 0.8),
-    steel: metal([0.42, 0.43, 0.45], 0.4, 0.85), rubber: metal([0.05, 0.05, 0.055], 0.8, 0),
+    steel: metal([0.42, 0.43, 0.45], 0.4, 0.85),
   };
   const body = design === "splitFlap" ? flapBody(fitted, it, m, stuck) : dotBody(fitted, it, design, m, stuck);
   const root = it.mount === "wall" ? faceGroup(world(it.at.u, it.at.v, it.at.y), { u: it.at.u + it.normal.u, v: it.at.v + it.normal.v })

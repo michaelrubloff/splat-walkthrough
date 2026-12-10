@@ -1005,6 +1005,7 @@ test("CLI makes a board hung when an underside is within 2 m above the note's po
     cp.execFileSync = (python, args) => {
       if (python !== "fixture-python") throw Error("Unexpected " + python);
       if (args[1] === "tools/wallat.py") {
+        if (process.env.NOWALL) throw Error("no wall at " + args[2] + ": the plane fit is 0.31 m off");
         return JSON.stringify({ at: [1.01, 2.02, 1.6], normal: [0, -1], along: [-1, 0], ground: 0.05, width: 2.4, top: 3.1, rms: 0.012, r: 0.25 }) + "\\n";
       }
       if (args[1] !== "tools/vclear.py") throw Error("Unexpected " + args[1]);
@@ -1017,13 +1018,16 @@ test("CLI makes a board hung when an underside is within 2 m above the note's po
       return lines.join("\\n") + "\\n";
     };
     require("node:module").syncBuiltinESMExports();`);
-  const run = (under: string | undefined, ...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args],
-    { cwd: root, encoding: "utf8", timeout: 30_000, env: { ...process.env, PYTHON: "fixture-python", ...(under ? { UNDERSIDE: under } : { UNDERSIDE: "" }) } });
+  const run = (under: string | undefined, ...args: string[]) => runWith({}, under, ...args);
+  const runWith = (extra: Record<string, string>, under: string | undefined, ...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args],
+    { cwd: root, encoding: "utf8", timeout: 30_000, env: { ...process.env, PYTHON: "fixture-python", ...(under ? { UNDERSIDE: under } : { UNDERSIDE: "" }), ...extra } });
   const board = (under: string | undefined, ...more: string[]) =>
     run(under, "--note", "2", "--kind", "board", "--text", "Gate 7", ...more, "--dry-run");
+  const floor = (under: string | undefined, ...more: string[]) =>
+    runWith({ NOWALL: "1" }, under, "--note", "2", "--kind", "board", "--text", "Gate 7", ...more, "--dry-run");
 
   // 1.8 m above the point: hung, from the underside, 0.45 m of rod, facing where the note was read from
-  const hung = board("3.40");
+  const hung = floor("3.40");
   assert.equal(hung.status, 0, hung.stderr);
   assert.match(hung.stdout, /kind: "board"/);
   assert.match(hung.stdout, /mount: "hang"/);
@@ -1033,6 +1037,17 @@ test("CLI makes a board hung when an underside is within 2 m above the note's po
   assert.match(hung.stdout, /message: \["Gate 7"\]/);
   assert.match(hung.stdout, /wake: \{"within":6\}/, "ruling R3: it flips as the camera comes within 6 m");
   assert.match(hung.stderr + hung.stdout, /mount hang: an underside 3\.40 m is 1\.80 m above the point/);
+  // ruling R15: a click wallat accepts is a wall, even under a 3.4 m ceiling
+  const underCeiling = board("3.40");
+  assert.equal(underCeiling.status, 0, underCeiling.stderr);
+  assert.match(underCeiling.stdout, /mount: "wall"/);
+  assert.match(underCeiling.stderr + underCeiling.stdout, /mount wall: wallat accepts the click as a wall/);
+  // a floor click (wallat refuses) under a 2.9 m ceiling hangs; with nothing overhead it fails with wallat's own message
+  assert.match(floor("2.90").stdout, /mount: "hang"/);
+  const bare = floor(undefined);
+  assert.equal(bare.status, 1);
+  assert.match(bare.stderr, /no wall at 1,2,1\.6: the plane fit is 0\.31 m off/);
+  assert.match(floor("5.00").stderr, /no wall at/, "an underside beyond 2 m does not hang it either");
   // 3.4 m above it: the wall, 0.01 m off its visible front, facing the walker
   const high = board("5.00");
   assert.equal(high.status, 0, high.stderr);
@@ -1040,17 +1055,18 @@ test("CLI makes a board hung when an underside is within 2 m above the note's po
   assert.match(high.stdout, /at: \{"u":1\.01,"v":2\.01,"y":1\.6\}/);
   assert.match(high.stdout, /normal: \{"u":0,"v":-1\}/);
   assert.doesNotMatch(high.stdout, /hangTo/);
-  assert.match(high.stderr + high.stdout, /mount wall: the nearest underside is 3\.40 m above the point \(more than 2 m\)/);
+  assert.match(high.stderr + high.stdout, /mount wall: wallat accepts the click as a wall/);
   assert.equal(board(undefined).status, 0);
   assert.match(board(undefined).stdout, /mount: "wall"/, "nothing overhead: the wall");
+  assert.match(floor("3.40", "--mount", "wall").stderr, /no wall at/, "--mount wall with no wall stops");
   // a click overhead is its own underside
-  const overhead = run("3.40", "--note", "3", "--kind", "board", "--text", "Gate 7", "--dry-run");
+  const overhead = runWith({ NOWALL: "1" }, "3.40", "--note", "3", "--kind", "board", "--text", "Gate 7", "--dry-run");
   assert.equal(overhead.status, 0, overhead.stderr);
   assert.match(overhead.stdout, /mount: "hang"/);
   assert.match(overhead.stdout, /hangTo: 3\.1\b/);
   // --mount decides
   assert.match(board("3.40", "--mount", "wall").stdout, /mount: "wall"/);
-  const forced = board(undefined, "--mount", "hang");
+  const forced = floor(undefined, "--mount", "hang");
   assert.equal(forced.status, 1);
   assert.match(forced.stderr, /nothing to hang from above [-\d.]+,[-\d.]+: choose a spot under a ceiling or beam, or use --mount wall/);
   assert.equal(run("3.4", "--note", "2", "--kind", "board", "--text", "X", "--mount", "sideways", "--dry-run").status, 1);
@@ -1075,6 +1091,9 @@ test("a board goes where it was asked, else hung under an underside within 2 m a
   assert.equal(measure.boardMount(undefined, { y: 1.6 }, 0.05, undefined).mount, "wall");
   assert.equal(measure.boardMount(undefined, null, 0, 3.0).mount, "hang"); // no point: from 1.5 m over the ground
   assert.equal(measure.boardMount(undefined, null, 0, 3.6).mount, "wall");
+  assert.equal(measure.boardMount(undefined, { y: 1.6 }, 0.05, 3.4, true).mount, "wall"); // R15: wallat said yes
+  assert.equal(measure.boardMount(undefined, { y: 1.6 }, 0.05, 3.4, false).mount, "hang");
+  assert.equal(measure.boardMount("hang", { y: 1.6 }, 0.05, 3.4, true).mount, "hang");
   assert.deepEqual(measure.parseArgs(["--note", "2", "--kind", "board", "--mount", "hang"]).pieces[0].mount, "hang");
   assert.throws(() => measure.parseArgs(["--note", "2", "--kind", "board", "--mount", "up"]), /--mount needs wall or hang/);
 });
