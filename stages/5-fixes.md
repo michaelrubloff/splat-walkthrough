@@ -18,12 +18,13 @@ title) goes to `guide-graphics.md` step 4 instead of `diagnose.md`; the version,
 Read `STATE.md` and the README's Scene notes before any new survey.
 
 A fix that changes the walk or a gaze (`src/blocking.ts`) runs Stage 2's checks again (`stages/2-walk.md`). Before
-the edit, run `node scripts/export-timeline.mts`, note the `steps=` it prints, and copy `tools/out/timeline.json` to
-`versions/v<N>/timeline.json`: `turncheck.py` compares the holds with the newest timeline there. If that export
-prints `afdepth.json is stale`, v<N> already had subject-point focus, and `afdepth.py` will change the focus all
-through the film: ask the user before you run it `[focus]`. If they keep subject-point focus, leave `afdepth.py` out
-of the chain below; preflight's `[focus]` FAIL is then expected: tell the user, and write their choice in the
-README's Scene notes. After the edit, run the checks and fix every FAIL before the render:
+the edit, run `node scripts/export-timeline.mts` (in a film without `RANDOM_DRAWS`, note the `steps=` it prints),
+and copy `tools/out/timeline.json` to `versions/v<N>/timeline.json`: `turncheck.py` compares the holds with the
+newest timeline there. If that export prints `afdepth.json is stale`, v<N> already had subject-point focus, and
+`afdepth.py` will change the focus all through the film: ask the user before you run it `[focus]`. If they keep
+subject-point focus, leave `afdepth.py` out of the chain below; preflight's `[focus]` FAIL is then expected: tell
+the user, and write their choice in the README's Scene notes. After the edit, run the checks and fix every FAIL
+before the render:
     node scripts/export-timeline.mts; python -I tools/afdepth.py; node scripts/export-timeline.mts
     python -I tools/qa.py; python -I tools/turncheck.py; python -I tools/focuscheck.py --band 0.2; node scripts/camheight.mts
     python -I <skill>/tools/preflight.py <project>
