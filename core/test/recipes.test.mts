@@ -8,6 +8,8 @@ import { signCapHeight, signSize } from "../src/kinds/signSize.ts";
 import { labelSize } from "../src/kinds/labelSize.ts";
 import * as neonPlan from "../src/kinds/neonPlan.ts";
 import { bladeDefaults, bladeLettering, BLADE_H, BLADE_OUT, BLADE_PLATE_W, BLADE_W } from "../src/kinds/bladePlan.ts";
+import { PYLON_CAP_DEFAULT, pylonProblems } from "../src/kinds/pylonPlan.ts";
+import type { PylonItem } from "../src/gfxPlan.ts";
 import { wallWarnings } from "../src/gfxAdd.ts";
 
 const timeout = { timeout: 10_000 };
@@ -134,6 +136,8 @@ test("only lightTube arrows, lightStrip paint, lightbox signs, callout labels, e
     assert.equal(recipe.selfLit("classic"), false);
     for (const design of ["glassTube", "ledFlex", "bareTube"]) assert.equal(recipe.selfLit(design), recipe.kind === "neon", design);
     assert.equal(recipe.selfLit(undefined), recipe.kind === "neon"); // a neon's first design lights the scan
+    assert.equal(recipe.selfLit("digital"), recipe.kind === "pylon"); // only a screen lights the scan
+    for (const design of ["transitEnamel", "parkTimber", "glassSteel"]) assert.equal(recipe.selfLit(design), false, design);
   }
 });
 
@@ -528,4 +532,66 @@ test("a board says how wide and how high it stands, for the wall check, and no d
   const wide = RECIPES.board.build({ ...input, design: "discWall" }).item;
   assert.match(wallWarnings(wall, RECIPES.board.wallSpan!(wide).w, RECIPES.board.wallSpan!(wide).top)[0], /^wider than the flat wall here \(3\.00 m\)/);
   assert.match(wallWarnings({ ...wall, top: 2 }, 1, RECIPES.board.wallSpan!(wide).top).join(), /taller than the wall here/);
+});
+
+// A pylon stands on the ground at the note's point, facing where the walker stood.
+const totem = { ...note, name: "note6-pylon", faceToward: { u: 2, v: 6 }, text: ["Exit", "Hall 4"], glyphs: ["left", "up"] };
+
+test("pylon recipe stands on the measured ground at the note's point, facing the walker, its capitals sized to read", timeout, () => {
+  const hFov = 70, focal = 960 / Math.tan(hFov / 2 * Math.PI / 180);
+  const viewer = { u: 2, v: 14, hFov }; // 15 m from the pin at (2, -1)
+  const { item } = RECIPES.pylon.build({ ...totem, viewer });
+  assert.equal(item.kind, "pylon");
+  assert.deepEqual(item.at, note.anchor);
+  assert.equal(item.ground, note.ground);
+  assert.deepEqual(item.faceToward, totem.faceToward);
+  assert.deepEqual(item.lines, ["Exit", "Hall 4"]);
+  assert.deepEqual(item.arrows, ["left", "up"]);
+  assert.equal(item.cap, signCapHeight(15, hFov));
+  assert.ok((item.cap as number) * focal / 15 >= 24 - 1e-9, "24 px at 1080p from where it was pinned");
+  assert.equal(item.h, undefined, "2.4 m unless asked");
+  assert.equal(RECIPES.pylon.build(totem).item.cap, undefined, "no camera known: the builder's default");
+  assert.equal(PYLON_CAP_DEFAULT, 0.18);
+  assert.equal(designOf(item as GfxItem).id, "transitEnamel");
+  assert.equal(RECIPES.pylon.build({ ...totem, design: "digital" }).item.design, "digital");
+  assert.deepEqual(Object.keys(RECIPES.pylon.fields).sort(), ["arrows", "at", "cap", "faceToward", "ground", "h", "lines"]);
+  // a ground piece: it measures the ground, not a wall (no standoff), and has no wall span
+  assert.deepEqual(RECIPES.pylon.measures, ["ground"]);
+  assert.equal(RECIPES.pylon.wallSpan, undefined);
+  assert.equal(RECIPES.pylon.needsText, true);
+  assert.equal(RECIPES.pylon.usesLine, false);
+  // a line may have no arrow in the list: fewer arrows than lines is fine
+  assert.deepEqual(RECIPES.pylon.build({ ...totem, glyphs: ["right"] }).item.arrows, ["right"]);
+  assert.equal("arrows" in RECIPES.pylon.build({ ...totem, glyphs: undefined }).item, false);
+  assert.deepEqual(RECIPES.pylon.build({ ...totem, text: [" Exit ", "", "Hall 4"], glyphs: ["left", "none", "up"] }).item.lines, ["Exit", "Hall 4"],
+    "blank lines go, and their arrows with them");
+  assert.deepEqual(RECIPES.pylon.build({ ...totem, text: [" Exit ", "", "Hall 4"], glyphs: ["left", "none", "up"] }).item.arrows, ["left", "up"]);
+  assert.equal(RECIPES.pylon.build({ ...totem, set: { h: 3, arrows: ["none", "none"] } }).item.h, 3);
+});
+
+test("pylon recipe stops without words or a facing, arrows past the lines or an unknown arrow, naming the piece", timeout, () => {
+  assert.throws(() => RECIPES.pylon.build({ ...totem, text: [] }), /note6-pylon needs text/);
+  assert.throws(() => RECIPES.pylon.build({ ...totem, text: undefined }), /text/);
+  assert.throws(() => RECIPES.pylon.build({ ...totem, faceToward: undefined }), /faceToward/);
+  assert.throws(() => RECIPES.pylon.build({ ...totem, glyphs: ["left", "up", "right"] }), /note6-pylon has 3 arrows for 2 lines/);
+  assert.throws(() => RECIPES.pylon.build({ ...totem, glyphs: ["down"] }), /note6-pylon needs arrows from left, right, up, none, not "down"/);
+  assert.throws(() => RECIPES.pylon.build({ ...totem, text: Array(9).fill("x") }), /note6-pylon takes at most 8 lines, not 9/);
+  assert.throws(() => RECIPES.pylon.build({ ...totem, ground: NaN }), /ground/);
+  assert.throws(() => RECIPES.pylon.build({ ...totem, anchor: { u: NaN, v: 1 } }), /anchor/);
+});
+
+test("pylon recipe warns when the words do not fit and leaves the piece as it is", timeout, () => {
+  const viewer = { u: 2, v: 14, hFov: 70 };
+  const near = { u: 2, v: 7, hFov: 70 }; // 8 m from the pin: capitals of 0.18 m
+  const fits = RECIPES.pylon.build({ ...totem, viewer: near, text: ["Exit"], glyphs: ["left"] });
+  assert.deepEqual(RECIPES.pylon.warn!(fits.item), []);
+  const wide = RECIPES.pylon.build({ ...totem, viewer, text: ["Platform four and the river exit"], glyphs: ["left"] });
+  const warnings = RECIPES.pylon.warn!(wide.item);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /wider than the 1\.4 m a pylon panel can be/);
+  assert.deepEqual(warnings, pylonProblems(wide.item as unknown as PylonItem));
+  assert.equal(wide.item.cap, signCapHeight(15, 70), "never resized");
+  assert.deepEqual(wide.item.lines, ["Platform four and the river exit"]);
+  const tall = RECIPES.pylon.build({ ...totem, viewer, text: ["a", "b", "c", "d", "e", "f", "g"], glyphs: undefined });
+  assert.match(RECIPES.pylon.warn!(tall.item).join("\n"), /7 lines need [\d.]+ m of panel, this one has [\d.]+ m/);
 });

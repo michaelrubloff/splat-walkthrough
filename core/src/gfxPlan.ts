@@ -20,11 +20,14 @@
  *   neon       glowing tubes on a wall forming a word, an arrow or a shape; they strike on, and arrows chase (src/kinds/neon.ts)
  *   board      a flip-dot sign, a split-flap departure board or a flip-disc wall that flips to its message (src/kinds/board.ts)
  *   blade      a sign standing out from a wall on a bracket, its face square to the wall so it reads from both sides; the bracket swings out (src/kinds/blade.ts)
+ *   pylon      a wayfinding totem standing on the ground (transit enamel, park timber, glass and steel, or a digital screen);
+ *              it rises out of the ground, its panels turn into place and its arrows pulse (src/kinds/pylon.ts)
  */
 import { FONT } from "./dotFont.ts";
 import { roomToWorld } from "./room.ts";
 import { boardFront, boardGrid, boardLayout, boardSettle, boardSpan, FLAP_CAP } from "./kinds/boardPlan.ts";
 import { bladeDefaults, bladeLettering, BLADE_SETTLE, type BladeDesign } from "./kinds/bladePlan.ts";
+import { PYLON_CAP_DEFAULT as PYLON_CAP, PYLON_H_DEFAULT, PYLON_SETTLE, pylonLayout } from "./kinds/pylonPlan.ts";
 import { neonChaseCycle, neonFront, neonLayout, NEON_CAP_DEFAULT, NEON_SETTLE, NEON_STRIKE, type NeonDesign } from "./kinds/neonPlan.ts";
 import type { PlaceSheet } from "./place.ts";
 import type { Treatment } from "./themes.ts";
@@ -179,7 +182,16 @@ export type BladeItem = Base & OnWall & {
   h?: number; // its height with what it hangs by, meters (default 0.5)
   swing?: number; // a wrought-iron frame's sway about its bar, degrees (default 3)
 };
-export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem | ArrowItem | PaintItem | NeonItem | BoardItem | BladeItem;
+export type PylonItem = Base & Facing & {
+  kind: "pylon";
+  at: UV; // the pylon's foot
+  ground: number; // measured world height of the ground there
+  lines: string[]; // the words, a row each
+  arrows?: ("left" | "right" | "up" | "none")[]; // one per line, in order; a line past the end has none
+  h?: number; // height in meters (default 2.4)
+  cap?: number; // capital height in meters (default 0.18; a note sizes it to read from where it was pinned)
+};
+export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem | ArrowItem | PaintItem | NeonItem | BoardItem | BladeItem | PylonItem;
 
 export type GfxConfig = {
   items: GfxItem[];
@@ -282,6 +294,22 @@ export const bladeCenter = (it: BladeItem): V3 => {
   return [o[0] + (out - w / 2) * n[0], o[1], o[2] + (out - w / 2) * n[2]];
 };
 export const bladeLightAt = bladeCenter;
+/** A pylon's frame in the world: its foot on the ground, the way it faces (horizontal) and the viewer's right as they face it. */
+export const pylonFrame = (it: PylonItem) => {
+  const o = world(it.at.u, it.at.v, it.ground);
+  const [tx, tz] = roomToWorld(it.faceToward.u, it.faceToward.v);
+  const len = Math.hypot(tx - o[0], tz - o[2]) || 1;
+  const n: V3 = [(tx - o[0]) / len, 0, (tz - o[2]) / len];
+  return { o, n, right: [n[2], 0, -n[0]] as V3 };
+};
+/** How far in front of a digital pylon's screen its light sits (m). */
+export const PYLON_LIGHT_OUT = 0.3;
+/** Where a digital pylon's piece light sits: in front of the middle of its lettering, toward the viewer. */
+export const pylonLightAt = (it: PylonItem): V3 => {
+  const { o, n } = pylonFrame(it);
+  const { zone } = pylonLayout(it);
+  return [o[0] + PYLON_LIGHT_OUT * n[0], o[1] + (zone.bottom + zone.top) / 2, o[2] + PYLON_LIGHT_OUT * n[2]];
+};
 export const labelState = (s: number) => ({
   pin: pop(s, 0, 0.3, 2.4),
   rod: easeInOutCubic(ramp(s, 0.2, 0.7)),
@@ -408,6 +436,7 @@ export const settled = (it: GfxItem): number =>
   it.kind === "arrow" ? arrowDefaults(it).drop :
   it.kind === "paint" ? (it.pour ?? 3.6) :
   it.kind === "board" ? boardSettle(it) :
+  it.kind === "pylon" ? PYLON_SETTLE :
   it.kind === "neon" ? (neonChaseCycle(it) === undefined ? NEON_STRIKE : NEON_STRIKE + NEON_SETTLE) :
   it.kind === "blade" ? BLADE_SETTLE :
   it.kind === "ticker" ? 1.5 : it.kind === "sign" ? 2.3 : it.kind === "label" ? 1.5 : it.kind === "dimension" ? (it.feet ? 2.45 : 2.1) : it.kind === "title" ? titleSpan(it, it.lines.length - 1)[1] : routeSettled(it);
@@ -567,6 +596,14 @@ export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center
     return { corners: [p(out, h / 2), p(out - w, h / 2), p(out, -h / 2), p(out - w, -h / 2)], center: bladeCenter(it),
       capM: bladeLettering(it, (it.design ?? "enamelShop") as BladeDesign).cap };
   }
+  if (it.kind === "pylon") {
+    // an upright piece: its width and its height, from the ground up, standing square to the viewer
+    const { w } = pylonLayout(it);
+    const { o, right } = pylonFrame(it);
+    const p = (x: number, y: number): V3 => [o[0] + right[0] * x, o[1] + y, o[2] + right[2] * x];
+    const h = it.h ?? PYLON_H_DEFAULT;
+    return { corners: [p(-w / 2, h), p(w / 2, h), p(-w / 2, 0), p(w / 2, 0)], center: p(0, h / 2), capM: it.cap ?? PYLON_CAP };
+  }
   // the face's frame: right = to the walker's right as they look at it, up = world up
   const o = it.kind === "sign" ? world(it.at.u, it.at.v, it.at.y) : it.kind === "label" ? world(it.at.u, it.at.v, it.at.y) : world(it.at.u, it.at.v, it.kind === "dimension" ? it.ground : it.base);
   const [tx, tz] = roomToWorld(it.faceToward.u, it.faceToward.v);
@@ -598,6 +635,7 @@ export function lightSpots(it: GfxItem, design: string): { name: string; at: V3 
   if (it.kind === "label" && design === "callout" && it.anchor) return [{ name: it.name, at: calloutLightAt(it) }];
   if (it.kind === "neon") return [{ name: it.name, at: neonLightAt(it) }];
   if (it.kind === "blade" && (design === "lightbox" || design === "edgeLit")) return [{ name: it.name, at: bladeLightAt(it) }];
+  if (it.kind === "pylon" && design === "digital") return [{ name: it.name, at: pylonLightAt(it) }];
   if (it.kind === "ticker" && design !== "classic") return [{ name: it.name, at: tickerLightAt(it) }];
   if (it.kind === "paint" && design === "lightStrip") {
     return [{ name: it.name, at: world(it.at.u, it.at.v, paintGroundAt(it.ground, it.at.u, it.at.v).y + 0.09) }];

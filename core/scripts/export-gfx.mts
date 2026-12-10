@@ -15,6 +15,7 @@ import { treatmentsFor } from "../src/themes.ts";
 import { boardFront, boardGrid, boardSettle, boardSpan } from "../src/kinds/boardPlan.ts";
 import { neonChaseCycle, neonFront, neonSpan, type NeonDesign } from "../src/kinds/neonPlan.ts";
 import { bladeDefaults, bladeLettering, type BladeDesign } from "../src/kinds/bladePlan.ts";
+import { PYLON_RISE, PYLON_SETTLE, pylonLayout, pylonProblems } from "../src/kinds/pylonPlan.ts";
 import { faceOf, lightSpots, paintGroundAt, paintLayout, settled, world, type V3 } from "../src/gfxPlan.ts";
 import { budgetLights, lightsLine } from "../src/lightBudget.ts";
 import { arrowFaceAt } from "../src/kinds/arrowMotion.ts";
@@ -128,6 +129,12 @@ for (const it of resolved.items) {
     const { out, w, h } = bladeDefaults(it), design = designOf(it).id as BladeDesign;
     console.log(`  ${design}, "${it.text}"${it.sub ? ` / "${it.sub}"` : ""}, sign ${w} x ${h} m out to ${out} m from the wall (face square to the wall: it reads along the wall, from both sides, and is edge-on to a camera facing the wall), `
       + `capitals ${bladeLettering(it, design).cap.toFixed(3)} m`);
+  }
+  if (it.kind === "pylon") {
+    const layout = pylonLayout(it);
+    console.log(`  ${designOf(it).id}, ${layout.h} m tall, panel ${layout.w.toFixed(2)} m wide, ${layout.rows.length} line(s) at capitals of ${layout.cap.toFixed(3)} m; `
+      + `rises for ${PYLON_RISE} s, panels square on at ${PYLON_SETTLE} s`);
+    for (const problem of pylonProblems(it)) console.log(`  does not fit: ${problem}`);
   }
   if (face.capM > 0 && px.length) {
     const lo = Math.min(...px);

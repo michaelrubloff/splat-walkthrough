@@ -322,7 +322,7 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, check
           exclude: otherPieceBoxes(all, name, footprint.frame, cam, motion) };
       } else extras[name].push("The piece never finishes in the film.");
       if (measured) measured.groundAreaPx = footprint.area;
-    } else if (checks && measured && (it.kind === "arrow" || it.kind === "dimension" || it.kind === "title" || it.kind === "sign" || it.kind === "label")) {
+    } else if (checks && measured && (it.kind === "arrow" || it.kind === "dimension" || it.kind === "title" || it.kind === "sign" || it.kind === "label" || it.kind === "pylon")) {
       const pose = it.kind === "arrow" ? arrowPose(it, motion) : undefined;
       const center = it.kind !== "arrow" ? faceOf(it).center : undefined;
       const warning = nearCameraWarning(Math.max(0, measured.f0), Math.min(cam.frames, measured.f1), cam.fps,
@@ -332,7 +332,7 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, check
     tilePieces.push(piece);
     const hasText = it.kind === "dimension" ? !!it.caption?.trim() : it.kind === "sign" || it.kind === "label" ? !!it.text.trim() :
       it.kind === "board" ? it.message.some(line => line.trim() && !/^\s*shape\s*:/i.test(line)) :
-      (it.kind === "title" || it.kind === "paint") && !!it.lines?.some(line => line.trim());
+      (it.kind === "title" || it.kind === "paint" || it.kind === "pylon") && !!it.lines?.some(line => line.trim());
     descriptors.push({ name: it.name, kind: it.kind, hasText });
     if (!checks && (!sample || !measured) && it.kind !== "route" && it.kind !== "paint") extras[it.name].push("No saved reading window for this piece.");
   }
@@ -692,7 +692,7 @@ try {
 --design <id>      choose a design
 --post             stand a label on a post (a placard always does)
 --text <words>     add a line of text (repeatable)
---glyph <name>     add a paint glyph (repeatable)
+--glyph <name>     add a paint glyph, a neon shape, or a pylon line's arrow: left, right, up or none (repeatable)
 --mount <wall|hang> put a board on the wall or hang it (default: hang when something overhead is within 2 m)
 --along-walk <m>   follow the walk for this distance
 --to <u,v>         end a route or paint strip at room coordinates

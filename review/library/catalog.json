@@ -398,6 +398,23 @@
       "example": "export const tickerGraphic = {\n  kind: \"ticker\", name: \"LED ticker\", t0: 2, design: \"newsCrawl\",\n  faceToward: { u: 0, v: 4 }, from: { u: -3, v: 0 },\n  to: { u: 3, v: 0 }, y: 2.4, label: \"Live\", pitch: 0.05, rows: 9,\n  message: \"TRAINS RUNNING * GATE 4 OPEN * \",\n  rods: { toY: 3, every: 2 },\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
     },
     {
+      "group": "Graphics",
+      "id": "pylon",
+      "family": "Signage",
+      "name": "Wayfinding pylon",
+      "description": "A signage totem stands on the ground and rises out of it, its panels turning into place, its arrows pulsing. Choose a transit enamel totem with a color band, a park timber post with routed finger boards, a glass fin in a steel frame with printed lettering, or a digital screen pylon with running chevrons that lights the ground around it.",
+      "settings": {
+        "at": "Stands the pylon's foot at room coordinates u and v. A note takes the point it is pinned at.",
+        "ground": "Sets the measured world height of the ground at its foot.",
+        "faceToward": "Turns the panels toward this room point. A note takes where the walker stood.",
+        "lines": "Sets the words, a row each, in the film's heading font.",
+        "arrows": "Gives each line left, right, up or none, in order. A line past the end of the list has none.",
+        "h": "Sets the height in meters. Defaults to 2.4.",
+        "cap": "Sets the capital height in meters. A note sizes it to read from where it was pinned: 24 px on a 1080p frame, 0.18 to 0.35 m. Defaults to 0.18."
+      },
+      "example": "export const pylonGraphic = {\n  kind: \"pylon\", name: \"Platform totem\", t0: 2, design: \"transitEnamel\",\n  at: { u: 2, v: 1 }, ground: 0, faceToward: { u: 2, v: 6 },\n  lines: [\"Exit\", \"Lifts\"], arrows: [\"left\", \"up\"],\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
+    },
+    {
       "group": "Portals",
       "id": "portal",
       "name": "Portal",

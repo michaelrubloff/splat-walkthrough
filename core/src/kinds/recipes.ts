@@ -1,8 +1,9 @@
-import type { BladeItem, BoardItem, NeonItem, P3, PaintItem, UV, WallFit } from "../gfxPlan.ts";
+import type { BladeItem, BoardItem, NeonItem, P3, PaintItem, PylonItem, UV, WallFit } from "../gfxPlan.ts";
 import { BOARD_HANG_DROP, BOARD_STANDOFF, boardCheck, boardSpan } from "./boardPlan.ts";
 import { BLADE_DESIGN_IDS, BLADE_H, BLADE_OUT, BLADE_PLATE_W, BLADE_STANDOFF, BLADE_W, bladeDefaults, bladeLettering, bladeSize, type BladeDesign } from "./bladePlan.ts";
 import { labelSize } from "./labelSize.ts";
 import { NEON_DESIGN_IDS, NEON_SHAPES, NEON_STANDOFF, neonSpan } from "./neonPlan.ts";
+import { PYLON_ARROWS, PYLON_MAX_LINES, pylonProblems } from "./pylonPlan.ts";
 import { signCapHeight, signSize } from "./signSize.ts";
 import { tickerMessageProblem, tickerTopAbove } from "./tickerText.ts";
 export type { UV } from "../gfxPlan.ts";
@@ -385,6 +386,43 @@ const recipes = {
         at: { u: micrometers(wall.at.u + BLADE_STANDOFF * normal.u), v: micrometers(wall.at.v + BLADE_STANDOFF * normal.v), y: wall.at.y }, normal,
         text, ...(sub !== undefined && { sub }),
         ...(size.out > BLADE_OUT && { out: size.out }), ...(size.w > BLADE_W && { w: size.w }), ...(size.h > BLADE_H && { h: size.h }),
+      });
+    },
+  },
+  pylon: {
+    kind: "pylon",
+    fields: {
+      at: "Stands the pylon's foot at room coordinates u and v. A note takes the point it is pinned at.",
+      ground: "Sets the measured world height of the ground at its foot.",
+      faceToward: "Turns the panels toward this room point. A note takes where the walker stood.",
+      lines: "Sets the words, a row each, in the film's heading font.",
+      arrows: "Gives each line left, right, up or none, in order. A line past the end of the list has none.",
+      h: "Sets the height in meters. Defaults to 2.4.",
+      cap: "Sets the capital height in meters. A note sizes it to read from where it was pinned: 24 px on a 1080p frame, 0.18 to 0.35 m. Defaults to 0.18.",
+    },
+    measures: ["ground"],
+    needsText: true,
+    usesLine: false,
+    selfLit: design => design === "digital",
+    warn: item => pylonProblems(item as unknown as PylonItem),
+    build(input) {
+      const { text, faceToward } = lettering(input);
+      const arrows = input.glyphs ?? [];
+      if (text.length > PYLON_MAX_LINES) throw new Error(`${input.name} takes at most ${PYLON_MAX_LINES} lines, not ${text.length}`);
+      if (arrows.length > text.length) throw new Error(`${input.name} has ${arrows.length} arrows for ${text.length} lines: give each line at most one`);
+      for (const arrow of arrows) {
+        if (!(PYLON_ARROWS as readonly string[]).includes(arrow)) {
+          throw new Error(`${input.name} needs arrows from ${PYLON_ARROWS.join(", ")}, not ${JSON.stringify(arrow)}`);
+        }
+      }
+      // A blank line is dropped with its arrow.
+      const kept = text.map((line, i) => ({ line: line.trim(), arrow: arrows[i] })).filter(row => row.line);
+      const { viewer } = input;
+      const cap = viewer ? signCapHeight(Math.hypot(input.anchor.u - viewer.u, input.anchor.v - viewer.v), viewer.hFov) : undefined;
+      return buildItem("pylon", input, {
+        at: input.anchor, ground: input.ground, faceToward, lines: kept.map(row => row.line),
+        ...(arrows.length ? { arrows: kept.flatMap(row => row.arrow === undefined ? [] : [row.arrow]) } : {}),
+        ...(cap === undefined ? {} : { cap }),
       });
     },
   },

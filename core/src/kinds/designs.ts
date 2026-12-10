@@ -140,3 +140,18 @@ registerDesigns("blade", [
     tags: { era: ["modern", "contemporary"], materials: ["glass", "aluminum", "steel", "concrete", "marble"],
       setting: ["lobby", "concourse", "plaza", "street", "gallery", "station"], themes: ["pristine", "frost", "drained", "flicker", "deadBulbs"] } },
 ]);
+
+registerDesigns("pylon", [
+  { kind: "pylon", id: "transitEnamel", name: "Transit enamel totem",
+    tags: { era: ["historic", "1930s", "1950s", "vintage", "industrial"], materials: ["steel", "iron", "tile", "brick", "concrete"],
+      setting: ["station", "platform", "subway", "street", "market", "plaza"], themes: ["grime", "rust", "neglected", "drained", "snowCap", "frost"] } },
+  { kind: "pylon", id: "parkTimber", name: "Park timber post",
+    tags: { era: ["historic", "vintage", "contemporary"], materials: ["wood", "stone", "gravel", "grass", "brick"],
+      setting: ["park", "courtyard", "trail", "garden", "plaza", "promenade", "campus"], themes: ["grime", "neglected", "drained", "snowCap", "frost", "rust"] } },
+  { kind: "pylon", id: "glassSteel", name: "Glass fin in steel",
+    tags: { era: ["modern", "contemporary"], materials: ["glass", "steel", "aluminum", "concrete", "marble", "terrazzo"],
+      setting: ["lobby", "concourse", "gallery", "plaza", "street", "station", "terminal", "campus"], themes: ["pristine", "frost", "drained", "snowCap", "grime"] } },
+  { kind: "pylon", id: "digital", name: "Digital screen pylon",
+    tags: { era: ["modern", "contemporary"], materials: ["steel", "aluminum", "glass", "concrete", "asphalt"],
+      setting: ["station", "concourse", "terminal", "plaza", "street", "campus", "garage"], themes: ["flicker", "deadBulbs", "pristine", "drained", "frost", "snowCap"] } },
+]);

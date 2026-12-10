@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type { Engine } from "../src/phone.ts";
-import type { ArrowItem, BladeItem, BoardItem, GfxConfig, GfxItem, NeonItem, LabelItem, PaintItem, RouteItem, SignItem, TickerItem } from "../src/gfxPlan.ts";
+import type { ArrowItem, BladeItem, BoardItem, GfxConfig, GfxItem, NeonItem, LabelItem, PaintItem, PylonItem, RouteItem, SignItem, TickerItem } from "../src/gfxPlan.ts";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 const coreSrcUrl = new URL("../src/", import.meta.url).href;
@@ -3366,4 +3366,281 @@ test("PlayCanvas refuses every board design before writing, Radix takes them", {
     assert.equal(engineRefusal("hyperframes", "board", design, false), null);
   }
   assert.match(engineRefusal("playcanvas", "board", undefined, false)!, /PlayCanvas cannot draw board/);
+});
+
+// ---------------------------------------------------------------------------------------------------- pylon designs
+const { pylonFrame, pylonLightAt } = await import("../src/gfxPlan.ts");
+const { PYLON_RISE, PYLON_SETTLE, pylonLayout } = await import("../src/kinds/pylonPlan.ts");
+const { makePylon } = await import("../src/kinds/pylon.ts");
+const { mainFacing } = await import("../src/gfx.ts");
+const pylonDesigns = ["transitEnamel", "parkTimber", "glassSteel", "digital"] as const;
+const basePylon: PylonItem = { kind: "pylon", name: "totem", t0: 1, at: { u: 2, v: 1 }, ground: 0.1, faceToward: { u: 2, v: 6 },
+  lines: ["Exit", "Hall 4", "Lifts"], arrows: ["left", "up", "right"] };
+const pylonItem = (design: string, more: Partial<PylonItem> = {}): PylonItem => ({ ...basePylon, design, ...more });
+const buildPylons = async (items: PylonItem[], t: { after: (fn: () => void) => void }, more: Record<string, unknown> = {}) => {
+  const e = sceneEngine();
+  const gfx = await buildGfx(e, signCfg(items, more));
+  t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+  return { e, gfx };
+};
+const boxOf = (gfx: { objects: InstanceType<typeof THREE.Object3D>[] }) => {
+  for (const root of gfx.objects) root.updateMatrixWorld(true);
+  return new THREE.Box3().setFromObject(gfx.objects[0]);
+};
+
+test("every pylon design draws with the scan's light; the first is transit enamel; there are four", { timeout: 10_000 }, () => {
+  const cfg = { items: [] } as unknown as GfxConfig;
+  assert.deepEqual(designsOf("pylon").map(d => d.id), [...pylonDesigns]);
+  assert.equal(designOf(basePylon).id, "transitEnamel");
+  assert.equal(itemNeedsFit(cfg, basePylon), true);
+  for (const design of pylonDesigns) assert.equal(itemNeedsFit(cfg, pylonItem(design)), true, design);
+  for (const design of designsOf("pylon")) assert.ok(design.tags.themes?.length && design.tags.materials?.length, design.id);
+});
+
+test("a pylon faces where its faceToward says: its local white is chosen for that way, and the face is upright", { timeout: 10_000 }, () => {
+  const center = faceOf(basePylon).center;
+  const facing = mainFacing(basePylon, center)!;
+  const [x, , z] = world(basePylon.faceToward.u, basePylon.faceToward.v, 0);
+  assert.ok(Math.abs(facing[0] - (x - center[0])) < 1e-9 && Math.abs(facing[2] - (z - center[2])) < 1e-9 && facing[1] === 0);
+  const { n } = pylonFrame(basePylon);
+  assert.ok(Math.abs(facing[0] / Math.hypot(facing[0], facing[2]) - n[0]) < 1e-9);
+  const face = faceOf(basePylon);
+  const ground = world(2, 1, 0.1)[1];
+  assert.ok(Math.abs(face.corners[2][1] - ground) < 1e-9 && Math.abs(face.corners[0][1] - (ground + 2.4)) < 1e-9, "from the ground to h");
+  assert.ok(Math.abs(face.center[1] - (ground + 1.2)) < 1e-9);
+  assert.equal(face.capM, 0.18);
+  assert.equal(faceOf({ ...basePylon, cap: 0.3, h: 3 }).capM, 0.3);
+  const w = Math.hypot(face.corners[1][0] - face.corners[0][0], face.corners[1][2] - face.corners[0][2]);
+  assert.ok(Math.abs(w - pylonLayout(basePylon).w) < 1e-9);
+  assert.equal(settledOf(basePylon), PYLON_SETTLE);
+});
+
+test("only the digital pylon makes a piece light, planned where its builder puts it (within 1 mm)", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const design of pylonDesigns) {
+      const item = pylonItem(design, design === "digital" ? { at: { u: -2, v: 1.5 }, faceToward: { u: 3, v: 4 } } : {});
+      const { e, gfx } = await buildPylons([item], t);
+      gfx.update(item.t0 + 4);
+      if (design !== "digital") {
+        assert.deepEqual(lightSpots(item, design), [], design);
+        assert.equal(e.pieceLights?.slots.length ?? 0, 0, design);
+        continue;
+      }
+      assert.equal(e.pieceLights?.slots.length, 1);
+      const slot = e.pieceLights!.slots[0].sphere.value;
+      const [spot] = lightSpots(item, design);
+      assert.equal(spot.name, item.name);
+      assert.ok(Math.hypot(slot.x - spot.at[0], slot.y - spot.at[1], slot.z - spot.at[2]) < 0.001, `${slot.toArray()} vs ${spot.at}`);
+      assert.deepEqual(pylonLightAt(item), spot.at);
+      // 0.3 m in front of the middle of the lettering, toward the viewer
+      const { o, n } = pylonFrame(item);
+      const { zone } = pylonLayout(item);
+      assert.ok(Math.hypot(spot.at[0] - o[0] - 0.3 * n[0], spot.at[1] - o[1] - (zone.bottom + zone.top) / 2, spot.at[2] - o[2] - 0.3 * n[2]) < 1e-9);
+    }
+  });
+});
+
+test("the digital light is the screen's, dark before it powers on, and pulses with nothing but film time", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const { e, gfx } = await buildPylons([pylonItem("digital")], t);
+    gfx.update(0);
+    assert.equal(e.pieceLights!.slots[0].radiance.value.length(), 0, "dark before t0");
+    gfx.update(basePylon.t0 + 0.5);
+    assert.equal(e.pieceLights!.slots[0].radiance.value.length(), 0, "dark while it is still rising");
+    gfx.update(basePylon.t0 + 4);
+    assert.ok(e.pieceLights!.slots[0].radiance.value.length() > 0.2);
+    gfx.update(basePylon.t0 + 4);
+    const again = e.pieceLights!.slots[0].radiance.value.length();
+    gfx.update(basePylon.t0 + 5);
+    gfx.update(basePylon.t0 + 4);
+    assert.equal(e.pieceLights!.slots[0].radiance.value.length(), again);
+  });
+});
+
+test("a pylon's state is a pure function of film time for every design, with and without a neglected lean", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    const items = pylonDesigns.flatMap(design => [pylonItem(design, { name: design }),
+      pylonItem(design, { name: `${design}-lean`, treat: ["neglected"], seed: 9, h: 3, arrows: undefined })]);
+    const { e, gfx } = await buildPylons(items, t);
+    const state = () => [snapshotOf(gfx), (e.pieceLights?.slots ?? []).map(s => [s.radiance.value.toArray(), s.sphere.value.toArray()])];
+    for (const at of [6, 1.5, 2.3]) {
+      gfx.update(at);
+      const fresh = state();
+      gfx.update(9); gfx.update(2); gfx.update(at);
+      assert.deepEqual(state(), fresh, `at ${at}`);
+    }
+    gfx.update(0.5);
+    assert.ok(gfx.objects.every(root => !root.visible), "hidden before t0");
+  });
+});
+
+test("a pylon rises out of the ground: nothing above it at t0, the full height 1.2 s later, never above h", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const design of pylonDesigns) for (const h of [2.4, 3.3]) {
+      const item = pylonItem(design, { h });
+      const { gfx } = await buildPylons([item], t);
+      const ground = world(item.at.u, item.at.v, item.ground)[1];
+      const top = (s: number) => { gfx.update(item.t0 + s); return boxOf(gfx).max.y - ground; };
+      assert.ok(top(0) < 0.01, `${design}: top ${top(0)} at t0`);
+      const middle = top(PYLON_RISE / 2);
+      assert.ok(middle > 0.2 * h && middle < 0.8 * h, `${design}: ${middle} half way`);
+      for (const s of [PYLON_RISE, PYLON_RISE + 0.5, 5]) {
+        assert.ok(Math.abs(top(s) - h) < 0.01, `${design} h ${h}: top ${top(s)} at ${s}`);
+      }
+      assert.ok(boxOf(gfx).min.y - ground > -0.02, `${design}: it stands on the ground`);
+    }
+  });
+});
+
+test("everything of a pylon below the ground is cut away: every material carries a mask at the ground height", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const design of pylonDesigns) {
+      const { gfx } = await buildPylons([pylonItem(design)], t);
+      let count = 0;
+      for (const mesh of meshesOf(gfx)) for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+        count++;
+        assert.ok((material as InstanceType<typeof THREE.MeshBasicNodeMaterial>).maskNode, `${design}: a material with no ground mask`);
+      }
+      assert.ok(count > 5, `${design}: ${count} materials`);
+    }
+  });
+});
+
+test("the lettering stands at the item's capital height, inside the panel, and an overfull pylon is reported and left alone", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const log = t.mock.method(console, "log", () => {});
+    const metrics = async (item: PylonItem) => {
+      log.mock.resetCalls();
+      await buildPylons([item], t);
+      return log.mock.calls.map(c => String(c.arguments[0])).find(l => l.startsWith("gfx-metrics"))!;
+    };
+    for (const design of pylonDesigns) {
+      const line = await metrics(pylonItem(design, { cap: 0.15 }));
+      assert.match(line, new RegExp(`pylon "totem" ${design} 2\\.4 m, panel ${pylonLayout(pylonItem(design, { cap: 0.15 })).w.toFixed(2)} m, capitals 0\\.150 m, 3 lines`), line);
+      assert.doesNotMatch(line, /does not fit/);
+    }
+    const crowded = await metrics(pylonItem("transitEnamel", { cap: 0.4, lines: ["Platform four and the river exit"], arrows: ["left"] }));
+    assert.match(crowded, /capitals 0\.400 m/, "never resized");
+    assert.match(crowded, /does not fit: the words need a panel [\d.]+ m wide, wider than the 1\.4 m a pylon panel can be/);
+  });
+});
+
+for (const language of ["WGSL", "GLSL"] as const) {
+  test(`every pylon design builds to ${language}`, { timeout: 180_000 }, async t => {
+    await withSignDoc(async () => {
+      const { gfx } = await buildPylons(pylonDesigns.map(design => pylonItem(design, { name: design })), t, { fit: true });
+      gfx.update(6);
+      const seen = new Set<unknown>();
+      for (const root of gfx.objects) root.traverse(o => {
+        if (!(o instanceof THREE.Mesh)) return;
+        for (const material of Array.isArray(o.material) ? o.material : [o.material]) {
+          if (seen.has(material)) continue;
+          seen.add(material);
+          assert.ok(fitSurfaces.has(material), "fitted");
+          const { fragmentShader, vertexShader } = buildShaders(language, o);
+          assert.doesNotMatch(fragmentShader + vertexShader, /undefined|NaN/);
+        }
+      });
+      assert.ok(seen.size > 15, `${seen.size} materials`);
+    });
+  });
+}
+
+test("an unknown design, arrows longer than the lines or a bad setting names the pylon and fails", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const cases: [Record<string, unknown>, RegExp][] = [
+      [{ design: "obelisk" }, /graphic "totem": no design "obelisk" for pylon; try: transitEnamel, parkTimber, glassSteel, digital/],
+      [{ arrows: ["left", "up", "right", "none"] }, /graphic "totem" \(pylon\): arrows has 4 entries for 3 lines/],
+      [{ arrows: ["sideways"] }, /graphic "totem" \(pylon\): arrows\[0\] must be one of left, right, up, none/],
+      [{ lines: [] }, /graphic "totem" \(pylon\): needs at least one line of words/],
+      [{ h: 9 }, /graphic "totem" \(pylon\): h must be between 1 and 6 m/],
+      [{ cap: 2 }, /graphic "totem" \(pylon\): cap must be between 0\.05 and 0\.6 m/],
+    ];
+    for (const [change, message] of cases) {
+      await assert.rejects(buildGfx(sceneEngine(), signCfg([{ ...basePylon, ...change } as PylonItem])), message);
+    }
+    const bare = { e: sceneEngine(), cfg: signCfg([]), head: "800 $px x", body: "500 $px x", seed: 1,
+      c: { plate: [0, 0, 0], accent: [1, 0, 0], ink: [1, 1, 1], inkDim: [1, 1, 1], steel: [0, 0, 0], dark: [0, 0, 0] } } as unknown as Parameters<typeof makePylon>[0];
+    assert.throws(() => makePylon(bare, pylonItem("digital")), /graphic "totem" \(pylon\) requires scan fitting/);
+    // on WebGL2 a pylon is refused with plan 1's text
+    const e = sceneEngine();
+    Object.assign(e, { gpu: { backend: "webgl2" } });
+    await assert.rejects(buildGfx(e, signCfg([basePylon])), { message: 'graphic "totem" (pylon) needs WebGPU; this browser fell back to WebGL2' });
+  });
+});
+
+test("a pylon design with a new treatment changes its material or state, and an empty list changes nothing", { timeout: 400_000 }, async t => {
+  const treatments = ["grime", "rust", "frost", "snowCap", "drained", "neglected", "pristine"] as const;
+  const lit = ["flicker", "deadBulbs"] as const;
+  const signature = async (item: PylonItem, theme?: string) => {
+    const { e, gfx } = await buildPylons([item], t, { theme });
+    gfx.update(6);
+    const shaders = new Map<unknown, string>();
+    for (const mesh of meshesOf(gfx)) {
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const material of materials) if (!shaders.has(material)) shaders.set(material, buildShaders("WGSL", mesh).fragmentShader);
+    }
+    const lights = (e.pieceLights?.slots ?? []).map(s => [s.radiance.value.toArray(), s.sphere.value.toArray()]);
+    return createHash("sha256").update([...shaders.values()].join("\n")).update(JSON.stringify([snapshotOf(gfx), lights])).digest("hex");
+  };
+  await withSignDoc(async () => {
+    t.mock.method(console, "log", () => {});
+    for (const design of pylonDesigns) {
+      const none = await signature(pylonItem(design, { treat: [], seed: 31 }));
+      assert.equal(await signature(pylonItem(design, { treat: [], seed: 31 })), none, `${design}: repeatable`);
+      assert.notEqual(await signature(pylonItem(design, { seed: 31 }), "horror"), none, `${design}: the theme does act`);
+      assert.equal(await signature(pylonItem(design, { treat: [], seed: 31 }), "horror"), none, `${design}: [] changes nothing`);
+      for (const treatment of design === "digital" ? [...treatments, ...lit] : treatments) {
+        assert.notEqual(await signature(pylonItem(design, { treat: [treatment], seed: 31 })), none, `${design} ${treatment}`);
+      }
+    }
+  });
+});
+
+test("a neglected pylon leans between 1 and 2 degrees about its foot, seeded; the others stand true", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const design of pylonDesigns) {
+      const tilt = async (more: Partial<PylonItem>) => {
+        const { gfx } = await buildPylons([pylonItem(design, more)], t);
+        gfx.update(6);
+        gfx.objects[0].updateMatrixWorld(true);
+        const up = new THREE.Vector3(0, 1, 0).transformDirection(gfx.objects[0].children[0].matrixWorld);
+        return Math.acos(Math.min(1, up.y)) * 180 / Math.PI;
+      };
+      assert.ok(await tilt({ treat: [] }) < 1e-6, `${design}: true`);
+      const lean = await tilt({ treat: ["neglected"], seed: 3 });
+      assert.ok(lean >= 1 - 1e-6 && lean <= 2 + 1e-6, `${design}: ${lean}`);
+      assert.equal(await tilt({ treat: ["neglected"], seed: 3 }), lean);
+      assert.notEqual(await tilt({ treat: ["neglected"], seed: 4 }), lean);
+    }
+  });
+});
+
+test("digital pixel rows go dead (12 % of 24 bands, seeded) and dim the light; flicker moves it", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    const log = t.mock.method(console, "log", () => {});
+    const radiance = async (item: PylonItem, at: number) => {
+      const built = await buildPylons([item], t);
+      built.gfx.update(at);
+      return built.e.pieceLights!.slots[0].radiance.value.length();
+    };
+    const dead = () => Number(/, (\d+) dead/.exec(String(log.mock.calls.map(c => c.arguments[0]).filter(l => String(l).startsWith("gfx-metrics")).at(-1)))?.[1]);
+    const live = await radiance(pylonItem("digital", { treat: [] }), 6);
+    assert.equal(dead(), 0);
+    const dim = await radiance(pylonItem("digital", { treat: ["deadBulbs"] }), 6);
+    assert.equal(dead(), Math.round(0.12 * 24));
+    assert.ok(dim < live * 0.98 && dim > live * 0.8, `${dim} of ${live}`);
+    const lengths = [];
+    for (const at of [6, 6.013, 6.041, 6.09]) lengths.push(await radiance(pylonItem("digital", { treat: ["flicker"] }), at));
+    assert.ok(Math.max(...lengths) - Math.min(...lengths) > 0.02 * lengths[0], lengths.join());
+  });
+});
+
+test("PlayCanvas refuses every pylon design before writing, Radix takes them", { timeout: 10_000 }, () => {
+  for (const design of pylonDesigns) {
+    assert.match(engineRefusal("playcanvas", "pylon", design, false)!, /PlayCanvas cannot draw pylon \(.+\) with fitting\. Use Radix in Remotion or HyperFrames\./);
+    assert.equal(engineRefusal("remotion", "pylon", design, false), null);
+    assert.equal(engineRefusal("hyperframes", "pylon", design, false), null);
+  }
+  assert.match(engineRefusal("playcanvas", "pylon", undefined, false)!, /PlayCanvas cannot draw pylon/);
 });

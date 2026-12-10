@@ -1155,3 +1155,54 @@ test("a board goes where it was asked, else hung under an underside within 2 m a
   assert.deepEqual(measure.parseArgs(["--note", "2", "--kind", "board", "--mount", "hang"]).pieces[0].mount, "hang");
   assert.throws(() => measure.parseArgs(["--note", "2", "--kind", "board", "--mount", "up"]), /--mount needs wall or hang/);
 });
+
+test("CLI makes a pylon from a note pinned on the ground: its point, the measured ground, facing where the walker stood, capitals sized to read", { timeout: 40_000 }, async t => {
+  const review = fileURLToPath(new URL("../../review/", import.meta.url));
+  const root = mkdtempSync(join(review, ".gfx-add-pylon-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(new URL("../src/", import.meta.url), join(root, "src"), { recursive: true });
+  const fixture = join(review, "test/fixtures/radix-room/src");
+  cpSync(join(fixture, "generated"), join(root, "src/generated"), { recursive: true });
+  copyFileSync(join(fixture, "scene.json"), join(root, "src/scene.json"));
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(new URL("../scripts/gfx-add.mts", import.meta.url), join(root, "scripts/gfx-add.mts"));
+  mkdirSync(join(root, "review"));
+  const write = (file: string, value: unknown) => writeFileSync(join(root, file), JSON.stringify(value));
+  write("review/notes.json", { notes: [{ ...pin, id: 2, point: { u: 1, v: 2, y: 0.05 } }] });
+  write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
+  write("src/place.json", { ...sheet, setting: "station" });
+  const { PLACEHOLDER: _, ...brand } = JSON.parse(readFileSync(join(root, "src/brand.json"), "utf8"));
+  write("src/brand.json", brand);
+  writeFileSync(join(root, "STATE.md"), approved);
+  writeFileSync(join(root, "tools-fixture.cjs"), `
+    const cp = require("node:child_process");
+    cp.execFileSync = (python, args) => {
+      if (python !== "fixture-python" || args[1] !== "tools/vclear.py") throw Error("Unexpected " + args[1]);
+      return [0, 1, 2].map(i => "UV (" + args[2 + i * 2] + ", " + args[3 + i * 2] + ") r 0.35: 100 splats; ground +0.050 m; nothing dense overhead above 2.5 m").join("\\n");
+    };
+    require("node:module").syncBuiltinESMExports();`);
+  const run = (...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args],
+    { cwd: root, encoding: "utf8", timeout: 15_000, env: { ...process.env, PYTHON: "fixture-python" } });
+  const word = run("--note", "2", "--kind", "pylon", "--design", "digital", "--text", "Exit", "--text", "Lift", "--glyph", "left", "--glyph", "up", "--dry-run");
+  assert.equal(word.status, 0, word.stderr);
+  assert.match(word.stdout, /kind: "pylon"/);
+  assert.match(word.stdout, /design: "digital"/);
+  assert.match(word.stdout, /at: \{"u":1,"v":2\}/); // the note's point, no standoff: it stands on the ground
+  assert.match(word.stdout, /ground: 0\.05\b/);
+  assert.match(word.stdout, /faceToward: \{"u":-4,"v":5\}/); // where the walker stood
+  assert.match(word.stdout, /lines: \["Exit","Lift"\]/);
+  assert.match(word.stdout, /arrows: \["left","up"\]/);
+  const cap = Number(/cap: ([\d.]+)/.exec(word.stdout)?.[1]);
+  assert.ok(cap >= 0.18 && cap <= 0.35, `capitals ${cap}`);
+  assert.equal(word.stderr.trim(), "", "short words fit the panel");
+  const crowded = run("--note", "2", "--kind", "pylon", "--text", "Platform four and the river exit", "--dry-run");
+  assert.equal(crowded.status, 0, crowded.stderr);
+  assert.match(crowded.stderr, /note2-pylon {2}the words need a panel [\d.]+ m wide, wider than the 1\.4 m a pylon panel can be/);
+  assert.match(crowded.stdout, /lines: \["Platform four and the river exit"\]/, "it stays as asked");
+  const extra = run("--note", "2", "--kind", "pylon", "--text", "Exit", "--glyph", "left", "--glyph", "right", "--dry-run");
+  assert.equal(extra.status, 1);
+  assert.match(extra.stderr, /note2-pylon has 2 arrows for 1 lines/);
+  const none = run("--note", "2", "--kind", "pylon", "--dry-run");
+  assert.equal(none.status, 1);
+  assert.match(none.stderr, /note2-pylon needs text/);
+});

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
-import type { ArrowItem, GfxConfig, GfxItem, LabelItem, RouteItem, SignItem, TickerItem, TitleItem } from "../src/gfxPlan.ts";
+import type { ArrowItem, GfxConfig, GfxItem, LabelItem, PylonItem, RouteItem, SignItem, TickerItem, TitleItem } from "../src/gfxPlan.ts";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 const coreSrcUrl = new URL("../src/", import.meta.url).href;
@@ -395,4 +395,19 @@ test("a board's wake resolves like any piece's, and a message too long stops the
     { message: 'board "gate": line 1 has 22 characters, the board fits 9' }, "with no wake too");
   assert.throws(() => resolveGfx(baseCfg([board("gate", ["Gate 7"], { design: "splitFlap", cols: 5 })]), cam),
     { message: 'board "gate": line 1 has 6 characters, the board fits 5' });
+});
+
+test("a pylon registers its rise moment at t0, so a companion dissolve at \"rise\" works and a ripple at \"land\" does not", timeout, () => {
+  const pylon: PylonItem = { kind: "pylon", name: "totem", t0: 2.5, at: { u: 6, v: 1 }, ground: 0.2, faceToward: { u: 0, v: 0 },
+    lines: ["Exit"], fx: [{ kind: "dissolve", at: "rise" }] };
+  const cues = companionCues(baseCfg([pylon]));
+  assert.deepEqual(cues, [{ kind: "dissolve", at: 2.5, from: [6, 1, 0.2], speed: COMPANION_DISSOLVE_SPEED,
+    reach: COMPANION_DISSOLVE_REACH, back: 2.5 + COMPANION_DISSOLVE_BACK_S }]);
+  // after a wake it follows the wake-resolved t0
+  const woken = resolveGfx(baseCfg([{ ...pylon, t0: 0, wake: { within: 3 } }]), walkAlongX(15));
+  assert.ok(woken.items[0].t0 > 2 && woken.items[0].t0 < 4.5, String(woken.items[0].t0));
+  assert.equal(companionCues(woken)[0].at, woken.items[0].t0);
+  assert.throws(() => companionCues(baseCfg([{ ...pylon, fx: [{ kind: "ripple", at: "land" }] }])), {
+    message: 'graphic "totem" fx[0]: pylon has no "land" moment',
+  });
 });

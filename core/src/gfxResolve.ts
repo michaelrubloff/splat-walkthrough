@@ -20,6 +20,7 @@ import {
   type GfxConfig,
   type GfxItem,
   type PaintItem,
+  type PylonItem,
   type V3,
 } from "./gfxPlan.ts";
 import type { FxCue } from "./room.ts";
@@ -63,6 +64,7 @@ export function registerMoments<T = GfxItem>(kind: string, moments: Moments<T>):
 }
 
 registerMoments<PaintItem>("paint", { riseAt: it => it.t0 });
+registerMoments<PylonItem>("pylon", { riseAt: it => it.t0 }); // it starts to rise out of the ground at t0
 
 const mid = (a: V3, b: V3): V3 => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
 const lerp3 = (a: V3, b: V3, k: number): V3 => [
@@ -117,7 +119,7 @@ export const anchorRoom = (it: GfxItem): V3 => {
   if (it.kind === "ticker") {
     return [(it.from.u + it.to.u) / 2, (it.from.v + it.to.v) / 2, 0];
   }
-  if (it.kind === "dimension" || it.kind === "arrow") return [it.at.u, it.at.v, it.ground];
+  if (it.kind === "dimension" || it.kind === "arrow" || it.kind === "pylon") return [it.at.u, it.at.v, it.ground];
   if (it.kind === "title") return [it.at.u, it.at.v, it.base];
   if (it.kind === "label") {
     if (it.post) return [it.at.u, it.at.v, it.post.floor];

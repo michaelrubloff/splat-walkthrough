@@ -58,6 +58,7 @@ import { makeLabel } from "./kinds/label.ts";
 import { makeBoard } from "./kinds/board.ts";
 import { makeBlade } from "./kinds/blade.ts";
 import { makeNeon } from "./kinds/neon.ts";
+import { makePylon } from "./kinds/pylon.ts";
 import { makePaint } from "./kinds/paint.ts";
 import { createPaintSeat } from "./kinds/paintSeat.ts";
 import { loadScreenFrames, type ScreenFrames } from "./kinds/screenFrames.ts";
@@ -395,12 +396,13 @@ const build = (x: Ctx, it: GfxItem, walk?: typeof import("./motion.ts")): Built 
   it.kind === "neon" ? makeNeon(x, it) :
   it.kind === "board" ? makeBoard(x, it) :
   it.kind === "blade" ? makeBlade(x, it) :
+  it.kind === "pylon" ? makePylon(x, it) :
   it.kind === "ticker" ? makeTicker(x, it) : it.kind === "sign" ? makeSign(x, it) : it.kind === "label" ? makeLabel(x, it) : it.kind === "dimension" ? makeDimension(x, it) : it.kind === "title" ? makeTitle(x, it) : makeRoute(x, it);
 
 function settledCenter(it: GfxItem): V3 {
   if (it.kind === "paint") return world(it.at.u, it.at.v, paintGroundAt(it.ground, it.at.u, it.at.v).y);
   if (it.kind === "ticker") return tickerFrame(it).center;
-  if (it.kind === "neon" || it.kind === "board") return faceOf(it).center;
+  if (it.kind === "neon" || it.kind === "board" || it.kind === "pylon") return faceOf(it).center;
   if (it.kind === "blade") return bladeCenter(it);
   if (it.kind === "route") {
     const r = routeDefaults(it);
@@ -419,7 +421,7 @@ function settledCenter(it: GfxItem): V3 {
  * The way a piece faces, for choosing its local white (nearestWhite): a face turned toward `faceToward`
  * (horizontally), up for a piece lying on the ground, none for an arrow (it turns). A new kind adds its facing here.
  */
-function mainFacing(it: GfxItem, center: V3): V3 | undefined {
+export function mainFacing(it: GfxItem, center: V3): V3 | undefined {
   if (it.kind === "paint" || it.kind === "route") return [0, 1, 0];
   if (it.kind === "arrow") return undefined;
   if (it.kind === "neon") return neonFrame(it).n; // its normal, out of the wall
