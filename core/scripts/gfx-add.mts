@@ -16,7 +16,6 @@ import { designOf } from "../src/gfxDesign.ts";
 import { buildTiles, coverage, formatReport, hasWords, nearCameraWarning, onGround, summarizeChecks, doneTileFrame, wallLine, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
 import type { GfxConfig, GfxItem, P3, PaintItem, RouteItem, WallFit } from "../src/gfxPlan.ts";
 import { entrySource, RECIPES, SHARED_FIELDS, type Recipe, type RecipeInput, type UV } from "../src/kinds/recipes.ts";
-import { tickerCorner } from "../src/kinds/tickerText.ts";
 import { readPlace } from "../src/place.ts";
 import { treatmentsFor } from "../src/themes.ts";
 
@@ -494,13 +493,9 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
   if (recipe.usesEnd) {
     const end = endPoint(piece, placement);
     const ends = at && recipe.measures.includes("ends") ? endWalls(at, end, faceToward) : {};
-    // Pinned on two faces of a corner the band stands out from them: the underside is measured where it will be.
-    let shift = { u: 0, v: 0 };
-    try {
-      if (at && ends.wall && ends.endWall) shift = tickerCorner(at, end, ends.wall, ends.endWall, faceToward, design)?.shift ?? shift;
-    } catch { /* the recipe refuses it, naming the piece */ }
-    const moved = (p: P3) => ({ ...p, u: p.u + shift.u, v: p.v + shift.v });
-    const underside = at && recipe.measures.includes("midspan") ? midspanUnderside(name, moved(at), moved(end), say) : undefined;
+    // The band stays at its pins, even on two faces of a corner (ruling R23: the recipe warns and offers the move), so
+    // the underside is measured there.
+    const underside = at && recipe.measures.includes("midspan") ? midspanUnderside(name, at, end, say) : undefined;
     // A band between two notes stands on no ground: the recipe takes the two points and the height overhead.
     const input: RecipeInput = { name, design, anchor, at, end, t0, faceToward, ground: piece.ground ?? 0, underside,
       text: piece.text, groundImport: undefined, ...ends };

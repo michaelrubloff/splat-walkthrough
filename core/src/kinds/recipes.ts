@@ -162,13 +162,16 @@ function boardReach(item: BoardItem, input: RecipeInput | undefined) {
   return { cap, most: Math.min(BOARD_SCALE_RANGE[1], downCm(Math.min(most, room))), floor: room < most };
 }
 
-/** A band's two ends on two faces of a corner (the walls wallat fitted at its notes): how far it stands out from them. */
-function tickerTurn(input: RecipeInput) {
+/**
+ * A band on two faces of a corner (the walls wallat fitted at its notes): how far its housing must move out to clear
+ * them, from its pins or from the ends `band` it has now (the user's --set of from and to).
+ */
+function tickerTurn(input: RecipeInput, band?: { from: UV; to: UV }) {
   const { at, end, wall, endWall, faceToward } = input;
   if (!at || !end || !wall || !endWall || !faceToward) return undefined;
   const design = input.set?.design ?? input.design;
   try {
-    return tickerCorner(at, end, wall, endWall, faceToward, typeof design === "string" ? design : undefined);
+    return tickerCorner(band?.from ?? at, band?.to ?? end, wall, endWall, faceToward, typeof design === "string" ? design : undefined);
   } catch (error) {
     throw new Error(`${input.name}: ${(error as Error).message}`);
   }
@@ -611,11 +614,17 @@ const recipes = {
     usesLine: false,
     usesEnd: true,
     selfLit: design => design === "fullColor" || design === "newsCrawl",
+    // Ruling R23: a band pinned on two faces of a corner stays at its pins; this says it cuts into the corner and gives
+    // the --set of both ends that moves it out along the faces' bisector until its housing clears each face by 0.08 m.
     warn(item, input) {
-      const turn = input && tickerTurn(input);
+      const from = item.from as UV, to = item.to as UV;
+      const turn = input && tickerTurn(input, { from, to });
+      const moved = (p: UV) => JSON.stringify({ u: micrometers(p.u + turn!.shift.u), v: micrometers(p.v + turn!.shift.v) });
       return [
-        ...(turn && turn.by > 0 ? [`the two notes are on faces ${Math.round(turn.angle)} degrees apart (a corner): the band stands ${turn.by.toFixed(2)} m `
-          + `out from them so its housing clears each face by ${TICKER_CLEAR} m; pin both notes on one face to keep it on them`] : []),
+        ...(turn && turn.by > 0.0005 ? [`the two notes are on faces ${Math.round(turn.angle)} degrees apart (a corner): the band's `
+          + `housing cuts into the corner or comes within ${TICKER_CLEAR} m of a face. To clear both faces by ${TICKER_CLEAR} m, move it `
+          + `${turn.by.toFixed(2)} m out: --set '${item.name}.from=${moved(from)}' --set '${item.name}.to=${moved(to)}'. `
+          + "Or pin both notes on one face"] : []),
         ...(item.rods ? [] : ["nothing within 1.5 m above the middle of the band to hang it from: it floats at the pins. "
           + "Pin both notes under a beam, or hang it yourself with --set <name>.rods={\"toY\":<height>,\"every\":2}"]),
       ];
@@ -644,16 +653,15 @@ const recipes = {
       const problem = tickerMessageProblem(message) ?? (label === undefined ? undefined : tickerMessageProblem(label));
       if (problem) throw new Error(`${input.name}: ${problem}`);
       const y = (a.y + b.y) / 2;
-      // Pinned on two faces of a corner, it stands out from them so it does not sink into the corner.
-      const { shift } = tickerTurn(input) ?? { shift: { u: 0, v: 0 } };
+      // Pinned on two faces of a corner it stays at the pins (ruling R23; warn offers the move); faces turned away stop here.
+      tickerTurn(input);
       // Rods need a hand's width of reach above the housing's top.
       const [pitch, rows] = news ? [0.05, 9] : [0.055, 11];
       const reach = input.underside !== undefined && Number.isFinite(input.underside) ? input.underside : undefined;
       const rods = reach !== undefined && reach > y && reach - y <= 1.5 && reach - (y + tickerTopAbove(typeof design === "string" ? design : undefined, rows, pitch)) >= 0.1
         ? { toY: reach, every: 2 } : undefined;
       const item = { kind: "ticker", name: input.name, t0: input.t0, ...(input.design !== undefined && { design: input.design }),
-        faceToward: input.faceToward, from: { u: micrometers(a.u + shift.u), v: micrometers(a.v + shift.v) },
-        to: { u: micrometers(b.u + shift.u), v: micrometers(b.v + shift.v) }, y, message,
+        faceToward: input.faceToward, from: { u: a.u, v: a.v }, to: { u: b.u, v: b.v }, y, message,
         ...(label !== undefined && { label }), ...(news && { pitch, rows }), ...(rods && { rods }), ...input.set };
       return { item, imports: [] };
     },

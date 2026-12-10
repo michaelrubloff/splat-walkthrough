@@ -931,39 +931,55 @@ const housing = (it: Record<string, unknown>, back: number, rim: number) => {
   return points;
 };
 
-test("a ticker pinned on two faces of a corner stands out from them, its housing 0.08 m clear of each, and says so", timeout, () => {
+/** The --set values a ticker's corner warning offers (ruling R23: it stays at its pins until the user moves it). */
+const offered = (warning: string) => Object.fromEntries([...warning.matchAll(/--set '[\w-]+\.(from|to)=(\{[^']+\})'/g)]
+  .map(m => [m[1], JSON.parse(m[2]) as { u: number; v: number }]));
+
+test("a ticker pinned on two faces of a corner stays at its pins and offers the --set that stands it 0.08 m clear of each", timeout, () => {
   const { item } = RECIPES.ticker.build(onFaces);
-  // out of the pillar (in front of one face or the other) by 0.08 m everywhere, and only just
-  const clear = housing(item, 0.124, 0.04).map(p => Math.max(p.u, p.v));
-  assert.ok(Math.min(...clear) >= 0.08 - 1e-6, `${Math.min(...clear)}`);
-  assert.ok(Math.min(...clear) < 0.09, "no farther than it needs");
-  // moved along the faces' bisector, both ends alike
-  const from = item.from as { u: number; v: number }, to = item.to as { u: number; v: number };
+  assert.deepEqual([item.from, item.to], [{ u: 0, v: -0.8 }, { u: -0.8, v: 0 }], "ruling R23: no move it was not asked for");
+  const [warning, ...more] = RECIPES.ticker.warn!(item, onFaces).filter(line => /corner/.test(line));
+  assert.deepEqual(more, []);
+  assert.match(warning, /^the two notes are on faces 90 degrees apart \(a corner\): the band's housing cuts into the corner or comes within 0\.08 m of a face\. To clear both faces by 0\.08 m, move it (\d+\.\d\d) m out: --set 'note5-ticker\.from=\{[^']+\}' --set 'note5-ticker\.to=\{[^']+\}'\. Or pin both notes on one face$/);
+  // what it offers: both ends moved alike along the faces' bisector, by the distance it gives, out of the pillar by
+  // 0.08 m everywhere and only just
+  const { from, to } = offered(warning);
   const shift = { u: from.u - corner.at.u, v: from.v - corner.at.v };
-  assert.ok(Math.abs(shift.u - shift.v) < 1e-9 && shift.u > 0);
-  assert.ok(Math.abs(to.u - corner.end.u - shift.u) < 1e-9 && Math.abs(to.v - corner.end.v - shift.v) < 1e-9);
-  const [warning] = RECIPES.ticker.warn!(item, onFaces).filter(line => /corner/.test(line));
-  assert.match(warning, /^the two notes are on faces 90 degrees apart \(a corner\): the band stands [\d.]+ m out from them so its housing clears each face by 0\.08 m; pin both notes on one face to keep it on them$/);
+  assert.ok(Math.abs(shift.u - shift.v) < 1e-6 && shift.u > 0, JSON.stringify(shift));
+  assert.ok(Math.abs(to.u - corner.end.u - shift.u) < 1e-6 && Math.abs(to.v - corner.end.v - shift.v) < 1e-6);
+  assert.equal(Math.hypot(shift.u, shift.v).toFixed(2), /move it (\d+\.\d\d) m out/.exec(warning)![1]);
+  const moved = { ...onFaces, set: { from, to } };
+  const clear = housing(RECIPES.ticker.build(moved).item, 0.124, 0.04).map(p => Math.max(p.u, p.v));
+  assert.ok(Math.min(...clear) >= 0.08 - 1e-6 && Math.min(...clear) < 0.09, `${Math.min(...clear)}`);
+  // once moved there it says nothing more
+  assert.equal(RECIPES.ticker.warn!(RECIPES.ticker.build(moved).item, moved).some(line => /corner/.test(line)), false);
   // a slimmer newsCrawl housing needs less
-  const news = RECIPES.ticker.build({ ...onFaces, design: "newsCrawl" }).item;
-  assert.ok((news.from as { u: number }).u < from.u);
-  assert.ok(Math.min(...housing(news, 0.079, 0.05).map(p => Math.max(p.u, p.v))) >= 0.08 - 1e-6);
-  // faces 30 degrees apart or less are one run: it stays at the pins, as without walls
+  const newsInput = { ...onFaces, design: "newsCrawl" };
+  const news = offered(RECIPES.ticker.warn!(RECIPES.ticker.build(newsInput).item, newsInput).find(line => /corner/.test(line))!);
+  assert.ok(news.from.u < from.u);
+  const newsMoved = { ...newsInput, set: { from: news.from, to: news.to } };
+  assert.ok(Math.min(...housing(RECIPES.ticker.build(newsMoved).item, 0.079, 0.05).map(p => Math.max(p.u, p.v))) >= 0.08 - 1e-6);
+  // faces 30 degrees apart or less are one run: nothing to say
   const gentle = { ...onFaces, endWall: fit(corner.end, { u: Math.cos(Math.PI / 6), v: Math.sin(Math.PI / 6) }) };
   assert.deepEqual(RECIPES.ticker.build(gentle).item.from, { u: 0, v: -0.8 });
   assert.equal(RECIPES.ticker.warn!(RECIPES.ticker.build(gentle).item, gentle).some(line => /corner/.test(line)), false);
   assert.deepEqual(RECIPES.ticker.build(corner).item.from, { u: 0, v: -0.8 }, "no walls measured");
+  assert.equal(RECIPES.ticker.warn!(RECIPES.ticker.build(corner).item, corner).some(line => /corner/.test(line)), false);
   assert.deepEqual(RECIPES.ticker.build({ ...onFaces, endWall: undefined }).item.from, { u: 0, v: -0.8 }, "one wall is not a corner");
 });
 
-test("a ticker pinned on the two walls of an inside corner stands out from both", timeout, () => {
+test("a ticker pinned on the two walls of an inside corner stays at its pins and offers the move that clears both", timeout, () => {
   // the walls u = 0 (facing +u) and v = 0 (facing +v) meet at an inside corner; the room is where u > 0 and v > 0
   const inside = { ...corner, at: { u: 0, v: 1.2, y: 2.4 }, end: { u: 1.2, v: 0, y: 2.4 } };
   const input = { ...inside, wall: fit(inside.at, { u: 1, v: 0 }), endWall: fit(inside.end, { u: 0, v: 1 }) };
   const { item } = RECIPES.ticker.build(input);
-  const clear = housing(item, 0.124, 0.04).map(p => Math.min(p.u, p.v));
+  assert.deepEqual([item.from, item.to], [{ u: 0, v: 1.2 }, { u: 1.2, v: 0 }]);
+  const warning = RECIPES.ticker.warn!(item, input).find(line => /corner/.test(line))!;
+  assert.match(warning, /faces 90 degrees apart \(a corner\)/);
+  const moved = { ...input, set: offered(warning) };
+  const clear = housing(RECIPES.ticker.build(moved).item, 0.124, 0.04).map(p => Math.min(p.u, p.v));
   assert.ok(Math.min(...clear) >= 0.08 - 1e-6 && Math.min(...clear) < 0.09, `${Math.min(...clear)}`);
-  assert.match(RECIPES.ticker.warn!(item, input).join("\n"), /faces 90 degrees apart \(a corner\)/);
+  assert.equal(RECIPES.ticker.warn!(RECIPES.ticker.build(moved).item, moved).some(line => /corner/.test(line)), false);
   // two faces turned away from each other (the two sides of a thin wall) cannot carry one band
   assert.throws(() => RECIPES.ticker.build({ ...input, endWall: fit(inside.end, { u: -1, v: 0 }) }),
     /note5-ticker: the two notes are on faces 180 degrees apart: pin both on the same side/);

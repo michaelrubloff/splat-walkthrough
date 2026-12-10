@@ -1401,7 +1401,7 @@ test("CLI makes a screen from the user's clip: --src extracts it at the film's r
   assert.match(run({}, "--help").stdout, /--src <clip or image>/);
 });
 
-test("CLI reads vclear's whole profile, hangs from a deck over a floor click, sizes lettering where it is read, and stands a corner ticker out", { timeout: 90_000 }, async t => {
+test("CLI reads vclear's whole profile, hangs from a deck over a floor click, sizes lettering where it is read, and offers to stand a corner ticker out", { timeout: 90_000 }, async t => {
   const review = fileURLToPath(new URL("../../review/", import.meta.url));
   const root = mkdtempSync(join(review, ".gfx-add-measure-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -1523,20 +1523,25 @@ test("CLI reads vclear's whole profile, hangs from a deck over a floor click, si
   assert.equal(lofty.status, 1);
   assert.match(lofty.stderr, /no wall at .*; it does not hang either: the nearest underside is 6\.15 m above the ground \(more than 6 m\)/);
 
-  // (d) a ticker from one face of the pillar's corner to the other stands out along the faces' bisector, its housing
-  // 0.08 m clear of each face, and the underside for its rods is measured where it will stand
+  // (d) a ticker from one face of the pillar's corner to the other stays at its pins (ruling R23), and warns with the
+  // --set of `from` and `to` that stands it out along the faces' bisector, its housing 0.08 m clear of each face; the
+  // underside for its rods is measured where it stands
   const before = calls().length;
   const ticker = run({ CEILING: "3.6" }, "--note", "9", "--kind", "ticker", "--text", "Main hall", "--to-note", "10", "--dry-run");
   assert.equal(ticker.status, 0, ticker.stderr);
   const band = entry(ticker.stdout, "ticker");
-  const shift = { u: band.from.u - 12, v: band.from.v - 1.3 };
-  assert.ok(shift.u < -0.3 && Math.abs(shift.u - shift.v) < 1e-6, JSON.stringify(band));
-  assert.ok(Math.abs(band.to.u - 12.8 - shift.u) < 1e-6 && Math.abs(band.to.v - 0.5 - shift.v) < 1e-6);
-  assert.match(ticker.stdout + ticker.stderr, /the two notes are on faces 90 degrees apart \(a corner\): the band stands [\d.]+ m out from them so its housing clears each face by 0\.08 m/);
+  assert.deepEqual([band.from, band.to], [{ u: 12, v: 1.3 }, { u: 12.8, v: 0.5 }]);
+  const warning = /^note9-ticker {2}(the two notes are on faces 90 degrees apart \(a corner\): .*)$/m.exec(ticker.stderr)?.[1];
+  assert.ok(warning, ticker.stderr);
+  const offer = Object.fromEntries([...warning.matchAll(/--set 'note9-ticker\.(from|to)=(\{[^']+\})'/g)].map(m => [m[1], JSON.parse(m[2])]));
+  const shift = { u: offer.from.u - 12, v: offer.from.v - 1.3 };
+  assert.ok(shift.u < -0.3 && Math.abs(shift.u - shift.v) < 1e-6, JSON.stringify(offer));
+  assert.ok(Math.abs(offer.to.u - 12.8 - shift.u) < 1e-6 && Math.abs(offer.to.v - 0.5 - shift.v) < 1e-6);
+  assert.match(warning, new RegExp(`move it ${Math.hypot(shift.u, shift.v).toFixed(2)} m out`));
   const used = calls().slice(before);
   assert.deepEqual(used.filter(a => a[1] === "tools/wallat.py").map(a => [a[2], a[4]]), [["12,1.3,2.4", "2.32,0"], ["12.8,0.5,2.4", "2.32,0"]]);
   const middle = used.find(a => a[1] === "tools/vclear.py")!;
-  assert.ok(Math.abs(Number(middle[2]) - (12.4 + shift.u)) < 1e-6 && Math.abs(Number(middle[3]) - (0.9 + shift.v)) < 1e-6, middle.join(" "));
+  assert.ok(Math.abs(Number(middle[2]) - 12.4) < 1e-6 && Math.abs(Number(middle[3]) - 0.9) < 1e-6, middle.join(" "));
   assert.deepEqual(band.rods, { toY: 3.6, every: 2 });
 });
 

@@ -164,6 +164,7 @@ cp.execFileSync = (cmd, args) => {
     + fixture.samples[k] + " m; " + (fixture.underside ? "underside overhead " + fixture.underside + " m; clear 2.90 m; opacity in the gap 0.0"
     : "nothing dense overhead above 2.5 m")).join("\\n") + "\\n";
   if (args[1] === "tools/wallat.py") {
+    if (fixture.walls?.[args[2]]) return JSON.stringify(fixture.walls[args[2]]) + "\\n"; // a wall at this point only
     if (!fixture.wall) throw Object.assign(new Error("Command failed"), { status: 2, stdout: "", stderr: "no wall at " + args[2] + ": the plane fit is 0.31 m off\\n" });
     return JSON.stringify(fixture.wall) + "\\n";
   }
@@ -477,6 +478,36 @@ test("CLI passes the project room's handedness to paint, mirrored room or not, a
   const edit = p.run("--set", "note1-paint.cap=1.2", "--no-stills");
   assert.equal(edit.status, 0, edit.stderr);
   assert.match(p.items(), /along: \{"u":0,"v":-1\}/);
+});
+
+test("CLI keeps a corner ticker at its pins and warns with the --set that moves it clear; that --set goes through", { timeout: 120_000 }, async t => {
+  const p = project(t, "corner");
+  // a pillar where u > 5 and v < 0: one face the plane u = 5 facing -u, the other v = 0 facing +v; the walker is at (-4, 5)
+  const a = { u: 5, v: -0.8, y: 2.4 }, b = { u: 5.8, v: 0, y: 2.4 };
+  p.write("review/notes.json", { notes: [...NOTES, { ...pin, id: 5, point: a }, { ...pin, id: 6, point: b }] });
+  const face = (q: typeof a, normal: number[]) => ({ at: [q.u, q.v, q.y], normal, along: [normal[1], -normal[0]], ground: 0, width: 0.6, top: 4, rms: 0.01 });
+  p.measure({ samples: ["+0.000", "+0.000", "+0.000"], underside: "3.40", walls: { "5,-0.8,2.4": face(a, [-1, 0]), "5.8,0,2.4": face(b, [0, 1]) } });
+  const added = p.run("--note", "5", "--kind", "ticker", "--text", "Main hall", "--to-note", "6", "--no-stills");
+  assert.equal(added.status, 0, added.stderr);
+  assert.match(p.items(), /from: \{"u":5,"v":-0\.8\}/);
+  assert.match(p.items(), /to: \{"u":5\.8,"v":0\}/);
+  const middle = p.calls().find(call => call[1] === "tools/vclear.py") as string[];
+  assert.deepEqual(middle.slice(2, 4).map(Number), [5.4, -0.4], "the underside is measured where the band stands");
+  const warning = /^ {2}(the two notes are on faces 90 degrees apart \(a corner\): .*)$/m.exec(added.stdout)?.[1];
+  assert.ok(warning, added.stdout);
+  const distance = Number(/move it (\d+\.\d\d) m out/.exec(warning)![1]);
+  const sets = [...warning.matchAll(/--set '([^']+)'/g)].map(m => ["--set", m[1]]).flat();
+  assert.equal(sets.length, 4, warning);
+  // as the warning gives them, without a shell: the band moves out of the pillar along the bisector (-1, 1)
+  const moved = p.run(...sets, "--no-stills");
+  assert.equal(moved.status, 0, moved.stderr);
+  const entry = p.items().slice(p.items().indexOf("gfx-add: begin note5-ticker"));
+  const ends = ["from", "to"].map(end => JSON.parse(new RegExp(`\\b${end}: (\\{[^}]+\\})`).exec(entry)![1]) as { u: number; v: number });
+  for (const [end, pinned] of [[ends[0], a], [ends[1], b]] as const) {
+    const du = end.u - pinned.u, dv = end.v - pinned.v;
+    assert.ok(du < 0 && Math.abs(du + dv) < 1e-5 && Math.abs(Math.hypot(du, dv) - distance) < 0.006, JSON.stringify(ends));
+  }
+  assert.doesNotMatch(moved.stdout, /a corner/);
 });
 
 test("wallat's clutter is kept, and over 0.05 m in front of the wall it is a warning for the piece", timeout, () => {

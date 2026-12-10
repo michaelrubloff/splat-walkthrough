@@ -62,8 +62,9 @@ items renders exactly as it always did, in every engine (`[gfx-idle]`).
   and a height under the structure: `tools/vclear.py`); the message, the bullets' colors and the LED color are the
   user's. It is a long band, so `export-gfx.mts` counts it as in frame when a third of its length is, and judges
   its letters where they are nearest (`[gfx-led]`). Its two notes pinned on two faces of a corner (`wallat`'s normals
-  more than 30 degrees apart) would run it straight through the corner: it stands out along the faces' bisector until
-  its housing is 0.08 m clear of each face, and says how far.
+  more than 30 degrees apart) run it straight through the corner. It stays at the pins (ruling R23) and the helper
+  warns, giving how far it must move out along the faces' bisector for its housing to clear each face by 0.08 m and
+  the two `--set '<piece>.from=...' --set '<piece>.to=...'` that move it there; offer them to the user.
 - **The look.** `textured: true` (the default) paints each plate with grain, uneven shading, a folded edge and
   screws, and softens its text a little, so it reads as an object in the place. Colors come from `src/brand.json`.
   The fonts are Google Fonts families named in `gfxItems.ts` (use the brand's); the graphics load them themselves,

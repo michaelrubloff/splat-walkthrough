@@ -30,12 +30,14 @@ export const TICKER_CORNER_DEG = 30; // two faces whose normals differ by more t
 export const TICKER_CLEAR = 0.08; // m: the housing stands this far clear of each face it passes (as ruling R9 asks of a wall)
 
 /**
- * A band pinned on two faces whose normals (`w1` the wall wallat fits at the first pin `a`, `w2` at the second `b`) differ by more
+ * A band pinned on two faces whose normals (`w1` the wall wallat fits at the first pin, `w2` at the second) differ by more
  * than 30 degrees runs straight across the corner between them and, at a pillar's corner, sinks into it. This is how far
- * to move it out, along the faces' bisector, so that its housing (from the line a-b to `back` behind it, toward the side
- * away from `faceToward`, and `rim` past each end) stands at least 0.08 m clear of the solid: for an outside corner (each
- * pin behind the other's face) that is in front of one face or the other, for an inside corner in front of both. Undefined
- * when the faces are one run; `by` is 0 when the band clears them already. Throws when the faces turn away from each other.
+ * to move the band with ends `a` and `b` (the pins, or where the user has put it) out, along the faces' bisector, so that
+ * its housing (from the line a-b to `back` behind it, toward the side away from `faceToward`, and `rim` past each end)
+ * stands at least 0.08 m clear of the solid: for an outside corner (each face's fitted point behind the other face) that
+ * is in front of one face or the other, for an inside corner in front of both. Undefined when the faces are one run; `by`
+ * is 0 when the band clears them already. Throws when the faces turn away from each other. Nothing is moved here: ruling
+ * R23 keeps the band at its pins, and the recipe offers the move.
  */
 export function tickerCorner(a: UV, b: UV, w1: { at: UV; normal: UV }, w2: { at: UV; normal: UV }, faceToward: UV,
     design: string | undefined): { angle: number; by: number; shift: UV } | undefined {
@@ -48,7 +50,9 @@ export function tickerCorner(a: UV, b: UV, w1: { at: UV; normal: UV }, w2: { at:
   const out = unit(bis), c = out.u * m1.u + out.v * m1.v; // the bisector moves each face's distance alike, by c a meter
   const f1 = (p: UV) => (p.u - w1.at.u) * m1.u + (p.v - w1.at.v) * m1.v; // in front of each face's visible front, m
   const f2 = (p: UV) => (p.u - w2.at.u) * m2.u + (p.v - w2.at.v) * m2.v;
-  const outside = f2(a) + f1(b) < 0; // each pin lies behind the other's face: a pillar, not the inside of a room
+  // each face's fitted point lies behind the other face: a pillar, not the inside of a room (from the walls, so a band
+  // already moved out is judged as the corner it was pinned on)
+  const outside = f2(w1.at) + f1(w2.at) < 0;
   const len = Math.hypot(b.u - a.u, b.v - a.v), d = { u: (b.u - a.u) / len, v: (b.v - a.v) / len };
   const mid = { u: (a.u + b.u) / 2, v: (a.v + b.v) / 2 };
   let n = { u: -d.v, v: d.u };
