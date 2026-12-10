@@ -28,7 +28,7 @@
  */
 import { FONT } from "./dotFont.ts";
 import { roomToWorld } from "./room.ts";
-import { boardFront, boardGrid, boardLayout, boardSettle, boardSpan, FLAP_CAP } from "./kinds/boardPlan.ts";
+import { boardCap, boardFront, boardGrid, boardScale, boardSettle, boardSpan } from "./kinds/boardPlan.ts";
 import { bladeDefaults, bladeLettering, BLADE_SETTLE, type BladeDesign } from "./kinds/bladePlan.ts";
 import { PYLON_CAP_DEFAULT as PYLON_CAP, PYLON_H_DEFAULT, PYLON_SETTLE, pylonLayout } from "./kinds/pylonPlan.ts";
 import { MARQUEE_CAP_DEFAULT, marqueeFront, marqueeLayout, marqueeSettled, type MarqueeDesign } from "./kinds/marqueePlan.ts";
@@ -176,7 +176,8 @@ export type BoardItem = Base & {
   at: P3; // on a wall: the back center on the wall plane; hung: the middle of the housing's top edge
   message: string[]; // one line per row of text (a dot board: seven rows a line); "shape: heart" draws a shape on a dot board instead
   cols?: number; // dots or characters across (default by design: 56, 20 or 64)
-  rows?: number; // dots or lines down (default by design: 14, 4 or 32)
+  rows?: number; // dots or lines down (default by design: 14, a split-flap board's lines, or 32)
+  scale?: number; // the cells and housing at this multiple of the design's size (default 1; a note sizes it so its capitals read)
 } & ({ mount: "wall"; normal: UV } | { mount: "hang"; hangTo: number; faceToward: UV });
 export type BladeItem = Base & OnWall & {
   kind: "blade";
@@ -633,16 +634,14 @@ export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center
     return { corners: [p(-F.w / 2, F.h / 2), p(F.w / 2, F.h / 2), p(-F.w / 2, -F.h / 2), p(F.w / 2, -F.h / 2)], center: F.center, capM: 7 * F.pitch };
   }
   if (it.kind === "board") {
-    const { w, h, depth, py } = boardSpan(it);
+    const { w, h, depth } = boardSpan(it);
     const { design } = boardGrid(it);
     const { o, n, right } = boardFrame(it);
-    const front = it.mount === "wall" ? boardFront(design).face : depth / 2; // the housing's front
+    const front = it.mount === "wall" ? boardFront(design, boardScale(it)).face : depth / 2; // the housing's front
     const cy = it.mount === "wall" ? o[1] : o[1] - h / 2;
     const c: V3 = [o[0] + front * n[0], cy, o[2] + front * n[2]];
     const p = (x: number, y: number): V3 => [c[0] + right[0] * x, c[1] + y, c[2] + right[2] * x];
-    const layout = boardLayout(it);
-    const capM = design === "splitFlap" ? FLAP_CAP : layout.shape ? 0 : layout.glyphRows * py;
-    return { corners: [p(-w / 2, h / 2), p(w / 2, h / 2), p(-w / 2, -h / 2), p(w / 2, -h / 2)], center: c, capM };
+    return { corners: [p(-w / 2, h / 2), p(w / 2, h / 2), p(-w / 2, -h / 2), p(w / 2, -h / 2)], center: c, capM: boardCap(it) };
   }
   if (it.kind === "screen") {
     const span = screenSpan(it);

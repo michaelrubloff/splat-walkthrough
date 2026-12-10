@@ -10,6 +10,7 @@ import * as neonPlan from "../src/kinds/neonPlan.ts";
 import { marqueeCapPx, marqueeSpan } from "../src/kinds/marqueePlan.ts";
 import { bladeDefaults, bladeLettering, BLADE_H, BLADE_OUT, BLADE_PLATE_W, BLADE_W } from "../src/kinds/bladePlan.ts";
 import { PYLON_CAP_DEFAULT, pylonProblems } from "../src/kinds/pylonPlan.ts";
+import { boardCap, boardGrid, boardSpan } from "../src/kinds/boardPlan.ts";
 import type { PylonItem } from "../src/gfxPlan.ts";
 import { wallWarnings } from "../src/gfxAdd.ts";
 
@@ -356,18 +357,26 @@ test("marquee says how wide and how high it stands, for the wall check: wider th
   assert.equal(RECIPES.marquee.build({ ...note, name: "note4-marquee", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Now showing all week"] }).item.text, "Now showing all week");
 });
 
-test("marquee warns when its capitals come to under 24 px at the note's distance, and never resizes them", timeout, () => {
+test("marquee sizes its capitals to read from where it is read: never under 0.6 m, at most 2 m, warning when they come out small", timeout, () => {
   const hFov = 70;
   const input = { ...note, name: "note4-marquee", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Open"], viewer: { u: 2, v: 39, hFov } };
   const built = RECIPES.marquee.build(input);
-  const [warning] = RECIPES.marquee.warn!(built.item, input);
+  assert.ok(marqueeCapPx(0.6, 40, hFov) < 24);
+  const cap = built.item.cap as number;
+  assert.ok(cap > 0.6 && marqueeCapPx(cap, 40, hFov) >= 24 - 1e-9 && marqueeCapPx(cap, 40, hFov) < 25, `${cap}`);
+  assert.deepEqual(RECIPES.marquee.warn!(built.item, input), [], "it reads");
+  assert.equal(RECIPES.marquee.build({ ...input, viewer: { u: 2, v: 4, hFov } }).item.cap, undefined, "near: the default, not written");
+  // capitals the user set smaller warn, with the height that reads
+  const small = RECIPES.marquee.build({ ...input, set: { cap: 0.6 } });
+  const [warning] = RECIPES.marquee.warn!(small.item, input);
   assert.match(warning, /^capitals 0\.60 m tall come to about 2\d px on a 1920x1080 frame from 40\.0 m \(24 px is the least\): /);
   assert.match(warning, /--set note4-marquee\.cap=0\.\d\d or pin the note nearer$/);
-  assert.equal(built.item.cap, undefined, "the piece stays as pinned");
-  assert.ok(marqueeCapPx(0.6, 40, hFov) < 24);
-  assert.deepEqual(RECIPES.marquee.warn!(built.item, { ...input, viewer: { u: 2, v: 4, hFov } }), []);
-  assert.deepEqual(RECIPES.marquee.warn!(built.item), [], "no camera, no warning");
-  assert.deepEqual(RECIPES.marquee.warn!(RECIPES.marquee.build({ ...input, set: { cap: 1.2 } }).item, input), [], "a taller one reads");
+  assert.deepEqual(RECIPES.marquee.warn!(small.item), [], "no camera, no warning");
+  // past 2 m they stop at 2 m and say so
+  const far = { ...input, viewer: { u: 2, v: -1, hFov, read: 200 } };
+  const huge = RECIPES.marquee.build(far);
+  assert.equal(huge.item.cap, 2);
+  assert.match(RECIPES.marquee.warn!(huge.item, far).join("\n"), /capitals 2\.00 m tall come to about \d+ px .*from 200\.0 m.*2 m at most.*pin the note nearer/);
 });
 
 test("blade recipe puts the bracket plate 0.01 m off the wall's visible front at the pinned height, with the wall's normal", timeout, () => {
@@ -457,7 +466,7 @@ test("ticker recipe runs from the first note's point to the second's, at their m
     ["bullets", "color", "from", "label", "message", "module", "pitch", "rods", "rows", "scroll", "to", "y"]);
   assert.equal(RECIPES.ticker.usesEnd, true);
   assert.equal(RECIPES.ticker.usesLine, false);
-  assert.deepEqual(RECIPES.ticker.measures, ["midspan"]);
+  assert.deepEqual(RECIPES.ticker.measures, ["midspan", "ends"]); // the wall at each end, for a corner
 });
 
 test("ticker recipe hangs rods from the underside at the middle when it is within 1.5 m above", timeout, () => {
@@ -536,7 +545,7 @@ test("board recipe on a wall: 0.01 m off the visible front at the pinned height,
   const slanted = RECIPES.board.build({ ...input, wall: { ...wall, normal: { u: 0.6, v: -0.8 } }, text: ["A", "B"] }).item;
   assert.ok(Math.abs((slanted.at as { u: number }).u - (2 + 0.006)) < 1e-12 && Math.abs((slanted.at as { v: number }).v - (-1 - 0.008)) < 1e-12);
   assert.deepEqual(slanted.message, ["A", "B"]);
-  assert.deepEqual(Object.keys(RECIPES.board.fields).sort(), ["at", "cols", "faceToward", "hangTo", "message", "mount", "normal", "rows"]);
+  assert.deepEqual(Object.keys(RECIPES.board.fields).sort(), ["at", "cols", "faceToward", "hangTo", "message", "mount", "normal", "rows", "scale"]);
   assert.deepEqual(RECIPES.board.measures, ["wall", "underside"]);
   assert.equal(RECIPES.board.needsText, true);
 });
@@ -576,8 +585,8 @@ test("board recipe stops without text, without its wall, or with a message too l
 
 test("a board says how wide and how high it stands, for the wall check, and no design is lit from within", timeout, () => {
   const input = { ...note, name: "note4-board", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Gate 7"], mount: "wall" as const };
-  for (const [design, w, h] of [["flipDot", 2.0, 0.55], ["splitFlap", 1.4, 0.5], ["discWall", 4.2, 2.1]] as const) {
-    const built = RECIPES.board.build({ ...input, design }).item;
+  for (const [design, w, h] of [["flipDot", 2.0, 0.55], ["splitFlap", 1.4, 0.16], ["discWall", 4.2, 2.1]] as const) {
+    const built = RECIPES.board.build({ ...input, design }).item; // one line: one row of flaps
     const { w: width, top } = RECIPES.board.wallSpan!(built);
     assert.ok(Math.abs(width - w) < 0.1, `${design}: ${width}`);
     assert.ok(Math.abs(top - (1.6 + h / 2)) < 0.06, `${design}: ${top}`);
@@ -709,4 +718,161 @@ test("a screen says how wide and how high it stands, for the wall check, warns o
   const span = RECIPES.screen.wallSpan!(wide);
   assert.match(wallWarnings(wall, span.w, span.top)[0], /^wider than the flat wall here \(3\.00 m\): make it narrower or move it/);
   assert.equal(wide.w, 4, "it stays as asked: a warning, never a resize");
+});
+
+// ------------------------------------------------------------------------------------- lettering sized to read
+// gfx-add measures how far each piece is read from on the walk (the farthest the camera is while it is finished and wholly
+// in frame, where the check judges its capitals) and passes it as viewer.read; the recipes size the lettering from it.
+const lens = 70, focalAt = (width = 1920) => width / 2 / Math.tan(lens / 2 * Math.PI / 180);
+const pxOf = (cap: number, distance: number, width = 1920) => cap * focalAt(width) / distance;
+const readFrom = (read: number, width?: number) => ({ u: 2, v: -1, hFov: lens, read, ...(width && { width }) }); // the camera on the pin: only `read` can size it
+const wallAt = { ...wall, at: { u: 2, v: -1, y: 2.6 } };
+const capOf = {
+  sign: (it: Record<string, unknown>) => (it.h as number) * 0.3,
+  label: (it: Record<string, unknown>) => (it.h as number) * (it.sub ? 0.25 : 0.32),
+  blade: (it: Record<string, unknown>) => bladeLettering(it as never, ((it.design as string) ?? "enamelShop") as never).cap,
+  pylon: (it: Record<string, unknown>) => (it.cap as number | undefined) ?? PYLON_CAP_DEFAULT,
+  marquee: (it: Record<string, unknown>) => (it.cap as number | undefined) ?? 0.6,
+  board: (it: Record<string, unknown>) => boardCap(it as never),
+};
+const reading = {
+  sign: { ...note, name: "note3-sign", underside: 3.6, faceToward, text: ["Exit"] },
+  label: { ...pin, text: ["Column 7"] },
+  labelSub: { ...pin },
+  placard: { ...pin, design: "placard" },
+  blade: { ...note, name: "note4-blade", at: wallAt.at, wall: wallAt, text: ["Bar"] },
+  pylon: { ...totem },
+  marquee: { ...note, name: "note4-marquee", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Open"] },
+  splitFlap: { ...note, name: "note4-board", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Gate 7"], design: "splitFlap", mount: "wall" as const },
+  flipDot: { ...note, name: "note4-board", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Gate 7"], design: "flipDot", mount: "wall" as const },
+};
+const kindOf = (key: string) => (key.startsWith("label") || key === "placard" ? "label" : key === "splitFlap" || key === "flipDot" ? "board" : key) as keyof typeof capOf;
+
+test("a measured reading distance sizes the lettering in place of the note's camera, for every kind that reads", timeout, () => {
+  for (const [key, input] of Object.entries(reading)) {
+    const kind = kindOf(key), d = key === "marquee" ? 40 : 15; // a marquee's 0.6 m capitals read from 15 m already
+    const at = RECIPES[kind].build(input as never).item;
+    const near = capOf[kind](at), far = capOf[kind](RECIPES[kind].build({ ...input, viewer: readFrom(d) } as never).item);
+    assert.ok(pxOf(far, d) >= 24 - 0.1, `${key}: ${pxOf(far, d).toFixed(1)} px from ${d} m`);
+    assert.ok(far > near, `${key}: ${far} > ${near}`);
+    // the same from where the note was pinned when nothing was measured on the walk (a label's plate stands 0.5 m nearer it)
+    const pinned = RECIPES[kind].build({ ...input, viewer: { u: 2, v: d - 1, hFov: lens } } as never).item;
+    assert.ok(pxOf(capOf[kind](pinned), d - 0.5) >= 24 - 0.1, `${key}: from the note's camera`);
+    // up close it keeps its own size
+    assert.equal(capOf[kind](RECIPES[kind].build({ ...input, viewer: readFrom(1) } as never).item), near, `${key}: near`);
+    // none of them warns when it reads
+    assert.deepEqual((RECIPES[kind].warn?.(RECIPES[kind].build({ ...input, viewer: readFrom(8) } as never).item, { ...input, viewer: readFrom(8) } as never) ?? [])
+      .filter(line => /px/.test(line)), [], key);
+  }
+  // a frame 1080 px wide (a vertical film) needs capitals 16/9 as tall for the same 24 px
+  const wide = capOf.sign(RECIPES.sign.build({ ...reading.sign, viewer: readFrom(11) }).item);
+  const tall = capOf.sign(RECIPES.sign.build({ ...reading.sign, viewer: readFrom(11, 1080) }).item);
+  assert.ok(Math.abs(pxOf(tall, 11, 1080) - 24) < 0.1 && tall > wide * 1.7, `${wide} ${tall}`);
+  // a pylon's capitals are the sign's, and a board's scale is written only when it grows
+  assert.equal(RECIPES.pylon.build({ ...totem, viewer: readFrom(15) }).item.cap, signCapHeight(15, lens));
+  assert.equal(RECIPES.board.build(reading.splitFlap).item.scale, undefined);
+  assert.equal(RECIPES.board.build({ ...reading.splitFlap, design: "discWall", viewer: readFrom(15) }).item.scale, undefined, "a disc wall's words read already");
+});
+
+test("each kind keeps its largest lettering and says so when that still comes to under 24 px where it is read", timeout, () => {
+  const most: Record<string, RegExp> = {
+    sign: /0\.35 m at most/, label: /0\.35 m at most/, labelSub: /0\.35 m at most/, placard: /0\.35 m at most/,
+    blade: /1\.4 m wide at most/, pylon: /0\.35 m at most/, marquee: /2 m at most/, splitFlap: /0\.35 m at most/, flipDot: /0\.35 m at most/,
+  };
+  for (const [key, input] of Object.entries(reading)) {
+    const kind = kindOf(key), d = key === "marquee" ? 200 : 60;
+    const far = { ...input, viewer: readFrom(d), ...(key === "blade" && { text: ["Dispensing chemist"] }) };
+    const item = RECIPES[kind].build(far as never).item;
+    const warnings = RECIPES[kind].warn!(item, far as never).join("\n");
+    const px = Math.round(pxOf(capOf[kind](item), d));
+    assert.ok(px < 24, `${key}: ${px} px`);
+    assert.match(warnings, new RegExp(`capitals [\\d.]+ m tall come to about ${px} px .*from ${d}\\.0 m`), `${key}: ${warnings}`);
+    assert.match(warnings, most[key], `${key}: ${warnings}`);
+    assert.match(warnings, /pin the note nearer/, key);
+  }
+  // a sign at its largest: 0.35 m capitals on a plate of 1.17 m
+  const sign = RECIPES.sign.build({ ...reading.sign, viewer: readFrom(60) }).item;
+  assert.ok(Math.abs(capOf.sign(sign) - 0.35) < 0.002);
+  // a board at its largest: capitals of 0.35 m
+  assert.ok(Math.abs(boardCap(RECIPES.board.build({ ...reading.splitFlap, viewer: readFrom(60) }).item as never) - 0.35) < 0.002);
+});
+
+test("a hung board grows no lower than the floor under it, and says so", timeout, () => {
+  const hung = { ...note, name: "note4-board", underside: 2.5, faceToward, text: ["Gate 7", "On time", "Boarding"], design: "splitFlap",
+    mount: "hang" as const, ground: 0.05 };
+  const item = RECIPES.board.build({ ...hung, viewer: readFrom(40) }).item;
+  const bottom = 2.5 - 0.45 - boardSpan(item as never).h;
+  assert.ok(bottom >= 0.05 - 1e-9 && bottom < 0.06, `${bottom}`);
+  assert.ok((item.scale as number) > 5 && boardCap(item as never) < 0.35, `${item.scale}`);
+  assert.match(RECIPES.board.warn!(item, { ...hung, viewer: readFrom(40) }).join("\n"), /come to about \d+ px .*floor.*pin the note nearer/);
+});
+
+test("a split-flap note gets a row for each line, its flaps sized to read", timeout, () => {
+  const one = RECIPES.board.build({ ...reading.splitFlap, viewer: readFrom(15) }).item;
+  assert.equal(boardGrid(one as never).rows, 1);
+  assert.equal(one.rows, undefined, "the default, not written");
+  assert.ok(pxOf(boardCap(one as never), 15) >= 24 - 0.1);
+  const three = RECIPES.board.build({ ...reading.splitFlap, text: ["Gate 7", "On time", "Boarding"] }).item;
+  assert.equal(boardGrid(three as never).rows, 3);
+});
+
+// ------------------------------------------------------------------------------------- a ticker round a corner
+// Two pins on two faces of a pillar's corner: face 1 is the plane u = 0 facing +u, face 2 the plane v = 0 facing +v, the
+// pillar where u < 0 and v < 0. The walker stands out at (4, 4).
+const fit = (at: { u: number; v: number; y: number }, normal: { u: number; v: number }) =>
+  ({ at, normal, along: { u: normal.v, v: -normal.u }, ground: 0, width: 0.6, top: 4, rms: 0.01 });
+const corner = { ...note, name: "note5-ticker", text: ["Main hall"], faceToward: { u: 4, v: 4 },
+  at: { u: 0, v: -0.8, y: 2.4 }, end: { u: -0.8, v: 0, y: 2.4 } };
+const onFaces = { ...corner, wall: fit(corner.at, { u: 1, v: 0 }), endWall: fit(corner.end, { u: 0, v: 1 }) };
+/** The housing's footprint, from the item: its LEDs on the line from-to, `back` behind them, `rim` past each end. */
+const housing = (it: Record<string, unknown>, back: number, rim: number) => {
+  const from = it.from as { u: number; v: number }, to = it.to as { u: number; v: number };
+  const len = Math.hypot(to.u - from.u, to.v - from.v), d = { u: (to.u - from.u) / len, v: (to.v - from.v) / len };
+  const mid = { u: (from.u + to.u) / 2, v: (from.v + to.v) / 2 };
+  let n = { u: -d.v, v: d.u };
+  const face = it.faceToward as { u: number; v: number };
+  if (n.u * (face.u - mid.u) + n.v * (face.v - mid.v) < 0) n = { u: -n.u, v: -n.v };
+  const points: { u: number; v: number }[] = [];
+  for (let s = -len / 2 - rim; s <= len / 2 + rim + 1e-9; s += (len + 2 * rim) / 200) {
+    for (const t of [0, back / 2, back]) points.push({ u: mid.u + s * d.u - t * n.u, v: mid.v + s * d.v - t * n.v });
+  }
+  return points;
+};
+
+test("a ticker pinned on two faces of a corner stands out from them, its housing 0.08 m clear of each, and says so", timeout, () => {
+  const { item } = RECIPES.ticker.build(onFaces);
+  // out of the pillar (in front of one face or the other) by 0.08 m everywhere, and only just
+  const clear = housing(item, 0.124, 0.04).map(p => Math.max(p.u, p.v));
+  assert.ok(Math.min(...clear) >= 0.08 - 1e-6, `${Math.min(...clear)}`);
+  assert.ok(Math.min(...clear) < 0.09, "no farther than it needs");
+  // moved along the faces' bisector, both ends alike
+  const from = item.from as { u: number; v: number }, to = item.to as { u: number; v: number };
+  const shift = { u: from.u - corner.at.u, v: from.v - corner.at.v };
+  assert.ok(Math.abs(shift.u - shift.v) < 1e-9 && shift.u > 0);
+  assert.ok(Math.abs(to.u - corner.end.u - shift.u) < 1e-9 && Math.abs(to.v - corner.end.v - shift.v) < 1e-9);
+  const [warning] = RECIPES.ticker.warn!(item, onFaces).filter(line => /corner/.test(line));
+  assert.match(warning, /^the two notes are on faces 90 degrees apart \(a corner\): the band stands [\d.]+ m out from them so its housing clears each face by 0\.08 m; pin both notes on one face to keep it on them$/);
+  // a slimmer newsCrawl housing needs less
+  const news = RECIPES.ticker.build({ ...onFaces, design: "newsCrawl" }).item;
+  assert.ok((news.from as { u: number }).u < from.u);
+  assert.ok(Math.min(...housing(news, 0.079, 0.05).map(p => Math.max(p.u, p.v))) >= 0.08 - 1e-6);
+  // faces 30 degrees apart or less are one run: it stays at the pins, as without walls
+  const gentle = { ...onFaces, endWall: fit(corner.end, { u: Math.cos(Math.PI / 6), v: Math.sin(Math.PI / 6) }) };
+  assert.deepEqual(RECIPES.ticker.build(gentle).item.from, { u: 0, v: -0.8 });
+  assert.equal(RECIPES.ticker.warn!(RECIPES.ticker.build(gentle).item, gentle).some(line => /corner/.test(line)), false);
+  assert.deepEqual(RECIPES.ticker.build(corner).item.from, { u: 0, v: -0.8 }, "no walls measured");
+  assert.deepEqual(RECIPES.ticker.build({ ...onFaces, endWall: undefined }).item.from, { u: 0, v: -0.8 }, "one wall is not a corner");
+});
+
+test("a ticker pinned on the two walls of an inside corner stands out from both", timeout, () => {
+  // the walls u = 0 (facing +u) and v = 0 (facing +v) meet at an inside corner; the room is where u > 0 and v > 0
+  const inside = { ...corner, at: { u: 0, v: 1.2, y: 2.4 }, end: { u: 1.2, v: 0, y: 2.4 } };
+  const input = { ...inside, wall: fit(inside.at, { u: 1, v: 0 }), endWall: fit(inside.end, { u: 0, v: 1 }) };
+  const { item } = RECIPES.ticker.build(input);
+  const clear = housing(item, 0.124, 0.04).map(p => Math.min(p.u, p.v));
+  assert.ok(Math.min(...clear) >= 0.08 - 1e-6 && Math.min(...clear) < 0.09, `${Math.min(...clear)}`);
+  assert.match(RECIPES.ticker.warn!(item, input).join("\n"), /faces 90 degrees apart \(a corner\)/);
+  // two faces turned away from each other (the two sides of a thin wall) cannot carry one band
+  assert.throws(() => RECIPES.ticker.build({ ...input, endWall: fit(inside.end, { u: -1, v: 0 }) }),
+    /note5-ticker: the two notes are on faces 180 degrees apart: pin both on the same side/);
 });

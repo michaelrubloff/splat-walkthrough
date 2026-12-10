@@ -24,7 +24,7 @@ import { world, type BoardItem, type RGB } from "../gfxPlan.ts";
 import { deadMask } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
 import {
-  BOARD_DIMS, boardCell, boardCheck, boardGrid, boardLayout, boardSpan, FLAP_ALPHABET, FLAP_CAP, FLAP_HEIGHT, flapPose, type BoardDesign, type BoardState,
+  BOARD_DIMS, boardCell, boardCheck, boardGrid, boardLayout, boardScale, boardSpan, FLAP_ALPHABET, FLAP_CAP, FLAP_HEIGHT, flapPose, type BoardDesign, type BoardState,
 } from "./boardPlan.ts";
 import "./designs.ts";
 
@@ -68,7 +68,7 @@ function frameBars(W: number, H: number, margin: number, depth: number) {
 /** A dot board's body: the case, the frame, a cup round every dot and a disc on each, turned from the state. */
 function dotBody(x: Fitted, it: BoardItem, design: "flipDot" | "discWall", m: Materials, stuck: boolean[] | undefined): Body {
   const { cols, rows } = boardGrid(it);
-  const { w: W, h: H } = boardSpan(it);
+  const { w: W, h: H } = boardSpan(it, 1); // drawn at the design's size: makeBoard scales the whole body
   const dim = BOARD_DIMS[design];
   const group = new THREE.Group();
   const plateZ = dim.housing - 0.02; // the black plate the dots sit on; the frame stands 0.02 m proud of it
@@ -167,7 +167,7 @@ function flapGeometry(w: number, hh: number) {
 
 function flapBody(x: Fitted, it: BoardItem, m: Materials, stuck: boolean[] | undefined): Body {
   const { cols, rows } = boardGrid(it);
-  const { w: W, h: H } = boardSpan(it);
+  const { w: W, h: H } = boardSpan(it, 1); // drawn at the design's size: makeBoard scales the whole body
   const dim = BOARD_DIMS.splitFlap;
   const hh = FLAP_HEIGHT / 2, back = 0.03, zH = 0.05; // half a flap; the back plate's depth; the hinge's depth
   const group = new THREE.Group();
@@ -182,7 +182,8 @@ function flapBody(x: Fitted, it: BoardItem, m: Materials, stuck: boolean[] | und
   for (let r = 0; r < rows; r++) for (let c = 1; c < cols; c++) {
     dividers.push(place(V((c - cols / 2) * dim.px, cy(r), back + reach / 2), V(0.003, dim.py - 0.01, reach)));
   }
-  group.add(instances(unitBox(), m.trim, rails), instances(unitBox(), m.case, dividers));
+  // one row of flaps has no rails between rows: no empty mesh for them
+  group.add(...(rails.length ? [instances(unitBox(), m.trim, rails)] : []), instances(unitBox(), m.case, dividers));
   const spots: [number, number][] = [];
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) spots.push([cx(c), cy(r)]);
   const spindles = instances(unitRod().rotateZ(Math.PI / 2), m.steel,
@@ -298,6 +299,8 @@ export function makeBoard(x: Ctx, it: BoardItem): Built {
     steel: metal([0.42, 0.43, 0.45], 0.4, 0.85),
   };
   const body = design === "splitFlap" ? flapBody(fitted, it, m, stuck) : dotBody(fitted, it, design, m, stuck);
+  const scale = boardScale(it);
+  body.group.scale.setScalar(scale); // cells and housing grow together; the mount and the rods are made at the board's size
   const root = it.mount === "wall" ? faceGroup(world(it.at.u, it.at.v, it.at.y), { u: it.at.u + it.normal.u, v: it.at.v + it.normal.v })
     : faceGroup(world(it.at.u, it.at.v, it.at.y), it.faceToward);
   if (it.mount === "wall") {
@@ -324,7 +327,7 @@ export function makeBoard(x: Ctx, it: BoardItem): Built {
   return {
     objects: [root],
     metrics: `board "${it.name}" ${design} ${layout.cols}x${layout.rows}, ${span.w.toFixed(2)}x${span.h.toFixed(2)} m, ${it.mount}, `
-      + `${layout.shape ? `shape ${layout.shape}` : `capitals ${body.capM.toFixed(3)} m`}, ${draws} draws, ${stuckCount} dead`,
+      + `${layout.shape ? `shape ${layout.shape}` : `capitals ${(body.capM * scale).toFixed(3)} m`}${scale === 1 ? "" : ` (scale ${scale})`}, ${draws} draws, ${stuckCount} dead`,
     step: s => body.step(it.t0 + s),
   };
 }

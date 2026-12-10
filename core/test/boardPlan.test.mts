@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { BoardItem } from "../src/gfxPlan.ts";
 import {
-  BOARD_COL_STEP, BOARD_DEFAULTS, BOARD_DOT_FLIP, BOARD_FLAP_STEP, BOARD_JITTER, FLAP_ALPHABET, boardCell, boardCheck, boardDelay,
+  BOARD_COL_STEP, BOARD_DEFAULTS, BOARD_DOT_FLIP, BOARD_FLAP_STEP, BOARD_JITTER, FLAP_ALPHABET, boardCap, boardCell, boardCheck, boardDelay,
   boardFront, boardGrid, boardLayout, boardSettle, boardSpan, flapChar, flapPose,
 } from "../src/kinds/boardPlan.ts";
 
@@ -12,11 +12,37 @@ const hung = (more: Partial<BoardItem> = {}): BoardItem =>
   ({ kind: "board", name: "info", t0: 2, at: { u: 1, v: 2, y: 2.4 }, mount: "hang", hangTo: 3, faceToward: { u: 0, v: 5 }, message: ["Open"], ...more }) as BoardItem;
 const board = (design: string, more: Record<string, unknown> = {}) => ({ ...wall, design, ...more }) as BoardItem;
 
-test("the three designs have the brief's default grids", limit, () => {
-  assert.deepEqual(BOARD_DEFAULTS, { flipDot: { cols: 56, rows: 14 }, splitFlap: { cols: 20, rows: 4 }, discWall: { cols: 64, rows: 32 } });
+test("the three designs have the brief's default grids; a split-flap board has a row for each line of its message", limit, () => {
+  assert.deepEqual(BOARD_DEFAULTS, { flipDot: { cols: 56, rows: 14 }, splitFlap: { cols: 20 }, discWall: { cols: 64, rows: 32 } });
   assert.deepEqual(boardGrid(wall), { design: "flipDot", cols: 56, rows: 14 });
-  assert.deepEqual(boardGrid(board("splitFlap")), { design: "splitFlap", cols: 20, rows: 4 });
+  assert.deepEqual(boardGrid(board("splitFlap")), { design: "splitFlap", cols: 20, rows: 1 }, "one line, one row: no blank rows under it");
+  assert.deepEqual(boardGrid(board("splitFlap", { message: ["Gate 7", "On time", "Boarding"] })), { design: "splitFlap", cols: 20, rows: 3 });
+  assert.deepEqual(boardGrid(board("splitFlap", { message: ["Gate 7"], rows: 4 })), { design: "splitFlap", cols: 20, rows: 4 }, "rows as given");
+  assert.equal(boardGrid(board("splitFlap", { message: [] })).rows, 1, "at least one");
   assert.deepEqual(boardGrid(board("discWall", { cols: 40, rows: 20 })), { design: "discWall", cols: 40, rows: 20 });
+  assert.equal(boardGrid(board("flipDot", { message: ["A", "B"] })).rows, 14, "a dot board keeps its dot rows");
+});
+
+test("scale grows a board's cells and housing together, its mount staying as deep", limit, () => {
+  for (const design of ["flipDot", "splitFlap", "discWall"]) {
+    const one = boardSpan(board(design)), two = boardSpan(board(design, { scale: 2 }));
+    for (const key of ["w", "h", "depth", "px", "py"] as const) assert.ok(Math.abs(two[key] - 2 * one[key]) < 1e-12, `${design} ${key}`);
+    const front = boardFront(design as never), far = boardFront(design as never, 2);
+    assert.equal(far.hardware, front.hardware, `${design}: the mount is as deep`);
+    assert.ok(Math.abs(far.face - (front.hardware + 2 * (front.face - front.hardware))) < 1e-12, `${design}: the housing twice as deep`);
+    assert.ok(far.face - 0.08 > -1e-9, "ruling R9: the front stays at least 0.08 m off the wall");
+  }
+  assert.deepEqual(boardSpan(board("splitFlap", { scale: 1 })), boardSpan(board("splitFlap")));
+  assert.deepEqual(boardSpan(board("splitFlap", { scale: 3 }), 1), boardSpan(board("splitFlap")), "the builder's own scale-1 body");
+  for (const scale of [0.2, 9, NaN, "2"]) {
+    assert.throws(() => boardCheck(board("splitFlap", { scale })), /board "info": scale must be a number from 0.25 to 8/, String(scale));
+  }
+  assert.doesNotThrow(() => boardCheck(board("splitFlap", { scale: 4.5 })));
+  // the capitals' height the reports judge: a flap's print, or seven dot rows (times the font's magnification), times the scale
+  assert.ok(Math.abs(boardCap(board("splitFlap", { scale: 3 })) - 3 * 0.064) < 1e-12);
+  assert.ok(Math.abs(boardCap(board("flipDot", { scale: 1.5 })) - 1.5 * 7 * 0.0345) < 1e-12);
+  assert.equal(boardCap(board("flipDot", { message: ["shape: heart"] })), 0, "a shape has no capitals");
+  assert.ok(boardCap(board("discWall")) > 0.4, "a disc wall's words are as large as it goes");
 });
 
 test("a dot flips from 0 when the wave reaches its column to 1 after 0.08 s, and stays", limit, () => {
@@ -187,7 +213,7 @@ test("text is set in the 5 x 7 font, centered; a second line stacks under it; a 
 
 test("a flap board lays its lines out in rows, left aligned, and numbers each character's steps", limit, () => {
   const l = boardLayout(board("splitFlap", { message: ["ny", "1 b"] }));
-  assert.equal(l.cols * l.rows, 80);
+  assert.equal(l.cols * l.rows, 40, "a row for each line");
   assert.deepEqual([l.chars![0], l.chars![1], l.chars![2], l.chars![20], l.chars![21], l.chars![22]], ["N", "Y", " ", "1", " ", "B"]);
   assert.equal(l.steps![0], FLAP_ALPHABET.indexOf("N"));
   assert.equal(l.steps![2], 0);
@@ -195,8 +221,8 @@ test("a flap board lays its lines out in rows, left aligned, and numbers each ch
 });
 
 test("a board is sized from its grid and stands on mounts that bridge to the wall", limit, () => {
-  for (const [design, w, h] of [["flipDot", 2.0, 0.55], ["splitFlap", 1.4, 0.5], ["discWall", 4.2, 2.1]] as const) {
-    const span = boardSpan(board(design));
+  for (const [design, w, h] of [["flipDot", 2.0, 0.55], ["splitFlap", 1.4, 0.16], ["discWall", 4.2, 2.1]] as const) {
+    const span = boardSpan(board(design)); // a one-line split-flap board is one row high
     assert.ok(Math.abs(span.w - w) < 0.1 && Math.abs(span.h - h) < 0.1, `${design} ${span.w} x ${span.h}`);
     const front = boardFront(design);
     assert.ok(front.face >= 0.08, `${design}: front at ${front.face} m`);

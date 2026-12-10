@@ -3531,7 +3531,7 @@ test("stuck flaps keep a character of their own for good while the rest read the
   const { deadMask } = await import("../src/gfxTreat.ts");
   await withSignDoc(async () => {
     t.mock.method(console, "log", () => {});
-    const item = boardItem("splitFlap", { seed: 3, treat: ["deadBulbs"], message: ["GATE 7"] });
+    const item = boardItem("splitFlap", { seed: 3, treat: ["deadBulbs"], message: ["GATE 7"], rows: 4 }); // 80 flaps
     const { gfx } = await buildBoards([item], t);
     const dead = deadMask(3, 80);
     assert.equal(dead.filter(Boolean).length, 10);
@@ -3728,7 +3728,8 @@ test("a default board of each design costs a handful of draw calls, however many
     t.mock.method(console, "log", () => {});
     const counts: Record<string, number> = {};
     for (const [design, dots] of [["flipDot", 784], ["splitFlap", 80], ["discWall", 2048]] as const) {
-      for (const item of [boardItem(design), hungBoard(design)]) {
+      const grid = design === "splitFlap" ? { rows: 4 } : {}; // four rows of flaps, as the cost was measured
+      for (const item of [boardItem(design, grid), hungBoard(design, grid)]) {
         const { gfx } = await buildBoards([item], t);
         const meshes = meshesOf(gfx);
         counts[`${design} ${item.mount}`] = meshes.length;
@@ -3755,6 +3756,35 @@ test("a board plans its face, a settled time and the film's resolve check", { ti
   assert.ok(settledOf(baseBoard) > 0.1 && settledOf(boardItem("splitFlap")) > 0.5);
   const { o, n } = boardFrame(hungBoard("flipDot"));
   assert.ok(Math.hypot(n[0], n[2]) > 0.999 && Math.abs(o[1] - 2.6) < 1e-9);
+});
+
+test("a scaled board grows as a whole in the scene, its cells and capitals with it", { timeout: 60_000 }, async t => {
+  assert.ok(Math.abs(faceOf(boardItem("splitFlap", { scale: 2.5 })).capM - 2.5 * 0.064) < 1e-12);
+  assert.ok(Math.abs(faceOf(boardItem("flipDot", { scale: 2 })).capM - 2 * faceOf(baseBoard).capM) < 1e-12);
+  const wallFront = faceOf(boardItem("splitFlap", { scale: 2 })).center[2] - 2; // the wall plane is v = 2 (z = 2 here)
+  assert.ok(Math.abs(wallFront - boardPlan.boardFront("splitFlap", 2).face) < 1e-9, "its face stands where the reports put it");
+  await withSignDoc(async () => {
+    t.mock.method(console, "log", () => {});
+    for (const make of [boardItem, hungBoard]) {
+      const spread: number[] = [];
+      for (const scale of [1, 2]) {
+        const item = make("splitFlap", { scale, message: ["GATE 7", "NYC"] });
+        const { gfx } = await buildBoards([item], t);
+        const box = new THREE.Box3();
+        for (const root of gfx.objects) { root.updateMatrixWorld(true); box.expandByObject(root); }
+        const span = boardPlan.boardSpan(item);
+        // it faces +v (+z), so its width runs along x: the housing's frame is the widest part
+        assert.ok(Math.abs(box.max.x - box.min.x - span.w) < 0.01, `${item.mount} x${scale}: ${box.max.x - box.min.x} vs ${span.w}`);
+        const flaps = discsOf(gfx), m = new THREE.Matrix4(), p = new THREE.Vector3();
+        const xs = Array.from({ length: flaps.count }, (_, i) => {
+          flaps.getMatrixAt(i, m);
+          return p.setFromMatrixPosition(m.premultiply(flaps.matrixWorld)).x;
+        });
+        spread.push(Math.max(...xs) - Math.min(...xs));
+      }
+      assert.ok(Math.abs(spread[1] / spread[0] - 2) < 0.02, `the flaps spread twice as wide: ${spread}`);
+    }
+  });
 });
 
 test("PlayCanvas refuses every board design before writing, Radix takes them", { timeout: 10_000 }, () => {

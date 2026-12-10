@@ -48,11 +48,49 @@ export type HangSample = { underside: number; layers?: number[] };
 const HANG_AGREE = 0.3; // m: two points are on one structure when their layers are this close
 const HANG_DENSE = 0.25; // a layer is dense with at least this share of the profile's peak
 
-/** The dense layers of a vclear profile line ("   opacity by height above 2 m: 2.5:9 2.9:310 ..."), lowest first. */
-export function denseLayers(profile: string): number[] {
-  const bins = [...profile.matchAll(/(\d+(?:\.\d+)?):(\d+)/g)].map(m => [Number(m[1]), Number(m[2])] as const);
+/** One 0.05 m bin of a vclear profile: its lower edge's height and the opacity in it. */
+export type ProfileBin = readonly [height: number, opacity: number];
+
+/**
+ * The whole profile `vclear.py --profile` prints after a point's lines ("   profile: [[2.05, 9.1], [2.9, 310.4], ...]"),
+ * or undefined for any other line. Its line for people stops at 400 characters, so a deck over a run of thin layers
+ * (the Queensboro deck at 4.7 m) is only in this one.
+ */
+export function profileBins(line: string | undefined): ProfileBin[] | undefined {
+  const match = /^\s*profile: (\[.*\])\s*$/.exec(line ?? "");
+  if (!match) return undefined;
+  const bins: unknown = JSON.parse(match[1]);
+  if (!Array.isArray(bins) || !bins.every(b => Array.isArray(b) && b.length === 2 && b.every(finite))) {
+    throw new Error(`vclear printed a profile that is not [height, opacity] pairs: ${match[1].slice(0, 80)}`);
+  }
+  return bins as ProfileBin[];
+}
+
+/** The dense layers of a profile (vclear's bins, or its line for people "2.5:9 2.9:310 ..."), lowest first. */
+export function denseLayers(profile: string | readonly ProfileBin[]): number[] {
+  const bins = typeof profile === "string"
+    ? [...profile.matchAll(/(\d+(?:\.\d+)?):(\d+)/g)].map(m => [Number(m[1]), Number(m[2])] as const)
+    : profile;
   const peak = Math.max(0, ...bins.map(([, count]) => count));
   return bins.filter(([, count]) => count >= HANG_DENSE * peak).map(([height]) => height).sort((a, b) => a - b);
+}
+
+const OVERHEAD = 2.2; // m above the ground: a click this high is on what to hang from
+const clickedOverhead = (ground: number, point: { y: number } | null | undefined) =>
+  !!point && Number.isFinite(point.y) && point.y >= ground + OVERHEAD;
+
+export const HANG_WITHIN = 6; // m: what a sign, a board or a screen hangs from is at most this far above the ground at the click
+
+/**
+ * Whether a piece can hang from `underside` (signHang's answer): the click itself was overhead, or the underside is at
+ * most 6 m above the ground at the click. Notes are mostly clicked on the floor, so the ground is what counts, not the
+ * clicked point (a 2.9 m ceiling or a 4.8 m deck over a floor click both hang it).
+ */
+export function hangReach(ground: number, point: { y: number } | null | undefined, underside: number): { ok: boolean; why: string } {
+  if (clickedOverhead(ground, point) && Math.abs(underside - point!.y) < 1e-9) return { ok: true, why: "the click is overhead" };
+  const rise = underside - ground;
+  if (rise <= HANG_WITHIN + 1e-9) return { ok: true, why: `an underside ${underside.toFixed(2)} m is ${rise.toFixed(2)} m above the ground` };
+  return { ok: false, why: `the nearest underside is ${rise.toFixed(2)} m above the ground (more than ${HANG_WITHIN} m)` };
 }
 
 /**
@@ -62,7 +100,7 @@ export function denseLayers(profile: string): number[] {
  * the clicked point first. None when nothing dense is overhead.
  */
 export function signHang(ground: number, point: { y: number } | null | undefined, samples: HangSample[]): number | undefined {
-  if (point && Number.isFinite(point.y) && point.y >= ground + 2.2) return point.y;
+  if (clickedOverhead(ground, point)) return point!.y;
   const layersOf = (s: HangSample) =>
     (s.layers?.length ? s.layers : Number.isFinite(s.underside) ? [s.underside] : []).filter(h => h > ground + 1);
   const all = samples.map(layersOf);
@@ -345,25 +383,18 @@ export function anchorOf(notes: Note[], id: number): { anchor: UV; t: number } |
   return { anchor: { u: note.point.u, v: note.point.v }, t: note.t };
 }
 
-export const BOARD_HANG_WITHIN = 2; // m: a board or a screen hangs when an underside is this close above its note's point
-
 /**
- * Where a board (or a screen) goes: as asked (--mount), else on the wall when wallat accepts the click as one (`wallOk`, ruling R15),
- * else hung when something to hang from was measured within 2 m above the
- * note's point (a click overhead is its own underside), else on the wall. `underside` is signHang's answer.
+ * Where a board (or a screen) goes: as asked (--mount), else on the wall when wallat accepts the click as one (`wallOk`,
+ * ruling R15), else hung when hangReach accepts what was measured overhead (`underside`, signHang's answer: the click
+ * overhead, or an underside within 6 m above the ground at the click), else on the wall.
  */
 export function boardMount(requested: "wall" | "hang" | undefined, point: { y: number } | null | undefined, ground: number | undefined,
     underside: number | undefined, wallOk?: boolean): { mount: "wall" | "hang"; why: string } {
   if (requested) return { mount: requested, why: `--mount ${requested}` };
   if (wallOk) return { mount: "wall", why: "wallat accepts the click as a wall" }; // ruling R15: a wall wins
-  if (underside !== undefined && Number.isFinite(underside)) {
-    const above = underside - (point && Number.isFinite(point.y) ? point.y : (ground ?? 0) + 1.5);
-    if (above <= BOARD_HANG_WITHIN + 1e-9) {
-      return { mount: "hang", why: above <= 1e-9 ? "the click is overhead" : `an underside ${underside.toFixed(2)} m is ${above.toFixed(2)} m above the point` };
-    }
-    return { mount: "wall", why: `the nearest underside is ${above.toFixed(2)} m above the point (more than ${BOARD_HANG_WITHIN} m)` };
-  }
-  return { mount: "wall", why: "nothing to hang from overhead" };
+  if (underside === undefined || !Number.isFinite(underside)) return { mount: "wall", why: "nothing to hang from overhead" };
+  const reach = hangReach(ground ?? 0, point, underside);
+  return { mount: reach.ok ? "hang" : "wall", why: reach.why };
 }
 
 /** A piece that hangs on a wall is measured from the point its note was pinned at, on the wall itself. */

@@ -136,9 +136,9 @@ for (const it of resolved.items) {
       + `front ${neonFront(designOf(it).id as NeonDesign).face.toFixed(3)} m off the wall${neonChaseCycle(it) ? `, chase ${neonChaseCycle(it)} s` : ""}`);
   }
   if (it.kind === "board") {
-    const { design, cols, rows } = boardGrid(it), span = boardSpan(it);
-    console.log(`  ${design}, ${cols} x ${rows}, ${span.w.toFixed(2)} x ${span.h.toFixed(2)} m, `
-      + (it.mount === "wall" ? `on the wall, front ${boardFront(design).face.toFixed(3)} m off it` : `hung ${(it.hangTo - it.at.y).toFixed(2)} m from rods`)
+    const { design, cols, rows } = boardGrid(it), span = boardSpan(it), scale = it.scale ?? 1;
+    console.log(`  ${design}, ${cols} x ${rows}${scale === 1 ? "" : ` at scale ${scale}`}, ${span.w.toFixed(2)} x ${span.h.toFixed(2)} m, `
+      + (it.mount === "wall" ? `on the wall, front ${boardFront(design, scale).face.toFixed(3)} m off it` : `hung ${(it.hangTo - it.at.y).toFixed(2)} m from rods`)
       + `, flips for ${boardSettle(it).toFixed(1)} s from t0`);
   }
   if (it.kind === "blade") {

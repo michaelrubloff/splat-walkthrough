@@ -20,3 +20,52 @@ export const tickerMessageProblem = (message: string): string | undefined => {
 /** Height of a ticker design's housing top above the middle of its LEDs, where its rods start (the one place this is decided). */
 export const tickerTopAbove = (design: string | undefined, rows: number, pitch: number) =>
   rows * pitch / 2 + (design === "fullColor" ? 0.09 : design === "newsCrawl" ? 0.05 : 0.07); // rim, and the board's lugs
+
+/** How far a design's housing reaches behind the LEDs (`back`) and past each end of them (`rim`), m (ticker.ts draws it). */
+export const tickerHousing = (design: string | undefined) =>
+  design === "newsCrawl" ? { back: 0.075 + 0.004, rim: 0.05 } : { back: 0.12 + 0.004, rim: 0.04 };
+
+type UV = { u: number; v: number };
+export const TICKER_CORNER_DEG = 30; // two faces whose normals differ by more than this are a corner, not one run
+export const TICKER_CLEAR = 0.08; // m: the housing stands this far clear of each face it passes (as ruling R9 asks of a wall)
+
+/**
+ * A band pinned on two faces whose normals (`w1` the wall wallat fits at the first pin `a`, `w2` at the second `b`) differ by more
+ * than 30 degrees runs straight across the corner between them and, at a pillar's corner, sinks into it. This is how far
+ * to move it out, along the faces' bisector, so that its housing (from the line a-b to `back` behind it, toward the side
+ * away from `faceToward`, and `rim` past each end) stands at least 0.08 m clear of the solid: for an outside corner (each
+ * pin behind the other's face) that is in front of one face or the other, for an inside corner in front of both. Undefined
+ * when the faces are one run; `by` is 0 when the band clears them already. Throws when the faces turn away from each other.
+ */
+export function tickerCorner(a: UV, b: UV, w1: { at: UV; normal: UV }, w2: { at: UV; normal: UV }, faceToward: UV,
+    design: string | undefined): { angle: number; by: number; shift: UV } | undefined {
+  const unit = (p: UV) => { const l = Math.hypot(p.u, p.v); return { u: p.u / l, v: p.v / l }; };
+  const m1 = unit(w1.normal), m2 = unit(w2.normal);
+  const angle = (Math.acos(Math.max(-1, Math.min(1, m1.u * m2.u + m1.v * m2.v))) * 180) / Math.PI;
+  if (!(angle > TICKER_CORNER_DEG + 1e-6)) return undefined;
+  const bis = { u: m1.u + m2.u, v: m1.v + m2.v };
+  if (Math.hypot(bis.u, bis.v) < 0.2) throw new Error(`the two notes are on faces ${Math.round(angle)} degrees apart: pin both on the same side`);
+  const out = unit(bis), c = out.u * m1.u + out.v * m1.v; // the bisector moves each face's distance alike, by c a meter
+  const f1 = (p: UV) => (p.u - w1.at.u) * m1.u + (p.v - w1.at.v) * m1.v; // in front of each face's visible front, m
+  const f2 = (p: UV) => (p.u - w2.at.u) * m2.u + (p.v - w2.at.v) * m2.v;
+  const outside = f2(a) + f1(b) < 0; // each pin lies behind the other's face: a pillar, not the inside of a room
+  const len = Math.hypot(b.u - a.u, b.v - a.v), d = { u: (b.u - a.u) / len, v: (b.v - a.v) / len };
+  const mid = { u: (a.u + b.u) / 2, v: (a.v + b.v) / 2 };
+  let n = { u: -d.v, v: d.u };
+  if (n.u * (faceToward.u - mid.u) + n.v * (faceToward.v - mid.v) < 0) n = { u: -n.u, v: -n.v };
+  const { back, rim } = tickerHousing(design), half = len / 2 + rim;
+  const at = (s: number, t: number) => ({ u: mid.u + s * d.u - t * n.u, v: mid.v + s * d.v - t * n.v });
+  const corners = [at(-half, 0), at(half, 0), at(half, back), at(-half, back)];
+  const clear = (p: UV) => outside ? Math.max(f1(p), f2(p)) : Math.min(f1(p), f2(p));
+  // the least clearance over the footprint: at a corner, or (outside) where an edge crosses the line the faces tie on
+  const points = [...corners];
+  if (outside) {
+    corners.forEach((p, i) => {
+      const q = corners[(i + 1) % 4], gp = f1(p) - f2(p), gq = f1(q) - f2(q);
+      if (gp * gq < 0) { const k = gp / (gp - gq); points.push({ u: p.u + k * (q.u - p.u), v: p.v + k * (q.v - p.v) }); }
+    });
+  }
+  const least = Math.min(...points.map(clear));
+  const by = Math.max(0, (TICKER_CLEAR - least) / c);
+  return { angle, by, shift: { u: by * out.u, v: by * out.v } };
+}

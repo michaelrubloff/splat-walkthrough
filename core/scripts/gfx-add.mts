@@ -8,14 +8,15 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   anchorOf, applySet, boardMount, chooseDesign, engineRefusal, insertEntries, parseArgs, pieceName, preconditionWarnings, readNotes,
-  alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundDisagreement, groundQuality, lastHeading, nextTurnTarget, SENTINEL, denseLayers, signHang, sentinelHint, walkPath,
-  wallInputs, wallPoint, wallWarnings,
+  alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundDisagreement, groundQuality, hangReach, lastHeading, nextTurnTarget, SENTINEL, denseLayers, profileBins, signHang, sentinelHint, walkPath,
+  readWallFit, wallArgs, wallInputs, wallPoint, wallWarnings,
   type AddRequest, type Note, type PaintGrid, type Piece,
 } from "../src/gfxAdd.ts";
 import { designOf } from "../src/gfxDesign.ts";
 import { buildTiles, coverage, formatReport, nearCameraWarning, summarizeChecks, doneTileFrame, wallLine, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
 import type { GfxConfig, GfxItem, P3, PaintItem, RouteItem, WallFit } from "../src/gfxPlan.ts";
 import { entrySource, RECIPES, SHARED_FIELDS, type Recipe, type RecipeInput, type UV } from "../src/kinds/recipes.ts";
+import { tickerCorner } from "../src/kinds/tickerText.ts";
 import { readPlace } from "../src/place.ts";
 import { treatmentsFor } from "../src/themes.ts";
 
@@ -88,17 +89,23 @@ type Walk = Awaited<ReturnType<typeof projectWalk>>;
 function clearance(anchor: UV, heading: UV, above?: number) {
   const args = [0, 0.25, -0.25].flatMap(d => [String(anchor.u - d * heading.v), String(anchor.v + d * heading.u)]);
   if (above !== undefined) args.push("--above", String(above));
+  args.push("--profile"); // the whole opacity-by-height profile: the line for people stops at 400 characters
   const out = pythonTool("vclear", args).split(/\r?\n/);
-  const lines = out.filter(line => line.startsWith("UV ("));
-  if (lines.length !== 3) throw new Error("Expected three vclear measurements.");
-  return lines.map(line => {
+  const starts = out.flatMap((line, i) => line.startsWith("UV (") ? [i] : []);
+  if (starts.length !== 3) throw new Error("Expected three vclear measurements.");
+  return starts.map((start, k) => {
+    const line = out[start];
     const match = /; ground ([+-](?:\d+\.\d+|nan)) m; /.exec(line);
     if (!match) throw new Error(line);
+    const ground = Number(match[1]);
     const under = /; underside overhead (\d+\.\d+) m;/.exec(line);
-    // The profile line after a point's own line lists the heights with splats above 2 m, a count each.
-    const next = out[out.indexOf(line) + 1];
-    const layers = under && next?.includes("opacity by height") ? denseLayers(next) : undefined;
-    return { ground: Number(match[1]), underside: under ? Number(under[1]) : NaN, layers };
+    // The lines after a point's own: the heights with splats above 2 m for people, then all of them for us.
+    const own = out.slice(start + 1, starts[k + 1] ?? out.length);
+    const bins = own.map(profileBins).find(Boolean);
+    const human = own.find(l => l.includes("opacity by height"));
+    // Dense against what is overhead, not the floor (on an upper level the profile from 2 m holds the floor itself).
+    const layers = !under ? undefined : bins ? denseLayers(bins.filter(([h]) => !(h <= ground + 1))) : human ? denseLayers(human) : undefined;
+    return { ground, underside: under ? Number(under[1]) : NaN, layers };
   });
 }
 
@@ -123,6 +130,11 @@ function measureGround(piece: Piece, name: string, anchor: UV, heading: UV, walk
     if (piece.kind === "sign" || mounted(piece.kind)) {
       // A sign, a board or a screen hangs from the click if it is overhead, else the lowest dense layer; with nothing overhead its recipe stops.
       underside = signHang(ground, point, samples);
+      const reach = underside === undefined ? undefined : hangReach(ground, point, underside);
+      if (piece.kind === "sign" && reach && !reach.ok) { // more than 6 m up: too high to hang from (boardMount decides a board's)
+        say(`${name}  ${reach.why}.`);
+        underside = undefined;
+      }
       if (underside !== undefined) say(`${name}  hangs from ${underside.toFixed(2)} m${point && underside === point.y ? " (the clicked point)" : ""}.`);
     } else {
       const top = groundAgreement(samples.map(p => p.underside));
@@ -384,6 +396,13 @@ function endPoint(piece: Piece, placement: Placement) {
   return point;
 }
 
+/** The walls wallat fits at a band's two notes, when it finds one at both (a pin on a beam's underside has none). */
+function endWalls(at: P3, end: P3, toward: UV): Pick<RecipeInput, "wall" | "endWall"> {
+  const fit = (p: P3) => { try { return readWallFit(pythonTool("wallat", wallArgs(p, toward))); } catch { return undefined; } };
+  const wall = fit(at), endWall = wall && fit(end);
+  return wall && endWall ? { wall, endWall } : {};
+}
+
 /** The underside overhead at the middle of a band, searched from its height up; undefined (said) where nothing is found within reach. */
 function midspanUnderside(name: string, a: P3, b: P3, say: Say): number | undefined {
   const y = (a.y + b.y) / 2;
@@ -413,7 +432,7 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
     return lastHeading(walk.travel);
   };
   // A board or a screen goes on the wall when wallat accepts the click as one; only when it refuses does it hang (an
-  // underside within 2 m above the point, or a click overhead). --mount decides either way (ruling R15).
+  // underside within 6 m above the ground at the click, or a click overhead). --mount decides either way (ruling R15).
   let mount: "wall" | "hang" | undefined;
   let fitted: ReturnType<typeof wallInputs> | undefined;
   if (mounted(piece.kind)) {
@@ -427,17 +446,24 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
     } else if (piece.mount === "hang") overhead = measureGround(piece, name, anchor, pathHeading(), walk, frame, () => {}, note?.point);
     const choice = boardMount(piece.mount, note?.point, overhead?.ground, overhead?.underside, piece.mount === undefined && note?.point ? !!fitted : undefined);
     mount = choice.mount;
-    if (mount === "wall" && !fitted && refused) throw refused; // wallat refused and nothing hangs: its own message
+    if (mount === "wall" && !fitted && refused) throw new Error(`${message(refused)}; it does not hang either: ${choice.why}`); // wallat's own message
     placementNote(`${name}  mount ${mount}: ${choice.why}.`);
   }
   // A recipe that measures "wall" gets the wall at the note's point, its normal toward where the walker stands.
   const { at, wall } = fitted ?? wallInputs(mount === "hang" ? { measures: [] } : recipe, note?.point, faceToward, args => pythonTool("wallat", args));
   if (recipe.usesEnd) {
     const end = endPoint(piece, placement);
-    const underside = at && recipe.measures.includes("midspan") ? midspanUnderside(name, at, end, say) : undefined;
+    const ends = at && recipe.measures.includes("ends") ? endWalls(at, end, faceToward) : {};
+    // Pinned on two faces of a corner the band stands out from them: the underside is measured where it will be.
+    let shift = { u: 0, v: 0 };
+    try {
+      if (at && ends.wall && ends.endWall) shift = tickerCorner(at, end, ends.wall, ends.endWall, faceToward, design)?.shift ?? shift;
+    } catch { /* the recipe refuses it, naming the piece */ }
+    const moved = (p: P3) => ({ ...p, u: p.u + shift.u, v: p.v + shift.v });
+    const underside = at && recipe.measures.includes("midspan") ? midspanUnderside(name, moved(at), moved(end), say) : undefined;
     // A band between two notes stands on no ground: the recipe takes the two points and the height overhead.
     const input: RecipeInput = { name, design, anchor, at, end, t0, faceToward, ground: piece.ground ?? 0, underside,
-      text: piece.text, groundImport: undefined };
+      text: piece.text, groundImport: undefined, ...ends };
     return { input, surface: undefined };
   }
   if (wall) placementNote(wallLine(name, wall));
@@ -533,10 +559,11 @@ function save(source: string, updated: string, saved: Record<string, RecipeInput
   }
 }
 
-async function projectValidator() {
+async function projectFilm() {
   const { filmCamFromMotion, resolveGfx } = await import("../src/gfxResolve.ts");
+  const { readingDistance } = await import("../src/gfxReading.ts");
   const camera = filmCamFromMotion(await import("../src/motion.ts"));
-  return (cfg: GfxConfig) => resolveGfx(cfg, camera);
+  return { camera, readingDistance, validate: (cfg: GfxConfig) => resolveGfx(cfg, camera) };
 }
 
 async function run(request: AddRequest) {
@@ -585,7 +612,37 @@ async function run(request: AddRequest) {
   };
   const surfaces = new Map<string, string>();
   let walk: Walk | undefined;
-  let validate: Awaited<ReturnType<typeof projectValidator>> | undefined;
+  let film: Awaited<ReturnType<typeof projectFilm>> | undefined;
+
+  /**
+   * How far a piece's lettering is read from, measured on the walk before its entry is written: the farthest the camera
+   * is while the built piece is finished and wholly in frame (src/gfxReading.ts), where the check judges its capitals.
+   * Sized from that, the piece grows and may be whole in fewer frames, so it is measured again until the distance
+   * stops growing (three rounds at most). Without such a moment the note's camera sizes it.
+   */
+  async function withReading(recipe: Recipe, input: RecipeInput): Promise<RecipeInput> {
+    film ??= await projectFilm();
+    const { camera, readingDistance, validate } = film;
+    const { u, v, hFov } = input.viewer!;
+    const viewer = { u, v, hFov, width: camera.frameSize[0] };
+    let read: number | undefined, frame = 0;
+    for (let round = 0; round < 3; round++) {
+      let seen: ReturnType<typeof readingDistance>;
+      try {
+        const item = recipe.build({ ...input, viewer: { ...viewer, ...(read !== undefined && { read }) } }).item as GfxItem;
+        seen = readingDistance(validate({ ...GFX, items: [item] }).items[0] as Parameters<typeof readingDistance>[0], camera);
+      } catch { break; } // the build reports its own error
+      if (!seen || (read !== undefined && seen.distance <= read + 1e-6)) break;
+      ({ distance: read, frame } = seen);
+    }
+    const say = reportFor(input.name, headings);
+    if (read === undefined) {
+      say(`${input.name}  never seen finished and whole on the walk: lettering sized from the note's camera.`);
+      return { ...input, viewer };
+    }
+    say(`${input.name}  lettering sized to read from ${read.toFixed(1)} m, the farthest it is seen finished and whole (${(frame / camera.fps).toFixed(2)} s).`);
+    return { ...input, viewer: { ...viewer, read: Math.ceil(read * 1000) / 1000 } }; // to the mm, never nearer
+  }
 
   async function build(kind: string, input: RecipeInput, surface?: string) {
     const recipe = recipeFor(kind);
@@ -594,6 +651,7 @@ async function run(request: AddRequest) {
       const aspect = clipAspect(input.set?.src ?? input.src);
       if (aspect !== undefined) input = { ...input, aspect };
     }
+    if (recipe.reads && input.viewer) input = await withReading(recipe, input);
     const built = recipe.build(input);
     const item = { ...built.item } as GfxItem;
     checkEngine(engine, kind, item.design, !!GFX.fit);
@@ -605,8 +663,8 @@ async function run(request: AddRequest) {
       if (measured === undefined && !existsSync(file)) throw new Error(`Missing ground import ${path}. Rerun roadsurface.py for ${input.name}.`);
       Object.assign(item, { ground: measured === undefined ? json(file) : JSON.parse(measured) });
     }
-    validate ??= await projectValidator();
-    validate({ ...GFX, items: [item] });
+    film ??= await projectFilm();
+    film.validate({ ...GFX, items: [item] });
     const src = entrySource(built);
     const result = insertEntries(updated, [{ name: input.name, src }], imports);
     if (request.dryRun) {
@@ -734,7 +792,7 @@ try {
 --post             stand a label on a post (a placard always does)
 --text <words>     add a line of text (repeatable)
 --glyph <name>     add a paint glyph, a neon shape, or a pylon line's arrow: left, right, up or none (repeatable)
---mount <wall|hang> put a board or a screen on the wall or hang it (a board: hang when something overhead is within 2 m; a screen: the wall when the note is on one)
+--mount <wall|hang> put a board or a screen on the wall or hang it (by default: the wall when the note is on one, else hung from what is overhead within 6 m)
 --src <clip or image> a screen's footage: extracted at the film's frame rate into public/screens/<piece>/ (never committed)
 --along-walk <m>   follow the walk for this distance
 --to <u,v>         end a route or paint strip at room coordinates

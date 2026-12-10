@@ -161,7 +161,8 @@ export function readSchema(): Record<Group, Map<string, Field[]>> {
     if (kind === "board" || kind === "screen") {
       for (const field of itemFields) {
         if (field.name === "cols") field.default = "56, 20 or 64 by design";
-        if (field.name === "rows") field.default = "14, 4 or 32 by design";
+        if (field.name === "rows") field.default = "14, a row for each line, or 32 by design";
+        if (kind === "board" && field.name === "scale") field.default = "1 (a note grows it to read)";
         if (kind === "screen" && field.name === "w") field.default = "Required (a note gives 1.6)";
         if (kind === "screen" && field.name === "h") field.default = "w times the clip's aspect";
         if (kind === "screen" && field.name === "loop") field.default = "false (the last frame holds)";

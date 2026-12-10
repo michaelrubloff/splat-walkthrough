@@ -3,8 +3,11 @@ densest thin layer below 1 m) and the underside of whatever is overhead (the fir
 splats become dense), from the splats within a radius. Use the ground for an item's `ground`, `base` or `post.floor`
 and the underside for a dimension's `top` or a sign's `hangTo`. Measure two or three points on the same structure:
 they should agree to a few centimeters before a number goes on screen ([gfx-facts]).
-usage: python -I tools/vclear.py <u> <v> [<u> <v> ...] [--r 0.35] [--above 2.5] [--place <name|index>]"""
-import sys, os
+Each point's "opacity by height" line, for people, stops at 400 characters ("..."); --profile adds the whole of it
+as JSON on the next line, "   profile: [[height, opacity], ...]" (each 0.05 m bin from 2 m up by its lower edge),
+which scripts/gfx-add.mts reads to find what a sign or a board hangs from.
+usage: python -I tools/vclear.py <u> <v> [<u> <v> ...] [--r 0.35] [--above 2.5] [--profile] [--place <name|index>]"""
+import sys, os, json
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scene
@@ -22,6 +25,9 @@ def opt(name, default):
 
 
 r, above = opt('--r', 0.35), opt('--above', 2.5)
+whole = '--profile' in a
+if whole:
+    a.remove('--profile')
 if not a or len(a) % 2:
     sys.exit(__doc__)
 pts = [(float(a[i]), float(a[i + 1])) for i in range(0, len(a), 2)]
@@ -50,4 +56,8 @@ for u, v in pts:
     else:
         print(f'UV ({u:.2f}, {v:.2f}) r {r}: {int(m.sum())} splats; ground {ground:+.3f} m; nothing dense overhead above {above} m')
     prof = ' '.join(f'{lo_edge[i]:.1f}:{hist[i]:.0f}' for i in range(len(hist)) if hist[i] > 2 and lo_edge[i] > 2.0)
-    print('   opacity by height above 2 m:', prof[:400])
+    print('   opacity by height above 2 m:', prof if len(prof) <= 400 else prof[:400] + ' ...')
+    if whole:  # every bin from 2 m up, for a program: nothing is cut
+        bins = [[round(float(lo_edge[i]), 2), round(float(hist[i]), 1)] for i in range(len(hist))
+                if hist[i] > 0 and lo_edge[i] > 2.0 - 1e-6]
+        print('   profile:', json.dumps(bins))

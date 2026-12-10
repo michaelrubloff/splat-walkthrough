@@ -630,7 +630,8 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   assert.match(batch.stdout, /extended.*last heading/);
   const [clear, ...roads] = calls().slice(beforeBatch);
   assert.equal(clear[1], "tools/vclear.py");
-  assert.equal(clear.length, 8);
+  assert.equal(clear.length, 9);
+  assert.equal(clear.at(-1), "--profile", "the whole profile, not the line cut for people");
   for (const i of [4, 6]) assert.ok(Math.abs(Math.hypot(+clear[i]-3, +clear[i+1]+1) - 0.25) < 1e-9);
   assert.deepEqual(roads.map(a => a[a.indexOf("--half") + 1]), ["0.55", "0.5", "0.45", "0.4"]);
   assert.ok(roads.slice(1).every(a => a[a.indexOf("--slab") + 1] === "-0.06,0.08"));
@@ -675,10 +676,17 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   // A click below the structure: the measured underside, 0.45 m above the plate's top edge.
   const notes = (point: unknown) => write("review/notes.json", { notes: [{ ...pin, point }, { ...pin, id: 2, point: { u: 1, v: 2, y: 11 } }, { ...pin, id: 3, where: undefined }] });
   notes({ u: 3, v: -1, y: 1.2 });
+  write("measure.json", { samples: ["+0.000", "+0.005", "+0.010"], underside: "3.40" });
   const low = run("--note", "1", "--kind", "sign", "--text", "Exit", "--no-stills");
   assert.equal(low.status, 0, low.stderr);
-  assert.match(items(), /hangTo: 7\.2\b/);
-  assert.match(items(), /"y":6\.75/);
+  assert.match(items(), /hangTo: 3\.4\b/);
+  assert.match(items(), /"y":2\.95/);
+  // More than 6 m above the ground is too high to hang from: it stops, saying why.
+  write("measure.json", { samples: ["+0.000", "+0.005", "+0.010"] });
+  const lofty = run("--note", "1", "--kind", "sign", "--text", "Exit", "--no-stills");
+  assert.equal(lofty.status, 1);
+  assert.match(lofty.stderr, /the nearest underside is 7\.\d\d m above the ground \(more than 6 m\).*nothing to hang from above/);
+  assert.match(items(), /hangTo: 3\.4\b/, "nothing written");
   // With nothing overhead the recipe stops and nothing is written.
   write("measure.json", { samples: ["+0.000", "+0.005", "+0.010"], noOverhead: true });
   const sizeBefore = items();
@@ -723,7 +731,7 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   assert.match(items(), /rods: \{"toY":11,"every":2\}/);
   assert.match(ticker.stdout, /underside 11\.00 m at the middle of the band/);
   const [middle] = calls().slice(beforeTicker).filter(a => a[1] === "tools/vclear.py");
-  assert.deepEqual([middle[2], middle[3], middle.at(-2), middle.at(-1)], ["4.5", "-1", "--above", "10.05"]);
+  assert.deepEqual([middle[2], middle[3], ...middle.slice(-3)], ["4.5", "-1", "--above", "10.05", "--profile"]);
   assert.equal(calls().slice(beforeTicker).filter(a => a[1] === "tools/vclear.py").length, 1, "no ground reading for a band");
   assert.doesNotMatch(ticker.stdout, /ground/);
   write("measure.json", { samples: ["+0.000", "+0.005", "+0.010"], noOverhead: true });
@@ -1097,7 +1105,7 @@ test("CLI makes a blade from a note pinned on a wall: the plate 0.01 m off the v
   assert.match(three.stderr, /takes one or two lines of text, not 3/);
 });
 
-test("CLI makes a board hung when an underside is within 2 m above the note's point, else on the wall, as --mount says", { timeout: 60_000 }, async t => {
+test("CLI makes a board hung when an underside is within 6 m above the ground at the note, else on the wall, as --mount says", { timeout: 60_000 }, async t => {
   const review = fileURLToPath(new URL("../../review/", import.meta.url));
   const root = mkdtempSync(join(review, ".gfx-add-board-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -1142,7 +1150,7 @@ test("CLI makes a board hung when an underside is within 2 m above the note's po
   const floor = (under: string | undefined, ...more: string[]) =>
     runWith({ NOWALL: "1" }, under, "--note", "2", "--kind", "board", "--text", "Gate 7", ...more, "--dry-run");
 
-  // 1.8 m above the point: hung, from the underside, 0.45 m of rod, facing where the note was read from
+  // 3.35 m above the ground: hung, from the underside, 0.45 m of rod, facing where the note was read from
   const hung = floor("3.40");
   assert.equal(hung.status, 0, hung.stderr);
   assert.match(hung.stdout, /kind: "board"/);
@@ -1152,7 +1160,7 @@ test("CLI makes a board hung when an underside is within 2 m above the note's po
   assert.match(hung.stdout, /faceToward: \{"u":-4,"v":5\}/);
   assert.match(hung.stdout, /message: \["Gate 7"\]/);
   assert.match(hung.stdout, /wake: \{"within":6\}/, "ruling R3: it flips as the camera comes within 6 m");
-  assert.match(hung.stderr + hung.stdout, /mount hang: an underside 3\.40 m is 1\.80 m above the point/);
+  assert.match(hung.stderr + hung.stdout, /mount hang: an underside 3\.40 m is 3\.35 m above the ground/);
   // ruling R15: a click wallat accepts is a wall, even under a 3.4 m ceiling
   const underCeiling = board("3.40");
   assert.equal(underCeiling.status, 0, underCeiling.stderr);
@@ -1162,8 +1170,12 @@ test("CLI makes a board hung when an underside is within 2 m above the note's po
   assert.match(floor("2.90").stdout, /mount: "hang"/);
   const bare = floor(undefined);
   assert.equal(bare.status, 1);
-  assert.match(bare.stderr, /no wall at 1,2,1\.6: the plane fit is 0\.31 m off/);
-  assert.match(floor("5.00").stderr, /no wall at/, "an underside beyond 2 m does not hang it either");
+  assert.match(bare.stderr, /no wall at 1,2,1\.6: the plane fit is 0\.31 m off; it does not hang either: nothing to hang from overhead/);
+  // the Queensboro deck, 4.95 m over a floor click, hangs it; past 6 m nothing does
+  assert.match(floor("5.00").stdout, /mount: "hang"/);
+  const high6 = floor("6.10");
+  assert.equal(high6.status, 1);
+  assert.match(high6.stderr, /no wall at .*; it does not hang either: the nearest underside is 6\.05 m above the ground \(more than 6 m\)/);
   // 3.4 m above it: the wall, 0.01 m off its visible front, facing the walker
   const high = board("5.00");
   assert.equal(high.status, 0, high.stderr);
@@ -1197,21 +1209,44 @@ test("CLI makes a board hung when an underside is within 2 m above the note's po
   assert.equal(run("3.40", "--kind", "board", "--at", "1,2", "--text", "Gate", "--mount", "wall", "--dry-run").status, 1);
 });
 
-test("a board goes where it was asked, else hung under an underside within 2 m above the point", { timeout: 10_000 }, () => {
+test("a board goes where it was asked, else on a wall wallat accepts, else hung under an underside within 6 m above the ground", { timeout: 10_000 }, () => {
   assert.deepEqual(measure.boardMount("wall", { y: 1.6 }, 0, 3.4), { mount: "wall", why: "--mount wall" });
   assert.equal(measure.boardMount("hang", { y: 1.6 }, 0, undefined).mount, "hang");
-  assert.equal(measure.boardMount(undefined, { y: 1.6 }, 0.05, 3.6).mount, "hang"); // exactly 2 m
-  assert.equal(measure.boardMount(undefined, { y: 1.6 }, 0.05, 3.61).mount, "wall");
-  assert.equal(measure.boardMount(undefined, { y: 3.1 }, 0.05, 3.1).mount, "hang"); // the click is overhead
-  assert.match(measure.boardMount(undefined, { y: 3.1 }, 0.05, 3.1).why, /the click is overhead/);
-  assert.equal(measure.boardMount(undefined, { y: 1.6 }, 0.05, undefined).mount, "wall");
-  assert.equal(measure.boardMount(undefined, null, 0, 3.0).mount, "hang"); // no point: from 1.5 m over the ground
-  assert.equal(measure.boardMount(undefined, null, 0, 3.6).mount, "wall");
+  // notes are mostly clicked on the floor: the Chambers ceiling at 2.5 m and the Queensboro deck at 4.75 m both hang it
+  assert.deepEqual(measure.boardMount(undefined, { y: 0.02 }, 0.016, 2.5), { mount: "hang", why: "an underside 2.50 m is 2.48 m above the ground" });
+  assert.equal(measure.boardMount(undefined, { y: -0.099 }, -0.105, 4.75).mount, "hang");
+  assert.equal(measure.boardMount(undefined, null, 0, 4.75).mount, "hang", "no point: the ground decides");
+  assert.equal(measure.boardMount(undefined, { y: 0 }, 0.05, 6.05).mount, "hang"); // exactly 6 m
+  assert.deepEqual(measure.boardMount(undefined, { y: 0 }, 0.05, 6.06),
+    { mount: "wall", why: "the nearest underside is 6.01 m above the ground (more than 6 m)" });
+  assert.deepEqual(measure.boardMount(undefined, { y: 7.5 }, 0, 7.5), { mount: "hang", why: "the click is overhead" }, "however high");
+  assert.deepEqual(measure.boardMount(undefined, { y: 1.6 }, 0.05, undefined), { mount: "wall", why: "nothing to hang from overhead" });
   assert.equal(measure.boardMount(undefined, { y: 1.6 }, 0.05, 3.4, true).mount, "wall"); // R15: wallat said yes
   assert.equal(measure.boardMount(undefined, { y: 1.6 }, 0.05, 3.4, false).mount, "hang");
   assert.equal(measure.boardMount("hang", { y: 1.6 }, 0.05, 3.4, true).mount, "hang");
   assert.deepEqual(measure.parseArgs(["--note", "2", "--kind", "board", "--mount", "hang"]).pieces[0].mount, "hang");
   assert.throws(() => measure.parseArgs(["--note", "2", "--kind", "board", "--mount", "up"]), /--mount needs wall or hang/);
+});
+
+test("a sign, a board or a screen hangs from the click overhead, or from an underside at most 6 m above the ground", timeout, () => {
+  assert.equal(measure.HANG_WITHIN, 6);
+  assert.deepEqual(measure.hangReach(0.016, { y: 0.02 }, 2.9), { ok: true, why: "an underside 2.90 m is 2.88 m above the ground" });
+  assert.deepEqual(measure.hangReach(0, { y: 0 }, 6.2), { ok: false, why: "the nearest underside is 6.20 m above the ground (more than 6 m)" });
+  assert.deepEqual(measure.hangReach(0, { y: 8.1 }, 8.1), { ok: true, why: "the click is overhead" });
+  assert.equal(measure.hangReach(0, { y: 1.6 }, 6.2).ok, false, "a click under it is not overhead");
+  assert.equal(measure.hangReach(4.3, null, 9.8).ok, true, "on an upper floor, from that floor");
+});
+
+test("vclear's full profile is read, not its line cut for people", timeout, () => {
+  const line = "   profile: [[2.05, 9.1], [2.9, 310.4], [3.0, 420.0], [3.4, 380.2], [3.9, 60.0], [4.75, 1200.5]]";
+  assert.deepEqual(measure.profileBins(line), [[2.05, 9.1], [2.9, 310.4], [3.0, 420.0], [3.4, 380.2], [3.9, 60.0], [4.75, 1200.5]]);
+  assert.equal(measure.profileBins("   opacity by height above 2 m: 2.5:9 2.9:310"), undefined);
+  assert.equal(measure.profileBins(undefined), undefined);
+  assert.throws(() => measure.profileBins("   profile: [[2.05, 9.1], [2.9]]"), /vclear printed a profile that is not \[height, opacity\] pairs/);
+  // the same dense layers from pairs as from the old text
+  assert.deepEqual(measure.denseLayers([[2.5, 9], [2.9, 310], [3.0, 420], [3.4, 380], [3.9, 60]]), [2.9, 3.0, 3.4]);
+  // a deck far above a run of thin layers is the densest, so it is the layer
+  assert.deepEqual(measure.denseLayers([...Array.from({ length: 60 }, (_, i) => [2 + i * 0.05, 30] as [number, number]), [4.75, 600]]), [4.75]);
 });
 
 test("CLI makes a pylon from a note pinned on the ground: its point, the measured ground, facing where the walker stood, capitals sized to read", { timeout: 40_000 }, async t => {
@@ -1361,6 +1396,145 @@ test("CLI makes a screen from the user's clip: --src extracts it at the film's r
   assert.match(items(), /w: 2,\n\s+h: 1\.125/);
   assert.equal(calls().filter(frames).length, before);
   assert.match(run({}, "--help").stdout, /--src <clip or image>/);
+});
+
+test("CLI reads vclear's whole profile, hangs from a deck over a floor click, sizes lettering where it is read, and stands a corner ticker out", { timeout: 90_000 }, async t => {
+  const review = fileURLToPath(new URL("../../review/", import.meta.url));
+  const root = mkdtempSync(join(review, ".gfx-add-measure-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(new URL("../src/", import.meta.url), join(root, "src"), { recursive: true });
+  const fixture = join(review, "test/fixtures/radix-room/src");
+  cpSync(join(fixture, "generated"), join(root, "src/generated"), { recursive: true });
+  copyFileSync(join(fixture, "scene.json"), join(root, "src/scene.json"));
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(new URL("../scripts/gfx-add.mts", import.meta.url), join(root, "scripts/gfx-add.mts"));
+  mkdirSync(join(root, "review"));
+  const write = (file: string, value: unknown) => writeFileSync(join(root, file), JSON.stringify(value));
+  // The fixture walk heads along +u from u 0.32 to 2.32, looking +u, for 9.6 s. Note 7 is a floor click 20 m ahead (its
+  // note read late, at 9 s); 8 a floor click 7 m ahead; 9 and 10 the two faces of a pillar's corner, 12 m ahead.
+  const where = { u: 2.32, v: 0 };
+  write("review/notes.json", { notes: [
+    { id: 7, t: 9, frame: 270, text: "deck", point: { u: 20, v: 0, y: -0.099 }, where },
+    { id: 8, t: 6, frame: 180, text: "board", point: { u: 7, v: 0.3, y: 0.05 }, where },
+    { id: 9, t: 6, frame: 180, text: "corner a", point: { u: 12, v: 1.3, y: 2.4 }, where },
+    { id: 10, t: 6, frame: 180, text: "corner b", point: { u: 12.8, v: 0.5, y: 2.4 }, where },
+  ] });
+  write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
+  write("src/place.json", { ...sheet, setting: "station" });
+  const { PLACEHOLDER: _, ...brand } = JSON.parse(readFileSync(join(root, "src/brand.json"), "utf8"));
+  write("src/brand.json", brand);
+  writeFileSync(join(root, "STATE.md"), approved);
+  // vclear as at Queensboro (DECK): the clicked point sees nothing dense, the two beside it a deck at 4.7 and 4.8 m over a
+  // long run of thin layers, so its line for people stops before the deck; --profile prints all of it. With CEILING,
+  // every point sees an underside at that height. wallat finds the pillar's two faces (u = 12 facing -u, v = 0.5 facing
+  // -v) and nothing else.
+  writeFileSync(join(root, "tools-fixture.cjs"), `
+    const fs = require("node:fs");
+    const cp = require("node:child_process");
+    cp.execFileSync = (python, args) => {
+      if (python !== "fixture-python") throw Error("Unexpected " + python);
+      fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
+      if (args[1] === "tools/wallat.py") {
+        const [u, v, y] = args[2].split(",").map(Number);
+        if (Math.abs(u - 12) < 1e-6) return JSON.stringify({ at: [12, v, y], normal: [-1, 0], along: [0, 1], ground: 0, width: 1, top: 4, rms: 0.01 }) + "\\n";
+        if (Math.abs(v - 0.5) < 1e-6) return JSON.stringify({ at: [u, 0.5, y], normal: [0, -1], along: [-1, 0], ground: 0, width: 1, top: 4, rms: 0.01 }) + "\\n";
+        throw Error("no wall at " + args[2] + ": more than 20 degrees from vertical (88 degrees)");
+      }
+      if (args[1] !== "tools/vclear.py") throw Error("Unexpected " + args[1]);
+      const profile = args.includes("--profile"), lines = [];
+      for (let k = 0; k < 3; k++) {
+        const at = "UV (" + args[2 + 2 * k] + ", " + args[3 + 2 * k] + ") r 0.35: 900 splats; ";
+        let bins;
+        if (process.env.CEILING) {
+          const c = Number(process.env.CEILING);
+          lines.push(at + "ground +0.050 m; underside overhead " + c.toFixed(2) + " m; clear 2.85 m; opacity in the gap 0.0");
+          bins = [[c, 300]];
+        } else {
+          const peak = [undefined, 2.3, 3.4][k];
+          // three-digit thin layers every 0.05 m up to 4.65 m fill the 400 characters before the deck
+          bins = Array.from({ length: 54 }, (_, i) => [+(2 + 0.05 * i).toFixed(2), Math.abs(2 + 0.05 * i - peak) < 0.01 ? 500 : 100]);
+          if (k === 1) bins.push([4.7, 2100], [4.75, 2000]);
+          if (k === 2) bins.push([4.8, 2200]);
+          lines.push(at + "ground -0.105 m; " + (k ? "underside overhead " + (k === 1 ? "4.70" : "4.80") + " m; clear 4.9 m; opacity in the gap 9.0"
+            : "nothing dense overhead above 2.5 m"));
+        }
+        const people = bins.map(([h, c]) => h.toFixed(1) + ":" + c).join(" "); // as vclear prints them, cut at 400
+        lines.push("   opacity by height above 2 m: " + (people.length > 400 ? people.slice(0, 400) + " ..." : people));
+        if (profile) lines.push("   profile: " + JSON.stringify(bins));
+      }
+      return lines.join("\\n") + "\\n";
+    };
+    require("node:module").syncBuiltinESMExports();`);
+  const run = (env: Record<string, string>, ...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args],
+    { cwd: root, encoding: "utf8", timeout: 60_000, env: { ...process.env, PYTHON: "fixture-python", CEILING: "", ...env } });
+  const calls = () => existsSync(join(root, "calls.jsonl")) ? readFileSync(join(root, "calls.jsonl"), "utf8").trimEnd().split("\n").map(l => JSON.parse(l) as string[]) : [];
+  /** The entry a dry run previews, as an object (its fields are JSON after their names). */
+  const entry = (stdout: string, kind: string) => {
+    const block = new RegExp(`^\\{\\n  kind: "${kind}"[\\s\\S]*?\\n\\}$`, "m").exec(stdout.replaceAll("\r\n", "\n"));
+    assert.ok(block, stdout);
+    return JSON.parse(block[0].replace(/^ {2}(\w+): /gm, '  "$1": '));
+  };
+  const projectModule = (file: string) => import(pathToFileURL(join(root, "src", file)).href);
+  const [motion, gfxResolve, gfxReading, gfxPlan] = await Promise.all(["motion.ts", "gfxResolve.ts", "gfxReading.ts", "gfxPlan.ts"].map(projectModule));
+  const cam = gfxResolve.filmCamFromMotion(motion);
+  const focal = cam.frameSize[0] / 2 / Math.tan(cam.hFov / 2 * Math.PI / 180);
+  /** How far the check reads the written piece from, and its capitals' height there in px. */
+  const check = (item: Record<string, unknown>) => {
+    const resolved = gfxResolve.resolveGfx({ items: [item], light: { exposure: 1, wb: [1, 1, 1] }, textured: false,
+      fonts: { head: "Archivo", headWeight: 800, body: "Archivo", bodyWeight: 400 }, colors: { plate: "#000000", accent: "#ffffff", ink: "#ffffff", inkDim: "#cccccc" } }, cam).items[0];
+    const seen = gfxReading.readingDistance(resolved, cam);
+    assert.ok(seen, `${item.name} is seen finished and whole`);
+    return { ...seen, px: gfxPlan.faceOf(resolved).capM * focal / seen.distance };
+  };
+
+  // (a) Queensboro: the deck is only in the whole profile. The clicked point sees nothing dense and the thin layers beside
+  // it disagree, so the line for people would leave it nothing to hang from.
+  const sign = run({}, "--note", "7", "--kind", "sign", "--text", "Exit", "--t0", "1", "--dry-run");
+  assert.equal(sign.status, 0, sign.stderr);
+  assert.match(sign.stdout, /note7-sign {2}hangs from 4\.75 m\./);
+  const plate = entry(sign.stdout, "sign");
+  assert.equal(plate.hangTo, 4.75);
+  assert.ok(calls().filter(a => a[1] === "tools/vclear.py").every(a => a.includes("--profile")));
+  // (c) sized to read where the check reads it: the farthest it is finished and whole (about 19.4 m, just after 3.3 s),
+  // not from the note's camera 17.7 m off at 9 s
+  const read = check(plate);
+  assert.ok(read.distance > 19 && read.distance < 20, `${read.distance}`);
+  assert.ok(read.px >= 24 - 0.1 && read.px < 25.5, `${read.px} px from ${read.distance} m`);
+  assert.match(sign.stdout, new RegExp(`note7-sign {2}lettering sized to read from ${read.distance.toFixed(1)} m, the farthest it is seen finished and whole \\(3\\.\\d\\d s\\)\\.`));
+  assert.ok((plate.h as number) * 0.3 * focal / 17.68 > 25, "larger than the note's camera asked for");
+
+  // (b) a board clicked on the floor under a 2.9 m ceiling, where wallat finds no wall: it hangs; its one line is one row
+  // of flaps, grown to read from where it is read once it wakes and flips
+  const board = run({ CEILING: "2.9" }, "--note", "8", "--kind", "board", "--design", "splitFlap", "--text", "Gate 7", "--dry-run");
+  assert.equal(board.status, 0, board.stderr);
+  const flaps = entry(board.stdout, "board");
+  assert.equal(flaps.mount, "hang");
+  assert.equal(flaps.hangTo, 2.9);
+  assert.equal(flaps.rows, undefined, "a row for its one line: the default");
+  assert.ok((flaps.scale as number) > 1, JSON.stringify(flaps));
+  const flapRead = check(flaps);
+  assert.ok(flapRead.px >= 24 - 0.1, `${flapRead.px} px`);
+  assert.match(board.stdout, /mount hang: an underside 2\.90 m is 2\.85 m above the ground/);
+  // more than 6 m up, nothing hangs it and wallat's refusal says so
+  const lofty = run({ CEILING: "6.2" }, "--note", "8", "--kind", "board", "--text", "Gate 7", "--dry-run");
+  assert.equal(lofty.status, 1);
+  assert.match(lofty.stderr, /no wall at .*; it does not hang either: the nearest underside is 6\.15 m above the ground \(more than 6 m\)/);
+
+  // (d) a ticker from one face of the pillar's corner to the other stands out along the faces' bisector, its housing
+  // 0.08 m clear of each face, and the underside for its rods is measured where it will stand
+  const before = calls().length;
+  const ticker = run({ CEILING: "3.6" }, "--note", "9", "--kind", "ticker", "--text", "Main hall", "--to-note", "10", "--dry-run");
+  assert.equal(ticker.status, 0, ticker.stderr);
+  const band = entry(ticker.stdout, "ticker");
+  const shift = { u: band.from.u - 12, v: band.from.v - 1.3 };
+  assert.ok(shift.u < -0.3 && Math.abs(shift.u - shift.v) < 1e-6, JSON.stringify(band));
+  assert.ok(Math.abs(band.to.u - 12.8 - shift.u) < 1e-6 && Math.abs(band.to.v - 0.5 - shift.v) < 1e-6);
+  assert.match(ticker.stdout + ticker.stderr, /the two notes are on faces 90 degrees apart \(a corner\): the band stands [\d.]+ m out from them so its housing clears each face by 0\.08 m/);
+  const used = calls().slice(before);
+  assert.deepEqual(used.filter(a => a[1] === "tools/wallat.py").map(a => [a[2], a[4]]), [["12,1.3,2.4", "2.32,0"], ["12.8,0.5,2.4", "2.32,0"]]);
+  const middle = used.find(a => a[1] === "tools/vclear.py")!;
+  assert.ok(Math.abs(Number(middle[2]) - (12.4 + shift.u)) < 1e-6 && Math.abs(Number(middle[3]) - (0.9 + shift.v)) < 1e-6, middle.join(" "));
+  assert.deepEqual(band.rods, { toY: 3.6, every: 2 });
 });
 
 test("parseArgs takes --src for the piece it follows", timeout, () => {

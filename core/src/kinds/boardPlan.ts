@@ -5,19 +5,21 @@
  * draws them.
  *
  *   flipDot    yellow on black, 0.03 m dots, 56 x 14: the 5 x 7 font, centered, two lines of seven rows
- *   splitFlap  a departure board, one flap module per character, 20 x 4, letters left aligned
+ *   splitFlap  a departure board, one flap module per character, 20 across and a row for each line, letters left aligned
  *   discWall   a large two-color flip-disc wall, 0.06 m discs, 64 x 32: the same font as large as it goes, or a shape
  *
  * Every dot or flap starts on its dark side or blank, and the message arrives in a seeded wave from left to right.
- * A dot turns over in 0.08 s; a flap steps through the alphabet from blank at 0.06 s a step.
+ * A dot turns over in 0.08 s; a flap steps through the alphabet from blank at 0.06 s a step. `scale` grows the whole
+ * board (cells and housing, not the mount) so its capitals read from far off.
  */
 import type { BoardItem } from "../gfxPlan.ts";
 import { FONT } from "../dotFont.ts";
 
 export const BOARD_DESIGN_IDS = ["flipDot", "splitFlap", "discWall"] as const;
 export type BoardDesign = typeof BOARD_DESIGN_IDS[number];
-export const BOARD_DEFAULTS: Record<BoardDesign, { cols: number; rows: number }> = {
-  flipDot: { cols: 56, rows: 14 }, splitFlap: { cols: 20, rows: 4 }, discWall: { cols: 64, rows: 32 },
+/** Each design's grid: a split-flap board has no rows here, as it has a row for each line of its message. */
+export const BOARD_DEFAULTS: Record<BoardDesign, { cols: number; rows?: number }> = {
+  flipDot: { cols: 56, rows: 14 }, splitFlap: { cols: 20 }, discWall: { cols: 64, rows: 32 },
 };
 export const BOARD_SHAPES = ["heart", "star", "ring", "diamond", "arrow"] as const;
 export const BOARD_DOT_FLIP = 0.08; // seconds a dot or disc takes to turn over
@@ -48,11 +50,16 @@ export const BOARD_DIMS = {
 const isDesign = (v: unknown): v is BoardDesign => (BOARD_DESIGN_IDS as readonly unknown[]).includes(v);
 const bad = (it: Pick<BoardItem, "name">, what: string) => new Error(`board "${it.name}": ${what}`);
 
-/** The design an item uses (the first when none is named) and its grid. */
+/** The design an item uses (the first when none is named) and its grid: a split-flap board's rows are its lines, at least one. */
 export function boardGrid(it: BoardItem): { design: BoardDesign; cols: number; rows: number } {
   const design = isDesign(it.design) ? it.design : "flipDot";
-  return { design, cols: it.cols ?? BOARD_DEFAULTS[design].cols, rows: it.rows ?? BOARD_DEFAULTS[design].rows };
+  const lines = Array.isArray(it.message) ? it.message.length : 1;
+  return { design, cols: it.cols ?? BOARD_DEFAULTS[design].cols, rows: it.rows ?? BOARD_DEFAULTS[design].rows ?? Math.max(1, lines) };
 }
+
+export const BOARD_SCALE_RANGE = [0.25, 8] as const;
+/** How much larger than its design's size the board is drawn (1 unless the item says). */
+export const boardScale = (it: Pick<BoardItem, "scale">) => it.scale ?? 1;
 
 // ------------------------------------------------------------------------------------------------ the checks
 const SHAPE_LINE = /^\s*shape\s*:\s*(\S*)\s*$/i;
@@ -81,6 +88,10 @@ export function boardCheck(it: BoardItem): void {
   const { design, cols, rows } = boardGrid(it);
   if (!whole(cols, 4, 128)) throw bad(it, `cols must be a whole number from 4 to 128, not ${it.cols}`);
   if (!whole(rows, 1, 64)) throw bad(it, `rows must be a whole number from 1 to 64, not ${it.rows}`);
+  const scale = (it as { scale?: unknown }).scale;
+  if (scale !== undefined && !(typeof scale === "number" && scale >= BOARD_SCALE_RANGE[0] && scale <= BOARD_SCALE_RANGE[1])) {
+    throw bad(it, `scale must be a number from ${BOARD_SCALE_RANGE[0]} to ${BOARD_SCALE_RANGE[1]}, not ${JSON.stringify(scale)}`);
+  }
   if (!it.message.every(line => typeof line === "string")) throw bad(it, "message must be a list of lines");
   if (!it.message.some(line => line.trim())) throw bad(it, "message needs at least one line of text");
   const shape = SHAPE_LINE.exec(it.message[0]);
@@ -193,17 +204,26 @@ export function boardLayout(it: BoardItem): BoardLayout {
 }
 
 // ------------------------------------------------------------------------------------------------ the size
-/** The housing's width and height (display and frame) and its depth, in meters. */
-export function boardSpan(it: BoardItem): { w: number; h: number; depth: number; px: number; py: number } {
+/** The housing's width and height (display and frame) and its depth, in meters, at the item's scale (or `scale`). */
+export function boardSpan(it: BoardItem, scale = boardScale(it)): { w: number; h: number; depth: number; px: number; py: number } {
   const { design, cols, rows } = boardGrid(it);
   const d = BOARD_DIMS[design];
-  return { w: cols * d.px + 2 * d.margin, h: rows * d.py + 2 * d.margin, depth: d.housing, px: d.px, py: d.py };
+  return { w: (cols * d.px + 2 * d.margin) * scale, h: (rows * d.py + 2 * d.margin) * scale, depth: d.housing * scale, px: d.px * scale, py: d.py * scale };
 }
 
-/** How far from the wall plane a wall mount's parts reach: `face` the front-most part, `hardware` where the mount ends and the housing begins. */
-export function boardFront(design: BoardDesign): { face: number; hardware: number } {
+/**
+ * How far from the wall plane a wall mount's parts reach: `face` the front-most part, `hardware` where the mount ends and
+ * the housing begins. A scaled board's housing is deeper; its mount is not.
+ */
+export function boardFront(design: BoardDesign, scale = 1): { face: number; hardware: number } {
   const d = BOARD_DIMS[design];
-  return { face: d.mount + d.housing, hardware: d.mount };
+  return { face: d.mount + d.housing * scale, hardware: d.mount };
+}
+
+/** Its capitals' height in meters, as the reports judge it: a flap's print, or seven dot rows at the font's size; 0 for a shape. */
+export function boardCap(it: BoardItem): number {
+  const layout = boardLayout(it);
+  return layout.design === "splitFlap" ? FLAP_CAP * boardScale(it) : layout.shape ? 0 : layout.glyphRows * boardSpan(it).py;
 }
 
 // ------------------------------------------------------------------------------------------------ the flip

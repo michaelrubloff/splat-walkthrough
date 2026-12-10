@@ -18,7 +18,7 @@ items renders exactly as it always did, in every engine (`[gfx-idle]`).
 | `sign` | a plate hung on two rods (or chains) from a structure overhead; it swings down and its letters rise. Designs `classic`, `lightbox` (backlit, lights the scan) and `enamel` (chipped plate on chains); `rods` picks rods or chains | the top edge's center, a size, the text, the height it hangs from |
 | `label` | a plate pinned to a real object by a rod, or standing on its own post. Designs `classic`, `callout` (floating panel, leader line and a glowing dot that lights the scan) and `placard` (museum placard on a slanted post; needs `post`) | the plate's center and size, one or two lines, and the anchor point on the object (or the ground height for a post) |
 | `neon` | glowing tubes on a wall forming a word (single-stroke letters), an arrow, a heart or a star; they strike on with a stutter and arrows chase. Designs `glassTube` (glass on a dark backing tray, tube ends bent back through it, a raceway), `ledFlex` (flex on clear acrylic on standoff bolts) and `bareTube` (bare glass on tall supports, electrode boots, GTO wire to a raceway); each stands at least 0.08 m off the wall and lights the scan | `at` and `normal` (a note measures the wall), `text` or `shape`, optional `color`, `cap`, `chase` |
-| `board` | a flip-dot sign, a split-flap departure board or a flip-disc wall that flips to its message in a wave from left to right (dots 0.08 s each, flaps 0.06 s a step from blank); it wakes within 6 m. Designs `flipDot` (yellow on black, 56 x 14), `splitFlap` (one flap module per character, 20 x 4) and `discWall` (two colors, 64 x 32, words or a shape); no design is lit from within. `mount` is `wall` (on rails at least 0.08 m off the wall) or `hang` (on rods from what is overhead) | `at`, `mount` with `normal` (a note measures the wall) or `hangTo` and `faceToward`, `message` (a line each), optional `cols` and `rows` |
+| `board` | a flip-dot sign, a split-flap departure board or a flip-disc wall that flips to its message in a wave from left to right (dots 0.08 s each, flaps 0.06 s a step from blank); it wakes within 6 m. Designs `flipDot` (yellow on black, 56 x 14), `splitFlap` (one flap module per character, 20 across, a row for each line) and `discWall` (two colors, 64 x 32, words or a shape); no design is lit from within. `mount` is `wall` (on rails at least 0.08 m off the wall) or `hang` (on rods from what is overhead) | `at`, `mount` with `normal` (a note measures the wall) or `hangTo` and `faceToward`, `message` (a line each), optional `cols`, `rows` and `scale` (the whole board, to make its letters read) |
 | `blade` | a sign standing out from a wall on a bracket, its face square to the wall so it reads from both sides; the bracket swings out from the wall to 90 degrees over 0.9 s with a damped settle, then a lit sign strikes on. Designs `enamelShop` (enamel plate on rings under a scrolled iron bracket), `lightbox` (double-sided lit box on flat straps; lights the scan), `wroughtIron` (flat-bar frame hung from a square bar; sways `swing` degrees, 3 by default) and `edgeLit` (acrylic panel with etched lettering lit from its lower edge; lights the scan); only the bracket plate touches the wall, and everything else stands at least 0.08 m off it | `at` and `normal` (a note measures the wall), `text`, optional `sub`, `out`, `w`, `h`, `swing`; a note grows `w`, `h` and `out` so the words read from where it was pinned |
 | `marquee` | bulb letters on a wall in capitals (a stroke font thickened into letters); each letter comes on in turn (0.25 s), then the bulbs chase (6 a second by default). At most 2,000 bulbs. Designs `theater` (channel letters, a lit acrylic face on a metal return, standing in a marquee box with a brass rim and a ring of bulbs), `carnival` (painted wooden letters with a drop shadow on a painted board on blocks, colored bulbs along every stroke) and `cagedIndustrial` (steel letters on pipe standoffs between two pipe rails, a caged bulb along every stroke); each stands well over 0.08 m off the wall and lights the scan with one warm light. A bulb is a socket, a glass envelope and a glowing filament; a default piece costs 10, 11 and 9 draw calls | `at` and `normal` (a note measures the wall), `text`, optional `cap` (0.6 m), `chase`, `bulbColor` |
 | `screen` | a screen on real structure playing the user's own clip frame-exact (`gfx-add --src` runs `tools/screenframes.py` at the film's rate into the git-ignored `public/screens/<piece>/`; a picture is a one-frame clip). It powers on in 0.6 s from t0 (LED modules wake in a sweep, a backlight fades up, CRTs open from a line); the clip runs from t0 + 0.6 s and holds its last frame, or loops. Designs `ledWall` (6 mm pixels in 0.192 m modules, seams, cabinets on rails), `bezel` (a display, its backlight blooming; a ceiling pole when hung) and `crtStack` (six CRTs, 3 x 2, curved glass and scanlines, on a steel rack); each lights the scan with the mean color of the frame on show. `mount` is `wall` (at least 0.08 m off the wall) or `hang` | `at`, `mount` with `normal` (a note measures the wall) or `hangTo` and `faceToward`, `w` (default 1.6 m), optional `h` (the clip's shape), `src`, `loop` |
@@ -61,7 +61,9 @@ items renders exactly as it always did, in every engine (`[gfx-idle]`).
   real display, not a caption. Only where it hangs is measured (two ends just clear of what it runs behind or under,
   and a height under the structure: `tools/vclear.py`); the message, the bullets' colors and the LED color are the
   user's. It is a long band, so `export-gfx.mts` counts it as in frame when a third of its length is, and judges
-  its letters where they are nearest (`[gfx-led]`).
+  its letters where they are nearest (`[gfx-led]`). Its two notes pinned on two faces of a corner (`wallat`'s normals
+  more than 30 degrees apart) would run it straight through the corner: it stands out along the faces' bisector until
+  its housing is 0.08 m clear of each face, and says how far.
 - **The look.** `textured: true` (the default) paints each plate with grain, uneven shading, a folded edge and
   screws, and softens its text a little, so it reads as an object in the place. Colors come from `src/brand.json`.
   The fonts are Google Fonts families named in `gfxItems.ts` (use the brand's); the graphics load them themselves,
@@ -166,14 +168,21 @@ narrower or move it`; it stays at the pin until the user says otherwise.
 **Hanging.** A `sign` (and a hung `board`) hangs 0.45 m under its hang height, on rods or chains. The hang height is the
 clicked point itself when the note was pinned overhead (2.2 m or more above the ground). Otherwise it is the lowest dense
 layer overhead that at least two of the three sample points agree on within 0.3 m (the median of those that agree;
-`signHang` in `core/src/gfxAdd.ts`), and the helper says `hangs from <h> m`. If the samples find nothing overhead, there is
-no height and the recipe stops: ask the user to pin the note under the beam or ceiling it should hang from. A `board` goes on the wall when `wallat` accepts the point and hangs only when it
-refuses and something is within 2 m above; `--mount wall|hang` overrides.
+`signHang` in `core/src/gfxAdd.ts`; the layers come from `vclear.py --profile`, the whole opacity-by-height profile, as
+its line for people stops at 400 characters), and the helper says `hangs from <h> m`. What it hangs from is at most 6 m
+above the ground at the note (`hangReach`), so a note clicked on the floor under a 2.9 m ceiling or a 4.8 m deck hangs
+it. If the samples find nothing overhead within that, there is no height and the recipe stops: ask the user to pin the
+note under the beam or ceiling it should hang from. A `board` or a `screen` goes on the wall when `wallat` accepts the
+point and hangs only when it refuses and something is within 6 m above the ground; `--mount wall|hang` overrides.
 
-**Lettering** is sized from the reading distance: a note sizes capitals to about 24 px on a 1920x1080 frame at the distance from the
-camera to the note (a sign: 0.18 to 0.35 m). 24 px is the sizing target and a warning line; the rule the guide holds a
-piece to is 18 px while its words are read. Kinds with a `cap` field warn when they come to under 24 px and leave them as
-they are; set `cap` with `--set <piece>.cap=<m>`. A board's columns and a
+**Lettering** is sized from the reading distance: before it writes an entry, `gfx-add.mts` builds the piece, finds the
+farthest the camera is from it while it is finished and wholly in frame (`readingDistance` in `core/src/gfxReading.ts`:
+the moment `export-gfx.mts` judges its capitals at), sizes the capitals to about 24 px on the film's frame from there,
+and measures again until the distance stops growing. It says `lettering sized to read from <d> m`; a piece never seen
+finished and whole is sized from the note's camera. A `sign`, `label`, `pylon` and `board` grow to capitals of 0.35 m at
+most (a board by `scale`, and hung, no lower than the floor), a `blade` to 1.4 x 1.0 m, a `marquee` from 0.6 m to 2 m;
+past that the piece keeps its largest lettering and warns with what to do. 24 px is the sizing target; the rule the guide
+holds a piece to is 18 px while its words are read. Set a size yourself with `--set <piece>.<field>=<value>`. A board's columns and a
 marquee's wall width are fixed: words that do not fit fail when the film is resolved, naming the piece and the limit.
 Letters on `neon` come from the public-domain Hershey stroke font (see `NOTICE`).
 

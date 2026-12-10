@@ -66,11 +66,12 @@ test("the board entry lists the fields of both mounts, with its own defaults", {
   const setting = (name: string) => entry.settings.find(s => s.name === name);
   assert.equal(entry.family, "Signage");
   assert.deepEqual(entry.designs?.map(d => d.id), ["flipDot", "splitFlap", "discWall"]);
-  for (const field of ["at", "message", "cols", "rows", "mount", "normal", "hangTo", "faceToward"]) assert.ok(setting(field), field);
+  for (const field of ["at", "message", "cols", "rows", "scale", "mount", "normal", "hangTo", "faceToward"]) assert.ok(setting(field), field);
   assert.equal(setting("mount")?.type, '"wall" | "hang"');
   assert.equal(setting("normal")?.default, 'Required with mount "wall"');
   assert.equal(setting("hangTo")?.default, 'Required with mount "hang"');
-  assert.equal(setting("rows")?.default, "14, 4 or 32 by design");
+  assert.equal(setting("rows")?.default, "14, a row for each line, or 32 by design");
+  assert.equal(setting("scale")?.default, "1 (a note grows it to read)");
   assert.equal(entry.settings.filter(s => s.name === "mount").length, 1);
   assert.match(entry.example, /kind: "board"/);
 });

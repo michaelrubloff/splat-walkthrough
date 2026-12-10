@@ -1,13 +1,13 @@
 import type { BladeItem, BoardItem, MarqueeItem, NeonItem, P3, PaintItem, PylonItem, ScreenItem, UV, WallFit } from "../gfxPlan.ts";
-import { BOARD_HANG_DROP, BOARD_STANDOFF, boardCheck, boardSpan } from "./boardPlan.ts";
-import { BLADE_DESIGN_IDS, BLADE_H, BLADE_OUT, BLADE_PLATE_W, BLADE_STANDOFF, BLADE_W, bladeDefaults, bladeLettering, bladeSize, type BladeDesign } from "./bladePlan.ts";
-import { labelSize } from "./labelSize.ts";
-import { MARQUEE_DESIGN_IDS, MARQUEE_STANDOFF, marqueeCapWarning, marqueeSpan } from "./marqueePlan.ts";
+import { BOARD_HANG_DROP, BOARD_SCALE_RANGE, BOARD_STANDOFF, boardCap, boardCheck, boardSpan } from "./boardPlan.ts";
+import { BLADE_DESIGN_IDS, BLADE_H, BLADE_MAX_H, BLADE_MAX_W, BLADE_OUT, BLADE_PLATE_W, BLADE_STANDOFF, BLADE_W, bladeDefaults, bladeLettering, bladeSize, type BladeDesign } from "./bladePlan.ts";
+import { labelCapShare, labelMaxW, labelSize } from "./labelSize.ts";
+import { MARQUEE_CAP_DEFAULT, MARQUEE_CAP_MAX, MARQUEE_DESIGN_IDS, MARQUEE_STANDOFF, marqueeCapWarning, marqueeSpan } from "./marqueePlan.ts";
 import { NEON_DESIGN_IDS, NEON_SHAPES, NEON_STANDOFF, neonSpan } from "./neonPlan.ts";
-import { PYLON_ARROWS, PYLON_MAX_LINES, pylonProblems } from "./pylonPlan.ts";
+import { PYLON_ARROWS, PYLON_CAP_DEFAULT, PYLON_MAX_LINES, pylonProblems } from "./pylonPlan.ts";
 import { screenCheck, screenSpan, SCREEN_DESIGN_IDS, SCREEN_HANG_DROP, SCREEN_STANDOFF, SCREEN_W } from "./screenPlan.ts";
-import { signCapHeight, signSize } from "./signSize.ts";
-import { tickerMessageProblem, tickerTopAbove } from "./tickerText.ts";
+import { readingCap, readWarning, SIGN_CAP_SHARE, SIGN_MAX_CAP, signCapHeight, signSize, type Reading } from "./signSize.ts";
+import { tickerCorner, TICKER_CLEAR, tickerMessageProblem, tickerTopAbove } from "./tickerText.ts";
 export type { UV } from "../gfxPlan.ts";
 
 /** The kinds a note can become. A signage kind has no recipe until its own task adds one (and takes it off
@@ -19,8 +19,11 @@ export type RecipeInput = {
   t0: number;
   anchor: UV;
   at?: P3; // the note's clicked point
-  viewer?: { u: number; v: number; hFov: number }; // the camera at the note's frame and the film's lens, to size lettering
-  wall?: WallFit; // the wall fitted at `at` (tools/wallat.py), for a recipe that measures "wall"
+  // The camera at the note's frame and the film's lens, to size lettering; `read` is how far the lettering is read from,
+  // which gfx-add measures on the walk (src/gfxReading.ts), and `width` the frame's width in px (1920 unless said).
+  viewer?: { u: number; v: number; hFov: number; read?: number; width?: number };
+  wall?: WallFit; // the wall fitted at `at` (tools/wallat.py), for a recipe that measures "wall" (or "ends")
+  endWall?: WallFit; // a recipe that measures "ends": the wall fitted at `end`, where wallat finds one
   mount?: "wall" | "hang"; // a board or a screen: where it goes (gfx-add picks it from the measured wall or underside, or --mount)
   src?: string; // a screen: its clip's folder in public/screens/ (gfx-add --src extracts it there, named after the piece)
   aspect?: number; // a screen: its clip's height over its width (from the folder's manifest.json)
@@ -41,8 +44,11 @@ export type Built = { item: Record<string, unknown>; imports: { name: string; pa
 export type Recipe = {
   kind: FromNoteKind;
   fields: Record<string, string>;
-  /** "midspan" is the underside overhead at the middle between a recipe's two notes (see usesEnd). */
-  measures: ("ground" | "underside" | "roadsurface" | "wall" | "midspan")[];
+  /** "midspan" is the underside overhead at the middle between a recipe's two notes (see usesEnd); "ends" the wall at
+   * each of the two, where wallat finds one. */
+  measures: ("ground" | "underside" | "roadsurface" | "wall" | "midspan" | "ends")[];
+  /** Its lettering is sized to read from where it is read (RecipeInput.viewer.read: gfx-add measures it on the walk). */
+  reads?: boolean;
   needsText: boolean;
   usesLine: boolean;
   /** A piece between two notes (--note A --to-note B), the second arriving as `end` with its height. */
@@ -103,6 +109,41 @@ function lettering(input: RecipeInput) {
   if (!input.text?.some(line => line.trim())) throw new Error(`${input.name} needs text`);
   if (!input.faceToward) throw new Error(`${input.name} needs faceToward`);
   return { text: input.text, faceToward: input.faceToward };
+}
+
+/**
+ * Where a piece's lettering is read from: gfx-add's measure on the walk (viewer.read: the farthest the camera is while the
+ * piece is finished and wholly in frame, where the check judges its capitals), else the camera at the note's frame, from
+ * `at`. Undefined without a camera (the review Library, a hand-made input).
+ */
+function readingOf(input: RecipeInput | undefined, at: UV): Reading | undefined {
+  const viewer = input?.viewer;
+  if (!viewer) return undefined;
+  return { distance: viewer.read ?? Math.hypot(at.u - viewer.u, at.v - viewer.v), hFov: viewer.hFov, width: viewer.width ?? 1920 };
+}
+const needed = (reading: Reading) => readingCap(reading.distance, reading.hFov, reading.width);
+const upCm = (v: number) => Math.ceil(v * 100 - 1e-6) / 100, downCm = (v: number) => Math.floor(v * 100 + 1e-6) / 100;
+const listed = (warning: string | undefined) => warning === undefined ? [] : [warning];
+
+/** A board as large as it can grow from `item` (its own size): to capitals of 0.35 m, and hung, no lower than the floor. */
+function boardReach(item: BoardItem, input: RecipeInput | undefined) {
+  const unit = { ...item, scale: 1 }, cap = boardCap(unit);
+  const most = cap > 0 ? SIGN_MAX_CAP / cap : 1;
+  const room = item.mount === "hang" && input && Number.isFinite(input.underside) && Number.isFinite(input.ground)
+    ? (input.underside! - BOARD_HANG_DROP - input.ground) / boardSpan(unit).h : Infinity;
+  return { cap, most: Math.min(BOARD_SCALE_RANGE[1], downCm(Math.min(most, room))), floor: room < most };
+}
+
+/** A band's two ends on two faces of a corner (the walls wallat fitted at its notes): how far it stands out from them. */
+function tickerTurn(input: RecipeInput) {
+  const { at, end, wall, endWall, faceToward } = input;
+  if (!at || !end || !wall || !endWall || !faceToward) return undefined;
+  const design = input.set?.design ?? input.design;
+  try {
+    return tickerCorner(at, end, wall, endWall, faceToward, typeof design === "string" ? design : undefined);
+  } catch (error) {
+    throw new Error(`${input.name}: ${(error as Error).message}`);
+  }
 }
 
 // One entry per kind with a recipe; a kind without one yet is simply absent (its task adds the entry).
@@ -249,7 +290,14 @@ const recipes = {
     measures: ["ground", "underside"],
     needsText: true,
     usesLine: false,
+    reads: true,
     selfLit: design => design === "lightbox",
+    warn(item, input) {
+      const reading = readingOf(input, item.at as UV);
+      const h = reading && upCm(needed(reading) / SIGN_CAP_SHARE);
+      return listed(readWarning((item.h as number) * SIGN_CAP_SHARE, reading, `a sign's capitals are ${SIGN_MAX_CAP} m at most`,
+        `set a taller plate with --set ${item.name}.h=${h}`));
+    },
     build(input) {
       const u = measuredNumber(input.anchor?.u, input.name, "anchor.u");
       const v = measuredNumber(input.anchor?.v, input.name, "anchor.v");
@@ -258,11 +306,11 @@ const recipes = {
       }
       const { text, faceToward } = lettering(input);
       const words = text.join(" ");
-      // Capitals tall enough to read from where the note was pinned (24 px at 1080p), when the camera is known.
-      const { viewer } = input;
-      const size = viewer ? signSize(words, signCapHeight(Math.hypot(u - viewer.u, v - viewer.v), viewer.hFov)) : signSize(words);
+      // Capitals tall enough to read (24 px at 1080p) from where it is read, when the camera is known.
+      const reading = readingOf(input, { u, v });
+      const size = reading ? signSize(words, signCapHeight(reading.distance, reading.hFov, reading.width)) : signSize(words);
       return buildItem("sign", input, {
-        at: { ...input.anchor, y: input.underside - 0.45 }, faceToward, ...size, text: words,
+        at: { ...input.anchor, y: micrometers(input.underside - 0.45) }, faceToward, ...size, text: words,
         hangTo: input.underside,
       });
     },
@@ -282,7 +330,20 @@ const recipes = {
     measures: ["ground"],
     needsText: true,
     usesLine: false,
+    reads: true,
     selfLit: design => design === "callout",
+    warn(item, input) {
+      const it = item as unknown as { name: string; text: string; sub?: string; design?: string; h: number; at: UV };
+      const reading = readingOf(input, it.at), share = labelCapShare(!!it.sub);
+      const { needW } = labelSize(it.text, it.sub, it.design, it.h * share);
+      const most = labelMaxW(it.design);
+      return [
+        ...listed(readWarning(it.h * share, reading, `a label's capitals are ${SIGN_MAX_CAP} m at most`,
+          reading && `set a taller plate with --set ${it.name}.h=${upCm(needed(reading) / share)}`)),
+        ...(needW > most + 1e-9 ? [`the words need a plate ${needW.toFixed(2)} m wide, and a ${it.design === "placard" ? "placard" : "label"} is ${most} m `
+          + "wide at most: the lettering comes out smaller than its plate; shorten them"] : []),
+      ];
+    },
     build(input) {
       const { at } = input;
       if (!at || ![at.u, at.v, at.y].every(Number.isFinite)) {
@@ -295,10 +356,14 @@ const recipes = {
       // The plate sits 0.5 m from the pin toward where the walker stands, and a quarter meter above it.
       const du = faceToward.u - at.u, dv = faceToward.v - at.v, away = Math.hypot(du, dv) || 1;
       const [first, second] = text;
-      const size = labelSize(first, second?.trim() ? second : undefined, typeof design === "string" ? design : undefined);
+      const plate = { u: at.u + 0.5 * du / away, v: at.v + 0.5 * dv / away };
+      // Capitals tall enough to read (24 px at 1080p) from where it is read, when the camera is known.
+      const reading = readingOf(input, plate);
+      const { w, h } = labelSize(first, second?.trim() ? second : undefined, typeof design === "string" ? design : undefined,
+        reading && needed(reading));
       return buildItem("label", input, {
-        at: { u: at.u + 0.5 * du / away, v: at.v + 0.5 * dv / away, y: post ? input.ground + 1.1 : at.y + 0.25 },
-        faceToward, ...size, text: first,
+        at: { ...plate, y: post ? input.ground + 1.1 : at.y + 0.25 },
+        faceToward, w, h, text: first,
         ...(second?.trim() ? { sub: second } : {}),
         ...(post ? { post: { floor: input.ground } } : { anchor: at }),
       });
@@ -361,13 +426,17 @@ const recipes = {
     wallSpan(item) {
       return { w: BLADE_PLATE_W, top: (item.at as P3).y + bladeDefaults(item as Pick<BladeItem, "h">).h / 2 };
     },
-    warn(item) {
+    reads: true,
+    warn(item, input) {
       const it = item as unknown as BladeItem, { w, h, out } = bladeDefaults(it), warnings: string[] = [];
       if (w > BLADE_W || h > BLADE_H) {
         warnings.push(`the blade is ${w} x ${h} m, out to ${out} m (defaults ${BLADE_W} x ${BLADE_H}, out to ${BLADE_OUT} m)`);
       }
       const letters = bladeLettering(it, (BLADE_DESIGN_IDS as readonly string[]).includes(it.design ?? "") ? it.design as BladeDesign : "enamelShop");
-      if (letters.limited && letters.cap < signCapHeight(0, 70) - 1e-6) { // narrower than the width of the widest blade can carry
+      const short = readWarning(letters.cap, readingOf(input, it.at), `a blade is ${BLADE_MAX_W} m wide at most (${BLADE_MAX_H} m tall, capitals of ${SIGN_MAX_CAP} m)`,
+        letters.limited ? `shorten the words or set a wider sign with --set ${it.name}.w=<m>` : `set a taller sign with --set ${it.name}.h=<m>`);
+      if (short) warnings.push(short);
+      else if (letters.limited && letters.cap < signCapHeight(0, 70) - 1e-6) { // narrower than the width of the widest blade can carry
         warnings.push(`the words are too long for a blade: the lettering is ${(letters.cap * 100).toFixed(0)} cm high on a sign ${w} m wide; shorten them or set a wider sign with --set ${it.name}.w=<m>`);
       }
       return warnings;
@@ -381,10 +450,9 @@ const recipes = {
       const [text, sub] = lines;
       const design = input.set?.design ?? input.design;
       const id = (BLADE_DESIGN_IDS as readonly unknown[]).includes(design) ? design as BladeDesign : "enamelShop";
-      // Capitals tall enough to read from where the note was pinned (24 px at 1080p), as a sign's are.
-      const { viewer } = input;
-      const distance = viewer ? Math.hypot(wall.at.u - viewer.u, wall.at.v - viewer.v) : 0;
-      const size = bladeSize(text, sub, signCapHeight(distance, viewer?.hFov ?? 70), id);
+      // Capitals tall enough to read (24 px at 1080p) from where it is read, as a sign's are.
+      const reading = readingOf(input, wall.at);
+      const size = bladeSize(text, sub, reading ? signCapHeight(reading.distance, reading.hFov, reading.width) : signCapHeight(0, 70), id);
       const { normal } = wall;
       return buildItem("blade", input, {
         at: { u: micrometers(wall.at.u + BLADE_STANDOFF * normal.u), v: micrometers(wall.at.v + BLADE_STANDOFF * normal.v), y: wall.at.y }, normal,
@@ -402,13 +470,19 @@ const recipes = {
       lines: "Sets the words, a row each, in the film's heading font.",
       arrows: "Gives each line left, right, up or none, in order. A line past the end of the list has none.",
       h: "Sets the height in meters. Defaults to 2.4.",
-      cap: "Sets the capital height in meters. A note sizes it to read from where it was pinned: 24 px on a 1080p frame, 0.18 to 0.35 m. Defaults to 0.18.",
+      cap: "Sets the capital height in meters. A note sizes it to read from where the pylon is read: 24 px on a 1080p frame, 0.18 to 0.35 m. Defaults to 0.18.",
     },
     measures: ["ground"],
     needsText: true,
     usesLine: false,
     selfLit: design => design === "digital",
-    warn: item => pylonProblems(item as unknown as PylonItem),
+    reads: true,
+    warn(item, input) {
+      const reading = readingOf(input, item.at as UV);
+      return [...pylonProblems(item as unknown as PylonItem),
+        ...listed(readWarning((item.cap as number | undefined) ?? PYLON_CAP_DEFAULT, reading, `a pylon's capitals are ${SIGN_MAX_CAP} m at most`,
+          reading && `set taller ones with --set ${item.name}.cap=${Math.min(0.6, upCm(needed(reading)))}`))];
+    },
     build(input) {
       const { text, faceToward } = lettering(input);
       const arrows = input.glyphs ?? [];
@@ -421,8 +495,8 @@ const recipes = {
       }
       // A blank line is dropped with its arrow.
       const kept = text.map((line, i) => ({ line: line.trim(), arrow: arrows[i] })).filter(row => row.line);
-      const { viewer } = input;
-      const cap = viewer ? signCapHeight(Math.hypot(input.anchor.u - viewer.u, input.anchor.v - viewer.v), viewer.hFov) : undefined;
+      const reading = readingOf(input, input.anchor);
+      const cap = reading ? signCapHeight(reading.distance, reading.hFov, reading.width) : undefined;
       return buildItem("pylon", input, {
         at: input.anchor, ground: input.ground, faceToward, lines: kept.map(row => row.line),
         ...(arrows.length ? { arrows: kept.flatMap(row => row.arrow === undefined ? [] : [row.arrow]) } : {}),
@@ -436,7 +510,7 @@ const recipes = {
       at: "Places the piece's back center on the wall at room coordinates u and v and world height y. A note puts it 0.01 m off the wall's visible front, at the pinned height.",
       normal: "Sets the horizontal direction out of the wall as a room vector. A note takes it from the measured wall.",
       text: "Sets one line of words (ASCII letters, digits and punctuation) in bulb letters. Capitals and figures read best.",
-      cap: "Sets the capital height in meters. Defaults to 0.6. A note warns when the capitals come to under 24 px at its distance and leaves them as they are.",
+      cap: "Sets the capital height in meters. Defaults to 0.6. A note makes them taller when they need it to read from where the marquee is read (24 px at 1080p), to 2 m at most, and warns past that.",
       chase: "Sets how many bulbs a second the chase moves once the letters are on. Defaults to 6.",
       bulbColor: "Sets every bulb's glow as #rrggbb. Defaults to warm white; carnival bulbs default to a palette of red, amber, green and blue.",
     },
@@ -448,12 +522,14 @@ const recipes = {
       const span = marqueeSpan(item as unknown as MarqueeItem);
       return { w: span.w, top: (item.at as P3).y + span.h / 2 };
     },
+    reads: true,
     warn(item, input) {
-      const viewer = input?.viewer;
-      if (!viewer) return [];
-      const at = item.at as P3;
-      const warning = marqueeCapWarning(item as unknown as MarqueeItem, Math.hypot(at.u - viewer.u, at.v - viewer.v), viewer.hFov);
-      return warning ? [warning] : [];
+      const reading = readingOf(input, item.at as P3);
+      if (!reading) return [];
+      const cap = (item.cap as number | undefined) ?? MARQUEE_CAP_DEFAULT;
+      // at its largest it can only be nearer; smaller than it reads (the user's --set), the height that reads
+      if (cap >= MARQUEE_CAP_MAX - 1e-9) return listed(readWarning(cap, reading, `a marquee's capitals are ${MARQUEE_CAP_MAX} m at most`));
+      return listed(marqueeCapWarning(item as unknown as MarqueeItem, reading.distance, reading.hFov));
     },
     build(input) {
       const { wall } = input;
@@ -461,9 +537,11 @@ const recipes = {
       const words = input.text?.map(line => line.trim()).filter(Boolean).join(" ");
       if (!words) throw new Error(`${input.name} needs text (--text "<words>")`);
       const { normal } = wall;
+      // Bulb letters 0.6 m tall, or taller to read (24 px at 1080p) from where it is read, to 2 m at most.
+      const reading = readingOf(input, wall.at), need = reading ? needed(reading) : 0;
       return buildItem("marquee", input, {
         at: { u: micrometers(wall.at.u + MARQUEE_STANDOFF * normal.u), v: micrometers(wall.at.v + MARQUEE_STANDOFF * normal.v), y: wall.at.y }, normal,
-        text: words,
+        text: words, ...(need > MARQUEE_CAP_DEFAULT && { cap: Math.min(MARQUEE_CAP_MAX, upCm(need)) }),
       });
     },
   },
@@ -483,13 +561,20 @@ const recipes = {
       scroll: "Sets the scrolling speed in LED columns per second.",
       rods: "Set toY to the world height where the rods attach. Set every to the spacing between rods in meters. A note takes the overhead surface at the middle, when within 1.5 m above.",
     },
-    measures: ["midspan"],
+    measures: ["midspan", "ends"],
     needsText: true,
     usesLine: false,
     usesEnd: true,
     selfLit: design => design === "fullColor" || design === "newsCrawl",
-    warn: item => item.rods ? [] : ["nothing within 1.5 m above the middle of the band to hang it from: it floats at the pins. "
-      + "Pin both notes under a beam, or hang it yourself with --set <name>.rods={\"toY\":<height>,\"every\":2}"],
+    warn(item, input) {
+      const turn = input && tickerTurn(input);
+      return [
+        ...(turn && turn.by > 0 ? [`the two notes are on faces ${Math.round(turn.angle)} degrees apart (a corner): the band stands ${turn.by.toFixed(2)} m `
+          + `out from them so its housing clears each face by ${TICKER_CLEAR} m; pin both notes on one face to keep it on them`] : []),
+        ...(item.rods ? [] : ["nothing within 1.5 m above the middle of the band to hang it from: it floats at the pins. "
+          + "Pin both notes under a beam, or hang it yourself with --set <name>.rods={\"toY\":<height>,\"every\":2}"]),
+      ];
+    },
     build(input) {
       const { at, end } = input;
       const point = (p: P3 | undefined, which: string): P3 => {
@@ -514,13 +599,16 @@ const recipes = {
       const problem = tickerMessageProblem(message) ?? (label === undefined ? undefined : tickerMessageProblem(label));
       if (problem) throw new Error(`${input.name}: ${problem}`);
       const y = (a.y + b.y) / 2;
+      // Pinned on two faces of a corner, it stands out from them so it does not sink into the corner.
+      const { shift } = tickerTurn(input) ?? { shift: { u: 0, v: 0 } };
       // Rods need a hand's width of reach above the housing's top.
       const [pitch, rows] = news ? [0.05, 9] : [0.055, 11];
       const reach = input.underside !== undefined && Number.isFinite(input.underside) ? input.underside : undefined;
       const rods = reach !== undefined && reach > y && reach - y <= 1.5 && reach - (y + tickerTopAbove(typeof design === "string" ? design : undefined, rows, pitch)) >= 0.1
         ? { toY: reach, every: 2 } : undefined;
       const item = { kind: "ticker", name: input.name, t0: input.t0, ...(input.design !== undefined && { design: input.design }),
-        faceToward: input.faceToward, from: { u: a.u, v: a.v }, to: { u: b.u, v: b.v }, y, message,
+        faceToward: input.faceToward, from: { u: micrometers(a.u + shift.u), v: micrometers(a.v + shift.v) },
+        to: { u: micrometers(b.u + shift.u), v: micrometers(b.v + shift.v) }, y, message,
         ...(label !== undefined && { label }), ...(news && { pitch, rows }), ...(rods && { rods }), ...input.set };
       return { item, imports: [] };
     },
@@ -529,18 +617,27 @@ const recipes = {
     kind: "board",
     fields: {
       at: "Places a wall board's back center on the wall, or a hung board's top edge middle, at room coordinates u and v and world height y. A note puts a wall board 0.01 m off the wall's visible front at the pinned height, and a hung one 0.45 m under what it hangs from.",
-      mount: "Chooses wall or hang. A note hangs the board when an underside is within 2 m above its point, and otherwise puts it on the wall.",
+      mount: "Chooses wall or hang. A note puts the board on the wall when wallat accepts the click as one, and otherwise hangs it from the click overhead or an underside within 6 m above the ground.",
       normal: "Sets the horizontal direction out of the wall as a room vector. A note takes it from the measured wall.",
       hangTo: "Sets the measured world height of the overhead surface in meters. A hung board hangs on rods from it.",
       faceToward: "Turns a hung board to face this room point, where the walker stands.",
       message: "Sets one string per line; a dot board's lines are seven dot rows each, and a message too long for the columns stops the film. On a dot board, \"shape: heart\" (or star, ring, diamond, arrow) draws a shape.",
       cols: "Sets dots across, or characters across a split-flap board. Defaults to 56, 20 or 64 by design.",
-      rows: "Sets dot rows, or lines of a split-flap board. Defaults to 14, 4 or 32 by design.",
+      rows: "Sets dot rows, or lines of a split-flap board. Defaults to 14 or 32 by design; a split-flap board has a row for each line.",
+      scale: "Grows the whole board, cells and housing, by this factor (0.25 to 8; default 1). A note sizes it so the capitals read from where the board is read, to capitals of 0.35 m at most.",
     },
     measures: ["wall", "underside"], // gfx-add measures one or the other, by the mount
     needsText: true,
     usesLine: false,
+    reads: true,
     selfLit: () => false, // no design is lit from within: the scan's light falls on it
+    warn(item, input) {
+      const it = item as unknown as BoardItem, reach = boardReach(it, input), reading = readingOf(input, it.at);
+      const larger = reading && reach.cap > 0 ? Math.min(BOARD_SCALE_RANGE[1], upCm(needed(reading) / reach.cap)) : undefined;
+      return listed(readWarning(boardCap(it), reading, reach.floor ? "hung here, it would reach the floor any larger"
+        : `a board's capitals are ${SIGN_MAX_CAP} m at most`, reach.floor ? "pin it under something higher, or use --mount wall"
+        : larger && `make it larger with --set ${it.name}.scale=${larger}`));
+    },
     wallSpan(item) {
       const span = boardSpan(item as unknown as BoardItem);
       return { w: span.w, top: (item.at as P3).y + span.h / 2 };
@@ -577,6 +674,13 @@ const recipes = {
         }
       }
       boardCheck(built.item as unknown as BoardItem); // a message too long for the columns stops here, naming the board and the limit
+      // Cells large enough to read (24 px at 1080p) from where it is read: capitals of 0.35 m at most, and hung, above the floor.
+      const reading = readingOf(input, built.item.at as UV);
+      const reach = boardReach(built.item as unknown as BoardItem, input);
+      if (reading && reach.cap > 0 && input.set?.scale === undefined) {
+        const scale = Math.min(reach.most, upCm(needed(reading) / reach.cap));
+        if (scale > 1) built.item.scale = scale;
+      }
       return built;
     },
   },
@@ -584,7 +688,7 @@ const recipes = {
     kind: "screen",
     fields: {
       at: "Places a wall screen's back center on the wall, or a hung screen's top edge middle, at room coordinates u and v and world height y. A note puts a wall screen 0.01 m off the wall's visible front at the pinned height, and a hung one 0.45 m under what it hangs from.",
-      mount: "Chooses wall or hang. A note mounts the screen on the wall when wallat accepts the click as one, and otherwise hangs it from an underside within 2 m above.",
+      mount: "Chooses wall or hang. A note mounts the screen on the wall when wallat accepts the click as one, and otherwise hangs it from the click overhead or an underside within 6 m above the ground.",
       normal: "Sets the horizontal direction out of the wall as a room vector. A note takes it from the measured wall.",
       hangTo: "Sets the measured world height of the overhead surface in meters. A hung screen hangs from it on cables, a pole or rods.",
       faceToward: "Turns a hung screen to face this room point, where the walker stands.",

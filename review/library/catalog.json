@@ -243,13 +243,14 @@
       "description": "A board that flips to its message when the camera comes near: a yellow flip-dot sign, a split-flap departure board whose flaps step through the alphabet, or a large two-color flip-disc wall that spells words or draws a shape. Hung on rods or carried off a wall on rails; the scan's light glints off the turning discs and flaps.",
       "settings": {
         "at": "Places a wall board's back center on the wall, or a hung board's top edge middle, at room coordinates u and v and world height y. A note puts a wall board 0.01 m off the wall's visible front at the pinned height, and a hung one 0.45 m under what it hangs from.",
-        "mount": "Chooses wall or hang. A note hangs the board when an underside is within 2 m above its point, and otherwise puts it on the wall.",
+        "mount": "Chooses wall or hang. A note puts the board on the wall when wallat accepts the click as one, and otherwise hangs it from the click overhead or an underside within 6 m above the ground.",
         "normal": "Sets the horizontal direction out of the wall as a room vector. A note takes it from the measured wall.",
         "hangTo": "Sets the measured world height of the overhead surface in meters. A hung board hangs on rods from it.",
         "faceToward": "Turns a hung board to face this room point, where the walker stands.",
         "message": "Sets one string per line; a dot board's lines are seven dot rows each, and a message too long for the columns stops the film. On a dot board, \"shape: heart\" (or star, ring, diamond, arrow) draws a shape.",
         "cols": "Sets dots across, or characters across a split-flap board. Defaults to 56, 20 or 64 by design.",
-        "rows": "Sets dot rows, or lines of a split-flap board. Defaults to 14, 4 or 32 by design."
+        "rows": "Sets dot rows, or lines of a split-flap board. Defaults to 14 or 32 by design; a split-flap board has a row for each line.",
+        "scale": "Grows the whole board, cells and housing, by this factor (0.25 to 8; default 1). A note sizes it so the capitals read from where the board is read, to capitals of 0.35 m at most."
       },
       "example": "export const boardGraphic = {\n  kind: \"board\", name: \"Departures\", t0: 2,\n  at: { u: 0, v: 0, y: 2.6 }, mount: \"hang\", hangTo: 3.05,\n  faceToward: { u: 0, v: 5 }, message: [\"Gate 7\", \"On time\"],\n  wake: { within: 6 },\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
     },
@@ -281,7 +282,7 @@
         "at": "Places the piece's back center on the wall at room coordinates u and v and world height y. A note puts it 0.01 m off the wall's visible front, at the pinned height.",
         "normal": "Sets the horizontal direction out of the wall as a room vector. A note takes it from the measured wall.",
         "text": "Sets one line of words (ASCII letters, digits and punctuation) in bulb letters. Capitals and figures read best.",
-        "cap": "Sets the capital height in meters. Defaults to 0.6. A note warns when the capitals come to under 24 px at its distance and leaves them as they are.",
+        "cap": "Sets the capital height in meters. Defaults to 0.6. A note makes them taller when they need it to read from where the marquee is read (24 px at 1080p), to 2 m at most, and warns past that.",
         "chase": "Sets how many bulbs a second the chase moves once the letters are on. Defaults to 6.",
         "bulbColor": "Sets every bulb's glow as #rrggbb. Defaults to warm white; carnival bulbs default to a palette of red, amber, green and blue."
       },
@@ -295,7 +296,7 @@
       "description": "A screen on real structure that plays the user's own clip or picture frame-exact: an LED video wall whose 6 mm pixels and module seams show up close, a display in a thin bezel with its backlight blooming past the edges, or a stack of six old CRT monitors with curved glass and scanlines. It powers on as real hardware does, lights the scan with the colors on show, and is carried off a wall on rails or brackets or hung from what is overhead.",
       "settings": {
         "at": "Places a wall screen's back center on the wall, or a hung screen's top edge middle, at room coordinates u and v and world height y. A note puts a wall screen 0.01 m off the wall's visible front at the pinned height, and a hung one 0.45 m under what it hangs from.",
-        "mount": "Chooses wall or hang. A note mounts the screen on the wall when wallat accepts the click as one, and otherwise hangs it from an underside within 2 m above.",
+        "mount": "Chooses wall or hang. A note mounts the screen on the wall when wallat accepts the click as one, and otherwise hangs it from the click overhead or an underside within 6 m above the ground.",
         "normal": "Sets the horizontal direction out of the wall as a room vector. A note takes it from the measured wall.",
         "hangTo": "Sets the measured world height of the overhead surface in meters. A hung screen hangs from it on cables, a pole or rods.",
         "faceToward": "Turns a hung screen to face this room point, where the walker stands.",
@@ -445,7 +446,7 @@
         "lines": "Sets the words, a row each, in the film's heading font.",
         "arrows": "Gives each line left, right, up or none, in order. A line past the end of the list has none.",
         "h": "Sets the height in meters. Defaults to 2.4.",
-        "cap": "Sets the capital height in meters. A note sizes it to read from where it was pinned: 24 px on a 1080p frame, 0.18 to 0.35 m. Defaults to 0.18."
+        "cap": "Sets the capital height in meters. A note sizes it to read from where the pylon is read: 24 px on a 1080p frame, 0.18 to 0.35 m. Defaults to 0.18."
       },
       "example": "export const pylonGraphic = {\n  kind: \"pylon\", name: \"Platform totem\", t0: 2, design: \"transitEnamel\",\n  at: { u: 2, v: 1 }, ground: 0, faceToward: { u: 2, v: 6 },\n  lines: [\"Exit\", \"Lifts\"], arrows: [\"left\", \"up\"],\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
     },
