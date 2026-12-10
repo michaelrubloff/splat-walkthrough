@@ -310,7 +310,8 @@ const gains = new WeakMap<Engine, Map<string, Promise<Calibration>>>();
  * The gain that brings a 0.85 white, standing where the white's probe stands, to the white as the renderer draws it
  * (drawnWhite); to the sheet's color (or level) when the probe sees too little of the white.
  */
-function placeGain(e: Engine, place: number, white: WhitePatch, skyLevel: number): Promise<Calibration> {
+export function placeGain(e: Engine, place: number, white: WhitePatch, skyLevel: number,
+  field = "measured.white"): Promise<Calibration> {
   const byKey = gains.get(e) ?? new Map<string, Promise<Calibration>>();
   gains.set(e, byKey);
   const key = JSON.stringify([place, white.level, white.at, white.normal, white.rgb ?? null, skyLevel]);
@@ -322,8 +323,7 @@ function placeGain(e: Engine, place: number, white: WhitePatch, skyLevel: number
       const drawn = drawnWhite(faces, target.width, white.normal);
       const value = whiteGain(sh, drawn ? { ...white, rgb: drawn } : white);
       if (!value.every(v => Number.isFinite(v) && v > 0)) {
-        throw new Error(`src/place.json: measured.white at [${white.at}] gets no light from the scan; `
-          + "run python -I tools/placesheet.py again");
+        throw new Error("the scan probe gives a zero or nonfinite gain in a color channel");
       }
       return { gain: value, drawn };
     })();
@@ -331,7 +331,10 @@ function placeGain(e: Engine, place: number, white: WhitePatch, skyLevel: number
     byKey.set(key, pending);
     pending.catch(() => { if (byKey.get(key) === pending) byKey.delete(key); });
   }
-  return gain;
+  return gain.catch((error: unknown) => {
+    throw new Error(`src/place.json: ${field} at [${white.at}]: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error });
+  });
 }
 
 /**
@@ -342,8 +345,8 @@ function placeGain(e: Engine, place: number, white: WhitePatch, skyLevel: number
  * that sky too, or the film's own background when it draws one (reflectionTarget).
  */
 export async function bakeLight(e: Engine, at: V3, place: number, white: WhitePatch,
-  skyLevel = white.level): Promise<FitLight> {
-  const { gain, drawn } = await placeGain(e, place, white, skyLevel);
+  skyLevel = white.level, calibration?: Calibration): Promise<FitLight> {
+  const { gain, drawn } = calibration ?? await placeGain(e, place, white, skyLevel);
   const sky: RGB = [skyLevel, skyLevel, skyLevel];
   const { target: coverage, sh } = await bakeIrradiance(e, at, place, sky);
   let reflection: THREE.CubeRenderTarget;

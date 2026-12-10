@@ -33,6 +33,7 @@ export function depthAdvice(focus: number, gain: number, band: number, blurCap: 
   // Round toward the interior. Neither a printed endpoint nor a rounded time should promise a failing edit.
   const lo = (Math.floor(low * 100) + 1) / 100;
   const hi = (Math.ceil(high * 100) - 1) / 100;
+  if (hi < lo) return "No depth around focus keeps blur under 10% of the capitals at the reported precision.";
   const readable = Math.min(hi, Math.floor(k / 18 * 100) / 100);
   const caps = (z: number) => (k * z / (z * z - h * h)).toFixed(1);
   const optical = Number.isFinite(hi)

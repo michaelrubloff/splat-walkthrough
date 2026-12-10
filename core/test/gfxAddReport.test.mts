@@ -251,6 +251,11 @@ test("both printed depths meet the film lens and capital checks at the stated ti
   assert.match(depthAdvice(focus, 4, 0.2, 394, 1), /No verified depth/);
 });
 
+test("a focus interval between two centimeter marks gives no depth recommendation", timeout, () => {
+  assert.equal(depthAdvice(2.005, 1000, 0, 394, 1),
+    "No depth around focus keeps blur under 10% of the capitals at the reported precision.");
+});
+
 test("the report identifies the lettering drawn after depth of field", timeout, () => {
   for (const seeThroughLetters of ["etching", "frit"]) {
     const item = { ...projection.items[0], seeThroughLetters };

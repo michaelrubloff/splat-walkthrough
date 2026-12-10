@@ -1383,6 +1383,7 @@ test("CLI makes a screen from the user's clip: --src extracts it at the film's r
       if (args[1] === "tools/screenframes.py") {
         const [w, h] = process.env.SQUARE ? [512, 512] : [1024, 576];
         if (args.includes("--probe")) return JSON.stringify({ w, h }) + "\\n";
+        if (!fs.readFileSync(".gitignore", "utf8").split(/\\r?\\n/).includes("/public/screens/")) throw Error("screen frames would be unignored");
         const name = args[args.indexOf("--name") + 1], fps = Number(args[args.indexOf("--fps") + 1]);
         fs.mkdirSync("public/screens/" + name, { recursive: true });
         fs.writeFileSync("public/screens/" + name + "/manifest.json", JSON.stringify({ fps, count: 3, w, h, avg: [[0.1, 0.2, 0.3], [0.2, 0.2, 0.2], [0.3, 0.2, 0.1]] }));
@@ -1400,6 +1401,8 @@ test("CLI makes a screen from the user's clip: --src extracts it at the film's r
   const frames = (args: string[]) => args[0] === "tools/screenframes.py";
 
   // a dry run reads the clip's size and writes nothing
+  const ignore = join(root, ".gitignore"), legacy = "/public/scan/\r\n/tools/out/";
+  writeFileSync(ignore, legacy);
   const dry = run({}, "--note", "2", "--kind", "screen", "--src", "clip.mp4", "--dry-run");
   assert.equal(dry.status, 0, dry.stderr);
   assert.match(dry.stdout, /kind: "screen"/);
@@ -1409,6 +1412,7 @@ test("CLI makes a screen from the user's clip: --src extracts it at the film's r
   assert.match(dry.stderr + dry.stdout, /mount wall: wallat accepts the click as a wall/);
   assert.deepEqual(calls().filter(frames), [["tools/screenframes.py", join(root, "clip.mp4"), "--probe"]]);
   assert.equal(existsSync(join(root, "public/screens")), false, "a dry run extracts nothing");
+  assert.equal(readFileSync(ignore, "utf8"), legacy);
   // no clip, a clip on another kind, a clip that is not there
   assert.match(run({}, "--note", "2", "--kind", "screen", "--dry-run").stderr, /note2-screen needs --src <clip or image>: the user's own footage or picture/);
   assert.match(run({}, "--note", "2", "--kind", "neon", "--text", "Open", "--src", "clip.mp4", "--dry-run").stderr, /--src only applies to a screen/);
@@ -1426,6 +1430,8 @@ test("CLI makes a screen from the user's clip: --src extracts it at the film's r
   assert.equal(real.status, 0, real.stderr + real.stdout);
   assert.deepEqual(calls().filter(frames).at(-1), ["tools/screenframes.py", join(root, "clip.mp4"), "--name", "note2-screen", "--fps", "30"]);
   assert.ok(existsSync(join(root, "public/screens/note2-screen/manifest.json")));
+  assert.match(real.stdout, /Added \/public\/screens\/ to \.gitignore/);
+  assert.equal(readFileSync(ignore, "utf8"), legacy + "\r\n/public/screens/\r\n");
   const items = () => readFileSync(join(root, "src/gfxItems.ts"), "utf8");
   assert.match(items(), /src: "note2-screen"/);
   assert.match(items(), /h: 0\.9/);
@@ -1440,6 +1446,8 @@ test("CLI makes a screen from the user's clip: --src extracts it at the film's r
   const square = { NOWALL: "1", UNDERSIDE: "3.40", SQUARE: "1" };
   const first = run(square, "--note", "2", "--kind", "screen", "--design", "bezel", "--src", "clip.mp4", "--no-stills");
   assert.equal(first.status, 0, first.stderr + first.stdout);
+  assert.doesNotMatch(first.stdout, /Added \/public\/screens\//);
+  assert.equal(readFileSync(ignore, "utf8"), legacy + "\r\n/public/screens/\r\n");
   assert.match(items(), /w: 0\.76,/);
   const pieces = join(root, "tools/out/gfx/pieces.json");
   assert.deepEqual(JSON.parse(readFileSync(pieces, "utf8"))["note2-screen"].sized, { w: 0.76 });

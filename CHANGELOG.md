@@ -10,6 +10,8 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- Fitted pieces skip local whites with unusable gains and log which white supplied their lighting. The focus check reports when no depth fits its printed precision. In older projects, gfx-add adds `/public/screens/` to `.gitignore` before extracting screen footage.
+
 - When a sign, board or screen has nothing to hang from at its pin, gfx-add reports the nearest measured spot under a ceiling or beam within 10 m, with room coordinates, distance and direction.
 - Timing edits keep the piece's geometry and measure its new reading distance. If it calls for a visibly different size, gfx-add gives the `--set` values to apply it. When you apply the focus check's suggested times, the report explains that it kept the geometry used to verify that window. Changing a board's design refits its grid and scale. Signs and screens keep their saved dimensions across design changes.
 - Neon signs default to pink glass, red-orange bare tubes and blue LED flex. Each has a hot core and a colored halo that adds light over bright surfaces. Unlit tubes show pale gray. Set `color` to choose your own hue. Darker colors cast less light onto the scan.

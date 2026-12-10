@@ -43,7 +43,7 @@ import {
 } from "./gfxPlan.ts";
 import { designOf, itemNeedsFit, itemSeed } from "./gfxDesign.ts";
 import {
-  WHITE_ALBEDO, backlight, bakeLight, bakeProbe, fittedMaterial, nearestWhite, type FitLight, type FitMaterialFactory,
+  WHITE_ALBEDO, backlight, bakeLight, bakeProbe, fittedMaterial, nearestWhite, placeGain, type FitLight, type FitMaterialFactory,
 } from "./fitLight.ts";
 import { applyTreatments, gateWear } from "./gfxTreat.ts";
 import type { SceneLight } from "./fxMath.ts";
@@ -522,8 +522,26 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   const calibrations: string[] = [];
   const bake = async (at: V3, facing: V3 | undefined, name: string) => {
     if (!white) return bakeProbe(e, at, 0);
-    const local = nearestWhite(whites, at, facing) ?? white;
-    const light = await bakeLight(e, at, 0, local, white.level);
+    let calibration = await placeGain(e, 0, white, white.level);
+    let local = white, remaining = whites;
+    for (let patch = nearestWhite(remaining, at, facing); patch; patch = nearestWhite(remaining, at, facing)) {
+      const field = `measured.whites[${whites.indexOf(patch)}]`;
+      try {
+        const candidate = await placeGain(e, 0, patch, white.level, field);
+        const ratios = candidate.gain.map((v, c) => v / calibration.gain[c]);
+        if (ratios.every(r => r >= 0.25 && r <= 4)) {
+          local = patch;
+          calibration = candidate;
+          break;
+        }
+        calibrations.push(`gfx-light "${name}": warning: skipping ${field} at [${patch.at}]: `
+          + `gain [${ratios.map(v => v.toFixed(3)).join(", ")}] relative to measured.white is outside 0.25x to 4x`);
+      } catch (error) {
+        calibrations.push(`gfx-light "${name}": warning: skipping ${error instanceof Error ? error.message : String(error)}`);
+      }
+      remaining = remaining.filter(w => w !== patch);
+    }
+    const light = await bakeLight(e, at, 0, local, white.level, calibration);
     const drawn = light.drawn ? `, drawn [${light.drawn.map(v => v.toFixed(3)).join(", ")}]` : "";
     calibrations.push(`gfx-light "${name}": the white at [${local.at.join(", ")}] (level ${local.level}${drawn}), `
       + `gain [${light.gain.map(g => g.toFixed(3)).join(", ")}]`);
