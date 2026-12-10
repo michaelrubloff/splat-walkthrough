@@ -646,9 +646,12 @@ test(
     const orig = readFileSync(blockingPath, "utf8");
     writeFileSync(blockingPath, `${orig}\n// comment that changes nothing in film.json\n`, "utf8");
 
-    await sleep(1200);
-    // no film event; the pages are told only that the film files' versions moved (they refresh the film's sourceVersions)
-    assert.deepEqual(stream.drain(), [{ type: "history" }, { type: "versions" }]);
+    // No film event; the pages are told only that the film files' versions moved (they refresh the film's sourceVersions).
+    // "versions" comes once the export and the page bundle are done, which can take over a second on a CI runner: wait
+    // for it rather than for a fixed time, then make sure nothing (a film event) follows.
+    const seen = [await stream.next(10_000), await stream.next(10_000)];
+    await sleep(500);
+    assert.deepEqual([...seen, ...stream.drain()], [{ type: "history" }, { type: "versions" }]);
 
     const tmpFile = join(p, "src", "editor-scratch.tmp");
     writeFileSync(tmpFile, "temp", "utf8");
