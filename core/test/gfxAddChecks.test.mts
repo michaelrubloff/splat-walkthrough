@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  groundDisagreement, groundStop,
+  groundDisagreement, groundStop, setValueProblem,
 } from "../src/gfxAdd.ts";
 
 const timeout = { timeout: 10_000 };
@@ -26,6 +26,31 @@ test("ground that agrees round the note but lies far from the pin (stray splats 
   assert.match(groundStop([4.3, 4.31, 4.3], () => 4.3, 1, 3.9)!, /0\.40 m above the pinned point \(3\.900 m\)/);
   // A stair head beside the note: the samples disagree, and the stop is fix-light's, with the walk's floor offered.
   assert.equal(groundStop([0.41, 0.98, 0.62], () => 0, 312, 0.5), groundDisagreement([0.41, 0.98, 0.62], 0, 312));
+});
+
+test("--set refuses a value of another type than the field's, naming the type", timeout, () => {
+  assert.equal(setValueProblem("note1-title", "lines", ["West"], ["East", "Hall"]), undefined);
+  assert.equal(setValueProblem("note1-title", "lines", ["West"], "East"),
+    'note1-title.lines takes a list of strings (JSON, like ["West"]), not "East". In PowerShell 5.1 write each inner quote as \\"');
+  assert.match(setValueProblem("note1-title", "lines", ["West"], [1])!, /takes a list of strings/);
+  assert.match(setValueProblem("note1-title", "cap", 0.65, "big")!, /^note1-title\.cap takes a number \(like 0\.65\), not "big"/);
+  assert.match(setValueProblem("note1-title", "cap", 0.65, Infinity)!, /takes a number/);
+  assert.equal(setValueProblem("note1-title", "cap", 0.65, 1.2), undefined);
+  // a point needs finite u and v, and y when the field has one
+  assert.match(setValueProblem("note1-title", "at", { u: 3, v: -1 }, "{u:3.5,v:-1}")!, /takes a point \(JSON, like \{"u":3,"v":-1\}\)/);
+  assert.equal(setValueProblem("note1-title", "at", { u: 3, v: -1 }, { u: 3.5, v: -1 }), undefined);
+  assert.match(setValueProblem("note1-arrow", "at", { u: 3, v: -1, y: 1.3 }, { u: 3.5, v: -1 })!, /takes a point .*"y":1\.3/);
+  assert.match(setValueProblem("note2-sign", "design", "lightbox", 3)!, /takes words \(a string, like "lightbox"\), not 3/);
+  assert.match(setValueProblem("note2-board", "rods", { toY: 3, every: 2 }, [3, 2])!, /takes an object/);
+  assert.match(setValueProblem("note2-screen", "loop", false, "yes")!, /takes true or false/);
+  // a field the piece does not have yet is checked only where its type is known
+  assert.equal(setValueProblem("note2-screen", "loop", undefined, true), undefined);
+  assert.match(setValueProblem("note1-title", "until", undefined, "soon")!, /takes a number/);
+  assert.match(setValueProblem("note1-title", "t0", undefined, "soon")!, /takes a number/);
+  // an arrow aims at the next turn or at a point, whichever it has now
+  assert.equal(setValueProblem("note1-arrow", "target", "nextTurn", { u: 1, v: 2 }), undefined);
+  assert.equal(setValueProblem("note1-arrow", "target", { u: 1, v: 2 }, "nextTurn"), undefined);
+  assert.match(setValueProblem("note1-arrow", "target", "nextTurn", 3)!, /takes words/);
 });
 
 // ---- the helper itself, on a project whose Python tools and renders answer from measure.json ----
@@ -150,4 +175,28 @@ test("CLI stops a floor piece whose measured ground is far from its pin, and say
   assert.equal(floor.status, 0, floor.stderr);
   const label = p.run("--note", "2", "--kind", "label", "--text", "Step", "--dry-run");
   assert.equal(label.status, 0, label.stderr);
+});
+
+test("CLI refuses --set lines=East for a title, naming the field's type, and writes nothing", { timeout: 120_000 }, async t => {
+  const p = project(t, "set-type");
+  p.measure({ samples: ["+0.000", "+0.005", "+0.010"] });
+  const added = p.run("--note", "1", "--kind", "title", "--text", "West", "--no-stills");
+  assert.equal(added.status, 0, added.stderr);
+  const [items, saved] = [p.items(), p.saved()];
+  const refused = p.run("--set", "note1-title.lines=East", "--no-stills");
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /^note1-title {2}note1-title\.lines takes a list of strings \(JSON, like \["West"\]\), not "East"/m);
+  assert.doesNotMatch(refused.stderr, /is not a function/);
+  assert.equal(p.items(), items);
+  assert.equal(p.saved(), saved);
+  const fixed = p.run("--set", 'note1-title.lines=["East"]', "--no-stills");
+  assert.equal(fixed.status, 0, fixed.stderr);
+  assert.match(p.items(), /lines: \["East"\]/);
+  // a project that saved "East" before this check: the type is the recipe's own, so the repair goes in
+  const broken = JSON.parse(p.saved()!);
+  broken["note1-title"].set = { lines: "East" };
+  p.write("tools/out/gfx/pieces.json", broken);
+  const repaired = p.run("--set", 'note1-title.lines=["Hall"]', "--no-stills");
+  assert.equal(repaired.status, 0, repaired.stderr);
+  assert.match(p.items(), /lines: \["Hall"\]/);
 });

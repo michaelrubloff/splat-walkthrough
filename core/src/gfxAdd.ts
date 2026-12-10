@@ -500,6 +500,38 @@ export function chooseDesign(kind: string, given: string | undefined, place: unk
   return { design, note: `Using the default design ${design} for ${kind}. Describe the scouting stills in src/place.json (see guide-graphics-reference.md#place-sheet).` };
 }
 
+// A field's type when the piece does not have it yet (the shared fields); its own fields carry theirs in their value.
+const SET_TYPES: Record<string, unknown> = { t0: 0, until: 0, seed: 0, design: "" };
+// A field that takes more than its current value's type: an arrow aims at the next turn or at a point.
+const SET_ALSO: Record<string, (value: unknown) => boolean> = { target: value => value === "nextTurn" || uv(value) };
+
+/**
+ * Why `--set <name>.<field>=<value>` cannot go in, if it cannot: the value is not of the field's type, read from the
+ * field's own value (`current`): a number, words, true or false, a list of them, a point {u, v[, y]} or an object. A
+ * field the piece lacks is checked only when its type is known (t0, until, seed, design).
+ */
+export function setValueProblem(name: string, field: string, current: unknown, value: unknown): string | undefined {
+  const like = current ?? SET_TYPES[field];
+  if (like === undefined || like === null || SET_ALSO[field]?.(value)) return undefined;
+  const example = (text: string) => current === undefined ? "" : text;
+  const quotes = ". In PowerShell 5.1 write each inner quote as \\\"";
+  let type: string, ok: boolean, hint = "";
+  if (typeof like === "number") [type, ok] = [`a number${example(` (like ${like})`)}`, finite(value)];
+  else if (typeof like === "boolean") [type, ok] = ["true or false", typeof value === "boolean"];
+  else if (typeof like === "string") [type, ok, hint] = [`words${example(` (a string, like ${JSON.stringify(like)})`)}`, typeof value === "string", quotes];
+  else if (Array.isArray(like)) {
+    const of = like.length ? typeof like[0] : undefined;
+    type = `${of === "string" ? "a list of strings" : of === "number" ? "a list of numbers" : "a list"}${example(` (JSON, like ${JSON.stringify(like)})`)}`;
+    ok = Array.isArray(value) && (of === undefined || value.every(v => typeof v === of && (of !== "number" || finite(v))));
+    hint = quotes;
+  } else if (uv(like)) {
+    type = `a point${example(` (JSON, like ${JSON.stringify(like)})`)}`;
+    ok = uv(value) && (!finite((like as { y?: unknown }).y) || pickedPoint(value));
+    hint = quotes;
+  } else [type, ok, hint] = [`an object${example(` (JSON, like ${JSON.stringify(like)})`)}`, record(value), quotes];
+  return ok ? undefined : `${name}.${field} takes ${type}, not ${JSON.stringify(value)}${hint}`;
+}
+
 export function applySet(saved: RecipeInput, field: string, value: unknown): RecipeInput {
   if (["name", "kind", "__proto__", "constructor", "prototype"].includes(field)) throw new Error(`Cannot change ${field}`);
   return { ...saved, set: { ...saved.set, [field]: value } };

@@ -7,7 +7,7 @@ import {
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-  anchorOf, applySet, boardMount, chooseDesign, engineRefusal, insertEntries, parseArgs, pieceName, preconditionWarnings, readNotes,
+  anchorOf, applySet, boardMount, chooseDesign, engineRefusal, insertEntries, parseArgs, pieceName, preconditionWarnings, readNotes, setValueProblem,
   alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundQuality, groundStop, hangReach, lastHeading, nextTurnTarget, SENTINEL, denseLayers, profileBins, signHang, sentinelHint, STANDS_AT_PIN, walkPath,
   readWallFit, wallArgs, wallInputs, wallPoint, wallWarnings,
   type AddRequest, type Note, type PaintGrid, type Piece,
@@ -381,6 +381,12 @@ async function projectConfig(): Promise<GfxConfig> {
   }
 }
 
+/** A field's value as the recipe builds it without any --set of that field; undefined when it has none. */
+function recipeValue(recipe: Recipe, input: RecipeInput, field: string): unknown {
+  const { [field]: _, ...set } = input.set ?? {};
+  try { return recipe.build({ ...input, set }).item[field]; } catch { return undefined; }
+}
+
 function recordedItems(saved: Record<string, RecipeInput>, items: Map<string, GfxItem>) {
   const hand = [...items.keys()].filter(name => !Object.hasOwn(saved, name));
   if (hand.length) console.log(`not in pieces.json: ${hand.join(", ")} (left as is)`);
@@ -742,6 +748,9 @@ async function run(request: AddRequest) {
         if (![SHARED_FIELDS, recipe.fields, current].some(fields => Object.hasOwn(fields, edit.field)) && edit.field !== "until") {
           throw new Error(`Unknown ${kind} field "${edit.field}". See --fields ${kind}.`);
         }
+        // Of the field's type, as the recipe builds it (an earlier --set of it may be the broken value being fixed).
+        const problem = setValueProblem(name, edit.field, recipeValue(recipe, input, edit.field), edit.value);
+        if (problem) throw new Error(problem);
         input = applySet(input, edit.field, edit.value);
       }
       await build(kind, input);
