@@ -440,7 +440,6 @@ const recipes = {
       const words = text.join(" ");
       // Capitals tall enough to read (24 px at 1080p) from where it is read, when the camera is known, and its bottom no
       // lower than 2.1 m over the floor (the default plate stays, and warns, where even that hangs lower).
-      const reading = readingOf(input, { u, v });
       const wanted = signWanted(input, { u, v });
       // A rebuild keeps the plate its first write chose (sized.h), else sizes as a sign always has, without the limit.
       const kept = typeof input.sized?.h === "number" ? input.sized.h * SIGN_CAP_SHARE : undefined;
