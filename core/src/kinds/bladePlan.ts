@@ -24,6 +24,9 @@ export const BLADE_HINGE = 0.05; // the hinge pin's distance off the wall
 export const BLADE_SWING_END = 1.5; // seconds the swing out takes to settle to within half a degree
 export const BLADE_LIGHT_FROM = 0.9; // seconds after t0 a lit sign starts to strike, as the swing reaches its far point
 export const BLADE_MARGIN = 0.08; // the lettering keeps this far from each side edge
+
+/** Etching over a dead LED still scatters light carried along the acrylic from the live LEDs. */
+export const edgeEtchLevels = (dead: readonly boolean[]): number[] => dead.map(off => off ? 0.4 : 1);
 export const BLADE_MAX_W = 1.4; // the widest a note's blade grows to read
 export const BLADE_MAX_H = 1.0;
 const SWING_ZETA = 0.75; // damping of the swing out: about 3 % overshoot

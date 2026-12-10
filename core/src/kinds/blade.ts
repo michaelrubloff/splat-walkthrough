@@ -25,7 +25,7 @@ import { lightPower, lightReach } from "../lightBudget.ts";
 import { deadMask, flickerGain, flickerPhase } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
 import {
-  bladeAngle, bladeCheck, bladeDefaults, bladeLean, bladeLettering, bladeLit, bladePanel, bladeSway, BLADE_HINGE, type BladeDesign,
+  bladeAngle, bladeCheck, bladeDefaults, bladeLean, bladeLettering, bladeLit, bladePanel, bladeSway, edgeEtchLevels, BLADE_HINGE, type BladeDesign,
 } from "./bladePlan.ts";
 import {
   DIFFUSER_REFLECTANCE, ENAMEL_DEPTH, ENAMEL_ROLL, FACE_WHITE_LUMA, LIGHTBOX_FACE_GLOW, enamelFace, enamelPlate, haloOpacity, unitTint,
@@ -40,7 +40,7 @@ const BTPX = 400; // canvas pixels per meter of a face
 const RIGHT = Math.PI / 2;
 
 // --------------------------------------------------------------------------------------------- shared pieces
-/** Brightness across a face lit by `levels.length` bands (each 1 lit or 0 dead) along `axis`: each band's light spreads over its width. */
+/** Brightness across a face lit by `levels.length` bands along `axis`: each band's light spreads over its width. */
 function bands(levels: number[], length: number, axis: THREE.Node<"float">) {
   const n = levels.length, pitch = length / n, sigma = 0.55 * pitch;
   const lit = [levels[0], ...levels, levels[n - 1]]; // the box's walls repeat the end bands
@@ -373,7 +373,7 @@ function edgeLit(x: Fitted, it: BladeItem, rig: Rig, place: Place, steel: THREE.
   face.tex.needsUpdate = true;
   const leds = Math.min(24, Math.max(6, Math.round(w / 0.08)));
   const dead = deadSeed === undefined ? Array<boolean>(leds).fill(false) : deadMask(deadSeed, leds);
-  const levels: number[] = dead.map(isDead => isDead ? 0 : 1);
+  const levels = edgeEtchLevels(dead);
   const tint = kelvinColor(5600);
   const lit = uniform(0);
   const mask = texture(face.tex).r;
@@ -397,7 +397,8 @@ function edgeLit(x: Fitted, it: BladeItem, rig: Rig, place: Place, steel: THREE.
   haze.opacityNode = float(1).sub(smoothstep(0.4, 1, edge.x.max(edge.y))).mul(0.2).mul(lit);
   rig.hung.add(hazePlane(haze, w + 0.5, h + 0.5, mid, rig.armY));
   rig.lit = lit;
-  return { cap, lit: { levels, tint, live: levels.reduce((s, v) => s + v, 0) / leds, what: `${leds} LEDs, ${dead.filter(Boolean).length} dead` } };
+  const deadCount = dead.filter(Boolean).length;
+  return { cap, lit: { levels, tint, live: (leds - deadCount) / leds, what: `${leds} LEDs, ${deadCount} dead` } };
 }
 
 // ------------------------------------------------------------------------------------------------------- build

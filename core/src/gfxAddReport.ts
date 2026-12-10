@@ -45,6 +45,8 @@ type ProjectionItem = {
   inFrame: number[];
   /** Its capitals' height (px at 1080p) on each frame, from export-gfx, for a piece with lettering. */
   caps?: number[];
+  /** Gaussian blur radius of the lettering, in output pixels, when its pass applies depth of field. */
+  blurPx?: number[];
   done: number;
   f1: number;
   /** Maximum 1080p footprint, added by the caller after projecting the ground polygon. */
@@ -228,19 +230,32 @@ export function wallLine(name: string, wall: WallFit): string {
  * its front) with nothing in the scan in front of it (uncoveredAt), the frames readingDistance sizes it from. With no
  * such frame, every read frame counts. Undefined without per-frame capitals (export-gfx's text is used then).
  */
-function clearCaps(item: ProjectionItem, sample: CoverItem, cover: CoverReport): { px: number; under18: boolean } | undefined {
-  const { caps } = item;
+function clearCaps(item: ProjectionItem, sample: CoverItem, cover: CoverReport, focus?: number[]) {
+  const { caps, blurPx } = item;
   if (!Array.isArray(caps) || caps.length !== item.inFrame.length) return undefined;
-  const read = caps.flatMap((px, f) => item.inFrame[f] && f >= item.done && f < item.f1 ? [f] : []);
+  const read = caps.flatMap((_, f) => item.inFrame[f] && f >= item.done && f < item.f1 ? [f] : []);
   if (!read.length) return undefined;
   const clear = uncoveredAt(sample, cover.fps, cover.step);
-  const judged = read.some(clear) ? read.filter(clear) : read;
+  const clearFrames = sample.ground ? read : read.filter(clear);
+  const judged = clearFrames.length ? clearFrames : read;
   const least = Math.min(...judged.map(f => caps[f]));
-  return { px: Math.round(least), under18: least < 18 };
+  let blurWarning: string | undefined;
+  if (clearFrames.length && blurPx?.length === caps.length && focus?.length === caps.length) {
+    // A sigma of one tenth of cap height spreads a typical letter stroke across its neighboring gap.
+    const ratio = (f: number) => caps[f] > 0 ? blurPx[f] / caps[f] : 0;
+    const best = clearFrames.reduce((a, b) => ratio(b) < ratio(a) ? b : a);
+    if (ratio(best) >= 0.1) {
+      const time = (best / cover.fps).toFixed(2);
+      blurWarning = `WARNING - lettering out of focus throughout the reading window. Even at ${time} s, blur radius `
+        + `${blurPx[best].toFixed(1)} px against ${caps[best].toFixed(1)} px capitals. Try a note on a surface `
+        + `near the focus plane (${focus[best].toFixed(1)} m deep at ${time} s).`;
+    }
+  }
+  return { px: Math.round(least), under18: least < 18, blurWarning };
 }
 
 export function summarizeChecks(projection: unknown, exportText: string, cover: CoverReport, pieces: Piece[]): CheckLine[] {
-  const data = projection as { fps: number; frames: number; items: ProjectionItem[] } | null;
+  const data = projection as { fps: number; frames: number; focus?: number[]; items: ProjectionItem[] } | null;
   if (!data || !Number.isFinite(data.fps) || data.fps <= 0 || !Number.isInteger(data.frames) || data.frames <= 0 || !Array.isArray(data.items)) {
     throw new Error("Expected fps and items in gfx_projection.json");
   }
@@ -257,10 +272,12 @@ export function summarizeChecks(projection: unknown, exportText: string, cover: 
     }
     const covered = coverage(sample, cover.fps, cover.step, item).text;
     const line: CheckLine = { name: piece.name, inFrame: inFrameRuns(item.inFrame, data.fps), covered, warnings: [] };
-    const caps = clearCaps(item, sample, cover) ?? heights.get(piece.name);
+    const measured = clearCaps(item, sample, cover, data.focus);
+    const caps = measured ?? heights.get(piece.name);
     if (caps) {
       line.capsPx = caps.px;
       if (piece.hasText && caps.under18) line.warnings.push("FAIL - capitals under 18 px while read");
+      if (piece.hasText && measured?.blurWarning) line.warnings.push(measured.blurWarning);
     } else if (piece.hasText) line.missingCaps = true;
     if (covered.startsWith("covered while read")) line.warnings.push(`FAIL - ${covered}`);
     // A piece that is never wholly in frame (from its front) once finished cannot be read in the film.

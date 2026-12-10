@@ -216,3 +216,18 @@ test("capitals are judged on the frames read clear of the scan, as the reading d
   assert.equal(hidden.capsPx, 12);
   assert.match(hidden.warnings.join(" "), /under 18 px/);
 });
+
+test("focus compares blur with capitals on the same clear reading frame, across every run", timeout, () => {
+  const caps = [20, 40, 20, 20, 20, 30, 40, 50, 20, 20];
+  const item = { ...projection.items[0], f1: 9, caps };
+  const film = { ...projection, focus: Array(10).fill(12) };
+  const check = (blurPx: number[], hidden = [1], hasText = true) =>
+    summarizeChecks({ ...film, items: [{ ...item, blurPx }] }, "", coverage(hidden), [{ ...pieces[0], hasText }])[0];
+  // The sharp frames are before settle, covered, out of frame, or after removal. The best clear frame is 7.
+  const blur = [0, 0, 4, 0, 4, 5, 7, 5, 8, 0];
+  assert.match(formatReport([check(blur)], {}), /WARNING .*1\.75 s, blur radius 5\.0 px against 50\.0 px capitals.*note.*12\.0 m/);
+  assert.doesNotMatch(check(blur.map((px, f) => f === 7 ? 4.9 : px)).warnings.join(" "), /focus/, "one sharp enough frame");
+  assert.deepEqual(check(blur, []).warnings, [], "frame 1 is sharp when uncovered");
+  assert.ok(!check(blur, [1, 2, 4, 5, 6, 7, 8]).warnings.some(w => w.includes("focus")), "never clear");
+  assert.doesNotMatch(check(blur, [1], false).warnings.join(" "), /focus/, "no words");
+});

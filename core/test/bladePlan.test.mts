@@ -3,13 +3,19 @@ import { test } from "node:test";
 import type { BladeItem } from "../src/gfxPlan.ts";
 import {
   BLADE_CLEAR, BLADE_H, BLADE_MAX_W, BLADE_OUT, BLADE_SETTLE, BLADE_W, bladeAngle, bladeCheck, bladeDefaults, bladeLean, bladeLettering,
-  bladeLit, bladePanel, bladeSize, bladeSway,
+  bladeLit, bladePanel, bladeSize, bladeSway, edgeEtchLevels,
 } from "../src/kinds/bladePlan.ts";
 import { signCapHeight } from "../src/kinds/signSize.ts";
 
 const timeout = { timeout: 10_000 };
 const base: BladeItem = { kind: "blade", name: "chemist", t0: 1, at: { u: 0, v: 0, y: 2.4 }, normal: { u: 0, v: 1 }, text: "Chemist" };
 const bad = (change: Record<string, unknown>) => ({ ...base, ...change }) as BladeItem;
+
+test("a letter over adjacent dead LEDs keeps at least 40 percent of its all-live etching", timeout, () => {
+  // bands() blends these levels with positive Gaussian weights, including at the ends of the glass.
+  assert.deepEqual(edgeEtchLevels([true, true, false, true]), [0.4, 0.4, 1, 0.4]);
+  assert.deepEqual(edgeEtchLevels([false, false]), [1, 1]);
+});
 
 test("the swing is 0 at t0, 90 +- 0.5 degrees from t0 + 1.5 and never above 100", timeout, () => {
   assert.equal(bladeAngle(0), 0);

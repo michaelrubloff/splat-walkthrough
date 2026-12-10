@@ -65,6 +65,20 @@ class GraphicsReportTests(unittest.TestCase):
         self.assertEqual(good.returncode, 0, good.stderr)
         self.assertIn("unknown theme words: evening", good.stderr)
         self.assertEqual(good.stderr.count("evening"), 1)
+        classic, = json.loads((self.project / "tools/out/gfx_projection.json").read_bytes())["items"]
+        self.assertNotIn("blurPx", classic)
+
+    def test_export_measures_blur_only_for_letters_drawn_in_the_solid_pass(self):
+        blade = '{kind: "blade", name: "%s", design: "%s", t0: 0, at: {u: 2, v: 0, y: 1.6}, normal: {u: 0, v: 1}, text: "West"}'
+        run = self.export_items("[" + ", ".join(blade % (d, d) for d in ("lightbox", "edgeLit")) + ", EXAMPLE[0]]")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        film = json.loads((self.project / "tools/out/gfx_projection.json").read_bytes())
+        solid, etched, classic_in_fit_scene = film["items"]
+        self.assertEqual(len(film["focus"]), film["frames"])
+        self.assertEqual(len(solid["blurPx"]), len(solid["caps"]))
+        self.assertGreater(max(solid["blurPx"]), 0)
+        self.assertNotIn("blurPx", etched)
+        self.assertIn("blurPx", classic_in_fit_scene)
 
     def test_export_names_the_lights_merged_to_keep_a_film_at_eight(self):
         arrows = ", ".join(f'{{ kind: "arrow", name: "lit-{i + 1}", design: "lightTube", t0: 0, '

@@ -6,7 +6,7 @@ import {
 } from "@sparkjsdev/radix";
 import { createIspPass, createSensorPass } from "./camera-sim.tsl.ts";
 import { cocNode, createFitLayer, fitPieceDepth, type FitLayer } from "./fitLayer.ts";
-import { dofRadius } from "./dof.ts";
+import { apertureFor, dofRadius } from "./dof.ts";
 import { loadPlyStream } from "./plyStream.ts";
 import { pickIndexedCapture } from "./capturePick.ts";
 import { createBloom, createSkyQuad, type Sky } from "./glow.tsl.ts";
@@ -514,9 +514,6 @@ export const drawPlace = (e: Engine, camera: THREE.Camera, place = 0,
     }
   });
 };
-
-const apertureFor = (pupilMm: number, focus: number) =>
-  pupilMm > 0 ? 2 * Math.atan(pupilMm / 1000 / (4 * Math.max(0.2, focus))) : 0;
 
 export const renderFrame = (e: Engine, inp: FrameInputs, mode: Mode, pupilOverride?: number) => drawInOrder(e, async () => {
   if (!Number.isFinite(inp.focus) || inp.focus <= 0) throw new Error(`frame ${inp.frame}: no valid focus distance (${inp.focus})`);

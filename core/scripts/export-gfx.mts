@@ -7,10 +7,12 @@
 // Writes tools/out/gfx_projection.json, which tools/gfxcover.py reads to find what in the scan passes in front.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as MOTION from "../src/motion.ts";
-import { PHONE, frameInputs } from "../src/track.ts";
+import { PHONE, frameInputs, refTargetSize } from "../src/track.ts";
+import { apertureFor, dofRadius } from "../src/dof.ts";
+import { maxSplatRadius } from "../src/shape.ts";
 import { GFX } from "../src/gfxItems.ts";
 import "../src/kinds/designs.ts";
-import { designOf } from "../src/gfxDesign.ts";
+import { designOf, needsFit } from "../src/gfxDesign.ts";
 import { treatmentsFor } from "../src/themes.ts";
 import { boardFront, boardGrid, boardSettle, boardSpan } from "../src/kinds/boardPlan.ts";
 import { marqueeFront, marqueeLayout, marqueeChaseRate, type MarqueeDesign } from "../src/kinds/marqueePlan.ts";
@@ -34,13 +36,18 @@ const [W, H] = MOTION.FRAME_SIZE;
 const cam = { ...PHONE, hFov: MOTION.FRAME_HFOV };
 const tx = Math.tan((MOTION.FRAME_HFOV / 2) * (Math.PI / 180));
 const ty = (tx * H) / W;
+const focalPx = W / (2 * tx);
+const { refW, refTan } = refTargetSize(cam, W, H);
+// The compositor caps sigma on its supersampled target. Report it in the same output pixels as the letters.
+const blurCapPx = maxSplatRadius(W, H) * focalPx / (refW / (2 * refTan[0]));
+const fitLayer = needsFit(GFX);
 const FPS = MOTION.FPS;
 const N = MOTION.DURATION_IN_FRAMES;
 const mid = (a: V3, b: V3): V3 => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
 const lerp3 = (a: V3, b: V3, k: number): V3 => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
 const poses = Array.from({ length: N }, (_, f) => {
   const inp = frameInputs(f, MOTION, cam);
-  return { pos: inp.pos, quat: inp.quat };
+  return { pos: inp.pos, quat: inp.quat, focus: inp.focus, aperture: apertureFor(inp.pupilMm, inp.focus) };
 });
 const filmCam: FilmCam = {
   fps: FPS,
@@ -95,6 +102,10 @@ for (const it of resolved.items) {
   const backFlags: boolean[] = []; // wholly in frame, but from behind
   const front = it.kind === "arrow" ? undefined : readableFacing(it);
   const capPx: number[] = [];
+  // The glass etching and frit are drawn after the solid-piece blur. Haze alone does not exempt opaque letters.
+  const blurLetters = fitLayer && !(it.kind === "blade" && it.design === "edgeLit")
+    && !(it.kind === "pylon" && it.design === "glassSteel");
+  const blurPx: number[] = [];
   const dist: number[] = [];
   for (let f = 0; f < N; f++) {
     const pose = poses[f];
@@ -118,6 +129,10 @@ for (const it of resolved.items) {
           )
         : [];
     const near = it.kind === "ticker" ? Math.min(...along.filter(inside).map((p) => p!.d), Infinity) : c ? c.d : Infinity;
+    if (face.capM > 0 && blurLetters) {
+      blurPx.push(Number.isFinite(near)
+        ? Math.min(blurCapPx, dofRadius(near, pose.focus, pose.aperture, cam.focusBand) * focalPx / near) : 0);
+    }
     if (paintCap) {
       const [a, b] = paintCap.map(p => projectPoint(p, pose, filmCam));
       capPx.push(a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0);
@@ -184,11 +199,13 @@ for (const it of resolved.items) {
     dist: dist.map((d) => (Number.isFinite(d) ? +d.toFixed(3) : null)),
     // per frame, so the check judges them on the frames read clear of the scan (gfxAddReport.ts clearCaps)
     ...(face.capM > 0 ? { caps: capPx.map((v) => +v.toFixed(2)) } : {}),
+    ...(blurPx.length ? { blurPx } : {}),
   });
 }
 // A film draws at most 8 piece lights: more merge, closest first (budgetLights), as the render does.
 const lights = lightsLine(budgetLights(resolved.items.flatMap(it => lightSpots(it, designOf(it).id))
   .map(spot => ({ ...spot, color: [1, 1, 1], radius: 1, power: () => 1 }))));
 if (lights) console.log(`\n${lights}`);
-writeFileSync("tools/out/gfx_projection.json", JSON.stringify({ fps: FPS, frames: N, cam: poses.map((p) => p.pos.map((v) => +v.toFixed(4))), items: report }));
+writeFileSync("tools/out/gfx_projection.json", JSON.stringify({ fps: FPS, frames: N, focus: poses.map(p => p.focus),
+  cam: poses.map((p) => p.pos.map((v) => +v.toFixed(4))), items: report }));
 console.log("\nwrote tools/out/gfx_projection.json (next: python -I tools/gfxcover.py)");
