@@ -181,7 +181,7 @@ cause, a rule and a check, in one file per topic), a table that maps a reviewer'
 code every new project starts from.
 
 The agent cannot see or hear the video. It measures every render and looks at still frames, and it stops for your
-review at the two gates below. `SKILL.md` has the full process.
+review at the two gates below. `SKILL.md` has the gates and rules; each stage's steps are in `stages/`.
 
 | Stage | What the agent does | What you get or decide |
 |---|---|---|
