@@ -97,7 +97,7 @@ on WebGPU in Remotion or HyperFrames.
 
 ```
 src/gfxItems.ts                       the items: places in the room frame (meters), sizes, text, the second each starts
-node scripts/gfx-add.mts              add, check and render stills for Library pieces from notes (--fields, --set, --dry-run, --stills-only, --no-stills)
+node scripts/gfx-add.mts              add, check and render stills for Library pieces from notes (--fields, --set, --dry-run, --stills-only, --no-stills, --python)
 tools/gfxstills.py --tiles-file <f>   render the selected frames with graphics on and off (a launch per state, per frame
                                       on PlayCanvas; it prints an estimate) and tile tools/out/gfx/sheet.jpg; gfx-add writes
                                       the tiles to tools/out/gfx/tiles.json (--tiles <json> takes them inline)
