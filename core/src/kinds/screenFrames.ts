@@ -28,12 +28,14 @@ const get = async (url: string) => {
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r;
 };
-const browserIo: ScreenIo = {
+export const pageIo: ScreenIo = {
   json: async url => (await get(url)).json(),
   // Decoded as stored: no color management, no premultiplication, and turned upright here (flipY false on the
   // texture), which every backend honors for an ImageBitmap.
-  image: async url => createImageBitmap(await (await get(url)).blob(),
-    { imageOrientation: "flipY", premultiplyAlpha: "none", colorSpaceConversion: "none" }),
+  image: async url => {
+    const file = await (await get(url)).blob();
+    return createImageBitmap(file, { imageOrientation: "flipY", premultiplyAlpha: "none", colorSpaceConversion: "none" });
+  },
 };
 
 export function checkManifest(m: unknown, where: string): ScreenManifest {
@@ -66,7 +68,7 @@ export type ScreenFrames = {
  * The frames of one screen: `url(file)` is where a file of its folder is served (manifest.json, 00000.jpg, ...), and
  * tOn the film time it comes on.
  */
-export async function loadScreenFrames(url: (file: string) => string, tOn: number, io: ScreenIo = browserIo): Promise<ScreenFrames> {
+export async function loadScreenFrames(url: (file: string) => string, tOn: number, io: ScreenIo = pageIo): Promise<ScreenFrames> {
   const where = url("manifest.json");
   let raw: unknown;
   try {

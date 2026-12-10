@@ -116,6 +116,11 @@ window.addEventListener("hf-seek", (ev) => {
     if (state.drawn % 300 === 0 || i === track.frames.length - 1) {
       log(`drawn ${state.drawn} (walk frame ${track.frames[i].frame}), backend=${e.gpu.backend}, adapter=${e.gpu.adapter}`);
     }
+  }).catch((err) => {
+    // A frame that could not be drawn (a screen's frame file missing, say) stops the render: tools/hf_render.py
+    // reads the FATAL line, so no frame is captured with the picture of the frame before it.
+    if (!state.error) fail(`frame ${i}: ${String(err?.message ?? err)}`);
+    throw err;
   });
   d.waitUntil(chain);
 });

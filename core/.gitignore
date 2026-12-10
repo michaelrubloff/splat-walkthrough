@@ -8,3 +8,7 @@ out
 
 # Engine build output (HyperFrames: the generated composition and its hard link to the scan)
 /hyperframes/
+
+# A screen's frames: the user's own footage (tools/screenframes.py), never committed. The folder holds the
+# extraction's .<name>.partial staging folders too.
+/public/screens/

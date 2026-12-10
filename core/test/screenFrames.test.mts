@@ -30,7 +30,7 @@ const hook = registerHooks({
 });
 const THREE = await import("three/webgpu");
 const { SplatCollection } = await import("@sparkjsdev/radix");
-const { frameIndex, frameFile, loadScreenFrames } = await import("../src/kinds/screenFrames.ts");
+const { frameIndex, frameFile, loadScreenFrames, pageIo } = await import("../src/kinds/screenFrames.ts");
 const { buildGfx } = await import("../src/gfx.ts");
 hook.deregister();
 
@@ -87,6 +87,27 @@ test("before the screen comes on it holds the first frame, after the clip the la
   assert.equal(frameFile(299), "00299.jpg");
 });
 
+/** floor(a / b) for whole numbers, exactly. */
+const div = (a: number, b: number) => {
+  let q = Math.floor(a / b);
+  while ((q + 1) * b <= a) q++;
+  while (q * b > a) q--;
+  return q;
+};
+
+test("a clip at another rate than the film's: film frame N shows the clip frame on display at that moment", limit, () => {
+  // film fps F, clip fps f as a fraction num/den, the screen on at film frame on (tOn = on / F)
+  for (const [F, num, den, on] of [[30, 24, 1, 60], [30, 25, 1, 60], [24, 30, 1, 48], [60, 30, 1, 120],
+    [25, 30, 1, 50], [30, 30000, 1001, 60], [30, 60, 1, 45]]) {
+    const f = num / den, tOn = on / F, count = 10000;
+    for (let n = on; n < on + 12 * F; n++) {
+      // seconds since tOn = (n - on) / F; clip frames shown = floor((n - on) * f / F) = floor((n - on) * num / (F * den))
+      const expected = div((n - on) * num, F * den);
+      assert.equal(frameIndex(n / F, tOn, f, count), expected, `film ${F} fps frame ${n}, clip ${f} fps`);
+    }
+  }
+});
+
 test("prepare loads the frame for film time t, once, and the result depends on t alone", limit, async () => {
   const a = fakeIo();
   const frames = await loadScreenFrames(url, 2, a.io);
@@ -127,6 +148,42 @@ test("when two frames load at once the one asked for last stays, whichever finis
   a.waiting[0].done();
   await first;
   assert.equal(shown(frames), "screens/pattern/00020.jpg");
+});
+
+test("a missing frame file stops the frame, naming the file; the texture keeps no new picture", limit, async () => {
+  const a = fakeIo();
+  const frames = await loadScreenFrames(url, 2, a.io);
+  await frames.prepare(200 / FPS);
+  const version = frames.texture.version;
+  const missing = { ...a.io, image: async (u: string) => {
+    if (u.endsWith("00141.jpg")) throw new Error("HTTP 404");
+    return a.io.image(u);
+  } };
+  const broken = await loadScreenFrames(url, 2, missing);
+  await broken.prepare(200 / FPS);
+  const before = { image: broken.texture.image, version: broken.texture.version };
+  await assert.rejects(broken.prepare(201 / FPS), { message: "screen frame screens/pattern/00141.jpg: HTTP 404" });
+  assert.equal(broken.texture.image, before.image);
+  assert.equal(broken.texture.version, before.version);
+  // the next frame that exists loads as usual, and the missing one is asked for again, not taken as shown
+  await broken.prepare(202 / FPS);
+  assert.equal(shown(broken), "screens/pattern/00142.jpg");
+  await assert.rejects(broken.prepare(201 / FPS), /00141\.jpg/);
+  assert.equal(frames.texture.version, version);
+  // the same through the page's fetch: a 404 is an error, never an empty picture
+  const g = globalThis as Record<string, unknown>;
+  const saved = { fetch: g.fetch, createImageBitmap: g.createImageBitmap };
+  let decoded = 0;
+  g.fetch = async () => new Response("", { status: 404 });
+  g.createImageBitmap = async () => { decoded++; return { width: 1, height: 1, close() {} }; };
+  try {
+    const fromPage = await loadScreenFrames(url, 0, { json: async () => manifest(), image: pageIo.image });
+    await assert.rejects(fromPage.prepare(0), { message: "screen frame screens/pattern/00000.jpg: HTTP 404" });
+    assert.equal(fromPage.texture.image, null);
+    assert.equal(decoded, 0);
+  } finally {
+    Object.assign(g, saved);
+  }
 });
 
 test("a manifest that does not match its frames stops with the screen's name", limit, async () => {

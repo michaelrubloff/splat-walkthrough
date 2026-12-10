@@ -132,6 +132,38 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(lock["packages"][""]["name"], "custom-film")
         self.assertTrue((project / "ENGINE.md").read_text(encoding="utf-8").startswith("# Engine: PlayCanvas"))
 
+    def ignored(self, project, path):
+        """Whether git ignores `path` in the project (made a repository here; the path need not exist)."""
+        if not (project / ".git").is_dir():
+            subprocess.run(["git", "init", "-q"], cwd=project, check=True, capture_output=True, timeout=30)
+        result = subprocess.run(["git", "check-ignore", "-q", "--no-index", path], cwd=project,
+                                capture_output=True, text=True, timeout=30)
+        self.assertIn(result.returncode, (0, 1), result.stderr)
+        return result.returncode == 0
+
+    # A screen's frames are the user's own footage (tools/screenframes.py): never committed, in any engine.
+    SCREEN_FILES = ("public/screens/clip/00000.jpg", "public/screens/clip/manifest.json",
+                    "public/screens/.clip.partial/00000.jpg")
+
+    def test_a_new_project_ignores_screen_footage(self):
+        for engine in ("remotion", "hyperframes", "playcanvas"):
+            with self.subTest(engine=engine):
+                project = self.make_project(engine)
+                for path in self.SCREEN_FILES:
+                    self.assertTrue(self.ignored(project, path), f"{engine}: {path} is not ignored")
+                for path in ("src/gfxItems.ts", "src/blocking.ts", "tools/screenframes.py", "src/screens/x.ts"):
+                    self.assertFalse(self.ignored(project, path), f"{engine}: {path} is ignored")
+
+    def test_sync_brings_the_screen_footage_ignore(self):
+        project = self.make_project("hyperframes")
+        gitignore = project / ".gitignore"
+        before = "\n".join(line for line in gitignore.read_text(encoding="utf-8").splitlines() if "screens" not in line)
+        gitignore.write_text(before + "\n", encoding="utf-8")
+        self.assertFalse(self.ignored(project, self.SCREEN_FILES[0]))
+        self.assertIn(".gitignore", self.run_tool("engine_sync.py", project).stdout.splitlines())
+        for path in self.SCREEN_FILES:
+            self.assertTrue(self.ignored(project, path), path)
+
     def test_unknown_adapter(self):
         result = self.run_tool("engine_sync.py", self.folder, check=False)
         self.assertNotEqual(result.returncode, 0)
