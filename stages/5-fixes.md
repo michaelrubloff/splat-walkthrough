@@ -18,20 +18,22 @@ title) goes to `guide-graphics.md` step 4 instead of `diagnose.md`; the version,
 Read `STATE.md` and the README's Scene notes before any new survey.
 
 A fix that changes the walk or a gaze (`src/blocking.ts`) runs Stage 2's checks again (`stages/2-walk.md`). Before
-the edit, run `node scripts/export-timeline.mts`, note the `steps=` it prints, and copy `tools/out/timeline.json` to
-`versions/v<N>/timeline.json`: `turncheck.py` compares the holds with the newest timeline there. If that export
-prints `afdepth.json is stale`, v<N> already had subject-point focus, and `afdepth.py` will change the focus all
-through the film: ask the user before you run it `[focus]`. If they keep subject-point focus, leave `afdepth.py` out
-of the chain below; preflight's `[focus]` FAIL is then expected: tell the user, and write their choice in the
-README's Scene notes. After the edit, run the checks and fix every FAIL before the render:
+the edit, run `node scripts/export-timeline.mts` (in a film without `RANDOM_DRAWS`, note the `steps=` it prints),
+and copy `tools/out/timeline.json` to `versions/v<N>/timeline.json`: `turncheck.py` compares the holds with the
+newest timeline there. If that export prints `afdepth.json is stale`, v<N> already had subject-point focus, and
+`afdepth.py` will change the focus all through the film: ask the user before you run it `[focus]`. If they keep
+subject-point focus, leave `afdepth.py` out of the chain below; preflight's `[focus]` FAIL is then expected: tell
+the user, and write their choice in the README's Scene notes. After the edit, run the checks and fix every FAIL
+before the render:
     node scripts/export-timeline.mts; python -I tools/afdepth.py; node scripts/export-timeline.mts
     python -I tools/qa.py; python -I tools/turncheck.py; python -I tools/focuscheck.py --band 0.2; node scripts/camheight.mts
     python -I <skill>/tools/preflight.py <project>
 
-Compare the `steps=` the export prints now with the count before the edit. The walker draws its steps and the hand's
-corrections from one random sequence, so a step added or dropped (a pivot counts) moves the whole film slightly
-(1–3 px at 1080p from about 1 s on), and the diff cannot be local. Try another value (a key's `o`, a `dwell`) that
-keeps the count; if none fits the note, tell the user, and judge the fix with `turncheck.py` and stills.
+If `src/blocking.ts` has no `RANDOM_DRAWS` line (a film made before it), compare the `steps=` the export prints now
+with the count before the edit. Such a film draws its steps and the hand's corrections from one random sequence, so a
+step added or dropped (a pivot counts) moves the whole film slightly (1–3 px at 1080p from about 1 s on), and the diff
+cannot be local. Try another value (a key's `o`, a `dwell`) that keeps the count; if none fits the note, tell the
+user, and judge the fix with `turncheck.py` and stills. Never add the line inside a fix: it changes the motion once.
 
 Each fix gets:
 1. a new version `v<N+1>`;
@@ -46,8 +48,9 @@ Each fix gets:
        ffmpeg -y -i out/<name>_master_v<N+1>.mp4 -frames:v <f> -an -c:v libx264 -qp 0 tools/out/start_v<N+1>.mp4
        python -I <skill>/tools/vidqa.py tools/out/start_v<N+1>.mp4 --ref tools/out/start_v<N>.mp4 --psnr-min 40 --no-audio-ok
    Judge the rest on the contact sheet and stills of `shotqa.py` run without `--ref`. Tell the user the film's length
-   changed, and that the diff covered only the part before the change. If `steps=` changed too, no part can be
-   diffed (see above). A start diff that fails with the same count is a real change outside the fix: find it.
+   changed, and that the diff covered only the part before the change. In a film without `RANDOM_DRAWS`, if `steps=`
+   changed too, no part can be diffed (see above). A start diff that fails otherwise is a real change outside the
+   fix: find it.
 3. a 1080p share copy for the user (`python -I tools/share.py out/<name>_master_v<N+1>.mp4 out/<name>_v<N+1>_share.mp4`
    for the picture; a film with sound gets its mix, subtitles and share copy from `tools/mixvo.py` or `tools/mixbed.py`,
    as in Stage 3; the project's `TOOLS.md` "Stage 3" lists them). In a film with sound, a change to the walk's timing
