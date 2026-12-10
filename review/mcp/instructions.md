@@ -30,8 +30,8 @@ files yourself; this server never writes a film file. Film files are `src/blocki
     - A request id "n7" is a pinned note: `--note 7`.
     - A request id "d3" is a dropped Library draft, not a pinned note. Use the clicked point and time:
       `--at <point.u>,<point.v> --t0 <t> --kind <item.id>`. Add `--design` and `--text` when the request gives them.
-      The Graphics ids `arrow`, `route`, `paint`, `dimension` and `title` are the kinds the script takes. `sign`,
-      `label` and `ticker` are not (the script refuses them); for those follow `guide-graphics-reference.md`.
+      The Library's Graphics ids are the script's kinds (`node scripts/gfx-add.mts --fields <kind>` lists one). If the
+      script refuses a kind, it says so and names the guide to follow (`guide-graphics-reference.md`).
     - If `scripts/gfx-add.mts` is missing, or `src/gfxItems.ts` lacks the `// gfx-add: new entries go above this line`
       marker, the project predates the slim guide: run `python <skill>/tools/engine_sync.py <project>` and follow
       the hint it prints.
