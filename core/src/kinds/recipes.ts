@@ -133,9 +133,20 @@ const needed = (reading: Reading) => readingCap(reading.distance, reading.hFov, 
 const upCm = (v: number) => Math.ceil(v * 100 - 1e-6) / 100, downCm = (v: number) => Math.floor(v * 100 + 1e-6) / 100;
 const listed = (warning: string | undefined) => warning === undefined ? [] : [warning];
 
-/** The handedness given, or the project's room's: src/gfxPlan.ts loads src/scene.json, which only a project has. */
+/**
+ * The handedness given, or the project's room's: src/gfxPlan.ts loads src/scene.json, which only a project has. Where
+ * it cannot be loaded (the starter, core's own tests) the error names `hand`, with the load error as its cause.
+ */
 function handOf(input: RecipeInput): 1 | -1 {
-  const hand = input.hand ?? (createRequire(import.meta.url)("../gfxPlan.ts") as typeof import("../gfxPlan.ts")).roomHand();
+  let hand = input.hand;
+  if (hand === undefined) {
+    try {
+      hand = (createRequire(import.meta.url)("../gfxPlan.ts") as typeof import("../gfxPlan.ts")).roomHand();
+    } catch (error) {
+      throw new Error(`${input.name} needs the room's handedness: pass hand (1 or -1), or build it in a project, whose `
+        + "src/scene.json gives the room's", { cause: error });
+    }
+  }
   if (hand !== 1 && hand !== -1) throw new Error(`${input.name} needs the room's handedness as 1 or -1, not ${JSON.stringify(hand)}`);
   return hand;
 }
