@@ -31,20 +31,22 @@ type Pair = "ground" | "selflit" | "light";
 type Tile = { piece: string; label: string; frame: number; gfx: boolean;
   role: "draws" | "done" | "cover" | Pair; check?: Pair; box?: Box; poly?: Polygon; exclude?: Box[] };
 
-/** Whether a piece is wholly in frame (from its front) on some frame from `done` until it is taken away (f1). */
-export function seenFinished(inFrame: readonly number[], done: number, f1: number): boolean {
-  for (let f = Math.max(0, done); f < Math.min(f1, inFrame.length); f++) if (inFrame[f]) return true;
-  return false;
+/** The first frame from `done` until a piece is taken away (f1) on which it is wholly in frame (from its front). */
+function firstSeenFinished(inFrame: readonly number[], done: number, f1: number): number | undefined {
+  for (let f = Math.max(0, done); f < Math.min(f1, inFrame.length); f++) if (inFrame[f]) return f;
+  return undefined;
 }
+
+/** Whether a piece is wholly in frame (from its front) on some frame from `done` until it is taken away (f1). */
+export const seenFinished = (inFrame: readonly number[], done: number, f1: number): boolean =>
+  firstSeenFinished(inFrame, done, f1) !== undefined;
 
 /**
  * The frame a piece's "done" tile shows: the first on which it is wholly in frame (from its front) once finished, or
  * `done` when it never is (a tile of a piece out of frame shows only the scan).
  */
-export function doneTileFrame(inFrame: readonly number[], done: number, f1: number): number {
-  for (let f = Math.max(0, done); f < Math.min(f1, inFrame.length); f++) if (inFrame[f]) return f;
-  return done;
-}
+export const doneTileFrame = (inFrame: readonly number[], done: number, f1: number): number =>
+  firstSeenFinished(inFrame, done, f1) ?? done;
 
 export function buildTiles(pieces: TilePiece[], lightChecked: boolean): Tile[] {
   const tiles: Tile[] = [];

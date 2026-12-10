@@ -27,7 +27,9 @@ import { treatmentsFor } from "../themes.ts";
 import {
   bladeAngle, bladeCheck, bladeDefaults, bladeLean, bladeLettering, bladeLit, bladePanel, bladeSway, BLADE_HINGE, type BladeDesign,
 } from "./bladePlan.ts";
-import { DIFFUSER_REFLECTANCE, ENAMEL_DEPTH, ENAMEL_ROLL, LIGHTBOX_FACE_GLOW, enamelFace, enamelPlate, haloOpacity, unitTint } from "./sign.ts";
+import {
+  DIFFUSER_REFLECTANCE, ENAMEL_DEPTH, ENAMEL_ROLL, FACE_WHITE_LUMA, LIGHTBOX_FACE_GLOW, enamelFace, enamelPlate, haloOpacity, unitTint,
+} from "./sign.ts";
 import "./designs.ts";
 
 type Fitted = Ctx & { fitted: FitMaterialFactory };
@@ -206,8 +208,11 @@ function enamelShop(x: Fitted, it: BladeItem, rig: Rig, place: Place, iron: THRE
   return { cap };
 }
 
-/** How bright an edge-lit panel's etched glass is, on average, over the local white. */
-export const EDGE_LIT_GLOW = 1;
+/**
+ * How bright an edge-lit panel is, on average over its face, against the local white: its LEDs light the etched lettering
+ * and rules (a quarter or so of the panel) at 250 cd/m2 or so by a lit wall's 50, so about as bright as a lightbox face.
+ */
+export const EDGE_LIT_GLOW = 1.3;
 /**
  * A lit blade's light, at full ([spill]): a lightbox's face (each side looks one way) at FACE_GLOW times the local
  * white, or an edge-lit panel's etched glass at EDGE_LIT_GLOW; the reach is where it falls to 2 % of the place's light.
@@ -258,7 +263,7 @@ function lightbox(x: Fitted, it: BladeItem, rig: Rig, place: Place, iron: THREE.
   // The tubes' light through the print: a milky white part is drawn FACE_GLOW times the local white, the lettering
   // stays dark ([face-glow]). The two faces look both ways along the wall and share the backlight: the face that
   // reflects more of the place's light sets it, so neither is drawn brighter.
-  const white = 0.2126 * 0.97 + 0.7152 * 0.97 + 0.0722 * 0.95;
+  const white = FACE_WHITE_LUMA;
   const along = bladeFrame(it).right, r = DIFFUSER_REFLECTANCE;
   const back = Math.min(x.backlight?.(along, r * white) ?? UNCALIBRATED_BACKLIGHT,
     x.backlight?.(along.map(v => -v) as typeof along, r * white) ?? UNCALIBRATED_BACKLIGHT);

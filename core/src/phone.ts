@@ -10,7 +10,7 @@ import { dofRadius } from "./dof.ts";
 import { loadPlyStream } from "./plyStream.ts";
 import { pickIndexedCapture } from "./capturePick.ts";
 import { createBloom, createSkyQuad, type Sky } from "./glow.tsl.ts";
-import { createFx, spillOnCapture, type Fx, type FxModeSet } from "./fxlib.ts";
+import { createFx, withSpill, type Fx, type FxModeSet } from "./fxlib.ts";
 import type { PieceLightState } from "./fitShade.ts";
 import type { PaintSeat } from "./kinds/paintSeat.ts";
 import type { P3, UV, V3 } from "./gfxPlan.ts";
@@ -430,7 +430,7 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
         const lights = fit && !e.debugNoSpill && e.pieceLights;
         objects = layer.filter(o => o.visible).map(o => {
           const source = seated(o, portals && fs ? portals.fx.objectFor(o) : o.object);
-          return lights && o.kind === "capture" ? spillOnCapture(source, lights) : source;
+          return withSpill(source, o.kind, lights);
         });
       }
       const ring = fs && portals?.fx.ring;

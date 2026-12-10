@@ -23,8 +23,16 @@ export type PieceLight = {
 /** meters: how far the spill softens the inverse square round a light (its source has a size; a blade lightbox lights
  * its own wall from 0.2 m off it, where more would take a third of its light). */
 export const SPILL_SOFT = 0.1;
-/** How much of a surface's lighting ignores its normal (a splat's normal is a guess, and a scan's are noisy). */
-export const SPILL_WRAP = 0.3;
+/**
+ * How much of a surface's lighting ignores its normal. A splat's normal is its shortest axis, and a scan's are rough:
+ * beside the lit pieces of the Chambers and Queensboro scans they meet the surface's own normal (fitted to the splats
+ * within 0.15 m) at a mean |cos| of 0.66 to 0.68, where random ones would give 0.5, and the flattest splats do little
+ * better. With the shortest axes, the spill equals what the surfaces' own normals give (at 0.3) when this share is 0.72
+ * on the walls beside both blades and 0.57 beside a neon; round a callout's column, whose flanks face away, at 0.33.
+ * Walls beside lit pieces are what must look lit, so 0.7: a wall gets its light, a column's flanks somewhat too much,
+ * and a splat whose shortest axis points away from the light still takes 0.4 of what one facing it takes.
+ */
+export const SPILL_WRAP = 0.7;
 /** The most the spill multiplies a surface by (1 + SPILL_MAX). */
 export const SPILL_MAX = 4;
 /** The share of the place's light at which a light's reach ends (lightReach). */
@@ -92,6 +100,21 @@ export function spillIrradiance(light: Pick<PieceLight, "at" | "span" | "radius"
   return e * fade;
 }
 
+/**
+ * A stored (sRGB-encoded) color lit by a gain on each channel, as src/fxlib.ts spillColorNode draws it: in linear light
+ * times 1 + the gain (held to SPILL_MAX); a channel at or below zero stays as stored, and so does a color no light reaches.
+ */
+export function spillColor(stored: readonly number[], gain: readonly number[]): V3 {
+  if (!(Math.max(gain[0], gain[1], gain[2]) > 0)) return [stored[0], stored[1], stored[2]];
+  return [0, 1, 2].map(i => {
+    const c = stored[i];
+    if (c <= 0) return c;
+    const linear = c >= 0.04045 ? ((c + 0.055) / 1.055) ** 2.4 : c / 12.92;
+    const lit = linear * (Math.min(SPILL_MAX, gain[i]) + 1);
+    return lit >= 0.0031308 ? 1.055 * Math.max(lit, 1e-9) ** (1 / 2.4) - 0.055 : lit * 12.92;
+  }) as V3;
+}
+
 /** The spill's gain on a gray surface at p facing n (the luminance it adds, as a share of its own), at time t. */
 export function spillGain(lights: readonly PieceLight[], p: V3, n: V3, t: number): number {
   let gain = 0;
@@ -107,11 +130,27 @@ const lightName = (light: PieceLight) => light.name ?? `at [${light.at}]`;
 const colorOf = (light: PieceLight, t: number) => light.colorAt?.(t) ?? light.color;
 const powerOf = (light: PieceLight, t: number) => Math.max(0, light.power(t));
 
+/** The least distance between two lights (their points, or the nearest points of their lines). */
+export function lightGap(a: Pick<PieceLight, "at" | "span">, b: Pick<PieceLight, "at" | "span">): number {
+  // alternate between the two (each a convex set): the pair of nearest points
+  let p: V3 = [a.at[0], a.at[1], a.at[2]], q = nearestOnLight(b, p);
+  for (let k = 0; k < 16; k++) { p = nearestOnLight(a, q); q = nearestOnLight(b, p); }
+  return len(sub(p, q));
+}
+
 /**
- * Two lights as one: a line light from the far end of the one to the far end of the other (so each piece keeps a light
- * as near as its own), their radii, their summed power and its weighted color.
+ * Two lights as one. Within the reach of each other: a line light from the far end of the one to the far end of the
+ * other (so each piece keeps a light as near as its own), their radii, their summed power and its weighted color. Farther
+ * apart, a line would light the space between them, which neither piece does: the one that reaches further keeps its
+ * own light and the other throws none (it still glows). That is the cost of a film's ninth light, paid by the closest pair.
  */
 function mergeLights(a: PieceLight, b: PieceLight): PieceLight {
+  const name = `${lightName(a)}+${lightName(b)}`;
+  if (lightGap(a, b) > Math.max(a.radius, b.radius)) {
+    const keep = b.radius > a.radius ? b : a;
+    return { name, get at() { return keep.at; }, get span() { return keep.span; }, get radius() { return keep.radius; },
+      color: keep.color, power: t => powerOf(keep, t), colorAt: t => colorOf(keep, t) };
+  }
   const ends = () => {
     const sa = a.span ?? [0, 0, 0], sb = b.span ?? [0, 0, 0];
     const gap = sub(b.at, a.at), g = len(gap);
@@ -121,7 +160,7 @@ function mergeLights(a: PieceLight, b: PieceLight): PieceLight {
     return { from, to };
   };
   return {
-    name: `${lightName(a)}+${lightName(b)}`,
+    name,
     // Read at each frame, so a merged light follows a part that a builder moves (an arrow's tube).
     get at(): V3 { const { from, to } = ends(); return [0, 1, 2].map(i => (from[i] + to[i]) / 2) as V3; },
     get span(): V3 { const { from, to } = ends(); return [0, 1, 2].map(i => (to[i] - from[i]) / 2) as V3; },

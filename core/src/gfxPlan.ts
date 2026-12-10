@@ -705,13 +705,12 @@ export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center
 };
 
 /**
- * The way a piece's one readable face looks (level, unit): a plate (label, sign, dimension, title), a ticker, a neon,
- * a marquee, a board on a wall and a screen; seen from behind, it shows its back. Undefined for a piece read from
- * either side (a blade, a pylon, a hung board), from above (paint, a route) or from anywhere (an arrow).
+ * The way a piece's one readable face looks (level, unit) when its back is blank: a plate (label, sign, dimension,
+ * title), a ticker's and a screen's housing, a board on a wall; seen from behind, it shows that back. Undefined for a
+ * piece read from either side (a blade, a pylon, a hung board), one whose lit tubes and bulbs show from behind too (a
+ * neon, a marquee), one read from above (paint, a route) or from anywhere (an arrow).
  */
 export function readableFacing(it: GfxItem): V3 | undefined {
-  if (it.kind === "neon") return neonFrame(it).n;
-  if (it.kind === "marquee") return marqueeFrame(it).n;
   if (it.kind === "board") return it.mount === "wall" ? boardFrame(it).n : undefined;
   if (it.kind === "screen") return screenAxes(it).n;
   if (it.kind === "ticker") return tickerFrame(it).normal;

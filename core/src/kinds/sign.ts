@@ -190,6 +190,8 @@ const BOX_DEPTH = 0.12;
 const FACE_WHITE: RGB = [0.97, 0.97, 0.95]; // the diffuser's own color: a milky white print
 const BOX_FRAME = 0.04;
 const luma = (c: RGB) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+/** A lightbox diffuser's milky white print, its luminance: the part of a face drawn at FACE_GLOW times the local white. */
+export const FACE_WHITE_LUMA = luma(FACE_WHITE);
 /** A light's color at a luminance of 1 (stored values), so a face's backlight sets its brightness alone. */
 export const unitTint = (tint: RGB): RGB => tint.map(v => v / Math.max(luma(tint), 1e-6));
 /** A lit face's glow over the local white (fitLight.ts FACE_GLOW): the light a box's face throws ([spill]). */
@@ -272,9 +274,9 @@ function makeLightbox(x: Fitted, it: SignItem): Built {
   const print = texture(face.tex);
   // The tubes' light through the print: a milky white part is drawn FACE_GLOW times the local white, the vinyl
   // lettering stays dark ([face-glow]).
-  const back = x.backlight?.(signFacing(it), DIFFUSER_REFLECTANCE * luma(FACE_WHITE)) ?? UNCALIBRATED_BACKLIGHT;
+  const back = x.backlight?.(signFacing(it), DIFFUSER_REFLECTANCE * FACE_WHITE_LUMA) ?? UNCALIBRATED_BACKLIGHT;
   const diffuser = x.fitted({ color: [DIFFUSER_REFLECTANCE, DIFFUSER_REFLECTANCE, DIFFUSER_REFLECTANCE], map: face.tex, roughness: 0.34, metalness: 0,
-    emissionNode: print.rgb.mul(tubeLight(levels, fh)).mul(rgb(unitTint(tint))).mul(back / luma(FACE_WHITE)), elementMask: true });
+    emissionNode: print.rgb.mul(tubeLight(levels, fh)).mul(rgb(unitTint(tint))).mul(back / FACE_WHITE_LUMA), elementMask: true });
   const frame = (w: number, h: number, px: number, py: number) => {
     const bar = new THREE.Mesh(new THREE.BoxGeometry(w, h, BOX_DEPTH), aluminium);
     bar.position.set(px, py, -BOX_DEPTH / 2);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
-import type { ArrowItem, GfxConfig, GfxItem, LabelItem, PylonItem, RouteItem, SignItem, TickerItem, TitleItem } from "../src/gfxPlan.ts";
+import type { ArrowItem, BoardItem, GfxConfig, GfxItem, LabelItem, PylonItem, RouteItem, SignItem, TickerItem, TitleItem } from "../src/gfxPlan.ts";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 const coreSrcUrl = new URL("../src/", import.meta.url).href;
@@ -54,7 +54,7 @@ const {
   resolveGfx,
 } = await import("../src/gfxResolve.ts");
 const fxState = await import("../src/fxState.ts");
-const { readableFacing, world } = await import("../src/gfxPlan.ts");
+const { boardFrame, readableFacing, screenAxes, tickerFrame, world } = await import("../src/gfxPlan.ts");
 await import("../src/kinds/arrow.ts");
 hook.deregister();
 
@@ -426,4 +426,28 @@ test("a face that reads one way is in frame only from its front; one read from e
   for (const kind of ["arrow", "route", "paint", "blade", "pylon"]) {
     assert.equal(readableFacing({ kind } as unknown as GfxItem), undefined, kind);
   }
+});
+
+test("every kind's readable face: a blank back reads one way; lit tubes and bulbs, and faces both ways, read from either side", timeout, () => {
+  const plate = (kind: string) => ({ kind, name: kind, t0: 0, at: { u: 4, v: 0, y: 2 }, faceToward: { u: 4, v: 5 } }) as unknown as GfxItem;
+  const toward: [number, number, number] = [0, 0, world(0, 1, 0)[2] - world(0, 0, 0)[2]];
+  for (const kind of ["label", "sign", "dimension", "title"]) assert.deepEqual(readableFacing(plate(kind)), toward, kind);
+  const ticker: TickerItem = { kind: "ticker", name: "display", t0: 1, from: { u: 9, v: 0 }, to: { u: 11, v: 0 }, y: 2,
+    message: "EXIT", faceToward: { u: 10, v: 2 } };
+  assert.deepEqual(readableFacing(ticker), tickerFrame(ticker).normal, "ticker: a housing behind its face");
+  const screen = { kind: "screen", name: "wall", t0: 1, at: { u: 1, v: 2, y: 1.8 }, mount: "wall", normal: { u: 0, v: 1 }, w: 1.6, src: "clip" } as const;
+  assert.deepEqual(readableFacing(screen), screenAxes(screen).n, "screen: a housing behind its picture");
+  const board: BoardItem = { kind: "board", name: "info", t0: 2, at: { u: 1, v: 2, y: 1.6 }, mount: "wall", normal: { u: 0, v: 1 }, message: ["Open"] };
+  assert.deepEqual(readableFacing(board), boardFrame(board).n, "a board on a wall");
+  const hung: BoardItem = { kind: "board", name: "info", t0: 2, at: { u: 1, v: 2, y: 2.4 }, mount: "hang", hangTo: 3, faceToward: { u: 0, v: 5 }, message: ["Open"] };
+  assert.equal(readableFacing(hung), undefined, "a hung board: both faces");
+  // a neon's tubes and a marquee's bulbs glow toward the walker from behind too: in frame from either side
+  for (const kind of ["neon", "marquee"]) {
+    const it = { kind, name: kind, t0: 0, at: { u: 4, v: 0, y: 2 }, normal: { u: -1, v: 0 }, text: "OPEN" } as unknown as GfxItem;
+    assert.equal(readableFacing(it), undefined, kind);
+  }
+  // a neon turned away from the camera still counts as in frame (its back shows lit tubes, not a blank)
+  const front = { pos: [0, 1.6, 0] as [number, number, number], quat: LOOK_POS_X };
+  const away = { kind: "neon", name: "open", t0: 0, at: { u: 6, v: 0, y: 1.8 }, normal: { u: 1, v: 0 }, text: "OPEN" } as GfxItem;
+  assert.equal(inFrame(away, front, walkAlongX(15, 30)), true);
 });

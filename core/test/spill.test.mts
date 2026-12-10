@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import {
-  SPILL_FLOOR, SPILL_SOFT, budgetLights, lightLine, lightPower, lightReach, nearestOnLight, spillGain, spillIrradiance,
-  spillTint, type PieceLight,
+  SPILL_FLOOR, SPILL_MAX, SPILL_SOFT, SPILL_WRAP, budgetLights, lightGap, lightLine, lightPower, lightReach, nearestOnLight, spillColor,
+  spillGain, spillIrradiance, spillTint, type PieceLight,
 } from "../src/lightBudget.ts";
 import type { V3 } from "../src/gfxPlan.ts";
 
@@ -22,10 +22,12 @@ test("a point light falls with the square of the distance, faces its surfaces, a
     assert.ok(close(facing(d), d / r2 ** 1.5 * fade, 1e-9), `${d} m`);
   }
   assert.ok(facing(1) / facing(2) > 3.5, "inverse square");
-  // a surface turned away gets nothing, one edge-on only the part that ignores its normal
-  assert.equal(spillIrradiance(light, [1, 0, 0], [1, 0, 0]), 0);
+  // one edge-on gets only the part that ignores its normal; one turned away what that part outweighs (a splat's normal
+  // is rough: a surface whose shortest axes point away may face the light)
   const edgeOn = spillIrradiance(light, [1, 0, 0], [0, 1, 0]);
-  assert.ok(edgeOn > 0.2 * facing(1) && edgeOn < 0.4 * facing(1));
+  assert.ok(close(edgeOn, SPILL_WRAP * facing(1), 1e-9));
+  assert.ok(close(spillIrradiance(light, [1, 0, 0], [1, 0, 0]), Math.max(0, 2 * SPILL_WRAP - 1) * facing(1), 1e-9));
+  assert.ok(spillIrradiance(light, [1, 0, 0], [1, 0, 0]) < 0.5 * facing(1));
   // it fades smoothly to nothing at the radius
   assert.ok(facing(5.9) < 0.05 * facing(5.9 * 0.5));
   assert.equal(facing(6), 0);
@@ -41,15 +43,23 @@ test("a line light is a point far off, and near its middle falls only with the d
   // near a 2 m line: E ~ power / length * 2 / d, so halving the distance doubles it (not four times)
   const near = spillIrradiance(line, at(0.25), down) / spillIrradiance(line, at(0.5), down);
   assert.ok(near > 1.6 && near < 2.4, `${near}`);
-  // the closed form matches a sum of points along the line
-  const parts = 400;
-  let sum = 0;
-  for (let k = 0; k < parts; k++) {
-    const x = -1 + (k + 0.5) * 2 / parts;
-    sum += spillIrradiance({ at: [x, 0, 0], radius: 50 }, [0.3, 0.6, 0.2], [0, -1, 0]) / parts;
+  // the closed form matches the line's integral of softened inverse squares (per meter of its 2 m), for a surface's
+  // normal and for the direction to the line's nearest point (the share that ignores the normal)
+  const integral = (p: V3, m: V3) => {
+    const parts = 4000;
+    let sum = 0;
+    for (let k = 0; k < parts; k++) {
+      const v = [-1 + (k + 0.5) * 2 / parts - p[0], -p[1], -p[2]];
+      sum += (m[0] * v[0] + m[1] * v[1] + m[2] * v[2]) / (v[0] ** 2 + v[1] ** 2 + v[2] ** 2 + SPILL_SOFT ** 2) ** 1.5 / parts;
+    }
+    return sum;
+  };
+  for (const [p, n] of [[[0.3, 0.6, 0.2], [0, -1, 0]], [[1.4, 0.3, -0.2], [-0.6, -0.8, 0]], [[0, 0.15, 0], [0, -0.6, 0.8]]] as [V3, V3][]) {
+    const q = nearestOnLight(line, p), d = Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]);
+    const toward: V3 = [(q[0] - p[0]) / d, (q[1] - p[1]) / d, (q[2] - p[2]) / d];
+    const expected = Math.max(0, (1 - SPILL_WRAP) * integral(p, n) + SPILL_WRAP * integral(p, toward)) * (1 - (d / 50) ** 4) ** 2;
+    assert.ok(close(spillIrradiance(line, p, n), expected, 1e-4), `${p}: ${spillIrradiance(line, p, n)} vs ${expected}`);
   }
-  // (the sum's wrap uses each point's own direction; compare the part that follows the normal: both near 0.7 of it)
-  assert.ok(close(spillIrradiance(line, [0.3, 0.6, 0.2], [0, -1, 0]), sum, 0.08), `${spillIrradiance(line, [0.3, 0.6, 0.2], [0, -1, 0])} vs ${sum}`);
   // past its end, a surface facing along it is lit by the end it faces
   assert.ok(spillIrradiance(line, [1.5, 0, 0], [-1, 0, 0]) > spillIrradiance(line, [1.5, 0, 0], [1, 0, 0]));
   assert.deepEqual(nearestOnLight(line, [3, 1, 0]), [1, 0, 0]);
@@ -164,4 +174,123 @@ test("a merged light runs from the one to the other, so each keeps a light as ne
   assert.equal(merged.radius, 3);
   assert.equal(merged.power(0), 3);
   assert.match(lightLine(merged), /^gfx-light-spill "a\+b" at \[1\.250, 0\.000, 0\.000\] span \[1\.750, 0\.000, 0\.000\] radius 3\.00 m$/);
+});
+
+test("two lights farther apart than their reach do not light the space between them when they merge", limit, () => {
+  // two callouts 6 m apart along a wall (z = 0, facing +z), their lights 0.1 m off it
+  const a: PieceLight = { name: "a", at: [0, 1.5, 0.1], color: [1, 0.5, 0.2], radius: CALLOUT_LIGHT.radius, power: () => CALLOUT_LIGHT.power };
+  const b: PieceLight = { name: "b", at: [6, 1.5, 0.1], color: [0.2, 0.5, 1], radius: CALLOUT_LIGHT.radius * 1.1, power: () => CALLOUT_LIGHT.power * 1.2 };
+  assert.ok(close(lightGap(a, b), 6, 1e-9));
+  const { lights: [merged], merged: names } = budgetLights([a, b], 1);
+  assert.deepEqual(names, [["a", "b"]]);
+  const wall = (x: number) => spillGain([merged], [x, 1.5, 0], [0, 0, 1], 0);
+  assert.equal(wall(3), 0, "the middle of the gap stays dark");
+  // the one that reaches further keeps exactly its own light; the other throws none
+  for (const x of [5.6, 6, 6.4]) assert.equal(wall(x), spillGain([b], [x, 1.5, 0], [0, 0, 1], 0));
+  assert.equal(wall(0), 0);
+  assert.deepEqual([merged.at, merged.radius, merged.power(0), merged.colorAt!(0)], [b.at, b.radius, b.power(0), b.color]);
+  // lines: the gap is between their nearest ends
+  assert.ok(close(lightGap({ at: [0, 0, 0], span: [1, 0, 0] }, { at: [4, 1, 0], span: [0.5, 0, 0] }), Math.hypot(2.5, 1), 1e-9));
+  assert.ok(lightGap({ at: [0, 0, 0], span: [2, 0, 0] }, { at: [0, 0, 1], span: [0, 0, 2] }) < 1e-9, "crossing");
+  // within reach of each other they still share a line from end to end
+  const near = budgetLights([a, { ...b, at: [1.2, 1.5, 0.1] }], 1).lights[0];
+  assert.deepEqual(near.span, [0.6, 0, 0]);
+  assert.ok(close(near.power(0), a.power(0) + b.power(0), 1e-12));
+});
+
+// ------------------------------------------------------------------------------------------------ the shader's twin
+// The spill's shader (src/fxlib.ts) built from fixed inputs and evaluated here, node by node, against its CPU twin.
+const THREE = await import("three/webgpu");
+const { TSL } = await import("@sparkjsdev/radix");
+const { spillColorNode, spillIrradianceNode, withSpill } = await import("../src/fxlib.ts");
+const { setPieceLights } = await import("../src/fitShade.ts");
+
+type Node = { value?: number | { toArray(): number[] }; node?: Node; nodes?: Node[]; op?: string; method?: string;
+  aNode?: Node; bNode?: Node; cNode?: Node; components?: string; condNode?: Node; ifNode?: Node; elseNode?: Node };
+/** Channel i of a TSL expression of the arithmetic the spill uses (a scalar reads the same on every channel). */
+function evaluate(e: Node, i: number): number {
+  const read = (n: Node, j = i) => evaluate(n, j);
+  if (e.value !== undefined) return typeof e.value === "number" ? e.value : e.value.toArray()[i];
+  if (e.condNode) return read(e.condNode, 0) ? read(e.ifNode!) : read(e.elseNode!);
+  if (e.components) {
+    const c = e.components.length === 1 ? e.components : e.components[i];
+    return read(e.node!, Math.max("xyzw".indexOf(c), "rgba".indexOf(c)));
+  }
+  if (e.nodes) return read(e.nodes[Math.min(i, e.nodes.length - 1)], 0);
+  if (!e.op && !e.method && e.node) return read(e.node); // a variable, or a scalar made a vector
+  const a = () => read(e.aNode!), b = () => read(e.bNode!), c = () => read(e.cNode!);
+  const sum3 = (f: (k: number) => number) => f(0) + f(1) + f(2);
+  switch (e.op ?? e.method) {
+    case "+": return a() + b();
+    case "-": return a() - b();
+    case "*": return a() * b();
+    case "/": return a() / b();
+    case ">=": return a() >= b() ? 1 : 0;
+    case "<": return a() < b() ? 1 : 0;
+    case ">": return a() > b() ? 1 : 0;
+    case "min": return Math.min(a(), b());
+    case "max": return Math.max(a(), b());
+    case "clamp": return Math.min(Math.max(a(), b()), c());
+    case "sqrt": return Math.sqrt(a());
+    case "pow": return a() ** b();
+    case "mix": return a() + (b() - a()) * c();
+    case "step": return b() >= a() ? 1 : 0;
+    case "dot": return sum3(k => read(e.aNode!, k) * read(e.bNode!, k));
+    case "length": return Math.sqrt(sum3(k => read(e.aNode!, k) ** 2));
+    default: throw new Error(`unexpected node ${e.op ?? e.method}`);
+  }
+}
+
+test("the shader's light is its CPU twin's at points and lines, near, far, facing and turned away", limit, () => {
+  const { vec3 } = TSL;
+  const lights: { at: V3; span?: V3; radius: number }[] = [
+    { at: [0.2, 1.5, -0.3], radius: 1.7 },
+    { at: [0, 2, 0.3], span: [1.25, 0, 0], radius: 3.2 },
+    { at: [-9.4, 5.3, -8.2], span: [-0.075, 0, 0.656], radius: 3.06 },
+    { at: [1, 1, 1], span: [0.0005, 0, 0], radius: 2 }, // too short for a line: a point
+  ];
+  const points: V3[] = [[0.4, 1.1, 0.2], [0, 2, 0], [1.6, 2.3, -0.1], [-9.9, 5.0, -8.9], [-8.6, 4.2, -7.9], [2.5, 0, 3], [0.9, 1.2, 0.6]];
+  const normals: V3[] = [[0, 0, 1], [0, 1, 0], [-0.6, 0.48, 0.64], [0.8, 0, -0.6], [0, -1, 0]];
+  let lit = 0;
+  for (const light of lights) {
+    const slot = { sphere: TSL.uniform(new THREE.Vector4(...light.at, light.radius)), span: TSL.uniform(new THREE.Vector3(...(light.span ?? [0, 0, 0]))) };
+    for (const p of points) for (const n of normals) {
+      const node = spillIrradianceNode(slot, vec3(...p), vec3(...n)) as Node;
+      const gpu = evaluate(node, 0), cpu = spillIrradiance(light, p, n);
+      assert.ok(Math.abs(gpu - cpu) <= 1e-9 * Math.max(1, cpu), `${JSON.stringify(light)} at ${p} facing ${n}: shader ${gpu}, twin ${cpu}`);
+      if (cpu > 0) lit++;
+    }
+  }
+  assert.ok(lit > 40, `${lit} lit cases`);
+});
+
+test("the shader lights a stored color as its CPU twin does, and leaves it as stored where no light reaches", limit, () => {
+  const { vec3 } = TSL;
+  for (const stored of [[0.5, 0.2, 0.9], [0.02, 0.04045, 0.0031], [1, 1.2, -0.05], [0, 0.6, 0.3]] as V3[]) {
+    for (const gain of [[0.25, 0.25, 0.25], [1.2, 0.4, 0.05], [9, 0.5, 2]] as V3[]) {
+      const node = spillColorNode(vec3(...stored), vec3(...gain)) as Node;
+      const cpu = spillColor(stored, gain);
+      for (let i = 0; i < 3; i++) {
+        assert.ok(Math.abs(evaluate(node, i) - cpu[i]) < 1e-9, `${stored} by ${gain}, channel ${i}: ${evaluate(node, i)} vs ${cpu[i]}`);
+      }
+    }
+  }
+  // linear light: a mid-gray lit by 0.25 is 1.25 times as bright in linear light, held at 1 + SPILL_MAX
+  const decode = (c: number) => ((c + 0.055) / 1.055) ** 2.4;
+  assert.ok(close(decode(spillColor([0.5, 0.5, 0.5], [0.25, 0.25, 0.25])[0]), 1.25 * decode(0.5), 1e-12));
+  assert.ok(close(decode(spillColor([0.5, 0.5, 0.5], [99, 99, 99])[0]), (1 + SPILL_MAX) * decode(0.5), 1e-12));
+  assert.deepEqual(spillColor([0.31, -0.2, 0.7], [0, 0, 0]), [0.31, -0.2, 0.7]);
+});
+
+test("a film without lit pieces draws its captures untouched ([gfx-idle])", limit, () => {
+  const source = { generator: {}, count: 1 } as unknown as Parameters<typeof withSpill>[0];
+  const e = {} as Parameters<typeof setPieceLights>[0];
+  setPieceLights(e, [], 0);
+  assert.equal(e.pieceLights, undefined);
+  for (const lights of [e.pieceLights, false, undefined] as const) assert.equal(withSpill(source, "capture", lights), source);
+  setPieceLights(e, [{ name: "n", at: [0, 0, 0], color: [1, 1, 1], radius: 1, power: () => 0 }], 0);
+  assert.ok(e.pieceLights);
+  assert.equal(withSpill(source, "effect", e.pieceLights), source, "only the scan's captures take the light");
+  assert.notEqual(withSpill(source, "capture", e.pieceLights), source);
+  assert.equal(withSpill(source, "capture", e.pieceLights), withSpill(source, "capture", e.pieceLights), "wrapped once");
 });
