@@ -148,7 +148,7 @@ registerDesigns("blade", [
   { kind: "blade", id: "wroughtIron", name: "Wrought-iron frame on a swinging bar",
     tags: { era: ["historic", "victorian", "1930s", "vintage"], materials: ["brick", "stone", "plaster", "iron", "timber"],
       setting: ["street", "market", "alley", "courtyard", "plaza", "arcade"], themes: ["rust", "neglected", "snowCap", "frost", "grime"] } },
-  { kind: "blade", id: "edgeLit", name: "Edge-lit acrylic panel on standoff rods",
+  { kind: "blade", id: "edgeLit", name: "Edge-lit acrylic panel on standoff rods", seeThroughLetters: "etching",
     tags: { era: ["modern", "contemporary"], materials: ["glass", "aluminum", "steel", "concrete", "marble"],
       setting: ["lobby", "concourse", "plaza", "street", "gallery", "station"], themes: ["pristine", "frost", "drained", "flicker", "deadBulbs"] } },
 ]);
@@ -160,7 +160,7 @@ registerDesigns("pylon", [
   { kind: "pylon", id: "parkTimber", name: "Park timber post",
     tags: { era: ["historic", "vintage", "contemporary"], materials: ["wood", "stone", "gravel", "grass", "brick"],
       setting: ["park", "courtyard", "trail", "garden", "plaza", "promenade", "campus"], themes: ["grime", "neglected", "drained", "snowCap", "frost", "rust"] } },
-  { kind: "pylon", id: "glassSteel", name: "Glass fin in steel",
+  { kind: "pylon", id: "glassSteel", name: "Glass fin in steel", seeThroughLetters: "frit",
     tags: { era: ["modern", "contemporary"], materials: ["glass", "steel", "aluminum", "concrete", "marble", "terrazzo"],
       setting: ["lobby", "concourse", "gallery", "plaza", "street", "station", "terminal", "campus"], themes: ["pristine", "frost", "drained", "snowCap", "grime"] } },
   { kind: "pylon", id: "digital", name: "Digital screen pylon",

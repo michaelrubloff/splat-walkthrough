@@ -157,6 +157,24 @@ function project(t: TestContext) {
   return { root, run, text, saved, calls, write, env };
 }
 
+test("applying focus timing edits preserves the blade dimensions used to verify them", { timeout: 30_000 }, t => {
+  const { root, run, text, write } = project(t);
+  const name = "note1-blade", at = { u: 0, v: -1, y: 1.6 }, normal = { u: 0, v: 1 };
+  const blade = { kind: "blade", name, at, normal, text: "Queens", w: 1.15, h: 0.5, out: 1.35, t0: 16.5 };
+  const source = text("src/gfxItems.ts")!.replace(SENTINEL,
+    `// gfx-add: begin ${name}\n    ${JSON.stringify(blade)},\n    // gfx-add: end ${name}\n    ${SENTINEL}`);
+  writeFileSync(join(root, "src/gfxItems.ts"), source);
+  mkdirSync(join(root, "tools/out/gfx"), { recursive: true });
+  write("tools/out/gfx/pieces.json", { [name]: { name, text: ["Queens"], t0: 16.5, anchor: at, ground: 0,
+    wall: { at, normal, along: { u: 1, v: 0 }, top: 4, width: 2, ground: 0, rms: 0.01 } } });
+  const edit = run(["--set", `${name}.t0=3.333333`, "--set", `${name}.until=10.533333`, "--no-stills"]);
+  assert.equal(edit.status, 0, edit.stderr);
+  const written = text("src/gfxItems.ts")!.split(`// gfx-add: begin ${name}`)[1].split("// gfx-add: end")[0];
+  for (const [field, value] of Object.entries({ ...blade, t0: 3.333333, until: 10.533333 })) {
+    assert.ok(written.includes(`${field}: ${JSON.stringify(value)}`), written);
+  }
+});
+
 test("a Python without numpy, scipy and Pillow stops gfx-add before anything is written", { timeout: 60_000 }, t => {
   const { root, run, text, env } = project(t);
   const first = run(["--at", "3,-1", "--kind", "title", "--text", "West", "--ground", "0", "--t0", "1", "--no-stills"]);

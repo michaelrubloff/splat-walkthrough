@@ -111,6 +111,13 @@ class GfxCoverJsonTests(unittest.TestCase):
             self.assertFalse((out / "gfx_projection.json").exists())
             item, = json.loads((out / "gfx/reading-cover.json").read_bytes())["items"]
             self.assertEqual(item["rows"], [[0.0, 1.0], [0.25, 1.0], [0.5, 0.0], [0.75, 0.0]])
+            # Taken away before frame 4, where it first clears the splat. Only the optional timing probe sees it.
+            probe["items"][0].update(f1=4, inFrame=[1]*4 + [0]*4, sharpRuns=[[0, 8]])
+            (out / "gfx/reading-probe.json").write_text(json.dumps(probe), encoding="utf-8")
+            subprocess.run(run.args, cwd=root, capture_output=True, check=True, timeout=20)
+            item, = json.loads((out / "gfx/reading-cover.json").read_bytes())["items"]
+            self.assertEqual(item["rows"], [[0.0, 1.0], [0.25, 1.0]])
+            self.assertEqual(item["sharpClearRuns"], [[4, 8]])
             missing = subprocess.run([sys.executable, "-I", "tools/gfxcover.py", "--projection"],
                                      cwd=root, capture_output=True, text=True, timeout=20)
             self.assertNotEqual(missing.returncode, 0)

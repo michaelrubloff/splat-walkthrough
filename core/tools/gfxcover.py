@@ -77,10 +77,37 @@ for it in P['items']:
         print()
         print(f'{it["kind"]} "{it["name"]}": not tested (it lies on the ground); look at stills along it')
         continue
+    fractions = {}
+
+    def fraction_at(f):
+        if f not in fractions:
+            pts = face_points(it.get('coverageFaces', {}).get(str(f), it))
+            fractions[f] = float(np.mean([covered(cams[f], p) > least for p in pts]))
+        return fractions[f]
+
     for f in range(it['done'], it['f1'], step):
         if it['inFrame'][f]:
-            pts = face_points(it.get('coverageFaces', {}).get(str(f), it))
-            rows.append((f / fps, float(np.mean([covered(cams[f], p) > least for p in pts]))))
+            rows.append((f / fps, fraction_at(f)))
+    if json_path is not None and 'sharpRuns' in it:
+        # Probe the settled face even outside its saved times. Start a new coverage grid at each candidate
+        # settle frame, just as a rerun with that t0 will. A wake can shift the grid, so test every frame there.
+        clear_runs = []
+        for first, end in it['sharpRuns']:
+            start = None
+            f = first
+            while f < end:
+                if fraction_at(f) == 0:
+                    if start is None:
+                        start = f
+                    f += 1 if it.get('hasWake') else step
+                else:
+                    if start is not None:
+                        clear_runs.append([start, f])
+                    start = None
+                    f += 1
+            if start is not None:
+                clear_runs.append([start, end])
+        report_items[-1]['sharpClearRuns'] = clear_runs
     print(f'\n{it["kind"]} "{it["name"]}":')
     if not rows:
         print('  never finished and in frame (see scripts/export-gfx.mts)')

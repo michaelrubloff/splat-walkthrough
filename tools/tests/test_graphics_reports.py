@@ -78,6 +78,7 @@ class GraphicsReportTests(unittest.TestCase):
         self.assertEqual(len(solid["blurPx"]), len(solid["caps"]))
         self.assertGreater(max(solid["blurPx"]), 0)
         self.assertNotIn("blurPx", etched)
+        self.assertEqual(etched["seeThroughLetters"], "etching")
         self.assertIn("blurPx", classic_in_fit_scene)
 
     def test_export_names_the_lights_merged_to_keep_a_film_at_eight(self):

@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as MOTION from "../src/motion.ts";
 import { PHONE, frameInputs, refTargetSize } from "../src/track.ts";
 import { apertureFor, dofRadius } from "../src/dof.ts";
+import { frameRuns, readingFrames, sharpLetters } from "../src/gfxFocus.ts";
 import { maxSplatRadius } from "../src/shape.ts";
 import { GFX } from "../src/gfxItems.ts";
 import "../src/kinds/designs.ts";
@@ -103,17 +104,22 @@ for (const it of resolved.items) {
   const front = it.kind === "arrow" ? undefined : readableFacing(it);
   const capPx: number[] = [];
   // The glass etching and frit are drawn after the solid-piece blur. Haze alone does not exempt opaque letters.
-  const blurLetters = fitLayer && !(it.kind === "blade" && it.design === "edgeLit")
-    && !(it.kind === "pylon" && it.design === "glassSteel");
+  const seeThroughLetters = designOf(it).seeThroughLetters;
+  const blurLetters = face.capM > 0 && fitLayer && !seeThroughLetters;
   const blurPx: number[] = [];
+  const sharp: boolean[] = [];
+  const paintHalfDepth: number[] = [];
+  const paintCapScale: number[] = [];
   const dist: number[] = [];
   for (let f = 0; f < N; f++) {
     const pose = poses[f];
     const moving = faceAt?.(f / FPS);
     const current = moving ?? face;
-    const all = f >= f0 && f < f1 && (moving
+    const active = f >= f0 && f < f1;
+    const visible = (active || blurLetters) && (moving
       ? moving.bounds.every(p => inside(projectPoint(p, pose, filmCam)))
-      : inFrameFromFront(it, pose, filmCam)); // a face that reads one way: from its front (a wake counts either side)
+      : inFrameFromFront(it, pose, filmCam));
+    const all = active && visible;
     if (moving && all && f >= done) coverageFaces[f] = { corners: moving.corners, center: moving.center, capM: 0 };
     inFrameFlags.push(all);
     backFlags.push(!all && !!front && f >= f0 && f < f1 && face.corners.every(p => inside(projectPoint(p, pose, filmCam)))
@@ -129,14 +135,21 @@ for (const it of resolved.items) {
           )
         : [];
     const near = it.kind === "ticker" ? Math.min(...along.filter(inside).map((p) => p!.d), Infinity) : c ? c.d : Infinity;
-    if (face.capM > 0 && blurLetters) {
-      blurPx.push(Number.isFinite(near)
-        ? Math.min(blurCapPx, dofRadius(near, pose.focus, pose.aperture, cam.focusBand) * focalPx / near) : 0);
-    }
+    let depth = near;
     if (paintCap) {
       const [a, b] = paintCap.map(p => projectPoint(p, pose, filmCam));
       capPx.push(a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0);
+      const h = a && b ? Math.abs(a.d - b.d) / 2 : 0;
+      depth = a && b ? (a.d + b.d) / 2 : Infinity;
+      paintHalfDepth.push(h);
+      paintCapScale.push(a && b ? capPx[f] * (depth - h * h / depth) : 0);
     } else capPx.push(Number.isFinite(near) && face.capM > 0 ? (face.capM / (2 * near * ty)) * H : 0);
+    if (blurLetters) {
+      const sigma = Number.isFinite(depth)
+        ? Math.min(blurCapPx, dofRadius(depth, pose.focus, pose.aperture, cam.focusBand) * focalPx / depth) : 0;
+      blurPx.push(sigma);
+      sharp.push(visible && f >= frameAt(settled(it)) && capPx[f] >= 18 && sharpLetters(sigma, capPx[f]));
+    }
   }
   const read = inFrameFlags.map((v, f) => v && f >= done);
   const px = capPx.filter((_, f) => read[f]);
@@ -198,8 +211,11 @@ for (const it of resolved.items) {
     inFrame: inFrameFlags.map((v) => (v ? 1 : 0)),
     dist: dist.map((d) => (Number.isFinite(d) ? +d.toFixed(3) : null)),
     // per frame, so the check judges them on the frames read clear of the scan (gfxAddReport.ts clearCaps)
-    ...(face.capM > 0 ? { caps: capPx.map((v) => +v.toFixed(2)) } : {}),
-    ...(blurPx.length ? { blurPx } : {}),
+    ...(face.capM > 0 ? { caps: capPx } : {}),
+    ...(seeThroughLetters ? { seeThroughLetters } : {}),
+    ...(blurLetters ? { blurPx, settle: settled(it), capScale: paintCap ? paintCapScale : face.capM * focalPx,
+      ...(paintCap ? { paintHalfDepth } : {}), sharpRuns: frameRuns(sharp, readingFrames(FPS)),
+      hasWake: !!GFX.items.find(original => original.name === it.name)?.wake } : {}),
   });
 }
 // A film draws at most 8 piece lights: more merge, closest first (budgetLights), as the render does.
@@ -207,5 +223,6 @@ const lights = lightsLine(budgetLights(resolved.items.flatMap(it => lightSpots(i
   .map(spot => ({ ...spot, color: [1, 1, 1], radius: 1, power: () => 1 }))));
 if (lights) console.log(`\n${lights}`);
 writeFileSync("tools/out/gfx_projection.json", JSON.stringify({ fps: FPS, frames: N, focus: poses.map(p => p.focus),
+  lens: { gainPx: poses.map(p => focalPx * Math.tan(p.aperture / 2)), blurCapPx, band: cam.focusBand },
   cam: poses.map((p) => p.pos.map((v) => +v.toFixed(4))), items: report }));
 console.log("\nwrote tools/out/gfx_projection.json (next: python -I tools/gfxcover.py)");

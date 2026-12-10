@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { formatReport, groundAreaPx, summarizeChecks } from "../src/gfxAddReport.ts";
 import * as report from "../src/gfxAddReport.ts";
+import { apertureFor, dofRadius } from "../src/dof.ts";
+import { depthAdvice } from "../src/gfxFocus.ts";
 
 const timeout = { timeout: 5000 };
 const pieces = [
@@ -225,9 +227,73 @@ test("focus compares blur with capitals on the same clear reading frame, across 
     summarizeChecks({ ...film, items: [{ ...item, blurPx }] }, "", coverage(hidden), [{ ...pieces[0], hasText }])[0];
   // The sharp frames are before settle, covered, out of frame, or after removal. The best clear frame is 7.
   const blur = [0, 0, 4, 0, 4, 5, 7, 5, 8, 0];
-  assert.match(formatReport([check(blur)], {}), /WARNING .*1\.75 s, blur radius 5\.0 px against 50\.0 px capitals.*note.*12\.0 m/);
-  assert.doesNotMatch(check(blur.map((px, f) => f === 7 ? 4.9 : px)).warnings.join(" "), /focus/, "one sharp enough frame");
-  assert.deepEqual(check(blur, []).warnings, [], "frame 1 is sharp when uncovered");
-  assert.ok(!check(blur, [1, 2, 4, 5, 6, 7, 8]).warnings.some(w => w.includes("focus")), "never clear");
-  assert.doesNotMatch(check(blur, [1], false).warnings.join(" "), /focus/, "no words");
+  assert.match(formatReport([check(blur)], {}), /WARNING .*1\.75 s, blur radius 5\.0 px against 50\.0 px capitals/);
+  const once = blur.map((px, f) => f === 7 ? 4.9 : px);
+  assert.match(check(once).warnings.join(" "), /lacks 0.5 s/, "one sharp frame");
+  assert.match(check(once, []).warnings.join(" "), /lacks 0.5 s/, "two disconnected sharp frames");
+  const consecutive = once.map((px, f) => f === 8 ? 1.9 : px);
+  assert.doesNotMatch(check(consecutive).warnings.join(" "), /lacks 0.5 s/, "two consecutive frames at 4 fps");
+  assert.match(check(consecutive).focusNote!, /First clear frame is soft/);
+  assert.doesNotMatch(check(blur, [1, 2, 4, 5, 6, 7, 8]).warnings.join(" "), /lacks 0.5 s/, "never clear");
+  assert.doesNotMatch(check(blur, [1], false).warnings.join(" "), /lacks 0.5 s/, "no words");
+});
+
+test("both printed depths meet the film lens and capital checks at the stated time", timeout, () => {
+  const focus = 12.04, angle = apertureFor(130, focus), focal = 1536, k = 0.18 * focal;
+  const advice = depthAdvice(focus, focal * Math.tan(angle / 2), 0.2, 394, k);
+  const [lo, hi, nearCap, farCap] = [...advice.split("Try a note ")[1].matchAll(/(\d+\.\d+)/g)].map(m => Number(m[1]));
+  for (const [d, printed] of [[lo, nearCap], [hi, farCap]]) {
+    const caps = k / d, blur = Math.min(394, dofRadius(d, focus, angle, 0.2) * focal / d);
+    assert.ok(blur < 0.1 * caps && caps >= 18, advice);
+    assert.equal(+caps.toFixed(1), printed);
+  }
+  assert.ok(lo < focus && hi > focus);
+  assert.match(depthAdvice(focus, 4, 0.2, 394, 1), /No verified depth/);
+});
+
+test("the report identifies the lettering drawn after depth of field", timeout, () => {
+  for (const seeThroughLetters of ["etching", "frit"]) {
+    const item = { ...projection.items[0], seeThroughLetters };
+    const [line] = summarizeChecks({ ...projection, items: [item] }, exportText, coverage(), [pieces[0]]);
+    assert.match(formatReport([line], {}), new RegExp(`see-through ${seeThroughLetters} is drawn after depth-of-field blur`));
+  }
+});
+
+test("applying the printed t0 and until gives fifteen consecutive sharp clear frames", timeout, () => {
+  const fps = 30, frames = 240, settle = 1.5, first = 120, end = 135;
+  const indices = Array.from({length: frames}, (_, f) => f);
+  const cover = {fps, step: 8, items: [{ name: "West", kind: "title", ground: false,
+    rows: [] as [number, number][], sharpClearRuns: [[first, end] as [number, number]] }]};
+  const check = (t0: number, until: number) => {
+    const done = Math.round((t0 + settle) * fps), f1 = Math.round(until * fps);
+    const item = {name: "West", done, f1, settle, inFrame: indices.map(f => +(f >= t0 * fps && f < f1)),
+      caps: indices.map(() => 40), blurPx: indices.map(f => f >= first && f < end ? 3.99 : 4)};
+    cover.items[0].rows = indices.filter(f => f >= done && f < f1 && (f - done) % cover.step === 0).map(f => [f / fps, 0]);
+    return summarizeChecks({fps, frames, focus: indices.map(() => 12), items: [item]}, "", cover, [pieces[0]])[0];
+  };
+  for (const [t0, until] of [[5.5, 8], [0, 3], [2.5, (first + 1) / fps]]) {
+    const line = check(t0, until);
+    assert.match(line.warnings.join(" "), /lacks 0.5 s/);
+    const edit = /--set West.t0=([\d.]+) --set West.until=([\d.]+)/.exec(line.focusNote!)!;
+    assert.ok(edit);
+    assert.deepEqual(check(+edit[1], +edit[2]).warnings, []);
+  }
+  cover.items[0].sharpClearRuns = [];
+  assert.match(check(5.5, 8).focusNote!, /No verified timing edit/);
+});
+
+test("a timing suggestion respects a camera wake and the resulting coverage sample grid", timeout, () => {
+  const frames = 60, fps = 30;
+  const item = { name: "West", done: 40, f1: frames, settle: 0.2, hasWake: true,
+    inFrame: Array(frames).fill(1), caps: Array(frames).fill(40), blurPx: Array(frames).fill(6) };
+  item.blurPx.fill(0, 18, 38);
+  const film = { frames, fps, focus: Array(frames).fill(12), items: [item] };
+  const sample = { name: "West", kind: "title", ground: false, sharpClearRuns: [[18, 38] as [number, number]],
+    rows: [[40 / fps, 0] as [number, number]] };
+  const cover = { fps, step: 8, items: [sample] };
+  // A wake at frame 5 settles at 11. The next sample in the verified run is frame 19.
+  const check = (wake: number) => summarizeChecks(film, "", cover, [pieces[0]],
+    (_name, t0, until) => t0 <= wake && wake < until ? wake : undefined)[0].focusNote;
+  assert.match(check(5 / fps)!, /Sharp and clear 0\.63-1\.27 s with --set West.t0=0 --set West.until=/);
+  assert.match(check(50 / fps)!, /No verified timing edit/);
 });

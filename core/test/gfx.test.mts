@@ -3075,6 +3075,20 @@ test("an unknown design, a missing text or an impossible size names the blade an
   });
 });
 
+test("both edgeLit etching faces retain the dead band's scattered light", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const hasDeadBand of [false, true]) {
+      const { gfx } = await buildBlades([bladeItem("edgeLit", { treat: hasDeadBand ? ["deadBulbs"] : [] })], t);
+      const faces = meshesOf(gfx).filter(mesh => mesh.geometry instanceof THREE.PlaneGeometry && !mesh.userData.haze);
+      assert.equal(faces.length, 2);
+      for (const face of faces) {
+        const shader = buildShaders("WGSL", face).fragmentShader;
+        assert.equal(/exp\([^;\n]+?\) \* 0\.4\b/.test(shader), hasDeadBand);
+      }
+    }
+  });
+});
+
 test("a blade design with a new treatment changes its material or state, and an empty list changes nothing", { timeout: 300_000 }, async t => {
   const treatments = ["flicker", "deadBulbs", "grime", "rust", "frost", "snowCap", "drained", "festive", "neglected", "pristine"] as const;
   const signature = async (item: BladeItem, theme?: string) => {

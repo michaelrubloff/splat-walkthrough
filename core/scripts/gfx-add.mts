@@ -15,7 +15,7 @@ import {
 } from "../src/gfxAdd.ts";
 import { pythonAdvice, pythonFor, type PythonChoice } from "../src/gfxAddPython.ts";
 import { designOf } from "../src/gfxDesign.ts";
-import { buildTiles, coverage, formatReport, hasWords, nearCameraWarning, onGround, summarizeChecks, doneTileFrame, uncoveredAt, wallLine, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
+import { buildTiles, coverage, formatReport, hasWords, nearCameraWarning, onGround, summarizeChecks, doneTileFrame, uncoveredAt, seeThroughNote, wallLine, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
 import type { GfxConfig, GfxItem, P3, PaintItem, RouteItem, WallFit } from "../src/gfxPlan.ts";
 import { entrySource, noHangAt, RECIPES, SHARED_FIELDS, type Recipe, type RecipeInput, type UV } from "../src/kinds/recipes.ts";
 import { readPlace } from "../src/place.ts";
@@ -430,9 +430,18 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, check
     }
     tilePieces.push(piece);
     descriptors.push({ name: it.name, kind: it.kind, hasText: hasWords(it) });
+    const seeThroughLetters = designOf(it).seeThroughLetters;
+    if (!checks && seeThroughLetters && hasWords(it)) extras[name].push(seeThroughNote(seeThroughLetters));
     if (!checks && (!sample || !measured) && !onGround(it)) extras[it.name].push("No saved reading window for this piece.");
   }
-  const lines = checks && projection && cover ? summarizeChecks(projection, exportText, cover, descriptors) : [];
+  const lines = checks && projection && cover ? summarizeChecks(projection, exportText, cover, descriptors, (name, t0, until) => {
+    const original = cfg.items.find(it => it.name === name)!;
+    try {
+      return resolveGfx({ ...cfg, items: [{ ...original, t0, until }] }, cam).items[0].t0;
+    } catch {
+      return undefined; // The wake may never trigger in the proposed window.
+    }
+  }) : [];
   if (lines.some(l => l.warnings.some(w => w.startsWith("FAIL")))) process.exitCode = 1;
   // The checks print before the stills render (minutes): a stills run that is stopped keeps them. What the stills add
   // follows, then the sheet.
@@ -790,8 +799,17 @@ async function run(request: AddRequest) {
       const aspect = clipAspect(input.set?.src ?? input.src);
       if (aspect !== undefined) input = { ...input, aspect };
     }
-    if (recipe.reads && input.viewer) input = await withReading(recipe, input);
+    // A timing-only edit uses the geometry that the check projected. Re-sizing the letters for the new
+    // reading distance would change both the proposed window and the coverage of the piece.
+    const edits = request.set.filter(edit => edit.name === input.name);
+    const existing = input.rebuild && edits.length && edits.every(edit => edit.field === "t0" || edit.field === "until")
+      ? completed.get(input.name) ?? projectItems.get(input.name) : undefined;
+    if (!existing && recipe.reads && input.viewer) input = await withReading(recipe, input);
     const built = recipe.build(input);
+    if (existing) {
+      const times = Object.fromEntries(edits.map(edit => [edit.field, edit.value]));
+      built.item = { ...existing, ...times, ...(built.imports.length ? { ground: built.item.ground } : {}) };
+    }
     const item = { ...built.item } as GfxItem;
     checkEngine(engine, kind, item.design, !!GFX.fit);
     designOf(item);
