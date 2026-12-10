@@ -1,10 +1,13 @@
 import faulthandler
 import io
 import json
+import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from datetime import datetime
@@ -23,6 +26,63 @@ def tile(label, frame, gfx=True, **fields):
     return dict(label=label, frame=frame, gfx=gfx, **fields)
 
 
+class Engine:
+    """Stands in for subprocess.Popen: runs the fake renderer at once and exits 0."""
+    pid = 0
+
+    def __init__(self, renderer, cmd, **kwargs):
+        if renderer:
+            renderer(cmd, **kwargs)
+
+    def wait(self, timeout=None):
+        return 0
+
+
+# A hung engine: it starts two sleeping children, the second in a process group of its own as
+# Puppeteer starts the browser, writes their PIDs to argv[1], then sleeps.
+HUNG_ENGINE = """
+import os, subprocess, sys, time
+sleep = [sys.executable, "-c", "import time; time.sleep(60)"]
+own = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+children = [subprocess.Popen(sleep), subprocess.Popen(sleep, **own)]
+with open(sys.argv[1] + ".tmp", "w") as f:
+    f.write(" ".join(str(pid) for pid in [os.getpid()] + [child.pid for child in children]))
+os.replace(sys.argv[1] + ".tmp", sys.argv[1])
+print("engine started", flush=True)
+time.sleep(60)
+"""
+
+
+def alive(pid):
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        code = wintypes.DWORD()
+        kernel.GetExitCodeProcess(handle, ctypes.byref(code))
+        kernel.CloseHandle(handle)
+        return code.value == 259  # STILL_ACTIVE
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith("Z")
+
+
+def kill(pid):
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+    else:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
 class GfxStillsTests(unittest.TestCase):
     def setUp(self):
         faulthandler.dump_traceback_later(30, exit=True)
@@ -38,7 +98,8 @@ class GfxStillsTests(unittest.TestCase):
     def run_tool(self, engine, tiles, *options, renderer=None):
         (self.root / "package.json").write_text(json.dumps({"dependencies": {engine: "1"}}))
         stream = io.StringIO()
-        with redirect_stdout(stream), patch("subprocess.run", side_effect=renderer) as run:
+        engine = lambda cmd, **kwargs: Engine(renderer, cmd, **kwargs)
+        with redirect_stdout(stream), patch("subprocess.Popen", side_effect=engine) as run:
             self.tool.main(["--tiles", json.dumps(tiles), "--out", self.out, *options])
             self.calls = run.call_args_list
         return stream.getvalue().splitlines()
@@ -67,10 +128,38 @@ class GfxStillsTests(unittest.TestCase):
         tiles = [tile("on", f, gfx, check="light") for f in (1, 2) for gfx in (True, False)]
         with self.assertRaisesRegex(ValueError, "one light pair"):
             self.tool.check_pairs(tiles)
-        with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("renderer", 900)) as child:
+        class Hung:
+            def wait(self, timeout=None):
+                self.timeout = timeout
+                raise subprocess.TimeoutExpired("renderer", timeout)
+
+        hung = Hung()
+        with patch("subprocess.Popen", return_value=hung), patch.object(self.tool, "stop_tree") as stop:
             with self.assertRaisesRegex(ValueError, "15 minutes"):
-                self.tool.run(["renderer"], self.root)
-            self.assertEqual(child.call_args.kwargs["timeout"], 900)
+                self.tool.run(["renderer"], self.root, self.root / "engine.log")
+        self.assertEqual(hung.timeout, 900)
+        stop.assert_called_once_with(hung)
+
+    def test_engine_timeout_stops_the_engine_and_what_it_started(self):
+        script, pids = self.root / "engine.py", self.root / "pids.txt"
+        script.write_text(HUNG_ENGINE)
+        started = []
+        self.addCleanup(lambda: [kill(pid) for pid in started if alive(pid)])
+        began = time.monotonic()
+        with self.assertRaisesRegex(ValueError, r"exceeded the engine timeout of 4 s\nengine started"):
+            try:
+                self.tool.run([sys.executable, "-I", str(script), str(pids)], self.root, self.root / "engine.log",
+                              timeout=4)
+            finally:
+                if pids.exists():
+                    started.extend(int(pid) for pid in pids.read_text().split())
+        # A wait on a pipe would last as long as the sleeping children (60 s).
+        self.assertLess(time.monotonic() - began, 20)
+        self.assertEqual(len(started), 3, "the engine did not start its children in time")
+        deadline = time.monotonic() + 5
+        while any(map(alive, started)) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertEqual([pid for pid in started if alive(pid)], [])
 
     def test_sheet_lays_out_labeled_tiles_from_images(self):
         images = {}

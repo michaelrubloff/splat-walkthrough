@@ -1,21 +1,23 @@
 # Diagnose: what the reviewer says → what to run
 
 ## Index: read this, then only the rows you need
-This file is long; do not read it whole. Find the topic, search the file for the reviewer's words or a row's first
-words (`grep -n -i "<words>" diagnose.md`), and read those rows and any procedure they name.
+This file is long; do not read it whole. Find the topic, then search the file for the reviewer's words or a row's
+first words with your agent's search tool or `grep -n -i "<words>" <skill>/diagnose.md` (in PowerShell
+`Select-String "<words>" <skill>/diagnose.md`), and read those rows and any procedure they name.
 
 | Topic | Rows that start with |
 |---|---|
 | Holes, blotches, bright or dark patches | "a hole of splats", "hot white blotch", "a bright patch", "a dark gap"; the procedure "Baked reflections" below the table |
 | Focus and depth of field | "out of focus", "missing focus", "the surround is sharp", "depth of field isn't strong enough", "hide that poorly captured area" |
 | Height, turns and stops | "short", "too fast side to side", "abruptly comes to a halt", "the walker floats or sinks", "plain walking fails the lurch check" |
-| The route and what it shows | "not intentional", "moving laterally", "boring" |
+| The route and what it shows | "not intentional", "moving laterally", "boring", "looks down too soon" |
 | Branding, versions | "did you do any research for the branding", "did you offset the start?" |
 | Sound and voice | "water drop", "sandpaper", "dead space", "an accent", "a word misheard", "I didn't notice the sound change" |
 | Subtitles, color, delivery | "red fringe", "colors off", "warm highlights blown", "end cut off" |
 | The capture and people in it | "text on a sign is garbled", "a person is visible", "a dark shape that might be a person" |
 | Effects | "the sky glows", "Radix embers", "the night looks gray", "what an effect moves", "an effect looks like", "snow, sparks or motes", "the build stops with", "something shows before an effect starts" |
-| Portals and rings | "a flash, a jump or a black frame", "the ring or its sparks differ", "goes white near the ring", "lamps, sky or white type glow", "not creative-looking enough" |
+| Portals and rings | "a flash, a jump or a black frame", "the ring or its sparks differ", "burns out", "lamps, sky or white type glow", "not creative-looking enough" |
+| Graphics inside the scan | "an arrow, route, paint, dimension or title" |
 | Nothing matches | "When nothing matches", below the table |
 
 Before anything else:
@@ -24,9 +26,8 @@ Before anything else:
 - Convert their times to frames (30 fps: frame = seconds × 30). Look ±15 frames around them, because times given
   by eye are approximate.
 
-Then find their words in the table and run the first test. Change nothing until it has run. Each fix becomes a
-new version (`[versions]`). Tags are indexed in `lessons.md`, which names the file in `lessons/` that holds each lesson; read the one lesson a
-row names, not the whole file.
+Then run the row's first test; change nothing until it has run. Each fix becomes a new version (`[versions]`). Each row
+reads: what the reviewer says | first test | usual cause | fix | tag. Look a tag up in `lessons.md`; read only that lesson.
 
 | The reviewer says | First test | Usual cause | Fix | Tag |
 |---|---|---|---|---|
@@ -36,16 +37,17 @@ row names, not the whole file.
 | a dark gap that turns magenta with `clear: 0xff00ff` | the magenta render | a real hole: that area wasn't reconstructed | change the path so the camera doesn't look there, or passes quickly (filling it with new splats is untried) | `[distance]` |
 | "out of focus", "soft" | Was it the Preview comp? If not, check the view distance with `qa.py` | the 360p preview, or the camera inside the near limit | send 1080p final; move the stop back | `[review-1080]` `[distance]` |
 | "short", "sub five foot", "child's height" | `node scripts/camheight.mts` | lens median below 1.6 m | `EYE_HEIGHT 1.70` / `PHONE_DROP 0.06` | `[height]` |
-| "too fast side to side", "pans too quick" | `tools/turncheck.py <timeline> <approved timeline>` | turns tuned to ~50°/s | `PEAK_PAN` 30°/s; re-block holds and dwells; let the video run longer | `[turn-speed]` |
+| "too fast side to side", "pans too quick" | `tools/turncheck.py <timeline> <approved timeline>` | turns tuned to ~50°/s | the film's `TURN_PEAK_DEG` in `src/blocking.ts` at 30°/s, never `src/motion.ts`; re-block holds and dwells; let the video run longer | `[turn-speed]` |
 | "abruptly comes to a halt", "robotic" at a stop or lean | `turncheck.py` (lens acceleration) and the picture motion around the stop | the old clamped speed loop; dolly-fast leans | ease-out braking (`BRAKE_S`); leans 1.4–1.5 s | `[stops]` |
-| "missing focus", "nothing is in focus", "the object isn't sharp" (with depth of field) | `tools/focuscheck.py --band <FOCUS_BAND>` | focus on subject points, switching mid-turn | center autofocus (`afdepth.py`) | `[focus]` |
-| "the surround is sharp but the object isn't", "focus could be deeper on the picture" | stills at the times given | a physical lens's ±10% sharp zone | `FOCUS_BAND` 0.2 | `[focus-band]` |
+| "missing focus", "nothing is in focus", "the object isn't sharp" (with depth of field) | `tools/focuscheck.py --band <PHONE.focusBand>` (`src/track.ts`) | focus on subject points, switching mid-turn | center autofocus (`afdepth.py`) | `[focus]` |
+| "the surround is sharp but the object isn't", "focus could be deeper on the picture" | stills at the times given | a physical lens's ±10% sharp zone | `PHONE.focusBand` 0.2 in `src/track.ts` (`FOCUS_BAND` in the oldest `src/Walkthrough.tsx` projects) | `[focus-band]` |
 | "depth of field isn't strong enough" | stills at 3 pupil sizes, close-up and far | a fixed pupil (blur ∝ D/f) | pupil 40 mm per meter of focus, 35–130 mm | `[dof-strength]` |
 | "hide that poorly captured area in bokeh" | stills with the boost at 2–3 strengths | the capture's limit | a per-look pupil boost (160 mm on a sign) | `[dof-strength]` |
 | "not intentional", "robotic", "drone-like" | contact sheet of the stops | an unmotivated route | re-block around subjects | `[intent]` |
 | "moving laterally", "small field of view", "turn around to show the entirety of the space" | contact sheet of the whole walk: how many seconds show the whole space, how many track along rows or walls | a route along the edge; a 64° lens; no turn round until the end | route through the middle; a full turn mid-route; a 90° lens | `[showcase-views]` `[lens]` |
 | "did you do any research for the branding or logo?" | compare titles and end card with the place's or organization's own site (logo, colors, fonts) | a placeholder | rebuild on their brand system; ask for vector logos | `[brand-research]` |
 | "boring" at a counter or table | stills at the stop | looking down at a plain surface | stay at eye level | `[eye-level]` |
+| "looks down too soon", "hold on it longer", "turns away too early" | `turncheck.py` (each look's start and hold); find the `LOOKS` key in `src/blocking.ts` that starts that turn | a gaze key that starts too early or too late | move that key's `o` (seconds from its anchor `a`) and keep the film's length, so the diff against the last approved master stays local; check with `turncheck.py <timeline> <approved timeline>` that no other hold got shorter. Compare the `steps=` that `node scripts/export-timeline.mts` prints before and after the edit: if it changed, the whole film shifts slightly and the diff cannot be local, so try another `o` that keeps the count, else tell the user and judge with `turncheck.py` and stills. Only if there is no room, lengthen the stop's `dwell`, and diff only the part before the change (`stages/5-fixes.md` step 2) | `[intent]` `[eye-level]` `[turn-speed]` |
 | "did you offset the start?", "the start looks different" | `vidqa --ref` against the approved master, frames 0–60 | rarely an offset; usually holes or a changed setting | depends on the cause | `[pixel-radius]` |
 | "water drop", "ringing", "metal" steps | `stepcheck.py` | too few undamped modes | dense, damped modes or noise contact | `[steps-pitchless]` |
 | "sandpaper" | `audio.py --stems` | scuff or rustle too loud | scuff off, rustle −26 dB | `[sandpaper]` |
@@ -67,7 +69,7 @@ row names, not the whole file.
 | the build stops with "EFFECTS[n] ... is not a moment of this walk" | the cue's `at` / `back` / `dawn` / `melt` | it is keyed to a stop the walk does not have | fix the stop's number | `[fx-cue-check]` |
 | something shows before an effect starts, or lingers after | a still there with and without `debug.noFx` | an effect not idle outside its seconds | fix the block's window | `[fx-idle]` |
 | the ring or its sparks differ between two renders, or jump | the same frame rendered alone and inside a run | something that depends on the previous frame | make it a function of the frame's time and the portal's clock | `[pure-time]` |
-| the frame "burns out", goes white near the ring | stills of the nearest pass; how far is the route from the rim? | bright points close to the lens and far out of focus, stacked edge-on | pass at 1.5 m or more from the rim | `[glow-near]` |
+| "burns out": the frame goes white near the ring | stills of the nearest pass; how far is the route from the rim? | bright points close to the lens and far out of focus, stacked edge-on | pass at 1.5 m or more from the rim | `[glow-near]` |
 | lamps, sky or white type glow that should not | a frame with no ring lit, with and without `debug.noGlow` | the capture's own whites are above the glow's key | raise `glowKey`, and `emberGain` with it | `[glow-key]` |
 | "not creative-looking enough", "looks like an overlay", "generic" | stills of what is seen through the ring and of what the film ends on | a bare disc; a view of nothing in particular | build the effect from splats; look at things a stranger recognizes; walk round the back | `story.md` 11–12 |
 | "I didn't notice the sound change" when the walker steps through | `bedcheck.py` (the largest change in any octave at each crossing), then `audio.py`'s table for which layer is on top | an effect louder than both places' beds, or two beds that differ only in level | effect under the beds; the beds differ in spectrum | `[place-sound]` |
@@ -75,13 +77,15 @@ row names, not the whole file.
 | a dark shape that might be a person | views of the spot from two other angles and from above; then hide splats in distance slabs along the sight line to see what it is made of | often not a person: metalwork, a post or a shadow seen end-on | identify it before reporting it; if it is a person, the row above | `[frozen-people]` |
 | the walker floats or sinks on a street or a ramp | `node scripts/camheight.mts` (lens height above the floor underfoot, over time) | sloping ground treated as level | `floorplane.py` for that place | `[place-survey]` |
 | plain walking fails the lurch check at about 1 m/s or more | `turncheck.py` (it prints the reading with and without the step average) | a speed change plus the step's own surge, not a lurch; or a stop approached too fast | between stops the measure is step-averaged; slow the last leg before a stop | `[lurch-step]` |
+| an arrow, route, paint, dimension or title inside the scan: its place, aim, size, words or light | not a fault to diagnose: `guide-graphics.md` step 4; `node scripts/gfx-add.mts --fields <kind>` names the fields | a field of that piece (`note<N>-<kind>`, or `at<N>-<kind>` when placed with `--at`) | `node scripts/gfx-add.mts --set <piece>.<field>=<value>`, or `node scripts/gfx-add.mts --stills-only` after a direct edit; keep the piece where the user pinned it unless the note moves it; Stage 5's new version, diff and share copy still apply | `guide-graphics.md` step 4 |
 
-When nothing matches, use superpowers:systematic-debugging:
+When nothing matches, debug it systematically (superpowers:systematic-debugging, if you have it):
 1. Reproduce at the exact frame, in a 1080p final still.
 2. Isolate with debug props: `maxSh`, `clear` and `ply`.
 3. Then fix.
-Afterward, add the case to this table and to the lessons (the topic's file in `lessons/`, and its line in
-`lessons.md`).
+Afterward, at the retro (`stages/6-retro.md`), write the case as a lesson in `lessons/my-lessons.md`. Only where
+`projects.local.md` has the line `maintainer: yes`: add it to this table, to the topic's file in `lessons/` and to
+its line in `lessons.md`.
 
 ## Baked reflections: the procedure (scan 2, v8)
 

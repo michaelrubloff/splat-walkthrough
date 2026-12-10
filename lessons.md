@@ -27,7 +27,8 @@ Add new lessons in the same shape:
 
 The lessons are in `lessons/`, one file per topic. Below, every tag with its one-line rule, under the file that
 holds it. To look a tag up, find it here and read that one lesson (search the file for the tag in square
-brackets). Do not read every file at the start: SKILL.md, "What to read when", names the files for each stage.
+brackets). Do not read every file at the start: SKILL.md names the files for each stage ("What to read when" and
+each stage's "Read first").
 Lessons from your own films are in `lessons/my-lessons.md`, which has its own index (`stages/6-retro.md`); this file
 and the topic files are replaced by updates.
 

@@ -133,6 +133,14 @@ class NewScanFromTests(unittest.TestCase):
                                     text=True, capture_output=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_readme_sends_lessons_where_the_retro_says(self):
+        # stages/6-retro.md step 1 decides where a lesson goes (lessons/my-lessons.md unless the copy is the
+        # maintainer's); the README must not send it to the shipped lessons.md
+        self.run_new_scan("--name", "Lessons", "--engine", "remotion", "--ply", self.ply_a)
+        readme = (self.folder / "Lessons" / "README.md").read_text(encoding="utf-8")
+        self.assertIn("`stages/6-retro.md` step 1", readme)
+        self.assertNotRegex(readme, r"(?<![\w/-])lessons\.md")
+
     def make_calibrated_source(self):
         self.run_new_scan("--name", "Source", "--engine", "remotion", "--ply", self.ply_a)
         src = self.folder / "Source"

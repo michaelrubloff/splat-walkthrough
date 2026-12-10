@@ -45,7 +45,7 @@ def with_package_name(content, filename, name):
 # Each row supplies the paths to preserve and the instructions printed after a project is made.
 SCENE_ROWS = (
     (("src/scene.json",), "", "Stage 1: capture -> world (scale, flipX, rot, floor) and the room frame"),
-    (("src/place.json",), "", "Stage 1: the place sheet (tools/placesheet.py, then the side agent; guide-graphics.md)"),
+    (("src/place.json",), "", "Stage 1: the place sheet (tools/placesheet.py, then the side agent; guide-graphics-reference.md#place-sheet)"),
     (("README.md",), ', "Scene notes"', "Stage 1: write them right after the survey; later stages read them instead of surveying again"),
     (("STATE.md",), "", "every review gate: what is approved, what is pending, the exact next step"),
     (("src/generated/floor.json",), "", "Stage 1, stepped floors only: tools/floormap.py (until then the floor is flat at 0)"),

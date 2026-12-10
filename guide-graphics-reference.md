@@ -113,7 +113,8 @@ To time an entrance to the walk, use `wake: { within: distance }` for horizontal
 start a ripple at the arrow's `"land"` or a dissolve at the paint's `"rise"`. A numeric `at` is film time
 in seconds. The companion effect uses the item's anchor.
 
-Keep an entry to a few lines. Give stills to a side agent to judge and have it return words. Before building
+Keep an entry to a few lines. Open the stills yourself, as in `SKILL.md` ("Working habits"): one sheet, plus the
+stills that decide the round. No side agent judges them. Before building
 a new design, announce it and give a token estimate.
 
 ## Place sheet
