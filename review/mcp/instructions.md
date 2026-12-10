@@ -24,8 +24,17 @@ files yourself; this server never writes a film file. Film files are `src/blocki
 - Write the entry fitted to the place. Do not paste the example line unchanged.
   - Effects: keep every value the user set on the draft (the `cue`). Fill in only what the user left open: the
     direction, a height limit, the place and the reach, so the effect suits the room at that point.
-  - Graphics: fit them with `core/scripts/gfx-add.mts`, following the slim graphics guide, rather than writing a
-    graphics entry by hand. Give it the point the user clicked.
+  - Graphics: fit them with the project's `scripts/gfx-add.mts` rather than writing a graphics entry by hand. Run it
+    from the project folder (`node scripts/gfx-add.mts ...`) and follow `guide-graphics.md` in the skill for the
+    fields, the designs and the contact sheet it renders, which you look at once.
+    - A request id "n7" is a pinned note: `--note 7`.
+    - A request id "d3" is a dropped Library draft, not a pinned note. Use the clicked point and time:
+      `--at <point.u>,<point.v> --t0 <t> --kind <item.id>`. Add `--design` and `--text` when the request gives them.
+      The Graphics ids `arrow`, `route`, `paint`, `dimension` and `title` are the kinds the script takes. `sign`,
+      `label` and `ticker` are not (the script refuses them); for those follow `guide-graphics-reference.md`.
+    - If `scripts/gfx-add.mts` is missing, or `src/gfxItems.ts` lacks the `// gfx-add: new entries go above this line`
+      marker, the project predates the slim guide: run `python <skill>/tools/engine_sync.py <project>` and follow
+      the hint it prints.
   - Prefer the structured tools for small changes: `set_value` for one value, `retime` to move a block (it keeps ties
     to stops, and is one change even when it writes two values). They record an undo step. Refs are positions in a
     list, so call `film_summary` right before a structured edit. The edit is based on the film you read: if a film

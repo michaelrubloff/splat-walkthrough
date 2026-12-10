@@ -154,7 +154,8 @@ test("the tool list and annotations match the table; the instructions are public
   assert.deepEqual(Object.keys(by("retime").inputSchema.properties!).sort(), ["edge", "ref", "t"]);
   const text = client.getInstructions()!;
   assert.ok(text.split(/\s+/).length < 1500, "under 1,500 words");
-  assert.match(text, /core\/scripts\/gfx-add\.mts/);
+  assert.match(text, /scripts\/gfx-add\.mts/);
+  assert.ok(!/core\/scripts\/gfx-add/.test(text), "the project's script path, not core/");
   assert.match(text, /show_moment/);
   assert.ok(!/claude\.ai|session_|[A-Za-z]:\\|\/Users\//i.test(text), "no links or local paths");
 });

@@ -25,7 +25,7 @@ one. Read this file when you enter the stage it serves (SKILL.md, "What to read 
   - *Enforced: `vidqa --max-mib 30`.*
 - **[review-requests] Work the window's requests through the MCP tools, one at a time.** Timeline editing and agent link, December 2026.
   - The user drops Library items on the timeline, types an "@" line or pins a note, presses Submit and says "do my notes". Setup is in `review/README.md` (the MCP server section); your own instructions are `review/mcp/instructions.md`, which this lesson does not replace.
-  - Rule: call `take_request` until none are left; fit each piece to its place rather than pasting the example line (graphics with `core/scripts/gfx-add.mts`, given the clicked point); close each with a one-line `close_request` reply; `show_moment` the result. Never submit the user's drafts, delete, or render without asking first. Undo in the window covers your work, one step per request, and reopens it.
+  - Rule: call `take_request` until none are left; fit each piece to its place rather than pasting the example line (graphics with the project's `scripts/gfx-add.mts`, run from the project folder: a note is `--note N`, a dropped draft is `--at u,v --t0 t --kind <item.id>` from the request's point and time; `sign`, `label` and `ticker` are not kinds it takes; a project without the script needs `engine_sync.py` first; see `guide-graphics.md`); close each with a one-line `close_request` reply; `show_moment` the result. Never submit the user's drafts, delete, or render without asking first. Undo in the window covers your work, one step per request, and reopens it.
   - *Enforced: habit; the server refuses a stale write and your own undo of the user's steps.*
 
 ## Process
