@@ -22,12 +22,14 @@
  *   blade      a sign standing out from a wall on a bracket, its face square to the wall so it reads from both sides; the bracket swings out (src/kinds/blade.ts)
  *   pylon      a wayfinding totem standing on the ground (transit enamel, park timber, glass and steel, or a digital screen);
  *              it rises out of the ground, its panels turn into place and its arrows pulse (src/kinds/pylon.ts)
+ *   marquee    bulb letters on a wall (theater channel letters in a box, painted carnival wood, caged industrial steel); the letters come on one by one, then the bulbs chase (src/kinds/marquee.ts)
  */
 import { FONT } from "./dotFont.ts";
 import { roomToWorld } from "./room.ts";
 import { boardFront, boardGrid, boardLayout, boardSettle, boardSpan, FLAP_CAP } from "./kinds/boardPlan.ts";
 import { bladeDefaults, bladeLettering, BLADE_SETTLE, type BladeDesign } from "./kinds/bladePlan.ts";
 import { PYLON_CAP_DEFAULT as PYLON_CAP, PYLON_H_DEFAULT, PYLON_SETTLE, pylonLayout } from "./kinds/pylonPlan.ts";
+import { MARQUEE_CAP_DEFAULT, marqueeFront, marqueeLayout, marqueeSettled, type MarqueeDesign } from "./kinds/marqueePlan.ts";
 import { neonChaseCycle, neonFront, neonLayout, NEON_CAP_DEFAULT, NEON_SETTLE, NEON_STRIKE, type NeonDesign } from "./kinds/neonPlan.ts";
 import type { PlaceSheet } from "./place.ts";
 import type { Treatment } from "./themes.ts";
@@ -191,7 +193,14 @@ export type PylonItem = Base & Facing & {
   h?: number; // height in meters (default 2.4)
   cap?: number; // capital height in meters (default 0.18; a note sizes it to read from where it was pinned)
 };
-export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem | ArrowItem | PaintItem | NeonItem | BoardItem | BladeItem | PylonItem;
+export type MarqueeItem = Base & OnWall & {
+  kind: "marquee";
+  text: string; // one line of ASCII 32-126 in capitals and figures (the font's), in bulb letters
+  cap?: number; // capital height of the letters in meters (default 0.6)
+  chase?: number; // bulbs a second the chase moves, after the last letter is on (default 6)
+  bulbColor?: string; // #rrggbb, every bulb's glow (default warm white; carnival bulbs default to a palette of colors)
+};
+export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem | ArrowItem | PaintItem | NeonItem | BoardItem | BladeItem | PylonItem | MarqueeItem;
 
 export type GfxConfig = {
   items: GfxItem[];
@@ -309,6 +318,15 @@ export const pylonLightAt = (it: PylonItem): V3 => {
   const { o, n } = pylonFrame(it);
   const { zone } = pylonLayout(it);
   return [o[0] + PYLON_LIGHT_OUT * n[0], o[1] + (zone.bottom + zone.top) / 2, o[2] + PYLON_LIGHT_OUT * n[2]];
+};
+/** A marquee piece's frame in the world: its back center, the way it faces (horizontal) and the viewer's right as they face it. */
+export const marqueeFrame = (it: MarqueeItem) => neonFrame(it as unknown as NeonItem);
+/** How far in front of a marquee piece's back its light sits (m). */
+export const MARQUEE_LIGHT_OUT = 0.45;
+/** Where a marquee's light sits: in front of its middle, off the wall. */
+export const marqueeLightAt = (it: MarqueeItem): V3 => {
+  const { o, n } = marqueeFrame(it);
+  return [o[0] + MARQUEE_LIGHT_OUT * n[0], o[1], o[2] + MARQUEE_LIGHT_OUT * n[2]];
 };
 export const labelState = (s: number) => ({
   pin: pop(s, 0, 0.3, 2.4),
@@ -439,6 +457,7 @@ export const settled = (it: GfxItem): number =>
   it.kind === "pylon" ? PYLON_SETTLE :
   it.kind === "neon" ? (neonChaseCycle(it) === undefined ? NEON_STRIKE : NEON_STRIKE + NEON_SETTLE) :
   it.kind === "blade" ? BLADE_SETTLE :
+  it.kind === "marquee" ? marqueeSettled(it) :
   it.kind === "ticker" ? 1.5 : it.kind === "sign" ? 2.3 : it.kind === "label" ? 1.5 : it.kind === "dimension" ? (it.feet ? 2.45 : 2.1) : it.kind === "title" ? titleSpan(it, it.lines.length - 1)[1] : routeSettled(it);
 
 // ---- geometry the reports and the builder share ----
@@ -603,6 +622,13 @@ export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center
     const p = (x: number, y: number): V3 => [o[0] + right[0] * x, o[1] + y, o[2] + right[2] * x];
     const h = it.h ?? PYLON_H_DEFAULT;
     return { corners: [p(-w / 2, h), p(w / 2, h), p(-w / 2, 0), p(w / 2, 0)], center: p(0, h / 2), capM: it.cap ?? PYLON_CAP };
+  if (it.kind === "marquee") {
+    const { w, h } = marqueeLayout(it);
+    const { o, n, right } = marqueeFrame(it);
+    const front = marqueeFront((it.design ?? "theater") as MarqueeDesign).face; // the lettering's face
+    const c: V3 = [o[0] + front * n[0], o[1], o[2] + front * n[2]];
+    const p = (x: number, y: number): V3 => [c[0] + right[0] * x, c[1] + y, c[2] + right[2] * x];
+    return { corners: [p(-w / 2, h / 2), p(w / 2, h / 2), p(-w / 2, -h / 2), p(w / 2, -h / 2)], center: c, capM: it.cap ?? MARQUEE_CAP_DEFAULT };
   }
   // the face's frame: right = to the walker's right as they look at it, up = world up
   const o = it.kind === "sign" ? world(it.at.u, it.at.v, it.at.y) : it.kind === "label" ? world(it.at.u, it.at.v, it.at.y) : world(it.at.u, it.at.v, it.kind === "dimension" ? it.ground : it.base);
@@ -636,6 +662,7 @@ export function lightSpots(it: GfxItem, design: string): { name: string; at: V3 
   if (it.kind === "neon") return [{ name: it.name, at: neonLightAt(it) }];
   if (it.kind === "blade" && (design === "lightbox" || design === "edgeLit")) return [{ name: it.name, at: bladeLightAt(it) }];
   if (it.kind === "pylon" && design === "digital") return [{ name: it.name, at: pylonLightAt(it) }];
+  if (it.kind === "marquee") return [{ name: it.name, at: marqueeLightAt(it) }];
   if (it.kind === "ticker" && design !== "classic") return [{ name: it.name, at: tickerLightAt(it) }];
   if (it.kind === "paint" && design === "lightStrip") {
     return [{ name: it.name, at: world(it.at.u, it.at.v, paintGroundAt(it.ground, it.at.u, it.at.v).y + 0.09) }];

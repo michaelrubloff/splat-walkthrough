@@ -23,6 +23,7 @@ import {
   type PylonItem,
   type V3,
 } from "./gfxPlan.ts";
+import { marqueeCheck } from "./kinds/marqueePlan.ts";
 import type { FxCue } from "./room.ts";
 import { PHONE, frameInputs, type Motion, type PhoneCam } from "./track.ts";
 
@@ -126,7 +127,7 @@ export const anchorRoom = (it: GfxItem): V3 => {
     if (it.anchor) return [it.anchor.u, it.anchor.v, it.anchor.y];
     return [it.at.u, it.at.v, 0];
   }
-  if (it.kind === "neon" || it.kind === "board" || it.kind === "blade") return [it.at.u, it.at.v, it.at.y];
+  if (it.kind === "neon" || it.kind === "board" || it.kind === "blade" || it.kind === "marquee") return [it.at.u, it.at.v, it.at.y];
   return [it.at.u, it.at.v, 0]; // sign
 };
 
@@ -190,6 +191,8 @@ export const resolveGfx = (cfg: GfxConfig, cam: FilmCam): GfxConfig => {
     }
     return p;
   };
+  // a marquee with too many bulbs, or letters it cannot draw, stops the film here, naming it
+  for (const it of cfg.items) if (it.kind === "marquee") marqueeCheck(it);
   const items = cfg.items.map((it): GfxItem => {
     if (it.kind === "board") boardCheck(it); // a message the board cannot hold stops the film here, naming the board
     const { wake, ...rest } = it;

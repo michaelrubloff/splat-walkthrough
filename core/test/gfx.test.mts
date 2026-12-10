@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type { Engine } from "../src/phone.ts";
-import type { ArrowItem, BladeItem, BoardItem, GfxConfig, GfxItem, NeonItem, LabelItem, PaintItem, PylonItem, RouteItem, SignItem, TickerItem } from "../src/gfxPlan.ts";
+import type { ArrowItem, BladeItem, BoardItem, GfxConfig, GfxItem, MarqueeItem, NeonItem, LabelItem, PaintItem, PylonItem, RouteItem, SignItem, TickerItem } from "../src/gfxPlan.ts";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 const coreSrcUrl = new URL("../src/", import.meta.url).href;
@@ -2312,6 +2312,374 @@ test("neon tubes are closed surfaces facing outward: every triangle's winding ag
       assert.ok(triangles > 200, `${design}: ${triangles} triangles`);
       // a tight bend folds the inside of its ring a little, hidden inside the tube; more than that is a wrong winding
       assert.ok(wrong <= triangles * 0.05, `${design}: ${wrong} of ${triangles} triangles face inward`);
+    }
+  });
+});
+
+// -------------------------------------------------------------------------------------------------- marquee designs
+const { marqueeLightAt, marqueeFrame } = await import("../src/gfxPlan.ts");
+const { MARQUEE_DESIGN_IDS, MARQUEE_EACH, MARQUEE_MAX_BULBS, bulbLevels, marqueeFront, marqueeLayout, marqueeLit } = await import("../src/kinds/marqueePlan.ts");
+const { makeMarquee } = await import("../src/kinds/marquee.ts");
+const { resolveGfx } = await import("../src/gfxResolve.ts");
+const { deadMask } = await import("../src/gfxTreat.ts");
+const marqueeDesigns = ["theater", "carnival", "cagedIndustrial"] as const;
+const baseMarquee: MarqueeItem = { kind: "marquee", name: "show", t0: 1, at: { u: 1, v: 2, y: 2.2 }, normal: { u: 0, v: 1 }, text: "OPEN" };
+const marqueeItem = (design: string, more: Partial<MarqueeItem> = {}): MarqueeItem => ({ ...baseMarquee, design, ...more });
+const buildMarquees = async (items: MarqueeItem[], t: { after: (fn: () => void) => void }, more: Record<string, unknown> = {}) => {
+  const e = sceneEngine();
+  const gfx = await buildGfx(e, signCfg(items, more));
+  t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+  return { e, gfx };
+};
+/** The per-vertex lit levels of the theater's letter faces (the other designs have none that move). */
+const marqueeLevels = (gfx: { objects: InstanceType<typeof THREE.Object3D>[] }) =>
+  ({ faces: meshesOf(gfx).filter(m => m.userData.marqueeFaces).map(m => Array.from(m.geometry.getAttribute("mqLit").array as Float32Array)) });
+const instancedParts = (gfx: { objects: InstanceType<typeof THREE.Object3D>[] }) =>
+  meshesOf(gfx).filter((m): m is InstanceType<typeof THREE.InstancedMesh> => m instanceof THREE.InstancedMesh);
+/** The lit level of each bulb, read from the one dynamic instance attribute the bulb parts share. */
+const bulbLit = (gfx: { objects: InstanceType<typeof THREE.Object3D>[] }) => {
+  const parts = instancedParts(gfx);
+  const lit = parts.map(m => m.userData.marqueeLit as Float32Array | undefined).find(Boolean);
+  return Array.from(lit!);
+};
+
+test("every marquee design draws with the scan's light, and the first is the theater marquee", { timeout: 10_000 }, () => {
+  const cfg = { items: [] } as unknown as GfxConfig;
+  assert.deepEqual(designsOf("marquee").map(d => d.id), [...marqueeDesigns]);
+  assert.deepEqual([...MARQUEE_DESIGN_IDS], [...marqueeDesigns]);
+  assert.equal(designOf(baseMarquee).id, "theater");
+  assert.equal(itemNeedsFit(cfg, baseMarquee), true);
+  for (const design of marqueeDesigns) assert.equal(itemNeedsFit(cfg, marqueeItem(design)), true, design);
+});
+
+test("a marquee makes one warm piece light, planned where its builder puts it (within 1 mm)", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const item of [marqueeItem("theater"), marqueeItem("carnival", { at: { u: -2, v: 1.5, y: 2.4 }, normal: { u: 0.6, v: -0.8 } }),
+      marqueeItem("cagedIndustrial", { at: { u: 3, v: -1, y: 1.8 }, normal: { u: -1, v: 0 } })]) {
+      const { e, gfx } = await buildMarquees([item], t);
+      assert.equal(e.pieceLights?.slots.length, 1, item.design);
+      gfx.update(item.t0 + 3);
+      const slot = e.pieceLights!.slots[0].sphere.value;
+      const [spot] = lightSpots(item, item.design!);
+      assert.equal(spot.name, item.name);
+      assert.ok(Math.hypot(slot.x - spot.at[0], slot.y - spot.at[1], slot.z - spot.at[2]) < 0.001, `${slot.toArray()} vs ${spot.at}`);
+      const { o, n } = marqueeFrame(item);
+      assert.ok(Math.hypot(spot.at[0] - o[0] - 0.45 * n[0], spot.at[1] - o[1], spot.at[2] - o[2] - 0.45 * n[2]) < 1e-9);
+      assert.deepEqual(marqueeLightAt(item), spot.at);
+      const rgb = e.pieceLights!.slots[0].radiance.value.toArray();
+      assert.ok(rgb[0] > 0 && rgb[0] >= rgb[2], `warm: ${rgb}`);
+    }
+  });
+});
+
+test("the marquee light's power follows the lit fraction: dark before t0, rising letter by letter, steady once all are on", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const item = marqueeItem("theater", { text: "OPEN", treat: [] });
+    const { e, gfx } = await buildMarquees([item], t);
+    const power = (at: number) => { gfx.update(at); return e.pieceLights!.slots[0].radiance.value.length(); };
+    assert.equal(power(0), 0, "dark before t0");
+    assert.equal(power(item.t0 - 0.001), 0);
+    const first = power(item.t0 + 0.05), mid = power(item.t0 + 0.6), done = power(item.t0 + 4 * MARQUEE_EACH), later = power(item.t0 + 7);
+    assert.ok(first > 0 && first < mid && mid < done, `${first} ${mid} ${done}`);
+    assert.equal(done, later, "steady once the last letter is on");
+    // the light's power is the lit fraction times a constant
+    const ratio = (at: number) => power(item.t0 + at) / marqueeLit(item, at);
+    assert.ok(Math.abs(ratio(0.3) - ratio(0.8)) < 1e-9 && Math.abs(ratio(0.3) - ratio(5)) < 1e-9);
+    // the carnival's bulbs are many colors: its light is not the theater's
+    const carnival = await buildMarquees([marqueeItem("carnival", { treat: [] })], t);
+    carnival.gfx.update(item.t0 + 5);
+    const theater = e.pieceLights!.slots[0].radiance.value.toArray(), many = carnival.e.pieceLights!.slots[0].radiance.value.toArray();
+    const share = (c: number[]) => c.map(v => v / Math.max(...c));
+    assert.notDeepEqual(share(theater).map(v => +v.toFixed(2)), share(many).map(v => +v.toFixed(2)));
+  });
+});
+
+test("a marquee's state is a pure function of film time for every design", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const items = marqueeDesigns.map(design => marqueeItem(design, { name: design, text: "BAR 24" }));
+    const { e, gfx } = await buildMarquees(items, t);
+    const state = () => [snapshotOf(gfx), bulbLit(gfx), marqueeLevels(gfx).faces, e.pieceLights!.slots.map(s => [s.radiance.value.toArray(), s.sphere.value.toArray()])];
+    gfx.update(6);
+    const fresh = state();
+    gfx.update(9); gfx.update(2); gfx.update(6);
+    assert.deepEqual(state(), fresh);
+    gfx.update(1.3); // mid-letter
+    const early = state();
+    gfx.update(6); gfx.update(1.3);
+    assert.deepEqual(state(), early);
+    gfx.update(0.5);
+    assert.ok(gfx.objects.every(root => !root.visible));
+  });
+});
+
+test("letters come on one at a time, 0.25 s each, then the bulbs chase", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const item = marqueeItem("theater", { text: "OPEN", seed: 4, treat: [] });
+    const { gfx } = await buildMarquees([item], t);
+    const letters = marqueeLayout(item).nLetters;
+    const levelsAt = (s: number) => { gfx.update(item.t0 + s); return bulbLit(gfx); };
+    const bulbs = marqueeLayout(item).bulbs;
+    // a bulb comes on with its letter: the ring's left end first
+    const half = levelsAt(MARQUEE_EACH * 1.5);
+    const first = bulbs.map((b, i) => [b, half[i]] as const).filter(([b]) => b.letter === 0).map(([, v]) => v);
+    const last = bulbs.map((b, i) => [b, half[i]] as const).filter(([b]) => b.letter === letters - 1).map(([, v]) => v);
+    assert.ok(first.every(v => v === 1) && last.every(v => v === 0), "the first letter's bulbs are on, the last's are not");
+    // the letter faces follow
+    gfx.update(item.t0 + MARQUEE_EACH * 1.5);
+    const [lit] = marqueeLevels(gfx).faces;
+    assert.ok(lit.includes(1) && lit.includes(0) && lit.some(v => v > 0 && v < 1), "letters in turn: one whole, one coming on, the rest dark");
+    // all on: every bulb 1 (before the chase takes over), then the chase moves it
+    const allOn = levelsAt(letters * MARQUEE_EACH);
+    assert.ok(allOn.every(v => v === 1), "all lit once the last letter is whole");
+    const chasing = levelsAt(letters * MARQUEE_EACH + 2);
+    assert.ok(Math.min(...chasing) < 0.35 && Math.max(...chasing) > 0.99, `${Math.min(...chasing)}..${Math.max(...chasing)}`);
+    const planned = bulbLevels(item, 2 + letters * MARQUEE_EACH, bulbs.map(() => true));
+    assert.deepEqual(chasing, planned.map(v => Math.fround(v)));
+    // and it moves: a sixth of a second later (6 bulbs a second) every bulb has the level its neighbor had
+    const later = levelsAt(letters * MARQUEE_EACH + 2 + 1 / 6);
+    const order = new Map(bulbs.map((b, i) => [b.order, i]));
+    for (const [o, i] of order) { const j = order.get(o + 1); if (j !== undefined) assert.ok(Math.abs(later[j] - chasing[i]) < 1e-5, `bulb ${o}`); }
+  });
+});
+
+test("bulbs are instanced: one InstancedMesh a part, all of them with one instance a bulb, and the glass and halo are see-through", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const design of marqueeDesigns) {
+      const item = marqueeItem(design, { text: "NOW SHOWING" });
+      const { gfx } = await buildMarquees([item], t);
+      const n = marqueeLayout(item).bulbs.length;
+      const parts = instancedParts(gfx);
+      assert.equal(parts.length, design === "cagedIndustrial" ? 6 : 5, design);
+      for (const part of parts) assert.equal(part.count, n, `${design}: an instance a bulb`);
+      const seeThrough = parts.filter(p => p.layers.isEnabled(GFX_SEE_THROUGH_LAYER));
+      assert.equal(seeThrough.length, 2, `${design}: the glass and the halo`);
+      // every instance is placed on the piece's face, inside it
+      const m = new THREE.Matrix4(), p = new THREE.Vector3();
+      const { w, h } = marqueeLayout(item);
+      for (let i = 0; i < n; i += 7) { parts[0].getMatrixAt(i, m); p.setFromMatrixPosition(m); assert.ok(Math.abs(p.x) <= w / 2 && Math.abs(p.y) <= h / 2 && p.z > 0.1, `${design} ${p.toArray()}`); }
+    }
+  });
+});
+
+test("a default piece of each design costs 10, 11 and 9 draw calls, and says so", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const log = t.mock.method(console, "log", () => {});
+    const cost: Record<string, number> = { theater: 10, carnival: 11, cagedIndustrial: 9 };
+    for (const design of marqueeDesigns) {
+      const { gfx } = await buildMarquees([marqueeItem(design, { name: design, text: "OPEN" })], t);
+      const draws = meshesOf(gfx).filter(m => !(m instanceof THREE.InstancedMesh) || m.count > 0).length;
+      assert.equal(draws, cost[design], design);
+      assert.ok(log.mock.calls.some(call => new RegExp(`^gfx-metrics marquee "${design}" ${design} .*, ${cost[design]} draw calls$`).test(String(call.arguments[0]))), design);
+    }
+  });
+});
+
+test("the front of every marquee design stands at least 0.08 m off the wall on hardware that reaches it", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const design of marqueeDesigns) for (const item of [marqueeItem(design), marqueeItem(design, { text: "A.", cap: 0.3, name: "small" })]) {
+      const { gfx } = await buildMarquees([item], t);
+      gfx.update(item.t0 + 3);
+      const [root] = gfx.objects;
+      root.updateMatrixWorld(true);
+      const { o, n } = marqueeFrame(item);
+      const depth = (p: InstanceType<typeof THREE.Vector3>) => (p.x - o[0]) * n[0] + (p.z - o[2]) * n[2];
+      let front = -Infinity, back = Infinity, hardware = 0;
+      root.traverse(obj => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        const box = new THREE.Box3().setFromObject(obj);
+        const near = [box.min.x, box.max.x].flatMap(px => [box.min.z, box.max.z].map(pz => depth(new THREE.Vector3(px, 0, pz))));
+        back = Math.min(back, ...near);
+        front = Math.max(front, ...near);
+        if (obj.layers.isEnabled(GFX_SEE_THROUGH_LAYER)) return; // glass and glow are not hardware
+        if (obj instanceof THREE.InstancedMesh) return;
+        if (Math.min(...near) < 0.02 && Math.max(...near) > 0.04) hardware = Math.max(hardware, Math.max(...near));
+      });
+      assert.ok(back > -0.005, `${design}: nothing behind the wall plane (${back})`);
+      assert.ok(front >= 0.08, `${design}: front ${front}`);
+      assert.ok(front >= marqueeFront(design as typeof marqueeDesigns[number]).face - 0.003, `${design}: planned face ${marqueeFront(design as typeof marqueeDesigns[number]).face}, built ${front}`);
+      assert.ok(hardware >= 0.08, `${design}: hardware from the wall reaches ${hardware}`);
+    }
+  });
+});
+
+for (const language of ["WGSL", "GLSL"] as const) {
+  test(`every marquee design builds to ${language}`, { timeout: 180_000 }, async t => {
+    await withSignDoc(async () => {
+      const { gfx } = await buildMarquees(marqueeDesigns.map(design => marqueeItem(design, { name: design })), t, { fit: true });
+      gfx.update(6);
+      const seen = new Set<unknown>();
+      for (const root of gfx.objects) root.traverse(o => {
+        if (!(o instanceof THREE.Mesh)) return;
+        for (const material of Array.isArray(o.material) ? o.material : [o.material]) {
+          if (seen.has(material)) continue;
+          seen.add(material);
+          assert.ok(fitSurfaces.has(material), "fitted");
+          const { fragmentShader, vertexShader } = buildShaders(language, o);
+          assert.doesNotMatch(fragmentShader + vertexShader, /undefined|NaN/);
+        }
+      });
+      assert.ok(seen.size > 24, `${seen.size} materials`);
+    });
+  });
+}
+
+test("an unknown design, a bad setting or too many bulbs names the marquee and fails", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    const cases: [Record<string, unknown>, RegExp][] = [
+      [{ design: "gas" }, /graphic "show": no design "gas" for marquee; try: theater, carnival, cagedIndustrial/],
+      [{ text: "" }, /graphic "show" \(marquee\): needs text/],
+      [{ text: "Café" }, /graphic "show" \(marquee\): "é" is not in the font/],
+      [{ cap: 3 }, /graphic "show" \(marquee\): cap must be between 0\.15 and 2 m/],
+      [{ chase: -1 }, /graphic "show" \(marquee\): chase must be a positive number of bulbs a second/],
+      [{ bulbColor: "amber" }, /graphic "show" \(marquee\): bulbColor "amber" is not #rrggbb/],
+      [{ design: "carnival", text: "W".repeat(140) }, /^Error: marquee "show": \d{4,} bulbs, the limit is 2000$/],
+    ];
+    for (const [change, message] of cases) {
+      await assert.rejects(buildGfx(sceneEngine(), signCfg([{ ...baseMarquee, name: "show", ...change } as MarqueeItem])), message);
+      if ("text" in change && change.design === "carnival") assert.throws(() => resolveGfx(signCfg([{ ...baseMarquee, ...change } as MarqueeItem]) as unknown as GfxConfig,
+        { fps: 30, frames: 1, frameSize: [1920, 1080], hFov: 70, pose: () => ({ pos: [0, 0, 0], quat: [0, 0, 0, 1] }) }), message, "also when the film is resolved");
+    }
+    const bare = { e: sceneEngine(), cfg: signCfg([]), head: "800 $px x", body: "500 $px x", seed: 1,
+      c: { plate: [0, 0, 0], accent: [1, 0, 0], ink: [1, 1, 1], inkDim: [1, 1, 1], steel: [0, 0, 0], dark: [0, 0, 0] } } as unknown as Parameters<typeof makeMarquee>[0];
+    assert.throws(() => makeMarquee(bare, marqueeItem("theater")), /graphic "show" \(marquee\) requires scan fitting/);
+    const e = sceneEngine();
+    Object.assign(e, { gpu: { backend: "webgl2" } });
+    await assert.rejects(buildGfx(e, signCfg([baseMarquee])), { message: 'graphic "show" (marquee) needs WebGPU; this browser fell back to WebGL2' });
+    assert.equal(MARQUEE_MAX_BULBS, 2000);
+  });
+});
+
+test("deadBulbs turns off 12 % of the bulbs, seeded; the light dims, and the count is in the metrics", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    const log = t.mock.method(console, "log", () => {});
+    for (const design of marqueeDesigns) {
+      const text = "NOW SHOWING";
+      const n = marqueeLayout(marqueeItem(design, { text })).bulbs.length;
+      const build = async (seed: number, treat: string[]) => {
+        const item = marqueeItem(design, { text, seed, treat: treat as never });
+        const { e, gfx } = await buildMarquees([item], t);
+        gfx.update(item.t0 + 5);
+        return { lit: bulbLit(gfx), power: e.pieceLights!.slots[0].radiance.value.length(), item };
+      };
+      const none = await build(11, []);
+      const dead = await build(11, ["deadBulbs"]);
+      const offCount = (v: number[]) => v.filter(x => x === 0).length;
+      assert.equal(offCount(none.lit), 0, design);
+      assert.equal(offCount(dead.lit), Math.round(n * 0.12), `${design}: 12 % of ${n}`);
+      assert.deepEqual(dead.lit.map(v => v === 0), deadMask(11, n), "the plan's seeded mask");
+      assert.deepEqual((await build(11, ["deadBulbs"])).lit, dead.lit, "repeatable");
+      assert.notDeepEqual((await build(12, ["deadBulbs"])).lit.map(v => v === 0), dead.lit.map(v => v === 0), "another seed, another set");
+      assert.ok(dead.power < none.power * 0.95 && dead.power > none.power * 0.8, `${design}: ${dead.power} vs ${none.power}`);
+      assert.ok(log.mock.calls.some(call => new RegExp(`marquee "show" ${design} .*, ${n} bulbs, ${Math.round(n * 0.12)} dead, \\d+ draw calls$`).test(String(call.arguments[0]))), design);
+    }
+  });
+});
+
+test("flicker moves the marquee's light, festive alternates two warm colors on the bulbs", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    t.mock.method(console, "log", () => {});
+    const light = async (item: MarqueeItem, at: number) => {
+      const { e, gfx } = await buildMarquees([item], t);
+      gfx.update(at);
+      return { length: e.pieceLights!.slots[0].radiance.value.length(), rgb: e.pieceLights!.slots[0].radiance.value.toArray(), gfx };
+    };
+    const live = (await light(marqueeItem("theater", { treat: [] }), 6)).length;
+    const lengths = [];
+    for (const at of [6, 6.013, 6.041, 6.09]) lengths.push((await light(marqueeItem("theater", { treat: ["flicker"] }), at)).length);
+    assert.ok(Math.max(...lengths) - Math.min(...lengths) > 0.02 * live, lengths.join());
+    assert.ok(lengths.every(v => v <= live * 1.001));
+    // the bulbs' tints, read from the instance attribute that colors the glass
+    const tints = (gfx: { objects: InstanceType<typeof THREE.Object3D>[] }) => {
+      const colors = new Set<string>();
+      const array = instancedParts(gfx)[0].userData.marqueeTint as Float32Array;
+      for (let k = 0; k < array.length; k += 3) colors.add([0, 1, 2].map(c => array[k + c].toFixed(2)).join());
+      return colors;
+    };
+    const plain = await light(marqueeItem("theater", { treat: [], bulbColor: "#2060ff" }), 6);
+    const festive = await light(marqueeItem("theater", { treat: ["festive"], bulbColor: "#2060ff" }), 6);
+    assert.equal(tints(plain.gfx).size, 1);
+    assert.ok(tints(festive.gfx).size === 2, [...tints(festive.gfx)].join(" | "));
+    assert.notDeepEqual(festive.rgb.map(v => +(v / festive.length).toFixed(3)), plain.rgb.map(v => +(v / plain.length).toFixed(3)));
+    // a carnival's bulbs are a palette of four, richer when festive
+    assert.equal(tints((await light(marqueeItem("carnival", { treat: [] }), 6)).gfx).size, 4);
+    const rich = tints((await light(marqueeItem("carnival", { treat: ["festive"] }), 6)).gfx);
+    assert.equal(rich.size, 4);
+    assert.notDeepEqual([...rich], [...tints((await light(marqueeItem("carnival", { treat: [] }), 6)).gfx)]);
+  });
+});
+
+test("a marquee design with a new treatment changes its material or state, and an empty list changes nothing", { timeout: 480_000 }, async t => {
+  const treatments = ["flicker", "deadBulbs", "grime", "rust", "frost", "snowCap", "drained", "festive", "neglected", "pristine"] as const;
+  const signature = async (item: MarqueeItem, theme?: string) => {
+    const { e, gfx } = await buildMarquees([item], t, { theme });
+    gfx.update(6);
+    const shaders = new Map<unknown, string>();
+    for (const mesh of meshesOf(gfx)) {
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const material of materials) if (!shaders.has(material)) shaders.set(material, buildShaders("WGSL", mesh).fragmentShader);
+    }
+    const lights = e.pieceLights!.slots.map(s => [s.radiance.value.toArray(), s.sphere.value.toArray()]);
+    return createHash("sha256").update([...shaders.values()].join("\n")).update(JSON.stringify([snapshotOf(gfx), bulbLit(gfx), marqueeLevels(gfx).faces, lights])).digest("hex");
+  };
+  await withSignDoc(async () => {
+    t.mock.method(console, "log", () => {});
+    for (const design of marqueeDesigns) {
+      const none = await signature(marqueeItem(design, { treat: [], seed: 31 }));
+      assert.equal(await signature(marqueeItem(design, { treat: [], seed: 31 })), none, `${design}: repeatable`);
+      assert.notEqual(await signature(marqueeItem(design, { seed: 31 }), "horror"), none, `${design}: the theme does act`);
+      assert.equal(await signature(marqueeItem(design, { treat: [], seed: 31 }), "horror"), none, `${design}: [] changes nothing`);
+      for (const treatment of treatments) {
+        assert.notEqual(await signature(marqueeItem(design, { treat: [treatment], seed: 31 })), none, `${design} ${treatment}`);
+      }
+    }
+  });
+});
+
+test("marquee plans its face and settles: sized by its box or board, finished once the last letter is on and the chase takes over", { timeout: 10_000 }, () => {
+  const face = faceOf(baseMarquee);
+  assert.equal(face.capM, 0.6);
+  assert.equal(faceOf(marqueeItem("theater", { cap: 0.9 })).capM, 0.9);
+  for (const design of marqueeDesigns) {
+    const item = marqueeItem(design);
+    const { w, h } = marqueeLayout(item);
+    const f = faceOf(item);
+    const size = Math.hypot(f.corners[1][0] - f.corners[0][0], f.corners[1][2] - f.corners[0][2]);
+    assert.ok(Math.abs(size - w) < 1e-9, design);
+    assert.ok(Math.abs(f.corners[0][1] - f.corners[2][1] - h) < 1e-9);
+    assert.ok(Math.abs(f.center[2] - (2 + marqueeFront(design).face)) < 1e-9, `${design}: its front, in front of the wall`);
+    assert.equal(settledOf(item), marqueeLayout(item).nLetters * 0.25 + 0.3);
+  }
+});
+
+test("PlayCanvas refuses every marquee design before writing, Radix takes them", { timeout: 10_000 }, () => {
+  for (const design of marqueeDesigns) {
+    assert.match(engineRefusal("playcanvas", "marquee", design, false)!, /PlayCanvas cannot draw marquee \(.+\) with fitting\. Use Radix in Remotion or HyperFrames\./);
+    assert.equal(engineRefusal("remotion", "marquee", design, false), null);
+    assert.equal(engineRefusal("hyperframes", "marquee", design, false), null);
+  }
+  assert.match(engineRefusal("playcanvas", "marquee", undefined, false)!, /PlayCanvas cannot draw marquee/);
+});
+
+test("marquee letters, boxes and standoffs are closed surfaces facing outward: every triangle's winding agrees with its normals", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const design of marqueeDesigns) {
+      const { gfx } = await buildMarquees([marqueeItem(design, { text: "B&G5" })], t);
+      let triangles = 0, wrong = 0;
+      for (const mesh of meshesOf(gfx)) {
+        const g = mesh.geometry, position = g.getAttribute("position"), normal = g.getAttribute("normal"), index = g.getIndex();
+        if (!index) continue;
+        const p = (i: number) => new THREE.Vector3().fromBufferAttribute(position, i);
+        for (let k = 0; k < index.count; k += 3) {
+          const [a, b, c] = [index.getX(k), index.getX(k + 1), index.getX(k + 2)];
+          const face = p(b).sub(p(a)).cross(p(c).sub(p(a)));
+          if (face.lengthSq() < 1e-14) continue;
+          const vertex = new THREE.Vector3().fromBufferAttribute(normal, a);
+          triangles++;
+          if (face.dot(vertex) < 0) wrong++;
+        }
+      }
+      assert.ok(triangles > 2000, `${design}: ${triangles} triangles`);
+      assert.ok(wrong <= triangles * 0.02, `${design}: ${wrong} of ${triangles} triangles face inward`);
     }
   });
 });

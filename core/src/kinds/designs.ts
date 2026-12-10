@@ -103,6 +103,18 @@ registerDesigns("neon", [
       setting: ["street", "alley", "market", "platform", "subway", "warehouse", "garage"], themes: ["grime", "rust", "neglected", "deadBulbs", "flicker"] } },
 ]);
 
+registerDesigns("marquee", [
+  { kind: "marquee", id: "theater", name: "Theater marquee",
+    tags: { era: ["historic", "1930s", "1950s", "vintage", "contemporary"], materials: ["brick", "stone", "tile", "plaster", "marble", "glass"],
+      setting: ["theater", "street", "arcade", "lobby", "station", "plaza", "concourse"], themes: ["flicker", "deadBulbs", "festive", "pristine", "drained"] } },
+  { kind: "marquee", id: "carnival", name: "Carnival letters",
+    tags: { era: ["vintage", "1930s", "1950s", "historic"], materials: ["wood", "brick", "plaster", "concrete"],
+      setting: ["park", "market", "plaza", "street", "arcade", "fair"], themes: ["festive", "flicker", "deadBulbs", "grime", "neglected", "snowCap"] } },
+  { kind: "marquee", id: "cagedIndustrial", name: "Caged industrial letters",
+    tags: { era: ["industrial", "1950s", "1970s", "modern"], materials: ["brick", "concrete", "steel", "iron", "tile"],
+      setting: ["subway", "platform", "warehouse", "garage", "alley", "station", "market"], themes: ["grime", "rust", "neglected", "deadBulbs", "flicker", "frost"] } },
+]);
+
 registerDesigns("ticker", [
   { kind: "ticker", id: "fullColor", name: "Full color board",
     tags: { era: ["modern", "contemporary"], materials: ["aluminum", "steel", "glass", "concrete"],

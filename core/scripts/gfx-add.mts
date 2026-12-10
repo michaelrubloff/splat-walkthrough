@@ -580,7 +580,7 @@ async function run(request: AddRequest) {
     completed.set(input.name, item);
     const ground = recipe.usesEnd ? "" : ` ground ${input.ground} m`;
     reportFor(input.name, headings)(`${input.name}  anchor (${input.anchor.u}, ${input.anchor.v})${ground}  design ${item.design}  t0 ${item.t0}`);
-    for (const warning of recipe.warn?.(built.item) ?? []) reportFor(input.name)(`${input.name}  ${warning}`, true);
+    for (const warning of recipe.warn?.(built.item, input) ?? []) reportFor(input.name)(`${input.name}  ${warning}`, true);
     // The piece stays at the pin; the user decides whether to change it.
     if (input.wall && recipe.wallSpan) {
       const { w, top } = recipe.wallSpan(built.item);

@@ -13,6 +13,7 @@ import "../src/kinds/designs.ts";
 import { designOf } from "../src/gfxDesign.ts";
 import { treatmentsFor } from "../src/themes.ts";
 import { boardFront, boardGrid, boardSettle, boardSpan } from "../src/kinds/boardPlan.ts";
+import { marqueeFront, marqueeLayout, marqueeChaseRate, type MarqueeDesign } from "../src/kinds/marqueePlan.ts";
 import { neonChaseCycle, neonFront, neonSpan, type NeonDesign } from "../src/kinds/neonPlan.ts";
 import { bladeDefaults, bladeLettering, type BladeDesign } from "../src/kinds/bladePlan.ts";
 import { PYLON_RISE, PYLON_SETTLE, pylonLayout, pylonProblems } from "../src/kinds/pylonPlan.ts";
@@ -135,6 +136,11 @@ for (const it of resolved.items) {
     console.log(`  ${designOf(it).id}, ${layout.h} m tall, panel ${layout.w.toFixed(2)} m wide, ${layout.rows.length} line(s) at capitals of ${layout.cap.toFixed(3)} m; `
       + `rises for ${PYLON_RISE} s, panels square on at ${PYLON_SETTLE} s`);
     for (const problem of pylonProblems(it)) console.log(`  does not fit: ${problem}`);
+  }
+  if (it.kind === "marquee") {
+    const layout = marqueeLayout(it);
+    console.log(`  ${designOf(it).id}, "${it.text}", ${layout.w.toFixed(2)} x ${layout.h.toFixed(2)} m, ${layout.bulbs.length} bulbs, `
+      + `front ${marqueeFront(designOf(it).id as MarqueeDesign).face.toFixed(3)} m off the wall, chase ${marqueeChaseRate(it)} bulbs a second`);
   }
   if (face.capM > 0 && px.length) {
     const lo = Math.min(...px);

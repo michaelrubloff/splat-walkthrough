@@ -23,6 +23,7 @@ only.
 | `board` | flip-dot, split-flap or flip-disc board that flips to its words or a shape (`flipDot`, `splitFlap`, `discWall`) | exact words, a line per row; on the wall if pinned on one, else hung from a ceiling or beam within 2 m above; `discWall` is 4.2 x 2.1 m | `--design`, `--text "<line>"` (once per line), `--mount wall\|hang` |
 | `blade` | sign on a bracket out from a wall, read from both sides (`enamelShop`, `lightbox`, `wroughtIron`, `edgeLit`) | one or two lines of words; pin the note on the wall | `--design`, `--text "<line>"` (twice for a second line) |
 | `pylon` | totem rising from the ground (`transitEnamel`, `parkTimber`, `glassSteel`, `digital`) | words a line each, each arrow's way; pin the note on the ground | `--design`, `--text` per line, `--glyph left\|right\|up\|none` per line |
+| `marquee` | bulb letters on a wall (`theater` channel letters in a box, `carnival` painted wood, `cagedIndustrial` steel); the letters come on, then the bulbs chase | exact words; the note must be pinned on the wall itself | `--design`, `--text "<words>"` |
 | `ticker` | scrolling LED band between two notes (`classic`, `fullColor`, `newsCrawl` with a label) | the message; pin one note at each end on the structure | `--to-note B`, `--design`, `--text "<message>"` (newsCrawl: the first of two lines is its label) |
 
 Run `node scripts/gfx-add.mts --fields <kind>` to print a kind's fields with defaults.

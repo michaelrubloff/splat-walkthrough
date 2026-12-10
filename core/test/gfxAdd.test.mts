@@ -981,6 +981,57 @@ test("CLI makes a neon from a note pinned on a wall: 0.01 m off the visible fron
   assert.match(both.stderr, /takes text or a shape, not both/);
 });
 
+
+test("CLI makes a marquee from a note pinned on a wall: 0.01 m off the visible front, facing the walker, warning when too wide", { timeout: 40_000 }, async t => {
+  const review = fileURLToPath(new URL("../../review/", import.meta.url));
+  const root = mkdtempSync(join(review, ".gfx-add-marquee-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(new URL("../src/", import.meta.url), join(root, "src"), { recursive: true });
+  const fixture = join(review, "test/fixtures/radix-room/src");
+  cpSync(join(fixture, "generated"), join(root, "src/generated"), { recursive: true });
+  copyFileSync(join(fixture, "scene.json"), join(root, "src/scene.json"));
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(new URL("../scripts/gfx-add.mts", import.meta.url), join(root, "scripts/gfx-add.mts"));
+  mkdirSync(join(root, "review"));
+  const write = (file: string, value: unknown) => writeFileSync(join(root, file), JSON.stringify(value));
+  write("review/notes.json", { notes: [{ ...pin, point: null }, { ...pin, id: 2, point: { u: 1, v: 2, y: 1.6 } }] });
+  write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
+  write("src/place.json", { ...sheet, setting: "station" });
+  const { PLACEHOLDER: _, ...brand } = JSON.parse(readFileSync(join(root, "src/brand.json"), "utf8"));
+  write("src/brand.json", brand);
+  writeFileSync(join(root, "STATE.md"), approved);
+  writeFileSync(join(root, "tools-fixture.cjs"), `
+    const cp = require("node:child_process");
+    cp.execFileSync = (python, args) => {
+      if (python !== "fixture-python" || args[1] !== "tools/wallat.py") throw Error("Unexpected " + args[1]);
+      return JSON.stringify({ at: [1.01, 2.02, 1.6], normal: [0, -1], along: [-1, 0], ground: 0.05, width: 2.4, top: 3.1, rms: 0.012, r: 0.25 }) + "\\n";
+    };
+    require("node:module").syncBuiltinESMExports();`);
+  const run = (...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args],
+    { cwd: root, encoding: "utf8", timeout: 15_000, env: { ...process.env, PYTHON: "fixture-python" } });
+  const word = run("--note", "2", "--kind", "marquee", "--design", "carnival", "--text", "Open", "--dry-run");
+  assert.equal(word.status, 0, word.stderr);
+  assert.match(word.stdout, /kind: "marquee"/);
+  assert.match(word.stdout, /design: "carnival"/);
+  assert.match(word.stdout, /at: \{"u":1\.01,"v":2\.01,"y":1\.6\}/); // 0.01 m out of the wall along its normal
+  assert.match(word.stdout, /normal: \{"u":0,"v":-1\}/);
+  assert.match(word.stdout, /text: "Open"/);
+  assert.doesNotMatch(word.stdout, /cap:/, "the capital height is the default, not written");
+  assert.match(word.stderr, /note2-marquee {2}wider than the flat wall here \(2\.40 m\): make it narrower or move it/, "OPEN in 0.6 m capitals is 2.8 m");
+  const short = run("--note", "2", "--kind", "marquee", "--text", "A", "--dry-run");
+  assert.equal(short.status, 0, short.stderr);
+  assert.match(short.stdout, /kind: "marquee"/);
+  assert.doesNotMatch(short.stderr, /wider than/);
+  const none = run("--note", "2", "--kind", "marquee", "--dry-run");
+  assert.equal(none.status, 1);
+  assert.match(none.stderr, /note2-marquee {2}.*needs (text|words)/);
+  const air = run("--note", "1", "--kind", "marquee", "--text", "Open", "--dry-run");
+  assert.equal(air.status, 1);
+  assert.equal(air.stderr.trim(), "note1-marquee  note 1 has no point on the scan: pin it on the wall itself");
+  const small = run("--note", "2", "--kind", "marquee", "--text", "Open", "--set", "note2-marquee.cap=0.15", "--dry-run");
+  assert.equal(small.status, 0, small.stderr);
+  assert.match(small.stdout, /cap: 0\.15/, "--set changes the capitals, and the piece is rebuilt with them");
+});
 test("CLI makes a blade from a note pinned on a wall: the plate 0.01 m off the visible front, the sign sized to read, warning when the wall is too narrow for its plate", { timeout: 40_000 }, async t => {
   const review = fileURLToPath(new URL("../../review/", import.meta.url));
   const root = mkdtempSync(join(review, ".gfx-add-blade-test-"));

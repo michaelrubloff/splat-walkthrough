@@ -74,6 +74,8 @@ class PreflightEngineTests(unittest.TestCase):
                                   ("blade", ', text: "Chemist"', False), ("blade", ', design: "wroughtIron", text: "Bar"', False),
                                   ("pylon", "", False), ("pylon", ', design: "parkTimber"', False),
                                   ("pylon", ', design: "glassSteel"', False), ("pylon", ', design: "digital"', False),
+                                  ("marquee", ', text: "Open"', False), ("marquee", ', design: "carnival", text: "Open"', False),
+                                  ("marquee", ', design: "cagedIndustrial", text: "Open"', False),
                                   ("label", ', design: "alternate"', False), ("label", ', design: "callout"', False),
                                   ("label", ', design: "placard"', False), ("ticker", ', design: "fullColor"', False),
                                   ("ticker", ', design: "newsCrawl"', False), ("future", "", False)]:

@@ -7,6 +7,7 @@ import { entrySource, NOT_FROM_NOTE, RECIPES, SHARED_FIELDS } from "../src/kinds
 import { signCapHeight, signSize } from "../src/kinds/signSize.ts";
 import { labelSize } from "../src/kinds/labelSize.ts";
 import * as neonPlan from "../src/kinds/neonPlan.ts";
+import { marqueeCapPx, marqueeSpan } from "../src/kinds/marqueePlan.ts";
 import { bladeDefaults, bladeLettering, BLADE_H, BLADE_OUT, BLADE_PLATE_W, BLADE_W } from "../src/kinds/bladePlan.ts";
 import { PYLON_CAP_DEFAULT, pylonProblems } from "../src/kinds/pylonPlan.ts";
 import type { PylonItem } from "../src/gfxPlan.ts";
@@ -135,9 +136,10 @@ test("only lightTube arrows, lightStrip paint, lightbox signs, callout labels, e
     assert.equal(recipe.selfLit("newsCrawl"), recipe.kind === "ticker");
     assert.equal(recipe.selfLit("classic"), false);
     for (const design of ["glassTube", "ledFlex", "bareTube"]) assert.equal(recipe.selfLit(design), recipe.kind === "neon", design);
-    assert.equal(recipe.selfLit(undefined), recipe.kind === "neon"); // a neon's first design lights the scan
+    assert.equal(recipe.selfLit(undefined), recipe.kind === "neon" || recipe.kind === "marquee"); // a neon's or a marquee's first design lights the scan
     assert.equal(recipe.selfLit("digital"), recipe.kind === "pylon"); // only a screen lights the scan
     for (const design of ["transitEnamel", "parkTimber", "glassSteel"]) assert.equal(recipe.selfLit(design), false, design);
+    for (const design of ["theater", "carnival", "cagedIndustrial"]) assert.equal(recipe.selfLit(design), recipe.kind === "marquee", design);
   }
 });
 
@@ -313,6 +315,58 @@ test("neon says how wide and how high it stands, for the wall check", timeout, (
   const tall = RECIPES.neon.build({ ...note, name: "note4-neon", at: { u: 2, v: -1, y: 1.6 }, wall, text: undefined, glyphs: ["arrowUp"],
     set: { cap: 1.6 } }).item;
   assert.match(wallWarnings(wall, 0.1, RECIPES.neon.wallSpan!(tall).top)[0], /^taller than the wall here/);
+});
+
+test("marquee recipe puts the letters 0.01 m off the wall's visible front at the pinned height, facing the walker", timeout, () => {
+  const input = { ...note, name: "note4-marquee", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Now showing"], design: "carnival" };
+  const { item } = RECIPES.marquee.build(input);
+  assert.equal(item.kind, "marquee");
+  assert.equal(item.design, "carnival");
+  assert.deepEqual(item.at, { u: 2, v: -0.99, y: 1.6 });
+  assert.deepEqual(item.normal, wall.normal);
+  assert.equal(item.text, "Now showing");
+  assert.equal(item.cap, undefined, "the default capital height (0.6 m) is the item's, not written");
+  assert.equal(designOf(item as GfxItem).id, "carnival");
+  const slanted = RECIPES.marquee.build({ ...input, wall: { ...wall, normal: { u: 0.6, v: -0.8 } }, text: ["Now", "showing"] }).item;
+  assert.ok(Math.abs((slanted.at as { u: number }).u - (2 + 0.006)) < 1e-12 && Math.abs((slanted.at as { v: number }).v - (-1 - 0.008)) < 1e-12);
+  assert.equal(slanted.text, "Now showing");
+  assert.deepEqual(Object.keys(RECIPES.marquee.fields).sort(), ["at", "bulbColor", "cap", "chase", "normal", "text"]);
+  assert.deepEqual(RECIPES.marquee.measures, ["wall"]);
+  assert.equal(RECIPES.marquee.needsText, true);
+});
+
+test("marquee recipe stops without the wall or without text", timeout, () => {
+  const input = { ...note, name: "note4-marquee", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Open"] };
+  assert.throws(() => RECIPES.marquee.build({ ...input, wall: undefined }), /note4-marquee needs the wall at its point/);
+  assert.throws(() => RECIPES.marquee.build({ ...input, text: undefined }), /note4-marquee needs text/);
+  assert.throws(() => RECIPES.marquee.build({ ...input, text: [" "] }), /note4-marquee needs text/);
+});
+
+test("marquee says how wide and how high it stands, for the wall check: wider than the wall warns, it does not fail", timeout, () => {
+  const built = RECIPES.marquee.build({ ...note, name: "note4-marquee", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Open"] }).item;
+  const { w, top } = RECIPES.marquee.wallSpan!(built);
+  assert.equal(w, marqueeSpan(built as never).w);
+  assert.ok(w > 2.5 && w < 3.5, `${w}`);
+  assert.ok(Math.abs(top - (1.6 + marqueeSpan(built as never).h / 2)) < 1e-12);
+  assert.deepEqual(wallWarnings({ ...wall, width: 4 }, w, top), []);
+  assert.match(wallWarnings({ ...wall, width: 2.5 }, w, top)[0], /^wider than the flat wall here \(2\.50 m\): make it narrower or move it/);
+  const long = RECIPES.marquee.build({ ...note, name: "note4-marquee", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Now showing all week"] }).item;
+  assert.match(wallWarnings(wall, RECIPES.marquee.wallSpan!(long).w, top)[0], /^wider than the flat wall here \(3\.00 m\)/);
+  assert.equal(RECIPES.marquee.build({ ...note, name: "note4-marquee", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Now showing all week"] }).item.text, "Now showing all week");
+});
+
+test("marquee warns when its capitals come to under 24 px at the note's distance, and never resizes them", timeout, () => {
+  const hFov = 70;
+  const input = { ...note, name: "note4-marquee", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Open"], viewer: { u: 2, v: 39, hFov } };
+  const built = RECIPES.marquee.build(input);
+  const [warning] = RECIPES.marquee.warn!(built.item, input);
+  assert.match(warning, /^capitals 0\.60 m tall come to about 2\d px on a 1920x1080 frame from 40\.0 m \(24 px is the least\): /);
+  assert.match(warning, /--set note4-marquee\.cap=0\.\d\d or pin the note nearer$/);
+  assert.equal(built.item.cap, undefined, "the piece stays as pinned");
+  assert.ok(marqueeCapPx(0.6, 40, hFov) < 24);
+  assert.deepEqual(RECIPES.marquee.warn!(built.item, { ...input, viewer: { u: 2, v: 4, hFov } }), []);
+  assert.deepEqual(RECIPES.marquee.warn!(built.item), [], "no camera, no warning");
+  assert.deepEqual(RECIPES.marquee.warn!(RECIPES.marquee.build({ ...input, set: { cap: 1.2 } }).item, input), [], "a taller one reads");
 });
 
 test("blade recipe puts the bracket plate 0.01 m off the wall's visible front at the pinned height, with the wall's normal", timeout, () => {

@@ -1,7 +1,8 @@
-import type { BladeItem, BoardItem, NeonItem, P3, PaintItem, PylonItem, UV, WallFit } from "../gfxPlan.ts";
+import type { BladeItem, BoardItem, MarqueeItem, NeonItem, P3, PaintItem, PylonItem, UV, WallFit } from "../gfxPlan.ts";
 import { BOARD_HANG_DROP, BOARD_STANDOFF, boardCheck, boardSpan } from "./boardPlan.ts";
 import { BLADE_DESIGN_IDS, BLADE_H, BLADE_OUT, BLADE_PLATE_W, BLADE_STANDOFF, BLADE_W, bladeDefaults, bladeLettering, bladeSize, type BladeDesign } from "./bladePlan.ts";
 import { labelSize } from "./labelSize.ts";
+import { MARQUEE_DESIGN_IDS, MARQUEE_STANDOFF, marqueeCapWarning, marqueeSpan } from "./marqueePlan.ts";
 import { NEON_DESIGN_IDS, NEON_SHAPES, NEON_STANDOFF, neonSpan } from "./neonPlan.ts";
 import { PYLON_ARROWS, PYLON_MAX_LINES, pylonProblems } from "./pylonPlan.ts";
 import { signCapHeight, signSize } from "./signSize.ts";
@@ -423,6 +424,43 @@ const recipes = {
         at: input.anchor, ground: input.ground, faceToward, lines: kept.map(row => row.line),
         ...(arrows.length ? { arrows: kept.flatMap(row => row.arrow === undefined ? [] : [row.arrow]) } : {}),
         ...(cap === undefined ? {} : { cap }),
+      });
+    },
+  },
+  marquee: {
+    kind: "marquee",
+    fields: {
+      at: "Places the piece's back center on the wall at room coordinates u and v and world height y. A note puts it 0.01 m off the wall's visible front, at the pinned height.",
+      normal: "Sets the horizontal direction out of the wall as a room vector. A note takes it from the measured wall.",
+      text: "Sets one line of words (ASCII letters, digits and punctuation) in bulb letters. Capitals and figures read best.",
+      cap: "Sets the capital height in meters. Defaults to 0.6. A note warns when the capitals come to under 24 px at its distance and leaves them as they are.",
+      chase: "Sets how many bulbs a second the chase moves once the letters are on. Defaults to 6.",
+      bulbColor: "Sets every bulb's glow as #rrggbb. Defaults to warm white; carnival bulbs default to a palette of red, amber, green and blue.",
+    },
+    measures: ["wall"],
+    needsText: true,
+    usesLine: false,
+    selfLit: design => design === undefined || (MARQUEE_DESIGN_IDS as readonly string[]).includes(design), // every design lights the scan
+    wallSpan(item) {
+      const span = marqueeSpan(item as unknown as MarqueeItem);
+      return { w: span.w, top: (item.at as P3).y + span.h / 2 };
+    },
+    warn(item, input) {
+      const viewer = input?.viewer;
+      if (!viewer) return [];
+      const at = item.at as P3;
+      const warning = marqueeCapWarning(item as unknown as MarqueeItem, Math.hypot(at.u - viewer.u, at.v - viewer.v), viewer.hFov);
+      return warning ? [warning] : [];
+    },
+    build(input) {
+      const { wall } = input;
+      if (!wall) throw new Error(`${input.name} needs the wall at its point: pin a note on the wall itself`);
+      const words = input.text?.map(line => line.trim()).filter(Boolean).join(" ");
+      if (!words) throw new Error(`${input.name} needs text (--text "<words>")`);
+      const { normal } = wall;
+      return buildItem("marquee", input, {
+        at: { u: micrometers(wall.at.u + MARQUEE_STANDOFF * normal.u), v: micrometers(wall.at.v + MARQUEE_STANDOFF * normal.v), y: wall.at.y }, normal,
+        text: words,
       });
     },
   },
