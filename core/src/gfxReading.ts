@@ -18,10 +18,10 @@ function frames(it: Reading, cam: FilmCam) {
 
 /**
  * The farthest the camera is from the middle of a piece's face (its depth in the view) while the piece is finished and
- * wholly in frame from its front (inFrameFromFront): the moment scripts/export-gfx.mts judges its capitals at (its
- * frames from t0 to `until`, from the settled frame on, every run of them). `clear` says on which frames nothing in the
- * scan is in front of it (tools/gfxcover.py, the check's "covered while read"): a frame it is hidden on is not one it is
- * read on. Undefined when the film never shows it finished, whole and clear. Give the resolved item (resolveGfx): a wake
+ * wholly in frame from its front (inFrameFromFront), from the settled frame to `until`, every run of them. `clear` says
+ * on which frames nothing in the scan is in front of it (tools/gfxcover.py, the check's "covered while read"): a frame
+ * it is hidden on is not one it is read on. The check judges its capitals on the same frames (gfxAddReport.ts clearCaps:
+ * the read frames that are clear, or all of them when none is). Undefined when the film never shows it finished, whole and clear. Give the resolved item (resolveGfx): a wake
  * moves its t0.
  */
 export function readingDistance(it: Reading, cam: FilmCam, clear?: (frame: number) => boolean): { distance: number; frame: number } | undefined {

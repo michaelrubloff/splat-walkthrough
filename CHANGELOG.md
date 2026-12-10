@@ -11,6 +11,7 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 ## Unreleased
 
 - Under `flicker` (horror) a `lightbox` sign stays lit: one live tube fails and stutters, the rest hold, and its light dips by that tube's share only; a dead tube still shows under `deadBulbs`. A `classic` sign drawn without fitting now wears under `grime`, `rust` or `neglected`: the shader's wear field is multiplied onto its face.
+- gfx-add's check judges a piece's capitals on the frames it is read clear of the scan, as its reading distance is (export-gfx writes them per frame); with no such frame, on every frame it is read, as before.
 - A saved `sign`, `screen` or `board` rebuilt by `--set` keeps the size it was first written with: the 2.1 m limits, a board's columns and a disc wall's rows are fitted only when the entry is first written (saved as `sized` in pieces.json), and a rebuild only warns.
 - A `board` from a note with no `cols` widens to fit its longest line (to 128 columns), so "UPTOWN 2 MIN" fits a dot board; a hung `discWall` takes as many rows as keep it 2.1 m over the floor, at least its lettering's, never reaching below the floor.
 - A hung `sign` or `screen` keeps its bottom at least 2.1 m over the floor, like a hung board: a sign grows to read no lower than that, a screen narrows to fit, and either warns where its own size still hangs lower.

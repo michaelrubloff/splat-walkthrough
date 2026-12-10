@@ -197,3 +197,22 @@ test("a piece never in frame once finished fails, and its done tile shows it whe
     [{ name: "West", kind: "paint", hasText: false }]);
   assert.ok(!ground.warnings.some(w => fail.test(w)));
 });
+
+test("capitals are judged on the frames read clear of the scan, as the reading distance is; with none clear, on all read", timeout, () => {
+  // review r4, Important 2: a sign sized from its farthest clear frame failed on a farther frame the scan hides
+  const caps = [30, 12, 14, 0, 24, 22, 20, 19, 25, 26]; // per frame, from export-gfx; frames 1-2 are far and hidden
+  const withCaps = { ...projection, items: projection.items.map(item => item.name === "West" ? { ...item, caps } : item) };
+  const flaggedText = exportText.replace("capitals about 18-23 px on a 1920x1080 (16:9) frame while it can be read",
+    "capitals about 12-30 px on a 1920x1080 (16:9) frame while it can be read   <-- under 18 px: make it larger or bring it nearer");
+  const [title] = summarizeChecks(withCaps, flaggedText, coverage([1, 2]), pieces);
+  assert.equal(title.capsPx, 19);
+  assert.ok(!title.warnings.some(w => /under 18 px/.test(w)), title.warnings.join("|"));
+  // seen clear only where the capitals are small, it still fails
+  const [small] = summarizeChecks(withCaps, flaggedText, coverage([4, 5, 6, 7, 8, 9]), pieces);
+  assert.equal(small.capsPx, 12);
+  assert.match(small.warnings.join(" "), /FAIL - capitals under 18 px while read/);
+  // no frame read clear: every read frame counts, as before
+  const [hidden] = summarizeChecks(withCaps, flaggedText, coverage([1, 2, 4, 5, 6, 7, 8, 9]), pieces);
+  assert.equal(hidden.capsPx, 12);
+  assert.match(hidden.warnings.join(" "), /under 18 px/);
+});

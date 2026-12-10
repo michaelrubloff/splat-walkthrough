@@ -182,6 +182,8 @@ for (const it of resolved.items) {
     ...(faceAt ? { coverageFaces } : {}),
     inFrame: inFrameFlags.map((v) => (v ? 1 : 0)),
     dist: dist.map((d) => (Number.isFinite(d) ? +d.toFixed(3) : null)),
+    // per frame, so the check judges them on the frames read clear of the scan (gfxAddReport.ts clearCaps)
+    ...(face.capM > 0 ? { caps: capPx.map((v) => +v.toFixed(2)) } : {}),
   });
 }
 // A film draws at most 8 piece lights: more merge, closest first (budgetLights), as the render does.

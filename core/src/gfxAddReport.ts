@@ -43,6 +43,8 @@ type Piece = { name: string; kind: string; hasText: boolean };
 type ProjectionItem = {
   name: string;
   inFrame: number[];
+  /** Its capitals' height (px at 1080p) on each frame, from export-gfx, for a piece with lettering. */
+  caps?: number[];
   done: number;
   f1: number;
   /** Maximum 1080p footprint, added by the caller after projecting the ground polygon. */
@@ -221,6 +223,22 @@ export function wallLine(name: string, wall: WallFit): string {
     + (wall.r === undefined ? "" : `, r ${fixed(wall.r, 2)} m`);
 }
 
+/**
+ * A piece's capitals as the check judges them: the least over the frames it is read (finished and wholly in frame, from
+ * its front) with nothing in the scan in front of it (uncoveredAt), the frames readingDistance sizes it from. With no
+ * such frame, every read frame counts. Undefined without per-frame capitals (export-gfx's text is used then).
+ */
+function clearCaps(item: ProjectionItem, sample: CoverItem, cover: CoverReport): { px: number; under18: boolean } | undefined {
+  const { caps } = item;
+  if (!Array.isArray(caps) || caps.length !== item.inFrame.length) return undefined;
+  const read = caps.flatMap((px, f) => item.inFrame[f] && f >= item.done && f < item.f1 ? [f] : []);
+  if (!read.length) return undefined;
+  const clear = uncoveredAt(sample, cover.fps, cover.step);
+  const judged = read.some(clear) ? read.filter(clear) : read;
+  const least = Math.min(...judged.map(f => caps[f]));
+  return { px: Math.round(least), under18: least < 18 };
+}
+
 export function summarizeChecks(projection: unknown, exportText: string, cover: CoverReport, pieces: Piece[]): CheckLine[] {
   const data = projection as { fps: number; frames: number; items: ProjectionItem[] } | null;
   if (!data || !Number.isFinite(data.fps) || data.fps <= 0 || !Number.isInteger(data.frames) || data.frames <= 0 || !Array.isArray(data.items)) {
@@ -239,7 +257,7 @@ export function summarizeChecks(projection: unknown, exportText: string, cover: 
     }
     const covered = coverage(sample, cover.fps, cover.step, item).text;
     const line: CheckLine = { name: piece.name, inFrame: inFrameRuns(item.inFrame, data.fps), covered, warnings: [] };
-    const caps = heights.get(piece.name);
+    const caps = clearCaps(item, sample, cover) ?? heights.get(piece.name);
     if (caps) {
       line.capsPx = caps.px;
       if (piece.hasText && caps.under18) line.warnings.push("FAIL - capitals under 18 px while read");
