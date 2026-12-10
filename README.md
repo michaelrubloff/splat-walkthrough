@@ -104,8 +104,12 @@ Installing by hand instead: [`INSTALL-mac.md`](INSTALL-mac.md) or [`INSTALL-wind
 **Reviewing in a browser:** You can also ask the assistant to open the review window (`node <skill>/review/review.mts <project>`,
 installed with `tools/setup.py --review`). It plays the walk live on your graphics card with a timeline of stops, looks,
 effects, graphics and sound, updates as the assistant edits the walk, and lets you pause on any frame to pin a note (and
-mark a 3D spot in the scene) that the assistant reads and marks done. Focus and sharpness are still checked on 1080p stills,
-and final approval still happens on a rendered video. See [`review/README.md`](review/README.md).
+mark a 3D spot in the scene) that the assistant reads and marks done. You can also edit the film on its timeline: drag
+blocks, change values, or drop Library items onto it as drafts, then press **Submit** and tell your coding agent "do my
+notes". Claude Code, Codex and Antigravity connect through an MCP server that comes with the window (Codex needs one
+extra setting line, given there), and **Undo** in the window covers the agent's edits too, one step per note. Focus and
+sharpness are still checked on 1080p stills, and final approval still happens on a rendered video. See
+[`review/README.md`](review/README.md).
 
 **Things you can ask for**
 
@@ -330,12 +334,16 @@ branding, scene notes, approval state, and the project's voice, cues, audio, bud
 
 ### Graphics inside the scan (experimental)
 
-A sign, label, measured height, title, route, ticker, ground marking or hovering arrow can stand **in** the place
-instead of lying on top of the video. It holds its spot as the walker moves, real things in the scan pass in front
+A sign, label, measured height, title, route, ticker, ground marking, hovering arrow or piece of signage (neon, a
+departure board, a blade sign, a pylon, a marquee, a screen) can stand **in** the place instead of lying on top of the
+video. It holds its spot as the walker moves, real things in the scan pass in front
 of it, and the phone's lens, exposure and motion blur treat it like everything else in the frame. You describe
 what you want and roughly where ("a ticker along that beam saying ...", "label the door with its height"); the
 assistant finds the spot in the scan, measures it, places the item, checks when it is in view and how large its
-text is, and sends you a preview to give notes on. A film without any renders exactly as before.
+text is, and sends you a preview to give notes on. You can also pin a note where a piece should go in the review
+window, and the assistant runs `node scripts/gfx-add.mts` in the project: it measures that spot, hangs the piece from
+what is overhead or stands it on the wall, sizes its lettering to read from the walk, and renders check stills. Lit
+pieces (neon, lightboxes, marquees, screens) light the scan around them. A film without any renders exactly as before.
 
 | Kind | What you get |
 |---|---|
@@ -347,12 +355,22 @@ text is, and sends you a preview to give notes on. A film without any renders ex
 | `ticker` | an LED band along a structure, its message scrolling in dot-matrix letters |
 | `paint` | lettering or directional glyphs that follow the measured ground and leave covers and grates clear |
 | `arrow` | a hovering arrow that drops into view and points toward a spot or the next waypoint |
+| `neon` | words or a shape in wall tubes: glass tube, LED flex or bare tube |
+| `board` | a flip-dot, split-flap or disc-wall board that flips to its words, on a wall or hung |
+| `blade` | a sign on a bracket out from a wall: enamel shop sign, lightbox, wrought iron or edge-lit glass |
+| `pylon` | a totem rising from the ground: transit enamel, park timber, glass and steel, or a digital screen |
+| `marquee` | bulb letters on a wall that come on, then chase |
+| `screen` | your own clip or picture, frame-exact, on a wall or hung; it lights the scan |
+
+`sign`, `label` and `ticker` also have newer designs: lightbox and enamel signs, callout and placard labels, and
+full-color and news-crawl tickers.
 
 What to know before you rely on it:
 
 - It is new. It has been built and used on two scans, and nobody has yet run it from this repository with a fresh
   assistant on a scan of their own.
-- **Remotion and HyperFrames** draw every design with Radix on WebGPU. Paint, arrow, alternate route designs and
+- **Remotion and HyperFrames** draw every design with Radix on WebGPU. Paint, arrow, alternate route designs, the
+  signage kinds (`neon`, `board`, `blade`, `pylon`, `marquee`, `screen`), the newer sign, label and ticker designs and
   `GFX.fit` need WebGPU. Earlier Spark projects support the original six designs.
 - **PlayCanvas** draws the original sign, label, dimension, title, route ribbon and ticker. On one street scan (at 1080p, 4K and 8K, with `textured: true` and `false`,
   `until`, and the metering pass), a route, two labels, a dimension, a sign, a title and an LED ticker stood in the
@@ -366,6 +384,8 @@ What to know before you rely on it:
   each item says; it cannot know what something is called from how it looks.
 - The check for what passes in front of an item is coarse, and text sizes are estimated before the render. Look at
   the preview.
+- Many lit pieces slow live play in the review window: with eight signage pieces it measured 32 fps instead of 90 at
+  1080p. Renders are not affected.
 
 ## Hardware and render settings
 
@@ -419,7 +439,7 @@ large workstation card; measure on yours.
 | `projects.md` | A template for your own record of past projects, and the backlog. |
 | `core/` | The starting code every engine shares: the walker, the phone camera, the camera track, and the survey, QA, sound, voice and delivery tools. `core/TOOLS.md` lists every tool. |
 | `adapters/` | One thin adapter per engine (`remotion`, `hyperframes`, `playcanvas`), each with an `ENGINE.md`. `adapters/README.md` says what an adapter must do and how one is proved. |
-| `review/` | The review window: a browser preview of a project's walk, timeline, sound and notes. `review/README.md` has its commands. |
+| `review/` | The review window: a browser preview of a project's walk, timeline, sound and notes, whose timeline you can edit, and (`review/mcp/`) the MCP server your coding agent uses to carry out your notes. `review/README.md` has its commands. |
 | `tools/new_scan.py` | Makes a new project from `core/` plus one adapter. |
 | `tools/preflight.py` | Lints a project for known pitfalls. |
 | `tools/vidqa.py` | Checks a video before it is sent. |
