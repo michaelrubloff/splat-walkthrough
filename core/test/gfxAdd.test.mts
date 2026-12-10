@@ -1228,7 +1228,7 @@ test("CLI makes a board hung when an underside is within 6 m above the ground at
   // a message too long for the columns stops, naming the board and the limit
   const long = board("3.40", "--text", "A line much too long to fit");
   assert.equal(long.status, 1);
-  assert.match(long.stderr, /board "note2-board": line 2 has 27 characters, the board fits 9/);
+  assert.match(long.stderr, /board "note2-board": line 2 has 27 characters, the board fits 21/); // widened to 128 columns, the most
   const wide = board("5.00", "--design", "discWall", "--text", "WIDE");
   assert.equal(wide.status, 0, wide.stderr);
   assert.match(wide.stderr, /note2-board {2}wider than the flat wall here \(2\.40 m\): make it narrower or move it/);

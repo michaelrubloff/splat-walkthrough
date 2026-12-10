@@ -633,7 +633,7 @@ test("board recipe hung: 0.45 m under what it hangs from, facing where it is rea
   assert.throws(() => RECIPES.board.build({ ...input, underside: undefined }), /nothing to hang from above 2\.00,-1\.00: choose a spot under a ceiling or beam, or use --mount wall/);
   assert.throws(() => RECIPES.board.build({ ...input, faceToward: undefined }), /note4-board needs faceToward/);
   // a board that would reach the floor stops, with the ways out
-  assert.throws(() => RECIPES.board.build({ ...input, design: "discWall", underside: 2.4 }),
+  assert.throws(() => RECIPES.board.build({ ...input, design: "discWall", underside: 2.4, set: { rows: 32 } }),
     /note4-board would hang down to -0\.18 m, below the floor \(0\.05 m\): use --mount wall, fewer rows \(--set <name>\.rows=N\) or a higher spot/);
   assert.equal(RECIPES.board.build({ ...input, design: "discWall", underside: 2.4, set: { rows: 8 }, ground: -1 }).item.rows, 8);
 });
@@ -643,8 +643,10 @@ test("board recipe stops without text, without its wall, or with a message too l
   assert.throws(() => RECIPES.board.build({ ...input, text: undefined }), /note4-board needs text/);
   assert.throws(() => RECIPES.board.build({ ...input, text: ["  "] }), /note4-board needs text/);
   assert.throws(() => RECIPES.board.build({ ...input, wall: undefined }), /note4-board needs the wall at its point/);
-  assert.throws(() => RECIPES.board.build({ ...input, text: ["Departures today"] }), { message: 'board "note4-board": line 1 has 16 characters, the board fits 9' });
-  assert.throws(() => RECIPES.board.build({ ...input, design: "splitFlap", text: ["A destination far too long for it"] }),
+  // with no cols a board widens to its longest line, up to 128 columns
+  assert.throws(() => RECIPES.board.build({ ...input, text: ["Departures today, all of them"] }), { message: 'board "note4-board": line 1 has 29 characters, the board fits 21' });
+  assert.throws(() => RECIPES.board.build({ ...input, text: ["Departures today"], set: { cols: 56 } }), { message: 'board "note4-board": line 1 has 16 characters, the board fits 9' });
+  assert.throws(() => RECIPES.board.build({ ...input, design: "splitFlap", text: ["A destination far too long for it"], set: { cols: 20 } }),
     { message: 'board "note4-board": line 1 has 33 characters, the board fits 20' });
   assert.throws(() => RECIPES.board.build({ ...input, text: ["a", "b", "c"] }), /board "note4-board": 3 lines need 21 rows, the board has 14/);
   assert.deepEqual(RECIPES.board.build({ ...input, text: ["NINE CHAR"] }).item.message, ["NINE CHAR"]);
@@ -1056,4 +1058,46 @@ test("a hung screen narrows until its bottom is 2.1 m over the floor, and says s
   const set = { ...hung, set: { w: 1.6 } };
   assert.equal(RECIPES.screen.build(set).item.w, 1.6);
   assert.ok(RECIPES.screen.warn!(RECIPES.screen.build(set).item, set).some(line => /under the 2\.1 m a walker passes beneath/.test(line)));
+});
+
+// ------------------------------------------------------------------------------------- board defaults
+test("with no cols a board fits its longest line: UPTOWN 2 MIN on a dot board, a long destination on a split-flap one", timeout, () => {
+  // round 4: "UPTOWN 2 MIN" (12 characters) was refused against a flipDot's 9-character default
+  const input = { ...note, name: "note4-board", at: { u: 2, v: -1, y: 1.6 }, wall, mount: "wall" as const };
+  const dots = RECIPES.board.build({ ...input, text: ["UPTOWN 2 MIN"] }).item;
+  assert.equal(dots.cols, 71);
+  assert.equal(boardGrid(dots as never).rows, 14);
+  const flaps = RECIPES.board.build({ ...input, design: "splitFlap", text: ["Gate 7", "A destination far too long"] }).item;
+  assert.equal(flaps.cols, 26);
+  const discs = RECIPES.board.build({ ...input, design: "discWall", text: ["UPTOWN 2 MIN"] }).item;
+  assert.equal(discs.cols, 71);
+  // what the default holds keeps the default, unwritten
+  assert.equal(RECIPES.board.build({ ...input, text: ["NINE CHAR"] }).item.cols, undefined);
+  assert.equal(RECIPES.board.build({ ...input, design: "splitFlap", text: ["Gate 7"] }).item.cols, undefined);
+  // a shape is not lettering
+  assert.equal(RECIPES.board.build({ ...input, text: ["shape: heart"] }).item.cols, undefined);
+});
+
+test("a hung disc wall takes its rows from the drop under the hang, to 2.1 m over the floor, and never reaches below it", timeout, () => {
+  // round 4: under a 2.45 m underside the 32-row default reached -0.13 m, below the floor
+  const hung = { ...note, name: "note4-board", faceToward, text: ["UPTOWN"], design: "discWall", mount: "hang" as const, ground: 0.02 };
+  const low = { ...hung, underside: 2.45 };
+  const item = RECIPES.board.build(low).item;
+  assert.equal(item.rows, 7, "the lettering's seven rows: less would not fit it");
+  const bottom = 2.45 - 0.45 - boardSpan(item as never).h;
+  assert.ok(bottom > 0.02, `${bottom}`);
+  assert.ok(RECIPES.board.warn!(item, low).some(line => /^hung here its bottom is 1\.45 m over the floor, under the 2\.1 m/.test(line)),
+    RECIPES.board.warn!(item, low).join("\n"));
+  // with a drop, as many rows as keep 2.1 m, to the 32 of the default
+  const mid = { ...hung, underside: 4.5 };
+  const rows = RECIPES.board.build(mid).item;
+  assert.equal(rows.rows, 28);
+  const over = 4.5 - 0.45 - boardSpan(rows as never).h - 0.02;
+  assert.ok(over >= 2.1 - 1e-9 && over < 2.1 + 0.064, `${over}`);
+  assert.equal(RECIPES.board.build({ ...hung, underside: 7 }).item.rows, undefined, "the default, unwritten");
+  // the user's rows stay
+  assert.equal(RECIPES.board.build({ ...mid, set: { rows: 32 } }).item.rows, 32);
+  // on a wall, the default
+  assert.equal(RECIPES.board.build({ ...note, name: "note4-board", at: { u: 2, v: -1, y: 1.6 }, wall, mount: "wall" as const,
+    text: ["UPTOWN"], design: "discWall" }).item.rows, undefined);
 });

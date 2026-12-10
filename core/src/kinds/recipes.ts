@@ -1,5 +1,5 @@
 import type { BladeItem, BoardItem, MarqueeItem, NeonItem, P3, PaintItem, PylonItem, ScreenItem, UV, WallFit } from "../gfxPlan.ts";
-import { BOARD_HANG_DROP, BOARD_SCALE_RANGE, BOARD_STANDOFF, boardCap, boardCheck, boardSpan } from "./boardPlan.ts";
+import { BOARD_DEFAULTS, BOARD_DIMS, BOARD_HANG_DROP, BOARD_SCALE_RANGE, BOARD_STANDOFF, boardCap, boardCheck, boardGrid, boardSpan } from "./boardPlan.ts";
 import { BLADE_DESIGN_IDS, BLADE_H, BLADE_MAX_H, BLADE_MAX_W, BLADE_OUT, BLADE_PLATE_W, BLADE_STANDOFF, BLADE_W, bladeDefaults, bladeLettering, bladeSize, type BladeDesign } from "./bladePlan.ts";
 import { labelCapShare, labelMaxW, labelSize } from "./labelSize.ts";
 import { MARQUEE_CAP_DEFAULT, MARQUEE_CAP_MAX, MARQUEE_DESIGN_IDS, MARQUEE_STANDOFF, marqueeCapWarning, marqueeSpan } from "./marqueePlan.ts";
@@ -181,6 +181,26 @@ function boardReach(item: BoardItem, input: RecipeInput | undefined) {
   const over = hungOver(item, input);
   const room = over === undefined ? Infinity : (over - BOARD_HEADROOM) / boardSpan(unit).h;
   return { cap, most: Math.min(BOARD_SCALE_RANGE[1], downCm(Math.min(most, room))), headroom: room < most };
+}
+
+/** A board's grid where the user gave none: as many columns as its longest line needs (to 128), and a hung disc wall as many
+ * rows as the drop under its hang holds to 2.1 m over the floor (to the 32 of its default; at least its lettering's, the
+ * floor check stopping one that still reaches below the floor). Defaults stay unwritten. */
+function fitBoardGrid(item: Record<string, unknown>, input: RecipeInput) {
+  const it = item as unknown as BoardItem, { design } = boardGrid(it);
+  const message = Array.isArray(it.message) ? it.message.filter(line => typeof line === "string") : [];
+  const shape = /^\s*shape\s*:/i.test(message[0] ?? "");
+  if (it.cols === undefined && !shape && message.length) {
+    const longest = Math.max(...message.map(line => [...line].length));
+    const need = design === "splitFlap" ? longest : 6 * longest - 1;
+    if (need > BOARD_DEFAULTS[design].cols) item.cols = Math.min(128, need);
+  }
+  if (design === "discWall" && it.rows === undefined && it.mount === "hang" && Number.isFinite(input.underside)) {
+    const d = BOARD_DIMS.discWall, most = BOARD_DEFAULTS.discWall.rows!;
+    const drop = input.underside! - BOARD_HANG_DROP - input.ground - BOARD_HEADROOM - 2 * d.margin;
+    const rows = Math.min(most, Math.max(shape ? 7 : 7 * Math.max(1, message.length), Math.floor(drop / d.py + 1e-6)));
+    if (rows < most) item.rows = rows;
+  }
 }
 
 /**
@@ -708,8 +728,8 @@ const recipes = {
       hangTo: "Sets the measured world height of the overhead surface in meters. A hung board hangs on rods from it.",
       faceToward: "Turns a hung board to face this room point, where the walker stands.",
       message: "Sets one string per line; a dot board's lines are seven dot rows each, and a message too long for the columns stops the film. On a dot board, \"shape: heart\" (or star, ring, diamond, arrow) draws a shape.",
-      cols: "Sets dots across, or characters across a split-flap board. Defaults to 56, 20 or 64 by design.",
-      rows: "Sets dot rows, or lines of a split-flap board. Defaults to 14 or 32 by design; a split-flap board has a row for each line.",
+      cols: "Sets dots across, or characters across a split-flap board. Defaults to 56, 20 or 64 by design; a note widens it to fit the longest line.",
+      rows: "Sets dot rows, or lines of a split-flap board. Defaults to 14 or 32 by design; a split-flap board has a row for each line, and a note gives a hung disc wall the rows that keep it 2.1 m over the floor.",
       scale: "Grows the whole board, cells and housing, by this factor (0.25 to 8; default 1). A note sizes it so the capitals read from where the board is read, to capitals of 0.35 m at most and, hung, a bottom 2.1 m over the floor.",
     },
     measures: ["wall", "underside"], // gfx-add measures one or the other, by the mount
@@ -751,6 +771,7 @@ const recipes = {
         const { normal } = wall;
         const at = { u: micrometers(wall.at.u + BOARD_STANDOFF * normal.u), v: micrometers(wall.at.v + BOARD_STANDOFF * normal.v), y: wall.at.y };
         built = buildItem("board", input, { at, mount, normal, ...common(at) });
+        fitBoardGrid(built.item, input);
       } else {
         const u = measuredNumber(input.anchor?.u, input.name, "anchor.u");
         const v = measuredNumber(input.anchor?.v, input.name, "anchor.v");
@@ -760,6 +781,7 @@ const recipes = {
         if (!input.faceToward) throw new Error(`${input.name} needs faceToward`);
         const at = { ...input.anchor, y: micrometers(input.underside - BOARD_HANG_DROP) };
         built = buildItem("board", input, { at, mount, hangTo: input.underside, faceToward: input.faceToward, ...common(at) });
+        fitBoardGrid(built.item, input);
         const { h } = boardSpan(built.item as unknown as BoardItem);
         const bottom = input.underside - BOARD_HANG_DROP - h;
         if (bottom < input.ground) {
