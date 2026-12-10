@@ -1432,7 +1432,7 @@ test("CLI makes a screen from the user's clip: --src extracts it at the film's r
   assert.ok(existsSync(join(root, "public/screens/note2-screen/manifest.json")));
   assert.match(real.stdout, /Added \/public\/screens\/ to \.gitignore/);
   assert.match(real.stdout, /3 frames at 30 fps/);
-  const items = () => readFileSync(join(root, "src/gfxItems.ts"), "utf8");
+  const items = () => readFileSync(join(root, "src/gfxItems.ts"), "utf8").replace(/\r\n/g, "\n"); // CRLF in a Windows checkout
   assert.match(items(), /src: "note2-screen"/);
   assert.match(items(), /h: 0\.9/);
   // a rebuild takes its height from the folder's manifest; it extracts nothing again
