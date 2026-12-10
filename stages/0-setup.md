@@ -64,7 +64,7 @@ The original six graphics designs render in a single scan in all three engines. 
 | `diagnose.md` | When the user reports a problem: their words → the test to run → the fix. |
 | `stages/` | One page per stage (`0-setup.md` to `6-retro.md`): the steps and commands of that stage. `SKILL.md` keeps the gates and says when to read each. |
 | `guide-portals.md`, `guide-effects.md`, `guide-graphics.md`, `guide-glide.md`, `guide-background.md` | The process for films of several places, for effects, for graphics inside the scan, for a constant-speed glide and for the background. Read one only when the film needs it. |
-| `guide-graphics-reference.md` | The long reference for graphics inside the scan: new designs, fitting, the place-sheet brief and the failures the helper names. `guide-graphics.md` says when to read it. |
+| `guide-graphics-reference.md` | The long reference for graphics inside the scan: new designs, fitting and the place-sheet brief. `guide-graphics.md` says when to read it. |
 | `projects.md` | What a project record holds, and the skill's backlog of ideas. |
 | `projects.local.md` | Your machine only, never published: each project's folder, and optional settings: `venv:` (the tools' Python), `tts-venv:` (the voice venv new projects link) and, only when it is not the one on the PATH, `ffmpeg:` (the ffmpeg the tools use). |
 | `core/` | The capture-free starting code every engine shares: the walker model, the phone camera (Radix scene, per-frame sort, depth of field, sensor and ISP passes), the camera track, and the survey, QA, sound, voice and delivery tools. Its walk, script and branding are labeled placeholders. `core/TOOLS.md` lists every tool. |

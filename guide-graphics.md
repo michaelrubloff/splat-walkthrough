@@ -41,7 +41,9 @@ Run `node scripts/gfx-add.mts --fields <kind>` to print a kind's fields with def
    node scripts/gfx-add.mts --note 1 --kind arrow --note 2 --kind route --design paintedLane --along-walk 6
    ```
 
-   Pieces are named `note<N>-<kind>` (rerunning replaces that piece). The helper checks the engine and
+   Pieces are named `note<N>-<kind>` (rerunning replaces that piece). A piece placed with `--at` is named
+   `at<N>-<kind>` with the lowest free N; rerunning `--at` adds another piece, so change a written one with
+   `--set at<N>-<kind>.<field>=<value>`. The helper checks the engine and
    `src/place.json`, measures ground and surface quality, writes `src/gfxItems.ts`, checks framing, letter height,
    occlusion and ground area, and renders one contact sheet at `tools/out/gfx/sheet.jpg`. It prints about six lines
    per piece plus the sheet path. Give the Bash call a 10-minute timeout (600000 ms) and never poll. Pass

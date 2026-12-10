@@ -18,6 +18,8 @@ one. Read this file when you enter the stage it serves (SKILL.md: "What to read 
     change (`vidqa --ref <old> --expect <ranges> --psnr-min 40`). That proves the change is local before the big
     files are re-made. For scan 2, v8 against v7: outside the patched shots, 673 frames were identical and the
     rest stayed at 41.3 dB or better.
+  - If a fix changes the film's length, diff only the part before the change (`stages/5-fixes.md` step 2) and
+    tell the user.
   - After a fix, the reviewer approves the 1080p share copy before any high-res file is delivered, unless they
     said not to wait (SKILL.md, Stage 5). Re-make every size that was already delivered.
   - *Enforced: `vidqa --expect`.*
