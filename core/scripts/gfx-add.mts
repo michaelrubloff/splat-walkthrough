@@ -13,7 +13,7 @@ import {
   type AddRequest, type Note, type PaintGrid, type Piece,
 } from "../src/gfxAdd.ts";
 import { designOf } from "../src/gfxDesign.ts";
-import { buildTiles, coverage, formatReport, nearCameraWarning, summarizeChecks, doneTileFrame, wallLine, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
+import { buildTiles, coverage, formatReport, hasWords, nearCameraWarning, onGround, summarizeChecks, doneTileFrame, wallLine, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
 import type { GfxConfig, GfxItem, P3, PaintItem, RouteItem, WallFit } from "../src/gfxPlan.ts";
 import { entrySource, RECIPES, SHARED_FIELDS, type Recipe, type RecipeInput, type UV } from "../src/kinds/recipes.ts";
 import { tickerCorner } from "../src/kinds/tickerText.ts";
@@ -342,7 +342,8 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, check
     const shown = measured && Array.isArray(measured.inFrame) ? doneTileFrame(measured.inFrame, done, measured.f1) : done;
     const piece: TilePiece = { name: it.name, done: inFilm(shown), draws: inFilm(Math.round((it.t0 + drawTime / 2) * cam.fps)),
       cover: coverFrame === undefined ? undefined : inFilm(coverFrame), selfLit: recipeFor(it.kind).selfLit(it.design) };
-    if (it.kind === "paint" || it.kind === "route") {
+    // One table (gfxAddReport's) says which kinds lie on the ground and which show words.
+    if (onGround(it)) {
       const end = measured?.f1 ?? Math.min(cam.frames, Math.round((it.until ?? Infinity) * cam.fps));
       const footprint = measureFootprint(it, cam, done, end);
       if (footprint.frame !== undefined) {
@@ -350,7 +351,7 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, check
           exclude: otherPieceBoxes(all, name, footprint.frame, cam, motion) };
       } else extras[name].push("The piece never finishes in the film.");
       if (measured) measured.groundAreaPx = footprint.area;
-    } else if (checks && measured && (it.kind === "arrow" || it.kind === "dimension" || it.kind === "title" || it.kind === "sign" || it.kind === "label" || it.kind === "pylon")) {
+    } else if (checks && measured) { // every upright piece: how near the walk passes it
       const pose = it.kind === "arrow" ? arrowPose(it, motion) : undefined;
       const center = it.kind !== "arrow" ? faceOf(it).center : undefined;
       const warning = nearCameraWarning(Math.max(0, measured.f0), Math.min(cam.frames, measured.f1), cam.fps,
@@ -358,11 +359,8 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, check
       if (warning) extras[name].push(warning);
     }
     tilePieces.push(piece);
-    const hasText = it.kind === "dimension" ? !!it.caption?.trim() : it.kind === "sign" || it.kind === "label" ? !!it.text.trim() :
-      it.kind === "board" ? it.message.some(line => line.trim() && !/^\s*shape\s*:/i.test(line)) :
-      (it.kind === "title" || it.kind === "paint" || it.kind === "pylon") && !!it.lines?.some(line => line.trim());
-    descriptors.push({ name: it.name, kind: it.kind, hasText });
-    if (!checks && (!sample || !measured) && it.kind !== "route" && it.kind !== "paint") extras[it.name].push("No saved reading window for this piece.");
+    descriptors.push({ name: it.name, kind: it.kind, hasText: hasWords(it) });
+    if (!checks && (!sample || !measured) && !onGround(it)) extras[it.name].push("No saved reading window for this piece.");
   }
   const lines = checks && projection && cover ? summarizeChecks(projection, exportText, cover, descriptors) : [];
   if (lines.some(l => l.warnings.some(w => w.startsWith("FAIL")))) process.exitCode = 1;
@@ -717,7 +715,8 @@ async function run(request: AddRequest) {
       checkEngine(engine, piece.kind, choice.design, !!GFX.fit);
       if (choice.note) reportFor(name, headings)(choice.note);
       const needsNotes = [piece.note, piece.toNote, piece.targetNote].some(id => id !== undefined);
-      if (onWall(piece)) wallPoint(needsNotes ? projectNotes() : [], piece);
+      // A wall piece needs its note's point on the wall; a board or a screen from a note needs one either way.
+      if (onWall(piece) || (mounted(piece.kind) && piece.note !== undefined)) wallPoint(needsNotes ? projectNotes() : [], piece);
       const placement = placementFor(piece, needsNotes ? projectNotes() : []);
       if (piece.at && piece.t0 === undefined) {
         reportFor(name)(`${name}  no --t0: it starts at 0 s, facing where the walker is then; give --t0 <s> to start it later`, true);

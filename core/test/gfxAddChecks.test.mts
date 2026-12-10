@@ -5,15 +5,18 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  chooseDesign, flagRefusal, groundDisagreement, groundStop, parseArgs, setValueProblem,
+  chooseDesign, flagRefusal, groundDisagreement, groundStop, parseArgs, readNotes, setValueProblem, wallPoint,
 } from "../src/gfxAdd.ts";
+import { hasWords, onGround } from "../src/gfxAddReport.ts";
+import type { GfxItem } from "../src/gfxPlan.ts";
 
 const timeout = { timeout: 10_000 };
 const sheet = { name: "Station", measured: { palette: [], brightness: 0.5, kelvin: 5600, keyLight: null } };
 const station = { ...sheet, setting: "station" };
 
+const words = (it: Record<string, unknown>) => hasWords(it as unknown as GfxItem);
 test("ground that agrees round the note but lies far from the pin (stray splats under stairs) stops, offering the pin's height", timeout, () => {
   // Chambers Street stairs: vclear builds a ground from a few stray splats under the step, the three probes agree
   // within 26 mm, and the note is pinned on the step at 1.5 m.
@@ -90,6 +93,30 @@ test("a flag the kind does not take is refused, as --post and --src always were"
     assert.equal(refusal(fine), undefined, fine);
   }
   assert.equal(refusal("--note 1 --kind gizmo --mount wall"), undefined, "an unknown kind is the engine check's to refuse");
+});
+
+test("a board or a screen whose note has no point is refused, naming the kind and what to pass", timeout, () => {
+  const notes = readNotes({ notes: [{ id: 3, t: 1, frame: 30, text: "here", point: null }] });
+  assert.throws(() => wallPoint(notes, { note: 3, kind: "board" }),
+    { message: "note 3 has no point on the scan: a board needs one. Pin the note on the wall itself, or on the floor under what it hangs from; or pass --at <u,v> --mount hang to hang it there" });
+  assert.throws(() => wallPoint(notes, { note: 3, kind: "screen" }), /^Error: note 3 has no point on the scan: a screen needs one\./);
+  assert.throws(() => wallPoint(notes, { note: 3, kind: "neon" }), { message: "note 3 has no point on the scan: pin it on the wall itself" });
+});
+
+test("the report reads every kind's words from one table, and every upright kind for how near the walk passes", timeout, () => {
+  assert.equal(words({ kind: "neon", text: "Open" }), true);
+  assert.equal(words({ kind: "neon", shape: "heart" }), false, "a shape has no capitals");
+  assert.equal(words({ kind: "blade", text: "Chemist" }), true);
+  assert.equal(words({ kind: "marquee", text: "OPEN" }), true);
+  assert.equal(words({ kind: "ticker", message: "Trains running * " }), true);
+  assert.equal(words({ kind: "board", message: ["Gate 7"] }), true);
+  assert.equal(words({ kind: "board", message: ["shape: heart"] }), false);
+  assert.equal(words({ kind: "label", text: " ", sub: "Cast iron" }), true);
+  assert.equal(words({ kind: "paint", glyphs: ["left"] }), false, "a row of glyphs alone");
+  assert.equal(words({ kind: "dimension", caption: "" }), false);
+  for (const kind of ["arrow", "route", "screen"]) assert.equal(words({ kind }), false, kind);
+  assert.deepEqual(["arrow", "route", "paint", "dimension", "title", "sign", "label", "neon", "board", "blade", "pylon", "marquee", "ticker", "screen"]
+    .filter(kind => onGround({ kind } as GfxItem)), ["route", "paint"]);
 });
 
 // ---- the helper itself, on a project whose Python tools and renders answer from measure.json ----
@@ -290,4 +317,29 @@ test("CLI refuses a flag the kind does not take before measuring or writing anyt
   const at = p.run("--at", "3,-1", "--kind", "title", "--text", "Hall", "--ground", "0", "--dry-run");
   assert.equal(at.status, 0, at.stderr);
   assert.match(at.stderr, /^at1-title {2}no --t0: it starts at 0 s, facing where the walker is then; give --t0 <s> to start it later$/m);
+});
+
+test("CLI refuses a board or a screen whose note has no point, naming the kind and what to pass", { timeout: 120_000 }, async t => {
+  const p = project(t, "nopoint");
+  writeFileSync(join(p.root, "clip.mp4"), "a clip of the user's");
+  for (const [kind, more] of [["board", ["--text", "Gate 7"]], ["screen", ["--src", "clip.mp4"]]] as const) {
+    const refused = p.run("--note", "3", "--kind", kind, ...more, "--dry-run");
+    assert.equal(refused.status, 1, kind);
+    assert.match(refused.stderr, new RegExp(`note 3 has no point on the scan: a ${kind} needs one\\. .*pass --at <u,v> --mount hang`));
+  }
+  assert.deepEqual(p.calls(), []);
+});
+
+test("CLI fails a neon's small capitals and says when the walk passes close to it", { timeout: 120_000 }, async t => {
+  const p = project(t, "lists");
+  const projectModule = (file: string) => import(pathToFileURL(join(p.root, "src", file)).href);
+  const [motion, gfxResolve, room] = await Promise.all(["motion.ts", "gfxResolve.ts", "room.ts"].map(projectModule));
+  const lens = gfxResolve.filmCamFromMotion(motion).pose(10).pos;
+  const [u, v] = room.worldToRoom(lens[0], lens[2]);
+  // the wall wallat fits is 0.4 m beside the lens at frame 10
+  p.measure({ smallCaps: true, wall: { at: [u, v + 0.4, lens[1]], normal: [0, -1], along: [-1, 0], ground: lens[1] - 1.5, width: 4, top: lens[1] + 2, rms: 0.01 } });
+  const neon = p.run("--note", "4", "--kind", "neon", "--text", "Open", "--no-stills");
+  assert.match(neon.stdout, /FAIL - capitals under 18 px while read/);
+  assert.match(neon.stdout, /the walk passes 0\.\d\d m from it at \d+\.\d\d s; ask the user before moving it/);
+  assert.equal(neon.status, 1);
 });

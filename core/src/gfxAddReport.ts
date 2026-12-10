@@ -1,4 +1,32 @@
-import type { WallFit } from "./gfxPlan.ts";
+import type { GfxItem, PaintItem, RouteItem, WallFit } from "./gfxPlan.ts";
+
+/**
+ * What the report reads on each kind, in one table so that a new kind cannot be left out: the words it shows (the
+ * capitals check; a shape, a row of glyphs, a picture or a path shows none) and whether it lies on the ground (its
+ * footprint is judged; every upright piece is checked for how near the walk passes).
+ */
+const READS: { [K in GfxItem["kind"]]: { ground?: true; words: (it: Extract<GfxItem, { kind: K }>) => (string | undefined)[] } } = {
+  arrow: { words: () => [] },
+  route: { ground: true, words: () => [] },
+  paint: { ground: true, words: it => it.lines ?? [] },
+  dimension: { words: it => [it.caption] },
+  title: { words: it => it.lines ?? [] },
+  sign: { words: it => [it.text] },
+  label: { words: it => [it.text, it.sub] },
+  neon: { words: it => [it.text] },
+  board: { words: it => (it.message ?? []).filter(line => !/^\s*shape\s*:/i.test(line)) },
+  blade: { words: it => [it.text, it.sub] },
+  pylon: { words: it => it.lines ?? [] },
+  marquee: { words: it => [it.text] },
+  ticker: { words: it => [it.message, it.label] },
+  screen: { words: () => [] },
+};
+
+/** Whether a piece lies on the ground (a route or paint): its footprint is judged instead of how near the walk passes. */
+export const onGround = (it: GfxItem): it is PaintItem | RouteItem => READS[it.kind].ground === true;
+/** Whether a piece shows words, whose capitals must be 18 px while it is read. */
+export const hasWords = (it: GfxItem): boolean =>
+  (READS[it.kind].words as (item: GfxItem) => (string | undefined)[])(it).some(word => !!word?.trim());
 
 export type CheckLine = {
   name: string;
