@@ -34,6 +34,7 @@ import { PYLON_CAP_DEFAULT as PYLON_CAP, PYLON_H_DEFAULT, PYLON_SETTLE, pylonLay
 import { MARQUEE_CAP_DEFAULT, marqueeFront, marqueeLayout, marqueeSettled, type MarqueeDesign } from "./kinds/marqueePlan.ts";
 import { neonChaseCycle, neonFront, neonLayout, NEON_CAP_DEFAULT, NEON_SETTLE, NEON_STRIKE, type NeonDesign } from "./kinds/neonPlan.ts";
 import { screenSpan, SCREEN_LIGHT_OUT, SCREEN_POWER_ON } from "./kinds/screenPlan.ts";
+import { PAINT_CAP_DEFAULT, paintLineWidth, paintSize } from "./kinds/paintPlan.ts";
 import type { PlaceSheet } from "./place.ts";
 import type { Treatment } from "./themes.ts";
 
@@ -588,25 +589,26 @@ export function paintGroundAt(g: PaintGround, u: number, v: number) {
     sun: sample(g.sun) };
 }
 
-export const paintLineWidth = (line: string, cap: number) => [...line].length * cap * 0.84;
+export { paintLineWidth };
+/**
+ * The room frame's handedness: 1 when u turns into v as world x turns into z, -1 when the frame is mirrored. A direction
+ * d's right in the room (as a walker going along d sees it) is roomHand() * (-d.v, d.u).
+ */
+export function roomHand(): 1 | -1 {
+  const o = roomToWorld(0, 0), a = roomToWorld(1, 0), n = roomToWorld(0, 1);
+  return (a[0] - o[0]) * (n[1] - o[1]) - (a[1] - o[1]) * (n[0] - o[0]) < 0 ? -1 : 1;
+}
 /** Artwork coordinates are meters right and down the page, so lettering reads from above in either room handedness. */
 export function paintLayout(it: PaintItem) {
-  const cap = it.cap ?? 1.6, len = Math.hypot(it.along.u, it.along.v);
+  const cap = it.cap ?? PAINT_CAP_DEFAULT, len = Math.hypot(it.along.u, it.along.v);
   if (!(Number.isFinite(cap) && cap > 0 && Number.isFinite(len) && len > 0 && Number.isFinite(it.pour ?? 3.6) && (it.pour ?? 3.6) >= 0)) {
     throw new Error(`paint "${it.name}" needs a positive cap, a direction and a nonnegative pour`);
   }
   const u = it.along.u / len, v = it.along.v / len;
-  const o = roomToWorld(0, 0), a = roomToWorld(1, 0), n = roomToWorld(0, 1);
-  const hand = Math.sign((a[0] - o[0]) * (n[1] - o[1]) - (a[1] - o[1]) * (n[0] - o[0]));
+  const hand = roomHand();
   const room = (x: number, y: number): [number, number] =>
     [it.at.u + u * x - hand * v * y, it.at.v + v * x + hand * u * y];
-  const lines = it.lines ?? [], glyphs = it.glyphs ?? [];
-  const rows = lines.length + Number(glyphs.length > 0);
-  if (!lines.some(line => line.trim()) && !glyphs.length) throw new Error(`paint "${it.name}" needs lettering or glyphs`);
-  const pitch = cap * 1.45, height = cap + (rows - 1) * pitch;
-  const glyphPitch = cap * 1.25;
-  const width = Math.max((glyphs.length - 1) * glyphPitch + cap, ...lines.map(line => paintLineWidth(line, cap)));
-  return { room, cap, width, height, pitch, glyphPitch };
+  return { room, ...paintSize(it) };
 }
 /**
  * The item's face as the walker sees it: its four corners and center in the world (finished pose), the height in

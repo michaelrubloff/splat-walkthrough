@@ -31,6 +31,9 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
   2 %. Before, it was added to the stored color out to 2 to 7 m, which washed out whole frames (a lightbox) or lifted
   everything evenly. `--debug-opts noSpill=true` renders without it. A piece's shadow no longer dims its own light, and
   a `lightStrip` inscription lights the floor along it a little instead of a pool 2 m round one point.
+- Paint from a note reads across the walk toward the walker (it read along the walk, so a `straight` glyph pointed
+  to the walker's left): `straight` points ahead, `right` and `left` to the walker's right and left. Lettering larger
+  than its strip warns with both lengths and the capitals that fit; it is not resized.
 - `gfx-add` stopped on uneven ground round a note (a stair head) without a way on; it now offers the walk's floor
   there as `--ground`.
 - A lightbox's face (`sign`, `blade`) is drawn at most 1.3 times the local white, so it no longer blows out to white

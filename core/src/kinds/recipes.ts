@@ -1,9 +1,11 @@
+import { createRequire } from "node:module";
 import type { BladeItem, BoardItem, MarqueeItem, NeonItem, P3, PaintItem, PylonItem, ScreenItem, UV, WallFit } from "../gfxPlan.ts";
 import { BOARD_HANG_DROP, BOARD_SCALE_RANGE, BOARD_STANDOFF, boardCap, boardCheck, boardSpan } from "./boardPlan.ts";
 import { BLADE_DESIGN_IDS, BLADE_H, BLADE_MAX_H, BLADE_MAX_W, BLADE_OUT, BLADE_PLATE_W, BLADE_STANDOFF, BLADE_W, bladeDefaults, bladeLettering, bladeSize, type BladeDesign } from "./bladePlan.ts";
 import { labelCapShare, labelMaxW, labelSize } from "./labelSize.ts";
 import { MARQUEE_CAP_DEFAULT, MARQUEE_CAP_MAX, MARQUEE_DESIGN_IDS, MARQUEE_STANDOFF, marqueeCapWarning, marqueeSpan } from "./marqueePlan.ts";
 import { NEON_DESIGN_IDS, NEON_SHAPES, NEON_STANDOFF, neonSpan } from "./neonPlan.ts";
+import { paintSize } from "./paintPlan.ts";
 import { PYLON_ARROWS, PYLON_CAP_DEFAULT, PYLON_MAX_LINES, pylonProblems } from "./pylonPlan.ts";
 import { screenCheck, screenSpan, SCREEN_DESIGN_IDS, SCREEN_HANG_DROP, SCREEN_STANDOFF, SCREEN_W } from "./screenPlan.ts";
 import { readingCap, readWarning, SIGN_CAP_SHARE, SIGN_MAX_CAP, signCapHeight, signSize, type Reading } from "./signSize.ts";
@@ -35,6 +37,9 @@ export type RecipeInput = {
   text?: string[];
   glyphs?: string[];
   line?: { from: UV; to: UV };
+  // The room frame's handedness (src/gfxPlan.ts roomHand), which turns paint across its strip. Without it the paint
+  // recipe reads it from the project's room (a project has src/scene.json; the starter does not).
+  hand?: 1 | -1;
   end?: P3; // a recipe that spans two notes (usesEnd): the second note's clicked point, `at` being the first's
   target?: UV;
   groundImport?: string;
@@ -125,6 +130,13 @@ const needed = (reading: Reading) => readingCap(reading.distance, reading.hFov, 
 const upCm = (v: number) => Math.ceil(v * 100 - 1e-6) / 100, downCm = (v: number) => Math.floor(v * 100 + 1e-6) / 100;
 const listed = (warning: string | undefined) => warning === undefined ? [] : [warning];
 
+/** The handedness given, or the project's room's: src/gfxPlan.ts loads src/scene.json, which only a project has. */
+function handOf(input: RecipeInput): 1 | -1 {
+  const hand = input.hand ?? (createRequire(import.meta.url)("../gfxPlan.ts") as typeof import("../gfxPlan.ts")).roomHand();
+  if (hand !== 1 && hand !== -1) throw new Error(`${input.name} needs the room's handedness as 1 or -1, not ${JSON.stringify(hand)}`);
+  return hand;
+}
+
 /** A board as large as it can grow from `item` (its own size): to capitals of 0.35 m, and hung, no lower than the floor. */
 function boardReach(item: BoardItem, input: RecipeInput | undefined) {
   const unit = { ...item, scale: 1 }, cap = boardCap(unit);
@@ -200,8 +212,8 @@ const recipes = {
   paint: {
     kind: "paint",
     fields: {
-      at: "Centers the inscription at this room point in meters.",
-      along: "Sets the left-to-right reading and pour direction as a room vector.",
+      at: "Centers the inscription at this room point in meters. A note puts it halfway along the strip from the pin.",
+      along: "Sets the left-to-right reading and pour direction as a room vector. A note turns the words across the strip to face its start: they read to the right of a walker going from the pin along it.",
       ground: "Supplies the parsed paint_<name>.json from roadsurface.py, including measured heights, light and cover cutouts.",
       lines: "Sets the words on each line in the film's heading font.",
       glyphs: "Adds a row of left, right, straight or U-turn arrows below the words.",
@@ -212,14 +224,32 @@ const recipes = {
     needsText: false, // A row of glyphs can stand alone.
     usesLine: true,
     selfLit: design => design === "lightStrip",
+    // The words run across the walk, so a strip shorter than them (a level change cuts it) leaves them past its ends or
+    // off the floor measured for them: say so, with what fits. The piece stays as built.
+    warn(item, input) {
+      const line = input?.line;
+      if (!line) return [];
+      const strip = Math.hypot(line.to.u - line.from.u, line.to.v - line.from.v);
+      const { cap, width, height } = paintSize(item as unknown as PaintItem);
+      const along = height > strip + 1e-9;
+      if (width <= strip + 1e-9 && !along) return [];
+      const fits = downCm(cap * strip / Math.max(width, height));
+      const words = (item.lines as string[] | undefined)?.some(line => line.trim()) ? "words are" : "glyphs are";
+      return [`the ${words} ${width.toFixed(2)} m long across the walk and the lettering ${height.toFixed(2)} m along it, `
+        + `on a strip ${strip.toFixed(2)} m long: it runs past the strip. Offer capitals of ${fits} m (--set ${item.name}.cap=${fits}), `
+        + `shorter words${along ? " or a longer strip" : ""}`];
+    },
     build(input) {
       const { from, to } = measuredLine(input);
       const du = to.u - from.u, dv = to.v - from.v;
       const length = Math.hypot(du, dv);
       if (!(length > 0)) throw new Error(`${input.name} needs distinct line endpoints for paint direction`);
+      // The walker comes from the pin along d: the words read to their right (hand * perp(d), perp(p) = (-p.v, p.u)), so
+      // in paintLayout the foot of the letters is toward the walker (-d) and their top, where `straight` points, ahead.
+      const hand = handOf(input), d = { u: du / length, v: dv / length };
       const built = buildOnStrip("paint", input, {
         at: { u: (from.u + to.u) / 2, v: (from.v + to.v) / 2 },
-        along: { u: du / length, v: dv / length },
+        along: { u: -hand * d.v + 0, v: hand * d.u + 0 }, // + 0: no -0
         ...(input.text && { lines: input.text }),
         ...(input.glyphs && { glyphs: input.glyphs }),
       });

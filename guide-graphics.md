@@ -13,7 +13,7 @@ route designs and fitting need Radix on WebGPU (Remotion or HyperFrames); PlayCa
 |---|---|---|---|
 | `arrow` | hovering arrow (`foldedMetal`, `lightTube`, `chevronEdge`) | target only if overriding the next turn | optional `--design`, `--target <u,v>` or `--target-note <N>` |
 | `route` | ground path (`ribbon`, `chevronLane`, `lightPath`, `paintedLane`) | length or endpoint | `--design`, `--along-walk <m>`, `--to <u,v>` or `--to-note <N>` |
-| `paint` | ground lettering and arrows (`thermoplastic`, `sprayStencil`, `lightStrip`, `chalk`) | exact words and/or glyph (`left`, `right`, `straight`, `uturn`) | `--design`, `--text`, `--glyph`, `--along-walk <m>`, `--to <u,v>` or `--to-note <N>` |
+| `paint` | ground lettering and arrows (`thermoplastic`, `sprayStencil`, `lightStrip`, `chalk`) | exact words and/or glyph (`left`, `right`, `straight`, `uturn`) | `--design`, `--text`, `--glyph`, an end as for `route` |
 | `dimension` | banded pole from ground to measured top with a counting plate | caption words | `--text "<words>"` |
 | `title` | large letters standing on and rising from the ground | title words | `--text "<words>"` |
 | `sign` | plate hung from the ceiling or a beam (`classic`, `lightbox`, `enamel`) | exact words; the note must sit under something to hang from | `--design`, `--text "<words>"` |
@@ -23,7 +23,7 @@ route designs and fitting need Radix on WebGPU (Remotion or HyperFrames); PlayCa
 | `blade` | sign on a bracket from a wall, readable from both sides (`enamelShop`, `lightbox`, `wroughtIron` swings, `edgeLit`) | one or two lines of words; pin the note on the wall | `--design`, `--text "<line>"` (twice for a second line) |
 | `pylon` | totem rising from the ground (`transitEnamel`, `parkTimber`, `glassSteel`, `digital`) | words a line each, each arrow's way; pin the note on the ground | `--design`, `--text` per line, `--glyph left\|right\|up\|none` per line |
 | `marquee` | bulb letters on a wall (`theater`, `carnival` painted wood, `cagedIndustrial` steel); they come on, then chase | exact words; pin the note on the wall | `--design`, `--text "<words>"` |
-| `screen` | the user's clip or picture on an LED wall, a bezel display or a CRT stack (`ledWall`, `bezel`, `crtStack`); it lights the scan | which clip or picture (never in the repository); on the wall if pinned on one, else hung from something up to 6 m over the floor; 1.6 m wide unless told | `--src <clip or image>`, `--design`, `--mount wall\|hang`; `--set <piece>.loop=true` loops it |
+| `screen` | the user's clip or picture on an LED wall, a bezel display or a CRT stack (`ledWall`, `bezel`, `crtStack`); it lights the scan | which clip or picture (never in the repository); mounted as a `board`; 1.6 m wide unless told | `--src <clip or image>`, `--design`, `--mount wall\|hang`; `--set <piece>.loop=true` loops it |
 | `ticker` | scrolling LED band between two notes (`classic`, `fullColor`, `newsCrawl` with a label) | the message; pin one note at each end on the structure | `--to-note B`, `--design`, `--text "<message>"` (newsCrawl: line one is its label) |
 
 `node scripts/gfx-add.mts --fields <kind>` prints a kind's fields with defaults.
@@ -39,6 +39,7 @@ route designs and fitting need Radix on WebGPU (Remotion or HyperFrames); PlayCa
    node scripts/gfx-add.mts --note <N> --kind <kind> [--design <id>] [--text "<words>"] [--glyph <name>] [--along-walk <m> | --to <u,v> | --to-note <N>] [--target <u,v> | --target-note <N>] [--t0 <s>]
    ```
 
+   Paint: the pin starts the strip; the words sit centred halfway along it, across the walk, facing the walker.
    Pieces are named `note<N>-<kind>` (a rerun replaces it). The helper checks the engine and
    `src/place.json`, measures ground and surface, writes `src/gfxItems.ts`, checks framing, letter height,
    occlusion and ground area, and renders one contact sheet at `tools/out/gfx/sheet.jpg`. It prints about six lines per piece and the sheet path. Give the Bash call a 10-minute timeout; never poll.
@@ -65,8 +66,8 @@ For each piece:
 
 - **No note:** run `node scripts/gfx-add.mts --at <u,v> --t0 <s> --kind <kind> --dry-run` (with any piece flags). It prints
   the entry and an estimate without writing anything; give the user the estimate first.
-- **A new design:** a new design outside the Library is the expensive path (the LED ticker took 120k-590k tokens). Estimate first, then use
-  [guide-graphics-reference.md](guide-graphics-reference.md).
+- **A new design** outside the Library is the expensive path (the LED ticker took 120k-590k tokens): estimate first,
+  then use [guide-graphics-reference.md](guide-graphics-reference.md).
 
 ## Rules for this path
 

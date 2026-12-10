@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { designOf } from "../src/gfxDesign.ts";
-import type { GfxItem, PaintGround } from "../src/gfxPlan.ts";
+import type { GfxItem, PaintGround, PaintItem } from "../src/gfxPlan.ts";
 import "../src/kinds/designs.ts";
 import { entrySource, NOT_FROM_NOTE, RECIPES, SHARED_FIELDS } from "../src/kinds/recipes.ts";
 import { signCapHeight, signSize } from "../src/kinds/signSize.ts";
@@ -18,7 +18,8 @@ const timeout = { timeout: 10_000 };
 const note = { name: "note1-arrow", t0: 3.5, anchor: { u: 2, v: -1 }, ground: -0.2 };
 const line = { from: note.anchor, to: { u: 2, v: 3 } };
 const faceToward = { u: -3, v: 2 };
-const strip = { ...note, name: "note2-route", line, groundImport: "note2RouteGround" };
+// hand: the room frame's handedness, which the paint recipe reads from the project's scene when it is not given.
+const strip = { ...note, name: "note2-route", line, groundImport: "note2RouteGround", hand: 1 as const };
 const grid: PaintGround = {
   name: strip.name, place: "first", note: "flat strip", from: [2, -1], to: [2, 3],
   origin: [2, -1], along: [0, 1], across: [-1, 0], step: 4, ns: 2, nd: 2,
@@ -73,7 +74,52 @@ test("paint recipe needs text or glyphs", timeout, () => {
   assert.deepEqual(item.glyphs, glyphs);
   assert.deepEqual(item.ground, { $import: strip.groundImport });
   assert.deepEqual(item.at, { u: 2, v: 1 });
-  assert.deepEqual(item.along, { u: 0, v: 1 });
+  assert.deepEqual(item.along, { u: -1, v: 0 }); // across the strip, which runs along +v
+});
+
+test("paint reads across its strip toward the walker: straight points along it, right and left mirror with the room's handedness", timeout, () => {
+  // The strip runs from the pin (where the walker comes from) along d; the page's top is ahead.
+  const from = { u: 1, v: 2 }, to = { u: 4, v: 6 }, d = { u: 0.6, v: 0.8 };
+  const paint = (hand: 1 | -1) => RECIPES.paint.build({ ...strip, name: "note2-paint", anchor: from, line: { from, to }, hand,
+    glyphs: ["straight", "right", "left"] }).item as unknown as PaintItem;
+  for (const hand of [1, -1] as const) {
+    const { along, at } = paint(hand);
+    assert.deepEqual(at, { u: 2.5, v: 4 }, "centred halfway along the strip");
+    // paintLayout: the page's right is `along`, its bottom hand * perp(along) (perp(p) = (-p.v, p.u)).
+    const down = { u: -hand * along.v, v: hand * along.u };
+    const near = (a: { u: number; v: number }, b: { u: number; v: number }, what: string) =>
+      assert.ok(Math.hypot(a.u - b.u, a.v - b.v) < 1e-9, `hand ${hand}: ${what} ${JSON.stringify(a)}, wanted ${JSON.stringify(b)}`);
+    near({ u: -down.u, v: -down.v }, d, "a straight glyph (the page's top) points");
+    near(down, { u: -d.u, v: -d.v }, "the page's bottom (toward the walker) points");
+    near(along, { u: -hand * d.v, v: hand * d.u }, "the reading direction (where a right glyph points) is");
+  }
+  // In the room frame the two handednesses mirror each other: the same strip reads the other way round.
+  const right = paint(1).along, left = paint(-1).along;
+  assert.deepEqual({ u: right.u + left.u, v: right.v + left.v }, { u: 0, v: 0 });
+  assert.throws(() => RECIPES.paint.build({ ...strip, glyphs: ["left"], hand: 0 as unknown as 1 }), /handedness/);
+});
+
+test("paint larger than its strip warns with the words' length and the strip's, and stays as built", timeout, () => {
+  // EXIT is 4 x 1.6 x 0.84 = 5.38 m long; a level change cut the Chambers Street strip to 2.45 m.
+  const from = { u: 0, v: 0 }, cut = { from, to: { u: 0, v: 2.45 } };
+  const input = { ...strip, name: "note2-paint", anchor: from, line: cut, text: ["EXIT"] };
+  const { item } = RECIPES.paint.build(input);
+  const [warning, ...more] = RECIPES.paint.warn!(item, input);
+  assert.deepEqual(more, []);
+  assert.match(warning, /\b5\.38 m\b/);
+  assert.match(warning, /\b2\.45 m\b/);
+  assert.match(warning, /--set note2-paint\.cap=0\.72\b/); // 1.6 x 2.45 / 5.38, to the cm below
+  assert.equal(item.cap, undefined, "not resized");
+  // Under it, the straight glyph's row makes it 3.92 m along the walk: past the strip's ends too.
+  const glyph = { ...input, glyphs: ["straight"] };
+  const [tall] = RECIPES.paint.warn!(RECIPES.paint.build(glyph).item, glyph);
+  assert.match(tall, /\b3\.92 m along\b/);
+  assert.match(tall, /longer strip/);
+  // The words that fit, or a strip as long as the lettering, say nothing.
+  const long = { ...input, line: { from, to: { u: 0, v: 6 } } };
+  assert.deepEqual(RECIPES.paint.warn!(RECIPES.paint.build(long).item, long), []);
+  const small = { ...input, set: { cap: 0.72 } };
+  assert.deepEqual(RECIPES.paint.warn!(RECIPES.paint.build(small).item, small), []);
 });
 
 test("route recipe carries the ground import", timeout, () => {
