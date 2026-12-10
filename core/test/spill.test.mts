@@ -1,3 +1,4 @@
+import { evaluate, type Node } from "./evaluateNode.ts";
 // The light pieces throw on the scan ([spill], src/lightBudget.ts): plain numbers, no GPU.
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
@@ -150,6 +151,7 @@ registerHooks({
   },
 });
 const { lightboxLight } = await import("../src/kinds/sign.ts");
+const { digitalLight } = await import("../src/kinds/pylon.ts");
 const { bladeLight } = await import("../src/kinds/blade.ts");
 const { neonLight } = await import("../src/kinds/neon.ts");
 const { tickerLight } = await import("../src/kinds/ticker.ts");
@@ -185,6 +187,9 @@ test("every lit kind brightens the scan within 0.5 m of its lit parts by at leas
     cases.push({ name: `blade ${design}`, a: [0, 2, 0.12], b: [0, 2, 0.82],
       light: { at: [0, 2, 0.47], span: [0, 0, 0.31], color: [1, 0.9, 0.8], radius: blade.radius, power: () => blade.power } });
   }
+  const screen = digitalLight(0.65, 1.75, 1);
+  cases.push({ name: "digital pylon", a: [-0.325, 1.35, 0.08], b: [0.325, 1.35, 0.08],
+    light: { at: [0, 1.35, 0.3], span: [0.325, 0, 0], color: [0.37, 0.63, 0.86], radius: screen.radius, power: () => screen.power } });
   const neon = neonLight(5); // "Chambers" at 0.35 m capitals: about 5 m of tube over 2.5 m, on the wall
   cases.push({ name: "neon", a: [-1.25, 2, 0.03], b: [1.25, 2, 0.03],
     light: { at: [0, 2, 0.3], span: [1.25, 0, 0], color: [1, 0.3, 0.6], radius: neon.radius, power: () => neon.power } });
@@ -264,42 +269,6 @@ const THREE = await import("three/webgpu");
 const { TSL } = await import("@sparkjsdev/radix");
 const { spillColorNode, spillIrradianceNode, spillShadeNode, withSpill } = await import("../src/fxlib.ts");
 const { setPieceLights } = await import("../src/fitShade.ts");
-
-type Node = { value?: number | { toArray(): number[] }; node?: Node; nodes?: Node[]; op?: string; method?: string;
-  aNode?: Node; bNode?: Node; cNode?: Node; components?: string; condNode?: Node; ifNode?: Node; elseNode?: Node };
-/** Channel i of a TSL expression of the arithmetic the spill uses (a scalar reads the same on every channel). */
-function evaluate(e: Node, i: number): number {
-  const read = (n: Node, j = i) => evaluate(n, j);
-  if (e.value !== undefined) return typeof e.value === "number" ? e.value : e.value.toArray()[i];
-  if (e.condNode) return read(e.condNode, 0) ? read(e.ifNode!) : read(e.elseNode!);
-  if (e.components) {
-    const c = e.components.length === 1 ? e.components : e.components[i];
-    return read(e.node!, Math.max("xyzw".indexOf(c), "rgba".indexOf(c)));
-  }
-  if (e.nodes) return read(e.nodes[Math.min(i, e.nodes.length - 1)], 0);
-  if (!e.op && !e.method && e.node) return read(e.node); // a variable, or a scalar made a vector
-  const a = () => read(e.aNode!), b = () => read(e.bNode!), c = () => read(e.cNode!);
-  const sum3 = (f: (k: number) => number) => f(0) + f(1) + f(2);
-  switch (e.op ?? e.method) {
-    case "+": return a() + b();
-    case "-": return a() - b();
-    case "*": return a() * b();
-    case "/": return a() / b();
-    case ">=": return a() >= b() ? 1 : 0;
-    case "<": return a() < b() ? 1 : 0;
-    case ">": return a() > b() ? 1 : 0;
-    case "min": return Math.min(a(), b());
-    case "max": return Math.max(a(), b());
-    case "clamp": return Math.min(Math.max(a(), b()), c());
-    case "sqrt": return Math.sqrt(a());
-    case "pow": return a() ** b();
-    case "mix": return a() + (b() - a()) * c();
-    case "step": return b() >= a() ? 1 : 0;
-    case "dot": return sum3(k => read(e.aNode!, k) * read(e.bNode!, k));
-    case "length": return Math.sqrt(sum3(k => read(e.aNode!, k) ** 2));
-    default: throw new Error(`unexpected node ${e.op ?? e.method}`);
-  }
-}
 
 test("the shader's light is its CPU twin's at points and lines, near, far, facing and turned away", limit, () => {
   const { vec3 } = TSL;

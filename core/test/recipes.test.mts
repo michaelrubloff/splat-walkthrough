@@ -255,7 +255,7 @@ test("sign recipe hangs the plate 0.45 m under the measured underside, sized to 
   // Longer words make a wider plate, within limits.
   assert.ok(signSize("Exit").w >= 1.2 && signSize("Exit").w < signSize("Departures and arrivals").w);
   assert.equal(signSize("x".repeat(80)).w, 8);
-  assert.deepEqual(Object.keys(RECIPES.sign.fields).sort(), ["at", "h", "hangTo", "rods", "text", "w"]);
+  assert.deepEqual(Object.keys(RECIPES.sign.fields).sort(), ["at", "color", "h", "hangTo", "rods", "text", "w"]);
 });
 
 test("sign recipe stops when nothing hangs overhead", timeout, () => {
@@ -465,7 +465,7 @@ test("blade recipe puts the bracket plate 0.01 m off the wall's visible front at
   assert.equal(two.sub, "Since 1904");
   const slanted = RECIPES.blade.build({ ...input, wall: { ...wall, at: input.at, normal: { u: 0.6, v: -0.8 } } }).item;
   assert.ok(Math.abs((slanted.at as { u: number }).u - (2 + 0.006)) < 1e-12 && Math.abs((slanted.at as { v: number }).v - (-1 - 0.008)) < 1e-12);
-  assert.deepEqual(Object.keys(RECIPES.blade.fields).sort(), ["at", "h", "normal", "out", "sub", "swing", "text", "w"]);
+  assert.deepEqual(Object.keys(RECIPES.blade.fields).sort(), ["at", "color", "h", "normal", "out", "sub", "swing", "text", "w"]);
   assert.deepEqual(RECIPES.blade.measures, ["wall"]);
   assert.equal(RECIPES.blade.needsText, true);
 });
@@ -713,7 +713,7 @@ test("pylon recipe stands on the measured ground at the note's point, facing the
   assert.equal(PYLON_CAP_DEFAULT, 0.18);
   assert.equal(designOf(item as GfxItem).id, "transitEnamel");
   assert.equal(RECIPES.pylon.build({ ...totem, design: "digital" }).item.design, "digital");
-  assert.deepEqual(Object.keys(RECIPES.pylon.fields).sort(), ["arrows", "at", "cap", "faceToward", "ground", "h", "lines"]);
+  assert.deepEqual(Object.keys(RECIPES.pylon.fields).sort(), ["arrows", "at", "cap", "color", "faceToward", "ground", "h", "lines"]);
   // a ground piece: it measures the ground, not a wall (no standoff), and has no wall span
   assert.deepEqual(RECIPES.pylon.measures, ["ground"]);
   assert.equal(RECIPES.pylon.wallSpan, undefined);

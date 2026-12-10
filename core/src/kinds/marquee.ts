@@ -253,7 +253,7 @@ function bulbParts(x: Fitted, design: MarqueeDesign, layout: MarqueeLayout, zBas
     emissionNode: mix(tint(), vec3(1, 1, 1), facing.pow(2).mul(0.45)).mul(level()).mul(1.1) });
   glassMaterial.opacityNode = facing.oneMinus().pow(2.5).mul(0.55).add(0.1).add(level().mul(0.5));
   const glass = place(glassGeometry(), glassMaterial);
-  const haloMaterial = x.fitted({ color: [0, 0, 0], roughness: 0.9, metalness: 0, seeThrough: true, elementMask: true,
+  const haloMaterial = x.fitted({ color: [0, 0, 0], roughness: 0.9, metalness: 0, seeThrough: true, haloOnly: true, elementMask: true,
     emissionNode: tint().mul(level()) });
   haloMaterial.opacityNode = facing.pow(2).mul(level()).mul(caged ? 0.2 : 0.28);
   const halo = place(haloGeometry(), haloMaterial);

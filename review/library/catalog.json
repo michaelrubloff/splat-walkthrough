@@ -214,6 +214,7 @@
         "w": "Sets the plate width in meters. A note sizes it to the words.",
         "h": "Sets the plate height in meters. A note sizes it to the words.",
         "text": "Sets the words on the sign.",
+        "color": "Sets the lightbox lamp color as #rrggbb.",
         "rods": "Hangs the sign on two rods or two chains. Enamel defaults to chains, other designs to rods."
       },
       "example": "export const signGraphic = {\n  kind: \"sign\", name: \"Hanging sign\", t0: 2,\n  faceToward: { u: 0, v: 4 }, at: { u: 0, v: 0, y: 2.6 },\n  w: 2, h: 0.6, text: \"Exit\", hangTo: 3.2,\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
@@ -268,6 +269,7 @@
         "out": "Sets how far the sign's far edge stands from the wall in meters. Defaults to 0.9. A note makes it wider when the words need a wider sign.",
         "w": "Sets the sign's width, out from the wall, in meters. Defaults to 0.7. A note makes it wider so the words read from where it was pinned.",
         "h": "Sets the sign's height, with what it hangs by, in meters. Defaults to 0.5. A note makes it taller so the words read from where it was pinned.",
+        "color": "Sets the lightbox lamp color as #rrggbb.",
         "swing": "Sets how far a wrought-iron frame sways about its bar in degrees. Defaults to 3."
       },
       "example": "export const bladeGraphic = {\n  kind: \"blade\", name: \"Shop blade\", t0: 2,\n  at: { u: 0, v: 0, y: 2.6 }, normal: { u: 0, v: 1 },\n  text: \"Chemist\", sub: \"Since 1904\",\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
@@ -443,6 +445,7 @@
         "at": "Stands the pylon's foot at room coordinates u and v. A note takes the point it is pinned at.",
         "ground": "Sets the measured world height of the ground at its foot.",
         "faceToward": "Turns the panels toward this room point. A note takes where the walker stood.",
+        "color": "Sets the digital screen light color as #rrggbb.",
         "lines": "Sets the words, a row each, in the film's heading font.",
         "arrows": "Gives each line left, right, up or none, in order. A line past the end of the list has none.",
         "h": "Sets the height in meters. Defaults to 2.4.",

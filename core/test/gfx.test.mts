@@ -1,3 +1,4 @@
+import { evaluate, type Node as TestNode } from "./evaluateNode.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
@@ -45,6 +46,7 @@ const THREE = await import("three/webgpu");
 const { GpuSplats, SplatCollection, SplatRenderer, TSL } = await import("@sparkjsdev/radix");
 const { shaderBuilder, shaderHarness } = await import("./shaderBuilder.mts");
 const { FACE_GLOW, UNCALIBRATED_BACKLIGHT, backlight, fitSurfaces } = await import("../src/fitLight.ts");
+const { toLinear, shoulder } = await import("../src/camera-sim.tsl.ts");
 const { createFx } = await import("../src/fxlib.ts");
 await import("../src/phone.ts"); // Register the phone's projection.
 const { buildGfx, createBasicMaterial, createCutoutMaterial, createRouteMaterial, createTexMaterial, rawColor } =
@@ -1534,7 +1536,7 @@ test("a sign with no design, or classic, builds as it did on slim-guide", { time
 
 const { lightSpots, signFacing, signLightAt } = await import("../src/gfxPlan.ts");
 const { itemNeedsFit } = await import("../src/gfxDesign.ts");
-const { makeSign } = await import("../src/kinds/sign.ts");
+const { makeSign, FACE_WHITE } = await import("../src/kinds/sign.ts");
 const { kelvinColor } = await import("../src/gfxLook.ts");
 const signDesigns = ["classic", "lightbox", "enamel"] as const;
 const fittedSign = (design: string, more: Partial<SignItem> = {}): SignItem => ({ ...baseSign, design, ...more });
@@ -2043,7 +2045,7 @@ test("the placard stands on its post, with the plate slanted back toward the wal
   });
 });
 
-test("a lightbox lights the scan as a face of its size at 1.3 times the local white: a pool near it, nothing past its reach", { timeout: 30_000 }, async t => {
+test("a lightbox lights the scan as a face of its size at four times the local white: a pool near it, nothing past its reach", { timeout: 30_000 }, async t => {
   const { lightboxLight, LIGHTBOX_FACE_GLOW } = await import("../src/kinds/sign.ts");
   const { lightPower, spillIrradiance } = await import("../src/lightBudget.ts");
   await withSignDoc(async () => {
@@ -2057,9 +2059,9 @@ test("a lightbox lights the scan as a face of its size at 1.3 times the local wh
     gfx.update(baseSign.t0 + 3);
     const slot = e.pieceLights!.slots[0];
     const { radius, power } = lightboxLight(baseSign, 1);
-    // its face inside the 4 cm frame, 1.3 times the local white: the power, and a reach where it falls to 2 %
+    // its face inside the 4 cm frame, four times the local white: the power, and a reach where it falls to 2 %
     assert.ok(Math.abs(power - lightPower((baseSign.w - 0.08) * (baseSign.h - 0.08), LIGHTBOX_FACE_GLOW)) < 1e-12);
-    assert.equal(LIGHTBOX_FACE_GLOW, 1.3);
+    assert.equal(LIGHTBOX_FACE_GLOW, FACE_GLOW);
     // (its tubes are 92 to 100 % alive, so it reaches a little less than a box at full)
     assert.ok(slot.sphere.value.w <= radius && slot.sphere.value.w > 0.9 * radius, `${slot.sphere.value.w} vs ${radius}`);
     // a line light along the face, as wide as it
@@ -2079,24 +2081,16 @@ test("a lightbox lights the scan as a face of its size at 1.3 times the local wh
   });
 });
 
-test("a lit face is drawn 1.3 times the local white with what it reflects, and gets no backlight where it already reflects that much", { timeout: 10_000 }, () => {
-  const sh = (level: number) => { const c = new Float32Array(27); c.fill(0); for (let k = 0; k < 3; k++) c[k] = level / 0.282095; return c; };
-  const decode = (c: number) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+test("a powered lightbox emits above the local white and keeps its tubes lit under a bright probe", { timeout: 10_000 }, () => {
   const probe = {} as InstanceType<typeof THREE.CubeTexture>;
-  // a uniform light of 0.9 brought by a gain of 1 to a white drawn at 0.8 (stored values)
-  for (const [level, white, gain] of [[0.9, 0.8, 1], [0.5, 0.6, 1.1], [0.2, 0.95, 4]] as const) {
-    const light = { probe, sh: sh(level), gain: [gain, gain, gain] as V3, white: [white, white, white] as V3 };
-    const albedo = 0.96;
-    const reflected = albedo * level * gain;
-    const back = backlight(light, [0, 0, 1], albedo);
-    const face = decode(reflected + back);
-    assert.ok(Math.abs(face - FACE_GLOW * decode(white)) < 1e-6, `${level} ${white}: ${face} vs ${FACE_GLOW * decode(white)}`);
+  const decode = (c: number) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  for (const white of [0.18, 0.45, 0.8, 0.95]) {
+    const light = { probe, sh: new Float32Array(27).fill(2), gain: [2, 2, 2] as V3, white: [white, white, white] as V3 };
+    const lamp = decode(backlight(light));
+    assert.ok(lamp >= 3.99 * decode(white));
+    assert.ok(lamp >= decode(UNCALIBRATED_BACKLIGHT));
   }
-  // a place so bright the face already reflects 1.3 times the white: no backlight
-  assert.equal(backlight({ probe, sh: sh(1.4), gain: [1, 1, 1], white: [0.8, 0.8, 0.8] }, [0, 0, 1], 0.96), 0);
-  // without a calibration
-  assert.equal(backlight(probe, [0, 0, 1], 0.96), UNCALIBRATED_BACKLIGHT);
-  assert.equal(FACE_GLOW, 1.3);
+  assert.equal(backlight(probe), UNCALIBRATED_BACKLIGHT);
 });
 
 // ---------------------------------------------------------------------------------------------------- neon designs
@@ -3942,7 +3936,7 @@ test("PlayCanvas refuses every board design before writing, Radix takes them", {
 
 // ---------------------------------------------------------------------------------------------------- pylon designs
 const { pylonFrame, pylonLightAt } = await import("../src/gfxPlan.ts");
-const { PYLON_RISE, PYLON_SETTLE, pylonLayout } = await import("../src/kinds/pylonPlan.ts");
+const { PYLON_PULSE, PYLON_RISE, PYLON_SETTLE, pylonLayout } = await import("../src/kinds/pylonPlan.ts");
 const { makePylon } = await import("../src/kinds/pylon.ts");
 const { mainFacing } = await import("../src/gfx.ts");
 const pylonDesigns = ["transitEnamel", "parkTimber", "glassSteel", "digital"] as const;
@@ -4340,6 +4334,206 @@ test("under grime every kind and design keeps wear on every flat part; only roun
     }
   });
   log.mock.restore();
+});
+
+test("the other sign, blade and pylon designs keep their geometry and fitted shaders", { timeout: 60_000 }, async t => {
+  // Fingerprints of the settled pieces on 3e262d3, including their generated WGSL.
+  const siblings: [GfxItem, string][] = [
+    [fittedSign("enamel"), "102c4bc6fd9d8ef6b5e0f40a926c79434b9a34c83e6608cb017f3f100cff8381"],
+    [baseBlade, "96d14b7169d40e6cc73065e1eeea6c2e085d71f4765bee802bb4c9d147b49a26"],
+    [bladeItem("wroughtIron"), "813793771671f37aa09960b85d73db24c4a810c2fb021308101043924caaa670"],
+    [bladeItem("edgeLit"), "272f0d12e7a45b48f086cb5dca4f6a2ca305becc3a3aa714eea21f4359bfb04a"],
+    [basePylon, "6a08d376e267506f9dd4176955478bbaff672cf6576688ec2d50f7763f07810a"],
+    [pylonItem("parkTimber"), "35e36d0d5761179e3c0e35cf63065d3d8fb19331f7dcf05065b1d05a9591bb33"],
+    [pylonItem("glassSteel"), "a9dfbe731c6a06ae09abba53e73dbb83c57320457155d5b434ab783667f3b171"],
+  ];
+  await withSignDoc(async () => {
+    for (const [item, hash] of siblings) {
+      const e = sceneEngine();
+      const gfx = await buildGfx(e, signCfg([item]));
+      t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+      assert.equal(fingerprint(gfx, [6], true), hash, item.design ?? item.kind);
+    }
+  });
+});
+
+test("selflit off extinguishes only the named piece and preserves its geometry at the same film time", { timeout: 60_000 }, async t => {
+  const items: GfxItem[] = [fittedSign("lightbox"), bladeItem("lightbox"), pylonItem("digital"),
+    { ...arrow, design: "lightTube" }, { ...samplePaint(), design: "lightStrip" }, fittedLabel("callout"),
+    neonItem("ledFlex"), bladeItem("edgeLit"), marqueeItem("theater"), fittedTicker("fullColor"), fittedTicker("newsCrawl")];
+  await withSignDoc(async () => {
+    for (const item of items) {
+      const modes = [];
+      for (const off of [false, true]) {
+        const e = sceneEngine();
+        if (off) e.debugUnlitPiece = item.name;
+        const gfx = await buildGfx(e, signCfg([item, fittedSign("lightbox", { name: "neighbor" })]));
+        t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+        gfx.update(6);
+        assert.ok(gfx.objects.every(o => o.visible), item.kind);
+        const meshes = meshesOf({ objects: [gfx.objects[0]] });
+        const materials = meshes.flatMap(m => Array.isArray(m.material) ? m.material : [m.material]);
+        const emitting = materials.filter(m => {
+          const emission = fitSurfaces.get(m)?.emission as { value?: { length(): number } } | undefined;
+          return emission && emission.value?.length() !== 0;
+        });
+        assert.equal(emitting.length > 0, !off, item.design);
+        assert.ok(materials.some(m => !m.transparent && m.visible), "hardware remains visible");
+        if (item.design === "lightbox" || item.design === "digital") {
+          assert.ok(materials.filter(m => m.transparent).every(m => m.visible === !off), "edge glow follows the lamp");
+        }
+        assert.equal(e.pieceLights!.slots[0].radiance.value.length() > 0, !off, item.design);
+        modes.push([snapshotOf(gfx), e.pieceLights!.slots[1].radiance.value.toArray()]);
+      }
+      assert.deepEqual(modes[0], modes[1], item.design);
+    }
+  });
+});
+
+const samplePixel = (pixel: readonly number[], y = 0) => (node: TestNode, channel: number) => {
+  if (node.value instanceof THREE.Texture) return pixel[channel];
+  if (node === TSL.positionLocal) return channel === 1 ? y : 0;
+  if (node.method === "fwidth") return 1; // distant pixels cover one display sample
+  return undefined;
+};
+
+const emittedLuma = (emission: TestNode, pixel: readonly number[], y = 0) =>
+  [0.2126, 0.7152, 0.0722].reduce((sum, weight, ch) => sum + weight * evaluate(emission, ch, samplePixel(pixel, y)), 0);
+
+test("the lamp alone makes a lightbox print brighter than the frame under the same probe", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    // A uniform gray environment. Every channel reflected by the metal frame is at most the probe value.
+    const room = 0.52;
+    for (const item of [fittedSign("lightbox"), bladeItem("lightbox")]) {
+      const e = sceneEngine();
+      const gfx = await buildGfx(e, signCfg([item]));
+      t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+      gfx.update(6);
+      const faces = meshesOf(gfx).filter(m => m.geometry.type === "PlaneGeometry" && !Array.isArray(m.material) && !m.material.transparent);
+      assert.equal(faces.length, item.kind === "blade" ? 2 : 1);
+      for (const mesh of faces) {
+        const surface = fitSurfaces.get(mesh.material as InstanceType<typeof THREE.Material>)!;
+        const luminance = (pixel: readonly number[]) => emittedLuma(surface.emission as TestNode, pixel);
+        assert.ok(luminance(FACE_WHITE) > room, item.kind);
+        assert.ok(luminance([1, 1, 1]) > 10 * luminance([0.05, 0.05, 0.05]), "letter contrast");
+      }
+    }
+  });
+});
+
+test("digital pylon type and running chevrons clear 3:1 against their field after the camera shoulder", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    let field = "", type = "";
+    const strokes: string[] = [];
+    // Capture the colors the pylon actually paints onto its screen texture.
+    t.mock.method(document, "createElement", () => {
+      const canvas = signCanvasDoc().createElement();
+      const ctx = { ...canvas.getContext(), strokeStyle: "",
+        fillRect(_x: number, _y: number, w: number, h: number) {
+          if (w === canvas.width && h === canvas.height) field = this.fillStyle;
+        },
+        fillText() { type = this.fillStyle; }, stroke() { strokes.push(this.strokeStyle); },
+      };
+      return Object.assign(canvas, { getContext: () => ctx });
+    });
+    const white = { level: 0.85, at: [1, 0, 2], normal: [0, 1, 0] };
+    const { place, colors } = litCfg([], white);
+    for (const color of [undefined, "#ffa624"]) {
+      const { e } = litEngine(() => white.level);
+      Object.assign(e.renderer, { getMaxAnisotropy: () => 8 });
+      const item = pylonItem("digital", { color, t0: 4, lines: ["Uptown"], arrows: ["up"] });
+      const gfx = await buildGfx(e, signCfg([item], { place, colors: { ...colors, accent: "#8FA3B8" } }));
+      t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+      const screen = meshesOf(gfx).find(m => !Array.isArray(m.material) && m.material.userData.screenGlow)!;
+      const surface = fitSurfaces.get(screen.material as InstanceType<typeof THREE.Material>)!;
+      const rgb = (css: string) => {
+        assert.match(css, /^rgb\(\d+,\d+,\d+\)$/);
+        return css.match(/\d+/g)!.map(v => Number(v) / 255);
+      };
+      // Flat central pixel, neutral white balance. Allow 0.05 stored units for the glass's diffuse and reflection.
+      for (const gain of [1, 2]) {
+        const linear = toLinear(surface.emission.add(0.05)).mul(gain);
+        const exposed = TSL.vec3(shoulder(linear.r), shoulder(linear.g), shoulder(linear.b));
+        const sample = (pixel: number[]) => [0, 1, 2].map(ch => evaluate(exposed as TestNode, ch, samplePixel(pixel)));
+        const luma = (rgb: number[]) => 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+        let typeContrast = 0, lowestChevron = Infinity;
+        // Note 8's still, then the exact low point of each of the three phase-shifted chevrons.
+        const trough = item.t0 + PYLON_SETTLE + PYLON_PULSE / 2;
+        for (const time of [9.9, trough, trough + PYLON_PULSE / 3, trough + 2 * PYLON_PULSE / 3]) {
+          strokes.length = 0;
+          gfx.update(time);
+          assert.equal(strokes.length, 3);
+          const fieldPixel = rgb(field), typePixel = rgb(type);
+          const fraction = Math.max(...fieldPixel) / Math.max(...typePixel);
+          assert.ok(fraction >= 0.25 && fraction <= 0.35, `field peak is ${fraction} of type`);
+          const bg = sample(fieldPixel);
+          assert.ok(color ? bg[0] > bg[2] : bg[2] > bg[1] && bg[1] > bg[0] && bg[2] < 0.88, "field hue and headroom");
+          const fieldLuma = luma(bg);
+          typeContrast = luma(sample(typePixel)) / fieldLuma;
+          lowestChevron = Math.min(lowestChevron, ...strokes.map(ink => luma(sample(rgb(ink))) / fieldLuma));
+          assert.ok(Math.min(typeContrast, lowestChevron) >= 3, `${color ?? "default"} at ${gain}x: type ${typeContrast}, chevrons ${lowestChevron}`);
+        }
+        t.diagnostic(`${color ?? "default blue"} at ${gain}x exposure: type ${typeContrast.toFixed(2)}:1, dimmest sampled chevron ${lowestChevron.toFixed(2)}:1`);
+      }
+    }
+  });
+});
+
+test("choosing the default digital blue preserves spill power, while a darker blue dims it", { timeout: 10_000 }, async t => {
+  await withSignDoc(async () => {
+    const powers = [];
+    for (const color of [undefined, "#5fa1db", "#101b24"]) {
+      const { gfx, e } = await buildPylons([pylonItem("digital", { color })], t);
+      gfx.update(9.9);
+      powers.push(e.pieceLights!.slots[0].radiance.value.length());
+    }
+    const [standard, chosen, dark] = powers;
+    assert.ok(standard > 0 && Math.abs(chosen / standard - 1) < 0.01);
+    assert.ok(dark > 0 && dark < chosen / 2);
+  });
+});
+
+test("a horror diffuser shows a dead band and a flickering band at reproducible film times", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const { gfx } = await buildSigns([fittedSign("lightbox")], t, { theme: "horror" });
+    const face = meshesOf(gfx).find(m => m.geometry.type === "PlaneGeometry" && !Array.isArray(m.material) && !m.material.transparent)!;
+    const emission = fitSurfaces.get(face.material as InstanceType<typeof THREE.Material>)!.emission as TestNode;
+    const height = (face.geometry as InstanceType<typeof THREE.PlaneGeometry>).parameters.height;
+    const rowsAt = (time: number) => {
+      gfx.update(time);
+      return Array.from({ length: 5 }, (_, i) => emittedLuma(emission, FACE_WHITE, height * ((i + 0.5) / 5 - 0.5)));
+    };
+    const first = rowsAt(6);
+    const samples = Array.from({ length: 30 }, (_, f) => rowsAt(6 + f / 30));
+    const peaks = first.map((_, i) => Math.max(...samples.map(rows => rows[i])));
+    assert.ok(Math.min(...peaks) < 0.5 * Math.max(...peaks), "one tube stays dark");
+    const dips = peaks.map((peak, i) => peak - Math.min(...samples.map(rows => rows[i])));
+    assert.ok(Math.max(...dips) > 0.25, "a live tube visibly dips");
+    rowsAt(9);
+    rowsAt(2);
+    assert.deepEqual(rowsAt(6), first);
+  });
+});
+
+test("lightboxes and digital screens honor the lamp color in the edge glow and on the scan", { timeout: 30_000 }, async t => {
+  const { spillTint } = await import("../src/lightBudget.ts");
+  const color = "#387da2", rgb = [56, 125, 162].map(v => v / 255);
+  await withSignDoc(async () => {
+    for (const item of [fittedSign("lightbox", { color }), bladeItem("lightbox", { color }), pylonItem("digital", { color })]) {
+      const e = sceneEngine();
+      const gfx = await buildGfx(e, signCfg([item]));
+      t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+      gfx.update(6);
+      const halo = meshesOf(gfx).find(m => m.layers.isEnabled(GFX_SEE_THROUGH_LAYER))!;
+      const mat = halo.material as InstanceType<typeof THREE.MeshBasicNodeMaterial>;
+      assert.equal(mat.blending, THREE.AdditiveBlending);
+      const emission = fitSurfaces.get(mat)!.emission as unknown as { value: InstanceType<typeof THREE.Vector3> };
+      assert.ok(emission.value.clone().normalize().distanceTo(new THREE.Vector3(...rgb).normalize()) < 1e-6);
+      const spill = e.pieceLights!.slots[0].radiance.value.clone().normalize();
+      assert.ok(spill.distanceTo(new THREE.Vector3(...spillTint(rgb)).normalize()) < 1e-6);
+      await assert.rejects(buildGfx(sceneEngine(), signCfg([{ ...item, color: "invalid" }])), new RegExp(item.name));
+    }
+  });
 });
 
 // ------------------------------------------------------------------------------------ horror on lit and classic signs

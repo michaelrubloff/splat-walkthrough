@@ -15,18 +15,18 @@
  * render log, never resized (src/kinds/pylonPlan.ts).
  */
 import * as THREE from "three/webgpu";
-import { float, mix, mx_noise_float, normalLocal, positionLocal, smoothstep, texture, uniform, uv, vec3 } from "three/tsl";
+import { float, fwidth, mix, mx_noise_float, normalLocal, positionLocal, texture, uniform, vec3 } from "three/tsl";
 import { designOf } from "../gfxDesign.ts";
-import { canvasTex, css, faceGroup, font, TPX } from "../gfxFace.ts";
-import { grain, kelvinColor, rng, soften } from "../gfxLook.ts";
+import { canvasTex, css, faceGroup, font, haloOpacity, TPX } from "../gfxFace.ts";
+import { grain, lampColor, rng, soften } from "../gfxLook.ts";
 import { deadMask, flickerGain, flickerPhase } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
 import { GFX_SEE_THROUGH_LAYER } from "../fitLayer.ts";
-import type { FitMaterialFactory } from "../fitLight.ts";
+import { UNCALIBRATED_BACKLIGHT, type FitMaterialFactory } from "../fitLight.ts";
 import type { PieceLight } from "../fitShade.ts";
 import type { Built, Ctx } from "../gfx.ts";
 import { pylonFrame, pylonLightAt, ramp, world, type PylonItem, type RGB } from "../gfxPlan.ts";
-import { lightPower, lightReach } from "../lightBudget.ts";
+import { lampLuminance, lightPower, lightReach } from "../lightBudget.ts";
 import {
   addBox, addMesh, arrowShape, bolt, capFont, chevrons, cut, measuredProblems, rowSpots, scale, slab,
 } from "./pylonParts.ts";
@@ -328,18 +328,19 @@ function makeGlass(k: Common): Part {
 }
 
 // -------------------------------------------------------------------------------------------------- digital
-const SCREEN_NAVY: RGB = [0.03, 0.05, 0.1];
+const SCREEN_FIELD: RGB = [0.08, 0.19, 0.32]; // stored pixel values before the lamp and the camera shoulder
+const SCREEN_SPILL: RGB = [0.37, 0.63, 0.86]; // blue field and bright type together
 const SCREEN_WHITE: RGB = [0.96, 0.97, 0.98];
-const SCREEN_GLOW = 1.15; // what the screen emits is its picture times this
+const PIXEL_WHITE_GLOW = 6; // peak lettering relative to the scan white, in linear light
 const BANDS = 24; // the screen's driver bands, 12 % of which die
 const CABINET = 0.14;
 const BEZEL = 0.03;
 
 /** How bright a digital pylon's screen is, on average, over the local white. */
-export const PYLON_SCREEN_GLOW = 1.2;
-/** A digital pylon's light at full ([spill]): its lettering's zone of screen at PYLON_SCREEN_GLOW; the reach follows. */
-export const digitalLight = (w: number, zoneHeight: number, live: number) => {
-  const power = lightPower(w * zoneHeight, PYLON_SCREEN_GLOW) * live;
+export const PYLON_SCREEN_GLOW = 2.4;
+/** A digital pylon's light at full ([spill]): its screen area at PYLON_SCREEN_GLOW; the reach follows. */
+export const digitalLight = (w: number, height: number, live: number) => {
+  const power = lightPower(w * height, PYLON_SCREEN_GLOW) * live;
   return { radius: lightReach(power), power };
 };
 
@@ -364,11 +365,19 @@ function makeDigital(k: Common): Part {
   const deadBands = x.deadBulbSeed === undefined ? Array<boolean>(BANDS).fill(false) : deadMask(x.deadBulbSeed, BANDS);
   const dead = deadBands.filter(Boolean).length;
   const print = texture(face.tex);
-  // The screen's backlight, held at 1: the flicker treatment already dims the glass's emission in the shader, at film
-  // time in the light's phase, so the picture dips with the light by one factor (driven here too, it dipped twice).
-  const glow = uniform(1);
-  const glass = cut(x.fitted({ color: [0.02, 0.02, 0.025], roughness: 0.1, metalness: 0,
-    emissionNode: print.rgb.mul(SCREEN_GLOW).mul(glow), elementMask: true }), it.ground);
+  const tint = lampColor(it, [0.96, 0.98, 1]);
+  const spillTint = it.color === undefined ? SCREEN_SPILL : tint;
+  const field = css(it.color === undefined ? SCREEN_FIELD : 0.25); // the lamp colors a neutral field for a chosen hue
+  const peak = x.backlight?.(PIXEL_WHITE_GLOW) ?? UNCALIBRATED_BACKLIGHT;
+  const glow = uniform(0); // power-on envelope; flicker is applied once by the material treatment
+  // The narrow gaps between 3 mm pixels resolve up close. At a distance use their average coverage.
+  const cell = positionLocal.xy.div(0.003);
+  const edge = cell.fract().sub(0.5).abs();
+  const pixel = edge.x.max(edge.y).smoothstep(0.38, 0.5).mul(-0.2).add(1);
+  const footprint = fwidth(cell);
+  const coverage = mix(pixel, float(0.96), footprint.x.max(footprint.y).smoothstep(0.25, 0.8));
+  const glass = cut(x.fitted({ color: [0.02, 0.02, 0.025], roughness: 0.24, metalness: 0,
+    emissionNode: print.rgb.mul(rgb(tint)).mul(peak).mul(coverage).mul(glow), elementMask: true, rustproof: true }), it.ground);
   glass.userData.screenGlow = glow; // read by the tests
   const panel = new THREE.Group();
   panel.position.set(0, (y0 + y1) / 2, CABINET / 2 + 0.002);
@@ -379,19 +388,20 @@ function makeDigital(k: Common): Part {
     addBox(panel, BEZEL, sh, 0.012, dark, s * (w / 2 + BEZEL / 2), 0, 0);
   }
   // the glow past the screen: soft at its edges, on the see-through layer
-  const tint = kelvinColor(x.cfg.place?.measured?.kelvin ?? 6500);
-  const haze = cut(x.fitted({ color: tint, emissive: tint.map(v => v * 0.45), roughness: 1, metalness: 0, seeThrough: true, elementMask: true }), it.ground);
-  const fall = uv().sub(0.5).abs().mul(2);
-  haze.opacityNode = float(1).sub(smoothstep(0.4, 1, fall.x.max(fall.y))).mul(0.26);
-  const spill = Math.min(0.25, h - y1, y0); // the glow stays inside the pylon's height
+  const spill = Math.min(0.25, h - y1, y0);
+  const haze = surface({ color: [0, 0, 0], emissive: spillTint.map(v => v * peak), roughness: 1,
+    metalness: 0, seeThrough: true, haloOnly: true, elementMask: true });
+  haze.blending = THREE.AdditiveBlending;
+  haze.opacityNode = haloOpacity(w, sh, spill, 0.30).mul(glow);
   addMesh(panel, new THREE.PlaneGeometry(w + 2 * spill, sh + 2 * spill), haze, 0, 0, 0.05).layers.set(GFX_SEE_THROUGH_LAYER);
   const live = (BANDS - dead) / BANDS;
   const flicker = treatments.includes("flicker");
   const phase = flickerPhase(x.seed);
   const flickerAt = (t: number) => flicker ? flickerGain(t, phase) : 1;
-  const { radius, power } = digitalLight(w, layout.zone.top - layout.zone.bottom, live);
+  const relativePower = Math.min(1, lampLuminance(spillTint) / lampLuminance(SCREEN_SPILL));
+  const { radius, power } = digitalLight(w, sh, live * relativePower);
   const { right } = pylonFrame(it);
-  const light: PieceLight = { name: it.name, at: pylonLightAt(it), span: [right[0] * w / 2, 0, right[2] * w / 2], color: tint, radius,
+  const light: PieceLight = { name: it.name, at: pylonLightAt(it), span: [right[0] * w / 2, 0, right[2] * w / 2], color: spillTint, radius,
     power: t => t < it.t0 || t >= (it.until ?? Infinity) ? 0 : power * ramp(t - it.t0, 1.2, 1.8) *
       flickerAt(t) };
   return { problems, detail: `${dead} dead`, built: {
@@ -401,9 +411,10 @@ function makeDigital(k: Common): Part {
       body.position.y = st.rise - h;
       panel.rotation.y = st.turn[0];
       c.setTransform(1, 0, 0, 1, 0, 0);
-      c.fillStyle = css(SCREEN_NAVY);
+      glow.value = ramp(s, 1.2, 1.8);
+      c.fillStyle = field;
       c.fillRect(0, 0, W, H);
-      c.fillStyle = css(x.c.accent); // a rule across the top of the picture
+      c.fillStyle = css(SCREEN_WHITE); // a rule across the top of the picture
       c.fillRect(0, 0, W, Math.max(2, Math.round(0.02 * TPX)));
       c.font = font(x.head, size);
       c.textAlign = "left";
@@ -415,7 +426,7 @@ function makeDigital(k: Common): Part {
         if (row.arrow !== "none") {
           // three chevrons, each brightest in turn: the arrow runs toward where it points
           const levels = [0, 1, 2].map(n => 0.5 + 0.5 * Math.cos(2 * Math.PI * (st.phase - n / 3)));
-          chevrons(c, row.arrow, spot.arrowX, cy, spot.size, row.arrow === "left" ? [...levels].reverse() : levels, x.c.accent);
+          chevrons(c, row.arrow, spot.arrowX, cy, spot.size, row.arrow === "left" ? [...levels].reverse() : levels, SCREEN_WHITE);
         }
         c.fillStyle = css(scale(SCREEN_WHITE, 0.16)); // the rule under a row
         c.fillRect(Math.round(0.03 * TPX), Math.round(cy + layout.pitch * TPX / 2), W - Math.round(0.06 * TPX), 1);

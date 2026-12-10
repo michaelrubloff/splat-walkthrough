@@ -81,7 +81,7 @@ function lightTube(root: THREE.Group, x: Fitted, it: ArrowItem): PieceLight {
     root.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 28, 0.018, 12, false), core));
     if (strength[i]) {
       const haze = x.fitted({ color: x.c.accent, emissive: emission, roughness: 0.86, metalness: 0,
-        seeThrough: true, elementMask: true });
+        seeThrough: true, haloOnly: true, elementMask: true });
       const facing = dot(normalWorld, cameraPosition.sub(positionWorld).normalize()).abs();
       haze.opacityNode = facing.pow(1.6).mul(0.22 * strength[i]);
       const halo = new THREE.Mesh(new THREE.TubeGeometry(curve, 28, 0.032, 12, false), haze);

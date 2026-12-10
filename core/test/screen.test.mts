@@ -121,6 +121,26 @@ const screenOf = (gfx: Built) => gfx.objects[0].userData.screen as {
   alive: number; modules?: Uint8Array; rows?: Uint8Array; monitors?: number[];
 };
 
+test("a selflit off screen keeps its casing and playback geometry with no emission or spill", { timeout: 30_000 }, async t => {
+  await withFrames(async () => {
+    for (const design of designs) {
+      const e = sceneEngine({ debugUnlitPiece: base.name });
+      const gfx = await buildGfx(e, cfgOf([screen(design)]));
+      t.after(() => { e.disposeGfxPieces?.(); for (const probe of e.probeTargets ?? []) probe.dispose(); });
+      await gfx.prepare(6);
+      gfx.update(6);
+      assert.ok(gfx.objects[0].visible);
+      assert.equal(e.pieceLights!.slots[0].radiance.value.length(), 0);
+      const materials = meshesOf(gfx).flatMap(m => Array.isArray(m.material) ? m.material : [m.material]);
+      assert.ok(materials.some(m => m.visible && !m.transparent), design);
+      for (const mat of materials) {
+        const emission = fitSurfaces.get(mat)!.emission as unknown as { value: InstanceType<typeof THREE.Vector3> };
+        assert.equal(emission.value.length(), 0, design);
+      }
+    }
+  });
+});
+
 test("every screen design draws with the scan's light, and the first is ledWall", { timeout: 10_000 }, () => {
   const cfg = { items: [] } as unknown as GfxConfig;
   assert.deepEqual(designsOf("screen").map(d => d.id), [...designs]);

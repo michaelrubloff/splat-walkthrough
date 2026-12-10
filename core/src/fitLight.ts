@@ -201,24 +201,16 @@ export function whiteGain(sh: Float32Array, white: Omit<WhitePatch, "at"> & { at
   return [0, 1, 2].map(c => rgb[c] / (WHITE_ALBEDO * irradiance[c])) as V3;
 }
 
-/** The most a face lit from within is drawn: this many times the local white, in linear light ([face-glow]). */
-export const FACE_GLOW = 1.3;
-/** A lit face's backlight (stored values) where the scan's white is unknown (a light without calibration). */
-export const UNCALIBRATED_BACKLIGHT = 0.5;
+/** Emitted luminance of an opal lightbox, relative to the scan's reference white, in linear light. */
+export const FACE_GLOW = 4;
+/** Minimum tube output in the film's stored color units, also used without a reference white. */
+export const UNCALIBRATED_BACKLIGHT = 0.90;
 
-/**
- * The light a face lit from within adds (stored values, luminance; FitMaterialOptions.emission takes it) so that the
- * part of it printed `albedo` (a diffuser's milky white), facing `normal`, is drawn at `glow` times the local white in
- * linear light, counting what it reflects of the place's light (the calibrated diffuse: albedo times the probe's
- * irradiance times the gain). A place bright enough that the face already reflects that much gets no backlight: a
- * lightbox in the sun looks unlit. Without a calibration (a bare probe), UNCALIBRATED_BACKLIGHT.
- */
-export function backlight(light: THREE.CubeTexture | FitLight | undefined, normal: V3, albedo: number, glow = FACE_GLOW): number {
-  if (!light || !("sh" in light) || !light.white) return UNCALIBRATED_BACKLIGHT;
-  const target = encodeSrgb(glow * luminance(light.white.map(decodeSrgb)));
-  const irradiance = evalIrradiance(light.sh, normal);
-  const diffuse = albedo * luminance(irradiance.map((v, c) => v * light.gain[c]));
-  return Math.max(0, target - diffuse);
+/** The lamp produces its own light. The fitted material adds what the unpowered face reflects separately. */
+export function backlight(light: THREE.CubeTexture | FitLight | undefined, glow = FACE_GLOW): number {
+  const white = light && "sh" in light && light.white ? luminance(light.white.map(decodeSrgb)) : 0;
+  const minimumWhite = decodeSrgb(UNCALIBRATED_BACKLIGHT) / FACE_GLOW;
+  return encodeSrgb(glow * Math.max(minimumWhite, white));
 }
 
 /** The shader twin of evalIrradiance: nine RGB coefficients and a unit normal. */
@@ -383,6 +375,7 @@ export const fitSurfaces = new WeakMap<THREE.Material, FitSurface>();
 const rgb = (v: RGB) => vec3(v[0], v[1], v[2]);
 const scalar = (v: number | Scalar) => typeof v === "number" ? float(v) : v;
 export type FitMaterialOptions = {
+  haloOnly?: boolean; // no physical surface when this piece's light is switched off
   wearRivets?: boolean; // a smooth sheet has patchy wear without a regular pattern of fasteners
   map?: THREE.Texture; color: RGB; roughness: number | Scalar; metalness: number | Scalar; emissive?: RGB; seeThrough?: boolean;
   albedoNode?: THREE.Node<"vec3">; emissionNode?: THREE.Node<"vec3">; elementMask?: boolean; trim?: RGB;

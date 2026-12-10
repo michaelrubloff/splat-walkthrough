@@ -72,7 +72,7 @@ export function chevrons(c: CanvasRenderingContext2D, dir: Arrow, cx: number, cy
   c.lineJoin = "miter";
   levels.forEach((level, k) => {
     const at = (k - 1) * 0.42 * size;
-    c.strokeStyle = css(scale(color, 0.15 + 0.85 * level));
+    c.strokeStyle = css(scale(color, 0.5 + 0.5 * level));
     c.beginPath();
     c.moveTo(at - 0.17 * size, -0.36 * size);
     c.lineTo(at + 0.17 * size, 0);

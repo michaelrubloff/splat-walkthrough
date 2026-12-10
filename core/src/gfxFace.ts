@@ -1,5 +1,6 @@
 /** The canvas-drawn plate faces that the signage builders share (src/gfx.ts and src/kinds/sign.ts). */
 import * as THREE from "three/webgpu";
+import { float, smoothstep, uv, vec2 } from "three/tsl";
 import type { Ctx } from "./gfx.ts";
 import type { RGB, UV, V3 } from "./gfxPlan.ts";
 import { grain, plate, soften, stipple, wear } from "./gfxLook.ts";
@@ -25,6 +26,19 @@ export const canvasTex = (w: number, h: number, renderer: THREE.WebGPURenderer) 
   tex.generateMipmaps = true;
   return { canvas, ctx, tex };
 };
+
+/**
+ * A see-through glow plane round a face w x h: clear over the face, `peak` at its edge, fading to nothing `out` from
+ * it. The plane is `out` larger than the face on every side unless `plane` gives its size and where the face's middle
+ * is on it (along its width, from its middle).
+ */
+export function haloOpacity(w: number, h: number, out: number, peak: number,
+  plane: { w: number; h: number; x: number } = { w: w + 2 * out, h: h + 2 * out, x: 0 }) {
+  const p = uv().sub(0.5).mul(vec2(plane.w, plane.h)).sub(vec2(plane.x, 0)).abs();
+  const beyond = p.sub(vec2(w / 2, h / 2)).max(0).length();
+  const inside = p.x.lessThan(w / 2).and(p.y.lessThan(h / 2));
+  return inside.select(float(0), float(1).sub(smoothstep(0, out, beyond)).mul(peak));
+}
 
 /** A group at `pos` whose +Z looks at a point of the room: +X is then the walker's right, +Y up. */
 export const faceGroup = (pos: V3, toward: UV) => {

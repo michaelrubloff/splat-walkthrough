@@ -10,6 +10,8 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- Lightbox signs and blades have brighter backlit faces, and digital pylons show bright type and running chevrons on a mid-blue screen. All three accept a lamp color and cast an additive edge glow and stronger spill. The self-lit still check switches off the named piece's light while keeping its hardware in view.
+
 - Fitted pieces warn once per unusable local white and stop with a place-sheet correction if the place white itself has an unusable gain. The focus check reports when no depth fits its printed precision. Both gfx-add and direct screen extraction add `/public/screens/` to an older project's `.gitignore` before writing footage.
 
 - When a sign, board or screen has nothing to hang from at its pin, gfx-add reports the nearest measured spot under a ceiling or beam within 10 m, with room coordinates, distance and direction.
