@@ -191,11 +191,12 @@ it. If the samples find nothing overhead within that, there is no height and the
 note under the beam or ceiling it should hang from. A `board` or a `screen` goes on the wall when `wallat` accepts the
 point and hangs only when it refuses and something is within 6 m above the ground; `--mount wall|hang` overrides.
 
-**Lettering** is sized from the reading distance: before it writes an entry, `gfx-add.mts` builds the piece, finds the
-farthest the camera is from it while it is finished and wholly in frame (`readingDistance` in `core/src/gfxReading.ts`:
-the moment `export-gfx.mts` judges its capitals at), sizes the capitals to about 24 px on the film's frame from there,
-and measures again until the distance stops growing. It says `lettering sized to read from <d> m`; a piece never seen
-finished and whole is sized from the note's camera. A `sign`, `label`, `pylon` and `board` grow to capitals of 0.35 m at
+**Lettering.** On the first write, `gfx-add.mts` sizes capitals for about 24 px at the farthest distance where the
+camera sees the finished piece whole, from the front, and clear of the scan. It measures again as the piece grows and
+reports `reading distance <d> m`. When it finds no such frame, it uses the note's camera for the reading distance.
+A timing edit keeps saved dimensions. If the new reading calls for a visibly different fit, the report gives the
+`--set` values to apply it. Entries saved before their dimensions were recorded still use the reading on rebuild.
+A `sign`, `label`, `pylon` and `board` grow to capitals of 0.35 m at
 most (a board by `scale`, and hung, its bottom no lower than 2.1 m over the floor), a `blade` to 1.4 x 1.0 m, a `marquee` from 0.6 m to 2 m;
 past that the piece keeps its largest lettering and warns with what to do. 24 px is the sizing target; the rule the guide
 holds a piece to is 18 px while its words are read. Set a size yourself with `--set <piece>.<field>=<value>`. A board's columns are

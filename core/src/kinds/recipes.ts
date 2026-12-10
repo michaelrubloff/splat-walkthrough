@@ -1,6 +1,6 @@
 import type { BladeItem, BoardItem, MarqueeItem, NeonItem, P3, PaintItem, PylonItem, ScreenItem, UV, WallFit } from "../gfxPlan.ts";
 import { BOARD_DEFAULTS, BOARD_DIMS, BOARD_HANG_DROP, BOARD_SCALE_RANGE, BOARD_STANDOFF, boardCap, boardCheck, boardGrid, boardSpan } from "./boardPlan.ts";
-import { BLADE_DESIGN_IDS, BLADE_H, BLADE_MAX_H, BLADE_MAX_W, BLADE_OUT, BLADE_PLATE_W, BLADE_STANDOFF, BLADE_W, bladeDefaults, bladeLettering, bladeSize, type BladeDesign } from "./bladePlan.ts";
+import { BLADE_CLEAR, BLADE_DESIGN_IDS, BLADE_H, BLADE_MAX_H, BLADE_MAX_W, BLADE_OUT, BLADE_PLATE_W, BLADE_STANDOFF, BLADE_W, bladeDefaults, bladeLettering, bladeSize, type BladeDesign } from "./bladePlan.ts";
 import { labelCapShare, labelMaxW, labelSize } from "./labelSize.ts";
 import { MARQUEE_CAP_DEFAULT, MARQUEE_CAP_MAX, MARQUEE_DESIGN_IDS, MARQUEE_STANDOFF, marqueeCapWarning, marqueeSpan } from "./marqueePlan.ts";
 import { NEON_DESIGN_IDS, NEON_SHAPES, NEON_STANDOFF, neonSpan } from "./neonPlan.ts";
@@ -35,7 +35,7 @@ export type RecipeInput = {
   aspect?: number; // a screen: its clip's height over its width (from the folder's manifest.json)
   ground: number;
   underside?: number;
-  // A rebuild of the same design keeps the fitted fields in sized. A newly selected design fits afresh.
+  // A rebuild keeps the fitted fields in sized. A board changing designs needs a new grid and scale.
   rebuild?: boolean;
   sized?: Record<string, unknown>;
   faceToward?: UV;
@@ -185,11 +185,47 @@ function signFitCap(input: RecipeInput) {
   return Math.min(signWanted(input, input.anchor), Math.max(SIGN_DEFAULT_H, signRoom(input)) * SIGN_CAP_SHARE);
 }
 
+/** Save the physical size even when the entry leaves its default unwritten. Explicit settings already persist in set. */
+function saveDimensions(defaults: Record<string, number | undefined>) {
+  return (item: Record<string, unknown>, input: RecipeInput) => {
+    const dimensions: Record<string, number> = {};
+    for (const [field, fallback] of Object.entries(defaults)) {
+      const value = item[field] ?? fallback;
+      if (input.set?.[field] === undefined && typeof value === "number") dimensions[field] = value;
+    }
+    return Object.keys(dimensions).length ? dimensions : undefined;
+  };
+}
+const savePlate = saveDimensions({ w: undefined, h: undefined });
+
 /** Offer the current reading's fit only for dimensions that are still under the recipe's control. */
-function readingFitWarning(input: RecipeInput, item: Record<string, unknown>, fit: Record<string, number>) {
-  const edits = Object.entries(fit).filter(([field, value]) => input.set?.[field] === undefined && item[field] !== value);
-  return edits.length ? [`Warning - kept the saved size. The current reading would choose a different size. `
-    + `To apply it, use ${edits.map(([field, value]) => `--set ${input.name}.${field}=${value}`).join(" ")}`] : [];
+function readingFitWarning(input: RecipeInput, item: Record<string, unknown>, fit: Record<string, unknown>) {
+  const edits: string[] = [];
+  let significant = false;
+  for (const [field, value] of Object.entries(fit)) {
+    const kept = item[field];
+    if (input.set?.[field] !== undefined || typeof value !== "number" || typeof kept !== "number" || kept === value) continue;
+    if (Math.abs(value - kept) > Math.max(0.005, kept * 0.02)) significant = true;
+    // Once any change is visible, include the whole fit (a blade's width and reach, for example).
+    edits.push(`--set ${input.name}.${field}=${value}`);
+  }
+  return significant ? [`Warning - kept the saved size. The current reading would choose a different size. `
+    + `To apply it, use ${edits.join(" ")}`] : [];
+}
+
+/** Run the same recipe at the new reading to get its suggested dimensions, including any unwritten defaults. */
+function freshReadingWarning(recipe: Recipe, item: Record<string, unknown>, input?: RecipeInput) {
+  if (!input?.rebuild || !input.sized || !input.viewer) return [];
+  const fresh = { ...input, rebuild: false, sized: undefined };
+  const fit = recipe.sized?.(recipe.build(fresh).item, fresh);
+  if (!fit) return [];
+  if (recipe.kind === "blade") {
+    // Keep the near edge clear of the wall when the user has already set the other dimension.
+    const { w, out } = input.set ?? {};
+    if (typeof w === "number" && typeof fit.out === "number") fit.out = Math.max(fit.out, w + BLADE_CLEAR);
+    if (typeof out === "number" && typeof fit.w === "number") fit.w = Math.min(fit.w, out - BLADE_CLEAR);
+  }
+  return readingFitWarning(input, item, fit);
 }
 
 const hungOver = (item: BoardItem, input: RecipeInput | undefined) =>
@@ -433,12 +469,7 @@ const recipes = {
     usesLine: false,
     reads: true,
     selfLit: design => design === "lightbox",
-    sized(item, input) {
-      return {
-        ...(input.set?.h === undefined && { h: item.h }),
-        ...(input.set?.w === undefined && { w: item.w }),
-      };
-    },
+    sized: savePlate,
     warn(item, input) {
       const reading = readingOf(input, item.at as UV);
       const h = reading && upCm(needed(reading) / SIGN_CAP_SHARE);
@@ -490,14 +521,16 @@ const recipes = {
     usesLine: false,
     reads: true,
     selfLit: design => design === "callout",
+    sized: savePlate,
     warn(item, input) {
       const it = item as unknown as { name: string; text: string; sub?: string; design?: string; h: number; at: UV };
       const reading = readingOf(input, it.at), share = labelCapShare(!!it.sub);
       const { needW } = labelSize(it.text, it.sub, it.design, it.h * share);
       const most = labelMaxW(it.design);
+      const fit = freshReadingWarning(RECIPES.label, item, input);
       return [
-        ...listed(readWarning(it.h * share, reading, `a label's capitals are ${SIGN_MAX_CAP} m at most`,
-          reading && `set a taller plate with --set ${it.name}.h=${upCm(needed(reading) / share)}`)),
+        ...(fit.length ? fit : listed(readWarning(it.h * share, reading, `a label's capitals are ${SIGN_MAX_CAP} m at most`,
+          reading && `set a taller plate with --set ${it.name}.h=${upCm(needed(reading) / share)}`))),
         ...(needW > most + 1e-9 ? [`the words need a plate ${needW.toFixed(2)} m wide, and a ${it.design === "placard" ? "placard" : "label"} is ${most} m `
           + "wide at most: the lettering comes out smaller than its plate; shorten them"] : []),
       ];
@@ -586,10 +619,13 @@ const recipes = {
     },
     reads: true,
     warn(item, input) {
-      const it = item as unknown as BladeItem, { w, h, out } = bladeDefaults(it), warnings: string[] = [];
+      const it = item as unknown as BladeItem, { w, h, out } = bladeDefaults(it);
+      const warnings: string[] = [];
       if (w > BLADE_W || h > BLADE_H) {
         warnings.push(`the blade is ${w} x ${h} m, out to ${out} m (defaults ${BLADE_W} x ${BLADE_H}, out to ${BLADE_OUT} m)`);
       }
+      const fit = freshReadingWarning(RECIPES.blade, item, input);
+      if (fit.length) return [...warnings, ...fit];
       const letters = bladeLettering(it, (BLADE_DESIGN_IDS as readonly string[]).includes(it.design ?? "") ? it.design as BladeDesign : "enamelShop");
       const short = readWarning(letters.cap, readingOf(input, it.at), `a blade is ${BLADE_MAX_W} m wide at most (${BLADE_MAX_H} m tall, capitals of ${SIGN_MAX_CAP} m)`,
         letters.limited ? `shorten the words or set a wider sign with --set ${it.name}.w=<m>` : `set a taller sign with --set ${it.name}.h=<m>`);
@@ -599,6 +635,7 @@ const recipes = {
       }
       return warnings;
     },
+    sized: saveDimensions({ w: BLADE_W, h: BLADE_H, out: BLADE_OUT }),
     build(input) {
       const { wall } = input;
       if (!wall) throw new Error(`${input.name} needs the wall at its point: pin a note on the wall itself`);
@@ -635,9 +672,13 @@ const recipes = {
     usesLine: false,
     selfLit: design => design === "digital",
     reads: true,
+    sized: saveDimensions({ cap: PYLON_CAP_DEFAULT }),
     warn(item, input) {
       const reading = readingOf(input, item.at as UV);
-      return [...pylonProblems(item as unknown as PylonItem),
+      const problems = pylonProblems(item as unknown as PylonItem);
+      const fit = freshReadingWarning(RECIPES.pylon, item, input);
+      if (fit.length) return [...problems, ...fit];
+      return [...problems,
         ...listed(readWarning((item.cap as number | undefined) ?? PYLON_CAP_DEFAULT, reading, `a pylon's capitals are ${SIGN_MAX_CAP} m at most`,
           reading && `set taller ones with --set ${item.name}.cap=${Math.min(0.6, upCm(needed(reading)))}`))];
     },
@@ -681,9 +722,12 @@ const recipes = {
       return { w: span.w, top: (item.at as P3).y + span.h / 2 };
     },
     reads: true,
+    sized: saveDimensions({ cap: MARQUEE_CAP_DEFAULT }),
     warn(item, input) {
       const reading = readingOf(input, item.at as P3);
       if (!reading) return [];
+      const fit = freshReadingWarning(RECIPES.marquee, item, input);
+      if (fit.length) return fit;
       const cap = (item.cap as number | undefined) ?? MARQUEE_CAP_DEFAULT;
       // at its largest it can only be nearer; smaller than it reads (the user's --set), the height that reads
       if (cap >= MARQUEE_CAP_MAX - 1e-9) return listed(readWarning(cap, reading, `a marquee's capitals are ${MARQUEE_CAP_MAX} m at most`));

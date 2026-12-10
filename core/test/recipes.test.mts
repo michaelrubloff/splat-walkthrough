@@ -8,7 +8,7 @@ import { signCapHeight, signSize } from "../src/kinds/signSize.ts";
 import { labelSize } from "../src/kinds/labelSize.ts";
 import * as neonPlan from "../src/kinds/neonPlan.ts";
 import { marqueeCapPx, marqueeSpan } from "../src/kinds/marqueePlan.ts";
-import { bladeDefaults, bladeLettering, BLADE_H, BLADE_OUT, BLADE_PLATE_W, BLADE_W } from "../src/kinds/bladePlan.ts";
+import { bladeCheck, bladeDefaults, bladeLettering, BLADE_H, BLADE_OUT, BLADE_PLATE_W, BLADE_W } from "../src/kinds/bladePlan.ts";
 import { PYLON_CAP_DEFAULT, pylonProblems } from "../src/kinds/pylonPlan.ts";
 import { boardCap, boardGrid, boardSpan } from "../src/kinds/boardPlan.ts";
 import { screenSpan } from "../src/kinds/screenPlan.ts";
@@ -1109,6 +1109,9 @@ test("a saved hung screen or disc wall rebuilt by --set keeps its size and only 
   assert.ok((first.w as number) < 1.6);
   const sized = RECIPES.screen.sized!(first, screen);
   assert.deepEqual(sized, { w: first.w });
+  const savedScreen = { ...screen, sized };
+  const bezel = rebuildInput(RECIPES.screen, savedScreen, applySet(savedScreen, "design", "bezel"));
+  assert.equal(RECIPES.screen.build(bezel).item.w, first.w, "a new housing keeps the fitted picture width");
   assert.equal(RECIPES.screen.build({ ...screen, sized, set: { loop: true }, rebuild: true }).item.w, first.w);
   assert.equal(RECIPES.screen.sized!(RECIPES.screen.build({ ...screen, underside: 6 }).item, { ...screen, underside: 6 }), undefined);
 
@@ -1178,6 +1181,88 @@ test("a board saved at scale one and an uncapped sign keep their sizes and offer
     for (const k of fields) assert.equal(applied[k], wanted[k]);
     assert.doesNotMatch(recipe.warn!(applied, accepted).join("\n"), /current reading would choose/);
   }
+});
+
+for (const [kind, fields] of [
+  ["label", ["w", "h"]], ["blade", ["w", "h", "out"]], ["pylon", ["cap"]], ["marquee", ["cap"]],
+] as const) {
+  test(`a ${kind} keeps its reading-derived dimensions across a timing edit`, timeout, () => {
+    const recipe = RECIPES[kind];
+    for (const [before, after] of [[2, 45], [45, 2]]) {
+      const first = { ...reading[kind], viewer: readFrom(before) };
+      const sized = recipe.sized!(recipe.build(first).item, first)!;
+      assert.deepEqual(Object.keys(sized).sort(), [...fields].sort(), "save even the unwritten defaults");
+      const saved = { ...first, sized };
+      const edit = rebuildInput(recipe, saved, applySet({ ...saved, viewer: readFrom(after) }, "t0", 5));
+      const kept = recipe.build(edit).item;
+      const fresh = { ...edit, rebuild: false, sized: undefined };
+      const wanted = recipe.sized!(recipe.build(fresh).item, fresh)!;
+      const offer = recipe.warn!(kept, edit).find(line => line.includes("kept the saved size"));
+      assert.ok(offer);
+      let accepted = edit;
+      for (const field of fields) {
+        assert.equal(kept[field], sized[field]);
+        assert.notEqual(wanted[field], sized[field]);
+        assert.ok(offer.includes(`--set ${first.name}.${field}=${wanted[field]}`), offer);
+        accepted = applySet(accepted, field, wanted[field]);
+      }
+      const applied = recipe.build(accepted).item;
+      for (const field of fields) assert.equal(applied[field], wanted[field]);
+      assert.equal(recipe.sized!(applied, accepted), undefined, "all dimensions explicitly set");
+      assert.doesNotMatch(recipe.warn!(applied, accepted).join("\n"), /kept the saved size/);
+      const legacy = { ...edit, sized: undefined };
+      assert.deepEqual(recipe.build(legacy).item, recipe.build(fresh).item, "legacy entry follows the reading");
+    }
+  });
+}
+
+test("a sign keeps its saved plate across designs and omits dimensions the user set", timeout, () => {
+  const recipe = RECIPES.sign;
+  const first = { ...reading.sign, viewer: readFrom(2) };
+  const plate = recipe.build(first).item;
+  const saved = { ...first, sized: recipe.sized!(plate, first) };
+  const edit = rebuildInput(recipe, saved, applySet({ ...saved, viewer: readFrom(15) }, "design", "lightbox"));
+  const lightbox = recipe.build(edit).item;
+  assert.deepEqual([lightbox.design, lightbox.w, lightbox.h], ["lightbox", plate.w, plate.h]);
+  assert.match(recipe.warn!(lightbox, edit).join("\n"), /kept the saved size/);
+  assert.deepEqual(recipe.sized!(plate, applySet(first, "w", 3)), { h: plate.h });
+  assert.equal(recipe.sized!(plate, { ...first, set: { h: 1, w: 3 } }), undefined);
+});
+
+test("a blade's suggested fit clears the wall when its reach or width is already set", timeout, () => {
+  const recipe = RECIPES.blade;
+  for (const [field, before, after] of [["out", 2, 45], ["w", 45, 2]] as const) {
+    const first = { ...reading.blade, viewer: readFrom(before) };
+    const sized = recipe.sized!(recipe.build(first).item, first)!;
+    const saved = applySet({ ...first, sized }, field, sized[field]);
+    let edit = rebuildInput(recipe, saved, applySet({ ...saved, viewer: readFrom(after) }, "t0", 5));
+    const offer = recipe.warn!(recipe.build(edit).item, edit).find(line => line.includes("kept the saved size"));
+    assert.ok(offer);
+    assert.ok(!offer.includes(`--set ${first.name}.${field}=`), offer);
+    for (const [, key, value] of offer.matchAll(/--set [\w-]+\.(\w+)=([\d.]+)/g)) {
+      edit = applySet(edit, key, Number(value));
+    }
+    const item = recipe.build(edit).item;
+    assert.equal(item[field], sized[field]);
+    bladeCheck(item as never);
+  }
+});
+
+test("a fit warning ignores a change within two percent or five millimeters", timeout, () => {
+  const recipe = RECIPES.pylon;
+  const first = { ...reading.pylon, viewer: readFrom(11) };
+  const sized = recipe.sized!(recipe.build(first).item, first)!;
+  const cap = sized.cap as number;
+  for (const [change, warn] of [[0.001, false], [0.0045, false], [0.006, true]] as const) {
+    const edit = { ...first, sized, rebuild: true, viewer: readFrom(11 * (cap + change) / cap) };
+    const lines = recipe.warn!(recipe.build(edit).item, edit);
+    assert.equal(lines.some(line => line.includes("kept the saved size")), warn);
+  }
+  const sign = RECIPES.sign;
+  const signInput = { ...reading.sign, viewer: readFrom(15) };
+  const plate = sign.sized!(sign.build(signInput).item, signInput);
+  const edit = { ...signInput, sized: plate, rebuild: true, viewer: readFrom(15 * 1.01) };
+  assert.doesNotMatch(sign.warn!(sign.build(edit).item, edit).join("\n"), /kept the saved size/);
 });
 
 test("a hung board wider than 3 m stays as built and warns, naming its width and the --set that narrows it", timeout, () => {

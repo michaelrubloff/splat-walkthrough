@@ -649,10 +649,10 @@ export function applySet(saved: RecipeInput, field: string, value: unknown): Rec
   return { ...saved, set: { ...saved.set, [field]: value } };
 }
 
-/** A change of design starts a new fit. Compare after all edits, while keeping the user's explicit dimensions. */
+/** Only a board changes grid units and cell pitch with its design. Compare after all edits. */
 export function rebuildInput(recipe: Recipe, saved: RecipeInput, edited: RecipeInput): RecipeInput {
   const original = saved.set?.design ?? saved.design ?? designsOf(recipe.kind)[0]?.id;
-  if (recipe.sized && edited.set?.design !== undefined && edited.set.design !== original) {
+  if (recipe.kind === "board" && edited.set?.design !== undefined && edited.set.design !== original) {
     return { ...edited, sized: undefined, rebuild: false };
   }
   return { ...edited, rebuild: true };
