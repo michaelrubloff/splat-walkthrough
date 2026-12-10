@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -24,6 +24,7 @@ import {
   reopen,
   submit,
   takeNext,
+  takeRequest,
   withdraw,
   type RequestHistory,
 } from "../src/requests.mts";
@@ -648,6 +649,214 @@ test("a close with no film change makes one agent step; after a restart a repeat
     assert.equal(readFileSync(blockingPath, "utf8").trim(), "// the user's own edit", "undo leaves the user's edit");
     assert.equal(loadDrafts(dir)[0].status, "open");
     assert.equal(loadDrafts(dir)[0].stage, "draft");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a new caller closing a request whose taker has gone adopts it: the one agent step holds every write since the original take", TEST_TIMEOUT, () => {
+  const dir = mkdtempSync(join(tmpdir(), "req-adopt-close-"));
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    const gfxPath = join(dir, "src", "gfxItems.ts");
+    writeFileSync(gfxPath, "// original\n", "utf8");
+    const history = openHistory(dir);
+    addDraft(dir, SAMPLE_DRAFT);
+    submit(dir);
+    const taken = takeNext(dir, history, "agent-eb6d0a");
+    assert.ok(!("none" in taken));
+    const takenAt = loadDrafts(dir)[0].takenAt;
+
+    // The first session asks the user a question and ends. The resumed one (a new MCP server, a new caller id) edits
+    // the film from its transcript: Edit (a temp file renamed over the file), then sed -i (its own temp file).
+    const editTemp = join(dir, "src", "gfxItems.ts.tmp.13168.b1cf449f6eb9");
+    writeFileSync(editTemp, "// sign\n", "utf8");
+    history.record(["src"], "outside", outsideLabel);
+    renameSync(editTemp, gfxPath);
+    history.record(["src"], "outside", outsideLabel);
+    const sedTemp = join(dir, "src", "sedyiCAAT");
+    writeFileSync(sedTemp, "// sign, 1.8 m\n", "utf8");
+    history.record(["src"], "outside", outsideLabel);
+    renameSync(sedTemp, gfxPath);
+    history.record(["src"], "outside", outsideLabel);
+    assert.ok(history.list().length >= 4, "the resumed session's writes are outside steps");
+
+    const gone = (caller: string) => caller === "agent-eb6d0a";
+    const closed = closeRequest(dir, history, "d1", "agent-d1ce1b", "Hung the sign at 7.5 s, 1.8 m", gone);
+    assert.equal(closed.request.status, "done");
+    assert.equal(closed.adopted, true, "the answer says the request was adopted");
+    const draft = loadDrafts(dir)[0];
+    assert.equal(draft.takenBy, "agent-d1ce1b", "the new caller holds it now");
+    assert.equal(draft.takenAt, takenAt, "the original take's step is kept");
+    const steps = history.list();
+    assert.deepEqual(steps.map((s) => [s.who, s.requestId]), [["agent", "d1"]], "every write since the original take is in the one agent step");
+    assert.deepEqual(steps[0].files.map((f) => f.rel), ["src/gfxItems.ts"], "files created and deleted inside the request are not in it");
+
+    // Undo of that one step removes the sign and reopens the request
+    history.onUndoAgent((requestId) => reopen(dir, requestId));
+    history.undo();
+    assert.equal(readFileSync(gfxPath, "utf8"), "// original\n");
+    const back = loadDrafts(dir)[0];
+    assert.deepEqual([back.status, back.stage, back.takenBy, back.takenAt], ["open", "draft", null, null]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a new caller closing a request whose taker is still connected is refused as before, and nothing changes; a done request answers its repeat once its taker has gone", TEST_TIMEOUT, () => {
+  const dir = mkdtempSync(join(tmpdir(), "req-adopt-live-"));
+  try {
+    for (const kind of ["draft", "note"] as const) {
+      const fake = makeFakeHistory(5);
+      const id = kind === "draft" ? `d${addDraft(dir, SAMPLE_DRAFT).id}` : `n${addNote(dir, SAMPLE_NOTE).id}`;
+      submit(dir, [id]);
+      const taken = takeNext(dir, fake.history, `agent-a-${kind}`);
+      assert.ok(!("none" in taken));
+      assert.equal(taken.id, id);
+      fake.setStepId(9);
+      const store = join(dir, "review", kind === "draft" ? "drafts.json" : "notes.json");
+      const before = readFileSync(store, "utf8");
+      const live = () => false;
+      assert.throws(
+        () => closeRequest(dir, fake.history, id, `agent-b-${kind}`, "hijack", live),
+        (err: Error) => err.message === `request ${id} is taken by another caller; close it with the caller id that took it`,
+      );
+      assert.equal(readFileSync(store, "utf8"), before, "nothing changed");
+      assert.deepEqual(fake.calls, [], "no step");
+
+      // The taker closes it, then ends. A repeated close with the same reply by the resumed session is answered.
+      closeRequest(dir, fake.history, id, `agent-a-${kind}`, "fitted", live);
+      assert.throws(() => closeRequest(dir, fake.history, id, `agent-b-${kind}`, "fitted", live), /taken by another caller/);
+      const again = closeRequest(dir, fake.history, id, `agent-b-${kind}`, "fitted", (c) => c === `agent-a-${kind}`);
+      assert.equal(again.request.status, "done");
+      assert.equal(again.adopted, true);
+      assert.equal(fake.calls.length, 1, "no second step");
+      assert.deepEqual(fake.calls[0], { sinceStepId: 5, requestId: id, label: `agent: request ${id}, fitted` });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("take hands a new caller a gone taker's request before the oldest submitted one, keeping its takenAt; its own comes first; a taker that comes back is another caller", TEST_TIMEOUT, () => {
+  const dir = mkdtempSync(join(tmpdir(), "req-adopt-take-"));
+  try {
+    const fake = makeFakeHistory(1);
+    for (const text of ["first", "second", "third", "fourth"]) addDraft(dir, { ...SAMPLE_DRAFT, text });
+    submit(dir);
+    const gone = new Set<string>();
+    const isGone = (caller: string) => gone.has(caller);
+    const draft = (num: number) => loadDrafts(dir).find((d) => d.id === num)!;
+
+    fake.setStepId(5);
+    assert.equal((takeNext(dir, fake.history, "agent-a", isGone) as { id: string }).id, "d1");
+    fake.setStepId(6);
+    assert.equal((takeNext(dir, fake.history, "agent-c", isGone) as { id: string }).id, "d2");
+
+    // agent-a's session ends: the next caller to take gets d1, adopted, not the oldest submitted (d3)
+    gone.add("agent-a");
+    fake.setStepId(9);
+    const adopted = takeRequest(dir, fake.history, "agent-b", isGone);
+    assert.ok(!("none" in adopted));
+    assert.equal(adopted.request.id, "d1");
+    assert.equal(adopted.request.stage, "taken");
+    assert.equal(adopted.adopted, true);
+    assert.deepEqual([draft(1).takenBy, draft(1).takenAt], ["agent-b", 5], "adopted with its original takenAt");
+    const repeat = takeRequest(dir, fake.history, "agent-b", isGone);
+    assert.ok(!("none" in repeat));
+    assert.equal(repeat.request.id, "d1", "the same caller gets the same request");
+    assert.equal(repeat.adopted, undefined, "it is its own now");
+    assert.deepEqual([draft(2).takenBy, draft(2).takenAt], ["agent-c", 6], "a live caller's request is not handed out");
+
+    // agent-a comes back: it is another caller now, and gets the normal 409 and the next submitted request
+    gone.delete("agent-a");
+    assert.throws(() => closeRequest(dir, fake.history, "d1", "agent-a", "mine", isGone), /d1 is taken by another caller/);
+    const a = takeNext(dir, fake.history, "agent-a", isGone);
+    assert.ok(!("none" in a));
+    assert.equal(a.id, "d3");
+    assert.equal(draft(3).takenAt, 9);
+
+    // Two takers end: the older request is adopted first; a caller's own request comes before any adoption
+    gone.add("agent-b");
+    gone.add("agent-c");
+    fake.setStepId(12);
+    const d = takeRequest(dir, fake.history, "agent-d", isGone);
+    assert.ok(!("none" in d));
+    assert.equal(d.request.id, "d1");
+    assert.deepEqual([draft(1).takenBy, draft(1).takenAt], ["agent-d", 5]);
+    const own = takeRequest(dir, fake.history, "agent-d", isGone);
+    assert.ok(!("none" in own));
+    assert.equal(own.request.id, "d1", "its own request first, though d2 is free to adopt");
+    closeRequest(dir, fake.history, "d1", "agent-d", "done", isGone);
+    assert.deepEqual(fake.calls.at(-1), { sinceStepId: 5, requestId: "d1", label: "agent: request d1, done" }, "the step starts at the original take");
+    const next = takeRequest(dir, fake.history, "agent-d", isGone);
+    assert.ok(!("none" in next));
+    assert.deepEqual([next.request.id, next.adopted], ["d2", true]);
+    assert.deepEqual([draft(2).takenBy, draft(2).takenAt], ["agent-d", 6]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("with nothing to hand out, take names the requests that live callers hold; takeNext keeps its old answer", TEST_TIMEOUT, () => {
+  const dir = mkdtempSync(join(tmpdir(), "req-held-"));
+  try {
+    const fake = makeFakeHistory(3);
+    addDraft(dir, SAMPLE_DRAFT);
+    addNote(dir, SAMPLE_NOTE);
+    submit(dir);
+    takeNext(dir, fake.history, "agent-a");
+    takeNext(dir, fake.history, "agent-c");
+    addDraft(dir, { ...SAMPLE_DRAFT, text: "not sent" });
+    const live = () => false;
+    assert.deepEqual(takeRequest(dir, fake.history, "agent-b", live), {
+      none: true,
+      unsent: 1,
+      held: [{ id: "d1", takenBy: "agent-a" }, { id: "n1", takenBy: "agent-c" }],
+    });
+    assert.deepEqual(takeNext(dir, fake.history, "agent-b", live), { none: true, unsent: 1 });
+    assert.equal((takeRequest(dir, fake.history, "agent-a", live) as { request: { id: string } }).request.id, "d1", "a holder taking again gets its own");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an adopted request's step also folds the edits the gone taker made through the window, and leaves an unrelated caller's", TEST_TIMEOUT, () => {
+  const dir = mkdtempSync(join(tmpdir(), "req-adopt-own-edits-"));
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    const blockingPath = join(dir, "src", "blocking.ts");
+    const otherPath = join(dir, "src", "other.ts");
+    const thirdPath = join(dir, "src", "third.ts");
+    writeFileSync(blockingPath, "// original\n", "utf8");
+    const history = openHistory(dir);
+    addDraft(dir, SAMPLE_DRAFT);
+    submit(dir);
+    takeNext(dir, history, "agent-a");
+    // agent-a's set_value: an agent step with its caller and no request yet (as POST /api/v1/edit records it)
+    writeFileSync(blockingPath, "// agent-a's edit\n", "utf8");
+    history.record(["src/blocking.ts"], "agent", "agent: dissolve speed 4 → 6", null, "agent-a");
+
+    const isGone = (caller: string) => caller === "agent-a";
+    const got = takeRequest(dir, history, "agent-b", isGone);
+    assert.ok(!("none" in got));
+    assert.equal(got.adopted, true);
+    writeFileSync(otherPath, "// agent-b's file\n", "utf8");
+    history.record(["src/other.ts"], "agent", "agent: other", null, "agent-b");
+    writeFileSync(thirdPath, "// someone else's\n", "utf8");
+    const unrelated = history.record(["src/third.ts"], "agent", "agent: third", null, "agent-x")!;
+
+    const closed = closeRequest(dir, history, "d1", "agent-b", "Slowed the dissolve", isGone);
+    assert.equal(closed.note, undefined);
+    const steps = history.list();
+    assert.deepEqual(steps.map((s) => [s.id === unrelated.id ? "unrelated" : s.who, s.requestId]), [["agent", "d1"], ["unrelated", null]]);
+    assert.deepEqual(steps[0].files.map((f) => f.rel).sort(), ["src/blocking.ts", "src/other.ts"], "both sessions' edits are in the one step");
+
+    history.onUndoAgent((requestId) => reopen(dir, requestId));
+    history.undo();
+    assert.equal(readFileSync(blockingPath, "utf8"), "// original\n");
+    assert.equal(existsSync(otherPath), false);
+    assert.equal(readFileSync(thirdPath, "utf8"), "// someone else's\n", "the unrelated caller's edit stays");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

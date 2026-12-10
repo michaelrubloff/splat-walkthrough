@@ -11,6 +11,7 @@ export type Note = {
   stage?: Stage;
   takenBy?: string | null;
   takenAt?: number | null;
+  takenFrom?: string[]; // as on a draft: earlier takers whose sessions ended
   where: { u: number; v: number; y: number; place: number; world: Vec3 };
   looking: { yawDeg: number; pitchDeg: number; target: string | null };
   active: { walk: string | null; effects: string[]; graphics: string[]; speed: number };
@@ -21,7 +22,7 @@ export type Note = {
   reply: string | null;
 };
 
-export type NewNote = Omit<Note, "id" | "made" | "status" | "reply" | "thumb" | "stage" | "takenBy" | "takenAt">;
+export type NewNote = Omit<Note, "id" | "made" | "status" | "reply" | "thumb" | "stage" | "takenBy" | "takenAt" | "takenFrom">;
 export type NotePatch = Partial<Pick<Note, "text" | "status" | "reply">>;
 
 export const formatNoteTime = (t: number): string => {

@@ -862,8 +862,10 @@
           "$any": "the JPEG at the request's time as {jpeg, t} (jpeg is base64), or {error} when no page is open or it did not answer; the take itself still succeeded"
         },
         "$optional": [
-          "still"
-        ]
+          "still",
+          "adopted"
+        ],
+        "adopted": true
       },
       "also": [
         {
@@ -871,7 +873,16 @@
           "when": "nothing is submitted; unsent counts the drafts the user has not submitted",
           "answer": {
             "none": true,
-            "unsent": 0
+            "unsent": 0,
+            "$optional": [
+              "held"
+            ],
+            "held": [
+              {
+                "id": "d1",
+                "connected": true
+              }
+            ]
           }
         }
       ],
@@ -1087,9 +1098,11 @@
           }
         },
         "$optional": [
-          "note"
+          "note",
+          "adopted"
         ],
-        "note": "Kept as separate undo steps, because the same file was edited after them (by the user or another agent): src/blocking.ts (step 3). Undoing this request leaves them."
+        "note": "Kept as separate undo steps, because the same file was edited after them (by the user or another agent): src/blocking.ts (step 3). Undoing this request leaves them.",
+        "adopted": true
       },
       "errors": [
         {

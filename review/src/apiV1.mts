@@ -14,7 +14,7 @@ import {
   giveBack,
   listRequests,
   submit,
-  takeNext,
+  takeRequest,
   withdraw,
   type Request,
   type Stage,
@@ -432,6 +432,7 @@ async function handleRequests(
     context: await contextFor(d.film(), request),
   });
   const find = (id: string): Request | undefined => listRequests(d.root, { status: "all" }).find((r) => r.id === id);
+  const isGone = (caller: string): boolean => d.link.isGone(caller);
   const missing = (id: string): string => `no request ${id}; read GET /api/v1/requests for the ids`;
 
   try {
@@ -466,13 +467,19 @@ async function handleRequests(
         // File film-file changes the watcher has not reported yet, so the take marks a clean point in the history
         // and the user's own film edit is not swept into the agent's step.
         d.history().record(["src"], "outside", outsideLabel);
-        const taken = takeNext(d.root, d.history(), b.caller);
-        if ("none" in taken) return send(200, taken);
+        // A request whose taker's session has ended (no check-in for 45 s) is handed over, adopted, with its takenAt.
+        const taken = takeRequest(d.root, d.history(), b.caller, isGone);
+        if ("none" in taken) {
+          // `held`: the requests other callers hold; `connected` false while the window has not heard from one since it started.
+          const held = (taken.held ?? []).map((h) => ({ id: h.id, connected: d.link.isConnected(h.takenBy) }));
+          return send(200, { none: true, unsent: taken.unsent, ...(held.length ? { held } : {}) });
+        }
         // The still shows the film at the request's time; a missing page or a slow one is the still's error, never the take's.
-        const [full, shot] = await Promise.all([withContext(taken), grabStill(d, taken.t)]);
+        const [full, shot] = await Promise.all([withContext(taken.request), grabStill(d, taken.request.t)]);
         return send(200, {
           ...full,
           still: shot.ok ? { jpeg: shot.jpeg, t: shot.t } : { error: shot.error },
+          ...(taken.adopted ? { adopted: true } : {}),
         });
       }
       if (!first || !REQUEST_ID.test(first)) return send(400, { error: ID_HELP });
@@ -491,8 +498,9 @@ async function handleRequests(
         if (typeof b.caller !== "string" || b.caller.trim() === "" || typeof b.reply !== "string" || b.reply.trim() === "") {
           return send(400, { error: 'Send {"caller": "<your caller id>", "reply": "<what you did>"}.' });
         }
-        // `note` names the agent's writes that stay their own undo steps (a later edit touched the same file).
-        return send(200, closeRequest(d.root, d.history(), first, b.caller, b.reply));
+        // `note` names the agent's writes that stay their own undo steps (a later edit touched the same file); `adopted`
+        // says the request was taken by a caller whose session has ended and is this caller's now.
+        return send(200, closeRequest(d.root, d.history(), first, b.caller, b.reply, isGone));
       }
       return send(404, { error: `No route /api/v1${route}. See review/README.md for /api/v1.` });
     }

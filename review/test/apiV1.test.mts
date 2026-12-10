@@ -1169,3 +1169,58 @@ test("undoing the fix of a failing portal brings the failure and its marker back
   const marked = await portalChecks(w.url);
   assert.ok(marked.length >= 3 && marked.every((c) => c === bad.body.check), "and the blocks carry it");
 });
+
+test("a request whose taker has been quiet for 45 s is adopted by the next close or take, keeping its step start; held names the live takers; a live taker's request is still a 409", T, async (t) => {
+  let now = 1_000_000;
+  const w = await start(t, { agentLink: { now: () => now } });
+  const checkin = async (caller?: string): Promise<string> =>
+    (await call(w.url + "/api/v1/agent/checkin", "POST", { ...(caller ? { caller } : {}), push: false })).body.caller;
+  const stored = (num: number) => JSON.parse(readFileSync(join(w.dir, "review", "drafts.json"), "utf8")).drafts.find((d: any) => d.id === num);
+  const TAKE = "POST /api/v1/requests/take";
+  const CLOSE = "POST /api/v1/requests/:id/close";
+  for (const text of ["first", "second", "third"]) await create(w, { text });
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
+  const a = await checkin();
+  const b = await checkin();
+  assert.equal((await expectRoute(w, TAKE, "POST", R + "/take", { caller: a }, 200)).request.id, "d1");
+  const path = join(w.dir, blocking);
+  const original = readFileSync(path, "utf8");
+  writeFileSync(path, original + "\n// a was here\n");
+  assert.equal((await expectRoute(w, TAKE, "POST", R + "/take", { caller: b }, 200)).request.id, "d2");
+  const d1TakenAt = stored(1).takenAt;
+  const d2TakenAt = stored(2).takenAt;
+
+  // a's session ends; b keeps checking in; a new session c starts
+  now += 46_000;
+  await checkin(b);
+  const c = await checkin();
+  const refused = await call(w.url + R + "/d2/close", "POST", { caller: c, reply: "Mine." });
+  assert.deepEqual([refused.status, refused.body], [409, { error: "request d2 is taken by another caller; close it with the caller id that took it" }]);
+  assert.equal(stored(2).takenBy, b, "a live taker keeps its request");
+  writeFileSync(path, original + "\n// a was here\n// c too\n");
+  const closed = await expectRoute(w, CLOSE, "POST", R + "/d1/close", { caller: c, reply: "Fitted." }, 200);
+  assert.equal(closed.request.status, "done");
+  assert.equal(closed.adopted, true);
+  assert.deepEqual([stored(1).takenBy, stored(1).takenAt, stored(1).takenFrom], [c, d1TakenAt, [a]]);
+  const steps = (await call(w.url + "/api/v1/history", "GET")).body.steps as { who: string; requestId: string | null; files: { rel: string }[] }[];
+  assert.deepEqual([steps[0].who, steps[0].requestId], ["agent", "d1"]);
+  assert.ok(steps[0].files.some((f) => f.rel === blocking), "a's write and c's are in the step");
+  assert.ok(!steps.some((s) => s.who === "outside" && s.files.some((f) => f.rel === blocking)), "none is left outside it");
+
+  // a comes back: d1 is c's now, so a gets the normal 409 even with the same reply
+  await checkin(a);
+  await expectRoute(w, CLOSE, "POST", R + "/d1/close", { caller: a, reply: "Fitted." }, 409);
+  assert.equal((await expectRoute(w, TAKE, "POST", R + "/take", { caller: c }, 200)).request.id, "d3");
+  const none = await expectRoute(w, TAKE, "POST", R + "/take", { caller: a }, 200);
+  assert.deepEqual(none, { none: true, unsent: 0, held: [{ id: "d2", connected: true }, { id: "d3", connected: true }] });
+
+  // b's session ends: a's next take adopts d2 with b's step start
+  now += 46_000;
+  await checkin(a);
+  await checkin(c);
+  const adopted = await expectRoute(w, TAKE, "POST", R + "/take", { caller: a }, 200);
+  assert.deepEqual([adopted.request.id, adopted.request.stage, adopted.adopted], ["d2", "taken", true]);
+  assert.deepEqual([stored(2).takenBy, stored(2).takenAt], [a, d2TakenAt]);
+  const repeat = await expectRoute(w, TAKE, "POST", R + "/take", { caller: a }, 200);
+  assert.deepEqual([repeat.request.id, "adopted" in repeat], ["d2", false]);
+});
