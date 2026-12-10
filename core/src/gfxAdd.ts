@@ -435,7 +435,8 @@ export function boardMount(requested: "wall" | "hang" | undefined, point: { y: n
 
 /**
  * A piece that hangs on a wall is measured from the point its note was pinned at, on the wall itself. A board or a
- * screen from a note needs that point either way: on the wall, or under what it hangs from.
+ * screen from a note needs that point either way: on the wall, or under what it hangs from. Without one it can still
+ * hang at a spot the user gives, started with --at in place of the note (at the note's moment).
  */
 export function wallPoint(notes: Note[], piece: Pick<Piece, "note" | "kind">): P3 {
   if (piece.note === undefined) {
@@ -445,7 +446,8 @@ export function wallPoint(notes: Note[], piece: Pick<Piece, "note" | "kind">): P
   if (!note) throw new Error(`There is no note ${piece.note}. Which pinned note should I use?`);
   if (!note.point && (piece.kind === "board" || piece.kind === "screen")) {
     throw new Error(`note ${piece.note} has no point on the scan: ${aKind(piece.kind)} needs one. Pin the note on the wall itself, `
-      + "or on the floor under what it hangs from; or pass --at <u,v> --mount hang to hang it there");
+      + `or on the floor under what it hangs from; or start the piece with --at <u,v> --t0 ${note.t} --mount hang instead of `
+      + `--note ${piece.note} to hang it there`);
   }
   if (!note.point) throw new Error(`note ${piece.note} has no point on the scan: pin it on the wall itself`);
   return note.point;

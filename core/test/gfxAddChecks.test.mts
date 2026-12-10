@@ -97,8 +97,9 @@ test("a flag the kind does not take is refused, as --post and --src always were"
 
 test("a board or a screen whose note has no point is refused, naming the kind and what to pass", timeout, () => {
   const notes = readNotes({ notes: [{ id: 3, t: 1, frame: 30, text: "here", point: null }] });
+  // --at in place of --note: any --note to a board or a screen needs the note's point, so --note with --at cannot pass
   assert.throws(() => wallPoint(notes, { note: 3, kind: "board" }),
-    { message: "note 3 has no point on the scan: a board needs one. Pin the note on the wall itself, or on the floor under what it hangs from; or pass --at <u,v> --mount hang to hang it there" });
+    { message: "note 3 has no point on the scan: a board needs one. Pin the note on the wall itself, or on the floor under what it hangs from; or start the piece with --at <u,v> --t0 1 --mount hang instead of --note 3 to hang it there" });
   assert.throws(() => wallPoint(notes, { note: 3, kind: "screen" }), /^Error: note 3 has no point on the scan: a screen needs one\./);
   assert.throws(() => wallPoint(notes, { note: 3, kind: "neon" }), { message: "note 3 has no point on the scan: pin it on the wall itself" });
 });
@@ -166,6 +167,7 @@ cp.execFileSync = (cmd, args) => {
     if (!fixture.wall) throw Object.assign(new Error("Command failed"), { status: 2, stdout: "", stderr: "no wall at " + args[2] + ": the plane fit is 0.31 m off\\n" });
     return JSON.stringify(fixture.wall) + "\\n";
   }
+  if (args[1] === "tools/screenframes.py" && args[3] === "--probe") return JSON.stringify({ w: 1920, h: 1080 }) + "\\n";
   if (args[1] !== "tools/roadsurface.py") throw Error("Unexpected " + args[1]);
   const name = args[args.indexOf("--name") + 1];
   const from = args[2].split(",").map(Number), to = args[3].split(",").map(Number);
@@ -334,9 +336,21 @@ test("CLI refuses a board or a screen whose note has no point, naming the kind a
   for (const [kind, more] of [["board", ["--text", "Gate 7"]], ["screen", ["--src", "clip.mp4"]]] as const) {
     const refused = p.run("--note", "3", "--kind", kind, ...more, "--dry-run");
     assert.equal(refused.status, 1, kind);
-    assert.match(refused.stderr, new RegExp(`note 3 has no point on the scan: a ${kind} needs one\\. .*pass --at <u,v> --mount hang`));
+    assert.match(refused.stderr, new RegExp(`note 3 has no point on the scan: a ${kind} needs one\\. `));
+    assert.deepEqual(p.calls(), []);
+    // what it says to do instead, with a spot the user chooses under a 3.4 m ceiling, goes through
+    const offered = /start the piece with (--at <u,v> .*) instead of --note 3 to hang it there$/m.exec(refused.stderr);
+    assert.ok(offered, refused.stderr);
+    p.measure({ samples: ["+0.050", "+0.050", "+0.050"], underside: "3.40" });
+    const flags = offered[1].replace("<u,v>", "1,2").split(" ");
+    const hung = p.run(...flags, "--kind", kind, ...more, "--dry-run");
+    assert.equal(hung.status, 0, `${flags.join(" ")}: ${hung.stderr}`);
+    assert.match(hung.stdout, /mount: "hang"/);
+    assert.match(hung.stdout, /hangTo: 3\.4\b/);
+    assert.match(hung.stdout, new RegExp(`t0: ${pin.t}\\b`), "at the note's moment");
+    rmSync(join(p.root, "calls.jsonl"), { force: true });
+    rmSync(join(p.root, "measure.json"));
   }
-  assert.deepEqual(p.calls(), []);
 });
 
 test("CLI fails a neon's small capitals and says when the walk passes close to it", { timeout: 120_000 }, async t => {
