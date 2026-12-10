@@ -754,8 +754,10 @@ async function run(request: AddRequest) {
     return { ...input, viewer: { ...viewer, read: Math.ceil(read * 1000) / 1000 } }; // to the mm, never nearer
   }
 
-  async function build(kind: string, input: RecipeInput, surface?: string) {
+  /** `first`: the entry is being written from its note. Else a saved entry is rebuilt and keeps its size (RecipeInput.rebuild). */
+  async function build(kind: string, input: RecipeInput, surface?: string, first = false) {
     const recipe = recipeFor(kind);
+    if (!first) input = { ...input, rebuild: true };
     // A screen's height follows its clip: read again when --set names another folder (or none was read yet).
     if (kind === "screen" && (typeof input.set?.src === "string" || input.aspect === undefined)) {
       const aspect = clipAspect(input.set?.src ?? input.src);
@@ -782,7 +784,10 @@ async function run(request: AddRequest) {
       console.log(preview);
     }
     updated = result.text;
-    saved[input.name] = input;
+    // What the first write chose for its size is saved with it, so every rebuild keeps it.
+    const { rebuild: _rebuild, sized: _sized, ...kept } = input;
+    const sized = first ? recipe.sized?.(built.item, input) : input.sized;
+    saved[input.name] = { ...kept, ...(sized && { sized }) };
     if (surface !== undefined) surfaces.set(resolve(groundFile(input.name)), surface);
     completed.set(input.name, item);
     const ground = recipe.usesEnd ? "" : ` ground ${input.ground} m`;
@@ -850,7 +855,7 @@ async function run(request: AddRequest) {
       walk ??= await projectWalk();
       const { input, surface } = await inputFor(piece, name, design, placement, walk, reportFor(name), reportFor(name, headings));
       if (piece.kind === "screen") Object.assign(input, await screenClip(piece, name, request.dryRun, reportFor(name, headings)));
-      await build(piece.kind, input, surface);
+      await build(piece.kind, input, surface, true);
     } catch (error) { failed(name, error); }
   }
   for (const name of editedNames) {

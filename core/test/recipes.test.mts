@@ -1002,7 +1002,7 @@ test("a ticker pinned on the two walls of an inside corner stays at its pins and
 });
 
 // ------------------------------------------------------------------------------------- hung signs and screens keep 2.1 m
-test("a hung sign grows no lower than 2.1 m over the floor, says so, and warns when it is wider than the space it hangs in", timeout, () => {
+test("a hung sign grows no lower than 2.1 m over the floor, and says so", timeout, () => {
   // round 4: a sign sized to read from far off hung with its underside at about eye height
   const hung = { ...note, name: "note3-sign", underside: 3.4, ground: 0, faceToward, text: ["Exit"] };
   const far = { ...hung, viewer: readFrom(40) };
@@ -1020,14 +1020,6 @@ test("a hung sign grows no lower than 2.1 m over the floor, says so, and warns w
   // with room, neither line
   const near = { ...hung, viewer: readFrom(6) };
   assert.deepEqual(RECIPES.sign.warn!(RECIPES.sign.build(near).item, near).filter(line => /2\.1 m/.test(line)), []);
-  // wider than the space it hangs in (measured across the walk at its height): it stays, and says both widths
-  const words = { ...hung, text: ["Departures and arrivals"] };
-  const wide = RECIPES.sign.build(words).item;
-  assert.ok((wide.w as number) > 3);
-  assert.ok(RECIPES.sign.warn!(wide, { ...words, space: 3 }).includes(`the plate is ${(wide.w as number).toFixed(2)} m wide, wider than `
-    + "the 3.00 m space it hangs in: fewer words, or pin it where the space is wider"), RECIPES.sign.warn!(wide, { ...words, space: 3 }).join("\n"));
-  assert.deepEqual(RECIPES.sign.warn!(wide, { ...words, space: 9 }).filter(line => /space it hangs in/.test(line)), []);
-  assert.deepEqual(RECIPES.sign.warn!(wide, words).filter(line => /space it hangs in/.test(line)), [], "unmeasured: no line");
 });
 
 test("a hung screen narrows until its bottom is 2.1 m over the floor, and says so; one that cannot fit keeps its size and says where", timeout, () => {
@@ -1100,4 +1092,47 @@ test("a hung disc wall takes its rows from the drop under the hang, to 2.1 m ove
   // on a wall, the default
   assert.equal(RECIPES.board.build({ ...note, name: "note4-board", at: { u: 2, v: -1, y: 1.6 }, wall, mount: "wall" as const,
     text: ["UPTOWN"], design: "discWall" }).item.rows, undefined);
+});
+
+// ------------------------------------------------------------------------------------- a saved entry keeps its size
+test("a saved hung screen or disc wall rebuilt by --set keeps its size and only warns; a first write fixes what it chose", timeout, () => {
+  // review r4, Important 1: a --set of loop narrowed a saved 1.6 m screen; any --set took a saved disc wall to 21 rows
+  const screen = { ...note, name: "note6-screen", underside: 3.4, ground: 0.05, faceToward, mount: "hang" as const, src: "note6-screen", aspect: 1 };
+  const old = { ...screen, set: { loop: true }, rebuild: true as const }; // saved before the 2.1 m rule: no sized
+  const kept = RECIPES.screen.build(old).item;
+  assert.equal(kept.w, 1.6);
+  assert.equal(kept.loop, true);
+  assert.ok(RECIPES.screen.warn!(kept, old).some(line => /^hung here its bottom is [\d.]+ m over the floor, under the 2\.1 m/.test(line)));
+  assert.ok(!RECIPES.screen.warn!(kept, old).some(line => /narrowed/.test(line)));
+  // first written it narrows, and says what a rebuild keeps
+  const first = RECIPES.screen.build(screen).item;
+  assert.ok((first.w as number) < 1.6);
+  const sized = RECIPES.screen.sized!(first, screen);
+  assert.deepEqual(sized, { w: first.w });
+  assert.equal(RECIPES.screen.build({ ...screen, sized, set: { loop: true }, rebuild: true }).item.w, first.w);
+  assert.equal(RECIPES.screen.sized!(RECIPES.screen.build({ ...screen, underside: 6 }).item, { ...screen, underside: 6 }), undefined);
+
+  const disc = { ...note, name: "note4-board", faceToward, text: ["UPTOWN"], design: "discWall", mount: "hang" as const, ground: 0.02, underside: 4 };
+  const saved = { ...disc, set: { t0: 5 }, rebuild: true as const };
+  const wall = RECIPES.board.build(saved).item;
+  assert.equal(wall.rows, undefined, "its saved 32 rows");
+  assert.equal(boardGrid(wall as never).rows, 32);
+  assert.ok(RECIPES.board.warn!(wall, saved).some(line => /^hung here its bottom is 1\.40 m over the floor/.test(line)), RECIPES.board.warn!(wall, saved).join("\n"));
+  const fresh = RECIPES.board.build(disc).item;
+  assert.equal(fresh.rows, 21);
+  assert.deepEqual(RECIPES.board.sized!(fresh, disc), { rows: 21 });
+  assert.equal(RECIPES.board.build({ ...disc, sized: { rows: 21 }, set: { t0: 5 }, rebuild: true }).item.rows, 21);
+  // a board widened to its line keeps its columns; a saved one never widens
+  const flat = { ...note, name: "note4-board", at: { u: 2, v: -1, y: 1.6 }, wall: { at: { u: 2, v: -1, y: 1.6 }, normal: { u: 0, v: 1 },
+    along: { u: 1, v: 0 }, ground: 0.1, width: 3, top: 3.1, rms: 0.01 }, mount: "wall" as const, text: ["UPTOWN 2 MIN"] };
+  assert.deepEqual(RECIPES.board.sized!(RECIPES.board.build(flat).item, flat), { cols: 71 });
+  assert.throws(() => RECIPES.board.build({ ...flat, rebuild: true }), /the board fits 9/);
+  // a sign capped at 2.1 m keeps its plate height on a rebuild, its width refitted to its words
+  const sign = { ...note, name: "note3-sign", underside: 3.4, ground: 0, faceToward, text: ["Exit"], viewer: readFrom(40) };
+  const capped = RECIPES.sign.build(sign).item;
+  const signSized = RECIPES.sign.sized!(capped, sign);
+  assert.deepEqual(signSized, { h: capped.h });
+  const again = RECIPES.sign.build({ ...sign, sized: signSized, set: { rods: "chains" }, rebuild: true }).item;
+  assert.deepEqual([again.h, again.w], [capped.h, capped.w]);
+  assert.equal(RECIPES.sign.sized!(RECIPES.sign.build({ ...sign, viewer: readFrom(6) }).item, { ...sign, viewer: readFrom(6) }), undefined);
 });

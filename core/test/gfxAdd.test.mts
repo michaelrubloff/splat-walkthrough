@@ -1429,6 +1429,25 @@ test("CLI makes a screen from the user's clip: --src extracts it at the film's r
   assert.match(items(), /w: 2,\n\s+h: 1\.125/);
   assert.equal(calls().filter(frames).length, before);
   assert.match(run({}, "--help").stdout, /--src <clip or image>/);
+  // review r4, Important 1: hung, the first write narrows it and saves that; a --set of another field keeps the size
+  const square = { NOWALL: "1", UNDERSIDE: "3.40", SQUARE: "1" };
+  const first = run(square, "--note", "2", "--kind", "screen", "--design", "bezel", "--src", "clip.mp4", "--no-stills");
+  assert.equal(first.status, 0, first.stderr + first.stdout);
+  assert.match(items(), /w: 0\.76,/);
+  const pieces = join(root, "tools/out/gfx/pieces.json");
+  assert.deepEqual(JSON.parse(readFileSync(pieces, "utf8"))["note2-screen"].sized, { w: 0.76 });
+  const loop = run(square, "--set", "note2-screen.loop=true", "--no-stills");
+  assert.equal(loop.status, 0, loop.stderr + loop.stdout);
+  assert.match(items(), /w: 0\.76,/);
+  assert.match(items(), /loop: true/);
+  // an entry saved before the 2.1 m rule (no sized) keeps its 1.6 m and only warns
+  const old = JSON.parse(readFileSync(pieces, "utf8"));
+  delete old["note2-screen"].sized;
+  writeFileSync(pieces, JSON.stringify(old, null, 2) + "\n");
+  const kept = run(square, "--set", "note2-screen.loop=false", "--no-stills");
+  assert.equal(kept.status, 0, kept.stderr + kept.stdout);
+  assert.match(items(), /w: 1\.6,/);
+  assert.doesNotMatch(kept.stderr + kept.stdout, /narrowed/);
 });
 
 test("CLI reads vclear's whole profile, hangs from a deck over a floor click, sizes lettering where it is read, and offers to stand a corner ticker out", { timeout: 90_000 }, async t => {

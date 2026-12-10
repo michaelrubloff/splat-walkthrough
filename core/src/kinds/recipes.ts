@@ -30,8 +30,11 @@ export type RecipeInput = {
   aspect?: number; // a screen: its clip's height over its width (from the folder's manifest.json)
   ground: number;
   underside?: number;
-  // A hung sign: the clear width (m) of the space it hangs in, across the walk at its height. Unmeasured, nothing is said.
-  space?: number;
+  // A saved entry rebuilt (gfx-add's --set): it keeps the size it was first written with, so nothing is fitted again
+  // (the 2.1 m limits, a board's columns or a disc wall's rows); it only warns. `sized` is what its first write fixed
+  // (Recipe.sized), which every rebuild keeps.
+  rebuild?: boolean;
+  sized?: Record<string, unknown>;
   faceToward?: UV;
   design?: string;
   post?: boolean; // a label stands on a post (the placard design always does)
@@ -68,6 +71,8 @@ export type Recipe = {
   /** A recipe that measures "wall": the built piece's width along the wall and the world height of its top, which
    * gfx-add checks against the measured wall (wallWarnings in gfxAdd.ts). */
   wallSpan?: (item: Record<string, unknown>) => { w: number; top: number };
+  /** What a first write chose for the piece's size that a rebuild must keep (gfx-add saves it as RecipeInput.sized). */
+  sized?: (item: Record<string, unknown>, input: RecipeInput) => Record<string, unknown> | undefined;
   build: (input: RecipeInput) => Built;
 };
 
@@ -97,7 +102,7 @@ function buildItem(kind: FromNoteKind, input: RecipeInput, fields: Record<string
   measuredNumber(input.ground, input.name, "ground");
   const item: Record<string, unknown> = { kind, name: input.name, t0: input.t0 };
   if (input.design !== undefined) item.design = input.design;
-  return { item: { ...item, ...fields, ...input.set }, imports: [] };
+  return { item: { ...item, ...fields, ...input.sized, ...input.set }, imports: [] };
 }
 
 function measuredLine(input: RecipeInput) {
@@ -162,6 +167,11 @@ const lowLine = (bottom: number, fix: string) =>
 /** m: a hung sign's top edge hangs this far under what it hangs from. */
 const SIGN_HANG_DROP = 0.45;
 const SIGN_DEFAULT_H = 0.6;
+/** The capitals a sign wants where it is read (the default plate's without a camera). */
+function signWanted(input: RecipeInput, at: UV) {
+  const reading = readingOf(input, at);
+  return reading ? signCapHeight(reading.distance, reading.hFov, reading.width) : SIGN_DEFAULT_H * SIGN_CAP_SHARE;
+}
 /** A hung sign's tallest plate that keeps its bottom 2.1 m over the floor (to the mm); Infinity unmeasured. */
 function signRoom(input: RecipeInput | undefined) {
   if (!input || !Number.isFinite(input.underside) || !Number.isFinite(input.ground)) return Infinity;
@@ -187,6 +197,7 @@ function boardReach(item: BoardItem, input: RecipeInput | undefined) {
  * rows as the drop under its hang holds to 2.1 m over the floor (to the 32 of its default; at least its lettering's, the
  * floor check stopping one that still reaches below the floor). Defaults stay unwritten. */
 function fitBoardGrid(item: Record<string, unknown>, input: RecipeInput) {
+  if (input.rebuild) return; // a saved board keeps its grid
   const it = item as unknown as BoardItem, { design } = boardGrid(it);
   const message = Array.isArray(it.message) ? it.message.filter(line => typeof line === "string") : [];
   const shape = /^\s*shape\s*:/i.test(message[0] ?? "");
@@ -381,19 +392,19 @@ const recipes = {
     usesLine: false,
     reads: true,
     selfLit: design => design === "lightbox",
+    sized(item, input) {
+      const plate = item.h as number;
+      return input.set?.h === undefined && plate * SIGN_CAP_SHARE < signWanted(input, item.at as UV) - 1e-9 ? { h: plate } : undefined;
+    },
     warn(item, input) {
       const reading = readingOf(input, item.at as UV);
       const h = reading && upCm(needed(reading) / SIGN_CAP_SHARE);
       // hung lower than a walker passes beneath at its own size (or the user's): it stays, and says so
-      const plate = item.h as number, w = item.w as number, top = (item.at as P3).y;
+      const plate = item.h as number, top = (item.at as P3).y;
       const bottom = input && Number.isFinite(input.ground) ? top - plate - input.ground : undefined;
       const low = bottom !== undefined && bottom < BOARD_HEADROOM - 1e-9 ? [lowLine(bottom, "pin it under something higher")] : [];
       const room = signRoom(input), headroom = room * SIGN_CAP_SHARE < SIGN_MAX_CAP && plate >= room - 1e-9;
-      const space = input?.space;
-      const wide = space !== undefined && Number.isFinite(space) && w > space + 1e-9
-        ? [`the plate is ${w.toFixed(2)} m wide, wider than the ${space.toFixed(2)} m space it hangs in: fewer words, or pin it where the space is wider`]
-        : [];
-      return [...low, ...wide, ...listed(readWarning(plate * SIGN_CAP_SHARE, reading, headroom
+      return [...low, ...listed(readWarning(plate * SIGN_CAP_SHARE, reading, headroom
         ? `hung here, any larger it would hang lower than ${BOARD_HEADROOM} m over the floor` : `a sign's capitals are ${SIGN_MAX_CAP} m at most`,
         headroom ? "pin it under something higher" : `set a taller plate with --set ${item.name}.h=${h}`))];
     },
@@ -408,8 +419,10 @@ const recipes = {
       // Capitals tall enough to read (24 px at 1080p) from where it is read, when the camera is known, and its bottom no
       // lower than 2.1 m over the floor (the default plate stays, and warns, where even that hangs lower).
       const reading = readingOf(input, { u, v });
-      const wanted = reading ? signCapHeight(reading.distance, reading.hFov, reading.width) : SIGN_DEFAULT_H * SIGN_CAP_SHARE;
-      const size = signSize(words, Math.min(wanted, Math.max(SIGN_DEFAULT_H, signRoom(input)) * SIGN_CAP_SHARE));
+      const wanted = signWanted(input, { u, v });
+      // A rebuild keeps the plate its first write chose (sized.h), else sizes as a sign always has, without the limit.
+      const kept = typeof input.sized?.h === "number" ? input.sized.h * SIGN_CAP_SHARE : undefined;
+      const size = signSize(words, kept ?? (input.rebuild ? wanted : Math.min(wanted, Math.max(SIGN_DEFAULT_H, signRoom(input)) * SIGN_CAP_SHARE)));
       return buildItem("sign", input, {
         at: { ...input.anchor, y: micrometers(input.underside - SIGN_HANG_DROP) }, faceToward, ...size, text: words,
         hangTo: input.underside,
@@ -737,6 +750,13 @@ const recipes = {
     usesLine: false,
     reads: true,
     selfLit: () => false, // no design is lit from within: the scan's light falls on it
+    sized(item, input) {
+      const fixed = {
+        ...(item.cols !== undefined && input.set?.cols === undefined && { cols: item.cols }),
+        ...(item.rows !== undefined && input.set?.rows === undefined && item.design === "discWall" && { rows: item.rows }),
+      };
+      return Object.keys(fixed).length ? fixed : undefined;
+    },
     warn(item, input) {
       const it = item as unknown as BoardItem, reach = boardReach(it, input), reading = readingOf(input, it.at);
       const larger = reading && reach.cap > 0 ? Math.min(BOARD_SCALE_RANGE[1], upCm(needed(reading) / reach.cap)) : undefined;
@@ -826,11 +846,14 @@ const recipes = {
       const it = item as unknown as ScreenItem;
       if (it.mount !== "hang" || !input || !Number.isFinite(input.ground)) return [];
       const bottom = it.at.y - screenSpan(it, input.aspect).h - input.ground;
-      const narrowed = typeof input.set?.w !== "number" && it.w < SCREEN_W - 1e-9
+      const narrowed = !input.rebuild && typeof input.set?.w !== "number" && it.w < SCREEN_W - 1e-9
         ? [`narrowed to ${it.w} m wide so its bottom stays ${BOARD_HEADROOM} m over the floor, where a walker passes beneath: `
           + "pin it under something higher for a wider one, or use --mount wall"] : [];
       const low = bottom < BOARD_HEADROOM - 1e-9 ? [lowLine(bottom, "pin it under something higher, or use --mount wall")] : [];
       return [...narrowed, ...low];
+    },
+    sized(item, input) {
+      return item.mount === "hang" && typeof input.set?.w !== "number" && (item.w as number) < SCREEN_W - 1e-9 ? { w: item.w } : undefined;
     },
     build(input) {
       const src = input.set?.src ?? input.src;
@@ -839,7 +862,7 @@ const recipes = {
       // what it hangs from), so the other stops below on the one it lacks: rerun its note with --mount to change it.
       const mount = input.set?.mount ?? input.mount ?? (input.wall ? "wall" : "hang");
       const design = input.set?.design ?? input.design;
-      const w = typeof input.set?.w === "number" ? input.set.w : SCREEN_W;
+      const w = typeof input.set?.w === "number" ? input.set.w : typeof input.sized?.w === "number" ? input.sized.w : SCREEN_W;
       // The picture's height is the clip's shape at this width, written into the entry so every report sees it.
       const size = { w, ...(design !== "crtStack" && input.aspect !== undefined ? { h: micrometers(w * input.aspect) } : {}), src };
       let built: Built;
@@ -866,7 +889,7 @@ const recipes = {
         screenCheck(built.item as unknown as ScreenItem);
         // Its bottom no lower than 2.1 m over the floor: narrowed by the cm until it fits (the user's own w stays). Where
         // not even the narrowest fits, it keeps its width and warns.
-        if (typeof input.set?.w !== "number") {
+        if (typeof input.set?.w !== "number" && input.sized?.w === undefined && !input.rebuild) {
           const room = input.underside - SCREEN_HANG_DROP - input.ground - BOARD_HEADROOM + 1e-9;
           const shape = typeof built.item.h === "number" ? built.item.h / (built.item.w as number) : undefined; // the picture's h over w
           const at = (cm: number) => ({ ...built.item, w: cm / 100,
