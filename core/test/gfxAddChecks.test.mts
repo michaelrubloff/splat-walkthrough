@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  chooseDesign, flagRefusal, groundDisagreement, groundStop, paintLane, parseArgs, readNotes, setValueProblem, wallPoint,
+  chooseDesign, flagRefusal, groundDisagreement, groundStop, paintLane, parseArgs, readNotes, readWallFit, setValueProblem,
+  wallPoint, wallWarnings,
 } from "../src/gfxAdd.ts";
 import { formatReport, hasWords, onGround } from "../src/gfxAddReport.ts";
 import type { GfxItem } from "../src/gfxPlan.ts";
@@ -440,6 +441,31 @@ test("CLI measures a paint strip's ground across the whole width of its words", 
   const words = 4 * 1.6 * 0.84; // EXIT at the default capitals (src/kinds/paintPlan.ts)
   assert.ok(half >= words / 2 + 0.05, `--half ${half}: the letters reach ${(words / 2).toFixed(3)} m from the strip's line`);
   assert.equal(half, +(words / 2 + 0.3).toFixed(5));
+});
+
+test("wallat's clutter is kept, and over 0.05 m in front of the wall it is a warning for the piece", timeout, () => {
+  const fit = { at: [1.01, 2.02, 1.6], normal: [0, -1], along: [-1, 0], ground: 0.05, width: 2.4, top: 3.1, rms: 0.012, r: 0.5 };
+  const wall = readWallFit("wallat: splats stand 0.31 m in front of the wall\n" + JSON.stringify({ ...fit, clutter: 0.31 }));
+  assert.equal(wall.clutter, 0.31);
+  assert.equal(readWallFit(JSON.stringify(fit)).clutter, undefined, "an older wallat prints none");
+  assert.throws(() => readWallFit(JSON.stringify({ ...fit, clutter: "far" })), /wallat printed no wall fit/);
+  assert.deepEqual(wallWarnings(wall, 1, 2), ["something stands 0.31 m in front of the wall here; the piece is on the wall behind it"]);
+  for (const clutter of [0.05, 0.01, -0.2, undefined]) assert.deepEqual(wallWarnings({ ...wall, clutter }, 1, 2), [], `clutter ${clutter}`);
+});
+
+test("CLI passes wallat's clutter on as the piece's warning", { timeout: 120_000 }, async t => {
+  const p = project(t, "clutter");
+  const wall = { at: [1.01, 2.02, 1.6], normal: [0, -1], along: [-1, 0], ground: 0.05, width: 2.4, top: 3.1, rms: 0.012, r: 0.5 };
+  p.measure({ wall: { ...wall, clutter: 0.31 } });
+  const line = "note4-neon  something stands 0.31 m in front of the wall here; the piece is on the wall behind it";
+  const dry = p.run("--note", "4", "--kind", "neon", "--text", "Open", "--dry-run");
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.ok(dry.stderr.split(/\r?\n/).includes(line), dry.stderr);
+  const real = p.run("--note", "4", "--kind", "neon", "--text", "Open", "--no-stills");
+  assert.match(real.stdout, /^ {2}something stands 0\.31 m in front of the wall here; the piece is on the wall behind it$/m);
+  assert.equal(JSON.parse(p.saved()!)["note4-neon"].wall.clutter, 0.31);
+  p.measure({ wall: { ...wall, clutter: 0.02 } });
+  assert.doesNotMatch(p.run("--note", "4", "--kind", "neon", "--text", "Open", "--dry-run").stderr, /in front of the wall/);
 });
 
 test("CLI measures overhead once for a hung board", { timeout: 120_000 }, async t => {

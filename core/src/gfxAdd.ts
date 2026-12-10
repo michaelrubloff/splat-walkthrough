@@ -463,13 +463,18 @@ export function readWallFit(stdout: string): WallFit {
   try { fit = JSON.parse(line); } catch { /* reported below */ }
   const numbers = (v: unknown, n: number): v is number[] => Array.isArray(v) && v.length === n && v.every(finite);
   if (!record(fit) || !numbers(fit.at, 3) || !numbers(fit.normal, 2) || !numbers(fit.along, 2) || !finite(fit.ground)
-      || !finite(fit.width) || !finite(fit.top) || !finite(fit.rms) || !(fit.r === undefined || finite(fit.r))) {
+      || !finite(fit.width) || !finite(fit.top) || !finite(fit.rms) || !(fit.r === undefined || finite(fit.r))
+      || !(fit.clutter === undefined || finite(fit.clutter))) {
     throw new Error(`wallat printed no wall fit: ${line}`);
   }
   const [u, v, y] = fit.at;
   return { at: { u, v, y }, normal: { u: fit.normal[0], v: fit.normal[1] }, along: { u: fit.along[0], v: fit.along[1] },
-    ground: fit.ground, width: fit.width, top: fit.top, rms: fit.rms, ...(fit.r !== undefined && { r: fit.r }) };
+    ground: fit.ground, width: fit.width, top: fit.top, rms: fit.rms, ...(fit.r !== undefined && { r: fit.r }),
+    ...(fit.clutter !== undefined && { clutter: fit.clutter }) };
 }
+
+/** tools/wallat.py's limit: splats standing out farther than this before the wall are something in front of it. */
+const WALL_CLUTTER = 0.05;
 
 /** A recipe's `at` (the note's clicked point) and, when it measures "wall", the wall fitted there by `wallat`. */
 export function wallInputs(recipe: Pick<Recipe, "measures">, point: P3 | null | undefined, toward: UV,
@@ -479,7 +484,10 @@ export function wallInputs(recipe: Pick<Recipe, "measures">, point: P3 | null | 
   return { at: point, wall: readWallFit(wallat(wallArgs(point, toward))) };
 }
 
-/** What to tell the user about a piece wider than the flat wall it is on, or reaching above it. It stays at the pin. */
+/**
+ * What to tell the user about a piece wider than the flat wall it is on, or reaching above it, or on a wall with
+ * something standing in front of it (wallat's `clutter`: the piece is on the wall, behind it). It stays at the pin.
+ */
 export function wallWarnings(wall: WallFit, pieceW: number, pieceTop: number): string[] {
   const warnings: string[] = [];
   if (pieceW > wall.width + 1e-9) {
@@ -487,6 +495,9 @@ export function wallWarnings(wall: WallFit, pieceW: number, pieceTop: number): s
   }
   if (pieceTop > wall.top + 1e-9) {
     warnings.push(`taller than the wall here (clear to ${wall.top.toFixed(2)} m): make it smaller or move it`);
+  }
+  if (wall.clutter !== undefined && wall.clutter > WALL_CLUTTER + 1e-9) {
+    warnings.push(`something stands ${wall.clutter.toFixed(2)} m in front of the wall here; the piece is on the wall behind it`);
   }
   return warnings;
 }
