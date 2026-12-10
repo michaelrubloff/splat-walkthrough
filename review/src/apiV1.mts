@@ -135,11 +135,14 @@ function badEdit(body: unknown): string | null {
 }
 
 const MAX_OPS = 20;
+const EDIT_LISTS: string[] = ["EFFECTS", "LOOKS", "LEANS", "PORTAL_KEYS", "GFX", "SCENE"] satisfies EntryRef["list"][];
 
 function badOp(op: unknown): string | null {
   if (!isObject(op)) return 'op must be {"op": "set" | "unset" | "delete", "ref": {...}, ...}.';
   if (op.op !== "set" && op.op !== "unset" && op.op !== "delete") return 'op.op must be "set", "unset" or "delete".';
   if (!isObject(op.ref) || typeof op.ref.list !== "string") return "op.ref must name an entry, such as {list, index}.";
+  // Any other name would reach any exported array of src/blocking.ts: only the lists an EntryRef names are editable.
+  if (!EDIT_LISTS.includes(op.ref.list)) return `op.ref.list must be one of ${EDIT_LISTS.join(", ")}.`;
   if (op.op !== "delete" && (!Array.isArray(op.path) || !op.path.every((p) => typeof p === "string" || Number.isInteger(p)))) {
     return "op.path must be a list of keys and indexes.";
   }

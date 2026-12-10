@@ -421,6 +421,20 @@ test(
       body: JSON.stringify({ status: "done" }),
     });
     assert.equal(badPatchCt.status, 415);
+
+    // Another site's no-cors GET carries no Origin but does carry Sec-Fetch-Site: refused on /api/*. The page's own
+    // requests (same-origin), a typed address ("none") and Node clients (no such header) pass.
+    for (const [site, status] of [["cross-site", 403], ["same-site", 403], ["same-origin", 200], ["none", 200], [undefined, 200]] as const) {
+      const r = await rawHttpRequest(port, {
+        method: "GET",
+        path: "/api/state",
+        headers: { Host: `127.0.0.1:${port}`, ...(site ? { "Sec-Fetch-Site": site } : {}) },
+      });
+      assert.equal(r.status, status, `Sec-Fetch-Site ${site}`);
+    }
+    // Every method but GET and HEAD checks Origin, not just POST, PATCH and DELETE
+    const evilPut = await fetch(s.url + "/api/v1/hello", { method: "PUT", headers: { origin: "http://evil.example" } });
+    assert.equal(evilPut.status, 403);
   },
 );
 

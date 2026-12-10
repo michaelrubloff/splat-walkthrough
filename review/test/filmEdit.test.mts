@@ -182,6 +182,34 @@ test("general writer hashes the bytes, creates, detects stale versions, and dele
   assert.equal(fs.existsSync(join(dir, rel)), false);
 });
 
+test("on a drive without hard links (exFAT, FAT32) a file is still created only if absent: it is copied instead of linked", t => {
+  const dir = project(t);
+  const rel = "src/other.txt";
+  let refused = 0;
+  const links = t.mock.method(fs, "linkSync", () => {
+    refused++;
+    throw Object.assign(new Error("EISDIR: illegal operation on a directory, link"), { code: "EISDIR" });
+  });
+  syncBuiltinESMExports();
+  try {
+    const version = editProjectFile(dir, rel, () => "made\n", "");
+    assert.equal(refused, 1, "the link was tried first");
+    assert.equal(fs.readFileSync(join(dir, rel), "utf8"), "made\n");
+    assert.equal(version, createHash("sha256").update("made\n").digest("hex"));
+    assert.deepEqual(fs.readdirSync(join(dir, "src")).filter((name) => name.endsWith(".tmp")), [], "no temp file left");
+    // created only if absent: a file that appears first is a conflict, not overwritten
+    const late = "src/late.txt";
+    assert.throws(() => editProjectFile(dir, late, () => {
+      fs.writeFileSync(join(dir, late), "theirs");
+      return "mine";
+    }), EditConflictError);
+    assert.equal(fs.readFileSync(join(dir, late), "utf8"), "theirs");
+  } finally {
+    links.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 test("applyEdit checks both versions before writing and returns fresh versions", t => {
   const dir = project(t, graphics);
   const base = { [blocking]: fileVersion(dir, blocking), [gfx]: fileVersion(dir, gfx) };

@@ -2,7 +2,7 @@ import { isUtf8 } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { EditConflictError, editProjectFile, fileVersion } from "./filmEdit.mts";
+import { EditConflictError, editProjectFile, fileVersion, retryWhileBusy } from "./filmEdit.mts";
 
 export type HistoryStep = {
   id: number;
@@ -54,7 +54,8 @@ function replaceFile(path: string, contents: string | Buffer) {
   const temp = join(dirname(path), randomUUID() + ".tmp");
   try {
     writeFileSync(temp, contents, { flag: "wx" });
-    renameSync(temp, path);
+    // The same short retry as film writes: Windows can hold last-id or steps.jsonl for a moment (an indexer, a scanner).
+    retryWhileBusy(() => renameSync(temp, path));
   } finally {
     rmSync(temp, { force: true });
   }
@@ -150,7 +151,9 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
       const path = join(root, rel);
       const stat = lstatSync(path, { throwIfNoEntry: false });
       if (stat?.isDirectory()) {
-        for (const entry of readdirSync(path)) visit(rel + "/" + entry);
+        // By the name the history knows: on Windows a case-only rename (Foo.ts to foo.ts) is then no change, instead of
+        // a delete and a create whose undo the case-insensitive file system refuses.
+        for (const entry of readdirSync(path)) visit(canonicalName(rel + "/" + entry));
       } else if (stat?.isFile()) {
         const bytes = readFileSync(path);
         const hash = digest(bytes);
@@ -280,7 +283,8 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
         }
         const first = grouped.get(file.rel);
         if (first) {
-          if (first.after !== file.before) throw new HistoryConflictError(file.rel);
+          // Binary contents are never restored (undo skips them), so their chain can have a gap after an undo: no check.
+          if (first.after !== file.before && !first.binary && !file.binary) throw new HistoryConflictError(file.rel);
           first.after = file.after;
           first.binary ||= file.binary;
         } else grouped.set(file.rel, { ...file });
