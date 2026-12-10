@@ -10,6 +10,7 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- `grime`, `rust` and `neglected` are soft weathering at edges, bottoms and drips (at most 30 % darker, oxide brown), not decals; `deadBulbs` now leaves at least one dead in any bank of three or more, so banks of 3 and 4 look different from before.
 - New `sign` graphic (`classic`, `lightbox`, `enamel`) hung from a ceiling or beam; pin the note under it.
 - New `label` graphic (`classic`, `callout`, `placard`) beside an object; pin the note on the object.
 - New `ticker` graphic (`classic`, `fullColor`, `newsCrawl`): a scrolling LED band between two notes.

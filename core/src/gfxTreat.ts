@@ -1,11 +1,12 @@
 import type { Material } from "three/webgpu";
 import type { Node } from "three/webgpu";
+import { Mesh, type Object3D } from "three/webgpu";
 import { abs, cameraPosition, dot, float, floor, fract, max, min, mix, normalWorld, positionWorld,
-  sin, smoothstep, step, uv, vec3 } from "three/tsl";
+  sin, smoothstep, step, uniform, uv, vec3 } from "three/tsl";
 import { fitSurfaces } from "./fitLight.ts";
 import { FX_LUMA } from "./fxMath.ts";
 import { rng } from "./gfxLook.ts";
-import { type Ops, wearField } from "./gfxWear.ts";
+import { type Ops, uvSpansPlate, wearField } from "./gfxWear.ts";
 import type { Treatment } from "./themes.ts";
 
 /** Choose without replacement so even short runs have a predictable dead count. */
@@ -42,6 +43,28 @@ const nodeOps: Ops<N> = {
   smooth: (e0, e1, x) => smoothstep(e0, e1, x),
 };
 
+/** How much grime and rust each wear treatment brings (rust never touches rustproof glass; see below). */
+const WEAR_STRENGTH = { grime: { grime: 1, rust: 0 }, neglected: { grime: 0.8, rust: 0 }, rust: { grime: 0, rust: 1 } } as const;
+
+/** Per material: 1 lets wear show, 0 makes it neutral. gateWear() closes it where the uv does not span a plate. */
+const wearGates = new WeakMap<Material, ReturnType<typeof uniform<"float", number>>>();
+
+/**
+ * Check, once a piece is built, that each worn material sits only on geometry whose uv spans a plate (flat, 0..1).
+ * Tubes, bulbs, barrels and meshes with no (or partial) uv get no wear instead of a seam-shaped or constant one.
+ * A constant per film, so frames stay a pure function of film time. Returns the materials it neutralised.
+ */
+export function gateWear(roots: Object3D[]): Material[] {
+  const shut = new Set<Material>();
+  for (const root of roots) root.traverse(o => {
+    if (!(o instanceof Mesh)) return;
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    for (const m of mats) if (wearGates.has(m) && !uvSpansPlate(o.geometry)) shut.add(m);
+  });
+  for (const m of shut) wearGates.get(m)!.value = 0;
+  return [...shut];
+}
+
 export function applyTreatments(mat: Material, treatments: Treatment[], seed: number): void {
   if (!treatments.length) return;
   const s = fitSurfaces.get(mat);
@@ -67,10 +90,16 @@ export function applyTreatments(mat: Material, treatments: Treatment[], seed: nu
       case "rust": {
         // Grime and rust are one multiplicative tint (gfxWear.ts), edge-, bottom- and drip-weighted, never paint.
         if (treatment === "rust" && s.rustproof) break; // glass does not rust
-        const grime = treatment === "rust" ? 0 : treatment === "neglected" ? 0.8 : 1, rust = treatment === "rust" ? 1 : 0;
+        const strength = WEAR_STRENGTH[treatment];
         const q = uv();
-        const w = wearField(nodeOps, q.x, q.y, smoothstep(0, 1, normalWorld.y), seed, { grime, rust });
-        s.albedo = s.albedo.mul(vec3(...w.factor));
+        const w = wearField(nodeOps, q.x, q.y, smoothstep(0, 1, normalWorld.y), seed, strength);
+        let gate = wearGates.get(mat);
+        if (!gate) wearGates.set(mat, gate = uniform(1));
+        const g = gate;
+        const grime = strength.grime, rust = strength.rust;
+        const tint = w.factor.map(f => mix(float(1), f, g)) as [N, N, N];
+        w.grime = w.grime.mul(g); w.rust = w.rust.mul(g);
+        s.albedo = s.albedo.mul(vec3(...tint));
         if (grime) s.roughness = mix(s.roughness, 1, w.grime);
         if (rust) {
           s.roughness = mix(s.roughness, 0.95, w.rust);

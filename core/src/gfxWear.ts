@@ -43,7 +43,14 @@ export function wearField<T>(o: Ops<T>, u: T, v: T, up: T, seed: number, strengt
   const [s1, s2, s3] = wearOffsets(seed);
   const clamp01 = (x: T) => o.min(c(1), o.max(c(0), x));
   const mixed = (a: T, b: T, t: T) => add(a, mul(sub(b, a), t));
-  const hash = (x: T, y: T, s: number) => o.fract(mul(o.sin(add(add(mul(x, c(127.1)), mul(y, c(311.7))), c(s * 74.7))), c(43758.5453)));
+  // A sine-free integer hash (Hoskins' hash12): only mul, add and fract on small values, so float32 on the GPU and
+  // float64 in the tests agree to the last digit that matters. The seed shifts the lattice.
+  const hash = (x: T, y: T, s: number) => {
+    const a = o.fract(mul(add(x, c(s)), c(0.1031))), b = o.fract(mul(add(y, c(s * 0.37)), c(0.1031)));
+    const d = add(add(mul(a, add(b, c(33.33))), mul(b, add(a, c(33.33)))), mul(a, add(a, c(33.33))));
+    const a2 = add(a, d), b2 = add(b, d);
+    return o.fract(mul(add(a2, b2), a2));
+  };
   const noise = (x: T, y: T, s: number) => {
     const ix = o.floor(x), iy = o.floor(y), fx = o.fract(x), fy = o.fract(y);
     const ease = (f: T) => mul(mul(f, f), sub(c(3), mul(c(2), f)));
@@ -75,7 +82,40 @@ export function wearField<T>(o: Ops<T>, u: T, v: T, up: T, seed: number, strengt
   return { grime, rust, factor };
 }
 
+/** The same formula at the GPU's float32 precision (every operation rounded), so tests see the shader's grain, not f64's. */
+export const f32Ops: Ops<number> = {
+  c: n => Math.fround(n),
+  add: (a, b) => Math.fround(a + b), sub: (a, b) => Math.fround(a - b), mul: (a, b) => Math.fround(a * b),
+  min: Math.min, max: Math.max, abs: Math.abs, floor: Math.floor,
+  fract: a => Math.fround(a - Math.floor(a)), sin: a => Math.fround(Math.sin(a)),
+  smooth: (e0, e1, x) => { const t = Math.min(1, Math.max(0, Math.fround((x - e0) / (e1 - e0)))); return Math.fround(t * t * (3 - 2 * t)); },
+};
+
+/** Geometry types whose uv wraps around a curved surface (tubes, bulbs, barrels): they have no plate edge or bottom. */
+const WRAPPED = /^(Tube|Sphere|Cylinder|Lathe|Torus|Cone|Capsule|Circle)Geometry$/;
+
+/** The part of a BufferGeometry the check reads (structural, so it needs no three import). */
+export type UvGeometry = { type?: string; getAttribute(name: string): { itemSize: number; count: number; getX(i: number): number; getY(i: number): number } | undefined };
+
+/**
+ * Does this geometry's uv span a plate (0..1 both ways, flat-mapped)? Edge, bottom and drip wear are only meaningful
+ * then; a curved-surface type, a missing uv, or a uv that covers a small corner gets no wear (neutral), not a seam.
+ */
+export function uvSpansPlate(g: UvGeometry): boolean {
+  if (g.type && WRAPPED.test(g.type)) return false;
+  const uv = g.getAttribute("uv");
+  if (!uv || uv.itemSize !== 2 || uv.count < 4) return false;
+  let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+  for (let i = 0; i < uv.count; i++) {
+    const u = uv.getX(i), v = uv.getY(i);
+    u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v);
+  }
+  const tol = 0.01;
+  return u0 >= -tol && v0 >= -tol && u1 <= 1 + tol && v1 <= 1 + tol && u1 - u0 >= 0.9 && v1 - v0 >= 0.9;
+}
+
 /** The same field as plain numbers: what the shader multiplies albedo by at this point of a face. */
-export function wearAt(u: number, v: number, up: number, seed: number, which: { grime?: boolean | number; rust?: boolean | number } = {}) {
-  return wearField(numberOps, u, v, up, seed, { grime: Number(which.grime ?? true), rust: Number(which.rust ?? true) });
+export function wearAt(u: number, v: number, up: number, seed: number, which: { grime?: boolean | number; rust?: boolean | number } = {},
+  ops: Ops<number> = numberOps) {
+  return wearField(ops, u, v, up, seed, { grime: Number(which.grime ?? true), rust: Number(which.rust ?? true) });
 }

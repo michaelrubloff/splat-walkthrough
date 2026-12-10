@@ -221,8 +221,8 @@ PowerShell 5.1 write each `"` inside `--debug-opts` as `\"`) and compare it with
 | Treatment | Effect |
 |---|---|
 | `flicker` | lit parts (tubes, bulbs, lightbox faces, screen backlight) flicker |
-| `deadBulbs` | 12 % of emissive elements go dark: neon segments, bulbs, LEDs, flip dots stuck on one side, a dead monitor in a stack |
-| `grime`, `rust` | enamel, iron and steel get seeded darkening and rust patches |
+| `deadBulbs` | 12 % of emissive elements go dark (at least one in any bank of three or more): neon segments, bulbs, LEDs, flip dots stuck on one side, a dead monitor in a stack |
+| `grime`, `rust` | enamel, iron and steel get seeded weathering: a soft multiplicative tint (at most 30 % darker, rust a low-chroma oxide brown) gathered at edges, rivets, bottoms and drip lines, kept off lettering. Tubes, bulbs and meshes without a plate-spanning uv stay clean |
 | `frost`, `snowCap` | upper faces and top edges |
 | `drained` | emissive colors at 0.6 saturation |
 | `festive` | marquee and neon: warmer, richer colors; bulbs alternate two colors |

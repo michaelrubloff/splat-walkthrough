@@ -45,7 +45,7 @@ import { designOf, itemNeedsFit, itemSeed } from "./gfxDesign.ts";
 import {
   WHITE_ALBEDO, backlight, bakeLight, bakeProbe, fittedMaterial, nearestWhite, type FitLight, type FitMaterialFactory,
 } from "./fitLight.ts";
-import { applyTreatments } from "./gfxTreat.ts";
+import { applyTreatments, gateWear } from "./gfxTreat.ts";
 import type { SceneLight } from "./fxMath.ts";
 import { treatmentsFor } from "./themes.ts";
 import { setFitLayers } from "./fitLayer.ts";
@@ -558,7 +558,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
     const paint = (color: RGB | number, map?: THREE.Texture) =>
       fitted({ color: typeof color === "number" ? [color, color, color] : color, map, roughness: 0.9, metalness: 0,
         emissive: debug && map ? debug.color.map(v => v * debug.power) : undefined });
-    return build({ ...ctx, cfg: raw, c: colors(raw), seed, fitted, basic: c => paint(c), frames: clips.get(it),
+    const made = build({ ...ctx, cfg: raw, c: colors(raw), seed, fitted, basic: c => paint(c), frames: clips.get(it),
       backlight: (normal, albedo) => backlight(probe, normal, albedo),
       deadBulbSeed: treatments.includes("deadBulbs") ? seed : undefined,
       texMat: (map, c = 1) => paint(c, map), cutout: (map, c = 1) => {
@@ -567,6 +567,8 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
         mat.side = THREE.DoubleSide;
         return mat;
       } }, it, walk);
+    gateWear(made.objects); // wear needs a plate-spanning uv: tubes, bulbs and uv-less meshes stay neutral
+    return made;
   }
   let existing: Set<THREE.Object3D> | undefined;
   try {

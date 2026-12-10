@@ -20,21 +20,41 @@ function lettering(u: number, v: number): boolean {
   return cell % 5 !== 4 && ((u - 0.08) / 0.84 * 14) % 1 < 0.7;
 }
 
+/** Wider lettering with no side margin: a banner running nearly edge to edge. */
+function wideLettering(u: number, v: number): boolean {
+  return v >= 0.4 && v <= 0.6 && u >= 0.03 && u <= 0.97 && ((u - 0.03) / 0.94 * 20) % 1 < 0.7;
+}
+
 async function load() { return await import("../src/gfxWear.ts"); }
 
 test("grime and rust together cover at most 15% of a face's lettering at the default seed", limit, async () => {
-  const { wearAt } = await load();
-  for (const up of [0, 0.5, 1]) {
+  const { wearAt, f32Ops } = await load();
+  // Several seeds, f64 and float32 (the GPU's), and lettering that runs close to the edge band (u 0.03..0.97).
+  for (const ops of [undefined, f32Ops]) for (const seed of [DEFAULT_SEED, 1, 42, 1234]) for (const up of [0, 0.5, 1]) {
     let letters = 0, covered = 0;
     for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
       const u = (i + 0.5) / W, v = (j + 0.5) / H;
-      if (!lettering(u, v)) continue;
+      if (!lettering(u, v) && !wideLettering(u, v)) continue;
       letters++;
-      if (1 - lum(wearAt(u, v, up, DEFAULT_SEED).factor) > 0.05) covered++;
+      if (1 - lum(wearAt(u, v, up, seed, {}, ops).factor) > 0.05) covered++;
     }
     assert.ok(letters > 500);
-    assert.ok(covered / letters <= 0.15, `up ${up}: ${(100 * covered / letters).toFixed(1)}% of the lettering is weathered`);
+    assert.ok(covered / letters <= 0.15, `seed ${seed} up ${up}: ${(100 * covered / letters).toFixed(1)}% of the lettering is weathered`);
   }
+});
+
+test("float32 evaluation keeps the caps and stays close to f64", limit, async () => {
+  const { wearAt, f32Ops } = await load();
+  let worst = 1, diff = 0;
+  for (const seed of [7, 99999]) for (let j = 0; j < 40; j++) for (let i = 0; i < 80; i++) {
+    const u = (i + 0.5) / 80, v = (j + 0.5) / 40;
+    const a = wearAt(u, v, 0.5, seed, {}, f32Ops), b = wearAt(u, v, 0.5, seed);
+    worst = Math.min(worst, lum(a.factor));
+    diff += Math.abs(a.grime - b.grime) + Math.abs(a.rust - b.rust);
+    assert.ok(chroma(a.factor) <= 0.3);
+  }
+  assert.ok(worst >= 0.7 - 1e-6, `f32 darkest ${worst}`);
+  assert.ok(diff / 6400 < 0.01, `mean f32/f64 difference ${diff / 6400}`);
 });
 
 test("weathering darkens by at most 30% and stays low in chroma, at every seed", limit, async () => {
@@ -103,4 +123,33 @@ test("dead tubes, flicker and drained colour stay visible", limit, async () => {
   for (let t = 0; t < 20; t += 0.01) { const g = flickerGain(t, 1.3); lo = Math.min(lo, g); hi = Math.max(hi, g); }
   assert.ok(lo <= 0.3 && hi <= 1 + 1e-9 && hi > 0.9, `flicker range ${lo}..${hi}`);
   assert.ok(DRAIN_KEEP <= 0.45 && DRAIN_KEEP > 0.2, "drained keeps some colour but clearly less");
+});
+
+test("uv sanity: only plate-spanning flat uv gets wear", limit, async () => {
+  const { uvSpansPlate } = await load();
+  const geo = (type: string, uvs?: number[][]) => ({ type, getAttribute: (n: string) => n === "uv" && uvs ? {
+    itemSize: 2, count: uvs.length, getX: (i: number) => uvs[i][0], getY: (i: number) => uvs[i][1] } : undefined });
+  const quad = [[0, 0], [1, 0], [0, 1], [1, 1]];
+  assert.equal(uvSpansPlate(geo("PlaneGeometry", quad)), true);
+  assert.equal(uvSpansPlate(geo("BoxGeometry", quad)), true);
+  assert.equal(uvSpansPlate(geo("BufferGeometry")), false, "no uv: neutral");
+  assert.equal(uvSpansPlate(geo("TubeGeometry", quad)), false, "tube uv wraps");
+  assert.equal(uvSpansPlate(geo("SphereGeometry", quad)), false, "bulb uv wraps");
+  assert.equal(uvSpansPlate(geo("BufferGeometry", [[0, 0], [0.2, 0], [0, 0.2], [0.2, 0.2]])), false, "a small corner of uv space");
+  assert.equal(uvSpansPlate(geo("BufferGeometry", [[0, 0], [5, 0], [0, 5], [5, 5]])), false, "tiled uv");
+});
+
+test("gateWear closes the wear of a worn material on tube or uv-less meshes only", limit, async () => {
+  const THREE = await import("three/webgpu");
+  const { fittedMaterial } = await import("../src/fitLight.ts");
+  const { applyTreatments, gateWear } = await import("../src/gfxTreat.ts");
+  const cube = new THREE.CubeTexture();
+  const worn = () => { const { material } = fittedMaterial({ color: [0.8, 0.8, 0.8], roughness: 0.5, metalness: 0 }, cube);
+    applyTreatments(material, ["grime"], 7); return material; };
+  const plateMat = worn(), tubeMat = worn(), bareMat = worn(), clean = fittedMaterial({ color: [1, 1, 1], roughness: 0.5, metalness: 0 }, cube).material;
+  const roots = [new THREE.Mesh(new THREE.PlaneGeometry(1, 1), plateMat),
+    new THREE.Mesh(new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(), new THREE.Vector3(1, 0, 0)), 4, 0.1, 6), tubeMat),
+    new THREE.Mesh(new THREE.BufferGeometry(), bareMat), new THREE.Mesh(new THREE.PlaneGeometry(1, 1), clean)];
+  const shut = gateWear(roots);
+  assert.deepEqual(new Set(shut), new Set([tubeMat, bareMat]));
 });
