@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  chooseDesign, flagRefusal, groundDisagreement, groundStop, paintLane, parseArgs, readNotes, readWallFit, setValueProblem,
-  wallPoint, wallWarnings,
+  chooseDesign, flagRefusal, groundDisagreement, groundStop, paintGroundWarning, paintLane, parseArgs, readNotes, readWallFit,
+  setValueProblem, wallPoint, wallWarnings,
 } from "../src/gfxAdd.ts";
 import { formatReport, hasWords, onGround } from "../src/gfxAddReport.ts";
 import type { GfxItem } from "../src/gfxPlan.ts";
@@ -177,8 +177,10 @@ cp.execFileSync = (cmd, args) => {
   const half = +args[args.indexOf("--half") + 1], ns = Math.ceil(len / step) + 1, nd = Math.ceil(2 * half / step) + 1;
   const h = Array(ns * nd).fill(0);
   if (fixture.stepAt !== undefined) for (let k = 0; k < h.length; k++) if (k % ns * step >= fixture.stepAt - 1e-9) h[k] += 0.16;
+  const slab = args.includes("--slab") ? args[args.indexOf("--slab") + 1] : "-0.45,0.45";
   const grid = { from, to, origin: [from[0] + half * dv / len, from[1] - half * du / len], step, ns, nd, along: [du / len, dv / len],
-    across: [-dv / len, du / len], hMed: h, hTop: h, holes: [], captured: h.map(() => 1), light: h.flatMap(() => [1, 1, 1]), sun: h.map(() => 0) };
+    across: [-dv / len, du / len], hMed: h, hTop: h, holes: [], captured: h.map(() => 1), light: h.flatMap(() => [1, 1, 1]), sun: h.map(() => 0),
+    note: "Ground surface (pad 0 m, half " + half + " m, step 0.1 m, slab " + slab + " m relative to floor; tools/roadsurface.py)" };
   fs.writeFileSync("src/generated/paint_" + name + ".json", JSON.stringify(grid));
   return ["wrote src/generated/paint_" + name + ".json (1 KB): " + ns + "x" + nd + " at 0.1 m, y=[+0.000..+0.000] m, holes=0, filled h:0 light:0",
     ...(fixture.roadWarnings ?? []).map(w => "  WARNING: " + w)].join("\\n") + "\\n";
@@ -457,6 +459,63 @@ test("CLI measures a paint strip's ground across the whole width of its words", 
   const words = 4 * 1.6 * 0.84; // EXIT at the default capitals (src/kinds/paintPlan.ts)
   assert.ok(half >= words / 2 + 0.05, `--half ${half}: the letters reach ${(words / 2).toFixed(3)} m from the strip's line`);
   assert.equal(half, +(words / 2 + 0.3).toFixed(5));
+});
+
+test("a paint's words wider than the floor measured for them warn with both widths and the roadsurface run that measures it again", timeout, () => {
+  // EXIT at the default 1.6 m capitals is 5.376 m across; gfx-add measured 0.3 m more each side of the strip's line
+  // (half 2.988 m: roadsurface's origin is `pad` before `from` and `half` to the right, its rows rounded up).
+  const grid = { from: [3, -1] as [number, number], to: [6, -1] as [number, number], origin: [2, -3.988] as [number, number],
+    step: 0.1, ns: 51, nd: 61, hMed: [], hTop: [],
+    note: "Ground surface (pad 1 m, half 2.988 m, step 0.1 m, slab -0.0625,0.0775 m relative to floor; tools/roadsurface.py)",
+    holes: [{ u: 4, v: -1.2, r: 0.3, source: "given" }, { u: 5, v: -0.5, r: 0.4, source: "detected", cue: "rim", score: 9, fit: 0.1 }] };
+  assert.equal(paintGroundWarning("note1-paint", 5.376, grid, "python"), undefined, "the words as measured for");
+  assert.equal(paintGroundWarning("note1-paint", 5.976, grid, "python"), undefined, "out to the grid's edge");
+  assert.equal(paintGroundWarning("note1-paint", 6.048, grid, "python"), "the words are 6.05 m across the walk, wider than the "
+    + "5.98 m of floor measured for them when the note was added: the outer letters take the edge's height and light, and no "
+    + "cover cutouts. To measure the floor as wide as the words: python -I tools/roadsurface.py 3,-1 6,-1 --name note1-paint "
+    + "--half 3.324 --slab -0.0625,0.0775 --hole 4,-1.2,0.3; then node scripts/gfx-add.mts --stills-only");
+  // an older grid, with no origin and no note: centered on the line, and roadsurface's own slab
+  const { origin: _, note: __, holes: ___, ...older } = grid;
+  assert.match(paintGroundWarning("note1-paint", 8.06, older, "py")!, /^the words are 8\.06 m across the walk, wider than the 6\.00 m .*: py -I tools\/roadsurface\.py 3,-1 6,-1 --name note1-paint --half 4\.33; then/);
+});
+
+test("CLI warns when a --set makes a paint's words wider than the floor measured for them, and offers the run that measures it again", { timeout: 120_000 }, async t => {
+  const p = project(t, "paint-wide");
+  p.measure({ samples: ["+0.000", "+0.005", "+0.010"] });
+  const added = p.run("--note", "1", "--kind", "paint", "--text", "EXIT", "--to", "6,-1", "--ground", "0", "--no-stills");
+  assert.equal(added.status, 0, added.stderr);
+  assert.doesNotMatch(added.stdout + added.stderr, /measured for them/);
+  const [road] = p.calls().filter(call => call[1] === "tools/roadsurface.py") as string[][];
+  // the default capitals (1.6 m): EXIT is 5.376 m across the walk, within the 5.976 m measured for it
+  const same = p.run("--set", "note1-paint.cap=1.6", "--no-stills");
+  assert.equal(same.status, 0, same.stderr);
+  assert.doesNotMatch(same.stdout + same.stderr, /measured for them/);
+  // 1.8 m capitals: 4 x 1.8 x 0.84 = 6.048 m across, past it
+  const wider = p.run("--set", "note1-paint.cap=1.8", "--dry-run");
+  assert.equal(wider.status, 0, wider.stderr);
+  const warning = /^note1-paint {2}(the words are 6\.05 m across the walk, wider than the 5\.98 m of floor measured for them when the note was added: .*)$/m.exec(wider.stderr)?.[1];
+  assert.ok(warning, wider.stderr);
+  const offered = /To measure the floor as wide as the words: (.+); then node scripts\/gfx-add\.mts --stills-only$/.exec(warning)?.[1];
+  assert.ok(offered, warning);
+  const [exe, ...args] = offered.split(" ");
+  assert.equal(exe, "fixture-python", "the Python gfx-add runs the tools with");
+  assert.deepEqual(args.slice(0, 4), road.slice(0, 4), "the same strip");
+  const flag = (list: string[], name: string) => list[list.indexOf(name) + 1];
+  assert.equal(flag(args, "--name"), "note1-paint");
+  assert.equal(flag(args, "--slab"), flag(road, "--slab"), "the slab the floor was measured in");
+  assert.equal(Number(flag(args, "--half")), +(6.048 / 2 + 0.3).toFixed(3), "half the words' width and 0.3 m, as gfx-add measures");
+  // the edit is written as asked, and the warning is the piece's
+  const real = p.run("--set", "note1-paint.cap=1.8", "--no-stills");
+  assert.equal(real.status, 0, real.stderr);
+  assert.match(real.stdout, /^ {2}the words are 6\.05 m across the walk, wider than the 5\.98 m/m);
+  assert.match(p.items(), /cap: 1\.8\b/);
+  // measured again as offered (the fixture's roadsurface stands in for it), the same edit no longer warns
+  const remeasure = spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "-e",
+    `require("node:child_process").execFileSync(${JSON.stringify(exe)}, ${JSON.stringify(args)})`], { cwd: p.root, encoding: "utf8" });
+  assert.equal(remeasure.status, 0, remeasure.stderr);
+  const again = p.run("--set", "note1-paint.cap=1.8", "--no-stills");
+  assert.equal(again.status, 0, again.stderr);
+  assert.doesNotMatch(again.stdout + again.stderr, /measured for them/);
 });
 
 test("CLI passes the project room's handedness to paint, mirrored room or not, and to a saved paint that lacks it", { timeout: 120_000 }, async t => {

@@ -227,6 +227,31 @@ export function paintLane(layout: { room: (x: number, y: number) => [number, num
   return 2 * Math.max(across(-w, -h), across(w, -h), across(-w, h), across(w, h));
 }
 
+/** A paint's floor as tools/roadsurface.py wrote it: the grid, with the note that says how, and the holes it cuts. */
+type PaintGround = PaintGrid & { note?: string; holes?: { u: number; v: number; r: number; source?: string }[] };
+
+/**
+ * What to tell the user when an edit (a larger `cap`, longer `lines`) makes a paint's words wider across the walk
+ * (`lane`, paintLane's) than the floor measured for them when the note was added: the grid reaches as far each side of
+ * the strip's line as roadsurface was asked (`--half`), and the paint's sampler holds the edge beyond. Undefined while
+ * the words are within it. The piece stays as built; the warning gives both widths and the roadsurface run, with
+ * `python`, that measures the floor as gfx-add would for these words (half their width and 0.3 m each side), in the
+ * grid's own slab and with the holes given by hand.
+ */
+export function paintGroundWarning(name: string, lane: number, grid: PaintGround, python: string): string | undefined {
+  const { d0 } = stripAxes(grid);
+  const width = 2 * Math.min(-d0, d0 + (grid.nd - 1) * grid.step);
+  if (!(lane > width + 1e-6)) return undefined;
+  const half = Math.ceil((lane / 2 + 0.3) * 1000 - 1e-6) / 1000;
+  const slab = /\bslab (\S+?,\S+?) m\b/.exec(grid.note ?? "")?.[1];
+  const holes = (grid.holes ?? []).filter(h => h.source === "given").map(h => ` --hole ${h.u},${h.v},${h.r}`).join("");
+  const rerun = `${python} -I tools/roadsurface.py ${grid.from.join(",")} ${grid.to.join(",")} --name ${name} --half ${half}`
+    + (slab ? ` --slab ${slab}` : "") + holes;
+  return `the words are ${lane.toFixed(2)} m across the walk, wider than the ${width.toFixed(2)} m of floor measured for them `
+    + "when the note was added: the outer letters take the edge's height and light, and no cover cutouts. To measure the "
+    + `floor as wide as the words: ${rerun}; then node scripts/gfx-add.mts --stills-only`;
+}
+
 export function walkPath(poses: { pos: [number, number, number] }[], fromFrame: number): UV[] {
   // The starter has no scene.json until it becomes a project. Load the room only for walk operations.
   const { worldToRoom } = createRequire(import.meta.url)("./room.ts") as typeof import("./room.ts");

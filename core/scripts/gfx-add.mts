@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-  anchorOf, applySet, boardMount, chooseDesign, engineRefusal, flagRefusal, insertEntries, paintLane, parseArgs, pieceName, preconditionWarnings, readNotes, setValueProblem,
+  anchorOf, applySet, boardMount, chooseDesign, engineRefusal, flagRefusal, insertEntries, paintGroundWarning, paintLane, parseArgs, pieceName, preconditionWarnings, readNotes, setValueProblem,
   alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundQuality, groundStop, hangReach, lastHeading, nextTurnTarget, SENTINEL, denseLayers, profileBins, signHang, sentinelHint, STANDS_AT_PIN, walkPath,
   readWallFit, wallArgs, wallInputs, wallPoint, wallWarnings,
   type AddRequest, type Note, type PaintGrid, type Piece,
@@ -744,6 +744,14 @@ async function run(request: AddRequest) {
     const ground = recipe.usesEnd ? "" : ` ground ${input.ground} m`;
     reportFor(input.name, headings)(`${input.name}  anchor (${input.anchor.u}, ${input.anchor.v})${ground}  design ${item.design}  t0 ${item.t0}`);
     for (const warning of recipe.warn?.(built.item, input) ?? []) reportFor(input.name)(`${input.name}  ${warning}`, true);
+    // An edit can make a paint's words wider than the floor measured for them when the note was added (`--set` of cap
+    // or lines rebuilds on that grid): say so, with the run that measures it again. The piece stays as built.
+    if (item.kind === "paint" && input.line && built.imports.length) {
+      const { paintLayout } = await import("../src/gfxPlan.ts");
+      const grid = item.ground as unknown as Parameters<typeof paintGroundWarning>[2];
+      const warning = paintGroundWarning(input.name, paintLane(paintLayout(item), input.line), grid, python.exe);
+      if (warning) reportFor(input.name)(`${input.name}  ${warning}`, true);
+    }
     // The piece stays at the pin; the user decides whether to change it.
     if (input.wall && recipe.wallSpan) {
       const { w, top } = recipe.wallSpan(built.item);
