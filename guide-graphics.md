@@ -18,7 +18,7 @@ only.
 | `dimension` | banded pole from ground to measured top with a counting plate | caption words | `--text "<words>"` |
 | `title` | large letters standing on and rising from the ground | title words | `--text "<words>"` |
 | `sign` | plate hung from the ceiling or a beam (`classic`, `lightbox`, `enamel`) | exact words; the note must sit under something to hang from | `--design`, `--text "<words>"` |
-| `label` | plate pinned to an object or on a post | Not from a note yet; see [reference](guide-graphics-reference.md). | — |
+| `label` | plate beside an object (`classic`, `callout` with a glowing dot, `placard` on a post) | one or two lines of words; pin the note on the object itself | `--design`, `--text "<line>"` (twice for a second line), `--post` |
 | `ticker` | scrolling LED band along a structure | Not from a note yet; see [reference](guide-graphics-reference.md). | — |
 
 Run `node scripts/gfx-add.mts --fields <kind>` to print a kind's fields with defaults.

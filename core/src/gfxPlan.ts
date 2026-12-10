@@ -10,7 +10,7 @@
  *
  * Kinds:
  *   sign       a plate hung on two rods (or chains) from a structure overhead; it swings down and its letters rise
- *   label      a plate pinned to a real object by a rod (anchor), or standing on its own post (post)
+ *   label      a plate pinned to a real object by a rod (anchor), a callout with a glowing dot on it, or a placard on its own post (post)
  *   dimension  a banded ranging pole from the ground to a measured height, with a plate that counts up to the value
  *   title      large letters standing on the ground, rising out of it one by one
  *   route      a ribbon laid on the ground along a line, drawing itself out and ending in an arrow
@@ -204,6 +204,14 @@ export const signLightAt = (it: SignItem): V3 => {
   const [tx, tz] = roomToWorld(it.faceToward.u, it.faceToward.v);
   const len = Math.hypot(tx - o[0], tz - o[2]) || 1;
   return [o[0] + 0.2 * (tx - o[0]) / len, o[1] - it.h / 2, o[2] + 0.2 * (tz - o[2]) / len];
+};
+/** Where a callout's piece light sits: 0.1 m from its glowing dot toward the walker, level with it. */
+export const calloutLightAt = (it: LabelItem): V3 => {
+  const a = it.anchor ?? it.at;
+  const o = world(a.u, a.v, a.y);
+  const [tx, tz] = roomToWorld(it.faceToward.u, it.faceToward.v);
+  const len = Math.hypot(tx - o[0], tz - o[2]) || 1;
+  return [o[0] + 0.1 * (tx - o[0]) / len, o[1], o[2] + 0.1 * (tz - o[2]) / len];
 };
 export const labelState = (s: number) => ({
   pin: pop(s, 0, 0.3, 2.4),
@@ -477,6 +485,7 @@ export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center
 export function lightSpots(it: GfxItem, design: string): { name: string; at: V3 }[] {
   if (it.kind === "arrow" && design === "lightTube") return [{ name: it.name, at: world(it.at.u, it.at.v, it.at.y) }];
   if (it.kind === "sign" && design === "lightbox") return [{ name: it.name, at: signLightAt(it) }];
+  if (it.kind === "label" && design === "callout" && it.anchor) return [{ name: it.name, at: calloutLightAt(it) }];
   if (it.kind === "paint" && design === "lightStrip") {
     return [{ name: it.name, at: world(it.at.u, it.at.v, paintGroundAt(it.ground, it.at.u, it.at.v).y + 0.09) }];
   }

@@ -5,6 +5,7 @@ import type { GfxItem, PaintGround } from "../src/gfxPlan.ts";
 import "../src/kinds/designs.ts";
 import { entrySource, NOT_FROM_NOTE, RECIPES, SHARED_FIELDS } from "../src/kinds/recipes.ts";
 import { signSize } from "../src/kinds/signSize.ts";
+import { labelSize } from "../src/kinds/labelSize.ts";
 
 const timeout = { timeout: 10_000 };
 const note = { name: "note1-arrow", t0: 3.5, anchor: { u: 2, v: -1 }, ground: -0.2 };
@@ -102,7 +103,7 @@ test("recipes reject nonfinite anchor, ground and underside", timeout, () => {
 
 test("every recipe's built entry passes designOf", timeout, () => {
   for (const recipe of Object.values(RECIPES)) {
-    const input = { ...strip, underside: 3, faceToward, text: ["West hall"] };
+    const input = { ...strip, underside: 3, faceToward, text: ["West hall"], at: { ...note.anchor, y: 1.3 } };
     const { item } = recipe.build(input);
     assert.equal(item.kind, recipe.kind);
     assert.equal(item.name, input.name);
@@ -115,17 +116,19 @@ test("every recipe's built entry passes designOf", timeout, () => {
   }
 });
 
-test("only lightTube arrows, lightStrip paint and lightbox signs are self-lit", timeout, () => {
+test("only lightTube arrows, lightStrip paint, lightbox signs and callout labels are self-lit", timeout, () => {
   for (const recipe of Object.values(RECIPES)) {
     assert.equal(recipe.selfLit("lightTube"), recipe.kind === "arrow");
     assert.equal(recipe.selfLit("lightStrip"), recipe.kind === "paint");
     assert.equal(recipe.selfLit("lightbox"), recipe.kind === "sign");
+    assert.equal(recipe.selfLit("callout"), recipe.kind === "label");
+    assert.equal(recipe.selfLit("placard"), false);
     assert.equal(recipe.selfLit(undefined), false);
   }
 });
 
-test("NOT_FROM_NOTE names label and ticker", timeout, () => {
-  assert.deepEqual(Object.keys(NOT_FROM_NOTE).sort(), ["label", "ticker"]);
+test("NOT_FROM_NOTE names ticker", timeout, () => {
+  assert.deepEqual(Object.keys(NOT_FROM_NOTE).sort(), ["ticker"]);
   for (const line of Object.values(NOT_FROM_NOTE)) assert.match(line, /guide-graphics-reference\.md/);
   assert.deepEqual(Object.keys(SHARED_FIELDS).sort(), ["design", "fx", "name", "seed", "t0", "treat", "wake"]);
 });
@@ -134,7 +137,8 @@ test("today's recipes build the same piece with or without the note's point and 
   const wall = { at: { u: 2, v: -1, y: 1.5 }, normal: { u: 0, v: 1 }, along: { u: 1, v: 0 },
     ground: 0.1, width: 3, top: 3, rms: 0.01 };
   for (const recipe of Object.values(RECIPES)) {
-    const input = { ...strip, underside: 3, faceToward, text: ["West hall"] };
+    if (recipe.kind === "label") continue; // it is built on the clicked point itself
+    const input = { ...strip, underside: 3, faceToward, text: ["West hall"], at: { ...note.anchor, y: 1.3 } };
     assert.deepEqual(recipe.build({ ...input, at: { ...note.anchor, y: 1.5 }, wall }), recipe.build(input), recipe.kind);
   }
 });
@@ -173,4 +177,62 @@ test("sign recipe stops when nothing hangs overhead", timeout, () => {
   }
   assert.throws(() => RECIPES.sign.build({ ...input, underside: 3, text: [] }), /text/);
   assert.throws(() => RECIPES.sign.build({ ...input, underside: 3, faceToward: undefined }), /faceToward/);
+});
+
+const pin = { ...note, name: "note4-label", at: { u: 2, v: -1, y: 1.35 }, faceToward: { u: 2, v: 3 }, text: ["Column 7", "Cast iron, 1904"] };
+
+test("label recipe sits the plate 0.5 m toward the walker and 0.25 m up, the pin on the object", timeout, () => {
+  const { item } = RECIPES.label.build({ ...pin, design: "callout" });
+  assert.equal(item.kind, "label");
+  assert.equal(item.design, "callout");
+  assert.deepEqual(item.anchor, pin.at);
+  const at = item.at as { u: number; v: number; y: number };
+  assert.ok(Math.abs(at.u - 2) < 1e-12 && Math.abs(at.v - -0.5) < 1e-12, `${at.u},${at.v}`); // faceToward is straight along +v
+  assert.ok(Math.abs(at.y - 1.6) < 1e-12);
+  assert.deepEqual(item.faceToward, pin.faceToward);
+  assert.equal(item.text, "Column 7");
+  assert.equal(item.sub, "Cast iron, 1904");
+  assert.equal(item.post, undefined);
+  const size = labelSize("Column 7", "Cast iron, 1904", "callout");
+  assert.deepEqual([item.w, item.h], [size.w, size.h]);
+  // an oblique walker: still 0.5 m away in the plane
+  const slant = RECIPES.label.build({ ...pin, faceToward: { u: -1, v: 3 } }).item.at as { u: number; v: number };
+  assert.ok(Math.abs(Math.hypot(slant.u - 2, slant.v - -1) - 0.5) < 1e-12);
+  // one line is just the text
+  const one = RECIPES.label.build({ ...pin, text: ["Column 7"] }).item;
+  assert.equal(one.text, "Column 7");
+  assert.equal("sub" in one, false);
+  assert.equal(designOf(item as GfxItem).id, "callout");
+});
+
+test("label recipe: a post (the flag, or the placard design) puts the plate 1.1 m above the measured ground", timeout, () => {
+  for (const input of [{ ...pin, post: true }, { ...pin, design: "placard" }, { ...pin, set: { design: "placard" } }]) {
+    const { item } = RECIPES.label.build(input);
+    assert.deepEqual(item.post, { floor: note.ground });
+    assert.equal(item.anchor, undefined);
+    const at = item.at as { u: number; v: number; y: number };
+    assert.ok(Math.abs(at.y - (note.ground + 1.1)) < 1e-12);
+    assert.ok(Math.abs(Math.hypot(at.u - 2, at.v - -1) - 0.5) < 1e-12);
+  }
+  assert.equal(RECIPES.label.build({ ...pin, design: "callout" }).item.post, undefined);
+  assert.equal(RECIPES.label.build(pin).item.post, undefined);
+});
+
+test("label recipe asks for what it lacks", timeout, () => {
+  assert.throws(() => RECIPES.label.build({ ...pin, at: undefined }), /note4-label needs the note's clicked point/);
+  assert.throws(() => RECIPES.label.build({ ...pin, at: { u: 2, v: -1, y: NaN } }), /clicked point/);
+  assert.throws(() => RECIPES.label.build({ ...pin, text: [] }), /text/);
+  assert.throws(() => RECIPES.label.build({ ...pin, faceToward: undefined }), /faceToward/);
+  assert.throws(() => RECIPES.label.build({ ...pin, text: ["a", "b", "c"] }), /note4-label takes one or two lines of text, not 3/);
+  assert.deepEqual(Object.keys(RECIPES.label.fields).sort(), ["anchor", "at", "attach", "h", "post", "sub", "text", "w"]);
+  assert.deepEqual(RECIPES.label.measures, ["ground"]);
+});
+
+test("labelSize fits the plate to its words, within limits per design", timeout, () => {
+  assert.ok(labelSize("Pillar", undefined, "classic").w < labelSize("A much longer label for a column", undefined, "classic").w);
+  assert.equal(labelSize("x".repeat(200), undefined, "classic").w, 3);
+  assert.ok(labelSize("Pillar", "Cast iron", "classic").h > labelSize("Pillar", undefined, "classic").h);
+  assert.ok(labelSize("Pillar", "Cast iron", "placard").w <= 1.1);
+  assert.ok(labelSize("Pillar", "Cast iron", "placard").h < labelSize("Pillar", "Cast iron", "callout").h);
+  assert.ok(labelSize("", undefined, "callout").w >= 0.9);
 });

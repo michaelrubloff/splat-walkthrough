@@ -42,7 +42,7 @@ function fallbacks(node: ts.Node): Defaults {
 export function readSchema(): Record<Group, Map<string, Field[]>> {
   const dir = resolve(import.meta.dirname, "../../core/src");
   const files = ["room", "blocking", "motion", "fxState", "gfxPlan", "gfx", "gfxItems", "gfxTicker",
-    "gfxDesign", "kinds/route", "kinds/paint", "kinds/arrow", "places", "track"];
+    "gfxDesign", "kinds/route", "kinds/paint", "kinds/arrow", "kinds/label", "places", "track"];
   const program = ts.createProgram(files.map(f => resolve(dir, f + ".ts")), {
     types: [], noResolve: true, noLib: true, strictNullChecks: true, target: ts.ScriptTarget.Latest,
   });
@@ -147,7 +147,7 @@ export function readSchema(): Record<Group, Map<string, Field[]>> {
   for (const type of variants("gfxPlan", "GfxItem")) {
     const kind = kindOf(type);
     const values = { ...gfxDefaults, design: designsOf(kind)[0]?.id ?? "Omitted" };
-    if (["route", "paint", "arrow"].includes(kind)) Object.assign(values, fallbacks(source("kinds/" + kind)));
+    if (["route", "paint", "arrow", "label"].includes(kind)) Object.assign(values, fallbacks(source("kinds/" + kind)));
     const itemFields = fields(type, values);
     for (const field of itemFields) {
       if (!(type.getProperty(field.name)!.flags & ts.SymbolFlags.Optional)) field.default = "Required";

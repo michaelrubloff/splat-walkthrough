@@ -313,7 +313,7 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, check
           exclude: otherPieceBoxes(all, name, footprint.frame, cam, motion) };
       } else extras[name].push("The piece never finishes in the film.");
       if (measured) measured.groundAreaPx = footprint.area;
-    } else if (checks && measured && (it.kind === "arrow" || it.kind === "dimension" || it.kind === "title" || it.kind === "sign")) {
+    } else if (checks && measured && (it.kind === "arrow" || it.kind === "dimension" || it.kind === "title" || it.kind === "sign" || it.kind === "label")) {
       const pose = it.kind === "arrow" ? arrowPose(it, motion) : undefined;
       const center = it.kind !== "arrow" ? faceOf(it).center : undefined;
       const warning = nearCameraWarning(Math.max(0, measured.f0), Math.min(cam.frames, measured.f1), cam.fps,
@@ -321,7 +321,7 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, check
       if (warning) extras[name].push(warning);
     }
     tilePieces.push(piece);
-    const hasText = it.kind === "dimension" ? !!it.caption?.trim() : it.kind === "sign" ? !!it.text.trim() :
+    const hasText = it.kind === "dimension" ? !!it.caption?.trim() : it.kind === "sign" || it.kind === "label" ? !!it.text.trim() :
       (it.kind === "title" || it.kind === "paint") && !!it.lines?.some(line => line.trim());
     descriptors.push({ name: it.name, kind: it.kind, hasText });
     if (!checks && (!sample || !measured) && it.kind !== "route" && it.kind !== "paint") extras[it.name].push("No saved reading window for this piece.");
@@ -386,6 +386,7 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
   // The controller checks PlayCanvas's use of ground on the original ribbon.
   const input: RecipeInput = {
     name, design, anchor, at, wall, t0, faceToward, ground, underside, ...direction, text: piece.text, glyphs: piece.glyphs,
+    post: piece.post,
     groundImport: recipe.usesLine ? name.replaceAll("-", "_") + "_ground" : undefined,
   };
   let surface: string | undefined;
@@ -531,6 +532,7 @@ async function run(request: AddRequest) {
   for (const [index, piece] of request.pieces.entries()) {
     const name = pieceName(piece.note, piece.kind, index);
     try {
+      if (piece.post && piece.kind !== "label") throw new Error("--post only applies to a label");
       checkEngine(engine, piece.kind, piece.design, !!GFX.fit);
       const choice = chooseDesign(piece.kind, piece.design, place, treatments);
       checkEngine(engine, piece.kind, choice.design, !!GFX.fit);
@@ -624,6 +626,7 @@ try {
 --at <u,v>         start a piece at room coordinates
 --kind <kind>      choose the piece's kind
 --design <id>      choose a design
+--post             stand a label on a post (a placard always does)
 --text <words>     add a line of text (repeatable)
 --glyph <name>     add a paint glyph (repeatable)
 --along-walk <m>   follow the walk for this distance

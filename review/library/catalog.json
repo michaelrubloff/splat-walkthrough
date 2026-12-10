@@ -223,13 +223,16 @@
       "id": "label",
       "family": "Signage",
       "name": "Label",
-      "description": "A plate names an object in the scan. Pin it to the object with a rod or stand it on a post.",
+      "description": "A plate names an object in the scan. Choose the original plate pinned by a rod or standing on a post, a floating callout with a leader line and a glowing dot on the object, or a museum placard on a slanted post.",
       "settings": {
-        "at": "Places the center of the plate at room coordinates u and v and world height y.",
-        "sub": "Sets an optional second line in smaller type.",
-        "anchor": "Pins the rod to a point on the object's surface. Supply an anchor or a post.",
+        "at": "Places the middle of the plate at room coordinates u and v and world height y.",
+        "anchor": "Sets the point on the real object a callout or rod-mounted plate points at.",
         "attach": "Sets the rod attachment as a fraction of the plate width from the left.",
-        "post": "Stands the plate on a post. Set floor to the measured world height under it."
+        "post": "Stands the plate on a post from this ground height instead of an anchor. A placard needs one.",
+        "w": "Sets the plate width in meters. A note sizes it to the words.",
+        "h": "Sets the plate height in meters. A note sizes it to the words.",
+        "text": "Sets the first line of words.",
+        "sub": "Sets a second, smaller line."
       },
       "example": "export const labelGraphic = {\n  kind: \"label\", name: \"Label\", t0: 2,\n  faceToward: { u: 0, v: 4 }, at: { u: 1, v: 0, y: 1.2 },\n  w: 1.4, h: 0.5, text: \"Column\", post: { floor: 0 },\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
     },

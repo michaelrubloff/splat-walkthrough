@@ -2,7 +2,7 @@
 import * as THREE from "three/webgpu";
 import type { Ctx } from "./gfx.ts";
 import type { RGB, UV, V3 } from "./gfxPlan.ts";
-import { grain, plate, soften, wear } from "./gfxLook.ts";
+import { grain, plate, soften, stipple, wear } from "./gfxLook.ts";
 import { roomToWorld } from "./room.ts";
 
 export const TPX = 250; // canvas pixels per meter of a face (4 mm a pixel)
@@ -80,4 +80,15 @@ export const fit = (ctx: CanvasRenderingContext2D, spec: string, text: string, s
   ctx.font = font(spec, size);
   const w = ctx.measureText(text).width;
   return w > maxW ? Math.floor((size * maxW) / w) : Math.round(size);
+};
+
+/** A dithered contact shadow lying on the ground under an object (sx by sz meters). */
+export const groundShadow = (x: Ctx, sx: number, sz: number) => {
+  const { ctx, tex } = canvasTex(sx * 90, sz * 90, x.e.renderer);
+  ctx.drawImage(stipple(ctx.canvas.width, ctx.canvas.height, x.seed + 5, 0.85), 0, 0);
+  tex.needsUpdate = true;
+  tex.magFilter = THREE.NearestFilter;
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(sx, sz), x.cutout(tex, 0.02));
+  mesh.rotation.x = -Math.PI / 2;
+  return mesh;
 };

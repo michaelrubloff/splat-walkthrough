@@ -79,3 +79,14 @@ registerDesigns("sign", [
     tags: { era: ["historic", "1930s", "1950s", "vintage", "industrial"], materials: ["steel", "iron", "tile", "brick"],
       setting: ["station", "platform", "subway", "market", "street"], themes: ["grime", "rust", "neglected", "drained", "snowCap"] } },
 ]);
+
+registerDesigns("label", [
+  { kind: "label", id: "callout", name: "Callout",
+    tags: { era: ["modern", "contemporary"], materials: ["glass", "aluminum", "steel", "concrete", "stone"],
+      setting: ["gallery", "museum", "station", "concourse", "lobby", "plaza", "street", "arcade"],
+      themes: ["flicker", "deadBulbs", "frost", "pristine"] } },
+  { kind: "label", id: "placard", name: "Museum placard",
+    tags: { era: ["historic", "1930s", "1950s", "vintage"], materials: ["stone", "marble", "brass", "bronze", "limestone", "iron"],
+      setting: ["museum", "gallery", "courtyard", "plaza", "park", "arcade", "lobby", "subway", "platform"],
+      themes: ["grime", "neglected", "rust", "drained", "snowCap"] } },
+]);

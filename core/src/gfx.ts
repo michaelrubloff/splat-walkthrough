@@ -28,7 +28,6 @@ import {
   type DimensionItem,
   type GfxConfig,
   type GfxItem,
-  type LabelItem,
   type PaintItem,
   type RouteItem,
   type TitleItem,
@@ -44,12 +43,13 @@ import type { SceneLight } from "./fxMath.ts";
 import { treatmentsFor } from "./themes.ts";
 import { setFitLayers } from "./fitLayer.ts";
 import { budgetLights, lightsLine, setPieceLights, type PieceLight } from "./fitShade.ts";
-import { grain, matched, soften, stipple, wear } from "./gfxLook.ts";
+import { grain, matched, soften, wear } from "./gfxLook.ts";
 import { makeTicker } from "./gfxTicker.ts";
 import { createRouteMaterial, makeRoute } from "./kinds/route.ts";
 import { makeArrow } from "./kinds/arrow.ts";
 import { makeSign } from "./kinds/sign.ts";
-import { accentBar, canvasTex, css, faceGroup, faceOfPlate, fit, font, plateBox, TPX } from "./gfxFace.ts";
+import { accentBar, canvasTex, css, faceGroup, faceOfPlate, fit, font, groundShadow, plateBox, TPX } from "./gfxFace.ts";
+import { makeLabel } from "./kinds/label.ts";
 import { makePaint } from "./kinds/paint.ts";
 import { createPaintSeat } from "./kinds/paintSeat.ts";
 
@@ -101,104 +101,9 @@ export type Ctx = {
   fitted?: FitMaterialFactory;
   deadBulbSeed?: number;
 };
-/** A dithered contact shadow lying on the ground under an object (sx by sz meters). */
-const groundShadow = (x: Ctx, sx: number, sz: number) => {
-  const { ctx, tex } = canvasTex(sx * 90, sz * 90, x.e.renderer);
-  ctx.drawImage(stipple(ctx.canvas.width, ctx.canvas.height, x.seed + 5, 0.85), 0, 0);
-  tex.needsUpdate = true;
-  tex.magFilter = THREE.NearestFilter;
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(sx, sz), x.cutout(tex, 0.02));
-  mesh.rotation.x = -Math.PI / 2;
-  return mesh;
-};
 export type Built = {
   objects: THREE.Object3D[]; step: (s: number) => void; metrics: string; lights?: PieceLight[];
   dispose?: () => void; // Detach the piece and release resources owned by this build.
-};
-
-// ------------------------------------------------------------------------------------------------------- label
-const makeLabel = (x: Ctx, it: LabelItem): Built => {
-  if (!it.anchor && !it.post) throw new Error(`src/gfxItems.ts: label "${it.name}" needs an anchor or a post`);
-  const W = Math.round(it.w * TPX);
-  const Hc = Math.round(it.h * TPX);
-  const face = canvasTex(W, Hc, x.e.renderer);
-  const { base, finish } = faceOfPlate(x, W, Hc);
-  const holder = faceGroup(world(it.at.u, it.at.v, it.at.y), it.faceToward);
-  const panel = plateBox(x, it.w, it.h, 0.05, face.tex);
-  panel.position.set(-it.w / 2, 0, it.post ? 0.06 : 0); // on a post the plate sits on the front of it
-  holder.add(panel);
-  x.e.scene.add(holder);
-  holder.updateMatrixWorld(true);
-  // rod-mounted: a = the pin on the real object, b = where the rod meets the plate's edge.
-  // post-mounted: a = the post's foot on the ground, b = its top behind the plate.
-  const post = it.post;
-  const a = post ? new THREE.Vector3(...world(it.at.u, it.at.v, post.floor)) : new THREE.Vector3(...world(it.anchor!.u, it.anchor!.v, it.anchor!.y));
-  const b = post
-    ? new THREE.Vector3(...world(it.at.u, it.at.v, it.at.y + it.h * 0.42))
-    : new THREE.Vector3(it.w * (it.attach ?? 0.9), it.anchor!.y > it.at.y ? it.h / 2 : -it.h / 2, -0.025).applyMatrix4(panel.matrixWorld);
-  const rodW = post ? 0.06 : 0.035;
-  const rod = new THREE.Mesh(new THREE.BoxGeometry(rodW, 1, rodW), x.basic(x.c.steel));
-  const pin = post
-    ? new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.03, 0.42), x.basic(x.c.steel)) // a base plate
-    : new THREE.Mesh(new THREE.SphereGeometry(0.1, 24, 16), x.basic(x.c.accent));
-  pin.position.copy(a);
-  if (post) pin.position.y += 0.015;
-  x.e.scene.add(rod, pin);
-  const objects: THREE.Object3D[] = [holder, rod, pin];
-  let shadow: THREE.Mesh | null = null;
-  if (post && !x.e.fit) {
-    shadow = groundShadow(x, 1.3, 1.3);
-    shadow.position.copy(a);
-    shadow.position.y += 0.02;
-    x.e.scene.add(shadow);
-    objects.push(shadow);
-  }
-  const up = new THREE.Vector3(0, 1, 0);
-  const c = face.ctx;
-  const x0 = accentBar(x, c, Hc);
-  const maxW = W - x0 - Math.round(Hc * 0.12);
-  const s1 = fit(c, x.head, it.text, Hc * (it.sub ? 0.36 : 0.46), maxW);
-  const s2 = it.sub ? fit(c, x.body, it.sub, Hc * 0.24, maxW) : 0;
-  c.font = font(x.head, s1);
-  const cap = c.measureText("H").actualBoundingBoxAscent;
-  return {
-    objects,
-    metrics: `label "${it.name}" ${it.w}x${it.h} m, capitals ${((cap / Hc) * it.h).toFixed(3)} m (${(cap / Hc).toFixed(3)} of the plate)`,
-    step: (s) => {
-      const st = labelState(s);
-      pin.visible = st.pin > 0;
-      pin.scale.setScalar(Math.max(1e-3, st.pin));
-      if (shadow) shadow.visible = st.pin > 0.5;
-      rod.visible = st.rod > 0;
-      const end = a.clone().lerp(b, Math.max(1e-3, st.rod));
-      const dir = end.clone().sub(a);
-      rod.position.copy(a).addScaledVector(dir, 0.5);
-      rod.scale.set(1, Math.max(1e-3, dir.length()), 1);
-      rod.quaternion.setFromUnitVectors(up, dir.clone().normalize());
-      panel.visible = st.plate > 0;
-      panel.scale.set(Math.max(1e-3, st.plate), 1, 1);
-      c.setTransform(1, 0, 0, 1, 0, 0);
-      c.drawImage(base, 0, 0);
-      accentBar(x, c, Hc);
-      c.save();
-      c.beginPath();
-      c.rect(x0 - 2, 0, (W - x0) * (1 - Math.pow(1 - st.text, 2.2)), Hc); // the text wipes on from the left
-      c.clip();
-      c.textAlign = "left";
-      c.textBaseline = "alphabetic";
-      c.fillStyle = css(x.c.ink);
-      c.font = font(x.head, s1);
-      c.fillText(it.text, x0, Math.round(it.sub ? Hc * 0.48 : Hc / 2 + cap / 2));
-      if (it.sub) {
-        c.fillStyle = css(x.c.inkDim);
-        c.font = font(x.body, s2);
-        c.fillText(it.sub, x0, Math.round(Hc * 0.82));
-      }
-      c.restore();
-      finish(c, 1.0);
-      face.tex.needsUpdate = true;
-    },
-  };
 };
 
 // --------------------------------------------------------------------------------------------------- dimension

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type { Engine } from "../src/phone.ts";
-import type { ArrowItem, GfxConfig, GfxItem, PaintItem, RouteItem, SignItem, TickerItem } from "../src/gfxPlan.ts";
+import type { ArrowItem, GfxConfig, GfxItem, LabelItem, PaintItem, RouteItem, SignItem, TickerItem } from "../src/gfxPlan.ts";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
 const coreSrcUrl = new URL("../src/", import.meta.url).href;
@@ -1727,4 +1727,258 @@ test("the enamel's chips are seeded and sit at its corners", { timeout: 30_000 }
   for (const [w, h, px, py] of a) {
     assert.ok(Math.min(px, w - px) < h * 0.2 && Math.min(py, h - py) < h * 0.2, `${px},${py} on ${w}x${h}`);
   }
+});
+
+// --------------------------------------------------------------------------------------------------- label designs
+const baseLabel: LabelItem = { kind: "label", name: "pillar", t0: 1, faceToward: { u: 0, v: 5 }, at: { u: 1, v: 0, y: 1.6 },
+  w: 1.4, h: 0.5, text: "Column 7", sub: "Cast iron, 1904", anchor: { u: 1, v: -0.5, y: 1.35 } };
+const basePost: LabelItem = { ...baseLabel, name: "post", post: { floor: 0.1 }, anchor: undefined, sub: undefined };
+
+test("a label with no design, or classic, builds as it did before it moved", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const [name, item, cfg, expected] of [
+      ["rod plain", baseLabel, {}, "227305a17994600fc4a1c83868c799bb8ea0af7f759a358c8290ac733431399e"],
+      ["rod classic named", { ...baseLabel, design: "classic" }, {}, "227305a17994600fc4a1c83868c799bb8ea0af7f759a358c8290ac733431399e"],
+      ["post plain", basePost, {}, "f1a540f0f68024f3c20a2ef6cda7cc6b0f56cf64d6ddbd8da2650054b7767c6b"],
+      ["rod fitted by the film", baseLabel, { fit: true }, "80e3dc69b332f1fc4fe92c5c0ebcf12f635160a9f93f0cf8968aa385b0d32f0e"],
+      ["post fitted by the film", basePost, { fit: true }, "afe49bf79fb43affc80446e8d269ee45358a4edc85fdd89f3fd280633cf91222"],
+    ] as [string, LabelItem, Record<string, unknown>, string][]) {
+      const e = sceneEngine();
+      const gfx = await buildGfx(e, signCfg([item], cfg));
+      t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+      assert.equal(fingerprint(gfx, [0, 0.8, 1.4, 3, 6], !!cfg.fit), expected, name);
+    }
+  });
+});
+
+const { calloutLightAt } = await import("../src/gfxPlan.ts");
+const { makeLabel } = await import("../src/kinds/label.ts");
+const labelDesigns = ["classic", "callout", "placard"] as const;
+const basePlacard: LabelItem = { ...basePost, name: "stand", at: { u: 1, v: 0, y: 1.2 }, sub: "Cast iron, 1904" };
+const fittedLabel = (design: string, more: Partial<LabelItem> = {}): LabelItem =>
+  ({ ...(design === "placard" ? basePlacard : baseLabel), design, ...more });
+const buildLabels = async (items: LabelItem[], t: { after: (fn: () => void) => void }, more: Record<string, unknown> = {}) => {
+  const e = sceneEngine();
+  const gfx = await buildGfx(e, signCfg(items, more));
+  t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+  return { e, gfx };
+};
+const named = (gfx: { objects: InstanceType<typeof THREE.Object3D>[] }, name: string) => {
+  let found: InstanceType<typeof THREE.Object3D> | undefined;
+  for (const root of gfx.objects) root.traverse(o => { if (o.name === name) found ??= o; });
+  return found;
+};
+const labelAnchor = (it: LabelItem) => new THREE.Vector3(...world(it.anchor!.u, it.anchor!.v, it.anchor!.y));
+
+test("label designs: classic first, the others draw with the scan's light", { timeout: 10_000 }, () => {
+  const cfg = { items: [] } as unknown as GfxConfig;
+  assert.deepEqual(designsOf("label").map(d => d.id), [...labelDesigns]);
+  assert.equal(itemNeedsFit(cfg, baseLabel), false);
+  assert.equal(itemNeedsFit(cfg, fittedLabel("classic")), false);
+  assert.equal(itemNeedsFit(cfg, fittedLabel("callout")), true);
+  assert.equal(itemNeedsFit(cfg, fittedLabel("placard")), true);
+  assert.equal(designOf(baseLabel).id, "classic");
+});
+
+test("a callout makes one piece light, a placard and a classic label none", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const [design, lights] of [["callout", 1], ["placard", 0], ["classic", 0]] as const) {
+      const { e } = await buildLabels([fittedLabel(design)], t);
+      assert.equal(e.pieceLights?.slots.length ?? 0, lights, design);
+    }
+  });
+});
+
+test("the callout's planned light spot is where its builder puts the light", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const item of [fittedLabel("callout"), fittedLabel("callout", { anchor: { u: -2, v: 1.5, y: 0.9 },
+      at: { u: -1.6, v: 1.9, y: 1.15 }, faceToward: { u: 4, v: -3 } })]) {
+      const { e, gfx } = await buildLabels([item], t);
+      gfx.update(item.t0 + 3);
+      const slot = e.pieceLights!.slots[0].sphere.value;
+      const [spot] = lightSpots(item, "callout");
+      assert.equal(spot.name, item.name);
+      assert.ok(Math.hypot(slot.x - spot.at[0], slot.y - spot.at[1], slot.z - spot.at[2]) < 0.001, `${slot.toArray()} vs ${spot.at}`);
+      assert.equal(slot.w, 0.6, "radius 0.6 m");
+      // 0.1 m from the dot toward the walker, level with it
+      const toward = new THREE.Vector3(...world(item.faceToward.u, item.faceToward.v, item.anchor!.y)).sub(labelAnchor(item)).normalize();
+      assert.ok(labelAnchor(item).addScaledVector(toward, 0.1).distanceTo(new THREE.Vector3(...spot.at)) < 1e-9);
+      assert.deepEqual(calloutLightAt(item), spot.at);
+      for (const design of ["classic", "placard"]) assert.deepEqual(lightSpots(item, design), []);
+    }
+  });
+});
+
+test("the callout's leader starts at the anchor and its dot sits on it", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const item of [fittedLabel("callout"), fittedLabel("callout", { anchor: { u: 3, v: 2, y: 2.3 }, at: { u: 2.6, v: 2.4, y: 1.4 },
+      faceToward: { u: -3, v: 6 }, w: 1.1, h: 0.4 })]) {
+      const { gfx } = await buildLabels([item], t);
+      gfx.update(item.t0 + 3);
+      for (const root of gfx.objects) root.updateMatrixWorld(true);
+      const anchor = labelAnchor(item);
+      const leader = named(gfx, "leader")!;
+      const dot = named(gfx, "dot")!;
+      assert.ok(leader && dot);
+      const start = new THREE.Vector3(0, 0, 0).applyMatrix4(leader.matrixWorld);
+      const tip = new THREE.Vector3(0, 1, 0).applyMatrix4(leader.matrixWorld);
+      assert.ok(start.distanceTo(anchor) < 0.001, `leader starts ${start.toArray()} not at ${anchor.toArray()}`);
+      assert.ok(dot.getWorldPosition(new THREE.Vector3()).distanceTo(anchor) < 0.001);
+      // its other end is on the panel's outline, near its middle
+      const panel = new THREE.Vector3(...world(item.at.u, item.at.v, item.at.y));
+      assert.ok(tip.distanceTo(panel) < Math.hypot(item.w, item.h) / 2 + 0.05 && tip.distanceTo(anchor) > 0.2, `tip ${tip.toArray()}`);
+      gfx.update(item.t0 + 0.05); // the leader has not drawn yet
+      for (const root of gfx.objects) root.updateMatrixWorld(true);
+      const early = new THREE.Vector3(0, 1, 0).applyMatrix4(leader.matrixWorld);
+      assert.ok(!leader.visible || early.distanceTo(start) < 0.05);
+    }
+  });
+});
+
+test("the callout's light is the accent color, fades in with the label, and follows flicker and dead bulbs", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    const log = t.mock.method(console, "log", () => {});
+    const radiance = async (treat: LabelItem["treat"], at: number) => {
+      const { e, gfx } = await buildLabels([fittedLabel("callout", { treat })], t);
+      gfx.update(at);
+      return e.pieceLights!.slots[0].radiance.value;
+    };
+    assert.equal((await radiance([], 0)).length(), 0, "dark before it appears");
+    const live = await radiance([], 6);
+    assert.ok(live.length() > 0);
+    assert.ok(live.x > live.z, "the accent #d97b29 is orange");
+    assert.equal((await radiance(["deadBulbs"], 6)).length(), 0, "a dead dot gives no light");
+    const lengths: number[] = [];
+    for (const at of [6, 6.013, 6.041, 6.09]) lengths.push((await radiance(["flicker"], at)).length());
+    assert.ok(Math.max(...lengths) - Math.min(...lengths) > 0.02 * live.length(), lengths.join());
+    assert.ok(lengths.every(v => v <= live.length() * 1.001));
+    assert.ok(log.mock.calls.some(call => /label "pillar" callout .*dot dead$/.test(String(call.arguments[0]))));
+  });
+});
+
+test("a label's state is a pure function of film time for every design", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const { gfx } = await buildLabels([fittedLabel("classic"), fittedLabel("callout", { name: "c" }),
+      fittedLabel("placard", { name: "p" }), fittedLabel("classic", { name: "q", post: { floor: 0 }, anchor: undefined })], t);
+    gfx.update(6);
+    const fresh = snapshotOf(gfx);
+    gfx.update(9); gfx.update(2); gfx.update(6);
+    assert.deepEqual(snapshotOf(gfx), fresh);
+    gfx.update(1.5); // while it draws itself
+    const early = snapshotOf(gfx);
+    gfx.update(6); gfx.update(1.5);
+    assert.deepEqual(snapshotOf(gfx), early);
+    gfx.update(0);
+    assert.ok(gfx.objects.every(root => !root.visible));
+  });
+});
+
+for (const language of ["WGSL", "GLSL"] as const) {
+  test(`every label design builds to ${language}`, { timeout: 60_000 }, async t => {
+    await withSignDoc(async () => {
+      const { gfx } = await buildLabels(labelDesigns.map(design => fittedLabel(design, { name: design })), t, { fit: true });
+      gfx.update(6);
+      const seen = new Set<unknown>();
+      for (const root of gfx.objects) root.traverse(o => {
+        if (!(o instanceof THREE.Mesh)) return;
+        for (const material of Array.isArray(o.material) ? o.material : [o.material]) {
+          if (seen.has(material)) continue;
+          seen.add(material);
+          assert.ok(fitSurfaces.has(material), `${root.name} fitted`);
+          const probe = Array.isArray(o.material) ? new THREE.Mesh(o.geometry, material) : o;
+          const { fragmentShader, vertexShader } = buildShaders(language, probe);
+          assert.doesNotMatch(fragmentShader + vertexShader, /undefined|NaN/);
+        }
+      });
+      assert.ok(seen.size > 6);
+    });
+  });
+}
+
+test("an unknown design, a placard with no post or an impossible size names the label and fails", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const cases: [Partial<LabelItem> & Record<string, unknown>, RegExp][] = [
+      [{ design: "neon" }, /graphic "pillar": no design "neon" for label; try: classic, callout, placard/],
+      [{ design: "placard" }, /graphic "pillar" \(label\): a placard needs a post: \{ floor: <ground height> \}/],
+      [{ design: "callout", anchor: undefined }, /graphic "pillar" \(label\): a callout needs an anchor/],
+      [{ design: "callout", w: 0 }, /graphic "pillar" \(label\): w must be a positive/],
+      [{ design: "placard", post: { floor: 0 }, h: -1 }, /graphic "pillar" \(label\): h must be a positive/],
+      [{ design: "callout", w: 0.2 }, /graphic "pillar" \(label\): a callout needs w of at least 0\.3 m/],
+      [{ design: "placard", post: { floor: 1.5 } }, /graphic "pillar" \(label\): the post's floor 1\.5 must be at least 0\.3 m below the plate/],
+      [{ design: "classic", anchor: undefined }, /label "pillar" needs an anchor or a post/],
+    ];
+    for (const [change, message] of cases) {
+      await assert.rejects(buildGfx(sceneEngine(), signCfg([{ ...baseLabel, ...change } as LabelItem])), message);
+    }
+    const bare = { e: sceneEngine(), cfg: signCfg([]), head: "800 $px x", body: "500 $px x", seed: 1,
+      c: { plate: [0, 0, 0], accent: [0, 0, 0], ink: [1, 1, 1], inkDim: [1, 1, 1], steel: [0, 0, 0], dark: [0, 0, 0] } } as unknown as Parameters<typeof makeLabel>[0];
+    assert.throws(() => makeLabel(bare, fittedLabel("callout")), /graphic "pillar" \(label\) requires scan fitting/);
+  });
+});
+
+test("a label design with a new treatment changes its material, and an empty list changes nothing", { timeout: 120_000 }, async t => {
+  const treatments = ["flicker", "deadBulbs", "grime", "rust", "frost", "snowCap", "drained", "festive", "neglected", "pristine"] as const;
+  const signature = async (item: LabelItem, theme?: string) => {
+    const { gfx } = await buildLabels([item], t, { theme });
+    gfx.update(6);
+    const shaders = new Map<unknown, string>();
+    for (const mesh of meshesOf(gfx)) {
+      for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+        if (!shaders.has(material)) shaders.set(material,
+          buildShaders("WGSL", Array.isArray(mesh.material) ? new THREE.Mesh(mesh.geometry, material) : mesh).fragmentShader);
+      }
+    }
+    return createHash("sha256").update([...shaders.values()].join("\n")).update(JSON.stringify(snapshotOf(gfx))).digest("hex");
+  };
+  await withSignDoc(async () => {
+    for (const design of ["callout", "placard"] as const) {
+      const none = await signature(fittedLabel(design, { treat: [] }));
+      assert.equal(await signature(fittedLabel(design, { treat: [] })), none, `${design}: repeatable`);
+      assert.notEqual(await signature(fittedLabel(design), "abandoned"), none, `${design}: the theme does act`);
+      assert.equal(await signature(fittedLabel(design, { treat: [] }), "abandoned"), none, `${design}: [] changes nothing`);
+      for (const treatment of treatments) {
+        if (design === "placard" && (treatment === "flicker" || treatment === "deadBulbs")) continue; // nothing on it is lit
+        assert.notEqual(await signature(fittedLabel(design, { treat: [treatment] })), none, `${design} ${treatment}`);
+      }
+    }
+  });
+});
+
+test("a neglected placard's post leans up to 2 degrees, seeded; a pristine one stands true", { timeout: 60_000 }, async t => {
+  await withSignDoc(async () => {
+    const lean = (root: InstanceType<typeof THREE.Object3D>) => root.children[0].rotation.z;
+    const { gfx: straight } = await buildLabels([fittedLabel("placard", { treat: [] })], t);
+    assert.equal(lean(straight.objects[0]), 0);
+    const seen = new Set<number>();
+    for (const seed of [11, 40021, 913345, 2845611, 71231111, 305419896]) {
+      const { gfx } = await buildLabels([fittedLabel("placard", { treat: ["neglected"], seed })], t);
+      const angle = Math.abs(lean(gfx.objects[0])) * 180 / Math.PI;
+      assert.ok(angle >= 0.99 && angle <= 2.0001, `${seed}: ${angle}`);
+      seen.add(+angle.toFixed(4));
+      const again = await buildLabels([fittedLabel("placard", { treat: ["neglected"], seed })], t);
+      assert.equal(lean(again.gfx.objects[0]), lean(gfx.objects[0]), "seeded");
+    }
+    assert.ok(seen.size >= 5);
+  });
+});
+
+test("the placard stands on its post, with the plate slanted back toward the walker's eye", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const item = fittedLabel("placard");
+    const { gfx } = await buildLabels([item], t);
+    gfx.update(item.t0 + 3);
+    for (const root of gfx.objects) root.updateMatrixWorld(true);
+    const plate = named(gfx, "plate")!;
+    const post = named(gfx, "post")!;
+    assert.ok(plate && post);
+    const foot = new THREE.Vector3(0, 0, 0).applyMatrix4(post.matrixWorld);
+    assert.ok(Math.abs(foot.y - item.post!.floor) < 0.001, `post foot at ${foot.y}`);
+    const center = new THREE.Vector3(...world(item.at.u, item.at.v, item.at.y));
+    const mid = plate.getWorldPosition(new THREE.Vector3());
+    assert.ok(mid.distanceTo(center) < 0.001, `plate centre ${mid.toArray()} vs ${center.toArray()}`);
+    // the face's normal tips up: 15 to 40 degrees from the horizontal toward the walker
+    const normal = new THREE.Vector3(0, 0, 1).transformDirection(plate.matrixWorld);
+    const tip = Math.asin(normal.y) * 180 / Math.PI;
+    assert.ok(tip > 15 && tip < 40, `tipped ${tip} degrees`);
+  });
 });

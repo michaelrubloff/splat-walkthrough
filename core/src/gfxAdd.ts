@@ -10,7 +10,7 @@ export const SENTINEL = "// gfx-add: new entries go above this line";
 export const sentinelHint = `Add this line inside items: [ in src/gfxItems.ts:\n    ${SENTINEL}\nthen rerun`;
 export type Piece = {
   note?: number; at?: UV; kind: string; design?: string; text?: string[]; glyphs?: string[];
-  alongWalk?: number; to?: UV; toNote?: number; target?: UV; targetNote?: number; t0?: number; ground?: number;
+  post?: boolean; alongWalk?: number; to?: UV; toNote?: number; target?: UV; targetNote?: number; t0?: number; ground?: number;
 };
 export type AddRequest = {
   pieces: Piece[]; dryRun: boolean; fields?: string; stillsOnly: boolean; noStills: boolean;
@@ -220,6 +220,11 @@ export function parseArgs(argv: string[]): AddRequest {
     if (flag === "--dry-run") { request.dryRun = true; continue; }
     if (flag === "--stills-only") { request.stillsOnly = true; continue; }
     if (flag === "--no-stills") { request.noStills = true; continue; }
+    if (flag === "--post") {
+      if (!piece) throw new Error("Start a piece with --note or --at before --post");
+      piece.post = true;
+      continue;
+    }
     const arg = argv[++i];
     if (arg === undefined || arg.startsWith("--")) throw new Error(`${flag} needs a value`);
     if (flag === "--fields") { request.fields = arg; continue; }

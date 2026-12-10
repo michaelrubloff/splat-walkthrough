@@ -130,6 +130,13 @@ test("parseArgs groups flags by piece", timeout, () => {
   }
 });
 
+test("parseArgs takes --post for the piece it follows", timeout, () => {
+  const req = parseArgs("--note 1 --kind label --design placard --post --text Pillar --text Iron --note 2 --kind label".split(" "));
+  assert.deepEqual(req.pieces, [{ note: 1, kind: "label", design: "placard", post: true, text: ["Pillar", "Iron"] },
+    { note: 2, kind: "label" }]);
+  assert.throws(() => parseArgs(["--post", "--note", "1", "--kind", "label"]), /Start a piece with --note or --at before --post/);
+});
+
 test("a null point asks instead of anchoring", timeout, () => {
   const result = anchorOf(readNotes({ notes: [{ ...pin, point: null }] }), 1);
   assert.ok("ask" in result && result.ask.includes("?"));
@@ -213,7 +220,14 @@ test("PlayCanvas refuses fitted sign designs and takes the classic one", timeout
   assert.equal(engineRefusal("remotion", "sign", "lightbox", false), null);
 });
 
-test("label and ticker are refused with their NOT_FROM_NOTE line", timeout, () => {
+test("PlayCanvas refuses fitted label designs and takes the classic one", timeout, () => {
+  assert.match(engineRefusal("playcanvas", "label", "callout", false)!, /PlayCanvas cannot draw label \(callout\)/);
+  assert.match(engineRefusal("playcanvas", "label", "placard", false)!, /PlayCanvas/);
+  assert.equal(engineRefusal("playcanvas", "label", "classic", false), null);
+  assert.equal(engineRefusal("remotion", "label", "callout", false), null);
+});
+
+test("ticker is refused with its NOT_FROM_NOTE line", timeout, () => {
   for (const [kind, line] of Object.entries(NOT_FROM_NOTE)) assert.equal(engineRefusal("remotion", kind, undefined, false), line);
 });
 
@@ -537,7 +551,7 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   const help = run("--help").stdout;
   assert.match(help, /use this height instead of measuring/);
   assert.deepEqual(help.split(/\r?\n/).flatMap(line => line.match(/^--[\w-]+/) ?? []).sort(),
-    "--help --at --note --kind --design --text --glyph --along-walk --target --target-note --to --to-note --ground --t0 --fields --set --dry-run --no-stills --stills-only".split(" ").sort());
+    "--help --at --note --kind --design --post --text --glyph --along-walk --target --target-note --to --to-note --ground --t0 --fields --set --dry-run --no-stills --stills-only".split(" ").sort());
   const at = run("--at", "3,-1", "--kind", "title", "--text", "West", "--ground", "0", "--t0", "1", "--dry-run");
   assert.equal(at.status, 0, at.stderr);
   const projectModule = (file: string) => import(pathToFileURL(join(root, "src", file)).href);
@@ -642,6 +656,21 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   assert.notEqual(items(), beforeSign, "the first sign stays");
   assert.equal(items().match(/kind: "sign"/g)?.length, 1);
   write("measure.json", { samples: ["+0.000", "+0.005", "+0.010"] });
+  // A label sits 0.5 m from the pin toward where the walker stood and 0.25 m up; with a post, 1.1 m over the ground.
+  const callout = run("--note", "1", "--kind", "label", "--design", "callout", "--text", "Pillar", "--text", "Cast iron", "--no-stills");
+  assert.equal(callout.status, 0, callout.stderr);
+  assert.match(items(), /kind: "label"/);
+  assert.match(items(), /design: "callout"/);
+  assert.match(items(), /anchor: \{"u":3,"v":-1,"y":10\}/);
+  assert.match(items(), /sub: "Cast iron"/);
+  assert.match(items(), /"y":10\.25/);
+  const placard = run("--note", "2", "--kind", "label", "--design", "placard", "--text", "Pillar", "--no-stills");
+  assert.equal(placard.status, 0, placard.stderr);
+  assert.match(items(), /post: \{"floor":0\.005\}/);
+  assert.match(items(), /"y":1\.105/);
+  const stray = run("--note", "1", "--kind", "title", "--post", "--text", "Hall", "--no-stills");
+  assert.equal(stray.status, 1);
+  assert.match(stray.stderr, /--post only applies to a label/);
   write("src/generated/floor.json", { x0: -100, z0: -100, res: 200, nx: 1, nz: 1, h: [4.3] });
   write("measure.json", { samples: ["+nan", "+nan", "+nan"], floor: 4.3, stepAt: 2.3 });
   const upper = run("--note", "2", "--kind", "route", "--along-walk", "6", "--no-stills");

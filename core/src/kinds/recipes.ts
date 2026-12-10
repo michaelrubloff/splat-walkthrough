@@ -1,4 +1,5 @@
 import type { P3, PaintItem, UV, WallFit } from "../gfxPlan.ts";
+import { labelSize } from "./labelSize.ts";
 import { signSize } from "./signSize.ts";
 export type { UV } from "../gfxPlan.ts";
 
@@ -16,6 +17,7 @@ export type RecipeInput = {
   underside?: number;
   faceToward?: UV;
   design?: string;
+  post?: boolean; // a label stands on a post (the placard design always does)
   text?: string[];
   glyphs?: string[];
   line?: { from: UV; to: UV };
@@ -244,12 +246,48 @@ const recipes = {
       });
     },
   },
+  label: {
+    kind: "label",
+    fields: {
+      at: "Places the middle of the plate at room coordinates u and v and world height y.",
+      anchor: "Sets the point on the real object a callout or rod-mounted plate points at.",
+      attach: "Sets the rod attachment as a fraction of the plate width from the left.",
+      post: "Stands the plate on a post from this ground height instead of an anchor. A placard needs one.",
+      w: "Sets the plate width in meters. A note sizes it to the words.",
+      h: "Sets the plate height in meters. A note sizes it to the words.",
+      text: "Sets the first line of words.",
+      sub: "Sets a second, smaller line.",
+    },
+    measures: ["ground"],
+    needsText: true,
+    usesLine: false,
+    selfLit: design => design === "callout",
+    build(input) {
+      const { at } = input;
+      if (!at || ![at.u, at.v, at.y].every(Number.isFinite)) {
+        throw new Error(`${input.name} needs the note's clicked point: pin the note on the object itself`);
+      }
+      const { text, faceToward } = lettering(input);
+      if (text.length > 2) throw new Error(`${input.name} takes one or two lines of text, not ${text.length}`);
+      const design = input.set?.design ?? input.design;
+      const post = input.post === true || design === "placard";
+      // The plate sits 0.5 m from the pin toward where the walker stands, and a quarter meter above it.
+      const du = faceToward.u - at.u, dv = faceToward.v - at.v, away = Math.hypot(du, dv) || 1;
+      const [first, second] = text;
+      const size = labelSize(first, second?.trim() ? second : undefined, typeof design === "string" ? design : undefined);
+      return buildItem("label", input, {
+        at: { u: at.u + 0.5 * du / away, v: at.v + 0.5 * dv / away, y: post ? input.ground + 1.1 : at.y + 0.25 },
+        faceToward, ...size, text: first,
+        ...(second?.trim() ? { sub: second } : {}),
+        ...(post ? { post: { floor: input.ground } } : { anchor: at }),
+      });
+    },
+  },
 } satisfies { [K in FromNoteKind]?: Recipe & { kind: K } };
 export const RECIPES: { [K in keyof typeof recipes]: Recipe } = recipes;
 
 // A kind leaves this list when its recipe lands.
 export const NOT_FROM_NOTE = {
-  label: "Adding a label from a note is unsupported. Choose its anchor or post and follow guide-graphics-reference.md.",
   ticker: "Adding a ticker from a note is unsupported. Measure its two ends and follow guide-graphics-reference.md.",
 } satisfies { [K in FromNoteKind]?: string };
 

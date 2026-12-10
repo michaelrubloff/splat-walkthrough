@@ -16,7 +16,7 @@ items renders exactly as it always did, in every engine (`[gfx-idle]`).
 | Kind | What it is | It needs |
 |---|---|---|
 | `sign` | a plate hung on two rods (or chains) from a structure overhead; it swings down and its letters rise. Designs `classic`, `lightbox` (backlit, lights the scan) and `enamel` (chipped plate on chains); `rods` picks rods or chains | the top edge's center, a size, the text, the height it hangs from |
-| `label` | a plate pinned to a real object by a rod, or standing on its own post | the plate's center and size, one or two lines, and the anchor point on the object (or the ground height for a post) |
+| `label` | a plate pinned to a real object by a rod, or standing on its own post. Designs `classic`, `callout` (floating panel, leader line and a glowing dot that lights the scan) and `placard` (museum placard on a slanted post; needs `post`) | the plate's center and size, one or two lines, and the anchor point on the object (or the ground height for a post) |
 | `dimension` | a banded pole from the ground to a measured height, and a plate that counts up to the value | a point, the ground and the top measured there, a caption |
 | `title` | large letters standing on the ground, rising out of it one by one | a point, the ground height, the lines, the capital height |
 | `route` | a ribbon, raised chevrons, floor lights or a painted lane along a line | the line's two ends and the ground measured under it |

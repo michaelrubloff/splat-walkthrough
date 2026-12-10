@@ -44,7 +44,13 @@ test("PlayCanvas checks graphic scope even in a film without effects", limit, as
       message: `graphics kind ${kind} (and the fitting layer) needs the Radix engine in Remotion or HyperFrames`,
     });
   }
-  const classic = { items: [{ kind: "route", design: "ribbon" }, { kind: "sign", design: "classic" }, { kind: "sign" }] } as GfxConfig;
+  // a label of a fitted design needs the Radix engine too; the classic label does not
+  const callout = { items: [{ kind: "label", design: "callout" }] } as GfxConfig;
+  assert.throws(() => fxScope(undefined, undefined, callout, options), {
+    message: "graphics kind label (and the fitting layer) needs the Radix engine in Remotion or HyperFrames",
+  });
+  const classic = { items: [{ kind: "route", design: "ribbon" }, { kind: "sign", design: "classic" }, { kind: "sign" },
+    { kind: "label" }, { kind: "label", design: "classic" }] } as GfxConfig;
   assert.doesNotThrow(() => fxScope(undefined, undefined, classic, options));
 });
 
@@ -253,7 +259,7 @@ test("buildGfx lists valid designs before fitting or loading fonts", limit, asyn
   const { buildGfx } = await import("../src/gfx.ts");
   for (const kind of ["sign", "label", "dimension", "title", "ticker", "route"]) {
     const config = { items: [{ kind, name: "marker", design: "typo" }] } as GfxConfig;
-    const valid = kind === "route" ? "ribbon, chevronLane, lightPath, paintedLane" : kind === "sign" ? "classic, lightbox, enamel" : "classic";
+    const valid = kind === "route" ? "ribbon, chevronLane, lightPath, paintedLane" : kind === "sign" ? "classic, lightbox, enamel" : kind === "label" ? "classic, callout, placard" : "classic";
     await assert.rejects(buildGfx({ gpu: { backend: "webgl2" } } as Engine, config), {
       message: `graphic "marker": no design "typo" for ${kind}; try: ${valid}`,
     });
