@@ -1202,6 +1202,7 @@ def measure_road(cfg):
         "nd": nd,
         "hMed": [round(float(x), 4) for x in h_med_f.ravel()],
         "hTop": [round(float(x), 4) for x in h_top_f.ravel()],
+        "captured": np.isfinite(h_med).astype(int).ravel().tolist(),
         "light": [round(float(x), 3) for x in light.ravel()],
         "sun": [round(float(x), 3) for x in sun.ravel()],
         "holes": holes,

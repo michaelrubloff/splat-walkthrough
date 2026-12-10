@@ -3,11 +3,7 @@
  * Paint, arrow, alternate route designs and fitting need Radix on WebGPU in Remotion or HyperFrames.
  * With `items` empty nothing is built and the film's frames are exactly what they were.
  *
- * Every number here is measured in THIS scan, and every name and figure shown comes from the person the film is for
- * or from a measurement ([gfx-facts]): find the anchor in stills, measure it (tools/vclear.py for heights,
- * tools/routeground.py for the ground under a line, the survey tools for anything else), add the item, run
- * `node scripts/export-gfx.mts` and `python -I tools/gfxcover.py`, then look at stills before sending a preview.
- * src/gfxPlan.ts says what each kind is and what its fields mean.
+ * Add pieces with `node scripts/gfx-add.mts` (see `guide-graphics.md`); `--fields <kind>` lists a kind's fields.
  */
 import BRAND from "./brand.json" with { type: "json" };
 import PKG from "../package.json" with { type: "json" };
@@ -61,7 +57,9 @@ export const EXAMPLE: GfxItem[] = [
 ];
 
 export const GFX: GfxConfig = {
-  items: [],
+  items: [
+    // gfx-add: new entries go above this line
+  ],
   project: PKG.name,
   theme: (SCENE as { theme?: string }).theme,
   place: readPlace(PLACE),

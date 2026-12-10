@@ -59,7 +59,8 @@ message names a tag you have not read (`[pixel-radius]`), find it in `lessons.md
 | Fixes after review (Stage 5) | Stage 5; `diagnose.md`; the lessons it names; `lessons/delivery.md` (`[versions]`). |
 | Effects | `guide-effects.md`; the README's Scene notes; `story.md` 11–13; `lessons/effects.md`; `[pure-time]` `[glow-key]` `[frozen-people]`. |
 | Portals and places | `guide-portals.md`; the README's Scene notes (one block per place); `story.md` 11–12; `lessons/places.md`; `lessons/sound.md` (`[place-sound]`) for their sound. |
-| Graphics inside the scan | `guide-graphics.md`; the README's Scene notes; `lessons/graphics.md`; `[pure-time]`; in a `playcanvas` project also `[pc-gfx]`. |
+| Adding a Library piece with the helper | `guide-graphics.md`; the project's `README.md` Scene notes only. Exempt from the "Before anything is sent to the user" row and the engine rows until a render is sent; `guide-graphics.md` and the helper's checks stand in. |
+| Graphics inside the scan (new designs, renders) | `guide-graphics.md`, `guide-graphics-reference.md`; the project's `README.md` Scene notes; `lessons/graphics.md`; `[pure-time]`; in a `playcanvas` project also `[pc-gfx]`. |
 | Engine: `remotion` | The project's `ENGINE.md`; `lessons/engines.md`; `[colorspace]` `[concurrency]`. Once, before the first render. |
 | Engine: `hyperframes` | The project's `ENGINE.md`; `lessons/engines.md`, `lessons/hyperframes.md`. Once, before the first render. |
 | Engine: `playcanvas` | The project's `ENGINE.md`; `lessons/engines.md`, `lessons/playcanvas.md`. Once, before the first render. |
@@ -339,10 +340,11 @@ needs none of it. Before any work on effects, read `guide-effects.md`: how to wr
 
 ## Graphics inside the scan (experimental)
 A sign, label, measurement, title, route, LED ticker, ground paint or hovering arrow stands inside one capture.
-After the walk is approved, run `python -I tools/placesheet.py`, then give the scouting stills to the side agent
-using the [place-sheet brief](guide-graphics.md#place-sheet). Choose a design in the review Library. For seeds,
-theme treatments, camera triggers, companion effects, fitting and directing by pointing, see the
-[graphics guide](guide-graphics.md). Every name and number shown comes from the user or a measurement (`[gfx-facts]`).
+After the walk is approved, add a Library piece with `node scripts/gfx-add.mts` (see the
+[graphics guide](guide-graphics.md)). Make the place sheet once per project (`python -I tools/placesheet.py`, then
+the [place-sheet brief](guide-graphics-reference.md#place-sheet)). For seeds, theme treatments, camera triggers,
+companion effects, fitting and new designs, see the [graphics reference](guide-graphics-reference.md). Every name
+and number shown comes from the user or a measurement (`[gfx-facts]`).
 
 ## The review window
 An interactive browser preview of any project's walk, timeline, sound and notes (`node <skill>/review/review.mts <project>`,

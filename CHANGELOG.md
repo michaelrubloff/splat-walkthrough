@@ -10,6 +10,7 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- `guide-graphics.md` is now the short path for adding Library pieces with `node scripts/gfx-add.mts` and `tools/gfxstills.py`; the full reference moved to `guide-graphics-reference.md`.
 - The review Library groups Graphics under **Arrows and paths** and **Signage**. Search by family, design name, ID or material.
 - Graphics accept a `design` ID. `rankDesigns` suggests designs from the place sheet and theme treatments.
 - Graphics can take a `seed` to repeat the same wear and variation across items or projects.

@@ -8,6 +8,8 @@ import type { FilmDoc, TimelineRow } from "../src/film-types.ts";
 import { libraryForFilm, readCatalog, readCatalogCopy, type Library } from "../src/library.mts";
 import { readSchema } from "../src/librarySchema.mts";
 import { filterEntry } from "../src/page/libraryFilter.ts";
+import { SENTINEL } from "../../core/src/gfxAdd.ts";
+import { NOT_FROM_NOTE, RECIPES } from "../../core/src/kinds/recipes.ts";
 import { MASK_FAMILY, MASK_LABEL, PATTERN_FAMILY, PATTERN_LABEL } from "../../core/src/morphlab/modes.ts";
 import { PATTERN_DEFAULTS, PATTERN_SHOWCASE } from "../../core/src/morphlab/defaults.ts";
 import { startServer } from "../src/server.mts";
@@ -15,6 +17,20 @@ import { removeTempProject } from "./helpers.mts";
 
 const review = resolve(import.meta.dirname, "..");
 const core = resolve(review, "../core/src");
+
+test("every Graphics catalog entry has a recipe or a not-from-note line, and no recipe lacks a catalog entry", { timeout: 10_000 }, () => {
+  const graphics = readCatalogCopy().entries.filter(entry => entry.group === "Graphics");
+  assert.deepEqual([...Object.keys(RECIPES), ...Object.keys(NOT_FROM_NOTE)].sort(), graphics.map(entry => entry.id).sort());
+});
+
+test("a recipe's fields match its catalog settings keys", { timeout: 10_000 }, () => {
+  const graphics = readCatalogCopy().entries.filter(entry => entry.group === "Graphics");
+  for (const recipe of Object.values(RECIPES)) {
+    const entry = graphics.find(entry => entry.id === recipe.kind);
+    assert.ok(entry, recipe.kind);
+    assert.deepEqual(Object.keys(recipe.fields).sort(), Object.keys(entry.settings).sort(), recipe.kind);
+  }
+});
 
 test("Graphics families list and filter registered designs without requiring a thumbnail", { timeout: 10_000 }, () => {
   const entries = libraryForFilm({ timeline: { fps: 30, durationS: 0, frames: 0, rows: [] },
@@ -217,7 +233,7 @@ test("localhost serves the library for an exported starter film and only serves 
   const blocking = readFileSync(join(src, "blocking.ts"), "utf8")
     .replace("EFFECTS: FxCue[] = []", `EFFECTS: FxCue[] = [\n${effects}\n]`);
   writeFileSync(join(src, "blocking.ts"), [blocking, ...graphics.map(e => e.example)].join("\n"));
-  const items = readFileSync(join(src, "gfxItems.ts"), "utf8").replace("items: []", `items: [${names}]`);
+  const items = readFileSync(join(src, "gfxItems.ts"), "utf8").replace(SENTINEL, `${names},`);
   writeFileSync(join(src, "gfxItems.ts"), `import { ${names} } from "./blocking.ts";\n${items}`);
   server = await startServer({ projectDir: project, res: "preview", open: false, libraryPicturesDir: pictures });
   const get = (path: string, init?: RequestInit) => fetch(server!.url + path, init);

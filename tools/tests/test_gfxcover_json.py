@@ -1,0 +1,64 @@
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from test_roadsurface import write_ply
+
+
+TOOLS = Path(__file__).resolve().parents[2] / "core/tools"
+
+
+class GfxCoverJsonTests(unittest.TestCase):
+    def test_json_contains_the_original_samples_and_preserves_stdout(self):
+        deadline = time.monotonic() + 20
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            out = root / "tools/out"
+            out.mkdir(parents=True)
+            (root / "src").mkdir()
+            for script in ("gfxcover.py", "scene.py"):
+                shutil.copyfile(TOOLS / script, out.parent / script)
+            write_ply(root / "scan.ply", [[0, 0, -2]], [[0.5, 0.5, 0.5]])
+            (root / "src/scene.json").write_text('{"ply":"scan.ply","scale":1,"floor":0}', encoding="utf-8")
+
+            def face(x):
+                return {"center": [x, 0, -4], "corners": [
+                    [x + dx, dy, -4] for dy in (-0.01, 0.01) for dx in (-0.01, 0.01)
+                ]}
+
+            items = [dict(face(0), kind=k, name=k, done=1, f1=8, inFrame=[1] * 8)
+                     for k in ("route", "paint", "arrow", "title")]
+            items[2].update(coverageFaces={"1": face(0), "5": face(4)}, inFrame=[1, 1, 1, 0, 1, 1, 1, 0])
+            items[3]["done"] = 8
+            projection = {"fps": 8, "frames": 8, "cam": [[0, 0, 0]] * 8, "items": items}
+            (out / "gfx_projection.json").write_text(json.dumps(projection), encoding="utf-8")
+
+            def run(*args):
+                return subprocess.run([sys.executable, "-I", "tools/gfxcover.py", "--min", "0.5", *args],
+                                      cwd=root, capture_output=True, check=True, timeout=deadline - time.monotonic()).stdout
+
+            output = out / "coverage samples.json"
+            original = run()
+            self.assertFalse(output.exists())
+            self.assertEqual(original.decode("ascii").splitlines(), [
+                "", 'route "route": not tested (it lies on the ground); look at stills along it',
+                "", 'paint "paint": not tested (it lies on the ground); look at stills along it',
+                "", 'arrow "arrow":',
+                "  finished and in frame at 2 sampled moments; nothing in front at 1 of them (first 0.62 s, last 0.62 s)",
+                "  something in the scan is in front from 0.12 to 0.12 s; at most 100% of its test points covered "
+                "(at 0.12 s). Look at stills there.",
+                "", 'title "title":', "  never finished and in frame (see scripts/export-gfx.mts)",
+            ])
+            self.assertEqual(run("--json", str(output)), original)
+            self.assertTrue(output.is_file(), "--json must write the requested report")
+            self.assertEqual(json.loads(output.read_bytes()), {"fps": 8, "step": 2, "items": [
+                {"name": "route", "kind": "route", "ground": True, "rows": []},
+                {"name": "paint", "kind": "paint", "ground": True, "rows": []},
+                {"name": "arrow", "kind": "arrow", "ground": False, "rows": [[0.125, 1], [0.625, 0]]},
+                {"name": "title", "kind": "title", "ground": False, "rows": []},
+            ]})
