@@ -9,10 +9,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createReviewServer } from "../mcp/server.mts";
-import { START_HINT, setAnswerTap } from "../mcp/windowClient.mts";
+import { START_HINT, setAnswerTap, startCheckin } from "../mcp/windowClient.mts";
 import { killProcessTreeSync } from "../src/renderRunner.mts";
 import { startServer, type ServerOptions } from "../src/server.mts";
-import { stateFilePath } from "../src/stateFile.mts";
+import { stateFilePath, writeState } from "../src/stateFile.mts";
 import { checkShape } from "./contractShape.mts";
 import { FAKE_JPEG_BASE64, SAMPLE_NOTE, directorFixture, fakePageClient, removeTempProject } from "./helpers.mts";
 
@@ -642,10 +642,9 @@ const launch = (entry: string, args: string[]) => {
   child.stdout.on("data", (c) => (out += c));
   child.stderr.on("data", (c) => (err += c));
   const exited = new Promise<number | null>((r) => child.once("exit", (code) => r(code)));
-  child.stdin.write(JSON.stringify({
-    jsonrpc: "2.0", id: 1, method: "initialize",
-    params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } },
-  }) + "\n");
+  const send = (message: Record<string, unknown>) => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+  send({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } } });
+  let nextId = 2;
   return {
     child,
     /** Whether it answered `initialize` within `ms`. */
@@ -653,6 +652,19 @@ const launch = (entry: string, args: string[]) => {
       const end = Date.now() + ms;
       while (!out.includes('"serverInfo"') && child.exitCode === null && Date.now() < end) await sleep(20);
       return out.includes('"serverInfo"');
+    },
+    /** Calls a tool over stdio (after `answered`) and returns its result. */
+    callTool: async (name: string, args: Record<string, unknown> = {}): Promise<ToolResult> => {
+      if (nextId === 2) send({ method: "notifications/initialized" });
+      const id = nextId++;
+      send({ id, method: "tools/call", params: { name, arguments: args } });
+      const end = Date.now() + 15_000;
+      for (;;) {
+        const line = out.split("\n").find((l) => l.startsWith("{") && JSON.parse(l).id === id);
+        if (line) return JSON.parse(line).result as ToolResult;
+        assert.ok(Date.now() < end && child.exitCode === null, `no answer to ${name}; stderr: ${err}`);
+        await sleep(20);
+      }
     },
     /** The exit code, or "running" when it has not ended within `ms`. */
     exitWithin: (ms: number) => Promise.race([exited, sleep(ms).then(() => "running" as const)]),
@@ -687,23 +699,30 @@ test("started through a junction or symlink to the skill folder, the server stil
   }
 });
 
-test("when its client goes away (stdin ends) the server exits, with and without --channel, and the window's agent lapses", T, async () => {
-  let now = 1_000_000;
+test("when its client goes away (stdin ends) the server checks out and exits, with and without --channel: the window stops showing it at once and hands its request on", T, async () => {
+  const now = 1_000_000; // the window's clock stands still: only the check-out can end the agent
   const dir = await directorFixture();
   const s = await startServer({ projectDir: dir, res: "preview", open: false, agentLink: { now: () => now } });
   const agent = async () => (await (await fetch(s.url + "/api/v1/agent")).json()) as { connected: boolean; push: boolean };
   try {
     for (const channel of [true, false]) {
+      await post(s.url, "/api/v1/drafts", aDraft({ text: `channel ${channel}` }));
+      await post(s.url, "/api/v1/requests/submit", {});
       const run = launch(SERVER, ["--project", dir, ...(channel ? ["--channel"] : [])]);
       try {
         assert.equal(await run.answered(15_000), true, run.stderr());
         await waitFor("the agent's check-in", async () => (await agent()).connected);
         assert.equal((await agent()).push, channel);
+        const took = await run.callTool("take_request");
+        assert.ok(!took.isError, textOf(took));
+        const id = JSON.parse(took.content[0].text!).request.id as string;
         run.child.stdin.end();
         const code = await run.exitWithin(5_000);
         assert.notEqual(code, "running", `channel ${channel}: still running 5 s after its stdin ended`);
-        now += 46_000;
-        assert.deepEqual(await agent(), { connected: false, push: false });
+        assert.deepEqual(await agent(), { connected: false, push: false }, "it checked out on its way: no agent shown at once");
+        const next = await post(s.url, "/api/v1/requests/take", { caller: `script-${channel}` });
+        assert.deepEqual([next.body.request?.id, next.body.adopted], [id, true], "its request goes to the next take at once");
+        await post(s.url, `/api/v1/requests/${id}/close`, { caller: `script-${channel}`, reply: "Done." });
         await sleep(300);
         assert.equal((await agent()).connected, false, "no check-in after it went away");
       } finally {
@@ -714,6 +733,40 @@ test("when its client goes away (stdin ends) the server exits, with and without 
     await s.close();
     removeTempProject(dir);
   }
+});
+
+test("check-out waits for a check-in still on its way, then tells the window the caller has left; no check-in follows; a window that does not answer costs at most the cap", T, async (t) => {
+  const now = 1_000_000;
+  const w = await startWindow(t, { agentLink: { now: () => now } });
+  const agent = async () => (await (await fetch(w.url + "/api/v1/agent")).json()) as { connected: boolean; push: boolean };
+  const checkin = startCheckin(w.dir, false); // its first check-in is on its way now
+  t.after(() => checkin.stop());
+  await checkin.checkout(2_000);
+  const caller = await checkin.caller();
+  assert.match(caller ?? "", /^agent-/, "the check-in on its way landed and named the caller");
+  assert.ok(answers.some((a) => a.path === "/api/v1/agent/checkout" && a.status === 200), "the check-out was sent");
+  assert.deepEqual(await agent(), { connected: false, push: false }, "the check-in did not land after the check-out");
+  await sleep(300);
+  assert.equal((await agent()).connected, false);
+  checkAnswers();
+
+  // a window that takes the call and never answers: the check-out gives up at its cap
+  const held = new Set<import("node:net").Socket>();
+  const hung = createServer((socket) => void held.add(socket));
+  await new Promise<void>((r) => hung.listen(0, "127.0.0.1", r));
+  t.after(() => new Promise<void>((r) => {
+    for (const socket of held) socket.destroy();
+    hung.close(() => r());
+  }));
+  const port = (hung.address() as { port: number }).port;
+  const dir = await directorFixture();
+  t.after(() => removeTempProject(dir));
+  writeState(dir, { port, pid: process.pid, startedAt: new Date().toISOString(), projectDir: dir, api: 1 });
+  const silent = startCheckin(dir, false);
+  t.after(() => silent.stop());
+  const began = Date.now();
+  await silent.checkout(300);
+  assert.ok(Date.now() - began < 1_500, `gave up after ${Date.now() - began} ms`);
 });
 
 test("set_value and delete_entry are based on the film the agent read: a stale film is refused, a retried delete never takes the next entry", T, async (t) => {

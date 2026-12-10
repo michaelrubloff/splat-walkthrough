@@ -60,14 +60,16 @@ if (isMain) {
   }
   const { server, checkin } = createReviewServer({ projectDir: project, channel: args.includes("--channel") });
   // The SDK's stdio transport does not watch for its input ending, so a client that goes away would leave this server
-  // checking in ("Agent connected") and listening for pushes forever. When stdin ends, stop both and exit.
+  // checking in ("Agent connected") and listening for pushes forever. When stdin ends, check out (the window hands a
+  // request this session holds to the next one at once; a client may kill this process about 1.5 s after closing its
+  // input, so the check-out is capped at half a second), stop both and exit. Killed outright, the 45 s rule applies.
   let leaving = false;
   const leave = (): void => {
     if (leaving) return;
     leaving = true;
-    checkin.stop();
-    void server
-      .close()
+    void checkin
+      .checkout()
+      .then(() => server.close())
       .catch(() => {})
       .finally(() => setTimeout(() => process.exit(0), 200).unref());
   };
