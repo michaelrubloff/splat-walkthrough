@@ -136,10 +136,14 @@ Through the helper, roadsurface's warnings come back as the piece's (`roadsurfac
 it used: check the cutout on the sheet, and to change holes rerun `python -I tools/roadsurface.py <from> <to> --name
 <piece> --half H --slab A,B --hole u,v,r` (or `--no-detect`), then `node scripts/gfx-add.mts --stills-only`. Report it;
 do not change it without asking. The helper measures a paint strip's floor as wide as its words, which run across the
-walk (`--half` is half their width plus 0.3 m).
+walk (`--half` is half their width plus 0.3 m). A `--set` that makes them wider than that floor (a larger `cap`, longer
+`lines`) warns `the words are <w> m across the walk, wider than the <g> m of floor measured for them` and gives the
+roadsurface run, in the grid's own slab, that measures it again; past the floor's edge the outer letters take the
+edge's height and light, and no cover cutouts. The piece is written as asked.
 
 To time an entrance to the walk, use `wake: { within: distance }` for horizontal distance in meters or
-`wake: { inView: true }` for the first frame in view. Both start looking at `t0`. An item's `fx` list can
+`wake: { inView: true }` for the first frame in view, from either side (the helper's in-frame checks and the reading
+distance count a piece's front only). Both start looking at `t0`. An item's `fx` list can
 start a ripple at the arrow's `"land"` or a dissolve at the paint's `"rise"`. A numeric `at` is film time
 in seconds. The companion effect uses the item's anchor.
 
@@ -161,14 +165,17 @@ point on the scan stops with `pin it on the wall itself`; nothing is placed in t
 
 | Field | Meaning |
 |---|---|
-| `at` | the clicked point snapped onto the front of the wall the camera sees, from the wall's own splats: a pipe, lamp or sign in front of it does not pull it off the wall (wallat warns when one stands over 0.05 m out; its JSON's `clutter` says how far) |
+| `at` | the clicked point snapped onto the front of the wall the camera sees, from the wall's own splats: a pipe, lamp or sign in front of it does not pull it off the wall (wallat warns when one stands over 0.05 m out; its JSON's `clutter` says how far). What stands within 0.15 m of the wall is kept with it, and when the kept splats' front stands over 0.05 m off their fitted plane (a rough wall, a column's curve, or a conduit, a ledge or a frame close to the wall: the fit cannot tell which), wallat warns that `at` is on their front |
 | `normal` | horizontal unit vector out of the wall, toward the walker |
 | `along` | horizontal unit vector along the wall, to the viewer's right |
 | `ground` | the floor 0.4 m in front of the wall, found within 8 m below the point (a sign high on a facade over a street) |
 | `width` | the flat, unbroken run of wall through `at` |
 | `top` | the world height to which the plane continues above `at` |
 | `rms` | the plane fit's residual in meters |
-| `clutter` | how far the front of everything in the band stands out from `at`: over 0.05 m, something stands in front of the wall, and the helper warns `something stands <c> m in front of the wall here; the piece is on the wall behind it` |
+| `clutter` | how far the front of everything in the band stands out from `at`: over 0.05 m something stands in front of the wall (`wallat: splats stand <c> m in front of the wall ...`); under -0.05 m splats stand behind it, a recess or a window (`wallat: splats stand behind the wall ...`, with how far they would have put `at` back) |
+
+wallat prints its warnings on stderr (`wallat: ...`); the helper passes them on as the piece's, once each, for the walls
+the piece is measured on (a board that wallat refuses and that hangs gets none).
 
 The front face of a wall piece stands at least 0.08 m off `at`, on mounting hardware that bridges the gap (0.03 m was
 swallowed by the wall's own splats). A piece wider than `width` warns `wider than the flat wall here (<w> m): make it
@@ -230,9 +237,9 @@ PowerShell 5.1 write each `"` inside `--debug-opts` as `\"`) and compare it with
 
 | Treatment | Effect |
 |---|---|
-| `flicker` | lit parts (tubes, bulbs, lightbox faces, screen backlight) flicker |
+| `flicker` | lit parts (tubes, bulbs, lightbox faces, screen backlight) flicker at film time; a piece's light flickers with them in the same phase and by the same factor (a digital pylon's screen too) |
 | `deadBulbs` | 12 % of emissive elements go dark (at least one in any bank of three or more): neon segments, bulbs, LEDs, flip dots stuck on one side, a dead monitor in a stack |
-| `grime`, `rust` | enamel, iron and steel get seeded weathering: a soft multiplicative tint (at most 30 % darker, rust a low-chroma oxide brown) gathered at edges, rivets, bottoms and drip lines, kept off lettering. Tubes, bulbs and meshes without a plate-spanning uv stay clean |
+| `grime`, `rust` | enamel, iron and steel get seeded weathering: a soft multiplicative tint (at most 30 % darker, rust a low-chroma oxide brown) gathered at edges, rivets, bottoms and drip lines, kept off lettering. Wear is decided per mesh: tubes, bulbs and meshes without a plate-spanning uv stay clean, and the plates that share their material keep it (marquees, blades, pylon steel, board cases, neon backings, the `foldedMetal` and `chevronEdge` arrows) |
 | `frost`, `snowCap` | upper faces and top edges |
 | `drained` | emissive colors keep 0.4 of their saturation |
 | `festive` | marquee and neon: warmer, richer colors; bulbs alternate two colors |

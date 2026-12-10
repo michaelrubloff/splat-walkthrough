@@ -11,6 +11,9 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 ## Unreleased
 
 - `grime`, `rust` and `neglected` are soft weathering at edges, bottoms and drips (at most 30 % darker, oxide brown), not decals; `deadBulbs` now leaves at least one dead in any bank of three or more, so banks of 3 and 4 look different from before.
+- Wear is decided per mesh: a plate keeps grime and rust beside a round part (a rod, a bolt, a bulb) that shares its
+  material, so under a wear theme marquees, blades, pylon steel, board cases, neon backings and the `foldedMetal` and
+  `chevronEdge` arrows now show them; tubes, bulbs and rods stay clean.
 - `sign` gains the `lightbox` and `enamel` designs and comes from a note: hung from a ceiling or beam; pin the note under it.
 - `label` gains the `callout` and `placard` designs and comes from a note: beside an object; pin the note on the object.
 - `ticker` gains the `fullColor` and `newsCrawl` designs and comes from two notes: a scrolling LED band between them.
@@ -31,8 +34,10 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
   distance and the `--set` of `from` and `to` that stand its housing 0.08 m clear of each face.
 - Wall pieces use `tools/wallat.py` to measure the wall at the note's point. Pin the note on the wall itself; a piece wider than the flat wall warns and stays where it was pinned. Wall pieces stand at least 0.08 m off the wall.
 - `tools/wallat.py` puts `at` on the wall's own splats: a pipe, a lamp or a sign in front of the wall no longer pulls a
-  piece 0.2 to 0.45 m off it. It warns when something stands more than 0.05 m out (`clutter` in its JSON), and
-  `gfx-add` passes that on as the piece's warning.
+  piece 0.2 to 0.45 m off it. It warns when something stands more than 0.05 m out (`clutter` in its JSON), and names
+  splats behind the wall (a recess, a window) as behind it. When the splats it kept for the wall stand more than
+  0.05 m off their fitted plane (a rough wall, a column's curve, or a conduit, a ledge or a frame close to it), it
+  warns that `at` is on their front. `gfx-add` passes wallat's own warnings on as the piece's, once each.
 - A film draws at most 8 piece lights; more merge, closest first, and the report names them. Two lights out of each
   other's reach do not merge into a line across the gap: the one that reaches further keeps its light.
 - Lit pieces light the scan near them as lights do: the scan's color is multiplied in linear light by the piece's
@@ -43,7 +48,8 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 - Paint from a note reads across the walk toward the walker (it read along the walk, so a `straight` glyph pointed
   to the walker's left): `straight` points ahead, `right` and `left` to the walker's right and left. `gfx-add` measures
   the floor as wide as the words across the walk; lettering longer along the walk than its strip warns with both
-  lengths and the capitals that fit, and is not resized.
+  lengths and the capitals that fit, and is not resized. A `--set` that makes the words wider than that floor (a
+  larger `cap`, longer `lines`) warns with both widths and the `roadsurface.py` run that measures it again.
 - `gfx-add` stopped on uneven ground round a note (a stair head) without a way on; it now offers the walk's floor
   there as `--ground`. A floor piece (arrow, route, paint, dimension, title, pylon) whose measured ground agrees but
   lies over 0.3 m from its pin (stray splats under stairs) also stops, offering `--ground <the pin's height>`.
@@ -62,12 +68,14 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
   (`--tiles-file`). The light check is taken where a ground piece is in view, and a pair that changes nothing is not
   spent: the next run checks it again.
 - Every fitted piece's `flicker` now dips to 0.24 of its steady light (it was 0.44), and `drained` keeps 0.4 of a
-  color's saturation (it was 0.6).
+  color's saturation (it was 0.6). A flickering `digital` pylon's screen dims with its light, at film time, in the
+  same phase and by the same factor.
 - A lightbox's face (`sign`, `blade`) is drawn at most 1.3 times the local white, so it no longer blows out to white
   with a bloom over its lettering.
 - `gfx-add` fails a piece that is never wholly in frame from its front once finished (a plate seen only from behind
   counted as in frame), and its done tile shows the piece where it first is in frame. A neon's tubes and a marquee's
-  bulbs count from either side.
+  bulbs count from either side. A view wake (`wake: { inView: true }`) counts a piece seen from either side, as
+  before; only the helper's checks and the reading distance count its front.
 - Fitted pieces take the light of the nearest measured white within 20 m. Run `tools/placesheet.py` again on an existing project to record `measured.whites`; without it pieces render as before. `debug.whitePlate` checks the calibration.
 - Theme words act on signage (`flicker`, `deadBulbs`, `neglected`, `festive` and the rest); the table is in `guide-graphics-reference.md`.
 - `tools/screenframes.py` turns a clip into numbered frames under the project's git-ignored `public/screens/`, resampled to the film's frame rate, so a screen's frame depends on film time alone.
