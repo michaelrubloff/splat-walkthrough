@@ -10,7 +10,7 @@ export const SENTINEL = "// gfx-add: new entries go above this line";
 export const sentinelHint = `Add this line inside items: [ in src/gfxItems.ts:\n    ${SENTINEL}\nthen rerun`;
 export type Piece = {
   note?: number; at?: UV; kind: string; design?: string; text?: string[]; glyphs?: string[];
-  post?: boolean; mount?: "wall" | "hang"; alongWalk?: number; to?: UV; toNote?: number; target?: UV; targetNote?: number; t0?: number; ground?: number;
+  post?: boolean; mount?: "wall" | "hang"; src?: string; alongWalk?: number; to?: UV; toNote?: number; target?: UV; targetNote?: number; t0?: number; ground?: number;
 };
 export type AddRequest = {
   pieces: Piece[]; dryRun: boolean; fields?: string; stillsOnly: boolean; noStills: boolean;
@@ -274,6 +274,7 @@ export function parseArgs(argv: string[]): AddRequest {
         if (arg !== "wall" && arg !== "hang") throw new Error("--mount needs wall or hang");
         piece.mount = arg;
         break;
+      case "--src": piece.src = arg; break;
       case "--kind":
         if (piece.kind) throw new Error("Give --kind only once per piece.");
         if (!arg.trim()) throw new Error("--kind needs a graphic kind.");
@@ -332,10 +333,10 @@ export function anchorOf(notes: Note[], id: number): { anchor: UV; t: number } |
   return { anchor: { u: note.point.u, v: note.point.v }, t: note.t };
 }
 
-export const BOARD_HANG_WITHIN = 2; // m: a board hangs when an underside is this close above its note's point
+export const BOARD_HANG_WITHIN = 2; // m: a board or a screen hangs when an underside is this close above its note's point
 
 /**
- * Where a board goes: as asked (--mount), else on the wall when wallat accepts the click as one (`wallOk`, ruling R15),
+ * Where a board (or a screen) goes: as asked (--mount), else on the wall when wallat accepts the click as one (`wallOk`, ruling R15),
  * else hung when something to hang from was measured within 2 m above the
  * note's point (a click overhead is its own underside), else on the wall. `underside` is signHang's answer.
  */

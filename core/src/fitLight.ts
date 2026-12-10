@@ -339,6 +339,7 @@ type Scalar = THREE.Node<"float">;
 export type FitSurface = {
   albedo: THREE.Node<"vec3">; emission: THREE.Node<"vec3">; roughness: Scalar; metalness: Scalar;
   clock: ReturnType<typeof uniform<"float", number>>; elementMask: boolean;
+  rustproof?: boolean; // glass and plastic: the rust treatment leaves it alone
 };
 // Treatments are composed at build time, before Three compiles the material.
 export const fitSurfaces = new WeakMap<THREE.Material, FitSurface>();
@@ -347,6 +348,7 @@ const scalar = (v: number | Scalar) => typeof v === "number" ? float(v) : v;
 export type FitMaterialOptions = {
   map?: THREE.Texture; color: RGB; roughness: number | Scalar; metalness: number | Scalar; emissive?: RGB; seeThrough?: boolean;
   albedoNode?: THREE.Node<"vec3">; emissionNode?: THREE.Node<"vec3">; elementMask?: boolean; trim?: RGB;
+  rustproof?: boolean; // glass and plastic: the rust treatment leaves it alone (a screen's face)
   prelit?: boolean; // Albedo already includes measured illumination. The probe supplies reflections.
 };
 
@@ -368,7 +370,7 @@ export function fittedMaterial(o: FitMaterialOptions, light: THREE.CubeTexture |
   const clock = uniform(0);
   const s: FitSurface = { albedo: o.albedoNode ?? (map ? rgb(o.color).mul(map.rgb) : rgb(o.color)),
     emission: o.emissionNode ?? rgb(o.emissive ?? [0, 0, 0]), roughness: scalar(o.roughness),
-    metalness: scalar(o.metalness), clock, elementMask: !!o.elementMask };
+    metalness: scalar(o.metalness), clock, elementMask: !!o.elementMask, ...(o.rustproof && { rustproof: true }) };
   fitSurfaces.set(material, s);
   // A film's ordered cue list is fixed even when a cue is idle. Bind it before the first draw.
   const slots: { kind: "night" | "snow"; weight: typeof clock; fog: typeof clock }[] = [];

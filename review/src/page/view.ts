@@ -14,6 +14,7 @@ import { buildGfx, type Gfx } from "@project/gfx.ts";
 import { resolveGfx } from "@project/gfxResolve.ts";
 import type { Background, FilmDoc, Vec3 } from "../film-types.ts";
 import { scanUrl } from "./api.ts";
+import { gfxAt } from "./gfxFrame.ts";
 import {
   runRadixBench,
   runSparkBench,
@@ -194,7 +195,7 @@ const createRadixView = async (
       gfx = await buildGfx(engine, resolveGfx(GFX, filmCamOf(currentFilm.track)));
       gfx.setVisible(true);
       if (currentFilm.track.frames.length > 0) {
-        gfx.update(currentFilm.track.frames[0].frame / currentFilm.track.fps);
+        await gfxAt(gfx, currentFilm.track.frames[0].frame / currentFilm.track.fps);
       }
     } catch (err) {
       gfx = null;
@@ -235,7 +236,7 @@ const createRadixView = async (
   const resizing = createRadixResize(engine, projectPhone.reviewOptics, async doc => {
     const input = doc.track.frames[Math.min(lastFrame, doc.track.frames.length - 1)];
     if (!input) throw new Error("The film has no frames.");
-    gfx?.update(input.frame / doc.track.fps);
+    await gfxAt(gfx, input.frame / doc.track.fps);
     await renderFrame(engine, input, lastMode);
   });
 
@@ -244,7 +245,7 @@ const createRadixView = async (
   const drawFrame = (req: FrameRequest, live: boolean) => enqueueOp(async () => {
     const inp = frameInput(req.frame);
     await resizing.draw(currentSize, currentFilm, live && wantsLiveLight(currentSize), async () => {
-      gfx?.update(inp.frame / currentFilm.track.fps);
+      await gfxAt(gfx, inp.frame / currentFilm.track.fps); // a screen's frame loads before the draw, as in a render
       const t0 = performance.now();
       await renderFrame(engine, inp, req.mode);
       lastDrawMs = performance.now() - t0;

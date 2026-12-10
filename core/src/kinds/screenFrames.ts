@@ -6,16 +6,18 @@
  * is extracted, so film frame k after the screen comes on shows file k.
  */
 import * as THREE from "three/webgpu";
+import { clipFrame } from "./screenPlan.ts";
 
 export type RGB3 = [number, number, number];
 /** manifest.json: the frame rate the frames were extracted at (the film's), their count and size, and each frame's
  * mean linear color (sRGB decoded, 0..1), for the screen's light on the scan. */
 export type ScreenManifest = { fps: number; count: number; w: number; h: number; avg: RGB3[] };
 
-/** The clip frame on screen at film time t, for a screen that comes on at tOn: the first before it, the last after
- * the clip. The 1e-6 keeps a time computed as frame / fps on its own frame. */
-export const frameIndex = (t: number, tOn: number, fps: number, count: number) =>
-  Math.min(count - 1, Math.max(0, Math.floor((t - tOn) * fps + 1e-6)));
+/** The clip frame to load at film time t, for a screen that comes on at tOn: the first before it (ready for tOn), the
+ * last after the clip (or wrapped, with loop). The 1e-6 keeps a time computed as frame / fps on its own frame; the
+ * rule is clipFrame's (src/kinds/screenPlan.ts), which is dark before tOn. */
+export const frameIndex = (t: number, tOn: number, fps: number, count: number, loop = false) =>
+  clipFrame(t, tOn, fps, count, loop) ?? 0;
 
 export const frameFile = (i: number) => `${String(i).padStart(5, "0")}.jpg`;
 
@@ -65,10 +67,11 @@ export type ScreenFrames = {
 };
 
 /**
- * The frames of one screen: `url(file)` is where a file of its folder is served (manifest.json, 00000.jpg, ...), and
- * tOn the film time it comes on.
+ * The frames of one screen: `url(file)` is where a file of its folder is served (manifest.json, 00000.jpg, ...), tOn
+ * the film time it comes on, and `loop` whether it wraps past its last frame (else it holds it).
  */
-export async function loadScreenFrames(url: (file: string) => string, tOn: number, io: ScreenIo = pageIo): Promise<ScreenFrames> {
+export async function loadScreenFrames(url: (file: string) => string, tOn: number, io: ScreenIo = pageIo,
+    loop = false): Promise<ScreenFrames> {
   const where = url("manifest.json");
   let raw: unknown;
   try {
@@ -80,7 +83,7 @@ export async function loadScreenFrames(url: (file: string) => string, tOn: numbe
   const texture = new THREE.Texture();
   texture.colorSpace = THREE.NoColorSpace;
   texture.flipY = false;
-  const index = (t: number) => frameIndex(t, tOn, manifest.fps, manifest.count);
+  const index = (t: number) => frameIndex(t, tOn, manifest.fps, manifest.count, loop);
   let shown = -1;
   let asked = 0; // the latest request wins, whatever order the loads finish in
   return {

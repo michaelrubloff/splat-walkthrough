@@ -157,11 +157,14 @@ export function readSchema(): Record<Group, Map<string, Field[]>> {
       if (field.name === "ground") Object.assign(field, { type: "PaintGround", default: "Omitted" });
       if (field.name === "h" || field.name === "step") field.default = "Required without ground";
     }
-    // A board has one declaration for each mount: one Library entry lists the fields of both.
-    if (kind === "board") {
+    // A board and a screen have one declaration for each mount: one Library entry lists the fields of both.
+    if (kind === "board" || kind === "screen") {
       for (const field of itemFields) {
         if (field.name === "cols") field.default = "56, 20 or 64 by design";
         if (field.name === "rows") field.default = "14, 4 or 32 by design";
+        if (kind === "screen" && field.name === "w") field.default = "Required (a note gives 1.6)";
+        if (kind === "screen" && field.name === "h") field.default = "w times the clip's aspect";
+        if (kind === "screen" && field.name === "loop") field.default = "false (the last frame holds)";
       }
       const first = graphics.get(kind);
       if (first) {

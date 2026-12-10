@@ -106,7 +106,7 @@ tools/placesheet.py                   measure the palette and light in src/place
 tools/roadsurface.py U0,V0 U1,V1 --name <item>   measure ground height, light and holes for paint or a fitted route
 node scripts/export-gfx.mts           when each item draws, when it is in frame, how tall its text is
 tools/gfxcover.py                     when something in the scan is in front of an item (coarse: look at stills)
-tools/screenframes.py <clip> --name <n> --fps 30   a clip's frames for a screen: public/screens/<n>/ (git-ignored)
+tools/screenframes.py <clip> --name <n> --fps 30   a clip's (or a picture's) frames for a screen: public/screens/<n>/ (git-ignored); --probe: its size only
 debug noGfx                           the film without its graphics, to compare a still (ENGINE.md)
 debug screenTest                      a plain quad playing public/screens/<name>/ from tOn, to check playback (ENGINE.md)
 ```

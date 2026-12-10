@@ -5,7 +5,7 @@
 // capitals stand on a 1080p frame (they should not be under about 18 px while it is meant to be read). The capital
 // heights here come from the layout; the render logs the measured ones as `gfx-metrics` lines.
 // Writes tools/out/gfx_projection.json, which tools/gfxcover.py reads to find what in the scan passes in front.
-import { writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as MOTION from "../src/motion.ts";
 import { PHONE, frameInputs } from "../src/track.ts";
 import { GFX } from "../src/gfxItems.ts";
@@ -17,7 +17,8 @@ import { marqueeFront, marqueeLayout, marqueeChaseRate, type MarqueeDesign } fro
 import { neonChaseCycle, neonFront, neonSpan, type NeonDesign } from "../src/kinds/neonPlan.ts";
 import { bladeDefaults, bladeLettering, type BladeDesign } from "../src/kinds/bladePlan.ts";
 import { PYLON_RISE, PYLON_SETTLE, pylonLayout, pylonProblems } from "../src/kinds/pylonPlan.ts";
-import { faceOf, lightSpots, paintGroundAt, paintLayout, settled, world, type V3 } from "../src/gfxPlan.ts";
+import { screenOn, screenSpan } from "../src/kinds/screenPlan.ts";
+import { faceOf, lightSpots, paintGroundAt, paintLayout, settled, world, type GfxItem, type V3 } from "../src/gfxPlan.ts";
 import { budgetLights, lightsLine } from "../src/lightBudget.ts";
 import { arrowFaceAt } from "../src/kinds/arrowMotion.ts";
 import { inFrame, projectPoint, resolveGfx, type FilmCam } from "../src/gfxResolve.ts";
@@ -48,7 +49,16 @@ const filmCam: FilmCam = {
   hFov: MOTION.FRAME_HFOV,
   pose: (f) => poses[f],
 };
-const resolved = resolveGfx(GFX, filmCam);
+// A screen's frames (tools/screenframes.py): its picture takes the clip's shape when its entry gives no h.
+const clipOf = (src: string) => {
+  const file = `public/screens/${src}/manifest.json`;
+  return /^[\w-]+$/.test(src) && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) as { fps: number; count: number; w: number; h: number } : undefined;
+};
+const resolved = resolveGfx({ ...GFX, items: GFX.items.map((it): GfxItem => {
+  if (it.kind !== "screen" || it.h !== undefined || it.design === "crtStack") return it;
+  const clip = clipOf(it.src);
+  return clip ? { ...it, h: it.w * clip.h / clip.w } : it;
+}) }, filmCam);
 const runs = (ok: boolean[]) => {
   const out: string[] = [];
   let s = -1;
@@ -141,6 +151,16 @@ for (const it of resolved.items) {
     const layout = marqueeLayout(it);
     console.log(`  ${designOf(it).id}, "${it.text}", ${layout.w.toFixed(2)} x ${layout.h.toFixed(2)} m, ${layout.bulbs.length} bulbs, `
       + `front ${marqueeFront(designOf(it).id as MarqueeDesign).face.toFixed(3)} m off the wall, chase ${marqueeChaseRate(it)} bulbs a second`);
+  }
+  if (it.kind === "screen") {
+    const clip = clipOf(it.src), span = screenSpan(it);
+    const grid = span.design === "ledWall" ? `${span.cols} x ${span.rows} modules of 0.192 m, ` : span.design === "crtStack" ? "3 x 2 monitors, " : "";
+    const many = (n: number) => `${n} frame${n === 1 ? "" : "s"}`;
+    console.log(`  ${span.design}, ${grid}picture ${span.picture.w.toFixed(2)} x ${span.picture.h.toFixed(2)} m, `
+      + `${span.w.toFixed(2)} x ${span.h.toFixed(2)} m in all, `
+      + (it.mount === "wall" ? `on the wall, front ${span.face.toFixed(3)} m off it` : `hung ${(it.hangTo - it.at.y).toFixed(2)} m below what it hangs from`)
+      + (clip ? `, clip "${it.src}" ${many(clip.count)} at ${clip.fps} fps from ${screenOn(it).toFixed(2)} s, ${it.loop ? "looping" : "holding its last frame"}`
+        : `; no public/screens/${it.src}/manifest.json yet: add the clip with gfx-add --src`));
   }
   if (face.capM > 0 && px.length) {
     const lo = Math.min(...px);

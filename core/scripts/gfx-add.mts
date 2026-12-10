@@ -34,8 +34,10 @@ function recipeFor(kind: string): Recipe {
   if (refusal) throw new Error(refusal);
   return RECIPES[kind as keyof typeof RECIPES];
 }
-// A board is on a wall or hung: it needs a note on the wall only when it goes there (inputFor decides when `--mount` is not given).
-const onWall = (piece: Piece) => recipeFor(piece.kind).measures.includes("wall") && (piece.kind !== "board" || piece.mount === "wall");
+// A board or a screen is on a wall or hung: it needs a note on the wall only when it goes there (inputFor decides when
+// `--mount` is not given).
+const mounted = (kind: string) => kind === "board" || kind === "screen";
+const onWall = (piece: Piece) => recipeFor(piece.kind).measures.includes("wall") && (!mounted(piece.kind) || piece.mount === "wall");
 
 function checkEngine(engine: string, kind: string, design: string | undefined, fit: boolean) {
   const refusal = engineRefusal(engine, kind, design, fit);
@@ -117,8 +119,8 @@ function measureGround(piece: Piece, name: string, anchor: UV, heading: UV, walk
   if (hangs) {
     // On an upper level the default overhead search can find the floor itself.
     if (ground > 1) samples = clearance(anchor, heading, ground + 2.5);
-    if (piece.kind === "sign" || piece.kind === "board") {
-      // A sign or a board hangs from the click if it is overhead, else the lowest dense layer; with nothing overhead its recipe stops.
+    if (piece.kind === "sign" || mounted(piece.kind)) {
+      // A sign, a board or a screen hangs from the click if it is overhead, else the lowest dense layer; with nothing overhead its recipe stops.
       underside = signHang(ground, point, samples);
       if (underside !== undefined) say(`${name}  hangs from ${underside.toFixed(2)} m${point && underside === point.y ? " (the clicked point)" : ""}.`);
     } else {
@@ -407,11 +409,11 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
     }
     return lastHeading(walk.travel);
   };
-  // A board goes on the wall when wallat accepts the click as one; only when it refuses does it hang (an underside within
-  // 2 m above the point, or a click overhead). --mount decides either way.
+  // A board or a screen goes on the wall when wallat accepts the click as one; only when it refuses does it hang (an
+  // underside within 2 m above the point, or a click overhead). --mount decides either way (ruling R15).
   let mount: "wall" | "hang" | undefined;
   let fitted: ReturnType<typeof wallInputs> | undefined;
-  if (piece.kind === "board") {
+  if (mounted(piece.kind)) {
     let refused: unknown;
     if (piece.mount !== "hang" && note?.point) {
       try { fitted = wallInputs(recipe, note.point, faceToward, args => pythonTool("wallat", args)); } catch (error) { refused = error; }
@@ -469,6 +471,35 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
     measureRoadSurface(name, { from: anchor, to }, 0.5, center, say, fallback, true);
   }
   return { input, surface };
+}
+
+/** A screen's clip's height over its width, from its folder's manifest.json (undefined while there is none). */
+function clipAspect(src: unknown): number | undefined {
+  const file = `public/screens/${src}/manifest.json`;
+  if (typeof src !== "string" || !/^[\w-]+$/.test(src) || !existsSync(file)) return undefined;
+  const { w, h } = json(file);
+  return Number.isFinite(h / w) && h > 0 && w > 0 ? h / w : undefined;
+}
+
+/**
+ * A screen's clip: the user's footage or picture (--src) extracted by tools/screenframes.py at the film's frame rate
+ * into public/screens/<piece>/ (git-ignored: never committed). A dry run only reads its size.
+ */
+async function screenClip(piece: Piece, name: string, dryRun: boolean, say: Say): Promise<Pick<RecipeInput, "src" | "aspect">> {
+  if (!piece.src) throw new Error(`${name} needs --src <clip or image>: the user's own footage or picture`);
+  const clip = resolve(piece.src);
+  if (!existsSync(clip)) throw new Error(`--src ${piece.src}: no such file`);
+  const { FPS } = await import("../src/motion.ts");
+  if (dryRun) {
+    const { w, h } = JSON.parse(pythonTool("screenframes", [clip, "--probe"]).trim().split(/\r?\n/).at(-1)!);
+    say(`${name}  clip ${w}x${h}; a dry run extracts nothing (the run writes public/screens/${name}/ at ${FPS} fps).`);
+    return { src: name, aspect: h / w };
+  }
+  const done = pythonTool("screenframes", [clip, "--name", name, "--fps", String(FPS)]).trim().split(/\r?\n/).at(-1);
+  say(`${name}  ${done}`);
+  const aspect = clipAspect(name);
+  if (aspect === undefined) throw new Error(`tools/screenframes.py wrote no public/screens/${name}/manifest.json`);
+  return { src: name, aspect };
 }
 
 function replaceFile(file: string, content: string) {
@@ -555,6 +586,11 @@ async function run(request: AddRequest) {
 
   async function build(kind: string, input: RecipeInput, surface?: string) {
     const recipe = recipeFor(kind);
+    // A screen's height follows its clip: read again when --set names another folder (or none was read yet).
+    if (kind === "screen" && (typeof input.set?.src === "string" || input.aspect === undefined)) {
+      const aspect = clipAspect(input.set?.src ?? input.src);
+      if (aspect !== undefined) input = { ...input, aspect };
+    }
     const built = recipe.build(input);
     const item = { ...built.item } as GfxItem;
     checkEngine(engine, kind, item.design, !!GFX.fit);
@@ -597,6 +633,7 @@ async function run(request: AddRequest) {
     const name = pieceName(piece.note, piece.kind, index);
     try {
       if (piece.post && piece.kind !== "label") throw new Error("--post only applies to a label");
+      if (piece.src !== undefined && piece.kind !== "screen") throw new Error("--src only applies to a screen");
       checkEngine(engine, piece.kind, piece.design, !!GFX.fit);
       const choice = chooseDesign(piece.kind, piece.design, place, treatments);
       checkEngine(engine, piece.kind, choice.design, !!GFX.fit);
@@ -625,6 +662,7 @@ async function run(request: AddRequest) {
     try {
       walk ??= await projectWalk();
       const { input, surface } = await inputFor(piece, name, design, placement, walk, reportFor(name), reportFor(name, headings));
+      if (piece.kind === "screen") Object.assign(input, await screenClip(piece, name, request.dryRun, reportFor(name, headings)));
       await build(piece.kind, input, surface);
     } catch (error) { failed(name, error); }
   }
@@ -693,7 +731,8 @@ try {
 --post             stand a label on a post (a placard always does)
 --text <words>     add a line of text (repeatable)
 --glyph <name>     add a paint glyph, a neon shape, or a pylon line's arrow: left, right, up or none (repeatable)
---mount <wall|hang> put a board on the wall or hang it (default: hang when something overhead is within 2 m)
+--mount <wall|hang> put a board or a screen on the wall or hang it (a board: hang when something overhead is within 2 m; a screen: the wall when the note is on one)
+--src <clip or image> a screen's footage: extracted at the film's frame rate into public/screens/<piece>/ (never committed)
 --along-walk <m>   follow the walk for this distance
 --to <u,v>         end a route or paint strip at room coordinates
 --to-note <N>      end a route, a paint strip or a ticker at a pinned note

@@ -23,6 +23,8 @@
  *   pylon      a wayfinding totem standing on the ground (transit enamel, park timber, glass and steel, or a digital screen);
  *              it rises out of the ground, its panels turn into place and its arrows pulse (src/kinds/pylon.ts)
  *   marquee    bulb letters on a wall (theater channel letters in a box, painted carnival wood, caged industrial steel); the letters come on one by one, then the bulbs chase (src/kinds/marquee.ts)
+ *   screen     an LED wall, a display in a bezel or a stack of old CRT monitors playing the user's own clip frame-exact
+ *              (src/kinds/screen.ts; its frames: src/kinds/screenFrames.ts)
  */
 import { FONT } from "./dotFont.ts";
 import { roomToWorld } from "./room.ts";
@@ -31,6 +33,7 @@ import { bladeDefaults, bladeLettering, BLADE_SETTLE, type BladeDesign } from ".
 import { PYLON_CAP_DEFAULT as PYLON_CAP, PYLON_H_DEFAULT, PYLON_SETTLE, pylonLayout } from "./kinds/pylonPlan.ts";
 import { MARQUEE_CAP_DEFAULT, marqueeFront, marqueeLayout, marqueeSettled, type MarqueeDesign } from "./kinds/marqueePlan.ts";
 import { neonChaseCycle, neonFront, neonLayout, NEON_CAP_DEFAULT, NEON_SETTLE, NEON_STRIKE, type NeonDesign } from "./kinds/neonPlan.ts";
+import { screenSpan, SCREEN_LIGHT_OUT, SCREEN_POWER_ON } from "./kinds/screenPlan.ts";
 import type { PlaceSheet } from "./place.ts";
 import type { Treatment } from "./themes.ts";
 
@@ -200,7 +203,15 @@ export type MarqueeItem = Base & OnWall & {
   chase?: number; // bulbs a second the chase moves, after the last letter is on (default 6)
   bulbColor?: string; // #rrggbb, every bulb's glow (default warm white; carnival bulbs default to a palette of colors)
 };
-export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem | ArrowItem | PaintItem | NeonItem | BoardItem | BladeItem | PylonItem | MarqueeItem;
+export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem | ArrowItem | PaintItem | NeonItem | BoardItem | BladeItem | PylonItem | MarqueeItem | ScreenItem;
+export type ScreenItem = Base & {
+  kind: "screen";
+  at: P3; // on a wall: the back center on the wall plane; hung: the middle of the housing's top edge
+  w: number; // the picture's width in meters (a crtStack: the three monitors')
+  h?: number; // the picture's height (default: w times the clip's aspect; gfx-add writes it)
+  src: string; // the clip's folder in public/screens/ (tools/screenframes.py; gfx-add --src makes it)
+  loop?: boolean; // wrap past the clip's end (default: hold its last frame)
+} & ({ mount: "wall"; normal: UV } | { mount: "hang"; hangTo: number; faceToward: UV });
 
 export type GfxConfig = {
   items: GfxItem[];
@@ -327,6 +338,28 @@ export const MARQUEE_LIGHT_OUT = 0.45;
 export const marqueeLightAt = (it: MarqueeItem): V3 => {
   const { o, n } = marqueeFrame(it);
   return [o[0] + MARQUEE_LIGHT_OUT * n[0], o[1], o[2] + MARQUEE_LIGHT_OUT * n[2]];
+};
+/** A screen's frame in the world: its origin (wall: the back center; hung: the top edge's middle), the way it faces and the viewer's right. */
+export const screenAxes = (it: ScreenItem) => {
+  const o = world(it.at.u, it.at.v, it.at.y);
+  const [x0, z0] = roomToWorld(0, 0);
+  const [x1, z1] = it.mount === "wall" ? roomToWorld(it.normal.u, it.normal.v) : roomToWorld(it.faceToward.u, it.faceToward.v);
+  const [dx, dz] = it.mount === "wall" ? [x1 - x0, z1 - z0] : [x1 - o[0], z1 - o[2]];
+  const len = Math.hypot(dx, dz) || 1;
+  const n: V3 = [dx / len, 0, dz / len];
+  return { o, n, right: [n[2], 0, -n[0]] as V3 };
+};
+/** The middle of a screen's front in the world, for a clip of `aspect` (height over width; the item's h wins). */
+export const screenCenter = (it: ScreenItem, aspect?: number): V3 => {
+  const span = screenSpan(it, aspect);
+  const { o, n } = screenAxes(it);
+  const front = it.mount === "wall" ? span.face : span.depth / 2;
+  return [o[0] + front * n[0], it.mount === "wall" ? o[1] : o[1] - span.h / 2, o[2] + front * n[2]];
+};
+/** Where a screen's piece light sits: 0.3 m in front of the middle of its face. */
+export const screenLightAt = (it: ScreenItem, aspect?: number): V3 => {
+  const c = screenCenter(it, aspect), { n } = screenAxes(it);
+  return [c[0] + SCREEN_LIGHT_OUT * n[0], c[1], c[2] + SCREEN_LIGHT_OUT * n[2]];
 };
 export const labelState = (s: number) => ({
   pin: pop(s, 0, 0.3, 2.4),
@@ -455,6 +488,7 @@ export const settled = (it: GfxItem): number =>
   it.kind === "paint" ? (it.pour ?? 3.6) :
   it.kind === "board" ? boardSettle(it) :
   it.kind === "pylon" ? PYLON_SETTLE :
+  it.kind === "screen" ? SCREEN_POWER_ON :
   it.kind === "neon" ? (neonChaseCycle(it) === undefined ? NEON_STRIKE : NEON_STRIKE + NEON_SETTLE) :
   it.kind === "blade" ? BLADE_SETTLE :
   it.kind === "marquee" ? marqueeSettled(it) :
@@ -598,6 +632,13 @@ export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center
     const capM = design === "splitFlap" ? FLAP_CAP : layout.shape ? 0 : layout.glyphRows * py;
     return { corners: [p(-w / 2, h / 2), p(w / 2, h / 2), p(-w / 2, -h / 2), p(w / 2, -h / 2)], center: c, capM };
   }
+  if (it.kind === "screen") {
+    const span = screenSpan(it);
+    const { right } = screenAxes(it);
+    const c = screenCenter(it);
+    const p = (x: number, y: number): V3 => [c[0] + right[0] * x, c[1] + y, c[2] + right[2] * x];
+    return { corners: [p(-span.w / 2, span.h / 2), p(span.w / 2, span.h / 2), p(-span.w / 2, -span.h / 2), p(span.w / 2, -span.h / 2)], center: c, capM: 0 };
+  }
   if (it.kind === "neon") {
     const { w, h } = neonLayout(it);
     const { o, n, right } = neonFrame(it);
@@ -664,6 +705,7 @@ export function lightSpots(it: GfxItem, design: string): { name: string; at: V3 
   if (it.kind === "blade" && (design === "lightbox" || design === "edgeLit")) return [{ name: it.name, at: bladeLightAt(it) }];
   if (it.kind === "pylon" && design === "digital") return [{ name: it.name, at: pylonLightAt(it) }];
   if (it.kind === "marquee") return [{ name: it.name, at: marqueeLightAt(it) }];
+  if (it.kind === "screen") return [{ name: it.name, at: screenLightAt(it) }]; // every design lights the scan
   if (it.kind === "ticker" && design !== "classic") return [{ name: it.name, at: tickerLightAt(it) }];
   if (it.kind === "paint" && design === "lightStrip") {
     return [{ name: it.name, at: world(it.at.u, it.at.v, paintGroundAt(it.ground, it.at.u, it.at.v).y + 0.09) }];

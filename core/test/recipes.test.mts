@@ -123,7 +123,7 @@ test("every recipe's built entry passes designOf", timeout, () => {
   }
 });
 
-test("only lightTube arrows, lightStrip paint, lightbox signs, callout labels, every neon, lit blades and the lit ticker designs are self-lit", timeout, () => {
+test("only lightTube arrows, lightStrip paint, lightbox signs, callout labels, every neon, lit blades, every screen and the lit ticker designs are self-lit", timeout, () => {
   for (const recipe of Object.values(RECIPES)) {
     assert.equal(recipe.selfLit("lightTube"), recipe.kind === "arrow");
     assert.equal(recipe.selfLit("lightStrip"), recipe.kind === "paint");
@@ -136,10 +136,11 @@ test("only lightTube arrows, lightStrip paint, lightbox signs, callout labels, e
     assert.equal(recipe.selfLit("newsCrawl"), recipe.kind === "ticker");
     assert.equal(recipe.selfLit("classic"), false);
     for (const design of ["glassTube", "ledFlex", "bareTube"]) assert.equal(recipe.selfLit(design), recipe.kind === "neon", design);
-    assert.equal(recipe.selfLit(undefined), recipe.kind === "neon" || recipe.kind === "marquee"); // a neon's or a marquee's first design lights the scan
+    assert.equal(recipe.selfLit(undefined), recipe.kind === "neon" || recipe.kind === "marquee" || recipe.kind === "screen"); // a neon's, a marquee's or a screen's first design lights the scan
     assert.equal(recipe.selfLit("digital"), recipe.kind === "pylon"); // only a screen lights the scan
     for (const design of ["transitEnamel", "parkTimber", "glassSteel"]) assert.equal(recipe.selfLit(design), false, design);
     for (const design of ["theater", "carnival", "cagedIndustrial"]) assert.equal(recipe.selfLit(design), recipe.kind === "marquee", design);
+    for (const design of ["ledWall", "bezel", "crtStack"]) assert.equal(recipe.selfLit(design), recipe.kind === "screen", design);
   }
 });
 
@@ -648,4 +649,64 @@ test("pylon recipe warns when the words do not fit and leaves the piece as it is
   assert.deepEqual(wide.item.lines, ["Platform four and the river exit"]);
   const tall = RECIPES.pylon.build({ ...totem, viewer, text: ["a", "b", "c", "d", "e", "f", "g"], glyphs: undefined });
   assert.match(RECIPES.pylon.warn!(tall.item).join("\n"), /7 lines need [\d.]+ m of panel, this one has [\d.]+ m/);
+});
+
+const screenWall = { ...note, name: "note6-screen", at: { u: 2, v: -1, y: 1.6 }, wall, src: "note6-screen", aspect: 9 / 16 };
+
+test("screen recipe on a wall: 0.01 m off the visible front at the pinned height, 1.6 m wide, its height from the clip", timeout, () => {
+  const { item } = RECIPES.screen.build({ ...screenWall, mount: "wall" });
+  assert.equal(item.kind, "screen");
+  assert.equal(item.mount, "wall");
+  assert.deepEqual(item.at, { u: 2, v: -0.99, y: 1.6 });
+  assert.deepEqual(item.normal, wall.normal);
+  assert.equal(item.w, 1.6);
+  assert.equal(item.h, 0.9);
+  assert.equal(item.src, "note6-screen");
+  assert.equal(item.hangTo, undefined);
+  assert.equal(item.wake, undefined, "it powers on at the note's time");
+  assert.equal(designOf(item as GfxItem).id, "ledWall");
+  assert.equal(RECIPES.screen.build({ ...screenWall, mount: undefined }).item.mount, "wall", "a measured wall is the default");
+  // a square picture, a width of the user's, and a crtStack (sized by its width alone)
+  assert.equal(RECIPES.screen.build({ ...screenWall, aspect: 1, set: { w: 2 } }).item.h, 2);
+  assert.equal(RECIPES.screen.build({ ...screenWall, design: "crtStack" }).item.h, undefined);
+  assert.equal(RECIPES.screen.build({ ...screenWall, set: { design: "crtStack" } }).item.h, undefined);
+  assert.equal(RECIPES.screen.build({ ...screenWall, aspect: undefined }).item.h, undefined, "no clip read yet: the render takes the clip's");
+  assert.deepEqual(Object.keys(RECIPES.screen.fields).sort(), ["at", "faceToward", "h", "hangTo", "loop", "mount", "normal", "src", "w"]);
+  assert.deepEqual(RECIPES.screen.measures, ["wall", "underside"]);
+  assert.equal(RECIPES.screen.needsText, false);
+});
+
+test("screen recipe hung: 0.45 m under what it hangs from, facing where it is watched", timeout, () => {
+  const input = { ...note, name: "note6-screen", underside: 3.4, faceToward, mount: "hang" as const, ground: 0.05, src: "note6-screen", aspect: 9 / 16 };
+  const { item } = RECIPES.screen.build(input);
+  assert.equal(item.mount, "hang");
+  assert.deepEqual(item.at, { u: 2, v: -1, y: 2.95 });
+  assert.equal(item.hangTo, 3.4);
+  assert.deepEqual(item.faceToward, faceToward);
+  assert.equal(item.normal, undefined);
+  assert.equal(RECIPES.screen.build({ ...input, mount: undefined }).item.mount, "hang", "no wall measured: hung");
+  assert.throws(() => RECIPES.screen.build({ ...input, underside: undefined }), /nothing to hang from above 2\.00,-1\.00: choose a spot under a ceiling or beam, or use --mount wall/);
+  assert.throws(() => RECIPES.screen.build({ ...input, design: "ledWall", underside: 2.4, set: { w: 4 } }),
+    /note6-screen would hang down to -0\.[0-9]+ m, below the floor \(0\.05 m\): use --mount wall, a smaller w \(--set <name>\.w=<m>\) or a higher spot/);
+});
+
+test("screen recipe needs its clip and a wall to stand on, and stops on a size it cannot draw, naming the screen", timeout, () => {
+  assert.throws(() => RECIPES.screen.build({ ...screenWall, src: undefined }), /note6-screen needs --src <clip or image>: the user's own footage or picture/);
+  assert.throws(() => RECIPES.screen.build({ ...screenWall, mount: "wall", wall: undefined }), /note6-screen needs the wall at its point: pin a note on the wall itself/);
+  assert.throws(() => RECIPES.screen.build({ ...screenWall, set: { w: 40 } }), { message: 'screen "note6-screen": w must be from 0.4 to 12 m for ledWall, not 40' });
+  assert.equal(RECIPES.screen.build({ ...screenWall, set: { src: "other", loop: true } }).item.src, "other");
+});
+
+test("a screen says how wide and how high it stands, for the wall check, warns on a narrow wall and is lit from within", timeout, () => {
+  for (const design of ["ledWall", "bezel", "crtStack"]) {
+    const built = RECIPES.screen.build({ ...screenWall, design }).item;
+    const { w, top } = RECIPES.screen.wallSpan!(built);
+    assert.ok(w > 1.5 && w < 1.7, `${design}: ${w}`);
+    assert.ok(top > 1.6 + 0.4 && top < 1.6 + 0.7, `${design}: ${top}`);
+    assert.equal(RECIPES.screen.selfLit(design), true);
+  }
+  const wide = RECIPES.screen.build({ ...screenWall, set: { w: 4 } }).item;
+  const span = RECIPES.screen.wallSpan!(wide);
+  assert.match(wallWarnings(wall, span.w, span.top)[0], /^wider than the flat wall here \(3\.00 m\): make it narrower or move it/);
+  assert.equal(wide.w, 4, "it stays as asked: a warning, never a resize");
 });

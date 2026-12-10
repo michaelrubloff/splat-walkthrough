@@ -303,3 +303,14 @@ test("debug.screenTest names a plain folder and needs the engine's file URLs", l
     await assert.rejects(buildGfx(bare, noItems), /debug\.screenTest.*file/);
   });
 });
+
+test("a looping screen loads the wrapped frame past the clip's end; a holding one keeps the last", limit, async () => {
+  const held = await loadScreenFrames(url, 2, fakeIo(manifest(90)).io);
+  const looped = await loadScreenFrames(url, 2, fakeIo(manifest(90)).io, true);
+  for (const frames of [held, looped]) await frames.prepare(2 + 100 / FPS); // frame 100 of a 90-frame clip
+  assert.equal(shown(held), "screens/pattern/00089.jpg");
+  assert.equal(shown(looped), "screens/pattern/00010.jpg");
+  assert.equal(looped.index(2 + 185 / FPS), 5);
+  assert.deepEqual(looped.avgAt(2 + 100 / FPS), manifest(90).avg[10]);
+  assert.equal(looped.index(1), 0, "before tOn the first frame is loaded, ready for it");
+});

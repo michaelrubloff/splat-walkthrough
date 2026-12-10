@@ -76,6 +76,8 @@ class PreflightEngineTests(unittest.TestCase):
                                   ("pylon", ', design: "glassSteel"', False), ("pylon", ', design: "digital"', False),
                                   ("marquee", ', text: "Open"', False), ("marquee", ', design: "carnival", text: "Open"', False),
                                   ("marquee", ', design: "cagedIndustrial", text: "Open"', False),
+                                  ("screen", ', src: "clip"', False), ("screen", ', design: "bezel"', False),
+                                  ("screen", ', design: "crtStack"', False),
                                   ("label", ', design: "alternate"', False), ("label", ', design: "callout"', False),
                                   ("label", ', design: "placard"', False), ("ticker", ', design: "fullColor"', False),
                                   ("ticker", ', design: "newsCrawl"', False), ("future", "", False)]:
@@ -130,6 +132,41 @@ class PreflightEngineTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         return Path(temp.name)
+
+    def test_screen_footage_must_be_git_ignored(self) -> None:
+        refusal = "public/screens/ must be git-ignored: the user's footage never goes in the repository"
+        project = self.make_dir()
+        make_base_project(project, radix=True)
+        write(project / "remotion.config.ts",
+              'Config.setColorSpace("bt709");\nConfig.setChromiumOpenGlRenderer("angle");\nConfig.setConcurrency(1);\n')
+        write(project / "src/Walkthrough.tsx",
+              "export const engineFor = (allowSoftwareGpu?: boolean) => getEngine({ onGpu: ({ software }) => "
+              "{ if (software && !allowSoftwareGpu) throw new Error(); } });\n")
+        # no screen yet: a reminder only, the run still passes
+        res = run_preflight(project)
+        self.assertEqual(res.returncode, 0, res.stdout)
+        self.assertEqual([line.split()[0] for line in status_lines(res.stdout, "[screens]")], ["WARN"], res.stdout)
+        self.assertNotIn(refusal, res.stdout)
+        # a screen's frames, or a screen in the film, and no ignore: it stops
+        write(project / "public/screens/clip/manifest.json", "{}")
+        res = run_preflight(project)
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertEqual(status_lines(res.stdout, "[screens]"), [f"FAIL  {'[screens]':<18}  {refusal}"])
+        shutil.rmtree(project / "public/screens")
+        write(project / "src/gfxItems.ts", 'export const GFX = { items: [{ kind: "screen", name: "tv", src: "clip" }] };\n')
+        self.assertIn(refusal, run_preflight(project).stdout)
+        # the line every project gets from core/.gitignore passes, outside git and inside it
+        write(project / ".gitignore", (ROOT / "core/.gitignore").read_text(encoding="utf-8"))
+        res = run_preflight(project)
+        self.assertEqual(res.returncode, 0, res.stdout)
+        self.assertTrue(status_lines(res.stdout, "[screens]")[0].startswith("PASS"))
+        subprocess.run(["git", "init", "-q"], cwd=project, check=True, timeout=30)
+        self.assertTrue(status_lines(run_preflight(project).stdout, "[screens]")[0].startswith("PASS"))
+        # inside git, git decides: an ignore that a later line takes back is no ignore
+        write(project / ".gitignore", "/public/screens/\n!/public/screens/\n")
+        res = run_preflight(project)
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn(refusal, res.stdout)
 
     def test_radix_remotion_passes_engine_checks(self) -> None:
         project = self.make_dir()

@@ -142,6 +142,46 @@ class ScreenFramesTests(unittest.TestCase):
             self.assertIn(words, r.stderr, args)
         self.assertFalse(self.folder("x").exists())
 
+    def test_a_single_image_is_a_one_frame_clip(self):
+        picture = np.zeros((600, 800, 3), np.uint8)
+        picture[:, :400] = (200, 40, 10)
+        picture[:, 400:] = (20, 90, 230)
+        Image.fromarray(picture).save(self.proj / "still.png")
+        r = self.run_tool("still.png", "--name", "still", "--fps", "30")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        m = self.manifest("still")
+        self.assertEqual((m["fps"], m["count"], m["w"], m["h"]), (30, 1, 800, 600))
+        self.assertEqual(sorted(p.name for p in self.folder("still").iterdir()), ["00000.jpg", "manifest.json"])
+        np.testing.assert_allclose(m["avg"][0], linear(self.frame("still", 0)).reshape(-1, 3).mean(0), atol=1 / 255)
+        # a phone photo stands the way its camera says (EXIF orientation 6: turned a quarter clockwise)
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        Image.fromarray(np.zeros((200, 400, 3), np.uint8)).save(self.proj / "turned.jpg", exif=exif)
+        self.assertEqual(self.run_tool("turned.jpg", "--name", "turned", "--fps", "24").returncode, 0)
+        m = self.manifest("turned")
+        self.assertEqual((m["fps"], m["count"], m["w"], m["h"]), (24, 1, 200, 400))
+
+    def test_a_phone_clip_shot_upright_keeps_its_shape(self):
+        r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-display_rotation", "90", "-i", "clip.mp4", "-t", "0.5", "-c", "copy",
+                            "upright.mp4"], cwd=self.proj, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.run_tool("upright.mp4", "--name", "upright", "--fps", "30", "--size", "320")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        m = self.manifest("upright")
+        self.assertEqual((m["w"], m["h"]), (180, 320), "a 1280x720 clip turned 90 degrees plays as 720x1280")
+        frame = self.frame("upright", 0)
+        self.assertEqual(frame.shape[:2], (320, 180))
+        # the bar strip ran along the clip's bottom: turned upright it runs down one side, not squashed across
+        self.assertIsNone(self.tool.bars(frame))
+
+    def test_probe_says_the_frame_size_and_writes_nothing(self):
+        Image.fromarray(np.zeros((300, 2000, 3), np.uint8)).save(self.proj / "wide.png")
+        for clip, size in (("clip.mp4", (1024, 576)), ("wide.png", (1024, 154))):
+            r = self.run_tool(clip, "--probe")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(json.loads(r.stdout.strip().splitlines()[-1]), {"w": size[0], "h": size[1]})
+        self.assertFalse(self.folder("wide").exists())
+
     def test_bars_refuses_a_picture_without_a_strip(self):
         self.assertIsNone(self.tool.bars(np.full((180, 320, 3), 128, np.uint8)))
         self.assertIsNone(self.tool.strip_value(np.zeros((20, 320, 3), np.uint8)))

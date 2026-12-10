@@ -1,10 +1,11 @@
-import type { BladeItem, BoardItem, MarqueeItem, NeonItem, P3, PaintItem, PylonItem, UV, WallFit } from "../gfxPlan.ts";
+import type { BladeItem, BoardItem, MarqueeItem, NeonItem, P3, PaintItem, PylonItem, ScreenItem, UV, WallFit } from "../gfxPlan.ts";
 import { BOARD_HANG_DROP, BOARD_STANDOFF, boardCheck, boardSpan } from "./boardPlan.ts";
 import { BLADE_DESIGN_IDS, BLADE_H, BLADE_OUT, BLADE_PLATE_W, BLADE_STANDOFF, BLADE_W, bladeDefaults, bladeLettering, bladeSize, type BladeDesign } from "./bladePlan.ts";
 import { labelSize } from "./labelSize.ts";
 import { MARQUEE_DESIGN_IDS, MARQUEE_STANDOFF, marqueeCapWarning, marqueeSpan } from "./marqueePlan.ts";
 import { NEON_DESIGN_IDS, NEON_SHAPES, NEON_STANDOFF, neonSpan } from "./neonPlan.ts";
 import { PYLON_ARROWS, PYLON_MAX_LINES, pylonProblems } from "./pylonPlan.ts";
+import { screenCheck, screenSpan, SCREEN_DESIGN_IDS, SCREEN_HANG_DROP, SCREEN_STANDOFF, SCREEN_W } from "./screenPlan.ts";
 import { signCapHeight, signSize } from "./signSize.ts";
 import { tickerMessageProblem, tickerTopAbove } from "./tickerText.ts";
 export type { UV } from "../gfxPlan.ts";
@@ -20,7 +21,9 @@ export type RecipeInput = {
   at?: P3; // the note's clicked point
   viewer?: { u: number; v: number; hFov: number }; // the camera at the note's frame and the film's lens, to size lettering
   wall?: WallFit; // the wall fitted at `at` (tools/wallat.py), for a recipe that measures "wall"
-  mount?: "wall" | "hang"; // a board: where it goes (gfx-add picks it from the measured underside, or --mount)
+  mount?: "wall" | "hang"; // a board or a screen: where it goes (gfx-add picks it from the measured wall or underside, or --mount)
+  src?: string; // a screen: its clip's folder in public/screens/ (gfx-add --src extracts it there, named after the piece)
+  aspect?: number; // a screen: its clip's height over its width (from the folder's manifest.json)
   ground: number;
   underside?: number;
   faceToward?: UV;
@@ -574,6 +577,66 @@ const recipes = {
         }
       }
       boardCheck(built.item as unknown as BoardItem); // a message too long for the columns stops here, naming the board and the limit
+      return built;
+    },
+  },
+  screen: {
+    kind: "screen",
+    fields: {
+      at: "Places a wall screen's back center on the wall, or a hung screen's top edge middle, at room coordinates u and v and world height y. A note puts a wall screen 0.01 m off the wall's visible front at the pinned height, and a hung one 0.45 m under what it hangs from.",
+      mount: "Chooses wall or hang. A note mounts the screen on the wall when wallat accepts the click as one, and otherwise hangs it from an underside within 2 m above.",
+      normal: "Sets the horizontal direction out of the wall as a room vector. A note takes it from the measured wall.",
+      hangTo: "Sets the measured world height of the overhead surface in meters. A hung screen hangs from it on cables, a pole or rods.",
+      faceToward: "Turns a hung screen to face this room point, where the walker stands.",
+      w: "Sets the picture's width in meters. Defaults to 1.6. A crtStack's three monitors share it; an ledWall rounds it to whole 0.192 m modules.",
+      h: "Sets the picture's height in meters. A note gives w times the clip's aspect. A crtStack takes none.",
+      src: "Names the clip's folder in public/screens/ (tools/screenframes.py). gfx-add --src <clip or image> extracts it there at the film's frame rate, named after the piece; the folder is git-ignored and never committed.",
+      loop: "Plays the clip again from its start when it ends. Without it the last frame holds.",
+    },
+    measures: ["wall", "underside"], // gfx-add measures one or the other, by the mount
+    needsText: false,
+    usesLine: false,
+    selfLit: design => design === undefined || (SCREEN_DESIGN_IDS as readonly string[]).includes(design), // every design lights the scan
+    wallSpan(item) {
+      const span = screenSpan(item as unknown as ScreenItem);
+      return { w: span.w, top: (item.at as P3).y + span.h / 2 };
+    },
+    build(input) {
+      const src = input.set?.src ?? input.src;
+      if (typeof src !== "string" || !src) throw new Error(`${input.name} needs --src <clip or image>: the user's own footage or picture`);
+      const mount = input.set?.mount ?? input.mount ?? (input.wall ? "wall" : "hang"); // --set <name>.mount=... asks for the other
+      const design = input.set?.design ?? input.design;
+      const w = typeof input.set?.w === "number" ? input.set.w : SCREEN_W;
+      // The picture's height is the clip's shape at this width, written into the entry so every report sees it.
+      const size = { w, ...(design !== "crtStack" && input.aspect !== undefined ? { h: micrometers(w * input.aspect) } : {}), src };
+      let built: Built;
+      if (mount === "wall") {
+        const { wall } = input;
+        if (!wall) throw new Error(`${input.name} needs the wall at its point: pin a note on the wall itself`);
+        const { normal } = wall;
+        built = buildItem("screen", input, {
+          at: { u: micrometers(wall.at.u + SCREEN_STANDOFF * normal.u), v: micrometers(wall.at.v + SCREEN_STANDOFF * normal.v), y: wall.at.y },
+          mount, normal, ...size,
+        });
+        screenCheck(built.item as unknown as ScreenItem);
+      } else {
+        const u = measuredNumber(input.anchor?.u, input.name, "anchor.u");
+        const v = measuredNumber(input.anchor?.v, input.name, "anchor.v");
+        if (typeof input.underside !== "number" || !Number.isFinite(input.underside)) {
+          throw new Error(`nothing to hang from above ${u.toFixed(2)},${v.toFixed(2)}: choose a spot under a ceiling or beam, or use --mount wall`);
+        }
+        if (!input.faceToward) throw new Error(`${input.name} needs faceToward`);
+        built = buildItem("screen", input, {
+          at: { ...input.anchor, y: micrometers(input.underside - SCREEN_HANG_DROP) }, mount, hangTo: input.underside,
+          faceToward: input.faceToward, ...size,
+        });
+        screenCheck(built.item as unknown as ScreenItem);
+        const bottom = input.underside - SCREEN_HANG_DROP - screenSpan(built.item as unknown as ScreenItem, input.aspect).h;
+        if (bottom < input.ground) {
+          throw new Error(`${input.name} would hang down to ${bottom.toFixed(2)} m, below the floor (${input.ground.toFixed(2)} m): `
+            + "use --mount wall, a smaller w (--set <name>.w=<m>) or a higher spot");
+        }
+      }
       return built;
     },
   },

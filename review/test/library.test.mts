@@ -75,6 +75,24 @@ test("the board entry lists the fields of both mounts, with its own defaults", {
   assert.match(entry.example, /kind: "board"/);
 });
 
+test("the screen entry lists the fields of both mounts, with its own defaults", { timeout: 20_000 }, () => {
+  const entry = readCatalog().find(e => e.id === "screen")!;
+  const setting = (name: string) => entry.settings.find(s => s.name === name);
+  assert.equal(entry.group, "Graphics");
+  assert.equal(entry.family, "Signage");
+  assert.deepEqual(entry.designs?.map(d => d.id), ["ledWall", "bezel", "crtStack"]);
+  for (const field of ["at", "w", "h", "src", "loop", "mount", "normal", "hangTo", "faceToward"]) assert.ok(setting(field), field);
+  assert.equal(setting("mount")?.type, '"wall" | "hang"');
+  assert.equal(setting("normal")?.default, 'Required with mount "wall"');
+  assert.equal(setting("hangTo")?.default, 'Required with mount "hang"');
+  assert.equal(setting("w")?.default, "Required (a note gives 1.6)");
+  assert.equal(setting("h")?.default, "w times the clip's aspect");
+  assert.equal(setting("loop")?.default, "false (the last frame holds)");
+  assert.equal(entry.settings.filter(s => s.name === "mount").length, 1);
+  assert.match(entry.example, /kind: "screen"/);
+  assert.match(entry.example, /src: "/);
+});
+
 test("catalog IDs match the core kind declarations in both directions", () => {
   const copy = readCatalogCopy();
   const entries = readCatalog(copy);

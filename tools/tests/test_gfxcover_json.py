@@ -62,3 +62,26 @@ class GfxCoverJsonTests(unittest.TestCase):
                 {"name": "arrow", "kind": "arrow", "ground": False, "rows": [[0.125, 1], [0.625, 0]]},
                 {"name": "title", "kind": "title", "ground": False, "rows": []},
             ]})
+
+    def test_a_screen_is_read_as_an_upright_piece(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            out = root / "tools/out"
+            out.mkdir(parents=True)
+            (root / "src").mkdir()
+            for script in ("gfxcover.py", "scene.py"):
+                shutil.copyfile(TOOLS / script, out.parent / script)
+            write_ply(root / "scan.ply", [[0, 0, -2]], [[0.5, 0.5, 0.5]])
+            (root / "src/scene.json").write_text('{"ply":"scan.ply","scale":1,"floor":0}', encoding="utf-8")
+            face = {"center": [0, 1.6, -4], "corners": [[dx, 1.6 + dy, -4] for dy in (0.45, -0.45) for dx in (-0.8, 0.8)]}
+            projection = {"fps": 8, "frames": 8, "cam": [[0, 1.6, 0]] * 8,
+                          "items": [dict(face, kind="screen", name="tv", done=1, f1=8, inFrame=[1] * 8)]}
+            (out / "gfx_projection.json").write_text(json.dumps(projection), encoding="utf-8")
+            run = subprocess.run([sys.executable, "-I", "tools/gfxcover.py", "--min", "0.5", "--json", "tools/out/c.json"],
+                                 cwd=root, capture_output=True, text=True, timeout=20)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn('screen "tv":', run.stdout)
+            self.assertNotIn("lies on the ground", run.stdout)
+            item, = json.loads((out / "c.json").read_bytes())["items"]
+            self.assertEqual((item["kind"], item["ground"]), ("screen", False))
+            self.assertTrue(item["rows"], "its face is sampled")

@@ -167,3 +167,15 @@ registerDesigns("pylon", [
     tags: { era: ["modern", "contemporary"], materials: ["steel", "aluminum", "glass", "concrete", "asphalt"],
       setting: ["station", "concourse", "terminal", "plaza", "street", "campus", "garage"], themes: ["flicker", "deadBulbs", "pristine", "drained", "frost", "snowCap"] } },
 ]);
+
+registerDesigns("screen", [
+  { kind: "screen", id: "ledWall", name: "LED video wall",
+    tags: { era: ["modern", "contemporary"], materials: ["steel", "aluminum", "concrete", "glass"],
+      setting: ["street", "plaza", "concourse", "station", "terminal", "arena", "atrium", "lobby"], themes: ["deadBulbs", "flicker", "drained", "frost", "snowCap", "grime"] } },
+  { kind: "screen", id: "bezel", name: "Display in a bezel",
+    tags: { era: ["contemporary", "modern"], materials: ["glass", "aluminum", "tile", "marble", "plaster", "stone"],
+      setting: ["station", "platform", "subway", "concourse", "lobby", "gallery", "museum", "airport", "terminal"], themes: ["pristine", "flicker", "deadBulbs", "drained", "grime"] } },
+  { kind: "screen", id: "crtStack", name: "Stack of CRT monitors",
+    tags: { era: ["1980s", "1990s", "vintage", "industrial", "historic"], materials: ["brick", "concrete", "steel", "tile", "wood"],
+      setting: ["warehouse", "gallery", "arcade", "bar", "market", "alley", "garage", "subway"], themes: ["grime", "rust", "deadBulbs", "neglected", "flicker", "drained"] } },
+]);

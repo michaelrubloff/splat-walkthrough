@@ -21,6 +21,7 @@ import {
   dimensionState,
   boardFrame,
   faceOf,
+  screenAxes,
   labelState,
   marqueeFrame,
   neonFrame,
@@ -64,6 +65,8 @@ import { makePylon } from "./kinds/pylon.ts";
 import { makePaint } from "./kinds/paint.ts";
 import { createPaintSeat } from "./kinds/paintSeat.ts";
 import { loadScreenFrames, type ScreenFrames } from "./kinds/screenFrames.ts";
+import { makeScreen } from "./kinds/screen.ts";
+import { screenCheck, screenOn } from "./kinds/screenPlan.ts";
 
 export { createRouteMaterial };
 
@@ -112,10 +115,12 @@ export type Ctx = {
   basic: typeof createBasicMaterial; texMat: typeof createTexMaterial; cutout: typeof createCutoutMaterial;
   fitted?: FitMaterialFactory;
   deadBulbSeed?: number;
+  frames?: ScreenFrames; // a screen's clip (src/kinds/screenFrames.ts), loaded by buildGfx before it builds
 };
 export type Built = {
   objects: THREE.Object3D[]; step: (s: number) => void; metrics: string; lights?: PieceLight[];
   dispose?: () => void; // Detach the piece and release resources owned by this build.
+  prepare?: (t: number) => Promise<void>; // load what the frame at film time t shows (a screen's clip frame)
 };
 
 // --------------------------------------------------------------------------------------------------- dimension
@@ -400,12 +405,13 @@ const build = (x: Ctx, it: GfxItem, walk?: typeof import("./motion.ts")): Built 
   it.kind === "blade" ? makeBlade(x, it) :
   it.kind === "pylon" ? makePylon(x, it) :
   it.kind === "marquee" ? makeMarquee(x, it) :
+  it.kind === "screen" ? makeScreen(x, it) :
   it.kind === "ticker" ? makeTicker(x, it) : it.kind === "sign" ? makeSign(x, it) : it.kind === "label" ? makeLabel(x, it) : it.kind === "dimension" ? makeDimension(x, it) : it.kind === "title" ? makeTitle(x, it) : makeRoute(x, it);
 
 function settledCenter(it: GfxItem): V3 {
   if (it.kind === "paint") return world(it.at.u, it.at.v, paintGroundAt(it.ground, it.at.u, it.at.v).y);
   if (it.kind === "ticker") return tickerFrame(it).center;
-  if (it.kind === "neon" || it.kind === "board" || it.kind === "pylon" || it.kind === "marquee") return faceOf(it).center;
+  if (it.kind === "neon" || it.kind === "board" || it.kind === "pylon" || it.kind === "marquee" || it.kind === "screen") return faceOf(it).center;
   if (it.kind === "blade") return bladeCenter(it);
   if (it.kind === "route") {
     const r = routeDefaults(it);
@@ -431,6 +437,7 @@ export function mainFacing(it: GfxItem, center: V3): V3 | undefined {
   if (it.kind === "board") return boardFrame(it).n; // out of the wall, or toward where it is read
   if (it.kind === "blade") return bladeFrame(it).right; // its face is square to the wall: it faces along it
   if (it.kind === "marquee") return marqueeFrame(it).n; // its normal, out of the wall
+  if (it.kind === "screen") return screenAxes(it).n; // out of the wall, or toward where it is watched
   const [x, , z] = world(it.faceToward.u, it.faceToward.v, 0);
   const d: V3 = [x - center[0], 0, z - center[2]];
   return Math.hypot(...d) > 1e-6 ? d : undefined;
@@ -482,10 +489,11 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       if (!e.fit) throw new Error(`${graphic} needs scan fitting`);
     }
     if (it.wake) throw new Error(`graphic "${it.name}": unresolved wake (call resolveGfx before buildGfx)`);
+    if (it.kind === "screen") screenCheck(it);
   }
   const walk = cfg.items.some(it => it.kind === "arrow") ? await import("./motion.ts") : undefined;
   const F = cfg.fonts;
-  if (cfg.items.some(it => it.kind !== "arrow")) {
+  if (cfg.items.some(it => it.kind !== "arrow" && it.kind !== "screen")) { // neither draws lettering
     await loadFont("Gfx Head", F.head, F.headWeight);
     await loadFont("Gfx Body", F.body, F.bodyWeight);
   }
@@ -525,6 +533,8 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   let screenTest: Awaited<ReturnType<typeof makeScreenTest>> | undefined;
   let seat: Engine["paintSeat"];
   const built: { it: GfxItem; b: Built }[] = [];
+  // A screen's clip: its manifest now, each frame in prepare(t) (public/screens/<src>/, tools/screenframes.py).
+  const clips = new Map<GfxItem, ScreenFrames>();
   function buildItem(it: GfxItem, i: number): Built {
     const seed = itemSeed(cfg.project ?? "", it, i);
     const probe = probes[i];
@@ -545,7 +555,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
     const paint = (color: RGB | number, map?: THREE.Texture) =>
       fitted({ color: typeof color === "number" ? [color, color, color] : color, map, roughness: 0.9, metalness: 0,
         emissive: debug && map ? debug.color.map(v => v * debug.power) : undefined });
-    return build({ ...ctx, cfg: raw, c: colors(raw), seed, fitted, basic: c => paint(c),
+    return build({ ...ctx, cfg: raw, c: colors(raw), seed, fitted, basic: c => paint(c), frames: clips.get(it),
       deadBulbSeed: treatments.includes("deadBulbs") ? seed : undefined,
       texMat: (map, c = 1) => paint(c, map), cutout: (map, c = 1) => {
         const mat = paint(c, map);
@@ -556,6 +566,12 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   }
   let existing: Set<THREE.Object3D> | undefined;
   try {
+    for (const it of cfg.items) {
+      if (it.kind !== "screen") continue;
+      const fileUrl = e.fileUrl;
+      if (!fileUrl) throw new Error(`graphic "${it.name}" (screen) needs the engine's file URLs (EngineOptions.fileUrl)`);
+      clips.set(it, await loadScreenFrames(file => fileUrl(`screens/${it.src}/${file}`), screenOn(it), undefined, it.loop === true));
+    }
     for (const it of cfg.items) {
       const center = settledCenter(it);
       probes.push(e.fit && itemNeedsFit(cfg, it) ? await bake(center, mainFacing(it, center), it.name) : undefined);
@@ -589,6 +605,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       e.fitKeyLight = cfg.place?.measured?.keyLight;
     }
   } catch (error) {
+    for (const [it, frames] of clips) if (!built.some(b => b.it === it)) frames.dispose(); // a built screen disposes its own
     seat?.dispose();
     whitePlate?.dispose();
     screenTest?.dispose();
@@ -625,7 +642,11 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   return {
     objects,
     prepare: async (t) => {
-      if (screenTest) await screenTest.frames.prepare(t);
+      // A screen loads its frame while it is up (from t0, so its first frame is ready at tOn), never after it is taken away.
+      await Promise.all([
+        ...(screenTest ? [screenTest.frames.prepare(t)] : []),
+        ...built.filter(({ it, b }) => b.prepare && t >= it.t0 && (it.until === undefined || t < it.until)).map(({ b }) => b.prepare!(t)),
+      ]);
     },
     setVisible: (v) => {
       on = v;

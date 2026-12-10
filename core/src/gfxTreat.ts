@@ -55,6 +55,7 @@ export function applyTreatments(mat: Material, treatments: Treatment[], seed: nu
         break;
       }
       case "rust": {
+        if (s.rustproof) break; // glass does not rust
         const patch = smoothstep(0.05, 0.35, noise);
         s.albedo = mix(s.albedo, vec3(0.43, 0.14, 0.045), patch);
         s.roughness = mix(s.roughness, 0.95, patch);

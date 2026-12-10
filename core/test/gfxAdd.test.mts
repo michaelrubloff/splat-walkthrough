@@ -566,7 +566,7 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   const help = run("--help").stdout;
   assert.match(help, /use this height instead of measuring/);
   assert.deepEqual(help.split(/\r?\n/).flatMap(line => line.match(/^--[\w-]+/) ?? []).sort(),
-    "--help --at --note --kind --design --post --mount --text --glyph --along-walk --target --target-note --to --to-note --ground --t0 --fields --set --dry-run --no-stills --stills-only".split(" ").sort());
+    "--help --at --note --kind --design --post --mount --src --text --glyph --along-walk --target --target-note --to --to-note --ground --t0 --fields --set --dry-run --no-stills --stills-only".split(" ").sort());
   const at = run("--at", "3,-1", "--kind", "title", "--text", "West", "--ground", "0", "--t0", "1", "--dry-run");
   assert.equal(at.status, 0, at.stderr);
   const projectModule = (file: string) => import(pathToFileURL(join(root, "src", file)).href);
@@ -1256,4 +1256,107 @@ test("CLI makes a pylon from a note pinned on the ground: its point, the measure
   const none = run("--note", "2", "--kind", "pylon", "--dry-run");
   assert.equal(none.status, 1);
   assert.match(none.stderr, /note2-pylon needs text/);
+});
+
+test("CLI makes a screen from the user's clip: --src extracts it at the film's rate into public/screens/<piece>/, on the wall or hung", { timeout: 90_000 }, async t => {
+  const review = fileURLToPath(new URL("../../review/", import.meta.url));
+  const root = mkdtempSync(join(review, ".gfx-add-screen-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(new URL("../src/", import.meta.url), join(root, "src"), { recursive: true });
+  const fixture = join(review, "test/fixtures/radix-room/src");
+  cpSync(join(fixture, "generated"), join(root, "src/generated"), { recursive: true });
+  copyFileSync(join(fixture, "scene.json"), join(root, "src/scene.json"));
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(new URL("../scripts/gfx-add.mts", import.meta.url), join(root, "scripts/gfx-add.mts"));
+  mkdirSync(join(root, "review"));
+  const write = (file: string, value: unknown) => writeFileSync(join(root, file), JSON.stringify(value));
+  write("review/notes.json", { notes: [{ ...pin, id: 2, point: { u: 1, v: 2, y: 1.6 } }] });
+  write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
+  write("src/place.json", { ...sheet, setting: "station" });
+  const { PLACEHOLDER: _, ...brand } = JSON.parse(readFileSync(join(root, "src/brand.json"), "utf8"));
+  write("src/brand.json", brand);
+  writeFileSync(join(root, "STATE.md"), approved);
+  writeFileSync(join(root, "clip.mp4"), "a clip of the user's");
+  // wallat fits a wall 2.4 m wide (or refuses, NOWALL); vclear finds the ground and, with UNDERSIDE, a ceiling;
+  // screenframes reads the clip as 1024x576 (or SQUARE) and writes its manifest; export-gfx, gfxcover and the stills answer as the real ones do
+  writeFileSync(join(root, "tools-fixture.cjs"), `
+    const fs = require("node:fs");
+    const cp = require("node:child_process");
+    const record = args => fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
+    cp.execFileSync = (cmd, args) => {
+      if (args[1] === "scripts/export-gfx.mts" || args[1] === "tools/gfxcover.py") {
+        const names = Object.keys(JSON.parse(fs.readFileSync("tools/out/gfx/pieces.json")));
+        const items = names.map(name => ({ name, kind: "screen", f0: 0, done: 6, f1: 20, inFrame: Array(20).fill(1), ground: false, rows: [] }));
+        if (args[1] === "scripts/export-gfx.mts") {
+          fs.writeFileSync("tools/out/gfx_projection.json", JSON.stringify({ fps: 30, frames: 20, items }));
+          return items.map(it => 'screen "' + it.name + '": draws 0.00-0.60 s').join("\\n");
+        }
+        fs.writeFileSync(args[3], JSON.stringify({ fps: 30, step: 8, items }));
+        return "";
+      }
+      if (cmd !== "fixture-python") throw Error("Unexpected " + cmd);
+      record(args.slice(1));
+      if (args[1] === "tools/wallat.py") {
+        if (process.env.NOWALL) throw Error("no wall at " + args[2] + ": the plane fit is 0.31 m off");
+        return JSON.stringify({ at: [1.01, 2.02, 1.6], normal: [0, -1], along: [-1, 0], ground: 0.05, width: 2.4, top: 3.1, rms: 0.012, r: 0.25 }) + "\\n";
+      }
+      if (args[1] === "tools/screenframes.py") {
+        const [w, h] = process.env.SQUARE ? [512, 512] : [1024, 576];
+        if (args.includes("--probe")) return JSON.stringify({ w, h }) + "\\n";
+        const name = args[args.indexOf("--name") + 1], fps = Number(args[args.indexOf("--fps") + 1]);
+        fs.mkdirSync("public/screens/" + name, { recursive: true });
+        fs.writeFileSync("public/screens/" + name + "/manifest.json", JSON.stringify({ fps, count: 3, w, h, avg: [[0.1, 0.2, 0.3], [0.2, 0.2, 0.2], [0.3, 0.2, 0.1]] }));
+        return "public/screens/" + name + "/: 3 frames at " + fps + " fps, " + w + "x" + h + " (from clip.mp4)\\n";
+      }
+      if (args[1] !== "tools/vclear.py") throw Error("Unexpected " + args[1]);
+      const under = process.env.UNDERSIDE;
+      return [0, 1, 2].map(k => "UV (" + args[2 + 2 * k] + ", " + args[3 + 2 * k] + "); ground +0.050 m; " +
+        (under ? "underside overhead " + under + " m; clear 3.0 m; opacity in the gap 0.0" : "nothing dense overhead above 2.5 m")).join("\\n") + "\\n";
+    };
+    require("node:module").syncBuiltinESMExports();`);
+  const run = (extra: Record<string, string>, ...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args],
+    { cwd: root, encoding: "utf8", timeout: 30_000, env: { ...process.env, PYTHON: "fixture-python", UNDERSIDE: "", ...extra } });
+  const calls = () => existsSync(join(root, "calls.jsonl")) ? readFileSync(join(root, "calls.jsonl"), "utf8").trimEnd().split("\n").map(s => JSON.parse(s) as string[]) : [];
+  const frames = (args: string[]) => args[0] === "tools/screenframes.py";
+
+  // a dry run reads the clip's size and writes nothing
+  const dry = run({}, "--note", "2", "--kind", "screen", "--src", "clip.mp4", "--dry-run");
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /kind: "screen"/);
+  assert.match(dry.stdout, /mount: "wall"/);
+  assert.match(dry.stdout, /at: \{"u":1\.01,"v":2\.01,"y":1\.6\}/);
+  assert.match(dry.stdout, /w: 1\.6,\n {2}h: 0\.9,\n {2}src: "note2-screen"/);
+  assert.match(dry.stderr + dry.stdout, /mount wall: wallat accepts the click as a wall/);
+  assert.deepEqual(calls().filter(frames), [["tools/screenframes.py", join(root, "clip.mp4"), "--probe"]]);
+  assert.equal(existsSync(join(root, "public/screens")), false, "a dry run extracts nothing");
+  // no clip, a clip on another kind, a clip that is not there
+  assert.match(run({}, "--note", "2", "--kind", "screen", "--dry-run").stderr, /note2-screen needs --src <clip or image>: the user's own footage or picture/);
+  assert.match(run({}, "--note", "2", "--kind", "neon", "--text", "Open", "--src", "clip.mp4", "--dry-run").stderr, /--src only applies to a screen/);
+  assert.match(run({}, "--note", "2", "--kind", "screen", "--src", "nothing.mp4", "--dry-run").stderr, /--src nothing\.mp4: no such file/);
+  // hung when wallat refuses and a ceiling is near; a square clip makes a square picture
+  const hung = run({ NOWALL: "1", UNDERSIDE: "3.40", SQUARE: "1" }, "--note", "2", "--kind", "screen", "--design", "bezel", "--src", "clip.mp4", "--dry-run");
+  assert.equal(hung.status, 0, hung.stderr);
+  assert.match(hung.stdout, /mount: "hang"/);
+  assert.match(hung.stdout, /hangTo: 3\.4/);
+  assert.match(hung.stdout, /w: 1\.6,\n {2}h: 1\.6,/);
+  // the real run extracts the clip at the film's frame rate into the piece's folder, then writes the entry
+  const real = run({}, "--note", "2", "--kind", "screen", "--src", "clip.mp4", "--no-stills");
+  assert.equal(real.status, 0, real.stderr + real.stdout);
+  assert.deepEqual(calls().filter(frames).at(-1), ["tools/screenframes.py", join(root, "clip.mp4"), "--name", "note2-screen", "--fps", "30"]);
+  assert.ok(existsSync(join(root, "public/screens/note2-screen/manifest.json")));
+  const items = () => readFileSync(join(root, "src/gfxItems.ts"), "utf8");
+  assert.match(items(), /src: "note2-screen"/);
+  assert.match(items(), /h: 0\.9/);
+  // a rebuild takes its height from the folder's manifest; it extracts nothing again
+  const before = calls().filter(frames).length;
+  const wider = run({}, "--set", "note2-screen.w=2", "--no-stills");
+  assert.equal(wider.status, 0, wider.stderr + wider.stdout);
+  assert.match(items(), /w: 2,\n\s+h: 1\.125/);
+  assert.equal(calls().filter(frames).length, before);
+  assert.match(run({}, "--help").stdout, /--src <clip or image>/);
+});
+
+test("parseArgs takes --src for the piece it follows", timeout, () => {
+  assert.equal(parseArgs(["--note", "2", "--kind", "screen", "--src", "C:/clips/a.mp4"]).pieces[0].src, "C:/clips/a.mp4");
+  assert.throws(() => parseArgs(["--src", "a.mp4"]), /Start a piece with --note or --at before --src/);
 });

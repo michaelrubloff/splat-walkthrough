@@ -6,13 +6,16 @@ frame rendered alone equals the same frame in a run ([pure-time]).
 The user's footage is never committed: public/screens/ is git-ignored, like the scan.
 
 usage: python -I tools/screenframes.py <clip> --name <name> --fps <film fps> [--in <s>] [--out <s>] [--size 1024]
+       python -I tools/screenframes.py <clip> --probe [--size 1024]
        python -I tools/screenframes.py --test-clip <out.mp4> [--seconds 10] [--fps 30]
-  <clip>       the video to show (any file ffmpeg reads)
+  <clip>       the video to show (any file ffmpeg reads; a phone clip shot upright stays upright), or a picture
+               (.jpg, .png, .webp, .bmp, .tif): a one-frame clip that holds, turned as its EXIF orientation says
   --name       the folder, public/screens/<name>/ (letters, digits, - and _). A new extraction replaces it
   --fps        the film's frame rate. The clip is resampled to it (ffmpeg's fps filter), so film frame k after the
                screen comes on shows file k: i = clamp(floor((t - tOn) * fps + 1e-6), 0, count - 1)
   --in, --out  the part of the clip to use, in seconds (default: all of it)
   --size       the longer side of a frame, in pixels, at most (default 1024; a smaller clip is not enlarged)
+  --probe      print the frames' size as JSON ({"w": ..., "h": ...}) and write nothing
   --test-clip  write a test pattern instead: ffmpeg's testsrc2 (1280x720) with a 16-bit bar strip across its bottom
                fifth that encodes the frame number (bars() reads it back). For checks; it is not the user's footage
   --seconds    the test pattern's length (default 10)
@@ -35,6 +38,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ff
 
 QUALITY = 90       # JPEG quality of the frames
+IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}  # a picture: one frame
 STRIP = 0.2        # the test pattern's bar strip: the bottom fifth of the frame
 BITS = 16          # its value, most significant bit on the left; each bit is a white|black (1) or black|white (0) pair
 TEST_SIZE = (1280, 720)
@@ -124,38 +128,80 @@ def test_clip(out, seconds, fps):
 
 
 # ------------------------------------------------------------------------------------------------ extraction
+def is_image(clip):
+    return os.path.splitext(clip)[1].lower() in IMAGES
+
+
+def upright(path):
+    """A picture as RGB, turned the way its EXIF orientation says (a phone photo stands as it was shot)."""
+    from PIL import ImageOps
+    with Image.open(path) as im:
+        return ImageOps.exif_transpose(im).convert("RGB")
+
+
+def display_size(clip):
+    """(width, height) of a clip as it plays: ffmpeg turns a clip with a rotation (a phone shot upright) when it
+    decodes it, so its sides swap."""
+    out = ff.probe("-select_streams", "v:0", "-show_entries", "stream=width,height:stream_side_data=rotation:stream_tags=rotate",
+                   "-of", "json", clip)
+    stream = json.loads(out)["streams"][0]
+    turn = next((float(d["rotation"]) for d in stream.get("side_data_list", []) if "rotation" in d),
+                float(stream.get("tags", {}).get("rotate", 0) or 0))
+    w, h = int(stream["width"]), int(stream["height"])
+    return (h, w) if round(abs(turn)) % 180 == 90 else (w, h)
+
+
+def source_size(clip):
+    if is_image(clip):
+        return upright(clip).size
+    return display_size(clip)
+
+
 def extract(clip, name, fps, t_in, t_out, size):
     if not os.path.isfile(clip):
         ff.fail(f"{clip}: no such file")
-    vw, vh = ff.video_size(clip)
+    vw, vh = source_size(clip)
     w, h = frame_size(vw, vh, size)
     screens = os.path.join("public", "screens")
     final = os.path.join(screens, name)
     stage = os.path.join(screens, f".{name}.partial")
     shutil.rmtree(stage, ignore_errors=True)
     os.makedirs(stage)
+    if is_image(clip):
+        frames = [np.asarray(upright(clip).resize((w, h), Image.LANCZOS) if (w, h) != (vw, vh) else upright(clip))]
+    else:
+        frames = None
     args = [ff.FFMPEG, "-v", "error"] + (["-ss", repr(t_in)] if t_in > 0 else []) + ["-i", clip]
     if t_out is not None:
         args += ["-t", repr(t_out - t_in)]
     args += ["-an", "-sn", "-dn", "-vf", f"fps={fps},scale={w}:{h}:flags=lanczos", "-f", "rawvideo",
              "-pix_fmt", "rgb24", "-"]
-    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     avg = []
-    try:
-        while True:
-            buf = p.stdout.read(w * h * 3)
-            if len(buf) < w * h * 3:
-                break
-            path = os.path.join(stage, f"{len(avg):05d}.jpg")
-            Image.fromarray(np.frombuffer(buf, np.uint8).reshape(h, w, 3)).save(path, quality=QUALITY)
-            # the mean of what the screen will show: the JPEG as written, decoded again
-            with Image.open(path) as im:
-                avg.append([round(float(v), 6) for v in linear(np.asarray(im.convert("RGB"))).reshape(-1, 3).mean(0)])
-    finally:
-        p.stdout.close()
-        err = p.stderr.read().decode("utf-8", "replace").strip()
-        p.stderr.close()
-    if p.wait() != 0:
+
+    def write(frame):
+        path = os.path.join(stage, f"{len(avg):05d}.jpg")
+        Image.fromarray(frame).save(path, quality=QUALITY)
+        # the mean of what the screen will show: the JPEG as written, decoded again
+        with Image.open(path) as im:
+            avg.append([round(float(v), 6) for v in linear(np.asarray(im.convert("RGB"))).reshape(-1, 3).mean(0)])
+
+    if frames is not None:
+        for frame in frames:
+            write(frame)
+        p, err = None, ""
+    else:
+        p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            while True:
+                buf = p.stdout.read(w * h * 3)
+                if len(buf) < w * h * 3:
+                    break
+                write(np.frombuffer(buf, np.uint8).reshape(h, w, 3))
+        finally:
+            p.stdout.close()
+            err = p.stderr.read().decode("utf-8", "replace").strip()
+            p.stderr.close()
+    if p is not None and p.wait() != 0:
         shutil.rmtree(stage, ignore_errors=True)
         ff.fail(f"ffmpeg could not read {clip}: {err}")
     if not avg:
@@ -181,6 +227,7 @@ def main():
     ff.option(ap, "--size", type=int, default=1024)
     ff.option(ap, "--test-clip")
     ff.option(ap, "--seconds", type=float, default=10.0)
+    ap.add_argument("--probe", action="store_true")
     a = ap.parse_args()
     clip = os.path.abspath(a.clip) if a.clip else None  # relative to the folder it was called from
     test = os.path.abspath(a.test_clip) if a.test_clip else None
@@ -195,6 +242,14 @@ def main():
         return
     if not clip:
         ff.fail("give the clip (or --test-clip <out.mp4>)")
+    if a.probe:
+        if not os.path.isfile(clip):
+            ff.fail(f"{clip}: no such file")
+        if a.size < 2:
+            ff.fail("--size is the longer side in pixels")
+        w, h = frame_size(*source_size(clip), a.size)
+        print(json.dumps({"w": w, "h": h}))
+        return
     if not a.name or not re.fullmatch(r"[A-Za-z0-9_-]+", a.name):
         ff.fail("--name is the screen's folder in public/screens/: letters, digits, - and _")
     if a.fps is None:

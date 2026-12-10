@@ -9,6 +9,7 @@
  * Runs in Node and in the browser: no DOM, no three.js.
  */
 import { boardCheck } from "./kinds/boardPlan.ts";
+import { screenCheck } from "./kinds/screenPlan.ts";
 import {
   faceOf,
   paintGroundAt,
@@ -127,7 +128,7 @@ export const anchorRoom = (it: GfxItem): V3 => {
     if (it.anchor) return [it.anchor.u, it.anchor.v, it.anchor.y];
     return [it.at.u, it.at.v, 0];
   }
-  if (it.kind === "neon" || it.kind === "board" || it.kind === "blade" || it.kind === "marquee") return [it.at.u, it.at.v, it.at.y];
+  if (it.kind === "neon" || it.kind === "board" || it.kind === "blade" || it.kind === "marquee" || it.kind === "screen") return [it.at.u, it.at.v, it.at.y];
   return [it.at.u, it.at.v, 0]; // sign
 };
 
@@ -195,6 +196,7 @@ export const resolveGfx = (cfg: GfxConfig, cam: FilmCam): GfxConfig => {
   for (const it of cfg.items) if (it.kind === "marquee") marqueeCheck(it);
   const items = cfg.items.map((it): GfxItem => {
     if (it.kind === "board") boardCheck(it); // a message the board cannot hold stops the film here, naming the board
+    if (it.kind === "screen") screenCheck(it); // so does a screen it cannot draw (its size, its clip's folder)
     const { wake, ...rest } = it;
     if (!wake) return rest as GfxItem;
     const finish = (t: number): GfxItem => {

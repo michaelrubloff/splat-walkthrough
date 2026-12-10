@@ -78,6 +78,26 @@ class GraphicsReportTests(unittest.TestCase):
         self.assertEqual(few.returncode, 0, few.stderr)
         self.assertNotIn("lights:", few.stdout)
 
+    def test_export_reports_a_screen_with_its_clip_and_takes_its_shape_from_the_manifest(self):
+        frames = self.project / "public/screens/square"
+        frames.mkdir(parents=True)
+        (frames / "manifest.json").write_text(json.dumps({"fps": 30, "count": 12, "w": 512, "h": 512,
+                                                          "avg": [[0.2, 0.2, 0.2]] * 12}), encoding="utf-8")
+        screen = ('{ kind: "screen", name: "tv", design: "bezel", t0: 1, at: {u: 0, v: -3, y: 1.6}, mount: "wall", '
+                  'normal: {u: 0, v: 1}, w: 1.6, src: "%s", loop: true }')
+        run = self.export_items(f"[{screen % 'square'}]")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn('screen "tv": draws 1.00-1.60 s', run.stdout)
+        self.assertIn('  bezel, picture 1.60 x 1.60 m, 1.63 x 1.64 m in all, on the wall, front 0.112 m off it, '
+                      'clip "square" 12 frames at 30 fps from 1.60 s, looping', run.stdout)
+        item, = json.loads((self.project / "tools/out/gfx_projection.json").read_bytes())["items"]
+        self.assertEqual(item["kind"], "screen")
+        ys = [corner[1] for corner in item["corners"]]
+        self.assertAlmostEqual(max(ys) - min(ys), 1.6 + 0.014 + 0.022, places=6)  # the square clip's shape, with its bezel
+        missing = self.export_items(f"[{screen % 'later'}]")
+        self.assertEqual(missing.returncode, 0, missing.stderr)
+        self.assertIn('no public/screens/later/manifest.json yet: add the clip with gfx-add --src', missing.stdout)
+
     def test_export_records_the_moving_face_for_each_visible_settled_arrow_frame(self):
         run = self.export_items('[{ kind: "arrow", name: "marker", t0: 0, at: {u: 5, v: 0, y: 1.5}, '
                                 'ground: 0, target: {u: 5, v: 2}, size: 0.8 }]')

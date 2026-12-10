@@ -48,3 +48,17 @@ for (const language of ["WGSL", "GLSL"] as const) test(`fitted material and ever
   assert.equal(material.customProgramCacheKey(), key);
   assert.equal(material.version, version);
 });
+
+test("rust leaves a rustproof surface (a screen's glass) alone and still rusts the rest", limit, async () => {
+  const { fittedMaterial, fitSurfaces } = await import("../src/fitLight.ts");
+  const { applyTreatments } = await import("../src/gfxTreat.ts");
+  const albedo = (rustproof: boolean, list: Treatment[]) => {
+    const { material } = fittedMaterial({ color: [0.02, 0.02, 0.02], roughness: 0.3, metalness: 0, rustproof }, new THREE.CubeTexture());
+    const before = fitSurfaces.get(material)!.albedo;
+    applyTreatments(material, list, 7);
+    return fitSurfaces.get(material)!.albedo === before;
+  };
+  assert.equal(albedo(true, ["rust"]), true, "glass keeps its albedo");
+  assert.equal(albedo(false, ["rust"]), false, "steel rusts");
+  assert.equal(albedo(true, ["grime"]), false, "glass still gets dirty");
+});
