@@ -16,7 +16,6 @@ const timeout = { timeout: 10_000 };
 const sheet = { name: "Station", measured: { palette: [], brightness: 0.5, kelvin: 5600, keyLight: null } };
 const station = { ...sheet, setting: "station" };
 
-const words = (it: Record<string, unknown>) => hasWords(it as unknown as GfxItem);
 test("ground that agrees round the note but lies far from the pin (stray splats under stairs) stops, offering the pin's height", timeout, () => {
   // Chambers Street stairs: vclear builds a ground from a few stray splats under the step, the three probes agree
   // within 26 mm, and the note is pinned on the step at 1.5 m.
@@ -103,6 +102,7 @@ test("a board or a screen whose note has no point is refused, naming the kind an
   assert.throws(() => wallPoint(notes, { note: 3, kind: "neon" }), { message: "note 3 has no point on the scan: pin it on the wall itself" });
 });
 
+const words = (it: Record<string, unknown>) => hasWords(it as unknown as GfxItem);
 test("the report reads every kind's words from one table, and every upright kind for how near the walk passes", timeout, () => {
   assert.equal(words({ kind: "neon", text: "Open" }), true);
   assert.equal(words({ kind: "neon", shape: "heart" }), false, "a shape has no capitals");
@@ -378,4 +378,16 @@ test("CLI warns when a lane stops short of a level change", { timeout: 120_000 }
   assert.equal(cut.status, 0, cut.stderr);
   assert.match(cut.stderr, /^note1-route {2}Warning - the floor changes level after 2\.30 m; the lane stops at 2\.15 m$/m);
   assert.doesNotMatch(cut.stdout, /the floor changes level/);
+});
+
+test("CLI measures overhead once for a hung board", { timeout: 120_000 }, async t => {
+  const p = project(t, "hang-once");
+  p.measure({ samples: ["+0.050", "+0.050", "+0.050"], underside: "3.40" });
+  const hung = p.run("--note", "1", "--kind", "board", "--text", "Gate 7", "--dry-run");
+  assert.equal(hung.status, 0, hung.stderr);
+  assert.match(hung.stdout, /mount: "hang"/);
+  assert.match(hung.stdout, /hangTo: 3\.4\b/);
+  assert.match(hung.stdout, /^note1-board {2}ground 0\.050 m, three points within 0 mm\.$/m);
+  assert.match(hung.stdout, /^note1-board {2}hangs from 3\.40 m\.$/m);
+  assert.equal(p.calls().filter(call => call[1] === "tools/vclear.py").length, 1);
 });

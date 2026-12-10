@@ -455,19 +455,26 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
   // underside within 6 m above the ground at the click, or a click overhead). --mount decides either way (ruling R15).
   let mount: "wall" | "hang" | undefined;
   let fitted: ReturnType<typeof wallInputs> | undefined;
+  let hung: ReturnType<typeof measureGround> | undefined; // a hung piece's ground and underside, measured once
   if (mounted(piece.kind)) {
     let refused: unknown;
     if (piece.mount !== "hang" && note?.point) {
       try { fitted = wallInputs(recipe, note.point, faceToward, args => pythonTool("wallat", args)); } catch (error) { refused = error; }
     }
     let overhead: ReturnType<typeof measureGround> | undefined;
+    const said: [string, boolean | undefined][] = []; // its lines, said once the piece hangs
+    const keep: Say = (text, warning) => { said.push([text, warning]); };
     if (piece.mount === undefined && !fitted) {
-      try { overhead = measureGround(piece, name, anchor, pathHeading(), walk, frame, () => {}, note?.point); } catch { /* none */ }
-    } else if (piece.mount === "hang") overhead = measureGround(piece, name, anchor, pathHeading(), walk, frame, () => {}, note?.point);
+      try { overhead = measureGround(piece, name, anchor, pathHeading(), walk, frame, keep, note?.point); } catch { /* none */ }
+    } else if (piece.mount === "hang") overhead = measureGround(piece, name, anchor, pathHeading(), walk, frame, keep, note?.point);
     const choice = boardMount(piece.mount, note?.point, overhead?.ground, overhead?.underside, piece.mount === undefined && note?.point ? !!fitted : undefined);
     mount = choice.mount;
     if (mount === "wall" && !fitted && refused) throw new Error(`${message(refused)}; it does not hang either: ${choice.why}`); // wallat's own message
     placementNote(`${name}  mount ${mount}: ${choice.why}.`);
+    if (mount === "hang" && overhead) {
+      hung = overhead;
+      for (const [text, warning] of said) placementNote(text, warning);
+    }
   }
   // A recipe that measures "wall" gets the wall at the note's point, its normal toward where the walker stands.
   const { at, wall } = fitted ?? wallInputs(mount === "hang" ? { measures: [] } : recipe, note?.point, faceToward, args => pythonTool("wallat", args));
@@ -493,7 +500,7 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
   if (!groundFromWall && (piece.ground === undefined || recipe.measures.includes("underside"))) heading = pathHeading();
   const { ground, underside, fallback } = groundFromWall
     ? wallGround(piece, groundFromWall)
-    : measureGround(piece, name, anchor, heading, walk, frame, placementNote, note?.point);
+    : hung ?? measureGround(piece, name, anchor, heading, walk, frame, placementNote, note?.point);
   const { walkNote, stray, ...direction } = pieceDirection(piece, placement, recipe.usesLine, walk, remaining, note?.t ?? t0, frame, say);
   // The controller checks PlayCanvas's use of ground on the original ribbon.
   const input: RecipeInput = {
