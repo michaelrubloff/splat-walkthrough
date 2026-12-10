@@ -15,13 +15,16 @@ test("ground done and comparison tiles share the largest footprint frame; draws 
   const box: [number, number, number, number] = [30, 12, 80, 70];
   const footprint = { frame: 21, box, poly: [[30,12],[80,12],[50,70]] as report.Polygon, exclude: [box] };
   const saved = [{ name: "lane", draws: 6, done: 12, footprint, selfLit: true },
-    { name: "arrow", draws: 14, done: 17, cover: 22, selfLit: false }];
+    { name: "arrow", draws: 14, done: 17, cover: 22, selfLit: true }];
   const tiles = report.buildTiles(saved, false);
+  // A ground piece can be out of view at its finish frame (12): its self-lit and light pairs are where its footprint is.
   assert.deepEqual(tiles.map(t => [t.piece, t.role, t.frame, t.gfx]), [
     ["lane","draws",6,true], ["lane","done",21,true], ["lane","ground",21,true], ["lane","ground",21,false],
-    ["lane","selflit",12,true], ["lane","selflit",12,false], ["lane","light",12,true], ["lane","light",12,false],
-    ["arrow","draws",14,true], ["arrow","done",17,true], ["arrow","cover",22,true]]);
+    ["lane","selflit",21,true], ["lane","selflit",21,false], ["lane","light",21,true], ["lane","light",21,false],
+    ["arrow","draws",14,true], ["arrow","done",17,true], ["arrow","cover",22,true], ["arrow","selflit",17,true], ["arrow","selflit",17,false]]);
   assert.ok(tiles.filter(t => t.check === "ground").every(t => t.box === box && t.poly === footprint.poly && t.exclude === footprint.exclude));
+  // the light on the scan is counted over the whole frame, not only inside the footprint
+  assert.ok(tiles.filter(t => t.check === "selflit" || t.check === "light").every(t => !t.box && !t.poly && !t.exclude));
   assert.deepEqual(report.buildTiles(saved, true), tiles.filter(t => t.check !== "light"));
 });
 const projection = {

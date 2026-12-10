@@ -235,8 +235,6 @@ def main(argv=None):
             messages = []
             light_frame = None
             for (frame, check, piece), pair in pairs.items():
-                if check == "light":
-                    light_frame = frame
                 on = pair[True]
                 mask = {**pair[False], **on}
                 count = changed_pixels(images[frame, True], images[frame, False], mask.get("box"),
@@ -244,6 +242,13 @@ def main(argv=None):
                 messages.append(f"changed {on['label']} {count} px")
                 if check == "ground" and count < 500:
                     messages.append(f"warning: {piece or on['label']} may not read ({count} px changed)")
+                # The project's one light check counts only where the graphics changed the frame: with nothing
+                # changed (the piece out of view there) it is not spent.
+                if check == "light" and count == 0:
+                    messages.append(f"warning: light not checked: the pair changed 0 px at frame {frame}; "
+                                    "the next run checks it again")
+                elif check == "light":
+                    light_frame = frame
             staging = work / "sheet.jpg"
             write_sheet(tiles, images, staging)
             staging.replace(out)

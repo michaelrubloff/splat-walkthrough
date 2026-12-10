@@ -281,6 +281,7 @@ async function renderStills(pieces: TilePiece[], extras: Extras): Promise<string
     if (changed && tile?.check === "ground") visible.set(tile.piece, `visible: ${changed[2]} px in its footprint`);
     else if (changed && tile?.check === "light") light.push(`project light: ${changed[2]} px changed`);
     else if (changed && tile) extras[tile.piece].push(line);
+    else if (line.startsWith("warning: light not checked")) light.push(line.slice("warning: ".length)); // nothing changed: not spent
     else if (warning && visible.has(warning[1])) visible.set(warning[1], visible.get(warning[1]) + "; may not read");
     else if (line.startsWith("sheet ")) sheet = line;
     else console.log(line); // Forward the flushed time estimate before the engine starts.

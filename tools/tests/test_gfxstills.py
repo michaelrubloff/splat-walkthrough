@@ -136,6 +136,21 @@ class GfxStillsTests(unittest.TestCase):
         self.assertEqual(marker["frame"], 17)
         self.assertIsNotNone(datetime.fromisoformat(marker["at"]).tzinfo)
 
+    def test_light_pair_that_changes_nothing_warns_and_leaves_light_unchecked(self):
+        # The piece out of view in that frame: the project's one light check must not be spent on it.
+        def same(cmd, **kwargs):
+            folder = Path(cmd[cmd.index("--out") + 1])
+            folder.mkdir(parents=True, exist_ok=True)
+            start = cmd[cmd.index("--frames") + 1].split("-")[0]
+            Image.new("RGB", (192, 108), "gray").save(folder / f"f{int(start):05}.png")
+
+        tiles = [tile("light on", 21, check="light"), tile("light off", 21, False, check="light")]
+        lines = self.run_tool("playcanvas", tiles, renderer=same)
+        self.assertEqual(lines, ["expected 40 s", f"sheet {self.out} (2 tiles)", "changed light on 0 px",
+                                 "warning: light not checked: the pair changed 0 px at frame 21; the next run checks it again"])
+        self.assertTrue((self.root / self.out).is_file())
+        self.assertFalse(self.marker.exists())
+
     def test_missing_off_png_preserves_previous_sheet_and_leaves_light_unchecked(self):
         def missing_off(cmd, **kwargs):
             if "noGfx=true" not in cmd:

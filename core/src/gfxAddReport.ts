@@ -56,7 +56,9 @@ export function buildTiles(pieces: TilePiece[], lightChecked: boolean): Tile[] {
       if (frame !== undefined) tiles.push({ piece: p.name, label: `${p.name} ${role}`, frame, gfx: true, role });
     }
     const pair = (check: Pair) => {
-      const view = check === "ground" && p.footprint ? p.footprint : { frame: p.done };
+      // A ground piece can be out of view at its finish frame: all its pairs are where its footprint is largest, the
+      // ground pair masked to the footprint, the self-lit and light pairs over the whole frame (light falls round it).
+      const view = !p.footprint ? { frame: p.done } : check === "ground" ? p.footprint : { frame: p.footprint.frame };
       for (const gfx of [true, false]) tiles.push({ piece: p.name, label: `${p.name} ${check} ${gfx ? "on" : "off"}`,
         ...view, gfx, role: check, check });
     };
