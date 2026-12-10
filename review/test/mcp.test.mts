@@ -11,7 +11,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createReviewServer } from "../mcp/server.mts";
 import { START_HINT, setAnswerTap } from "../mcp/windowClient.mts";
 import { killProcessTreeSync } from "../src/renderRunner.mts";
-import { startServer } from "../src/server.mts";
+import { startServer, type ServerOptions } from "../src/server.mts";
 import { stateFilePath } from "../src/stateFile.mts";
 import { checkShape } from "./contractShape.mts";
 import { FAKE_JPEG_BASE64, SAMPLE_NOTE, directorFixture, fakePageClient, removeTempProject } from "./helpers.mts";
@@ -26,9 +26,9 @@ type ToolResult = { content: { type: string; text?: string; data?: string; mimeT
 
 const answers: { method: string; path: string; status: number; body: unknown }[] = [];
 
-const startWindow = async (t: TestContext): Promise<Window> => {
+const startWindow = async (t: TestContext, extra: Partial<ServerOptions> = {}): Promise<Window> => {
   const dir = await directorFixture();
-  const server = await startServer({ projectDir: dir, res: "preview", open: false });
+  const server = await startServer({ projectDir: dir, res: "preview", open: false, ...extra });
   let closed = false;
   const close = async () => {
     if (closed) return;
@@ -55,6 +55,8 @@ const connect = async (t: TestContext, dir: string, opts: { channel?: boolean } 
   return {
     client,
     call: async (name: string, args: Record<string, unknown> = {}) => (await client.callTool({ name, arguments: args })) as ToolResult,
+    /** Stops this server's check-ins, as when its session ends. */
+    stop: () => checkin.stop(),
   };
 };
 
@@ -246,18 +248,109 @@ test("give_back_request returns a taken request; with no page open the take stil
   checkAnswers();
 });
 
-test("a request still taken by an earlier session is named on take_request, with how to give it back", T, async (t) => {
+test("a request another agent that is still connected holds is named on take_request as its work: ask the user; a give-back still hands it over", T, async (t) => {
   const w = await startWindow(t);
   await post(w.url, "/api/v1/drafts", aDraft());
   const earlier = await connect(t, w.dir);
   await earlier.call("submit_drafts", { ids: ["d1"] });
   assert.ok(!(await earlier.call("take_request")).isError);
-  const later = await connect(t, w.dir); // a new session: a new caller id
+  const later = await connect(t, w.dir); // a new session: a new caller id, while the earlier one is still connected
   const none = textOf(await later.call("take_request"));
-  assert.match(none, /^Nothing submitted\. Request d1 is still taken by an earlier session/);
-  assert.match(none, /give_back_request with id "d1", then take_request again/);
+  assert.match(none, /^Nothing submitted\. Request d1 is taken by another agent that is still connected/);
+  assert.match(none, /Do not give it back; ask the user\./);
+  assert.doesNotMatch(none, /give_back_request/);
+  const refused = await later.call("close_request", { id: "d1", reply: "Mine now." });
+  assert.equal(refused.isError, true);
+  assert.match(textOf(refused), /^request d1 is taken by another caller.*ask the user/);
+  // The user says to take it over: a give-back still works on purpose
   assert.ok(!(await later.call("give_back_request", { id: "d1" })).isError);
   assert.equal(JSON.parse((await later.call("take_request")).content[0].text!).request.id, "d1", "the new session takes it");
+  checkAnswers();
+});
+
+test("a request whose session has ended is adopted: the resumed session closes it with no give-back and its one undo step holds both sessions' edits; take_request says so; only live takers are named", T, async (t) => {
+  let now = 1_000_000;
+  const w = await startWindow(t, { agentLink: { now: () => now } });
+  for (const text of ["first", "second", "third"]) await post(w.url, "/api/v1/drafts", aDraft({ text }));
+  const first = await connect(t, w.dir);
+  await first.call("submit_drafts");
+  assert.equal(JSON.parse((await first.call("take_request")).content[0].text!).request.id, "d1");
+  const blocking = join(w.dir, "src", "blocking.ts");
+  const original = readFileSync(blocking, "utf8");
+  writeFileSync(blocking, original + "\n// first session\n");
+  // another agent, still connected, takes d2
+  const other = (await post(w.url, "/api/v1/agent/checkin", { push: false })).body.caller as string;
+  assert.equal((await post(w.url, "/api/v1/requests/take", { caller: other })).body.request.id, "d2");
+
+  // The first session ends; 46 s later a resumed session (a new MCP server, a new caller id) carries on and closes d1
+  first.stop();
+  now += 46_000;
+  await post(w.url, "/api/v1/agent/checkin", { caller: other, push: false });
+  const resumed = await connect(t, w.dir);
+  writeFileSync(blocking, original + "\n// first session\n// resumed session\n");
+  const closed = await resumed.call("close_request", { id: "d1", reply: "Hung the sign at 7.5 s." });
+  assert.ok(!closed.isError, textOf(closed));
+  const answer = JSON.parse(closed.content[0].text!);
+  assert.equal(answer.request.status, "done");
+  assert.equal(answer.adopted, true);
+  assert.match(textOf(closed), /Request d1 was taken by a session that has ended; you closed it/);
+  const steps = (await (await fetch(w.url + "/api/v1/history")).json()).steps as { id: number; who: string; requestId: string | null; files: { rel: string }[] }[];
+  assert.equal(steps[0].who, "agent");
+  assert.equal(steps[0].requestId, "d1");
+  assert.deepEqual(steps[0].files.map((f) => f.rel), ["src/blocking.ts"], "the film file is in the request's step");
+  assert.ok(!steps.some((s) => s.who === "outside" && s.files.some((f) => f.rel === "src/blocking.ts")), "no write of blocking.ts is left outside it");
+  const undone = await resumed.call("undo", { step: steps[0].id });
+  assert.ok(!undone.isError, textOf(undone));
+  assert.equal(readFileSync(blocking, "utf8"), original, "undo of the one step removes both sessions' edits");
+  assert.equal(JSON.parse(textOf(await resumed.call("list_requests"))).find((r: any) => r.id === "d1").stage, "draft", "and reopens the request");
+
+  // The other agent ends too: the next take adopts its d2 before the oldest submitted d3, and says so
+  now += 46_000;
+  const third = await connect(t, w.dir);
+  const adopted = await third.call("take_request");
+  assert.ok(!adopted.isError, textOf(adopted));
+  assert.equal(JSON.parse(adopted.content[0].text!).request.id, "d2");
+  assert.equal(JSON.parse(adopted.content[0].text!).adopted, true);
+  assert.match(textOf(adopted), /Request d2 was taken by a session that has ended; it is yours now, with its earlier edits\./);
+  const again = await third.call("take_request");
+  assert.equal(JSON.parse(again.content[0].text!).request.id, "d2");
+  assert.doesNotMatch(textOf(again), /has ended/, "taking again is its own request, nothing adopted");
+
+  // A live agent holds d3: once third closes d2 there is nothing to hand out, and the line names d3 as another agent's work
+  const fourth = (await post(w.url, "/api/v1/agent/checkin", { push: false })).body.caller as string;
+  assert.equal((await post(w.url, "/api/v1/requests/take", { caller: fourth })).body.request.id, "d3");
+  assert.ok(!(await third.call("close_request", { id: "d2", reply: "Done." })).isError);
+  const none = textOf(await third.call("take_request"));
+  assert.match(none, /^Nothing submitted\. The user has 1 draft not sent yet/);
+  assert.match(none, /Request d3 is taken by another agent that is still connected: another agent is working on it/);
+  assert.match(none, /Do not give it back; ask the user\./);
+  checkAnswers();
+});
+
+test("after a window restart a taker that has not checked in again is named as unheard-of; once the window has been up 45 s its request is adopted", T, async (t) => {
+  let now = 1_000_000;
+  const dir = await directorFixture();
+  let s = await startServer({ projectDir: dir, res: "preview", open: false, agentLink: { now: () => now } });
+  t.after(async () => {
+    await s.close();
+    removeTempProject(dir);
+  });
+  await post(s.url, "/api/v1/drafts", aDraft());
+  const earlier = await connect(t, dir);
+  await earlier.call("submit_drafts");
+  assert.equal(JSON.parse((await earlier.call("take_request")).content[0].text!).request.id, "d1");
+  earlier.stop(); // its session ends while the window restarts
+  await s.close();
+  s = await startServer({ projectDir: dir, res: "preview", open: false, agentLink: { now: () => now } });
+  const later = await connect(t, dir);
+  const none = textOf(await later.call("take_request"));
+  assert.match(none, /^Nothing submitted\. Request d1 is taken by a session the window has not heard from since it started/);
+  assert.match(none, /call take_request again in a minute/);
+  now += 45_000;
+  const adopted = await later.call("take_request");
+  assert.ok(!adopted.isError, textOf(adopted));
+  assert.equal(JSON.parse(adopted.content[0].text!).request.id, "d1");
+  assert.match(textOf(adopted), /Request d1 was taken by a session that has ended; it is yours now/);
   checkAnswers();
 });
 

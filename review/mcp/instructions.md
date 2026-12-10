@@ -9,10 +9,13 @@ files yourself; this server never writes a film file. Film files are `src/blocki
 
 1. Call `take_request`. It returns the oldest submitted request with its text, time, clicked point, Library item and
    example line, what the film has active at that time, and a still of the preview. Taking again returns the same
-   request until you close it.
+   request until you close it. A request taken by a session that has ended (yours before a restart or resume, or
+   another agent's) comes first, and the answer says so: it is yours now, with that session's edits. Read the film
+   files again and carry on. `close_request` hands it over the same way when you close it directly.
 2. If nothing is submitted but the answer says the user has unsent drafts, tell the user how many and ask whether to
-   submit them. Call `submit_drafts` only after they say yes. Drafts are theirs to send. If it names a request still
-   taken by an earlier session, ask the user whether that session has ended; if so, give it back, then take again.
+   submit them. Call `submit_drafts` only after they say yes. Drafts are theirs to send. If it names a request that
+   another connected agent is working on, it is not yours: do not give it back; ask the user. If it names one whose
+   session the window has not heard from since it started, take again in a minute, as it says.
 3. Work one request, close it, then take the next, until `take_request` says nothing is submitted.
 
 ## Working one request

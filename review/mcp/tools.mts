@@ -219,7 +219,7 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
   })());
 
   server.registerTool("take_request", {
-    description: "Take the oldest submitted request (the user's note or Library drop): its text, time, clicked point, the Library item and example line, what the film has active then, and a still of the preview. The same take again returns the same request until you close it. If nothing is submitted it says how many drafts are unsent: ask the user before submitting them.",
+    description: "Take the oldest submitted request (the user's note or Library drop): its text, time, clicked point, the Library item and example line, what the film has active then, and a still of the preview. The same take again returns the same request until you close it. A request taken by a session that has ended comes first, with its earlier edits: it is yours now. If nothing is submitted it says how many drafts are unsent: ask the user before submitting them.",
     annotations: SAFE_WRITE,
   }, guard(async () => {
     const caller = await callerOrFail();
@@ -228,16 +228,34 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
       const lines = [got.unsent > 0
         ? `Nothing submitted. The user has ${got.unsent} draft${got.unsent === 1 ? "" : "s"} not sent yet: tell them, and call submit_drafts only after they say yes.`
         : "Nothing submitted."];
-      // Take hands this caller its own taken request first, so any still taken belongs to an earlier session or another agent.
-      const stuck = await win<{ requests: { id: string }[] }>("GET", "/api/v1/requests?stage=taken").then((r) => r.requests.map((x) => x.id), () => []);
-      if (stuck.length) {
-        const one = stuck.length === 1;
-        lines.push(`${one ? `Request ${stuck[0]} is` : `Requests ${stuck.join(", ")} are`} still taken by an earlier session (or another agent), so take_request will not hand ${one ? "it" : "them"} out. If that session has ended, call give_back_request with ${one ? `id "${stuck[0]}"` : "each id"}, then take_request again.`);
+      if (got.held) {
+        // Take hands this caller its own request first and adopts any whose session has ended, so these are other agents'.
+        const live = got.held.filter((h) => h.connected).map((h) => h.id);
+        const unheard = got.held.filter((h) => !h.connected).map((h) => h.id);
+        if (live.length) {
+          const one = live.length === 1;
+          lines.push(`${one ? `Request ${live[0]} is` : `Requests ${live.join(", ")} are`} taken by another agent that is still connected: another agent is working on ${one ? "it" : "them"}, so take_request will not hand ${one ? "it" : "them"} out. Do not give ${one ? "it" : "them"} back; ask the user.`);
+        }
+        if (unheard.length) {
+          const one = unheard.length === 1;
+          lines.push(`${one ? `Request ${unheard[0]} is` : `Requests ${unheard.join(", ")} are`} taken by a session the window has not heard from since it started. If that session has ended, take_request hands ${one ? "it" : "them"} to you with ${one ? "its" : "their"} earlier edits once the window has been up a minute: call take_request again in a minute.`);
+        }
+      } else {
+        // An older window names no holders and adopts nothing: any request still taken belongs to an earlier session or another agent.
+        const stuck = await win<{ requests: { id: string }[] }>("GET", "/api/v1/requests?stage=taken").then((r) => r.requests.map((x) => x.id), () => []);
+        if (stuck.length) {
+          const one = stuck.length === 1;
+          lines.push(`${one ? `Request ${stuck[0]} is` : `Requests ${stuck.join(", ")} are`} still taken by an earlier session (or another agent), so take_request will not hand ${one ? "it" : "them"} out. If that session has ended, call give_back_request with ${one ? `id "${stuck[0]}"` : "each id"}, then take_request again.`);
+        }
       }
       return text(lines.join(" "));
     }
     const { still, ...rest } = got;
     const content: Content[] = [{ type: "text", text: json(rest) }];
+    if (got.adopted) {
+      const id = (got.request as { id?: string }).id;
+      content.push({ type: "text", text: `Request ${id} was taken by a session that has ended; it is yours now, with its earlier edits. Read the film files again before you carry on: they may hold that session's work.` });
+    }
     if (still && "jpeg" in still) content.push(jpeg(still.jpeg), { type: "text", text: `Still of the preview at ${still.t} s.` });
     else if (still) content.push({ type: "text", text: `No still: ${still.error}` });
     return { content };
@@ -250,12 +268,23 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
   }, async ({ id }) => guard(async () => text(json(await win("POST", `/api/v1/requests/${id}/give-back`, {}))))());
 
   server.registerTool("close_request", {
-    description: "Close a request you took, with a one-line reply for the user. Your film-file writes since the take become one undo step the user can reverse. Closing twice with the same reply is fine.",
+    description: "Close a request you took, with a one-line reply for the user. Your film-file writes since the take become one undo step the user can reverse. Closing twice with the same reply is fine. A request taken by a session that has ended (your own, before a restart or resume) is yours to close: its earlier edits go in the same step.",
     inputSchema: { id: requestId, reply: z.string().min(1).describe("One line saying what you did.") },
     annotations: IDEMPOTENT,
   }, async ({ id, reply }) => guard(async () => {
     const caller = await callerOrFail();
-    return text(json(await win("POST", `/api/v1/requests/${id}/close`, { caller, reply })));
+    let got: { adopted?: boolean };
+    try {
+      got = await win<{ adopted?: boolean }>("POST", `/api/v1/requests/${id}/close`, { caller, reply });
+    } catch (err) {
+      if (err instanceof WindowError && err.status === 409 && / is taken by another caller/.test(err.message)) {
+        return fail(`${err.message.replace(/[.\s]+$/, "")}. Another agent session that is still connected holds it (or one the window has not heard from since it started): do not give it back; ask the user. A session that has ended hands its request over within a minute; then close it again.`);
+      }
+      throw err;
+    }
+    const answer: Result = text(json(got));
+    if (got.adopted) answer.content.push({ type: "text", text: `Request ${id} was taken by a session that has ended; you closed it, and its earlier edits are in the same undo step.` });
+    return answer;
   })());
 
   server.registerTool("submit_drafts", {
@@ -408,5 +437,5 @@ type LibraryItem = {
   modeGroups?: { family: string; modes: { id: string; label: string }[] }[];
 };
 type TakeAnswer =
-  | { none: true; unsent: number }
-  | { request: unknown; context: unknown; still?: { jpeg: string; t: number } | { error: string } };
+  | { none: true; unsent: number; held?: { id: string; connected: boolean }[] }
+  | { request: unknown; context: unknown; still?: { jpeg: string; t: number } | { error: string }; adopted?: boolean };
