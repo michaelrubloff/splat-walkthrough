@@ -1136,3 +1136,23 @@ test("a saved hung screen or disc wall rebuilt by --set keeps its size and only 
   assert.deepEqual([again.h, again.w], [capped.h, capped.w]);
   assert.equal(RECIPES.sign.sized!(RECIPES.sign.build({ ...sign, viewer: readFrom(6) }).item, { ...sign, viewer: readFrom(6) }), undefined);
 });
+
+test("a hung board wider than 3 m stays as built and warns, naming its width and the --set that narrows it", timeout, () => {
+  // review r4, Important 3: "UPTOWN 2 MIN" as a hung disc wall came out 4.62 m wide with no warning
+  const hung = { ...note, name: "note4-board", faceToward, mount: "hang" as const, ground: 0.02, underside: 6 };
+  const disc = { ...hung, design: "discWall", text: ["UPTOWN 2 MIN"] };
+  const wide = RECIPES.board.build(disc).item;
+  assert.equal(wide.cols, 71, "as built: no silent resize");
+  const width = boardSpan(wide as never).w;
+  assert.ok(RECIPES.board.warn!(wide, disc).includes(`hung, it is ${width.toFixed(2)} m wide, wider than the 3 m a hung board keeps to: `
+    + `narrow it with --set note4-board.scale=${Math.floor(3 / width * 100) / 100}, or fewer characters on its longest line`),
+    RECIPES.board.warn!(wide, disc).join("\n"));
+  // where fewer columns still hold the longest line, it offers them first
+  const dots = { ...hung, text: ["GATE 7"], set: { cols: 128 } };
+  const long = RECIPES.board.build(dots).item;
+  assert.ok(RECIPES.board.warn!(long, dots).some(line => line.startsWith("hung, it is 4.49 m wide, wider than the 3 m a hung board keeps to: "
+    + "narrow it with --set note4-board.cols=84, or --set note4-board.scale=0.66")), RECIPES.board.warn!(long, dots).join("\n"));
+  // 3 m or less, and any wall board, says nothing of it
+  const small = { ...hung, text: ["UPTOWN"] };
+  assert.deepEqual(RECIPES.board.warn!(RECIPES.board.build(small).item, small).filter(line => /a hung board keeps to/.test(line)), []);
+});

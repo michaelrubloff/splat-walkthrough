@@ -193,6 +193,28 @@ function boardReach(item: BoardItem, input: RecipeInput | undefined) {
   return { cap, most: Math.min(BOARD_SCALE_RANGE[1], downCm(Math.min(most, room))), headroom: room < most };
 }
 
+/** m: a hung board wider than this warns (it stays as built): over a walk, it reads as a bar across the frame. */
+const BOARD_HUNG_W = 3;
+/** The line for a hung board wider than BOARD_HUNG_W, with the --set that narrows it: fewer columns where they still
+ * hold its longest line, a smaller scale. */
+function hungWidthLine(it: BoardItem): string[] {
+  if (it.mount !== "hang") return [];
+  const span = boardSpan(it), scale = it.scale ?? 1;
+  if (span.w <= BOARD_HUNG_W + 1e-9) return [];
+  const { design, cols } = boardGrid(it), d = BOARD_DIMS[design];
+  const message = Array.isArray(it.message) ? it.message.filter(line => typeof line === "string") : [];
+  const longest = Math.max(1, ...message.map(line => [...line].length));
+  const need = Math.max(4, design === "splitFlap" ? longest : 6 * longest - 1);
+  const fit = Math.floor((BOARD_HUNG_W / scale - 2 * d.margin) / d.px + 1e-6);
+  const smaller = downCm(scale * BOARD_HUNG_W / span.w);
+  const ways = [
+    ...(fit >= need && fit < cols ? [`--set ${it.name}.cols=${fit}`] : []),
+    ...(smaller >= BOARD_SCALE_RANGE[0] ? [`--set ${it.name}.scale=${smaller}`] : []),
+    "fewer characters on its longest line",
+  ];
+  return [`hung, it is ${span.w.toFixed(2)} m wide, wider than the ${BOARD_HUNG_W} m a hung board keeps to: narrow it with ${ways.join(", or ")}`];
+}
+
 /** A board's grid where the user gave none: as many columns as its longest line needs (to 128), and a hung disc wall as many
  * rows as the drop under its hang holds to 2.1 m over the floor (to the 32 of its default; at least its lettering's, the
  * floor check stopping one that still reaches below the floor). Defaults stay unwritten. */
@@ -768,7 +790,7 @@ const recipes = {
       const low = bottom !== undefined && bottom < BOARD_HEADROOM - 1e-9
         ? [`hung here its bottom is ${bottom.toFixed(2)} m over the floor, under the ${BOARD_HEADROOM} m a walker passes beneath: `
           + "pin it under something higher, or use --mount wall"] : [];
-      return [...flipsAtT0, ...low, ...listed(readWarning(boardCap(it), reading, reach.headroom
+      return [...flipsAtT0, ...low, ...hungWidthLine(it), ...listed(readWarning(boardCap(it), reading, reach.headroom
         ? `hung here, any larger it would hang lower than ${BOARD_HEADROOM} m over the floor` : `a board's capitals are ${SIGN_MAX_CAP} m at most`,
         reach.headroom ? "pin it under something higher, or use --mount wall"
         : larger ? `make it larger with --set ${it.name}.scale=${larger}` : undefined))];
