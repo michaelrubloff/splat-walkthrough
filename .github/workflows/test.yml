@@ -45,6 +45,15 @@ jobs:
         working-directory: review
         run: node --test "test/**/*.test.*"
 
+      # The core tests find three through review/node_modules, so they come after review's npm ci.
+      # Node expands the quoted glob itself; .mts leaves out morphlabChrome.test.mjs, which needs Chrome.
+      - name: Run core tests
+        run: node --test "core/test/*.test.mts"
+
+      - name: Type-check gfx-add
+        working-directory: review
+        run: npx tsc -p ../core/tsconfig.gfx-add.json --noEmit
+
       - name: Install PlayCanvas adapter dependencies
         working-directory: adapters/playcanvas
         run: npm ci
