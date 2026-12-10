@@ -165,12 +165,14 @@ def check_ref(path, ref, fps, frames, vw, vh, args):
         for line in open(os.path.join(tmp, "psnr.log")):
             kv = dict(p.split(":", 1) for p in line.split() if ":" in p)
             vals.append(float(kv["psnr_avg"]))  # 'inf' for identical frames
-    p = np.array(vals)
+    # psnr repeats the shorter film's last frame: compare only the frames both films have
+    common = min(frames, rframes) if frames and rframes else len(vals)
+    p = np.array(vals[:common])
     fin = p[np.isfinite(p)]
     ident = int(np.sum(~np.isfinite(p)))
     med = float(np.median(np.where(np.isfinite(p), p, 99)))
     worst = np.argsort(np.where(np.isfinite(p), p, 1e9))[:5]
-    msg = (f"{len(p)} frames ({cw}x{ch}): median {med:.2f} dB, min {fin.min() if len(fin) else float('inf'):.2f} dB, "
+    msg = (f"{len(p)} frames{' (the first, which both films have)' if len(vals) > len(p) else ''} ({cw}x{ch}): median {med:.2f} dB, min {fin.min() if len(fin) else float('inf'):.2f} dB, "
            f"{ident} identical; worst " + ", ".join(f"#{i} {i / fps:.2f} s {p[i]:.1f}" for i in worst))
     expected = np.zeros(len(p), bool)
     for rng in (args.expect.split(",") if args.expect else []):
