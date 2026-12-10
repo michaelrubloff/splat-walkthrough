@@ -12,7 +12,8 @@ Gates (as in `SKILL.md`):
 
 ## Steps
 First find out which file the user watched (share copy, 1080p or 4K), then look their words up in
-`diagnose.md`. Read `STATE.md` and the README's Scene notes before any new survey. Each fix gets:
+`diagnose.md`: read its index (the first 30 lines), search the file for their words, and read only those rows.
+Read `STATE.md` and the README's Scene notes before any new survey. Each fix gets:
 1. a new version `v<N+1>`;
 2. a full-video diff against the last approved master, to prove the change stayed local `[versions]`:
        python -I tools/shotqa.py out/<name>_master_v<N+1>.mp4 -- --ref out/<name>_master_v<N>.mp4 --expect <s0-s1,...> --psnr-min 40 --no-audio-ok

@@ -41,6 +41,8 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
   the working habits and the rules that don't bend. Each stage's steps moved word for word to `stages/0-setup.md` ..
   `stages/6-retro.md`, glide and background to `guide-glide.md` and `guide-background.md`; the render commands are in each
   project's `ENGINE.md` and `TOOLS.md`. Every section heading other files refer to is still in `SKILL.md`.
+- `diagnose.md` starts with an index (its first 30 lines): fix sessions read it, search the file for the reviewer's
+  words and read only those rows, instead of the whole file.
 
 ## 1.2.0 (the review window chooses its size and previews other shapes)
 
