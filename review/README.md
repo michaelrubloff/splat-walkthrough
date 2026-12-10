@@ -406,13 +406,16 @@ or write the file yourself, `.mcp.json` in the project folder:
 { "mcpServers": { "splat-review": { "command": "node", "args": ["<skill>/review/mcp/server.mts", "--project", "<project>"] } } }
 ```
 
-**Codex.** `codex mcp add splat-review -- node <skill>/review/mcp/server.mts --project <project>`, or add this to `config.toml` (`~/.codex/config.toml`):
+**Codex.** Add this to `config.toml` (`~/.codex/config.toml`):
 
 ```toml
 [mcp_servers.splat-review]
 command = "node"
 args = ["<skill>/review/mcp/server.mts", "--project", "<project>"]
+default_tools_approval_mode = "approve"
 ```
+
+Keep the `default_tools_approval_mode` line. Without it Codex asks you before each of the server's tools that is not read-only, and `codex exec` (which never asks) refuses them: the agent cannot take or close a request, so it edits the film without them, Undo has no one step per request, and your notes stay submitted. `codex mcp add splat-review -- node <skill>/review/mcp/server.mts --project <project>` writes the rest of the block but not this line: add it under `[mcp_servers.splat-review]` yourself. The agent still asks you before it deletes, renders or submits (the table below).
 
 **Antigravity.** `agy mcp add splat-review -- node <skill>/review/mcp/server.mts --project <project>` (flags go before the name; `agy mcp list` shows the result). Any other client that reads an `mcpServers` JSON file takes the same JSON as `.mcp.json` above.
 
