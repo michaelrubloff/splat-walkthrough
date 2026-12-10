@@ -12,7 +12,7 @@
  * The tubes' glow is a see-through layer around them (GFX_SEE_THROUGH_LAYER).
  */
 import * as THREE from "three/webgpu";
-import { attribute, cameraPosition, dot, float, mix, normalWorld, positionWorld, vec3 } from "three/tsl";
+import { attribute, cameraPosition, dot, float, mix, normalWorld, positionLocal, positionWorld, vec3 } from "three/tsl";
 import { designOf } from "../gfxDesign.ts";
 import { faceGroup } from "../gfxFace.ts";
 import { rng } from "../gfxLook.ts";
@@ -40,6 +40,7 @@ const tubeColor: Record<NeonDesign, string> = { glassTube: "#ff0874", bareTube: 
 
 // --------------------------------------------------------------------------------------------- colors
 const lum = (c: RGB) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+const linearLuminance = (hex: string) => lum(new THREE.Color(hex).toArray());
 const clamp = (c: number[]): RGB => c.map(v => Math.min(1, Math.max(0, v)));
 const richer = (c: RGB, k: number): RGB => clamp(c.map(v => lum(c) + (v - lum(c)) * k));
 const warmer = (c: RGB, k: number): RGB => clamp([c[0] + 0.07 * k, c[1] * (1 - 0.05 * k), c[2] * (1 - 0.2 * k)]);
@@ -169,22 +170,27 @@ function along(path: THREE.Vector3[], every: number, edge: number) {
 }
 
 // --------------------------------------------------------------------------------------------- the glow
-function glowMaterials(x: Fitted, flex: boolean) {
+function glowMaterials(x: Fitted, design: NeonDesign) {
+  const flex = design === "ledFlex";
   const lit = attribute("neonLit", "float");
   const color = attribute("neonColor", "vec3");
   const facing = dot(normalWorld, cameraPosition.sub(positionWorld).normalize()).abs();
   // Only a narrow stripe facing the eye runs white-hot. The sides emit the tube color.
   const hot = facing.pow(flex ? 12 : 18).mul(0.85);
   const glow = mix(color, vec3(color.r.max(color.g).max(color.b)), hot).mul(1.35).mul(lit);
-  const off: RGB = [0.18, 0.19, 0.18];
+  const off: RGB = [0.62, 0.64, 0.62];
   const core = x.fitted({ color: off, roughness: flex ? 0.5 : 0.1, metalness: 0,
     albedoNode: mix(rgb(off), color.mul(0.08), lit), emissionNode: glow, elementMask: true });
   const haze = (opacity: number, grow: number) => {
     const material = x.fitted({ color: [0, 0, 0], roughness: 1, metalness: 0, emissionNode: color.mul(1.15), seeThrough: true, elementMask: true });
+    material.blending = THREE.AdditiveBlending;
     // On a round shell, 1 - cos^2 is squared distance from the projected centerline in shell radii.
     // Leave the hot center visible, then feather the colored halo down to zero at the silhouette.
     const offset2 = facing.mul(facing).oneMinus();
-    material.opacityNode = offset2.smoothstep(0, 1 / (grow * grow)).mul(facing.pow(3)).mul(opacity).mul(lit);
+    const profile = offset2.smoothstep(0, 1 / (grow * grow)).mul(facing.pow(3)).mul(opacity).mul(lit);
+    // Fade the outer shell out above the lip, including where the tube ends bend into the tray.
+    material.opacityNode = design === "glassTube" && grow === HALO_OUTER
+      ? profile.mul(positionLocal.z.smoothstep(GLASS.lip, GLASS.lip + TUBE_R)) : profile;
     return material;
   };
   return { core, haze1: haze(0.65, HALO_INNER), haze2: haze(0.28, HALO_OUTER) };
@@ -351,8 +357,8 @@ function hardwareFor(design: NeonDesign, group: THREE.Group, p: Parts, size: { W
 /** How bright a lit tube is over the local white: 1,000 cd/m2 or more of gas or LED light by a lit wall's 50 or so (the render clips it). */
 export const NEON_GLOW = 20;
 /** A neon piece's light at full ([spill]): its tubes (13 mm across, `tubeLength` meters in all) at NEON_GLOW. */
-export function neonLight(tubeLength: number) {
-  const power = lightPower(NEON_TUBE_D * tubeLength, NEON_GLOW);
+export function neonLight(tubeLength: number, relativeLuminance = 1) {
+  const power = lightPower(NEON_TUBE_D * tubeLength, NEON_GLOW * relativeLuminance);
   return { power, radius: lightReach(power) };
 }
 
@@ -376,7 +382,7 @@ export function makeNeon(x: Ctx, it: NeonItem): Built {
   const span = neonSpan(it);
   const root = faceGroup(world(it.at.u, it.at.v, it.at.y), { u: it.at.u + it.normal.u, v: it.at.v + it.normal.v });
 
-  const { core, haze1, haze2 } = glowMaterials(fitted, design === "ledFlex");
+  const { core, haze1, haze2 } = glowMaterials(fitted, design);
   const metal = (color: RGB, roughness: number, metalness: number) => fitted.fitted({ color, roughness, metalness });
   const dark = fitted.fitted({ color: [0.035, 0.036, 0.04], roughness: 0.55, metalness: 0.25, wearRivets: design !== "glassTube" });
   const steel = metal([0.42, 0.43, 0.45], 0.4, 0.85);
@@ -415,7 +421,10 @@ export function makeNeon(x: Ctx, it: NeonItem): Built {
   const totalLength = lengths.reduce((s, v) => s + v, 0);
   const weigh = (levels: number[]) => levels.reduce((s, v, i) => s + v * lengths[i], 0) / totalLength;
   // [spill] a line light along the piece: its tubes' glowing area at NEON_GLOW times the local white
-  const full = neonLight(totalLength);
+  // spillTint normalizes the hue. Set power and reach from the chosen color's linear luminance
+  // relative to this design's full-power default.
+  const relativeLuminance = it.color ? Math.min(1, linearLuminance(it.color) / linearLuminance(tubeColor[design])) : 1;
+  const full = neonLight(totalLength, relativeLuminance);
   const { right } = neonFrame(it);
   const light: PieceLight = {
     name: it.name, at: neonLightAt(it), span: right.map(v => v * span.w / 2) as [number, number, number], color: base,

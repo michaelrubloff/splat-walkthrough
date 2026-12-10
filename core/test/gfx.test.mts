@@ -2131,6 +2131,51 @@ test("each neon design colors its tube, halos and spill, honors a chosen color, 
   });
 });
 
+test("both neon halos can only brighten the surface behind them", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    for (const design of neonDesigns) {
+      const { e, gfx } = await buildNeons([neonItem(design)], t);
+      const halos = meshesOf(gfx).filter(m => m.layers.isEnabled(GFX_SEE_THROUGH_LAYER) && m.geometry.hasAttribute("neonLit"));
+      assert.equal(halos.length, 2);
+      // Read the pipeline's blend state from each fitted material without drawing on a GPU.
+      const { pipelineUtils } = e.renderer.backend as unknown as { pipelineUtils: {
+        _getBlending(m: InstanceType<typeof THREE.Material>): { color: { operation: string; srcFactor: string; dstFactor: string } };
+      } };
+      for (const halo of halos) {
+        assert.ok(halo.material instanceof THREE.Material && halo.material.transparent);
+        const blend = pipelineUtils._getBlending(halo.material).color;
+        assert.equal(blend.operation, "add");
+        assert.equal(blend.srcFactor, "src-alpha");
+        assert.ok(blend.dstFactor === "one" || blend.dstFactor === "one-minus-src-alpha");
+        const c = halo.geometry.getAttribute("neonColor");
+        for (const alpha of [0, 0.28, 0.55, 0.65, 1]) {
+          const dst: number = blend.dstFactor === "one" ? 1 : 1 - alpha;
+          for (const bg of [0.75, 0.05, 1]) for (const channel of [c.getX(0), c.getY(0), c.getZ(0)]) {
+            const out: number = bg * dst + channel * 1.15 * alpha;
+            assert.ok(out >= bg, `${design} alpha ${alpha}: ${bg} fell to ${out}`);
+            if (alpha === 0) assert.equal(out, bg);
+          }
+        }
+      }
+    }
+  });
+});
+
+test("a dark neon color reduces spill power and reach, and black casts no light", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const sample = async (color: string) => {
+      const { e, gfx } = await buildNeons([neonItem("bareTube", { color })], t);
+      gfx.update(6);
+      const { radiance, sphere } = e.pieceLights!.slots[0];
+      return { red: radiance.value.x, reach: sphere.value.w };
+    };
+    const full = await sample("#ff2808"), dark = await sample("#300018"), black = await sample("#000000");
+    assert.ok(dark.red > 0 && dark.red < 0.05 * full.red);
+    assert.ok(dark.reach < full.reach);
+    assert.equal(black.red, 0);
+  });
+});
+
 test("the neon light is the tube color, dark before the strike, and follows the chase", { timeout: 30_000 }, async t => {
   await withSignDoc(async () => {
     const { e, gfx } = await buildNeons([neonItem("glassTube", { color: "#3366ff" })], t);
