@@ -34,6 +34,13 @@ export type EngineDebug = {
    * direction `normal` (flat on its back, facing up, without one). It needs a film with a fitted piece.
    */
   whitePlate?: { at: P3; normal?: UV };
+  /**
+   * Playback check of a screen's frames (public/screens/<name>/, tools/screenframes.py): a plain quad showing clip
+   * frame frameIndex(t, tOn, ...) from film time tOn. With `at` it stands in the scan, centered there and facing the
+   * room direction `normal`, `w` meters wide (1.6); without, it rides `dist` meters (0.35) in front of the lens, `w`
+   * wide (0.3), so every frame of a walk sees it whole.
+   */
+  screenTest?: { name: string; tOn: number; w?: number; at?: P3; normal?: UV; dist?: number };
   backend?: "webgl2";
   maxSh?: number; clear?: number; noDof?: boolean; minAlpha?: number;
   noGlow?: boolean; noFx?: boolean; sortBits?: 24 | 32;
@@ -126,6 +133,9 @@ export type Engine = {
   disposeGfxPieces?: () => void;
   debugPieceLight?: EngineDebug["pieceLight"];
   debugWhitePlate?: EngineDebug["whitePlate"];
+  debugScreenTest?: EngineDebug["screenTest"];
+  /** Where the page serves a file of public/ (EngineOptions.fileUrl): a screen's frames, a place's capture. */
+  fileUrl?: (file: string) => string;
   passA: ReturnType<typeof createSensorPass>; passB: ReturnType<typeof createIspPass>;
   dof: ReturnType<typeof makeDof>; bgSky?: Sky; skyDay?: Sky; skyQuad?: ReturnType<typeof createSkyQuad>;
   portals?: { fx: ReturnType<typeof createPortalFx>; near: SplatView; far: SplatView; drop: ReturnType<typeof makeDof>["covModifier"] };
@@ -352,7 +362,8 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     return {
       renderer, gpu, scene, refCam, rtRef, rtA, cam, clear: debug?.clear ?? bgClear, noDof: debug?.noDof ?? false,
       layers, film, splats, passA, passB, dof, skyDay, bgSky, skyQuad, portals, effects, effectsGlow, glow, fit, release,
-      debugPieceLight: debug?.pieceLight, debugWhitePlate: debug?.whitePlate,
+      debugPieceLight: debug?.pieceLight, debugWhitePlate: debug?.whitePlate, debugScreenTest: debug?.screenTest,
+      fileUrl: o.fileUrl,
     };
   } catch (error) {
     release();

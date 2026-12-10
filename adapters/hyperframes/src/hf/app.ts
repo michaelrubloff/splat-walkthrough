@@ -5,7 +5,9 @@
  * (tools/out/track.json, bundled here by scripts/hf-build.mts). This file only joins the two to HyperFrames:
  *  - HyperFrames asks for a film time with an `hf-seek` event; time t is track frame round(t * fps);
  *  - the page reports "ready" through window.__hf.buildReady once the scan is loaded and the shaders are compiled;
- *  - each seek hands back a promise (waitUntil) that settles when the frame is on the canvas.
+ *  - each seek hands back a promise (waitUntil) that settles when the frame is on the canvas: HyperFrames' wait for a
+ *    frame, as delayRender is Remotion's. What a frame loads (a screen's frame: src/kinds/screenFrames.ts) is
+ *    awaited inside it, so the capture never runs ahead of the picture.
  */
 import * as MOTION from "../motion.ts";
 import { getEngine, renderFrame, type EngineDebug, type Mode } from "../phone.ts";
@@ -69,10 +71,12 @@ const ready = (async () => {
     },
   });
   // The graphics that stand inside the scan (src/gfxItems.ts; experimental), built once, here, so their fonts and
-  // textures are ready before the first seek. With no items nothing is built and no frame changes.
-  if (GFX.items.length) {
+  // textures are ready before the first seek. With no items (and no debug.screenTest) nothing is built and no frame
+  // changes.
+  if (GFX.items.length || cfg.debug?.screenTest) {
     gfx = await buildGfx(e, resolveGfx(GFX, filmCamFromMotion(MOTION)));
     gfx.setVisible(!cfg.debug?.noGfx);
+    await gfx.prepare(track.frames[0].frame / track.fps);
     gfx.update(track.frames[0].frame / track.fps);
   }
   // Finish the first draw on the GPU before HyperFrames starts capturing.
@@ -101,7 +105,11 @@ window.addEventListener("hf-seek", (ev) => {
       fail(`seek to ${d.time} s is not a frame of the track (${track.frames.length} frames at ${track.fps} fps)`);
     }
     if (i === last) return;
-    gfx?.update(track.frames[i].frame / track.fps); // the film's time alone ([pure-time])
+    if (gfx) {
+      const t = track.frames[i].frame / track.fps; // the film's time alone ([pure-time])
+      await gfx.prepare(t);
+      gfx.update(t);
+    }
     await renderFrame(e, track.frames[i], cfg.mode);
     last = i;
     state.drawn++;

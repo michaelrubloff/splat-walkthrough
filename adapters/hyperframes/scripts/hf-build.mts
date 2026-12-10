@@ -2,7 +2,8 @@
 // Builds the HyperFrames composition in hyperframes/: index.html (size, length and frame rate from the track),
 // assets/app.js (src/hf/app.ts + the shared phone camera + the track, bundled) and assets/scene.ply (a hard link to
 // public/scene.ply, re-made if that link has been pointed at another file: [ply-copy]). A film of several places
-// (the track's `film`) gets a link for every place's file, under the names the track gives them.
+// (the track's `film`) gets a link for every place's file, under the names the track gives them. A screen's frames
+// (public/screens/<name>/, tools/screenframes.py) are linked into assets/screens/ the same way.
 //
 //   --track <file>       the camera track to render; default tools/out/track.json (node scripts/export-track.mts)
 //   --res <tier>         meter | preview | 1080p | 4K | 6K | 8K for the track's shape (default 1080p)
@@ -12,7 +13,7 @@
 //   --debug <k=v,...>    diagnostics (src/phone.ts EngineDebug), e.g. maxSh=0,clear=16711935,noDof=true; a JSON
 //                        value passes as JSON, e.g. whitePlate={"at":{"u":1,"v":2,"y":0.1}} (scripts/debugOptions.ts)
 //   --allow-software-gpu let the page draw on a software renderer instead of stopping ([hf-gpu])
-import { existsSync, linkSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { build } from "esbuild";
 import { heightForWidth, parseShape, parseSizeTier, shapeSize, widthForHeight } from "../src/shape.ts";
@@ -87,6 +88,19 @@ for (const file of files) {
   if (!existsSync(ply)) throw new Error(`public/${file} is missing (new_scan.py and tools/addplace.py hard-link the captures)`);
   if (existsSync(link) && !same(ply, link)) unlinkSync(link);
   if (!existsSync(link)) linkSync(ply, link);
+}
+
+// the screens' frames: assets/screens/ mirrors public/screens/, file by file (a frame extracted again is a new file)
+const screens = resolve(root, "public/screens");
+rmSync(resolve(comp, "assets/screens"), { recursive: true, force: true });
+if (existsSync(screens)) {
+  for (const name of readdirSync(screens, { withFileTypes: true })) {
+    if (!name.isDirectory() || name.name.startsWith(".")) continue;
+    mkdirSync(resolve(comp, "assets/screens", name.name), { recursive: true });
+    for (const file of readdirSync(resolve(screens, name.name))) {
+      linkSync(resolve(screens, name.name, file), resolve(comp, "assets/screens", name.name, file));
+    }
+  }
 }
 
 await build({

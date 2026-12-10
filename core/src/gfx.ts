@@ -57,6 +57,7 @@ import { makeBoard } from "./kinds/board.ts";
 import { makeNeon } from "./kinds/neon.ts";
 import { makePaint } from "./kinds/paint.ts";
 import { createPaintSeat } from "./kinds/paintSeat.ts";
+import { loadScreenFrames, type ScreenFrames } from "./kinds/screenFrames.ts";
 
 export { createRouteMaterial };
 
@@ -337,8 +338,53 @@ function makeWhitePlate(e: Engine, plate: NonNullable<Engine["debugWhitePlate"]>
   } };
 }
 
+/**
+ * Debug playback check (debug.screenTest): a plain quad showing a screen's frames (src/kinds/screenFrames.ts), in the
+ * scan or in front of the lens. Its frame loads in Gfx.prepare, which each engine awaits before it draws.
+ */
+async function makeScreenTest(e: Engine, o: NonNullable<Engine["debugScreenTest"]>) {
+  if (!/^[\w-]+$/.test(o.name)) throw new Error(`debug.screenTest: name "${o.name}" is a folder in public/screens/ (letters, digits, - and _)`);
+  const fileUrl = e.fileUrl;
+  if (!fileUrl) throw new Error("debug.screenTest needs the engine's file URLs (EngineOptions.fileUrl)");
+  const frames: ScreenFrames = await loadScreenFrames(file => fileUrl(`screens/${o.name}/${file}`), o.tOn);
+  const w = o.w ?? (o.at ? 1.6 : 0.3);
+  const material = new THREE.MeshBasicNodeMaterial({ map: frames.texture, toneMapped: false, fog: false });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, (w * frames.manifest.h) / frames.manifest.w), material);
+  mesh.name = `debug screen "${o.name}"`;
+  if (o.at) {
+    mesh.position.fromArray(world(o.at.u, o.at.v, o.at.y));
+    if (o.normal) {
+      const [x, z] = roomToWorld(o.normal.u, o.normal.v), [x0, z0] = roomToWorld(0, 0);
+      mesh.lookAt(mesh.position.clone().add(new THREE.Vector3(x - x0, 0, z - z0)));
+    }
+    e.scene.add(mesh);
+  } else {
+    // The lens carries the quad; the lens joins the scene so the quad is drawn with it, and leaves it with its last.
+    mesh.position.set(0, 0, -(o.dist ?? 0.35));
+    e.refCam.add(mesh);
+    if (!e.refCam.parent) {
+      e.scene.add(e.refCam);
+      e.refCam.userData.carriesScreen = true;
+    }
+  }
+  return { frames, mesh, tOn: o.tOn, dispose: () => {
+    mesh.removeFromParent();
+    if (e.refCam.userData.carriesScreen && !e.refCam.children.length) {
+      e.refCam.removeFromParent();
+      delete e.refCam.userData.carriesScreen;
+    }
+    mesh.geometry.dispose();
+    material.dispose();
+    frames.dispose();
+  } };
+}
+
 // ------------------------------------------------------------------------------------------------- all of them
-export type Gfx = { update: (t: number) => void; setVisible: (v: boolean) => void; objects: THREE.Object3D[] };
+export type Gfx = {
+  /** Loads what the frame at film time t needs before it is drawn (a screen's frame); await it before update(t). */
+  prepare: (t: number) => Promise<void>;
+  update: (t: number) => void; setVisible: (v: boolean) => void; objects: THREE.Object3D[];
+};
 
 const build = (x: Ctx, it: GfxItem, walk?: typeof import("./motion.ts")): Built =>
   it.kind === "arrow" ? makeArrow(x, it, walk!) :
@@ -464,6 +510,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   const plate = e.debugWhitePlate;
   if (plate && !e.fit) throw new Error("debug.whitePlate needs the fitting layer: a film with a fitted piece");
   let whitePlate: ReturnType<typeof makeWhitePlate> | undefined;
+  let screenTest: Awaited<ReturnType<typeof makeScreenTest>> | undefined;
   let seat: Engine["paintSeat"];
   const built: { it: GfxItem; b: Built }[] = [];
   function buildItem(it: GfxItem, i: number): Built {
@@ -515,6 +562,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       whitePlate = makeWhitePlate(e, plate, plateLight, trim);
       lights.push(whitePlate.setLight);
     }
+    if (e.debugScreenTest) screenTest = await makeScreenTest(e, e.debugScreenTest);
     for (const { b } of built) if (b.lights) pieceLights.push(...b.lights.map(l => ({ ...l, power: (t: number) => (on ? l.power(t) : 0) })));
     if (e.fit) {
       const ground = cfg.items.filter((it): it is PaintItem | RouteItem =>
@@ -531,6 +579,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   } catch (error) {
     seat?.dispose();
     whitePlate?.dispose();
+    screenTest?.dispose();
     for (const { b } of built) b.dispose?.();
     if (existing) for (const child of [...e.scene.children]) if (!existing.has(child)) child.removeFromParent();
     const textures = probes.map(light => light && "sh" in light ? light.probe : light);
@@ -546,10 +595,12 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   for (const line of calibrations) console.log(line);
   const objects = built.flatMap(({ b }) => b.objects);
   if (whitePlate) objects.push(whitePlate.mesh);
+  if (screenTest) objects.push(screenTest.mesh);
   if (e.fit) setFitLayers(e, objects);
   e.disposeGfxPieces?.();
   const disposers = built.flatMap(({ b }) => b.dispose ? [b.dispose] : []);
   if (whitePlate) disposers.push(whitePlate.dispose);
+  if (screenTest) disposers.push(screenTest.dispose);
   e.disposeGfxPieces = disposers.length ? () => { for (const dispose of disposers) dispose(); } : undefined;
   e.paintSeat?.dispose();
   e.paintSeat = seat;
@@ -561,6 +612,9 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   if (lights.length) e.effects?.bindLight(updateLights);
   return {
     objects,
+    prepare: async (t) => {
+      if (screenTest) await screenTest.frames.prepare(t);
+    },
     setVisible: (v) => {
       on = v;
       if (seat) seat.enabled = v;
@@ -573,6 +627,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
         if (show) b.step(t - it.t0);
       }
       if (whitePlate) whitePlate.mesh.visible = on;
+      if (screenTest) screenTest.mesh.visible = on && t >= screenTest.tOn;
       if (budgeted.length) setPieceLights(e, budgeted, t);
     },
   };

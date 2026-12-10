@@ -43,6 +43,10 @@ letter edges on the opening title and end card fell below 36 dB. Inspect those c
   For a lighting check, set `debug.pieceLight` to an object with the fitted label's `name`, RGB `color` (three
   channels from 0 to 1), `radius` in meters and numeric `power`. The label face emits that color and lights
   nearby splats as it appears. Enable `GFX.fit` for the label.
+  A screen's playback check: `"debug": { "screenTest": { "name": "pattern", "tOn": 2 } }` plays the frames in
+  `public/screens/pattern/` (`tools/screenframes.py`; `--test-clip` makes a numbered test pattern) on a plain quad
+  0.35 m in front of the lens from film time 2 s; add `at`, `normal` and `w` to stand it in the scan instead. Each
+  frame's picture loads under that frame's `delayRender`.
   `"allowSoftwareGpu": true` (top-level or inside `debug`) allows a diagnostic render on a software GPU
   (`[rm-gpu]`). The `Meter` composition has `noFx` built in (`[fx-meter]`).
 - A `--sequence` output folder must not have a dot in its name: Remotion takes `out/key_1.5` for a file.
