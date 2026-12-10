@@ -1,0 +1,231 @@
+import type { PaintItem, UV } from "../gfxPlan.ts";
+export type { UV } from "../gfxPlan.ts";
+
+export type FromNoteKind = "arrow" | "route" | "paint" | "dimension" | "title";
+export type RecipeInput = {
+  name: string;
+  t0: number;
+  anchor: UV;
+  ground: number;
+  underside?: number;
+  faceToward?: UV;
+  design?: string;
+  text?: string[];
+  glyphs?: string[];
+  line?: { from: UV; to: UV };
+  target?: UV;
+  groundImport?: string;
+  set?: Record<string, unknown>;
+};
+export type Built = { item: Record<string, unknown>; imports: { name: string; path: string }[] };
+export type Recipe = {
+  kind: FromNoteKind;
+  fields: Record<string, string>;
+  measures: ("ground" | "underside" | "roadsurface")[];
+  needsText: boolean;
+  usesLine: boolean;
+  selfLit: (design: string | undefined) => boolean;
+  build: (input: RecipeInput) => Built;
+};
+
+// Keep the field copy here so recipes also work in projects without the review catalog.
+export const SHARED_FIELDS: Record<string, string> = {
+  name: "Names the item in reports and the film timeline.",
+  t0: "Starts the animation at this time in film seconds.",
+  design: "Selects a registered design for this kind. Omit it to use the first design.",
+  wake: "Delays t0 until the camera comes within a distance in meters or the graphic comes into view.",
+  fx: "Adds companion ripple or dissolve cues tied to this graphic's anchor and timing.",
+  seed: "Sets a repeatable seed for this item's visual variation.",
+  treat: "Lists the item's treatments in place of those suggested by the theme.",
+};
+
+const TITLE_CAP = 0.65;
+const PAINT_GLYPHS = ["left", "right", "straight", "uturn"] satisfies NonNullable<PaintItem["glyphs"]>;
+
+function measuredNumber(value: unknown, name: string, field: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) throw new Error(`${name} needs a finite measured ${field}`);
+  return value;
+}
+
+function buildItem(kind: FromNoteKind, input: RecipeInput, fields: Record<string, unknown>): Built {
+  measuredNumber(input.anchor?.u, input.name, "anchor.u");
+  measuredNumber(input.anchor?.v, input.name, "anchor.v");
+  measuredNumber(input.ground, input.name, "ground");
+  const item: Record<string, unknown> = { kind, name: input.name, t0: input.t0 };
+  if (input.design !== undefined) item.design = input.design;
+  return { item: { ...item, ...fields, ...input.set }, imports: [] };
+}
+
+function measuredLine(input: RecipeInput) {
+  if (!input.line) throw new Error(`${input.name} needs measured line endpoints`);
+  return input.line;
+}
+
+function buildOnStrip(kind: "route" | "paint", input: RecipeInput, fields: Record<string, unknown>): Built {
+  const name = input.groundImport;
+  if (!name) throw new Error(`${input.name} needs a groundImport from roadsurface`);
+  const ground = { $import: name };
+  const built = buildItem(kind, input, { ...fields, ground });
+  if (built.item.ground === ground) built.imports.push({ name, path: `./generated/paint_${input.name}.json` });
+  return built;
+}
+
+function lettering(input: RecipeInput) {
+  if (!input.text?.some(line => line.trim())) throw new Error(`${input.name} needs text`);
+  if (!input.faceToward) throw new Error(`${input.name} needs faceToward`);
+  return { text: input.text, faceToward: input.faceToward };
+}
+
+export const RECIPES: Record<FromNoteKind, Recipe> = {
+  arrow: {
+    kind: "arrow",
+    fields: {
+      at: "Places the hovering center at room coordinates u and v and world height y.",
+      ground: "Sets the measured floor height under the arrow for its landing ripple.",
+      target: "Points toward a room position, or follows the next waypoint with nextTurn.",
+      size: "Sets the length in meters. Defaults to 1.2.",
+      drop: "Sets the time in seconds from the start of the drop to landing. Defaults to 1.1.",
+      bob: "Sets the vertical oscillation amplitude in meters after landing. Defaults to 0.04.",
+    },
+    measures: ["ground"],
+    needsText: false,
+    usesLine: false,
+    selfLit: design => design === "lightTube",
+    build: input => buildItem("arrow", input, {
+      at: { ...input.anchor, y: input.ground + 1.3 },
+      ground: input.ground,
+      target: input.target ?? "nextTurn",
+    }),
+  },
+  route: {
+    kind: "route",
+    fields: {
+      design: "Chooses how the path appears. The original ribbon works in all engines.",
+      step: "Sets the spacing between ground samples in meters.",
+      h: "Gives the measured world ground heights from the starting point onward, one per sample.",
+      ground: "On a street, run python -I tools/roadsurface.py U0,V0 U1,V1 --name crossing --half 0.9 along the route. Allow half the widest piece plus 0.30 m. Fitted routes use this grid for heights and light, taking precedence over h/step.",
+      s0: "Starts the ribbon this many meters along the line.",
+      width: "Sets the ribbon width in meters.",
+      arrowLen: "Sets the arrowhead length in meters, capped at half the line length.",
+      arrowW: "Sets the arrowhead width in meters.",
+      draw: "Sets the drawing time in seconds.",
+      flow: "Sets the chevron speed in meters per second.",
+      dot: "Sets the spacing between floor lights in meters for the lightPath design.",
+      lane: "Sets the painted lane width in meters for the paintedLane design.",
+    },
+    measures: ["ground", "roadsurface"],
+    needsText: false,
+    usesLine: true,
+    selfLit: () => false,
+    build(input) {
+      const { from, to } = measuredLine(input);
+      const design = input.set?.design ?? input.design;
+      const built = buildOnStrip("route", input, { from, to, ...(design === "paintedLane" ? { lane: 0.5 } : {}) });
+      const start = built.item.from as UV, end = built.item.to as UV;
+      if (start.u === end.u && start.v === end.v) throw new Error(`${input.name} needs distinct route endpoints`);
+      return built;
+    },
+  },
+  paint: {
+    kind: "paint",
+    fields: {
+      at: "Centers the inscription at this room point in meters.",
+      along: "Sets the left-to-right reading and pour direction as a room vector.",
+      ground: "Supplies the parsed paint_<name>.json from roadsurface.py, including measured heights, light and cover cutouts.",
+      lines: "Sets the words on each line in the film's heading font.",
+      glyphs: "Adds a row of left, right, straight or U-turn arrows below the words.",
+      cap: "Sets capital height in meters. The default is 1.6.",
+      pour: "Sets the time in seconds for the pour to reach the far edge. The default is 3.6.",
+    },
+    measures: ["ground", "roadsurface"],
+    needsText: false, // A row of glyphs can stand alone.
+    usesLine: true,
+    selfLit: design => design === "lightStrip",
+    build(input) {
+      const { from, to } = measuredLine(input);
+      const du = to.u - from.u, dv = to.v - from.v;
+      const length = Math.hypot(du, dv);
+      if (!(length > 0)) throw new Error(`${input.name} needs distinct line endpoints for paint direction`);
+      const built = buildOnStrip("paint", input, {
+        at: { u: (from.u + to.u) / 2, v: (from.v + to.v) / 2 },
+        along: { u: du / length, v: dv / length },
+        ...(input.text && { lines: input.text }),
+        ...(input.glyphs && { glyphs: input.glyphs }),
+      });
+      const { glyphs, lines } = built.item;
+      if (glyphs !== undefined && (!Array.isArray(glyphs) || glyphs.some(g => !PAINT_GLYPHS.includes(g)))) {
+        throw new Error(`${input.name} needs glyphs from ${PAINT_GLYPHS.join(", ")}`);
+      }
+      if (lines !== undefined && (!Array.isArray(lines) || lines.some(line => typeof line !== "string"))) {
+        throw new Error(`${input.name} needs an array of text lines`);
+      }
+      if (!lines?.some(line => line.trim())) {
+        if (!glyphs?.length) throw new Error(`${input.name} needs text or glyphs`);
+        delete built.item.lines;
+      }
+      return built;
+    },
+  },
+  dimension: {
+    kind: "dimension",
+    fields: {
+      at: "Places the pole at this room position in meters.",
+      ground: "Sets the measured world height at the foot of the pole.",
+      top: "Sets the measured world height at the top of the pole.",
+      caption: "Names the measurement on the plate.",
+      feet: "Adds the value in feet.",
+      plate: "Sets the center height above ground (y), width (w), and height (h) in meters. The default uses H, the height in meters found by subtracting ground from top.",
+    },
+    measures: ["ground", "underside"],
+    needsText: true,
+    usesLine: false,
+    selfLit: () => false,
+    build(input) {
+      const { text, faceToward } = lettering(input);
+      const top = measuredNumber(input.underside, input.name, "underside");
+      return buildItem("dimension", input, {
+        at: input.anchor, faceToward, ground: input.ground, top, caption: text.join(" "),
+      });
+    },
+  },
+  title: {
+    kind: "title",
+    fields: {
+      at: "Centers the lettering at this room position in meters.",
+      base: "Sets the measured world height of the ground under the letters.",
+      lines: "Sets one string per line of lettering.",
+      cap: `Sets the capital letter height in meters. Defaults to ${TITLE_CAP}.`,
+      gap: "Sets the vertical gap between lines in meters.",
+    },
+    measures: ["ground"],
+    needsText: true,
+    usesLine: false,
+    selfLit: () => false,
+    build(input) {
+      const { text, faceToward } = lettering(input);
+      return buildItem("title", input, { at: input.anchor, faceToward, base: input.ground, lines: text, cap: TITLE_CAP });
+    },
+  },
+};
+
+export const NOT_FROM_NOTE: Record<"sign" | "label" | "ticker", string> = {
+  sign: "Adding a sign from a note is unsupported. Measure the overhead surface and follow guide-graphics-reference.md.",
+  label: "Adding a label from a note is unsupported. Choose its anchor or post and follow guide-graphics-reference.md.",
+  ticker: "Adding a ticker from a note is unsupported. Measure its two ends and follow guide-graphics-reference.md.",
+};
+
+/** Print an object literal for the items array. Only the recorded ground import is source code. */
+export function entrySource({ item, imports }: Built): string {
+  const fields = Object.entries(item).filter(([, value]) => value !== undefined).map(([key, value]) => {
+    const field = /^[A-Za-z_$][\w$]*$/.test(key) ? key : JSON.stringify(key);
+    if (key === "ground" && value && typeof value === "object" && "$import" in value) {
+      const name = value.$import;
+      if (typeof name !== "string" || !/^[A-Za-z_$][\w$]*$/.test(name) || !imports.some(entry => entry.name === name)) {
+        throw new Error("Invalid ground import identifier");
+      }
+      return `  ground: ${name}`;
+    }
+    return `  ${field}: ${JSON.stringify(value)}`;
+  });
+  return `{\n${fields.join(",\n")}\n}`;
+}

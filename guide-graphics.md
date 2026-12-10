@@ -1,158 +1,89 @@
-# Graphics inside the scan (experimental)
+# Graphics inside the scan
 
-Part of the splat-walkthrough process. `SKILL.md` has the stages, "Working habits" and the rules this file
-refers to; read this file only when the film needs it.
+A graphic stands inside the capture instead of lying on top of the video: real things pass in front of it, and the
+phone's lens, exposure and motion blur treat it like the scan. Add graphics only after the walk is approved
+(Stage 2). This page is the whole path for adding a Library piece; use
+[guide-graphics-reference.md](guide-graphics-reference.md) for new designs, fitting details, the
+[place-sheet brief](guide-graphics-reference.md#place-sheet) and failures the helper names. Paint, arrows, alternate
+route designs and fitting need Radix on WebGPU (Remotion or HyperFrames); PlayCanvas draws the original six designs
+only.
 
-A sign, a label, a measurement, a title, a route or an LED ticker can stand IN the place instead of lying on top of the video: it
-holds its spot as the walker moves, real things in the scan pass in front of it, and the phone's lens, exposure and
-motion blur treat it like everything else. Remotion and HyperFrames draw these items with Radix.
-In the earlier tests on two scans with Spark, the same items matched across both adapters to within
-3 levels in a few hundred pixels. The `playcanvas` engine draws the original six designs from the same item file:
-on one street scan, a route, two labels, a dimension, a sign, a title
-and an LED ticker stood in the same place at the same size, with the same text, hiding, animation, power-on flicker
-and dead LEDs as in Remotion (`[pc-gfx]`). Not for films of several places. A film with no
-items renders exactly as it always did, in every engine (`[gfx-idle]`).
+## Kinds
 
-| Kind | What it is | It needs |
-|---|---|---|
-| `sign` | a plate hung on two rods from a structure overhead; it swings down and its letters rise | the top edge's center, a size, the text, the height it hangs from |
-| `label` | a plate pinned to a real object by a rod, or standing on its own post | the plate's center and size, one or two lines, and the anchor point on the object (or the ground height for a post) |
-| `dimension` | a banded pole from the ground to a measured height, and a plate that counts up to the value | a point, the ground and the top measured there, a caption |
-| `title` | large letters standing on the ground, rising out of it one by one | a point, the ground height, the lines, the capital height |
-| `route` | a ribbon, raised chevrons, floor lights or a painted lane along a line | the line's two ends and the ground measured under it |
-| `paint` | lettering and directional arrows poured across the ground, with cutouts for covers and grates | the center, reading direction, measured ground from `roadsurface.py`, and words or glyphs |
-| `arrow` | a hovering arrow that drops into view and turns toward its target | the hover point, measured ground height and a room point or `"nextTurn"` for the next waypoint |
-| `ticker` | an LED band along a structure, its message scrolling in dot-matrix letters; it powers on module by module | its two ends, its height, the message (with optional colored bullets) |
+| Kind | What it is | User must say | Key helper flags |
+|---|---|---|---|
+| `arrow` | hovering arrow (`foldedMetal`, `lightTube`, `chevronEdge`) | target only if overriding the next turn | optional `--design`, `--target <u,v>` or `--target-note <N>` |
+| `route` | ground path (`ribbon`, `chevronLane`, `lightPath`, `paintedLane`) | length or endpoint | `--design`, `--along-walk <m>`, `--to <u,v>` or `--to-note <N>` |
+| `paint` | ground lettering and arrows (`thermoplastic`, `sprayStencil`, `lightStrip`, `chalk`) | exact words and/or glyph (`left`, `right`, `straight`, `uturn`) | `--design`, `--text`, `--glyph`, `--along-walk <m>`, `--to <u,v>` or `--to-note <N>` |
+| `dimension` | banded pole from ground to measured top with a counting plate | caption words | `--text "<words>"` |
+| `title` | large letters standing on and rising from the ground | title words | `--text "<words>"` |
+| `sign` | hanging plate on two rods | Not from a note yet; see [reference](guide-graphics-reference.md). | — |
+| `label` | plate pinned to an object or on a post | Not from a note yet; see [reference](guide-graphics-reference.md). | — |
+| `ticker` | scrolling LED band along a structure | Not from a note yet; see [reference](guide-graphics-reference.md). | — |
 
-- **When:** after the walk is approved (Stage 2). The items ride on the approved motion; they never change it.
-- **Ask first** what each one should say. Every name and every number on screen comes from the user or from a
-  measurement in the scan; never name a thing from how it looks (`[gfx-facts]`).
-- **The steps for each item:**
-  1. Find the anchor in stills of the approved walk, and its place in the room frame: the README's Scene notes
-     first, then `tools/locate.py`, the survey views and `tools/pick.py` for what they do not give.
-     For a review-window note, anchor at the clicked `point` (`u`, `v`, `y`) and snap it to the measured ground,
-     wall or structure. If `point` is null, ask the user where to place the item. `where` records the lens position
-     and `t` is the moment.
-  2. Measure it: `python -I tools/vclear.py <u> <v>` prints the ground and the underside of what is overhead at a
-     point (measure two or three points on the same structure; they should agree to a few centimeters);
-     `python -I tools/routeground.py U0,V0 U1,V1 --write` measures the ground under a route's line.
-  3. Add the item to `src/gfxItems.ts` (`items`). `src/gfxPlan.ts` says what every field is; `EXAMPLE` in
-     `gfxItems.ts` shows entries to copy from. Places are `u, v` in the room frame and `y` in meters above the
-     floor; `t0` is the second of the film at which the item starts to draw itself; `faceToward` is where the walker
-     stands while it reads.
-  4. `node scripts/export-gfx.mts`: when each item draws, when it is wholly in frame, and how tall its capitals are
-     on a 1080p frame (18 px is the least that reads). Then `python -I tools/gfxcover.py`: when something in the
-     scan is in front of it. A column passing in front is the point of the exercise; text covered while it is meant
-     to be read is not.
-  5. Look at stills (1080p final: `debug.shots` in Remotion, `--frames <f>-<f> --png` in HyperFrames and
-     PlayCanvas) while it draws, when it has finished, and where `gfxcover.py` says something is in front. Compare
-     one with `noGfx` (`"noGfx": true` in the props, or `--debug-opts noGfx=true`) to judge the light: set `light` in
-     `gfxItems.ts` so a plate is no brighter than real surfaces beside it (`[gfx-look]`).
-  6. Before the full render, the two-still test (Working habits). Then send a preview (the usual 1080p render,
-     checked with `tools/shotqa.py`) and take notes: "lower", "larger text", "bring it in later". Update `STATE.md`.
-     Change the numbers, run step 4 again, look again.
-- **A ticker** is the one to reach for when the user wants something that looks like it belongs to the place: a
-  real display, not a caption. Only where it hangs is measured (two ends just clear of what it runs behind or under,
-  and a height under the structure: `tools/vclear.py`); the message, the bullets' colors and the LED color are the
-  user's. It is a long band, so `export-gfx.mts` counts it as in frame when a third of its length is, and judges
-  its letters where they are nearest (`[gfx-led]`).
-- **The look.** `textured: true` (the default) paints each plate with grain, uneven shading, a folded edge and
-  screws, and softens its text a little, so it reads as an object in the place. Colors come from `src/brand.json`.
-  The fonts are Google Fonts families named in `gfxItems.ts` (use the brand's); the graphics load them themselves,
-  the same way in every engine, and the render stops rather than draw a fallback (`[gfx-font]`).
-- **Every render:** the pop check as usual (`tools/shotqa.py` runs it); one frame rendered alone must be the frame
-  of the full run (`[pure-time]`).
-- **Depth of field.** Fitted items share the scan's focus. With the original unfitted designs, the default
-  depth of field blurs only the scan (`[gfx-look]`). PlayCanvas's `--dof post` also blurs the items by depth.
-- **What it does not do yet:** films of several places; sound for the items; autofocus on an item (focus reads the
-  capture as it is). The metering pass sees the items: after adding a large bright one, run the exposure step again.
-  Untested in `playcanvas`: see-through or glowing parts.
+Run `node scripts/gfx-add.mts --fields <kind>` to print a kind's fields with defaults.
 
-## Choosing a design
+## Steps
 
-In the review Library, open **Graphics** and search by family, design name, ID or material. Set the item's
-`design` to that ID. For a route, `ribbon` is the original. `chevronLane` drops raised chevrons in sequence,
-`lightPath` lights floor dots spaced by `dot` meters, and `paintedLane` draws a strip `lane` meters wide.
+1. **Ask for words and numbers.** Ask the user for every word, caption or number that will show on screen, and for
+   the spot if a note has a null `point`. Read the project's `README.md` Scene notes only if you need space context.
+2. **Run the helper once for all notes.** Each `--note` starts a new piece and needs its own `--kind`.
+   Use `--target-note <N>` to aim an arrow at another pin or `--to-note <N>` to end a path there.
 
-On a real street, run `python -I tools/roadsurface.py U0,V0 U1,V1 --name crossing --half 0.9` along the route.
-Size `--half` for half the widest piece (including a fitted arrowhead) plus 0.30 m. In `src/gfxItems.ts`, add
-`import routeGround from "./generated/paint_crossing.json" with { type: "json" };` and set `ground: routeGround`.
-Fitted routes use this grid for height and light. When both inputs are present, its heights take precedence over `h`/`step`.
+   ```
+   node scripts/gfx-add.mts --note <N> --kind <kind> [--design <id>] [--text "<words>"] [--glyph <name>] [--along-walk <m> | --to <u,v> | --to-note <N>] [--target <u,v> | --target-note <N>] [--t0 <s>]
+   ```
 
-Run `python -I tools/placesheet.py`, then give the scouting stills to the side agent using the
-[place-sheet brief](#place-sheet). To shortlist designs, load `src/kinds/designs.ts` and call
-`rankDesigns(kind, place, treatments)` from `src/gfxDesign.ts`. It ranks matches for era, setting, materials
-and treatments, highest first. A design's wear and variation repeat from the project and item names.
-Set `seed` to carry the same variation across renames. An original item's default design, whether named or omitted,
-keeps its original seed.
+   Example (Chambers Street):
 
-When upgrading a film, `tools/engine_sync.py` keeps its authored `src/gfxItems.ts`. Copy the matching imports
-and the `project`, `theme` and `place` fields from the starter's `core/src/gfxItems.ts` into that file.
-They connect project seeds to the package name, treatments to `src/scene.json` and designs to `src/place.json`.
+   ```
+   node scripts/gfx-add.mts --note 1 --kind arrow --note 2 --kind route --design paintedLane --along-walk 6
+   ```
 
-If the user asks for winter, set `"theme": "winter"` in `src/scene.json`. On fitted materials, `winter` adds
-`frost` and `snowCap`, and `snow` adds just the cap. `horror` adds `grime`, `rust`, `flicker`, `deadBulbs`
-and `drained`. `abandoned` adds `grime`, `rust` and `neglected`. `holiday` or `festive` gives `festive`,
-and `corporate` or `pristine` gives `pristine`. An item's `treat` list overrides the theme.
+   Pieces are named `note<N>-<kind>` (rerunning replaces that piece). The helper checks the engine and
+   `src/place.json`, measures ground and surface quality, writes `src/gfxItems.ts`, checks framing, letter height,
+   occlusion and ground area, and renders one contact sheet at `tools/out/gfx/sheet.jpg`. It prints about six lines
+   per piece plus the sheet path. Give the Bash call a 10-minute timeout (600000 ms) and never poll. Pass
+   `--no-stills` to skip stills. In older projects, add `    // gfx-add: new entries go above this line` inside `items: [` when prompted, then rerun.
+   If a ground piece projects too small to read from the level camera, offer a raised design or a camera glance down.
+3. **Look at the contact sheet.** Open `tools/out/gfx/sheet.jpg` once and answer the questions
+   below for each piece, in at most about 60 words per piece.
+4. **Adjust and re-render.** Use `--fields <kind>` to see field names, then rebuild a written piece with
+   `node scripts/gfx-add.mts --set <piece>.<field>=<value>` (e.g. `--set note2-route.lane=0.8`); it rebuilds,
+   rechecks and re-renders stills. After a direct edit (such as lowering `light` in `src/gfxItems.ts` when a piece
+   is too bright), run `node scripts/gfx-add.mts --stills-only` to re-render the sheet. To recheck light, delete
+   `tools/out/gfx/light-checked.json` first. Keep each piece where the user pinned it. When the helper warns (the walk
+   passes close, something covers it, it may not read), report the warning and offer the fix; do not move, resize or
+   retime a piece without asking.
+5. **Report and update `STATE.md`.** Report what was added, the helper's checks and your look at the sheet in a few
+   lines, and update `STATE.md`. Before sending a full render, the review and engine rows in `SKILL.md` apply again.
 
-Paint, arrows and alternate route designs use the fitting layer automatically. Set `GFX.fit` to `true` in
-`src/gfxItems.ts` to fit original designs too. Fitted pieces pick up local light and reflections, pass behind
-nearer splats and blur when they are out of focus. Nightfall and snow affect their light. The `lightTube` arrow
-and `lightStrip` paint are the two designs that light nearby splats. Once any piece is fitted, every piece in the film
-goes through the fitting layer. Original pieces that used a stippled ground shadow lose it in that pass.
-Fitting needs Radix on WebGPU in Remotion or HyperFrames. PlayCanvas and earlier
-Spark projects can use the original six designs.
+## Questions for the contact sheet
 
-For paint, run `python -I tools/roadsurface.py U0,V0 U1,V1 --name <item>` along the measured strip.
-Import `src/generated/paint_<item>.json` as the item's `ground`. Confirm any low-confidence detected hole
-printed as a warning against the scan. Supply a measured center and radius with `--hole u,v,r` (repeatable).
-Use `--no-detect` to keep only the holes you supply.
+For each piece on `tools/out/gfx/sheet.jpg`:
 
-To time an entrance to the walk, use `wake: { within: distance }` for horizontal distance in meters or
-`wake: { inView: true }` for the first frame in view. Both start looking at `t0`. An item's `fx` list can
-start a ripple at the arrow's `"land"` or a dissolve at the paint's `"rise"`. A numeric `at` is film time
-in seconds. The companion effect uses the item's anchor.
+- Does it read?
+- Does it sit in the place (anchored, right scale, matching light)?
+- Is anything covering it while it is read (covered in passing is fine)?
+- On light tiles (first piece of a project, and self-lit designs), is it brighter than real surfaces beside it?
 
-Keep an entry to a few lines. Give stills to a side agent to judge and have it return words. Before building
-a new design, announce it and give a token estimate.
+Do not suggest new designs.
 
-## Place sheet
+## No note, or a new design
 
-`src/place.json` holds what the place looks like, so graphics and pieces placed in the scan can match its colors, light
-and character. It has two parts: `measured` (from the scan itself) and the descriptive fields (`name`, `location`,
-`era`, `setting`, `materials`, `mood`, from a side agent looking at scouting stills).
+- **No note:** run `node scripts/gfx-add.mts --at <u,v> --t0 <s> --kind <kind> --dry-run` (with any piece flags). It prints
+  the entry and an estimate without writing anything; give the user the estimate before going on.
+- **A new design:** building a new design outside the Library is the expensive path (the LED ticker took roughly
+  120k-590k tokens). Say so and give an estimate before starting, then use
+  [guide-graphics-reference.md](guide-graphics-reference.md).
 
-- **Measured part:** run `python -I tools/placesheet.py [--place <name|index>]` from the project folder. It reads the
-  opaque splats and writes `measured` into `src/place.json` (`palette` of six `#rrggbb` colors most common first,
-  `brightness` 0..1, gray-world `kelvin` rounded to 100, and `keyLight` as a unit `[x, y, z]` vector rounded to 0.01 or
-  `null` when up-facing and side-facing splats do not differ clearly in brightness), keeping every other field. If
-  `src/place.json` is missing, it creates `{ "name": "", "measured": { ... } }`.
-- **Survey stills:** `src/generated/survey.json` holds the survey camera views written by `tools/mkviews.py` (for
-  example `python -I tools/mkviews.py uvpano <U,V>` for 8 views), not image files. Produce the stills before launching
-  the side agent:
-  - Remotion: `npx remotion render Survey tools/out/sv --sequence` writes one image per view of
-    `src/generated/survey.json` into `tools/out/sv/` (in view order). Skip this if `tools/out/sv/` already holds the
-    rendered stills for the current `src/generated/survey.json`.
-  - HyperFrames / PlayCanvas (no `Survey` composition yet): render six to eight stills spread across the space into
-    `tools/out/sv/` with `python -I tools/hf_render.py --out tools/out/sv/f<frame> --frames <frame>-<frame> --png` or
-    `python -I tools/pc_render.py --out tools/out/sv/f<frame> --frames <frame>-<frame> --png`.
-  Pick six to eight image files from `tools/out/sv/` that cover the views in `src/generated/survey.json` and pass their
-  paths, the place's name (if known), and `README.md` ("Scene notes") to a side agent.
-- **Descriptive part (side agent's brief, copy verbatim):**
+## Rules for this path
 
-  > Look at the six to eight rendered survey stills in `tools/out/sv/` (corresponding to the views listed in `src/generated/survey.json`), plus the place's name (if given) and the user's notes in `README.md` under "Scene notes".
-  > Return ONLY a JSON object with these fields:
-  > - `name` (string: the place's name if given in the prompt or "Scene notes", otherwise `""`)
-  > - `location` (string: city, region or general location only if stated in the notes; omit if unknown)
-  > - `era` (string: architectural or stylistic era visible in the place, e.g. `"1930s"`, `"contemporary"`)
-  > - `setting` (string: kind of place, e.g. `"indoor gallery"`, `"covered street arcade"`, `"courtyard"`)
-  > - `materials` (array of up to six short strings naming the dominant visible materials)
-  > - `mood` (one-line string describing the light and atmosphere)
-  >
-  > Rules:
-  > - Never name a business, person, or brand from how it looks (`[gfx-facts]`): use only names explicitly given by the user or in "Scene notes".
-  > - Do not include `measured` (the Python tool writes that field).
-  > - Keep the survey stills in your own context; return ONLY the JSON object, with no prose around it.
-
-- **Merge:** write the returned JSON fields into `src/place.json`, keeping `measured` intact (either run
-  `tools/placesheet.py` after merging, or merge into the file `tools/placesheet.py` already wrote).
+- Words and numbers come from the user or a measurement (`[gfx-facts]`).
+- Capitals must be at least 18 px while read.
+- Covered while read is a fault; covered in passing is the point (`[gfx-depth]`).
+- No brighter than real surfaces beside it (`[gfx-look]`). The graphics-on/off light check runs once per project,
+  except self-lit designs (`lightTube` arrow, `lightStrip` paint), which keep it per piece.
+- The place sheet (`src/place.json`) is made once per project (`python -I tools/placesheet.py`, then
+  [guide-graphics-reference.md#place-sheet](guide-graphics-reference.md#place-sheet)). Without its descriptive part,
+  the helper uses the kind's default design and says so.

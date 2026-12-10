@@ -487,6 +487,20 @@ class RoadSurfaceTests(unittest.TestCase):
         self.assertEqual(data["holes"], [])
         self.assertAlmostEqual(sample_scalar(data, "hMed", 3.0, 0.0), 0.0, delta=0.005)
 
+    def test_captured_marks_a_filled_gap_in_height_grid_order(self):
+        u, v = grid_points(-0.4, 2.4, -0.7, 0.7, spacing=0.04)
+        keep = np.abs(u - 1.0) > 0.35
+        xyz = np.column_stack((u[keep], np.zeros(keep.sum()), v[keep]))
+        write_ply(self.proj / "public/scene.ply", xyz, np.full_like(xyz, 0.4))
+        self.write_scene()
+        self.run_roadsurface("0,0", "2,0", "--name", "capture", "--pad", "0", "--half", "0.4", "--no-detect")
+        data = json.loads((self.proj / "src/generated/paint_capture.json").read_bytes())
+        self.assertEqual(len(data["captured"]), len(data["hMed"]))
+        self.assertEqual(set(data["captured"]), {0, 1})
+        self.assertAlmostEqual(sample_scalar(data, "hMed", 1.0, 0.0), 0.0)
+        self.assertAlmostEqual(sample_scalar(data, "captured", 1.0, 0.0), 0.0)
+        self.assertAlmostEqual(sample_scalar(data, "captured", 2.0, 0.0), 1.0)
+
     def test_place_flag_rotated_room_debug_and_determinism(self):
         rng = np.random.default_rng(71)
         u, v = grid_points(-2.0, 6.0, -3.0, 3.0, spacing=0.06, rng=rng)

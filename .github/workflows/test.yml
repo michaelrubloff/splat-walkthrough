@@ -22,7 +22,9 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: review/package-lock.json
+          cache-dependency-path: |
+            review/package-lock.json
+            adapters/playcanvas/package-lock.json
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -42,6 +44,12 @@ jobs:
       - name: Run review tests
         working-directory: review
         run: node --test "test/**/*.test.*"
+
+      - name: Install PlayCanvas adapter dependencies
+        working-directory: adapters/playcanvas
+        run: npm ci
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
 
       - name: Install Python tool requirements
         run: python -m pip install -r requirements.txt

@@ -1,0 +1,235 @@
+import faulthandler
+import io
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+from PIL import Image
+
+
+TOOLS = Path(__file__).resolve().parents[2] / "core/tools"
+sys.path.insert(0, str(TOOLS))
+
+
+def tile(label, frame, gfx=True, **fields):
+    return dict(label=label, frame=frame, gfx=gfx, **fields)
+
+
+class GfxStillsTests(unittest.TestCase):
+    def setUp(self):
+        faulthandler.dump_traceback_later(30, exit=True)
+        self.addCleanup(faulthandler.cancel_dump_traceback_later)
+        import gfxstills
+        self.tool = gfxstills
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.out = "tools/out/gfx/sheet.jpg"
+        self.marker = self.root / "tools/out/gfx/light-checked.json"
+        self.enterContext(patch.object(self.tool.ff, "ROOT", str(self.root)))
+        self.calls = []
+
+    def run_tool(self, engine, tiles, *options, renderer=None):
+        (self.root / "package.json").write_text(json.dumps({"dependencies": {engine: "1"}}))
+        stream = io.StringIO()
+        with redirect_stdout(stream), patch("subprocess.run", side_effect=renderer) as run:
+            self.tool.main(["--tiles", json.dumps(tiles), "--out", self.out, *options])
+            self.calls = run.call_args_list
+        return stream.getvalue().splitlines()
+
+    def test_expect_only_prints_expected_time_and_renders_nothing(self):
+        tiles = [tile("one", 8), tile("same image", 8), tile("two", 3), tile("off", 8, False)]
+        for engine, seconds in (("hyperframes", 42), ("remotion", 69), ("playcanvas", 60)):
+            with self.subTest(engine=engine):
+                self.assertEqual(self.run_tool(engine, tiles, "--expect-only"), [f"expected {seconds} s"])
+                self.assertFalse(self.calls)
+                self.assertFalse((self.root / "tools/out").exists())
+
+    def test_isolated_cli_uses_the_copied_project(self):
+        project_tools = self.root / "project/tools"
+        project_tools.mkdir(parents=True)
+        for name in ("gfxstills.py", "ff.py"):
+            shutil.copy2(TOOLS / name, project_tools)
+        (project_tools.parent / "package.json").write_text('{"dependencies":{"remotion":"1"}}')
+        result = subprocess.run([sys.executable, "-I", project_tools / "gfxstills.py", "--tiles",
+                                 json.dumps([tile("Entry", 9)]), "--out", self.out, "--expect-only"],
+                                cwd=self.root, check=True, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.stdout.splitlines(), ["expected 33 s"])
+        self.assertFalse((project_tools / "out").exists())
+
+    def test_one_project_light_pair_and_engine_timeout(self):
+        tiles = [tile("on", f, gfx, check="light") for f in (1, 2) for gfx in (True, False)]
+        with self.assertRaisesRegex(ValueError, "one light pair"):
+            self.tool.check_pairs(tiles)
+        with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("renderer", 900)) as child:
+            with self.assertRaisesRegex(ValueError, "15 minutes"):
+                self.tool.run(["renderer"], self.root)
+            self.assertEqual(child.call_args.kwargs["timeout"], 900)
+
+    def test_sheet_lays_out_labeled_tiles_from_images(self):
+        images = {}
+        for f, color in enumerate(("red", "blue")):
+            path = self.root / f"{f}.png"
+            Image.new("RGB", (160, 90), color).save(path)
+            images[f, True] = path
+        sheet = self.root / "sheet.jpg"
+        tiles = [tile("East platform", 0), tile("Exit", 1)]
+        self.tool.write_sheet(tiles, images, sheet)
+        with Image.open(sheet) as im:
+            self.assertEqual(im.format, "JPEG")
+            self.assertEqual(im.width, 1600)
+            self.assertGreater(im.getpixel((400, im.height // 2))[0], 240)
+            self.assertGreater(im.getpixel((1200, im.height // 2))[2], 240)
+            first_band = np.asarray(im)[:, :800].min(axis=2) > 180
+            second_band = np.asarray(im)[:, 800:].min(axis=2) > 180
+            self.assertGreater(second_band.sum(), 10)
+            self.assertGreater(first_band.sum(), second_band.sum())
+
+    def test_changed_pixels_counts_a_difference_over_003(self):
+        a, b = self.root / "a.png", self.root / "b.png"
+        # Last pixel differs by exactly 0.03 in Rec. 709 luma.
+        pixels = [(0, 0, 0), (7, 7, 7), (8, 8, 8), (0, 0, 100), (0, 12, 0), (8, 17, 0)]
+        im = Image.new("RGB", (6, 1))
+        im.putdata(pixels)
+        im.save(a)
+        off = Image.new("RGB", im.size)
+        off.putpixel((5, 0), (0, 0, 86))
+        off.save(b)
+        self.assertEqual(self.tool.changed_pixels(a, b), 2)
+        self.assertEqual(self.tool.changed_pixels(b, a, [0, 0, 960, 1080]), 1)
+
+    def test_triangle_in_portrait_frame_excludes_two_other_pieces(self):
+        a, b = self.root / "on.png", self.root / "off.png"
+        on = Image.new("RGB", (4, 8), "white")
+        on.putpixel((1, 1), (7, 7, 7))
+        on.save(a)
+        Image.new("RGB", on.size).save(b)
+        poly = [[0, 0], [1920, 0], [0, 1080]]
+        exclude = [[0, 0, 480, 1080], [480, 0, 1920, 135]]
+        self.assertEqual(self.tool.changed_pixels(a, b, poly=poly), 15)
+        self.assertEqual(self.tool.changed_pixels(a, b, poly=poly[::-1], exclude=exclude), 5)
+        self.assertEqual(self.tool.changed_pixels(a, b, poly=[]), 0)
+
+    def pc_png(self, cmd, **kwargs):
+        self.assertEqual(Path(kwargs["cwd"]), self.root)
+        self.assertEqual(cmd[:3], [sys.executable, "-I", "tools/pc_render.py"])
+        self.assertIn("--png", cmd)
+        start, end = cmd[cmd.index("--frames") + 1].split("-")
+        self.assertEqual(start, end)
+        folder = Path(cmd[cmd.index("--out") + 1])
+        folder.mkdir(parents=True, exist_ok=True)
+        color = "black" if "noGfx=true" in cmd else "white"
+        Image.new("RGB", (192, 108), color).save(folder / f"f{int(start):05}.png")
+
+    def test_light_checked_is_written_for_a_light_pair(self):
+        tiles = [tile("light off", 17, False, check="light"), tile("light on", 17, check="light")]
+        lines = self.run_tool("playcanvas", tiles, renderer=self.pc_png)
+        self.assertEqual(lines, ["expected 40 s", f"sheet {self.out} (2 tiles)", "changed light on 20736 px"])
+        self.assertTrue((self.root / self.out).is_file())
+        marker = json.loads(self.marker.read_bytes())
+        self.assertEqual(marker["frame"], 17)
+        self.assertIsNotNone(datetime.fromisoformat(marker["at"]).tzinfo)
+
+    def test_missing_off_png_preserves_previous_sheet_and_leaves_light_unchecked(self):
+        def missing_off(cmd, **kwargs):
+            if "noGfx=true" not in cmd:
+                self.pc_png(cmd, **kwargs)
+
+        out = self.root / self.out
+        out.parent.mkdir(parents=True)
+        out.write_bytes(b"previous sheet")
+        tiles = [tile("light on", 0, check="light"), tile("light off", 0, False, check="light")]
+        with self.assertRaisesRegex(SystemExit, "1"), patch("sys.stderr", new_callable=io.StringIO) as errors:
+            self.run_tool("playcanvas", tiles, renderer=missing_off)
+        self.assertIn("expected 1 PNGs, got 0", errors.getvalue())
+        self.assertEqual(out.read_bytes(), b"previous sheet")
+        self.assertFalse(self.marker.exists())
+
+    def test_pairs_use_check_piece_and_box_and_share_rendered_frames(self):
+        tiles = [tile("uncounted", 7), tile("other", 7, False)]
+        for check, piece, box in (("ground", "lane", [0, 0, 10, 10]), ("ground", "path", [0, 0, 500, 100]),
+                                  ("selflit", "arrow", [0, 0, 10, 10])):
+            for gfx in (False, True):
+                label = piece + (" done" if gfx else " off")
+                mask = {}
+                if check == "ground":
+                    x0, y0, x1, y1 = box
+                    mask = {"poly": [[x0,y0], [x1,y0], [x1,y1], [x0,y1]], "exclude": []}
+                tiles.append(tile(label, 7, gfx, check=check, piece=piece, box=box, **mask))
+        lines = self.run_tool("playcanvas", tiles, renderer=self.pc_png)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(lines, ["expected 40 s", f"sheet {self.out} (8 tiles)", "changed lane done 1 px",
+                                 "warning: lane may not read (1 px changed)", "changed path done 500 px",
+                                 "changed arrow done 1 px"])
+        self.assertFalse(self.marker.exists())
+
+    def test_hyperframes_subset_track_keeps_only_chosen_frames(self):
+        track = {"fps": 30, "frameCount": 3, "frames": [{"frame": f, "focus": f / 2} for f in (3, 5, 11)]}
+        subsets = []
+
+        def fake_run(cmd, **kwargs):
+            dest = Path(cmd[cmd.index("--out") + 1])
+            if cmd[:2] == ["node", "scripts/export-track.mts"]:
+                dest.write_text(json.dumps(track))
+                return
+            self.assertIn("tools/hf_render.py", cmd)
+            self.assertIn("--png", cmd)
+            self.assertEqual(cmd[cmd.index("--mode") + 1], "final")
+            data = json.loads(Path(cmd[cmd.index("--track") + 1]).read_bytes())
+            subsets.append((data, "noGfx=true" in cmd))
+            dest.mkdir(exist_ok=True)
+            for i, entry in enumerate(data["frames"]):
+                color = "red" if entry["frame"] == 11 else "blue"
+                Image.new("RGB", (16, 9), color).save(dest / f"frame{i + 9}.png")
+
+        tiles = [tile("one", 11), tile("two", 3), tile("off", 3, False)]
+        self.run_tool("hyperframes", tiles, renderer=fake_run)
+        self.assertEqual(len(self.calls), 3)
+        for (data, off), indices in zip(subsets, ([2, 0], [0]), strict=True):
+            self.assertEqual(data, {**track, "frames": [track["frames"][i] for i in indices],
+                                    "frameCount": len(indices)})
+            self.assertEqual(off, len(indices) == 1)
+        with Image.open(self.root / self.out) as sheet:
+            self.assertGreater(sheet.getpixel((50, 50))[0], 240)
+            self.assertGreater(sheet.getpixel((600, 50))[2], 240)
+
+    def test_remotion_shots_use_two_short_png_sequences(self):
+        props_dir = self.root / "tools"
+        props_dir.mkdir()
+        (props_dir / "props_noaudio.json").write_text('{"mode":"final","withAudio":false}')
+        groups = []
+
+        def fake_run(cmd, **kwargs):
+            self.assertIn("--sequence", cmd)
+            self.assertIn("--image-format=png", cmd)
+            props_path = next(arg[8:] for arg in cmd if str(arg).startswith("--props="))
+            props = json.loads(Path(props_path).read_bytes())
+            self.assertFalse(props["withAudio"])
+            frames = [s["f"] for s in props["debug"]["shots"]]
+            groups.append((frames, props["debug"].get("noGfx", False)))
+            self.assertIn("--frames=0" if len(frames) == 1 else "--frames=0-1", cmd)
+            folder = Path(cmd[cmd.index("Walkthrough") + 1])
+            folder.mkdir(exist_ok=True)
+            for i in range(len(frames)):
+                Image.new("RGB", (16, 9)).save(folder / f"element-{i}.png")
+
+        with patch.object(self.tool.ff, "node_cli", return_value=["node", "remotion-cli.js"]):
+            self.run_tool("remotion", [tile("a", 92), tile("b", 11), tile("off", 11, False)], renderer=fake_run)
+        self.assertEqual(groups, [([92, 11], False), ([11], True)])
+
+    def test_over_twelve_drops_draws_before_checks(self):
+        tiles = [tile("halfway", 4, role="draws"), tile("animating", 5, role="draws")]
+        tiles.extend(tile(f"piece {i} done", i + 10) for i in range(10))
+        tiles.extend([tile("light on", 17, check="light"), tile("light off", 17, False, check="light")])
+        lines = self.run_tool("playcanvas", tiles, renderer=self.pc_png)
+        self.assertIn(f"sheet {self.out} (12 tiles)", lines)
+        frames = [args[0][args[0].index("--frames") + 1] for args, _ in self.calls]
+        self.assertNotIn("4-4", frames)
+        self.assertNotIn("5-5", frames)
+        self.assertTrue(self.marker.exists())

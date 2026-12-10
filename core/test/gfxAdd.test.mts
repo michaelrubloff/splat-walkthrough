@@ -1,0 +1,629 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  anchorOf, applySet, chooseDesign, engineRefusal, insertEntries, parseArgs, pieceName,
+  preconditionWarnings, readNotes, SENTINEL,
+} from "../src/gfxAdd.ts";
+import { entrySource, NOT_FROM_NOTE, RECIPES } from "../src/kinds/recipes.ts";
+import * as measure from "../src/gfxAdd.ts";
+
+const timeout = { timeout: 10_000 };
+const pin = { id: 1, t: 2.5, frame: 75, text: "here", point: { u: 3, v: -1, y: 10 }, where: { u: -4, v: 5 } };
+const sheet = { name: "Station", measured: { palette: [], brightness: 0.5, kelvin: 5600, keyLight: null } };
+const approved = "- Approved by the user: motion v3, script";
+const starter = new URL("../src/gfxItems.ts", import.meta.url);
+
+test("ground points within 3 cm agree", timeout, () => {
+  const agreed = measure.groundAgreement([4.30, 4.32, 4.33]);
+  assert.ok(agreed.ok && agreed.ground >= 4.30 && agreed.ground <= 4.33);
+});
+
+test("5 cm apart stop the piece", timeout, () => {
+  assert.equal(measure.groundAgreement([0, 0.02, 0.05]).ok, false);
+});
+
+function strip(): measure.PaintGrid {
+  return { ns: 13, nd: 5, from: [0, 0], to: [5, 0], origin: [-0.5, -1], step: 0.5,
+    hMed: Array(65).fill(0), hTop: Array(65).fill(0), captured: Array(65).fill(1) };
+}
+
+test("coverage counts filled cells inside the lane and locates a 2.5 m span", timeout, () => {
+  const grid = strip();
+  grid.captured!.fill(0, 0, grid.ns); // outside the lane
+  grid.captured!.fill(0, 2 * grid.ns + 4, 2 * grid.ns + 9);
+  const result = measure.groundQuality(grid, 0.5);
+  assert.equal(result.coverage, 6 / 11);
+  assert.deepEqual(result.uncaptured, [[1.25, 3.75]]);
+  delete grid.captured;
+  assert.equal(measure.groundQuality(grid, 0.5).coverage, null);
+});
+
+test("outliers and their median use only cells inside both lane bounds", timeout, () => {
+  const grid = strip();
+  grid.hMed.fill(0.5);
+  grid.hMed.fill(0, 2 * grid.ns + 1, 2 * grid.ns + 12);
+  grid.hMed[2 * grid.ns + 4] = 0.051;
+  grid.hMed[2 * grid.ns + 5] = 0.05;
+  assert.equal(measure.groundQuality(grid, 0.5).outlierCells, 1);
+  delete grid.captured;
+  assert.equal(measure.groundQuality(grid, 0.5).outlierCells, 1);
+});
+
+const origin = { u: 0, v: 0 };
+const bend = [origin, { u: 0, v: 2 }, { u: -2, v: 2 }];
+test("alongWalk on a curved fixture walk reports stray", timeout, () => {
+  const result = measure.alongWalk(bend, { u: 5, v: 1 }, 3);
+  assert.deepEqual(result.to, { u: 4, v: 3 });
+  assert.ok(Math.abs(result.stray - 2 / Math.sqrt(5)) < 1e-9);
+});
+
+test("alongWalk past the end extends along the last heading", timeout, () => {
+  const result = measure.alongWalk(bend.slice(1), origin, 6);
+  assert.equal(result.followed, 2);
+  assert.equal(result.extended, 4);
+  assert.deepEqual(result.to, { u: -6, v: 0 });
+  assert.ok(result.note);
+});
+
+test("lastHeading of a walk that ends heading -u is (-1, 0)", timeout, () => {
+  assert.deepEqual(measure.lastHeading([...bend, bend[2]]), { u: -1, v: 0 });
+});
+
+test("a captured centre-line step at 2.30 m cuts the lane at 2.15 m regardless of walker lead", timeout, () => {
+  const path = [origin, { u: 0, v: 8 }], start = { u: 0, v: 2 };
+  const { to } = measure.alongWalk(path, start, 4);
+  const ns = 61, nd = 5;
+  for (const sign of [1, -1]) {
+    const grid: measure.PaintGrid = { ns, nd, step: 0.1, from: [start.u, start.v], to: [to.u, to.v], origin: [0.2, 1],
+      hMed: Array(ns * nd).fill(5), hTop: [], captured: Array(ns * nd).fill(1) };
+    const row = 2 * ns;
+    grid.hMed.fill(4.3 + sign * 0.1, row + 10, row + 33);
+    grid.hMed.fill(4.3 + sign * 0.11, row + 33, row + ns);
+    grid.hMed[row + 17] = 6; // a filled gap is not evidence of a level change
+    grid.captured![row + 17] = 0;
+    const cut = measure.laneLevelCut(grid, 4.3)!;
+    assert.ok(Math.abs(cut.change - 2.3) < 1e-9);
+    assert.ok(Math.abs(cut.stop - 2.15) < 1e-9);
+    grid.captured!.fill(0, row + 33, row + 51);
+    assert.equal(measure.laneLevelCut(grid, 4.3), undefined);
+    grid.origin = [0.25, 1]; // centre falls between rows 2 and 3
+    grid.captured!.fill(0, 3 * ns, 4 * ns);
+    grid.captured![row + 33] = 1;
+    assert.deepEqual(measure.laneLevelCut(grid, 4.3), cut);
+  }
+});
+
+test("nextTurn skips waypoints behind or within 2 m along the walk from the arrow", timeout, () => {
+  const walk = [0, 1, 4, 4.5, 6, 9].map((u, frame) => ({ u, v: 0, frame }));
+  const future = walk.slice(2);
+  assert.deepEqual(measure.nextTurnTarget(walk, { u: 4, v: 0.5 }, future), { u: 6, v: 0 });
+  assert.equal(measure.nextTurnTarget(walk, origin, future), "nextTurn");
+  assert.equal(measure.nextTurnTarget(walk, origin, []), undefined);
+  assert.equal(measure.nextTurnTarget(walk, { u: 8, v: 0 }, future), undefined);
+  const curve = [origin, { u: 1, v: 0 }, { u: 1, v: 1 }];
+  assert.equal(measure.nextTurnTarget(curve, origin, [{ ...curve[2], frame: 2 }]), "nextTurn");
+});
+
+test("parseArgs groups flags by piece", timeout, () => {
+  assert.throws(() => parseArgs(["--at", "0,0", "--kind", "paint", "--kind", "arrow"]), /--kind/);
+  const req = parseArgs("--note 1 --kind arrow --note 2 --kind route --design paintedLane --along-walk 6".split(" "));
+  assert.deepEqual(req, {
+    pieces: [{ note: 1, kind: "arrow" }, { note: 2, kind: "route", design: "paintedLane", alongWalk: 6 }],
+    dryRun: false, stillsOnly: false, noStills: false, set: [],
+  });
+  const at = parseArgs("--at 2,-4 --kind title --ground -0.3 --text West --text Hall --dry-run".split(" "));
+  assert.deepEqual(at.pieces, [{ at: { u: 2, v: -4 }, kind: "title", ground: -0.3, text: ["West", "Hall"] }]);
+  assert.equal(at.dryRun, true);
+  assert.equal(pieceName(3, "title", 0), "note3-title");
+  assert.equal(pieceName(undefined, "arrow", 0), "at1-arrow");
+  assert.throws(() => parseArgs(["--at", "2,", "--kind", "arrow"]), /--at/);
+  assert.throws(() => parseArgs(["--at", "1,2"]), /needs --kind/);
+  for (const kind of ["arrow", "route", "paint"]) {
+    assert.throws(() => parseArgs(["--note", "1", "--kind", kind, "--note", "2"]),
+      kind === "arrow" ? /needs --kind.*--target-note/ : /needs --kind.*--to-note/);
+  }
+});
+
+test("a null point asks instead of anchoring", timeout, () => {
+  const result = anchorOf(readNotes({ notes: [{ ...pin, point: null }] }), 1);
+  assert.ok("ask" in result && result.ask.includes("?"));
+});
+
+test("an unknown note id asks", timeout, () => {
+  const result = anchorOf(readNotes({ notes: [pin] }), 9);
+  assert.ok("ask" in result && result.ask.includes("9") && result.ask.includes("?"));
+});
+
+test("anchor uses point, not where", timeout, () => {
+  assert.deepEqual(anchorOf(readNotes({ notes: [pin] }), 1), { anchor: { u: 3, v: -1 }, t: 2.5 });
+});
+
+test("warns when the walk is not approved", timeout, () => {
+  for (const state of ["", "motion v2\n- Approved by the user: nothing yet", "Approved by the user: script"]) {
+    assert.match(preconditionWarnings(state, {}).join(" "), /walk.*approved/i);
+  }
+  assert.deepEqual(preconditionWarnings(approved, {}), []);
+});
+
+test("warns on placeholder brand colours", timeout, () => {
+  assert.match(preconditionWarnings(approved, { PLACEHOLDER: "" }).join(" "), /placeholder/i);
+});
+
+test("PlayCanvas refuses paint and arrow before writing", timeout, () => {
+  for (const kind of ["paint", "arrow"]) assert.match(engineRefusal("playcanvas", kind, undefined, false)!, /PlayCanvas/);
+  assert.match(engineRefusal("playcanvas", "route", "paintedLane", false)!, /PlayCanvas/);
+  assert.match(engineRefusal("playcanvas", "title", undefined, true)!, /PlayCanvas/);
+  assert.equal(engineRefusal("playcanvas", "title", undefined, false), null);
+  assert.equal(engineRefusal("remotion", "paint", "lightStrip", true), null);
+});
+
+test("sign, label and ticker are refused with their NOT_FROM_NOTE line", timeout, () => {
+  for (const [kind, line] of Object.entries(NOT_FROM_NOTE)) assert.equal(engineRefusal("remotion", kind, undefined, false), line);
+});
+
+test("a given design wins; with no place description the default design is used and said", timeout, () => {
+  assert.deepEqual(chooseDesign("arrow", "lightTube", sheet, []), { design: "lightTube" });
+  const fallback = chooseDesign("arrow", undefined, sheet, ["festive"]);
+  assert.equal(fallback.design, "foldedMetal");
+  assert.match(fallback.note!, /foldedMetal/);
+  assert.match(fallback.note!, /guide-graphics-reference\.md#place-sheet/);
+  assert.deepEqual(chooseDesign("arrow", undefined, { ...sheet, setting: "theater" }, []), { design: "lightTube" });
+});
+
+test("--set rebuilds the saved piece with the override", timeout, () => {
+  const saved = { name: "note2-route", t0: 3, anchor: pin.where, ground: 0, design: "paintedLane",
+    line: { from: pin.where, to: pin.point }, groundImport: "routeGround", set: { draw: 4 } };
+  const req = parseArgs(["--set", "note2-route.lane=0.8", "--stills-only"]);
+  assert.deepEqual(req.set, [{ name: saved.name, field: "lane", value: 0.8 }]);
+  const changed = applySet(saved, req.set[0].field, req.set[0].value);
+  assert.deepEqual(changed.set, { draw: 4, lane: 0.8 });
+  assert.equal(RECIPES.route.build(changed).item.lane, 0.8);
+  assert.equal(RECIPES.route.build(saved).item.lane, 0.5);
+});
+
+const source = ["// user's file", "export const GFX = {", "  items: [", "    " + SENTINEL, "  ],", "};", ""].join("\r\n");
+const input = { name: "note1-arrow", t0: 2, anchor: pin.where, ground: -0.2 };
+const entry = { name: input.name, src: entrySource(RECIPES.arrow.build(input)) };
+const imp = 'import note2_route_ground from "./generated/paint_note2-route.json" with { type: "json" };';
+
+test("insertEntries puts entries above the sentinel", timeout, () => {
+  const result = insertEntries(source, [entry], [imp]);
+  assert.ok("text" in result);
+  assert.ok(result.text.indexOf(imp) < result.text.indexOf("export const"));
+  assert.ok(result.text.indexOf(entry.name) < result.text.indexOf(SENTINEL));
+  assert.doesNotMatch(result.text, /(?<!\r)\n/);
+});
+
+test("a second run replaces the entry with the same name", timeout, () => {
+  const first = insertEntries(source, [entry], [imp]);
+  assert.ok("text" in first);
+  const second = insertEntries(first.text, [{ ...entry, src: entrySource(RECIPES.arrow.build({ ...input, t0: 8 })) }], [imp]);
+  assert.ok("text" in second);
+  assert.equal(second.text.split('name: "note1-arrow"').length, 2);
+  assert.equal(second.text.split(imp).length, 2);
+  assert.match(second.text, /t0: 8,/);
+  assert.doesNotMatch(second.text, /t0: 2,/);
+});
+
+test("replacing a ground import preserves unrelated source and drops the unused import", timeout, () => {
+  const route = { ...input, name: "note2-route", groundImport: "note2_route_ground", line: { from: pin.where, to: pin.point } };
+  const original = "// hand edit\n" + source;
+  const first = insertEntries(original, [{ name: route.name, src: entrySource(RECIPES.route.build(route)) }], [imp]);
+  assert.ok("text" in first);
+  const updated = RECIPES.route.build(applySet(route, "ground", { ns: 2, nd: 2 }));
+  const second = insertEntries(first.text, [{ name: route.name, src: entrySource(updated) }], []);
+  assert.ok("text" in second);
+  assert.ok(second.text.startsWith("// hand edit\n// user's file\r\n"));
+  assert.ok(!second.text.includes(imp));
+});
+
+test("no sentinel asks for the one marker line", timeout, () => {
+  assert.throws(() => insertEntries("export const GFX = { items: [] };", [entry], [imp]),
+    /inside items: \[ in src\/gfxItems\.ts:\n    \/\/ gfx-add: new entries go above this line\nthen rerun/);
+});
+
+test("the starter gfxItems.ts has the sentinel and an empty items list", timeout, async () => {
+  try {
+    const { GFX } = await import(starter.href);
+    assert.equal(GFX.items.length, 0);
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ERR_MODULE_NOT_FOUND" && /\.json/.test(error.message))) throw error;
+  }
+  assert.ok(readFileSync(starter, "utf8").replaceAll("\r\n", "\n").includes("  items: [\n    " + SENTINEL + "\n  ],"));
+  assert.match(readFileSync(starter, "utf8"), / \* Add pieces with/);
+});
+
+test("an existing gfx-add lock gives recovery instructions and stays in place", timeout, t => {
+  const root = mkdtempSync(join(tmpdir(), "gfx-add-lock-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "src"));
+  const lock = "src/gfxItems.ts.gfx-add.lock";
+  writeFileSync(join(root, lock), "owned by another process");
+  const cli = fileURLToPath(new URL("../scripts/gfx-add.mts", import.meta.url));
+  const result = spawnSync(process.execPath, [cli, "--at", "0,0", "--kind", "arrow"],
+    { cwd: root, encoding: "utf8", timeout: 5000 });
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr.trim(), `another gfx-add is running; delete ${lock} if not`);
+  assert.equal(readFileSync(join(root, lock), "utf8"), "owned by another process");
+});
+
+test("SIGINT and SIGTERM release the acquired gfx-add lock", timeout, t => {
+  const root = mkdtempSync(join(tmpdir(), "gfx-add-signal-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "src"));
+  writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module", dependencies: { remotion: "*" } }));
+  writeFileSync(join(root, "src/place.json"), JSON.stringify(sheet));
+  writeFileSync(join(root, "src/brand.json"), "{}");
+  const cli = fileURLToPath(new URL("../scripts/gfx-add.mts", import.meta.url));
+  for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
+    // Importing the project config happens while the lock is held. Deliver the Node signal event on all platforms.
+    writeFileSync(join(root, "src/gfxItems.ts"), `${SENTINEL}\nprocess.emit("${signal}"); throw Error("signal ignored");`);
+    const result = spawnSync(process.execPath, [cli, "--at", "0,0", "--kind", "arrow"],
+      { cwd: root, encoding: "utf8", timeout: 4000 });
+    assert.equal(result.status, code, result.stderr);
+    assert.equal(existsSync(join(root, "src/gfxItems.ts.gfx-add.lock")), false);
+  }
+});
+
+test("CLI previews, writes, and edits from saved inputs without measuring again", { timeout: 40_000 }, async t => {
+  const review = fileURLToPath(new URL("../../review/", import.meta.url));
+  const root = mkdtempSync(join(review, ".gfx-add-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(new URL("../src/", import.meta.url), join(root, "src"), { recursive: true });
+  const fixture = join(review, "test/fixtures/radix-room/src");
+  cpSync(join(fixture, "generated"), join(root, "src/generated"), { recursive: true });
+  copyFileSync(join(fixture, "scene.json"), join(root, "src/scene.json"));
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(new URL("../scripts/gfx-add.mts", import.meta.url), join(root, "scripts/gfx-add.mts"));
+  mkdirSync(join(root, "review"));
+  const write = (file: string, value: unknown) => writeFileSync(join(root, file), JSON.stringify(value));
+  write("review/notes.json", { notes: [pin, { ...pin, id: 2, point: { u: 1, v: 2, y: 11 } }, { ...pin, id: 3, where: undefined }] });
+  write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
+  write("src/place.json", sheet);
+  writeFileSync(join(root, "STATE.md"), approved);
+  // Exercise the normal CLI and file lifecycle using the tools' stdout and JSON contracts.
+  writeFileSync(join(root, "tools-fixture.cjs"), `
+    const fs = require("node:fs");
+    const cp = require("node:child_process");
+    const record = args => fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
+    cp.execFileSync = (python, args) => {
+      const fixture = JSON.parse(fs.readFileSync("measure.json", "utf8"));
+      record(args);
+      if (args[1] === "scripts/export-gfx.mts" || args[1] === "tools/gfxcover.py") {
+        const names = Object.keys(JSON.parse(fs.readFileSync("tools/out/gfx/pieces.json")));
+        const items = names.map(name => ({name, kind:name.split("-").pop(), f0:0, done:6, f1:20,
+          inFrame:Array.from({length:20}, (_, f) => Number(!fixture.later || f !== 10)),
+          ground:/-(route|paint)$/.test(name), rows:fixture.later ? [[0.2,0], [14/30,1]] : fixture.fail ? [[0.2,1]] : []}));
+        if (args[1] === "scripts/export-gfx.mts") {
+          if (python !== process.execPath) throw Error("Wrong Node invocation");
+          fs.writeFileSync("tools/out/gfx_projection.json", JSON.stringify({fps:30, frames:20, items}));
+          return items.map(it => it.kind + ' "' + it.name + '": draws 0.00-0.20 s\\n' +
+            (fixture.smallCaps ? "  capitals about 17-30 px on a 1920x1080 frame while it can be read   <-- under 18 px: move it"
+              : "  capitals about 28-30 px on a 1920x1080 frame while it can be read")).join("\\n");
+        }
+        if (JSON.stringify(args) !== JSON.stringify(["-I","tools/gfxcover.py","--json","tools/out/gfx_cover.json"])) throw Error("Wrong cover args");
+        fs.writeFileSync(args[3], JSON.stringify({fps:30, step:8, items}));
+        return "";
+      }
+      if (python !== "fixture-python" || args[0] !== "-I") throw Error("Wrong Python invocation");
+      if (args[1] === "tools/vclear.py") return fixture.samples.map((g, i) =>
+        "UV (" + args[2+i*2] + ", " + args[3+i*2] + ") r 0.35: 100 splats; ground " + g +
+        " m; underside overhead 7.20 m; clear 2.90 m; opacity in the gap 0.0 (near 0 = nothing hangs between)"
+      ).join("\\n");
+      if (args[1] !== "tools/roadsurface.py") throw Error("Unexpected " + args[1]);
+      const name = args[args.indexOf("--name") + 1];
+      const from = args[2].split(",").map(Number), to = args[3].split(",").map(Number);
+      const du = to[0]-from[0], dv = to[1]-from[1], len = Math.hypot(du, dv), step = 0.1;
+      const half = +args[args.indexOf("--half")+1], ns = Math.ceil(len / step)+1, nd = Math.ceil(2*half/step)+1;
+      const origin = [from[0]+half*dv/len, from[1]-half*du/len];
+      const h = Array(ns*nd).fill(fixture.floor ?? 0);
+      if (fixture.edge) h[(Math.round(half/step)-1)*ns+1] += 0.1;
+      if (fixture.stepAt !== undefined) {
+        for (let k = 0; k < h.length; k++) if (k%ns * step >= fixture.stepAt - 1e-9) h[k] += 0.16;
+      }
+      const captured = h.map((_, k) => Number(!fixture.empty && (fixture.stepAt !== undefined || k%ns < ns/2)));
+      const grid = { from, to, origin, step, ns, nd, along:[du/len,dv/len], across:[-dv/len,du/len],
+        hMed:h, hTop:h, holes:[], captured:fixture.legacy ? undefined : captured };
+      fs.writeFileSync("src/generated/paint_" + name + ".json", JSON.stringify(grid));
+      return "wrote src/generated/paint_" + name + ".json (1 KB): " + ns + "x" + nd + " at 0.1 m, " +
+        "y=[+0.000..+0.000] m, holes=0, filled h:0 light:0";
+    };
+    cp.spawn = (python, args) => {
+      if (python !== "fixture-python" || args[0] !== "-I" || args[1] !== "tools/gfxstills.py" ||
+          args[2] !== "--tiles" || args[4] !== "--out" || args[5] !== "tools/out/gfx/sheet.jpg") throw Error("Wrong stills invocation");
+      record(args);
+      const tiles = JSON.parse(args[3]);
+      const lines = ["expected 44 s", "sheet tools/out/gfx/sheet.jpg (" + tiles.length + " tiles)"];
+      for (const t of tiles.filter(t => t.gfx && t.check)) {
+        if (t.check === "light") fs.writeFileSync("tools/out/gfx/light-checked.json", "{}");
+        lines.push("changed " + t.label + " 42 px");
+        if (t.check === "ground") lines.push("warning: " + t.piece + " may not read (42 px changed)");
+      }
+      const child = new (require("node:events").EventEmitter)();
+      child.stdout = require("node:stream").Readable.from([lines.join("\\n")+"\\n"]);
+      child.stdout.on("end", () => setImmediate(() => child.emit("close", 0)));
+      return child;
+    };
+    require("node:module").syncBuiltinESMExports();`);
+  write("measure.json", { edge: true, samples: ["-0.030", "-0.031", "-0.032"] });
+  const run = (...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args],
+    { cwd: root, encoding: "utf8", timeout: 8000, env: { ...process.env, PYTHON: "fixture-python" } });
+  const calls = () => readFileSync(join(root, "calls.jsonl"), "utf8").trimEnd().split("\n").map(s => JSON.parse(s) as string[]);
+  const items = () => readFileSync(join(root, "src/gfxItems.ts"), "utf8");
+  const savedPath = join(root, "tools/out/gfx/pieces.json");
+  const args = ["--note", "1", "--kind", "title", "--ground", "-0.3", "--text", "West"];
+  const before = items();
+  write("package.json", { name: "fixture", type: "module", dependencies: { playcanvas: "*" } });
+  const refusedBatch = run("--note", "1", "--kind", "title", "--text", "West", "--note", "2", "--kind", "arrow");
+  assert.equal(refusedBatch.status, 1);
+  assert.match(refusedBatch.stderr, /PlayCanvas/);
+  assert.equal(items(), before);
+  assert.equal(existsSync(savedPath), false);
+  assert.equal(existsSync(join(root, "calls.jsonl")), false);
+  write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
+  const fields = run("--fields", "paint");
+  assert.equal(fields.status, 0, fields.stderr);
+  assert.match(fields.stdout, /glyphs.*left/);
+  const dry = run(...args, "--dry-run");
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.equal(dry.stdout.trimEnd().split("\n").at(-1),
+    "estimate: about 30k tokens per piece with a note; without a note expect about 45k (finding the spot); a new design is far more");
+  assert.equal(existsSync(join(root, "calls.jsonl")), false);
+  assert.equal(items(), before);
+  assert.equal(existsSync(savedPath), false);
+  const help = run("--help").stdout;
+  assert.match(help, /use this height instead of measuring/);
+  assert.deepEqual(help.split(/\r?\n/).flatMap(line => line.match(/^--[\w-]+/) ?? []).sort(),
+    "--help --at --note --kind --design --text --glyph --along-walk --target --target-note --to --to-note --ground --t0 --fields --set --dry-run --no-stills --stills-only".split(" ").sort());
+  const at = run("--at", "3,-1", "--kind", "title", "--text", "West", "--ground", "0", "--t0", "1", "--dry-run");
+  assert.equal(at.status, 0, at.stderr);
+  const projectModule = (file: string) => import(pathToFileURL(join(root, "src", file)).href);
+  const [motion, track, room] = await Promise.all(["motion.ts", "track.ts", "room.ts"].map(projectModule));
+  const { measureFootprint, otherPieceBoxes } = await projectModule("gfxAddFootprint.ts");
+  const cam = { frames: 4, frameSize: [1920,1080], hFov: 90,
+    pose: (f: number) => ({ pos: [f === 3 ? 40 : 0, [2.2, 1, 2, 2.2][f], 0], quat: [0,0,0,1] }) };
+  const route = { kind: "route", from: {u:0,v:-4}, to: {u:0,v:-8}, lane:2, step:4, h:[0,0] };
+  await t.test("a finished route grows then leaves frame; the maximum supplies the still and its mask", timeout, () => {
+    const footprint = measureFootprint(route, cam, 1, 4);
+    assert.equal(footprint.frame, 2);
+    assert.deepEqual(footprint.box.map(Math.round), [720,780,1200,1020]);
+    assert.ok(Math.abs(footprint.area - 86400) < 1e-6);
+    assert.deepEqual(footprint, measureFootprint(route, cam, 2, 3));
+    assert.ok(measureFootprint(route, cam, 1, 2).area < footprint.area);
+    assert.deepEqual(measureFootprint(route, cam, 3, 4), { frame: 3, area: 0, box: [0,0,0,0], poly: [] });
+    assert.deepEqual(measureFootprint(route, cam, 4, 4), { frame: undefined, area: 0, box: [0,0,0,0], poly: [] });
+  });
+  const arrow = { kind:"arrow", name:"turn", t0:0, until:2, at:{u:0,v:-5,y:1}, ground:0, target:{u:1,v:-5}, drop:1 };
+  const staticCam = { ...cam, fps:30, frames:90, pose:() => cam.pose(1) };
+  const boxAt = (f: number) => otherPieceBoxes([{ ...route, name:"lane" }, arrow], "lane", f, staticCam, motion);
+  assert.equal(boxAt(30).length, 1);
+  assert.notDeepEqual(boxAt(0), boxAt(30));
+  assert.deepEqual(boxAt(60), []);
+  const crossing = measureFootprint({ ...route, from: {u:0,v:1}, to: {u:0,v:-4} }, cam, 1, 2);
+  assert.deepEqual(crossing.box.map(Math.round), [420,780,1500,1080]);
+  assert.ok(Math.abs(crossing.area - 234000) < 0.01);
+  const flat = { origin:[0,-8], along:[1,0], across:[0,1], ns:2, nd:2, step:8,
+    hTop:[0,0,0,0], light:Array(12).fill(1), sun:[0,0,0,0] };
+  const paint = { kind:"paint", ground:flat, at:{u:0,v:-6}, along:{u:1,v:0}, glyphs:["left"], cap:2 };
+  assert.deepEqual(measureFootprint(paint, cam, 1, 2).box.map(Math.round), [768,677,1152,732]);
+  assert.equal(measureFootprint(paint, cam, 1, 4).frame, 2);
+  const { pos } = track.frameInputs(motion.FPS, motion, track.PHONE);
+  const [u, v] = room.worldToRoom(pos[0], pos[2]);
+  assert.ok(at.stdout.includes("faceToward: " + JSON.stringify({ u, v })));
+  const noteEye = track.frameInputs(pin.frame, motion, track.PHONE).pos;
+  const [nu, nv] = room.worldToRoom(noteEye[0], noteEye[2]);
+  for (const kind of ["title", "dimension"]) {
+    const noWhere = run("--note", "3", "--kind", kind, "--text", "West", "--ground", "0", "--t0", "1", "--dry-run");
+    assert.equal(noWhere.status, 0, noWhere.stderr);
+    assert.ok(noWhere.stdout.includes("faceToward: " + JSON.stringify({ u: nu, v: nv })));
+  }
+  const beforeBatch = calls().length;
+  const batch = run("--note", "1", "--kind", "arrow", "--target-note", "2",
+    "--note", "2", "--kind", "route", "--design", "paintedLane", "--along-walk", "6", "--ground", "0", "--dry-run");
+  assert.equal(batch.status, 0, batch.stderr);
+  assert.match(batch.stdout, /target: \{"u":1,"v":2\}/);
+  assert.match(batch.stdout, /import note2_route_ground from "\.\/generated\/paint_note2-route\.json"/);
+  assert.match(batch.stdout, /lane: 0\.5/);
+  assert.match(batch.stderr, /uncaptured along/);
+  assert.match(batch.stderr, /shorter or moved/);
+  assert.equal(batch.stderr.trim().split(/\r?\n/).filter(s => /roadsurface reruns|uncaptured along/.test(s)).length, 1);
+  assert.match(batch.stderr, /roadsurface reruns: --half 0\.50.*--half 0\.45.*--half 0\.40/);
+  assert.match(batch.stdout, /extended.*last heading/);
+  const [clear, ...roads] = calls().slice(beforeBatch);
+  assert.equal(clear[1], "tools/vclear.py");
+  assert.equal(clear.length, 8);
+  for (const i of [4, 6]) assert.ok(Math.abs(Math.hypot(+clear[i]-3, +clear[i+1]+1) - 0.25) < 1e-9);
+  assert.deepEqual(roads.map(a => a[a.indexOf("--half") + 1]), ["0.55", "0.5", "0.45", "0.4"]);
+  assert.ok(roads.slice(1).every(a => a[a.indexOf("--slab") + 1] === "-0.06,0.08"));
+  assert.equal(existsSync(join(root, "src/generated/paint_note2-route.json")), false);
+  assert.equal(items(), before);
+  assert.equal(existsSync(savedPath), false);
+  write("measure.json", { stepAt: 2.3 });
+  const beforeCut = calls().length;
+  const truncated = run("--note", "1", "--kind", "route", "--along-walk", "6", "--ground", "0", "--dry-run");
+  assert.equal(truncated.status, 0, truncated.stderr);
+  assert.match(truncated.stdout, /the floor changes level after 2\.30 m; the lane stops at 2\.15 m/);
+  assert.doesNotMatch(truncated.stdout, /extended/);
+  const cutCalls = calls().slice(beforeCut);
+  assert.equal(cutCalls.length, 2);
+  const [endU, endV] = cutCalls[1][3].split(",").map(Number);
+  assert.ok(Math.abs(Math.hypot(endU - pin.point.u, endV - pin.point.v) - 2.15) < 1e-8);
+  assert.ok(truncated.stdout.includes("to: " + JSON.stringify({ u: endU, v: endV })));
+  write("measure.json", { stepAt: 1.1 });
+  const short = run("--note", "1", "--kind", "route", "--along-walk", "6", "--ground", "0", "--no-stills");
+  assert.equal(short.status, 1);
+  assert.match(short.stderr, /the floor changes level after 1\.10 m; the lane stops at 0\.95 m \(under 1 m\)/);
+  assert.equal(calls().length, beforeCut + 3);
+  assert.equal(items(), before);
+  write("measure.json", { samples: ["+0.000", "+0.030", "+0.050"] });
+  const disagree = run("--note", "1", "--kind", "dimension", "--text", "Clearance", "--no-stills");
+  assert.equal(disagree.status, 1);
+  assert.match(disagree.stderr, /differ by 0\.050/);
+  assert.equal(items(), before);
+  write("measure.json", { samples: ["+0.000", "+0.005", "+0.010"] });
+  const dimension = run("--note", "1", "--kind", "dimension", "--text", "Clearance", "--no-stills");
+  assert.equal(dimension.status, 0, dimension.stderr);
+  assert.match(items(), /top: 7\.2/);
+  write("src/generated/floor.json", { x0: -100, z0: -100, res: 200, nx: 1, nz: 1, h: [4.3] });
+  write("measure.json", { samples: ["+nan", "+nan", "+nan"], floor: 4.3, stepAt: 2.3 });
+  const upper = run("--note", "2", "--kind", "route", "--along-walk", "6", "--no-stills");
+  assert.equal(upper.status, 0, upper.stderr);
+  assert.match(upper.stdout, /walk floor at frame 75: 4\.30/);
+  assert.match(upper.stdout, /Ground footprint \d+ px2/);
+  assert.ok(upper.stdout.trim().split(/\r?\n/).length <= 6);
+  // The slab is relative to the mapped 4.3 m floor at the anchor.
+  const mappedArgs = calls().filter(a => a[1] === "tools/roadsurface.py").at(-1)!;
+  const bounds = mappedArgs[mappedArgs.indexOf("--slab") + 1].split(",").map(Number);
+  assert.ok(Math.abs(bounds[0] + 0.06) < 0.01 && Math.abs(bounds[1] - 0.08) < 0.01);
+  const unmapped = run("--at", "300,300", "--kind", "title", "--text", "Hall", "--dry-run");
+  assert.equal(unmapped.status, 0, unmapped.stderr);
+  const probeArgs = calls().at(-1)!;
+  const absoluteBounds = probeArgs[probeArgs.indexOf("--slab") + 1].split(",").map(Number);
+  assert.ok(Math.abs(absoluteBounds[0] - 4.24) < 0.01 && Math.abs(absoluteBounds[1] - 4.38) < 0.01);
+  assert.equal(existsSync(join(root, "src/generated/paint_at1-title.json")), false);
+  const surfaceFile = join(root, "src/generated/paint_note2-route.json");
+  const prior = readFileSync(surfaceFile, "utf8");
+  const shortened = JSON.parse(readFileSync(savedPath, "utf8"))["note2-route"].line;
+  assert.ok(Math.abs(Math.hypot(shortened.to.u - shortened.from.u, shortened.to.v - shortened.from.v) - 2.15) < 1e-8);
+  assert.deepEqual(JSON.parse(prior).to, [shortened.to.u, shortened.to.v]);
+  rmSync(surfaceFile);
+  const missingGrid = run("--set", "note2-route.lane=1.2", "--no-stills");
+  assert.equal(missingGrid.status, 1);
+  assert.match(missingGrid.stderr, /Missing ground import.*paint_note2-route\.json/);
+  assert.doesNotMatch(missingGrid.stderr, /ENOENT/);
+  writeFileSync(surfaceFile, prior);
+  write("measure.json", { samples: ["+nan", "+nan", "+nan"], floor: 4.3, empty: true });
+  const empty = run("--note", "2", "--kind", "route", "--to", "1,4", "--no-stills");
+  assert.equal(empty.status, 1);
+  assert.match(empty.stderr, /No captured floor splats/);
+  assert.equal(readFileSync(surfaceFile, "utf8"), prior);
+  const upperArrow = run("--at", "0,0", "--t0", "100", "--kind", "arrow", "--dry-run");
+  assert.equal(upperArrow.status, 1);
+  assert.match(upperArrow.stdout, /aiming 3 m along the last heading/);
+  assert.match(upperArrow.stderr, /No captured floor splats/);
+  const hold = run("--at", "3,4", "--t0", "100", "--kind", "route", "--along-walk", "6", "--ground", "4.3", "--dry-run");
+  assert.equal(hold.status, 0, hold.stderr);
+  assert.match(hold.stdout, /Followed 0\.00 m of walk, extended 6\.00 m/);
+  write("measure.json", { samples: ["+0.000", "+0.000", "+0.000"], legacy: true });
+  const legacyGrid = run("--note", "2", "--kind", "paint", "--glyph", "left", "--to", "1,4", "--dry-run");
+  assert.equal(legacyGrid.status, 0, legacyGrid.stderr);
+  assert.match(legacyGrid.stdout, /coverage unknown/);
+  const beforeBadNote = items();
+  const savedBeforeBadNote = readFileSync(savedPath, "utf8");
+  const callsBeforeBadNote = calls();
+  write("package.json", { name: "fixture", type: "module", dependencies: { playcanvas: "*" } });
+  const refusedEdit = run(...args, "--set", "note2-route.design=paintedLane");
+  assert.equal(refusedEdit.status, 1);
+  assert.match(refusedEdit.stderr, /PlayCanvas/);
+  assert.equal(items(), beforeBadNote);
+  assert.equal(readFileSync(savedPath, "utf8"), savedBeforeBadNote);
+  write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
+  for (const invalid of [["--note", "9", "--kind", "arrow"], ["--at", "0,0", "--kind", "arrow", "--target-note", "9"],
+    ["--at", "0,0", "--kind", "route", "--to-note", "9"]]) {
+    const badNote = run(...args, ...invalid, "--no-stills");
+    assert.equal(badNote.status, 1);
+    assert.match(badNote.stderr, /9.*\?/);
+    assert.equal(items(), beforeBadNote);
+    assert.equal(readFileSync(savedPath, "utf8"), savedBeforeBadNote);
+    assert.deepEqual(calls(), callsBeforeBadNote);
+  }
+  const add = run(...args, "--no-stills");
+  assert.equal(add.status, 0, add.stderr);
+  const saved = JSON.parse(readFileSync(savedPath, "utf8"))["note1-title"];
+  assert.deepEqual(saved.faceToward, pin.where);
+  assert.deepEqual(saved.anchor, { u: 3, v: -1 });
+  assert.equal(saved.t0, pin.t);
+  write("review/notes.json", { notes: [] });
+  write("measure.json", { fail: true });
+  const callsBeforeSet = calls().length;
+  const set = run("--set", "note1-title.cap=1.2", "--stills-only");
+  assert.equal(set.status, 1, set.stderr);
+  assert.match(set.stdout, /FAIL - covered while read/);
+  assert.match(items(), /cap: 1\.2/);
+  assert.equal(JSON.parse(readFileSync(savedPath, "utf8"))["note1-title"].set.cap, 1.2);
+  assert.doesNotMatch(set.stdout, /ground and underside|road surface|walk direction/);
+  assert.match(set.stdout, /expected 44 s[\s\S]*visible: 42 px in its footprint; may not read/);
+  assert.match(set.stdout.trimEnd(), /sheet tools\/out\/gfx\/sheet.jpg \(\d+ tiles\); project light: 42 px changed$/);
+  assert.doesNotMatch(set.stdout, /[—·²]/);
+  const [exportCall, coverCall, sheetCall, ...other] = calls().slice(callsBeforeSet);
+  assert.deepEqual(exportCall, ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "scripts/export-gfx.mts"]);
+  assert.deepEqual(coverCall, ["-I", "tools/gfxcover.py", "--json", "tools/out/gfx_cover.json"]);
+  assert.deepEqual(other, []);
+  const tiles: ReturnType<typeof import("../src/gfxAddReport.ts").buildTiles> = JSON.parse(sheetCall[3]);
+  assert.equal(tiles.filter(t => t.check === "light").length, 2);
+  assert.ok(tiles.some(t => t.piece === "note1-title" && t.role === "cover" && t.frame === 6));
+  const ground = tiles.filter(t => t.check === "ground");
+  assert.equal(ground.length, 2);
+  const groundDone = tiles.find(t => t.piece === ground[0].piece && t.role === "done")!.frame;
+  assert.ok(groundDone >= 6 && groundDone < 20);
+  assert.ok(ground.every(t => t.frame === groundDone && t.box?.length === 4 && t.box.every(Number.isFinite)));
+  assert.ok(ground.every(t => Array.isArray(t.poly) && Array.isArray(t.exclude)));
+  const { settled } = await projectModule("gfxPlan.ts");
+  const title = { kind: "title", t0: pin.t, lines: ["West"], cap: 1.2 };
+  assert.equal(tiles.find(t => t.piece === "note1-title" && t.role === "draws")?.frame,
+    Math.round((pin.t + settled(title) / 2) * motion.FPS));
+  writeFileSync(join(root, "src/gfxItems.ts"), items().replace(SENTINEL,
+    '{ kind: "title", name: "hand", t0: 0, at: {u:2,v:0}, faceToward:{u:0,v:0}, cap:30, base:-10, lines:["Hall"] },\n    ' + SENTINEL));
+  const after = items();
+  const savedBeforeStills = readFileSync(savedPath, "utf8");
+  const beforeStills = calls().length;
+  const stills = run("--stills-only");
+  assert.equal(stills.status, 0, stills.stderr);
+  assert.match(stills.stdout, /not in pieces\.json: hand \(left as is\)/);
+  const rerender = calls().slice(beforeStills);
+  assert.equal(rerender.length, 1);
+  assert.equal(rerender[0][1], "tools/gfxstills.py");
+  const rerenderTiles: typeof tiles = JSON.parse(rerender[0][3]);
+  assert.ok(rerenderTiles.filter(t => t.check === "ground").every(t => t.frame === groundDone));
+  assert.ok(rerenderTiles.every(t => t.check !== "light" && t.piece !== "hand"));
+  assert.ok(rerenderTiles.some(t => t.check === "ground" && t.exclude?.length === 1), JSON.stringify(rerenderTiles));
+  assert.equal(readFileSync(savedPath, "utf8"), savedBeforeStills);
+  assert.equal(items(), after);
+  write("measure.json", { smallCaps: true });
+  const beforePlainSet = calls().length;
+  const plainSet = run("--set", "note1-title.cap=0.7");
+  assert.equal(plainSet.status, 1, plainSet.stderr);
+  assert.match(plainSet.stdout, /FAIL - capitals under 18 px/);
+  assert.match(items(), /cap: 0\.7/);
+  const editedCalls = calls().slice(beforePlainSet);
+  assert.deepEqual(editedCalls.map(a => a[1]),
+    ["scripts/export-gfx.mts", "tools/gfxcover.py", "tools/gfxstills.py"]);
+  assert.ok((JSON.parse(editedCalls[2][3]) as typeof tiles).every(t => t.piece === "note1-title"));
+  write("measure.json", { later: true });
+  const eye = track.frameInputs(6, motion, track.PHONE).pos;
+  const [nearU, nearV] = room.worldToRoom(eye[0] + 0.1, eye[2]);
+  const later = run("--set", `note1-title.at=${JSON.stringify({u:nearU,v:nearV})}`,
+    "--set", "note1-title.t0=0", "--set", `note1-title.base=${eye[1] + 4.3 - 0.35}`, "--no-stills");
+  assert.equal(later.status, 0, later.stderr);
+  assert.match(later.stdout, /covered later at 0\.47 s \(in passing\)/);
+  assert.match(later.stdout, /the walk passes 0\.\d+ m from it at .* s; ask the user before moving it/);
+  assert.doesNotMatch(later.stdout, /FAIL/);
+  const legacy = before.replace(SENTINEL, "// existing project");
+  writeFileSync(join(root, "src/gfxItems.ts"), legacy);
+  const savedBeforeMarker = readFileSync(savedPath, "utf8"), beforeMarkerCalls = calls().length;
+  for (const kind of ["route", "paint"]) {
+    const missing = run("--at", "1,1", "--kind", kind, "--to", "5,1");
+    assert.equal(missing.status, 1);
+    assert.equal(missing.stderr.trimEnd().replaceAll("\r\n", "\n"),
+      "Add this line inside items: [ in src/gfxItems.ts:\n    // gfx-add: new entries go above this line\nthen rerun");
+    assert.equal(missing.stdout, "");
+    assert.equal(calls().length, beforeMarkerCalls);
+    assert.equal(items(), legacy);
+    assert.equal(readFileSync(savedPath, "utf8"), savedBeforeMarker);
+  }
+  writeFileSync(join(root, "src/gfxItems.ts"), before);
+  write("package.json", { name: "fixture", dependencies: { playcanvas: "*" } });
+  const refused = run("--at", "1,1", "--kind", "arrow", "--ground", "0");
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /PlayCanvas/);
+  assert.equal(items(), before);
+  write("src/place.json", { name: "", measured: null });
+  const noSheet = run("--at", "1,1", "--kind", "title", "--ground", "0");
+  assert.match(noSheet.stderr, /python -I tools\/placesheet.py/);
+  assert.equal(items(), before);
+});
