@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { loadDrafts, mutateDrafts, type Draft } from "./drafts.mts";
+import type { FoldCaller } from "./history.mts";
 import { loadNotes, mutateNotes, type Note, type Stage } from "./notes.mts";
 
 export type { Stage };
@@ -8,9 +9,10 @@ export type RequestHistory = {
   lastStepId(): number;
   /**
    * Makes the request's one agent step, folding in the own edits of `caller` (one, or several: the closing caller and
-   * the earlier takers it adopted the request from); `separate` names the agent's writes left as their own steps (see history.mts).
+   * the earlier takers it adopted the request from, each up to its handover); `separate` names the agent's writes left
+   * as their own steps (see history.mts).
    */
-  groupAsAgent(sinceStepId: number, requestId: string, label: string, caller?: string | readonly string[]): { separate?: { rel: string; steps: number[] }[] } | void;
+  groupAsAgent(sinceStepId: number, requestId: string, label: string, caller?: FoldCaller | readonly FoldCaller[]): { separate?: { rel: string; steps: number[] }[] } | void;
   list?(limit?: number): { id: number; who: string; requestId: string | null }[];
 };
 
@@ -79,9 +81,9 @@ export type HeldRequest = { id: string; takenBy: string };
 
 /**
  * take's full answer: the request handed out (`adopted` when it was taken by a caller whose session has ended), or
- * nothing, with `held` naming the requests other callers hold (left out when there are none).
+ * nothing, with `held` naming the requests other callers hold (empty when there are none).
  */
-export type TakeResult = { request: Request; adopted?: true } | { none: true; unsent: number; held?: HeldRequest[] };
+export type TakeResult = { request: Request; adopted?: true } | { none: true; unsent: number; held: HeldRequest[] };
 
 const REQUEST_ID_RE = /^([dn])([1-9]\d*)$/;
 
@@ -113,18 +115,44 @@ const untake = (x: Draft | Note): void => {
 export type IsGone = (caller: string) => boolean;
 const neverGone: IsGone = () => false;
 
+/** The newest agent step the journal holds for request `id` after step `since`, or null. */
+const lastFiled = (history: RequestHistory, id: string, since: number): number | null => {
+  if (typeof history.list !== "function") return null;
+  let newest: number | null = null;
+  for (const s of history.list()) if (s.who === "agent" && s.requestId === id && s.id > since) newest = Math.max(newest ?? s.id, s.id);
+  return newest;
+};
+
+/** The earlier takers a request was adopted from, as stored (entries of another shape are left out). */
+const earlierTakers = (x: Draft | Note): { caller: string; until: number }[] =>
+  (Array.isArray(x.takenFrom) ? x.takenFrom : []).filter((e) => e !== null && typeof e === "object" && typeof e.caller === "string" && typeof e.until === "number");
+
 /**
- * Hands a request whose taker's session has ended to `caller`. `takenAt` is kept, so the close still folds every
- * write since the original take; the earlier taker goes in `takenFrom`, so its own edits fold in too.
+ * Hands request `id`, whose taker's session has ended, to `caller`. `takenAt` is kept, so the close still folds every
+ * write since the original take. The earlier taker goes in `takenFrom` with the history's last step now: its own
+ * edits up to the handover fold in too, and any it makes later (it was only quiet, and works another request) stay out.
+ * An open request whose step the journal already holds (the user reopened it from the page, which keeps its taker and
+ * takenAt) starts its new round after that step, so the close makes the new round's own step.
  */
-const adopt = (x: Draft | Note, caller: string): void => {
-  const from = [...(x.takenFrom ?? []), x.takenBy].filter((c): c is string => typeof c === "string" && c !== caller);
-  x.takenFrom = [...new Set(from)];
+const adopt = (x: Draft | Note, caller: string, history: RequestHistory, id: string): void => {
+  if (x.status === "open" && typeof x.takenAt === "number") {
+    const filed = lastFiled(history, id, x.takenAt);
+    if (filed !== null) x.takenAt = filed;
+  }
+  const from = earlierTakers(x).filter((e) => e.caller !== caller && e.caller !== x.takenBy);
+  if (typeof x.takenBy === "string" && x.takenBy !== caller) from.push({ caller: x.takenBy, until: history.lastStepId() });
+  x.takenFrom = from;
   x.takenBy = caller;
 };
 
 /** Whose own edits a close folds in: the closing caller's, and those of the earlier takers it adopted the request from. */
-const callersOf = (x: Draft | Note, caller: string): string[] => [...new Set([caller, ...(x.takenFrom ?? [])])];
+const callersOf = (x: Draft | Note, caller: string): FoldCaller[] => [caller, ...earlierTakers(x).filter((e) => e.caller !== caller)];
+
+/** The open requests `caller` holds other than `id`. */
+const heldBy = (caller: string, drafts: Draft[], notes: Note[], id: string): string[] => [
+  ...drafts.filter((d) => d.status === "open" && d.stage === "taken" && d.takenBy === caller).map((d) => `d${d.id}`),
+  ...notes.filter((n) => n.status === "open" && noteStage(n) === "taken" && n.takenBy === caller).map((n) => `n${n.id}`),
+].filter((x) => x !== id);
 
 export const draftToRequest = (d: Draft): Request => ({
   id: `d${d.id}`,
@@ -356,20 +384,21 @@ export const takeRequest = (
         if (o.kind === "draft") saveDrafts = true;
         else saveNotes = true;
       };
-      const heldBy = (o: Open): string | null =>
+      const holder = (o: Open): string | null =>
         o.stage === "taken" && typeof o.entry.takenBy === "string" && o.entry.takenBy !== caller ? o.entry.takenBy : null;
 
       // The caller's own taken request first (an idempotent repeat).
       const own = open.find((o) => o.stage === "taken" && o.entry.takenBy === caller);
       if (own) return { save: false, value: { request: own.request() } as TakeResult };
 
-      // Then a request whose taker's session has ended: adopted, with its takenAt.
+      // Then a request whose taker's session has ended: adopted, with its takenAt. (A caller only ever holds one: its
+      // own comes first above, and a close never adopts for a caller that holds another.)
       const orphan = open.find((o) => {
-        const by = heldBy(o);
+        const by = holder(o);
         return by !== null && isGone(by);
       });
       if (orphan) {
-        adopt(orphan.entry, caller);
+        adopt(orphan.entry, caller, history, orphan.request().id);
         changed(orphan);
         return { save: saveNotes, value: { request: orphan.request(), adopted: true } as TakeResult };
       }
@@ -387,10 +416,10 @@ export const takeRequest = (
 
       const unsent = open.filter((o) => o.stage === "draft").length;
       const held = open.flatMap((o) => {
-        const by = heldBy(o);
+        const by = holder(o);
         return by === null ? [] : [{ id: o.request().id, takenBy: by }];
       });
-      return { save: false, value: { none: true as const, unsent, ...(held.length ? { held } : {}) } as TakeResult };
+      return { save: false, value: { none: true as const, unsent, held } as TakeResult };
     });
     return { save: saveDrafts, value: result };
   });
@@ -487,11 +516,11 @@ export const closeRequest = (
   let adopted = false;
   /** Files the step unless it exists; false when it could not be saved (`failure` holds why). */
   let failure = "";
-  const group = (takenAt: number, open: boolean, callers: string[]): boolean => {
+  const group = (takenAt: number, open: boolean, callers: FoldCaller[]): boolean => {
     // An open request has its step only when the journal holds it (a save of the request that failed after the step):
     // the in-memory mark is not asked, as a reopened request taken again can repeat an old takenAt.
     const filed = open
-      ? typeof history.list === "function" && history.list().some((s) => s.who === "agent" && s.requestId === id && s.id > takenAt)
+      ? lastFiled(history, id, takenAt) !== null
       : isAlreadyGrouped(history, projectDir, id, takenAt);
     if (filed) return true;
     try {
@@ -503,6 +532,8 @@ export const closeRequest = (
       return false;
     }
     markGrouped(history, projectDir, id, takenAt);
+    // The step of an adopted request (also when an earlier close that adopted it could not save its step) says so.
+    if (callers.length > 1) adopted = true;
     return true;
   };
   const refused = (): CloseConflictError =>
@@ -511,16 +542,30 @@ export const closeRequest = (
     );
 
   type Outcome = { request: Request; refused: boolean };
-  // Called with the store's lock held. A request someone else took, or one done with another reply, throws as before.
-  const settle = <T extends Draft | Note>(entry: T, stage: Stage, toRequest: (x: T) => Request): { save: boolean; value: Outcome } => {
+  // Called with both stores' locks held. A request someone else took, or one done with another reply, throws as before.
+  const settle = <T extends Draft | Note>(
+    entry: T,
+    stage: Stage,
+    toRequest: (x: T) => Request,
+    holds: () => string[],
+  ): { save: boolean; value: Outcome } => {
     const takenBy = entry.takenBy ?? null;
-    /** Another caller's request is refused, unless its session has ended: then it is adopted (true when it was). */
-    const takeOver = (): boolean => {
+    /**
+     * Another caller's request is refused, unless its session has ended: then it is adopted (true when it was). A
+     * caller that holds another request does not adopt one whose step this close `folds`: its own edits for the one
+     * it holds would go into this step.
+     */
+    const takeOver = (folds: boolean): boolean => {
       if (takenBy === null || takenBy === caller) return false;
       if (!isGone(takenBy)) {
         throw new Error(`request ${id} is taken by another caller; close it with the caller id that took it`);
       }
-      adopt(entry, caller);
+      const mine = folds ? holds() : [];
+      if (mine.length) {
+        const one = mine.length === 1;
+        throw new Error(`request ${id} is taken by a session that has ended, but you hold ${mine.join(", ")}: close ${one ? mine[0] : "them"} or give ${one ? "it" : "them"} back before closing ${id}`);
+      }
+      adopt(entry, caller, history, id);
       adopted = true;
       return true;
     };
@@ -528,9 +573,10 @@ export const closeRequest = (
       if (entry.reply !== reply) {
         throw new Error(`request ${id} is already done with a different reply; send the same reply, or read it from GET /api/v1/requests/${id}`);
       }
-      const changed = takeOver();
       // A request left done without its step (an older window, or a save that failed): file it now, or take it back to taken.
-      if (entry.takenAt === null || entry.takenAt === undefined || group(entry.takenAt, false, callersOf(entry, caller))) {
+      const missing = typeof entry.takenAt === "number" && !isAlreadyGrouped(history, projectDir, id, entry.takenAt);
+      const changed = takeOver(missing);
+      if (!missing || group(entry.takenAt!, false, callersOf(entry, caller))) {
         return { save: changed, value: { request: toRequest(entry), refused: false } };
       }
       entry.status = "open";
@@ -540,7 +586,7 @@ export const closeRequest = (
     if (stage !== "taken") {
       throw new Error(`request ${id} is not taken; take it before closing`);
     }
-    const changed = takeOver();
+    const changed = takeOver(true);
     const takenAt = entry.takenAt ?? history.lastStepId();
     // The step first: if it cannot be saved, nothing else is saved and the request stays taken (by this caller, if adopted).
     if (!group(takenAt, true, callersOf(entry, caller))) return { save: changed, value: { request: toRequest(entry), refused: true } };
@@ -550,18 +596,22 @@ export const closeRequest = (
     return { save: true, value: { request: toRequest(entry), refused: false } };
   };
 
-  const outcome =
-    kind === "draft"
-      ? mutateDrafts(projectDir, (drafts) => {
-          const d = drafts.find((x) => x.id === num);
-          if (!d) throw new Error(`no request ${id}; read GET /api/v1/requests for the ids`);
-          return settle(d, d.stage, draftToRequest);
-        })
-      : mutateNotes(projectDir, (notes) => {
-          const n = notes.find((x) => x.id === num);
-          if (!n) throw new Error(`no request ${id}; read GET /api/v1/requests for the ids`);
-          return settle(n, noteStage(n), noteToRequest);
-        });
+  // Both stores, in take's lock order (drafts, then notes): an adoption asks what else the caller holds.
+  const outcome = mutateDrafts(projectDir, (drafts) => {
+    const settled = mutateNotes(projectDir, (notes) => {
+      const holds = () => heldBy(caller, drafts, notes, id);
+      if (kind === "draft") {
+        const d = drafts.find((x) => x.id === num);
+        if (!d) throw new Error(`no request ${id}; read GET /api/v1/requests for the ids`);
+        return { save: false, value: settle(d, d.stage, draftToRequest, holds) };
+      }
+      const n = notes.find((x) => x.id === num);
+      if (!n) throw new Error(`no request ${id}; read GET /api/v1/requests for the ids`);
+      const got = settle(n, noteStage(n), noteToRequest, holds);
+      return { save: got.save, value: got };
+    });
+    return { save: kind === "draft" && settled.save, value: settled.value };
+  });
   if (outcome.refused) throw refused();
   return { request: outcome.request, ...(note ? { note } : {}), ...(adopted ? { adopted: true as const } : {}) };
 };

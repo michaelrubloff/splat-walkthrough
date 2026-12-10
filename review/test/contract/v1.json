@@ -1135,6 +1135,13 @@
         },
         {
           "status": 409,
+          "when": "the request's taker has gone, but the closing caller holds another open request (it would fold that one's work into this step)",
+          "answer": {
+            "error": "request d1 is taken by a session that has ended, but you hold d2: close d2 or give it back before closing d1"
+          }
+        },
+        {
+          "status": 409,
           "when": "the request is done with a different reply",
           "answer": {
             "error": "request d1 is already done with a different reply; send the same reply, or read it from GET /api/v1/requests/d1"

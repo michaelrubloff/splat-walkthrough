@@ -1068,6 +1068,26 @@ test("check-in: connected for 45 s after the last one, then not; push follows th
   await expectRoute(w, "POST /api/v1/agent/checkin", "POST", "/api/v1/agent/checkin", { push: "yes" }, 400);
 });
 
+test("a caller that holds a request is refused when it closes another whose taker has gone: the 409 names the one it holds; closed, the adoption goes through", T, async (t) => {
+  let now = 1_000_000;
+  const w = await start(t, { agentLink: { now: () => now } });
+  const checkin = async (caller?: string): Promise<string> =>
+    (await call(w.url + "/api/v1/agent/checkin", "POST", { ...(caller ? { caller } : {}), push: false })).body.caller;
+  for (const text of ["first", "second"]) await create(w, { text });
+  await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
+  const a = await checkin();
+  const b = await checkin();
+  assert.equal((await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: a }, 200)).request.id, "d1");
+  assert.equal((await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: b }, 200)).request.id, "d2");
+  now += 46_000; // a's session has ended; b is working d2
+  await checkin(b);
+  const refused = await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d1/close", { caller: b, reply: "Closed d1." }, 409);
+  assert.equal(refused.error, "request d1 is taken by a session that has ended, but you hold d2: close d2 or give it back before closing d1");
+  await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d2/close", { caller: b, reply: "Did d2." }, 200);
+  const closed = await expectRoute(w, "POST /api/v1/requests/:id/close", "POST", R + "/d1/close", { caller: b, reply: "Closed d1." }, 200);
+  assert.equal(closed.adopted, true);
+});
+
 test("check-out: the caller counts as gone at once, also in the window's first 45 s, so its request goes to the next take; the page is told; a check-in makes it live again", T, async (t) => {
   const now = 1_000_000; // the window has been up 0 s throughout
   const w = await start(t, { agentLink: { now: () => now } });
@@ -1257,7 +1277,9 @@ test("a request whose taker has been quiet for 45 s is adopted by the next close
   const closed = await expectRoute(w, CLOSE, "POST", R + "/d1/close", { caller: c, reply: "Fitted." }, 200);
   assert.equal(closed.request.status, "done");
   assert.equal(closed.adopted, true);
-  assert.deepEqual([stored(1).takenBy, stored(1).takenAt, stored(1).takenFrom], [c, d1TakenAt, [a]]);
+  assert.deepEqual([stored(1).takenBy, stored(1).takenAt], [c, d1TakenAt]);
+  assert.deepEqual(stored(1).takenFrom.map((e: { caller: string }) => e.caller), [a], "the earlier taker");
+  assert.ok(stored(1).takenFrom[0].until >= d1TakenAt, "with the step its edits count to");
   const steps = (await call(w.url + "/api/v1/history", "GET")).body.steps as { who: string; requestId: string | null; files: { rel: string }[] }[];
   assert.deepEqual([steps[0].who, steps[0].requestId], ["agent", "d1"]);
   assert.ok(steps[0].files.some((f) => f.rel === blocking), "a's write and c's are in the step");

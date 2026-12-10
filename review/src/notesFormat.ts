@@ -11,7 +11,7 @@ export type Note = {
   stage?: Stage;
   takenBy?: string | null;
   takenAt?: number | null;
-  takenFrom?: string[]; // as on a draft: earlier takers whose sessions ended
+  takenFrom?: { caller: string; until: number }[]; // as on a draft: earlier takers whose sessions ended
   where: { u: number; v: number; y: number; place: number; world: Vec3 };
   looking: { yawDeg: number; pitchDeg: number; target: string | null };
   active: { walk: string | null; effects: string[]; graphics: string[]; speed: number };

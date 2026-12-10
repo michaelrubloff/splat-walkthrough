@@ -18,7 +18,9 @@ export type Draft = {
   stage: Stage;
   takenBy: string | null;
   takenAt: number | null; // history step id when taken
-  takenFrom?: string[]; // earlier takers whose sessions ended (the request was adopted from them); their edits fold in too
+  // earlier takers whose sessions ended (the request was adopted from them): their own edits fold in too, up to step
+  // `until` (the history's last step at the handover), so work one of them does later for another request stays out
+  takenFrom?: { caller: string; until: number }[];
   reply: string | null;
   item: { group: "Effects" | "Graphics"; id: string; name: string } | null; // null: "@" line naming nothing
   cue: Record<string, JsonValue> | null; // effects: literal values incl. kind, at, from
