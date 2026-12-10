@@ -15,6 +15,7 @@ export type Piece = {
 export type AddRequest = {
   pieces: Piece[]; dryRun: boolean; fields?: string; stillsOnly: boolean; noStills: boolean;
   set: { name: string; field: string; value: unknown }[];
+  python?: string;
 };
 export type Note = {
   id: number; t: number; frame: number; text: string; point: (UV & { y: number }) | null; where?: UV;
@@ -224,6 +225,7 @@ export function parseArgs(argv: string[]): AddRequest {
     if (arg === undefined || arg.startsWith("--")) throw new Error(`${flag} needs a value`);
     if (flag === "--fields") { request.fields = arg; continue; }
     if (flag === "--set") { request.set.push(parseSet(arg)); continue; }
+    if (flag === "--python") { request.python = arg; continue; }
     if (flag === "--note" || flag === "--at") {
       piece = flag === "--note" ? { note: noteId(flag, arg), kind: "" } : { at: coordinate(flag, arg), kind: "" };
       request.pieces.push(piece);

@@ -4,6 +4,7 @@ import { createInterface } from "node:readline";
 import {
   closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -11,6 +12,7 @@ import {
   alongWalk, capturedAtStart, laneLevelCut, groundAgreement, groundQuality, lastHeading, nextTurnTarget, SENTINEL, sentinelHint, walkPath,
   type AddRequest, type Note, type PaintGrid, type Piece,
 } from "../src/gfxAdd.ts";
+import { pythonFor, type PythonChoice } from "../src/gfxAddPython.ts";
 import { designOf } from "../src/gfxDesign.ts";
 import { buildTiles, coverage, formatReport, nearCameraWarning, summarizeChecks, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
 import type { GfxConfig, GfxItem, PaintItem, RouteItem } from "../src/gfxPlan.ts";
@@ -45,9 +47,21 @@ function pinned(notes: Note[], id: number) {
   return result;
 }
 
+let python: PythonChoice = { exe: "python", from: "the PATH" }; // run() sets it once
+
+// Before any measuring or writing: the tools need numpy and scipy, which the skill's setup puts only in its venv.
+function checkPython() {
+  try {
+    execFileSync(python.exe, ["-I", "-c", "import numpy, scipy"], { stdio: "ignore" });
+  } catch (error) {
+    const reason = (error as NodeJS.ErrnoException).code === "ENOENT" ? "was not found" : "cannot import numpy and scipy";
+    throw new Error(`Python ${python.exe} (from ${python.from}) ${reason}. Pass --python <the venv's python> (the venv: line in the skill's projects.local.md).`);
+  }
+}
+
 function pythonTool(tool: string, args: string[]) {
   try {
-    return execFileSync(process.env.PYTHON || "python", ["-I", `tools/${tool}.py`, ...args],
+    return execFileSync(python.exe, ["-I", `tools/${tool}.py`, ...args],
       { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   } catch (error) {
     const detail = (error as { stderr?: string }).stderr?.trim().split(/\r?\n/).at(-1);
@@ -231,7 +245,7 @@ type Projection = { fps: number; frames: number; items: {
 
 async function renderStills(pieces: TilePiece[], extras: Extras): Promise<string> {
   const tiles = buildTiles(pieces, existsSync("tools/out/gfx/light-checked.json"));
-  const child = spawn(process.env.PYTHON || "python", ["-I", "tools/gfxstills.py", "--tiles", JSON.stringify(tiles),
+  const child = spawn(python.exe, ["-I", "tools/gfxstills.py", "--tiles", JSON.stringify(tiles),
     "--out", "tools/out/gfx/sheet.jpg"], { stdio: ["ignore", "pipe", "inherit"] });
   const labels = new Map(tiles.map(t => [t.label, t]));
   const light: string[] = [];
@@ -432,11 +446,14 @@ async function run(request: AddRequest) {
   if (!request.pieces.length && !request.set.length && !request.stillsOnly) {
     throw new Error("Give --note N or --at u,v and --kind, or use --fields, --set or --stills-only.");
   }
+  const readText = (file: string) => { try { return read(file); } catch { return undefined; } };
+  python = pythonFor(request.python, process.env, process.platform, readText, existsSync, homedir());
   if (request.stillsOnly && !request.set.length) {
     if (request.dryRun) { console.log(estimate); return; }
     const saved = existsSync(savedFile) ? json(savedFile) : {};
     const cfg = await projectConfig();
     const items = recordedItems(saved, new Map(cfg.items.map(it => [it.name, it])));
+    checkPython();
     await finish(cfg, items, {}, false, true);
     return;
   }
@@ -528,6 +545,7 @@ async function run(request: AddRequest) {
     catch (error) { failed(name, error); }
   }
   if (process.exitCode) return;
+  checkPython();
 
   for (const { piece, name, design, placement } of prepared) {
     try {
@@ -612,6 +630,7 @@ try {
 --dry-run          preview entries and estimate without writing
 --no-stills        skip rendering the contact sheet
 --stills-only      render the sheet from recorded pieces
+--python <path>    run the Python tools with this interpreter (else PYTHON, else the skill's venv: line, else python)
 --help             show these options`);
     process.exit(0);
   }

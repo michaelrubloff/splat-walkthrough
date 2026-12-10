@@ -1,0 +1,171 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "../src/gfxAdd.ts";
+import { pythonFor } from "../src/gfxAddPython.ts";
+
+const timeout = { timeout: 10_000 };
+const sheet = { name: "Station", measured: { palette: [], brightness: 0.5, kelvin: 5600, keyLight: null } };
+
+// The resolver's file system: a map of file -> text; a file is there when it is in the map.
+function disk(files: Record<string, string>) {
+  return { read: (file: string) => files[file], exists: (file: string) => Object.hasOwn(files, file) };
+}
+
+test("--python wins, then PYTHON", timeout, () => {
+  const home = "/home/u";
+  const { read, exists } = disk({
+    [`${home}/.claude/skills/splat-walkthrough/projects.local.md`]: "venv: /home/u/splat-venv\n",
+    "/home/u/splat-venv/bin/python": "",
+  });
+  assert.deepEqual(pythonFor("/opt/py/bin/python3", { PYTHON: "/usr/bin/python3" }, "linux", read, exists, home),
+    { exe: "/opt/py/bin/python3", from: "--python" });
+  assert.deepEqual(pythonFor(undefined, { PYTHON: "/usr/bin/python3" }, "linux", read, exists, home),
+    { exe: "/usr/bin/python3", from: "PYTHON" });
+  assert.equal(pythonFor(undefined, {}, "linux", read, exists, home).exe, "/home/u/splat-venv/bin/python");
+  assert.deepEqual(parseArgs(["--python", "C:\\venv\\Scripts\\python.exe", "--at", "1,2", "--kind", "title"]).python,
+    "C:\\venv\\Scripts\\python.exe");
+  assert.equal(Object.hasOwn(parseArgs(["--at", "1,2", "--kind", "title"]), "python"), false);
+  assert.throws(() => parseArgs(["--python"]), /--python needs a value/);
+});
+
+test("the venv: line of the skill the project was made from comes before the usual install place", timeout, () => {
+  const home = "E:\\profile";
+  const skill = "D:\\skills\\splat-walkthrough";
+  const { read, exists } = disk({
+    ".forked_from": `${skill}\\core\\\n2026-12-09T10:00:00\nengine: remotion\n`,
+    [`${skill}\\projects.local.md`]: "# Local settings\n\ntts-venv: D:\\voice\nVENV: D:\\venvs\\splat\n",
+    [`${home}\\.claude\\skills\\splat-walkthrough\\projects.local.md`]: "venv: C:\\other\n",
+    "D:\\venvs\\splat\\Scripts\\python.exe": "",
+    "C:\\other\\Scripts\\python.exe": "",
+  });
+  assert.deepEqual(pythonFor(undefined, {}, "win32", read, exists, home),
+    { exe: "D:\\venvs\\splat\\Scripts\\python.exe", from: `the venv: line in ${skill}\\projects.local.md` });
+});
+
+test("without a skill in .forked_from the usual install place is read", timeout, () => {
+  const home = "/home/mac";
+  const md = `${home}/.claude/skills/splat-walkthrough/projects.local.md`;
+  for (const forked of [undefined, "/home/mac/films/chambers-street\n", "\n"]) {
+    const { read, exists } = disk({
+      ...(forked === undefined ? {} : { ".forked_from": forked }),
+      [md]: "# Local settings\nvenv:\nvenv: ~/splat-venv\n",
+      "/home/mac/splat-venv/bin/python": "",
+    });
+    assert.deepEqual(pythonFor(undefined, {}, "darwin", read, exists, home),
+      { exe: "/home/mac/splat-venv/bin/python", from: `the venv: line in ${md}` });
+  }
+});
+
+test("tts-venv: is not the tools' venv, and a venv without its interpreter falls through to python", timeout, () => {
+  const home = "/home/u";
+  const md = `${home}/.claude/skills/splat-walkthrough/projects.local.md`;
+  const voiceOnly = disk({ [md]: "tts-venv: /home/u/voice\n  venv: /home/u/indented\n", "/home/u/voice/bin/python": "" });
+  assert.deepEqual(pythonFor(undefined, {}, "linux", voiceOnly.read, voiceOnly.exists, home),
+    { exe: "python", from: "the PATH; no --python, PYTHON or venv: line" });
+  const gone = disk({ [md]: "venv: /home/u/splat-venv\n" });
+  const fallback = pythonFor(undefined, { PYTHON: "" }, "linux", gone.read, gone.exists, home);
+  assert.equal(fallback.exe, "python");
+  assert.match(fallback.from, /venv: line in .*projects\.local\.md names \/home\/u\/splat-venv\/bin\/python, which does not exist/);
+});
+
+test("the venv's interpreter is Scripts\\python.exe on Windows and bin/python elsewhere", timeout, () => {
+  const winMd = "E:\\profile\\.claude\\skills\\splat-walkthrough\\projects.local.md";
+  const posixMd = "/home/u/.claude/skills/splat-walkthrough/projects.local.md";
+  const both = disk({
+    [winMd]: "venv: C:\\splat-venv\n", "C:\\splat-venv\\Scripts\\python.exe": "",
+    [posixMd]: "venv: /srv/splat-venv\n", "/srv/splat-venv/bin/python": "",
+  });
+  assert.equal(pythonFor(undefined, {}, "win32", both.read, both.exists, "E:\\profile").exe, "C:\\splat-venv\\Scripts\\python.exe");
+  assert.equal(pythonFor(undefined, {}, "linux", both.read, both.exists, "/home/u").exe, "/srv/splat-venv/bin/python");
+  const windowsOnly = disk({ [posixMd]: "venv: /srv/splat-venv\n", "/srv/splat-venv/Scripts/python.exe": "" });
+  assert.equal(pythonFor(undefined, {}, "linux", windowsOnly.read, windowsOnly.exists, "/home/u").exe, "python");
+});
+
+// The fake tools answer gfx-add's Python check and the two check steps, and record every other call.
+const FIXTURE = String.raw`
+  const fs = require("node:fs");
+  const cp = require("node:child_process");
+  cp.execFileSync = (exe, args) => {
+    if (exe === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy") return "";
+    fs.appendFileSync("calls.jsonl", JSON.stringify([exe, ...args]) + "\n");
+    if (args[1] !== "scripts/export-gfx.mts" && args[1] !== "tools/gfxcover.py") throw Error("Unexpected " + args[1]);
+    const names = Object.keys(JSON.parse(fs.readFileSync("tools/out/gfx/pieces.json", "utf8")));
+    const items = names.map(name => ({ name, kind: name.split("-").pop(), f0: 0, done: 6, f1: 20,
+      inFrame: Array(20).fill(1), ground: false, rows: [] }));
+    if (args[1] === "tools/gfxcover.py") { fs.writeFileSync(args[3], JSON.stringify({ fps: 30, step: 8, items })); return ""; }
+    fs.writeFileSync("tools/out/gfx_projection.json", JSON.stringify({ fps: 30, frames: 20, items }));
+    return items.map(it => it.kind + ' "' + it.name + '": draws 0.00-0.20 s\n' +
+      "  capitals about 28-30 px on a 1920x1080 frame while it can be read").join("\n");
+  };
+  cp.spawn = () => { throw Error("Unexpected stills"); };
+  require("node:module").syncBuiltinESMExports();`;
+
+// A project made from core/src and the Radix room fixture, as in gfxAdd.test.mts.
+function project(t: TestContext) {
+  const review = fileURLToPath(new URL("../../review/", import.meta.url));
+  const root = mkdtempSync(join(review, ".gfx-add-fixes-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(new URL("../src/", import.meta.url), join(root, "src"), { recursive: true });
+  const fixture = join(review, "test/fixtures/radix-room/src");
+  cpSync(join(fixture, "generated"), join(root, "src/generated"), { recursive: true });
+  copyFileSync(join(fixture, "scene.json"), join(root, "src/scene.json"));
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(new URL("../scripts/gfx-add.mts", import.meta.url), join(root, "scripts/gfx-add.mts"));
+  const write = (file: string, value: unknown) => writeFileSync(join(root, file), JSON.stringify(value));
+  write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
+  write("src/place.json", sheet);
+  writeFileSync(join(root, "STATE.md"), "- Approved by the user: motion v3, script");
+  writeFileSync(join(root, "tools-fixture.cjs"), FIXTURE);
+  const { PYTHON: _, ...env } = process.env;
+  const fake = { ...env, PYTHON: "fixture-python" };
+  // With fake tools by default; `real` runs the actual Python check with `env` (no PYTHON).
+  const run = (args: string[], options: { real?: boolean; env?: NodeJS.ProcessEnv } = {}) => spawnSync(process.execPath,
+    [...(options.real ? [] : ["--require", "./tools-fixture.cjs"]), "scripts/gfx-add.mts", ...args],
+    { cwd: root, encoding: "utf8", timeout: 20_000, env: options.env ?? (options.real ? env : fake) });
+  const text = (file: string) => existsSync(join(root, file)) ? readFileSync(join(root, file), "utf8") : undefined;
+  const saved = () => JSON.parse(text("tools/out/gfx/pieces.json") ?? "{}");
+  const calls = () => (text("calls.jsonl") ?? "").split("\n").filter(Boolean);
+  return { root, run, text, saved, calls, write, env };
+}
+
+test("a Python without numpy and scipy stops gfx-add before anything is written", { timeout: 60_000 }, t => {
+  const { root, run, text, env } = project(t);
+  const first = run(["--at", "3,-1", "--kind", "title", "--text", "West", "--ground", "0", "--t0", "1", "--no-stills"]);
+  assert.equal(first.status, 0, first.stderr);
+  const items = text("src/gfxItems.ts"), pieces = text("tools/out/gfx/pieces.json");
+  assert.ok(pieces?.includes("at1-title"));
+  const missing = join(root, "no-such-python");
+  const skill = join(root, "skill");
+  const venv = join(root, "venv");
+  const exe = process.platform === "win32" ? join(venv, "Scripts", "python.exe") : join(venv, "bin", "python");
+  mkdirSync(join(exe, ".."), { recursive: true });
+  writeFileSync(exe, "not a program");
+  mkdirSync(skill);
+  writeFileSync(join(skill, "projects.local.md"), `# Local settings\n\ntts-venv: ${root}\nvenv: ${venv}\n`);
+  writeFileSync(join(root, ".forked_from"), `${join(skill, "core")}\n2026-12-09T10:00:00\nengine: remotion\n`);
+  const add = ["--at", "1,2", "--kind", "title", "--text", "Hall", "--ground", "0"];
+  const cases: [string[], { real?: boolean; env?: NodeJS.ProcessEnv }, RegExp][] = [
+    [[...add, "--python", missing], { real: true }, /^Python .*no-such-python \(from --python\) was not found\. /],
+    [[...add, "--no-stills"], { real: true, env: { ...env, PYTHON: process.execPath } },
+      /^Python .* \(from PYTHON\) cannot import numpy and scipy\. /],
+    [[...add, "--dry-run"], { real: true }, /^Python .*venv.* \(from the venv: line in .*skill.projects\.local\.md\) cannot import /],
+    [["--set", "at1-title.cap=2"], { real: true }, /\(from the venv: line in /],
+    [["--stills-only"], { real: true }, /\(from the venv: line in /],
+  ];
+  for (const [args, options, expected] of cases) {
+    const result = run(args, options);
+    assert.equal(result.status, 1, result.stderr);
+    const last = result.stderr.trim().split(/\r?\n/).at(-1)!;
+    assert.match(last, expected);
+    assert.match(last, / Pass --python <the venv's python> \(the venv: line in the skill's projects\.local\.md\)\.$/);
+    assert.equal(text("src/gfxItems.ts"), items);
+    assert.equal(text("tools/out/gfx/pieces.json"), pieces);
+    assert.equal(existsSync(join(root, "tools/out/gfx/sheet.jpg")), false);
+  }
+  const fields = run(["--fields", "title", "--python", missing], { real: true });
+  assert.equal(fields.status, 0, fields.stderr);
+});
