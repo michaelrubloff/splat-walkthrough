@@ -96,3 +96,42 @@ test("without a clock passed in the link keeps time by a monotonic clock: a wall
   link.checkin(caller, false);
   assert.equal(link.isGone(caller), false);
 });
+
+test("a still answered with an error that is not a string still ends its wait, with the default line", async () => {
+  const link = createAgentLink({ now: () => 0, stillTimeoutMs: 60_000 });
+  let id = "";
+  const waiting = link.askStill((asked) => (id = asked));
+  assert.equal(link.answerStill(id, { error: 5 as unknown as string }), "ok");
+  assert.deepEqual(await waiting, { ok: false, status: 503, error: "5" });
+  let id2 = "";
+  const second = link.askStill((asked) => (id2 = asked));
+  assert.equal(link.answerStill(id2, { error: null as unknown as string }), "ok");
+  assert.deepEqual(await second, { ok: false, status: 503, error: "the page could not make a still" });
+});
+
+test("once the link is closed a still is refused at once (no 15 s timer holds the closing window up)", async () => {
+  const link = createAgentLink({ now: () => 0, stillTimeoutMs: 60_000 });
+  let asked = false;
+  const before = link.askStill(() => {});
+  link.close();
+  assert.deepEqual(await before, { ok: false, status: 503, error: "the window is closing: start it again and retry" }, "a wait in progress ends");
+  const started = performance.now();
+  const after = await link.askStill(() => (asked = true));
+  assert.deepEqual(after, { ok: false, status: 503, error: "the window is closing: start it again and retry" });
+  assert.equal(asked, false, "the page is not asked");
+  assert.ok(performance.now() - started < 1_000, "answered at once");
+});
+
+test("a sign of life also forgets callers gone by the time rule once many are heard: a client with a new id per call does not grow the link forever", () => {
+  let now = 1_000_000;
+  const link = createAgentLink({ now: () => now });
+  now += CONNECTED_MS;
+  for (let i = 0; i < 1_000; i++) link.touch(`old-${i}`);
+  now += CONNECTED_MS; // every one of them is gone by the time rule now
+  for (let i = 0; i < 1_000; i++) {
+    link.touch(`new-${i}`);
+    assert.equal(link.isGone(`new-${i}`), false);
+  }
+  assert.equal(link.isGone("old-0"), true, "an old caller is still gone once forgotten");
+  assert.ok(link.heardCount() <= 1_001, `the link remembers ${link.heardCount()} callers, not 2000`);
+});
