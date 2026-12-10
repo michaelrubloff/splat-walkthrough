@@ -24,7 +24,7 @@ import { neonLightAt, world, type NeonItem, type RGB } from "../gfxPlan.ts";
 import { deadMask, flickerPhase } from "../gfxTreat.ts";
 import { treatmentsFor } from "../themes.ts";
 import {
-  BARE, bentPath, FLEX, GLASS, NEON_BEND, NEON_TUBE_D, neonCenterZ, neonCheck, neonLayout, neonLevels, neonRgb, neonSpan,
+  BARE, bentPath, FLEX, GLASS, NEON_BEND, NEON_TUBE_D, neonCenterZ, neonCheck, neonLayout, type NeonLayout, neonLevels, neonRgb, neonSpan,
   type NeonDesign,
 } from "./neonPlan.ts";
 import "./designs.ts";
@@ -66,7 +66,7 @@ class Mesher {
         side = normal;
         up = t.clone().cross(normal).normalize();
       }
-      const steps = flat ? radial : radial;
+      const steps = radial;
       for (let j = 0; j <= steps; j++) {
         const a = flat ? (j / steps) * Math.PI : (j / steps) * 2 * Math.PI;
         const c = Math.cos(a), s = Math.sin(a);
@@ -79,7 +79,7 @@ class Mesher {
         this.color.push(color[0], color[1], color[2]);
       }
     }
-    const row = (flat ? radial : radial) + 1;
+    const row = radial + 1;
     for (let i = 0; i + 1 < n; i++) for (let j = 0; j < row - 1; j++) {
       const a = from + i * row + j, b = a + 1, c = a + row, d = c + 1;
       this.index.push(a, b, c, b, d, c);
@@ -183,40 +183,19 @@ function glowMaterials(x: Fitted, off: RGB, flex: boolean) {
 }
 
 // ------------------------------------------------------------------------------------------------ build
-export function makeNeon(x: Ctx, it: NeonItem): Built {
-  neonCheck(it);
-  const design = designOf(it).id as NeonDesign;
-  if (!x.fitted) throw new Error(`graphic "${it.name}" (neon) requires scan fitting`);
-  const fitted = { ...x, fitted: x.fitted };
-  const layout = neonLayout(it);
-  const { treatments } = treatmentsFor(x.cfg.theme, it.treat);
-  const festive = treatments.includes("festive");
-  const base: RGB = it.color ? neonRgb(it.color) : brightest(x.c.accent);
-  const warm1 = festive ? richer(warmer(base, 1), 1.25) : base;
-  const warm2 = festive ? richer(warmer(brightest(mix2(base, [1, 0.7, 0.2], 0.45)), 1.5), 1.15) : base;
-  const n = layout.strokes.length;
-  const colors = layout.strokes.map((_, i) => festive && i % 2 ? warm2 : warm1);
-  const dead = x.deadBulbSeed === undefined ? Array<boolean>(n).fill(false) : deadMask(x.deadBulbSeed, n);
-  const alive = dead.map(d => !d);
-  const lengths = layout.strokes.map(s => s.points.slice(1).reduce((sum, p, i) => sum + Math.hypot(p[0] - s.points[i][0], p[1] - s.points[i][1]), 0));
+/** What the tubes need besides their glass: the meshers for glass, glow and wire, and the matrices of supports, boots and plugs. */
+type Parts = ReturnType<typeof strokeParts>;
+
+/** Per stroke: the glass (and its glow) as bent tubes, and each design's own parts at the tube (supports, boots, wires, plugs). */
+function strokeParts(design: NeonDesign, layout: NeonLayout, colors: RGB[], lengths: number[], seed: number) {
   const zc = neonCenterZ(design);
-  const span = neonSpan(it);
-  const root = faceGroup(world(it.at.u, it.at.v, it.at.y), { u: it.at.u + it.normal.u, v: it.at.v + it.normal.v });
-
-  const off: RGB = [0.62, 0.64, 0.62];
-  const { core, haze1, haze2 } = glowMaterials(fitted, off, design === "ledFlex");
-  const metal = (color: RGB, roughness: number, metalness: number) => fitted.fitted({ color, roughness, metalness });
-  const dark = metal([0.035, 0.036, 0.04], 0.55, 0.25);
-  const steel = metal([0.42, 0.43, 0.45], 0.4, 0.85);
-  const rubber = metal([0.05, 0.05, 0.055], 0.8, 0);
-
+  const raceTop = raceTopOf(layout);
   const glass = new Mesher(), halo1 = new Mesher(), halo2 = new Mesher();
   const pads: [number, number][] = [];
   const supports: THREE.Matrix4[] = [], clips: THREE.Matrix4[] = [], collars: THREE.Matrix4[] = [];
   const boots: THREE.Matrix4[] = [], plugs: THREE.Matrix4[] = [], feeds: THREE.Matrix4[] = [];
   const wireMesh = new Mesher(), wireMesh2 = new Mesher();
-  const raceTop = -(layout.h / 2) - 0.02;
-  const random = rng(x.seed + 101);
+    const random = rng(seed + 101);
 
   layout.strokes.forEach((stroke, i) => {
     const raw = stroke.points;
@@ -235,13 +214,9 @@ export function makeNeon(x: Ctx, it: NeonItem): Built {
     const flat = design === "ledFlex" ? { width: FLEX.width, height: FLEX.height } : undefined;
     const c = colors[i];
     glass.tube(path, { radius: TUBE_R, segment: i, color: c, flat, radial: flat ? 10 : 12 });
-    if (design !== "ledFlex") {
-      halo1.tube(path, { radius: TUBE_R * 2.1, segment: i, color: c, radial: 10 });
-      halo2.tube(path, { radius: TUBE_R * 4.2, segment: i, color: c, radial: 8 });
-    } else {
-      halo1.tube(path, { radius: TUBE_R * 2.0, segment: i, color: c, radial: 10 });
-      halo2.tube(path, { radius: TUBE_R * 4.0, segment: i, color: c, radial: 8 });
-    }
+    const grow = flat ? 2 : 2.1; // the flex's glow is a hair tighter
+    halo1.tube(path, { radius: TUBE_R * grow, segment: i, color: c, radial: 10 });
+    halo2.tube(path, { radius: TUBE_R * grow * 2, segment: i, color: c, radial: 8 });
     const body = design === "glassTube" ? path.filter(p => p.z > zc - 0.002) : path;
     // supports hold the tube every so often and never at its very end
     if (design !== "ledFlex") {
@@ -280,11 +255,18 @@ export function makeNeon(x: Ctx, it: NeonItem): Built {
       }
     }
   });
+  return { glass, halo1, halo2, pads, supports, clips, collars, boots, plugs, feeds, wireMesh, wireMesh2 };
+}
 
-  // ------------------------------------------------------------------------------------- mounting hardware
-  const W = span.w, H = span.h;
-  const group = new THREE.Group();
-  root.add(group);
+const raceTopOf = (layout: NeonLayout) => -(layout.h / 2) - 0.02;
+
+type Materials = { dark: THREE.Material; steel: THREE.Material; rubber: THREE.Material; metal: (c: RGB, rough: number, metal: number) => THREE.Material };
+
+/** The mounting hardware of each design, added to `group`: tray and raceway, acrylic on bolts, or raceway with boots and wire. */
+function hardwareFor(design: NeonDesign, group: THREE.Group, p: Parts, size: { W: number; H: number; raceTop: number }, fitted: Fitted, m: Materials) {
+  const { dark, steel, rubber, metal } = m;
+  const { W, H, raceTop } = size;
+  const { pads, supports, clips, collars, boots, plugs, feeds, wireMesh, wireMesh2 } = p;
   if (design === "glassTube") {
     const tray = new THREE.Mesh(new THREE.BoxGeometry(W, H, GLASS.box), dark);
     tray.position.set(0, 0, GLASS.box / 2);
@@ -356,6 +338,42 @@ export function makeNeon(x: Ctx, it: NeonItem): Built {
     group.add(instances(axisZ(), dark, supports));
     group.add(instances(axisZ(), dark, clips));
   }
+}
+
+// ------------------------------------------------------------------------------------------------ build
+export function makeNeon(x: Ctx, it: NeonItem): Built {
+  neonCheck(it);
+  const design = designOf(it).id as NeonDesign;
+  if (!x.fitted) throw new Error(`graphic "${it.name}" (neon) requires scan fitting`);
+  const fitted = { ...x, fitted: x.fitted };
+  const layout = neonLayout(it);
+  const { treatments } = treatmentsFor(x.cfg.theme, it.treat);
+  const festive = treatments.includes("festive");
+  const base: RGB = it.color ? neonRgb(it.color) : brightest(x.c.accent);
+  const warm1 = festive ? richer(warmer(base, 1), 1.25) : base;
+  const warm2 = festive ? richer(warmer(brightest(mix2(base, [1, 0.7, 0.2], 0.45)), 1.5), 1.15) : base;
+  const n = layout.strokes.length;
+  const colors = layout.strokes.map((_, i) => festive && i % 2 ? warm2 : warm1);
+  const dead = x.deadBulbSeed === undefined ? Array<boolean>(n).fill(false) : deadMask(x.deadBulbSeed, n);
+  const alive = dead.map(d => !d);
+  const lengths = layout.strokes.map(s => s.points.slice(1).reduce((sum, p, i) => sum + Math.hypot(p[0] - s.points[i][0], p[1] - s.points[i][1]), 0));
+  const span = neonSpan(it);
+  const root = faceGroup(world(it.at.u, it.at.v, it.at.y), { u: it.at.u + it.normal.u, v: it.at.v + it.normal.v });
+
+  const off: RGB = [0.62, 0.64, 0.62];
+  const { core, haze1, haze2 } = glowMaterials(fitted, off, design === "ledFlex");
+  const metal = (color: RGB, roughness: number, metalness: number) => fitted.fitted({ color, roughness, metalness });
+  const dark = metal([0.035, 0.036, 0.04], 0.55, 0.25);
+  const steel = metal([0.42, 0.43, 0.45], 0.4, 0.85);
+  const rubber = metal([0.05, 0.05, 0.055], 0.8, 0);
+
+  const raceTop = raceTopOf(layout);
+  const parts = strokeParts(design, layout, colors, lengths, x.seed);
+  const { glass, halo1, halo2 } = parts;
+  const group = new THREE.Group();
+  root.add(group);
+  hardwareFor(design, group, parts, { W: span.w, H: span.h, raceTop }, fitted, { dark, steel, rubber, metal });
+
 
   // ----------------------------------------------------------------------------------------- the tubes and glow
   const coreMesh = new THREE.Mesh(glass.geometry(), core);

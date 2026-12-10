@@ -16,6 +16,7 @@ export const NEON_SHAPES = ["arrowLeft", "arrowRight", "arrowUp", "heart", "star
 export const NEON_TUBE_D = 0.013; // a 13 mm glass tube; the flex's width is 16 mm
 export const NEON_BEND = 0.022; // the tightest bend a tube makes (centerline radius)
 export const NEON_STRIKE = 0.6; // seconds the tubes take to strike on
+export const NEON_SETTLE = 0.3; // seconds after that a chase takes to take over from all lit
 export const NEON_CAP_DEFAULT = 0.35;
 export const NEON_CHASE_DEFAULT = 1.2; // seconds a cycle, for arrows
 export const NEON_STANDOFF = 0.01; // the recipe puts the back this far off the wall's visible front
@@ -354,6 +355,6 @@ export function neonLevels(it: NeonItem, seed: number, s: number, alive: boolean
   const { strokes, orders } = neonLayout(it);
   const strike = strikeAt(seed, s), cycle = neonChaseCycle(it);
   const chase = cycle === undefined || s < NEON_STRIKE ? undefined : neonChase(s - NEON_STRIKE, cycle, orders);
-  const into = cycle === undefined ? 0 : smooth(NEON_STRIKE, NEON_STRIKE + 0.3, s); // from lit all over to the chase
+  const into = cycle === undefined ? 0 : smooth(NEON_STRIKE, NEON_STRIKE + NEON_SETTLE, s); // from lit all over to the chase
   return strokes.map((stroke, i) => !alive[i] ? 0 : strike * (chase ? 1 - into * (1 - chase[stroke.order]) : 1));
 }

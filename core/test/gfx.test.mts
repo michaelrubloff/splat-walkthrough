@@ -2013,8 +2013,9 @@ test("a lightbox face glows: bright against the classic plate, with a haze on th
 
 // ---------------------------------------------------------------------------------------------------- neon designs
 const { neonLightAt, neonFrame, faceOf, settled: settledOf } = await import("../src/gfxPlan.ts");
-const { neonLayout, neonLevels, neonFront, strikeAt: neonStrike, NEON_STRIKE } = await import("../src/kinds/neonPlan.ts");
+const { neonLayout, neonLevels, neonFront, strikeAt: neonStrike, NEON_STRIKE, NEON_SETTLE } = await import("../src/kinds/neonPlan.ts");
 const { makeNeon } = await import("../src/kinds/neon.ts");
+const { GFX_SEE_THROUGH_LAYER } = await import("../src/fitLayer.ts");
 const { engineRefusal } = await import("../src/gfxAdd.ts");
 const neonDesigns = ["glassTube", "ledFlex", "bareTube"] as const;
 const baseNeon: NeonItem = { kind: "neon", name: "open", t0: 1, at: { u: 1, v: 2, y: 1.8 }, normal: { u: 0, v: 1 }, text: "OPEN" };
@@ -2140,7 +2141,7 @@ test("the front of every neon design stands 0.08 m off the wall on hardware that
         const near = [box.min.x, box.max.x].flatMap(px => [box.min.z, box.max.z].map(pz => depth(new THREE.Vector3(px, 0, pz))));
         back = Math.min(back, ...near);
         front = Math.max(front, ...near);
-        if (obj.layers.mask & (1 << 3)) return; // glow is not hardware
+        if (obj.layers.isEnabled(GFX_SEE_THROUGH_LAYER)) return; // glow is not hardware
         if (Math.min(...near) < 0.02 && Math.max(...near) > 0.04) hardware = Math.max(hardware, Math.max(...near));
       });
       assert.ok(back > -0.005, `${design}: nothing behind the wall plane (${back})`);
@@ -2267,9 +2268,11 @@ test("neon plans its face and settles: sized by its tubes, finished once struck 
   const size = Math.hypot(face.corners[1][0] - face.corners[0][0], face.corners[1][2] - face.corners[0][2]);
   assert.ok(Math.abs(size - w) < 1e-9);
   assert.ok(Math.abs(face.corners[0][1] - face.corners[2][1] - h) < 1e-9);
-  assert.ok(Math.abs(face.center[2] - (2 + 0.09)) < 1e-9, "its tubes' plane, in front of the wall");
+  for (const design of neonDesigns) {
+    assert.ok(Math.abs(faceOf(neonItem(design)).center[2] - (2 + neonFront(design).face)) < 1e-9, `${design}: its front-most tube, in front of the wall`);
+  }
   assert.equal(settledOf(baseNeon), NEON_STRIKE);
-  assert.equal(settledOf(arrowNeon("glassTube")), NEON_STRIKE + 0.3);
+  assert.equal(settledOf(arrowNeon("glassTube")), NEON_STRIKE + NEON_SETTLE);
   assert.equal(neonLevels(baseNeon, 1, 0.3, [true, true, true, true, true, true, true, true, true, true]).length, neonLayout(baseNeon).strokes.length);
 });
 
@@ -2289,7 +2292,7 @@ test("neon tubes are closed surfaces facing outward: every triangle's winding ag
       let triangles = 0, wrong = 0;
       for (const mesh of meshesOf(gfx)) {
         const g = mesh.geometry, position = g.getAttribute("position"), normal = g.getAttribute("normal"), index = g.getIndex();
-        if (!g.getAttribute("neonLit") || !index || mesh.layers.isEnabled(3)) continue;
+        if (!g.getAttribute("neonLit") || !index || mesh.layers.isEnabled(GFX_SEE_THROUGH_LAYER)) continue;
         const p = (i: number) => new THREE.Vector3().fromBufferAttribute(position, i);
         for (let k = 0; k < index.count; k += 3) {
           const [a, b, c] = [index.getX(k), index.getX(k + 1), index.getX(k + 2)];

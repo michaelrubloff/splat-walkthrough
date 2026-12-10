@@ -19,7 +19,7 @@
  *   neon       glowing tubes on a wall forming a word, an arrow or a shape; they strike on, and arrows chase (src/kinds/neon.ts)
  */
 import { roomToWorld } from "./room.ts";
-import { neonChaseCycle, neonLayout, NEON_CAP_DEFAULT, NEON_STRIKE } from "./kinds/neonPlan.ts";
+import { neonChaseCycle, neonFront, neonLayout, NEON_CAP_DEFAULT, NEON_SETTLE, NEON_STRIKE, type NeonDesign } from "./kinds/neonPlan.ts";
 import type { PlaceSheet } from "./place.ts";
 import type { Treatment } from "./themes.ts";
 
@@ -365,7 +365,7 @@ export const arrowDefaults = (it: ArrowItem) => ({ size: it.size ?? 1.2, drop: i
 export const settled = (it: GfxItem): number =>
   it.kind === "arrow" ? arrowDefaults(it).drop :
   it.kind === "paint" ? (it.pour ?? 3.6) :
-  it.kind === "neon" ? (neonChaseCycle(it) === undefined ? NEON_STRIKE : NEON_STRIKE + 0.3) :
+  it.kind === "neon" ? (neonChaseCycle(it) === undefined ? NEON_STRIKE : NEON_STRIKE + NEON_SETTLE) :
   it.kind === "ticker" ? 1.5 : it.kind === "sign" ? 2.3 : it.kind === "label" ? 1.5 : it.kind === "dimension" ? (it.feet ? 2.45 : 2.1) : it.kind === "title" ? titleSpan(it, it.lines.length - 1)[1] : routeSettled(it);
 
 // ---- geometry the reports and the builder share ----
@@ -488,7 +488,8 @@ export const faceOf = (it: Exclude<GfxItem, ArrowItem>): { corners: V3[]; center
   if (it.kind === "neon") {
     const { w, h } = neonLayout(it);
     const { o, n, right } = neonFrame(it);
-    const c: V3 = [o[0] + 0.09 * n[0], o[1], o[2] + 0.09 * n[2]]; // the tubes' plane
+    const front = neonFront((it.design ?? "glassTube") as NeonDesign).face; // the design's front-most tube
+    const c: V3 = [o[0] + front * n[0], o[1], o[2] + front * n[2]];
     const p = (x: number, y: number): V3 => [c[0] + right[0] * x, c[1] + y, c[2] + right[2] * x];
     return { corners: [p(-w / 2, h / 2), p(w / 2, h / 2), p(-w / 2, -h / 2), p(w / 2, -h / 2)], center: c,
       capM: it.text === undefined ? 0 : it.cap ?? NEON_CAP_DEFAULT };
