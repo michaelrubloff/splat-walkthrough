@@ -241,7 +241,8 @@ export function summarizeChecks(projection: unknown, exportText: string, cover: 
 export function formatReport(lines: CheckLine[], extra: Record<string, string[]>, headings: Record<string, string[]> = {}): string {
   return lines.flatMap(line => {
     const rows = [[line.name, ...(headings[line.name] ?? [])].join("  ")];
-    const sizes = [`In frame ${line.inFrame}`];
+    // inFrame is when it is wholly in frame (from its front): a long floor piece can be seen yet never wholly
+    const sizes = [line.inFrame === "never" ? "never wholly in frame" : `In frame ${line.inFrame}`];
     if (line.missingCaps) sizes.push("capitals not measured");
     if (line.missingFootprint) sizes.push("footprint not measured");
     if (line.capsPx !== undefined) sizes.push(`Capitals ${line.capsPx} px`);

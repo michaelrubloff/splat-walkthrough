@@ -531,9 +531,10 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
     };
     cp.spawn = (python, args) => {
       if (python !== "fixture-python" || args[0] !== "-I" || args[1] !== "tools/gfxstills.py" ||
-          args[2] !== "--tiles" || args[4] !== "--out" || args[5] !== "tools/out/gfx/sheet.jpg") throw Error("Wrong stills invocation");
-      record(args);
-      const tiles = JSON.parse(args[3]);
+          args[2] !== "--tiles-file" || args[4] !== "--out" || args[5] !== "tools/out/gfx/sheet.jpg") throw Error("Wrong stills invocation");
+      const text = fs.readFileSync(args[3], "utf8");
+      record([...args.slice(0, 3), text, ...args.slice(4)]); // the tiles themselves, as the tests read them
+      const tiles = JSON.parse(text);
       const lines = ["expected 44 s", "sheet tools/out/gfx/sheet.jpg (" + tiles.length + " tiles)"];
       for (const t of tiles.filter(t => t.gfx && t.check)) {
         if (t.check === "light") fs.writeFileSync("tools/out/gfx/light-checked.json", "{}");
@@ -644,7 +645,7 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   const beforeCut = calls().length;
   const truncated = run("--note", "1", "--kind", "route", "--along-walk", "6", "--ground", "0", "--dry-run");
   assert.equal(truncated.status, 0, truncated.stderr);
-  assert.match(truncated.stdout, /the floor changes level after 2\.30 m; the lane stops at 2\.15 m/);
+  assert.match(truncated.stderr, /the floor changes level after 2\.30 m; the lane stops at 2\.15 m/, "a warning");
   assert.doesNotMatch(truncated.stdout, /extended/);
   const cutCalls = calls().slice(beforeCut);
   assert.equal(cutCalls.length, 2);

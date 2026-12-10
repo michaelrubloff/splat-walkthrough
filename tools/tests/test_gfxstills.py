@@ -151,6 +151,21 @@ class GfxStillsTests(unittest.TestCase):
         self.assertTrue((self.root / self.out).is_file())
         self.assertFalse(self.marker.exists())
 
+    def test_tiles_file_is_read_from_the_project(self):
+        tiles_file = self.root / "tools/out/gfx/tiles.json"
+        tiles_file.parent.mkdir(parents=True)
+        tiles_file.write_text(json.dumps([tile("Entry", 9), tile("Exit", 3)]), encoding="utf-8")
+        (self.root / "package.json").write_text(json.dumps({"dependencies": {"remotion": "1"}}))
+        stream = io.StringIO()
+        with redirect_stdout(stream):
+            self.tool.main(["--tiles-file", "tools/out/gfx/tiles.json", "--out", self.out, "--expect-only"])
+        self.assertEqual(stream.getvalue().splitlines(), ["expected 36 s"])
+        with self.assertRaisesRegex(SystemExit, "1"), patch("sys.stderr", new_callable=io.StringIO) as errors:
+            self.tool.main(["--tiles-file", "tools/out/gfx/none.json", "--out", self.out, "--expect-only"])
+        self.assertIn("gfxstills: ", errors.getvalue())
+        with self.assertRaises(SystemExit), patch("sys.stderr", new_callable=io.StringIO):
+            self.tool.main(["--tiles", "[]", "--tiles-file", "tools/out/gfx/tiles.json", "--out", self.out])
+
     def test_missing_off_png_preserves_previous_sheet_and_leaves_light_unchecked(self):
         def missing_off(cmd, **kwargs):
             if "noGfx=true" not in cmd:

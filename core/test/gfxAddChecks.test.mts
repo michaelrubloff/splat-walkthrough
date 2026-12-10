@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   chooseDesign, flagRefusal, groundDisagreement, groundStop, parseArgs, readNotes, setValueProblem, wallPoint,
 } from "../src/gfxAdd.ts";
-import { hasWords, onGround } from "../src/gfxAddReport.ts";
+import { formatReport, hasWords, onGround } from "../src/gfxAddReport.ts";
 import type { GfxItem } from "../src/gfxPlan.ts";
 
 const timeout = { timeout: 10_000 };
@@ -117,6 +117,14 @@ test("the report reads every kind's words from one table, and every upright kind
   for (const kind of ["arrow", "route", "screen"]) assert.equal(words({ kind }), false, kind);
   assert.deepEqual(["arrow", "route", "paint", "dimension", "title", "sign", "label", "neon", "board", "blade", "pylon", "marquee", "ticker", "screen"]
     .filter(kind => onGround({ kind } as GfxItem)), ["route", "paint"]);
+});
+
+test("a piece never wholly in frame reads so in the report", timeout, () => {
+  const line = { name: "lane", inFrame: "never", covered: "no", warnings: [] };
+  const report = formatReport([line], {});
+  assert.match(report, /^lane\n {2}never wholly in frame$/m);
+  assert.doesNotMatch(report, /In frame never/);
+  assert.match(formatReport([{ ...line, inFrame: "1.00-2.25 s" }], {}), /In frame 1\.00-2\.25 s/);
 });
 
 // ---- the helper itself, on a project whose Python tools and renders answer from measure.json ----
@@ -342,4 +350,32 @@ test("CLI fails a neon's small capitals and says when the walk passes close to i
   assert.match(neon.stdout, /FAIL - capitals under 18 px while read/);
   assert.match(neon.stdout, /the walk passes 0\.\d\d m from it at \d+\.\d\d s; ask the user before moving it/);
   assert.equal(neon.status, 1);
+});
+
+test("CLI prints the check report before the stills, passes the tiles in a file, and says when the light check saw nothing", { timeout: 120_000 }, async t => {
+  const p = project(t, "order");
+  p.measure({ samples: ["+0.000", "+0.005", "+0.010"], covered: true, darkLight: true });
+  const run = p.run("--note", "1", "--kind", "route", "--to", "6,-1", "--ground", "0", "--note", "4", "--kind", "title", "--text", "Hall", "--ground", "0");
+  assert.equal(run.status, 1, run.stderr);
+  const out = run.stdout;
+  assert.ok(out.indexOf("FAIL - covered while read") >= 0 && out.indexOf("FAIL - covered while read") < out.indexOf("expected 44 s"), out);
+  assert.ok(out.indexOf("expected 44 s") < out.indexOf("note1-route  visible: 42 px in its footprint; may not read"), out);
+  const last = out.trimEnd().split(/\r?\n/).at(-1)!;
+  assert.match(last, /^sheet tools\/out\/gfx\/sheet\.jpg \(\d+ tiles\); project light: 0 px changed; light not checked: the pair changed 0 px at frame \d+; the next run checks it again$/);
+  const stills = p.calls().find(call => call[1] === "tools/gfxstills.py")!;
+  assert.deepEqual(stills.slice(0, 6), ["-I", "tools/gfxstills.py", "--tiles-file", "tools/out/gfx/tiles.json", "--out", "tools/out/gfx/sheet.jpg"]);
+  const tiles = stills[6] as { piece: string; check?: string; frame: number; role: string }[];
+  assert.deepEqual(JSON.parse(p.file("tools/out/gfx/tiles.json")!), tiles);
+  // the project's light pair is the route's (the first piece), on the frame where its footprint is
+  const footprint = tiles.find(tile => tile.check === "ground")!.frame;
+  assert.deepEqual(tiles.filter(tile => tile.check === "light").map(tile => tile.frame), [footprint, footprint]);
+});
+
+test("CLI warns when a lane stops short of a level change", { timeout: 120_000 }, async t => {
+  const p = project(t, "cut");
+  p.measure({ samples: ["+0.000", "+0.005", "+0.010"], stepAt: 2.3 });
+  const cut = p.run("--note", "1", "--kind", "route", "--along-walk", "6", "--ground", "0", "--dry-run");
+  assert.equal(cut.status, 0, cut.stderr);
+  assert.match(cut.stderr, /^note1-route {2}Warning - the floor changes level after 2\.30 m; the lane stops at 2\.15 m$/m);
+  assert.doesNotMatch(cut.stdout, /the floor changes level/);
 });

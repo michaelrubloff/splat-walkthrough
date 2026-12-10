@@ -1,7 +1,9 @@
 """Render selected walkthrough frames and write a labeled JPEG contact sheet.
 
-python -I tools/gfxstills.py --tiles <json> --out tools/out/gfx/sheet.jpg [--expect-only]
-Each tile has a label, a frame and a gfx boolean. The draws role marks disposable animation tiles.
+python -I tools/gfxstills.py (--tiles <json> | --tiles-file <path>) --out tools/out/gfx/sheet.jpg [--expect-only]
+--tiles-file reads the list from a file under the project (gfx-add writes tools/out/gfx/tiles.json): many ground
+pieces' tiles pass Windows' command-line limit. Each tile has a label, a frame and a gfx boolean. The draws role marks
+disposable animation tiles.
 Optional check (light, ground or selflit)
 and piece identify comparison pairs. Ground pairs carry their visible footprint (poly)
 and any other graphics' bounding boxes (exclude). Coordinates use a 1920x1080
@@ -203,13 +205,16 @@ def write_sheet(tiles, images, out):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tiles", required=True, type=json.loads)
+    given = parser.add_mutually_exclusive_group(required=True)
+    given.add_argument("--tiles", type=json.loads)
+    given.add_argument("--tiles-file")
     parser.add_argument("--out", required=True)
     parser.add_argument("--expect-only", action="store_true")
     args = parser.parse_args(argv)
     root = Path(ff.ROOT)
     try:
-        tiles = select_tiles(args.tiles)
+        listed = args.tiles if args.tiles_file is None else json.loads((root / args.tiles_file).read_text(encoding="utf-8"))
+        tiles = select_tiles(listed)
         pairs = check_pairs(tiles)
         deps = json.loads((root / "package.json").read_bytes()).get("dependencies", {})
         engines = [e for e in TIMING if e in deps]

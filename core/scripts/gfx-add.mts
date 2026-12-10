@@ -24,6 +24,7 @@ const itemsFile = "src/gfxItems.ts";
 const savedFile = "tools/out/gfx/pieces.json";
 const projectionFile = "tools/out/gfx_projection.json";
 const coverFile = "tools/out/gfx_cover.json";
+const tilesFile = "tools/out/gfx/tiles.json"; // the contact sheet's tiles, for tools/gfxstills.py
 const estimate = "estimate: about 30k tokens per piece with a note; without a note expect about 45k (finding the spot); a new design is far more";
 type Say = (text: string, warning?: boolean) => void;
 const read = (file: string) => readFileSync(file, "utf8");
@@ -277,7 +278,10 @@ type Projection = { fps: number; frames: number; items: {
 
 async function renderStills(pieces: TilePiece[], extras: Extras): Promise<string> {
   const tiles = buildTiles(pieces, existsSync("tools/out/gfx/light-checked.json"));
-  const child = spawn(process.env.PYTHON || "python", ["-I", "tools/gfxstills.py", "--tiles", JSON.stringify(tiles),
+  // In a file, not on the command line: a dozen ground pieces in view of each other pass Windows' 32,767 characters.
+  mkdirSync("tools/out/gfx", { recursive: true });
+  writeFileSync(tilesFile, JSON.stringify(tiles));
+  const child = spawn(process.env.PYTHON || "python", ["-I", "tools/gfxstills.py", "--tiles-file", tilesFile,
     "--out", "tools/out/gfx/sheet.jpg"], { stdio: ["ignore", "pipe", "inherit"] });
   const labels = new Map(tiles.map(t => [t.label, t]));
   const light: string[] = [];
@@ -364,14 +368,15 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, check
   }
   const lines = checks && projection && cover ? summarizeChecks(projection, exportText, cover, descriptors) : [];
   if (lines.some(l => l.warnings.some(w => w.startsWith("FAIL")))) process.exitCode = 1;
-  let sheet: string | undefined;
-  try {
-    if (stills) sheet = await renderStills(tilePieces, extras);
-  } finally {
-    if (lines.length) console.log(formatReport(lines, extras, headings));
-    else for (const it of selected) console.log([it.name, ...extras[it.name].map(s => "  " + s)].join("\n"));
-  }
-  if (sheet) console.log(sheet);
+  // The checks print before the stills render (minutes): a stills run that is stopped keeps them. What the stills add
+  // follows, then the sheet.
+  const printed = new Map(selected.map(it => [it.name, extras[it.name].length]));
+  if (lines.length) console.log(formatReport(lines, extras, headings));
+  else for (const it of selected) console.log([it.name, ...extras[it.name].map(s => "  " + s)].join("\n"));
+  if (!stills) return;
+  const sheet = await renderStills(tilePieces, extras);
+  for (const it of selected) for (const added of extras[it.name].slice(printed.get(it.name))) console.log(`${it.name}  ${added}`);
+  console.log(sheet);
 }
 
 async function projectConfig(): Promise<GfxConfig> {
@@ -508,7 +513,7 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
       piece.alongWalk === undefined ? undefined : ground)!;
     input.line.to = measured.to;
     surface = measured.source;
-    if (measured.cut) say(measured.cut);
+    if (measured.cut) say(`${name}  Warning - ${measured.cut}`, true); // the piece stays at its pin; the user decides on the rest
     else if (stray !== undefined) say(`${piece.kind}  walk strays ${stray.toFixed(2)} m from the straight line.${walkNote ? " " + walkNote : ""}`);
   } else if (fallback !== undefined) {
     const to = { u: anchor.u + 0.25 * heading.u, v: anchor.v + 0.25 * heading.v };
