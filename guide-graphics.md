@@ -20,17 +20,17 @@ only.
 | `sign` | plate hung from the ceiling or a beam (`classic`, `lightbox`, `enamel`) | exact words; the note must sit under something to hang from | `--design`, `--text "<words>"` |
 | `label` | plate beside an object (`classic`, `callout` with a glowing dot, `placard` on a post) | one or two lines of words; pin the note on the object itself | `--design`, `--text "<line>"` (twice for a second line), `--post` |
 | `neon` | glowing tubes on a wall: words, or an arrow, heart or star (`glassTube`, `ledFlex`, `bareTube`) | exact words or a shape (`arrowLeft`, `arrowRight`, `arrowUp`, `heart`, `star`); the note must be pinned on the wall itself | `--design`, `--text "<words>"` or `--glyph <shape>` |
-| `board` | flip-dot sign, split-flap departure board or flip-disc wall that flips to its words or a shape (`flipDot`, `splitFlap`, `discWall`) | exact words, one line per row; on the wall when the note is pinned on one, else hung from a ceiling or beam within 2 m above it; `discWall` is 4.2 x 2.1 m by default and wants a wide wall | `--design`, `--text "<line>"` (once per line), `--mount wall\|hang` |
-| `blade` | sign standing out from a wall on a bracket, face square to it, reading from both sides (`enamelShop`, `lightbox`, `wroughtIron` swings, `edgeLit`) | one or two lines of words; pin the note on the wall itself | `--design`, `--text "<line>"` (twice for a second line) |
-| `pylon` | totem on the ground that rises out of it (`transitEnamel`, `parkTimber`, `glassSteel`, `digital` screen) | the words, a line each, and which way each arrow points; pin the note on the ground where it stands | `--design`, `--text "<line>"` per line, `--glyph left\|right\|up\|none` per line |
-| `ticker` | scrolling LED band between two notes (`classic` amber, `fullColor`, `newsCrawl` with a label block) | the message; pin one note at each end on the structure | `--to-note B`, `--design`, `--text "<message>"` (newsCrawl: the first of two lines is its label) |
+| `board` | flip-dot, split-flap or flip-disc board that flips to its words or a shape (`flipDot`, `splitFlap`, `discWall`) | exact words, a line per row; on the wall if pinned on one, else hung from a ceiling or beam within 2 m above; `discWall` is 4.2 x 2.1 m | `--design`, `--text "<line>"` (once per line), `--mount wall\|hang` |
+| `blade` | sign on a bracket out from a wall, read from both sides (`enamelShop`, `lightbox`, `wroughtIron`, `edgeLit`) | one or two lines of words; pin the note on the wall | `--design`, `--text "<line>"` (twice for a second line) |
+| `pylon` | totem rising from the ground (`transitEnamel`, `parkTimber`, `glassSteel`, `digital`) | words a line each, each arrow's way; pin the note on the ground | `--design`, `--text` per line, `--glyph left\|right\|up\|none` per line |
+| `ticker` | scrolling LED band between two notes (`classic`, `fullColor`, `newsCrawl` with a label) | the message; pin one note at each end on the structure | `--to-note B`, `--design`, `--text "<message>"` (newsCrawl: the first of two lines is its label) |
 
 Run `node scripts/gfx-add.mts --fields <kind>` to print a kind's fields with defaults.
 
 ## Steps
 
 1. **Ask for words and numbers.** Ask the user for every word, caption or number that will show on screen, and for
-   the spot if a note has a null `point`. Read the project's `README.md` Scene notes only if you need space context.
+   the spot if a note has a null `point`.
 2. **Run the helper once for all notes.** Each `--note` starts a new piece and needs its own `--kind`.
    Use `--target-note <N>` to aim an arrow at another pin or `--to-note <N>` to end a path there.
 
@@ -38,18 +38,13 @@ Run `node scripts/gfx-add.mts --fields <kind>` to print a kind's fields with def
    node scripts/gfx-add.mts --note <N> --kind <kind> [--design <id>] [--text "<words>"] [--glyph <name>] [--along-walk <m> | --to <u,v> | --to-note <N>] [--target <u,v> | --target-note <N>] [--t0 <s>]
    ```
 
-   Example (Chambers Street):
-
-   ```
-   node scripts/gfx-add.mts --note 1 --kind arrow --note 2 --kind route --design paintedLane --along-walk 6
-   ```
+   Example: `node scripts/gfx-add.mts --note 1 --kind arrow --note 2 --kind route --design paintedLane --along-walk 6`
 
    Pieces are named `note<N>-<kind>` (rerunning replaces that piece). The helper checks the engine and
    `src/place.json`, measures ground and surface quality, writes `src/gfxItems.ts`, checks framing, letter height,
    occlusion and ground area, and renders one contact sheet at `tools/out/gfx/sheet.jpg`. It prints about six lines
-   per piece plus the sheet path. Give the Bash call a 10-minute timeout (600000 ms) and never poll. Pass
-   `--no-stills` to skip stills. In older projects, add `    // gfx-add: new entries go above this line` inside `items: [` when prompted, then rerun.
-   If a ground piece projects too small to read from the level camera, offer a raised design or a camera glance down.
+   per piece plus the sheet path. Give the Bash call a 10-minute timeout and never poll. `--no-stills` skips stills. A ground piece too small to read: offer a raised design or a glance down. In older projects, add `    // gfx-add: new entries go above this line` inside `items: [` when prompted, then rerun.
+  
 3. **Look at the contact sheet.** Open `tools/out/gfx/sheet.jpg` once and answer the questions
    below for each piece, in at most about 60 words per piece.
 4. **Adjust and re-render.** Use `--fields <kind>` to see field names, then rebuild a written piece with
