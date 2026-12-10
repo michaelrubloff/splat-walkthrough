@@ -852,7 +852,8 @@ export const startServer = async (
           return;
         }
         try {
-          sendJson(res, 200, updateNote(root, id, patch));
+          // A done note the user reopens starts a new round for its taker at the history's last step (notes.mts).
+          sendJson(res, 200, updateNote(root, id, patch, () => watcher.history.lastStepId()));
         } catch (err) {
           const msg = oneLineError(err);
           sendJson(res, msg === `no note ${id}` ? 404 : 500, { error: msg });

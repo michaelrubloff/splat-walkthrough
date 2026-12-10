@@ -99,6 +99,17 @@ export class HistoryConflictError extends Error {
   }
 }
 
+/**
+ * The newest step id a project's history has given out (0 when it has none), read from its files: for a process that
+ * does not hold the window's history (`notes --reopen`). Any step made later gets a higher id.
+ */
+export function lastIssuedStepId(projectDir: string): number {
+  const store = join(resolve(projectDir), "review/out/history");
+  const lastIdPath = join(store, "last-id");
+  const lastId = existsSync(lastIdPath) ? Number(readFileSync(lastIdPath, "utf8")) : 0;
+  return Math.max(Number.isSafeInteger(lastId) ? lastId : 0, readJournal(join(store, "steps.jsonl")).steps.at(-1)?.id ?? 0);
+}
+
 export function openHistory(projectDir: string, onChange?: () => void): WindowHistory {
   const root = resolve(projectDir);
   const store = join(root, "review/out/history");

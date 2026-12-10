@@ -115,30 +115,22 @@ const untake = (x: Draft | Note): void => {
 export type IsGone = (caller: string) => boolean;
 const neverGone: IsGone = () => false;
 
-/** The newest agent step the journal holds for request `id` after step `since`, or null. */
-const lastFiled = (history: RequestHistory, id: string, since: number): number | null => {
-  if (typeof history.list !== "function") return null;
-  let newest: number | null = null;
-  for (const s of history.list()) if (s.who === "agent" && s.requestId === id && s.id > since) newest = Math.max(newest ?? s.id, s.id);
-  return newest;
-};
+/** Whether the journal holds an agent step for request `id` after step `since`. */
+const filedSince = (history: RequestHistory, id: string, since: number): boolean =>
+  typeof history.list === "function" && history.list().some((s) => s.who === "agent" && s.requestId === id && s.id > since);
 
 /** The earlier takers a request was adopted from, as stored (entries of another shape are left out). */
 const earlierTakers = (x: Draft | Note): { caller: string; until: number }[] =>
   (Array.isArray(x.takenFrom) ? x.takenFrom : []).filter((e) => e !== null && typeof e === "object" && typeof e.caller === "string" && typeof e.until === "number");
 
 /**
- * Hands request `id`, whose taker's session has ended, to `caller`. `takenAt` is kept, so the close still folds every
- * write since the original take. The earlier taker goes in `takenFrom` with the history's last step now: its own
- * edits up to the handover fold in too, and any it makes later (it was only quiet, and works another request) stay out.
- * An open request whose step the journal already holds (the user reopened it from the page, which keeps its taker and
- * takenAt) starts its new round after that step, so the close makes the new round's own step.
+ * Hands a request whose taker's session has ended to `caller`. `takenAt` is kept, so the close still folds every
+ * write since the original take, and still finds the step an earlier close filed when that close could not save the
+ * request (no second step). The earlier taker goes in `takenFrom` with the history's last step now: its own edits up
+ * to the handover fold in too, and any it makes later (it was only quiet, and works another request) stay out. (A note
+ * the user reopens from the page gets its new round's takenAt from the reopen itself: see notes.mts updateNote.)
  */
-const adopt = (x: Draft | Note, caller: string, history: RequestHistory, id: string): void => {
-  if (x.status === "open" && typeof x.takenAt === "number") {
-    const filed = lastFiled(history, id, x.takenAt);
-    if (filed !== null) x.takenAt = filed;
-  }
+const adopt = (x: Draft | Note, caller: string, history: RequestHistory): void => {
   const from = earlierTakers(x).filter((e) => e.caller !== caller && e.caller !== x.takenBy);
   if (typeof x.takenBy === "string" && x.takenBy !== caller) from.push({ caller: x.takenBy, until: history.lastStepId() });
   x.takenFrom = from;
@@ -398,7 +390,7 @@ export const takeRequest = (
         return by !== null && isGone(by);
       });
       if (orphan) {
-        adopt(orphan.entry, caller, history, orphan.request().id);
+        adopt(orphan.entry, caller, history);
         changed(orphan);
         return { save: saveNotes, value: { request: orphan.request(), adopted: true } as TakeResult };
       }
@@ -517,10 +509,11 @@ export const closeRequest = (
   /** Files the step unless it exists; false when it could not be saved (`failure` holds why). */
   let failure = "";
   const group = (takenAt: number, open: boolean, callers: FoldCaller[]): boolean => {
-    // An open request has its step only when the journal holds it (a save of the request that failed after the step):
-    // the in-memory mark is not asked, as a reopened request taken again can repeat an old takenAt.
+    // An open request has its step only when the journal holds it (a save of the request that failed after the step;
+    // this close may be its retry, or an adopter's): the in-memory mark is not asked, as a request reopened by an undo
+    // and taken again can repeat an old takenAt.
     const filed = open
-      ? lastFiled(history, id, takenAt) !== null
+      ? filedSince(history, id, takenAt)
       : isAlreadyGrouped(history, projectDir, id, takenAt);
     if (filed) return true;
     try {
@@ -565,7 +558,7 @@ export const closeRequest = (
         const one = mine.length === 1;
         throw new Error(`request ${id} is taken by a session that has ended, but you hold ${mine.join(", ")}: close ${one ? mine[0] : "them"} or give ${one ? "it" : "them"} back before closing ${id}`);
       }
-      adopt(entry, caller, history, id);
+      adopt(entry, caller, history);
       adopted = true;
       return true;
     };

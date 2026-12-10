@@ -961,8 +961,8 @@ test("a request reopened from the page and adopted by a new session gets its own
       closeRequest(dir, history, "n1", "agent-a", "First try", isGone);
       const first = history.list()[0];
       assert.deepEqual([first.who, first.requestId], ["agent", "n1"]);
-      // the user clicks Reopen on the note (PATCH /api/notes/1 {status: "open"}: stage, takenBy, takenAt kept); agent-a has ended
-      updateNote(dir, 1, { status: "open" });
+      // the user clicks Reopen on the note (PATCH /api/notes/1 {status: "open"}: stage and takenBy kept, the round starts now); agent-a has ended
+      updateNote(dir, 1, { status: "open" }, () => history.lastStepId());
       gone.add("agent-a");
       if (by === "take") {
         const again = takeRequest(dir, history, "agent-c", isGone);
@@ -975,7 +975,7 @@ test("a request reopened from the page and adopted by a new session gets its own
       const newest = history.list()[0];
       assert.deepEqual([newest.who, newest.requestId, newest.label], ["agent", "n1", "agent: request n1, Second try"], `${by}: the second round makes its own step`);
       assert.deepEqual(newest.files.map((f) => f.rel), ["src/a.ts"]);
-      assert.equal(loadNotes(dir)[0].takenAt, first.id, "the new round starts after the last step filed for it");
+      assert.equal(loadNotes(dir)[0].takenAt, first.id, "the new round starts at the reopen");
       history.undo();
       assert.equal(readFileSync(join(dir, "src", "a.ts"), "utf8"), "// first try\n", "undo of the second round leaves the first round's work");
     });
@@ -1018,3 +1018,134 @@ test("an adopted close whose step could not be saved: the request stays taken by
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/**
+ * The window's history, except that the request's own save fails once, right after its step is filed (a folder stands
+ * where the store goes, as when a rename stays refused for longer than the store waits). `mend` puts the store back.
+ */
+const failingSaveAfterStep = (dir: string, real: ReturnType<typeof openHistory>, file: "drafts.json" | "notes.json") => {
+  const path = join(dir, "review", file);
+  let armed = false;
+  let saved = "";
+  const history: RequestHistory = {
+    lastStepId: () => real.lastStepId(),
+    list: (n) => real.list(n),
+    groupAsAgent: (since, id, label, callers) => {
+      const got = real.groupAsAgent(since, id, label, callers);
+      if (armed) {
+        armed = false;
+        saved = readFileSync(path, "utf8");
+        rmSync(path);
+        mkdirSync(path);
+      }
+      return got;
+    },
+  };
+  return {
+    history,
+    arm: () => { armed = true; },
+    mend: () => {
+      rmSync(path, { recursive: true, force: true });
+      writeFileSync(path, saved, "utf8");
+    },
+  };
+};
+
+for (const kind of ["draft", "note"] as const) {
+  const id = kind === "draft" ? "d1" : "n1";
+  const add = (dir: string) => (kind === "draft" ? addDraft(dir, SAMPLE_DRAFT) : addNote(dir, SAMPLE_NOTE));
+  const stored = (dir: string) => (kind === "draft" ? loadDrafts(dir)[0] : loadNotes(dir)[0]);
+  const stepsOf = (history: ReturnType<typeof openHistory>) => history.list().filter((s) => s.who === "agent" && s.requestId === id);
+
+  test(`an adopting close whose step was filed but whose ${kind} could not be saved makes no second step when it is retried: one undo takes the request's work back`, TEST_TIMEOUT, () =>
+    withHistory(`save-after-step-${kind}`, (dir, real) => {
+      const { history, arm, mend } = failingSaveAfterStep(dir, real, kind === "draft" ? "drafts.json" : "notes.json");
+      add(dir);
+      submit(dir);
+      const { gone, isGone } = gonePeople();
+      takeRequest(dir, history, "agent-a", isGone);
+      agentEdit(dir, real, "a.ts", "// a: agent-a's work\n", "agent-a");
+      gone.add("agent-a");
+      arm();
+      assert.throws(() => closeRequest(dir, history, id, "agent-b", "done", isGone));
+      mend();
+      assert.equal(stepsOf(real).length, 1, "the first try filed the step");
+      assert.deepEqual([stored(dir).takenBy, stored(dir).status], ["agent-a", "open"], "and saved nothing else");
+      const retried = closeRequest(dir, history, id, "agent-b", "done", isGone);
+      assert.equal(retried.request.status, "done");
+      assert.equal(retried.adopted, true);
+      assert.deepEqual(stepsOf(real).map((s) => s.files.map((f) => f.rel)), [["src/a.ts"]], "the retry finds the step its first try filed: no second step");
+      real.undo();
+      assert.equal(readFileSync(join(dir, "src", "a.ts"), "utf8"), "// a\n", "one undo takes the request's work back");
+      assert.deepEqual([stored(dir).status, stored(dir).stage], ["open", "draft"]);
+    }));
+
+  test(`a taker whose own close filed the step but could not save the ${kind}, and whose session then ended: the next take adopts it and its close makes no second step`, TEST_TIMEOUT, () =>
+    withHistory(`save-after-step-take-${kind}`, (dir, real) => {
+      const { history, arm, mend } = failingSaveAfterStep(dir, real, kind === "draft" ? "drafts.json" : "notes.json");
+      add(dir);
+      submit(dir);
+      const { gone, isGone } = gonePeople();
+      takeRequest(dir, history, "agent-a", isGone);
+      agentEdit(dir, real, "a.ts", "// a: agent-a's work\n", "agent-a");
+      arm();
+      assert.throws(() => closeRequest(dir, history, id, "agent-a", "done", isGone));
+      mend();
+      gone.add("agent-a");
+      const taken = takeRequest(dir, history, "agent-b", isGone);
+      assert.ok(!("none" in taken) && taken.request.id === id && taken.adopted === true);
+      const closed = closeRequest(dir, history, id, "agent-b", "done", isGone);
+      assert.equal(closed.request.status, "done");
+      assert.equal(stepsOf(real).length, 1, "one agent step for the request");
+      real.undo();
+      assert.equal(readFileSync(join(dir, "src", "a.ts"), "utf8"), "// a\n", "one undo takes the request's work back");
+    }));
+}
+
+test("a note the user reopens from the page starts a new round for its own taker: taken again by the same caller, its close makes the new round's step, and undoing it leaves the first round's work", TEST_TIMEOUT, () =>
+  withHistory("reopen-same", (dir, history) => {
+    addNote(dir, SAMPLE_NOTE);
+    submit(dir);
+    takeRequest(dir, history, "agent-a");
+    agentEdit(dir, history, "a.ts", "// first try\n", "agent-a");
+    closeRequest(dir, history, "n1", "agent-a", "First try");
+    const first = history.list()[0];
+    assert.deepEqual([first.who, first.requestId], ["agent", "n1"]);
+    agentEdit(dir, history, "b.ts", "// b: agent-a's edit after the close\n", "agent-a");
+    const reopenedAt = history.lastStepId();
+    const reopened = updateNote(dir, 1, { status: "open" }, () => history.lastStepId());
+    assert.deepEqual(
+      [reopened.status, reopened.stage, reopened.takenBy, reopened.takenAt, reopened.reply],
+      ["open", "taken", "agent-a", reopenedAt, "First try"],
+      "its taker and reply are kept; the round starts at the history's last step",
+    );
+    const again = takeRequest(dir, history, "agent-a");
+    assert.ok(!("none" in again) && again.request.id === "n1" && again.adopted === undefined, "its own request again");
+    agentEdit(dir, history, "a.ts", "// second try\n", "agent-a");
+    const closed = closeRequest(dir, history, "n1", "agent-a", "Second try");
+    assert.equal(closed.request.status, "done");
+    const newest = history.list()[0];
+    assert.deepEqual([newest.who, newest.requestId, newest.label], ["agent", "n1", "agent: request n1, Second try"], "the second round makes its own step");
+    assert.deepEqual(newest.files.map((f) => f.rel), ["src/a.ts"], "of what was written since the reopen only");
+    history.undo();
+    assert.equal(readFileSync(join(dir, "src", "a.ts"), "utf8"), "// first try\n", "undo of the second round leaves the first round's work");
+    assert.equal(readFileSync(join(dir, "src", "b.ts"), "utf8"), "// b: agent-a's edit after the close\n");
+  }));
+
+test("a note reopened after an adopted round drops its earlier takers: the new round's close by its taker does not say adopted", TEST_TIMEOUT, () =>
+  withHistory("reopen-adopted", (dir, history) => {
+    addNote(dir, SAMPLE_NOTE);
+    submit(dir);
+    const { gone, isGone } = gonePeople();
+    takeRequest(dir, history, "agent-a", isGone);
+    agentEdit(dir, history, "a.ts", "// a: agent-a\n", "agent-a");
+    gone.add("agent-a");
+    assert.equal(closeRequest(dir, history, "n1", "agent-b", "First", isGone).adopted, true);
+    assert.deepEqual(loadNotes(dir)[0].takenFrom?.map((e) => e.caller), ["agent-a"]);
+    updateNote(dir, 1, { status: "open" }, () => history.lastStepId());
+    assert.equal("takenFrom" in loadNotes(dir)[0], false, "the new round has no earlier takers");
+    agentEdit(dir, history, "a.ts", "// a: agent-b's second round\n", "agent-b");
+    const closed = closeRequest(dir, history, "n1", "agent-b", "Second", isGone);
+    assert.equal(closed.adopted, undefined);
+    assert.deepEqual([history.list()[0].who, history.list()[0].label], ["agent", "agent: request n1, Second"]);
+  }));

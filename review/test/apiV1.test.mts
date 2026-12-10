@@ -1302,3 +1302,35 @@ test("a request whose taker has been quiet for 45 s is adopted by the next close
   const repeat = await expectRoute(w, TAKE, "POST", R + "/take", { caller: a }, 200);
   assert.deepEqual([repeat.request.id, "adopted" in repeat], ["d2", false]);
 });
+
+test("a note reopened from the page (PATCH status open) starts a new round for its taker: the same caller takes it again and its close makes a new undo step; undoing it leaves the first round's work", T, async (t) => {
+  const w = await start(t);
+  const path = join(w.dir, blocking);
+  const original = readFileSync(path, "utf8");
+  const note = await call(w.url + "/api/notes", "POST", { note: aNote });
+  const id = "n" + note.body.id;
+  assert.equal((await call(w.url + R + "/submit", "POST", { ids: [id] })).status, 200);
+  assert.equal((await call(w.url + R + "/take", "POST", { caller: "a" })).body.request.id, id);
+  writeFileSync(path, original + "\n// first round\n");
+  assert.equal((await call(w.url + `${R}/${id}/close`, "POST", { caller: "a", reply: "First." })).status, 200);
+  const history = async () => (await call(w.url + "/api/v1/history", "GET")).body.steps as { id: number; who: string; requestId: string | null; label: string }[];
+  const first = (await history())[0];
+  assert.deepEqual([first.who, first.requestId], ["agent", id]);
+
+  const reopened = await call(w.url + "/api/notes/" + note.body.id, "PATCH", { status: "open" });
+  assert.equal(reopened.status, 200);
+  assert.deepEqual(
+    [reopened.body.status, reopened.body.stage, reopened.body.takenBy, reopened.body.takenAt, reopened.body.reply],
+    ["open", "taken", "a", first.id, "First."],
+    "its taker and reply are kept, and the new round starts at the history's last step",
+  );
+  assert.equal((await call(w.url + R + "/take", "POST", { caller: "a" })).body.request.id, id, "its taker gets it again");
+  writeFileSync(path, original + "\n// first round\n// second round\n");
+  const second = await call(w.url + `${R}/${id}/close`, "POST", { caller: "a", reply: "Second." });
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  const newest = (await history())[0];
+  assert.deepEqual([newest.who, newest.requestId, newest.label], ["agent", id, `agent: request ${id}, Second.`], "the second round's own step");
+  assert.ok(newest.id > first.id);
+  assert.equal((await call(w.url + "/api/v1/undo", "POST", { step: newest.id })).status, 200);
+  assert.equal(readFileSync(path, "utf8"), original + "\n// first round\n", "undoing it leaves the first round's work");
+});

@@ -184,7 +184,9 @@ const runNotes = async (rest: string[]): Promise<void> => {
   }
 
   if (reopenId !== undefined) {
-    const updated = updateNote(target, reopenId, { status: "open" });
+    // A note an agent took starts a new round, as the page's Reopen does (notes.mts updateNote).
+    const { lastIssuedStepId } = await import("./src/history.mts");
+    const updated = updateNote(target, reopenId, { status: "open" }, () => lastIssuedStepId(target));
     if (asJson) {
       console.log(JSON.stringify(updated, null, 2));
     } else {
