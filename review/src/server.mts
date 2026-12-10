@@ -1,3 +1,10 @@
+import { createAgentLink, type AgentLinkOptions } from "./agentLink.mts";
+import { handleApiV1 } from "./apiV1.mts";
+import { loadDrafts } from "./drafts.mts";
+import { outsideLabel } from "./history.mts";
+import { createPortalCheckStore } from "./portalCheck.mts";
+import { listRequests, reopen } from "./requests.mts";
+import { readLiveState, removeState, writeState, type WindowState } from "./stateFile.mts";
 import { spawn } from "node:child_process";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -47,6 +54,8 @@ export type ServerOptions = {
   exportCommand?: (projectDir: string) => ExportCommandSpec;
   renderDeps?: RenderRunnerDeps;
   pageBuild?: PageBuild;
+  /** Clock and timeouts of the agent link (tests make them fast). */
+  agentLink?: AgentLinkOptions;
 };
 
 const pageDir = resolve(import.meta.dirname, "page");
@@ -365,6 +374,17 @@ const renderIndexHtml = (
   return html;
 };
 
+const BLOCKING_FILE = "src/blocking.ts";
+const hexColor = (v: readonly number[]): string =>
+  "#" + v.map((c) => Math.round(Math.min(1, Math.max(0, c)) * 255).toString(16).padStart(2, "0")).join("");
+/** The history label of a saved background (the page shows a window step as "Undo you: <label>"). */
+const backgroundLabel = (bg: ReturnType<typeof checkBackgroundBody>): string =>
+  bg === null
+    ? "background → none"
+    : "color" in bg
+      ? `background → color ${hexColor(bg.color)}`
+      : `background → sky ${hexColor(bg.sky.top)} over ${hexColor(bg.sky.low)}`;
+
 export const startServer = async (
   o: ServerOptions,
 ): Promise<{ url: string; close: () => Promise<void> }> => {
@@ -375,17 +395,32 @@ export const startServer = async (
   if ((o.res === "720p" || o.res === "4k") && reviewEngineKind(root) === "spark") {
     throw new Error("Spark projects support preview or 1080p for --res.");
   }
+  const live = await readLiveState(root);
+  if (live) {
+    const wrapped = new Error(`already open at http://127.0.0.1:${live.port}`);
+    (wrapped as NodeJS.ErrnoException).code = "WINDOW_OPEN";
+    throw wrapped;
+  }
   const startSize: WindowSize = o.res === "4k" ? "4K" :
     o.res === "preview" || o.res === "720p" ? "720p" : "1080p";
   let savingShape = false;
   let pendingShape: Shape | null = null;
   let startingRenders = 0;
+  /** Files the page's own write of blocking.ts (shape, background) as the user's step; call it right after the write. */
+  const recordWindowStep = (label: string): void => {
+    try {
+      watcher.history.record([BLOCKING_FILE], "window", label);
+    } catch {
+      // The write has landed; only its step is in doubt (it was merged with an outside change), as with /api/v1/edit.
+    }
+  };
   const publicDir = resolve(root, "public");
   const thumbsDir = resolve(root, "review", "thumbs");
   const libraryPicturesDir = o.libraryPicturesDir ?? resolve(pageDir, "../../library/thumbs");
 
   let film: FilmDoc | null = null;
   let filmJson: Buffer | null = null;
+  const portalCheck = createPortalCheckStore();
   let bundle: { hash: string; js: Uint8Array } | null = null;
   let error: string | null = null;
   let pageBuild: PageBuild | null = null;
@@ -415,6 +450,9 @@ export const startServer = async (
   let boundPort = 0;
   let closed = false;
   const sseClients = new Set<ServerResponse>();
+  /** The event streams opened by a page (`/api/events?page=1`); other listeners, such as the MCP server, are not a page. */
+  const pageClients = new Set<ServerResponse>();
+  const agentLink = createAgentLink(o.agentLink);
 
   const broadcastEvent = (event: ChangeEvent): void => {
     const payload = `data: ${JSON.stringify(event)}\n\n`;
@@ -479,6 +517,29 @@ export const startServer = async (
       pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
     } catch {
       sendNotFound(res);
+      return;
+    }
+
+    if (pathname === "/api/v1" || pathname.startsWith("/api/v1/")) {
+      await handleApiV1(
+        {
+          root,
+          state: () => windowState,
+          film: () => film,
+          history: () => watcher.history,
+          sendJson,
+          readBody,
+          oneLineError,
+          link: agentLink,
+          emit: broadcastEvent,
+          pages: () => pageClients.size,
+          portalCheck,
+        },
+        req,
+        res,
+        method,
+        new URL(req.url ?? "/", "http://127.0.0.1"),
+      );
       return;
     }
 
@@ -557,18 +618,20 @@ export const startServer = async (
         sendJson(res, 500, { error: error ?? "film is not available" });
         return;
       }
+      const body = portalCheck.overlay(filmJson); // a failed portal check rides on the portal's blocks
       res.writeHead(200, {
         "content-type": "application/json; charset=utf-8",
-        "content-length": String(filmJson.byteLength),
+        "content-length": String(body.byteLength),
         "cache-control": "no-store",
       });
-      res.end(filmJson);
+      res.end(body);
       return;
     }
 
     if (method === "GET" && pathname === "/api/state") {
       sendJson(res, 200, {
         engineKey: film ? film.engineKey : "",
+        compileKey: film ? (film.compileKey ?? film.engineKey) : "",
         bundleHash: bundle ? bundle.hash : "",
         error,
       });
@@ -588,8 +651,10 @@ export const startServer = async (
       });
       res.write(": ok\n\n");
       sseClients.add(res);
+      if (new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("page") === "1") pageClients.add(res);
       const cleanup = (): void => {
         sseClients.delete(res);
+        pageClients.delete(res);
       };
       req.on("close", cleanup);
       res.on("close", cleanup);
@@ -642,7 +707,10 @@ export const startServer = async (
       }
       savingShape = true;
       try {
+        // The user's own step, recorded as /api/v1/edit does: no await from the first record to the last.
+        watcher.history.record([BLOCKING_FILE], "outside", outsideLabel);
         writeBlockingShape(root, shape);
+        recordWindowStep(`frame shape ${film?.track.shape ?? "16:9"} → ${shape}`);
         pendingShape = shape;
         const { film: saved, json } = await watcher.refresh();
         if (saved.track.shape !== shape) throw new Error("The exported film did not use the saved shape.");
@@ -679,6 +747,8 @@ export const startServer = async (
         return;
       }
       try {
+        // The user's own step, recorded as /api/v1/edit does: no await from the first record to the last.
+        watcher.history.record([BLOCKING_FILE], "outside", outsideLabel);
         writeBlockingBackground(root, bg, {
           checkNightSky:
             bg === null
@@ -689,13 +759,16 @@ export const startServer = async (
                     fileNightSky !== null
                       ? fileNightSky
                       : Boolean(
-                          film?.track.fx?.items.some((it) => it.kind === "night" && Boolean(it.sky)),
+                          film?.track.fx?.items.some(
+                            (it) => it.kind === "night" && Boolean(it.sky) && !(it as { draft?: boolean }).draft,
+                          ),
                         );
                   if (hasNightSky) {
                     throw new BackgroundConflictError("this film's night effect has a sky of its own");
                   }
                 },
         });
+        recordWindowStep(backgroundLabel(bg));
         sendJson(res, 200, { ok: true });
       } catch (err) {
         if (err instanceof BackgroundConflictError) {
@@ -779,7 +852,8 @@ export const startServer = async (
           return;
         }
         try {
-          sendJson(res, 200, updateNote(root, id, patch));
+          // A done note the user reopens starts a new round for its taker at the history's last step (notes.mts).
+          sendJson(res, 200, updateNote(root, id, patch, () => watcher.history.lastStepId()));
         } catch (err) {
           const msg = oneLineError(err);
           sendJson(res, msg === `no note ${id}` ? 404 : 500, { error: msg });
@@ -855,8 +929,23 @@ export const startServer = async (
         sendJson(res, 400, { error: "force must be a boolean" });
         return;
       }
+      if (record.confirmDrafts !== undefined && typeof record.confirmDrafts !== "boolean") {
+        sendJson(res, 400, { error: "confirmDrafts must be a boolean" });
+        return;
+      }
       if (!film) {
         sendJson(res, 500, { error: error ?? "film is not available" });
+        return;
+      }
+      // a render runs the project's own engine, which never sees drafts: ask once before leaving them out
+      let openDrafts = 0;
+      try {
+        openDrafts = loadDrafts(root).filter((d) => d.status === "open").length;
+      } catch {
+        // an unreadable drafts file is not a reason to refuse a render
+      }
+      if (openDrafts > 0 && record.confirmDrafts !== true) {
+        sendJson(res, 409, { drafts: openDrafts });
         return;
       }
       if (pendingShape !== null && !savingShape) {
@@ -958,6 +1047,13 @@ export const startServer = async (
   }
   boundPort = addr.port;
   const url = `http://127.0.0.1:${addr.port}`;
+  const windowState: WindowState = {
+    port: addr.port,
+    pid: process.pid,
+    startedAt: new Date().toISOString(),
+    projectDir: root,
+    api: 1,
+  };
 
   let stagedBundle: { hash: string; js: Uint8Array } | null = null;
   let activeRebuild: Promise<{ hash: string; js: Uint8Array }> | null = null;
@@ -1013,6 +1109,18 @@ export const startServer = async (
         }
         return;
       }
+      if (event.type === "versions") {
+        // Only the film files' versions moved: keep film and its JSON current for /api/film without telling the page.
+        try {
+          const nextJson = readFileSync(resolve(root, "review", "out", "film.json"));
+          film = JSON.parse(nextJson.toString("utf8")) as FilmDoc;
+          filmJson = nextJson;
+          broadcastEvent(event); // the page refreshes its film's sourceVersions quietly
+        } catch {
+          // the next film event will bring it
+        }
+        return;
+      }
       if (event.type === "error") {
         error = event.message;
         broadcastEvent(event);
@@ -1027,6 +1135,11 @@ export const startServer = async (
       initialBundleHash: bundle ? bundle.hash : null,
     },
   );
+  // Undoing an agent's step puts its request back to draft (spec 6.5). This is the watcher's history: the only one.
+  watcher.history.onUndoAgent((requestId) => {
+    // A request the user has since deleted has nothing to reopen; the undo still restores the film files.
+    if (listRequests(root, { status: "all" }).some((r) => r.id === requestId)) reopen(root, requestId);
+  });
 
   const keepaliveTimer = setInterval(() => {
     for (const client of Array.from(sseClients)) {
@@ -1043,6 +1156,8 @@ export const startServer = async (
   }, SSE_KEEPALIVE_MS);
   keepaliveTimer.unref();
 
+  writeState(root, windowState);
+
   if (o.open) {
     openBrowser(url);
   }
@@ -1051,7 +1166,13 @@ export const startServer = async (
     if (closed) return;
     closed = true;
     clearInterval(keepaliveTimer);
+    try {
+      removeState(root, { pid: windowState.pid, port: windowState.port });
+    } catch {
+      // A state file that cannot be removed reads as stale to clients (its pid is gone); close still finishes.
+    }
     watcher.close();
+    agentLink.close();
     await renderRunner.close();
     for (const client of Array.from(sseClients)) {
       try {
@@ -1061,6 +1182,7 @@ export const startServer = async (
       }
     }
     sseClients.clear();
+    pageClients.clear();
     server.closeAllConnections();
     await new Promise<void>((res) => server.close(() => res()));
     if (activeRebuild) {

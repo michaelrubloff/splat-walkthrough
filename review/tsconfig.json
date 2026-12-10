@@ -19,6 +19,6 @@
       "@sparkjsdev/radix": ["./node_modules/@sparkjsdev/radix/dist/types/index.d.ts"]
     }
   },
-  "include": ["src", "test", "review.mts"],
+  "include": ["src", "test", "mcp", "review.mts"],
   "exclude": ["test/fixtures"]
 }

@@ -70,12 +70,40 @@ const fetchRenderState = async (): Promise<RenderState> => {
   return (await res.json()) as RenderState;
 };
 
-const postStartRender = async (choice: RenderChoiceId, force: boolean): Promise<RenderState> => {
+/** The server's 409 when drafts are open and the render was not confirmed: how many would be left out. */
+class DraftsWouldBeLeftOut extends Error {
+  drafts: number;
+  constructor(drafts: number) {
+    super(draftsQuestion(drafts));
+    this.drafts = drafts;
+  }
+}
+
+const draftsQuestion = (n: number): string =>
+  `${n} ${n === 1 ? "draft" : "drafts"} won't be in this render. Render anyway?`;
+
+/** How many drafts are open, or 0 when that can't be read (the server asks again when it starts the render). */
+const fetchOpenDraftCount = async (): Promise<number> => {
+  try {
+    const res = await fetch("api/v1/requests", { cache: "no-store" });
+    if (!res.ok) return 0;
+    const data = (await res.json()) as { requests?: { kind?: unknown }[] };
+    return (data.requests ?? []).filter((r) => r.kind === "draft").length;
+  } catch {
+    return 0;
+  }
+};
+
+const postStartRender = async (choice: RenderChoiceId, force: boolean, confirmDrafts: boolean): Promise<RenderState> => {
   const res = await fetch("api/render", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(force ? { choice, force: true } : { choice }),
+    body: JSON.stringify({ choice, ...(force ? { force: true } : {}), ...(confirmDrafts ? { confirmDrafts: true } : {}) }),
   });
+  if (res.status === 409) {
+    const data = (await res.clone().json().catch(() => null)) as { drafts?: unknown } | null;
+    if (data && typeof data.drafts === "number") throw new DraftsWouldBeLeftOut(data.drafts);
+  }
   if (!res.ok) throw new Error(await readApiError(res, "Could not start render"));
   return (await res.json()) as RenderState;
 };
@@ -179,6 +207,7 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
   let plan: RenderPlan | null = null;
   let renderState: RenderState = { status: "idle" };
   let armedForceChoice: RenderChoiceId | null = null;
+  let askDrafts: { choice: RenderChoiceId; force: boolean; drafts: number } | null = null;
   let errorText: string | null = null;
   let statusNote: string | null = null;
   let tickTimer: number | null = null;
@@ -267,6 +296,7 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
     if (renderState.status === "running" || loading || releasing || reloadingScan) return;
     loading = true;
     armedForceChoice = null;
+    askDrafts = null;
     errorText = null;
     statusNote = null;
     notify();
@@ -321,6 +351,7 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
     }
     open = false;
     armedForceChoice = null;
+    askDrafts = null;
     errorText = null;
     statusNote = null;
     if (scanReleased) {
@@ -348,6 +379,7 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
     open = true;
     loading = true;
     armedForceChoice = null;
+    askDrafts = null;
     errorText = null;
     statusNote = null;
     notify();
@@ -366,11 +398,21 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
     }
   };
 
-  const startChoice = async (choiceId: RenderChoiceId, force = false): Promise<void> => {
+  const startChoice = async (choiceId: RenderChoiceId, force = false, confirmDrafts = false): Promise<void> => {
     if (releasing || renderState.status === "running") return;
     errorText = null;
     statusNote = null;
     armedForceChoice = null;
+    askDrafts = null;
+    if (!confirmDrafts && !scanReleased) {
+      // a render never includes drafts: ask before the scan is let go, so the user can still say no
+      const drafts = await fetchOpenDraftCount();
+      if (drafts > 0) {
+        askDrafts = { choice: choiceId, force, drafts };
+        notify();
+        return;
+      }
+    }
     releasing = true;
     notify();
 
@@ -381,10 +423,11 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
         scanReleased = true;
         didRelease = true;
       }
-      const next = await postStartRender(choiceId, force);
+      const next = await postStartRender(choiceId, force, confirmDrafts);
       renderState = next;
     } catch (err) {
-      errorText = err instanceof Error ? err.message : String(err);
+      if (err instanceof DraftsWouldBeLeftOut) askDrafts = { choice: choiceId, force, drafts: err.drafts };
+      else errorText = err instanceof Error ? err.message : String(err);
       if (didRelease) {
         try {
           await o.onReloadScan();
@@ -564,7 +607,17 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
       }
       btnStart.disabled = plan.disabledReason !== null || choice.command === null;
 
+      const drafting = askDrafts !== null && askDrafts.choice === choice.id ? askDrafts : null;
+      if (drafting) {
+        btnStart.className = "btn btn-warn";
+        btnStart.textContent = "Render anyway";
+      }
+
       btnStart.addEventListener("click", () => {
+        if (drafting) {
+          void startChoice(choice.id, drafting.force, true);
+          return;
+        }
         if (isNotEnough && !isArmed) {
           armedForceChoice = choice.id;
           notify();
@@ -575,7 +628,13 @@ export const createRenderView = (o: RenderViewOptions): RenderView => {
 
       actionWrap.appendChild(btnStart);
 
-      if (isArmed) {
+      if (drafting) {
+        const draftNote = document.createElement("div");
+        draftNote.className = "render-confirm-note";
+        draftNote.dataset.draftsNote = String(drafting.drafts);
+        draftNote.textContent = draftsQuestion(drafting.drafts);
+        actionWrap.appendChild(draftNote);
+      } else if (isArmed) {
         const confirmNote = document.createElement("div");
         confirmNote.className = "render-confirm-note";
         confirmNote.textContent =

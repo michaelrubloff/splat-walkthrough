@@ -3,13 +3,31 @@ import { existsSync, lstatSync, readdirSync, readFileSync, watch, type FSWatcher
 import { basename, join, relative, resolve, sep } from "node:path";
 import type { PageBuild } from "./build.mts";
 import type { FilmDoc } from "./film-types.ts";
+import type { EntryRef, JsonValue } from "./filmEdit-types.ts";
+import { coveredPath, openHistory, outsideLabel } from "./history.mts";
 import type { RenderState } from "./render-types.ts";
 
 export type ChangeEvent =
-  | { type: "film"; engineKey: string; bundleHash: string; ms: number }
+  | { type: "film"; engineKey: string; compileKey?: string; bundleHash: string; ms: number }
+  | { type: "versions" } // only the film files' versions changed (a comment or spacing): the server updates its film quietly and tells the pages, which refresh only the film's sourceVersions
   | { type: "error"; message: string }
   | { type: "notes" }
+  | { type: "requests" }
+  | { type: "history" }
+  | { type: "agent" }
+  | { type: "seek"; t: number; highlight?: EntryRef | { draftId: number } }
+  | { type: "still"; id: string; t: number | null }
   | { type: "render"; state: RenderState };
+
+/** The film JSON text without its sourceVersions, to tell a changed film from a changed file. */
+const withoutVersions = (json: Buffer): string => {
+  try {
+    const { sourceVersions: _versions, ...rest } = JSON.parse(json.toString("utf8")) as Record<string, unknown>;
+    return JSON.stringify(rest);
+  } catch {
+    return json.toString("utf8");
+  }
+};
 
 export type ExportCommandSpec = {
   command: string;
@@ -180,7 +198,7 @@ const ERROR_HEAD_RE = /^(?:[A-Z]\w*Error|Error)\b/;
 const TYPELESS_CONT_RE =
   /^(?:Reparsing as ES module because module syntax was detected\.|To eliminate this warning, add "type": "module" to )/;
 
-const sameName = (actual: string | null | undefined, expected: string): boolean => {
+export const sameName = (actual: string | null | undefined, expected: string): boolean => {
   if (!actual) return false;
   const base = basename(actual);
   return process.platform === "win32"
@@ -362,6 +380,64 @@ export const runExportChild = (
   });
 };
 
+const CHECK_TIMEOUT_MS = 15_000;
+
+/**
+ * Would the project's own engine take this effect cue? Runs `review.mts check-draft` as a child, the way the
+ * export runs (the server can't import project modules itself). A project whose engine has no `resolve` can't be
+ * checked: it answers ok, and the draft shows a marker. `reason` is the engine's text without its
+ * `src/blocking.ts EFFECTS[i] (kind):` prefix.
+ */
+export const runDraftCheck = (
+  projectDir: string,
+  cue: Record<string, JsonValue>,
+): Promise<{ ok: true } | { ok: false; reason: string }> =>
+  new Promise((res, rej) => {
+    const child = spawn(
+      process.execPath,
+      ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", reviewCli, "check-draft", projectDir, "--cue", "-"],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(JSON.stringify(cue));
+    let out = "";
+    let err: Buffer = Buffer.alloc(0);
+    let settled = false;
+    const finish = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+    const timer = setTimeout(() => {
+      killProcess(child);
+      finish(() => rej(new Error("checking the effect took too long; try again")));
+    }, CHECK_TIMEOUT_MS);
+    child.stdout?.on("data", (c: Buffer | string) => {
+      out += c.toString();
+      if (out.length > 4 * MAX_STDERR_BYTES) out = out.slice(-MAX_STDERR_BYTES);
+    });
+    child.stderr?.on("data", (c: Buffer | string) => {
+      const part = Buffer.isBuffer(c) ? c : Buffer.from(c, "utf8");
+      const all = Buffer.concat([err, part]);
+      err = all.byteLength > MAX_STDERR_BYTES ? all.subarray(all.byteLength - MAX_STDERR_BYTES) : all;
+    });
+    child.on("error", (e) => finish(() => rej(e)));
+    child.on("close", (code) => {
+      if (code !== 0) {
+        return finish(() => rej(new Error(extractStderrLine(err.toString("utf8"), `review.mts check-draft exited with code ${code}`))));
+      }
+      try {
+        const line = out.split(/\r?\n/).reverse().find((l) => l.startsWith("@@check-draft@@ "));
+        if (line === undefined) throw new Error("checking the effect gave no answer; try again");
+        const got = JSON.parse(line.slice("@@check-draft@@ ".length)) as { ok: boolean; reason?: string };
+        finish(() => res(got.ok ? { ok: true } : { ok: false, reason: String(got.reason ?? "the engine refused it") }));
+      } catch (e) {
+        finish(() => rej(e));
+      }
+    });
+  });
+
 type FilmExport = Awaited<ReturnType<typeof runExportChild>>;
 
 type FolderSlot = {
@@ -392,7 +468,7 @@ export const watchProject = (
   build: PageBuild,
   emit: (e: ChangeEvent) => void,
   testOpts?: WatchTestOptions,
-): { close: () => void; refresh: () => Promise<FilmExport> } => {
+) => {
   const root = resolve(projectDir);
   const srcDir = join(root, "src");
   const publicDir = join(root, "public");
@@ -436,7 +512,19 @@ export const watchProject = (
     notesTimer = setTimeout(() => {
       notesTimer = null;
       safeEmit({ type: "notes" });
+      // Notes are requests too: a Submit of notes alone writes only notes.json, and the live push listens for this.
+      safeEmit({ type: "requests" });
     }, DEBOUNCE_MS);
+  };
+
+  const history = openHistory(root, () => safeEmit({ type: "history" }));
+  const observeHistory = (rels: string[]) => {
+    try {
+      return history.record(rels, "outside", outsideLabel);
+    } catch (err) {
+      safeEmit({ type: "error", message: oneLineError(err) });
+      return null;
+    }
   };
 
   const scheduleFilm = (): void => {
@@ -493,18 +581,23 @@ export const watchProject = (
         const nextJson = expRes.value.json;
         const nextHash = buildRes.value.hash;
         const sameFilm = lastFilmJson !== null && nextJson.equals(lastFilmJson);
+        // A save that changes only a film file's bytes changes sourceVersions and nothing else: not a film event.
+        const sameFilmBody = sameFilm || (lastFilmJson !== null && withoutVersions(nextJson) === withoutVersions(lastFilmJson));
         const sameBundle = lastBundleHash !== null && nextHash === lastBundleHash;
         lastFilmJson = nextJson;
         lastBundleHash = nextHash;
 
-        if (hadError || !sameFilm || !sameBundle) {
+        if (hadError || !sameFilmBody || !sameBundle) {
           hadError = false;
           safeEmit({
             type: "film",
             engineKey: expRes.value.film.engineKey,
+            compileKey: expRes.value.film.compileKey,
             bundleHash: nextHash,
             ms: Math.round(performance.now() - started),
           });
+        } else if (!sameFilm) {
+          safeEmit({ type: "versions" });
         }
       }
     } finally {
@@ -570,6 +663,7 @@ export const watchProject = (
           message: `stopped watching ${slot.label}: watching again when it is back`,
         });
       }
+      if (slot.dir === srcDir && !existsSync(srcDir)) observeHistory(["src"]);
     }
     startSlotRetry(slot);
   };
@@ -650,10 +744,13 @@ export const watchProject = (
     label: "src",
     dir: srcDir,
     recursive: true,
-    onChange: () => {
+    onChange: (filename) => {
+      const rel = filename ? "src/" + filename : "src";
+      if (!filename || coveredPath(rel)) observeHistory([rel]);
       scheduleFilm();
     },
     onRecover: () => {
+      observeHistory(["src"]);
       scheduleFilm();
     },
     watcher: null,
@@ -706,10 +803,18 @@ export const watchProject = (
       if (sameName(filename, "notes.json")) {
         scheduleNotes();
       }
+      if (sameName(filename, "drafts.json")) {
+        safeEmit({ type: "requests" });
+        scheduleFilm();
+      }
     },
     onRecover: () => {
       if (existsSync(join(reviewOutDir, "notes.json"))) {
         scheduleNotes();
+      }
+      if (existsSync(join(reviewOutDir, "drafts.json"))) {
+        safeEmit({ type: "requests" });
+        scheduleFilm();
       }
     },
     watcher: null,
@@ -816,6 +921,7 @@ export const watchProject = (
   }
 
   return {
+    history,
     refresh: () => new Promise<FilmExport>((resolve, reject) => {
       if (closed) {
         reject(new Error("The window closed."));

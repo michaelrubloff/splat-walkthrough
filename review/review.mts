@@ -26,6 +26,7 @@ const usage = (): never => {
       "usage:",
       "  node review/review.mts [serve] [project] [--port <n>] [--res 720p|1080p|4k|preview] [--no-open]",
       "  node review/review.mts export [project] [--out <file>]",
+      "  node review/review.mts check-draft [project] --cue <json | - (read stdin)>",
       "  node review/review.mts notes [project] [--all] [--json]",
       '  node review/review.mts notes [project] --done <id> "<reply>"',
       "  node review/review.mts notes [project] --reopen <id>",
@@ -72,6 +73,47 @@ const runExport = async (rest: string[]): Promise<void> => {
   console.log(
     `film: ${film.timeline.frames} frames (${film.timeline.durationS.toFixed(2)} s), ${film.move}, ${film.timeline.rows.length} rows, written to ${file} in ${ms} ms`,
   );
+};
+
+/** Would the project's engine take this effect cue? Prints {"ok":true} or {"ok":false,"reason":"..."}. */
+const CHECK_DRAFT_MARK = "@@check-draft@@ ";
+const runCheckDraft = async (rest: string[]): Promise<void> => {
+  let projectDir: string | undefined;
+  let cueText: string | undefined;
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (a === "--cue") {
+      cueText = rest[++i];
+    } else if (a.startsWith("-")) {
+      console.error(`check-draft: unknown option ${a}`);
+      process.exit(1);
+    } else if (projectDir === undefined) {
+      projectDir = a;
+    } else {
+      console.error(`check-draft: unexpected argument ${a}`);
+      process.exit(1);
+    }
+  }
+  if (cueText === "-") {
+    const chunks: Buffer[] = [];
+    for await (const c of process.stdin) chunks.push(Buffer.from(c));
+    cueText = Buffer.concat(chunks).toString("utf8");
+  }
+  let cue: unknown;
+  try {
+    cue = JSON.parse(cueText ?? "");
+  } catch {
+    console.error("check-draft: --cue requires a JSON object");
+    process.exit(1);
+  }
+  if (typeof cue !== "object" || cue === null || Array.isArray(cue)) {
+    console.error("check-draft: --cue requires a JSON object");
+    process.exit(1);
+  }
+  const { checkDraftCue } = await import("./src/film.mts");
+  const result = await checkDraftCue(resolve(projectDir ?? process.cwd()), cue as Record<string, unknown>);
+  // the project's own modules may print while they load: the answer is the one marked line
+  console.log(`\n${CHECK_DRAFT_MARK}${JSON.stringify(result)}`);
 };
 
 const parseNoteId = (raw: string | undefined, flag: string): number => {
@@ -142,7 +184,9 @@ const runNotes = async (rest: string[]): Promise<void> => {
   }
 
   if (reopenId !== undefined) {
-    const updated = updateNote(target, reopenId, { status: "open" });
+    // A note an agent took starts a new round, as the page's Reopen does (notes.mts updateNote).
+    const { lastIssuedStepId } = await import("./src/history.mts");
+    const updated = updateNote(target, reopenId, { status: "open" }, () => lastIssuedStepId(target));
     if (asJson) {
       console.log(JSON.stringify(updated, null, 2));
     } else {
@@ -244,6 +288,8 @@ const runServe = async (rest: string[]): Promise<void> => {
 try {
   if (cmd === "export") {
     await runExport(args.slice(1));
+  } else if (cmd === "check-draft") {
+    await runCheckDraft(args.slice(1));
   } else if (cmd === "notes") {
     await runNotes(args.slice(1));
   } else if (cmd === "serve") {
@@ -255,7 +301,7 @@ try {
   if (cmd === "notes") {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`notes: ${msg.split(/\r?\n/)[0]}`);
-  } else if ((err as NodeJS.ErrnoException | null)?.code === "EADDRINUSE") {
+  } else if (["EADDRINUSE", "WINDOW_OPEN"].includes((err as NodeJS.ErrnoException | null)?.code ?? "")) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(msg.split(/\r?\n/)[0]);
   } else {

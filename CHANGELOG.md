@@ -10,6 +10,7 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- The review window takes timeline edits: drop Library items as drafts, drag blocks, then press Submit and tell your agent "do my notes". Claude Code, Codex and Antigravity connect through a bundled MCP server (setup in `review/README.md`), and Undo covers the agent too.
 - `guide-graphics.md` is now the short path for adding Library pieces with `node scripts/gfx-add.mts` and `tools/gfxstills.py`; the full reference moved to `guide-graphics-reference.md`.
 - The review Library groups Graphics under **Arrows and paths** and **Signage**. Search by family, design name, ID or material.
 - Graphics accept a `design` ID. `rankDesigns` suggests designs from the place sheet and theme treatments.
@@ -56,6 +57,7 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
   values from the event itself, so a later fix to the walk or a gaze moves the camera only around the fix. Films made
   before keep their motion. Adding the line to an older film changes its motion once, so do that as a version of its
   own, never inside a fix.
+- A request held by an agent session that has ended (a resumed or restarted agent) goes to the next session that takes or closes it, with its earlier edits, so one undo still reverts the whole request; the MCP server checks out as it exits, so the handover is at once. A note reopened from the page gets a new undo step when its agent closes it again.
 
 ## 1.2.0 (the review window chooses its size and previews other shapes)
 
