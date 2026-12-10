@@ -250,7 +250,7 @@
         "message": "Sets one string per line; a dot board's lines are seven dot rows each, and a message too long for the columns stops the film. On a dot board, \"shape: heart\" (or star, ring, diamond, arrow) draws a shape.",
         "cols": "Sets dots across, or characters across a split-flap board. Defaults to 56, 20 or 64 by design.",
         "rows": "Sets dot rows, or lines of a split-flap board. Defaults to 14 or 32 by design; a split-flap board has a row for each line.",
-        "scale": "Grows the whole board, cells and housing, by this factor (0.25 to 8; default 1). A note sizes it so the capitals read from where the board is read, to capitals of 0.35 m at most."
+        "scale": "Grows the whole board, cells and housing, by this factor (0.25 to 8; default 1). A note sizes it so the capitals read from where the board is read, to capitals of 0.35 m at most and, hung, a bottom 2.1 m over the floor."
       },
       "example": "export const boardGraphic = {\n  kind: \"board\", name: \"Departures\", t0: 2,\n  at: { u: 0, v: 0, y: 2.6 }, mount: \"hang\", hangTo: 3.05,\n  faceToward: { u: 0, v: 5 }, message: [\"Gate 7\", \"On time\"],\n  wake: { within: 6 },\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
     },

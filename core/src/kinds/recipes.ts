@@ -153,13 +153,22 @@ function boardWakes(input: RecipeInput, at: UV) {
   return input.nearest === undefined || input.nearest + Math.hypot(at.u - input.anchor.u, at.v - input.anchor.v) <= BOARD_WAKE + 1e-9;
 }
 
-/** A board as large as it can grow from `item` (its own size): to capitals of 0.35 m, and hung, no lower than the floor. */
+/** m: a hung board's bottom stays this far over the floor under it, where a walker passes beneath (review minor 10). */
+const BOARD_HEADROOM = 2.1;
+const hungOver = (item: BoardItem, input: RecipeInput | undefined) =>
+  item.mount === "hang" && input && Number.isFinite(input.underside) && Number.isFinite(input.ground)
+    ? input.underside! - BOARD_HANG_DROP - input.ground : undefined; // from its top edge down to the floor
+
+/**
+ * A board as large as it can grow from `item` (its own size): to capitals of 0.35 m, and hung, its bottom no lower than
+ * 2.1 m over the floor (`headroom` when that is what stops it).
+ */
 function boardReach(item: BoardItem, input: RecipeInput | undefined) {
   const unit = { ...item, scale: 1 }, cap = boardCap(unit);
   const most = cap > 0 ? SIGN_MAX_CAP / cap : 1;
-  const room = item.mount === "hang" && input && Number.isFinite(input.underside) && Number.isFinite(input.ground)
-    ? (input.underside! - BOARD_HANG_DROP - input.ground) / boardSpan(unit).h : Infinity;
-  return { cap, most: Math.min(BOARD_SCALE_RANGE[1], downCm(Math.min(most, room))), floor: room < most };
+  const over = hungOver(item, input);
+  const room = over === undefined ? Infinity : (over - BOARD_HEADROOM) / boardSpan(unit).h;
+  return { cap, most: Math.min(BOARD_SCALE_RANGE[1], downCm(Math.min(most, room))), headroom: room < most };
 }
 
 /**
@@ -677,7 +686,7 @@ const recipes = {
       message: "Sets one string per line; a dot board's lines are seven dot rows each, and a message too long for the columns stops the film. On a dot board, \"shape: heart\" (or star, ring, diamond, arrow) draws a shape.",
       cols: "Sets dots across, or characters across a split-flap board. Defaults to 56, 20 or 64 by design.",
       rows: "Sets dot rows, or lines of a split-flap board. Defaults to 14 or 32 by design; a split-flap board has a row for each line.",
-      scale: "Grows the whole board, cells and housing, by this factor (0.25 to 8; default 1). A note sizes it so the capitals read from where the board is read, to capitals of 0.35 m at most.",
+      scale: "Grows the whole board, cells and housing, by this factor (0.25 to 8; default 1). A note sizes it so the capitals read from where the board is read, to capitals of 0.35 m at most and, hung, a bottom 2.1 m over the floor.",
     },
     measures: ["wall", "underside"], // gfx-add measures one or the other, by the mount
     needsText: true,
@@ -690,8 +699,14 @@ const recipes = {
       const flipsAtT0 = input && it.wake === undefined && !boardWakes(input, it.at)
         ? [`after t0 the walk comes no nearer than ${input.nearest!.toFixed(2)} m to the pin, so a ${BOARD_WAKE} m wake might never happen: it flips at t0 (${it.t0} s)`]
         : [];
-      return [...flipsAtT0, ...listed(readWarning(boardCap(it), reading, reach.floor ? "hung here, it would reach the floor any larger"
-        : `a board's capitals are ${SIGN_MAX_CAP} m at most`, reach.floor ? "pin it under something higher, or use --mount wall"
+      // hung lower than a walker passes beneath at its own size (or the user's scale): it stays, and says so
+      const over = hungOver(it, input), bottom = over === undefined ? undefined : over - boardSpan(it).h;
+      const low = bottom !== undefined && bottom < BOARD_HEADROOM - 1e-9
+        ? [`hung here its bottom is ${bottom.toFixed(2)} m over the floor, under the ${BOARD_HEADROOM} m a walker passes beneath: `
+          + "pin it under something higher, or use --mount wall"] : [];
+      return [...flipsAtT0, ...low, ...listed(readWarning(boardCap(it), reading, reach.headroom
+        ? `hung here, any larger it would hang lower than ${BOARD_HEADROOM} m over the floor` : `a board's capitals are ${SIGN_MAX_CAP} m at most`,
+        reach.headroom ? "pin it under something higher, or use --mount wall"
         : larger ? `make it larger with --set ${it.name}.scale=${larger}` : undefined))];
     },
     wallSpan(item) {
@@ -729,7 +744,8 @@ const recipes = {
         }
       }
       boardCheck(built.item as unknown as BoardItem); // a message too long for the columns stops here, naming the board and the limit
-      // Cells large enough to read (24 px at 1080p) from where it is read: capitals of 0.35 m at most, and hung, above the floor.
+      // Cells large enough to read (24 px at 1080p) from where it is read: capitals of 0.35 m at most, and hung, its bottom
+      // 2.1 m over the floor.
       const reading = readingOf(input, built.item.at as UV);
       const reach = boardReach(built.item as unknown as BoardItem, input);
       if (reading && reach.cap > 0 && input.set?.scale === undefined) {

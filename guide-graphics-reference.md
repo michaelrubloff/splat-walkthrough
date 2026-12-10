@@ -182,7 +182,7 @@ farthest the camera is from it while it is finished and wholly in frame (`readin
 the moment `export-gfx.mts` judges its capitals at), sizes the capitals to about 24 px on the film's frame from there,
 and measures again until the distance stops growing. It says `lettering sized to read from <d> m`; a piece never seen
 finished and whole is sized from the note's camera. A `sign`, `label`, `pylon` and `board` grow to capitals of 0.35 m at
-most (a board by `scale`, and hung, no lower than the floor), a `blade` to 1.4 x 1.0 m, a `marquee` from 0.6 m to 2 m;
+most (a board by `scale`, and hung, its bottom no lower than 2.1 m over the floor), a `blade` to 1.4 x 1.0 m, a `marquee` from 0.6 m to 2 m;
 past that the piece keeps its largest lettering and warns with what to do. 24 px is the sizing target; the rule the guide
 holds a piece to is 18 px while its words are read. Set a size yourself with `--set <piece>.<field>=<value>`. A board's columns are
 fixed: words that do not fit fail when the film is resolved, naming the piece and the limit. A marquee wider than its

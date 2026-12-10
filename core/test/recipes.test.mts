@@ -889,14 +889,27 @@ test("each kind keeps its largest lettering and says so when that still comes to
   assert.ok(Math.abs(boardCap(RECIPES.board.build({ ...reading.splitFlap, viewer: readFrom(60) }).item as never) - 0.35) < 0.002);
 });
 
-test("a hung board grows no lower than the floor under it, and says so", timeout, () => {
-  const hung = { ...note, name: "note4-board", underside: 2.5, faceToward, text: ["Gate 7", "On time", "Boarding"], design: "splitFlap",
+test("a hung board grows no lower than 2.1 m over the floor under it, and says so", timeout, () => {
+  // review minor 10: grown to read, a split-flap board reached the floor; a walker passes beneath a hung board
+  const hung = { ...note, name: "note4-board", underside: 4.5, faceToward, text: ["Gate 7", "On time", "Boarding"], design: "splitFlap",
     mount: "hang" as const, ground: 0.05 };
-  const item = RECIPES.board.build({ ...hung, viewer: readFrom(40) }).item;
-  const bottom = 2.5 - 0.45 - boardSpan(item as never).h;
-  assert.ok(bottom >= 0.05 - 1e-9 && bottom < 0.06, `${bottom}`);
-  assert.ok((item.scale as number) > 5 && boardCap(item as never) < 0.35, `${item.scale}`);
-  assert.match(RECIPES.board.warn!(item, { ...hung, viewer: readFrom(40) }).join("\n"), /come to about \d+ px .*floor.*pin the note nearer/);
+  const far = { ...hung, viewer: readFrom(40) };
+  const item = RECIPES.board.build(far).item;
+  const bottom = 4.5 - 0.45 - boardSpan(item as never).h;
+  assert.ok(bottom >= 0.05 + 2.1 - 1e-9 && bottom < 0.05 + 2.1 + 0.01, `${bottom}`);
+  assert.ok((item.scale as number) > 2 && boardCap(item as never) < 0.35, `${item.scale}`);
+  assert.match(RECIPES.board.warn!(item, far).join("\n"),
+    /come to about \d+ px .*hung here, any larger it would hang lower than 2\.1 m over the floor: pin the note nearer the walk, or pin it under something higher, or use --mount wall/);
+  // under a 2.5 m ceiling it cannot keep 2.1 m at its own size: it does not grow, and says where its bottom is
+  const low = { ...hung, underside: 2.5, viewer: readFrom(40) };
+  const under = RECIPES.board.build(low).item;
+  assert.equal(under.scale, undefined);
+  const lowest = 2.5 - 0.45 - boardSpan(under as never).h - 0.05;
+  assert.ok(RECIPES.board.warn!(under, low).includes(`hung here its bottom is ${lowest.toFixed(2)} m over the floor, under the 2.1 m a walker `
+    + "passes beneath: pin it under something higher, or use --mount wall"), RECIPES.board.warn!(under, low).join("\n"));
+  // with room to grow and read, neither line
+  const near = { ...hung, viewer: readFrom(8) };
+  assert.deepEqual(RECIPES.board.warn!(RECIPES.board.build(near).item, near).filter(line => /2\.1 m/.test(line)), []);
 });
 
 test("a split-flap note gets a row for each line, its flaps sized to read", timeout, () => {

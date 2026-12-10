@@ -23,7 +23,8 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 - The new signage kinds and designs draw with Radix on WebGPU in Remotion or HyperFrames only; the classic `sign`,
   `label` and `ticker` still draw in every engine.
 - A sign, a board or a screen hangs from what is overhead up to 6 m above the floor at its note (a note clicked on the floor under a ceiling or a deck); `tools/vclear.py --profile` prints the whole height profile the helper reads.
-- `gfx-add.mts` sizes lettering (sign, label, blade, board, pylon, marquee) to read from the farthest point it is seen finished and whole on the walk, and warns when a kind's largest size is still too small. A board grows by `scale`; a split-flap board has a row for each line.
+- `gfx-add.mts` sizes lettering (sign, label, blade, board, pylon, marquee) to read from the farthest point it is seen finished and whole on the walk, and warns when a kind's largest size is still too small. A board grows by `scale`, and hung, no lower than 2.1 m over the floor (it warns when it hangs lower at its own size); a
+  split-flap board has a row for each line.
 - A board pinned where the walk never comes within 6 m (across a platform or a plaza) flips at its t0 and says so; its
   6 m wake would never happen and stopped the film.
 - A ticker pinned on two faces of a corner stays at its pins and warns that it cuts into the corner, with the
