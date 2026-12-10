@@ -38,7 +38,7 @@ export function wearOffsets(seed: number): number[] {
   return [random() * 64, random() * 64, random() * 64];
 }
 
-export function wearField<T>(o: Ops<T>, u: T, v: T, up: T, seed: number, strength: { grime: number; rust: number }): WearAmounts<T> {
+export function wearField<T>(o: Ops<T>, u: T, v: T, up: T, seed: number, strength: { grime: number; rust: number }, rivets = true): WearAmounts<T> {
   const c = o.c, add = o.add, sub = o.sub, mul = o.mul;
   const [s1, s2, s3] = wearOffsets(seed);
   const clamp01 = (x: T) => o.min(c(1), o.max(c(0), x));
@@ -69,12 +69,15 @@ export function wearField<T>(o: Ops<T>, u: T, v: T, up: T, seed: number, strengt
   const grain = add(c(0.55), mul(fine, c(0.9)));
   const drip = mul(o.smooth(0.62, 0.9, noise(mul(u, c(28)), mul(v, c(1.2)), s3)), dripReach);
   const dust = mul(mul(o.smooth(0.6, 0.95, up), patchy), c(0.15));
-  const cellU = o.fract(mul(u, c(18))), cellV = o.fract(mul(v, c(9)));
-  const rivet = sub(c(1), o.smooth(0.08, 0.2, o.max(o.abs(sub(cellU, c(0.5))), o.abs(sub(cellV, c(0.5))))));
+  let patches = patchy;
+  if (rivets) {
+    const cellU = o.fract(mul(u, c(18))), cellV = o.fract(mul(v, c(9)));
+    patches = sub(c(1), o.smooth(0.08, 0.2, o.max(o.abs(sub(cellU, c(0.5))), o.abs(sub(cellV, c(0.5))))));
+  }
 
   const grimeRaw = add(add(add(mul(edgeBand, c(0.85)), mul(mul(low, add(c(0.4), mul(coarse, c(0.6)))), c(0.55))), mul(drip, c(0.8))), dust);
   const grime = mul(clamp01(mul(grimeRaw, grain)), c(strength.grime));
-  const rustRaw = add(add(mul(mul(edgeBand, patchy), c(0.8)), mul(mul(rivet, rimBand), c(0.9))), mul(mul(drip, low), c(0.7)));
+  const rustRaw = add(add(mul(mul(edgeBand, patchy), c(0.8)), mul(mul(patches, rimBand), c(0.9))), mul(mul(drip, low), c(0.7)));
   const rust = mul(clamp01(mul(rustRaw, add(c(0.6), mul(fine, c(0.8))))), c(strength.rust));
 
   const dark = sub(c(1), mul(grime, c(GRIME_DARK)));

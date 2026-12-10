@@ -229,7 +229,7 @@
         "normal": "Sets the horizontal direction out of the wall as a room vector. A note takes it from the measured wall.",
         "text": "Sets one line of words (ASCII letters, digits and punctuation) in single-stroke tube letters. Give text or a shape.",
         "shape": "Draws arrowLeft, arrowRight, arrowUp, heart or star instead of words.",
-        "color": "Sets the tubes' glow as #rrggbb. Defaults to the film's accent color.",
+        "color": "Sets the tubes' glow as #rrggbb. Glass tubes default to pink, bare tubes to red-orange and LED flex to blue.",
         "cap": "Sets the capital height in meters, or a shape's breadth. Defaults to 0.35.",
         "chase": "Sets seconds per cycle for the tubes to light one after another. Arrows default to 1.2; words stay lit without it."
       },

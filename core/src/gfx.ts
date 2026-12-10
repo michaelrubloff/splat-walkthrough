@@ -551,7 +551,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
     const { treatments } = treatmentsFor(cfg.theme, it.treat);
     const fitted: FitMaterialFactory = options => {
       const { material, setLight } = fittedMaterial({ ...options, trim }, probe);
-      applyTreatments(material, treatments, seed);
+      applyTreatments(material, treatments, seed, options.wearRivets);
       lights.push(setLight);
       return material;
     };

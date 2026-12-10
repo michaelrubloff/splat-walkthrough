@@ -43,6 +43,21 @@ test("grime and rust together cover at most 15% of a face's lettering at the def
   }
 });
 
+test("a smooth neon backing has seeded rust patches while ordinary plates keep their rivet wear", limit, async () => {
+  const { wearField, numberOps } = await load();
+  const strength = { grime: 1, rust: 1 };
+  const smooth = (u: number, seed: number) => wearField(numberOps, u, 0.5, 0, seed, strength, false).rust;
+  const center = 0.5 / 18;
+  // The old plate at a rivet center and nearby on its rim (160f7d9).
+  for (const [u, v, rust] of [[center, 0.5, 0.9744228868], [0.034, 0.09, 0.0285797623]]) {
+    assert.ok(Math.abs(wearField(numberOps, u, v, 0, 7, strength).rust - rust) < 1e-8);
+  }
+  assert.ok(Math.abs(smooth(center, 7) - smooth(center + 0.01, 7)) < 0.2);
+  const edge = (seed: number) => Array.from({ length: 32 }, (_, i) => smooth(i / 400, seed));
+  assert.deepEqual(edge(7), edge(7));
+  assert.notDeepEqual(edge(7), edge(8));
+});
+
 test("float32 evaluation keeps the caps and stays close to f64", limit, async () => {
   const { wearAt, f32Ops } = await load();
   let worst = 1, diff = 0;

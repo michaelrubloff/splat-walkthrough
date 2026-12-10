@@ -116,7 +116,7 @@ export function plateUv<G extends BufferGeometry>(g: G): G {
   return g;
 }
 
-export function applyTreatments(mat: Material, treatments: Treatment[], seed: number): void {
+export function applyTreatments(mat: Material, treatments: Treatment[], seed: number, wearRivets = true): void {
   if (!treatments.length) return;
   const s = fitSurfaces.get(mat);
   if (!s) throw new Error("graphic treatments require a fitted material");
@@ -143,7 +143,7 @@ export function applyTreatments(mat: Material, treatments: Treatment[], seed: nu
         if (treatment === "rust" && s.rustproof) break; // glass does not rust
         const strength = WEAR_STRENGTH[treatment];
         const q = uv();
-        const w = wearField(nodeOps, q.x, q.y, smoothstep(0, 1, normalWorld.y), seed, strength);
+        const w = wearField(nodeOps, q.x, q.y, smoothstep(0, 1, normalWorld.y), seed, strength, wearRivets);
         let gate = wearGates.get(mat);
         if (!gate) {
           mat.userData.wearGate = 1;

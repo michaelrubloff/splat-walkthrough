@@ -371,6 +371,7 @@ export const fitSurfaces = new WeakMap<THREE.Material, FitSurface>();
 const rgb = (v: RGB) => vec3(v[0], v[1], v[2]);
 const scalar = (v: number | Scalar) => typeof v === "number" ? float(v) : v;
 export type FitMaterialOptions = {
+  wearRivets?: boolean; // a smooth sheet has patchy wear without a regular pattern of fasteners
   map?: THREE.Texture; color: RGB; roughness: number | Scalar; metalness: number | Scalar; emissive?: RGB; seeThrough?: boolean;
   albedoNode?: THREE.Node<"vec3">; emissionNode?: THREE.Node<"vec3">; elementMask?: boolean; trim?: RGB;
   rustproof?: boolean; // glass and plastic: the rust treatment leaves it alone (a screen's face)

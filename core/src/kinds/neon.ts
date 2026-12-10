@@ -34,6 +34,9 @@ type Fitted = Ctx & { fitted: FitMaterialFactory };
 const rgb = (c: RGB) => vec3(c[0], c[1], c[2]);
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 const TUBE_R = NEON_TUBE_D / 2;
+const HALO_INNER = 3;
+const HALO_OUTER = 6;
+const tubeColor: Record<NeonDesign, string> = { glassTube: "#ff0874", bareTube: "#ff2808", ledFlex: "#008cff" };
 
 // --------------------------------------------------------------------------------------------- colors
 const lum = (c: RGB) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
@@ -166,21 +169,25 @@ function along(path: THREE.Vector3[], every: number, edge: number) {
 }
 
 // --------------------------------------------------------------------------------------------- the glow
-function glowMaterials(x: Fitted, off: RGB, flex: boolean) {
+function glowMaterials(x: Fitted, flex: boolean) {
   const lit = attribute("neonLit", "float");
   const color = attribute("neonColor", "vec3");
   const facing = dot(normalWorld, cameraPosition.sub(positionWorld).normalize()).abs();
-  // the middle of a lit tube runs hot toward white; its sides keep the color
-  const hot = facing.pow(flex ? 1.5 : 3);
-  const glow = mix(color.mul(0.9), mix(color, vec3(1, 1, 1), 0.5), hot).mul(lit).mul(flex ? 1.05 : 1.2);
+  // Only a narrow stripe facing the eye runs white-hot. The sides emit the tube color.
+  const hot = facing.pow(flex ? 12 : 18).mul(0.85);
+  const glow = mix(color, vec3(color.r.max(color.g).max(color.b)), hot).mul(1.35).mul(lit);
+  const off: RGB = [0.18, 0.19, 0.18];
   const core = x.fitted({ color: off, roughness: flex ? 0.5 : 0.1, metalness: 0,
-    albedoNode: mix(rgb(off), color, flex ? 0.12 : 0.3), emissionNode: glow, elementMask: true });
-  const haze = (opacity: number) => {
-    const material = x.fitted({ color: off, roughness: 0.9, metalness: 0, emissionNode: color.mul(lit), seeThrough: true, elementMask: true });
-    material.opacityNode = facing.pow(1.6).mul(lit).mul(opacity);
+    albedoNode: mix(rgb(off), color.mul(0.08), lit), emissionNode: glow, elementMask: true });
+  const haze = (opacity: number, grow: number) => {
+    const material = x.fitted({ color: [0, 0, 0], roughness: 1, metalness: 0, emissionNode: color.mul(1.15), seeThrough: true, elementMask: true });
+    // On a round shell, 1 - cos^2 is squared distance from the projected centerline in shell radii.
+    // Leave the hot center visible, then feather the colored halo down to zero at the silhouette.
+    const offset2 = facing.mul(facing).oneMinus();
+    material.opacityNode = offset2.smoothstep(0, 1 / (grow * grow)).mul(facing.pow(3)).mul(opacity).mul(lit);
     return material;
   };
-  return { core, haze1: haze(0.2), haze2: haze(0.07) };
+  return { core, haze1: haze(0.65, HALO_INNER), haze2: haze(0.28, HALO_OUTER) };
 }
 
 // ------------------------------------------------------------------------------------------------ build
@@ -215,9 +222,9 @@ function strokeParts(design: NeonDesign, layout: NeonLayout, colors: RGB[], leng
     const flat = design === "ledFlex" ? { width: FLEX.width, height: FLEX.height } : undefined;
     const c = colors[i];
     glass.tube(path, { radius: TUBE_R, segment: i, color: c, flat, radial: flat ? 10 : 12 });
-    const grow = flat ? 2 : 2.1; // the flex's glow is a hair tighter
-    halo1.tube(path, { radius: TUBE_R * grow, segment: i, color: c, radial: 10 });
-    halo2.tube(path, { radius: TUBE_R * grow * 2, segment: i, color: c, radial: 8 });
+    const radius = flat ? flat.width / 2 : TUBE_R;
+    halo1.tube(path, { radius: radius * HALO_INNER, segment: i, color: c, radial: 12 });
+    halo2.tube(path, { radius: radius * HALO_OUTER, segment: i, color: c, radial: 12 });
     const body = design === "glassTube" ? path.filter(p => p.z > zc - 0.002) : path;
     // supports hold the tube every so often and never at its very end
     if (design !== "ledFlex") {
@@ -358,7 +365,7 @@ export function makeNeon(x: Ctx, it: NeonItem): Built {
   const layout = neonLayout(it);
   const { treatments } = treatmentsFor(x.cfg.theme, it.treat);
   const festive = treatments.includes("festive");
-  const base: RGB = it.color ? neonRgb(it.color) : brightest(x.c.accent);
+  const base = neonRgb(it.color ?? tubeColor[design]);
   const warm1 = festive ? richer(warmer(base, 1), 1.25) : base;
   const warm2 = festive ? richer(warmer(brightest(mix2(base, [1, 0.7, 0.2], 0.45)), 1.5), 1.15) : base;
   const n = layout.strokes.length;
@@ -369,10 +376,9 @@ export function makeNeon(x: Ctx, it: NeonItem): Built {
   const span = neonSpan(it);
   const root = faceGroup(world(it.at.u, it.at.v, it.at.y), { u: it.at.u + it.normal.u, v: it.at.v + it.normal.v });
 
-  const off: RGB = [0.62, 0.64, 0.62];
-  const { core, haze1, haze2 } = glowMaterials(fitted, off, design === "ledFlex");
+  const { core, haze1, haze2 } = glowMaterials(fitted, design === "ledFlex");
   const metal = (color: RGB, roughness: number, metalness: number) => fitted.fitted({ color, roughness, metalness });
-  const dark = metal([0.035, 0.036, 0.04], 0.55, 0.25);
+  const dark = fitted.fitted({ color: [0.035, 0.036, 0.04], roughness: 0.55, metalness: 0.25, wearRivets: design !== "glassTube" });
   const steel = metal([0.42, 0.43, 0.45], 0.4, 0.85);
   const rubber = metal([0.05, 0.05, 0.055], 0.8, 0);
 

@@ -169,7 +169,7 @@ export type NeonItem = Base & OnWall & {
   kind: "neon";
   text?: string; // one line of ASCII 32-126, bent in single-stroke letters; or a shape, not both
   shape?: "arrowLeft" | "arrowRight" | "arrowUp" | "heart" | "star";
-  color?: string; // #rrggbb, the tubes' glow (default the film's accent)
+  color?: string; // #rrggbb, the tubes' glow (defaults by design)
   cap?: number; // capital height of the letters, or the breadth of a shape, meters (default 0.35)
   chase?: number; // seconds a cycle: the tubes light one after another (arrows default to 1.2; text stays lit without it)
 };

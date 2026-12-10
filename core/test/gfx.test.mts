@@ -2101,6 +2101,36 @@ test("a neon piece makes one piece light, planned where its builder puts it (wit
   });
 });
 
+test("each neon design colors its tube, halos and spill, honors a chosen color, and switches off", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const defaults = { glassTube: [255, 8, 116], ledFlex: [0, 140, 255], bareTube: [255, 40, 8] };
+    const { spillTint } = await import("../src/lightBudget.ts");
+    const colors = { ...signCfg([]).colors, accent: "#ffffff" };
+    for (const design of neonDesigns) for (const color of [undefined, "#38b266"]) {
+      const expected = (color ? [56, 178, 102] : defaults[design]).map(v => v / 255);
+      const { e, gfx } = await buildNeons([neonItem(design, { color })], t, { colors });
+      gfx.update(6);
+      const emitting = meshesOf(gfx).filter(mesh => mesh.geometry.getAttribute("neonLit")?.getX(0) === 1);
+      assert.equal(emitting.length, 3, "tube and both halos");
+      for (const mesh of emitting) {
+        const attr = mesh.geometry.getAttribute("neonColor");
+        assert.deepEqual([attr.getX(0), attr.getY(0), attr.getZ(0)], expected.map(Math.fround));
+      }
+      const radiance = e.pieceLights!.slots[0].radiance.value;
+      const on = radiance.clone();
+      assert.ok(on.length() > 0);
+      assert.ok(on.clone().normalize().distanceTo(new THREE.Vector3(...spillTint(expected)).normalize()) < 1e-6);
+      gfx.setVisible(false);
+      gfx.update(6);
+      assert.equal(radiance.length(), 0);
+      assert.ok(gfx.objects.every(root => !root.visible));
+      gfx.setVisible(true);
+      gfx.update(6);
+      assert.deepEqual(radiance.toArray(), on.toArray());
+    }
+  });
+});
+
 test("the neon light is the tube color, dark before the strike, and follows the chase", { timeout: 30_000 }, async t => {
   await withSignDoc(async () => {
     const { e, gfx } = await buildNeons([neonItem("glassTube", { color: "#3366ff" })], t);
@@ -2190,7 +2220,8 @@ for (const language of ["WGSL", "GLSL"] as const) {
   test(`every neon design builds to ${language}`, { timeout: 120_000 }, async t => {
     await withSignDoc(async () => {
       const { gfx } = await buildNeons([...neonDesigns.map(design => neonItem(design, { name: design })),
-        ...neonDesigns.map(design => arrowNeon(design, { name: `arrow-${design}`, shape: "heart" }))], t, { fit: true });
+        ...neonDesigns.map(design => arrowNeon(design, { name: `arrow-${design}`, shape: "heart" })),
+        neonItem("glassTube", { name: "worn-tray", treat: ["grime", "rust"] })], t, { fit: true });
       gfx.update(6);
       const seen = new Set<unknown>();
       for (const root of gfx.objects) root.traverse(o => {
