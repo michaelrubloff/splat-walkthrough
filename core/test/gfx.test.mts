@@ -2533,8 +2533,12 @@ test("the sign stands 0.08 m off the wall on hardware that reaches it: only the 
       const panel = bladePanel(item, design);
       let back = Infinity, bridge = 0, wallPart = false, signs = 0;
       root.traverse(obj => {
-        if (!(obj instanceof THREE.Mesh) || obj.userData.haze) return; // the glow is not a part
+        if (!(obj instanceof THREE.Mesh)) return;
         const depths = near(obj);
+        if (obj.userData.haze) { // the glow plane is no part, but it keeps off the wall too
+          assert.ok(Math.min(...depths) >= 0.08 - 0.003, `${design}: glow at ${Math.min(...depths)}`);
+          return;
+        }
         back = Math.min(back, ...depths);
         if (obj.userData.hardware) {
           if (Math.min(...depths) < 0.02) wallPart = true;

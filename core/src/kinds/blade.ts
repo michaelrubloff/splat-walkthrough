@@ -109,9 +109,9 @@ function faces(parent: THREE.Group, width: number, height: number, material: THR
   });
 }
 
-/** The glow bleeding past a lit sign: a soft plane in the sign's plane on the see-through layer, kept in front of the wall. */
+/** The glow bleeding past a lit sign: a soft plane in the sign's plane on the see-through layer, kept 0.08 m off the wall, as every part of the sign is. */
 function hazePlane(material: THREE.Material, width: number, height: number, mid: number, rise: number) {
-  const lo = Math.max(0.03, mid - width / 2), hi = mid + width / 2;
+  const lo = Math.max(0.08, mid - width / 2), hi = mid + width / 2;
   const glow = new THREE.Mesh(new THREE.PlaneGeometry(hi - lo, height), material);
   glow.rotation.y = RIGHT;
   glow.layers.set(GFX_SEE_THROUGH_LAYER);
