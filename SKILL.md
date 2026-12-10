@@ -113,8 +113,8 @@ first: `guide-background.md`, `lessons/review.md` (`[background]`).
 
 ## Stage 4: Masters and high-res files
 - A FAIL is never delivered `[pixel-radius]` `[dips-not-mean]`.
-- Always pass `--version` to a high-res render: without it, the script overwrites the last files of that size, which
-  may be the ones the user already has.
+- Always pass `--version` to `youtube4k.py` (HyperFrames, PlayCanvas: `v<N>` in the `--out` name): never overwrite
+  high-res files the user may have.
 - Files over 30 MiB stay on disk. Give the user their full local paths.
 - Read first: `stages/4-delivery.md`, `lessons/delivery.md`, `lessons/rendering.md`.
 
