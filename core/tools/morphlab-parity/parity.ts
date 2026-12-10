@@ -264,6 +264,13 @@ export async function run(input: Inputs) {
               for (const root of roots) root.updateMatrixWorld(true);
             }
             const expected = unpack(twin ? await draw(twin) : reference!.draw(mode, progress, time, roots), kind);
+            if (volume && !twin) {
+              // Film ramps fade extra sectors. Upstream rotates them at their original opacity.
+              const stride = channels.pattern.length, alpha = channels.pattern.indexOf("opacity");
+              for (let id = 0; id < points; id++) {
+                if (id % 3 !== 0) expected[id * stride + alpha] *= progress;
+              }
+            }
             const actual = unpack(await draw(test), kind);
             for (let i = 0; i < actual.length; i++) {
               const d = Math.abs(actual[i] - expected[i]);

@@ -772,6 +772,7 @@ function applyVolumetricKaleidoscopeLayout(sector: N, u: PatternUniforms, f: FxF
   // Reflection on each side of the orientation preserves the covariance with positive principal scales.
   const reflected = vec4(f.quat.xyz.mul(select(mirror, sign.negate(), sign)), f.quat.w);
   f.quat.assign(fxQuatMul(root, fxQuatMul(subject, reflected)));
+  If(int(sector).notEqual(0), () => { f.rgba.a.mulAssign(u.progress); });
 }
 
 // Stored spherical harmonics depend on the eye in the instance's original coordinate frame.
