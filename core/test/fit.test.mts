@@ -686,9 +686,10 @@ function probeEngine() {
 }
 
 test("bakeLight reads each probe back once, lights empty sky with the white's level and calibrates once per place", limit, async () => {
-  const { bakeLight, bakeProbe, evalIrradiance, fittedMaterial, irradianceSH } = await import("../src/fitLight.ts");
+  const { bakeLight, bakeProbe, evalIrradiance, fittedMaterial, irradianceSH, whiteProbeAt } = await import("../src/fitLight.ts");
   const { e, renderer, alphas, skies, seen, renders, reads, fills } = await probeEngine();
   const white = { level: 0.8, at: [1, 0, 2] as V3, normal: [0, 1, 0] as V3 };
+  const probeAt = whiteProbeAt(white); // [1, 0.1, 2]: the white's probe stands 0.1 m out along its normal
   const size = 64;
   // At the white: the ground below lit and an empty sky. Elsewhere: everything lit except straight up.
   const whiteFaces = cubeFaces(size, (f, row) => above(f, row, size) ? [0, 0, 0, 0] : [0.25, 0.25, 0.25, 1]);
@@ -697,13 +698,13 @@ test("bakeLight reads each probe back once, lights empty sky with the white's le
   const stored = { white: half(whiteFaces), piece: half(pieceFaces) };
   Object.assign(renderer, { readRenderTargetPixelsAsync: async (target: unknown, ...args: number[]) => {
     reads.push([seen.get(target), ...args]);
-    return (seen.get(target)!.every((v, i) => v === white.at[i]) ? stored.white : stored.piece)[args[5]];
+    return (seen.get(target)!.every((v, i) => v === probeAt[i]) ? stored.white : stored.piece)[args[5]];
   } });
   const pos: V3 = [3, 1, -4];
   const light = await bakeLight(e, pos, 0, white);
-  assert.deepEqual(reads, [...[0, 1, 2, 3, 4, 5].map(f => [white.at, 0, 0, size, size, 0, f]),
+  assert.deepEqual(reads, [...[0, 1, 2, 3, 4, 5].map(f => [probeAt, 0, 0, size, size, 0, f]),
     ...[0, 1, 2, 3, 4, 5].map(f => [pos, 0, 0, size, size, 0, f])]);
-  assert.deepEqual(renders, [...Array(6).fill(white.at), ...Array(6).fill(pos)]);
+  assert.deepEqual(renders, [...Array(6).fill(probeAt), ...Array(6).fill(pos)]);
   // The probes record the scan's coverage: a transparent clear and no film sky.
   assert.deepEqual([alphas, skies], [Array(12).fill(0), []]);
   const sky = [white.level, white.level, white.level];
@@ -754,6 +755,33 @@ test("bakeLight reads each probe back once, lights empty sky with the white's le
   for (const target of e.probeTargets!) target.dispose();
 });
 
+test("the white's probe stands 0.1 m out along its normal, clear of the surface's own splats", limit, async () => {
+  const { bakeLight, cubeTexelDirection, evalIrradiance, whiteProbeAt } = await import("../src/fitLight.ts");
+  const { e, renderer, seen, renders } = await probeEngine();
+  // A white tiled wall in the plane x = 0, facing +x, in a dimmer, warmer room.
+  const white = { level: 0.88, rgb: [0.9, 0.88, 0.8] as V3, at: [0, 1, 0] as V3, normal: [2, 0, 0] as V3 };
+  const wall = [0.9, 0.88, 0.8, 1], room = [0.5, 0.45, 0.37, 1], size = 64;
+  // A probe on the surface is inside the wall's own splats: they fill every direction but the open half's middle.
+  // Out of them it sees the wall behind and the room in front. (Chambers' tiled wall, as read back on the GPU.)
+  const faces = (onSurface: boolean) => cubeFaces(size, (face, row, col) => {
+    const out = cubeTexelDirection(face, col, row, size)[0];
+    return (onSurface ? out < 0.5 : out < 0) ? wall : room;
+  });
+  const stored = { surface: faces(true), out: faces(false) };
+  Object.assign(renderer, { readRenderTargetPixelsAsync: async (target: unknown, ...args: number[]) => {
+    const half = (data: Float32Array) => Uint16Array.from(data, THREE.DataUtils.toHalfFloat);
+    return half((seen.get(target)![0] < 0.03 ? stored.surface : stored.out)[args[5]]);
+  } });
+  assert.deepEqual(whiteProbeAt(white), [0.1, 1, 0]);
+  assert.deepEqual(whiteProbeAt({ at: [1, 0, 2], normal: [0, 0.5, 0] }), [1, 0.1, 2]);
+  // A plate 0.1 m in front of the white, facing out: the plate reproduces the white's own color.
+  const light = await bakeLight(e, [0.1, 1, 0], 0, white);
+  assert.deepEqual(renders.slice(0, 6), Array(6).fill([0.1, 1, 0])); // the white's probe
+  const plate = evalIrradiance(light.sh, white.normal).map((v, c) => 0.85 * v * light.gain[c]);
+  plate.forEach((v, c) => assert.ok(Math.abs(v - white.rgb[c]) < 1e-6, `channel ${c}: ${v} for ${white.rgb[c]}`));
+  for (const target of e.probeTargets!) target.dispose();
+});
+
 test("a calibrated probe's empty texels above the horizon reflect the sky fill, not black", limit, async () => {
   const { probeFill } = await import("../src/fitLight.ts");
   const sky = vec3(0.8, 0.8, 0.8), up = vec3(0, 1, 0), down = vec3(0, -1, 0);
@@ -778,7 +806,7 @@ test("with a film background, a calibrated probe reflects what the film draws be
     const pos: V3 = [3, 1, -4];
     const light = await bakeLight(e, pos, 0, { level: 0.8, at: [1, 0, 2], normal: [0, 1, 0] });
     // White probe and coverage probe (transparent, no sky), then a bake as bakeProbe draws it: the film's background.
-    assert.deepEqual(renders, [...Array(6).fill([1, 0, 2]), ...Array(12).fill(pos)]);
+    assert.deepEqual(renders, [...Array(6).fill([1, 0.1, 2]), ...Array(12).fill(pos)]);
     assert.deepEqual(alphas, [...Array(12).fill(0), ...Array(6).fill(1)]);
     assert.deepEqual(skies, "bgSky" in background ? [0, 1, 2, 3, 4, 5] : []);
     assert.deepEqual(fills, []);

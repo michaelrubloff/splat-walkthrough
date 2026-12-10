@@ -1340,15 +1340,16 @@ test("each fitted piece takes the gain of the nearest white in range; beyond 20 
   const white = { level: 0.8, at: [0.5, 0, 0], normal: [0, 1, 0] };
   const patch = (x: number) => ({ level: 0.6, rgb: [0.6, 0.6, 0.6], at: [x, 0, 0], normal: [0, 1, 0], area: 1, clipped: false });
   const whites = [patch(0.5), patch(12)];
-  // Under the first white the probe sees 0.5 everywhere, under the second 0.25: two gains.
-  const lit = (p: number[]) => p[0] === 12 && p[1] === 0 ? 0.25 : 0.5;
+  // Under the first white the probe sees 0.5 everywhere, under the second 0.25: two gains. A white's probe stands
+  // 0.1 m out along its normal.
+  const lit = (p: number[]) => p[0] === 12 && p[1] === 0.1 ? 0.25 : 0.5;
   const pieces = [{ ...arrow, name: "near", at: { u: 0, v: 0, y: 1.4 } }, { ...arrow, name: "far", at: { u: 13, v: 0, y: 1.4 } },
     { ...arrow, name: "away", at: { u: 40, v: 0, y: 1.4 } }];
   const { e, at } = litEngine(lit);
   await buildGfx(e, litCfg(pieces, white, whites));
   t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
   // A calibration at each white used (the place's white is another calibration, at its own spot), then the piece.
-  assert.deepEqual(at, [[0.5, 0, 0], [0, 1.4, 0], [12, 0, 0], [13, 1.4, 0], [0.5, 0, 0], [40, 1.4, 0]]);
+  assert.deepEqual(at, [[0.5, 0.1, 0], [0, 1.4, 0], [12, 0.1, 0], [13, 1.4, 0], [0.5, 0.1, 0], [40, 1.4, 0]]);
   const lines = log.mock.calls.map(call => String(call.arguments[0])).filter(line => line.startsWith("gfx-light"));
   assert.deepEqual(lines, [
     'gfx-light "near": the white at [0.5, 0, 0] (level 0.6), gain [1.412, 1.412, 1.412]',

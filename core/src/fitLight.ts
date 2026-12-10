@@ -74,6 +74,18 @@ export function nearestWhite(whites: readonly LocalWhite[], at: V3, facing: V3 |
   return (reach.find(({ w, d }) => !w.clipped && d <= reach[0].d + WHITE_TIE) ?? reach[0]).w;
 }
 export const WHITE_ALBEDO = 0.85;
+export const WHITE_PROBE_OUT = 0.1; // meters: how far out along its normal a white's own probe stands
+
+/**
+ * Where a white's calibration probe stands: 0.1 m out along its normal. Its `at` is the patch's center, on the
+ * surface, where the surface's own splats straddle the probe and fill much of the half it faces with the white's own
+ * color: at Chambers' tiled wall they made 40 % of the irradiance there, and the gain came out about a third low.
+ * Beyond them the probe sees the light the surface gets, as a piece standing in front of it does.
+ */
+export function whiteProbeAt(white: { at: V3; normal: V3 }): V3 {
+  const length = Math.hypot(...white.normal) || 1;
+  return white.at.map((c, i) => c + WHITE_PROBE_OUT * white.normal[i] / length) as V3;
+}
 
 /**
  * The world direction (unit) of a probe texel as read back: face in Three's order (+X, -X, +Y, -Y, +Z, -Z of the
@@ -240,7 +252,7 @@ function placeGain(e: Engine, place: number, white: WhitePatch, skyLevel: number
   let gain = byKey.get(key);
   if (!gain) {
     gain = (async () => {
-      const { target, sh } = await bakeIrradiance(e, white.at, place, [skyLevel, skyLevel, skyLevel]);
+      const { target, sh } = await bakeIrradiance(e, whiteProbeAt(white), place, [skyLevel, skyLevel, skyLevel]);
       target.dispose();
       const value = whiteGain(sh, white);
       if (!value.every(v => Number.isFinite(v) && v > 0)) {
