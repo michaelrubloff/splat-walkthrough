@@ -1371,28 +1371,50 @@ test("a bad local white warns with its sheet index and falls back in distance or
     if (x === 1 && c === 2) return 0; // one channel gets no light
     if (x === 2 && !below && c === 1) return 0.002; // a very high finite gain
     if (x === 3 && below && c === 0) return 0.0625; // red gain below 0.25x
-    if (x !== 4 && below && c === 2) return 0.0625; // x=4 has ordinary blue gain, over 4x the place's
+    if (below && c === 2) return x === 4 ? 1 : 0.2; // x=4 has 5x the place's blue gain
     return 0.5;
   });
   const log = t.mock.method(console, "log", () => {});
   t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
-  await buildGfx(e, litCfg([arrow, { ...arrow, name: "edge", at: { ...arrow.at, u: -18.5 } }], white, whites));
+  await buildGfx(e, litCfg([arrow, { ...arrow, name: "neighbor" }, { ...arrow, name: "edge", at: { ...arrow.at, u: -18.5 } }], white, whites));
   const lines = log.mock.calls.map(call => String(call.arguments[0])).filter(line => line.startsWith("gfx-light "));
   assert.deepEqual(lines.map(line => line.match(/measured\.whites\[\d+\]|the white at \[[^\]]+\]/)?.[0]), [
     "measured.whites[2]", "measured.whites[4]", "measured.whites[1]", "measured.whites[3]", "the white at [5, 0, 0]",
-    "measured.whites[2]", "the white at [30, 0, 0]",
+    "the white at [5, 0, 0]", "the white at [30, 0, 0]",
   ]);
   assert.match(lines[0], /warning:.*nonfinite gain/);
   for (const line of lines.slice(1, 4)) assert.match(line, /warning:.*outside 0\.25x to 4x/);
-  assert.deepEqual(at.filter(p => p[1] === 1.4), [[0, 1.4, 0], [-18.5, 1.4, 0]]);
+  assert.deepEqual(at.filter(p => p[1] === 1.4), [[0, 1.4, 0], [0, 1.4, 0], [-18.5, 1.4, 0]]);
 });
 
 test("a failed place white names measured.white even with a usable local white", { timeout: 20000 }, async () => {
   const white = { level: 0.5, at: [30, 0, 0], normal: [0, 1, 0] };
   const local = { ...white, at: [1, 0, 0], rgb: [0.5, 0.5, 0.5], area: 1, clipped: false };
-  const { e } = litEngine(([x], _below, c) => x === 30 && c === 1 ? 0 : 0.5);
-  await assert.rejects(buildGfx(e, litCfg([arrow], white, [local])), /src\/place\.json: measured\.white at \[30,0,0\].*nonfinite gain/);
-  assert.equal(e.probeTargets?.size ?? 0, 0);
+  for (const [above, below, reason] of [[0, 0, "nonfinite gain"], [0.002, 0.5, "outside 0.25x to 12x"],
+    [0.5, 0.01, "outside 0.25x to 12x"]] as const) {
+    const { e, at } = litEngine(([x], down, c) => x === 30 && c === 1 ? (down ? below : above) : 0.5);
+    await assert.rejects(buildGfx(e, litCfg([arrow], white, [local])), (error: Error) => {
+      assert.match(error.message, /^src\/place\.json: measured\.white at \[30,0,0\]/);
+      assert.ok(error.message.includes(reason), error.message);
+      assert.match(error.message, /run python -I tools\/placesheet\.py again$/);
+      return true;
+    });
+    assert.deepEqual(at, [[30, 0.1, 0]]);
+    assert.equal(e.probeTargets?.size ?? 0, 0);
+  }
+});
+
+test("renderer errors from place and local probes propagate unchanged", { timeout: 20000 }, async () => {
+  const white = { level: 0.5, at: [30, 0, 0], normal: [0, 1, 0] };
+  const local = { ...white, at: [1, 0, 0], rgb: [0.5, 0.5, 0.5], area: 1, clipped: false };
+  for (const failedX of [30, 1]) {
+    const failure = new Error("the phone renderer is disposed");
+    const { e } = litEngine(([x]) => {
+      if (x === failedX) throw failure;
+      return 0.5;
+    });
+    await assert.rejects(buildGfx(e, litCfg([arrow], white, [local])), error => error === failure);
+  }
 });
 
 test("the debug white plate is a matte 0.85 fitted plate, 0.4 m square, at its point and facing", { timeout: 20000 }, async t => {

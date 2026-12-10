@@ -43,7 +43,7 @@ import {
 } from "./gfxPlan.ts";
 import { designOf, itemNeedsFit, itemSeed } from "./gfxDesign.ts";
 import {
-  WHITE_ALBEDO, backlight, bakeLight, bakeProbe, fittedMaterial, nearestWhite, placeGain, type FitLight, type FitMaterialFactory,
+  WHITE_ALBEDO, WhiteGainError, backlight, bakeLight, bakeProbe, fittedMaterial, nearestWhite, placeGain, type FitLight, type FitMaterialFactory,
 } from "./fitLight.ts";
 import { applyTreatments, gateWear } from "./gfxTreat.ts";
 import type { SceneLight } from "./fxMath.ts";
@@ -519,11 +519,12 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   // slim-guide.
   const white = cfg.place?.measured?.white ?? undefined;
   const whites = cfg.place?.measured?.whites ?? [];
+  let remaining = whites; // a rejected white has the same gain for every piece in this film
   const calibrations: string[] = [];
   const bake = async (at: V3, facing: V3 | undefined, name: string) => {
     if (!white) return bakeProbe(e, at, 0);
     let calibration = await placeGain(e, 0, white, white.level);
-    let local = white, remaining = whites;
+    let local = white;
     for (let patch = nearestWhite(remaining, at, facing); patch; patch = nearestWhite(remaining, at, facing)) {
       const field = `measured.whites[${whites.indexOf(patch)}]`;
       try {
@@ -537,7 +538,8 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
         calibrations.push(`gfx-light "${name}": warning: skipping ${field} at [${patch.at}]: `
           + `gain [${ratios.map(v => v.toFixed(3)).join(", ")}] relative to measured.white is outside 0.25x to 4x`);
       } catch (error) {
-        calibrations.push(`gfx-light "${name}": warning: skipping ${error instanceof Error ? error.message : String(error)}`);
+        if (!(error instanceof WhiteGainError)) throw error;
+        calibrations.push(`gfx-light "${name}": warning: skipping ${error.message}`);
       }
       remaining = remaining.filter(w => w !== patch);
     }

@@ -10,7 +10,7 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
-- Fitted pieces skip local whites with unusable gains and log which white supplied their lighting. The focus check reports when no depth fits its printed precision. In older projects, gfx-add adds `/public/screens/` to `.gitignore` before extracting screen footage.
+- Fitted pieces warn once per unusable local white and stop with a place-sheet correction if the place white itself has an unusable gain. The focus check reports when no depth fits its printed precision. Both gfx-add and direct screen extraction add `/public/screens/` to an older project's `.gitignore` before writing footage.
 
 - When a sign, board or screen has nothing to hang from at its pin, gfx-add reports the nearest measured spot under a ceiling or beam within 10 m, with room coordinates, distance and direction.
 - Timing edits keep the piece's geometry and measure its new reading distance. If it calls for a visibly different size, gfx-add gives the `--set` values to apply it. When you apply the focus check's suggested times, the report explains that it kept the geometry used to verify that window. Changing a board's design refits its grid and scale. Signs and screens keep their saved dimensions across design changes.

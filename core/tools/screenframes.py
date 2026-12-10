@@ -157,6 +157,21 @@ def source_size(clip):
     return display_size(clip)
 
 
+def ignore_screens():
+    rule = b"/public/screens/"
+    try:
+        with open(".gitignore", "rb") as f:
+            previous = f.read()
+    except FileNotFoundError:
+        previous = b""
+    if rule in previous.splitlines():
+        return
+    newline = b"\r\n" if b"\r\n" in previous else b"\n"
+    with open(".gitignore", "ab") as f:
+        f.write((newline if previous and not previous.endswith(b"\n") else b"") + rule + newline)
+    print("Added /public/screens/ to .gitignore before extracting the footage.")
+
+
 def extract(clip, name, fps, t_in, t_out, size):
     if not os.path.isfile(clip):
         ff.fail(f"{clip}: no such file")
@@ -165,6 +180,7 @@ def extract(clip, name, fps, t_in, t_out, size):
     screens = os.path.join("public", "screens")
     final = os.path.join(screens, name)
     stage = os.path.join(screens, f".{name}.partial")
+    ignore_screens()
     shutil.rmtree(stage, ignore_errors=True)
     os.makedirs(stage)
     if is_image(clip):

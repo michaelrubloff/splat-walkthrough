@@ -2,7 +2,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import {
-  appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync,
+  closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -659,14 +659,8 @@ async function screenClip(piece: Piece, name: string, dryRun: boolean, say: Say)
     say(`${name}  clip ${w}x${h}; a dry run extracts nothing (the run writes public/screens/${name}/ at ${FPS} fps).`);
     return { src: name, aspect: h / w };
   }
-  const ignore = existsSync(".gitignore") ? read(".gitignore") : "";
-  if (!ignore.split(/\r?\n/).includes("/public/screens/")) {
-    const eol = ignore.includes("\r\n") ? "\r\n" : "\n";
-    appendFileSync(".gitignore", (ignore && !ignore.endsWith("\n") ? eol : "") + "/public/screens/" + eol);
-    say("Added /public/screens/ to .gitignore before extracting the footage.");
-  }
-  const done = pythonTool("screenframes", [clip, "--name", name, "--fps", String(FPS)]).trim().split(/\r?\n/).at(-1);
-  say(`${name}  ${done}`);
+  const output = pythonTool("screenframes", [clip, "--name", name, "--fps", String(FPS)]);
+  for (const line of output.trim().split(/\r?\n/)) say(`${name}  ${line}`);
   const aspect = clipAspect(name);
   if (aspect === undefined) throw new Error(`tools/screenframes.py wrote no public/screens/${name}/manifest.json`);
   return { src: name, aspect };

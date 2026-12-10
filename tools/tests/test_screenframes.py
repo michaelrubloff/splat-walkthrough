@@ -91,6 +91,33 @@ class ScreenFramesTests(unittest.TestCase):
         for k in (0, 59):
             self.assertEqual(self.frame("pattern", k).shape, (180, 320, 3))
 
+    def test_direct_extraction_protects_footage_before_writing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(self.proj / "tools", root / "tools")
+            Image.new("RGB", (2, 2)).save(root / "picture.png")
+
+            def run(*args):
+                return subprocess.run([sys.executable, "-I", "tools/screenframes.py", "picture.png", *args],
+                                      cwd=root, capture_output=True, text=True, timeout=30)
+
+            ignore = root / ".gitignore"
+            self.assertEqual(run("--probe").returncode, 0)
+            self.assertFalse(ignore.exists())
+            ignore.mkdir()  # the rule cannot be written
+            args = ("--name", "picture", "--fps", "30")
+            self.assertNotEqual(run(*args).returncode, 0)
+            self.assertFalse((root / "public").exists())
+            ignore.rmdir()
+            legacy = b"/public/scan/\r\n/tools/out/"
+            ignore.write_bytes(legacy)
+            for first in (True, False):
+                result = run(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual("Added /public/screens/ to .gitignore" in result.stdout, first)
+                self.assertEqual(ignore.read_bytes(), legacy + b"\r\n/public/screens/\r\n")
+                self.assertTrue((root / "public/screens/picture/00000.jpg").is_file())
+
     def test_frame_k_of_the_folder_is_frame_k_of_the_clip(self):
         for k in (0, 1, 2, 29, 30, 58, 59):
             self.assertEqual(self.tool.bars(self.frame("pattern", k)), k, f"frame {k}")

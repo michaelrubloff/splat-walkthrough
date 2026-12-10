@@ -1383,11 +1383,11 @@ test("CLI makes a screen from the user's clip: --src extracts it at the film's r
       if (args[1] === "tools/screenframes.py") {
         const [w, h] = process.env.SQUARE ? [512, 512] : [1024, 576];
         if (args.includes("--probe")) return JSON.stringify({ w, h }) + "\\n";
-        if (!fs.readFileSync(".gitignore", "utf8").split(/\\r?\\n/).includes("/public/screens/")) throw Error("screen frames would be unignored");
         const name = args[args.indexOf("--name") + 1], fps = Number(args[args.indexOf("--fps") + 1]);
         fs.mkdirSync("public/screens/" + name, { recursive: true });
         fs.writeFileSync("public/screens/" + name + "/manifest.json", JSON.stringify({ fps, count: 3, w, h, avg: [[0.1, 0.2, 0.3], [0.2, 0.2, 0.2], [0.3, 0.2, 0.1]] }));
-        return "public/screens/" + name + "/: 3 frames at " + fps + " fps, " + w + "x" + h + " (from clip.mp4)\\n";
+        return "Added /public/screens/ to .gitignore before extracting the footage.\\n"
+          + "public/screens/" + name + "/: 3 frames at " + fps + " fps, " + w + "x" + h + " (from clip.mp4)\\n";
       }
       if (args[1] !== "tools/vclear.py") throw Error("Unexpected " + args[1]);
       const under = process.env.UNDERSIDE;
@@ -1431,7 +1431,7 @@ test("CLI makes a screen from the user's clip: --src extracts it at the film's r
   assert.deepEqual(calls().filter(frames).at(-1), ["tools/screenframes.py", join(root, "clip.mp4"), "--name", "note2-screen", "--fps", "30"]);
   assert.ok(existsSync(join(root, "public/screens/note2-screen/manifest.json")));
   assert.match(real.stdout, /Added \/public\/screens\/ to \.gitignore/);
-  assert.equal(readFileSync(ignore, "utf8"), legacy + "\r\n/public/screens/\r\n");
+  assert.match(real.stdout, /3 frames at 30 fps/);
   const items = () => readFileSync(join(root, "src/gfxItems.ts"), "utf8");
   assert.match(items(), /src: "note2-screen"/);
   assert.match(items(), /h: 0\.9/);
@@ -1446,8 +1446,6 @@ test("CLI makes a screen from the user's clip: --src extracts it at the film's r
   const square = { NOWALL: "1", UNDERSIDE: "3.40", SQUARE: "1" };
   const first = run(square, "--note", "2", "--kind", "screen", "--design", "bezel", "--src", "clip.mp4", "--no-stills");
   assert.equal(first.status, 0, first.stderr + first.stdout);
-  assert.doesNotMatch(first.stdout, /Added \/public\/screens\//);
-  assert.equal(readFileSync(ignore, "utf8"), legacy + "\r\n/public/screens/\r\n");
   assert.match(items(), /w: 0\.76,/);
   const pieces = join(root, "tools/out/gfx/pieces.json");
   assert.deepEqual(JSON.parse(readFileSync(pieces, "utf8"))["note2-screen"].sized, { w: 0.76 });

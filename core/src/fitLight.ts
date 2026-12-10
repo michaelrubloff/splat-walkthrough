@@ -303,6 +303,9 @@ async function bakeIrradiance(e: Engine, at: V3, place: number, sky: RGB) {
 }
 
 type Calibration = { gain: V3; drawn?: V3 };
+export class WhiteGainError extends Error {}
+// Recorded RGB gains span 1.166 to 2.600. Allow fourfold headroom on either side, rounded outward.
+const PLACE_GAIN_MIN = 0.25, PLACE_GAIN_MAX = 12;
 // One calibration per engine, place and white: later pieces of the same place reuse it.
 const gains = new WeakMap<Engine, Map<string, Promise<Calibration>>>();
 
@@ -310,8 +313,8 @@ const gains = new WeakMap<Engine, Map<string, Promise<Calibration>>>();
  * The gain that brings a 0.85 white, standing where the white's probe stands, to the white as the renderer draws it
  * (drawnWhite); to the sheet's color (or level) when the probe sees too little of the white.
  */
-export function placeGain(e: Engine, place: number, white: WhitePatch, skyLevel: number,
-  field = "measured.white"): Promise<Calibration> {
+export async function placeGain(e: Engine, place: number, white: WhitePatch, skyLevel: number,
+  localField?: string): Promise<Calibration> {
   const byKey = gains.get(e) ?? new Map<string, Promise<Calibration>>();
   gains.set(e, byKey);
   const key = JSON.stringify([place, white.level, white.at, white.normal, white.rgb ?? null, skyLevel]);
@@ -321,20 +324,26 @@ export function placeGain(e: Engine, place: number, white: WhitePatch, skyLevel:
       const { target, faces, sh } = await bakeIrradiance(e, whiteProbeAt(white), place, [skyLevel, skyLevel, skyLevel]);
       target.dispose();
       const drawn = drawnWhite(faces, target.width, white.normal);
-      const value = whiteGain(sh, drawn ? { ...white, rgb: drawn } : white);
-      if (!value.every(v => Number.isFinite(v) && v > 0)) {
-        throw new Error("the scan probe gives a zero or nonfinite gain in a color channel");
-      }
-      return { gain: value, drawn };
+      return { gain: whiteGain(sh, drawn ? { ...white, rgb: drawn } : white), drawn };
     })();
     const pending = gain;
     byKey.set(key, pending);
     pending.catch(() => { if (byKey.get(key) === pending) byKey.delete(key); });
   }
-  return gain.catch((error: unknown) => {
-    throw new Error(`src/place.json: ${field} at [${white.at}]: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error });
-  });
+  const calibration = await gain; // renderer and readback errors propagate unchanged
+  const values = calibration.gain;
+  let reason: string | undefined;
+  if (!values.every(v => Number.isFinite(v) && v > 0)) {
+    reason = "the scan probe gives a nonpositive or nonfinite gain in a color channel";
+  } else if (!localField && !values.every(v => v >= PLACE_GAIN_MIN && v <= PLACE_GAIN_MAX)) {
+    reason = `gain [${values.map(v => v.toFixed(3)).join(", ")}] is outside ${PLACE_GAIN_MIN}x to ${PLACE_GAIN_MAX}x`;
+  }
+  if (reason) {
+    if (byKey.get(key) === gain) byKey.delete(key);
+    throw new WhiteGainError(`src/place.json: ${localField ?? "measured.white"} at [${white.at}]: ${reason}`
+      + (localField ? "" : "; run python -I tools/placesheet.py again"));
+  }
+  return calibration;
 }
 
 /**
