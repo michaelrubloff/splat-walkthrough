@@ -35,7 +35,8 @@ OUT = os.path.join("tools", "out", "shotqa")
 
 def find_skill(given):
     """The skill folder that holds tools/vidqa.py: the one given, else the one this project was made from
-    (.forked_from's first line is <skill>/core, or another project to follow), else the usual install place."""
+    (.forked_from's first line is <skill>/core, or another project to follow), else the usual install place.
+    Returns (folder or None, whether it is the usual install place because neither of the others had vidqa)."""
     cands = [given] if given else []
     root = ff.ROOT
     for _ in range(5):
@@ -48,16 +49,16 @@ def find_skill(given):
             cands.append(os.path.dirname(src))
             break
         root = src
-    cands.append(os.path.join(os.path.expanduser("~"), ".claude", "skills", "splat-walkthrough"))
-    for c in cands:
+    installed = os.path.join(os.path.expanduser("~"), ".claude", "skills", "splat-walkthrough")
+    for i, c in enumerate(cands + [installed]):
         if os.path.isfile(os.path.join(c, "tools", "vidqa.py")):
-            return c
-    return None
+            return c, i == len(cands)
+    return None, False
 
 
-def child(name, args):
+def child(name, args, header=None):
     """Run one check, show all it printed, and return (name, exit code, number of WARN lines)."""
-    print(f"--- {name}")
+    print(f"--- {header or name}")
     try:
         r = subprocess.run([str(a) for a in args], cwd=ff.ROOT, capture_output=True, text=True, errors="replace")
         text, code = (r.stdout or "") + (r.stderr or ""), r.returncode
@@ -99,7 +100,7 @@ py = [sys.executable, "-I"]
 look, results = [], []
 
 # 1. the skill's vidqa.py, with the options given after `--` and nothing else
-skill = find_skill(a.skill)
+skill, fell_back = find_skill(a.skill)
 if skill is None:
     print("--- vidqa\n    tools/vidqa.py was not found: pass --skill <the skill folder>")
     results.append(("vidqa", 1, 0))
@@ -112,7 +113,12 @@ else:
         crops = vidqa_args[vidqa_args.index("--crops") + 1]
     if crops and os.path.isfile(crops):
         os.remove(crops)  # a file from an earlier run is not this run's
-    results.append(child("vidqa", py + [os.path.join(skill, "tools", "vidqa.py"), a.video] + vidqa_args))
+    vidqa = os.path.join(skill, "tools", "vidqa.py")
+    header = f"vidqa ({vidqa.replace(os.sep, '/')})"  # say which skill copy ran
+    if fell_back:
+        header += ("\n    note: neither --skill nor .forked_from leads to a skill copy with tools/vidqa.py; "
+                   "this is the installed one")
+    results.append(child("vidqa", py + [vidqa, a.video] + vidqa_args, header))
     if crops and os.path.isfile(crops):
         look.append((crops, "crops of the frames furthest from the reference: a hole, a real change, or finer detail?"))
 
