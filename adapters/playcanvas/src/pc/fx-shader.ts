@@ -16,6 +16,10 @@ import { fxWindow, type FxDef, type FxItem } from "../track.ts";
 const f = (x: number) => (Number.isInteger(x) ? x.toFixed(1) : x.toPrecision(9));
 const v3 = (p: readonly number[]) => `vec3(${f(p[0])}, ${f(p[1])}, ${f(p[2])})`;
 
+const radixOnly = (kind: string) => (): never => {
+  throw new Error(`${kind} effects need the Radix engine`);
+};
+
 const KIND_GLSL: Record<FxItem["kind"], () => string> = {
   dissolve: fxDissolveGlsl,
   scan: fxScanGlsl,
@@ -23,6 +27,8 @@ const KIND_GLSL: Record<FxItem["kind"], () => string> = {
   snow: fxSnowGlsl,
   unroll: fxUnrollGlsl,
   ripple: fxRippleGlsl,
+  pattern: radixOnly("pattern"),
+  morph: radixOnly("morph"),
 };
 
 const callFor = (it: FxItem, key: number): string => {
@@ -44,6 +50,9 @@ const callFor = (it: FxItem, key: number): string => {
       return `fxUnrollSplat(i, t, ${f(it.t0)}, ${v3(it.from)}, ${v3(it.dir)}, ${f(it.speed)}, ${f(it.lead)}, ${f(it.zone)}, ${f(it.twist)}, ${f(it.reach)}, ${f(key)}, pos, scl, rgba, quat);`;
     case "ripple":
       return `fxRippleSplat(t, ${f(it.t0)}, ${v3(it.anchor)}, ${f(it.speed)}, ${f(it.amp)}, ${f(it.wave)}, ${f(it.life)}, pos, rgba);`;
+    case "pattern":
+    case "morph":
+      return radixOnly(it.kind)();
   }
 };
 

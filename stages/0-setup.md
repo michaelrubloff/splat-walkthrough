@@ -1,0 +1,79 @@
+# Stage 0: Start from the starter (never from an empty engine project)
+
+Part of the splat-walkthrough process. `SKILL.md` has the gates, "Working habits" and "Rules that don't bend";
+this page has the steps of Stage 0. It is read when that stage begins.
+
+Gates (as in `SKILL.md`):
+- Ask which shape the user wants if the brief leaves it open (widescreen 16:9 is the default). Ask which engine only
+  if the user has named none: Remotion is the default.
+- Fix every preflight FAIL before the first render. No earlier capture's walk, script, branding or look is a template.
+
+## Steps
+Ask which shape the user wants if the brief leaves it open. Offer widescreen (16:9, the default),
+vertical (9:16), square (1:1), or portrait (4:5). Pass the choice to the starter with `--shape`.
+
+    python -I <skill>/tools/new_scan.py --name <scan> --ply <path/to/scan.ply> [--engine remotion|hyperframes|playcanvas] [--shape 16:9|9:16|1:1|4:5] --install
+    python -I <skill>/tools/preflight.py <new project folder>
+new_scan copies `<skill>/core` and the engine's adapter (`<skill>/adapters/<engine>`; Remotion unless you say
+otherwise) into a new folder beside the PLY (`--parent` to choose another). The starter belongs to no capture. It
+carries the camera model, phone simulation, sound, voice and delivery tools, and every shared fix so far. Its
+`blocking.ts`, `brand.json`, `vo.py` script lines and `cues.json` are labeled placeholders, so a new project compiles
+and renders before it is blocked. Ask which engine only if the user has named none: Remotion is the default.
+- Fix every preflight FAIL before the first render. Then write the scene-specific files that new_scan prints, from the
+  new brief and `story.md`. No earlier capture's walk, script, branding or look is a template.
+- `--from <project>` copies another project's code instead. Use it for a second film from the same capture, whose
+  shared files must stay identical `[multi-film]`. When `--ply` is the same scan as `<project>/public/scene.ply`,
+  `new_scan` keeps `src/scene.json` and `src/generated/` (`afdepth.json`, `floor.json`, `floors.json`, `exposure.json`,
+  `survey.json`); when the scan differs, it writes neutral placeholders and prints a warning.
+- A scan that came with a separate sky file (a street scan's dome): new_scan links only the capture, so link the sky
+  too, `python -I tools/addplace.py --sky <sky.ply>`, in every project made from it. All three engines draw it with
+  the capture; without it the open sky is black `[pc-sky]`.
+- A fix that every project needs goes into the skill as well as the project (Stage 6): `core/` if it is about the
+  walk, the picture, the sound or a check; `adapters/<engine>/` only if it is about how that engine draws or encodes.
+
+## Engines
+A project renders with one video engine. The walk, the phone look, the sound and every check are the same in all of
+them: they live in the core, and an engine only supplies the frame clock, the capture and the encode (PlayCanvas
+also supplies the splat renderer). The stages name renders by what they are (the internal preview, the 1080p final
+master, a still); the project's `ENGINE.md` has the command for each.
+
+| Engine | Choose it when | Covers |
+|---|---|---|
+| `remotion` (default) | you want the whole process in one project | everything: preview, master, stills, survey views, metering, branding layer, 4K/6K/8K YouTube files |
+| `hyperframes` | the film continues in HyperFrames, or you want an Apache-2.0 engine | preview, master at any size, stills, metering. Not yet: survey views, the branding layer and the YouTube packaging script (`ENGINE.md` lists the gaps) |
+| `playcanvas` | you want PlayCanvas's own splat renderer (MIT), or the film continues in a PlayCanvas scene | preview, master at any size, stills, metering. Not yet: survey views, the branding layer, the YouTube packaging script, several browsers at once (`ENGINE.md` lists the gaps) |
+
+Remotion and HyperFrames draw the same walk with Radix on WebGPU. The earlier 1905-frame comparison on Spark
+found one color value of one pixel one level apart (`[hf-match]`). PlayCanvas shares the camera (the track, the phone's passes and constants)
+but draws the splats itself: its framing and timing match exactly, its picture closely but not pixel for pixel
+(`[pc-match]`). Don't cut between a PlayCanvas render and another engine's within one film.
+A project's walk can be rendered by another engine's project without touching it:
+`node scripts/export-track.mts --from <project>`.
+PlayCanvas renders two places joined by one starter ring, with per-splat depth of field, up to 7680x4320
+(`[pc-places]`), and one-place effects (`dissolve`, `scan`, `night`, `snow`, `unroll`, `ripple`) with `--dof splat`
+or `--dof off` up to 7680x4320 (`[pc-fx]`, proved through 4K). Use Remotion or HyperFrames for effects in a
+multi-place or portal film, effects combined with graphics inside the scan, or a portal film with a tuned or missing
+ring look, graphics, sky files, more than two places, more than one link, or depth of field other than splat.
+The original six graphics designs render in a single scan in all three engines. Fitted graphics need Radix on WebGPU.
+
+## The skill's files
+| File | What it holds |
+|---|---|
+| `story.md` | The principles: one promise acted out, a person not a camera, orient → explore → reveal → resolve, words on their moments, a trick made of the medium. Not tied to any capture. |
+| `lessons.md`, `lessons/` | Every rule we have learned: symptom, cause, rule and check. Each has a tag, e.g. `[pixel-radius]`. `lessons.md` is the index (every tag, its one-line rule, the file it is in); the lessons are in `lessons/<topic>.md`. |
+| `diagnose.md` | When the user reports a problem: their words → the test to run → the fix. |
+| `stages/` | One page per stage (`0-setup.md` to `6-retro.md`): the steps and commands of that stage. `SKILL.md` keeps the gates and says when to read each. |
+| `guide-portals.md`, `guide-effects.md`, `guide-graphics.md`, `guide-glide.md`, `guide-background.md` | The process for films of several places, for effects, for graphics inside the scan, for a constant-speed glide and for the background. Read one only when the film needs it. |
+| `projects.md` | What a project record holds, and the skill's backlog of ideas. |
+| `projects.local.md` | Your machine only, never published: each project's folder, and optional settings: `venv:` (the tools' Python), `tts-venv:` (the voice venv new projects link) and, only when it is not the one on the PATH, `ffmpeg:` (the ffmpeg the tools use). |
+| `core/` | The capture-free starting code every engine shares: the walker model, the phone camera (Radix scene, per-frame sort, depth of field, sensor and ISP passes), the camera track, and the survey, QA, sound, voice and delivery tools. Its walk, script and branding are labeled placeholders. `core/TOOLS.md` lists every tool. |
+| `adapters/<engine>/` | One thin adapter per video engine, laid over the core: `remotion`, `hyperframes` and `playcanvas`. Each has an `ENGINE.md` with its files and render commands. `adapters/README.md` says what an adapter must do and how one is proved. |
+| `tools/new_scan.py` | Makes a new scan project from `core/` plus one adapter (`--engine`), or from another project with `--from`. |
+| `tools/preflight.py` | Lints a project for known pitfalls. |
+| `tools/vidqa.py` | Checks a video before it is sent. |
+| `tools/setup.py` | First-time setup with Python 3.12: makes the tools' venv (and the voice venv with `--voice`), writes `venv:`, `tts-venv:` and `ffmpeg:` into `projects.local.md`, runs `check_env.py`, and with `--scan` renders 2 s. `INSTALL-mac.md` and `INSTALL-windows.md` have the steps. |
+| `tools/check_env.py` | Checks a machine: the Python packages the tools import (`requirements.txt`, and `requirements-voice.txt` with `--voice`), the ffmpeg features the scripts use, Node, npm and free disk space. |
+| `MAC.md` | Running on macOS: what differs from Windows, what has not been checked on a Mac yet, and a short test. |
+
+The project tools the stage pages name (`tools/qa.py`, `share.py` and so on) come with the new project. Its `TOOLS.md`
+lists each tool by stage, and the top of each file gives its arguments.

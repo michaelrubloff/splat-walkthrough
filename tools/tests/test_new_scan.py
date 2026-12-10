@@ -119,6 +119,20 @@ class NewScanFromTests(unittest.TestCase):
                                     text=True, capture_output=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_generated_playcanvas_project_typechecks(self):
+        adapter = ROOT / "adapters" / "playcanvas"
+        tsc = adapter / "node_modules/typescript/bin/tsc"
+        if not tsc.is_file():
+            self.skipTest("install the PlayCanvas adapter's dependencies to type-check a PlayCanvas project")
+        # A child folder of the adapter resolves the adapter's node_modules (playcanvas, three, @types/node).
+        with tempfile.TemporaryDirectory(dir=adapter) as temp:
+            ply = Path(temp) / "scan.ply"
+            ply.write_bytes(PLY_A)
+            self.run_new_scan("--name", "Typecheck", "--engine", "playcanvas", "--ply", ply)
+            result = subprocess.run(["node", tsc, "--noEmit"], cwd=ply.parent / "Typecheck",
+                                    text=True, capture_output=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def make_calibrated_source(self):
         self.run_new_scan("--name", "Source", "--engine", "remotion", "--ply", self.ply_a)
         src = self.folder / "Source"

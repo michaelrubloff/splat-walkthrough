@@ -1,0 +1,34 @@
+# Stage 1: Survey the capture
+
+Part of the splat-walkthrough process. `SKILL.md` has the gates, "Working habits" and "Rules that don't bend";
+this page has the steps of Stage 1. It is read when that stage begins.
+
+Gates (as in `SKILL.md`):
+- Nothing is sent at this stage unless you have a question for the user (which place it is, where the scale comes
+  from, what to feature).
+- For people frozen in the capture, ask the user whether they may appear `[frozen-people]`.
+- Fill in the README's "Scene notes" right after the survey: every later stage reads them instead of surveying again.
+
+## Steps
+Output: `src/scene.json` (capture → world in meters, +Y up, floor at y = 0, leveled), a README section
+"The capture" that lists its quality limits, and the README's "Scene notes".
+- Set the scale from the real place's published dimensions (floor plan, listing, the owner's own records). Fall back
+  to objects of known size only when there are none.
+- Level the floor (`floorfit.py`) and fit the walls (`walls.py`) to get a room frame.
+- Scout with `mkviews.py` and the survey render, and locate subjects with `pick.py`. Record:
+  - how close each surface holds up `[distance]`;
+  - what smears;
+  - which text is garbled `[garbled-text]`;
+  - the glossy surfaces likely to carry baked reflections `[reflections]`;
+  - people frozen in the capture, and where each stands in 3D: ask the user whether they may appear. If not, the
+    check before every send projects them into every frame; a contact sheet is not that check `[frozen-people]`;
+  - what a stranger would recognize at once (`story.md` 12).
+- **Scene notes.** Right after the survey, fill in "Scene notes" in the project's README (new_scan put the empty
+  block there), in a dozen lines: where the scan is sharp and from how near; where it is coarse, smeared or garbled;
+  the obstacles and their positions in the room frame; the directions that keep the sky and the far background out
+  of frame; where the scale comes from; each person frozen in the capture, where they stand and whether they may
+  appear. Every later stage (the walk, effects, portals, graphics, fixes) reads this block instead of surveying
+  again; survey again only for something it does not answer, and add the answer to it. A film of several places
+  gets one such block per place.
+- Nothing is sent at this stage unless you have a question for the user (which place it is, where the scale
+  comes from, what to feature). `tools/summary.py` makes a scouting sheet to go with such a question.

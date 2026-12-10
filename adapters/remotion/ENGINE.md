@@ -28,7 +28,7 @@ letter edges on the opening title and end card fell below 36 dB. Inspect those c
 
     python -I tools/prio.py -- npx remotion render Preview tools/out/pv.mp4 --codec=h264 --crf=20                  # draft: route check only
     python -I tools/vsheet.py tools/out/pv.mp4 tools/out/pv.png 1.0 0 <seconds>         # contact sheet, 1 s step
-    python -I tools/prio.py -- npx remotion render Walkthrough out/<name>_master_v<N>.mp4 --props=tools/props_noaudio.json --codec=h264 --crf=12 --image-format=png
+    python -I tools/prio.py -- npx remotion render Walkthrough out/<name>_master_v<N>.mp4 --props=tools/props_noaudio.json --codec=h264 --crf=12 --image-format=png   # 1080p final master
     npx remotion still Walkthrough out/f<frame>.png --frame=<frame> --props=<props.json> # a 1080p final still
     npx remotion render Survey tools/out/sv --sequence                                  # scouting views (tools/mkviews.py)
     npx remotion render Meter tools/out/meter.mp4                                       # metering pass for tools/exposure.py
