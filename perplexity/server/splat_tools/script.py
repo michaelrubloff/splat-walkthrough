@@ -39,6 +39,9 @@ def moments(project):
     for i, k in enumerate(looks):
         end = looks[i + 1]["t"] if i + 1 < len(looks) else length
         target = k["target"]
+        if re.fullmatch(r"(?:turn |departure_)\d+",target):
+            add(k["t"],end,"turning")
+            continue
         add(k["t"], end, "looking along the path" if target == "path" else f"looking at {names.get(target, target)}")
     return sorted(intervals, key=lambda m: (m["t0"], m["t1"]))
 

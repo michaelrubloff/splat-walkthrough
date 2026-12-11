@@ -32,6 +32,12 @@ def test_validation():
     assert script.validate({"lines": [line(float("nan"), 5, "First")]}, TL)
 
 
+@pytest.mark.parametrize("helper",["departure_1","turn 1"])
+def test_moments_labels_turn_helpers(film,helper):
+    (film/"tools/out/timeline.json").write_text(json.dumps(dict(TL,looks=[dict(target=helper,t=4,dur=3)])))
+    assert any(m["what"] == "turning" for m in script.moments(film))
+
+
 def test_write_narration_and_repeat_edit(film):
     speech = "Look at the window."
     data = {"voice": "af_heart", "lines": [line(2.5, 6, speech)]}

@@ -1,5 +1,6 @@
 """Create and preflight a project in a background process."""
 import json
+import math
 from pathlib import Path
 import re
 import shutil
@@ -12,6 +13,9 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from splat_tools import config, proc, workspace
 from splat_tools.result import check
+
+
+MAX_SKY_FAR_M = 50_000
 
 
 def header(scan):
@@ -28,6 +32,8 @@ def prepare_scan(scan, root, copy_scan):
     if not convert:
         hdr = header(scan)
         properties = [p.split() for p in hdr.splitlines() if p.startswith(b"property ")]
+        if any(len(p) < 3 for p in properties):
+            raise ValueError("Malformed PLY property declaration.")
         convert = (b"\r" in hdr or b"format binary_little_endian 1.0" not in hdr
                    or hdr.count(b"\nelement ") != 1 or any(p[1] != b"float" for p in properties))
     if convert or copy_scan:
@@ -59,12 +65,74 @@ def publish(source, dest):
             time.sleep(.1 * 2 ** attempt)
 
 
+def _sky_far(sky):
+    """Cover the dome at three times its 99.5th-percentile radius."""
+    from splat_tools.survey import ply_vertices
+    import numpy as np
+    vertices, fields = ply_vertices(sky)
+    missing = [axis for axis in "xyz" if axis not in fields]
+    if missing:
+        raise ValueError(f"Missing PLY coordinates: {', '.join(missing)}.")
+    x,y,z = (vertices[:,fields.index(axis)] for axis in "xyz")
+    radius = np.hypot(x,y,dtype=np.float64)
+    np.hypot(radius,z,out=radius)
+    if not np.isfinite(radius).all():
+        raise ValueError("Non-finite sky coordinates.")
+    # Use an observed radius. Interpolating toward one remote splat can swamp a small dome.
+    extent = np.percentile(radius,99.5,method="lower",overwrite_input=True)
+    return 500*math.ceil(3*extent/500)
+
+
+def _publish_sky(scan, project, staging, source):
+    scene_file = project / "src/scene.json"
+    scene = json.loads(scene_file.read_bytes())
+    companion = next((p for suffix in ("-sky","_sky") for ext in (".ply",".spz")
+                      if (p := scan.with_name(scan.stem+suffix+ext)).is_file()),None)
+    if companion is None:
+        if not (source and scene.get("sky")):
+            return []
+        # A same-scan fork can inherit an explicitly configured dome.
+        companion = Path(source)/"public"/scene["sky"]
+    dome = project/"public/scene_sky.ply"
+    previous_far = scene.get("far")
+    inherited_far = max(200,previous_far) if isinstance(previous_far,(int,float)) else 200
+    try:
+        if not companion.is_file():
+            raise ValueError("Missing sky file.")
+        sky = prepare_scan(companion,staging,False)
+        if not sky.is_file():
+            raise ValueError("Sky conversion produced no PLY.")
+        far = max(inherited_far,_sky_far(sky))
+        # A failed copy must not leave a partial dome in the project being published.
+        prepared = staging/"prepared-sky.ply"
+        shutil.copyfile(sky,prepared)
+        prepared.replace(dome)
+        config.write_json(scene_file,dict(scene,sky=dome.name,far=min(far,MAX_SKY_FAR_M)))
+    except (OSError,ValueError,subprocess.CalledProcessError) as exc:
+        dome.unlink(missing_ok=True)
+        if "sky" in scene or inherited_far > MAX_SKY_FAR_M:
+            scene.pop("sky",None)
+            scene.pop("skyNear",None)
+            if "far" in scene:
+                scene["far"] = min(inherited_far,MAX_SKY_FAR_M)
+            config.write_json(scene_file,scene)
+        reason = (f"Sky conversion failed with exit code {exc.returncode}."
+                  if isinstance(exc,subprocess.CalledProcessError) else str(exc))
+        if inherited_far > MAX_SKY_FAR_M:
+            reason += f" Far plane clamped to {MAX_SKY_FAR_M} m."
+        return [check("sky","WARN",f"Skipped {companion.name}. {reason}")]
+    if far > MAX_SKY_FAR_M:
+        return [check("sky","WARN",f"{companion.name} (far plane clamped to {MAX_SKY_FAR_M} m)")]
+    return [check("sky","PASS",f"{companion.name} (far plane {far:g} m)")]
+
+
 def create(name, scan, engine, source, copy_scan, report_path):
     cfg = config.load()
     root = workspace.root()
     dest = workspace.named(name)
     if dest.exists():
         raise ValueError("Project already exists. Call open_project or choose a new name.")
+    original_scan = scan
     scan = prepare_scan(scan, root, copy_scan)
     tools = Path(cfg["repo"]) / "tools"
     with tempfile.TemporaryDirectory(dir=root, prefix=".install-") as pending:
@@ -74,6 +142,7 @@ def create(name, scan, engine, source, copy_scan, report_path):
             args.extend(["--from", source])
         project = Path(pending) / name
         subprocess.run(args, check=True, cwd=pending)
+        sky_checks = _publish_sky(original_scan,project,Path(pending),source)
         p = subprocess.run(proc.python_cmd(tools / "preflight.py", project), cwd=project, text=True,
                            encoding="utf-8", errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         print(p.stdout, flush=True)
@@ -83,7 +152,7 @@ def create(name, scan, engine, source, copy_scan, report_path):
                 continue
             checks.append(check("preflight", status, message.strip(), tag=tag,
                                 fix="Review the preflight message and retry start_project." if status == "FAIL" else None))
-        report = {"ok": p.returncode == 0, "checks": checks, "name": name}
+        report = {"ok": p.returncode == 0, "checks": [*checks,*sky_checks], "name": name}
         config.write_json(report_path, report)
         p.check_returncode()
         if not checks:

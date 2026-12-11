@@ -47,7 +47,8 @@ def geometry(near, far, approach, landing, name, open_at_stop, landing_length=1.
                   exit=dict(at=exit_at.tolist(), see=see.tolist()))
     portal["from"] = 0
     route = dict(place=name, open_at_stop=open_at_stop, approach=(ring-.6*forward).tolist(),
-                 ring=ring.tolist(), exit=(exit_at+.30*see).tolist(), far_stop=(exit_at+landing_length*see).tolist())
+                 ring=ring.tolist(), landing=exit_at.tolist(), exit=(exit_at+.30*see).tolist(),
+                 far_stop=(exit_at+landing_length*see).tolist())
     return portal, route
 
 

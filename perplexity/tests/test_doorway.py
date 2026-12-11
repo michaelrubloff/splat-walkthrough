@@ -138,6 +138,15 @@ def test_doorway_rolls_back_failure_then_crosses_once(configured, surveyed_proje
     walkplan.write(project, good_plan)
     workspace.set_state(project, walk_plan=True)
     source = project / "src/scene.json"
+    # The near scene retains its sky; doorway staging and the far survey only need their scans.
+    if override is None:
+        cfg = json.loads(source.read_bytes())
+        cfg.update(sky="scene_sky.ply",far=9000)
+        source.write_text(json.dumps(cfg),encoding="utf-8")
+        sky = project/"public/scene_sky.ply"
+        header,body = room_ply.read_bytes().split(b"end_header\n",1)
+        import re
+        sky.write_bytes(re.sub(rb"element vertex \d+",b"element vertex 1",header)+b"end_header\n"+body[:56])
     blocking = project / "src/blocking.ts"
     originals = source.read_bytes(), blocking.read_bytes(), (project / "perplexity_plan.json").read_bytes()
     broken = project.parent / "broken.ply"
@@ -183,6 +192,8 @@ def test_doorway_rolls_back_failure_then_crosses_once(configured, surveyed_proje
         assert "already" in failure(client, client.call("add_doorway", portal=inputs))
         assert accepted == (source.read_bytes(), blocking.read_bytes())
     cfg = json.loads(source.read_text())
+    if override is None:
+        assert cfg["sky"] == sky.name and cfg["far"] == 9000 and "sky" not in cfg["places"][0]
     assert len(cfg["places"]) == len(cfg["portals"]) == 1
     assert not cfg["portals"][0].get("morphOnly")
     survey_far = json.loads((project / "perplexity_survey_1.json").read_text())

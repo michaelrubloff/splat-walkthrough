@@ -25,9 +25,8 @@ def run_tool(p, name, *args, place=None):
     return ran.stdout
 
 
-def _points(path):
-    # The scene tools consume binary little-endian, scalar float 3DGS PLYs.
-    # Read at most 200k opaque splats for fitting. The core builds the full clearance map.
+def ply_vertices(path):
+    """Map the scalar float vertices without loading the capture into memory."""
     with Path(path).open("rb") as stream:
         header = []
         for _ in range(2048):
@@ -52,16 +51,21 @@ def _points(path):
         elif count and line.startswith("property "):
             _, kind, name = line.split()
             if kind not in ("float", "float32"):
-                raise ValueError("Convert the scan to an uncompressed float 3DGS PLY.")
+                raise ValueError("Convert the file to an uncompressed float 3DGS PLY.")
             fields.append(name)
     if not count:
-        raise ValueError("The scan has no vertices.")
+        raise ValueError("The PLY has no vertices.")
     if Path(path).stat().st_size < offset + 4*count*len(fields):
         raise ValueError("The PLY is shorter than its header says, as after an interrupted download or export. "
-                         "Export or download the scan again.")
-    table = np.memmap(path, dtype="<f4", mode="r", offset=offset, shape=(count, len(fields)))
+                         "Export or download the file again.")
+    return np.memmap(path, dtype="<f4", mode="r", offset=offset, shape=(count, len(fields))), fields
+
+
+def _points(path):
+    # Read at most 200k opaque splats for fitting. The core builds the full clearance map.
+    table, fields = ply_vertices(path)
     global _thinning
-    _thinning = max(1, math.ceil(count / 200000))
+    _thinning = max(1, math.ceil(len(table) / 200000))
     rows = table[::_thinning]
     points = rows[:, [fields.index(k) for k in "xyz"]].astype(float)
     rgb = np.clip(.5 + .2820948 * rows[:, [fields.index(f"f_dc_{k}") for k in range(3)]], 0, 1)

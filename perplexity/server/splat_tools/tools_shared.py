@@ -159,9 +159,10 @@ def job_status(job_id: str) -> str:
         rows = report["checks"]
         checks = [c for c in rows if c["status"] == "FAIL"]
         for status in ("PASS", "WARN"):
-            count = sum(c["status"] == status for c in rows)
+            count = sum(c["status"] == status and c["name"] == "preflight" for c in rows)
             if count:
                 checks.append(check("preflight", status, count, tag="preflight"))
+        checks.extend(c for c in rows if c["name"] != "preflight" and c["status"] != "FAIL")
     return result(state == "done", brief, "Call how_to for the next step." if state == "done" else again,
                   checks, state=state, seconds=s["seconds"], outputs=s["outputs"], log_tail=s["log_tail"][-480:])
 

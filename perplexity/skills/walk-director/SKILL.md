@@ -21,6 +21,7 @@ Use the six principles from `story.md` to design the walk.
 - “Pace for the audience”
 
 6. Call `submit_walk_plan`. Supply `promise`, `viewer`, `length_s` (15–120), `start`, `end`, and two to six `stops`. Start and end can be an ID or `centre`. Each stop needs a subject ID and `pause_s`, with optional `lean` and `standoff_m`. Pauses together may take half the film. Measure the result.
+   If the route is too long, use the reported minimum length when it fits the user's budget. Otherwise use the longest leg and nearby subject IDs to propose a shorter route.
 7. Call `check_walk`. When a plan fails, the tool itself tries other stop orders, the surveyed standing distances and longer lengths, and may answer with a passing plan it has written in place of yours. Tell the user what it changed and continue; do not resubmit. If it finds none, follow the first failed check's fix and resubmit. After two unsuccessful corrections, show the measurements and ask the user which priority to change.
 8. For a route review, call `open_review`. Give the full address and ask the user to open it in their browser. Wait until they finish pinning notes.
    - Read all pages of `review_notes`. Use `look` with `note <id>` for a thumbnail.

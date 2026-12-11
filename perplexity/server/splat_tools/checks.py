@@ -20,26 +20,48 @@ def _failed(name, text, tag, fix):
     return check(name,"FAIL",why[:180],tag=tag,fix=fix)
 
 
-def _turns(text, target, tag):
-    """Say which limit the walk broke, where, and the one plan change that lowers it."""
+def _fast_approach(timeline,t):
+    if not timeline:
+        return False
+    fps = timeline["fps"]
+    for a,b in zip(timeline["stops"],timeline["stops"][1:]):
+        if a["dep"] <= t <= b["arr"]+.2:
+            frames = timeline["perFrame"][round(a["dep"]*fps):round(b["arr"]*fps)+1]
+            length = sum(math.hypot(q["bx"]-p["bx"],q["bz"]-p["bz"]) for p,q in zip(frames,frames[1:]))
+            return 2 <= length < 5 and max((f["speed"] for f in frames),default=0) >= .7
+    return False
+
+
+def _turns(text, target, tag, timeline=None):
+    """Use the failing look and acceleration measurements to suggest a route change."""
     accel = re.search(r"lens acceleration: max ([\d.]+) m/s\^2 at\s+([\d.]+) s",text)
     spin = re.search(r"peak angular speed ([\d.]+) deg/s at ([\d.]+) s",text)
-    over = re.search(r"time over 30 deg/s: ([\d.]+) s",text)
     parts = []
-    factor = 1.
+    remedies = []
+    slower = (f"Resubmit the same stops and pauses with length_s {min(120,math.ceil(target*1.25))} to slow the walk."
+              if target < 120 else "Choose closer stop subjects or change standoff_m within the 120 s limit.")
     if accel and float(accel[1]) > 1:
         parts.append(f"the camera brakes or lurches at {accel[1]} m/s² near {float(accel[2]):.0f} s (limit 1.0)")
-        factor = max(factor,float(accel[1])**.5)
-    if spin and over and float(spin[1]) > 31 and float(over[1]) > .4:
+        remedies.append(slower if _fast_approach(timeline,float(accel[2])) else
+                        "Change standoff_m at the stop or select a different next subject.")
+    # Anchor on all six turncheck columns so a numbered target keeps its full name.
+    value = r"(?:-?\d+(?:\.\d+)?|nan)"
+    fast = re.findall(rf"^[ \t]*(.+?)[ \t]+({value})[ \t]+({value})(?:[ \t]+{value}){{4}}"
+                      r"[ \t]+(?:(walk)[ \t]+)?FAST\b",text,re.M)
+    if spin and fast:
         parts.append(f"it turns at {float(spin[1]):.0f}°/s near {float(spin[2]):.0f} s (limit 30)")
-        factor = max(factor,min(2.,float(spin[1])/30))
+        name,start,dur,walking = next((row for row in fast if float(row[1]) <= float(spin[2])
+                                       <= float(row[1])+float(row[2])+.3),fast[0])
+        if abs(float(dur)-8) < .01:
+            remedies.append(f"The look to {name} reaches the 8 s turn cap. Change standoff_m or choose a different next subject.")
+        elif name == "path" and walking:
+            if slower not in remedies:
+                remedies.append(slower)
+        else:
+            remedies.append(f"For {name}, change standoff_m at the stop or choose a next subject closer to the current viewing heading.")
     if not parts:
-        return _failed("turns",text,tag,"Raise length_s by 10 and resubmit.")
-    # Both figures fall as the walker slows. Stop order and pause length do not change them.
-    longer = min(120,int(math.ceil((target*(1+.7*(factor-1))+3)/5)*5))
-    return check("turns","FAIL","; ".join(parts)[:180],tag=tag,
-                 fix=f"The walker is moving too fast for this route. Resubmit the same stops with length_s {longer} "
-                     "and the same pauses. Do not reorder the stops for this.")
+        return _failed("turns",text,tag,"Allow more pause at the flagged look or choose stops with a smaller change of heading.")
+    return check("turns","FAIL","; ".join(parts)[:180],tag=tag,fix=" ".join(remedies))
 
 
 def run(project,set_name="walk"):
@@ -83,7 +105,8 @@ def run(project,set_name="walk"):
     for name,cmd,tag,pattern,limit,fix in commands:
         code,text = _run(project,cmd)
         if code and name=="turns":
-            rows.append(_turns(text,target,tag))
+            timeline = json.loads((project/"tools/out/timeline.json").read_bytes())
+            rows.append(_turns(text,target,tag,timeline))
             continue
         if code:
             rows.append(_failed(name,text,tag,fix))
