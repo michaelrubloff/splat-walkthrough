@@ -2,6 +2,9 @@
 
 An interactive browser window for checking any `splat-walkthrough` project's walk, timeline, sound and pinned notes on your graphics card. It runs against Remotion, HyperFrames and PlayCanvas projects without modifying their render code.
 
+Already connected and working submitted notes? Read [`mcp/instructions.md`](mcp/instructions.md) for that workflow.
+This README is setup and reference; use its matching section when you need a connection or command.
+
 ## Install
 
 Install its Node packages once (about 100 MB):

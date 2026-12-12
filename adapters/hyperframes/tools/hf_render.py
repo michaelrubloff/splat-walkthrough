@@ -35,6 +35,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ff
 import prio
+from render_profile import RenderProfile
 
 ap = ff.parser(__doc__)
 ff.option(ap, "--out", required=True)
@@ -49,9 +50,13 @@ ff.option(ap, "--track", default="")
 ff.option(ap, "--debug-opts", default="")
 ff.option(ap, "--browser", default="")
 ff.option(ap, "--png", action="store_true")
+ff.option(ap, "--profile", default="", help="write wall-clock stage JSON and log real-clock page frame timings")
 a = ap.parse_args()
 ff.start()
+if a.profile and a.workers != 1:
+    ff.fail("--profile requires --workers 1 so frame and graphics samples belong to one browser")
 os.makedirs("tools/out", exist_ok=True)
+profile = RenderProfile(a.profile, "hyperframes")
 
 # [hf-telemetry] Nothing about the project leaves the machine, and nothing is checked or installed mid-render.
 env = ff.node_env(HYPERFRAMES_NO_TELEMETRY="1", DO_NOT_TRACK="1", HYPERFRAMES_NO_UPDATE_CHECK="1",
@@ -69,15 +74,18 @@ if track:
         ff.fail("--frames belongs to this project's own track; for another track, export it with --frames")
 else:
     track = "tools/out/track.json"
-    ff.run(["node", "scripts/export-track.mts"] + (["--frames", a.frames] if a.frames else []), "export-track")
+    with profile.stage("export_track"):
+        ff.run(["node", "scripts/export-track.mts"] + (["--frames", a.frames] if a.frames else []), "export-track")
 with open(track, encoding="utf-8") as f:
     track_data = json.load(f)
 track_frames = int(track_data["frameCount"])
 width, height = ff.resolve_size(track_data.get("shape", "16:9"), a.res or None, a.width, a.height)
 
 # 2. the composition
-ff.run(["node", "scripts/hf-build.mts", "--track", track, "--width", width, "--height", height, "--mode", a.mode]
-       + (["--debug", a.debug_opts] if a.debug_opts else []), "hf-build")
+debug = ",".join(filter(None, (a.debug_opts, "profileFrame=true,profileGfx=true" if a.profile else "")))
+with profile.stage("build"):
+    ff.run(["node", "scripts/hf-build.mts", "--track", track, "--width", width, "--height", height, "--mode", a.mode]
+           + (["--debug", debug] if debug else []), "hf-build")
 
 # 3. render. Everything HyperFrames and the page print goes to the log.
 log = "tools/out/hf_render.log"
@@ -91,7 +99,7 @@ if a.png:
 else:
     raw, fmt = os.path.splitext(out_abs)[0] + ".raw.mp4", ["--crf", str(a.crf)]
 t0 = time.time()
-with open(log, "wb") as lf:
+with profile.stage("render"), open(log, "wb") as lf:
     code = prio.run(ff.node_cli("hyperframes") + ["render", "hyperframes", "--browser-gpu", "--workers",   # [win-prio]
                     str(a.workers), "--player-ready-timeout", "600000", *fmt, "-o", raw],
                     cwd=ff.ROOT, env=env, stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT).returncode
@@ -119,8 +127,10 @@ n = len(glob.glob(os.path.join(glob.escape(out_abs), "*.png"))) if a.png else ff
 if n != track_frames:
     ff.fail(f"the render has {n} frames, the track {track_frames}")
 if not a.png:
-    ff.run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-c", "copy", "-movflags", "+faststart", "-bsf:v", ff.BSF,
-            out_abs], "ffmpeg")
+    with profile.stage("tag_and_remux"):
+        ff.run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-c", "copy", "-movflags", "+faststart", "-bsf:v", ff.BSF,
+                out_abs], "ffmpeg")
     os.remove(raw)
 print(f"{a.out}: {n} frames, {width}x{height}, {a.mode}, {secs:,.0f} s "
       f"({secs / n:,.3f} s per frame, {a.workers} worker(s)), hardware GPU, {devices}")
+profile.success = True

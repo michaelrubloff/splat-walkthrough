@@ -207,14 +207,48 @@ class GfxStillsTests(unittest.TestCase):
 
     def pc_png(self, cmd, **kwargs):
         self.assertEqual(Path(kwargs["cwd"]), self.root)
+        if cmd[:2] == ["node", "scripts/export-track.mts"]:
+            Path(cmd[cmd.index("--out") + 1]).write_text(json.dumps({"fps": 30, "frameCount": 32,
+                "frames": [{"frame": f, "focus": f / 2} for f in range(32)]}))
+            return
         self.assertEqual(cmd[:3], [sys.executable, "-I", "tools/pc_render.py"])
         self.assertIn("--png", cmd)
-        start, end = cmd[cmd.index("--frames") + 1].split("-")
-        self.assertEqual(start, end)
+        if "--track" in cmd:
+            track = json.loads(Path(cmd[cmd.index("--track") + 1]).read_bytes())
+            frames = [f["frame"] for f in track["frames"]]
+        else:
+            start, end = cmd[cmd.index("--frames") + 1].split("-")
+            self.assertEqual(start, end)
+            frames = [int(start)]
         folder = Path(cmd[cmd.index("--out") + 1])
         folder.mkdir(parents=True, exist_ok=True)
         color = "black" if "noGfx=true" in cmd else "white"
-        Image.new("RGB", (192, 108), color).save(folder / f"f{int(start):05}.png")
+        for i, frame in enumerate(frames):
+            Image.new("RGB", (192, 108), color).save(folder / f"f{frames[0] + i:05}.png")
+
+    def test_playcanvas_sparse_frames_export_once_and_batch_per_state(self):
+        groups = {(True, None): [11, 3, 17], (False, None): [3, 17]}
+        track = {"fps": 30, "frameCount": 3, "frames": [{"frame": f, "focus": f / 2} for f in (3, 11, 17)]}
+        selected = []
+
+        def render(cmd, root, log):
+            dest = Path(cmd[cmd.index("--out") + 1])
+            if cmd[:2] == ["node", "scripts/export-track.mts"]:
+                dest.write_text(json.dumps(track))
+                return
+            data = json.loads(Path(cmd[cmd.index("--track") + 1]).read_bytes())
+            selected.append(data)
+            dest.mkdir()
+            for i, f in enumerate(data["frames"]):
+                Image.new("RGB", (16, 9), (f["frame"], 0, 0)).save(dest / f"f{data['frames'][0]['frame'] + i:05}.png")
+
+        with patch.object(self.tool, "run", side_effect=render) as run:
+            images = self.tool.render_images(self.root, "playcanvas", groups, self.root)
+        self.assertEqual(run.call_count, 3)  # one export + two browsers, rather than five browsers
+        self.assertEqual([[f["frame"] for f in d["frames"]] for d in selected], [[11, 3, 17], [3, 17]])
+        for (frame, _), path in images.items():
+            with Image.open(path) as im:
+                self.assertEqual(im.getpixel((0, 0))[0], frame)
 
     def test_light_checked_is_written_for_a_light_pair(self):
         tiles = [tile("light off", 17, False, check="light"), tile("light on", 17, check="light")]
@@ -387,7 +421,7 @@ class GfxStillsTests(unittest.TestCase):
         tiles.extend([tile("light on", 17, check="light"), tile("light off", 17, False, check="light")])
         lines = self.run_tool("playcanvas", tiles, renderer=self.pc_png)
         self.assertIn(f"sheet {self.out} (12 tiles)", lines)
-        frames = [args[0][args[0].index("--frames") + 1] for args, _ in self.calls]
+        frames = [args[0][args[0].index("--frames") + 1] for args, _ in self.calls if "--frames" in args[0]]
         self.assertNotIn("4-4", frames)
         self.assertNotIn("5-5", frames)
         self.assertTrue(self.marker.exists())

@@ -126,6 +126,7 @@ const config = {
 
 // ---- 1. the page: src/pc/app.ts bundled with PlayCanvas and the shared shaders (generated; never edit it)
 const pageDir = resolve(root, "tools/out/playcanvas");
+const buildStart = performance.now();
 mkdirSync(pageDir, { recursive: true });
 await build({
   entryPoints: [resolve(root, "src/pc/app.ts")],
@@ -151,6 +152,7 @@ writeFileSync(
 );
 
 // ---- 2. a local server for the page, the track and the scan; frames come back to it over a WebSocket
+const buildMs = performance.now() - buildStart;
 const logPath = resolve(root, "tools/out/pc_render.log");
 const logLines: string[] = [];
 const log = (s: string) => {
@@ -254,6 +256,7 @@ try {
   const tR = Date.now();
   const n = track.frames.length;
   let pageGaveUp = 0;
+  let encodeBackpressureMs = 0;
   // the order the page draws in: first to last, or for --recheck a fixed shuffle
   const order = track.frames.map((_, i) => i);
   if (recheck) {
@@ -290,7 +293,9 @@ try {
             readMs += m.readMs;
             ticks += m.ticks;
             if (ffError) throw new Error(`ffmpeg stopped: ${(ffError as Error).message}`);
+            const writeStart = performance.now();
             if (!ff.stdin.write(data)) await new Promise((r) => ff.stdin.once("drain", r));
+            encodeBackpressureMs += performance.now() - writeStart;
             const done = hashes.length;
             if (done % 300 === 0 || done === n) console.log(`  ${done} of ${n} frames, ${((Date.now() - tR) / 1000 / done).toFixed(3)} s per frame`);
             ws.send("ok");
@@ -308,7 +313,9 @@ try {
   } finally {
     ff.stdin.end();
   }
+  const flushStart = performance.now();
   const ffCode = await ffDone;
+  const encoderFlushMs = performance.now() - flushStart;
   const secs = (Date.now() - tR) / 1000;
   st = (await page.evaluate("window.__splat")) as State;
   if (st.error) throw new Error(`the page stopped: ${st.error}`);
@@ -368,6 +375,9 @@ try {
     readBackMs: +(readMs / n).toFixed(1),
     ticksPerFrame: +(ticks / n).toFixed(2),
     loadSeconds: +loadS.toFixed(1),
+    buildMs,
+    encodeBackpressureMs,
+    encoderFlushMs,
     sortsNotSettled: 0,
     framesSha256: digest,
     info,
