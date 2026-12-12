@@ -23,11 +23,11 @@ message names a tag you have not read (`[pixel-radius]`), find it in `lessons.md
 
 | When | Read |
 |---|---|
-| Any session | This file; then only the stage or feature in hand: its section below says what to read first. In a session that continues a project: its `STATE.md` and README first. |
+| Any session | This file; then only the stage or feature in hand: its section below says what to read first. Continuing a project: its `STATE.md` and README first. |
 | Any session, if `lessons/my-lessons.md` exists | Its index (the list at its top). Whenever you read a topic file from `lessons/`, read the section of the same name in `my-lessons.md` too. |
 | Before anything is sent to the user (every stage) | `lessons/review.md`. |
-| Motion preview and the user's notes | `lessons/review.md`, `lessons/rendering.md`; for each note, its row in `diagnose.md` and the tag it names. |
-| Review window (route check) | `review/README.md`. |
+| Motion preview and fixes after approval | `lessons/review.md`, `lessons/rendering.md`; for each note, its row in `diagnose.md` and the tag it names. |
+| Review window | Notes: `review/mcp/instructions.md`. Setup: `review/README.md` "Connect an agent". |
 | Voice, subtitles and branding (Stage 3, and whenever `src/brand.json` is written, in a film with no voice too) | `story.md` 7–8; `lessons/voice.md` (it holds `[brand-research]` and `[brand-layer]`). |
 | Engine, once before the first render | The project's `ENGINE.md`; `lessons/engines.md`; then `[colorspace]` `[concurrency]` (`remotion`), `lessons/hyperframes.md` (`hyperframes`) or `lessons/playcanvas.md` (`playcanvas`). |
 
@@ -64,7 +64,7 @@ These cut reading, turns and repeated work. None of them removes a check, a revi
   again to find it out.
 
 ## Commands (run in the project folder; 30 fps; masters are BT.709)
-The commands are the same in PowerShell and in a macOS or Linux shell. **Which Python:** if `projects.local.md` has
+Commands work in PowerShell, macOS and Linux shells. **Which Python:** if `projects.local.md` has
 a `venv:` line, run every `python` command in this skill with that venv's interpreter, written out in full
 (`<venv>/Scripts/python.exe` on Windows, `<venv>/bin/python` on macOS and Linux); nothing needs activating. Without
 that line, `python` is whichever Python has numpy, scipy, Pillow and matplotlib. The voice tools use `.venv-tts`.

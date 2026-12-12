@@ -37,6 +37,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ff
+from render_profile import RenderProfile
 
 ap = ff.parser(__doc__)
 ff.option(ap, "--out", required=True)
@@ -54,9 +55,11 @@ ff.option(ap, "--debug-opts", default="")
 ff.option(ap, "--post-opts", default="")
 ff.option(ap, "--browser", default="")
 ff.option(ap, "--png", action="store_true")
+ff.option(ap, "--profile", default="", help="write wall-clock stage JSON; detailed stages are also in pc_render.log")
 a = ap.parse_args()
 ff.start()
 os.makedirs("tools/out", exist_ok=True)
+profile = RenderProfile(a.profile, "playcanvas")
 
 # 1. the camera track: always exported again, so the render can't be of an older walk ([engine-track])
 track = a.track
@@ -65,7 +68,8 @@ if track:
         ff.fail("--frames belongs to this project's own track; for another track, export it with --frames")
 else:
     track = "tools/out/track.json"
-    ff.run(["node", "scripts/export-track.mts"] + (["--frames", a.frames] if a.frames else []), "export-track")
+    with profile.stage("export_track"):
+        ff.run(["node", "scripts/export-track.mts"] + (["--frames", a.frames] if a.frames else []), "export-track")
 
 with open(track, encoding="utf-8") as f:
     track_data = json.load(f)
@@ -84,4 +88,6 @@ if a.browser:
     r += ["--browser", os.path.abspath(a.browser)]
 if a.png:
     r += ["--png"]
-ff.run(r, "pc-render", prio=True)   # [win-prio]
+with profile.stage("build_render_encode"):
+    ff.run(r, "pc-render", prio=True)   # [win-prio]
+profile.success = True

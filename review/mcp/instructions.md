@@ -7,6 +7,12 @@ files yourself; this server never writes a film file. Film files are `src/blocki
 
 ## "Do my notes"
 
+Start here for an already connected window. Read the project's `STATE.md` and its README's Scene notes, then the
+film files needed by the request. This page is the request workflow; the full review README is for setup and
+reference. Read `guide-graphics.md` for a graphic, or the matching section of `guide-effects.md` for an effect.
+Read rendering instructions when a render is needed, and `lessons/review.md` before sending a result to the user.
+Keep the skill's gates and rules. A live still does not replace a required render or a frozen-people check.
+
 1. Call `take_request`. It returns the oldest submitted request with its text, time, clicked point, Library item and
    example line, what the film has active at that time, and a still of the preview. Taking again returns the same
    request until you close it. After a restart or resume, finish the request you had taken and close it with
@@ -24,8 +30,8 @@ files yourself; this server never writes a film file. Film files are `src/blocki
 
 - Read the request: the text, the time `t`, the clicked `point` (where in the room), the `item` and `cue` (the example
   line's values the user chose), and `context.activeNow`.
-- Use `film_summary` and `active_at` to see what is playing at that time and where the stops are. Use `library_search`
-  for the exact example line and settings of an item.
+- Use the request's `context.activeNow` and example first. Call `film_summary` for missing stop information or right
+  before a structured edit; use `active_at` for another time and `library_search` for settings the request lacks.
 - Write the entry fitted to the place. Do not paste the example line unchanged.
   - Effects: keep every value the user set on the draft (the `cue`). Fill in only what the user left open: the
     direction, a height limit, the place and the reach, so the effect suits the room at that point.

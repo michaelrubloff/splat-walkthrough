@@ -35,6 +35,12 @@ step added or dropped (a pivot counts) moves the whole film slightly (1–3 px a
 cannot be local. Try another value (a key's `o`, a `dwell`) that keeps the count; if none fits the note, tell the
 user, and judge the fix with `turncheck.py` and stills. Never add the line inside a fix: it changes the motion once.
 
+Before rendering, plan the diff with the saved and newly exported timelines:
+`python -I tools/fixplan.py --before versions/v<N>/timeline.json --after tools/out/timeline.json --ref out/<name>_master_v<N>.mp4 --video out/<name>_master_v<N+1>.mp4 --expect <s0-s1,...>`.
+It prints command argument lists, never runs them. Add `--legacy-rng` for a film without `RANDOM_DRAWS`.
+It selects a full comparison or an unchanged prefix conservatively; it cannot predict graphics, exposure or sound
+changes from a camera timeline. Supply every expected edit window, follow the checks below, and inspect the rest.
+
 Each fix gets:
 1. a new version `v<N+1>`;
 2. a full-video diff against the last approved master, to prove the change stayed local `[versions]`:

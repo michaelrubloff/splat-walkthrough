@@ -10,6 +10,14 @@ Gates (as in `SKILL.md`):
 - Fill in the README's "Scene notes" right after the survey: every later stage reads them instead of surveying again.
 
 ## Steps
+Run `python -I tools/survey_status.py` once for setup and survey coverage. It reports tool availability and the
+calibration files without reading the PLY. After inspecting views, record their indices with, for example,
+`python -I tools/survey_status.py --reviewed 0,1 --people uncertain --notes "Possible person by the doorway"`.
+Use `--people clear` only for views you inspected with no people found; use `found` with positions in the notes
+when you find people. The report lists unreviewed and uncertain views; changing the scene or survey invalidates
+its coverage. Inspect every view, including full-size crops of suspicious regions. A completed manifest records
+human/agent inspection, not an automatic people detector or the pre-send people check. Keep Scene notes current.
+
 Output: `src/scene.json` (capture → world in meters, +Y up, floor at y = 0, leveled), a README section
 "The capture" that lists its quality limits, and the README's "Scene notes".
 - Set the scale from the real place's published dimensions (floor plan, listing, the owner's own records). Fall back

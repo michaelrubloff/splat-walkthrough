@@ -148,6 +148,10 @@ is in that place.
 
 ## Stage 1: survey the capture
 
+`python -I tools/survey_status.py` reports setup, calibration and zero-based view coverage in one call.
+After looking at views, record them with `--reviewed 0,1 --people clear|found|uncertain --notes "observations"`.
+Changing calibration, captures or views invalidates coverage. This is an inspection ledger, not a people detector.
+
 ```
 tools/plystats.py <ply>             splat count, bounds, axis histograms (find up and the floor), colors, scales
 tools/proj.py <ply> <out.png>       density projections onto the three axis planes
@@ -245,3 +249,20 @@ on every file before it is sent (`tools/shotqa.py` runs it with the pop check an
 
 `README.md` has the "Scene notes" the survey wrote, and `STATE.md` what is approved, what is pending and the next
 step: a new session reads those two first.
+
+## Planning fix comparisons
+
+Before rendering a fix, run `python -I tools/fixplan.py --before versions/v1/timeline.json --after tools/out/timeline.json --ref out/film_master_v1.mp4 --video out/film_master_v2.mp4 --expect 3-5`.
+It prints commands without executing them. Use `--legacy-rng` when blocking.ts has no RANDOM_DRAWS;
+use `--no-audio-ok` only for a film without sound. Follow stages/5-fixes.md for every check and delivery gate.
+
+## Profiling render and signage costs
+
+HyperFrames: add `--profile tools/out/profile.json --workers 1` to the normal render command.
+PlayCanvas: add `--profile tools/out/profile.json`. The JSON records wall-clock stages, including failures.
+Run `python -I tools/profile_report.py tools/out/hf_render.log` (or pc_render.log) for a compact log summary.
+HyperFrames separates screen preparation, animation update, rendering and frame intervals; PlayCanvas also reports
+build, browser/page load, readback, encoder backpressure and encoder flush. These overlap: never add them together.
+For per-piece Radix graphics diagnostics, pass `profileGfx=true` in debug options/props. It logs probe wall time
+(including GPU/waits), synchronous construction and animation. First and warm samples are distinct. These are not
+per-piece GPU draw times. Profiling logs add overhead; use an unprofiled run for throughput comparisons.

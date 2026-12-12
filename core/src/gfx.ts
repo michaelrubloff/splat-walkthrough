@@ -1,3 +1,4 @@
+import { GfxProfile } from "./gfxProfile.ts";
 /**
  * Graphics that stand INSIDE the scan (experimental; Remotion and HyperFrames): the items of src/gfxItems.ts as
  * three.js objects in the splat scene (src/phone.ts Engine.scene). src/gfxPlan.ts holds what an item is and every
@@ -484,6 +485,7 @@ const loadFont = async (alias: string, family: string, weight: number) => {
  * Expects an already-resolved config (call resolveGfx first when any item has a wake).
  */
 export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
+  const profile = e.debugProfileGfx ? new GfxProfile() : undefined;
   for (const it of cfg.items) {
     designOf(it);
     if (itemNeedsFit(cfg, it)) {
@@ -604,7 +606,9 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
     }
     for (const it of cfg.items) {
       const center = settledCenter(it);
+      const started = profile?.start();
       probes.push(e.fit && itemNeedsFit(cfg, it) ? await bake(center, mainFacing(it, center), it.name) : undefined);
+      if (started !== undefined) profile!.end("probe", it.name, started);
     }
     const plateFacing = (normal: UV) => {
       const [x, z] = roomToWorld(normal.u, normal.v), [x0, z0] = roomToWorld(0, 0);
@@ -615,7 +619,11 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
     if (plateLight) probes.push(plateLight);
     // Builders add roots synchronously. A failed build can be retried on the same engine.
     existing = new Set(e.scene.children);
-    for (const [i, it] of cfg.items.entries()) built.push({ it, b: buildItem(it, i) });
+    for (const [i, it] of cfg.items.entries()) {
+      const started = profile?.start();
+      built.push({ it, b: buildItem(it, i) });
+      if (started !== undefined) profile!.end("build", it.name, started);
+    }
     if (plate && plateLight) {
       whitePlate = makeWhitePlate(e, plate, plateLight, trim);
       lights.push(whitePlate.setLight);
@@ -673,14 +681,19 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   };
   // Effects use mid-readout time, while the item animation starts at the frame timestamp.
   if (lights.length) e.effects?.bindLight(updateLights);
+  const preparers = built.filter(({ b }) => b.prepare);
+  const prepared = Promise.resolve();
   return {
     objects,
-    prepare: async (t) => {
+    prepare: (t) => {
       // A screen loads its frame while it is up (from t0, so its first frame is ready at tOn), never after it is taken away.
-      await Promise.all([
-        ...(screenTest ? [screenTest.frames.prepare(t)] : []),
-        ...built.filter(({ it, b }) => b.prepare && t >= it.t0 && (it.until === undefined || t < it.until)).map(({ b }) => b.prepare!(t)),
-      ]);
+      if (!screenTest && !preparers.length) return prepared;
+      const waiting: Promise<void>[] = [];
+      if (screenTest) waiting.push(screenTest.frames.prepare(t));
+      for (const { it, b } of preparers) if (t >= it.t0 && (it.until === undefined || t < it.until)) {
+        waiting.push(b.prepare!(t));
+      }
+      return waiting.length ? Promise.all(waiting).then(() => {}) : prepared;
     },
     setVisible: (v) => {
       on = v;
@@ -691,7 +704,11 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       for (const { it, b } of built) {
         const show = on && t >= it.t0 && (it.until === undefined || t < it.until);
         for (const o of b.objects) o.visible = show;
-        if (show) b.step(t - it.t0);
+        if (show) {
+          const started = profile?.start();
+          b.step(t - it.t0);
+          if (started !== undefined) profile!.end("update", it.name, started);
+        }
       }
       if (whitePlate) whitePlate.mesh.visible = on;
       if (screenTest) screenTest.mesh.visible = on && t >= screenTest.tOn;
