@@ -17,6 +17,19 @@ def _number(value):
     return isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value)
 
 
+def normalize(plan, scene):
+    """A plan that opens on one subject and names a single other stop is a two-stop walk. A small model
+    reads `start` as the first stop and otherwise invents a middle stop to reach the minimum of two."""
+    if not isinstance(plan,dict) or not isinstance(plan.get("stops"),list) or len(plan["stops"]) != 1:
+        return plan,None
+    start,only = plan.get("start"),plan["stops"][0]
+    ids = {c["id"] for c in scene["candidates"]}
+    if not isinstance(only,dict) or not isinstance(start,str) or start not in ids or only.get("subject") == start:
+        return plan,None
+    fixed = {**plan,"stops":[{"subject":start,"pause_s":3},only]}
+    return fixed,f"Added the start {start} as the first stop with a 3 s pause."
+
+
 def validate(plan, scene):
     if not isinstance(plan,dict):
         return ["Submit a walk plan object."]
@@ -37,7 +50,7 @@ def validate(plan, scene):
     if not isinstance(stops,list):
         return [*issues,"Supply a list of two to six stops."]
     if not 2 <= len(stops) <= 6:
-        issues.append("Visit two to six stops.")
+        issues.append("Visit two to six stops. The opening counts as one: to open on a subject, list it as the first stop.")
     paused = 0
     for i,stop in enumerate(stops,1):
         if not isinstance(stop,dict):

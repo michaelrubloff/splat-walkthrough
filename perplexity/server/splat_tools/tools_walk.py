@@ -55,9 +55,11 @@ def name_subjects(names: dict[str,str]) -> str:
     return result(True,f"Named {len(names)} subjects.","Discuss the important subjects and call submit_walk_plan.")
 
 
-def write_plan(project, plan):
+def write_plan(project, plan, note=None):
     from . import walkplan
     measures = walkplan.write(project,plan)
+    if note:
+        measures["adjustments"] = [note,*measures.get("adjustments",[])]
     workspace.set_state(project,walk_plan=True,walk_checks=False,preview=False,master=False,fx_checks=False)
     return dict(summary=f"Wrote a {measures['length_s']:.1f} second walk.",next="Call check_walk.",**measures)
 
@@ -65,6 +67,7 @@ def write_plan(project, plan):
 @tool("walk", engine=True, scans=True)
 def submit_walk_plan(plan: dict) -> str:
     """Choose the film's promise, start, end, two to six subject stops and their pauses.
+    The opening counts as a stop: to open on a subject, list it as the first stop.
     Example: {"promise": "Show the hall, then the mural.", "viewer": "first-time visitor", "length_s": 20,
     "start": "centre", "end": "c9", "stops": [{"subject": "c2", "pause_s": 3.5, "lean": true},
     {"subject": "c9", "pause_s": 4, "lean": false, "standoff_m": 4}]}"""
@@ -75,10 +78,11 @@ def submit_walk_plan(plan: dict) -> str:
     if need:
         return result(False,"A measured survey is required.",need)
     data = json.loads((p/"perplexity_survey.json").read_text(encoding="utf-8"))
+    plan,note = walkplan.normalize(plan,data)
     issues = walkplan.validate(plan,data)
     if issues:
         return result(False," ".join(issues),"Correct the plan and call submit_walk_plan.")
-    return start_action("submit_walk_plan",p,write_plan,plan=plan)
+    return start_action("submit_walk_plan",p,write_plan,plan=plan,note=note)
 
 
 REPAIR_TRIES = 20

@@ -312,3 +312,30 @@ def test_walk_exports_compile_and_meet_length(surveyed_project, good_plan):
     assert all(k in {l["target"] for l in timeline["looks"]} for k in ["c1","c3"])
     record = json.loads((surveyed_project/"perplexity_plan.json").read_text())
     assert record["plan"]["promise"] == good_plan["promise"]
+
+
+def test_start_subject_with_one_stop_becomes_the_opening_stop():
+    scene = {"candidates": [{"id": "c1", "name": "cart"}, {"id": "c9", "name": "sign"}]}
+    plan = {"viewer": "visitor", "promise": "Sign to cart.", "length_s": 55, "start": "c9", "end": "c1",
+            "stops": [{"subject": "c1", "pause_s": 14}]}
+    fixed, note = walkplan.normalize(plan, scene)
+    assert [s["subject"] for s in fixed["stops"]] == ["c9", "c1"]
+    assert fixed["stops"][0]["pause_s"] == 3 and "c9" in note
+    assert plan["stops"] == [{"subject": "c1", "pause_s": 14}]
+    assert walkplan.validate(fixed, scene) == []
+
+
+@pytest.mark.parametrize("change", [{"start": "centre"}, {"start": "c1"},
+                                    {"stops": [{"subject": "c9", "pause_s": 3}, {"subject": "c1", "pause_s": 3}]}])
+def test_other_plans_are_left_as_submitted(change):
+    scene = {"candidates": [{"id": "c1", "name": "cart"}, {"id": "c9", "name": "sign"}]}
+    plan = {"viewer": "visitor", "promise": "Sign to cart.", "length_s": 55, "start": "c9", "end": "c1",
+            "stops": [{"subject": "c1", "pause_s": 3}], **change}
+    assert walkplan.normalize(plan, scene) == (plan, None)
+
+
+def test_one_stop_refusal_says_how_to_open_on_a_subject():
+    scene = {"candidates": [{"id": "c1", "name": "cart"}]}
+    plan = {"viewer": "visitor", "promise": "Cart.", "length_s": 55, "start": "centre", "end": "c1",
+            "stops": [{"subject": "c1", "pause_s": 3}]}
+    assert any("first stop" in issue for issue in walkplan.validate(plan, scene))
