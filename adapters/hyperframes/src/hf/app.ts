@@ -20,7 +20,7 @@ import trackJson from "splat-track";
 
 // written into the page by scripts/hf-build.mts
 // debug.noGfx: the film without its graphics inside the scan (src/gfxItems.ts)
-type Config = { width: number; height: number; mode: Mode; ply: string; debug?: EngineDebug & { noGfx?: boolean }; allowSoftwareGpu?: boolean };
+type Config = { width: number; height: number; mode: Mode; ply: string; debug?: EngineDebug & { noGfx?: boolean; profileFrame?: boolean }; allowSoftwareGpu?: boolean };
 type HfWindow = Window & {
   __SPLAT__: Config;
   __hf?: { buildReady?: Record<string, Promise<unknown>> };
@@ -91,6 +91,9 @@ ready.catch((err) => {
 
 let chain: Promise<unknown> = ready;
 let last = -1;
+// HyperFrames virtualizes performance.now. The prototype clock measures actual elapsed work.
+const realNow = () => Performance.prototype.now.call(performance);
+let lastProfileStart: number | undefined;
 window.addEventListener("hf-seek", (ev) => {
   const d = (ev as CustomEvent<{ time: number; waitUntil: (p: Promise<unknown>) => void }>).detail;
   const x = d.time * track.fps;
@@ -105,12 +108,22 @@ window.addEventListener("hf-seek", (ev) => {
       fail(`seek to ${d.time} s is not a frame of the track (${track.frames.length} frames at ${track.fps} fps)`);
     }
     if (i === last) return;
+    const started = cfg.debug?.profileFrame ? realNow() : 0;
+    let prepared = started;
     if (gfx) {
       const t = track.frames[i].frame / track.fps; // the film's time alone ([pure-time])
       await gfx.prepare(t);
+      if (cfg.debug?.profileFrame) prepared = realNow();
       gfx.update(t);
     }
+    const drawStart = cfg.debug?.profileFrame ? realNow() : 0;
     await renderFrame(e, track.frames[i], cfg.mode);
+    if (cfg.debug?.profileFrame) {
+      log("profile-frame " + JSON.stringify({ frame: track.frames[i].frame, prepareMs: prepared - started,
+        updateMs: drawStart - prepared, renderMs: realNow() - drawStart,
+        intervalMs: lastProfileStart === undefined ? null : started - lastProfileStart }));
+      lastProfileStart = started;
+    }
     last = i;
     state.drawn++;
     if (state.drawn % 300 === 0 || i === track.frames.length - 1) {

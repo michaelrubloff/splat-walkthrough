@@ -16,7 +16,10 @@ vertical (9:16), square (1:1), or portrait (4:5). Pass the choice to the starter
     python -I <skill>/tools/preflight.py <new project folder>
 new_scan copies `<skill>/core` and the engine's adapter (`<skill>/adapters/<engine>`; Remotion unless you say
 otherwise) into a new folder beside the PLY (`--parent` to choose another). The starter belongs to no capture. It
-carries the camera model, phone simulation, sound, voice and delivery tools, and every shared fix so far. Its
+creates `<parent>/<name>`: pass the destination's parent, not the destination itself, and do not pre-create a nested
+project. Once created, `python -I tools/survey_status.py` in that project reports tools, calibration and view coverage
+in one call, without loading the scan or installing anything. It does not replace preflight.
+It carries the camera model, phone simulation, sound, voice and delivery tools, and every shared fix so far. Its
 `blocking.ts`, `brand.json`, `vo.py` script lines and `cues.json` are labeled placeholders, so a new project compiles
 and renders before it is blocked. Ask which engine only if the user has named none: Remotion is the default.
 - Fix every preflight FAIL before the first render. Then write the scene-specific files that new_scan prints, from the

@@ -173,7 +173,7 @@ def render_state(tile):
 def render_images(root, engine, groups, work):
     images = {}
     log = work / "engine.log"
-    if engine == "hyperframes":
+    if engine == "hyperframes" or (engine == "playcanvas" and any(len(frames) > 1 for frames in groups.values())):
         full = work / "track.json"
         run(["node", "scripts/export-track.mts", "--out", str(full)], root, log)
         track = json.loads(full.read_bytes())
@@ -204,12 +204,20 @@ def render_images(root, engine, groups, work):
             run([*ff.node_cli("@remotion/cli", "remotion"), "render", "Walkthrough", str(folder),
                  "--sequence", "--image-format=png", f"--props={selected}", f"--frames={span}"], root, log)
         else:
-            for f in frames:
-                dest = folder / str(f)
-                run([sys.executable, "-I", "tools/pc_render.py", "--frames", f"{f}-{f}", "--png",
-                     "--out", str(dest), *debug], root, log)
-                images[f, (gfx, unlit_piece)] = sequence(dest, [f])[f]
-            continue
+            if len(frames) == 1:
+                selection = ["--frames", f"{frames[0]}-{frames[0]}"]
+            else:
+                missing = set(frames).difference(by_frame)
+                if missing:
+                    raise ValueError(f"frames outside the exported track: {sorted(missing)}")
+                selected = work / f"{state}.json"
+                selected.write_text(json.dumps({**track, "frameCount": len(frames),
+                                               "frames": [by_frame[f] for f in frames]}), encoding="utf-8")
+                selection = ["--track", str(selected)]
+            # A sparse track keeps the film's original frame/time inputs. pc-render encodes the selected
+            # frames in track order; sequence maps that output order back to the requested film frames.
+            run([sys.executable, "-I", "tools/pc_render.py", *selection, "--png",
+                 "--out", str(folder), *debug], root, log)
         images.update({(frame, (gfx, unlit_piece)): path for frame, path in sequence(folder, frames).items()})
     return images
 

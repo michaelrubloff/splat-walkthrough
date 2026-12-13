@@ -44,6 +44,7 @@ export type EngineDebug = {
   /** The graphics without the light they throw on the scan (their piece lights), to compare a frame with it. */
   noSpill?: boolean;
   unlitPiece?: string | true; // keep this piece in the still with its lamps off; true switches off all lamps
+  profileGfx?: boolean; // opt-in per-piece CPU construction and animation timings
   backend?: "webgl2";
   maxSh?: number; clear?: number; noDof?: boolean; minAlpha?: number;
   noGlow?: boolean; noFx?: boolean; sortBits?: 24 | 32;
@@ -139,6 +140,7 @@ export type Engine = {
   debugNoSpill?: boolean;
   debugWhitePlate?: EngineDebug["whitePlate"];
   debugScreenTest?: EngineDebug["screenTest"];
+  debugProfileGfx?: boolean;
   /** Where the page serves a file of public/ (EngineOptions.fileUrl): a screen's frames, a place's capture. */
   fileUrl?: (file: string) => string;
   passA: ReturnType<typeof createSensorPass>; passB: ReturnType<typeof createIspPass>;
@@ -368,6 +370,7 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
       renderer, gpu, scene, refCam, rtRef, rtA, cam, clear: debug?.clear ?? bgClear, noDof: debug?.noDof ?? false,
       layers, film, splats, passA, passB, dof, skyDay, bgSky, skyQuad, portals, effects, effectsGlow, glow, fit, release,
       debugUnlitPiece: debug?.unlitPiece, debugPieceLight: debug?.pieceLight, debugWhitePlate: debug?.whitePlate, debugScreenTest: debug?.screenTest,
+      debugProfileGfx: debug?.profileGfx,
       debugNoSpill: debug?.noSpill, fileUrl: o.fileUrl,
     };
   } catch (error) {

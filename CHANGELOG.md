@@ -8,6 +8,12 @@ a film that already exists.
 To update: `git pull` in the skill folder. Your own lessons and project record are in files this repository never
 ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they do not conflict.
 
+## Unreleased
+
+- Connected review-note sessions start from the request instructions. Survey setup and explicit view inspection can be tracked with `survey_status.py`; `fixplan.py` plans a fix's comparison without running it or overwriting masters.
+- PlayCanvas graphics proof sheets batch sparse frames within each graphics state. Original film-frame inputs and requested output order are preserved; GPU pixel parity and throughput still need measurement before release.
+- HyperFrames and PlayCanvas accept opt-in render profiles; Radix graphics report per-piece construction, lighting-probe and animation timings. `profile_report.py` separates first and warm samples. These diagnostics do not establish end-to-end runtime or token savings.
+
 ## 1.3.0 (signage in the scan, timeline edits your agent carries out, and a shorter SKILL.md)
 
 - Lightbox signs and blades have brighter backlit faces, and digital pylons show bright type and running chevrons on a mid-blue screen. All three accept a lamp color and cast an additive edge glow and stronger spill. The self-lit still check switches off the named piece's light while keeping its hardware in view.
