@@ -1,4 +1,5 @@
 """Create and preflight a project in a background process."""
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -39,6 +40,13 @@ def prepare_scan(scan, root, copy_scan):
     if convert or copy_scan:
         copies = root / "scans"
         copies.mkdir(exist_ok=True)
+        cached = None
+        if scan.suffix.lower() == ".spz":
+            stat = scan.stat()
+            key = f"{scan.resolve()}:{stat.st_size}:{stat.st_mtime_ns}"
+            cached = copies / (hashlib.sha256(key.encode()).hexdigest() + ".ply")
+            if cached.is_file():
+                return cached
         copy = copies / (uuid.uuid4().hex + ".ply")
         try:
             if convert:
@@ -50,6 +58,9 @@ def prepare_scan(scan, root, copy_scan):
         except BaseException:
             copy.unlink(missing_ok=True)
             raise
+        if cached:
+            copy.replace(cached)
+            return cached
         scan = copy
     return scan
 

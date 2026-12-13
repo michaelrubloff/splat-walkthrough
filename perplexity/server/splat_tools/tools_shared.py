@@ -140,7 +140,12 @@ def job_status(job_id: str) -> str:
     brief = f"{job_id} ({s['kind']}) is {state}."
     again = f"Call {s['kind']} to start the job again."
     if state == "running":
-        return result(True, brief + " This is normal for surveys, installs and renders.",
+        progress = "This is normal for surveys, installs and renders."
+        if s["kind"] == "add_doorway":
+            lengths = re.findall(r"^Checking doorway at [\d.]+ s\.\r?$", s.get("log_tail", ""), re.M)
+            if lengths:
+                progress = lengths[-1].strip()
+        return result(True, brief + " " + progress,
                       f"Call job_status with {job_id} again. Each call waits up to {STATUS_WAIT_S} seconds.",
                       state=state, seconds=s["seconds"])
     if state == "lost":

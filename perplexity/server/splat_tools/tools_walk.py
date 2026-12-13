@@ -4,7 +4,7 @@ import re
 from pydantic import StrictBool, StrictFloat
 from . import config, survey, walk_backup, workspace
 from . import proc
-from .app import tool
+from .app import server, tool
 from .result import check, result
 
 
@@ -305,8 +305,9 @@ def build_master(project):
     ok = _passed(rows)
     if ok:
         workspace.set_state(project,master=True,master_path=str(master),share_path=str(share))
+    summary_tool = "fx_summary" if server.menu().get("entry") == "place-shifter" else "walk_summary"
     return dict(ok=ok,summary=f"Measured master version {version}.",checks=rows,master=str(master),
-                next="Call walk_summary." if ok else "Inspect the failed measurement with check_video.")
+                next=f"Call {summary_tool}." if ok else "Inspect the failed measurement with check_video.")
 
 
 @tool("walk", engine=True, scans=True)

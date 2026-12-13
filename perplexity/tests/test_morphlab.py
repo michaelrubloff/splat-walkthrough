@@ -169,14 +169,14 @@ def test_morph_doorway_on_a_measured_walk(configured, surveyed_project, good_pla
             wait(client, client.call("submit_effects", sheet=sheet))
         size = dict(to_longest_wall_m=6, to_up_axis="Y") if sheet_first else dict(to_size="assume 2.6 m ceiling")
         answer = wait(client, client.call("add_doorway", portal=dict(style="M or_ph", mask="Tunnel-Weave", edge="Fire",
-             name="studio", to_scan=str(second), open_at_stop=2 if sheet_first else 1, ring_near="c3", **size)))
+             name="studio", to_scan=str(second), open_at_stop=1 if sheet_first else 0, ring_near="c3", **size)))
         scene = json.loads((p / "src/scene.json").read_text())
         assert scene["portals"][0]["morphOnly"] is True
         far_survey = json.loads((p / "perplexity_survey_1.json").read_text())
         measured = far_survey["room"]
-        far = next(c for c in far_survey["candidates"] if f"facing {c['id']}." in answer["summary"])
+        far = next(c for c in far_survey["candidates"] if f"facing studio's {c['id']}." in answer["summary"])
         distance = np.linalg.norm(np.array(scene["portals"][0]["exit"]["at"]) - [far["u"], far["v"]])
-        assert f"landing is {distance:.2f} m from {far['id']}" in answer["summary"]
+        assert f"landing is {distance:.2f} m from studio's {far['id']}" in answer["summary"]
         dims = " x ".join(f"{measured[k]:.2f}" for k in ("length_m", "width_m", "height_m"))
         assert dims + " m" in answer["summary"]
         scale_checks = [c for c in answer["checks"] if c["name"] == "scale-assumed"]
@@ -243,14 +243,17 @@ def test_morph_orientation_retry_preserves_project_and_resolves_saved_sheet(
     workspace.set_state(p, walk_plan=True)
     second = write_room(p.parent / "Two Floors.ply", two_floors=True)
     portal = dict(name="studio", style="morph", mask="tunnel weave", edge="fire", ring_near="c3",
-                  open_at_stop=1, to_scan=str(second), to_ceiling_height_m=2.6)
+                  open_at_stop=0, to_scan=str(second), to_ceiling_height_m=2.6)
     corrected = dict(portal, to_upside_down=True)
     sheet = cue("pattern", 2, "walker", look="rose")
     plan_file = p / "perplexity_plan.json"
     sheet_file = p / "perplexity_effects.json"
 
+    # Isolate orientation and sheet correction on the deliberately doubled floor.
+    monkeypatch.setattr("splat_tools.checks.run", lambda *args: [])
     with Client(configured) as client:
-        answer = wait(client, client.call("add_doorway", portal=portal))
+        answer = doorway.build(p, portal)
+        assert answer.get("ok", True), answer
         assert any(c["name"] == "orientation-ambiguous" for c in answer["checks"])
         wait(client, client.call("submit_effects", sheet=sheet))
         saved_sheet = sheet_file.read_bytes()
@@ -285,7 +288,8 @@ def test_morph_orientation_retry_preserves_project_and_resolves_saved_sheet(
         assert published_files() == before
         assert (p / "public/studio.ply").samefile(second)
 
-        answer = wait(client, client.call("add_doorway", portal=corrected))
+        answer = doorway.build(p, corrected)
+        assert answer.get("ok", True), answer
         assert any(c["name"] == "orientation" and c["value"] == "set by upside_down" for c in answer["checks"])
     assert sheet_file.read_bytes() == saved_sheet
     plan, near = tools_fx.inputs(p)
@@ -293,3 +297,10 @@ def test_morph_orientation_retry_preserves_project_and_resolves_saved_sheet(
     assert morph == old_morph and "orientation_retry" not in plan["portals"]
     assert [pattern] == tools_fx.sheet_cues(p, sheet, plan, near)
     assert pattern["place"] == 1 and not np.allclose(pattern["from"], old_pattern["from"])
+
+    removed = json.loads(doorway.remove_doorway())
+    assert removed["ok"] and "check_effects" in removed["next"], removed
+    plan, near = tools_fx.inputs(p)
+    assert sheet_file.read_bytes() == saved_sheet and not plan["portals"]
+    assert plan["effects"] == tools_fx.sheet_cues(p, sheet, plan, near)
+    assert not plan["effects"][0].get("place") and second.exists()

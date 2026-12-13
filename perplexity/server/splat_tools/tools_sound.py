@@ -1,6 +1,7 @@
 """Sound Stage tools and their background jobs."""
 import colorsys
 from contextlib import contextmanager
+from difflib import SequenceMatcher
 import json
 import os
 from pathlib import Path
@@ -48,7 +49,8 @@ def walk_moments(page: int = 1) -> str:
 @tool("sound")
 def submit_script(script: dict) -> str:
     """Write narration and captions from approved lines with start_s, end_s and text.
-    Example: {"voice": "af_heart", "lines": [{"start_s": 0.5, "end_s": 4.4, "text": "You arrive on the concourse."}]}"""
+    Use names only for proper names the user confirms are spoken correctly.
+    Example: {"voice": "af_heart", "names": ["Queensboro"], "lines": [{"start_s": 0.5, "end_s": 4.4, "text": "You arrive at Queensboro."}]}"""
     p, error = _ready()
     if error:
         return error
@@ -108,6 +110,24 @@ def _ensure_models(project):
         raise ValueError("Install the local Whisper small.en cache with setup before calling speak_script.")
 
 
+def _name_matches(script, heard, names):
+    # Match vocheck.py's normalization and its max(script span, heard span) error count.
+    def words(text):
+        return [w.strip("'") for w in re.findall("[a-zA-Z']+", text) if w.strip("'")]
+
+    want, got = words(script), words(heard)
+    matcher = SequenceMatcher(None, [w.lower() for w in want], [w.lower() for w in got])
+    errors, matches = 0, []
+    for op, a, b, i, j in matcher.get_opcodes():
+        if op == "equal":
+            continue
+        errors += max(b-a, j-i)
+        for word, heard_word in zip(want[a:b], got[i:j]):
+            if word.lower() in names and SequenceMatcher(None, word.lower(), heard_word.lower()).ratio() >= .6:
+                matches.append(f"{word} heard as {heard_word}")
+    return errors - len(matches), matches
+
+
 def speak(project):
     _ensure_models(project)
     _, spoken = _run(project, "vo.py", tts=True)
@@ -119,18 +139,27 @@ def speak(project):
             if row["clear_to_next"] < .25:
                 checks.append(check(f"line {row['line']} gap", "FAIL", row["clear_to_next"], .25,
                                     "[whisper]", "Shorten the line or change its window with submit_script."))
-    for n, verdict, text in re.findall(r"^line\s+(\d+):\s+(OK|DIFF)\s+heard: (.*)$", heard, re.M):
-        if verdict == "DIFF":
-            checks.append(check(f"line {n}", "FAIL", text.strip(), "matches script", "[whisper]",
-                                f"Rephrase line {n} and call submit_script."))
     diffs = re.search(r"word differences: (\d+)/(\d+)", heard)
     if not diffs:
         raise ValueError("Whisper did not return a word comparison.")
-    checks.append(check("word differences", "FAIL" if int(diffs[1]) else "PASS", int(diffs[1]), 0, "[whisper]",
-                        "Review the per-line mismatches and call submit_script." if int(diffs[1]) else None))
+    errors = int(diffs[1])
+    plan = json.loads((project / "perplexity_script.json").read_text(encoding="utf-8"))
+    names = {word.lower() for word in plan.get("names", [])}
+    fix = ("If the word is a proper name the user confirms is spoken correctly, call submit_script again "
+           "with it in names. Otherwise rephrase the line and call submit_script.")
+    for n, verdict, text in re.findall(r"^line\s+(\d+):\s+(OK|DIFF)\s+heard: (.*)$", heard, re.M):
+        if verdict == "DIFF":
+            remaining, matches = _name_matches(plan["lines"][int(n)-1]["text"], text, names)
+            for match in matches:
+                checks.append(check(f"line {n} name", "WARN", match, "similarity >= 0.6", "[whisper]"))
+            errors -= len(matches)
+            if remaining or not matches:
+                checks.append(check(f"line {n}", "FAIL", text.strip(), "matches script", "[whisper]", fix))
+    checks.append(check("word differences", "FAIL" if errors else "PASS", errors, 0, "[whisper]",
+                        fix if errors else None))
     ok = all(c["status"] != "FAIL" for c in checks)
     workspace.set_state(project, voice=ok, mix=False)
-    return dict(ok=ok, summary=f"Whisper found {diffs[1]} differences in {diffs[2]} words.",
+    return dict(ok=ok, summary=f"Whisper found {errors} differences in {diffs[2]} words.",
                 next="Call floor_under_steps." if ok else "Correct the flagged lines with submit_script.", checks=checks)
 
 

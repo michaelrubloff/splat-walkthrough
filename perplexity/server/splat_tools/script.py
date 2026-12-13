@@ -51,6 +51,9 @@ def validate(plan, tl):
     length = duration(tl)
     if not isinstance(plan, dict) or not isinstance(plan.get("lines"), list) or not plan["lines"]:
         return ["Give at least one line with start_s, end_s and text."]
+    names = plan.get("names", [])
+    if not isinstance(names, list) or any(not isinstance(w, str) or len(w.split()) != 1 for w in names):
+        errors.append("Give names as a list of confirmed proper-name words.")
     voice = plan.get("voice", "af_heart")
     if not isinstance(voice, str) or not re.fullmatch(r"[a-z]{2}_[a-z0-9_]+", voice):
         errors.append("Use a local Kokoro voice name such as af_heart.")

@@ -24,6 +24,10 @@ class FarLandingError(ValueError):
     """Far-place geometry that could change if the far scan were inverted."""
 
 
+class ExistingDoorway(ValueError):
+    """A second place must be removed before a new one can be added."""
+
+
 class PortalRequestError(ValueError):
     """A doorway request field has a correction named in the message."""
 
@@ -168,26 +172,34 @@ def validate(project, portal):
         raise PortalRequestError("Choose a different capture for to_scan.")
     stored = read(project / "perplexity_plan.json")
     plan = stored["plan"]
+    i = portal.get("open_at_stop")
+    if type(i) is not int or not 0 <= i < len(plan["stops"]):
+        raise PortalRequestError(f"Choose an open_at_stop from 0 to {len(plan['stops'])-1}.")
+    # Portal routes and saved orientation retries use the original one-based plan index.
+    portal["open_at_stop"] = i + 1
+    if "length_s" in portal:
+        length = portal["length_s"]
+        if type(length) not in (int, float) or not 15 <= length <= 120:
+            raise PortalRequestError("Choose a length_s from 15 to 120 seconds.")
     # Only a warned doorway can be corrected in place, with the same capture, cue and size.
     request = dict(name=name, to_scan=str(path.resolve()), ring_near=portal.get("ring_near"),
                    open_at_stop=portal.get("open_at_stop"), style=style, mask=portal.get("mask"), edge=portal.get("edge"),
                    size=options["size"], up_axis=options["up_axis"], ceiling_height_m=options.get("ceiling_height_m"),
                    longest_wall_m=options.get("longest_wall_m"))
     published_ply = project / "public" / f"{name}.ply"
-    correcting = bool(scene.get("places") or scene.get("portals") or published_ply.exists())
+    correcting = bool(scene.get("places") or scene.get("portals"))
+    if not correcting and published_ply.exists():
+        raise PortalRequestError("Choose another name. A file with that name already exists in public.")
     if correcting:
         recorded = (stored.get("portals") or {}).get("orientation_retry")
         if options["upside_down"] is not True or not recorded:
-            raise ValueError("This walk already has a second place or a file with that name.")
+            raise ExistingDoorway("This walk already has a second place.")
         if (dict(recorded, to_scan=os.path.normcase(recorded["to_scan"])) !=
                 dict(request, to_scan=os.path.normcase(request["to_scan"]))):
             raise PortalRequestError("Repeat the same portal with only to_upside_down added and set to true.")
         if not (len(scene.get("places", [])) == 1 and len(scene.get("portals", [])) == 1
                 and scene["places"][0]["name"] == name and published_ply.is_file() and published_ply.samefile(path)):
-            raise ValueError("This walk already has a second place or a file with that name.")
-    i = portal.get("open_at_stop")
-    if type(i) is not int or not 1 <= i <= len(plan["stops"]):
-        raise PortalRequestError(f"Choose an open_at_stop from 1 to {len(plan['stops'])}.")
+            raise ExistingDoorway("This walk already has a second place.")
     subjects = {c["id"]: c for c in read(project / "perplexity_survey.json")["candidates"]}
     if not isinstance(portal.get("ring_near"), str) or portal["ring_near"] not in subjects:
         raise PortalRequestError(f"Choose a ring_near from {', '.join(subjects)}.")
@@ -212,7 +224,25 @@ def morph_geometry(portal, near, subject, stand, far, landing, length):
     return pair, route
 
 
-def publish(project, stage, paths):
+def stage_walk(project, stage):
+    for folder in ["src", "scripts", "tools"]:
+        shutil.copytree(project/folder, stage/folder, ignore=shutil.ignore_patterns("out", "__pycache__"))
+    for filename in ["perplexity_plan.json", "perplexity_survey.json", "package.json"]:
+        shutil.copy2(project/filename, stage/filename)
+    for folder in ["out", "tools/out", "public"]:
+        (stage/folder).mkdir()
+    shutil.copy2(project/"tools/out/clearance.npz", stage/"tools/out/clearance.npz")
+
+
+def link_or_copy(source, target):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copyfile(source, target)
+
+
+def publish(project, stage, paths, remove=()):
     """Replace validated working files. Restore previously published files on an I/O error."""
     backup = stage / "previous"
     backup.mkdir()
@@ -220,12 +250,19 @@ def publish(project, stage, paths):
     try:
         for rel in paths:
             dst = project / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
             saved = None
             if dst.exists():
                 saved = backup / str(len(published))
-                os.link(dst, saved)
+                link_or_copy(dst, saved)
             (stage / rel).replace(dst)
             published.append((dst, saved))
+        for rel in remove:
+            dst = project / rel
+            if dst.is_file():
+                saved = backup / str(len(published))
+                dst.replace(saved)
+                published.append((dst, saved))
     except BaseException:
         for dst, saved in reversed(published):
             if saved is None:
@@ -239,6 +276,8 @@ def failure(exc, checks):
     warning = next((c for c in checks if c["name"] == "orientation-ambiguous"), None)
     if warning and isinstance(exc, FarLandingError):
         after = warning["fix"]
+    elif isinstance(exc, ExistingDoorway):
+        after = "Call remove_doorway, then add_doorway with the new portal."
     elif isinstance(exc, PortalRequestError):
         after = "Correct the named request field and call add_doorway again."
     else:
@@ -254,25 +293,78 @@ def build(project, portal):
         return failure(exc, checks)
 
 
+def measure_lengths(stage, plan, route, sheet, near_survey):
+    """Only the requested length may be published. Longer trials are offers for approval."""
+    from . import checks
+    from .tools_fx import sheet_cues
+
+    requested = length = plan["length_s"]
+    limit = min(120, length + 10)
+    failed = {}
+    original = read(stage / "perplexity_plan.json")
+    while length <= limit:
+        print(f"Checking doorway at {length:g} s.", flush=True)
+        trial = dict(plan, length_s=length)
+        try:
+            fit = walkplan.write(stage, trial, effects=original.get("effects", []), portals=route)
+            if sheet is not None:
+                cues = sheet_cues(stage, sheet, read(stage / "perplexity_plan.json"), near_survey)
+                fit = walkplan.write(stage, trial, effects=cues, portals=route)
+        except walkplan.TooLong as exc:
+            failed.setdefault("length", check("length", "FAIL", requested, tag="[length]"))
+            minimum = re.search(r"minimum length_s (\d+)", str(exc), re.I)
+            candidate = max(length + 1, int(minimum[1]) if minimum else 0)
+            if length == requested and minimum:
+                # A geometric lower bound skips impossible lengths, but still needs camera QA.
+                limit = min(120, candidate + 10)
+            length = candidate
+            continue
+        rows = [row for row in checks.run(stage, "walk") if row["status"] == "FAIL"]
+        if not rows:
+            r = proc.run(proc.node_cmd("scripts/portalcheck.mts"), stage, 120)
+            if r.code:
+                raise ValueError(r.out.strip()[-650:])
+            if length == requested:
+                return fit
+            after = (f"Ask the user whether the film may run {length:g} s. If yes, call add_doorway again "
+                     f"with the same portal and length_s {length:g}.")
+            break
+        for row in rows:
+            failed.setdefault(row["name"], row)
+        length += 1
+    else:
+        after = ("Call add_doorway with another open_at_stop or ask the user to re-block the walk "
+                 "with Walk Director.")
+    return dict(ok=False, summary=f"Doorway walk checks failed: {', '.join(failed)}.",
+                next=after, checks=[dict(row, fix=after) for row in failed.values()])
+
+
 def _build(project, portal, checks):
     capture, plan, subjects, portal, options, request, correcting = validate(project, portal)
     name, stop_number = portal["name"], portal["open_at_stop"]
     morph = portal.get("style") == "morph"
+    old_length = plan.get("length_s")
+    if "length_s" in portal:
+        plan["length_s"] = portal["length_s"]
     stop = plan["stops"][stop_number-1]
     near_survey = read(project / "perplexity_survey.json")
     near = subjects[portal["ring_near"]]
     subject = subjects[stop["subject"]]
+    label = subject.get("name") or stop["subject"]
     approach = (survey.standoff(project,subject,near_survey["room"],stop["standoff_m"])
                 if stop.get("standoff_m") else subject["stand_uv"])
     with tempfile.TemporaryDirectory(prefix=".door-", dir=project) as tmp:
         stage = Path(tmp)
-        for folder in ["src", "scripts", "tools"]:
-            shutil.copytree(project/folder, stage/folder, ignore=shutil.ignore_patterns("out", "__pycache__"))
-        for filename in ["perplexity_plan.json", "perplexity_survey.json", "package.json"]:
-            shutil.copy2(project/filename, stage/filename)
-        for folder in ["out", "tools/out", "public"]:
-            (stage/folder).mkdir()
-        shutil.copy2(project/"tools/out/clearance.npz", stage/"tools/out/clearance.npz")
+        stage_walk(project, stage)
+        if (project / "tsconfig.json").is_file():
+            shutil.copy2(project / "tsconfig.json", stage)
+        # Scene tools memory-map the near cache read-only. If linking is unavailable they rebuild it.
+        cache = project / "tools/out/splats.npy"
+        if cache.is_file():
+            try:
+                os.link(cache, stage / "tools/out/splats.npy")
+            except OSError:
+                pass
         if correcting:
             os.link(capture, stage / "public" / f"{name}.ply")
         else:
@@ -305,16 +397,12 @@ def _build(project, portal, checks):
             route["orientation_retry"] = request
         cfg["portals"] = [disc]
         config.write_json(stage/"src/scene.json", cfg)
-        fit = walkplan.write(stage, plan, portals=route)
         sheet_file = project / "perplexity_effects.json"
-        if (morph or correcting) and sheet_file.is_file():
-            from .tools_fx import sheet_cues
-            # A sheet may already place a pattern at the walker. Resolve it against the new two-place timeline.
-            cues = sheet_cues(stage, read(sheet_file), read(stage / "perplexity_plan.json"), near_survey)
-            fit = walkplan.write(stage, plan, effects=cues, portals=route)
-        r = proc.run(proc.node_cmd("scripts/portalcheck.mts"), stage, 120)
-        if r.code:
-            raise ValueError(r.out.strip()[-650:])
+        sheet = read(sheet_file) if sheet_file.is_file() else None
+        fit = measure_lengths(stage, plan, route, sheet, near_survey)
+        if not fit.get("ok", True):
+            fit["checks"].extend(checks)
+            return fit
         film = read(stage/"tools/out/places.json")
         crossing = film["portals"][0]["tCross"]
         timing = ""
@@ -328,6 +416,15 @@ def _build(project, portal, checks):
             timing = f" Morph duration {cue['dur']:.2f} s."
             if fit.get("sweep_extension"):
                 timing += " " + fit["sweep_extension"]
+        room = far_survey["room"]
+        if old_length != plan["length_s"]:
+            timing += f" Film length changed from {old_length:g} s to {plan['length_s']:g} s."
+        distance = np.linalg.norm(np.array(landing) - [far["u"], far["v"]])
+        summary = (f"Opens at stop {stop_number-1} ({label}). "
+                   f"The walk crosses once into {name} at {crossing:.2f} s, facing {name}'s {far['id']}. "
+                   f"The second place measures {room['length_m']:.2f} x {room['width_m']:.2f} x "
+                   f"{room['height_m']:.2f} m (length x width x height). "
+                   f"The landing is {distance:.2f} m from {name}'s {far['id']}.{timing}")
         paths = ["perplexity_survey_1.json", "out/survey_plan_1.png",
                  *(str(p.relative_to(stage)) for p in (stage/"tools/out").glob("*_1.*")),
                  "src/scene.json", "src/blocking.ts", "perplexity_plan.json", "tools/subjects.json",
@@ -342,22 +439,24 @@ def _build(project, portal, checks):
                          master=False, script=False, voice=False, bed=False, mix=False)
             config.write_json(stage/"perplexity_state.json", state)
             publish(project, stage, [*paths, "perplexity_state.json"])
-    room = far_survey["room"]
-    next_step = "Call check_effects." if workspace.state(project).get("effects") else "Call submit_effects."
+    if stop["subject"] != near["id"]:
+        for index, other in enumerate(plan["stops"]):
+            if other["subject"] == near["id"]:
+                checks.append(check("ring_near", "WARN", f"{near['id']} is the subject of stop {index}.",
+                                    fix=f"To open there, call remove_doorway then add_doorway with open_at_stop {index}."))
+                break
+    next_step = "Call check_effects." if state.get("effects") else "Call submit_effects."
     if warning:
         next_step = warning["fix"] + " Otherwise " + next_step.lower()
-    distance = np.linalg.norm(np.array(landing) - [far["u"], far["v"]])
-    return dict(summary=f"The walk crosses once into {name} at {crossing:.2f} s, facing {far['id']}. "
-                        f"The second place measures {room['length_m']:.2f} x {room['width_m']:.2f} x "
-                        f"{room['height_m']:.2f} m (length x width x height). "
-                        f"The landing is {distance:.2f} m from {far['id']}.{timing}",
-                checks=[*checks, check("crossing", "PASS", round(crossing,2),tag="[portal-through]")],
+    return dict(summary=summary, checks=[*checks, check("crossing", "PASS", round(crossing, 2), tag="[portal-through]")],
                 next=next_step)
 
 
 @tool("fx", engine=True, scans=True)
 def add_doorway(portal: dict) -> str:
     """Connect to_scan (absolute PLY path), named name, near subject ring_near at open_at_stop.
+    open_at_stop counts from zero at the opening, as in walk_moments. The walk is checked before publication.
+    If a longer film passes, ask the user before retrying with the suggested length_s.
     style is ring (default) or morph. For morph choose mask and edge (default clean) from list_effects.
     Ask the user first. Supply exactly one size: positive to_ceiling_height_m or to_longest_wall_m,
     or to_size 'as captured' for metres or 'assume 2.6 m ceiling' for an estimated size.
@@ -372,3 +471,60 @@ def add_doorway(portal: dict) -> str:
     except Exception as exc:
         return result(**failure(exc, []))
     return start_action("add_doorway", project, build, portal=portal)
+
+
+FAR_FILES = ("perplexity_survey_1.json", "out/survey_plan_1.png", "tools/out/clearance_1.npz",
+             "tools/out/plan_1.png", "tools/out/splats_1.npy")
+
+
+def published_scan(scene):
+    """Use only the canonical published filename, never the source ply path."""
+    places = scene.get("places", [])
+    if len(places) != 1 or len(scene.get("portals", [])) != 1:
+        raise ValueError("Expected a single doorway.")
+    name = places[0]["name"]
+    if (not re.fullmatch(r"[A-Za-z0-9_-]+", name) or name.lower() == "scene"
+            or scene["portals"][0]["to"] != name or places[0].get("file", name + ".ply") != name + ".ply"):
+        raise ValueError("Cannot identify the published doorway scan.")
+    return f"public/{name}.ply"
+
+
+@tool("fx", engine=True)
+def remove_doorway() -> str:
+    """Remove the doorway and its published scan, then rebuild the single-place camera and sheet."""
+    from .tools_fx import guard, sheet_cues
+    project = workspace.current()
+    if error := guard(project, "walk_plan"):
+        return error
+    with jobs.edit(), tempfile.TemporaryDirectory(prefix=".door-", dir=project) as tmp:
+        scene = read(project / "src/scene.json")
+        if not scene.get("places"):
+            return result(False, "There is no doorway to remove.", "Call add_doorway with the new portal.")
+        scan = published_scan(scene)
+        del scene["places"], scene["portals"]
+        stage = Path(tmp)
+        stage_walk(project, stage)
+        config.write_json(stage / "src/scene.json", scene)
+        stored = read(stage / "perplexity_plan.json")
+        stored["portals"] = None
+        stored["effects"] = [cue for cue in stored.get("effects", []) if cue["kind"] != "morph"]
+        config.write_json(stage / "perplexity_plan.json", stored)
+        sheet = project / "perplexity_effects.json"
+        if sheet.is_file():
+            # A walker pattern may still reference place 1. Export the bare walk before relocating it.
+            walkplan.write(stage, stored["plan"], effects=[])
+            cues = sheet_cues(stage, read(sheet), stored, read(stage / "perplexity_survey.json"))
+            walkplan.write(stage, stored["plan"], effects=cues)
+        else:
+            walkplan.write(stage, stored["plan"])
+        state = workspace.state(project)
+        state.update(effects=bool(read(stage / "perplexity_plan.json")["effects"]), fx_checks=False,
+                     fx_stills=False, master=False, preview=False, walk_checks=False,
+                     script=False, voice=False, bed=False, mix=False)
+        config.write_json(stage / "perplexity_state.json", state)
+        paths = ["src/scene.json", "src/blocking.ts", "perplexity_plan.json", "tools/subjects.json",
+                 "tools/out/timeline.json", "perplexity_state.json"]
+        publish(project, stage, paths, [scan, "tools/out/places.json", *FAR_FILES])
+    return result(True, "Removed the doorway and rebuilt the walk.",
+                  "Call add_doorway with the new portal, or " +
+                  ("call check_effects." if state["effects"] else "call submit_effects."))

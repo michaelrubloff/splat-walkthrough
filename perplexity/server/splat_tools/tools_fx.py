@@ -145,12 +145,26 @@ def submit_effects(sheet: dict) -> str:
 def measure_effects(project):
     from . import checks
     rows = list(checks.run(project, "walk"))
+    plan_file = project / "perplexity_plan.json"
+    doorway = plan_file.is_file() and json.loads(read(plan_file)).get("portals")
+    change_door = "Call remove_doorway, then add_doorway with a different open_at_stop or ring_near."
+    for row in rows:
+        if row["status"] == "FAIL":
+            name = row["name"]
+            reblock = f"Stop and tell the user to re-block the walk with Walk Director for the {name} check."
+            if doorway and name in ("turns", "body clearance", "view distance", "budget", "aim", "height", "focus"):
+                row["fix"] = (f"If the {name} failure is at the crossing or landing, call remove_doorway, "
+                              "then add_doorway at another stop. Otherwise stop and tell the user to "
+                              f"re-block the walk with Walk Director for the {name} check.")
+            else:
+                row["fix"] = reblock
     for script in ("fxcheck", "portalcheck"):
         r = proc.run(proc.node_cmd(f"scripts/{script}.mts"), project, 120)
         fail = [line.strip() for line in r.out.splitlines() if "FAIL" in line]
         rows.append(check(script, "FAIL" if r.code else "PASS", "; ".join(fail)[:400] or r.out.strip().splitlines()[-1],
                           0, "[fx]" if script == "fxcheck" else "[portal-through]",
-                          "Adjust the effect timing or doorway and resubmit." if r.code else None))
+                          (change_door if script == "portalcheck" else
+                           "Correct the flagged effect timing and call submit_effects.") if r.code else None))
     ok = not any(c["status"] == "FAIL" for c in rows)
     sheet = project / "perplexity_effects.json"
     warnings = doorway_warnings(project, json.loads(read(sheet))) if sheet.is_file() else []
@@ -159,7 +173,7 @@ def measure_effects(project):
     failures = [c for c in rows if c["status"] == "FAIL"]
     return dict(ok=ok, summary=f"Ran {len(rows) + len(warnings)} walk and effects checks.",
                 checks=[*warnings, *(failures or rows[-2:])],
-                next="Call render_effect_stills." if ok else "Use the reported fixes and call submit_effects.")
+                next="Call render_effect_stills." if ok else failures[0]["fix"])
 
 
 @tool("fx", engine=True, scans=True)

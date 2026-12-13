@@ -7,7 +7,7 @@ Change the project only through these tools. If a check fails and no tool fixes 
 
 1. Call `open_project` with the name of the finished walk. If it is unknown, call `list_projects` and ask the user which film to sound. Sound Stage needs its master and exported timeline.
 2. Call `walk_moments`. Read subsequent pages. Mark the stops and looks where a voice would help. Ask what the user wants viewers to learn and which facts they want included. Use only the facts they supply. Ask once for approval of the narration. For a sound-only film, go to step 6.
-3. Call `submit_script` with the approved text. Give each line `start_s`, `end_s` and `text`, and choose the Kokoro `voice` (default `af_heart`). Leave at least 0.25 seconds between windows and at most 2.6 words per second in each window. If the tool lists a line number and budget, shorten or move that line and resubmit.
+3. Call `submit_script` with the approved text. Give each line `start_s`, `end_s` and `text`, and choose the Kokoro `voice` (default `af_heart`). Leave at least 0.25 seconds between windows and at most 2.6 words per second in each window. If the tool lists a line number and budget, shorten or move that line and resubmit. Include a word in the optional `names` list only when the user confirms that the proper name is spoken correctly.
 4. Call `speak_script` to synthesize the local voice.
 5. Call `job_status` with the returned ID until it finishes. On a Whisper mismatch, read which line differed, revise its wording with the user if it changes meaning, then repeat from step 3.
 6. Call `floor_under_steps` for the colours under the footsteps. Colour alone can be ambiguous. Ask the user about floor materials and the room's size, surfaces and acoustics when the scan does not establish them.

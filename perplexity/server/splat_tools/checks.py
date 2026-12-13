@@ -1,6 +1,7 @@
 """Run each camera check against one freshly exported timeline."""
 import json
 import math
+from pathlib import Path
 import re
 import subprocess
 
@@ -88,6 +89,10 @@ def run(project,set_name="walk"):
         rows.append(_failed("camera QA",text,"[distance]","Resurvey the project and call check_walk."))
     record = json.loads((project/"perplexity_plan.json").read_text(encoding="utf-8"))
     target = record["plan"]["length_s"]
+    tsc = Path("node_modules/typescript/bin/tsc")
+    # The staged doorway is a child of the project and shares its installed dependencies.
+    if project.name.startswith(".door-") and not (project / tsc).is_file():
+        tsc = project.parent / tsc
     commands = [
         ("turns",proc.python_cmd("tools/turncheck.py"),"[turn-speed]",r"lens acceleration: max ([\d.]+)",
          "accel ≤1 m/s²; turn ≤30°/s","Choose a different stop order or lengthen the pause."),
@@ -99,7 +104,7 @@ def run(project,set_name="walk"):
          "0 settled looks >3°","Lengthen the pause at the subject or increase standoff_m."),
         ("budget",proc.python_cmd("tools/budget.py","--walk-max",target*1.1),"[length]",r"walk ([\d.]+) s",
          f"{target*1.1:g} s; ≤1 turnaround","Choose closer subjects, fewer turnarounds or a longer film."),
-        ("typecheck",proc.node_cmd("node_modules/typescript/bin/tsc","--noEmit"),"[same-frames]",None,
+        ("typecheck",proc.node_cmd(tsc,"--noEmit"),"[same-frames]",None,
          "exit 0","Recreate the project from the current starter and resubmit the plan."),
     ]
     for name,cmd,tag,pattern,limit,fix in commands:

@@ -63,8 +63,8 @@ def test_doorway_relinks_before_samefile(project_with_room, room_ply):
     far = room_ply.with_name("studio.ply")
     far.touch()
     reply = json.loads(doorway.add_doorway(dict(name="studio", to_size="as captured", to_scan=str(far),
-                                                open_at_stop=2)))
-    assert reply["summary"] == "Choose an open_at_stop from 1 to 1."
+                                                open_at_stop=1)))
+    assert reply["summary"] == "Choose an open_at_stop from 0 to 0."
     assert any(c["status"] == "WARN" for c in reply["checks"])
     assert Path(json.loads((p / "src/scene.json").read_bytes())["ply"]) == p / "public/scene.ply"
 

@@ -8,6 +8,7 @@ import tempfile
 import uuid
 
 import numpy as np
+from pydantic import StrictFloat
 
 from . import config, knowledge, proc, workspace
 from .app import tool
@@ -80,6 +81,9 @@ def diagnose(words: str) -> str:
 
 
 def _stats(project, scan_path, timeout=3600):
+    from .project_job import prepare_scan
+    if Path(scan_path).suffix.lower() == ".spz":
+        scan_path = prepare_scan(Path(scan_path), project, False)
     repo = Path(config.load()["repo"])
     r = proc.run(proc.python_cmd(repo / "core/tools/plystats.py", scan_path, "--json"), project, timeout)
     if r.code:
@@ -95,16 +99,19 @@ def _stats(project, scan_path, timeout=3600):
 
 @tool("doctor")
 def scan_stats(scan_path: str) -> str:
-    """Measure opaque-splat bounds, color range and scale distribution in a float32 PLY."""
-    path = _file(scan_path, suffix=".ply")
+    """Measure opaque-splat bounds, color range and scale distribution in a PLY or SPZ."""
+    path = Path(scan_path)
+    if not path.is_absolute() or path.suffix.lower() not in (".ply", ".spz") or not path.is_file():
+        raise ValueError("Supply an absolute PLY or SPZ file path.")
+    path = path.resolve()
     root = workspace.root()
     root.mkdir(parents=True, exist_ok=True)
-    if path.stat().st_size > 8 * 1024 * 1024:
+    if path.suffix.lower() == ".spz" or path.stat().st_size > 8 * 1024 * 1024:
         return _job("scan_stats", _stats, root, scan_path=str(path))
     return _stats(root, str(path), timeout=12)
 
 
-def _report(project, scan_path, ceiling_height_m):
+def _report(project, scan_path, ceiling_height_m, longest_wall_m=None, size=None):
     from . import survey
     from .project_job import prepare_scan
 
@@ -120,12 +127,17 @@ def _report(project, scan_path, ceiling_height_m):
             raise ValueError("Could not make the survey project: " + p.out[-220:])
         folder = Path(temp) / name
         workspace.set_state(folder, project=True, engine="hyperframes")
-        measured = survey.run(folder, ceiling_height_m or None, None)
+        measured = survey.run(folder, ceiling_height_m or None, longest_wall_m, size=size)
+        source = ("supplied ceiling height" if ceiling_height_m else "supplied longest wall" if longest_wall_m
+                  else "as captured" if size == "as captured" else "assumed 2.6 m ceiling")
+        for row in measured.get("checks", []):
+            if row["name"] == "scale-assumed":
+                row["fix"] = "Call report_card with ceiling_height_m, longest_wall_m or size 'as captured' for metres."
         room, candidates = measured["room"], measured["candidates"]
         notes = ["# Scan report card", "", f"Length: {room['length_m']:.2f} m",
                  f"Width: {room['width_m']:.2f} m", f"Height: {room['height_m']:.2f} m",
                  f"Floor slope: {room['floor_slope_deg']:.2f} degrees",
-                 "Scale source: " + ("supplied ceiling height" if ceiling_height_m else "assumed 2.6 m ceiling"),
+                 "Scale source: " + source,
                  "", "## Candidate viewing distances", "",
                  "| Candidate | Feature | Closest suggested view |", "|---|---|---:|"]
         for candidate in candidates:
@@ -137,26 +149,29 @@ def _report(project, scan_path, ceiling_height_m):
                           f"{worst['near_limit_m']:.2f} m away."])
         else:
             notes.extend(["", "No candidate met the survey thresholds; smear distance is unknown."])
-        (folder / "out/report_card.md").write_text("\n".join(notes) + "\n", encoding="utf-8")
+        (folder / "out/report_card.md").write_text("\n".join(notes) + "\n", encoding="utf-8", newline="\n")
         destination = parent / name
         folder.rename(destination)
     closest = (f" {worst['id']} needs the most distance: {worst['near_limit_m']:.2f} m." if candidates else "")
-    return result(True, f"Measured a {room['length_m']:.2f} by {room['width_m']:.2f} by {room['height_m']:.2f} m room "
-                  f"({'supplied' if ceiling_height_m else 'assumed 2.6 m'} ceiling height) and {len(candidates)} "
+    return result(True, f"Measured a {room['length_m']:.2f} by {room['width_m']:.2f} by {room['height_m']:.2f} m extent "
+                  f"({source}) and {len(candidates)} "
                   f"candidate views.{closest}",
                   "Call scan_stats to inspect color and scale distributions.",
                   measured.get("checks", []), report=str(destination / "out/report_card.md"))
 
 
 @tool("doctor")
-def report_card(scan_path: str, ceiling_height_m: float = 0) -> str:
-    """Survey a scan in a separate project and save its readable report card."""
-    if not np.isfinite(ceiling_height_m) or ceiling_height_m < 0:
-        raise ValueError("Give a positive measured ceiling height or zero to use the assumed scale.")
+def report_card(scan_path: str, ceiling_height_m: StrictFloat = 0, longest_wall_m: StrictFloat | None = None,
+                size: str | None = None) -> str:
+    """Report scan extents using ceiling_height_m, longest_wall_m or size 'as captured' for metres.
+    With no measurement or size, assume a 2.6 m ceiling."""
+    from . import survey
+    size, _ = survey.validate_size(ceiling_height_m or None, longest_wall_m, size)
     path = _file(scan_path)
     if path.suffix.lower() not in (".ply", ".spz"):
         raise ValueError("Choose a PLY or SPZ scan.")
-    return _job("report_card", _report, scan_path=str(path), ceiling_height_m=ceiling_height_m)
+    return _job("report_card", _report, scan_path=str(path), ceiling_height_m=ceiling_height_m,
+                longest_wall_m=longest_wall_m, size=size)
 
 
 def _video_check(project, video, reference="", ranges="", compare=False):
