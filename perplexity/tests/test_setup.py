@@ -28,6 +28,23 @@ def test_dry_run_and_skill_archives(tmp_path):
             assert z.read("SKILL.md") == (ROOT / "skills" / p.stem / "SKILL.md").read_bytes()
 
 
+def test_setup_installs_review_window_once(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("entry_setup", ROOT / "setup.py")
+    setup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(setup)
+    review = tmp_path / "review"
+    review.mkdir()
+    (review / "package-lock.json").write_text("{}", encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(setup, "HERE", tmp_path / "perplexity")
+    monkeypatch.setattr(setup, "run", lambda *args, cwd=None: calls.append((args, cwd)))
+    setup.review_window("npm")
+    assert calls == [(("npm", "ci", "--no-audit", "--no-fund"), review)]
+    (review / "node_modules").mkdir()
+    setup.review_window("npm")
+    assert len(calls) == 1
+
+
 def test_setup_probes_installed_launcher_from_other_folder(tmp_path, configured):
     install = tmp_path / "checkout/perplexity"
     shutil.copytree(SERVER, install / "server", ignore=shutil.ignore_patterns("__pycache__", "local_config.json"))

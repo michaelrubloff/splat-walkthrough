@@ -30,7 +30,8 @@ def _inputs(*steps):
     script = folder / "review.mts"
     if not folder.is_absolute() or not script.is_file() or not (folder / "node_modules").is_dir():
         return project, None, result(False, "The review window is not installed.",
-                                     "Ask the user to run python tools/setup.py --review in the repository.")
+                                     'Stop. Tell the user, word for word: "The review window is not installed. Run '
+                                     'perplexity/setup.py again with Python 3.12, then ask for the review window again."')
     return project, script, None
 
 

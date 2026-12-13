@@ -102,7 +102,8 @@ async def test_not_installed(session, missing):
         path.unlink()
     answer = await call(session, "open_review")
     assert not answer["ok"] and answer["summary"] == "The review window is not installed."
-    assert answer["next"] == "Ask the user to run python tools/setup.py --review in the repository."
+    assert answer["next"] == ('Stop. Tell the user, word for word: "The review window is not installed. Run '
+                              'perplexity/setup.py again with Python 3.12, then ask for the review window again."')
 
 
 async def test_open_requires_plan(session, project):

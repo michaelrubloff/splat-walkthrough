@@ -57,6 +57,13 @@ def voice_models(python, workspace):
         models / "whisper")
 
 
+def review_window(npm):
+    """Install the review window's Node packages (about 100 MB) unless they are already there."""
+    folder = HERE.parent / "review"
+    if not (folder / "node_modules").is_dir():
+        run(npm, "ci", "--no-audit", "--no-fund", cwd=folder)
+
+
 async def probe():
     # Imported only by the newly provisioned interpreter.
     from mcp import ClientSession, StdioServerParameters
@@ -105,6 +112,7 @@ def main():
             run(sys.executable, "-m", "venv", server.parent.parent)
         run(server, "-m", "pip", "install", "-r", HERE / "requirements.txt", "-r", HERE.parent / "requirements.txt")
         run(paths["npm"], "ci", "--ignore-scripts", "--no-audit", "--no-fund")
+        review_window(paths["npm"])
         workspace.mkdir(parents=True, exist_ok=True)
         voice_models(tts, workspace)
         run(server, "-I", HERE / "sample/fetch.py", workspace)
