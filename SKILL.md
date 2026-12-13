@@ -27,7 +27,7 @@ message names a tag you have not read (`[pixel-radius]`), find it in `lessons.md
 | Any session, if `lessons/my-lessons.md` exists | Its index (the list at its top). Whenever you read a topic file from `lessons/`, read the section of the same name in `my-lessons.md` too. |
 | Before anything is sent to the user (every stage) | `lessons/review.md`. |
 | Motion preview and fixes after approval | `lessons/review.md`, `lessons/rendering.md`; for each note, its row in `diagnose.md` and the tag it names. |
-| Review window | Notes: `review/mcp/instructions.md`. Setup: `review/README.md` "Connect an agent". |
+| Review window | Notes: `review/mcp/instructions.md`. Route check/setup: `review/README.md` Commands/The MCP server. |
 | Voice, subtitles and branding (Stage 3, and whenever `src/brand.json` is written, in a film with no voice too) | `story.md` 7–8; `lessons/voice.md` (it holds `[brand-research]` and `[brand-layer]`). |
 | Engine, once before the first render | The project's `ENGINE.md`; `lessons/engines.md`; then `[colorspace]` `[concurrency]` (`remotion`), `lessons/hyperframes.md` (`hyperframes`) or `lessons/playcanvas.md` (`playcanvas`). |
 

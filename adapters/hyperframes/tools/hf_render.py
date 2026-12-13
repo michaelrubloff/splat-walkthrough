@@ -56,7 +56,11 @@ ff.start()
 if a.profile and a.workers != 1:
     ff.fail("--profile requires --workers 1 so frame and graphics samples belong to one browser")
 os.makedirs("tools/out", exist_ok=True)
-profile = RenderProfile(a.profile, "hyperframes")
+try:
+    profile = RenderProfile(a.profile, "hyperframes", protected=(
+        a.out, a.track or "tools/out/track.json", "tools/out/hf_render.log"))
+except ValueError as error:
+    ff.fail(str(error))
 
 # [hf-telemetry] Nothing about the project leaves the machine, and nothing is checked or installed mid-render.
 env = ff.node_env(HYPERFRAMES_NO_TELEMETRY="1", DO_NOT_TRACK="1", HYPERFRAMES_NO_UPDATE_CHECK="1",

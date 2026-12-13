@@ -59,7 +59,11 @@ ff.option(ap, "--profile", default="", help="write wall-clock stage JSON; detail
 a = ap.parse_args()
 ff.start()
 os.makedirs("tools/out", exist_ok=True)
-profile = RenderProfile(a.profile, "playcanvas")
+try:
+    profile = RenderProfile(a.profile, "playcanvas", protected=(
+        a.out, a.track or "tools/out/track.json", "tools/out/pc_render.log"))
+except ValueError as error:
+    ff.fail(str(error))
 
 # 1. the camera track: always exported again, so the render can't be of an older walk ([engine-track])
 track = a.track

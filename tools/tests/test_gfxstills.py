@@ -94,6 +94,7 @@ class GfxStillsTests(unittest.TestCase):
         self.marker = self.root / "tools/out/gfx/light-checked.json"
         self.enterContext(patch.object(self.tool.ff, "ROOT", str(self.root)))
         self.calls = []
+        self.pc_frames = []
 
     def run_tool(self, engine, tiles, *options, renderer=None):
         (self.root / "package.json").write_text(json.dumps({"dependencies": {engine: "1"}}))
@@ -220,6 +221,7 @@ class GfxStillsTests(unittest.TestCase):
             start, end = cmd[cmd.index("--frames") + 1].split("-")
             self.assertEqual(start, end)
             frames = [int(start)]
+        self.pc_frames.extend(frames)
         folder = Path(cmd[cmd.index("--out") + 1])
         folder.mkdir(parents=True, exist_ok=True)
         color = "black" if "noGfx=true" in cmd else "white"
@@ -421,7 +423,5 @@ class GfxStillsTests(unittest.TestCase):
         tiles.extend([tile("light on", 17, check="light"), tile("light off", 17, False, check="light")])
         lines = self.run_tool("playcanvas", tiles, renderer=self.pc_png)
         self.assertIn(f"sheet {self.out} (12 tiles)", lines)
-        frames = [args[0][args[0].index("--frames") + 1] for args, _ in self.calls if "--frames" in args[0]]
-        self.assertNotIn("4-4", frames)
-        self.assertNotIn("5-5", frames)
+        self.assertCountEqual(self.pc_frames, [*range(10, 20), 17])
         self.assertTrue(self.marker.exists())

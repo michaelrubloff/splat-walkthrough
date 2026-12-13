@@ -7,13 +7,16 @@ from pathlib import Path
 
 
 class RenderProfile:
-    def __init__(self, path, engine):
+    def __init__(self, path, engine, *, protected=()):
         self.path = Path(path) if path else None
         self.engine = engine
         self.started = time.perf_counter()
         self.stages = {}
         self.success = False
         if self.path:
+            pending = self.path.with_suffix(self.path.suffix + ".tmp")
+            if {self.path.resolve(), pending.resolve()}.intersection(Path(p).resolve() for p in protected):
+                raise ValueError("--profile must be separate from the render output, track and log")
             atexit.register(self.write)
 
     @contextmanager

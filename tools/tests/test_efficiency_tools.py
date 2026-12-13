@@ -63,7 +63,9 @@ class EfficiencyTests(unittest.TestCase):
         before = {"frames": 300, "fps": 30, "steps": [1, 2], "perFrame": [{"x": i} for i in range(300)]}
         full = tool.plan(before, before, "v1.mp4", "v2.mp4", "3-5")
         self.assertEqual(full["mode"], "full")
-        self.assertNotIn("--no-audio-ok", full["commands"][0])
+        self.assertEqual(full["commands"], [[sys.executable, "-I", "tools/shotqa.py", "v2.mp4", "--",
+                                            "--ref", "v1.mp4", "--expect", "3-5", "--psnr-min", "40", "--no-audio-ok"]])
+        self.assertTrue(any("audio required" in check for check in full["required"]))
         after = copy.deepcopy(before)
         after["frames"] = 330
         after["perFrame"] += [{"x": 0}] * 30
@@ -71,16 +73,23 @@ class EfficiencyTests(unittest.TestCase):
         prefix = tool.plan(before, after, "v1.mp4", "v2.mp4", "4-7")
         self.assertEqual(prefix["mode"], "prefix")
         self.assertEqual(prefix["prefix_frames"], 90)  # expected non-camera edits start earlier
-        self.assertEqual(prefix["commands"][-1][3], "v2.mp4")
+        self.assertIn("--no-audio-ok", prefix["commands"][-2])
+        self.assertEqual(prefix["commands"][-1][3:], ["v2.mp4", "--", "--no-audio-ok"])
         for cmd in prefix["commands"]:
             if cmd[0] == "ffmpeg":
                 self.assertIn("-n", cmd)
                 self.assertNotIn(cmd[-1], ("v1.mp4", "v2.mp4"))
         again = tool.plan(before, after, "tools/out/fixplan-after.mp4", "tools/out/fixplan-before.mp4", "4-7")
         self.assertNotEqual(prefix["commands"][1][-1], again["commands"][1][-1])
+        short = tool.plan(before, after, "v1", "v2", "1.1-7")
+        self.assertEqual(short["prefix_frames"], 3)
+        self.assertTrue(any("vidqa.py" in check and "--no-audio-ok" in check for check in short["required"]))
+        self.assertEqual([cmd[3] for cmd in short["commands"] if "tools/shotqa.py" in cmd], ["v2"])
         after["steps"].append(3)
         self.assertEqual(tool.plan(before, after, "v1", "v2", "4-7", legacy=True)["mode"], "manual")
-        self.assertEqual(tool.plan(before, after, "v1", "v2", "0-7")["mode"], "manual")
+        manual = tool.plan(before, after, "v1", "v2", "0-7")
+        self.assertEqual(manual["mode"], "manual")
+        self.assertEqual(manual["commands"][0][3:], ["v2", "--", "--no-audio-ok"])
         after["fps"] = 60
         self.assertEqual(tool.plan(before, after, "v1", "v2", "4-7")["mode"], "manual")
         for bad in ("nan-3", "-1-3", "4-3", "3", "inf-4"):
@@ -97,6 +106,14 @@ class EfficiencyTests(unittest.TestCase):
         self.assertEqual(report["warm_frames_ms"]["renderMs"]["max"], 20)
         self.assertEqual(report["warm_frames_ms"]["renderMs"]["median"], 15)
         self.assertEqual(report["graphics_timings"][0]["count"], 300)
+
+    def test_profile_cannot_replace_render_inputs_or_outputs_on_exit(self):
+        tool = load("render_profile")
+        with patch.object(tool.atexit, "register") as register:
+            for path in ("film.mp4", "track.json", "engine.log", "profile.json.tmp"):
+                with self.assertRaisesRegex(ValueError, "--profile"):
+                    tool.RenderProfile("profile.json" if path.endswith(".tmp") else path, "test", protected=[path])
+            register.assert_not_called()
 
     def test_failed_stage_still_records_time_and_failure(self):
         tool = load("render_profile")
