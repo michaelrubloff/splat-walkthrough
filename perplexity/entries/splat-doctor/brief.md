@@ -12,9 +12,10 @@ A white patch may come from the photographed surface, a foreground floater or th
 
 Perplexity Portable Computer runs PPLX 27B in Local mode. PPLX 27B turns a viewer’s description into a timestamp and frame selection. Local tools probe the video and project the splats into that view to compare their depths with the surrounding surface. A confirmed repair writes a separate PLY, preserves the vertex count and supports comparison of a fresh render against the original. The demo processes scans and renders on the workstation. Setup downloads dependencies and model weights.
 
-| Tool calls made by the model | Render time | Credits used |
+| Tool calls made by the model | Run time, start to summary | Credits used |
 | --- | --- | --- |
-| PENDING: Task 11 | PENDING: Task 11 | PENDING: Task 11 |
+| 17 | 1.1 min | None (Local mode) |
+| 18 | 1.1 min | None (Local mode) |
 
 ## The Dell system it runs on
 

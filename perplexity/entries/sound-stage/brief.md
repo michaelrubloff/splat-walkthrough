@@ -12,9 +12,10 @@ In a silent walkthrough, a viewer cannot hear when the walker stops or moves fro
 
 Perplexity Portable Computer runs PPLX 27B in Local mode. PPLX 27B reads the local timeline and asks the editor to confirm materials and facts. Kokoro speaks the approved lines and Whisper checks the words. The server synthesizes footfalls and room tone, burns captions into a separate copy, and measures the picture length and audio. A bed-only request skips speech entirely. The demo processes scans and renders on the workstation. Setup downloads dependencies and model weights. An editor can separately request ElevenLabs by name for off-device speech synthesis.
 
-| Tool calls made by the model | Render time | Credits used |
+| Tool calls made by the model | Run time, start to summary | Credits used |
 | --- | --- | --- |
-| PENDING: Task 11 | PENDING: Task 11 | PENDING: Task 11 |
+| 15 | 2.6 min | None (Local mode) |
+| 19 | 2.7 min | None (Local mode) |
 
 ## The Dell system it runs on
 

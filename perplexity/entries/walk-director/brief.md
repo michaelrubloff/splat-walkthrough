@@ -12,9 +12,10 @@ A free camera can cross a wall or dwell on a view that a visitor would never cho
 
 Perplexity Portable Computer runs PPLX 27B in Local mode. PPLX 27B reads numbered candidate stills returned by a local MCP server and names the subjects. The server fits a floor, checks camera clearance, speed and gaze, and renders a preview before encoding the 1080p master and share copy. The camera follows one measured route through the scan. The demo processes scans and renders on the workstation. Setup downloads dependencies and model weights.
 
-| Tool calls made by the model | Render time | Credits used |
+| Tool calls made by the model | Run time, start to summary | Credits used |
 | --- | --- | --- |
-| PENDING: Task 11 | PENDING: Task 11 | PENDING: Task 11 |
+| 45 | 14.9 min | None (Local mode) |
+| 34 | 13.9 min | None (Local mode) |
 
 ## The Dell system it runs on
 

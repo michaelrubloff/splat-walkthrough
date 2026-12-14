@@ -12,9 +12,10 @@ A timed overlay can start in the wrong room, hide a subject or flicker on a fram
 
 Perplexity Portable Computer runs PPLX 27B in Local mode. The model chooses a stop, subject and named look. The MCP server fits the cue to the walk and compares stills with effects on and off. For a doorway it sizes the second place from the user's measurement, the capture's own units or a ceiling height the user agrees to assume. It checks for floor under the landing and the path ahead. A morph reveals the new room during the pause, then the walker continues there. The master receives a frame-to-frame pop check. Scan processing and rendering run on the workstation. Setup downloads dependencies and model weights.
 
-| Tool calls made by the model | Render time | Credits used |
+| Tool calls made by the model | Run time, start to summary | Credits used |
 | --- | --- | --- |
-| PENDING: Task 11 | PENDING: Task 11 | PENDING: Task 11 |
+| 32 | 8.5 min | None (Local mode) |
+| 26 | 8.9 min | None (Local mode) |
 
 ## The Dell system it runs on
 

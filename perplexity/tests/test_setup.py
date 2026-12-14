@@ -125,7 +125,7 @@ def test_standalone_entry_material(entry):
     assert readme.count("how_to") >= 3 and f"{entry}.zip" in readme
     brief = (folder / "brief.md").read_text(encoding="utf-8")
     assert len([line for line in brief.splitlines() if line.startswith("## ")]) == 4
-    assert all(text in brief for text in ("PENDING: Task 11", "PPLX 27B", "96 GB"))
+    assert all(text in brief for text in ("None (Local mode)", "PPLX 27B", "96 GB"))
     pdf = (folder / "brief.pdf").read_bytes()
     import re
     assert pdf.startswith(b"%PDF") and len(re.findall(rb"/Type\s*/Page\b", pdf)) == 1
