@@ -225,7 +225,7 @@ def measure_video(video: str, reference: str = "") -> str:
                 reference=str(_file(reference, project)) if reference else "")
 
 
-def _softness(project):
+def _softness(project, at_s=None):
     _run(project, "focuscheck", "--band", "0.2")
     out = project / "tools/out"
     sigma = np.array(json.loads((out / "focus_center.json").read_text())["sigma"])
@@ -235,14 +235,27 @@ def _softness(project):
     worst = np.argsort(-sigma)[:5]
     checks = [check("center blur", "WARN" if sigma[worst[0]] > 2 else "PASS", float(sigma[worst[0]]),
                     "2 px at 1080p", "[focus]")]
-    return result(True, "Measured center blur along the walk.", f"Call look with frame:{worst[0]}.", checks,
-                  softest=[dict(frame=int(i), seconds=round(i / fps, 2), pixels=float(sigma[i])) for i in worst])
+    softest = [dict(frame=int(i), seconds=round(i / fps, 2), pixels=float(sigma[i])) for i in worst]
+    if at_s is None:
+        return result(True, "Measured center blur along the walk.", f"Call look with frame:{worst[0]}.", checks,
+                      softest=softest)
+    last = len(sigma) - 1
+    frame = round(at_s * fps)
+    if not 0 <= frame <= last:
+        raise ValueError(f"Choose at_s between 0 and {last / fps:.2f}.")
+    near = [f"frame:{i}" for i in (frame - 1, frame + 1) if 0 <= i <= last]
+    return result(True, f"Center blur is {round(float(sigma[frame]), 2)} px at {round(frame / fps, 2)} s. "
+                        f"The softest moment is {round(softest[0]['pixels'], 2)} px at {softest[0]['seconds']} s.",
+                  f"Call look with frame:{frame}, then {' and '.join(near)}.", checks, softest=softest,
+                  at=dict(frame=frame, seconds=round(frame / fps, 2), pixels=float(sigma[frame])))
 
 
 @tool("doctor", engine=True, scans=True)
-def measure_softness() -> str:
-    """List the softest times from the open walk's focus and measured scene depth."""
-    return _job("measure_softness", _softness, _project())
+def measure_softness(at_s: float | None = None) -> str:
+    """List the softest times in the open walk. With at_s, also give the center blur at the viewer's time."""
+    if at_s is not None and (isinstance(at_s, bool) or not isinstance(at_s, (int, float)) or at_s < 0):
+        return result(False, "Give at_s as the film time in seconds.", "Correct at_s and call measure_softness.")
+    return _job("measure_softness", _softness, _project(), at_s=at_s)
 
 
 def _patch_args(project, frame, box, video):

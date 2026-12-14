@@ -238,3 +238,36 @@ def test_replace_doorway(surveyed_project, good_plan, room_ply, monkeypatch):
         assert not saved.get("portals") and not saved["effects"]
         assert not workspace.state(p)["effects"]
         assert not (p / "perplexity_survey_1.json").exists()
+
+
+def _soft_project(tmp_path, monkeypatch):
+    from splat_tools import tools_doctor
+    out = tmp_path / "tools/out"
+    out.mkdir(parents=True)
+    sigma = [1.0] * 90
+    sigma[10], sigma[60] = 9.0, 3.5
+    (out / "focus_center.json").write_text(json.dumps({"sigma": sigma}), encoding="utf-8")
+    (out / "timeline.json").write_text(json.dumps({"fps": 30}), encoding="utf-8")
+    monkeypatch.setattr(tools_doctor, "_run", lambda *a, **k: None)
+    return tools_doctor
+
+
+def test_softness_reports_the_viewers_time(tmp_path, monkeypatch):
+    doctor = _soft_project(tmp_path, monkeypatch)
+    answer = json.loads(doctor._softness(tmp_path, at_s=2.0))
+    assert answer["at"] == {"frame": 60, "seconds": 2.0, "pixels": 3.5}
+    assert answer["summary"] == "Center blur is 3.5 px at 2.0 s. The softest moment is 9.0 px at 0.33 s."
+    assert answer["next"] == "Call look with frame:60, then frame:59 and frame:61."
+    assert answer["softest"][0]["frame"] == 10
+
+
+def test_softness_without_a_time_is_unchanged(tmp_path, monkeypatch):
+    doctor = _soft_project(tmp_path, monkeypatch)
+    answer = json.loads(doctor._softness(tmp_path))
+    assert "at" not in answer and answer["next"] == "Call look with frame:10."
+
+
+def test_softness_refuses_a_time_outside_the_film(tmp_path, monkeypatch):
+    doctor = _soft_project(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="between 0 and 2.97"):
+        doctor._softness(tmp_path, at_s=20)
