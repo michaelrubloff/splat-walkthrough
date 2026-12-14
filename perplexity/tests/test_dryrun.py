@@ -271,3 +271,13 @@ def test_softness_refuses_a_time_outside_the_film(tmp_path, monkeypatch):
     doctor = _soft_project(tmp_path, monkeypatch)
     with pytest.raises(ValueError, match="between 0 and 2.97"):
         doctor._softness(tmp_path, at_s=20)
+
+
+@pytest.mark.parametrize("entry,after", [("place-shifter", "Call list_effects."),
+                                         ("sound-stage", "Call submit_script or floor_under_steps.")])
+def test_moments_next(project_with_room, monkeypatch, entry, after):
+    p = project_with_room
+    workspace.set_state(p, walk_checks=True)
+    config.write_json(workspace.root() / "entry.json", {"entry": entry})
+    monkeypatch.setattr(tools_sound.narration, "moments", lambda project: [dict(stop=0)])
+    assert json.loads(tools_sound.walk_moments())["next"] == after

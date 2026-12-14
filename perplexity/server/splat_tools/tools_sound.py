@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from . import config, jobs, proc, script as narration, soundsheet, workspace
-from .app import tool
+from .app import server, tool
 from .background import start_action
 from .result import result, check
 
@@ -43,7 +43,9 @@ def walk_moments(page: int = 1) -> str:
     p = workspace.current()
     missing = workspace.require(p, "walk_checks")
     error = result(False, "The walkthrough is missing a required step.", missing) if missing else None
-    return error or _page(narration.moments(p), page, "walk_moments", "Call submit_script or floor_under_steps.")
+    after = ("Call list_effects." if server.menu().get("entry") == "place-shifter"
+             else "Call submit_script or floor_under_steps.")
+    return error or _page(narration.moments(p), page, "walk_moments", after)
 
 
 @tool("sound")
