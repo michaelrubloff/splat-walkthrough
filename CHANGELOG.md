@@ -10,6 +10,7 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- The review window starts Spark projects at 1080p, as it does Radix ones, instead of a 640 x 360 preview. `--res preview` still starts them small.
 - Connected review-note sessions start from the request instructions. Survey setup and explicit view inspection can be tracked with `survey_status.py`; `fixplan.py` plans a fix's comparison without running it or overwriting masters.
 - PlayCanvas graphics proof sheets batch sparse frames within each graphics state. Original film-frame inputs and requested output order are preserved; GPU pixel parity and throughput still need measurement before release.
 - HyperFrames and PlayCanvas accept opt-in render profiles; Radix graphics report per-piece construction, lighting-probe and animation timings. `profile_report.py` separates first and warm samples. These diagnostics do not establish end-to-end runtime or token savings.

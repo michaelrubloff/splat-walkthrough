@@ -558,7 +558,7 @@ export const startServer = async (
     if ((method === "GET" || method === "HEAD") && pathname === "/") {
       const shape = parseShape(film?.track.shape);
       const engineKind = reviewEngineKind(root);
-      const resolution = engineKind === "spark" ? (o.res === "1080p" ? "1080p" : "preview") : startSize;
+      const resolution = engineKind === "spark" ? (o.res === "preview" ? "preview" : "1080p") : startSize;
       const size = shapeSize(shape, resolution);
       const html = Buffer.from(
         renderIndexHtml(indexTemplate, {
