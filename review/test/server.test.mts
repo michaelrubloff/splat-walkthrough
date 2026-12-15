@@ -961,6 +961,7 @@ test(
 for (const [kind, res, startSize, width] of [
   ["radix", "4k", "4K", 3840], ["radix", "preview", "720p", 1280],
   ["radix", undefined, "1080p", 1920], ["spark", "preview", "720p", 640],
+  ["spark", undefined, "1080p", 1920],
 ] as const) {
   test(`window config and shape route for ${kind} at ${res ?? "default"}`, { timeout: 20_000 }, async (t) => {
     const root = mkdtempSync(join(tmpdir(), "review-shape-"));
@@ -989,7 +990,11 @@ for (const [kind, res, startSize, width] of [
     assert.equal(cfg.projectShape, "16:9");
     assert.equal(cfg.startSize, startSize);
     assert.equal(cfg.size[0], width);
-    if (kind === "spark") {
+    if (kind === "spark" && res === undefined) {
+      assert.equal(cfg.res, "1080p");
+      assert.deepEqual(cfg.size, [1920, 1080]);
+    }
+    if (kind === "spark" && res === "preview") {
       assert.equal(cfg.res, "preview");
       assert.deepEqual(cfg.size, [640, 360]);
       const phone = join(root, "src/phone.ts");
