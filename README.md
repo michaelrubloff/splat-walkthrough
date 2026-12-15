@@ -5,6 +5,7 @@ video that looks like someone walked through it holding a phone.
 
 It is free and open source ([Apache 2.0](#license)).
 
+[![Sponsor](https://img.shields.io/badge/Sponsor-GitHub_Sponsors-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/michaelrubloff)
 [![Radiance Fields](https://img.shields.io/badge/radiancefields.com-news_and_guides-e8590c)](https://radiancefields.com)
 [![YouTube](https://img.shields.io/badge/YouTube-Radiance_Fields-ff0000?logo=youtube&logoColor=white)](https://www.youtube.com/@RadianceFields/)
 [![Instagram](https://img.shields.io/badge/Instagram-Radiance_Fields-e4405f?logo=instagram&logoColor=white)](https://www.instagram.com/radiancefields/)
