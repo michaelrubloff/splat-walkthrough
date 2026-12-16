@@ -54,6 +54,7 @@ export const createRadixResize = (
   engine: RadixEngine,
   optics: typeof reviewOptics,
   redraw: (film: FilmDoc) => Promise<void>,
+  syncEffectsGlow?: (engine: RadixEngine) => void,
 ) => {
   let liveLight = false;
   let disposeReplacement: (() => void) | undefined;
@@ -92,11 +93,15 @@ export const createRadixResize = (
       const pending: { dispose(): void }[] = [];
       let installed = false;
       rollback = async () => {
-        if (installed) {
-          install(previous, oldSize, fov, aspect, oldCap);
-          liveLight = oldLight;
+        try {
+          if (installed) {
+            if (syncEffectsGlow && engine.glow !== glow) release([engine.glow]);
+            install(previous, oldSize, fov, aspect, oldCap);
+            liveLight = oldLight;
+          }
+        } finally {
+          release(pending.reverse());
         }
-        release(pending.reverse());
         if (installed) await redraw(previousFilm);
       };
 
@@ -115,13 +120,19 @@ export const createRadixResize = (
         pending.push(a.quad.material);
         const b = optics.createIspPass(camera, ...size, sensor.texture);
         pending.push(b.quad.material);
-        const key = engine.film?.look && engine.film.portals.length && engine.film.look.glow > 0
-          ? engine.film.look.glowKey : film.track.fx?.glowKey;
-        const bloom = glow ? optics.createBloom(engine.renderer, reference, key) : undefined;
-        if (bloom) pending.push(bloom);
+        // Older project engines only own the initial bloom. Keep their replacement
+        // in the resize list. New engines always own the currently attached bloom.
+        let bloom: RadixEngine["glow"];
+        if (!syncEffectsGlow && glow) {
+          const key = engine.film?.look && engine.film.portals.length && engine.film.look.glow > 0
+            ? engine.film.look.glowKey : film.track.fx?.glowKey;
+          bloom = optics.createBloom(engine.renderer, reference, key);
+          pending.push(bloom);
+        }
         installed = true;
         install({ rtRef: ref, rtA: sensor, cam: camera, passA: a, passB: b, dof: nextDof, glow: bloom, fit: nextFit },
           size, 2 * Math.atan(refTan[1]) * (180 / Math.PI), refTan[0] / refTan[1], cap);
+        syncEffectsGlow?.(engine);
         liveLight = light;
         await draw(film);
       });
@@ -134,6 +145,6 @@ export const createRadixResize = (
     get liveLight() { return liveLight; },
     draw: (size: Size, film: FilmDoc, light: boolean, paint: () => Promise<void>) =>
       optics && light !== liveLight ? resize(size, film, film, light, paint) : paint(),
-    dispose: () => disposeReplacement?.(),
+    dispose: () => { disposeReplacement?.(); disposeReplacement = undefined; },
   };
 };

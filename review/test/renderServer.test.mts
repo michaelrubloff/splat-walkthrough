@@ -229,6 +229,11 @@ const makeMinimalProject = (opts?: {
     sound: null,
     engineKey: "test-engine-key",
     compileKey: "test-engine-key",
+    viewKey: "test-view",
+    sceneKey: "test-scene",
+    fxKey: "test-fx",
+    walkKey: "test-walk",
+    scanStamps: {},
     drafts: [],
   };
 
@@ -278,7 +283,7 @@ test("a pre-save build cannot unlock rendering when the saved shape export fails
     pageBuild: { rebuild: async () => {
       const n = ++builds;
       if (n === 2) await held;
-      return { hash: String(n), js: new Uint8Array() };
+      return { hash: String(n), js: new Uint8Array(), report: { arrow: false, holds: [] } };
     }, dispose: async () => {} },
     exportCommand: root => {
       if (++exports <= 2) return exportCommand(root);

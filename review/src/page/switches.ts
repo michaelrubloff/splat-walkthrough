@@ -1,9 +1,10 @@
 import type { Shape } from "../../../core/src/shape.ts";
 import type { FilmDoc } from "../film-types.ts";
+import { hasFilmKeys } from "./liveValues.ts";
 import { previewFilm, readStoredSize, storeSize, windowSizePx, type WindowSize } from "./previewShape.ts";
 import type { View } from "./view.ts";
 
-type FilmVersion = { engineKey: string; bundleHash: string };
+type FilmVersion = { engineKey: string; bundleHash: string } & Partial<Pick<FilmDoc, "viewKey" | "sceneKey" | "fxKey" | "walkKey">>;
 
 export const filmEventIsCurrent = async (
   event: FilmVersion, idle: Promise<void> | undefined, queued: () => boolean,
@@ -15,13 +16,17 @@ export const filmEventIsCurrent = async (
   // Verify the published key and bundle until the page has applied the saved film.
   if (!awaitingSavedFilm()) return true;
   const current = await latest();
-  return !queued() && current.engineKey === event.engineKey && current.bundleHash === event.bundleHash;
+  if (queued() || current.engineKey !== event.engineKey || current.bundleHash !== event.bundleHash) return false;
+  if (!hasFilmKeys(current) || !hasFilmKeys(event)) return true;
+  return current.viewKey === event.viewKey && current.sceneKey === event.sceneKey &&
+    current.fxKey === event.fxKey && current.walkKey === event.walkKey;
 };
 
 type Options = {
   storage: Storage | null;
   startSize: WindowSize;
-  view: () => Pick<View, "setFilm" | "resize"> | null;
+  view: () => Pick<View, "setFilm" | "resize" | "hasGraphics"> | null;
+  remount: () => Promise<void>;
   unavailable: () => boolean;
   save: (shape: Shape) => Promise<FilmDoc>;
   saved: (film: FilmDoc) => void;
@@ -50,17 +55,28 @@ export const createSwitches = (kind: "radix" | "spark", project: FilmDoc, o: Opt
     if (nextSize === size && nextShape === shape) return;
     const view = o.view()!;
     const next = previewFilm(project, nextShape);
-    view.setFilm(next);
-    try {
-      await view.resize!(windowSizePx(nextShape, nextSize));
-    } catch (error) {
-      view.setFilm(preview);
-      throw error;
+    const previousSize = size;
+    if (view.hasGraphics) {
+      // The mount reads the active preview and may fall back from 4K to 1080p.
+      const previousShape = shape, previousFilm = preview;
+      preview = next;
+      size = nextSize;
+      shape = nextShape;
+      try {
+        await o.remount();
+      } catch (error) {
+        preview = previousFilm;
+        size = previousSize;
+        shape = previousShape;
+        throw error;
+      }
+    } else {
+      await view.resize!(windowSizePx(nextShape, nextSize), next);
+      preview = next;
+      size = nextSize;
+      shape = nextShape;
     }
-    if (nextSize !== size) storeSize(o.storage, nextSize);
-    preview = next;
-    size = nextSize;
-    shape = nextShape;
+    if (size !== previousSize) storeSize(o.storage, size);
   });
   return {
     get size() { return size; },
@@ -94,8 +110,11 @@ export const createSwitches = (kind: "radix" | "spark", project: FilmDoc, o: Opt
       o.saved(project);
     }),
     setProject: (next: FilmDoc) => {
+      const previousShape = project.track.shape ?? "16:9";
+      if (shape === previousShape) shape = next.track.shape ?? "16:9";
       project = next;
       preview = previewFilm(project, shape);
+      if (previousShape !== (project.track.shape ?? "16:9")) o.changed();
       return preview;
     },
   };

@@ -24,6 +24,36 @@ const TEST_BG = process.env.REVIEW_TEST_BG || undefined;
 const REVIEW_CLI = resolve(import.meta.dirname, "..", "review.mts");
 const TEST_TIMEOUT = { timeout: 30_000 };
 
+test("scan stamps reflect a changed or removed scan without a film export", TEST_TIMEOUT, async (t) => {
+  const p = tempProject(TEST_PROJECT, { name: "fresh-stamps" });
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  t.after(async () => {
+    await server?.close();
+    cleanupTempProject(p);
+  });
+  unlinkSync(join(p, "public"));
+  mkdirSync(join(p, "public"));
+  const file = join(p, "public", "scene.ply");
+  writeFileSync(file, "first");
+  server = await startServer({ projectDir: p, res: "1080p", open: false });
+  const get = async (path: string) => {
+    const res = await fetch(server!.url + "/api/" + path);
+    assert.equal(res.status, 200);
+    return res.json() as Promise<Record<string, string>>;
+  };
+  const state = await get("state"), doc = await get("film");
+  for (const key of ["viewKey", "sceneKey", "fxKey", "walkKey"]) {
+    assert.ok(state[key]);
+    assert.equal(state[key], doc[key]);
+  }
+  const stamp = async () => (await get("scan-stamps"))["scene.ply"];
+  assert.equal(await stamp(), `5-${statSync(file).mtimeMs}`);
+  writeFileSync(file, "second");
+  assert.equal(await stamp(), `6-${statSync(file).mtimeMs}`);
+  unlinkSync(file);
+  assert.equal(await stamp(), undefined);
+});
+
 const cleanupTempProject = (dir: string): void => {
   try {
     removeTempProject(dir);
@@ -961,6 +991,7 @@ test(
 for (const [kind, res, startSize, width] of [
   ["radix", "4k", "4K", 3840], ["radix", "preview", "720p", 1280],
   ["radix", undefined, "1080p", 1920], ["spark", "preview", "720p", 640],
+  ["spark", undefined, "1080p", 1920],
 ] as const) {
   test(`window config and shape route for ${kind} at ${res ?? "default"}`, { timeout: 20_000 }, async (t) => {
     const root = mkdtempSync(join(tmpdir(), "review-shape-"));
@@ -989,7 +1020,11 @@ for (const [kind, res, startSize, width] of [
     assert.equal(cfg.projectShape, "16:9");
     assert.equal(cfg.startSize, startSize);
     assert.equal(cfg.size[0], width);
-    if (kind === "spark") {
+    if (kind === "spark" && res === undefined) {
+      assert.equal(cfg.res, "1080p");
+      assert.deepEqual(cfg.size, [1920, 1080]);
+    }
+    if (kind === "spark" && res === "preview") {
       assert.equal(cfg.res, "preview");
       assert.deepEqual(cfg.size, [640, 360]);
       const phone = join(root, "src/phone.ts");

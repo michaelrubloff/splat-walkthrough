@@ -7,8 +7,13 @@ import type { EntryRef, JsonValue } from "./filmEdit-types.ts";
 import { coveredPath, openHistory, outsideLabel } from "./history.mts";
 import type { RenderState } from "./render-types.ts";
 
+export type FilmTimings = { debounceMs: number; exportMs: number; bundleMs: number; totalMs: number };
+
 export type ChangeEvent =
-  | { type: "film"; engineKey: string; compileKey?: string; bundleHash: string; ms: number }
+  | {
+      type: "film"; engineKey: string; compileKey?: string; bundleHash: string; ms: number;
+      viewKey?: string; sceneKey?: string; fxKey?: string; walkKey?: string; timings?: FilmTimings;
+    }
   | { type: "versions" } // only the film files' versions changed (a comment or spacing): the server updates its film quietly and tells the pages, which refresh only the film's sourceVersions
   | { type: "error"; message: string }
   | { type: "notes" }
@@ -41,6 +46,7 @@ export type ExportChildOptions = {
 };
 
 export type WatchTestOptions = {
+  onStandbyReady?: (child: ChildProcess) => void;
   exportTimeoutMs?: number;
   exportCommand?: (projectDir: string) => ExportCommandSpec;
   initialFilmJson?: Buffer | null;
@@ -297,6 +303,11 @@ export const oneLineError = (err: unknown): string => {
   return extractStderrLine(raw);
 };
 
+const readExport = (projectDir: string) => {
+  const json = readFileSync(resolve(projectDir, "review", "out", "film.json"));
+  return { film: JSON.parse(json.toString("utf8")) as FilmDoc, json };
+};
+
 export const runExportChild = (
   projectDir: string,
   opts?: ExportChildOptions | ((child: ChildProcess) => void),
@@ -369,10 +380,8 @@ export const runExportChild = (
         return;
       }
       try {
-        const outPath = resolve(projectDir, "review", "out", "film.json");
-        const json = readFileSync(outPath);
-        const film = JSON.parse(json.toString("utf8")) as FilmDoc;
-        finish(() => res({ film, json }));
+        const result = readExport(projectDir);
+        finish(() => res(result));
       } catch (err) {
         finish(() => rej(err));
       }
@@ -391,6 +400,7 @@ const CHECK_TIMEOUT_MS = 15_000;
 export const runDraftCheck = (
   projectDir: string,
   cue: Record<string, JsonValue>,
+  onSpawn?: (child: ChildProcess) => void,
 ): Promise<{ ok: true } | { ok: false; reason: string }> =>
   new Promise((res, rej) => {
     const child = spawn(
@@ -398,6 +408,7 @@ export const runDraftCheck = (
       ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", reviewCli, "check-draft", projectDir, "--cue", "-"],
       { stdio: ["pipe", "pipe", "pipe"] },
     );
+    onSpawn?.(child);
     child.stdin?.on("error", () => {});
     child.stdin?.end(JSON.stringify(cue));
     let out = "";
@@ -439,6 +450,101 @@ export const runDraftCheck = (
   });
 
 type FilmExport = Awaited<ReturnType<typeof runExportChild>>;
+
+type DraftResult = Awaited<ReturnType<typeof runDraftCheck>>;
+type Job = { type: "export" } | { type: "check"; cue: Record<string, JsonValue> };
+type Answer = { type: "export" } | { type: "check"; result: DraftResult } | { type: "error"; message: string };
+
+// Two slots let a drop check its cue and immediately export without waiting
+// for the replacement to boot. An unready slot never delays a request.
+function createStandbys(root: string, options?: WatchTestOptions) {
+  const children = new Set<ChildProcess>();
+  const ready = new Set<ChildProcess>();
+  let closed = false;
+  const track = (child: ChildProcess) => {
+    children.add(child);
+    child.once("close", () => {
+      children.delete(child);
+      if (ready.delete(child)) start();
+    });
+  };
+  const start = () => {
+    if (closed || options?.exportCommand) return;
+    let child: ChildProcess;
+    try {
+      child = spawn(process.execPath, ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", reviewCli, "standby"],
+        { stdio: ["ignore", "ignore", "ignore", "ipc"] });
+    } catch {
+      return; // A fresh spawn will report the error if it persists.
+    }
+    track(child);
+    child.on("error", () => killProcess(child));
+    child.once("message", message => {
+      if (closed || (message as { type: string }).type !== "ready") return;
+      ready.add(child);
+      options?.onStandbyReady?.(child);
+    });
+  };
+  start();
+  start();
+
+  // An absent answer means transport failure. A project error is an answer
+  // and must be reported without running the project's code a second time.
+  const dispatch = async (job: Job, timeout: number): Promise<Answer | undefined> => {
+    if (closed) throw new Error("The window closed.");
+    const child = ready.values().next().value;
+    if (!child) return;
+    ready.delete(child);
+    try {
+      return await new Promise<Answer | undefined>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          killProcess(child);
+          reject(new Error(job.type === "check" ? "checking the effect took too long; try again"
+            : `the film export timed out after ${formatTimeoutSeconds(timeout)}`));
+        }, timeout);
+        child.once("close", () => {
+          clearTimeout(timer);
+          if (closed) reject(new Error("The window closed."));
+          else resolve(undefined);
+        });
+        child.once("message", message => {
+          clearTimeout(timer);
+          const answer = message as Answer;
+          if (answer.type === "error") reject(new Error(extractStderrLine(answer.message)));
+          else resolve(answer.type === job.type ? answer : undefined);
+        });
+        try {
+          child.send({ ...job, root }, err => { if (err) killProcess(child); });
+        } catch {
+          killProcess(child); // close resolves the job without an answer
+        }
+      });
+    } finally {
+      start();
+    }
+  };
+  return {
+    async exportFilm(): Promise<FilmExport> {
+      const ms = options?.exportTimeoutMs;
+      const timeoutMs = ms && Number.isFinite(ms) && ms > 0 ? ms : EXPORT_TIMEOUT_MS;
+      const answer = await dispatch({ type: "export" }, timeoutMs);
+      if (closed) throw new Error("The window closed.");
+      if (answer?.type === "export") return readExport(root);
+      return runExportChild(root, { timeoutMs, exportCommand: options?.exportCommand, onSpawn: track });
+    },
+    async checkDraft(cue: Record<string, JsonValue>): Promise<DraftResult> {
+      const answer = await dispatch({ type: "check", cue }, CHECK_TIMEOUT_MS);
+      if (closed) throw new Error("The window closed.");
+      if (answer?.type === "check") return answer.result;
+      return runDraftCheck(root, cue, track);
+    },
+    close() {
+      closed = true;
+      ready.clear();
+      for (const child of children) killProcess(child);
+    },
+  };
+}
 
 type FolderSlot = {
   label: string;
@@ -488,8 +594,8 @@ export const watchProject = (
   let filmTimer: ReturnType<typeof setTimeout> | null = null;
   let notesTimer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
-  let rerunQueued = false;
-  let activeChild: ChildProcess | null = null;
+  let scheduledAt: number | undefined;
+  let immediate = false;
 
   let lastFilmJson: Buffer | null = readInitialFilmJson(root, testOpts?.initialFilmJson);
   let lastBundleHash: string | null = testOpts?.initialBundleHash ?? null;
@@ -527,13 +633,17 @@ export const watchProject = (
     }
   };
 
-  const scheduleFilm = (): void => {
+  const scheduleFilm = (now = false): void => {
     if (closed) return;
-    if (running) {
-      rerunQueued = true;
+    scheduledAt ??= performance.now();
+    immediate ||= now;
+    if (running) return;
+    if (filmTimer !== null) clearTimeout(filmTimer);
+    if (immediate) {
+      filmTimer = null;
+      void runFilmBuild();
       return;
     }
-    if (filmTimer !== null) clearTimeout(filmTimer);
     filmTimer = setTimeout(() => {
       filmTimer = null;
       void runFilmBuild();
@@ -548,21 +658,23 @@ export const watchProject = (
     const requests = waiting;
     waiting = [];
     const started = performance.now();
+    const first = scheduledAt ?? started;
+    scheduledAt = undefined;
+    immediate = false;
+    const timings = { debounceMs: started - first, exportMs: 0, bundleMs: 0, totalMs: 0 };
+    const timed = async <T,>(key: "exportMs" | "bundleMs", run: () => Promise<T>) => {
+      const start = performance.now();
+      try {
+        return await run();
+      } finally {
+        timings[key] = performance.now() - start;
+      }
+    };
     try {
       const [expRes, buildRes] = await Promise.allSettled([
-        runExportChild(root, {
-          timeoutMs: testOpts?.exportTimeoutMs,
-          exportCommand: testOpts?.exportCommand,
-          onSpawn: (child) => {
-            activeChild = child;
-            if (closed) {
-              killProcess(child);
-            }
-          },
-        }),
-        build.rebuild(),
+        timed("exportMs", standby.exportFilm),
+        timed("bundleMs", () => build.rebuild()),
       ]);
-      activeChild = null;
       if (closed) {
         requests.forEach(r => r.reject(new Error("The window closed.")));
         return;
@@ -589,24 +701,26 @@ export const watchProject = (
 
         if (hadError || !sameFilmBody || !sameBundle) {
           hadError = false;
+          timings.totalMs = performance.now() - first;
           safeEmit({
             type: "film",
             engineKey: expRes.value.film.engineKey,
             compileKey: expRes.value.film.compileKey,
+            viewKey: expRes.value.film.viewKey,
+            sceneKey: expRes.value.film.sceneKey,
+            fxKey: expRes.value.film.fxKey,
+            walkKey: expRes.value.film.walkKey,
             bundleHash: nextHash,
             ms: Math.round(performance.now() - started),
+            timings,
           });
         } else if (!sameFilm) {
           safeEmit({ type: "versions" });
         }
       }
     } finally {
-      activeChild = null;
       running = false;
-      if (!closed && rerunQueued) {
-        rerunQueued = false;
-        scheduleFilm();
-      }
+      if (!closed && scheduledAt !== undefined) scheduleFilm();
     }
   };
 
@@ -795,6 +909,12 @@ export const watchProject = (
     retryTimer: null,
   };
 
+  // A draft API write also arrives through fs.watch, sometimes more than once.
+  // Suppress only the exact bytes already scheduled by buildNow.
+  let scheduledDrafts: Buffer | undefined;
+  const draftBytes = () => {
+    try { return readFileSync(join(reviewOutDir, "drafts.json")); } catch { return undefined; }
+  };
   const reviewSlot: FolderSlot = {
     label: "review",
     dir: reviewOutDir,
@@ -805,6 +925,9 @@ export const watchProject = (
       }
       if (sameName(filename, "drafts.json")) {
         safeEmit({ type: "requests" });
+        const bytes = scheduledDrafts && draftBytes();
+        if (bytes && scheduledDrafts?.equals(bytes)) return;
+        scheduledDrafts = undefined;
         scheduleFilm();
       }
     },
@@ -920,8 +1043,14 @@ export const watchProject = (
     // ignore
   }
 
+  const standby = createStandbys(root, testOpts);
   return {
     history,
+    buildNow: () => {
+      scheduledDrafts = draftBytes();
+      scheduleFilm(true);
+    },
+    checkDraft: standby.checkDraft,
     refresh: () => new Promise<FilmExport>((resolve, reject) => {
       if (closed) {
         reject(new Error("The window closed."));
@@ -943,10 +1072,7 @@ export const watchProject = (
         clearTimeout(notesTimer);
         notesTimer = null;
       }
-      if (activeChild) {
-        killProcess(activeChild);
-        activeChild = null;
-      }
+      standby.close();
       for (const slot of slots) {
         stopSlotRetry(slot);
         detachSlot(slot);

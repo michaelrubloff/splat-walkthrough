@@ -17,6 +17,7 @@ import type { FxItem } from "../../../core/src/track.ts";
 import type { Background, FilmDoc, Vec3 } from "../film-types.ts";
 import { applyItemValues, setItemValue } from "./liveValues.ts";
 import { scanUrl } from "./api.ts";
+import { timing } from "./timing.ts";
 import { gfxAt } from "./gfxFrame.ts";
 import {
   runRadixBench,
@@ -30,12 +31,41 @@ import { enginePathFor, type EnginePath } from "./enginePath.ts";
 import { createFrameRunner } from "./frameRunner.ts";
 import { rayOf, roomOf } from "./noteData.ts";
 import { createResizeQueue } from "./resizeQueue.ts";
+import { createFxSwap, type ScanTables } from "./remount.ts";
 import { checkAllocation, createRadixResize, useLiveLight } from "./radixResize.ts";
 import { createSortLoop } from "./sortLoop.ts";
 
 export type { BenchResult, RadixBenchResult, SparkBenchResult };
 
 export const supportsRadixResize = Boolean(projectPhone.reviewOptics);
+
+// Test only. The replacement runs inside createFxSwap's validation scope.
+export function swapFault(search: string) {
+  const params = new URLSearchParams(search);
+  if (params.get("test-fail-swap") !== "1") return;
+  let armed = true;
+  return (engine?: RadixEngine) => {
+    if (!armed) return;
+    armed = false;
+    if (params.get("test-validation") !== "1") {
+      timing?.step("test-throw");
+      throw Error("Forced swap failure");
+    }
+    const context = engine!.renderer.getContext() as unknown as {
+      getConfiguration(): { device: { createBuffer(desc: { size: number; usage: number }): { destroy(): void } } };
+    };
+    // MAP_READ may only be combined with COPY_DST. This is a GPU validation
+    // error, not a synchronous WebIDL exception. Let the real scope catch it.
+    context.getConfiguration().device.createBuffer({ size: 4, usage: 1 | 4 }).destroy();
+    timing?.step("test-validation");
+  };
+}
+
+// These exports are optional on the project's copy of the engine.
+const { takeTables, syncEffectsGlow, replaceEffects, warmEffects } = projectPhone as Partial<Pick<
+  typeof import("../../../core/src/phone.ts"), "takeTables" | "syncEffectsGlow" | "replaceEffects" | "warmEffects"
+>>;
+export type ViewOptions = { preloaded?: ScanTables; stamps?: FilmDoc["scanStamps"] };
 
 export const LIVE_SORT_TRIES = 0;
 const PORTAL_LIVE_SORT_TRIES = 1;
@@ -77,7 +107,8 @@ export type View = {
   canvasThumbJpeg: (targetWidth?: number) => Promise<string>;
   sortsPerSecond: () => number;
   sortError: () => string | null;
-  resize?: (size: [number, number]) => Promise<void>;
+  hasGraphics: boolean;
+  resize?: (size: [number, number], film?: FilmDoc) => Promise<void>;
   setFilm: (film: FilmDoc) => void;
   /** Change one Morph Lab value of the effect at `fxIndex` (an index into the film's fx items) now, without a reload. */
   setLiveValue: (fxIndex: number, key: string, value: number) => void;
@@ -86,6 +117,10 @@ export type View = {
   setBackground: (bg: Background | null) => Promise<void>;
   pick: (frame: number, px: number, py: number) => Promise<PickResult | null>;
   dispose: () => Promise<void>;
+  tables?: () => ScanTables;
+  swapFx?: (film: FilmDoc) => Promise<void>;
+  canSwapFx?: boolean;
+  canRemount?: boolean;
   canReloadInPlace: boolean;
   canvas: HTMLCanvasElement;
   gl: string;
@@ -151,6 +186,7 @@ const createRadixView = async (
   film: FilmDoc,
   size: [number, number],
   wantsLiveLight: (size: [number, number]) => boolean,
+  opts?: ViewOptions,
 ): Promise<View> => {
   const [width, height] = size;
   let currentFilm = film;
@@ -158,7 +194,7 @@ const createRadixView = async (
   const makeEngine = projectPhone.createEngine ?? projectPhone.getEngine;
   const canReloadInPlace = typeof projectPhone.createEngine === "function";
   // The engine's own copy: it reads its effect values from these items every frame, and the page's film must stay the file's values.
-  const liveFx = structuredClone(currentFilm.track.fx);
+  let liveFx = structuredClone(currentFilm.track.fx);
   const engine = (await makeEngine({
     width,
     height,
@@ -169,6 +205,7 @@ const createRadixView = async (
     cam: currentFilm.track.camera,
     film: currentFilm.track.film,
     fx: liveFx,
+    ...(takeTables && { stamps: opts?.stamps ?? currentFilm.scanStamps, preloaded: opts?.preloaded }),
     fit: needsFit(GFX),
     onGpu: (info) => {
       console.log(`[review] gpu: ${info.backend}, software=${info.software}, adapter=${info.adapter}`);
@@ -253,16 +290,27 @@ const createRadixView = async (
 
   const queue = createResizeQueue();
   const enqueueOp = queue.run;
-  let pendingFilm = film;
   let currentSize = size;
   let lastFrame = 0;
   let lastMode: Mode = "final";
-  const resizing = createRadixResize(engine, projectPhone.reviewOptics, async doc => {
+  const redraw = async (doc: FilmDoc) => {
     const input = doc.track.frames[Math.min(lastFrame, doc.track.frames.length - 1)];
     if (!input) throw new Error("The film has no frames.");
     await gfxAt(gfx, input.frame / doc.track.fps);
     await renderFrame(engine, input, lastMode);
-  });
+    timing?.draw(input.t ?? input.film?.t ?? input.frame / doc.track.fps);
+  };
+  const resizing = createRadixResize(engine, projectPhone.reviewOptics, redraw, syncEffectsGlow);
+  const fault = swapFault(window.location.search);
+  const swapFx = typeof replaceEffects === "function" && typeof warmEffects === "function" ? createFxSwap({
+    engine, enqueue: enqueueOp, warm: warmEffects,
+    replace: fault ? (...args) => { fault(engine); return replaceEffects(...args); } : replaceEffects,
+    setLive: fx => { liveFx = fx; },
+    redraw: async doc => {
+      await redraw(doc);
+      currentFilm = doc;
+    },
+  }) : undefined;
 
   let lastDrawMs = 0;
   type FrameRequest = { frame: number; mode: Mode };
@@ -273,6 +321,7 @@ const createRadixView = async (
       const t0 = performance.now();
       await renderFrame(engine, inp, req.mode);
       lastDrawMs = performance.now() - t0;
+      timing?.draw(inp.t ?? inp.film?.t ?? inp.frame / currentFilm.track.fps);
     });
     lastFrame = Math.max(0, Math.round(req.frame));
     lastMode = req.mode;
@@ -281,6 +330,7 @@ const createRadixView = async (
 
   return {
     enginePath: "radix",
+    hasGraphics: GFX.items.length > 0,
     get liveLight() { return resizing.liveLight; },
     backend: engine.gpu.backend,
     notices,
@@ -352,13 +402,12 @@ const createRadixView = async (
     },
 
     setFilm: (nextFilm: FilmDoc): void => {
-      pendingFilm = nextFilm;
-      if (nextFilm.track.shape === currentFilm.track.shape) currentFilm = nextFilm;
+      currentFilm = nextFilm;
     },
 
-    resize: !supportsRadixResize ? undefined : nextSize => {
-      const next = pendingFilm;
+    resize: !supportsRadixResize ? undefined : (nextSize, nextFilm) => {
       return enqueueOp(async () => {
+        const next = nextFilm ?? currentFilm;
         await resizing.resize(nextSize, next, currentFilm, wantsLiveLight(nextSize));
         currentFilm = next;
         currentSize = nextSize;
@@ -422,6 +471,10 @@ const createRadixView = async (
       });
     },
 
+    tables: takeTables && (() => takeTables(engine)),
+    canRemount: typeof takeTables === "function",
+    canSwapFx: !!swapFx,
+    swapFx,
     canReloadInPlace,
     canvas: engine.renderer.domElement,
     gl: engine.gpu.adapter,
@@ -528,6 +581,7 @@ const createSparkView = async (
 
   return {
     enginePath: "spark",
+    hasGraphics: GFX.items.length > 0,
     notices: [],
 
     drawLive: (frame: number, mode: Mode): Promise<void> =>
@@ -538,6 +592,7 @@ const createSparkView = async (
         try {
           gfx?.update(inp.frame / currentFilm.track.fps);
           await renderFrame(engine, inp, mode);
+          timing?.draw(inp.t ?? inp.film?.t ?? inp.frame / currentFilm.track.fps);
         } finally {
           engine.sortTries = prevSortTries;
         }
@@ -558,6 +613,7 @@ const createSparkView = async (
           gfx?.update(inp.frame / currentFilm.track.fps);
           const gaveUpBefore = engine.sortGaveUp;
           await renderFrame(engine, inp, mode);
+          timing?.draw(inp.t ?? inp.film?.t ?? inp.frame / currentFilm.track.fps);
           if (engine.sortGaveUp > gaveUpBefore) {
             const gaveUpRetry = engine.sortGaveUp;
             await renderFrame(engine, inp, mode);
@@ -732,9 +788,10 @@ export const createView = async (
   film: FilmDoc,
   size: [number, number],
   isPlaying: () => boolean,
+  opts?: ViewOptions,
 ): Promise<View> => {
   const path = enginePathFor(projectPhone);
   return path === "radix"
-    ? createRadixView(host, film, size, px => useLiveLight(path, px, isPlaying()))
+    ? createRadixView(host, film, size, px => useLiveLight(path, px, isPlaying()), opts)
     : createSparkView(host, film, size);
 };

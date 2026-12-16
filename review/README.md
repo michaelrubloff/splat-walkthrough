@@ -2,6 +2,9 @@
 
 An interactive browser window for checking any `splat-walkthrough` project's walk, timeline, sound and pinned notes on your graphics card. It runs against Remotion, HyperFrames and PlayCanvas projects without modifying their render code.
 
+Already connected and working submitted notes? Read [`mcp/instructions.md`](mcp/instructions.md) for that workflow.
+This README is setup and reference; use its matching section when you need a connection or command.
+
 ## Install
 
 Install its Node packages once (about 100 MB):
@@ -33,7 +36,7 @@ node <skill>/review/review.mts [serve] [project] [--port <n>] [--res 720p|1080p|
 | Option | Default | What it does |
 |---|---|---|
 | `--port <n>` | `0` (any free port) | TCP port to listen on (`127.0.0.1` only). Fails with a clear message if the port is already in use. |
-| `--res <size>` | Radix: `1080p`. Spark: `preview`. | Starting size for the review window. A saved browser choice takes precedence on Radix. |
+| `--res <size>` | `1080p` | Starting size for the review window. A saved browser choice takes precedence on Radix. |
 | `--no-open` | off | Print the local URL and stay running without opening a browser tab. |
 
 The command prints `http://127.0.0.1:<port>` once ready and shuts down cleanly on `SIGINT` or `SIGTERM`.
@@ -55,7 +58,7 @@ The browser remembers the size for the window's address. Use the same `--port` a
 
 Choose a shape to preview its framing and lens. Renders keep using the project's saved shape. **Use this shape** saves the preview shape to `src/blocking.ts` for future renders.
 
-Spark projects use `--res preview` or `--res 1080p`. Their default preview is 640 x 360 at 16:9. Size and shape switches appear only on Radix projects.
+Spark projects start at 1080p. `--res preview` starts them at 640 x 360 at 16:9 instead, for faster live play on a slow machine. Size and shape switches appear only on Radix projects.
 
 ### Export the film description (`export`)
 

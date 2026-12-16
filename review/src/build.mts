@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, resolve } from "node:path";
-import { context, type Plugin } from "esbuild";
+import { dirname, relative, resolve, sep } from "node:path";
+import { build, context, type Metafile, type Plugin } from "esbuild";
 import ts from "typescript";
 
+export type BundleReport = { arrow: boolean; holds: string[] };
+
 export type PageBuild = {
-  rebuild: () => Promise<{ hash: string; js: Uint8Array }>;
+  rebuild: () => Promise<{ hash: string; js: Uint8Array; report: BundleReport; importer?: string }>;
   dispose: () => Promise<void>;
 };
 
@@ -151,12 +153,46 @@ export const reviewPhoneSource = (source: string): string => {
   return source + `\nexport const reviewOptics = ${available} ? { ${names.join(", ")}, ...(typeof createFitLayer === "function" && { createFitLayer }) } : undefined;\n`;
 };
 
+const literalCue = (el: ts.Expression) => {
+  if (!ts.isObjectLiteralExpression(el)) return;
+  // A later spread or computed key could override a literal kind.
+  const kind = el.properties.findLast(prop =>
+    ts.isSpreadAssignment(prop) || ts.isComputedPropertyName(prop.name) ||
+    ((ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) && prop.name.text === "kind"));
+  if (!kind || !ts.isPropertyAssignment(kind) || ts.isComputedPropertyName(kind.name)) return;
+  if (ts.isStringLiteralLike(kind.initializer)) return { el, kind: kind.initializer.text };
+};
+
+const blankedMorph = (el: ts.ObjectLiteralExpression, file: ts.SourceFile): string => {
+  const live = new Set<ts.Node>();
+  for (const prop of el.properties) {
+    if (!ts.isPropertyAssignment(prop) || !(ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))) continue;
+    if (["radius", "softness", "style"].includes(prop.name.text)) live.add(prop.initializer);
+  }
+
+  // Fold line breaks between tokens, including line comments, without editing string contents.
+  let text = "";
+  let end = el.getStart(file);
+  const append = (node: ts.Node): void => {
+    const blank = live.has(node);
+    if (!blank && !ts.isToken(node)) {
+      node.getChildren(file).forEach(append);
+      return;
+    }
+    const gap = file.text.slice(end, node.getStart(file));
+    text += /[\r\n]/.test(gap) ? " " : gap;
+    text += blank ? "0" : node.getText(file);
+    end = node.end;
+  };
+  append(el);
+  return text;
+};
+
 /**
- * The page never reads the Morph Lab values written in blocking.ts's EFFECTS: it gets them from film.json and the engine
- * reads its own copy. Those values would still change the bundle's bytes, and so its hash, so every slider release
- * reloaded the page. Blank them (a pattern's `settings`, a morph's `radius`, `softness` and `style`) in the source the
- * bundle is built from, leaving every other byte, so that only a change the bundle really depends on changes the hash.
- * An EFFECTS that is not a plain array literal is left as it is (then every edit reloads, as before).
+ * Arrow graphics import motion.ts, which brings blocking.ts into the page bundle. Motion reads only the morph cues
+ * from EFFECTS, in order. The engine gets the full stack and live Morph Lab values from film.json. Keep just those
+ * cues and blank their live fields in the bundle copy so unrelated edits leave the bundle hash alone.
+ * Leave the whole array untouched unless it is a plain literal and every element has a known literal kind.
  */
 export const blankMorphLabValues = (source: string): string => {
   const file = ts.createSourceFile("blocking.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -168,22 +204,11 @@ export const blankMorphLabValues = (source: string): string => {
       let init: ts.Expression | undefined = decl.initializer;
       while (init && (ts.isAsExpression(init) || ts.isSatisfiesExpression(init) || ts.isParenthesizedExpression(init))) init = init.expression;
       if (!init || !ts.isArrayLiteralExpression(init)) continue;
-      for (const el of init.elements) {
-        if (!ts.isObjectLiteralExpression(el)) continue;
-        const name = (prop: ts.ObjectLiteralElementLike): string | undefined =>
-          ts.isPropertyAssignment(prop) && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) ? prop.name.text : undefined;
-        const kind = el.properties.find((prop) => name(prop) === "kind");
-        const kindText = kind && ts.isPropertyAssignment(kind) && ts.isStringLiteralLike(kind.initializer) ? kind.initializer.text : undefined;
-        for (const prop of el.properties) {
-          if (!ts.isPropertyAssignment(prop)) continue;
-          const key = name(prop);
-          const blank =
-            kindText === "pattern" && key === "settings" ? "{}"
-            : kindText === "morph" && (key === "radius" || key === "softness" || key === "style") ? "0"
-            : undefined;
-          if (blank !== undefined) cuts.push({ start: prop.initializer.getStart(file), end: prop.initializer.end, text: blank });
-        }
-      }
+      const cues = init.elements.map(literalCue);
+      if (!cues.every(cue => cue !== undefined)) continue;
+      // esbuild preserves multiline array layout. Even one leftover newline can change the bundle hash.
+      const morphs = cues.filter(cue => cue.kind === "morph").map(cue => blankedMorph(cue.el, file));
+      cuts.push({ start: init.getStart(file), end: init.end, text: `[${morphs.join(", ")}]` });
     }
   }
   let out = source;
@@ -191,15 +216,24 @@ export const blankMorphLabValues = (source: string): string => {
   return out;
 };
 
+export const hasArrowGraphic = (js: string): boolean => /kind:\s*["']arrow["']/.test(js);
+export const motionStub = 'throw new Error("arrow graphics need the walk, which this page bundle leaves out");';
+
 const createReviewPlugin = (
   projectSrc: string,
   threePkg: ResolvedPkg,
   sparkPkg: ResolvedPkg,
   radixPkg: ResolvedPkg,
+  hasArrow: () => boolean,
 ): Plugin => ({
   name: "splat-review-resolve",
   setup(build) {
     const optNamespace = "splat-review-optional";
+    const stubNamespace = "splat-review-no-walk";
+    build.onResolve({ filter: /^\.\/motion(\.ts)?$/ }, args => {
+      if (args.kind === "dynamic-import" && !hasArrow()) return { path: "motion", namespace: stubNamespace };
+    });
+    build.onLoad({ filter: /.*/, namespace: stubNamespace }, () => ({ contents: motionStub }));
 
     // Pin all three entry points and subpaths to the single resolved three installation
     // so three, three/webgpu, and three/tsl share one three.core.js in the bundle.
@@ -261,7 +295,7 @@ const createReviewPlugin = (
       return { path: resolve(projectSrc, rel) };
     });
 
-    // Values the page never reads must not change the bundle's hash (see blankMorphLabValues).
+    // Only motion's morph cues belong in the bundle's copy of EFFECTS (see blankMorphLabValues).
     build.onLoad({ filter: /[\\/]blocking\.ts$/ }, (args) => {
       if (resolve(args.path) !== resolve(projectSrc, "blocking.ts")) return;
       return { loader: "ts", contents: blankMorphLabValues(readFileSync(args.path, "utf8")) };
@@ -296,6 +330,17 @@ const createReviewPlugin = (
   },
 });
 
+const describeBundle = (root: string, inputs: Metafile["inputs"], arrow: boolean) => {
+  const projectPath = (path: string) => relative(root, resolve(path)).split(sep).join("/");
+  const files = Object.keys(inputs);
+  const paths = new Set(files.map(projectPath));
+  const holds = ["src/blocking.ts", "src/motion.ts"].filter(path => paths.has(path));
+  const report = { arrow, holds };
+  if (arrow || !holds.length) return { report };
+  const importer = files.find(file => inputs[file].imports.some(dep => !dep.external && projectPath(dep.path) === holds[0]));
+  return { report, importer: importer && projectPath(importer) };
+};
+
 export const createPageBuild = async (projectDir: string): Promise<PageBuild> => {
   const root = resolve(projectDir);
   const projectSrc = resolve(root, "src");
@@ -303,6 +348,8 @@ export const createPageBuild = async (projectDir: string): Promise<PageBuild> =>
   const sparkPkg = resolvePreferredPackage("@sparkjsdev/spark", root);
   const radixPkg = resolvePreferredPackage("@sparkjsdev/radix", root);
 
+  let arrow = false;
+  const plugins = [createReviewPlugin(projectSrc, threePkg, sparkPkg, radixPkg, () => arrow)];
   const ctx = await context({
     entryPoints: [entryFile],
     bundle: true,
@@ -310,11 +357,19 @@ export const createPageBuild = async (projectDir: string): Promise<PageBuild> =>
     target: "es2022",
     write: false,
     logLevel: "silent",
-    plugins: [createReviewPlugin(projectSrc, threePkg, sparkPkg, radixPkg)],
+    metafile: true,
+    plugins,
   });
 
   return {
-    rebuild: async (): Promise<{ hash: string; js: Uint8Array }> => {
+    rebuild: async () => {
+      // Export only GFX so the template's unused EXAMPLE items are shaken out.
+      const detection = await build({
+        stdin: { contents: 'export { GFX } from "@project/gfxItems.ts"', resolveDir: root },
+        plugins, bundle: true, write: false, format: "esm", target: "es2022",
+        treeShaking: true, minify: false, logLevel: "silent",
+      });
+      arrow = hasArrowGraphic(detection.outputFiles[0].text);
       const res = await ctx.rebuild();
       const out = res.outputFiles?.[0];
       if (!out) {
@@ -322,7 +377,7 @@ export const createPageBuild = async (projectDir: string): Promise<PageBuild> =>
       }
       const js = new Uint8Array(out.contents);
       const hash = createHash("sha256").update(js).digest("hex");
-      return { hash, js };
+      return { hash, js, ...describeBundle(root, res.metafile.inputs, arrow) };
     },
     dispose: async (): Promise<void> => {
       await ctx.dispose();

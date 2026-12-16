@@ -10,23 +10,59 @@ import { projectPoint, rayOf } from "../src/page/noteData.ts";
 const opts = { timeout: 1200 };
 const film = { track: { shape: "16:9", camera: { hFov: 64 }, size: [1920, 1080],
   frames: [{ pos: [2, 1, 3], quat: [0, Math.SQRT1_2, 0, Math.SQRT1_2] }] } } as FilmDoc;
-const setup = (kind: "radix" | "spark" = "radix") => {
+const setup = (kind: "radix" | "spark" = "radix", hasGraphics = false) => {
   let stored = "720p";
   let released = false;
   let doc = film;
   const calls: unknown[] = [];
   let allocate = async (_size: [number, number]) => {};
-  const view = { setFilm: (f: FilmDoc) => { doc = f; }, resize: (px: [number, number]) => {
-    calls.push(px); return allocate(px);
+  const view = { hasGraphics, setFilm: (f: FilmDoc) => { doc = f; }, resize: async (px: [number, number], next = doc) => {
+    calls.push(px); await allocate(px); doc = next;
   } };
   const switches = createSwitches(kind, film, {
     storage: { getItem: () => stored, setItem: (_k: string, v: string) => { stored = v; } } as unknown as Storage,
     startSize: "1080p", view: () => view, unavailable: () => released, changed: () => {},
+    remount: async () => {
+      calls.push(["remount", switches!.film.track.shape, switches!.size]);
+      doc = switches!.film;
+    },
     save: async (s: Shape) => { calls.push(s); return previewFilm(film, s); }, saved: () => {},
   });
   return { switches, calls, stored: () => stored, doc: () => doc,
     release: (v: boolean) => { released = v; }, allocate: (f: typeof allocate) => { allocate = f; } };
 };
+
+test("setProject follows a SHAPE edit when the window shows the project's shape", { timeout: 30_000 }, () => {
+  const s = setup().switches!;
+  const next = previewFilm(film, "9:16");
+  assert.equal(s.setProject(next), next);
+  assert.equal(s.shape, "9:16");
+  assert.equal(s.previewing, false);
+});
+
+test("setProject keeps the preview shape while previewing another", { timeout: 30_000 }, async () => {
+  const s = setup().switches!;
+  await s.chooseShape("1:1");
+  const next = previewFilm(film, "9:16");
+  assert.deepEqual(s.setProject(next), previewFilm(next, "1:1"));
+  assert.equal(s.projectShape, "9:16");
+  assert.equal(s.shape, "1:1");
+});
+
+test("choose remounts instead of resizing when the view has graphics", { timeout: 30_000 }, async () => {
+  const f = setup("radix", true), s = f.switches!;
+  await s.chooseShape("9:16");
+  await s.chooseSize("1080p");
+  assert.deepEqual(f.calls, [["remount", "9:16", "720p"], ["remount", "9:16", "1080p"]]);
+  assert.equal(f.doc(), s.film);
+  assert.equal(f.stored(), "1080p");
+});
+
+test("filmEventIsCurrent compares the walkKey", { timeout: 30_000 }, async () => {
+  const event = { engineKey: "e", bundleHash: "b", viewKey: "v", sceneKey: "s", fxKey: "f", walkKey: "w" };
+  const latest = async () => ({ ...event, walkKey: "new" });
+  assert.equal(await filmEventIsCurrent(event, undefined, () => false, () => true, latest), false);
+});
 
 test("stored size and project shape are active on load, and choosing 4K persists", opts, async () => {
   const f = setup(), s = f.switches!;
@@ -84,7 +120,7 @@ test("4K startup and remount retry once at 1080p and clear the size preference",
     const values = new Map<string, string>(stored ? [["review.size", stored]] : []);
     const storage = { getItem: values.get.bind(values), removeItem: values.delete.bind(values) } as unknown as Storage;
     const s = createSwitches("radix", film, { storage, startSize: stored ? "720p" : "4K", view: () => null,
-      unavailable: () => true, save: async () => film, saved: () => {}, changed: () => {} })!;
+      unavailable: () => true, save: async () => film, saved: () => {}, changed: () => {}, remount: async () => {} })!;
     // Also exercise a successful initial mount followed by a failed remount after a render.
     if (stored) await s.mount(async () => { assert.equal(s.size, "4K"); }, () => assert.fail());
     const attempts: string[] = [];
@@ -126,6 +162,20 @@ test("film events waiting on a shape save ignore superseded versions and keep la
 });
 
 test("Spark creates no switch controller", opts, () => { assert.equal(setup("spark").switches, null); });
+
+test("the saved-film check compares the new keys", { timeout: 30_000 }, async () => {
+  const saved = { engineKey: "e", bundleHash: "b", viewKey: "v", sceneKey: "s", fxKey: "f" };
+  for (const key of ["viewKey", "sceneKey", "fxKey"]) {
+    const current = async () => ({ ...saved, [key]: "new" });
+    assert.equal(await filmEventIsCurrent(saved, undefined, () => false, () => true, current), false);
+  }
+});
+
+test("an older event can still match a saved film by engine key and bundle", { timeout: 30_000 }, async () => {
+  const event = { engineKey: "e", bundleHash: "b" };
+  const latest = async () => ({ ...event, viewKey: "v", sceneKey: "s", fxKey: "f" });
+  assert.ok(await filmEventIsCurrent(event, undefined, () => false, () => true, latest));
+});
 
 test("a picked world point projects back onto its ray after changing shape", opts, () => {
   const ray = rayOf(film, 0, 1400, 620, [1920, 1080]);
