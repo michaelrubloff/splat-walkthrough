@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import urllib.error
 import zipfile
 
 import pytest
@@ -15,6 +16,13 @@ ROOT = SERVER.parent
 ENTRIES = {"walk-director", "sound-stage", "place-shifter", "splat-doctor"}
 
 
+def load_module(relative):
+    spec = importlib.util.spec_from_file_location(Path(relative).stem, ROOT / relative)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_dry_run_and_skill_archives(tmp_path):
     dist = tmp_path / "zips"
     output = subprocess.check_output([sys.executable, "-I", ROOT / "setup.py", "--dry-run",
@@ -23,15 +31,173 @@ def test_dry_run_and_skill_archives(tmp_path):
     assert Path(command).is_absolute() and Path(command).is_file()
     assert str(SERVER / "run_server.py") in output and "splat-tools" in output
     assert {p.stem for p in dist.glob("*.zip")} == ENTRIES
+    assert str(dist / "first-requests.txt") in output
+    assert (dist / "first-requests.txt").is_file()
     for p in dist.glob("*.zip"):
         with zipfile.ZipFile(p) as z:
             assert z.read("SKILL.md") == (ROOT / "skills" / p.stem / "SKILL.md").read_bytes()
 
 
+def test_first_requests_fill_paths(tmp_path):
+    requests = load_module("sample/first_requests.py")
+    samples = tmp_path / "Jane Doe" / "samples"
+    target = tmp_path / "first-requests.txt"
+    assert requests.write(samples, target) == target
+    text = target.read_text(encoding="utf-8")
+    sections = text.split("## ")[1:]
+    assert len(sections) == 4 and "{samples}" not in text
+    assert {section.splitlines()[0] for section in sections} == ENTRIES
+    for section in sections:
+        entry = section.splitlines()[0]
+        assert str(samples) in section
+        assert requests.TEMPLATES[entry].format(samples=samples) in section
+
+
+@pytest.fixture
+def setup(tmp_path):
+    module = load_module("setup.py")
+    module.LOG = tmp_path / "setup.log"
+    return module
+
+
+def test_step_ok_and_failure(setup, capsys):
+    setup.step(2, "Tools", lambda: "ok detail")
+    output = capsys.readouterr().out
+    assert "[2/7] Tools" in output and "ok detail" in output
+
+    def fail():
+        setup.LOG.write_text("".join(f"line {i}\n" for i in range(30)), encoding="utf-8")
+        raise subprocess.CalledProcessError(1, "installer")
+
+    with pytest.raises(SystemExit):
+        setup.step(3, "Server", fail)
+    output = capsys.readouterr().out
+    assert "failed" in output and f"Full log: {setup.LOG}" in output
+    assert [line for line in output.splitlines() if line.startswith("line ")] == [f"line {i}" for i in range(10, 30)]
+
+
+def test_setup_offline_sample_step(tmp_path, setup, fetch, monkeypatch, capsys):
+    def offline(*args, **kwargs):
+        raise urllib.error.URLError("offline")
+
+    fetch.ASSETS = {"scan.spz": "0" * 64}
+    monkeypatch.setattr(fetch.urllib.request, "urlopen", offline)
+    with pytest.raises(SystemExit):
+        setup.step(6, "Sample scans and finished walk (about 1 GB download)", lambda: fetch.fetch(tmp_path))
+    output = capsys.readouterr().out
+    assert "failed" in output and "run setup again" in output and fetch.RELEASE in output
+
+
+def test_setup_disk_full_keeps_recovery_message(setup, monkeypatch, capsys):
+    original_open = Path.open
+
+    def no_space(path, mode="r", *args, **kwargs):
+        if path == setup.LOG and "a" in mode:
+            raise OSError("log disk full")
+        return original_open(path, mode, *args, **kwargs)
+
+    def fail():
+        setup.LOG.write_text("last installer message\n", encoding="utf-8")
+        raise OSError("scan disk full")
+
+    monkeypatch.setattr(Path, "open", no_space)
+    with pytest.raises(SystemExit):
+        setup.step(6, "Sample scans and finished walk (about 1 GB download)", fail)
+    output = capsys.readouterr().out
+    assert "last installer message" in output and "scan disk full" in output
+    assert "samples-v1" in output and "run setup again" in output and f"Full log: {setup.LOG}" in output
+
+
+def test_setup_logs_both_streams(setup, capsys):
+    setup.run(sys.executable, "-c", "import sys; print('progress'); print('warning', file=sys.stderr)")
+    output = capsys.readouterr()
+    assert not output.out and not output.err
+    log = setup.LOG.read_text(encoding="utf-8")
+    assert "progress" in log and "warning" in log
+
+
+@pytest.mark.parametrize("frames", [60, 59])
+def test_setup_render_checks_clip(tmp_path, setup, monkeypatch, frames):
+    workspace = tmp_path / "Jane Doe"
+    project = workspace / "samples/queensboro_walk"
+    out = workspace / "setup-check/test_1080p.mp4"
+    python = workspace / "tools/python.exe"
+    calls = []
+
+    def fake_run(*args, cwd, **kwargs):
+        assert cwd == project
+        calls.append(list(map(str, args)))
+        return json.dumps({"streams": [{"width": 1920, "height": 1080, "nb_read_frames": str(frames)}]})
+
+    monkeypatch.setattr(setup, "run", fake_run)
+    if frames != 60:
+        with pytest.raises(ValueError, match="59"):
+            setup.test_render(python, project, out)
+        return
+    assert setup.test_render(python, project, out) == "1920x1080, 60 frames"
+    export, render, probe = calls
+    assert export[1:-1] == ["scripts/export-track.mts", "--frames", "0-59", "--out"]
+    track = Path(export[-1])
+    assert track.name == "test-track.json" and not track.parent.exists()
+    assert render == [str(python), "-I", "tools/hf_render.py", "--track", str(track), "--out", str(out),
+                      "--res", "1080p", "--mode", "final"]
+    assert "-count_frames" in probe and probe[-1] == str(out)
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_setup_seven_steps_and_connection(tmp_path, setup, monkeypatch, capsys, available):
+    home = tmp_path / "Jane Doe"
+    here = home / "checkout/perplexity"
+    (here / "server").mkdir(parents=True)
+    shutil.copytree(ROOT / "skills", here / "skills")
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(setup, "HERE", here)
+    monkeypatch.setattr(setup, "LAUNCHER", here / "server/run_server.py")
+    monkeypatch.setattr(sys, "argv", ["setup.py"])
+    monkeypatch.setattr(shutil, "which", lambda name: name)
+    monkeypatch.setattr(setup, "voice_models", lambda *args: None)
+    calls = []
+
+    def fake_run(*args, **kwargs):
+        calls.append(args)
+        if "--version" in args:
+            return "v22.13.0"
+        if here / "sample/fetch.py" in args and available:
+            (home / "splat-projects/samples/queensboro_walk/src").mkdir(parents=True)
+            (home / "splat-projects/samples/queensboro_walk/src/scene.json").write_text("{}")
+        if "--probe" in args:
+            assert (here / "server/local_config.json").is_file()
+            return "Local stdio check passed."
+        if "-count_frames" in args:
+            return '{"streams": [{"width": 1920, "height": 1080, "nb_read_frames": "60"}]}'
+
+    monkeypatch.setattr(setup, "run", fake_run)
+    if not available:
+        with pytest.raises(SystemExit):
+            setup.main()
+        output = capsys.readouterr().out
+        assert "6 GB" in output and "queensboro_walk" in output and "samples-v1" in output
+        assert "[7/7]" not in output and "run setup again" in output
+        return
+    setup.main()
+    output = capsys.readouterr().out
+    assert [line[:5] for line in output.splitlines() if line.startswith("[")] == [f"[{i}/7]" for i in range(1, 8)]
+    assert "[6/7] Sample scans and finished walk (about 1 GB download) ... ok" in output.splitlines()
+    assert "Connection check ... ok" in output.splitlines()
+    assert output.index("1920x1080, 60 frames") < output.index("Connection check")
+    assert "--probe" in calls[-1]
+    assert output.endswith(
+        "Add the server in Perplexity: Settings > MCP servers > Add server > Local (stdio)\n"
+        "  Name:       splat-tools\n"
+        f"  Command:    {setup.interpreter(home / 'splat-perplexity-venv')}\n"
+        f"  Arguments:  {setup.LAUNCHER}\n"
+        "Then fully quit Perplexity and reopen it.\n"
+        f"First requests with your paths: {here / 'dist/first-requests.txt'}\n"
+        f"Full log: {setup.LOG}\n")
+
+
 def test_setup_installs_review_window_once(tmp_path, monkeypatch):
-    spec = importlib.util.spec_from_file_location("entry_setup", ROOT / "setup.py")
-    setup = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(setup)
+    setup = load_module("setup.py")
     review = tmp_path / "review"
     review.mkdir()
     (review / "package-lock.json").write_text("{}", encoding="utf-8")
@@ -55,19 +221,17 @@ def test_setup_probes_installed_launcher_from_other_folder(tmp_path, configured)
     assert "Local stdio check passed." in output
 
 
-def test_empty_sample_release(tmp_path):
-    output = subprocess.check_output([sys.executable, "-I", ROOT / "sample/fetch.py",
-                                      str(tmp_path)], cwd=tmp_path, text=True)
+def test_empty_sample_release(tmp_path, fetch, capsys):
+    fetch.ASSETS = {}
+    fetch.fetch(tmp_path)
+    output = capsys.readouterr().out
     assert "samples-v1" in output and "pending" in output.lower()
     assert not list(tmp_path.rglob("*.ply"))
 
 
 @pytest.fixture
 def fetch():
-    spec = importlib.util.spec_from_file_location("sample_fetch", ROOT / "sample/fetch.py")
-    fetch = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(fetch)
-    return fetch
+    return load_module("sample/fetch.py")
 
 
 def test_verified_sample_download(tmp_path, fetch):
@@ -81,18 +245,23 @@ def test_verified_sample_download(tmp_path, fetch):
     assert target.read_bytes() == asset.read_bytes()
 
 
-def test_finished_release_relocates_outputs(tmp_path, fetch):
-    source = tmp_path / "sample-walk.zip"
+def write_walk(source):
     with zipfile.ZipFile(source, "w") as archive:
         archive.writestr("ENGINE.md", "# Engine: HyperFrames\n")
         archive.writestr("package.json", '{"name": "sample-walk"}')
         archive.writestr("scripts/portalcheck.mts", "old engine")
-        archive.writestr("src/scene.json", "{}")
+        archive.writestr("src/scene.json", json.dumps({"ply": "", "sky": "scene_sky.ply"}))
         state = {"project": True, "master": True,
                  "master_path": "out/sample-walk_master_v1.mp4", "share_path": "out/sample-walk_share_v1.mp4"}
         archive.writestr("perplexity_state.json", json.dumps(state))
         for key in ("master_path", "share_path"):
             archive.writestr(state[key], b"sample bytes")
+    return state
+
+
+def test_finished_release_relocates_outputs(tmp_path, fetch):
+    source = tmp_path / "sample-walk.zip"
+    state = write_walk(source)
     fetch.ASSETS = {source.name: fetch.digest(source)}
     fetch.RELEASE = tmp_path.as_uri() + "/"
     root = tmp_path / "installed"
@@ -104,6 +273,206 @@ def test_finished_release_relocates_outputs(tmp_path, fetch):
     (project / "src/scene.json").write_text("edited")
     fetch.fetch(root)
     assert (project / "src/scene.json").read_text() == "edited"
+
+
+@pytest.fixture
+def release(tmp_path, fetch, monkeypatch):
+    folder = tmp_path / "release"
+    folder.mkdir()
+    write_walk(folder / "walk.zip")
+    with zipfile.ZipFile(folder / "walk.zip", "a") as archive:
+        archive.writestr(".forked_from", b"\n2026-12-15T12:00:00\nengine: hyperframes\n")
+    (folder / "scan.spz").write_bytes(b"SPZ")
+    fetch.RELEASE = folder.as_uri() + "/"
+    fetch.ASSETS = {name: fetch.digest(folder / name) for name in ("walk.zip", "scan.spz")}
+    fetch.REBUILD = {"walk/public/scene.ply": ("scan.spz", hashlib.sha256(b"PLY").hexdigest())}
+    conversions = []
+
+    def convert(source, target):
+        assert source.read_bytes() == b"SPZ"
+        conversions.append(target)
+        target.write_bytes(b"PLY")
+
+    monkeypatch.setattr(fetch, "convert", convert, raising=False)
+    return conversions
+
+
+def assert_walk(root):
+    project = root / "samples/walk"
+    ply = project / "public/scene.ply"
+    assert ply.read_bytes() == b"PLY"
+    assert json.loads((project / "src/scene.json").read_bytes()) == {"ply": str(ply), "sky": "scene_sky.ply"}
+
+
+def test_fetch_rebuilds_scan_into_project(tmp_path, fetch, release, capsys):
+    fetch.fetch(tmp_path)
+    assert_walk(tmp_path)
+    origin = tmp_path / "samples/walk/.forked_from"
+    expected = f"{ROOT.parent / 'core'}\n2026-12-15T12:00:00\nengine: hyperframes\n"
+    assert origin.read_bytes() == expected.encode("utf-8")
+    assert "Verified walk/public/scene.ply (" in capsys.readouterr().out
+
+
+def test_fetch_rebuild_hash_mismatch_leaves_nothing(tmp_path, fetch, release):
+    fetch.REBUILD["walk/public/scene.ply"] = ("scan.spz", "0" * 64)
+    with pytest.raises(ValueError, match="SHA-256"):
+        fetch.fetch(tmp_path)
+    assert not (tmp_path / "samples/walk").exists()
+    assert not list(tmp_path.rglob("scene.ply*"))
+
+
+def test_fetch_second_run_skips_work(tmp_path, fetch, release, monkeypatch):
+    downloads = []
+    download = fetch.download
+
+    def counted(url, path, expected):
+        downloads.append(path.name)
+        download(url, path, expected)
+
+    monkeypatch.setattr(fetch, "download", counted)
+    fetch.fetch(tmp_path)
+    fetch.fetch(tmp_path)
+    assert len(release) == 1
+    assert downloads == ["walk.zip", "scan.spz"]
+
+
+def test_fetch_verified_install_with_low_space(tmp_path, fetch, release, monkeypatch):
+    fetch.REBUILD["second.ply"] = ("scan.spz", hashlib.sha256(b"PLY").hexdigest())
+    fetch.fetch(tmp_path)
+    usage = shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: usage._replace(free=10**9))
+    monkeypatch.setattr(fetch, "download", lambda *args: pytest.fail("download on verified install"))
+    monkeypatch.setattr(fetch, "convert", lambda *args: pytest.fail("conversion on verified install"))
+    fetch.fetch(tmp_path)
+    assert_walk(tmp_path)
+    assert (tmp_path / "samples/second.ply").read_bytes() == b"PLY"
+
+
+def test_fetch_refuses_rebuild_without_space(tmp_path, fetch, release, monkeypatch):
+    fetch.fetch(tmp_path)
+    fetch.REBUILD["second.ply"] = ("scan.spz", hashlib.sha256(b"PLY").hexdigest())
+    target = tmp_path / "samples/second.ply"
+    target.write_bytes(b"damaged")
+    usage = shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: usage._replace(free=10**9))
+    with pytest.raises(SystemExit, match="6 GB"):
+        fetch.fetch(tmp_path)
+    assert target.read_bytes() == b"damaged" and len(release) == 1
+
+
+def test_fetch_refuses_without_space(tmp_path, fetch, release, monkeypatch):
+    usage = shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: usage._replace(free=10**9))
+    with pytest.raises(SystemExit, match="6 GB") as error:
+        fetch.fetch(tmp_path)
+    assert str(tmp_path) in str(error.value)
+    assert not (tmp_path / "samples").exists()
+
+
+def test_fetch_paths_with_space(tmp_path, fetch, release):
+    root = tmp_path / "Jane Doe" / "splat-projects"
+    fetch.fetch(root)
+    assert_walk(root)
+
+
+def test_fetch_standalone_scan_interrupted(tmp_path, fetch, release, monkeypatch):
+    del fetch.ASSETS["walk.zip"]
+    fetch.REBUILD = {"second.ply": ("scan.spz", hashlib.sha256(b"PLY").hexdigest())}
+
+    def interrupted(source, target):
+        target.write_bytes(b"PL")
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fetch, "convert", interrupted)
+        with pytest.raises(OSError, match="disk full"):
+            fetch.fetch(tmp_path)
+    assert not list(tmp_path.rglob("second.ply*"))
+    fetch.fetch(tmp_path)
+    fetch.fetch(tmp_path)
+    assert (tmp_path / "samples/second.ply").read_bytes() == b"PLY"
+    assert len(release) == 1
+
+
+def test_fetch_converter_uses_ply_suffix(tmp_path, fetch, monkeypatch):
+    source = tmp_path / "Jane Doe.spz"
+    target = tmp_path / "Jane Doe.ply.part"
+    node = str(tmp_path / "node.exe")
+    monkeypatch.setattr(shutil, "which", lambda name: node)
+
+    def convert(args, *, check):
+        assert args[:3] == [node, ROOT / "node_modules/@playcanvas/splat-transform/bin/cli.mjs", source]
+        assert args[3].suffix == ".ply" and check
+        args[3].write_bytes(b"PLY")
+
+    monkeypatch.setattr(subprocess, "run", convert)
+    fetch.convert(source, target)
+    assert target.read_bytes() == b"PLY"
+
+
+def test_pack_project_portable(tmp_path):
+    packer = load_module("sample/pack_project.py")
+    project = tmp_path / "p"
+    state = {"master_path": "C:/Users/someone/p/out/p_master_v1.mp4",
+             "share_path": r"C:\Users\someone\p\out\p_share_v1.mp4",
+             "preview_path": "C:/Users/someone/p/out/preview.mp4", "master": True}
+    files = {
+        ".forked_from": "C:/Users/Jane Doe/checkout/core\n2026-12-15T12:00:00\nengine: hyperframes\n",
+        "README.md": (r"From `C:/Users/Jane Doe/fresh/splat-walkthrough/core` with `D:\Users\someone\x.ply` "
+                      r"linked as `public/scene.ply`."),
+        ".perplexity-actions/job/result.json": json.dumps(state),
+        ".perplexity-actions/other.bin": "action data",
+        "perplexity_passing_walk.json": json.dumps(state),
+        "perplexity_passing_walk.zip": "backup", "perplexity_passing_walk.ply": "backup scan",
+        "src/scene.json": json.dumps({"ply": "C:/Users/someone/x.ply", "sky": "scene_sky.ply"}),
+        "perplexity_state.json": json.dumps(state),
+        "public/scene.ply": "large", "public/scene_sky.ply": "sky", "node_modules/a.js": "package",
+        "out/p_master_v1.mp4": "master", "out/p_share_v1.mp4": "share", "tools/out/timeline.json": "{}",
+        "perplexity_j1.log": "job", "tools/out/hf_render.log": "render",
+        "perplexity_jobs.json": "{}", "perplexity_runlog.jsonl": "{}",
+        ".venv-tts/local.txt": "environment", "tools/__pycache__/tool.pyc": "cache",
+        "tools/out/splats.npy": "scan cache", "hyperframes/assets/app.js": "bundle",
+    }
+    for name, data in files.items():
+        path = project / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(data, encoding="utf-8", newline="\n")
+    (project / "hyperframes/assets/scene.ply").hardlink_to(project / "public/scene.ply")
+    archive = tmp_path / "p.zip"
+    names = packer.pack(project, archive)
+    with zipfile.ZipFile(archive) as z:
+        assert names == z.namelist()
+        assert set(names) == {".forked_from", "README.md", "src/scene.json", "perplexity_state.json",
+                              "public/scene_sky.ply", "out/p_master_v1.mp4", "out/p_share_v1.mp4",
+                              "tools/out/timeline.json"}
+        assert z.read(".forked_from") == b"\n2026-12-15T12:00:00\nengine: hyperframes\n"
+        assert z.read("README.md") == b"From `<local path>` with `<local path>` linked as `public/scene.ply`."
+        assert json.loads(z.read("perplexity_state.json")) == {
+            "master": True, "master_path": "out/p_master_v1.mp4", "share_path": "out/p_share_v1.mp4"}
+        assert json.loads(z.read("src/scene.json")) == {"ply": "", "sky": "scene_sky.ply"}
+    assert json.loads((project / "perplexity_state.json").read_bytes()) == state
+    assert (project / "README.md").read_text(encoding="utf-8") == files["README.md"]
+    assert (project / ".forked_from").read_bytes() == files[".forked_from"].encode("utf-8")
+
+
+@pytest.mark.parametrize("name, content", [
+    ("docs/ORIGIN", r"C:\Users\someone\checkout\core"),
+    (".forked_from", "C:/Users/someone/core\nC:/Users/someone/extra\n"),
+    ("README.md", "Unquoted C:/Users/someone/x.ply"),
+    ("docs/README.md", "From `C:/Users/someone/x.ply`"),
+    ("STATE.md", "C:\\Users\\someone\\"),
+    ("notes.TXT", "c:/users/someone/"),
+    ("other.json", json.dumps({"path": r"C:\Users\someone\x"})),
+])
+def test_pack_project_refuses_local_paths(tmp_path, name, content):
+    packer = load_module("sample/pack_project.py")
+    project = tmp_path / "p"
+    (project / name).parent.mkdir(parents=True)
+    (project / name).write_text(content, encoding="utf-8")
+    archive = tmp_path / "p.zip"
+    with pytest.raises(ValueError, match=name):
+        packer.pack(project, archive)
+    assert not archive.exists() and not (tmp_path / "p.zip.part").exists()
 
 
 def test_finished_sample_project_visible(configured):
@@ -123,6 +492,16 @@ def test_standalone_entry_material(entry):
     folder = ROOT / "entries" / entry
     readme = (folder / "README.md").read_text(encoding="utf-8")
     assert readme.count("how_to") >= 3 and f"{entry}.zip" in readme
+    templates = load_module("sample/first_requests.py").TEMPLATES
+    assert templates[entry].format(samples=r"C:\Users\<you>\splat-projects\samples") in readme
+    assert "If something goes wrong" in readme and "first-requests.txt" in readme
+    assert "../../sample/queensboro-walk.jpg" in readme and "samples-v1/queensboro-walk-share.mp4" in readme
+    needs = readme.split("## What you need")[1].split("## Install and run")[0]
+    assert "6 GB free" in needs and "about 10 GB" in needs and "2.6 GB" in needs
+    assert "Watch the sample Queensboro walk" in readme
+    assert "Finished 66-second walk" in (ROOT / "sample/README.md").read_text(encoding="utf-8")
+    for path in (folder / "README.md", ROOT / "README.md", ROOT / "sample/README.md"):
+        assert "pending" not in path.read_text(encoding="utf-8").lower()
     brief = (folder / "brief.md").read_text(encoding="utf-8")
     assert len([line for line in brief.splitlines() if line.startswith("## ")]) == 4
     assert all(text in brief for text in ("None (Local mode)", "PPLX 27B", "96 GB"))

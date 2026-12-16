@@ -1,6 +1,6 @@
 # Splat Doctor
 
-Trace a distracting patch, soft frame or bad export back to a measurement. For confirmed bright floaters, it can recolour the contributing splats in a separate repair copy.
+Check a distracting patch, soft frame or bad export against measurements. For confirmed bright floaters, make a separate repair copy.
 
 ## Who it is for
 
@@ -8,13 +8,15 @@ Capture technicians and editors deciding whether a problem needs a new export, a
 
 ## What you need
 
-Use a Dell Pro Max Tower T2 with NVIDIA RTX PRO 6000 Blackwell (96 GB), the Perplexity Portable Computer Windows app and PPLX 27B under Local. Budget about 2 GB for the toolchain, plus free space for the local model (about 20 GB), engine packages, scans and renders. Install Git, Python 3.12, Node 22.13+ LTS with npm, and FFmpeg with ffprobe on PATH.
+Use the Perplexity Portable Computer Windows app on a Dell Pro Max Tower T2 with NVIDIA RTX PRO 6000 Blackwell (96 GB). Install Git, Python 3.12, Node 22.13+ LTS with npm, and FFmpeg with ffprobe on PATH. Allow about 20 GB for PPLX 27B, 2 GB for tools and extra space for renders.
 
-Bring a local Gaussian PLY for a report, or the exact watched video and its matching project for frame-level diagnosis. The packaged sample release is pending.
+Use `queensboro-plaza.spz` and the finished `queensboro_walk` master. Both are included in setup.
+
+The [samples](../../sample/README.md) need 6 GB free, including about 1 GB of downloads. Allow about 10 GB total if you also want to make a new walk from the street scan. Walk Director converts the SPZ again and saves another 2.6 GB scan in your workspace.
 
 ## Install and run
 
-1. Clone the entry branch and run setup in PowerShell.
+1. In PowerShell, clone the entry branch and run setup. In an existing checkout, run just the last command.
 
    ```powershell
    git clone --branch perplexity https://github.com/michaelrubloff/splat-walkthrough.git
@@ -22,22 +24,34 @@ Bring a local Gaussian PLY for a report, or the exact watched video and its matc
    py -3.12 perplexity/setup.py
    ```
 
-   With an existing local checkout on the entry branch, run just the last command. Setup downloads dependencies and voice models, builds the skill zips and calls the server once.
-2. In Settings → MCP servers → Add server, choose **Local (stdio)**. Copy the printed Name, Command and Arguments fields exactly. The name is `splat-tools`.
-3. Where Plugins is available, upload `perplexity/dist/splat-doctor.zip`. The example requests also read the same instructions directly from the server.
-4. Download PPLX 27B under Settings → Local Inference. Start a new task, choose **Local → PPLX 27B**, and decline requests to switch to cloud inference.
+2. In Settings → MCP servers → Add server, choose **Local (stdio)**. Copy the printed Name, Command and Arguments for `splat-tools`. Fully quit Perplexity and reopen it.
+3. If Plugins is available, upload `perplexity/dist/splat-doctor.zip`.
+4. Download PPLX 27B under Settings → Local Inference. Start a new task and choose **Local → PPLX 27B**.
+5. Paste the Splat Doctor request from `perplexity\dist\first-requests.txt`. Setup fills in your path in place of the example below.
 
-## Three requests to paste
-
-> Call how_to for splat-doctor and read every page. Ask me for my scan path and a measured ceiling height. Make a report card for the scan and explain which subject needs the most viewing distance. Tell me when the scale is assumed.
-
-> Call how_to for splat-doctor and read every page. Ask which master I watched and the time of the soft frame. Open its matching project, inspect that moment and its neighbours, and quote the measured blur before recommending a fix.
-
-> Call how_to for splat-doctor and read every page. Ask for the matching project, master and timestamp of a white patch. Compare the bright splats with the nearby surface. If the measurements confirm floaters, make a clean scan copy and give me the before and after counts.
+> `Call how_to for splat-doctor and read every page. My scan is C:\Users\<you>\splat-projects\samples\queensboro-plaza.spz and its size is as captured. Report the scan's statistics and make a report card for it. Then open the project queensboro_walk and check the film I watched, C:\Users\<you>\splat-projects\samples\queensboro_walk\out\queensboro_walk_master_v1.mp4: it looked soft to me at about 7 seconds. Measure the video, measure the softness at that time, look at that frame and the frames beside it, and quote the measured blur and its time. Carry on through every step without asking me, then tell me what you found and where the report card is.`
 
 ## What you get
 
 Scan reports go to `out/report_card.md` in the reported workspace project. Repairs go to `out/repairs/*_clean.ply`. The tool returns the paths and measured counts. By default the workspace is `~/splat-projects`.
+
+[Watch the sample Queensboro walk (MP4)](https://github.com/michaelrubloff/splat-walkthrough/releases/download/samples-v1/queensboro-walk-share.mp4)
+
+![A frame from the Queensboro Plaza walk](../../sample/queensboro-walk.jpg)
+
+## If something goes wrong
+
+- If the tools are missing, fully quit Perplexity and reopen it after adding the server.
+- Run one request at a time, each in a new task. Select **Local → PPLX 27B** and decline any switch to cloud inference.
+- Allow about 1 minute for the first request. If setup fails, check `perplexity/setup.log` and run setup again after fixing the reported problem.
+
+## Two more requests
+
+Replace `<you>` with your Windows user folder name.
+
+> `Call how_to for splat-doctor and read every page. Measure C:\Users\<you>\splat-projects\samples\subway-concourse.spz at its captured size. Make a report card. Tell me which subject needs the most viewing distance and whether that view fits inside the scan. Carry on through every step without asking me, then give me the summary.`
+
+> `Call how_to for splat-doctor and read every page. Open queensboro_walk. Measure the master I watched at C:\Users\<you>\splat-projects\samples\queensboro_walk\out\queensboro_walk_master_v1.mp4. Check for repeated frames and abrupt changes. Quote the measurements and explain whether a planned hold accounts for any repeats. Carry on through every step without asking me, then give me the summary.`
 
 ## What runs locally
 

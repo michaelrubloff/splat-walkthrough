@@ -8,13 +8,15 @@ Editors and tour producers finishing a silent walkthrough.
 
 ## What you need
 
-Use a Dell Pro Max Tower T2 with NVIDIA RTX PRO 6000 Blackwell (96 GB), the Perplexity Portable Computer Windows app and PPLX 27B under Local. Budget about 2 GB for the toolchain, plus free space for the local model (about 20 GB), engine packages, scans and renders. Install Git, Python 3.12, Node 22.13+ LTS with npm, and FFmpeg with ffprobe on PATH.
+Use the Perplexity Portable Computer Windows app on a Dell Pro Max Tower T2 with NVIDIA RTX PRO 6000 Blackwell (96 GB). Install Git, Python 3.12, Node 22.13+ LTS with npm, and FFmpeg with ffprobe on PATH. Allow about 20 GB for PPLX 27B, 2 GB for tools and extra space for renders.
 
-Bring a completed local walkthrough project with its timeline, scan and 1080p master. The packaged sample release is pending. To prepare your own input from a scan, use the local server in a new Local task: call `how_to` with `walk-director`, read all pages and follow the steps through the master render. Then start this entry in a new task and select that project.
+Open the finished Queensboro Plaza project `queensboro_walk` directly. It includes the master and its matching timeline.
+
+The [samples](../../sample/README.md) need 6 GB free, including about 1 GB of downloads. Allow about 10 GB total if you also want to make a new walk from the street scan. Walk Director converts the SPZ again and saves another 2.6 GB scan in your workspace.
 
 ## Install and run
 
-1. Clone the entry branch and run setup in PowerShell.
+1. In PowerShell, clone the entry branch and run setup. In an existing checkout, run just the last command.
 
    ```powershell
    git clone --branch perplexity https://github.com/michaelrubloff/splat-walkthrough.git
@@ -22,22 +24,32 @@ Bring a completed local walkthrough project with its timeline, scan and 1080p ma
    py -3.12 perplexity/setup.py
    ```
 
-   With an existing local checkout on the entry branch, run just the last command. Setup downloads dependencies and voice models, builds the skill zips and calls the server once.
-2. In Settings → MCP servers → Add server, choose **Local (stdio)**. Copy the printed Name, Command and Arguments fields exactly. The name is `splat-tools`.
-3. Where Plugins is available, upload `perplexity/dist/sound-stage.zip`. The example requests also read the same instructions directly from the server.
-4. Download PPLX 27B under Settings → Local Inference. Start a new task, choose **Local → PPLX 27B**, and decline requests to switch to cloud inference.
+2. In Settings → MCP servers → Add server, choose **Local (stdio)**. Copy the printed Name, Command and Arguments for `splat-tools`. Fully quit Perplexity and reopen it.
+3. If Plugins is available, upload `perplexity/dist/sound-stage.zip`.
+4. Download PPLX 27B under Settings → Local Inference. Start a new task and choose **Local → PPLX 27B**.
+5. Paste the Sound Stage request from `perplexity\dist\first-requests.txt`. Copy the paragraph beginning with “Call how_to”.
 
-## Three requests to paste
-
-> Call how_to for sound-stage and read every page. Ask me which finished project to open. Add footsteps and room tone with no narration. Ask me to confirm floor materials and room acoustics, then deliver the checked mix and share copy.
-
-> Call how_to for sound-stage and read every page. Open the finished project I select. Ask for two facts I want a visitor to learn. Draft two English lines for the subject stops, show me the text for approval, then synthesize locally and deliver captions.
-
-> Call how_to for sound-stage and read every page. Ask me for a finished walk. Give it a wood-to-tile transition if I confirm those materials. Keep speech out, check the pauses for dead air, and tell me where the full and share mixes were saved.
+> `Call how_to for sound-stage and read every page. Open the project queensboro_walk. Write a narration for a first-time visitor walking from the sticker-covered no-turn sign to the food cart at Queensboro Plaza: six to eight short lines spread evenly across the whole walk, with no gap longer than ten seconds. "Queensboro" is a proper name; confirm it in names. The ground is asphalt for the whole walk and the room is outdoor. Add footsteps and a street ambience bed, mix it, and make the deliveries. Carry on through every step without asking me, then give me the summary.`
 
 ## What you get
 
 Find the versioned mixed MP4s in the project's `out/` folder. A narrated run also produces a subtitled master, share copy and SRT. The sound summary reports the paths. By default the workspace is `~/splat-projects`.
+
+[Watch the sample Queensboro walk (MP4)](https://github.com/michaelrubloff/splat-walkthrough/releases/download/samples-v1/queensboro-walk-share.mp4)
+
+![A frame from the Queensboro Plaza walk](../../sample/queensboro-walk.jpg)
+
+## If something goes wrong
+
+- If the tools are missing, fully quit Perplexity and reopen it after adding the server.
+- Run one request at a time, each in a new task. Select **Local → PPLX 27B** and decline any switch to cloud inference.
+- Allow about 3 minutes for the first request. If setup fails, check `perplexity/setup.log` and run setup again after fixing the reported problem.
+
+## Two more requests
+
+> `Call how_to for sound-stage and read every page. Open queensboro_walk. Use asphalt throughout and an outdoor street ambience. Add footsteps without narration. Check the steps and pauses, then deliver the full mix and share copy. Carry on through every step without asking me, then give me the summary.`
+
+> `Call how_to for sound-stage and read every page. Open queensboro_walk. Narrate the walk from the no-turn sign to the food cart in six short English lines, no more than ten seconds apart. Describe only what the visitor can see. Use asphalt and outdoor acoustics. Mix the voice with footsteps and street ambience and deliver the captioned copy and SRT. Carry on through every step without asking me, then give me the summary.`
 
 ## What runs locally
 

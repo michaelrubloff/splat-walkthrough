@@ -1,6 +1,6 @@
 # Place Shifter
 
-Cue snow, a light change or one of eight Morph Lab patterns when the walker reaches a subject. Twist the scan around a sculpture, cover the room in ornamental tiles or let a pattern fade at the next stop. To enter a second scan, walk through a ring or reveal the new room through one of eight moving masks with a clean, fire or plasma edge. Morph Lab by VibrantNebula (MIT).
+Time snow, a light change or a pattern to a stop in a walk. Open a doorway into a second scan with a ring or moving mask. Morph Lab by VibrantNebula (MIT).
 
 ## Who it is for
 
@@ -8,13 +8,15 @@ Artists and exhibit designers timing a change in a captured space to a visitor�
 
 ## What you need
 
-Use a Dell Pro Max Tower T2 with NVIDIA RTX PRO 6000 Blackwell (96 GB), the Perplexity Portable Computer Windows app and PPLX 27B under Local. Budget about 2 GB for the toolchain, plus free space for the local model (about 20 GB), engine packages, scans and renders. Install Git, Python 3.12, Node 22.13+ LTS with npm, and FFmpeg with ffprobe on PATH.
+Use the Perplexity Portable Computer Windows app on a Dell Pro Max Tower T2 with NVIDIA RTX PRO 6000 Blackwell (96 GB). Install Git, Python 3.12, Node 22.13+ LTS with npm, and FFmpeg with ffprobe on PATH. Allow about 20 GB for PPLX 27B, 2 GB for tools and extra space for renders.
 
-Bring a completed, surveyed local walkthrough with a checked route and master, plus a second Gaussian PLY for a doorway. The packaged sample release is pending. To prepare your own input from a scan, use the local server in a new Local task: call `how_to` with `walk-director`, read all pages and follow the steps through the master render. Then start this entry in a new task and select that project.
+Start with the finished Queensboro Plaza walk `queensboro_walk` and the doorway scan `chambers-street.ply`. Setup supplies both.
+
+The [samples](../../sample/README.md) need 6 GB free, including about 1 GB of downloads. Allow about 10 GB total if you also want to make a new walk from the street scan. Walk Director converts the SPZ again and saves another 2.6 GB scan in your workspace.
 
 ## Install and run
 
-1. Clone the entry branch and run setup in PowerShell.
+1. In PowerShell, clone the entry branch and run setup. In an existing checkout, run just the last command.
 
    ```powershell
    git clone --branch perplexity https://github.com/michaelrubloff/splat-walkthrough.git
@@ -22,22 +24,32 @@ Bring a completed, surveyed local walkthrough with a checked route and master, p
    py -3.12 perplexity/setup.py
    ```
 
-   With an existing local checkout on the entry branch, run just the last command. Setup downloads dependencies and voice models, builds the skill zips and calls the server once.
-2. In Settings → MCP servers → Add server, choose **Local (stdio)**. Copy the printed Name, Command and Arguments fields exactly. The name is `splat-tools`.
-3. Where Plugins is available, upload `perplexity/dist/place-shifter.zip`. The example requests also read the same instructions directly from the server.
-4. Download PPLX 27B under Settings → Local Inference. Start a new task, choose **Local → PPLX 27B**, and decline requests to switch to cloud inference.
+2. In Settings → MCP servers → Add server, choose **Local (stdio)**. Copy the printed Name, Command and Arguments for `splat-tools`. Fully quit Perplexity and reopen it.
+3. If Plugins is available, upload `perplexity/dist/place-shifter.zip`.
+4. Download PPLX 27B under Settings → Local Inference. Start a new task and choose **Local → PPLX 27B**.
+5. Paste the Place Shifter request from `perplexity\dist\first-requests.txt`. Setup fills in your path in place of the example below.
 
-## Three requests to paste
-
-> Call how_to for place-shifter and read every page. Ask which finished walk to open. At the first subject stop, begin medium snow. Leave the opening clear, compare the stills, and render a 1080p master when the effect passes.
-
-> Call how_to for place-shifter and read every page. Open the finished walk I choose. At the first subject stop, give the subject a medium kaleidoscope look. Fade it at the next stop. Show me the stills and report what fraction of pixels changed.
-
-> Call how_to for place-shifter and read every page. Ask for my finished walk, a second local scan and the subject stop where the room should change. Reveal the new room with a ribbon bloom mask and a fire edge. Check the landing and show me the sweep before rendering the master.
+> `Call how_to for place-shifter and read every page. Open the finished walk queensboro_walk. Begin medium snow around the walker 5 seconds after the opening and undo it at stop 1. Then add a doorway that opens at stop 1, near the food cart, into a second place named subway. The second scan is C:\Users\<you>\splat-projects\samples\chambers-street.ply; its size is as captured and the capture is upside down. Use the morph style with the ribbon bloom mask and a fire edge. If the doorway needs a longer film, the film may run up to 75 seconds: call add_doorway again with the length_s it suggests. Check the effects, render the effect stills and look at one, render the master, then give me the summary. Carry on through every step without asking me.`
 
 ## What you get
 
 The project's `perplexity_effects.json` holds the sheet you submit. The fitted cues, including a doorway morph, are in `perplexity_plan.json`. The `out/fx_stills/` folder holds comparison frames and `out/` holds the new numbered master and share copy. By default the workspace is `~/splat-projects`.
+
+[Watch the sample Queensboro walk (MP4)](https://github.com/michaelrubloff/splat-walkthrough/releases/download/samples-v1/queensboro-walk-share.mp4)
+
+![A frame from the Queensboro Plaza walk](../../sample/queensboro-walk.jpg)
+
+## If something goes wrong
+
+- If the tools are missing, fully quit Perplexity and reopen it after adding the server.
+- Run one request at a time, each in a new task. Select **Local → PPLX 27B** and decline any switch to cloud inference.
+- Allow about 9 minutes for the first request. If setup fails, check `perplexity/setup.log` and run setup again after fixing the reported problem.
+
+## Two more requests
+
+> `Call how_to for place-shifter and read every page. Open queensboro_walk. Leave the opening clear. Start medium snow around the walker five seconds in and fade it out at stop 1. Check the effect, compare the stills and render the master. Carry on through every step without asking me, then give me the summary.`
+
+> `Call how_to for place-shifter and read every page. Open queensboro_walk. At stop 1, centre a light kaleidoscope pattern on the food cart. Keep the opening clear. Check the effect, make comparison stills and show me one. Report the fraction of pixels that changed. Carry on through every step without asking me, then give me the summary.`
 
 ## What runs locally
 
