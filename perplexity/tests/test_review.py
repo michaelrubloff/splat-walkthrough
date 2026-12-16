@@ -25,7 +25,7 @@ import sys
 
 cmd, folder, *args = sys.argv[1:]
 project = Path(folder)
-if cmd == "serve" and not args:
+if cmd == "serve" and args == ["--res", "1080p"]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             (project / "get.txt").write_text(self.path)

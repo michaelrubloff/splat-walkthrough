@@ -55,8 +55,10 @@ def _start(project, script, record):
     detach = (dict(creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
               if os.name == "nt" else dict(start_new_session=True))
     with log_path.open("wb") as log:
-        child = subprocess.Popen(proc.node_cmd(script, "serve", project), cwd=project, env=proc.child_env(),
-                                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, **detach)
+        # A resolution the browser saved earlier must not shrink the window below 1080p.
+        child = subprocess.Popen(proc.node_cmd(script, "serve", project, "--res", "1080p"), cwd=project,
+                                 env=proc.child_env(), stdin=subprocess.DEVNULL, stdout=log,
+                                 stderr=subprocess.STDOUT, **detach)
     try:
         deadline = time.monotonic() + 40
         with log_path.open("r", encoding="utf-8", errors="replace") as lines:
