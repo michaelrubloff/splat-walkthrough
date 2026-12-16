@@ -169,7 +169,7 @@ test("page bundle stubs @project/gfxResolve.ts for older projects that have gfx.
 });
 
 test("a Morph Lab value edit changes neither compileKey nor the page bundle's hash; a graphic edit changes the hash", { timeout: 120_000 }, async (t) => {
-  const { directorFixture, removeTempProject } = await import("./helpers.mts");
+  const { directorFixture, removeTempProject, replaceEffectsExport } = await import("./helpers.mts");
   const dir = await directorFixture();
   let build: Awaited<ReturnType<typeof createPageBuild>> | undefined;
   t.after(async () => {
@@ -199,13 +199,48 @@ test("a Morph Lab value edit changes neither compileKey nor the page bundle's ha
 
   edit("kind: \"pattern\", mode: \"twist\"", "kind: \"pattern\", mode: \"fractalBreathing\"");
   assert.notEqual((await buildFilm(dir)).compileKey, before.film.compileKey);
-  assert.notEqual((await build.rebuild()).hash, before.hash, "a mode change still reloads");
+  assert.equal((await build.rebuild()).hash, before.hash, "a pattern mode change swaps effects");
+
+  const effectsHash = async (array: string) => {
+    writeFileSync(file, replaceEffectsExport(original, array));
+    return (await build!.rebuild()).hash;
+  };
+  assert.equal(await effectsHash("[]"), before.hash, "removing all non-morph cues");
+  assert.equal(await effectsHash('[{ kind: "night", at: 2 }]'), before.hash, "adding a non-morph cue");
+  const morph = '{ kind: "morph", at: 2, to: 1, via: 0, dur: 3, mask: "radial", from: [0, 0, 1.5], radius: 4 }';
+  const morphHash = await effectsHash(`[${morph}]`);
+  assert.notEqual(morphHash, before.hash, "adding a morph cue changes the bundle hash");
+  assert.equal(await effectsHash(`[{ kind: "night", at: 2 }, ${morph}, { kind: "snow", at: 5 }]`), morphHash);
+  assert.equal(await effectsHash(`[${morph.replace("radius: 4", "radius: 8")}]`), morphHash);
 
   edit("kind: \"sign\", name: \"Hanging sign\", t0: 2,", "kind: \"sign\", name: \"Hanging sign\", t0: 3,");
   assert.notEqual((await build.rebuild()).hash, before.hash, "a graphic's field is in the bundle");
 });
 
-test("blankMorphLabValues blanks only a pattern's settings and a morph's radius, softness and style", () => {
+test("adding or removing a non-morph effect leaves the bundle hash unchanged", { timeout: 30_000 }, () => {
+  const source = (items: string) => `export const EFFECTS = ([${items}] as const) satisfies readonly FxCue[];`;
+  const cue = '{ kind: "pattern", mode: "twist", settings: { radiusMeters: 3 } }';
+  assert.equal(blankMorphLabValues(source(cue)), source(""));
+  assert.equal(blankMorphLabValues(source(`${cue}, { 'kind': 'night', at: 2 },`)), source(""));
+});
+
+test("adding a morph cue changes the bundle hash", { timeout: 30_000 }, () => {
+  const cue = '{ kind: "morph", at: 2, dur: 3 }';
+  const source = (items: string) => `export const EFFECTS = [${items}];`;
+  assert.notEqual(blankMorphLabValues(source(cue)), blankMorphLabValues(source("")));
+  const second = '{ "kind": "morph", at: 8, dur: 1 }';
+  assert.equal(blankMorphLabValues(source(`${cue}, { kind: "night" }, ${second}`)), source(`${cue}, ${second}`));
+});
+
+test("an EFFECTS element that is not a literal keeps the array as it is", { timeout: 30_000 }, () => {
+  for (const element of ["...more", "cue", "makeCue()", "{ kind }", "{ kind: pick() }", "{ at: 2 }",
+    '{ kind: "night", ...overrides }', '{ kind: "night", [key]: value }']) {
+    const source = `export const EFFECTS = [{ kind: "morph", radius: 9 }, { kind: "night" }, ${element}];`;
+    assert.equal(blankMorphLabValues(source), source, element);
+  }
+});
+
+test("blankMorphLabValues keeps only morph cues, blanks their live values and preserves other exports", { timeout: 30_000 }, () => {
   const source = `export const EFFECTS: FxCue[] = [
   { kind: "dissolve", at: 1, speed: 4 },
   { kind: "pattern", mode: "twist", ramp: 2, settings: { radiusMeters: 3 } },
@@ -214,8 +249,11 @@ test("blankMorphLabValues blanks only a pattern's settings and a morph's radius,
 export const OTHER = [{ kind: "pattern", settings: { a: 1 } }];
 `;
   const out = blankMorphLabValues(source);
-  assert.equal(out, source
-    .replace("{ radiusMeters: 3 }", "{}").replace("radius: 5", "radius: 0").replace("softness: 0.5", "softness: 0").replace('"fire"', "0"));
+  assert.equal(out, `export const EFFECTS: FxCue[] = [
+  { kind: "morph", mask: "radial", dur: 2, radius: 0, softness: 0, style: 0 },
+];
+export const OTHER = [{ kind: "pattern", settings: { a: 1 } }];
+`);
   const odd = `export const EFFECTS = makeEffects();`;
   assert.equal(blankMorphLabValues(odd), odd);
 });

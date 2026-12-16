@@ -151,12 +151,21 @@ export const reviewPhoneSource = (source: string): string => {
   return source + `\nexport const reviewOptics = ${available} ? { ${names.join(", ")}, ...(typeof createFitLayer === "function" && { createFitLayer }) } : undefined;\n`;
 };
 
+const literalCue = (el: ts.Expression) => {
+  if (!ts.isObjectLiteralExpression(el)) return;
+  // A later spread or computed key could override a literal kind.
+  const kind = el.properties.findLast(prop =>
+    ts.isSpreadAssignment(prop) || ts.isComputedPropertyName(prop.name) ||
+    ((ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) && prop.name.text === "kind"));
+  if (!kind || !ts.isPropertyAssignment(kind) || ts.isComputedPropertyName(kind.name)) return;
+  if (ts.isStringLiteralLike(kind.initializer)) return { el, kind: kind.initializer.text };
+};
+
 /**
- * The page never reads the Morph Lab values written in blocking.ts's EFFECTS: it gets them from film.json and the engine
- * reads its own copy. Those values would still change the bundle's bytes, and so its hash, so every slider release
- * reloaded the page. Blank them (a pattern's `settings`, a morph's `radius`, `softness` and `style`) in the source the
- * bundle is built from, leaving every other byte, so that only a change the bundle really depends on changes the hash.
- * An EFFECTS that is not a plain array literal is left as it is (then every edit reloads, as before).
+ * Arrow graphics import motion.ts, which brings blocking.ts into the page bundle. Motion reads only the morph cues
+ * from EFFECTS, in order. The engine gets the full stack and live Morph Lab values from film.json. Keep just those
+ * cues and blank their live fields in the bundle copy so unrelated edits leave the bundle hash alone.
+ * Leave the whole array untouched unless it is a plain literal and every element has a known literal kind.
  */
 export const blankMorphLabValues = (source: string): string => {
   const file = ts.createSourceFile("blocking.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -168,20 +177,19 @@ export const blankMorphLabValues = (source: string): string => {
       let init: ts.Expression | undefined = decl.initializer;
       while (init && (ts.isAsExpression(init) || ts.isSatisfiesExpression(init) || ts.isParenthesizedExpression(init))) init = init.expression;
       if (!init || !ts.isArrayLiteralExpression(init)) continue;
-      for (const el of init.elements) {
-        if (!ts.isObjectLiteralExpression(el)) continue;
-        const name = (prop: ts.ObjectLiteralElementLike): string | undefined =>
-          ts.isPropertyAssignment(prop) && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) ? prop.name.text : undefined;
-        const kind = el.properties.find((prop) => name(prop) === "kind");
-        const kindText = kind && ts.isPropertyAssignment(kind) && ts.isStringLiteralLike(kind.initializer) ? kind.initializer.text : undefined;
+      const cues = init.elements.map(literalCue);
+      if (!cues.every(cue => cue !== undefined)) continue;
+      for (const [i, { el, kind }] of cues.entries()) {
+        if (kind !== "morph") {
+          // Include the element's leading trivia and its following comma, if any.
+          cuts.push({ start: el.pos, end: init.elements[i + 1]?.pos ?? init.elements.end, text: "" });
+          continue;
+        }
         for (const prop of el.properties) {
-          if (!ts.isPropertyAssignment(prop)) continue;
-          const key = name(prop);
-          const blank =
-            kindText === "pattern" && key === "settings" ? "{}"
-            : kindText === "morph" && (key === "radius" || key === "softness" || key === "style") ? "0"
-            : undefined;
-          if (blank !== undefined) cuts.push({ start: prop.initializer.getStart(file), end: prop.initializer.end, text: blank });
+          if (!ts.isPropertyAssignment(prop) || !(ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))) continue;
+          if (["radius", "softness", "style"].includes(prop.name.text)) {
+            cuts.push({ start: prop.initializer.getStart(file), end: prop.initializer.end, text: "0" });
+          }
         }
       }
     }
@@ -261,7 +269,7 @@ const createReviewPlugin = (
       return { path: resolve(projectSrc, rel) };
     });
 
-    // Values the page never reads must not change the bundle's hash (see blankMorphLabValues).
+    // Only motion's morph cues belong in the bundle's copy of EFFECTS (see blankMorphLabValues).
     build.onLoad({ filter: /[\\/]blocking\.ts$/ }, (args) => {
       if (resolve(args.path) !== resolve(projectSrc, "blocking.ts")) return;
       return { loader: "ts", contents: blankMorphLabValues(readFileSync(args.path, "utf8")) };
