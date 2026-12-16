@@ -161,6 +161,31 @@ const literalCue = (el: ts.Expression) => {
   if (ts.isStringLiteralLike(kind.initializer)) return { el, kind: kind.initializer.text };
 };
 
+const blankedMorph = (el: ts.ObjectLiteralExpression, file: ts.SourceFile): string => {
+  const live = new Set<ts.Node>();
+  for (const prop of el.properties) {
+    if (!ts.isPropertyAssignment(prop) || !(ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))) continue;
+    if (["radius", "softness", "style"].includes(prop.name.text)) live.add(prop.initializer);
+  }
+
+  // Fold line breaks between tokens, including line comments, without editing string contents.
+  let text = "";
+  let end = el.getStart(file);
+  const append = (node: ts.Node): void => {
+    const blank = live.has(node);
+    if (!blank && !ts.isToken(node)) {
+      node.getChildren(file).forEach(append);
+      return;
+    }
+    const gap = file.text.slice(end, node.getStart(file));
+    text += /[\r\n]/.test(gap) ? " " : gap;
+    text += blank ? "0" : node.getText(file);
+    end = node.end;
+  };
+  append(el);
+  return text;
+};
+
 /**
  * Arrow graphics import motion.ts, which brings blocking.ts into the page bundle. Motion reads only the morph cues
  * from EFFECTS, in order. The engine gets the full stack and live Morph Lab values from film.json. Keep just those
@@ -179,19 +204,9 @@ export const blankMorphLabValues = (source: string): string => {
       if (!init || !ts.isArrayLiteralExpression(init)) continue;
       const cues = init.elements.map(literalCue);
       if (!cues.every(cue => cue !== undefined)) continue;
-      for (const [i, { el, kind }] of cues.entries()) {
-        if (kind !== "morph") {
-          // Include the element's leading trivia and its following comma, if any.
-          cuts.push({ start: el.pos, end: init.elements[i + 1]?.pos ?? init.elements.end, text: "" });
-          continue;
-        }
-        for (const prop of el.properties) {
-          if (!ts.isPropertyAssignment(prop) || !(ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))) continue;
-          if (["radius", "softness", "style"].includes(prop.name.text)) {
-            cuts.push({ start: prop.initializer.getStart(file), end: prop.initializer.end, text: "0" });
-          }
-        }
-      }
+      // esbuild preserves multiline array layout. Even one leftover newline can change the bundle hash.
+      const morphs = cues.filter(cue => cue.kind === "morph").map(cue => blankedMorph(cue.el, file));
+      cuts.push({ start: init.getStart(file), end: init.end, text: `[${morphs.join(", ")}]` });
     }
   }
   let out = source;

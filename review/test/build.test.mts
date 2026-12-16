@@ -210,6 +210,8 @@ test("a Morph Lab value edit changes neither compileKey nor the page bundle's ha
   const morph = '{ kind: "morph", at: 2, to: 1, via: 0, dur: 3, mask: "radial", from: [0, 0, 1.5], radius: 4 }';
   const morphHash = await effectsHash(`[${morph}]`);
   assert.notEqual(morphHash, before.hash, "adding a morph cue changes the bundle hash");
+  assert.equal(await effectsHash(`[${morph},\n  { kind: "night", at: 2 },\n]`), morphHash);
+  assert.equal(await effectsHash(`[\r\n  { kind: "night", at: 2 },\r\n  ${morph}\r\n]`), morphHash);
   assert.equal(await effectsHash(`[{ kind: "night", at: 2 }, ${morph}, { kind: "snow", at: 5 }]`), morphHash);
   assert.equal(await effectsHash(`[${morph.replace("radius: 4", "radius: 8")}]`), morphHash);
 
@@ -222,6 +224,21 @@ test("adding or removing a non-morph effect leaves the bundle hash unchanged", {
   const cue = '{ kind: "pattern", mode: "twist", settings: { radiusMeters: 3 } }';
   assert.equal(blankMorphLabValues(source(cue)), source(""));
   assert.equal(blankMorphLabValues(source(`${cue}, { 'kind': 'night', at: 2 },`)), source(""));
+});
+
+test("a non-morph cue added on its own line next to a morph leaves the bundle copy unchanged", { timeout: 30_000 }, () => {
+  const morph = '{ kind: "morph", at: 2, dur: 3, radius: 4 }';
+  const night = '{ kind: "night", at: 2 }';
+  for (const nl of ["\n", "\r\n"]) {
+    const source = (array: string) => `// cues${nl}export const EFFECTS = (${array} as const);${nl}export const OTHER = 1;${nl}`;
+    const before = blankMorphLabValues(source(`[${morph}]`));
+    assert.equal(before, source('[{ kind: "morph", at: 2, dur: 3, radius: 0 }]'));
+    assert.equal(blankMorphLabValues(source(`[${morph},${nl}  ${night},${nl}]`)), before);
+    assert.equal(blankMorphLabValues(source(`[${nl}  ${night},${nl}  ${morph}${nl}]`)), before);
+    const formatted = morph.replace('at: 2, ', `at: 2, // seconds${nl}    `);
+    assert.equal(blankMorphLabValues(source(`[${formatted},${nl}  ${night},${nl}]`)), before);
+    assert.equal(blankMorphLabValues(source(`[${nl}  ${night},${nl}]`)), source("[]"));
+  }
 });
 
 test("adding a morph cue changes the bundle hash", { timeout: 30_000 }, () => {
@@ -249,9 +266,7 @@ test("blankMorphLabValues keeps only morph cues, blanks their live values and pr
 export const OTHER = [{ kind: "pattern", settings: { a: 1 } }];
 `;
   const out = blankMorphLabValues(source);
-  assert.equal(out, `export const EFFECTS: FxCue[] = [
-  { kind: "morph", mask: "radial", dur: 2, radius: 0, softness: 0, style: 0 },
-];
+  assert.equal(out, `export const EFFECTS: FxCue[] = [{ kind: "morph", mask: "radial", dur: 2, radius: 0, softness: 0, style: 0 }];
 export const OTHER = [{ kind: "pattern", settings: { a: 1 } }];
 `);
   const odd = `export const EFFECTS = makeEffects();`;
