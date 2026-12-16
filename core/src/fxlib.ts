@@ -1,7 +1,7 @@
 // Each draw reads the film clock, world-space lens and stored splat index. Seeking
 // to a frame selects the same objects and uniforms as rendering it in sequence.
 import { Color, Matrix4, Quaternion, Vector3 } from "three/webgpu";
-import { GpuSplats, SplatGenerator, TSL, type AnySplatObject, type SplatGeneratorContext, type SplatModifier, type TslNode } from "@sparkjsdev/radix";
+import { GpuSplats, SplatGenerator, SplatProjector, TSL, type AnySplatObject, type SplatGeneratorContext, type SplatModifier, type TslNode } from "@sparkjsdev/radix";
 import { FX_ON_SKY, fxDefGlows, fxMovesCapture, fxSkyAt, fxUnitColor, sceneLightAt, type SceneLight } from "./fxMath.ts";
 import {
   fxDissolveSplat, fxNightSplat, fxNightStarSplat, fxQuatMul, fxRippleSplat, fxScanSplat,
@@ -223,6 +223,11 @@ export function createWorldModifier(items: FxItem[], glowKey: number, clock: Tsl
 export type Fx = {
   extras: Extract<PlaceObject, { kind: "effect" }>[];
   install(layers: PlaceObject[][]): void;
+  uninstall(layers: PlaceObject[][]): void;
+  dispose(): void;
+  trackReader(object: AnySplatObject): AnySplatObject;
+  glowKey: number;
+  glow: number;
   bindLight(setLight: (light: SceneLight) => void): void;
   update(t: number, lens: Vector3): void;
   morphObject(index: number, entry: PlaceObject): AnySplatObject;
@@ -270,6 +275,12 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet): Fx {
   const lens = uniform(new Vector3());
   const extras: Fx["extras"] = [];
   const draws: ((time: number) => void)[] = [];
+  const generators = new Set<AnySplatObject["generator"]>();
+  const trackReader = (object: AnySplatObject) => {
+    generators.add(object.generator);
+    return object;
+  };
+  let removed = false;
   const patterns = new Map<FxItem, PatternUniforms>();
   const morphs = new Map<number, ReturnType<typeof createMorphDraw>>();
   for (const [index, it] of def.items.entries()) {
@@ -305,14 +316,14 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet): Fx {
       const { pos, scl, rgba } = generate(i);
       return GpuSplats.Splat(pos, scl, vec4(0, 0, 0, 1), rgba.rgb, rgba.a, uint(i));
     } };
-    const extra = { kind: "effect" as const, place: it.place, visible: false, object: { generator, count } };
+    const extra = { kind: "effect" as const, place: it.place, visible: false, object: trackReader({ generator, count }) };
     const [a, b] = fxWindow(it);
     draws.push(t => { extra.visible = t > a && t < b; });
     extras.push(extra);
   }
 
   return {
-    extras, glows: fxDefGlows(def),
+    extras, glows: fxDefGlows(def), glowKey: key, glow: def.glow, trackReader,
     bindLight(setLight) {
       const draw = (t: number) => setLight(sceneLightAt(def, t));
       draw(clock.value);
@@ -321,14 +332,14 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet): Fx {
     morphObject(index, entry) {
       const morph = morphs.get(index);
       if (!morph) throw new Error(`film frame names missing morph EFFECTS[${index}]`);
-      return morph.objectFor(entry);
+      return trackReader(morph.objectFor(entry));
     },
     install(layers) {
       for (const entry of layers.flat()) {
         if (entry.kind === "effect") continue;
         const items = modifiersFor(def, entry.place, entry.file).filter(it => it.kind !== "pattern" || it.mode !== 0 || it.layout || modes?.pattern);
         if (!items.length) continue;
-        const stored = entry.object;
+        const stored = entry.captured ??= entry.object;
         const volumes = items.filter(it => it.kind === "pattern" && (it.layout || modes?.pattern?.includes(0)));
         // The low index reads the original capture (including its SH and leaf remap).
         // The quotient selects a sector for each active volumetric layout in the ordered stack.
@@ -357,6 +368,7 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet): Fx {
           remap: entry.leaves ? "indices" : undefined, modifiers: [createWorldModifier(items, key, clock, lens, entry.matrix, patterns, undefined, modes?.pattern)],
         });
         const modified = { ...stored, generator };
+        trackReader(modified);
         const counts = new Map([[1, modified]]);
         const active = items.map(it => {
           const p = patterns.get(it);
@@ -386,7 +398,30 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet): Fx {
         layers[extra.place].push(extra);
       }
     },
+    uninstall(layers) {
+      removed = true;
+      for (const layer of layers) {
+        for (let i = layer.length - 1; i >= 0; i--) {
+          const entry = layer[i];
+          if (entry.kind !== "effect") entry.object = entry.captured ?? entry.object;
+          else if (extras.includes(entry)) layer.splice(i, 1);
+        }
+      }
+      draws.length = 0;
+    },
+    dispose() {
+      removed = true;
+      // Radix weakly caches programs by generator. Dropping it doesn't call writer.dispose().
+      // Free our private readers explicitly, never the shared capture readers. TSL uniforms
+      // have no dispose method and go away with their draw closures and programs.
+      for (const generator of generators) SplatProjector.dispose(generator);
+      generators.clear();
+      draws.length = extras.length = 0;
+      morphs.clear();
+      patterns.clear();
+    },
     update(t, camera) {
+      if (removed) return;
       clock.value = t;
       lens.value.copy(camera);
       for (const draw of draws) draw(t);

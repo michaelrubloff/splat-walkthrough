@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { basename, dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -694,6 +694,12 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
 
   const engineKey = engineKeyOf(track, reviewMarks.REVIEW_ENGINE_KEY);
   const compileKey = compileKeyOf(track, reviewMarks.REVIEW_ENGINE_KEY);
+  const scans = new Set(["scene.ply", ...(track.film?.places.flatMap(place => place.files) ?? [])]);
+  const scanStamps: Record<string, string> = {};
+  for (const name of scans) {
+    const stat = statSync(resolve(root, "public", name), { throwIfNoEntry: false });
+    if (stat?.isFile()) scanStamps[name] = `${stat.size}-${stat.mtimeMs}`;
+  }
 
   const glide =
     move === "glide" && tl.glide
@@ -742,16 +748,31 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     sound: findSound(root),
     engineKey,
     compileKey,
+    viewKey: viewKeyOf(track),
+    sceneKey: sceneKeyOf(track, reviewMarks.REVIEW_ENGINE_KEY),
+    fxKey: fxKeyOf(track),
+    walkKey: walkKeyOf(track),
+    scanStamps,
+    fxWindows: typeof trackMod.fxWindow === "function" ? track.fx?.items.map(trackMod.fxWindow) : undefined,
     drafts: draftPreviews,
     values: filmValues,
     ...(sourceVersions ? { sourceVersions } : {}),
   };
 };
 
+const hash = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
 const hashKey = (track: FilmDoc["track"], fx: unknown, reviewKey: unknown): string =>
-  createHash("sha256")
-    .update(JSON.stringify([track.scene, track.camera, track.size, track.film ?? null, fx ?? null, reviewKey ?? null]))
-    .digest("hex");
+  hash([track.scene, track.camera, track.size, track.film ?? null, fx ?? null, reviewKey ?? null]);
+
+export const viewKeyOf = (track: FilmDoc["track"]): string =>
+  hash([track.camera, track.size, track.lensMode ?? null, track.lensFov ?? null, track.shape ?? null]);
+
+export const walkKeyOf = (track: FilmDoc["track"]): string =>
+  hash([track.fps, track.frames.length, track.frames.map(f => [f.pos, f.quat])]);
+
+export const sceneKeyOf = (track: FilmDoc["track"], reviewKey: unknown): string =>
+  hash([track.scene, track.film ?? null, reviewKey ?? null]);
 
 /** Everything the page was built from: a change means the page must reload. */
 export const engineKeyOf = (track: FilmDoc["track"], reviewKey: unknown): string => hashKey(track, track.fx, reviewKey);
@@ -763,9 +784,8 @@ export const engineKeyOf = (track: FilmDoc["track"], reviewKey: unknown): string
  * `style`. The mode, `settings.pattern` (the reveal field is compiled in), mask, timing (`t0`, `ramp`, `back`, `dur`), centre, layout and places stay in the key: they pick
  * the compiled shader, the portal timing or the film's places. A film with no pattern or morph has compileKey === engineKey.
  */
-export const compileKeyOf = (track: FilmDoc["track"], reviewKey: unknown): string => {
-  const fx = track.fx;
-  if (!fx || !fx.items.some((it) => it.kind === "pattern" || it.kind === "morph")) return engineKeyOf(track, reviewKey);
+const compiledFx = (fx: FxDef | undefined) => {
+  if (!fx || !fx.items.some((it) => it.kind === "pattern" || it.kind === "morph")) return fx;
   const items = fx.items.map((it) => {
     if (it.kind === "pattern") {
       // settings.pattern picks the reveal field the shader is built with, so it stays in the key
@@ -778,7 +798,22 @@ export const compileKeyOf = (track: FilmDoc["track"], reviewKey: unknown): strin
     }
     return it;
   });
-  return hashKey(track, { ...fx, items }, reviewKey);
+  return { ...fx, items };
+};
+
+export const compileKeyOf = (track: FilmDoc["track"], reviewKey: unknown): string =>
+  hashKey(track, compiledFx(track.fx), reviewKey);
+
+export const fxKeyOf = (track: FilmDoc["track"]): string => {
+  const fx = compiledFx(track.fx);
+  if (!fx) return hash(null);
+  // The first draft starts with FX_LOOK, whereas the project's FX puts items first.
+  const { items: rawItems, ...look } = fx;
+  const items = rawItems.map(item => {
+    const { draft, draftId, ...effect } = item as typeof item & { draft?: boolean; draftId?: number };
+    return effect;
+  });
+  return hash({ items, ...look });
 };
 
 const sleepBuf = new Int32Array(new SharedArrayBuffer(4));

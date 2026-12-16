@@ -1,6 +1,8 @@
 import type { Shape } from "../../../core/src/shape.ts";
 import { previewFilm, windowSizePx, type WindowSize } from "./previewShape.ts";
 import { createSwitches, filmEventIsCurrent } from "./switches.ts";
+import { createResizeQueue } from "./resizeQueue.ts";
+import { freshMountOptions, releaseTables, runFilmEvent, sameFilmKeys, type ScanTables } from "./remount.ts";
 import type { Mode } from "@project/phone.ts";
 import type { Background, FilmDoc, Segment, Stale } from "../film-types.ts";
 import type { HistoryStep } from "../history.mts";
@@ -9,18 +11,21 @@ import { staleWarningLines } from "../renderFormat.ts";
 import type { RenderPanelState } from "../render-types.ts";
 import type { Request } from "../requests.mts";
 import type { EntryRef } from "../filmEdit-types.ts";
-import type { ChangeEvent } from "../watch.mts";
+import { timing } from "./timing.ts";
 import {
+  type ChangeEvent,
   checkScan,
   createNote,
   fetchFilm,
   fetchNotes,
+  fetchScanStamps,
   fetchState,
   mediaUrl,
   patchNote,
   removeNote,
   saveBackground,
   saveShape,
+  scanUrl,
 } from "./api.ts";
 import {
   ApiV1Error,
@@ -78,7 +83,7 @@ import {
 } from "./inspectorView.ts";
 import { retimeOps } from "../retime.ts";
 import type { EditOp, JsonValue } from "../filmEdit-types.ts";
-import { filmChangeNeedsReload, fxIndexOfSegment } from "./liveValues.ts";
+import { filmChangeFor, fxIndexOfSegment, hasFilmKeys } from "./liveValues.ts";
 import { noteAt, projectPoint } from "./noteData.ts";
 import { createNotesView, type NotePoint, type NotesView } from "./notesView.ts";
 import { createPlayer, type Player } from "./player.ts";
@@ -90,7 +95,7 @@ import {
   type LibraryDragData,
 } from "./libraryView.ts";
 import { createTimeline, type TimelineInfo, type TimelineView } from "./timelineView.ts";
-import { createView, supportsRadixResize, type BenchResult, type PickResult, type View } from "./view.ts";
+import { createView, supportsRadixResize, type BenchResult, type PickResult, type View, type ViewOptions } from "./view.ts";
 
 type ReviewConfig = {
   res: "preview" | WindowSize;
@@ -123,6 +128,10 @@ export type ReviewState = {
   loop: [number, number] | null;
   engineKey: string;
   compileKey: string;
+  viewKey?: string;
+  sceneKey?: string;
+  fxKey?: string;
+  walkKey?: string;
   bundleHash: string;
   error: string | null;
   reloads: number;
@@ -485,14 +494,31 @@ const mountWindowSwitches = (doc: FilmDoc): void => {
     unavailable: () => !state.ready || Boolean(fatalError) || scanReleasing || state.render.scanReleased
       || state.render.render.status === "running" || swapInFlight || pickingSpot || dropView.isPickArmed(),
     save: saveShape,
+    remount: async () => {
+      if (!switches || !view) throw new Error("The scan is not ready.");
+      // Film events and render release wait for switches.idle() while the picker owns the view.
+      swapWaitingForDraw = true;
+      try {
+        view.cancelPending?.();
+        await currentDrawPromise?.catch(() => {});
+        await view.idle?.();
+        await remountPreview(switches.film);
+      } catch (error) {
+        saveSessionAndReload();
+        throw error;
+      } finally {
+        swapWaitingForDraw = false;
+        if (state.playing) scheduleRaf();
+        else drainPendingExact();
+      }
+    },
     saved: savedFilm => {
       // The normal film event still updates notes, sound and timing. Keep the
       // mounted scan only if the saved engine inputs match the active preview.
       const before = view && film ? previewFilm(film, savedFilm.track.shape ?? "16:9").track : null;
       const inputs = (track: FilmDoc["track"]) => [track.scene, track.camera, track.size, track.film, track.fx];
-      if (before && JSON.stringify(inputs(before)) === JSON.stringify(inputs(savedFilm.track))) {
-        state.engineKey = savedFilm.engineKey;
-        state.compileKey = savedFilm.compileKey ?? savedFilm.engineKey;
+      if (before && film?.walkKey === savedFilm.walkKey && JSON.stringify(inputs(before)) === JSON.stringify(inputs(savedFilm.track))) {
+        rememberFilmKeys(savedFilm, state.bundleHash);
         savedShapeKey = savedFilm.engineKey;
       }
       renderView.setFilm(savedFilm);
@@ -612,8 +638,9 @@ const renderFlagsStrip = (): void => {
   elFlagsStrip.hidden = lines.length === 0;
 };
 
-const saveSessionAndReload = (): void => {
+const saveSessionAndReload = (event?: FilmChangeEvent): void => {
   if (reloading) return;
+  if (event) timing?.decision(event, "reload");
   reloading = true;
   const tlInfo = timeline.info();
   const ps = player ? player.state() : null;
@@ -633,6 +660,7 @@ const saveSessionAndReload = (): void => {
   } catch {
     // ignore storage errors
   }
+  if (event) timing?.reload();
   window.location.reload();
 };
 
@@ -1641,6 +1669,12 @@ const notesView: NotesView = createNotesView(elNotes, {
   },
 });
 
+const commitDrop: typeof createDraft = (draft) => {
+  if (!timing) return createDraft(draft);
+  const cancel = timing.post();
+  return createDraft(draft).catch(err => { cancel(); throw err; });
+};
+
 const dropView: DropView = createDropView(
   {
     stage: elStage ?? document.body,
@@ -1650,7 +1684,7 @@ const dropView: DropView = createDropView(
   {
     onPick: pickSpotAt,
     onCommitDraft: async (draft) => {
-      const created = await createDraft(draft);
+      const created = await commitDrop(draft);
       await refreshRequestsFromServer();
       agentBar.setStatus(`${draft.item?.name ?? created.id} draft added`, "ok");
       return created;
@@ -1848,7 +1882,7 @@ const handleLibraryDrop = async (_row: string, t: number, data: LibraryDragData)
   }
 
   try {
-    await createDraft(draft);
+    await commitDrop(draft);
     await refreshRequestsFromServer();
     agentBar.setStatus(`${dropEntry.name} draft added`, "ok");
   } catch (err) {
@@ -2358,11 +2392,37 @@ const syncSoundElement = (soundName: string | null, frame: number): void => {
 };
 
 type FilmChangeEvent = Extract<ChangeEvent, { type: "film" }>;
+// A view's own draw queue cannot span disposal. Keep render release and
+// return from taking the scan out from under a film refresh or remount.
+const scanQueue = createResizeQueue();
 let swapInFlight = false;
 let queuedFilmEvent: FilmChangeEvent | null = null;
 
-const currentFilmEvent = (ev: Pick<FilmChangeEvent, "engineKey" | "bundleHash">) =>
+const rememberFilmKeys = (doc: FilmDoc, bundleHash: string) => {
+  state.engineKey = doc.engineKey;
+  state.compileKey = doc.compileKey ?? doc.engineKey;
+  state.bundleHash = bundleHash;
+  state.viewKey = doc.viewKey;
+  state.sceneKey = doc.sceneKey;
+  state.fxKey = doc.fxKey;
+  state.walkKey = doc.walkKey;
+};
+
+const currentFilmEvent = (ev: FilmChangeEvent) =>
   filmEventIsCurrent(ev, switches?.idle(), () => queuedFilmEvent !== null, () => savedShapeKey !== null, fetchState);
+
+const changeFor = (ev: FilmChangeEvent, next?: FilmDoc) => {
+  const can = {
+    swap: !!(view?.canSwapFx && view.swapFx),
+    resize: !!view?.resize,
+    remount: !!(view?.canRemount && view.tables),
+    hasGraphics: !!view?.hasGraphics,
+  };
+  // A legacy engine (including Spark) or an old event still uses the compile key.
+  const version = next ? { ...next, bundleHash: ev.bundleHash } : ev;
+  const legacy = (!can.swap && !can.remount) || !hasFilmKeys(ev);
+  return filmChangeFor(state, version, can, film?.track.fx?.items, next?.track.fx?.items, legacy);
+};
 
 const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
   try {
@@ -2372,16 +2432,17 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     return;
   }
   if (reloading) return;
-  if (state.compileKey && state.bundleHash && filmChangeNeedsReload(state, ev)) {
-    saveSessionAndReload();
+  // A bundle cannot be replaced by the film JSON. For every in-page change
+  // decide again on the actual document, which can already be a later export.
+  const announced = changeFor(ev);
+  if (announced === "reload" && (ev.bundleHash !== state.bundleHash || !hasFilmKeys(ev))) {
+    saveSessionAndReload(ev);
     return;
   }
 
-  await initPromise;
-  if (reloading) return;
-
   if (fatalError !== null || !state.ready || !view || !player || !film) {
     if (renderView.state().scanReleased) {
+      timing?.decision(ev, "none");
       try {
         const nextFilm = await fetchFilm();
         if (!film || JSON.stringify(nextFilm) !== JSON.stringify(film)) {
@@ -2397,12 +2458,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
       }
       return;
     }
-    saveSessionAndReload();
-    return;
-  }
-
-  if (filmChangeNeedsReload(state, ev)) {
-    saveSessionAndReload();
+    saveSessionAndReload(ev);
     return;
   }
 
@@ -2415,8 +2471,9 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
   }
   if (reloading) return;
 
-  if (filmChangeNeedsReload(state, { ...nextFilm, bundleHash: state.bundleHash })) {
-    saveSessionAndReload();
+  const decision = changeFor(ev, nextFilm);
+  if (decision === "reload") {
+    saveSessionAndReload(ev);
     return;
   }
 
@@ -2435,13 +2492,25 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     await view.idle?.();
     if (reloading || fatalError !== null || !view || !player || !film) return;
 
+    timing?.decision(ev, decision, nextFilm.fxWindows);
     const prevSound = film.sound;
     const prevBackground = film.background;
+    const preview = switches?.setProject(nextFilm) ?? nextFilm;
+    if (decision === "remount") {
+      await remountPreview(preview);
+      timing?.step("remount-done");
+    } else if (decision === "swap") {
+      await view.swapFx!(preview);
+    } else if (decision === "resize") {
+      await view.resize!(currentSize(), preview);
+      timing?.step("resize-done");
+    } else {
+      view.setFilm(preview);
+    }
     film = nextFilm;
     ownChain = chainAfterFilm(ownChain, nextFilm);
     void library.refresh();
     state.stale = { ...nextFilm.stale };
-    view.setFilm(switches?.setProject(nextFilm) ?? nextFilm);
     view.applyValues(nextFilm.track.fx?.items ?? []); // a Morph Lab value changed by an edit, the agent or undo
     bgView.setSupportsBackground(nextFilm.supports.background, canDrawSky(nextFilm));
 
@@ -2503,6 +2572,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     }
     renderFlagsStrip();
     clearWatchError();
+    rememberFilmKeys(nextFilm, ev.bundleHash);
     state.updates += 1;
     showUpdateToast(ev.ms);
 
@@ -2541,7 +2611,8 @@ const enqueueFilmEvent = (ev: FilmChangeEvent): void => {
     let cur: FilmChangeEvent | null = ev;
     try {
       while (cur && !reloading) {
-        await applyFilmEvent(cur);
+        const event = cur;
+        await runFilmEvent(initPromise, () => scanQueue.run(() => applyFilmEvent(event)), () => saveSessionAndReload(event));
         cur = queuedFilmEvent;
         queuedFilmEvent = null;
       }
@@ -2572,21 +2643,14 @@ const handleReconnectState = async (): Promise<void> => {
     void refreshRequestsFromServer();
     void refreshHistoryFromServer();
     void refreshAgentStatus();
-    if (!await currentFilmEvent(s) || reloading) return;
     if (s.error) {
       showWatchError(s.error);
       return;
     }
-    if (
-      (state.compileKey && s.engineKey && (s.compileKey ?? s.engineKey) !== state.compileKey) ||
-      (state.bundleHash && s.bundleHash && s.bundleHash !== state.bundleHash) ||
-      (fatalError !== null && s.engineKey !== "" && s.bundleHash !== "")
-    ) {
-      saveSessionAndReload();
-      return;
-    }
     if (s.engineKey && s.bundleHash) {
-      enqueueFilmEvent({ type: "film", engineKey: s.engineKey, compileKey: s.compileKey, bundleHash: s.bundleHash, ms: 0 });
+      const event: FilmChangeEvent = { ...s, type: "film", ms: 0 };
+      timing?.event(event, film?.fxWindows ?? []);
+      enqueueFilmEvent(event);
     }
   } catch {
     // ignore transient reconnect state errors
@@ -2625,6 +2689,7 @@ const connectEvents = (): void => {
     if (!parsed || typeof parsed !== "object" || !("type" in parsed)) return;
     recordEvent(parsed);
     if (parsed.type === "film") {
+      timing?.event(parsed, film?.fxWindows ?? []);
       pendingWatchError = null;
       enqueueFilmEvent(parsed);
     } else if (parsed.type === "error") {
@@ -2658,6 +2723,7 @@ const connectEvents = (): void => {
 
 let canReloadViewInPlace = true;
 let filmChangedWhileReleased = false;
+let releasedTables: ScanTables | undefined;
 const elRenderPanel = document.createElement("div");
 elRenderPanel.id = "render-panel";
 elRenderPanel.className = "render-panel";
@@ -2676,9 +2742,10 @@ const renderEngineNotices = (notices: string[]): void => {
   elEngineNotices.hidden = notices.length === 0;
 };
 
-const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | null, fromSaved: boolean): Promise<void> => {
+const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | null, fromSaved: boolean, options?: ViewOptions): Promise<void> => {
   if (!elStage) throw new Error("page is missing the #stage element");
-  view = await createView(elStage, switches?.film ?? activeFilm, currentSize(), () => state.playing);
+  view = await createView(elStage, switches?.film ?? activeFilm, currentSize(), () => state.playing, options);
+  timing?.loaded(activeFilm.fxWindows ?? []);
   canReloadViewInPlace = view.canReloadInPlace;
   state.gl = view.gl;
   softwareRenderer = isSoftwareRenderer(view);
@@ -2729,15 +2796,15 @@ const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | n
   requestedLiveFrame = -1;
   requestedLiveVersion = -1;
   state.exact = exact;
-  state.playing = false;
   state.ready = true;
 };
 
-const mountScanView = async (doc: FilmDoc, background: Background | null, fromSaved: boolean): Promise<void> => {
-  if (!switches) return mountAtCurrentSize(doc, background, fromSaved);
+const mountScanView = async (doc: FilmDoc, background: Background | null, fromSaved: boolean, tables?: ScanTables): Promise<void> => {
+  const options = tables && await freshMountOptions(tables, fetchScanStamps, scanUrl);
+  if (!switches) return mountAtCurrentSize(doc, background, fromSaved, options);
   const attempt = async () => {
     try {
-      await mountAtCurrentSize(doc, background, fromSaved);
+      await mountAtCurrentSize(doc, background, fromSaved, options);
     } catch (error) {
       const failed = view;
       view = null;
@@ -2748,6 +2815,16 @@ const mountScanView = async (doc: FilmDoc, background: Background | null, fromSa
   await switches.mount(attempt, () => {
     renderEngineNotices([...(view?.notices ?? []), "The window could not draw at 4K. It opened at 1080p."]);
   });
+};
+
+const remountPreview = async (preview: FilmDoc): Promise<void> => {
+  if (!view) throw new Error("The scan is not ready.");
+  const outgoing = view;
+  view = null;
+  state.ready = false;
+  const tables = await releaseTables(outgoing);
+  await mountScanView(preview, state.background, false, tables);
+  if (!view) throw new Error("The scan did not mount.");
 };
 
 const releaseScanForRender = async (): Promise<void> => {
@@ -2777,19 +2854,38 @@ const releaseScanForRender = async (): Promise<void> => {
   view = null;
   state.ready = false;
   canvasFrame = -1;
-  if (activeView) {
-    await activeView.dispose();
-  }
+  releasedTables = activeView ? await releaseTables(activeView) : undefined;
   updateHud();
 };
 
 const reloadScanAfterRender = async (): Promise<void> => {
+  const tables = releasedTables;
+  releasedTables = undefined;
+  if (tables && film && canReloadViewInPlace && !filmChangedWhileReleased) {
+    try {
+      const fresh = await fetchFilm();
+      if (!sameFilmKeys(film, fresh)) filmChangedWhileReleased = true;
+      else {
+        film = fresh;
+        switches?.setProject(fresh);
+      }
+    } catch {
+      saveSessionAndReload();
+      return;
+    }
+  }
   if (!film || !canReloadViewInPlace || filmChangedWhileReleased) {
     filmChangedWhileReleased = false;
     saveSessionAndReload();
     return;
   }
-  await mountScanView(film, state.background, false);
+  try {
+    await mountScanView(film, state.background, false, tables);
+    rememberFilmKeys(film, state.bundleHash);
+  } catch {
+    saveSessionAndReload();
+    return;
+  }
   scanReleasing = false;
   clearError();
   updateHud();
@@ -2798,8 +2894,8 @@ const reloadScanAfterRender = async (): Promise<void> => {
 const renderView: RenderView = createRenderView({
   button: document.getElementById("btn-render") as HTMLButtonElement | null,
   panel: elRenderPanel,
-  onReleaseScan: releaseScanForRender,
-  onReloadScan: reloadScanAfterRender,
+  onReleaseScan: () => scanQueue.run(releaseScanForRender),
+  onReloadScan: () => scanQueue.run(reloadScanAfterRender),
   onStateChange: () => {
     state.render = renderView.state();
     syncSwitches();
@@ -2860,8 +2956,7 @@ const init = async (): Promise<void> => {
 
   film = await fetchFilm();
   mountWindowSwitches(film);
-  state.engineKey = film.engineKey;
-  state.compileKey = film.compileKey ?? film.engineKey;
+  rememberFilmKeys(film, serverState.bundleHash);
   state.stale = { ...film.stale };
   document.title = `${film.project.name} - review`;
 

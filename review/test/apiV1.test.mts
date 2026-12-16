@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { request as httpRequest } from "node:http";
 import { test, type TestContext } from "node:test";
 import { deleteDraft } from "../src/drafts.mts";
+import { handleApiV1, type ApiV1Deps } from "../src/apiV1.mts";
 import { fileVersion } from "../src/filmEdit.mts";
 import { killProcessTreeSync } from "../src/renderRunner.mts";
 import { startServer, type ServerOptions } from "../src/server.mts";
@@ -524,6 +525,33 @@ const aDraft = (over: Record<string, unknown> = {}) => ({
 });
 
 const aMorph = { kind: "morph", at: 2, to: 1, via: 0, dur: 3, mask: "radial", from: [0, 0, 1.5] };
+
+test("a draft POST asks for a build at once, as do update and delete", { timeout: 30_000 }, async t => {
+  const root = tempProject(RADIX_FIXTURE, { name: "draft-build" });
+  t.after(() => removeTempProject(root));
+  let builds = 0, checks = 0;
+  const route = async (method: string, path: string, body?: unknown) => {
+    let status = 0;
+    const deps = {
+      root, oneLineError: String,
+      buildNow() { builds++; },
+      async checkDraft() { checks++; return { ok: true }; },
+      readBody: async () => ({ ok: true, text: JSON.stringify(body ?? {}) }),
+      sendJson(_: unknown, code: number) { status = code; },
+    } as unknown as ApiV1Deps;
+    await handleApiV1(deps, {} as never, {} as never, method, new URL("http://localhost/api/v1/drafts" + path));
+    return status;
+  };
+  assert.equal(await route("POST", "", aDraft()), 200);
+  assert.equal(builds, 1);
+  assert.equal(checks, 1);
+  assert.equal(await route("PATCH", "/d1", { text: "new" }), 200);
+  assert.equal(builds, 2);
+  assert.equal(await route("DELETE", "/d1"), 200);
+  assert.equal(builds, 3);
+  assert.equal(await route("DELETE", "/d1"), 200);
+  assert.equal(builds, 3);
+});
 const R = "/api/v1/requests";
 const create = (w: Running, over: Record<string, unknown> = {}) => expectRoute(w, "POST /api/v1/drafts", "POST", "/api/v1/drafts", aDraft(over), 200);
 

@@ -3,7 +3,7 @@ import { applyEdit, EditConflictError, EditRefusedError, fileVersion } from "./f
 import type { EditOp, EntryRef, FilmFile } from "./filmEdit-types.ts";
 import type { FilmDoc } from "./film-types.ts";
 import { NO_PAGE, type AgentLink, type StillResult } from "./agentLink.mts";
-import { runDraftCheck, type ChangeEvent } from "./watch.mts";
+import type { ChangeEvent, watchProject } from "./watch.mts";
 import { addDraft, checkDraftPatch, checkNewDraft, loadDrafts, mutateDrafts, updateDraft } from "./drafts.mts";
 import { HistoryConflictError, outsideLabel, type History } from "./history.mts";
 import { couldNotRun, runPortalCheck, touchesPortals, type PortalCheckStore } from "./portalCheck.mts";
@@ -27,6 +27,8 @@ const MAX_STILL_BYTES = 4 * 1024 * 1024;
 
 export type ApiV1Deps = {
   root: string;
+  buildNow: () => void;
+  checkDraft: ReturnType<typeof watchProject>["checkDraft"];
   state: () => WindowState;
   /** The film as last built (null before the first build): the source of a request's `activeNow`. */
   film: () => FilmDoc | null;
@@ -539,12 +541,14 @@ async function handleRequests(
         draft.cue !== null &&
         !(draft.key !== undefined && loadDrafts(d.root).some((x) => x.key === draft.key))
       ) {
-        const checked = await runDraftCheck(d.root, draft.cue);
+        const checked = await d.checkDraft(draft.cue);
         if (!checked.ok) {
           return send(422, { error: `The effect was not added: ${checked.reason}. Change the cue and drop it again.` });
         }
       }
-      return send(200, { request: draftToRequest(addDraft(d.root, draft)) });
+      const request = draftToRequest(addDraft(d.root, draft));
+      d.buildNow();
+      return send(200, { request });
     }
     if (parts.length === 2) {
       if (!allow("PATCH, DELETE")) return;
@@ -564,7 +568,9 @@ async function handleRequests(
         if (!current) return send(404, { error: `no draft ${id}; read GET /api/v1/requests for the ids` });
         const locked = lockedLine({ id, stage: current.stage, status: current.status });
         if (locked) return send(409, { error: locked });
-        return send(200, { request: draftToRequest(updateDraft(d.root, num, patch)) });
+        const request = draftToRequest(updateDraft(d.root, num, patch));
+        d.buildNow();
+        return send(200, { request });
       }
       const outcome = mutateDrafts<{ deleted: boolean; locked?: string }>(d.root, (drafts) => {
         const idx = drafts.findIndex((x) => x.id === num);
@@ -574,6 +580,7 @@ async function handleRequests(
         drafts.splice(idx, 1);
         return { save: true, value: { deleted: true } };
       });
+      if (outcome.deleted) d.buildNow();
       return outcome.locked ? send(409, { error: outcome.locked }) : send(200, outcome);
     }
     send(404, { error: `No route /api/v1${route}. See review/README.md for /api/v1.` });

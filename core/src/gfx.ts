@@ -680,7 +680,8 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
     for (const setLight of lights) setLight(light);
   };
   // Effects use mid-readout time, while the item animation starts at the frame timestamp.
-  if (lights.length) e.effects?.bindLight(updateLights);
+  e.bindLights = lights.length ? fx => fx.bindLight(updateLights) : undefined;
+  if (e.effects) e.bindLights?.(e.effects);
   const preparers = built.filter(({ b }) => b.prepare);
   const prepared = Promise.resolve();
   return {

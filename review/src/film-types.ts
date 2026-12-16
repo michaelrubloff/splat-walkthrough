@@ -61,6 +61,12 @@ export type FilmDoc = {
   sound: string | null; // a file name in public/
   engineKey: string; // sha256 of what the engine was built from; a change means the page must reload
   compileKey: string; // what the project's own engine was compiled from; equal to engineKey for now
+  viewKey: string;
+  sceneKey: string;
+  fxKey: string;
+  walkKey: string;
+  scanStamps: Record<string, string>;
+  fxWindows?: [number, number][]; // active intervals from the project's track module, for edit timing
   drafts: DraftPreview[]; // one per open draft that names an effect or a graphic, in id order
   values?: FilmValues; // what the inspector shows; absent in a film from an older window
   sourceVersions?: Partial<Record<FilmFile, string>>; // the versions (as GET /api/v1/versions) of the film files this export was built from
