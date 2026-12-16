@@ -137,7 +137,10 @@ export function defaultCases(film: FilmDoc, source: string): Case[] {
   } }]);
   variant("remove stack", [night, snow], []);
   const lens = /\bconst\s+LENS_HFOV\s*(?::\s*number\s*)?=\s*(\d+(?:\.\d+)?)\b/.exec(source);
-  result.push({ name: "camera LENS_HFOV", frames: "auto", expect: "reload",
+  // An arrow keeps the walk (and blocking.ts) in the page bundle; other graphics remount to rebuild.
+  const graphics = film.values?.graphics ?? [];
+  const lensExpect = graphics.some(g => g.kind === "arrow") ? "reload" : graphics.length ? "remount" : "resize";
+  result.push({ name: "camera LENS_HFOV", frames: "auto", expect: lensExpect,
     change: lens ? [{ blocking: { find: lens[0], replace: lens[0].slice(0, -lens[1].length) + (Number(lens[1]) + 1) } }] : [],
     skip: lens ? undefined : "No numeric LENS_HFOV declaration" });
   return result;

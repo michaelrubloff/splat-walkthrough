@@ -71,7 +71,12 @@ test("defaults include skipped point drops, a concrete pattern, sky, both glow d
   for (const token of ["pattern", "sky", "glow on", "glow off"]) {
     assert.ok(cases.some(c => !c.skip && c.name.includes(token)), token);
   }
-  assert.ok(cases.some(c => c.expect === "reload"));
+  // The lens case expects what the page does: resize without graphics, remount with them, reload with an arrow.
+  const lensExpect = (doc: typeof film) => defaultCases(doc, src).find(c => c.name === "camera LENS_HFOV")?.expect;
+  const withGraphics = (kinds: string[]) => ({ ...film, values: { ...film.values!, graphics: kinds.map(kind => ({ kind })) } }) as typeof film;
+  assert.equal(lensExpect(withGraphics([])), "resize");
+  assert.equal(lensExpect(withGraphics(["sign"])), "remount");
+  assert.equal(lensExpect(withGraphics(["sign", "arrow"])), "reload");
 });
 
 test("guarded restoration handles multiple writes and avoids overwriting intervening edits", bounded, t => {
