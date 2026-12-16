@@ -2,6 +2,9 @@ import type { Shape } from "../../../core/src/shape.ts";
 import type { Background, FilmDoc } from "../film-types.ts";
 import type { NewNote, Note } from "../notes.mts";
 
+// Keep the film keys and optional build timings in sync with the SSE producer.
+export type { ChangeEvent } from "../watch.mts";
+
 export type ServerState = {
   engineKey: string;
   compileKey?: string;

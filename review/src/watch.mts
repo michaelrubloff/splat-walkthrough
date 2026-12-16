@@ -7,8 +7,13 @@ import type { EntryRef, JsonValue } from "./filmEdit-types.ts";
 import { coveredPath, openHistory, outsideLabel } from "./history.mts";
 import type { RenderState } from "./render-types.ts";
 
+export type FilmTimings = { debounceMs: number; exportMs: number; bundleMs: number; totalMs: number };
+
 export type ChangeEvent =
-  | { type: "film"; engineKey: string; compileKey?: string; bundleHash: string; ms: number }
+  | {
+      type: "film"; engineKey: string; compileKey?: string; bundleHash: string; ms: number;
+      timings?: FilmTimings;
+    }
   | { type: "versions" } // only the film files' versions changed (a comment or spacing): the server updates its film quietly and tells the pages, which refresh only the film's sourceVersions
   | { type: "error"; message: string }
   | { type: "notes" }
@@ -488,7 +493,7 @@ export const watchProject = (
   let filmTimer: ReturnType<typeof setTimeout> | null = null;
   let notesTimer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
-  let rerunQueued = false;
+  let scheduledAt: number | undefined;
   let activeChild: ChildProcess | null = null;
 
   let lastFilmJson: Buffer | null = readInitialFilmJson(root, testOpts?.initialFilmJson);
@@ -529,10 +534,8 @@ export const watchProject = (
 
   const scheduleFilm = (): void => {
     if (closed) return;
-    if (running) {
-      rerunQueued = true;
-      return;
-    }
+    scheduledAt ??= performance.now();
+    if (running) return;
     if (filmTimer !== null) clearTimeout(filmTimer);
     filmTimer = setTimeout(() => {
       filmTimer = null;
@@ -548,9 +551,20 @@ export const watchProject = (
     const requests = waiting;
     waiting = [];
     const started = performance.now();
+    const first = scheduledAt ?? started;
+    scheduledAt = undefined;
+    const timings = { debounceMs: started - first, exportMs: 0, bundleMs: 0, totalMs: 0 };
+    const timed = async <T,>(key: "exportMs" | "bundleMs", run: () => Promise<T>) => {
+      const start = performance.now();
+      try {
+        return await run();
+      } finally {
+        timings[key] = performance.now() - start;
+      }
+    };
     try {
       const [expRes, buildRes] = await Promise.allSettled([
-        runExportChild(root, {
+        timed("exportMs", () => runExportChild(root, {
           timeoutMs: testOpts?.exportTimeoutMs,
           exportCommand: testOpts?.exportCommand,
           onSpawn: (child) => {
@@ -559,8 +573,8 @@ export const watchProject = (
               killProcess(child);
             }
           },
-        }),
-        build.rebuild(),
+        })),
+        timed("bundleMs", () => build.rebuild()),
       ]);
       activeChild = null;
       if (closed) {
@@ -589,12 +603,14 @@ export const watchProject = (
 
         if (hadError || !sameFilmBody || !sameBundle) {
           hadError = false;
+          timings.totalMs = performance.now() - first;
           safeEmit({
             type: "film",
             engineKey: expRes.value.film.engineKey,
             compileKey: expRes.value.film.compileKey,
             bundleHash: nextHash,
             ms: Math.round(performance.now() - started),
+            timings,
           });
         } else if (!sameFilm) {
           safeEmit({ type: "versions" });
@@ -603,10 +619,7 @@ export const watchProject = (
     } finally {
       activeChild = null;
       running = false;
-      if (!closed && rerunQueued) {
-        rerunQueued = false;
-        scheduleFilm();
-      }
+      if (!closed && scheduledAt !== undefined) scheduleFilm();
     }
   };
 

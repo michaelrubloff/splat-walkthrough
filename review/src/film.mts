@@ -742,6 +742,7 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     sound: findSound(root),
     engineKey,
     compileKey,
+    fxWindows: typeof trackMod.fxWindow === "function" ? track.fx?.items.map(trackMod.fxWindow) : undefined,
     drafts: draftPreviews,
     values: filmValues,
     ...(sourceVersions ? { sourceVersions } : {}),

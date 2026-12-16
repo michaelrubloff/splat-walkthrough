@@ -186,6 +186,28 @@ test("watchProject is exported as a function", () => {
   assert.equal(typeof watchProject, "function");
 });
 
+test("film event carries per-step timings", TEST_TIMEOUT, async (t) => {
+  const dir = tempProject(TEST_PROJECT, { name: "watch-timing" });
+  const events: ChangeEvent[] = [];
+  let watcher: ReturnType<typeof watchProject> | undefined;
+  t.after(() => {
+    watcher?.close();
+    cleanupTempProject(dir);
+  });
+  watcher = watchProject(dir, {
+    rebuild: async () => ({ hash: "forced", js: new Uint8Array() }),
+    dispose: async () => {},
+  }, event => events.push(event));
+  await watcher.refresh();
+  const event = events.find(e => e.type === "film");
+  assert.ok(event?.timings);
+  for (const key of ["debounceMs", "exportMs", "bundleMs", "totalMs"] as const) {
+    assert.ok(Number.isFinite(event.timings[key]) && event.timings[key] >= 0, key);
+  }
+  assert.ok(event.timings.totalMs >= event.timings.exportMs);
+  assert.ok(event.timings.totalMs >= event.timings.bundleMs);
+});
+
 test("watched film files enter history; a drafts write emits requests and starts one export but is no history step", TEST_TIMEOUT, async () => {
   const dir = mkdtempSync(join(tmpdir(), "watch-history-"));
   const events: ChangeEvent[] = [];

@@ -17,6 +17,7 @@ import type { FxItem } from "../../../core/src/track.ts";
 import type { Background, FilmDoc, Vec3 } from "../film-types.ts";
 import { applyItemValues, setItemValue } from "./liveValues.ts";
 import { scanUrl } from "./api.ts";
+import { timing } from "./timing.ts";
 import { gfxAt } from "./gfxFrame.ts";
 import {
   runRadixBench,
@@ -262,6 +263,7 @@ const createRadixView = async (
     if (!input) throw new Error("The film has no frames.");
     await gfxAt(gfx, input.frame / doc.track.fps);
     await renderFrame(engine, input, lastMode);
+    timing?.draw(input.t ?? input.film?.t ?? input.frame / doc.track.fps);
   });
 
   let lastDrawMs = 0;
@@ -273,6 +275,7 @@ const createRadixView = async (
       const t0 = performance.now();
       await renderFrame(engine, inp, req.mode);
       lastDrawMs = performance.now() - t0;
+      timing?.draw(inp.t ?? inp.film?.t ?? inp.frame / currentFilm.track.fps);
     });
     lastFrame = Math.max(0, Math.round(req.frame));
     lastMode = req.mode;
@@ -538,6 +541,7 @@ const createSparkView = async (
         try {
           gfx?.update(inp.frame / currentFilm.track.fps);
           await renderFrame(engine, inp, mode);
+          timing?.draw(inp.t ?? inp.film?.t ?? inp.frame / currentFilm.track.fps);
         } finally {
           engine.sortTries = prevSortTries;
         }
@@ -558,6 +562,7 @@ const createSparkView = async (
           gfx?.update(inp.frame / currentFilm.track.fps);
           const gaveUpBefore = engine.sortGaveUp;
           await renderFrame(engine, inp, mode);
+          timing?.draw(inp.t ?? inp.film?.t ?? inp.frame / currentFilm.track.fps);
           if (engine.sortGaveUp > gaveUpBefore) {
             const gaveUpRetry = engine.sortGaveUp;
             await renderFrame(engine, inp, mode);

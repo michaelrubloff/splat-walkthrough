@@ -9,8 +9,9 @@ import { staleWarningLines } from "../renderFormat.ts";
 import type { RenderPanelState } from "../render-types.ts";
 import type { Request } from "../requests.mts";
 import type { EntryRef } from "../filmEdit-types.ts";
-import type { ChangeEvent } from "../watch.mts";
+import { timing } from "./timing.ts";
 import {
+  type ChangeEvent,
   checkScan,
   createNote,
   fetchFilm,
@@ -612,8 +613,9 @@ const renderFlagsStrip = (): void => {
   elFlagsStrip.hidden = lines.length === 0;
 };
 
-const saveSessionAndReload = (): void => {
+const saveSessionAndReload = (event?: FilmChangeEvent): void => {
   if (reloading) return;
+  if (event) timing?.decision(event, "reload");
   reloading = true;
   const tlInfo = timeline.info();
   const ps = player ? player.state() : null;
@@ -633,6 +635,7 @@ const saveSessionAndReload = (): void => {
   } catch {
     // ignore storage errors
   }
+  if (event) timing?.reload();
   window.location.reload();
 };
 
@@ -1641,6 +1644,12 @@ const notesView: NotesView = createNotesView(elNotes, {
   },
 });
 
+const commitDrop: typeof createDraft = (draft) => {
+  if (!timing) return createDraft(draft);
+  const cancel = timing.post();
+  return createDraft(draft).catch(err => { cancel(); throw err; });
+};
+
 const dropView: DropView = createDropView(
   {
     stage: elStage ?? document.body,
@@ -1650,7 +1659,7 @@ const dropView: DropView = createDropView(
   {
     onPick: pickSpotAt,
     onCommitDraft: async (draft) => {
-      const created = await createDraft(draft);
+      const created = await commitDrop(draft);
       await refreshRequestsFromServer();
       agentBar.setStatus(`${draft.item?.name ?? created.id} draft added`, "ok");
       return created;
@@ -1848,7 +1857,7 @@ const handleLibraryDrop = async (_row: string, t: number, data: LibraryDragData)
   }
 
   try {
-    await createDraft(draft);
+    await commitDrop(draft);
     await refreshRequestsFromServer();
     agentBar.setStatus(`${dropEntry.name} draft added`, "ok");
   } catch (err) {
@@ -2373,7 +2382,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
   }
   if (reloading) return;
   if (state.compileKey && state.bundleHash && filmChangeNeedsReload(state, ev)) {
-    saveSessionAndReload();
+    saveSessionAndReload(ev);
     return;
   }
 
@@ -2382,6 +2391,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
 
   if (fatalError !== null || !state.ready || !view || !player || !film) {
     if (renderView.state().scanReleased) {
+      timing?.decision(ev, "none");
       try {
         const nextFilm = await fetchFilm();
         if (!film || JSON.stringify(nextFilm) !== JSON.stringify(film)) {
@@ -2397,12 +2407,12 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
       }
       return;
     }
-    saveSessionAndReload();
+    saveSessionAndReload(ev);
     return;
   }
 
   if (filmChangeNeedsReload(state, ev)) {
-    saveSessionAndReload();
+    saveSessionAndReload(ev);
     return;
   }
 
@@ -2416,7 +2426,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
   if (reloading) return;
 
   if (filmChangeNeedsReload(state, { ...nextFilm, bundleHash: state.bundleHash })) {
-    saveSessionAndReload();
+    saveSessionAndReload(ev);
     return;
   }
 
@@ -2435,6 +2445,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     await view.idle?.();
     if (reloading || fatalError !== null || !view || !player || !film) return;
 
+    timing?.decision(ev, "none", nextFilm.fxWindows);
     const prevSound = film.sound;
     const prevBackground = film.background;
     film = nextFilm;
@@ -2625,6 +2636,7 @@ const connectEvents = (): void => {
     if (!parsed || typeof parsed !== "object" || !("type" in parsed)) return;
     recordEvent(parsed);
     if (parsed.type === "film") {
+      timing?.event(parsed, film?.fxWindows ?? []);
       pendingWatchError = null;
       enqueueFilmEvent(parsed);
     } else if (parsed.type === "error") {
@@ -2679,6 +2691,7 @@ const renderEngineNotices = (notices: string[]): void => {
 const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | null, fromSaved: boolean): Promise<void> => {
   if (!elStage) throw new Error("page is missing the #stage element");
   view = await createView(elStage, switches?.film ?? activeFilm, currentSize(), () => state.playing);
+  timing?.loaded(activeFilm.fxWindows ?? []);
   canReloadViewInPlace = view.canReloadInPlace;
   state.gl = view.gl;
   softwareRenderer = isSoftwareRenderer(view);
