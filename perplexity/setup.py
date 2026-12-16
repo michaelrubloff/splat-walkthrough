@@ -6,6 +6,7 @@ from contextlib import suppress
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -101,6 +102,23 @@ def review_window(npm):
     folder = HERE.parent / "review"
     if not (folder / "node_modules").is_dir():
         run(npm, "ci", "--no-audit", "--no-fund", cwd=folder)
+
+
+def sample_engines(python, npm, samples: Path) -> None:
+    """Give each installed sample project this checkout's engine, keeping its own edits, and install its packages."""
+    sync = HERE.parent / "tools/engine_sync.py"
+    for scene in sorted(samples.glob("*/src/scene.json")):
+        project = scene.parent.parent
+        # The server's update_engine marks an unfinished package install with the same file.
+        pending = project / "perplexity_engine_install.json"
+        lines = run(python, "-I", sync, project, capture=True).splitlines()
+        changed = lines[:next(i for i, line in enumerate(lines) if re.fullmatch(r"\d+ files? changed\.", line))]
+        if {"package.json", "package-lock.json"} & set(changed):
+            pending.write_text(json.dumps(dict(count=len(changed), backup=None)), encoding="utf-8")
+        lock = (project / "package-lock.json").is_file()
+        if pending.is_file() or (lock and not (project / "node_modules").is_dir()):
+            run(npm, "ci" if lock else "install", "--no-audit", "--no-fund", cwd=project)
+            pending.unlink(missing_ok=True)
 
 
 def test_render(tools_python: Path, project: Path, out: Path) -> str:
@@ -200,9 +218,7 @@ def main():
         run(server, "-I", HERE / "sample/fetch.py", workspace)
         if not (project / "src/scene.json").is_file():
             raise ValueError(f"The finished sample is missing from {project}.")
-        for lock in samples.glob("*/package-lock.json"):
-            if not (lock.parent / "node_modules").is_dir():
-                run(paths["npm"], "ci", "--no-audit", "--no-fund", cwd=lock.parent)
+        sample_engines(server, paths["npm"], samples)
 
     def connection():
         settings = {k: paths[k] for k in ("node", "npm", "npx", "ffmpeg")}

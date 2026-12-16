@@ -165,6 +165,8 @@ def test_setup_seven_steps_and_connection(tmp_path, setup, monkeypatch, capsys, 
         if here / "sample/fetch.py" in args and available:
             (home / "splat-projects/samples/queensboro_walk/src").mkdir(parents=True)
             (home / "splat-projects/samples/queensboro_walk/src/scene.json").write_text("{}")
+        if here.parent / "tools/engine_sync.py" in args:
+            return "0 files changed."
         if "--probe" in args:
             assert (here / "server/local_config.json").is_file()
             return "Local stdio check passed."
@@ -186,6 +188,9 @@ def test_setup_seven_steps_and_connection(tmp_path, setup, monkeypatch, capsys, 
     assert "Connection check ... ok" in output.splitlines()
     assert output.index("1920x1080, 60 frames") < output.index("Connection check")
     assert "--probe" in calls[-1]
+    fetched = next(i for i, args in enumerate(calls) if here / "sample/fetch.py" in args)
+    assert calls[fetched + 1] == (setup.interpreter(home / "splat-perplexity-venv"), "-I",
+                                  here.parent / "tools/engine_sync.py", home / "splat-projects/samples/queensboro_walk")
     assert output.endswith(
         "Add the server in Perplexity: Settings > MCP servers > Add server > Local (stdio)\n"
         "  Name:       splat-tools\n"
@@ -209,6 +214,46 @@ def test_setup_installs_review_window_once(tmp_path, monkeypatch):
     (review / "node_modules").mkdir()
     setup.review_window("npm")
     assert len(calls) == 1
+
+
+def test_setup_syncs_installed_sample_engines(tmp_path, setup, monkeypatch):
+    # A sample installed by an earlier setup keeps its edits but takes this checkout's engine,
+    # so the server does not stop the first request with "engine outdated".
+    from splat_tools import maintenance
+
+    project = tmp_path / "Jane Doe/samples/walk"
+    (project / "src").mkdir(parents=True)
+    (project / "scripts").mkdir()
+    (project / "src/scene.json").write_text("edited", encoding="utf-8")
+    (project / "ENGINE.md").write_text("# Engine: HyperFrames\n", encoding="utf-8")
+    (project / "package.json").write_text('{"name": "walk"}', encoding="utf-8")
+    (project / "scripts/portalcheck.mts").write_text("old engine", encoding="utf-8")
+    (project / "node_modules").mkdir()
+    real_run = setup.run
+    installs = []
+    failures = [True]
+
+    def run(*args, cwd=setup.HERE, capture=False):
+        if args[0] != "npm":
+            return real_run(*args, cwd=cwd, capture=capture)
+        installs.append((args, cwd))
+        if failures.pop() if failures else False:
+            raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(setup, "run", run)
+    # The package files change, so the packages are reinstalled; a failed install is retried on the next run.
+    with pytest.raises(subprocess.CalledProcessError):
+        setup.sample_engines(sys.executable, "npm", project.parent)
+    assert (project / maintenance.PENDING).is_file()
+    assert (project / "scripts/portalcheck.mts").read_bytes() == (ROOT.parent / "core/scripts/portalcheck.mts").read_bytes()
+    assert (project / "src/scene.json").read_text(encoding="utf-8") == "edited"
+    assert not load_module("../tools/engine_sync.py").changed_files(project)
+    setup.sample_engines(sys.executable, "npm", project.parent)
+    assert installs == [(("npm", "ci", "--no-audit", "--no-fund"), project)] * 2
+    assert not (project / maintenance.PENDING).exists()
+    # A current project with its packages installed is left alone.
+    setup.sample_engines(sys.executable, "npm", project.parent)
+    assert len(installs) == 2
 
 
 def test_setup_probes_installed_launcher_from_other_folder(tmp_path, configured):
