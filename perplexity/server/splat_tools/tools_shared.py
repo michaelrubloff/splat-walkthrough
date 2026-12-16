@@ -196,6 +196,8 @@ def images(project, targets):
                             *(project / "tools/out").glob("pv.png")])
         elif target in ids:
             path = project / f"out/survey_{target}.jpg"
+        elif match := re.fullmatch(r"effect (\d+)", target):
+            path = project / f"out/fx_stills/effect_{match[1]}.png"  # written by render_effect_stills
         elif match := re.fullmatch(r"note (\d+)", target):
             thumb = next((n.get("thumb") for n in _review_notes(project) if str(n["id"]) == match[1]), None)
             path = project / thumb if thumb else None
@@ -220,6 +222,8 @@ def images(project, targets):
                     raise ValueError("This project has no survey yet, so there is no plan or candidate to look at. "
                                      "Stay in this project and call survey_scan.")
                 choices = ["plan", "sheet", "frame:<number>", *ids, "an image in the project"]
+                if any((project / "out/fx_stills").glob("effect_*.png")):
+                    choices.append("effect <n>")
                 if any(n["status"] == "open" for n in _review_notes(project)):
                     choices.append("note <id>")
                 raise ValueError("Choose one of these targets: " + ", ".join(choices) + ".")
@@ -236,7 +240,7 @@ def images(project, targets):
 
 @tool("shared")
 def look(target: str):
-    """See a plan, subject, frame, contact sheet, project image or review thumbnail (note <id>)."""
+    """See a plan, subject, frame, contact sheet, effect still (effect <n>), project image or review thumbnail (note <id>)."""
     p = workspace.current()
     if not p:
         return result(False, "There is no open project.", "Call open_project.")

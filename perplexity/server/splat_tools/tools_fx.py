@@ -244,20 +244,28 @@ def render_stills(project):
         glow, _ = differences(normal[idle_frame], no_glow[idle_frame])
         rows = [check("idle glow", "PASS" if not glow else "FAIL", glow, 0, "[glow-key]",
                       "Raise FX_LOOK.glowKey above the idle highlights." if glow else None)]
+        strongest = []  # per effect: (changed fraction of its most changed still, effect number)
         for number, group in enumerate(picks, 1):
             values = []
             for i in group:
                 values.append([i, *differences(normal[i], off[i])])
                 with Image.open(normal[i]) as image:
                     image.save(folder / f"effect_{number}_f{i}.png")
+            frame, pct, _ = max(values, key=lambda v: v[1])
+            # `look` takes "effect <n>": the still where this effect changes the picture most.
+            with Image.open(normal[frame]) as image:
+                image.save(folder / f"effect_{number}.png")
+            strongest.append((pct, -number))
             visible = any(pct > 0 for _, pct, _ in values)
             rows.append(check(f"effect {number}: frame, changed fraction, brightness delta", "PASS" if visible else "FAIL",
                               values, "visible change", "[fx]", None if visible else "Change the cue, place or strength."))
     ok = all(c["status"] != "FAIL" for c in rows)
     config.write_json(folder / "measurements.json", rows)
     workspace.set_state(project, fx_stills=ok)
+    shown = -max(strongest)[1] if strongest else None
+    look = f"Call look with effect {shown}, then call render_master." if shown else "Call render_master."
     return dict(ok=ok, summary=f"Measured {len(picks)} cues and the idle frame.", checks=rows,
-                next="Call render_master." if ok else "Apply the fixes and call submit_effects.")
+                next=look if ok else "Apply the fixes and call submit_effects.")
 
 
 @tool("fx", engine=True, scans=True)
