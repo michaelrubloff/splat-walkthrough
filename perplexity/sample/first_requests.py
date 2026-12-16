@@ -33,7 +33,7 @@ TEMPLATES: dict[str, str] = {
         r"""at stop 1, near the food cart, into a second place named subway. The second scan is """
         r"""{samples}\chambers-street.ply; its size is as captured and the capture is upside down. Use the morph """
         r"""style with the ribbon bloom mask and a fire edge. If the doorway needs a longer film, the film may run """
-        r"""up to 75 seconds: call add_doorway again with the length_s it suggests. Check the effects, render the """
+        r"""up to 90 seconds: call add_doorway again with the length_s it suggests. Check the effects, render the """
         r"""effect stills and look at one, render the master, then give me the summary. Carry on through every step """
         r"""without asking me."""
     ),

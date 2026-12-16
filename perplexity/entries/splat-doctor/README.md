@@ -49,7 +49,7 @@ Scan reports go to `out/report_card.md` in the reported workspace project. Repai
 
 Replace `<you>` with your Windows user folder name.
 
-> `Call how_to for splat-doctor and read every page. Measure C:\Users\<you>\splat-projects\samples\subway-concourse.spz at its captured size. Make a report card. Tell me which subject needs the most viewing distance and whether that view fits inside the scan. Carry on through every step without asking me, then give me the summary.`
+> `Call how_to for splat-doctor and read every page. Measure C:\Users\<you>\splat-projects\samples\subway-concourse.spz at its captured size. It is an upright capture, already in metres. Make a report card. Tell me which subject needs the most viewing distance and whether that view fits inside the scan. Carry on through every step without asking me, then give me the summary.`
 
 > `Call how_to for splat-doctor and read every page. Open queensboro_walk. Measure the master I watched at C:\Users\<you>\splat-projects\samples\queensboro_walk\out\queensboro_walk_master_v1.mp4. Check for repeated frames and abrupt changes. Quote the measurements and explain whether a planned hold accounts for any repeats. Carry on through every step without asking me, then give me the summary.`
 

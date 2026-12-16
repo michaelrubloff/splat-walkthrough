@@ -49,7 +49,7 @@ The overhead plan, subject stills, preview sheet, versioned 1080p master and sha
 
 Replace `<you>` with your Windows user folder name.
 
-> `Call how_to for walk-director and read every page. Start a new project named my_concourse from C:\Users\<you>\splat-projects\samples\subway-concourse.spz. Use the size as captured. Survey the space and name the subjects. Take a first-time visitor from a wide view to two details that help them find their way. Check the route, preview it and deliver the master and share copy. Carry on through every step without asking me, then give me the summary.`
+> `Call how_to for walk-director and read every page. Start a new project named my_concourse from C:\Users\<you>\splat-projects\samples\subway-concourse.spz. It is an upright capture, already in metres. Use the size as captured. Survey the space and name the subjects. Take a first-time visitor from a wide view to two details that help them find their way. Check the route, preview it and deliver the master and share copy. Carry on through every step without asking me, then give me the summary.`
 
 > `Call how_to for walk-director and read every page. Start a new project named sign_walk from C:\Users\<you>\splat-projects\samples\queensboro-plaza.spz. Use the size as captured. Survey the street and name the subjects. Open at the food cart and finish on the sticker-covered sign. Check the walk and show me the overhead plan and the preview sheet. Carry on through every step without asking me, then give me the summary.`
 
