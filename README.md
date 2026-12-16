@@ -1,7 +1,8 @@
 # splat-walkthrough
 
-A skill for AI coding agents that turns a Gaussian splat scan of a real place into a
-video that looks like someone walked through it holding a phone.
+An AI video director for Gaussian splat scans of real places. Tell your AI coding agent what the film should
+show, and it directs the camera, the effects and the sound: a handheld walk or a steady glide, day turning to
+night, snow, graphics placed inside the scan, a portal into another place, footsteps, room sound and a voiceover.
 
 It is free and open source ([Apache 2.0](#license)).
 

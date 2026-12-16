@@ -8,7 +8,7 @@ Artists and exhibit designers timing a change in a captured space to a visitorâ€
 
 ## What you need
 
-Use the Perplexity Portable Computer Windows app on a Dell Pro Max Tower T2 with NVIDIA RTX PRO 6000 Blackwell (96 GB). Install Git, Python 3.12, Node 22.13+ LTS with npm, and FFmpeg with ffprobe on PATH. Allow about 20 GB for PPLX 27B, 2 GB for tools and extra space for renders.
+Use the Perplexity Portable Computer Windows app with PPLX 27B. It is built and tested on a Dell Pro Max Tower T2 with NVIDIA RTX PRO 6000 Blackwell (96 GB), but does not need 96 GB: the model's files are about 18 GB and the renderer peaks at about 4.5 GB. The Dell Pro Max 16 and 18 Plus laptops (RTX PRO 5000, 24 GB) use the same app and setup. Linux, which GB10 runs, is not supported yet. Install Git, Python 3.12, Node 22.13+ LTS with npm, and FFmpeg with ffprobe on PATH. Allow about 20 GB for PPLX 27B, 2 GB for tools and extra space for renders.
 
 Start with the finished Queensboro Plaza walk `queensboro_walk` and the doorway scan `chambers-street.ply`. Setup supplies both.
 
