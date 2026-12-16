@@ -1,16 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import type { FilmDoc } from "../src/film-types.ts";
 import { compileKeyOf, engineKeyOf, renameWithRetry } from "../src/film.mts";
+import * as keys from "../src/film.mts";
 import {
   RADIX_FIXTURE,
   SPARK_FIXTURE,
   TEST_GLIDE,
   TEST_PROJECT,
+  directorFixture,
   editLookOffset,
   editPathTiming,
   editProjectLensFov,
@@ -699,6 +701,85 @@ const keysOf = (items: unknown[]) => {
   const track = fakeTrack(items);
   return { engine: engineKeyOf(track, "k"), compile: compileKeyOf(track, "k") };
 };
+
+test("a draft and the same item applied give the same fxKey", TEST_TIMEOUT, () => {
+  const snow = { kind: "snow", t0: 3 };
+  const applied = fakeTrack([FAKE_PATTERN, snow]);
+  const draft = fakeTrack([FAKE_PATTERN, { ...snow, draft: true, draftId: 3 }]);
+  assert.notEqual(compileKeyOf(draft, "k"), compileKeyOf(applied, "k"));
+  assert.equal(keys.fxKeyOf(draft), keys.fxKeyOf(applied));
+  assert.notEqual(keys.fxKeyOf(draft), keys.fxKeyOf(fakeTrack([FAKE_PATTERN])));
+  assert.equal(keys.fxKeyOf({ ...draft, fx: undefined }), keys.fxKeyOf({ ...applied, fx: undefined }));
+});
+
+test("the first effect keeps its fxKey when the project supplies the same glow after apply", TEST_TIMEOUT, () => {
+  const cue = { kind: "night", t0: 2 };
+  const draft = fakeTrack([{ ...cue, draft: true, draftId: 1 }]);
+  // With no base FX, the exporter starts from FX_LOOK and appends items last.
+  draft.fx = { glow: 1, glowKey: 1, items: draft.fx!.items };
+  const applied = fakeTrack([cue]);
+  assert.equal(keys.fxKeyOf(draft), keys.fxKeyOf(applied));
+  applied.fx!.glow++;
+  assert.notEqual(keys.fxKeyOf(draft), keys.fxKeyOf(applied));
+});
+
+test("a camera change moves only the viewKey", TEST_TIMEOUT, () => {
+  const a = fakeTrack([]);
+  const b = fakeTrack([]);
+  b.camera.hFov++;
+  assert.notEqual(keys.viewKeyOf(a), keys.viewKeyOf(b));
+  assert.equal(keys.sceneKeyOf(a, null), keys.sceneKeyOf(b, undefined));
+  assert.equal(keys.fxKeyOf(a), keys.fxKeyOf(b));
+});
+
+test("a portal timing change moves only the sceneKey", TEST_TIMEOUT, () => {
+  const a = fakeTrack([]);
+  a.film = {
+    far: 1000, extSplats: false, places: [], look: null,
+    portals: [{ from: 0, to: 1, radius: 1, ground: 0, matrix: [], clock: { ignite: 1, openS: 2, close: 4, closeS: 1 } }],
+  };
+  const b = structuredClone(a);
+  b.film!.portals[0].clock.close++;
+  assert.notEqual(keys.sceneKeyOf(a, "k"), keys.sceneKeyOf(b, "k"));
+  assert.equal(keys.viewKeyOf(a), keys.viewKeyOf(b));
+  assert.equal(keys.fxKeyOf(a), keys.fxKeyOf(b));
+});
+
+test("a Morph Lab slider value moves no key", TEST_TIMEOUT, () => {
+  const a = fakeTrack([FAKE_PATTERN]);
+  const b = fakeTrack([{ ...FAKE_PATTERN, settings: { ...FAKE_PATTERN.settings, frequency: 12 } }]);
+  assert.equal(keys.viewKeyOf(a), keys.viewKeyOf(b));
+  assert.equal(keys.sceneKeyOf(a, "k"), keys.sceneKeyOf(b, "k"));
+  assert.equal(keys.fxKeyOf(a), keys.fxKeyOf(b));
+  assert.notEqual(keys.fxKeyOf(a), keys.fxKeyOf(fakeTrack([{ ...FAKE_PATTERN, mode: 4 }])));
+});
+
+test("scanStamps names every loaded file", TEST_TIMEOUT, async (t) => {
+  const dir = await directorFixture();
+  t.after(() => removeTempProject(dir));
+  // Replace the copy's public junction before creating private test scans.
+  const publicDir = join(dir, "public");
+  unlinkSync(publicDir);
+  mkdirSync(publicDir);
+  const names = ["scene.ply", "annex.ply", "sky.ply"];
+  for (const name of names) writeFileSync(join(publicDir, name), name);
+  const path = join(dir, "src/scene.json");
+  const scene = JSON.parse(readFileSync(path, "utf8"));
+  scene.sky = "missing.ply";
+  scene.places[0].file = "annex.ply";
+  scene.places[0].sky = "sky.ply";
+  writeFileSync(path, JSON.stringify(scene));
+  const film = exportFilm(dir);
+  assert.equal(film.track.film!.places.length, 2);
+  assert.equal(film.fxWindows?.length, film.track.fx!.items.length);
+  assert.deepEqual(Object.keys(film.scanStamps).sort(), names.sort());
+  for (const name of names) {
+    const stat = statSync(join(publicDir, name));
+    assert.match(film.scanStamps[name], /^\d+-\d+(\.\d+)?$/);
+    assert.equal(film.scanStamps[name], `${stat.size}-${stat.mtimeMs}`);
+  }
+  for (const key of [film.viewKey, film.sceneKey, film.fxKey]) assert.match(key, /^[0-9a-f]{64}$/);
+});
 
 test("compileKey ignores a pattern's settings and a morph's radius, softness and style; engineKey does not", () => {
   const base = keysOf([FAKE_PATTERN, FAKE_MORPH]);

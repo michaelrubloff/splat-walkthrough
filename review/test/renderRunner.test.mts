@@ -78,6 +78,10 @@ const makeProject = (): { dir: string; film: FilmDoc } => {
     sound: null,
     engineKey: "test-engine-key",
     compileKey: "test-engine-key",
+    viewKey: "test-view",
+    sceneKey: "test-scene",
+    fxKey: "test-fx",
+    scanStamps: {},
     drafts: [],
   };
   return { dir, film };

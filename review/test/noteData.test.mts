@@ -90,6 +90,10 @@ const makeFilm = (overrides?: Partial<FilmDoc>): FilmDoc => {
     sound: null,
     engineKey: "abc",
     compileKey: "abc",
+    viewKey: "test-view",
+    sceneKey: "test-scene",
+    fxKey: "test-fx",
+    scanStamps: {},
     drafts: [],
   };
 

@@ -198,7 +198,7 @@ test("film event carries per-step timings", TEST_TIMEOUT, async (t) => {
     rebuild: async () => ({ hash: "forced", js: new Uint8Array() }),
     dispose: async () => {},
   }, event => events.push(event));
-  await watcher.refresh();
+  const { film } = await watcher.refresh();
   const event = events.find(e => e.type === "film");
   assert.ok(event?.timings);
   for (const key of ["debounceMs", "exportMs", "bundleMs", "totalMs"] as const) {
@@ -206,6 +206,10 @@ test("film event carries per-step timings", TEST_TIMEOUT, async (t) => {
   }
   assert.ok(event.timings.totalMs >= event.timings.exportMs);
   assert.ok(event.timings.totalMs >= event.timings.bundleMs);
+  for (const key of ["viewKey", "sceneKey", "fxKey"] as const) {
+    assert.equal(typeof event[key], "string");
+    assert.equal(event[key], film[key]);
+  }
 });
 
 test("watched film files enter history; a drafts write emits requests and starts one export but is no history step", TEST_TIMEOUT, async () => {
