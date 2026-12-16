@@ -111,6 +111,14 @@ def scan_stats(scan_path: str) -> str:
     return _stats(root, str(path), timeout=12)
 
 
+def distance_note(worst: dict, room: dict) -> str:
+    distance = worst["near_limit_m"]
+    if distance > max(room["length_m"], room["width_m"]):
+        return (f"{worst['id']} is the sparsest surface: its splats stay visible at any distance inside this scan "
+                f"(sharp only from {distance:.2f} m, farther than the scan allows).")
+    return f"Most likely to smear up close: {worst['id']}. Keep the camera at least {distance:.2f} m away."
+
+
 def _report(project, scan_path, ceiling_height_m, longest_wall_m=None, size=None):
     from . import survey
     from .project_job import prepare_scan
@@ -139,23 +147,22 @@ def _report(project, scan_path, ceiling_height_m, longest_wall_m=None, size=None
                  f"Floor slope: {room['floor_slope_deg']:.2f} degrees",
                  "Scale source: " + source,
                  "", "## Candidate viewing distances", "",
-                 "| Candidate | Feature | Closest suggested view |", "|---|---|---:|"]
+                 "| Candidate | Feature | Distance to avoid smear |", "|---|---|---:|"]
         for candidate in candidates:
             notes.append(f"| {candidate['id']} | {candidate['colour']} {candidate['kind']} | "
                          f"{candidate['near_limit_m']:.2f} m |")
         if candidates:
             worst = max(candidates, key=lambda c: c['near_limit_m'])
-            notes.extend(["", f"Most likely to smear up close: {worst['id']}. Keep the camera at least "
-                          f"{worst['near_limit_m']:.2f} m away."])
+            note = distance_note(worst, room)
         else:
-            notes.extend(["", "No candidate met the survey thresholds; smear distance is unknown."])
+            note = "No candidate met the survey thresholds; smear distance is unknown."
+        notes.extend(["", note])
         (folder / "out/report_card.md").write_text("\n".join(notes) + "\n", encoding="utf-8", newline="\n")
         destination = parent / name
         folder.rename(destination)
-    closest = (f" {worst['id']} needs the most distance: {worst['near_limit_m']:.2f} m." if candidates else "")
     return result(True, f"Measured a {room['length_m']:.2f} by {room['width_m']:.2f} by {room['height_m']:.2f} m extent "
                   f"({source}) and {len(candidates)} "
-                  f"candidate views.{closest}",
+                  f"candidate views. {note}",
                   "Call scan_stats to inspect color and scale distributions.",
                   measured.get("checks", []), report=str(destination / "out/report_card.md"))
 

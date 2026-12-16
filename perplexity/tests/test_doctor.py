@@ -60,6 +60,17 @@ def test_foreground_depth_survives_occluded_white_background():
     assert .80 <= depth < .90 and 1.25 <= surface < 1.40
 
 
+def test_distance_note_beyond_room():
+    note = tools_doctor.distance_note({"id": "c4", "near_limit_m": 20.05}, {"length_m": 5.59, "width_m": 2.27})
+    assert "c4" in note and "20.05 m" in note and "farther than the scan allows" in note
+    assert "Keep the camera at least" not in note
+
+
+def test_distance_note_within_room():
+    note = tools_doctor.distance_note({"id": "c4", "near_limit_m": 1.4}, {"length_m": 5.59, "width_m": 2.27})
+    assert "Keep the camera at least 1.40 m away" in note
+
+
 def test_report_card(configured, room_ply):
     with Client(configured) as client:
         r = finish(client, "report_card", scan_path=str(room_ply), ceiling_height_m=2.6)
@@ -67,6 +78,7 @@ def test_report_card(configured, room_ply):
     report = Path(r["report"]).read_text(encoding="utf-8")
     assert report.count("\n") > 8
     assert "slope" in report and "c1" in report and "smear" in report
+    assert report.strip().splitlines()[-1] in r["summary"]
 
 
 def make_fault(source, dest):
