@@ -18,6 +18,7 @@ import {
 import {
   SAMPLE_NOTE,
   TEST_PROJECT,
+  directorFixture,
   editLookOffset,
   editProjectLensFov,
   removeTempProject,
@@ -184,6 +185,96 @@ const bundleIncludesBlocking = async (url: string): Promise<boolean> => {
 
 test("watchProject is exported as a function", () => {
   assert.equal(typeof watchProject, "function");
+});
+
+test("buildNow starts a build without the debounce and coalesces immediate reruns", TEST_TIMEOUT, async t => {
+  const dir = tempProject(TEST_PROJECT, { name: "build-now" });
+  let builds = 0;
+  let rerun!: () => void;
+  const second = new Promise<void>(resolve => { rerun = resolve; });
+  const watcher = watchProject(dir, {
+    rebuild: async () => {
+      if (++builds === 2) rerun();
+      return { hash: String(builds), js: new Uint8Array() };
+    },
+    dispose: async () => {},
+  }, () => {}, { exportCommand: () => ({ command: process.execPath, args: ["-e", ""] }) });
+  t.after(() => { watcher.close(); cleanupTempProject(dir); });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  watcher.buildNow();
+  assert.equal(builds, 1);
+  watcher.buildNow();
+  watcher.buildNow();
+  t.mock.timers.tick(199);
+  assert.equal(builds, 1);
+  // Let the child exit without advancing the debounce clock.
+  await second;
+  t.mock.timers.tick(500);
+  assert.equal(builds, 2);
+});
+
+test("a standby child started before an edit exports the edited film", TEST_TIMEOUT, async t => {
+  const dir = tempProject(TEST_PROJECT, { name: "standby-edit" });
+  const ready: import("node:child_process").ChildProcess[] = [];
+  const answers: string[] = [];
+  const watcher = watchProject(dir, {
+    rebuild: async () => ({ hash: "bundle", js: new Uint8Array() }),
+    dispose: async () => {},
+  }, () => {}, {
+    onStandbyReady(child) {
+      ready.push(child);
+      child.once("message", answer => answers.push((answer as { type: string }).type));
+    },
+  });
+  t.after(() => { watcher.close(); cleanupTempProject(dir); });
+  await waitFor(() => ready.length === 2);
+  const { nextFov } = editProjectLensFov(dir);
+  const check = await watcher.checkDraft({ kind: "dissolve", at: 2, from: [2, 0, 3], speed: 4, reach: 4 });
+  assert.equal(check.ok, true);
+  const exported = watcher.refresh();
+  watcher.buildNow();
+  const { film } = await exported;
+  assert.equal(film.track.lensFov ?? film.track.camera.hFov, nextFov);
+  assert.deepEqual(answers.slice(0, 2), ["check", "export"]);
+  await waitFor(() => ready.length >= 4);
+  watcher.close();
+  await waitFor(() => ready.every(child => child.exitCode !== null || child.signalCode !== null));
+});
+
+test("a lost idle standby is replaced and a child lost on dispatch falls back to a fresh check", TEST_TIMEOUT, async t => {
+  const dir = await directorFixture();
+  const ready: import("node:child_process").ChildProcess[] = [];
+  const watcher = watchProject(dir, {
+    rebuild: async () => ({ hash: "bundle", js: new Uint8Array() }),
+    dispose: async () => {},
+  }, () => {}, { onStandbyReady: child => ready.push(child) });
+  t.after(() => { watcher.close(); cleanupTempProject(dir); });
+  await waitFor(() => ready.length === 2);
+  ready[0].kill();
+  await waitFor(() => ready.length === 3);
+  const checking = watcher.checkDraft({ kind: "zzz" });
+  ready[1].kill();
+  assert.deepEqual(await checking, { ok: false, reason: 'unknown kind "zzz"' });
+  await waitFor(() => ready.length === 4);
+});
+
+test("buildNow absorbs the matching drafts notification and still builds an outside write", TEST_TIMEOUT, async t => {
+  const dir = tempProject(TEST_PROJECT, { name: "build-draft" });
+  mkdirSync(join(dir, "review/out"), { recursive: true });
+  writeFileSync(join(dir, "review/out/film.json"), '{"engineKey":"test"}');
+  let builds = 0;
+  const watcher = watchProject(dir, {
+    rebuild: async () => ({ hash: String(++builds), js: new Uint8Array() }),
+    dispose: async () => {},
+  }, () => {}, { exportCommand: () => ({ command: process.execPath, args: ["-e", ""] }) });
+  t.after(() => { watcher.close(); cleanupTempProject(dir); });
+  const path = join(dir, "review/drafts.json");
+  writeFileSync(path, "[]");
+  watcher.buildNow();
+  await sleep(600);
+  assert.equal(builds, 1);
+  writeFileSync(path, "[ ]");
+  await waitFor(() => builds === 2);
 });
 
 test("film event carries per-step timings", TEST_TIMEOUT, async (t) => {

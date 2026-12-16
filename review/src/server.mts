@@ -539,6 +539,8 @@ export const startServer = async (
           state: () => windowState,
           film: () => film,
           history: () => watcher.history,
+          buildNow: watcher.buildNow,
+          checkDraft: watcher.checkDraft,
           sendJson,
           readBody,
           oneLineError,

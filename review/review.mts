@@ -77,6 +77,31 @@ const runExport = async (rest: string[]): Promise<void> => {
 
 /** Would the project's engine take this effect cue? Prints {"ok":true} or {"ok":false,"reason":"..."}. */
 const CHECK_DRAFT_MARK = "@@check-draft@@ ";
+
+// Preload only review's code. Each job imports its own project's files once,
+// after dispatch, and exits so no project module can survive into another job.
+const runStandby = async () => {
+  if (!process.send) throw new Error("standby requires an IPC channel");
+  process.once("disconnect", () => process.exit(0));
+  const { writeFilm, checkDraftCue } = await import("./src/film.mts");
+  type Job = { type: "export"; root: string } | { type: "check"; root: string; cue: Record<string, unknown> };
+  const incoming = new Promise<Job>(resolve => process.once("message", resolve));
+  process.send({ type: "ready" });
+  const job = await incoming;
+  let answer;
+  try {
+    if (job.type === "export") {
+      await writeFilm(job.root);
+      answer = { type: "export" };
+    } else {
+      answer = { type: "check", result: await checkDraftCue(job.root, job.cue) };
+    }
+  } catch (error) {
+    answer = { type: "error", message: error instanceof Error ? error.stack ?? error.message : String(error) };
+  }
+  process.send(answer, () => process.exit(0));
+};
+
 const runCheckDraft = async (rest: string[]): Promise<void> => {
   let projectDir: string | undefined;
   let cueText: string | undefined;
@@ -286,7 +311,9 @@ const runServe = async (rest: string[]): Promise<void> => {
 };
 
 try {
-  if (cmd === "export") {
+  if (cmd === "standby") {
+    await runStandby();
+  } else if (cmd === "export") {
     await runExport(args.slice(1));
   } else if (cmd === "check-draft") {
     await runCheckDraft(args.slice(1));
