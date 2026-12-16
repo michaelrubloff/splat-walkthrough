@@ -11,6 +11,7 @@ export type ServerState = {
   viewKey?: string;
   sceneKey?: string;
   fxKey?: string;
+  walkKey?: string;
   bundleHash: string;
   error: string | null;
 };

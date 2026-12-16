@@ -42,7 +42,7 @@ test("scan stamps reflect a changed or removed scan without a film export", TEST
     return res.json() as Promise<Record<string, string>>;
   };
   const state = await get("state"), doc = await get("film");
-  for (const key of ["viewKey", "sceneKey", "fxKey"]) {
+  for (const key of ["viewKey", "sceneKey", "fxKey", "walkKey"]) {
     assert.ok(state[key]);
     assert.equal(state[key], doc[key]);
   }

@@ -12,7 +12,7 @@ export type FilmTimings = { debounceMs: number; exportMs: number; bundleMs: numb
 export type ChangeEvent =
   | {
       type: "film"; engineKey: string; compileKey?: string; bundleHash: string; ms: number;
-      viewKey?: string; sceneKey?: string; fxKey?: string; timings?: FilmTimings;
+      viewKey?: string; sceneKey?: string; fxKey?: string; walkKey?: string; timings?: FilmTimings;
     }
   | { type: "versions" } // only the film files' versions changed (a comment or spacing): the server updates its film quietly and tells the pages, which refresh only the film's sourceVersions
   | { type: "error"; message: string }
@@ -709,6 +709,7 @@ export const watchProject = (
             viewKey: expRes.value.film.viewKey,
             sceneKey: expRes.value.film.sceneKey,
             fxKey: expRes.value.film.fxKey,
+            walkKey: expRes.value.film.walkKey,
             bundleHash: nextHash,
             ms: Math.round(performance.now() - started),
             timings,

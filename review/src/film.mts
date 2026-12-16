@@ -751,6 +751,7 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     viewKey: viewKeyOf(track),
     sceneKey: sceneKeyOf(track, reviewMarks.REVIEW_ENGINE_KEY),
     fxKey: fxKeyOf(track),
+    walkKey: walkKeyOf(track),
     scanStamps,
     fxWindows: typeof trackMod.fxWindow === "function" ? track.fx?.items.map(trackMod.fxWindow) : undefined,
     drafts: draftPreviews,
@@ -764,7 +765,11 @@ const hash = (value: unknown): string => createHash("sha256").update(JSON.string
 const hashKey = (track: FilmDoc["track"], fx: unknown, reviewKey: unknown): string =>
   hash([track.scene, track.camera, track.size, track.film ?? null, fx ?? null, reviewKey ?? null]);
 
-export const viewKeyOf = (track: FilmDoc["track"]): string => hash([track.camera, track.size]);
+export const viewKeyOf = (track: FilmDoc["track"]): string =>
+  hash([track.camera, track.size, track.lensMode ?? null, track.lensFov ?? null, track.shape ?? null]);
+
+export const walkKeyOf = (track: FilmDoc["track"]): string =>
+  hash([track.fps, track.frames.length, track.frames.map(f => [f.pos, f.quat])]);
 
 export const sceneKeyOf = (track: FilmDoc["track"], reviewKey: unknown): string =>
   hash([track.scene, track.film ?? null, reviewKey ?? null]);

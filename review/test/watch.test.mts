@@ -27,6 +27,7 @@ import {
 
 const REVIEW_CLI = resolve(import.meta.dirname, "..", "review.mts");
 const TEST_TIMEOUT = { timeout: 30_000 };
+const emptyBundle = (hash: string) => ({ hash, js: new Uint8Array(), report: { arrow: false, holds: [] } });
 
 type ServerState = {
   engineKey: string;
@@ -195,7 +196,7 @@ test("buildNow starts a build without the debounce and coalesces immediate rerun
   const watcher = watchProject(dir, {
     rebuild: async () => {
       if (++builds === 2) rerun();
-      return { hash: String(builds), js: new Uint8Array() };
+      return emptyBundle(String(builds));
     },
     dispose: async () => {},
   }, () => {}, { exportCommand: () => ({ command: process.execPath, args: ["-e", ""] }) });
@@ -218,7 +219,7 @@ test("a standby child started before an edit exports the edited film", TEST_TIME
   const ready: import("node:child_process").ChildProcess[] = [];
   const answers: string[] = [];
   const watcher = watchProject(dir, {
-    rebuild: async () => ({ hash: "bundle", js: new Uint8Array() }),
+    rebuild: async () => emptyBundle("bundle"),
     dispose: async () => {},
   }, () => {}, {
     onStandbyReady(child) {
@@ -245,7 +246,7 @@ test("a lost idle standby is replaced and a child lost on dispatch falls back to
   const dir = await directorFixture();
   const ready: import("node:child_process").ChildProcess[] = [];
   const watcher = watchProject(dir, {
-    rebuild: async () => ({ hash: "bundle", js: new Uint8Array() }),
+    rebuild: async () => emptyBundle("bundle"),
     dispose: async () => {},
   }, () => {}, { onStandbyReady: child => ready.push(child) });
   t.after(() => { watcher.close(); cleanupTempProject(dir); });
@@ -264,7 +265,7 @@ test("buildNow absorbs the matching drafts notification and still builds an outs
   writeFileSync(join(dir, "review/out/film.json"), '{"engineKey":"test"}');
   let builds = 0;
   const watcher = watchProject(dir, {
-    rebuild: async () => ({ hash: String(++builds), js: new Uint8Array() }),
+    rebuild: async () => emptyBundle(String(++builds)),
     dispose: async () => {},
   }, () => {}, { exportCommand: () => ({ command: process.execPath, args: ["-e", ""] }) });
   t.after(() => { watcher.close(); cleanupTempProject(dir); });
@@ -286,7 +287,7 @@ test("film event carries per-step timings", TEST_TIMEOUT, async (t) => {
     cleanupTempProject(dir);
   });
   watcher = watchProject(dir, {
-    rebuild: async () => ({ hash: "forced", js: new Uint8Array() }),
+    rebuild: async () => emptyBundle("forced"),
     dispose: async () => {},
   }, event => events.push(event));
   const { film } = await watcher.refresh();
@@ -297,7 +298,7 @@ test("film event carries per-step timings", TEST_TIMEOUT, async (t) => {
   }
   assert.ok(event.timings.totalMs >= event.timings.exportMs);
   assert.ok(event.timings.totalMs >= event.timings.bundleMs);
-  for (const key of ["viewKey", "sceneKey", "fxKey"] as const) {
+  for (const key of ["viewKey", "sceneKey", "fxKey", "walkKey"] as const) {
     assert.equal(typeof event[key], "string");
     assert.equal(event[key], film[key]);
   }
@@ -313,7 +314,7 @@ test("watched film files enter history; a drafts write emits requests and starts
     mkdirSync(join(dir, "review/out"), { recursive: true });
     writeFileSync(join(dir, "review/out/film.json"), '{"engineKey":"test"}');
     watcher = watchProject(dir, {
-      rebuild: async () => ({ hash: "test", js: new Uint8Array() }),
+      rebuild: async () => emptyBundle("test"),
       dispose: async () => {},
     }, event => events.push(event), {
       exportCommand: () => {
@@ -856,7 +857,7 @@ test("a change during a run starts exactly one more run", TEST_TIMEOUT, async (t
         runReleaseResolvers.push(res);
       });
       inFlight -= 1;
-      return { hash: "fixed-bundle-hash", js: new Uint8Array() };
+      return emptyBundle("fixed-bundle-hash");
     },
     dispose: async () => {},
   };

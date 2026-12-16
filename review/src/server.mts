@@ -425,7 +425,20 @@ export const startServer = async (
   const portalCheck = createPortalCheckStore();
   let bundle: { hash: string; js: Uint8Array } | null = null;
   let error: string | null = null;
-  let pageBuild: PageBuild | null = null;
+  let pageBuild = o.pageBuild;
+  let lastReport = "";
+  const rebuildPage = async () => {
+    pageBuild ??= await createPageBuild(root);
+    const built = await pageBuild.rebuild();
+    const { arrow, holds } = built.report;
+    const report = JSON.stringify(built.report);
+    if (holds.length && report !== lastReport) {
+      const reason = arrow ? "an arrow graphic needs the walk" : `imported by ${built.importer}`;
+      console.warn(`[review] the page bundle holds ${holds[0]} (${reason}): camera, shape, portal and walk edits reload the page`);
+    }
+    lastReport = report;
+    return built;
+  };
 
   try {
     const exported = await runExportChild(root, {
@@ -439,8 +452,7 @@ export const startServer = async (
   }
 
   try {
-    pageBuild = o.pageBuild ?? await createPageBuild(root);
-    bundle = await pageBuild.rebuild();
+    bundle = await rebuildPage();
   } catch (err) {
     const msg = oneLineError(err);
     error = error ?? msg;
@@ -661,6 +673,7 @@ export const startServer = async (
         viewKey: film?.viewKey,
         sceneKey: film?.sceneKey,
         fxKey: film?.fxKey,
+        walkKey: film?.walkKey,
         bundleHash: bundle ? bundle.hash : "",
         error,
       });
@@ -1095,10 +1108,7 @@ export const startServer = async (
         throw new Error("server is closing");
       }
       const task = (async () => {
-        if (!pageBuild) {
-          pageBuild = await createPageBuild(root);
-        }
-        const built = await pageBuild.rebuild();
+        const built = await rebuildPage();
         stagedBundle = built;
         return built;
       })();

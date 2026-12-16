@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, resolve } from "node:path";
-import { context, type Plugin } from "esbuild";
+import { dirname, relative, resolve, sep } from "node:path";
+import { build, context, type Metafile, type Plugin } from "esbuild";
 import ts from "typescript";
 
+export type BundleReport = { arrow: boolean; holds: string[] };
+
 export type PageBuild = {
-  rebuild: () => Promise<{ hash: string; js: Uint8Array }>;
+  rebuild: () => Promise<{ hash: string; js: Uint8Array; report: BundleReport; importer?: string }>;
   dispose: () => Promise<void>;
 };
 
@@ -214,15 +216,24 @@ export const blankMorphLabValues = (source: string): string => {
   return out;
 };
 
+export const hasArrowGraphic = (js: string): boolean => /kind:\s*["']arrow["']/.test(js);
+export const motionStub = 'throw new Error("arrow graphics need the walk, which this page bundle leaves out");';
+
 const createReviewPlugin = (
   projectSrc: string,
   threePkg: ResolvedPkg,
   sparkPkg: ResolvedPkg,
   radixPkg: ResolvedPkg,
+  hasArrow: () => boolean,
 ): Plugin => ({
   name: "splat-review-resolve",
   setup(build) {
     const optNamespace = "splat-review-optional";
+    const stubNamespace = "splat-review-no-walk";
+    build.onResolve({ filter: /^\.\/motion(\.ts)?$/ }, args => {
+      if (args.kind === "dynamic-import" && !hasArrow()) return { path: "motion", namespace: stubNamespace };
+    });
+    build.onLoad({ filter: /.*/, namespace: stubNamespace }, () => ({ contents: motionStub }));
 
     // Pin all three entry points and subpaths to the single resolved three installation
     // so three, three/webgpu, and three/tsl share one three.core.js in the bundle.
@@ -319,6 +330,17 @@ const createReviewPlugin = (
   },
 });
 
+const describeBundle = (root: string, inputs: Metafile["inputs"], arrow: boolean) => {
+  const projectPath = (path: string) => relative(root, resolve(path)).split(sep).join("/");
+  const files = Object.keys(inputs);
+  const paths = new Set(files.map(projectPath));
+  const holds = ["src/blocking.ts", "src/motion.ts"].filter(path => paths.has(path));
+  const report = { arrow, holds };
+  if (arrow || !holds.length) return { report };
+  const importer = files.find(file => inputs[file].imports.some(dep => !dep.external && projectPath(dep.path) === holds[0]));
+  return { report, importer: importer && projectPath(importer) };
+};
+
 export const createPageBuild = async (projectDir: string): Promise<PageBuild> => {
   const root = resolve(projectDir);
   const projectSrc = resolve(root, "src");
@@ -326,6 +348,8 @@ export const createPageBuild = async (projectDir: string): Promise<PageBuild> =>
   const sparkPkg = resolvePreferredPackage("@sparkjsdev/spark", root);
   const radixPkg = resolvePreferredPackage("@sparkjsdev/radix", root);
 
+  let arrow = false;
+  const plugins = [createReviewPlugin(projectSrc, threePkg, sparkPkg, radixPkg, () => arrow)];
   const ctx = await context({
     entryPoints: [entryFile],
     bundle: true,
@@ -333,11 +357,19 @@ export const createPageBuild = async (projectDir: string): Promise<PageBuild> =>
     target: "es2022",
     write: false,
     logLevel: "silent",
-    plugins: [createReviewPlugin(projectSrc, threePkg, sparkPkg, radixPkg)],
+    metafile: true,
+    plugins,
   });
 
   return {
-    rebuild: async (): Promise<{ hash: string; js: Uint8Array }> => {
+    rebuild: async () => {
+      // Export only GFX so the template's unused EXAMPLE items are shaken out.
+      const detection = await build({
+        stdin: { contents: 'export { GFX } from "@project/gfxItems.ts"', resolveDir: root },
+        plugins, bundle: true, write: false, format: "esm", target: "es2022",
+        treeShaking: true, minify: false, logLevel: "silent",
+      });
+      arrow = hasArrowGraphic(detection.outputFiles[0].text);
       const res = await ctx.rebuild();
       const out = res.outputFiles?.[0];
       if (!out) {
@@ -345,7 +377,7 @@ export const createPageBuild = async (projectDir: string): Promise<PageBuild> =>
       }
       const js = new Uint8Array(out.contents);
       const hash = createHash("sha256").update(js).digest("hex");
-      return { hash, js };
+      return { hash, js, ...describeBundle(root, res.metafile.inputs, arrow) };
     },
     dispose: async (): Promise<void> => {
       await ctx.dispose();

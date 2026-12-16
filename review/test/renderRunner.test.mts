@@ -81,6 +81,7 @@ const makeProject = (): { dir: string; film: FilmDoc } => {
     viewKey: "test-view",
     sceneKey: "test-scene",
     fxKey: "test-fx",
+    walkKey: "test-walk",
     scanStamps: {},
     drafts: [],
   };

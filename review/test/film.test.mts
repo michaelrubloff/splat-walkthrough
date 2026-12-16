@@ -723,6 +723,45 @@ test("the first effect keeps its fxKey when the project supplies the same glow a
   assert.notEqual(keys.fxKeyOf(draft), keys.fxKeyOf(applied));
 });
 
+const walkTrack = () => ({
+  ...fakeTrack([]), fps: 30,
+  frames: [{ pos: [0, 1, 2], quat: [0, 0, 0, 1], ev: 0 }],
+} as FilmDoc["track"]);
+
+test("a route change moves only the walkKey", TEST_TIMEOUT, () => {
+  const a = walkTrack(), b = walkTrack();
+  b.frames[0].pos[0]++;
+  assert.notEqual(keys.walkKeyOf(a), keys.walkKeyOf(b));
+  assert.equal(keys.viewKeyOf(a), keys.viewKeyOf(b));
+  assert.equal(keys.sceneKeyOf(a, "k"), keys.sceneKeyOf(b, "k"));
+  assert.equal(keys.fxKeyOf(a), keys.fxKeyOf(b));
+});
+
+test("an exposure-only change moves no key", TEST_TIMEOUT, () => {
+  const a = walkTrack(), b = walkTrack();
+  b.frames[0].ev++;
+  assert.equal(keys.walkKeyOf(a), keys.walkKeyOf(b));
+  assert.equal(keys.viewKeyOf(a), keys.viewKeyOf(b));
+  assert.equal(keys.sceneKeyOf(a, "k"), keys.sceneKeyOf(b, "k"));
+  assert.equal(keys.fxKeyOf(a), keys.fxKeyOf(b));
+});
+
+test("a LENS_MODE change moves the viewKey", TEST_TIMEOUT, () => {
+  const a = walkTrack(), b = walkTrack();
+  a.lensMode = "diagonal";
+  b.lensMode = "horizontal";
+  assert.notEqual(keys.viewKeyOf(a), keys.viewKeyOf(b));
+});
+
+test("walk and preview keys include rotation, frame rate, lens angle and shape", TEST_TIMEOUT, () => {
+  const a = walkTrack(), b = walkTrack();
+  b.frames[0].quat = [0, 1, 0, 0];
+  assert.notEqual(keys.walkKeyOf(a), keys.walkKeyOf(b));
+  assert.notEqual(keys.walkKeyOf(a), keys.walkKeyOf({ ...a, fps: 60 }));
+  assert.notEqual(keys.viewKeyOf(a), keys.viewKeyOf({ ...a, lensFov: 65 }));
+  assert.notEqual(keys.viewKeyOf(a), keys.viewKeyOf({ ...a, shape: "9:16" }));
+});
+
 test("a camera change moves only the viewKey", TEST_TIMEOUT, () => {
   const a = fakeTrack([]);
   const b = fakeTrack([]);
@@ -778,7 +817,8 @@ test("scanStamps names every loaded file", TEST_TIMEOUT, async (t) => {
     assert.match(film.scanStamps[name], /^\d+-\d+(\.\d+)?$/);
     assert.equal(film.scanStamps[name], `${stat.size}-${stat.mtimeMs}`);
   }
-  for (const key of [film.viewKey, film.sceneKey, film.fxKey]) assert.match(key, /^[0-9a-f]{64}$/);
+  for (const key of [film.viewKey, film.sceneKey, film.fxKey, film.walkKey]) assert.match(key, /^[0-9a-f]{64}$/);
+  assert.equal(film.walkKey, keys.walkKeyOf(film.track));
 });
 
 test("compileKey ignores a pattern's settings and a morph's radius, softness and style; engineKey does not", () => {

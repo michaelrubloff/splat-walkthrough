@@ -1,10 +1,11 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { blankMorphLabValues, createPageBuild, reviewPhoneSource } from "../src/build.mts";
+import { directorFixture, removeTempProject, replaceEffectsExport } from "./helpers.mts";
 
 test("custom Radix modules load when any optical factory is absent", { timeout: 2000 }, async () => {
   const names = ["makeDof", "refTargetSize", "maxSplatRadius", "createSensorPass", "createIspPass", "createBloom"];
@@ -168,8 +169,65 @@ test("page bundle stubs @project/gfxResolve.ts for older projects that have gfx.
   assert.ok(js.byteLength > 0);
 });
 
+const arrow = '{ kind: "arrow", name: "turn", t0: 1, at: { u: 1, v: 2, y: 1 }, ground: 0, target: "nextTurn" }';
+
+const graphicsProject = async (t: TestContext) => {
+  const dir = await directorFixture();
+  let build: Awaited<ReturnType<typeof createPageBuild>> | undefined;
+  t.after(async () => {
+    await build?.dispose();
+    removeTempProject(dir);
+  });
+  // Keep the fixture's arrow-capable gfx.ts, but remove its unrelated sign import from blocking.ts.
+  const gfx = join(dir, "src", "gfxItems.ts");
+  const setItems = (items: string) => writeFileSync(gfx,
+    `export const EXAMPLE = [${arrow}];\nexport const GFX = { items: [${items}] };\n`);
+  setItems("");
+  build = await createPageBuild(dir);
+  return { build, dir, setItems };
+};
+
+test("the page bundle leaves motion.ts and blocking.ts out when the film has no arrow", { timeout: 30_000 }, async t => {
+  const { build, dir } = await graphicsProject(t);
+  const before = await build.rebuild();
+  assert.deepEqual(before.report, { arrow: false, holds: [] });
+  const path = join(dir, "src", "blocking.ts");
+  const source = readFileSync(path, "utf8");
+  assert.match(source, /LENS_HFOV = 64/);
+  writeFileSync(path, source.replace("LENS_HFOV = 64", "LENS_HFOV = 72"));
+  assert.equal((await build.rebuild()).hash, before.hash);
+});
+
+test("an arrow graphic keeps motion.ts in the bundle, across rebuilds", { timeout: 30_000 }, async t => {
+  const { build, setItems } = await graphicsProject(t);
+  const before = await build.rebuild();
+  assert.deepEqual(before.report, { arrow: false, holds: [] });
+  setItems(arrow);
+  const withArrow = await build.rebuild();
+  assert.deepEqual(withArrow.report, { arrow: true, holds: ["src/blocking.ts", "src/motion.ts"] });
+  assert.notEqual(withArrow.hash, before.hash);
+  setItems("");
+  const after = await build.rebuild();
+  assert.deepEqual(after.report, before.report);
+  assert.equal(after.hash, before.hash);
+});
+
+test("the template's EXAMPLE array and the bare word do not count as an arrow", { timeout: 30_000 }, async t => {
+  const { hasArrowGraphic } = await import("../src/build.mts");
+  assert.equal(hasArrowGraphic("items: [{ kind: 'arrow' }]"), true);
+  const sign = '{ kind: "sign", text: "arrow" }';
+  assert.equal(hasArrowGraphic(sign), false);
+  const { build, setItems } = await graphicsProject(t);
+  setItems(sign);
+  assert.deepEqual((await build.rebuild()).report, { arrow: false, holds: [] });
+});
+
+test("the motion stub throws a named error when evaluated", { timeout: 30_000 }, async () => {
+  const { motionStub } = await import("../src/build.mts");
+  await assert.rejects(import("data:text/javascript," + encodeURIComponent(motionStub)), /leaves out/);
+});
+
 test("a Morph Lab value edit changes neither compileKey nor the page bundle's hash; a graphic edit changes the hash", { timeout: 120_000 }, async (t) => {
-  const { directorFixture, removeTempProject, replaceEffectsExport } = await import("./helpers.mts");
   const dir = await directorFixture();
   let build: Awaited<ReturnType<typeof createPageBuild>> | undefined;
   t.after(async () => {
@@ -189,6 +247,12 @@ test("a Morph Lab value edit changes neither compileKey nor the page bundle's ha
     writeFileSync(file, original.replace(from, to));
   };
   build = await createPageBuild(dir);
+  const signOnly = await build.rebuild();
+  assert.deepEqual(signOnly.report, { arrow: false, holds: ["src/blocking.ts"] });
+  assert.equal(signOnly.importer, "src/gfxItems.ts");
+  // Morph cues still affect the bundle when an arrow uses the walk.
+  const gfx = join(dir, "src", "gfxItems.ts");
+  writeFileSync(gfx, readFileSync(gfx, "utf8").replace("signGraphic,", `signGraphic, ${arrow},`));
   const before = { film: await buildFilm(dir), hash: (await build.rebuild()).hash };
 
   edit("settings: { radiusMeters: 3 }", "settings: { radiusMeters: 4, effectScale: 3 }");
