@@ -1,20 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
-import { appendFileSync, existsSync, readFileSync, realpathSync } from "node:fs";
+import { appendFileSync, existsSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import ts from "typescript";
-// @ts-expect-error The shared Chrome launcher is JavaScript without declarations.
-import { headlessChrome, launchChrome } from "../../core/tools/morphlab-parity/chrome.mjs";
 import { loadDrafts } from "../src/drafts.mts";
 import type { FilmDoc } from "../src/film-types.ts";
-import { editProjectFile } from "../src/filmEdit.mts";
-import { libraryEntry } from "../src/library.mts";
-import { draftFromDrop, needsPoint, stopsFromFilm } from "../src/page/dropView.ts";
-import { noteAt } from "../src/page/noteData.ts";
 import type { Request } from "../src/requests.mts";
-import type { ChangeEvent } from "../src/watch.mts";
+import { closeChrome, connect, headlessChrome, json, launchChrome, listen, type Chrome, type FilmEvent } from "./cdp.mts";
+import { blockingEdits, closeRequest, makeDraft } from "./edits.mts";
+
+export { appendEffect, blockingEdits, makeDraft } from "./edits.mts";
 
 const usage = `Usage: node scripts/time-edits.mts <project> --port <n> --rounds <n> --item <library id> --t <seconds> --out <file.jsonl>
        [--browser <path>] [--timeout <seconds>] [--apply-gap <seconds>] [--dxc]
@@ -45,160 +40,13 @@ export function parseOptions(args: string[]) {
     timeout, applyGap, dxc: values.dxc };
 }
 
-export function makeDraft(film: FilmDoc, item: string, t: number) {
-  const entry = libraryEntry("Effects", item);
-  if (!entry) throw Error("Unknown Library effect: " + item);
-  if (t > film.timeline.durationS || !film.track.frames.length) throw Error("--t is outside the film");
-  const frame = Math.min(film.track.frames.length - 1, Math.round(t * film.timeline.fps));
-  const base = noteAt(film, frame);
-  const effect = { ...entry, group: "Effects" as const };
-  const draft = draftFromDrop(effect, t, frame, stopsFromFilm(film), base.where, base.active);
-  if (!draft.cue || needsPoint(effect, draft.cue)) throw Error("Choose an effect without a point pick");
-  return draft;
-}
-
-// Find the array's closing bracket even with nested arrays, comments or a trailing comma.
-export function appendEffect(source: string, cue: NonNullable<Request["cue"]>) {
-  const file = ts.createSourceFile("blocking.ts", source, ts.ScriptTarget.Latest);
-  for (const statement of file.statements) {
-    if (!ts.isVariableStatement(statement)) continue;
-    for (const { name, initializer } of statement.declarationList.declarations) {
-      if (!ts.isIdentifier(name) || name.text !== "EFFECTS" || !initializer || !ts.isArrayLiteralExpression(initializer)) continue;
-      const pos = initializer.end - 1;
-      const items = initializer.elements;
-      const comma = items.length && !items.hasTrailingComma ? "," : "";
-      return source.slice(0, pos) + comma + "\n  " + JSON.stringify(cue) + ",\n" + source.slice(pos);
-    }
-  }
-  throw Error("Expected an EFFECTS array literal in src/blocking.ts");
-}
-
-export function blockingEdits(project: string) {
-  const path = "src/blocking.ts";
-  const backup = readFileSync(join(project, path), "utf8");
-  let edited: string | undefined;
-  return {
-    apply(cue: NonNullable<Request["cue"]>) {
-      edited = editProjectFile(project, path, source => {
-        if (source !== backup) throw Error(path + " changed before apply");
-        return appendEffect(backup, cue);
-      });
-    },
-    restore() {
-      if (!edited) return;
-      editProjectFile(project, path, () => backup, edited);
-      edited = undefined;
-    },
-  };
-}
-
 type Phase = "drop" | "apply" | "remove";
-type FilmEvent = Extract<ChangeEvent, { type: "film" }>;
 export function jsonLine(round: number, phase: Phase, start: number, step: string, wallMs: number, data = {}) {
   return JSON.stringify({ round, phase, step, wallMs, msFromStart: wallMs - start, ...data }) + "\n";
 }
 
-async function json<T>(url: string, signal: AbortSignal, body?: unknown, method = body ? "POST" : "GET"): Promise<T> {
-  const res = await fetch(url, { method, signal, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  if (!res.ok) throw Error(`${method} ${url} (${res.status}): ${await res.text()}`);
-  return await res.json() as T;
-}
-
-async function listen(stream: ReadableStream<Uint8Array>, film: (ev: FilmEvent) => void) {
-  const decoder = new TextDecoder();
-  let buffer = "";
-  const reader = stream.getReader();
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split("\n");
-    buffer = lines.pop()!;
-    for (const line of lines) {
-      if (!line.startsWith("data:")) continue;
-      const event = JSON.parse(line.slice(5)) as ChangeEvent;
-      if (event.type === "error") throw Error("Film build failed: " + event.message);
-      if (event.type === "film") film(event);
-    }
-  }
-  throw Error("Review event stream closed");
-}
-
-type Chrome = { child: import("node:child_process").ChildProcess; close(): Promise<void> };
-type Target = { type: string; url: string; webSocketDebuggerUrl: string };
-type ConsoleStep = (step: string, wallMs: number, ms: number) => void;
-
-async function connect(chrome: Chrome, url: string, stop: AbortController, onStep: ConsoleStep) {
-  const { signal } = stop;
-  const arg = chrome.child.spawnargs.find(a => a.startsWith("--user-data-dir="))!;
-  const file = join(arg.slice("--user-data-dir=".length), "DevToolsActivePort");
-  let target: Target | undefined;
-  while (!target) {
-    await sleep(50, undefined, { signal });
-    if (!existsSync(file)) continue;
-    const port = Number(readFileSync(file, "utf8").split("\n")[0]);
-    if (!port) continue;
-    const pages = await json<Target[]>(`http://127.0.0.1:${port}/json/list`, signal);
-    target = pages.find(p => p.type === "page" && p.url === url);
-  }
-
-  const socket = new WebSocket(target.webSocketDebuggerUrl);
-  signal.addEventListener("abort", () => socket.close(), { once: true });
-  socket.onerror = () => stop.abort(Error("DevTools connection failed"));
-  socket.onclose = () => stop.abort(Error("DevTools connection closed"));
-  await once(socket, "open", { signal });
-  let id = 0;
-  // Commands are sequential. Console messages continue during navigation and between commands.
-  let answer: ((value: unknown) => void) | undefined;
-  socket.onmessage = e => {
-    try {
-      const msg = JSON.parse(String(e.data));
-      if (msg.method === "Runtime.consoleAPICalled") {
-        const line = msg.params.args[0]?.value;
-        const match = typeof line === "string" && /^\[timing\] (\S+) ([\d.]+)$/.exec(line);
-        if (match) onStep(match[1], msg.params.timestamp, Number(match[2]));
-      } else if (msg.id === id && answer) {
-        if (msg.error || msg.result.exceptionDetails) throw Error(JSON.stringify(msg.error ?? msg.result.exceptionDetails));
-        answer(msg.result.result?.value);
-        answer = undefined;
-      }
-    } catch (err) { stop.abort(err); }
-  };
-  const send = async <T,>(method: string, params = {}): Promise<T> => {
-    signal.throwIfAborted();
-    let cancel: () => void;
-    try {
-      return await new Promise<T>((resolve, reject) => {
-        cancel = () => reject(signal.reason);
-        signal.addEventListener("abort", cancel, { once: true });
-        answer = value => resolve(value as T);
-        socket.send(JSON.stringify({ id: ++id, method, params }));
-      });
-    } finally {
-      signal.removeEventListener("abort", cancel!);
-    }
-  };
-  await send("Runtime.enable");
-  return <T,>(expression: string) => send<T>("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-}
-
 type PageState = Pick<FilmDoc, "engineKey" | "compileKey" | "viewKey" | "sceneKey" | "fxKey"> &
   { ready: boolean; error: string | null; bundleHash: string };
-
-async function closeChrome(chrome: Chrome, timeout: number) {
-  const timer = new AbortController();
-  try {
-    await Promise.race([
-      chrome.close(),
-      sleep(timeout, undefined, { signal: timer.signal }).then(() => {
-        chrome.child.kill("SIGKILL");
-        throw Error("Timed out closing Chrome");
-      }),
-    ]);
-  } finally {
-    timer.abort();
-  }
-}
 
 async function run(options: ReturnType<typeof parseOptions>) {
   const { project, port, rounds, item, t, out, browser, timeout } = options;
@@ -238,7 +86,7 @@ async function run(options: ReturnType<typeof parseOptions>) {
   let chrome: Chrome | undefined;
   let draftKey: string | undefined;
   const close = (id: string, reply: string, s: AbortSignal) =>
-    json(api + "/requests/" + id + "/close", s, { caller, reply });
+    closeRequest(api, caller, id, reply, s);
 
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", interrupt);
@@ -262,7 +110,7 @@ async function run(options: ReturnType<typeof parseOptions>) {
     chrome = launchChrome(headlessChrome(browser), url, { dxc: options.dxc }) as Chrome;
     chrome.child.once("error", fail);
     chrome.child.once("exit", code => fail(Error("Chrome exited: " + code)));
-    const evaluate = await connect(chrome, url, stop, (step, wallMs, ms) => {
+    const { evaluate } = await connect(chrome, url, stop, (step, wallMs, ms) => {
       record(step, wallMs, { ms });
       if (step === "event" || step === "reload-start" || step.startsWith("decision:")) ended = undefined;
       // swap-done is followed by warm-done. Never settle while warm draws are pending.

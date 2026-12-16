@@ -39,6 +39,28 @@ export type { BenchResult, RadixBenchResult, SparkBenchResult };
 
 export const supportsRadixResize = Boolean(projectPhone.reviewOptics);
 
+// Test only. The replacement runs inside createFxSwap's validation scope.
+export function swapFault(search: string) {
+  const params = new URLSearchParams(search);
+  if (params.get("test-fail-swap") !== "1") return;
+  let armed = true;
+  return (engine?: RadixEngine) => {
+    if (!armed) return;
+    armed = false;
+    if (params.get("test-validation") !== "1") {
+      timing?.step("test-throw");
+      throw Error("Forced swap failure");
+    }
+    const context = engine!.renderer.getContext() as unknown as {
+      getConfiguration(): { device: { createBuffer(desc: { size: number; usage: number }): { destroy(): void } } };
+    };
+    // MAP_READ may only be combined with COPY_DST. This is a GPU validation
+    // error, not a synchronous WebIDL exception. Let the real scope catch it.
+    context.getConfiguration().device.createBuffer({ size: 4, usage: 1 | 4 }).destroy();
+    timing?.step("test-validation");
+  };
+}
+
 // These exports are optional on the project's copy of the engine.
 const { takeTables, syncEffectsGlow, replaceEffects, warmEffects } = projectPhone as Partial<Pick<
   typeof import("../../../core/src/phone.ts"), "takeTables" | "syncEffectsGlow" | "replaceEffects" | "warmEffects"
@@ -279,8 +301,10 @@ const createRadixView = async (
     timing?.draw(input.t ?? input.film?.t ?? input.frame / doc.track.fps);
   };
   const resizing = createRadixResize(engine, projectPhone.reviewOptics, redraw, syncEffectsGlow);
+  const fault = swapFault(window.location.search);
   const swapFx = typeof replaceEffects === "function" && typeof warmEffects === "function" ? createFxSwap({
-    engine, enqueue: enqueueOp, replace: replaceEffects, warm: warmEffects,
+    engine, enqueue: enqueueOp, warm: warmEffects,
+    replace: fault ? (...args) => { fault(engine); return replaceEffects(...args); } : replaceEffects,
     setLive: fx => { liveFx = fx; },
     redraw: async doc => {
       await redraw(doc);
