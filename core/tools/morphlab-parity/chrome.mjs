@@ -23,11 +23,11 @@ export function headlessChrome(browser) {
   throw Error("set HYPERFRAMES_BROWSER_PATH or --browser to the HyperFrames Chrome executable");
 }
 
-export function launchChrome(browser, url) {
+export function launchChrome(browser, url, { dxc = false } = {}) {
   const profile = mkdtempSync(join(tmpdir(), "morphlab-chrome-"));
   const angle = { win32: "d3d11", darwin: "metal", linux: "gl-egl" }[process.platform];
   // The same WebGPU flags HyperFrames uses for hardware renders; without use_dxc disabled, Windows can lose the adapter.
-  const child = spawn(browser, ["--headless", "--enable-unsafe-webgpu", "--disable-dawn-features=use_dxc", "--ignore-gpu-blocklist",
+  const child = spawn(browser, ["--headless", "--enable-unsafe-webgpu", ...(dxc ? [] : ["--disable-dawn-features=use_dxc"]), "--ignore-gpu-blocklist",
     "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1",
     "--enable-gpu-rasterization", "--use-gl=angle", "--use-angle=" + angle, "--disable-software-rasterizer",
     "--user-data-dir=" + profile, url],

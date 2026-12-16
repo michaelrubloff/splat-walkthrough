@@ -17,10 +17,12 @@ import type { Request } from "../src/requests.mts";
 import type { ChangeEvent } from "../src/watch.mts";
 
 const usage = `Usage: node scripts/time-edits.mts <project> --port <n> --rounds <n> --item <library id> --t <seconds> --out <file.jsonl>
-       [--browser <path>] [--timeout <seconds>]
+       [--browser <path>] [--timeout <seconds>] [--apply-gap <seconds>] [--dxc]
 
 Start the review window at 1080p on a throwaway project first. Leave its request queue idle.
 Appends JSON lines. Use a non-point effect (night or snow). Each phase defaults to a 120 s timeout.
+--apply-gap waits between editing blocking.ts and closing the request (default 0).
+--dxc leaves Chrome's default DXC setting enabled.
 Chrome defaults to HYPERFRAMES_BROWSER_PATH or the HyperFrames installation.`;
 
 export function parseOptions(args: string[]) {
@@ -28,15 +30,19 @@ export function parseOptions(args: string[]) {
     port: { type: "string" }, rounds: { type: "string" }, item: { type: "string" },
     t: { type: "string" }, out: { type: "string" }, browser: { type: "string" },
     timeout: { type: "string", default: "120" },
+    "apply-gap": { type: "string", default: "0" }, dxc: { type: "boolean", default: false },
   } });
   const port = Number(values.port), rounds = Number(values.rounds), t = Number(values.t);
   const timeout = Number(values.timeout) * 1000;
+  const applyGap = Number(values["apply-gap"]) * 1000;
   if (positionals.length !== 1 || !values.item || !values.out || !values.t?.trim()
+    || !values["apply-gap"].trim() || !Number.isFinite(applyGap) || applyGap < 0 || applyGap > 2 ** 31 - 1
     || !Number.isInteger(port) || port < 1 || port > 65535 || !Number.isSafeInteger(rounds) || rounds < 1
     || !Number.isFinite(t) || t < 0 || !Number.isInteger(timeout) || timeout < 1 || timeout > 2 ** 31 - 1) {
     throw Error(usage);
   }
-  return { project: resolve(positionals[0]), port, rounds, item: values.item, t, out: values.out, browser: values.browser, timeout };
+  return { project: resolve(positionals[0]), port, rounds, item: values.item, t, out: values.out, browser: values.browser,
+    timeout, applyGap, dxc: values.dxc };
 }
 
 export function makeDraft(film: FilmDoc, item: string, t: number) {
@@ -251,7 +257,7 @@ async function run(options: ReturnType<typeof parseOptions>) {
       record("film", lastFilm, { timings: ev.timings, engineKey: ev.engineKey });
     }).catch(fail);
 
-    chrome = launchChrome(headlessChrome(browser), url) as Chrome;
+    chrome = launchChrome(headlessChrome(browser), url, { dxc: options.dxc }) as Chrome;
     chrome.child.once("error", fail);
     chrome.child.once("exit", code => fail(Error("Chrome exited: " + code)));
     const evaluate = await connect(chrome, url, stop, (step, wallMs, ms) => {
@@ -310,6 +316,14 @@ async function run(options: ReturnType<typeof parseOptions>) {
 
       begin("apply", "edit");
       edits.apply(cue);
+      if (options.applyGap) {
+        // Keep both event streams running. A settled edit during the gap can't
+        // stand in for the film published by closing the still-open draft.
+        clearTimeout(deadline!);
+        await sleep(options.applyGap, undefined, { signal });
+        latest = undefined;
+        limit(`round ${round} apply (settled film after close)`);
+      }
       await close(id, "Applied " + item + " for timing", signal);
       draftKey = undefined;
       record("closed");
