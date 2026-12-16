@@ -8,6 +8,9 @@ export type { ChangeEvent } from "../watch.mts";
 export type ServerState = {
   engineKey: string;
   compileKey?: string;
+  viewKey?: string;
+  sceneKey?: string;
+  fxKey?: string;
   bundleHash: string;
   error: string | null;
 };
@@ -35,6 +38,12 @@ export const fetchFilm = async (): Promise<FilmDoc> => {
   const res = await fetch("api/film", { cache: "no-store" });
   if (!res.ok) throw new Error(await readError(res, "could not load film"));
   return (await res.json()) as FilmDoc;
+};
+
+export const fetchScanStamps = async (): Promise<FilmDoc["scanStamps"]> => {
+  const res = await fetch("api/scan-stamps", { cache: "no-store" });
+  if (!res.ok) throw new Error(await readError(res, "could not check scan files"));
+  return res.json();
 };
 
 export const fetchState = async (): Promise<ServerState> => {

@@ -182,7 +182,8 @@ async function connect(chrome: Chrome, url: string, stop: AbortController, onSte
   return <T,>(expression: string) => send<T>("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
 }
 
-type PageState = { ready: boolean; error: string | null; engineKey: string; compileKey: string; bundleHash: string };
+type PageState = Pick<FilmDoc, "engineKey" | "compileKey" | "viewKey" | "sceneKey" | "fxKey"> &
+  { ready: boolean; error: string | null; bundleHash: string };
 
 async function closeChrome(chrome: Chrome, timeout: number) {
   const timer = new AbortController();
@@ -217,7 +218,8 @@ async function run(options: ReturnType<typeof parseOptions>) {
   let round = 0, start = 0, lastFilm = 0;
   let phase: Phase = "drop";
   let latest: FilmEvent | undefined;
-  let ended: "scan-loaded" | "decision:none" | undefined;
+  const endings = new Set(["scan-loaded", "decision:none", "warm-done", "resize-done", "remount-done"]);
+  let ended: string | undefined;
   let inWindow = false;
   function record(step: string, wallMs = Date.now(), data = {}) {
     if (round) appendFileSync(out, jsonLine(round, phase, start, step, wallMs, { item, t, ...data }));
@@ -262,8 +264,9 @@ async function run(options: ReturnType<typeof parseOptions>) {
     chrome.child.once("exit", code => fail(Error("Chrome exited: " + code)));
     const evaluate = await connect(chrome, url, stop, (step, wallMs, ms) => {
       record(step, wallMs, { ms });
-      if (step === "event" || step === "reload-start") ended = undefined;
-      if (step === "scan-loaded" || step === "decision:none") ended = step;
+      if (step === "event" || step === "reload-start" || step.startsWith("decision:")) ended = undefined;
+      // swap-done is followed by warm-done. Never settle while warm draws are pending.
+      if (endings.has(step)) ended = step;
       if (step === "frame-in-window") inWindow = true;
     });
     async function ready() {
@@ -284,7 +287,8 @@ async function run(options: ReturnType<typeof parseOptions>) {
         const state = await ready();
         if (!state || !ended || state.bundleHash !== latest.bundleHash) continue;
         if (state.compileKey !== (latest.compileKey ?? latest.engineKey)) continue;
-        if (ended === "scan-loaded" && state.engineKey !== latest.engineKey) continue;
+        if (state.engineKey !== latest.engineKey || state.viewKey !== latest.viewKey ||
+            state.sceneKey !== latest.sceneKey || state.fxKey !== latest.fxKey) continue;
         if (Date.now() - lastFilm >= 3000) break;
       }
       record("settled");

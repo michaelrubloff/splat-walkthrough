@@ -1,9 +1,10 @@
 import type { Shape } from "../../../core/src/shape.ts";
 import type { FilmDoc } from "../film-types.ts";
+import { hasFilmKeys } from "./liveValues.ts";
 import { previewFilm, readStoredSize, storeSize, windowSizePx, type WindowSize } from "./previewShape.ts";
 import type { View } from "./view.ts";
 
-type FilmVersion = { engineKey: string; bundleHash: string };
+type FilmVersion = { engineKey: string; bundleHash: string } & Partial<Pick<FilmDoc, "viewKey" | "sceneKey" | "fxKey">>;
 
 export const filmEventIsCurrent = async (
   event: FilmVersion, idle: Promise<void> | undefined, queued: () => boolean,
@@ -15,7 +16,9 @@ export const filmEventIsCurrent = async (
   // Verify the published key and bundle until the page has applied the saved film.
   if (!awaitingSavedFilm()) return true;
   const current = await latest();
-  return !queued() && current.engineKey === event.engineKey && current.bundleHash === event.bundleHash;
+  if (queued() || current.engineKey !== event.engineKey || current.bundleHash !== event.bundleHash) return false;
+  if (!hasFilmKeys(current) || !hasFilmKeys(event)) return true;
+  return current.viewKey === event.viewKey && current.sceneKey === event.sceneKey && current.fxKey === event.fxKey;
 };
 
 type Options = {

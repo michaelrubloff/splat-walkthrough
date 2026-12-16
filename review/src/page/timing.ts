@@ -1,3 +1,5 @@
+import type { FilmChange } from "./liveValues.ts";
+
 type Windows = [number, number][];
 type Chain = { arrival: number; start: number; previous: Windows };
 const key = "splat-review-timing";
@@ -41,7 +43,7 @@ export function createTiming(
       pending.set(ev, chain);
       step("event", chain, arrival);
     },
-    decision(ev: object, kind: string, windows: Windows = []) {
+    decision(ev: object, kind: FilmChange, windows: Windows = []) {
       restored = undefined;
       active = pending.get(ev);
       step(`decision:${kind}`);

@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { keepFreshTables, releaseTables, sameFilmKeys, type ScanTables } from "../src/page/remount.ts";
+import { freshMountOptions, keepFreshTables, releaseTables, sameFilmKeys, type ScanTables } from "../src/page/remount.ts";
 
 const urlOf = (name: string) => "scan/" + encodeURIComponent(name);
+
+test("a remount filters and labels the engine's tables with the same current stamps", { timeout: 30_000 }, async () => {
+  const stamps = { "scene.ply": "changed", "other.ply": "old" };
+  const options = await freshMountOptions(tables(), async () => stamps, urlOf);
+  assert.equal(options.stamps, stamps);
+  assert.deepEqual([...options.preloaded.keys()], [urlOf("other.ply")]);
+});
 const tables = (): ScanTables => new Map(["scene.ply", "blue sky.ply", "other.ply"].map(name =>
   [urlOf(name), { name, stamp: "old", data: {} as import("@sparkjsdev/radix").ArrayData }]));
 

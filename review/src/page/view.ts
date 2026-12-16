@@ -31,7 +31,7 @@ import { enginePathFor, type EnginePath } from "./enginePath.ts";
 import { createFrameRunner } from "./frameRunner.ts";
 import { rayOf, roomOf } from "./noteData.ts";
 import { createResizeQueue } from "./resizeQueue.ts";
-import type { ScanTables } from "./remount.ts";
+import { createFxSwap, type ScanTables } from "./remount.ts";
 import { checkAllocation, createRadixResize, useLiveLight } from "./radixResize.ts";
 import { createSortLoop } from "./sortLoop.ts";
 
@@ -40,10 +40,10 @@ export type { BenchResult, RadixBenchResult, SparkBenchResult };
 export const supportsRadixResize = Boolean(projectPhone.reviewOptics);
 
 // These exports are optional on the project's copy of the engine.
-const { takeTables, syncEffectsGlow } = projectPhone as Partial<Pick<
-  typeof import("../../../core/src/phone.ts"), "takeTables" | "syncEffectsGlow"
+const { takeTables, syncEffectsGlow, replaceEffects, warmEffects } = projectPhone as Partial<Pick<
+  typeof import("../../../core/src/phone.ts"), "takeTables" | "syncEffectsGlow" | "replaceEffects" | "warmEffects"
 >>;
-type ViewOptions = { preloaded?: ScanTables };
+export type ViewOptions = { preloaded?: ScanTables; stamps?: FilmDoc["scanStamps"] };
 
 export const LIVE_SORT_TRIES = 0;
 const PORTAL_LIVE_SORT_TRIES = 1;
@@ -95,6 +95,9 @@ export type View = {
   pick: (frame: number, px: number, py: number) => Promise<PickResult | null>;
   dispose: () => Promise<void>;
   tables?: () => ScanTables;
+  swapFx?: (film: FilmDoc) => Promise<void>;
+  canSwapFx?: boolean;
+  canRemount?: boolean;
   canReloadInPlace: boolean;
   canvas: HTMLCanvasElement;
   gl: string;
@@ -168,7 +171,7 @@ const createRadixView = async (
   const makeEngine = projectPhone.createEngine ?? projectPhone.getEngine;
   const canReloadInPlace = typeof projectPhone.createEngine === "function";
   // The engine's own copy: it reads its effect values from these items every frame, and the page's film must stay the file's values.
-  const liveFx = structuredClone(currentFilm.track.fx);
+  let liveFx = structuredClone(currentFilm.track.fx);
   const engine = (await makeEngine({
     width,
     height,
@@ -179,7 +182,7 @@ const createRadixView = async (
     cam: currentFilm.track.camera,
     film: currentFilm.track.film,
     fx: liveFx,
-    ...(takeTables && { stamps: currentFilm.scanStamps, preloaded: opts?.preloaded }),
+    ...(takeTables && { stamps: opts?.stamps ?? currentFilm.scanStamps, preloaded: opts?.preloaded }),
     fit: needsFit(GFX),
     onGpu: (info) => {
       console.log(`[review] gpu: ${info.backend}, software=${info.software}, adapter=${info.adapter}`);
@@ -268,13 +271,22 @@ const createRadixView = async (
   let currentSize = size;
   let lastFrame = 0;
   let lastMode: Mode = "final";
-  const resizing = createRadixResize(engine, projectPhone.reviewOptics, async doc => {
+  const redraw = async (doc: FilmDoc) => {
     const input = doc.track.frames[Math.min(lastFrame, doc.track.frames.length - 1)];
     if (!input) throw new Error("The film has no frames.");
     await gfxAt(gfx, input.frame / doc.track.fps);
     await renderFrame(engine, input, lastMode);
     timing?.draw(input.t ?? input.film?.t ?? input.frame / doc.track.fps);
-  }, syncEffectsGlow);
+  };
+  const resizing = createRadixResize(engine, projectPhone.reviewOptics, redraw, syncEffectsGlow);
+  const swapFx = typeof replaceEffects === "function" && typeof warmEffects === "function" ? createFxSwap({
+    engine, enqueue: enqueueOp, replace: replaceEffects, warm: warmEffects,
+    setLive: fx => { liveFx = fx; },
+    redraw: async doc => {
+      await redraw(doc);
+      currentFilm = pendingFilm = doc;
+    },
+  }) : undefined;
 
   let lastDrawMs = 0;
   type FrameRequest = { frame: number; mode: Mode };
@@ -436,6 +448,9 @@ const createRadixView = async (
     },
 
     tables: takeTables && (() => takeTables(engine)),
+    canRemount: typeof takeTables === "function",
+    canSwapFx: !!swapFx,
+    swapFx,
     canReloadInPlace,
     canvas: engine.renderer.domElement,
     gl: engine.gpu.adapter,

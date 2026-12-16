@@ -46,3 +46,43 @@ export const filmChangeNeedsReload = (
   current: { compileKey: string; bundleHash: string },
   next: { compileKey?: string; engineKey: string; bundleHash: string },
 ): boolean => (next.compileKey ?? next.engineKey) !== current.compileKey || next.bundleHash !== current.bundleHash;
+
+export type FilmKeys = { bundleHash: string; viewKey: string; sceneKey: string; fxKey: string };
+export type FilmChange = "none" | "swap" | "resize" | "remount" | "reload";
+type Capabilities = { swap: boolean; resize: boolean; remount: boolean };
+
+export function decideFilmChange(current: FilmKeys, next: FilmKeys, can: Capabilities): FilmChange {
+  if (current.bundleHash !== next.bundleHash) return "reload";
+  const view = current.viewKey !== next.viewKey;
+  const fx = current.fxKey !== next.fxKey;
+  const rebuild = can.remount ? "remount" : "reload";
+  if (current.sceneKey !== next.sceneKey || (view && fx)) return rebuild;
+  if (view) return can.resize ? "resize" : rebuild;
+  if (fx) return can.swap ? "swap" : rebuild;
+  return "none";
+}
+
+type Version = Partial<FilmKeys> & { bundleHash: string; engineKey: string; compileKey?: string };
+export const hasFilmKeys = (v: Version): v is Version & FilmKeys => !!(v.viewKey && v.sceneKey && v.fxKey);
+
+export function filmChangeFor(
+  current: Version & { compileKey: string }, next: Version, can: Capabilities,
+  before: FxItem[] = [], after: FxItem[] = [], legacy = false,
+): FilmChange {
+  if (legacy || !hasFilmKeys(current) || !hasFilmKeys(next)) return filmChangeNeedsReload(current, next) ? "reload" : "none";
+  const morph = (item: FxItem) => item.kind === "morph";
+  return decideFilmChange(current, next, { ...can, swap: can.swap && !before.some(morph) && !after.some(morph) });
+}
+
+/** The program covers the entire remaining stack, even after removing a single item. */
+export function warmTimes(windows: [number, number][] | undefined, duration: number): number[] {
+  const times = new Set<number>();
+  for (const [a, b] of windows ?? []) {
+    if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
+    const start = Math.max(0, a), end = Math.min(b, duration);
+    const mid = Math.min((a + b) / 2, a + 1, duration - 1e-6);
+    const t = mid > start && mid < end ? mid : (start + end) / 2;
+    if (t > start && t < end) times.add(t);
+  }
+  return [...times];
+}

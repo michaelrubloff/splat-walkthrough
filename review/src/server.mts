@@ -640,10 +640,25 @@ export const startServer = async (
       return;
     }
 
+    if (method === "GET" && pathname === "/api/scan-stamps") {
+      const stamps: Record<string, string> = {};
+      for (const name of Object.keys(film?.scanStamps ?? {})) {
+        const file = resolveSafePublicFile(publicDir, encodeURIComponent(name));
+        if (!file) continue;
+        const info = await stat(file).catch(() => undefined);
+        if (info?.isFile()) stamps[name] = `${info.size}-${info.mtimeMs}`;
+      }
+      sendJson(res, 200, stamps);
+      return;
+    }
+
     if (method === "GET" && pathname === "/api/state") {
       sendJson(res, 200, {
         engineKey: film ? film.engineKey : "",
         compileKey: film ? (film.compileKey ?? film.engineKey) : "",
+        viewKey: film?.viewKey,
+        sceneKey: film?.sceneKey,
+        fxKey: film?.fxKey,
         bundleHash: bundle ? bundle.hash : "",
         error,
       });

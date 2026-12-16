@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { FxItem } from "../../core/src/track.ts";
+import { fxKeyOf } from "../src/film.mts";
+import { decideFilmChange, filmChangeFor, warmTimes, type FilmKeys } from "../src/page/liveValues.ts";
 import { applyItemValues, filmChangeNeedsReload, fxIndexOfSegment, setItemValue } from "../src/page/liveValues.ts";
 
 const pattern = () =>
@@ -8,6 +10,51 @@ const pattern = () =>
     settings: { radiusMeters: 12, frequency: 4, axis: "y" } }) as unknown as FxItem;
 const morph = () =>
   ({ kind: "morph", place: 0, to: 1, via: 0, t0: 1, dur: 2, mask: 1, style: 0, center: [0, 0, 0], radius: 10, softness: 0.5 }) as unknown as FxItem;
+
+const keys = { bundleHash: "b", viewKey: "v", sceneKey: "s", fxKey: "f" };
+const can = { swap: true, resize: true, remount: true };
+const cases: [Partial<FilmKeys>, Partial<typeof can>, string][] = [
+  [{}, {}, "none"],
+  [{ bundleHash: "x", sceneKey: "x" }, {}, "reload"],
+  [{ sceneKey: "x" }, {}, "remount"],
+  [{ sceneKey: "x" }, { remount: false }, "reload"],
+  [{ viewKey: "x", fxKey: "x" }, {}, "remount"],
+  [{ viewKey: "x", fxKey: "x" }, { remount: false }, "reload"],
+  [{ viewKey: "x" }, {}, "resize"],
+  [{ viewKey: "x" }, { resize: false }, "remount"],
+  [{ viewKey: "x" }, { resize: false, remount: false }, "reload"],
+  [{ fxKey: "x" }, {}, "swap"],
+  [{ fxKey: "x" }, { swap: false }, "remount"],
+  [{ fxKey: "x" }, { swap: false, remount: false }, "reload"],
+];
+for (const [change, flags, result] of cases) {
+  test(`decideFilmChange ${JSON.stringify(change)} with ${JSON.stringify(flags)} gives ${result}`, { timeout: 30_000 }, () => {
+    assert.equal(decideFilmChange(keys, { ...keys, ...change }, { ...can, ...flags }), result);
+  });
+}
+
+test("a draft then the same item applied decides none", { timeout: 30_000 }, () => {
+  const key = (item: FxItem) => fxKeyOf({ fx: { items: [item] } } as never);
+  const draft = { ...pattern(), draft: true, draftId: 3 };
+  assert.equal(decideFilmChange({ ...keys, fxKey: key(draft) }, { ...keys, fxKey: key(pattern()) }, can), "none");
+});
+
+test("morph on either side prevents swapping and older keys follow the compile key", { timeout: 30_000 }, () => {
+  const current = { ...keys, compileKey: "c", engineKey: "e" };
+  const next = { ...current, fxKey: "other" };
+  assert.equal(filmChangeFor(current, next, can, [morph()], []), "remount");
+  assert.equal(filmChangeFor(current, next, can, [], [morph()]), "remount");
+  assert.equal(filmChangeFor(current, { ...next, viewKey: undefined }, can), "none");
+  assert.equal(filmChangeFor(current, { ...next, sceneKey: undefined, compileKey: "new" }, can), "reload");
+});
+
+test("warm all distinct windows strictly inside the film, including a clipped last window", { timeout: 30_000 }, () => {
+  const times = warmTimes([[1, 9], [1, 9], [3, 4], [4.9, 9], [5, 7], [3, 3], [-2, -1], [NaN, 4]], 5);
+  assert.deepEqual(times.slice(0, 2), [2, 3.5]);
+  assert.equal(times.length, 3);
+  assert.ok(times[2] > 4.9 && times[2] < 5);
+  assert.deepEqual(warmTimes(undefined, 5), []);
+});
 
 test("setItemValue changes the item in place, only for live keys", () => {
   const p = pattern();

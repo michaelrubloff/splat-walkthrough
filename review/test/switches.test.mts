@@ -127,6 +127,20 @@ test("film events waiting on a shape save ignore superseded versions and keep la
 
 test("Spark creates no switch controller", opts, () => { assert.equal(setup("spark").switches, null); });
 
+test("the saved-film check compares the new keys", { timeout: 30_000 }, async () => {
+  const saved = { engineKey: "e", bundleHash: "b", viewKey: "v", sceneKey: "s", fxKey: "f" };
+  for (const key of ["viewKey", "sceneKey", "fxKey"]) {
+    const current = async () => ({ ...saved, [key]: "new" });
+    assert.equal(await filmEventIsCurrent(saved, undefined, () => false, () => true, current), false);
+  }
+});
+
+test("an older event can still match a saved film by engine key and bundle", { timeout: 30_000 }, async () => {
+  const event = { engineKey: "e", bundleHash: "b" };
+  const latest = async () => ({ ...event, viewKey: "v", sceneKey: "s", fxKey: "f" });
+  assert.ok(await filmEventIsCurrent(event, undefined, () => false, () => true, latest));
+});
+
 test("a picked world point projects back onto its ray after changing shape", opts, () => {
   const ray = rayOf(film, 0, 1400, 620, [1920, 1080]);
   const world = ray.origin.map((v, i) => v + 3 * ray.dir[i]) as [number, number, number];

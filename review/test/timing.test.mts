@@ -2,6 +2,20 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createTiming } from "../src/page/timing.ts";
 
+test("an in-page swap tracks its warm-up and first visible draw in the added window", { timeout: 30_000 }, () => {
+  const lines: string[] = [];
+  const timing = createTiming(null, () => 0, line => lines.push(line));
+  const ev = {};
+  timing.event(ev, [[0, 1]]);
+  timing.decision(ev, "swap", [[0, 1], [2, 4]]);
+  timing.step("swap-done");
+  timing.step("warm-done");
+  timing.draw(0.5);
+  timing.draw(3);
+  timing.draw(3.5);
+  assert.deepEqual(lines.map(line => line.split(" ")[1]), ["event", "decision:swap", "swap-done", "warm-done", "frame-in-window"]);
+});
+
 test("a reload keeps the POST clock and only the first draw inside a new window counts", { timeout: 30_000 }, () => {
   let ms = 1000;
   let saved: string | null = null;
