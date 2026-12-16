@@ -11,9 +11,10 @@ const hook = registerHooks({ resolve(name, context, next) {
   return next(name, /^(three(\/|$)|@sparkjsdev\/radix)/.test(name) ? { ...context, parentURL: review } : context);
 } });
 const THREE = await import("three/webgpu");
-const { ArrayData, GpuSplats, SplatCollection, Splats, TSL } = await import("@sparkjsdev/radix");
+const { ArrayData, GpuSplats, SplatCollection, SplatProjector, Splats, TSL } = await import("@sparkjsdev/radix");
 const { fxHashCpu, fxHashWordCpu } = await import("../src/fx.tsl.ts");
 const { modifiersFor, createFx, createWorldModifier, spillOnCapture } = await import("../src/fxlib.ts");
+const phone = await import("../src/phone.ts");
 const { shaderBuilder } = await import("./shaderBuilder.mts");
 const { setPieceLights } = await import("../src/fitShade.ts");
 const { spillIrradiance, spillTint } = await import("../src/lightBudget.ts");
@@ -143,6 +144,108 @@ test("procedural draws follow strict windows when seeking in either direction", 
     fx.update(time, new THREE.Vector3(time, 3, 4));
     assert.deepEqual(layers[0].filter(x => x.visible).map(x => x.object.count), counts);
   }
+});
+
+function swapFixture() {
+  const data = Splats.make(2);
+  const arrays = data as unknown as GpuArrays;
+  const matrix = new THREE.Matrix4();
+  const stored = SplatCollection.arrays(arrays, { matrixWorld: matrix });
+  const capture: PlaceObject = { kind: "capture", place: 0, file: 0, visible: true, object: stored, captured: stored, data, arrays, matrix };
+  const sky: PlaceObject = { ...capture, kind: "sky", file: 1 };
+  const layers: PlaceObject[][] = [[capture, sky]];
+  return { capture, sky, stored, layers, lens: new THREE.Vector3() };
+}
+
+test("uninstall restores the captured objects and removes effect entries", { timeout: 30_000 }, t => {
+  const { layers, capture, sky, stored, lens } = swapFixture();
+  const fx = createFx(def, def.glowKey);
+  t.after(() => fx.dispose());
+  fx.install(layers);
+  fx.update(4, lens);
+  assert.notEqual(capture.object, stored);
+  assert.notEqual(sky.object, stored);
+  assert.ok(layers[0].some(o => o.kind === "effect"));
+  fx.uninstall(layers);
+  assert.deepEqual(layers[0], [capture, sky]);
+  assert.equal(capture.object, stored);
+  assert.equal(sky.object, stored);
+});
+
+test("uninstall then install of a new def equals a fresh install", { timeout: 30_000 }, t => {
+  const swapped = swapFixture(), fresh = swapFixture();
+  const a = createFx(def, def.glowKey);
+  t.after(() => a.dispose());
+  a.install(swapped.layers);
+  a.update(4, swapped.lens);
+  a.uninstall(swapped.layers);
+  const b = { ...def, items: [items[3]] };
+  const draws = [swapped, fresh].map(({ layers, lens }) => {
+    const fx = createFx(b, b.glowKey);
+    t.after(() => fx.dispose());
+    fx.install(layers);
+    return (time: number) => {
+      fx.update(time, lens);
+      return layers[0].map(o => [o.kind, o.object.count, o.visible, o.kind !== "effect" && o.object === o.captured]);
+    };
+  });
+  for (const time of [2, 4, 7]) assert.deepEqual(draws[0](time), draws[1](time));
+});
+
+test("a removed effect stops updating", { timeout: 30_000 }, t => {
+  const { layers, capture, stored, lens } = swapFixture();
+  const fx = createFx(def, def.glowKey);
+  t.after(() => fx.dispose());
+  const light = t.mock.fn();
+  fx.install(layers);
+  fx.bindLight(light);
+  fx.uninstall(layers);
+  fx.update(4, lens);
+  assert.equal(capture.object, stored);
+  assert.equal(light.mock.callCount(), 1);
+});
+
+test("an empty effect list after a swap leaves the capture as loaded", { timeout: 30_000 }, t => {
+  const { layers, capture, sky, stored, lens } = swapFixture();
+  const e = { layers, rtRef: new THREE.RenderTarget(32, 32) } as Engine;
+  t.after(() => { e.effects?.dispose(); e.glow?.dispose(); e.rtRef.dispose(); });
+  const pick = () => phone.pickCapture(e, new THREE.Vector3(0, 0, 2), new THREE.Vector3(0, 0, -1));
+  const hit = pick();
+  assert.ok(hit);
+  for (const empty of [undefined, { ...def, items: [] }]) {
+    phone.replaceEffects(e, def);
+    e.effects!.update(4, lens);
+    assert.notEqual(capture.object, stored);
+    assert.equal(e.effectsGlow, def.glow);
+    phone.replaceEffects(e, empty);
+    assert.equal(e.effects, undefined);
+    assert.equal(e.effectsGlow, 0);
+    assert.equal(e.glow, undefined);
+    assert.deepEqual(layers[0], [capture, sky]);
+    assert.equal(capture.object, stored);
+    assert.equal(sky.object, stored);
+    assert.deepEqual(pick(), hit);
+  }
+});
+
+test("swap retires fallback sort orders before freeing private generators", { timeout: 30_000 }, t => {
+  const { layers, capture, stored, lens } = swapFixture();
+  const dropOrders = t.mock.fn();
+  const e = { layers, debugNoGlow: true, splats: { view: { dropOrders } } } as unknown as Engine;
+  t.after(() => e.effects?.dispose());
+  phone.replaceEffects(e, def);
+  e.effects!.update(4, lens);
+  const active = capture.object.generator;
+  e.splats.collection = new SplatCollection(layers[0].map(o => o.object));
+  const freed = new Set<object>();
+  t.mock.method(SplatProjector, "dispose", (generator: object) => {
+    assert.equal(dropOrders.mock.callCount(), 1);
+    assert.ok(e.splats.collection === SplatCollection.EMPTY);
+    freed.add(generator);
+  });
+  phone.replaceEffects(e, undefined);
+  assert.ok(freed.has(active));
+  assert.ok(!freed.has(stored.generator));
 });
 
 test("seeking reuses the modified capture and restores the original covariance reader while idle", () => {

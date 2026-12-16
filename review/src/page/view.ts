@@ -31,12 +31,19 @@ import { enginePathFor, type EnginePath } from "./enginePath.ts";
 import { createFrameRunner } from "./frameRunner.ts";
 import { rayOf, roomOf } from "./noteData.ts";
 import { createResizeQueue } from "./resizeQueue.ts";
+import type { ScanTables } from "./remount.ts";
 import { checkAllocation, createRadixResize, useLiveLight } from "./radixResize.ts";
 import { createSortLoop } from "./sortLoop.ts";
 
 export type { BenchResult, RadixBenchResult, SparkBenchResult };
 
 export const supportsRadixResize = Boolean(projectPhone.reviewOptics);
+
+// These exports are optional on the project's copy of the engine.
+const { takeTables, syncEffectsGlow } = projectPhone as Partial<Pick<
+  typeof import("../../../core/src/phone.ts"), "takeTables" | "syncEffectsGlow"
+>>;
+type ViewOptions = { preloaded?: ScanTables };
 
 export const LIVE_SORT_TRIES = 0;
 const PORTAL_LIVE_SORT_TRIES = 1;
@@ -87,6 +94,7 @@ export type View = {
   setBackground: (bg: Background | null) => Promise<void>;
   pick: (frame: number, px: number, py: number) => Promise<PickResult | null>;
   dispose: () => Promise<void>;
+  tables?: () => ScanTables;
   canReloadInPlace: boolean;
   canvas: HTMLCanvasElement;
   gl: string;
@@ -152,6 +160,7 @@ const createRadixView = async (
   film: FilmDoc,
   size: [number, number],
   wantsLiveLight: (size: [number, number]) => boolean,
+  opts?: ViewOptions,
 ): Promise<View> => {
   const [width, height] = size;
   let currentFilm = film;
@@ -170,6 +179,7 @@ const createRadixView = async (
     cam: currentFilm.track.camera,
     film: currentFilm.track.film,
     fx: liveFx,
+    ...(takeTables && { stamps: currentFilm.scanStamps, preloaded: opts?.preloaded }),
     fit: needsFit(GFX),
     onGpu: (info) => {
       console.log(`[review] gpu: ${info.backend}, software=${info.software}, adapter=${info.adapter}`);
@@ -264,7 +274,7 @@ const createRadixView = async (
     await gfxAt(gfx, input.frame / doc.track.fps);
     await renderFrame(engine, input, lastMode);
     timing?.draw(input.t ?? input.film?.t ?? input.frame / doc.track.fps);
-  });
+  }, syncEffectsGlow);
 
   let lastDrawMs = 0;
   type FrameRequest = { frame: number; mode: Mode };
@@ -425,6 +435,7 @@ const createRadixView = async (
       });
     },
 
+    tables: takeTables && (() => takeTables(engine)),
     canReloadInPlace,
     canvas: engine.renderer.domElement,
     gl: engine.gpu.adapter,
@@ -737,9 +748,10 @@ export const createView = async (
   film: FilmDoc,
   size: [number, number],
   isPlaying: () => boolean,
+  opts?: ViewOptions,
 ): Promise<View> => {
   const path = enginePathFor(projectPhone);
   return path === "radix"
-    ? createRadixView(host, film, size, px => useLiveLight(path, px, isPlaying()))
+    ? createRadixView(host, film, size, px => useLiveLight(path, px, isPlaying()), opts)
     : createSparkView(host, film, size);
 };

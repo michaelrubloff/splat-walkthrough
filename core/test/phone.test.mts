@@ -1,9 +1,202 @@
+/// <reference path="../../review/src/page/project.d.ts" />
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { dofRadius } from "../src/dof.ts";
 import { PHONE, backendPlan, refTargetSize } from "../src/track.ts";
 import { frameHFov } from "../src/shape.ts";
+import type { Engine, EngineOptions } from "../src/phone.ts";
+import type { FxDef } from "../src/track.ts";
+
+const night: FxDef = { glowKey: 2, glow: 0.5, items: [
+  { kind: "night", place: 0, t0: 3, fall: 1, tDawn: 8, rise: 1, pick: null, stars: { count: 5, radius: 20 },
+    sky: { day: [[1, 1, 1], [1, 1, 1]], night: [[0, 0, 0], [0, 0, 0]] } },
+] };
+
+async function phoneModules() {
+  const review = new URL("../../review/package.json", import.meta.url).href;
+  const hook = registerHooks({ resolve(name, context, next) {
+    return next(name, /^(three(\/|$)|@sparkjsdev\/radix)/.test(name) ? { ...context, parentURL: review } : context);
+  } });
+  try {
+    return { phone: await import("../src/phone.ts"), THREE: await import("three/webgpu") };
+  } finally {
+    hook.deregister();
+  }
+}
+
+test("replaceEffects refuses a morph item", { timeout: 30_000 }, async () => {
+  const { phone } = await phoneModules();
+  assert.throws(() => phone.replaceEffects({ layers: [[]] } as unknown as Engine, { ...night, items: [
+    { kind: "morph", place: 0, to: 1, via: 0, t0: 1, dur: 1, mask: 1, style: 0, center: [0, 0, 0], radius: 2, softness: 1 },
+  ] }), /replaceEffects cannot take a morph; remount/);
+});
+
+test("replaceEffects rebinds piece lights and respects debug flags and sky ownership", { timeout: 30_000 }, async t => {
+  const { phone } = await phoneModules();
+  const bindLights = t.mock.fn();
+  const e = { layers: [[]], bindLights, debugNoGlow: true } as unknown as Engine;
+  t.after(() => { e.effects?.dispose(); e.skyQuad?.dispose(); });
+  phone.replaceEffects(e, night);
+  assert.ok(e.effects);
+  assert.equal(bindLights.mock.callCount(), 1);
+  assert.equal(bindLights.mock.calls[0].arguments[0], e.effects);
+  assert.equal(e.effectsGlow, 0);
+  assert.equal(e.glow, undefined);
+  const sky = e.skyQuad;
+  assert.ok(sky);
+  e.debugNoFx = true;
+  phone.replaceEffects(e, night);
+  assert.equal(e.effects, undefined);
+  assert.equal(e.skyQuad, sky);
+  assert.ok(e.skyDay);
+  assert.equal(bindLights.mock.callCount(), 1);
+});
+
+test("a swap replaces bloom only for a new key and preserves a portal's bloom", { timeout: 30_000 }, async t => {
+  const { phone, THREE } = await phoneModules();
+  const e = { layers: [[]], rtRef: new THREE.RenderTarget(32, 32) } as unknown as Engine;
+  t.after(() => { e.effects?.dispose(); e.skyQuad?.dispose(); e.glow?.dispose(); e.rtRef.dispose(); });
+  phone.replaceEffects(e, night);
+  const first = e.glow!;
+  const dispose = t.mock.method(first, "dispose");
+  phone.replaceEffects(e, { ...night, glow: 0.2 });
+  assert.equal(e.glow, first);
+  assert.equal(e.effectsGlow, 0.2);
+  phone.replaceEffects(e, { ...night, glowKey: 3 });
+  assert.notEqual(e.glow, first);
+  assert.equal(dispose.mock.callCount(), 1);
+  const ring = e.glow;
+  e.film = { portals: [{}], look: { glow: 1, glowKey: 3 } } as Engine["film"];
+  phone.replaceEffects(e, night);
+  assert.equal(e.effectsGlow, 0);
+  assert.equal(e.glow, ring);
+  phone.replaceEffects(e, undefined);
+  assert.equal(e.glow, ring);
+});
+
+test("resize rolls bloom back on failure and transfers ownership just once on success", { timeout: 30_000 }, async t => {
+  const { phone, THREE } = await phoneModules();
+  const { createRadixResize } = await import("../../review/src/page/radixResize.ts");
+  const pass = () => ({ quad: { material: { dispose() {} } } });
+  const e = { layers: [[]], rtRef: new THREE.RenderTarget(32, 32), rtA: new THREE.RenderTarget(32, 32),
+    refCam: new THREE.PerspectiveCamera(), passA: pass(), passB: pass(), dof: {}, splats: { objectParams: {} },
+    renderer: { setSize() {}, dispose() {}, getContext: () => ({
+      getError: () => 0, NO_ERROR: 0, drawingBufferWidth: 64, drawingBufferHeight: 64,
+    }) },
+  } as unknown as Engine;
+  const { rtRef, rtA } = e;
+  e.release = () => { rtRef.dispose(); rtA.dispose(); };
+  t.after(() => phone.disposeEngine(e));
+  phone.replaceEffects(e, night);
+  const original = e.glow!;
+  const oldDispose = t.mock.method(original, "dispose");
+  const optics = { refTargetSize, maxSplatRadius: () => 1, makeDof: () => ({}), createSensorPass: pass, createIspPass: pass };
+  const resize = createRadixResize(e, optics as never, async () => {}, phone.syncEffectsGlow);
+  t.after(() => resize.dispose());
+  const film = { track: { camera: { ...PHONE, hFov: 64 }, fx: night } } as Parameters<typeof resize.resize>[1];
+  const trialDispose = t.mock.fn();
+  await assert.rejects(resize.resize([64, 64], film, film, false, async () => {
+    const dispose = e.glow!.dispose;
+    e.glow!.dispose = () => { trialDispose(); dispose(); };
+    throw Error("bad draw");
+  }), /bad draw/);
+  assert.equal(e.glow, original);
+  assert.equal(oldDispose.mock.callCount(), 0);
+  assert.equal(trialDispose.mock.callCount(), 1);
+  await resize.resize([64, 64], film, film, false);
+  assert.equal(oldDispose.mock.callCount(), 1);
+  const nextDispose = t.mock.method(e.glow!, "dispose");
+  phone.replaceEffects(e, undefined);
+  assert.equal(nextDispose.mock.callCount(), 1);
+  resize.dispose();
+  phone.disposeEngine(e);
+  assert.equal(nextDispose.mock.callCount(), 1);
+});
+
+test("warmEffects waits for the draw and restores the target and MRT even on failure", { timeout: 30_000 }, async () => {
+  const { phone, THREE } = await phoneModules();
+  const saved = {}, ref = {}, split = {}, priorMrt = {};
+  let target = saved, mrt = priorMrt;
+  const times: number[] = [];
+  const renderer = {
+    autoClear: false, getRenderTarget: () => target, getActiveCubeFace: () => 2, getActiveMipmapLevel: () => 1,
+    getMRT: () => mrt, setMRT: (next: object) => { mrt = next; },
+    getClearColor: () => new THREE.Color(), getClearAlpha: () => 1, setClearColor() {},
+    setRenderTarget(next: object, face: number, mip: number) {
+      assert.ok(next);
+      if (next === saved) assert.deepEqual([face, mip], [2, 1]);
+      target = next;
+    },
+    render() {
+      assert.equal(target, ref);
+      assert.equal(mrt, split);
+      assert.equal(renderer.autoClear, true);
+      if (times.length === 2) throw Error("draw failed");
+    },
+    getContext: () => ({ finish() {} }),
+  };
+  let finishDraw!: () => void;
+  const pending = new Promise<void>(resolve => { finishDraw = resolve; });
+  const e = { pending, renderer, rtRef: ref, refCam: new THREE.PerspectiveCamera(), layers: [[]],
+    effects: { update: (t: number) => times.push(t), sky: () => null },
+    fit: { prepare: () => { mrt = split; } }, gpu: { backend: "webgpu" }, splats: { collection: { objects: [] } },
+  } as unknown as Engine;
+  const warm = phone.warmEffects(e, [2, 4]);
+  finishDraw();
+  assert.deepEqual(times, []);
+  await assert.rejects(warm, /draw failed/);
+  assert.deepEqual(times, [2, 4]);
+  assert.equal(target, saved);
+  assert.equal(mrt, priorMrt);
+  assert.equal(renderer.autoClear, false);
+});
+
+test("createEngine takes preloaded tables without fetching", { timeout: 30_000 }, async t => {
+  const review = new URL("../../review/package.json", import.meta.url).href;
+  // Replace the GPU boundary only. The actual loader loop, readers and cleanup run.
+  const hook = registerHooks({ resolve(name, context, next) {
+    const mockGpu = name === "@sparkjsdev/radix" && context.parentURL?.endsWith("?preload");
+    const resolved = next(name, /^(three(\/|$)|@sparkjsdev\/radix)/.test(name) ? { ...context, parentURL: review } : context);
+    if (!mockGpu) return resolved;
+    const stub = `
+      export * from "${resolved.url}";
+      import { Object3D } from "three/webgpu";
+      export const createRenderer = ({ canvas }) => canvas;
+      export const GpuArrays = { fromData: (r, data) => { r.upload(data); return { ...data, dispose() {} }; } };
+      export class SplatRenderer extends Object3D { viewFor() { return {}; } dispose() {} }
+    `;
+    return { url: "data:text/javascript," + encodeURIComponent(stub), shortCircuit: true };
+  } });
+  t.after(() => hook.deregister());
+  const phone: typeof import("../src/phone.ts") = await import(new URL("../src/phone.ts?preload", import.meta.url).href);
+  const { Splats } = await import("@sparkjsdev/radix");
+  const { Matrix4 } = await import("three/webgpu");
+  const fetch = t.mock.method(globalThis, "fetch", async () => { throw Error("unexpected fetch"); });
+  const upload = t.mock.fn();
+  const renderer = { getContext: () => ({ getExtension: () => null, getParameter: () => "test" }),
+    domElement: { style: {}, remove() {} }, setPixelRatio() {}, setSize() {}, dispose() {}, upload };
+  Object.defineProperty(globalThis, "document", { configurable: true,
+    value: { baseURI: "https://test.invalid/", createElement: () => renderer } });
+  t.after(() => Reflect.deleteProperty(globalThis, "document"));
+  const urls = ["custom.ply", "assets/sky.ply", "assets/next.ply"];
+  const names = ["scene.ply", "sky.ply", "next.ply"];
+  const preloaded = new Map(urls.map((url, i) => [url, { name: names[i], stamp: String(i), data: Splats.make(1) }]));
+  const e = await phone.createEngine({
+    debug: { backend: "webgl2" }, host: { appendChild() {} }, cam: { ...PHONE, hFov: 64 }, width: 32, height: 32,
+    plyUrl: urls[0], fileUrl: (file: string) => "assets/" + file, preloaded,
+    stamps: Object.fromEntries(names.map((name, i) => [name, String(i)])),
+    film: { portals: [], places: [names.slice(0, 2), names.slice(2)].map(files => ({ files, matrix: new Matrix4().elements })) },
+  } as unknown as EngineOptions);
+  t.after(() => phone.disposeEngine(e));
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(upload.mock.callCount(), 3);
+  const tables = phone.takeTables(e);
+  phone.disposeEngine(e);
+  assert.equal(e.layers.length, 0);
+  assert.deepEqual(tables, preloaded);
+  for (const [url, table] of tables) assert.equal(table.data, preloaded.get(url)!.data);
+});
 
 test("the engine opts into the second projection and reference attachment together", { timeout: 10000 }, async (t) => {
   const review = new URL("../../review/package.json", import.meta.url).href;

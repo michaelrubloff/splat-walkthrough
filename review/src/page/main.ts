@@ -1,6 +1,7 @@
 import type { Shape } from "../../../core/src/shape.ts";
 import { previewFilm, windowSizePx, type WindowSize } from "./previewShape.ts";
 import { createSwitches, filmEventIsCurrent } from "./switches.ts";
+import { keepFreshTables, releaseTables, sameFilmKeys, type ScanTables } from "./remount.ts";
 import type { Mode } from "@project/phone.ts";
 import type { Background, FilmDoc, Segment, Stale } from "../film-types.ts";
 import type { HistoryStep } from "../history.mts";
@@ -22,6 +23,7 @@ import {
   removeNote,
   saveBackground,
   saveShape,
+  scanUrl,
 } from "./api.ts";
 import {
   ApiV1Error,
@@ -2670,6 +2672,7 @@ const connectEvents = (): void => {
 
 let canReloadViewInPlace = true;
 let filmChangedWhileReleased = false;
+let releasedTables: ScanTables | undefined;
 const elRenderPanel = document.createElement("div");
 elRenderPanel.id = "render-panel";
 elRenderPanel.className = "render-panel";
@@ -2688,9 +2691,9 @@ const renderEngineNotices = (notices: string[]): void => {
   elEngineNotices.hidden = notices.length === 0;
 };
 
-const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | null, fromSaved: boolean): Promise<void> => {
+const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | null, fromSaved: boolean, preloaded?: ScanTables): Promise<void> => {
   if (!elStage) throw new Error("page is missing the #stage element");
-  view = await createView(elStage, switches?.film ?? activeFilm, currentSize(), () => state.playing);
+  view = await createView(elStage, switches?.film ?? activeFilm, currentSize(), () => state.playing, { preloaded });
   timing?.loaded(activeFilm.fxWindows ?? []);
   canReloadViewInPlace = view.canReloadInPlace;
   state.gl = view.gl;
@@ -2746,11 +2749,12 @@ const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | n
   state.ready = true;
 };
 
-const mountScanView = async (doc: FilmDoc, background: Background | null, fromSaved: boolean): Promise<void> => {
-  if (!switches) return mountAtCurrentSize(doc, background, fromSaved);
+const mountScanView = async (doc: FilmDoc, background: Background | null, fromSaved: boolean, tables?: ScanTables): Promise<void> => {
+  const preloaded = tables && keepFreshTables(tables, doc.scanStamps, scanUrl);
+  if (!switches) return mountAtCurrentSize(doc, background, fromSaved, preloaded);
   const attempt = async () => {
     try {
-      await mountAtCurrentSize(doc, background, fromSaved);
+      await mountAtCurrentSize(doc, background, fromSaved, preloaded);
     } catch (error) {
       const failed = view;
       view = null;
@@ -2790,19 +2794,32 @@ const releaseScanForRender = async (): Promise<void> => {
   view = null;
   state.ready = false;
   canvasFrame = -1;
-  if (activeView) {
-    await activeView.dispose();
-  }
+  releasedTables = activeView ? await releaseTables(activeView) : undefined;
   updateHud();
 };
 
 const reloadScanAfterRender = async (): Promise<void> => {
+  const tables = releasedTables;
+  releasedTables = undefined;
+  if (tables && film && canReloadViewInPlace && !filmChangedWhileReleased) {
+    try {
+      const fresh = await fetchFilm();
+      if (!sameFilmKeys(film, fresh)) filmChangedWhileReleased = true;
+      else {
+        film = fresh;
+        switches?.setProject(fresh);
+      }
+    } catch {
+      saveSessionAndReload();
+      return;
+    }
+  }
   if (!film || !canReloadViewInPlace || filmChangedWhileReleased) {
     filmChangedWhileReleased = false;
     saveSessionAndReload();
     return;
   }
-  await mountScanView(film, state.background, false);
+  await mountScanView(film, state.background, false, tables);
   scanReleasing = false;
   clearError();
   updateHud();
