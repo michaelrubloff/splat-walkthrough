@@ -107,7 +107,8 @@ export type View = {
   canvasThumbJpeg: (targetWidth?: number) => Promise<string>;
   sortsPerSecond: () => number;
   sortError: () => string | null;
-  resize?: (size: [number, number]) => Promise<void>;
+  hasGraphics: boolean;
+  resize?: (size: [number, number], film?: FilmDoc) => Promise<void>;
   setFilm: (film: FilmDoc) => void;
   /** Change one Morph Lab value of the effect at `fxIndex` (an index into the film's fx items) now, without a reload. */
   setLiveValue: (fxIndex: number, key: string, value: number) => void;
@@ -289,7 +290,6 @@ const createRadixView = async (
 
   const queue = createResizeQueue();
   const enqueueOp = queue.run;
-  let pendingFilm = film;
   let currentSize = size;
   let lastFrame = 0;
   let lastMode: Mode = "final";
@@ -308,7 +308,7 @@ const createRadixView = async (
     setLive: fx => { liveFx = fx; },
     redraw: async doc => {
       await redraw(doc);
-      currentFilm = pendingFilm = doc;
+      currentFilm = doc;
     },
   }) : undefined;
 
@@ -330,6 +330,7 @@ const createRadixView = async (
 
   return {
     enginePath: "radix",
+    hasGraphics: GFX.items.length > 0,
     get liveLight() { return resizing.liveLight; },
     backend: engine.gpu.backend,
     notices,
@@ -401,13 +402,12 @@ const createRadixView = async (
     },
 
     setFilm: (nextFilm: FilmDoc): void => {
-      pendingFilm = nextFilm;
-      if (nextFilm.track.shape === currentFilm.track.shape) currentFilm = nextFilm;
+      currentFilm = nextFilm;
     },
 
-    resize: !supportsRadixResize ? undefined : nextSize => {
-      const next = pendingFilm;
+    resize: !supportsRadixResize ? undefined : (nextSize, nextFilm) => {
       return enqueueOp(async () => {
+        const next = nextFilm ?? currentFilm;
         await resizing.resize(nextSize, next, currentFilm, wantsLiveLight(nextSize));
         currentFilm = next;
         currentSize = nextSize;
@@ -581,6 +581,7 @@ const createSparkView = async (
 
   return {
     enginePath: "spark",
+    hasGraphics: GFX.items.length > 0,
     notices: [],
 
     drawLive: (frame: number, mode: Mode): Promise<void> =>

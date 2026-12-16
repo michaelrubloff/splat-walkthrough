@@ -131,6 +131,7 @@ export type ReviewState = {
   viewKey?: string;
   sceneKey?: string;
   fxKey?: string;
+  walkKey?: string;
   bundleHash: string;
   error: string | null;
   reloads: number;
@@ -493,12 +494,30 @@ const mountWindowSwitches = (doc: FilmDoc): void => {
     unavailable: () => !state.ready || Boolean(fatalError) || scanReleasing || state.render.scanReleased
       || state.render.render.status === "running" || swapInFlight || pickingSpot || dropView.isPickArmed(),
     save: saveShape,
+    remount: async () => {
+      if (!switches || !view) throw new Error("The scan is not ready.");
+      // Film events and render release wait for switches.idle() while the picker owns the view.
+      swapWaitingForDraw = true;
+      try {
+        view.cancelPending?.();
+        await currentDrawPromise?.catch(() => {});
+        await view.idle?.();
+        await remountPreview(switches.film);
+      } catch (error) {
+        saveSessionAndReload();
+        throw error;
+      } finally {
+        swapWaitingForDraw = false;
+        if (state.playing) scheduleRaf();
+        else drainPendingExact();
+      }
+    },
     saved: savedFilm => {
       // The normal film event still updates notes, sound and timing. Keep the
       // mounted scan only if the saved engine inputs match the active preview.
       const before = view && film ? previewFilm(film, savedFilm.track.shape ?? "16:9").track : null;
       const inputs = (track: FilmDoc["track"]) => [track.scene, track.camera, track.size, track.film, track.fx];
-      if (before && JSON.stringify(inputs(before)) === JSON.stringify(inputs(savedFilm.track))) {
+      if (before && film?.walkKey === savedFilm.walkKey && JSON.stringify(inputs(before)) === JSON.stringify(inputs(savedFilm.track))) {
         rememberFilmKeys(savedFilm, state.bundleHash);
         savedShapeKey = savedFilm.engineKey;
       }
@@ -2386,6 +2405,7 @@ const rememberFilmKeys = (doc: FilmDoc, bundleHash: string) => {
   state.viewKey = doc.viewKey;
   state.sceneKey = doc.sceneKey;
   state.fxKey = doc.fxKey;
+  state.walkKey = doc.walkKey;
 };
 
 const currentFilmEvent = (ev: FilmChangeEvent) =>
@@ -2396,6 +2416,7 @@ const changeFor = (ev: FilmChangeEvent, next?: FilmDoc) => {
     swap: !!(view?.canSwapFx && view.swapFx),
     resize: !!view?.resize,
     remount: !!(view?.canRemount && view.tables),
+    hasGraphics: !!view?.hasGraphics,
   };
   // A legacy engine (including Spark) or an old event still uses the compile key.
   const version = next ? { ...next, bundleHash: ev.bundleHash } : ev;
@@ -2476,21 +2497,15 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     const prevBackground = film.background;
     const preview = switches?.setProject(nextFilm) ?? nextFilm;
     if (decision === "remount") {
-      const outgoing = view;
-      view = null;
-      state.ready = false;
-      const tables = await releaseTables(outgoing);
-      await mountScanView(nextFilm, state.background, false, tables);
-      if (!view) throw new Error("The scan did not mount.");
+      await remountPreview(preview);
       timing?.step("remount-done");
     } else if (decision === "swap") {
       await view.swapFx!(preview);
+    } else if (decision === "resize") {
+      await view.resize!(currentSize(), preview);
+      timing?.step("resize-done");
     } else {
       view.setFilm(preview);
-      if (decision === "resize") {
-        await view.resize!(currentSize());
-        timing?.step("resize-done");
-      }
     }
     film = nextFilm;
     ownChain = chainAfterFilm(ownChain, nextFilm);
@@ -2800,6 +2815,16 @@ const mountScanView = async (doc: FilmDoc, background: Background | null, fromSa
   await switches.mount(attempt, () => {
     renderEngineNotices([...(view?.notices ?? []), "The window could not draw at 4K. It opened at 1080p."]);
   });
+};
+
+const remountPreview = async (preview: FilmDoc): Promise<void> => {
+  if (!view) throw new Error("The scan is not ready.");
+  const outgoing = view;
+  view = null;
+  state.ready = false;
+  const tables = await releaseTables(outgoing);
+  await mountScanView(preview, state.background, false, tables);
+  if (!view) throw new Error("The scan did not mount.");
 };
 
 const releaseScanForRender = async (): Promise<void> => {

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { FxItem } from "../../core/src/track.ts";
 import { fxKeyOf } from "../src/film.mts";
-import { decideFilmChange, filmChangeFor, warmTimes, type FilmKeys } from "../src/page/liveValues.ts";
+import { decideFilmChange, filmChangeFor, hasFilmKeys, warmTimes, type FilmKeys } from "../src/page/liveValues.ts";
 import { applyItemValues, filmChangeNeedsReload, fxIndexOfSegment, setItemValue } from "../src/page/liveValues.ts";
 
 const pattern = () =>
@@ -11,13 +11,21 @@ const pattern = () =>
 const morph = () =>
   ({ kind: "morph", place: 0, to: 1, via: 0, t0: 1, dur: 2, mask: 1, style: 0, center: [0, 0, 0], radius: 10, softness: 0.5 }) as unknown as FxItem;
 
-const keys = { bundleHash: "b", viewKey: "v", sceneKey: "s", fxKey: "f" };
-const can = { swap: true, resize: true, remount: true };
+const keys = { bundleHash: "b", viewKey: "v", sceneKey: "s", fxKey: "f", walkKey: "w" };
+const can = { swap: true, resize: true, remount: true, hasGraphics: false };
 const cases: [Partial<FilmKeys>, Partial<typeof can>, string][] = [
   [{}, {}, "none"],
   [{ bundleHash: "x", sceneKey: "x" }, {}, "reload"],
   [{ sceneKey: "x" }, {}, "remount"],
   [{ sceneKey: "x" }, { remount: false }, "reload"],
+  [{ walkKey: "x" }, { hasGraphics: true }, "remount"],
+  [{ viewKey: "x" }, { hasGraphics: true }, "remount"],
+  [{ walkKey: "x", fxKey: "x" }, { hasGraphics: true }, "remount"],
+  [{ walkKey: "x" }, { hasGraphics: true, remount: false }, "reload"],
+  [{ walkKey: "x", bundleHash: "x" }, { hasGraphics: true }, "reload"],
+  [{ walkKey: "x" }, {}, "none"],
+  [{ walkKey: "x", fxKey: "x" }, {}, "swap"],
+  [{ walkKey: "x", viewKey: "x" }, {}, "resize"],
   [{ viewKey: "x", fxKey: "x" }, {}, "remount"],
   [{ viewKey: "x", fxKey: "x" }, { remount: false }, "reload"],
   [{ viewKey: "x" }, {}, "resize"],
@@ -32,6 +40,10 @@ for (const [change, flags, result] of cases) {
     assert.equal(decideFilmChange(keys, { ...keys, ...change }, { ...can, ...flags }), result);
   });
 }
+
+test("hasFilmKeys still accepts versions without a walkKey", { timeout: 30_000 }, () => {
+  assert.ok(hasFilmKeys({ engineKey: "e", bundleHash: "b", viewKey: "v", sceneKey: "s", fxKey: "f" }));
+});
 
 test("a draft then the same item applied decides none", { timeout: 30_000 }, () => {
   const key = (item: FxItem) => fxKeyOf({ fx: { items: [item] } } as never);

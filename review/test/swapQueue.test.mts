@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import type { FilmDoc } from "../src/film-types.ts";
 import { createResizeQueue } from "../src/page/resizeQueue.ts";
 import { createFxSwap, runFilmEvent } from "../src/page/remount.ts";
@@ -70,6 +71,48 @@ test("a swap waits for an in-flight draw and engine.pending", opts, async () => 
   pending.open();
   await swapping;
   assert.deepEqual(v.order, ["painted", "replace", "warm 2", "draw"]);
+});
+
+test("a failed lens-only resize redraws the previous film", opts, async t => {
+  // Run the real view queue with a fake phone and a resize that fails after drawing the trial film.
+  const phone = `
+    export const ENGINE_KIND = "radix", reviewOptics = {}, GFX = { items: [] };
+    export const needsFit = () => false, buildGfx = null, resolveGfx = null;
+    export const createEngine = ({ host }) => ({
+      host, gpu: {}, renderer: { domElement: { style: {}, remove() {} } }
+    });
+    export const renderFrame = (engine, frame) => engine.host.push(frame);
+    export const checkAllocation = null, useLiveLight = () => false;
+    export const createRadixResize = (_, optics, redraw) => ({
+      async resize(size, next, previous) {
+        await redraw(next);
+        await redraw(previous);
+        throw Error("failed allocation");
+      },
+      dispose() {}
+    });
+  `;
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    if (!specifier.startsWith("@project/") && specifier !== "./radixResize.ts") return next(specifier, context);
+    return { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(phone) };
+  } });
+  t.after(() => hooks.deregister());
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { location: { search: "" }, setTimeout } });
+  t.after(() => { Reflect.deleteProperty(globalThis, "window"); });
+  const { createView } = await import("../src/page/view.ts");
+  const doc = (hFov: number) => ({ background: null, track: {
+    shape: "16:9", camera: { hFov }, fps: 30, frames: [{ frame: 0 }],
+  } } as FilmDoc);
+  const before = doc(64), next = doc(72);
+  const draws: unknown[] = [];
+  const view = await createView(draws as never, before, [1920, 1080], () => false);
+  try {
+    await assert.rejects(view.resize!([1920, 1080], next), /failed allocation/);
+    assert.equal(draws[0], next.track.frames[0]);
+    assert.equal(draws[1], before.track.frames[0]);
+  } finally {
+    await view.dispose();
+  }
 });
 
 test("a resize and a swap run in arrival order", opts, async () => {

@@ -47,16 +47,18 @@ export const filmChangeNeedsReload = (
   next: { compileKey?: string; engineKey: string; bundleHash: string },
 ): boolean => (next.compileKey ?? next.engineKey) !== current.compileKey || next.bundleHash !== current.bundleHash;
 
-export type FilmKeys = { bundleHash: string; viewKey: string; sceneKey: string; fxKey: string };
+export type FilmKeys = { bundleHash: string; viewKey: string; sceneKey: string; fxKey: string; walkKey?: string };
 export type FilmChange = "none" | "swap" | "resize" | "remount" | "reload";
-type Capabilities = { swap: boolean; resize: boolean; remount: boolean };
+type Capabilities = { swap: boolean; resize: boolean; remount: boolean; hasGraphics: boolean };
 
 export function decideFilmChange(current: FilmKeys, next: FilmKeys, can: Capabilities): FilmChange {
   if (current.bundleHash !== next.bundleHash) return "reload";
   const view = current.viewKey !== next.viewKey;
   const fx = current.fxKey !== next.fxKey;
   const rebuild = can.remount ? "remount" : "reload";
-  if (current.sceneKey !== next.sceneKey || (view && fx)) return rebuild;
+  if (current.sceneKey !== next.sceneKey) return rebuild;
+  if (can.hasGraphics && (view || current.walkKey !== next.walkKey)) return rebuild;
+  if (view && fx) return rebuild;
   if (view) return can.resize ? "resize" : rebuild;
   if (fx) return can.swap ? "swap" : rebuild;
   return "none";
