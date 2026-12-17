@@ -12,7 +12,7 @@ Read this block first, then follow the steps below in order.
   need one, and you can add it later." On yes, add `--voice` to setup.
 - **Don't install an engine and don't search the disk for scans.** If the user has already named a scan, pass it to
   setup with `--scan`; it then renders 2 seconds to prove the machine works (and installs the default engine, about
-  1 GB, in a test folder beside the scan). Otherwise leave it out.
+  700 MB, once for this machine, in `~/splat-engines`). Otherwise leave it out.
 - **The user may have to allow an installer** in a Windows prompt. You can't click it; tell them to expect it.
 - **Restart only if you installed something with winget in this session.** A program that is new on the PATH is not
   seen by a shell that was already open. Until the user restarts you, put this in front of each command:

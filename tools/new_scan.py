@@ -10,8 +10,8 @@ engine draws the frames and encodes the video).
 Runs on Windows, macOS and Linux.
 
 usage: python -I new_scan.py --name <scan> --ply <path/to/scan.ply> [--engine remotion|hyperframes|playcanvas]
-                             [--shape 16:9|9:16|1:1|4:5] [--parent <folder>] [--install] [--from <project folder>]
-                             [--tts-venv <folder>]
+                             [--shape 16:9|9:16|1:1|4:5] [--parent <folder>] [--install | --install-local]
+                             [--from <project folder>] [--tts-venv <folder>]
   --name      folder name and output prefix (letters, digits, - and _), e.g. kitchen -> out/kitchen_master_v1.mp4
   --ply       the capture; it is hard-linked, so it must be on the same volume (drive) as the new project
   --engine    the video engine that renders the project: remotion (default), hyperframes or playcanvas. A project
@@ -20,8 +20,13 @@ usage: python -I new_scan.py --name <scan> --ply <path/to/scan.ply> [--engine re
               A copy made with --from inherits its shape unless --shape is given. The project setting is SHAPE in
               src/blocking.ts and can be changed before blocking the walk.
   --parent    where the new project folder goes; default: the folder that holds the PLY
-  --install   run npm ci afterward (node_modules: about 1 GB for remotion (its browser downloads on the first render), 300 MB for hyperframes, 150 MB for
-              playcanvas, whose first install also downloads a headless Chrome once per machine)
+  --install   give the project its engine afterward, shared with every other project of the same engine and version:
+              the packages are installed once per machine (about 700 MB for remotion with its browser, 300 MB for
+              hyperframes, 150 MB for playcanvas, whose first install also downloads a headless Chrome once per
+              machine) and the project's node_modules is a small folder of links to them (tools/deps.py). The second
+              project of an engine installs in about a second and costs no disk space
+  --install-local  run npm ci in the project instead, so it has its own copy of the packages (for a project that
+              patches its packages, or a file system without links)
   --from      copy the code from this project instead of the starter (e.g. a sibling film of the same capture, whose
               shared files must stay identical: [multi-film]); its blocking, script and branding come along to rewrite.
               When --ply is the same scan as the source's public/scene.ply, its room calibration (src/scene.json) and
@@ -45,12 +50,12 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
 # Isolated Python leaves the script directory off the import path.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import deps
 from project_files import MULTI_PLACE_AUDIO, PACKAGE_NAMES, SCENE_ROWS, SCRIPTS, starter_entries, with_package_name
 
 WINDOWS = sys.platform == "win32"
@@ -186,6 +191,7 @@ def main(argv=None):
     ap.add_argument("--shape", "-Shape", choices=["16:9", "9:16", "1:1", "4:5"])
     ap.add_argument("--parent", "-Parent")
     ap.add_argument("--install", "-Install", action="store_true")
+    ap.add_argument("--install-local", action="store_true")
     ap.add_argument("--from", "-From", dest="src")
     ap.add_argument("--tts-venv", "-TtsVenv")
     a = ap.parse_args(argv)
@@ -409,15 +415,12 @@ Updated: {datetime.date.today().isoformat()}, after: the project was made (Stage
 - Open questions for the user: who the film is for, output shape (if not yet set), and where the scale comes from
 """)
 
-    if a.install:
-        npm = shutil.which("npm")  # on Windows npm is a .cmd file: a bare name would not start it
-        if not npm:
-            stop(f"npm was not found on the PATH; the project is made, so install Node and run 'npm ci' in {dest}")
-        r = subprocess.run([npm, "ci", "--no-audit", "--no-fund"], cwd=dest, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
-        print("\n".join(r.stdout.strip().splitlines()[-3:]))
-        if r.returncode != 0:
-            stop(f"npm ci failed (exit {r.returncode}); the project is made: run 'npm ci' in {dest} to see why")
+    if a.install or a.install_local:
+        again = f"python -I {fwd(os.path.join(skill, 'tools', 'deps.py'))} install \"{dest}\""
+        try:
+            deps.install(dest, local=a.install_local)
+        except (deps.DepsError, OSError) as e:
+            stop(f"{e}\nThe project is made; to install its engine run: {again}{' --local' if a.install_local else ''}")
 
     print(f"made {dest} from {src} ({engine_name})")
     print(f"  public/scene.ply -> {ply} (hard link)")
@@ -438,8 +441,9 @@ Updated: {datetime.date.today().isoformat()}, after: the project was made (Stage
     else:
         print("  no .venv-tts: Stage 3 needs one (python -m venv .venv-tts, then pip install kokoro-onnx soundfile scipy "
               "faster-whisper)")
-    if not a.install:
-        print(f"  node_modules not installed: run 'npm ci' in {dest}")
+    if not (a.install or a.install_local):
+        print(f"  node_modules not installed: run python -I {fwd(os.path.join(skill, 'tools', 'deps.py'))} install "
+              f'"{dest}"')
     print()
     print("Scene-specific files to write (the starter's are placeholders):" if starter
           else f"Scene-specific files to rewrite (they still describe '{old}'):")

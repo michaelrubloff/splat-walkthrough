@@ -104,3 +104,29 @@ Current projects draw with Radix on WebGPU and use the same sorted frame for pla
     trusting the window for a kind of film it has not shown before (a new effect, portals, another engine), render
     one frame and compare it with the paused frame; they must agree within 2 levels.
   - *Enforced: the window's `exact` mark; `review/test/film.test.mts` (the film file's track equals `export-track.mts`).*
+
+- **[shared-engine] One engine install per machine; a project links to it, one link per package.** 2026-12-17.
+  - A disk audit of one machine found 267 `node_modules` folders under the projects made with this skill, 92 GB in
+    all: every project and every proof scaffold had run its own `npm ci`. About 80 of them were the same 0.75 GB
+    Remotion install, and 24 GB of the total was the same headless browser, which Remotion downloads into
+    `node_modules/.remotion` on a project's first render. The scan never had this problem: it is a hard link.
+  - Linking a project's whole `node_modules` to one shared folder is not enough. Remotion keeps its bundle cache in
+    `node_modules/.cache/webpack` and, when it finds a cache there that belongs to another project, deletes all of
+    them (`@remotion/cli` `setup-cache.js`, `other-exists`): two projects would clear each other's cache at every
+    render. And `npm install`, run in such a project by mistake, wrote through the links to `.bin` and to the scope
+    folders (`@types`, `@remotion`) and left the shared install without `@remotion/cli` and `@types/react`.
+  - Rule: `tools/deps.py install <project>` (what `new_scan.py --install` runs) installs an engine once per machine,
+    in `~/splat-engines/<engine>-<key>`, where the key is the project's `package.json`, `package-lock.json`,
+    `vendor/` and `.puppeteerrc.cjs` without the project's name. The project's `node_modules` is a real folder that
+    holds one link per package (a scoped package by itself, inside a real `@scope` folder), a link to `.remotion`,
+    copies of the `.bin` shims, and the project's own `.cache`. Remotion's browser is fetched into the install when
+    it is made. To change a project's packages, give it its own first: `deps.py install <project> --local`.
+  - Measured on Windows, 2026-12-17, with a 97 MB scan: 6 Remotion frames, 4 HyperFrames frames and 4 PlayCanvas
+    frames rendered from a linked project are byte for byte the frames of a project with its own `npm ci`; two
+    linked Remotion projects rendering at once each keep their own cache; `npm install`, `npm install <package>`,
+    `npm ci` and `remotion upgrade` in a linked project left every file of the shared install unchanged (npm
+    replaces the links with its own copies, and the project then counts as having its own packages). The second
+    project of an engine installs in under a second. Not yet run on macOS or Linux, where the links are symbolic
+    links.
+  - *Enforced: `tools/tests/test_deps.py` (the layout, sharing, repair, removal that never touches the install,
+    prune); `new_scan.py --install`.*

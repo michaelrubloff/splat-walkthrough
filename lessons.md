@@ -159,6 +159,7 @@ and the topic files are replaced by updates.
 - [rm-gpu] Stop a Remotion render when headless Chrome falls back to a software renderer.
 - [rm-sort] Remotion captures the finished Radix frame. Older Spark projects stop on an unsettled sort.
 - [review-window] Radix uses the fully sorted frame for playback and pause. Spark can play with an older sort until paused.
+- [shared-engine] One engine install per machine; a project links to it, one link per package.
 
 ### `lessons/hyperframes.md`: the HyperFrames engine
 - [hf-timers] HyperFrames freezes the page's timers and clock during a render; Spark's sort needs real ones.

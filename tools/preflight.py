@@ -896,7 +896,8 @@ def check_playcanvas(root, dof="splat", width=1920, height=1080, use_node=True, 
         inst = root / "node_modules" / "playcanvas" / "package.json"
         got = json.loads(read(inst)).get("version", "") if inst.exists() else ""
         if got and got != ver:
-            report("FAIL", "[pc-pin]", f"playcanvas {got} is installed but {ver} is pinned: run npm ci")
+            report("FAIL", "[pc-pin]", f"playcanvas {got} is installed but {ver} is pinned: run "
+                                       "<skill>/tools/deps.py install (or npm ci in a project with its own packages)")
         else:
             report("PASS", "[pc-pin]", f"playcanvas pinned to {ver}" + ("" if got else " (not installed yet: npm ci)"))
     pv = deps.get("puppeteer", "")
