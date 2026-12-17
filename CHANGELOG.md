@@ -10,6 +10,8 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- The review window decodes a PLY scan on several cores and loads a film's scans at the same time. A 7.4 GB, 30 M-splat scan opens in about 13 s instead of 45 s; a 10.9 M-splat one in about 6 s instead of 14 s (measured on one 24-core machine). The decoded scan is identical. Projects get it once their engine files are updated (`tools/engine_sync.py`); older projects load as before. `?workers=0` in the address turns it off.
+- The review window keeps the decoded scan when it reloads after a change to a project's engine code, so the window is back in a few seconds instead of loading the scan again. The address you open now holds the window in a frame; the browser's own reload still loads the scan fresh, and `/app` is the window on its own.
 - The review window starts Spark projects at 1080p, as it does Radix ones, instead of a 640 x 360 preview. `--res preview` still starts them small.
 - Connected review-note sessions start from the request instructions. Survey setup and explicit view inspection can be tracked with `survey_status.py`; `fixplan.py` plans a fix's comparison without running it or overwriting masters.
 - PlayCanvas graphics proof sheets batch sparse frames within each graphics state. Original film-frame inputs and requested output order are preserved; GPU pixel parity and throughput still need measurement before release.
