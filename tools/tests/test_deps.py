@@ -73,7 +73,7 @@ class DepsTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.folder = Path(temp.name)
+        self.folder = Path(temp.name).resolve()  # the long form of a short Windows name (RUNNER~1)
         self.store = self.folder / "store"
         self.npm = FakeNpm()
 
@@ -606,7 +606,7 @@ class NewScanInstallTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.folder = Path(temp.name)
+        self.folder = Path(temp.name).resolve()  # the long form of a short Windows name (RUNNER~1)
         self.ply = self.folder / "scan.ply"
         self.ply.write_bytes(b"ply\nformat ascii 1.0\nelement vertex 0\nend_header\n")
         self.npm = FakeNpm()
