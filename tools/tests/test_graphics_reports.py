@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from test_roadsurface import write_ply
 
@@ -16,6 +17,10 @@ class GraphicsReportTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         parent = Path(folder.name)
+        # the tools this test starts decode the scan: keep their shared cache out of the home folder
+        cache = mock.patch.dict("os.environ", SPLAT_CACHE=str(parent / "cache"))
+        cache.start()
+        self.addCleanup(cache.stop)
         ply = parent / "scan.ply"
         write_ply(ply, [[0, 0, -2]], [[0.5, 0.5, 0.5]])
         subprocess.run([sys.executable, "-I", ROOT / "tools/new_scan.py", "--name", "film", "--engine", "remotion",
