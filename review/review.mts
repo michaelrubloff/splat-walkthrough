@@ -24,7 +24,7 @@ const usage = (): never => {
   console.error(
     [
       "usage:",
-      "  node review/review.mts [serve] [project] [--port <n>] [--res 720p|1080p|4k|preview] [--no-open]",
+      "  node review/review.mts [serve] [project] [--port <n>] [--res 720p|1080p|4k|preview] [--no-open] [--no-scan-cache]",
       "  node review/review.mts export [project] [--out <file>]",
       "  node review/review.mts check-draft [project] --cue <json | - (read stdin)>",
       "  node review/review.mts notes [project] [--all] [--json]",
@@ -245,6 +245,7 @@ const runServe = async (rest: string[]): Promise<void> => {
   let port: number | undefined;
   let res: import("./src/server.mts").ServerOptions["res"];
   let open = true;
+  let scanCache = true;
 
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
@@ -269,6 +270,8 @@ const runServe = async (rest: string[]): Promise<void> => {
       res = raw;
     } else if (a === "--no-open") {
       open = false;
+    } else if (a === "--no-scan-cache") {
+      scanCache = false;
     } else if (a.startsWith("-")) {
       console.error(`serve: unknown option ${a}`);
       process.exit(1);
@@ -287,7 +290,7 @@ const runServe = async (rest: string[]): Promise<void> => {
   }
 
   const { startServer } = await import("./src/server.mts");
-  const server = await startServer({ projectDir: target, port, res, open });
+  const server = await startServer({ projectDir: target, port, res, open, scanCache });
   console.log(server.url);
 
   let closing = false;

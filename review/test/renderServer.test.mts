@@ -399,7 +399,7 @@ test(
       sse = await connectSse(s.url + "/api/events");
       const pageJsRes = await fetchT(s.url + "/page.js");
       assert.equal(pageJsRes.status, 200);
-      const pageHtml = await (await fetchT(s.url + "/")).text();
+      const pageHtml = await (await fetchT(s.url + "/app")).text();
       assert.match(pageHtml, /id="btn-render"/);
 
       // GET /api/render/plan (whole seconds in time estimates)

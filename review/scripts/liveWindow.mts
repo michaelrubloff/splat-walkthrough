@@ -20,7 +20,7 @@ export async function inspect(port: number, signal: AbortSignal, expected?: stri
   const project = realpathSync.native(hello.projectDir);
   if (expected && project !== realpathSync.native(expected)) throw Error("Port serves another project");
   await idle(api, signal);
-  const html = await (await fetch(base + "/", { signal })).text();
+  const html = await (await fetch(base + "/app", { signal })).text();
   const config = /window\.__REVIEW__ = (\{.*?\});/.exec(html);
   if (!config) throw Error("Missing review config on port " + port);
   const { res, engineKind } = JSON.parse(config[1]);
@@ -135,7 +135,7 @@ export async function openPage(chrome: Chrome, stop: AbortController, info: Wind
       await tick();
     }
   };
-  const finalButton = 'document.querySelector(".look-group .look-switch button:last-child")';
+  const finalButton = 'window.frames[0].document.querySelector(".look-group .look-switch button:last-child")';
   async function selectFinal() {
     await evaluate(finalButton + ".click()");
     const state = await ready();

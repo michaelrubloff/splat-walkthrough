@@ -8,6 +8,7 @@ import { readLiveState, removeState, writeState, type WindowState } from "./stat
 import { spawn } from "node:child_process";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
+import { transformSync } from "esbuild";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname, isAbsolute, relative, resolve, sep } from "node:path";
@@ -19,9 +20,10 @@ import {
   writeBlockingBackground,
   writeBlockingShape,
 } from "./blockingEdit.mts";
-import { createPageBuild, reviewEngineKind, type PageBuild } from "./build.mts";
+import { createPageBuild, reviewEngineKind, type PageBuild, type PageBundle } from "./build.mts";
 import type { WindowSize } from "./page/previewShape.ts";
 import type { FilmDoc } from "./film-types.ts";
+import { createScanStore } from "./scanCache.mts";
 import {
   addNote,
   checkNewNote,
@@ -54,6 +56,8 @@ export type ServerOptions = {
   exportCommand?: (projectDir: string) => ExportCommandSpec;
   renderDeps?: RenderRunnerDeps;
   pageBuild?: PageBuild;
+  scanCache?: boolean;
+  scanCacheFree?: (dir: string) => Promise<number>;
   /** Clock and timeouts of the agent link (tests make them fast). */
   agentLink?: AgentLinkOptions;
 };
@@ -227,6 +231,7 @@ const streamFile = async (
   }
 
   const size = st.size;
+  const highWaterMark = opts.allowRange ? 1024 * 1024 : undefined;
   const contentType = opts.contentType ?? contentTypeFor(filePath);
   const headOnly = req.method === "HEAD";
   const rangeHeader = opts.allowRange ? req.headers.range : undefined;
@@ -255,7 +260,7 @@ const streamFile = async (
       res.end();
       return;
     }
-    const stream = createReadStream(filePath, { start, end });
+    const stream = createReadStream(filePath, { start, end, highWaterMark });
     res.on("close", () => stream.destroy());
     stream.on("error", () => {
       if (!res.headersSent) res.writeHead(500);
@@ -275,7 +280,7 @@ const streamFile = async (
     res.end();
     return;
   }
-  const stream = createReadStream(filePath);
+  const stream = createReadStream(filePath, { highWaterMark });
   res.on("close", () => stream.destroy());
   stream.on("error", () => {
     if (!res.headersSent) res.writeHead(500);
@@ -331,6 +336,7 @@ const renderIndexHtml = (
         '<script src="page.js"></script>',
         `<script>
       (function () {
+        if (window.parent !== window) window.parent.postMessage({ type: "scan-drop" }, location.origin);
         var reloads = 1;
         try {
           var key = "splat-review-reloads";
@@ -422,8 +428,10 @@ export const startServer = async (
 
   let film: FilmDoc | null = null;
   let filmJson: Buffer | null = null;
+  const scanStore = o.scanCache === false || reviewEngineKind(root) !== "radix" ? undefined
+    : await createScanStore(root, () => film, o.scanCacheFree);
   const portalCheck = createPortalCheckStore();
-  let bundle: { hash: string; js: Uint8Array } | null = null;
+  let bundle: PageBundle | null = null;
   let error: string | null = null;
   let pageBuild = o.pageBuild;
   let lastReport = "";
@@ -458,6 +466,11 @@ export const startServer = async (
     error = error ?? msg;
   }
 
+  const keeperScript = transformSync(readFileSync(resolve(pageDir, "keeper.ts"), "utf8"), {
+    loader: "ts", format: "iife", target: "es2022",
+  }).code;
+  const keeperHtml = Buffer.from(readFileSync(resolve(pageDir, "keeper.html"), "utf8")
+    .replace("/*__KEEPER__*/", () => keeperScript));
   const indexTemplate = readFileSync(resolve(pageDir, "index.html"), "utf8");
   const styleCss = readFileSync(resolve(pageDir, "style.css"));
 
@@ -569,12 +582,12 @@ export const startServer = async (
       return;
     }
 
-    if ((method === "GET" || method === "HEAD") && pathname === "/") {
+    if ((method === "GET" || method === "HEAD") && (pathname === "/" || pathname === "/app")) {
       const shape = parseShape(film?.track.shape);
       const engineKind = reviewEngineKind(root);
       const resolution = engineKind === "spark" ? (o.res === "preview" ? "preview" : "1080p") : startSize;
       const size = shapeSize(shape, resolution);
-      const html = Buffer.from(
+      const html = pathname === "/" ? keeperHtml : Buffer.from(
         renderIndexHtml(indexTemplate, {
           res: resolution,
           engineKind,
@@ -597,18 +610,20 @@ export const startServer = async (
       return;
     }
 
-    if ((method === "GET" || method === "HEAD") && pathname === "/page.js") {
-      if (!bundle) {
+    if ((method === "GET" || method === "HEAD") && (pathname === "/page.js" || pathname === "/scan-worker.js")) {
+      const script = pathname === "/page.js" ? bundle : bundle?.worker;
+      if (!script && pathname === "/scan-worker.js") return sendNotFound(res);
+      if (!script) {
         sendJson(res, 500, { error: error ?? "page bundle is not available" });
         return;
       }
       res.writeHead(200, {
         "content-type": "text/javascript; charset=utf-8",
-        "content-length": String(bundle.js.byteLength),
+        "content-length": String(script.js.byteLength),
         "cache-control": "no-store",
         "x-content-type-options": "nosniff",
       });
-      res.end(method === "HEAD" ? undefined : Buffer.from(bundle.js));
+      res.end(method === "HEAD" ? undefined : Buffer.from(script.js));
       return;
     }
 
@@ -644,7 +659,11 @@ export const startServer = async (
         sendJson(res, 500, { error: error ?? "film is not available" });
         return;
       }
-      const body = portalCheck.overlay(filmJson); // a failed portal check rides on the portal's blocks
+      // The PLY can change without a film export. Label a new decode with the same stamp the store checks.
+      const scanStamps = { ...film?.scanStamps };
+      const cache = await scanStore?.state(scanStamps);
+      const json = cache?.scanCache ? Buffer.from(JSON.stringify({ ...film, scanStamps, scanCache: cache.scanCache })) : filmJson;
+      const body = portalCheck.overlay(json); // a failed portal check rides on the portal's blocks
       res.writeHead(200, {
         "content-type": "application/json; charset=utf-8",
         "content-length": String(body.byteLength),
@@ -675,6 +694,8 @@ export const startServer = async (
         fxKey: film?.fxKey,
         walkKey: film?.walkKey,
         bundleHash: bundle ? bundle.hash : "",
+        scanWorkerHash: bundle?.worker?.hash,
+        ...await scanStore?.state(),
         error,
       });
       return;
@@ -704,13 +725,47 @@ export const startServer = async (
       return;
     }
 
+    const cachePath = /^\/(api\/)?scan-cache\/([^/]+)(?:\/([\w-]+)(\/commit)?)?$/.exec(pathname);
+    if (scanStore && cachePath) {
+      const [, api, segment, action, commit] = cachePath;
+      let name: string;
+      try { name = decodeURIComponent(segment); } catch { return sendNotFound(res); }
+      if (!api && !action && (method === "GET" || method === "HEAD")) {
+        const hit = await scanStore.lookup(name);
+        if (!hit) return sendNotFound(res);
+        res.setHeader("cache-control", "no-store");
+        return streamFile(req, res, hit.path, { allowRange: true });
+      }
+      if (!api || !action) return sendNotFound(res);
+      if (method === "POST" && action === "begin" && !commit) {
+        const body = await readBody(req, MAX_PATCH_BYTES);
+        if (!body.ok) return sendJson(res, body.status, { error: body.error });
+        let input;
+        try { input = JSON.parse(body.text); } catch { return sendJson(res, 400, {}); }
+        const result = await scanStore.begin(name, input);
+        return sendJson(res, result.status, { id: result.id });
+      }
+      if (method === "PUT" && !commit) {
+        const raw = new URL(req.url!, "http://127.0.0.1").searchParams.get("offset");
+        const offset = raw && /^\d+$/.test(raw) ? Number(raw) : NaN;
+        const status = await scanStore.put(name, action, offset, req);
+        req.resume();
+        return sendJson(res, status, {});
+      }
+      if (method === "POST" && commit) {
+        req.resume();
+        return sendJson(res, await scanStore.commit(name, action), {});
+      }
+      return sendNotFound(res);
+    }
+
     if ((method === "GET" || method === "HEAD") && pathname.startsWith("/scan/")) {
       const filePath = resolveSafePublicFile(publicDir, pathname.slice("/scan/".length));
       if (!filePath) {
         sendNotFound(res);
         return;
       }
-      await streamFile(req, res, filePath, { allowRange: false });
+      await streamFile(req, res, filePath, { allowRange: true });
       return;
     }
 
@@ -1100,8 +1155,8 @@ export const startServer = async (
     api: 1,
   };
 
-  let stagedBundle: { hash: string; js: Uint8Array } | null = null;
-  let activeRebuild: Promise<{ hash: string; js: Uint8Array }> | null = null;
+  let stagedBundle: PageBundle | null = null;
+  let activeRebuild: Promise<PageBundle> | null = null;
   const watchedBuild: PageBuild = {
     rebuild: async () => {
       if (closed) {
@@ -1110,6 +1165,8 @@ export const startServer = async (
       const task = (async () => {
         const built = await rebuildPage();
         stagedBundle = built;
+        // A worker-only edit emits no film event. A changed page still waits for its matching film.
+        if (bundle?.hash === built.hash) bundle = built;
         return built;
       })();
       activeRebuild = task;
@@ -1227,6 +1284,7 @@ export const startServer = async (
     pageClients.clear();
     server.closeAllConnections();
     await new Promise<void>((res) => server.close(() => res()));
+    await scanStore?.close();
     if (activeRebuild) {
       await activeRebuild.catch(() => {});
     }

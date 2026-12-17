@@ -1,11 +1,11 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { blankMorphLabValues, createPageBuild, reviewPhoneSource } from "../src/build.mts";
-import { directorFixture, removeTempProject, replaceEffectsExport } from "./helpers.mts";
+import { directorFixture, RADIX_FIXTURE, removeTempProject, replaceEffectsExport, tempProject } from "./helpers.mts";
 
 test("custom Radix modules load when any optical factory is absent", { timeout: 2000 }, async () => {
   const names = ["makeDof", "refTargetSize", "maxSplatRadius", "createSensorPass", "createIspPass", "createBloom"];
@@ -56,6 +56,42 @@ const writeStarterPlaceholders = (srcDir: string): void => {
     }),
   );
 };
+
+test("the Radix scan worker is small, independent and optional across rebuilds", { timeout: 30_000 }, async t => {
+  const dir = tempProject(RADIX_FIXTURE);
+  t.after(() => removeTempProject(dir));
+  const src = join(dir, "src");
+  // Exercise the current engine together with its matching graphics dependencies.
+  copyCoreSrc(CORE_SRC, src);
+  const build = await createPageBuild(dir);
+  try {
+    const first = await build.rebuild();
+    assert.ok(first.worker);
+    assert.match(first.worker.hash, /^[0-9a-f]{64}$/);
+    const text = Buffer.from(first.worker.js).toString("utf8");
+    assert.match(text, /handlePlyMessage/);
+    assert.doesNotMatch(text, /document\.|\bREVISION\s*=|SplatRenderer/);
+    assert.ok(first.worker.js.length < first.js.length / 4);
+    const entry = join(src, "plyWorker.ts");
+    writeFileSync(entry, readFileSync(entry, "utf8") + "\nconsole.log('new worker');\n");
+    const changed = await build.rebuild();
+    assert.equal(changed.hash, first.hash);
+    assert.ok(changed.worker);
+    assert.notEqual(changed.worker.hash, first.worker.hash);
+    const warn = t.mock.method(console, "warn", () => {});
+    writeFileSync(entry, "export const broken = ;");
+    const broken = await build.rebuild();
+    assert.equal(broken.hash, first.hash);
+    assert.equal(broken.worker, undefined);
+    assert.match(String(warn.mock.calls.at(-1)?.arguments), /worker/i);
+    unlinkSync(entry);
+    const absent = await build.rebuild();
+    assert.equal(absent.worker, undefined);
+    assert.equal(absent.hash, first.hash);
+  } finally {
+    await build.dispose();
+  }
+});
 
 test("page bundle for a Radix project holds one copy of three, includes Radix, and omits Spark", { timeout: 30_000 }, async (t) => {
   const dir = makeTempDir("review-build-radix-");
@@ -131,7 +167,8 @@ test("page bundle for a Spark project holds one copy of three, includes Spark, a
   );
 
   build = await createPageBuild(dir);
-  const { js, hash } = await build.rebuild();
+  const { js, hash, worker } = await build.rebuild();
+  assert.equal(worker, undefined);
   assert.match(hash, /^[0-9a-f]{64}$/);
   const text = Buffer.from(js).toString("utf8");
   assert.equal(text.split('REVISION = "187"').length - 1, 1);

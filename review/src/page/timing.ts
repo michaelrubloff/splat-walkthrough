@@ -10,6 +10,7 @@ export function createTiming(
   log = (line: string) => console.log(line),
 ) {
   let post: number | undefined;
+  const opened = new Set<string>();
   const pending = new WeakMap<object, Chain>();
   let restored: Chain | undefined;
   let active: Chain | undefined;
@@ -31,6 +32,11 @@ export function createTiming(
     added = windows.filter(([a, b]) => !previous.some(([x, y]) => a === x && b === y));
   };
   return {
+    open(name: "state" | "film" | "mount-start" | "engine-ready" | "first-frame", at = performance.now()) {
+      if (opened.has(name)) return;
+      opened.add(name);
+      log(`[timing] open:${name} ${Math.round(at)}`);
+    },
     step,
     post() {
       const start = post = now();
