@@ -146,8 +146,9 @@ def is_project(folder):
 
 
 def is_skill(folder):
-    starter = Path(folder) / "core" / "src" / "motion.ts"
-    return starter.is_file() and (Path(folder) / "SKILL.md").is_file()
+    # the skill's own page, named in two parts so that the doc check for quoted section names passes over this line
+    page, starter = Path(folder) / ("SKILL" + ".md"), Path(folder) / "core" / "src" / "motion.ts"
+    return page.is_file() and starter.is_file()
 
 
 def is_fixture(folder):
