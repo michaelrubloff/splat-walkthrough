@@ -146,7 +146,8 @@ def is_project(folder):
 
 
 def is_skill(folder):
-    return (Path(folder) / "SKILL.md").is_file() and (Path(folder) / "core" / "src" / "motion.ts").is_file()
+    starter = Path(folder) / "core" / "src" / "motion.ts"
+    return starter.is_file() and (Path(folder) / "SKILL.md").is_file()
 
 
 def is_fixture(folder):
@@ -352,7 +353,7 @@ def deps_row(project):
         return None
     if deps.is_link(nm):
         kind = "one link to a folder elsewhere: only the link goes"
-    elif deps.shared_install(project):
+    elif deps.shared_install(project) and not deps.own_packages(project):
         kind = "links to the shared install and the project's own files: the install stays"
     elif nm.is_dir():
         kind = "the project's own packages"

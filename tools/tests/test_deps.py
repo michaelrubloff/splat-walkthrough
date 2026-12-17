@@ -206,9 +206,12 @@ class DepsTests(unittest.TestCase):
 
     def test_an_unfinished_install_folder_is_reported(self):
         a = make_project(self.folder, "kitchen")
-        deps.install_folder(a, self.store).mkdir(parents=True)
-        with self.assertRaisesRegex(deps.DepsError, "did not finish"):
+        left = deps.install_folder(a, self.store)
+        (left / "node_modules").mkdir(parents=True)
+        with self.assertRaisesRegex(deps.DepsError, "not a finished install.*prune"):
             self.install(a)
+        self.assertEqual(deps.prune(self.store, apply=True, say=quiet), [left])
+        self.assertEqual(self.install(a), "linked")
 
     def test_an_updated_engine_gets_its_own_install_and_prune_removes_the_old(self):
         a, b = make_project(self.folder, "kitchen"), make_project(self.folder, "hallway")
@@ -220,7 +223,9 @@ class DepsTests(unittest.TestCase):
             (project / "package.json").write_bytes(package(project.name, "2.0.0").encode())
             (project / "package-lock.json").write_bytes(lock(project.name, "2.0.0").encode())
         self.assertIn("not the install its package files ask for", deps.describe(a, self.store))
+        (a / "node_modules" / ".cache" / "webpack").mkdir(parents=True)
         self.assertEqual(self.install(a), "linked")
+        self.assertTrue((a / "node_modules" / ".cache" / "webpack").is_dir())  # the project's cache stays
         new = deps.shared_install(a)
         self.assertNotEqual(old, new)
         self.assertEqual(len(self.npm.runs), 2)
@@ -253,6 +258,145 @@ class DepsTests(unittest.TestCase):
         self.assertEqual(len(self.npm.runs), 2)
         self.assertTrue((a / "node_modules" / "remotion" / "index.js").is_file())
 
+    # --- what an independent review of the first version found ([shared-engine]) ---
+
+    def test_prune_touches_only_folders_with_an_installs_name(self):
+        a = make_project(self.folder, "kitchen")
+        self.install(a)
+        deps.remove_node_modules(a)  # so the real install is unused
+        install = next(p for p in self.store.iterdir())
+        stray = make_project(self.store, "my-scan-project")
+        (stray / "src").mkdir()
+        (stray / "src" / "motion.ts").write_text("export {};\n", encoding="utf-8")
+        notes = self.store / "notes.part-of-2025"
+        notes.mkdir()
+        elsewhere = self.folder / "elsewhere" / "remotion-0123456789abcdef"
+        (elsewhere / "node_modules").mkdir(parents=True)
+        (elsewhere / "keep.txt").write_text("x", encoding="utf-8")
+        deps.make_link(elsewhere, self.store / "remotion-0123456789abcdef")  # a link with an install's name
+        later = time.time() + 10 * deps.STALE_PART_SECONDS
+        self.assertEqual(deps.prune(self.store, apply=True, say=quiet, now=later), [install])
+        self.assertTrue((stray / "src" / "motion.ts").is_file())
+        self.assertTrue(notes.is_dir())
+        self.assertTrue((elsewhere / "keep.txt").is_file())
+        self.assertTrue(deps.is_link(self.store / "remotion-0123456789abcdef"))
+
+    def test_packages_npm_put_in_a_linked_project_are_never_deleted_without_replace(self):
+        a = make_project(self.folder, "kitchen")
+        self.install(a)
+        nm = a / "node_modules"
+        # what `npm install` does in a linked project: real copies instead of links, the marker left behind
+        deps.remove_link(nm / "remotion")
+        (nm / "remotion").mkdir()
+        (nm / "remotion" / "index.js").write_text("patched\n", encoding="utf-8")
+        (nm / "my-extra").mkdir()
+        (nm / "my-extra" / "index.js").write_text("mine\n", encoding="utf-8")
+        self.assertEqual(deps.own_packages(a), ["my-extra", "remotion"])
+        self.assertIn("its own packages (npm replaced the links it had)", deps.describe(a, self.store))
+        with self.assertRaisesRegex(deps.DepsError, "--replace"):
+            self.install(a)
+        (a / "package-lock.json").write_bytes(lock("kitchen", "2.0.0").encode())  # and after an engine update
+        with self.assertRaisesRegex(deps.DepsError, "--replace"):
+            self.install(a)
+        with self.assertRaisesRegex(deps.DepsError, "packages of its own"):
+            deps.link_project(deps.shared_install(a), a)
+        self.assertEqual((nm / "remotion" / "index.js").read_text(), "patched\n")
+        self.assertEqual((nm / "my-extra" / "index.js").read_text(), "mine\n")
+        self.assertEqual(self.install(a, replace=True), "linked")
+        self.assertTrue(deps.is_link(nm / "remotion"))
+        self.assertFalse((nm / "my-extra").exists())
+
+    def test_one_own_scoped_package_counts_too(self):
+        a = make_project(self.folder, "kitchen")
+        self.install(a)
+        deps.remove_link(a / "node_modules" / "@scope" / "b")
+        (a / "node_modules" / "@scope" / "b").mkdir()
+        self.assertEqual(deps.own_packages(a), ["@scope/b"])
+        with self.assertRaisesRegex(deps.DepsError, "--replace"):
+            self.install(a)
+
+    def test_prune_knows_the_store_by_any_spelling(self):
+        a, b = make_project(self.folder, "kitchen"), make_project(self.folder, "hallway")
+        before = os.getcwd()
+        os.chdir(self.folder)
+        try:  # a relative store at install time
+            deps.install(a, Path("store"), npm=self.npm, browser=no_browser, say=quiet)
+        finally:
+            os.chdir(before)
+        alias = self.folder / "alias"
+        deps.make_link(self.store, alias)  # and the store reached through a link
+        deps.install(b, alias, npm=self.npm, browser=no_browser, say=quiet)
+        self.assertEqual(len(self.npm.runs), 1)
+        self.assertTrue(deps.shared_install(a).is_absolute())
+        self.assertEqual(deps.prune(self.store, apply=True, say=quiet), [])
+        self.assertEqual(deps.prune(alias, apply=True, say=quiet), [])
+        self.assertTrue((a / "node_modules" / "remotion" / "index.js").is_file())
+        self.assertIn("shared:", deps.describe(b, self.store))
+
+    def test_a_project_on_a_drive_that_is_away_keeps_its_install(self):
+        a = make_project(self.folder, "kitchen")
+        self.install(a)
+        install = deps.shared_install(a)
+        deps.remove_node_modules(a)
+        missing = next((f"{c}:\\films\\kitchen" for c in "QRSTUVW" if not os.path.exists(f"{c}:\\")), None)
+        if not deps.WINDOWS or not missing:
+            self.skipTest("needs a drive letter that is not in use")
+        (install / deps.USERS).write_text(missing + "\n", encoding="utf-8")
+        self.assertEqual(deps.users(install), ([], [missing], []))
+        self.assertEqual(deps.prune(self.store, apply=True, say=quiet), [])
+        (install / deps.USERS).write_text(str(a.resolve()) + "\n", encoding="utf-8")
+        self.assertEqual(deps.users(install), ([], [], [str(a.resolve())]))
+        self.assertEqual(deps.prune(self.store, apply=True, say=quiet), [install])
+
+    def test_a_prune_that_stops_part_way_does_not_leave_a_finished_install(self):
+        a = make_project(self.folder, "kitchen")
+        self.install(a)
+        install = deps.shared_install(a)
+        deps.remove_node_modules(a)
+        with mock.patch.object(deps, "_rmtree", side_effect=PermissionError("in use")):
+            self.assertEqual(deps.prune(self.store, apply=True, say=quiet), [])
+        self.assertTrue(install.is_dir())
+        self.assertFalse(deps.is_complete(install))
+        with self.assertRaisesRegex(deps.DepsError, "not a finished install"):
+            self.install(a)
+        self.assertEqual(deps.prune(self.store, apply=True, say=quiet), [install])
+        self.assertEqual(self.install(a), "linked")
+
+    def test_a_link_step_that_stops_part_way_is_finished_by_the_next_run(self):
+        a = make_project(self.folder, "kitchen")
+        real, calls = deps.make_link, []
+
+        def fails_on_second(target, link):
+            calls.append(link)
+            if len(calls) == 2:
+                raise OSError("no links on this volume")
+            real(target, link)
+
+        with mock.patch.object(deps, "make_link", fails_on_second):
+            with self.assertRaises(OSError):
+                self.install(a)
+        self.assertIsNotNone(deps.shared_install(a))
+        self.assertEqual(deps.own_packages(a), [])
+        self.assertEqual(self.install(a), "linked")
+        self.assertTrue((a / "node_modules" / "remotion" / "index.js").is_file())
+        self.assertTrue((a / "node_modules" / "@scope" / "b" / "index.js").is_file())
+
+    def test_a_staging_folder_left_by_a_killed_run_does_not_block_the_next(self):
+        a = make_project(self.folder, "kitchen")
+        final = deps.install_folder(a, self.store)
+        for leftover in (f"{final.name}.part-{os.getpid()}", f"{final.name}.part-abc123"):
+            (self.store / leftover).mkdir(parents=True)
+        self.assertEqual(self.install(a), "linked")
+        self.assertTrue(deps.is_complete(final))
+
+    def test_the_command_shims_follow_the_install(self):
+        a = make_project(self.folder, "kitchen")
+        self.install(a)
+        shim = a / "node_modules" / ".bin" / "remotion"
+        shim.write_text("stale\n", encoding="utf-8")
+        self.install(a)
+        self.assertEqual(shim.read_text(), "#!/bin/sh\n")
+
     def test_default_store(self):
         local = self.folder / "projects.local.md"
         with mock.patch.dict(os.environ):
@@ -262,6 +406,8 @@ class DepsTests(unittest.TestCase):
             self.assertEqual(deps.default_store(local), self.folder / "e")
             os.environ["SPLAT_ENGINES"] = str(self.folder / "env")
             self.assertEqual(deps.default_store(local), self.folder / "env")
+            self.assertEqual(deps.store_path(), (self.folder / "env").resolve())
+            self.assertEqual(deps.store_path(Path("~") / "x"), (Path.home() / "x").resolve())
 
 
 class NewScanInstallTests(unittest.TestCase):

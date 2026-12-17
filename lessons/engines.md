@@ -125,11 +125,19 @@ Current projects draw with Radix on WebGPU and use the same sorted frame for pla
     frames rendered from a linked project are byte for byte the frames of a project with its own `npm ci`; two
     linked Remotion projects rendering at once each keep their own cache; `npm install`, `npm install <package>`,
     `npm ci` and `remotion upgrade` in a linked project left every file of the shared install unchanged (npm
-    replaces the links with its own copies, and the project then counts as having its own packages). The second
+    replaces the links with its own copies and leaves the marker, so a project counts as having its own packages
+    as soon as one package there is a real folder, and `install` then deletes nothing without `--replace`). The second
     project of an engine installs in under a second. Not yet run on macOS or Linux, where the links are symbolic
     links.
+  - A second reader, given only the code and asked for ways it deletes what it should not, found eight in the
+    first version, seven of them reproduced: `prune` deleted any folder in the store folder that was not a finished
+    install (a store pointed at a folder of projects would have lost them); a store named by a relative path or
+    through a link at install time looked unused at prune time; a prune stopped part way left an emptied install
+    marked finished. Rule for a tool that deletes: it touches only names it made (`<engine>-<16 hex>`), compares
+    places by their resolved paths, removes the "finished" mark before the contents, and is read by someone who did
+    not write it before it ships.
   - *Enforced: `tools/tests/test_deps.py` (the layout, sharing, repair, removal that never touches the install,
-    prune); `new_scan.py --install`.*
+    prune, and one test per finding of that review); `new_scan.py --install`.*
 - **[project-disk] A project keeps only what cannot be made again; the rest has a clean command.** 2026-12-17.
   - The same audit: the projects of one machine showed 1.18 TB. About 0.9 TB of that was the scans counted once per
     hard link, which cost nothing. The real cost was three things nobody removed: the engine installs
