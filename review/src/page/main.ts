@@ -3,6 +3,7 @@ import { previewFilm, windowSizePx, type WindowSize } from "./previewShape.ts";
 import { createSwitches, filmEventIsCurrent } from "./switches.ts";
 import { createResizeQueue } from "./resizeQueue.ts";
 import { freshMountOptions, releaseTables, runFilmEvent, sameFilmKeys, type ScanTables } from "./remount.ts";
+import { canKeepTables, dropKeptTables, keepAndReload, takeKeptTables } from "./keptTables.ts";
 import type { Mode } from "@project/phone.ts";
 import type { Background, FilmDoc, Segment, Stale } from "../film-types.ts";
 import type { HistoryStep } from "../history.mts";
@@ -12,6 +13,8 @@ import type { RenderPanelState } from "../render-types.ts";
 import type { Request } from "../requests.mts";
 import type { EntryRef } from "../filmEdit-types.ts";
 import { timing } from "./timing.ts";
+import { runScanCheck } from "./scanCheck.ts";
+import { createScanCache, scanCacheUrl } from "./scanCache.ts";
 import {
   type ChangeEvent,
   checkScan,
@@ -26,6 +29,7 @@ import {
   saveBackground,
   saveShape,
   scanUrl,
+  scanWorkerOptions,
 } from "./api.ts";
 import {
   ApiV1Error,
@@ -143,6 +147,7 @@ export type ReviewState = {
 };
 
 type ReviewHook = {
+  scanCheck?: (name?: string) => ReturnType<typeof runScanCheck>;
   state: () => ReviewState;
   seek: (frame: number) => Promise<void>;
   canvasPng: () => Promise<string>;
@@ -439,6 +444,16 @@ const transportButtons = [
 
 let film: FilmDoc | null = null;
 let view: View | null = null;
+let scanWorkers: ViewOptions["scanWorkers"];
+let scanCacheKey: string | undefined;
+let scanCache: ViewOptions["scanCache"];
+window.addEventListener("pagehide", () => scanCache?.dispose());
+
+function reportFirstFrame() {
+  timing?.open("first-frame");
+  void scanCache?.firstFrame();
+}
+
 let player: Player | null = null;
 let switches: ReturnType<typeof createSwitches> = null;
 let windowButtons: HTMLButtonElement[] = [];
@@ -564,6 +579,7 @@ let watchError: string | null = null;
 let pendingWatchError: string | null = null;
 let pendingOwnSave: { literal: string; expiresAt: number } | null = null;
 let reloading = false;
+let hasKeeper = false;
 let eventSourceStarted = false;
 
 const currentMode = (): Mode => (lookMode === "final" ? "final" : "meter");
@@ -642,6 +658,7 @@ const saveSessionAndReload = (event?: FilmChangeEvent): void => {
   if (reloading) return;
   if (event) timing?.decision(event, "reload");
   reloading = true;
+  scanCache?.dispose();
   const tlInfo = timeline.info();
   const ps = player ? player.state() : null;
   const curFrame = player ? (state.playing ? player.tick() : ps!.frame) : state.frame;
@@ -661,7 +678,16 @@ const saveSessionAndReload = (event?: FilmChangeEvent): void => {
     // ignore storage errors
   }
   if (event) timing?.reload();
-  window.location.reload();
+  const reload = () => window.location.reload();
+  if (hasKeeper && view && canKeepTables(view, state.ready, fatalError)) {
+    const outgoing = view;
+    view = null;
+    state.ready = false;
+    cancelRaf();
+    void keepAndReload(window, outgoing, reload);
+  } else {
+    reload();
+  }
 };
 
 const pruneLiveDraws = (now: number): void => {
@@ -1060,6 +1086,8 @@ const runExactDraw = async (
   const run = (async () => {
     try {
       const exact = resolvedExactStatus(await view.drawExact(target, currentMode()));
+      // The Library can defer the first draw until after the initial mount.
+      if (state.ready) reportFirstFrame();
       canvasFrame = target;
       canvasRenderVersion = drawVer;
       if (!state.playing && !pendingExact) {
@@ -2744,7 +2772,15 @@ const renderEngineNotices = (notices: string[]): void => {
 
 const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | null, fromSaved: boolean, options?: ViewOptions): Promise<void> => {
   if (!elStage) throw new Error("page is missing the #stage element");
-  view = await createView(elStage, switches?.film ?? activeFilm, currentSize(), () => state.playing, options);
+  scanCache = scanCacheKey ? createScanCache(await import("@project/plyStream.ts"),
+    { scanCacheKey, scanCache: activeFilm.scanCache }, window.location.search) : undefined;
+  try {
+    view = await createView(elStage, switches?.film ?? activeFilm, currentSize(), () => state.playing,
+      { ...options, scanWorkers, scanCache });
+  } catch (error) {
+    scanCache?.dispose();
+    throw error;
+  }
   timing?.loaded(activeFilm.fxWindows ?? []);
   canReloadViewInPlace = view.canReloadInPlace;
   state.gl = view.gl;
@@ -2797,10 +2833,10 @@ const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | n
   requestedLiveVersion = -1;
   state.exact = exact;
   state.ready = true;
+  if (exact !== "live") reportFirstFrame();
 };
 
-const mountScanView = async (doc: FilmDoc, background: Background | null, fromSaved: boolean, tables?: ScanTables): Promise<void> => {
-  const options = tables && await freshMountOptions(tables, fetchScanStamps, scanUrl);
+const mountScanView = async (doc: FilmDoc, background: Background | null, fromSaved: boolean, options?: ViewOptions): Promise<void> => {
   if (!switches) return mountAtCurrentSize(doc, background, fromSaved, options);
   const attempt = async () => {
     try {
@@ -2823,7 +2859,7 @@ const remountPreview = async (preview: FilmDoc): Promise<void> => {
   view = null;
   state.ready = false;
   const tables = await releaseTables(outgoing);
-  await mountScanView(preview, state.background, false, tables);
+  await mountScanView(preview, state.background, false, tables && await freshMountOptions(tables, fetchScanStamps, scanUrl));
   if (!view) throw new Error("The scan did not mount.");
 };
 
@@ -2880,7 +2916,7 @@ const reloadScanAfterRender = async (): Promise<void> => {
     return;
   }
   try {
-    await mountScanView(film, state.background, false, tables);
+    await mountScanView(film, state.background, false, tables && await freshMountOptions(tables, fetchScanStamps, scanUrl));
     rememberFilmKeys(film, state.bundleHash);
   } catch {
     saveSessionAndReload();
@@ -2941,6 +2977,11 @@ const init = async (): Promise<void> => {
   fitStage();
 
   const serverState = await fetchState();
+  timing?.open("state");
+  if (new URLSearchParams(window.location.search).get("cache") !== "0") scanCacheKey = serverState.scanCacheKey;
+  scanWorkers = scanWorkerOptions({
+    scanWorkerHash: serverState.scanWorkerHash, search: window.location.search, hardwareConcurrency: navigator.hardwareConcurrency,
+  });
   state.engineKey = serverState.engineKey;
   state.compileKey = serverState.compileKey ?? serverState.engineKey;
   state.bundleHash = serverState.bundleHash;
@@ -2955,6 +2996,7 @@ const init = async (): Promise<void> => {
   }
 
   film = await fetchFilm();
+  timing?.open("film");
   mountWindowSwitches(film);
   rememberFilmKeys(film, serverState.bundleHash);
   state.stale = { ...film.stale };
@@ -3005,6 +3047,7 @@ const init = async (): Promise<void> => {
 
   const renderRunningOnLoad = await renderView.syncOnLoad();
   if (renderRunningOnLoad) {
+    dropKeptTables(window);
     const deferredWatchError = pendingWatchError ?? initialWatchError;
     pendingWatchError = null;
     if (deferredWatchError) {
@@ -3031,7 +3074,17 @@ const init = async (): Promise<void> => {
   }
 
   const initialBg = saved && saved.hasBackground ? saved.background : film.background;
-  await mountScanView(film, initialBg, Boolean(saved && saved.hasBackground));
+  const fromSaved = Boolean(saved && saved.hasBackground);
+  const options = await takeKeptTables(window, fetchScanStamps, scanUrl);
+  hasKeeper = options !== undefined;
+  if (timing && hasKeeper) console.log(`[timing] open:kept ${options?.preloaded?.size ?? 0}`);
+  try {
+    await mountScanView(film, initialBg, fromSaved, options);
+  } catch (error) {
+    if (!options?.preloaded?.size) throw error;
+    options.preloaded.clear();
+    await mountScanView(film, initialBg, fromSaved);
+  }
   clearError();
   const deferredWatchError = pendingWatchError ?? initialWatchError;
   pendingWatchError = null;
@@ -3062,6 +3115,7 @@ const library = createLibraryView((open, time) => {
 });
 
 const initPromise: Promise<void> = init().catch((err) => {
+  dropKeptTables(window);
   connectEvents();
   showError(err);
 });
@@ -3180,3 +3234,13 @@ W.__review = {
   },
   render: renderView.api,
 };
+
+if (new URLSearchParams(window.location.search).get("scancheck") === "1") {
+  W.__review.scanCheck = async (name = "scene.ply") => {
+    await initPromise;
+    const url = new URL(scanUrl(name), document.baseURI).href;
+    const project = await import("@project/plyStream.ts");
+    const cacheUrl = scanCache && scanCacheUrl(name, await fetchState());
+    return runScanCheck(project, url, scanWorkers, cacheUrl);
+  };
+}

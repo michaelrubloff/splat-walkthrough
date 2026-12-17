@@ -7,7 +7,7 @@ import {
 import { createIspPass, createSensorPass } from "./camera-sim.tsl.ts";
 import { cocNode, createFitLayer, fitPieceDepth, type FitLayer } from "./fitLayer.ts";
 import { apertureFor, dofRadius } from "./dof.ts";
-import { loadPlyStream } from "./plyStream.ts";
+import { loadPlyParallel, loadPlyStream, loadScanCache, PlyWorkerPool, PlyWorkerStartError } from "./plyStream.ts";
 import { pickIndexedCapture } from "./capturePick.ts";
 import { createBloom, createSkyQuad, type Sky } from "./glow.tsl.ts";
 import { createFx, withSpill, type Fx, type FxModeSet } from "./fxlib.ts";
@@ -55,6 +55,13 @@ export type EngineOptions = {
   debug?: EngineDebug; background?: Background; film?: FilmDef; fx?: FxDef;
   fileUrl?: (file: string) => string;
   preloaded?: Map<string, { name?: string; stamp: string; data: ArrayData }>;
+  scanWorkers?: { url: string; count: number };
+  scanCache?: {
+    url: (name: string) => string | undefined;
+    formatKey?: string;
+    result?: (name: string, hit: boolean) => void;
+    save?: (name: string, stamp: string, data: ArrayData) => void;
+  };
   stamps?: Record<string, string>;
   fxModes?: FxModeSet;
   fit?: boolean;
@@ -241,15 +248,63 @@ function leafIndices(data: ArrayData) {
   return leaves.subarray(0, count);
 }
 
-async function loadScan(url: string) {
-  if (/\.ply$/i.test(new URL(url, document.baseURI).pathname)) {
+async function loadScan(url: string, workers?: PlyWorkerPool, signal?: AbortSignal) {
+  const scan = new URL(url, document.baseURI);
+  if (/\.ply$/i.test(scan.pathname)) {
     try {
-      return await loadPlyStream(url);
+      if (workers) {
+        try {
+          // Resolve relative scans against the page, even when the worker script lives elsewhere.
+          return await loadPlyParallel(scan.href, { workers, signal });
+        } catch (error) {
+          if (!(error instanceof PlyWorkerStartError || (error instanceof Error && error.message.startsWith("plyStream: no ranges")))) throw error;
+        }
+      }
+      return await loadPlyStream(url, { signal });
     } catch (error) {
       if (!(error instanceof Error && error.message.startsWith("plyStream: unsupported"))) throw error;
     }
   }
   return loadSplats(url);
+}
+
+async function loadScans(places: { files: string[] }[], o: EngineOptions) {
+  const workers = o.scanWorkers && typeof Worker !== "undefined" ? new PlyWorkerPool(o.scanWorkers) : undefined;
+  const controller = new AbortController();
+  try {
+    return await Promise.all(places.map((def, place) => Promise.all(def.files.map(async (name, file) => {
+      const url = place === 0 && file === 0 ? o.plyUrl : (o.fileUrl?.(name) ?? name);
+      const table = o.preloaded?.get(url);
+      const source = { url, name, stamp: table?.stamp ?? o.stamps?.[name] ?? "" };
+      if (table) return { data: table.data, source };
+      const cache = /\.ply$/i.test(name) ? o.scanCache : undefined;
+      const cached = cache?.url(name);
+      if (cached) {
+        try {
+          const data = await loadScanCache(cached, {
+            signal: controller.signal, stamp: o.stamps?.[name], formatKey: cache?.formatKey,
+          });
+          cache?.result?.(name, true);
+          return { data, source };
+        } catch {
+          controller.signal.throwIfAborted();
+        }
+      }
+      cache?.result?.(name, false);
+      const data = await loadScan(url, workers, controller.signal);
+      if (cache?.save) {
+        try {
+          void Promise.resolve(cache.save(name, source.stamp, data)).catch(() => {});
+        } catch { /* A failed save must not prevent opening the scan. */ }
+      }
+      return { data, source };
+    }))));
+  } catch (error) {
+    controller.abort(error);
+    throw error;
+  } finally {
+    workers?.terminate();
+  }
 }
 
 /** Take before disposal empties the layers. Only CPU tables and their provenance escape. */
@@ -360,14 +415,11 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
       refTan[0] / refTan[1], 0.1, film?.far ?? 200);
     const layers: PlaceObject[][] = [];
     const places = film?.places ?? [{ files: ["scene.ply"], matrix: captureMatrix(o.scene).elements }];
+    const scans = await loadScans(places, o);
     for (const [place, def] of places.entries()) {
       const matrix = new THREE.Matrix4().fromArray(def.matrix);
       const layer: PlaceObject[] = [];
-      for (const [file, name] of def.files.entries()) {
-        const url = place === 0 && file === 0 ? o.plyUrl : (o.fileUrl?.(name) ?? name);
-        const table = o.preloaded?.get(url);
-        const data = table?.data ?? await loadScan(url);
-        const source = { url, name, stamp: table?.stamp ?? o.stamps?.[name] ?? "" };
+      for (const [file, { data, source }] of scans[place].entries()) {
         const arrays = own(GpuArrays.fromData(renderer, data));
         const leaves = leafIndices(data);
         let object: AnySplatObject;
