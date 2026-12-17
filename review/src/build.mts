@@ -31,6 +31,7 @@ const safeRealpath = (p: string): string => {
 
 type PkgJson = {
   name?: unknown;
+  version?: unknown;
   main?: unknown;
   module?: unknown;
   exports?: Record<string, unknown>;
@@ -149,6 +150,17 @@ const isRadixPhoneFile = (phonePath: string): boolean => {
 
 export const reviewEngineKind = (root: string): "radix" | "spark" =>
   isRadixPhoneFile(resolvePhonePath(resolve(root, "src")).path) ? "radix" : "spark";
+
+// Use the same package resolution as the page, including review's fallback.
+export function scanCacheKey(root: string) {
+  try {
+    const decoder = readFileSync(resolve(root, "src", "plyStream.ts"));
+    if (!decoder.includes("loadScanCache") || reviewEngineKind(root) !== "radix") return;
+    const radix = resolvePreferredPackage("@sparkjsdev/radix", root);
+    const version = readPkgJson(resolve(radix.root, "package.json"))?.version;
+    if (typeof version === "string") return createHash("sha256").update(decoder).update(version).digest("hex");
+  } catch { /* No usable project decoder or Radix package. */ }
+}
 
 export const reviewPhoneSource = (source: string): string => {
   const names = ["makeDof", "refTargetSize", "maxSplatRadius", "createSensorPass", "createIspPass", "createBloom"];

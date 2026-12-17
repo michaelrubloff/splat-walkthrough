@@ -14,6 +14,8 @@ export type ServerState = {
   walkKey?: string;
   bundleHash: string;
   scanWorkerHash?: string;
+  scanCacheKey?: string;
+  scanCache?: FilmDoc["scanCache"];
   error: string | null;
 };
 

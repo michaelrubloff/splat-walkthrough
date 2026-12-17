@@ -40,24 +40,37 @@ export function compareScanTables(a: TransferableArrayData, b: TransferableArray
 }
 
 export async function runScanCheck(
-  { loadPlyStream, loadPlyParallel }: Partial<typeof import("@project/plyStream.ts")>,
-  url: string, workers?: { url: string; count: number },
+  { loadPlyStream, loadPlyParallel, loadScanCache }: Partial<typeof import("@project/plyStream.ts")>,
+  url: string, workers?: { url: string; count: number }, cacheUrl?: string,
 ) {
   if (!workers || !loadPlyStream || !loadPlyParallel) return { unsupported: true } as const;
   const start = performance.now();
   const stream = await loadPlyStream(url);
   const middle = performance.now();
   let parallel: SplatData | undefined;
+  let cached: SplatData | undefined;
   try {
     parallel = await loadPlyParallel(url, { workers });
     const end = performance.now();
     const differences = compareScanTables(stream.toTransferable(), parallel.toTransferable());
+    let cache;
+    if (cacheUrl && loadScanCache) {
+      parallel.setCapacity(0);
+      parallel = undefined;
+      const before = performance.now();
+      cached = await loadScanCache(cacheUrl);
+      const cacheMs = performance.now() - before;
+      const cacheDifferences = compareScanTables(stream.toTransferable(), cached.toTransferable());
+      cache = { cacheMs, cacheEqual: cacheDifferences.length === 0, cacheDifferences };
+    }
     return {
       rows: stream.count, streamMs: middle - start, parallelMs: end - middle,
       workers: workers.count, equal: differences.length === 0, differences,
+      ...cache,
     };
   } finally {
     stream.setCapacity(0);
     parallel?.setCapacity(0);
+    cached?.setCapacity(0);
   }
 }

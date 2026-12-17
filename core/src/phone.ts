@@ -7,7 +7,7 @@ import {
 import { createIspPass, createSensorPass } from "./camera-sim.tsl.ts";
 import { cocNode, createFitLayer, fitPieceDepth, type FitLayer } from "./fitLayer.ts";
 import { apertureFor, dofRadius } from "./dof.ts";
-import { loadPlyParallel, loadPlyStream, PlyWorkerPool, PlyWorkerStartError } from "./plyStream.ts";
+import { loadPlyParallel, loadPlyStream, loadScanCache, PlyWorkerPool, PlyWorkerStartError } from "./plyStream.ts";
 import { pickIndexedCapture } from "./capturePick.ts";
 import { createBloom, createSkyQuad, type Sky } from "./glow.tsl.ts";
 import { createFx, withSpill, type Fx, type FxModeSet } from "./fxlib.ts";
@@ -56,6 +56,12 @@ export type EngineOptions = {
   fileUrl?: (file: string) => string;
   preloaded?: Map<string, { name?: string; stamp: string; data: ArrayData }>;
   scanWorkers?: { url: string; count: number };
+  scanCache?: {
+    url: (name: string) => string | undefined;
+    formatKey?: string;
+    result?: (name: string, hit: boolean) => void;
+    save?: (name: string, stamp: string, data: ArrayData) => void;
+  };
   stamps?: Record<string, string>;
   fxModes?: FxModeSet;
   fit?: boolean;
@@ -269,8 +275,28 @@ async function loadScans(places: { files: string[] }[], o: EngineOptions) {
     return await Promise.all(places.map((def, place) => Promise.all(def.files.map(async (name, file) => {
       const url = place === 0 && file === 0 ? o.plyUrl : (o.fileUrl?.(name) ?? name);
       const table = o.preloaded?.get(url);
-      const data = table?.data ?? await loadScan(url, workers, controller.signal);
       const source = { url, name, stamp: table?.stamp ?? o.stamps?.[name] ?? "" };
+      if (table) return { data: table.data, source };
+      const cache = /\.ply$/i.test(name) ? o.scanCache : undefined;
+      const cached = cache?.url(name);
+      if (cached) {
+        try {
+          const data = await loadScanCache(cached, {
+            signal: controller.signal, stamp: o.stamps?.[name], formatKey: cache?.formatKey,
+          });
+          cache?.result?.(name, true);
+          return { data, source };
+        } catch {
+          controller.signal.throwIfAborted();
+        }
+      }
+      cache?.result?.(name, false);
+      const data = await loadScan(url, workers, controller.signal);
+      if (cache?.save) {
+        try {
+          void Promise.resolve(cache.save(name, source.stamp, data)).catch(() => {});
+        } catch { /* A failed save must not prevent opening the scan. */ }
+      }
       return { data, source };
     }))));
   } catch (error) {

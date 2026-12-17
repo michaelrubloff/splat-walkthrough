@@ -69,6 +69,7 @@ export type ViewOptions = {
   preloaded?: ScanTables;
   stamps?: FilmDoc["scanStamps"];
   scanWorkers?: projectPhone.EngineOptions["scanWorkers"];
+  scanCache?: ReturnType<typeof import("./scanCache.ts").createScanCache>;
 };
 
 export const LIVE_SORT_TRIES = 0;
@@ -206,6 +207,7 @@ const createRadixView = async (
     host,
     plyUrl: scanUrl("scene.ply"),
     ...(opts?.scanWorkers && { scanWorkers: opts.scanWorkers }),
+    ...(opts?.scanCache && { scanCache: opts.scanCache }),
     fileUrl: (file) => scanUrl(file),
     scene: currentFilm.track.scene,
     cam: currentFilm.track.camera,
@@ -464,6 +466,7 @@ const createRadixView = async (
     },
 
     dispose: async (): Promise<void> => {
+      opts?.scanCache?.dispose();
       runner.cancelPending();
       await runner.idle();
       await enqueueOp(async () => {

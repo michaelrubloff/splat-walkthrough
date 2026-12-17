@@ -14,6 +14,7 @@ import type { Request } from "../requests.mts";
 import type { EntryRef } from "../filmEdit-types.ts";
 import { timing } from "./timing.ts";
 import { runScanCheck } from "./scanCheck.ts";
+import { createScanCache, scanCacheUrl } from "./scanCache.ts";
 import {
   type ChangeEvent,
   checkScan,
@@ -444,6 +445,15 @@ const transportButtons = [
 let film: FilmDoc | null = null;
 let view: View | null = null;
 let scanWorkers: ViewOptions["scanWorkers"];
+let scanCacheKey: string | undefined;
+let scanCache: ViewOptions["scanCache"];
+window.addEventListener("pagehide", () => scanCache?.dispose());
+
+function reportFirstFrame() {
+  timing?.open("first-frame");
+  void scanCache?.firstFrame();
+}
+
 let player: Player | null = null;
 let switches: ReturnType<typeof createSwitches> = null;
 let windowButtons: HTMLButtonElement[] = [];
@@ -648,6 +658,7 @@ const saveSessionAndReload = (event?: FilmChangeEvent): void => {
   if (reloading) return;
   if (event) timing?.decision(event, "reload");
   reloading = true;
+  scanCache?.dispose();
   const tlInfo = timeline.info();
   const ps = player ? player.state() : null;
   const curFrame = player ? (state.playing ? player.tick() : ps!.frame) : state.frame;
@@ -1076,7 +1087,7 @@ const runExactDraw = async (
     try {
       const exact = resolvedExactStatus(await view.drawExact(target, currentMode()));
       // The Library can defer the first draw until after the initial mount.
-      if (state.ready) timing?.open("first-frame");
+      if (state.ready) reportFirstFrame();
       canvasFrame = target;
       canvasRenderVersion = drawVer;
       if (!state.playing && !pendingExact) {
@@ -2761,7 +2772,15 @@ const renderEngineNotices = (notices: string[]): void => {
 
 const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | null, fromSaved: boolean, options?: ViewOptions): Promise<void> => {
   if (!elStage) throw new Error("page is missing the #stage element");
-  view = await createView(elStage, switches?.film ?? activeFilm, currentSize(), () => state.playing, { ...options, scanWorkers });
+  scanCache = scanCacheKey ? createScanCache(await import("@project/plyStream.ts"),
+    { scanCacheKey, scanCache: activeFilm.scanCache }, window.location.search) : undefined;
+  try {
+    view = await createView(elStage, switches?.film ?? activeFilm, currentSize(), () => state.playing,
+      { ...options, scanWorkers, scanCache });
+  } catch (error) {
+    scanCache?.dispose();
+    throw error;
+  }
   timing?.loaded(activeFilm.fxWindows ?? []);
   canReloadViewInPlace = view.canReloadInPlace;
   state.gl = view.gl;
@@ -2814,7 +2833,7 @@ const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | n
   requestedLiveVersion = -1;
   state.exact = exact;
   state.ready = true;
-  if (exact !== "live") timing?.open("first-frame");
+  if (exact !== "live") reportFirstFrame();
 };
 
 const mountScanView = async (doc: FilmDoc, background: Background | null, fromSaved: boolean, options?: ViewOptions): Promise<void> => {
@@ -2959,6 +2978,7 @@ const init = async (): Promise<void> => {
 
   const serverState = await fetchState();
   timing?.open("state");
+  if (new URLSearchParams(window.location.search).get("cache") !== "0") scanCacheKey = serverState.scanCacheKey;
   scanWorkers = scanWorkerOptions({
     scanWorkerHash: serverState.scanWorkerHash, search: window.location.search, hardwareConcurrency: navigator.hardwareConcurrency,
   });
@@ -3219,6 +3239,8 @@ if (new URLSearchParams(window.location.search).get("scancheck") === "1") {
   W.__review.scanCheck = async (name = "scene.ply") => {
     await initPromise;
     const url = new URL(scanUrl(name), document.baseURI).href;
-    return runScanCheck(await import("@project/plyStream.ts"), url, scanWorkers);
+    const project = await import("@project/plyStream.ts");
+    const cacheUrl = scanCache && scanCacheUrl(name, await fetchState());
+    return runScanCheck(project, url, scanWorkers, cacheUrl);
   };
 }

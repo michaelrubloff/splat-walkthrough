@@ -145,6 +145,94 @@ test("fetch streams the body, forwards the signal and reports completion", async
 
 const timeout = { timeout: 10_000 };
 
+const identity = { stamp: "100-123.45", formatKey: "a".repeat(64) };
+const { encodeScanCache, loadScanCache } = await import("../src/plyStream.ts");
+
+function cacheFile(data: Awaited<ReturnType<typeof decodePlyStream>>) {
+  const { manifest, parts } = encodeScanCache(data, identity);
+  const file = new Uint8Array(manifest.bytes);
+  for (const part of parts) file.set(part.bytes, part.offset);
+  return { file, manifest, parts };
+}
+
+for (const [name, bytes, sh] of fixtures) {
+  test("cache round trip keeps every byte and metadata for " + name, timeout, async t => {
+    const data = await decodePlyStream(track(t, chunks(bytes, 4093)), { sh });
+    const table = data.toTransferable();
+    table.bundles.extSplats.meta.test = { label: "café", flags: [true, 2] };
+    const padding = table.bundles.extSplats.channels.extA;
+    if (table.capacity > table.count) padding[padding.length - 1] = 1234;
+    const { file, manifest, parts } = cacheFile(data);
+    assert.equal(new TextDecoder().decode(file.subarray(0, 8)), "SWSCAN01");
+    const end = 12 + new DataView(file.buffer).getUint32(8, true);
+    assert.deepEqual(JSON.parse(new TextDecoder().decode(file.subarray(12, end))), manifest);
+    assert.equal(parts[1].offset, Math.ceil(end / 8) * 8);
+    assert.ok(file.subarray(end, parts[1].offset).every(n => !n));
+    for (const bundle of Object.values(table.bundles)) {
+      assert.deepEqual(JSON.parse(JSON.stringify(bundle.def)), bundle.def);
+      for (const a of Object.values(bundle.channels)) {
+        assert.ok(parts.some(p => p.bytes.buffer === a.buffer && p.bytes.byteOffset === a.byteOffset && p.bytes.length === a.byteLength));
+      }
+    }
+    const ranges = serveRanges(t, file);
+    const progress: number[] = [];
+    const copy = await loadScanCache("cache", { signal: t.signal, ...identity, concurrency: 3, sliceBytes: 4097,
+      onProgress: n => progress.push(n) });
+    assert.ok(ranges.length > 3);
+    assert.equal(progress.at(-1), 1);
+    assert.deepEqual(progress, progress.slice().sort((a, b) => a - b));
+    assert.deepEqual(copy.toTransferable(), table);
+    const { compareScanTables } = await import("../../review/src/page/scanCheck.ts");
+    assert.deepEqual(compareScanTables(copy.toTransferable(), table), []);
+  });
+}
+
+test("cache rejects invalid headers, layouts, identities, truncated files and bad ranges", timeout, async t => {
+  const data = await decodePlyStream(track(t, chunks(ply(points, 8), 500)));
+  const { file, manifest } = cacheFile(data);
+  const bad = async (bytes: Uint8Array, range = true) => {
+    serveRanges(t, bytes, range);
+    await assert.rejects(loadScanCache("cache", { ...identity, signal: t.signal }), { message: /^scanCache: unusable/ });
+    t.mock.restoreAll();
+  };
+  await bad(file, false);
+  await bad(file.subarray(0, 9));
+  await bad(file.subarray(0, -1));
+  for (const index of [0, 7, 11, 12]) {
+    const copy = file.slice();
+    copy[index] = 255;
+    await bad(copy);
+  }
+  for (const change of [
+    (m: typeof manifest) => m.version++,
+    (m: typeof manifest) => m.stamp = "200-123.45",
+    (m: typeof manifest) => m.formatKey = "b".repeat(64),
+    (m: typeof manifest) => m.bytes--,
+    (m: typeof manifest) => m.count = -1,
+    (m: typeof manifest) => m.capacity--,
+    (m: typeof manifest) => m.bundles.extSplats.channels.extA.offset--,
+    (m: typeof manifest) => m.bundles.extSplats.channels.extA.length--,
+    (m: typeof manifest) => m.bundles.extSplats.channels.extA.type = "Float32Array",
+    (m: typeof manifest) => delete m.bundles.extSplats.channels.extA,
+  ]) {
+    const copy = file.slice(), m = structuredClone(manifest);
+    change(m);
+    const json = new TextEncoder().encode(JSON.stringify(m));
+    new DataView(copy.buffer).setUint32(8, json.length, true);
+    copy.set(json, 12);
+    await bad(copy);
+  }
+  for (const delta of [-1, 1]) {
+    t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+      const [, a, b] = /bytes=(\d+)-(\d+)/.exec(new Headers(init.headers).get("Range")!)!;
+      const bytes = file.slice(+a, +b + 1 + (+a > 12 ? delta : 0));
+      return new Response(track(t, chunks(bytes, 333)), { status: 206, headers: { "Content-Range": "bytes " + a + "-" + b + "/" + file.length } });
+    });
+    await assert.rejects(loadScanCache("cache", { signal: t.signal, sliceBytes: 1024 }), { message: /^scanCache: unusable/ });
+    t.mock.restoreAll();
+  }
+});
+
 function track(t: TestContext, stream: ReadableStream<Uint8Array>) {
   t.after(() => stream.cancel());
   return stream;
@@ -449,4 +537,31 @@ test("engine starts scans together, shares one worker and uploads in film order"
     assert.deepEqual(requests, mode === "no Worker" ? ["whole", "whole"] : ["bytes=0-65535", "bytes=0-65535", "whole", "whole"]);
     assert.deepEqual(uploads, [3, 5, 3]);
   }
+
+  await t.test("keeper wins, cache hits skip decoding, failures and misses decode then save", timeout, async sub => {
+    const data = await decodePlyStream(track(sub, chunks(ply(points, 9), 512)));
+    const { file } = cacheFile(data);
+    const calls: string[] = [], saves: string[] = [];
+    options.stamps = { "scene.ply": identity.stamp, "next.ply": "next" };
+    options.scanCache = {
+      url(name) { calls.push(name); return name === "scene.ply" ? "cache" : undefined; },
+      save(name, stamp, table) { saves.push([name, stamp, table.count].join("/")); throw Error("offline"); },
+    };
+    for (const mode of ["hit", "short", "offline"]) {
+      uploads.length = calls.length = saves.length = 0;
+      sub.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+        if (url !== "cache") return new Response(track(sub, chunks(ply(points, 4), 500)));
+        if (mode === "offline") throw Error("offline");
+        const [, a, b] = /bytes=(\d+)-(\d+)/.exec(new Headers(init.headers).get("Range")!)!;
+        return new Response(track(sub, chunks(file.slice(+a, +b + (mode === "hit" ? 1 : 0)), 512)), {
+          status: 206, headers: { "Content-Range": "bytes " + a + "-" + b + "/" + file.length },
+        });
+      });
+      await assert.rejects(phone.createEngine(options), /uploads complete/);
+      assert.deepEqual(calls, ["scene.ply", "next.ply"]);
+      assert.deepEqual(uploads, [mode === "hit" ? 9 : 4, 5, 4]);
+      assert.deepEqual(saves.sort(), mode === "hit" ? ["next.ply/next/4"] : ["next.ply/next/4", "scene.ply/" + identity.stamp + "/4"]);
+      sub.mock.restoreAll();
+    }
+  });
 });

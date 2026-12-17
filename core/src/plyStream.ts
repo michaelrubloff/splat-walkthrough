@@ -1,4 +1,4 @@
-import { ArrayData, Sh, SplatMath, Splats, type SplatData, type TransferableArrayData } from "@sparkjsdev/radix/core";
+import { ArrayData, ArrayFormats, Sh, SplatMath, Splats, type SplatData, type TransferableArrayData } from "@sparkjsdev/radix/core";
 import type { PlyJob, PlyReply } from "./plyWorker.ts";
 
 type Options = { onProgress?: (fraction: number) => void; sh?: boolean };
@@ -450,5 +450,168 @@ export async function loadPlyParallel(url: string,
   } finally {
     signal?.removeEventListener("abort", abort);
     if (pool !== workers) pool.terminate();
+  }
+}
+
+const cacheMagic = "SWSCAN01";
+const manifestLimit = 1024 * 1024;
+const aligned = (n: number) => Math.ceil(n / 8) * 8;
+type CacheIdentity = { stamp: string; formatKey: string };
+type ChannelInfo = { type: string; offset: number; length: number };
+type CachePart = { offset: number; bytes: Uint8Array<ArrayBuffer> };
+type Bundle = TransferableArrayData["bundles"][string];
+export type ScanCacheManifest = CacheIdentity & Omit<TransferableArrayData, "bundles"> & {
+  version: number;
+  bytes: number;
+  bundles: Record<string, Omit<Bundle, "channels"> & { channels: Record<string, ChannelInfo> }>;
+};
+
+// Only the header is new storage. Channel lengths include the unused rows at the end.
+export function encodeScanCache(data: ArrayData, { stamp = "", formatKey = "" }: Partial<CacheIdentity> = {}) {
+  const { count, capacity, meta, bundles } = data.toTransferable();
+  const manifest: ScanCacheManifest = { version: 1, stamp, formatKey, count, capacity, meta, bundles: {}, bytes: 0 };
+  const parts: CachePart[] = [];
+  const channels: ChannelInfo[] = [];
+  for (const [name, { def, meta, channels: arrays }] of Object.entries(bundles)) {
+    const info: Record<string, ChannelInfo> = {};
+    for (const [key, a] of Object.entries(arrays)) {
+      info[key] = { type: a.constructor.name, offset: 0, length: a.byteLength };
+      channels.push(info[key]);
+      parts.push({ offset: 0, bytes: new Uint8Array(a.buffer, a.byteOffset, a.byteLength) });
+    }
+    manifest.bundles[name] = { def, meta, channels: info };
+  }
+  // Absolute offsets can gain a digit when the header grows. Iterate to a stable padded size.
+  let start = 0;
+  for (;;) {
+    let offset = start;
+    for (const [i, channel] of channels.entries()) {
+      parts[i].offset = channel.offset = offset;
+      offset += channel.length;
+    }
+    manifest.bytes = offset;
+    const json = new TextEncoder().encode(JSON.stringify(manifest));
+    if (json.length > manifestLimit) throw Error("scanCache: manifest too large");
+    const size = aligned(12 + json.length);
+    if (start === size) {
+      const bytes = new Uint8Array(size);
+      bytes.set(new TextEncoder().encode(cacheMagic));
+      new DataView(bytes.buffer).setUint32(8, json.length, true);
+      bytes.set(json, 12);
+      parts.unshift({ offset: 0, bytes });
+      return { manifest, parts };
+    }
+    start = size;
+  }
+}
+
+function checkCache(valid: unknown, message: string): asserts valid {
+  if (!valid) throw Error(message);
+}
+
+function allocateCache(m: ScanCacheManifest, start: number, total: number) {
+  const record = (v: unknown) => !!v && typeof v === "object" && !Array.isArray(v);
+  checkCache(m.version === 1 && m.bytes === total && typeof m.stamp === "string" && typeof m.formatKey === "string"
+    && Number.isSafeInteger(m.count) && Number.isSafeInteger(m.capacity) && m.count >= 0 && m.capacity >= m.count
+    && record(m.meta) && record(m.bundles), "invalid manifest");
+  const table: TransferableArrayData = { count: m.count, capacity: m.capacity, meta: m.meta, bundles: {} };
+  const parts: CachePart[] = [];
+  let next = start;
+  for (const [name, { def, meta, channels }] of Object.entries(m.bundles)) {
+    checkCache(name !== "__proto__" && record(meta) && record(def.channels) && record(channels)
+      && [1, 2, 4].includes(def.packing) && typeof def.serialize === "boolean"
+      && Object.keys(def.channels).length === Object.keys(channels).length, "invalid bundle");
+    const arrays: Bundle["channels"] = {};
+    for (const [key, info] of Object.entries(channels)) {
+      checkCache(key !== "__proto__" && Object.hasOwn(def.channels, key), "unknown channel");
+      const format = ArrayFormats.info(def.channels[key]);
+      checkCache(info.type === format.array.name && info.length === m.capacity * format.bytes
+        && info.offset === next && next + info.length <= total, "invalid channel");
+      const a = new format.array(m.capacity * format.components);
+      arrays[key] = a;
+      parts.push({ offset: next, bytes: new Uint8Array(a.buffer) });
+      next += info.length;
+    }
+    table.bundles[name] = { def, meta, channels: arrays };
+  }
+  checkCache(next === total, "wrong file size");
+  const data = ArrayData.fromTransferable(table);
+  checkCache(Splats.find(data), "no splats");
+  return { data: data as SplatData, parts };
+}
+
+type CacheOptions = Partial<CacheIdentity> & Pick<Options, "onProgress"> & {
+  signal?: AbortSignal; concurrency?: number; sliceBytes?: number;
+};
+
+export async function loadScanCache(url: string, {
+  signal, onProgress, concurrency = 8, sliceBytes = 64 * 1024 * 1024, stamp, formatKey,
+}: CacheOptions = {}): Promise<SplatData> {
+  const stop = new AbortController();
+  const active = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
+  let total = 0;
+  async function fill(offset: number, bytes: Uint8Array) {
+    active.throwIfAborted();
+    const { body, totalBytes } = await fetchPlyRange(url, offset, offset + bytes.length - 1, active);
+    const reader = body.getReader();
+    let at = 0;
+    try {
+      total ||= totalBytes;
+      checkCache(total === totalBytes && offset + bytes.length <= total, "inconsistent range");
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes.set(value, at);
+        at += value.length;
+      }
+      checkCache(at === bytes.length, "short response");
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  }
+  try {
+    checkCache(Number.isSafeInteger(concurrency) && concurrency > 0 && Number.isSafeInteger(sliceBytes) && sliceBytes > 0,
+      "invalid range options");
+    const prefix = new Uint8Array(12);
+    await fill(0, prefix);
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    checkCache(decoder.decode(prefix.subarray(0, 8)) === cacheMagic, "wrong magic");
+    const length = new DataView(prefix.buffer).getUint32(8, true);
+    const start = aligned(12 + length);
+    checkCache(length > 0 && length <= manifestLimit && start <= total, "invalid manifest size");
+    const header = new Uint8Array(start - 12);
+    await fill(12, header);
+    checkCache(header.subarray(length).every(n => n === 0), "invalid padding");
+    const manifest: ScanCacheManifest = JSON.parse(decoder.decode(header.subarray(0, length)));
+    checkCache((stamp === undefined || manifest.stamp === stamp) && (formatKey === undefined || manifest.formatKey === formatKey),
+      "stale copy");
+    const { data, parts } = allocateCache(manifest, start, total);
+    function* slices() {
+      for (const { offset, bytes } of parts) {
+        for (let i = 0; i < bytes.length; i += sliceBytes) {
+          yield { offset: offset + i, bytes: bytes.subarray(i, i + sliceBytes) };
+        }
+      }
+    }
+    const pending = slices();
+    let done = start;
+    async function run() {
+      for (const slice of pending) {
+        await fill(slice.offset, slice.bytes);
+        active.throwIfAborted();
+        done += slice.bytes.length;
+        onProgress?.(done / total);
+      }
+    }
+    const count = parts.reduce((sum, p) => sum + Math.ceil(p.bytes.length / sliceBytes), 0);
+    await Promise.all(Array.from({ length: Math.min(count, concurrency) }, run));
+    active.throwIfAborted();
+    if (!count) onProgress?.(1);
+    return data;
+  } catch (error) {
+    stop.abort();
+    signal?.throwIfAborted();
+    throw Error("scanCache: unusable " + (error instanceof Error ? error.message : String(error)));
   }
 }

@@ -1,4 +1,6 @@
 declare module "@project/plyStream.ts" {
+  export const encodeScanCache: typeof import("../../../core/src/plyStream.ts").encodeScanCache | undefined;
+  export const loadScanCache: typeof import("../../../core/src/plyStream.ts").loadScanCache | undefined;
   export const loadPlyStream: typeof import("../../../core/src/plyStream.ts").loadPlyStream | undefined;
   export const loadPlyParallel: typeof import("../../../core/src/plyStream.ts").loadPlyParallel | undefined;
 }
@@ -36,6 +38,7 @@ declare module "@project/phone.ts" {
     host: HTMLElement;
     plyUrl: string;
     scanWorkers?: { url: string; count: number };
+    scanCache?: import("../../../core/src/phone.ts").EngineOptions["scanCache"];
     scene: SceneFrame;
     cam: PhoneCam;
     debug?: EngineDebug;

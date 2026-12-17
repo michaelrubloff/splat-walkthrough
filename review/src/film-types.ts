@@ -66,6 +66,7 @@ export type FilmDoc = {
   fxKey: string;
   walkKey: string;
   scanStamps: Record<string, string>;
+  scanCache?: Record<string, { stamp: string; formatKey: string; bytes: number }>;
   fxWindows?: [number, number][]; // active intervals from the project's track module, for edit timing
   drafts: DraftPreview[]; // one per open draft that names an effect or a graphic, in id order
   values?: FilmValues; // what the inspector shows; absent in a film from an older window

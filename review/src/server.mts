@@ -23,6 +23,7 @@ import {
 import { createPageBuild, reviewEngineKind, type PageBuild, type PageBundle } from "./build.mts";
 import type { WindowSize } from "./page/previewShape.ts";
 import type { FilmDoc } from "./film-types.ts";
+import { createScanStore } from "./scanCache.mts";
 import {
   addNote,
   checkNewNote,
@@ -55,6 +56,8 @@ export type ServerOptions = {
   exportCommand?: (projectDir: string) => ExportCommandSpec;
   renderDeps?: RenderRunnerDeps;
   pageBuild?: PageBuild;
+  scanCache?: boolean;
+  scanCacheFree?: (dir: string) => Promise<number>;
   /** Clock and timeouts of the agent link (tests make them fast). */
   agentLink?: AgentLinkOptions;
 };
@@ -425,6 +428,8 @@ export const startServer = async (
 
   let film: FilmDoc | null = null;
   let filmJson: Buffer | null = null;
+  const scanStore = o.scanCache === false || reviewEngineKind(root) !== "radix" ? undefined
+    : await createScanStore(root, () => film, o.scanCacheFree);
   const portalCheck = createPortalCheckStore();
   let bundle: PageBundle | null = null;
   let error: string | null = null;
@@ -654,7 +659,11 @@ export const startServer = async (
         sendJson(res, 500, { error: error ?? "film is not available" });
         return;
       }
-      const body = portalCheck.overlay(filmJson); // a failed portal check rides on the portal's blocks
+      // The PLY can change without a film export. Label a new decode with the same stamp the store checks.
+      const scanStamps = { ...film?.scanStamps };
+      const cache = await scanStore?.state(scanStamps);
+      const json = cache?.scanCache ? Buffer.from(JSON.stringify({ ...film, scanStamps, scanCache: cache.scanCache })) : filmJson;
+      const body = portalCheck.overlay(json); // a failed portal check rides on the portal's blocks
       res.writeHead(200, {
         "content-type": "application/json; charset=utf-8",
         "content-length": String(body.byteLength),
@@ -686,6 +695,7 @@ export const startServer = async (
         walkKey: film?.walkKey,
         bundleHash: bundle ? bundle.hash : "",
         scanWorkerHash: bundle?.worker?.hash,
+        ...await scanStore?.state(),
         error,
       });
       return;
@@ -713,6 +723,40 @@ export const startServer = async (
       res.on("close", cleanup);
       res.on("error", cleanup);
       return;
+    }
+
+    const cachePath = /^\/(api\/)?scan-cache\/([^/]+)(?:\/([\w-]+)(\/commit)?)?$/.exec(pathname);
+    if (scanStore && cachePath) {
+      const [, api, segment, action, commit] = cachePath;
+      let name: string;
+      try { name = decodeURIComponent(segment); } catch { return sendNotFound(res); }
+      if (!api && !action && (method === "GET" || method === "HEAD")) {
+        const hit = await scanStore.lookup(name);
+        if (!hit) return sendNotFound(res);
+        res.setHeader("cache-control", "no-store");
+        return streamFile(req, res, hit.path, { allowRange: true });
+      }
+      if (!api || !action) return sendNotFound(res);
+      if (method === "POST" && action === "begin" && !commit) {
+        const body = await readBody(req, MAX_PATCH_BYTES);
+        if (!body.ok) return sendJson(res, body.status, { error: body.error });
+        let input;
+        try { input = JSON.parse(body.text); } catch { return sendJson(res, 400, {}); }
+        const result = await scanStore.begin(name, input);
+        return sendJson(res, result.status, { id: result.id });
+      }
+      if (method === "PUT" && !commit) {
+        const raw = new URL(req.url!, "http://127.0.0.1").searchParams.get("offset");
+        const offset = raw && /^\d+$/.test(raw) ? Number(raw) : NaN;
+        const status = await scanStore.put(name, action, offset, req);
+        req.resume();
+        return sendJson(res, status, {});
+      }
+      if (method === "POST" && commit) {
+        req.resume();
+        return sendJson(res, await scanStore.commit(name, action), {});
+      }
+      return sendNotFound(res);
     }
 
     if ((method === "GET" || method === "HEAD") && pathname.startsWith("/scan/")) {
@@ -1240,6 +1284,7 @@ export const startServer = async (
     pageClients.clear();
     server.closeAllConnections();
     await new Promise<void>((res) => server.close(() => res()));
+    await scanStore?.close();
     if (activeRebuild) {
       await activeRebuild.catch(() => {});
     }
