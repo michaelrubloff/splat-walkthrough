@@ -39,6 +39,26 @@ def test_finished_job_survives_restart(configured, tmp_path):
     assert (tmp_path / "perplexity_jobs.json").is_file()
 
 
+def test_moved_project_does_not_block_new_jobs(configured, tmp_path):
+    # Moving or deleting the project of the last job must not stop every later job.
+    import psutil
+    first = tmp_path / "first"
+    first.mkdir()
+    job = jobs.start("save", [sys.executable, "-c", "pass"], first, [])
+    assert wait(job)["state"] == "done"
+    worker = json.loads((first / "perplexity_jobs.json").read_text())[job]["pid"]
+    try:
+        psutil.Process(worker).wait(timeout=10)  # Windows keeps the folder busy until the worker exits.
+    except psutil.NoSuchProcess:
+        pass
+    first.rename(tmp_path / "moved")
+    with pytest.raises(ValueError, match="moved or deleted"):
+        jobs.status(job)
+    second = tmp_path / "second"
+    second.mkdir()
+    assert wait(jobs.start("save", [sys.executable, "-c", "pass"], second, []))["state"] == "done"
+
+
 def test_dead_worker_becomes_lost(configured, tmp_path):
     job = jobs.start("wait", [sys.executable, "-c", "import time;time.sleep(60)"], tmp_path, [])
     import psutil

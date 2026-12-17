@@ -57,9 +57,12 @@ def _alive(record, key):
         return False
 
 
-def _refresh(folder, job_id):
+def _refresh(folder, job_id) -> dict:
     records = _records(folder)
-    r = records[job_id]
+    r = records.get(job_id)
+    if r is None:
+        # The project was moved, deleted or replaced since the job started, so nothing of it can still run.
+        return dict(state="gone")
     if r["state"] == "running" and not (_alive(r, "pid") or _alive(r, "child")):
         r.update(state="lost", ended=time.time())
         _save(folder, records)
@@ -129,6 +132,8 @@ def status(job_id):
             raise ValueError(f"Unknown job {job_id}.")
         folder = Path(row[0])
         r = _refresh(folder, job_id)
+    if r["state"] == "gone":
+        raise ValueError(f"The project of {job_id} was moved or deleted. Start that step again.")
     with (folder / f"perplexity_{job_id}.log").open("rb") as log:
         return dict(id=job_id, kind=r["kind"], state=r["state"], seconds=round(r.get("ended", time.time()) - r["started"], 2),
                     log_tail=proc.tail(log), outputs=[str(folder / p) for p in r["outputs"]])
