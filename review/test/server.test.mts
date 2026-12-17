@@ -297,6 +297,30 @@ test(
   },
 );
 
+test("scan route serves exact ranges, whole files and unsatisfiable ranges", TEST_TIMEOUT, async (t) => {
+  const p = tempProject(TEST_PROJECT, { name: "scan range" });
+  let s: Awaited<ReturnType<typeof startServer>> | undefined;
+  t.after(async () => {
+    await s?.close();
+    cleanupTempProject(p);
+  });
+  s = await startServer({ projectDir: p, res: "preview", open: false });
+  const url = s.url + "/scan/scene.ply";
+  const bytes = readFileSync(join(p, "public", "scene.ply"));
+  const partial = await fetch(url, { headers: { Range: "bytes=17-48" }, signal: t.signal });
+  const body = Buffer.from(await partial.arrayBuffer());
+  assert.equal(partial.status, 206);
+  assert.equal(partial.headers.get("content-range"), `bytes 17-48/${bytes.length}`);
+  assert.deepEqual(body, bytes.subarray(17, 49));
+  const whole = await fetch(url, { signal: t.signal });
+  assert.deepEqual(Buffer.from(await whole.arrayBuffer()), bytes);
+  assert.equal(whole.status, 200);
+  const invalid = await fetch(url, { headers: { Range: `bytes=${bytes.length}-` }, signal: t.signal });
+  await invalid.body?.cancel();
+  assert.equal(invalid.status, 416);
+  assert.equal(invalid.headers.get("content-range"), `bytes */${bytes.length}`);
+});
+
 test("media route honors Range requests", TEST_TIMEOUT, async (t) => {
   const p = tempProject(TEST_PROJECT, { name: "range space" });
   let s: Awaited<ReturnType<typeof startServer>> | undefined;

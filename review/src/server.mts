@@ -227,6 +227,7 @@ const streamFile = async (
   }
 
   const size = st.size;
+  const highWaterMark = opts.allowRange ? 1024 * 1024 : undefined;
   const contentType = opts.contentType ?? contentTypeFor(filePath);
   const headOnly = req.method === "HEAD";
   const rangeHeader = opts.allowRange ? req.headers.range : undefined;
@@ -255,7 +256,7 @@ const streamFile = async (
       res.end();
       return;
     }
-    const stream = createReadStream(filePath, { start, end });
+    const stream = createReadStream(filePath, { start, end, highWaterMark });
     res.on("close", () => stream.destroy());
     stream.on("error", () => {
       if (!res.headersSent) res.writeHead(500);
@@ -275,7 +276,7 @@ const streamFile = async (
     res.end();
     return;
   }
-  const stream = createReadStream(filePath);
+  const stream = createReadStream(filePath, { highWaterMark });
   res.on("close", () => stream.destroy());
   stream.on("error", () => {
     if (!res.headersSent) res.writeHead(500);
@@ -710,7 +711,7 @@ export const startServer = async (
         sendNotFound(res);
         return;
       }
-      await streamFile(req, res, filePath, { allowRange: false });
+      await streamFile(req, res, filePath, { allowRange: true });
       return;
     }
 
