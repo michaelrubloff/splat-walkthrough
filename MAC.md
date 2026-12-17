@@ -306,8 +306,9 @@ cd "$HOME/.claude/skills/splat-walkthrough"
 
 Once, at the end: `prune` keeps every install in use when the store is named directly, through a symbolic link, and
 in another case (`STORE` for `store`: APFS ignores case unless the volume was made case-sensitive); then, with no
-project left, `prune --apply` empties the store. The unit tests of both tools (`tools/tests/test_deps.py`,
-`test_clean.py`) run first, so their link code runs with symbolic links too.
+project left, `prune --apply` empties the store. The unit tests (`tools/tests/test_deps.py`, `test_clean.py` and
+`test_decode_cache.py`) run first. They exercise symbolic links, lock recovery after a kill, cache age limits
+and concurrent opens of one synthetic capture.
 
 Options: `--other-volume /Volumes/<disk>/tmp` also puts a store on another volume and links a project to it
 (hard links cannot cross volumes; these links can). `--no-render` skips the picture comparison, `--no-npm` the npm

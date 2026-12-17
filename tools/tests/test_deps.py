@@ -1,6 +1,7 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -260,6 +261,90 @@ class DepsTests(unittest.TestCase):
         later = time.time() + deps.STALE_PART_SECONDS + 60
         self.assertEqual(deps.prune(self.store, apply=True, say=quiet, now=later), [part])
         self.assertFalse(part.exists())
+
+    def test_killing_the_lock_holder_releases_the_store(self):
+        self.store.mkdir()
+        code = ("import sys, time, pathlib\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "import deps\n"
+                "with deps.store_lock(pathlib.Path(sys.argv[2])):\n"
+                "    pathlib.Path(sys.argv[3]).touch()\n"
+                "    time.sleep(30)")
+        ready = self.folder / "ready"
+        with subprocess.Popen([sys.executable, "-I", "-c", code, ROOT / "tools", self.store, ready]) as child:
+            try:
+                deadline = time.monotonic() + 8
+                while not ready.exists() and child.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(ready.exists())
+                with mock.patch.object(deps, "LOCK_TIMEOUT", 0.05):
+                    with self.assertRaisesRegex(deps.DepsError, "timed out.*lock"):
+                        deps.prune(self.store, apply=True, say=quiet)
+            finally:
+                child.kill()
+                child.wait(timeout=5)
+        with deps.store_lock(self.store, timeout=2):
+            pass
+        self.assertEqual(list(self.store.iterdir()), [])
+
+    def test_prune_cannot_enter_during_publication_or_reuse(self):
+        project = make_project(self.folder, "first")
+        link = deps.link_project
+        attempts = []
+
+        def interleave(target, project):
+            self.assertTrue(deps.is_complete(target))
+            self.assertFalse(deps.live_users(target))
+            with self.assertRaisesRegex(deps.DepsError, "timed out.*lock"):
+                deps.prune(self.store, apply=True, say=quiet)
+            attempts.append(target)
+            return link(target, project)
+
+        with mock.patch.object(deps, "link_project", interleave), mock.patch.object(deps, "LOCK_TIMEOUT", 0):
+            self.install(project)
+            deps.remove_node_modules(project)
+            self.install(project)
+        self.assertEqual(attempts, [deps.shared_install(project)] * 2)
+        self.assertEqual(deps.prune(self.store, apply=True, say=quiet), [])
+
+    def test_other_installs_and_prune_can_run_during_npm(self):
+        first = make_project(self.folder, "first")
+        second = make_project(self.folder, "second", "2.0.0")
+        twin = make_project(self.folder, "twin")
+
+        def interleave(part, say):
+            later = time.time() + 2 * deps.STALE_PART_SECONDS
+            self.assertEqual(deps.prune(self.store, apply=True, now=later, say=quiet), [])
+            self.assertTrue(part.exists())
+            self.install(second)
+            self.install(twin)
+            self.npm(part, say)
+
+        with mock.patch.object(deps, "LOCK_TIMEOUT", 0):
+            self.install(first, npm=interleave)
+        self.assertEqual(deps.shared_install(first), deps.shared_install(twin))
+        self.assertNotEqual(deps.shared_install(first), deps.shared_install(second))
+        self.assertEqual(len(list(self.store.iterdir())), 2)
+        self.assertEqual(len(deps.live_users(deps.shared_install(first))), 2)
+
+    def test_prune_rechecks_ownership_and_excludes_install_until_done(self):
+        project = make_project(self.folder, "first")
+        self.install(project)
+        target = deps.shared_install(project)
+        deps.remove_node_modules(project)
+
+        def interleave(line):
+            if "delete " in line:
+                with self.assertRaisesRegex(deps.DepsError, "timed out.*lock"):
+                    self.install(project)
+                (target / deps.MARKER).unlink()
+                (target / deps.OWNER).unlink()
+                deps.make_link(project, target / deps.OWNER)
+
+        with mock.patch.object(deps, "LOCK_TIMEOUT", 0):
+            self.assertEqual(deps.prune(self.store, apply=True, say=interleave), [])
+        self.assertTrue(deps.is_link(target / deps.OWNER))
+        self.assertTrue((project / "package.json").is_file())
 
     def test_describe(self):
         a = make_project(self.folder, "kitchen")

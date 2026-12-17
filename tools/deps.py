@@ -33,7 +33,9 @@ usage: python -I deps.py install <project> [--local] [--replace] [--store DIR]
             takes a second and records it. A project on a drive or volume that is not connected, or that cannot be
             read, keeps its install. Only folders this tool made (an install's name and its own file inside) are
             ever touched, whatever else the store folder holds. Exit code 1 if an install could not be deleted.
-            Do not run prune while a project is being made: it looks again before each delete, but takes no lock.
+            Install and prune lock the store while choosing and linking or removing an install. They wait up to
+            60 seconds. A stopped process releases its lock. The slow package and browser steps run separately
+            in each install's staging folder so other projects can still install.
   --store   the folder that holds the shared installs. Default: the SPLAT_ENGINES environment variable, else the
             `engines:` line in <skill>/projects.local.md, else ~/splat-engines. It may be on any volume: the links are junctions on Windows and symbolic links
             elsewhere, and neither needs the project's volume.
@@ -46,6 +48,7 @@ Runs on Windows, macOS and Linux.
 """
 import argparse
 import datetime
+import errno
 import hashlib
 import json
 import os
@@ -57,6 +60,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -73,6 +77,8 @@ USERS = "users.txt"  # the projects linked to an install, one path per line
 SHARED = ".splat-shared"  # in a project's node_modules: the install its links lead to
 OWN = {".cache"}  # what a project keeps for itself: Remotion's bundle cache ([shared-engine])
 STALE_PART_SECONDS = 24 * 3600
+LOCK_TIMEOUT = 60
+LOCK_NAME = ".splat-install.lock"
 # What the store holds: <engine>-<key> and, while one is being made, <engine>-<key>.part-<random>, each with this
 # tool's own file in it (OWNER, or MARKER on an install an earlier version made). Nothing else in the store folder is
 # ever sized or deleted, whatever it is called.
@@ -81,6 +87,39 @@ INSTALL_NAME = re.compile(r"(?:%s|engine)-[0-9a-f]{16}(\.part-[\w-]+)?" % "|".jo
 
 class DepsError(Exception):
     pass
+
+
+@contextmanager
+def store_lock(folder, timeout=None):
+    """The kernel releases the lock on close, including after a kill. Never unlink a lock another run might own.
+    On Unix lock the directory itself. On Windows create an exclusive file deleted on the last handle's close."""
+    deadline = time.monotonic() + (LOCK_TIMEOUT if timeout is None else timeout)
+    if not WINDOWS:
+        import fcntl
+    while True:
+        try:
+            if WINDOWS:
+                flags = os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_TEMPORARY
+                fd = os.open(folder / LOCK_NAME, flags)
+            else:
+                fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BaseException:
+                    os.close(fd)
+                    raise
+            break
+        except OSError as exc:
+            if exc.errno not in (errno.EEXIST, errno.EAGAIN, errno.EACCES):
+                raise
+            if time.monotonic() >= deadline:
+                raise DepsError(f"timed out waiting for the install/prune lock in {folder}: "
+                                "check for a running install or prune and write access") from exc
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        os.close(fd)
 
 
 def default_store(local_md=None):
@@ -360,58 +399,73 @@ def _gb(n):
     return f"{n / 1e9:.2f} GB" if n >= 1e8 else f"{n / 1e6:.0f} MB"
 
 
-def ensure_install(project, store, npm=None, browser=None, say=None):
-    """The shared install for this project: made now if this machine has none. Returns (folder, made)."""
-    project, store = Path(project), Path(store)
-    npm, browser, say = npm or run_npm_ci, browser or fetch_browser, say or print
-    key, engine = install_key(project), engine_of(project)
-    final = store / f"{engine}-{key}"
+def _available(final):
+    if is_link(final):
+        raise DepsError(f"{final} is a link: give the store a real install folder")
     if is_complete(final):
-        return final, False
+        return True
     if os.path.lexists(final):
         if (final / OWNER).is_file() or (final / MARKER).is_file():
             raise DepsError(f"{final} is there but is not a finished install: run deps.py prune --apply, which "
                             "removes it, then this again")
         raise DepsError(f"{final} is in the way and was not made by this tool: move it out of the store folder")
+    return False
+
+
+@contextmanager
+def locked_install(project, store, npm, browser, say):
+    """Yield (install, made) under the store lock until the project has registered and linked it."""
     store.mkdir(parents=True, exist_ok=True)
-    part = Path(tempfile.mkdtemp(dir=store, prefix=f"{final.name}.part-"))  # a name no other run has
+    with store_lock(store):
+        key, engine = install_key(project), engine_of(project)
+        final = store / f"{engine}-{key}"
+        if _available(final):
+            yield final, False
+            return
+        part = Path(tempfile.mkdtemp(dir=store, prefix=f"{final.name}.part-"))
     try:
-        write_new(part / OWNER, json.dumps({"made_by": "splat-walkthrough tools/deps.py", "key": key}) + "\n")
-        for name in KEY_FILES:
-            if (project / name).is_file():
-                (part / name).write_bytes(_neutral(project, name))
-        for path in vendor_files(project):
-            target = part / path.relative_to(project)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, target)
-        say(f"  installing the {engine} engine once for this machine (npm ci in {store}) ...")
-        npm(part, say)
-        if not (part / "node_modules").is_dir():
-            raise DepsError(f"npm ci made no node_modules in {part}")
-        browser(part, say)
-        write_new(part / MARKER, json.dumps({
-            "key": key, "engine": engine, "made": datetime.datetime.now().isoformat(timespec="seconds"),
-            "from": str(project), "bytes": _folder_bytes(part),  # measured once: status and prune read it here
-        }, indent=1) + "\n")
-        for attempt in range(10):
-            try:
-                os.rename(part, final)
-                break
-            except OSError:
-                if is_complete(final):  # another run finished the same install first: use that one
-                    _rmtree(part)
+        with store_lock(part):
+            _build(project, part, engine, key, npm, browser, say)
+        with store_lock(store):
+            if _available(final):  # another run published the same key while npm worked
+                yield final, False
+                return
+            for attempt in range(10):
+                try:
+                    os.rename(part, final)
                     break
-                if attempt == 9:
-                    raise
-                time.sleep(1.0)  # a scanner or indexer still has a file open
-    except BaseException:
-        if part.exists():
+                except OSError:
+                    if attempt == 9:
+                        raise
+                    time.sleep(1.0)  # a scanner or indexer still has a file open
+            part = None
+            yield final, True
+    finally:
+        if part is not None and owned_install(part) and same_place(part.parent, store):
             try:
                 _rmtree(part)
             except OSError:
                 pass
-        raise
-    return final, True
+
+
+def _build(project, part, engine, key, npm, browser, say):
+    write_new(part / OWNER, json.dumps({"made_by": "splat-walkthrough tools/deps.py", "key": key}) + "\n")
+    for name in KEY_FILES:
+        if (project / name).is_file():
+            (part / name).write_bytes(_neutral(project, name))
+    for path in vendor_files(project):
+        target = part / path.relative_to(project)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+    say(f"  installing the {engine} engine once for this machine (npm ci in {part.parent}) ...")
+    npm(part, say)
+    if not (part / "node_modules").is_dir():
+        raise DepsError(f"npm ci made no node_modules in {part}")
+    browser(part, say)
+    write_new(part / MARKER, json.dumps({
+        "key": key, "engine": engine, "made": datetime.datetime.now().isoformat(timespec="seconds"),
+        "from": str(project), "bytes": _folder_bytes(part),  # measured once: status and prune read it here
+    }, indent=1) + "\n")
 
 
 def _read_users(install):
@@ -589,8 +643,13 @@ def install(project, store=None, local=False, replace=False, npm=None, browser=N
     if mine and not replace:
         raise DepsError(f"{project} has packages of its own in node_modules ({len(mine)}, such as {mine[0]}). "
                         "--replace deletes that folder and links the shared install; --local reinstalls it in place")
-    target, made = ensure_install(project, store, npm, browser, say)
-    _record_user(target, project)  # before the first link, so that a prune running now sees this project
+    with locked_install(project, store, npm or run_npm_ci, browser or fetch_browser, say) as (target, made):
+        return _register(project, target, made, mine, say)
+
+
+def _register(project, target, made, mine, say):
+    nm = project / "node_modules"
+    _record_user(target, project)
     freed, aside = 0, None
     if mine:  # --replace: the project's own packages step aside, and go only when the links are in place
         freed = _folder_bytes(nm)
@@ -651,23 +710,47 @@ def store_rows(store):
         for folder in sorted(store.iterdir()):
             if not INSTALL_NAME.fullmatch(folder.name) or is_link(folder) or not folder.is_dir():
                 continue
-            if not ((folder / OWNER).is_file() or (folder / MARKER).is_file()):
+            if not owned_install(folder):
                 continue
             complete = is_complete(folder)
             rows.append((folder, complete, install_bytes(folder) if complete else _folder_bytes(folder), users(folder)))
     return rows
 
 
+def owned_install(folder):
+    return (not is_link(folder) and all(not is_link(folder / name) for name in (OWNER, MARKER))
+            and ((folder / OWNER).is_file() or (folder / MARKER).is_file()))
+
+
 def prune(store, apply=False, say=print, now=None, failed=None):
     """Delete (or with apply=False, list) the installs no project links to, and unfinished installs a day old.
     Returns the folders removed (or that would be); the ones that could not be deleted are added to `failed`."""
     store = store_path(store)
+    if not store.is_dir():
+        say("nothing to remove")
+        return []
+    with store_lock(store):
+        return _prune(store, apply, say, now, failed)
+
+
+def _prune(store, apply, say, now, failed):
     now = time.time() if now is None else now
     failed = [] if failed is None else failed
     removed, freed = [], 0
     for folder, complete, size, (live, away, gone) in store_rows(store):
         if ".part-" in folder.name:
-            if now - folder.stat().st_mtime < STALE_PART_SECONDS:
+            try:
+                if now - folder.stat().st_mtime < STALE_PART_SECONDS:
+                    say(f"  keep    {folder.name}: a recent staging folder")
+                    continue
+                if WINDOWS:  # creating a lock here would reset the folder's age on a dry run
+                    if os.path.lexists(folder / LOCK_NAME):
+                        say(f"  keep    {folder.name}: an install still running")
+                        continue
+                else:
+                    with store_lock(folder, timeout=0):
+                        pass  # an old staging folder is safe only after its builder has stopped
+            except (DepsError, OSError):
                 say(f"  keep    {folder.name}: an install that may still be running")
                 continue
             why = "an install that never finished"
@@ -686,6 +769,8 @@ def prune(store, apply=False, say=print, now=None, failed=None):
                 why += f" (of the {len(gone)} that did, each is deleted, moved or on another install now)"
         say(f"  {'delete' if apply else 'unused'}  {folder.name}: {_gb(size)}, {why}")
         if apply:
+            if not owned_install(folder) or not same_place(folder.parent, store):
+                continue
             if complete and any(users(folder)[:2]):  # looked at again now: a project may have linked it meanwhile
                 say("          kept after all: a project linked it just now")
                 continue

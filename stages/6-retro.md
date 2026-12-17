@@ -49,8 +49,10 @@ When the user signs off ("happy with this", "uploading"):
        python -I <skill>/tools/clean.py <project>                      # a dry run: what each category holds
        python -I <skill>/tools/clean.py <project> --caches --drafts --apply
 
-   The tools make `--caches` again by themselves the next time they run (the splat cache takes a minute or two for
-   a large scan), and `--drafts` are route checks and comparisons of a walk that is now approved. `--frames` (image
+   The tools rebuild local `--caches` when needed. Shared decoded captures stay available to other projects.
+   For a separate dry run of captures last opened at least 30 days ago, use
+   `python -I <skill>/tools/clean.py --shared-caches --older-than 30`.
+   The `--drafts` are route checks and comparisons of a walk that is now approved. `--frames` (image
    sequences) and `--deps` (`node_modules`) are for a film that is finished: a sequence takes a render to make
    again, and `deps.py install` brings the engine back in a second while its install is still on the machine. The masters in `out/`, the voice, the scan and the review notes are never touched.
 

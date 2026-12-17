@@ -142,11 +142,18 @@ Current projects draw with Radix on WebGPU and use the same sorted frame for pla
     project); two spellings of one folder on a volume that ignores case compared unequal (`os.path.samefile` now);
     `--replace` deleted a project's packages before it knew the links could be made (they step aside and come back
     on failure); and an engine update left the old engine's scope folders and command shims behind.
-  - Not done, and why: one lock for install and prune (prune looks again before each delete instead, and is not run
-    while projects are being made); one decoded splat cache per capture instead of one per project (it changes
-    `core/tools/scene.py`, which every project carries, and needs its own proof).
+  - Install and prune now lock the store for selection, publication, registration and removal. Each build has
+    its own staging lock during package and browser setup. The system releases the locks on process exit.
+    Tests on Windows killed a lock holder and tried prune during linking with simulated package installs.
+  - The Python tools share one capture-space array in `~/splat-cache` across projects and places. The key combines
+    decoder version, size and the same sampled digest as `new_scan.py`. A synthetic scan on Windows gave the
+    previous array byte for byte, including with two writers. On a real 243 MB scan (3.75 million splats kept,
+    Windows, 2026-12-17) the shared array equals the old decoder's byte for byte, the entry is 115 MB, the first
+    open took 0.8 s and later opens 0.01 s, and a second project of the same scan opened it with no copy of its
+    own. A multi-GB scan and macOS have not been measured for this change.
   - *Enforced: `tools/tests/test_deps.py` (the layout, sharing, repair, removal that never touches the install,
-    prune, and one test per finding of both reviews); `new_scan.py --install`; `tools/deps_test.py` on a machine
+    prune, and one test per finding of both reviews), `tools/tests/test_decode_cache.py`, `new_scan.py --install`
+    and `tools/deps_test.py` on a machine
     (`MAC.md`).*
 - **[project-disk] A project keeps only what cannot be made again; the rest has a clean command.** 2026-12-17.
   - The same audit: the projects of one machine showed 1.18 TB. About 0.9 TB of that was the scans counted once per

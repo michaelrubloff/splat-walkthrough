@@ -2,8 +2,9 @@
 renders, the caches the tools rebuild by themselves, and draft renders. Without --apply nothing is deleted.
 
 usage: python -I <skill>/tools/clean.py <project> [<project> ...] [--deps] [--frames] [--caches] [--drafts] [--all]
-                                        [--apply] [--json]
+                                        [--older-than DAYS] [--apply] [--json]
        python -I <skill>/tools/clean.py --under <folder> [the same options]
+       python -I <skill>/tools/clean.py --shared-caches [--older-than DAYS] [--apply] [--json]
 
   <project>  a project folder: package.json and src/motion.ts, as tools/new_scan.py makes it
   --under    every project in this folder and the folders below it. node_modules, .git, public, links, skill
@@ -14,8 +15,14 @@ usage: python -I <skill>/tools/clean.py <project> [<project> ...] [--deps] [--fr
              one name and one step of number (f00000.png, f00001.png, ...) loses those frames, and its other files
              stay, numbered photographs and stills among them. Survey views (out/ or tools/out/ sv*, survey*)
              are kept
-  --caches   what the tools make again by themselves: the splat cache, Remotion's bundle cache (node_modules/.cache),
+  --caches   what the tools make again by themselves: local splat caches, the bundle cache (node_modules/.cache),
              the HyperFrames and PlayCanvas page builds, the review window's decoded scan, __pycache__
+  --shared-caches  separately list the decoded captures in SPLAT_CACHE or ~/splat-cache. Only complete entries
+             with scene.py's matching manifest qualify. Without an age limit this selects every such entry.
+  --older-than DAYS  only with --caches or --shared-caches. Keep an item if any file in it was modified in
+             the last DAYS times 24 hours. Each cache folder counts as one item, each loose file separately.
+             Use the folder time for an empty folder. Skip links and unreadable items. Reading a file need
+             not change its times, so for scene.py entries use the last open recorded in the manifest.
   --drafts   draft, metering and comparison renders and the check images in tools/out and review/out
   --all      all four
   --apply    delete what the options name; it needs at least one of them
@@ -40,6 +47,7 @@ import re
 import shlex
 import stat
 import sys
+import time
 from collections import namedtuple
 from pathlib import Path
 
@@ -48,6 +56,7 @@ sys.path.insert(0, str(TOOLS))
 import deps  # noqa: E402
 
 WINDOWS = sys.platform == "win32"
+DAY_NS = 86400 * 10**9
 CATEGORIES = ("deps", "frames", "caches", "drafts")
 FRAME_EXT = {".png", ".jpg", ".jpeg", ".exr"}
 MIN_FRAMES = 20
@@ -69,8 +78,8 @@ NOT_SEARCHED = {"node_modules", ".git", "public", "__pycache__"}
 # code that writes it.
 Rule = namedtuple("Rule", "category folder pattern kind what recreated needs")
 RULES = (
-    Rule("caches", "tools/out", r"splats(_\d+)?\.npy", "file", "tools/out/splats*.npy (the splat cache)",
-         "tools/scene.py writes it again from the scan the next time a tool reads the splats", None),
+    Rule("caches", "tools/out", r"splats(_\d+)?\.npy", "file", "tools/out/splats*.npy (old local splat cache)",
+         "tools/scene.py decodes the scan again if needed, now normally in the shared cache", None),
     Rule("caches", "node_modules", r"\.cache", "dir", "node_modules/.cache (Remotion's bundle cache)",
          "the next Remotion render or Studio start bundles again (the project's own cache: tools/deps.py)", None),
     Rule("caches", "", r"hyperframes", "dir", "hyperframes/ (the HyperFrames composition and its state)",
@@ -147,6 +156,11 @@ def is_project(folder):
     return (Path(folder) / "package.json").is_file() and (Path(folder) / "src" / "motion.ts").is_file()
 
 
+def through_link(path):
+    """Check the path from the top down so even a link above a named root stops a delete."""
+    return any(deps.is_link(p) for p in (*reversed(path.parents), path))
+
+
 def is_skill(folder):
     # the skill's own page, named in two parts so that the doc check for quoted section names passes over this line
     page, starter = Path(folder) / ("SKILL" + ".md"), Path(folder) / "core" / "src" / "motion.ts"
@@ -186,9 +200,12 @@ def deletable(project, path):
     holder = real_folder(project, Path(*parts[:-1])) if len(parts) > 1 else project
     if holder is None:
         return False
-    real_project = os.path.normcase(os.path.realpath(project))
-    real = os.path.normcase(os.path.realpath(holder))
-    return real == real_project or real.startswith(real_project.rstrip(os.sep) + os.sep)
+    if through_link(project):
+        return False
+    ancestor = Path(os.path.realpath(holder))
+    for _ in parts[:-1]:
+        ancestor = ancestor.parent
+    return deps.same_place(ancestor, project)
 
 
 def is_only_scan(path, st):
@@ -435,15 +452,99 @@ def kept_rows(project, claimed):
     return kept
 
 
-def plan(project, cats):
+def old_enough(path, cutoff):
+    """Every file must be old enough. Directory times alone miss writes to files deeper in the tree."""
+    stack = [path]
+    try:
+        while stack:
+            current = stack.pop()
+            st, link = lstat_link(current)
+            if link:
+                return False
+            if stat.S_ISDIR(st.st_mode):
+                children = list(current.iterdir())
+                if children:
+                    stack.extend(children)
+                    continue
+            if st.st_mtime_ns > cutoff:
+                return False
+    except OSError:
+        return False
+    return True
+
+
+ENTRY = re.compile(r"splats-v([1-9]\d*)-([1-9]\d*)-([0-9a-f]{64})")
+
+
+def splat_manifest(root, entry):
+    """Only the two ordinary files published together by scene.py. No paths come from the manifest."""
+    match = ENTRY.fullmatch(entry.name)
+    if not match or through_link(root) or deps.is_link(entry):
+        return None
+    try:
+        if not entry.is_dir() or not os.path.samefile(entry.resolve().parent, root):
+            return None
+        if set(os.listdir(entry)) != {"manifest.json", "splats.npy"}:
+            return None
+        for name in ("splats.npy", "manifest.json"):
+            st, link = lstat_link(entry / name)
+            if link or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                return None
+            if name == "manifest.json" and st.st_size > 4096:
+                return None
+        info = json.loads((entry / "manifest.json").read_bytes())
+        numbers = ("schema", "size", "made_ns", "last_used_ns", "rows")
+        if not isinstance(info, dict) or any(type(info.get(k)) is not int for k in numbers):
+            return None
+        if (info.get("made_by") == "scene.raw" and info.get("digest") == match[3]
+                and str(info["schema"]) == match[1] and str(info["size"]) == match[2]
+                and 0 < info["made_ns"] <= info["last_used_ns"] and info["rows"] >= 0):
+            return info
+    except (OSError, ValueError, RecursionError):
+        pass
+    return None
+
+
+def splat_rows(root, cutoff, category):
+    rows = []
+    if root is None or deps.is_link(root) or not root.is_dir():
+        return rows
+    try:
+        entries = sorted(root.iterdir())
+    except OSError:
+        return rows
+    for entry in entries:
+        info = splat_manifest(root, entry)
+        if info is None or (cutoff is not None and info["last_used_ns"] > cutoff):
+            continue
+        days = max(0, (time.time_ns() - info["last_used_ns"]) // DAY_NS)
+        rows.append({"category": category, "what": f"{entry.name} (last used {days} days ago)",
+                     "recreated": "tools/scene.py decodes the scan on the next open", "paths": [entry],
+                     "items": 1, "manifest": info})
+    return rows
+
+
+def plan(project, cats, cutoff=None):
     """The rows of the categories in `cats` for one project, and what stays. Only what was asked for is looked at:
     a --deps run does not walk the renders, and a --drafts run does not walk node_modules. What else is large is
     listed only by the full report (all four categories), which is the one that has looked at everything."""
+    if cats == ["shared-caches"]:
+        rows = splat_rows(project, cutoff, "shared-caches")
+        for row in rows:
+            row.update(measure(row["paths"]))
+        return rows, []
     rows = [r for r in rule_rows(project) if r["category"] in cats]
     if "caches" in cats:
         py = pycache_row(project)
         if py:
             rows.append(py)
+        if cutoff is not None:
+            for row in rows:
+                row["paths"] = [p for p in row["paths"] if old_enough(p, cutoff)]
+                row["items"] = len(row["paths"])
+                row["cutoff"] = cutoff
+            rows = [r for r in rows if r["paths"]]
+        rows += splat_rows(real_folder(project, "tools/out"), cutoff, "caches")
     claimed = {os.path.normcase(str(p)) for r in rows for p in r["paths"]}
     nm = deps_row(project) if "deps" in cats else None
     if nm:
@@ -461,6 +562,24 @@ def plan(project, cats):
 
 
 def apply_row(project, row, failures):
+    if "cutoff" in row and (through_link(project) or not is_project(project)):
+        failures.append((project, "project changed since it was listed"))
+        return
+    if "manifest" in row:
+        entry, = row["paths"]
+        shared = row["category"] == "shared-caches"
+        root = project if shared else real_folder(project, "tools/out")
+        if (root is None or (not shared and not deletable(project, entry))
+                or splat_manifest(root, entry) != row["manifest"]):
+            failures.append((entry, "cache changed since it was listed"))
+            return
+        try:
+            (entry / "splats.npy").unlink()  # leave the manifest intact if a mapping prevents removal
+            (entry / "manifest.json").unlink()
+            entry.rmdir()
+        except OSError as exc:
+            failures.append((entry, str(exc)))
+        return
     if row["category"] == "deps":
         nm = row["paths"][0]
         if not deletable(project, nm):
@@ -491,7 +610,10 @@ def apply_row(project, row, failures):
         return
     for path in row["paths"]:
         if deletable(project, path):
-            remove(path, failures)
+            if "cutoff" not in row or old_enough(path, row["cutoff"]):
+                remove(path, failures)
+            else:
+                failures.append((path, "cache changed since it was listed"))
         else:
             failures.append((path, "not inside the project folder"))
 
@@ -506,6 +628,7 @@ def find_projects(top):
     top = Path(os.path.abspath(top))
     if deps.is_link(top):
         stop(f"--under {fwd(top)} is a link: give the folder it leads to")
+    top = Path(os.path.realpath(top))  # a link further up (a home folder on another disk) is the user's own layout
     if in_skill(top):
         stop(f"--under {fwd(top)} is inside the skill folder {fwd(in_skill(top))}: its starter and fixtures are "
              "not projects")
@@ -531,6 +654,9 @@ def find_projects(top):
 
 def check_project(path):
     path = Path(os.path.abspath(path))
+    if deps.is_link(path):
+        stop(f"{fwd(path)} is a link: give the project folder it leads to")
+    path = Path(os.path.realpath(path))  # a link further up (a home folder on another disk) is the user's own layout
     if not path.is_dir():
         stop(f"{fwd(path)}: no such folder")
     for folder in (path, *path.parents):
@@ -561,6 +687,8 @@ def apply_command(a, cats):
     for folder in a.under:
         words += ["--under", os.path.abspath(folder)]
     words += ["--all"] if len(cats) == len(CATEGORIES) else [f"--{c}" for c in cats]
+    if a.older_than is not None:
+        words += ["--older-than", str(a.older_than)]
     return " ".join(quoted(w) for w in words + ["--apply"])
 
 
@@ -612,11 +740,22 @@ def main(argv=None):
     for category in CATEGORIES:
         ap.add_argument(f"--{category}", action="store_true")
     ap.add_argument("--all", action="store_true")
+    ap.add_argument("--shared-caches", action="store_true")
+    ap.add_argument("--older-than", type=int, metavar="DAYS")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     chosen = [c for c in CATEGORIES if a.all or getattr(a, c)]
-    if not a.projects and not a.under:
+    cutoff = None
+    if a.shared_caches:
+        if chosen or a.projects or a.under:
+            stop("--shared-caches is a separate run, without project folders or other categories")
+        chosen = ["shared-caches"]
+    if a.older_than is not None:
+        if a.older_than < 0 or chosen not in (["caches"], ["shared-caches"]):
+            stop("--older-than needs nonnegative days and only --caches or --shared-caches")
+        cutoff = time.time_ns() - a.older_than * DAY_NS
+    if not a.projects and not a.under and not a.shared_caches:
         stop("give a project folder, or --under <folder>")
     if a.apply and not chosen:
         stop("--apply deletes only the categories it is given: add --deps, --frames, --caches, --drafts or --all")
@@ -625,24 +764,35 @@ def main(argv=None):
         if not folder.is_dir():
             stop(f"--under {fwd(folder)}: no such folder")
         projects += find_projects(folder)
-    seen, unique = set(), []
+    if a.shared_caches:
+        root = Path(os.path.expanduser(os.environ.get("SPLAT_CACHE") or "~/splat-cache")).absolute()
+        if deps.is_link(root):
+            stop(f"{root} is a link: give the real cache folder")
+        root = Path(os.path.realpath(root))
+        projects.append(root)
+    seen, unique = {}, []
     for project in projects:
-        key = os.path.normcase(os.path.realpath(project))
-        if key not in seen:
-            seen.add(key)
+        if a.shared_caches:  # the cache may not exist yet
+            unique.append(project)
+            continue
+        st = project.stat()
+        key = st.st_dev, st.st_ino
+        if key not in seen or not deps.same_place(project, seen[key]):
+            seen[key] = project
             unique.append(project)
     cats = chosen or list(CATEGORIES)
 
     results, failures = [], []
     for project in unique:
-        rows, kept = plan(project, cats)
+        rows, kept = plan(project, cats, cutoff)
         if a.apply:
-            for row in sorted(rows, key=lambda r: -CATEGORIES.index(r["category"])):  # node_modules last
+            for row in reversed(rows):  # node_modules last
                 apply_row(project, row, failures)
             for row in rows:
                 left = measure([p for p in row["paths"] if os.path.lexists(p)])
                 row["freed"] = max(0, row["bytes"] - left["bytes"])
-        results.append({"project": project, "engine": deps.engine_of(project), "rows": rows, "kept": kept})
+        engine = "shared splat cache" if a.shared_caches else deps.engine_of(project)
+        results.append({"project": project, "engine": engine, "rows": rows, "kept": kept})
 
     total = sum(r["freed"] if a.apply else r["bytes"] for res in results for r in res["rows"])
     command = None if a.apply else apply_command(a, cats)

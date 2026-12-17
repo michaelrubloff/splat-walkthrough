@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import math
+import os
 import shutil
 import subprocess
 import sys
@@ -26,6 +27,7 @@ class VclearProfileTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.proj = Path(temp.name)
+        self.env = dict(os.environ, SPLAT_CACHE=str(self.proj / "cache"))
         (self.proj / "tools").mkdir()
         (self.proj / "src").mkdir()
         shutil.copy2(SCENE_PY, self.proj / "tools/scene.py")
@@ -53,7 +55,7 @@ class VclearProfileTests(unittest.TestCase):
         write_ply(self.proj / "public/scene.ply", np.vstack(parts))
 
     def vclear(self, *args, at=("0", "0")):
-        result = subprocess.run([sys.executable, "-I", "tools/vclear.py", *at, *args], cwd=self.proj,
+        result = subprocess.run([sys.executable, "-I", "tools/vclear.py", *at, *args], cwd=self.proj, env=self.env,
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.splitlines()

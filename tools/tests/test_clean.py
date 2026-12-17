@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -116,7 +117,7 @@ class CleanTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.folder = Path(temp.name)
+        self.folder = Path(temp.name).resolve()
         self.project = make_project(self.folder)
 
     def own_node_modules(self):
@@ -252,6 +253,79 @@ class CleanTests(unittest.TestCase):
         self.own_node_modules()
         rows, _ = clean.plan(self.project, clean.CATEGORIES)
         self.assertEqual([r["category"] for r in rows if r["what"].startswith("node_modules")], ["deps"])
+
+    def test_age_uses_the_newest_file_in_each_cache_and_keeps_the_filter_in_the_command(self):
+        stale = self.own_node_modules() / ".cache"
+        active = make_project(self.folder, "active") / "node_modules/.cache"
+        new = write(active / "webpack/deep/new.pack")
+        old = write(active / "webpack/deep/old.pack")
+        loose = write(self.project / "tools/out/splats.npy")
+        fresh = write(self.project / "tools/out/splats_1.npy")
+        now = time.time()
+        for path in (stale / "webpack/bundle.pack", active, new.parent, old, loose):
+            os.utime(path, (now, now - 31 * 86400))
+        args = ["--under", self.folder, "--caches", "--older-than", 30]
+        code, out, err = run(*args, "--json")
+        self.assertEqual(code, 0, err)
+        report = json.loads(out)
+        self.assertIn("--caches --older-than 30 --apply", report["command"])
+        paths = [p for proj in report["projects"] for row in proj["rows"] for p in row["paths"]]
+        self.assertCountEqual(paths, ["node_modules/.cache", "tools/out/splats.npy"])
+        self.assertEqual(report["bytes"], 401)
+        self.assertTrue(stale.exists() and loose.exists())
+        self.assertEqual(run(*args, "--apply")[0], 0)
+        self.assertFalse(stale.exists() or loose.exists())
+        self.assertTrue(new.exists() and old.exists() and fresh.exists())
+
+    def test_age_refuses_mixed_or_unfiltered_deletion(self):
+        self.own_node_modules()
+        before = files(self.folder)
+        for flags in ([], ["--all"], ["--deps"], ["--caches", "--drafts"], ["--frames"], ["--shared-caches"]):
+            self.assertEqual(run(self.project, *flags, "--older-than", 30, "--apply")[0], 2)
+        self.assertEqual(run(self.project, "--caches", "--older-than", -1, "--apply")[0], 2)
+        self.assertEqual(files(self.folder), before)
+
+    def test_age_skips_links_and_unreadable_or_changed_items(self):
+        cache = self.own_node_modules() / ".cache"
+        outside = write(self.folder / "outside/data")
+        deps.make_link(outside.parent, cache / "link")
+        self.assertEqual(run(self.project, "--caches", "--older-than", 0, "--apply")[0], 0)
+        self.assertTrue(outside.is_file() and deps.is_link(cache / "link"))
+        deps.remove_link(cache / "link")
+        with mock.patch.object(Path, "iterdir", side_effect=PermissionError("denied")):
+            self.assertFalse(clean.old_enough(cache, time.time_ns()))
+        old = time.time() - 10 * 86400
+        os.utime(cache / "webpack/bundle.pack", (old, old))
+        rows, _ = clean.plan(self.project, ["caches"], time.time_ns() - clean.DAY_NS)
+        new = write(cache / "webpack/new")
+        failures = []
+        clean.apply_row(self.project, rows[0], failures)
+        self.assertTrue(failures)
+        self.assertTrue(new.is_file())
+
+    def test_age_requires_a_project_and_never_follows_a_project_link(self):
+        other = self.folder / "unmarked"
+        cache = write(other / "node_modules/.cache/bundle.pack")
+        alias = self.folder / "alias"
+        deps.make_link(self.project, alias)
+        mine = self.own_node_modules() / ".cache"
+        args = ["--caches", "--older-than", 0, "--apply"]
+        self.assertEqual(run(other, *args)[0], 2)
+        self.assertEqual(run(alias, *args)[0], 2)
+        parent = self.folder / "via"
+        deps.make_link(self.folder, parent)
+        # a link further up the path is the user's layout (a home folder on another disk): the real project is
+        # the one reported, and the link itself is never what gets cleaned
+        code, out, _ = run(parent / self.project.name, "--caches", "--older-than", 0)
+        self.assertEqual(code, 0)
+        self.assertNotIn("/via/", out.splitlines()[0].replace("\\", "/"))
+        deps.remove_link(parent)
+        rows, _ = clean.plan(self.project, ["caches"], time.time_ns())
+        (self.project / "src/motion.ts").unlink()
+        failures = []
+        clean.apply_row(self.project, rows[0], failures)
+        self.assertTrue(failures)
+        self.assertTrue(cache.is_file() and mine.is_dir())
 
     def test_nothing_is_deleted_through_a_link(self):
         outside = self.folder / "elsewhere"

@@ -446,8 +446,8 @@ large workstation card; measure on yours.
 | `tools/vidqa.py` | Checks a video before it is sent. |
 | `tools/setup.py` | One-command setup: the Python environments, `projects.local.md`, the checks, an optional 2 s test render, and a verdict. |
 | `tools/check_env.py` | Checks this machine: Python packages, the ffmpeg features the scripts use, Node, npm and free disk space. |
-| `tools/deps.py` | Installs an engine once per machine and links it into a project (`install`), shows what each project and the store hold (`status`), and removes installs no project uses (`prune`) `[shared-engine]`. |
-| `tools/clean.py` | Reports, and with `--apply` deletes, what a project can make again: its `node_modules`, image sequences, caches and draft renders. A dry run by default; never the scan, the masters, the voice or anything it cannot name the source of `[project-disk]`. |
+| `tools/deps.py` | Shares installs. `install` and `prune` lock the store. `status` lists it `[shared-engine]`. |
+| `tools/clean.py` | Dry run until `--apply`. `--caches` and `--shared-caches` take `--older-than DAYS`. |
 | `INSTALL-mac.md`, `INSTALL-windows.md` | The install steps for each system, with a short block for the assistant that does them. |
 | `MAC.md` | Running on macOS: what differs from Windows, the first run on a Mac, what is not yet verified, and a test. |
 | `requirements.txt`, `requirements-voice.txt` | The Python packages, for the main tools and for the voice tools. |

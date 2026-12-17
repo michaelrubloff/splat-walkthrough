@@ -32,7 +32,7 @@ and once, at the end:
   store     prune keeps every install in use, whether the store is named directly, through a symbolic link or (on
             a volume that ignores case) in another case; with --other-volume, a store on another volume links and
             resolves; when no project is left, prune --apply empties the store
-  tests     tools/tests/test_deps.py and test_clean.py pass on this machine
+  tests     test_deps.py, test_clean.py and test_decode_cache.py pass, including lock recovery and concurrent opens
 
 By hand afterwards (the script prints this too): put a linked project in the Trash with the Finder, empty the
 Trash, and run `python -I tools/deps.py status --store <out>/store`: the install must still be listed whole.
@@ -63,7 +63,7 @@ class Run(Results):
     def __init__(self, out, store, options):
         super().__init__(out / "bring-back")
         self.out, self.store, self.options = out, store, options
-        self.env = dict(os.environ, SPLAT_ENGINES=str(store))
+        self.env = dict(os.environ, SPLAT_ENGINES=str(store), SPLAT_CACHE=str(out / "splat-cache"))
         self.passed = []
 
     def command(self, label, cwd, args, env=None):

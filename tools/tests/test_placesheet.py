@@ -1,5 +1,6 @@
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -157,6 +158,7 @@ class PlaceSheetTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.proj = Path(temp.name)
+        self.env = dict(os.environ, SPLAT_CACHE=str(self.proj / "cache"))
         (self.proj / "tools").mkdir()
         (self.proj / "src").mkdir()
         shutil.copy2(SCENE_PY, self.proj / "tools/scene.py")
@@ -179,7 +181,7 @@ class PlaceSheetTests(unittest.TestCase):
     def run_placesheet(self, *args):
         result = subprocess.run(
             [sys.executable, "-I", "tools/placesheet.py", *args],
-            cwd=self.proj,
+            cwd=self.proj, env=self.env,
             capture_output=True,
             text=True,
             timeout=8,
@@ -260,10 +262,7 @@ class PlaceSheetTests(unittest.TestCase):
         self.write_scene()
         warm = self.run_placesheet()["measured"]["kelvin"]
 
-        # Remove cached splats so the second PLY is read fresh.
-        cache = self.proj / "tools/out/splats.npy"
-        if cache.exists():
-            cache.unlink()
+        # The second PLY must invalidate the cache without manual cleanup.
         write_ply(self.proj / "public/scene.ply", np.tile([0.50, 0.60, 0.78], (500, 1)), opacity=0.9)
         cool = self.run_placesheet()["measured"]["kelvin"]
 
@@ -420,7 +419,7 @@ class PlaceSheetTests(unittest.TestCase):
                 "nw = placesheet.orient_normals(pw, placesheet._shortest_axis_normals(d, p, rows, scene.rotation())); "
                 "print(json.dumps([int((nw[:1200, 1] > 0.7).sum()), int((nw[1200:1700, 0] > 0.7).sum()), int((nw[1700:, 0] < -0.7).sum())]))",
             ],
-            cwd=self.proj,
+            cwd=self.proj, env=self.env,
             capture_output=True,
             text=True,
             timeout=8,
