@@ -25,7 +25,8 @@ When the user signs off ("happy with this", "uploading"):
    - a fix that every project needs goes into `core/` (or the engine's adapter), with no place, owner, person or
      artwork names in it. Then make a throwaway project from it for each engine the fix touches (`new_scan --engine
      <engine> --install`; a core fix touches them all) and check it: preflight with no FAIL, `npx tsc --noEmit`, and a
-     2 s preview render. A change to `src/phone.ts`, `src/track.ts` or `src/camera-sim.ts` that is not meant to change
+     2 s preview render. Delete each throwaway project as soon as its result is written down: a proof is its numbers
+     and a few stills, not the folders that made them `[project-disk]`. A change to `src/phone.ts`, `src/track.ts` or `src/camera-sim.ts` that is not meant to change
      the picture is proved by rendering the same frames before and after and comparing them exactly (`[same-frames]`).
    These three change shipped files, so a later update can conflict with them: keep each change small, list it
    under `## Changes to shipped files` in `lessons/my-lessons.md`, and offer to prepare it for the skill's
@@ -42,6 +43,15 @@ When the user signs off ("happy with this", "uploading"):
    edit and again before committing; if it shows changes you did not make, stop and ask. Stage the files you
    changed by path, then `git -C <skill> commit -m "Retro: <project>"`.
 6. Offer the user one backlog item for the next scan.
+7. Once the film is signed off, show the user what the project can give back and ask before deleting anything
+   `[project-disk]`:
+
+       python -I <skill>/tools/clean.py <project>                      # a dry run: what each category holds
+       python -I <skill>/tools/clean.py <project> --caches --drafts --apply
+
+   `--caches` and `--drafts` cost nothing to make again. `--frames` (image sequences) and `--deps` (`node_modules`)
+   are for a film that is finished: a sequence takes a render to make again, and `deps.py install` brings the
+   engine back in a second. The masters in `out/`, the voice, the scan and the review notes are never touched.
 
 ## The files the retro writes
 | File | What it holds |

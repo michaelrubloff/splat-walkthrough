@@ -1,0 +1,620 @@
+"""Report, and with --apply delete, what a scan project can make again: its node_modules, the image sequences of
+renders, the caches the tools rebuild by themselves, and draft renders. Without --apply nothing is deleted.
+
+usage: python -I <skill>/tools/clean.py <project> [<project> ...] [--deps] [--frames] [--caches] [--drafts] [--all]
+                                        [--apply] [--json]
+       python -I <skill>/tools/clean.py --under <folder> [the same options]
+
+  <project>  a project folder: package.json and src/motion.ts, as tools/new_scan.py makes it
+  --under    every project in this folder and the folders below it. node_modules, .git, public, links, skill
+             folders and the review window's test fixtures are not searched
+  --deps     node_modules. A project that shares an install (tools/deps.py) loses only its links and its own cache;
+             the shared install is never touched (tools/deps.py prune removes installs no project uses)
+  --frames   image sequences: a folder below out/ or tools/out/ with 20 or more numbered .png, .jpg, .jpeg or .exr
+             frames loses those frames, and its other files stay. Survey views (out/ or tools/out/ sv*, survey*)
+             are kept
+  --caches   what the tools make again by themselves: the splat cache, Remotion's bundle cache (node_modules/.cache),
+             the HyperFrames and PlayCanvas page builds, the review window's decoded scan, __pycache__
+  --drafts   draft, metering and comparison renders and the check images in tools/out and review/out
+  --all      all four
+  --apply    delete what the options name; it needs at least one of them
+  --json     the report as JSON
+
+With no category the report lists all four and deletes nothing. Each row says what makes it again: a file or
+folder is in a row only when the code that writes it is known (RULES below). Never deleted: public/ (the scan, a
+screen's frames, the voice and the sound bed), the files in out/ itself (masters, deliveries, subtitles, stills),
+versions/, src/, scripts/, tools/*.py, tts/ (voice takes), vendor/, README.md, STATE.md, the package files, the
+review window's notes and history, the .venv-tts link, every file in tools/out that no row names (the walk's JSON,
+the clearance map, the patches, the render logs preflight reads), and a scan file anywhere that has no other hard
+link. What else is large in out/, tools/out/ and review/out/ is listed as kept. A file with another hard link (the
+scan in hyperframes/, a screen's frames there) frees nothing and counts as 0. Links are removed as links; nothing
+is deleted through one.
+Exit code 1 if something could not be deleted (a render or the review window may have it open: run it again when
+they have stopped), 2 for a wrong argument. Runs on Windows, macOS and Linux.
+"""
+import argparse
+import json
+import os
+import re
+import stat
+import sys
+from collections import namedtuple
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import deps  # noqa: E402
+
+WINDOWS = sys.platform == "win32"
+CATEGORIES = ("deps", "frames", "caches", "drafts")
+FRAME_EXT = {".png", ".jpg", ".jpeg", ".exr"}
+MIN_FRAMES = 20
+FRAME_BASES = ("out", "tools/out")  # a sequence is a folder below one of these, never the folder itself
+SURVEY = re.compile(r"(sv|survey)", re.I)  # tools/out/sv... (out/survey... in older projects): survey views
+SCAN_EXT = {".ply", ".spz", ".splat", ".ksplat", ".sog"}  # a scan with no other hard link is never deleted
+LISTED = ("out", "tools/out", "review/out")  # what else is large in these is reported as kept
+KEPT_MIN_BYTES = 50 * 10**6
+# first parts of a project path that are never deleted, whatever a rule says
+NEVER = {"public", "src", "scripts", "versions", "tts", "vendor", ".git", ".venv-tts"}
+# folders of a project that hold no __pycache__ worth a walk, and folders --under does not search in a project
+NO_PYCACHE = NEVER | {"node_modules", "out", "review", "hyperframes"}
+NO_PYCACHE_ANYWHERE = {"out", ".git", "node_modules"}
+NOT_SEARCHED_IN_PROJECT = NEVER | {"node_modules", "out", "review", "hyperframes", "tools"}
+NOT_SEARCHED = {"node_modules", ".git", "public", "__pycache__"}
+
+# What a project can make again, and what makes it: (category, folder in the project, entry name, file or dir,
+# what it is, what makes it again, a file the project must have for the row to apply). Each row was read from the
+# code that writes it.
+Rule = namedtuple("Rule", "category folder pattern kind what recreated needs")
+RULES = (
+    Rule("caches", "tools/out", r"splats(_\d+)?\.npy", "file", "tools/out/splats*.npy (the splat cache)",
+         "tools/scene.py writes it again from the scan the next time a tool reads the splats", None),
+    Rule("caches", "node_modules", r"\.cache", "dir", "node_modules/.cache (Remotion's bundle cache)",
+         "the next Remotion render or Studio start bundles again (the project's own cache: tools/deps.py)", None),
+    Rule("caches", "", r"hyperframes", "dir", "hyperframes/ (the HyperFrames composition and its state)",
+         "node scripts/hf-build.mts, which tools/hf_render.py runs before every render", "scripts/hf-build.mts"),
+    Rule("caches", "tools/out", r"playcanvas", "dir", "tools/out/playcanvas/ (the PlayCanvas page)",
+         "scripts/pc-render.mts builds it at every render (tools/pc_render.py)", "scripts/pc-render.mts"),
+    Rule("caches", "review/out/scan-cache", r".+\.swscan(\.[\w-]+\.part)?", "file",
+         "review/out/scan-cache/ (the review window's decoded scan)",
+         "the review window saves it again when it next opens the project (review/src/scanCache.mts)", None),
+    Rule("drafts", "tools/out", r"pv\.(mp4|png)", "file", "tools/out/pv.mp4, pv.png (the route-check draft)",
+         "the draft render and its contact sheet: the first two commands in ENGINE.md", None),
+    Rule("drafts", "tools/out", r"meter\.mp4", "file", "tools/out/meter.mp4 (the metering render)",
+         "the metering render in ENGINE.md; tools/exposure.py read it to write src/generated/exposure.json", None),
+    Rule("drafts", "tools/out", r"setup_check\.mp4", "file", "tools/out/setup_check.mp4 (the setup render test)",
+         "tools/setup.py --scan", None),
+    Rule("drafts", "tools/out", r"start_v\d+\.mp4", "file", "tools/out/start_v<N>.mp4 (a fix's comparison starts)",
+         "the ffmpeg cuts in stages/5-fixes.md, from the masters in out/", None),
+    Rule("drafts", "tools/out", r"fixplan-[0-9a-f]{32}", "dir", "tools/out/fixplan-*/ (a fix's comparison starts)",
+         "the commands tools/fixplan.py prints, from the masters in out/", None),
+    Rule("drafts", "tools/out/shotqa", r".+_(sheet|dips|t\d+\.\d{3})\.png", "file",
+         "tools/out/shotqa/ (contact sheets and stills of the checks)", "tools/shotqa.py <video>", None),
+    Rule("drafts", "tools/out/gfx", r"gfxstills_\w+", "dir", "tools/out/gfx/gfxstills_*/ (a stopped run's work)",
+         "nothing needs it: tools/gfxstills.py deletes its work folder when it finishes", None),
+    Rule("drafts", "review/out", r"preview_v\d+(\.raw)?\.mp4", "file",
+         "review/out/preview_v<N>.mp4 (the review window's drafts)", "the review window's Preview render", None),
+)
+PYCACHE = ("__pycache__/ (Python's compiled tools)", "Python writes it again when the tools run")
+FRAMES = ("a render with --png (tools/hf_render.py, tools/pc_render.py) or --sequence (npx remotion render); "
+          "the frames showed the walk as it was then")
+DEPS = "the skill's tools/deps.py install <project> (links the shared install; --local runs npm ci)"
+
+
+def stop(msg):
+    print(f"clean: {msg}", file=sys.stderr)
+    raise SystemExit(2)
+
+
+def fwd(path):
+    return str(path).replace("\\", "/")
+
+
+def size_text(n):
+    if n < 1000:
+        return f"{n} B"
+    if n < 10**6:
+        return f"{n / 1e3:.0f} KB"
+    if n < 10**9:
+        return f"{n / 1e6:.1f} MB"
+    return f"{n / 1e9:.2f} GB"
+
+
+def lstat_link(path):
+    """os.lstat and whether the path is a link, in one system call: the same test as deps.is_link (a symbolic link,
+    or on Windows a junction or other reparse point)."""
+    st = os.lstat(path)
+    link = stat.S_ISLNK(st.st_mode) or bool(WINDOWS and getattr(st, "st_file_attributes", 0)
+                                            & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    return st, link
+
+
+def real_subfolders(entries):
+    """The entries that are real folders, not links to one (a junction passes os.scandir's is_dir test)."""
+    for e in entries:
+        if e.is_dir(follow_symlinks=False):
+            try:
+                st, link = lstat_link(e.path)
+            except OSError:
+                continue
+            if not link and stat.S_ISDIR(st.st_mode):
+                yield e
+
+
+def is_project(folder):
+    return (Path(folder) / "package.json").is_file() and (Path(folder) / "src" / "motion.ts").is_file()
+
+
+def is_skill(folder):
+    return (Path(folder) / "SKILL.md").is_file() and (Path(folder) / "core" / "src" / "motion.ts").is_file()
+
+
+def is_fixture(folder):
+    parts = [p.lower() for p in Path(folder).parts]
+    return any(parts[i:i + 3] == ["review", "test", "fixtures"] for i in range(len(parts) - 2))
+
+
+def real_folder(project, relative):
+    """The project's folder at `relative` when it and every folder on the way are real folders (no link), or None."""
+    folder = Path(project)
+    for part in Path(relative).parts:
+        folder = folder / part
+        try:
+            st, link = lstat_link(folder)
+        except OSError:
+            return None
+        if link or not stat.S_ISDIR(st.st_mode):
+            return None
+    return folder
+
+
+def deletable(project, path):
+    """True when `path` may be deleted: it is inside the project folder, not the folder itself and not in a part that
+    is never deleted (NEVER), every folder from the project down to the one that holds it is a real folder (no link
+    on the way), and that folder resolves inside the project. `path` itself may be a link: it goes as a link."""
+    project, path = Path(os.path.abspath(project)), Path(os.path.abspath(path))
+    try:
+        parts = path.relative_to(project).parts
+    except ValueError:
+        return False
+    if not parts or ".." in parts or parts[0].lower() in NEVER:
+        return False
+    holder = real_folder(project, Path(*parts[:-1])) if len(parts) > 1 else project
+    if holder is None:
+        return False
+    real_project = os.path.normcase(os.path.realpath(project))
+    real = os.path.normcase(os.path.realpath(holder))
+    return real == real_project or real.startswith(real_project.rstrip(os.sep) + os.sep)
+
+
+def is_only_scan(path, st):
+    return st.st_nlink <= 1 and Path(path).suffix.lower() in SCAN_EXT
+
+
+def measure(paths, skip=frozenset()):
+    """What deleting these files and folders would free, without following a link: bytes, files, files with another
+    hard link (they free nothing), scan files with no other link (never deleted)."""
+    m = {"bytes": 0, "files": 0, "linked": 0, "scans": []}
+    stack = [str(p) for p in paths]
+    while stack:
+        path = stack.pop()
+        if os.path.normcase(path) in skip:
+            continue
+        try:
+            st, link = lstat_link(path)
+        except OSError:
+            continue
+        if link:
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            try:
+                with os.scandir(path) as it:
+                    stack.extend(e.path for e in it)
+            except OSError:
+                pass
+            continue
+        m["files"] += 1
+        if is_only_scan(path, st):
+            m["scans"].append(Path(path))
+        elif st.st_nlink > 1:
+            m["linked"] += 1
+        else:
+            m["bytes"] += st.st_size
+    return m
+
+
+def delete_file(path):
+    try:
+        os.unlink(path)
+    except PermissionError:  # a read-only file (npm leaves some): make it writable and try once more
+        os.chmod(path, stat.S_IWRITE)
+        os.unlink(path)
+
+
+def remove(path, failures):
+    """Delete a file or folder, never through a link: a link is removed as a link, a folder is emptied from inside.
+    A scan file with no other hard link stays. Returns True when the path is gone; what could not go is added to
+    `failures` and the rest still goes."""
+    try:
+        st, link = lstat_link(path)
+    except FileNotFoundError:
+        return True
+    except OSError as exc:
+        failures.append((Path(path), str(exc)))
+        return False
+    try:
+        if link:
+            deps.remove_link(path)
+            return True
+        if not stat.S_ISDIR(st.st_mode):
+            if is_only_scan(path, st):
+                return False
+            delete_file(path)
+            return True
+        with os.scandir(path) as it:
+            children = [e.path for e in it]
+        gone = all([remove(child, failures) for child in children])
+        if gone:
+            os.rmdir(path)
+        return gone
+    except (OSError, deps.DepsError) as exc:
+        failures.append((Path(path), str(exc)))
+        return False
+
+
+def rule_rows(project):
+    rows = []
+    for rule in RULES:
+        if rule.needs and not (project / rule.needs).is_file():
+            continue
+        folder = real_folder(project, rule.folder)
+        if folder is None:
+            continue
+        found = []
+        try:
+            with os.scandir(folder) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            continue
+        for e in entries:
+            if not re.fullmatch(rule.pattern, e.name):
+                continue
+            try:
+                st, link = lstat_link(e.path)
+            except OSError:
+                continue
+            if link or (stat.S_ISDIR(st.st_mode) == (rule.kind == "dir")):
+                found.append(Path(e.path))
+        if found:
+            rows.append({"category": rule.category, "what": rule.what, "recreated": rule.recreated, "paths": found,
+                         "items": len(found)})
+    return rows
+
+
+def pycache_row(project):
+    found, stack = [], [project]
+    while stack:
+        folder = stack.pop()
+        try:
+            with os.scandir(folder) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for e in real_subfolders(entries):
+            if e.name == "__pycache__":
+                found.append(Path(e.path))
+            elif not ((folder == project and e.name.lower() in NO_PYCACHE) or e.name in NO_PYCACHE_ANYWHERE
+                      or e.name.startswith(".venv") or (Path(e.path) / "pyvenv.cfg").is_file() or is_project(e.path)):
+                stack.append(Path(e.path))
+    if not found:
+        return None
+    return {"category": "caches", "what": PYCACHE[0], "recreated": PYCACHE[1], "paths": sorted(found),
+            "items": len(found)}
+
+
+def frame_rows(project, claimed):
+    """A row for each folder below out/ or tools/out/ that holds MIN_FRAMES or more numbered images."""
+    rows = []
+    for base in FRAME_BASES:
+        top = real_folder(project, base)
+        if top is None:
+            continue
+        stack = [top]
+        while stack:
+            folder = stack.pop()
+            try:
+                with os.scandir(folder) as it:
+                    entries = sorted(it, key=lambda e: e.name)
+            except OSError:
+                continue
+            entries = [e for e in entries if os.path.normcase(e.path) not in claimed]
+            for e in real_subfolders(entries):
+                survey = folder == top and SURVEY.match(e.name)
+                if not survey and not is_project(e.path):
+                    stack.append(Path(e.path))
+            frames = []
+            if folder != top:
+                for e in entries:
+                    name = Path(e.name)
+                    if (name.suffix.lower() in FRAME_EXT and name.stem[-1:].isdigit() and not e.is_symlink()
+                            and not e.is_dir(follow_symlinks=False)):
+                        frames.append(Path(e.path))
+            if len(frames) >= MIN_FRAMES:
+                rows.append({"category": "frames", "what": f"{folder.relative_to(project).as_posix()}/ "
+                             f"({len(frames)} numbered frames)", "recreated": FRAMES, "paths": frames,
+                             "items": len(frames), "folder": folder})
+    return sorted(rows, key=lambda r: r["what"])
+
+
+def deps_row(project):
+    nm = project / "node_modules"
+    if not os.path.lexists(nm):
+        return None
+    if deps.is_link(nm):
+        kind = "one link to a folder elsewhere: only the link goes"
+    elif deps.shared_install(project):
+        kind = "links to the shared install and the project's own files: the install stays"
+    elif nm.is_dir():
+        kind = "the project's own packages"
+    else:
+        return None
+    return {"category": "deps", "what": f"node_modules ({kind})", "recreated": DEPS, "paths": [nm], "items": 1}
+
+
+def kept_reason(relative, is_dir):
+    parts = relative.split("/")
+    name = parts[-1]
+    if parts[0] == "out" and not is_dir:
+        return "out/ holds the masters and deliveries: never removed"
+    if is_dir and relative in (f"out/{name}", f"tools/out/{name}") and SURVEY.match(name):
+        return "survey views: later stages read them"
+    if relative == "review/out/history":
+        return "the review window's undo history"
+    return "not known to be regenerable"
+
+
+def kept_rows(project, claimed):
+    """What is large in out/, tools/out/ and review/out/ and no row deletes."""
+    kept = []
+    for base in LISTED:
+        top = real_folder(project, base)
+        if top is None:
+            continue
+        try:
+            with os.scandir(top) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            continue
+        for e in entries:
+            if os.path.normcase(e.path) in claimed or (e.is_dir(follow_symlinks=False) and is_project(e.path)):
+                continue
+            m = measure([e.path], claimed)
+            if m["bytes"] >= KEPT_MIN_BYTES:
+                relative = Path(e.path).relative_to(project).as_posix()
+                why = kept_reason(relative, e.is_dir(follow_symlinks=False))
+                kept.append({"path": relative, "bytes": m["bytes"], "why": why})
+    return kept
+
+
+def plan(project, cats):
+    """Every row of every category for one project (the ones in `cats` are shown and deleted), and what stays."""
+    rows = rule_rows(project)
+    py = pycache_row(project)
+    if py:
+        rows.append(py)
+    claimed = {os.path.normcase(str(p)) for r in rows for p in r["paths"]}
+    nm = deps_row(project)
+    if nm:
+        claimed.add(os.path.normcase(str(nm["paths"][0])))
+    rows += frame_rows(project, claimed)
+    claimed |= {os.path.normcase(str(p)) for r in rows for p in r["paths"]}
+    if nm:
+        rows.append(nm)
+        if "deps" in cats:  # node_modules/.cache goes with node_modules
+            rows = [r for r in rows if not (r["category"] == "caches" and r["what"].startswith("node_modules/"))]
+    rows = [r for r in rows if r["category"] in cats]
+    rows.sort(key=lambda r: CATEGORIES.index(r["category"]))
+    for r in rows:
+        r.update(measure(r["paths"]))
+    return rows, kept_rows(project, claimed)
+
+
+def apply_row(project, row, failures):
+    if row["category"] == "deps":
+        nm = row["paths"][0]
+        if not deletable(project, nm):
+            failures.append((nm, "not inside the project folder"))
+            return
+        try:
+            deps.remove_node_modules(project)
+        except (OSError, deps.DepsError) as exc:
+            before = len(failures)
+            remove(nm, failures)  # what is left goes file by file, so the report names what could not go
+            if len(failures) == before and os.path.lexists(nm):
+                failures.append((nm, str(exc)))
+        return
+    folder = row.get("folder")
+    if folder is not None:  # frames: the folder was checked once, the frames are its own files
+        if not deletable(project, folder / "frame"):
+            failures.append((folder, "not inside the project folder"))
+            return
+        for path in row["paths"]:
+            remove(path, failures)
+        try:
+            os.rmdir(folder)  # only when the frames were all it held
+        except OSError:
+            pass
+        return
+    for path in row["paths"]:
+        if deletable(project, path):
+            remove(path, failures)
+        else:
+            failures.append((path, "not inside the project folder"))
+
+
+def find_projects(top):
+    """The project folders in `top` and below it: no link is followed, and node_modules, .git, public, skill folders
+    and the review window's test fixtures are not searched."""
+    found, stack = [], [Path(os.path.abspath(top))]
+    while stack:
+        folder = stack.pop()
+        if is_fixture(folder) or is_skill(folder):
+            continue
+        project = is_project(folder)
+        if project:
+            found.append(folder)
+        try:
+            with os.scandir(folder) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for e in real_subfolders(entries):
+            if not (e.name in NOT_SEARCHED or e.name.startswith(".venv")
+                    or (project and e.name.lower() in NOT_SEARCHED_IN_PROJECT)):
+                stack.append(Path(e.path))
+    return sorted(found, key=lambda p: os.path.normcase(str(p)))
+
+
+def check_project(path):
+    path = Path(os.path.abspath(path))
+    if not path.is_dir():
+        stop(f"{fwd(path)}: no such folder")
+    for folder in (path, *path.parents):
+        if is_skill(folder):
+            stop(f"{fwd(path)} is the skill folder, not a project" if folder == path
+                 else f"{fwd(path)} is inside the skill folder {fwd(folder)}, not a project")
+    if is_fixture(path):
+        stop(f"{fwd(path)} is one of the review window's test fixtures, not a project")
+    missing = [name for name in ("package.json", "src/motion.ts") if not (path / name).is_file()]
+    if missing:
+        stop(f"{fwd(path)} is not a project folder: it has no {' and no '.join(missing)} (a project made by "
+             "tools/new_scan.py has both)")
+    return path
+
+
+def quoted(arg):
+    arg = fwd(arg)
+    return f'"{arg}"' if " " in arg or not arg else arg
+
+
+def apply_command(a, cats):
+    words = [sys.executable or "python", "-I", Path(__file__).resolve()]
+    words += [os.path.abspath(p) for p in a.projects]
+    for folder in a.under:
+        words += ["--under", os.path.abspath(folder)]
+    words += ["--all"] if len(cats) == len(CATEGORIES) else [f"--{c}" for c in cats]
+    return " ".join(quoted(w) for w in words + ["--apply"])
+
+
+def row_json(project, row):
+    out = {k: row[k] for k in ("category", "what", "items", "bytes", "linked")}
+    out["recreated_by"] = row["recreated"]
+    out["scans_kept"] = [p.relative_to(project).as_posix() for p in row["scans"]]
+    folder = row.get("folder")
+    out["paths"] = ([folder.relative_to(project).as_posix()] if folder is not None
+                    else [p.relative_to(project).as_posix() for p in row["paths"]])
+    if "freed" in row:
+        out["freed"] = row["freed"]
+    return out
+
+
+def print_project(res, applied):
+    project = res["project"]
+    print(f"{project.name}  ({fwd(project)}, {res['engine']})")
+    if not res["rows"] and not res["kept"]:
+        print("  nothing to remove")
+        return
+    for row in res["rows"]:
+        size = size_text(row["freed"] if applied else row["bytes"])
+        notes = []
+        n = row["linked"]
+        if n:
+            notes.append(f"{n} file{'s' if n != 1 else ''} with another hard link: 0 bytes")
+        n = len(row["scans"])
+        if n:
+            notes.append(f"{n} scan file{'s' if n != 1 else ''} with no other link: kept")
+        what = "; ".join([row["what"]] + notes)
+        print(f"  {row['category']:<7}{row['items']:>7}{size:>11}  {what}")
+        print(f"  {'':<7}{'':>7}{'':>11}    made again by: {row['recreated']}")
+    for k in res["kept"]:
+        print(f"  {'kept':<7}{'':>7}{size_text(k['bytes']):>11}  {k['path']}: {k['why']}")
+    total = sum(r["freed"] if applied else r["bytes"] for r in res["rows"])
+    print(f"  {'freed' if applied else 'would free'} {size_text(total)}")
+
+
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("projects", nargs="*", type=Path)
+    ap.add_argument("--under", type=Path, action="append", default=[])
+    for category in CATEGORIES:
+        ap.add_argument(f"--{category}", action="store_true")
+    ap.add_argument("--all", action="store_true")
+    ap.add_argument("--apply", action="store_true")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+    chosen = [c for c in CATEGORIES if a.all or getattr(a, c)]
+    if not a.projects and not a.under:
+        stop("give a project folder, or --under <folder>")
+    if a.apply and not chosen:
+        stop("--apply deletes only the categories it is given: add --deps, --frames, --caches, --drafts or --all")
+    projects = [check_project(p) for p in a.projects]
+    for folder in a.under:
+        if not folder.is_dir():
+            stop(f"--under {fwd(folder)}: no such folder")
+        projects += find_projects(folder)
+    seen, unique = set(), []
+    for project in projects:
+        key = os.path.normcase(os.path.realpath(project))
+        if key not in seen:
+            seen.add(key)
+            unique.append(project)
+    cats = chosen or list(CATEGORIES)
+
+    results, failures = [], []
+    for project in unique:
+        rows, kept = plan(project, cats)
+        if a.apply:
+            for row in sorted(rows, key=lambda r: -CATEGORIES.index(r["category"])):  # node_modules last
+                apply_row(project, row, failures)
+            for row in rows:
+                left = measure([p for p in row["paths"] if os.path.lexists(p)])
+                row["freed"] = max(0, row["bytes"] - left["bytes"])
+        results.append({"project": project, "engine": deps.engine_of(project), "rows": rows, "kept": kept})
+
+    total = sum(r["freed"] if a.apply else r["bytes"] for res in results for r in res["rows"])
+    command = None if a.apply else apply_command(a, cats)
+    if a.json:
+        print(json.dumps({
+            "applied": a.apply, "categories": cats,
+            "projects": [{"project": fwd(res["project"]), "engine": res["engine"],
+                          "rows": [row_json(res["project"], r) for r in res["rows"]], "kept": res["kept"]}
+                         for res in results],
+            "bytes": total, "failed": [{"path": fwd(p), "error": e} for p, e in failures], "command": command,
+        }, indent=1))
+    else:
+        if not results:
+            print("no projects found")
+        for res in results:
+            print_project(res, a.apply)
+        if len(results) > 1:
+            print(f"{len(results)} projects: {'freed' if a.apply else 'would free'} {size_text(total)}")
+        if failures:
+            print(f"\ncould not delete {len(failures)} (a render or the review window may have it open; run this "
+                  "again when they have stopped):")
+            for path, error in failures[:30]:
+                print(f"  {fwd(path)}: {error}")
+            if len(failures) > 30:
+                print(f"  ... and {len(failures) - 30} more")
+        if command and results:
+            what = "these categories" if chosen else "all of it (or name the categories: --deps --frames ...)"
+            print(f"\nNothing was deleted. To delete {what}:\n  {command}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

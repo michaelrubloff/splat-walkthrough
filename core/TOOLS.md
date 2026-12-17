@@ -273,3 +273,11 @@ HyperFrames enables Radix piece timings with `--profile` or `--debug-opts profil
 `"debug": {"profileGfx": true}` in the props file. The log includes probe wall time
 (including GPU/waits), synchronous construction and animation. First and warm samples are distinct. These are not
 per-piece GPU draw times. Profiling logs add overhead; use an unprofiled run for throughput comparisons.
+
+## Disk space
+
+A project grows as it is worked on: draft renders, image sequences, the splat cache (`tools/out/splats.npy`, hundreds
+of MB for a large scan) and the engine's caches. From the skill folder, `python -I tools/clean.py <project>` lists
+what can be made again and what makes it; nothing is deleted without `--apply` and a category (`--caches`,
+`--drafts`, `--frames`, `--deps`). The engine's packages are shared between projects (`tools/deps.py`), so a
+project's `node_modules` holds links, not copies `[shared-engine]`.

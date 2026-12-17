@@ -83,6 +83,8 @@ The original six graphics designs render in a single scan in all three engines. 
 | `tools/vidqa.py` | Checks a video before it is sent. |
 | `tools/setup.py` | First-time setup with Python 3.12: makes the tools' venv (and the voice venv with `--voice`), writes `venv:`, `tts-venv:` and `ffmpeg:` into `projects.local.md`, runs `check_env.py`, and with `--scan` renders 2 s. `INSTALL-mac.md` and `INSTALL-windows.md` have the steps. |
 | `tools/check_env.py` | Checks a machine: the Python packages the tools import (`requirements.txt`, and `requirements-voice.txt` with `--voice`), the ffmpeg features the scripts use, Node, npm and free disk space. |
+| `tools/deps.py` | Installs an engine once per machine and links it into a project (`install`), shows what each project and the store hold (`status`), and removes installs no project uses (`prune`) `[shared-engine]`. |
+| `tools/clean.py` | Reports, and with `--apply` deletes, what a project can make again: its `node_modules`, image sequences, caches and draft renders. A dry run by default; never the scan, the masters, the voice or anything it cannot name the source of `[project-disk]`. |
 | `MAC.md` | Running on macOS: what differs from Windows, what has not been checked on a Mac yet, and a short test. |
 
 The project tools the stage pages name (`tools/qa.py`, `share.py` and so on) come with the new project. Its `TOOLS.md`

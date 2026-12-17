@@ -130,3 +130,17 @@ Current projects draw with Radix on WebGPU and use the same sorted frame for pla
     links.
   - *Enforced: `tools/tests/test_deps.py` (the layout, sharing, repair, removal that never touches the install,
     prune); `new_scan.py --install`.*
+- **[project-disk] A project keeps only what cannot be made again; the rest has a clean command.** 2026-12-17.
+  - The same audit: the projects of one machine showed 1.18 TB. About 0.9 TB of that was the scans counted once per
+    hard link, which cost nothing. The real cost was three things nobody removed: the engine installs
+    (`[shared-engine]`), 41 GB of image sequences in 90 folders from adapter proofs, several of them plain reruns
+    written beside the first run (`final`, `final_again`; `rm_run`, `rm_run2`), and the tools' caches (a
+    `tools/out/splats.npy` of about 330 MB in every project of one scan). A normal film's project was 4 to 5 GB;
+    the proof matrix, a full project per engine per variant and all of them kept, was most of the rest.
+  - Rule: when measuring a folder of projects, count a file with several hard links once. A proof's record is its
+    numbers and stills; its scaffolds are deleted when those are written down, and a rerun reuses the folder name.
+    `tools/clean.py` lists what a project can make again by category, with the command that makes each again, and
+    deletes only with `--apply` and a named category; it never deletes the scan, a file in `out/` itself, the
+    voice, the review notes, or a file in `tools/out` it has no rule for.
+  - *Enforced: `tools/clean.py` and `tools/tests/test_clean.py`; the retro's step 7 (`stages/6-retro.md`); habit for
+    proof scaffolds.*

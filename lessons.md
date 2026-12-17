@@ -160,6 +160,7 @@ and the topic files are replaced by updates.
 - [rm-sort] Remotion captures the finished Radix frame. Older Spark projects stop on an unsettled sort.
 - [review-window] Radix uses the fully sorted frame for playback and pause. Spark can play with an older sort until paused.
 - [shared-engine] One engine install per machine; a project links to it, one link per package.
+- [project-disk] A project keeps only what cannot be made again; the rest has a clean command.
 
 ### `lessons/hyperframes.md`: the HyperFrames engine
 - [hf-timers] HyperFrames freezes the page's timers and clock during a render; Spark's sort needs real ones.
