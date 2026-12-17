@@ -8,6 +8,7 @@ import { readLiveState, removeState, writeState, type WindowState } from "./stat
 import { spawn } from "node:child_process";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
+import { transformSync } from "esbuild";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname, isAbsolute, relative, resolve, sep } from "node:path";
@@ -332,6 +333,7 @@ const renderIndexHtml = (
         '<script src="page.js"></script>',
         `<script>
       (function () {
+        if (window.parent !== window) window.parent.postMessage({ type: "scan-drop" }, location.origin);
         var reloads = 1;
         try {
           var key = "splat-review-reloads";
@@ -459,6 +461,11 @@ export const startServer = async (
     error = error ?? msg;
   }
 
+  const keeperScript = transformSync(readFileSync(resolve(pageDir, "keeper.ts"), "utf8"), {
+    loader: "ts", format: "iife", target: "es2022",
+  }).code;
+  const keeperHtml = Buffer.from(readFileSync(resolve(pageDir, "keeper.html"), "utf8")
+    .replace("/*__KEEPER__*/", () => keeperScript));
   const indexTemplate = readFileSync(resolve(pageDir, "index.html"), "utf8");
   const styleCss = readFileSync(resolve(pageDir, "style.css"));
 
@@ -570,12 +577,12 @@ export const startServer = async (
       return;
     }
 
-    if ((method === "GET" || method === "HEAD") && pathname === "/") {
+    if ((method === "GET" || method === "HEAD") && (pathname === "/" || pathname === "/app")) {
       const shape = parseShape(film?.track.shape);
       const engineKind = reviewEngineKind(root);
       const resolution = engineKind === "spark" ? (o.res === "preview" ? "preview" : "1080p") : startSize;
       const size = shapeSize(shape, resolution);
-      const html = Buffer.from(
+      const html = pathname === "/" ? keeperHtml : Buffer.from(
         renderIndexHtml(indexTemplate, {
           res: resolution,
           engineKind,

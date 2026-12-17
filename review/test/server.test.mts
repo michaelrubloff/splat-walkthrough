@@ -6,6 +6,7 @@ import { createServer as createHttpServer, request as httpRequest } from "node:h
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { runInNewContext } from "node:vm";
 import { createPageBuild, reviewEngineKind } from "../src/build.mts";
 import { startServer } from "../src/server.mts";
 import {
@@ -23,6 +24,80 @@ import {
 const TEST_BG = process.env.REVIEW_TEST_BG || undefined;
 const REVIEW_CLI = resolve(import.meta.dirname, "..", "review.mts");
 const TEST_TIMEOUT = { timeout: 30_000 };
+
+test("keeper forwards the URL, hooks, title and focus while /app serves the review page", TEST_TIMEOUT, async t => {
+  const root = tempProject(TEST_PROJECT);
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  t.after(async () => {
+    await server?.close();
+    cleanupTempProject(root);
+  });
+  server = await startServer({
+    projectDir: root, res: "preview", open: false,
+    pageBuild: {
+      async rebuild() {
+        return { hash: "page", js: Buffer.from("page"), report: { arrow: false, holds: [] },
+          worker: { hash: "worker", js: Buffer.from("worker") } };
+      },
+      async dispose() {},
+    },
+  });
+  const location = new URL("/?timing=1&workers=0#test", server.url);
+  const get = (url: URL) => fetch(url, { signal: t.signal });
+  const rootResponse = await get(location);
+  const html = await rootResponse.text();
+  assert.match(html, /<iframe\b[^>]*allow="fullscreen; autoplay; clipboard-read; clipboard-write"/);
+  assert.doesNotMatch(html, /src="page.js"|@sparkjsdev|@project/);
+  const events: Record<string, () => void> = {};
+  const addEventListener = (key: string, fn: () => void) => { events[key] = fn; };
+  let focused = 0;
+  const child = { title: "Initial", querySelector: () => ({}) };
+  const frame = {
+    src: "", contentWindow: {}, contentDocument: child, addEventListener, focus: () => focused++,
+  };
+  const document = { title: "", querySelector: () => frame };
+  const window: Record<string, unknown> = { location, document, addEventListener };
+  class MutationObserver {
+    constructor(fn: () => void) { events.changed = fn; }
+    observe() {}
+    disconnect() {}
+  }
+  runInNewContext(/<script>([\s\S]*?)<\/script>/.exec(html)![1],
+    { window, document, location, MutationObserver }, { timeout: 1000 });
+  assert.equal(frame.src, "/app?timing=1&workers=0#test");
+  assert.equal(window.__review, undefined);
+  const hook = { state: () => "ok" };
+  const config = { res: "1080p" };
+  frame.contentWindow = { __review: hook, __REVIEW__: config };
+  events.load();
+  assert.equal(window.__review, hook);
+  assert.equal(window.__REVIEW__, config);
+  assert.equal(document.title, child.title);
+  child.title = "Film - review";
+  events.changed();
+  assert.equal(document.title, child.title);
+  events.focus();
+  assert.equal(focused, 2);
+  frame.contentWindow = {};
+  assert.equal(window.__review, undefined);
+  const app = new URL(frame.src, location);
+  const page = await get(app);
+  for (const response of [rootResponse, page]) {
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.headers.get("content-security-policy"), "frame-ancestors 'self'");
+    assert.equal(response.headers.get("x-frame-options"), "SAMEORIGIN");
+  }
+  const body = await page.text();
+  assert.match(body, /window\.__REVIEW__ = /);
+  assert.match(body, /src="page.js"/);
+  assert.match(body, /href="page.css"/);
+  for (const path of ["page.js", "page.css", "scan/scene.ply", "api/state", "scan-worker.js?v=worker"]) {
+    const asset = await get(new URL(path, app));
+    assert.equal(asset.status, 200, path);
+    await asset.body?.cancel();
+  }
+});
 
 test("worker-only rebuilds serve the current script and hash without changing the page", TEST_TIMEOUT, async t => {
   const p = tempProject(TEST_PROJECT);
@@ -213,7 +288,7 @@ test(
     s = await startServer({ projectDir: p, res: "preview", open: false });
 
     assert.match(s.url, /^http:\/\/127\.0\.0\.1:\d+$/);
-    const htmlRes = await fetch(s.url + "/");
+    const htmlRes = await fetch(s.url + "/app");
     assert.equal(htmlRes.status, 200);
     // No other site may frame the window: the page, the API and error responses all say so.
     for (const r of [htmlRes, await fetch(s.url + "/api/film"), await fetch(s.url + "/no-such-path")]) {
@@ -651,7 +726,7 @@ test(
 );
 
 test(
-  "a bundle that fails to build still serves GET / with the error in words and sets /api/state error",
+  "a bundle that fails to build still serves GET /app with the error in words and sets /api/state error",
   TEST_TIMEOUT,
   async (t) => {
     const p = tempProject(TEST_PROJECT, { name: "bad bundle" });
@@ -664,10 +739,11 @@ test(
     writeFileSync(phonePath, `${readFileSync(phonePath, "utf8")}\nexport const BROKEN = ;\n`, "utf8");
     s = await startServer({ projectDir: p, res: "preview", open: false });
 
-    const pageRes = await fetch(s.url + "/");
+    const pageRes = await fetch(s.url + "/app");
     assert.equal(pageRes.status, 200);
     const html = await pageRes.text();
     assert.match(html, /id="error-banner" class="error-banner">/);
+    assert.match(html, /scan-drop/);
     assert.match(html, /phone\.ts/);
 
     const st = (await (await fetch(s.url + "/api/state")).json()) as {
@@ -1088,7 +1164,7 @@ for (const [kind, res, startSize, width] of [
       writeFileSync(new URL("./review/out/film.json", import.meta.url), JSON.stringify({ track: { shape: SHAPE }, engineKey: "test" }));`);
     server = await startServer({ projectDir: root, res, open: false,
       exportCommand: () => ({ command: process.execPath, args: [exporter] }) });
-    const html = await (await fetch(server.url, { signal: AbortSignal.timeout(3000) })).text();
+    const html = await (await fetch(server.url + "/app", { signal: AbortSignal.timeout(3000) })).text();
     const cfg = JSON.parse(/window\.__REVIEW__ = (\{[^;]+\});/.exec(html)![1]);
     assert.equal(html.includes('data-size="720p"'), kind === "radix");
     assert.equal(html.includes('data-shape="9:16"'), kind === "radix");
@@ -1105,7 +1181,7 @@ for (const [kind, res, startSize, width] of [
       assert.deepEqual(cfg.size, [640, 360]);
       const phone = join(root, "src/phone.ts");
       const config = async () => {
-        const html = await (await fetch(server!.url, { signal: AbortSignal.timeout(3000) })).text();
+        const html = await (await fetch(server!.url + "/app", { signal: AbortSignal.timeout(3000) })).text();
         return JSON.parse(/window\.__REVIEW__ = (\{[^;]+\});/.exec(html)![1]);
       };
       writeFileSync(phone, 'export const ENGINE_KIND = "radix";');

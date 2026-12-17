@@ -3,6 +3,7 @@ import { previewFilm, windowSizePx, type WindowSize } from "./previewShape.ts";
 import { createSwitches, filmEventIsCurrent } from "./switches.ts";
 import { createResizeQueue } from "./resizeQueue.ts";
 import { freshMountOptions, releaseTables, runFilmEvent, sameFilmKeys, type ScanTables } from "./remount.ts";
+import { canKeepTables, dropKeptTables, keepAndReload, takeKeptTables } from "./keptTables.ts";
 import type { Mode } from "@project/phone.ts";
 import type { Background, FilmDoc, Segment, Stale } from "../film-types.ts";
 import type { HistoryStep } from "../history.mts";
@@ -568,6 +569,7 @@ let watchError: string | null = null;
 let pendingWatchError: string | null = null;
 let pendingOwnSave: { literal: string; expiresAt: number } | null = null;
 let reloading = false;
+let hasKeeper = false;
 let eventSourceStarted = false;
 
 const currentMode = (): Mode => (lookMode === "final" ? "final" : "meter");
@@ -665,7 +667,16 @@ const saveSessionAndReload = (event?: FilmChangeEvent): void => {
     // ignore storage errors
   }
   if (event) timing?.reload();
-  window.location.reload();
+  const reload = () => window.location.reload();
+  if (hasKeeper && view && canKeepTables(view, state.ready, fatalError)) {
+    const outgoing = view;
+    view = null;
+    state.ready = false;
+    cancelRaf();
+    void keepAndReload(window, outgoing, reload);
+  } else {
+    reload();
+  }
 };
 
 const pruneLiveDraws = (now: number): void => {
@@ -2806,8 +2817,7 @@ const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | n
   if (exact !== "live") timing?.open("first-frame");
 };
 
-const mountScanView = async (doc: FilmDoc, background: Background | null, fromSaved: boolean, tables?: ScanTables): Promise<void> => {
-  const options = tables && await freshMountOptions(tables, fetchScanStamps, scanUrl);
+const mountScanView = async (doc: FilmDoc, background: Background | null, fromSaved: boolean, options?: ViewOptions): Promise<void> => {
   if (!switches) return mountAtCurrentSize(doc, background, fromSaved, options);
   const attempt = async () => {
     try {
@@ -2830,7 +2840,7 @@ const remountPreview = async (preview: FilmDoc): Promise<void> => {
   view = null;
   state.ready = false;
   const tables = await releaseTables(outgoing);
-  await mountScanView(preview, state.background, false, tables);
+  await mountScanView(preview, state.background, false, tables && await freshMountOptions(tables, fetchScanStamps, scanUrl));
   if (!view) throw new Error("The scan did not mount.");
 };
 
@@ -2887,7 +2897,7 @@ const reloadScanAfterRender = async (): Promise<void> => {
     return;
   }
   try {
-    await mountScanView(film, state.background, false, tables);
+    await mountScanView(film, state.background, false, tables && await freshMountOptions(tables, fetchScanStamps, scanUrl));
     rememberFilmKeys(film, state.bundleHash);
   } catch {
     saveSessionAndReload();
@@ -3017,6 +3027,7 @@ const init = async (): Promise<void> => {
 
   const renderRunningOnLoad = await renderView.syncOnLoad();
   if (renderRunningOnLoad) {
+    dropKeptTables(window);
     const deferredWatchError = pendingWatchError ?? initialWatchError;
     pendingWatchError = null;
     if (deferredWatchError) {
@@ -3043,7 +3054,17 @@ const init = async (): Promise<void> => {
   }
 
   const initialBg = saved && saved.hasBackground ? saved.background : film.background;
-  await mountScanView(film, initialBg, Boolean(saved && saved.hasBackground));
+  const fromSaved = Boolean(saved && saved.hasBackground);
+  const options = await takeKeptTables(window, fetchScanStamps, scanUrl);
+  hasKeeper = options !== undefined;
+  if (timing && hasKeeper) console.log(`[timing] open:kept ${options?.preloaded?.size ?? 0}`);
+  try {
+    await mountScanView(film, initialBg, fromSaved, options);
+  } catch (error) {
+    if (!options?.preloaded?.size) throw error;
+    options.preloaded.clear();
+    await mountScanView(film, initialBg, fromSaved);
+  }
   clearError();
   const deferredWatchError = pendingWatchError ?? initialWatchError;
   pendingWatchError = null;
@@ -3074,6 +3095,7 @@ const library = createLibraryView((open, time) => {
 });
 
 const initPromise: Promise<void> = init().catch((err) => {
+  dropKeptTables(window);
   connectEvents();
   showError(err);
 });

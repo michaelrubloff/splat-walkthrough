@@ -169,9 +169,9 @@ async function failure(ctx: Context) {
     result.reason = "WebGPU validation requires the WebGPU backend";
     return;
   }
-  const selected = () => page.evaluate<string>('document.querySelector("[data-size][aria-pressed=true]")?.dataset.size');
+  const selected = () => page.evaluate<string>('window.frames[0].document.querySelector("[data-size][aria-pressed=true]")?.dataset.size');
   // Change the stored preference so falling back to the startup size cannot pass.
-  await page.evaluate(`document.querySelector('[data-size="720p"]').click()`);
+  await page.evaluate(`window.frames[0].document.querySelector('[data-size="720p"]').click()`);
   while (await selected() !== "720p") await page.tick();
   const frame = Math.floor(job.info.film.track.frames.length / 2);
   if (!frame) throw Error("Session test requires at least two frames");

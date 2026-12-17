@@ -332,7 +332,8 @@ The HTTP server binds `127.0.0.1` only. All responses to JSON and page routes se
 
 | Method and path | Purpose and status codes |
 |---|---|
-| `GET` / `HEAD /` | Review window HTML page (`200`). |
+| `GET` / `HEAD /` | Open this address for the review window. The keeper frames `/app` with the same query and fragment and can retain decoded scans across engine edits. A browser reload starts fresh. |
+| `GET` / `HEAD /app` | Review window HTML page (`200`). Opening it directly bypasses the keeper. |
 | `GET` / `HEAD /page.js` | Bundled client JavaScript (`200`, or `500` JSON error if the bundle failed to build). |
 | `GET` / `HEAD /page.css` | Stylesheet (`200`). |
 | `GET /api/film` | Current `FilmDoc` JSON (`200`, or `500` JSON error if the film failed to build). |
