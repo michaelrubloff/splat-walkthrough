@@ -65,7 +65,11 @@ export function swapFault(search: string) {
 const { takeTables, syncEffectsGlow, replaceEffects, warmEffects } = projectPhone as Partial<Pick<
   typeof import("../../../core/src/phone.ts"), "takeTables" | "syncEffectsGlow" | "replaceEffects" | "warmEffects"
 >>;
-export type ViewOptions = { preloaded?: ScanTables; stamps?: FilmDoc["scanStamps"] };
+export type ViewOptions = {
+  preloaded?: ScanTables;
+  stamps?: FilmDoc["scanStamps"];
+  scanWorkers?: projectPhone.EngineOptions["scanWorkers"];
+};
 
 export const LIVE_SORT_TRIES = 0;
 const PORTAL_LIVE_SORT_TRIES = 1;
@@ -195,11 +199,13 @@ const createRadixView = async (
   const canReloadInPlace = typeof projectPhone.createEngine === "function";
   // The engine's own copy: it reads its effect values from these items every frame, and the page's film must stay the file's values.
   let liveFx = structuredClone(currentFilm.track.fx);
+  timing?.open("mount-start");
   const engine = (await makeEngine({
     width,
     height,
     host,
     plyUrl: scanUrl("scene.ply"),
+    ...(opts?.scanWorkers && { scanWorkers: opts.scanWorkers }),
     fileUrl: (file) => scanUrl(file),
     scene: currentFilm.track.scene,
     cam: currentFilm.track.camera,
@@ -211,6 +217,7 @@ const createRadixView = async (
       console.log(`[review] gpu: ${info.backend}, software=${info.software}, adapter=${info.adapter}`);
     },
   })) as RadixEngine;
+  timing?.open("engine-ready");
 
   engine.renderer.domElement.style.objectFit = "contain";
 
@@ -486,6 +493,7 @@ const createSparkView = async (
   host: HTMLElement,
   film: FilmDoc,
   size: [number, number],
+  opts?: ViewOptions,
 ): Promise<View> => {
   const [width, height] = size;
   let currentFilm = film;
@@ -494,17 +502,20 @@ const createSparkView = async (
   const canReloadInPlace = typeof projectPhone.createEngine === "function";
   // The engine's own copy: it reads its effect values from these items every frame, and the page's film must stay the file's values.
   const liveFx = structuredClone(currentFilm.track.fx);
+  timing?.open("mount-start");
   const engine = (await makeEngine({
     width,
     height,
     host,
     plyUrl: scanUrl("scene.ply"),
+    ...(opts?.scanWorkers && { scanWorkers: opts.scanWorkers }),
     fileUrl: (file) => scanUrl(file),
     scene: currentFilm.track.scene,
     cam: currentFilm.track.camera,
     film: currentFilm.track.film,
     fx: liveFx,
   })) as SparkEngine;
+  timing?.open("engine-ready");
 
   const supportsSky = (): boolean => currentFilm.supports.sky ?? currentFilm.supports.background;
 
@@ -793,5 +804,5 @@ export const createView = async (
   const path = enginePathFor(projectPhone);
   return path === "radix"
     ? createRadixView(host, film, size, px => useLiveLight(path, px, isPlaying()), opts)
-    : createSparkView(host, film, size);
+    : createSparkView(host, film, size, opts);
 };

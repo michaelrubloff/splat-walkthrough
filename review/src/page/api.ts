@@ -13,8 +13,20 @@ export type ServerState = {
   fxKey?: string;
   walkKey?: string;
   bundleHash: string;
+  scanWorkerHash?: string;
   error: string | null;
 };
+
+export function scanWorkerOptions({ scanWorkerHash, search, hardwareConcurrency }: {
+  scanWorkerHash?: string; search: string; hardwareConcurrency?: number;
+}) {
+  if (!scanWorkerHash) return;
+  const value = new URLSearchParams(search).get("workers");
+  if (value === "0") return;
+  const override = value && /^\d+$/.test(value) ? Number(value) : 0;
+  const count = override >= 1 && override <= 32 ? override : Math.min(16, Math.max(1, (hardwareConcurrency ?? 4) - 2));
+  return { url: `/scan-worker.js?v=${scanWorkerHash}`, count };
+}
 
 export const scanUrl = (name: string): string => `scan/${encodeURIComponent(name)}`;
 export const mediaUrl = (name: string): string => `media/${encodeURIComponent(name)}`;

@@ -11,7 +11,7 @@ const hook = registerHooks({ resolve(name, context, next) {
 } });
 after(() => hook.deregister());
 const { ArrayData, SplatFiles } = await import("@sparkjsdev/radix/core");
-const { decodePlyStream, loadPlyStream, planChunks, readPlyLayout, decodePlyRows, loadPlyParallel, PlyWorkerPool } =
+const { decodePlyStream, loadPlyStream, planChunks, readPlyLayout, decodePlyRows, loadPlyParallel, PlyWorkerPool, PlyWorkerStartError } =
   await import("../src/plyStream.ts");
 
 const scalar = {
@@ -262,6 +262,7 @@ function fakeWorkers(t: TestContext, run: (job: PlyJob, post: (reply: PlyReply, 
   const jobs: PlyJob[] = [];
   class FakeWorker {
     onmessage?: (event: { data: PlyReply }) => void;
+    onerror?: (event: { message: string }) => void;
     terminated = false;
     busy = false;
     postMessage(job: PlyJob) {
@@ -328,6 +329,30 @@ test("parallel scans share the same worker limit and skip workers for empty scan
   assert.equal(empty.count, 0);
   assert.equal(fake.instances.length, 2);
 });
+
+for (const replied of [false, true]) {
+  test(`pool classifies an error event ${replied ? "after" : "before"} that worker's first reply`, timeout, async t => {
+    const bytes = ply(points, 1);
+    serveRanges(t, bytes);
+    const layout = await readPlyLayout("scan.ply", { signal: t.signal });
+    const range = { url: "scan.ply", layout, rows: 1, start: layout.dataStart, end: layout.dataStart + layout.rowBytes - 1 };
+    const { handlePlyMessage } = await import("../src/plyWorker.ts");
+    const fake = fakeWorkers(t, (job, post) => {
+      if (job.id === 0) void handlePlyMessage(job, post);
+    });
+    const pool = new PlyWorkerPool(workers, fake.workerFactory);
+    t.after(() => pool.terminate());
+    const first = pool.decode(range);
+    const second = pool.decode(range);
+    await first;
+    const pending = [second, pool.decode(range), pool.decode(range)];
+    fake.instances[replied ? 0 : 1].onerror!({ message: "script failed" });
+    await Promise.all([...pending, pool.decode(range)].map(job =>
+      assert.rejects(job, error => error instanceof Error && error.message.includes("script failed")
+        && (error instanceof PlyWorkerStartError) === !replied)));
+    assert.ok(fake.instances.every(w => w.terminated));
+  });
+}
 
 for (const reason of ["worker error", "abort", "constructor failure"]) {
   test(`parallel load stops all started workers on ${reason}`, timeout, async t => {
@@ -405,9 +430,17 @@ test("engine starts scans together, shares one worker and uploads in film order"
   assert.ok(fake.instances[0].terminated);
   assert.deepEqual(uploads, [8, 5, 8]);
 
-  for (const mode of ["no ranges", "constructor throws", "no Worker"]) {
+  const blocked = fakeWorkers(t, () => {});
+  for (const mode of ["no ranges", "script error", "constructor throws", "no Worker"]) {
     uploads.length = 0;
     const requests = serveRanges(t, ply(points, 3), mode !== "no ranges");
+    if (mode === "script error") Object.defineProperty(globalThis, "Worker", {
+      configurable: true, value: function(url: string) {
+        const worker = blocked.workerFactory(url);
+        queueMicrotask(() => worker.onerror?.({ message: "404" } as ErrorEvent));
+        return worker;
+      },
+    });
     if (mode === "constructor throws") Object.defineProperty(globalThis, "Worker", {
       configurable: true, value: function() { throw Error("disabled"); },
     });

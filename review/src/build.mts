@@ -7,8 +7,11 @@ import ts from "typescript";
 
 export type BundleReport = { arrow: boolean; holds: string[] };
 
+type Script = { hash: string; js: Uint8Array };
+export type PageBundle = Script & { worker?: Script; report: BundleReport; importer?: string };
+
 export type PageBuild = {
-  rebuild: () => Promise<{ hash: string; js: Uint8Array; report: BundleReport; importer?: string }>;
+  rebuild: () => Promise<PageBundle>;
   dispose: () => Promise<void>;
 };
 
@@ -271,6 +274,12 @@ const createReviewPlugin = (
       return { path: args.path, namespace: optNamespace };
     });
 
+    build.onResolve({ filter: /^@project\/plyStream\.ts$/ }, args => {
+      const path = resolve(projectSrc, "plyStream.ts");
+      if (existsSync(path) && isRadixPhoneFile(resolvePhonePath(projectSrc).path)) return { path };
+      return { path: args.path, namespace: optNamespace };
+    });
+
     build.onResolve({ filter: /^@project\/glow\.tsl\.ts$/ }, (args) => {
       const phone = resolvePhonePath(projectSrc);
       if (!isRadixPhoneFile(phone.path)) {
@@ -310,6 +319,7 @@ const createReviewPlugin = (
     });
 
     build.onLoad({ filter: /.*/, namespace: optNamespace }, (args) => {
+      if (args.path === "@project/plyStream.ts") return { contents: "export {};" };
       if (args.path === "@project/gfxItems.ts") {
         return { contents: "export const GFX = { items: [] };\n", loader: "js" };
       }
@@ -341,6 +351,8 @@ const describeBundle = (root: string, inputs: Metafile["inputs"], arrow: boolean
   return { report, importer: importer && projectPath(importer) };
 };
 
+const script = (js: Uint8Array): Script => ({ js, hash: createHash("sha256").update(js).digest("hex") });
+
 export const createPageBuild = async (projectDir: string): Promise<PageBuild> => {
   const root = resolve(projectDir);
   const projectSrc = resolve(root, "src");
@@ -350,6 +362,18 @@ export const createPageBuild = async (projectDir: string): Promise<PageBuild> =>
 
   let arrow = false;
   const plugins = [createReviewPlugin(projectSrc, threePkg, sparkPkg, radixPkg, () => arrow)];
+  const buildWorker = async (): Promise<Script | undefined> => {
+    if (!existsSync(resolve(projectSrc, "plyWorker.ts")) || reviewEngineKind(root) !== "radix") return;
+    try {
+      const result = await build({
+        entryPoints: ["@project/plyWorker.ts"], plugins, bundle: true,
+        format: "esm", target: "es2022", write: false, logLevel: "silent",
+      });
+      return script(result.outputFiles[0].contents);
+    } catch (error) {
+      console.warn("[review] Could not build the scan worker. Using the streaming loader.", error);
+    }
+  };
   const ctx = await context({
     entryPoints: [entryFile],
     bundle: true,
@@ -375,9 +399,8 @@ export const createPageBuild = async (projectDir: string): Promise<PageBuild> =>
       if (!out) {
         throw new Error("esbuild produced no output for page bundle");
       }
-      const js = new Uint8Array(out.contents);
-      const hash = createHash("sha256").update(js).digest("hex");
-      return { hash, js, ...describeBundle(root, res.metafile.inputs, arrow) };
+      const worker = await buildWorker();
+      return { ...script(out.contents), worker, ...describeBundle(root, res.metafile.inputs, arrow) };
     },
     dispose: async (): Promise<void> => {
       await ctx.dispose();

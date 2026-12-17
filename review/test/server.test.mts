@@ -24,6 +24,58 @@ const TEST_BG = process.env.REVIEW_TEST_BG || undefined;
 const REVIEW_CLI = resolve(import.meta.dirname, "..", "review.mts");
 const TEST_TIMEOUT = { timeout: 30_000 };
 
+test("worker-only rebuilds serve the current script and hash without changing the page", TEST_TIMEOUT, async t => {
+  const p = tempProject(TEST_PROJECT);
+  let running: Awaited<ReturnType<typeof startServer>> | undefined;
+  t.after(async () => {
+    await running?.close();
+    cleanupTempProject(p);
+  });
+  const entry = join(p, "src", "plyWorker.ts");
+  writeFileSync(entry, "first");
+  const server = await startServer({
+    projectDir: p, res: "preview", open: false,
+    pageBuild: {
+      async rebuild() {
+        const hash = existsSync(entry) && readFileSync(entry, "utf8");
+        return {
+          hash: "page", js: Buffer.from("page"), report: { arrow: false, holds: [] },
+          worker: hash ? { hash, js: Buffer.from("script-" + hash) } : undefined,
+        };
+      },
+      async dispose() {},
+    },
+  });
+  running = server;
+  const get = (path: string) => fetch(server.url + path, { signal: t.signal });
+  const state = async () => (await (await get("/api/state")).json()) as Record<string, string>;
+  const initial = await state();
+  assert.equal(initial.scanWorkerHash, "first");
+  const script = "/scan-worker.js?v=first";
+  const response = await get(script);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-type"), "text/javascript; charset=utf-8");
+  assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(await response.text(), "script-first");
+  for (const next of ["second", undefined]) {
+    if (next) writeFileSync(entry, next);
+    else unlinkSync(entry);
+    const deadline = Date.now() + 8000;
+    while ((await state()).scanWorkerHash !== next && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    const current = await state();
+    assert.equal(current.scanWorkerHash, next);
+    assert.equal(current.bundleHash, initial.bundleHash);
+    assert.equal("scanWorkerHash" in current, !!next);
+    const res = await get(script);
+    if (next) assert.equal(await res.text(), "script-second");
+    else assert.equal(res.status, 404);
+    assert.equal(await (await get("/page.js")).text(), "page");
+  }
+});
+
 test("scan stamps reflect a changed or removed scan without a film export", TEST_TIMEOUT, async (t) => {
   const p = tempProject(TEST_PROJECT, { name: "fresh-stamps" });
   let server: Awaited<ReturnType<typeof startServer>> | undefined;

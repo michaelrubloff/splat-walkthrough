@@ -19,7 +19,7 @@ import {
   writeBlockingBackground,
   writeBlockingShape,
 } from "./blockingEdit.mts";
-import { createPageBuild, reviewEngineKind, type PageBuild } from "./build.mts";
+import { createPageBuild, reviewEngineKind, type PageBuild, type PageBundle } from "./build.mts";
 import type { WindowSize } from "./page/previewShape.ts";
 import type { FilmDoc } from "./film-types.ts";
 import {
@@ -424,7 +424,7 @@ export const startServer = async (
   let film: FilmDoc | null = null;
   let filmJson: Buffer | null = null;
   const portalCheck = createPortalCheckStore();
-  let bundle: { hash: string; js: Uint8Array } | null = null;
+  let bundle: PageBundle | null = null;
   let error: string | null = null;
   let pageBuild = o.pageBuild;
   let lastReport = "";
@@ -598,18 +598,20 @@ export const startServer = async (
       return;
     }
 
-    if ((method === "GET" || method === "HEAD") && pathname === "/page.js") {
-      if (!bundle) {
+    if ((method === "GET" || method === "HEAD") && (pathname === "/page.js" || pathname === "/scan-worker.js")) {
+      const script = pathname === "/page.js" ? bundle : bundle?.worker;
+      if (!script && pathname === "/scan-worker.js") return sendNotFound(res);
+      if (!script) {
         sendJson(res, 500, { error: error ?? "page bundle is not available" });
         return;
       }
       res.writeHead(200, {
         "content-type": "text/javascript; charset=utf-8",
-        "content-length": String(bundle.js.byteLength),
+        "content-length": String(script.js.byteLength),
         "cache-control": "no-store",
         "x-content-type-options": "nosniff",
       });
-      res.end(method === "HEAD" ? undefined : Buffer.from(bundle.js));
+      res.end(method === "HEAD" ? undefined : Buffer.from(script.js));
       return;
     }
 
@@ -676,6 +678,7 @@ export const startServer = async (
         fxKey: film?.fxKey,
         walkKey: film?.walkKey,
         bundleHash: bundle ? bundle.hash : "",
+        scanWorkerHash: bundle?.worker?.hash,
         error,
       });
       return;
@@ -1101,8 +1104,8 @@ export const startServer = async (
     api: 1,
   };
 
-  let stagedBundle: { hash: string; js: Uint8Array } | null = null;
-  let activeRebuild: Promise<{ hash: string; js: Uint8Array }> | null = null;
+  let stagedBundle: PageBundle | null = null;
+  let activeRebuild: Promise<PageBundle> | null = null;
   const watchedBuild: PageBuild = {
     rebuild: async () => {
       if (closed) {
@@ -1111,6 +1114,8 @@ export const startServer = async (
       const task = (async () => {
         const built = await rebuildPage();
         stagedBundle = built;
+        // A worker-only edit emits no film event. A changed page still waits for its matching film.
+        if (bundle?.hash === built.hash) bundle = built;
         return built;
       })();
       activeRebuild = task;

@@ -367,9 +367,14 @@ export class PlyWorkerPool {
 
   // Look up the current job so an idle worker never retains a resolved table promise.
   private listen(worker: Worker) {
-    worker.onerror = event => this.terminate(new Error(`plyStream: worker failed: ${event.message}`));
+    let replied = false;
+    worker.onerror = event => {
+      const message = `plyStream: worker failed: ${event.message}`;
+      this.terminate(replied ? new Error(message) : new PlyWorkerStartError(message));
+    };
     worker.onmessageerror = () => this.terminate(new Error("plyStream: unreadable worker message"));
     worker.onmessage = ({ data }: MessageEvent<PlyReply>) => {
+      replied = true;
       const pending = this.active.get(worker);
       if (!pending || data?.id !== pending.job.id) return this.terminate(new Error("plyStream: wrong chunk id"));
       if ("error" in data) return this.terminate(new Error(`plyStream: worker failed: ${data.error}`));
