@@ -1,9 +1,12 @@
-import { Sh, SplatMath, Splats, type SplatData } from "@sparkjsdev/radix/core";
+import { ArrayData, Sh, SplatMath, Splats, type SplatData, type TransferableArrayData } from "@sparkjsdev/radix/core";
+import type { PlyJob, PlyReply } from "./plyWorker.ts";
 
 type Options = { onProgress?: (fraction: number) => void; sh?: boolean };
 type ReadScalar = (view: DataView, offset: number) => number;
 type Scalar = { bytes: number; scale: number; read: ReadScalar };
 type Element = { name: string; count: number; stride: number; fields: Map<string, { type: Scalar; offset: number }> };
+export type PlyLayout = { headerLines: string[]; dataStart: number; rowBytes: number; count: number; totalBytes: number };
+const headerLimit = 64 * 1024;
 
 function unsupported(reason: string): never {
   throw new Error(`plyStream: unsupported ${reason}`);
@@ -83,14 +86,15 @@ function chunkReader(stream: ReadableStream<Uint8Array>) {
   } };
 }
 
-async function readHeader(read: ReturnType<typeof chunkReader>["read"]) {
-  const line = new Uint8Array(64 * 1024); // The header limit in Radix core/ply.ts.
+async function readHeader(read: ReturnType<typeof chunkReader>["read"], limited = false) {
+  const line = new Uint8Array(headerLimit); // The header limit in Radix core/ply.ts.
   const decoder = new TextDecoder();
   const lines: string[] = [];
   let length = 0;
   let headerBytes = 0;
   for (;;) {
     const { value, done } = await read();
+    if (done && limited && headerBytes === headerLimit) unsupported("header over 64 KiB");
     if (done) throw new Error("plyStream: header ended unexpectedly");
     for (let i = 0; i < value.length; i++) {
       if (++headerBytes > line.length) unsupported("header over 64 KiB");
@@ -100,7 +104,7 @@ async function readHeader(read: ReturnType<typeof chunkReader>["read"]) {
         continue;
       }
       const text = decoder.decode(line.subarray(0, length)).replace(/\r$/, "");
-      if (text === "end_header") return { ...parseHeader(lines), tail: value.subarray(i + 1), headerBytes };
+      if (text === "end_header") return { ...parseHeader(lines), headerLines: lines, tail: value.subarray(i + 1), headerBytes };
       if (!lines.length && text !== "ply") unsupported("file signature");
       lines.push(text);
       length = 0;
@@ -193,12 +197,15 @@ function vertexDecoder(vertex: Element, comments: string[], sh: boolean | undefi
   return { data, write };
 }
 
-export async function decodePlyStream(stream: ReadableStream<Uint8Array>,
-  { totalBytes, onProgress, sh }: Options & { totalBytes?: number } = {}): Promise<SplatData> {
+async function decodeStream(stream: ReadableStream<Uint8Array>,
+  { totalBytes, onProgress, sh }: Options & { totalBytes?: number }, slice?: { layout: PlyLayout; rows: number }): Promise<SplatData> {
   const { reader, read } = chunkReader(stream);
   try {
-    const header = await readHeader(read);
+    const header = slice
+      ? { ...parseHeader(slice.layout.headerLines), skip: 0, headerBytes: 0, tail: new Uint8Array(0) }
+      : await readHeader(read);
     const { vertex, comments } = header;
+    if (slice) vertex.count = slice.rows;
     let { skip, headerBytes: consumed } = header;
     const { data, write } = vertexDecoder(vertex, comments, sh);
     const partial = new Uint8Array(vertex.stride);
@@ -238,6 +245,10 @@ export async function decodePlyStream(stream: ReadableStream<Uint8Array>,
     consume(header.tail);
     header.tail = new Uint8Array(0); // Release the header chunk before requesting the next one.
     for (;;) {
+      if (slice && row === vertex.count) {
+        await reader.cancel();
+        break;
+      }
       const { value, done } = await read();
       if (done) break;
       consume(value);
@@ -253,10 +264,186 @@ export async function decodePlyStream(stream: ReadableStream<Uint8Array>,
   }
 }
 
+export function decodePlyStream(stream: ReadableStream<Uint8Array>,
+  options: Options & { totalBytes?: number } = {}): Promise<SplatData> {
+  return decodeStream(stream, options);
+}
+
+export function decodePlyRows(stream: ReadableStream<Uint8Array>, layout: PlyLayout, rows: number,
+  options: Pick<Options, "sh"> = {}): Promise<SplatData> {
+  return decodeStream(stream, options, { layout, rows });
+}
+
 export async function loadPlyStream(url: string, { signal, onProgress, sh }: Options & { signal?: AbortSignal } = {}): Promise<SplatData> {
   const response = await fetch(url, { signal });
   if (!response.ok) throw new Error(`plyStream: HTTP ${response.status} loading ${url}`);
   if (!response.body) throw new Error("plyStream: response has no body");
   const totalBytes = Number(response.headers.get("Content-Length"));
   return decodePlyStream(response.body, { totalBytes, onProgress, sh });
+}
+
+export async function fetchPlyRange(url: string, start: number, end: number, signal?: AbortSignal) {
+  const response = await fetch(url, { headers: { Range: `bytes=${start}-${end}` }, signal });
+  const range = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(response.headers.get("Content-Range") ?? "");
+  const totalBytes = Number(range?.[3]);
+  if (response.status !== 206 || !range || !Number.isSafeInteger(totalBytes) ||
+      Number(range[1]) !== start || Number(range[2]) !== Math.min(end, totalBytes - 1)) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`plyStream: no ranges (HTTP ${response.status}) loading ${url}`);
+  }
+  if (!response.body) throw new Error("plyStream: response has no body");
+  return { body: response.body, totalBytes };
+}
+
+export async function readPlyLayout(url: string, { signal }: { signal?: AbortSignal } = {}): Promise<PlyLayout> {
+  const { body, totalBytes } = await fetchPlyRange(url, 0, headerLimit - 1, signal);
+  const { reader, read } = chunkReader(body);
+  try {
+    const { vertex, skip, headerBytes, headerLines } = await readHeader(read, totalBytes > headerLimit);
+    const dataStart = headerBytes + skip;
+    if (dataStart + vertex.count * vertex.stride > totalBytes) {
+      throw new Error("plyStream: vertex data ended unexpectedly");
+    }
+    return { headerLines, dataStart, rowBytes: vertex.stride, count: vertex.count, totalBytes };
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+export function planChunks(count: number, rowsPerChunk = 1 << 20) {
+  if (!Number.isSafeInteger(rowsPerChunk) || rowsPerChunk < 1) throw new RangeError("plyStream: invalid chunk size");
+  const chunks: { row: number; rows: number }[] = [];
+  for (let row = 0; row < count; row += rowsPerChunk) chunks.push({ row, rows: Math.min(count - row, rowsPerChunk) });
+  return chunks;
+}
+
+type WorkerOptions = { url: string; count: number };
+type WorkerFactory = (url: string) => Worker;
+type Pending = { job: PlyJob; resolve: (table: TransferableArrayData) => void; reject: (error: Error) => void };
+
+export class PlyWorkerStartError extends Error {}
+
+// A film can share this queue across scans. Each worker accepts another range only after replying.
+export class PlyWorkerPool {
+  readonly count: number;
+  private readonly url: string;
+  private readonly factory: WorkerFactory;
+  private readonly idle: Worker[] = [];
+  private readonly active = new Map<Worker, Pending>();
+  private readonly waiting: Pending[] = [];
+  private stopped?: Error;
+  private nextId = 0;
+
+  constructor({ url, count }: WorkerOptions, factory: WorkerFactory = url => new Worker(url, { type: "module" })) {
+    if (!Number.isSafeInteger(count) || count < 1) throw new RangeError("plyStream: invalid worker count");
+    this.url = url;
+    this.count = count;
+    this.factory = factory;
+  }
+
+  decode(range: Omit<PlyJob, "id">): Promise<TransferableArrayData> {
+    return new Promise((resolve, reject) => {
+      if (this.stopped) return reject(this.stopped);
+      const pending = { job: { ...range, id: this.nextId++ }, resolve, reject };
+      let worker = this.idle.pop();
+      if (!worker && this.active.size === this.count) {
+        this.waiting.push(pending);
+        return;
+      }
+      if (!worker) {
+        try {
+          worker = this.factory(this.url);
+        } catch (cause) {
+          const error = new PlyWorkerStartError(`plyStream: worker construction failed: ${cause}`, { cause });
+          this.terminate(error);
+          return reject(error);
+        }
+        this.listen(worker);
+      }
+      this.send(worker, pending);
+    });
+  }
+
+  // Look up the current job so an idle worker never retains a resolved table promise.
+  private listen(worker: Worker) {
+    worker.onerror = event => this.terminate(new Error(`plyStream: worker failed: ${event.message}`));
+    worker.onmessageerror = () => this.terminate(new Error("plyStream: unreadable worker message"));
+    worker.onmessage = ({ data }: MessageEvent<PlyReply>) => {
+      const pending = this.active.get(worker);
+      if (!pending || data?.id !== pending.job.id) return this.terminate(new Error("plyStream: wrong chunk id"));
+      if ("error" in data) return this.terminate(new Error(`plyStream: worker failed: ${data.error}`));
+      this.active.delete(worker);
+      pending.resolve(data.table);
+      const next = this.waiting.shift();
+      if (next) this.send(worker, next);
+      else this.idle.push(worker);
+    };
+  }
+
+  private send(worker: Worker, pending: Pending) {
+    this.active.set(worker, pending);
+    try {
+      worker.postMessage(pending.job);
+    } catch (error) {
+      this.terminate(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  terminate(error = new Error("plyStream: worker pool closed")) {
+    if (this.stopped) return;
+    this.stopped = error;
+    for (const [worker, pending] of this.active) {
+      worker.terminate();
+      pending.reject(error);
+    }
+    for (const worker of this.idle) worker.terminate();
+    for (const pending of this.waiting) pending.reject(error);
+    this.active.clear();
+    this.idle.length = this.waiting.length = 0;
+  }
+}
+
+type ParallelOptions = Options & {
+  workers: WorkerOptions | PlyWorkerPool;
+  workerFactory?: WorkerFactory;
+  rowsPerChunk?: number;
+  signal?: AbortSignal;
+};
+
+export async function loadPlyParallel(url: string,
+  { workers, workerFactory, rowsPerChunk, signal, sh, onProgress }: ParallelOptions): Promise<SplatData> {
+  signal?.throwIfAborted();
+  const layout = await readPlyLayout(url, { signal });
+  signal?.throwIfAborted();
+  const { vertex, comments } = parseHeader(layout.headerLines);
+  const { data } = vertexDecoder(vertex, comments, sh);
+  const chunks = planChunks(layout.count, rowsPerChunk);
+  const pool = workers instanceof PlyWorkerPool ? workers : new PlyWorkerPool(workers, workerFactory);
+  const abort = () => pool.terminate(signal!.reason);
+  signal?.addEventListener("abort", abort, { once: true });
+  let next = 0;
+  let done = 0;
+  async function run() {
+    while (next < chunks.length) {
+      const { row, rows } = chunks[next++];
+      const start = layout.dataStart + row * layout.rowBytes;
+      const end = start + rows * layout.rowBytes - 1;
+      const table = await pool.decode({ url, start, end, layout, rows, sh });
+      signal?.throwIfAborted();
+      if (table.count !== rows) throw new Error("plyStream: wrong chunk size");
+      data.copyFrom(ArrayData.fromTransferable(table), { dstStart: row, count: rows });
+      done += rows;
+      onProgress?.(done / layout.count);
+    }
+  }
+  try {
+    await Promise.all(Array.from({ length: Math.min(pool.count, chunks.length) }, run));
+    signal?.throwIfAborted();
+    if (!layout.count) onProgress?.(1);
+    return data;
+  } finally {
+    signal?.removeEventListener("abort", abort);
+    if (pool !== workers) pool.terminate();
+  }
 }
