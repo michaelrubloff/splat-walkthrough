@@ -115,7 +115,7 @@ tools/popcheck.py <video>             no flash and no dark frame
 ## A film of several places
 
 Each place is a capture surveyed on its own. Every survey and planning tool below takes `--place <name|index>` and
-then works in that place's own frame, with its own files (`tools/out/clearance_1.npz`, `plan_1.png`, `splats_1.npy`,
+then works in that place's own frame, with its own files (`tools/out/clearance_1.npz`, `plan_1.png`,
 its entry in `src/generated/floors.json`). Without the flag a tool works on the first place, as in any project.
 
 ```
@@ -139,7 +139,7 @@ is in that place.
 ```
 tools/plystats.py <ply>             splat count, bounds, axis histograms (find up and the floor), colors, scales
 tools/proj.py <ply> <out.png>       density projections onto the three axis planes
-tools/scene.py                      shared scene access for the tools (caches the splats in tools/out/splats.npy)
+tools/scene.py                      scene access and one decoded splat array per capture in ~/splat-cache
 tools/floorfit.py [box] [--skip b]  floor plane in the room frame: slope (mm/m) and height, for leveling (scene.json rot)
 tools/walls.py h0,h1 U0,V0,U1,V1    wall line fits near seed segments (room frame)
 tools/slab.py U|V lo,hi a0,a1       splat histogram across a thin slab, by height band: openings and doorway widths

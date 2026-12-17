@@ -104,3 +104,69 @@ Current projects draw with Radix on WebGPU and use the same sorted frame for pla
     trusting the window for a kind of film it has not shown before (a new effect, portals, another engine), render
     one frame and compare it with the paused frame; they must agree within 2 levels.
   - *Enforced: the window's `exact` mark; `review/test/film.test.mts` (the film file's track equals `export-track.mts`).*
+
+- **[shared-engine] One engine install per machine; a project links to it, one link per package.** 2026-12-17.
+  - A disk audit of one machine found 267 `node_modules` folders under the projects made with this skill, 92 GB in
+    all: every project and every proof scaffold had run its own `npm ci`. About 80 of them were the same 0.75 GB
+    Remotion install, and 24 GB of the total was the same headless browser, which Remotion downloads into
+    `node_modules/.remotion` on a project's first render. The scan never had this problem: it is a hard link.
+  - Linking a project's whole `node_modules` to one shared folder is not enough. Remotion keeps its bundle cache in
+    `node_modules/.cache/webpack` and, when it finds a cache there that belongs to another project, deletes all of
+    them (`@remotion/cli` `setup-cache.js`, `other-exists`): two projects would clear each other's cache at every
+    render. And `npm install`, run in such a project by mistake, wrote through the links to `.bin` and to the scope
+    folders (`@types`, `@remotion`) and left the shared install without `@remotion/cli` and `@types/react`.
+  - Rule: `tools/deps.py install <project>` (what `new_scan.py --install` runs) installs an engine once per machine,
+    in `~/splat-engines/<engine>-<key>`, where the key is the project's `package.json`, `package-lock.json`,
+    `vendor/`, `.puppeteerrc.cjs` and `.npmrc` without the project's name, with the system and processor. The project's `node_modules` is a real folder that
+    holds one link per package (a scoped package by itself, inside a real `@scope` folder), a link to `.remotion`,
+    copies of the `.bin` shims, and the project's own `.cache`. Remotion's browser is fetched into the install when
+    it is made (when that fetch fails, the first render downloads it there). To change a project's packages, give it its own first: `deps.py install <project> --local`.
+  - Measured on Windows, 2026-12-17, with a 97 MB scan: 6 Remotion frames, 4 HyperFrames frames and 4 PlayCanvas
+    frames rendered from a linked project are byte for byte the frames of a project with its own `npm ci`; two
+    linked Remotion projects rendering at once each keep their own cache; `npm install`, `npm install <package>`,
+    `npm ci` and `remotion upgrade` in a linked project left every file of the shared install unchanged (npm
+    replaces the links with its own copies and leaves the marker, so a project counts as having its own packages
+    as soon as one package there is a real folder, and `install` then deletes nothing without `--replace`). The second
+    project of an engine installs in under a second. Not yet run on macOS or Linux, where the links are symbolic
+    links.
+  - A second reader, given only the code and asked for ways it deletes what it should not, found eight in the
+    first version, seven of them reproduced: `prune` deleted any folder in the store folder that was not a finished
+    install (a store pointed at a folder of projects would have lost them); a store named by a relative path or
+    through a link at install time looked unused at prune time; a prune stopped part way left an emptied install
+    marked finished. Rule for a tool that deletes: it touches only names it made (`<engine>-<16 hex>`), compares
+    places by their resolved paths, removes the "finished" mark before the contents, and is read by someone who did
+    not write it before it ships.
+  - A third reader, another model given the finished branch, found more of the same kind: a folder in the store
+    was still deleted on its name alone (it now needs the tool's own file inside); a project on an unplugged Mac
+    volume counted as gone, because only a Windows drive letter was checked (the volume is now recorded with the
+    project); two spellings of one folder on a volume that ignores case compared unequal (`os.path.samefile` now);
+    `--replace` deleted a project's packages before it knew the links could be made (they step aside and come back
+    on failure); and an engine update left the old engine's scope folders and command shims behind.
+  - Install and prune now lock the store for selection, publication, registration and removal. Each build has
+    its own staging lock during package and browser setup. The system releases the locks on process exit.
+    Tests on Windows killed a lock holder and tried prune during linking with simulated package installs.
+  - The Python tools share one capture-space array in `~/splat-cache` across projects and places. The key combines
+    decoder version, size and the same sampled digest as `new_scan.py`. A synthetic scan on Windows gave the
+    previous array byte for byte, including with two writers. On a real 243 MB scan (3.75 million splats kept,
+    Windows, 2026-12-17) the shared array equals the old decoder's byte for byte, the entry is 115 MB, the first
+    open took 0.8 s and later opens 0.01 s, and a second project of the same scan opened it with no copy of its
+    own. A multi-GB scan and macOS have not been measured for this change.
+  - *Enforced: `tools/tests/test_deps.py` (the layout, sharing, repair, removal that never touches the install,
+    prune, and one test per finding of both reviews), `tools/tests/test_decode_cache.py`, `new_scan.py --install`
+    and `tools/deps_test.py` on a machine
+    (`MAC.md`).*
+- **[project-disk] A project keeps only what cannot be made again; the rest has a clean command.** 2026-12-17.
+  - The same audit: the projects of one machine showed 1.18 TB. About 0.9 TB of that was the scans counted once per
+    hard link, which cost nothing. The real cost was three things nobody removed: the engine installs
+    (`[shared-engine]`), 41 GB of image sequences in 90 folders from adapter proofs, several of them plain reruns
+    written beside the first run (`final`, `final_again`; `rm_run`, `rm_run2`), and the tools' caches (a
+    `tools/out/splats.npy` of about 330 MB in every project of one scan). A normal film's project was 4 to 5 GB;
+    the proof matrix, a full project per engine per variant and all of them kept, was most of the rest.
+  - Rule: when measuring a folder of projects, count a file with several hard links once. A proof's record is its
+    numbers and stills; its scaffolds are deleted when those are written down, and a rerun reuses the folder name.
+    `tools/clean.py` lists what a project can make again by category, with the command that makes each again, and
+    deletes only with `--apply` and a named category; it never deletes the scan, a file in `out/` itself, the
+    voice, the review notes, or a file in `tools/out` it has no rule for. An image sequence is 20 or more files of
+    one name whose numbers go up by one step: twenty numbered photographs in a folder are not one.
+  - *Enforced: `tools/clean.py` and `tools/tests/test_clean.py`; the retro's step 7 (`stages/6-retro.md`); habit for
+    proof scaffolds.*

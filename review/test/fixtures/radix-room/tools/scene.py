@@ -3,8 +3,13 @@
 src/scene.json holds the capture -> world transform and the room frame:
   world = scale * R(ply) - [0, floor, 0]   (meters, up = +Y, floor at y = 0)
   R = identity, or a 180-degree turn about X when the capture is upside down (flipX).
-The raw splats are cached once in tools/out/splats.npy (opacity > 0.05), so the tools
-don't re-read the 2.4 GB PLY each run.
+Projects share one read-only array of raw splats (opacity > 0.05) per capture in ~/splat-cache. Set SPLAT_CACHE
+to a different folder on this machine. The copied tools have no reliable path back to the skill's settings.
+The key includes the decoder version, size and SHA-256 of the first and last 4 MiB (all bytes up to 8 MiB),
+as in new_scan.py. This bounds the read on every open, even for copies. An edit confined to the middle of a
+larger scan that preserves its size needs manual eviction with the skill's clean.py --shared-caches.
+On a cache error the same entry goes in tools/out/ instead. Old splats.npy and splats_<k>.npy lack a capture
+identity, so they stay untouched until clean.py --caches. Neither cache holds the project's world transform.
 Room frame: world (x, z) = C + u*A + v*N; u, v in meters. A x N = -up, so a plan
 drawn with +U to the right and +V downward is a true view from above.
 
@@ -12,16 +17,24 @@ A film of several places (src/scene.json "places" and "portals"; src/places.ts).
 in its own frame, exactly like a single capture. Any tool takes `--place <name|index>` to work on that place
 (default: the first): this module reads the flag and takes it off sys.argv, so a tool's own arguments stay where
 they were. Everything below (CFG, raw, world, the room frame) is then that place's, and its files carry its index:
-out('clearance.npz') is tools/out/clearance_1.npz for place 1, the splat cache tools/out/splats_1.npy, its floor map
+out('clearance.npz') is tools/out/clearance_1.npz for place 1, its floor map
 an entry of src/generated/floors.json. The first place keeps the plain names.
 Tools that follow the walk (qa, afdepth, focuscheck) need every place in ONE world: film() reads
 tools/out/places.json (written by scripts/export-timeline.mts) and to_place(k, p) takes world points into place k.
 """
-import json, os, sys
+import hashlib
+import json
+import os
+import stat
+import sys
+import tempfile
+import time
+from pathlib import Path
+
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ALL = json.load(open(os.path.join(ROOT, 'src', 'scene.json')))
+ALL = json.loads((Path(ROOT) / 'src/scene.json').read_bytes())
 DEFS = [ALL] + list(ALL.get('places', []))
 NAMES = [d.get('name', 'first' if k == 0 else f'place{k}') for k, d in enumerate(DEFS)]
 _ROOM0 = {'C': [0, 0], 'A': [1, 0], 'N': [0, 1]}
@@ -62,10 +75,9 @@ def out(name, place=None):
 
 def select(place):
     """Make `place` the one this module's CFG, raw(), world() and room frame are about."""
-    global PLACE, CFG, CACHE, C, A, N
+    global PLACE, CFG, C, A, N
     PLACE = place_index(place)
     CFG = DEFS[PLACE]
-    CACHE = out('splats.npy')
     room = CFG.get('room', _ROOM0)
     C, A, N = np.array(room['C']), np.array(room['A']), np.array(room['N'])
 
@@ -83,27 +95,135 @@ def read_ply_header(path):
     return len(hdr), props, n
 
 
-def raw(place=None):
-    """Structured array of the raw (capture-space) splats: x y z op r g b smax."""
-    k = PLACE if place is None else place_index(place)
-    cfg, cache = DEFS[k], out('splats.npy', k)
-    if os.path.exists(cache):
-        return np.load(cache, mmap_mode='r')
-    off, props, n = read_ply_header(cfg['ply'])
-    d = np.memmap(cfg['ply'], dtype=np.float32, mode='r', offset=off, shape=(n, len(props)))
+SCHEMA = 1  # bump when the decoder or the array layout changes
+SPLATS = np.dtype([(c, 'f4') for c in ('x', 'y', 'z', 'op', 'r', 'g', 'b', 'smax')])
+
+
+def capture_key(path, chunk=4 * 1024 * 1024):
+    with open(path, 'rb') as f:
+        size = os.fstat(f.fileno()).st_size
+        digest = hashlib.sha256(f.read(chunk))
+        if size > chunk:
+            f.seek(max(chunk, size - chunk))
+            digest.update(f.read(chunk))
+    return dict(made_by='scene.raw', schema=SCHEMA, size=size, digest=digest.hexdigest())
+
+
+def _decode(path):
+    off, props, n = read_ply_header(path)
+    d = np.memmap(path, dtype=np.float32, mode='r', offset=off, shape=(n, len(props)))
     P = {p: i for i, p in enumerate(props)}
     op = 1 / (1 + np.exp(-np.array(d[:, P['opacity']])))
     keep = op > 0.05
-    arr = np.zeros(int(keep.sum()), dtype=[(c, 'f4') for c in ('x', 'y', 'z', 'op', 'r', 'g', 'b', 'smax')])
+    arr = np.zeros(int(keep.sum()), dtype=SPLATS)
     for c in 'xyz':
         arr[c] = np.array(d[:, P[c]])[keep]
     arr['op'] = op[keep]
     for i, c in zip(range(3), 'rgb'):
         arr[c] = np.clip(0.5 + 0.2820948 * np.array(d[:, P[f'f_dc_{i}']])[keep], 0, 1)
     arr['smax'] = np.exp(np.max(np.stack([np.array(d[:, P[f'scale_{i}']])[keep] for i in range(3)], 1), 1))
-    os.makedirs(os.path.dirname(cache), exist_ok=True)
-    np.save(cache, arr)
-    return np.load(cache, mmap_mode='r')
+    return arr
+
+
+def _plain(path, kind):
+    st = path.lstat()
+    if (not kind(st.st_mode) or getattr(st, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or (stat.S_ISREG(st.st_mode) and st.st_nlink != 1)):
+        raise OSError(f'unsafe cache path {path}')
+    return st
+
+
+def _publish(entry, key, arr):
+    # Publish both files in one rename. A second writer cannot replace a nonempty directory, even on Unix.
+    part = Path(tempfile.mkdtemp(dir=entry.parent, prefix='.splats-'))
+    created = part.lstat()
+    try:
+        np.save(part / 'splats.npy', arr, allow_pickle=False)
+        now = time.time_ns()
+        info = dict(key, made_ns=now, last_used_ns=now, rows=len(arr))
+        (part / 'manifest.json').write_bytes((json.dumps(info) + '\n').encode())
+        try:
+            os.replace(part, entry)
+            part = None
+            return
+        except OSError:
+            if not os.path.lexists(entry):
+                raise
+    finally:
+        if (part is not None and os.path.samestat(created, _plain(part, stat.S_ISDIR))
+                and os.path.samefile(part.parent, entry.parent)):
+            for name in ('splats.npy', 'manifest.json'):
+                (part / name).unlink(missing_ok=True)
+            part.rmdir()
+
+
+def _open(entry, key):
+    _plain(entry, stat.S_ISDIR)
+    manifest, data = entry / 'manifest.json', entry / 'splats.npy'
+    if _plain(manifest, stat.S_ISREG).st_size > 4096:
+        raise ValueError('oversized manifest')
+    info = json.loads(manifest.read_bytes())
+    if (not isinstance(info, dict) or any(info.get(k) != v for k, v in key.items())
+            or any(type(info.get(k)) is not int for k in ('size', 'schema', 'rows', 'made_ns', 'last_used_ns'))
+            or not 0 < info['made_ns'] <= info['last_used_ns']):
+        raise ValueError('wrong capture or decoder')
+    _plain(data, stat.S_ISREG)
+    arr = np.load(data, mmap_mode='r', allow_pickle=False)
+    if not isinstance(arr, np.memmap) or arr.dtype != SPLATS or arr.shape != (info.get('rows'),):
+        raise ValueError('wrong splat array')
+    # Record the open, for clean.py --older-than. The array is good without it: a cache that cannot be written
+    # (read-only, or another tool holding the manifest) is still used, and only looks older than it is.
+    info['last_used_ns'] = max(info['last_used_ns'], time.time_ns())
+    temp = None
+    try:
+        fd, temp = tempfile.mkstemp(dir=entry, prefix='.used-')
+        with os.fdopen(fd, 'wb') as f:
+            f.write((json.dumps(info) + '\n').encode())
+        for attempt in range(6):  # on Windows another opener can hold the old manifest briefly while reading it
+            try:
+                os.replace(temp, manifest)
+                break
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.01 * (attempt + 1))
+    except OSError:
+        pass
+    finally:
+        if temp is not None:
+            Path(temp).unlink(missing_ok=True)
+    return arr
+
+
+def raw(place=None):
+    """Read-only structured array of capture-space splats, shared even when the place numbers differ."""
+    path = DEFS[PLACE if place is None else place_index(place)]['ply']
+    key = capture_key(path)
+    name = 'splats-v{schema}-{size}-{digest}'.format(**key)
+    arr = None
+    for shared in (True, False):
+        try:
+            root = (Path(os.path.expanduser(os.environ.get('SPLAT_CACHE') or '~/splat-cache')) if shared
+                    else Path(ROOT) / 'tools/out')
+            root.mkdir(parents=True, exist_ok=True)
+            _plain(root, stat.S_ISDIR)
+            entry = root / name
+            if not os.path.lexists(entry):
+                if arr is None:
+                    arr = _decode(path)
+                    if capture_key(path) != key:
+                        raise RuntimeError('the scan changed during decoding, try again')
+                _publish(entry, key, arr)
+            return _open(entry, key)
+        except (OSError, ValueError, EOFError, RecursionError) as exc:
+            if shared:
+                why = ' '.join(str(exc).splitlines())
+                print(f'scene: shared splat cache unavailable ({why}), using tools/out', file=sys.stderr)
+    # Both volumes full or read-only: the decoded data can still be used for this run.
+    if arr is None:
+        arr = _decode(path)
+    arr.flags.writeable = False
+    return arr
 
 
 def rotation(place=None):

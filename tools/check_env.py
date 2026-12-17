@@ -215,8 +215,8 @@ def check_disk(where, min_gib):
         where = where.parent
     free = shutil.disk_usage(where).free / 2**30
     what = f"{free:.1f} GiB free on the drive that holds {where}"
-    why = ("a project needs several GB: its engine (150 MB to 1 GB), renders, lossless frames and 4K+ masters "
-           "(several GB per film)")
+    why = ("a film needs several GB: its engine (150 MB to 700 MB, once per machine), renders, lossless frames and "
+           "4K+ masters (several GB per film)")
     fix = ("free some space, or keep the scan (and so its projects) on a drive with more room: a project is made "
            "beside its scan and must share its drive")
     if free < min_gib:
