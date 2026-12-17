@@ -354,6 +354,95 @@ class CleanTests(unittest.TestCase):
         self.assertTrue(locked.is_file())
         self.assertFalse(made["drafts"][1].exists())
 
+    # --- what a second evaluation found ---
+
+    def test_a_scan_with_no_other_copy_inside_node_modules_stops_deps(self):
+        self.own_node_modules()
+        only = write(self.project / "node_modules" / ".cache" / "original.ply", b"ply\n" + b"o" * 300)
+        before = files(self.project)
+        code, out, _ = run(self.project, "--deps", "--apply")
+        self.assertEqual(code, 1)
+        self.assertIn("move it out first", out)
+        self.assertTrue(only.is_file())
+        self.assertEqual(files(self.project), before)
+        code, out, _ = run(self.project, "--all", "--apply")
+        self.assertEqual(code, 1)
+        self.assertTrue(only.is_file())
+        self.assertTrue((self.project / "node_modules" / "remotion").is_dir())
+
+    def test_only_a_real_sequence_counts_as_frames(self):
+        photos = [f"lobby_{i}.jpg" for i in range(1, 9)] + [f"staircase{i}.png" for i in range(1, 9)] + \
+                 [f"approved_v{i}.png" for i in range(1, 9)]
+        self.assertEqual(clean.sequences(photos), [])
+        render = [f"f{i:05d}.png" for i in range(40)]
+        tenth = [f"element-{i:04d}.jpeg" for i in range(0, 300, 10)]
+        self.assertEqual(sorted(clean.sequences(render + photos + tenth)), sorted(render + tenth))
+        self.assertEqual(clean.sequences([f"f{i:05d}.png" for i in range(19)]), [])
+        scattered = [f"still_{n:04d}.png" for n in (3, 17, 40, 41, 90, 200, 201, 350, 351, 352, 500, 610, 611, 700,
+                                                    815, 816, 900, 1200, 1500, 1501, 1800, 2400)]
+        self.assertEqual(clean.sequences(scattered), [])
+        folder = self.project / "out" / "reference"
+        for name in photos + render:
+            write(folder / name, b"i" * 10)
+        code, _, _ = run(self.project, "--frames", "--apply")
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(e.name for e in folder.iterdir()), sorted(photos))
+
+    def test_a_file_with_several_names_is_counted_once_when_all_of_them_go(self):
+        a = write(self.project / "tools" / "out" / "splats.npy", b"n" * 5000)
+        os.link(a, self.project / "tools" / "out" / "splats_1.npy")
+        m = clean.measure([a, self.project / "tools" / "out" / "splats_1.npy"])
+        self.assertEqual((m["bytes"], m["linked"]), (5000, 0))
+        m = clean.measure([a])  # the other name stays: nothing is freed
+        self.assertEqual((m["bytes"], m["linked"]), (0, 1))
+
+    def test_a_failed_delete_never_changes_a_file_with_another_name(self):
+        kept = write(self.folder / "kept-elsewhere.bin", b"k" * 10)
+        twin = self.project / "tools" / "out" / "pv.mp4"
+        twin.parent.mkdir(parents=True, exist_ok=True)
+        os.link(kept, twin)
+        mode = os.stat(kept).st_mode
+        with mock.patch.object(clean.os, "unlink", side_effect=PermissionError("denied")), \
+                mock.patch.object(clean.os, "chmod") as chmod:
+            with self.assertRaises(PermissionError):
+                clean.delete_file(twin)
+        chmod.assert_not_called()
+        self.assertEqual(os.stat(kept).st_mode, mode)
+
+    def test_under_refuses_a_link_and_a_folder_inside_a_skill(self):
+        alias = self.folder / "alias"
+        deps.make_link(self.folder, alias)
+        code, _, out = run("--under", alias)
+        self.assertEqual(code, 2)
+        self.assertIn("is a link", out)
+        skill = self.folder / "skill"
+        write(skill / "SKILL.md", "#\n")
+        write(skill / "core" / "src" / "motion.ts", "export {};\n")
+        write(skill / "core" / "package.json", "{}")
+        code, _, out = run("--under", skill / "core")
+        self.assertEqual(code, 2)
+        self.assertIn("inside the skill folder", out)
+
+    def test_only_the_chosen_categories_are_looked_at(self):
+        add_regenerable(self.project)
+        self.own_node_modules()
+        with mock.patch.object(clean, "frame_rows", side_effect=AssertionError("walked the renders")), \
+                mock.patch.object(clean, "pycache_row", side_effect=AssertionError("looked for __pycache__")):
+            rows, kept = clean.plan(self.project, ["deps"])
+        self.assertEqual([r["category"] for r in rows], ["deps"])
+        self.assertEqual(kept, [])
+        with mock.patch.object(clean, "deps_row", side_effect=AssertionError("looked at node_modules")):
+            rows, _ = clean.plan(self.project, ["drafts"])
+        self.assertEqual({r["category"] for r in rows}, {"drafts"})
+
+    def test_the_printed_command_is_safe_to_paste(self):
+        if clean.WINDOWS:
+            self.assertEqual(clean.quoted("C:/films/A&B"), '"C:/films/A&B"')
+            self.assertEqual(clean.quoted("C:/films/kitchen"), "C:/films/kitchen")
+        else:
+            self.assertEqual(clean.quoted("/films/A&B"), "'/films/A&B'")
+            self.assertEqual(clean.quoted("/films/kitchen"), "/films/kitchen")
+
     def test_json_report(self):
         self.own_node_modules()
         add_regenerable(self.project)

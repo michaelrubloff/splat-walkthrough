@@ -120,7 +120,9 @@ def sync(project, dry_run):
     print(f"{len(changed)} file{'s' if len(changed) != 1 else ''} {action}.")
     if kept_graphics:
         graphics_upgrade_hint(project / "src/gfxItems.ts")
-    if "package.json" in changed or "package-lock.json" in changed:
+    # what an engine install is made from (tools/deps.py KEY_FILES and vendor/): any of them changing asks for another
+    engine_files = {"package.json", "package-lock.json", ".puppeteerrc.cjs", ".npmrc"}
+    if any(name in engine_files or name.startswith("vendor/") for name in changed):
         install = f'python -I {(TOOLS / "deps.py").as_posix()} install "{project}"'
         print(f"After syncing, run: {install}" if dry_run else f"Now run: {install}")
         print("  (it links the shared install that matches the new package files; in a project that keeps its own "

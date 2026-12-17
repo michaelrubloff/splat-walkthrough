@@ -10,7 +10,8 @@ writes through a link to a folder of packages, and replaces a link to one packag
 project's packages, give it its own first (`install --local`), then use npm as usual.
 
 Two projects share an install when their package.json, package-lock.json, vendor/ folder and .puppeteerrc.cjs are the
-same apart from the package's name: every project made from one version of one adapter. A project whose engine was
+same apart from the package's name (and they are on the same system and processor): every project made from one
+version of one adapter. A project whose engine was
 updated (tools/engine_sync.py) gets the install that matches its new files, and the old one stays for the projects
 that still use it until `prune` removes it.
 
@@ -19,7 +20,9 @@ usage: python -I deps.py install <project> [--local] [--replace] [--store DIR]
        python -I deps.py prune [--apply] [--store DIR]
 
   install   make the shared install if this machine has none yet (npm ci, once), then fill the project's
-            node_modules with links to it. Run it again at any time: it repairs missing links and changes nothing else. --local runs npm ci in the project instead, as before (a project that patches its packages, or a
+            node_modules with links to it. Run it again at any time: it repairs missing links and command shims,
+            and replaces links that lead to another install (after an engine update); packages that are real
+            folders are never touched without --replace. --local runs npm ci in the project instead, as before (a project that patches its packages, or a
             file system without links). A project that already has its own node_modules folder is left alone unless
             --replace is given, which deletes that folder and links the shared install.
   status    what each project's node_modules is (none, its own folder, or links and where they lead), and what the
@@ -27,8 +30,10 @@ usage: python -I deps.py install <project> [--local] [--replace] [--store DIR]
   prune     list the shared installs that no project links to any more; --apply deletes them. An install knows a
             project by the folder it had when `install` linked it. A project that was moved or renamed since, or
             linked by hand, is not known, so its install can be pruned: run `install` on that project again, which
-            takes a second and records it. A project on a drive that is not connected keeps its install. Only
-            folders with an install's name are ever touched, whatever else the store folder holds.
+            takes a second and records it. A project on a drive or volume that is not connected, or that cannot be
+            read, keeps its install. Only folders this tool made (an install's name and its own file inside) are
+            ever touched, whatever else the store folder holds. Exit code 1 if an install could not be deleted.
+            Do not run prune while a project is being made: it looks again before each delete, but takes no lock.
   --store   the folder that holds the shared installs. Default: the SPLAT_ENGINES environment variable, else the
             `engines:` line in <skill>/projects.local.md, else ~/splat-engines. It may be on any volume: the links are junctions on Windows and symbolic links
             elsewhere, and neither needs the project's volume.
@@ -63,12 +68,14 @@ ENGINES = ("remotion", "hyperframes", "playcanvas")
 KEY_FILES = ("package.json", "package-lock.json", ".puppeteerrc.cjs", ".npmrc")  # what npm ci reads, with vendor/
 NEUTRAL_NAME = "splat-walkthrough-engine"
 MARKER = ".complete"  # written last: a folder without it is an install that did not finish
+OWNER = ".splat-engine"  # written first: a folder in the store without it (or MARKER) was not made by this tool
 USERS = "users.txt"  # the projects linked to an install, one path per line
 SHARED = ".splat-shared"  # in a project's node_modules: the install its links lead to
 OWN = {".cache"}  # what a project keeps for itself: Remotion's bundle cache ([shared-engine])
 STALE_PART_SECONDS = 24 * 3600
-# What the store holds: <engine>-<key> and, while one is being made, <engine>-<key>.part-<random>. Nothing else in
-# the store folder is ever listed, sized or deleted, whatever it is.
+# What the store holds: <engine>-<key> and, while one is being made, <engine>-<key>.part-<random>, each with this
+# tool's own file in it (OWNER, or MARKER on an install an earlier version made). Nothing else in the store folder is
+# ever sized or deleted, whatever it is called.
 INSTALL_NAME = re.compile(r"(?:%s|engine)-[0-9a-f]{16}(\.part-[\w-]+)?" % "|".join(ENGINES))
 
 
@@ -130,6 +137,49 @@ def link_target(link):
         return Path(os.path.realpath(link, strict=True))
     except OSError:
         return None
+
+
+def same_place(a, b):
+    """True when two paths are one folder, however each is spelled: through a link, in another case on a volume
+    that ignores case, relative or absolute. False when either is not there."""
+    try:
+        return os.path.samefile(a, b)
+    except (OSError, ValueError):
+        return False
+
+
+def is_inside(path, folder):
+    """True when `path` is `folder` or lies in it (both resolved)."""
+    path, folder = Path(os.path.realpath(path)), Path(os.path.realpath(folder))
+    return path == folder or folder in path.parents
+
+
+def write_new(path, text):
+    """Write a small file as a new directory entry that replaces the old one. A plain write would go through a
+    link that sits at `path` and overwrite what it leads to."""
+    path = Path(path)
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def mount_of(path):
+    """The volume a folder is on: the drive on Windows, the mount point elsewhere (/Volumes/Disk on a Mac)."""
+    path = Path(os.path.abspath(path))
+    if WINDOWS:
+        return path.anchor
+    for folder in (path, *path.parents):
+        if os.path.ismount(folder):
+            return str(folder)
+    return path.anchor
 
 
 def _rmtree(folder):
@@ -254,7 +304,9 @@ def run_npm_ci(folder, say=print):
     npm = shutil.which("npm")  # on Windows npm is a .cmd file: a bare name would not start it
     if not npm:
         raise DepsError("npm was not found on the PATH: install Node, which brings npm")
-    r = subprocess.run([npm, "ci", "--no-audit", "--no-fund"], cwd=folder, stdout=subprocess.PIPE,
+    # --include=dev: the engines' type checker and bundler are devDependencies, and a shared install must not depend
+    # on what NODE_ENV or an npm setting happened to be when the first project asked for it
+    r = subprocess.run([npm, "ci", "--no-audit", "--no-fund", "--include=dev"], cwd=folder, stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     lines = r.stdout.strip().splitlines()
     if r.returncode != 0:
@@ -312,15 +364,19 @@ def ensure_install(project, store, npm=None, browser=None, say=None):
     """The shared install for this project: made now if this machine has none. Returns (folder, made)."""
     project, store = Path(project), Path(store)
     npm, browser, say = npm or run_npm_ci, browser or fetch_browser, say or print
-    final = install_folder(project, store)
+    key, engine = install_key(project), engine_of(project)
+    final = store / f"{engine}-{key}"
     if is_complete(final):
         return final, False
     if os.path.lexists(final):
-        raise DepsError(f"{final} is there but is not a finished install: run deps.py prune --apply, which removes "
-                        "it, then this again")
+        if (final / OWNER).is_file() or (final / MARKER).is_file():
+            raise DepsError(f"{final} is there but is not a finished install: run deps.py prune --apply, which "
+                            "removes it, then this again")
+        raise DepsError(f"{final} is in the way and was not made by this tool: move it out of the store folder")
     store.mkdir(parents=True, exist_ok=True)
     part = Path(tempfile.mkdtemp(dir=store, prefix=f"{final.name}.part-"))  # a name no other run has
     try:
+        write_new(part / OWNER, json.dumps({"made_by": "splat-walkthrough tools/deps.py", "key": key}) + "\n")
         for name in KEY_FILES:
             if (project / name).is_file():
                 (part / name).write_bytes(_neutral(project, name))
@@ -328,15 +384,15 @@ def ensure_install(project, store, npm=None, browser=None, say=None):
             target = part / path.relative_to(project)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, target)
-        say(f"  installing the {engine_of(project)} engine once for this machine (npm ci in {store}) ...")
+        say(f"  installing the {engine} engine once for this machine (npm ci in {store}) ...")
         npm(part, say)
         if not (part / "node_modules").is_dir():
             raise DepsError(f"npm ci made no node_modules in {part}")
         browser(part, say)
-        (part / MARKER).write_text(json.dumps({
-            "key": install_key(project), "engine": engine_of(project),
-            "made": datetime.datetime.now().isoformat(timespec="seconds"), "from": str(project),
-        }, indent=1) + "\n", encoding="utf-8", newline="\n")
+        write_new(part / MARKER, json.dumps({
+            "key": key, "engine": engine, "made": datetime.datetime.now().isoformat(timespec="seconds"),
+            "from": str(project), "bytes": _folder_bytes(part),  # measured once: status and prune read it here
+        }, indent=1) + "\n")
         for attempt in range(10):
             try:
                 os.rename(part, final)
@@ -359,37 +415,61 @@ def ensure_install(project, store, npm=None, browser=None, say=None):
 
 
 def _read_users(install):
+    """[(project folder, the volume it was on when it was linked)] as recorded; the volume is '' in old records."""
     path = Path(install) / USERS
-    if not path.is_file():
+    if is_link(path) or not path.is_file():
         return []
-    return [line for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
+    rows = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.strip():
+            folder, _, mount = line.partition("\t")
+            rows.append((folder.strip(), mount.strip()))
+    return rows
 
 
 def _record_user(install, project):
-    users = _read_users(install)
+    path = Path(install) / USERS
+    if is_link(path):
+        raise DepsError(f"{path} is a link, and this tool only writes its own file there")
     project = str(Path(project).resolve())
-    if not any(os.path.normcase(u) == os.path.normcase(project) for u in users):
-        with open(Path(install) / USERS, "a", encoding="utf-8", newline="\n") as fh:
-            fh.write(project + "\n")
+    if not any(os.path.normcase(u) == os.path.normcase(project) for u, _ in _read_users(install)):
+        with open(path, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(f"{project}\t{mount_of(project)}\n")
+
+
+def install_bytes(install):
+    """An install's size as measured when it was made (its MARKER), else measured now."""
+    try:
+        return int(json.loads((Path(install) / MARKER).read_text(encoding="utf-8"))["bytes"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return _folder_bytes(install)
 
 
 def users(install):
     """The projects recorded for an install, sorted into three lists: `live` (its node_modules still names this
-    install), `away` (the project's drive or volume is not there now, so nothing can be said) and `gone` (the
-    folder is not there, or it uses something else now)."""
+    install), `away` (nothing can be said now: the project's volume is not connected, or its folder cannot be
+    read) and `gone` (the folder is not there on a volume that is, or it uses something else now)."""
     install = Path(install)
-    here = link_target(install)
     live, away, gone = [], [], []
-    for user in _read_users(install):
+    for user, mount in _read_users(install):
         anchor = Path(user).anchor
-        if anchor and not os.path.exists(anchor):
-            away.append(user)
+        if (anchor and not os.path.exists(anchor)) or (mount and not os.path.ismount(mount)
+                                                         and not os.path.isdir(user)):
+            away.append(user)  # a drive letter that is not there, or a volume that is not mounted
             continue
-        other = shared_install(user)
-        if other and here and link_target(other) == here:
-            live.append(user)
-        else:
+        mark = Path(user) / "node_modules" / SHARED
+        try:
+            other = Path(json.loads(mark.read_text(encoding="utf-8"))["install"])
+        except FileNotFoundError:
             gone.append(user)
+            continue
+        except OSError:
+            away.append(user)  # there, but not readable now
+            continue
+        except (ValueError, KeyError, TypeError):
+            gone.append(user)
+            continue
+        (live if same_place(other, install) else gone).append(user)
     return live, away, gone
 
 
@@ -417,12 +497,20 @@ def link_entries(install):
 
 def _copy_bin(install, nm):
     """The command shims are the project's own small files (they find their package by a relative path, through the
-    project's link to it), never a link: npm rewrites them."""
+    project's link to it), never a link: npm rewrites them. Returns how many were written or removed."""
     source, target = Path(install) / "node_modules" / ".bin", Path(nm) / ".bin"
     if is_link(target):
         remove_link(target)
-    if not source.is_dir():
-        return
+    names = {item.name for item in source.iterdir()} if source.is_dir() else set()
+    changed = 0
+    if target.is_dir():
+        for stale in [e for e in target.iterdir() if e.name not in names]:  # a command the new install does not have
+            if stale.is_dir() and not stale.is_symlink():
+                continue
+            os.unlink(stale)
+            changed += 1
+    if not names:
+        return changed
     target.mkdir(exist_ok=True)
     for item in source.iterdir():
         dest = target / item.name
@@ -433,23 +521,27 @@ def _copy_bin(install, nm):
                 os.unlink(dest)
             os.symlink(os.readlink(item), dest)
         elif item.is_file():
-            if dest.is_file() and dest.read_bytes() == item.read_bytes():
+            if dest.is_file() and not dest.is_symlink() and dest.read_bytes() == item.read_bytes():
                 continue
             if os.path.lexists(dest):
                 os.unlink(dest)
             shutil.copy2(item, dest)
+        else:
+            continue
+        changed += 1
+    return changed
 
 
 def link_project(install, project):
-    """Fill the project's node_modules with links to the install. Returns how many links were made or repaired.
-    Only links are ever replaced: a package that is a real folder there stops it."""
+    """Fill the project's node_modules with links to the install. Returns how many links and command shims were
+    made, repaired or removed. Only links and shims are ever replaced: a package that is a real folder stops it."""
     install, nm = Path(install), Path(project) / "node_modules"
     mine = own_packages(project)
     if mine:
         raise DepsError(f"{nm} holds packages of its own ({', '.join(mine[:3])}{' ...' if len(mine) > 3 else ''})")
     nm.mkdir(exist_ok=True)
     # the marker first: a run that stops part way leaves a folder that the next run knows as its own to finish
-    (nm / SHARED).write_text(json.dumps({"install": str(install)}) + "\n", encoding="utf-8", newline="\n")
+    write_new(nm / SHARED, json.dumps({"install": str(install)}) + "\n")
     wanted = link_entries(install)
     made = 0
     scopes = {name.split("/")[0] for name in wanted if "/" in name}
@@ -457,22 +549,26 @@ def link_project(install, project):
         if is_link(nm / scope):  # a scope linked whole by an earlier layout
             remove_link(nm / scope)
         (nm / scope).mkdir(exist_ok=True)
-    for folder in [nm] + [nm / scope for scope in scopes]:  # links left from another install
+    # links left from another install, in every scope folder that is here, not only the new install's
+    here = [e for e in nm.iterdir() if e.name.startswith("@") and e.is_dir() and not is_link(e)]
+    for folder in [nm] + here:
         for entry in list(folder.iterdir()):
             if is_link(entry) and entry.relative_to(nm).as_posix() not in wanted:
                 remove_link(entry)
+                made += 1
+        if folder != nm and folder.name not in scopes and not any(folder.iterdir()):
+            folder.rmdir()
     for name, target in wanted.items():
         link = nm / name
         if is_link(link):
-            if link_target(link) == link_target(target):
+            if same_place(link, target):
                 continue
             remove_link(link)
         elif os.path.lexists(link):
             raise DepsError(f"{link} is in the way and is not a link")
         make_link(target, link)
         made += 1
-    _copy_bin(install, nm)
-    return made
+    return made + _copy_bin(install, nm)
 
 
 def install(project, store=None, local=False, replace=False, npm=None, browser=None, say=None):
@@ -487,20 +583,35 @@ def install(project, store=None, local=False, replace=False, npm=None, browser=N
         (npm or run_npm_ci)(project, say)
         return "local"
     store = store_path(store)
+    if is_inside(store, project) or is_inside(project, store):
+        raise DepsError(f"the store ({store}) and the project ({project}) must be apart: neither inside the other")
     mine = own_packages(project)
     if mine and not replace:
         raise DepsError(f"{project} has packages of its own in node_modules ({len(mine)}, such as {mine[0]}). "
                         "--replace deletes that folder and links the shared install; --local reinstalls it in place")
     target, made = ensure_install(project, store, npm, browser, say)
-    freed = _folder_bytes(nm) if mine else 0
-    if mine or is_link(nm):
-        remove_node_modules(project)  # its own packages (--replace), or one link for the whole folder
-    links = link_project(target, project)  # links to another install are replaced; the project's .cache stays
-    _record_user(target, project)
+    _record_user(target, project)  # before the first link, so that a prune running now sees this project
+    freed, aside = 0, None
+    if mine:  # --replace: the project's own packages step aside, and go only when the links are in place
+        freed = _folder_bytes(nm)
+        aside = Path(tempfile.mkdtemp(dir=project, prefix="node_modules.replaced-"))
+        aside.rmdir()
+        os.rename(nm, aside)
+    elif is_link(nm):
+        remove_link(nm)  # one link for the whole folder
+    try:
+        links = link_project(target, project)  # links to another install are replaced; the project's .cache stays
+    except BaseException:
+        if aside is not None:  # this volume cannot hold the links, or the run was stopped: put the packages back
+            remove_node_modules(project)
+            os.rename(aside, nm)
+        raise
+    if aside is not None:
+        _rmtree(aside)
     if not links:
         say(f"  node_modules -> {target} (already linked)")
         return "kept"
-    size = _gb(_folder_bytes(target))
+    size = _gb(install_bytes(target))
     say(f"  node_modules -> {target} ({'made now' if made else 'shared, already on this machine'}, {size})"
         + (f"; the project's own copy is deleted, {_gb(freed)} freed" if freed else ""))
     return "linked"
@@ -520,7 +631,7 @@ def describe(project, store):
         if not is_complete(target):
             return f"links that lead nowhere ({target} is gone): run deps.py install"
         try:
-            stale = "" if link_target(install_folder(project, store)) == link_target(target) else (
+            stale = "" if same_place(install_folder(project, store), target) else (
                 " (not the install its package files ask for: run deps.py install)")
         except DepsError:
             stale = ""
@@ -531,23 +642,29 @@ def describe(project, store):
 
 
 def store_rows(store):
-    """(folder, complete, size in bytes, (live, away, gone) users) for each install in the store. Only real folders
-    with an install's name count (INSTALL_NAME): anything else that sits in the store folder is not the store's."""
+    """(folder, complete, size in bytes, (live, away, gone) users) for each install in the store. Only a real folder
+    with an install's name (INSTALL_NAME) and this tool's own file in it counts: anything else that sits in the
+    store folder is not the store's, whatever it is called."""
     store = Path(store)
     rows = []
     if store.is_dir():
         for folder in sorted(store.iterdir()):
-            if INSTALL_NAME.fullmatch(folder.name) and folder.is_dir() and not is_link(folder):
-                rows.append((folder, is_complete(folder), _folder_bytes(folder), users(folder)))
+            if not INSTALL_NAME.fullmatch(folder.name) or is_link(folder) or not folder.is_dir():
+                continue
+            if not ((folder / OWNER).is_file() or (folder / MARKER).is_file()):
+                continue
+            complete = is_complete(folder)
+            rows.append((folder, complete, install_bytes(folder) if complete else _folder_bytes(folder), users(folder)))
     return rows
 
 
-def prune(store, apply=False, say=print, now=None):
+def prune(store, apply=False, say=print, now=None, failed=None):
     """Delete (or with apply=False, list) the installs no project links to, and unfinished installs a day old.
-    Returns the folders removed (or that would be)."""
+    Returns the folders removed (or that would be); the ones that could not be deleted are added to `failed`."""
     store = store_path(store)
     now = time.time() if now is None else now
-    removed, freed, failed = [], 0, []
+    failed = [] if failed is None else failed
+    removed, freed = [], 0
     for folder, complete, size, (live, away, gone) in store_rows(store):
         if ".part-" in folder.name:
             if now - folder.stat().st_mtime < STALE_PART_SECONDS:
@@ -561,7 +678,7 @@ def prune(store, apply=False, say=print, now=None):
             continue
         elif away:
             say(f"  keep    {folder.name}: {_gb(size)}, last used by {len(away)} project{'s' if len(away) != 1 else ''} "
-                f"on a drive that is not here now ({away[0]})")
+                f"that cannot be read now, such as on a drive that is away ({away[0]})")
             continue
         else:
             why = "no project links to it"
@@ -569,6 +686,9 @@ def prune(store, apply=False, say=print, now=None):
                 why += f" (of the {len(gone)} that did, each is deleted, moved or on another install now)"
         say(f"  {'delete' if apply else 'unused'}  {folder.name}: {_gb(size)}, {why}")
         if apply:
+            if complete and any(users(folder)[:2]):  # looked at again now: a project may have linked it meanwhile
+                say("          kept after all: a project linked it just now")
+                continue
             try:
                 (folder / MARKER).unlink(missing_ok=True)  # first: a delete that stops part way is not a finished install
                 _rmtree(folder)
@@ -618,7 +738,10 @@ def main(argv=None):
             if not rows:
                 print("  (empty)")
         else:
-            prune(store, a.apply)
+            failed = []
+            prune(store, a.apply, failed=failed)
+            if failed:
+                sys.exit(1)
     except (DepsError, OSError) as exc:
         sys.exit(f"deps: {exc}")
 

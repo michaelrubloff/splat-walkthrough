@@ -117,10 +117,10 @@ Current projects draw with Radix on WebGPU and use the same sorted frame for pla
     folders (`@types`, `@remotion`) and left the shared install without `@remotion/cli` and `@types/react`.
   - Rule: `tools/deps.py install <project>` (what `new_scan.py --install` runs) installs an engine once per machine,
     in `~/splat-engines/<engine>-<key>`, where the key is the project's `package.json`, `package-lock.json`,
-    `vendor/` and `.puppeteerrc.cjs` without the project's name. The project's `node_modules` is a real folder that
+    `vendor/`, `.puppeteerrc.cjs` and `.npmrc` without the project's name, with the system and processor. The project's `node_modules` is a real folder that
     holds one link per package (a scoped package by itself, inside a real `@scope` folder), a link to `.remotion`,
     copies of the `.bin` shims, and the project's own `.cache`. Remotion's browser is fetched into the install when
-    it is made. To change a project's packages, give it its own first: `deps.py install <project> --local`.
+    it is made (when that fetch fails, the first render downloads it there). To change a project's packages, give it its own first: `deps.py install <project> --local`.
   - Measured on Windows, 2026-12-17, with a 97 MB scan: 6 Remotion frames, 4 HyperFrames frames and 4 PlayCanvas
     frames rendered from a linked project are byte for byte the frames of a project with its own `npm ci`; two
     linked Remotion projects rendering at once each keep their own cache; `npm install`, `npm install <package>`,
@@ -136,8 +136,18 @@ Current projects draw with Radix on WebGPU and use the same sorted frame for pla
     marked finished. Rule for a tool that deletes: it touches only names it made (`<engine>-<16 hex>`), compares
     places by their resolved paths, removes the "finished" mark before the contents, and is read by someone who did
     not write it before it ships.
+  - A third reader, another model given the finished branch, found more of the same kind: a folder in the store
+    was still deleted on its name alone (it now needs the tool's own file inside); a project on an unplugged Mac
+    volume counted as gone, because only a Windows drive letter was checked (the volume is now recorded with the
+    project); two spellings of one folder on a volume that ignores case compared unequal (`os.path.samefile` now);
+    `--replace` deleted a project's packages before it knew the links could be made (they step aside and come back
+    on failure); and an engine update left the old engine's scope folders and command shims behind.
+  - Not done, and why: one lock for install and prune (prune looks again before each delete instead, and is not run
+    while projects are being made); one decoded splat cache per capture instead of one per project (it changes
+    `core/tools/scene.py`, which every project carries, and needs its own proof).
   - *Enforced: `tools/tests/test_deps.py` (the layout, sharing, repair, removal that never touches the install,
-    prune, and one test per finding of that review); `new_scan.py --install`.*
+    prune, and one test per finding of both reviews); `new_scan.py --install`; `tools/deps_test.py` on a machine
+    (`MAC.md`).*
 - **[project-disk] A project keeps only what cannot be made again; the rest has a clean command.** 2026-12-17.
   - The same audit: the projects of one machine showed 1.18 TB. About 0.9 TB of that was the scans counted once per
     hard link, which cost nothing. The real cost was three things nobody removed: the engine installs
@@ -149,6 +159,7 @@ Current projects draw with Radix on WebGPU and use the same sorted frame for pla
     numbers and stills; its scaffolds are deleted when those are written down, and a rerun reuses the folder name.
     `tools/clean.py` lists what a project can make again by category, with the command that makes each again, and
     deletes only with `--apply` and a named category; it never deletes the scan, a file in `out/` itself, the
-    voice, the review notes, or a file in `tools/out` it has no rule for.
+    voice, the review notes, or a file in `tools/out` it has no rule for. An image sequence is 20 or more files of
+    one name whose numbers go up by one step: twenty numbered photographs in a folder are not one.
   - *Enforced: `tools/clean.py` and `tools/tests/test_clean.py`; the retro's step 7 (`stages/6-retro.md`); habit for
     proof scaffolds.*

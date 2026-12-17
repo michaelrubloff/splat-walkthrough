@@ -10,8 +10,9 @@ usage: python -I <skill>/tools/clean.py <project> [<project> ...] [--deps] [--fr
              folders and the review window's test fixtures are not searched
   --deps     node_modules. A project that shares an install (tools/deps.py) loses only its links and its own cache;
              the shared install is never touched (tools/deps.py prune removes installs no project uses)
-  --frames   image sequences: a folder below out/ or tools/out/ with 20 or more numbered .png, .jpg, .jpeg or .exr
-             frames loses those frames, and its other files stay. Survey views (out/ or tools/out/ sv*, survey*)
+  --frames   image sequences: a folder below out/ or tools/out/ with 20 or more .png, .jpg, .jpeg or .exr files of
+             one name and one step of number (f00000.png, f00001.png, ...) loses those frames, and its other files
+             stay, numbered photographs and stills among them. Survey views (out/ or tools/out/ sv*, survey*)
              are kept
   --caches   what the tools make again by themselves: the splat cache, Remotion's bundle cache (node_modules/.cache),
              the HyperFrames and PlayCanvas page builds, the review window's decoded scan, __pycache__
@@ -36,6 +37,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import stat
 import sys
 from collections import namedtuple
@@ -195,8 +197,10 @@ def is_only_scan(path, st):
 
 def measure(paths, skip=frozenset()):
     """What deleting these files and folders would free, without following a link: bytes, files, files with another
-    hard link (they free nothing), scan files with no other link (never deleted)."""
+    hard link outside what is deleted (they free nothing), scan files with no other link (never deleted). A file
+    whose every name is among the deleted ones is counted once."""
     m = {"bytes": 0, "files": 0, "linked": 0, "scans": []}
+    names = {}  # (device, inode) -> [names seen here, names in all, size]: files with several hard links
     stack = [str(p) for p in paths]
     while stack:
         path = stack.pop()
@@ -219,16 +223,27 @@ def measure(paths, skip=frozenset()):
         if is_only_scan(path, st):
             m["scans"].append(Path(path))
         elif st.st_nlink > 1:
-            m["linked"] += 1
+            seen = names.setdefault((st.st_dev, st.st_ino), [0, st.st_nlink, st.st_size])
+            seen[0] += 1
         else:
             m["bytes"] += st.st_size
+    for here, in_all, size in names.values():
+        if here >= in_all:  # every name of this file goes: its bytes are freed, once
+            m["bytes"] += size
+        else:
+            m["linked"] += here
     return m
 
 
 def delete_file(path):
     try:
         os.unlink(path)
-    except PermissionError:  # a read-only file (npm leaves some): make it writable and try once more
+    except PermissionError:
+        # Windows will not delete a read-only file (npm leaves some): make it writable and try once more. Not
+        # elsewhere, where the folder's rights decide, and not a file with another hard link, whose rights are
+        # shared with the name that stays.
+        if not WINDOWS or os.lstat(path).st_nlink > 1:
+            raise
         os.chmod(path, stat.S_IWRITE)
         os.unlink(path)
 
@@ -314,8 +329,33 @@ def pycache_row(project):
             "items": len(found)}
 
 
+FRAME_NAME = re.compile(r"(.*?)(\d+)")
+
+
+def sequences(names):
+    """The file names that belong to an image sequence: MIN_FRAMES or more with one prefix, one extension and one
+    width of number, whose numbers go up by one step (1 for a render, 10 for every tenth frame). A folder of
+    numbered photographs or approved stills (lobby_1.jpg, staircase2.png, approved_v3.png) is not one."""
+    groups = {}
+    for name in names:
+        stem, ext = os.path.splitext(name)
+        match = FRAME_NAME.fullmatch(stem)
+        if match and ext.lower() in FRAME_EXT:
+            groups.setdefault((match.group(1), ext.lower(), len(match.group(2))), []).append((int(match.group(2)), name))
+    found = []
+    for members in groups.values():
+        if len(members) < MIN_FRAMES:
+            continue
+        numbers = sorted(n for n, _ in members)
+        steps = [b - a for a, b in zip(numbers, numbers[1:])]
+        step = max(set(steps), key=steps.count)
+        if step > 0 and steps.count(step) >= 0.9 * len(steps):
+            found += [name for _, name in members]
+    return found
+
+
 def frame_rows(project, claimed):
-    """A row for each folder below out/ or tools/out/ that holds MIN_FRAMES or more numbered images."""
+    """A row for each folder below out/ or tools/out/ that holds an image sequence (sequences)."""
     rows = []
     for base in FRAME_BASES:
         top = real_folder(project, base)
@@ -336,12 +376,9 @@ def frame_rows(project, claimed):
                     stack.append(Path(e.path))
             frames = []
             if folder != top:
-                for e in entries:
-                    name = Path(e.name)
-                    if (name.suffix.lower() in FRAME_EXT and name.stem[-1:].isdigit() and not e.is_symlink()
-                            and not e.is_dir(follow_symlinks=False)):
-                        frames.append(Path(e.path))
-            if len(frames) >= MIN_FRAMES:
+                files = [e.name for e in entries if not e.is_symlink() and not e.is_dir(follow_symlinks=False)]
+                frames = [folder / name for name in sequences(files)]
+            if frames:
                 rows.append({"category": "frames", "what": f"{folder.relative_to(project).as_posix()}/ "
                              f"({len(frames)} numbered frames)", "recreated": FRAMES, "paths": frames,
                              "items": len(frames), "folder": folder})
@@ -399,26 +436,28 @@ def kept_rows(project, claimed):
 
 
 def plan(project, cats):
-    """Every row of every category for one project (the ones in `cats` are shown and deleted), and what stays."""
-    rows = rule_rows(project)
-    py = pycache_row(project)
-    if py:
-        rows.append(py)
+    """The rows of the categories in `cats` for one project, and what stays. Only what was asked for is looked at:
+    a --deps run does not walk the renders, and a --drafts run does not walk node_modules. What else is large is
+    listed only by the full report (all four categories), which is the one that has looked at everything."""
+    rows = [r for r in rule_rows(project) if r["category"] in cats]
+    if "caches" in cats:
+        py = pycache_row(project)
+        if py:
+            rows.append(py)
     claimed = {os.path.normcase(str(p)) for r in rows for p in r["paths"]}
-    nm = deps_row(project)
+    nm = deps_row(project) if "deps" in cats else None
     if nm:
         claimed.add(os.path.normcase(str(nm["paths"][0])))
-    rows += frame_rows(project, claimed)
-    claimed |= {os.path.normcase(str(p)) for r in rows for p in r["paths"]}
+    if "frames" in cats:
+        rows += frame_rows(project, claimed)
+        claimed |= {os.path.normcase(str(p)) for r in rows for p in r["paths"]}
     if nm:
-        rows.append(nm)
-        if "deps" in cats:  # node_modules/.cache goes with node_modules
-            rows = [r for r in rows if not (r["category"] == "caches" and r["what"].startswith("node_modules/"))]
-    rows = [r for r in rows if r["category"] in cats]
+        rows.append(nm)  # node_modules/.cache goes with node_modules
+        rows = [r for r in rows if not (r["category"] == "caches" and r["what"].startswith("node_modules/"))]
     rows.sort(key=lambda r: CATEGORIES.index(r["category"]))
     for r in rows:
         r.update(measure(r["paths"]))
-    return rows, kept_rows(project, claimed)
+    return rows, (kept_rows(project, claimed) if len(cats) == len(CATEGORIES) else [])
 
 
 def apply_row(project, row, failures):
@@ -426,6 +465,9 @@ def apply_row(project, row, failures):
         nm = row["paths"][0]
         if not deletable(project, nm):
             failures.append((nm, "not inside the project folder"))
+            return
+        if row.get("scans"):  # the only copy of a scan is in there: nothing in node_modules goes until it is out
+            failures.append((row["scans"][0], "a scan with no other copy is inside node_modules: move it out first"))
             return
         try:
             deps.remove_node_modules(project)
@@ -454,10 +496,20 @@ def apply_row(project, row, failures):
             failures.append((path, "not inside the project folder"))
 
 
+def in_skill(path):
+    return next((f for f in (Path(path), *Path(path).parents) if is_skill(f)), None)
+
+
 def find_projects(top):
     """The project folders in `top` and below it: no link is followed, and node_modules, .git, public, skill folders
-    and the review window's test fixtures are not searched."""
-    found, stack = [], [Path(os.path.abspath(top))]
+    and the review window's test fixtures are not searched. `top` itself must be a real folder outside a skill."""
+    top = Path(os.path.abspath(top))
+    if deps.is_link(top):
+        stop(f"--under {fwd(top)} is a link: give the folder it leads to")
+    if in_skill(top):
+        stop(f"--under {fwd(top)} is inside the skill folder {fwd(in_skill(top))}: its starter and fixtures are "
+             "not projects")
+    found, stack = [], [top]
     while stack:
         folder = stack.pop()
         if is_fixture(folder) or is_skill(folder):
@@ -495,8 +547,12 @@ def check_project(path):
 
 
 def quoted(arg):
+    """One word of a command line that a shell can be given as it is: POSIX rules elsewhere; on Windows, double
+    quotes around anything but plain path characters (cmd and PowerShell both read `&`, `(` and spaces)."""
     arg = fwd(arg)
-    return f'"{arg}"' if " " in arg or not arg else arg
+    if not WINDOWS:
+        return shlex.quote(arg)
+    return arg if re.fullmatch(r"[\w./:\\+=,@~-]+", arg) else '"' + arg.replace('"', '\\"') + '"'
 
 
 def apply_command(a, cats):

@@ -46,11 +46,16 @@ class FakeNpm:
         if self.fail:
             raise deps.DepsError("npm ci failed")
         nm = Path(folder) / "node_modules"
-        for sub in ("remotion", "@scope/b", ".bin", ".remotion/chrome-headless-shell", ".cache/npm-own"):
+        newer = '"remotion": "2.0.0"' in (Path(folder) / "package.json").read_text(encoding="utf-8")
+        for sub in ("remotion", ".bin", ".remotion/chrome-headless-shell", ".cache/npm-own"):
             (nm / sub).mkdir(parents=True, exist_ok=True)
         (nm / "remotion" / "index.js").write_text("module.exports = 1;\n", encoding="utf-8")
-        (nm / "@scope" / "b" / "index.js").write_text("module.exports = 2;\n", encoding="utf-8")
-        (nm / ".bin" / "remotion").write_text("#!/bin/sh\n", encoding="utf-8")
+        if newer:  # version 2 drops the scoped package and renames the command
+            (nm / ".bin" / "remotion2").write_text("#!/bin/sh\n", encoding="utf-8")
+        else:
+            (nm / "@scope" / "b").mkdir(parents=True)
+            (nm / "@scope" / "b" / "index.js").write_text("module.exports = 2;\n", encoding="utf-8")
+            (nm / ".bin" / "remotion").write_text("#!/bin/sh\n", encoding="utf-8")
         (nm / ".remotion" / "chrome-headless-shell" / "chrome").write_bytes(b"c" * 1000)
         (nm / ".package-lock.json").write_text("{}\n", encoding="utf-8")
 
@@ -208,6 +213,10 @@ class DepsTests(unittest.TestCase):
         a = make_project(self.folder, "kitchen")
         left = deps.install_folder(a, self.store)
         (left / "node_modules").mkdir(parents=True)
+        with self.assertRaisesRegex(deps.DepsError, "not made by this tool"):
+            self.install(a)
+        self.assertEqual(deps.prune(self.store, apply=True, say=quiet), [])  # not this tool's: left alone
+        (left / deps.OWNER).write_text("{}\n", encoding="utf-8")
         with self.assertRaisesRegex(deps.DepsError, "not a finished install.*prune"):
             self.install(a)
         self.assertEqual(deps.prune(self.store, apply=True, say=quiet), [left])
@@ -237,11 +246,16 @@ class DepsTests(unittest.TestCase):
         self.assertFalse(old.exists())
         self.assertTrue((a / "node_modules" / "remotion" / "index.js").is_file())
         self.assertIn(f"shared: {new}", deps.describe(a, self.store))
+        # what the new engine no longer has is gone from the project: the scope, its link, the old command
+        self.assertFalse(os.path.lexists(a / "node_modules" / "@scope"))
+        self.assertEqual(sorted(p.name for p in (a / "node_modules" / ".bin").iterdir()), ["remotion2"])
+        self.assertEqual(self.install(a), "kept")
 
     def test_prune_keeps_a_running_install_and_removes_a_stale_one(self):
         self.store.mkdir()
         part = self.store / "remotion-0123456789abcdef.part-1"
         part.mkdir()
+        (part / deps.OWNER).write_text("{}\n", encoding="utf-8")
         self.assertEqual(deps.prune(self.store, apply=True, say=quiet), [])
         later = time.time() + deps.STALE_PART_SECONDS + 60
         self.assertEqual(deps.prune(self.store, apply=True, say=quiet, now=later), [part])
@@ -270,6 +284,11 @@ class DepsTests(unittest.TestCase):
         (stray / "src" / "motion.ts").write_text("export {};\n", encoding="utf-8")
         notes = self.store / "notes.part-of-2025"
         notes.mkdir()
+        named = self.store / "remotion-fedcba9876543210"  # an install's name, but nothing says this tool made it
+        (named / "public").mkdir(parents=True)
+        (named / "public" / "scene.ply").write_bytes(b"ply")
+        old_part = self.store / "remotion-fedcba9876543210.part-1"
+        (old_part / "films").mkdir(parents=True)
         elsewhere = self.folder / "elsewhere" / "remotion-0123456789abcdef"
         (elsewhere / "node_modules").mkdir(parents=True)
         (elsewhere / "keep.txt").write_text("x", encoding="utf-8")
@@ -278,6 +297,8 @@ class DepsTests(unittest.TestCase):
         self.assertEqual(deps.prune(self.store, apply=True, say=quiet, now=later), [install])
         self.assertTrue((stray / "src" / "motion.ts").is_file())
         self.assertTrue(notes.is_dir())
+        self.assertTrue((named / "public" / "scene.ply").is_file())
+        self.assertTrue((old_part / "films").is_dir())
         self.assertTrue((elsewhere / "keep.txt").is_file())
         self.assertTrue(deps.is_link(self.store / "remotion-0123456789abcdef"))
 
@@ -396,6 +417,92 @@ class DepsTests(unittest.TestCase):
         shim.write_text("stale\n", encoding="utf-8")
         self.install(a)
         self.assertEqual(shim.read_text(), "#!/bin/sh\n")
+
+    # --- what a second evaluation found ---
+
+    def test_a_project_on_a_volume_that_is_not_mounted_keeps_its_install(self):
+        a = make_project(self.folder, "kitchen")
+        self.install(a)
+        install = deps.shared_install(a)
+        deps.remove_node_modules(a)
+        volume = self.folder / "Volumes" / "External"  # not there: as an unplugged disk on a Mac
+        (install / deps.USERS).write_text(f"{volume / 'films' / 'kitchen'}\t{volume}\n", encoding="utf-8")
+        self.assertEqual(deps.users(install), ([], [str(volume / "films" / "kitchen")], []))
+        self.assertEqual(deps.prune(self.store, apply=True, say=quiet), [])
+        self.assertTrue(deps.is_complete(install))
+
+    def test_a_project_whose_marker_cannot_be_read_keeps_its_install(self):
+        a = make_project(self.folder, "kitchen")
+        self.install(a)
+        install = deps.shared_install(a)
+        mark = a / "node_modules" / deps.SHARED
+        mark.unlink()
+        mark.mkdir()  # reading it now fails with an OSError that is not "no such file"
+        self.assertEqual(deps.users(install)[1], [str(a.resolve())])
+        self.assertEqual(deps.prune(self.store, apply=True, say=quiet), [])
+
+    def test_the_store_in_another_case_is_the_same_store(self):
+        a = make_project(self.folder, "kitchen")
+        self.install(a)
+        shouted = Path(str(self.store).upper())
+        if not (shouted.exists() and os.path.samefile(shouted, self.store)):
+            self.skipTest("this volume tells case apart")
+        self.assertEqual(deps.prune(shouted, apply=True, say=quiet), [])
+        self.assertEqual(deps.install(a, shouted, npm=self.npm, browser=no_browser, say=quiet), "kept")
+        self.assertEqual(len(self.npm.runs), 1)
+
+    def test_replace_puts_the_projects_packages_back_when_linking_fails(self):
+        a = make_project(self.folder, "kitchen")
+        self.install(a, local=True)
+        (a / "node_modules" / "remotion" / "index.js").write_text("patched\n", encoding="utf-8")
+        with mock.patch.object(deps, "make_link", side_effect=OSError("no links on this volume")):
+            with self.assertRaises(OSError):
+                self.install(a, replace=True)
+        self.assertEqual((a / "node_modules" / "remotion" / "index.js").read_text(), "patched\n")
+        self.assertIsNone(deps.shared_install(a))
+        self.assertEqual([p.name for p in a.iterdir() if p.name.startswith("node_modules")], ["node_modules"])
+        self.assertEqual(self.install(a, replace=True), "linked")
+        self.assertEqual([p.name for p in a.iterdir() if p.name.startswith("node_modules")], ["node_modules"])
+
+    def test_the_store_and_a_project_must_be_apart(self):
+        a = make_project(self.folder, "kitchen")
+        self.install(a, local=True)
+        for store in (a / "node_modules" / "store", a / "store", self.folder):
+            with self.assertRaisesRegex(deps.DepsError, "must be apart"):
+                deps.install(a, store, replace=True, npm=self.npm, browser=no_browser, say=quiet)
+        self.assertTrue((a / "node_modules" / "remotion" / "index.js").is_file())
+
+    def test_the_marker_is_written_as_a_new_file_not_through_what_is_there(self):
+        a = make_project(self.folder, "kitchen")
+        self.install(a)
+        victim = self.folder / "victim.txt"
+        victim.write_text("keep me\n", encoding="utf-8")
+        mark = a / "node_modules" / deps.SHARED
+        mark.unlink()
+        os.link(victim, mark)  # a second name for the victim where the marker goes
+        self.install(a)
+        self.assertEqual(victim.read_text(encoding="utf-8"), "keep me\n")
+        self.assertIsNotNone(deps.shared_install(a))
+
+    def test_an_installs_size_is_measured_once(self):
+        a = make_project(self.folder, "kitchen")
+        self.install(a)
+        install = deps.shared_install(a)
+        recorded = json.loads((install / deps.MARKER).read_text())["bytes"]
+        self.assertGreater(recorded, 1000)
+        with mock.patch.object(deps, "_folder_bytes", side_effect=AssertionError("walked the install")):
+            self.assertEqual(deps.install_bytes(install), recorded)
+            self.assertEqual([row[2] for row in deps.store_rows(self.store)], [recorded])
+            deps.prune(self.store, apply=False, say=quiet)
+
+    def test_prune_reports_what_it_could_not_delete(self):
+        a = make_project(self.folder, "kitchen")
+        self.install(a)
+        deps.remove_node_modules(a)
+        failed = []
+        with mock.patch.object(deps, "_rmtree", side_effect=PermissionError("in use")):
+            deps.prune(self.store, apply=True, say=quiet, failed=failed)
+        self.assertEqual(len(failed), 1)
 
     def test_default_store(self):
         local = self.folder / "projects.local.md"
