@@ -588,7 +588,7 @@ def test_standalone_entry_material(entry):
     for path in (folder / "README.md", ROOT / "README.md", ROOT / "sample/README.md"):
         text = path.read_text(encoding="utf-8")
         assert "pending" not in text.lower()
-        assert all(item in text for item in ("~/splat-engines", "300 MB", "~/splat-cache"))
+        assert all(item in text for item in ("~/splat-engines", "170 MB", "~/splat-cache"))
     brief = (folder / "brief.md").read_text(encoding="utf-8")
     assert len([line for line in brief.splitlines() if line.startswith("## ")]) == 4
     assert all(text in brief for text in ("None (Local mode)", "PPLX 27B", "96 GB", "AI video director"))
@@ -597,11 +597,41 @@ def test_standalone_entry_material(entry):
     if entry == "walk-director":
         result = brief.split('<p class="result">')[1].split("</p>")[0]
         overview = brief.split("## Technical overview")[1].split("## ")[0]
+        assert "One paragraph of direction → a 57-second 1080p film" in result
+        assert "10.9-million-splat scan of Queensboro Plaza, New York" in result
         assert "37 tool calls, 12.8 minutes, 0 credits" in result
         assert "No step runs off-device. Setup downloads the tools and sample scans once." in overview
-        # The author supplies the GPU still before building the PDF. Keep it in the three-column strip.
-        assert pictures == ["brief-1.jpg", "brief-3.jpg", "brief-review.jpg"]
-        pictures.remove("brief-review.jpg")
+        assert "Describe the visit. A local AI directs the film." in brief
+        assert "Walk Director is the camera." in brief
+        assert "drift past the thing that matters and linger on nothing" in brief
+        assert "where each look settles" in overview
+        assert "the Linux version of setup is next." in brief
+        assert set(pictures) == {"brief-1.jpg", "brief-3.jpg", "brief-review.jpg"}
     assert pictures and all((folder / name).is_file() for name in pictures)
     pdf = (folder / "brief.pdf").read_bytes()
     assert pdf.startswith(b"%PDF") and len(re.findall(rb"/Type\s*/Page\b", pdf)) == 1
+
+
+def test_walk_director_brief_layout(monkeypatch):
+    from types import SimpleNamespace
+    from PIL import Image
+
+    # The timeline detail uses pixel coordinates in the supplied review still.
+    folder = ROOT / "entries/walk-director"
+    with Image.open(folder / "brief-review.jpg") as still:
+        assert still.size == (1600, 900)
+    brief = (folder / "brief.md").read_text(encoding="utf-8")
+    assert 'class="strip"' not in brief
+    assert 'class="timeline"' in brief and "0:54" in brief
+    assert "“Hold on the cart for one more second”" in brief
+
+    # Check the page styles without requiring Python-Markdown in the entry venv.
+    monkeypatch.setitem(sys.modules, "markdown", SimpleNamespace(markdown=lambda text, extensions: text))
+    builder = load_module("entries/build_briefs.py")
+    for entry in ENTRIES:
+        page = builder.page(entry, ROOT / "entries" / entry)
+        style = page.split("<style>")[1].split("</style>")[0]
+        if entry == "walk-director":
+            assert ".timeline" in style and "brief-review.jpg" in style
+        else:
+            assert style == builder.STYLE

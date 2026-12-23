@@ -44,6 +44,28 @@ footer { position: absolute; left: 0.6in; right: 0.6in; bottom: 0.3in; padding-t
          border-top: 1px solid #b4c7c5; font-size: 7.2pt; color: #4d6467; }
 """
 
+WALK_STYLE = """
+.walk-review { display: grid; grid-template-columns: 93pt 93pt 1fr; gap: 6pt; }
+.review-window { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) 284px; gap: 6pt; }
+/* Show the last 200 pixels of the timeline beside its 84-pixel label column.
+   Both come from rows 544 through 773 of the original 1600 x 900 still. */
+.timeline { height: 230px; overflow: hidden; border-radius: 3pt;
+            background: url("brief-review.jpg") right -544px / 1600px 900px no-repeat;
+            -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.timeline::before { content: ""; display: block; width: 84px; height: 100%;
+                    background: inherit; background-position-x: left; }
+.review-note { align-self: center; margin-left: 4pt; font-size: 9.6pt; line-height: 1.25; }
+.review-note p { color: #126862; }
+.review-note i { margin-left: 4pt; font: italic 12pt Georgia, serif; }
+h1 { margin-top: 6pt; }
+p.lede { margin-bottom: 6pt; }
+p.result { margin-top: 6pt; padding: 4pt 9pt; }
+h2 { margin-top: 5pt; line-height: 1.2; }
+h2 + p { font-size: 9.6pt; line-height: 1.25; }
+table { margin-top: 4pt; line-height: 1.25; }
+th, td { padding: 1pt 6pt; }
+"""
+
 
 def page(entry, folder):
     text = (folder / "brief.md").read_text(encoding="utf-8")
@@ -51,9 +73,10 @@ def page(entry, folder):
     family = "".join(f'<span class="here">{name}</span>' if key == entry else f"<span>{name}</span>"
                      for key, name in ENTRIES.items())
     link = f"{REPO}/tree/perplexity/perplexity/entries/{entry}"
+    style = STYLE + WALK_STYLE if entry == "walk-director" else STYLE
     # The base makes the brief's pictures resolve from its own folder.
     return (f'<!DOCTYPE html><html lang="en"><meta charset="utf-8"><base href="{folder.as_uri()}/">'
-            f'<title>{title}</title><style>{STYLE}</style><main><header>'
+            f'<title>{title}</title><style>{style}</style><main><header>'
             f'<b>SPLAT WALKTHROUGH · AN AI VIDEO DIRECTOR FOR SPLAT SCANS</b>'
             f'<span class="family">{family}</span></header>{markdown.markdown(text, extensions=["tables"])}'
             f'<footer>Code and install steps: {link} · Apache 2.0 · Runs in Perplexity Portable Computer, '

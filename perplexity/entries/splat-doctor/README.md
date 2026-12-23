@@ -12,9 +12,9 @@ Use the Perplexity Portable Computer Windows app with PPLX 27B. It is built and 
 
 Use `queensboro-plaza.spz` and the finished `queensboro_walk` master. Both are included in setup.
 
-Setup checks for 6 GB free for the [samples](../../sample/README.md), including about 1 GB of downloads. The sample and new projects link to matching engines in `~/splat-engines` (about 300 MB per HyperFrames version). Existing private installs stay local. The Python tools share decoded scans in `~/splat-cache`.
+Setup checks for 6 GB free for the [samples](../../sample/README.md), including about 1 GB of downloads. The sample and new projects link to matching engines in `~/splat-engines` (about 170 MB per HyperFrames version). Existing private installs stay local. The Python tools share decoded scans in `~/splat-cache`.
 
-The first walk from the Queensboro SPZ saves a separate 2.6 GB PLY in the workspace. Later walks from the same file reuse it. Leave room for tools, voice models, caches and renders. **MEASURE: peak free space needed for setup and this entry’s first request, excluding PPLX 27B.**
+The first walk from the Queensboro SPZ saves a separate 2.6 GB PLY in the workspace. Later walks from the same file reuse it. Leave room for tools, voice models, caches and renders. Setup used about 7 GB on a clean install. Allow 16 GB for setup, all four first requests and the review window, plus PPLX 27B.
 
 ## Install and run
 

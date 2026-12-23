@@ -1,28 +1,33 @@
 # Walk Director
 
-<p class="lede">Describe the visit. Watch the walk. Pin a change to a frame.</p>
+<p class="lede">Describe the visit. A local AI directs the film.</p>
 
-<div class="strip">
-<figure><img src="brief-1.jpg" alt="A sticker-covered no-turn sign under the elevated train"><figcaption><b>0:04</b> Opens on the sticker-covered sign</figcaption></figure>
-<figure><img src="brief-3.jpg" alt="Abuela's Empanadas cart, close up"><figcaption><b>0:55</b> Ends on Abuela’s food cart</figcaption></figure>
-<figure><img src="brief-review.jpg" alt="The review window with a note pinned to the walk timeline"><figcaption><b>Review</b> Pin a note at the cart</figcaption></figure>
+<div class="walk-review">
+<figure class="review-window">
+<img src="brief-review.jpg" alt="The review window paused at Abuela’s Empanadas with a note pinned to the walk">
+<div class="timeline" role="img" aria-label="Timeline detail. The camera stops at the cart and the note is pinned at 0:54."></div>
+</figure>
+<figure><img src="brief-1.jpg" alt="A sticker-covered no-turn sign under the elevated train"><figcaption><b>0:04</b> Opens on the sign</figcaption></figure>
+<figure><img src="brief-3.jpg" alt="Abuela's Empanadas cart, close up"><figcaption><b>0:55</b> Ends on the cart</figcaption></figure>
+<div class="review-note">
+<p><b>0:54 · Frame 1620</b> <i>“Hold on the cart for one more second”</i></p>
+Scrub the live timeline in the review window and pin a note to a frame. Back in the same task, ask Perplexity to read it, revise the walk, check it and reply. Replay the change before rendering.
+</div>
 </div>
 
 <p class="result"><b>One paragraph of direction → a 57-second 1080p film</b> from a 10.9-million-splat scan of Queensboro Plaza, New York.<br><b>37 tool calls, 12.8 minutes, 0 credits</b> for the 16 Dec run before review.</p>
 
 ## What the demo is and what it does
 
-Walk Director plans the camera route for Splat Walkthrough, an open-source AI video director for Gaussian splat scans of real places. Tell PPLX 27B who will watch and what they should see. It chooses stops, checks the walk and delivers a 1080p master and a share copy.
-
-Scrub the live timeline in the review window. Pin “Hold on the cart for one more second” to a frame. Ask Perplexity to read the notes, revise the walk, check it and reply. Replay the change before rendering again.
+Splat Walkthrough is an open-source AI video director for Gaussian splat scans of real places: you say what the film should show, and the AI directs the camera, the effects and the sound. Walk Director is the camera. Tell it who the film is for and what they should see, and PPLX 27B plans a walk through the scan: where it starts, where it stops, what it looks at and for how long. It checks the plan, fixes what fails and delivers a 1080p master and a share copy.
 
 ## The problem it solves and who it is for
 
-A camera can pass through a wall or rush past the detail a visitor came to see. Capture artists, venue teams and museums can direct a visit and point out the exact moment to change without setting camera keyframes by hand.
+A splat scan lets a camera go anywhere, which is why most flythroughs feel aimless: they pass through walls, drift past the thing that matters and linger on nothing. A good one means keyframing a camera by hand in 3D software. Walk Director is for capture artists, venue and real-estate teams, museums and filmmakers who want a scan shown the way a visitor would see it, directed in plain words.
 
 ## Technical overview
 
-Perplexity Portable Computer runs PPLX 27B in Local mode. An MCP server fits the floor and draws numbered views. The model names subjects and plans a route. The server checks wall clearance, eye height, turn speed and gaze. Radix renders with WebGPU. FFmpeg encodes the film. No step runs off-device. Setup downloads the tools and sample scans once.
+Perplexity Portable Computer is the harness, in Local mode with PPLX 27B. The model works through a local MCP tool server. The server surveys the scan, fits the floor and renders numbered views. The model looks at those images, names the subjects and plans the route. The server measures the route for wall clearance, eye height, turn speed and where each look settles, and the model fixes what fails. Radix, a WebGPU splat renderer, draws the frames in a local browser and FFmpeg encodes them. No step runs off-device. Setup downloads the tools and sample scans once.
 
 | Queensboro walk before review | Tool calls | Start to summary | Credits |
 | --- | --- | --- | --- |
@@ -32,4 +37,4 @@ Perplexity Portable Computer runs PPLX 27B in Local mode. An MCP server fits the
 
 ## The Dell system it runs on
 
-Tested on a Dell Pro Max Tower T2 with an NVIDIA RTX PRO 6000 Blackwell (96 GB). PPLX 27B’s files take about 18 GB. Our heaviest 1080p render peaked at about 4.5 GB of GPU memory. The Dell Pro Max 16 and 18 Plus (RTX PRO 5000, 24 GB) use the same Windows setup. Linux on Arm for GB10 is not supported yet.
+Built and tested on a Dell Pro Max Tower T2 with an NVIDIA RTX PRO 6000 Blackwell (96 GB). It does not need 96 GB: PPLX 27B’s files are about 18 GB, and the renderer peaked at about 4.5 GB of GPU memory in our heaviest 1080p render (two scans, 19.5 million splats). The Dell Pro Max 16 and 18 Plus laptops (RTX PRO 5000, 24 GB) use the same Windows app and setup. Dell Pro Precision with GB10 runs Linux on Arm; the Linux version of setup is next.
