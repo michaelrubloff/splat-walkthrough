@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import math
+import os
 import shutil
 import subprocess
 import sys
@@ -66,6 +67,7 @@ class WallAtTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.proj = Path(temp.name)
+        self.env = dict(os.environ, SPLAT_CACHE=str(self.proj / "cache"))
         (self.proj / "tools").mkdir()
         (self.proj / "src").mkdir()
         shutil.copy2(SCENE_PY, self.proj / "tools/scene.py")
@@ -102,10 +104,9 @@ class WallAtTests(unittest.TestCase):
 
     def write_scene(self, *parts):
         write_ply(self.proj / "public/scene.ply", np.vstack(parts))
-        shutil.rmtree(self.proj / "tools/out", ignore_errors=True)  # scene.py caches the splats there
 
     def wallat(self, *args):
-        return subprocess.run([sys.executable, "-I", "tools/wallat.py", *args], cwd=self.proj,
+        return subprocess.run([sys.executable, "-I", "tools/wallat.py", *args], cwd=self.proj, env=self.env,
                               capture_output=True, text=True, timeout=60)
 
     def fit(self, *args):

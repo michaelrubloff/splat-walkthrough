@@ -232,7 +232,7 @@ Git, Python 3.12, Node and ffmpeg, clone this repository into `~/.claude/skills/
 | Python | 3.12, the version tested. `tools/setup.py` makes a virtual environment with it (about 270 MB) and installs `requirements.txt`; the voice tools get their own (`--voice`, about 470 MB, `requirements-voice.txt`). |
 | ffmpeg | `ffmpeg` and `ffprobe` on your PATH, with libx264, prores_ks, loudnorm and h264_metadata, and libass for burned-in subtitles. Homebrew's `ffmpeg` has no libass; on a Mac, `brew install ffmpeg-full` adds one that has it, and the scripts find it. `tools/check_env.py` tests each of these. |
 | Git | To install the skill. The agent also commits new lessons to your copy of it. |
-| Disk space | Each project installs its engine: about 1 GB for Remotion once its browser has downloaded on the first render, 300 MB for HyperFrames, 150 MB for PlayCanvas. Renders, lossless frames and high-resolution masters add several GB per film. Setup counts less than 10 GiB free as trouble, and less than 25 GiB as tight. |
+| Disk space | Each engine is installed once per machine and shared by every project that uses it (`tools/deps.py`): about 700 MB for Remotion with its browser, 300 MB for HyperFrames, 150 MB for PlayCanvas. A project adds only its links and its bundle cache (about 90 MB for Remotion). Renders, lossless frames and high-resolution masters add several GB per film. Setup counts less than 10 GiB free as trouble, and less than 25 GiB as tight. |
 
 Optional, for a voiceover: an [ElevenLabs](https://elevenlabs.io) plan with API access (paid), or the free local
 Kokoro voice. A film can also have no words at all.
@@ -305,8 +305,8 @@ Radix differed by about 2.3 levels out of 255 on average, with about 2% higher e
 showed no brightness shift. Frames with very strong depth of field were about one level brighter.
 
 Older projects keep their own Spark engine. They still render and open in the review window. To move one
-to Radix, run `python -I tools/engine_sync.py <project>` from the skill folder, then run `npm install` in
-the project. Add `--dry-run` to the sync command to list the files it would replace, including engine code
+to Radix, run `python -I tools/engine_sync.py <project>` from the skill folder, then run
+`python -I tools/deps.py install <project>` (or `npm install` in a project that keeps its own packages). Add `--dry-run` to the sync command to list the files it would replace, including engine code
 and package files. It keeps the adapter, project name, captures, scene settings, blocking, generated data,
 branding, scene notes, approval state, and the project's voice, cues, audio, budget and depth-grid settings.
 
@@ -453,6 +453,8 @@ large workstation card; measure on yours.
 | `tools/vidqa.py` | Checks a video before it is sent. |
 | `tools/setup.py` | One-command setup: the Python environments, `projects.local.md`, the checks, an optional 2 s test render, and a verdict. |
 | `tools/check_env.py` | Checks this machine: Python packages, the ffmpeg features the scripts use, Node, npm and free disk space. |
+| `tools/deps.py` | Shares installs. `install` and `prune` lock the store. `status` lists it `[shared-engine]`. |
+| `tools/clean.py` | Dry run until `--apply`. `--caches` and `--shared-caches` take `--older-than DAYS`. |
 | `INSTALL-mac.md`, `INSTALL-windows.md` | The install steps for each system, with a short block for the assistant that does them. |
 | `MAC.md` | Running on macOS: what differs from Windows, the first run on a Mac, what is not yet verified, and a test. |
 | `requirements.txt`, `requirements-voice.txt` | The Python packages, for the main tools and for the voice tools. |

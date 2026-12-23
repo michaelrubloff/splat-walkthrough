@@ -129,7 +129,7 @@ tools/popcheck.py <video>             no flash and no dark frame
 ## A film of several places
 
 Each place is a capture surveyed on its own. Every survey and planning tool below takes `--place <name|index>` and
-then works in that place's own frame, with its own files (`tools/out/clearance_1.npz`, `plan_1.png`, `splats_1.npy`,
+then works in that place's own frame, with its own files (`tools/out/clearance_1.npz`, `plan_1.png`,
 its entry in `src/generated/floors.json`). Without the flag a tool works on the first place, as in any project.
 
 ```
@@ -159,7 +159,7 @@ It records inspection only. Resolve people permissions in Scene notes and run th
 ```
 tools/plystats.py <ply>             splat count, bounds, axis histograms (find up and the floor), colors, scales
 tools/proj.py <ply> <out.png>       density projections onto the three axis planes
-tools/scene.py                      shared scene access for the tools (caches the splats in tools/out/splats.npy)
+tools/scene.py                      scene access and one decoded splat array per capture in ~/splat-cache
 tools/floorfit.py [box] [--skip b]  floor plane in the room frame: slope (mm/m) and height, for leveling (scene.json rot)
 tools/walls.py h0,h1 U0,V0,U1,V1    wall line fits near seed segments (room frame)
 tools/slab.py U|V lo,hi a0,a1       splat histogram across a thin slab, by height band: openings and doorway widths
@@ -273,3 +273,27 @@ HyperFrames enables Radix piece timings with `--profile` or `--debug-opts profil
 `"debug": {"profileGfx": true}` in the props file. The log includes probe wall time
 (including GPU/waits), synchronous construction and animation. First and warm samples are distinct. These are not
 per-piece GPU draw times. Profiling logs add overhead; use an unprofiled run for throughput comparisons.
+
+## Disk space
+
+From the skill folder, `python -I tools/clean.py <project>` lists what can be made again and how. To delete,
+name a category (`--caches`, `--drafts`, `--frames`, `--deps`) and add `--apply`. Projects share engine packages
+through links. Each project keeps its own bundle cache in `node_modules/.cache` `[shared-engine]`.
+
+The Python tools share one decoded array per capture in `~/splat-cache`. To put it elsewhere, set `SPLAT_CACHE`
+to the same absolute folder for the tools and cleaner. The key uses the decoder version, byte count and SHA-256
+of the first and last 4 MiB (all bytes up to 8 MiB). If only the middle of a larger file changes and the size
+stays the same, clear the cache before using it again. If the shared folder fails, the tools use `tools/out/`.
+Old projects keep their local `splats.npy` and `splats_<k>.npy` behavior until `tools/engine_sync.py` updates them.
+Updated tools ignore those unverified files. The project's `--caches` option still offers them for removal.
+
+Preview either kind of cache separately. Add `--apply` after checking the list.
+
+```
+python -I tools/clean.py --under <folder> --caches --older-than 30
+python -I tools/clean.py --shared-caches --older-than 30
+```
+
+The first command checks each local cache by its newest file modification. For decoded entries with a manifest,
+both commands use the last recorded open. Omit the age limit to include recent caches. A project's `--all`
+leaves the shared cache alone.

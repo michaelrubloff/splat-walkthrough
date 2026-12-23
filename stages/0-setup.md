@@ -22,6 +22,11 @@ in one call, without loading the scan or installing anything. It does not replac
 It carries the camera model, phone simulation, sound, voice and delivery tools, and every shared fix so far. Its
 `blocking.ts`, `brand.json`, `vo.py` script lines and `cues.json` are labeled placeholders, so a new project compiles
 and renders before it is blocked. Ask which engine only if the user has named none: Remotion is the default.
+- `--install` gives the project its engine without a copy of it: the packages are installed once per machine and
+  the project's `node_modules` holds links to them `[shared-engine]`. A project whose `node_modules` is missing (an
+  old one, or one that `tools/clean.py` cleaned) gets it back with `python -I <skill>/tools/deps.py install
+  <project>`. Do not run `npm ci` or `npm install` in a project unless it is meant to keep its own packages
+  (`--install-local`).
 - Fix every preflight FAIL before the first render. Then write the scene-specific files that new_scan prints, from the
   new brief and `story.md`. No earlier capture's walk, script, branding or look is a template.
 - `--from <project>` copies another project's code instead. Use it for a second film from the same capture, whose
@@ -78,6 +83,8 @@ The original six graphics designs render in a single scan in all three engines. 
 | `tools/vidqa.py` | Checks a video before it is sent. |
 | `tools/setup.py` | First-time setup with Python 3.12: makes the tools' venv (and the voice venv with `--voice`), writes `venv:`, `tts-venv:` and `ffmpeg:` into `projects.local.md`, runs `check_env.py`, and with `--scan` renders 2 s. `INSTALL-mac.md` and `INSTALL-windows.md` have the steps. |
 | `tools/check_env.py` | Checks a machine: the Python packages the tools import (`requirements.txt`, and `requirements-voice.txt` with `--voice`), the ffmpeg features the scripts use, Node, npm and free disk space. |
+| `tools/deps.py` | Shares installs. `install` and `prune` lock the store. `status` lists it `[shared-engine]`. |
+| `tools/clean.py` | Dry run until `--apply`. `--caches` and `--shared-caches` take `--older-than DAYS`. |
 | `MAC.md` | Running on macOS: what differs from Windows, what has not been checked on a Mac yet, and a short test. |
 
 The project tools the stage pages name (`tools/qa.py`, `share.py` and so on) come with the new project. Its `TOOLS.md`

@@ -196,6 +196,8 @@ The Mac started with about 13 GB of disk free and 11.6 GB of swap already in use
 - In-scene graphics and their fonts, voice synthesis and the voice environment link, and burned-in
   subtitles with `ffmpeg-full`. The plain Homebrew ffmpeg tested in November lacked libass.
 - Case-sensitive volumes and the hard-link error when a scan and project are on different volumes.
+- The shared engine installs and `tools/clean.py` (`[shared-engine]`, `[project-disk]`). On a Mac a project's
+  links are symbolic links, not junctions, and every measurement so far is from Windows. The test below is for this.
 
 ## Changes since the first Mac run
 
@@ -275,3 +277,49 @@ wall times, renderer reports, the PlayCanvas exposure curve, sheets, stills and 
   the Mac. Windows pixel hashes are unsuitable as a Mac acceptance gate.
 - Add observations about the pictures and memory pressure. A dark view can mean the walk misses the
   capture. Keep the logs for context loss, software rendering, missing frames or math failures.
+
+## A test for the shared engine installs on your Mac
+
+`tools/deps_test.py` checks the one-install-per-machine layout and the clean command where they have not run yet:
+with symbolic links, on APFS, with the Mac build of each engine's headless Chrome. It needs one small capture and
+about 2 GB free, makes everything inside the folder you name (its own store too, so `~/splat-engines` is not
+touched), and takes about ten minutes. Keep the output folder on the capture's volume.
+
+```sh
+cd "$HOME/.claude/skills/splat-walkthrough"
+"$HOME/splat-venv/bin/python" -I tools/deps_test.py "$HOME/scans/first.ply" --out "$HOME/Deps test"
+```
+
+| What it checks, for each engine | A Mac can differ from Windows because |
+|---|---|
+| The second project of an engine links the first one's install without running npm | nothing; this is the baseline |
+| Every package in `node_modules` is a link that resolves inside the store; `@scope` folders and `.bin` are real | the links are symbolic links, made with `os.symlink` |
+| Every `.bin` shim resolves, is executable and is a relative link; `tsc` runs from it | on Windows the shims are small files; on a Mac they are relative symbolic links to `../<package>/<script>` |
+| `tsc`, `export-timeline` and `export-track` run through the links | Node resolves a symbolic link to its real path |
+| The same frames from a linked project and from one with its own `npm ci` are byte for byte identical | the browser is the Mac build, started through a link; Gatekeeper sees a downloaded program |
+| Two linked Remotion projects render at once, each with its own bundle cache and none in the store | the cache folder is found from the project's `package.json` |
+| `npm install` and `npm ci` in a linked project leave every file of the install unchanged: size, time and mode | on a Mac npm sets the mode of each script it links, and can rewrite its first line; on Windows it writes its own shims |
+| After npm, `install` refuses without `--replace` and relinks with it | nothing |
+| `rm -rf` and Python's `rmtree` on a linked project leave the install unchanged | `rm` unlinks a symbolic link; the Finder is checked by hand, below |
+| `clean.py`: the dry run deletes nothing; `--all --apply` removes `node_modules`, a sequence and a draft, keeps the master, and the scan is still a hard link | hard-link counts come from APFS |
+| A renamed project still resolves its packages | the links are absolute paths into the store |
+
+Once, at the end: `prune` keeps every install in use when the store is named directly, through a symbolic link, and
+in another case (`STORE` for `store`: APFS ignores case unless the volume was made case-sensitive); then, with no
+project left, `prune --apply` empties the store. The unit tests (`tools/tests/test_deps.py`, `test_clean.py` and
+`test_decode_cache.py`) run first. They exercise symbolic links, lock recovery after a kill, cache age limits
+and concurrent opens of one synthetic capture.
+
+Options: `--other-volume /Volumes/<disk>/tmp` also puts a store on another volume and links a project to it
+(hard links cannot cross volumes; these links can). `--no-render` skips the picture comparison, `--no-npm` the npm
+checks (they need the network), `--engines remotion` runs one engine.
+
+Bring back the `bring-back` folder: `result.txt` (PASS or the failed checks), `passed.txt`, `system.txt` (the
+volume's file system and whether it ignores case), `timings.json` and a log per step. Then one check by hand, which
+a script cannot do: make a linked project, put it in the Trash with the Finder, empty the Trash, and run
+`python -I tools/deps.py status --store "<out>/store"`. The install must still be listed whole.
+
+The same script ran on Windows on 2026-12-17 against a 97 MB capture: every check passed in all three engines.
+Expect the same on a Mac, with one known open question: whether npm's mode changes reach into the install through a
+package link (the `npm` rows). If they do, the row fails and names the engine; the install is then still usable, and
+the fix is to say so in `[shared-engine]` and tell `deps.py install` to check modes when it repairs.

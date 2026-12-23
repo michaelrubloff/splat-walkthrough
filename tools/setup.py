@@ -12,8 +12,9 @@ It needs nothing beyond Python's standard library and asks no questions. It
   4. with --review, installs the review window's Node packages (npm ci in <skill>/review, about 100 MB);
   5. runs tools/check_env.py in each environment (packages, ffmpeg features, Node, npm, the review window, free disk
      space);
-  6. with --scan, makes a throwaway project beside that scan with the default engine (Remotion; this installs it,
-     about 1 GB with its browser) and renders 2 seconds of the starter walk, to show that rendering works;
+  6. with --scan, makes a throwaway project beside that scan with the default engine (Remotion; this installs it
+     once for this machine, about 700 MB with its browser, in ~/splat-engines, where every later Remotion project
+     shares it) and renders 2 seconds of the starter walk, to show that rendering works;
   7. ends with a verdict in three parts: what works, what will cause trouble and how to fix it, and what has not
      been tested on this kind of machine.
 It installs no system programs and no engine (except with --scan), and does not look for scans. Run it again at any
@@ -259,7 +260,7 @@ def render_check(py, scan, ff):
     while (scan.parent / name).exists():
         name, n = f"splat_setup_check_{n}", n + 1
     proj = scan.parent / name
-    say(f"  making {proj} (Remotion, installs about 1 GB with its browser)")
+    say(f"  making {proj} (Remotion: installs about 700 MB with its browser, once for this machine)")
     # --tts-venv to nowhere: no link to the voice environment inside a folder the user will delete
     r = subprocess.run([str(py), "-I", str(SKILL / "tools" / "new_scan.py"), "--name", name, "--ply", str(scan),
                         "--install", "--tts-venv", os.devnull], capture_output=True, text=True, errors="replace")
@@ -299,8 +300,14 @@ def render_check(py, scan, ff):
         trouble.append((f"The test render made {frames} frames, not 60 ({out})", "report this as a bug"))
         return False
     works.append(f"Rendering: 60 frames of the starter walk from your scan in {secs:.0f} s, with Remotion ({out})")
-    disk.append(f"the test project, {folder_mb(proj) / 1000:.1f} GB ({proj}; delete it when you like: it holds only "
-                "a link to the scan, which deleting it does not touch)")
+    disk.append(f"the test project ({proj}; delete it when you like: it holds only links to the scan and to the "
+                "engine, which deleting it does not touch)")
+    sys.path.insert(0, str(SKILL / "tools"))
+    import deps
+    engine = deps.shared_install(proj)
+    if engine:
+        disk.append(f"the Remotion engine, {deps._folder_bytes(engine) / 1e9:.1f} GB ({engine}; shared by every "
+                    "Remotion project on this machine)")
     return secs
 
 

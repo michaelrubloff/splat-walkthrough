@@ -62,6 +62,11 @@ color value in 1905 frames that traces to the camera numbers being computed in N
 the other). A change to the core that is not meant to
 change the picture is proved the other way round: the same frames before and after, compared exactly (`[same-frames]`).
 
+A proof needs a project per engine and often per variant. Make them with `new_scan.py --install`, so they share
+one install, write frames to one folder per run and reuse its name on a rerun, and when the numbers and a few stills
+are recorded, delete the scaffolds: `python -I tools/clean.py --under <proof folder>` lists what they hold
+(`[project-disk]`).
+
 ## The PlayCanvas adapter: an engine with its own renderer
 
 Remotion and HyperFrames share the same Radix page in `src/phone.ts`. Each supplies its own clock and capture.

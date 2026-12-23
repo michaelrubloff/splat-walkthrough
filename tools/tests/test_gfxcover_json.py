@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,7 @@ class GfxCoverJsonTests(unittest.TestCase):
         deadline = time.monotonic() + 20
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
+            env = dict(os.environ, SPLAT_CACHE=str(root / "cache"))
             out = root / "tools/out"
             out.mkdir(parents=True)
             (root / "src").mkdir()
@@ -40,7 +42,8 @@ class GfxCoverJsonTests(unittest.TestCase):
 
             def run(*args):
                 return subprocess.run([sys.executable, "-I", "tools/gfxcover.py", "--min", "0.5", *args],
-                                      cwd=root, capture_output=True, check=True, timeout=deadline - time.monotonic()).stdout
+                                      cwd=root, env=env, capture_output=True, check=True,
+                                      timeout=deadline - time.monotonic()).stdout
 
             output = out / "coverage samples.json"
             original = run()
@@ -66,6 +69,7 @@ class GfxCoverJsonTests(unittest.TestCase):
     def test_a_screen_is_read_as_an_upright_piece(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
+            env = dict(os.environ, SPLAT_CACHE=str(root / "cache"))
             out = root / "tools/out"
             out.mkdir(parents=True)
             (root / "src").mkdir()
@@ -78,7 +82,7 @@ class GfxCoverJsonTests(unittest.TestCase):
                           "items": [dict(face, kind="screen", name="tv", done=1, f1=8, inFrame=[1] * 8)]}
             (out / "gfx_projection.json").write_text(json.dumps(projection), encoding="utf-8")
             run = subprocess.run([sys.executable, "-I", "tools/gfxcover.py", "--min", "0.5", "--json", "tools/out/c.json"],
-                                 cwd=root, capture_output=True, text=True, timeout=20)
+                                 cwd=root, env=env, capture_output=True, text=True, timeout=20)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertIn('screen "tv":', run.stdout)
             self.assertNotIn("lies on the ground", run.stdout)
@@ -91,6 +95,7 @@ class GfxCoverJsonTests(unittest.TestCase):
         # and the film's own projection is neither read nor needed
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
+            env = dict(os.environ, SPLAT_CACHE=str(root / "cache"))
             out = root / "tools/out"
             (out / "gfx").mkdir(parents=True)
             (root / "src").mkdir()
@@ -106,7 +111,7 @@ class GfxCoverJsonTests(unittest.TestCase):
             (out / "gfx/reading-probe.json").write_text(json.dumps(probe), encoding="utf-8")
             run = subprocess.run([sys.executable, "-I", "tools/gfxcover.py", "--min", "0.5", "--projection",
                                   "tools/out/gfx/reading-probe.json", "--json", "tools/out/gfx/reading-cover.json"],
-                                 cwd=root, capture_output=True, text=True, timeout=20)
+                                 cwd=root, env=env, capture_output=True, text=True, timeout=20)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertFalse((out / "gfx_projection.json").exists())
             item, = json.loads((out / "gfx/reading-cover.json").read_bytes())["items"]
@@ -114,11 +119,11 @@ class GfxCoverJsonTests(unittest.TestCase):
             # Taken away before frame 4, where it first clears the splat. Only the optional timing probe sees it.
             probe["items"][0].update(f1=4, inFrame=[1]*4 + [0]*4, sharpRuns=[[0, 8]])
             (out / "gfx/reading-probe.json").write_text(json.dumps(probe), encoding="utf-8")
-            subprocess.run(run.args, cwd=root, capture_output=True, check=True, timeout=20)
+            subprocess.run(run.args, cwd=root, env=env, capture_output=True, check=True, timeout=20)
             item, = json.loads((out / "gfx/reading-cover.json").read_bytes())["items"]
             self.assertEqual(item["rows"], [[0.0, 1.0], [0.25, 1.0]])
             self.assertEqual(item["sharpClearRuns"], [[4, 8]])
             missing = subprocess.run([sys.executable, "-I", "tools/gfxcover.py", "--projection"],
-                                     cwd=root, capture_output=True, text=True, timeout=20)
+                                     cwd=root, env=env, capture_output=True, text=True, timeout=20)
             self.assertNotEqual(missing.returncode, 0)
             self.assertIn("--projection needs a path", missing.stderr)

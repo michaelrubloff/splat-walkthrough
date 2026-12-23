@@ -17,7 +17,7 @@ Read this block first, then follow the steps below in order.
   burned-in subtitles need.
 - **Don't install an engine and don't search the disk for scans.** If the user has already named a scan, pass it to
   setup with `--scan`; it then renders 2 seconds to prove the machine works (and installs the default engine, about
-  1 GB, in a test folder beside the scan). Otherwise leave it out.
+  700 MB, once for this machine, in `~/splat-engines`). Otherwise leave it out.
 - **The user must do two things themselves,** because you can't: click Install in Apple's developer-tools window
   (step 1), and type their password into Terminal for Homebrew's installer (step 2). Tell them how to open Terminal
   (below) and give them the exact line to paste.

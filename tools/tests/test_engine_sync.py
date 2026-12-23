@@ -75,12 +75,15 @@ class ProjectTests(unittest.TestCase):
         tarball.unlink()
         stamp = (project / "tsconfig.json").stat().st_mtime_ns
         preview = self.run_tool("engine_sync.py", project, "--dry-run").stdout.splitlines()
-        self.assertEqual(set(preview[:-1]), {"src/phone.ts", tarball.relative_to(project).as_posix()})
-        self.assertIn("2", preview[-1])
+        # the two files, the count, then the install prompt: a vendor file is part of what an engine is made from
+        self.assertEqual(set(preview[:2]), {"src/phone.ts", tarball.relative_to(project).as_posix()})
+        self.assertIn("2", preview[2])
+        self.assertIn("deps.py", preview[3])
         self.assertEqual(phone.read_bytes(), edited)
         self.assertFalse(tarball.exists())
         output = self.run_tool("engine_sync.py", project).stdout.splitlines()
-        self.assertEqual(output[:-1], preview[:-1])
+        self.assertEqual(output[:3], [preview[0], preview[1], "2 files changed."])
+        self.assertIn("deps.py", output[3])
         self.assertEqual(phone.read_bytes(), original)
         self.assertTrue(tarball.is_file())
         for path in protected:

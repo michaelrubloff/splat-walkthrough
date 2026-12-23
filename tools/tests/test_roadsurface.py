@@ -1,5 +1,6 @@
 import json
 import math
+import os
 import shutil
 import subprocess
 import sys
@@ -132,6 +133,7 @@ class RoadSurfaceTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.proj = Path(temp.name)
+        self.env = dict(os.environ, SPLAT_CACHE=str(self.proj / "cache"))
         (self.proj / "tools").mkdir()
         (self.proj / "src").mkdir()
         shutil.copy2(SCENE_PY, self.proj / "tools/scene.py")
@@ -155,7 +157,7 @@ class RoadSurfaceTests(unittest.TestCase):
     def run_roadsurface(self, *args, check=True):
         result = subprocess.run(
             [sys.executable, "-I", "tools/roadsurface.py", *args],
-            cwd=self.proj,
+            cwd=self.proj, env=self.env,
             capture_output=True,
             text=True,
             timeout=8,
@@ -434,9 +436,6 @@ class RoadSurfaceTests(unittest.TestCase):
         self.assertFalse((self.proj / "src/generated/paint_empty.json").exists())
 
         # Also test splats at ground height, but far outside the requested line.
-        cache = self.proj / "tools/out/splats.npy"
-        if cache.exists():
-            cache.unlink()
         xyz_far = np.column_stack([u + 50.0, np.zeros_like(u), v + 50.0])
         write_ply(self.proj / "public/scene.ply", xyz_far, rgb, opacity=0.9)
 
