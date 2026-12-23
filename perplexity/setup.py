@@ -195,9 +195,12 @@ def main():
         if missing:
             raise SystemExit("Install these programs on PATH and rerun setup: " + ", ".join(missing))
         version = run(paths["node"], "--version", capture=True)
-        major, minor = map(int, version.lstrip("v").split(".")[:2])
-        if (major, minor) < (22, 13) or major == 23:
-            raise SystemExit("Use Node 22.13+ LTS or a newer supported LTS release.")
+        release = version.removeprefix("v").partition("+")[0]
+        major, minor = map(int, release.split(".")[:2])
+        # Match review/package.json (^22.18.0 || >=24), which excludes prereleases.
+        if (major, minor) < (22, 18) or major == 23 or "-" in release:
+            raise SystemExit(f"Found Node {version}. The review window needs Node 22.18+ on the 22 line "
+                             "or Node 24 or later (stable releases only). We recommend Node 24 LTS.")
 
     def tools_and_voice():
         if not tools.is_file() or not tts.is_file():

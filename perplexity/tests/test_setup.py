@@ -166,8 +166,27 @@ def test_setup_render_checks_clip(tmp_path, setup, monkeypatch, frames):
     assert "-count_frames" in probe and probe[-1] == str(out)
 
 
-@pytest.mark.parametrize("available", [True, False])
-def test_setup_seven_steps_and_connection(tmp_path, setup, monkeypatch, capsys, available):
+@pytest.mark.parametrize("version", ["v20.19.0", "v22.13.0", "v22.17.1", "v23.11.0", "v24.0.0-rc.1"])
+def test_setup_rejects_unsupported_node_at_step_one(tmp_path, setup, monkeypatch, capsys, version):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(sys, "argv", ["setup.py"])
+    monkeypatch.setattr(shutil, "which", lambda name: name)
+
+    def version_only(*args, **kwargs):
+        if args != ("node", "--version"):
+            pytest.fail(f"Setup started installing with {version}")
+        return version
+
+    monkeypatch.setattr(setup, "run", version_only)
+    with pytest.raises(SystemExit) as error:
+        setup.main()
+    output = capsys.readouterr().out
+    assert error.value.code == 1 and "[1/7]" in output and "[2/7]" not in output
+    assert version in output and "22.18" in output and "24 LTS" in output
+
+
+@pytest.mark.parametrize("available, version", [(True, "v22.18.0"), (True, "v24.0.0"), (False, "v25.0.0")])
+def test_setup_seven_steps_and_connection(tmp_path, setup, monkeypatch, capsys, available, version):
     home = tmp_path / "Jane Doe"
     here = home / "checkout/perplexity"
     (here / "server").mkdir(parents=True)
@@ -183,7 +202,7 @@ def test_setup_seven_steps_and_connection(tmp_path, setup, monkeypatch, capsys, 
     def fake_run(*args, **kwargs):
         calls.append(args)
         if "--version" in args:
-            return "v22.13.0"
+            return version
         if here / "sample/fetch.py" in args and available:
             (home / "splat-projects/samples/queensboro_walk/src").mkdir(parents=True)
             (home / "splat-projects/samples/queensboro_walk/src/scene.json").write_text("{}")
@@ -576,6 +595,10 @@ def test_standalone_entry_material(entry):
     import re
     pictures = re.findall(r'<img src="([^"]+)"', brief)
     if entry == "walk-director":
+        result = brief.split('<p class="result">')[1].split("</p>")[0]
+        overview = brief.split("## Technical overview")[1].split("## ")[0]
+        assert "37 tool calls, 12.8 minutes, 0 credits" in result
+        assert "No step runs off-device. Setup downloads the tools and sample scans once." in overview
         # The author supplies the GPU still before building the PDF. Keep it in the three-column strip.
         assert pictures == ["brief-1.jpg", "brief-3.jpg", "brief-review.jpg"]
         pictures.remove("brief-review.jpg")
