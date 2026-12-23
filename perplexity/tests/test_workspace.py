@@ -17,10 +17,9 @@ def xyz_ply(points, fields=("x","y","z")):
 @pytest.fixture
 def create_local_project(configured,tmp_path,monkeypatch):
     from splat_tools import project_job, tools_shared
+    monkeypatch.setattr(project_job.engines, "install_shared", lambda *args: None)
     run = subprocess.run
     def local_run(cmd,**options):
-        if "--install" in cmd:
-            cmd = [a for a in cmd if a != "--install"]
         if any(str(a).endswith("preflight.py") for a in cmd):
             return subprocess.CompletedProcess(cmd,0,"PASS (1) checks\nPASS scan small scan\n")
         return run(cmd,**options)

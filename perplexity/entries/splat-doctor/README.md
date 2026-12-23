@@ -8,11 +8,13 @@ Capture technicians and editors deciding whether a problem needs a new export, a
 
 ## What you need
 
-Use the Perplexity Portable Computer Windows app with PPLX 27B. It is built and tested on a Dell Pro Max Tower T2 with NVIDIA RTX PRO 6000 Blackwell (96 GB), but does not need 96 GB: the model's files are about 18 GB and the renderer peaks at about 4.5 GB. The Dell Pro Max 16 and 18 Plus laptops (RTX PRO 5000, 24 GB) use the same app and setup. Linux, which GB10 runs, is not supported yet. Install Git, Python 3.12, Node 22.13+ LTS with npm, and FFmpeg with ffprobe on PATH. Allow about 20 GB for PPLX 27B, 2 GB for tools and extra space for renders.
+Use the Perplexity Portable Computer Windows app with PPLX 27B. It is built and tested on a Dell Pro Max Tower T2 with NVIDIA RTX PRO 6000 Blackwell (96 GB), but does not need 96 GB: the model's files are about 18 GB and the renderer peaks at about 4.5 GB. The Dell Pro Max 16 and 18 Plus laptops (RTX PRO 5000, 24 GB) use the same app and setup. Linux, which GB10 runs, is not supported yet. Install Git, Python 3.12, Node 24 LTS (or 22.18+ on Node 22) with npm, and FFmpeg with ffprobe on PATH. Allow about 20 GB for PPLX 27B.
 
 Use `queensboro-plaza.spz` and the finished `queensboro_walk` master. Both are included in setup.
 
-The [samples](../../sample/README.md) need 6 GB free, including about 1 GB of downloads. Allow about 10 GB total if you also want to make a new walk from the street scan. Walk Director converts the SPZ again and saves another 2.6 GB scan in your workspace.
+Setup checks for 6 GB free for the [samples](../../sample/README.md), including about 1 GB of downloads. The sample and new projects link to matching engines in `~/splat-engines` (about 300 MB per HyperFrames version). Existing private installs stay local. The Python tools share decoded scans in `~/splat-cache`.
+
+The first walk from the Queensboro SPZ saves a separate 2.6 GB PLY in the workspace. Later walks from the same file reuse it. Leave room for tools, voice models, caches and renders. **MEASURE: peak free space needed for setup and this entry’s first request, excluding PPLX 27B.**
 
 ## Install and run
 

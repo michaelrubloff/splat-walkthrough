@@ -11,7 +11,9 @@ Run `py -3.12 perplexity/setup.py` from the repo root with 6 GB free for samples
 | `queensboro_walk.zip` | Finished 66-second walk from the no-turn sign to the food cart, with its timeline, master and share copy |
 | [`queensboro-walk-share.mp4`](https://github.com/michaelrubloff/splat-walkthrough/releases/download/samples-v1/queensboro-walk-share.mp4) | Watch the walk separately without installing the tools |
 
-`fetch.py` checks each download against its SHA-256. The project zip omits the 2.6 GB street scan. The pinned splat-transform converter rebuilds `queensboro_walk/public/scene.ply` and `chambers-street.ply` from their SPZ files. Fetch checks each rebuilt PLY before installing it, updates the project paths and syncs the engine files. Running setup again reuses verified downloads and preserves the installed project.
+`fetch.py` checks each download against its SHA-256. The project zip omits the 2.6 GB street scan. The pinned splat-transform converter rebuilds `queensboro_walk/public/scene.ply` and `chambers-street.ply` from their SPZ files. Fetch checks each rebuilt PLY before installing it, updates the project paths and syncs the engine files. Setup links the unpacked project to HyperFrames in `~/splat-engines` (about 300 MB per version). Running setup again reuses verified downloads, keeps your edits and refreshes the sample engine. Projects with private packages keep them.
+
+The 6 GB check covers the samples. Allow extra space for engines, tools, voice models and renders. The Python tools share decoded scans in `~/splat-cache`. A new walk from the Queensboro SPZ also saves a separate 2.6 GB PLY in `~/splat-projects/scans`.
 
 ## A controlled Splat Doctor example
 

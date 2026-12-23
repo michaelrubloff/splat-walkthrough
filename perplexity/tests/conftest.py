@@ -15,6 +15,13 @@ def pytest_addoption(parser):
     parser.addoption("--walk-plan", help="Fixed walk plan JSON matched to that test scan.")
 
 
+@pytest.fixture(autouse=True)
+def isolated_stores(tmp_path, tmp_path_factory, monkeypatch):
+    # Keep real package installs within this pytest run and reuse them between projects.
+    monkeypatch.setenv("SPLAT_ENGINES", str(tmp_path_factory.getbasetemp() / "node-engines"))
+    monkeypatch.setenv("SPLAT_CACHE", str(tmp_path / "cache"))
+
+
 @pytest.fixture
 def configured(tmp_path, monkeypatch):
     from splat_tools import config
@@ -54,7 +61,8 @@ def surveyed_project(project_with_room):
     import subprocess
     from splat_tools import survey
 
-    subprocess.run([shutil.which("npm"), "ci", "--no-audit", "--no-fund"], cwd=project_with_room, check=True)
+    subprocess.run([sys.executable, "-I", SERVER.parents[1] / "tools/deps.py", "install", project_with_room],
+                   check=True)
     survey.run(project_with_room, ceiling_height_m=2.6)
     return project_with_room
 

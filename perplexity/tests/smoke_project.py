@@ -15,7 +15,9 @@ def exercise(scan, folder):
     config.write_text(json.dumps(dict(tools_python=sys.executable, tts_python=sys.executable,
         node=shutil.which("node"), npx=shutil.which("npx"), ffmpeg=shutil.which("ffmpeg"),
         workspace=str(folder / "projects"), repo=str(SERVER.parents[1]))), encoding="utf-8")
-    with Client(config) as client:
+    connection = Client(config)
+    connection.params.env.update(SPLAT_ENGINES=str(folder / "engines"), SPLAT_CACHE=str(folder / "cache"))
+    with connection as client:
         check_install(client, scan)
 
 

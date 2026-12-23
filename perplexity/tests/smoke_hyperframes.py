@@ -1,5 +1,6 @@
 """Run with the tools venv: python -I perplexity/tests/smoke_hyperframes.py."""
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -31,16 +32,17 @@ class HyperFramesSmokeTest(unittest.TestCase):
         python = [sys.executable, "-I"]
         with tempfile.TemporaryDirectory(dir=REPO / "perplexity", prefix="smoke-") as folder:
             parent = Path(folder)
+            env = dict(os.environ, SPLAT_ENGINES=str(parent / "engines"), SPLAT_CACHE=str(parent / "cache"))
             scan = parent / "wall.ply"
             write_test_wall(scan)
             project = parent / "t1"
             subprocess.run([*python, "tools/new_scan.py", "--name", "t1", "--ply", scan,
                             "--engine", "hyperframes", "--parent", parent, "--install"],
-                           cwd=REPO, check=True)
-            subprocess.run([*python, REPO / "tools/preflight.py", project], cwd=project, check=True)
+                           cwd=REPO, check=True, env=env)
+            subprocess.run([*python, REPO / "tools/preflight.py", project], cwd=project, check=True, env=env)
             video = project / "out/preview.mp4"
             subprocess.run([*python, "tools/hf_render.py", "--res", "preview", "--mode", "meter",
-                            "--crf", "20", "--frames", "0-59", "--out", video], cwd=project, check=True)
+                            "--crf", "20", "--frames", "0-59", "--out", video], cwd=project, check=True, env=env)
             info = subprocess.check_output([
                 "ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries",
                 "stream=width,height,nb_read_frames,duration", "-of", "json", video,

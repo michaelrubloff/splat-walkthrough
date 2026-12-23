@@ -6,7 +6,6 @@ from contextlib import suppress
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -17,6 +16,7 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 LOG = HERE / "setup.log"
 sys.path.insert(0, str(HERE))  # Resolve sample helpers even when launched with -I.
+sys.path.insert(0, str(HERE / "server"))
 LAUNCHER = HERE / "server/run_server.py"
 ENTRIES = ("walk-director", "sound-stage", "place-shifter", "splat-doctor")
 MODEL_RELEASE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
@@ -105,20 +105,20 @@ def review_window(npm):
 
 
 def sample_engines(python, npm, samples: Path) -> None:
-    """Give each installed sample project this checkout's engine, keeping its own edits, and install its packages."""
-    sync = HERE.parent / "tools/engine_sync.py"
-    for scene in sorted(samples.glob("*/src/scene.json")):
-        project = scene.parent.parent
-        # The server's update_engine marks an unfinished package install with the same file.
-        pending = project / "perplexity_engine_install.json"
-        lines = run(python, "-I", sync, project, capture=True).splitlines()
-        changed = lines[:next(i for i, line in enumerate(lines) if re.fullmatch(r"\d+ files? changed\.", line))]
-        if {"package.json", "package-lock.json"} & set(changed):
-            pending.write_text(json.dumps(dict(count=len(changed), backup=None)), encoding="utf-8")
-        lock = (project / "package-lock.json").is_file()
-        if pending.is_file() or (lock and not (project / "node_modules").is_dir()):
-            run(npm, "ci" if lock else "install", "--no-audit", "--no-fund", cwd=project)
-            pending.unlink(missing_ok=True)
+    """Sync the samples and install packages at their final paths."""
+    from splat_tools import engines
+
+    def run_npm(folder, command, *flags):
+        run(npm, command, *(flags or ("--no-audit", "--no-fund")), cwd=folder)
+
+    repo = HERE.parent
+    engine = engines.engine_sync(repo)
+    with LOG.open("a", encoding="utf-8", newline="\n") as log:
+        for scene in sorted(samples.glob("*/src/scene.json")):
+            project = scene.parent.parent
+            changes = list(engine.differences(project))
+            report = dict(count=len(changes), backup=None)
+            engines.refresh(repo, project, changes, report, run_npm, log=log)
 
 
 def test_render(tools_python: Path, project: Path, out: Path) -> str:

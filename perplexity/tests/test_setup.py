@@ -32,10 +32,32 @@ def test_dry_run_and_skill_archives(tmp_path):
     assert str(SERVER / "run_server.py") in output and "splat-tools" in output
     assert {p.stem for p in dist.glob("*.zip")} == ENTRIES
     assert str(dist / "first-requests.txt") in output
-    assert (dist / "first-requests.txt").is_file()
+    requests = (dist / "first-requests.txt").read_text(encoding="utf-8")
+    assert requests.count("## ") == 4
+    assert requests.index("# Walk Director follow-up") < requests.index("open_review") < requests.index("answer_note")
     for p in dist.glob("*.zip"):
         with zipfile.ZipFile(p) as z:
             assert z.read("SKILL.md") == (ROOT / "skills" / p.stem / "SKILL.md").read_bytes()
+
+
+def test_walk_review_follows_four_unchanged_requests(tmp_path):
+    requests = load_module("sample/first_requests.py")
+    samples = tmp_path / "samples"
+    target = requests.write(samples, tmp_path / "first-requests.txt")
+    first, followup = target.read_text(encoding="utf-8").split("# Walk Director follow-up")
+    assert first.count("## ") == 4 and "open_review" not in first
+    readme = (ROOT / "entries/walk-director/README.md").read_text(encoding="utf-8")
+    for message in (requests.OPEN_REVIEW, requests.REVISE_WALK):
+        assert message in followup and f"> `{message}`" in readme
+        assert "without asking" in message
+    assert all(tool in requests.OPEN_REVIEW for tool in
+               ("how_to", "walk-director", "open_project", "my_queensboro", "open_review", "address"))
+    assert all(tool in requests.REVISE_WALK for tool in
+               ("review_notes", "submit_walk_plan", "check_walk", "answer_note"))
+    assert followup.index(requests.OPEN_REVIEW) < followup.index("Pin note") < followup.index(requests.REVISE_WALK)
+    assert "server" in readme and "live timeline" in readme
+    brief = (ROOT / "entries/walk-director/brief.md").read_text(encoding="utf-8")
+    assert "brief-review.jpg" in brief and "review window" in brief
 
 
 def test_first_requests_fill_paths(tmp_path):
@@ -44,7 +66,7 @@ def test_first_requests_fill_paths(tmp_path):
     target = tmp_path / "first-requests.txt"
     assert requests.write(samples, target) == target
     text = target.read_text(encoding="utf-8")
-    sections = text.split("## ")[1:]
+    sections = text.partition("# Walk Director follow-up")[0].split("## ")[1:]
     assert len(sections) == 4 and "{samples}" not in text
     assert {section.splitlines()[0] for section in sections} == ENTRIES
     for section in sections:
@@ -165,8 +187,6 @@ def test_setup_seven_steps_and_connection(tmp_path, setup, monkeypatch, capsys, 
         if here / "sample/fetch.py" in args and available:
             (home / "splat-projects/samples/queensboro_walk/src").mkdir(parents=True)
             (home / "splat-projects/samples/queensboro_walk/src/scene.json").write_text("{}")
-        if here.parent / "tools/engine_sync.py" in args:
-            return "0 files changed."
         if "--probe" in args:
             assert (here / "server/local_config.json").is_file()
             return "Local stdio check passed."
@@ -174,6 +194,7 @@ def test_setup_seven_steps_and_connection(tmp_path, setup, monkeypatch, capsys, 
             return '{"streams": [{"width": 1920, "height": 1080, "nb_read_frames": "60"}]}'
 
     monkeypatch.setattr(setup, "run", fake_run)
+    monkeypatch.setattr(setup, "sample_engines", lambda *args: calls.append(args))
     if not available:
         with pytest.raises(SystemExit):
             setup.main()
@@ -189,8 +210,8 @@ def test_setup_seven_steps_and_connection(tmp_path, setup, monkeypatch, capsys, 
     assert output.index("1920x1080, 60 frames") < output.index("Connection check")
     assert "--probe" in calls[-1]
     fetched = next(i for i, args in enumerate(calls) if here / "sample/fetch.py" in args)
-    assert calls[fetched + 1] == (setup.interpreter(home / "splat-perplexity-venv"), "-I",
-                                  here.parent / "tools/engine_sync.py", home / "splat-projects/samples/queensboro_walk")
+    assert calls[fetched + 1] == (setup.interpreter(home / "splat-perplexity-venv"), "npm",
+                                  home / "splat-projects/samples")
     assert output.endswith(
         "Add the server in Perplexity: Settings > MCP servers > Add server > Local (stdio)\n"
         "  Name:       splat-tools\n"
@@ -228,7 +249,7 @@ def test_setup_syncs_installed_sample_engines(tmp_path, setup, monkeypatch):
     (project / "ENGINE.md").write_text("# Engine: HyperFrames\n", encoding="utf-8")
     (project / "package.json").write_text('{"name": "walk"}', encoding="utf-8")
     (project / "scripts/portalcheck.mts").write_text("old engine", encoding="utf-8")
-    (project / "node_modules").mkdir()
+    (project / "node_modules/private").mkdir(parents=True)
     real_run = setup.run
     installs = []
     failures = [True]
@@ -542,16 +563,22 @@ def test_standalone_entry_material(entry):
     assert "If something goes wrong" in readme and "first-requests.txt" in readme
     assert "../../sample/queensboro-walk.jpg" in readme and "samples-v1/queensboro-walk-share.mp4" in readme
     needs = readme.split("## What you need")[1].split("## Install and run")[0]
-    assert "6 GB free" in needs and "about 10 GB" in needs and "2.6 GB" in needs
+    assert "6 GB free" in needs and "about 10 GB" not in needs and "2.6 GB" in needs
     assert "Watch the sample Queensboro walk" in readme
     assert "Finished 66-second walk" in (ROOT / "sample/README.md").read_text(encoding="utf-8")
     for path in (folder / "README.md", ROOT / "README.md", ROOT / "sample/README.md"):
-        assert "pending" not in path.read_text(encoding="utf-8").lower()
+        text = path.read_text(encoding="utf-8")
+        assert "pending" not in text.lower()
+        assert all(item in text for item in ("~/splat-engines", "300 MB", "~/splat-cache"))
     brief = (folder / "brief.md").read_text(encoding="utf-8")
     assert len([line for line in brief.splitlines() if line.startswith("## ")]) == 4
     assert all(text in brief for text in ("None (Local mode)", "PPLX 27B", "96 GB", "AI video director"))
     import re
     pictures = re.findall(r'<img src="([^"]+)"', brief)
+    if entry == "walk-director":
+        # The author supplies the GPU still before building the PDF. Keep it in the three-column strip.
+        assert pictures == ["brief-1.jpg", "brief-3.jpg", "brief-review.jpg"]
+        pictures.remove("brief-review.jpg")
     assert pictures and all((folder / name).is_file() for name in pictures)
     pdf = (folder / "brief.pdf").read_bytes()
     assert pdf.startswith(b"%PDF") and len(re.findall(rb"/Type\s*/Page\b", pdf)) == 1

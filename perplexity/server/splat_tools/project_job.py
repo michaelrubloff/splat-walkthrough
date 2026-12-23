@@ -12,7 +12,7 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from splat_tools import config, proc, workspace
+from splat_tools import config, engines, maintenance, proc, workspace
 from splat_tools.result import check
 
 
@@ -148,11 +148,13 @@ def create(name, scan, engine, source, copy_scan, report_path):
     tools = Path(cfg["repo"]) / "tools"
     with tempfile.TemporaryDirectory(dir=root, prefix=".install-") as pending:
         args = proc.python_cmd(tools / "new_scan.py", "--name", name, "--ply", scan, "--engine", engine,
-                               "--parent", pending, "--install")
+                               "--parent", pending)
         if source:
             args.extend(["--from", source])
         project = Path(pending) / name
         subprocess.run(args, check=True, cwd=pending)
+        deps = engines.tool(cfg["repo"], "deps")
+        engines.install_shared(deps, project, maintenance.run_npm, maintenance.fetch_browser, sys.stderr)
         sky_checks = _publish_sky(original_scan,project,Path(pending),source)
         p = subprocess.run(proc.python_cmd(tools / "preflight.py", project), cwd=project, text=True,
                            encoding="utf-8", errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -169,7 +171,11 @@ def create(name, scan, engine, source, copy_scan, report_path):
         if not checks:
             raise RuntimeError("Preflight produced no checks.")
         workspace.set_state(project, project=True, engine=engine)
+        # A crash after the rename must still be repairable with update_engine.
+        config.write_json(project / engines.PENDING, dict(count=0, backup=None))
         publish(project, dest)
+        engines.install_shared(deps, dest, maintenance.run_npm, maintenance.fetch_browser, sys.stderr)
+        (dest / engines.PENDING).unlink()
     workspace.select(dest)
 
 

@@ -40,8 +40,16 @@ def test_missing_config_returns_setup_instruction(tmp_path):
     assert r["ok"] is False and "run python perplexity/setup.py" in r["next"].lower()
 
 
-def test_production_lists_tools():
-    assert isinstance(Client().names(), list)
+def test_production_lists_tools(configured):
+    import shutil
+    from client import SERVER
+    # Exercise the production launcher without reading an installed workspace.
+    folder = configured.parent / "server"
+    shutil.copytree(SERVER, folder, ignore=shutil.ignore_patterns("__pycache__", "local_config.json"))
+    shutil.copyfile(configured, folder / "local_config.json")
+    client = Client()
+    client.params.cwd = str(folder)
+    assert isinstance(client.names(), list)
 
 
 def test_bad_mcp_arguments_return_tool_result(configured):

@@ -1,4 +1,4 @@
-"""Write the four first requests with this installation's sample paths."""
+"""Write the four first requests and the separate Walk Director review prompts."""
 from pathlib import Path
 
 
@@ -40,12 +40,32 @@ TEMPLATES: dict[str, str] = {
 }
 
 
+OPEN_REVIEW = (
+    "Call how_to for walk-director and read every page. Call open_project with name my_queensboro, "
+    "then call open_review. Carry on without asking me. Give me the full browser address and wait for my notes."
+)
+REVISE_WALK = (
+    "I’m done pinning notes. Call review_notes for every page. Start from the plan on page 1 and change only "
+    "what my walk notes ask for. Call submit_walk_plan, then check_walk. Use job_status until each job finishes. "
+    "Call answer_note for each note. Carry on without asking me and stop before rendering."
+)
+
+
 def write(samples: Path, target: Path) -> Path:
     sections = []
     for entry, template in TEMPLATES.items():
         # Sound Stage opens the project by name. Keep the folder outside its pasteable request.
         folder = "" if "{samples}" in template else f"Samples: {samples}\n\n"
         sections.append(f"## {entry}\n\n{folder}{template.format(samples=samples)}\n")
+    sections.append(
+        "# Walk Director follow-up\n\n"
+        "After the first Walk Director request finishes, paste this message in the same task.\n\n"
+        f"{OPEN_REVIEW}\n\n"
+        "Open the address in your browser. Keep the local review server running. "
+        "Scrub to the food cart. Click Pin note, type “Hold on the cart for one more second” and click Save. "
+        "Then paste this second message in the same task.\n\n"
+        f"{REVISE_WALK}\n"
+    )
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("\n".join(sections), encoding="utf-8", newline="\n")
     return target

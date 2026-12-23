@@ -150,6 +150,7 @@ def test_source_update_leaves_retry_on_menu(configured, project_with_room, room_
 @pytest.mark.parametrize("filename", ["package.json", "package-lock.json"])
 def test_manifest_update_retries_configured_npm(project_with_room, configured, monkeypatch, filename):
     p = project_with_room
+    (p / "node_modules/private").mkdir(parents=True)
     manifest = p / filename
     before = manifest.read_bytes()
     manifest.write_bytes(before + b" ")

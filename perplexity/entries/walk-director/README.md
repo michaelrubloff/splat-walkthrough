@@ -8,11 +8,13 @@ Capture artists and space planners showing a place to someone who cannot visit.
 
 ## What you need
 
-Use the Perplexity Portable Computer Windows app with PPLX 27B. It is built and tested on a Dell Pro Max Tower T2 with NVIDIA RTX PRO 6000 Blackwell (96 GB), but does not need 96 GB: the model's files are about 18 GB and the renderer peaks at about 4.5 GB. The Dell Pro Max 16 and 18 Plus laptops (RTX PRO 5000, 24 GB) use the same app and setup. Linux, which GB10 runs, is not supported yet. Install Git, Python 3.12, Node 22.13+ LTS with npm, and FFmpeg with ffprobe on PATH. Allow about 20 GB for PPLX 27B, 2 GB for tools and extra space for renders.
+Use the Perplexity Portable Computer Windows app with PPLX 27B. It is built and tested on a Dell Pro Max Tower T2 with NVIDIA RTX PRO 6000 Blackwell (96 GB), but does not need 96 GB: the model's files are about 18 GB and the renderer peaks at about 4.5 GB. The Dell Pro Max 16 and 18 Plus laptops (RTX PRO 5000, 24 GB) use the same app and setup. Linux, which GB10 runs, is not supported yet. Install Git, Python 3.12, Node 24 LTS (or 22.18+ on Node 22) with npm, and FFmpeg with ffprobe on PATH. Allow about 20 GB for PPLX 27B.
 
 Use `queensboro-plaza.spz` to make your own walk. The finished sample stays in a separate project.
 
-The [samples](../../sample/README.md) need 6 GB free, including about 1 GB of downloads. Allow about 10 GB total if you also want to make a new walk from the street scan. Walk Director converts the SPZ again and saves another 2.6 GB scan in your workspace.
+Setup checks for 6 GB free for the [samples](../../sample/README.md), including about 1 GB of downloads. The sample and new projects link to matching engines in `~/splat-engines` (about 300 MB per HyperFrames version). Existing private installs stay local. The Python tools share decoded scans in `~/splat-cache`.
+
+The first walk from the Queensboro SPZ saves a separate 2.6 GB PLY in the workspace. Later walks from the same file reuse it. Leave room for tools, voice models, caches and renders. **MEASURE: peak free space needed for setup and this entry’s first request, excluding PPLX 27B.**
 
 ## Install and run
 
@@ -31,6 +33,18 @@ The [samples](../../sample/README.md) need 6 GB free, including about 1 GB of do
 
 > `Call how_to for walk-director and read every page. Start a new project named my_queensboro from my scan at C:\Users\<you>\splat-projects\samples\queensboro-plaza.spz. It is a street under the elevated train at Queensboro Plaza, already captured in metres. Make a walk for a first-time visitor that features the sticker-covered no-turn sign and Abuela's food cart. Survey it, name the subjects, plan and check the route, and give me the 1080p master and share copy. Carry on through every step without asking me, then give me the summary.`
 
+## Review the walk
+
+After the first request finishes, paste this in the same task. The review window plays the current walk in your browser. Keep the local review server running while you use it. The window caches its own copy of the scan in the project’s `review/out/scan-cache/`.
+
+> `Call how_to for walk-director and read every page. Call open_project with name my_queensboro, then call open_review. Carry on without asking me. Give me the full browser address and wait for my notes.`
+
+Open the address in your browser. Scrub to the food cart on the live timeline. Click **Pin note**, type “Hold on the cart for one more second” and click **Save**. Return to the same task and paste the second message. You can ignore “No agent connected” here.
+
+> `I’m done pinning notes. Call review_notes for every page. Start from the plan on page 1 and change only what my walk notes ask for. Call submit_walk_plan, then check_walk. Use job_status until each job finishes. Call answer_note for each note. Carry on without asking me and stop before rendering.`
+
+Replay the walk and read the reply beside the note. The original MP4 stays as it was. Ask for a new render when you’re ready.
+
 ## What you get
 
 The overhead plan, subject stills, preview sheet, versioned 1080p master and share MP4 live in the project's `out/` folder. The summary gives their paths. By default the workspace is `~/splat-projects`.
@@ -42,7 +56,7 @@ The overhead plan, subject stills, preview sheet, versioned 1080p master and sha
 ## If something goes wrong
 
 - If the tools are missing, fully quit Perplexity and reopen it after adding the server.
-- Run one request at a time, each in a new task. Select **Local → PPLX 27B** and decline any switch to cloud inference.
+- Start each first request in a new task. Keep both review messages in the Walk Director task. Select **Local → PPLX 27B** and decline any switch to cloud inference.
 - Allow about 15 minutes and about 40 tool calls for the first request. If setup fails, check `perplexity/setup.log` and run setup again after fixing the reported problem.
 
 ## Two more requests

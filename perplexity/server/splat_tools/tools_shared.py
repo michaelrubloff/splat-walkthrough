@@ -148,9 +148,7 @@ def job_status(job_id: str) -> str:
         return result(True, brief + " " + progress,
                       f"Call job_status with {job_id} again. Each call waits up to {STATUS_WAIT_S} seconds.",
                       state=state, seconds=s["seconds"])
-    if state == "lost":
-        return result(False, brief, again, state=state)
-    if s["outputs"]:
+    if state != "lost" and s["outputs"]:
         path = Path(s["outputs"][0])
         if path.name.endswith(".result.json") and path.is_file():
             report = json.loads(path.read_text(encoding="utf-8"))
@@ -161,6 +159,11 @@ def job_status(job_id: str) -> str:
     checks = []
     if s["kind"] == "start_project" and s["outputs"] and Path(s["outputs"][0]).is_file():
         report = json.loads(Path(s["outputs"][0]).read_text(encoding="utf-8"))
+        if state != "done" and report.get("name"):
+            name = report["name"]
+            if (workspace.named(name) / maintenance.PENDING).is_file():
+                again = (f"Call open_project with name {name}. Tell the user the engine install failed, "
+                         "then retry it with update_engine after they fix the problem.")
         rows = report["checks"]
         checks = [c for c in rows if c["status"] == "FAIL"]
         for status in ("PASS", "WARN"):
@@ -168,6 +171,8 @@ def job_status(job_id: str) -> str:
             if count:
                 checks.append(check("preflight", status, count, tag="preflight"))
         checks.extend(c for c in rows if c["name"] != "preflight" and c["status"] != "FAIL")
+    if state == "lost":
+        return result(False, brief, again, state=state)
     return result(state == "done", brief, "Call how_to for the next step." if state == "done" else again,
                   checks, state=state, seconds=s["seconds"], outputs=s["outputs"], log_tail=s["log_tail"][-480:])
 

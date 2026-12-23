@@ -1,18 +1,16 @@
 """Preflight scan paths and the copied project engine before starting work."""
 from datetime import datetime, timedelta
-from functools import lru_cache
-import importlib.util
 import json
 import os
 from pathlib import Path
 import zipfile
 
-from . import config, jobs, proc
+from . import config, engines, jobs, proc
+from .engines import engine_sync, PENDING
 from .result import check
 
 
 UPDATE = "Ask the user whether to update this project's engine, then call update_engine."
-PENDING = "perplexity_engine_install.json"
 RETRY = ".perplexity-actions/engine-retry.json"
 
 
@@ -55,15 +53,6 @@ def relink_scans(project):
     if missing:
         raise MissingScan(missing, warnings)
     return warnings
-
-
-@lru_cache(maxsize=2)
-def engine_sync(repo):
-    # setup can install the server separately from the configured checkout.
-    spec = importlib.util.spec_from_file_location("engine_sync", Path(repo) / "tools/engine_sync.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def engine_warning(project, checks):
@@ -109,33 +98,38 @@ def backup_files(project, changes):
     return path
 
 
-def update(project):
+def run_npm(folder, command, *flags):
     cfg = config.load()
-    engine = engine_sync(cfg["repo"])
-    changes = list(engine.differences(project))
-    pending = project / PENDING
-    install = json.loads(pending.read_bytes()) if pending.is_file() else None
-    report = install or dict(count=0, backup=None)
-    if changes:
-        backup = backup_files(project, changes)
-        report = dict(count=len(changes), backup=str(backup))
-        if any(relative in ("package.json", "package-lock.json") for relative, _, _ in changes):
-            install = report
-            config.write_json(pending, install)
-        engine.sync(project, dry_run=False, changes=changes)
-    if install:
-        npm = cfg.get("npm") or Path(cfg["npx"]).with_name("npm.cmd" if os.name == "nt" else "npm")
-        command = "ci" if (project / "package-lock.json").is_file() else "install"
+    npm = cfg.get("npm") or Path(cfg["npx"]).with_name("npm.cmd" if os.name == "nt" else "npm")
+    run = proc.run([str(npm), command, *flags], folder, 1200)
+    if run.code:
+        detail = run.out.strip()[-400:] or f"exit code {run.code}"
+        raise OSError(f"npm {command} failed: {detail}")
+
+
+def fetch_browser(folder, say):
+    # Like deps.fetch_browser, let the first render retry a failed Remotion download.
+    cli = folder / "node_modules/@remotion/cli/remotion-cli.js"
+    if cli.is_file():
         try:
-            run = proc.run([str(npm), command], project, 1200)
-            error = (run.out.strip()[-400:] or f"exit code {run.code}") if run.code else None
+            run = proc.run(proc.node_cmd(cli, "browser", "ensure"), folder, 1800)
+            if run.code:
+                say(f"Remotion browser download deferred: {run.out[-200:]}")
         except OSError as exc:
-            error = str(exc)
-        if error:
-            return dict(ok=False, summary=f"npm {command} failed: {error}",
-                        next="Stop and tell the user the dependency install failed. Show the error in the summary.",
-                        **report)
-        pending.unlink()
+            say(f"Remotion browser download deferred: {exc}")
+
+
+def update(project):
+    repo = config.load()["repo"]
+    changes = list(engine_sync(repo).differences(project))
+    report = dict(count=len(changes), backup=str(backup_files(project, changes)) if changes else None)
+    deps = engines.tool(repo, "deps")
+    try:
+        engines.refresh(repo, project, changes, report, run_npm, fetch_browser)
+    except (deps.DepsError, OSError) as exc:
+        return dict(ok=False, summary=f"Engine update failed: {str(exc).strip()[-420:]}",
+                    next="Stop and tell the user what failed. After they fix it, call update_engine again.",
+                    **report)
     after = "Repeat the request that was refused."
     with jobs.transaction():
         refused = project / RETRY

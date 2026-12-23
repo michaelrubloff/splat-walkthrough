@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import asynccontextmanager, ExitStack
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -20,7 +21,9 @@ class Client:
             args = ["-I", str(Path(__file__).with_name("fixture_server.py")), str(config)]
             if test_tools:
                 args.append("test-tools")
-        self.params = StdioServerParameters(command=sys.executable, args=args, cwd=str(SERVER))
+        # MCP inherits only a small allowlist. Keep subprocesses in the test's stores too.
+        env = {k: os.environ[k] for k in ("SPLAT_ENGINES", "SPLAT_CACHE", "npm_config_offline") if k in os.environ}
+        self.params = StdioServerParameters(command=sys.executable, args=args, cwd=str(SERVER), env=env)
 
     @asynccontextmanager
     async def session(self):

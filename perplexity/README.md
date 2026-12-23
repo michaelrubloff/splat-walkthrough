@@ -9,6 +9,8 @@ Four entries share one local MCP server. Setup includes the [sample scans and fi
 | [Place Shifter](entries/place-shifter/README.md) | A surveyed walk with a master | Effects timed to subject stops or a doorway into a second scan |
 | [Splat Doctor](entries/splat-doctor/README.md) | A scan, or a watched file and timestamp | A measured diagnosis and, for confirmed floaters, a clean PLY copy |
 
-On Windows, use Python 3.12, Node 22.13+ LTS, npm and FFmpeg with ffprobe. From the repo root run `py -3.12 perplexity/setup.py`. Setup needs internet access and 6 GB free for the samples. It installs the tools and voice models, builds four skill zips, renders a two-second clip and checks the server connection.
+On Windows, use Python 3.12, Node 24 LTS (or 22.18+ on Node 22), npm and FFmpeg with ffprobe. From the repo root run `py -3.12 perplexity/setup.py`. Setup needs internet access and 6 GB free for the samples. It installs the tools, review window and voice models, builds four skill zips, renders a two-second clip and checks the server connection.
+
+The samples and new walks link to matching engine versions in `~/splat-engines`. HyperFrames takes about 300 MB once per version. Projects with private packages keep them. The Python tools share decoded scans in `~/splat-cache`. Leave extra space for the tools, models, caches and renders. **MEASURE: free space for a clean setup through the test clip, excluding PPLX 27B.**
 
 Add the Local (stdio) server using the three printed fields. Fully quit Perplexity and reopen it. Follow the entry README to upload its zip, start a new **Local → PPLX 27B** task and paste its request from `perplexity\dist\first-requests.txt`. Files are processed locally in `~/splat-projects`. For setup errors, check `perplexity/setup.log`.
