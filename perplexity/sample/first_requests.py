@@ -41,13 +41,14 @@ TEMPLATES: dict[str, str] = {
 
 
 OPEN_REVIEW = (
-    "Call how_to for walk-director and read every page. Call open_project with name my_queensboro, "
-    "then call open_review. Carry on without asking me. Give me the full browser address and wait for my notes."
+    "The walk is finished. Do not start a new project and do not call how_to. Call open_project with name "
+    "my_queensboro, then call open_review. Give me the full browser address from open_review, then stop "
+    "and wait for my notes."
 )
 REVISE_WALK = (
-    "I’m done pinning notes. Call review_notes for every page. Start from the plan on page 1 and change only "
-    "what my walk notes ask for. Call submit_walk_plan, then check_walk. Use job_status until each job finishes. "
-    "Call answer_note for each note. Carry on without asking me and stop before rendering."
+    "I'm done pinning notes. Do not call how_to. Call review_notes. Start from the plan it returns and "
+    "change only what my note asks for. Call submit_walk_plan, then check_walk. Use job_status until each "
+    "job finishes. Then call answer_note for each note. Carry on without asking me and stop before rendering."
 )
 
 

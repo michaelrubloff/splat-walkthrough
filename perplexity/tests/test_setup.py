@@ -47,14 +47,21 @@ def test_walk_review_follows_four_unchanged_requests(tmp_path):
     first, followup = target.read_text(encoding="utf-8").split("# Walk Director follow-up")
     assert first.count("## ") == 4 and "open_review" not in first
     readme = (ROOT / "entries/walk-director/README.md").read_text(encoding="utf-8")
-    for message in (requests.OPEN_REVIEW, requests.REVISE_WALK):
-        assert message in followup and f"> `{message}`" in readme
-        assert "without asking" in message
-    assert all(tool in requests.OPEN_REVIEW for tool in
-               ("how_to", "walk-director", "open_project", "my_queensboro", "open_review", "address"))
-    assert all(tool in requests.REVISE_WALK for tool in
-               ("review_notes", "submit_walk_plan", "check_walk", "answer_note"))
-    assert followup.index(requests.OPEN_REVIEW) < followup.index("Pin note") < followup.index(requests.REVISE_WALK)
+    # These exact follow-ups worked with PPLX 27B. Rereading how_to can restart the project.
+    opening = (
+        "The walk is finished. Do not start a new project and do not call how_to. Call open_project with name "
+        "my_queensboro, then call open_review. Give me the full browser address from open_review, then stop "
+        "and wait for my notes."
+    )
+    revision = (
+        "I'm done pinning notes. Do not call how_to. Call review_notes. Start from the plan it returns and "
+        "change only what my note asks for. Call submit_walk_plan, then check_walk. Use job_status until each "
+        "job finishes. Then call answer_note for each note. Carry on without asking me and stop before rendering."
+    )
+    before, after = followup.split("Pin note")
+    assert opening in before.splitlines() and revision in after.splitlines()
+    review = readme.split("## Review the walk")[1].split("## What you get")[0]
+    assert [line for line in review.splitlines() if line.startswith("> ")] == [f"> `{opening}`", f"> `{revision}`"]
     assert "server" in readme and "live timeline" in readme
     brief = (ROOT / "entries/walk-director/brief.md").read_text(encoding="utf-8")
     assert "brief-review.jpg" in brief and "review window" in brief
@@ -576,7 +583,7 @@ def test_finished_sample_project_visible(configured):
 def test_standalone_entry_material(entry):
     folder = ROOT / "entries" / entry
     readme = (folder / "README.md").read_text(encoding="utf-8")
-    assert readme.count("how_to") >= 3 and f"{entry}.zip" in readme
+    assert readme.count("Call how_to") >= 3 and f"{entry}.zip" in readme
     templates = load_module("sample/first_requests.py").TEMPLATES
     assert templates[entry].format(samples=r"C:\Users\<you>\splat-projects\samples") in readme
     assert "If something goes wrong" in readme and "first-requests.txt" in readme
@@ -605,6 +612,7 @@ def test_standalone_entry_material(entry):
         assert "Walk Director is the camera." in brief
         assert "drift past the thing that matters and linger on nothing" in brief
         assert "where each look settles" in overview
+        assert "| 22 Dec, from the downloaded samples | 44 | 12.5 min | None (Local mode) |" in overview
         assert "the Linux version of setup is next." in brief
         assert set(pictures) == {"brief-1.jpg", "brief-3.jpg", "brief-review.jpg"}
     assert pictures and all((folder / name).is_file() for name in pictures)
@@ -623,7 +631,9 @@ def test_walk_director_brief_layout(monkeypatch):
     brief = (folder / "brief.md").read_text(encoding="utf-8")
     assert 'class="strip"' not in brief
     assert 'class="timeline"' in brief and "0:54" in brief
-    assert "“Hold on the cart for one more second”" in brief
+    note = brief.split('<div class="review-note">')[1].split("</div>")[0]
+    assert "“Hold on the cart for one more second”" in note
+    assert all(text in note for text in ("PPLX 27B", "4 to 5 seconds", "passed the route checks", "22 seconds"))
 
     # Check the page styles without requiring Python-Markdown in the entry venv.
     monkeypatch.setitem(sys.modules, "markdown", SimpleNamespace(markdown=lambda text, extensions: text))

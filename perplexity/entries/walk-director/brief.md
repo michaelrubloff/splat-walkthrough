@@ -11,7 +11,7 @@
 <figure><img src="brief-3.jpg" alt="Abuela's Empanadas cart, close up"><figcaption><b>0:55</b> Ends on the cart</figcaption></figure>
 <div class="review-note">
 <p><b>0:54 · Frame 1620</b> <i>“Hold on the cart for one more second”</i></p>
-Scrub the live timeline in the review window and pin a note to a frame. Back in the same task, ask Perplexity to read it, revise the walk, check it and reply. Replay the change before rendering.
+Pin a note in the review window and ask Perplexity to read it. On 22 Dec, PPLX 27B extended the pause at the cart from 4 to 5 seconds, passed the route checks and replied in the app <b>22 seconds</b> after reading the note.
 </div>
 </div>
 
@@ -32,8 +32,8 @@ Perplexity Portable Computer is the harness, in Local mode with PPLX 27B. The mo
 | Queensboro walk before review | Tool calls | Start to summary | Credits |
 | --- | --- | --- | --- |
 | 13 Dec, pass 1 | 45 | 14.9 min | None (Local mode) |
-| 13 Dec, pass 2 | 34 | 13.9 min | None (Local mode) |
 | 16 Dec, from the downloaded samples | 37 | 12.8 min | None (Local mode) |
+| 22 Dec, from the downloaded samples | 44 | 12.5 min | None (Local mode) |
 
 ## The Dell system it runs on
 

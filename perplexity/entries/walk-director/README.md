@@ -37,11 +37,11 @@ The first walk from the Queensboro SPZ saves a separate 2.6 GB PLY in the worksp
 
 After the first request finishes, paste this in the same task. The review window plays the current walk in your browser. Keep the local review server running while you use it. The window caches its own copy of the scan in the project’s `review/out/scan-cache/`.
 
-> `Call how_to for walk-director and read every page. Call open_project with name my_queensboro, then call open_review. Carry on without asking me. Give me the full browser address and wait for my notes.`
+> `The walk is finished. Do not start a new project and do not call how_to. Call open_project with name my_queensboro, then call open_review. Give me the full browser address from open_review, then stop and wait for my notes.`
 
 Open the address in your browser. Scrub to the food cart on the live timeline. Click **Pin note**, type “Hold on the cart for one more second” and click **Save**. Return to the same task and paste the second message. You can ignore “No agent connected” here.
 
-> `I’m done pinning notes. Call review_notes for every page. Start from the plan on page 1 and change only what my walk notes ask for. Call submit_walk_plan, then check_walk. Use job_status until each job finishes. Call answer_note for each note. Carry on without asking me and stop before rendering.`
+> `I'm done pinning notes. Do not call how_to. Call review_notes. Start from the plan it returns and change only what my note asks for. Call submit_walk_plan, then check_walk. Use job_status until each job finishes. Then call answer_note for each note. Carry on without asking me and stop before rendering.`
 
 Replay the walk and read the reply beside the note. The original MP4 stays as it was. Ask for a new render when you’re ready.
 
