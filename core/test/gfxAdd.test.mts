@@ -1740,11 +1740,20 @@ require("node:module").syncBuiltinESMExports();
     "--no-stills",
   );
   assert.equal(addBoth.status, 0, addBoth.stderr);
-  const sizesBefore = {
-    label: saved()["note1-label"].sized,
-    pylon: saved()["note2-pylon"].sized,
-    board: saved()["note2-board"].sized,
+  const loadGfxItems = async (tag: string) => {
+    const { GFX } = await import(`${pathToFileURL(join(root, "src/gfxItems.ts")).href}?${tag}`);
+    return Object.fromEntries(GFX.items.map((it: Record<string, unknown>) => [it.name as string, it])) as Record<string, Record<string, unknown>>;
   };
+  const writtenBefore = await loadGfxItems("before");
+  const sizesOf = (byName: Record<string, Record<string, unknown>>) => ({
+    label: { w: byName["note1-label"].w, h: byName["note1-label"].h },
+    pylon: { cap: byName["note2-pylon"].cap },
+    board: { scale: byName["note2-board"].scale, cols: byName["note2-board"].cols, rows: byName["note2-board"].rows },
+  });
+  const sizesBefore = sizesOf(writtenBefore);
+  assert.ok(typeof sizesBefore.pylon.cap === "number", `expected written pylon cap, got ${JSON.stringify(sizesBefore.pylon)}`);
+  assert.ok(typeof sizesBefore.board.scale === "number" || typeof sizesBefore.board.cols === "number",
+    `expected written board size, got ${JSON.stringify(sizesBefore.board)}`);
   const retime = run(
     "--set", "note1-label.t0=4",
     "--set", "note2-pylon.t0=4",
@@ -1752,9 +1761,11 @@ require("node:module").syncBuiltinESMExports();
     "--no-stills",
   );
   assert.equal(retime.status, 0, retime.stderr);
-  assert.deepEqual(saved()["note1-label"].sized, sizesBefore.label);
-  assert.deepEqual(saved()["note2-pylon"].sized, sizesBefore.pylon);
-  assert.deepEqual(saved()["note2-board"].sized, sizesBefore.board);
+  const writtenAfter = await loadGfxItems("after");
+  assert.deepEqual(sizesOf(writtenAfter), sizesBefore);
+  for (const name of ["note1-label", "note2-pylon", "note2-board"]) {
+    assert.deepEqual(writtenAfter[name], { ...writtenBefore[name], t0: 4 });
+  }
 });
 
 test("CLI skips roadsurface probe for an unposted label when all vclear ground samples are +nan", { timeout: 60_000 }, async t => {
