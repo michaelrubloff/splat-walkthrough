@@ -1757,6 +1757,77 @@ require("node:module").syncBuiltinESMExports();
   assert.deepEqual(saved()["note2-board"].sized, sizesBefore.board);
 });
 
+test("CLI skips roadsurface probe for an unposted label when all vclear ground samples are +nan", { timeout: 60_000 }, async t => {
+  const review = fileURLToPath(new URL("../../review/", import.meta.url));
+  const root = mkdtempSync(join(review, ".gfx-add-nan-label-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(new URL("../src/", import.meta.url), join(root, "src"), { recursive: true });
+  const fixture = join(review, "test/fixtures/radix-room/src");
+  cpSync(join(fixture, "generated"), join(root, "src/generated"), { recursive: true });
+  copyFileSync(join(fixture, "scene.json"), join(root, "src/scene.json"));
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(new URL("../scripts/gfx-add.mts", import.meta.url), join(root, "scripts/gfx-add.mts"));
+  mkdirSync(join(root, "review"));
+  const write = (file: string, value: unknown) => writeFileSync(join(root, file), JSON.stringify(value));
+  const note1 = { id: 1, t: 2.5, frame: 75, text: "upper object", point: { u: 3, v: -1, y: 1.5 }, where: { u: -4, v: 5 } };
+  write("review/notes.json", { notes: [note1] });
+  write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
+  write("src/place.json", sheet);
+  const { PLACEHOLDER: _, ...brand } = JSON.parse(readFileSync(join(root, "src/brand.json"), "utf8"));
+  write("src/brand.json", brand);
+  writeFileSync(join(root, "STATE.md"), "- Approved by the user: motion v3, script");
+  writeFileSync(join(root, "tools-fixture.cjs"), `
+const fs = require("node:fs");
+const cp = require("node:child_process");
+cp.execFileSync = (cmd, args) => {
+  if (cmd === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return "";
+  ${PROBE_ANSWER}
+  fs.appendFileSync("calls.log", JSON.stringify(args) + "\\n");
+  if (args[1] === "scripts/export-gfx.mts") {
+    const names = Object.keys(JSON.parse(fs.readFileSync("tools/out/gfx/pieces.json")));
+    const items = names.map(name => ({ name, kind: name.split("-").pop(), f0: 0, done: 6, f1: 20, inFrame: Array(20).fill(1) }));
+    fs.writeFileSync("tools/out/gfx_projection.json", JSON.stringify({ fps: 30, frames: 20, items }));
+    return items.map(it => it.kind + ' "' + it.name + '": draws 0.00-0.20 s\\n  capitals about 28-30 px on a 1920x1080 frame while it can be read').join("\\n");
+  }
+  if (args[1] === "tools/gfxcover.py") {
+    const names = Object.keys(JSON.parse(fs.readFileSync("tools/out/gfx/pieces.json")));
+    const items = names.map(name => ({ name, kind: name.split("-").pop(), ground: false, rows: [[0.2, 0]] }));
+    fs.writeFileSync(args[3], JSON.stringify({ fps: 30, step: 8, items }));
+    return "";
+  }
+  if (args[1] === "tools/wallat.py") throw Object.assign(new Error("no wall"), { status: 2, stderr: "no wall\\n" });
+  if (args[1] === "tools/vclear.py") {
+    return [0, 1, 2].map(k => "UV (" + args[2 + 2 * k] + ", " + args[3 + 2 * k] + ") r 0.35: 0 splats; ground +nan m; nothing dense overhead above 2.5 m").join("\\n") + "\\n";
+  }
+  if (args[1] === "tools/roadsurface.py") {
+    throw Object.assign(new Error("no ground splats found"), { status: 1, stderr: "no ground splats found\\n" });
+  }
+  throw Error("Unexpected " + args.join(" "));
+};
+require("node:module").syncBuiltinESMExports();
+`);
+  const run = (...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args],
+    { cwd: root, encoding: "utf8", timeout: 60_000, env: { ...process.env, PYTHON: "fixture-python" } });
+  const calls = () => readFileSync(join(root, "calls.log"), "utf8").trim().split(/\r?\n/).filter(Boolean).map(l => JSON.parse(l) as string[]);
+  const saved = () => JSON.parse(readFileSync(join(root, "tools/out/gfx/pieces.json"), "utf8"));
+
+  const callout = run("--note", "1", "--kind", "label", "--design", "callout", "--text", "Column", "--no-stills");
+  assert.equal(callout.status, 0, callout.stderr);
+  assert.ok(!calls().some(a => a[1] === "tools/roadsurface.py"), "must not run roadsurface probe for an unposted label");
+  assert.equal(saved()["note1-label"].groundUnmeasured, true, "records unmeasured ground when vclear returned +nan");
+
+  const toPlacard = run("--set", "note1-label.design=placard", "--no-stills");
+  assert.equal(toPlacard.status, 1, "cannot switch unmeasured +nan label to placard");
+  assert.match(toPlacard.stderr, /no measured ground.*--ground/);
+
+  const placard = run("--note", "1", "--kind", "label", "--design", "placard", "--text", "Column", "--dry-run");
+  assert.equal(placard.status, 1, "placard must still run roadsurface probe and stop");
+  assert.match(placard.stderr, /No captured floor splats/);
+  const posted = run("--note", "1", "--kind", "label", "--text", "Column", "--post", "--dry-run");
+  assert.equal(posted.status, 1, "--post label must still run roadsurface probe and stop");
+  assert.match(posted.stderr, /No captured floor splats/);
+});
+
 test("CLI --stills-only runs export-gfx and gfxcover, exits 1 on FAIL, checks hand-edited gfxItems.ts, and leaves it byte-equal", { timeout: 120_000 }, async t => {
   const review = fileURLToPath(new URL("../../review/", import.meta.url));
   const root = mkdtempSync(join(review, ".gfx-add-task5-test-"));

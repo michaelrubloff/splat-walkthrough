@@ -195,8 +195,10 @@ function measureGround(piece: Piece, name: string, anchor: UV, heading: UV, walk
       }
       throw new Error(stop);
     }
-    if (fallback !== undefined) say(`${name}  vclear ground +nan; using the walk floor at frame ${frame}: ${fallback.toFixed(3)} m.`);
-    else say(`${name}  ground ${result.ground.toFixed(3)} m, three points within ${(result.spread * 1000).toFixed(0)} mm.`);
+    if (fallback !== undefined) {
+      say(`${name}  vclear ground +nan; using the walk floor at frame ${frame}: ${fallback.toFixed(3)} m.`);
+      if (unpostedLabel) return { ground: result.ground, groundUnmeasured: true };
+    } else say(`${name}  ground ${result.ground.toFixed(3)} m, three points within ${(result.spread * 1000).toFixed(0)} mm.`);
   }
   const ground = piece.ground ?? result.ground;
   let underside: number | undefined;
