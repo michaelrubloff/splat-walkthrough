@@ -34,6 +34,7 @@ export type RecipeInput = {
   src?: string; // a screen: its clip's folder in public/screens/ (gfx-add --src extracts it there, named after the piece)
   aspect?: number; // a screen: its clip's height over its width (from the folder's manifest.json)
   ground: number;
+  groundUnmeasured?: boolean; // true when an unposted label took the walk floor because the ground was not measured
   underside?: number;
   // A rebuild keeps the fitted fields in sized. A board changing designs needs a new grid and scale.
   rebuild?: boolean;
@@ -554,6 +555,10 @@ const recipes = {
       if (text.length > 2) throw new Error(`${input.name} takes one or two lines of text, not ${text.length}`);
       const design = input.set?.design ?? input.design;
       const post = input.post === true || design === "placard";
+      const wantsPost = post || (input.set?.post !== undefined && input.set.post !== false);
+      if (input.groundUnmeasured && wantsPost) {
+        throw new Error(`${input.name} has no measured ground (it was saved without a post): rerun its note with --design placard or --post, or pass --ground <m>`);
+      }
       // The plate sits 0.5 m from the pin toward where the walker stands, and a quarter meter above it.
       const du = faceToward.u - at.u, dv = faceToward.v - at.v, away = Math.hypot(du, dv) || 1;
       const [first, second] = text;

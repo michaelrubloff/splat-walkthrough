@@ -1700,11 +1700,30 @@ require("node:module").syncBuiltinESMExports();
 
   // Uneven ground (0.98, 0.98, 0.21): callout writes an entry and notes walk floor in heading (not stderr warning)
   write("measure.json", { samples: ["+0.980", "+0.980", "+0.210"] });
+  // Same-command switch to placard over uneven ground must stop and write nothing
+  const sameCmdPlacard = run("--note", "1", "--kind", "label", "--design", "callout", "--text", "Column", "--set", "note1-label.design=placard", "--no-stills");
+  assert.equal(sameCmdPlacard.status, 1, "same-command placard over uneven ground must stop");
+  assert.doesNotMatch(items(), /note1-label/, "nothing written when same-command placard stops");
   const callout = run("--note", "1", "--kind", "label", "--design", "callout", "--text", "Column", "--no-stills");
   assert.equal(callout.status, 0, callout.stderr);
   assert.match(items(), /name: "note1-label"/);
   assert.match(callout.stdout.split(/\r?\n/)[0], /walk floor/, "reported in the piece heading");
   assert.doesNotMatch(callout.stderr, /Ground samples differ/);
+  assert.equal(saved()["note1-label"].groundUnmeasured, true, "records unmeasured ground flag");
+  // Later --set to placard or adding a post on an unmeasured label must stop and leave files untouched
+  const beforeSwitch = items();
+  const toPlacard = run("--set", "note1-label.design=placard", "--no-stills");
+  assert.equal(toPlacard.status, 1, "later --set design=placard must stop");
+  assert.match(toPlacard.stderr, /no measured ground.*--ground/);
+  assert.equal(items(), beforeSwitch);
+  const toPost = run("--set", 'note1-label.post={"floor":0.2}', "--no-stills");
+  assert.equal(toPost.status, 1, "later --set post must stop");
+  assert.match(toPost.stderr, /no measured ground.*--ground/);
+  assert.equal(items(), beforeSwitch);
+  // Rerunning with --ground succeeds and clears the unmeasured flag
+  const withGround = run("--note", "1", "--kind", "label", "--design", "placard", "--text", "Column", "--ground", "0.2", "--dry-run");
+  assert.equal(withGround.status, 0, withGround.stderr);
+  assert.match(withGround.stdout, /post: \{"floor":0\.2\}/);
   // Same uneven ground stops a placard and stops a --post label
   const placard = run("--note", "1", "--kind", "label", "--design", "placard", "--text", "Column", "--dry-run");
   assert.equal(placard.status, 1);

@@ -307,6 +307,21 @@ test("label recipe: a post (the flag, or the placard design) puts the plate 1.1 
   assert.equal(RECIPES.label.build(pin).item.post, undefined);
 });
 
+test("label recipe refuses a post or placard when saved with unmeasured ground, while legacy entries without the flag still work", timeout, () => {
+  const unmeasured = { ...pin, design: "callout", groundUnmeasured: true } as Parameters<typeof RECIPES.label.build>[0];
+  assert.equal(RECIPES.label.build(unmeasured).item.post, undefined, "callout without a post still builds");
+  for (const change of [
+    { design: "placard" },
+    { set: { design: "placard" } },
+    { post: true },
+    { set: { post: { floor: 0.2 } } },
+  ]) {
+    assert.throws(() => RECIPES.label.build({ ...unmeasured, ...change }), /no measured ground.*--ground/);
+  }
+  // Saved pieces without the flag behave as before.
+  assert.deepEqual(RECIPES.label.build({ ...pin, design: "callout", set: { design: "placard" } }).item.post, { floor: note.ground });
+});
+
 test("label recipe asks for what it lacks", timeout, () => {
   assert.throws(() => RECIPES.label.build({ ...pin, at: undefined }), /note4-label needs the note's clicked point/);
   assert.throws(() => RECIPES.label.build({ ...pin, at: { u: 2, v: -1, y: NaN } }), /clicked point/);
