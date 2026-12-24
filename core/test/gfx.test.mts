@@ -540,7 +540,7 @@ for (const language of ["WGSL", "GLSL"] as const) {
     const { fragmentShader } = buildShaders(language, splats);
     assert.match(fragmentShader, /dot\( vSplat_uv, vSplat_uv \)/);
     assert.equal(fragmentShader.match(/\bdiscard;/g)?.length, 2); // radius cutoff and minAlpha
-    assert.match(fragmentShader, /vSplatRgb \* /);
+    assert.match(fragmentShader, /vSplat_rgb \* /);
     assert.doesNotMatch(fragmentShader, /0\.04045/); // sRGBTransferEOTF breakpoint
   });
 
