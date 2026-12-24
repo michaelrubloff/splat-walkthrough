@@ -90,9 +90,9 @@ function makeEnamel(k: Common): Part {
   }
   g.fillStyle = css(x.c.accent); // the color band across the top, a rule under it
   g.fillRect(0, 0, W, Math.round(BAND * TPX));
-  g.fillStyle = css(x.c.ink);
-  g.fillRect(0, Math.round((BAND + 0.018) * TPX), W, Math.max(2, Math.round(0.012 * TPX)));
   const inset = Math.round(0.035 * TPX), line = Math.max(2, Math.round(0.012 * TPX));
+  g.fillStyle = css(x.c.ink);
+  g.fillRect(inset, Math.round((BAND + 0.018) * TPX), W - 2 * inset, line);
   g.fillRect(inset, inset, W - 2 * inset, line); // the inset border: the same rule all round
   g.fillRect(inset, H - inset - line, W - 2 * inset, line);
   g.fillRect(inset, inset, line, H - 2 * inset);
@@ -173,15 +173,16 @@ function makeTimber(k: Common): Part {
   const random = rng(x.seed + 55);
   const grainOf = (stretch: [number, number, number], strength: number) =>
     rgb(WOOD).mul(mx_noise_float(positionLocal.mul(vec3(...stretch)).add(x.seed % 89)).mul(strength).add(1 - strength));
+  const postWood = surface({ color: WOOD, roughness: 0.86, metalness: 0, albedoNode: grainOf([38, 4, 38], 0.22) });
   const wood = surface({ color: WOOD, roughness: 0.86, metalness: 0, albedoNode: grainOf([4, 38, 4], 0.22) });
   const steel = surface({ color: [0.36, 0.37, 0.39], roughness: 0.5, metalness: 0.85 });
   const dark = surface({ color: [0.1, 0.1, 0.11], roughness: 0.45, metalness: 0.8 });
   // the post in its steel shoe, a pyramid cap on top (the tallest point, h)
   const shoe = 0.16, peak = 0.06;
-  addBox(body, POST, h - shoe - peak + 0.02, POST, wood, 0, shoe - 0.02 + (h - shoe - peak + 0.02) / 2, 0);
+  addBox(body, POST, h - shoe - peak + 0.02, POST, postWood, 0, shoe - 0.02 + (h - shoe - peak + 0.02) / 2, 0);
   addBox(body, POST + 0.03, shoe, POST + 0.03, steel, 0, shoe / 2, 0);
   addBox(body, POST + 0.07, 0.012, POST + 0.07, dark, 0, 0.006, 0);
-  const pyramid = addMesh(body, new THREE.ConeGeometry((POST + 0.04) / Math.SQRT2, peak, 4), wood, 0, h - peak / 2, 0);
+  const pyramid = addMesh(body, new THREE.ConeGeometry((POST + 0.04) / Math.SQRT2, peak, 4), postWood, 0, h - peak / 2, 0);
   pyramid.rotation.y = Math.PI / 4;
   const probe = canvasTex(8, 8, x.e.renderer).ctx;
   const { size, cap } = capFont(x, probe, layout.cap * TPX);

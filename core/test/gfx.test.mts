@@ -4140,6 +4140,76 @@ test("pylon lettering wider than its planned textW is narrowed to textW; rows th
   }
 });
 
+test("parkTimber post grain runs along the post (higher noise scale across x/z than along y); finger boards keep theirs", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const { gfx } = await buildPylons([pylonItem("parkTimber")], t);
+    gfx.update(6);
+    const noiseScale = (wgsl: string) => {
+      const scales = [...wgsl.matchAll(/vec3<f32>\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*\)/g)]
+        .map(m => m.slice(1).map(Number) as [number, number, number])
+        .filter(([a, b, c]) => a > 1 || b > 1 || c > 1);
+      assert.equal(scales.length, 1, `expected one grain scale vec3, got ${JSON.stringify(scales)}`);
+      return scales[0];
+    };
+    const meshes = meshesOf(gfx);
+    const post = meshes.find(m => m.geometry instanceof THREE.BoxGeometry
+      && (m.geometry.parameters as { width: number; height: number }).height > 2);
+    assert.ok(post, "found timber post mesh");
+    const [px, py, pz] = noiseScale(buildShaders("WGSL", post!).fragmentShader);
+    assert.ok(px > py && pz > py, `post grain scale should be higher across (${px}, ${pz}) than along (${py})`);
+
+    const board = meshes.find(m => m.geometry instanceof THREE.ExtrudeGeometry);
+    assert.ok(board, "found finger board mesh");
+    const boardMats = Array.isArray(board!.material) ? board!.material : [board!.material];
+    assert.equal(boardMats.length, 2);
+    for (const [idx, mat] of boardMats.entries()) {
+      const probeMesh = new THREE.Mesh(board!.geometry, mat);
+      const [bx, by, bz] = noiseScale(buildShaders("WGSL", probeMesh).fragmentShader);
+      assert.ok(by > bx && by > bz, `board material ${idx} keeps horizontal grain (${bx}, ${by}, ${bz})`);
+    }
+  });
+});
+
+test("transitEnamel canvas calls draw no ink rule outside the inset border", { timeout: 30_000 }, async t => {
+  const { TPX } = await import("../src/gfxFace.ts");
+  const rects: { style: string; x: number; y: number; w: number; h: number; W: number; H: number }[] = [];
+  const previous = globalThis.document;
+  const baseDoc = signCanvasDoc();
+  Object.assign(globalThis, {
+    document: {
+      ...baseDoc,
+      createElement: () => {
+        const c = baseDoc.createElement();
+        const orig = c.getContext;
+        c.getContext = () => {
+          const ctx = orig();
+          ctx.fillRect = function (x: number, y: number, w: number, h: number) {
+            rects.push({ style: this.fillStyle, x, y, w, h, W: c.width, H: c.height });
+          };
+          return ctx;
+        };
+        return c;
+      },
+    },
+  });
+  try {
+    const { gfx } = await buildPylons([pylonItem("transitEnamel")], t);
+    gfx.update(6);
+    const inset = Math.round(0.035 * TPX);
+    const inkStyle = "rgb(242,239,232)"; // #f2efe8 in signCfg
+    const inkRules = rects.filter(r => r.style === inkStyle);
+    assert.ok(inkRules.length >= 5, `expected rule under color band plus 4 border sides, got ${inkRules.length}`);
+    for (const r of inkRules) {
+      assert.ok(r.x >= inset && r.x + r.w <= r.W - inset,
+        `ink rule [${r.x}..${r.x + r.w}] extends outside inset [${inset}..${r.W - inset}]`);
+      assert.ok(r.y >= inset && r.y + r.h <= r.H - inset,
+        `ink rule y [${r.y}..${r.y + r.h}] extends outside inset [${inset}..${r.H - inset}]`);
+    }
+  } finally {
+    Object.assign(globalThis, { document: previous });
+  }
+});
+
 for (const language of ["WGSL", "GLSL"] as const) {
   test(`every pylon design builds to ${language}`, { timeout: 180_000 }, async t => {
     await withSignDoc(async () => {
@@ -4393,8 +4463,10 @@ test("the other sign, blade and pylon designs keep their geometry and fitted sha
     [bladeItem("wroughtIron"), "813793771671f37aa09960b85d73db24c4a810c2fb021308101043924caaa670"],
     [bladeItem("edgeLit"), "272f0d12e7a45b48f086cb5dca4f6a2ca305becc3a3aa714eea21f4359bfb04a"],
     [basePylon, "6a08d376e267506f9dd4176955478bbaff672cf6576688ec2d50f7763f07810a"],
-    [pylonItem("parkTimber"), "35e36d0d5761179e3c0e35cf63065d3d8fb19331f7dcf05065b1d05a9591bb33"],
+    // parkTimber post grain switched from [4, 38, 4] to [38, 4, 38]; glassSteel and digital are unchanged.
+    [pylonItem("parkTimber"), "559a472622a613f11e44aa5a0032c1662eb48524b459605b6e2893f7a343b8ef"],
     [pylonItem("glassSteel"), "a9dfbe731c6a06ae09abba53e73dbb83c57320457155d5b434ab783667f3b171"],
+    [pylonItem("digital"), "7d2a7c978b72b0a4664c99303b899ae11575c59ec7e8517cd6ea9ae98b302f9e"],
   ];
   await withSignDoc(async () => {
     for (const [item, hash] of siblings) {
