@@ -1,5 +1,6 @@
 """Update the engine files in an existing scan project."""
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -16,6 +17,11 @@ from project_files import PACKAGE_NAMES, SCENE_FILES, starter_entries, with_pack
 ROOT = TOOLS.parent
 ENGINES = {"remotion", "hyperframes", "playcanvas"}
 KEEP_IF_PRESENT = {"src/gfxItems.ts", "src/place.json"}
+# Only exact copies of releases shipped by the starter may be removed, even after an earlier sync
+# has overwritten the old package files. Never infer ownership from a wildcard or a project's manifest.
+RETIRED_VENDOR = {
+    "vendor/radix/sparkjsdev-radix-0.0.1-f8a3c62.tgz": "8c20fae47f3248bc4e22db090f1de5ec58d0e153dcd528cdf720145c91ec3444",
+}
 
 
 def project_adapter(project, package):
@@ -115,6 +121,21 @@ def sync(project, dry_run):
             replace_file(source, target, content)
         changed.append(relative.as_posix())
         print(changed[-1])
+
+    vendor_dirs = {p.parent for p in sources if p.parts[0] == "vendor"}
+    for name, digest in RETIRED_VENDOR.items():
+        relative = Path(name)
+        if relative in sources or relative.parent not in vendor_dirs:
+            continue
+        target = project / relative
+        if target.resolve() != target or not target.is_file():
+            continue
+        if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+            continue
+        if not dry_run:
+            target.unlink()
+        changed.append(name)
+        print(f"{'would remove' if dry_run else 'removed'} {name}")
 
     action = "would change" if dry_run else "changed"
     print(f"{len(changed)} file{'s' if len(changed) != 1 else ''} {action}.")
