@@ -304,6 +304,59 @@ test("film event carries per-step timings", TEST_TIMEOUT, async (t) => {
   }
 });
 
+test("steady source events cannot postpone a new file indefinitely", TEST_TIMEOUT, async t => {
+  const dir = mkdtempSync(join(tmpdir(), "watch-steady-"));
+  let watcher: ReturnType<typeof watchProject> | undefined;
+  t.after(() => {
+    watcher?.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  mkdirSync(join(dir, "src"));
+  const target = join(dir, "src/blocking.ts");
+  writeFileSync(target, "before");
+  watcher = watchProject(dir, {
+    rebuild: async () => emptyBundle("test"),
+    dispose: async () => {},
+  }, () => {}, { exportCommand: () => ({ command: process.execPath, args: ["-e", ""] }) });
+  writeFileSync(join(dir, "src/notes.tmp"), "keep");
+  for (let i = 0; i < 15; i++) {
+    await sleep(100);
+    writeFileSync(target, String(i));
+  }
+  assert.ok(watcher.history.list().some(step => step.files.some(f => f.rel === "src/notes.tmp")));
+});
+
+test("the watcher rechecks new files after a save, even without another notification", TEST_TIMEOUT, async t => {
+  const dir = mkdtempSync(join(tmpdir(), "watch-new-files-"));
+  let watcher: ReturnType<typeof watchProject> | undefined;
+  t.after(() => {
+    watcher?.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  mkdirSync(join(dir, "src"));
+  mkdirSync(join(dir, "review/out"), { recursive: true });
+  writeFileSync(join(dir, "review/out/film.json"), '{"engineKey":"test"}');
+  const target = join(dir, "src/blocking.ts");
+  writeFileSync(target, "before");
+  const events: ChangeEvent[] = [];
+  watcher = watchProject(dir, {
+    rebuild: async () => emptyBundle("test"),
+    dispose: async () => {},
+  }, event => events.push(event), {
+    exportCommand: () => ({ command: process.execPath, args: ["-e", ""] }),
+  });
+  const temp = join(dir, "src/random-name");
+  writeFileSync(temp, "after");
+  // Force duplicate notifications before the rename, independent of the platform's event batching.
+  watcher.history.observe(["src/random-name"]);
+  watcher.history.observe(["src"]);
+  renameSync(temp, target);
+  writeFileSync(join(dir, "src/notes.tmp"), "keep");
+  await waitFor(() => events.some(e => e.type === "film"));
+  assert.deepEqual(events.filter(e => e.type === "error"), []);
+  assert.deepEqual(watcher.history.list().map(s => s.files.map(f => f.rel)), [["src/notes.tmp"], ["src/blocking.ts"]]);
+});
+
 test("watched film files enter history; a drafts write emits requests and starts one export but is no history step", TEST_TIMEOUT, async () => {
   const dir = mkdtempSync(join(tmpdir(), "watch-history-"));
   const events: ChangeEvent[] = [];
