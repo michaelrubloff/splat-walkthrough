@@ -85,6 +85,7 @@ and the topic files are replaced by updates.
 - [exposure] Phone auto-exposure (AE) fights HDR-merged captures.
 - [reflections] Hot white blotches on glossy surfaces are baked reflections.
 - [ply-copy] Never edit the original PLY.
+- [scan-formats] Start from the original PLY; convert any other format once, beside the project.
 
 ### `lessons/delivery.md`: delivery and versions
 - [youtube] YouTube upload spec.

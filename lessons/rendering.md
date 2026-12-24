@@ -80,3 +80,23 @@ one. Read this file when you enter the stage it serves (SKILL.md: "What to read 
     the link) and hard-link the clean file in its place.
   - Keep `scene.json`'s `"ply"` on the original for the Python tools; the geometry is the same.
   - *Enforced: habit.*
+- **[scan-formats] Start from the original PLY; convert any other format once, beside the project.** 2026-12-24.
+  - The survey tools, the review window and the renders all read one standard binary PLY. Before this, `new_scan.py`
+    linked an SPZ or a compressed PLY without a check, and it failed later.
+  - SPZ, SOG, compressed PLY, `.splat`, `.ksplat`, LCC and LCC2 store rounded values. Converting them to a PLY does not
+    bring back what was lost.
+  - Rule: ask for the original PLY. If there is none, give the file to `new_scan.py --scan` or `tools/addplace.py`. The
+    result is `<scan>.from-<format>.ply` in the project's parent folder, with a `.json` record beside it. The same scan
+    is reused, and a changed scan gets a new file (`-2`, `-3`). A finished conversion is never overwritten, because
+    another film may link it.
+  - The reuse check reads the size and the first and last 4 MiB of the file you name. It does not see a change only in
+    the files beside it (the data of an LCC scan, the images of an unbundled SOG). After such a change, move the old
+    converted PLY and its record away.
+  - LCC and LCC2: the tool takes the finest level that has at most 30 million splats and fits in 35% of the graphics
+    card's memory (at 132 bytes a splat). If it cannot read the memory (it asks `nvidia-smi`), the limit is 10 million. `--lod <n>`
+    overrides it.
+  - Not proven yet: SPZ, SOG, compressed PLY and `.splat` were tried only on small synthetic files. `.ksplat`, LCC
+    and LCC2 are untested on real captures, including the position of an LCC sky. The converter's install was not tried
+    on macOS or Linux.
+  - *Enforced: `core/tools/scanin.py` (header, splat count, size and disk space checks) and its tests; habit for
+    asking for the PLY and for checking the first survey views.*

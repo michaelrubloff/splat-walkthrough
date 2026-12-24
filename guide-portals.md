@@ -11,8 +11,11 @@ In a still of the open ring, its sparks and the far room seen through the disc, 
 Spark was 1.6 levels out of 255. A film with one capture needs no portal setup.
 
 - **Stage 0:** make the project from the first place, then add the others (hard links, as for the scan):
-      python -I tools/addplace.py <name> <path/to/capture.ply> [--sky <sky.ply>]    # another place
-      python -I tools/addplace.py --sky <sky.ply>                                    # a sky for the first place
+      python -I tools/addplace.py <name> <path/to/capture> [--sky <sky>]    # another place
+      python -I tools/addplace.py --sky <sky>                               # a sky for the first place
+  Both take the formats that Stage 0 lists, and a PLY is still best `[scan-formats]`. Other formats are converted beside
+  the project first. For an LCC or LCC2 capture `--lod <n>` picks the level of detail, and a sky stored in it is linked
+  unless you give `--sky`.
   `src/scene.json` keeps the first place at its top level and gains `"places"`, `"portals"`, `"sky"`, `"far"` and
   `"extSplats"` (`src/places.ts` explains each).
 - **Stage 1:** survey every place on its own, in its own frame, with `--place <name>` on the tools: scale, level,

@@ -12,10 +12,10 @@ Gates (as in `SKILL.md`):
 Ask which shape the user wants if the brief leaves it open. Offer widescreen (16:9, the default),
 vertical (9:16), square (1:1), or portrait (4:5). Pass the choice to the starter with `--shape`.
 
-    python -I <skill>/tools/new_scan.py --name <scan> --ply <path/to/scan.ply> [--engine remotion|hyperframes|playcanvas] [--shape 16:9|9:16|1:1|4:5] --install
+    python -I <skill>/tools/new_scan.py --name <scan> --scan <path/to/scan> [--engine remotion|hyperframes|playcanvas] [--shape 16:9|9:16|1:1|4:5] --install
     python -I <skill>/tools/preflight.py <new project folder>
 new_scan copies `<skill>/core` and the engine's adapter (`<skill>/adapters/<engine>`; Remotion unless you say
-otherwise) into a new folder beside the PLY (`--parent` to choose another). The starter belongs to no capture. It
+otherwise) into a new folder beside the scan (`--parent` to choose another). The starter belongs to no capture. It
 creates `<parent>/<name>`: pass the destination's parent, not the destination itself, and do not pre-create a nested
 project. Once created, `python -I tools/survey_status.py` in that project reports tools, calibration and view coverage
 in one call, without loading the scan or installing anything. It does not replace preflight.
@@ -29,12 +29,26 @@ and renders before it is blocked. Ask which engine only if the user has named no
   (`--install-local`).
 - Fix every preflight FAIL before the first render. Then write the scene-specific files that new_scan prints, from the
   new brief and `story.md`. No earlier capture's walk, script, branding or look is a template.
+- **The scan's format `[scan-formats]`.** Ask for the original PLY first: the other formats store rounded values and lose
+  some quality. `--scan` (or `--ply`, the same option) also takes a compressed PLY, SPZ, SOG (`.sog` or `meta.json`),
+  `.splat`, `.ksplat`, LCC and LCC2. It converts them to `<scan>.from-<format>.ply` in the project's parent folder and
+  links that file. Keep it: later films from the same scan reuse it.
+  - The first conversion downloads the converter (about 250 MB, once per machine, in `~/splat-engines`; `SPLAT_ENGINES`
+    moves it). Tell the user before it starts. The converted PLY takes about 2.4 GB for 10 million splats with full
+    color detail.
+  - LCC and LCC2: the tool lists the levels of detail and takes the finest one that suits the graphics card. `--lod <n>`
+    picks another (0 is the finest). A sky stored in the scan is linked too. The project goes beside the capture's
+    folder, not inside it.
+  - Tell the user what is not proven. SPZ, SOG, compressed PLY and `.splat` have been converted only from small
+    synthetic files. `.ksplat`, LCC and LCC2 are untested on real captures. Check the splat count, the up direction and
+    the first survey views before going on.
+  - An ASCII PLY is linked with a warning, but the survey tools cannot read it. Ask for a binary PLY.
 - `--from <project>` copies another project's code instead. Use it for a second film from the same capture, whose
-  shared files must stay identical `[multi-film]`. When `--ply` is the same scan as `<project>/public/scene.ply`,
+  shared files must stay identical `[multi-film]`. When `--scan` is the same scan as `<project>/public/scene.ply`,
   `new_scan` keeps `src/scene.json` and `src/generated/` (`afdepth.json`, `floor.json`, `floors.json`, `exposure.json`,
   `survey.json`); when the scan differs, it writes neutral placeholders and prints a warning.
 - A scan that came with a separate sky file (a street scan's dome): new_scan links only the capture, so link the sky
-  too, `python -I tools/addplace.py --sky <sky.ply>`, in every project made from it. All three engines draw it with
+  too, `python -I tools/addplace.py --sky <sky>`, in every project made from it. All three engines draw it with
   the capture; without it the open sky is black `[pc-sky]`.
 - A fix that every project needs goes into the skill as well as the project (Stage 6): `core/` if it is about the
   walk, the picture, the sound or a check; `adapters/<engine>/` only if it is about how that engine draws or encodes.
