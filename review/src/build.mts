@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, relative, resolve, sep } from "node:path";
 import { build, context, type Metafile, type Plugin } from "esbuild";
@@ -151,6 +151,9 @@ const isRadixPhoneFile = (phonePath: string): boolean => {
 export const reviewEngineKind = (root: string): "radix" | "spark" =>
   isRadixPhoneFile(resolvePhonePath(resolve(root, "src")).path) ? "radix" : "spark";
 
+// Range requests share the digest until this installation changes.
+const radixHashes = new Map<string, { size: number; mtimeMs: number; hash: Buffer }>();
+
 // Use the same package resolution as the page, including review's fallback.
 export function scanCacheKey(root: string) {
   try {
@@ -158,7 +161,15 @@ export function scanCacheKey(root: string) {
     if (!decoder.includes("loadScanCache") || reviewEngineKind(root) !== "radix") return;
     const radix = resolvePreferredPackage("@sparkjsdev/radix", root);
     const version = readPkgJson(resolve(radix.root, "package.json"))?.version;
-    if (typeof version === "string") return createHash("sha256").update(decoder).update(version).digest("hex");
+    if (typeof version !== "string") return;
+    const path = resolve(radix.root, "dist/radix-core.module.js");
+    const { size, mtimeMs } = statSync(path);
+    let core = radixHashes.get(path);
+    if (!core || core.size !== size || core.mtimeMs !== mtimeMs) {
+      core = { size, mtimeMs, hash: createHash("sha256").update(readFileSync(path)).digest() };
+      radixHashes.set(path, core);
+    }
+    return createHash("sha256").update(decoder).update(version).update(core.hash).digest("hex");
   } catch { /* No usable project decoder or Radix package. */ }
 }
 
