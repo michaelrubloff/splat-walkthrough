@@ -525,20 +525,17 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   const calibrations: string[] = [];
   const bake = async (at: V3, facing: V3 | undefined, name: string) => {
     if (!white) return bakeProbe(e, at, 0);
-    let calibration = await placeGain(e, 0, white, white.level);
+    const place = await placeGain(e, 0, white, white.level);
+    const rgb = white.rgb;
+    const scale = rgb && place.drawn ? place.drawn.map((v, c) => v / rgb[c]) as V3 : undefined;
+    let calibration = place;
     let local = white;
     for (let patch = nearestWhite(remaining, at, facing); patch; patch = nearestWhite(remaining, at, facing)) {
       const field = `measured.whites[${whites.indexOf(patch)}]`;
       try {
-        const candidate = await placeGain(e, 0, patch, white.level, field);
-        const ratios = candidate.gain.map((v, c) => v / calibration.gain[c]);
-        if (ratios.every(r => r >= 0.25 && r <= 4)) {
-          local = patch;
-          calibration = candidate;
-          break;
-        }
-        calibrations.push(`gfx-light "${name}": warning: skipping ${field} at [${patch.at}]: `
-          + `gain [${ratios.map(v => v.toFixed(3)).join(", ")}] relative to measured.white is outside 0.25x to 4x`);
+        calibration = await placeGain(e, 0, patch, white.level, { field, reference: place.raw, scale });
+        local = patch;
+        break;
       } catch (error) {
         if (!(error instanceof WhiteGainError)) throw error;
         calibrations.push(`gfx-light "${name}": warning: skipping ${error.message}`);
@@ -546,9 +543,13 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
       remaining = remaining.filter(w => w !== patch);
     }
     const light = await bakeLight(e, at, 0, local, white.level, calibration);
-    const drawn = light.drawn ? `, drawn [${light.drawn.map(v => v.toFixed(3)).join(", ")}]` : "";
-    calibrations.push(`gfx-light "${name}": the white at [${local.at.join(", ")}] (level ${local.level}${drawn}), `
-      + `gain [${light.gain.map(g => g.toFixed(3)).join(", ")}]`);
+    const format = (v: V3) => `[${v.map(c => c.toFixed(3)).join(", ")}]`;
+    const source = light.drawn ? `, drawn ${format(light.drawn)}`
+      : calibration.scale ? `, sheet color scaled by ${format(calibration.scale)}`
+      : local.rgb ? ", sheet color, unscaled" : "";
+    const held = light.gain.some((g, c) => g !== calibration.raw[c]) ? ", channels held to 25 %" : "";
+    calibrations.push(`gfx-light "${name}": the white at [${local.at.join(", ")}] (level ${local.level}${source}), `
+      + `gain ${format(light.gain)}${held}`);
     return light;
   };
   const probes: (THREE.CubeTexture | FitLight | undefined)[] = [];

@@ -14,6 +14,8 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 - Pylon drawing fixes: `parkTimber` post grain now runs vertically along the post (finger boards keep horizontal grain), and `transitEnamel`'s rule under the color band stays inside the inset border.
 - First-write sizing in `gfx-add`: unposted labels use the walk floor on uneven or uncaptured ground instead of stopping (switching such a label to a post or placard later requires rerunning with measured ground or `--ground`); pylons shrink capitals down to 24 px where read (at least 0.10 m) to fit 1.4 m (drafting from `--set` lines/arrows and offering a new fit on rebuild without changing a saved size) and narrow rows whose font measures wider than planned; hung boards pick the largest scale within 3 m when capitals still reach 24 px. Saved entries keep their dimensions on rebuild.
 - `gfx-add`'s focus check now holds blur radius under 5 % of capital height (down from 10 %; still a warning), and picks the sharpest finished, in-frame, clear frame for each upright piece's done tile and self-lit pair.
+- When a probe sees too little of a local white, fitted pieces use the place's measured color correction. `gfx-light` reports the scale or says when the sheet color was used unchanged.
+- Fitted pieces limit each color channel's gain to within 25% of the luminance gain to reduce color casts. `gfx-light` reports when the limit applies.
 - Projects now share the Python tools' decoded splats in `~/splat-cache` (override with `SPLAT_CACHE`).
   Run `tools/engine_sync.py` to update an existing project's tools. Old local arrays stay until you choose
   `clean.py <project> --caches --apply`. Preview inactive project caches with
