@@ -1,16 +1,33 @@
 // Stand-in for splat-transform. Reject incorrect argument order and output suffixes.
 import assert from "node:assert/strict";
-import { appendFileSync, closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 const args = process.argv.slice(2);
-const mode = process.env.FAKE_MODE;
+const mode = process.env.FAKE_MODE || "";
 if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, JSON.stringify(args) + "\n");
 console.error("fake converter diagnostic");
 if (args.includes("--info=json")) {
   assert.deepEqual(args.slice(1), ["--info=json", "null"]);
   readFileSync(args[0]);
-  const lodCounts = /\.lcc2?$/i.test(args[0]) ? [2, 1] : [2];
-  console.log(JSON.stringify({ numGaussians: 2, lodCounts, shBands: 3 }));
+  const lodCounts = /\.lcc2?$/i.test(args[0]) ? JSON.parse(process.env.FAKE_COUNTS || "[2,1]") : [2];
+  console.log(JSON.stringify({ numGaussians: lodCounts[0], lodCounts, shBands: 3 }));
+} else if (args[0] === "-g") {
+  const [device, cpu, level, src, out] = args;
+  assert.equal(args.length, 5);
+  assert.deepEqual([device, cpu, level], ["-g", "cpu", "--select-lod=1"]);
+  assert.equal(basename(out), "lod-meta.json");
+  readFileSync(src);
+  writeFileSync(out, "{}");
+  if (mode === "env" || mode === "fail-sky") {
+    const env = join(dirname(out), "env");
+    mkdirSync(env);
+    writeFileSync(join(env, "meta.json"), "{}");
+  }
+  if (mode === "fail-export") process.exitCode = 8;
+  if (mode === "warn-lcc") console.error("  ! failed to load environment.bin: damaged data");
+  if (mode === "warn-lcc2") console.error("  ! failed to load LCC2 environment chunk: damaged data");
+  if (mode.startsWith("warn-")) console.error("progress\n".repeat(1200));
 } else {
   assert.equal(args.shift(), "--ply-logit-opacity");
   const level = args[0].startsWith("--select-lod=") ? Number(args.shift().split("=")[1]) : 0;
@@ -33,7 +50,11 @@ if (args.includes("--info=json")) {
   const props = fields.split(" ").map(f => "property float " + f + "\n").join("");
   const header = "ply\nformat binary_little_endian 1.0\nelement vertex " + count + "\n" + props + "end_header\n";
   const bytes = mode === "truncated" ? 1 : count * 14 * 4;
-  writeFileSync(out, Buffer.concat([Buffer.from(mode === "linear" ? header.replace("opacity", "opacity_linear") : header),
-    Buffer.alloc(bytes)]));
+  const data = Buffer.alloc(bytes);
+  if (basename(src) === "meta.json" && basename(dirname(src)) === "env") {
+    for (let i = 0; i < count; i++) data.writeFloatLE(600, i * 56);
+    if (mode === "fail-sky") process.exitCode = 9;
+  }
+  writeFileSync(out, Buffer.concat([Buffer.from(mode === "linear" ? header.replace("opacity", "opacity_linear") : header), data]));
   if (mode === "fail") process.exitCode = 7;
 }

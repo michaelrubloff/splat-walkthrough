@@ -179,15 +179,32 @@ def _path_key(path):
     return os.path.normcase(os.path.abspath(path))
 
 
-def _reuse(ply, identity):
+def _sky_path(ply):
+    return ply.with_name(ply.stem + "_sky.ply")
+
+
+def _reuse(ply, identity, extract_sky):
     try:
         data = json.loads(_record(ply).read_bytes())
-        return (isinstance(data, dict) and _path_key(data["file"]) == _path_key(identity["file"])
-                and all(k in data and data[k] == v for k, v in identity.items() if k != "file")
-                and data["convertedSize"] == ply.stat().st_size and data["splats"] == check_plain(ply)
-                and data["lodCounts"][identity["lod"] or 0] == data["splats"])
+        if not isinstance(data, dict) or _path_key(data["file"]) != _path_key(identity["file"]):
+            return
+        if any(data[k] != v for k, v in identity.items() if k != "file"):
+            return
+        if data["convertedSize"] != ply.stat().st_size or data["splats"] != check_plain(ply):
+            return
+        if data["format"] in LEVELS:
+            # Round 1 conversions have no environment assessment. Leave those files in place.
+            if not _valid_counts(data["lodCounts"], data["shBands"]) or type(data["lod"]) is not int:
+                return
+            if extract_sky and data.get("sky") is not None:
+                sky = _sky_path(ply)
+                if (data["sky"]["convertedSize"] != sky.stat().st_size
+                        or data["sky"]["splats"] != check_plain(sky, check_payload=True)):
+                    return
+        if data["lodCounts"][data["lod"] or 0] == data["splats"]:
+            return data
     except (OSError, ValueError, ScanError, KeyError, IndexError, TypeError):
-        return False
+        return
 
 
 def _check_space(folder, needed):
@@ -242,70 +259,193 @@ def _run(args, log):
     return result.stdout
 
 
-def _inspect(command, path, lod, log):
+def _valid_counts(counts, bands):
+    return (isinstance(counts, list) and bool(counts) and all(type(n) is int and n >= 0 for n in counts)
+            and type(bands) is int and bands >= 0)
+
+
+def _inspect(command, path, log):
     raw = _run([*command, str(path), "--info=json", "null"], log)
     try:
         info = json.loads(raw)
-        counts = info["lodCounts"]
-        bands = info["shBands"]
-        if (not isinstance(counts, list) or not counts or any(type(n) is not int or n < 0 for n in counts)
-                or type(bands) is not int or bands < 0):
+        counts, bands = info["lodCounts"], info["shBands"]
+        if not _valid_counts(counts, bands):
             raise ValueError
+        return counts, bands
     except (ValueError, KeyError, TypeError):
         raise ScanError("Invalid splat-transform --info=json output") from None
-    if lod is not None and not 0 <= lod < len(counts):
-        raise ScanError(f"--lod must be between 0 and {len(counts) - 1}")
-    count = counts[lod or 0]
+
+
+def _gpu_bytes():
+    smi = shutil.which("nvidia-smi")
+    if not smi:
+        return None
+    try:
+        result = subprocess.run([smi, "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                                text=True, capture_output=True, timeout=5)
+        if result.returncode == 0:
+            mib = int(result.stdout.splitlines()[0])
+            if mib > 0:
+                return mib * 2**20
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def _ply_bytes(count, bands):
+    sh = 3 * ((bands + 1) ** 2 - 1)
+    return count * 4 * (14 + sh + 3)
+
+
+def _choose(counts, bands, lod, say):
+    for level, count in enumerate(counts):
+        say(f"  level {level}: {count:,} splats, estimated PLY {_ply_bytes(count, bands):,} bytes")
+    if lod is not None:
+        if not 0 <= lod < len(counts):
+            raise ScanError(f"--lod must be between 0 and {len(counts) - 1}")
+        reason = f"requested --lod {lod}"
+    else:
+        memory = _gpu_bytes()
+        # Radix SH3 uses 132 bytes per splat. Reserve the rest for render targets and other resources.
+        limit = min(30_000_000, memory * 35 // (100 * 132)) if memory else 10_000_000
+        budget = f"{limit:,} splats" + (" (GPU memory unknown)" if not memory else f" ({memory / 2**30:g} GiB GPU)")
+        lod = next((i for i, n in enumerate(counts) if 0 < n <= limit), None)
+        if lod is None:
+            lod = len(counts) - 1
+            reason = f"no level fits {budget}, using the coarsest"
+        else:
+            reason = f"finest level within {budget}"
+    if not counts[lod]:
+        raise ScanError(f"No splats at level {lod}")
+    say(f"Using level {lod}: {reason}. Override with --lod <n> (0 is finest).")
+    return lod
+
+
+def _write_ply(command, src, temp, count, bands, lod, say, log):
     if not count:
         raise ScanError("No splats in the selected scan")
-    sh = 3 * ((bands + 1) ** 2 - 1)
-    needed = (count * 4 * (14 + sh + 3) * 11 + 9) // 10
-    return counts, count, needed
+    needed = (_ply_bytes(count, bands) * 11 + 9) // 10
+    say(f"{count:,} splats. Allow {needed:,} bytes for the PLY.")
+    _check_space(temp.parent, needed)
+    options = [f"--select-lod={lod}"] if lod is not None else []
+    _run([*command, "--ply-logit-opacity", *options, str(src), str(temp)], log)
+    actual = check_plain(temp, check_payload=True)
+    if actual != count:
+        raise ScanError(f"Wrong splat count: expected {count}, got {actual}")
+    return dict(splats=count, convertedSize=temp.stat().st_size)
 
 
-def _convert(path, folder, base, identity, store, say, log):
+def _environment(command, src, last, temp, say, log):
+    # Only the streamed writer exports the environment. Minimize the discarded main scene.
+    with tempfile.TemporaryDirectory(dir=temp.parent, prefix=".scan-env-") as tmp:
+        output = Path(tmp) / "lod-meta.json"
+        _run([*command, "-g", "cpu", f"--select-lod={last}", str(src), str(output)], log)
+        # Both readers can return success with a missing environment after a read error.
+        log.seek(0)
+        for line in log:
+            if b"failed to load environment.bin:" in line or b"failed to load LCC2 environment chunk:" in line:
+                raise ScanError(line.decode("utf-8", errors="replace").strip())
+        if not output.is_file():
+            raise ScanError("Environment export did not produce lod-meta.json")
+        sky = output.parent / "env/meta.json"
+        if sky.is_file():
+            say("Found a sky. One SOG conversion may soften it slightly.")
+            counts, bands = _inspect(command, sky, log)
+            return _write_ply(command, sky, temp, counts[0], bands, None, say, log)
+
+
+def _write_record(path, record):
+    with path.open("x", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(record, indent=2, ensure_ascii=False) + "\n")
+
+
+def _attach_environment(path, ply, record, store, say, log):
+    # A missing key means unchecked or failed. Only a successful export can record null.
+    temp = ply.parent / f".scan.part-{uuid.uuid4().hex}.ply"
+    pending = _record(temp)
+    try:
+        with _input(path, ply.parent, record["format"]) as src:
+            sky = _environment(converter(store), src, len(record["lodCounts"]) - 1, temp, say, log)
+        _write_record(pending, dict(record, sky=sky))
+        if sky:
+            os.link(temp, _sky_path(ply))
+        pending.replace(_record(ply))
+        record["sky"] = sky
+    finally:
+        temp.unlink(missing_ok=True)
+        pending.unlink(missing_ok=True)
+
+
+def _publish(temp, base, record):
+    # Never replace a finished PLY, including a sky belonging to another conversion.
+    index = 1
+    while True:
+        suffix = "" if index == 1 else f"-{index}"
+        ply = temp.parent / f"{base}{suffix}.ply"
+        index += 1
+        if os.path.lexists(_record(ply)) or (record["format"] in LEVELS and os.path.lexists(_sky_path(ply))):
+            continue
+        try:
+            os.link(temp, ply)
+            break
+        except FileExistsError:
+            continue
+    _write_record(_record(ply), record)
+    return ply, record
+
+
+def _convert(path, folder, base, identity, lod, store, say, log):
     command = converter(store)
-    kind, lod = identity["format"], identity["lod"]
+    kind = identity["format"]
     temp = folder / f".scan.part-{uuid.uuid4().hex}.ply"
     try:
         with _input(path, folder, kind) as src:
-            counts, count, needed = _inspect(command, src, lod, log)
-            say(f"{count:,} splats. Allow {needed:,} bytes for the PLY.")
-            _check_space(folder, needed)
-            options = [f"--select-lod={lod}"] if lod is not None else []
-            _run([*command, "--ply-logit-opacity", *options, str(src), str(temp)], log)
-        actual = check_plain(temp, check_payload=True)
-        if actual != count:
-            raise ScanError(f"Wrong splat count: expected {count}, got {actual}")
-        size = temp.stat().st_size
-        record = dict(identity, lodCounts=counts, splats=count, convertedSize=size)
-        # Publish without replacement, even if another process won the same name during conversion.
-        index = 1
-        while True:
-            suffix = "" if index == 1 else f"-{index}"
-            ply = folder / f"{base}{suffix}.ply"
-            index += 1
-            if os.path.lexists(_record(ply)):
-                continue
-            try:
-                os.link(temp, ply)
-                break
-            except FileExistsError:
-                continue
-        with _record(ply).open("x", encoding="utf-8", newline="\n") as f:
-            f.write(json.dumps(record, indent=2, ensure_ascii=False) + "\n")
-        return ply
+            counts, bands = _inspect(command, src, log)
+            if kind in LEVELS:
+                lod = _choose(counts, bands, lod, say)
+            main = _write_ply(command, src, temp, counts[lod or 0], bands, lod, say, log)
+            record = dict(identity, lod=lod, lodCounts=counts, shBands=bands, **main)
+        return _publish(temp, base, record)
     finally:
         temp.unlink(missing_ok=True)
 
 
-def prepare(path, folder, lod=None, store=None, say=print):
+def _cached(folder, base, identity, lod, say, extract_sky):
+    prefix = os.path.normcase(base)
+    selected = None
+    messages = []
+    for candidate in folder.iterdir():
+        stem = os.path.normcase(candidate.stem)
+        if os.path.normcase(candidate.suffix) != ".ply" or not (stem == prefix or (
+                stem.startswith(prefix + "-") and stem[len(prefix) + 1:].isdigit())):
+            continue
+        data = _reuse(candidate, identity, extract_sky)
+        if not data:
+            continue
+        if identity["format"] in LEVELS:
+            # Re-evaluate automatic selection on this machine, even on a cache hit.
+            if selected is None:
+                selected = _choose(data["lodCounts"], data["shBands"], lod, messages.append)
+            if selected != data["lod"]:
+                continue
+            for message in messages:
+                say(message)
+        say(f"Reusing {candidate} ({candidate.stat().st_size:,} bytes)")
+        return candidate, data
+
+
+def _diagnostic(exc, log):
+    log.seek(max(0, log.seek(0, os.SEEK_END) - 8192))
+    tail = "\n".join(log.read().decode("utf-8", errors="replace").splitlines()[-12:])
+    reason = "Conversion interrupted" if isinstance(exc, KeyboardInterrupt) else str(exc)
+    return f"{reason}\n{tail}".rstrip()
+
+
+def prepare(path, folder, lod=None, store=None, say=print, *, extract_sky=True):
     """Use a compatible capture as-is or reuse a validated conversion beside the project."""
     path, folder = Path(path).absolute(), Path(folder).absolute()
     kind = detect(path)
-    if kind in LEVELS:
-        lod = 0 if lod is None else lod  # Single-scene CLI default until automatic selection.
-    elif lod is not None:
+    if kind not in LEVELS and lod is not None:
         raise ScanError("--lod applies only to LCC and LCC2 scans")
     if kind in ("ply", "ascii-ply"):
         if kind == "ascii-ply":
@@ -314,27 +454,27 @@ def prepare(path, folder, lod=None, store=None, say=print):
 
     name = path.parent.name if kind in LEVELS else path.stem
     base = f"{name}.from-{kind}"
-    identity = dict(_fingerprint(path), format=kind, lod=lod, converter=VERSION)
+    identity = dict(_fingerprint(path), format=kind, converter=VERSION)
     say(f"Source {kind}: {path} ({identity['size']:,} bytes)")
     if kind != "odd-ply":
         say("This format rounds values. Use the original PLY if you have it.")
-    prefix = os.path.normcase(base)
-    for candidate in folder.iterdir():
-        stem = os.path.normcase(candidate.stem)
-        if os.path.normcase(candidate.suffix) != ".ply" or not (stem == prefix or (
-                stem.startswith(prefix + "-") and stem[len(prefix) + 1:].isdigit())):
-            continue
-        if _reuse(candidate, identity):
-            say(f"Reusing {candidate} ({candidate.stat().st_size:,} bytes)")
-            return Prepared(candidate, None, kind, lod, True)
-
-    with tempfile.TemporaryFile() as log:
-        try:
-            ply = _convert(path, folder, base, identity, store, say, log)
-        except (ScanError, OSError, KeyboardInterrupt) as exc:
-            log.seek(max(0, log.seek(0, os.SEEK_END) - 8192))
-            tail = "\n".join(log.read().decode("utf-8", errors="replace").splitlines()[-12:])
-            reason = "Conversion interrupted" if isinstance(exc, KeyboardInterrupt) else str(exc)
-            raise ScanError(f"{reason}\n{tail}".rstrip()) from None
-    say(f"Converted to {ply} ({ply.stat().st_size:,} bytes)")
-    return Prepared(ply, None, kind, lod, True)
+    cached = _cached(folder, base, identity, lod, say, extract_sky)
+    if cached:
+        ply, record = cached
+    else:
+        with tempfile.TemporaryFile() as log:
+            try:
+                ply, record = _convert(path, folder, base, identity, lod, store, say, log)
+            except (ScanError, OSError, KeyboardInterrupt) as exc:
+                raise ScanError(_diagnostic(exc, log)) from None
+        say(f"Converted to {ply} ({ply.stat().st_size:,} bytes)")
+    if kind in LEVELS and extract_sky and "sky" not in record:
+        with tempfile.TemporaryFile() as log:
+            try:
+                _attach_environment(path, ply, record, store, say, log)
+            except KeyboardInterrupt as exc:
+                raise ScanError(_diagnostic(exc, log)) from None
+            except (ScanError, OSError) as exc:
+                say(f"Warning: could not extract the sky. Keeping {ply}. Will retry on next use.\n{_diagnostic(exc, log)}")
+    sky = _sky_path(ply) if extract_sky and record.get("sky") else None
+    return Prepared(ply, sky, kind, record["lod"], True)

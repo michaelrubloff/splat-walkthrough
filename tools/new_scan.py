@@ -51,7 +51,9 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -189,7 +191,7 @@ def _format_scene_json(cfg):
     return text + "\n"
 
 
-def preserve_scene_json(src_scene, dest_scene, ply, source=None):
+def preserve_scene_json(src_scene, dest_scene, ply, source=None, attaching_sky=False):
     """Keep calibration and update capture paths only when needed."""
     shutil.copy2(src_scene, dest_scene)
     try:
@@ -202,12 +204,32 @@ def preserve_scene_json(src_scene, dest_scene, ply, source=None):
     old_ply = cfg.get("ply")
     new_ply = fwd(ply)
     same = old_ply == new_ply or (isinstance(old_ply, str) and _same_file(old_ply, ply))
-    if same and (source is None or source == cfg.get("source")):
+    # public/ isn't copied. Advertise the environment only after addplace links it here.
+    if attaching_sky:
+        cfg.pop("sky", None)
+        cfg.pop("skyNear", None)
+    elif same and (source is None or source == cfg.get("source")):
         return
     cfg["ply"] = new_ply
     if source is not None:
         cfg["source"] = source
     write(dest_scene, _format_scene_json(cfg))
+
+
+def attach_sky(dest, sky):
+    command = [sys.executable, "-I", os.path.join(dest, "tools", "addplace.py"), "--sky", str(sky)]
+    try:
+        result = subprocess.run(command, cwd=dest, text=True, capture_output=True, errors="replace")
+        if result.stdout:
+            print(result.stdout.rstrip())
+        if not result.returncode:
+            return
+        problem = result.stderr.strip() or f"exit {result.returncode}"
+    except OSError as exc:
+        problem = str(exc)
+    retry = ("& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in command)
+             if WINDOWS else shlex.join(command))
+    print(f"Warning: the project is ready but the sky could not be linked ({problem}).\nRun again:\n{retry}")
 
 
 def main(argv=None):
@@ -359,7 +381,7 @@ def main(argv=None):
     # 3. scene frame: keep calibrated src/scene.json when --from uses the same scan; else neutral placeholder
     dst_scene = os.path.join(dest, "src", "scene.json")
     if same_scan and os.path.isfile(src_scene):
-        preserve_scene_json(src_scene, dst_scene, ply, original)
+        preserve_scene_json(src_scene, dst_scene, ply, original, attaching_sky=prepared.sky is not None)
         kept_files.insert(0, "src/scene.json")
     else:
         neutral = neutral_scene_json(ply)
@@ -473,6 +495,9 @@ Updated: {datetime.date.today().isoformat()}, after: the project was made (Stage
 - Latest files (version, path, which checks passed): none
 - Open questions for the user: who the film is for, output shape (if not yet set), and where the scale comes from
 """)
+
+    if prepared.sky:
+        attach_sky(dest, prepared.sky)
 
     if a.install or a.install_local:
         again = f"python -I {fwd(os.path.join(skill, 'tools', 'deps.py'))} install \"{dest}\""

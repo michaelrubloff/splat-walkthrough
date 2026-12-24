@@ -243,8 +243,9 @@ class ScanFormatTests(unittest.TestCase):
         self.converted = self.folder / "room.from-spz.ply"
 
     def create(self, *args, name="First", fail=False, mode=""):
+        from test_scanin import NODE_DIR
         env = dict(os.environ, SPLAT_TRANSFORM_CLI=str(Path(__file__).with_name("fake-splat-transform.mjs")),
-                   FAKE_MODE=mode, FAKE_LOG=str(self.log))
+                   FAKE_MODE=mode, FAKE_LOG=str(self.log), PATH=NODE_DIR)
         result = subprocess.run([sys.executable, "-I", ROOT / "tools/new_scan.py", "--name", name, *args],
                                 env=env, text=True, capture_output=True, timeout=15)
         self.assertEqual(result.returncode != 0, fail, result.stderr + result.stdout)
@@ -300,6 +301,33 @@ class ScanFormatTests(unittest.TestCase):
         self.assertIn("LCC", result.stderr)
         self.assertFalse((self.folder / "Other").exists())
         self.assertFalse(self.log.exists())
+
+    def test_lcc_sky_in_project_and_fork(self):
+        src = self.folder / "Night/meta.lcc"
+        src.parent.mkdir()
+        src.write_bytes(b"scene")
+        self.create("--scan", src, mode="env")
+        self.log.unlink()
+        self.create("--scan", src, "--from", self.first, name="Copy", mode="fail")
+        self.assertFalse(self.log.exists())
+        for project in (self.first, self.folder / "Copy"):
+            cfg = json.loads((project / "src/scene.json").read_bytes())
+            self.assertEqual((cfg["sky"], cfg["far"], cfg["skyNear"]), ("scene_sky.ply", 2000.0, 600.0))
+            self.assertTrue((project / "public/scene_sky.ply").samefile(self.folder / "Night.from-lcc_sky.ply"))
+
+    def test_sky_attachment_failure_keeps_project_and_prints_retry(self):
+        src = self.folder / "Night sky/meta.lcc2"
+        src.parent.mkdir()
+        src.write_bytes(b"scene")
+        self.create("--scan", src, mode="env")
+        (self.first / "tools/addplace.py").write_bytes(b"raise SystemExit('sky test failure')\n")
+        result = self.create("--scan", src, "--from", self.first, name="Copy", mode="env")
+        self.assertTrue((self.folder / "Copy/public/scene.ply").is_file())
+        self.assertIn("sky test failure", result.stdout)
+        self.assertIn("addplace.py", result.stdout)
+        self.assertIn("--sky", result.stdout)
+        self.assertIn("Night sky.from-lcc2_sky.ply", result.stdout)
+        self.assertNotIn("sky", json.loads((self.folder / "Copy/src/scene.json").read_bytes()))
 
     def test_lcc_capture_folder_and_explicit_level(self):
         for fmt in ("lcc", "lcc2"):

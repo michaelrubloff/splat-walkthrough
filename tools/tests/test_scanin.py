@@ -1,6 +1,7 @@
 import _thread
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "core/tools"))
 FAKE = Path(__file__).with_name("fake-splat-transform.mjs")
+NODE_DIR = str(Path(shutil.which("node")).parent)
 FIELDS = "x y z opacity scale_0 scale_1 scale_2 rot_0 rot_1 rot_2 rot_3 f_dc_0 f_dc_1 f_dc_2".split()
 HEADER = ("ply\nformat binary_little_endian 1.0\nelement vertex 2\n"
           + "".join(f"property float {p}\n" for p in FIELDS) + "end_header\n")
@@ -31,7 +33,8 @@ class ScanInTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
         self.log = self.folder / "calls"
-        env = mock.patch.dict(os.environ, SPLAT_TRANSFORM_CLI=str(FAKE), FAKE_LOG=str(self.log), FAKE_MODE="")
+        env = mock.patch.dict(os.environ, SPLAT_TRANSFORM_CLI=str(FAKE), FAKE_LOG=str(self.log), FAKE_MODE="",
+                              PATH=NODE_DIR)
         env.start()
         self.addCleanup(env.stop)
         self.src = self.folder / "room.spz"
@@ -44,6 +47,109 @@ class ScanInTests(unittest.TestCase):
 
     def prepare(self):
         return self.scan.prepare(self.src, self.out, say=self.messages.append)
+
+    def test_level_budgets_from_fake_info(self):
+        self.src = self.src.rename(self.folder / "meta.lcc2")
+        # Stop after choosing so these large counts never allocate real payloads.
+        for gib, counts, choice in [
+            (8, [31, 28, 18, 9], 2), (24, [31, 28, 18, 9], 1),
+            (None, [31, 28, 18, 9], 3), (None, [15, 12], 1),
+        ]:
+            with self.subTest(gib=gib, counts=counts):
+                self.messages.clear()
+                os.environ["FAKE_COUNTS"] = json.dumps([n * 1_000_000 for n in counts])
+                with mock.patch.object(self.scan, "_gpu_bytes", return_value=gib and gib * 2**30), \
+                        mock.patch.object(self.scan.shutil, "disk_usage", return_value=mock.Mock(free=0)):
+                    with self.assertRaisesRegex(self.scan.ScanError, "disk space"):
+                        self.prepare()
+                output = "\n".join(self.messages)
+                for index, n in enumerate(counts):
+                    self.assertIn(f"level {index}: {n},000,000 splats", output)
+                    self.assertIn(f"{n * 1_000_000 * 4 * 62:,} bytes", output)
+                self.assertIn(f"Using level {choice}", output)
+                self.assertIn("--lod", output)
+                if counts[-1] == 12:
+                    self.assertIn("coarsest", output)
+
+    def test_gpu_query_is_bounded_and_falls_back(self):
+        with mock.patch.object(shutil, "which", return_value="nvidia-smi"), \
+                mock.patch.object(subprocess, "run") as query:
+            query.return_value = subprocess.CompletedProcess([], 0, "8192\n", "")
+            self.assertEqual(self.scan._gpu_bytes(), 8 * 2**30)
+            self.assertGreater(query.call_args.kwargs["timeout"], 0)
+            query.side_effect = subprocess.TimeoutExpired("nvidia-smi", 1)
+            self.assertIsNone(self.scan._gpu_bytes())
+
+    def test_level_override_sky_and_reuse(self):
+        self.src = self.src.rename(self.folder / "meta.lcc")
+        os.environ["FAKE_MODE"] = "env"
+        for level in (-1, 2):
+            with self.assertRaisesRegex(self.scan.ScanError, "--lod"):
+                self.scan.prepare(self.src, self.out, lod=level, say=self.messages.append)
+        self.assertFalse(list(self.out.iterdir()))
+        result = self.scan.prepare(self.src, self.out, lod=0, say=self.messages.append)
+        self.assertEqual(result.lod, 0)
+        self.assertIn("--lod 0", "\n".join(self.messages))
+        self.assertEqual(result.sky, self.out / f"{self.folder.name}.from-lcc_sky.ply")
+        self.assertEqual(self.scan.check_plain(result.sky), 2)
+        export, = [a for a in map(json.loads, self.log.read_bytes().splitlines()) if "-g" in a]
+        self.assertEqual(export[:-1], ["-g", "cpu", "--select-lod=1", str(self.src)])
+        self.assertFalse(Path(export[-1]).parent.exists())
+        self.log.unlink()
+        self.assertEqual(self.prepare(), result)
+        self.assertFalse(self.log.exists())
+        second = self.scan.prepare(self.src, self.out, lod=1, say=self.messages.append)
+        self.assertEqual(self.scan.check_plain(second.ply), 1)
+        self.assertFalse(result.sky.samefile(second.sky))
+        self.assertEqual(self.prepare(), result)
+
+    def test_failed_environment_keeps_main_and_retries_sky_only(self):
+        for mode, fmt, diagnostic in [
+            ("fail-export", "lcc", "exit 8"),
+            ("fail-sky", "lcc2", "exit 9"),
+            ("warn-lcc", "lcc", "failed to load environment.bin"),
+            ("warn-lcc2", "lcc2", "failed to load LCC2 environment chunk"),
+        ]:
+            with self.subTest(mode=mode):
+                self.src = self.folder / mode / ("meta." + fmt)
+                self.src.parent.mkdir()
+                self.src.write_bytes(b"scan")
+                self.messages.clear()
+                os.environ["FAKE_MODE"] = mode
+                result = self.prepare()
+                self.assertIsNone(result.sky)
+                self.assertEqual(self.scan.check_plain(result.ply), 2)
+                self.assertIn("Warning", "\n".join(self.messages))
+                self.assertIn(diagnostic, "\n".join(self.messages))
+                if mode.startswith("fail-"):
+                    self.assertIn("fake converter diagnostic", "\n".join(self.messages))
+                record = Path(str(result.ply) + ".json")
+                self.assertNotIn("sky", json.loads(record.read_bytes()))
+                self.assertFalse(any(f.name.startswith(".") for f in self.out.iterdir()))
+                linked = self.src.parent / "linked.ply"
+                os.link(result.ply, linked)
+                self.log.unlink()
+                os.environ["FAKE_MODE"] = "env"
+                retry = self.prepare()
+                self.assertEqual(retry.ply, result.ply)
+                self.assertTrue(retry.ply.samefile(linked))
+                self.assertEqual(self.scan.check_plain(retry.sky), 2)
+                calls = [json.loads(line) for line in self.log.read_bytes().splitlines()]
+                self.assertEqual(calls[0][:3], ["-g", "cpu", "--select-lod=1"])
+                self.assertEqual(len(calls), 3)
+                self.log.unlink()
+                self.assertEqual(self.prepare(), retry)
+                self.assertFalse(self.log.exists())
+
+    def test_no_environment_is_cached(self):
+        self.src = self.src.rename(self.folder / "meta.lcc2")
+        result = self.prepare()
+        self.assertIsNone(result.sky)
+        self.assertIsNone(json.loads(Path(str(result.ply) + ".json").read_bytes())["sky"])
+        self.log.unlink()
+        self.assertEqual(self.prepare(), result)
+        self.assertFalse(self.log.exists())
+        self.assertEqual(len(list(self.out.iterdir())), 2)
 
     def test_formats_and_unrecognized_input(self):
         for ext in ("spz", "sog", "ksplat", "splat", "lcc", "lcc2"):
@@ -140,7 +246,8 @@ class ScanInTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.src = self.src.rename(self.folder / name)
                 result = self.prepare()
-                info, convert = map(json.loads, self.log.read_text(encoding="utf-8").splitlines()[-2:])
+                calls = map(json.loads, self.log.read_text(encoding="utf-8").splitlines())
+                info, convert = [args for args in calls if "-g" not in args][-2:]
                 alias = Path(info[0])
                 self.assertNotRegex(alias.name, r"[?#]")
                 self.assertEqual(alias.suffix, self.src.suffix)

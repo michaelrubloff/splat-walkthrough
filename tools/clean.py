@@ -62,7 +62,7 @@ FRAME_EXT = {".png", ".jpg", ".jpeg", ".exr"}
 MIN_FRAMES = 20
 FRAME_BASES = ("out", "tools/out")  # a sequence is a folder below one of these, never the folder itself
 SURVEY = re.compile(r"(sv|survey)", re.I)  # tools/out/sv... (out/survey... in older projects): survey views
-SCAN_EXT = {".ply", ".spz", ".splat", ".ksplat", ".sog"}  # a scan with no other hard link is never deleted
+SCAN_EXT = {".ply", ".spz", ".splat", ".ksplat", ".sog", ".lcc", ".lcc2"}  # keep a scan with no other hard link
 LISTED = ("out", "tools/out", "review/out")  # what else is large in these is reported as kept
 KEPT_MIN_BYTES = 50 * 10**6
 # first parts of a project path that are never deleted, whatever a rule says
