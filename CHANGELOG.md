@@ -10,6 +10,7 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- `gfx-add`'s focus check now holds blur radius under 5 % of capital height (down from 10 %; still a warning), and picks the sharpest finished, in-frame, clear frame for each upright piece's done tile and self-lit pair.
 - Projects now share the Python tools' decoded splats in `~/splat-cache` (override with `SPLAT_CACHE`).
   Run `tools/engine_sync.py` to update an existing project's tools. Old local arrays stay until you choose
   `clean.py <project> --caches --apply`. Preview inactive project caches with

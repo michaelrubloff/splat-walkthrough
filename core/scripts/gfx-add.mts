@@ -338,6 +338,7 @@ function pieceDirection(piece: Piece, placement: Placement, usesLine: boolean, w
 type Extras = Record<string, string[]>;
 type Projection = { fps: number; frames: number; items: {
   name: string; kind: string; f0: number; done: number; f1: number; groundAreaPx?: number; inFrame: number[];
+  caps?: number[]; blurPx?: number[];
 }[] };
 
 async function renderStills(pieces: TilePiece[], extras: Extras): Promise<string> {
@@ -407,11 +408,11 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, saved
     const done = measured?.done ?? (it.kind === "arrow" ? Math.ceil(endTime * cam.fps - 1e-9) : Math.round(endTime * cam.fps));
     const sample = cover?.items.find(p => p.name === it.name && p.kind === it.kind);
     const coverFrame = cover && sample && measured ? coverage(sample, cover.fps, cover.step, measured).frame : undefined;
-    // The done tile shows the piece once it is finished and in frame (from its front), when it ever is.
     // The done tile (and its self-lit pair) shows the piece once it is finished, in frame (from its front) and, when the
-    // cover was tested, with nothing in the scan in front of it: where it is read.
+    // cover was tested, with nothing in the scan in front of it — at its sharpest frame when blur is measured.
     const clear = cover && sample ? uncoveredAt(sample, cover.fps, cover.step) : undefined;
-    const shown = measured && Array.isArray(measured.inFrame) ? doneTileFrame(measured.inFrame, done, measured.f1, clear) : done;
+    const shown = measured && Array.isArray(measured.inFrame)
+      ? doneTileFrame(measured.inFrame, done, measured.f1, clear, measured.caps, measured.blurPx) : done;
     const piece: TilePiece = { name: it.name, done: inFilm(shown), draws: inFilm(Math.round((it.t0 + drawTime / 2) * cam.fps)),
       cover: coverFrame === undefined ? undefined : inFilm(coverFrame), selfLit: recipeFor(it.kind).selfLit(it.design) };
     // One table (gfxAddReport's) says which kinds lie on the ground and which show words.
