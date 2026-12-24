@@ -1,0 +1,8 @@
+{
+  "name": "splat-walkthrough-scan-converter",
+  "private": true,
+  "description": "Pins the converter that turns other splat formats into a standard PLY.",
+  "dependencies": {
+    "@playcanvas/splat-transform": "3.13.1"
+  }
+}

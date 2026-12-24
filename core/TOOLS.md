@@ -159,6 +159,7 @@ It records inspection only. Resolve people permissions in Scene notes and run th
 ```
 tools/plystats.py <ply>             splat count, bounds, axis histograms (find up and the floor), colors, scales
 tools/proj.py <ply> <out.png>       density projections onto the three axis planes
+tools/scanin.py                     recognize captures and convert them to a standard PLY with splat-transform
 tools/scene.py                      scene access and one decoded splat array per capture in ~/splat-cache
 tools/floorfit.py [box] [--skip b]  floor plane in the room frame: slope (mm/m) and height, for leveling (scene.json rot)
 tools/walls.py h0,h1 U0,V0,U1,V1    wall line fits near seed segments (room frame)

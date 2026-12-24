@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -228,6 +229,150 @@ class NewScanFromTests(unittest.TestCase):
 
                 for filename, placeholder in new_scan.GENERATED_PLACEHOLDERS.items():
                     self.assertEqual((dest / "src/generated" / filename).read_text(encoding="utf-8"), placeholder)
+
+
+class ScanFormatTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        self.log = self.folder / "calls"
+        self.src = self.folder / "room.spz"
+        self.src.write_bytes(b"original scan")
+        self.first = self.folder / "First"
+        self.converted = self.folder / "room.from-spz.ply"
+
+    def create(self, *args, name="First", fail=False, mode=""):
+        env = dict(os.environ, SPLAT_TRANSFORM_CLI=str(Path(__file__).with_name("fake-splat-transform.mjs")),
+                   FAKE_MODE=mode, FAKE_LOG=str(self.log))
+        result = subprocess.run([sys.executable, "-I", ROOT / "tools/new_scan.py", "--name", name, *args],
+                                env=env, text=True, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode != 0, fail, result.stderr + result.stdout)
+        return result
+
+    def test_plain_and_ascii_skip_converter(self):
+        from test_scanin import PLAIN
+        path = self.folder / "capture.ply"
+        path.write_bytes(PLAIN)
+        self.create("--scan", path)
+        self.assertTrue(path.samefile(self.first / "public/scene.ply"))
+        self.assertEqual((self.first / "src/scene.json").read_bytes(), new_scan.neutral_scene_json(str(path)).encode())
+        ascii_file = self.folder / "old.ply"
+        ascii_file.write_bytes(PLY_A)
+        result = self.create("--ply", ascii_file, name="Ascii")
+        self.assertIn("ASCII", result.stdout)
+        self.assertFalse(self.log.exists())
+
+    def test_spz_project_links_converted_and_records_original(self):
+        self.create("--ply", self.src)
+        self.assertTrue(self.converted.samefile(self.first / "public/scene.ply"))
+        cfg = json.loads((self.first / "src/scene.json").read_bytes())
+        self.assertEqual(cfg["ply"], self.converted.as_posix())
+        self.assertEqual(cfg["source"], {"file": self.src.as_posix(), "format": "spz", "lod": None})
+        line, = [s for s in (self.first / "README.md").read_text(encoding="utf-8").splitlines() if s.startswith("- File:")]
+        self.assertIn(self.src.as_posix(), line)
+        self.assertIn(self.converted.as_posix(), line)
+        self.assertEqual(self.src.read_bytes(), b"original scan")
+        for name in ("scanin.py", "splat-transform/package.json", "splat-transform/package-lock.json"):
+            self.assertTrue((self.first / "tools" / name).is_file())
+
+    def test_from_spz_keeps_calibration_without_converter(self):
+        self.create("--scan", self.src)
+        scene = self.first / "src/scene.json"
+        cfg = dict(json.loads(scene.read_bytes()), scale=2.5, floor=-1.2)
+        scene.write_bytes(json.dumps(cfg).encode())
+        self.log.unlink()
+        self.create("--from", self.first, "--ply", self.src, name="Second", mode="fail")
+        self.assertFalse(self.log.exists())
+        self.assertEqual((self.folder / "Second/src/scene.json").read_bytes(), scene.read_bytes())
+        self.assertTrue(self.converted.samefile(self.folder / "Second/public/scene.ply"))
+
+    def test_failure_leaves_no_project(self):
+        result = self.create("--ply", self.src, fail=True, mode="fail")
+        self.assertIn("fake converter diagnostic", result.stderr)
+        self.assertFalse(self.first.exists())
+        self.assertFalse(self.converted.exists())
+
+    def test_invalid_options_fail_before_conversion(self):
+        self.first.mkdir()
+        self.assertIn("already exists", self.create("--scan", self.src, fail=True).stderr)
+        result = self.create("--ply", self.src, "--lod", "1", name="Other", fail=True)
+        self.assertIn("LCC", result.stderr)
+        self.assertFalse((self.folder / "Other").exists())
+        self.assertFalse(self.log.exists())
+
+    def test_lcc_capture_folder_and_explicit_level(self):
+        for fmt in ("lcc", "lcc2"):
+            capture = self.folder / ("Capture-" + fmt)
+            capture.mkdir()
+            src = capture / ("meta." + fmt)
+            src.write_bytes(b"levelled")
+            self.create("--scan", src, "--lod", "1", name=fmt)
+            project = self.folder / fmt
+            cfg = json.loads((project / "src/scene.json").read_bytes())
+            ply = self.folder / f"{capture.name}.from-{fmt}.ply"
+            self.assertTrue(ply.samefile(project / "public/scene.ply"))
+            self.assertEqual(cfg["source"], {"file": src.as_posix(), "format": fmt, "lod": 1})
+            self.assertIn("level 1", (project / "README.md").read_text(encoding="utf-8"))
+
+
+    def test_from_inherits_lod_only_for_same_capture_unless_overridden(self):
+        capture = self.folder / "Capture"
+        capture.mkdir()
+        src = capture / "meta.lcc"
+        src.write_bytes(b"levelled")
+        self.create("--scan", src, "--lod", "1")
+        scene = self.first / "src/scene.json"
+        cfg = dict(json.loads(scene.read_bytes()), scale=2.5)
+        scene.write_bytes(json.dumps(cfg).encode())
+        self.log.unlink()
+        self.create("--scan", src, "--from", self.first, name="Same")
+        self.assertFalse(self.log.exists())
+        self.assertEqual(json.loads((self.folder / "Same/src/scene.json").read_bytes()), cfg)
+        self.assertTrue((self.first / "public/scene.ply").samefile(self.folder / "Same/public/scene.ply"))
+        other = self.folder / "Other/meta.lcc"
+        other.parent.mkdir()
+        other.write_bytes(b"unrelated")
+        for name, path, options in (("Override", src, ["--lod", "0"]), ("Different", other, [])):
+            self.create("--scan", path, "--from", self.first, *options, name=name)
+            updated = json.loads((self.folder / name / "src/scene.json").read_bytes())
+            self.assertEqual(updated["source"]["lod"], 0)
+            self.assertEqual(updated["scale"], 1)
+
+    def cache_name(self, ply):
+        # Use the review server's actual Node stat and number formatting as the reference.
+        script = ("const s = require('node:fs').statSync(process.argv[1]);"
+                  "console.log('scene.ply.' + s.size + '-' + String(s.mtimeMs).replace(/[^\\w-]/g, '_') + '.swscan')")
+        return subprocess.run(["node", "-e", script, ply], text=True, capture_output=True,
+                              check=True, timeout=10).stdout.strip()
+
+    def test_from_links_only_current_scene_cache(self):
+        self.create("--scan", self.src)
+        cache = Path("review/out/scan-cache")
+        original = self.first / cache
+        original.mkdir(parents=True)
+        ns = 1730000000123456700
+        os.utime(self.converted, ns=(ns, ns))
+        current = self.cache_name(self.converted)
+        stale = f"scene.ply.{self.converted.stat().st_size}-100.swscan"
+        for name in [current, stale, current.replace("scene.", "another."), current + ".ab-cd.part", "other.tmp"]:
+            (original / name).write_bytes(b"decoded")
+        self.create("--scan", self.src, "--from", self.first, name="Second")
+        shared = self.folder / "Second" / cache
+        self.assertEqual([f.name for f in shared.iterdir()], [current])
+        self.assertTrue((original / current).samefile(shared / current))
+
+    def test_from_equal_bytes_with_different_stamp_skips_cache(self):
+        self.create("--scan", self.src)
+        cache = Path("review/out/scan-cache")
+        (self.first / cache).mkdir(parents=True)
+        (self.first / cache / self.cache_name(self.converted)).write_bytes(b"decoded")
+        copy = self.folder / "copy.ply"
+        copy.write_bytes(self.converted.read_bytes())
+        os.utime(copy, (100, 100))
+        result = self.create("--scan", copy, "--from", self.first, name="Second")
+        self.assertIn("same scan", result.stdout)
+        self.assertFalse(list((self.folder / "Second" / cache).glob("*.swscan")))
 
 
 if __name__ == "__main__":

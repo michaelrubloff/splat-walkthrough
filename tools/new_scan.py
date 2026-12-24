@@ -9,17 +9,20 @@ delivery: the same for every engine) with one engine adapter laid over it (<skil
 engine draws the frames and encodes the video).
 Runs on Windows, macOS and Linux.
 
-usage: python -I new_scan.py --name <scan> --ply <path/to/scan.ply> [--engine remotion|hyperframes|playcanvas]
+usage: python -I new_scan.py --name <scan> --scan <capture> [--lod <n>] [--engine remotion|hyperframes|playcanvas]
                              [--shape 16:9|9:16|1:1|4:5] [--parent <folder>] [--install | --install-local]
                              [--from <project folder>] [--tts-venv <folder>]
   --name      folder name and output prefix (letters, digits, - and _), e.g. kitchen -> out/kitchen_master_v1.mp4
-  --ply       the capture; it is hard-linked, so it must be on the same volume (drive) as the new project
+  --scan, --ply  PLY, SPZ, SOG (bundle or meta.json), .splat, .ksplat, LCC or LCC2. Plain PLYs are hard-linked
+              directly. Other binary formats are converted beside the project before linking.
+  --lod       select a level of an LCC or LCC2 capture (0 is finest). A copy of the same capture made with
+              --from inherits the recorded level unless --lod is given.
   --engine    the video engine that renders the project: remotion (default), hyperframes or playcanvas. A project
               has one; ENGINE.md in the new project lists its render commands
   --shape     output aspect ratio: 16:9 (widescreen, default), 9:16 (vertical), 1:1 (square), or 4:5 (portrait).
               A copy made with --from inherits its shape unless --shape is given. The project setting is SHAPE in
               src/blocking.ts and can be changed before blocking the walk.
-  --parent    where the new project folder goes; default: the folder that holds the PLY
+  --parent    where the new project folder goes (default beside the scan, or beside the LCC/LCC2 capture folder)
   --install   give the project its engine afterward, shared with every other project of the same engine and version:
               the packages are installed once per machine (about 700 MB for remotion with its browser, 300 MB for
               hyperframes, 150 MB for playcanvas, whose first install also downloads a headless Chrome once per
@@ -40,8 +43,7 @@ usage: python -I new_scan.py --name <scan> --ply <path/to/scan.ply> [--engine re
 
 The scan is a hard link and never a symbolic link: the engines link or serve public/scene.ply again (HyperFrames
 hard-links it into its composition folder), preflight tells a link from a copy by its link count, and a symbolic
-link to another volume breaks as soon as that volume is away. When the scan is on another volume the script stops
-before it makes anything and says what to do.
+link to another volume breaks as soon as that volume is away. The linked PLY must be on the project's volume.
 """
 import argparse
 import datetime
@@ -57,6 +59,8 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import deps
 from project_files import MULTI_PLACE_AUDIO, PACKAGE_NAMES, SCENE_ROWS, SCRIPTS, starter_entries, with_package_name
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core/tools"))
+import scanin
 
 WINDOWS = sys.platform == "win32"
 PLY_HASH_BYTES = 4 * 1024 * 1024  # compare size + SHA-256 of first and last 4 MiB for multi-GB scans
@@ -133,6 +137,35 @@ def same_ply(path_a, path_b, chunk_bytes=PLY_HASH_BYTES):
         return False
 
 
+def inherited_lod(scene, capture):
+    """A different LCC capture may have entirely different levels."""
+    try:
+        source = json.loads(Path(scene).read_bytes())["source"]
+        lod = source["lod"]
+        if type(lod) is int and lod >= 0 and isinstance(source["file"], str) and _same_file(source["file"], capture):
+            return lod
+    except (OSError, ValueError, KeyError, TypeError):
+        pass  # Old or incomplete project metadata.
+
+
+def link_scan_cache(src, dest):
+    """Link just the current scene.ply entry as named by review/src/scanCache.mts."""
+    cache = Path("review/out/scan-cache")
+    target = Path(dest) / cache
+    try:
+        info = (Path(dest) / "public/scene.ply").stat()
+        # Match Node's mtimeMs calculation before rounding to a decimal string.
+        seconds, nanos = divmod(info.st_mtime_ns, 1_000_000_000)
+        ms = str(seconds * 1000 + nanos / 1_000_000).removesuffix(".0")
+        stamp = re.sub(r"[^\w-]", "_", f"{info.st_size}-{ms}")
+        file = Path(src) / cache / f"scene.ply.{stamp}.swscan"
+        if file.is_file() and not file.is_symlink():
+            target.mkdir(parents=True, exist_ok=True)
+            os.link(file, target / file.name)
+    except OSError:
+        pass  # Optional speed-up. The review window can always decode the PLY.
+
+
 def neutral_scene_json(ply):
     return f"""{{
   "TODO": "Stage 1 survey: scale from the place's published dimensions, level the floor, fit the room frame",
@@ -156,8 +189,8 @@ def _format_scene_json(cfg):
     return text + "\n"
 
 
-def preserve_scene_json(src_scene, dest_scene, ply):
-    """Copy src_scene to dest_scene, updating its 'ply' path only if it no longer matches the linked scan."""
+def preserve_scene_json(src_scene, dest_scene, ply, source=None):
+    """Keep calibration and update capture paths only when needed."""
     shutil.copy2(src_scene, dest_scene)
     try:
         with open(src_scene, encoding="utf-8-sig") as fh:
@@ -168,25 +201,27 @@ def preserve_scene_json(src_scene, dest_scene, ply):
         return
     old_ply = cfg.get("ply")
     new_ply = fwd(ply)
-    if old_ply == new_ply:
-        return
-    if isinstance(old_ply, str) and os.path.isfile(old_ply) and _same_file(old_ply, ply):
+    same = old_ply == new_ply or (isinstance(old_ply, str) and _same_file(old_ply, ply))
+    if same and (source is None or source == cfg.get("source")):
         return
     cfg["ply"] = new_ply
+    if source is not None:
+        cfg["source"] = source
     write(dest_scene, _format_scene_json(cfg))
 
 
 def main(argv=None):
     for _s in (sys.stdout, sys.stderr):
         try:
-            _s.reconfigure(line_buffering=True)
+            _s.reconfigure(line_buffering=True, errors="backslashreplace")
         except (AttributeError, ValueError):
             pass
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     # each option also answers to the spelling it had when this script was PowerShell (-Name, -Ply, ...)
     ap.add_argument("--name", "-Name", required=True)
-    ap.add_argument("--ply", "-Ply", required=True)
+    ap.add_argument("--ply", "--scan", "-Ply", required=True)
+    ap.add_argument("--lod", type=int)
     ap.add_argument("--engine", "-Engine", choices=["remotion", "hyperframes", "playcanvas"])
     ap.add_argument("--shape", "-Shape", choices=["16:9", "9:16", "1:1", "4:5"])
     ap.add_argument("--parent", "-Parent")
@@ -223,8 +258,12 @@ def main(argv=None):
     engine_name = {"remotion": "Remotion", "hyperframes": "HyperFrames", "playcanvas": "PlayCanvas"}[engine]
     if not os.path.isfile(a.ply):
         stop(f"{a.ply}: no such file")
-    ply = os.path.abspath(a.ply)
-    parent = os.path.abspath(a.parent or os.path.dirname(ply))
+    capture = Path(os.path.abspath(a.ply))
+    try:
+        levels = scanin.detect(capture) in scanin.LEVELS
+    except (scanin.ScanError, OSError) as e:
+        stop(e)
+    parent = os.path.abspath(a.parent or (capture.parent.parent if levels else capture.parent))
     if not os.path.isdir(parent):
         stop(f"{parent}: no such folder")
     dest = os.path.join(parent, name)
@@ -242,6 +281,22 @@ def main(argv=None):
     if shape != source_shape and not shape_match:
         stop("this source predates output shapes or has no literal SHAPE in src/blocking.ts; "
              "use the current starter for a different shape")
+
+    src_scene = os.path.join(src, "src", "scene.json")
+    lod = a.lod
+    if not starter and levels and lod is None:
+        lod = inherited_lod(src_scene, capture)
+    try:
+        prepared = scanin.prepare(capture, parent, lod=lod, store=deps.default_store())
+    except (scanin.ScanError, OSError) as e:
+        stop(e)
+    ply = str(prepared.ply)
+    original = None
+    capture_note = ""
+    if prepared.converted:
+        original = {"file": capture.as_posix(), "format": prepared.format, "lod": prepared.lod}
+        level = f", level {prepared.lod}" if prepared.lod is not None else ""
+        capture_note = f" from `{capture.as_posix()}` ({prepared.format}{level})"
 
     old = os.path.basename(src)
     src_ply = os.path.join(src, "public", "scene.ply")
@@ -302,15 +357,19 @@ def main(argv=None):
         write(os.path.join(dest, "src", "blocking.ts"), blocking[:start] + shape + blocking[end:])
 
     # 3. scene frame: keep calibrated src/scene.json when --from uses the same scan; else neutral placeholder
-    src_scene = os.path.join(src, "src", "scene.json")
     dst_scene = os.path.join(dest, "src", "scene.json")
     if same_scan and os.path.isfile(src_scene):
-        preserve_scene_json(src_scene, dst_scene, ply)
+        preserve_scene_json(src_scene, dst_scene, ply, original)
         kept_files.insert(0, "src/scene.json")
     else:
-        write(dst_scene, neutral_scene_json(ply))
+        neutral = neutral_scene_json(ply)
+        if original:
+            neutral = _format_scene_json(dict(json.loads(neutral), source=original))
+        write(dst_scene, neutral)
 
-    # 4. the scan: hard-linked above, before anything else was made
+    # 4. A byte-equal copy keeps calibration but may have a different scan stamp.
+    if not starter and _same_file(src_ply, Path(dest) / "public/scene.ply"):
+        link_scan_cache(src, dest)
 
     # 5. output names: the starter's tools name outputs after the project folder. A project given with --from may still
     #    have <old>_ in its tools: rename those (keeps scripts that hand files to each other consistent)
@@ -375,7 +434,7 @@ def main(argv=None):
 - Length limit, branding, voice:
 
 ## The capture
-- File: `{ply_f}` (hard-linked as `public/scene.ply`)
+- File: `{ply_f}` (hard-linked as `public/scene.ply`){capture_note}
 - Splats, SH degree, size:
 - Scale and its source (published dimensions):
 - Up axis, leveling:
