@@ -58,6 +58,39 @@ class AddPlaceTests(unittest.TestCase):
                 "room": {"C": [0, 0], "A": [1, 0], "N": [0, 1], "note": "TODO: say what C is, and where A and N point"},
                 "sky": "room_sky.ply", "skyNear": 500.0}]})
 
+    def test_converter_store_from_original_skill_and_environment(self):
+        skill = self.folder / "skill"
+        skill.mkdir()
+        (skill / "projects.local.md").write_text("Engines: ~/shared store\n", encoding="utf-8")
+        original = self.folder / "original"
+        original.mkdir()
+        (original / ".forked_from").write_text(str(skill / "core") + "\n", encoding="utf-8")
+        (self.project / ".forked_from").write_text(str(original) + "\n", encoding="utf-8")
+        setup = """
+prepare = app.scanin.prepare
+def observe(*args, **kw):
+    print('store=', kw.get('store'))
+    return prepare(*args, **kw)
+app.scanin.prepare = observe
+"""
+        for name, command, expected in [
+            ("first", "os.environ.pop('SPLAT_ENGINES', None)", "~/shared store"),
+            ("other", "os.environ['SPLAT_ENGINES'] = 'env-store'", "env-store"),
+        ]:
+            result = self.add(name, self.capture, "--sky", self.sky, setup=setup + command)
+            self.assertEqual(result.stdout.count(f"store= {Path(expected)}"), 2, result.stdout)
+
+    def test_invalid_arguments_do_not_start_converter(self):
+        src = self.folder / "scan.spz"
+        src.write_bytes(b"scan")
+        for args in [("one", src), ("scene", src), ("--sky", src, "--place", "unknown"),
+                     ("--sky", src, "--place", "8"), ("two", src, "--sky", self.folder / "missing.ply"),
+                     ("two", src, "--lod", "-1"), ("two", src, "--place", "one")]:
+            with self.subTest(args=args):
+                self.add(*args, fail=True)
+                self.assertFalse(self.log.exists())
+                self.assertEqual(list(self.public.iterdir()), [])
+
     def test_scene_edit_and_name_collision_during_conversion(self):
         src = self.folder / "hall.spz"
         src.write_bytes(b"scan")

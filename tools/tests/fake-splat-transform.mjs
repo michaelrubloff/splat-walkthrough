@@ -1,6 +1,7 @@
 // Stand-in for splat-transform. Reject incorrect argument order and output suffixes.
 import assert from "node:assert/strict";
-import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { basename, dirname, join } from "node:path";
 
 const args = process.argv.slice(2);
@@ -19,7 +20,7 @@ if (args.includes("--info=json")) {
   assert.equal(basename(out), "lod-meta.json");
   readFileSync(src);
   writeFileSync(out, "{}");
-  if (mode === "env" || mode === "fail-sky") {
+  if (mode === "env" || mode === "fail-sky" || mode === "crash-sky") {
     const env = join(dirname(out), "env");
     mkdirSync(env);
     writeFileSync(join(env, "meta.json"), "{}");
@@ -35,6 +36,17 @@ if (args.includes("--info=json")) {
   const [src, out] = args;
   readFileSync(src);
   assert.match(out, /\.part-[\w-]+\.ply$/);
+  const tmp = join(dirname(out), "." + basename(out) + "." + process.pid + "." + Date.now() + ".0123456789ab.tmp");
+  if (mode === "crash" || (mode === "crash-sky" && basename(src) === "meta.json")) {
+    writeFileSync(tmp, "incomplete");
+    process.exit(15);
+  }
+  if (mode === "tree") {
+    spawn(process.execPath, ["-e", "require('fs').writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 12000)", tmp],
+      { stdio: "ignore" });
+    await new Promise(resolve => setTimeout(resolve, 12000));
+    throw new Error("Expected to be interrupted");
+  }
   if (mode === "hold") {
     const fd = openSync(out, "wx");
     try {
@@ -51,10 +63,15 @@ if (args.includes("--info=json")) {
   const header = "ply\nformat binary_little_endian 1.0\nelement vertex " + count + "\n" + props + "end_header\n";
   const bytes = mode === "truncated" ? 1 : count * 14 * 4;
   const data = Buffer.alloc(bytes);
+  if (mode.startsWith("position:")) {
+    const [, axis, value] = mode.split(":");
+    data.writeFloatLE(Number(value), 56 + Number(axis) * 4);
+  }
   if (basename(src) === "meta.json" && basename(dirname(src)) === "env") {
     for (let i = 0; i < count; i++) data.writeFloatLE(600, i * 56);
     if (mode === "fail-sky") process.exitCode = 9;
   }
-  writeFileSync(out, Buffer.concat([Buffer.from(mode === "linear" ? header.replace("opacity", "opacity_linear") : header), data]));
+  writeFileSync(tmp, Buffer.concat([Buffer.from(mode === "linear" ? header.replace("opacity", "opacity_linear") : header), data]));
+  renameSync(tmp, out);
   if (mode === "fail") process.exitCode = 7;
 }

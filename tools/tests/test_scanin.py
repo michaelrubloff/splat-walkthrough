@@ -1,14 +1,19 @@
 import _thread
+import atexit
+import gzip
 import json
 import os
 import shutil
+import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
@@ -47,6 +52,364 @@ class ScanInTests(unittest.TestCase):
 
     def prepare(self):
         return self.scan.prepare(self.src, self.out, say=self.messages.append)
+
+    def test_crash_removes_writer_temporary(self):
+        os.environ["FAKE_MODE"] = "crash"
+        with self.assertRaisesRegex(self.scan.ScanError, "exit 15"):
+            self.prepare()
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_sky_crash_removes_writer_temporary_and_keeps_main(self):
+        self.src = self.src.rename(self.folder / "meta.lcc2")
+        os.environ["FAKE_MODE"] = "crash-sky"
+        result = self.prepare()
+        self.assertIn("exit 15", "\n".join(self.messages))
+        self.assertIsNone(result.sky)
+        self.assertEqual(set(self.out.iterdir()), {result.ply, Path(str(result.ply) + ".json")})
+
+    def test_reap_only_stale_unheld_scan_parts(self):
+        def part():
+            return ".scan.part-" + uuid.uuid4().hex + ".ply"
+
+        old = [part(), part() + ".json", "." + part() + ".99999999.1234567890000.0123456789ab.tmp"]
+        held = self.out / part()
+        keep = [held.name, "." + part() + f".{os.getpid()}.1234567890000.0123456789ab.tmp",
+                ".scan.part-my-data.ply", part() + ".backup", "room.from-spz.ply"]
+        for name in old + keep:
+            file = self.out / name
+            file.write_bytes(b"original")
+            os.utime(file, (1_600_000_000, 1_600_000_000))
+        recent = self.out / part()
+        recent.write_bytes(b"recent")
+        with held.open("rb"):
+            self.prepare()
+            for name in keep:
+                self.assertEqual((self.out / name).read_bytes(), b"original")
+        self.assertEqual(recent.read_bytes(), b"recent")
+        self.assertEqual([name for name in old if (self.out / name).exists()], [])
+        self.prepare()  # Even a cache hit should clear abandoned work.
+        self.assertFalse(held.exists())
+
+    def test_plain_and_ascii_never_list_or_clean_output(self):
+        part = self.out / f".scan.part-{uuid.uuid4().hex}.ply"
+        part.write_bytes(b"leave alone")
+        os.utime(part, (1, 1))
+        for data in (PLAIN, b"ply\nformat ascii 1.0\nend_header\n"):
+            self.src = self.folder / "source.ply"
+            self.src.write_bytes(data)
+            with mock.patch.object(Path, "iterdir", side_effect=AssertionError("listed output")):
+                self.assertEqual(self.prepare().ply, self.src)
+                self.assertEqual(self.scan.prepare(self.src, self.out / "missing", say=self.messages.append).ply, self.src)
+            self.assertEqual(part.read_bytes(), b"leave alone")
+        self.assertFalse(self.log.exists())
+
+    def test_conversion_with_no_listing_permission(self):
+        with mock.patch.object(os, "listdir", side_effect=PermissionError), \
+                mock.patch.object(os, "scandir", side_effect=PermissionError):
+            result = self.prepare()
+        self.assertEqual(self.scan.check_plain(result.ply), 2)
+
+    def test_reaper_protects_source_identity(self):
+        os.utime(self.src, (1, 1))
+        for name in (f".scan.part-{uuid.uuid4().hex}.ply", f".scan.input-{uuid.uuid4().hex}.spz"):
+            os.link(self.src, self.out / name)
+        self.prepare()
+        self.assertEqual(self.src.stat().st_nlink, 3)
+        self.assertEqual(self.src.read_bytes(), b"scan")
+
+    def test_reaper_skips_links_and_linked_environment_contents(self):
+        target = self.folder / "outside"
+        target.mkdir()
+        data = target / "keep"
+        data.write_bytes(b"original")
+        nested = self.out / ".scan-env-abcdefgh"
+        nested.mkdir()
+        link = self.out / f".scan.part-{uuid.uuid4().hex}.ply"
+        alias = self.out / f".scan.input-{uuid.uuid4().hex}.spz"
+        env = self.out / ".scan-env-12345678"
+        try:
+            link.symlink_to(data)
+            alias.symlink_to(data)
+            env.symlink_to(target, target_is_directory=True)
+            (nested / "env").symlink_to(target, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                self.skipTest("Creating symbolic links requires Windows developer mode or privilege")
+            raise
+        # Windows cannot set a symlink's own mtime via os.utime.
+        with mock.patch.object(time, "time", return_value=time.time() + 2 * 86400):
+            self.prepare()
+        self.assertEqual(data.read_bytes(), b"original")
+        for path in (link, alias, env, nested / "env"):
+            self.assertTrue(path.is_symlink())
+        outside_part = target / f".scan.part-{uuid.uuid4().hex}.ply"
+        outside_part.write_bytes(b"outside")
+        os.utime(outside_part, (1, 1))
+        self.scan._reap_parts(env, self.src)
+        self.assertTrue(outside_part.exists())
+
+    def test_reap_only_idle_input_copies_and_environment_trees(self):
+        def old(path):
+            os.utime(path, (1, 1))
+            return path
+
+        def copy(folder, suffix):
+            path = folder / f".scan.input-{uuid.uuid4().hex}{suffix}"
+            path.write_bytes(b"copy")
+            return old(path)
+
+        alias = copy(self.out, ".SPZ")
+        unrelated = copy(self.out, ".txt")
+        other = self.out / ".scan-env-not-a-temp"
+        other.mkdir()
+        old(other)
+        tree = self.out / ".scan-env-t3st_123"
+        (tree / "env").mkdir(parents=True)
+        leaf = tree / "env/meta.json"
+        leaf.write_bytes(b"{}")
+        old(tree / "env")
+        old(tree)
+        self.prepare()
+        self.assertTrue(leaf.exists(), "recent content protects the whole tree")
+        self.assertFalse(alias.exists())
+        old(leaf)
+        held = copy(self.out, ".ply")
+        with held.open("rb"), leaf.open("rb"):
+            self.prepare()
+            self.assertTrue(held.exists())
+            self.assertTrue(leaf.exists())
+        self.prepare()
+        self.assertFalse(held.exists())
+        self.assertFalse(tree.exists())
+        self.assertTrue(other.exists())
+        self.assertTrue(unrelated.exists())
+
+    def test_reap_lcc_alias_beside_source_only(self):
+        self.src = self.src.rename(self.folder / "meta.lcc2")
+        alias = self.folder / f".scan.input-{uuid.uuid4().hex}.lcc2"
+        part = self.folder / f".scan.part-{uuid.uuid4().hex}.ply"
+        for path in (alias, part):
+            path.write_bytes(b"copy")
+            os.utime(path, (1, 1))
+        self.prepare()
+        self.assertFalse(alias.exists())
+        self.assertTrue(part.exists())
+
+    def test_spz_position_warning_and_reuse(self):
+        for i, (axis, value, expected) in enumerate([
+            (0, 2048, True), (1, -2048, True), (2, 2500, True), (0, 2047.999755859375, True),
+            (1, -2047, False), (3, 2500, False), (0, 2048, False),
+        ]):
+            with self.subTest(axis=axis, value=value):
+                self.src = self.folder / (str(i) + (".sog" if i == 6 else ".spz"))
+                self.src.write_bytes(gzip.compress(struct.pack("<4sIIBBBB", b"NGSP", 3, 2, 0, 12, 0, 0)))
+                os.environ["FAKE_MODE"] = f"position:{axis}:{value}"
+                for _ in range(2):
+                    self.messages.clear()
+                    self.prepare()
+                    warnings = [s for s in self.messages if "Warning" in s]
+                    self.assertEqual(len(warnings), int(expected))
+                    if expected:
+                        self.assertIn("wrap", warnings[0])
+                        self.assertIn("inside the scene", warnings[0])
+                        self.assertIn("no warning", warnings[0].lower())
+                        self.assertIn("safe", warnings[0])
+
+    def test_spz_header_range_and_unreadable_header(self):
+        def header(version, bits):
+            return struct.pack("<4sIIBBBB", b"NGSP", version, 2, 0, bits, 0, 0)
+
+        # Gzip FNAME can be arbitrarily long. The compressed header must also be bounded.
+        compressed = gzip.compress(header(3, 14))
+        long_name = compressed[:3] + b"\x08" + compressed[4:10] + b"a" * 65536 + b"\0" + compressed[10:]
+        for i, (source, coordinate, limit) in enumerate([
+            (gzip.compress(header(2, 10)), 2048, None),
+            (compressed, 511.99993896484375, "512"),
+            (header(4, 13), -1024, "1,024"),
+            (header(4, 11), -4096, "4,096"),
+            (b"bad", 3000, None), (compressed[:12], 3000, None),
+            (long_name, 3000, None), (header(4, 255), 3000, None),
+        ]):
+            with self.subTest(i=i):
+                self.src = self.folder / f"{i}.spz"
+                self.src.write_bytes(source)
+                os.environ["FAKE_MODE"] = f"position:0:{coordinate}"
+                for _ in range(2):
+                    self.messages.clear()
+                    self.prepare()
+                    warnings = [s for s in self.messages if "Warning" in s]
+                    self.assertEqual(len(warnings), int(limit is not None))
+                    if limit:
+                        self.assertIn(limit, warnings[0])
+
+    def test_legacy_spz_cache_hint_is_rechecked(self):
+        self.src.write_bytes(gzip.compress(struct.pack("<4sIIBBBB", b"NGSP", 3, 2, 0, 14, 0, 0)))
+        os.environ["FAKE_MODE"] = "position:2:-512"
+        ply = self.prepare().ply
+        path = self.scan._record(ply)
+        record = json.loads(path.read_bytes())
+        record.pop("spzFractionalBits", None)
+        record["spzAtLimit"] = False
+        path.write_bytes(json.dumps(record).encode())
+        self.log.unlink()
+        self.messages.clear()
+        self.assertTrue(self.prepare().ply.samefile(ply))
+        self.assertFalse(self.log.exists())
+        self.assertIn("wrap", "\n".join(self.messages))
+
+    def watch_process(self, pid):
+        if os.name == "nt":
+            import _winapi
+            handle = _winapi.OpenProcess(0x100001, False, pid)
+            self.addCleanup(_winapi.CloseHandle, handle)
+
+            def stopped():
+                return _winapi.WaitForSingleObject(handle, 0) == 0
+
+            def cleanup():
+                if not stopped():
+                    _winapi.TerminateProcess(handle, 1)
+        else:
+            def stopped():
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    return True
+                status = Path(f"/proc/{pid}/stat")
+                return status.exists() and ") Z " in status.read_text()
+
+            def cleanup():
+                if not stopped():
+                    os.kill(pid, signal.SIGKILL)
+        self.addCleanup(cleanup)
+        return stopped
+
+    def test_real_signal_stops_conversion_tree(self):
+        os.environ["FAKE_MODE"] = "tree"
+        script = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import scanin
+try:
+    scanin.prepare(sys.argv[2], sys.argv[3])
+except scanin.ScanError as exc:
+    print(exc)
+    sys.exit(23)
+"""
+        windows = os.name == "nt"
+        group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if windows else {"start_new_session": True}
+        child = subprocess.Popen([sys.executable, "-I", "-c", script, ROOT / "core/tools", self.src, self.out],
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **group)
+        try:
+            deadline = time.monotonic() + 6
+            while time.monotonic() < deadline and child.poll() is None:
+                part = next(self.out.glob("..scan.part-*.tmp"), None)
+                if part and part.stat().st_size:
+                    break
+                time.sleep(0.02)
+            else:
+                self.fail("fake writer did not start")
+            writer = self.watch_process(int(part.name.split(".")[-4]))
+            descendant = self.watch_process(int(part.read_bytes()))
+            self.assertFalse(writer() or descendant())
+            child.send_signal(signal.CTRL_BREAK_EVENT if windows else signal.SIGINT)
+            output, _ = child.communicate(timeout=8)
+            self.assertEqual(child.returncode, 23, output)
+            self.assertIn("Conversion interrupted", output)
+            deadline = time.monotonic() + 2
+            while not (writer() and descendant()) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(writer() and descendant())
+            self.assertEqual(list(self.out.iterdir()), [])
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=3)
+            child.stdout.close()
+
+    def test_stop_group_only_while_child_is_live(self):
+        child = mock.Mock(pid=123)
+        with mock.patch.object(os, "name", "posix"), \
+                mock.patch.object(os, "killpg", create=True, side_effect=PermissionError) as killpg, \
+                mock.patch.object(signal, "SIGKILL", 9, create=True):
+            child.poll.return_value = 15
+            self.scan._stop_tree(child)
+            killpg.assert_not_called()
+            child.poll.return_value = None
+            self.scan._stop_tree(child)
+            killpg.assert_called_once()
+            child.kill.assert_called_once()
+            child.wait.assert_called_once()
+
+    def test_hangup_handler_respects_nohup_and_restores_handler(self):
+        # Exercise the scoped handler even on Windows, without changing real signal dispositions.
+        hup = getattr(signal, "SIGHUP", 1)
+        for old in (signal.SIG_DFL, signal.SIG_IGN):
+            with self.subTest(old=old), mock.patch.object(signal, "SIGHUP", hup, create=True), \
+                    mock.patch.object(signal, "getsignal", return_value=old), \
+                    mock.patch.object(signal, "signal", return_value=old) as install:
+                self.prepare()
+                calls = [call.args[1] for call in install.call_args_list if call.args[0] == hup]
+                if old == signal.SIG_IGN:
+                    self.assertFalse(calls)
+                else:
+                    self.assertTrue(calls and callable(calls[0]))
+                    self.assertEqual(calls[-1], old)
+                self.src.write_bytes(b"changed")
+
+    def test_interrupt_stops_writer_and_descendant(self):
+        os.environ["FAKE_MODE"] = "tree"
+        communicate = subprocess.Popen.communicate
+        hooks = [signal.SIGTERM, "atexit", "interrupt"]
+        if hasattr(signal, "SIGBREAK"):
+            hooks.append(signal.SIGBREAK)
+        if hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
+            hooks.append(signal.SIGHUP)
+
+        def interrupt(process, *args, **kwargs):
+            if "--ply-logit-opacity" not in process.args:
+                return communicate(process, *args, **kwargs)
+            self.assertFalse(children, "converter continued after the signal")
+            deadline = time.monotonic() + 5
+            while True:
+                tmp = next(self.out.glob("." + Path(process.args[-1]).name + ".*.tmp"), None)
+                if tmp and tmp.stat().st_size:
+                    break
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.02)
+            pid = int(tmp.read_bytes())
+            stopped = self.watch_process(pid)
+            children.append((process, stopped))
+            self.assertFalse(stopped())
+            if hook == "atexit":
+                self.assertTrue(register.called)
+                callback, *params = register.call_args.args
+                callback(*params)
+                self.assertIsNotNone(process.poll())
+            elif hook != "interrupt":
+                handler = signal.getsignal(hook)
+                self.assertIsNot(handler, previous)
+                handler(hook, None)
+                raise subprocess.TimeoutExpired(process.args, 0.25)
+            raise KeyboardInterrupt
+
+        for hook in hooks:
+            with self.subTest(hook=hook):
+                children = []
+                previous = signal.getsignal(hook) if isinstance(hook, int) else None
+                with mock.patch.object(atexit, "register", wraps=atexit.register) as register, \
+                        mock.patch.object(subprocess.Popen, "communicate", interrupt):
+                    with self.assertRaisesRegex(self.scan.ScanError, "interrupted"):
+                        self.prepare()
+                if isinstance(hook, int):
+                    self.assertIs(signal.getsignal(hook), previous)
+                child, stopped = children[0]
+                self.assertIsNotNone(child.poll())
+                deadline = time.monotonic() + 2
+                while not stopped() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(stopped())
+                self.assertEqual(list(self.out.iterdir()), [])
 
     def test_level_budgets_from_fake_info(self):
         self.src = self.src.rename(self.folder / "meta.lcc2")
@@ -216,7 +579,8 @@ class ScanInTests(unittest.TestCase):
         def interrupt(process, *args, **kwargs):
             nonlocal child, part
             if "--ply-logit-opacity" not in process.args:
-                return communicate(process, *args, timeout=10)
+                kwargs.setdefault("timeout", 10)
+                return communicate(process, *args, **kwargs)
             child = process
             part = Path(process.args[-1])
             deadline = time.monotonic() + 10
@@ -311,15 +675,16 @@ class ScanInTests(unittest.TestCase):
         raw = HEADER.replace("\n", "\r\n").encode() + b"\r\n" * 56
         self.src.write_bytes(raw)
         expected = HEADER.encode() + b"\r\n" * 56
-        real = subprocess.run
+        real = subprocess.Popen
 
         def inspect(args, **kwargs):
             path = Path(args[2] if "--info=json" in args else args[-2])
             self.assertEqual(path.read_bytes(), expected)
-            return real(args, timeout=10, **kwargs)
+            return real(args, **kwargs)
 
-        with mock.patch.object(self.scan.subprocess, "run", side_effect=inspect):
+        with mock.patch.object(self.scan.subprocess, "Popen", side_effect=inspect) as start:
             result = self.prepare()
+        self.assertEqual(start.call_count, 2)
         self.assertEqual(self.src.read_bytes(), raw)
         self.assertEqual(result.format, "odd-ply")
         self.assertEqual(len(list(self.out.iterdir())), 2)

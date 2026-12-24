@@ -12,8 +12,8 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 - A film can start from a compressed PLY, SPZ, SOG (`.sog` or its `meta.json`), `.splat`, `.ksplat`, LCC or LCC2 scan. `new_scan.py --scan <file>` converts it to a standard PLY beside the project and links that; `--ply` still works. The scan itself is never changed, and a second film reuses the converted file `[scan-formats]`. A plain PLY is linked as before, with no conversion and no download.
 - The first scan that needs converting downloads the converter, `splat-transform` 3.13.1. It takes about 250 MB in `~/splat-engines` (`SPLAT_ENGINES` moves it), once per machine.
-- These formats store rounded values, so some quality is lost. Use the original PLY if you have it. The converted PLY is also much larger than the file you started with: about 2.4 GB for 10 million splats with full color detail.
-- So far SPZ, SOG, compressed PLY and `.splat` have been converted only from small synthetic files. `.ksplat`, LCC and LCC2 are untested on real captures: check the first survey views closely.
+- These formats store rounded values, so some quality is lost. Use the original PLY if you have it. On Queensboro Plaza (10,911,308 splats), converting a 273 MB SPZ v4 produced a 2.58 GB PLY.
+- SPZ v4, SOG, compressed PLY and `.splat` passed CPU survey checks on Queensboro Plaza. `.ksplat`, LCC and LCC2 remain untested on real captures. Check the first survey views closely.
 - LCC and LCC2 scans hold several levels of detail. The tools list them and take the finest one that suits the graphics card; `--lod <n>` picks another (0 is the finest). A sky stored in the scan is linked with it.
 - `tools/addplace.py` takes the same formats for a second place or a sky. Run `tools/engine_sync.py` to give an existing project this version.
 - A film made with `--from` on the same linked scan also shares the review window's saved decoded scan, if there is one, so its first open is fast.

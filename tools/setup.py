@@ -26,7 +26,7 @@ options:
   --voice            also make the voice environment (Stage 3 voiceover and subtitles; about 470 MB more)
   --tts-venv DIR     the voice environment (default ~/splat-tts-venv)
   --review           also install the review window (npm ci in <skill>/review; about 100 MB)
-  --scan PLY         render 2 s from this scan to prove the machine renders (optional)
+  --scan FILE        render 2 s from any scan accepted by new_scan.py (optional)
   --ffmpeg PATH      the ffmpeg the scripts should use, when it is not the one on the PATH (a program or its folder)
   --min-free-gb N    less free disk space than this is trouble (default 10)
 """
@@ -250,19 +250,26 @@ def render_check(py, scan, ff):
     """Make a throwaway Remotion project beside the scan and render 60 frames (2 s) of the starter walk."""
     scan = Path(scan).expanduser().resolve()
     if not scan.is_file():
-        trouble.append((f"--scan {scan}: no such file", "give the full path of the .ply"))
+        trouble.append((f"--scan {scan}: no such file", "give the full path of the scan file"))
+        return False
+    sys.path.insert(0, str(SKILL / "tools"))
+    import new_scan
+    try:
+        parent, _ = new_scan.capture_location(scan)
+    except (OSError, new_scan.scanin.ScanError) as exc:
+        trouble.append((f"--scan {scan}: {exc}", "give a scan file accepted by new_scan.py"))
         return False
     npx = shutil.which("npx")
     if not (shutil.which("node") and npx):
         trouble.append(("The render test was skipped: Node is not installed", "install Node, then run setup again"))
         return False
     name, n = "splat_setup_check", 2
-    while (scan.parent / name).exists():
+    while os.path.lexists(parent / name):
         name, n = f"splat_setup_check_{n}", n + 1
-    proj = scan.parent / name
+    proj = parent / name
     say(f"  making {proj} (Remotion: installs about 700 MB with its browser, once for this machine)")
     # --tts-venv to nowhere: no link to the voice environment inside a folder the user will delete
-    r = subprocess.run([str(py), "-I", str(SKILL / "tools" / "new_scan.py"), "--name", name, "--ply", str(scan),
+    r = subprocess.run([str(py), "-I", str(SKILL / "tools" / "new_scan.py"), "--name", name, "--scan", str(scan),
                         "--install", "--tts-venv", os.devnull], capture_output=True, text=True, errors="replace")
     if r.returncode != 0:
         trouble.append((f"Could not make the test project:\n{tail(r.stderr or r.stdout)}",
@@ -302,7 +309,6 @@ def render_check(py, scan, ff):
     works.append(f"Rendering: 60 frames of the starter walk from your scan in {secs:.0f} s, with Remotion ({out})")
     disk.append(f"the test project ({proj}; delete it when you like: it holds only links to the scan and to the "
                 "engine, which deleting it does not touch)")
-    sys.path.insert(0, str(SKILL / "tools"))
     import deps
     engine = deps.shared_install(proj)
     if engine:
@@ -369,13 +375,13 @@ def main():
         else:
             trouble.append(("The render test was skipped: the tools' environment is missing", "fix that first"))
     else:
-        say("6. The test render: skipped (no scan given; --scan <file.ply> renders 2 s from it)")
+        say("6. The test render: skipped (no scan given; --scan <file> renders 2 s from it)")
 
     if rendered:
         untested.append("Whether headless Chrome used WebGPU or fell back to WebGL2: Remotion's page stops on a "
                         "software GPU, so check the browser log for [splat] gpu: webgpu (MAC.md on a Mac)")
     else:
-        untested.append("A render on this machine (setup renders 2 s when given a scan: --scan <file.ply>)")
+        untested.append("A render on this machine (setup renders 2 s when given a scan: --scan <file>)")
     untested.append("The HyperFrames and PlayCanvas engines (setup tries only the default engine, and only with "
                     "--scan)")
     if a.voice and tts_py:

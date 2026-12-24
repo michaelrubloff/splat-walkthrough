@@ -34,13 +34,14 @@ and renders before it is blocked. Ask which engine only if the user has named no
   `.splat`, `.ksplat`, LCC and LCC2. It converts them to `<scan>.from-<format>.ply` in the project's parent folder and
   links that file. Keep it: later films from the same scan reuse it.
   - The first conversion downloads the converter (about 250 MB, once per machine, in `~/splat-engines`; `SPLAT_ENGINES`
-    moves it). Tell the user before it starts. The converted PLY takes about 2.4 GB for 10 million splats with full
-    color detail.
+    moves it). Tell the user before it starts. On Queensboro Plaza (10,911,308 splats), a 273 MB SPZ v4 produced
+    a 2.58 GB PLY. The 349 MB `.splat` produced a 611 MB PLY without view-dependent color.
   - LCC and LCC2: the tool lists the levels of detail and takes the finest one that suits the graphics card. `--lod <n>`
     picks another (0 is the finest). A sky stored in the scan is linked too. The project goes beside the capture's
     folder, not inside it.
-  - Tell the user what is not proven. SPZ, SOG, compressed PLY and `.splat` have been converted only from small
-    synthetic files. `.ksplat`, LCC and LCC2 are untested on real captures. Check the splat count, the up direction and
+  - SPZ v4, SOG, compressed PLY and `.splat` passed CPU survey checks on Queensboro Plaza. Ask for a PLY for a
+    distant sky because SPZ can lose positions beyond ±2,048 units on any axis. Tell the user that `.ksplat`, LCC
+    and LCC2 are untested on real captures. Check the splat count, the up direction and
     the first survey views before going on.
   - An ASCII PLY is linked with a warning, but the survey tools cannot read it. Ask for a binary PLY.
 - `--from <project>` copies another project's code instead. Use it for a second film from the same capture, whose

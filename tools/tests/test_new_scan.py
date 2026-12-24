@@ -23,6 +23,36 @@ class NewScanHelperTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
 
+    def test_setup_uses_new_scan_parent_and_avoids_collisions(self):
+        # Stop at timeline export. Never install an engine or start a render.
+        script = """
+import sys
+from pathlib import Path
+from unittest import mock
+sys.path.insert(0, 'tools')
+import setup
+root = Path(sys.argv[1]).resolve()
+folder = root / 'Capture'
+folder.mkdir()
+(root / 'splat_setup_check').mkdir()
+for suffix, expected in [('lcc', root / 'splat_setup_check_2'), ('lcc2', root / 'splat_setup_check_2'),
+                         ('spz', folder / 'splat_setup_check')]:
+    src = folder / ('meta.' + suffix)
+    src.write_bytes(b'scan')
+    with mock.patch.object(setup.shutil, 'which', return_value='node'), \
+            mock.patch.object(setup.subprocess, 'run', side_effect=[
+                mock.Mock(returncode=0), mock.Mock(returncode=1, stderr='stop')]) as run:
+        setup.render_check(sys.executable, src, None)
+    make, export = run.call_args_list
+    assert make.args[0][make.args[0].index('--name') + 1] == expected.name, make
+    assert export.kwargs['cwd'] == expected, export
+setup.render_check(sys.executable, root / 'missing.spz', None)
+assert '.ply' not in setup.trouble[-1][1]
+"""
+        result = subprocess.run([sys.executable, "-I", "-c", script, self.folder], cwd=ROOT,
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_same_ply_compares_size_and_content(self):
         a = self.folder / "a.ply"
         a_copy = self.folder / "a_copy.ply"

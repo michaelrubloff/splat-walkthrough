@@ -83,6 +83,12 @@ def stop(msg):
     sys.exit(f"new_scan: {msg}")
 
 
+def capture_location(capture):
+    """Return the default project parent and whether the scan has selectable levels."""
+    levels = scanin.detect(capture) in scanin.LEVELS
+    return (capture.parent.parent if levels else capture.parent), levels
+
+
 def write(path, text):
     """UTF-8 without a BOM (Python's json.load refuses one) and \\n line ends on every system."""
     with open(path, "w", encoding="utf-8", newline="\n") as f:
@@ -282,10 +288,10 @@ def main(argv=None):
         stop(f"{a.ply}: no such file")
     capture = Path(os.path.abspath(a.ply))
     try:
-        levels = scanin.detect(capture) in scanin.LEVELS
+        default_parent, levels = capture_location(capture)
     except (scanin.ScanError, OSError) as e:
         stop(e)
-    parent = os.path.abspath(a.parent or (capture.parent.parent if levels else capture.parent))
+    parent = os.path.abspath(a.parent or default_parent)
     if not os.path.isdir(parent):
         stop(f"{parent}: no such folder")
     dest = os.path.join(parent, name)

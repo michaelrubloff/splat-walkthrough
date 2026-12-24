@@ -95,8 +95,15 @@ one. Read this file when you enter the stage it serves (SKILL.md: "What to read 
   - LCC and LCC2: the tool takes the finest level that has at most 30 million splats and fits in 35% of the graphics
     card's memory (at 132 bytes a splat). If it cannot read the memory (it asks `nvidia-smi`), the limit is 10 million. `--lod <n>`
     overrides it.
-  - Not proven yet: SPZ, SOG, compressed PLY and `.splat` were tried only on small synthetic files. `.ksplat`, LCC
-    and LCC2 are untested on real captures, including the position of an LCC sky. The converter's install was not tried
-    on macOS or Linux.
+  - Keep a distant sky as PLY, SOG or compressed PLY. SPZ positions past the range wrap to the far side and can
+    put the sky inside the scene. The range depends on the file's fractional bits. At 12 bits it is about ±2,048
+    units per axis. A position of 3,190 came back as −906. On the Queensboro Plaza sky, 2.9% of splats moved.
+    The tool warns if a converted position reaches an endpoint. Wrapped values can fall well inside the range,
+    so no warning does not mean the sky is safe. Check it in the first survey views.
+  - On Queensboro Plaza (10,911,308 splats), splat-transform 3.13.1 failed twice while writing SPZ v3. It wrote
+    SPZ v4 successfully. Reading v3 worked on the small sky file and remains untested at full size.
+  - The Queensboro Plaza conversions from SPZ v4, SOG, compressed PLY and `.splat` passed CPU survey checks.
+    `.ksplat`, LCC and LCC2 remain untested on real captures, including the position of an LCC sky. The converter's
+    install was not tried on macOS or Linux.
   - *Enforced: `core/tools/scanin.py` (header, splat count, size and disk space checks) and its tests; habit for
     asking for the PLY and for checking the first survey views.*
