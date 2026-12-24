@@ -28,11 +28,11 @@ with its numbers, and how it is enforced. Before you send it:
 
 ### Updating Radix
 
-Radix has no tagged releases yet. The Remotion adapter, the HyperFrames adapter and the review window
-each keep the same tarball under `vendor/radix/`. The filename records the upstream commit, currently
-`f8a3c62`. To update it:
+The Remotion adapter, the HyperFrames adapter and the review window each keep the same tarball under
+`vendor/radix/`. The filename records the Radix version and upstream commit, currently release 0.0.2
+(tag `v0.0.2`, commit `ee98236`). To update it:
 
-1. Check out the chosen commit of `sparkjsdev/radix`. Compare the phone projection in `core/src/phone.ts`
+1. Check out the chosen release tag or commit of `sparkjsdev/radix`. Compare the phone projection in `core/src/phone.ts`
    with the built-in `ewa` fragment and its output in Radix. Check the Gaussian coverage, alpha cap,
    `minAlpha` discard and premultiplication. The phone must blend sRGB-encoded RGB into its half-float
    reference target and decode it in the sensor pass.
