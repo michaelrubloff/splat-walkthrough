@@ -1324,6 +1324,51 @@ test("first-write pylon shrinks below 0.18 m to fit 1.4 m down to 24 px (never u
   assert.equal(legacy.cap, signCapHeight(8, lens));
 });
 
+test("pylon drafts first-write fit from --set lines and arrows and offers the new cap without changing a saved size", timeout, () => {
+  const uptown = { ...totem, text: ["Uptown"], glyphs: ["left"], viewer: readFrom(8) };
+  const built = RECIPES.pylon.build(uptown).item;
+  assert.equal(built.cap, 0.164);
+  const saved = { ...uptown, sized: RECIPES.pylon.sized!(built, uptown) };
+
+  // Shortening words via --set keeps saved 0.164 m and offers 0.18 m
+  const toExit = rebuildInput(RECIPES.pylon, saved, applySet(saved, "lines", ["Exit"]));
+  const keptExit = RECIPES.pylon.build(toExit).item;
+  assert.equal(keptExit.cap, 0.164, "saved size must not change by itself");
+  assert.deepEqual(keptExit.lines, ["Exit"]);
+  const exitWarn = RECIPES.pylon.warn!(keptExit, toExit);
+  assert.ok(exitWarn.some(w => /words now fit at 0\.18 m/.test(w) && w.includes(`--set ${totem.name}.cap=0.18`)), exitWarn.join("\n"));
+  // Taking the offer sets 0.18 m and clears the offer
+  const accepted = applySet(toExit, "cap", 0.18);
+  const grown = RECIPES.pylon.build(accepted).item;
+  assert.equal(grown.cap, 0.18);
+  assert.deepEqual(RECIPES.pylon.warn!(grown, accepted), []);
+
+  // Dropping the arrow via --set also lets "Uptown" fit at 0.18 m: keeps 0.164 m and offers 0.18 m
+  const noArrow = rebuildInput(RECIPES.pylon, saved, applySet(saved, "arrows", ["none"]));
+  const keptNoArrow = RECIPES.pylon.build(noArrow).item;
+  assert.equal(keptNoArrow.cap, 0.164);
+  const noArrowWarn = RECIPES.pylon.warn!(keptNoArrow, noArrow);
+  assert.ok(noArrowWarn.some(w => /words now fit at 0\.18 m/.test(w) && w.includes(`--set ${totem.name}.cap=0.18`)), noArrowWarn.join("\n"));
+
+  // Lengthening words via --set keeps saved 0.18 m, reports the width problem, and offers 0.164 m
+  const exitFirst = { ...totem, text: ["Exit"], glyphs: ["left"], viewer: readFrom(8) };
+  const exitBuilt = RECIPES.pylon.build(exitFirst).item;
+  assert.equal(exitBuilt.cap, 0.18);
+  const exitSaved = { ...exitFirst, sized: RECIPES.pylon.sized!(exitBuilt, exitFirst) };
+  const toUptown = rebuildInput(RECIPES.pylon, exitSaved, applySet(exitSaved, "lines", ["Uptown"]));
+  const keptUptown = RECIPES.pylon.build(toUptown).item;
+  assert.equal(keptUptown.cap, 0.18);
+  const uptownWarn = RECIPES.pylon.warn!(keptUptown, toUptown);
+  assert.ok(uptownWarn.some(w => /wider than the 1\.4 m/.test(w)), uptownWarn.join("\n"));
+  assert.ok(uptownWarn.some(w => /words now fit at 0\.164 m/.test(w) && w.includes(`--set ${totem.name}.cap=0.164`)), uptownWarn.join("\n"));
+
+  // Same-command --set lines on first write drafts from the set lines
+  const sameCmdShort = RECIPES.pylon.build(applySet(uptown, "lines", ["Exit"])).item;
+  assert.equal(sameCmdShort.cap, 0.18);
+  const sameCmdLong = RECIPES.pylon.build(applySet(exitFirst, "lines", ["Uptown"])).item;
+  assert.equal(sameCmdLong.cap, 0.164);
+});
+
 test("first-write hung board picks the largest scale within 3 m if capitals still reach 24 px, else keeps size and warns", timeout, () => {
   const hung = { ...note, name: "note4-board", faceToward, mount: "hang" as const, ground: 0.02, underside: 6,
     design: "discWall", text: ["UPTOWN 2 MIN"] };

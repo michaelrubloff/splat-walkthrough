@@ -201,7 +201,7 @@ function saveDimensions(defaults: Record<string, number | undefined>) {
 const savePlate = saveDimensions({ w: undefined, h: undefined });
 
 /** Offer the current reading's fit only for dimensions that are still under the recipe's control. */
-function readingFitWarning(input: RecipeInput, item: Record<string, unknown>, fit: Record<string, unknown>) {
+function readingFitWarning(input: RecipeInput, item: Record<string, unknown>, fit: Record<string, unknown>, reason?: string) {
   const edits: string[] = [];
   let significant = false;
   for (const [field, value] of Object.entries(fit)) {
@@ -213,7 +213,7 @@ function readingFitWarning(input: RecipeInput, item: Record<string, unknown>, fi
   }
   if (!significant) return [];
   if (input.appliedFocusTiming) return ["The current reading would choose a different size. Kept the geometry used to verify the suggested focus window."];
-  return [`Warning - kept the saved size. The current reading would choose a different size. To apply it, use ${edits.join(" ")}`];
+  return [`Warning - kept the saved size. ${reason ?? "The current reading would choose a different size."} To apply it, use ${edits.join(" ")}`];
 }
 
 /** Run the same recipe at the new reading to get its suggested dimensions, including any unwritten defaults. */
@@ -228,7 +228,9 @@ function freshReadingWarning(recipe: Recipe, item: Record<string, unknown>, inpu
     if (typeof w === "number" && typeof fit.out === "number") fit.out = Math.max(fit.out, w + BLADE_CLEAR);
     if (typeof out === "number" && typeof fit.w === "number") fit.w = Math.min(fit.w, out - BLADE_CLEAR);
   }
-  return readingFitWarning(input, item, fit);
+  const reason = recipe.kind === "pylon" && (input.set?.lines !== undefined || input.set?.arrows !== undefined) && typeof fit.cap === "number"
+    ? `The words now fit at ${fit.cap} m capitals.` : undefined;
+  return readingFitWarning(input, item, fit, reason);
 }
 
 const hungOver = (item: BoardItem, input: RecipeInput | undefined) =>
@@ -717,12 +719,19 @@ const recipes = {
       let cap = reading ? signCapHeight(reading.distance, reading.hFov, reading.width) : undefined;
       // On the first write, if the words do not fit at 0.18 m capitals, shrink down to 24 px where read (never under 0.10 m).
       if (reading && cap !== undefined && !input.rebuild && input.sized?.cap === undefined && input.set?.cap === undefined) {
+        const draftLines = Array.isArray(input.set?.lines) && input.set.lines.length > 0
+          && input.set.lines.every((l): l is string => typeof l === "string" && l.trim().length > 0)
+          ? input.set.lines : lines;
+        const hasSetArrows = input.set !== undefined && "arrows" in input.set;
+        const draftArrows = !hasSetArrows ? keptArrows
+          : Array.isArray(input.set?.arrows) && input.set.arrows.every(a => (PYLON_ARROWS as readonly unknown[]).includes(a))
+            ? (input.set.arrows as PylonItem["arrows"]) : undefined;
         const draft = {
           kind: "pylon" as const, name: input.name, t0: input.t0,
           design: (input.set?.design ?? input.design) as PylonItem["design"],
           h: typeof input.set?.h === "number" ? input.set.h : undefined,
-          at: input.anchor, ground: input.ground, faceToward, lines,
-          ...(keptArrows ? { arrows: keptArrows as PylonItem["arrows"] } : {}),
+          at: input.anchor, ground: input.ground, faceToward, lines: draftLines,
+          ...(draftArrows ? { arrows: draftArrows as PylonItem["arrows"] } : {}),
           cap,
         };
         if (pylonProblems(draft).length) {
