@@ -27,7 +27,7 @@ items renders exactly as it always did, in every engine (`[gfx-idle]`).
 | `route` | a ribbon, raised chevrons, floor lights or a painted lane along a line | the line's two ends and the ground measured under it |
 | `paint` | lettering and directional arrows poured across the ground, with cutouts for covers and grates | the center, reading direction, measured ground from `roadsurface.py`, and words or glyphs |
 | `arrow` | a hovering arrow that drops into view and turns toward its target | the hover point, measured ground height and a room point or `"nextTurn"` for the next waypoint |
-| `pylon` | a wayfinding totem standing on the ground; it rises out of it over 1.2 s, its panels turn into place and its arrows pulse. Designs `transitEnamel` (enamel slab on a steel post, a color band, chipped corners), `parkTimber` (timber post in a steel shoe, a finger board a line pointed toward its arrow, routed lettering), `glassSteel` (glass fin in a steel frame, lettering and arrows printed as frit) and `digital` (steel cabinet and screen, white words and running chevrons, lights the scan). A note sizes the capitals to read from where it was pinned; words that do not fit are reported, never resized | `at`, `ground`, `faceToward`, `lines`, optional `arrows` (one of `left`, `right`, `up`, `none` per line), `h`, `cap` |
+| `pylon` | a wayfinding totem standing on the ground; it rises out of it over 1.2 s, its panels turn into place and its arrows pulse. Designs `transitEnamel` (enamel slab on a steel post, a color band, chipped corners), `parkTimber` (timber post in a steel shoe, a finger board a line pointed toward its arrow, routed lettering), `glassSteel` (glass fin in a steel frame, lettering and arrows printed as frit) and `digital` (steel cabinet and screen, white words and running chevrons, lights the scan). A note sizes the capitals to read from where it was pinned; on the first write, words that exceed the 1.4 m panel shrink capitals down to 24 px where read (never under 0.10 m), and rows whose font measures wider than planned are narrowed to fit | `at`, `ground`, `faceToward`, `lines`, optional `arrows` (one of `left`, `right`, `up`, `none` per line), `h`, `cap` |
 | `ticker` | an LED band along a structure, its message scrolling in dot-matrix letters; it powers on module by module. Designs `classic` (amber), `fullColor` (RGB board; `{#rrggbb}` in the message colors what follows; its light follows the colors) and `newsCrawl` (backlit panel: a fixed `label` block at the left and a white crawl) | its two ends, its height, the message (with optional colored bullets) |
 
 - **When:** after the walk is approved (Stage 2). The items ride on the approved motion; they never change it.
@@ -263,7 +263,9 @@ What `node scripts/gfx-add.mts` refuses, and what it reports, beyond the guide's
   `--ground` on a wall piece or a ticker); an `--at` piece without `--t0` starts at 0 s and the helper says so.
 - **Ground at the pin.** When the ground the helper measures round a floor piece's note (arrow, route, paint, dimension,
   title, pylon) lies more than 0.3 m from the pinned point, as stray splats under stairs can make it, the helper stops:
-  pass `--ground <the pin's height>` if the piece stands where the note is pinned, or pin the note over even floor.
+  pass `--ground <the pin's height>` if the piece stands where the note is pinned, or pin the note over even floor. An
+  unposted `label` (without `--post` and not a `placard`) does not stop on uneven ground; it uses the walk floor and
+  says so in the piece heading.
 - **`--set` types.** `--set` takes JSON for lists and points (`--set 'note1-title.lines=["East"]'`; in PowerShell 5.1
   write each inner quote as `\"`) and refuses a value of another type than the field's.
 - **Design.** With no `--design` the helper picks a design the engine draws (a PlayCanvas route is `ribbon`) and names

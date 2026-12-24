@@ -836,7 +836,7 @@ const reading = {
   labelSub: { ...pin },
   placard: { ...pin, design: "placard" },
   blade: { ...note, name: "note4-blade", at: wallAt.at, wall: wallAt, text: ["Bar"] },
-  pylon: { ...totem },
+  pylon: { ...totem, text: ["Exit"], glyphs: ["left"] },
   marquee: { ...note, name: "note4-marquee", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Open"] },
   splitFlap: { ...note, name: "note4-board", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Gate 7"], design: "splitFlap", mount: "wall" as const },
   flipDot: { ...note, name: "note4-board", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Gate 7"], design: "flipDot", mount: "wall" as const },
@@ -1283,4 +1283,56 @@ test("a hung board wider than 3 m stays as built and warns, naming its width and
   // 3 m or less, and any wall board, says nothing of it
   const small = { ...hung, text: ["UPTOWN"] };
   assert.deepEqual(RECIPES.board.warn!(RECIPES.board.build(small).item, small).filter(line => /a hung board keeps to/.test(line)), []);
+});
+
+test("first-write pylon shrinks below 0.18 m to fit 1.4 m down to 24 px (never under 0.10 m), else keeps size and warns", timeout, () => {
+  const uptown = { ...totem, text: ["Uptown"], glyphs: ["left"] };
+  // Read from 8 m: fits in 1.4 m with capitals >= 24 px and >= 0.10 m
+  const at8 = { ...uptown, viewer: readFrom(8) };
+  const near = RECIPES.pylon.build(at8).item;
+  assert.ok((near.cap as number) < 0.18 && (near.cap as number) >= 0.10, `cap=${near.cap}`);
+  assert.deepEqual(pylonProblems(near as unknown as PylonItem), []);
+  assert.ok(pxOf(near.cap as number, 8) >= 24 - 0.05, `${pxOf(near.cap as number, 8)} px`);
+  assert.deepEqual(RECIPES.pylon.warn!(near, at8), []);
+  // Read from 18 m: 24 px needs ~0.315 m so shrinking cannot fit; keeps today's size and warns
+  const at18 = { ...uptown, viewer: readFrom(18) };
+  const far = RECIPES.pylon.build(at18).item;
+  assert.equal(far.cap, signCapHeight(18, lens));
+  assert.ok(RECIPES.pylon.warn!(far, at18).some(w => /wider than the 1\.4 m a pylon panel can be/.test(w)));
+  // Very long line read up close: would need under 0.10 m, so keeps today's size and warns
+  const huge = { ...totem, text: ["Platform four and the river exit"], glyphs: ["left"], viewer: readFrom(1) };
+  const kept = RECIPES.pylon.build(huge).item;
+  assert.equal(kept.cap, signCapHeight(1, lens));
+  assert.ok(RECIPES.pylon.warn!(kept, huge).some(w => /wider than the 1\.4 m/.test(w)));
+  // Legacy rebuild without sized never shrinks
+  const legacy = RECIPES.pylon.build({ ...at8, rebuild: true }).item;
+  assert.equal(legacy.cap, signCapHeight(8, lens));
+});
+
+test("first-write hung board picks the largest scale within 3 m if capitals still reach 24 px, else keeps size and warns", timeout, () => {
+  const hung = { ...note, name: "note4-board", faceToward, mount: "hang" as const, ground: 0.02, underside: 6,
+    design: "discWall", text: ["UPTOWN 2 MIN"] };
+  // Read from 4 m: shrinks to <= 3 m wide while capitals stay >= 24 px
+  const at4 = { ...hung, viewer: readFrom(4) };
+  const near = RECIPES.board.build(at4).item;
+  const nearW = boardSpan(near as never).w;
+  assert.ok(nearW <= 3 + 1e-9, `width ${nearW} m`);
+  assert.ok(pxOf(boardCap(near as never), 4) >= 24 - 0.05, `${pxOf(boardCap(near as never), 4)} px`);
+  assert.deepEqual(RECIPES.board.warn!(near, at4), []);
+  // Read from 18 m: at <= 3 m wide capitals fall under 24 px, so keeps today's size and warns
+  const at18 = { ...hung, viewer: readFrom(18) };
+  const far = RECIPES.board.build(at18).item;
+  assert.equal(far.scale, undefined);
+  assert.ok(boardSpan(far as never).w > 3);
+  assert.ok(RECIPES.board.warn!(far, at18).some(w => /wider than the 3 m a hung board keeps to/.test(w)));
+  // A --set t0 on saved shrunk pylon, label and board leaves every size field equal
+  const savedBoard = { ...at4, sized: RECIPES.board.sized!(near, at4) };
+  const editBoard = rebuildInput(RECIPES.board, savedBoard, applySet(savedBoard, "t0", 7));
+  const rebuiltBoard = RECIPES.board.build(editBoard).item;
+  assert.deepEqual([rebuiltBoard.scale, rebuiltBoard.cols, rebuiltBoard.rows], [near.scale, near.cols, near.rows]);
+  assert.deepEqual(RECIPES.board.warn!(rebuiltBoard, editBoard), []);
+  // Legacy rebuild without sized never shrinks
+  const legacyBoard = RECIPES.board.build({ ...at4, text: ["UPTOWN"], rebuild: true }).item;
+  assert.equal(legacyBoard.scale, undefined);
+  assert.ok(boardSpan(legacyBoard as never).w > 3);
 });

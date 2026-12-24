@@ -28,7 +28,7 @@ import type { Built, Ctx } from "../gfx.ts";
 import { pylonFrame, pylonLightAt, ramp, world, type PylonItem, type RGB } from "../gfxPlan.ts";
 import { lampLuminance, lightPower, lightReach } from "../lightBudget.ts";
 import {
-  addBox, addMesh, arrowShape, bolt, capFont, chevrons, cut, measuredProblems, rowSpots, scale, slab,
+  addBox, addMesh, arrowShape, bolt, capFont, chevrons, cut, drawRowText, measuredProblems, rowSpots, scale, slab,
 } from "./pylonParts.ts";
 import {
   PYLON_TIP, pylonCheck, pylonLayout, pylonLean, pylonProblems, pylonState, type PylonDesign,
@@ -152,7 +152,7 @@ function makeEnamel(k: Common): Part {
       for (const row of layout.rows) {
         const spot = rowSpots(row, W, layout.cap), cy = (flatTop - row.y) * TPX;
         c.fillStyle = css(x.c.ink);
-        c.fillText(row.text, spot.textX, cy + cap / 2);
+        drawRowText(c, row, spot.textX, cy + cap / 2);
         if (row.arrow !== "none") arrowShape(c, row.arrow, spot.arrowX, cy, spot.size * (1 + 0.1 * st.pulse), css(x.c.accent));
       }
       if (x.cfg.textured) soften(c, 0.6);
@@ -249,9 +249,9 @@ function makeTimber(k: Common): Part {
         const size1 = spot.size * (1 + 0.1 * st.pulse), cy = H / 2;
         // routed: the shadow of the cut along the top, the paint a hair lower
         c.fillStyle = ROUTED_SHADOW;
-        c.fillText(row.text, textX, cy + cap / 2);
+        drawRowText(c, row, textX, cy + cap / 2);
         c.fillStyle = css(ROUTED_PAINT);
-        c.fillText(row.text, textX + 1.5, cy + cap / 2 + 1.5);
+        drawRowText(c, row, textX + 1.5, cy + cap / 2 + 1.5);
         if (row.arrow !== "none") {
           arrowShape(c, row.arrow, arrowX, cy, size1, ROUTED_SHADOW);
           arrowShape(c, row.arrow, arrowX + 1.5, cy + 1.5, size1, css(ROUTED_PAINT));
@@ -319,7 +319,7 @@ function makeGlass(k: Common): Part {
       for (const row of layout.rows) {
         const spot = rowSpots(row, W, layout.cap), cy = (flatTop - row.y) * TPX;
         c.fillStyle = css(x.c.ink);
-        c.fillText(row.text, spot.textX, cy + cap / 2);
+        drawRowText(c, row, spot.textX, cy + cap / 2);
         if (row.arrow !== "none") arrowShape(c, row.arrow, spot.arrowX, cy, spot.size * (1 + 0.1 * st.pulse), css(x.c.ink));
       }
       face.tex.needsUpdate = true;
@@ -422,7 +422,7 @@ function makeDigital(k: Common): Part {
       for (const row of layout.rows) {
         const spot = rowSpots(row, W, layout.cap), cy = (y1 - row.y) * TPX;
         c.fillStyle = css(SCREEN_WHITE);
-        c.fillText(row.text, spot.textX, cy + cap / 2);
+        drawRowText(c, row, spot.textX, cy + cap / 2);
         if (row.arrow !== "none") {
           // three chevrons, each brightest in turn: the arrow runs toward where it points
           const levels = [0, 1, 2].map(n => 0.5 + 0.5 * Math.cos(2 * Math.PI * (st.phase - n / 3)));

@@ -4091,6 +4091,55 @@ test("the lettering stands at the item's capital height, inside the panel, and a
   });
 });
 
+test("pylon lettering wider than its planned textW is narrowed to textW; rows that fit draw as before", { timeout: 30_000 }, async t => {
+  const { TPX } = await import("../src/gfxFace.ts");
+  for (const design of pylonDesigns) {
+    const item = pylonItem(design, { lines: ["Wide", "Fit"], arrows: ["left", "none"], cap: 0.18 });
+    const layout = pylonLayout(item);
+    const wideMax = layout.rows[0].textW * TPX;
+    const fitMax = layout.rows[1].textW * TPX;
+    const calls: { text: string; args: unknown[] }[] = [];
+    const previous = globalThis.document;
+    const baseDoc = signCanvasDoc();
+    Object.assign(globalThis, {
+      document: {
+        ...baseDoc,
+        createElement: () => {
+          const c = baseDoc.createElement();
+          const orig = c.getContext;
+          c.getContext = () => {
+            const ctx = orig();
+            ctx.measureText = (s: string) => ({
+              width: s === "Wide" ? wideMax * 1.4 : fitMax * 0.7,
+              actualBoundingBoxAscent: 20,
+            });
+            ctx.fillText = (...args: unknown[]) => { calls.push({ text: String(args[0]), args }); };
+            return ctx;
+          };
+          return c;
+        },
+      },
+    });
+    try {
+      const { gfx } = await buildPylons([item], t);
+      gfx.update(item.t0 + 4);
+      const wideCalls = calls.filter(entry => entry.text === "Wide");
+      const fitCalls = calls.filter(entry => entry.text === "Fit");
+      assert.ok(wideCalls.length > 0, `${design}: drew Wide`);
+      assert.ok(fitCalls.length > 0, `${design}: drew Fit`);
+      for (const entry of wideCalls) {
+        assert.equal(entry.args.length, 4, `${design}: Wide should pass maxWidth`);
+        assert.ok((entry.args[3] as number) <= wideMax + 1e-6, `${design}: maxWidth ${entry.args[3]} <= ${wideMax}`);
+      }
+      for (const entry of fitCalls) {
+        assert.equal(entry.args.length, 3, `${design}: Fit should draw without maxWidth`);
+      }
+    } finally {
+      Object.assign(globalThis, { document: previous });
+    }
+  }
+});
+
 for (const language of ["WGSL", "GLSL"] as const) {
   test(`every pylon design builds to ${language}`, { timeout: 180_000 }, async t => {
     await withSignDoc(async () => {

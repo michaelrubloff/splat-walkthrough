@@ -175,20 +175,28 @@ function clearance(anchor: UV, heading: UV, above?: number) {
 }
 
 function measureGround(piece: Piece, name: string, anchor: UV, heading: UV, walk: Walk, frame: number, say: Say,
-    point?: P3 | null) {
+    point?: P3 | null, design?: string) {
   const hangs = recipeFor(piece.kind).measures.includes("underside"); // a dimension's top, a sign's hangTo
   if (piece.ground !== undefined && !hangs) return { ground: piece.ground };
   let samples = clearance(anchor, heading);
   const fallback = piece.ground === undefined && samples.some(p => Number.isNaN(p.ground)) ? walk.floor(frame) : undefined;
-  if (fallback !== undefined) say(`${name}  vclear ground +nan; using the walk floor at frame ${frame}: ${fallback.toFixed(3)} m.`);
   const grounds = samples.map(p => Number.isNaN(p.ground) ? fallback ?? NaN : p.ground);
   const result = groundAgreement(grounds);
+  const unpostedLabel = piece.kind === "label" && piece.post !== true && (design ?? piece.design) !== "placard";
   if (piece.ground === undefined) {
     // A piece standing at its pin is measured near the pin's own height: stray splats under stairs agree with each other.
     const pin = fallback === undefined && STANDS_AT_PIN.has(piece.kind) ? point?.y : undefined;
     const stop = groundStop(grounds, () => walk.floor(frame), frame, pin);
-    if (stop) throw new Error(stop);
-    if (fallback === undefined) say(`${name}  ground ${result.ground.toFixed(3)} m, three points within ${(result.spread * 1000).toFixed(0)} mm.`);
+    if (stop) {
+      if (unpostedLabel) {
+        const floor = walk.floor(frame);
+        say(`${name}  ground uneven round the note (${grounds.map(g => g.toFixed(2)).join(", ")} m); label has no post, using the walk floor at frame ${frame}: ${floor.toFixed(3)} m.`);
+        return { ground: floor };
+      }
+      throw new Error(stop);
+    }
+    if (fallback !== undefined) say(`${name}  vclear ground +nan; using the walk floor at frame ${frame}: ${fallback.toFixed(3)} m.`);
+    else say(`${name}  ground ${result.ground.toFixed(3)} m, three points within ${(result.spread * 1000).toFixed(0)} mm.`);
   }
   const ground = piece.ground ?? result.ground;
   let underside: number | undefined;
@@ -600,7 +608,7 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
   if (!groundFromWall && (piece.ground === undefined || recipe.measures.includes("underside"))) heading = pathHeading();
   const { ground, underside, fallback } = groundFromWall
     ? wallGround(piece, groundFromWall)
-    : hung ?? measureGround(piece, name, anchor, heading, walk, frame, placementNote, note?.point);
+    : hung ?? measureGround(piece, name, anchor, heading, walk, frame, placementNote, note?.point, design);
   if (underside === undefined && (piece.kind === "sign" || mount === "hang")) {
     throw new Error(noHangAt(anchor, mount === "hang") + nearbyHangHint(anchor, heading, piece.ground ?? fallback));
   }

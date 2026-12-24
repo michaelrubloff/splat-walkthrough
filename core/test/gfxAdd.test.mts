@@ -1642,3 +1642,98 @@ test("parseArgs takes --src for the piece it follows", timeout, () => {
   assert.equal(parseArgs(["--note", "2", "--kind", "screen", "--src", "C:/clips/a.mp4"]).pieces[0].src, "C:/clips/a.mp4");
   assert.throws(() => parseArgs(["--src", "a.mp4"]), /Start a piece with --note or --at before --src/);
 });
+
+test("CLI lets an unposted label write on uneven ground using the walk floor in its heading, while a placard or --post stops; --set t0 keeps saved sizes", { timeout: 120_000 }, async t => {
+  const review = fileURLToPath(new URL("../../review/", import.meta.url));
+  const root = mkdtempSync(join(review, ".gfx-add-task3-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(new URL("../src/", import.meta.url), join(root, "src"), { recursive: true });
+  const fixture = join(review, "test/fixtures/radix-room/src");
+  cpSync(join(fixture, "generated"), join(root, "src/generated"), { recursive: true });
+  copyFileSync(join(fixture, "scene.json"), join(root, "src/scene.json"));
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(new URL("../scripts/gfx-add.mts", import.meta.url), join(root, "scripts/gfx-add.mts"));
+  mkdirSync(join(root, "review"));
+  const write = (file: string, value: unknown) => writeFileSync(join(root, file), JSON.stringify(value));
+  const note1 = { id: 1, t: 2.5, frame: 75, text: "object", point: { u: 3, v: -1, y: 1.5 }, where: { u: -4, v: 5 } };
+  const note2 = { id: 2, t: 2.5, frame: 75, text: "floor", point: { u: 3, v: -1, y: 0 }, where: { u: -4, v: 5 } };
+  write("review/notes.json", { notes: [note1, note2] });
+  write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
+  write("src/place.json", sheet);
+  const { PLACEHOLDER: _, ...brand } = JSON.parse(readFileSync(join(root, "src/brand.json"), "utf8"));
+  write("src/brand.json", brand);
+  writeFileSync(join(root, "STATE.md"), "- Approved by the user: motion v3, script");
+  writeFileSync(join(root, "tools-fixture.cjs"), `
+const fs = require("node:fs");
+const cp = require("node:child_process");
+const cfg = () => JSON.parse(fs.readFileSync("measure.json", "utf8"));
+cp.execFileSync = (cmd, args) => {
+  if (cmd === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return "";
+  ${PROBE_ANSWER}
+  const f = cfg();
+  if (args[1] === "scripts/export-gfx.mts") {
+    const names = Object.keys(JSON.parse(fs.readFileSync("tools/out/gfx/pieces.json")));
+    const items = names.map(name => ({ name, kind: name.split("-").pop(), f0: 0, done: 6, f1: 20, inFrame: Array(20).fill(1) }));
+    fs.writeFileSync("tools/out/gfx_projection.json", JSON.stringify({ fps: 30, frames: 20, items }));
+    return items.map(it => it.kind + ' "' + it.name + '": draws 0.00-0.20 s\\n  capitals about 28-30 px on a 1920x1080 frame while it can be read').join("\\n");
+  }
+  if (args[1] === "tools/gfxcover.py") {
+    const names = Object.keys(JSON.parse(fs.readFileSync("tools/out/gfx/pieces.json")));
+    const items = names.map(name => ({ name, kind: name.split("-").pop(), ground: false, rows: [[0.2, 0]] }));
+    fs.writeFileSync(args[3], JSON.stringify({ fps: 30, step: 8, items }));
+    return "";
+  }
+  if (args[1] === "tools/wallat.py") throw Object.assign(new Error("no wall"), { status: 2, stderr: "no wall\\n" });
+  if (args[1] === "tools/vclear.py") {
+    const s = f.samples;
+    const overhead = f.underside ? "underside overhead " + f.underside + " m; clear 2.90 m; opacity in the gap 0.0" : "nothing dense overhead above 2.5 m";
+    return [0, 1, 2].map(k => "UV (" + args[2 + 2 * k] + ", " + args[3 + 2 * k] + ") r 0.35: 100 splats; ground " + s[k] + " m; " + overhead).join("\\n") + "\\n";
+  }
+  throw Error("Unexpected " + args.join(" "));
+};
+require("node:module").syncBuiltinESMExports();
+`);
+  const run = (...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args],
+    { cwd: root, encoding: "utf8", timeout: 60_000, env: { ...process.env, PYTHON: "fixture-python" } });
+  const items = () => readFileSync(join(root, "src/gfxItems.ts"), "utf8");
+  const saved = () => JSON.parse(readFileSync(join(root, "tools/out/gfx/pieces.json"), "utf8"));
+
+  // Uneven ground (0.98, 0.98, 0.21): callout writes an entry and notes walk floor in heading (not stderr warning)
+  write("measure.json", { samples: ["+0.980", "+0.980", "+0.210"] });
+  const callout = run("--note", "1", "--kind", "label", "--design", "callout", "--text", "Column", "--no-stills");
+  assert.equal(callout.status, 0, callout.stderr);
+  assert.match(items(), /name: "note1-label"/);
+  assert.match(callout.stdout.split(/\r?\n/)[0], /walk floor/, "reported in the piece heading");
+  assert.doesNotMatch(callout.stderr, /Ground samples differ/);
+  // Same uneven ground stops a placard and stops a --post label
+  const placard = run("--note", "1", "--kind", "label", "--design", "placard", "--text", "Column", "--dry-run");
+  assert.equal(placard.status, 1);
+  assert.match(placard.stderr, /Ground samples differ by 0\.770 m/);
+  const posted = run("--note", "1", "--kind", "label", "--text", "Column", "--post", "--dry-run");
+  assert.equal(posted.status, 1);
+  assert.match(posted.stderr, /Ground samples differ by 0\.770 m/);
+
+  // Add a pylon ("Uptown" + left arrow) and a hung discWall ("UPTOWN 2 MIN") on even ground, then --set t0 on all three
+  write("measure.json", { samples: ["+0.000", "+0.000", "+0.000"], underside: "6.00" });
+  const addBoth = run(
+    "--note", "2", "--kind", "pylon", "--text", "Uptown", "--glyph", "left",
+    "--note", "2", "--kind", "board", "--design", "discWall", "--text", "UPTOWN 2 MIN",
+    "--no-stills",
+  );
+  assert.equal(addBoth.status, 0, addBoth.stderr);
+  const sizesBefore = {
+    label: saved()["note1-label"].sized,
+    pylon: saved()["note2-pylon"].sized,
+    board: saved()["note2-board"].sized,
+  };
+  const retime = run(
+    "--set", "note1-label.t0=4",
+    "--set", "note2-pylon.t0=4",
+    "--set", "note2-board.t0=4",
+    "--no-stills",
+  );
+  assert.equal(retime.status, 0, retime.stderr);
+  assert.deepEqual(saved()["note1-label"].sized, sizesBefore.label);
+  assert.deepEqual(saved()["note2-pylon"].sized, sizesBefore.pylon);
+  assert.deepEqual(saved()["note2-board"].sized, sizesBefore.board);
+});

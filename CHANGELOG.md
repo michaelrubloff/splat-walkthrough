@@ -10,6 +10,7 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- First-write sizing in `gfx-add`: unposted labels use the walk floor on uneven ground instead of stopping; pylons shrink capitals down to 24 px where read (at least 0.10 m) to fit 1.4 m and narrow rows whose font measures wider than planned; hung boards pick the largest scale within 3 m when capitals still reach 24 px. Saved entries keep their dimensions on rebuild.
 - `gfx-add`'s focus check now holds blur radius under 5 % of capital height (down from 10 %; still a warning), and picks the sharpest finished, in-frame, clear frame for each upright piece's done tile and self-lit pair.
 - Projects now share the Python tools' decoded splats in `~/splat-cache` (override with `SPLAT_CACHE`).
   Run `tools/engine_sync.py` to update an existing project's tools. Old local arrays stay until you choose
