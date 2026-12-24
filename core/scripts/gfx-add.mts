@@ -732,7 +732,7 @@ async function run(request: AddRequest) {
     const cfg = await projectConfig();
     const items = recordedItems(saved, new Map(cfg.items.map(it => [it.name, it])));
     checkPython();
-    await finish(cfg, items, {}, undefined, true);
+    await finish(cfg, items, {}, saved, true);
     return;
   }
   const source = read(itemsFile);
@@ -1014,7 +1014,7 @@ try {
 --set <name>.<field>=<value>  rebuild a saved piece with an edit
 --dry-run          preview entries and estimate without writing
 --no-stills        skip rendering the contact sheet
---stills-only      render the sheet from recorded pieces
+--stills-only      check recorded pieces and render the sheet
 --python <path>    run the Python tools with this interpreter (else PYTHON, else the skill's venv: line, else python)
 --help             show these options`);
     process.exit(0);

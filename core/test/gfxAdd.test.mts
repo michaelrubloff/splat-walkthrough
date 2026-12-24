@@ -892,12 +892,12 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   const savedBeforeStills = readFileSync(savedPath, "utf8");
   const beforeStills = calls().length;
   const stills = run("--stills-only");
-  assert.equal(stills.status, 0, stills.stderr);
+  assert.equal(stills.status, 1, stills.stderr);
   assert.match(stills.stdout, /not in pieces\.json: hand \(left as is\)/);
+  assert.match(stills.stdout, /FAIL - covered while read/);
   const rerender = calls().slice(beforeStills);
-  assert.equal(rerender.length, 1);
-  assert.equal(rerender[0][1], "tools/gfxstills.py");
-  const rerenderTiles: typeof tiles = JSON.parse(rerender[0][3]);
+  assert.deepEqual(rerender.map(a => a[1]), ["scripts/export-gfx.mts", "tools/gfxcover.py", "tools/gfxstills.py"]);
+  const rerenderTiles: typeof tiles = JSON.parse(rerender[2][3]);
   assert.ok(rerenderTiles.filter(t => t.check === "ground").every(t => t.frame === groundDone));
   assert.ok(rerenderTiles.every(t => t.check !== "light" && t.piece !== "hand"));
   assert.ok(rerenderTiles.some(t => t.check === "ground" && t.exclude?.length === 1), JSON.stringify(rerenderTiles));
@@ -1736,4 +1736,110 @@ require("node:module").syncBuiltinESMExports();
   assert.deepEqual(saved()["note1-label"].sized, sizesBefore.label);
   assert.deepEqual(saved()["note2-pylon"].sized, sizesBefore.pylon);
   assert.deepEqual(saved()["note2-board"].sized, sizesBefore.board);
+});
+
+test("CLI --stills-only runs export-gfx and gfxcover, exits 1 on FAIL, checks hand-edited gfxItems.ts, and leaves it byte-equal", { timeout: 120_000 }, async t => {
+  const review = fileURLToPath(new URL("../../review/", import.meta.url));
+  const root = mkdtempSync(join(review, ".gfx-add-task5-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(new URL("../src/", import.meta.url), join(root, "src"), { recursive: true });
+  const fixture = join(review, "test/fixtures/radix-room/src");
+  cpSync(join(fixture, "generated"), join(root, "src/generated"), { recursive: true });
+  copyFileSync(join(fixture, "scene.json"), join(root, "src/scene.json"));
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(new URL("../scripts/gfx-add.mts", import.meta.url), join(root, "scripts/gfx-add.mts"));
+  mkdirSync(join(root, "review"));
+  const write = (file: string, value: unknown) => writeFileSync(join(root, file), JSON.stringify(value));
+  write("review/notes.json", { notes: [{ id: 1, t: 2.5, frame: 75, text: "here", point: { u: 3, v: -1, y: 0 }, where: { u: -4, v: 5 } }] });
+  write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
+  write("src/place.json", sheet);
+  const { PLACEHOLDER: _, ...brand } = JSON.parse(readFileSync(join(root, "src/brand.json"), "utf8"));
+  write("src/brand.json", brand);
+  writeFileSync(join(root, "STATE.md"), "- Approved by the user: motion v3, script");
+  writeFileSync(join(root, "tools-fixture.cjs"), `
+const fs = require("node:fs");
+const cp = require("node:child_process");
+const record = args => fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
+cp.execFileSync = (cmd, args) => {
+  if (cmd === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return "";
+  ${PROBE_ANSWER}
+  record(args);
+  const cfg = fs.existsSync("measure.json") ? JSON.parse(fs.readFileSync("measure.json", "utf8")) : {};
+  if (args[1] === "scripts/export-gfx.mts") {
+    const src = fs.readFileSync("src/gfxItems.ts", "utf8");
+    const t0Match = /t0:\\s*([\\d.]+)/.exec(src);
+    const t0 = t0Match ? Number(t0Match[1]) : 0;
+    const seen = t0 < 8;
+    const frames = 60;
+    const item = {
+      name: "note1-title", kind: "title", f0: 0, done: 6, f1: frames,
+      inFrame: Array(frames).fill(seen ? 1 : 0),
+      ...(cfg.focusEdit ? { settle: 0.2, caps: Array(frames).fill(40), blurPx: Array.from({ length: frames }, (_, f) => f >= 20 && f < 40 ? 1 : 6) } : {}),
+    };
+    fs.writeFileSync("tools/out/gfx_projection.json", JSON.stringify({
+      fps: 30, frames, ...(cfg.focusEdit ? { focus: Array(frames).fill(8) } : {}), items: [item],
+    }));
+    return 'title "note1-title": draws 0.00-0.20 s\\n  capitals about 28-30 px on a 1920x1080 frame while it can be read';
+  }
+  if (args[1] === "tools/gfxcover.py") {
+    const cfg = fs.existsSync("measure.json") ? JSON.parse(fs.readFileSync("measure.json", "utf8")) : {};
+    const items = [{
+      name: "note1-title", kind: "title", ground: false,
+      rows: Array.from({ length: 60 }, (_, f) => [f / 30, 0]),
+      ...(cfg.focusEdit ? { sharpClearRuns: [[20, 40]] } : {}),
+    }];
+    fs.writeFileSync(args[3], JSON.stringify({ fps: 30, step: 1, items }));
+    return "";
+  }
+  if (args[1] === "tools/vclear.py") {
+    return [0, 1, 2].map(k => "UV (" + args[2 + 2 * k] + ", " + args[3 + 2 * k] + ") r 0.35: 100 splats; ground +0.000 m; nothing dense overhead above 2.5 m").join("\\n") + "\\n";
+  }
+  throw Error("Unexpected " + args.join(" "));
+};
+cp.spawn = (cmd, args) => {
+  record(args);
+  const child = new (require("node:events").EventEmitter)();
+  child.stdout = require("node:stream").Readable.from(["expected 44 s\\nsheet tools/out/gfx/sheet.jpg (2 tiles)\\n"]);
+  child.stdout.on("end", () => setImmediate(() => child.emit("close", 0)));
+  return child;
+};
+require("node:module").syncBuiltinESMExports();
+`);
+  const run = (...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args],
+    { cwd: root, encoding: "utf8", timeout: 60_000, env: { ...process.env, PYTHON: "fixture-python" } });
+  const calls = () => readFileSync(join(root, "calls.jsonl"), "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l) as string[]);
+
+  const added = run("--note", "1", "--kind", "title", "--text", "West", "--ground", "0", "--no-stills");
+  assert.equal(added.status, 0, added.stderr);
+  const itemsPath = join(root, "src/gfxItems.ts");
+  const piecesPath = join(root, "tools/out/gfx/pieces.json");
+
+  // Hand-edit src/gfxItems.ts so the saved piece is never seen finished (t0: 9)
+  const editedFail = readFileSync(itemsPath, "utf8").replace(/t0:\s*[\d.]+/, "t0: 9");
+  writeFileSync(itemsPath, editedFail);
+  const bytesFail = readFileSync(itemsPath);
+  const piecesBefore = readFileSync(piecesPath, "utf8");
+  const beforeCalls = calls().length;
+
+  const failed = run("--stills-only");
+  assert.equal(failed.status, 1, `expected exit 1 on FAIL:\n${failed.stdout}\n${failed.stderr}`);
+  assert.match(failed.stdout, /FAIL - never seen finished from the front/);
+  assert.ok(failed.stdout.indexOf("FAIL - never seen finished") < failed.stdout.indexOf("expected 44 s"), "report prints before stills");
+  assert.deepEqual(calls().slice(beforeCalls).map(a => a[1]), ["scripts/export-gfx.mts", "tools/gfxcover.py", "tools/gfxstills.py"]);
+  assert.equal(Buffer.compare(readFileSync(itemsPath), bytesFail), 0, "src/gfxItems.ts is byte-equal");
+  assert.equal(readFileSync(piecesPath, "utf8"), piecesBefore, "pieces.json unchanged without focusTiming change");
+
+  // Hand-edit src/gfxItems.ts back so the piece is seen finished (t0: 1): checked as edited and exits 0
+  const editedPass = readFileSync(itemsPath, "utf8").replace(/t0:\s*[\d.]+/, "t0: 1");
+  writeFileSync(itemsPath, editedPass);
+  const bytesPass = readFileSync(itemsPath);
+  write("measure.json", { focusEdit: true });
+  const passed = run("--stills-only");
+  assert.equal(passed.status, 0, `expected exit 0 after hand edit:\n${passed.stdout}\n${passed.stderr}`);
+  assert.doesNotMatch(passed.stdout, /FAIL/);
+  assert.equal(Buffer.compare(readFileSync(itemsPath), bytesPass), 0, "src/gfxItems.ts stays byte-equal");
+  // focusTiming may update, while original saved fields stay intact
+  const savedAfter = JSON.parse(readFileSync(piecesPath, "utf8"));
+  assert.equal(savedAfter["note1-title"].t0, 2.5, "saved input not rewritten");
+  assert.ok(savedAfter["note1-title"].focusTiming, "focusTiming updated as in a normal run");
 });

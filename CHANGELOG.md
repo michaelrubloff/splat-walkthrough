@@ -10,6 +10,7 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- `gfx-add --stills-only` now runs `export-gfx` and `gfxcover` before rendering stills, prints the full check report, and exits 1 on `FAIL` without rewriting `src/gfxItems.ts` or saved sizes.
 - Pylon drawing fixes: `parkTimber` post grain now runs vertically along the post (finger boards keep horizontal grain), and `transitEnamel`'s rule under the color band stays inside the inset border.
 - First-write sizing in `gfx-add`: unposted labels use the walk floor on uneven ground instead of stopping; pylons shrink capitals down to 24 px where read (at least 0.10 m) to fit 1.4 m and narrow rows whose font measures wider than planned; hung boards pick the largest scale within 3 m when capitals still reach 24 px. Saved entries keep their dimensions on rebuild.
 - `gfx-add`'s focus check now holds blur radius under 5 % of capital height (down from 10 %; still a warning), and picks the sharpest finished, in-frame, clear frame for each upright piece's done tile and self-lit pair.
