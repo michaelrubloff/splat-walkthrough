@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { RADIX_FIXTURE, ensureTempNodeModules, removeTempProject } from "../../review/test/helpers.mts";
 
@@ -24,21 +24,18 @@ const OUTSIDE = [
 const outside = (text: string) => text.split("\n").filter((line) => OUTSIDE.some((re) => re.test(line)));
 
 test("no source file loads a font or stylesheet from an outside host, but for the families a project adds", { timeout: 60_000 }, () => {
+  // Only files git tracks: other tests running now keep temporary projects, with copies of these files, inside review/.
+  const listed = spawnSync("git", ["-C", root, "ls-files", "-z", "--", "adapters", "core", "review"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(listed.status, 0, `git ls-files: ${listed.error ?? listed.stderr}`);
   const found: string[] = [];
   let seen = 0;
-  const walk = (dir: string): void => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      // review/test/fixtures holds projects made with earlier versions, which keep their own font code
-      if (["node_modules", "vendor", "out", "fixtures", "__pycache__"].includes(entry.name)) continue;
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) walk(path);
-      else if (/\.(?:[cm]?[jt]sx?|css|html|py|json)$/.test(entry.name) && entry.name !== "package-lock.json") {
-        seen++;
-        for (const line of outside(readFileSync(path, "utf8"))) found.push(`${relative(root, path).replaceAll("\\", "/")}: ${line.trim()}`);
-      }
-    }
-  };
-  for (const folder of ["adapters", "core", "review"]) walk(join(root, folder));
+  for (const path of listed.stdout.split("\0")) {
+    // review/test/fixtures holds projects made with earlier versions, which keep their own font code
+    if (!/\.(?:[cm]?[jt]sx?|css|html|py|json)$/.test(path) || /(?:^|\/)(?:vendor|fixtures)\/|(?:^|\/)package-lock\.json$/.test(path)) continue;
+    if (!existsSync(join(root, path))) continue; // deleted, not yet committed
+    seen++;
+    for (const line of outside(read(path))) found.push(`${path}: ${line.trim()}`);
+  }
   assert.ok(seen > 200, `only ${seen} files read`);
   // The one place: a family named in GFX.fonts that does not ship with the project (the next test shows when it runs).
   assert.equal(found.length, 1, found.join("\n"));
