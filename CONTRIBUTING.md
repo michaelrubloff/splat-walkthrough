@@ -38,6 +38,7 @@ The Remotion adapter, the HyperFrames adapter and the review window each keep th
    reference target and decode it in the sensor pass.
 2. With the checkout's dependencies installed, run `npm run build` and then `npm pack`. Include the short commit hash in
    the tarball name. Replace the archive in all three copies and update each vendor notice.
+   Add the outgoing archive's project-relative path and SHA-256 digest to `RETIRED_VENDOR` in `tools/engine_sync.py`.
 3. Point each `package.json` dependency at the new `file:vendor/radix/...` path. Run `npm install` in each
    of the three folders to refresh its lockfile. Compare stills before and after, including sharp highlights,
    strong depth of field and an open portal. Render the same frame alone and at the end of a range.
