@@ -404,6 +404,7 @@ export const createPageBuild = async (projectDir: string, entry: "main" | "compa
     dropLabels: entry === "main" ? ["splatComparePage"] : [],
     entryPoints: [entry === "main" ? entryFile : resolve(import.meta.dirname, "page/compare/main.ts")],
     bundle: true,
+    loader: { ".woff2": "dataurl" }, // the project's src/fonts/
     format: "iife",
     target: "es2022",
     write: false,

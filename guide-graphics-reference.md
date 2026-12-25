@@ -78,7 +78,8 @@ items renders exactly as it always did, in every engine (`[gfx-idle]`).
 - **The look.** `textured: true` (the default) paints each plate with grain, uneven shading, a folded edge and
   screws, and softens its text a little, so it reads as an object in the place. Colors come from `src/brand.json`.
   The fonts are Google Fonts families named in `gfxItems.ts` (use the brand's); the graphics load them themselves,
-  the same way in every engine, and the render stops rather than draw a fallback (`[gfx-font]`).
+  the same way in every engine, and the render stops rather than draw a fallback (`[gfx-font]`). Archivo and Source
+  Sans 3 ship in `src/fonts/` and render offline; any other family is fetched at every render.
 - **Every render:** the pop check as usual (`tools/shotqa.py` runs it); one frame rendered alone must be the frame
   of the full run (`[pure-time]`).
 - **Depth of field.** Fitted items share the scan's focus. With the original unfitted designs, the default
