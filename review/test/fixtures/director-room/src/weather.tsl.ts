@@ -134,6 +134,9 @@ export function blurLodNode(loss: Scalar, maxLod: number) {
 export const fogNode = (d: Scalar, reach: Scalar, amount: Scalar) =>
   d.div(reach).sub(AIR.fogStart).max(0).pow(AIR.fogPower).mul(amount);
 
+export const fogReachNode = (depth: Scalar, reach: Scalar) =>
+  depth.pow(1 / AIR.fogPower).add(AIR.fogStart).mul(reach);
+
 export function densityNode(y: Scalar, d: Scalar, bank: Scalar, body: Scalar, scale: Scalar, low: Scalar) {
   const h = scale.mul(bank.mul(AIR.bankVariation).add(1));
   const exponent = y.mul(-1).div(h);
@@ -274,8 +277,9 @@ function makeWeather(e: Engine) {
   // downward ray through uncovered road ends at the local floor instead.
   function integrate(ray: RGB, distance: Scalar, local: RGB, sky: boolean) {
     const limit = distance.min(AIR.march).toVar();
-    const skyFog = skyFogNode(ray.y, amount);
-    const totalFog = sky ? mix(skyFog, fog(distance), smoothstep(AIR.roadStart, AIR.roadFull, ray.y.negate())) : fog(distance);
+    const shape = fogNode(distance, reach, float(1));
+    const depth = (sky ? mix(skyFogNode(ray.y, float(1)), shape, smoothstep(AIR.roadStart, AIR.roadFull, ray.y.negate())) : shape).toVar();
+    const totalFog = depth.mul(amount).toVar();
     const last = float(0).toVar(), priorFog = float(0).toVar();
     const light = vec3(0).toVar(), through = float(1).toVar();
     const scatter = (mist: Scalar, fogChange: Scalar, height: Scalar, openness: Scalar) => {
@@ -304,11 +308,32 @@ function makeWeather(e: Engine) {
     const p = eye.add(ray.mul(limit)).toVar();
     const cell = field(p);
     const height = p.y.sub(cell.r).max(0).toVar();
-    let tail: Scalar = tailNode(height, ray.y, distance.sub(limit), scale, low);
+    const mistTo = (d: Scalar) => tailNode(height, ray.y, d.sub(limit), scale, low);
+    let tail: Scalar = mistTo(distance);
     if (sky) {
       tail = ray.y.greaterThanEqual(0).select(skyTailNode(height, ray.y, scale, low), tail);
     }
-    scatter(tail.toVar(), totalFog.sub(priorFog).max(0), height, openNode(cell.g, cell.a, p.y).toVar());
+    const allMist = tail.toVar(), priorMist = float(0).toVar();
+    const openness = openNode(cell.g, cell.a, p.y).toVar();
+    // Fog and mist both take the cover they pass through, not the cover at the end of the march.
+    // The mist keeps its closed form, and each step takes its part of it.
+    If(allMist.add(totalFog.sub(priorFog)).greaterThan(1e-4), () => {
+      const end = (sky ? fogReachNode(depth, reach).max(AIR.farEnd) : distance).toVar();
+      Loop(AIR.farSteps, ({ i }) => {
+        const next = float(i).add(1).div(AIR.farSteps).pow(AIR.stepPower).mul(end.sub(limit)).add(limit).toVar();
+        const q = eye.add(ray.mul(last.add(next).mul(0.5))).toVar();
+        const under = field(q);
+        openness.assign(openNode(under.g, under.a, q.y));
+        const pathFog = fog(next).min(totalFog).toVar();
+        const mistEnd = sky ? ray.y.greaterThanEqual(0).select(next, next.min(distance)) : next;
+        const pathMist = mistTo(mistEnd.toVar()).min(allMist).toVar();
+        scatter(pathMist.sub(priorMist).max(0).toVar(), pathFog.sub(priorFog).max(0), height, openness);
+        priorFog.assign(pathFog);
+        priorMist.assign(pathMist);
+        last.assign(next);
+      });
+    });
+    scatter(allMist.sub(priorMist).max(0).toVar(), totalFog.sub(priorFog).max(0), height, openness);
     return vec4(light, through);
   }
 

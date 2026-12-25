@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import type { Engine } from "../src/phone.ts";
 import type { FrameInputs } from "../src/track.ts";
+import type { AirMap } from "../src/air.ts";
+import type { Sample } from "./runShader.ts";
 
 const limits = { timeout: 30000 };
 async function modules() {
@@ -507,4 +509,170 @@ test("fog keeps nine tenths of the air's own color beside a dark or bright thing
     assert.ok(Math.abs(evaluate(tint as never, 0) - (0.9 * 0.6 + 0.1 * beside)) < 1e-9);
   }
   assert.ok(Math.abs(evaluate(weather.tintNode(vec3(0.2), vec3(0.6), float(0), vec3(0.2)) as never, 0) - 0.2) < 1e-9);
+});
+
+type Rgba = [number, number, number, number];
+const grayscale = (v: number): Rgba => [v, v, v, 1];
+const encoded = (v: number) => v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055;
+const wallMoments = (d: number): Rgba => [d, 1 / d, 0, 1];
+const noScan: Rgba = [0, 0, 0, 0];
+
+/** The two built fog passes, run on the CPU for one ray at a time. */
+async function fogPasses(t: TestContext, map: AirMap) {
+  const { THREE, radix, weather, shaderHarness } = await modules();
+  const { runShader } = await import("./runShader.ts");
+  const { renderer, build } = shaderHarness("WGSL");
+  renderer.initTexture = () => {};
+  const splats = new radix.SplatRenderer({ renderer });
+  const e = { renderer, refCam: new THREE.PerspectiveCamera(50, 1), rtRef: new THREE.RenderTarget(66, 66), splats, layers: [[]],
+    gpu: { backend: "webgpu" }, clear: 0, air: map } as unknown as Engine;
+  const pass = weather.ensureWeather(e);
+  t.after(() => { pass.dispose(); splats.dispose(); e.rtRef.dispose(); void renderer.dispose(); });
+  const scene = { depth: noScan, scan: noScan, scanMips: noScan, local: grayscale(0), wide: grayscale(0), surface: noScan, beyond: noScan };
+  const sample: Sample = (texture, at, lod) => {
+    if (texture === pass.scan.textures[1]) return scene.depth;
+    if (texture === pass.scan.textures[0]) return lod > 0 ? scene.scanMips : scene.scan;
+    if (texture === pass.surroundings.local) return scene.local;
+    if (texture === pass.surroundings.wide) return scene.wide;
+    if (texture === pass.half.textures[0]) return scene.surface;
+    if (texture === pass.half.textures[1]) return scene.beyond;
+    const { data, width, height, depth } = (texture as { image: { data: Uint16Array; width: number; height: number; depth: number } }).image;
+    if (depth > 1) return [0.5, 0, 0, 1];
+    // Linear, clamped to the edge, like the map's sampler.
+    const u = Math.max(0, Math.min(width - 1, at[0] * width - 0.5)), v = Math.max(0, Math.min(height - 1, at[1] * height - 0.5));
+    const i = Math.floor(u), j = Math.floor(v), dx = u - i, dz = v - j;
+    const cell = (x: number, z: number, k: number) => THREE.DataUtils.fromHalfFloat(data[4 * (z * width + x) + k]);
+    return [0, 1, 2, 3].map(k => (cell(i, j, k) * (1 - dx) + cell(Math.ceil(u), j, k) * dx) * (1 - dz) +
+      (cell(i, Math.ceil(v), k) * (1 - dx) + cell(Math.ceil(u), Math.ceil(v), k) * dx) * dz);
+  };
+  const [volume, composite] = pass.quads.map((quad, i) => {
+    renderer.setRenderTarget(i ? e.rtRef : pass.half);
+    return runShader(build(quad, e.refCam) as unknown as Parameters<typeof runShader>[0], sample);
+  });
+  const drawn: unknown[] = [];
+  let target: unknown;
+  t.mock.method(renderer, "setRenderTarget", (next: unknown) => { target = next; });
+  t.mock.method(renderer, "render", () => { drawn.push(target); });
+  const aim = (ray: Pick<Ray, "origin" | "dir">, w: Weather) => {
+    e.refCam.position.set(...ray.origin);
+    e.refCam.lookAt(e.refCam.position.clone().add(new THREE.Vector3(...ray.dir)));
+    e.refCam.updateMatrixWorld();
+    pass.pass(w);
+  };
+  return { pass, scene, drawn,
+    /** Light added and light let through along `ray`, for the wall in `scene.depth` or the sky. */
+    march(ray: Pick<Ray, "origin" | "dir">, w: Weather) {
+      aim(ray, w);
+      const { m0, m1 } = volume(16, 16, [33, 33]);
+      return { surface: m0, beyond: m1 };
+    },
+    draw(ray: Pick<Ray, "origin" | "dir">, w: Weather) {
+      aim(ray, w);
+      return composite(32, 32, [65, 65]).color;
+    } };
+}
+
+const aimed = (origin: Ray["origin"], degrees: number, up = 0): Pick<Ray, "origin" | "dir"> => {
+  const a = degrees * Math.PI / 180, p = up * Math.PI / 180;
+  return { origin, dir: [Math.cos(p) * Math.cos(a), Math.sin(p), Math.cos(p) * Math.sin(a)] };
+};
+
+/** A deck 8 to 9 m up over x 10 to 60 m and z 3 to 30 m, with cover blurred by 0.6 m as the map tool does. */
+function deckMap(flat: AirMap): AirMap {
+  const nx = 480, nz = 240, x0 = 0, z0 = -20;
+  const side = (v: number, from: number, to: number) => {
+    const s = (d: number) => 1 / (1 + Math.exp(-d / 0.35));
+    return s(v - from) * s(to - v);
+  };
+  const map: AirMap = { ...flat, nx, nz, x0, z0, ground: [], under: [], top: [], open: [], airOpen: [0.55, 0.55, 0.55], airCovered: [0.2, 0.2, 0.2] };
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+    const x = x0 + (i + 0.5) / 4, z = z0 + (j + 0.5) / 4, deck = x > 10 && x < 60 && z > 3 && z < 30;
+    map.ground.push(0);
+    map.open.push(1 - side(x, 10, 60) * side(z, 3, 30));
+    map.under.push(deck ? 8 : null);
+    map.top.push(deck ? 9 : 0);
+  }
+  return map;
+}
+
+test("a deck edge that crosses 40 m draws no upright line on a far wall or low in the sky", { timeout: 60000 }, async t => {
+  const { flatAir, roofHeights, airAt } = await import("../src/air.ts");
+  const { opacity, openAbove, skyOpacity } = await import("../src/weatherMath.ts");
+  const map = deckMap(flatAir(0));
+  const { march, scene } = await fogPasses(t, map);
+  const roofMap = { ...map, top: Array.from(roofHeights(map)) };
+  const open = (x: number, z: number, y: number) => {
+    const { open, top } = airAt(roofMap, x, z);
+    return openAbove(open, top, y);
+  };
+  const fog = { ...defaults, low: 0 };
+  // The heading at which the edge is 40 m away is asin(3 / 40), or 4.3 degrees.
+  for (const [wall, up] of [[100, 0], [200, 2], [null, 2], [null, 8]] as const) {
+    const gray = wall ? 0.05 : 0.5;
+    scene.depth = wall ? wallMoments(wall) : noScan;
+    scene.local = scene.wide = grayscale(encoded(gray));
+    const level = (z: number, heading: number) => {
+      const ray = aimed([0, 1.6, z], heading, up);
+      const out = march(ray, fog)[wall ? "surface" : "beyond"];
+      const twin = wall ? opacity({ ...ray, distance: wall, open }, fog) : skyOpacity({ ...ray, distance: 40, open }, fog);
+      assert.ok(Math.abs(1 - out[3] - twin) < 2e-3, `shader ${1 - out[3]} against ${twin} at ${heading}`);
+      return 255 * encoded(gray * out[3] + out[0]);
+    };
+    const row = Array.from({ length: 41 }, (_, i) => level(0, i / 4));
+    const walk = Array.from({ length: 21 }, (_, i) => level(i / 20 - 0.5, 4.3));
+    const turn = Math.max(...row.slice(4).map((v, i) => Math.abs(v - row[i])));
+    const step = Math.max(...walk.slice(10).map((v, i) => Math.abs(v - walk[i])));
+    console.log("deck edge", wall ?? "sky", up, "levels within 1 degree", turn.toFixed(2), "within 0.5 m of walking", step.toFixed(2));
+    assert.ok(turn < 7 && step < 5, `${wall ?? "sky"} at ${up}: ${turn} by turning, ${step} by walking`);
+  }
+});
+
+test("the fog pass itself reads the roof line, thins under cover and holds the rounding of a far wall", limits, async t => {
+  const { flatAir, roofHeights, airAt } = await import("../src/air.ts");
+  const { AIR, fogDepth, opacity, openAbove } = await import("../src/weatherMath.ts");
+  const map = deckMap(flatAir(0));
+  const { march, scene } = await fogPasses(t, map);
+  const fog = { ...defaults, low: 0 };
+  const through = (origin: Ray["origin"]) => march(aimed(origin, 0), fog).surface[3];
+  scene.depth = wallMoments(35);
+  const clear = Math.exp(-fogDepth(35, fog));
+  assert.ok(Math.abs(through([15, 1.6, -15]) - clear) < 1e-3, "open ground");
+  assert.ok(Math.abs(through([15, 20, 15]) - clear) < 1e-3, "over the deck the air is open");
+  assert.ok(Math.abs(through([15, 1.6, 15]) - Math.exp(-(1 - AIR.coverThinning) * fogDepth(35, fog))) < 1e-3, "under the deck it is thinner");
+  // Beside the deck and under its height. The map's own top is the ground here, which would call this air open.
+  const roofMap = { ...map, top: Array.from(roofHeights(map)) };
+  const beside = aimed([15, 5, 2.8], 0);
+  const expected = 1 - opacity({ ...beside, distance: 35, open: (x, z, y) => {
+    const { open, top } = airAt(roofMap, x, z);
+    return openAbove(open, top, y);
+  } }, fog);
+  assert.ok(expected > clear + 0.02);
+  assert.ok(Math.abs(march(beside, fog).surface[3] - expected) < 1e-3, "the roof line is carried past the edge");
+  // Summed distances 0.3 % short, as half-float blending can leave them, with a trace of sky.
+  scene.depth = wallMoments(100);
+  const wall = through([15, 1.6, -15]);
+  scene.depth = [99.6, 0.01002, 0.001, 1];
+  assert.ok(Math.abs(through([15, 1.6, -15]) - wall) < 0.01, "a far wall keeps its distance");
+});
+
+test("the fog pass draws the surroundings first, and takes a tenth of its color and none of the mips from them", limits, async t => {
+  const { flatAir } = await import("../src/air.ts");
+  const { AIR } = await import("../src/weatherMath.ts");
+  const { march, draw, scene, drawn, pass } = await fogPasses(t, flatAir(0));
+  const fog = { ...defaults, low: 0 }, ahead = aimed([0, 1.6, 0], 0);
+  scene.depth = wallMoments(60);
+  // If the march read the scan's own mips these would color it.
+  scene.scan = scene.scanMips = [1, 0, 1, 1];
+  const [dark, , , through] = march(ahead, fog).surface;
+  assert.deepEqual(drawn, [...pass.surroundings.steps.map(([to]) => to), pass.half, pass.rtRef]);
+  scene.local = scene.wide = grayscale(1);
+  const bright = march(ahead, fog).surface;
+  assert.ok(Math.abs(dark - (1 - AIR.local) * AIR.fallback * (1 - through)) < 1e-6);
+  for (let i = 0; i < 3; i++) assert.ok(Math.abs(bright[i] - dark - 0.1 * (1 - through)) < 1e-6);
+  // A hole in the road takes the light around it. Neither pass may find it in the mips.
+  scene.depth = scene.scan = noScan;
+  scene.beyond = scene.surface = [0, 0, 0, 1];
+  scene.local = scene.wide = grayscale(encoded(0.3));
+  const hole = draw(aimed([0, 1.6, 0], 0, -30), { ...fog, halo: 0 });
+  for (let i = 0; i < 3; i++) assert.ok(Math.abs(hole[i] - encoded(0.3)) < 1e-6, `hole ${hole}`);
 });

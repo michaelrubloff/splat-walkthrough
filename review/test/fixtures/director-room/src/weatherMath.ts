@@ -7,15 +7,18 @@ export const AIR = {
   // Fraction of distance-fog extinction removed under full cover, 0 to 1. Places
   // with open entries keep some fog indoors. Low mist is independent.
   coverThinning: 0.6,
-  // Meters above a roof over which its air turns from covered to open. Longer than
-  // the height one march step climbs, so the steps cannot draw the roof on the sky.
+  // Meters above a roof over which its air turns from covered to open. One march step climbs
+  // less than this on rays up to about 50 degrees. Steeper rays may cross it in one step.
   roofFade: 3,
   // Least part of the summed distance that the sky's share is taken to hold. A smaller
   // difference is half-float rounding, and dividing by it throws the pixel to the horizon.
   skyShareFloor: 0.02,
   density: 0.24, tail: 0.12, tailHeight: 4, scaleDivisor: 3, initialHeight: 0.4, fade: 0.5,
   bankSize: 7, bankVariation: 0.45, bodySize: 2.5, bodyHeight: 1.2, bodyVariation: 0.4,
-  cube: 64, seed: 0x53a19b7d, steps: 16, march: 40, stepPower: 1.6, edgeRatio: 1.1,
+  cube: 64, seed: 0x53a19b7d, steps: 16, march: 40, stepPower: 1.6,
+  // Past the march only the cover is read, in steps to the wall or to where a sky ray has its
+  // fog, at least `farEnd` meters. One sample for all of it would draw the cover's edge upright.
+  farSteps: 16, farEnd: 100, edgeRatio: 1.1,
   skyFraction: 0.6, fogStart: 0.04, fogPower: 1.15, blur: 2, skyDepth: 0.45, horizon: 0.04,
   fallback: 0.6, local: 0.1, shadeLow: 0.85, shadeHigh: 1.1, haloThreshold: 0.12,
   // Light around a pixel: two blurs, their deviations in reference pixels at 1080p,
@@ -134,7 +137,11 @@ function mistDepth(ray: Ray, w: Weather, steps: number) {
 }
 
 export const mistOpacity = (ray: Ray, w: Weather, steps: number = AIR.steps) => 1 - Math.exp(-mistDepth(ray, w, steps));
-function columnFog(ray: Ray, w: Weather, total: number, thinning: number) {
+
+/** The distance at which open fog reaches `depth`, for amount 1. */
+export const fogReach = (depth: number, reach: number) => reach * (depth ** (1 / AIR.fogPower) + AIR.fogStart);
+
+function columnFog(ray: Ray, w: Weather, total: number, thinning: number, end: number) {
   if (!thinning || !ray.open) return total;
   const [x, y, z] = ray.origin, [dx, dy, dz] = ray.dir, open = ray.open;
   const factor = (d: number) => 1 - thinning * (1 - open(x + dx * d, z + dz * d, y + dy * d));
@@ -147,11 +154,18 @@ function columnFog(ray: Ray, w: Weather, total: number, thinning: number) {
     prior = path;
     last = next;
   }
-  return sum + (total - prior) * factor(near);
+  if (end > near) for (let i = 1; i <= AIR.farSteps; i++) {
+    const next = near + (end - near) * (i / AIR.farSteps) ** AIR.stepPower;
+    const path = Math.min(total, fogDepth(next, w));
+    sum += (path - prior) * factor((last + next) / 2);
+    prior = path;
+    last = next;
+  }
+  return sum + (total - prior) * factor(last);
 }
 
 export const opacity = (ray: Ray, w: Weather, thinning: number = AIR.coverThinning) =>
-  1 - Math.exp(-mistDepth(ray, w, AIR.steps) - columnFog(ray, w, fogDepth(ray.distance, w), thinning));
+  1 - Math.exp(-mistDepth(ray, w, AIR.steps) - columnFog(ray, w, fogDepth(ray.distance, w), thinning, ray.distance));
 
 // Uncovered upward rays have no wall. Continue the two mean columns to infinity.
 export function skyOpacity(ray: Ray, w: Weather, thinning: number = AIR.coverThinning) {
@@ -159,6 +173,7 @@ export function skyOpacity(ray: Ray, w: Weather, thinning: number = AIR.coverThi
   const y = Math.max(0, ray.dir[1]), height = mistSample(sky, w, AIR.march).height;
   const H = scaleHeight(w), column = (h: number) => h * Math.exp(-height / h);
   const tail = AIR.density * w.low * w.weight * (column(H) + AIR.tail * column(H * AIR.tailHeight)) / Math.max(1e-6, y);
-  const fog = columnFog(sky, w, w.amount * w.weight * AIR.skyDepth / (y + AIR.horizon), thinning);
+  const depth = AIR.skyDepth / (y + AIR.horizon);
+  const fog = columnFog(sky, w, w.amount * w.weight * depth, thinning, Math.max(AIR.farEnd, fogReach(depth, w.reach)));
   return 1 - Math.exp(-mistDepth(sky, w, AIR.steps) - tail - fog);
 }
