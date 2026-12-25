@@ -36,7 +36,8 @@ class ScanInTests(unittest.TestCase):
         self.addCleanup(timer.cancel)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.folder = Path(temp.name)
+        # CI gives the temp folder in its short Windows form; the tool reports resolved paths.
+        self.folder = Path(temp.name).resolve()
         self.log = self.folder / "calls"
         env = mock.patch.dict(os.environ, SPLAT_TRANSFORM_CLI=str(FAKE), FAKE_LOG=str(self.log), FAKE_MODE="",
                               PATH=NODE_DIR)
