@@ -3,7 +3,7 @@
  * Only `fields` comes back, and only numbers: no text of the file ever reaches the project's source.
  */
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -332,6 +332,23 @@ const sideEffects = (before: Exchange, after: Exchange, changes: ExchangeChange[
   });
 };
 
+/**
+ * Copies files and folders by content, so that nothing in the copy is a link. (On Windows `cpSync` keeps a linked file in
+ * a folder as a link, even with `dereference`, and a write to the copy then lands in the project.)
+ */
+const copyContent = (from: string, to: string, inside: string[] = []): void => {
+  const stat = statSync(from, { throwIfNoEntry: false });
+  if (stat?.isFile()) {
+    mkdirSync(dirname(to), { recursive: true });
+    writeFileSync(to, readFileSync(from), { flag: "wx" });
+  } else if (stat?.isDirectory()) {
+    const real = realpathSync.native(from);
+    if (inside.includes(real)) return; // a folder linked into itself
+    mkdirSync(to, { recursive: true });
+    for (const name of readdirSync(from)) copyContent(join(from, name), join(to, name), [...inside, real]);
+  }
+};
+
 // The window's export child prints a whole stack, whose first file name hides the project's own message. This one prints
 // the message; a syntax error keeps its stack, which starts with the file and line.
 const buildCommand = (dir: string) => ({
@@ -368,9 +385,8 @@ export const importExchange = async (
 
   const copy = mkdtempSync(join(realpathSync.native(tmpdir()), "exchange-"));
   try {
-    // dereference: a linked file becomes a file of the copy, so writing to the copy never reaches the project
     for (const part of ["src", "scripts", "package.json", join("tools", "out", "timeline.json")]) {
-      if (existsSync(join(root, part))) cpSync(join(root, part), join(copy, part), { recursive: true, dereference: true });
+      copyContent(join(root, part), join(copy, part));
     }
     const { sources, versions } = readSources(copy);
     const build = async (from: FilmSources): Promise<{ film: FilmDoc; doc: Exchange }> => {

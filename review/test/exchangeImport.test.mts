@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -255,4 +255,38 @@ test("a film that changes between the plan and the write keeps its own bytes", T
   assert.equal(result.status, "conflict");
   assert.match(result.conflicts[0], /changed during the import/);
   assert.equal(readFileSync(blocking(dir), "utf8"), text + "// saved by another program\n");
+});
+
+test("a dry run never writes through a link in the project: a linked film file and a linked folder", T, async (t) => {
+  const dir = await director(t);
+  const src = join(dir, "src");
+  const day = join(src, "blocking.day.ts");
+  const items = join(src, "gfxItems.day.ts");
+  renameSync(blocking(dir), day);
+  renameSync(gfxItems(dir), items);
+  try {
+    symlinkSync("blocking.day.ts", blocking(dir), "file");
+    symlinkSync(items, gfxItems(dir), "file");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EPERM") throw err;
+    t.skip("this account may not make file links");
+    return;
+  }
+  symlinkSync(src, join(src, "loop"), "junction"); // a folder that holds itself: copied once, not without end
+  const targets = [day, items];
+  const read = () => targets.map((f) => [readFileSync(f, "utf8"), statSync(f).mtimeMs]);
+  const before = read();
+  const doc = await exchangeOf(dir);
+  change(find(doc, "PATH", 1, "u"), 1.7);
+  change(find(doc, "GFX", 0, "t0"), 2.5);
+  const file = save(dir, doc);
+  const dry = await importExchange(dir, file);
+  assert.deepEqual([dry.status, dry.changes.length], ["planned", 2], JSON.stringify(dry.refusals));
+  assert.deepEqual(read(), before);
+  assert.ok(lstatSync(blocking(dir)).isSymbolicLink() && lstatSync(gfxItems(dir)).isSymbolicLink());
+
+  const done = await importExchange(dir, file, { apply: true });
+  assert.equal(done.status, "applied");
+  assert.equal(readFileSync(join(done.saved!, "blocking.ts.before"), "utf8"), before[0][0]);
+  assert.equal(find(await exchangeOf(dir), "PATH", 1, "u").value, 1.7);
 });
