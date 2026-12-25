@@ -188,6 +188,9 @@ test("planImport refuses what an import does not do, and takes nothing from such
     ["repeated", raw((d, f) => d.fields.push(f)), /twice/],
     ["read-only made open in the file", raw((d) => { const f = find(d, "GFX", 2, "t0"); f.edit = true; delete f.why; change(f, 5); }), /cannot be changed here/],
     ["negative length", raw((d) => change(find(d, "PATH", 1, "dwell"), -1)), /0 or more/],
+    ["a lean with no way in", raw((d) => change(find(d, "LEANS", 0, "inDur"), 0)), /LEANS\[0\] inDur must be above 0/],
+    ["a ring that opens in no time", raw((d) => change(find(d, "PORTAL_KEYS", 0, "openS"), 0)), /PORTAL_KEYS\[0\] openS must be above 0/],
+    ["a ring that shuts in no time", raw((d) => change(find(d, "PORTAL_KEYS", 0, "closeS"), 0)), /PORTAL_KEYS\[0\] closeS must be above 0/],
     ["speed 0", raw((d) => change(find(d, "PATH", 1, "speed"), 0)), /above 0/],
     ["far away", raw((_, f) => change(f, 20_000)), /within 10000 m/],
     ["until before t0", raw((d) => change(find(d, "GFX", 1, "t0"), 6)), /until must be after t0/],
@@ -289,4 +292,41 @@ test("a dry run never writes through a link in the project: a linked film file a
   assert.equal(done.status, "applied");
   assert.equal(readFileSync(join(done.saved!, "blocking.ts.before"), "utf8"), before[0][0]);
   assert.equal(find(await exchangeOf(dir), "PATH", 1, "u").value, 1.7);
+});
+
+test("portal and effect times out of order are refused by name; one that was so before does not block another change", T, async (t) => {
+  const dir = await director(t);
+  const before = stamp(dir);
+  const doc = await exchangeOf(dir);
+  const run = (from: Exchange, list: string, index: number, path: string, to: number) => {
+    const back = copyOf(from);
+    change(find(back, list, index, path), to);
+    return importExchange(dir, save(dir, back));
+  };
+  for (const [list, path, to, why] of [
+    ["PORTAL_KEYS", "close.o", -57, /^PORTAL_KEYS\[0\] would start to shut at -\d+\.\d\d s, before its ring is open at \d+\.\d\d s\.$/],
+    ["EFFECTS", "back", 0.5, /^EFFECTS\[0\] would end at 0\.50 s, not after its start at 1\.00 s\.$/],
+    ["EFFECTS", "at", 7, /^EFFECTS\[0\] would end at 7\.00 s, not after its start at 7\.00 s\.$/],
+  ] as [string, string, number, RegExp][]) {
+    const result = await run(doc, list, 0, path, to);
+    assert.equal(result.status, "refused", `${list} ${path}`);
+    assert.deepEqual(result.changes, []);
+    assert.equal(result.refusals.length, 1);
+    assert.match(result.refusals[0], why);
+  }
+  assert.deepEqual(stamp(dir), before);
+
+  writeFileSync(blocking(dir), readFileSync(blocking(dir), "utf8").replace("reach: 4, back: 7", "reach: 4, back: 0.5"));
+  const odd = await exchangeOf(dir);
+  assert.equal(find(odd, "EFFECTS", 0, "back").value, 0.5);
+  assert.equal((await run(odd, "LOOKS", 1, "o", 0.5)).status, "planned");
+});
+
+test("a build that fails names the numbers that were tried", T, async (t) => {
+  const dir = radix(t, (s) => s + '\nif (PATH[1].u > 100) throw new Error("the walk leaves the room");\n');
+  const doc = await exchangeOf(dir);
+  change(find(doc, "PATH", 1, "u"), 200);
+  change(find(doc, "PATH", 1, "v"), 0.4);
+  const result = await importExchange(dir, save(dir, doc));
+  assert.match(result.refusals[0], /the walk leaves the room.* Tried: PATH\[1\] u 1\.5 -> 200, PATH\[1\] v 0\.2 -> 0\.4\.$/);
 });

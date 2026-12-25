@@ -125,7 +125,7 @@ const runExchange = async (rest: string[]): Promise<void> => {
       {
         unchanged: "Nothing to change.",
         planned: "Nothing is written yet: run it again with --apply.",
-        applied: `Written. The earlier files are in ${result.saved}. Run the walk checks again: an import does not check the route against the walls.`,
+        applied: `Written. The earlier files are in ${result.saved}. Run the checks again: an import does not check the route against the walls (the walk checks), the way through a portal (scripts/portalcheck.mts) or what an effect reaches (scripts/fxcheck.mts).`,
         refused: "Nothing is written.",
         conflict: "Nothing is written. Export again under another name (--out) and repeat the change there.",
       }[result.status],

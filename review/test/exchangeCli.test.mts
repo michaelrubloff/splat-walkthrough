@@ -98,6 +98,7 @@ test("changes made in the exported file itself survive a second export, and can 
   assert.equal(readFileSync(file, "utf8"), mine);
   const applied = run("import", dir, "--file", file, "--apply");
   assert.equal(applied.status, 0, applied.stdout);
+  assert.match(applied.stdout, /scripts\/portalcheck\.mts.*scripts\/fxcheck\.mts/);
   assert.equal(run("export", dir).status, 0);
   const now = JSON.parse(readFileSync(file, "utf8")) as Exchange;
   assert.ok(now.fields.every((f) => !("base" in f)));

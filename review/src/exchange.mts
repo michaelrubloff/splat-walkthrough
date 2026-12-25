@@ -258,7 +258,8 @@ const PATHS: Record<FieldRef["list"], RegExp> = {
 };
 const TOP_KEYS = ["format", "version", "conventions", "project", "film", "room", "scan", "places", "waypoints", "subjects", "stops", "camera", "rows", "fields"];
 const FIELD_KEYS = ["ref", "path", "value", "unit", "edit", "why", "base"];
-const LENGTHS = ["dwell", "dur", "inDur", "hold", "outDur", "openS", "closeS"];
+const LENGTHS = ["dwell", "dur", "hold", "outDur"];
+const ABOVE_0 = ["speed", "inDur", "openS", "closeS"]; // the film divides by these
 const MAX_M = 10_000;
 const MAX_S = 3600;
 
@@ -288,7 +289,7 @@ const badField = (f: unknown): string | null => {
 
 const limitOf = (path: (string | number)[], unit: ExchangeField["unit"], value: number): string | null => {
   const key = String(path.at(-1));
-  if (key === "speed" && value <= 0) return "must be above 0";
+  if (ABOVE_0.includes(key) && value <= 0) return "must be above 0";
   if (LENGTHS.includes(key) && value < 0) return "must be 0 or more";
   if (unit === "m" && Math.abs(value) > MAX_M) return `must be within ${MAX_M} m`;
   if (unit !== "m" && Math.abs(value) > MAX_S) return `must be within ${MAX_S}`;
@@ -360,6 +361,25 @@ const sideEffects = (before: Exchange, after: Exchange, changes: ExchangeChange[
 };
 
 /**
+ * Clocks of the built film that run backward, by entry: what scripts/portalcheck.mts and scripts/fxcheck.mts fail first.
+ * Read from the resolved times, since a moved waypoint moves a time that is tied to a stop.
+ */
+const clockProblems = (film: FilmDoc): Map<string, string> => {
+  const out = new Map<string, string>();
+  const s = (t: number) => `${t.toFixed(2)} s`;
+  film.track.film?.portals.forEach(({ clock, morphOnly }, i) => {
+    const open = clock.ignite + clock.openS;
+    if (!morphOnly && !(clock.close > open)) out.set(`PORTAL_KEYS[${i}]`, `PORTAL_KEYS[${i}] would start to shut at ${s(clock.close)}, before its ring is open at ${s(open)}.`);
+  });
+  // The film's own effects come first; the ones after them belong to graphics, whose times are not set here.
+  film.track.fx?.items.slice(0, film.values?.effects.length ?? 0).forEach((it, i) => {
+    const end = "tBack" in it ? it.tBack : "tDawn" in it ? it.tDawn : "tMelt" in it ? it.tMelt : Infinity;
+    if (end <= it.t0) out.set(`EFFECTS[${i}]`, `EFFECTS[${i}] would end at ${s(end)}, not after its start at ${s(it.t0)}.`);
+  });
+  return out;
+};
+
+/**
  * Copies files and folders by content, so that nothing in the copy is a link. (On Windows `cpSync` keeps a linked file in
  * a folder as a link, even with `dereference`, and a write to the copy then lands in the project.)
  */
@@ -426,8 +446,11 @@ export const importExchange = async (
       }
     };
     let before: Exchange;
+    let oddBefore: Map<string, string>;
     try {
-      before = (await build(sources)).doc;
+      const built = await build(sources);
+      before = built.doc;
+      oddBefore = clockProblems(built.film);
     } catch (err) {
       return refused(`The film does not build as it is: ${(err as Error).message}`);
     }
@@ -450,9 +473,14 @@ export const importExchange = async (
     try {
       after = await build(next);
     } catch (err) {
-      return refused(`The film does not build with these changes: ${(err as Error).message}`, plan);
+      const tried = plan.changes.slice(0, 5).map((c) => c.line).join(", ");
+      const more = plan.changes.length > 5 ? ` and ${plan.changes.length - 5} more` : "";
+      return refused(`The film does not build with these changes: ${(err as Error).message} Tried: ${tried}${more}.`, plan);
     }
-    const wrong = sideEffects(before, after.doc, plan.changes);
+    const wrong = [
+      ...sideEffects(before, after.doc, plan.changes),
+      ...[...clockProblems(after.film)].filter(([entry]) => !oddBefore.has(entry)).map(([, line]) => line),
+    ];
     if (wrong.length > 0) return answer("refused", { ...plan, changes: [], refusals: wrong });
 
     const done: Partial<ImportResult> = {
