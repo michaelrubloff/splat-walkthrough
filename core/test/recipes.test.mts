@@ -12,7 +12,9 @@ import { bladeCheck, bladeDefaults, bladeLettering, BLADE_H, BLADE_OUT, BLADE_PL
 import { PYLON_CAP_DEFAULT, pylonProblems } from "../src/kinds/pylonPlan.ts";
 import { boardCap, boardGrid, boardSpan } from "../src/kinds/boardPlan.ts";
 import { screenSpan } from "../src/kinds/screenPlan.ts";
-import type { PylonItem } from "../src/gfxPlan.ts";
+import type { FestoonItem, LanternItem, PylonItem } from "../src/gfxPlan.ts";
+import { festoonLayout } from "../src/kinds/festoonPlan.ts";
+import { LANTERN_DESIGN_IDS, lanternLayout } from "../src/kinds/lanternPlan.ts";
 import { applySet, rebuildInput, wallWarnings } from "../src/gfxAdd.ts";
 
 const timeout = { timeout: 10_000 };
@@ -207,7 +209,7 @@ test("only lightTube arrows, lightStrip paint, lightbox signs, callout labels, e
     assert.equal(recipe.selfLit("newsCrawl"), recipe.kind === "ticker");
     assert.equal(recipe.selfLit("classic"), false);
     for (const design of ["glassTube", "ledFlex", "bareTube"]) assert.equal(recipe.selfLit(design), recipe.kind === "neon", design);
-    assert.equal(recipe.selfLit(undefined), recipe.kind === "neon" || recipe.kind === "marquee" || recipe.kind === "screen"); // a neon's, a marquee's or a screen's first design lights the scan
+    assert.equal(recipe.selfLit(undefined), recipe.kind === "neon" || recipe.kind === "marquee" || recipe.kind === "screen" || recipe.kind === "festoon" || recipe.kind === "lantern"); // set dressing's, a neon's, a marquee's or a screen's first design lights the scan
     assert.equal(recipe.selfLit("digital"), recipe.kind === "pylon"); // only a screen lights the scan
     for (const design of ["transitEnamel", "parkTimber", "glassSteel"]) assert.equal(recipe.selfLit(design), false, design);
     for (const design of ["theater", "carnival", "cagedIndustrial"]) assert.equal(recipe.selfLit(design), recipe.kind === "marquee", design);
@@ -225,7 +227,7 @@ test("today's recipes build the same piece with or without the note's point and 
   const wall = { at: { u: 2, v: -1, y: 1.5 }, normal: { u: 0, v: 1 }, along: { u: 1, v: 0 },
     ground: 0.1, width: 3, top: 3, rms: 0.01 };
   for (const recipe of Object.values(RECIPES)) {
-    if (recipe.kind === "label" || recipe.kind === "ticker") continue; // built on the clicked points themselves
+    if (recipe.kind === "label" || recipe.kind === "ticker" || recipe.kind === "festoon") continue; // built on the clicked points themselves
     if (recipe.measures.includes("wall")) continue; // a wall recipe needs the wall fit
     const input = { ...strip, underside: 3, faceToward, text: ["West hall"], at: { ...note.anchor, y: 1.3 } };
     assert.deepEqual(recipe.build({ ...input, at: { ...note.anchor, y: 1.5 }, wall }), recipe.build(input), recipe.kind);
@@ -1395,4 +1397,84 @@ test("first-write hung board picks the largest scale within 3 m if capitals stil
   const legacyBoard = RECIPES.board.build({ ...at4, text: ["UPTOWN"], rebuild: true }).item;
   assert.equal(legacyBoard.scale, undefined);
   assert.ok(boardSpan(legacyBoard as never).w > 3);
+});
+
+// -------------------------------------------------------------------------------------------------- set dressing
+const span = (floor: number | null, sag = 0.3, hits: { what: "cable" | "bulbs"; from: number; to: number }[] = []) =>
+  ({ held: [40, 60] as [number, number], hits, floor, unmeasured: 2, samples: 12, sag });
+const string = { ...note, ground: 0, name: "note1-festoon" };
+/** Three spans measured in real captures: a signal pole to a column, column to column, and a column to a tiled wall. */
+const spans = {
+  poleToColumn: { ...string, at: { u: -5.09, v: 13, y: 3.5 }, end: { u: -0.24, v: 10.66, y: 3.5 } },
+  columnToColumn: { ...string, at: { u: 0, v: 0.22, y: 3.2 }, end: { u: -0.2, v: 10.18, y: 3.5 } },
+  columnToWall: { ...string, at: { u: 6.4, v: 3.92, y: 2.6 }, end: { u: 6.4, v: 9.6, y: 2.6 } },
+};
+const RF = RECIPES.festoon, RL = RECIPES.lantern;
+const layoutOf = (item: Record<string, unknown>) => festoonLayout({ ...item } as unknown as FestoonItem);
+
+test("a string of lights hangs 6 % of its run, flatter where a walker passes beneath, and says when even that is low", timeout, () => {
+  // 5.385 m and 9.966 m at 6 % hang 0.32 and 0.60 m: their lowest glass is well over 2.1 m
+  for (const [input, sag] of [[spans.poleToColumn, 0.32], [spans.columnToColumn, 0.6]] as const) {
+    const { item } = RF.build({ ...input, span: span(0.05) });
+    assert.equal(item.sag, sag);
+    assert.deepEqual([item.from, item.to], [input.at, input.end]);
+    assert.ok(layoutOf(item).low > 2.15);
+    assert.deepEqual(RF.warn!(item, { ...input, span: span(0.05) }), []);
+  }
+  // 2.6 m up over 5.68 m: 0.34 m of sag and 0.21 m of drop leave 2.05 m, so it is pulled flatter by the centimeter
+  const low = { ...spans.columnToWall, span: span(0) }, { item } = RF.build(low);
+  assert.ok((item.sag as number) < 0.34 && (item.sag as number) >= 0.25, `${item.sag}`);
+  assert.ok(layoutOf(item).low >= 2.1 && layoutOf({ ...item, sag: (item.sag as number) + 0.01 }).low < 2.1);
+  assert.equal(RF.build(spans.columnToWall).item.sag, 0.34, "nothing measured: the default");
+  // over a floor 0.4 m higher not even 2 % clears it
+  const high = { ...low, span: span(0.4) }, flat = RF.build(high).item;
+  assert.ok(Math.abs((flat.sag as number) - 0.02 * 5.68) < 0.01, `${flat.sag}`);
+  assert.match(RF.warn!(flat, high).join("\n"), /lowest glass is 1\.\d\d m over the ground, under the 2\.1 m a walker passes beneath: pin both ends 0\.\d\d m higher$/);
+  // the user's own sag stays, with the smaller one that would clear it
+  const own = { ...low, set: { sag: 0.6 } }, kept = RF.build(own).item, [line] = RF.warn!(kept, own);
+  assert.equal(kept.sag, 0.6);
+  const offered = Number(/--set note1-festoon\.sag=(0\.\d+) clears it/.exec(line)![1]);
+  assert.ok(layoutOf({ ...kept, sag: offered }).low >= 2.1 - 1e-9);
+});
+
+test("a string warns of what it meets and of ground nobody captured, and a rebuild keeps its sag and plates", timeout, () => {
+  const walls: [null, { u: number; v: number }] = [null, { u: 0, v: -1 }];
+  const input = { ...spans.columnToWall, walls, span: span(0, 0.3, [{ what: "bulbs", from: 2.1, to: 2.4 }]) };
+  const { item } = RF.build(input);
+  assert.deepEqual(item.walls, walls);
+  assert.match(RF.warn!(item, input).join("\n"), /something in the scan is in the way of the bulbs 2\.1 to 2\.4 m from the first end: look at the stills there, or pin an end elsewhere/);
+  assert.match(RF.warn!(item, { ...input, span: span(null) }).join("\n"), /the ground under it is not captured/);
+  assert.equal(RF.build({ ...input, walls: [null, null] }).item.walls, undefined);
+  const saved = { ...input, sized: RF.sized!(item, input) };
+  const again = RF.build(rebuildInput(RF, saved, applySet({ ...saved, span: span(-1) }, "t0", 8))).item;
+  assert.deepEqual([again.sag, again.walls, again.t0], [item.sag, walls, 8]);
+  assert.throws(() => RF.build({ ...input, end: undefined }), /note1-festoon needs the second note's clicked point: pin it on the structure/);
+  assert.throws(() => RF.build({ ...input, end: { u: 6.4, v: 40, y: 2.6 } }), /the run between its two ends must be between 1 and 15 m/);
+});
+
+test("a hung lantern shortens its chain to clear a walker and a wall one stands on the wall it was measured on", timeout, () => {
+  const under = (underside: number, more: Record<string, unknown> = {}) => ({ ...note, name: "note1-lantern", ground: 0, faceToward, mount: "hang" as const, underside, ...more });
+  const layout = (item: Record<string, unknown>) => lanternLayout(item as unknown as LanternItem);
+  for (const design of LANTERN_DESIGN_IDS) {
+    const free = RL.build(under(4.8, { design })).item;
+    assert.equal(free.drop, undefined, "the design's own, not written");
+    assert.deepEqual(free.at, { ...note.anchor, y: 4.8 });
+    const tight = under(2.9, { design }), { item } = RL.build(tight);
+    assert.ok(layout(item).bottom >= 2.1, `${design}: ${layout(item).bottom}`);
+    assert.deepEqual(RL.warn!(item, tight), []);
+    if (item.drop !== undefined) {
+      const saved = { ...tight, sized: RL.sized!(item, tight) };
+      assert.equal(RL.build(rebuildInput(RL, saved, applySet({ ...saved, underside: 4.8 }, "t0", 8))).item.drop, item.drop);
+    }
+  }
+  assert.equal(typeof RL.build(under(2.9)).item.drop, "number", "0.45 m of lantern does not hang 0.6 m under 2.9 m");
+  const low = under(2.4), short = RL.build(low).item;
+  assert.match(RL.warn!(short, low).join("\n"), /hung here its bottom is 1\.\d\d m over the floor, under the 2\.1 m a walker passes beneath: .*--set note1-lantern\.size=<m>, or use --mount wall/);
+  assert.throws(() => RL.build(under(NaN)), /nothing to hang from above 2\.00,-1\.00/);
+  const fit = { ...wall, at: { u: 2, v: -1, y: 1.9 } };
+  const input = { ...note, name: "note1-lantern", wall: fit }, onWall = RL.build(input).item;
+  assert.deepEqual([onWall.mount, onWall.at, onWall.normal], ["wall", fit.at, fit.normal]);
+  assert.deepEqual(RL.warn!(onWall, input), []);
+  assert.ok(RL.wallSpan!(onWall).top > 1.9 && RL.wallSpan!(onWall).w < 0.5);
+  assert.throws(() => RL.build({ ...input, wall: undefined, mount: "wall" }), /needs the wall at its point/);
 });

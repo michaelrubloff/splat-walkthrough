@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  chooseDesign, flagRefusal, groundDisagreement, groundStop, paintGroundWarning, paintLane, parseArgs, readNotes, readWallFit,
-  setValueProblem, wallPoint, wallWarnings,
+  chooseDesign, endOnWall, flagRefusal, groundDisagreement, groundStop, paintGroundWarning, paintLane, parseArgs, readNotes, readSpan, readWallFit,
+  setValueProblem, spanArgs, spanRefusal, wallPoint, wallWarnings,
 } from "../src/gfxAdd.ts";
 import { formatReport, hasWords, onGround } from "../src/gfxAddReport.ts";
 import type { GfxItem } from "../src/gfxPlan.ts";
@@ -86,9 +86,9 @@ test("a flag the kind does not take is refused, as --post and --src always were"
   const refusal = (args: string) => flagRefusal(parseArgs(args.split(" ")).pieces[0]);
   assert.equal(refusal("--note 1 --kind title --post"), "--post only applies to a label");
   assert.equal(refusal("--note 1 --kind neon --src a.mp4"), "--src only applies to a screen");
-  assert.equal(refusal("--note 1 --kind title --text Hall --mount wall"), "--mount only applies to a board or a screen");
+  assert.equal(refusal("--note 1 --kind title --text Hall --mount wall"), "--mount only applies to a board, a screen or a lantern");
   assert.equal(refusal("--note 1 --kind arrow --to-note 2"),
-    "--to-note only applies to a route, a paint strip or a ticker. Use --target <u,v> or --target-note <N> to aim an arrow.");
+    "--to-note only applies to a route, a paint strip, a ticker or a festoon. Use --target <u,v> or --target-note <N> to aim an arrow.");
   assert.equal(refusal("--note 1 --kind route --target-note 2"),
     "--target-note only applies to an arrow. Use --to <u,v>, --to-note <N> or --along-walk <m> to end a path.");
   assert.match(refusal("--note 1 --kind ticker --text Live --to 5,5")!, /^--to only applies to a route or a paint strip\. A ticker takes its other end from --to-note only\.$/);
@@ -97,6 +97,11 @@ test("a flag the kind does not take is refused, as --post and --src always were"
   assert.equal(refusal("--note 1 --kind arrow --text Hi"), "an arrow takes no --text");
   assert.equal(refusal("--note 1 --kind screen --src a.mp4 --text Hi"), "a screen takes no --text: it shows the clip given with --src");
   assert.equal(refusal("--note 1 --kind neon --text Open --ground 0"), "a neon takes no --ground: it goes on the wall at the pin");
+  assert.equal(refusal("--note 1 --kind festoon --to-note 2 --text Hi"), "a festoon takes no --text");
+  assert.equal(refusal("--note 1 --kind lantern --text Hi"), "a lantern takes no --text");
+  assert.equal(refusal("--note 1 --kind festoon --to-note 2 --ground 0"), "a festoon takes no --ground: it runs between its two notes' points");
+  assert.equal(refusal("--note 1 --kind festoon --to 5,5"), "--to only applies to a route or a paint strip. A festoon takes its other end from --to-note only.");
+  assert.equal(refusal("--note 1 --kind lantern --mount hang --ground 0"), undefined);
   assert.equal(refusal("--note 1 --kind ticker --text Live --to-note 2 --ground 0"), "a ticker takes no --ground: it runs between its two notes' points");
   for (const fine of ["--note 1 --kind arrow --target-note 2 --ground 0 --t0 1 --design lightTube", "--note 1 --kind paint --text Exit --glyph left --to-note 2",
     "--note 1 --kind board --text Gate --mount hang --ground 0", "--note 1 --kind screen --src a.mp4 --mount wall", "--note 1 --kind label --text A --post",
@@ -127,8 +132,8 @@ test("the report reads every kind's words from one table, and every upright kind
   assert.equal(words({ kind: "label", text: " ", sub: "Cast iron" }), true);
   assert.equal(words({ kind: "paint", glyphs: ["left"] }), false, "a row of glyphs alone");
   assert.equal(words({ kind: "dimension", caption: "" }), false);
-  for (const kind of ["arrow", "route", "screen"]) assert.equal(words({ kind }), false, kind);
-  assert.deepEqual(["arrow", "route", "paint", "dimension", "title", "sign", "label", "neon", "board", "blade", "pylon", "marquee", "ticker", "screen"]
+  for (const kind of ["arrow", "route", "screen", "festoon", "lantern"]) assert.equal(words({ kind }), false, kind);
+  assert.deepEqual(["arrow", "route", "paint", "dimension", "title", "sign", "label", "neon", "board", "blade", "pylon", "marquee", "ticker", "screen", "festoon", "lantern"]
     .filter(kind => onGround({ kind } as GfxItem)), ["route", "paint"]);
 });
 
@@ -340,8 +345,8 @@ test("CLI refuses a flag the kind does not take before measuring or writing anyt
   p.measure({ samples: ["+0.000", "+0.005", "+0.010"] });
   const before = p.items();
   for (const [args, message] of [
-    [["--note", "1", "--kind", "title", "--text", "Hall", "--mount", "wall"], /--mount only applies to a board or a screen/],
-    [["--note", "1", "--kind", "arrow", "--to-note", "4"], /--to-note only applies to a route, a paint strip or a ticker\. Use --target/],
+    [["--note", "1", "--kind", "title", "--text", "Hall", "--mount", "wall"], /--mount only applies to a board, a screen or a lantern/],
+    [["--note", "1", "--kind", "arrow", "--to-note", "4"], /--to-note only applies to a route, a paint strip, a ticker or a festoon\. Use --target/],
     [["--note", "1", "--kind", "route", "--along-walk", "6", "--target", "1,1"], /--target only applies to an arrow/],
     [["--note", "1", "--kind", "arrow", "--text", "Hi"], /an arrow takes no --text/],
   ] as [string[], RegExp][]) {
@@ -695,4 +700,20 @@ test("CLI done and self-lit tiles pick the sharpest clear frame, ground keeps fo
   const routeDone = tiles.find(tile => tile.piece === "note1-route" && tile.role === "done")!.frame;
   const routeGround = tiles.find(tile => tile.piece === "note1-route" && tile.role === "ground")!.frame;
   assert.equal(routeDone, routeGround, "ground piece keeps its footprint frame");
+});
+
+test("a string's end holds on something or is refused by its note, and takes a plate only on a wall it leaves squarely", timeout, () => {
+  const span = { held: [40, 0.4], hits: [{ what: "cable", from: 1, to: 1.2 }], floor: null, unmeasured: 3, samples: 9, sag: 0.3 };
+  const fit = readSpan("spanclear says\n" + JSON.stringify({ ...span, extra: 1 }) + "\n");
+  assert.deepEqual(fit, span);
+  assert.equal(spanRefusal(fit, ["note 3", "note 4"]), "note 4 holds on nothing here: pin it on the wall, column or beam itself");
+  assert.equal(spanRefusal({ ...fit, held: [4.9, 0] }, ["note 3", "note 4"]), "note 3 and note 4 hold on nothing here: pin it on the wall, column or beam itself");
+  assert.equal(spanRefusal({ ...fit, held: [5, 15] }, ["note 3", "note 4"]), undefined);
+  for (const bad of ["", "{}", JSON.stringify({ ...span, held: [1] }), JSON.stringify({ ...span, hits: [{ what: "x" }] })]) assert.throws(() => readSpan(bad), /spanclear printed no span/);
+  assert.deepEqual(spanArgs({ u: 0, v: 1, y: 3 }, { u: 5, v: 1, y: 3.2 }, 0.3, 0.18), ["0,1,3", "5,1,3.2", "--sag", "0.3", "--drop", "0.18", "--json"]);
+  const pin = { u: 0, v: 0, y: 3 }, wall = (angle: number, u = 0.03) => ({ at: { u, v: 0.01, y: 3 }, normal: { u: Math.cos(angle * Math.PI / 180), v: Math.sin(angle * Math.PI / 180) },
+    along: { u: 0, v: 1 }, ground: 0, width: 3, top: 4, rms: 0.01 });
+  assert.deepEqual(endOnWall(pin, { u: 5, v: 0, y: 3 }, wall(50)), { at: { u: 0.03, v: 0.01, y: 3 }, normal: wall(50).normal });
+  assert.equal(endOnWall(pin, { u: 5, v: 0, y: 3 }, wall(70)), undefined, "along the wall");
+  assert.equal(endOnWall(pin, { u: 5, v: 0, y: 3 }, wall(0, 0.2)), undefined, "the wall is not at the pin");
 });
