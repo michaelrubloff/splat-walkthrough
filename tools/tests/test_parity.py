@@ -23,6 +23,8 @@ PLY = b"ply\nformat ascii 1.0\nelement vertex 0\nend_header\n"
 FILM = {"name": "plain", "kind": "plain", "base": "chambers", "adapters": ["hyperframes"], "backends": ["webgpu"],
         "frames": [0, 5], "exercises": "the camera"}
 
+WINDOW_KEYS = dict.fromkeys(("engineKey", "compileKey", "viewKey", "sceneKey", "fxKey", "walkKey"), "1")
+
 
 class Folder(unittest.TestCase):
     def setUp(self):
@@ -199,11 +201,18 @@ class CompareTests(Folder):
             self.assertEqual(sheet.size, (3 * 40 + 16, 30))
 
     def test_keys_and_times(self):
-        self.assertEqual(compare.compare_keys({"a": 1}, {"a": 1, "new": 2}), {"status": "identical"})
-        self.assertEqual(compare.compare_keys({"a": 1, "b": 2}, {"a": 1})["note"], "changed: b")
-        self.assertEqual(compare.compare_keys({"a": 1, "b": None}, {"a": 1, "b": None}),
-                         {"status": "failed", "error": "missing on both sides: b"})
-        self.assertEqual(compare.compare_keys({"a": None}, {"a": 1})["note"], "changed: a")
+        self.assertEqual(compare.compare_keys(WINDOW_KEYS, {**WINDOW_KEYS, "new": 2}), {"status": "identical"})
+        self.assertEqual(compare.compare_keys(WINDOW_KEYS, {**WINDOW_KEYS, "fxKey": "2"})["note"], "changed: fxKey")
+        self.assertEqual(compare.compare_keys({**WINDOW_KEYS, "walkKey": None}, WINDOW_KEYS),
+                         {"status": "different", "note": "changed: walkKey"})
+        old = {**WINDOW_KEYS, "walkKey": None}  # as a version before that key
+        self.assertEqual(compare.compare_keys(old, old), {"status": "identical", "note": "not compared: walkKey"})
+        self.assertEqual(compare.compare_keys(old, {**old, "engineKey": "2"}),
+                         {"status": "different", "note": "changed: engineKey; not compared: walkKey"})
+        for key in ("engineKey", "viewKey", "sceneKey", "fxKey"):
+            lost = {**old, key: None}
+            self.assertEqual(compare.compare_keys(lost, {**lost, "compileKey": "2"}), {
+                "status": "failed", "error": f"missing on both sides: {key}; changed: compileKey; not compared: walkKey"})
         self.assertEqual(compare.compare_keys({}, {})["status"], "failed")
         busy, calm = [30.0] * 5, [10.0] * 5
         self.assertEqual(compare.compare_times([calm, busy], [busy, calm], 10)["status"], "identical")
@@ -572,6 +581,25 @@ class RunTests(Folder):
         self.assertEqual((record["exitCode"], record["results"], len(record["notCompared"])), (2, [], 1))
         self.assertIn("**all identical**", self.report())
 
+    def test_two_versions_without_a_later_key_are_still_compared(self):
+        def start(folder, action, **spec):
+            for frame in spec["frames"]:
+                kit.write(Path(spec["out"]) / "made", "")
+                Image.new("RGB", (64, 36), (100, 100, 100)).save(Path(spec["out"]) / f"{frame}.png")
+            keys = {**WINDOW_KEYS, "walkKey": None, "engineKey": engines[Path(spec["out"]).name]}
+            end = {"state": "done", "pid": 1, "result": {"keys": keys, "frameMs": []}}
+            return mock.Mock(**{"wait.return_value": end, "cancel.return_value": end})
+        for engines, code, said in (({"base": "a", "branch": "a"}, 0, "| identical; not compared: walkKey |"),
+                                    ({"base": "a", "branch": "b"}, 1, "| **different**; changed: engineKey; not compared: walkKey |")):
+            shutil.rmtree(self.out, ignore_errors=True)
+            with self.subTest(code), mock.patch.object(jobs, "start", side_effect=start), mock.patch("builtins.print"), \
+                    mock.patch.object(parity, "ROOT", self.folder / "own"), mock.patch.object(parity, "ready_review"), \
+                    mock.patch.object(parity, "make_project"), mock.patch.object(parity, "gpu_load", return_value="none"):
+                (self.folder / "own/review/node_modules").mkdir(parents=True, exist_ok=True)
+                self.assertEqual(parity.main(["run", "--base", str(ROOT), "--branch", str(ROOT), "--kit", str(self.kit), "--out",
+                                              str(self.out), "--films", "plain-chambers", "--checks", "window"]), code)
+                self.assertIn(said, self.report())
+
     def test_each_side_is_built_and_served_from_its_own_checkout(self):
         sides = {side: self.folder / f"{side}-checkout" for side in parity.SIDES}
         for root in sides.values():
@@ -593,7 +621,7 @@ class RunTests(Folder):
                 Image.new("RGB", (64, 36), (100, 100, 100)).save(Path(spec["out"]) / f"{frame}.png")
             if action == "window":
                 served.append((side_of(spec["project"]), Path(spec["out"]).name, Path(spec["review"])))
-            end = {"state": "done", "pid": 1, "result": {"keys": {"engineKey": "a"}, "frameMs": [1.0]}}
+            end = {"state": "done", "pid": 1, "result": {"keys": WINDOW_KEYS, "frameMs": [1.0]}}
             return mock.Mock(**{"wait.return_value": end, "cancel.return_value": end})
         with mock.patch.object(parity, "run_tool", side_effect=tool), mock.patch.object(jobs, "start", side_effect=start), \
                 mock.patch.object(parity, "ROOT", sides["base"]), mock.patch.object(parity, "gpu_load", return_value="none"), \

@@ -7,6 +7,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from paritylib import jobs
 
 CROP = (480, 270)
+KEYS = ("engineKey", "viewKey", "sceneKey", "fxKey")  # every review window has these
+LATER_KEYS = ("compileKey", "walkKey")  # older versions lack them
 
 
 def compare(a, b, crop=None):
@@ -69,12 +71,16 @@ def write_crop(first, second, peak, path):
 
 
 def compare_keys(a, b):
-    """How the review window's keys of a film differ. A key that neither side has says nothing, so it is a failure."""
-    lost = [key for key in {**a, **b} if a.get(key) is None and b.get(key) is None]
-    if lost or not a:
-        return {"status": "failed", "error": "missing on both sides: " + ", ".join(lost) if lost else "the base has no keys"}
+    """How the review window's keys of a film differ. A key that neither side has says nothing: that is a failure, or only
+    a note for one that older versions lack."""
+    lost = [key for key in dict.fromkeys([*KEYS, *a, *b]) if a.get(key) is None and b.get(key) is None]
     changed = [key for key in a if a[key] != b.get(key)]
-    return {"status": "different" if changed else "identical", **({"note": "changed: " + ", ".join(changed)} if changed else {})}
+    failed, skipped = ([key for key in lost if (key in LATER_KEYS) == later] for later in (False, True))
+    said = "; ".join(f"{what}: {', '.join(keys)}" for what, keys in (
+        ("missing on both sides", failed), ("changed", changed), ("not compared", skipped)) if keys)
+    if failed:
+        return {"status": "failed", "error": said}
+    return {"status": "different" if changed else "identical", **({"note": said} if said else {})}
 
 
 def compare_times(base, branch, slower_percent):
@@ -103,7 +109,7 @@ def outcome(row):
     if row["check"] == "time":
         return ("**slower**, " if row["status"] == "different" else "") + row["note"]
     if row["status"] == "identical":
-        return "identical"
+        return "identical" + (f"; {row['note']}" if row.get("note") else "")
     parts = ["**different**"]
     if row.get("max"):
         parts.append(f"max {row['max']}, mean {row['mean']:.4f}, {100 * row['share']:.2f}% of pixels")

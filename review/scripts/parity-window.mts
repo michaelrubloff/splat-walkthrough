@@ -3,6 +3,7 @@
 // exact Final frames as PNG, and writes the film's keys, the backend and, when asked, frame times as JSON.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { FilmDoc } from "../src/film-types.ts";
 import { closeChrome, headlessChrome, launchChrome, type Chrome } from "./cdp.mts";
 import { inspect, openPage } from "./liveWindow.mts";
 
@@ -14,7 +15,7 @@ const limit = (label: string) => {
   clearTimeout(timer);
   timer = setTimeout(() => stop.abort(Error("Timed out waiting for " + label)), 240_000);
 };
-const keys = ["engineKey", "compileKey", "viewKey", "sceneKey", "fxKey", "walkKey"] as const;
+const keys = ["engineKey", "compileKey", "viewKey", "sceneKey", "fxKey", "walkKey"] as const satisfies readonly (keyof FilmDoc)[];
 
 let chrome: Chrome | undefined;
 let open = false;
