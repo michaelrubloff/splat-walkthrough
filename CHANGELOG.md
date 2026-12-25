@@ -18,7 +18,11 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 - `tools/addplace.py` takes the same formats for a second place or a sky. Run `tools/engine_sync.py` to give an existing project this version.
 - A film made with `--from` on the same linked scan also shares the review window's saved decoded scan, if there is one, so its first open is fast.
 - The review window's saved decoded scan now follows the exact Radix build, not only its version number. The first open of each project after this update decodes the scan once more.
+- The review window no longer shows a "no such file or directory" error now and then when an agent or an editor saves
+  a film file by writing a temporary copy and renaming it.
 - Radix is updated to release 0.0.2, which rejects cut-off gzip SPZ files and fixes a texture error on WebGL2 in Chrome. The first time the review window opens a scan after the update it decodes it again, so that open is slower. Existing projects keep their pinned Radix until you run `python -I tools/engine_sync.py <project>` and `npm install` in the project.
+- HyperFrames renders of more than one frame no longer stop after the first frame on a machine without WebGPU
+  ("capture_disk stalled ... stuck at 1") `[hf-timers]`. Run `tools/engine_sync.py` to update an existing project.
 - Projects now share the Python tools' decoded splats in `~/splat-cache` (override with `SPLAT_CACHE`).
   Run `tools/engine_sync.py` to update an existing project's tools. Old local arrays stay until you choose
   `clean.py <project> --caches --apply`. Preview inactive project caches with
