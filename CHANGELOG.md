@@ -10,6 +10,8 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- A film's effects can be heard. `SOUNDS = [{ on: "effects" }]` in `src/blocking.ts` gives each effect its kind's own sound, on the effect's clock; entries can change the level, pick a sound, silence one effect or add a sound with no effect (`guide-effects.md`, "Sound"). The sounds are synthesized as the final mix is made and `public/ambience.wav` is not changed. A film without the line mixes exactly as before. For an existing project: run `tools/engine_sync.py`, then add `import type { SoundCue } from "./sound.ts";` and `export const SOUNDS: SoundCue[] = [];` to its `src/blocking.ts` by hand.
+- `mixbed.py` and `mixvo.py` take `--sound-only`: they write `public/mix.wav` and stop, so a mix can be heard before there is a master.
 - A film can start from a compressed PLY, SPZ, SOG (`.sog` or its `meta.json`), `.splat`, `.ksplat`, LCC or LCC2 scan. `new_scan.py --scan <file>` converts it to a standard PLY beside the project and links that; `--ply` still works. The scan itself is never changed, and a second film reuses the converted file `[scan-formats]`. A plain PLY is linked as before, with no conversion and no download.
 - The first scan that needs converting downloads the converter, `splat-transform` 3.13.1. It takes about 250 MB in `~/splat-engines` (`SPLAT_ENGINES` moves it), once per machine.
 - These formats store rounded values, so some quality is lost. Use the original PLY if you have it. On Queensboro Plaza (10,911,308 splats), converting a 273 MB SPZ v4 produced a 2.58 GB PLY.

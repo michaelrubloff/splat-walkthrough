@@ -240,7 +240,8 @@ test("nothing that draws imports the sound code", { timeout: 30000 }, async t =>
 });
 
 test("sound files in director-room match core byte for byte", timeout, () => {
-  for (const f of ["src/sound.ts", "src/soundState.ts", "scripts/export-timeline.mts"]) {
+  for (const f of ["src/sound.ts", "src/soundState.ts", "scripts/export-timeline.mts",
+    "tools/effectsound.py", "tools/mixbed.py", "tools/mixvo.py", "TOOLS.md"]) {
     const source = readFileSync(join(root, "core", f));
     assert.ok(existsSync(join(DIRECTOR_FIXTURE, f)) && source.equals(readFileSync(join(DIRECTOR_FIXTURE, f))), `Sync director-room/${f} from core/${f}`);
   }
