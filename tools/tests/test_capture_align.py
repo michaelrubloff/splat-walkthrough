@@ -226,6 +226,18 @@ class AlignTests(unittest.TestCase):
                              set(align.LIMITS) - {"cameras"})
             self.assertEqual(align.best_turn(model._replace(points=points), room()[1])[1], "identity")
 
+    def test_which_points_are_used(self):
+        points = room()[0].points
+        self.assertEqual(align.sample_points(points)[1], 3)
+        some = points._replace(sightings=np.where(np.arange(len(points.ids)) < 300, 3, 2))
+        xyz, least = align.sample_points(some)
+        self.assertEqual((len(xyz), least), (len(points.ids), 2))  # too few seen 3 times
+        self.assertEqual(align.sample_points(points._replace(sightings=points.sightings * 0 + 1)), (None, 0))
+        many = poses.Points(np.arange(30000), np.random.default_rng(0).random((30000, 3)), None, np.full(30000, 3))
+        first = align.sample_points(many)[0]
+        self.assertEqual(len(first), align.SAMPLE)
+        np.testing.assert_array_equal(first, align.sample_points(many)[0])
+
     def test_cameras_outside_and_close(self):
         model, _ = room()
         images = [i._replace(t=i.t + 40) if k < 3 else i for k, i in enumerate(model.images)]

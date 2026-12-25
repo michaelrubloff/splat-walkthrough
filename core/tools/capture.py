@@ -237,9 +237,9 @@ def show(report, unit):
         "refit": lambda c, m: f"wants to move {cm(c['move'])} (limit {cm(m['moveOfSize'] * size)}), turn "
                               f"{number(c['turnDeg'])} degrees (limit {m['turnDeg']:g}), scale {number(c['scale'], 4)} "
                               f"(limit {m['scale']:.1%})" + ("" if c["settled"] else "; it did not settle"),
-        "nudge": lambda c, m: f"the least noticed small error ({c['weakest']}) scores {number(c['times'])} times worse "
+        "nudge": lambda c, m: f"the least noticed small error ({c['weakest']}) puts it {number(c['times'])} times as far off "
                               f"(limit {m['times']:g})",
-        "repeat": lambda c, m: f"the next best place scores {number(c['times'])} times worse (limit {m['times']:g})"
+        "repeat": lambda c, m: f"the next best place is {number(c['times'])} times as far off (limit {m['times']:g})"
                                + (f", {number(c['away'] * unit)} m away" if c["away"] else ""),
         "cameras": lambda c, m: f"{c['insideShare']:.0%} inside the scan (limit {m['insideShare']:.0%}); nearest solid splat "
                                 f"{cm(c['nearest'])}; {c['nearCount']} within 25 cm"
@@ -250,6 +250,8 @@ def show(report, unit):
     for name, c in report["checks"].items():
         text = c["why"] if c["result"] == "not possible" else say_how[name](c, c["limits"])
         print(f"  {name:<9} {c['result']:<13} {text}")
+    if report["leastSightings"] == 2:
+        print("  few points were seen in 3 photos or more, so points seen in 2 were used as well")
 
 
 ENDS = {
@@ -270,7 +272,7 @@ def run_checks(source, photos, scene, fit=None, origin=None, accept=False):
     if fit is None:
         fit, origin, _ = align.best_turn(model, scan)
         if origin == "turn":
-            x, y, z, w = Rotation.from_matrix(fit.turn).as_quat(canonical=True)
+            x, y, z, w = np.round(Rotation.from_matrix(fit.turn).as_quat(canonical=True), 3) + 0.0
             print(f"the scan is turned against its capture: using the right-angle turn [{x:.3f}, {y:.3f}, {z:.3f}, {w:.3f}]")
     report, new = align.check(model, scan, fit)
     if accept:
