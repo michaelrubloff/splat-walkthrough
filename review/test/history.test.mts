@@ -562,3 +562,31 @@ test("a journal write retries while Windows holds the file for a moment (EPERM),
     syncBuiltinESMExports();
   }
 }));
+
+test("a file or folder that goes away while the history reads it counts as absent, and the other changes are kept", timeout, t => project(dir => {
+  const history = openHistory(dir);
+  // An edit's temp file is renamed over the film file between the scan's look at it and its read
+  const temp = join(dir, "src/.blocking.ts.1.tmp");
+  const gone = join(dir, "src/gone");
+  writeFileSync(temp, "edited");
+  mkdirSync(gone);
+  const { readFileSync: read, readdirSync: list } = fs;
+  t.mock.method(fs, "readFileSync", (...args: Parameters<typeof read>) => {
+    if (args[0] === temp && existsSync(temp)) renameSync(temp, join(dir, blocking));
+    return read(...args);
+  });
+  t.mock.method(fs, "readdirSync", ((...args: Parameters<typeof list>) => {
+    if (args[0] === gone) rmSync(gone, { recursive: true, force: true });
+    return list(...args);
+  }) as typeof list);
+  syncBuiltinESMExports();
+  try {
+    assert.equal(history.record(["src/.blocking.ts.1.tmp"], "outside", outside), null);
+    const step = history.record(["src"], "outside", outside)!;
+    assert.deepEqual(step.files.map(f => [f.rel, f.before, f.after]), [[blocking, hash(original), hash("edited")]]);
+    assert.equal(existsSync(gone), false, "the folder went away during the scan");
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+}));

@@ -57,6 +57,16 @@ export const outsideLabel = "file changed outside the window";
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const posix = (rel: string) => rel.replaceAll("\\", "/");
 
+/** Null when the path is gone: an edit's temp file is renamed away between the scan seeing it and reading it. */
+function unlessGone<T>(read: () => T): T | null {
+  try {
+    return read();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+}
+
 function replaceFile(path: string, contents: string | Buffer) {
   const temp = join(dirname(path), randomUUID() + ".tmp");
   try {
@@ -171,9 +181,13 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
       if (stat?.isDirectory()) {
         // By the name the history knows: on Windows a case-only rename (Foo.ts to foo.ts) is then no change, instead of
         // a delete and a create whose undo the case-insensitive file system refuses.
-        for (const entry of readdirSync(path)) visit(canonicalName(rel + "/" + entry));
+        for (const entry of unlessGone(() => readdirSync(path)) ?? []) visit(canonicalName(rel + "/" + entry));
       } else if (stat?.isFile()) {
-        const bytes = readFileSync(path);
+        const bytes = unlessGone(() => readFileSync(path));
+        if (!bytes) {
+          found.set(rel, null);
+          return;
+        }
         const hash = digest(bytes);
         const binary = bytes.includes(0) || !isUtf8(bytes);
         if (!binary && !existsSync(join(blobs, hash))) replaceFile(join(blobs, hash), bytes);

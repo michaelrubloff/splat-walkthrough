@@ -1,10 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { PageBuild } from "../src/build.mts";
 import { startServer } from "../src/server.mts";
 import {
@@ -1038,4 +1041,39 @@ test("watchDirectoryTree keeps firing across atomic renames, subsequent writes, 
   seen.length = 0;
   writeFileSync(join(subDir, "item.ts"), "export const X = 1;\n", "utf8");
   await waitForMatch((n) => n === "extra/item.ts", "write inside newly created subdirectory");
+});
+
+test("rapid atomic edits from another process give no error event, and the last one is built and in the history", TEST_TIMEOUT, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "watch-race-"));
+  mkdirSync(join(dir, "src"));
+  mkdirSync(join(dir, "review/out"), { recursive: true });
+  writeFileSync(join(dir, "review/out/film.json"), '{"engineKey":"test"}');
+  const target = join(dir, "src/blocking.ts");
+  writeFileSync(target, "0");
+  const errors: string[] = [];
+  let built = "";
+  const watcher = watchProject(dir, {
+    rebuild: async () => {
+      built = readFileSync(target, "utf8");
+      return emptyBundle(built);
+    },
+    dispose: async () => {},
+  }, event => { if (event.type === "error") errors.push(event.message); }, {
+    exportCommand: () => ({ command: process.execPath, args: ["-e", ""] }),
+  });
+  t.after(() => { watcher.close(); rmSync(dir, { recursive: true, force: true }); });
+  // The writer must be another process: this one's own edits cannot land while the watcher is reading.
+  const edits = 300;
+  const filmEdit = pathToFileURL(resolve(import.meta.dirname, "../src/filmEdit.mts")).href;
+  const writer = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { editProjectFile } from ${JSON.stringify(filmEdit)};
+    for (let i = 1; i <= ${edits}; i++) editProjectFile(process.argv[1], "src/blocking.ts", () => String(i));
+  `, dir], { stdio: ["ignore", "ignore", "inherit"] });
+  t.after(() => { writer.kill(); });
+  const [code] = await once(writer, "exit");
+  assert.equal(code, 0);
+  await waitFor(() => built === String(edits));
+  const last = watcher.history.list().flatMap(step => step.files).find(file => file.rel === "src/blocking.ts");
+  assert.equal(last?.after, createHash("sha256").update(String(edits)).digest("hex"));
+  assert.deepEqual(errors, []);
 });
