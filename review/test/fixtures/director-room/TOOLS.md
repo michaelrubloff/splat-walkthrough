@@ -98,6 +98,7 @@ on WebGPU in Remotion or HyperFrames.
 ```
 src/gfxItems.ts                       the items: places in the room frame (meters), sizes, text, the second each starts
 node scripts/gfx-add.mts              add, check and render stills for Library pieces from notes (--fields, --set, --dry-run, --stills-only, --no-stills, --python)
+                                      --stills-only runs export-gfx and gfxcover before the stills, prints the full check report, exits 1 on FAIL, and leaves src/gfxItems.ts and saved sizes unchanged
 tools/gfxstills.py --tiles-file <f> --out tools/out/gfx/sheet.jpg
                                       render selected frames with graphics on and off (one launch per state). PlayCanvas
                                       batches sparse frames in request order with original film inputs. gfx-add writes
@@ -169,8 +170,9 @@ then works in that place's own frame, with its own files (`tools/out/clearance_1
 its entry in `src/generated/floors.json`). Without the flag a tool works on the first place, as in any project.
 
 ```
-tools/addplace.py <name> <ply> [--sky <ply>]   link another capture into public/ and add it to src/scene.json
-tools/addplace.py --sky <ply> [--place <name>] give a place a sky file; raises "far" to reach it, and records how near
+tools/addplace.py <name> <scan> [--sky <sky>]  link another capture into public/ and add it to src/scene.json; takes
+                                               the formats of scanin.py, and --lod <n> for an LCC or LCC2 level
+tools/addplace.py --sky <sky> [--place <name>] give a place a sky file; raises "far" to reach it, and records how near
                                                its dome comes ("skyNear": a night's stars must be nearer)
 tools/floorplane.py U,V U,V [--place ...]      a floor map for evenly sloping ground: one plane fitted along a line
 node scripts/portalcheck.mts                   the crossing check: through each ring once, well inside it, fully open;
@@ -195,6 +197,10 @@ It records inspection only. Resolve people permissions in Scene notes and run th
 ```
 tools/plystats.py <ply>             splat count, bounds, axis histograms (find up and the floor), colors, scales
 tools/proj.py <ply> <out.png>       density projections onto the three axis planes
+tools/scanin.py                     used by new_scan.py and addplace.py, not run by itself: recognizes a scan and converts
+                                    compressed PLY, SPZ, SOG, .splat, .ksplat, LCC and LCC2 to a standard PLY beside the
+                                    project. First use downloads splat-transform (about 250 MB, in ~/splat-engines).
+                                    .ksplat, LCC and LCC2 are untested on real captures
 tools/scene.py                      scene access and one decoded splat array per capture in ~/splat-cache
 tools/floorfit.py [box] [--skip b]  floor plane in the room frame: slope (mm/m) and height, for leveling (scene.json rot)
 tools/walls.py h0,h1 U0,V0,U1,V1    wall line fits near seed segments (room frame)
