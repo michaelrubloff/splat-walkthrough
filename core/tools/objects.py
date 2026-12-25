@@ -19,6 +19,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import unicodedata
 
 import numpy as np
 
@@ -34,9 +35,12 @@ from objects_propose import VOXEL, SIZE, CHUNK, MAX_PROPOSALS
 AGENT_CONFIRM = "drafts"  # Confirmation policy for the later review step.
 MAX_LINES = 30  # Includes the summary of omitted groups.
 FLAG_SCORE = .5  # Suspected cuts and mergers require review.
-CONFIDENCE = "Confidence weighs position and coverage. One sighting limits it to 0.60. ? review."
+CONFIDENCE = "Confidence is position, coverage and warnings, not the odds it is an object. ? review."
+RECALL = ("Suggestions only. This misses most objects (found 14 of 52 in trials): mark the rest.",
+          "? marks a shape warning, not how likely a group is to be an object.")
 CARRY_FILL = .8  # Minimum fraction of old cells still occupied.
 CARRY_COLOR = .05  # Maximum change of any dominant RGB channel.
+CARRY_SHARE = .8  # The main color must keep this much of its share, as strict as the cell rule.
 AGREE = .25  # Separation in meters that reduces two-view position confidence to zero.
 DOUBTFUL = .6  # Scores below this get an explanation.
 NAME_SCORE = {"user": 1., "seen": .9, "once": .6, "guess": .3}  # Name evidence.
@@ -47,6 +51,9 @@ MAX_NUMBER = 255  # Per-place object tags fit in one byte.
 NEAR_FACTOR = 50  # Near distance in median splat radii, a survey quality heuristic.
 FORMAT = "splat-walkthrough-objects"
 SHAPE = "splat-walkthrough-object-shape"
+JOINERS = "\u200c\u200d"  # Persian and Hindi spelling needs these two invisible characters.
+NAME_LENGTH = 120  # Characters in a name or synonym.
+MAX_WORDS = 50  # Synonyms for one object.
 ROOT = Path(scene.ROOT)
 FILE = ROOT / "src/objects.json"
 
@@ -66,6 +73,36 @@ def digest(data):
 
 def confirmation_digest(e):
     return digest([e["name"], e["at"], e["size"], e["yawDeg"], e["shape"]["digest"]])
+
+
+class Inventory(dict):
+    """The manifest plus the fingerprint of the file it was read from."""
+    stamp = None
+
+
+def file_stamp():
+    return hashlib.sha256(FILE.read_bytes()).hexdigest() if FILE.exists() else None
+
+
+@contextmanager
+def one_writer():
+    """An operating system lock, released even if the process is stopped."""
+    path = ROOT / "tools/out/objects.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+b") as f:
+        try:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX)
+        except ImportError:
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)  # waits up to ten seconds
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def atomic(path, data):
@@ -109,9 +146,12 @@ def validate(doc):
 
 def load():
     if not FILE.exists():
-        return dict(format=FORMAT, version=1, places={}, objects=[])
-    doc = json.loads(FILE.read_bytes())
+        return Inventory(format=FORMAT, version=1, places={}, objects=[])
+    data = FILE.read_bytes()
+    doc = json.loads(data)
     validate(doc)
+    doc = Inventory(doc)
+    doc.stamp = hashlib.sha256(data).hexdigest()
     for e in doc["objects"]:
         if e.get("confirmed") and e["confirmed"]["digest"] != confirmation_digest(e):
             e["confirmed"] = None
@@ -151,7 +191,10 @@ def metadata(doc):
         score(e)
 
 
+@one_writer()
 def save(doc, shapes):
+    require(getattr(doc, "stamp", None) == file_stamp(),
+            "src/objects.json changed meanwhile, nothing saved. Run the command again.")
     metadata(doc)
     validate(doc)
     old = {e["id"]: e for e in load()["objects"]}
@@ -162,7 +205,8 @@ def save(doc, shapes):
             if e.get("confirmed") and e["confirmed"]["digest"] != confirmation_digest(e):
                 e["confirmed"] = None
             if key not in shapes:
-                read_shape(e)
+                if "problem" not in e:
+                    read_shape(e)
                 continue
             shape = shapes[key]
             require(digest(shape) == e["shape"]["digest"], "wrong shape digest")
@@ -173,6 +217,7 @@ def save(doc, shapes):
                 backups[path] = backup
             atomic(path, shape)
         atomic(FILE, doc)
+        doc.stamp = file_stamp()
     except Exception:
         for path, backup in backups.items():
             os.replace(backup, path)
@@ -466,21 +511,54 @@ def average(colors):
     return np.average([c["rgb"] for c in colors], axis=0, weights=[c["share"] for c in colors])
 
 
-def same_finish(reference, mean, colors):
-    nearest = min(np.max(abs(np.array(reference) - c["rgb"])) for c in colors)
-    return min(nearest, np.max(abs(average(colors) - mean))) <= CARRY_COLOR
+def same_finish(reference, share, mean, colors):
+    """The mean survives a different palette split. Otherwise the main color must still cover its area."""
+    kept = sum(c["share"] for c in colors if np.max(abs(np.array(reference) - c["rgb"])) <= CARRY_COLOR)
+    return kept >= CARRY_SHARE*share or np.max(abs(average(colors) - mean)) <= CARRY_COLOR
 
 
-def check(doc, repair=False, offset=0):
+def current_place(k):
+    """The place as it is now, or the reason that it cannot be read."""
+    if not 0 <= k < len(scene.DEFS):
+        return None, f"place {k} is not in src/scene.json"
+    try:
+        return place_record(k), None
+    except (OSError, ValueError, IndexError):
+        return None, f"cannot read the scan of place {k}"
+
+
+def mark_problems(doc, unreadable):
+    """Set aside each entry that cannot be used. Its previous state returns once the cause is gone."""
+    for e in doc["objects"]:
+        why = unreadable.get(e["place"])
+        if not why:
+            try:
+                read_shape(e)
+            except (OSError, ValueError, KeyError, TypeError, IndexError):
+                why = "missing or changed shape, drop it and add it again"
+        if why:
+            e["problem"] = dict(state=e.get("problem", e)["state"], why=why)
+            e["state"] = "look"
+        elif "problem" in e:
+            e["state"] = e.pop("problem")["state"]
+
+
+def check(doc, repair=False, offset=0, stale=False):
     require(offset >= 0, "--offset must be zero or greater")
     moved = carried = look = 0
     shapes = {}
+    places = {int(key): current_place(int(key)) for key in doc["places"]}
+    mark_problems(doc, {k: why for k, (_, why) in places.items() if why})
     for key, record in doc["places"].items():
-        k = scene.place_index(key)
-        current = place_record(k)
+        k = int(key)
+        current, why = places[k]
+        if why:
+            continue
         changed = differs(record["scan"], current["scan"])
         reframed = differs(record["frame"], current["frame"])
         if not changed and not reframed:
+            continue
+        if stale:
             continue
         require(repair, "stale inventory, run python -I tools/objects.py check")
         cloud = Cloud(k)
@@ -488,6 +566,14 @@ def check(doc, repair=False, offset=0):
         measured = []
         for e in doc["objects"]:
             if e["place"] != k:
+                continue
+            if "problem" in e:
+                # Only the box can follow. A shape file that returns later belongs to the old scan or frame.
+                e["problem"]["state"] = "look"
+                e.update(confirmed=None, views=[])
+                if reframed:
+                    reframe(cloud, e, record["frame"])
+                    e["shape"]["digest"] = None
                 continue
             shape = read_shape(e)
             idx = members(old.points, shape)
@@ -499,6 +585,8 @@ def check(doc, repair=False, offset=0):
                 e["state"] = "look"
                 e["views"] = []
                 # Compare with the original color even after a scan with a different finish.
+                if "referenceColor" not in e:
+                    e["referenceShare"] = e["colors"][0]["share"]
                 reference = e.setdefault("referenceColor", e["colors"][0]["rgb"])
                 mean = e.setdefault("referenceMean", average(e["colors"]).tolist())
                 if len(idx):
@@ -508,7 +596,7 @@ def check(doc, repair=False, offset=0):
                     colors = palette(col[order], raw["op"][order].astype(float))
                     if filled >= CARRY_FILL:
                         e["colors"] = colors
-                        if same_finish(reference, mean, colors):
+                        if same_finish(reference, e.get("referenceShare", 1.), mean, colors):
                             e["state"] = "carried"
             if reframed:
                 frame = record["frame"]
@@ -536,11 +624,9 @@ def check(doc, repair=False, offset=0):
         metadata(doc)
         if doc["places"] and (moved or carried or look or doc != json.loads(FILE.read_bytes())):
             save(doc, shapes)
-        else:
-            for e in doc["objects"]:
-                read_shape(e)
         entries = sorted(doc["objects"], key=lambda e: e["state"] != "look")
-        reports = [f"{e['id']}  overlap {e.get('overlap', 1.):.1%}  {e['state']}" for e in entries]
+        reports = [f"{e['id']}  look  {e['problem']['why']}" if "problem" in e else
+                   f"{e['id']}  overlap {e.get('overlap', 1.):.1%}  {e['state']}" for e in entries]
         look = sum(e["state"] == "look" for e in entries)
         page(reports, offset, [f"{moved} moved, {carried} carried, {look} look"])
 
@@ -607,7 +693,7 @@ def propose(k, bounds, offset=0):
             shape = measure(cloud, group, e)
             search.warnings(cloud, p, e, planes, bounds, eyes, cloud.limits)
             score(e)
-            del e["id"]
+            del e["id"], e["confidence"]["score"]  # The flags are the only evidence about a proposal.
             e["shape"] = shape
             proposals.append(e)
             measured.append((e, group))
@@ -637,7 +723,7 @@ def show_proposals(data, offset):
             reasons.append(cut_text(e))
         risk = " ? " + ", ".join(reasons) if reasons else ""
         lines.append(f"{number}  {dims}m {u:.2f},{v:.2f},{h:.2f} {e['colors'][0]['hex']}{risk}")
-    notes = [f"dropped {stats['faint']} faint splats, {stats['tiny']} tiny groups, {stats['capped']} over cap"]
+    notes = [*RECALL, f"dropped {stats['faint']} faint splats, {stats['tiny']} tiny groups, {stats['capped']} over cap"]
     if stats["large"]:
         notes.append(f"{stats['large']} too large, outline them. First locations in meters, details in JSON.")
         for big in stats.get("oversize", [])[:2]:
@@ -677,10 +763,17 @@ def load_proposals(k, rec):
     return {e["n"]: dict(e, opacity=opacity) for e in data["proposals"]}
 
 
+def one_line(text):
+    """Visible text in any script on one line, without control, direction or unassigned characters."""
+    return (isinstance(text, str) and len(text) <= NAME_LENGTH and bool(text.strip(JOINERS + " "))
+            and all(c in JOINERS or c == " " or unicodedata.category(c)[0] not in "CZ" for c in text))
+
+
 def names(item):
     name, words, kind = item.get("name"), item.get("words", []), item.get("kind", "thing")
-    require(isinstance(name, str) and name.strip() and name.isprintable(), "expected name")
-    require(isinstance(words, list) and all(isinstance(w, str) and w.strip() for w in words), "expected words")
+    require(one_line(name), f"expected name, one line of up to {NAME_LENGTH} characters")
+    require(isinstance(words, list) and len(words) <= MAX_WORDS and all(map(one_line, words)),
+            f"expected words, up to {MAX_WORDS} short texts")
     require(kind in ("thing", "surface", "sign", "light", "opening", "person"), "invalid kind")
     return name.strip(), words, kind
 
@@ -712,10 +805,17 @@ def new_entry(doc, k, item, suffix, position):
     return e
 
 
+def only_drops(items):
+    return isinstance(items, list) and all(isinstance(item, dict) and set(item) == {"drop"} for item in items)
+
+
 def batch_jobs(doc, k, items):
     """Check names, references and all pixel masks before decoding the scan."""
-    rec = doc["places"].setdefault(str(k), place_record(k))
+    # Dropping must work without a readable scan.
+    rec = doc["places"].get(str(k), {}) if only_drops(items) else doc["places"].setdefault(str(k), place_record(k))
     entries = {e["id"]: e for e in doc["objects"] if e["place"] == k}
+    # --place cannot select a place that has been removed. Its entries can still be dropped.
+    orphans = {e["id"]: e for e in doc["objects"] if e["place"] >= len(scene.DEFS)}
     rec.setdefault("nextNumber", max((e["number"] for e in entries.values()), default=0) + 1)
     cameras, proposals = survey(k), None
     jobs = []
@@ -739,8 +839,8 @@ def batch_jobs(doc, k, items):
             require(isinstance(item, dict), "expected object")
             if set(item) == {"drop"}:
                 key = item["drop"]
-                require(key in entries, "unknown object")
-                e = entries.pop(key)
+                require(key in entries or key in orphans, "unknown object")
+                e = entries.pop(key, None) or orphans.pop(key)
                 doc["objects"].remove(e)
                 jobs.append((line, e, "drop", None))
             elif set(item) in ({"id", "grow"}, {"id", "cut"}):
@@ -771,6 +871,11 @@ def batch_jobs(doc, k, items):
         except (ValueError, KeyError, TypeError, IndexError) as exc:
             raise ValueError(f"batch line {line}: {exc}") from exc
     return jobs
+
+
+def forget_reference(e):
+    for key in ("referenceColor", "referenceShare", "referenceMean"):
+        e.pop(key, None)
 
 
 def add(doc, k, batch):
@@ -815,11 +920,10 @@ def add(doc, k, batch):
                     e["confidence"]["position"] = round(agreement, 4)
                     if agreement < DOUBTFUL:
                         e["flags"] = ["views disagree"]
+            e["state"] = "ok"  # The user or agent has just marked it in the current scan.
             shapes[key] = measure(cloud, idx, e, old)
-            if old and digest(old) != e["shape"]["digest"]:
-                e.pop("referenceColor", None)
-                e.pop("referenceMean", None)
-                e.pop("overlap", None)
+            forget_reference(e)
+            e.pop("overlap", None)
             measured[key] = e, idx
             lines[key] = e
         except (ValueError, KeyError, TypeError, IndexError) as exc:
@@ -912,6 +1016,7 @@ def ask(doc, args):
     if args.command == "subject":
         entry = next((e for e in entries if e["id"] == args.id), None)
         require(entry, "no matching id")
+        require(entry["place"] < len(scene.DEFS), entry.get("problem", {}).get("why"))
         k = entry["place"]
         call = f"atPlace({k}, " if k else "at("
         print(f'{json.dumps(entry["id"])}: {call}{", ".join(map(str, entry["at"]["room"]))}),')
@@ -925,7 +1030,7 @@ def ask(doc, args):
         pos = ",".join(f"{v:.2f}" for v in e["at"]["room"])
         state = "" if e["state"] == "ok" else " " + e["state"]
         mark = " ?" if e["confidence"]["score"] < DOUBTFUL else ""
-        warning = ", ".join(e.get("flags", []))
+        warning = ", ".join(([e["problem"]["why"]] if "problem" in e else []) + e.get("flags", []))
         identity = f"{e['id']} {e['name']}"
         if len(identity) > 80:
             identity = f"{e['name']} p{e['place']}#{e['number']}"
@@ -958,9 +1063,13 @@ def confirm(doc, args):
     for key in args.ids:
         require(key in entries, "unknown object")
         e = entries[key]
-        require(e["state"] != "look", f"{key} needs another look")
+        require("problem" not in e, f"{key}: {e.get('problem', {}).get('why')}")
+        require(args.by == "user" or e["state"] != "look", f"{key} needs another look")
         require(args.by != "agent" or (e.get("confirmed") or {}).get("by") != "user",
                 f"{key} already confirmed by user")
+        if e["state"] == "look":
+            e["state"] = "ok"
+            forget_reference(e)
         e["confirmed"] = dict(by=args.by, at=datetime.now(timezone.utc).isoformat(), digest=confirmation_digest(e))
         if args.by == "user":
             e["confirmed"]["said"] = args.said
@@ -1000,7 +1109,9 @@ def main():
             argv[i:i+2] = ["--box=" + argv[i+1]]
     args = parser.parse_args(argv)
     doc = load()
-    check(doc, args.command == "check", getattr(args, "offset", 0))
+    # Dropping needs no measurement, so a stale inventory must not prevent it.
+    stale = args.command == "add" and only_drops(json.loads(Path(args.batch).read_bytes()))
+    check(doc, args.command == "check", getattr(args, "offset", 0), stale)
     if args.command == "confirm":
         confirm(doc, args)
     elif args.command == "propose":

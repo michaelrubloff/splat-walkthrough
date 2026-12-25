@@ -10,6 +10,7 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- `tools/objects.py` keeps an optional inventory of the objects in a scanned place: named by you or the agent, measured from the scan, and checked again after a rescan or a calibration change. It also suggests objects, but misses most of them: it found 14 of 52 listed by hand on the two real scans that were also used to tune it, and many suggestions are not objects. Mark the rest in the Survey views (`TOOLS.md`). Run `tools/engine_sync.py` to give an existing project this tool.
 - A film can start from a compressed PLY, SPZ, SOG (`.sog` or its `meta.json`), `.splat`, `.ksplat`, LCC or LCC2 scan. `new_scan.py --scan <file>` converts it to a standard PLY beside the project and links that; `--ply` still works. The scan itself is never changed, and a second film reuses the converted file `[scan-formats]`. A plain PLY is linked as before, with no conversion and no download.
 - The first scan that needs converting downloads the converter, `splat-transform` 3.13.1. It takes about 250 MB in `~/splat-engines` (`SPLAT_ENGINES` moves it), once per machine.
 - These formats store rounded values, so some quality is lost. Use the original PLY if you have it. On Queensboro Plaza (10,911,308 splats), converting a 273 MB SPZ v4 produced a 2.58 GB PLY.

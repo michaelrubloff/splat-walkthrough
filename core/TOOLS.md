@@ -9,15 +9,18 @@ existing project with `tools/new_scan.py --from <project>`, `src/scene.json` and
 `floor.json`, `floors.json`, `exposure.json`, `survey.json`) are kept if `--ply` is the same scan as the source's
 `public/scene.ply`, and reset to neutral placeholders with a warning when the scan differs.
 The optional inventory (`src/objects.json` and `src/objects/`) comes along only for the same scan.
-Run `python -I tools/objects.py propose` for suggestions. Review the results, especially near walls,
-floors and overhead structure. Use Survey outlines for objects that touch or have several colors.
+`python -I tools/objects.py propose` suggests objects and misses most objects: it found 14 of 52 listed by hand
+on the two real scans that were also used to tune it. Mark the rest yourself with Survey outlines, as well as
+objects that touch or have several colors. Many suggestions are not objects, so look at each one before naming it.
 Use `--offset N` to page through `propose`, `list` or `check`. A positive proposal offset reads
 the saved results. Omit it to refresh. A room search takes `--box u0,u1,v0,v1` or adds `,h0,h1`
 in meters. The limits restrict the search. The scan supplies all object measurements.
 
 The tool records scan-derived settings and oversized groups in `tools/out/objects/proposals.json`.
-Confidence weighs position and face coverage. A single sighting limits the score to 0.60.
-A question mark means review. A high score cannot establish that a group is a whole object.
+A proposal has no score, only warnings about its shape after a `?`: possibly merged, scan edge, or a cut.
+They do not say how likely it is to be an object. On the two scans, groups with and without warnings matched
+real objects equally rarely. Once named, an object's confidence covers position, face coverage and those warnings.
+A single sighting limits it to 0.60, a warning to 0.50. A question mark means review.
 Cut estimates give the gap in meters between the remaining edge and a removed surface.
 
 Use `add --batch` with a JSON list. For example, `[{"name":"signal","n":3}]` names a proposal.
@@ -25,6 +28,11 @@ Use `{"id":"signal","grow":{"n":[4,5]}}` to add groups to it without changing it
 A Survey pick takes `view` and a pixel `box` or `outline`, with an optional second pick in `also`.
 For example, `{"name":"signal","view":2,"box":[220,100,265,170]}`. Use the same pick fields
 inside `grow` or `cut`. Check the cell and size changes. Saved shapes describe sampled surfaces.
+After a rescan or a calibration change run `check`. An entry is carried if 80% of its cells are still filled and
+its average color, or 80% of its main color, is unchanged. The others are marked `look`, also when their shape
+file, scan or place is missing. Measuring again with `grow` or `cut`, or the user's confirmation, clears the mark.
+`{"drop":"signal"}` works even before `check`. If another command changed the inventory meanwhile, nothing is
+saved: run the command again.
 Agent confirmations count for drafts. User confirmations require the user's own words.
 
 ## Files you rewrite for each scan

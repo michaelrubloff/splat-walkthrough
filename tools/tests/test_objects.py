@@ -1,4 +1,9 @@
 """Small, isolated Queensboro Plaza and Chambers Street surveys."""
+from contextlib import redirect_stderr, redirect_stdout
+import gc
+import importlib.abc
+import importlib.util
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -7,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -15,6 +21,21 @@ ROOT = Path(__file__).resolve().parents[2]
 BLUE = [.15, .26, .82]
 RED = [.82, .23, .14]
 GRAY = [.55, .55, .55]
+MODULES = ("scene", "stairs", "placesheet", "objects_views", "objects_propose", "objects")
+CODE = {name: compile((ROOT / "core/tools" / f"{name}.py").read_bytes(), f"{name}.py", "exec") for name in MODULES}
+
+
+class Tools(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    """Import a project's copies of the tools from code compiled once."""
+    def __init__(self, folder):
+        self.folder = folder
+
+    def find_spec(self, name, path=None, target=None):
+        return importlib.util.spec_from_loader(name, self) if name in CODE else None
+
+    def exec_module(self, module):
+        module.__file__ = str(self.folder / f"{module.__name__}.py")
+        exec(CODE[module.__name__], module.__dict__)
 
 
 def ply(path, samples, sh=False):
@@ -37,13 +58,11 @@ class Project(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
+        self.addCleanup(gc.collect)  # Windows cannot delete a mapped scan.
         self.root = Path(temp.name)
         self.env = dict(os.environ, SPLAT_CACHE=str(self.root / "cache"), OPENBLAS_NUM_THREADS="1")
         for folder in ("tools/out", "src/generated", "public"):
             (self.root / folder).mkdir(parents=True)
-        for pattern in ("objects*.py", "scene.py", "stairs.py", "placesheet.py"):
-            for path in (ROOT / "core/tools").glob(pattern):
-                shutil.copy2(path, self.root / "tools")
         self.cfg = dict(name="Queensboro Plaza", ply="public/scene.ply", scale=1, floor=0,
                         places=[dict(name="Chambers Street", ply="public/chambers.ply", scale=2, floor=.2,
                                      flipX=True, room=dict(C=[1, 2], A=[0, 1], N=[-1, 0]))])
@@ -60,18 +79,49 @@ class Project(unittest.TestCase):
     def read(self, path="src/objects.json"):
         return json.loads((self.root / path).read_bytes())
 
-    def run_tool(self, *args, fail=False):
+    def finish(self, code, out, err, fail):
+        self.assertEqual(code != 0, fail, err + out)
+        self.assertLessEqual(len(out.splitlines()), 30)
+        return err if fail else out
+
+    def install_tools(self):
+        for name in MODULES:
+            shutil.copy2(ROOT / "core/tools" / f"{name}.py", self.root / "tools")
+
+    def process(self, *args, fail=False):
+        """A real interpreter. Use it for what only a new process can show."""
+        self.install_tools()
         result = subprocess.run([sys.executable, "-I", *args], cwd=self.root, env=self.env,
-                                text=True, capture_output=True, timeout=15)
-        self.assertEqual(result.returncode != 0, fail, result.stderr + result.stdout)
-        self.assertLessEqual(len(result.stdout.splitlines()), 30)
-        return result.stderr if fail else result.stdout
+                                text=True, capture_output=True, timeout=60)
+        return self.finish(result.returncode, result.stdout, result.stderr, fail)
+
+    def fresh(self, argv, body):
+        """Run new imports of the project's modules here, without paying for another numpy and scipy import."""
+        out, err, code = StringIO(), StringIO(), 0
+        folder, tools = os.getcwd(), self.root / "tools"
+        saved = {name: sys.modules.pop(name) for name in MODULES if name in sys.modules}
+        with (patch.dict(os.environ, self.env), patch.object(sys, "path", sys.path.copy()),
+              patch.object(sys, "meta_path", [Tools(tools), *sys.meta_path]), patch.object(sys, "argv", argv),
+              redirect_stdout(out), redirect_stderr(err)):
+            os.chdir(self.root)
+            try:
+                exec(body, dict(__name__="__main__", __file__=str(tools / "objects.py"), np=np, sys=sys))
+            except SystemExit as exc:
+                code = exc.code or 0
+                if isinstance(code, str):
+                    err.write(code)
+            finally:
+                os.chdir(folder)
+                for name in MODULES:
+                    sys.modules.pop(name, None)
+                sys.modules.update(saved)
+        return code, out.getvalue(), err.getvalue()
 
     def cli(self, *args, fail=False):
-        return self.run_tool("tools/objects.py", *args, fail=fail)
+        return self.finish(*self.fresh(["objects.py", *args], CODE["objects"]), fail)
 
     def script(self, body):
-        self.run_tool("-c", "import sys; sys.path.insert(0,'tools'); import objects as o, numpy as np\n" + body)
+        self.finish(*self.fresh(["-c"], "import objects as o\n" + body), False)
 
     def inventory(self):
         self.script("""
@@ -114,6 +164,11 @@ e, = o.load()["objects"]
 assert o.confirmation_digest(e) == e["confirmed"]["digest"]
 assert len(o.members(o.Cloud(0).points, o.read_shape(e))) == 8
 """)
+
+    def test_command_line(self):
+        self.inventory()
+        self.assertIn("bench", self.process("tools/objects.py", "list"))
+        self.assertRegex(self.process("tools/objects.py", "subject", "none", fail=True), "^objects: no matching id")
 
     def test_scan_change_compares_cells_and_color(self):
         self.inventory()
@@ -350,7 +405,8 @@ assert front[90,160] >= 0 and color[90,160,2] > .75
         self.assertIn("propose", self.batch(dict(n=1, name="old"), place=1, fail=True))
 
 
-class AskTests(Project):
+class Inventory(Project):
+    """Three objects in the first place and one in the second."""
     def setUp(self):
         super().setUp()
         self.inventory()
@@ -366,11 +422,22 @@ class AskTests(Project):
                      at=dict(room=[u, 0, 1], world=[u, 1, 0]), shape=dict(bench["shape"], file=f"src/objects/{key}.json"))
             doc["objects"].append(e)
         self.write(self.file, doc)
+        self.script("""
+doc = o.json.loads(o.FILE.read_bytes())
+shape = o.json.loads((o.ROOT / "src/objects/bench.json").read_bytes())
+for e in doc["objects"]:
+    own = dict(shape, id=e["id"], place=e["place"])
+    e["shape"]["digest"] = o.digest(own)
+    o.atomic(o.ROOT / e["shape"]["file"], own)
+o.atomic(o.FILE, doc)
+""")
 
     def record(self):
         self.script("o.atomic(o.ROOT / 'record.json', o.place_record(1))")
         return self.read("record.json")
 
+
+class AskTests(Inventory):
     def test_find_by_color_words_and_proximity(self):
         result = self.cli("find", "blue bench")
         self.assertIn("west", result)
@@ -582,7 +649,8 @@ class FixTests(Survey):
         ply(self.scan, rectangle([0, 0, 1.5], [1, 0, .5], 0, BLUE, .012))
         self.write("names.json", [dict(SIGN, name=name) for name in ("\u99c5\u306e\u30d9\u30f3\u30c1", "1 A", "1 A")])
         self.cli("add", "--batch", "names.json")
-        self.script("""
+        self.process("-c", """
+import sys; sys.path.insert(0, "tools"); import objects as o
 sys.stdout.reconfigure(encoding="cp1252", errors="strict")
 sys.stderr.reconfigure(encoding="cp1252", errors="strict")
 sys.argv = ["objects.py", "list"]
@@ -691,6 +759,9 @@ assert upgraded["objects"][0]["confirmed"] == e["confirmed"]
         self.views(dict(CAMERA, z=-50))
         self.script("""
 from contextlib import redirect_stdout
+import gc
+import importlib.abc
+import importlib.util
 from io import StringIO
 out = StringIO()
 with redirect_stdout(out):
@@ -954,3 +1025,242 @@ class StreetTests(Survey):
         ply(self.scan, np.vstack(walls))
         self.assertFalse(self.propose("--box=-3,3,-2,2"))
         self.assertTrue(any(p["kind"] == "wall" for p in self.read(self.path)["planes"]))
+
+
+class RepairTests(Inventory):
+    """One damaged entry or place must not take the rest of the inventory with it."""
+    def entries(self):
+        return {e["id"]: e for e in self.read()["objects"]}
+
+    def drop(self, key, *args):
+        self.write("drop.json", [dict(drop=key)])
+        return self.cli("add", "--batch", "drop.json", *args)
+
+    def test_missing_shape_and_rescan(self):
+        (self.root / "src/objects/east.json").unlink()
+        self.assertRegex(self.cli("list"), "east.* look .*missing or changed shape")
+        ply(self.scan, np.repeat(self.points, 2, axis=0))
+        self.assertRegex(self.cli("check"), "east.* look.*missing or changed shape")
+        self.assertEqual({k: e["state"] for k, e in self.entries().items()},
+                         dict(west="carried", east="look", stairs="look", post="ok"))  # stairs are not blue in this scan
+        self.assertIn("west", self.cli("list"))
+        self.assertIn("missing", self.cli("confirm", "east", "--by", "user", "--said", "yes", fail=True))
+        self.drop("west")
+        self.assertIn("east", self.entries())
+        self.drop("east")
+        self.assertEqual(set(self.entries()), {"stairs", "post"})
+
+    def test_missing_shape_and_reframe(self):
+        path = self.root / "src/objects/east.json"
+        saved = path.read_bytes()
+        path.unlink()
+        self.cfg.update(scale=2)
+        self.write("src/scene.json", self.cfg)
+        self.assertIn("4 total", self.cli("check"))
+        self.assertEqual(self.entries()["east"]["at"]["room"][0], 16)
+        path.write_bytes(saved)  # cells in the old frame
+        self.cli("check")
+        self.assertEqual(self.entries()["east"]["state"], "look")
+
+    def test_restored_shape_keeps_its_state(self):
+        self.cli("confirm", "east", "--by", "user", "--said", "yes")
+        path = self.root / "src/objects/east.json"
+        saved = path.read_bytes()
+        path.unlink()
+        self.cli("check")
+        self.assertEqual(self.entries()["east"]["state"], "look")
+        path.write_bytes(saved)
+        self.cli("check")
+        east = self.entries()["east"]
+        self.assertEqual((east["state"], east["confirmed"]["by"], "problem" in east), ("ok", "user", False))
+
+    def test_removed_place(self):
+        places = self.cfg.pop("places")
+        self.write("src/scene.json", self.cfg)
+        self.assertIn("4 total", self.cli("list"))
+        self.assertRegex(self.cli("check"), "post.* look.*place 1 is not in src/scene.json")
+        self.assertEqual(self.entries()["west"]["state"], "ok")
+        self.assertIn("place 1", self.cli("subject", "post", fail=True))
+        self.drop("west")
+        self.write("src/scene.json", dict(self.cfg, places=places))
+        self.cli("check")
+        self.assertEqual(self.entries()["post"]["state"], "ok")
+        self.write("src/scene.json", self.cfg)
+        self.write("src/generated/survey.json", [CAMERA])
+        self.write("grow.json", [dict(id="post", grow=SIGN)])
+        self.assertIn("unknown object", self.cli("add", "--batch", "grow.json", fail=True))
+        self.drop("post")
+        self.assertEqual(set(self.entries()), {"east", "stairs"})
+        self.assertNotIn("look", self.cli("list"))
+
+    def test_missing_scan(self):
+        (self.root / "public/chambers.ply").unlink()
+        self.assertRegex(self.cli("check"), "post.* look.*scan of place 1")
+        self.assertIn("west", self.cli("list"))
+        self.drop("post", "--place", "1")
+        self.assertNotIn("post", self.entries())
+
+    def test_drop_while_stale(self):
+        ply(self.scan, self.points[:4])
+        self.drop("west")
+        self.assertNotIn("west", self.entries())
+        self.assertIn("objects.py check", self.cli("list", fail=True))
+        self.write("mixed.json", [dict(drop="east"), dict(n=1, name="new")])
+        self.assertIn("objects.py check", self.cli("add", "--batch", "mixed.json", fail=True))
+
+    def test_save_checks_untouched_shapes(self):
+        before = self.file.read_bytes()
+        self.script("""
+doc = o.load()
+(o.ROOT / "src/objects/east.json").write_bytes(b"{}")
+doc["objects"][0]["note"] = "edited"
+try:
+    o.save(doc, {})
+except ValueError as err:
+    assert "shape for east" in str(err), err
+else:
+    assert False, "saved over a changed shape"
+""")
+        self.assertEqual(before, self.file.read_bytes())
+
+    def test_second_writer_is_refused(self):
+        self.script("""
+first, second = o.load(), o.load()
+first["objects"][0]["note"] = "first"
+second["objects"][1]["note"] = "second"
+o.save(first, {})
+try:
+    o.save(second, {})
+except ValueError as err:
+    assert "again" in str(err), err
+else:
+    assert False, "lost an edit"
+first["objects"][1]["note"] = "same process"
+o.save(first, {})
+notes = [e["note"] for e in o.load()["objects"]]
+assert notes[:2] == ["first", "same process"], notes
+""")
+
+    def test_parallel_adds_lose_nothing(self):
+        self.write("src/generated/survey.json", [CAMERA])
+        ply(self.scan, rectangle([0, 0, 1.5], [1, 0, .5], 0, BLUE))
+        self.cli("check")
+        self.install_tools()
+        jobs = []
+        for name in ("one", "two"):
+            self.write(f"{name}.json", [dict(SIGN, name=name)])
+            jobs.append(subprocess.Popen([sys.executable, "-I", "tools/objects.py", "add", "--batch", f"{name}.json"],
+                                         cwd=self.root, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                         text=True))
+        errors = {}
+        for name, job in zip(("one", "two"), jobs):
+            _, err = job.communicate(timeout=60)
+            if job.returncode:
+                errors[name] = err
+        self.assertLess(len(errors), 2, errors)
+        self.assertTrue(all("again" in err for err in errors.values()), errors)
+        self.assertEqual({"one", "two"} - set(self.entries()), set(errors))
+
+
+class LookTests(Survey):
+    def changed(self):
+        self.views(CAMERA)
+        sign = rectangle([0, 0, 1.5], [1, 0, .5], 0, BLUE)
+        ply(self.scan, sign)
+        AddTests.batch(self, dict(SIGN, name="sign"))
+        ply(self.scan, sign[sign[:, 0] < 0])
+        self.assertIn("1 look", self.cli("check"))
+
+    def test_measuring_again_clears_look(self):
+        for edit in (dict(cut=dict(view=0, box=[510, 239, 541, 301])), dict(grow=SIGN)):
+            with self.subTest(edit=edit):
+                self.file.unlink(missing_ok=True)
+                self.changed()
+                AddTests.batch(self, dict(edit, id=self.read()["objects"][0]["id"]))
+                e, = self.read()["objects"]
+                self.assertEqual((e["state"], e["number"]), ("ok", 1))
+                self.assertEqual(e["confidence"]["score"], .6)
+                self.assertIn("0 look", self.cli("check"))
+
+    def test_user_clears_look(self):
+        self.changed()
+        self.assertIn("look", self.cli("confirm", "sign", "--by", "agent", fail=True))
+        self.cli("confirm", "sign", "--by", "user", "--said", "that is the sign")
+        e, = self.read()["objects"]
+        self.assertEqual((e["state"], e["confirmed"]["by"]), ("ok", "user"))
+        self.assertIn("0 look", self.cli("check"))
+
+    def test_repainted_object_needs_a_look(self):
+        p = rectangle([0, 0, .5], [1, .6, 1], 0, BLUE, .035)
+        rng = np.random.default_rng(5)
+        for share, state in ((.94, "look"), (.5, "look"), (.05, "carried")):
+            with self.subTest(share=share):
+                ply(self.scan, p)
+                self.inventory_again()
+                painted = p.copy()
+                painted[rng.random(len(p)) < share, 3:] = RED
+                ply(self.scan, painted)
+                self.cli("check")
+                self.assertEqual(self.read()["objects"][0]["state"], state)
+
+    def inventory_again(self):
+        shutil.rmtree(self.root / "src/objects", ignore_errors=True)
+        self.file.unlink(missing_ok=True)
+        self.inventory()
+
+    def test_rounded_positions_still_carry(self):
+        # A converted scan keeps its splats and moves them slightly. The palette clusters come out in another order.
+        p = rectangle([0, 0, .5], [1, .6, 1], 0, GRAY, .02)
+        rng = np.random.default_rng(3)
+        p[:, 3:] = np.array([BLUE, RED, GRAY, [.9, .85, .3]])[rng.integers(4, size=len(p))]
+        p[:, 3:] += rng.normal(0, .08, (len(p), 3))
+        p[:, 3:] = p[:, 3:].clip(0, 1)
+        ply(self.scan, p)
+        self.inventory()
+        for seed in range(6):
+            q = p.copy()
+            q[:, :3] += np.random.default_rng(seed).uniform(-.002, .002, (len(p), 3))
+            ply(self.scan, q)
+            self.assertIn("1 carried, 0 look", self.cli("check"))
+
+
+class WordingTests(Survey):
+    def test_proposals_say_what_they_are(self):
+        self.views(CAMERA)
+        ply(self.scan, rectangle(*BOXES[0], step=.03))
+        e, = self.propose()
+        self.assertIn("misses most objects", self.output)
+        self.assertIn("not how likely", self.output)
+        self.assertNotIn("score", e["confidence"])
+        AddTests.batch(self, dict(n=1, name="bench"))
+        self.assertIn("not the odds", self.cli("list"))
+        self.views()
+        self.assertIn("misses most objects", self.cli("propose", "--box=5,6,5,6"))
+        self.assertTrue("misses most objects" in (ROOT / "core/TOOLS.md").read_text(encoding="utf-8"))
+
+    def test_names_in_scripts_with_joiners(self):
+        self.script(r"""
+good = ["\u0646\u06cc\u0645\u200c\u06a9\u062a", "\u0915\u094d\u200d\u0937", "\u99c5\u306e\u30d9\u30f3\u30c1", "caf\u00e9 sign"]
+for name in good:
+    assert o.names(dict(name=name, words=[name]))[0] == name
+bad = ["", " ", "\u200c", "a\nb", "a\x1bb", "a\u202eb", "a\u200bb", "a\u2028b", "a\ud800", "x"*121, 5]
+for name in bad:
+    for item in (dict(name=name), dict(name="fine", words=[name])):
+        try:
+            o.names(item)
+        except ValueError:
+            continue
+        assert False, ascii(item)
+try:
+    o.names(dict(name="fine", words=["w"]*51))
+except ValueError:
+    pass
+else:
+    assert False
+""")
+        self.views(CAMERA)
+        ply(self.scan, rectangle([0, 0, 1.5], [1, 0, .5], 0, BLUE))
+        name = "\u0646\u06cc\u0645\u200c\u06a9\u062a"
+        AddTests.batch(self, dict(SIGN, name=name))
+        self.assertEqual(self.read()["objects"][0]["name"], name)
+        self.assertIn(name, self.cli("find", name))
