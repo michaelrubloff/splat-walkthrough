@@ -130,6 +130,7 @@ export const resolve = (c: FxCue, i: number): FxItem => {
           ? {
               day: [rgb("sky.day[0]", c.sky.day?.[0], [0, 0, 0]), rgb("sky.day[1]", c.sky.day?.[1], [0, 0, 0])],
               night: [rgb("sky.night[0]", c.sky.night?.[0], [0, 0, 0]), rgb("sky.night[1]", c.sky.night?.[1], [0, 0, 0])],
+              ...(c.sky.dayFlat === true && { dayFlat: true as const }),
             }
           : null,
       };

@@ -96,7 +96,8 @@ export type FxCue =
   // glow's key (default 3), and throws its light about `reach` meters. stars: a dome of `count` points `radius` meters from the
   // lens: beyond everything in the capture, and nearer than a sky file's dome, which would hide them
   // (scripts/fxcheck.mts checks both ends). sky: a backdrop for a capture that has no sky file: [zenith, horizon]
-  // RGB by day and by night; it is drawn for the whole film.
+  // RGB by day and by night; it is drawn for the whole film. dayFlat: day stands in for a flat BACKGROUND color, so
+  // the ground is not darkened until night falls (a fitted look sets it).
   | (FxOn & {
       kind: "night";
       fall: number;
@@ -104,7 +105,7 @@ export type FxCue =
       rise?: number;
       pick?: { rgb: number[]; tol?: number; above?: number; at: number[]; facing?: number[]; half?: number; lit?: number[]; gain?: number; reach?: number };
       stars?: { count: number; radius: number };
-      sky?: { day: [number[], number[]]; night: [number[], number[]] };
+      sky?: { day: [number[], number[]]; night: [number[], number[]]; dayFlat?: boolean };
     })
   // Snow: flakes fall round the lens and snow settles on what faces up over `grow` seconds; fog: haze per meter;
   // flakes: how many; box: the box of falling snow that travels with the lens [across, up, across]. melt + meltS:

@@ -150,3 +150,22 @@ test("a night sky fades from the film's own backdrop, so it cannot show before i
   assert.match(fitLook(l, {}, { ...walk, placeAt: () => 0, background: own }, { when: { at: 5 } }).report.join("\n"), /film's own backdrop/);
   assert.deepEqual(l.effects[0], { kind: "night", fall: 2, sky: { day: colors, night: dark } });
 });
+
+test("a flat background stays flat below the horizon until night falls, and only then takes the sky's ground", { timeout: 1000 }, () => {
+  const l = look({ kind: "night", fall: 2, sky: { day: colors, night: colors } });
+  const sky = (background: Background | null, set?: Record<string, unknown>) =>
+    (fitLook(l, { set }, { ...walk, placeAt: () => 0, background }, { when: { at: 5 } }).cues[0] as Extract<FxCue, { kind: "night" }>).sky!;
+  const flat = sky({ color: [0.301, 0.5, 1] });
+  // The renderer clears to whole steps of 255, so the backdrop has to be the same steps.
+  assert.deepEqual(flat.day, [[77 / 255, 128 / 255, 1], [77 / 255, 128 / 255, 1]]);
+  assert.equal(flat.dayFlat, true);
+  const at = (t: number, s = flat) => fxNightSky({ t0: 5, fall: 2, tDawn: 1e9, rise: 1, sky: s as never }, t)!;
+  assert.equal(at(0).ground, 1);
+  assert.equal(at(5).ground, 1);
+  assert.ok(at(6).ground! < 1 && at(6).ground! > 0.8);
+  assert.ok(!("ground" in at(7)), "settled: the ordinary sky");
+  for (const other of [sky({ sky: { top: [0, 0, 1], low: [1, 1, 1] } }), sky(null), sky({ color: [1, 0, 0] }, { "effects.0.sky.day": colors })]) {
+    assert.ok(!("dayFlat" in other));
+    assert.ok(!("ground" in at(0, other)));
+  }
+});

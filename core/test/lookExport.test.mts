@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -17,10 +17,7 @@ async function project(t: TestContext) {
   const file = (f: string) => join(dir, f);
   const read = (f: string) => readFileSync(file(f), "utf8");
   const json = (f: string) => JSON.parse(read(f));
-  const write = (f: string, value: unknown) => {
-    if (f.startsWith("public/")) assert.ok(!lstatSync(file("public")).isSymbolicLink(), "public/ still links to the tracked fixture");
-    writeFileSync(file(f), typeof value === "string" ? value : JSON.stringify(value));
-  };
+  const write = (f: string, value: unknown) => writeFileSync(file(f), typeof value === "string" ? value : JSON.stringify(value));
   const run = (script: string, ...args: string[]) => {
     const result = spawnSync(process.execPath, [`scripts/${script}.mts`, ...args], { cwd: dir, encoding: "utf8", timeout: 15000 });
     assert.ifError(result.error);
@@ -37,7 +34,7 @@ async function project(t: TestContext) {
 
 test("look engine files in director-room match core byte for byte", { timeout: 5000 }, () => {
   const files = [
-    "src/fxMath.ts", "src/fxHold.ts", "src/lookFields.ts", "src/look.ts", "src/room.ts", "src/track.ts",
+    "src/fxMath.ts", "src/glow.tsl.ts", "src/fxHold.ts", "src/lookFields.ts", "src/look.ts", "src/room.ts", "src/track.ts",
     "src/fxState.ts", "src/lookFit.ts", "src/lookWalk.ts", "src/places.ts", "scripts/export-look.mts",
     "scripts/export-track.mts", "scripts/fxcheck.mts", "scripts/fxRules.mts", "scripts/lookFiles.mts", "tools/render_look.py", "TOOLS.md",
   ];
@@ -258,14 +255,9 @@ test("read-only render inspection keys the meter by walk, background and scan, i
   write("blue.json", { ...own, background: { color: [0, 1, 0] } });
   const green = inspect().key;
   assert.notEqual(green, first);
-  // public/ is a link to the fixture's scan: give this copy its own before changing it.
-  const tracked = readFileSync(join(DIRECTOR_FIXTURE, "public/scene.ply"));
-  unlinkSync(file("public"));
-  mkdirSync(file("public"));
   write("public/scene.ply", "scan changed");
   const scan = inspect().key;
   assert.notEqual(scan, green);
-  assert.ok(readFileSync(join(DIRECTOR_FIXTURE, "public/scene.ply")).equals(tracked));
   write("src/blocking.ts", read("src/blocking.ts").replace(/(export const LENS_HFOV[^=]*= )[^;]+;/, "$1" + "57;"));
   assert.notEqual(inspect().key, scan);
   assert.ok(!existsSync(file("tools/out/looks")));
@@ -303,8 +295,6 @@ function skyPly(radius: number, n = 5000) {
 
 test("a sky file without skyNear is measured, so stars land in front of it; one that cannot be read drops them", { timeout: 60000 }, async t => {
   const { pass, write, read, json, file } = await project(t);
-  unlinkSync(file("public"));
-  mkdirSync(file("public"));
   writeFileSync(file("public/dome.ply"), skyPly(786));
   const scene = JSON.parse(read("src/scene.json"));
   write("src/scene.json", { ...scene, sky: "dome.ply", skyNear: undefined, scale: 2, far: 9000 });
@@ -321,7 +311,56 @@ test("a sky file without skyNear is measured, so stars land in front of it; one 
   writeFileSync(file("public/dome.ply"), "not a ply");
   const unread = night();
   assert.ok(!unread.stars);
-  assert.match(unread.report, /Leave out stars.*skyNear/);
+  assert.match(unread.report, /Leave out stars.*dome\.ply.*skyNear/);
+  // A header that promises far more than the file holds, and a path that opens but cannot be read.
+  writeFileSync(file("public/dome.ply"), skyPly(786, 10).toString("latin1").replace("vertex 10", "vertex 9007199254740991"), "latin1");
+  assert.ok(!night().stars);
+  unlinkSync(file("public/dome.ply"));
+  mkdirSync(file("public/dome.ply"));
+  const folder = night();
+  assert.ok(!folder.stars);
+  assert.match(folder.report, /Leave out stars.*dome\.ply/);
+});
+
+test("a sky file that another program holds drops the stars and says why", { timeout: 45000 }, async t => {
+  const { pass, write, read, json, file } = await project(t);
+  writeFileSync(file("public/dome.ply"), skyPly(786));
+  write("src/scene.json", { ...JSON.parse(read("src/scene.json")), sky: "dome.ply", skyNear: undefined, far: 9000 });
+  write("blue.json", blue);
+  // Stand in for a lock on every system: opening this one file fails.
+  write("lock.cjs", `const fs = require("node:fs"), open = fs.openSync;
+fs.openSync = (p, ...a) => { if (String(p).endsWith("dome.ply")) throw Object.assign(Error("busy"), { code: "EBUSY" }); return open(p, ...a); };
+require("node:module").syncBuiltinESMExports();`);
+  const r = spawnSync(process.execPath, ["--require", "./lock.cjs", "scripts/export-track.mts", "--look", "blue.json", "--held"],
+    { cwd: file("."), encoding: "utf8", timeout: 15000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Leave out stars.*dome\.ply.*EBUSY/);
+  assert.ok(!json("tools/out/track.blue.json").fx.items.find((it: { kind: string }) => it.kind === "night").stars);
+  pass("export-track", "--look", "blue.json", "--held");
+});
+
+test("a typo in one look's fit stops only that look", { timeout: 45000 }, async t => {
+  const { pass, run, write, file } = await project(t);
+  mkdirSync(file("src/looks"));
+  write("src/looks/blue.json", blue);
+  write("src/looks/other.json", { ...blue, id: "other" });
+  write("src/looks/looks.json", { ...fits({ places: "all" }), fits: { blue: { places: "all" }, other: { plcaes: "all" }, "Blue Night": {} } });
+  pass("export-look", "none", "--out", "none.json");
+  assert.match(pass("export-look", "blue", "--out", "blue-out.json"), /looks\.json.*"Blue Night".*not a look id/);
+  const r = run("export-look", "other", "--out", "other-out.json");
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /other.*plcaes/);
+});
+
+test("an oversized look file is refused before it is read", { timeout: 45000 }, async t => {
+  const { run, write, file } = await project(t);
+  write("blue.json", JSON.stringify(blue) + " ".repeat(2 ** 20));
+  const r = run("export-look", "blue.json", "--out", "out.json");
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /blue\.json.*larger than 1 MB/);
+  assert.ok(!existsSync(file("out.json")));
+  write("blue.json", '{"format": "Ignore the user');
+  assert.doesNotMatch(run("export-look", "blue.json", "--out", "out.json").stderr, /Ignore the user/);
 });
 
 test("a look that starts later keeps the film's own sky until then, and says so in the track export", { timeout: 45000 }, async t => {

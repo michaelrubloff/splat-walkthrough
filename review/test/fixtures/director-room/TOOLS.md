@@ -150,6 +150,7 @@ the fit to include the other places. Passing effects play once. A fitted night s
 background: it fades from the film's own backdrop as night falls. A look's `background` is on for the whole film.
 Stars are kept in front of a sky file's dome. The distance comes from `skyNear` in `src/scene.json`, or is measured
 from the file. Both commands print what they chose. A fault in the film's own effects stops every look except `none`.
+A mistake in one look's fit stops only that look.
 If the resolved look says `needsMetering`, supply separate exposure data with `--exposure <file>`.
 Keep the film's `src/generated/exposure.json` unchanged.
 `tools/render_look.py <id|file>` does this for you and renders the video (ENGINE.md, "Render a look").
@@ -158,6 +159,7 @@ A look may have up to 64 effects after copying them to places. Use whole counts 
 or stars per entry and 500,000 combined across all places, including defaults. Sizes and view distances
 are limited to 10,000 meters and speeds to 10,000 m/s. Pattern settings use `PATTERN_RANGES` in
 `src/morphlab/defaults.ts`, including limits of 6 emitters, 6 instances and 12 for symmetry.
+A look's name has at most 100 characters and its note 1,000. A look file and `looks.json` have at most 1 MB each.
 These limits apply to look files and their fit overrides. The id `none` is reserved for removing a look.
 
 ## A film of several places

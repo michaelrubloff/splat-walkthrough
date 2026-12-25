@@ -126,7 +126,8 @@ export function readSchema(): Record<Group, Map<string, Field[]>> {
         const d = type.getProperty(key)!.valueDeclaration as ts.PropertySignature;
         // A typed pick requires its seed color even though the low-level RGB reader has a fallback.
         if (key === "pick") delete values["pick.rgb"];
-        list.push(...fields(checker.getTypeFromTypeNode(d.type!), values, key + "."));
+        // A fitted look sets sky.dayFlat. It is not a control.
+        list.push(...fields(checker.getTypeFromTypeNode(d.type!), values, key + ".").filter(f => f.name !== "sky.dayFlat"));
       }
     }
     if (glowingKinds.has(kind)) list.push(...glowFields);

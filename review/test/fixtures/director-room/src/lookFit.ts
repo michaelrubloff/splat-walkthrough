@@ -1,5 +1,5 @@
 import { FX_HOLD, heldStart } from "./fxHold.ts";
-import { checkSet, MAX_LOOK_EFFECTS, MAX_LOOK_SIZE, type Fit, type FittedLook, type Look, type LookOptions, type Moment, type Point, type When } from "./look.ts";
+import { checkSet, MAX_LOOK_EFFECTS, MAX_LOOK_SIZE, quoted, type Fit, type FittedLook, type Look, type LookOptions, type Moment, type Point, type When } from "./look.ts";
 import { FIELD_CLASS } from "./lookFields.ts";
 import { PATTERN_RAMP, PATTERN_RANGES } from "./morphlab/defaults.ts";
 import type { Anchor, Background, Cue, FxCue } from "./room.ts";
@@ -10,7 +10,7 @@ export const DEFAULT_WHEN: When = "held";
 type XZ = { x: number; z: number };
 type World = XZ & { y: number };
 export type WalkFacts = {
-  duration: number; far: number; places: { name: string; sky: boolean; skyNear?: number; lensOut: number }[];
+  duration: number; far: number; places: { name: string; sky: boolean; skyNear?: number; skyUnknown?: string; lensOut: number }[];
   lens(t: number): World; gaze(t: number): World; focusAt(t: number): number; placeAt(t: number): number;
   atPlace(place: number, u: number, v: number, y: number): World;
   floorIn(place: number, x: number, z: number, onMissing?: () => void): number;
@@ -21,6 +21,9 @@ export type WalkFacts = {
 
 const round = (x: number, digits = 3) => Number(x.toFixed(digits)) + 0; // normalize negative zero
 const clamp = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x));
+
+// An ordinary name reads as it is, so the suggested command can be copied.
+const momentName = (name: string) => /^[A-Za-z0-9_.-]{1,60}$/.test(name) ? name : quoted(name);
 
 export function walkView(walk: WalkFacts): number {
   const samples = Array.from({ length: Math.ceil(walk.duration * 10) }, (_, i) => walk.focusAt(i / 10)).sort((a, b) => a - b);
@@ -59,10 +62,15 @@ function starRadius(far: number, place: WalkFacts["places"][number]) {
   return radius >= dome || radius * 1.02 > far ? round(radius - 0.001) : radius;
 }
 
-/** A night's sky is drawn for the whole film: `day` until night falls. Day must be what the film already shows there. */
-function filmBackdrop(bg: Background | null): [number[], number[]] {
-  if (!bg) return [[0, 0, 0], [0, 0, 0]];
-  return "sky" in bg ? [[...bg.sky.top], [...bg.sky.low]] : [[...bg.color], [...bg.color]];
+/**
+ * A night's sky is drawn for the whole film: `day` until night falls. Day must be what the film already shows there.
+ * The renderer clears to a flat color in whole steps of 255 and does not darken it below the horizon (`dayFlat`).
+ */
+function filmBackdrop(bg: Background | null): { day: [number[], number[]]; dayFlat?: true } {
+  if (!bg) return { day: [[0, 0, 0], [0, 0, 0]] };
+  if ("sky" in bg) return { day: [[...bg.sky.top], [...bg.sky.low]] };
+  const rgb = bg.color.map(v => Math.round(clamp(v, 0, 1) * 255) / 255);
+  return { day: [rgb, [...rgb]], dayFlat: true };
 }
 
 function scaled(key: string, value: number, factor: number, kind: string) {
@@ -88,7 +96,7 @@ export function fitLook(look: Look, fit: Fit = {}, walk: WalkFacts, opts: LookOp
     if (typeof m === "number" || "a" in m) return m;
     if ("share" in m) return round(m.share * walk.duration);
     const value = moments[m.moment];
-    if (!Number.isFinite(value)) throw new Error(`Look ${id}: unknown moment ${m.moment}. Supply --moment ${m.moment}=<seconds>`);
+    if (!Number.isFinite(value)) throw new Error(`Look ${id}: unknown moment ${momentName(m.moment)}. Supply --moment ${momentName(m.moment)}=<seconds>`);
     return value;
   };
   const at = when === "held" ? 0 : moment(when.at);
@@ -125,7 +133,7 @@ export function fitLook(look: Look, fit: Fit = {}, walk: WalkFacts, opts: LookOp
     for (const place of explicit === undefined ? places : [index]) {
       if (cues.length >= MAX_LOOK_EFFECTS) throw new Error(`${label}: use at most ${MAX_LOOK_EFFECTS} entries across all places`);
       const info = walk.places[place];
-      if (!info) throw new Error(`${label}: unknown place ${explicit}. Choose ${walk.places.map(p => p.name).join(", ")}`);
+      if (!info) throw new Error(`${label}: unknown place ${quoted(explicit)}. Choose ${walk.places.map(p => p.name).join(", ")}`);
       const say = (line: string) => report.push(`${label} (${info.name}): ${line}`);
       const frame = roomFrame(walk, place);
       const { start = 0, ...style } = structuredClone(effect);
@@ -138,7 +146,7 @@ export function fitLook(look: Look, fit: Fit = {}, walk: WalkFacts, opts: LookOp
         const [root, child] = key.split(".");
         if (child) Object.assign(cue[root] ??= {}, { [child]: value });
         else cue[root] = value;
-        say(`Use ${key} = ${JSON.stringify(value)} from the fit.`);
+        say(`Use ${key} = ${quoted(value)} from the fit.`);
       }
       if (!overridden("place")) say(`Use place ${place}.`);
       if (kind === "pattern" && typeof cue.place === "string") throw new Error(`${label}: pattern.place needs a numeric index`);
@@ -195,7 +203,7 @@ export function fitLook(look: Look, fit: Fit = {}, walk: WalkFacts, opts: LookOp
           if (!(key in (cue.sky as object))) throw new Error(`${label}: sky.${key} needs two RGB colors`);
         }
         if (cue.sky && walk.background !== undefined && !overridden("sky.day")) {
-          cue.sky = { ...cue.sky as object, day: filmBackdrop(walk.background) };
+          cue.sky = { ...cue.sky as object, ...filmBackdrop(walk.background) };
           if (when !== "held") say("Fade from the film's own backdrop, so the sky does not change before night falls.");
         }
         if (cue.stars && !("count" in (cue.stars as object))) throw new Error(`${label}: stars need a count`);
@@ -203,7 +211,8 @@ export function fitLook(look: Look, fit: Fit = {}, walk: WalkFacts, opts: LookOp
           const radius = starRadius(walk.far, info);
           if (radius === undefined) {
             delete cue.stars;
-            say('Leave out stars because the sky file would hide them if its dome is nearer. Give src/scene.json "skyNear", or set stars.radius in the fit.');
+            say(`Leave out stars: ${info.skyUnknown ?? "nobody has recorded how far out the sky file's dome is"}, and the dome would hide stars behind it. ` +
+              'Give src/scene.json "skyNear", or set stars.radius in the fit.');
           } else if (radius < 10) {
             delete cue.stars;
             say("Leave out stars because a dome of at least 10 m cannot fit.");

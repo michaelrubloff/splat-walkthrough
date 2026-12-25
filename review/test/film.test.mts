@@ -796,9 +796,9 @@ test("a Morph Lab slider value moves no key", TEST_TIMEOUT, () => {
 test("scanStamps names every loaded file", TEST_TIMEOUT, async (t) => {
   const dir = await directorFixture();
   t.after(() => removeTempProject(dir));
-  // Replace the copy's public junction before creating private test scans.
+  // Private test scans in place of the copied one.
   const publicDir = join(dir, "public");
-  unlinkSync(publicDir);
+  rmSync(publicDir, { recursive: true });
   mkdirSync(publicDir);
   const names = ["scene.ply", "annex.ply", "sky.ply"];
   for (const name of names) writeFileSync(join(publicDir, name), name);

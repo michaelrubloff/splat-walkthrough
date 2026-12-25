@@ -299,7 +299,7 @@ export function sceneLightAt(def: FxDef, t: number, place = 0): SceneLight {
 export const fxNightSky = (
   it: Pick<FxItemOf<"night">, "t0" | "fall" | "tDawn" | "rise" | "sky">,
   t: number,
-): { top: [number, number, number]; low: [number, number, number] } | null => {
+): { top: [number, number, number]; low: [number, number, number]; ground?: number } | null => {
   if (!it.sky) return null;
   const n = smooth64((t - it.t0) / it.fall) * (1 - smooth64((t - it.tDawn) / it.rise));
   const { day, night: dark } = it.sky;
@@ -314,6 +314,8 @@ export const fxNightSky = (
       day[1][1] + (dark[1][1] - day[1][1]) * n,
       day[1][2] + (dark[1][2] - day[1][2]) * n,
     ],
+    // only while a flat day still shows: a settled night, and every other sky, keeps the ordinary ground
+    ...(it.sky.dayFlat && n < 1 && { ground: 1 + (FX_NIGHT.skyGroundScale - 1) * n }),
   };
 };
 
@@ -321,7 +323,7 @@ export const fxNightSky = (
 export const fxSkyAt = (
   def: Pick<FxDef, "items">,
   t: number,
-): { top: [number, number, number]; low: [number, number, number] } | null => {
+): { top: [number, number, number]; low: [number, number, number]; ground?: number } | null => {
   for (let k = 0; k < def.items.length; k++) {
     const it = def.items[k];
     if (it.kind === "night" && it.sky) return fxNightSky(it, t);
@@ -346,6 +348,17 @@ export const FX_SKY_QUAD_FRAG =
   `void main(){ vec2 p = (vUv * 2.0 - 1.0) * tanv; vec3 r = normalize(fw + rt * p.x + up * p.y);\n` +
   `  vec3 c = mix(low, top, pow(clamp(r.y, 0.0, 1.0), ${glFloat(FX_NIGHT.skyZenithPow)}));\n` +
   `  c = mix(c, low * ${glFloat(FX_NIGHT.skyGroundScale)}, clamp(-r.y * ${glFloat(FX_NIGHT.skyGroundSlope)}, 0.0, 1.0));\n` +
+  `  gl_FragColor = vec4(c, 1.0); }`;
+
+/**
+ * The same backdrop with the ground's brightness as a uniform. Written as a + (b - a) * x, so that with both colors equal
+ * and `ground` 1 every pixel is exactly that color.
+ */
+export const FX_SKY_QUAD_FLAT_FRAG =
+  `uniform vec3 top; uniform vec3 low; uniform float ground; uniform vec3 fw; uniform vec3 rt; uniform vec3 up; uniform vec2 tanv; varying vec2 vUv;\n` +
+  `void main(){ vec2 p = (vUv * 2.0 - 1.0) * tanv; vec3 r = normalize(fw + rt * p.x + up * p.y);\n` +
+  `  vec3 c = low + (top - low) * pow(clamp(r.y, 0.0, 1.0), ${glFloat(FX_NIGHT.skyZenithPow)});\n` +
+  `  c += (low * ground - c) * clamp(-r.y * ${glFloat(FX_NIGHT.skyGroundSlope)}, 0.0, 1.0);\n` +
   `  gl_FragColor = vec4(c, 1.0); }`;
 
 /**

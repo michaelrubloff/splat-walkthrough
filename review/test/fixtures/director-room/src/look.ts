@@ -34,13 +34,27 @@ export type FittedLook = {
 };
 
 type Obj = Record<string, unknown>;
+
+export const MAX_LOOK_NAME = 100;
+export const MAX_LOOK_NOTE = 1000;
+
+/** A value from a file, for a message: quoted, on one line and cut. Look files are shared, and agents read the messages. */
+export function quoted(value: unknown): string {
+  const text = JSON.stringify(value) ?? String(value);
+  const safe = text.replace(/[\u007f-\u00a0\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/g,
+    c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+  if (safe.length <= 60) return safe;
+  return safe.slice(0, 57) + "..." + (safe.startsWith('"') ? '"' : "");
+}
+/** A key from a file, for a path in a message. An ordinary field name reads as it is. */
+const keyName = (key: string) => /^[A-Za-z0-9_.-]{1,60}$/.test(key) ? key : quoted(key);
 function fail(path: string, why: string): never {
   throw new Error(`${path}: ${why}`);
 }
 function object(value: unknown, path: string, allowed?: string[]): Obj {
   if (!value || typeof value !== "object" || Array.isArray(value)) fail(path, "expected an object");
   if (allowed) for (const key of Object.keys(value)) {
-    if (!allowed.includes(key)) fail(`${path}.${key}`, `unknown field. Allowed fields are ${allowed.join(", ")}`);
+    if (!allowed.includes(key)) fail(`${path}.${keyName(key)}`, `unknown field. Allowed fields are ${allowed.join(", ")}`);
   }
   return value as Obj;
 }
@@ -52,10 +66,12 @@ function number(value: unknown, path: string, min = -Infinity, max = Infinity): 
 }
 function string(value: unknown, path: string): string {
   if (typeof value !== "string" || !value.trim()) fail(path, "expected a nonempty string");
+  if (value.length > MAX_LOOK_NAME) fail(path, `use at most ${MAX_LOOK_NAME} characters`);
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value)) fail(path, "use one line of plain text");
   return value;
 }
 function choice(value: unknown, path: string, allowed: string[]) {
-  if (typeof value !== "string" || !allowed.includes(value)) fail(path, `unknown value ${JSON.stringify(value)}. Choose ${allowed.join(", ")}`);
+  if (typeof value !== "string" || !allowed.includes(value)) fail(path, `unknown value ${quoted(value)}. Choose ${allowed.join(", ")}`);
 }
 function vector(value: unknown, path: string, length = 3, min = -Infinity, max = Infinity) {
   if (!Array.isArray(value) || value.length !== length) fail(path, `expected ${length} numbers`);
@@ -143,6 +159,9 @@ function field(key: string, value: unknown, path: string, raw: boolean) {
       return;
     case "mode": return choice(value, path, Object.keys(PATTERN_MODES));
     case "settings.pattern": return choice(value, path, Object.keys(REVEAL_FIELDS));
+    case "sky.dayFlat":
+      if (typeof value !== "boolean") fail(path, "expected true or false");
+      return;
     case "settings.axis": return choice(value, path, ["x", "y", "z", "xyz"]);
     case "settings.debugField": case "settings.debugTint": case "settings.mirrorAlternateInstances":
       if (typeof value !== "boolean") fail(path, "expected true or false");
@@ -161,16 +180,18 @@ function group(key: string, value: unknown, path: string, fields: string[], raw:
   for (const [k, v] of Object.entries(obj)) field(key + "." + k, v, path + "." + k, raw);
 }
 
+export const isLookId = (value: unknown): value is string =>
+  typeof value === "string" && value !== "none" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(value);
 export function checkLookId(value: unknown, path: string): string {
   if (value === "none") fail(path, 'The id "none" is reserved for removing a look. Choose a different id.');
-  if (typeof value !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(value)) {
-    fail(path, `invalid id ${JSON.stringify(value)}. Use 1-64 lowercase letters, digits or dashes, starting with a letter or digit`);
+  if (!isLookId(value)) {
+    fail(path, `invalid id ${quoted(value)}. Use 1-64 lowercase letters, digits or dashes, starting with a letter or digit`);
   }
   return value;
 }
 function header(data: Obj, path: string, format: string) {
   if (data.format !== format) fail(path + ".format", `expected ${format}`);
-  if (data.version !== 1) fail(path + ".version", `unsupported version ${data.version}. Expected 1`);
+  if (data.version !== 1) fail(path + ".version", `unsupported version ${quoted(data.version)}. Expected 1`);
 }
 
 export function readLook(raw: unknown, name: string): Look {
@@ -180,7 +201,10 @@ export function readLook(raw: unknown, name: string): Look {
   const id = checkLookId(look.id, path + ".id");
   if (id !== name.split(/[\\/]/).pop()!.replace(/\.json$/, "")) fail(path + ".id", `${id} must match the file name`);
   string(look.name, path + ".name");
-  if ("note" in look && typeof look.note !== "string") fail(path + ".note", "expected text");
+  if ("note" in look) {
+    if (typeof look.note !== "string") fail(path + ".note", "expected text");
+    if (look.note.length > MAX_LOOK_NOTE) fail(path + ".note", `use at most ${MAX_LOOK_NOTE} characters`);
+  }
   if (number(look.view, path + ".view", 0, MAX_LOOK_SIZE) <= 0) fail(path + ".view", "expected a positive distance in meters");
   if ("glow" in look) number(look.glow, path + ".glow", 0);
   if ("background" in look) background(look.background, path + ".background");
@@ -211,7 +235,7 @@ export function checkSet(value: unknown, path: string, effects?: LookEffect[]) {
   const set = object(value, path);
   for (const [key, v] of Object.entries(set)) {
     const match = /^effects\.(0|[1-9]\d*)\.(.+)$/.exec(key);
-    const p = path + "." + key;
+    const p = path + "." + keyName(key);
     if (!match) fail(p, "expected effects.<index>.<field>");
     const [, index, k] = match;
     const entry = effects?.[Number(index)];
@@ -223,33 +247,52 @@ export function checkSet(value: unknown, path: string, effects?: LookEffect[]) {
   }
 }
 
-export function readLooks(raw: unknown): LooksFile {
+function looksHeader(raw: unknown): Obj {
   const data = object(raw, "looks.json", ["format", "version", "fits", "applied"]);
   header(data, "looks.json", "splat-walkthrough-looks");
-  if ("applied" in data) {
-    const a = object(data.applied, "applied", ["id", "before", "wrote"]);
-    const id = checkLookId(a.id, "applied.id");
-    for (const key of ["before", "wrote"]) {
-      const path = `${id}.applied.${key}`;
-      const snapshot = object(a[key], path, ["background", "glow"]);
-      background(snapshot.background, path + ".background");
-      number(snapshot.glow, path + ".glow", 0);
-    }
+  return data;
+}
+
+/** What the film's current look replaced. It does not depend on any fit, so a mistake in one cannot hide it. */
+export function readApplied(raw: unknown): Applied | undefined {
+  const data = looksHeader(raw);
+  if (!("applied" in data)) return undefined;
+  const a = object(data.applied, "applied", ["id", "before", "wrote"]);
+  const id = checkLookId(a.id, "applied.id");
+  for (const key of ["before", "wrote"]) {
+    const path = `${id}.applied.${key}`;
+    const snapshot = object(a[key], path, ["background", "glow"]);
+    background(snapshot.background, path + ".background");
+    number(snapshot.glow, path + ".glow", 0);
   }
-  for (const [id, value] of Object.entries(object(data.fits, "looks.json.fits"))) {
-    const p = "looks.json.fits." + checkLookId(id, "fits");
-    const fit = object(value, p, ["when", "moments", "subject", "places", "set"]);
-    if ("when" in fit && fit.when !== "held") {
-      const when = object(fit.when, p + ".when", ["at", "until"]);
-      time(when.at, p + ".when.at", true);
-      if ("until" in when) time(when.until, p + ".when.until", true);
-    }
-    if ("moments" in fit) for (const [k, v] of Object.entries(object(fit.moments, p + ".moments"))) {
-      number(v, p + ".moments." + string(k, p + ".moments"));
-    }
-    if ("subject" in fit) vector(fit.subject, p + ".subject");
-    if ("places" in fit) choice(fit.places, p + ".places", ["first", "all"]);
-    if ("set" in fit) checkSet(fit.set, p + ".set");
+  return data.applied as Applied;
+}
+
+/** One look's fit, checked by itself: a mistake in another look's fit does not matter here. */
+export function readFit(raw: unknown, id: string): Fit {
+  const fits = object(looksHeader(raw).fits, "looks.json.fits");
+  if (!Object.hasOwn(fits, id)) return {};
+  const p = "looks.json.fits." + checkLookId(id, "fits");
+  const fit = object(fits[id], p, ["when", "moments", "subject", "places", "set"]);
+  if ("when" in fit && fit.when !== "held") {
+    const when = object(fit.when, p + ".when", ["at", "until"]);
+    time(when.at, p + ".when.at", true);
+    if ("until" in when) time(when.until, p + ".when.until", true);
   }
+  if ("moments" in fit) for (const [k, v] of Object.entries(object(fit.moments, p + ".moments"))) {
+    string(k, p + ".moments");
+    number(v, `${p}.moments.${keyName(k)}`);
+  }
+  if ("subject" in fit) vector(fit.subject, p + ".subject");
+  if ("places" in fit) choice(fit.places, p + ".places", ["first", "all"]);
+  if ("set" in fit) checkSet(fit.set, p + ".set");
+  return fit as Fit;
+}
+
+/** The whole file, strictly. */
+export function readLooks(raw: unknown): LooksFile {
+  const data = looksHeader(raw);
+  readApplied(raw);
+  for (const id of Object.keys(object(data.fits, "looks.json.fits"))) readFit(raw, checkLookId(id, "fits"));
   return raw as LooksFile;
 }
