@@ -107,6 +107,8 @@ async function start() {
       JSON.stringify(find(id)?.background) !== JSON.stringify(film.background));
     message.textContent = watchError ?? [error ?? note, ...problems, ...(error ? [] : [
       view.backend === "webgl2" && "This browser has no WebGPU. Dragging the line works. Playing is slow.",
+      view.backend === "webgl2" && [a, b].some(id => id && find(id)?.fx?.items.some(it => it.kind === "fog")) &&
+        "Fog needs WebGPU, so it is not drawn here.",
       view.hasGraphics && "Graphics are hidden on this page.",
       exposure && "Both versions use the film's exposure. A separate render may differ in brightness.",
     ])].filter(Boolean).join("\n");

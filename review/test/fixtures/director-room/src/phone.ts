@@ -351,10 +351,14 @@ export function syncEffectsGlow(e: Engine) {
   old?.dispose();
 }
 
-function checkWeather(e: Engine, fx: FxDef | undefined) {
-  if (!e.effects?.weather) return;
+/** Why this engine cannot draw the fog in `fx`, naming the entry. */
+export function weatherIssue(e: Engine, fx: FxDef | undefined) {
   const why = weatherProblem(e);
-  e.weatherProblem = why && `EFFECTS[${fx?.items.findIndex(it => it.kind === "fog")}] ${why}`;
+  return why && `EFFECTS[${fx?.items.findIndex(it => it.kind === "fog")}] ${why}`;
+}
+
+function checkWeather(e: Engine, fx: FxDef | undefined) {
+  if (e.effects?.weather) e.weatherProblem = weatherIssue(e, fx);
 }
 
 /** Call in the view queue after e.pending settles, never during a draw. */

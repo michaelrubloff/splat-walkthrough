@@ -160,3 +160,23 @@ test("a failed version leaves absent fields absent and can be replaced while pau
   await c.recut(cut(0.5));
   assert.deepEqual(calls, ["compare-night", "cut", "finish"]);
 });
+
+test("a version with fog carries its own problem, and the shared fog targets go with the last foggy version", { timeout: 30000 }, async t => {
+  const { e, make, draws, restored } = await setup(t);
+  const fog: VersionDef = { id: "fog", label: "Fog", background: null, fx: { glowKey: 2, glow: 0, items: [
+    { kind: "fog", place: 0, t0: 0, grow: 1, tClear: 1e9, clearS: 1, amount: 1, reach: 60, low: 0.5, top: 1.8,
+      drift: 0, halo: 0.3, ground: 0, u: [1, 0] } ] } };
+  const c = make([a, fog]);
+  await c.draw(input, "final", cut(0.5));
+  assert.equal(draws[0].weatherProblem, undefined);
+  assert.match(draws[1].weatherProblem!, /EFFECTS\[0\].*places/, "refused fog leaves the plain picture");
+  assert.equal(Object.hasOwn(e, "weatherProblem"), false);
+  restored();
+  const dispose = t.mock.fn();
+  e.weather = { dispose } as unknown as Engine["weather"];
+  await c.replace(0, { ...a, id: "other" });
+  assert.equal(dispose.mock.callCount(), 0);
+  await c.replace(1, b);
+  assert.equal(dispose.mock.callCount(), 1);
+  assert.equal(e.weather, undefined);
+});
