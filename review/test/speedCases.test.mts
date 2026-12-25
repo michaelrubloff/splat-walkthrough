@@ -6,9 +6,12 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
+import { checkFrames, parseFirstPictureOptions, watchScript } from "../scripts/check-first-picture.mts";
 import { launchChrome, type Chrome } from "../scripts/cdp.mts";
 import { frameList, median, parseSpeedOptions, percentile, plan, rowLine, stats, table, type Row } from "../scripts/speed-cases.mts";
 import { measureFrames, type MeasureTarget } from "../src/page/measure.ts";
+import { readStoredSize } from "../src/page/previewShape.ts";
 import { measureOptions } from "../src/page/timing.ts";
 
 const bounded = { timeout: 10_000 };
@@ -161,6 +164,37 @@ test("Chrome starts as before by default, and profile and headed change only wha
   assert.ok(!existsSync(join(kept, "DevToolsActivePort")));
   const shown = await start({ headed: true });
   assert.deepEqual(shown.filter(a => !a.startsWith("--user-data-dir=")), plain.filter(a => a !== "--headless" && !a.startsWith("--user-data-dir=")));
+});
+
+test("the same-picture check reads its options and refuses each wrong one", bounded, () => {
+  const args = ["--port", "4101", "--out", "dir", "--expect", "staged"];
+  const o = parseFirstPictureOptions([...args, "--size", "4K", "--timeout", "30"]);
+  assert.deepEqual([o.port, o.expect, o.size, o.timeout], [4101, "staged", "4K", 30_000]);
+  assert.equal(parseFirstPictureOptions(args).size, "1080p");
+  for (const [extra, message] of [[["--port", "0"], /--port/], [["--expect", "both"], /--expect/], [["--size", "8K"], /--size 8K/],
+    [["--out", " "], /--out/], [["--timeout", "0"], /--timeout/]] as const) {
+    assert.throws(() => parseFirstPictureOptions([...args, ...extra]), message);
+  }
+  assert.throws(() => parseFirstPictureOptions(["--port", "4101", "--out", "dir"]), /--expect/);
+  assert.deepEqual(checkFrames(600), [0, 300, 599]);
+  assert.deepEqual(checkFrames(1), [0]);
+});
+
+test("the check picks the size the window reads, and notes each badge state once in order", bounded, () => {
+  const stored = new Map<string, string>();
+  const localStorage = { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value); } };
+  const badge = { dataset: { status: "loading" } };
+  let change!: () => void;
+  const window: { __badgeStates?: string[] } = {};
+  runInNewContext(watchScript("4K"), { window, localStorage, document: { getElementById: () => badge },
+    addEventListener: (_: string, start: () => void) => start(),
+    MutationObserver: class { constructor(fn: () => void) { change = fn; } observe() {} } });
+  assert.equal(readStoredSize(localStorage as unknown as Storage), "4K");
+  for (const status of ["loading", "sharpening", "sharpening", "drawing", "exact"]) {
+    badge.dataset.status = status;
+    change();
+  }
+  assert.deepEqual([...window.__badgeStates!], ["loading", "sharpening", "drawing", "exact"]);
 });
 
 function measured(t: { mock: { fn: typeof test.mock.fn } }, timestamps = true) {
