@@ -12,6 +12,7 @@ export type PageBundle = Script & { worker?: Script; report: BundleReport; impor
 
 export type PageBuild = {
   rebuild: () => Promise<PageBundle>;
+  changed?: () => boolean;
   dispose: () => Promise<void>;
 };
 
@@ -288,7 +289,7 @@ const createReviewPlugin = (
       path: resolveExportPath(radixPkg.root, "./core", "dist/radix-core.module.js"),
     }));
 
-    build.onResolve({ filter: /^@project\/(gfxItems|gfx|gfxResolve|gfxDesign|fxlib)\.ts$/ }, (args) => {
+    build.onResolve({ filter: /^@project\/(gfxItems|gfx|gfxResolve|gfxDesign|fxlib|compareDraw|compare)\.ts$/ }, (args) => {
       const rel = args.path.slice("@project/".length);
       const target = resolve(projectSrc, rel);
       if (existsSync(target)) {
@@ -342,6 +343,8 @@ const createReviewPlugin = (
     });
 
     build.onLoad({ filter: /.*/, namespace: optNamespace }, (args) => {
+      if (args.path === "@project/compareDraw.ts") return { contents: "export const createComparison = undefined;" };
+      if (args.path === "@project/compare.ts") return { contents: "export {};" };
       if (args.path === "@project/plyStream.ts") return { contents: "export {};" };
       if (args.path === "@project/gfxItems.ts") {
         return { contents: "export const GFX = { items: [] };\n", loader: "js" };
@@ -376,7 +379,7 @@ const describeBundle = (root: string, inputs: Metafile["inputs"], arrow: boolean
 
 const script = (js: Uint8Array): Script => ({ js, hash: createHash("sha256").update(js).digest("hex") });
 
-export const createPageBuild = async (projectDir: string): Promise<PageBuild> => {
+export const createPageBuild = async (projectDir: string, entry: "main" | "compare" = "main"): Promise<PageBuild> => {
   const root = resolve(projectDir);
   const projectSrc = resolve(root, "src");
   const threePkg = resolvePreferredPackage("three", root);
@@ -398,7 +401,8 @@ export const createPageBuild = async (projectDir: string): Promise<PageBuild> =>
     }
   };
   const ctx = await context({
-    entryPoints: [entryFile],
+    dropLabels: entry === "main" ? ["splatComparePage"] : [],
+    entryPoints: [entry === "main" ? entryFile : resolve(import.meta.dirname, "page/compare/main.ts")],
     bundle: true,
     loader: { ".woff2": "dataurl" }, // the project's src/fonts/
     format: "iife",
@@ -409,7 +413,15 @@ export const createPageBuild = async (projectDir: string): Promise<PageBuild> =>
     plugins,
   });
 
+  // The comparison has no watcher of its own. Check its actual input files
+  // on request, including page modules that the project watcher cannot see.
+  const inputs = new Map<string, number | undefined>();
+  const stamp = (path: string) => statSync(path, { throwIfNoEntry: false })?.mtimeMs;
   return {
+    ...(entry === "compare" && { changed: () => {
+      for (const [path, time] of inputs) if (stamp(path) !== time) return true;
+      return false;
+    } }),
     rebuild: async () => {
       // Export only GFX so the template's unused EXAMPLE items are shaken out.
       const detection = await build({
@@ -423,7 +435,13 @@ export const createPageBuild = async (projectDir: string): Promise<PageBuild> =>
       if (!out) {
         throw new Error("esbuild produced no output for page bundle");
       }
-      const worker = await buildWorker();
+      if (entry === "compare") {
+        inputs.clear();
+        for (const path of Object.keys(res.metafile.inputs)) {
+          if (!path.startsWith("splat-review-") && !path.includes("node_modules/")) inputs.set(path, stamp(path));
+        }
+      }
+      const worker = entry === "main" ? await buildWorker() : undefined;
       return { ...script(out.contents), worker, ...describeBundle(root, res.metafile.inputs, arrow) };
     },
     dispose: async (): Promise<void> => {
