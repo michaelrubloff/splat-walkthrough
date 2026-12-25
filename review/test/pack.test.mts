@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -67,7 +67,14 @@ test("the same project gives the same bytes", { timeout }, async t => {
   assert.deepEqual(read(a.out), read(b.out));
 });
 
-test("nothing private of the project is in a pack", { timeout }, async t => {
+/** The same folder by another name. A junction needs no rights on Windows. */
+const linkTo = (t: TestContext, dir: string) => {
+  const link = join(tempFolder(t, "link-"), "linked");
+  symlinkSync(dir, link, "junction");
+  return link;
+};
+
+test("nothing private of the project is in a pack, whatever name the project is reached by", { timeout }, async t => {
   const dir = tutorialProject(t);
   addLook(dir);
   const film = join(dir, "src/blocking.ts");
@@ -84,15 +91,60 @@ test("nothing private of the project is in a pack", { timeout }, async t => {
   addNote(dir, { ...SAMPLE_NOTE, text: MARK });
   addDraft(dir, checkNewDraft({ item: null, cue: null, text: MARK, t: 1, frame: 30, anchor: null, where: SAMPLE_NOTE.where, point: null, active: SAMPLE_NOTE.active }));
   writeFileSync(join(dir, "package.json"), readFileSync(join(dir, "package.json"), "utf8").replaceAll("queensboro-tutorial", MARK.toLowerCase()));
-  const p = quiet(t, dir);
-  await p.run();
   assert.ok(JSON.stringify(await buildFilm(dir)).includes(MARK), "the full film document does hold the word");
-  for (const file of allFiles(p.out)) {
-    const text = readFileSync(file, "latin1").toLowerCase();
-    assert.ok(!text.includes(MARK.toLowerCase()), file);
-    assert.ok(!text.includes("queensboro-tutorial"), file);
-    assert.ok(!text.includes(dirname(dir).replaceAll("\\", "/").toLowerCase()), file);
+  const check = async (project: string) => {
+    const p = quiet(t, project);
+    await p.run();
+    for (const file of allFiles(p.out)) {
+      const text = readFileSync(file, "latin1").toLowerCase();
+      assert.ok(!text.includes(MARK.toLowerCase()), file);
+      assert.ok(!text.includes("queensboro-tutorial"), file);
+      for (const at of [dir, project]) assert.ok(!text.includes(dirname(at).replaceAll("\\", "/").toLowerCase()), file);
+    }
+  };
+  await check(dir);
+  await check(linkTo(t, dir));
+  // The source folder alone can be a link too.
+  const src = join(tempFolder(t, "src-"), "src");
+  renameSync(join(dir, "src"), src);
+  symlinkSync(src, join(dir, "src"), "junction");
+  // The folder's own packages are not above the moved source, so they come by the review window's copy.
+  symlinkSync(resolve(REPO, "review/node_modules"), join(dirname(src), "node_modules"), "junction");
+  await check(dir);
+});
+
+test("a project file with text of its own stops the pack instead of going into it", { timeout }, async t => {
+  const dir = tutorialProject(t), p = quiet(t, dir);
+  // The scene settings under another name, as a link to a file elsewhere gives them to the page build.
+  writeFileSync(join(dir, "src/mine.json"), readFileSync(join(dir, "src/scene.json")));
+  const phone = join(dir, "src/phone.ts");
+  writeFileSync(phone, `import MINE from "./mine.json" with { type: "json" };\n${readFileSync(phone, "utf8")}\nconsole.log(MINE);\n`);
+  await assert.rejects(p.run(), /mine\.json/);
+  assert.deepEqual(readdirSync(dirname(p.out)), []);
+});
+
+test("--out inside the project is refused by any name of either folder", { timeout }, async t => {
+  const dir = tutorialProject(t), link = linkTo(t, dir), p = quiet(t, dir);
+  const before = allFiles(join(dir, "public"));
+  for (const [project, out] of [[dir, join(link, "public/pack")], [link, join(dir, "public/pack")], [link, join(link, "public/pack")]]) {
+    await assert.rejects(p.run({ project, out }), /inside the project/);
   }
+  assert.deepEqual(allFiles(join(dir, "public")), before);
+});
+
+test("a sky that is not a PLY is refused by name", { timeout }, async t => {
+  const withSky = (name: string) => {
+    const dir = tutorialProject(t), scene = join(dir, "src/scene.json");
+    writeFileSync(join(dir, "public", name), tinyPly());
+    writeFileSync(scene, JSON.stringify({ ...JSON.parse(readFileSync(scene, "utf8")), sky: name }));
+    return quiet(t, dir);
+  };
+  const other = withSky("sky.spz");
+  await assert.rejects(other.run(), /sky\.spz.*PLY/);
+  assert.deepEqual(readdirSync(dirname(other.out)), []);
+  const ply = withSky("dome.PLY");
+  await ply.run();
+  assert.deepEqual(readdirSync(join(ply.out, "scan")).sort(), ["scene.ply", "sky.ply"]);
 });
 
 test("a new field of the film document does not reach a pack by itself", { timeout }, async t => {

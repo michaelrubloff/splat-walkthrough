@@ -47,6 +47,8 @@ export function standFilm(film: FilmDoc, looks: FilmLook[], scanFile: string): S
   if (places && places.length > 1) throw new PackError("This film has several places. A pack shows one place.");
   checkEffects(track.fx, "This film");
   for (const look of looks) checkEffects(look.fx, `Look ${look.id}`);
+  const sky = places?.[0].files[1];
+  if (sky !== undefined && extname(sky).toLowerCase() !== ".ply") throw new PackError(`The film's sky ${quoted(sky)} is not a PLY, which a pack cannot show yet.`);
   const { scale, flipX, rot, floor, position, quat, matrix } = track.scene;
   return {
     format: "splat-walkthrough-stand", version: 1, move, background, supports: { background: supports.background, sky: true },
@@ -128,10 +130,12 @@ function put(from: string, to: string) {
 export async function packProject(o: PackOptions): Promise<string> {
   const say = o.say ?? (line => console.log(line));
   const credit = oneLine(o.credit, "--credit"), license = oneLine(o.license, "--license"), title = oneLine(o.title ?? "Splat walkthrough", "--title");
-  const root = resolve(o.project), out = resolve(o.out), parent = dirname(out);
-  if (!existsSync(join(root, "src/motion.ts"))) throw new PackError(`${quoted(o.project)} is not a film project.`);
-  if (within(root, out)) throw new PackError("--out is inside the project. Choose a folder outside it.");
+  const out = resolve(o.out), parent = dirname(out);
+  if (!existsSync(join(o.project, "src/motion.ts"))) throw new PackError(`${quoted(o.project)} is not a film project.`);
+  // A link, or a short Windows name, is another path to the same folder. Work with the real one.
+  const root = realpathSync.native(resolve(o.project));
   if (!existsSync(parent)) throw new PackError(`There is no folder at ${quoted(parent)}. Make it first.`);
+  if (within(root, join(realpathSync.native(parent), basename(out)))) throw new PackError("--out is inside the project. Choose a folder outside it.");
   if (existsSync(out) && (!statSync(out).isDirectory() || readdirSync(out).length)) throw new PackError(`${quoted(o.out)} is not empty. Choose a new folder.`);
   if (reviewEngineKind(root) !== "radix" || !/export function replaceEffects\b/.test(readProjectPhone(root).source)) throw new PackError(SYNC);
   const own = join(root, "public/scene.ply"), scan = o.scan === undefined ? own : resolve(o.scan);

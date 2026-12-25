@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, relative, resolve, sep } from "node:path";
+import { basename, dirname, relative, resolve, sep } from "node:path";
 import { build, context, type Metafile, type Plugin } from "esbuild";
 import ts from "typescript";
 
@@ -245,6 +245,9 @@ export const blankMorphLabValues = (source: string): string => {
 export const hasArrowGraphic = (js: string): boolean => /kind:\s*["']arrow["']/.test(js);
 export const motionStub = 'throw new Error("arrow graphics need the walk, which this page bundle leaves out");';
 
+/** The data files a pack's page reads as they are: measured heights, and the engine's own table of designs. */
+const PACK_DATA = new Set(["floor.json", "floors.json", "originalDesigns.json"]);
+
 const createReviewPlugin = (
   projectSrc: string,
   threePkg: ResolvedPkg,
@@ -336,8 +339,12 @@ const createReviewPlugin = (
     });
 
     // scene.json also holds where the scan is on this computer, and names and notes. A pack's page gets the numbers.
-    if (forPack) build.onLoad({ filter: /[\\/]scene\.json$/ }, args => {
-      if (resolve(args.path) !== resolve(projectSrc, "scene.json")) return;
+    // Every scene.json is cut down, wherever it is: a project behind a link has another path here. Any other data
+    // file of the project stops the pack until it is known to hold nothing private.
+    if (forPack) build.onLoad({ filter: /\.json$/ }, args => {
+      const name = basename(args.path);
+      if (PACK_DATA.has(name)) return;
+      if (name !== "scene.json") return { errors: [{ text: `The page would carry ${name}, which a pack does not allow.` }] };
       const { scale, flipX, rot, floor, room, far, extSplats } = JSON.parse(readFileSync(args.path, "utf8").replace(/^\uFEFF/, ""));
       return { loader: "json", contents: JSON.stringify({ scale, flipX, rot, floor, room: { C: room?.C, A: room?.A, N: room?.N }, far, extSplats }) };
     });
