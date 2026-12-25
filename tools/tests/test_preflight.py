@@ -180,12 +180,17 @@ class PreflightEngineTests(unittest.TestCase):
         # a film with no logo hears nothing about them
         res = run_preflight(project)
         self.assertEqual((res.returncode, status_lines(res.stdout, "[logos]")), (0, []), res.stdout)
-        # a logo in the folder, or named in the film, and no ignore: it stops
-        write(project / "public/logos/note1-gather.svg", "<svg/>")
-        res = run_preflight(project)
-        self.assertEqual(res.returncode, 1, res.stdout)
-        self.assertEqual(status_lines(res.stdout, "[logos]"), [f"FAIL  {'[logos]':<18}  {refusal}"])
+        # a folder of that name in a film that forms no logo, as an older film may have: a warning, never a stop
+        write(project / "public/logos/brand.svg", "<svg/>")
+        for source in (None, "// a figure can be { logo: \"mark.svg\" }\nexport const GFX = { items: [] };\n"):
+            if source:
+                write(project / "src/gfxItems.ts", source)
+            res = run_preflight(project)
+            self.assertEqual(res.returncode, 0, res.stdout)
+            line, = status_lines(res.stdout, "[logos]")
+            self.assertTrue(line.startswith("WARN") and "public/logos/ is not git-ignored" in line, line)
         shutil.rmtree(project / "public/logos")
+        # a logo the film forms, and no ignore: it stops
         write(project / "src/gfxItems.ts",
               'export const GFX = { items: [{ kind: "gather", name: "mark", figure: { logo: "mark.svg" } }] };\n')
         self.assertIn(refusal, run_preflight(project).stdout)

@@ -537,10 +537,15 @@ def has_fx(root):
     return (root / "src" / "fxState.ts").exists() and bool(effect_expression(root))
 
 
+def ts_tokens(source):
+    """A TypeScript file's words, strings and signs, without its comments."""
+    token = r'''//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60(?:\\.|[^\x60\\])*\x60|\w+|[^\s]'''
+    return [t for t in re.findall(token, source) if not t.startswith(("//", "/*"))]
+
+
 def literal_gfx(source):
     """Read inline GFX.items for --no-node. Leave computed entries for the live check."""
-    token = r'''//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60(?:\\.|[^\x60\\])*\x60|\w+|[^\s]'''
-    tokens = [t for t in re.findall(token, source) if not t.startswith(("//", "/*"))]
+    tokens = ts_tokens(source)
 
     def members(start):
         # Split the immediate members, keeping nested arrays, objects and calls together.
@@ -668,11 +673,17 @@ def check_screens(root):
 
 
 def check_logos(root):
-    """A figure's logo (public/logos/, gfx-add --logo) is the user's own picture: never committed."""
-    if not ((root / "public" / "logos").is_dir() or re.search(r"""\blogo\s*:\s*["']""", read(root / "src" / "gfxItems.ts"))):
+    """A figure's logo (public/logos/, gfx-add --logo) is the user's own picture: never committed. A folder of that name
+    in a film that forms no logo may be anything: a warning."""
+    tokens = ts_tokens(read(root / "src" / "gfxItems.ts"))
+    uses = any(t.strip("'\"") == "logo" and after == ":" for t, after in zip(tokens, tokens[1:]))
+    if not uses and not (root / "public" / "logos").is_dir():
         return
     if media_ignored(root, LOGO_PROBE):
         report("PASS", "[logos]", "public/logos/ is git-ignored: the user's logo stays out of the repository")
+    elif not uses:
+        report("WARN", "[logos]", "public/logos/ is not git-ignored: if it holds a logo that must stay private, add "
+                                  "/public/logos/ to .gitignore")
     else:
         report("FAIL", "[logos]", "public/logos/ must be git-ignored: the user's logo never goes in the repository")
 
