@@ -16,6 +16,12 @@ export type ReviewServerOptions = {
   closeRetry?: ToolOptions["closeRetry"];
 };
 
+/**
+ * How long the program stays after its check-out, for the last output to leave. A client may kill it about 1.5 s after
+ * closing its input: this and CHECKOUT_MS together stay under that.
+ */
+export const EXIT_DELAY_MS = 200;
+
 export function createReviewServer(o: ReviewServerOptions): { server: McpServer; checkin: Checkin } {
   const projectDir = resolve(o.projectDir);
   const instructions = readFileSync(join(import.meta.dirname, "instructions.md"), "utf8");
@@ -73,7 +79,7 @@ if (isMain) {
       .checkout()
       .then(() => server.close())
       .catch(() => {})
-      .finally(() => setTimeout(() => process.exit(0), 200).unref());
+      .finally(() => setTimeout(() => process.exit(0), EXIT_DELAY_MS).unref());
   };
   process.stdin.once("end", leave);
   process.stdin.once("close", leave);

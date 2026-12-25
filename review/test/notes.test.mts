@@ -17,12 +17,12 @@ import {
   updateNote,
   type Note,
 } from "../src/notes.mts";
-import { SAMPLE_NOTE as n, TEST_PROJECT, removeTempProject, tempProject } from "./helpers.mts";
+import { DEAD_PID, SAMPLE_NOTE as n, SLOW, TEST_PROJECT, WAIT_MS, removeTempProject, tempProject } from "./helpers.mts";
 
 const REVIEW_CLI = resolve(import.meta.dirname, "..", "review.mts");
 const NOTES_MOD_URL = pathToFileURL(resolve(import.meta.dirname, "..", "src", "notes.mts")).href;
 const HELPERS_MOD_URL = pathToFileURL(resolve(import.meta.dirname, "helpers.mts")).href;
-const TEST_TIMEOUT = { timeout: 30_000 };
+const TEST_TIMEOUT = SLOW;
 
 test("ids rise and are never reused", () => {
   const d = mkdtempSync(join(tmpdir(), "notes "));
@@ -196,7 +196,11 @@ test("two writers: neither note is lost", TEST_TIMEOUT, async (t) => {
   const script = [
     `import { addNote } from ${JSON.stringify(NOTES_MOD_URL)};`,
     `import { SAMPLE_NOTE } from ${JSON.stringify(HELPERS_MOD_URL)};`,
-    `addNote(process.argv[1], SAMPLE_NOTE);`,
+    // A writer that waited its 2 s for the others is told so, and has written nothing: it asks again, as its user would.
+    `const end = performance.now() + ${WAIT_MS};`,
+    `for (;;) try { addNote(process.argv[1], SAMPLE_NOTE); break; } catch (err) {`,
+    `  if (!/another process is writing/.test(err.message) || performance.now() > end) throw err;`,
+    `}`,
   ].join("\n");
 
   const runOne = () =>
@@ -231,11 +235,9 @@ test("stale lock: dead pid is cleared; live pid throws", TEST_TIMEOUT, () => {
   const lockPath = join(d, "review", "notes.lock");
   try {
     mkdirSync(join(d, "review"), { recursive: true });
-    const exited = spawnSync(process.execPath, ["-e", ""], { encoding: "utf8", timeout: 15_000 });
-    assert.equal(typeof exited.pid, "number");
-    assert.throws(() => process.kill(exited.pid, 0), { code: "ESRCH" });
+    assert.throws(() => process.kill(DEAD_PID, 0), { code: "ESRCH" });
 
-    writeFileSync(lockPath, `${exited.pid}\n`, "utf8");
+    writeFileSync(lockPath, `${DEAD_PID}\n`, "utf8");
     const added = addNote(d, n);
     assert.equal(added.id, 1);
     assert.equal(existsSync(lockPath), false);
@@ -290,13 +292,13 @@ test("review.mts notes CLI: done, reopen, json", TEST_TIMEOUT, () => {
     const doneRes = spawnSync(
       process.execPath,
       [REVIEW_CLI, "notes", d, "--done", "1", "gaze key moved 0.3 s"],
-      { encoding: "utf8", timeout: 15_000 },
+      { encoding: "utf8", timeout: WAIT_MS },
     );
     assert.equal(doneRes.status, 0, doneRes.stderr);
 
     const openJson = spawnSync(process.execPath, [REVIEW_CLI, "notes", d, "--json"], {
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: WAIT_MS,
     });
     assert.equal(openJson.status, 0, openJson.stderr);
     const openList = JSON.parse(openJson.stdout) as Note[];
@@ -307,7 +309,7 @@ test("review.mts notes CLI: done, reopen, json", TEST_TIMEOUT, () => {
 
     const allJson = spawnSync(process.execPath, [REVIEW_CLI, "notes", d, "--all", "--json"], {
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: WAIT_MS,
     });
     assert.equal(allJson.status, 0, allJson.stderr);
     const allList = JSON.parse(allJson.stdout) as Note[];
@@ -317,14 +319,14 @@ test("review.mts notes CLI: done, reopen, json", TEST_TIMEOUT, () => {
 
     const reopenRes = spawnSync(process.execPath, [REVIEW_CLI, "notes", d, "--reopen", "1"], {
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: WAIT_MS,
     });
     assert.equal(reopenRes.status, 0, reopenRes.stderr);
     assert.equal(loadNotes(d)[0].status, "open");
 
     const badIdRes = spawnSync(process.execPath, [REVIEW_CLI, "notes", d, "--done", "99"], {
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: WAIT_MS,
     });
     assert.equal(badIdRes.status, 1);
     assert.equal(badIdRes.stderr.trim(), "notes: no note 99");
@@ -353,7 +355,7 @@ test("review.mts notes --reopen starts a new round for a note an agent took, as 
     mkdirSync(join(d, "review", "out", "history"), { recursive: true });
     writeFileSync(join(d, "review", "out", "history", "last-id"), "12", "utf8");
     for (const id of ["1", "2"]) {
-      const res = spawnSync(process.execPath, [REVIEW_CLI, "notes", d, "--reopen", id], { encoding: "utf8", timeout: 15_000 });
+      const res = spawnSync(process.execPath, [REVIEW_CLI, "notes", d, "--reopen", id], { encoding: "utf8", timeout: WAIT_MS });
       assert.equal(res.status, 0, res.stderr);
     }
     const [taken, never] = loadNotes(d);
@@ -372,7 +374,7 @@ test("review.mts notes CLI: rejects missing folder or non-project folder without
     const missingRes = spawnSync(
       process.execPath,
       [REVIEW_CLI, "notes", missing, "--done", "1", "x"],
-      { encoding: "utf8", timeout: 15_000 },
+      { encoding: "utf8", timeout: WAIT_MS },
     );
     assert.equal(missingRes.status, 1);
     assert.equal(missingRes.stderr.trim(), `notes: ${resolve(missing)} is not a film project`);
@@ -380,7 +382,7 @@ test("review.mts notes CLI: rejects missing folder or non-project folder without
 
     const noMotionRes = spawnSync(process.execPath, [REVIEW_CLI, "notes", parent], {
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: WAIT_MS,
     });
     assert.equal(noMotionRes.status, 1);
     assert.equal(noMotionRes.stderr.trim(), `notes: ${resolve(parent)} is not a film project`);
@@ -396,7 +398,7 @@ test("review.mts notes CLI: lists notes when the film does not build", TEST_TIME
     mkdirSync(join(d, "src"), { recursive: true });
     writeFileSync(join(d, "src", "motion.ts"), "export const X = ;\n", "utf8");
     addNote(d, n);
-    const res = spawnSync(process.execPath, [REVIEW_CLI, "notes", d], { encoding: "utf8", timeout: 15_000 });
+    const res = spawnSync(process.execPath, [REVIEW_CLI, "notes", d], { encoding: "utf8", timeout: WAIT_MS });
     assert.equal(res.status, 0, `${res.stderr}\n${res.stdout}`);
     const errLines = res.stderr.trim().split(/\r?\n/);
     assert.equal(errLines.length, 1);
@@ -442,7 +444,7 @@ test("review.mts notes CLI: prints formatted notes with film length", TEST_TIMEO
   const p = tempProject(TEST_PROJECT, { drop: ["review"] });
   try {
     addNote(p, n);
-    const res = spawnSync(process.execPath, [REVIEW_CLI, "notes", p], { encoding: "utf8", timeout: 15_000 });
+    const res = spawnSync(process.execPath, [REVIEW_CLI, "notes", p], { encoding: "utf8", timeout: WAIT_MS });
     assert.equal(res.status, 0, `${res.stderr}\n${res.stdout}`);
     assert.match(res.stdout, /^1 open note · film \d+\.\d{2} s, \d+ frames · review\/notes\.json\n#1 {2}0:13\.40/);
   } finally {

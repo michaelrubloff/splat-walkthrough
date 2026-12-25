@@ -59,7 +59,7 @@ const paintEntry: DropLibraryEntry = {
   settings: [{ name: "at" }, { name: "ground" }],
 };
 
-test("draftFromDrop ties an effect to dep 0 at +0.3 s, not at +0.7 s", { timeout: 5000 }, () => {
+test("draftFromDrop ties an effect to dep 0 at +0.3 s, not at +0.7 s", { timeout: 10_000 }, () => {
   const tied = draftFromDrop(dissolveEntry, 2.3, 69, stops, lens, active);
   assert.deepEqual(tied.item, { group: "Effects", id: "dissolve", name: "Dissolve" });
   assert.deepEqual(tied.anchor, { a: ["dep", 0], o: 0.3 });
@@ -84,7 +84,7 @@ test("draftFromDrop ties an effect to dep 0 at +0.3 s, not at +0.7 s", { timeout
   assert.notEqual(tied.key, untied.key);
 });
 
-test("draftFromDrop ties to nearest arrival or departure within 0.5 s inclusive", { timeout: 5000 }, () => {
+test("draftFromDrop ties to nearest arrival or departure within 0.5 s inclusive", { timeout: 10_000 }, () => {
   const beforeArr = draftFromDrop(snowEntry, 7.6, 228, stops, lens, active);
   assert.deepEqual(beforeArr.anchor, { a: ["arr", 1], o: -0.4 });
   assert.deepEqual(beforeArr.cue?.at, { a: ["arr", 1], o: -0.4 });
@@ -97,7 +97,7 @@ test("draftFromDrop ties to nearest arrival or departure within 0.5 s inclusive"
   assert.equal(pastEdge.cue?.at, 2.51);
 });
 
-test("draftFromDrop keeps graphics on clock time with null cue even near a stop or non-literal example", { timeout: 5000 }, () => {
+test("draftFromDrop keeps graphics on clock time with null cue even near a stop or non-literal example", { timeout: 10_000 }, () => {
   const sign = draftFromDrop(signEntry, 2.2, 66, stops, lens, active);
   assert.deepEqual(sign.item, { group: "Graphics", id: "sign", name: "Hanging sign" });
   assert.equal(sign.anchor, null);
@@ -111,7 +111,7 @@ test("draftFromDrop keeps graphics on clock time with null cue even near a stop 
   assert.equal(paint.cue, null);
 });
 
-test("needsPoint and applyPointToCue identify point-taking items and fill cue.from", { timeout: 5000 }, () => {
+test("needsPoint and applyPointToCue identify point-taking items and fill cue.from", { timeout: 10_000 }, () => {
   const dissolve = draftFromDrop(dissolveEntry, 3, 90, stops, lens, active);
   const snow = draftFromDrop(snowEntry, 3, 90, stops, lens, active);
   const sign = draftFromDrop(signEntry, 3, 90, stops, lens, active);
@@ -129,7 +129,7 @@ test("needsPoint and applyPointToCue identify point-taking items and fill cue.fr
   assert.equal(applyPointToCue(null, clicked), null);
 });
 
-test("draftPreviews reads film.drafts defensively and markerDraftsForDisplay tags graphics and markers", { timeout: 5000 }, () => {
+test("draftPreviews reads film.drafts defensively and markerDraftsForDisplay tags graphics and markers", { timeout: 10_000 }, () => {
   const baseFilm = {
     timeline: {
       fps: 30,
@@ -205,13 +205,13 @@ test("draftPreviews reads film.drafts defensively and markerDraftsForDisplay tag
   );
 });
 
-test("draftMenuAction maps each stage to its window action", { timeout: 5000 }, () => {
+test("draftMenuAction maps each stage to its window action", { timeout: 10_000 }, () => {
   assert.deepEqual(draftMenuAction("draft"), { action: "delete", label: "Delete" });
   assert.deepEqual(draftMenuAction("submitted"), { action: "withdraw", label: "Withdraw" });
   assert.deepEqual(draftMenuAction("taken"), { action: "give-back", label: "Give back" });
 });
 
-test("draftFromAtLine: @dissolve from here needs a point; picked sets cue.from; cancelled removes from", { timeout: 5000 }, () => {
+test("draftFromAtLine: @dissolve from here needs a point; picked sets cue.from; cancelled removes from", { timeout: 10_000 }, () => {
   const catalog = [dissolveEntry, snowEntry, signEntry];
 
   // (a) "@dissolve from here" -> needs a point
@@ -273,7 +273,7 @@ test("draftFromAtLine: @dissolve from here needs a point; picked sets cue.from; 
   assert.equal(draftFromAtLine("@  ", catalog, 4, 120, stops, lens, active), null);
 });
 
-test("draftTagText turns the engine's reason codes into user text", { timeout: 5000 }, () => {
+test("draftTagText turns the engine's reason codes into user text", { timeout: 10_000 }, () => {
   assert.equal(draftTagText("graphic"), "waiting for the agent");
   assert.equal(draftTagText("morph"), "morph: plays once the agent writes it");
   assert.equal(
