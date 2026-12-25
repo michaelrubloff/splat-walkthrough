@@ -111,7 +111,9 @@ export function fitLook(look: Look, fit: Fit = {}, walk: WalkFacts, opts: LookOp
   const factor = clamp(view / look.view, 0.25, 4);
   report.push(`View ${round(view)} m. Scale lengths by ${round(factor)}.`);
   const lens = walk.lens(t), gaze = walk.gaze(t);
-  const ahead = { x: lens.x + gaze.x * focus, y: lens.y + gaze.y * focus, z: lens.z + gaze.z * focus };
+  const along = (d: number) => ({ x: lens.x + gaze.x * d, y: lens.y + gaze.y * d, z: lens.z + gaze.z * d });
+  // As far as sizes are scaled: beyond it an effect would be out of the walk's reach.
+  const reach = Math.min(focus, view * 4), ahead = along(reach);
   const set = fit.set ?? {};
   checkSet(set, `Look ${id}.set`, look.effects);
   const places = fit.places === "all" ? walk.places.map((_, i) => i) : [walk.placeAt(t)];
@@ -179,6 +181,23 @@ export function fitLook(look: Look, fit: Fit = {}, walk: WalkFacts, opts: LookOp
       if ("from" in effect && !overridden("from")) {
         const useSubject = fit.subject && (effect.from === "ahead" || effect.from === "floor");
         let point = ahead;
+        if (reach < focus && !useSubject && (effect.from === "ahead" || effect.from === "floor")) {
+          say(`The lens focuses ${round(focus)} m away here, beyond this walk's reach. Use a point ${round(reach)} m ahead instead.`);
+        }
+        if (useSubject || effect.from === "ahead") {
+          const aim = useSubject ? walk.atPlace(place, ...fit.subject!) : ahead;
+          let mapped = true;
+          const under = (p: World) => walk.floorIn(place, p.x, p.z, () => { mapped = false; });
+          const deep = round(under(aim) - aim.y);
+          const floor = mapped ? "the floor" : "the floor's 0 m datum (there is no floor map here)";
+          if (deep > 0 && useSubject) say(`The subject is ${deep} m below ${floor}. Check its height.`);
+          else if (deep > 0 && gaze.y < 0 && lens.y > under(aim)) {
+            // Go back along the gaze to the ground, so that the effect stays where the lens looks.
+            point = along((lens.y - under(aim)) / -gaze.y);
+            point.y = under(point);
+            say(`The point ahead is ${deep} m below ${floor}. It is moved to where the lens sees the ground.`);
+          } else if (deep > 0) say(`The point ahead is ${deep} m below ${floor}, and so is the lens. Check the floor map.`);
+        }
         if (effect.from === "lens") point = lens;
         if (effect.from === "route") point = { x: walk.route.x, z: walk.route.z, y: lens.y };
         if (effect.from === "floor" && !useSubject) {

@@ -28,6 +28,9 @@ export const RESOLVED_GFX = GFX.items.length ? resolveGfx(GFX, filmCamFromMotion
 const COMPANION_CUES = companionCues(RESOLVED_GFX);
 const MAX_LOOK_PARTICLES = 500_000;
 const LOOK: FxLook = FX_LOOK;
+// Lines a film may lack. Read them off this copy, never off the import: Remotion's bundler refuses a film whose
+// blocking.ts has no export of a name read as BLOCKING.<name> ([fx-exports], core/test/oldFilm.test.mts).
+const LINES: { BACKGROUND?: Background | null; PORTAL_LOOK?: unknown } = BLOCKING;
 
 const NEVER = FX_NEVER;
 const when = (c: Cue | undefined) => (c === undefined ? NEVER : typeof c === "number" ? c : anchorTime(c.a, c.o));
@@ -248,7 +251,7 @@ export function sameBackground(a: Background | null, b: Background | null): bool
 export function fxFor(look?: FittedLook | "none", applied?: Applied): FxFilm {
   const fitted = look === "none" ? undefined : look;
   const report = [...(fitted?.report ?? [])];
-  let background = (BLOCKING as { BACKGROUND?: Background | null }).BACKGROUND ?? null;
+  let background = LINES.BACKGROUND ?? null;
   let glow = LOOK.glow;
   const items: FxItem[] = [];
   const labels: string[] = [];
@@ -292,7 +295,7 @@ export function fxFor(look?: FittedLook | "none", applied?: Applied): FxFilm {
       }
     });
   }
-  if (look !== undefined && BLOCKING.PORTAL_LOOK && PORTALS.some(p => !p.morphOnly &&
+  if (look !== undefined && LINES.PORTAL_LOOK && PORTALS.some(p => !p.morphOnly &&
       !items.some(it => it.kind === "morph" && it.via === p.index))) {
     report.push("The portal ring sets the glow for this film.");
   }

@@ -83,6 +83,14 @@ export function lookCycle(film: FilmDoc) {
   return ids.length === 1 ? [ids[0], null] : ids;
 }
 
+/** Why a look cannot be compared on this film, if it cannot: to load it fresh, the check writes it into blocking.ts. */
+export function lookSkip(source: string, look: NonNullable<FilmDoc["looks"]>[number]): string | undefined {
+  if (look.problem) return look.problem;
+  if (look.background && !hasBackgroundStatement(source)) {
+    return "The look sets a background and src/blocking.ts has no BACKGROUND line to write it into";
+  }
+}
+
 export function lookSource(source: string, film: FilmDoc, look: NonNullable<FilmDoc["looks"]>[number]) {
   const { start, end, items } = effectsArray(source);
   const kept = items.filter((_, i) => film.values?.effects[i]?.look === undefined).map(i => source.slice(i.pos, i.end));

@@ -169,3 +169,39 @@ test("a flat background stays flat below the horizon until night falls, and only
     assert.ok(!("ground" in at(0, other)));
   }
 });
+
+test("a point ahead that would be under the ground moves to where the lens sees the ground, and says so", { timeout: 1000 }, () => {
+  const down = { x: 0, y: -0.6, z: 0.8 };
+  const at = (change: Partial<WalkFacts>, effect: LookEffect = pattern, fit = {}) => {
+    const result = fitLook(look(effect), { when: "held", ...fit }, { ...walk, gaze: () => down, ...change });
+    return { from: (result.cues[0] as { from: number[] }).from, report: result.report.join("\n") };
+  };
+  // The lens is 2 m up and looks 5 m along the gaze: 1 m under a floor at 0, 1.25 m under one at 0.25.
+  const buried = at({});
+  assert.deepEqual(buried.from, [0, 5.333, 0.25]);
+  assert.match(buried.report, /1\.25 m below the floor.*moved/i);
+  const guessed = at({ floorIn: (_p, _x, _z, missing) => { missing?.(); return 0; } });
+  assert.equal(guessed.from[2], 0);
+  assert.match(guessed.report, /no floor map/i);
+  const above = at({ focusAt: () => 2 });
+  assert.deepEqual(above.from, [0, 4.6, 0.8]);
+  assert.doesNotMatch(above.report, /below the floor/);
+  // A floor above the lens cannot be right, so nothing is moved on its word.
+  const wrong = at({ floorIn: () => 3 });
+  assert.equal(wrong.from[2], -1);
+  assert.match(wrong.report, /below the floor.*check/i);
+  const subject = at({}, pattern, { subject: [1, 1, -2] });
+  assert.deepEqual(subject.from, [1, 1, -2]);
+  assert.match(subject.report, /subject.*2\.25 m below the floor/);
+});
+
+test("a point ahead stays within the walk's reach when the lens focuses far off at the start", { timeout: 1000 }, () => {
+  const far = { ...walk, focusAt: (t: number) => t === 0 ? 300 : 5 };
+  for (const from of ["ahead", "floor"] as const) {
+    const result = fitLook(look({ ...pattern, from } as LookEffect), { when: "held" }, far);
+    assert.equal((result.cues[0] as { from: number[] }).from[1], 23, "4 times the 5 m view, from z = 3");
+    assert.match(result.report.join("\n"), /300 m away.*20 m/);
+  }
+  const lens = fitLook(look({ ...pattern, from: "lens" } as LookEffect), { when: "held" }, far);
+  assert.doesNotMatch(lens.report.join("\n"), /300 m away/);
+});

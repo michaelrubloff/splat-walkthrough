@@ -9,7 +9,7 @@ import type { FilmDoc } from "../src/film-types.ts";
 import type { ReviewState } from "../src/page/main.ts";
 import type { Request } from "../src/requests.mts";
 import { shownFilm } from "../src/page/lookPreview.ts";
-import { autoFrames, lookCycle, lookSource, defaultCases, dropTime, editSource, parseCases, parseOptions, usage, type Case, type Options } from "./cases.mts";
+import { autoFrames, lookCycle, lookSkip, lookSource, defaultCases, dropTime, editSource, parseCases, parseOptions, usage, type Case, type Options } from "./cases.mts";
 import { closeChrome, headlessChrome, json, launchChrome, type Chrome } from "./cdp.mts";
 import { blockingEdits, closeRequest, draftBackup, makeDraft } from "./edits.mts";
 import { compare, compareCaptures, decode, encode } from "./frames.mts";
@@ -277,7 +277,7 @@ function jobs(options: Options, main: WindowInfo, legacy?: WindowInfo) {
     } else if (check === "looks") {
       if (!main.film.looks?.length) planned.push({ ...job, skip: "No looks" });
       for (const look of main.film.looks ?? []) planned.push({ ...job, name: "looks/" + look.id, look: look.id,
-        skip: look.problem ?? (main.engineKind === "spark" ? noSwap : undefined) });
+        skip: lookSkip(main.source, look) ?? (main.engineKind === "spark" ? noSwap : undefined) });
     } else if (check === "cases") {
       if (multi && !options.cases) {
         planned.push({ ...job, skip: "Supply --cases for multiple places" });

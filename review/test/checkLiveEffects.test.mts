@@ -226,3 +226,13 @@ test("looks are checked only when asked for, so a plain run keeps its list", bou
   assert.equal(parseOptions(args).withLooks, false);
   assert.deepEqual(parseOptions([...args, "--checks", "looks"]).checks, ["looks"]);
 });
+
+test("a look with a background is skipped, with the reason, on a film that has no line to write it into", bounded, async () => {
+  const { lookSkip } = await import("../scripts/cases.mts");
+  const look = (background: unknown, problem: string | null = null) => ({ id: "blue", cues: [], background, problem }) as never;
+  const color = { color: [0, 0, 1] };
+  assert.match(lookSkip(src, look(color))!, /src\/blocking\.ts has no BACKGROUND line/);
+  assert.equal(lookSkip(src, look(null)), undefined);
+  assert.equal(lookSkip(src + "export const BACKGROUND: Background | null = null;\n", look(color)), undefined);
+  assert.equal(lookSkip(src, look(color, "broken")), "broken");
+});
