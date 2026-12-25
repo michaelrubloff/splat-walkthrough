@@ -20,6 +20,9 @@ export const FROM_FILES = "window closed, from files";
 const text = (s: string): Result => ({ content: [{ type: "text", text: s }] });
 const fail = (s: string): Result => ({ content: [{ type: "text", text: s }], isError: true });
 const json = (v: unknown): string => JSON.stringify(v, null, 1);
+export const stillCaption = (title: string, shot: { t: number; look?: string }) =>
+  `${title} at ${shot.t} s.` + (!shot.look ? "" :
+    shot.look === "none" ? " Previewing the film without its look." : ` Previewing look ${shot.look}.`);
 const jpeg = (data: string): Content => ({ type: "image", data, mimeType: "image/jpeg" });
 
 const guard = (fn: () => Promise<Result>) => async (): Promise<Result> => {
@@ -269,7 +272,7 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
       const id = (got.request as { id?: string }).id;
       content.push({ type: "text", text: `Request ${id} was taken by a session that has ended; it is yours now, with its earlier edits. Read the film files again before you carry on: they may hold that session's work.` });
     }
-    if (still && "jpeg" in still) content.push(jpeg(still.jpeg), { type: "text", text: `Still of the preview at ${still.t} s.` });
+    if (still && "jpeg" in still) content.push(jpeg(still.jpeg), { type: "text", text: stillCaption("Still of the preview", still) });
     else if (still) content.push({ type: "text", text: `No still: ${still.error}` });
     return { content };
   }));
@@ -328,8 +331,8 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
     inputSchema: { t: z.number().min(0).optional() },
     annotations: READ,
   }, async ({ t }) => guard(async () => {
-    const got = await win<{ jpeg: string; t: number }>("POST", "/api/v1/still", t === undefined ? {} : { t });
-    return { content: [jpeg(got.jpeg), { type: "text" as const, text: `Still at ${got.t} s.` }] };
+    const got = await win<{ jpeg: string; t: number; look?: string }>("POST", "/api/v1/still", t === undefined ? {} : { t });
+    return { content: [jpeg(got.jpeg), { type: "text" as const, text: stillCaption("Still", got) }] };
   })());
 
   server.registerTool("set_value", {
@@ -459,4 +462,4 @@ type LibraryItem = {
 };
 type TakeAnswer =
   | { none: true; unsent: number; held?: { id: string; connected: boolean }[] }
-  | { request: unknown; context: unknown; still?: { jpeg: string; t: number } | { error: string }; adopted?: boolean };
+  | { request: unknown; context: unknown; still?: { jpeg: string; t: number; look?: string } | { error: string }; adopted?: boolean };

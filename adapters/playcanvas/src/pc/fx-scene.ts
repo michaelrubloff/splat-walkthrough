@@ -1,5 +1,7 @@
 import * as pc from "playcanvas";
 import {
+  FX_NIGHT,
+  FX_SKY_QUAD_FLAT_FRAG,
   FX_SKY_QUAD_FRAG,
   fxDefGlows,
   fxHasProceduralSplats,
@@ -290,20 +292,22 @@ export function buildFxPasses(
   const firstSkyNight = fx.items.find((it) => it.kind === "night" && it.sky) as FxItemOf<"night"> | undefined;
   let skyCam: pc.Entity | null = null;
   let skyPass: UniformPass | null = null;
-  const skyDay: { top: [number, number, number]; low: [number, number, number] } | null = firstSkyNight?.sky
+  const flatDay = !!firstSkyNight?.sky?.dayFlat; // the day stands in for a flat color: the ground is a uniform
+  const skyDay: { top: [number, number, number]; low: [number, number, number]; ground?: number } | null = firstSkyNight?.sky
     ? {
         top: [firstSkyNight.sky.day[0][0], firstSkyNight.sky.day[0][1], firstSkyNight.sky.day[0][2]],
         low: [firstSkyNight.sky.day[1][0], firstSkyNight.sky.day[1][1], firstSkyNight.sky.day[1][2]],
+        ground: 1,
       }
     : null;
 
   if (firstSkyNight) {
     skyPass = new UniformPass(device);
     skyPass.shader = pc.ShaderUtils.createShader(device, {
-      uniqueName: "FxSkyQuad",
+      uniqueName: flatDay ? "FxSkyQuadFlat" : "FxSkyQuad",
       attributes: { vertex_position: pc.SEMANTIC_POSITION },
       vertexGLSL: quadVert,
-      fragmentGLSL: FX_SKY_QUAD_FRAG,
+      fragmentGLSL: flatDay ? FX_SKY_QUAD_FLAT_FRAG : FX_SKY_QUAD_FRAG,
     });
     skyPass.depthState = pc.DepthState.NODEPTH;
     skyPass.init(rtRef);
@@ -330,6 +334,7 @@ export function buildFxPasses(
       skyPass.values = {
         top: skyNow.top,
         low: skyNow.low,
+        ...(flatDay && { ground: skyNow.ground ?? FX_NIGHT.skyGroundScale }),
         fw: [fw.x, fw.y, fw.z],
         rt: [rt.x, rt.y, rt.z],
         up: [up.x, up.y, up.z],

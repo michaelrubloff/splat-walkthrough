@@ -81,3 +81,26 @@ shape. At 9:16 the default master is 1080×1920 and 4K is 2160×3840. The uprigh
 - **YouTube packaging** (`youtube4k.py`): render the high-res master with the command above; the encode with the
   mix and subtitles is not scripted here.
 - **An alternative scan for A/B tests** (`debug.ply`) and audio inside the render: the mix is always `tools/mixvo.py`.
+
+## Render a look
+
+Run these from the project folder. The first example reads `src/looks/blue.json` and prints the commands without running them.
+
+    python -I tools/render_look.py blue --choice preview --dry-run
+    python -I tools/render_look.py blue --choice final --held
+    python -I tools/render_look.py blue --choice 4k --at beat --moment beat=4
+    python -I tools/render_look.py ../looks/blue.json --at 4 --out out/blue-sample.mp4
+
+With no timing flags the project fit and `DEFAULT_WHEN` decide when the look starts. A single `--moment beat=4`
+starts at that beat. Use `--at 4` for seconds. The command defaults to final and renders the silent walk.
+The command exports a fitted track and passes it to `tools/hf_render.py --track`. Meter uses `--debug-opts noFx=true`.
+A changed background needs one metering pass, cached in `tools/out/looks/<id>.exposure.json` until the walk,
+background or scan stamps change. The film's `src/generated/exposure.json` stays untouched. Dry runs show the
+conditional metering steps because deciding whether they apply requires running the project resolver.
+
+Each look numbers its outputs separately. Preview uses `review/out/<project>_<id>_preview_v<N>.mp4`,
+final uses `out/<project>_<id>_master_v<N>.mp4` and 4K uses `out/<project>_<id>_v<N>_master_4k.mp4`.
+Choose a new `.mp4` for `--out`. The command refuses existing outputs.
+
+The command runs in the foreground until the video is done, prints the engine's own output and returns its exit status
+if a step fails. Start a long render detached from the terminal or agent session, as with the film's own render command.

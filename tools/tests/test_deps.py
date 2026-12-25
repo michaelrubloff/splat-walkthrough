@@ -17,7 +17,8 @@ import new_scan  # noqa: E402
 
 
 def package(name, version="1.0.0"):
-    return json.dumps({"name": name, "version": "1.0.0", "dependencies": {"remotion": version}}, indent=2) + "\n"
+    return json.dumps({"name": name, "version": "1.0.0", "dependencies": {
+        "remotion": version, "@sparkjsdev/radix": "file:vendor/radix/radix.tgz"}}, indent=2) + "\n"
 
 
 def lock(name, version="1.0.0"):

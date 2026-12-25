@@ -206,7 +206,7 @@ class PreflightEngineTests(unittest.TestCase):
         self.assertTrue(any(line.startswith("PASS") for line in status_lines(ok_res.stdout, "[rm-gpu]")))
         self.assertTrue(any(line.startswith("PASS") for line in status_lines(ok_res.stdout, "[rm-sort]")))
 
-    def test_radix_hyperframes_passes_without_spark_timers_and_reads_gpu_log(self) -> None:
+    def test_radix_hyperframes_checks_timers_and_reads_gpu_log(self) -> None:
         project = self.make_dir()
         make_base_project(project, radix=True)
         write(project / "package.json", json.dumps({"dependencies": {"hyperframes": "0.9.41"}}))
@@ -227,8 +227,13 @@ class PreflightEngineTests(unittest.TestCase):
         )
         res = run_preflight(project)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertTrue(any(line.startswith("PASS") for line in status_lines(res.stdout, "[hf-timers]")))
+        self.assertTrue(any(line.startswith("WARN") for line in status_lines(res.stdout, "[hf-timers]")))
         self.assertTrue(any("hardware GPU" in line and line.startswith("PASS") for line in status_lines(res.stdout, "[hf-gpu]")))
+
+        with open(project / "src" / "hf" / "app.ts", "a", encoding="utf-8") as f:
+            f.write("window.setTimeout = VT.originalSetTimeout;\n")
+        res = run_preflight(project)
+        self.assertTrue(any(line.startswith("PASS") for line in status_lines(res.stdout, "[hf-timers]")))
 
         # A software GPU log line must still fail [hf-gpu].
         write(

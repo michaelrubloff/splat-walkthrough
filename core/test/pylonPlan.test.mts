@@ -5,6 +5,7 @@ import {
   PYLON_DESIGN_IDS, PYLON_H_DEFAULT, PYLON_MAX_W, PYLON_PULSE, PYLON_RISE, PYLON_SETTLE, pylonCheck, pylonLayout, pylonLean,
   pylonProblems, pylonState,
 } from "../src/kinds/pylonPlan.ts";
+import * as pylonPlan from "../src/kinds/pylonPlan.ts";
 
 const timeout = { timeout: 10_000 };
 const base: PylonItem = { kind: "pylon", name: "totem", t0: 1, at: { u: 2, v: 1 }, ground: 0.1, faceToward: { u: 0, v: 6 },
@@ -108,4 +109,18 @@ test("a neglected pylon leans up to 2 degrees, seeded", timeout, () => {
     seen.add(roll.toFixed(5));
   }
   assert.ok(seen.size >= 4);
+});
+
+test("pylonMaxFitCap finds the largest capital height that fits both panel width and lettering zone", timeout, () => {
+  const maxFit = (pylonPlan as { pylonMaxFitCap?: (it: PylonItem) => number }).pylonMaxFitCap;
+  assert.equal(typeof maxFit, "function", "pylonMaxFitCap should be exported");
+  const uptown = bad({ lines: ["Uptown"], arrows: ["left"] });
+  const fit = maxFit!(uptown);
+  assert.ok(fit < 0.18 && fit > 0.16, `${fit}`);
+  assert.deepEqual(pylonProblems({ ...uptown, cap: Math.floor(fit * 1000) / 1000 }), []);
+  assert.ok(pylonLayout({ ...uptown, cap: Math.floor(fit * 1000) / 1000 }).w <= PYLON_MAX_W + 1e-9);
+  const timber = bad({ design: "parkTimber", lines: ["Uptown"], arrows: ["left"] });
+  assert.ok(maxFit!(timber) < fit, "finger board pointed tip leaves less room for capitals");
+  const tall = bad({ lines: ["A", "B", "C", "D", "E", "F", "G"], arrows: undefined });
+  assert.deepEqual(pylonProblems({ ...tall, cap: Math.floor(maxFit!(tall) * 1000) / 1000 }), []);
 });

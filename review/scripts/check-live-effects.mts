@@ -8,7 +8,8 @@ import { shapeSize } from "../../core/src/shape.ts";
 import type { FilmDoc } from "../src/film-types.ts";
 import type { ReviewState } from "../src/page/main.ts";
 import type { Request } from "../src/requests.mts";
-import { autoFrames, defaultCases, dropTime, editSource, parseCases, parseOptions, usage, type Case, type Options } from "./cases.mts";
+import { shownFilm } from "../src/page/lookPreview.ts";
+import { autoFrames, lookCycle, lookSkip, lookSource, defaultCases, dropTime, editSource, parseCases, parseOptions, usage, type Case, type Options } from "./cases.mts";
 import { closeChrome, headlessChrome, json, launchChrome, type Chrome } from "./cdp.mts";
 import { blockingEdits, closeRequest, draftBackup, makeDraft } from "./edits.mts";
 import { compare, compareCaptures, decode, encode } from "./frames.mts";
@@ -19,7 +20,7 @@ type Result = {
   numbers: Record<string, unknown>; expect?: string; matched?: boolean; backend?: string;
 };
 type Job = {
-  name: string; info: WindowInfo; skip?: string; variant?: Case;
+  name: string; info: WindowInfo; look?: string; skip?: string; variant?: Case;
   fault?: "throw" | "validation"; apply?: "unchanged" | "fitted";
 };
 type Context = {
@@ -38,7 +39,7 @@ const requireSwap = (step: Step) => {
   if (step.decisions.join() !== "swap") throw Error(step.name + " expected one swap, got " + step.decisions.join(", "));
 };
 
-async function parity(ctx: Context, film: FilmDoc, state: ReviewState, frames: number[]) {
+async function parity(ctx: Context, film: FilmDoc, state: ReviewState, frames: number[], write?: () => Promise<ReviewState>) {
   const { page, result, prefix } = ctx;
   const [width, height] = shapeSize(film.track.shape ?? "16:9");
   const live = new Map<number, Buffer>();
@@ -46,7 +47,8 @@ async function parity(ctx: Context, film: FilmDoc, state: ReviewState, frames: n
     if (frame >= film.track.frames.length) throw Error("Frame outside film: " + frame);
     live.set(frame, await page.png(frame, state));
   }
-  const fresh = await page.fresh(state, state.reloads);
+  const expected = write ? await write() : state;
+  const fresh = await page.fresh(expected, expected.reloads);
   const rows: (ReturnType<typeof compare>["metrics"] & { frame: number; pngBytesEqual: boolean; fullSize: boolean; files: string[] })[] = [];
   result.numbers.frames = rows;
   for (const [frame, a] of live) {
@@ -122,14 +124,42 @@ async function pick(ctx: Context) {
 }
 
 const limitsMiB = { gpu: 256, heap: 32 };
+async function preview(ctx: Context, id: string | null) {
+  ctx.limit("preview " + id);
+  const start = performance.now();
+  await ctx.page.evaluate(`window.__review.tryLook(${JSON.stringify(id)})`);
+  const state = await ctx.page.ready();
+  if (state.look !== id) throw Error("Expected preview " + id);
+  return { state, ms: performance.now() - start };
+}
+
+async function checkLook(ctx: Context, film: FilmDoc, source: string, id: string) {
+  const look = film.looks!.find(l => l.id === id)!;
+  const shown = shownFilm(film, id);
+  ctx.result.numbers.firstMs = (await preview(ctx, id)).ms;
+  await preview(ctx, null);
+  const repeat = await preview(ctx, id);
+  ctx.result.numbers.repeatMs = repeat.ms;
+  const next = lookSource(source, film, look);
+  await parity(ctx, shown, repeat.state, autoFrames(shown), async () => {
+    const applied = await ctx.page.change("write look", () => { ctx.edits.write(next); }, next !== source);
+    if (applied.film.fxKey !== look.fxKey) throw Error("Written look has a different effect key");
+    return applied.state;
+  });
+}
+
 async function memory(ctx: Context) {
   const { page, job: { info }, result, signal, options } = ctx;
   const samples: { swap: number; gpuMiB: number[]; heapBytes: number }[] = [];
   result.numbers = { samples, limitsMiB };
   let id = "";
   let addedKey: string | undefined;
+  const looks = lookCycle(info.film);
+  if (options.withLooks && !looks.length) throw Error("No usable looks to switch");
   for (let swap = 1; swap <= 50; swap++) {
-    if (swap % 2) {
+    if (options.withLooks) {
+      await preview(ctx, looks[(swap - 1) % looks.length]);
+    } else if (swap % 2) {
       const added = await drop(ctx, "add " + swap);
       requireSwap(added.step);
       addedKey ??= added.film.fxKey;
@@ -226,6 +256,7 @@ async function apply(ctx: Context) {
 
 async function execute(ctx: Context, initial: FilmDoc, source: string) {
   const { job } = ctx;
+  if (job.look) return checkLook(ctx, initial, source, job.look);
   if (job.variant) return checkCase(ctx, job.variant, source, initial);
   if (job.apply) return apply(ctx);
   if (job.fault) return failure(ctx);
@@ -241,7 +272,13 @@ function jobs(options: Options, main: WindowInfo, legacy?: WindowInfo) {
     main.film.track.fx?.items.some(i => i.kind === "morph") ? "Morph films remount" : undefined;
   for (const check of options.checks) {
     const job: Job = { name: check, info: main, skip: noSwap };
-    if (check === "cases") {
+    if (check === "memory" && options.withLooks && main.engineKind !== "spark") {
+      planned.push({ name: check, info: main });
+    } else if (check === "looks") {
+      if (!main.film.looks?.length) planned.push({ ...job, skip: "No looks" });
+      for (const look of main.film.looks ?? []) planned.push({ ...job, name: "looks/" + look.id, look: look.id,
+        skip: lookSkip(main.source, look) ?? (main.engineKind === "spark" ? noSwap : undefined) });
+    } else if (check === "cases") {
       if (multi && !options.cases) {
         planned.push({ ...job, skip: "Supply --cases for multiple places" });
         continue;

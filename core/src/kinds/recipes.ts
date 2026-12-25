@@ -5,7 +5,7 @@ import { labelCapShare, labelMaxW, labelSize } from "./labelSize.ts";
 import { MARQUEE_CAP_DEFAULT, MARQUEE_CAP_MAX, MARQUEE_DESIGN_IDS, MARQUEE_STANDOFF, marqueeCapWarning, marqueeSpan } from "./marqueePlan.ts";
 import { NEON_DESIGN_IDS, NEON_SHAPES, NEON_STANDOFF, neonSpan } from "./neonPlan.ts";
 import { paintSize } from "./paintPlan.ts";
-import { PYLON_ARROWS, PYLON_CAP_DEFAULT, PYLON_MAX_LINES, pylonProblems } from "./pylonPlan.ts";
+import { PYLON_ARROWS, PYLON_CAP_DEFAULT, PYLON_CAP_MIN_FIT, PYLON_MAX_LINES, pylonMaxFitCap, pylonProblems } from "./pylonPlan.ts";
 import { screenCheck, screenDesign, screenSpan, SCREEN_DESIGN_IDS, SCREEN_HANG_DROP, SCREEN_LIMITS, SCREEN_STANDOFF, SCREEN_W } from "./screenPlan.ts";
 import { readingCap, readWarning, SIGN_CAP_SHARE, SIGN_MAX_CAP, signCapHeight, signSize, type Reading } from "./signSize.ts";
 import { tickerCorner, TICKER_CLEAR, tickerMessageProblem, tickerTopAbove } from "./tickerText.ts";
@@ -34,6 +34,7 @@ export type RecipeInput = {
   src?: string; // a screen: its clip's folder in public/screens/ (gfx-add --src extracts it there, named after the piece)
   aspect?: number; // a screen: its clip's height over its width (from the folder's manifest.json)
   ground: number;
+  groundUnmeasured?: boolean; // true when an unposted label took the walk floor because the ground was not measured
   underside?: number;
   // A rebuild keeps the fitted fields in sized. A board changing designs needs a new grid and scale.
   rebuild?: boolean;
@@ -200,7 +201,7 @@ function saveDimensions(defaults: Record<string, number | undefined>) {
 const savePlate = saveDimensions({ w: undefined, h: undefined });
 
 /** Offer the current reading's fit only for dimensions that are still under the recipe's control. */
-function readingFitWarning(input: RecipeInput, item: Record<string, unknown>, fit: Record<string, unknown>) {
+function readingFitWarning(input: RecipeInput, item: Record<string, unknown>, fit: Record<string, unknown>, reason?: string) {
   const edits: string[] = [];
   let significant = false;
   for (const [field, value] of Object.entries(fit)) {
@@ -212,7 +213,7 @@ function readingFitWarning(input: RecipeInput, item: Record<string, unknown>, fi
   }
   if (!significant) return [];
   if (input.appliedFocusTiming) return ["The current reading would choose a different size. Kept the geometry used to verify the suggested focus window."];
-  return [`Warning - kept the saved size. The current reading would choose a different size. To apply it, use ${edits.join(" ")}`];
+  return [`Warning - kept the saved size. ${reason ?? "The current reading would choose a different size."} To apply it, use ${edits.join(" ")}`];
 }
 
 /** Run the same recipe at the new reading to get its suggested dimensions, including any unwritten defaults. */
@@ -227,7 +228,9 @@ function freshReadingWarning(recipe: Recipe, item: Record<string, unknown>, inpu
     if (typeof w === "number" && typeof fit.out === "number") fit.out = Math.max(fit.out, w + BLADE_CLEAR);
     if (typeof out === "number" && typeof fit.w === "number") fit.w = Math.min(fit.w, out - BLADE_CLEAR);
   }
-  return readingFitWarning(input, item, fit);
+  const reason = recipe.kind === "pylon" && (input.set?.lines !== undefined || input.set?.arrows !== undefined) && typeof fit.cap === "number"
+    ? `The words now fit at ${fit.cap} m capitals.` : undefined;
+  return readingFitWarning(input, item, fit, reason);
 }
 
 const hungOver = (item: BoardItem, input: RecipeInput | undefined) =>
@@ -246,8 +249,15 @@ function boardReach(item: BoardItem, input: RecipeInput | undefined) {
   return { cap, most: Math.min(BOARD_SCALE_RANGE[1], downCm(Math.min(most, room))), headroom: room < most };
 }
 
-function boardFitScale(reach: ReturnType<typeof boardReach>, reading: Reading) {
-  return reach.cap > 0 ? Math.max(1, Math.min(reach.most, upCm(needed(reading) / reach.cap))) : 1;
+function boardFitScale(item: BoardItem, input: RecipeInput | undefined, reading: Reading, shrinkHung: boolean) {
+  const reach = boardReach(item, input);
+  const grown = reach.cap > 0 ? Math.max(1, Math.min(reach.most, upCm(needed(reading) / reach.cap))) : 1;
+  if (!shrinkHung || item.mount !== "hang" || !(reach.cap > 0)) return grown;
+  const unitW = boardSpan(item, 1).w;
+  if (unitW * grown <= BOARD_HUNG_W + 1e-9) return grown;
+  const narrow = downCm(BOARD_HUNG_W / unitW);
+  if (narrow >= BOARD_SCALE_RANGE[0] && reach.cap * narrow >= needed(reading) - 1e-9) return narrow;
+  return grown;
 }
 
 /** m: a hung board wider than this warns (it stays as built): over a walk, it reads as a bar across the frame. */
@@ -547,6 +557,10 @@ const recipes = {
       if (text.length > 2) throw new Error(`${input.name} takes one or two lines of text, not ${text.length}`);
       const design = input.set?.design ?? input.design;
       const post = input.post === true || design === "placard";
+      const wantsPost = post || (input.set?.post !== undefined && input.set.post !== false);
+      if (input.groundUnmeasured && wantsPost) {
+        throw new Error(`${input.name} has no measured ground (it was saved without a post): rerun its note with --design placard or --post, or pass --ground <m>`);
+      }
       // The plate sits 0.5 m from the pin toward where the walker stands, and a quarter meter above it.
       const du = faceToward.u - at.u, dv = faceToward.v - at.v, away = Math.hypot(du, dv) || 1;
       const [first, second] = text;
@@ -700,10 +714,35 @@ const recipes = {
       // A blank line is dropped with its arrow.
       const kept = text.map((line, i) => ({ line: line.trim(), arrow: arrows[i] })).filter(row => row.line);
       const reading = readingOf(input, input.anchor);
-      const cap = reading ? signCapHeight(reading.distance, reading.hFov, reading.width) : undefined;
+      const lines = kept.map(row => row.line);
+      const keptArrows = arrows.length ? kept.flatMap(row => row.arrow === undefined ? [] : [row.arrow]) : undefined;
+      let cap = reading ? signCapHeight(reading.distance, reading.hFov, reading.width) : undefined;
+      // On the first write, if the words do not fit at 0.18 m capitals, shrink down to 24 px where read (never under 0.10 m).
+      if (reading && cap !== undefined && !input.rebuild && input.sized?.cap === undefined && input.set?.cap === undefined) {
+        const draftLines = Array.isArray(input.set?.lines) && input.set.lines.length > 0
+          && input.set.lines.every((l): l is string => typeof l === "string" && l.trim().length > 0)
+          ? input.set.lines : lines;
+        const hasSetArrows = input.set !== undefined && "arrows" in input.set;
+        const draftArrows = !hasSetArrows ? keptArrows
+          : Array.isArray(input.set?.arrows) && input.set.arrows.every(a => (PYLON_ARROWS as readonly unknown[]).includes(a))
+            ? (input.set.arrows as PylonItem["arrows"]) : undefined;
+        const draft = {
+          kind: "pylon" as const, name: input.name, t0: input.t0,
+          design: (input.set?.design ?? input.design) as PylonItem["design"],
+          h: typeof input.set?.h === "number" ? input.set.h : undefined,
+          at: input.anchor, ground: input.ground, faceToward, lines: draftLines,
+          ...(draftArrows ? { arrows: draftArrows as PylonItem["arrows"] } : {}),
+          cap,
+        };
+        if (pylonProblems(draft).length) {
+          const fit = Math.floor(Math.min(cap, pylonMaxFitCap(draft)) * 1000 + 1e-9) / 1000;
+          const minCap = Math.max(PYLON_CAP_MIN_FIT, needed(reading));
+          if (fit >= minCap - 1e-9 && pylonProblems({ ...draft, cap: fit }).length === 0) cap = fit;
+        }
+      }
       return buildItem("pylon", input, {
-        at: input.anchor, ground: input.ground, faceToward, lines: kept.map(row => row.line),
-        ...(arrows.length ? { arrows: kept.flatMap(row => row.arrow === undefined ? [] : [row.arrow]) } : {}),
+        at: input.anchor, ground: input.ground, faceToward, lines,
+        ...(keptArrows ? { arrows: keptArrows } : {}),
         ...(cap === undefined ? {} : { cap }),
       });
     },
@@ -863,7 +902,7 @@ const recipes = {
         ? [`hung here its bottom is ${bottom.toFixed(2)} m over the floor, under the ${BOARD_HEADROOM} m a walker passes beneath: `
           + "pin it under something higher, or use --mount wall"] : [];
       const fit = input?.rebuild && input.sized?.scale !== undefined && reading
-        ? readingFitWarning(input, item, { scale: boardFitScale(reach, reading) }) : [];
+        ? readingFitWarning(input, item, { scale: boardFitScale(it, input, reading, true) }) : [];
       const warnings = [...flipsAtT0, ...low, ...hungWidthLine(it)];
       if (fit.length) return [...warnings, ...fit];
       return [...warnings, ...listed(readWarning(boardCap(it), reading, reach.headroom
@@ -909,11 +948,11 @@ const recipes = {
       }
       boardCheck(built.item as unknown as BoardItem); // a message too long for the columns stops here, naming the board and the limit
       // Cells large enough to read (24 px at 1080p) from where it is read: capitals of 0.35 m at most, and hung, its bottom
-      // 2.1 m over the floor.
+      // 2.1 m over the floor (and on the first write, at most 3 m wide when capitals there still reach 24 px).
       const reading = readingOf(input, built.item.at as UV);
       if (reading && built.item.scale === undefined) {
-        const scale = boardFitScale(boardReach(built.item as unknown as BoardItem, input), reading);
-        if (scale > 1) built.item.scale = scale;
+        const scale = boardFitScale(built.item as unknown as BoardItem, input, reading, !input.rebuild && input.sized?.scale === undefined);
+        if (scale !== 1) built.item.scale = scale;
       }
       return built;
     },

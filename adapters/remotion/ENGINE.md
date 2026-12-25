@@ -62,3 +62,26 @@ letter edges on the opening title and end card fell below 36 dB. Inspect those c
   `--concurrency=<n>` to one render. The frames are the same whatever the count. In the Spark test, 3 tabs
   was fastest on the workstation card `[concurrency]`.
 - Remotion bundles everything in `public/`: keep test files out of it before a full render.
+
+## Render a look
+
+Run these from the project folder. The first example reads `src/looks/blue.json` and prints the commands without running them.
+
+    python -I tools/render_look.py blue --choice preview --dry-run
+    python -I tools/render_look.py blue --choice final --held
+    python -I tools/render_look.py blue --choice 4k --at beat --moment beat=4
+    python -I tools/render_look.py ../looks/blue.json --at 4 --out out/blue-sample.mp4
+
+With no timing flags the project fit and `DEFAULT_WHEN` decide when the look starts. A single `--moment beat=4`
+starts at that beat. Use `--at 4` for seconds. The command defaults to final and renders the silent walk.
+Remotion reads resolved effects and background from a temporary props file. Meter uses `debug.noFx`.
+A changed background needs one metering pass, cached in `tools/out/looks/<id>.exposure.json` until the walk,
+background or scan stamps change. The film's `src/generated/exposure.json` stays untouched. Dry runs show the
+conditional metering steps because deciding whether they apply requires running the project resolver.
+
+Each look numbers its outputs separately. Preview uses `review/out/<project>_<id>_preview_v<N>.mp4`,
+final uses `out/<project>_<id>_master_v<N>.mp4` and 4K uses `out/<project>_<id>_v<N>_master_4k.mp4`.
+Choose a new `.mp4` for `--out`. The command refuses existing outputs.
+
+The command runs in the foreground until the video is done, prints the engine's own output and returns its exit status
+if a step fails. Start a long render detached from the terminal or agent session, as with the film's own render command.

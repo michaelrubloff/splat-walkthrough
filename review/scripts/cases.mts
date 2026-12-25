@@ -1,3 +1,5 @@
+import ts from "typescript";
+import { hasBackgroundStatement, setBackground } from "../src/blockingEdit.mts";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
@@ -8,12 +10,13 @@ import { cueFromExample, readCatalog } from "../src/library.mts";
 import { warmTimes } from "../src/page/liveValues.ts";
 import { appendEffect, effectsArray, makeDraft, type Cue } from "./edits.mts";
 
-const checks = ["cases", "pick", "memory", "failure", "legacy", "apply"] as const;
+const checks = ["cases", "pick", "memory", "failure", "legacy", "apply", "looks"] as const;
 export const usage = `Usage: node scripts/check-live-effects.mts <project> --port <n> --out <dir>
        [--cases <file.json>] [--checks ${checks.join(",")}] [--legacy-port <n>]
-       [--browser <path>] [--dxc] [--timeout <seconds>]
+       [--with-looks] [--browser <path>] [--dxc] [--timeout <seconds>]
 
-Use idle throwaway projects served at 1080p. Select checks with a comma-separated list.
+Use idle throwaway projects served at 1080p. Select checks with a comma-separated list. Ask for looks by name:
+a run without --checks leaves it out. --with-looks makes the memory check switch round the project's looks.
 The legacy port identifies a second project via /api/v1/hello. Default timeout per phase is 120 s.
 Case JSON is an array of {name, setup?, change, frames, expect?}. Frames are indices or "auto".
 Edits are {effects: [...]}, {appendLibrary: "night", t: 1}, or {blocking: {find, replace}}.`;
@@ -22,18 +25,18 @@ export function parseOptions(args: string[]) {
   const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
     port: { type: "string" }, "legacy-port": { type: "string" }, out: { type: "string" },
     cases: { type: "string" }, checks: { type: "string" }, browser: { type: "string" },
-    dxc: { type: "boolean", default: false }, timeout: { type: "string", default: "120" },
+    "with-looks": { type: "boolean", default: false }, dxc: { type: "boolean", default: false }, timeout: { type: "string", default: "120" },
   } });
   const port = Number(values.port);
   const legacyPort = values["legacy-port"] === undefined ? undefined : Number(values["legacy-port"]);
   const valid = (n: number) => Number.isInteger(n) && n > 0 && n <= 65535;
   const timeout = Number(values.timeout) * 1000;
-  const selected = values.checks?.split(",").map(s => z.enum(checks).parse(s.trim())) ?? [...checks];
+  const selected = values.checks?.split(",").map(s => z.enum(checks).parse(s.trim())) ?? checks.filter(c => c !== "looks");
   if (positionals.length !== 1 || !positionals[0].trim() || !values.out?.trim() || !valid(port)
     || (legacyPort !== undefined && (!valid(legacyPort) || port === legacyPort))
     || !Number.isInteger(timeout) || timeout < 1 || timeout > 2 ** 31 - 1 || values.cases === "") throw Error(usage);
   return { project: resolve(positionals[0]), port, legacyPort, out: resolve(values.out), checks: [...new Set(selected)],
-    cases: values.cases, browser: values.browser, timeout, dxc: values.dxc };
+    withLooks: values["with-looks"], cases: values.cases, browser: values.browser, timeout, dxc: values.dxc };
 }
 
 export type Options = ReturnType<typeof parseOptions>;
@@ -73,6 +76,40 @@ export function editSource(source: string, edits: Edit[], film: FilmDoc) {
     }
   }
   return source;
+}
+
+export function lookCycle(film: FilmDoc) {
+  const ids = (film.looks ?? []).filter(l => !l.problem).map(l => l.id);
+  return ids.length === 1 ? [ids[0], null] : ids;
+}
+
+/** Why a look cannot be compared on this film, if it cannot: to load it fresh, the check writes it into blocking.ts. */
+export function lookSkip(source: string, look: NonNullable<FilmDoc["looks"]>[number]): string | undefined {
+  if (look.problem) return look.problem;
+  if (look.background && !hasBackgroundStatement(source)) {
+    return "The look sets a background and src/blocking.ts has no BACKGROUND line to write it into";
+  }
+}
+
+export function lookSource(source: string, film: FilmDoc, look: NonNullable<FilmDoc["looks"]>[number]) {
+  const { start, end, items } = effectsArray(source);
+  const kept = items.filter((_, i) => film.values?.effects[i]?.look === undefined).map(i => source.slice(i.pos, i.end));
+  const cues = [...kept, ...look.cues.map(c => JSON.stringify({ ...c, look: look.id }))];
+  let next = source.slice(0, start) + "[" + cues.join(",") + "]" + source.slice(end);
+  if (hasBackgroundStatement(next) || look.background) next = setBackground(next, look.background);
+  if (look.fx && look.fx.glow !== film.track.fx?.glow) {
+    const file = ts.createSourceFile("blocking.ts", next, ts.ScriptTarget.Latest);
+    for (const stmt of file.statements) {
+      if (!ts.isVariableStatement(stmt)) continue;
+      for (const { name, initializer } of stmt.declarationList.declarations) {
+        if (name.getText(file) !== "FX_LOOK" || !initializer) continue;
+        const value = `{ ...(${initializer.getText(file)}), glow: ${look.fx.glow} }`;
+        return next.slice(0, initializer.getStart(file)) + value + next.slice(initializer.end);
+      }
+    }
+    throw Error("Expected FX_LOOK in src/blocking.ts");
+  }
+  return next;
 }
 
 export function autoFrames(film: FilmDoc) {

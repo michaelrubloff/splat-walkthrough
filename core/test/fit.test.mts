@@ -723,6 +723,79 @@ function probeEngine() {
   })();
 }
 
+test("red-heavy light holds a drawn neutral white's channels within 25 % of its luminance gain", limit, async () => {
+  const { evalIrradiance, irradianceSH, placeGain } = await import("../src/fitLight.ts");
+  const { e, renderer } = await probeEngine();
+  const white = { level: 0.9, at: [0, 0, 0] as V3, normal: [0, 1, 0] as V3, rgb: [0.9, 0.9, 0.9] as V3 };
+  const faces = cubeFaces(64, (f, row) => above(f, row, 64) ? [0.8, 0.2, 0.16, 1] : [0.5, 0.5, 0.5, 1]);
+  Object.assign(renderer, { readRenderTargetPixelsAsync: async (...args: number[]) => faces[args[6]] });
+  const { gain, drawn } = await placeGain(e, 0, white, white.level);
+  const light = evalIrradiance(irradianceSH(faces, 64, [0, 0, 0]), white.normal);
+  const center = lum709(drawn!) / (0.85 * lum709(light));
+  for (const g of gain) assert.ok(g >= 0.75 * center && g <= 1.25 * center, `${g} around ${center}`);
+  assert.equal(gain[0], 0.75 * center);
+  assert.equal(gain[2], 1.25 * center);
+});
+
+test("the three recorded gains pass through exactly and a zero channel still fails", limit, async () => {
+  const { evalIrradiance, irradianceSH, placeGain, whiteGain, WhiteGainError } = await import("../src/fitLight.ts");
+  const { e, renderer } = await probeEngine();
+  const normal: V3 = [0, 1, 0], at: V3 = [0, 0, 0];
+  // Under half coverage: choose the sheet color that gives each recorded gain in this light.
+  const faces = cubeFaces(64, () => [0.25, 0.25, 0.25, 0.4]);
+  Object.assign(renderer, { readRenderTargetPixelsAsync: async (...args: number[]) => faces[args[6]] });
+  const sh = irradianceSH(faces, 64, [0, 0, 0]), light = evalIrradiance(sh, normal);
+  for (const logged of [[2.495, 2.190, 2.069], [1.937, 1.972, 1.893], [1.60, 1.66, 1.75]]) {
+    const rgb = logged.map((g, c) => g * (0.85 * light[c])) as V3;
+    const white = { at, normal, rgb, level: lum709(rgb) };
+    const { gain } = await placeGain(e, 0, white, white.level);
+    assert.deepEqual(gain, whiteGain(sh, white));
+    gain.forEach((g, c) => assert.ok(Math.abs(g - logged[c]) < 1e-12));
+  }
+  await assert.rejects(placeGain(e, 0, { at, normal, level: 0.5, rgb: [0, 0.5, 0.5] }, 0.5), WhiteGainError);
+  for (const face of faces) for (let i = 0; i < face.length; i += 4) face[i] = 0;
+  await assert.rejects(placeGain(e, 0, { at, normal, level: 0.5, rgb: [0.5, 0.5, 0.5] }, 0.5), WhiteGainError);
+});
+
+test("an unseen local white uses the place's drawn-to-sheet ratio per channel and caches each scale separately", limit, async t => {
+  const { buildGfx } = await import("../src/gfx.ts");
+  const { e, renderer, seen } = await probeEngine();
+  const log = t.mock.method(console, "log", () => {});
+  e.debugWhitePlate = { at: { u: 0, v: 0, y: 1 } };
+  t.after(() => {
+    e.disposeGfxPieces?.();
+    for (const target of e.probeTargets ?? []) target.dispose();
+  });
+  const patch = (x: number) => ({ at: [x, 0, 0] as V3, normal: [0, 1, 0] as V3, level: 0.5,
+    rgb: [0.5, 0.5, 0.5] as V3, area: 1, clipped: false });
+  const drawn = cubeFaces(64, () => [0.39, 0.39, 0.39, 1]);
+  const tinted = cubeFaces(64, () => [0.4, 0.39, 0.38, 1]);
+  const unseen = cubeFaces(64, () => [0.25, 0.25, 0.25, 0.4]);
+  const red = cubeFaces(64, () => [0.36, 0.14, 0.12, 0.4]);
+  Object.assign(renderer, { readRenderTargetPixelsAsync: async (target: unknown, ...args: number[]) => {
+    const x = seen.get(target)![0];
+    return (x === 30 ? drawn : x === 31 ? tinted : x === 2 ? red : unseen)[args[5]];
+  } });
+  const check = async (white: import("../src/fitLight.ts").WhitePatch | undefined, local = patch(1)) => {
+    log.mock.resetCalls();
+    await buildGfx(e, { items: [], light: { exposure: 1, wb: [1, 1, 1] }, textured: false,
+      fonts: { head: "Arial", headWeight: 800, body: "Arial", bodyWeight: 500 },
+      colors: { plate: "#111111", accent: "#999999", ink: "#ffffff", inkDim: "#cccccc" },
+      place: { name: "", measured: { palette: [], brightness: 0.5, kelvin: 5600, keyLight: null, white, whites: [local] } } });
+    return log.mock.calls.map(call => String(call.arguments[0])).filter(line => line.startsWith("gfx-light ")).join("\n");
+  };
+  const place = patch(30);
+  // 0.78 of the local 0.5, divided by 0.85 times the local irradiance of 0.25.
+  assert.match(await check(place), /sheet color scaled by \[0.780, 0.780, 0.780\].*gain \[1.835, 1.835, 1.835\]/);
+  assert.match(await check(patch(31)), /sheet color scaled by \[0.800, 0.780, 0.760\].*gain \[1.882, 1.835, 1.788\]/);
+  assert.match(await check(patch(32)), /sheet color, unscaled.*gain \[2.353, 2.353, 2.353\]/);
+  assert.match(await check({ ...place, rgb: undefined }), /sheet color, unscaled.*gain \[2.353, 2.353, 2.353\]/);
+  assert.match(await check(place, patch(2)), /sheet color scaled by .*channels held to 25 %/);
+  const before = seen.size;
+  assert.equal(await check(undefined), "");
+  assert.equal(seen.size, before + 1); // just the original reflection probe
+});
+
 test("bakeLight reads each probe back once, lights empty sky with the white's level and calibrates once per place", limit, async () => {
   const { bakeLight, bakeProbe, evalIrradiance, fittedMaterial, irradianceSH, whiteProbeAt } = await import("../src/fitLight.ts");
   const { e, renderer, alphas, skies, seen, renders, reads, fills } = await probeEngine();

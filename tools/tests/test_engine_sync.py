@@ -29,6 +29,55 @@ class ProjectTests(unittest.TestCase):
         self.run_tool("new_scan.py", "--name", name, "--engine", engine, "--ply", self.ply)
         return self.folder / name
 
+    def run_code(self, code, *args):
+        result = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); " + code,
+                                 ROOT / "tools", *args], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def key(self, project):
+        return self.run_code("import deps; print(deps.install_key(sys.argv[2]))", project).strip()
+
+    def test_sync_retires_only_the_unmodified_engine_archive(self):
+        project = self.make_project("remotion")
+        fresh = self.key(project)
+        current, = (project / "vendor/radix").glob("*.tgz")
+        old = current.with_name("sparkjsdev-radix-0.0.1-f8a3c62.tgz")
+        current.rename(old)
+        for filename in ("package.json", "package-lock.json"):
+            path = project / filename
+            path.write_bytes(path.read_bytes().replace(current.name.encode(), old.name.encode()))
+        # Stand in for the bytes of the retired release without shipping a second archive.
+        sync = """import engine_sync, hashlib
+from pathlib import Path
+engine_sync.RETIRED_VENDOR = {"vendor/radix/" + sys.argv[3]: hashlib.sha256(b"old build").hexdigest()}
+engine_sync.sync(Path(sys.argv[2]).resolve(), sys.argv[4] == "preview")
+"""
+        old.write_bytes(b"old build")
+        user = old.with_name("sparkjsdev-radix-9.9.9-abcdef0.tgz")
+        user.write_bytes(b"private")
+        preview = self.run_code(sync, project, old.name, "preview")
+        self.assertIn(old.name, preview)
+        self.assertEqual(old.read_bytes(), b"old build")
+        self.assertFalse(current.exists())
+        self.run_code(sync, project, old.name, "apply")
+        self.assertFalse(old.exists())
+        self.assertEqual(user.read_bytes(), b"private")
+        self.assertEqual(self.key(project), fresh)
+        old.write_bytes(b"my edited copy")
+        self.assertIn("0 files changed", self.run_code(sync, project, old.name, "apply"))
+        self.assertEqual(old.read_bytes(), b"my edited copy")
+
+    def test_engine_key_ignores_unrelated_vendor_files_but_tracks_the_pinned_archive(self):
+        project = self.make_project("hyperframes")
+        fresh = self.key(project)
+        archive, = (project / "vendor/radix").glob("*.tgz")
+        archive.with_name("private.tgz").write_bytes(b"keep")
+        archive.with_name("my-notes.txt").write_bytes(b"keep")
+        self.assertEqual(self.key(project), fresh)
+        archive.write_bytes(b"changed")
+        self.assertNotEqual(self.key(project), fresh)
+
     def test_new_scan_copies_vendor(self):
         for engine in ("remotion", "hyperframes"):
             with self.subTest(engine=engine):

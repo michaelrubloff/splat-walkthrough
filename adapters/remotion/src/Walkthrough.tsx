@@ -15,6 +15,7 @@ import {
 } from "remotion";
 import * as MOTION from "./motion";
 import * as BLOCKING from "./blocking";
+import type { ResolvedLook } from "../scripts/lookFiles.mts";
 import type { Background } from "./room";
 import { FILM, FILM_AT } from "./portalState";
 import { FX, FX_CLOCK } from "./fxState";
@@ -36,7 +37,7 @@ import SCENE from "./scene.json" with { type: "json" };
 // allowSoftwareGpu permits a software GPU for a diagnostic render ([rm-gpu]).
 type Shot = { f: number; pupilMm?: number };
 type Debug = EngineDebug & { ply?: string; shots?: Shot[]; noGfx?: boolean; allowSoftwareGpu?: boolean };
-export type WalkthroughProps = { mode: Mode; withAudio: boolean; debug?: Debug; allowSoftwareGpu?: boolean };
+export type WalkthroughProps = { look?: ResolvedLook; mode: Mode; withAudio: boolean; debug?: Debug; allowSoftwareGpu?: boolean };
 
 // the phone (src/track.ts PHONE) with this film's lens (src/blocking.ts LENS_HFOV, converted for SHAPE via LENS_MODE)
 const blocking = BLOCKING as typeof BLOCKING & { BACKGROUND?: Background | null };
@@ -55,6 +56,7 @@ export const engineFor = (
   host: HTMLDivElement,
   debug?: Debug,
   allowSoftwareGpu?: boolean,
+  look?: ResolvedLook,
 ) =>
   getEngine({
     width,
@@ -64,9 +66,9 @@ export const engineFor = (
     scene: SCENE,
     cam: camFor(width, height),
     debug,
-    background: blocking.BACKGROUND ?? undefined,
+    background: (look ? look.background : blocking.BACKGROUND) ?? undefined,
     film: FILM,
-    fx: FX,
+    fx: look ? look.fx : FX,
     fit: needsFit(GFX),
     fileUrl: staticFile,
     onGpu: ({ backend, adapter, software }) => {
@@ -83,7 +85,7 @@ export const engineFor = (
 // items nothing is built, nothing is added to the scene and no frame changes.
 let gfx: Promise<Gfx> | null = null;
 
-export const Walkthrough: React.FC<WalkthroughProps> = ({ mode, withAudio, debug, allowSoftwareGpu }) => {
+export const Walkthrough: React.FC<WalkthroughProps> = ({ mode, withAudio, debug, allowSoftwareGpu, look }) => {
   const frame = useCurrentFrame();
   const { width, height, fps } = useVideoConfig();
   const hostRef = useRef<HTMLDivElement>(null);
@@ -96,7 +98,7 @@ export const Walkthrough: React.FC<WalkthroughProps> = ({ mode, withAudio, debug
     const handle = delayRender(`frame ${frame}`, { timeoutInMilliseconds: 120000 });
     let canceled = false;
     (async () => {
-      const e = await engineFor(width, height, hostRef.current!, debug, allowSoftwareGpu);
+      const e = await engineFor(width, height, hostRef.current!, debug, allowSoftwareGpu, look);
       if (!initDone.current) {
         initDone.current = true;
         continueRender(initHandle);
@@ -112,14 +114,14 @@ export const Walkthrough: React.FC<WalkthroughProps> = ({ mode, withAudio, debug
         g.setVisible(!debug?.noGfx);
         g.update(t);
       }
-      await renderFrame(e, frameInputs(shot ? shot.f : frame, MOTION, e.cam, expo, FILM_AT, FX_CLOCK), mode, shot?.pupilMm);
+      await renderFrame(e, frameInputs(shot ? shot.f : frame, MOTION, e.cam, look?.exposure ?? expo, FILM_AT, look ? !!look.fx : FX_CLOCK), mode, shot?.pupilMm);
       continueRender(handle);
     })().catch((err) => cancelRender(err));
     return () => {
       canceled = true;
       continueRender(handle);
     };
-  }, [frame, width, height, fps, initHandle, mode, allowSoftwareGpu]);
+  }, [frame, width, height, fps, initHandle, mode, allowSoftwareGpu, look]);
 
   return (
     <AbsoluteFill style={{ backgroundColor: "black" }}>

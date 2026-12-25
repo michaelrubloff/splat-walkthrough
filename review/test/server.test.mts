@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -158,7 +158,7 @@ test("scan stamps reflect a changed or removed scan without a film export", TEST
     await server?.close();
     cleanupTempProject(p);
   });
-  unlinkSync(join(p, "public"));
+  rmSync(join(p, "public"), { recursive: true });
   mkdirSync(join(p, "public"));
   const file = join(p, "public", "scene.ply");
   writeFileSync(file, "first");
@@ -254,8 +254,7 @@ test("the server serves a screen's manifest and numbered frames from public/scre
     await s?.close();
     cleanupTempProject(p);
   });
-  // public/ is a junction to the fixture's: give this copy a folder of its own before writing into it
-  unlinkSync(join(p, "public"));
+  rmSync(join(p, "public"), { recursive: true });
   mkdirSync(join(p, "public", "screens", "tv"), { recursive: true });
   copyFileSync(join(TEST_PROJECT, "public", "scene.ply"), join(p, "public", "scene.ply"));
   writeFileSync(join(p, "public", "screens", "tv", "manifest.json"), '{"fps":30}');

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { basename, dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -20,7 +20,7 @@ import type {
 import { hasBackgroundStatement } from "./blockingEdit.mts";
 import { loadDrafts } from "./drafts.mts";
 import { fileVersion } from "./filmEdit.mts";
-import type { Background, DraftPreview, EntryValues, FilmDoc, FilmValues, StopTie } from "./film-types.ts";
+import type { Background, DraftPreview, EntryValues, FilmDoc, FilmLook, FilmValues, StopTie } from "./film-types.ts";
 import { rowsFromFilm, type TimelineInput } from "./timeline.ts";
 
 type Anchor = ["arr" | "dep", number];
@@ -79,7 +79,7 @@ type BlockingModule = {
   PATH?: WP[];
   LEANS?: Lean[];
   LOOKS?: { a?: unknown; o?: unknown; dur?: unknown }[];
-  EFFECTS?: { at?: unknown; back?: unknown }[];
+  EFFECTS?: { at?: unknown; back?: unknown; look?: string }[];
   PORTAL_KEYS?: { ignite?: unknown; close?: unknown }[];
   BACKGROUND?: Background | null;
   FX_LOOK?: { glow: number; glowKey: number };
@@ -451,6 +451,20 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
   const move: "walk" | "glide" = motion.MOVE === "glide" ? "glide" : "walk";
   const background: Background | null = blocking.BACKGROUND ?? null;
 
+  const folder = resolve(root, "src/looks");
+  const ids = statSync(folder, { throwIfNoEntry: false })?.isDirectory()
+    ? readdirSync(folder).filter(f => f.endsWith(".json") && f !== "looks.json").sort().map(f => f.slice(0, -5))
+    : undefined;
+  if (ids && !ids.includes("none")) {
+    let applied = blocking.EFFECTS?.some(c => c.look !== undefined);
+    // A background-only look has no marked cues. Leave validation to the project's resolver.
+    const config = resolve(folder, "looks.json");
+    if (!applied && existsSync(config)) {
+      try { applied = !!(readJson(config) as { applied?: unknown })?.applied; }
+      catch { /* A malformed fit is reported per look. */ }
+    }
+    if (applied) ids.push("none");
+  }
   const track: Track = {
     format: "splat-walkthrough-track",
     version: 1,
@@ -479,9 +493,28 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     ...(fxDef !== undefined ? { fx: fxDef } : {}),
     ...(hasTrack && background !== null ? { background } : {}),
     frames: Array.from({ length: total }, (_, i) =>
-      trackMod.frameInputs(i, motion, cam, expo, portalState.FILM_AT, !!fxDef),
+      trackMod.frameInputs(i, motion, cam, expo, portalState.FILM_AT, !!fxDef || !!ids?.length),
     ),
   };
+
+  const looks: FilmLook[] = [];
+  for (const id of ids ?? []) {
+    try {
+      if (!existsSync(resolve(root, "scripts/lookFiles.mts"))) throw Error(OLDER_ENGINE_WHY);
+      const files: typeof import("../../core/scripts/lookFiles.mts") = await import(fileUrl(root, "scripts/lookFiles.mts"));
+      if (id === "none" && existsSync(resolve(folder, "none.json"))) throw Error("Rename none.json. The id none is reserved.");
+      const result = files.resolveLook(id === "none" ? id : resolve(folder, id + ".json"));
+      const { name, note, cues, background, report, engines } = result;
+      const fx = !draftItems.length ? result.fx : {
+        ...(result.fx ?? fxDef!), items: [...(result.fx?.items ?? []), ...draftItems],
+      };
+      looks.push({ id, name, note, cues, background, report, engines, fx, fxWindows: fx?.items.map(trackMod.fxWindow!),
+        fxKey: fxKeyOf({ ...track, fx }), repaintKey: null, problem: null });
+    } catch (error) {
+      looks.push({ id, name: id, cues: [], background: null, report: [], fxKey: "", repaintKey: null,
+        problem: error instanceof Error ? error.message : String(error) });
+    }
+  }
 
   const pkgPath = resolve(root, "package.json");
   const pkg = existsSync(pkgPath) ? (readJson(pkgPath) as { name?: unknown }) : {};
@@ -751,6 +784,7 @@ export const buildFilm = async (projectDir: string): Promise<FilmDoc> => {
     viewKey: viewKeyOf(track),
     sceneKey: sceneKeyOf(track, reviewMarks.REVIEW_ENGINE_KEY),
     fxKey: fxKeyOf(track),
+    ...(ids && { looks }),
     walkKey: walkKeyOf(track),
     scanStamps,
     fxWindows: typeof trackMod.fxWindow === "function" ? track.fx?.items.map(trackMod.fxWindow) : undefined,

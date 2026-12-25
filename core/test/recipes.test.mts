@@ -307,6 +307,21 @@ test("label recipe: a post (the flag, or the placard design) puts the plate 1.1 
   assert.equal(RECIPES.label.build(pin).item.post, undefined);
 });
 
+test("label recipe refuses a post or placard when saved with unmeasured ground, while legacy entries without the flag still work", timeout, () => {
+  const unmeasured = { ...pin, design: "callout", groundUnmeasured: true } as Parameters<typeof RECIPES.label.build>[0];
+  assert.equal(RECIPES.label.build(unmeasured).item.post, undefined, "callout without a post still builds");
+  for (const change of [
+    { design: "placard" },
+    { set: { design: "placard" } },
+    { post: true },
+    { set: { post: { floor: 0.2 } } },
+  ]) {
+    assert.throws(() => RECIPES.label.build({ ...unmeasured, ...change }), /no measured ground.*--ground/);
+  }
+  // Saved pieces without the flag behave as before.
+  assert.deepEqual(RECIPES.label.build({ ...pin, design: "callout", set: { design: "placard" } }).item.post, { floor: note.ground });
+});
+
 test("label recipe asks for what it lacks", timeout, () => {
   assert.throws(() => RECIPES.label.build({ ...pin, at: undefined }), /note4-label needs the note's clicked point/);
   assert.throws(() => RECIPES.label.build({ ...pin, at: { u: 2, v: -1, y: NaN } }), /clicked point/);
@@ -836,7 +851,7 @@ const reading = {
   labelSub: { ...pin },
   placard: { ...pin, design: "placard" },
   blade: { ...note, name: "note4-blade", at: wallAt.at, wall: wallAt, text: ["Bar"] },
-  pylon: { ...totem },
+  pylon: { ...totem, text: ["Exit"], glyphs: ["left"] },
   marquee: { ...note, name: "note4-marquee", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Open"] },
   splitFlap: { ...note, name: "note4-board", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Gate 7"], design: "splitFlap", mount: "wall" as const },
   flipDot: { ...note, name: "note4-board", at: { u: 2, v: -1, y: 1.6 }, wall, text: ["Gate 7"], design: "flipDot", mount: "wall" as const },
@@ -1283,4 +1298,101 @@ test("a hung board wider than 3 m stays as built and warns, naming its width and
   // 3 m or less, and any wall board, says nothing of it
   const small = { ...hung, text: ["UPTOWN"] };
   assert.deepEqual(RECIPES.board.warn!(RECIPES.board.build(small).item, small).filter(line => /a hung board keeps to/.test(line)), []);
+});
+
+test("first-write pylon shrinks below 0.18 m to fit 1.4 m down to 24 px (never under 0.10 m), else keeps size and warns", timeout, () => {
+  const uptown = { ...totem, text: ["Uptown"], glyphs: ["left"] };
+  // Read from 8 m: fits in 1.4 m with capitals >= 24 px and >= 0.10 m
+  const at8 = { ...uptown, viewer: readFrom(8) };
+  const near = RECIPES.pylon.build(at8).item;
+  assert.ok((near.cap as number) < 0.18 && (near.cap as number) >= 0.10, `cap=${near.cap}`);
+  assert.deepEqual(pylonProblems(near as unknown as PylonItem), []);
+  assert.ok(pxOf(near.cap as number, 8) >= 24 - 0.05, `${pxOf(near.cap as number, 8)} px`);
+  assert.deepEqual(RECIPES.pylon.warn!(near, at8), []);
+  // Read from 18 m: 24 px needs ~0.315 m so shrinking cannot fit; keeps today's size and warns
+  const at18 = { ...uptown, viewer: readFrom(18) };
+  const far = RECIPES.pylon.build(at18).item;
+  assert.equal(far.cap, signCapHeight(18, lens));
+  assert.ok(RECIPES.pylon.warn!(far, at18).some(w => /wider than the 1\.4 m a pylon panel can be/.test(w)));
+  // Very long line read up close: would need under 0.10 m, so keeps today's size and warns
+  const huge = { ...totem, text: ["Platform four and the river exit"], glyphs: ["left"], viewer: readFrom(1) };
+  const kept = RECIPES.pylon.build(huge).item;
+  assert.equal(kept.cap, signCapHeight(1, lens));
+  assert.ok(RECIPES.pylon.warn!(kept, huge).some(w => /wider than the 1\.4 m/.test(w)));
+  // Legacy rebuild without sized never shrinks
+  const legacy = RECIPES.pylon.build({ ...at8, rebuild: true }).item;
+  assert.equal(legacy.cap, signCapHeight(8, lens));
+});
+
+test("pylon drafts first-write fit from --set lines and arrows and offers the new cap without changing a saved size", timeout, () => {
+  const uptown = { ...totem, text: ["Uptown"], glyphs: ["left"], viewer: readFrom(8) };
+  const built = RECIPES.pylon.build(uptown).item;
+  assert.equal(built.cap, 0.164);
+  const saved = { ...uptown, sized: RECIPES.pylon.sized!(built, uptown) };
+
+  // Shortening words via --set keeps saved 0.164 m and offers 0.18 m
+  const toExit = rebuildInput(RECIPES.pylon, saved, applySet(saved, "lines", ["Exit"]));
+  const keptExit = RECIPES.pylon.build(toExit).item;
+  assert.equal(keptExit.cap, 0.164, "saved size must not change by itself");
+  assert.deepEqual(keptExit.lines, ["Exit"]);
+  const exitWarn = RECIPES.pylon.warn!(keptExit, toExit);
+  assert.ok(exitWarn.some(w => /words now fit at 0\.18 m/.test(w) && w.includes(`--set ${totem.name}.cap=0.18`)), exitWarn.join("\n"));
+  // Taking the offer sets 0.18 m and clears the offer
+  const accepted = applySet(toExit, "cap", 0.18);
+  const grown = RECIPES.pylon.build(accepted).item;
+  assert.equal(grown.cap, 0.18);
+  assert.deepEqual(RECIPES.pylon.warn!(grown, accepted), []);
+
+  // Dropping the arrow via --set also lets "Uptown" fit at 0.18 m: keeps 0.164 m and offers 0.18 m
+  const noArrow = rebuildInput(RECIPES.pylon, saved, applySet(saved, "arrows", ["none"]));
+  const keptNoArrow = RECIPES.pylon.build(noArrow).item;
+  assert.equal(keptNoArrow.cap, 0.164);
+  const noArrowWarn = RECIPES.pylon.warn!(keptNoArrow, noArrow);
+  assert.ok(noArrowWarn.some(w => /words now fit at 0\.18 m/.test(w) && w.includes(`--set ${totem.name}.cap=0.18`)), noArrowWarn.join("\n"));
+
+  // Lengthening words via --set keeps saved 0.18 m, reports the width problem, and offers 0.164 m
+  const exitFirst = { ...totem, text: ["Exit"], glyphs: ["left"], viewer: readFrom(8) };
+  const exitBuilt = RECIPES.pylon.build(exitFirst).item;
+  assert.equal(exitBuilt.cap, 0.18);
+  const exitSaved = { ...exitFirst, sized: RECIPES.pylon.sized!(exitBuilt, exitFirst) };
+  const toUptown = rebuildInput(RECIPES.pylon, exitSaved, applySet(exitSaved, "lines", ["Uptown"]));
+  const keptUptown = RECIPES.pylon.build(toUptown).item;
+  assert.equal(keptUptown.cap, 0.18);
+  const uptownWarn = RECIPES.pylon.warn!(keptUptown, toUptown);
+  assert.ok(uptownWarn.some(w => /wider than the 1\.4 m/.test(w)), uptownWarn.join("\n"));
+  assert.ok(uptownWarn.some(w => /words now fit at 0\.164 m/.test(w) && w.includes(`--set ${totem.name}.cap=0.164`)), uptownWarn.join("\n"));
+
+  // Same-command --set lines on first write drafts from the set lines
+  const sameCmdShort = RECIPES.pylon.build(applySet(uptown, "lines", ["Exit"])).item;
+  assert.equal(sameCmdShort.cap, 0.18);
+  const sameCmdLong = RECIPES.pylon.build(applySet(exitFirst, "lines", ["Uptown"])).item;
+  assert.equal(sameCmdLong.cap, 0.164);
+});
+
+test("first-write hung board picks the largest scale within 3 m if capitals still reach 24 px, else keeps size and warns", timeout, () => {
+  const hung = { ...note, name: "note4-board", faceToward, mount: "hang" as const, ground: 0.02, underside: 6,
+    design: "discWall", text: ["UPTOWN 2 MIN"] };
+  // Read from 4 m: shrinks to <= 3 m wide while capitals stay >= 24 px
+  const at4 = { ...hung, viewer: readFrom(4) };
+  const near = RECIPES.board.build(at4).item;
+  const nearW = boardSpan(near as never).w;
+  assert.ok(nearW <= 3 + 1e-9, `width ${nearW} m`);
+  assert.ok(pxOf(boardCap(near as never), 4) >= 24 - 0.05, `${pxOf(boardCap(near as never), 4)} px`);
+  assert.deepEqual(RECIPES.board.warn!(near, at4), []);
+  // Read from 18 m: at <= 3 m wide capitals fall under 24 px, so keeps today's size and warns
+  const at18 = { ...hung, viewer: readFrom(18) };
+  const far = RECIPES.board.build(at18).item;
+  assert.equal(far.scale, undefined);
+  assert.ok(boardSpan(far as never).w > 3);
+  assert.ok(RECIPES.board.warn!(far, at18).some(w => /wider than the 3 m a hung board keeps to/.test(w)));
+  // A --set t0 on saved shrunk pylon, label and board leaves every size field equal
+  const savedBoard = { ...at4, sized: RECIPES.board.sized!(near, at4) };
+  const editBoard = rebuildInput(RECIPES.board, savedBoard, applySet(savedBoard, "t0", 7));
+  const rebuiltBoard = RECIPES.board.build(editBoard).item;
+  assert.deepEqual([rebuiltBoard.scale, rebuiltBoard.cols, rebuiltBoard.rows], [near.scale, near.cols, near.rows]);
+  assert.deepEqual(RECIPES.board.warn!(rebuiltBoard, editBoard), []);
+  // Legacy rebuild without sized never shrinks
+  const legacyBoard = RECIPES.board.build({ ...at4, text: ["UPTOWN"], rebuild: true }).item;
+  assert.equal(legacyBoard.scale, undefined);
+  assert.ok(boardSpan(legacyBoard as never).w > 3);
 });

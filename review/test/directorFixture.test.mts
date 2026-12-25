@@ -1,10 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildFilm } from "../src/film.mts";
 import { pathToFileURL } from "node:url";
-import { DIRECTOR_ENGINE_KEY, directorFixture, removeTempProject } from "./helpers.mts";
+import {
+  DIRECTOR_ENGINE_KEY, DIRECTOR_FIXTURE, RADIX_FIXTURE, SPARK_FIXTURE, directorFixture, removeTempProject, tempProject,
+} from "./helpers.mts";
 
 const TEST_TIMEOUT = { timeout: 60_000 };
 
@@ -55,4 +59,40 @@ test("the director fixture's graphics pass the check the page's graphics build r
   } finally {
     removeTempProject(dir);
   }
+});
+
+test("a copy of a tracked fixture holds no link back into it", TEST_TIMEOUT, async (t) => {
+  for (const fixture of [DIRECTOR_FIXTURE, RADIX_FIXTURE, SPARK_FIXTURE]) {
+    const dir = tempProject(fixture);
+    t.after(() => removeTempProject(dir));
+    const walk = (folder: string): void => {
+      for (const entry of readdirSync(folder, { withFileTypes: true })) {
+        const full = join(folder, entry.name);
+        assert.equal(entry.isSymbolicLink(), false, full);
+        assert.equal(lstatSync(full).nlink > 1 && entry.isFile(), false, `${full} is a hard link`);
+        if (entry.isDirectory()) walk(full);
+      }
+    };
+    walk(dir);
+    assert.ok(readFileSync(join(dir, "public/scene.ply")).equals(readFileSync(join(fixture, "public/scene.ply"))));
+  }
+});
+
+test("a test process that changes a tracked fixture file fails, whatever its tests say", TEST_TIMEOUT, (t) => {
+  // A stand-in fixtures folder, so that this test never touches the real one.
+  const root = mkdtempSync(join(tmpdir(), "fixture-guard-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "room/public"), { recursive: true });
+  mkdirSync(join(root, "room/out"));
+  writeFileSync(join(root, "room/public/scene.ply"), "scan");
+  writeFileSync(join(root, "room/out/log"), "scratch");
+  const helpers = pathToFileURL(join(import.meta.dirname, "helpers.mts")).href;
+  const run = (code: string) => spawnSync(process.execPath, ["--input-type=module", "-e",
+    `import { guardFixtures } from ${JSON.stringify(helpers)}; import fs from "node:fs"; process.chdir(${JSON.stringify(root)});
+     guardFixtures(${JSON.stringify(root)}); ${code}`], { encoding: "utf8", timeout: 20_000 });
+  assert.equal(run('fs.writeFileSync("room/out/log", "more"); fs.writeFileSync("room/public/scene.ply", "scan");').status, 0);
+  const changed = run('fs.writeFileSync("room/public/scene.ply", "scan changed");');
+  assert.equal(changed.status, 1);
+  assert.match(changed.stderr, /tracked fixture.*scene\.ply/);
+  assert.equal(run('fs.rmSync("room/public/scene.ply");').status, 1);
 });

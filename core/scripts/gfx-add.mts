@@ -175,20 +175,30 @@ function clearance(anchor: UV, heading: UV, above?: number) {
 }
 
 function measureGround(piece: Piece, name: string, anchor: UV, heading: UV, walk: Walk, frame: number, say: Say,
-    point?: P3 | null) {
+    point?: P3 | null, design?: string, hasPost?: boolean): { ground: number; underside?: number; fallback?: number; groundUnmeasured?: boolean } {
   const hangs = recipeFor(piece.kind).measures.includes("underside"); // a dimension's top, a sign's hangTo
   if (piece.ground !== undefined && !hangs) return { ground: piece.ground };
   let samples = clearance(anchor, heading);
   const fallback = piece.ground === undefined && samples.some(p => Number.isNaN(p.ground)) ? walk.floor(frame) : undefined;
-  if (fallback !== undefined) say(`${name}  vclear ground +nan; using the walk floor at frame ${frame}: ${fallback.toFixed(3)} m.`);
   const grounds = samples.map(p => Number.isNaN(p.ground) ? fallback ?? NaN : p.ground);
   const result = groundAgreement(grounds);
+  const unpostedLabel = piece.kind === "label" && !hasPost && piece.post !== true && (design ?? piece.design) !== "placard";
   if (piece.ground === undefined) {
     // A piece standing at its pin is measured near the pin's own height: stray splats under stairs agree with each other.
     const pin = fallback === undefined && STANDS_AT_PIN.has(piece.kind) ? point?.y : undefined;
     const stop = groundStop(grounds, () => walk.floor(frame), frame, pin);
-    if (stop) throw new Error(stop);
-    if (fallback === undefined) say(`${name}  ground ${result.ground.toFixed(3)} m, three points within ${(result.spread * 1000).toFixed(0)} mm.`);
+    if (stop) {
+      if (unpostedLabel) {
+        const floor = walk.floor(frame);
+        say(`${name}  ground uneven round the note (${grounds.map(g => g.toFixed(2)).join(", ")} m); label has no post, using the walk floor at frame ${frame}: ${floor.toFixed(3)} m.`);
+        return { ground: floor, groundUnmeasured: true };
+      }
+      throw new Error(stop);
+    }
+    if (fallback !== undefined) {
+      say(`${name}  vclear ground +nan; using the walk floor at frame ${frame}: ${fallback.toFixed(3)} m.`);
+      if (unpostedLabel) return { ground: result.ground, groundUnmeasured: true };
+    } else say(`${name}  ground ${result.ground.toFixed(3)} m, three points within ${(result.spread * 1000).toFixed(0)} mm.`);
   }
   const ground = piece.ground ?? result.ground;
   let underside: number | undefined;
@@ -215,7 +225,7 @@ function measureGround(piece: Piece, name: string, anchor: UV, heading: UV, walk
 }
 
 // A piece on a wall stands on the floor wallat measured in front of the wall (it refuses a wall with none).
-function wallGround(piece: Piece, wall: WallFit): { ground: number; underside?: number; fallback?: number } {
+function wallGround(piece: Piece, wall: WallFit): { ground: number; underside?: number; fallback?: number; groundUnmeasured?: boolean } {
   return { ground: piece.ground ?? wall.ground };
 }
 
@@ -338,6 +348,7 @@ function pieceDirection(piece: Piece, placement: Placement, usesLine: boolean, w
 type Extras = Record<string, string[]>;
 type Projection = { fps: number; frames: number; items: {
   name: string; kind: string; f0: number; done: number; f1: number; groundAreaPx?: number; inFrame: number[];
+  caps?: number[]; blurPx?: number[];
 }[] };
 
 async function renderStills(pieces: TilePiece[], extras: Extras): Promise<string> {
@@ -407,11 +418,11 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, saved
     const done = measured?.done ?? (it.kind === "arrow" ? Math.ceil(endTime * cam.fps - 1e-9) : Math.round(endTime * cam.fps));
     const sample = cover?.items.find(p => p.name === it.name && p.kind === it.kind);
     const coverFrame = cover && sample && measured ? coverage(sample, cover.fps, cover.step, measured).frame : undefined;
-    // The done tile shows the piece once it is finished and in frame (from its front), when it ever is.
     // The done tile (and its self-lit pair) shows the piece once it is finished, in frame (from its front) and, when the
-    // cover was tested, with nothing in the scan in front of it: where it is read.
+    // cover was tested, with nothing in the scan in front of it — at its sharpest frame when blur is measured.
     const clear = cover && sample ? uncoveredAt(sample, cover.fps, cover.step) : undefined;
-    const shown = measured && Array.isArray(measured.inFrame) ? doneTileFrame(measured.inFrame, done, measured.f1, clear) : done;
+    const shown = measured && Array.isArray(measured.inFrame)
+      ? doneTileFrame(measured.inFrame, done, measured.f1, clear, measured.caps, measured.blurPx) : done;
     const piece: TilePiece = { name: it.name, done: inFilm(shown), draws: inFilm(Math.round((it.t0 + drawTime / 2) * cam.fps)),
       cover: coverFrame === undefined ? undefined : inFilm(coverFrame), selfLit: recipeFor(it.kind).selfLit(it.design) };
     // One table (gfxAddReport's) says which kinds lie on the ground and which show words.
@@ -530,7 +541,8 @@ function midspanUnderside(name: string, a: P3, b: P3, say: Say): number | undefi
   return top.ground;
 }
 
-async function inputFor(piece: Piece, name: string, design: string | undefined, placement: Placement, walk: Walk, say: Say, placementNote: Say) {
+async function inputFor(piece: Piece, name: string, design: string | undefined, placement: Placement, walk: Walk, say: Say, placementNote: Say,
+    edits: { field: string; value: unknown }[] = []) {
   const { anchor, t, note } = placement;
   const t0 = piece.t0 ?? t;
   const frame = note ? Math.max(0, Math.min(walk.path.length - 1, Math.round(note.frame))) : walk.frameAt(t0);
@@ -597,9 +609,12 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
   const groundFromWall = wall && !recipe.measures.includes("ground") ? wall : undefined;
   let heading: UV = { u: 1, v: 0 };
   if (!groundFromWall && (piece.ground === undefined || recipe.measures.includes("underside"))) heading = pathHeading();
-  const { ground, underside, fallback } = groundFromWall
+  const setDesign = edits.filter(e => e.field === "design").at(-1)?.value;
+  const setPost = edits.some(e => e.field === "post" && e.value !== undefined && e.value !== false);
+  const effectiveDesign = typeof setDesign === "string" ? setDesign : design;
+  const { ground, underside, fallback, groundUnmeasured } = groundFromWall
     ? wallGround(piece, groundFromWall)
-    : hung ?? measureGround(piece, name, anchor, heading, walk, frame, placementNote, note?.point);
+    : hung ?? measureGround(piece, name, anchor, heading, walk, frame, placementNote, note?.point, effectiveDesign, setPost);
   if (underside === undefined && (piece.kind === "sign" || mount === "hang")) {
     throw new Error(noHangAt(anchor, mount === "hang") + nearbyHangHint(anchor, heading, piece.ground ?? fallback));
   }
@@ -610,7 +625,7 @@ async function inputFor(piece: Piece, name: string, design: string | undefined, 
   const hand = piece.kind === "paint" ? await roomHand() : undefined;
   // The controller checks PlayCanvas's use of ground on the original ribbon.
   const input: RecipeInput = {
-    name, design, anchor, at, wall, mount, t0, faceToward, ground, underside, ...direction,
+    name, design, anchor, at, wall, mount, t0, faceToward, ground, ...(groundUnmeasured && { groundUnmeasured }), underside, ...direction,
     viewer: { u: walk.path[frame].u, v: walk.path[frame].v, hFov: walk.hFov }, text: piece.text, glyphs: piece.glyphs,
     post: piece.post,
     groundImport: recipe.usesLine ? name.replaceAll("-", "_") + "_ground" : undefined,
@@ -723,7 +738,7 @@ async function run(request: AddRequest) {
     const cfg = await projectConfig();
     const items = recordedItems(saved, new Map(cfg.items.map(it => [it.name, it])));
     checkPython();
-    await finish(cfg, items, {}, undefined, true);
+    await finish(cfg, items, {}, saved, true);
     return;
   }
   const source = read(itemsFile);
@@ -916,7 +931,8 @@ async function run(request: AddRequest) {
   for (const { piece, name, design, placement } of prepared) {
     try {
       walk ??= await projectWalk();
-      const { input, surface } = await inputFor(piece, name, design, placement, walk, reportFor(name), reportFor(name, headings));
+      const { input, surface } = await inputFor(piece, name, design, placement, walk, reportFor(name), reportFor(name, headings),
+        request.set.filter(e => e.name === name));
       if (piece.kind === "screen") Object.assign(input, await screenClip(piece, name, request.dryRun, reportFor(name, headings)));
       await build(piece.kind, input, surface);
     } catch (error) { failed(name, error); }
@@ -1005,7 +1021,7 @@ try {
 --set <name>.<field>=<value>  rebuild a saved piece with an edit
 --dry-run          preview entries and estimate without writing
 --no-stills        skip rendering the contact sheet
---stills-only      render the sheet from recorded pieces
+--stills-only      check recorded pieces and render the sheet
 --python <path>    run the Python tools with this interpreter (else PYTHON, else the skill's venv: line, else python)
 --help             show these options`);
     process.exit(0);

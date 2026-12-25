@@ -231,7 +231,7 @@ export type Fx = {
   bindLight(setLight: (light: SceneLight) => void): void;
   update(t: number, lens: Vector3): void;
   morphObject(index: number, entry: PlaceObject): AnySplatObject;
-  sky(t: number): { top: Color; low: Color } | null;
+  sky(t: number): { top: Color; low: Color; ground?: number } | null;
   glows: boolean;
 };
 
@@ -428,7 +428,7 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet): Fx {
     },
     sky(t) {
       const sky = fxSkyAt(def, t);
-      return sky && { top: new Color(...sky.top), low: new Color(...sky.low) };
+      return sky && { ...sky, top: new Color(...sky.top), low: new Color(...sky.low) };
     },
   };
 }

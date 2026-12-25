@@ -152,3 +152,27 @@ effects, whole-walk effects renders, and other scans. See `[pc-fx]` for details.
 - **Several browsers at once** (`--workers`), an alternative scan for A/B tests (`debug.ply`), and `maxSh` (PlayCanvas
   bakes view-dependent color into its work buffer; there is no switch for the spherical-harmonics degree).
 - **WebGPU.** The page would need the two phone shaders in WGSL, a second copy that could drift from the core's.
+
+## Render a look
+
+Run these from the project folder. The first example reads `src/looks/blue.json` and prints the commands without running them.
+
+    python -I tools/render_look.py blue --choice preview --dry-run
+    python -I tools/render_look.py blue --choice final --held
+    python -I tools/render_look.py blue --choice 4k --at beat --moment beat=4
+    python -I tools/render_look.py ../looks/blue.json --at 4 --out out/blue-sample.mp4
+
+With no timing flags the project fit and `DEFAULT_WHEN` decide when the look starts. A single `--moment beat=4`
+starts at that beat. Use `--at 4` for seconds. The command defaults to final and renders the silent walk.
+The command exports a fitted track and passes it to `tools/pc_render.py --track`. Meter uses `--debug-opts noFx=true`.
+PlayCanvas accepts one place without in-scan graphics or pattern effects. The resolver checks support before export.
+A changed background needs one metering pass, cached in `tools/out/looks/<id>.exposure.json` until the walk,
+background or scan stamps change. The film's `src/generated/exposure.json` stays untouched. Dry runs show the
+conditional metering steps because deciding whether they apply requires running the project resolver.
+
+Each look numbers its outputs separately. Preview uses `review/out/<project>_<id>_preview_v<N>.mp4`,
+final uses `out/<project>_<id>_master_v<N>.mp4` and 4K uses `out/<project>_<id>_v<N>_master_4k.mp4`.
+Choose a new `.mp4` for `--out`. The command refuses existing outputs.
+
+The command runs in the foreground until the video is done, prints the engine's own output and returns its exit status
+if a step fails. Start a long render detached from the terminal or agent session, as with the film's own render command.

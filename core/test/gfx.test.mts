@@ -1492,9 +1492,17 @@ const meshesOf = (gfx: { objects: InstanceType<typeof THREE.Object3D>[] }) => {
   for (const root of gfx.objects) root.traverse(o => { if (o instanceof THREE.Mesh) meshes.push(o); });
   return meshes;
 };
-/** The geometry, the transforms and the material programs of a built piece, as one hash. */
+/**
+ * Shader text with its decimals at 9 significant digits, all that an f32 holds. Math.pow's last bit differs between Node 22
+ * and 24, so a constant that went through the sRGB curve prints differently (1.0757711759433242 or ...244).
+ */
+const f32Text = (code: string) => code.replace(/\b\d+\.\d+(?:e[+-]?\d+)?/g, n => String(+(+n).toPrecision(9)));
+/**
+ * The geometry, the transforms and the material programs of a built piece, as one hash. "f32" hashes the programs as
+ * [f32Text]: use it for a piece whose shader holds constants from Math.pow.
+ */
 const fingerprint = (gfx: { objects: InstanceType<typeof THREE.Object3D>[]; update(t: number): void }, times: number[],
-  shaders = false) => {
+  shaders: boolean | "f32" = false) => {
   const hash = createHash("sha256");
   for (const time of times) {
     gfx.update(time);
@@ -1511,7 +1519,8 @@ const fingerprint = (gfx: { objects: InstanceType<typeof THREE.Object3D>[]; upda
         if (!shaders) hash.update(material.customProgramCacheKey());
         else {
           const built = buildShaders("WGSL", Array.isArray(mesh.material) ? new THREE.Mesh(mesh.geometry, material) : mesh);
-          hash.update(built.vertexShader + built.fragmentShader);
+          const code = built.vertexShader + built.fragmentShader;
+          hash.update(shaders === "f32" ? f32Text(code) : code);
         }
       }
     }
@@ -4091,6 +4100,125 @@ test("the lettering stands at the item's capital height, inside the panel, and a
   });
 });
 
+test("pylon lettering wider than its planned textW is narrowed to textW; rows that fit draw as before", { timeout: 30_000 }, async t => {
+  const { TPX } = await import("../src/gfxFace.ts");
+  for (const design of pylonDesigns) {
+    const item = pylonItem(design, { lines: ["Wide", "Fit"], arrows: ["left", "none"], cap: 0.18 });
+    const layout = pylonLayout(item);
+    const wideMax = layout.rows[0].textW * TPX;
+    const fitMax = layout.rows[1].textW * TPX;
+    const calls: { text: string; args: unknown[] }[] = [];
+    const previous = globalThis.document;
+    const baseDoc = signCanvasDoc();
+    Object.assign(globalThis, {
+      document: {
+        ...baseDoc,
+        createElement: () => {
+          const c = baseDoc.createElement();
+          const orig = c.getContext;
+          c.getContext = () => {
+            const ctx = orig();
+            ctx.measureText = (s: string) => ({
+              width: s === "Wide" ? wideMax * 1.4 : fitMax * 0.7,
+              actualBoundingBoxAscent: 20,
+            });
+            ctx.fillText = (...args: unknown[]) => { calls.push({ text: String(args[0]), args }); };
+            return ctx;
+          };
+          return c;
+        },
+      },
+    });
+    try {
+      const { gfx } = await buildPylons([item], t);
+      gfx.update(item.t0 + 4);
+      const wideCalls = calls.filter(entry => entry.text === "Wide");
+      const fitCalls = calls.filter(entry => entry.text === "Fit");
+      assert.ok(wideCalls.length > 0, `${design}: drew Wide`);
+      assert.ok(fitCalls.length > 0, `${design}: drew Fit`);
+      for (const entry of wideCalls) {
+        assert.equal(entry.args.length, 4, `${design}: Wide should pass maxWidth`);
+        assert.ok((entry.args[3] as number) <= wideMax + 1e-6, `${design}: maxWidth ${entry.args[3]} <= ${wideMax}`);
+      }
+      for (const entry of fitCalls) {
+        assert.equal(entry.args.length, 3, `${design}: Fit should draw without maxWidth`);
+      }
+    } finally {
+      Object.assign(globalThis, { document: previous });
+    }
+  }
+});
+
+test("parkTimber post grain runs along the post (higher noise scale across x/z than along y); finger boards keep theirs", { timeout: 30_000 }, async t => {
+  await withSignDoc(async () => {
+    const { gfx } = await buildPylons([pylonItem("parkTimber")], t);
+    gfx.update(6);
+    const noiseScale = (wgsl: string) => {
+      const scales = [...wgsl.matchAll(/vec3<f32>\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*\)/g)]
+        .map(m => m.slice(1).map(Number) as [number, number, number])
+        .filter(([a, b, c]) => a > 1 || b > 1 || c > 1);
+      assert.equal(scales.length, 1, `expected one grain scale vec3, got ${JSON.stringify(scales)}`);
+      return scales[0];
+    };
+    const meshes = meshesOf(gfx);
+    const post = meshes.find(m => m.geometry instanceof THREE.BoxGeometry
+      && (m.geometry.parameters as { width: number; height: number }).height > 2);
+    assert.ok(post, "found timber post mesh");
+    const [px, py, pz] = noiseScale(buildShaders("WGSL", post!).fragmentShader);
+    assert.ok(px > py && pz > py, `post grain scale should be higher across (${px}, ${pz}) than along (${py})`);
+
+    const board = meshes.find(m => m.geometry instanceof THREE.ExtrudeGeometry);
+    assert.ok(board, "found finger board mesh");
+    const boardMats = Array.isArray(board!.material) ? board!.material : [board!.material];
+    assert.equal(boardMats.length, 2);
+    for (const [idx, mat] of boardMats.entries()) {
+      const probeMesh = new THREE.Mesh(board!.geometry, mat);
+      const [bx, by, bz] = noiseScale(buildShaders("WGSL", probeMesh).fragmentShader);
+      assert.ok(by > bx && by > bz, `board material ${idx} keeps horizontal grain (${bx}, ${by}, ${bz})`);
+    }
+  });
+});
+
+test("transitEnamel canvas calls draw no ink rule outside the inset border", { timeout: 30_000 }, async t => {
+  const { TPX } = await import("../src/gfxFace.ts");
+  const rects: { style: string; x: number; y: number; w: number; h: number; W: number; H: number }[] = [];
+  const previous = globalThis.document;
+  const baseDoc = signCanvasDoc();
+  Object.assign(globalThis, {
+    document: {
+      ...baseDoc,
+      createElement: () => {
+        const c = baseDoc.createElement();
+        const orig = c.getContext;
+        c.getContext = () => {
+          const ctx = orig();
+          ctx.fillRect = function (x: number, y: number, w: number, h: number) {
+            rects.push({ style: this.fillStyle, x, y, w, h, W: c.width, H: c.height });
+          };
+          return ctx;
+        };
+        return c;
+      },
+    },
+  });
+  try {
+    const { gfx } = await buildPylons([pylonItem("transitEnamel")], t);
+    gfx.update(6);
+    const inset = Math.round(0.035 * TPX);
+    const inkStyle = "rgb(242,239,232)"; // #f2efe8 in signCfg
+    const inkRules = rects.filter(r => r.style === inkStyle);
+    assert.ok(inkRules.length >= 5, `expected rule under color band plus 4 border sides, got ${inkRules.length}`);
+    for (const r of inkRules) {
+      assert.ok(r.x >= inset && r.x + r.w <= r.W - inset,
+        `ink rule [${r.x}..${r.x + r.w}] extends outside inset [${inset}..${r.W - inset}]`);
+      assert.ok(r.y >= inset && r.y + r.h <= r.H - inset,
+        `ink rule y [${r.y}..${r.y + r.h}] extends outside inset [${inset}..${r.H - inset}]`);
+    }
+  } finally {
+    Object.assign(globalThis, { document: previous });
+  }
+});
+
 for (const language of ["WGSL", "GLSL"] as const) {
   test(`every pylon design builds to ${language}`, { timeout: 180_000 }, async t => {
     await withSignDoc(async () => {
@@ -4338,21 +4466,23 @@ test("under grime every kind and design keeps wear on every flat part; only roun
 
 test("the other sign, blade and pylon designs keep their geometry and fitted shaders", { timeout: 60_000 }, async t => {
   // Fingerprints of the settled pieces on 3e262d3, including their generated WGSL.
-  const siblings: [GfxItem, string][] = [
+  const siblings: [GfxItem, string, "f32"?][] = [
     [fittedSign("enamel"), "102c4bc6fd9d8ef6b5e0f40a926c79434b9a34c83e6608cb017f3f100cff8381"],
     [baseBlade, "96d14b7169d40e6cc73065e1eeea6c2e085d71f4765bee802bb4c9d147b49a26"],
     [bladeItem("wroughtIron"), "813793771671f37aa09960b85d73db24c4a810c2fb021308101043924caaa670"],
     [bladeItem("edgeLit"), "272f0d12e7a45b48f086cb5dca4f6a2ca305becc3a3aa714eea21f4359bfb04a"],
     [basePylon, "6a08d376e267506f9dd4176955478bbaff672cf6576688ec2d50f7763f07810a"],
-    [pylonItem("parkTimber"), "35e36d0d5761179e3c0e35cf63065d3d8fb19331f7dcf05065b1d05a9591bb33"],
+    // parkTimber post grain switched from [4, 38, 4] to [38, 4, 38]; glassSteel and digital are unchanged.
+    [pylonItem("parkTimber"), "559a472622a613f11e44aa5a0032c1662eb48524b459605b6e2893f7a343b8ef"],
     [pylonItem("glassSteel"), "a9dfbe731c6a06ae09abba53e73dbb83c57320457155d5b434ab783667f3b171"],
+    [pylonItem("digital"), "50a8b8e93a1835ad7aa2deac2b96e5673f5a1125ef7d3f624dfdbf56392f921e", "f32"], // its lamp colors go through the sRGB curve
   ];
   await withSignDoc(async () => {
-    for (const [item, hash] of siblings) {
+    for (const [item, hash, precision] of siblings) {
       const e = sceneEngine();
       const gfx = await buildGfx(e, signCfg([item]));
       t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
-      assert.equal(fingerprint(gfx, [6], true), hash, item.design ?? item.kind);
+      assert.equal(fingerprint(gfx, [6], precision ?? true), hash, item.design ?? item.kind);
     }
   });
 });

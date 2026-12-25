@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   cpSync,
   existsSync,
@@ -22,6 +23,31 @@ export const FIXTURES_DIR = resolve(import.meta.dirname, "fixtures");
 export const RADIX_FIXTURE = resolve(FIXTURES_DIR, "radix-room");
 export const DIRECTOR_FIXTURE = resolve(FIXTURES_DIR, "director-room");
 export const SPARK_FIXTURE = resolve(FIXTURES_DIR, "spark-minimal");
+
+/**
+ * Fail this test process if a fixture file it started with is changed or gone when it ends, even if every test passed.
+ * `out` and `node_modules` are scratch. Every test file that makes a project copy imports this module, so all are guarded.
+ */
+export const guardFixtures = (root: string): void => {
+  const before = new Map<string, string>();
+  const sha = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
+  const scan = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === "out" || entry.name === "node_modules") continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) scan(full);
+      else if (entry.isFile()) before.set(full, sha(full));
+    }
+  };
+  scan(root);
+  process.on("exit", () => {
+    const changed = [...before].filter(([file, was]) => !existsSync(file) || sha(file) !== was).map(([file]) => file);
+    if (!changed.length) return;
+    console.error(`A test changed a tracked fixture: ${changed.join(", ")}. Work on a copy (tempProject).`);
+    process.exitCode = 1;
+  });
+};
+guardFixtures(FIXTURES_DIR);
 
 export const TEST_PROJECT: string = process.env.REVIEW_TEST_PROJECT || RADIX_FIXTURE;
 export const TEST_GLIDE: string | undefined = process.env.REVIEW_TEST_GLIDE || undefined;
@@ -290,6 +316,7 @@ const validateDrop = (dest: string, drop: string[]): string[] => {
 /**
  * Make a cheap working copy of a project: everything is copied except node_modules and public
  * (directory junctions to the original's) and out/, hyperframes/, tts/ and .venv* (left out).
+ * A copy of a tracked fixture gets its own public/, so nothing a test writes can reach the fixture.
  */
 export const tempProject = (
   from: string,
@@ -311,6 +338,7 @@ export const tempProject = (
     dest = mkdtempSync(join(parent, prefix));
   }
 
+  const fixture = !relative(FIXTURES_DIR, srcRoot).startsWith("..") && !isAbsolute(relative(FIXTURES_DIR, srcRoot));
   try {
     const dropTargets = validateDrop(dest, opts?.drop ?? []);
 
@@ -319,7 +347,9 @@ export const tempProject = (
       if (SKIP_DIRS.has(name) || name.startsWith(".venv")) continue;
       const srcPath = join(srcRoot, name);
       const destPath = join(dest, name);
-      if (LINK_DIRS.has(name)) {
+      if (LINK_DIRS.has(name) && fixture) {
+        if (name === "public") cpSync(srcPath, destPath, { recursive: true, preserveTimestamps: true });
+      } else if (LINK_DIRS.has(name)) {
         symlinkSync(srcPath, destPath, "junction");
       } else if (entry.isSymbolicLink()) {
         continue;

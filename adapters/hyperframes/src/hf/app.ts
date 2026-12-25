@@ -23,6 +23,12 @@ import trackJson from "splat-track";
 type Config = { width: number; height: number; mode: Mode; ply: string; debug?: EngineDebug & { noGfx?: boolean; profileFrame?: boolean }; allowSoftwareGpu?: boolean };
 type HfWindow = Window & {
   __SPLAT__: Config;
+  __HF_VIRTUAL_TIME__?: {
+    originalSetTimeout: typeof setTimeout;
+    originalClearTimeout: typeof clearTimeout;
+    originalSetInterval: typeof setInterval;
+    originalClearInterval: typeof clearInterval;
+  };
   __hf?: { buildReady?: Record<string, Promise<unknown>> };
   __splat?: unknown;
 };
@@ -30,6 +36,17 @@ const W = window as unknown as HfWindow;
 const cfg = W.__SPLAT__;
 const track = trackJson as unknown as Track;
 const log = (...a: unknown[]) => console.log("[splat]", ...a);
+
+// [hf-timers] During a render HyperFrames' timers fire only when a seek moves the film's time on. On WebGL2 Radix
+// polls the GPU with setTimeout before it can sort, so the frame would wait for a seek that is waiting for the frame.
+// Nothing in this page uses a timer as its clock, so give it the real ones back.
+const VT = W.__HF_VIRTUAL_TIME__;
+if (VT) {
+  window.setTimeout = VT.originalSetTimeout;
+  window.clearTimeout = VT.originalClearTimeout;
+  window.setInterval = VT.originalSetInterval;
+  window.clearInterval = VT.originalClearInterval;
+}
 
 const state = { drawn: 0, backend: "", adapter: "", software: false, error: "" };
 W.__splat = state;

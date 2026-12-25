@@ -1,11 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { PageBuild } from "../src/build.mts";
+import type { FilmDoc } from "../src/film-types.ts";
+import { shownFilm } from "../src/page/lookPreview.ts";
 import { startServer } from "../src/server.mts";
 import {
   EXPORT_TIMEOUT_MS,
@@ -302,6 +307,59 @@ test("film event carries per-step timings", TEST_TIMEOUT, async (t) => {
     assert.equal(typeof event[key], "string");
     assert.equal(event[key], film[key]);
   }
+});
+
+test("steady source events cannot postpone a new file indefinitely", TEST_TIMEOUT, async t => {
+  const dir = mkdtempSync(join(tmpdir(), "watch-steady-"));
+  let watcher: ReturnType<typeof watchProject> | undefined;
+  t.after(() => {
+    watcher?.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  mkdirSync(join(dir, "src"));
+  const target = join(dir, "src/blocking.ts");
+  writeFileSync(target, "before");
+  watcher = watchProject(dir, {
+    rebuild: async () => emptyBundle("test"),
+    dispose: async () => {},
+  }, () => {}, { exportCommand: () => ({ command: process.execPath, args: ["-e", ""] }) });
+  writeFileSync(join(dir, "src/notes.tmp"), "keep");
+  for (let i = 0; i < 15; i++) {
+    await sleep(100);
+    writeFileSync(target, String(i));
+  }
+  assert.ok(watcher.history.list().some(step => step.files.some(f => f.rel === "src/notes.tmp")));
+});
+
+test("the watcher rechecks new files after a save, even without another notification", TEST_TIMEOUT, async t => {
+  const dir = mkdtempSync(join(tmpdir(), "watch-new-files-"));
+  let watcher: ReturnType<typeof watchProject> | undefined;
+  t.after(() => {
+    watcher?.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  mkdirSync(join(dir, "src"));
+  mkdirSync(join(dir, "review/out"), { recursive: true });
+  writeFileSync(join(dir, "review/out/film.json"), '{"engineKey":"test"}');
+  const target = join(dir, "src/blocking.ts");
+  writeFileSync(target, "before");
+  const events: ChangeEvent[] = [];
+  watcher = watchProject(dir, {
+    rebuild: async () => emptyBundle("test"),
+    dispose: async () => {},
+  }, event => events.push(event), {
+    exportCommand: () => ({ command: process.execPath, args: ["-e", ""] }),
+  });
+  const temp = join(dir, "src/random-name");
+  writeFileSync(temp, "after");
+  // Force duplicate notifications before the rename, independent of the platform's event batching.
+  watcher.history.observe(["src/random-name"]);
+  watcher.history.observe(["src"]);
+  renameSync(temp, target);
+  writeFileSync(join(dir, "src/notes.tmp"), "keep");
+  await waitFor(() => events.some(e => e.type === "film"));
+  assert.deepEqual(events.filter(e => e.type === "error"), []);
+  assert.deepEqual(watcher.history.list().map(s => s.files.map(f => f.rel)), [["src/notes.tmp"], ["src/blocking.ts"]]);
 });
 
 test("watched film files enter history; a drafts write emits requests and starts one export but is no history step", TEST_TIMEOUT, async () => {
@@ -985,4 +1043,110 @@ test("watchDirectoryTree keeps firing across atomic renames, subsequent writes, 
   seen.length = 0;
   writeFileSync(join(subDir, "item.ts"), "export const X = 1;\n", "utf8");
   await waitForMatch((n) => n === "extra/item.ts", "write inside newly created subdirectory");
+});
+
+test("saving a look sends one film event with the film's own keys and the look's new key", { timeout: 60_000 }, async (t) => {
+  const p = await directorFixture();
+  let s: Awaited<ReturnType<typeof startServer>> | undefined;
+  let stream: EventStream | undefined;
+  t.after(async () => {
+    stream?.close();
+    await s?.close();
+    cleanupTempProject(p);
+  });
+  const file = join(p, "src/looks/blue.json");
+  const look = (fall: number) => JSON.stringify({ format: "splat-walkthrough-look", version: 1, id: "blue", name: "Blue", view: 4,
+    effects: [{ kind: "night", fall }] });
+  mkdirSync(join(p, "src/looks"));
+  writeFileSync(file, look(2));
+  s = await startServer({ projectDir: p, res: "preview", open: false });
+  const film = async () => (await fetch(s!.url + "/api/film")).json() as Promise<FilmDoc>;
+  const before = await film();
+  stream = await openEvents(s.url);
+  writeFileSync(file, look(3));
+  const ev = await stream.next(20_000);
+  assert.equal(ev.type, "film");
+  const after = await film();
+  for (const key of ["engineKey", "compileKey", "viewKey", "sceneKey", "walkKey", "fxKey"] as const) {
+    assert.equal(ev[key], before[key], key);
+    assert.equal(after[key], before[key], key);
+  }
+  assert.notEqual(after.looks![0].fxKey, before.looks![0].fxKey);
+});
+
+test("a new look can be previewed at once, and its undo step is its own, below a film edit made right after it", { timeout: 60_000 }, async (t) => {
+  const p = await directorFixture();
+  let s: Awaited<ReturnType<typeof startServer>> | undefined;
+  let stream: EventStream | undefined;
+  t.after(async () => {
+    stream?.close();
+    await s?.close();
+    cleanupTempProject(p);
+  });
+  const saveLook = (id: string) => writeFileSync(join(p, `src/looks/${id}.json`), JSON.stringify({
+    format: "splat-walkthrough-look", version: 1, id, name: id, view: 4, effects: [{ kind: "night", fall: 2 }] }));
+  s = await startServer({ projectDir: p, res: "preview", open: false });
+  const film = async () => (await fetch(s!.url + "/api/film")).json() as Promise<FilmDoc>;
+  const steps = async () => {
+    const got = await (await fetch(s!.url + "/api/v1/history")).json() as { steps: { files: { rel: string }[] }[] };
+    return got.steps.map(step => step.files.map(f => f.rel));
+  };
+  const before = await film();
+  const blocking = join(p, "src/blocking.ts");
+  const source = readFileSync(blocking, "utf8");
+  stream = await openEvents(s.url);
+
+  // The history holds a file it has not seen before; the window must not wait for that.
+  mkdirSync(join(p, "src/looks"));
+  saveLook("blue");
+  assert.equal((await stream.next(20_000)).type, "film");
+  const after = await film();
+  assert.equal(after.looks!.find(l => l.id === "blue")?.problem, null);
+  assert.notEqual(shownFilm(after, "blue").fxKey, after.fxKey);
+  assert.equal(after.fxKey, before.fxKey);
+  assert.deepEqual(after.drafts, before.drafts);
+  assert.equal(readFileSync(blocking, "utf8"), source);
+  assert.deepEqual(await steps(), [["src/looks/blue.json"]]);
+
+  // A film edit inside the hold: the look is filed first, so undo takes back the edit and keeps the look.
+  saveLook("dusk");
+  writeFileSync(blocking, source + "// edited\n");
+  const deadline = Date.now() + 10_000;
+  while ((await steps()).length < 3 && Date.now() < deadline) await sleep(50);
+  assert.deepEqual(await steps(), [["src/blocking.ts"], ["src/looks/dusk.json"], ["src/looks/blue.json"]]);
+});
+
+test("rapid atomic edits from another process give no error event, and the last one is built and in the history", TEST_TIMEOUT, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "watch-race-"));
+  mkdirSync(join(dir, "src"));
+  mkdirSync(join(dir, "review/out"), { recursive: true });
+  writeFileSync(join(dir, "review/out/film.json"), '{"engineKey":"test"}');
+  const target = join(dir, "src/blocking.ts");
+  writeFileSync(target, "0");
+  const errors: string[] = [];
+  let built = "";
+  const watcher = watchProject(dir, {
+    rebuild: async () => {
+      built = readFileSync(target, "utf8");
+      return emptyBundle(built);
+    },
+    dispose: async () => {},
+  }, event => { if (event.type === "error") errors.push(event.message); }, {
+    exportCommand: () => ({ command: process.execPath, args: ["-e", ""] }),
+  });
+  t.after(() => { watcher.close(); rmSync(dir, { recursive: true, force: true }); });
+  // The writer must be another process: this one's own edits cannot land while the watcher is reading.
+  const edits = 300;
+  const filmEdit = pathToFileURL(resolve(import.meta.dirname, "../src/filmEdit.mts")).href;
+  const writer = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { editProjectFile } from ${JSON.stringify(filmEdit)};
+    for (let i = 1; i <= ${edits}; i++) editProjectFile(process.argv[1], "src/blocking.ts", () => String(i));
+  `, dir], { stdio: ["ignore", "ignore", "inherit"] });
+  t.after(() => { writer.kill(); });
+  const [code] = await once(writer, "exit");
+  assert.equal(code, 0);
+  await waitFor(() => built === String(edits));
+  const last = watcher.history.list().flatMap(step => step.files).find(file => file.rel === "src/blocking.ts");
+  assert.equal(last?.after, createHash("sha256").update(String(edits)).digest("hex"));
+  assert.deepEqual(errors, []);
 });

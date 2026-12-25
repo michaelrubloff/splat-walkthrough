@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -68,6 +68,81 @@ test("coverage, POSIX paths, binary metadata and content-addressed storage", tim
   assert.deepEqual(openHistory(dir).list(), [step]);
   assert.deepEqual(history.undo(), step);
   assert.deepEqual(readFileSync(join(dir, "src/image")), bytes);
+}));
+
+test("100 outside atomic saves give exactly 100 undo steps, even when a scan sees every temporary file", timeout, () => project(dir => {
+  let history = openHistory(dir);
+  const names = [() => `.blocking.ts.${randomUUID()}.tmp`, () => randomUUID() + ".tmp",
+    () => "blocking.ts.tmp.13168.b1cf449f6eb9", () => "sedyiCAAT", () => ".blocking.ts.swp", () => "blocking.ts~"];
+  for (let i = 0; i < 100; i++) {
+    const temp = "src/" + names[i % names.length]();
+    // Force the watcher to see the completed write before the rename, by name and by directory in turn.
+    writeFileSync(join(dir, temp), String(i));
+    history.record([i % 4 < 2 ? temp : "src"], "outside", outside);
+    renameSync(join(dir, temp), join(dir, blocking));
+    history.record(i % 4 < 2 ? [temp, blocking] : ["src"], "outside", outside);
+  }
+  assert.equal(history.list().length, 100);
+  assert.equal(history.lastStepId(), 100);
+  history = openHistory(dir);
+  for (let i = 99; i >= 0; i--) {
+    const step = history.undo();
+    assert.deepEqual(step.files.map(f => f.rel), [blocking]);
+    assert.equal(readFileSync(join(dir, blocking), "utf8"), i ? String(i - 1) : original);
+  }
+  assert.deepEqual(history.list(), []);
+}));
+
+test("a temporary file leaves no step, but a new .tmp file that stays can be edited and undone", timeout, () => project(dir => {
+  const history = openHistory(dir);
+  const rel = "src/notes.tmp";
+  const path = join(dir, rel);
+  writeFileSync(path, "scratch");
+  assert.equal(history.record([rel], "outside", outside), null);
+  unlinkSync(path);
+  assert.equal(history.record(["src"], "outside", outside), null);
+  assert.equal(history.lastStepId(), 0);
+  writeFileSync(path, "keep");
+  history.record(["src"], "outside", outside);
+  history.record([rel], "outside", outside);
+  assert.deepEqual(history.list().map(s => s.files.map(f => f.rel)), [[rel]]);
+  writeFileSync(path, "changed");
+  history.record([rel], "outside", outside);
+  history.undo();
+  assert.equal(readFileSync(path, "utf8"), "keep");
+  history.undo();
+  assert.equal(existsSync(path), false);
+}));
+
+test("undo restores the importer before deleting a new file it uses", timeout, () => project(dir => {
+  const history = openHistory(dir);
+  const part = "src/part.ts";
+  const temp = "src/.blocking.ts.1.tmp";
+  writeFileSync(join(dir, part), "export const part = 1;");
+  history.observe([part]);
+  writeFileSync(join(dir, temp), "scratch");
+  history.observe([temp]);
+  writeFileSync(join(dir, blocking), 'import "./part";');
+  history.observe([blocking]);
+  unlinkSync(join(dir, temp));
+  history.flushNewFiles();
+  assert.deepEqual(history.undo().files.map(f => f.rel), [blocking]);
+  assert.equal(readFileSync(join(dir, blocking), "utf8"), original);
+  assert.ok(existsSync(join(dir, part)));
+  assert.deepEqual(history.undo().files.map(f => f.rel), [part]);
+  assert.deepEqual(history.list(), []);
+}));
+
+test("closing a request includes persistent temporary names first seen at close", timeout, () => project(dir => {
+  const history = openHistory(dir);
+  const names = ["src/notes.tmp", "src/tool.lock"];
+  for (const rel of names) writeFileSync(join(dir, rel), "keep");
+  const { step } = history.groupAsAgent(0, "d1", "agent: done");
+  history.flushNewFiles();
+  assert.deepEqual(history.list(), [step]);
+  assert.deepEqual(step.files.map(f => f.rel).sort(), names);
+  history.undo();
+  for (const rel of names) assert.equal(existsSync(join(dir, rel)), false);
 }));
 
 test("the most recent 200 steps remain individually undoable after reopening", timeout, () => project(dir => {
@@ -378,7 +453,13 @@ test("grouping leaves out files created and deleted inside the request (null →
   history.record(["src"], "outside", outside);
   unlinkSync(join(dir, "src/gfxItems.ts.gfx-add.lock"));
   history.record(["src"], "outside", outside);
-  assert.ok(history.list().length >= 6);
+  assert.deepEqual(history.list().map(s => s.files.map(f => f.rel)), [[blocking], [blocking]]);
+  // A real file added and later removed still needs folding when the request closes.
+  writeFileSync(join(dir, "src/unused.ts"), "unused");
+  history.record(["src"], "outside", outside);
+  unlinkSync(join(dir, "src/unused.ts"));
+  history.record(["src"], "outside", outside);
+  assert.equal(history.list().length, 4);
   const { step, separate } = history.groupAsAgent(marker, "d1", "agent: request d1, done");
   assert.deepEqual(separate, []);
   assert.deepEqual(step.files.map(f => [f.rel, f.before, f.after]), [[blocking, hash(original), hash("edited, sed")]]);
@@ -478,6 +559,34 @@ test("a journal write retries while Windows holds the file for a moment (EPERM),
     assert.deepEqual(history.list().at(-1), step);
   } finally {
     renames.mock.restore();
+    syncBuiltinESMExports();
+  }
+}));
+
+test("a file or folder that goes away while the history reads it counts as absent, and the other changes are kept", timeout, t => project(dir => {
+  const history = openHistory(dir);
+  // An edit's temp file is renamed over the film file between the scan's look at it and its read
+  const temp = join(dir, "src/.blocking.ts.1.tmp");
+  const gone = join(dir, "src/gone");
+  writeFileSync(temp, "edited");
+  mkdirSync(gone);
+  const { readFileSync: read, readdirSync: list } = fs;
+  t.mock.method(fs, "readFileSync", (...args: Parameters<typeof read>) => {
+    if (args[0] === temp && existsSync(temp)) renameSync(temp, join(dir, blocking));
+    return read(...args);
+  });
+  t.mock.method(fs, "readdirSync", ((...args: Parameters<typeof list>) => {
+    if (args[0] === gone) rmSync(gone, { recursive: true, force: true });
+    return list(...args);
+  }) as typeof list);
+  syncBuiltinESMExports();
+  try {
+    assert.equal(history.record(["src/.blocking.ts.1.tmp"], "outside", outside), null);
+    const step = history.record(["src"], "outside", outside)!;
+    assert.deepEqual(step.files.map(f => [f.rel, f.before, f.after]), [[blocking, hash(original), hash("edited")]]);
+    assert.equal(existsSync(gone), false, "the folder went away during the scan");
+  } finally {
+    t.mock.restoreAll();
     syncBuiltinESMExports();
   }
 }));

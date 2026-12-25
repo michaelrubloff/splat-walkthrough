@@ -164,7 +164,7 @@ and the topic files are replaced by updates.
 - [project-disk] A project keeps only what cannot be made again; the rest has a clean command.
 
 ### `lessons/hyperframes.md`: the HyperFrames engine
-- [hf-timers] HyperFrames freezes the page's timers and clock during a render; Spark's sort needs real ones.
+- [hf-timers] HyperFrames freezes the page's timers and clock during a render; a sort that reads the GPU needs real ones.
 - [hf-gpu] `--start` / `--end` render on a software GPU without saying so.
 - [hf-sort] Older Spark projects count the frames whose sort did not settle. The count must be zero.
 - [hf-telemetry] Turn HyperFrames' telemetry off for every command.
