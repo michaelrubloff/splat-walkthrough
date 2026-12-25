@@ -200,6 +200,7 @@ class CompareTests(Folder):
             self.assertEqual((data["exitCode"], data["results"]), (code, rows))
             self.assertIn(f"**{title}**", text)
             self.assertEqual(sum(line.startswith("| frames") for line in text.splitlines()), len(rows))
+        self.assertIn("**not slower**", compare.markdown(info, [{**base, "check": "time", "status": "identical", "note": "1 ms"}]))
         compare.write_report(self.folder, info, [off, failed])
         text = (self.folder / "report.md").read_text(encoding="utf-8")
         self.assertIn("max 3, mean 0.2500, 50.00% of pixels; [crop](crops/x.png)", text)

@@ -100,7 +100,8 @@ def cell(row):
 
 def markdown(run, rows):
     count = lambda state: sum(row["status"] == state for row in rows)
-    result = {0: "all identical", 1: "DIFFERENT", 2: "NOT COMPLETE"}[verdict(rows)]
+    frames = any(row["check"] != "time" for row in rows)
+    result = {0: "all identical" if frames else "not slower", 1: "DIFFERENT", 2: "NOT COMPLETE"}[verdict(rows)]
     lines = ["# Render check", "", f"**{result}**: {count('identical')} identical, {count('different')} different, "
              f"{count('failed')} failed, in {run['seconds'] / 60:.1f} min.", "",
              f"- Base: {run['base']}", f"- Branch: {run['branch']}", f"- GPU at the start: {run['gpu']}", "",
