@@ -94,4 +94,8 @@ test("the page asks before it loads, draws, changes looks and size, and stops wh
   key("l");
   await settle();
   assert.deepEqual(calls, [], "a lost device draws nothing more");
+  windowOn.pageshow({ persisted: false });
+  assert.deepEqual(calls, []);
+  windowOn.pageshow({ persisted: true });
+  assert.deepEqual(calls, ["reload"], "Back brings the page without its view, so it opens again");
 });

@@ -178,6 +178,8 @@ async function open() {
     say(DEVICE_LOST);
   });
   addEventListener("pagehide", () => { dead = true; cancelAnimationFrame(loop); void view.dispose(); }, { once: true });
+  // Back can bring this page as it was left, with its view gone.
+  addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
 
   await paint();
   marks();
