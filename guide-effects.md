@@ -81,7 +81,7 @@ export const SOUNDS: SoundCue[] = [
 - **Levels** follow the loudness of the film's bed. With a voice, the sounds duck under it with the bed. Without one, the
   mix aims at one loudness for the whole film, so a loud sound turns the steps and the room down: the tool prints by how much.
 - **Not scored here:** a portal's ring has its sound in the bed already (`tools/audio_places.py`), and an effect that comes with a
-  graphic makes none. Export again after changing the walk, the effects or `SOUNDS`; the mix stops if the walk's length differs.
+  graphic makes none. A look is heard once it is applied to the film, not in a render made with `--look`. Export again after changing the walk, the effects or `SOUNDS`; the mix stops if the walk's length differs.
 
 ## Choosing a pattern or morph
 
