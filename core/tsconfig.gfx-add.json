@@ -2,11 +2,15 @@
   "extends": "./tsconfig.json",
   "include": [
     "scripts/gfx-add.mts",
+    "scripts/glslCpu.mts",
+    "scripts/fxKernel.mts",
     "src/gfxAdd.ts",
     "src/gfxAddReport.ts",
     "src/gfxAddFootprint.ts",
     "test/gfxAdd*.test.mts",
     "test/recipes.test.mts",
+    "test/glslCpu.test.mts",
+    "test/fxKernel.test.mts",
     "../review/src/core-json.d.ts"
   ]
 }
