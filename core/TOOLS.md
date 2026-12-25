@@ -163,6 +163,40 @@ are limited to 10,000 meters and speeds to 10,000 m/s. Pattern settings use `PAT
 A look's name has at most 100 characters and its note 1,000. A look file and `looks.json` have at most 1 MB each.
 These limits apply to look files and their fit overrides. The id `none` is reserved for removing a look.
 
+## Save a look as a splat
+
+`tools/save_splat.py` writes the film's effects, as they stand at one moment, into a new scan that other films and
+other splat tools can open. It runs on the CPU, needs no render and never changes the film's own scan `[save-splat]`.
+
+```
+python -I tools/save_splat.py --time 12.4 --look blue-night --held --dry-run   what would be saved and what would not
+python -I tools/save_splat.py --time 12.4 --look blue-night --held             out/splats/<project>_blue-night_12.4s_v1.ply
+python -I tools/save_splat.py --time 12.4                                      the film's own effects, without a look
+python -I tools/save_splat.py --time 12.4 --format spz [--keep-ply]            an SPZ in place of the PLY, or beside it
+node scripts/save-splat.mts --time 12.4 ...                                    the same without Python: a PLY only
+```
+
+`--time` is the moment to save, in seconds of the film. `--held`, `--at`, `--until` and `--moment` say when the look
+plays, as above. `--place` picks another place's scan, `--out` another name, and `--keep-all` keeps the splats an
+effect hides. A file that exists is never replaced, and nothing is written inside `public/`.
+
+- **Saved:** dissolve, scan, unroll, ripple, the patterns that move or recolor splats, a night's colors and lit pick,
+  and settled snow. A sky file is saved beside the scan when night or snow changes it.
+- **Not saved:** stars, the sky behind the scan, falling snow, haze, glow, the background, graphics and their light,
+  portal rings, and the camera's lens, blur, exposure and grain. The command lists what it left out. It saves nothing while a
+  morph plays, nor a `volumetricKaleidoscope`.
+- **A frozen effect cannot be undone** in the new file, and saving a saved file loses a little more. Start from the original.
+- **Size:** up to that of the scan, plus its sky. It says so and stops if the disk has no room.
+- **Shine:** the scan holds only the view-dependent color it was captured with. Saving dims and tints it with the base
+  color. It cannot make a new reflection for a splat that moved or turned, and a sign's light, which the live effect
+  judges from each angle, can differ a little.
+- **SPZ** rounds values, cuts colors at white and holds positions only up to 2,048 units from the origin. A scan or a
+  sky that reaches farther stays a PLY. A film made from an SPZ needs a new survey.
+
+Beside the PLY is `<file>.ply.json`, which records the source scan and what was left out. Keep the two together: with them
+`new_scan.py --name <name> --scan <file>.ply --from <this project>` keeps this film's survey and floor maps. Exposure
+starts fresh, and so does autofocus if splats moved.
+
 ## A film of several places
 
 Each place is a capture surveyed on its own. Every survey and planning tool below takes `--place <name|index>` and
