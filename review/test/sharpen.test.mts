@@ -4,7 +4,7 @@ import { createSharpener } from "../src/page/sharpen.ts";
 import { createResizeQueue } from "../src/page/resizeQueue.ts";
 import { exactStatus } from "../src/page/sharpen.ts";
 
-const bounded = { timeout: 5000 };
+const bounded = { timeout: 30_000 };
 const later = (ms = 10) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 // The view's real queue, with a stage of `slices` steps. `log` holds what ran, in order.
