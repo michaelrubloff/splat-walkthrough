@@ -70,6 +70,24 @@ The export also carries the window's open effect drafts (see `drafts` in the fil
 
 Builds the film document from the project's TypeScript modules, writes it to a temporary file beside `<project>/review/out/film.json` (or `--out <file>`) and renames it into place. Prints one summary line with frame count, duration, move mode, timeline row count, output path and elapsed milliseconds.
 
+### Exchange the walk with another program (`exchange`)
+
+```
+node <skill>/review/review.mts exchange export [project] [--out <file>]
+node <skill>/review/review.mts exchange import [project] --file <file> [--apply] [--json]
+```
+
+`export` writes `<project>/review/out/exchange.json`: the scan's transform, the camera of every frame, the stops, the timeline and, in `fields`, every number a person may change (waypoints, points to look at, looks, leans, effect, portal and graphic times). It needs neither the scan nor a GPU. The file is meant for a 3D editor such as Blender. **There is no Blender add-on yet**: this is the file it will use, and any program can read it.
+
+- **Only `fields` comes back**, and only its numbers. To change one, set its `value` and put the value it had in `base`. All else in the file is for display.
+- A field with `"edit": false` cannot be changed here, and `why` says so in one line: a computed number, for example, or one the film does not use.
+- A time tied to a stop is the offset `o` from that stop, so it stays tied. A change of 0.0005 or less is dropped, and a new value is rounded to 0.001 (meters, seconds or m/s).
+- The camera follows from the walk. Move waypoints and points to look at, import, and export again for the new camera.
+
+`import` is a dry run that lists each change, such as `PATH[1] u 4.3 -> 4.512`, and the film's new length. `--apply` writes. It builds the changed film in a temporary copy first and refuses a change that does not build. It writes nothing if the film has another value than `base`, or if a number the file lists is gone. The earlier files are kept in `review/out/exchange-before/`, and an open window shows the write as an outside change that it can undo. It does not check the new route against the walls: run the walk checks again.
+
+Exit codes: 0 done or nothing to change, 1 refused, 2 the film has changed since the export. A project folder that is itself named `exchange` is opened with `serve exchange`.
+
 ### Read and update notes (`notes`)
 
 ```
@@ -467,9 +485,10 @@ Edits and stills need the window: without it they fail with `window not running:
 
 ## What it writes into a project
 
-Everything the review window writes lives inside `<project>/review/`, with one explicit exception when you click **Use for this film**:
+Everything the review window writes lives inside `<project>/review/`, except when you click **Use for this film** or run `exchange import --apply`:
 
 - `review/out/film.json`: exported film document (written to a temporary file beside `film.json` and renamed into place).
+- `review/out/exchange.json`, and `review/out/exchange-before/` (only on `exchange export` and `exchange import --apply`): the exchange file, and the film files as they were before each import.
 - `review/out/render-history.json`: timing, size, and measured GPU peak history appended after each finished render.
 - `review/out/window.json`: the running window's port, process id and start time, removed at a clean exit.
 - `review/out/preview_v<N>.mp4`: preview renders started from the Render panel (final and 4K masters are written to `out/` by each engine's render command).
@@ -477,5 +496,6 @@ Everything the review window writes lives inside `<project>/review/`, with one e
 - `review/notes.lock`: temporary lock file created while updating `notes.json` and removed when the write finishes (a lock left by a crashed process is cleared after the 2 s wait).
 - `review/thumbs/<id>.jpg`: JPEG thumbnail saved with each note (320 px wide).
 - `src/blocking.ts` (only on **Use for this film** / `POST /api/background`): replaces only the single `export const BACKGROUND` statement via a temporary file in `src/` and a rename, keeping line endings and every other byte unchanged.
+- `src/blocking.ts` and `src/gfxItems.ts` (on `exchange import --apply`): only the changed numbers.
 
 It does not modify `public/`, `out/`, other files in `src/` or the scan file.
