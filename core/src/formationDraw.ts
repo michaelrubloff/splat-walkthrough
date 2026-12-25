@@ -1,9 +1,10 @@
 /**
  * Draws the graphics made of splats (src/formation.ts): copies of the scan's own splats, read through an index list, each
- * moved from its place in the scan to its point of the figure and back. The points are in a texture that src/gfx.ts fills
+ * moved from its place in the scan to its point of the figure and back. While they are away the scan is drawn without
+ * them (withoutSplats), unless the graphic says `keep`. The points are in a texture that src/gfx.ts fills
  * once the film's font has loaded. The engine keeps this, so a live swap of the film's effects keeps points and splats.
  */
-import { DataTexture, FloatType, Matrix4, RGBAFormat, Vector3, type WebGPURenderer } from "three/webgpu";
+import { DataTexture, FloatType, Matrix4, RedFormat, RGBAFormat, UnsignedByteType, Vector3, type WebGPURenderer } from "three/webgpu";
 import { GpuSplats, SplatGenerator, TSL, type AnySplatGenerator, type AnySplatObject, type TslNode } from "@sparkjsdev/radix";
 import { Splats } from "@sparkjsdev/radix/core";
 import { FLIGHT, figureKey, formState, pickSplats, pointsFromMask, pointTable } from "./formation.ts";
@@ -45,10 +46,38 @@ export function sourceSplats(it: FormationItem, { data, leaves, matrix }: Pick<C
   }
 }
 
+const TABLE_WIDTH = 4096;
+/** One byte for each of a scan's `count` stored splats, 255 for the listed ones: made from the list that flies, so the
+ * splats that leave the scan and the ones drawn in the figure are the same by construction. */
+export function splatTable(count: number, list: Uint32Array): DataTexture {
+  const height = Math.max(1, Math.ceil(count / TABLE_WIDTH)), data = new Uint8Array(TABLE_WIDTH * height);
+  for (const i of list) data[i] = 255;
+  const texture = new DataTexture(data, TABLE_WIDTH, height, RedFormat, UnsignedByteType);
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/** The scan without the splats of the tables. Read in the form the scan is read in, so what stays is what it was. */
+export function withoutSplats(source: AnySplatObject, tables: DataTexture[]): AnySplatObject {
+  const read = source.generator;
+  const drop = <T extends { get(field: "index" | "opacity"): TslNode }>(splat: T): T => {
+    const stored = uint(splat.get("index")).toVar();
+    const at = ivec2(stored.mod(TABLE_WIDTH), stored.div(TABLE_WIDTH));
+    const away = tables.map(table => textureLoad(table, at, 0).r).reduce((a, b) => a.max(b));
+    splat.get("opacity").assign(away.greaterThan(0.5).select(float(0), splat.get("opacity")));
+    return splat;
+  };
+  return { ...source, generator: read.generateCovSplat
+    ? { bind: read.bind, generateCovSplat: (i: TslNode, context = SplatGenerator.context) => drop(GpuSplats.covSplatOf(read, i, context).toVar()) }
+    : { bind: read.bind, generateSplat: (i: TslNode, context = SplatGenerator.context) => drop(GpuSplats.splatOf(read, i, context).toVar()) },
+  } as AnySplatObject;
+}
+
 export type Formations = ReturnType<typeof createFormations>;
 export function createFormations(renderer: WebGPURenderer) {
   type Points = { it: FormationItem; texture: DataTexture; data: Float32Array; width: number; filled: boolean };
-  const points = new Map<string, Points>(), sources = new Map<string, ReturnType<typeof SplatGenerator.indices>>();
+  type Source = { indices: ReturnType<typeof SplatGenerator.indices>; list: Uint32Array; table?: DataTexture };
+  const points = new Map<string, Points>(), sources = new Map<string, Source>();
   let raster: Raster | undefined;
 
   function fillOne(slot: Points) {
@@ -75,9 +104,12 @@ export function createFormations(renderer: WebGPURenderer) {
   }
   function splatsFor(it: FormationItem, capture: Capture) {
     const key = JSON.stringify([it.place, it.source, it.count, it.seed]);
-    let indices = sources.get(key);
-    if (!indices) sources.set(key, indices = SplatGenerator.indices(renderer, sourceSplats(it, capture)));
-    return indices;
+    let source = sources.get(key);
+    if (!source) {
+      const list = sourceSplats(it, capture);
+      sources.set(key, source = { list, indices: SplatGenerator.indices(renderer, list) });
+    }
+    return source;
   }
 
   return {
@@ -88,8 +120,11 @@ export function createFormations(renderer: WebGPURenderer) {
       raster = draw;
       for (const slot of points.values()) fillOne(slot);
     },
-    /** The splats to draw for a formation, `reader` giving each at rest, and the update that says whether to draw them. */
-    draw(it: FormationItem, capture: Capture, reader: AnySplatGenerator): { object: AnySplatObject; update(t: number): boolean } {
+    /**
+     * The splats to draw for a formation, `reader` giving each at rest, the update that says whether to draw them, and
+     * the table of the ones the scan gives up meanwhile (none when it keeps them).
+     */
+    draw(it: FormationItem, capture: Capture, reader: AnySplatGenerator): { object: AnySplatObject; update(t: number): boolean; taken?: DataTexture } {
       const slot = pointsFor(it), { width, texture } = slot;
       const out = uniform(0), back = uniform(0);
       const world = mat4(capture.matrix), local = mat4(capture.matrix.clone().invert());
@@ -111,9 +146,11 @@ export function createFormations(renderer: WebGPURenderer) {
           return splat;
         },
       };
-      const [start, end] = fxWindow(it);
+      const [start, end] = fxWindow(it), source = splatsFor(it, capture);
+      const taken = it.keep ? undefined : source.table ??= splatTable(capture.data.count, source.list);
       return {
-        object: { generator, data: { splats: capture.arrays, indices: splatsFor(it, capture) }, count: it.count, matrixWorld: capture.matrix } as AnySplatObject,
+        object: { generator, data: { splats: capture.arrays, indices: source.indices }, count: it.count, matrixWorld: capture.matrix } as AnySplatObject,
+        taken,
         update: t => {
           const state = formState(it.design, t - it.t0, it.until - it.t0);
           out.value = state.out;
@@ -124,7 +161,7 @@ export function createFormations(renderer: WebGPURenderer) {
     },
     dispose() {
       for (const { texture } of points.values()) texture.dispose();
-      for (const indices of sources.values()) indices.dispose();
+      for (const { indices, table } of sources.values()) { indices.dispose(); table?.dispose(); }
       points.clear();
       sources.clear();
     },

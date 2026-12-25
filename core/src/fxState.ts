@@ -264,6 +264,7 @@ export function formationItems(cfg: GfxConfig): FormationItem[] {
       seed: itemSeed(cfg.project ?? "", it as unknown as GfxItem, i), count, figure: it.figure,
       center, right: [nz / len, 0, -nx / len], w: positive("w", it.w), h: positive("h", it.h),
       source: { center: point("source.at", it.source?.at), radius: positive("source.radius", it.source?.radius) },
+      ...(it.keep ? { keep: true as const } : {}),
     }];
   });
 }

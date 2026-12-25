@@ -225,6 +225,7 @@ export type GatherItem = Base & Facing & {
   h: number;
   source: { at: P3; radius: number }; // where in the scan its splats come from
   count?: number; // splats (default 24000, at most 120000)
+  keep?: boolean; // the scan keeps its splats and copies fly (default: they leave their place and come home at `until`)
 };
 export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem | ArrowItem | PaintItem | NeonItem | BoardItem | BladeItem | PylonItem | MarqueeItem | ScreenItem;
 export type ScreenItem = Base & {

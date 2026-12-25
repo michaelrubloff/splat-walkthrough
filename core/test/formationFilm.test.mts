@@ -25,7 +25,7 @@ const { SplatCollection, SplatGenerator, Splats, TSL } = await import("@sparkjsd
 const { GFX } = await import("../src/gfxItems.ts");
 const { formationItems } = await import("../src/fxState.ts");
 const { createFx, modifiersFor } = await import("../src/fxlib.ts");
-const { createFormations, progressNode } = await import("../src/formationDraw.ts");
+const { createFormations, progressNode, splatTable, withoutSplats } = await import("../src/formationDraw.ts");
 const { FORMATION_BACK, formState, progress } = await import("../src/formation.ts");
 const { needsFit } = await import("../src/gfxDesign.ts");
 const { buildGfx } = await import("../src/gfx.ts");
@@ -152,12 +152,43 @@ test("a formation draws copies of its source's own splats, only in its window an
   assert.equal(shown(3), false, "no points yet");
   formations.fill(() => box(27, 5));
   assert.deepEqual([0, 1, 1.1, 5, 7, 6 + FORMATION_BACK, 20, 3].map(shown), [false, false, true, true, true, false, false, true]);
-  assert.equal(capture.object, object, "the scan itself is never wrapped");
+  shown(0.5);
+  assert.equal(capture.object, object, "outside its window the scan is its own reader, untouched");
   formations.visible = false;
   assert.equal(shown(3), false);
   assert.deepEqual(modifiersFor(def(it), 0, 0), []);
   formations.dispose();
   assert.equal(freed(), 1);
+});
+
+test("the scan gives up the splats that fly while they are away, and only those", limit, t => {
+  const { lists } = stubUploads(t);
+  const [it] = formationItems(config(gather)), [whole] = formationItems(config({ ...gather, name: "copy", keep: true }));
+  assert.deepEqual([Object.hasOwn(it, "keep"), whole.keep], [false, true]);
+  const lens = new THREE.Vector3(), ripple = { kind: "ripple", place: 0, t0: 0, anchor: [0, 0, 0], speed: 1, amp: 0.1, wave: 1, life: 9 } satisfies FxDef["items"][number];
+  for (const [items, wrapped] of [[[it], true], [[whole], false], [[ripple, it], true], [[it, { ...it, name: "two", t0: 3 }], true]] as const) {
+    const { capture, object, layers } = scan(), formations = createFormations(renderer);
+    const fx = createFx(def(...items), 1.5, undefined, formations);
+    t.after(() => { fx.dispose(); formations.dispose(); });
+    fx.install(layers);
+    const at = (s: number) => { fx.update(s, lens); return capture.object; };
+    const rippling = items[0].kind === "ripple";
+    assert.equal(at(4) !== object, rippling, "nothing leaves before the points are in");
+    const under = at(4);
+    formations.fill(() => box(27, 5));
+    assert.equal(at(4) !== under, wrapped);
+    assert.equal(at(4), at(4), "one reader for a state, built once");
+    assert.equal(at(5.5).count, object.count);
+    if (items.length === 2 && !rippling) assert.notEqual(at(2), at(4), "each figure takes its own");
+    assert.equal(at(20) === object, true, "home, the scan is its own reader again");
+    formations.visible = false;
+    assert.equal(at(4) !== object, rippling, "without the graphics the scan is whole");
+    fx.uninstall(layers);
+    assert.equal(capture.object, object);
+  }
+  const { data, width } = splatTable(9000, Uint32Array.from([0, 4095, 4096, 8999])).image as { data: Uint8Array; width: number };
+  assert.deepEqual([[...data].flatMap((v, i) => v ? [i] : []), width], [[0, 4095, 4096, 8999], 4096]);
+  assert.equal(new Set(lists[0]).size, lists[0].length);
 });
 
 test("a scan with levels of detail gives only its finest splats, and a thin source stops the film by name", limit, t => {
@@ -203,6 +234,15 @@ for (const language of ["WGSL", "GLSL"] as const) {
         return vec4(s.get("center").add(s.get("scales")).add(s.get("rgb")), s.get("opacity"));
       })());
     });
+    for (const own of ["generateSplat", "generateCovSplat"] as const) { // the scan without them, in whichever form it is read
+      const { object } = scan(), read = object.generator;
+      const { generator } = withoutSplats({ ...object, generator: { bind: read.bind, [own]: read[own] } } as typeof object, [splatTable(400, Uint32Array.from([3])), splatTable(400, Uint32Array.from([5]))]);
+      assert.deepEqual(Object.keys(generator).sort(), ["bind", own].sort());
+      shaders.push(shaderBuilder(language)(Fn(() => {
+        const s = generator[own]!(uint(uniform(3, "uint")));
+        return vec4(s.get("center").add(s.get("rgb")), s.get("opacity"));
+      })()));
+    }
     for (const shader of shaders) {
       assert.match(shader, language === "WGSL" ? /@fragment/ : /void main/);
       assert.doesNotMatch(shader, /undefined|NaN/);
