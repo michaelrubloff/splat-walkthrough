@@ -7,10 +7,10 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { Splats } from "@sparkjsdev/radix/core";
 import { scanCacheKey } from "../src/build.mts";
-import { startServer } from "../src/server.mts";
 import { runScanCheck } from "../src/page/scanCheck.ts";
+import { SLOW, serve, stubPageBuild } from "./helpers.mts";
 
-const timeout = { timeout: 20_000 };
+const timeout = SLOW;
 const hook = registerHooks({ resolve(name, context, next) {
   return next(name, name === "@sparkjsdev/radix/core" ? { ...context, parentURL: import.meta.url } : context);
 } });
@@ -170,10 +170,6 @@ test("scan check compares the third table including padding and releases it", ti
 
 async function fixture(t: TestContext, enabled = true) {
   const root = mkdtempSync(join(tmpdir(), "review-cache-"));
-  let server: Awaited<ReturnType<typeof startServer>> | undefined;
-  t.after(async () => {
-    try { await server?.close(); } finally { rmSync(root, { recursive: true, force: true }); }
-  });
   const dir = join(root, "review/out/scan-cache"), scan = join(root, "public", name);
   mkdirSync(dir, { recursive: true });
   mkdirSync(join(root, "public"));
@@ -186,12 +182,12 @@ async function fixture(t: TestContext, enabled = true) {
   writeFileSync(join(root, "review/out/film.json"), JSON.stringify({ track: {}, engineKey: "test", scanStamps: { [name]: stampOf() } }));
   if (enabled) writeFileSync(join(dir, "scene.ply.1-2.swscan.stale.part"), "");
   let free = 0;
-  server = await startServer({ projectDir: root, open: false, scanCache: enabled, scanCacheFree: async () => free,
+  const server = await serve(t, { projectDir: root, open: false, scanCache: enabled, scanCacheFree: async () => free,
     exportCommand: () => ({ command: process.execPath, args: ["-e", ""] }),
-    pageBuild: { async rebuild() { return { js: Buffer.from(""), hash: "test", report: { arrow: false, holds: [] } }; }, async dispose() {} },
-  });
-  const request = (path: string, options?: RequestInit) => fetch(server!.url + path, { signal: t.signal, ...options });
-  const post = (path: string, body: object, origin = server!.url) => request("/api/scan-cache/" + path, {
+    pageBuild: stubPageBuild("test"),
+  }, () => rmSync(root, { recursive: true, force: true }));
+  const request = (path: string, options?: RequestInit) => fetch(server.url + path, { signal: t.signal, ...options });
+  const post = (path: string, body: object, origin = server.url) => request("/api/scan-cache/" + path, {
     method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify(body),
   });
   return { root, dir, scan, request, post, stampOf, server, space: (n: number) => { free = n; } };
