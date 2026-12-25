@@ -1,8 +1,8 @@
 import * as THREE from "three/webgpu";
 import { Discard, Fn, If, Loop, Var, cameraProjectionMatrixInverse, float, mix, mrt, screenUV, smoothstep, step, struct, texture, texture3D, uniform, vec2, vec3, vec4 } from "three/tsl";
 import { Splats, SplatProjection, SplatRenderer } from "@sparkjsdev/radix";
-import { flatAir, type AirMap } from "./air.ts";
-import { AIR, scaleHeight, noiseCube, weatherLods, type Weather } from "./weatherMath.ts";
+import { flatAir, roofHeights, type AirMap } from "./air.ts";
+import { AIR, blurLod, gaussian, glowGrid, noiseCube, scaleHeight, type Weather } from "./weatherMath.ts";
 import { fullScreenPass, toLinear } from "./camera-sim.tsl.ts";
 import { FX_NIGHT } from "./fxMath.ts";
 import type { Sky } from "./glow.tsl.ts";
@@ -65,20 +65,32 @@ function registerDepth() {
 
 // Red estimates the distant component's contribution to green. Refine once after
 // subtracting the foreground's contribution to red. Empty coverage belongs to sky.
+// What is left of red is the sky's own share. Under AIR.skyShareFloor of red it is
+// mostly half-float rounding. Holding it there moves the distance by that share at most.
 export function splitDepth(red: number, green: number, blue: number, alpha: number) {
   const place = Math.max(0, Math.min(1, alpha - blue));
   const first = place / Math.max(1e-6, green);
-  const inverse = green - blue * blue / Math.max(1e-6, red - first * place);
+  const inverse = green - blue * blue / Math.max(1e-6, red * AIR.skyShareFloor, red - first * place);
   return { sky: 1 - alpha + blue, distance: place / Math.max(1e-6, inverse) };
 }
 
+/** splitDepth in the shader: the share that is not sky and its distance. */
+export function splitNode(red: Scalar, green: Scalar, blue: Scalar, alpha: Scalar) {
+  const place = alpha.sub(blue).clamp().toVar();
+  const first = place.div(green.max(1e-6));
+  const rest = red.sub(first.mul(place)).max(red.mul(AIR.skyShareFloor)).max(1e-6);
+  const inverse = green.sub(blue.mul(blue).div(rest));
+  return { place, distance: place.div(inverse.max(1e-6)).toVar() };
+}
+
 function airTexture(map: AirMap) {
+  const roof = roofHeights(map);
   const values = new Uint16Array(4 * map.ground.length);
   for (let i = 0; i < map.ground.length; i++) {
     values[4 * i] = THREE.DataUtils.toHalfFloat(map.ground[i]);
     values[4 * i + 1] = THREE.DataUtils.toHalfFloat(map.open[i]);
     values[4 * i + 2] = THREE.DataUtils.toHalfFloat(map.under[i] ?? 65504);
-    values[4 * i + 3] = THREE.DataUtils.toHalfFloat(map.top[i]);
+    values[4 * i + 3] = THREE.DataUtils.toHalfFloat(roof[i]);
   }
   const tex = new THREE.DataTexture(values, map.nx, map.nz, THREE.RGBAFormat, THREE.HalfFloatType);
   tex.magFilter = tex.minFilter = THREE.LinearFilter;
@@ -92,6 +104,12 @@ type Pair = THREE.Node<"vec2">;
 
 export const coverNode = (open: Scalar, thinning: number = AIR.coverThinning) =>
   open.oneMinus().mul(thinning).oneMinus();
+
+export const openNode = (open: Scalar, roof: Scalar, y: Scalar) =>
+  mix(open, 1, smoothstep(0, AIR.roofFade, y.sub(roof)));
+
+export const tintNode = (covered: RGB, open: RGB, openness: Scalar, local: RGB) =>
+  mix(mix(covered, open, openness), local, AIR.local);
 
 export const skyFogNode = (y: Scalar, amount: Scalar) =>
   amount.mul(AIR.skyDepth).div(y.max(0).add(AIR.horizon));
@@ -147,6 +165,49 @@ export function composeNode(scan: RGB, coverage: Scalar, bg: RGB, local: RGB, be
   return encode(toLinear(over).mul(through).add(light).add(scattered));
 }
 
+// The scan averaged onto a small grid, then blurred twice. Every size fills the same cells.
+function makeSurroundings(color: THREE.Texture, ref: THREE.RenderTarget, width: number, height: number) {
+  const grid = glowGrid(ref.width, ref.height, width, height);
+  const target = () => new THREE.RenderTarget(grid.width, grid.height, {
+    type: THREE.HalfFloatType, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+  });
+  const cells = target(), across = target(), local = target(), wide = target();
+  const texel = vec2(1 / grid.width, 1 / grid.height);
+  const average = fullScreenPass(Fn(() => {
+    const taps = Array.from({ length: AIR.glowTaps }, (_, i) => (i + 0.5) / AIR.glowTaps - 0.5);
+    const sum = vec4(0).toVar();
+    for (const x of taps) for (const y of taps) {
+      sum.addAssign(texture(color, screenUV.add(texel.mul(vec2(x, y)))).level(float(grid.lod)));
+    }
+    return sum.div(taps.length ** 2);
+  })());
+  const blur = (source: THREE.RenderTarget, sigma: number, x: number, y: number) => fullScreenPass(Fn(() => {
+    const read = (k: number) => texture(source.texture, screenUV.add(texel.mul(vec2(k * x, k * y)))).level(float(0));
+    const [center, ...side] = gaussian(sigma);
+    const sum = read(0).mul(center).toVar();
+    side.forEach((weight, i) => sum.addAssign(read(i + 1).add(read(-i - 1)).mul(weight)));
+    return sum;
+  })());
+  const steps: [THREE.RenderTarget, ReturnType<typeof fullScreenPass>][] = [
+    [cells, average],
+    [across, blur(cells, grid.local, 1, 0)], [local, blur(across, grid.local, 0, 1)],
+    [across, blur(local, grid.wide, 1, 0)], [wide, blur(across, grid.wide, 0, 1)],
+  ];
+  return {
+    local: local.texture, wide: wide.texture, steps,
+    render(renderer: Engine["renderer"]) {
+      for (const [to, quad] of steps) {
+        renderer.setRenderTarget(to);
+        quad.render(renderer);
+      }
+    },
+    dispose() {
+      for (const [, quad] of steps) quad.material.dispose();
+      for (const to of [cells, across, local, wide]) to.dispose();
+    },
+  };
+}
+
 function volumeTexture() {
   const n = AIR.cube;
   const tile = new THREE.Data3DTexture(noiseCube(), n, n, n);
@@ -161,7 +222,8 @@ function makeWeather(e: Engine) {
   const map = e.air ?? flatAir(0);
   const air = airTexture(map);
   const { renderer, rtRef } = e;
-  const lods = weatherLods(e.rtA?.width ?? rtRef.width, e.rtA?.height ?? rtRef.height);
+  const width = e.rtA?.width ?? rtRef.width, height = e.rtA?.height ?? rtRef.height;
+  const softest = blurLod(width, height);
   const scan = new THREE.RenderTarget(rtRef.width, rtRef.height, {
     type: THREE.HalfFloatType, depthBuffer: false, count: 2, generateMipmaps: true,
     minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter,
@@ -171,6 +233,7 @@ function makeWeather(e: Engine) {
   depth.name = "splatDepth";
   depth.generateMipmaps = false;
   depth.magFilter = depth.minFilter = THREE.NearestFilter;
+  const surroundings = makeSurroundings(color, rtRef, width, height);
   const outputs = SplatRenderer.blendOutputs(mrt({ output: vec4(0), splatDepth: vec4(0) }));
   for (const attachment of scan.textures) outputs.setClearColor(attachment.name, 0, 0);
 
@@ -189,21 +252,17 @@ function makeWeather(e: Engine) {
   const rayAtPixel = () => rotation.mul(vec4(inverse.mul(clipPoint()).xyz, 0)).xyz.normalize().toVar();
   const depthAt = (uv: Pair) => {
     const m = texture(depth, uv).level(float(0)).toVar();
-    const place = m.a.sub(m.b).clamp().toVar();
-    const first = place.div(m.g.max(1e-6));
-    const inverse = m.g.sub(m.b.mul(m.b).div(m.r.sub(first.mul(place)).max(1e-6)));
-    const distance = place.div(inverse.max(1e-6)).toVar();
-    return { place, distance };
+    return splitNode(m.r, m.g, m.b, m.a);
   };
   const field = (p: RGB) => texture(air, p.xz.sub(vec2(map.x0, map.z0))
-    .div(vec2(map.nx * map.res, map.nz * map.res))).level(float(0)).rg.toVar();
+    .div(vec2(map.nx * map.res, map.nz * map.res))).level(float(0)).toVar();
   const noise = (p: RGB) => texture3D(tile, p.add(0.5).div(AIR.cube), float(0)).r.mul(2).sub(1);
   const picture = (lod: Scalar) => texture(color, screenUV).level(lod).toVar();
-  const surrounding = (lod: number) => {
-    const c = picture(float(lod));
+  const surrounding = (light: THREE.Texture) => {
+    const c = texture(light, screenUV).level(float(0)).toVar();
     return vec4(surroundingNode(c.rgb, c.a, open), c.a);
   };
-  const around = () => mix(surrounding(lods.local), surrounding(lods.wide), AIR.wideShare).toVar();
+  const around = () => mix(surrounding(surroundings.local), surrounding(surroundings.wide), AIR.wideShare).toVar();
   const fog = (d: Scalar) => fogNode(d, reach, amount);
   const floorDistance = (ray: RGB) => {
     const toFloor = (p: RGB) => eye.y.sub(field(p).r).max(0).div(ray.y.negate().max(1e-6));
@@ -220,10 +279,9 @@ function makeWeather(e: Engine) {
     const last = float(0).toVar(), priorFog = float(0).toVar();
     const light = vec3(0).toVar(), through = float(1).toVar();
     const scatter = (mist: Scalar, fogChange: Scalar, height: Scalar, openness: Scalar) => {
-      const extinction = AIR.coverThinning ? fogChange.mul(coverNode(openness)) : fogChange;
-      const tau = mist.add(extinction).toVar();
+      const tau = mist.add(fogChange.mul(coverNode(openness))).toVar();
       const absorbed = tau.negate().exp().oneMinus().toVar();
-      const tint = mix(mix(covered, open, openness), local, AIR.local);
+      const tint = tintNode(covered, open, openness, local);
       const shade = mix(AIR.shadeLow, AIR.shadeHigh, height.div(scale.mul(AIR.scaleDivisor)).clamp());
       const lit = tint.mul(mix(1, shade, mist.div(tau.max(1e-6))));
       light.addAssign(lit.mul(through).mul(absorbed));
@@ -239,7 +297,7 @@ function makeWeather(e: Engine) {
       const body = noise(p.sub(wind).div(vec3(AIR.bodySize, AIR.bodyHeight, AIR.bodySize)));
       const mist = densityNode(height, d, bank, body, scale, low).mul(next.sub(last)).toVar();
       const pathFog = fog(next).min(totalFog).toVar();
-      scatter(mist, pathFog.sub(priorFog), height, cell.g);
+      scatter(mist, pathFog.sub(priorFog), height, openNode(cell.g, cell.a, p.y).toVar());
       priorFog.assign(pathFog);
       last.assign(next);
     });
@@ -250,7 +308,7 @@ function makeWeather(e: Engine) {
     if (sky) {
       tail = ray.y.greaterThanEqual(0).select(skyTailNode(height, ray.y, scale, low), tail);
     }
-    scatter(tail.toVar(), totalFog.sub(priorFog).max(0), height, cell.g);
+    scatter(tail.toVar(), totalFog.sub(priorFog).max(0), height, openNode(cell.g, cell.a, p.y).toVar());
     return vec4(light, through);
   }
 
@@ -302,14 +360,14 @@ function makeWeather(e: Engine) {
     const bg = mix(sky, horizon.mul(ground), ray.y.mul(-FX_NIGHT.skyGroundSlope).clamp());
     const airLight = mix(beyond, surface, place).toVar();
     const below = smoothstep(AIR.roadStart, AIR.roadFull, ray.y.negate());
-    const lod = blurLodNode(fog(distance).negate().exp().oneMinus(), lods.blur);
+    const lod = blurLodNode(fog(distance).negate().exp().oneMinus(), softest);
     const soft = picture(lod);
     const scanColor = mix(c.rgb, soft.rgb.mul(c.a.div(soft.a.max(1e-5))), edge.select(0, place));
     return vec4(composeNode(scanColor, c.a, bg, local.rgb, below, roadWeight, airLight.a, airLight.rgb, halo.mul(local.a)), 1);
   })());
   const quads = [volume, composite];
   return {
-    scan, rtRef, half, quads,
+    scan, rtRef, half, quads, surroundings,
     prepare() {
       renderer.setRenderTarget(scan);
       renderer.setClearColor(0, 0);
@@ -337,6 +395,7 @@ function makeWeather(e: Engine) {
         horizon.value.copy(zenith.value);
         ground.value = 1;
       }
+      surroundings.render(renderer);
       renderer.setRenderTarget(half);
       volume.render(renderer);
       renderer.setRenderTarget(rtRef);
@@ -344,6 +403,7 @@ function makeWeather(e: Engine) {
     },
     dispose() {
       for (const q of quads) q.material.dispose();
+      surroundings.dispose();
       half.dispose();
       tile.dispose();
       air.dispose();

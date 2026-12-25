@@ -58,6 +58,26 @@ export async function loadAir(fileUrl: ((file: string) => string) | undefined, d
   catch (error) { throw Error("Damaged air.json. Run tools/airmap.py. " + String(error)); }
 }
 
+// The height of the roof line, carried past the roof's edges as far as `open` fades there
+// (the map tool blurs cover by the same 0.6 m). The map's own `top` drops to the ground
+// at an edge, which would cut an upright line through the air.
+export function roofHeights({ nx, nz, res, under, top }: AirMap): Float32Array {
+  const sigma = 0.6 / res, reach = Math.ceil(4 * sigma);
+  const kernel = Array.from({ length: 2 * reach + 1 }, (_, i) => Math.exp(-(((i - reach) / sigma) ** 2) / 2));
+  const blur = (data: Float32Array, n: number, step: number) => data.map((_, i) => {
+    const place = Math.floor(i / step) % n;
+    let sum = 0;
+    for (let k = -reach; k <= reach; k++) {
+      sum += kernel[k + reach] * data[i + (Math.max(0, Math.min(n - 1, place + k)) - place) * step];
+    }
+    return sum;
+  });
+  const spread = (value: (i: number) => number) =>
+    blur(blur(Float32Array.from(top, (_, i) => under[i] === null ? 0 : value(i)), nx, 1), nz, nx);
+  const cover = spread(() => 1), height = spread(i => top[i]);
+  return height.map((h, i) => cover[i] > 1e-6 ? h / cover[i] : top[i]);
+}
+
 // Match clamp-to-edge linear sampling at cell centers. A missing underside
 // has no interpolated height, so return the nearest cell for that channel.
 export function airAt(m: AirMap, x: number, z: number) {

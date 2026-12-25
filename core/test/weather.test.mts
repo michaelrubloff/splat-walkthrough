@@ -77,6 +77,15 @@ test("inactive films draw exactly once, warm and final share lazy depth, resize 
   const builder = shaderHarness("WGSL");
   t.after(() => { void builder.renderer.dispose(); });
   assert.deepEqual([next.half.width, next.half.height, next.half.textures.length], [32, 16, 2]);
+  const surroundings = next.surroundings;
+  assert.deepEqual(surroundings.steps.map(([to]) => [to.width, to.height]), Array(5).fill([130, 64]));
+  for (const [to, quad] of surroundings.steps) {
+    builder.renderer.setRenderTarget(to);
+    const output = builder.build(quad, e.refCam).fragmentShader;
+    assert.match(output, /textureSampleLevel/);
+    assert.doesNotMatch(output, /undefined|NaN/);
+  }
+  const releaseLight = t.mock.method(surroundings, "dispose");
   const releaseHalf = t.mock.method(next.half, "dispose");
   for (const [i, quad] of next.quads.entries()) {
     builder.renderer.setRenderTarget(i === 0 ? next.half : e.rtRef);
@@ -91,6 +100,7 @@ test("inactive films draw exactly once, warm and final share lazy depth, resize 
   phone.disposeEngine(e);
   assert.equal(end.mock.callCount(), 1);
   assert.equal(releaseHalf.mock.callCount(), 1);
+  assert.equal(releaseLight.mock.callCount(), 1);
 });
 
 test("sky distance comes from the first percentile and mixed coverage keeps pole distance", limits, async () => {
@@ -293,16 +303,74 @@ test("graphics block fog swaps only and WebGL2 explains the missing depth output
   assert.match(weather.weatherProblem({ ...e, hasGraphics: false, gpu: { ...e.gpu, backend: "webgl2" } })!, /WebGL2.*depth output/);
 });
 
-test("weather widths track the short side at 720p, 1080p and 4K in both orientations", limits, async () => {
-  const { weatherLods } = await import("../src/weatherMath.ts");
+test("distance blur tracks the short side at 720p, 1080p and 4K in both orientations", limits, async () => {
+  const { blurLod } = await import("../src/weatherMath.ts");
   for (const short of [720, 1080, 2160]) {
     const long = short * 16 / 9;
-    const levels = weatherLods(long, short);
-    assert.deepEqual(levels, weatherLods(short, long));
-    for (const [lod, width] of [[levels.local, 64], [levels.wide, 256], [levels.blur, 4]]) {
-      assert.ok(Math.abs(2 ** lod / short - width / 1080) < 1e-9);
-    }
+    assert.equal(blurLod(long, short), blurLod(short, long));
+    assert.ok(Math.abs(2 ** blurLod(long, short) / short - 4 / 1080) < 1e-9);
   }
+});
+
+// One row of a dark tower between a bright sky and a thin white streak, box-sampled at any width.
+function row(width: number) {
+  const light = (u: number) => u < 0.31 ? 0.92 : u < 0.55 ? 0.12 : u < 0.57 ? 1 : u < 0.71 ? 0.2 : 0.97;
+  return Array.from({ length: width }, (_, i) => {
+    let sum = 0;
+    for (let k = 0; k < 16; k++) sum += light((i + (k + 0.5) / 16) / width);
+    return sum / 16;
+  });
+}
+
+function linear(data: number[], u: number) {
+  const x = Math.max(0, Math.min(data.length - 1, u * data.length - 0.5)), i = Math.floor(x);
+  return data[i] * (1 - x + i) + data[Math.ceil(x)] * (x - i);
+}
+
+function mips(data: number[]) {
+  const levels = [data];
+  while (levels.at(-1)!.length > 1) {
+    const last = levels.at(-1)!, n = Math.floor(last.length / 2);
+    levels.push(Array.from({ length: n }, (_, i) => linear(last, (i + 0.5) / n)));
+  }
+  return (u: number, lod: number) => {
+    const i = Math.floor(lod), f = lod - i;
+    return linear(levels[i], u) * (1 - f) + (f ? linear(levels[i + 1], u) * f : 0);
+  };
+}
+
+test("light around a pixel is the same at 720p, 1080p and 4K, where reading the mips was not", limits, async () => {
+  const { PHONE, refTargetSize } = await import("../src/track.ts");
+  const { frameHFov } = await import("../src/shape.ts");
+  const { AIR, gaussian, glowGrid } = await import("../src/weatherMath.ts");
+  const at = Array.from({ length: 401 }, (_, i) => i / 400);
+  const sizes = [[720, 1280], [1080, 1920], [2160, 3840]].map(([w, h]) => {
+    const { refW, refH } = refTargetSize({ ...PHONE, hFov: frameHFov(64, w, h) }, w, h);
+    const grid = glowGrid(refW, refH, w, h), read = mips(row(refW));
+    const n = grid.width;
+    const cells = Array.from({ length: n }, (_, i) =>
+      Array.from({ length: AIR.glowTaps }, (_, k) => read((i + (k + 0.5) / AIR.glowTaps) / n, grid.lod)).reduce((a, b) => a + b) / AIR.glowTaps);
+    const blur = (source: number[], sigma: number) => source.map((_, i) => gaussian(sigma).reduce((sum, weight, k) =>
+      sum + weight * (k ? linear(source, (i + 0.5 + k) / n) + linear(source, (i + 0.5 - k) / n) : source[i]), 0));
+    const near = blur(cells, grid.local), far = blur(near, grid.wide);
+    const old = (base: number) => at.map(u => read(u, Math.max(0, base + Math.log2(w / 1080))));
+    return { grid, near: at.map(u => linear(near, u)), far: at.map(u => linear(far, u)), oldNear: old(6), oldFar: old(8) };
+  });
+  const [small, middle, large] = sizes;
+  const gap = (a: number[], b: number[]) => 255 * Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+  console.log("mips 720p", gap(small.oldNear, middle.oldNear), gap(small.oldFar, middle.oldFar),
+    "grid 720p", gap(small.near, middle.near), gap(small.far, middle.far), "4K", gap(large.near, middle.near), gap(large.far, middle.far));
+  assert.ok(gap(small.oldFar, middle.oldFar) > 10, "the old read shows the fault");
+  for (const other of [small, large]) {
+    assert.deepEqual([other.grid.width, other.grid.height], [middle.grid.width, middle.grid.height]);
+    assert.ok(gap(other.near, middle.near) < 1.5);
+    assert.ok(gap(other.far, middle.far) < 0.5);
+  }
+  // The spread stays what it was at 1080p: a tent over a mip texel has half the texel as its deviation.
+  const spread = (sigma: number) => sigma * Math.min(2037, 3277) / middle.grid.width;
+  assert.ok(Math.abs(spread(middle.grid.local) - 32) < 1);
+  assert.ok(Math.abs(Math.hypot(spread(middle.grid.local), spread(middle.grid.wide)) - 128) < 2);
+  assert.ok(Math.abs(gaussian(middle.grid.wide).reduce((sum, v, i) => sum + (i ? 2 * v : v), 0) - 1) < 1e-12);
 });
 
 test("empty sky fades to air through sparse mips and sky optical depth matches the twin", limits, async () => {
@@ -326,14 +394,16 @@ test("empty sky fades to air through sparse mips and sky optical depth matches t
   }
 });
 
-test("cover thinning is off by default and can reduce only distance fog under a roof", limits, async () => {
+test("a roof thins distance fog by 60 % by default, and low mist not at all", limits, async () => {
   const { AIR, opacity, fogDepth, mistOpacity } = await import("../src/weatherMath.ts");
   const { weather, tsl: { float } } = await modules();
   const { evaluate } = await import("./evaluateNode.ts");
   const ray = { ...column(1.6, 60, 0, 0), open: () => 0 };
-  assert.equal(AIR.coverThinning, 0);
+  assert.equal(AIR.coverThinning, 0.6);
   const fog = { ...defaults, low: 0 };
-  assert.equal(opacity(ray, fog), 1 - Math.exp(-fogDepth(60, fog)));
+  assert.ok(Math.abs(opacity(ray, fog) - (1 - Math.exp(-0.4 * fogDepth(60, fog)))) < 1e-9);
+  assert.equal(opacity(ray, fog, 0), 1 - Math.exp(-fogDepth(60, fog)));
+  assert.ok(Math.abs(evaluate(weather.coverNode(float(0)) as never, 0) - 0.4) < 1e-12);
   for (const open of [0, 0.5, 1]) {
     const fraction = 1 - 0.6 * (1 - open);
     const actual = opacity({ ...ray, open: () => open }, defaults, 0.6);
@@ -345,13 +415,96 @@ test("cover thinning is off by default and can reduce only distance fog under a 
 test("partial distance blur keeps its footprint and zero fog leaves the scan sharp", limits, async () => {
   const { weather, tsl: { float } } = await modules();
   const { evaluate } = await import("./evaluateNode.ts");
-  const { weatherLods } = await import("../src/weatherMath.ts");
+  const { blurLod } = await import("../src/weatherMath.ts");
   for (const short of [720, 1080, 2160]) {
-    const { blur } = weatherLods(short, short * 16 / 9);
+    const blur = blurLod(short, short * 16 / 9);
     const lod = (amount: number) => evaluate(weather.blurLodNode(float(amount), blur) as never, 0);
     assert.equal(lod(0), 0);
     for (const amount of [0.5, 0.75, 1]) {
       assert.ok(Math.abs(2 ** lod(amount) / short - 2 ** (2 * amount) / 1080) < 1e-8);
     }
   }
+});
+
+test("half-float rounding never throws a far wall's distance to the horizon", limits, async () => {
+  const { THREE, weather, tsl: { float } } = await modules();
+  const { evaluate } = await import("./evaluateNode.ts");
+  const half = (v: number) => THREE.DataUtils.fromHalfFloat(THREE.DataUtils.toHalfFloat(v));
+  let state = 1;
+  const random = () => (state = state * 16807 % 2147483647) / 2147483647;
+  let worst = 0, unrounded = 0;
+  for (const wall of [20, 60, 100, 150]) for (let pixel = 0; pixel < 1500; pixel++) {
+    const store = [0, 0, 0, 0], exact = [0, 0, 0, 0];
+    // Back to front as the blend unit does it: a solid sky, then a wall of soft splats.
+    const layer = (d: number, sky: number, alpha: number) => [d, 1 / d, sky, 1].forEach((v, i) => {
+      store[i] = half(v * alpha + store[i] * (1 - alpha));
+      exact[i] = v * alpha + exact[i] * (1 - alpha);
+    });
+    for (let i = 0; i < 6; i++) layer(800, 1, 0.9);
+    for (let i = 0; i < 14; i++) layer(wall * (1 + 0.01 * random()), 0, 0.2 + 0.6 * random());
+    const [r, g, b, a] = store;
+    const cpu = weather.splitDepth(r, g, b, a).distance;
+    const node = weather.splitNode(float(r), float(g), float(b), float(a));
+    assert.ok(Math.abs(evaluate(node.distance as never, 0) / cpu - 1) < 1e-9);
+    worst = Math.max(worst, Math.abs(cpu / wall - 1));
+    unrounded = Math.max(unrounded, Math.abs(weather.splitDepth(exact[0], exact[1], exact[2], exact[3]).distance / wall - 1));
+  }
+  console.log("worst distance error, half and full precision", worst, unrounded);
+  assert.ok(worst < 0.06 && unrounded < 0.035);
+});
+
+test("air above a roof is open air, with no step across the roof line or its edge", limits, async () => {
+  const { weather, tsl: { float } } = await modules();
+  const { evaluate } = await import("./evaluateNode.ts");
+  const { airAt, flatAir, roofHeights } = await import("../src/air.ts");
+  const { AIR, openAbove, opacity } = await import("../src/weatherMath.ts");
+  // A deck 8 to 9 m up over x 5 to 15 m, with the openness the map tool writes across its edges.
+  const nx = 80, covered = (x: number) => x >= 5 && x < 15;
+  const at = Array.from({ length: nx }, (_, i) => (i + 0.5) / 4);
+  const open = at.map(x => {
+    let sum = 0, total = 0;
+    for (let k = -10; k <= 10; k++) {
+      const weight = Math.exp(-((k / 4 / 0.6) ** 2) / 2);
+      total += weight;
+      if (!covered(x + k / 4)) sum += weight;
+    }
+    return sum / total;
+  });
+  const map = { ...flatAir(0), nx, nz: 1, ground: at.map(() => 0), open,
+    under: at.map(x => covered(x) ? 8 : null), top: at.map(x => covered(x) ? 9 : 0) };
+  const roof = roofHeights(map);
+  const read = (x: number, y: number) => {
+    const o = airAt(map, x, 0).open, r = airAt({ ...map, top: Array.from(roof) }, x, 0).top;
+    const value = openAbove(o, r, y);
+    const node = evaluate(weather.openNode(float(o), float(r), float(y)) as never, 0);
+    assert.ok(Math.abs(node - value) < 1e-6, `${node} against ${value} at ${x}, ${y}`);
+    return value;
+  };
+  assert.ok(read(10, 2) < 1e-6 && read(10, 8.9) < 1e-6, "under the deck stays covered");
+  assert.equal(read(10, 9 + AIR.roofFade), 1);
+  assert.equal(read(10, 40), 1);
+  assert.ok(read(1, 1) > 0.999);
+  // Neither crossing the deck edge at a fixed height nor climbing through the roof may jump.
+  for (const y of [2, 8, 10, 11, 14]) for (let x = 3; x < 17; x += 0.05) {
+    assert.ok(Math.abs(read(x + 0.05, y) - read(x, y)) < 0.05, `edge step at ${x}, ${y}`);
+  }
+  for (const x of [4.6, 5.4, 10]) for (let y = 7; y < 14; y += 0.05) {
+    assert.ok(Math.abs(read(x, y + 0.05) - read(x, y)) < 0.05, `roof step at ${x}, ${y}`);
+  }
+  // Fog high over the deck is as thick as over open ground. Under it, it is thinner.
+  const over = { ...column(1.6, 60, 0, 0), origin: [10, 20, 0] as Ray["origin"], dir: [0, 0, 1] as Ray["dir"], distance: 40 };
+  const fog = { ...defaults, low: 0 };
+  const through = (y: number) => opacity({ ...over, origin: [10, y, 0], open: (x, _z, h) => read(x, h) }, fog);
+  assert.ok(Math.abs(through(20) - opacity(over, fog)) < 1e-9);
+  assert.ok(through(2) < 0.6 * through(20));
+});
+
+test("fog keeps nine tenths of the air's own color beside a dark or bright thing", limits, async () => {
+  const { weather, tsl: { vec3, float } } = await modules();
+  const { evaluate } = await import("./evaluateNode.ts");
+  for (const beside of [0, 1]) {
+    const tint = weather.tintNode(vec3(0.2), vec3(0.6), float(1), vec3(beside));
+    assert.ok(Math.abs(evaluate(tint as never, 0) - (0.9 * 0.6 + 0.1 * beside)) < 1e-9);
+  }
+  assert.ok(Math.abs(evaluate(weather.tintNode(vec3(0.2), vec3(0.6), float(0), vec3(0.2)) as never, 0) - 0.2) < 1e-9);
 });

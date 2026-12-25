@@ -4,24 +4,51 @@ import type { FxDef } from "./track.ts";
 
 // Tune in one place. Distances are in meters, colors and light are linear.
 export const AIR = {
-  // Fraction of distance-fog extinction removed under full cover, 0 to 1.
-  // Try 0.6 for the indoor comparison. Low mist is independent.
-  coverThinning: 0,
+  // Fraction of distance-fog extinction removed under full cover, 0 to 1. Places
+  // with open entries keep some fog indoors. Low mist is independent.
+  coverThinning: 0.6,
+  // Meters above a roof over which its air turns from covered to open. Longer than
+  // the height one march step climbs, so the steps cannot draw the roof on the sky.
+  roofFade: 3,
+  // Least part of the summed distance that the sky's share is taken to hold. A smaller
+  // difference is half-float rounding, and dividing by it throws the pixel to the horizon.
+  skyShareFloor: 0.02,
   density: 0.24, tail: 0.12, tailHeight: 4, scaleDivisor: 3, initialHeight: 0.4, fade: 0.5,
   bankSize: 7, bankVariation: 0.45, bodySize: 2.5, bodyHeight: 1.2, bodyVariation: 0.4,
   cube: 64, seed: 0x53a19b7d, steps: 16, march: 40, stepPower: 1.6, edgeRatio: 1.1,
   skyFraction: 0.6, fogStart: 0.04, fogPower: 1.15, blur: 2, skyDepth: 0.45, horizon: 0.04,
-  fallback: 0.6, local: 0.35, shadeLow: 0.85, shadeHigh: 1.1, haloThreshold: 0.12,
-  localMip: 6, wideMip: 8, wideShare: 0.55, roadStart: 0.03, roadFull: 0.14,
+  fallback: 0.6, local: 0.1, shadeLow: 0.85, shadeHigh: 1.1, haloThreshold: 0.12,
+  // Light around a pixel: two blurs, their deviations in reference pixels at 1080p,
+  // on a grid with the same number of cells across the short side at every size.
+  localSpread: 32, wideSpread: 128, wideShare: 0.55, glowCells: 64, glowTaps: 8,
+  roadStart: 0.03, roadFull: 0.14,
 } as const;
 
-// The sensor's short-side rule, with negative offsets below 1080p because
-// weather starts several mip levels above zero even at 720p.
-export function weatherLods(width: number, height: number) {
-  const offset = Math.log2(shortSideScale(width, height));
-  const level = (base: number) => Math.max(0, base + offset);
-  return { local: level(AIR.localMip), wide: level(AIR.wideMip), blur: level(AIR.blur) };
+// The sensor's short-side rule. The offset is negative below 1080p.
+export const blurLod = (width: number, height: number) =>
+  Math.max(0, AIR.blur + Math.log2(shortSideScale(width, height)));
+
+// The grid for the light around a pixel. Reading the top mips instead shows their few
+// texels as blocks, and those fall in other places at another picture size. `lod` lets
+// the taps across a cell cover it. Deviations are in cells. The wide blur runs on the
+// local one, so it only adds the rest.
+export function glowGrid(refW: number, refH: number, width: number, height: number) {
+  const cell = Math.min(refW, refH) / AIR.glowCells;
+  const scale = shortSideScale(width, height) / cell;
+  return { width: Math.round(refW / cell), height: Math.round(refH / cell), lod: Math.max(0, Math.log2(cell / AIR.glowTaps)),
+    local: AIR.localSpread * scale, wide: Math.sqrt(AIR.wideSpread ** 2 - AIR.localSpread ** 2) * scale };
 }
+
+/** One side of a normalized blur kernel, from the center out. */
+export function gaussian(sigma: number) {
+  const side = Array.from({ length: Math.ceil(3 * sigma) + 1 }, (_, i) => Math.exp(-((i / sigma) ** 2) / 2));
+  const total = side.reduce((sum, v, i) => sum + (i ? 2 * v : v), 0);
+  return side.map(v => v / total);
+}
+
+/** Openness at height y, from the openness of the ground below and the height of the roof over it. */
+export const openAbove = (open: number, roof: number, y: number) =>
+  open + (1 - open) * fxSmooth((y - roof) / AIR.roofFade);
 
 export type Fog = FxItemOf<"fog">;
 export type Weather = Fog & { t: number; weight: number };
@@ -36,7 +63,7 @@ export function weatherAt(def: FxDef, t: number): Weather | undefined {
 }
 
 type XYZ = [number, number, number];
-export type Ray = { origin: XYZ; dir: XYZ; distance: number; floor?: (x: number, z: number) => number; open?: (x: number, z: number) => number };
+export type Ray = { origin: XYZ; dir: XYZ; distance: number; floor?: (x: number, z: number) => number; open?: (x: number, z: number, y: number) => number };
 
 let cube: Uint8Array | undefined;
 export function noiseCube() {
@@ -109,8 +136,8 @@ function mistDepth(ray: Ray, w: Weather, steps: number) {
 export const mistOpacity = (ray: Ray, w: Weather, steps: number = AIR.steps) => 1 - Math.exp(-mistDepth(ray, w, steps));
 function columnFog(ray: Ray, w: Weather, total: number, thinning: number) {
   if (!thinning || !ray.open) return total;
-  const [x, , z] = ray.origin, [dx, , dz] = ray.dir, open = ray.open;
-  const factor = (d: number) => 1 - thinning * (1 - open(x + dx * d, z + dz * d));
+  const [x, y, z] = ray.origin, [dx, dy, dz] = ray.dir, open = ray.open;
+  const factor = (d: number) => 1 - thinning * (1 - open(x + dx * d, z + dz * d, y + dy * d));
   const near = Math.min(ray.distance, AIR.march);
   let last = 0, prior = 0, sum = 0;
   for (let i = 1; i <= AIR.steps; i++) {
