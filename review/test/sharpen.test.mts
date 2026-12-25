@@ -144,4 +144,7 @@ test("the badge says sharpening instead of exact or close, and never hides an un
   assert.equal(exactStatus("exact", false, true), "sharpening");
   assert.equal(exactStatus("exact", true, true), "sharpening");
   assert.equal(exactStatus("unsettled", false, false), "unsettled");
+  assert.equal(exactStatus("live", false, false), "live");
+  assert.equal(exactStatus("live", true, false), "live");
+  assert.equal(exactStatus("live", false, true), "sharpening");
 });

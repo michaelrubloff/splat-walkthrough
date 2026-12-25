@@ -157,6 +157,9 @@ type ReviewHook = {
   state: () => ReviewState;
   seek: (frame: number) => Promise<void>;
   canvasPng: () => Promise<string>;
+  /** The canvas as the agent's stills and the notes' thumbnails have it. */
+  still: () => Promise<string>;
+  thumbnail: () => Promise<string>;
   bench: (from?: number, count?: number, step?: number) => Promise<BenchResult>;
   play: () => Promise<void>;
   pause: () => Promise<void>;
@@ -453,6 +456,7 @@ let view: View | null = null;
 let scanWorkers: ViewOptions["scanWorkers"];
 let scanCacheKey: string | undefined;
 let scanCache: ViewOptions["scanCache"];
+let savedCopyBroken = false; // a saved scan could not be read to the end
 const measuring = measureOptions(window.location.search);
 window.addEventListener("pagehide", () => scanCache?.dispose());
 
@@ -738,7 +742,7 @@ const exactLabel = (status: ExactStatus): string => (status === "unsettled" ? "n
 const isSoftwareRenderer = (v: View): boolean =>
   v.softwareGpu || /swiftshader|llvmpipe|software|basic render/i.test(v.gl);
 
-const resolvedExactStatus = (raw: "exact" | "unsettled"): ExactStatus =>
+const resolvedExactStatus = (raw: "exact" | "live" | "unsettled"): ExactStatus =>
   exactStatus(raw, softwareRenderer, view?.sharpening ?? false);
 
 const SHARPENING_TITLE = "Reflections and view-dependent color are still loading. This is not the final picture.";
@@ -921,7 +925,7 @@ const updateHud = (): void => {
   const fpsNow = getFpsLive();
   state.fpsLive = fpsNow;
   if (state.playing && view?.enginePath === "radix") {
-    state.exact = view.liveLight ? "live" : resolvedExactStatus("exact");
+    state.exact = resolvedExactStatus(view.liveLight ? "live" : "exact");
   }
 
   if (elName && film) elName.textContent = formatTitleLine(film);
@@ -2840,7 +2844,7 @@ const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | n
   if (!elStage) throw new Error("page is missing the #stage element");
   const { search } = window.location;
   const project = scanCacheKey ? await import("@project/plyStream.ts") : undefined;
-  scanCache = project && createScanCache(project, { scanCacheKey, scanCache: activeFilm.scanCache }, search);
+  scanCache = project && createScanCache(project, { scanCacheKey, scanCache: savedCopyBroken ? {} : activeFilm.scanCache }, search);
   const baseFirst = Boolean(project && scanCache && wantsBaseFirst(search, project));
   try {
     view = await createView(elStage, switches?.film ?? activeFilm, currentSize(), () => state.playing,
@@ -2915,8 +2919,8 @@ const finishScan = async (mounted: View): Promise<void> => {
   } catch (error) {
     if (view !== mounted || reloading) return;
     console.warn("[review] The saved scan could not be read to the end. Loading the scan itself.", error);
-    // No saved copy is used again in this page, so this happens at most once.
-    scanCacheKey = undefined;
+    // This page reads no saved copy again, so this happens at most once. The decoded scan is saved over the bad copy.
+    savedCopyBroken = true;
     await scanQueue.run(() => remountWithoutCopy(mounted));
     return;
   }
@@ -3228,6 +3232,23 @@ const initPromise: Promise<void> = init().catch((err) => {
   showError(err);
 });
 
+const readCanvas = async (read: (view: View) => Promise<string>): Promise<string> => {
+  await initPromise;
+  if (fatalError) {
+    throw new Error(fatalError);
+  }
+  if (!view) {
+    throw new Error("review view is not ready");
+  }
+  if (pendingExact) {
+    await new Promise<void>((resolve, reject) => {
+      pendingExact!.resolvers.push(resolve);
+      pendingExact!.rejectors.push(reject);
+    });
+  }
+  return read(view);
+};
+
 W.__review = {
   tryLook,
   state: (): ReviewState => ({
@@ -3243,22 +3264,9 @@ W.__review = {
     await initPromise;
     await seekTo(frame);
   },
-  canvasPng: async (): Promise<string> => {
-    await initPromise;
-    if (fatalError) {
-      throw new Error(fatalError);
-    }
-    if (!view) {
-      throw new Error("review view is not ready");
-    }
-    if (pendingExact) {
-      await new Promise<void>((resolve, reject) => {
-        pendingExact!.resolvers.push(resolve);
-        pendingExact!.rejectors.push(reject);
-      });
-    }
-    return view.canvasPng();
-  },
+  canvasPng: () => readCanvas(v => v.canvasPng()),
+  still: () => readCanvas(v => v.canvasJpeg()),
+  thumbnail: () => readCanvas(v => v.canvasThumbJpeg(320)),
   /** Time drawing, sorting and settled frames back to back (no playback clock). Pauses first. */
   bench: async (from = 0, count = 30, step = 10): Promise<BenchResult> => {
     await initPromise;

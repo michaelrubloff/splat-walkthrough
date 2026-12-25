@@ -1,8 +1,8 @@
 import type { ScanStage } from "../../../core/src/scanStage.ts";
 
-/** What the badge says of a settled picture. While its scan is still loading it is neither exact nor close. */
-export const exactStatus = (raw: "exact" | "unsettled", software: boolean, sharpening: boolean) =>
-  raw === "unsettled" ? raw : sharpening ? "sharpening" as const : software ? "close" as const : raw;
+/** What the badge says of the picture. While its scan is still loading it is neither exact, close nor light live playback. */
+export const exactStatus = (raw: "exact" | "live" | "unsettled", software: boolean, sharpening: boolean) =>
+  raw === "unsettled" ? raw : sharpening ? "sharpening" as const : raw === "exact" && software ? "close" as const : raw;
 
 /**
  * Finish a scan that was drawn from its base color first. The slices go through the view's own queue, one at a time, so
