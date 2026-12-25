@@ -178,4 +178,54 @@ def pick(cloud, spec, voxel):
     graph = coo_matrix((np.ones(len(i), bool), (i, j)), shape=(len(d), len(d)))
     _, component = connected_components(graph, directed=False)
     winner = np.bincount(component[depth_bin == main]).argmax()
-    return front[valid][component == winner]
+    seeds = front[valid][component == winner]
+    frame = camera_frame(cloud.k, cloud.views[number])
+    # A ray can hit a side or the back of an outlined object. Follow occupied
+    # cells from the visible surface, without crossing gaps to the background.
+    xy = np.argwhere(inside)
+    # A tall narrow mask must not walk along the paving for its full height.
+    short, long = sorted((np.ptp(xy, axis=0)+1)*main*2*voxel/frame[2])
+    reach = max(2*voxel, min(long, 1.25*short))
+    parts = [seeds]
+    for start in range(0, len(cloud.points), BLOCK):
+        i, pixels, distance = project(cloud.points[start:start+BLOCK], frame)
+        ok = inside.ravel()[pixels] & (abs(distance - main*2*voxel) <= 2*reach)
+        idx = start + i[ok]
+        parts.append(idx[cloud.raw["op"][idx] >= .2])
+    idx = np.unique(np.concatenate(parts))
+    cells = np.floor(cloud.points[idx]/(2*voxel)).astype(np.int64)
+    cells -= cells.min(0)
+    u, v = (cells.max(0)[:2]+3).tolist()
+    keys, inv = np.unique(cells @ [1, u, u*v], return_inverse=True)
+    inv = inv.ravel()
+    edges = []
+    for delta in (1, u, u*v):
+        j = np.searchsorted(keys, keys + delta).clip(max=len(keys)-1)
+        i = np.flatnonzero(keys[j] == keys + delta)
+        edges.append((i, j[i]))
+    i, j = np.concatenate(edges, axis=1)
+    graph = coo_matrix((np.ones(len(i), bool), (i, j)), shape=(len(keys),)*2)
+    _, labels = connected_components(graph, directed=False)
+    attached = labels[inv[np.searchsorted(idx, seeds)]]
+    return idx[np.isin(labels[inv], attached)]
+
+
+def combine(cloud, first, second, specs, tolerance):
+    """Measure nearest surface agreement and constrain the union by both silhouettes."""
+    from scipy.spatial import cKDTree
+    a, b = cloud.points[first], cloud.points[second]
+    # A shared seam is evidence even for perpendicular faces with distant centers.
+    distance = max(np.quantile(cKDTree(x).query(y)[0], .1) for x, y in ((a, b), (b, a)))
+    merged = np.union1d(first, second)
+    keep = np.ones(len(merged), bool)
+    for spec in specs:
+        i, cells, _ = project(cloud.points[merged], camera_frame(cloud.k, cloud.views[spec["view"]]))
+        inside = np.zeros(len(merged), bool)
+        inside[i] = mask(spec).ravel()[cells]
+        keep &= inside
+    if not keep.any():
+        return merged, 0.
+    # Even a shared foreground patch is weak evidence if most of either pick
+    # lies outside the other silhouette.
+    support = min(keep[np.searchsorted(merged, selection)].mean() for selection in (first, second))
+    return merged[keep], min(1., 2*float(support), max(0., 1 - float(distance)/tolerance))

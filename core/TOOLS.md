@@ -9,11 +9,23 @@ existing project with `tools/new_scan.py --from <project>`, `src/scene.json` and
 `floor.json`, `floors.json`, `exposure.json`, `survey.json`) are kept if `--ply` is the same scan as the source's
 `public/scene.ply`, and reset to neutral placeholders with a warning when the scan differs.
 The optional inventory (`src/objects.json` and `src/objects/`) comes along only for the same scan.
-For `objects.py propose` and `list`, follow the printed `--offset` to skip that many entries.
-A positive proposal offset reads the saved page set. Run without an offset to refresh it.
-The score reflects name evidence, position and surface coverage. A question mark flags entries
-for inspection. Cuts are estimated distances in meters from the remaining edge to a removed plane.
-Use a smaller `--box` to search an area where the proposal limit excluded smaller groups.
+Run `python -I tools/objects.py propose` for suggestions. Review the results, especially near walls,
+floors and overhead structure. Use Survey outlines for objects that touch or have several colors.
+Use `--offset N` to page through `propose`, `list` or `check`. A positive proposal offset reads
+the saved results. Omit it to refresh. A room search takes `--box u0,u1,v0,v1` or adds `,h0,h1`
+in meters. The limits restrict the search. The scan supplies all object measurements.
+
+The tool records scan-derived settings and oversized groups in `tools/out/objects/proposals.json`.
+Confidence weighs position and face coverage. A single sighting limits the score to 0.60.
+A question mark means review. A high score cannot establish that a group is a whole object.
+Cut estimates give the gap in meters between the remaining edge and a removed surface.
+
+Use `add --batch` with a JSON list. For example, `[{"name":"signal","n":3}]` names a proposal.
+Use `{"id":"signal","grow":{"n":[4,5]}}` to add groups to it without changing its id.
+A Survey pick takes `view` and a pixel `box` or `outline`, with an optional second pick in `also`.
+For example, `{"name":"signal","view":2,"box":[220,100,265,170]}`. Use the same pick fields
+inside `grow` or `cut`. Check the cell and size changes. Saved shapes describe sampled surfaces.
+Agent confirmations count for drafts. User confirmations require the user's own words.
 
 ## Files you rewrite for each scan
 
@@ -182,12 +194,14 @@ tools/plan.py [X0,X1,Z0,Z1]         clearance map (obstacles 0.25-2.2 m above th
 tools/mkviews.py ...                scouting views -> src/generated/survey.json, then render them (ENGINE.md, Survey)
 tools/sheet.py <dir> <prefix>       contact sheets of the Survey frames
 tools/pick.py <view> px,py          what is under a Survey pixel: world, room frame, height, distance
-tools/objects.py propose [--box u0,u1,v0,v1] [--offset N]  find up to 128 groups and page through them
+tools/objects.py propose [--box u0,u1,v0,v1[,h0,h1]] [--offset N]  find and rank groups
 tools/objects.py add --batch <file>  name groups or mark Survey pixels in JSON. The tool measures each object.
 tools/objects.py list [--place <name|index>] [--offset N]  list measured objects and confidence warnings
 tools/objects.py find "<words>"     find up to five objects by name, color or proximity
 tools/objects.py subject <id>       print a SUBJ line for blocking.ts
-tools/objects.py check              report overlap with saved shapes and move them after calibration changes
+tools/objects.py check [--offset N]  show review marks first and report overlap after scan or frame changes
+tools/objects.py confirm <id> ... --by agent   confirm for drafts
+tools/objects.py confirm <id> ... --by user --said "<their words>"   record user approval
 tools/roomplan.py <out.png> [tl]    room-aligned plan with the subjects and, optionally, the camera path
 tools/summary.py <out> <plan> ...   scouting summary sheet (plan + captioned stills + notes), for a question to the user
 ```

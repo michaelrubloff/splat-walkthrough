@@ -702,3 +702,255 @@ with redirect_stdout(out):
     o.propose(0, "-3,3,-3,3")
 assert "below" in out.getvalue(), out.getvalue()
 """)
+
+
+class RealTests(Survey):
+    batch = AddTests.batch
+
+    def test_disconnected_planes(self):
+        self.views(CAMERA)
+        ply(self.scan, np.vstack([rectangle([x, 1, 1.5], [4, 0, 3], 0, GRAY, .035)
+                                  for x in (-8, 8)]))
+        self.assertFalse(self.propose())
+        self.assertEqual(sum(p["removed"] for p in self.read(self.path)["planes"]), 2*116*87)
+
+    def test_sparse_confidence(self):
+        self.script("""
+for name in ('guess','once','seen'):
+    e = dict(confidence=dict(name=name, position=.9, extent=.04))
+    o.score(e)
+    assert e['confidence']['score'] >= .6, e
+    e['confidence']['position'] = .1
+    o.score(e)
+    assert e['confidence']['score'] < .6
+""")
+
+    def test_two_sides(self):
+        self.views(CAMERA, dict(CAMERA, x=-4, z=0, yaw=0))
+        ply(self.scan, rectangle([0, 0, 1.5], [1, 1, .5], 0, BLUE, .015))
+        box = [410, 234, 550, 306]
+        self.batch(dict(view=0, box=box, also=dict(view=1, box=box), name="cart"))
+        e, = self.read()["objects"]
+        self.assertGreater(e["confidence"]["position"], .6)
+        self.assertGreater(min(e["size"][:2]), .95)
+
+    def test_palette_rank_swap(self):
+        self.points[:4, 3:] = RED
+        ply(self.scan, self.points)
+        self.inventory()
+        doc = self.read()
+        doc["objects"][0]["colors"].reverse()
+        self.write("src/objects.json", doc)
+        ply(self.scan, self.points[::-1])
+        self.assertIn("1 carried", self.cli("check"))
+
+    def test_ground_contact(self):
+        self.views(CAMERA)
+        ply(self.scan, np.vstack([rectangle([0, 0, 0], [6, 6, 0], 0, GRAY),
+                                  rectangle([0, 0, .5], [1, .6, 1], 0, BLUE)]))
+        e, = self.propose()
+        self.assertEqual(e["standsOn"], "floor")
+        self.assertNotIn("clipped", e["flags"])
+
+    def test_check_pages(self):
+        self.inventory()
+        doc = self.read()
+        doc["objects"][0].update(state="look", confirmed=None)
+        self.write("src/objects.json", doc)
+        self.assertIn("1 look", self.cli("check"))
+        page = self.cli("check", "--offset", "1")
+        self.assertIn("1 total", page)
+        self.assertNotIn("bench", page)
+
+    def test_deep_cart(self):
+        self.views(CAMERA)
+        ply(self.scan, rectangle([0, 0, 1.5], [1, 1.4, .6], 0, BLUE))
+        self.batch(dict(view=0, box=[405, 224, 555, 316], name="cart"))
+        e, = self.read()["objects"]
+        self.assertGreater(e["size"][0], 1.35)
+        self.assertGreater(e["shape"]["cells"], 2000)
+
+    def test_edit_feedback(self):
+        self.views(CAMERA)
+        ply(self.scan, rectangle([0, 0, 1.5], [1, 0, .5], 0, BLUE))
+        self.batch(dict(SIGN, name="sign"))
+        grow = dict(id="sign", grow=SIGN)
+        out = self.batch(grow, grow)
+        self.assertIn("unchanged", out)
+        self.assertEqual(out.count("sign"), 1)
+        self.assertIn("cells", self.batch(dict(id="sign", cut=dict(view=0, box=[420, 240, 450, 300]))))
+
+    def test_large_locations(self):
+        self.views(CAMERA)
+        ply(self.scan, rectangle([0, 0, 1], [10, .4, .3], 0, BLUE, .035))
+        self.propose()
+        self.assertIn("10.", self.output)
+        self.assertIn("at", self.output)
+
+    def test_height_box(self):
+        ply(self.scan, np.vstack([rectangle([0, 0, h], [1, .4, .5], 0, BLUE) for h in (1, 4)]))
+        e, = self.propose("--box", "-2,2,-2,2,3,5")
+        self.assertAlmostEqual(e["at"]["room"][2], 4)
+        self.cli("propose", "--box", "-2,2,-2,2,5,3", fail=True)
+
+    def test_name_priority(self):
+        self.inventory()
+        doc = self.read()
+        name = "litter drum behind the second turnstile by the platform stairs"
+        doc["objects"][0].update(name=name, flags=["scan edge", "possibly merged"])
+        self.write("src/objects.json", doc)
+        self.assertIn(name, self.cli("list"))
+        self.assertIn(name, self.cli("find", "bench"))
+
+    def test_grow_by_number(self):
+        self.views(CAMERA)
+        ply(self.scan, np.vstack([rectangle([x, 0, 1], [1, .4, .5], 0, BLUE) for x in (-1, 1)]))
+        self.propose()
+        self.batch(dict(n=1, name="gate"))
+        self.batch(dict(id="gate", grow=dict(n=[2])))
+        e, = self.read()["objects"]
+        self.assertEqual((e["id"], e["number"]), ("gate", 1))
+        self.assertGreater(e["size"][0], 2.9)
+
+    def test_confirm(self):
+        self.inventory()
+        # inventory() seeds an owner confirmation. Exercise the protected case
+        # first, then start the policy matrix with an unconfirmed entry.
+        self.cli("confirm", "bench", "--by", "agent", fail=True)
+        doc = self.read()
+        doc["objects"][0]["confirmed"] = None
+        self.write("src/objects.json", doc)
+        self.cli("confirm", "bench", "--by", "agent")
+        self.script("""
+e, = o.load()['objects']
+assert e['confirmed']['by'] == 'agent'
+for policy in ('drafts', 'always', 'never'):
+    o.AGENT_CONFIRM = policy
+    assert o.usable(e, 'draft') == (policy != 'never')
+    assert o.usable(e, 'send') == (policy == 'always')
+""")
+        self.cli("confirm", "bench", "--by", "user", fail=True)
+        self.cli("confirm", "bench", "--by", "user", "--said", "yes")
+        self.assertEqual(self.read()["objects"][0]["confirmed"]["said"], "yes")
+        ply(self.scan, self.points + [10, 0, 0, 0, 0, 0])
+        self.cli("check")
+        self.assertIn("look", self.cli("confirm", "bench", "--by", "agent", fail=True))
+
+
+class AdaptiveTests(Survey):
+    def test_density_settings(self):
+        self.views(CAMERA)
+        values = []
+        for step, extent, opacity in ((.02, 11, 4), (.045, 20, 1)):
+            p = rectangle([0, 0, 0], [extent, 8, 0], 0, GRAY, step)
+            ply(self.scan, np.column_stack([p, np.full(len(p), opacity)]))
+            self.propose()
+            values.append(self.read(self.path)["settings"])
+        for key in ("opacity", "minCells", "tileCount", "planeSpan", "cell", "cap"):
+            self.assertNotEqual(values[0][key], values[1][key], key)
+
+    def test_irregular_structure(self):
+        self.views(CAMERA)
+        floor = rectangle([0, 0, .5], [5, 4, 0], 0, GRAY, .03)
+        floor[:, 2] += .08*floor[:, 1] + .16*np.floor(floor[:, 0]*1.5)
+        deck = rectangle([0, 0, 4], [5, 4, 0], 0, GRAY, .03)
+        deck[:, 2] -= .12*deck[:, 1]**2
+        wall = rectangle([0, 4, 1.7], [5, 0, 3], 32, GRAY, .03)
+        post = rectangle([0, 0, 2.25], [.1, .1, 3.5], 0, BLUE, .025)
+        ply(self.scan, np.vstack([floor, deck, wall, post]))
+        groups = self.propose()
+        self.assertTrue(any(e["size"][2] > 3 and e["size"][0] < .2 for e in groups))
+        self.assertFalse([e["size"] for e in groups if e["size"][0] > 1.])
+        self.assertGreater(sum(p["removed"] for p in self.read(self.path)["planes"]),
+                           .88*(len(floor) + len(deck) + len(wall)))
+
+    def test_tall_post(self):
+        self.views(CAMERA)
+        ply(self.scan, rectangle([0, 0, 4], [.15, .15, 8], 0, BLUE, .03))
+        post, = self.propose()
+        self.assertGreater(post["size"][2], 7.9)
+
+    def test_printed_panel(self):
+        self.views(CAMERA)
+        p = rectangle([0, 0, 1], [1, 0, 1], 0, BLUE, .025)
+        p[p[:, 0] > 0, 3] += .24
+        ply(self.scan, p)
+        self.assertEqual(len(self.propose()), 1)
+
+
+class RankingTests(Survey):
+    def test_upright_before_deck_scrap(self):
+        self.views(CAMERA)
+        ply(self.scan, np.vstack([rectangle([0, 0, 4], [4, .8, .15], 0, GRAY, .03),
+                                  rectangle([1, 0, 1], [.35, .35, 2], 0, RED, .03)]))
+        groups = self.propose()
+        self.assertGreater(groups[0]["size"][2], 1.9)
+
+    def test_upper_landing(self):
+        self.views(CAMERA)
+        ply(self.scan, np.vstack([rectangle([0, 0, 3], [6, 6, 0], 0, GRAY),
+                                  rectangle([0, 0, 3.5], [.4, .4, 1], 0, RED)]))
+        e, = self.propose()
+        self.assertNotIn("clipped", e["flags"])
+
+    def test_confirm_then_change(self):
+        self.views(CAMERA)
+        ply(self.scan, rectangle([0, 0, 1.5], [1, 0, .5], 0, BLUE))
+        AddTests.batch(self, dict(SIGN, name="sign"))
+        self.cli("confirm", "sign", "--by", "user", "--said", "right")
+        self.cli("confirm", "sign", "--by", "agent", fail=True)
+        AddTests.batch(self, dict(id="sign", cut=dict(view=0, box=[420, 240, 450, 300])))
+        self.assertIsNone(self.read()["objects"][0]["confirmed"])
+
+
+class OutlineDepthTests(Survey):
+    def test_post_on_continuous_paving(self):
+        self.views(CAMERA)
+        pole = rectangle([0, 0, 1.5], [.24, .24, 3], 0, RED)
+        paving = rectangle([0, 2, 0], [2, 4, 0], 0, GRAY)
+        ply(self.scan, np.vstack([pole, paving]))
+        AddTests.batch(self, dict(view=0, box=[464, 80, 496, 460], name="pole"))
+        e, = self.read()["objects"]
+        self.assertLess(e["size"][0], 1)
+        self.assertGreater(e["size"][2], 2.9)
+
+    def test_disjoint_endpoints_warn(self):
+        self.views(CAMERA)
+        ply(self.scan, np.vstack([rectangle([x, 0, 1.5], [1, 0, .5], 0, BLUE) for x in (0, 1.5)]))
+        AddTests.batch(self, dict(SIGN, name="post", also=dict(view=0, box=[239, 239, 361, 301])))
+        self.assertIn("views disagree", self.cli("list"))
+
+
+class LegacyTests(Survey):
+    def test_old_floor_warning_and_check_order(self):
+        self.script("""
+doc = o.load()
+doc['places']['0'] = o.place_record(0)
+cloud = o.Cloud(0)
+shapes = {}
+for i in range(31):
+    doc['places']['0'].setdefault('nextNumber', 1)
+    e = o.new_entry(doc, 0, dict(name='post'), '', .9)
+    e.update(flags=['clipped'], cuts=[dict(kind='floor', meters=.04)])
+    shapes[e['id']] = o.measure(cloud, np.arange(len(cloud.points)), e)
+doc['objects'][-1]['state'] = 'look'
+o.save(doc, shapes)
+o.check(doc, True)
+""")
+        self.assertNotIn("clipped", self.read()["objects"][0]["flags"])
+        self.assertIn("post-31", self.cli("check").splitlines()[0])
+
+    def test_long_generated_id(self):
+        self.views(CAMERA)
+        ply(self.scan, rectangle([0, 0, 1.5], [1, 0, .5], 0, BLUE))
+        name = "turnstile next to the litter drum behind the second platform staircase"
+        AddTests.batch(self, dict(SIGN, name=name))
+        self.assertIn(name, self.cli("list"))
+
+
+class StreetTests(Survey):
+    def test_sparse_walls_across_long_capture(self):
+        walls = [rectangle([u, 1, 1.5], [3.4, 0, 3], 0, GRAY, .035) for u in (-50, -25, 0, 25, 50)]
+        ply(self.scan, np.vstack(walls))
+        self.assertFalse(self.propose("--box=-3,3,-2,2"))
+        self.assertTrue(any(p["kind"] == "wall" for p in self.read(self.path)["planes"]))

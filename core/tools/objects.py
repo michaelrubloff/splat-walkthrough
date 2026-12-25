@@ -1,7 +1,7 @@
 """Optional measured object inventory. Run from a project with python -I tools/objects.py.
 Use --place <name|index> to survey one place. check covers the entire inventory.
-propose searches near Survey cameras, or inside --box u0,u1,v0,v1.
-Use --offset N to skip N entries in list or the saved proposals. Run propose without it to refresh.
+propose searches near Survey cameras, or inside --box u0,u1,v0,v1[,h0,h1].
+Use --offset N to skip N entries in check, list or the saved proposals. Run propose without it to refresh.
 add --batch reads a JSON list. Give each name a proposal number n or a Survey view and
 a pixel box [left,top,right,bottom] or outline [[x,y],...]. Use also for a second view.
 Correct with {"id":"bench","cut":{"view":0,"box":[200,300,340,360]}}, grow or drop.
@@ -10,6 +10,7 @@ import argparse
 import base64
 import colorsys
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
@@ -32,8 +33,8 @@ from objects_propose import VOXEL, SIZE, CHUNK, MAX_PROPOSALS
 
 AGENT_CONFIRM = "drafts"  # Confirmation policy for the later review step.
 MAX_LINES = 30  # Includes the summary of omitted groups.
-FLAG_SCORE = .5  # Evidence warnings always fall below the review threshold.
-CONFIDENCE = "Confidence measures name evidence, position and face coverage. ? means review."
+FLAG_SCORE = .5  # Suspected cuts and mergers require review.
+CONFIDENCE = "Confidence weighs position and coverage. One sighting limits it to 0.60. ? review."
 CARRY_FILL = .8  # Minimum fraction of old cells still occupied.
 CARRY_COLOR = .05  # Maximum change of any dominant RGB channel.
 AGREE = .25  # Separation in meters that reduces two-view position confidence to zero.
@@ -222,6 +223,7 @@ class Cloud:
     def __init__(self, k, frame=None):
         self.k = k
         self.raw = scene.raw(k)
+        self.scale = scene.DEFS[k]["scale"]
         self.views = survey(k)
         self.sh = None
         self.picks = {}  # Share transient depth/front grids across outlines in one batch.
@@ -389,9 +391,17 @@ def extent(p, center, size, yaw):
 def score(e):
     conf = e["confidence"]
     flags = e.setdefault("flags", [])
+    if any(c["kind"] == "floor" for c in e.get("cuts", [])):
+        e["cuts"] = [c for c in e["cuts"] if c["kind"] != "floor"]
+        if not e["cuts"] and "clipped" in flags:
+            flags.remove("clipped")
     if conf["name"] == "once" and "seen once" not in flags:
         flags.append("seen once")
-    conf["score"] = min(NAME_SCORE[conf["name"]], conf["position"], conf["extent"], FLAG_SCORE if flags else 1.)
+    # Face coverage is weak evidence on a curved or perforated shell. A proposal has no name yet.
+    evidence = 1. if conf["name"] == "guess" else NAME_SCORE[conf["name"]]
+    geometry = .75*conf["position"] + .25*conf["extent"]
+    risk = bool(set(flags) - {"seen once"}) or e.get("state") == "look"
+    conf["score"] = round(min(evidence, geometry, conf["position"], FLAG_SCORE if risk else 1.), 4)
 
 
 def measure(cloud, idx, e, previous=None):
@@ -452,9 +462,18 @@ def differs(saved, current):
     return any(saved.get(key) != value for key, value in current.items())
 
 
-def check(doc, repair=False):
+def average(colors):
+    return np.average([c["rgb"] for c in colors], axis=0, weights=[c["share"] for c in colors])
+
+
+def same_finish(reference, mean, colors):
+    nearest = min(np.max(abs(np.array(reference) - c["rgb"])) for c in colors)
+    return min(nearest, np.max(abs(average(colors) - mean))) <= CARRY_COLOR
+
+
+def check(doc, repair=False, offset=0):
+    require(offset >= 0, "--offset must be zero or greater")
     moved = carried = look = 0
-    reports = []
     shapes = {}
     for key, record in doc["places"].items():
         k = scene.place_index(key)
@@ -481,6 +500,7 @@ def check(doc, repair=False):
                 e["views"] = []
                 # Compare with the original color even after a scan with a different finish.
                 reference = e.setdefault("referenceColor", e["colors"][0]["rgb"])
+                mean = e.setdefault("referenceMean", average(e["colors"]).tolist())
                 if len(idx):
                     raw = cloud.raw[idx]
                     col = np.column_stack([raw[c] for c in "rgb"])
@@ -488,7 +508,7 @@ def check(doc, repair=False):
                     colors = palette(col[order], raw["op"][order].astype(float))
                     if filled >= CARRY_FILL:
                         e["colors"] = colors
-                        if np.max(abs(np.array(reference) - colors[0]["rgb"])) <= CARRY_COLOR:
+                        if same_finish(reference, mean, colors):
                             e["state"] = "carried"
             if reframed:
                 frame = record["frame"]
@@ -505,7 +525,6 @@ def check(doc, repair=False):
                     e["confirmed"]["digest"] = confirmation_digest(e)
             if len(idx) and e["state"] != "look":
                 measured.append((e, idx))
-            reports.append(f"{e['id']}  overlap {filled:.1%}  {e['state']}")
             moved += reframed
             carried += changed and e["state"] == "carried"
             look += e["state"] == "look"
@@ -520,7 +539,10 @@ def check(doc, repair=False):
         else:
             for e in doc["objects"]:
                 read_shape(e)
-        limited(reports, f"{moved} moved, {carried} carried, {look} look")
+        entries = sorted(doc["objects"], key=lambda e: e["state"] != "look")
+        reports = [f"{e['id']}  overlap {e.get('overlap', 1.):.1%}  {e['state']}" for e in entries]
+        look = sum(e["state"] == "look" for e in entries)
+        page(reports, offset, [f"{moved} moved, {carried} carried, {look} look"])
 
 
 def limited(lines, summary=""):
@@ -550,6 +572,16 @@ def cut_text(e):
     return " ".join(f"{c['kind']}~{c['meters']:.2f}m" for c in e.get("cuts", []))
 
 
+def priority(e):
+    """Prefer supported, upright objects over broad horizontal scraps or boundary cuts."""
+    cells = int(runs(e["shape"])[:, 1].sum())
+    length, width, height = e["size"]
+    aspect = min(2., max(.5, height / max(length, VOXEL)))
+    coverage = .04 + min(.3, e["confidence"]["extent"])
+    edge = .5 if "scan edge" in e["flags"] else 1.
+    return (-math.sqrt(cells * coverage) * aspect * edge, e["at"]["room"])
+
+
 def propose(k, bounds, offset=0):
     require(offset >= 0, "--offset must be zero or greater")
     if offset and proposal_path(k).exists():
@@ -563,9 +595,11 @@ def propose(k, bounds, offset=0):
     proposals, measured = [], []
     for group in search.groups(cloud, idx, stats) if len(idx) else ():
         p = cloud.points[group]
-        size = box(p)[1].max()
-        if size > SIZE[1]:
+        center, dims, _ = box(p)
+        size = dims.max()
+        if size > SIZE[1] and (dims[2] > search.POST_HEIGHT or dims[0] > search.POST_WIDTH):
             stats["large"] += 1
+            stats.setdefault("oversize", []).append(dict(at=center.round(2).tolist(), size=dims.round(2).tolist()))
         elif size < SIZE[0]:
             stats["tiny"] += 1
         else:
@@ -578,12 +612,13 @@ def propose(k, bounds, offset=0):
             proposals.append(e)
             measured.append((e, group))
     views.best_views(cloud, measured)
-    proposals.sort(key=lambda e: (-int(runs(e["shape"])[:, 1].sum()), e["at"]["room"]))
+    proposals.sort(key=priority)
     for number, e in enumerate(proposals, 1):
         e["n"] = number
     path = proposal_path(k)
     rec = place_record(k)
-    data = dict(place=k, frame=rec["frame"], proposals=proposals, planes=planes, dropped=stats, bounds=bounds)
+    data = dict(place=k, frame=rec["frame"], proposals=proposals, planes=planes, dropped=stats,
+                settings=cloud.settings, bounds=bounds)
     atomic(path, data)
     # Keep the order-sensitive capture fingerprint separate from the reproducible proposals.
     atomic(path.with_suffix(".stamp"), dict(scan=rec["scan"], digest=digest(data)))
@@ -604,7 +639,9 @@ def show_proposals(data, offset):
         lines.append(f"{number}  {dims}m {u:.2f},{v:.2f},{h:.2f} {e['colors'][0]['hex']}{risk}")
     notes = [f"dropped {stats['faint']} faint splats, {stats['tiny']} tiny groups, {stats['capped']} over cap"]
     if stats["large"]:
-        notes.append(f"{stats['large']} too large, outline them.")
+        notes.append(f"{stats['large']} too large, outline them. First locations in meters, details in JSON.")
+        for big in stats.get("oversize", [])[:2]:
+            notes.append("x".join(map(str, big["size"])) + " at " + ",".join(map(str, big["at"])))
     if planes:
         labels = [f"{a['kind']} {a['axis']}={a['level']:.2f}" for a in planes]
         notes.append("removed " + ", ".join(labels[:4]) + (" (more in JSON)" if len(labels) > 4 else ""))
@@ -635,7 +672,9 @@ def proposal_file(k, rec):
 
 
 def load_proposals(k, rec):
-    return {e["n"]: e for e in proposal_file(k, rec)["proposals"]}
+    data = proposal_file(k, rec)
+    opacity = data.get("settings", {}).get("opacity", search.MIN_OPACITY)
+    return {e["n"]: dict(e, opacity=opacity) for e in data["proposals"]}
 
 
 def names(item):
@@ -686,6 +725,15 @@ def batch_jobs(doc, k, items):
         require(type(spec["view"]) is int and spec["view"] in cameras, "unknown view for this place")
         return spec
 
+    def groups(numbers):
+        nonlocal proposals
+        if proposals is None:
+            proposals = load_proposals(k, rec)
+        ns = numbers if isinstance(numbers, list) else [numbers]
+        require(ns and all(type(n) is int and n in proposals for n in ns)
+                and len(set(ns)) == len(ns), "bad proposal number")
+        return [proposals[n] for n in ns]
+
     for line, item in enumerate(items, 1):
         try:
             require(isinstance(item, dict), "expected object")
@@ -698,20 +746,20 @@ def batch_jobs(doc, k, items):
             elif set(item) in ({"id", "grow"}, {"id", "cut"}):
                 require(item["id"] in entries, "unknown object")
                 action = "cut" if "cut" in item else "grow"
-                jobs.append((line, entries[item["id"]], action, pixels(item[action])))
+                arg = item[action]
+                if action == "grow" and isinstance(arg, dict) and set(arg) == {"n"}:
+                    jobs.append((line, entries[item["id"]], "extend", groups(arg["n"])))
+                else:
+                    jobs.append((line, entries[item["id"]], action, pixels(arg)))
             elif "n" in item:
                 require(set(item) <= {"n", "each", "name", "words", "kind"}, "unexpected proposal field")
-                if proposals is None:
-                    proposals = load_proposals(k, rec)
-                ns = item["n"] if isinstance(item["n"], list) else [item["n"]]
-                require(ns and all(type(n) is int and n in proposals for n in ns)
-                        and len(set(ns)) == len(ns), "bad proposal number")
+                selected_groups = groups(item["n"])
                 each = item.get("each", False)
                 require(type(each) is bool, "each must be true or false")
-                for i, group in enumerate(([n] for n in ns) if each else [ns], 1):
+                for i, group in enumerate(([g] for g in selected_groups) if each else [selected_groups], 1):
                     e = new_entry(doc, k, item, f" {i}" if each else "", PROPOSED)
                     entries[e["id"]] = e
-                    jobs.append((line, e, "groups", [proposals[n] for n in group]))
+                    jobs.append((line, e, "groups", group))
             else:
                 spec = {a: b for a, b in item.items() if a not in {"name", "words", "kind", "also"}}
                 picks = [pixels(spec)]
@@ -730,7 +778,7 @@ def add(doc, k, batch):
     require(isinstance(items, list) and items, "expected a nonempty batch list")
     jobs = batch_jobs(doc, k, items)
     cloud = Cloud(k) if any(job[2] != "drop" for job in jobs) else None
-    shapes, measured, lines = {}, {}, []
+    shapes, measured, lines, before = {}, {}, {}, {}
     for line, e, action, spec in jobs:
         key = e["id"]
         old = None
@@ -738,10 +786,12 @@ def add(doc, k, batch):
             if action == "drop":
                 measured.pop(key, None)
                 shapes.pop(key, None)
-                lines.append(f"dropped {key}")
+                lines[key] = f"dropped {key}"
                 continue
-            if action in ("cut", "grow"):
+            if action in ("cut", "grow", "extend"):
+                before.setdefault(key, (e["shape"], e["size"]))
                 old = shapes.get(key) or read_shape(e)
+            if action in ("cut", "grow"):
                 picked = views.pick(cloud, spec, VOXEL)
                 idx = members(cloud.points, old)
                 if action == "cut":
@@ -749,39 +799,53 @@ def add(doc, k, batch):
                     idx = np.delete(idx, members(cloud.points[idx], cut))
                 else:
                     idx = np.union1d(idx, picked)
-            elif action == "groups":
+            elif action in ("groups", "extend"):
                 idx = np.unique(np.concatenate([members(cloud.points, g["shape"]) for g in spec]))
-                idx = idx[cloud.raw["op"][idx] >= search.MIN_OPACITY]
+                idx = idx[cloud.raw["op"][idx] >= spec[0]["opacity"]]
+                if old:
+                    idx = np.union1d(members(cloud.points, old), idx)
+                    spec = [e, *spec]
                 e["flags"] = list(dict.fromkeys(flag for g in spec for flag in g.get("flags", [])))
                 e["cuts"] = [cut for g in spec for cut in g.get("cuts", [])]
             else:
                 idx = views.pick(cloud, spec[0], VOXEL)
                 if len(spec) == 2:
                     other = views.pick(cloud, spec[1], VOXEL)
-                    distance = np.linalg.norm(box(cloud.points[idx])[0] - box(cloud.points[other])[0])
-                    e["confidence"]["position"] = round(max(0., 1 - float(distance)/AGREE), 4)
-                    if distance < AGREE:
-                        idx = np.union1d(idx, other)
+                    idx, agreement = views.combine(cloud, idx, other, spec, AGREE)
+                    e["confidence"]["position"] = round(agreement, 4)
+                    if agreement < DOUBTFUL:
+                        e["flags"] = ["views disagree"]
             shapes[key] = measure(cloud, idx, e, old)
-            if old:
+            if old and digest(old) != e["shape"]["digest"]:
                 e.pop("referenceColor", None)
+                e.pop("referenceMean", None)
                 e.pop("overlap", None)
             measured[key] = e, idx
-            lines.append(e)
+            lines[key] = e
         except (ValueError, KeyError, TypeError, IndexError) as exc:
             raise ValueError(f"batch line {line}: {exc}") from exc
     views.best_views(cloud, list(measured.values()))
     save(doc, shapes)
-    limited([line if isinstance(line, str) else description(line) for line in lines], CONFIDENCE)
+    limited([line if isinstance(line, str) else description(line, before.get(key))
+             for key, line in lines.items()], CONFIDENCE)
 
 
-def description(e):
+def description(e, before=None):
+    if before:
+        shape, size = before
+        delta = e["shape"]["cells"] - shape["cells"]
+        if shape["digest"] == e["shape"]["digest"]:
+            return f"{e['id']} unchanged"
+        change = ",".join(f"{x:+.2f}" for x in np.subtract(e["size"], size))
+        return f"{e['id']} {delta:+d} cells, size change {change}m"
     c = e["confidence"]
-    reasons = [key for key in ("position", "extent") if c[key] < DOUBTFUL]
+    reasons = ["position"] if c["position"] < DOUBTFUL else []
+    if c["score"] < DOUBTFUL and not reasons and not e.get("flags"):
+        reasons.append("coverage")
     if NAME_SCORE[c["name"]] < DOUBTFUL:
         reasons.append("name")
     reasons.extend(e.get("flags", []))
-    warning = " ? " + ", ".join(reasons) if reasons else ""
+    warning = (" ? " if c["score"] < DOUBTFUL else " ") + ", ".join(reasons)
     return f"{e['number']} {e['id']}  score {c['score']:.2f}{warning} {cut_text(e)}".rstrip()
 
 
@@ -852,31 +916,57 @@ def ask(doc, args):
         call = f"atPlace({k}, " if k else "at("
         print(f'{json.dumps(entry["id"])}: {call}{", ".join(map(str, entry["at"]["room"]))}),')
         return
-    if args.command == "list":
-        for e in entries:
-            score(e)
+    for e in entries:
+        score(e)
     if args.command == "find":
         entries = find(entries, args.words)
     lines = []
     for e in entries:
         pos = ",".join(f"{v:.2f}" for v in e["at"]["room"])
         state = "" if e["state"] == "ok" else " " + e["state"]
-        warning = " ? " + ", ".join(e["flags"]) if e.get("flags") else ""
-        if not warning and e["confidence"]["score"] < DOUBTFUL:
-            warning = " ?"
-        label = f"{e['id']} p{e['place']} {pos} {e['colors'][0]['hex']} {e['confidence']['score']:.2f}{state}"
-        if args.command == "list" and len(label + warning) > 90:
-            label = f"{e['id']} {e['confidence']['score']:.2f}{state}"
-        lines.append(f"{label}{warning} {e['name']}")
+        mark = " ?" if e["confidence"]["score"] < DOUBTFUL else ""
+        warning = ", ".join(e.get("flags", []))
+        identity = f"{e['id']} {e['name']}"
+        if len(identity) > 80:
+            identity = f"{e['name']} p{e['place']}#{e['number']}"
+        label = f"{identity} {e['confidence']['score']:.2f}{state}{mark} {warning}".rstrip()
+        detail = f" p{e['place']} {pos} {e['colors'][0]['hex']}"
+        lines.append(label + detail if len(label + detail) <= 90 else label)
     if args.command == "find":
         limited(lines or ["No match."])
-    elif len(lines) > 28 or args.offset or any(e.get("flags") for e in entries):
+    elif len(lines) > 28 or args.offset or any(e.get("flags") for e in entries) or (lines and len(lines[0]) > 75):
         page(lines, args.offset, [CONFIDENCE])
     elif lines:
         lines[0] = f"{len(lines)} total | " + lines[0] + " | confidence from name, position, coverage"
         limited(lines)
     else:
         print("No objects. 0 total.")
+
+
+def usable(e, purpose):
+    require(purpose in ("draft", "send"), "expected draft or send")
+    record = e.get("confirmed")
+    if e["state"] == "look" or not record or record["digest"] != confirmation_digest(e):
+        return False
+    return record["by"] == "user" or (record["by"] == "agent" and (
+        AGENT_CONFIRM == "always" or (purpose == "draft" and AGENT_CONFIRM == "drafts")))
+
+
+def confirm(doc, args):
+    require(bool((args.said or "").strip()) == (args.by == "user"), "give --said only for user confirmation")
+    entries = {e["id"]: e for e in doc["objects"] if not PLACE_FLAG or e["place"] == scene.PLACE}
+    for key in args.ids:
+        require(key in entries, "unknown object")
+        e = entries[key]
+        require(e["state"] != "look", f"{key} needs another look")
+        require(args.by != "agent" or (e.get("confirmed") or {}).get("by") != "user",
+                f"{key} already confirmed by user")
+        e["confirmed"] = dict(by=args.by, at=datetime.now(timezone.utc).isoformat(), digest=confirmation_digest(e))
+        if args.by == "user":
+            e["confirmed"]["said"] = args.said
+        require(usable(e, "draft"), "agent confirmation disabled")
+    save(doc, {})
+    print(f"{len(args.ids)} confirmed by {args.by}")
 
 
 def safe_streams():
@@ -891,13 +981,17 @@ def main():
     safe_streams()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("check")
+    commands.add_parser("check").add_argument("--offset", type=int, default=0)
+    confirmation = commands.add_parser("confirm")
+    confirmation.add_argument("ids", nargs="+")
+    confirmation.add_argument("--by", choices=("agent", "user"), required=True)
+    confirmation.add_argument("--said")
     commands.add_parser("list").add_argument("--offset", type=int, default=0)
     commands.add_parser("find").add_argument("words")
     commands.add_parser("subject").add_argument("id")
     commands.add_parser("add").add_argument("--batch", required=True)
     proposals = commands.add_parser("propose")
-    proposals.add_argument("--box", metavar="u0,u1,v0,v1")
+    proposals.add_argument("--box", metavar="u0,u1,v0,v1[,h0,h1]")
     proposals.add_argument("--offset", type=int, default=0)
     argv = sys.argv[1:]
     if "--box" in argv:  # argparse mistakes a comma list starting with a minus sign for an option.
@@ -906,8 +1000,10 @@ def main():
             argv[i:i+2] = ["--box=" + argv[i+1]]
     args = parser.parse_args(argv)
     doc = load()
-    check(doc, args.command == "check")
-    if args.command == "propose":
+    check(doc, args.command == "check", getattr(args, "offset", 0))
+    if args.command == "confirm":
+        confirm(doc, args)
+    elif args.command == "propose":
         propose(scene.PLACE, args.box, args.offset)
     elif args.command == "add":
         add(doc, scene.PLACE, args.batch)
