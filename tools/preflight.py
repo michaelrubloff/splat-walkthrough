@@ -763,9 +763,12 @@ def check_hyperframes(root):
     scripts = list(hf_render_scripts(root))
     radix = is_radix_project(root)
 
-    # the page must give Spark its real timers back, or the first frame waits for ever
-    if radix:
-        report("PASS", "[hf-timers]", "Radix sorts inside each frame; no Spark timer workaround needed")
+    # the page must have its real timers back: Spark, and Radix on WebGL2, poll the GPU with them before they can sort
+    if radix and "originalSetTimeout" in app:
+        report("PASS", "[hf-timers]", "src/hf/app.ts restores the real timers")
+    elif radix:
+        report("WARN", "[hf-timers]", "src/hf/app.ts doesn't restore the real timers: without WebGPU a render stops "
+                                      "after its first frame. Run the skill's tools/engine_sync.py")
     elif "originalSetTimeout" in app and "lastSortTime" in app:
         report("PASS", "[hf-timers]", "src/hf/app.ts restores the real timers and clears Spark's sort clock")
     else:
