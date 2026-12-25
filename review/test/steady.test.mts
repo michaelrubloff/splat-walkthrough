@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { killProcessTreeSync } from "../src/renderRunner.mts";
-import { SLOW, eventually, removeTempProject } from "./helpers.mts";
+import { SLOW, eventually, removeTempProject, stopTimeouts } from "./helpers.mts";
 
 test("a test that runs out of time while its window is starting leaves nothing running and no temp folder", SLOW, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "steady-"));
@@ -62,6 +62,23 @@ test("eventually names what never came, and looks once more when its deadline pa
     return ++looks === 2;
   }, 10);
   assert.equal(looks, 2);
+});
+
+test("a timer started before the clock is stopped can still be cleared, and both functions come back", { timeout: 10_000 }, async (t) => {
+  const real = [globalThis.setTimeout, globalThis.clearTimeout];
+  const fired: string[] = [];
+  const early = setTimeout(() => fired.push("early"), 20);
+  stopTimeouts(t);
+  clearTimeout(early);
+  clearTimeout(setTimeout(() => fired.push("cleared"), 5));
+  setTimeout(() => fired.push("late"), 5);
+  const end = performance.now() + 60;
+  while (performance.now() < end) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(fired, [], "the early timer was cleared, and the others wait for the test's clock");
+  t.mock.timers.tick(5);
+  assert.deepEqual(fired, ["late"]);
+  t.mock.timers.reset();
+  assert.deepEqual([globalThis.setTimeout, globalThis.clearTimeout], real);
 });
 
 test("the stall aid keeps a process's thread busy without keeping the process alive", SLOW, async (t) => {

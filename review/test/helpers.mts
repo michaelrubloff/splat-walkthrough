@@ -102,6 +102,24 @@ export const serve = async (
   return { url: (await starting).url, close };
 };
 
+/**
+ * Stops the clock of `setTimeout` for a test, which then moves it with `t.mock.timers.tick`. The mock covers the whole
+ * process, and its `clearTimeout` ignores a timer that was started before it. A connection an earlier test's `fetch`
+ * left open can close meanwhile: its keep-alive timer would then stay on and throw, seconds later, once the connection
+ * is garbage collected. So a real timer is still cleared for real here. `t.mock.timers.reset()`, or the test's end,
+ * puts both functions back.
+ */
+export const stopTimeouts = (t: TestContext): void => {
+  const clearReal = globalThis.clearTimeout;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const clearMocked = globalThis.clearTimeout;
+  // Each of the two ignores the other's timers.
+  globalThis.clearTimeout = ((timer?: NodeJS.Timeout) => {
+    clearMocked(timer);
+    clearReal(timer);
+  }) as typeof clearTimeout;
+};
+
 /** A page build for tests that never read the page bundle or its hash: a real one takes seconds. */
 export const stubPageBuild = (hash = "stub"): PageBuild => ({
   rebuild: async () => ({ hash, js: new Uint8Array(), report: { arrow: false, holds: [] } }),

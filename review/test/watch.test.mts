@@ -30,6 +30,7 @@ import {
   eventually,
   removeTempProject,
   serve,
+  stopTimeouts,
   stubPageBuild,
   tempProject,
 } from "./helpers.mts";
@@ -202,7 +203,7 @@ test("buildNow starts a build without the debounce and coalesces immediate rerun
     dispose: async () => {},
   }, () => {}, { exportCommand: () => ({ command: process.execPath, args: ["-e", ""] }) });
   t.after(() => { watcher.close(); cleanupTempProject(dir); });
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  stopTimeouts(t);
   watcher.buildNow();
   assert.equal(builds, 1);
   watcher.buildNow();
@@ -621,7 +622,7 @@ test("ten saves within a second give at most two runs", TEST_TIMEOUT, async (t) 
   t.after(() => { watcher.close(); rmSync(dir, { recursive: true, force: true }); });
   // The watcher tells the history of every change it sees, just before it starts the debounce again.
   const seen = t.mock.method(watcher.history, "observe").mock;
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  stopTimeouts(t);
   // setTimeout stands still from here on: wait by turns of the event loop.
   const until = async (what: string, ok: () => boolean) => {
     const end = performance.now() + WAIT_MS;
