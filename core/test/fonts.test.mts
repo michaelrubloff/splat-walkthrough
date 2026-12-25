@@ -1,0 +1,187 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join, relative, resolve } from "node:path";
+import { test, type TestContext } from "node:test";
+
+const root = resolve(import.meta.dirname, "../..");
+const fonts = join(root, "core/src/fonts");
+const { build } = createRequire(join(root, "review/package.json"))("esbuild") as typeof import("esbuild");
+const read = (path: string) => readFileSync(join(root, path), "utf8");
+const sha = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
+const fileSha = (name: string) => sha(readFileSync(join(fonts, name)));
+
+// A font service, or any font or stylesheet file on another host; and the package that fetches from the service.
+const OUTSIDE = [
+  /fonts\.(?:googleapis|gstatic)\.com|use\.typekit\.net|fonts\.bunny\.net|api\.fontshare\.com/i,
+  /(?:https?:)?\/\/(?!127\.0\.0\.1|localhost)[\w.-]+\.[a-z]{2,}[^\s"'`)]*\.(?:woff2?|ttf|otf|eot|css)\b/i,
+  /(?:from|import|require)\s*\(?\s*["']@remotion\/google-fonts/,
+];
+const outside = (text: string) => text.split("\n").filter((line) => OUTSIDE.some((re) => re.test(line)));
+
+test("no source file loads a font or stylesheet from an outside host, but for the families a project adds", { timeout: 60_000 }, () => {
+  const found: string[] = [];
+  let seen = 0;
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      // review/test/fixtures holds projects made with earlier versions, which keep their own font code
+      if (["node_modules", "vendor", "out", "fixtures", "__pycache__"].includes(entry.name)) continue;
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (/\.(?:[cm]?[jt]sx?|css|html|py|json)$/.test(entry.name) && entry.name !== "package-lock.json") {
+        seen++;
+        for (const line of outside(readFileSync(path, "utf8"))) found.push(`${relative(root, path).replaceAll("\\", "/")}: ${line.trim()}`);
+      }
+    }
+  };
+  for (const folder of ["adapters", "core", "review"]) walk(join(root, folder));
+  assert.ok(seen > 200, `only ${seen} files read`);
+  // The one place: a family named in GFX.fonts that does not ship with the project (the next test shows when it runs).
+  assert.equal(found.length, 1, found.join("\n"));
+  assert.match(found[0], /^core\/src\/fonts\.ts: const css = `/);
+});
+
+test("the outside-host check catches the ways a page can ask for a font", { timeout: 5000 }, () => {
+  const host = "example.com";
+  for (const line of [
+    'import { loadFont } from "@remotion/' + 'google-fonts/Inter";',
+    `@import url(https://${host}/a.css);`,
+    `<link rel="stylesheet" href="//${host}/x/style.css?v=1">`,
+    `new FontFace("A", "url(https://${host}/a.woff2)")`,
+    "https://fonts." + "gstatic.com/s/a/v1/b",
+  ]) assert.equal(outside(line).length, 1, line);
+  for (const line of ['import "./style.css";', 'import a from "./fonts/a.woff2";', "http://127.0.0.1:80/page.css"]) {
+    assert.equal(outside(line).length, 0, line);
+  }
+});
+
+test("every bundled font matches its recorded size and hash and has its license beside it", { timeout: 5000 }, () => {
+  const notice = readFileSync(join(fonts, "NOTICE.md"), "utf8");
+  const rows = [...notice.matchAll(/^\| `([\w.-]+\.woff2)` \| (Archivo|Source Sans 3)\b.*? \| (\d+) \| `([0-9a-f]{64})` \|$/gm)];
+  const files = readdirSync(fonts).filter((name) => /\.(?:woff2?|ttf|otf)$/.test(name));
+  assert.ok(files.length > 0);
+  assert.deepEqual(rows.map((row) => row[1]).sort(), files.sort());
+  const licenses: Record<string, [string, RegExp]> = {
+    "Archivo": ["OFL-Archivo.txt", /^Copyright 2020 The Archivo Project Authors/],
+    "Source Sans 3": ["OFL-SourceSans3.txt", /^Copyright 2010-2020 Adobe .* with Reserved Font Name 'Source'/],
+  };
+  for (const [, name, family, bytes, hash] of rows) {
+    const data = readFileSync(join(fonts, name));
+    assert.equal(data.subarray(0, 4).toString("latin1"), "wOF2", name);
+    assert.equal(data.length, Number(bytes), name);
+    assert.equal(sha(data), hash, name);
+    assert.match(notice, new RegExp(`^- \`${name.replaceAll(".", "\\.")}\`: https://\\S+\\.woff2$`, "m"), `${name}: its source`);
+    const [license, copyright] = licenses[family];
+    const text = readFileSync(join(fonts, license), "utf8");
+    assert.match(text, copyright);
+    assert.match(text, /SIL OPEN FONT LICENSE Version 1\.1/);
+    assert.match(text, /must be distributed entirely under this license/);
+  }
+});
+
+type Face = { family: string; url: string; weight?: string; style?: string; unicodeRange?: string; status: string };
+/** A page's font set, and a fetch that answers only for the font service's stylesheet and records every request. */
+function page(t: TestContext) {
+  const faces: Face[] = [], requests: string[] = [];
+  const kept = Object.fromEntries(["document", "FontFace", "fetch"].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  t.after(() => {
+    for (const [key, was] of Object.entries(kept)) {
+      if (was) Object.defineProperty(globalThis, key, was);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  const set = (key: string, value: unknown) => Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  set("document", { fonts: { forEach: (f: (face: Face) => void) => faces.forEach(f), add: (face: Face) => faces.push(face) } });
+  set("FontFace", class {
+    status = "unloaded";
+    family: string;
+    url: string;
+    constructor(family: string, source: string, descriptors: object) {
+      this.family = family;
+      this.url = /^url\((.*)\)$/.exec(source)![1];
+      Object.assign(this, descriptors);
+    }
+    load() { this.status = "loaded"; return Promise.resolve(this); }
+  });
+  set("fetch", async (url: string) => {
+    requests.push(url);
+    return { ok: true, text: async () => "/* latin */ @font-face { src: url(other.woff2) }" };
+  });
+  return { faces, requests };
+}
+const urlSha = (url: string) => sha(Buffer.from(url.replace(/^data:font\/woff2;base64,/, ""), "base64"));
+const load = async (code: string) => import("data:text/javascript;base64," + Buffer.from(code).toString("base64"));
+
+test("the graphics take the bundled families from their files, and only another family from the network", { timeout: 60_000 }, async (t) => {
+  const { outputFiles } = await build({ entryPoints: [join(root, "core/src/fonts.ts")], bundle: true, write: false,
+    format: "esm", target: "es2022", loader: { ".woff2": "dataurl" }, logLevel: "silent" });
+  const { loadFont } = await load(outputFiles[0].text);
+  const { faces, requests } = page(t);
+  // the starter's two (src/gfxItems.ts), as the font service serves them one weight at a time
+  const starter = /fonts: \{ head: "([^"]+)", headWeight: (\d+), body: "([^"]+)", bodyWeight: (\d+) \}/.exec(read("core/src/gfxItems.ts"))!;
+  assert.deepEqual(starter.slice(1), ["Archivo", "800", "Source Sans 3", "500"]);
+  await loadFont("Gfx Head", starter[1], Number(starter[2]));
+  await loadFont("Gfx Body", starter[3], Number(starter[4]));
+  assert.deepEqual(faces.map((f) => [f.family, f.weight, urlSha(f.url)]), [
+    ["Gfx Head", "800", fileSha("archivo-latin-800.woff2")],
+    ["Gfx Body", "500", fileSha("source-sans-3-latin-500.woff2")],
+  ]);
+  await loadFont("Gfx Head", "Archivo", 800);
+  assert.equal(faces.length, 2, "a loaded face is kept");
+  await loadFont("a", "Archivo", 700);
+  await loadFont("b", "Source Sans 3", 200);
+  assert.equal(urlSha(faces[2].url), fileSha("archivo-latin-wght.woff2"));
+  assert.equal(urlSha(faces[3].url), fileSha("source-sans-3-latin-wght.woff2"));
+  assert.deepEqual(requests, []);
+  await loadFont("c", "Another Family", 600);
+  assert.equal(requests.length, 1);
+  assert.match(requests[0], /family=Another\+Family:wght@600/);
+  assert.equal(faces[4].url, "other.woff2");
+});
+
+test("the branding layer keeps its family names, weights and characters, from the bundled files", { timeout: 60_000 }, async (t) => {
+  const stubs: Record<string, string> = {
+    "remotion": `export const delayRender = () => { globalThis.held = (globalThis.held ?? 0) + 1; return 0; };
+      export const continueRender = () => { globalThis.held--; }; export const cancelRender = (e) => { throw e; };
+      export const AbsoluteFill = 0, Img = 0, interpolate = 0, staticFile = 0, useCurrentFrame = 0, useVideoConfig = 0;`,
+    "react/jsx-runtime": "export const jsx = 0, jsxs = 0;",
+    "./motion": "export const DURATION_IN_FRAMES = 30, FPS = 30;",
+  };
+  const { outputFiles } = await build({
+    entryPoints: [join(root, "adapters/remotion/src/Brand.tsx")], bundle: true, write: false, format: "esm", target: "es2022",
+    jsx: "automatic", loader: { ".woff2": "dataurl" }, logLevel: "silent",
+    // a project has the adapter's files and the core's in one src/
+    plugins: [{ name: "project", setup(b) {
+      b.onResolve({ filter: /.*/ }, (args) => {
+        if (args.path in stubs) return { path: args.path, namespace: "stub" };
+        if (args.path === "./brand.json") return { path: join(root, "core/src/brand.json") };
+        if (args.path === "./fontFiles") return { path: join(root, "core/src/fontFiles.ts") };
+      });
+      b.onLoad({ filter: /.*/, namespace: "stub" }, (args) => ({ contents: stubs[args.path] }));
+    } }],
+  });
+  const { faces, requests } = page(t);
+  t.after(() => { Reflect.deleteProperty(globalThis, "held"); });
+  await load(outputFiles[0].text);
+  await new Promise((done) => setImmediate(done));
+  const latin = "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD";
+  const [archivo, source] = [fileSha("archivo-latin-wght.woff2"), fileSha("source-sans-3-latin-wght.woff2")];
+  assert.deepEqual(faces.map((f) => [f.family, f.weight, f.style, f.unicodeRange, urlSha(f.url)]), [
+    ["Archivo", "500", "normal", latin, archivo],
+    ["Archivo", "800", "normal", latin, archivo],
+    ["Source Sans 3", "400", "normal", latin, source],
+    ["Source Sans 3", "500", "normal", latin, source],
+  ]);
+  assert.equal((globalThis as { held?: number }).held, 0, "every held frame is released");
+  assert.deepEqual(requests, []);
+});
+
+test("each page build puts the font files inside the page", { timeout: 5000 }, () => {
+  for (const file of ["adapters/hyperframes/scripts/hf-build.mts", "adapters/playcanvas/scripts/pc-render.mts", "review/src/build.mts"]) {
+    assert.match(read(file), /loader: \{ "\.woff2": "dataurl" \}/, file);
+  }
+  for (const file of ["core/src/gfx.ts", "adapters/playcanvas/src/pc/gfxPc.ts"]) {
+    assert.match(read(file), /import \{ loadFont \} from "\.\.?\/fonts\.ts";/, file);
+  }
+});
