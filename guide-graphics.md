@@ -53,13 +53,12 @@ fields (defaults where set).
    A ground piece too small to read: offer a raised design or a glance down (`pathLow` in `LOOKS`: a walk change
    the user approves again, in a new version).
 3. **Look at the contact sheet.** Open `tools/out/gfx/sheet.jpg` once and answer the questions
-   below for each piece in about 60 words. Open `tools/out/gfx/placement.jpg` too when the report warns that a piece
-   floats, is sunk, overhangs or has a point with no surface, and after a hand edit or a `--set` that moves a piece.
+   below in about 60 words a piece. After a gap warning or a move, open `placement.jpg`.
 4. **Adjust and re-render.** Rebuild with `node scripts/gfx-add.mts --set <piece>.<field>=<value>`; it re-renders
-   stills. After a hand edit to `src/gfxItems.ts`, `node scripts/gfx-add.mts --stills-only` re-renders the sheet. To recheck light, delete
+   stills. After a hand edit to `src/gfxItems.ts`, rerun with `--stills-only`. To recheck light, delete
    `tools/out/gfx/light-checked.json` first. Keep each piece where the user pinned it. When the helper warns, report it
    and offer the fix; never move, resize or retime a piece unasked.
-5. **Report and update `STATE.md`.** Briefly report what was added, the helper's checks and your sheet look.
+5. **Report and update `STATE.md`.** Report what was added, the helper's checks, your sheet look.
    Before a full render, the review and engine rows in `SKILL.md` apply again; after a large or self-lit
    piece, run the metering render and `tools/exposure.py` again.
 

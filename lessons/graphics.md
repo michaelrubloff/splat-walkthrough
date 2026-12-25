@@ -87,8 +87,8 @@ items with its own modules (`[pc-gfx]`).
   - On two real scans one good reading hid the fault: a hung board "touched the ceiling" while two of its three rods
     ended in open air, and a board twice as wide as its pillar "touched the wall".
   - A gap taken along a pin that met the surface 26 degrees off square read 0.06 m into a tile it touched.
-  - Rule: a rod, foot or pin with no surface near it is a warning. Corners past the edge of the wall are overhang, not a gap. Where the splats fit a
-    plane, measure along its normal; with few splats, say "about".
+  - Rule: a rod, foot or pin with no surface near it is a warning. Corners past the edge of the wall are overhang,
+    not a gap. Where the splats fit a plane, measure along its normal; with few splats, say "about".
   - *Enforced: `tools/gfxplace.py`, `src/gfxAddPlacement.ts`; `tools/out/gfx/placement.jpg` shows it.*
 - **[gfx-module-name] Do not name a module like a component beside it.**
   - On Windows the bundler resolves imports without regard to case and tries `.ts` first: `scenegraphics.ts`
