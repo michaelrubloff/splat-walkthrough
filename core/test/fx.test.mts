@@ -303,3 +303,72 @@ for (const language of ["WGSL", "GLSL"] as const) {
     }
   });
 }
+
+test("fog validates every field, never wraps a reader, seeks and rejects unsupported films by line", { timeout: 30000 }, async t => {
+  const { directorFixture, removeTempProject } = await import("../../review/test/helpers.mts");
+  const { pathToFileURL } = await import("node:url");
+  const { join } = await import("node:path");
+  const { copyFileSync, mkdirSync } = await import("node:fs");
+  const root = await directorFixture();
+  t.after(() => removeTempProject(root));
+  const load = (file: string) => import(pathToFileURL(join(root, file)).href);
+  const { resolve, fxFor } = await load("src/fxState.ts");
+  const cue = { kind: "fog", at: 1, clear: 7 };
+  for (const [key, v] of Object.entries({ amount: -1, reach: 2001, low: 1.1, top: 0.29, drift: 3, halo: -1,
+    grow: 0, clearS: -1, color: [0, -1, 0], clear: 0, density: 4, place: 22, at: null })) {
+    assert.throws(() => resolve({ ...cue, [key]: v }, 4), new RegExp("EFFECTS\\[4\\].*" + key));
+  }
+  assert.throws(() => resolve({ ...cue, amount: 0, low: 0 }, 5), /EFFECTS\[5\].*amount.*low/);
+  const item = resolve(cue, 0);
+  assert.deepEqual([item.amount, item.reach, item.low, item.top, item.drift, item.halo, item.grow, item.clearS],
+    [1, 60, 0.5, 1.8, 0.25, 0.3, 4, 4]);
+  const description = { ...def, items: [item] };
+  assert.deepEqual(modifiersFor(description, 0, 0), []);
+  const fx = createFx(description, 2);
+  t.after(() => fx.dispose());
+  const sample = fx.weather!(3);
+  assert.equal(sample?.weight, 0.5);
+  assert.equal(fx.weather!(0), undefined);
+  assert.equal(fx.weather!(11), undefined);
+  assert.deepEqual(fx.weather!(3), sample);
+  const { checkFx } = await load("scripts/fxRules.mts");
+  const { PLACES } = await load("src/places.ts");
+  const { RESOLVED_GFX } = await load("src/fxState.ts");
+  const messages: string[] = [];
+  const fitted = { id: "air", cues: [cue, { ...cue, at: 6 }], report: [] };
+  const film = fxFor(fitted);
+  PLACES.push(PLACES[0]);
+  RESOLVED_GFX.fit = true;
+  checkFx(film, (status: string, message: string) => { if (status === "FAIL") messages.push(message); });
+  for (const word of ["overlap", "places", "fitted"]) assert.ok(messages.some(m => m.includes("effects[1]") && m.includes(word)), messages.join("\n"));
+  mkdirSync(join(root, "src/pc"), { recursive: true });
+  copyFileSync(new URL("../../adapters/playcanvas/src/pc/fx-shader.ts", import.meta.url), join(root, "src/pc/fx-shader.ts"));
+  const pc = await load("src/pc/fx-shader.ts");
+  assert.throws(() => pc.buildFxShader(description), /EFFECTS\[0\].*fog.*PlayCanvas/);
+});
+
+test("classic signs and ribbon routes block fog by line but leave other effects alone", { timeout: 20000 }, async t => {
+  const { directorFixture, removeTempProject } = await import("../../review/test/helpers.mts");
+  const { pathToFileURL } = await import("node:url");
+  const { join } = await import("node:path");
+  const root = await directorFixture();
+  t.after(() => removeTempProject(root));
+  const load = (file: string) => import(pathToFileURL(join(root, file)).href);
+  const { checkFx } = await load("scripts/fxRules.mts");
+  const { fxFor, RESOLVED_GFX } = await load("src/fxState.ts");
+  const { needsFit } = await load("src/gfxDesign.ts");
+  const report = (cues: unknown[]) => {
+    const errors: string[] = [];
+    checkFx(fxFor({ id: "check", cues, report: [] }), (level: string, message: string) => {
+      if (level === "FAIL") errors.push(message);
+    });
+    return errors.join("\n");
+  };
+  for (const [kind, design] of [["sign", "classic"], ["route", "ribbon"]]) {
+    RESOLVED_GFX.items = [{ kind, design, name: kind }];
+    RESOLVED_GFX.fit = false;
+    assert.equal(needsFit(RESOLVED_GFX), false);
+    assert.doesNotMatch(report([]), /graphics.*round 2/i);
+    assert.match(report([{ kind: "fog", at: 0 }]), /effects\[0\].*graphics.*round 2/i);
+  }
+});

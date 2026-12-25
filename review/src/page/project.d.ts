@@ -46,6 +46,7 @@ declare module "@project/phone.ts" {
     film?: FilmDef;
     fx?: FxDef;
     fit?: boolean;
+    hasGraphics?: boolean;
     fileUrl?: (file: string) => string;
     beforeSortUpdate?: (spark: unknown) => void;
     onWebGl?: (info: { renderer: string; software: boolean }) => void;

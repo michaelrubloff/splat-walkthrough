@@ -368,6 +368,10 @@ def main(argv=None):
 
     # 2. src/generated/: keep scan- and walk-derived files when --from uses the same scan; else write placeholders
     kept_files = []
+    air = Path(src) / "public/air.json"
+    if same_scan and air.is_file():
+        shutil.copy2(air, Path(dest) / "public/air.json")
+        kept_files.append("public/air.json")
     os.mkdir(os.path.join(dest, "src", "generated"))
     for k, v in GENERATED_PLACEHOLDERS.items():
         src_gen = os.path.join(src, "src", "generated", k)

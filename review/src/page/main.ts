@@ -88,7 +88,7 @@ import {
 } from "./inspectorView.ts";
 import { retimeOps } from "../retime.ts";
 import type { EditOp, JsonValue } from "../filmEdit-types.ts";
-import { filmChangeFor, fxIndexOfSegment, hasFilmKeys } from "./liveValues.ts";
+import { filmChangeFor, fxIndexOfSegment, hasFilmKeys, isLiveValue } from "./liveValues.ts";
 import { noteAt, projectPoint } from "./noteData.ts";
 import { createNotesView, type NotePoint, type NotesView } from "./notesView.ts";
 import { createPlayer, type Player } from "./player.ts";
@@ -2166,10 +2166,10 @@ const deleteBlock = async (seg: Segment): Promise<void> => {
   }
 };
 
-/** While a Morph Lab slider is dragged: move the effect now. The release writes the value (one edit). */
+/** While a live effect field is dragged: move the effect now. The release writes the value (one edit). */
 const liveField = (seg: Segment, field: Field, value: JsonValue): void => {
   const index = fxIndexOfSegment(seg);
-  if (!view || index === undefined || typeof value !== "number") return;
+  if (!view || index === undefined || !isLiveValue(value)) return;
   const shown = film ? shownIndex(film, switches?.look ?? null, index) : index;
   if (shown === undefined) return;
   view.setLiveValue(shown, String(field.path[field.path.length - 1]), value);
@@ -2781,6 +2781,8 @@ const connectEvents = (): void => {
       } else {
         showError(parsed.message);
       }
+    } else if (parsed.type === "air") {
+      void scanQueue.run(async () => { await view?.refreshAir?.(); }).catch(err => showWatchError(oneLineError(err)));
     } else if (parsed.type === "notes") {
       refreshNotesFromServer();
       void refreshRequestsFromServer();
@@ -2829,7 +2831,7 @@ const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | n
     { scanCacheKey, scanCache: activeFilm.scanCache }, window.location.search) : undefined;
   try {
     view = await createView(elStage, switches?.film ?? activeFilm, currentSize(), () => state.playing,
-      { ...options, scanWorkers, scanCache });
+      { ...options, scanWorkers, scanCache, onNotices: renderEngineNotices });
   } catch (error) {
     scanCache?.dispose();
     throw error;

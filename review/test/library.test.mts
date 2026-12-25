@@ -191,7 +191,8 @@ test("joins project rows and exposes searchable families, IDs and examples for e
   const result = libraryForFilm(film);
   assert.deepEqual(result.entries.find(e => e.id === "pattern")?.patternDefaults, PATTERN_DEFAULTS);
   assert.deepEqual(result.entries.filter(e => e.group === "Effects").map(e => e.id),
-    ["dissolve", "scan", "night", "snow", "unroll", "ripple", "pattern", "morph"]);
+    // Fog follows night in the catalog.
+    ["dissolve", "scan", "night", "fog", "snow", "unroll", "ripple", "pattern", "morph"]);
   for (const [id, labels, families] of [["pattern", PATTERN_LABEL, PATTERN_FAMILY], ["morph", MASK_LABEL, MASK_FAMILY]] as const) {
     const entry = result.entries.find(e => e.id === id)!;
     const modes = entry.modeGroups!.flatMap(g => g.modes.map(m => ({ ...m, family: g.family })));
@@ -327,7 +328,7 @@ test("cueFromExample parses dissolve, every Effects catalog entry, and edge case
   assert.equal(cueFromExample, cueFromExamplePure);
   const copy = readCatalogCopy();
   const effects = copy.entries.filter(e => e.group === "Effects");
-  assert.equal(effects.length, 8);
+  assert.equal(effects.length, 9); // Fog is the ninth effect.
 
   const dissolve = effects.find(e => e.id === "dissolve")!;
   assert.deepEqual(cueFromExample(dissolve.example), {
@@ -362,4 +363,16 @@ test("cueFromExample parses dissolve, every Effects catalog entry, and edge case
   // Strings before the object literal containing braces are skipped; empty object parses
   assert.deepEqual(cueFromExample('const s = "ignore {this}"; const x = {};'), {});
   assert.deepEqual(cueFromExample(`{ 'quoted-key': 'val}', n: 1.5e-2 }`), { "quoted-key": "val}", n: 0.015 });
+});
+
+test("fog fields match the Library descriptions and resolver defaults", { timeout: 10000 }, async () => {
+  const fields = readSchema().Effects.get("fog");
+  assert.ok(fields);
+  const entry = readCatalogCopy().entries.find(it => it.id === "fog")!;
+  const { WEATHER_FIELDS } = await import("../../core/src/weatherFields.ts");
+  assert.deepEqual(Object.keys(entry.settings).sort(), Object.keys(WEATHER_FIELDS).filter(k => k !== "at").sort());
+  for (const [name, value] of Object.entries({ grow: 4, reach: 60, low: 0.5, top: 1.8, drift: 0.25, amount: 1, halo: 0.3, clearS: "grow" })) {
+    assert.equal(fields.find(f => f.name === name)?.default, String(value));
+  }
+  for (const key of Object.keys(entry.settings)) assert.ok(entry.settings[key] && fields.some(f => f.name === key));
 });

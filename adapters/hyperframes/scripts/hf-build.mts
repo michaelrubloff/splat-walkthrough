@@ -32,6 +32,7 @@ const track = JSON.parse(readFileSync(trackPath, "utf8")) as {
   fps: number;
   frameCount: number;
   shape?: unknown;
+  fx?: { items: { kind: string }[] };
   film?: { places: { files: string[] }[] };
 };
 if (track.format !== "splat-walkthrough-track") throw new Error(`${trackPath} is not a camera track`);
@@ -89,6 +90,11 @@ for (const file of files) {
   if (existsSync(link) && !same(ply, link)) unlinkSync(link);
   if (!existsSync(link)) linkSync(ply, link);
 }
+
+const air = resolve(root, "public/air.json");
+const airLink = resolve(comp, "assets/air.json");
+if (existsSync(airLink)) unlinkSync(airLink);
+if (track.fx?.items.some(item => item.kind === "fog") && existsSync(air)) linkSync(air, airLink);
 
 // the screens' frames: assets/screens/ mirrors public/screens/, file by file (a frame extracted again is a new file)
 const screens = resolve(root, "public/screens");

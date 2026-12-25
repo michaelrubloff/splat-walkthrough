@@ -1,3 +1,4 @@
+import { WEATHER_FIELDS } from "./weatherFields.ts";
 import { FX_HOLD, heldStart } from "./fxHold.ts";
 import { checkSet, MAX_LOOK_EFFECTS, MAX_LOOK_SIZE, quoted, type Fit, type FittedLook, type Look, type LookOptions, type Moment, type Point, type When } from "./look.ts";
 import { FIELD_CLASS } from "./lookFields.ts";
@@ -74,6 +75,7 @@ function filmBackdrop(bg: Background | null): { day: [number[], number[]]; dayFl
 }
 
 function scaled(key: string, value: number, factor: number, kind: string) {
+  if (kind === "fog") return round(clamp(value * factor, WEATHER_FIELDS.reach.min, WEATHER_FIELDS.reach.max));
   const setting = key.split(".")[1] as keyof typeof PATTERN_RANGES;
   const min = key === "speed" ? 0.01 : key === "depth" || key === "zone" ? 0.5
     : key === "reach" && kind !== "dissolve" ? 1 : key === "lead" ? 0 : 0.1;

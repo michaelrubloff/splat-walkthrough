@@ -205,6 +205,10 @@ tools/scene.py                      scene access and one decoded splat array per
 tools/floorfit.py [box] [--skip b]  floor plane in the room frame: slope (mm/m) and height, for leveling (scene.json rot)
 tools/walls.py h0,h1 U0,V0,U1,V1    wall line fits near seed segments (room frame)
 tools/slab.py U|V lo,hi a0,a1       splat histogram across a thin slab, by height band: openings and doorway widths
+tools/airmap.py [--track tools/out/track.json]   map ground, cover and air colors after exporting the walk
+                                      -> public/air.json and tools/out/airmap.png. Left shows low ground in blue
+                                      and high ground in gold. Right shows roofs in dark blue and open air in mint.
+                                      The red line traces the walk. Run again after changing the walk or scan.
 tools/floormap.py [MIN_N]           floor-height map for stepped floors -> src/generated/floor.json (run before plan.py)
 tools/floorplane.py U,V U,V         floor map for evenly sloping ground (a street, a ramp): a plane fitted along the walked line
 tools/plan.py [X0,X1,Z0,Z1]         clearance map (obstacles 0.25-2.2 m above the floor under them) -> clearance.npz, plan.png

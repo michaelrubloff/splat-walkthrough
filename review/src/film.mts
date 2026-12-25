@@ -4,6 +4,7 @@ import { registerHooks } from "node:module";
 import { basename, dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as THREE from "three";
+import { liveWeather } from "../../core/src/weatherFields.ts";
 import type { LensMode, Shape } from "../../core/src/shape.ts";
 import type {
   Exposure,
@@ -816,11 +817,16 @@ export const engineKeyOf = (track: FilmDoc["track"], reviewKey: unknown): string
  * uniforms every frame left out (`setPatternUniforms`, `setMorphUniforms` in core/src/morphlab/uniforms.ts): a
  * pattern's `settings` except `pattern` (the numbers, axis, mirror and debug flags) and a morph's `radius`, `softness` and
  * `style`. The mode, `settings.pattern` (the reveal field is compiled in), mask, timing (`t0`, `ramp`, `back`, `dur`), centre, layout and places stay in the key: they pick
- * the compiled shader, the portal timing or the film's places. A film with no pattern or morph has compileKey === engineKey.
+ * the compiled shader, the portal timing or the film's places. A film with no pattern, morph or fog has compileKey === engineKey.
  */
 const compiledFx = (fx: FxDef | undefined) => {
-  if (!fx || !fx.items.some((it) => it.kind === "pattern" || it.kind === "morph")) return fx;
+  if (!fx || !fx.items.some((it) => it.kind === "pattern" || it.kind === "morph" || it.kind === "fog")) return fx;
   const items = fx.items.map((it) => {
+    if (it.kind === "fog") {
+      const fixed = { ...it };
+      for (const field of liveWeather) Reflect.deleteProperty(fixed, field.key);
+      return fixed;
+    }
     if (it.kind === "pattern") {
       // settings.pattern picks the reveal field the shader is built with, so it stays in the key
       const { settings, ...rest } = it;

@@ -31,7 +31,7 @@ import { enginePathFor, type EnginePath } from "./enginePath.ts";
 import { createFrameRunner } from "./frameRunner.ts";
 import { rayOf, roomOf } from "./noteData.ts";
 import { createResizeQueue } from "./resizeQueue.ts";
-import { createFxSwap, type ScanTables } from "./remount.ts";
+import { createFxSwap, refreshAir, type ScanTables } from "./remount.ts";
 import { checkAllocation, createRadixResize, useLiveLight } from "./radixResize.ts";
 import { createSortLoop } from "./sortLoop.ts";
 
@@ -66,6 +66,7 @@ const { takeTables, syncEffectsGlow, replaceEffects, warmEffects } = projectPhon
   typeof import("../../../core/src/phone.ts"), "takeTables" | "syncEffectsGlow" | "replaceEffects" | "warmEffects"
 >>;
 export type ViewOptions = {
+  onNotices?: (notices: string[]) => void;
   preloaded?: ScanTables;
   stamps?: FilmDoc["scanStamps"];
   scanWorkers?: projectPhone.EngineOptions["scanWorkers"];
@@ -116,13 +117,14 @@ export type View = {
   resize?: (size: [number, number], film?: FilmDoc) => Promise<void>;
   setFilm: (film: FilmDoc) => void;
   /** Change one Morph Lab value of the effect at `fxIndex` (an index into the film's fx items) now, without a reload. */
-  setLiveValue: (fxIndex: number, key: string, value: number) => void;
+  setLiveValue: (fxIndex: number, key: string, value: number | number[]) => void;
   /** Take the live values of these fx items (the new film's) onto the items the engine reads. */
   applyValues: (items: FxItem[]) => void;
   setBackground: (bg: Background | null) => Promise<void>;
   pick: (frame: number, px: number, py: number) => Promise<PickResult | null>;
   dispose: () => Promise<void>;
   tables?: () => ScanTables;
+  refreshAir?: () => Promise<void>;
   swapFx?: (film: FilmDoc) => Promise<void>;
   canSwapFx?: boolean;
   canRemount?: boolean;
@@ -215,6 +217,7 @@ const createRadixView = async (
     fx: liveFx,
     ...(takeTables && { stamps: opts?.stamps ?? currentFilm.scanStamps, preloaded: opts?.preloaded }),
     fit: needsFit(GFX),
+    hasGraphics: GFX.items.length > 0,
     onGpu: (info) => {
       console.log(`[review] gpu: ${info.backend}, software=${info.software}, adapter=${info.adapter}`);
     },
@@ -280,6 +283,7 @@ const createRadixView = async (
   }
 
   const notices: string[] = [];
+  const currentNotices = () => engine.weatherProblem ? [engine.weatherProblem, ...notices] : notices;
   if (!supportsRadixResize) notices.push("This project's phone engine cannot switch size or shape.");
   if (engine.gpu.backend === "webgl2") {
     notices.push(WEBGL2_FALLBACK_NOTICE);
@@ -315,6 +319,7 @@ const createRadixView = async (
     engine, enqueue: enqueueOp, warm: warmEffects,
     replace: fault ? (...args) => { fault(engine); return replaceEffects(...args); } : replaceEffects,
     setLive: fx => { liveFx = fx; },
+    onWeatherProblem: () => opts?.onNotices?.(currentNotices()),
     redraw: async doc => {
       await redraw(doc);
       currentFilm = doc;
@@ -342,7 +347,7 @@ const createRadixView = async (
     hasGraphics: GFX.items.length > 0,
     get liveLight() { return resizing.liveLight; },
     backend: engine.gpu.backend,
-    notices,
+    get notices() { return currentNotices(); },
 
     drawLive: async (frame: number, mode: Mode): Promise<void> => {
       await runner.tick({ frame, mode });
@@ -485,6 +490,10 @@ const createRadixView = async (
     canRemount: typeof takeTables === "function",
     canSwapFx: !!swapFx,
     swapFx,
+    refreshAir: () => enqueueOp(async () => {
+      const input = frameInput(lastFrame);
+      await refreshAir(engine, input.t ?? input.film?.t ?? input.frame / currentFilm.track.fps, () => redraw(currentFilm));
+    }),
     canReloadInPlace,
     canvas: engine.renderer.domElement,
     gl: engine.gpu.adapter,

@@ -70,6 +70,7 @@ export const engineFor = (
     film: FILM,
     fx: look ? look.fx : FX,
     fit: needsFit(GFX),
+    hasGraphics: GFX.items.length > 0,
     fileUrl: staticFile,
     onGpu: ({ backend, adapter, software }) => {
       console.log(`[splat] gpu: ${backend}, software=${software}, adapter=${adapter}`);

@@ -13,6 +13,7 @@ import { SPILL_MAX, SPILL_SOFT, SPILL_WRAP } from "./lightBudget.ts";
 import { patternSplat, volumetricEye } from "./morphlab/patterns.tsl.ts";
 import { createMorphUniforms, morphMask, morphStyleColor } from "./morphlab/masks.tsl.ts";
 import { createPatternUniforms, setMorphUniforms, setPatternUniforms, type PatternUniforms } from "./morphlab/uniforms.ts";
+import { weatherAt } from "./weatherMath.ts";
 import { fxWindow, type FxDef, type FxItem } from "./track.ts";
 
 const { If, float, mat4, mix, step, uint, uniform, vec3, vec4 } = TSL;
@@ -143,7 +144,7 @@ export const withSpill = (source: AnySplatObject, kind: string, lights: PieceLig
   lights && lights.slots.length && kind === "capture" ? spillOnCapture(source, lights) : source;
 
 export const modifiersFor = (def: FxDef, place: number, fileIndex: number): FxItem[] =>
-  def.items.filter(it => it.kind !== "morph" && it.place === place && (fileIndex === 0 || FX_ON_SKY.includes(it.kind)));
+  def.items.filter(it => it.kind !== "fog" && it.kind !== "morph" && it.place === place && (fileIndex === 0 || FX_ON_SKY.includes(it.kind)));
 
 function applyItem(it: FxItem, i: TslNode, t: TslNode, cam: TslNode, key: TslNode, s: FxFields,
   pattern?: PatternUniforms, sector?: TslNode, modes?: number[]) {
@@ -231,6 +232,7 @@ export type Fx = {
   bindLight(setLight: (light: SceneLight) => void): void;
   update(t: number, lens: Vector3): void;
   morphObject(index: number, entry: PlaceObject): AnySplatObject;
+  weather?(t: number): ReturnType<typeof weatherAt>;
   sky(t: number): { top: Color; low: Color; ground?: number } | null;
   glows: boolean;
 };
@@ -323,6 +325,7 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet): Fx {
   }
 
   return {
+    ...(def.items.some(it => it.kind === "fog") && { weather: (t: number) => weatherAt(def, t) }),
     extras, glows: fxDefGlows(def), glowKey: key, glow: def.glow, trackReader,
     bindLight(setLight) {
       const draw = (t: number) => setLight(sceneLightAt(def, t));

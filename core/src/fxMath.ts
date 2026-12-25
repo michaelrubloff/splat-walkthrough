@@ -33,6 +33,7 @@ export const FX_SAVE = {
   unroll: { save: "yes", sentence: "The unroll freezes at the chosen moment." },
   ripple: { save: "yes", sentence: "The ripple freezes at the chosen moment." },
   night: { save: "partly", sentence: "Night colors and the lit pick stay. Stars and the sky cannot be saved." },
+  fog: { save: "no", sentence: "Fog and mist are in the air, not on the scan. They cannot be saved." },
   snow: { save: "partly", sentence: "Settled snow uses this lens position. Haze and falling flakes cannot be saved." },
   pattern: {
     save: "yes", sentence: "The pattern freezes at the chosen moment.",

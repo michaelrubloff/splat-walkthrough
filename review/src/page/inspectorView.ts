@@ -1,5 +1,7 @@
 // The inspector: the settings of the selected timeline block, and the edits they make.
 // `fieldsFor` and `fieldOps` are pure (the page only builds ops; the server writes them). Types only from node modules.
+import { validWeatherValue, WEATHER_FIELDS } from "../../../core/src/weatherFields.ts";
+import { cssOf, vecOf } from "./color.ts";
 import { THEME_WORDS } from "../../../core/src/themes.ts";
 import type { EntryValues, FilmDoc, Segment } from "../film-types.ts";
 import type { EditOp, EntryRef, JsonValue } from "../filmEdit-types.ts";
@@ -13,7 +15,7 @@ import { stopsFromFilm } from "./dropView.ts";
 export type Field = {
   path: (string | number)[];
   label: string;
-  kind: "number" | "pick" | "text";
+  kind: "number" | "pick" | "text" | "color";
   value: JsonValue;
   options?: string[];
   live: boolean;
@@ -54,13 +56,16 @@ const ms = (x: number): number => Math.round(x * 1000) / 1000;
 
 const prefixed = (prefix: (string | number)[], key: string): (string | number)[] => [...prefix, key];
 
-const effectFields = (kind: string, values: EntryValues, prefix: (string | number)[], library: LibraryEntry[]): Field[] => {
+const effectFields = (kind: string, values: EntryValues, prefix: (string | number)[], library: LibraryEntry[], color: unknown = values.color): Field[] => {
   const fields: Field[] = [];
   const live = new Set(LIVE_KEYS[kind] ?? []);
   for (const key of EFFECT_NUMBERS[kind] ?? []) {
     const v = num(values[key]);
     if (v === undefined) continue;
     fields.push({ path: prefixed(prefix, key), label: key, kind: "number", value: v, live: live.has(key) });
+  }
+  if (kind === "fog" && validWeatherValue(WEATHER_FIELDS.color, color)) {
+    fields.push({ path: prefixed(prefix, "color"), label: "color", kind: "color", value: color as number[], live: true });
   }
   if (kind === "pattern") {
     const defaults = library.find((e) => e.group === "Effects" && e.id === "pattern")?.patternDefaults as
@@ -117,7 +122,9 @@ export const fieldsFor = (seg: Segment, film: FilmDoc, library: LibraryEntry[], 
   switch (ref.list) {
     case "EFFECTS": {
       const v = values.effects[ref.index];
-      return v ? effectFields(String(v.kind ?? seg.label), v, [], library) : [];
+      // Film entry values omit arrays. The resolved item still has the authored RGB.
+      const item = v?.kind === "fog" ? film.track?.fx?.items[ref.index] : undefined;
+      return v ? effectFields(String(v.kind ?? seg.label), v, [], library, item?.kind === "fog" ? item.color : undefined) : [];
     }
     case "GFX": {
       const g = values.graphics[ref.index];
@@ -423,9 +430,10 @@ export const createInspector = (host: HTMLElement, o: InspectorOptions): Inspect
       el = sel;
     } else {
       const inp = document.createElement("input");
-      inp.type = f.kind === "number" ? "number" : "text";
+      inp.type = f.kind;
       if (f.kind === "number") inp.step = "any";
-      inp.value = String(f.value);
+      inp.value = f.kind === "color" ? cssOf((f.value as number[]).map(c =>
+        c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055) as [number, number, number]) : String(f.value);
       if (f.kind === "text" && f.options) {
         const list = document.createElement("datalist");
         list.id = `inspector-list-${++listId}`;
@@ -440,6 +448,8 @@ export const createInspector = (host: HTMLElement, o: InspectorOptions): Inspect
       el = inp;
     }
     const read = (): JsonValue | undefined => {
+      if (f.kind === "color") return vecOf(el.value).map(c =>
+        c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
       if (f.kind !== "number") return el.value;
       const n = Number.parseFloat(el.value);
       return Number.isFinite(n) ? n : undefined;

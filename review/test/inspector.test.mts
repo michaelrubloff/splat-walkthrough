@@ -400,3 +400,24 @@ test("sameFilm: only the same film (apart from sourceVersions and a check) may t
   const shifted = { ...b, timeline: { rows: [{ segments: [{ label: "y" }] }] } };
   assert.equal(sameFilm(a as unknown as FilmDoc, shifted as unknown as FilmDoc), false, "an entry moved: wait for the film swap");
 });
+
+test("an authored fog color can be dragged as linear RGB and written as a single edit", TEST_TIMEOUT, async () => {
+  const { isLiveValue } = await import("../src/page/liveValues.ts");
+  const seg = { ref: { list: "EFFECTS", index: 0 } } as Segment;
+  const film = { values: { effects: [{ kind: "fog", color: [0.1, 0.2, 0.3] }] } } as unknown as FilmDoc;
+  const field = fieldsFor(seg, film, []).find(f => f.label === "color");
+  assert.ok(field?.live);
+  assert.equal(field.kind, "color");
+  const color = [0, 0.5, 1];
+  assert.ok(isLiveValue(color));
+  assert.ok(isLiveValue(0));
+  for (const value of [null, false, "1", [0, 1], [0, 1, NaN], [1, 1, 2]]) assert.ok(!isLiveValue(value));
+  assert.deepEqual(fieldOps(seg, field, color, film), [{ op: "set", ref: seg.ref, path: ["color"], value: color }]);
+});
+
+test("fog RGB is available from the resolved track when plain entry values omit arrays", TEST_TIMEOUT, () => {
+  const seg = { ref: { list: "EFFECTS", index: 0 } } as Segment;
+  const color = [0.2, 0.4, 0.5];
+  const film = { values: { effects: [{ kind: "fog" }] }, track: { fx: { items: [{ kind: "fog", color }] } } } as unknown as FilmDoc;
+  assert.deepEqual(byPath(fieldsFor(seg, film, []), "color")?.value, color);
+});

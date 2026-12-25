@@ -9,6 +9,7 @@
  *
  * Runs in Node and in the browser: no DOM, no renderer.
  */
+import { WEATHER_FIELDS, validWeatherValue, type WeatherField } from "./weatherFields.ts";
 import { EFFECTS, FX_LOOK } from "./blocking.ts";
 import * as BLOCKING from "./blocking.ts";
 import type { Applied, FittedLook } from "./look.ts";
@@ -41,6 +42,21 @@ const fail = (i: number, c: FxCue, why: string): never => {
 const styles = { clean: 0, fire: 1, plasma: 2 } as const;
 
 export const resolve = (c: FxCue, i: number): FxItem => {
+  if (c.kind === "fog") {
+    if (c.place !== undefined && !PLACES.some((p, k) => c.place === k || c.place === p.name)) fail(i, c, "unknown place");
+    for (const key of Object.keys(c)) {
+      if (!["kind", "place", "look"].includes(key) && !Object.hasOwn(WEATHER_FIELDS, key)) fail(i, c, "unknown field " + key);
+      if (Reflect.get(c, key) === null) fail(i, c, key + " cannot be null");
+    }
+    const checkCue = (key: string, cue: Cue) => {
+      if (typeof cue === "number") return;
+      if (!cue || !Array.isArray(cue.a) || cue.a.length !== 2 || !["dep", "arr"].includes(cue.a[0]) ||
+          !Number.isInteger(cue.a[1]) || !Number.isFinite(cue.o)) fail(i, c, key + " needs seconds or a walk cue");
+      for (const part of Object.keys(cue)) if (part !== "a" && part !== "o") fail(i, c, "unknown field " + key + "." + part);
+    };
+    checkCue("at", c.at);
+    if (c.clear !== undefined) checkCue("clear", c.clear);
+  }
   const placeNumber = (name: string, k: number) =>
     Number.isInteger(k) && k >= 0 && k < PLACES.length ? k : fail(i, c, `${name} must be an existing place index (got ${k})`);
   const place = c.kind === "morph" || c.kind === "pattern" ? placeNumber("place", c.place ?? 0) : placeIndex(c.place ?? 0);
@@ -136,6 +152,23 @@ export const resolve = (c: FxCue, i: number): FxItem => {
               ...(c.sky.dayFlat === true && { dayFlat: true as const }),
             }
           : null,
+      };
+    }
+    case "fog": {
+      const field = (key: WeatherField, value: number) => num(key, value, WEATHER_FIELDS[key].min, WEATHER_FIELDS[key].max);
+      const grow = field("grow", c.grow ?? 4);
+      const amount = field("amount", c.amount ?? 1);
+      const low = field("low", c.low ?? 0.5);
+      const tClear = moment("clear", c.clear);
+      if (!amount && !low) fail(i, c, "amount and low cannot both be zero");
+      if (tClear <= t0) fail(i, c, "clear must come after at");
+      if (c.color !== undefined && !validWeatherValue(WEATHER_FIELDS.color, c.color)) fail(i, c, "color needs three RGB channels from 0 to 1");
+      const axis = dir("U", [1, 0]);
+      return {
+        kind: "fog", place, t0, grow, tClear, clearS: field("clearS", c.clearS ?? grow),
+        amount, low, reach: field("reach", c.reach ?? 60), top: field("top", c.top ?? 1.8),
+        drift: field("drift", c.drift ?? 0.25), halo: field("halo", c.halo ?? 0.3),
+        ...(c.color && { color: c.color }), ground: floorY, u: [axis[0], axis[2]],
       };
     }
     case "snow":
