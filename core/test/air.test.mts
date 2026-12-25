@@ -81,6 +81,14 @@ test("first active draw asks once through fileUrl and missing maps use the datum
   assert.equal(airAt(map, 0, 0).ground, 3);
 });
 
+test("the roof line is worked out once for each map", { timeout: 5000 }, async () => {
+  const { readAir, roofHeights } = await import("../src/air.ts");
+  const map = readAir(sample), roof = roofHeights(map);
+  assert.equal(roofHeights(map), roof);
+  const higher = roofHeights(readAir({ ...sample, top: [6, 2] }));
+  assert.ok(Math.abs(roof[0] - 4) < 1e-5 && Math.abs(higher[0] - 6) < 1e-5, "a new map has its own");
+});
+
 test("air reload bypasses the HTTP cache and reads the replacement map", { timeout: 5000 }, async t => {
   const { loadAir } = await import("../src/air.ts");
   let datum = 2;

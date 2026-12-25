@@ -58,24 +58,40 @@ export async function loadAir(fileUrl: ((file: string) => string) | undefined, d
   catch (error) { throw Error("Damaged air.json. Run tools/airmap.py. " + String(error)); }
 }
 
+const roofs = new WeakMap<AirMap, Float32Array>();
+
 // The height of the roof line, carried past the roof's edges as far as `open` fades there
 // (the map tool blurs cover by the same 0.6 m). The map's own `top` drops to the ground
-// at an edge, which would cut an upright line through the air.
-export function roofHeights({ nx, nz, res, under, top }: AirMap): Float32Array {
+// at an edge, which would cut an upright line through the air. A large map takes a while,
+// and a new fog pass is made for every picture size, so the result is kept with the map.
+export function roofHeights(map: AirMap): Float32Array {
+  const kept = roofs.get(map);
+  if (kept) return kept;
+  const { nx, nz, res, under, top } = map;
   const sigma = 0.6 / res, reach = Math.ceil(4 * sigma);
-  const kernel = Array.from({ length: 2 * reach + 1 }, (_, i) => Math.exp(-(((i - reach) / sigma) ** 2) / 2));
-  const blur = (data: Float32Array, n: number, step: number) => data.map((_, i) => {
-    const place = Math.floor(i / step) % n;
-    let sum = 0;
-    for (let k = -reach; k <= reach; k++) {
-      sum += kernel[k + reach] * data[i + (Math.max(0, Math.min(n - 1, place + k)) - place) * step];
+  const kernel = Float64Array.from({ length: 2 * reach + 1 }, (_, i) => Math.exp(-(((i - reach) / sigma) ** 2) / 2));
+  const blur = (data: Float32Array, n: number, step: number) => {
+    const out = new Float32Array(data.length);
+    for (let i = 0; i < data.length; i++) {
+      const place = Math.floor(i / step) % n, inside = place >= reach && place < n - reach;
+      let sum = 0;
+      for (let k = -reach; k <= reach; k++) {
+        const to = inside ? k : Math.max(0, Math.min(n - 1, place + k)) - place;
+        sum += kernel[k + reach] * data[i + to * step];
+      }
+      out[i] = sum;
     }
-    return sum;
-  });
-  const spread = (value: (i: number) => number) =>
-    blur(blur(Float32Array.from(top, (_, i) => under[i] === null ? 0 : value(i)), nx, 1), nz, nx);
-  const cover = spread(() => 1), height = spread(i => top[i]);
-  return height.map((h, i) => cover[i] > 1e-6 ? h / cover[i] : top[i]);
+    return out;
+  };
+  const spread = (value: (i: number) => number) => {
+    const data = new Float32Array(top.length);
+    for (let i = 0; i < data.length; i++) if (under[i] !== null) data[i] = value(i);
+    return blur(blur(data, nx, 1), nz, nx);
+  };
+  const cover = spread(() => 1), roof = spread(i => top[i]);
+  for (let i = 0; i < roof.length; i++) roof[i] = cover[i] > 1e-6 ? roof[i] / cover[i] : top[i];
+  roofs.set(map, roof);
+  return roof;
 }
 
 // Match clamp-to-edge linear sampling at cell centers. A missing underside
