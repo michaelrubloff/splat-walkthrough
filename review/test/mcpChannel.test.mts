@@ -5,6 +5,7 @@ import { test, type TestContext } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createReviewServer } from "../mcp/server.mts";
+import { setAnswerTap } from "../mcp/windowClient.mts";
 import { SAMPLE_NOTE, SLOW, directorFixture, eventually, removeTempProject, serve, stubPageBuild } from "./helpers.mts";
 
 const T = SLOW;
@@ -145,8 +146,14 @@ test("a withdrawn and resubmitted request is pushed again; a reconnect while it 
   await post(r.win().url, "/api/v1/drafts", aDraft("one"));
   await post(r.win().url, "/api/v1/requests/submit", {});
   await eventually("first push", () => r.pushes.length === 1);
+  // The next submit counts as a new one only once the channel has seen the withdrawal.
+  let listed: unknown[] | undefined;
+  setAnswerTap((_method, path, _status, body) => {
+    if (path === "/api/v1/requests?stage=submitted") listed = (body as { requests: unknown[] }).requests;
+  });
+  t.after(() => setAnswerTap(null));
   await post(r.win().url, "/api/v1/requests/d1/withdraw", {});
-  await pause(500);
+  await eventually("the channel to see that nothing is submitted", () => listed?.length === 0);
   await post(r.win().url, "/api/v1/requests/submit", {});
   await eventually("second push", () => r.pushes.length === 2);
   assert.equal(r.pushes[1]!.meta.request_ids, "d1");
