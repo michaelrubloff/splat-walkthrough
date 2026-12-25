@@ -4,6 +4,7 @@
     "scripts/gfx-add.mts",
     "scripts/glslCpu.mts",
     "scripts/fxKernel.mts",
+    "scripts/plyRows.mts",
     "src/gfxAdd.ts",
     "src/gfxAddReport.ts",
     "src/gfxAddFootprint.ts",
@@ -11,6 +12,7 @@
     "test/recipes.test.mts",
     "test/glslCpu.test.mts",
     "test/fxKernel.test.mts",
+    "test/plyRows.test.mts",
     "../review/src/core-json.d.ts"
   ]
 }
