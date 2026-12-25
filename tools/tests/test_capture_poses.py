@@ -1,4 +1,5 @@
 """core/tools/capture_poses.py: COLMAP models as binary and text, what is refused, and the lens formulas."""
+import faulthandler
 import math
 import struct
 import sys
@@ -69,8 +70,15 @@ POINTS = [(5, (1, 2, 3), (10, 20, 30), [(3, 0), (4, 1), (9, 0)]), (6, (-1, 0.5, 
           (8, (0, 0, 0), (1, 1, 1), [])]
 
 
-class Folder(unittest.TestCase):
+class Timed(unittest.TestCase):
     def setUp(self):
+        faulthandler.dump_traceback_later(120, exit=True)
+        self.addCleanup(faulthandler.cancel_dump_traceback_later)
+
+
+class Folder(Timed):
+    def setUp(self):
+        super().setUp()
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name).resolve()
@@ -247,7 +255,7 @@ def off_axis(degrees):
     return [math.sin(a) * 0.6, math.sin(a) * 0.8, math.cos(a)]
 
 
-class LensTests(unittest.TestCase):
+class LensTests(Timed):
     def test_every_lens_against_numbers_worked_out_separately(self):
         self.assertEqual(set(PIXELS), set(poses.COUNT))
         for name, (_, pixels) in PIXELS.items():
