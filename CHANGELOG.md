@@ -10,6 +10,9 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- The review window shows a scan's first picture before its view-dependent color (reflections and sheen) has loaded. The badge reads `sharpening` until the full picture is drawn, which is the same picture as before. Stills, notes and captures wait for it. This applies to Radix projects on WebGPU, to scans with at least 64 MiB of view-dependent color whose decoded copy is already saved, and to films without fitted graphics. Everything else opens as before, and renders are not affected. `?firstpicture=0` in the address waits for the whole scan.
+- Existing projects get this from `tools/engine_sync.py`. The first open of a project with the new engine files decodes its scan once more and saves the copy again.
+- `review/scripts/measure-speed.mts` times drawing and opening in running review windows, and `review/scripts/check-first-picture.mts` checks that both ways of opening draw identical pixels.
 - A film can start from a compressed PLY, SPZ, SOG (`.sog` or its `meta.json`), `.splat`, `.ksplat`, LCC or LCC2 scan. `new_scan.py --scan <file>` converts it to a standard PLY beside the project and links that; `--ply` still works. The scan itself is never changed, and a second film reuses the converted file `[scan-formats]`. A plain PLY is linked as before, with no conversion and no download.
 - The first scan that needs converting downloads the converter, `splat-transform` 3.13.1. It takes about 250 MB in `~/splat-engines` (`SPLAT_ENGINES` moves it), once per machine.
 - These formats store rounded values, so some quality is lost. Use the original PLY if you have it. On Queensboro Plaza (10,911,308 splats), converting a 273 MB SPZ v4 produced a 2.58 GB PLY.
