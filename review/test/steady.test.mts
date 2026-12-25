@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { killProcessTreeSync } from "../src/renderRunner.mts";
-import { SLOW, eventually } from "./helpers.mts";
+import { SLOW, eventually, removeTempProject } from "./helpers.mts";
 
 test("a test that runs out of time while its window is starting leaves nothing running and no temp folder", SLOW, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "steady-"));
@@ -73,4 +73,27 @@ test("the stall aid keeps a process's thread busy without keeping the process al
   child.stdout.on("data", (c) => (out += c));
   assert.equal(await new Promise((r) => child.once("close", r)), 0);
   assert.ok(Number(out) >= 200, `a 30 ms timer took ${out.trim()} ms`);
+});
+
+test("a temp project is removed while a child of its closed window is still writing there", SLOW, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "steady-busy-"));
+  mkdirSync(join(dir, "review/out"), { recursive: true });
+  for (let i = 0; i < 300; i++) writeFileSync(join(dir, `review/out/${i}.json`), "");
+  // As the film export writes: a temp file, then a rename. It ends when the folder is gone.
+  const child = spawn(process.execPath, ["-e", `
+    const { renameSync, writeFileSync } = require("node:fs");
+    process.chdir(require("node:os").tmpdir());
+    for (let i = 0; ; i++) {
+      try {
+        for (let k = 0; k < 20; k++) writeFileSync(process.argv[1] + "/film." + i + "." + k + ".tmp", "");
+        for (let k = 0; k < 20; k++) renameSync(process.argv[1] + "/film." + i + "." + k + ".tmp", process.argv[1] + "/film" + k);
+      } catch { process.exit(0); }
+      if (i === 0) console.log("writing");
+    }`, join(dir, "review/out")], { stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => { child.kill("SIGKILL"); rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); });
+  const ended = new Promise((r) => child.once("exit", r));
+  await new Promise((r) => child.stdout.once("data", r));
+  removeTempProject(dir);
+  assert.equal(existsSync(dir), false);
+  await ended;
 });

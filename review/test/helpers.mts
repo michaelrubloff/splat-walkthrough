@@ -135,29 +135,38 @@ export const SAMPLE_NOTE: NewNote = {
 const LINK_DIRS = new Set(["node_modules", "public"]);
 const SKIP_DIRS = new Set(["out", "hyperframes", "tts"]);
 
-/** Remove a tempProject copy without ever following junctions or symlinks into the donor project. */
-export const removeTempProject = (dir: string): void => {
-  if (!existsSync(dir)) return;
-  const st = lstatSync(dir);
-  if (st.isSymbolicLink()) {
+const removeTree = (dir: string): void => {
+  if (!lstatSync(dir).isDirectory()) { // a junction or symlink too: only the link itself goes
     unlinkSync(dir);
     return;
   }
-  if (!st.isDirectory()) {
-    unlinkSync(dir);
-    return;
-  }
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isSymbolicLink() || lstatSync(full).isSymbolicLink()) {
-      unlinkSync(full);
-    } else if (entry.isDirectory()) {
-      removeTempProject(full);
-    } else {
-      unlinkSync(full);
+  for (const name of readdirSync(dir)) {
+    try {
+      removeTree(join(dir, name));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err; // gone by itself
     }
   }
   rmdirSync(dir);
+};
+
+/**
+ * Remove a tempProject copy without ever following junctions or symlinks into the donor project. A closed window's
+ * last export can still be writing there for a moment, so files that come, go or are held are tried again for 10 s.
+ */
+export const removeTempProject = (dir: string): void => {
+  const end = performance.now() + 10_000;
+  for (;;) {
+    try {
+      removeTree(dir);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code ?? "";
+      if (code === "ENOENT" && !existsSync(dir)) return;
+      if (!["ENOENT", "ENOTEMPTY", "EBUSY", "EPERM", "EACCES"].includes(code) || performance.now() >= end) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
 };
 
 /** Link review's node_modules into a temp project copy if it has none (for project scripts like export-timeline). */
