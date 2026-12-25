@@ -137,7 +137,7 @@ Each choice uses the frame size for the project's `SHAPE` (`core/src/shape.ts`),
 
 ### Estimates and machine check
 
-Before starting, the panel checks this computer (GPU name and memory from `nvidia-smi` or macOS unified memory, system memory, CPU cores, and free disk space on the project's drive; any unavailable fact is marked unknown) and shows three estimates for each choice:
+Before starting, the panel checks this computer (GPU name and memory from `nvidia-smi` or macOS unified memory; on Windows without `nvidia-smi`, from the registry, which may name a card that has been removed and cannot tell how much of a card's memory is free, system memory, CPU cores, and free disk space on the project's drive; any unavailable fact is marked unknown) and shows three estimates for each choice:
 
 - **Expected time:** total wall-clock time including start-up (scan load plus frames times a fixed per-frame cost and a pixel-scaled cost, scaled by splat count above 8M and concurrency), shown as a readable range from the first source available:
   1. Earlier render of the same choice on the same GPU in `review/out/render-history.json`, calibrated through the shared model (plus or minus 25%).

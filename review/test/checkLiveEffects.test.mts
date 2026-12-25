@@ -8,6 +8,7 @@ import { runInNewContext } from "node:vm";
 import { autoFrames, defaultCases, editSource, parseCases, parseOptions } from "../scripts/cases.mts";
 import { blockingEdits, draftBackup } from "../scripts/edits.mts";
 import { compare, decode, encode } from "../scripts/frames.mts";
+import { gpuMemory, memoryGrowth } from "../scripts/gpuMemory.mts";
 import { chainEnded, counterScript } from "../scripts/liveWindow.mts";
 import { addDraft } from "../src/drafts.mts";
 import type { FilmDoc } from "../src/film-types.ts";
@@ -126,6 +127,24 @@ test("PNG round trip and RGBA metrics including strict share boundary, PSNR and 
   d.pixels[0] = 1;
   assert.equal(compare(c, d).metrics.pass, false);
   assert.throws(() => compare(a, c));
+});
+
+test("GPU memory is optional: absent from the start is skipped, lost partway is an error", bounded, async () => {
+  const missing = Object.assign(Error("spawn nvidia-smi ENOENT"), { code: "ENOENT" });
+  const answer = (value: string | Error) => async () => { if (value instanceof Error) throw value; return value; };
+  assert.deepEqual(await gpuMemory(answer("512\r\n2048\r\n")), [512, 2048]);
+  assert.equal(await gpuMemory(answer(missing)), null);
+  await assert.rejects(gpuMemory(answer(Error("timed out"))), /timed out/);
+  for (const bad of ["", "[N/A]\n"]) await assert.rejects(gpuMemory(answer(bad)), /Invalid GPU memory reading/);
+
+  const MiB = 2 ** 20;
+  const sample = (swap: number, gpuMiB: number[] | null, heap = 0) => ({ swap, gpuMiB, heapBytes: heap * MiB });
+  assert.deepEqual(memoryGrowth([sample(10, null), sample(20, null, 3)]),
+    [{ swap: 10, heap: 0, gpu: null }, { swap: 20, heap: 3, gpu: null }]);
+  assert.deepEqual(memoryGrowth([sample(10, [5, 6]), sample(20, [9, 6], 1)])[1], { swap: 20, heap: 1, gpu: [4, 0] });
+  assert.throws(() => memoryGrowth([sample(10, [5]), sample(20, null)]), /GPU memory reading was lost/);
+  assert.throws(() => memoryGrowth([sample(10, null), sample(20, [5])]), /GPU count changed/);
+  assert.throws(() => memoryGrowth([sample(10, [5]), sample(20, [5, 6])]), /GPU count changed/);
 });
 
 test("the one-shot swap fault is inert unless explicitly enabled", bounded, async () => {
