@@ -1145,7 +1145,11 @@ test("compare builds once on demand for two requests at once, refreshes, and pre
     if ((message as { request: IncomingMessage }).request.url === "/compare.js" && ++asked === 2) setImmediate(release);
   };
   subscribe("http.server.request.start", onRequest);
-  t.after(() => { unsubscribe("http.server.request.start", onRequest); });
+  // Runs before the server closes, which waits for a build that is still held.
+  t.after(() => {
+    unsubscribe("http.server.request.start", onRequest);
+    release();
+  });
   const running = await serve(t, { projectDir: p, open: false, compareBuild: {
     changed: () => changed,
     async rebuild() {
