@@ -14,7 +14,7 @@ export type WeatherPass = ReturnType<typeof makeWeather>;
 export function weatherProblem(e: Engine) {
   if (e.gpu.backend === "webgl2") return "WebGL2 has no splat depth output for fog. Use WebGPU.";
   if (e.layers.length > 1) return "Fog cannot span several places.";
-  if (e.fit || e.hasGraphics) return `This film has ${e.fit ? "fitted graphics" : "graphics"}. Graphics with fog come in round 2.`;
+  if (e.fit || e.hasGraphics) return `This film has ${e.fit ? "fitted graphics" : "graphics"}. Fog cannot be drawn with graphics. Remove the fog or the graphics.`;
 }
 
 export function skyLimit(meters: Float32Array) {

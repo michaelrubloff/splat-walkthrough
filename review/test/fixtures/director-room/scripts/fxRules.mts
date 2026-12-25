@@ -136,7 +136,7 @@ export function checkFx(film: FxFilm, emit: Say, limitsOf: (place: number) => { 
       if (PLACES.length > 1) say("FAIL", name + ": fog cannot span several places");
       if (RESOLVED_GFX.items.length) {
         const kind = needsFit(RESOLVED_GFX) ? "fitted graphics" : "graphics";
-        say("FAIL", name + ": this film has " + kind + ". Graphics with fog come in round 2.");
+        say("FAIL", name + ": this film has " + kind + ". Fog cannot be drawn with graphics. Remove the fog or the graphics.");
       }
       for (let j = 0; j < i; j++) {
         const other = FX_WINDOWS[j];

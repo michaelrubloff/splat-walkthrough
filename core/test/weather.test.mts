@@ -286,7 +286,7 @@ test("graphics block fog swaps only and WebGL2 explains the missing depth output
   assert.equal(e.weatherProblem, undefined);
   assert.equal(e.weather, undefined);
   phone.replaceEffects(e, { items: [defaults], glow: 0, glowKey: 2 });
-  assert.match(e.weatherProblem!, /EFFECTS\[0\].*graphics.*round 2/i);
+  assert.match(e.weatherProblem!, /EFFECTS\[0\].*graphics.*Remove the fog or the graphics/);
   assert.equal(e.weather, undefined);
   phone.replaceEffects(e, undefined);
   assert.equal(e.weatherProblem, undefined);

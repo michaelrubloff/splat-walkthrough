@@ -368,7 +368,7 @@ test("classic signs and ribbon routes block fog by line but leave other effects 
     RESOLVED_GFX.items = [{ kind, design, name: kind }];
     RESOLVED_GFX.fit = false;
     assert.equal(needsFit(RESOLVED_GFX), false);
-    assert.doesNotMatch(report([]), /graphics.*round 2/i);
-    assert.match(report([{ kind: "fog", at: 0 }]), /effects\[0\].*graphics.*round 2/i);
+    assert.doesNotMatch(report([]), /graphics.*Remove the fog/);
+    assert.match(report([{ kind: "fog", at: 0 }]), /effects\[0\].*graphics.*Remove the fog or the graphics/i);
   }
 });
