@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { copyFileSync, existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
@@ -51,6 +51,7 @@ test("HyperFrames links a present air map only for fog and drops stale links", {
   for (const name of ["hf-build.mts", "debugOptions.ts"]) {
     copyFileSync(new URL("../../adapters/hyperframes/scripts/" + name, import.meta.url), join(root, "scripts", name));
   }
+  cpSync(new URL("../src/fonts", import.meta.url), join(root, "src/fonts"), { recursive: true });
   mkdirSync(join(root, "src/hf"), { recursive: true });
   writeFileSync(join(root, "src/hf/app.ts"), "export {};");
   // Isolate asset linking from bundling. The stub never reads or runs the page.

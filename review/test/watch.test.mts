@@ -1168,7 +1168,7 @@ test("air map changes and removal notify the view without exporting a film", TES
   for (const v of ["{}", '{"version":1}', null]) {
     if (v === null) rmSync(file);
     else writeFileSync(file, v);
-    await waitFor(() => events.some(e => e.type === "air"));
+    await eventually("the air map event", () => events.some(e => e.type === "air"));
     assert.deepEqual(events.splice(0), [{ type: "air" }]);
   }
   assert.equal(builds, 0);
