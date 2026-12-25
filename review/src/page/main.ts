@@ -13,7 +13,8 @@ import { staleWarningLines } from "../renderFormat.ts";
 import type { RenderPanelState } from "../render-types.ts";
 import type { Request } from "../requests.mts";
 import type { EntryRef } from "../filmEdit-types.ts";
-import { timing } from "./timing.ts";
+import { measureOptions, timing } from "./timing.ts";
+import type { MeasureResult, MeasureSpec } from "./measure.ts";
 import { runScanCheck } from "./scanCheck.ts";
 import { createScanCache, scanCacheUrl, wantsBaseFirst } from "./scanCache.ts";
 import { exactStatus } from "./sharpen.ts";
@@ -151,6 +152,7 @@ export type ReviewState = {
 
 type ReviewHook = {
   tryLook: (id: string | null) => Promise<void>;
+  measure?: (spec: MeasureSpec) => Promise<MeasureResult>;
   scanCheck?: (name?: string) => ReturnType<typeof runScanCheck>;
   state: () => ReviewState;
   seek: (frame: number) => Promise<void>;
@@ -451,6 +453,7 @@ let view: View | null = null;
 let scanWorkers: ViewOptions["scanWorkers"];
 let scanCacheKey: string | undefined;
 let scanCache: ViewOptions["scanCache"];
+const measuring = measureOptions(window.location.search);
 window.addEventListener("pagehide", () => scanCache?.dispose());
 
 function reportFirstFrame() {
@@ -2841,7 +2844,8 @@ const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | n
   const baseFirst = Boolean(project && scanCache && wantsBaseFirst(search, project));
   try {
     view = await createView(elStage, switches?.film ?? activeFilm, currentSize(), () => state.playing,
-      { ...options, scanWorkers, scanCache, ...(baseFirst && { baseFirst }) });
+      { ...options, scanWorkers, scanCache, ...(baseFirst && { baseFirst }),
+        ...(measuring && { measure: measuring.backend ? { backend: measuring.backend } : {} }) });
   } catch (error) {
     scanCache?.dispose();
     throw error;
@@ -2901,7 +2905,7 @@ const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | n
   state.exact = exact;
   state.ready = true;
   if (exact !== "live") reportFirstFrame();
-  if (view.sharpening) void finishScan(view).catch(showError);
+  if (view.sharpening && !measuring?.holdRest) void finishScan(view).catch(showError);
 };
 
 // The first picture showed base color only. Load the rest behind it, then draw again.
@@ -3341,6 +3345,14 @@ W.__review = {
   render: renderView.api,
 };
 
+if (measuring) {
+  W.__review.measure = async spec => {
+    await initPromise;
+    await pausePlayback();
+    if (!view?.measure) throw new Error("This project's engine cannot be measured.");
+    return view.measure(spec);
+  };
+}
 if (new URLSearchParams(window.location.search).get("scancheck") === "1") {
   W.__review.scanCheck = async (name = "scene.ply") => {
     await initPromise;

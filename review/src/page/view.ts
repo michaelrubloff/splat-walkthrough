@@ -33,6 +33,7 @@ import { rayOf, roomOf } from "./noteData.ts";
 import { createResizeQueue } from "./resizeQueue.ts";
 import { createFxSwap, type ScanTables } from "./remount.ts";
 import { checkAllocation, createRadixResize, useLiveLight } from "./radixResize.ts";
+import type { MeasureResult, MeasureSpec } from "./measure.ts";
 import { createSharpener } from "./sharpen.ts";
 import { createSortLoop } from "./sortLoop.ts";
 
@@ -73,6 +74,8 @@ export type ViewOptions = {
   scanCache?: ReturnType<typeof import("./scanCache.ts").createScanCache>;
   /** Show a saved scan's base color first. The caller must call View.sharpen after the first picture. */
   baseFirst?: boolean;
+  /** Only for scripts/measure-speed.mts (timing.ts, measureOptions). */
+  measure?: { backend?: "webgl2" };
 };
 
 export const LIVE_SORT_TRIES = 0;
@@ -118,6 +121,7 @@ export type View = {
   /** The canvas as a JPEG data URL (for stills sent to the agent). */
   canvasJpeg: (maxSide?: number) => Promise<string>;
   bench: (frames: number[], mode: Mode) => Promise<BenchResult>;
+  measure?: (spec: MeasureSpec) => Promise<MeasureResult>;
   canvasThumbJpeg: (targetWidth?: number) => Promise<string>;
   sortsPerSecond: () => number;
   sortError: () => string | null;
@@ -237,11 +241,13 @@ const createRadixView = async (
     // Fitted graphics take their light from the whole scan when they are built.
     ...(opts?.baseFirst && !needsFit(GFX) && { baseFirst: true }),
     ...(timing && { onMark: timing.open }),
+    ...(opts?.measure && { debug: { profile: true, ...opts.measure } }),
     onGpu: (info) => {
       console.log(`[review] gpu: ${info.backend}, software=${info.software}, adapter=${info.adapter}`);
     },
   })) as RadixEngine;
   timing?.open("engine-ready");
+  if (opts?.measure) (engine.renderer.inspector as { active?: boolean }).active = false; // until measure asks for GPU times
 
   engine.renderer.domElement.style.objectFit = "contain";
 
@@ -422,6 +428,25 @@ const createRadixView = async (
           renderFrame: (e, inp, m) => renderFrame(e, inp, m),
         });
       }),
+
+    ...(opts?.measure && {
+      measure: async (spec: MeasureSpec) => {
+        const { measureFrames } = await import("./measure.ts");
+        const light = (on: boolean) => resizing.draw(currentSize, currentFilm, on, () => redraw(currentFilm));
+        return sharpener.complete(() => measureFrames({
+          engine, gfx, light,
+          restore: () => light(wantsLiveLight(currentSize)),
+          draw: async frame => {
+            const input = frameInput(frame);
+            const start = performance.now();
+            await gfxAt(gfx, input.frame / currentFilm.track.fps);
+            const drawing = performance.now();
+            await renderFrame(engine, input, "final");
+            return { ms: performance.now() - drawing, updateMs: drawing - start };
+          },
+        }, spec));
+      },
+    }),
 
     canvasThumbJpeg: (targetWidth = 320): Promise<string> =>
       sharpener.complete(async () => {

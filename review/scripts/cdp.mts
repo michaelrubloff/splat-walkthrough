@@ -73,12 +73,13 @@ export async function connect(chrome: Chrome, url: string, stop: AbortController
         if (match) onStep(match[1], msg.params.timestamp, Number(match[2]));
       } else if (msg.id === id && answer) {
         if (msg.error || msg.result.exceptionDetails) failure!(Error(JSON.stringify(msg.error ?? msg.result.exceptionDetails)));
-        else answer(msg.result.result?.value);
+        else answer(msg.result);
         answer = undefined;
       }
     } catch (err) { stop.abort(err); }
   };
-  const send = async <T,>(method: string, params = {}): Promise<T> => {
+  /** One command's whole answer. */
+  const call = async <T,>(method: string, params = {}): Promise<T> => {
     signal.throwIfAborted();
     let cancel: () => void;
     try {
@@ -93,9 +94,12 @@ export async function connect(chrome: Chrome, url: string, stop: AbortController
       signal.removeEventListener("abort", cancel!);
     }
   };
+  /** The value a command answers with, if it has one. */
+  const send = async <T,>(method: string, params = {}) =>
+    (await call<{ result?: { value: T } }>(method, params)).result?.value as T;
   await send("Runtime.enable");
   const evaluate = <T,>(expression: string) => send<T>("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-  return { evaluate, send };
+  return { evaluate, send, call };
 }
 
 export async function closeChrome(chrome: Chrome, timeout: number) {

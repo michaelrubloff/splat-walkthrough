@@ -49,6 +49,7 @@ export type EngineDebug = {
   backend?: "webgl2";
   maxSh?: number; clear?: number; noDof?: boolean; minAlpha?: number;
   noGlow?: boolean; noFx?: boolean; sortBits?: 24 | 32;
+  profile?: boolean; // Radix's GpuProfiler as renderer.inspector, with timestamps where the browser gives them
 };
 export type ScanTables = Map<string, { name: string; stamp: string; data: ArrayData }>;
 export type EngineOptions = {
@@ -174,16 +175,17 @@ export type Engine = {
 
 // WebGPU retains the canvas image when its presented texture expires. WebGL2 needs
 // its drawing buffer preserved from the first getContext call on that canvas.
-async function phoneRenderer(backend?: EngineDebug["backend"]) {
+async function phoneRenderer({ backend, profile }: EngineDebug = {}) {
+  const timed = profile && { profile };
   const fallback = () => {
     const canvas = document.createElement("canvas");
     if (!canvas.getContext("webgl2", { preserveDrawingBuffer: true, antialias: false, alpha: true })) {
       throw new Error("WebGL2 context creation failed");
     }
-    return createRenderer({ canvas, backend: "webgpu-gl", directCanvas: true, antialias: false });
+    return createRenderer({ canvas, backend: "webgpu-gl", directCanvas: true, antialias: false, ...timed });
   };
   if (backend === "webgl2" || !("gpu" in navigator) || !navigator.gpu) return fallback();
-  const renderer = await createRenderer({ directCanvas: true, antialias: false });
+  const renderer = await createRenderer({ directCanvas: true, antialias: false, ...timed });
   if ("getParameter" in rendererContext(renderer)) {
     // Device creation failed and three selected WebGL2 on its original canvas.
     await renderer.dispose();
@@ -389,7 +391,7 @@ export function replaceEffects(e: Engine, fx: FxDef | undefined, modes = e.fxMod
 
 export const createEngine = async (o: EngineOptions): Promise<Engine> => {
   const { cam, debug, film, width, height } = o;
-  const renderer = await phoneRenderer(debug?.backend);
+  const renderer = await phoneRenderer(debug);
   const cleanup: (() => void)[] = [];
   const own = <T extends { dispose(): void }>(resource: T) => {
     cleanup.push(() => resource.dispose());

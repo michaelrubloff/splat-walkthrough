@@ -31,6 +31,8 @@ declare module "@project/phone.ts" {
     noFx?: boolean;
     sortTries?: number;
     sortBits?: 24 | 32;
+    backend?: "webgl2";
+    profile?: boolean;
   };
 
   export type EngineOptions = {

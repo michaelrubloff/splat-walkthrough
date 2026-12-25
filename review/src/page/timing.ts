@@ -82,6 +82,17 @@ export function createTiming(
   };
 }
 
+/** scripts/measure-speed.mts opens the window with ?measure=1. Without it the other two parameters mean nothing. */
+export function measureOptions(search: string) {
+  const params = new URLSearchParams(search);
+  if (params.get("measure") !== "1") return;
+  return {
+    /** Never upload the view-dependent color, so the first picture stays. */
+    holdRest: params.get("rest") === "hold",
+    ...(params.get("backend") === "webgl2" && { backend: "webgl2" as const }),
+  };
+}
+
 function pageTiming() {
   if (typeof window === "undefined" || new URLSearchParams(window.location.search).get("timing") !== "1") return;
   try { return createTiming(window.sessionStorage); } catch { return createTiming(null); }
