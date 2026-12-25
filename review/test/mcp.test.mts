@@ -8,9 +8,9 @@ import { test, type TestContext } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createReviewServer } from "../mcp/server.mts";
+import { EXIT_DELAY_MS, createReviewServer } from "../mcp/server.mts";
 import type { ToolOptions } from "../mcp/tools.mts";
-import { START_HINT, setAnswerTap, startCheckin } from "../mcp/windowClient.mts";
+import { CHECKOUT_MS, START_HINT, setAnswerTap, startCheckin } from "../mcp/windowClient.mts";
 import { killProcessTreeSync } from "../src/renderRunner.mts";
 import type { ServerOptions } from "../src/server.mts";
 import { stateFilePath, writeState } from "../src/stateFile.mts";
@@ -633,7 +633,7 @@ test("with the window stopped, reads come from files and say so; every edit and 
   assert.deepEqual(readFileSync(join(w.dir, "src", "blocking.ts")), before);
 });
 
-test("a stale state file gives the start hint in under 2 s (dead pid, and a live pid with nothing listening)", T, async (t) => {
+test("a stale state file gives the start hint and does not hang (dead pid, and a live pid with nothing listening)", T, async (t) => {
   const dir = await directorFixture();
   t.after(() => removeTempProject(dir));
   const { call } = await connect(t, dir);
@@ -655,7 +655,7 @@ test("a stale state file gives the start hint in under 2 s (dead pid, and a live
     write(pid);
     const began = Date.now();
     const r = await call("set_value", { ref: { list: "EFFECTS", index: 0 }, path: ["speed"], value: 6 });
-    // Well under the 25 s a call may take: it did not wait for an answer.
+    // Not a measure of speed: it only catches a call left waiting for its 25 s limit. A loaded machine passes.
     assert.ok(Date.now() - began < 20_000, `pid ${pid}: answered in ${Date.now() - began} ms`);
     assert.equal(r.isError, true);
     assert.equal(textOf(r), START_HINT);
@@ -758,6 +758,11 @@ test("started through a junction or symlink to the skill folder, the server stil
   }
 });
 
+test("the waits the server puts into its own exit end before a client may kill it, about 1.5 s after closing its input", T, () => {
+  // The tests below start a real server and wait long for it, so they say nothing about how soon it leaves.
+  assert.ok(CHECKOUT_MS + EXIT_DELAY_MS < 1_500, `${CHECKOUT_MS} + ${EXIT_DELAY_MS} ms`);
+});
+
 test("when its client goes away (stdin ends) the server checks out and exits, with and without --channel: the window stops showing it at once and hands its request on", T, async (t) => {
   const now = 1_000_000; // the window's clock stands still: only the check-out can end the agent
   const dir = await directorFixture();
@@ -856,10 +861,12 @@ test("check-out waits for a check-in still on its way, then tells the window the
   writeState(dir, { port, pid: process.pid, startedAt: new Date().toISOString(), projectDir: dir, api: 1 });
   const silent = startCheckin(dir, false);
   t.after(() => silent.stop());
-  const began = Date.now();
+  // Order, not time: the check-in gives up on a silent window by itself (after 2 s), so without its cap the check-out
+  // would return too, but only after the check-in.
+  let landed = false;
+  void silent.caller().then(() => { landed = true; });
   await silent.checkout(300);
-  // Well under the 25 s a call may take: it did not wait for an answer.
-  assert.ok(Date.now() - began < 20_000, `gave up after ${Date.now() - began} ms`);
+  assert.equal(landed, false, "the check-out gave up at its cap, before the check-in it was waiting for");
 });
 
 test("set_value and delete_entry are based on the film the agent read: a stale film is refused, a retried delete never takes the next entry", T, async (t) => {
