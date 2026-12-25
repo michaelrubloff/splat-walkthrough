@@ -30,7 +30,7 @@ IDENTITY = Fit(1.0, np.eye(3), np.zeros(3))
 # Every limit in one place. "Size" is the diagonal between the 5th and 95th percentiles of the sparse points.
 LIMITS = {
     "parsing": {"medianPx": 2.0, "photoPx": 4.0, "photoShare": 0.95},
-    "distance": {"ofSize": 0.003, "timesBetter": 3.0},
+    "distance": {"ofSize": 0.003, "timesBetter": 3.0, "closer": 1.5},  # closer: how much makes another way the better one
     "refit": {"moveOfSize": 0.001, "turnDeg": 0.25, "scale": 0.005},
     "nudge": {"times": 1.3},
     "repeat": {"times": 1.5},
@@ -124,12 +124,15 @@ def turn_scores(xyz, scan, fit=IDENTITY):
 
 
 def best_turn(model, scan):
-    """(fit, name, scores): identity unless another right-angle turn lies closer. Mirrored turns are never taken."""
+    """(fit, name, scores): identity unless another right-angle turn lies clearly closer: in a place that looks the same
+    after a turn, chance decides which is a little closer. Mirrored turns are never taken."""
     xyz, _ = sample_points(model.points)
     if xyz is None:
         return IDENTITY, "identity", []
     scores, _ = turn_scores(xyz, scan)
     k = int(np.argmin(scores))
+    if scores[0] <= LIMITS["distance"]["closer"] * scores[k]:
+        k = 0
     return Fit(1.0, TURNS[k], np.zeros(3)), "turn" if k else "identity", scores
 
 
@@ -166,9 +169,11 @@ def _distance(xyz, scan, fit, size):
     own, other, mirror = plain[0], min(plain[1:]), min(mirrored)
     limit = LIMITS["distance"]
     times = other / own if own else float("inf")
-    return (own <= limit["ofSize"] * size and times >= limit["timesBetter"] and mirror >= own,
+    near = own <= limit["ofSize"] * size
+    good = near and times >= limit["timesBetter"] and mirror >= own
+    return (good,
             {"median": own, "ofSize": own / size if size else float("inf"), "nextTurn": other, "timesBetter": times, "mirrored": mirror,
-             "looksMirrored": mirror < own})
+             "looksMirrored": mirror < own, "alike": near and not good and own <= limit["closer"] * min(other, mirror)})
 
 
 def _similarity(a, b):
@@ -398,9 +403,11 @@ def check(model, scan, fit):
         checks[name] = {"result": "not possible" if got is None else "pass" if got[0] else "fail",
                         **({"why": nothing} if got is None else got[1]), "limits": dict(limit)}
     failed = {name for name in checks if checks[name]["result"] == "fail"}
-    # Another place fits as well: nudge and repeat say so, and there the photos look alike too (views is then only
-    # short of its margin). Any other failure means that this place is wrong.
-    alike = {"nudge", "repeat"}
+    # Another place fits as well: nudge and repeat say so, or distance when the place looks the same after a turn or in
+    # a mirror. The photos look alike there too (views is then only short of its margin). The other checks cannot decide
+    # for distance: in a room with its origin at the middle, the wrong half turn passes them all. Any other failure
+    # means that this place is wrong.
+    alike = {"nudge", "repeat"} | ({"distance"} if checks["distance"].get("alike") else set())
     if failed & alike and checks["views"].get("ahead", 0) >= LIMITS["views"]["winShare"] * checks["views"].get("of", 1):
         alike.add("views")
     state = ("ambiguous" if failed and failed <= alike else "failed" if failed

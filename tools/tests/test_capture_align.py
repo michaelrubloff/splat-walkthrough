@@ -5,6 +5,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -102,6 +103,12 @@ def room():
     return capture(surface(ROOM + BOXES, 40, rng), EYES, BOXES, rng), Scan(solid)
 
 
+def moved(model, scan, by):
+    """The capture and its scan, both moved by `by`."""
+    images = [i._replace(t=i.t - poses.matrix(i.quat) @ by) for i in model.images]
+    return model._replace(images=images, points=model.points._replace(xyz=model.points.xyz + by)), Scan(scan.solid + by)
+
+
 def turned(axis, degrees):
     """A turn about the middle of the room."""
     turn, middle = align._about(axis, degrees), np.array([4.5, 3, 1.5])
@@ -171,6 +178,49 @@ class AlignTests(unittest.TestCase):
         report = self.check(align.best_turn(model, there)[0], scan=there)
         self.assertEqual(report["state"], "failed")
         self.assertTrue(report["checks"]["distance"]["looksMirrored"])
+
+    def test_a_place_that_looks_the_same_after_a_turn(self):
+        # With the origin at its middle the room's walls fall on each other after a half turn. The wrong turns and a
+        # mirrored scan pass refit, repeat and views too, so none of these may be called aligned, nor the right one wrong.
+        model, scan = moved(*room(), np.array([-4.5, -3, -1.5]))
+        report = self.check(align.IDENTITY, model, scan)
+        self.assertEqual((report["state"], failed(report)), ("ambiguous", {"distance"}), report)
+        self.assertTrue(report["checks"]["distance"]["alike"])
+        self.assertEqual(align.best_turn(model, scan)[1], "identity")
+        for name, fit, there in (("half turn", Fit(1.0, align._about(2, 180), np.zeros(3)), scan),
+                                 ("mirrored", align.IDENTITY, Scan(scan.solid * [-1, 1, 1]))):
+            with self.subTest(name):
+                self.assertEqual(self.check(fit, model, there)["state"], "ambiguous")
+        # a real error is still an error there
+        report = self.check(Fit(1.0, np.eye(3), np.array([0.1, 0, 0])), model, scan)
+        self.assertEqual(report["state"], "failed", report)
+        self.assertEqual(self.check(Fit(1.0, align._about(2, 90), np.zeros(3)), model, scan)["state"], "failed")
+
+    def test_the_distance_rule(self):
+        # (own place, best other turn, best mirrored turn) -> (passes, another way fits about as well)
+        for scores, wanted in (((1, 9, 9), (True, False)), ((1, 3, 1), (True, False)), ((1, 2.9, 9), (False, True)),
+                               ((1, 0.9, 9), (False, True)), ((1, 0.5, 9), (False, False)),
+                               ((1, 9, 0.9), (False, True)), ((1, 9, 0.5), (False, False)),
+                               ((4, 40, 40), (False, False)), ((4, 5, 40), (False, False))):
+            own, turn, mirror = (s * 0.001 for s in scores)
+            with self.subTest(scores), patch.object(align, "turn_scores", lambda *_: (
+                    [own] + [turn] * 23, [mirror] * 24)):
+                good, said = align._distance(None, None, align.IDENTITY, 1.0)
+                self.assertEqual((good, said["alike"]), wanted)
+                self.assertEqual(said["looksMirrored"], mirror < own)
+
+    def test_a_turn_is_taken_only_when_it_is_clearly_closer(self):
+        model, scan = room()
+        for other, name in ((0.9, "identity"), (0.5, "turn")):
+            with patch.object(align, "turn_scores", lambda *_: ([1.0, other] + [2.0] * 22, [])):
+                self.assertEqual(align.best_turn(model, scan)[1], name)
+
+    def test_the_refit_looks_no_further_than_half_a_meter(self):
+        rng = np.random.default_rng(6)
+        wall = rng.random((4000, 3)) * [10, 5, 0]
+        off = wall[:1000] + [0, 0, 0.2]
+        self.assertTrue(align.refit(off, Scan(wall, 1.0), align.IDENTITY, 11)[1])  # 0.2 m off
+        self.assertFalse(align.refit(off, Scan(wall, 5.0), align.IDENTITY, 11)[1])  # the same numbers, now 1 m off
 
     def test_a_tenth_of_the_scale_pulled_onto_one_wall(self):
         # every point is near a splat, so the distance to the scan says nothing
