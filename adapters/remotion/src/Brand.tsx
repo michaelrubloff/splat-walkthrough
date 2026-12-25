@@ -23,7 +23,7 @@ const loadFont = ({ family, url }: { family: string; url: string }, weights: str
       continueRender(handle);
     }).catch(cancelRender);
   }
-  return family;
+  return `"${family}"`; // quoted for the styles: CSS drops a bare name with a part that starts with a digit (Source Sans 3)
 };
 const HEAD = loadFont(ARCHIVO, ["500", "800"]);
 const LABEL = loadFont(SOURCE_SANS, ["400", "500"]);

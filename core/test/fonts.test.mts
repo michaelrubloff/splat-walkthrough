@@ -81,8 +81,9 @@ test("every bundled font matches its recorded size and hash and has its license 
 });
 
 type Face = { family: string; url: string; weight?: string; style?: string; unicodeRange?: string; status: string };
-/** A page's font set, and a fetch that answers only for the font service's stylesheet and records every request. */
-function page(t: TestContext) {
+/** A page's font set, and a fetch that answers only for the font service's stylesheet and records every request.
+ *  `ready` stands in for the time a font file takes to load. */
+function page(t: TestContext, ready: () => Promise<void> = async () => {}) {
   const faces: Face[] = [], requests: string[] = [];
   const kept = Object.fromEntries(["document", "FontFace", "fetch"].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
   t.after(() => {
@@ -102,7 +103,7 @@ function page(t: TestContext) {
       this.url = /^url\((.*)\)$/.exec(source)![1];
       Object.assign(this, descriptors);
     }
-    load() { this.status = "loaded"; return Promise.resolve(this); }
+    async load() { await ready(); this.status = "loaded"; return this; }
   });
   set("fetch", async (url: string) => {
     requests.push(url);
@@ -140,13 +141,25 @@ test("the graphics take the bundled families from their files, and only another 
   assert.equal(faces[4].url, "other.woff2");
 });
 
-test("the branding layer keeps its family names, weights and characters, from the bundled files", { timeout: 60_000 }, async (t) => {
+/** What CSS accepts as `font-family`: quoted names, or bare names whose every part is an identifier (no leading digit). */
+const FAMILY = String.raw`(?:"[^"\\\n]+"|'[^'\\\n]+'|-?[A-Za-z_][\w-]*(?: +-?[A-Za-z_][\w-]*)*)`;
+const validFamily = (value: string) => new RegExp(`^${FAMILY}(?: *, *${FAMILY})*$`).test(value);
+
+test("the font-family check knows a name CSS drops", { timeout: 5000 }, () => {
+  for (const good of ["Archivo", "Source Sans Three", '"Source Sans 3"', "'Source Sans 3', sans-serif"]) assert.ok(validFamily(good), good);
+  for (const bad of ["Source Sans 3", "", '"Archivo', "Archivo, Source Sans 3", '""Archivo""']) assert.ok(!validFamily(bad), bad);
+});
+
+/** src/Brand.tsx as a project bundles it, with stand-ins for Remotion and React (an element is its type and props). */
+async function brandCode() {
   const stubs: Record<string, string> = {
     "remotion": `export const delayRender = () => { globalThis.held = (globalThis.held ?? 0) + 1; return 0; };
+      export const useCurrentFrame = () => globalThis.frame, useVideoConfig = () => ({ width: 1920, height: 1080 });
+      export const interpolate = (x, [a, b]) => Math.min(1, Math.max(0, (x - a) / (b - a))), staticFile = (name) => name;
       export const continueRender = () => { globalThis.held--; }; export const cancelRender = (e) => { throw e; };
-      export const AbsoluteFill = 0, Img = 0, interpolate = 0, staticFile = 0, useCurrentFrame = 0, useVideoConfig = 0;`,
-    "react/jsx-runtime": "export const jsx = 0, jsxs = 0;",
-    "./motion": "export const DURATION_IN_FRAMES = 30, FPS = 30;",
+      export const AbsoluteFill = "div", Img = "img";`,
+    "react/jsx-runtime": "export const jsx = (type, props) => ({ type, props }), jsxs = jsx;",
+    "./motion": "export const DURATION_IN_FRAMES = 300, FPS = 30;",
   };
   const { outputFiles } = await build({
     entryPoints: [join(root, "adapters/remotion/src/Brand.tsx")], bundle: true, write: false, format: "esm", target: "es2022",
@@ -161,10 +174,26 @@ test("the branding layer keeps its family names, weights and characters, from th
       b.onLoad({ filter: /.*/, namespace: "stub" }, (args) => ({ contents: stubs[args.path] }));
     } }],
   });
-  const { faces, requests } = page(t);
+  return outputFiles[0].text;
+}
+const settled = () => new Promise((done) => setImmediate(done));
+
+test("the branding layer keeps its family names, weights and characters, from the bundled files", { timeout: 60_000 }, async (t) => {
+  const code = await brandCode();
+  const arrive: (() => void)[] = [];
+  const { faces, requests } = page(t, () => new Promise<void>((done) => { arrive.push(done); }));
+  const held = () => (globalThis as { held?: number }).held;
   t.after(() => { Reflect.deleteProperty(globalThis, "held"); });
-  await load(outputFiles[0].text);
-  await new Promise((done) => setImmediate(done));
+  await load(code + "\n// waits");
+  await settled();
+  assert.equal(arrive.length, 4);
+  assert.equal(held(), 4, "the render is held while the files load");
+  assert.equal(faces.length, 0);
+  arrive[0]();
+  await settled();
+  assert.equal(held(), 3, "one file ends one hold");
+  for (const done of arrive.slice(1)) done();
+  await settled();
   const latin = "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD";
   const [archivo, source] = [fileSha("archivo-latin-wght.woff2"), fileSha("source-sans-3-latin-wght.woff2")];
   assert.deepEqual(faces.map((f) => [f.family, f.weight, f.style, f.unicodeRange, urlSha(f.url)]), [
@@ -173,8 +202,38 @@ test("the branding layer keeps its family names, weights and characters, from th
     ["Source Sans 3", "400", "normal", latin, source],
     ["Source Sans 3", "500", "normal", latin, source],
   ]);
-  assert.equal((globalThis as { held?: number }).held, 0, "every held frame is released");
+  assert.equal(held(), 0, "every hold ends once its file is in");
   assert.deepEqual(requests, []);
+});
+
+test("every text of the branding layer names a loaded family in a form CSS accepts", { timeout: 60_000 }, async (t) => {
+  const code = await brandCode();
+  const { faces } = page(t);
+  t.after(() => { for (const key of ["held", "frame"]) Reflect.deleteProperty(globalThis, key); });
+  const { Brand, BRAND, BRAND_FRAMES } = await load(code + "\n// draws");
+  await settled();
+  Object.assign(BRAND.card, { tagline: ["plain", "bold"], byLogo: "by.svg" }); // the texts the starter leaves out
+  const used = new Map<string, Set<string>>();
+  const visit = (node: unknown, family?: string): void => {
+    if (Array.isArray(node)) return node.forEach((child) => visit(child, family));
+    if (typeof node === "string" && node.trim()) {
+      assert.ok(family, `"${node}" has no font`);
+      used.set(family, (used.get(family) ?? new Set()).add(node));
+    } else if (node && typeof node === "object") {
+      const { style, children } = (node as { props: { style?: { fontFamily?: string }; children?: unknown } }).props;
+      visit(children, style?.fontFamily ?? family);
+    }
+  };
+  for (let frame = 0; frame < BRAND_FRAMES; frame++) {
+    (globalThis as { frame?: number }).frame = frame;
+    visit(Brand());
+  }
+  const texts = [...used.values()].flatMap((set) => [...set]);
+  for (const text of [BRAND.eyebrow, ...BRAND.title, BRAND.lower, BRAND.card.lead, BRAND.card.pre, BRAND.card.wordmark, "plain", "bold", "by"]) {
+    assert.ok(texts.includes(text), `"${text}" was not drawn`);
+  }
+  for (const family of used.keys()) assert.ok(validFamily(family), `font-family: ${family}`);
+  assert.deepEqual([...used.keys()].map((family) => family.replaceAll('"', "")).sort(), [...new Set(faces.map((f) => f.family))].sort());
 });
 
 test("each page build puts the font files inside the page", { timeout: 5000 }, () => {
