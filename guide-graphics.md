@@ -53,7 +53,8 @@ fields (defaults where set).
    A ground piece too small to read: offer a raised design or a glance down (`pathLow` in `LOOKS`: a walk change
    the user approves again, in a new version).
 3. **Look at the contact sheet.** Open `tools/out/gfx/sheet.jpg` once and answer the questions
-   below for each piece in about 60 words.
+   below for each piece in about 60 words. Open `tools/out/gfx/placement.jpg` too when the report warns that a piece
+   floats, is sunk, overhangs or has a point with no surface, and after a hand edit or a `--set` that moves a piece.
 4. **Adjust and re-render.** Rebuild with `node scripts/gfx-add.mts --set <piece>.<field>=<value>`; it re-renders
    stills. After a hand edit to `src/gfxItems.ts`, `node scripts/gfx-add.mts --stills-only` re-renders the sheet. To recheck light, delete
    `tools/out/gfx/light-checked.json` first. Keep each piece where the user pinned it. When the helper warns, report it
