@@ -1509,9 +1509,12 @@ test("a hung lantern shortens its chain to clear a walker and a wall one stands 
     const { lines, bottom } = wallAt(y, { design });
     assert.ok(bottom < 2.1);
     assert.deepEqual(lines, [`on the wall here its bottom is ${bottom.toFixed(2)} m over the floor, under the 2.1 m a walker passes beneath: `
-      + `pin it ${(Math.ceil((2.1 - bottom) * 100 - 1e-6) / 100).toFixed(2)} m higher, or make it smaller with --set note1-lantern.size=<m>`]);
+      + `pin it ${(Math.ceil((2.1 - bottom) * 100 - 1e-6) / 100).toFixed(2)} m higher`]);
     assert.deepEqual(wallAt(y + Number(/pin it (\d\.\d\d) m/.exec(lines[0])![1]), { design }).lines, []);
   }
+  const near = wallAt(2.45);
+  assert.match(near.lines.join("\n"), /pin it 0\.\d\d m higher, or make it smaller with --set note1-lantern\.size=<m>$/, "offered where the smallest one clears");
+  assert.ok(wallAt(2.45, { set: { size: 0.2 } }).bottom >= 2.1);
   assert.deepEqual(RL.warn!(onWall, { ...input, ground: NaN }), [], "no ground measured: nothing to say it from");
   assert.ok(RL.wallSpan!(onWall).top > 1.9 && RL.wallSpan!(onWall).w < 0.5);
   assert.throws(() => RL.build({ ...input, wall: undefined, mount: "wall" }), /needs the wall at its point/);

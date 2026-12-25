@@ -19,7 +19,8 @@ node scripts/gfx-add.mts --note 5 --kind lantern --design carriage --mount hang
   helper refuses an end that holds on nothing. Ask for another pin; never move one yourself.
 - A wall end gets a plate, any other an eye bolt.
 - The helper picks the sag so that a walker passes under the lowest glass (2.1 m). It warns when something in the scan
-  is in the way, or when the glass still hangs low: pass its fix on.
+  is in the way, when the glass still hangs low (a wall lantern's too: pin one 2.8 m up or more), or when the ground
+  was not captured: pass its fix on.
 - One string joins two notes. For a canopy, add several, each with its own pair of notes. A film draws eight lights;
   the closest strings share one after that.
 - In a tall 9:16 frame a string is rarely whole. The checks count it as seen with a third of it in view.

@@ -3,7 +3,7 @@ import { BOARD_DEFAULTS, BOARD_DIMS, BOARD_HANG_DROP, BOARD_SCALE_RANGE, BOARD_S
 import { BLADE_CLEAR, BLADE_DESIGN_IDS, BLADE_H, BLADE_MAX_H, BLADE_MAX_W, BLADE_OUT, BLADE_PLATE_W, BLADE_STANDOFF, BLADE_W, bladeDefaults, bladeLettering, bladeSize, type BladeDesign } from "./bladePlan.ts";
 import { DRESSING_HEADROOM } from "./dressing.ts";
 import { FESTOON_DESIGN_IDS, FESTOON_SAG, festoonCheck, festoonLayout, festoonSag, festoonSpan } from "./festoonPlan.ts";
-import { LANTERN_DESIGN_IDS, LANTERN_DROP, lanternCheck, lanternDefaults, lanternLayout } from "./lanternPlan.ts";
+import { LANTERN_DESIGN_IDS, LANTERN_DROP, LANTERN_SIZE, lanternCheck, lanternDefaults, lanternLayout } from "./lanternPlan.ts";
 import { labelCapShare, labelMaxW, labelSize } from "./labelSize.ts";
 import { MARQUEE_CAP_DEFAULT, MARQUEE_CAP_MAX, MARQUEE_DESIGN_IDS, MARQUEE_STANDOFF, marqueeCapWarning, marqueeSpan } from "./marqueePlan.ts";
 import { NEON_DESIGN_IDS, NEON_SHAPES, NEON_STANDOFF, neonSpan } from "./neonPlan.ts";
@@ -1163,8 +1163,9 @@ const recipes = {
       const bottom = lanternLayout(it).bottom - input.ground;
       if (it.mount === "wall") {
         // its bracket holds it out over the way, so a walker meets it as he does a hung one
+        const smaller = lanternLayout({ ...it, size: LANTERN_SIZE[0] }).bottom - input.ground >= DRESSING_HEADROOM;
         return bottom < DRESSING_HEADROOM - 1e-3 ? [`on the wall here its bottom is ${bottom.toFixed(2)} m over the floor, under the ${DRESSING_HEADROOM} m a walker passes beneath: `
-          + `pin it ${upCm(DRESSING_HEADROOM - bottom).toFixed(2)} m higher, or make it smaller with --set ${it.name}.size=<m>`] : [];
+          + `pin it ${upCm(DRESSING_HEADROOM - bottom).toFixed(2)} m higher${smaller ? `, or make it smaller with --set ${it.name}.size=<m>` : ""}`] : [];
       }
       return bottom < DRESSING_HEADROOM - 1e-3 ? [lowLine(bottom, "pin it under something higher, make it smaller with --set <name>.size=<m>, or use --mount wall").replace("<name>", it.name)] : [];
     },
