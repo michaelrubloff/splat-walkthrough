@@ -156,9 +156,12 @@ def linear(hexed):
 def usda_file(module, found, k, frame, draft):
     m = frame["worldFromRoom"]
     ax, az, nx, nz = m[0][0], m[2][0], m[0][2], m[2][2]
+    long_a, long_n = math.hypot(ax, az), math.hypot(nx, nz)
+    module.require(max(abs(long_a - 1), abs(long_n - 1)) <= AXIS_TOLERANCE,
+                   f"the room frame of place {k} is not unit length (A {long_a:.4f}, N {long_n:.4f}). "
+                   "No USD, use --format csv")
     # Not mirrored: +U, up and +V must be a right-handed set.
-    module.require(max(abs(math.hypot(ax, az) - 1), abs(math.hypot(nx, nz) - 1), abs(ax * nx + az * nz),
-                       abs(ax * nz - nx * az - 1)) <= AXIS_TOLERANCE,
+    module.require(max(abs(ax * nx + az * nz), abs(ax * nz - nx * az - 1)) <= AXIS_TOLERANCE,
                    f"the room frame of place {k} is mirrored or skewed. No USD, use --format csv")
     lines = ["#usda 1.0", "(", '    defaultPrim = "Objects"',
              "    doc = " + quoted(("Draft: not every object is confirmed. " if draft else "") + BASIS + " " + FRAMES),
@@ -202,12 +205,23 @@ def output_folder(module):
     return folder
 
 
-def latest(folder, stem):
-    """The highest version of this kind of export so far, or 0."""
+def exported(folder, stem):
+    """(version, name ending) of every file of this kind of export so far."""
     if not folder.is_dir():
-        return 0
-    names = re.compile(re.escape(stem) + r"_v([0-9]+)(?:_p[0-9]+)?\.(?:csv|json|usda)", re.I)
-    return max([int(m.group(1)) for m in map(names.fullmatch, os.listdir(folder)) if m] or [0])
+        return []
+    names = re.compile(re.escape(stem) + r"_v([0-9]+)((?:_p[0-9]+)?\.(?:csv|json|usda))", re.I)
+    return [(int(m.group(1)), m.group(2).lower()) for m in map(names.fullmatch, os.listdir(folder)) if m]
+
+
+def latest(folder, stem):
+    """The highest version so far, or 0."""
+    return max([version for version, _ in exported(folder, stem)] or [0])
+
+
+def same_places(folder, stem, version, files):
+    """No USD file of a place that has left the export may stay in the latest set."""
+    wanted = {tail for tail in files if tail.endswith(".usda")}
+    return not wanted or wanted == {tail for v, tail in exported(folder, stem) if v == version and tail.endswith(".usda")}
 
 
 def publish(module, stem, files):
@@ -217,7 +231,8 @@ def publish(module, stem, files):
 
     def paths(n):
         return {folder / f"{stem}_v{n}{tail}": data for tail, data in files.items()}
-    if version and all(p.is_file() and p.read_bytes() == data for p, data in paths(version).items()):
+    if version and same_places(folder, stem, version, files) and all(
+            p.is_file() and p.read_bytes() == data for p, data in paths(version).items()):
         return list(paths(version)), False
     folder.mkdir(parents=True, exist_ok=True)
     output_folder(module)
@@ -262,8 +277,14 @@ def run(module, doc, args):
     if len(names) > MAX_PATHS:
         names[MAX_PATHS - 1:] = [f"and {len(names) - MAX_PATHS + 1} more in out/objects"]
     print("\n".join(names))
-    if counts["notes"]:
-        print(f"{counts['notes']} notes go out with the files. Read them before sending.")
+    # Free text, and the user's yes does not cover it. One line, so the summary stays short.
+    notes = counts["notes"]
+    free = [f"{notes} note{'s' * (notes > 1)}"] * bool(notes)
+    free += ["the scale source"] * any(frame["scaleFrom"] for frame in places.values())
+    if free:
+        text = " and ".join(free)
+        print(f"{text[0].upper()}{text[1:]} {'go' if notes > 1 or len(free) > 1 else 'goes'} out with the files. "
+              "Read before sending.")
     unnamed = [str(k) for k in places if not clean(module.scene.DEFS[k].get("name"))]
     if unnamed:
         print(f"place {', '.join(unnamed)} has no name in src/scene.json")

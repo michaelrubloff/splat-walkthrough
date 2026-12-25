@@ -312,6 +312,28 @@ class Files(Export):
         self.export("--format", "csv")
         self.assertIn(self.name("v4.csv"), self.files())
 
+    def test_a_withdrawn_place_leaves_the_latest_usd_set(self):
+        self.make(entry(), entry(place=1), cfg=TURNED)
+        self.export("--format", "usda")
+        self.assertIn("unchanged", self.export("--format", "usda"))
+        self.edit(lambda doc: doc["objects"][1].update(confirmed=None))
+        self.assertIn("1 written", self.export("--format", "usda"))
+        self.assertEqual(self.files(), [self.name(n) for n in ("v1_p0.usda", "v1_p1.usda", "v2_p0.usda")])
+        self.assertEqual(self.bytes("v1_p0.usda"), self.bytes("v2_p0.usda"))
+        self.assertIn("unchanged", self.export("--format", "usda"))
+
+    def test_free_text_that_goes_out_is_announced(self):
+        one = {k: v for k, v in TURNED.items() if k != "places"}
+        silent = {k: v for k, v in one.items() if k != "scaleFrom"}
+        for cfg, note, line in ((one, "", "The scale source goes out"), (one, "n", "1 note and the scale source go out"),
+                                (silent, "n", "1 note goes out"), (silent, "", None)):
+            with self.subTest(line):
+                self.make(entry(note=note), cfg=cfg)
+                text = self.export()
+                self.assertIn(line, text) if line else self.assertNotIn("Read before sending", text)
+        self.make(entry(note="a"), entry(2, note="b"), cfg=silent)
+        self.assertIn("2 notes go out", self.export())
+
     def test_a_failed_write_leaves_no_half_version(self):
         self.make(entry())
         self.export()
@@ -372,6 +394,59 @@ assert theirs.read_bytes() == b"theirs"
             if os.name != "nt" or subprocess.run(["cmd", "/c", "mklink", "/J", str(path), str(target)],
                                                  capture_output=True, timeout=15).returncode:
                 self.skipTest("links cannot be made here")
+
+    def test_a_file_put_in_place_of_ours_is_kept(self):
+        """Another program replaces the first file, then the second write fails. The clean-up must leave its file."""
+        self.make(entry())
+        self.script("""
+import builtins, os
+from unittest.mock import patch
+import objects_export
+sys.argv = ["objects.py", "export"]
+opened, theirs, real = [], o.ROOT / "theirs", builtins.open
+theirs.write_bytes(b"theirs")
+def swap(path, mode="r", *args, **kw):
+    if mode == "xb":
+        opened.append(path)
+        if len(opened) == 2:
+            os.replace(theirs, opened[0])
+            raise OSError("disk full")
+    return real(path, mode, *args, **kw)
+with patch("builtins.open", swap):
+    try:
+        o.main()
+    except OSError as exc:
+        assert "disk full" in str(exc)
+    else:
+        assert False
+assert len(opened) == 2
+""")
+        self.assertEqual(self.files(), [self.name("v1.csv")])
+        self.assertEqual(self.bytes(), b"theirs")
+
+    def test_a_link_that_appears_after_the_first_check_is_refused(self):
+        self.make(entry())
+        target = self.root / "elsewhere"
+        self.link(self.root / "waiting", target)
+        self.script("""
+import os
+from unittest.mock import patch
+import objects_export
+sys.argv = ["objects.py", "export"]
+def appear(*args):
+    (o.ROOT / "out").mkdir()
+    os.rename(o.ROOT / "waiting", o.ROOT / "out/objects")
+    return 0
+with patch.object(objects_export, "latest", appear):
+    try:
+        o.main()
+    except (SystemExit, ValueError) as exc:
+        assert "leads to another folder" in str(exc), exc
+    else:
+        assert False
+""")
+        self.assertEqual(list(target.iterdir()), [])
+        (os.rmdir if os.name == "nt" else os.unlink)(self.root / "out/objects")
 
     def test_a_linked_output_folder_is_refused(self):
         self.make(entry())
@@ -465,10 +540,14 @@ class Scenes(Export):
         self.assertEqual(flat.attrs["splat:color"], "#808080")
 
     def test_a_mirrored_or_skewed_room_is_refused(self):
-        for room in (dict(C=[0, 0], A=[1, 0], N=[0, -1]), dict(C=[0, 0], A=[1, 0], N=[.1, 1]),
-                     dict(C=[0, 0], A=[2, 0], N=[0, 1])):
+        for room, why in ((dict(C=[0, 0], A=[1, 0], N=[0, -1]), "mirrored or skewed"),
+                          (dict(C=[0, 0], A=[.8, .6], N=[-.8, .6]), "mirrored or skewed"),
+                          (dict(C=[0, 0], A=[2, 0], N=[0, 1]), "not unit length"),
+                          (dict(C=[0, 0], A=[.7, .72], N=[-.72, .7]), "not unit length")):
             self.make(entry(), cfg=dict(name="Queensboro Plaza", ply="public/scene.ply", scale=1, floor=0, room=room))
-            self.assertIn("room frame", self.export(fail=True))
+            error = self.export(fail=True)
+            self.assertIn("room frame", error)
+            self.assertIn(why, error)
             self.assertFalse(self.folder.exists())
         self.export("--format", "csv")
 
