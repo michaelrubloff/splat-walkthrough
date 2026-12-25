@@ -480,3 +480,26 @@ test("changing the imported blur limit changes the printed percentage", timeout,
     assert.ok(line.includes("limit " + Number((limit * 100).toFixed(6)) + " %"), line);
   } finally { hook.deregister(); }
 });
+
+test("gfx-add asks for the placement sheet only with picture data, and clears an old one", timeout, t => {
+  const { p, run, output } = checkedProject(t, [examples.board, examples.route]);
+  const old = ["placement.jpg", "placement-2.jpg"].map(name => "tools/out/gfx/" + name), kept = "tools/out/gfx/placement-mine.jpg";
+  p.write("fake.cjs", p.read("fake.cjs").replace("const child =", 'fs.writeFileSync("spawn.json",JSON.stringify(args)); const child ='));
+  for (const name of [...old, kept]) p.write(name, "old");
+  const without = run();
+  assert.equal(without.status, 0, without.stderr + without.stdout);
+  assert.deepEqual(JSON.parse(p.read("spawn.json")),
+    ["-I", "tools/gfxstills.py", "--tiles-file", "tools/out/gfx/tiles.json", "--out", "tools/out/gfx/sheet.jpg"]);
+  for (const name of old) assert.ok(!existsSync(join(p.root, name)), name);
+  assert.equal(p.read(kept), "old");
+  p.write("new.json", JSON.stringify({ items: [wall, { name: "route", mode: "lie", gap: 0, limit: 0.03, points: [] }] }));
+  const placed = run();
+  assert.equal(placed.status, 0, placed.stderr + placed.stdout);
+  assert.deepEqual(JSON.parse(p.read("spawn.json")).slice(-2), ["--placement", output]);
+  // What the side cut needs: which way the piece is fixed, and its face.
+  const [board, route] = JSON.parse(p.read(output)).items;
+  assert.equal(board.face.length, 4);
+  assert.ok(Math.abs(Math.hypot(...board.dir) - 1) < 1e-9 && board.dir[1] === 0);
+  assert.deepEqual(route.dir, [0, -1, 0]);
+  assert.equal(route.face, undefined);
+});

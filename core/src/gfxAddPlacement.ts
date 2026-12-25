@@ -216,6 +216,7 @@ export function pieceOutline(it: GfxItem, frame: Frame, cam: PhoneCam, motion: W
   }
   const line = (a: V3, b: V3) => edge(t => lerp(a, b, t));
   const contact = contactOf(it);
+  let face: V3[] | undefined;
   if (it.kind === "route" || it.kind === "paint") {
     const strip = groundStrip(it);
     edge(t => strip(t, 0));
@@ -242,6 +243,7 @@ export function pieceOutline(it: GfxItem, frame: Frame, cam: PhoneCam, motion: W
         line(at(right, 0, post.z), at(right, post.bottom, post.z));
       }
     }
+    face = [a, b, c, d];
     line(a, b);
     line(b, d);
     line(d, c);
@@ -271,6 +273,6 @@ export function pieceOutline(it: GfxItem, frame: Frame, cam: PhoneCam, motion: W
       }
     }
   }
-  return { outline, world: positions, lens: frame.pos, facing: facing(it), approximate: it.kind === "title",
+  return { outline, world: positions, lens: frame.pos, facing: facing(it), dir: contact.dir, face, approximate: it.kind === "title",
     contacts: contact.points.map(p => ({ ...p, pixel: pixel(p.at) })) };
 }

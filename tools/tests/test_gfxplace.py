@@ -1,4 +1,5 @@
-"""End-to-end measurements on generated PLYs. Every measurement runs under a process timeout."""
+"""Measurements and the placement sheet on generated scans. Every measurement runs under a process timeout."""
+import faulthandler
 import json
 import math
 import os
@@ -10,6 +11,7 @@ import tempfile
 import unittest
 
 import numpy as np
+from PIL import Image
 
 from test_wallat import lattice, write_ply
 
@@ -260,3 +262,192 @@ class PlacementTests(unittest.TestCase):
         self.assertIn("items", json.loads(self.path.read_bytes()))
         self.assertEqual(self.cover(xyz, {"mode": "wall"}), original)
         self.assertIn("error", json.loads(self.path.read_bytes()))
+
+
+def wall_board(gap=0.06, **extra):
+    """A 0.5 m board that faces +z in front of a wall at z = 0, and the film's picture data for it."""
+    corners = [[-0.25, 1.25, gap], [0.25, 1.25, gap], [-0.25, 0.75, gap], [0.25, 0.75, gap]]
+    order = [0, 1, 3, 2, 0]
+    sides = [np.linspace(corners[i], corners[j], 17) for i, j in zip(order, order[1:])]
+    pixels = [np.column_stack([960 + 800*s[:, 0], 540 - 800*(s[:, 1] - 1)]).tolist() for s in sides]
+    return dict(dict(name="board", kind="board", mode="wall", frame=7, dir=[0, 0, -1], facing=[0, 0, 1], lens=[0, 1, 4],
+                     gap=gap, limit=0.03, worst=dict(label="middle", gap=gap), points=[dict(label="middle", gap=gap)],
+                     contacts=[dict(label="middle", at=[0, 1, gap], pixel=[960, 540])], face=corners,
+                     outline=pixels, world=[s.tolist() for s in sides], endBlurShare=0.031), **extra)
+
+
+def splats(xyz, color=(0.2, 0.4, 0.9)):
+    xyz = np.asarray(xyz, dtype=float)
+    return dict(x=xyz[:, 0], h=xyz[:, 1], z=xyz[:, 2], op=np.full(len(xyz), 0.9), col=np.tile(color, (len(xyz), 1)))
+
+
+class PlacementSheetTests(unittest.TestCase):
+    def setUp(self):
+        faulthandler.dump_traceback_later(60, exit=True)
+        self.addCleanup(faulthandler.cancel_dump_traceback_later)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        sys.path.insert(0, str(TOOLS))
+        self.addCleanup(sys.path.remove, str(TOOLS))
+        import gfxplace
+        self.tool = gfxplace
+        self.wall = splats(plane([0, 0, -1], center=(0, 1, 0), size=1))
+
+    def still(self, frame=7, size=(1920, 1080), color=(180, 20, 20)):
+        path = self.root / f"{frame}.png"
+        Image.new("RGB", size, color).save(path)
+        return path
+
+    def sheets(self, *items, size=(1920, 1080), world=None, images=None):
+        images = {it["frame"]: self.still(it["frame"], size) for it in items} if images is None else images
+        return self.tool.sheets(dict(size=list(size), items=list(items)), images, world or self.wall)
+
+    @staticmethod
+    def near(image, color, tolerance=12):
+        return (np.abs(np.asarray(image, dtype=int) - color) <= tolerance).all(axis=2)
+
+    def test_three_columns_with_an_outline_only_on_the_first(self):
+        (sheet,), messages = self.sheets(wall_board())
+        self.assertEqual(messages, [])
+        self.assertEqual(sheet.width, 1600)
+        red = self.near(sheet, (180, 20, 20))
+        self.assertTrue(red[150, 4] and red[150, 520] and red[150, 540] and red[150, 1060])
+        self.assertFalse(red[:, 528:536].any() or red[:, 1064:].any())
+        line = self.near(sheet, self.tool.LINE)
+        self.assertTrue(line[:297, :528].any())
+        self.assertFalse(line[:297, 528:1064].any())
+        self.assertTrue(line[:297, 1072:].any())  # the piece in the side cut
+        blue = self.near(sheet, (51, 102, 230), 3)
+        self.assertTrue(blue[:297, 1072:].any())  # the wall in its own color
+        self.assertFalse(blue[:, :1064].any())
+
+    def test_dashes_only_over_what_the_scan_covers(self):
+        item = wall_board()
+        points = np.concatenate([np.array(line) for line in item["world"]])
+        self.assertFalse(self.tool.hidden(self.wall, item["lens"], points).any())
+        # A dense post halfway to the board's right side.
+        post = np.random.default_rng(1).uniform([0.08, 0.5, 2.0], [0.2, 1.5, 2.1], (4000, 3))
+        world = {k: np.concatenate([self.wall[k], splats(post)[k]]) for k in self.wall}
+        hidden = self.tool.hidden(world, item["lens"], points)
+        self.assertTrue(hidden[points[:, 0] > 0.2].all())
+        self.assertFalse(hidden[points[:, 0] < 0.05].any())
+        (clear,), _ = self.sheets(item)
+        (sheet,), _ = self.sheets(item, world=world)
+
+        def drawn(image, x):  # the share of a side of the outline that is drawn
+            column = self.near(image.crop((x - 3, 100, x + 4, 197)), self.tool.LINE, 40).any(axis=1)
+            return column.mean()
+        left, right = round((960 - 200) * 0.275), round((960 + 200) * 0.275)
+        self.assertGreater(drawn(clear, right), 0.95)
+        self.assertGreater(drawn(sheet, left), 0.95)
+        self.assertTrue(0.3 < drawn(sheet, right) < 0.8, drawn(sheet, right))
+
+    def test_hidden_agrees_with_gfxcover(self):
+        rng = np.random.default_rng(2)
+        cloud = rng.uniform([-1, 0, 1], [1, 2, 3], (3000, 3))
+        world, lens = splats(cloud), np.array([0., 1, 4])
+        points = rng.uniform([-1, 0, -0.1], [1, 2, 0.1], (200, 3))
+        # gfxcover.py's covered(), with a grid over the same box.
+        lo = np.minimum(points.min(0), lens) - 1
+        hi = np.maximum(points.max(0), lens) + 1
+        dims = np.ceil((hi - lo) / 0.12).astype(int) + 1
+        grid = np.bincount(np.ravel_multi_index(((cloud - lo) / 0.12).astype(int).T, dims), weights=world["op"],
+                           minlength=int(dims.prod()))
+        expected = []
+        for p in points:
+            d = p - lens
+            length = np.linalg.norm(d)
+            t = np.arange(0.5, length - 0.5, 0.06)
+            q = ((lens + np.outer(t, d / length) - lo) / 0.12).astype(int)
+            expected.append(grid[np.unique(np.ravel_multi_index(q.T, dims))].sum() > 3)
+        self.assertTrue(any(expected) and not all(expected))
+        self.assertEqual(self.tool.hidden(world, lens, points).tolist(), expected)
+
+    def test_crop_stays_inside_the_frame_and_under_three_times(self):
+        for box in ([0, 0, 40, 30], [1900, 1060, 1920, 1080], [900, 500, 902, 501], [0, 0, 1920, 1080], [300, 200, 900, 260]):
+            with self.subTest(box=box):
+                x0, y0, x1, y1 = self.tool.crop_box(box, (1920, 1080), (528, 297))
+                self.assertTrue(0 <= x0 <= box[0] and 0 <= y0 <= box[1] and box[2] <= x1 <= 1920 and box[3] <= y1 <= 1080)
+                self.assertLessEqual(min(528 / (x1 - x0), 297 / (y1 - y0)), 3)
+        self.assertEqual(self.tool.crop_box([800, 400, 1200, 800], (1920, 1080), (528, 297)), (466, 300, 1533, 900))
+
+    def test_a_still_of_another_size_than_the_film(self):
+        item = wall_board()
+        (small,), _ = self.sheets(item)
+        doubled = dict(item, outline=(2 * np.array(item["outline"])).tolist(),
+                       contacts=[dict(item["contacts"][0], pixel=[1920, 1080])])
+        (large,), _ = self.sheets(doubled, size=(3840, 2160), images={7: self.still()})
+        self.assertEqual(small.tobytes(), large.tobytes())
+
+    def test_a_portrait_film(self):
+        item = wall_board()
+        item["outline"] = (np.array(item["outline"]) - [420, -420]).tolist()
+        (sheet,), messages = self.sheets(item, size=(1080, 1920))
+        self.assertEqual(messages, [])
+        red = np.argwhere(self.near(sheet, (180, 20, 20))[:, :528])
+        height, width = np.ptp(red, axis=0) + 1
+        self.assertAlmostEqual(width / height, 1080 / 1920, delta=0.01)
+
+    def test_five_pieces_make_two_sheets(self):
+        items = [wall_board(name=f"board{i}", frame=i) for i in range(5)]
+        (first, second), _ = self.sheets(*items)
+        self.assertEqual(first.height, 4 * second.height)
+
+    def test_the_bar_in_the_side_cut_is_as_long_as_the_gap(self):
+        per_meter = 528 / 1.5
+        for gap in (0.06, 0.2, -0.05):
+            with self.subTest(gap=gap):
+                (sheet,), _ = self.sheets(wall_board(gap))
+                bar = np.argwhere(self.near(sheet.crop((1072, 0, 1600, 297)), self.tool.BAR, 5))
+                self.assertAlmostEqual(np.ptp(bar[:, 1]) + 1, abs(gap) * per_meter, delta=3)
+        # A rod under a ceiling: the bar stands upright.
+        rod = wall_board(0.3, mode="hang", dir=[0, 1, 0], worst=dict(label="rod", gap=0.3), points=[dict(label="rod", gap=0.3)],
+                         contacts=[dict(label="rod", at=[0, 1.7, 0.3], pixel=None)])
+        ceiling = splats(plane([0, 1, 0], center=(0, 2, 0)))
+        (sheet,), _ = self.sheets(rod, world=ceiling)
+        bar = np.argwhere(self.near(sheet.crop((1072, 0, 1600, 297)), self.tool.BAR, 5))
+        self.assertAlmostEqual(np.ptp(bar[:, 0]) + 1, 0.3 * per_meter, delta=3)
+
+    def test_the_cut_is_at_the_rod_that_reaches_nothing(self):
+        contacts = [dict(label=k, at=[x, 1.7, 0], pixel=None) for k, x in (("left rod", -0.2), ("right rod", 0.2))]
+        item = wall_board(mode="hang", dir=[0, 1, 0], contacts=contacts, worst=dict(label="left rod", gap=0.01),
+                          points=[dict(label="left rod", gap=0.01), dict(label="right rod", gap=None)])
+        self.assertEqual(self.tool.shown_point(item)["label"], "right rod")
+        (sheet,), _ = self.sheets(item)
+        self.assertFalse(self.near(sheet.crop((1072, 0, 1600, 297)), self.tool.BAR, 5).any())
+        self.assertIn("no surface at right rod", self.tool.caption(item))
+
+    def test_caption(self):
+        self.assertEqual(self.tool.caption(wall_board()),
+                         "board   frame 7   gap +0.06 m at middle (limit 0.03 m)   blur at its softest end 3.1 % of the capitals")
+        self.assertIn("gap 0.00 m at middle", self.tool.caption(wall_board(-0.004)))
+        self.assertIn("overhangs 0.40 m right", self.tool.caption(wall_board(overhang=dict(right=0.4))))
+        self.assertIn("surface uncertain", self.tool.caption(
+            wall_board(points=[dict(label="middle", gap=0.06, surfaces=[-0.2, 0.06])])))
+        self.assertIn("outline approximate", self.tool.caption(wall_board(kind="title", approximate=True)))
+        self.assertIn("not its backing", self.tool.caption(wall_board(kind="neon")))
+        free = dict(name="arrow", kind="arrow", mode="free", frame=1, points=[], gap=None)
+        self.assertEqual(self.tool.caption(free), "arrow   frame 1   free standing, no gap to measure")
+
+    def test_a_piece_that_cannot_be_drawn_leaves_the_others(self):
+        good, bad = wall_board(), wall_board(name="bad", contacts=[])
+        lost = wall_board(name="lost", frame=8)
+        sheets, messages = self.sheets(good, bad, lost, images={7: self.still()})
+        self.assertEqual(sheets[0].tobytes(), self.sheets(good)[0][0].tobytes())
+        self.assertEqual(len(messages), 2)
+        self.assertRegex(messages[0], "^placement sheet leaves out bad: ")
+        self.assertEqual(messages[1], "placement sheet leaves out lost: no still of frame 8 with graphics")
+
+    def test_free_ground_and_edge_on_pieces_draw(self):
+        ground = [wall_board(name=k, kind=k, mode="lie", dir=[0, -1, 0]) for k in ("paint", "route")]
+        for item in ground:
+            del item["face"], item["facing"]
+        arrow = wall_board(name="arrow", kind="arrow", mode="free", dir=None, points=[], contacts=[])
+        arrow["gap"] = None
+        for key in ("face", "facing", "worst", "limit"):
+            del arrow[key]
+        blade = wall_board(name="blade", kind="blade")
+        blade["face"] = [[0, 1.25, 0.6], [0, 1.25, 0.1], [0, 0.75, 0.6], [0, 0.75, 0.1]]
+        sheets, messages = self.sheets(*ground, arrow, blade)
+        self.assertEqual((len(sheets), messages), (1, []))

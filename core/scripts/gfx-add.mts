@@ -2,7 +2,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import {
-  closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync,
+  closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -354,13 +354,13 @@ type Projection = { fps: number; frames: number; items: {
   caps?: number[]; blurPx?: number[];
 }[] };
 
-async function renderStills(pieces: TilePiece[], extras: Extras): Promise<string> {
+async function renderStills(pieces: TilePiece[], extras: Extras, placed: boolean): Promise<string> {
   const tiles = buildTiles(pieces, existsSync("tools/out/gfx/light-checked.json"));
   // In a file, not on the command line: a dozen ground pieces in view of each other pass Windows' 32,767 characters.
   mkdirSync("tools/out/gfx", { recursive: true });
   writeFileSync(tilesFile, JSON.stringify(tiles));
   const child = spawn(python.exe, ["-I", "tools/gfxstills.py", "--tiles-file", tilesFile,
-    "--out", "tools/out/gfx/sheet.jpg"], { stdio: ["ignore", "pipe", "inherit"] });
+    "--out", "tools/out/gfx/sheet.jpg", ...(placed ? ["--placement", outlineFile] : [])], { stdio: ["ignore", "pipe", "inherit"] });
   const labels = new Map(tiles.map(t => [t.label, t]));
   const light: string[] = [];
   const visible = new Map<string, string>();
@@ -393,11 +393,15 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, saved
   let projection: Projection | undefined;
   let exportText = "";
   let placementError: string | undefined;
+  let placed = false; // picture data for the placement sheet was written in this run
   const notMeasured = (reason: string) => "placement not measured: " + reason.replace(/\s*[\r\n]+\s*/g, " ");
   if (checks) {
     try {
       rmSync(placementFile, { force: true });
       rmSync(outlineFile, { force: true });
+      for (const name of existsSync("tools/out/gfx") ? readdirSync("tools/out/gfx") : []) {
+        if (/^placement(-\d+)?\.jpg$/.test(name)) rmSync(join("tools/out/gfx", name), { force: true });
+      }
     } catch (error) {
       placementError = message(error);
     }
@@ -507,6 +511,7 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, saved
       if (stills && pictures.length) {
         mkdirSync("tools/out/gfx", { recursive: true });
         replaceFile(outlineFile, JSON.stringify({ size: cam.frameSize, items: pictures }));
+        placed = true;
       }
       for (const [name, rows] of additions) extras[name].push(...rows);
     } catch (error) {
@@ -525,7 +530,7 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, saved
     replaceFile(savedFile, JSON.stringify(savedForChecks, null, 2) + "\n");
   }
   if (!stills) return;
-  const sheet = await renderStills(tilePieces, extras);
+  const sheet = await renderStills(tilePieces, extras, placed);
   for (const it of selected) for (const added of extras[it.name].slice(printed.get(it.name))) console.log(`${it.name}  ${added}`);
   console.log(sheet);
 }
