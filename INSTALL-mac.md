@@ -17,7 +17,8 @@ Read this block first, then follow the steps below in order.
   burned-in subtitles need.
 - **Don't install an engine and don't search the disk for scans.** If the user has already named a scan, pass it to
   setup with `--scan`; it then renders 2 seconds to prove the machine works (and installs the default engine, about
-  700 MB, once for this machine, in `~/splat-engines`). Otherwise leave it out.
+  700 MB, once for this machine, in `~/splat-engines`). Otherwise leave it out. A scan that is not a plain PLY also
+  downloads a converter there (about 250 MB, once for this machine). The original PLY is best if the user has it.
 - **The user must do two things themselves,** because you can't: click Install in Apple's developer-tools window
   (step 1), and type their password into Terminal for Homebrew's installer (step 2). Tell them how to open Terminal
   (below) and give them the exact line to paste.

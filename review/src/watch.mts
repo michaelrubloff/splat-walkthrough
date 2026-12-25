@@ -4,7 +4,7 @@ import { basename, join, relative, resolve, sep } from "node:path";
 import type { PageBuild } from "./build.mts";
 import type { FilmDoc } from "./film-types.ts";
 import type { EntryRef, JsonValue } from "./filmEdit-types.ts";
-import { coveredPath, openHistory, outsideLabel } from "./history.mts";
+import { coveredPath, openHistory } from "./history.mts";
 import type { RenderState } from "./render-types.ts";
 
 export type FilmTimings = { debounceMs: number; exportMs: number; bundleMs: number; totalMs: number };
@@ -624,12 +624,16 @@ export const watchProject = (
   };
 
   const history = openHistory(root, () => safeEmit({ type: "history" }));
-  const observeHistory = (rels: string[]) => {
+  let historyTimer: ReturnType<typeof setTimeout> | undefined;
+  const observeHistory = (rels?: string[]) => {
+    clearTimeout(historyTimer);
     try {
-      return history.record(rels, "outside", outsideLabel);
+      if (rels) {
+        historyTimer = setTimeout(observeHistory, DEBOUNCE_MS);
+        history.observe(rels);
+      } else history.flushNewFiles();
     } catch (err) {
       safeEmit({ type: "error", message: oneLineError(err) });
-      return null;
     }
   };
 
@@ -1063,6 +1067,7 @@ export const watchProject = (
       waiting.forEach(r => r.reject(new Error("The window closed.")));
       waiting = [];
       if (closed) return;
+      observeHistory();
       closed = true;
       if (filmTimer !== null) {
         clearTimeout(filmTimer);

@@ -228,10 +228,10 @@ test("focus compares blur with capitals on the same clear reading frame, across 
   // The sharp frames are before settle, covered, out of frame, or after removal. The best clear frame is 7.
   const blur = [0, 0, 4, 0, 4, 5, 7, 5, 8, 0];
   assert.match(formatReport([check(blur)], {}), /WARNING .*1\.75 s, blur radius 5\.0 px against 50\.0 px capitals/);
-  const once = blur.map((px, f) => f === 7 ? 2.4 : px);
+  const once = blur.map((px, f) => f === 7 ? 1.9 : px);
   assert.match(check(once).warnings.join(" "), /lacks 0.5 s/, "one sharp frame");
   assert.match(check(once, []).warnings.join(" "), /lacks 0.5 s/, "two disconnected sharp frames");
-  const consecutive = once.map((px, f) => f === 8 ? 0.9 : px);
+  const consecutive = once.map((px, f) => f === 8 ? 0.7 : px);
   assert.doesNotMatch(check(consecutive).warnings.join(" "), /lacks 0.5 s/, "two consecutive frames at 4 fps");
   assert.match(check(consecutive).focusNote!, /First clear frame is soft/);
   assert.doesNotMatch(check(blur, [1, 2, 4, 5, 6, 7, 8]).warnings.join(" "), /lacks 0.5 s/, "never clear");
@@ -253,7 +253,7 @@ test("both printed depths meet the film lens and capital checks at the stated ti
 
 test("a focus interval between two centimeter marks gives no depth recommendation", timeout, () => {
   assert.equal(depthAdvice(2.005, 1000, 0, 394, 1),
-    "No depth around focus keeps blur under 5% of the capitals at the reported precision.");
+    "No depth around focus keeps blur under 4% of the capitals at the reported precision.");
 });
 
 test("the report identifies the lettering drawn after depth of field", timeout, () => {
@@ -272,7 +272,7 @@ test("applying the printed t0 and until gives fifteen consecutive sharp clear fr
   const check = (t0: number, until: number) => {
     const done = Math.round((t0 + settle) * fps), f1 = Math.round(until * fps);
     const item = {name: "West", done, f1, settle, inFrame: indices.map(f => +(f >= t0 * fps && f < f1)),
-      caps: indices.map(() => 40), blurPx: indices.map(f => f >= first && f < end ? 1.99 : 2)};
+      caps: indices.map(() => 40), blurPx: indices.map(f => f >= first && f < end ? 1.59 : 1.6)};
     cover.items[0].rows = indices.filter(f => f >= done && f < f1 && (f - done) % cover.step === 0).map(f => [f / fps, 0]);
     return summarizeChecks({fps, frames, focus: indices.map(() => 12), items: [item]}, "", cover, [pieces[0]])[0];
   };
@@ -303,7 +303,7 @@ test("a timing suggestion respects a camera wake and the resulting coverage samp
   assert.match(check(50 / fps)!, /No verified timing edit/);
 });
 
-test("focus warns at 4.4 px blur on 45 px capitals, passes at 2.2 px, and prints 5% when no depth fits", timeout, () => {
+test("focus warns at 4.4 px blur on 45 px capitals, passes at 1.7 px, and prints 4% when no depth fits", timeout, () => {
   const frames = 10, fps = 4;
   const item = { ...projection.items[0], done: 1, f1: 9, inFrame: Array(frames).fill(1), caps: Array(frames).fill(45) };
   const cover = { fps, step: 1, items: [{ name: "West", kind: "title", ground: false,
@@ -314,9 +314,9 @@ test("focus warns at 4.4 px blur on 45 px capitals, passes at 2.2 px, and prints
   const soft = check(4.4);
   assert.match(soft.warnings.join(" "), /WARNING - lettering lacks 0\.5 s/);
   assert.ok(!soft.warnings.some(w => w.startsWith("FAIL")), "stays a warning");
-  assert.deepEqual(check(2.2).warnings, []);
+  assert.deepEqual(check(1.7).warnings, []);
   assert.equal(depthAdvice(2.005, 1000, 0, 394, 1),
-    "No depth around focus keeps blur under 5% of the capitals at the reported precision.");
+    "No depth around focus keeps blur under 4% of the capitals at the reported precision.");
 });
 
 test("doneTileFrame picks the sharpest clear frame (earliest on a tie) when caps and blurPx are given", timeout, () => {

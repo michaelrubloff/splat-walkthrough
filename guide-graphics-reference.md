@@ -282,7 +282,7 @@ What `node scripts/gfx-add.mts` refuses, and what it reports, beyond the guide's
 - **Light check.** A light pair that changed nothing (the piece out of view there) is not counted; the helper says `light
   not checked` and the next run checks it again.
 - **Focus and done tiles.** The focus check warns (without failing the run) when lettering lacks 0.5 s of continuous
-  clear frames with blur radius under 5 % of its capital height. When blur is measured, a piece's done tile and
+  clear frames with blur radius under 4 % of its capital height. When blur is measured, a piece's done tile and
   self-lit pair use the sharpest finished, in-frame, clear frame (earliest on a tie); ground pieces keep their largest
   footprint frame.
 

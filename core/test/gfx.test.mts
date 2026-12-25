@@ -1492,9 +1492,17 @@ const meshesOf = (gfx: { objects: InstanceType<typeof THREE.Object3D>[] }) => {
   for (const root of gfx.objects) root.traverse(o => { if (o instanceof THREE.Mesh) meshes.push(o); });
   return meshes;
 };
-/** The geometry, the transforms and the material programs of a built piece, as one hash. */
+/**
+ * Shader text with its decimals at 9 significant digits, all that an f32 holds. Math.pow's last bit differs between Node 22
+ * and 24, so a constant that went through the sRGB curve prints differently (1.0757711759433242 or ...244).
+ */
+const f32Text = (code: string) => code.replace(/\b\d+\.\d+(?:e[+-]?\d+)?/g, n => String(+(+n).toPrecision(9)));
+/**
+ * The geometry, the transforms and the material programs of a built piece, as one hash. "f32" hashes the programs as
+ * [f32Text]: use it for a piece whose shader holds constants from Math.pow.
+ */
 const fingerprint = (gfx: { objects: InstanceType<typeof THREE.Object3D>[]; update(t: number): void }, times: number[],
-  shaders = false) => {
+  shaders: boolean | "f32" = false) => {
   const hash = createHash("sha256");
   for (const time of times) {
     gfx.update(time);
@@ -1511,7 +1519,8 @@ const fingerprint = (gfx: { objects: InstanceType<typeof THREE.Object3D>[]; upda
         if (!shaders) hash.update(material.customProgramCacheKey());
         else {
           const built = buildShaders("WGSL", Array.isArray(mesh.material) ? new THREE.Mesh(mesh.geometry, material) : mesh);
-          hash.update(built.vertexShader + built.fragmentShader);
+          const code = built.vertexShader + built.fragmentShader;
+          hash.update(shaders === "f32" ? f32Text(code) : code);
         }
       }
     }
@@ -4457,7 +4466,7 @@ test("under grime every kind and design keeps wear on every flat part; only roun
 
 test("the other sign, blade and pylon designs keep their geometry and fitted shaders", { timeout: 60_000 }, async t => {
   // Fingerprints of the settled pieces on 3e262d3, including their generated WGSL.
-  const siblings: [GfxItem, string][] = [
+  const siblings: [GfxItem, string, "f32"?][] = [
     [fittedSign("enamel"), "102c4bc6fd9d8ef6b5e0f40a926c79434b9a34c83e6608cb017f3f100cff8381"],
     [baseBlade, "96d14b7169d40e6cc73065e1eeea6c2e085d71f4765bee802bb4c9d147b49a26"],
     [bladeItem("wroughtIron"), "813793771671f37aa09960b85d73db24c4a810c2fb021308101043924caaa670"],
@@ -4466,14 +4475,14 @@ test("the other sign, blade and pylon designs keep their geometry and fitted sha
     // parkTimber post grain switched from [4, 38, 4] to [38, 4, 38]; glassSteel and digital are unchanged.
     [pylonItem("parkTimber"), "559a472622a613f11e44aa5a0032c1662eb48524b459605b6e2893f7a343b8ef"],
     [pylonItem("glassSteel"), "a9dfbe731c6a06ae09abba53e73dbb83c57320457155d5b434ab783667f3b171"],
-    [pylonItem("digital"), "7d2a7c978b72b0a4664c99303b899ae11575c59ec7e8517cd6ea9ae98b302f9e"],
+    [pylonItem("digital"), "50a8b8e93a1835ad7aa2deac2b96e5673f5a1125ef7d3f624dfdbf56392f921e", "f32"], // its lamp colors go through the sRGB curve
   ];
   await withSignDoc(async () => {
-    for (const [item, hash] of siblings) {
+    for (const [item, hash, precision] of siblings) {
       const e = sceneEngine();
       const gfx = await buildGfx(e, signCfg([item]));
       t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
-      assert.equal(fingerprint(gfx, [6], true), hash, item.design ?? item.kind);
+      assert.equal(fingerprint(gfx, [6], precision ?? true), hash, item.design ?? item.kind);
     }
   });
 });

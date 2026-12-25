@@ -192,3 +192,47 @@ test("the injected program counters preserve receiver, return values and async m
   assert.deepEqual(lines, ["[build] createShaderModule", "[build] createRenderPipelineAsync",
     "[build] createComputePipeline", "[build] createRenderPipeline", "[build] createComputePipelineAsync"]);
 });
+
+test("look checks cycle valid ids and write fitted effects, glow and background for the fresh load", bounded, async () => {
+  const { lookSource, lookCycle } = await import("../scripts/cases.mts");
+  assert.equal(parseOptions([...args, "--checks", "looks,memory", "--with-looks"]).withLooks, true);
+  const doc = { ...film, values: { effects: [{}, { look: "old" }] }, looks: [
+    { id: "blue", cues: [{ kind: "night" }], fx: { glow: 0.3 }, background: { color: [0, 0, 1] } },
+    { id: "bad", problem: "broken" }, { id: "snow" },
+  ] } as unknown as FilmDoc;
+  assert.deepEqual(lookCycle(doc), ["blue", "snow"]);
+  const next = lookSource(src.replace("},];", "}, {look:'old'}];") +
+    "export const BACKGROUND: Background | null = null;\nexport const FX_LOOK: FxLook = { glow: 1, glowKey: 1 };\n", doc, doc.looks![0]);
+  assert.match(next, /from: \[1,2,3\]/);
+  assert.doesNotMatch(next, /old/);
+  assert.match(next, /night/);
+  assert.match(next, /glow.*0\.3/);
+  assert.match(next, /color/);
+});
+
+test("the temporary look write marks fitted cues so a film event cannot preview them twice", bounded, async () => {
+  const { lookSource } = await import("../scripts/cases.mts");
+  const blue = { id: "blue", cues: [{ kind: "night" }], background: null } as never;
+  assert.match(lookSource(src, film, blue), /"look":"blue"/);
+});
+
+test("a single valid look alternates with the film for exactly fifty memory switches", bounded, async () => {
+  const { lookCycle } = await import("../scripts/cases.mts");
+  assert.deepEqual(lookCycle({ ...film, looks: [{ id: "blue" }] } as FilmDoc), ["blue", null]);
+});
+
+test("looks are checked only when asked for, so a plain run keeps its list", bounded, () => {
+  assert.deepEqual(parseOptions(args).checks, ["cases", "pick", "memory", "failure", "legacy", "apply"]);
+  assert.equal(parseOptions(args).withLooks, false);
+  assert.deepEqual(parseOptions([...args, "--checks", "looks"]).checks, ["looks"]);
+});
+
+test("a look with a background is skipped, with the reason, on a film that has no line to write it into", bounded, async () => {
+  const { lookSkip } = await import("../scripts/cases.mts");
+  const look = (background: unknown, problem: string | null = null) => ({ id: "blue", cues: [], background, problem }) as never;
+  const color = { color: [0, 0, 1] };
+  assert.match(lookSkip(src, look(color))!, /src\/blocking\.ts has no BACKGROUND line/);
+  assert.equal(lookSkip(src, look(null)), undefined);
+  assert.equal(lookSkip(src + "export const BACKGROUND: Background | null = null;\n", look(color)), undefined);
+  assert.equal(lookSkip(src, look(color, "broken")), "broken");
+});

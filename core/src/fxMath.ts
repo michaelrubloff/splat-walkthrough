@@ -26,6 +26,25 @@ export type { Vec3Mut, Vec3Tuple };
 
 export type FxItemOf<K extends FxItem["kind"]> = Extract<FxItem, { kind: K }>;
 
+/** What a single scan can retain at a chosen time. Pattern layout and night extras refine the kind. */
+export const FX_SAVE = {
+  dissolve: { save: "yes", sentence: "Dust freezes at the chosen moment." },
+  scan: { save: "yes", sentence: "The scan wave freezes at the chosen moment." },
+  unroll: { save: "yes", sentence: "The unroll freezes at the chosen moment." },
+  ripple: { save: "yes", sentence: "The ripple freezes at the chosen moment." },
+  night: { save: "partly", sentence: "Night colors and the lit pick stay. Stars and the sky cannot be saved." },
+  snow: { save: "partly", sentence: "Settled snow uses this lens position. Haze and falling flakes cannot be saved." },
+  pattern: {
+    save: "yes", sentence: "The pattern freezes at the chosen moment.",
+    volumetric: { save: "partly", sentence: "Each copy adds splats. Added copies lose their view-dependent shine." },
+    passthrough: { save: "no", sentence: "This pattern leaves the scan unchanged." },
+  },
+  morph: { save: "no", sentence: "A morph shows two scans. Save each place separately." },
+} as const satisfies Record<FxItem["kind"], {
+  save: "yes" | "partly" | "no"; sentence: string;
+  volumetric?: { save: "partly"; sentence: string }; passthrough?: { save: "no"; sentence: string };
+}>;
+
 // ---- constants shared by the GLSL functions and the TypeScript evaluators ----
 
 /** Kinds that also change a sky file drawn with the place (its light and weather; nothing of it is moved). */
@@ -280,7 +299,7 @@ export function sceneLightAt(def: FxDef, t: number, place = 0): SceneLight {
 export const fxNightSky = (
   it: Pick<FxItemOf<"night">, "t0" | "fall" | "tDawn" | "rise" | "sky">,
   t: number,
-): { top: [number, number, number]; low: [number, number, number] } | null => {
+): { top: [number, number, number]; low: [number, number, number]; ground?: number } | null => {
   if (!it.sky) return null;
   const n = smooth64((t - it.t0) / it.fall) * (1 - smooth64((t - it.tDawn) / it.rise));
   const { day, night: dark } = it.sky;
@@ -295,6 +314,8 @@ export const fxNightSky = (
       day[1][1] + (dark[1][1] - day[1][1]) * n,
       day[1][2] + (dark[1][2] - day[1][2]) * n,
     ],
+    // only while a flat day still shows: a settled night, and every other sky, keeps the ordinary ground
+    ...(it.sky.dayFlat && n < 1 && { ground: 1 + (FX_NIGHT.skyGroundScale - 1) * n }),
   };
 };
 
@@ -302,7 +323,7 @@ export const fxNightSky = (
 export const fxSkyAt = (
   def: Pick<FxDef, "items">,
   t: number,
-): { top: [number, number, number]; low: [number, number, number] } | null => {
+): { top: [number, number, number]; low: [number, number, number]; ground?: number } | null => {
   for (let k = 0; k < def.items.length; k++) {
     const it = def.items[k];
     if (it.kind === "night" && it.sky) return fxNightSky(it, t);
@@ -327,6 +348,17 @@ export const FX_SKY_QUAD_FRAG =
   `void main(){ vec2 p = (vUv * 2.0 - 1.0) * tanv; vec3 r = normalize(fw + rt * p.x + up * p.y);\n` +
   `  vec3 c = mix(low, top, pow(clamp(r.y, 0.0, 1.0), ${glFloat(FX_NIGHT.skyZenithPow)}));\n` +
   `  c = mix(c, low * ${glFloat(FX_NIGHT.skyGroundScale)}, clamp(-r.y * ${glFloat(FX_NIGHT.skyGroundSlope)}, 0.0, 1.0));\n` +
+  `  gl_FragColor = vec4(c, 1.0); }`;
+
+/**
+ * The same backdrop with the ground's brightness as a uniform. Written as a + (b - a) * x, so that with both colors equal
+ * and `ground` 1 every pixel is exactly that color.
+ */
+export const FX_SKY_QUAD_FLAT_FRAG =
+  `uniform vec3 top; uniform vec3 low; uniform float ground; uniform vec3 fw; uniform vec3 rt; uniform vec3 up; uniform vec2 tanv; varying vec2 vUv;\n` +
+  `void main(){ vec2 p = (vUv * 2.0 - 1.0) * tanv; vec3 r = normalize(fw + rt * p.x + up * p.y);\n` +
+  `  vec3 c = low + (top - low) * pow(clamp(r.y, 0.0, 1.0), ${glFloat(FX_NIGHT.skyZenithPow)});\n` +
+  `  c += (low * ground - c) * clamp(-r.y * ${glFloat(FX_NIGHT.skyGroundSlope)}, 0.0, 1.0);\n` +
   `  gl_FragColor = vec4(c, 1.0); }`;
 
 /**

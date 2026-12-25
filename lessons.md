@@ -85,6 +85,7 @@ and the topic files are replaced by updates.
 - [exposure] Phone auto-exposure (AE) fights HDR-merged captures.
 - [reflections] Hot white blotches on glossy surfaces are baked reflections.
 - [ply-copy] Never edit the original PLY.
+- [scan-formats] Start from the original PLY; convert any other format once, beside the project.
 
 ### `lessons/delivery.md`: delivery and versions
 - [youtube] YouTube upload spec.
@@ -163,7 +164,7 @@ and the topic files are replaced by updates.
 - [project-disk] A project keeps only what cannot be made again; the rest has a clean command.
 
 ### `lessons/hyperframes.md`: the HyperFrames engine
-- [hf-timers] HyperFrames freezes the page's timers and clock during a render; Spark's sort needs real ones.
+- [hf-timers] HyperFrames freezes the page's timers and clock during a render; a sort that reads the GPU needs real ones.
 - [hf-gpu] `--start` / `--end` render on a software GPU without saying so.
 - [hf-sort] Older Spark projects count the frames whose sort did not settle. The count must be zero.
 - [hf-telemetry] Turn HyperFrames' telemetry off for every command.

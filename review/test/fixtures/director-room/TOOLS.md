@@ -97,13 +97,23 @@ on WebGPU in Remotion or HyperFrames.
 
 ```
 src/gfxItems.ts                       the items: places in the room frame (meters), sizes, text, the second each starts
+node scripts/gfx-add.mts              add, check and render stills for Library pieces from notes (--fields, --set, --dry-run, --stills-only, --no-stills, --python)
+                                      --stills-only runs export-gfx and gfxcover before the stills, prints the full check report, exits 1 on FAIL, and leaves src/gfxItems.ts and saved sizes unchanged
+tools/gfxstills.py --tiles-file <f> --out tools/out/gfx/sheet.jpg
+                                      render selected frames with graphics on and off (one launch per state). PlayCanvas
+                                      batches sparse frames in request order with original film inputs. gfx-add writes
+                                      the tiles to tools/out/gfx/tiles.json (--tiles <json> takes them inline).
+                                      Use --expect-only for the time estimate without rendering.
 tools/vclear.py <u> <v> ...           the ground and the underside of what is overhead at points of the room frame
+tools/wallat.py U,V,Y --toward U,V    the wall at a clicked point: which way it faces, how wide and how high it is flat
 tools/routeground.py U0,V0 U1,V1      the ground under a line, for a route item (--write stores it)
 tools/placesheet.py                   measure the palette and light in src/place.json before choosing a design
 tools/roadsurface.py U0,V0 U1,V1 --name <item>   measure ground height, light and holes for paint or a fitted route
 node scripts/export-gfx.mts           when each item draws, when it is in frame, how tall its text is
 tools/gfxcover.py                     when something in the scan is in front of an item (coarse: look at stills)
+tools/screenframes.py <clip> --name <n> --fps 30   a clip's (or a picture's) frames for a screen: public/screens/<n>/ (git-ignored); --probe: its size only
 debug noGfx                           the film without its graphics, to compare a still (ENGINE.md)
+debug screenTest                      a plain quad playing public/screens/<name>/ from tOn, to check playback (ENGINE.md)
 ```
 
 ## Effects (SKILL.md "Effects: a place turned into something else")
@@ -117,6 +127,42 @@ tools/plystats.py public/scene.ply    how far the capture's colors go over white
 tools/popcheck.py <video>             no flash and no dark frame
 ```
 
+## Check a look or export its track
+
+Put a look in `src/looks/<id>.json` and optional film settings in `src/looks/looks.json`.
+You can also pass a path ending in `.json` to try a file in place. Both commands fit the look to the walk
+and check it before writing anything.
+
+```
+node scripts/export-look.mts blue-night --out tools/out/looks/blue-night.json
+node scripts/export-track.mts --look blue-night --held
+node scripts/export-track.mts --look blue-night --at 2 --until 7
+node scripts/export-track.mts --look blue-night --at beat --moment beat=4
+node scripts/export-track.mts --look none
+```
+
+The track goes to `tools/out/track.<id>.json` unless you pass `--out`. Use `none` to remove marked effects
+for this export. Omit `--look` to export the film as written. Use `--from` only without a look.
+Both commands accept `--held` or `--at <seconds|name>` with an optional `--until <seconds>`.
+Use `--moment name=seconds` for each named time in `--at` or the fit. Missing names and unused assignments
+stop the export. Without a timing override the fit decides. If the fit omits timing, the engine uses
+`DEFAULT_WHEN` in `src/lookFit.ts`. A held look starts in the opening place. Set `"places": "all"` in
+the fit to include the other places. Passing effects play once. A fitted night sky replaces the film
+background: it fades from the film's own backdrop as night falls. A look's `background` is on for the whole film.
+Stars are kept in front of a sky file's dome. The distance comes from `skyNear` in `src/scene.json`, or is measured
+from the file. Both commands print what they chose. A fault in the film's own effects stops every look except `none`.
+A mistake in one look's fit stops only that look.
+If the resolved look says `needsMetering`, supply separate exposure data with `--exposure <file>`.
+Keep the film's `src/generated/exposure.json` unchanged.
+`tools/render_look.py <id|file>` does this for you and renders the video (ENGINE.md, "Render a look").
+
+A look may have up to 64 effects after copying them to places. Use whole counts of at most 100,000 flakes
+or stars per entry and 500,000 combined across all places, including defaults. Sizes and view distances
+are limited to 10,000 meters and speeds to 10,000 m/s. Pattern settings use `PATTERN_RANGES` in
+`src/morphlab/defaults.ts`, including limits of 6 emitters, 6 instances and 12 for symmetry.
+A look's name has at most 100 characters and its note 1,000. A look file and `looks.json` have at most 1 MB each.
+These limits apply to look files and their fit overrides. The id `none` is reserved for removing a look.
+
 ## A film of several places
 
 Each place is a capture surveyed on its own. Every survey and planning tool below takes `--place <name|index>` and
@@ -124,8 +170,9 @@ then works in that place's own frame, with its own files (`tools/out/clearance_1
 its entry in `src/generated/floors.json`). Without the flag a tool works on the first place, as in any project.
 
 ```
-tools/addplace.py <name> <ply> [--sky <ply>]   link another capture into public/ and add it to src/scene.json
-tools/addplace.py --sky <ply> [--place <name>] give a place a sky file; raises "far" to reach it, and records how near
+tools/addplace.py <name> <scan> [--sky <sky>]  link another capture into public/ and add it to src/scene.json; takes
+                                               the formats of scanin.py, and --lod <n> for an LCC or LCC2 level
+tools/addplace.py --sky <sky> [--place <name>] give a place a sky file; raises "far" to reach it, and records how near
                                                its dome comes ("skyNear": a night's stars must be nearer)
 tools/floorplane.py U,V U,V [--place ...]      a floor map for evenly sloping ground: one plane fitted along a line
 node scripts/portalcheck.mts                   the crossing check: through each ring once, well inside it, fully open;
@@ -141,9 +188,19 @@ is in that place.
 
 ## Stage 1: survey the capture
 
+`python -I tools/survey_status.py` reports setup, calibration and zero-based view coverage in one call.
+After looking at views, record them with `--reviewed 0,1 --people clear|found|uncertain --notes "observations"`.
+The ledger in `tools/out/survey-review.json` tracks scene and view contents plus file identities, sizes and
+modification times for PLYs in `public/`, including sky and other places. Changes invalidate coverage.
+It records inspection only. Resolve people permissions in Scene notes and run the pre-send checks.
+
 ```
 tools/plystats.py <ply>             splat count, bounds, axis histograms (find up and the floor), colors, scales
 tools/proj.py <ply> <out.png>       density projections onto the three axis planes
+tools/scanin.py                     used by new_scan.py and addplace.py, not run by itself: recognizes a scan and converts
+                                    compressed PLY, SPZ, SOG, .splat, .ksplat, LCC and LCC2 to a standard PLY beside the
+                                    project. First use downloads splat-transform (about 250 MB, in ~/splat-engines).
+                                    .ksplat, LCC and LCC2 are untested on real captures
 tools/scene.py                      scene access and one decoded splat array per capture in ~/splat-cache
 tools/floorfit.py [box] [--skip b]  floor plane in the room frame: slope (mm/m) and height, for leveling (scene.json rot)
 tools/walls.py h0,h1 U0,V0,U1,V1    wall line fits near seed segments (room frame)
@@ -238,3 +295,47 @@ on every file before it is sent (`tools/shotqa.py` runs it with the pop check an
 
 `README.md` has the "Scene notes" the survey wrote, and `STATE.md` what is approved, what is pending and the next
 step: a new session reads those two first.
+
+## Planning fix comparisons
+
+Before rendering a fix, run `python -I tools/fixplan.py --before versions/v1/timeline.json --after tools/out/timeline.json --ref out/film_master_v1.mp4 --video out/film_master_v2.mp4 --expect 3-5`.
+Include every edit window in `--expect` and add `--legacy-rng` if `src/blocking.ts` lacks `RANDOM_DRAWS`.
+It prints a full, prefix or manual plan without running it. Prefix clips use a fresh directory and ffmpeg `-n`.
+Master and prefix checks include `--no-audio-ok` because the picture precedes the mix. Check mixed share and
+delivery files separately without that flag. Follow the skill's `stages/5-fixes.md` for all delivery gates.
+
+## Profiling render and signage costs
+
+HyperFrames: add `--profile tools/out/profile.json --workers 1` to the normal render command.
+PlayCanvas: add `--profile tools/out/profile.json`. The JSON records wall-clock stages, including failures.
+Run `python -I tools/profile_report.py tools/out/hf_render.log` (or pc_render.log) for a compact log summary.
+HyperFrames separates screen preparation, animation update, rendering and frame intervals; PlayCanvas also reports
+build, browser/page load, readback, encoder backpressure and encoder flush. These overlap: never add them together.
+HyperFrames enables Radix piece timings with `--profile` or `--debug-opts profileGfx=true`. In Remotion use
+`"debug": {"profileGfx": true}` in the props file. The log includes probe wall time
+(including GPU/waits), synchronous construction and animation. First and warm samples are distinct. These are not
+per-piece GPU draw times. Profiling logs add overhead; use an unprofiled run for throughput comparisons.
+
+## Disk space
+
+From the skill folder, `python -I tools/clean.py <project>` lists what can be made again and how. To delete,
+name a category (`--caches`, `--drafts`, `--frames`, `--deps`) and add `--apply`. Projects share engine packages
+through links. Each project keeps its own bundle cache in `node_modules/.cache` `[shared-engine]`.
+
+The Python tools share one decoded array per capture in `~/splat-cache`. To put it elsewhere, set `SPLAT_CACHE`
+to the same absolute folder for the tools and cleaner. The key uses the decoder version, byte count and SHA-256
+of the first and last 4 MiB (all bytes up to 8 MiB). If only the middle of a larger file changes and the size
+stays the same, clear the cache before using it again. If the shared folder fails, the tools use `tools/out/`.
+Old projects keep their local `splats.npy` and `splats_<k>.npy` behavior until `tools/engine_sync.py` updates them.
+Updated tools ignore those unverified files. The project's `--caches` option still offers them for removal.
+
+Preview either kind of cache separately. Add `--apply` after checking the list.
+
+```
+python -I tools/clean.py --under <folder> --caches --older-than 30
+python -I tools/clean.py --shared-caches --older-than 30
+```
+
+The first command checks each local cache by its newest file modification. For decoded entries with a manifest,
+both commands use the last recorded open. Omit the age limit to include recent caches. A project's `--all`
+leaves the shared cache alone.

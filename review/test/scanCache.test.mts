@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { Splats } from "@sparkjsdev/radix/core";
+import { scanCacheKey } from "../src/build.mts";
 import { startServer } from "../src/server.mts";
 import { runScanCheck } from "../src/page/scanCheck.ts";
 
@@ -16,9 +17,54 @@ const hook = registerHooks({ resolve(name, context, next) {
 const project = await import("../../core/src/plyStream.ts").finally(() => hook.deregister());
 const decoder = "export function loadScanCache() {}";
 const version = JSON.parse(readFileSync(new URL("../node_modules/@sparkjsdev/radix/package.json", import.meta.url), "utf8")).version;
-const formatKey = createHash("sha256").update(decoder).update(version).digest("hex");
+const core = readFileSync(new URL("../node_modules/@sparkjsdev/radix/dist/radix-core.module.js", import.meta.url));
+const formatKey = createHash("sha256").update(decoder).update(version).update(createHash("sha256").update(core).digest()).digest("hex");
 const name = "scene.ply", stamp = "8-100";
 const state = { scanCacheKey: formatKey, scanCache: { [name]: { stamp, formatKey, bytes: 100 } } };
+
+function installRadix(root: string, bytes: string) {
+  const pkg = join(root, "node_modules/@sparkjsdev/radix");
+  mkdirSync(join(pkg, "dist"), { recursive: true });
+  writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@sparkjsdev/radix", version, main: "index.js" }));
+  writeFileSync(join(pkg, "index.js"), "");
+  const path = join(pkg, "dist/radix-core.module.js");
+  writeFileSync(path, bytes);
+  utimesSync(path, 100, 100);
+  return path;
+}
+
+test("scan key follows Radix bytes across installs with the same version", timeout, t => {
+  function key(bytes: string) {
+    const root = mkdtempSync(join(tmpdir(), "radix-key-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src/phone.ts"), 'export const ENGINE_KIND = "radix";');
+    writeFileSync(join(root, "src/plyStream.ts"), decoder);
+    installRadix(root, bytes);
+    return scanCacheKey(root);
+  }
+  const first = key("one");
+  assert.ok(first);
+  assert.equal(key("one"), first);
+  assert.notEqual(key("two"), first);
+});
+
+test("running server notices Radix changes and disables caching if core disappears", timeout, async t => {
+  const { root, request } = await fixture(t);
+  const path = installRadix(root, "one");
+  const key = async () => (await (await request("/api/state")).json()).scanCacheKey;
+  const first = await key();
+  assert.ok(first);
+  writeFileSync(path, "two");
+  utimesSync(path, 200, 200);
+  const second = await key();
+  assert.ok(second && second !== first);
+  writeFileSync(path, "three");
+  utimesSync(path, 200, 200);
+  assert.notEqual(await key(), second);
+  rmSync(path);
+  assert.equal(await key(), undefined);
+});
 
 test("a replaced PLY opens with a fresh stamp and uploads through the real HTTP routes", timeout, async t => {
   const { scan, request, stampOf, server, space } = await fixture(t);

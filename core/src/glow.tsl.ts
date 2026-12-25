@@ -7,7 +7,8 @@ import { fullScreenPass } from "./camera-sim.tsl.ts";
 import { FX_NIGHT } from "./fxMath.ts";
 import { PORTAL_GLOW } from "./portalMath.ts";
 
-export type Sky = { top: Color; low: Color };
+/** ground: how bright the ground is against the horizon, for a sky that stands in for a flat color. Omit it for any other. */
+export type Sky = { top: Color; low: Color; ground?: number };
 
 export function createSkyQuad(renderer: WebGPURenderer) {
   const top = uniform(new Vector3());
@@ -16,13 +17,25 @@ export function createSkyQuad(renderer: WebGPURenderer) {
   const projectionInverse = uniform(new Matrix4());
   const perspective = uniform(true);
   // FX_SKY_QUAD_FRAG blends by the world height of the ray through this pixel.
-  const quad = fullScreenPass(Fn(() => {
+  const height = () => {
     const ndc = vec2(screenUV.x, screenUV.y.oneMinus()).mul(2).sub(1);
     const view = projectionInverse.mul(vec4(ndc, 0.5, 1));
     const ray = perspective.select(view.xyz.div(view.w), vec3(0, 0, -1));
-    const y = normalize(rotation.mul(vec4(ray, 0)).xyz).y;
+    return normalize(rotation.mul(vec4(ray, 0)).xyz).y;
+  };
+  const quad = fullScreenPass(Fn(() => {
+    const y = height();
     const sky = mix(low, top, clamp(y, 0, 1).pow(FX_NIGHT.skyZenithPow));
     return vec4(mix(sky, low.mul(FX_NIGHT.skyGroundScale), clamp(y.mul(-FX_NIGHT.skyGroundSlope), 0, 1)), 1);
+  })());
+  // Built on first use, so that an ordinary sky compiles and draws what it always has. With both colors equal and
+  // ground 1, a + (b - a) * x is exactly that color in every pixel (FX_SKY_QUAD_FLAT_FRAG).
+  const ground = uniform(1);
+  let flat: typeof quad | undefined;
+  const flatQuad = () => flat ??= fullScreenPass(Fn(() => {
+    const y = height();
+    const sky = low.add(top.sub(low).mul(clamp(y, 0, 1).pow(FX_NIGHT.skyZenithPow)));
+    return vec4(sky.add(low.mul(ground).sub(sky).mul(clamp(y.mul(-FX_NIGHT.skyGroundSlope), 0, 1))), 1);
   })());
   const draw = (camera: Camera, sky: Sky) => {
     top.value.set(sky.top.r, sky.top.g, sky.top.b);
@@ -33,12 +46,16 @@ export function createSkyQuad(renderer: WebGPURenderer) {
     const previous = renderer.autoClear;
     renderer.autoClear = false;
     try {
-      quad.render(renderer);
+      if (sky.ground === undefined) quad.render(renderer);
+      else {
+        ground.value = sky.ground;
+        flatQuad().render(renderer);
+      }
     } finally {
       renderer.autoClear = previous;
     }
   };
-  return Object.assign(draw, { dispose: () => quad.material.dispose() });
+  return Object.assign(draw, { dispose: () => { quad.material.dispose(); flat?.material.dispose(); } });
 }
 
 export function createBloom(renderer: WebGPURenderer, target: RenderTarget, key: number = PORTAL_GLOW.defaultKey) {
