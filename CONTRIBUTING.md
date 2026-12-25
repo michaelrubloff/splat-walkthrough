@@ -18,13 +18,40 @@ with its numbers, and how it is enforced. Before you send it:
 ## Sending a code change
 - A change to the shared camera or to how an engine draws (`core/src/phone.ts`, `core/src/track.ts`,
   `core/src/camera-sim.ts`, an adapter's render path) that is not meant to change the picture: render the same
-  frames before and after and show that they are identical (`[same-frames]`; `adapters/README.md`, "Proving an
-  adapter").
+  frames before and after and show that they are identical (`[same-frames]`; "The render check" below, and
+  `adapters/README.md`, "Proving an adapter").
 - A change that is meant to change the picture: say what changes and attach stills of both.
 - A new check in `tools/preflight.py` or `tools/vidqa.py`: name the lesson it enforces.
 - Never rename something a project stores (a key in `src/scene.json`, `src/brand.json` or `src/blocking.ts`) without
   still reading the old name.
 - US spelling; "the agent", not a product name; LF line endings; `git diff --check` clean.
+
+### The render check
+
+`tools/parity.py` renders the same films with a base and a branch, compares the frames byte for byte, and exits 1 if
+anything differs. A new feature must leave films that do not use it unchanged, so run it for every branch that touches
+drawing. It needs a GPU, `npm ci` in `review/`, and a kit made once from two scans on the kit's volume:
+
+    python -I tools/parity.py kit --queensboro <scan.ply> --queensboro-sky <sky.ply> --chambers <scan.ply> --out <kit>
+
+Set `SPLAT_PARITY_KIT` to that folder. The three checks used most, each with a new folder for `--out`:
+
+    python -I tools/parity.py run --base origin/main --branch HEAD --out <folder>                  # films without the feature
+    python -I tools/parity.py run --base origin/main --branch HEAD --checks window --out <folder>  # the review window's frames and keys
+    python -I tools/parity.py run --base origin/main --branch HEAD --checks time --out <folder>    # ms per frame
+
+- `HEAD` checks the last commit. To include uncommitted changes, give the checkout's folder instead (`--branch .`).
+- A branch that is behind its base shows the base's newer changes as differences. The report says so and names the commit
+  to use as `--base` instead.
+- `--quick` runs three films instead of all. `--backends webgl2` forces WebGL2. `--help` lists the rest.
+- Read `report.md`. For each frame that differs it gives the largest and mean pixel difference and a crop of both sides.
+- A run that stops early still leaves a report, marked NOT COMPLETE, and does not exit 0. A browser that did not start is
+  tried once more and the report says "retried". Pictures that differ are never tried again.
+- Only one check uses the GPU at a time on a machine. For any other GPU work beside it, take the same lock:
+  `python -I tools/gpulock.py run -- <command>`.
+- The films are in `tools/paritylib/films/`, with walks that fit the Queensboro Plaza and Chambers Street scans. For your
+  own scans, change the scene and walk files there until the lens sees the scan. A feature that adds a kind of film
+  adds it to `films.json`.
 
 ### Updating Radix
 
