@@ -8,14 +8,14 @@ import { test, type TestContext } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { EXIT_DELAY_MS, createReviewServer } from "../mcp/server.mts";
+import { EXIT_DELAY_MS, createLeave, createReviewServer } from "../mcp/server.mts";
 import type { ToolOptions } from "../mcp/tools.mts";
 import { CHECKOUT_MS, START_HINT, setAnswerTap, startCheckin } from "../mcp/windowClient.mts";
 import { killProcessTreeSync } from "../src/renderRunner.mts";
 import type { ServerOptions } from "../src/server.mts";
 import { stateFilePath, writeState } from "../src/stateFile.mts";
 import { checkShape } from "./contractShape.mts";
-import { FAKE_JPEG_BASE64, SAMPLE_NOTE, SLOW, WAIT_MS, directorFixture, eventually, fakePageClient, removeTempProject, serve, stubPageBuild } from "./helpers.mts";
+import { FAKE_JPEG_BASE64, SAMPLE_NOTE, SLOW, WAIT_MS, directorFixture, eventually, fakePageClient, removeTempProject, serve, stopTimeouts, stubPageBuild } from "./helpers.mts";
 
 const T = SLOW;
 const contract = JSON.parse(readFileSync(join(import.meta.dirname, "contract", "v1.json"), "utf8")) as {
@@ -759,7 +759,7 @@ test("started through a junction or symlink to the skill folder, the server stil
 });
 
 test("the waits the server puts into its own exit end before a client may kill it, about 1.5 s after closing its input", T, () => {
-  // The tests below start a real server and wait long for it, so they say nothing about how soon it leaves.
+  // That the program keeps to these two is tested below, on a stopped clock.
   assert.ok(CHECKOUT_MS + EXIT_DELAY_MS < 1_500, `${CHECKOUT_MS} + ${EXIT_DELAY_MS} ms`);
 });
 
@@ -832,7 +832,7 @@ test("stopped by a signal (SIGINT, SIGTERM) the server still checks out and exit
   }
 });
 
-test("check-out waits for a check-in still on its way, then tells the window the caller has left; no check-in follows; a window that does not answer costs at most the cap", T, async (t) => {
+test("check-out waits for a check-in still on its way, then tells the window the caller has left; no check-in follows", T, async (t) => {
   const now = 1_000_000;
   const w = await startWindow(t, { agentLink: { now: () => now } });
   const agent = async () => (await (await fetch(w.url + "/api/v1/agent")).json()) as { connected: boolean; push: boolean };
@@ -846,8 +846,11 @@ test("check-out waits for a check-in still on its way, then tells the window the
   await sleep(300);
   assert.equal((await agent()).connected, false);
   checkAnswers();
+});
 
-  // a window that takes the call and never answers: the check-out gives up at its cap
+/** A film whose window takes every call and never answers. No call to it runs out of time by itself: only the test's clock moves. */
+const silentWindow = async (t: TestContext): Promise<string> => {
+  t.mock.method(AbortSignal, "timeout", () => new AbortController().signal);
   const held = new Set<import("node:net").Socket>();
   const hung = createServer((socket) => void held.add(socket));
   await new Promise<void>((r) => hung.listen(0, "127.0.0.1", r));
@@ -859,14 +862,46 @@ test("check-out waits for a check-in still on its way, then tells the window the
   const dir = await directorFixture();
   t.after(() => removeTempProject(dir));
   writeState(dir, { port, pid: process.pid, startedAt: new Date().toISOString(), projectDir: dir, api: 1 });
-  const silent = startCheckin(dir, false);
+  return dir;
+};
+
+/** Moves a stopped clock, then lets everything that was waiting for it run. */
+const tick = async (t: TestContext, ms: number): Promise<void> => {
+  t.mock.timers.tick(ms);
+  await new Promise((r) => setImmediate(r));
+};
+
+test("a window that does not answer holds a check-out up for its cap and no longer", T, async (t) => {
+  const silent = startCheckin(await silentWindow(t), false);
   t.after(() => silent.stop());
-  // Order, not time: the check-in gives up on a silent window by itself (after 2 s), so without its cap the check-out
-  // would return too, but only after the check-in.
-  let landed = false;
-  void silent.caller().then(() => { landed = true; });
-  await silent.checkout(300);
-  assert.equal(landed, false, "the check-out gave up at its cap, before the check-in it was waiting for");
+  stopTimeouts(t);
+  let done = false;
+  void silent.checkout(300).then(() => { done = true; });
+  await tick(t, 299);
+  assert.equal(done, false, "it still waits for the check-in on its way");
+  await tick(t, 1);
+  assert.equal(done, true, "it gave up at its cap");
+});
+
+test("with a window that does not answer, the program closes after CHECKOUT_MS and exits EXIT_DELAY_MS later, once", T, async (t) => {
+  const { server, checkin } = createReviewServer({ projectDir: await silentWindow(t) });
+  t.after(() => checkin.stop());
+  const closed = t.mock.method(server, "close").mock;
+  let exits = 0;
+  const leave = createLeave(server, checkin, () => { exits++; });
+  stopTimeouts(t);
+  leave();
+  leave(); // stdin's "end" and "close" both call it
+  await tick(t, CHECKOUT_MS - 1);
+  assert.equal(closed.callCount(), 0, "it still tries to check out");
+  await tick(t, 1);
+  assert.equal(closed.callCount(), 1, "the check-out gave up at its cap");
+  await tick(t, EXIT_DELAY_MS - 1);
+  assert.equal(exits, 0, "the last output has time to leave");
+  await tick(t, 1);
+  assert.equal(exits, 1);
+  await tick(t, 60_000);
+  assert.deepEqual([closed.callCount(), exits], [1, 1]);
 });
 
 test("set_value and delete_entry are based on the film the agent read: a stale film is refused, a retried delete never takes the next entry", T, async (t) => {
