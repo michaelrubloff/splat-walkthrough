@@ -216,8 +216,11 @@ def plan(films, checks, adapters, backends):
 
 
 class Run:
+    work: Path  # both are set once the run has claimed them
+    temp: Path
+
     def __init__(self, a, films, units, out):
-        self.a, self.units, self.out, self.work, self.temp = a, units, out, None, None
+        self.a, self.units, self.out = a, units, out
         self.films = {film["name"]: film for film in films}
         self.kit, self.checkouts, self.live = Path(a.kit).resolve(), {}, set()
         self.count, self.stopping = 0, False
@@ -430,9 +433,9 @@ def check(a):
 
 def clean(run):
     """Delete the run's work folders, and the picture folders that it emptied."""
-    if run.work:
+    if hasattr(run, "work"):
         remove(run.work)
-    if run.temp:
+    if hasattr(run, "temp"):
         shutil.rmtree(run.temp, ignore_errors=True)
     if (run.out / "frames").is_dir():
         for folder in sorted([run.out / "frames", *(run.out / "frames").rglob("*")], reverse=True):

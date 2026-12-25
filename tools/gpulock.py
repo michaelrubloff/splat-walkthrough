@@ -82,7 +82,7 @@ def same_process(pid, start):
     return now is not None and (now == start or "unknown" in (now, start))
 
 
-def patiently(action, errors=PermissionError):
+def patiently(action, errors: tuple[type[Exception], ...] = (PermissionError,)):
     """Run `action` again for a while when it fails with `errors`. Windows refuses to read a file while another process
     replaces it, and to replace or delete it while another process reads it."""
     deadline = time.monotonic() + PATIENCE
