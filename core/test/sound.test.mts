@@ -106,6 +106,21 @@ test("a steady sound on an effect that passes once ends with it", timeout, () =>
   assert.deepEqual(night.map(n => [n.key, n.t0, n.t1, n.rise, n.fall]), [["night#0:start", 1, 13, 2.5, 3]]);
 });
 
+test("a steady sound lasts as long as a long effect, past the limits of a passing one", timeout, () => {
+  const wind = (it: FxItem) => one(it, [{ on: it.kind, sound: "wind" }]).doc.cues.map(c => [c.t0, c.t1, c.rise, c.fall]);
+  assert.deepEqual(wind({ ...item.ripple, life: 12 }), [[1, 13, 4, 4]]);
+  assert.deepEqual(wind(item.scan), [[1, 13.5, 4.1667, 4.1667]]);
+  assert.deepEqual(wind({ ...item.unroll, speed: 2 }), [[1, 11, 3.3333, 3.3333]]);
+  assert.deepEqual(wind({ ...item.morph, dur: 9 }), [[4, 13, 3, 3]]);
+  assert.deepEqual(wind({ ...item.night, fall: 8, tDawn: 10, rise: 9 }), [[1, 19, 8, 9]]);
+  assert.deepEqual(wind({ ...item.dissolve, speed: 1, tBack: 9 }), [[1, 19, 10, 10]]);
+  assert.deepEqual(wind({ ...item.pattern, ramp: 8, tBack: 10 }), [[1, 18, 8, 8]]);
+  // the same effects' passing sounds keep their limits, and a very slow effect still gives a file the mixers take
+  assert.deepEqual(one({ ...item.ripple, life: 12 }).doc.cues.map(c => c.t1), [7]);
+  assert.deepEqual(one({ ...item.night, fall: 8 }).doc.cues.map(c => c.t1), [7]);
+  assert.ok((wind({ ...item.scan, speed: 0.01, reach: 1e6 })[0][1] as number) < 1e5);
+});
+
 test("free cues play at a moment of the walk", timeout, () => {
   const { doc } = resolveSounds([{ at: { a: ["arr", 1], o: 0.5 }, sound: "wind", lasts: 6, gain: -2 }, { at: 3, sound: "arrive" },
     { at: 4, sound: "hush" }], film([]));
@@ -124,8 +139,23 @@ test("what cannot be seen arriving is not heard arriving", timeout, () => {
     assert.deepEqual(late.doc.cues, []);
     assert.match(late.notes.join(), /after the walk/);
   }
+  // an offset does not make the arrival of an effect that was already on heard
+  assert.deepEqual(one({ ...item.night, t0: -3 }, [{ on: "night", offset: 5 }]).doc.cues, []);
   // still seen going, so still heard going
   assert.deepEqual(one({ ...item.night, t0: -5, tDawn: 6 }).doc.cues.map(c => c.key), ["night#0:back"]);
+});
+
+test("a sound moved to just before the film is cut at its start, not dropped", timeout, () => {
+  const early = (t0: number, offset: number, more: Partial<SoundFilm> = {}) =>
+    one({ ...item.night, t0, fall: 4 }, [{ on: "night", offset }], more);
+  assert.deepEqual(early(0.2, -0.5).doc.cues.map(c => [c.t0, c.t1]), [[-0.3, 3.7]]);
+  assert.deepEqual(early(0.2, -0.5).notes, []);
+  assert.deepEqual(early(0.2, -4.2).doc.cues, []); // over before the first frame
+  assert.match(early(0.2, -4.2).notes.join(), /before the film/);
+  assert.deepEqual(resolveSounds([{ at: -0.5, sound: "arrive" }], film([])).doc.cues.map(c => [c.t0, c.t1]), [[-0.5, 1.5]]);
+  // in a film of several places the first frame's place decides
+  assert.deepEqual(early(0.2, -0.5, { places: Array(600).fill(0) }).doc.cues[0].stays, [[0, null]]);
+  assert.match(early(0.2, -0.5, { places: Array(600).fill(1) }).notes.join(), /another place/);
 });
 
 test("a mistake names its entry", timeout, () => {

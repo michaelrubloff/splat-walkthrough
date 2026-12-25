@@ -22,31 +22,27 @@ export type SoundCue =
 
 export const STEADY: Record<SoundName, boolean> = { arrive: false, sweep: false, wave: false, fall: false, hush: true, wind: true };
 
-/** seconds: how long the effect takes to come. undo: when it is undone (FX_NEVER = not) and how long that takes. */
-export type EffectSound = { sound: SoundName; seconds: number; undo?: { t: number; seconds: number } };
+/**
+ * seconds: how long the effect takes to come. undo: when it is undone (FX_NEVER = not) and how long that takes.
+ * limits: the shortest and longest a passing sound may be. A steady one keeps to the shortest only: it lasts as long as the effect.
+ */
+export type EffectSound = { sound: SoundName; seconds: number; limits?: [number, number]; undo?: { t: number; seconds: number } };
 
-const clamp = (x: number, min: number, max: number) => Math.min(max, Math.max(min, x));
 /** A kind with no row makes no sound; the export says so. */
 export const EFFECT_SOUNDS: { [K in FxItem["kind"]]?: (it: Extract<FxItem, { kind: K }>) => EffectSound } = {
-  dissolve: it => {
-    const seconds = clamp(it.reach / it.speed, 0.6, 4);
-    return { sound: "sweep", seconds, undo: { t: it.tBack, seconds } };
-  },
-  scan: it => ({ sound: "sweep", seconds: clamp(it.reach / it.speed, 0.6, 4) }),
-  unroll: it => ({ sound: "sweep", seconds: clamp(it.reach / it.speed, 0.6, 4) }),
-  ripple: it => ({ sound: "wave", seconds: clamp(it.life, 0.6, 6) }),
-  night: it => ({ sound: "fall", seconds: clamp(it.fall, 1, 6), undo: { t: it.tDawn, seconds: clamp(it.rise, 1, 6) } }),
+  dissolve: it => ({ sound: "sweep", seconds: it.reach / it.speed, limits: [0.6, 4], undo: { t: it.tBack, seconds: it.reach / it.speed } }),
+  scan: it => ({ sound: "sweep", seconds: it.reach / it.speed, limits: [0.6, 4] }),
+  unroll: it => ({ sound: "sweep", seconds: it.reach / it.speed, limits: [0.6, 4] }),
+  ripple: it => ({ sound: "wave", seconds: it.life, limits: [0.6, 6] }),
+  night: it => ({ sound: "fall", seconds: it.fall, limits: [1, 6], undo: { t: it.tDawn, seconds: it.rise } }),
   snow: it => ({ sound: "hush", seconds: it.grow, undo: { t: it.tMelt, seconds: it.melt } }),
-  pattern: it => {
-    const seconds = clamp(it.ramp, 0.6, 6);
-    return { sound: "arrive", seconds, undo: { t: it.tBack, seconds } };
-  },
-  morph: it => ({ sound: "arrive", seconds: clamp(it.dur, 0.6, 6) }),
+  pattern: it => ({ sound: "arrive", seconds: it.ramp, limits: [0.6, 6], undo: { t: it.tBack, seconds: it.ramp } }),
+  morph: it => ({ sound: "arrive", seconds: it.dur, limits: [0.6, 6] }),
 };
 
 // ---- tools/out/sound.json ----
 // t0, t1: seconds on the film's clock; t1 null = the film's end. A steady sound rises over `rise` from t0 and is gone at
-// t1, fading over `fall`; its t0 may be before the film. stays: only in a film of several places, when the lens is where
+// t1, fading over `fall`. t0 may be before the film: the sound is cut to it. stays: only in a film of several places, when the lens is where
 // the sound is.
 export type SoundItem = {
   key: string; from: string; sound: SoundName; steady: boolean; t0: number; t1: number | null;

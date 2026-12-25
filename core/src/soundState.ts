@@ -27,6 +27,7 @@ export type SoundFilm = {
 type Rule = Extract<SoundCue, { on: unknown }> & { nth?: number; sound?: SoundName | "none"; offset?: number };
 const FIELDS = { effects: ["on", "gain"], kind: ["on", "nth", "sound", "gain", "offset"], free: ["at", "sound", "lasts", "gain", "place"] };
 const ms = (t: number) => +t.toFixed(4) + 0; // Node versions differ in the last digit of a walk's times
+const LONGEST_S = 1e4; // far past any film; tools/effectsound.py refuses times over 1e5
 const FADE_S = 1; // a steady sound of its own, with no effect to follow
 
 export function resolveSounds(cues: SoundCue[], film: SoundFilm): { doc: SoundDoc; notes: string[] } {
@@ -50,14 +51,14 @@ export function resolveSounds(cues: SoundCue[], film: SoundFilm): { doc: SoundDo
   };
   const add = (item: SoundItem, who: string, places?: number[]) => {
     const drop = (why: string) => void notes.push(`${who}: ${item.sound} at ${item.t0.toFixed(2)} s is left out: ${why}`);
-    if (item.steady ? item.t1 !== null && item.t1 <= 0 : item.t0 < 0) return drop("it comes before the film starts");
+    if (item.t1 !== null && item.t1 <= 0) return drop("it comes before the film starts");
     if (item.t0 >= end) return drop("it comes after the walk ends");
     if (item.t1 !== null && item.t1 <= item.t0) return drop("it ends before it starts");
     const stays = places && staysIn(places);
     if (stays) {
       const heard = item.steady
         ? stays.some(([a, b]) => (item.t1 ?? Infinity) > a && item.t0 < (b ?? Infinity))
-        : stays.some(([a, b]) => item.t0 >= a && item.t0 < (b ?? Infinity));
+        : stays.some(([a, b]) => Math.max(0, item.t0) >= a && Math.max(0, item.t0) < (b ?? Infinity));
       if (!heard) return drop("the lens is in another place then");
     }
     out.push({ ...item, ...(stays && { stays }) });
@@ -113,21 +114,26 @@ export function resolveSounds(cues: SoundCue[], film: SoundFilm): { doc: SoundDo
     const from = film.labels[i], who = `${from} (${it.kind})`;
     const row = EFFECT_SOUNDS[it.kind] as ((it: FxItem) => EffectSound) | undefined;
     if (!row) return void notes.push(`${who}: this kind has no sound yet`);
-    const { sound: usual, seconds, undo } = row(it);
+    const { sound: usual, seconds: takes, limits: [least, most] = [0, Infinity], undo } = row(it);
     const sound = rule.sound ?? usual, { gain = 0, offset = 0 } = rule;
+    const long = (s: number) => Math.min(STEADY[sound] ? LONGEST_S : most, Math.max(least, s));
+    const seconds = long(takes), leaves = undo ? long(undo.seconds) : 0;
     const places = it.kind === "morph" ? [it.place, it.to] : [it.place];
     const t0 = it.t0 + offset, back = undo && undo.t < FX_NEVER ? undo.t + offset : undefined;
     const base = { from, gain }, key = `${it.kind}#${nth}`;
     if (STEADY[sound]) {
       // as long as the effect: until it is undone, or for the time it takes to pass
-      const fall = back !== undefined ? undo!.seconds : undo ? 0 : seconds / 3;
+      const fall = back !== undefined ? leaves : undo ? 0 : seconds / 3;
       const t1 = back !== undefined ? ms(back + fall) : undo ? null : ms(t0 + seconds);
       return add({ key: `${key}:start`, ...base, sound, steady: true, t0: ms(t0), t1, rise: ms(undo ? seconds : seconds / 3), fall: ms(fall) }, who, places);
     }
-    add({ key: `${key}:start`, ...base, sound, steady: false, t0: ms(t0), t1: ms(t0 + seconds) }, who, places);
-    if (back !== undefined) {
-      add({ key: `${key}:back`, ...base, sound: "arrive", steady: false, t0: ms(back), t1: ms(back + undo!.seconds) }, who, places);
-    }
+    // An effect already on at the first frame is not seen coming, whatever the offset; one that is seen may be heard from before it.
+    const pass = (part: string, name: SoundName, began: number, t: number, s: number) => {
+      if (ms(began) < 0) return void notes.push(`${who}: ${name} at ${t.toFixed(2)} s is left out: it comes before the film starts`);
+      add({ key: `${key}:${part}`, ...base, sound: name, steady: false, t0: ms(t), t1: ms(t + s) }, who, places);
+    };
+    pass("start", sound, it.t0, t0, seconds);
+    if (back !== undefined) pass("back", "arrive", undo!.t, back, leaves);
   });
   for (const { rule, index, used } of rules) {
     if (!used) notes.push(`SOUNDS[${index}] (${rule.on}${rule.nth === undefined ? "" : ` nth ${rule.nth}`}): the film has no such effect`);
