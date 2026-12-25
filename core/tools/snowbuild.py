@@ -1,0 +1,757 @@
+"""Experiment: build snow as new splats on the ground along the walk. The scan is only read, never written.
+
+    node scripts/export-timeline.mts
+    python -I tools/snowbuild.py [--depth 0.10] [--under 0.33] [--range 25] [--prints side|none]
+                                 [--tires=U0,V0:U1,V1 ...] [--out tools/out/snow] [--limit 1500000]
+
+Writes snow.ply (in the capture's own coordinates, so scene.json places it like the scan), report.json and map.png.
+The ground starts under the walk and spreads to its neighbors: snow lies only where ground was found, or on small gaps
+in it. Shelter, shade and standing things come from the scan. Prints run beside the walk, because the walker's own fall
+behind the lens. --tires gives the middle line of a vehicle in room meters. The equals sign matters when U0 is negative.
+"""
+import argparse
+from collections import deque
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+from types import SimpleNamespace
+
+import numpy as np
+from PIL import Image
+from scipy import ndimage, signal, sparse
+from scipy.sparse.linalg import spsolve
+from scipy.spatial.transform import Rotation
+
+ROOT = Path(__file__).resolve().parents[1]
+RES, COARSE, FINE = .05, .25, .02  # Snow squares, ground search squares, squares around prints and tracks (m).
+WIDE = round(COARSE / RES)
+BLOCK = 500_000  # Rows of the scan read at a time.
+SOLID = .3  # Opacity of a splat that counts as a surface.
+NEEDLE = .03  # A ground splat's largest vertical size (1 sigma, m).
+CLIMB = .35  # Ground may rise this much from one search square to the next.
+SEEN = .015  # A splat this much higher counts e times as much toward the visible surface.
+MOUND = 4.25  # A rise of 30 cm on less than this much ground is a thing, not the ground.
+OFF = .12  # Fine ground stays this close to the search squares around it.
+THIN = .08  # The same, where only a few broad splats show the ground.
+GAP = .5  # Close holes in the ground up to this size.
+HEADROOM = 2.2  # Lower than this is not a roof.
+RIB = 1.  # Closing radius for a roof captured as ribs.
+STAND = (.15, 2.05)  # Heights searched for standing things.
+CAP = (.15, 1.7)  # Heights whose flat tops get snow. Higher tops cannot be seen from a walker's lens.
+PRESS = .8  # Share of the depth a foot presses down.
+STRIDE = .45  # Prints run this far to the side of the walk.
+SHOE = .15  # Half a print's length.
+GAUGE, TIRE = 1.5, .1  # Between the two tracks, and half of one track's width.
+PACKED = .01  # Snow left in a tire track.
+MARGIN = .6  # Fine squares reach this far past a print or track.
+WHITE = np.array([.90, .93, .98])
+SUN = np.array([.55, .62, .55]) / np.linalg.norm([.55, .62, .55])
+SH_DC = .28209479
+FIELDS = "x y z f_dc_0 f_dc_1 f_dc_2 opacity scale_0 scale_1 scale_2 rot_0 rot_1 rot_2 rot_3".split()
+
+
+@dataclass
+class Splats:
+    pos: np.ndarray
+    normal: np.ndarray
+    wide: np.ndarray
+    thin: np.ndarray
+    rgb: np.ndarray
+    op: np.ndarray
+
+
+def merge(*parts):
+    return Splats(*(np.concatenate([getattr(p, k) for p in parts]) for k in Splats.__dataclass_fields__))
+
+
+def smooth(a):
+    a = np.clip(a, 0, 1)
+    return a * a * (3 - 2 * a)
+
+
+def blur(a, meters, res=RES):
+    return ndimage.gaussian_filter(a, meters / res, mode="nearest")
+
+
+def disc(radius):
+    return np.hypot(*np.mgrid[-radius:radius + 1, -radius:radius + 1]) <= radius + .5
+
+
+def close(mask, radius):
+    pad = radius + 2
+    return ndimage.binary_closing(np.pad(mask, pad), disc(radius))[pad:-pad, pad:-pad]
+
+
+def sample(g, field, x, z):
+    """Bilinear, between the middles of the 5 cm squares."""
+    return ndimage.map_coordinates(field, [(z - g.z0) / g.res - .5, (x - g.x0) / g.res - .5], order=1, mode="nearest")
+
+
+def upsample(field, times):
+    return ndimage.zoom(field.astype(float), times, order=1, mode="nearest", grid_mode=True)
+
+
+def cells(g, s, use):
+    """Rows and columns of the splats in `use` that lie on the grid, and which splats those are."""
+    ix, iz = np.floor((s["x"] - g.x0) / g.res), np.floor((s["z"] - g.z0) / g.res)
+    k = np.flatnonzero(use & (ix >= 0) & (iz >= 0) & (ix < g.shape[1]) & (iz < g.shape[0]))
+    return iz[k].astype(int), ix[k].astype(int), k
+
+
+# ---- the ground, its cover and what stands on it ----
+
+def _layers(cell, height, weight):
+    """Occupied 5 cm height bins of every search square: square, mean height and weight, sorted."""
+    level = np.floor(height / .05).astype(np.int64)
+    span = int(level.max() - level.min()) + 1
+    code = cell * span + level - level.min()
+    order = np.argsort(code)
+    keys = code[order]
+    first = np.r_[0, np.flatnonzero(np.diff(keys)) + 1]
+    mass = np.add.reduceat(weight[order], first)
+    mean = np.add.reduceat((height * weight)[order], first) / mass
+    dense = mass > 3
+    return keys[first[dense]] // span, mean[dense], mass[dense]
+
+
+def _spread(shape, layers, walk, eye):
+    """Ground height per search square, from the walk outward. NaN where no layer connects."""
+    square, height, mass = layers
+    first = np.searchsorted(square, np.arange(shape[0] * shape[1] + 1))
+    out = np.full(shape[0] * shape[1], np.nan)
+    for c, lens in zip(walk, eye):
+        h, m = height[first[c]:first[c + 1]], mass[first[c]:first[c + 1]]
+        below = h < lens - .5
+        good = h[below & (m > .15 * m[below].max(initial=0))]
+        if np.isnan(out[c]) and len(good):
+            out[c] = good[-1]
+    if np.isnan(out).all():
+        raise ValueError("No ground under the walk. Check that the walk and src/scene.json belong to this scan.")
+
+    def lowest(h, m, level):  # The lowest solid layer in reach, or the search would climb into shrubs.
+        near = np.abs(h - level) <= CLIMB + 1e-6
+        return h[near & (m > .15 * m[near].max())][0] if near.any() else None
+
+    return _grow(out, shape, layers, lowest)
+
+
+def _grow(out, shape, layers, choose):
+    """Go on from the squares already known, nearest first. choose takes a square's layers and the level beside it."""
+    square, height, mass = layers
+    n, nx = shape[0] * shape[1], shape[1]
+    first = np.searchsorted(square, np.arange(n + 1))
+    out = out.ravel().copy()
+    queue = deque(np.flatnonzero(~np.isnan(out)))
+    while queue:
+        c = queue.popleft()
+        x = c % nx
+        for j in (c - nx, c + nx, c - 1 if x else -1, c + 1 if x + 1 < nx else -1):
+            if 0 <= j < n and np.isnan(out[j]) and first[j] < first[j + 1]:
+                h = choose(height[first[j]:first[j + 1]], mass[first[j]:first[j + 1]], out[c])
+                if h is not None:
+                    out[j] = h
+                    queue.append(j)
+    return out.reshape(shape)
+
+
+def _nearest(field, known):
+    return field[tuple(ndimage.distance_transform_edt(~known, return_distances=False, return_indices=True))]
+
+
+def _fill(h, known, gap):
+    """Stretch a skin over each gap from its rim. It is exact on a plane, however thin the capture is at the rim."""
+    unknown = np.flatnonzero(gap)
+    if not len(unknown):
+        return h
+    order = np.full(h.size, -1)
+    order[unknown] = np.arange(len(unknown))
+    flat, inside = h.ravel().copy(), (known | gap).ravel()
+    diagonal, right = np.full(len(unknown), 1e-6), 1e-6 * flat[unknown]
+    links = []
+    for step in (1, -1, h.shape[1], -h.shape[1]):  # The grid's margin never holds ground, so no link wraps around.
+        j = unknown + step
+        use = inside[j]
+        diagonal += use
+        to = order[j]
+        fixed = use & (to < 0)
+        right[fixed] += flat[j[fixed]]
+        links.append((np.flatnonzero(use & (to >= 0)), to[use & (to >= 0)]))
+    row, col = (np.concatenate(a) for a in zip(*links))
+    n = len(unknown)
+    matrix = sparse.diags(diagonal).tocsr() - sparse.csr_matrix((np.ones(len(row)), (row, col)), (n, n))
+    flat[unknown] = spsolve(matrix.tocsc(), right)
+    return flat.reshape(h.shape)
+
+
+def _settle(h):
+    """Snow evens out bumps of a centimeter or two (paint, coarse capture) and keeps steps such as a curb."""
+    h = ndimage.median_filter(h, 7, mode="nearest")  # Splats of one flat road lie centimeters apart in height.
+    for _ in range(2):
+        mean = blur(h, .3)
+        var = np.maximum(blur(h * h, .3) - mean * mean, 0)
+        a = var / (var + .013 ** 2)
+        h = blur(a, .3) * h + blur((1 - a) * mean, .3)
+    return h
+
+
+def ground(s, route, reach):
+    """Ground height on 5 cm squares, up to `reach` meters from the walk (rows of x, lens height, z)."""
+    lo = np.floor(route[:, [0, 2]].min(0) - reach - 1)
+    nx, nz = (np.ceil(route[:, [0, 2]].max(0) + reach + 1) - lo).astype(int) * round(1 / RES)
+    g = SimpleNamespace(x0=lo[0], z0=lo[1], res=RES, shape=(nz, nx), reach=reach)
+    path = np.ones(g.shape, bool)
+    along = np.arange(0, len(route) - 1 + 1e-9, .1)
+    px, pz = (np.interp(along, np.arange(len(route)), route[:, k]) for k in (0, 2))
+    path[((pz - g.z0) / RES).astype(int), ((px - g.x0) / RES).astype(int)] = False
+    g.dist = ndimage.distance_transform_edt(path) * RES
+
+    iz, ix, k = cells(g, s, s["op"] > SOLID)
+    wide = (nz // WIDE, nx // WIDE)
+    walk = [((route[:, a] - o) / COARSE).astype(int) for a, o in ((2, g.z0), (0, g.x0))]
+    if not len(k):
+        raise ValueError("No ground under the walk: the scan has no solid splats there.")
+    at, height, op = iz // WIDE * wide[1] + ix // WIDE, s["h"][k].astype(float), s["op"][k]
+    found = _spread(wide, _layers(at, height, op), walk[0] * wide[1] + walk[1], route[:, 1])
+    # Where the capture is thin, a few broad splats make the road. There each counts by the area it covers, and has
+    # to lie close to the ground beside it, because broad splats also float.
+    broad = _layers(at, height, op * np.clip((s["mid"][k] / .02) ** 2, 1, 6))
+    level = lambda h, m, beside: h[np.abs(h - beside).argmin()] if np.abs(h - beside).min() < THIN else None
+    found = _grow(found, wide, broad, level)
+    rough = _nearest(found, ~np.isnan(found))
+    # Where shrubs hide the ground, the search still climbs onto them. Ramps, stairs and wide terraces survive this.
+    mound = rough > ndimage.grey_opening(rough, round(MOUND / COARSE), mode="nearest") + .3
+    g.search = ~np.isnan(found) & ~mound
+    rough = _nearest(found, g.search)
+    low, high = ndimage.minimum_filter(rough, 3), ndimage.maximum_filter(rough, 3)
+    near = ndimage.binary_dilation(g.search, disc(2)) & ~mound
+    jz, jx, h = iz // WIDE, ix // WIDE, s["h"][k]
+    use = near[jz, jx] & (h > low[jz, jx] - OFF) & (h < high[jz, jx] + OFF) & (s["vert"][k] < NEEDLE)
+    iz, ix, k, h = iz[use], ix[use], k[use], h[use].astype(float)
+
+    # Splat middles miss much of a smooth surface, so each one votes over its whole footprint.
+    size = np.rint(np.minimum(1.5 * s["mid"][k], .4) / RES).astype(int)
+    lum = s["rgb"][k] @ [.299, .587, .114]
+    # Captures hold many splats buried under the surface that is seen, so a plain mean lies centimeters too low.
+    seen = np.exp(np.clip((h - upsample(rough, WIDE)[iz, ix]) / SEEN, -12, 12))
+    total = np.zeros((4, *g.shape))
+    for r in np.unique(size):
+        a = size == r
+        weight = s["op"][k][a]
+        fine = weight / (1 + r) ** 2 * seen[a]  # A broad splat fills holes but does not overrule small ones.
+        at = iz[a] * nx + ix[a]
+        for i, w in enumerate((weight, fine, fine * h[a], fine * lum[a])):
+            total[i] += signal.oaconvolve(np.bincount(at, w, nz * nx).reshape(g.shape), disc(r).astype(float),
+                                          mode="same")
+    inside = g.dist <= reach
+    g.have = (total[0] > .5) & inside
+    if not g.have.any():
+        raise ValueError("No ground under the walk: nothing flat enough was found.")
+    share = np.maximum(total[1], 1e-9)
+    height = _nearest(np.where(g.have, total[2] / share, 0), g.have)
+    g.lum = np.where(g.have, total[3] / share, 0)
+    g.filled = close(g.have, round(GAP / 2 / RES)) & ~g.have & inside
+    g.known = g.have | g.filled
+    height = _fill(height, g.have, g.filled)
+    g.raw = height
+    g.h = _settle(_nearest(height, g.known))
+    return g
+
+
+def cover(s, g):
+    """Where something hangs overhead: as captured, with a roof's ribs joined, and eased over about 2 m."""
+    iz, ix, k = cells(g, s, s["op"] > SOLID)
+    k_high = s["h"][k] > g.h[iz, ix] + HEADROOM
+    wide = (g.shape[0] // WIDE, g.shape[1] // WIDE)
+    at = iz[k_high] // WIDE * wide[1] + ix[k_high] // WIDE
+    raw = np.bincount(at, s["op"][k][k_high], wide[0] * wide[1]).reshape(wide) > 3
+    closed = close(raw, round(RIB / COARSE))
+    repeat = lambda a: a.repeat(WIDE, 0).repeat(WIDE, 1)
+    return SimpleNamespace(raw=repeat(raw), closed=repeat(closed),
+                           soft=upsample(blur(closed.astype(float), .8, COARSE), WIDE))
+
+
+def standing(s, g):
+    """Squares held by something solid at two heights at least 20 cm apart. Grass is dense at one, if any."""
+    iz, ix, k = cells(g, s, s["op"] > SOLID)
+    band = np.floor((s["h"][k] - g.h[iz, ix] - STAND[0]) / .1)
+    use = (band >= 0) & (band < round((STAND[1] - STAND[0]) / .1))
+    iz, ix, k, band = iz[use], ix[use], k[use], band[use].astype(int)
+    first, last = np.full(g.shape, 99), np.full(g.shape, -99)
+    for b in np.unique(band):
+        a = band == b
+        mass = np.bincount(iz[a] * g.shape[1] + ix[a], s["op"][k][a], g.shape[0] * g.shape[1]).reshape(g.shape)
+        dense = blur(mass, RES) > .6
+        first[dense & (first == 99)] = b
+        last[dense] = b
+    return close(last - first >= 2, 3)
+
+
+# ---- the snow surface ----
+
+def print_line(steps):
+    """Prints beside the walk, half a step along: middle x and z, and heading."""
+    steps = np.asarray(steps, float)
+    if len(steps) < 4:
+        return np.zeros((0, 4))
+    middle = (steps[1:] + steps[:-1]) / 2
+    out = []
+    for i in range(len(middle)):
+        d = middle[min(i + 1, len(middle) - 1)] - middle[max(i - 1, 0)]
+        if np.hypot(*d) < .3:
+            continue  # Shuffling on the spot has no heading.
+        d /= np.hypot(*d)
+        side = np.array([-d[1], d[0]])
+        p = middle[i] + side * (STRIDE + .1 * (-1) ** i)
+        if not out or np.hypot(*(p - out[-1][:2])) > .35:
+            out.append([*p, *d])
+    return np.array(out).reshape(-1, 4)
+
+
+def _shoe(a, b):
+    """Meters inside the outline of a shoe pointing along a. Negative outside."""
+    width = np.interp(a, [-.15, -.10, -.03, .05, .10, .15], [.034, .040, .035, .052, .051, .036])
+    return np.minimum(width * np.sqrt(np.clip(1 - (np.abs(a) / .155) ** 4, 0, 1)) - np.abs(b), SHOE - np.abs(a))
+
+
+def _stamp(x, z, prints, tires):
+    """How far each point is pressed by a foot (0 to 1), its raised rim, and how far it is packed by a tire."""
+    foot, rim, tire, tread = (np.zeros((len(z), len(x))) for _ in range(4))
+    for px, pz, dx, dz in prints:
+        i, j = (slice(*np.searchsorted(v, [c - .3, c + .3])) for v, c in ((z, pz), (x, px)))
+        X, Z = np.meshgrid(x[j] - px, z[i] - pz)
+        inside = _shoe(X * dx + Z * dz, Z * dx - X * dz)
+        foot[i, j] = np.maximum(foot[i, j], smooth((inside + .005) / .03))
+        rim[i, j] = np.maximum(rim[i, j], np.exp(-((inside + .022) / .012) ** 2))
+    X, Z = np.meshgrid(x, z, copy=False)
+    for (ax, az), (bx, bz) in tires:
+        length = np.hypot(bx - ax, bz - az)
+        dx, dz = (bx - ax) / length, (bz - az) / length
+        along, across = (X - ax) * dx + (Z - az) * dz, (Z - az) * dx - (X - ax) * dz
+        off = np.abs(np.abs(across) - GAUGE / 2)
+        p = smooth((TIRE + .01 - off) / .03) * smooth(along / .3) * smooth((length - along) / .3)
+        tread = np.where(p > tire, smooth(np.sin((along + off) * 2 * np.pi / .16) * 1.5), tread)
+        tire = np.maximum(tire, p)
+    return foot, rim * (1 - foot), tire, tread
+
+
+def surface(g, c, blocked, *, depth=.10, under=.33, steps=None, tires=(), vary=.12, seed=1):
+    """Snow depth on the 5 cm squares, and the same surface with prints and tracks on 2 cm squares around them."""
+    rng = np.random.default_rng(seed)
+    noise = [blur(rng.standard_normal(g.shape), m) for m in (.6, .15)]
+    wave = sum(np.clip(n / n.std(), -2, 2) * w for n, w in zip(noise, (1, .3)))
+    d = depth * (1 + vary * wave) * (1 - (1 - under) * c.soft)
+    bank = np.exp(-(ndimage.distance_transform_edt(~blocked) * RES / .2) ** 2) if blocked.any() else 0
+    fade = smooth((g.reach - g.dist) / (.2 * g.reach))
+    # Snow with bare ground beside it runs out over 15 cm. Against a standing thing it stays deep.
+    edge = smooth(ndimage.distance_transform_edt(g.known | blocked) * RES / .15)
+    d = np.clip(d * (1 + .25 * bank) * fade * edge, 0, 1.5 * depth)
+    keep = g.known & ~blocked & (d > .004)  # Thinner than this is white paint. With --under 0 a roof keeps snow out.
+    prints = print_line(steps) if steps is not None else np.zeros((0, 4))
+    sf = SimpleNamespace(depth=d, keep=keep, fade=fade, prints=prints, zone=np.zeros(g.shape, bool), fine=None)
+
+    seeds = [prints[:, :2] + prints[:, 2:] * a for a in (-SHOE / 2, SHOE / 2)]
+    for a, b in np.asarray(tires, float).reshape(-1, 2, 2):
+        t = np.linspace(0, 1, int(np.hypot(*(b - a)) / FINE) + 2)[:, None]
+        side = np.array([a[1] - b[1], b[0] - a[0]]) / np.hypot(*(b - a)) * GAUGE / 2
+        seeds += [a + (b - a) * t + side, a + (b - a) * t - side]
+    seeds = np.concatenate(seeds)
+    at = np.floor((seeds - [g.x0, g.z0]) / RES).astype(int)
+    at = at[((at >= 0) & (at < g.shape[::-1])).all(1)]
+    if not len(at):
+        return sf
+    mark = np.ones(g.shape, bool)
+    mark[at[:, 1], at[:, 0]] = False
+    sf.zone = ndimage.distance_transform_edt(mark) * RES < MARGIN + TIRE
+
+    rows, cols = (np.flatnonzero(sf.zone.any(a)) for a in (1, 0))
+    f = SimpleNamespace(x0=g.x0 + cols[0] * RES, z0=g.z0 + rows[0] * RES)
+    x = f.x0 + (np.arange(round((cols[-1] + 1 - cols[0]) * RES / FINE)) + .5) * FINE
+    z = f.z0 + (np.arange(round((rows[-1] + 1 - rows[0]) * RES / FINE)) + .5) * FINE
+    X, Z = np.meshgrid(x, z)
+    f.ground = sample(g, g.h, X, Z)
+    f.flat = sample(g, d, X, Z)  # The depth before anything was pressed in.
+    foot, rim, f.tire, tread = _stamp(x, z, prints, tires)
+    thick = f.flat * (1 - PRESS * foot + .12 * rim)
+    packed = np.minimum(f.flat, PACKED + .015 * tread)
+    thick = np.minimum(thick, thick + (packed - thick) * f.tire)
+    f.top = f.ground + np.clip(thick, 0, 1.5 * depth)
+    # The mask is the 5 cm one, so no square is filled twice or missed where the two grids meet.
+    f.keep = (keep & sf.zone)[((Z - g.z0) / RES).astype(int), ((X - g.x0) / RES).astype(int)]
+    sf.fine = f
+    return sf
+
+
+# ---- light and splats ----
+
+def daylight(g):
+    """Brightness of the ground around each square, 1 in the open. The darker 40% is used: paint is not sunlight."""
+    k = 4
+    bins = 32
+    shape = (g.shape[0] // k, g.shape[1] // k)
+    iz, ix = np.nonzero(g.have)
+    level = np.clip((g.lum[g.have] * bins).astype(int), 0, bins - 1)
+    votes = np.bincount((iz // k * shape[1] + ix // k) * bins + level, minlength=shape[0] * shape[1] * bins)
+    votes = ndimage.gaussian_filter(votes.reshape(*shape, bins).astype(float), (.8 / RES / k, .8 / RES / k, 0),
+                                    mode="nearest")
+    want = .4 * votes.sum(2, keepdims=True)
+    used = np.diff(np.minimum(np.cumsum(votes, 2), want), axis=2, prepend=0)
+    mean = (used * ((np.arange(bins) + .5) / bins)).sum(2) / np.maximum(want[..., 0], 1e-9)
+    ok = want[..., 0] > 1e-3
+    mean = upsample(_nearest(mean, ok), k)
+    return np.clip(mean / np.percentile(mean[g.have], 70), .45, 1.08)
+
+
+def _normals(top, res, soften):
+    dz, dx = np.gradient(ndimage.gaussian_filter(top, soften, mode="nearest"), res)
+    n = np.stack([-dx, np.ones_like(dx), -dz], -1)
+    return n / np.linalg.norm(n, axis=-1, keepdims=True)
+
+
+def _slope(normal):
+    return .62 + .5 * np.clip(normal @ SUN, 0, 1)
+
+
+def _hollow(top, res, gain, most):
+    return 1 - np.clip((blur(top, .1 if res == FINE else .2, res) - top) * gain, 0, most)
+
+
+def floor_splats(g, sf, light, seed=2):
+    rng = np.random.default_rng(seed)
+    top = g.h + sf.depth
+    normal = _normals(top, RES, .7)
+    shade = light * _slope(normal) * _hollow(top, RES, 5, .4)
+
+    def lay(x0, z0, res, mask, heights, normals, tone, op, wide, thin):
+        jitter = rng.uniform(-.3 * res, .3 * res, (2, *mask.shape))
+        iz, ix = np.nonzero(mask)
+        # A steep side is longer than the square it stands on, so it takes up to four splats down the slope.
+        n = normals[iz, ix]
+        copies = np.ceil(np.clip(1 / n[:, 1], 1, 4) - .1).astype(int)
+        row = np.repeat(np.arange(len(iz)), copies)
+        part = (np.arange(len(row)) - np.repeat(np.cumsum(copies) - copies, copies) + .5) / copies[row] - .5
+        iz, ix, n = iz[row], ix[row], n[row]
+        down = n[:, [0, 2]] / np.maximum(np.hypot(n[:, 0], n[:, 2]), 1e-9)[:, None]
+        single = copies[row] == 1
+        dx, dz = np.where(single, jitter[:, iz, ix], down.T * part * res)
+        slope = n / n[:, 1:2]
+        y = heights[iz, ix] - slope[:, 0] * dx - slope[:, 2] * dz - thin / 2
+        pos = np.column_stack([x0 + (ix + .5) * res + dx, y, z0 + (iz + .5) * res + dz])
+        return Splats(pos, n, np.full(len(pos), wide), np.full(len(pos), thin),
+                      np.clip(WHITE * np.clip(tone[iz, ix], 0, 1.08)[:, None], 0, 1), op[iz, ix])
+
+    op = .95 * smooth(sf.fade * 3)
+    floor = lay(g.x0, g.z0, RES, sf.keep & ~sf.zone & (op > .05), top, normal, shade, op, .033, .006)
+    if sf.fine is None:
+        return floor
+    f = sf.fine
+    x = f.x0 + (np.arange(f.top.shape[1]) + .5) * FINE
+    z = f.z0 + (np.arange(f.top.shape[0]) + .5) * FINE
+    X, Z = np.meshgrid(x, z)
+    normal = _normals(f.top, FINE, .8)
+    # Only what the prints change is shaded on the fine squares, so the strip has no edge of its own.
+    before = f.ground + f.flat
+    change = (_slope(normal) * _hollow(f.top, FINE, 9, .5)
+              / (_slope(_normals(before, FINE, .8)) * _hollow(before, FINE, 9, .5)))
+    tone = sample(g, shade, X, Z) * change * (1 - .22 * f.tire)
+    op = sample(g, op, X, Z)
+    return merge(floor, lay(f.x0, f.z0, FINE, f.keep & (op > .05), f.top, normal, tone, op, .013, .004))
+
+
+def caps(s, g, c, light, depth=.10, under=.33):
+    """Snow on low flat tops. The topmost surface of a column decides which side is up: a splat's normal has no sign."""
+    k = 2
+    shape = (g.shape[0] // k, g.shape[1] // k)
+    iz, ix, i = cells(g, s, s["op"] > SOLID)
+    rel = s["h"][i] - g.h[iz, ix]
+    level = np.floor((rel - CAP[0]) / .05)
+    levels = round((HEADROOM - CAP[0]) / .05)
+    use = (level >= 0) & (level < levels) & (g.dist[iz, ix] < g.reach)
+    i, level = i[use], level[use].astype(int)
+    at = iz[use] // k * shape[1] + ix[use] // k
+    op = s["op"][i].astype(float)
+    n = shape[0] * shape[1]
+    mass = np.bincount(at * levels + level, op, n * levels).reshape(n, levels)
+    dense = mass > 1.5
+    top = np.where(dense.any(1), levels - 1 - dense[:, ::-1].argmax(1), -1)
+    use = level == top[at]
+    at, op, i = at[use], op[use], i[use]
+    total = np.maximum(np.bincount(at, op, n), 1e-9)
+    height = (np.bincount(at, op * s["h"][i], n) / total).reshape(shape)
+    flat = np.bincount(at, op * (s["up"][i] > .85), n) / total > .5
+    ok = (flat & (top >= 0) & (top < round((CAP[1] - CAP[0]) / .05))).reshape(shape)
+    label, count = ndimage.label(ok, np.ones((3, 3)))
+    size = np.bincount(label.ravel(), minlength=count + 1) * (k * RES) ** 2
+    ok &= size[label] >= .02 - 1e-9
+    if not ok.any():
+        e = np.zeros((0, 3))
+        return Splats(e, e, np.zeros(0), np.zeros(0), e, np.zeros(0))
+    ok, height = (a.repeat(k, 0).repeat(k, 1) for a in (ok, height))
+    rim = np.minimum(1, .4 + .6 * ndimage.distance_transform_edt(ok) * RES / .1)
+    fade = smooth((g.reach - g.dist) / (.2 * g.reach))
+    thick = .6 * depth * rim * fade * (1 - (1 - under) * c.soft)
+    iz, ix = np.nonzero(ok & (thick > .004))
+    deep = thick[iz, ix]
+    parts = []
+    up = np.array([0., 1., 0.])
+    for step in range(int(deep.max(initial=0) / .02) + 1):  # Thin layers, so the side of a cap is closed too.
+        a = np.flatnonzero(deep >= step * .02)
+        y = height[iz, ix][a] + np.maximum(deep[a] - step * .02, 0)
+        pos = np.column_stack([g.x0 + (ix[a] + .5) * RES, y, g.z0 + (iz[a] + .5) * RES])
+        tone = light[iz[a], ix[a]] * .93 * (1 if step == 0 else .9)
+        parts.append(Splats(pos, np.tile(up, (len(a), 1)), np.full(len(a), .03), np.full(len(a), .007),
+                            np.clip(WHITE * tone[:, None], 0, 1), np.full(len(a), .95)))
+    return merge(*parts)
+
+
+# ---- files ----
+
+def near_walk(scene, scanin, route, reach):
+    """The scan's splats within reach of the walk, in the room's meters. Read in blocks, so the file is never held."""
+    path = scene.CFG["ply"]
+    scanin.check_plain(path, check_payload=True)
+    offset, props, n = scene.read_ply_header(path)
+    scale, turn = scene.CFG["scale"], scene.rotation()
+    column = {p: i for i, p in enumerate(props)}
+    source = np.memmap(path, "<f4", "r", offset, (n, len(props)))
+    lo = np.floor(route[:, [0, 2]].min(0) - reach)
+    hi = np.ceil(route[:, [0, 2]].max(0) + reach)
+    parts = []
+    for start in range(0, n, BLOCK):
+        rows = np.array(source[start:start + BLOCK])
+        take = lambda *names: rows[:, [column[p] for p in names]].astype(float)
+        pos = take("x", "y", "z") * scale @ turn.T
+        with np.errstate(over="ignore"):
+            op = 1 / (1 + np.exp(-take("opacity")[:, 0]))
+        k = np.flatnonzero(np.isfinite(rows).all(1) & (op > .05) & (pos[:, 0] > lo[0]) & (pos[:, 0] < hi[0])
+                           & (pos[:, 2] > lo[1]) & (pos[:, 2] < hi[1]))
+        rows, pos = rows[k], pos[k]
+        size = np.exp(take("scale_0", "scale_1", "scale_2")) * scale
+        q = take("rot_1", "rot_2", "rot_3", "rot_0")
+        q[~q.any(1)] = [0, 0, 0, 1]
+        up = np.einsum("j,njk->nk", turn[1], Rotation.from_quat(q).as_matrix()) if len(k) else np.zeros((0, 3))
+        parts.append(dict(
+            x=pos[:, 0], h=pos[:, 1] - scene.CFG["floor"], z=pos[:, 2], op=op[k],
+            rgb=np.clip(.5 + SH_DC * take("f_dc_0", "f_dc_1", "f_dc_2"), 0, 1),
+            vert=np.sqrt(((up * size) ** 2).sum(1)), mid=np.sort(size, 1)[:, 1],
+            up=np.abs(up[np.arange(len(k)), size.argmin(1)])))
+        parts[-1] = {name: a.astype("f4") for name, a in parts[-1].items()}
+    return {name: np.concatenate([p[name] for p in parts]) for name in parts[0]}
+
+
+def rows_of(snow, scene):
+    """Snow in room meters to rows of the capture's own coordinates."""
+    scale, turn = scene.CFG["scale"], scene.rotation()
+    n = snow.normal
+    flat = np.hypot(n[:, 0], n[:, 2])
+    level = np.where((flat > 1e-6)[:, None], np.column_stack([-n[:, 2], np.zeros(len(n)), n[:, 0]])
+                     / np.maximum(flat, 1e-6)[:, None], [1., 0., 0.])
+    axes = np.stack([np.cross(level, n), level, n], 2)  # Down the slope, across it, and out of the snow.
+    quat = Rotation.from_matrix(turn.T @ axes).as_quat()
+    size = np.column_stack([snow.wide, snow.wide, snow.thin]) / scale
+    op = np.clip(snow.op, 1e-4, 1 - 1e-4)
+    return np.column_stack([(snow.pos + [0, scene.CFG["floor"], 0]) @ turn / scale, (snow.rgb - .5) / SH_DC,
+                            np.log(op / (1 - op)), np.log(size), quat[:, [3, 0, 1, 2]]]).astype("<f4")
+
+
+def publish(folder, files):
+    """Write every file under a temporary name first. A failed run leaves the folder as it was."""
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=folder, prefix=".part-") as part:
+        for name, data in files.items():
+            (Path(part) / name).write_bytes(data)
+        for name in files:
+            guard(folder / name)
+            os.replace(Path(part) / name, folder / name)
+
+
+def guard(path):
+    if path.is_symlink():
+        raise ValueError(f"{path} is a link to another file. Choose another --out.")
+    if path.exists() and (not path.is_file() or path.stat().st_nlink > 1):
+        raise ValueError(f"{path} has a second hard link, so writing it would change another file. "
+                         "Choose another --out.")
+
+
+def out_folder(path, scan):
+    folder = path.resolve()
+    for other in (ROOT / "public", ROOT / "src", scan.parent):
+        other = other.resolve()
+        if folder == other or other in folder.parents:
+            raise ValueError(f"--out {folder} lies in {other}. Snow is never written beside the scan or into the film.")
+    if folder == ROOT.resolve():
+        raise ValueError("--out needs a folder of its own.")
+    return folder
+
+
+def peak_memory():
+    """Bytes, or None where the system does not say."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        class Counters(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("faults", wintypes.DWORD),
+                        *((name, ctypes.c_size_t) for name in ("peak", "now", "a", "b", "c", "d", "e", "f"))]
+
+        got = Counters(cb=ctypes.sizeof(Counters))
+        ask = ctypes.windll.kernel32.K32GetProcessMemoryInfo
+        ask.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+        ctypes.windll.kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        return int(got.peak) if ask(ctypes.windll.kernel32.GetCurrentProcess(), ctypes.byref(got), got.cb) else None
+    import resource
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak if sys.platform == "darwin" else peak * 1024
+
+
+def picture(g, c, blocked, sf):
+    """From above, x to the right and z down: ground height; cover, blocked and filled squares; snow depth."""
+    span = np.percentile(g.h[g.known], [1, 99])
+    tone = np.clip((g.h - span[0]) / max(np.ptp(span), .1), 0, 1)[..., None]
+    dark = np.array([30, 32, 38])
+    one = np.where(g.known[..., None], np.array([40, 70, 140]) * (1 - tone) + np.array([240, 200, 110]) * tone, dark)
+    two = np.where(g.have[..., None], [205, 205, 200], dark)
+    two = np.where(g.filled[..., None], [240, 170, 60], two)
+    two = np.where(c.closed[..., None], two * .55, two)
+    two = np.where(blocked[..., None], [220, 50, 60], two)
+    deep = np.where(sf.keep, sf.depth, 0)
+    if sf.fine:
+        f = sf.fine
+        iz, ix = np.nonzero(f.keep)
+        at = tuple(((start + (i + .5) * FINE - origin) / RES).astype(int)
+                   for start, i, origin in ((f.z0, iz, g.z0), (f.x0, ix, g.x0)))
+        np.minimum.at(deep, at, (f.top - f.ground)[iz, ix])
+    three = np.clip(deep / max(deep.max(), 1e-6), 0, 1)[..., None] * [225, 235, 255] + dark * (deep == 0)[..., None]
+    walk = g.dist < .08
+    panels = [np.where(walk[..., None], [255, 55, 87], p) for p in (one, two, three)]
+    image = Image.fromarray(np.concatenate(panels, 1).astype("uint8"))
+    image.thumbnail((3600, 3600))
+    return image
+
+
+def track(text):
+    try:
+        a, b = ([float(v) for v in end.split(",")] for end in text.split(":"))
+        if len(a) == len(b) == 2 and np.isfinite(a + b).all() and .5 < np.hypot(a[0] - b[0], a[1] - b[1]) < 500:
+            return a, b
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("expected U0,V0:U1,V1 in room meters, at least 0.5 m long")
+
+
+def number(lo, hi, kind=float):
+    def read(text):
+        value = kind(text)
+        if not lo <= value <= hi:
+            raise argparse.ArgumentTypeError(f"expected {lo} to {hi}")
+        return value
+    return read
+
+
+def white_of(root):
+    """The brightest white that the survey measured, if there is one."""
+    try:
+        white = json.loads((root / "src/place.json").read_bytes())["measured"]["white"]["rgb"]
+        white = np.array(white, float)
+        return white if white.shape == (3,) and np.isfinite(white).all() and (white > .3).all() else np.ones(3)
+    except (OSError, ValueError, KeyError, TypeError):
+        return np.ones(3)
+
+
+def build(args):
+    began = time.monotonic()
+    sys.path.insert(0, str(ROOT / "tools"))
+    import scanin
+    import scene
+
+    if len(scene.DEFS) > 1:
+        raise ValueError("Built snow works on a film of one place. This one has several.")
+    scan = Path(scene.CFG["ply"])
+    folder = out_folder(args.out, scan)
+    for name in ("snow.ply", "report.json", "map.png"):
+        guard(folder / name)
+    path = ROOT / "tools/out/timeline.json"
+    if not path.is_file():
+        raise ValueError("Missing tools/out/timeline.json. Run: node scripts/export-timeline.mts")
+    timeline = json.loads(path.read_bytes())
+    route = np.array([[f["x"], f["y"], f["z"]] for f in timeline["perFrame"]], float)
+    if len(route) < 2 or not np.isfinite(route).all():
+        raise ValueError("tools/out/timeline.json has no usable walk.")
+    if not scene.CFG.get("extSplats"):
+        print('warning: src/scene.json has no "extSplats": true. Positions are then rounded to about 1.6 cm at 16 m, '
+              "as large as a print's detail.", file=sys.stderr)
+    key = scene.capture_key(scan)
+    s = near_walk(scene, scanin, route, args.range)
+    g = ground(s, route, args.range)
+    c, blocked = cover(s, g), standing(s, g)
+    steps = [(p["x"], p["z"]) for p in timeline.get("steps", [])] if args.prints == "side" else None
+    tires = [tuple(scene.uv_to_xz(*end) for end in line) for line in args.tires]
+    sf = surface(g, c, blocked, depth=args.depth, under=args.under, steps=steps, tires=tires)
+    light = daylight(g)
+    floor = floor_splats(g, sf, light)
+    top = caps(s, g, c, light, args.depth, args.under)
+    snow = merge(floor, top)
+    snow.rgb = np.minimum(snow.rgb, white_of(ROOT))
+    if len(snow.pos) > args.limit:
+        raise ValueError(f"{len(snow.pos)} splats, over the limit of {args.limit}. "
+                         "Lower --range or give fewer --tires.")
+    rows = rows_of(snow, scene)
+    head = "ply\nformat binary_little_endian 1.0\nelement vertex %d\n%send_header\n" % (
+        len(rows), "".join(f"property float {f}\n" for f in FIELDS))
+    data = head.encode() + rows.tobytes()
+    if scene.capture_key(scan) != key:
+        raise ValueError("The scan changed while it was read. Run again.")
+
+    area = lambda mask: round(float(mask.sum()) * RES * RES, 2)
+    share = lambda mask, of: round(float(mask[of].mean()), 4) if of.any() else None
+    free = ~blocked
+    rings = []
+    for a, b in ((0, 2), (2, 5), (5, 10), (10, 15), (15, 25)):
+        ring = (g.dist >= a) & (g.dist < b) & (g.dist <= args.range) & free
+        if ring.any():
+            rings.append({"from": a, "to": b, "found": share(g.have, ring), "known": share(g.known, ring)})
+    walk = g.dist < RES / 2
+    report = dict(
+        splats=len(rows), floorSplats=len(floor.pos), capSplats=len(top.pos), bytes=len(data),
+        floorM2=area(sf.keep), rings=rings,
+        cover=dict(walkRaw=share(c.raw, walk), walkClosed=share(c.closed, walk),
+                   floorRaw=share(c.raw, sf.keep), floorClosed=share(c.closed, sf.keep)),
+        blockedM2=area(blocked & (g.dist < args.range)), filledM2=area(g.filled), prints=len(sf.prints),
+        scan=dict(size=key["size"], digest=key["digest"]),
+        options=dict(depth=args.depth, under=args.under, range=args.range, prints=args.prints, tires=args.tires),
+        seconds=round(time.monotonic() - began, 1), peakBytes=peak_memory())
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryFile() as f:
+        picture(g, c, blocked, sf).save(f, "PNG")
+        f.seek(0)
+        image = f.read()
+    publish(folder, {"snow.ply": data, "map.png": image,
+                     "report.json": (json.dumps(report, indent=1, allow_nan=False) + "\n").encode()})
+    print(f"{len(rows)} splats ({len(data) / 1e6:.0f} MB) on {report['floorM2']:.0f} m2, {len(sf.prints)} prints, "
+          f"{report['seconds']} s\n{folder / 'snow.ply'}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--depth", type=number(.02, .4), default=.10, help="snow depth in the open, in meters")
+    parser.add_argument("--under", type=number(0, 1), default=.33, help="share of the depth under cover")
+    parser.add_argument("--range", type=number(3, 60), default=25., help="meters to each side of the walk")
+    parser.add_argument("--prints", choices=("side", "none"), default="side")
+    parser.add_argument("--tires", type=track, action="append", default=[], metavar="U0,V0:U1,V1")
+    parser.add_argument("--out", type=Path, default=ROOT / "tools/out/snow")
+    parser.add_argument("--limit", type=number(1, 10_000_000, int), default=1_500_000, help="most splats to write")
+    try:
+        build(parser.parse_args())
+    except (OSError, ValueError, KeyError) as error:
+        sys.exit(f"snowbuild: {error}")
+    except Exception as error:
+        if type(error).__name__ != "ScanError":
+            raise
+        sys.exit(f"snowbuild: {error}")
+
+
+if __name__ == "__main__":
+    main()

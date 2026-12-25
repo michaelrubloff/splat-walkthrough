@@ -1,0 +1,395 @@
+"""Built snow (core/tools/snowbuild.py) on made-up scans: the ground, its cover, the snow surface and the file."""
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[2]
+TOOLS = ROOT / "core/tools"
+LIMIT = 120  # seconds for one run of the tool
+SH_C0 = 0.28209479
+FIELDS = "x y z f_dc_0 f_dc_1 f_dc_2 opacity scale_0 scale_1 scale_2 rot_0 rot_1 rot_2 rot_3".split()
+
+
+def module(name):
+    spec = importlib.util.spec_from_file_location(name, TOOLS / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod  # dataclasses look their own module up
+    spec.loader.exec_module(mod)
+    return mod
+
+
+snow = module("snowbuild")
+scanin = module("scanin")
+
+
+def patch(x0, x1, z0, z1, height=0.0, step=0.05, seed=0, up=1.0, **over):
+    """A flat, jittered sheet of splats. height is a number or a function of x and z."""
+    rng = np.random.default_rng(seed)
+    x, z = (a.ravel() for a in np.meshgrid(np.arange(x0, x1, step) + step / 2, np.arange(z0, z1, step) + step / 2))
+    x, z = x + rng.uniform(-step / 4, step / 4, x.size), z + rng.uniform(-step / 4, step / 4, x.size)
+    h = height(x, z) if callable(height) else np.full(x.size, float(height))
+    out = dict(x=x, h=h, z=z, op=np.full(x.size, 0.9), rgb=np.full((x.size, 3), 0.4), vert=np.full(x.size, 0.004),
+               mid=np.full(x.size, step * 0.7), up=np.full(x.size, float(up)))
+    for k, v in over.items():
+        out[k] = np.broadcast_to(np.asarray(v, float), out[k].shape).copy()
+    return out
+
+
+def column(x, z, h0, h1, radius=0.12, n=3000, seed=5):
+    """The skin of a pole."""
+    rng = np.random.default_rng(seed)
+    a = rng.uniform(0, 2 * np.pi, n)
+    out = patch(0, 1, 0, 1, step=0.5)
+    out = {k: np.repeat(v[:1], n, 0) for k, v in out.items()}
+    out.update(x=x + radius * np.cos(a), z=z + radius * np.sin(a), h=rng.uniform(h0, h1, n),
+               up=np.zeros(n), vert=np.full(n, 0.03), mid=np.full(n, 0.03))
+    return out
+
+
+def join(*parts):
+    return {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+
+
+def walk(x0=-3.0, x1=3.0, z=0.0, eye=1.6, n=121):
+    return np.column_stack([np.linspace(x0, x1, n), np.full(n, eye), np.full(n, z)])
+
+
+def feet(x0=-3.0, x1=3.0, step=0.72):
+    x = np.arange(x0, x1, step)
+    return np.column_stack([x, 0.1 * (-1.0) ** np.arange(len(x))])
+
+
+def at(g, field, x, z):
+    return field[((np.asarray(z) - g.z0) / g.res).astype(int), ((np.asarray(x) - g.x0) / g.res).astype(int)]
+
+
+def built(s, route=None, reach=6.0, steps=None, **options):
+    route = walk() if route is None else route
+    g = snow.ground(s, route, reach)
+    c = snow.cover(s, g)
+    blocked = snow.standing(s, g)
+    return g, c, blocked, snow.surface(g, c, blocked, steps=steps, **options)
+
+
+class Ground(unittest.TestCase):
+    def test_a_curb_on_a_sloping_street_keeps_both_levels(self):
+        level = lambda x, z: 0.04 * x + np.where(z > 1, 0.15, 0.0)
+        g = snow.ground(patch(-6, 6, -4, 5, level, step=0.03), walk(), 6)
+        x, z = (a.ravel() for a in np.meshgrid(np.linspace(-4, 4, 60), [-2, -1, 0, 0.5, 0.8, 1.2, 1.5, 2, 3]))
+        self.assertTrue(at(g, g.have, x, z).all())
+        self.assertLess(np.abs(at(g, g.h, x, z) - level(x, z)).max(), 0.01)
+
+    def test_dense_paint_stripes_leave_no_ridge(self):
+        stripe = lambda x: np.floor(x / 0.5).astype(int) % 2 == 0
+        road = patch(-5, 5, -3, 3, step=0.1)
+        road = {k: v[~stripe(road["x"])] for k, v in road.items()}
+        paint = patch(-5, 5, -3, 3, 0.008, step=0.1 / np.sqrt(6), seed=2, rgb=0.95)
+        paint = {k: v[stripe(paint["x"])] for k, v in paint.items()}
+        g = snow.ground(join(road, paint), walk(), 5)
+        line = at(g, g.h, np.linspace(-3, 3, 120), np.zeros(120))
+        self.assertLess(np.ptp(line), 0.005)
+
+    def test_a_second_floor_is_not_joined(self):
+        g = snow.ground(join(patch(-5, 5, -3, 3), patch(-5, 5, 1, 6, 5.0, seed=1)), walk(), 6)
+        self.assertLess(np.abs(g.h[g.have]).max(), 0.02)
+        self.assertFalse(at(g, g.have, [0.0], [5.0])[0])
+
+    def test_needles_do_not_lift_the_ground(self):
+        needles = patch(-5, 5, -3, 3, 0.09, step=0.1, seed=3, vert=0.06, up=0.1)
+        g = snow.ground(join(patch(-5, 5, -3, 3), needles), walk(), 5)
+        self.assertLess(np.abs(g.h[g.have]).max(), 0.005)
+
+    def test_the_ground_is_the_surface_that_is_seen_not_the_mean_of_what_lies_under_it(self):
+        buried = patch(-5, 5, -3, 3, lambda x, z: -np.random.default_rng(8).uniform(0.02, 0.1, x.size), seed=10)
+        g = snow.ground(join(patch(-5, 5, -3, 3), buried), walk(), 5)
+        self.assertLess(np.abs(g.h[g.have]).max(), 0.01)
+
+    def test_a_small_gap_is_closed_on_the_plane_of_its_rim(self):
+        s = patch(-5, 5, -3, 3, lambda x, z: 0.1 * x)
+        hole = (np.abs(s["x"] - 1) < 0.2) & (np.abs(s["z"] - 1) < 0.2)
+        g = snow.ground({k: v[~hole] for k, v in s.items()}, walk(), 5)
+        self.assertTrue(at(g, g.filled, [1.0], [1.0])[0])
+        self.assertAlmostEqual(at(g, g.h, [1.0], [1.0])[0], 0.1, delta=0.008)
+
+    def test_a_mound_of_leaves_that_hides_the_ground_is_left_out(self):
+        street = patch(-7, 7, -5, 5)
+        hidden = np.hypot(street["x"] - 1, street["z"] - 3) < 1.2
+        street = {k: v[~hidden] for k, v in street.items()}
+        dome = lambda x, z: np.maximum(0, 1.2 - np.hypot(x - 1, z - 3)) * 0.9
+        leaves = patch(-0.2, 2.2, 1.8, 4.2, dome, step=0.03, seed=9)
+        leaves = {k: v[leaves["h"] > 0.02] for k, v in leaves.items()}
+        g = snow.ground(join(street, leaves), walk(), 5)
+        self.assertFalse(at(g, g.known, [1.0], [3.0])[0])
+        self.assertLess(np.abs(g.h[g.known]).max(), 0.35)
+
+    def test_a_ramp_is_ground_all_the_way_up(self):
+        ramp = lambda x, z: np.clip(x, 0, 4) * 0.5
+        route = walk()
+        route[:, 1] += ramp(route[:, 0], 0)
+        g = snow.ground(patch(-7, 7, -5, 5, ramp, step=0.04), route, 4)
+        x = np.linspace(-2, 6, 50)
+        self.assertTrue(at(g, g.known, x, np.zeros(50)).all())
+        self.assertLess(np.abs(at(g, g.h, x, np.zeros(50)) - ramp(x, 0)).max(), 0.05)
+
+    def test_a_few_broad_splats_are_still_road(self):
+        s = patch(-7, 7, -5, 5)
+        s = {k: v[s["x"] < 1] for k, v in s.items()}
+        broad = patch(1, 6, -5, 5, step=0.2, seed=11, mid=0.08)
+        g = snow.ground(join(s, broad), walk(), 4)
+        self.assertGreater(at(g, g.known, np.linspace(1.5, 4.5, 40), np.ones(40)).mean(), 0.95)
+
+    def test_no_ground_under_the_walk_is_said_plainly(self):
+        with self.assertRaisesRegex(ValueError, "[Nn]o ground under the walk"):
+            snow.ground(patch(20, 22, 20, 22), walk(), 5)
+
+
+class Cover(unittest.TestCase):
+    def test_ribs_with_gaps_are_cover_and_a_stray_splat_is_not(self):
+        ribs = [patch(x, x + 0.25, -3, 3, 5.0, step=0.05) for x in np.arange(-5, -0.5, 0.85)]
+        stray = {k: v[:1] for k, v in patch(3, 3.1, 1, 1.1, 5.0).items()}
+        s = join(patch(-5, 5, -3, 3), *ribs, stray)
+        g = snow.ground(s, walk(), 5)
+        c = snow.cover(s, g)
+        x = np.linspace(-4, -2, 40)
+        self.assertTrue(at(g, c.closed, x, np.zeros(40)).all())
+        self.assertFalse(at(g, c.raw, x, np.zeros(40)).all())
+        self.assertFalse(at(g, c.closed, np.linspace(2, 4, 40), np.ones(40)).any())
+
+    def test_a_pole_blocks_snow_and_grass_does_not(self):
+        rng = np.random.default_rng(4)
+        grass = patch(2, 3, -1, 1, 0.0, step=0.03, seed=6, up=0.3, vert=0.03)
+        grass["h"] = rng.uniform(0, 0.3, len(grass["h"]))
+        s = join(patch(-5, 5, -3, 3), column(-2, 1, 0, 3), grass)
+        g = snow.ground(s, walk(), 5)
+        blocked = snow.standing(s, g)
+        self.assertTrue(at(g, blocked, [-2.1, -1.9], [1.0, 1.0]).all())
+        self.assertFalse(at(g, blocked, [-1.5, -2.5, 0.0], [1.0, 1.0, 0.0]).any())
+        self.assertFalse(at(g, blocked, np.linspace(2.1, 2.9, 30), np.zeros(30)).any())
+
+
+class Surface(unittest.TestCase):
+    def test_prints_are_pressed_and_the_depth_stays_within_bounds(self):
+        g, c, blocked, sf = built(patch(-8, 8, -7, 7), steps=feet())
+        self.assertGreater(len(sf.prints), 4)
+        thick = sf.fine.top - sf.fine.ground
+        # The heel's middle: the print's own center lies on the arch, which a shoe presses less.
+        for x, z, dx, dz in sf.prints:
+            i = lambda a, b: (int((b - sf.fine.z0) / snow.FINE), int((a - sf.fine.x0) / snow.FINE))
+            floor = thick[i(x - 0.09 * dx, z - 0.09 * dz)]
+            around = thick[i(x - 0.3 * dz, z + 0.3 * dx)]
+            self.assertGreater(around - floor, 0.05)
+        self.assertGreaterEqual(thick[sf.fine.keep].min(), 0)
+        self.assertLessEqual(thick[sf.fine.keep].max(), 0.15 + 1e-9)
+        self.assertGreaterEqual(sf.depth[sf.keep].min(), 0)
+        self.assertLessEqual(sf.depth.max(), 0.15 + 1e-9)
+
+    def test_the_two_grids_share_one_mask_and_one_height(self):
+        s = patch(-8, 8, -7, 7, lambda x, z: np.where(z > 0.6, 0.15, 0.0), step=0.04)
+        g, c, blocked, sf = built(s, steps=feet())
+        f = sf.fine
+        iz, ix = np.nonzero(f.keep)
+        x, z = f.x0 + (ix + 0.5) * snow.FINE, f.z0 + (iz + 0.5) * snow.FINE
+        self.assertTrue(at(g, sf.keep & sf.zone, x, z).all())
+        # Every 5 cm square in the zone holds 2 cm splats, so none is missed at the join.
+        held = np.zeros_like(sf.zone)
+        held[((z - g.z0) / g.res).astype(int), ((x - g.x0) / g.res).astype(int)] = True
+        np.testing.assert_array_equal(held, sf.keep & sf.zone)
+        outside = snow.ndimage.distance_transform_edt(sf.zone) * g.res
+        rim = at(g, outside, x, z) <= g.res * 1.5
+        step = np.abs(f.top[iz, ix] - snow.sample(g, g.h + sf.depth, x, z))[rim]
+        self.assertGreater(len(step), 100)
+        self.assertLess(step.max(), 0.003)
+
+    def test_shelter_thins_to_a_third_without_a_step(self):
+        s = join(patch(-9, 9, -7, 7), patch(-9, 0, -7, 7, 5.0, seed=1))
+        g, c, blocked, sf = built(s, reach=6, under=1 / 3, vary=0.0)
+        self.assertAlmostEqual(at(g, sf.depth, [-3.0], [0.0])[0], 0.1 / 3, delta=0.002)
+        self.assertAlmostEqual(at(g, sf.depth, [3.0], [0.0])[0], 0.1, delta=0.002)
+        row = at(g, sf.depth, np.arange(-3, 3, g.res) + 0.01, np.zeros(120))
+        self.assertLess(np.abs(np.diff(row)).max(), 0.004)
+
+    def test_no_snow_at_all_under_a_roof_when_asked(self):
+        s = join(patch(-9, 9, -7, 7), patch(-9, 0, -7, 7, 5.0, seed=1))
+        table = patch(-4, -3, 1, 2, 0.8, step=0.03, seed=7)
+        s = join(s, table)
+        g, c, blocked, sf = built(s, reach=6, under=0.0)
+        self.assertFalse(at(g, sf.keep, [-3.0], [0.0])[0])
+        self.assertTrue(at(g, sf.keep, [3.0], [0.0])[0])
+        self.assertEqual(len(snow.caps(s, g, c, np.ones(g.h.shape), under=0.0).pos), 0)
+
+    def test_without_prints_only_their_strip_changes(self):
+        s = patch(-8, 8, -7, 7)
+        a, b = built(s, steps=feet()), built(s, steps=None)
+        self.assertFalse(b[3].zone.any())
+        np.testing.assert_array_equal(a[3].depth, b[3].depth)
+        out = [snow.floor_splats(r[0], r[3], np.ones(r[0].h.shape)) for r in (a, b)]
+        far = [o.pos[np.abs(o.pos[:, 2]) > 2.0] for o in out]
+        np.testing.assert_array_equal(*far)
+
+    def test_tire_tracks_are_pressed_to_a_centimeter_in_two_bands(self):
+        g, c, blocked, sf = built(patch(-8, 8, -7, 7), tires=[((-3, 2), (3, 2))])
+        f = sf.fine
+        thick = np.where(f.keep, f.top - f.ground, np.nan)
+        iz = lambda z: int((z - f.z0) / snow.FINE)
+        ix = slice(int((-2 - f.x0) / snow.FINE), int((2 - f.x0) / snow.FINE))
+        for z in (1.25, 2.75):
+            self.assertLess(np.nanmedian(thick[iz(z), ix]), 0.03)
+            self.assertAlmostEqual(np.nanmin(thick[iz(z), ix]), 0.01, delta=0.002)
+        self.assertGreater(np.nanmedian(thick[iz(1.55), ix]), 0.07)
+
+    def test_a_table_top_gets_a_cap_and_its_underside_and_a_wall_do_not(self):
+        top = patch(-1, 0, 1, 2, 0.8, step=0.03, seed=7)
+        underside = patch(-1, 0, 1, 2, 0.74, step=0.03, seed=8)
+        wall = column(2, 1.5, 0, 1.2, radius=0.3, n=9000)
+        s = join(patch(-5, 5, -3, 3), top, underside, wall)
+        g, c, blocked, sf = built(s, reach=5)
+        k = snow.caps(s, g, c, np.ones(g.h.shape))
+        self.assertGreater(len(k.pos), 100)
+        self.assertTrue((k.pos[:, 1] >= 0.79).all())
+        self.assertTrue(((k.pos[:, 0] > -1.15) & (k.pos[:, 0] < 0.15)).all())
+
+    def test_paint_does_not_brighten_the_snow_and_shade_dims_it(self):
+        s = patch(-8, 8, -7, 7)
+        s["rgb"][s["x"] < 0] *= 0.4
+        plain = snow.daylight(snow.ground(s, walk(), 6))
+        g = snow.ground(s, walk(), 6)
+        self.assertLess(at(g, plain, [-3.0], [0.0])[0], 0.75 * at(g, plain, [3.0], [0.0])[0])
+        striped = {k: v.copy() for k, v in s.items()}
+        striped["rgb"][(striped["x"] > 0) & (np.floor(striped["x"] / 0.4) % 2 == 0)] = 0.98
+        g2 = snow.ground(striped, walk(), 6)
+        self.assertLess(at(g2, snow.daylight(g2), [3.0], [0.0])[0], 1.1 * at(g, plain, [3.0], [0.0])[0])
+
+
+class Tool(unittest.TestCase):
+    """The command itself, in a small made-up project."""
+
+    def project(self, scene=None, h=0.0):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
+        for d in ("tools/out", "src", "public"):
+            (root / d).mkdir(parents=True)
+        for name in ("snowbuild.py", "scene.py", "scanin.py"):
+            shutil.copy2(TOOLS / name, root / "tools" / name)
+        cfg = dict(scale=1.0, rot=[0, 0, 0], floor=0.0)
+        cfg.update(scene or {})
+        cfg["ply"] = (root / "public/scene.ply").as_posix()
+        (root / "src/scene.json").write_text(json.dumps(cfg), encoding="utf-8")
+        turn = self.turn(cfg)
+        s = patch(-7, 7, -6, 6, h, step=0.05)
+        world = np.column_stack([s["x"], s["h"] + cfg["floor"], s["z"]])
+        rows = np.zeros((len(world), 14), "<f4")
+        rows[:, :3] = world @ turn / cfg["scale"]
+        rows[:, 3:6] = (s["rgb"] - 0.5) / SH_C0
+        rows[:, 6] = np.log(9)
+        rows[:, 7:10] = np.log(np.array([0.035, 0.004, 0.035]) / cfg["scale"])
+        quat = snow.Rotation.from_matrix(turn.T).as_quat()
+        rows[:, 10:] = quat[[3, 0, 1, 2]]
+        head = "ply\nformat binary_little_endian 1.0\nelement vertex %d\n%send_header\n" % (
+            len(rows), "".join(f"property float {f}\n" for f in FIELDS))
+        (root / "public/scene.ply").write_bytes(head.encode() + rows.tobytes())
+        frames = [dict(x=x, y=y, z=z) for x, y, z in walk()]
+        (root / "tools/out/timeline.json").write_text(json.dumps(dict(
+            perFrame=frames, steps=[dict(x=x, z=z) for x, z in feet()])), encoding="utf-8")
+        return root
+
+    @staticmethod
+    def turn(cfg):
+        rx, ry, rz = cfg["rot"]
+        return snow.Rotation.from_euler("XYZ", [rx + (np.pi if cfg.get("flipX") else 0), ry, rz]).as_matrix()
+
+    def run_tool(self, root, *args):
+        return subprocess.run([sys.executable, "-I", str(root / "tools/snowbuild.py"), "--range", "5", *args],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=LIMIT)
+
+    def rows(self, path):
+        raw = path.read_bytes()
+        at_ = raw.index(b"end_header\n") + 11
+        return np.frombuffer(raw[at_:], "<f4").reshape(-1, 14)
+
+    def test_every_transform_gives_the_same_snow_in_meters(self):
+        seen = []
+        for cfg in ({}, dict(rot=[-np.pi / 2, 0, 0], floor=-1.69), dict(flipX=True, rot=[0.02, 0, -0.01], floor=-5.2),
+                    dict(flipX=True, scale=0.5, floor=0.3)):
+            root = self.project(cfg)
+            done = self.run_tool(root)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            path = root / "tools/out/snow/snow.ply"
+            self.assertEqual(scanin.check_plain(path, check_payload=True), len(self.rows(path)))
+            full = json.loads((root / "src/scene.json").read_text(encoding="utf-8"))
+            p = self.rows(path)[:, :3].astype(float) * full["scale"] @ self.turn(full).T - [0, full["floor"], 0]
+            r = self.rows(path)
+            turned = snow.Rotation.from_quat(r[:, [11, 12, 13, 10]]).as_matrix()
+            thin = np.einsum("ij,nj->ni", self.turn(full), turned[:, :, 2])  # the third axis is the thin one
+            self.assertGreater(np.median(np.abs(thin[:, 1])), 0.98)
+            self.assertAlmostEqual(np.exp(r[:, 7:10]).min() * full["scale"], 0.004, places=4)
+            seen.append(p)
+        for p in seen[1:]:
+            self.assertEqual(len(p), len(seen[0]))
+            self.assertLess(np.abs(p - seen[0]).max(), 0.001)
+
+    def test_a_run_repeats_reports_and_leaves_the_scan_alone(self):
+        root = self.project()
+        scan = root / "public/scene.ply"
+        before = hashlib.sha256(scan.read_bytes()).hexdigest(), scan.stat().st_mtime_ns
+        listing = lambda: sorted(p.relative_to(root).as_posix() for p in root.rglob("*")
+                                 if p.is_file() and "__pycache__" not in p.parts)
+        had = listing()
+        results = []
+        for _ in range(2):
+            done = self.run_tool(root)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            results.append(np.round(self.rows(root / "tools/out/snow/snow.ply"), 4))
+        np.testing.assert_array_equal(*results)
+        self.assertEqual(before, (hashlib.sha256(scan.read_bytes()).hexdigest(), scan.stat().st_mtime_ns))
+        self.assertEqual(sorted(set(listing()) - set(had)),
+                         ["tools/out/snow/map.png", "tools/out/snow/report.json", "tools/out/snow/snow.ply"])
+        report = json.loads((root / "tools/out/snow/report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["splats"], len(results[0]))
+        self.assertGreater(report["prints"], 4)
+        self.assertGreater(report["rings"][0]["known"], 0.95)
+        self.assertIn("digest", report["scan"])
+
+    def test_it_refuses_unsafe_places_and_a_film_of_several(self):
+        root = self.project()
+        for bad in ("public", "public/snow", "src", "."):
+            done = self.run_tool(root, "--out", str(root / bad))
+            self.assertNotEqual(done.returncode, 0, bad)
+            self.assertNotIn("Traceback", done.stderr)
+        out = root / "tools/out/snow"
+        out.mkdir()
+        shared = root / "shared.ply"
+        shared.write_bytes(b"keep me")
+        os.link(shared, out / "snow.ply")
+        done = self.run_tool(root)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("hard link", done.stderr)
+        self.assertEqual(shared.read_bytes(), b"keep me")
+        (out / "snow.ply").unlink()
+        cfg = json.loads((root / "src/scene.json").read_text(encoding="utf-8"))
+        cfg["places"] = [dict(name="second", ply=cfg["ply"], scale=1.0, floor=0.0)]
+        (root / "src/scene.json").write_text(json.dumps(cfg), encoding="utf-8")
+        done = self.run_tool(root)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("one place", done.stderr)
+
+    def test_too_many_splats_stop_with_nothing_left_behind(self):
+        root = self.project()
+        done = self.run_tool(root, "--limit", "1000")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("--range", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertEqual(list((root / "tools/out").rglob("*.p*")), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
