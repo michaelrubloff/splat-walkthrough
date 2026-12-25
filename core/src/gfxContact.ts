@@ -1,8 +1,9 @@
 import {
-  boardFrame, faceOf, neonFrame, paintGridSampler, paintLayout, readableFacing, roomHand, routeDefaults, routeGround, routeUV,
-  screenAxes, signFacing, tickerFrame, world, type GfxItem, type PaintItem, type RouteItem, type V3,
+  boardFrame, faceOf, neonFrame, paintGridSampler, paintLayout, pylonFrame, readableFacing, roomHand, routeDefaults, routeGround,
+  routeUV, screenAxes, signFacing, tickerFrame, world, type GfxItem, type PaintItem, type PylonItem, type RouteItem, type V3,
 } from "./gfxPlan.ts";
 import { boardSpan } from "./kinds/boardPlan.ts";
+import { pylonLayout } from "./kinds/pylonPlan.ts";
 import { screenSpan } from "./kinds/screenPlan.ts";
 import { BLADE_PLATE_W, bladeLettering, bladePanel, type BladeDesign } from "./kinds/bladePlan.ts";
 
@@ -50,6 +51,28 @@ function rods(o: V3, n: V3, y: number, xs: number[], zs = [0]): Contact {
   return { mode: "hang", dir: [0, 1, 0], points };
 }
 
+/** What a pylon stands on: base plates or a plinth, and the single post under a panel that stops above the ground. */
+export function pylonFoot(it: PylonItem) {
+  const { o, n, right } = pylonFrame(it);
+  const { w, rows, cap } = pylonLayout(it);
+  const at = (x: number, y: number, z = 0): V3 => shift(shift([o[0], o[1] + y, o[2]], right, x), n, z);
+  const feet = (half: number, z = 0) => [point("middle", at(0, 0, z)), point("left", at(-half, 0, z)), point("right", at(half, 0, z))];
+  switch (it.design ?? "transitEnamel") {
+    // kinds/pylon.ts makeEnamel: a 0.1 m post on a 0.4 m plate behind a slab that ends 0.45 m up.
+    case "transitEnamel": {
+      const z = -(0.006 + 2 * 0.011) - 0.05;
+      return { points: feet(0.2, z), post: { half: 0.05, bottom: 0.45, z }, at };
+    }
+    // makeTimber: a 0.14 m post on a 0.21 m plate, the lowest finger board 1.8 capitals tall.
+    case "parkTimber":
+      return { points: feet(0.105), post: { half: 0.07, bottom: rows[rows.length - 1].y - 0.9 * cap, z: 0 }, at };
+    // makeGlass: an upright on its own plate at each side, nothing in the middle.
+    case "glassSteel": return { points: feet(w / 2 + 0.0225).slice(1), at };
+    // makeDigital: a plinth the width of the cabinet.
+    default: return { points: feet(w / 2 + 0.08), at };
+  }
+}
+
 /** Local left and right. A two-sided piece can reverse their order on screen. */
 export function letterEnds(it: GfxItem): [V3, V3] | undefined {
   if (it.kind === "arrow" || it.kind === "route" || it.kind === "ticker" || it.kind === "paint") return;
@@ -76,10 +99,10 @@ export function contactOf(it: GfxItem): Contact {
         ["left", "center", "right"].map((side, j) => point(row + " " + side, strip(i / 4, j / 2))));
       return { mode: "lie", dir: down, points };
     }
-    case "title":
-    case "pylon": {
+    case "pylon": return { mode: "stand", dir: down, points: pylonFoot(it).points };
+    case "title": {
       const { corners: [, , left, right] } = faceOf(it);
-      const mid = world(it.at.u, it.at.v, it.kind === "title" ? it.base : it.ground);
+      const mid = world(it.at.u, it.at.v, it.base);
       return { mode: "stand", dir: down, points: [point("middle", mid), point("left", left), point("right", right)] };
     }
     case "dimension":

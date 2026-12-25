@@ -1,13 +1,24 @@
 import { filmPixel, type LensFrame } from "./filmLens.ts";
-import { contactOf, groundStrip, type Contact } from "./gfxContact.ts";
+import { contactOf, groundStrip, pylonFoot, type Contact } from "./gfxContact.ts";
 import { MAX_BLUR_SHARE, frameRuns, readingFrames, sharpLetters } from "./gfxFocus.ts";
 import { faceOf, neonFrame, readableFacing, world, type GfxItem, type V3 } from "./gfxPlan.ts";
 import { projectPoint } from "./gfxResolve.ts";
 import { arrowFaceAt, type ArrowWalk } from "./kinds/arrowMotion.ts";
 import type { PhoneCam } from "./track.ts";
 
-type Gap = { label: string; gap: number | null; inFront?: number; surfaces?: number[] };
-export type Measurement = {
+type Reading = {
+  /** normal: square to a plane fitted to the surface. ray: along the mounting direction. mixed: some points each way. */
+  by?: "normal" | "ray" | "mixed";
+  sparse?: boolean;
+  range?: number[];
+  along?: number; // m along the mounting direction, beside a reading square to a slanted surface
+};
+type Gap = Reading & {
+  label: string; gap: number | null; limit?: number; inFront?: number; surfaces?: number[];
+  beyond?: boolean; // past the edge of the wall the piece hangs on: overhang, not a gap
+};
+type Side = "left" | "right" | "top" | "bottom";
+export type Measurement = Reading & {
   name?: string;
   mode: Contact["mode"];
   points: Gap[];
@@ -15,12 +26,26 @@ export type Measurement = {
   worst?: { label: string; gap: number };
   limit?: number;
   behind?: number | null;
+  overhang?: Partial<Record<Side, number>>;
+  backed?: number; // share of the back with the wall behind it
+  backedGap?: number[]; // least and largest gap over that share
 };
 type Projection = {
   inFrame: number[]; done: number; f1: number;
   caps?: number[]; blurPx?: number[]; endCaps?: number[]; endBlurPx?: number[]; endAt?: string[];
 };
-const meters = (x: number) => (Math.abs(x) < 0.005 ? 0 : x).toFixed(2) + " m";
+const metric = (x: number) => (Math.abs(x) < 0.005 ? 0 : x).toFixed(2);
+const meters = (x: number) => metric(x) + " m";
+const span = ([a, b]: number[]) => metric(a) === metric(b) ? meters(a) : metric(a) + " to " + meters(b);
+/** A distance, or with few splats an approximate one with their spread. `sign` -1 turns a depth into a positive number. */
+const distance = (gap: number, { sparse, range }: Reading, sign = 1) => {
+  if (!sparse) return meters(sign * gap);
+  const spread = range ? span(sign > 0 ? range : range.map(x => -x).reverse()) + ", " : "";
+  return "about " + meters(sign * gap) + " (" + spread + "few splats)";
+};
+const method = ({ by }: Reading) => by === "normal" ? "square to the surface" : by === "ray" ? "along the mounting line"
+  : by === "mixed" ? "square to the surface where a plane fits" : "";
+const list = (words: string[]) => words.length < 2 ? words.join("") : words.slice(0, -1).join(", ") + " and " + words.at(-1);
 
 function uncertainSurfaces(mode: Contact["mode"], p: Gap) {
   // Older measurements kept only the unsigned distance to a layer in front.
@@ -64,18 +89,50 @@ export function placementLines(m?: Measurement, projection?: Projection, clear?:
   if (!m) return lines;
   if (m.mode !== "free") {
     const surface = { wall: "wall", hang: "ceiling", lie: "ground", stand: "ground", pin: "surface" }[m.mode];
-    const { gap, limit, worst, points } = m;
-    const uncertain = points.flatMap(p => uncertainSurfaces(m.mode, p));
-    if (uncertain.length) lines.push(...uncertain);
-    else if (gap === null) lines.push("Gap to the " + surface + " not measured");
-    else if (limit !== undefined && Math.abs(gap) > limit) {
-      const where = gap > 0 ? "floats " + meters(gap) + " off the " : "sunk " + meters(-gap) + " into the ";
-      const detail = worst ? "worst " + meters(worst.gap) + ", " + worst.label + "; " : "";
-      lines.push("WARNING - " + where + surface + " (" + detail + "limit " + meters(limit) + ")");
-    } else lines.push("Touches the " + surface + ": gap " + meters(gap));
+    const { gap, limit, worst, overhang } = m;
+    const points = m.points.filter(p => !p.beyond);
     const missing = points.filter(p => p.gap === null);
-    if (missing.length) lines.push(missing.length + " of " + points.length + " points have no captured surface within 0.5 m: "
-      + missing.map(p => p.label).join(", "));
+    const unclear = points.filter(p => uncertainSurfaces(m.mode, p).length);
+    const read = points.filter(p => p.gap !== null && !unclear.includes(p));
+    const past = (p: Gap, d: number) => Math.abs(d) > (p.limit ?? limit ?? Infinity);
+    const off = read.filter(p => past(p, p.gap!));
+    // Few splats whose spread crosses the limit do not settle it. A fitted plane does.
+    const unsure = read.filter(p => !off.includes(p) && p.sparse && p.by === "ray" && p.range?.some(d => past(p, d)));
+    const each = (ps: Gap[]) => ps.map(p => p.label + " " + distance(p.gap!, p)).join(", ");
+    const how = method(m);
+    lines.push(...unclear.flatMap(p => uncertainSurfaces(m.mode, p)));
+    const floats = !unclear.length && gap !== null && limit !== undefined && Math.abs(gap) > limit;
+    if (floats) {
+      const where = gap > 0 ? "floats " + distance(gap, m) + " off the " : "sunk " + distance(gap, m, -1) + " into the ";
+      const detail = [worst && "worst " + meters(worst.gap) + ", " + worst.label, "limit " + meters(limit), how,
+        m.along !== undefined && meters(m.along) + " along the mounting line"].filter(Boolean).join("; ");
+      lines.push("WARNING - " + where + surface + " (" + detail + ")");
+    } else if (off.length && !overhang) {
+      lines.push("WARNING - " + off.length + " of " + points.length + " points off the " + surface + ": " + each(off)
+        + " (limit " + meters(off[0].limit ?? limit!) + ")");
+    } else if (unsure.length && !missing.length && !overhang) {
+      lines.push("WARNING - cannot tell whether it touches the " + surface + ": " + each(unsure));
+    } else if (gap === null && !unclear.length && m.mode !== "hang") lines.push("Gap to the " + surface + " not measured");
+    else if (!unclear.length && !missing.length && !overhang) {
+      lines.push("Touches the " + surface + ": gap " + distance(gap!, m) + (how && ", " + how));
+    }
+    if (overhang) {
+      const sides = (["left", "right", "top", "bottom"] as const).flatMap(side =>
+        overhang[side] === undefined ? [] : [meters(overhang[side]) + " " + (side === "left" || side === "right" ? "on" : "at") + " the " + side]);
+      lines.push("WARNING - overhangs its support by " + list(sides) + ": " + Math.round(100 * (m.backed ?? 0))
+        + " % of its back has the wall behind it" + (m.backedGap ? ", gap " + span(m.backedGap) + " there" : "")
+        + (gap === null || floats ? "" : "; middle " + distance(gap, m)));
+    }
+    if (missing.length) {
+      const names = missing.map(p => p.label).join(", ");
+      const rest = read.filter(p => !off.includes(p));
+      const count = missing.length + " of " + points.length;
+      lines.push("WARNING - " + (m.mode === "hang"
+        ? count + (points.length === 1 ? " rod" : " rods") + (missing.length === 1 ? " ends" : " end")
+          + " in open air, with no captured surface straight above within 0.5 m: " + names
+        : count + " points have no captured surface within 0.5 m: " + names)
+        + (rest.length && !floats && !overhang && rest.length < 5 ? "; " + each(rest) : ""));
+    }
     if (m.behind != null) lines.push("Plate stands " + meters(m.behind) + " in front of the nearest surface behind it");
   }
   if (projection && clear && fps) {
@@ -172,7 +229,19 @@ export function pieceOutline(it: GfxItem, frame: Frame, cam: PhoneCam, motion: W
     const hull = arrowHull(bounds, frame, cam, size);
     hull.forEach((p, i) => line(p, hull[(i + 1) % hull.length]));
   } else {
-    const { corners: [a, b, c, d] } = faceOf(it);
+    let { corners: [a, b, c, d] } = faceOf(it);
+    if (it.kind === "pylon") {
+      const { post, at } = pylonFoot(it);
+      if (post) {
+        // The face runs to the ground at the panel's width. Only the post does.
+        c = [c[0], c[1] + post.bottom, c[2]];
+        d = [d[0], d[1] + post.bottom, d[2]];
+        const [left, right] = [-post.half, post.half];
+        line(at(left, post.bottom, post.z), at(left, 0, post.z));
+        line(at(left, 0, post.z), at(right, 0, post.z));
+        line(at(right, 0, post.z), at(right, post.bottom, post.z));
+      }
+    }
     line(a, b);
     line(b, d);
     line(d, c);

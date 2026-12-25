@@ -209,13 +209,92 @@ test("placement lines distinguish air, sinking, missing samples, ground and plat
   const { placementLines } = await modules();
   assert.deepEqual(placementLines(undefined), []);
   assert.deepEqual(placementLines(wall), [warning,
-    "2 of 5 points have no captured surface within 0.5 m: top right, bottom right"]);
+    "WARNING - 2 of 5 points have no captured surface within 0.5 m: top right, bottom right"]);
   const single = { mode: "stand" as const, gap: -0.01, limit: 0.03, points: [{ label: "foot", gap: -0.01 }] };
   assert.deepEqual(placementLines(single), ["Touches the ground: gap -0.01 m"]);
   assert.match(placementLines({ ...single, gap: -0.09 })[0], /WARNING.*sunk.*0.09 m.*ground/);
   assert.equal(placementLines({ ...single, mode: "pin", behind: 0.84 })[1],
     "Plate stands 0.84 m in front of the nearest surface behind it");
-  assert.match(placementLines({ mode: "hang", gap: null, points: [{ label: "rod", gap: null }] })[0], /not measured/);
+  assert.match(placementLines({ mode: "pin", gap: null, points: [{ label: "anchor", gap: null }] })[0], /not measured/);
+  assert.deepEqual(placementLines({ mode: "hang", gap: null, points: [{ label: "pole", gap: null }] }),
+    ["WARNING - 1 of 1 rod ends in open air, with no captured surface straight above within 0.5 m: pole"]);
+});
+
+test("Touches needs every bearing point measured and within the limit", timeout, async () => {
+  const { placementLines } = await modules();
+  const rods = (left: number | null, middle: number, right: number | null) => ({ mode: "hang" as const, gap: middle, limit: 0.03,
+    points: [{ label: "left rod", gap: left }, { label: "middle rod", gap: middle }, { label: "right rod", gap: right }] });
+  assert.deepEqual(placementLines(rods(0, 0.01, 0.02)), ["Touches the ceiling: gap 0.01 m"]);
+  assert.deepEqual(placementLines(rods(null, 0.01, null)), ["WARNING - 2 of 3 rods end in open air, "
+    + "with no captured surface straight above within 0.5 m: left rod, right rod; middle rod 0.01 m"]);
+  const face = { mode: "wall" as const, gap: 0.01, limit: 0.03,
+    points: ["middle", "top left", "top right", "bottom left", "bottom right"].map(label => ({ label, gap: 0.01 as number | null })) };
+  assert.deepEqual(placementLines(face), ["Touches the wall: gap 0.01 m"]);
+  face.points[1].gap = 0.09;
+  assert.deepEqual(placementLines(face), ["WARNING - 1 of 5 points off the wall: top left 0.09 m (limit 0.03 m)"]);
+  face.points[1].gap = null;
+  assert.match(placementLines(face)[0], /^WARNING - 1 of 5 points have no captured surface/);
+  const strip = { mode: "lie" as const, gap: 0, limit: 0.03, points: [{ label: "start", gap: 0 }, { label: "end", gap: null }] };
+  assert.deepEqual(placementLines(strip), ["WARNING - 1 of 2 points have no captured surface within 0.5 m: end; start 0.00 m"]);
+  // One rod between two surfaces does not hide another that floats.
+  const mixed = { mode: "hang" as const, gap: 0.4, limit: 0.03,
+    points: [{ label: "left rod", gap: 0.02, surfaces: [-0.13, 0.02] }, { label: "right rod", gap: 0.4 }] };
+  assert.match(placementLines(mixed).join("\n"), /uncertain at left rod.*\nWARNING - 1 of 2 points off the ceiling: right rod 0.40 m/);
+});
+
+test("overhang is named by side with the share that is backed, and its corners are not gaps", timeout, async () => {
+  const { placementLines } = await modules();
+  const neon = { mode: "wall" as const, gap: 0.019, limit: 0.03, worst: { label: "top left", gap: 0.065 }, by: "normal" as const,
+    overhang: { right: 0.4 }, backed: 0.69, backedGap: [0.005, 0.069],
+    points: [{ label: "middle", gap: 0.019 }, { label: "top left", gap: 0.065 }, { label: "top right", gap: 0.334, beyond: true },
+      { label: "bottom left", gap: 0.066 }, { label: "bottom right", gap: null, beyond: true }] };
+  assert.deepEqual(placementLines(neon), ["WARNING - overhangs its support by 0.40 m on the right: "
+    + "69 % of its back has the wall behind it, gap 0.01 to 0.07 m there; middle 0.02 m"]);
+  const board = placementLines({ ...neon, gap: 0.06, overhang: { left: 0.35, right: 0.75, top: 0.1 } });
+  assert.match(board[0], /^WARNING - floats 0.06 m off the wall/);
+  assert.match(board[1], /by 0.35 m on the left, 0.75 m on the right and 0.10 m at the top: 69 %.*there$/);
+  assert.equal(board.length, 2);
+});
+
+test("few splats give an approximate distance with its spread, and the method is named", timeout, async () => {
+  const { placementLines } = await modules();
+  const steel = { mode: "pin" as const, gap: 0.105, limit: 0.03, worst: { label: "anchor", gap: 0.105 }, by: "normal" as const,
+    sparse: true, range: [0.105, 0.125], along: 0.192, points: [{ label: "anchor", gap: 0.105, limit: 0.03 }] };
+  assert.match(placementLines(steel)[0], /^WARNING - floats about 0.1[01] m \(0.1[01] to 0.1[23] m, few splats\) off the surface/);
+  assert.match(placementLines(steel)[0], /square to the surface; 0.19 m along the mounting line\)$/);
+  assert.match(placementLines({ ...steel, gap: -0.08, range: [-0.08, -0.05] })[0], /sunk about 0.08 m \(0.05 to 0.08 m, few splats\) into/);
+  const rod = (high: number) => ({ mode: "hang" as const, gap: 0.01, limit: 0.03, by: "ray" as const, sparse: true, range: [0.01, high],
+    points: [{ label: "pole", gap: 0.01, limit: 0.03, by: "ray" as const, sparse: true, range: [0.01, high] }] });
+  assert.deepEqual(placementLines(rod(0.02)),
+    ["Touches the ceiling: gap about 0.01 m (0.01 to 0.02 m, few splats), along the mounting line"]);
+  assert.deepEqual(placementLines(rod(0.06)),
+    ["WARNING - cannot tell whether it touches the ceiling: pole about 0.01 m (0.01 to 0.06 m, few splats)"]);
+});
+
+test("a pylon stands on its own feet and its outline narrows to the post", timeout, async () => {
+  const { contactOf, pylonFoot, pieceOutline, world, Vector3, Quaternion } = await modules();
+  const pylon = (design: string) => ({ ...examples.pylon, design }) as Extract<GfxItem, { kind: "pylon" }>;
+  const width = (design: string) => {
+    const { points } = contactOf(pylon(design));
+    const [a, b] = points.slice(-2);
+    for (const p of points) assert.equal(p.at[1], 0);
+    return Math.hypot(a.at[0] - b.at[0], a.at[2] - b.at[2]);
+  };
+  assert.ok(Math.abs(width("transitEnamel") - 0.4) < 1e-9);
+  assert.ok(Math.abs(width("parkTimber") - 0.21) < 1e-9);
+  assert.ok(width("glassSteel") > 0.6 && width("digital") > 0.65);
+  // Two uprights and nothing in the middle.
+  assert.deepEqual(contactOf(pylon("glassSteel")).points.map(p => p.label), ["left", "right"]);
+  const cam = { ...PHONE, hFov: 64 }, pos = new Vector3(...world(0, 0, 1.2)).toArray() as V3;
+  const quat = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), -Math.PI / 6).toArray() as [number, number, number, number];
+  const frame = { pos, quat, qTab: Array(QTAB).fill([0, 0, 0, 1]).flat() };
+  for (const design of ["transitEnamel", "parkTimber", "glassSteel", "digital"]) {
+    const it = pylon(design), { post } = pylonFoot(it), low = pieceOutline(it, frame, cam, { FRAME_SIZE: [1920, 1080] }).world
+      .flat().filter(p => p[1] < 0.01);
+    const across = Math.max(...low.flatMap(p => low.map(q => Math.hypot(p[0] - q[0], p[2] - q[2]))));
+    if (post) assert.ok(Math.abs(across - 2 * post.half) < 1e-6, design + " " + across);
+    else assert.ok(across > 0.5, design + " " + across);
+  }
 });
 
 test("a rod between two surfaces reports both signed gaps without claiming contact", timeout, async () => {

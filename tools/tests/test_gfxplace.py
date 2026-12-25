@@ -139,6 +139,105 @@ class PlacementTests(unittest.TestCase):
             with self.subTest(wall=i):
                 self.assertAlmostEqual(row["gap"], expected[i], delta=0.005)
 
+    def board(self, x, half, gap=0.01, height=0.2765, turn=0.0):
+        """A flat back `half` m each side of x, facing +z, `gap` in front of z = 0 at its middle."""
+        def at(u, v):
+            return [x + u*math.cos(turn), v, gap + u*math.sin(turn)]
+        d = [math.sin(turn), 0, -math.cos(turn)]
+        return piece("wall", d, ("middle", at(0, 0)), ("top left", at(-half, height)), ("top right", at(half, height)),
+                     ("bottom left", at(-half, -height)), ("bottom right", at(half, -height)))
+
+    def test_board_wider_than_its_pillar(self):
+        # The measured cases: a 2.00 m board and a 1.30 m neon on a 0.97 m pillar that is not centered behind them.
+        def pillar(x):
+            u, v = lattice(-0.72, 0.25, -1, 1, 0.025)
+            return np.column_stack([x + u, v, np.zeros_like(u)])
+        # Past the pillar's right edge, within reach of the neon's corners, stand other surfaces.
+        u, v = lattice(0.35, 0.9, -1, 1, 0.025)
+        behind = np.column_stack([4 + u, v, np.where(v > 0, -0.32, -0.41)])
+        whole, neon, turned, flush = self.measure(np.vstack([pillar(0), pillar(4), behind]),
+            self.board(0, 1.0), self.board(4, 0.65, height=0.18), self.board(0, 0.65, turn=math.radians(-4.4)),
+            self.board(-0.235, 0.45))
+        self.assertAlmostEqual(whole["overhang"]["left"], 0.28, delta=0.03)
+        self.assertAlmostEqual(whole["overhang"]["right"], 0.75, delta=0.03)
+        self.assertAlmostEqual(whole["backed"], 0.485, delta=0.03)
+        self.assertAlmostEqual(neon["overhang"]["right"], 0.40, delta=0.03)
+        self.assertNotIn("left", neon["overhang"])
+        self.assertAlmostEqual(neon["gap"], 0.01, delta=0.005)
+        self.assertEqual([p["label"] for p in neon["points"] if "beyond" in p], ["top right", "bottom right"])
+        self.assertAlmostEqual(neon["worst"]["gap"], 0.01, delta=0.005)
+        # A panel turned a little off the wall still has it behind its left end: that is a gap, not overhang.
+        self.assertEqual(list(turned["overhang"]), ["right"])
+        self.assertAlmostEqual(turned["backedGap"][0], 0.01 - 0.25*math.sin(math.radians(4.4)), delta=0.01)
+        self.assertAlmostEqual(turned["backedGap"][1], 0.01 + 0.65*math.sin(math.radians(4.4)), delta=0.01)
+        self.assertNotIn("overhang", flush)
+        self.assertAlmostEqual(flush["gap"], 0.01, delta=0.005)
+
+    def test_overhang_above_a_beam_and_over_a_groove(self):
+        u, v = lattice(-1, 1, -0.10, 0.10, 0.025)
+        beam = np.column_stack([u, v, np.zeros_like(u)])
+        u, v = lattice(-1, 1, -1, 1, 0.025)
+        grooved = np.column_stack([5 + u, v, np.where(np.abs(u - 0.3) < 0.1, -0.2, 0)])
+        tall, wall = self.measure(np.vstack([beam, grooved]), self.board(0, 0.6), self.board(5, 0.8))
+        self.assertEqual(sorted(tall["overhang"]), ["bottom", "top"])
+        self.assertAlmostEqual(tall["backed"], 0.36, delta=0.06)
+        self.assertNotIn("overhang", wall)
+
+    def test_rods_past_a_deck_edge(self):
+        up = [0, 1, 0]
+        u, v = lattice(-0.4, 0.4, -0.5, 0.5, 0.025)
+        deck = np.column_stack([u, np.zeros_like(u), v])
+        board = piece("hang", up, ("left rod", [-1.18, -0.01, 0]), ("middle rod", [0, -0.01, 0]),
+                      ("right rod", [0.48, -0.01, 0]))
+        near_edge = piece("hang", up, ("left rod", [-0.38, -0.01, 0]), ("right rod", [0.38, -0.01, 0]))
+        hung, held = self.measure(deck, board, near_edge)
+        self.assertIsNone(hung["points"][0]["gap"])
+        self.assertAlmostEqual(hung["points"][1]["gap"], 0.01, delta=0.003)
+        # 8 cm past a densely captured edge the probe still finds the deck beside the line.
+        self.assertIsNone(hung["points"][2]["gap"])
+        self.assertTrue(hung["points"][2]["beside"])
+        for p in held["points"]:
+            self.assertAlmostEqual(p["gap"], 0.01, delta=0.003)
+
+    def test_pin_on_a_round_column(self):
+        # The tiled column: radius 0.50 m, 4 mm of noise. The pin comes down at 26 degrees off square, 0.02 m into the tile.
+        rng = np.random.default_rng(5)
+        angle, y = rng.uniform(-1, 1, 6000), rng.uniform(-0.8, 0.8, 6000)
+        radius = 0.50 + rng.normal(0, 0.004, 6000)
+        xyz = np.column_stack([radius*np.sin(angle), y, radius*np.cos(angle)])
+        slant = math.radians(26.3)
+        d = [0, -math.sin(slant), -math.cos(slant)]
+        touching, floating, sunk = self.measure(xyz, *[piece("pin", d, ("anchor", [0, 0, 0.50 + g])) for g in (-0.015, 0.10, -0.10)])
+        self.assertAlmostEqual(touching["gap"], -0.02, delta=0.008)
+        self.assertLess(abs(touching["gap"]), touching["limit"])
+        self.assertEqual(touching["by"], "normal")
+        self.assertAlmostEqual(floating["gap"], 0.10, delta=0.012)
+        self.assertAlmostEqual(floating["along"], 0.10/math.cos(slant), delta=0.012)
+        self.assertAlmostEqual(sunk["gap"], -0.10, delta=0.02)
+
+    def test_sparse_steel_far_off_square(self):
+        # The steel column: 1000 splats a square meter, the pin 52 degrees off square and 0.12 m in front of it.
+        rng = np.random.default_rng(9)
+        count = 1000*4
+        xyz = np.column_stack([rng.uniform(-1, 1, (count, 2)), rng.normal(0, 0.005, count)])
+        slant = math.radians(52)
+        pin = piece("pin", [math.sin(slant), 0, -math.cos(slant)], ("anchor", [-0.15, 0, 0.12]))
+        row, = self.measure(xyz, pin)
+        self.assertAlmostEqual(row["gap"], 0.12, delta=0.015)
+        self.assertAlmostEqual(row["along"], 0.12/math.cos(slant), delta=0.015)
+        self.assertTrue(row["sparse"])
+        low, high = row["range"]
+        self.assertLessEqual(low, row["gap"])
+        self.assertGreater(high, 0.115)
+
+    def test_too_few_splats_for_a_plane_uses_the_line(self):
+        up = [0, 1, 0]
+        u, v = lattice(-1, 1, -1, 1, 0.06)
+        row, = self.measure(np.column_stack([u, np.zeros_like(u), v]), piece("hang", up, ("rod", [0, -0.02, 0])))
+        self.assertEqual(row["by"], "ray")
+        self.assertTrue(row["sparse"])
+        self.assertAlmostEqual(row["gap"], 0.02, places=5)
+
     def test_one_bad_contact_preserves_other_measurements(self):
         d = [0, 0, -1]
         wall = piece("wall", d, ("middle", [0, 0, 0.06]))
