@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import type { Comparison, ComparisonModule, Cut, VersionDef } from "@project/compare.ts";
 import * as projectFxlib from "@project/fxlib.ts";
 import * as projectGlow from "@project/glow.tsl.ts";
 import * as projectPhone from "@project/phone.ts";
@@ -67,6 +68,9 @@ const { takeTables, syncEffectsGlow, replaceEffects, warmEffects } = projectPhon
 >>;
 export type ViewOptions = {
   onNotices?: (notices: string[]) => void;
+  compare?: ComparisonModule;
+  exactOnly?: boolean;
+  backend?: "webgl2";
   preloaded?: ScanTables;
   stamps?: FilmDoc["scanStamps"];
   scanWorkers?: projectPhone.EngineOptions["scanWorkers"];
@@ -96,6 +100,13 @@ export type LiveTickResult = {
 };
 
 export type View = {
+  compare?: {
+    set(defs: VersionDef[]): Promise<void>;
+    draw(frame: number, mode: Mode, cut: Cut): Promise<void>;
+    recut(cut: Cut): Promise<void>;
+    readonly draws: number;
+    gpuBytes(): number | null;
+  };
   enginePath: EnginePath;
   readonly liveLight?: boolean;
   backend?: "webgpu" | "webgl2";
@@ -201,7 +212,7 @@ const createRadixView = async (
   const makeEngine = projectPhone.createEngine ?? projectPhone.getEngine;
   const canReloadInPlace = typeof projectPhone.createEngine === "function";
   // The engine's own copy: it reads its effect values from these items every frame, and the page's film must stay the file's values.
-  let liveFx = structuredClone(currentFilm.track.fx);
+  let liveFx = opts?.compare ? undefined : structuredClone(currentFilm.track.fx);
   timing?.open("mount-start");
   const engine = (await makeEngine({
     width,
@@ -216,8 +227,9 @@ const createRadixView = async (
     film: currentFilm.track.film,
     fx: liveFx,
     ...(takeTables && { stamps: opts?.stamps ?? currentFilm.scanStamps, preloaded: opts?.preloaded }),
-    fit: needsFit(GFX),
-    hasGraphics: GFX.items.length > 0,
+    fit: !opts?.compare && needsFit(GFX),
+    hasGraphics: !opts?.compare && GFX.items.length > 0,
+    ...(opts?.backend && { debug: { backend: opts.backend } }),
     onGpu: (info) => {
       console.log(`[review] gpu: ${info.backend}, software=${info.software}, adapter=${info.adapter}`);
     },
@@ -262,7 +274,7 @@ const createRadixView = async (
 
   let gfx: Gfx | null = null;
   let gfxUnavailable = false;
-  if (GFX.items.length > 0) {
+  if (!opts?.compare && GFX.items.length > 0) {
     const beforeChildren = new Set(engine.scene.children);
     try {
       gfx = await buildGfx(engine, resolveGfx(GFX, filmCamOf(currentFilm.track)));
@@ -306,9 +318,47 @@ const createRadixView = async (
   let currentSize = size;
   let lastFrame = 0;
   let lastMode: Mode = "final";
+  let comparison: Comparison | undefined;
+  let compare: View["compare"];
+  let lastCut: Cut;
+  // createPageBuild drops this entire block from the review window.
+  splatComparePage: if (opts?.compare) {
+    let definitions: VersionDef[] = [];
+    let previousDraws = 0;
+    compare = {
+      set: defs => enqueueOp(async () => {
+        const changed = defs.flatMap((d, i) => JSON.stringify(d) === JSON.stringify(definitions[i]) ? [] : [i]);
+        if (comparison && defs.length === definitions.length && changed.length <= 1) {
+          if (changed.length) await comparison.replace(changed[0], defs[changed[0]]);
+        } else {
+          previousDraws += comparison?.draws ?? 0;
+          comparison?.dispose();
+          comparison = undefined;
+          comparison = opts.compare!.createComparison(engine, defs);
+        }
+        definitions = defs;
+      }),
+      draw: (frame, mode, cut) => enqueueOp(async () => {
+        await checkAllocation(engine, () => comparison!.draw(frameInput(frame), mode, cut));
+        lastFrame = frame;
+        lastMode = mode;
+        lastCut = cut;
+      }),
+      recut: cut => enqueueOp(async () => {
+        await checkAllocation(engine, () => comparison!.recut(cut));
+        lastCut = cut;
+      }),
+      get draws() { return previousDraws + (comparison?.draws ?? 0); },
+      gpuBytes: () => {
+        const memory = engine.renderer.info.memory as { total?: number };
+        return memory.total ?? null;
+      },
+    };
+  }
   const redraw = async (doc: FilmDoc) => {
     const input = doc.track.frames[Math.min(lastFrame, doc.track.frames.length - 1)];
     if (!input) throw new Error("The film has no frames.");
+    splatComparePage: if (comparison) return comparison.draw(input, lastMode, lastCut ?? { kind: "swipe", at: 0.5 });
     await gfxAt(gfx, input.frame / doc.track.fps);
     await renderFrame(engine, input, lastMode);
     timing?.draw(input.t ?? input.film?.t ?? input.frame / doc.track.fps);
@@ -344,6 +394,7 @@ const createRadixView = async (
 
   return {
     enginePath: "radix",
+    ...(compare && { compare }),
     hasGraphics: GFX.items.length > 0,
     get liveLight() { return resizing.liveLight; },
     backend: engine.gpu.backend,
@@ -476,6 +527,7 @@ const createRadixView = async (
       await runner.idle();
       await enqueueOp(async () => {
         try {
+          splatComparePage: comparison?.dispose();
           resizing.dispose();
           projectPhone.disposeEngine?.(engine);
         } catch {
@@ -815,6 +867,6 @@ export const createView = async (
 ): Promise<View> => {
   const path = enginePathFor(projectPhone);
   return path === "radix"
-    ? createRadixView(host, film, size, px => useLiveLight(path, px, isPlaying()), opts)
+    ? createRadixView(host, film, size, px => !opts?.exactOnly && !opts?.compare && useLiveLight(path, px, isPlaying()), opts)
     : createSparkView(host, film, size, opts);
 };

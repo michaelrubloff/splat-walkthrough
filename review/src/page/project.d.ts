@@ -22,6 +22,7 @@ declare module "@project/phone.ts" {
   export type Mode = "final" | "meter";
 
   export type EngineDebug = {
+    backend?: "webgl2";
     maxSh?: number;
     clear?: number;
     noDof?: boolean;
@@ -177,4 +178,15 @@ declare module "@project/glow.tsl.ts" {
         dispose: () => void;
       })
     | undefined;
+}
+
+declare module "@project/compare.ts" {
+  export type VersionDef = import("../../../core/src/compare.ts").VersionDef;
+  export type Cut = import("../../../core/src/compare.ts").Cut;
+  export type Comparison = import("../../../core/src/compareDraw.ts").Comparison;
+  export type ComparisonModule = typeof import("../../../core/src/compareDraw.ts");
+}
+
+declare module "@project/compareDraw.ts" {
+  export const createComparison: typeof import("../../../core/src/compareDraw.ts").createComparison;
 }
