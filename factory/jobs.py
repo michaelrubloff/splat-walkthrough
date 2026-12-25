@@ -102,6 +102,7 @@ def _build(part, final, home, recipe, preset, look, template):
     scans.check_posted(home, files, scan)
     if files != [{k: f[k] for k in ("name", "size", "hash")} for f in shot["files"]]:
         raise FactoryError(f"the scan files of {recipe['shot']} are not the ones that were approved")
+    shots.check_source(source, project)
     freeze.link_engine(project, final / "project")
     lines, args = [], []
     if look:
@@ -111,6 +112,8 @@ def _build(part, final, home, recipe, preset, look, template):
         lines = clips.inspect(project, look["id"], template["when"], shot)
         args = ["--look", look["id"], *clips.look_flags(template["when"], shot["beat"])]
     track = json.loads(shots.export_track(project, "--require-autofocus", *args))
+    if track["fps"] != preset["fps"]:
+        raise FactoryError(f"the walk runs at {track['fps']:g} fps, and preset {preset['id']} at {preset['fps']}")
     if track["frameCount"] != shot["frames"]:
         raise FactoryError(f"the walk has {track['frameCount']} frames, approved with {shot['frames']}")
     shots.check_camera(shots.read_camera(source), track)

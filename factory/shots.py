@@ -49,7 +49,7 @@ def read_shot(folder):
     store.choice(shot["shape"], f"{path}: shape", SHAPES)
     low, high = presets.LIMITS["seconds"]
     store.number(shot["seconds"], f"{path}: seconds", low, high)
-    store.number(shot["fps"], f"{path}: fps", 1, 240)
+    store.number(shot["fps"], f"{path}: fps", *presets.LIMITS["fps"])
     store.number(shot["frames"], f"{path}: frames", 1, 10 ** 6, whole=True)
     for key in ("beat", "cover"):
         store.number(shot[key], f"{path}: {key}", 0, shot["seconds"])
@@ -124,6 +124,22 @@ def read_camera(folder):
     return camera
 
 
+# ---- the source ----
+
+def check_source(folder, project):
+    """Stop unless project, the shot's own or a copy of it, still has every file as it was when the shot was added."""
+    path = folder / "source.json"
+    then = store.header(store.read_json(path, CAMERA_LIMIT), path, "source", ("files",))["files"]
+    if not isinstance(then, dict):
+        raise FactoryError(f"{path}: files: expected an object")
+    now = freeze.source_hashes(project)
+    changed = sorted(name for name in then.keys() | now.keys() if then.get(name) != now.get(name))
+    if changed:
+        more = f" and {len(changed) - 3} more" if len(changed) > 3 else ""
+        raise FactoryError(f"the shot in {folder} changed after it was added: {', '.join(store.quoted(n, 200) for n in changed[:3])}{more}. "
+                           "Put the files back, or add the film again as a new shot for the owner to approve")
+
+
 # ---- adding and approving ----
 
 def export_track(project, *args):
@@ -167,6 +183,9 @@ def add(home, project, scan, shot, beat, cover, people, through="unchecked", say
     seconds = round(frames / fps, 3)
     if track["shape"] not in SHAPES:
         raise FactoryError(f"no preset uses {track['shape']}. Set SHAPE in src/blocking.ts to {', '.join(SHAPES)}")
+    rates = sorted({p["fps"] for p in presets.PRESETS.values() if p["shape"] == track["shape"]})
+    if fps not in rates:
+        raise FactoryError(f"the film runs at {fps:g} fps, and {track['shape']} clips at {', '.join(map(str, rates))} fps")
     low, high = presets.LIMITS["seconds"]
     if not low <= seconds <= high:
         raise FactoryError(f"the walk lasts {seconds:g} s. A clip lasts {low} s to {high // 60} min")
@@ -194,6 +213,8 @@ def add(home, project, scan, shot, beat, cover, people, through="unchecked", say
         # The copy, not the film, is what gets approved. This also catches an edit made during the copy.
         check_camera(camera_of(track), json.loads(export_track(part / "project", "--require-autofocus")))
         store.write_json(part / "camera.json", camera_of(track))
+        store.write_json(part / "source.json", {"format": "splat-walkthrough-source", "version": 1,
+                                                "files": freeze.source_hashes(part / "project")})
         store.write_json(part / "shot.json", data)
         read_shot(part)
         if final.exists():  # a shot nobody approved steps aside; nothing is deleted
@@ -219,6 +240,7 @@ def approve(home, name, words):
     data = read_shot(folder)
     if data["approved"]:
         raise FactoryError(f"{name} is approved already")
+    check_source(folder, folder / "project")
     data["approved"] = {"on": scans.today(), "words": store.text(words, "--owner-said")}
     store.write_json(folder / "shot.json", data)
     return data

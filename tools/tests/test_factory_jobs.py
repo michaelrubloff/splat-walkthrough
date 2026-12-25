@@ -104,6 +104,44 @@ class JobTests(FactoryCase):
             jobs.add(self.home, "clip")
         self.assertEqual(self.jobs(), [])
 
+    def test_a_shot_edited_after_approval_adds_no_job(self):
+        self.make(looks=(), template="plain")
+        project = self.shot / "project"
+        blocking = project / "src/blocking.ts"
+        with open(blocking, "a", encoding="utf-8") as out:
+            out.write("\n// the same camera, and still not what was approved\n")
+        with self.assertRaisesRegex(FactoryError, "changed after it was added.*src/blocking.ts"):
+            jobs.add(self.home, "clip")
+        blocking.write_bytes((self.source / "src/blocking.ts").read_bytes())
+        for name in ("src/generated/extra.json", "public/extra.png", "src/looks/looks.json"):
+            path = project / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("{}", encoding="utf-8")
+            with self.subTest(name), self.assertRaisesRegex(FactoryError, "changed after it was added.*" + name):
+                jobs.add(self.home, "clip")
+            path.unlink()
+        focus = project / "src/generated/afdepth.json"
+        kept = focus.read_bytes()
+        focus.unlink()
+        with self.assertRaisesRegex(FactoryError, "changed after it was added.*afdepth.json"):
+            jobs.add(self.home, "clip")
+        focus.write_bytes(kept)
+        self.assertEqual(self.jobs(), [])
+        # What a render of the shot itself leaves behind is not a change.
+        (project / "tools/out").mkdir(exist_ok=True)
+        (project / "tools/out/track.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(len(jobs.add(self.home, "clip")), 1)
+
+        (self.shot / "source.json").unlink()
+        with self.assertRaisesRegex(FactoryError, "source.json"):
+            jobs.add(self.home, "clip")
+
+    def test_the_track_must_have_the_presets_frame_rate(self):
+        self.make(looks=(), template="plain")
+        with mock.patch.dict(jobs.presets.PRESETS["reel"], fps=60), self.assertRaisesRegex(FactoryError, "30 fps.*reel.*60"):
+            jobs.add(self.home, "clip")
+        self.assertEqual(self.jobs(), [])
+
     def test_a_job_file_holds_only_known_fields(self):
         self.make(looks=(), template="plain")
         jobs.add(self.home, "clip")

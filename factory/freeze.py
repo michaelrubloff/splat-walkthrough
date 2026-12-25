@@ -1,6 +1,7 @@
 """Copy a film project so that no later edit of the film can reach the copy. Only the scans are hard links: nothing
 ever writes them, while some other files in public/ (the sound) are rewritten in place."""
 import datetime
+import hashlib
 import os
 import re
 import shutil
@@ -61,6 +62,12 @@ def project_file_list(project):
     files += [path.relative_to(project) for path in _walk(project / "src/generated")]
     files += [path.relative_to(project) for path in _walk(project / "public") if path.suffix.lower() not in SCAN_TYPES]
     return files
+
+
+def source_hashes(project):
+    """Each file that freeze copies, with its hash. What a render writes (tools/out) is not among them, nor the scans,
+    which have their own check."""
+    return {path.as_posix(): hashlib.sha256((project / path).read_bytes()).hexdigest() for path in project_file_list(project)}
 
 
 def freeze(project, dest):

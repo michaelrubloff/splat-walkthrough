@@ -24,6 +24,7 @@ class RefusalTests(FactoryCase):
     def test_the_track_must_suit_a_preset(self):
         self.refused("no preset uses 16:9", {"shape": "16:9"})
         self.refused("lasts 2 s", {"frameCount": 60})
+        self.refused("120 fps.*30", {"fps": 120, "frameCount": 1200})
         self.refused("effects of its own", {"fx": {"items": [{"kind": "snow"}]}})
         self.refused("--beat 99 is outside", beat=99)
         self.refused("--cover -1 is outside", cover=-1)
@@ -108,6 +109,14 @@ class ShotTests(FactoryCase):
             shots.approved(self.home, "queensboro", "crossing", "4:5")
         with self.assertRaisesRegex(FactoryError, "never overwritten"):
             self.add()
+
+    def test_a_shot_edited_before_approval_is_not_approved(self):
+        folder, _, _ = self.add()
+        with open(folder / "project/src/blocking.ts", "a", encoding="utf-8") as out:
+            out.write("\n// later\n")
+        with self.assertRaisesRegex(FactoryError, "changed after it was added.*src/blocking.ts"):
+            shots.approve(self.home, "queensboro/crossing/9x16", "yes")
+        self.assertIsNone(shots.read_shot(folder)["approved"])
 
     def test_a_walk_with_stale_focus_is_refused_with_the_commands(self):
         project = self.film()
