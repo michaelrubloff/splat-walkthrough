@@ -196,7 +196,11 @@ test("two writers: neither note is lost", TEST_TIMEOUT, async (t) => {
   const script = [
     `import { addNote } from ${JSON.stringify(NOTES_MOD_URL)};`,
     `import { SAMPLE_NOTE } from ${JSON.stringify(HELPERS_MOD_URL)};`,
-    `addNote(process.argv[1], SAMPLE_NOTE);`,
+    // A writer that waited its 2 s for the others is told so, and has written nothing: it asks again, as its user would.
+    `const end = performance.now() + ${WAIT_MS};`,
+    `for (;;) try { addNote(process.argv[1], SAMPLE_NOTE); break; } catch (err) {`,
+    `  if (!/another process is writing/.test(err.message) || performance.now() > end) throw err;`,
+    `}`,
   ].join("\n");
 
   const runOne = () =>

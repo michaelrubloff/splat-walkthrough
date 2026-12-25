@@ -29,7 +29,7 @@ import {
   type Request,
   type RequestHistory,
 } from "../src/requests.mts";
-import { DEAD_PID, SAMPLE_NOTE, SLOW } from "./helpers.mts";
+import { DEAD_PID, SAMPLE_NOTE, SLOW, WAIT_MS } from "./helpers.mts";
 
 const TEST_TIMEOUT = SLOW;
 const DRAFTS_MOD_URL = pathToFileURL(resolve(import.meta.dirname, "..", "src", "drafts.mts")).href;
@@ -364,7 +364,11 @@ test("two concurrent draft writers lose neither draft", TEST_TIMEOUT, async () =
     const sampleJson = JSON.stringify(SAMPLE_DRAFT);
     const script = [
       `import { addDraft } from ${JSON.stringify(DRAFTS_MOD_URL)};`,
-      `addDraft(process.argv[1], ${sampleJson});`,
+      // A writer that waited its 2 s for the others is told so, and has written nothing: it asks again, as its user would.
+      `const end = performance.now() + ${WAIT_MS};`,
+      `for (;;) try { addDraft(process.argv[1], ${sampleJson}); break; } catch (err) {`,
+      `  if (!/another process is writing/.test(err.message) || performance.now() > end) throw err;`,
+      `}`,
     ].join("\n");
 
     const runOne = () =>
