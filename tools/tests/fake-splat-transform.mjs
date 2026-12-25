@@ -26,7 +26,7 @@ if (args.includes("--info=json")) {
   header.writeUInt32LE(2, 8);
   header[13] = 12;
   writeFileSync(out, header);
-  if (mode === "fail") process.exitCode = 7;
+  if (mode === "fail" || (mode === "fail-sky-spz" && src.endsWith("_sky.ply"))) process.exitCode = 7;
 } else if (args[0] === "-g") {
   const [device, cpu, level, src, out] = args;
   assert.equal(args.length, 5);

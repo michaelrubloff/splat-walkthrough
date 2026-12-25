@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -7,7 +8,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 from test_scanin import FAKE, FIELDS, HEADER, NODE_DIR, PLAIN, ROOT
 
@@ -115,6 +118,35 @@ class SaveSplatTests(unittest.TestCase):
         (self.project / "scan.ply").write_bytes(far)
         self.assertIn("2,048", self.run_tool("--time", "3", "--format", "spz", code=1).stderr)
         self.assertEqual(self.files(), ["night.ply", "night.ply.json"])
+
+    def test_a_sky_that_fails_for_another_reason_keeps_every_ply(self):
+        self.assertIn("exit 7", self.run_tool("--time", "3", "--format", "spz", mode="fail-sky-spz", sky=True, code=1).stderr)
+        self.assertEqual(self.files(), ["night.ply", "night.ply.json", "night_sky.ply"])
+
+    def test_ctrl_c_while_the_sky_converts_keeps_every_ply(self):
+        import save_splat
+        import scanin
+        self.run_tool("--time", "3", sky=True)
+        real = scanin._run
+
+        def interrupted(args, log):
+            if str(args[-2]).endswith("_sky.ply"):
+                raise KeyboardInterrupt
+            return real(args, log)
+        env = dict(SPLAT_TRANSFORM_CLI=str(FAKE), FAKE_MODE="", PATH=NODE_DIR)
+        with mock.patch.dict(os.environ, env), mock.patch.object(scanin, "_run", interrupted):
+            errors = io.StringIO()
+            with self.assertRaises(KeyboardInterrupt), redirect_stderr(errors), redirect_stdout(io.StringIO()):
+                save_splat.to_spz(self.out / "night.ply", False)
+        self.assertIn("The PLY was kept", errors.getvalue())
+        self.assertEqual(self.files(), ["night.ply", "night.ply.json", "night_sky.ply"])
+
+    def test_paths_are_read_from_the_folder_the_command_was_given_in(self):
+        self.run_tool("--time", "3", "--out", "saved/a.ply", "--look", "looks/blue.json", "--place", "saved.json")
+        self.assertEqual(json.loads((self.project / "calls.json").read_text()),
+                         ["--time", "3", "--out", str(ROOT / "saved/a.ply"), "--look", str(ROOT / "looks/blue.json"), "--place", "saved.json"])
+        self.run_tool("--out")
+        self.assertEqual(json.loads((self.project / "calls.json").read_text()), ["--out"])
 
     def test_a_ply_that_does_not_match_its_record_is_not_deleted(self):
         self.run_tool("--time", "3", "--format", "spz", wrong=True)

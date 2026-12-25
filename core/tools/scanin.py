@@ -31,6 +31,10 @@ class ScanError(Exception):
     pass
 
 
+class TooFarForSpz(ScanError):
+    pass
+
+
 @dataclass(frozen=True)
 class Prepared:
     ply: Path
@@ -647,8 +651,8 @@ def export_spz(ply, out, store=None):
     ply, out = Path(ply), Path(out)
     count = check_plain(ply, check_payload=True)
     if _spz_at_limit(ply, SPZ_BITS):
-        raise ScanError(f"{ply.name} has splats beyond {2 ** (23 - SPZ_BITS):,} units, farther out than SPZ can store. "
-                        "They would come back in the wrong place.")
+        raise TooFarForSpz(f"{ply.name} has splats beyond {2 ** (23 - SPZ_BITS):,} units, farther out than SPZ can store. "
+                           "They would come back in the wrong place.")
     temp = out.with_name(f".scan.part-{uuid.uuid4().hex}.spz")
     with tempfile.TemporaryFile() as log:
         try:
@@ -663,7 +667,7 @@ def export_spz(ply, out, store=None):
                 os.link(temp, out)
             except FileExistsError:
                 raise ScanError(f"{out} already exists") from None
-        except (ScanError, OSError, KeyboardInterrupt) as exc:
+        except (ScanError, OSError) as exc:
             raise ScanError(_diagnostic(exc, log)) from None
         finally:
             temp.unlink(missing_ok=True)
