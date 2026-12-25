@@ -2092,28 +2092,30 @@ const writeFilm = async (seg: Segment, ops: EditOp[], words: string, chainable =
   return false;
 };
 
-const changeField = async (seg: Segment, field: Field, value: JsonValue): Promise<void> => {
+const changeField = async (seg: Segment, field: Field, value: JsonValue): Promise<boolean> => {
   const words = describeChange(seg, { field, value });
   if (seg.draftId !== undefined) {
     const req = draftRequestFor(seg);
     if (!req || req.stage !== "draft") {
       inspector.setStatus("This draft has gone to the agent; withdraw it to change it.", "note");
-      return;
+      return false;
     }
     try {
       await patchDraft(req.id, { cue: cueWith((req.cue ?? {}) as Record<string, JsonValue>, field, value) });
       await refreshRequestsFromServer();
       inspector.setStatus("Draft updated.", "ok");
+      return true;
     } catch (err) {
       inspector.setStatus(oneLineError(err), "error");
+      return false;
     }
-    return;
   }
-  if (!film) return;
+  if (!film) return false;
   // a plain setting chains on the page's own versions; a field that retimes (a start or end) is a drag in effect
   const ok = await writeFilm(seg, fieldOps(seg, field, value, film), words, !field.retime);
   // A refused edit leaves the file as it was: put the dragged value back.
   if (!ok && film && view) view.applyValues((switches?.film ?? film).track.fx?.items ?? []);
+  return ok;
 };
 
 const retimeBlock = async (seg: Segment, edge: "move" | "start" | "end", t: number): Promise<void> => {

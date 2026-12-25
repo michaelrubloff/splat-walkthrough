@@ -63,6 +63,10 @@ const ms = (x: number): number => Math.round(x * 1000) / 1000;
 export const inRange = ({ min = -Infinity, max = Infinity }: { min?: number; max?: number }, v: number): number =>
   Math.min(max, Math.max(min, v));
 
+/** Does this leave a fog block with neither fog nor mist? The film's own rule refuses that, and it stops the film loading. */
+const leavesNoFog = (values: Map<string, JsonValue>, label: string, value: JsonValue): boolean =>
+  value === 0 && ((label === "amount" && values.get("low") === 0) || (label === "low" && values.get("amount") === 0));
+
 const rangeOf = (kind: string, key: string): { min?: number; max?: number } => {
   if (kind !== "fog") return {};
   const { min, max } = WEATHER_FIELDS[key as WeatherField];
@@ -366,7 +370,8 @@ export const runEdits = async (
 };
 
 export type InspectorOptions = {
-  onChange: (seg: Segment, field: Field, value: JsonValue) => Promise<void> | void;
+  /** Saves a new value. False when it was not saved. */
+  onChange: (seg: Segment, field: Field, value: JsonValue) => Promise<boolean | void> | void;
   /** While a live field is being dragged (before release). */
   onLive?: (seg: Segment, field: Field, value: JsonValue) => void;
   onDelete: (seg: Segment) => Promise<void> | void;
@@ -403,6 +408,8 @@ export const createInspector = (host: HTMLElement, o: InspectorOptions): Inspect
 
   let seg: Segment | null = null;
   let listId = 0;
+  // What each field of the block holds now, with the edits the film on the page does not show yet.
+  let values = new Map<string, JsonValue>();
 
   const setStatus: Inspector["setStatus"] = (message, kind = "note", agentText) => {
     status.textContent = "";
@@ -492,8 +499,18 @@ export const createInspector = (host: HTMLElement, o: InspectorOptions): Inspect
         if (f.live) o.onLive?.(current, f, v); // dragged back to the file's value
         return;
       }
+      const held = values, before = held.get(f.label) ?? f.value;
+      if (leavesNoFog(held, f.label, v)) {
+        el.value = String(before);
+        if (f.live) o.onLive?.(current, f, before);
+        setStatus("Keep some fog or some mist, or delete the block.", "error");
+        return;
+      }
       setStatus(null);
-      void Promise.resolve(o.onChange(current, f, v));
+      held.set(f.label, v);
+      void Promise.resolve(o.onChange(current, f, v)).then(saved => {
+        if (saved === false && held.get(f.label) === v) held.set(f.label, before);
+      });
     });
     wrap.append(el);
     return wrap;
@@ -515,6 +532,7 @@ export const createInspector = (host: HTMLElement, o: InspectorOptions): Inspect
       host.hidden = false;
       title.textContent = `${next.label} · ${secs(next.t0)}${next.t1 > next.t0 ? ` to ${secs(next.t1)}` : ""}`;
       const fields = fieldsFor(next, film, library, requests);
+      values = new Map(fields.map(f => [f.label, f.value]));
       for (const f of fields) body.append(input(next, f));
       if (fields.length === 0) {
         const none = document.createElement("div");

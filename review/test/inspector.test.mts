@@ -1,9 +1,9 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { buildFilm } from "../src/film.mts";
 import type { FilmDoc, Segment } from "../src/film-types.ts";
 import { libraryForFilm } from "../src/library.mts";
-import { fieldsFor, fieldOps, fixWakeOps, deleteOps, describeChange, runEdits, editBase, planBase, nextChain, chainAfterFilm, sameFilm, KNOWN_THEMES, type Field, type Versions } from "../src/page/inspectorView.ts";
+import { fieldsFor, fieldOps, fixWakeOps, deleteOps, describeChange, runEdits, editBase, planBase, nextChain, chainAfterFilm, sameFilm, KNOWN_THEMES, type Field, type InspectorOptions, type Versions } from "../src/page/inspectorView.ts";
 import { ApiV1Error, editBody } from "../src/page/apiV1.ts";
 import { retimeOps } from "../src/retime.ts";
 import { stopsFromFilm } from "../src/page/dropView.ts";
@@ -444,6 +444,74 @@ test("the inspector offers every fog number live, written or not, with its range
   const draft = { draftId: 3 } as Segment;
   const requests = [{ kind: "draft", id: "d3", cue: { kind: "fog", at: 1, reach: 20 }, item: { group: "Effects", id: "fog" } }];
   assert.deepEqual(fieldsFor(draft, film, [], requests as never).map(f => [f.label, f.value]), [["reach", 20]]);
+});
+
+/** The page's inspector on a few stand-in elements: `type` changes a field as a person would, by its label. */
+async function openInspector(t: TestContext, o: Partial<InspectorOptions> = {}) {
+  type Fake = { value: string; textContent: string; children: Fake[]; heard: Map<string, () => void> };
+  const element = () => {
+    const el = { value: "", textContent: "", children: [] as Fake[], heard: new Map<string, () => void>(), dataset: {}, classList: { add() {} },
+      append(...nodes: Fake[]) { el.children.push(...nodes); }, setAttribute() {},
+      addEventListener(name: string, fn: () => void) { el.heard.set(name, fn); } };
+    return el;
+  };
+  const texts: string[] = [];
+  Object.defineProperty(globalThis, "document", { configurable: true,
+    value: { createElement: element, createTextNode: (text: string) => { texts.push(text); return text; } } });
+  t.after(() => { Reflect.deleteProperty(globalThis, "document"); });
+  const { createInspector } = await import("../src/page/inspectorView.ts");
+  const saved: [string, unknown][] = [], live: [string, unknown][] = [];
+  const host = element();
+  const inspector = createInspector(host as never, { onDelete() {}, onSendToAgent() {},
+    onChange: (_seg, field, value) => { saved.push([field.label, value]); },
+    onLive: (_seg, field, value) => { live.push([field.label, value]); }, ...o });
+  const input = (label: string) => host.children[1].children.filter(wrap => wrap.children[0].textContent === label).at(-1)!.children.at(-1)!;
+  return { inspector, saved, live, texts, input,
+    async type(label: string, value: string) {
+      const el = input(label);
+      el.value = value;
+      for (const name of ["input", "change"]) el.heard.get(name)?.();
+      await new Promise(resolve => setImmediate(resolve));
+    } };
+}
+
+const fogBlock = { label: "fog", t0: 1, t1: 1, ref: { list: "EFFECTS", index: 0 } } as Segment;
+const fogFilm = (values: object) => ({ values: { effects: [{ kind: "fog", at: 1, ...values }] }, track: { fx: { items: [
+  { kind: "fog", grow: 4, clearS: 4, amount: 1, reach: 60, low: 0.5, top: 1.8, drift: 0.25, halo: 0.3, ...values }] } } } as unknown as FilmDoc);
+
+test("a number typed past its range moves the picture and is saved at the end of the range", TEST_TIMEOUT, async t => {
+  const { inspector, type, saved, live, input } = await openInspector(t);
+  inspector.show(fogBlock, fogFilm({}), [], []);
+  await type("amount", "7");
+  assert.deepEqual([saved, live], [[["amount", 2]], [["amount", 2]]]);
+  assert.equal(input("amount").value, "2");
+});
+
+test("the inspector refuses to leave a fog with neither fog nor mist, and puts the value back", TEST_TIMEOUT, async t => {
+  const { inspector, type, saved, live, texts, input } = await openInspector(t);
+  inspector.show(fogBlock, fogFilm({ low: 0 }), [], []);
+  await type("amount", "0");
+  assert.deepEqual(saved, []);
+  assert.deepEqual(live.at(-1), ["amount", 1]);
+  assert.equal(input("amount").value, "1");
+  assert.match(texts.at(-1)!, /Keep some fog or some mist, or delete the block/);
+  // The film on the page still says 0.5 for low until it is built again.
+  inspector.show(fogBlock, fogFilm({}), [], []);
+  await type("low", "0");
+  await type("amount", "0");
+  assert.deepEqual(saved, [["low", 0]]);
+  await type("low", "0.2");
+  await type("amount", "0");
+  assert.deepEqual(saved.slice(1), [["low", 0.2], ["amount", 0]]);
+});
+
+test("a change that was not saved does not count when the next one is checked", TEST_TIMEOUT, async t => {
+  const tried: [string, unknown][] = [];
+  const { inspector, type } = await openInspector(t, { onChange: async (_seg, field, value) => { tried.push([field.label, value]); return false; } });
+  inspector.show(fogBlock, fogFilm({ amount: 0 }), [], []);
+  await type("amount", "1");
+  await type("low", "0");
+  assert.deepEqual(tried, [["amount", 1]]);
 });
 
 test("a number outside its field's range is held to it", TEST_TIMEOUT, async () => {
