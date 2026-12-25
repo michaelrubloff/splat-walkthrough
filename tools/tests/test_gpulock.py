@@ -94,7 +94,10 @@ class GpuLockTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), before)
 
     def test_taken_and_released_while_others_read(self):
-        script = ("import sys\nwhile True:\n    try:\n        open(sys.argv[1]).read()\n    except OSError:\n        pass")
+        # Each reader pauses between reads: three that never pause keep the file open the whole time on a machine with
+        # few cores, and Windows then refuses to delete it for longer than PATIENCE.
+        script = ("import sys, time\nwhile True:\n    try:\n        open(sys.argv[1]).read()\n    except OSError:\n        pass\n"
+                  "    time.sleep(0.001)")
         readers = [subprocess.Popen([sys.executable, "-c", script, str(self.path)]) for _ in range(3)]
         try:
             for _ in range(150):
