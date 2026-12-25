@@ -26,6 +26,7 @@ const usage = (): never => {
       "usage:",
       "  node review/review.mts [serve] [project] [--port <n>] [--res 720p|1080p|4k|preview] [--no-open] [--no-scan-cache]",
       "  node review/review.mts export [project] [--out <file>]",
+      '  node review/review.mts pack [project] --out <new folder> --credit "<text>" --license "<text>" [--scan <.spz|.ply>] [--looks a,b] [--title "<text>"]',
       "  node review/review.mts check-draft [project] --cue <json | - (read stdin)>",
       "  node review/review.mts notes [project] [--all] [--json]",
       '  node review/review.mts notes [project] --done <id> "<reply>"',
@@ -318,6 +319,8 @@ try {
     await runStandby();
   } else if (cmd === "export") {
     await runExport(args.slice(1));
+  } else if (cmd === "pack") {
+    await (await import("./src/pack.mts")).runPack(args.slice(1));
   } else if (cmd === "check-draft") {
     await runCheckDraft(args.slice(1));
   } else if (cmd === "notes") {
@@ -328,9 +331,9 @@ try {
     await runServe(args);
   }
 } catch (err) {
-  if (cmd === "notes") {
+  if (cmd === "notes" || cmd === "pack") {
     const msg = err instanceof Error ? err.message : String(err);
-    console.error(`notes: ${msg.split(/\r?\n/)[0]}`);
+    console.error(`${cmd}: ${msg.split(/\r?\n/)[0]}`);
   } else if (["EADDRINUSE", "WINDOW_OPEN"].includes((err as NodeJS.ErrnoException | null)?.code ?? "")) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(msg.split(/\r?\n/)[0]);

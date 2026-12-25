@@ -251,6 +251,7 @@ const createReviewPlugin = (
   sparkPkg: ResolvedPkg,
   radixPkg: ResolvedPkg,
   hasArrow: () => boolean,
+  forPack = false,
 ): Plugin => ({
   name: "splat-review-resolve",
   setup(build) {
@@ -291,7 +292,8 @@ const createReviewPlugin = (
     build.onResolve({ filter: /^@project\/(gfxItems|gfx|gfxResolve|gfxDesign|fxlib)\.ts$/ }, (args) => {
       const rel = args.path.slice("@project/".length);
       const target = resolve(projectSrc, rel);
-      if (existsSync(target)) {
+      // The film's graphics bring its whole brand file with them. A pack has none, so its page leaves both out.
+      if (existsSync(target) && !(forPack && rel === "gfxItems.ts")) {
         return { path: target };
       }
       return { path: args.path, namespace: optNamespace };
@@ -331,6 +333,13 @@ const createReviewPlugin = (
     build.onLoad({ filter: /[\\/]blocking\.ts$/ }, (args) => {
       if (resolve(args.path) !== resolve(projectSrc, "blocking.ts")) return;
       return { loader: "ts", contents: blankMorphLabValues(readFileSync(args.path, "utf8")) };
+    });
+
+    // scene.json also holds where the scan is on this computer, and names and notes. A pack's page gets the numbers.
+    if (forPack) build.onLoad({ filter: /[\\/]scene\.json$/ }, args => {
+      if (resolve(args.path) !== resolve(projectSrc, "scene.json")) return;
+      const { scale, flipX, rot, floor, room, far, extSplats } = JSON.parse(readFileSync(args.path, "utf8").replace(/^\uFEFF/, ""));
+      return { loader: "json", contents: JSON.stringify({ scale, flipX, rot, floor, room: { C: room?.C, A: room?.A, N: room?.N }, far, extSplats }) };
     });
 
     // Expose the project's optical pass factories only in the review bundle. The
@@ -388,14 +397,14 @@ export const createPageBuild = async (projectDir: string, entry: "main" | "stand
   const radixPkg = resolvePreferredPackage("@sparkjsdev/radix", root);
 
   let arrow = false;
-  const plugins = [createReviewPlugin(projectSrc, threePkg, sparkPkg, radixPkg, () => arrow)];
-  const forPack = entry === "stand" && { minifyWhitespace: true };
+  const plugins = [createReviewPlugin(projectSrc, threePkg, sparkPkg, radixPkg, () => arrow, entry === "stand")];
+  const packOptions = entry === "stand" && { minifyWhitespace: true };
   const buildWorker = async (): Promise<Script | undefined> => {
     if (!existsSync(resolve(projectSrc, "plyWorker.ts")) || reviewEngineKind(root) !== "radix") return;
     try {
       const result = await build({
         entryPoints: ["@project/plyWorker.ts"], plugins, bundle: true,
-        format: "esm", target: "es2022", write: false, logLevel: "silent", ...forPack,
+        format: "esm", target: "es2022", write: false, logLevel: "silent", ...packOptions,
       });
       return script(result.outputFiles[0].contents);
     } catch (error) {
@@ -411,7 +420,7 @@ export const createPageBuild = async (projectDir: string, entry: "main" | "stand
     logLevel: "silent",
     metafile: true,
     plugins,
-    ...forPack,
+    ...packOptions,
   });
 
   return {
