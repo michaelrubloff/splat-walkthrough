@@ -24,10 +24,24 @@ test("an untouched grade, no amount and no weight each return every color exactl
   }
 });
 
-test("what lies over white and under black is carried through", { timeout: 5000 }, () => {
-  const [r, g, b] = gradeColor([1.4, 0.5, -0.1], night, 1);
-  const [r1, g1, b1] = gradeColor([1, 0.5, 0], night, 1);
-  near(r - r1, 0.4, 1e-12); near(g, g1, 1e-12); near(b - b1, -0.1, 1e-12);
+test("a splat stored over white darkens like a white one, at any amount", { timeout: 5000 }, () => {
+  const dark = { ...plain, tone: [0, 0.02, 0.048, 0.069, 0.103, 0.172, 0.197, 0.209, 0.239] };
+  for (const amount of [0.5, 0.7, 1]) for (const over of [1.2, 2, 6]) {
+    const [white] = gradeColor([1, 1, 1], { ...dark, amount }, 1);
+    for (const v of gradeColor([over, over, over], { ...dark, amount }, 1)) near(v, white, 1e-12, `${over} at ${amount}`);
+  }
+});
+
+test("what lies over white or under black goes smoothly, and stays where the grade leaves the channel alone", { timeout: 5000 }, () => {
+  let last = 2;
+  for (let w = 0; w <= 1; w += 1 / 256) {
+    const [v] = gradeColor([2, 2, 2], night, w);
+    assert.ok(v <= last && last - v < 0.05, `from ${last} to ${v} at ${w}`);
+    last = v;
+  }
+  const lifted = { ...plain, tone: [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1] };
+  for (const v of gradeColor([2, 2, 2], lifted, 1)) near(v, 2, 1e-12);
+  for (const v of gradeColor([-0.3, -0.3, -0.3], lifted, 1)) near(v, 0.2, 1e-12);
 });
 
 test("a gray ramp follows the tone curve at its nine points and between them", { timeout: 5000 }, () => {
@@ -50,7 +64,7 @@ test("black and white stay neutral under strong shifts, zero saturation gives gr
 });
 
 test("half the amount is half the change", { timeout: 5000 }, () => {
-  for (const c of colors) {
+  for (const c of colors.filter(c => c.every(v => v >= 0 && v <= 1))) {
     const full = gradeColor(c, night, 1), half = gradeColor(c, { ...night, amount: 0.5 }, 1);
     half.forEach((v, i) => near(v - c[i], (full[i] - c[i]) / 2, 1e-12));
   }

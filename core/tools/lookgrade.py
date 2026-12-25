@@ -9,6 +9,7 @@ from lookstats import LUMA, SAMPLES, luma, sample
 
 KNEE = 0.02  # src/fxMath.ts FX_GRADE
 CHROMA_MAX = 2
+SETTLE = 8
 NODES = np.arange(9) / 8
 STEEPEST = 3 / 8  # between two points of the tone curve: three times the input
 SHIFT_MAX = 0.25
@@ -34,7 +35,8 @@ def apply_grade(colors, grade, weight=1):
     shifts = np.array([grade[name] for name in SHIFTS], dtype=float)
     shifts = shifts - (shifts @ LUMA)[:, None]
     g = b + d[..., None] + (b - y[..., None]) * chroma[..., None] + edge[..., None] * (_weights(u) @ shifts)
-    return c + (np.clip(g, 0, 1) - b) * grade["amount"] * weight
+    change = (np.clip(g, 0, 1) - b) * grade["amount"] * weight
+    return c + change - (c - b) * np.minimum(1, SETTLE * np.abs(change))
 
 
 def _tone(still, reference):

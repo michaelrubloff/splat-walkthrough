@@ -195,7 +195,7 @@ export const FX_SNOW = {
 } as const;
 
 /** Grade constants. `knee` keeps the color of what is nearly black from being multiplied up. */
-export const FX_GRADE = { knee: 0.02, chromaMax: 2 } as const;
+export const FX_GRADE = { knee: 0.02, chromaMax: 2, settle: 8 } as const;
 
 /** Unroll-twist constants. */
 export const FX_UNROLL = {
@@ -284,7 +284,8 @@ export type GradeMath<T> = {
  * The grade of one color `c` (as stored, sRGB-encoded) at weight `w`. The numbers below and the shader (src/fx.tsl.ts)
  * both run this text, and tools/lookgrade.py is held to it by a test. The tone curve gives the new brightness `u`
  * for the old one `y`; color strength follows it; then each tone range is shifted. It works on differences from the
- * color, so a grade that changes nothing returns it exactly. What lies over white or under black is carried through.
+ * color, so a grade that changes nothing returns it exactly. A channel over white or under black shows as white or
+ * black, so what lies outside goes as soon as the grade moves that channel: else a night leaves bright splats lit.
  */
 export function gradeFormula<T>(m: GradeMath<T>, c: readonly [T, T, T], grade: Grade, w: T): [T, T, T] {
   const { num, add, sub, mul, div, min, max, keep } = m;
@@ -307,7 +308,9 @@ export function gradeFormula<T>(m: GradeMath<T>, c: readonly [T, T, T], grade: G
   const channel = (i: number) => {
     const shift = add(add(mul(low, num(grade.shadows[i])), mul(mid, num(grade.mids[i]))), mul(high, num(grade.highlights[i])));
     const g = add(b[i], add(add(d, mul(sub(b[i], y), chroma)), shift));
-    return add(c[i], mul(sub(clamp(g), b[i]), amount));
+    const change = keep(mul(sub(clamp(g), b[i]), amount));
+    const moved = min(one, mul(num(FX_GRADE.settle), max(change, sub(zero, change))));
+    return add(c[i], sub(change, mul(sub(c[i], b[i]), moved)));
   };
   return [channel(0), channel(1), channel(2)];
 }

@@ -67,7 +67,8 @@ look, then run `python -I tools/reflook.py <picture> --still <png> --still <png>
 3. Render stills of the look and show them to the user beside the reference. Never show the prediction alone.
 
 A grade changes color only. It lights no lamps, lays no snow and adds no fog, wet ground or new sky: say so with the
-stills. `night` with a `pick` lights a surface, and `snow` covers the ground.
+stills. `night` with a `pick` lights a surface, and `snow` covers the ground. Effects apply in the order of the list:
+put a grade before `dissolve`, `scan` or `unroll`, or it darkens their glow too.
 
 ## Choosing a pattern or morph
 
