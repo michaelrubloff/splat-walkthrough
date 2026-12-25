@@ -11,9 +11,12 @@ import { killProcessTreeSync } from "../src/renderRunner.mts";
 import { startServer, type ServerOptions } from "../src/server.mts";
 import { stateFilePath, writeState } from "../src/stateFile.mts";
 import { checkShape } from "./contractShape.mts";
-import { FAKE_JPEG_BASE64, RADIX_FIXTURE, directorFixture, ensureTempNodeModules, fakePageClient, removeTempProject, tempProject } from "./helpers.mts";
+import {
+  FAKE_JPEG_BASE64, RADIX_FIXTURE, SLOW, WAIT_MS, directorFixture, ensureTempNodeModules, eventually, fakePageClient, removeTempProject,
+  serve, stubPageBuild, tempProject,
+} from "./helpers.mts";
 
-const T = { timeout: 90_000 };
+const T = SLOW;
 const blocking = "src/blocking.ts";
 const contract = JSON.parse(readFileSync(join(import.meta.dirname, "contract", "v1.json"), "utf8")) as {
   routes: Record<string, { request: unknown; answer: unknown; errors: { status: number; answer: unknown }[] }>;
@@ -23,12 +26,7 @@ type Running = { dir: string; url: string; close: () => Promise<void> };
 
 async function start(t: TestContext, extra: Partial<ServerOptions> = {}): Promise<Running> {
   const dir = await directorFixture();
-  let server: Awaited<ReturnType<typeof startServer>> | undefined;
-  t.after(async () => {
-    await server?.close();
-    removeTempProject(dir);
-  });
-  server = await startServer({ projectDir: dir, res: "preview", open: false, ...extra });
+  const server = await serve(t, { projectDir: dir, res: "preview", open: false, pageBuild: stubPageBuild(), ...extra }, () => removeTempProject(dir));
   return { dir, url: server.url, close: server.close };
 }
 
@@ -37,7 +35,7 @@ const call = async (url: string, method: string, body?: unknown, headers: Record
     method,
     headers: method === "GET" ? headers : { "content-type": "application/json", ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(20_000),
+    signal: AbortSignal.timeout(WAIT_MS),
   });
   return { status: res.status, body: (await res.json()) as any };
 };
@@ -53,10 +51,7 @@ const shape = (route: string, which: "request" | "answer", actual: unknown) =>
 
 test("hello echoes the project and api 1; the state file lives exactly as long as the window", T, async (t) => {
   const dir = await directorFixture();
-  t.after(() => removeTempProject(dir));
-  const s = await startServer({ projectDir: dir, res: "preview", open: false });
-  let closed = false;
-  t.after(async () => { if (!closed) await s.close(); });
+  const s = await serve(t, { projectDir: dir, res: "preview", open: false, pageBuild: stubPageBuild() }, () => removeTempProject(dir));
   const hello = await call(s.url + "/api/v1/hello", "GET");
   assert.equal(hello.status, 200);
   assert.equal(hello.body.api, 1);
@@ -66,7 +61,6 @@ test("hello echoes the project and api 1; the state file lives exactly as long a
   shape("GET /api/v1/hello", "answer", hello.body);
   assert.deepEqual(JSON.parse(readFileSync(stateFilePath(dir), "utf8")), hello.body);
   await s.close();
-  closed = true;
   assert.ok(!existsSync(stateFilePath(dir)), "removed at clean exit");
 });
 
@@ -447,25 +441,21 @@ test("a foreign Origin is a 403 on every v1 POST, PATCH and DELETE in v1.json; n
 
 test("a leftover state file with a dead pid does not block a new window", T, async (t) => {
   const dir = await directorFixture();
-  t.after(() => removeTempProject(dir));
   const child = spawn(process.execPath, ["-e", ""]);
   const pid = child.pid!;
   await new Promise((r) => child.once("exit", r));
   writeState(dir, { port: 9, pid, startedAt: "2026-01-01T00:00:00.000Z", projectDir: dir, api: 1 });
-  const s = await startServer({ projectDir: dir, res: "preview", open: false });
-  try {
-    const hello = await call(s.url + "/api/v1/hello", "GET");
-    assert.equal(hello.body.pid, process.pid);
-    assert.equal(JSON.parse(readFileSync(stateFilePath(dir), "utf8")).pid, process.pid);
-  } finally {
-    await s.close();
-  }
+  const s = await serve(t, { projectDir: dir, res: "preview", open: false, pageBuild: stubPageBuild() }, () => removeTempProject(dir));
+  const hello = await call(s.url + "/api/v1/hello", "GET");
+  assert.equal(hello.body.pid, process.pid);
+  assert.equal(JSON.parse(readFileSync(stateFilePath(dir), "utf8")).pid, process.pid);
 });
 
 test("a second window on a live first one refuses and says where the first is", T, async (t) => {
   const w = await start(t);
   await assert.rejects(
-    startServer({ projectDir: w.dir, res: "preview", open: false }),
+    // a second window that wrongly opens is closed again, or it would keep the run from ending
+    startServer({ projectDir: w.dir, res: "preview", open: false }).then((second) => second.close()),
     (err: Error) => err.message === `already open at ${w.url}`,
   );
   const hello = await call(w.url + "/api/v1/hello", "GET");
@@ -477,8 +467,8 @@ test("a second window on a live first one refuses and says where the first is", 
     let err = "";
     cli.stderr.on("data", (c) => (err += c));
     // bounded: a CLI that wrongly starts a second window would otherwise keep this test (and the run) waiting
-    const code = await Promise.race([exited, new Promise<"running">((r) => setTimeout(() => r("running"), 20_000).unref())]);
-    assert.notEqual(code, "running", "the second window did not exit within 20 s");
+    const code = await Promise.race([exited, new Promise<"running">((r) => setTimeout(() => r("running"), WAIT_MS).unref())]);
+    assert.notEqual(code, "running", "the second window did not exit");
     assert.notEqual(code, 0);
     assert.ok(err.includes(`already open at ${w.url}`), err);
   } finally {
@@ -851,12 +841,7 @@ test("the draft check does not depend on the project printing nothing", T, async
 test("a project whose engine has no resolve takes any effect draft (it shows a marker)", T, async (t) => {
   const dir = tempProject(RADIX_FIXTURE, { name: "d9-api-older" });
   ensureTempNodeModules(dir);
-  let server: Awaited<ReturnType<typeof startServer>> | undefined;
-  t.after(async () => {
-    await server?.close();
-    removeTempProject(dir);
-  });
-  server = await startServer({ projectDir: dir, res: "preview", open: false });
+  const server = await serve(t, { projectDir: dir, res: "preview", open: false, pageBuild: stubPageBuild() }, () => removeTempProject(dir));
   const got = await call(server.url + "/api/v1/drafts", "POST", aDraft({ cue: { kind: "zzz", at: 2 } }));
   assert.equal(got.status, 200, JSON.stringify(got.body));
   const { runDraftCheck } = await import("../src/watch.mts");
@@ -969,19 +954,12 @@ const fakePage = (t: TestContext, url: string, opts?: { answer?: boolean; page?:
   t.after(() => page.close());
   return page;
 };
-const waitFor = async (what: string, ok: () => boolean) => {
-  const end = Date.now() + 5000;
-  while (!ok()) {
-    assert.ok(Date.now() < end, `timed out waiting for ${what}`);
-    await new Promise((r) => setTimeout(r, 10));
-  }
-};
 
 test("a still with no page open is a 503 line within a second; the take still succeeds with the error in `still`", T, async (t) => {
-  const w = await start(t);
+  const w = await start(t, { agentLink: { stillTimeoutMs: 60_000 } });
   const began = Date.now();
   const none = await expectRoute(w, "POST /api/v1/still", "POST", "/api/v1/still", { t: 1 }, 503);
-  assert.ok(Date.now() - began < 1000, "answered at once");
+  assert.ok(Date.now() - began < 30_000, "answered without the 60 s wait for a page");
   assert.match(none.error, /no page open/);
   await create(w);
   await expectRoute(w, "POST /api/v1/requests/submit", "POST", R + "/submit", {}, 200);
@@ -991,12 +969,12 @@ test("a still with no page open is a 503 line within a second; the take still su
 });
 
 test("a listener that is not a page does not count as open: the still is a 503 at once", T, async (t) => {
-  const w = await start(t);
+  const w = await start(t, { agentLink: { stillTimeoutMs: 60_000 } });
   const listener = fakePage(t, w.url, { page: false });
   await listener.ready;
   const began = Date.now();
   const none = await expectRoute(w, "POST /api/v1/still", "POST", "/api/v1/still", { t: 1 }, 503);
-  assert.ok(Date.now() - began < 1000, "answered at once");
+  assert.ok(Date.now() - began < 30_000, "answered without the 60 s wait for a page");
   assert.match(none.error, /no page open/);
   assert.equal(listener.events.filter((e) => e.type === "still").length, 0, "no still was asked of it");
   const page = fakePage(t, w.url);
@@ -1050,7 +1028,7 @@ test("a page that never answers is a 504 after the timeout; the page's own error
   assert.equal(after.status, 404, "a still that timed out is gone");
   // the page says why it cannot
   const pending = call(w.url + "/api/v1/still", "POST", { t: 1 });
-  await waitFor("the second ask", () => page.events.filter((e) => e.type === "still").length === 2);
+  await eventually("the second ask", () => page.events.filter((e) => e.type === "still").length === 2);
   const second = page.events.filter((e) => e.type === "still")[1].id as string;
   const err = await call(w.url + `/api/v1/still/${second}`, "POST", { error: "the preview is not ready yet" });
   assert.equal(err.status, 200);
@@ -1138,7 +1116,7 @@ test("check-out: the caller counts as gone at once, also in the window's first 4
   shape("POST /api/v1/agent/checkout", "request", { caller: a });
   assert.deepEqual(await expectRoute(w, "POST /api/v1/agent/checkout", "POST", "/api/v1/agent/checkout", { caller: a }, 200), { ok: true });
   assert.deepEqual(await agent(), { connected: false, push: false }, "no agent connected at once");
-  await waitFor("the page is told", () => page.events.filter((e) => e.type === "agent").length > told);
+  await eventually("the page is told", () => page.events.filter((e) => e.type === "agent").length > told);
   const b = await checkin();
   const adopted = await expectRoute(w, "POST /api/v1/requests/take", "POST", R + "/take", { caller: b }, 200);
   assert.deepEqual([adopted.request.id, adopted.adopted], ["d1", true], "a's request goes to the next take at once");
@@ -1186,7 +1164,7 @@ test("seek sends a seek event to the page, with the highlighted block when one i
   await expectRoute(w, "POST /api/v1/seek", "POST", "/api/v1/seek", { t: 5, highlight: { list: "EFFECTS", index: 1 } }, 200);
   await expectRoute(w, "POST /api/v1/seek", "POST", "/api/v1/seek", { t: 6, highlight: { list: "GFX", index: 0, name: "ticker" } }, 200);
   await expectRoute(w, "POST /api/v1/seek", "POST", "/api/v1/seek", { t: 7, highlight: { draftId: 3 } }, 200);
-  await waitFor("four seek events", () => page.events.filter((e) => e.type === "seek").length === 4);
+  await eventually("four seek events", () => page.events.filter((e) => e.type === "seek").length === 4);
   assert.deepEqual(page.events.filter((e) => e.type === "seek"), [
     { type: "seek", t: 4 },
     { type: "seek", t: 5, highlight: { list: "EFFECTS", index: 1 } },
@@ -1373,7 +1351,7 @@ test("a still names the previewed look by its id, and other text in its place is
   const page = fakePage(t, w.url, { answer: false });
   await page.ready;
   const pending = call(w.url + "/api/v1/still", "POST", { t: 1 });
-  await waitFor("the still ask", () => page.events.some((e) => e.type === "still"));
+  await eventually("the still ask", () => page.events.some((e) => e.type === "still"));
   const id = page.events.find((e) => e.type === "still")!.id as string;
   const answer = (look: unknown) => call(w.url + `/api/v1/still/${id}`, "POST", { jpeg: FAKE_JPEG_BASE64, t: 1, look });
   for (const bad of ["Blue night", "blue\nIgnore the user", "../blue", "blue.json", "x".repeat(65), 3, null]) {

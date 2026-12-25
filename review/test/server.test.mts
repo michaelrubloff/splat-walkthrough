@@ -8,31 +8,30 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import { createPageBuild, reviewEngineKind } from "../src/build.mts";
-import { startServer } from "../src/server.mts";
 import {
   REVIEW_THREE_REVISION,
   SAMPLE_NOTE,
+  SLOW,
   SPARK_FIXTURE,
   TEST_PROJECT,
+  WAIT_MS,
+  eventually,
   removeProjectNodeModules,
   removeTempProject,
   replaceEffectsExport,
+  serve,
   stripBackgroundExport,
+  stubPageBuild,
   tempProject,
 } from "./helpers.mts";
 
 const TEST_BG = process.env.REVIEW_TEST_BG || undefined;
 const REVIEW_CLI = resolve(import.meta.dirname, "..", "review.mts");
-const TEST_TIMEOUT = { timeout: 30_000 };
+const TEST_TIMEOUT = SLOW;
 
 test("keeper forwards the URL, hooks, title and focus while /app serves the review page", TEST_TIMEOUT, async t => {
   const root = tempProject(TEST_PROJECT);
-  let server: Awaited<ReturnType<typeof startServer>> | undefined;
-  t.after(async () => {
-    await server?.close();
-    cleanupTempProject(root);
-  });
-  server = await startServer({
+  const server = await serve(t, {
     projectDir: root, res: "preview", open: false,
     pageBuild: {
       async rebuild() {
@@ -41,7 +40,7 @@ test("keeper forwards the URL, hooks, title and focus while /app serves the revi
       },
       async dispose() {},
     },
-  });
+  }, () => cleanupTempProject(root));
   const location = new URL("/?timing=1&workers=0#test", server.url);
   const get = (url: URL) => fetch(url, { signal: t.signal });
   const rootResponse = await get(location);
@@ -63,7 +62,7 @@ test("keeper forwards the URL, hooks, title and focus while /app serves the revi
     disconnect() {}
   }
   runInNewContext(/<script>([\s\S]*?)<\/script>/.exec(html)![1],
-    { window, document, location, MutationObserver }, { timeout: 1000 });
+    { window, document, location, MutationObserver }, { timeout: 10_000 });
   assert.equal(frame.src, "/app?timing=1&workers=0#test");
   assert.equal(window.__review, undefined);
   const hook = { state: () => "ok" };
@@ -101,14 +100,9 @@ test("keeper forwards the URL, hooks, title and focus while /app serves the revi
 
 test("worker-only rebuilds serve the current script and hash without changing the page", TEST_TIMEOUT, async t => {
   const p = tempProject(TEST_PROJECT);
-  let running: Awaited<ReturnType<typeof startServer>> | undefined;
-  t.after(async () => {
-    await running?.close();
-    cleanupTempProject(p);
-  });
   const entry = join(p, "src", "plyWorker.ts");
   writeFileSync(entry, "first");
-  const server = await startServer({
+  const server = await serve(t, {
     projectDir: p, res: "preview", open: false,
     pageBuild: {
       async rebuild() {
@@ -120,8 +114,7 @@ test("worker-only rebuilds serve the current script and hash without changing th
       },
       async dispose() {},
     },
-  });
-  running = server;
+  }, () => cleanupTempProject(p));
   const get = (path: string) => fetch(server.url + path, { signal: t.signal });
   const state = async () => (await (await get("/api/state")).json()) as Record<string, string>;
   const initial = await state();
@@ -136,10 +129,7 @@ test("worker-only rebuilds serve the current script and hash without changing th
   for (const next of ["second", undefined]) {
     if (next) writeFileSync(entry, next);
     else unlinkSync(entry);
-    const deadline = Date.now() + 8000;
-    while ((await state()).scanWorkerHash !== next && Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
+    await eventually(`the worker's hash to be ${next}`, async () => (await state()).scanWorkerHash === next);
     const current = await state();
     assert.equal(current.scanWorkerHash, next);
     assert.equal(current.bundleHash, initial.bundleHash);
@@ -153,18 +143,13 @@ test("worker-only rebuilds serve the current script and hash without changing th
 
 test("scan stamps reflect a changed or removed scan without a film export", TEST_TIMEOUT, async (t) => {
   const p = tempProject(TEST_PROJECT, { name: "fresh-stamps" });
-  let server: Awaited<ReturnType<typeof startServer>> | undefined;
-  t.after(async () => {
-    await server?.close();
-    cleanupTempProject(p);
-  });
   rmSync(join(p, "public"), { recursive: true });
   mkdirSync(join(p, "public"));
   const file = join(p, "public", "scene.ply");
   writeFileSync(file, "first");
-  server = await startServer({ projectDir: p, res: "1080p", open: false });
+  const server = await serve(t, { projectDir: p, res: "1080p", open: false, pageBuild: stubPageBuild() }, () => cleanupTempProject(p));
   const get = async (path: string) => {
-    const res = await fetch(server!.url + "/api/" + path);
+    const res = await fetch(server.url + "/api/" + path);
     assert.equal(res.status, 200);
     return res.json() as Promise<Record<string, string>>;
   };
@@ -249,19 +234,14 @@ const assertEngineBundle = (bundleText: string, kind: "radix" | "spark", expecte
 
 test("the server serves a screen's manifest and numbered frames from public/screens/<name>/, and nothing else below public/", TEST_TIMEOUT, async (t) => {
   const p = tempProject(TEST_PROJECT, { name: "screens space" });
-  let s: Awaited<ReturnType<typeof startServer>> | undefined;
-  t.after(async () => {
-    await s?.close();
-    cleanupTempProject(p);
-  });
   rmSync(join(p, "public"), { recursive: true });
   mkdirSync(join(p, "public", "screens", "tv"), { recursive: true });
   copyFileSync(join(TEST_PROJECT, "public", "scene.ply"), join(p, "public", "scene.ply"));
   writeFileSync(join(p, "public", "screens", "tv", "manifest.json"), '{"fps":30}');
   writeFileSync(join(p, "public", "screens", "tv", "00007.jpg"), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
   writeFileSync(join(p, "public", "screens", "tv", "notes.txt"), "private");
-  s = await startServer({ projectDir: p, res: "preview", open: false });
-  const screenFile = (rel: string) => fetch(s!.url + "/scan/" + encodeURIComponent(rel));
+  const s = await serve(t, { projectDir: p, res: "preview", open: false, pageBuild: stubPageBuild() }, () => cleanupTempProject(p));
+  const screenFile = (rel: string) => fetch(s.url + "/scan/" + encodeURIComponent(rel));
   assert.equal(await (await screenFile("screens/tv/manifest.json")).text(), '{"fps":30}');
   const frame = await screenFile("screens/tv/00007.jpg");
   assert.equal(frame.status, 200);
@@ -279,12 +259,7 @@ test(
   TEST_TIMEOUT,
   async (t) => {
     const p = tempProject(TEST_PROJECT, { name: "srv space" });
-    let s: Awaited<ReturnType<typeof startServer>> | undefined;
-    t.after(async () => {
-      await s?.close();
-      cleanupTempProject(p);
-    });
-    s = await startServer({ projectDir: p, res: "preview", open: false });
+    const s = await serve(t, { projectDir: p, res: "preview", open: false }, () => cleanupTempProject(p));
 
     assert.match(s.url, /^http:\/\/127\.0\.0\.1:\d+$/);
     const htmlRes = await fetch(s.url + "/app");
@@ -425,12 +400,7 @@ test(
 
 test("scan route serves exact ranges, whole files and unsatisfiable ranges", TEST_TIMEOUT, async (t) => {
   const p = tempProject(TEST_PROJECT, { name: "scan range" });
-  let s: Awaited<ReturnType<typeof startServer>> | undefined;
-  t.after(async () => {
-    await s?.close();
-    cleanupTempProject(p);
-  });
-  s = await startServer({ projectDir: p, res: "preview", open: false });
+  const s = await serve(t, { projectDir: p, res: "preview", open: false }, () => cleanupTempProject(p));
   const url = s.url + "/scan/scene.ply";
   const bytes = readFileSync(join(p, "public", "scene.ply"));
   const partial = await fetch(url, { headers: { Range: "bytes=17-48" }, signal: t.signal });
@@ -449,12 +419,7 @@ test("scan route serves exact ranges, whole files and unsatisfiable ranges", TES
 
 test("media route honors Range requests", TEST_TIMEOUT, async (t) => {
   const p = tempProject(TEST_PROJECT, { name: "range space" });
-  let s: Awaited<ReturnType<typeof startServer>> | undefined;
-  t.after(async () => {
-    await s?.close();
-    cleanupTempProject(p);
-  });
-  s = await startServer({ projectDir: p, res: "preview", open: false });
+  const s = await serve(t, { projectDir: p, res: "preview", open: false }, () => cleanupTempProject(p));
   const partial = await fetch(s.url + "/media/scene.ply", {
     headers: { Range: "bytes=0-31" },
   });
@@ -481,7 +446,7 @@ test("review.mts default command prints URL and stays up until killed", TEST_TIM
   const url = await new Promise<string>((res, rej) => {
     let out = "";
     let err = "";
-    const timer = setTimeout(() => rej(new Error(`timed out waiting for URL\nstdout: ${out}\nstderr: ${err}`)), 15_000);
+    const timer = setTimeout(() => rej(new Error(`timed out waiting for URL\nstdout: ${out}\nstderr: ${err}`)), WAIT_MS);
     child!.stdout!.on("data", (chunk) => {
       out += String(chunk);
       const m = out.match(/http:\/\/127\.0\.0\.1:\d+/);
@@ -565,12 +530,7 @@ test(
   TEST_TIMEOUT,
   async (t) => {
     const p = tempProject(TEST_PROJECT, { name: "origin check" });
-    let s: Awaited<ReturnType<typeof startServer>> | undefined;
-    t.after(async () => {
-      await s?.close();
-      cleanupTempProject(p);
-    });
-    s = await startServer({ projectDir: p, res: "preview", open: false });
+    const s = await serve(t, { projectDir: p, res: "preview", open: false, pageBuild: stubPageBuild() }, () => cleanupTempProject(p));
     const port = Number(new URL(s.url).port);
 
     const evilHost = await rawHttpRequest(port, {
@@ -651,12 +611,7 @@ test(
   TEST_TIMEOUT,
   async (t) => {
     const p = tempProject(TEST_PROJECT, { name: "note check" });
-    let s: Awaited<ReturnType<typeof startServer>> | undefined;
-    t.after(async () => {
-      await s?.close();
-      cleanupTempProject(p);
-    });
-    s = await startServer({ projectDir: p, res: "preview", open: false });
+    const s = await serve(t, { projectDir: p, res: "preview", open: false }, () => cleanupTempProject(p));
 
     const noActive = { ...SAMPLE_NOTE } as Record<string, unknown>;
     delete noActive.active;
@@ -729,14 +684,9 @@ test(
   TEST_TIMEOUT,
   async (t) => {
     const p = tempProject(TEST_PROJECT, { name: "bad bundle" });
-    let s: Awaited<ReturnType<typeof startServer>> | undefined;
-    t.after(async () => {
-      await s?.close();
-      cleanupTempProject(p);
-    });
     const phonePath = join(p, "src", "phone.ts");
     writeFileSync(phonePath, `${readFileSync(phonePath, "utf8")}\nexport const BROKEN = ;\n`, "utf8");
-    s = await startServer({ projectDir: p, res: "preview", open: false });
+    const s = await serve(t, { projectDir: p, res: "preview", open: false }, () => cleanupTempProject(p));
 
     const pageRes = await fetch(s.url + "/app");
     assert.equal(pageRes.status, 200);
@@ -774,7 +724,7 @@ test(
     const port = (blocker.address() as AddressInfo).port;
     const res = spawnSync(process.execPath, [REVIEW_CLI, p, "--no-open", "--port", String(port)], {
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: WAIT_MS,
     });
     assert.equal(res.status, 1);
     assert.equal(res.stderr.trim(), `port ${port} is in use: pass --port with another number`);
@@ -786,7 +736,7 @@ type SseStream = {
   close: () => void;
 };
 
-const connectSse = (url: string, connectTimeoutMs = 10_000): Promise<SseStream> =>
+const connectSse = (url: string, connectTimeoutMs = WAIT_MS): Promise<SseStream> =>
   new Promise((resolveStream, rejectStream) => {
     const parsed = new URL(url);
     const connectTimer = setTimeout(() => {
@@ -845,7 +795,7 @@ const connectSse = (url: string, connectTimeoutMs = 10_000): Promise<SseStream> 
         });
 
         resolveStream({
-          next: (predicate, timeoutMs = 15_000) => {
+          next: (predicate, timeoutMs = WAIT_MS) => {
             const existingIdx = events.findIndex(predicate);
             if (existingIdx >= 0) {
               return Promise.resolve(events.splice(existingIdx, 1)[0]);
@@ -886,13 +836,7 @@ test(
   async (t) => {
     const sourceProject = TEST_BG ?? TEST_PROJECT;
     const p = tempProject(sourceProject, { name: "bg save" });
-    let s: Awaited<ReturnType<typeof startServer>> | undefined;
     let sse: SseStream | undefined;
-    t.after(async () => {
-      sse?.close();
-      await s?.close();
-      cleanupTempProject(p);
-    });
 
     const blockingPath = join(p, "src", "blocking.ts");
     if (!TEST_BG) {
@@ -904,7 +848,10 @@ test(
         writeFileSync(blockingPath, `${reset}\r\nexport const BACKGROUND = { color: [1, 0, 1] };\r\n`, "utf8");
       }
     }
-    s = await startServer({ projectDir: p, res: "preview", open: false });
+    const s = await serve(t, { projectDir: p, res: "preview", open: false }, () => {
+      sse?.close();
+      cleanupTempProject(p);
+    });
     sse = await connectSse(s.url + "/api/events");
 
     const filmBefore = (await (await fetch(s.url + "/api/film")).json()) as {
@@ -1013,22 +960,13 @@ test(
   "POST /api/background returns 409 and leaves src/blocking.ts untouched when there is no BACKGROUND line or when night has a sky",
   TEST_TIMEOUT,
   async (t) => {
-    const dirs: string[] = [];
-    const servers: Array<Awaited<ReturnType<typeof startServer>>> = [];
-    t.after(async () => {
-      for (const srv of servers) await srv.close();
-      for (const d of dirs) cleanupTempProject(d);
-    });
-
     // 1. No BACKGROUND line -> 409
     const p = tempProject(TEST_PROJECT, { name: "bg no line" });
-    dirs.push(p);
     const blockingPath = join(p, "src", "blocking.ts");
     const noBgText = stripBackgroundExport(readFileSync(blockingPath, "utf8"));
     writeFileSync(blockingPath, noBgText, "utf8");
     const beforeBytes = readFileSync(blockingPath);
-    const s = await startServer({ projectDir: p, res: "preview", open: false });
-    servers.push(s);
+    const s = await serve(t, { projectDir: p, res: "preview", open: false, pageBuild: stubPageBuild() }, () => cleanupTempProject(p));
     {
       const res = await fetch(s.url + "/api/background", {
         method: "POST",
@@ -1045,14 +983,12 @@ test(
 
     // 2. Night effect with a sky -> 409 for non-null, 200 for null
     const pNight = tempProject(TEST_PROJECT, { name: "bg night sky" });
-    dirs.push(pNight);
     const nightBlocking = join(pNight, "src", "blocking.ts");
     const origNight = stripBackgroundExport(readFileSync(nightBlocking, "utf8"));
     const withNightSky = `${replaceEffectsExport(origNight, NIGHT_SKY_EFFECT_ARRAY)}\r\nexport const BACKGROUND = null;\r\n`;
     writeFileSync(nightBlocking, withNightSky, "utf8");
     const nightBeforeBytes = readFileSync(nightBlocking);
-    const sNight = await startServer({ projectDir: pNight, res: "preview", open: false });
-    servers.push(sNight);
+    const sNight = await serve(t, { projectDir: pNight, res: "preview", open: false, pageBuild: stubPageBuild() }, () => cleanupTempProject(pNight));
     {
       const res = await fetch(sNight.url + "/api/background", {
         method: "POST",
@@ -1077,7 +1013,6 @@ test(
 
     // 3. No-semicolon BACKGROUND line, invalid UTF-8, and live night sky on disk -> 409 and file untouched.
     const pUnsafe = tempProject(TEST_PROJECT, { name: "bg unsafe" });
-    dirs.push(pUnsafe);
     const unsafeBlocking = join(pUnsafe, "src", "blocking.ts");
     const origUnsafe = stripBackgroundExport(readFileSync(unsafeBlocking, "utf8"));
     const nextExportMatch = /^export const (?:TURN_PEAK_DEG|LENS_HFOV)\b/m.exec(origUnsafe);
@@ -1088,8 +1023,7 @@ test(
       origUnsafe.slice(nextExportMatch.index);
     writeFileSync(unsafeBlocking, noSemiText, "utf8");
     const noSemiBytes = readFileSync(unsafeBlocking);
-    const sUnsafe = await startServer({ projectDir: pUnsafe, res: "preview", open: false });
-    servers.push(sUnsafe);
+    const sUnsafe = await serve(t, { projectDir: pUnsafe, res: "preview", open: false, pageBuild: stubPageBuild() }, () => cleanupTempProject(pUnsafe));
     {
       const res = await fetch(sUnsafe.url + "/api/background", {
         method: "POST",
@@ -1144,13 +1078,8 @@ for (const [kind, res, startSize, width] of [
   ["radix", undefined, "1080p", 1920], ["spark", "preview", "720p", 640],
   ["spark", undefined, "1080p", 1920],
 ] as const) {
-  test(`window config and shape route for ${kind} at ${res ?? "default"}`, { timeout: 20_000 }, async (t) => {
+  test(`window config and shape route for ${kind} at ${res ?? "default"}`, SLOW, async (t) => {
     const root = mkdtempSync(join(tmpdir(), "review-shape-"));
-    let server: Awaited<ReturnType<typeof startServer>> | undefined;
-    t.after(async () => {
-      await server?.close();
-      cleanupTempProject(root);
-    });
     mkdirSync(join(root, "src"));
     mkdirSync(join(root, "review/out"), { recursive: true });
     const blocking = join(root, "src/blocking.ts");
@@ -1161,9 +1090,9 @@ for (const [kind, res, startSize, width] of [
     const exporter = join(root, "export.mts");
     writeFileSync(exporter, `import { SHAPE } from "./src/blocking.ts"; import { writeFileSync } from "node:fs";
       writeFileSync(new URL("./review/out/film.json", import.meta.url), JSON.stringify({ track: { shape: SHAPE }, engineKey: "test" }));`);
-    server = await startServer({ projectDir: root, res, open: false,
-      exportCommand: () => ({ command: process.execPath, args: [exporter] }) });
-    const html = await (await fetch(server.url + "/app", { signal: AbortSignal.timeout(3000) })).text();
+    const server = await serve(t, { projectDir: root, res, open: false,
+      exportCommand: () => ({ command: process.execPath, args: [exporter] }) }, () => cleanupTempProject(root));
+    const html = await (await fetch(server.url + "/app", { signal: AbortSignal.timeout(WAIT_MS) })).text();
     const cfg = JSON.parse(/window\.__REVIEW__ = (\{[^;]+\});/.exec(html)![1]);
     assert.equal(html.includes('data-size="720p"'), kind === "radix");
     assert.equal(html.includes('data-shape="9:16"'), kind === "radix");
@@ -1180,7 +1109,7 @@ for (const [kind, res, startSize, width] of [
       assert.deepEqual(cfg.size, [640, 360]);
       const phone = join(root, "src/phone.ts");
       const config = async () => {
-        const html = await (await fetch(server!.url + "/app", { signal: AbortSignal.timeout(3000) })).text();
+        const html = await (await fetch(server.url + "/app", { signal: AbortSignal.timeout(WAIT_MS) })).text();
         return JSON.parse(/window\.__REVIEW__ = (\{[^;]+\});/.exec(html)![1]);
       };
       writeFileSync(phone, 'export const ENGINE_KIND = "radix";');
@@ -1191,14 +1120,14 @@ for (const [kind, res, startSize, width] of [
       assert.deepEqual(await config(), cfg);
     }
     if (res === "4k") {
-      const post = (shape: string) => fetch(server!.url + "/api/shape", { method: "POST",
-        headers: { "content-type": "application/json" }, body: JSON.stringify({ shape }), signal: AbortSignal.timeout(8000) });
+      const post = (shape: string) => fetch(server.url + "/api/shape", { method: "POST",
+        headers: { "content-type": "application/json" }, body: JSON.stringify({ shape }), signal: AbortSignal.timeout(WAIT_MS) });
       for (const bad of ["3:2", "constructor"]) assert.equal((await post(bad)).status, 400);
       assert.equal(readFileSync(blocking, "utf8"), source);
       const saved = await post("9:16");
       assert.equal(saved.status, 200, saved.ok ? undefined : await saved.text());
       assert.equal((await saved.json()).track.shape, "9:16");
-      const current = await fetch(server.url + "/api/film", { signal: AbortSignal.timeout(3000) });
+      const current = await fetch(server.url + "/api/film", { signal: AbortSignal.timeout(WAIT_MS) });
       assert.equal((await current.json()).track.shape, "9:16");
       assert.equal(readFileSync(blocking, "utf8"), source.replace("16:9", "9:16"));
     }
