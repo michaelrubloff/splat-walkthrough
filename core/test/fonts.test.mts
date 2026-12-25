@@ -114,6 +114,7 @@ function page(t: TestContext, ready: () => Promise<void> = async () => {}) {
   });
   return { faces, requests };
 }
+const settled = () => new Promise((done) => setImmediate(done));
 const urlSha = (url: string) => sha(Buffer.from(url.replace(/^data:font\/woff2;base64,/, ""), "base64"));
 const load = async (code: string) => import("data:text/javascript;base64," + Buffer.from(code).toString("base64"));
 
@@ -142,6 +143,61 @@ test("the graphics take the bundled families from their files, and only another 
   assert.equal(requests.length, 1);
   assert.match(requests[0], /family=Another\+Family:wght@600/);
   assert.equal(faces[4].url, "other.woff2");
+});
+
+test("a font that cannot be fetched stops the render within 30 s and is named", { timeout: 60_000 }, async (t) => {
+  const { outputFiles } = await build({ entryPoints: [join(root, "core/src/fonts.ts")], bundle: true, write: false,
+    format: "esm", target: "es2022", loader: { ".woff2": "dataurl" }, logLevel: "silent" });
+  const { loadFont } = await load(outputFiles[0].text + "\n// fails");
+  let arrive = async () => {};
+  const { faces } = page(t, () => arrive());
+  // the clock: each limit is noted, and runs out when the test says so
+  const limits: { ms: number; end: () => void }[] = [];
+  t.mock.method(AbortSignal, "timeout", (ms: number) => {
+    const control = new AbortController();
+    limits.push({ ms, end: () => control.abort(new DOMException("signal timed out", "TimeoutError")) });
+    return control.signal;
+  });
+  const answers = globalThis.fetch;
+  const never = () => new Promise<never>(() => {});
+  const named = (reason: RegExp) => (error: Error) => {
+    assert.match(error.message, /^src\/gfxItems\.ts: .*"Another Family" 600/);
+    assert.match(error.message, reason);
+    return true;
+  };
+  const attempt = () => loadFont("c", "Another Family", 600) as Promise<void>;
+  const outOfTime = async (count: number) => {
+    const failed = assert.rejects(attempt(), named(/TimeoutError/));
+    for (let i = 0; i < 50 && limits.length < count; i++) await settled();
+    assert.deepEqual(limits.map((l) => l.ms), Array(count).fill(30_000));
+    await settled();
+    limits.at(-1)!.end();
+    await failed;
+    limits.length = 0;
+  };
+
+  // the stylesheet: refused, unreachable, silent
+  globalThis.fetch = (async () => ({ ok: false, status: 400 })) as never;
+  await assert.rejects(attempt(), named(/HTTP 400/));
+  globalThis.fetch = (async () => { throw new TypeError("Failed to fetch"); }) as never;
+  await assert.rejects(attempt(), named(/Failed to fetch/));
+  limits.length = 0;
+  globalThis.fetch = ((_: string, init?: RequestInit) => new Promise((_done, fail) => {
+    init?.signal?.addEventListener("abort", () => fail(init.signal!.reason));
+  })) as never;
+  await outOfTime(1);
+  // the font file: broken, silent
+  globalThis.fetch = answers;
+  arrive = async () => { throw new DOMException("A network error occurred.", "NetworkError"); };
+  await assert.rejects(attempt(), named(/NetworkError/));
+  limits.length = 0;
+  arrive = never;
+  await outOfTime(2);
+  assert.equal(faces.length, 0);
+  // a bundled font has no limit
+  arrive = async () => {};
+  await loadFont("a", "Archivo", 800);
+  assert.equal(limits.length, 0);
 });
 
 /** What CSS accepts as `font-family`: quoted names, or bare names whose every part is an identifier (no leading digit). */
@@ -179,7 +235,6 @@ async function brandCode() {
   });
   return outputFiles[0].text;
 }
-const settled = () => new Promise((done) => setImmediate(done));
 
 test("the branding layer keeps its family names, weights and characters, from the bundled files", { timeout: 60_000 }, async (t) => {
   const code = await brandCode();
