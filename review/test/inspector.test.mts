@@ -421,3 +421,34 @@ test("fog RGB is available from the resolved track when plain entry values omit 
   const film = { values: { effects: [{ kind: "fog" }] }, track: { fx: { items: [{ kind: "fog", color }] } } } as unknown as FilmDoc;
   assert.deepEqual(byPath(fieldsFor(seg, film, []), "color")?.value, color);
 });
+
+test("the inspector offers every fog number live, written or not, with its range", TEST_TIMEOUT, async () => {
+  const { WEATHER_FIELDS } = await import("../../core/src/weatherFields.ts");
+  const { setItemValue } = await import("../src/page/liveValues.ts");
+  const seg = { ref: { list: "EFFECTS", index: 0 } } as Segment;
+  const item = { kind: "fog", grow: 4, clearS: 4, amount: 1, reach: 60, low: 0.5, top: 1.8, drift: 0.25, halo: 0.3 };
+  const film = { values: { effects: [{ kind: "fog", at: 1, reach: 20 }] }, track: { fx: { items: [item] } } } as unknown as FilmDoc;
+  const fields = fieldsFor(seg, film, []);
+  assert.deepEqual(fields.map(f => f.label), ["amount", "reach", "low", "top", "drift", "halo", "grow", "clearS"]);
+  for (const field of fields) {
+    const key = field.label as "amount";
+    assert.equal(field.kind, "number");
+    assert.ok(field.live, key);
+    assert.equal(field.value, key === ("reach" as string) ? 20 : item[key], key);
+    assert.equal(field.min, WEATHER_FIELDS[key].min);
+    assert.equal(field.max, Number.isFinite(WEATHER_FIELDS[key].max) ? WEATHER_FIELDS[key].max : undefined);
+    assert.ok(setItemValue({ ...item } as never, key, field.min!), key);
+    assert.deepEqual(fieldOps(seg, field, 1, film), [{ op: "set", ref: seg.ref, path: [key], value: 1 }]);
+  }
+  // A draft has no resolved item yet, so it lists what its cue says.
+  const draft = { draftId: 3 } as Segment;
+  const requests = [{ kind: "draft", id: "d3", cue: { kind: "fog", at: 1, reach: 20 }, item: { group: "Effects", id: "fog" } }];
+  assert.deepEqual(fieldsFor(draft, film, [], requests as never).map(f => [f.label, f.value]), [["reach", 20]]);
+});
+
+test("a number outside its field's range is held to it", TEST_TIMEOUT, async () => {
+  const { inRange } = await import("../src/page/inspectorView.ts");
+  assert.deepEqual([-1, 0.4, 7].map(v => inRange({ min: 0, max: 2 }, v)), [0, 0.4, 2]);
+  assert.equal(inRange({ min: 0.05 }, 900), 900);
+  assert.equal(inRange({}, -5), -5);
+});

@@ -1,8 +1,9 @@
 // The inspector: the settings of the selected timeline block, and the edits they make.
 // `fieldsFor` and `fieldOps` are pure (the page only builds ops; the server writes them). Types only from node modules.
-import { validWeatherValue, WEATHER_FIELDS } from "../../../core/src/weatherFields.ts";
+import { validWeatherValue, WEATHER_FIELDS, type WeatherField } from "../../../core/src/weatherFields.ts";
 import { cssOf, vecOf } from "./color.ts";
 import { THEME_WORDS } from "../../../core/src/themes.ts";
+import type { FxItem } from "../../../core/src/track.ts";
 import type { EntryValues, FilmDoc, Segment } from "../film-types.ts";
 import type { EditOp, EntryRef, JsonValue } from "../filmEdit-types.ts";
 import type { LibraryEntry } from "../library.mts";
@@ -19,6 +20,9 @@ export type Field = {
   value: JsonValue;
   options?: string[];
   live: boolean;
+  /** The range a number is held to. Left out where there is none. */
+  min?: number;
+  max?: number;
   /** The entry the path is in when it is not the block's own (the film theme lives in src/scene.json). */
   ref?: EntryRef;
   /**
@@ -43,8 +47,9 @@ const EFFECT_NUMBERS: Record<string, string[]> = {
   ripple: ["speed", "amp", "wave", "life"],
   pattern: ["ramp"],
   morph: ["dur", "radius", "softness"],
+  fog: ["amount", "reach", "low", "top", "drift", "halo", "grow", "clearS"],
 };
-const LIVE_KEYS: Record<string, string[]> = { morph: ["radius", "softness"] }; // Morph Lab uniforms
+const LIVE_KEYS: Record<string, string[]> = { morph: ["radius", "softness"], fog: EFFECT_NUMBERS.fog }; // read every frame
 const MORPH_LAB_SETTINGS = "settings";
 
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
@@ -54,16 +59,29 @@ const record = (v: unknown): EntryValues | undefined =>
 
 const ms = (x: number): number => Math.round(x * 1000) / 1000;
 
+/** `v` held to the range of its field. */
+export const inRange = ({ min = -Infinity, max = Infinity }: { min?: number; max?: number }, v: number): number =>
+  Math.min(max, Math.max(min, v));
+
+const rangeOf = (kind: string, key: string): { min?: number; max?: number } => {
+  if (kind !== "fog") return {};
+  const { min, max } = WEATHER_FIELDS[key as WeatherField];
+  return { min, ...(Number.isFinite(max) && { max }) };
+};
+
 const prefixed = (prefix: (string | number)[], key: string): (string | number)[] => [...prefix, key];
 
-const effectFields = (kind: string, values: EntryValues, prefix: (string | number)[], library: LibraryEntry[], color: unknown = values.color): Field[] => {
+const effectFields = (kind: string, values: EntryValues, prefix: (string | number)[], library: LibraryEntry[], item?: FxItem): Field[] => {
   const fields: Field[] = [];
   const live = new Set(LIVE_KEYS[kind] ?? []);
   for (const key of EFFECT_NUMBERS[kind] ?? []) {
-    const v = num(values[key]);
+    // `item` (fog only) holds the numbers the film leaves to their defaults.
+    const v = num(values[key]) ?? num((item as Record<string, unknown> | undefined)?.[key]);
     if (v === undefined) continue;
-    fields.push({ path: prefixed(prefix, key), label: key, kind: "number", value: v, live: live.has(key) });
+    fields.push({ path: prefixed(prefix, key), label: key, kind: "number", value: v, live: live.has(key), ...rangeOf(kind, key) });
   }
+  // Film entry values omit arrays. The resolved item still has the authored RGB.
+  const color = item?.kind === "fog" ? item.color : values.color;
   if (kind === "fog" && validWeatherValue(WEATHER_FIELDS.color, color)) {
     fields.push({ path: prefixed(prefix, "color"), label: "color", kind: "color", value: color as number[], live: true });
   }
@@ -122,9 +140,8 @@ export const fieldsFor = (seg: Segment, film: FilmDoc, library: LibraryEntry[], 
   switch (ref.list) {
     case "EFFECTS": {
       const v = values.effects[ref.index];
-      // Film entry values omit arrays. The resolved item still has the authored RGB.
       const item = v?.kind === "fog" ? film.track?.fx?.items[ref.index] : undefined;
-      return v ? effectFields(String(v.kind ?? seg.label), v, [], library, item?.kind === "fog" ? item.color : undefined) : [];
+      return v ? effectFields(String(v.kind ?? seg.label), v, [], library, item?.kind === "fog" ? item : undefined) : [];
     }
     case "GFX": {
       const g = values.graphics[ref.index];
@@ -431,7 +448,11 @@ export const createInspector = (host: HTMLElement, o: InspectorOptions): Inspect
     } else {
       const inp = document.createElement("input");
       inp.type = f.kind;
-      if (f.kind === "number") inp.step = "any";
+      if (f.kind === "number") {
+        inp.step = "any";
+        if (f.min !== undefined) inp.min = String(f.min);
+        if (f.max !== undefined) inp.max = String(f.max);
+      }
       inp.value = f.kind === "color" ? cssOf((f.value as number[]).map(c =>
         c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055) as [number, number, number]) : String(f.value);
       if (f.kind === "text" && f.options) {
@@ -452,7 +473,7 @@ export const createInspector = (host: HTMLElement, o: InspectorOptions): Inspect
         c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
       if (f.kind !== "number") return el.value;
       const n = Number.parseFloat(el.value);
-      return Number.isFinite(n) ? n : undefined;
+      return Number.isFinite(n) ? inRange(f, n) : undefined;
     };
     if (f.live) {
       el.addEventListener("input", () => {
@@ -466,6 +487,7 @@ export const createInspector = (host: HTMLElement, o: InspectorOptions): Inspect
         el.value = String(f.value);
         return;
       }
+      if (f.kind === "number") el.value = String(v); // shows the end of the range when more was typed
       if (v === f.value) {
         if (f.live) o.onLive?.(current, f, v); // dragged back to the file's value
         return;
