@@ -159,8 +159,8 @@ class CleanTests(unittest.TestCase):
         self.assertTrue(all(p.exists() for p in kept))
 
     def test_a_preview_folder_that_is_a_link_is_not_searched(self):
-        tool = (ROOT / "core/tools/previewscan.py").read_text(encoding="utf-8")
-        self.assertIn(f"COMMENT = b{json.dumps(clean.PREVIEW_MARK.decode())}\n", tool, "both name one mark")
+        tool = (ROOT / "core/tools/scanin.py").read_text(encoding="utf-8")
+        self.assertIn(f"PREVIEW_MARK = b{json.dumps(clean.PREVIEW_MARK.decode())}  #", tool, "both name one mark")
         real = self.folder / "elsewhere"
         data = b"ply\n" + clean.PREVIEW_MARK + b"element vertex 0\nend_header\n"
         write(real / "scene.ply", data)

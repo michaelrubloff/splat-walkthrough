@@ -10,7 +10,7 @@ usage: python -I tools/previewscan.py [--splats 3000000] [--sh 0|1|2|3] [--place
 
 Splats that share a cell of space become one splat with their mean color and their joint shape. A splat wider than a
 cell, or alone in one, stays as it is. The copy and its record go in review/out/preview-scans/; tools/clean.py
---caches removes them.
+--caches removes them. new_scan.py and addplace.py refuse a copy as a film's scan.
 """
 import argparse
 import json
@@ -30,7 +30,8 @@ import scanin  # noqa: E402
 FORMAT = "splat-walkthrough-preview-scan"
 VERSION = 1
 METHOD = "cells-1"
-COMMENT = b"comment splat-walkthrough preview copy, not for final renders\n"
+FOLDER = Path("review/out/preview-scans")
+COMMENT = scanin.PREVIEW_MARK
 SPLATS = 3_000_000
 WORTH = 1.5          # a scan under this many times the limit gets no copy
 BLOCK = 2 ** 20      # rows read at a time
@@ -260,6 +261,21 @@ def is_copy(path):
         return False
 
 
+def refuse_foreign(copy, note):
+    """Raise when either file at a copy's place was not made by this tool. When unsure, it was not."""
+    foreign = copy if os.path.lexists(copy) and not is_copy(copy) else None
+    try:
+        data = note.read_bytes()
+        if data and json.loads(data)["format"] != FORMAT:
+            foreign = foreign or note
+    except FileNotFoundError:
+        pass
+    except (ValueError, KeyError, TypeError, RecursionError):
+        foreign = foreign or note
+    if foreign:
+        raise PreviewError(f"{foreign} was not made by this tool. Move it away first.")
+
+
 def current(copy, source):
     """The copy's record when it still belongs to the source as it is now, or None. The record is data to be checked."""
     try:
@@ -279,8 +295,7 @@ def build(path, folder, target, sh, say=print):
     source, before = Rows(path), identity(path)
     copy = folder / path.name
     note = copy.with_name(copy.name + ".json")
-    if os.path.lexists(copy) and not is_copy(copy):
-        raise PreviewError(f"{copy} was not made by this tool. Move it away first.")
+    refuse_foreign(copy, note)
     folder.mkdir(parents=True, exist_ok=True)
     scanin._check_space(folder, 2 * scanin._ply_bytes(target, sh))
     temp = folder / f".preview.part-{uuid.uuid4().hex}.ply"
@@ -296,6 +311,7 @@ def build(path, folder, target, sh, say=print):
                       limit=target, bytes=temp.stat().st_size, method=METHOD)
         scanin._write_record(pending, record)
         # Without its record a copy is not trusted, so a stop between these steps leaves nothing wrong behind.
+        refuse_foreign(copy, note)
         note.unlink(missing_ok=True)
         os.replace(temp, copy)
         os.replace(pending, note)
@@ -329,6 +345,14 @@ def scan_files(root, place=None):
     return files
 
 
+def copies_folder(root):
+    """Where the copies go. A link on the way there would put them outside the project, or into another part of it."""
+    folder = root / FOLDER
+    if os.path.normcase(folder.resolve()) != os.path.normcase(root.resolve() / FOLDER):
+        raise PreviewError(f"{folder} leads somewhere else through a link. Remove the link first.")
+    return folder
+
+
 def millions(n):
     return f"{n / 1e6:.1f} M" if n >= 1e5 else f"{n:,}"
 
@@ -343,16 +367,19 @@ def main(argv=None, root=TOOLS.parent):
     args = parser.parse_args(argv)
     if args.splats < 1:
         parser.error("--splats must be at least 1")
-    folder = root / "review/out/preview-scans"
     failed = False
     try:
         files = scan_files(root, args.place)
+        folder = copies_folder(root)
+        if not args.check:
+            scanin._reap_parts(folder, root / "src/scene.json")  # what a killed run left, a day later
     except (OSError, ValueError, AttributeError, TypeError, PreviewError) as exc:
         print(f"previewscan: {exc}", file=sys.stderr)
         return 1
     for name in files:
         path, copy = root / "public" / name, folder / name
         try:
+            scanin.refuse_preview(path, scanin._header(path) or ())
             if args.check:
                 record = current(copy, identity(path))
                 state = (f"current, {millions(record['splats'])} of {millions(record['sourceSplats'])} splats" if record

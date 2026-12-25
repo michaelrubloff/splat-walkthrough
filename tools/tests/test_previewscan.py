@@ -1,5 +1,4 @@
 """core/tools/previewscan.py: the reduced copy looks like its scan, says what it is, and never touches the source."""
-import _thread
 import contextlib
 import importlib.util
 import io
@@ -8,15 +7,17 @@ import os
 import shutil
 import sys
 import tempfile
-import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import numpy as np
+from bounded import Bounded
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "core/tools"))
+sys.path[:0] = [str(ROOT / "core/tools"), str(ROOT / "tools")]
+import deps  # noqa: E402
 import previewscan as ps  # noqa: E402
 import scanin  # noqa: E402
 
@@ -64,12 +65,9 @@ def weights(c):
     return ps.alpha_of(c["opacity"]) * s[:, 1] * s[:, 2]
 
 
-class Case(unittest.TestCase):
+class Case(Bounded):
     def setUp(self):
-        timer = threading.Timer(60, _thread.interrupt_main)
-        timer.daemon = True
-        timer.start()
-        self.addCleanup(timer.cancel)
+        super().setUp()
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve() / "film"
@@ -305,7 +303,7 @@ class Tool(Case):
         self.assertTrue(built("--force"))
         self.assertTrue(built("--sh", 0))
         self.assertTrue(built())
-        for text in ("", "[1]", "null", "[" * 100_000, note.read_text().replace('"bytes": ', '"bytes": 1'),
+        for text in ("", note.read_text().replace('"bytes": ', '"bytes": 1'),
                      note.read_text().replace('"splats": ', '"splats": "x", "y": ')):
             note.write_text(text, encoding="utf-8")
             self.assertIn("out of date", self.run_tool("--check")[1], text[:40])
@@ -357,6 +355,82 @@ class Tool(Case):
         self.assertEqual(code, 1)
         self.assertIn("not made by this tool", err)
         self.assertEqual(self.copy.read_bytes(), self.scan.read_bytes())
+
+    def test_a_record_that_is_not_this_tools_is_not_replaced(self):
+        self.run_tool("--splats", 1000)
+        note = self.copy.with_name("scene.ply.json")
+        for copied in (True, False):
+            for text in ('{"my": "note"}', '{"format": "spz"}', "[1]", "null", "words", "[" * 100_000):
+                note.write_text(text, encoding="utf-8")
+                before = self.copy.read_bytes() if copied else None
+                code, _, err = self.run_tool("--splats", 1000, "--force")
+                self.assertEqual(code, 1, text[:40])
+                self.assertIn("scene.ply.json was not made by this tool", err)
+                self.assertEqual(note.read_text(encoding="utf-8"), text)
+                self.assertEqual(self.copy.read_bytes() if self.copy.exists() else None, before)
+            self.copy.unlink(missing_ok=True)
+
+    def test_a_linked_folder_is_refused(self):
+        elsewhere = self.root.parent / "elsewhere"
+        for name in ("review", "review/out", "review/out/preview-scans"):
+            for target in (elsewhere, self.root / "inside"):
+                (target / "out/preview-scans").mkdir(parents=True)
+                link = self.root / name
+                link.parent.mkdir(parents=True, exist_ok=True)
+                deps.make_link(target, link)
+                code, _, err = self.run_tool("--splats", 1000)
+                deps.remove_link(link)
+                self.assertEqual(code, 1, name)
+                self.assertIn("link", err)
+                self.assertEqual([p for p in target.rglob("*") if p.is_file()], [], name)
+                shutil.rmtree(target)
+
+    def test_a_project_reached_through_a_link_works(self):
+        link = self.root.parent / "link"
+        deps.make_link(self.root, link)
+        self.addCleanup(deps.remove_link, link)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ps.main(["--splats", "1000"], link), 0)
+        self.assertTrue(self.copy.exists())
+
+    def test_a_copy_is_never_a_source(self):
+        self.run_tool("--splats", 1000)
+        os.replace(self.copy, self.scan)
+        shutil.rmtree(self.folder)
+        for args in (("--splats", 100), ("--splats", 5000), ("--check",)):
+            code, out, err = self.run_tool(*args)
+            self.assertEqual((code, out), (1, ""), args)
+            self.assertIn("reduced preview copy", err)
+        self.assertFalse(self.folder.exists())
+
+    def test_a_stop_between_the_two_files_leaves_no_trusted_copy(self):
+        self.run_tool("--splats", 1000)
+        real = os.replace
+
+        def replace(source, target):
+            if str(target).endswith(".json"):
+                raise OSError(5, "stopped here")
+            real(source, target)
+        with mock.patch.object(ps.os, "replace", replace):
+            self.assertEqual(self.run_tool("--splats", 1000, "--force")[0], 1)
+        self.assertEqual([p.name for p in self.folder.iterdir()], ["scene.ply"], "the old record is gone too")
+        self.assertIn("out of date", self.run_tool("--check")[1])
+
+    def test_an_old_part_of_a_killed_run_is_removed(self):
+        self.run_tool("--splats", 1000)
+        old, new, held = (self.folder / f".preview.part-{c * 32}.ply" for c in "abc")
+        note = old.with_name(old.name + ".json")
+        other = self.folder / ".preview.part-mine.ply"
+        for path in (old, new, held, note, other):
+            path.write_bytes(b"x")
+            if path != new:
+                os.utime(path, (time.time() - 2 * 86400,) * 2)
+        with held.open("rb"):
+            self.run_tool("--check")
+            self.assertTrue(old.exists(), "--check changes nothing")
+            self.assertIn("current", self.run_tool("--splats", 1000)[1])
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir() if p.name.startswith(".")),
+                         sorted(p.name for p in (new, held, other)))
 
     def test_full_disk_interrupt_and_a_changing_scan_leave_nothing_half_written(self):
         mine = self.folder / f".preview.part-{'0' * 32}.ply"
