@@ -60,7 +60,7 @@ from pathlib import Path
 # Isolated Python leaves the script directory off the import path.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import deps
-from project_files import MULTI_PLACE_AUDIO, PACKAGE_NAMES, SCENE_ROWS, SCRIPTS, starter_entries, with_package_name
+from project_files import MULTI_PLACE_AUDIO, PACKAGE_NAMES, SCENE_ROWS, SCRIPTS, is_plain_name, scene_scans, starter_entries, with_package_name
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core/tools"))
 import scanin
 
@@ -172,6 +172,31 @@ def link_scan_cache(src, dest):
             os.link(file, target / file.name)
     except OSError:
         pass  # Optional speed-up. The review window can always decode the PLY.
+
+
+def link_scene_files(src, dest, own_sky=False):
+    """Hard-link the sky and the further places that the kept src/scene.json names. own_sky: the capture brings one."""
+    try:
+        scene = json.loads((Path(src) / "src/scene.json").read_text(encoding="utf-8-sig"))
+        named = list(scene_scans(scene))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return  # the engine reports a broken scene.json
+    for place, key, name in named:
+        if own_sky and not place:
+            continue
+        problem = "it is not a plain file name in public/"
+        if is_plain_name(name):
+            source, target = Path(src) / "public" / name, Path(dest) / "public" / name
+            if os.path.lexists(target):
+                continue
+            try:
+                os.link(os.path.realpath(source, strict=True), target)
+                continue
+            except OSError as exc:
+                problem = exc.strerror or str(exc)
+        again = (f"python -I tools/addplace.py --sky <file>{f' --place {place}' if place else ''}" if key == "sky" else
+                 'take the place out of "places" in src/scene.json, then python -I tools/addplace.py <name> <capture>')
+        print(f"Warning: public/{name} was not linked from the source project ({problem}). Add it again: {again}")
 
 
 def neutral_scene_json(ply):
@@ -389,6 +414,8 @@ def main(argv=None):
     if same_scan and os.path.isfile(src_scene):
         preserve_scene_json(src_scene, dst_scene, ply, original, attaching_sky=prepared.sky is not None)
         kept_files.insert(0, "src/scene.json")
+        if not starter:
+            link_scene_files(src, dest, own_sky=prepared.sky is not None)
     else:
         neutral = neutral_scene_json(ply)
         if original:

@@ -261,6 +261,41 @@ class NewScanFromTests(unittest.TestCase):
                     self.assertEqual((dest / "src/generated" / filename).read_text(encoding="utf-8"), placeholder)
 
 
+    def make_source_with(self, scene, *names):
+        src = self.make_calibrated_source()[0]
+        for name in names:
+            (src / "public" / name).write_bytes(name.encode())
+        path = src / "src/scene.json"
+        path.write_text(json.dumps(json.loads(path.read_text(encoding="utf-8")) | scene), encoding="utf-8")
+        return src
+
+    def test_from_links_the_sky_and_further_places(self):
+        names = ["scene_sky.ply", "chambers.ply", "chambers_sky.ply"]
+        src = self.make_source_with({"sky": names[0], "places": [{"name": "chambers", "file": names[1], "sky": names[2]}]},
+                                    *names)
+        out = self.run_new_scan("--name", "Second", "--from", src, "--ply", self.ply_a).stdout
+        for name in names:
+            self.assertTrue((self.folder / "Second/public" / name).samefile(src / "public" / name), name)
+        self.assertNotIn("Warning: public/", out)
+
+    def test_from_warns_about_a_missing_sky_and_never_follows_a_path(self):
+        (self.folder / "outside.ply").write_bytes(b"outside")
+        src = self.make_source_with({"sky": "scene_sky.ply", "places": [{"name": "b", "file": "../../outside.ply"}]})
+        out = self.run_new_scan("--name", "Second", "--from", src, "--ply", self.ply_a).stdout
+        self.assertEqual(sorted(p.name for p in (self.folder / "Second/public").iterdir()), ["scene.ply"])
+        self.assertEqual(out.count("Warning: public/"), 2)
+        self.assertIn("tools/addplace.py --sky", out)
+        self.assertEqual((self.folder / "outside.ply").stat().st_nlink, 1)
+
+    def test_from_without_a_sky_links_only_the_scan(self):
+        src = self.make_calibrated_source()[0]
+        (src / "public/scene_old.ply").write_bytes(b"old")
+        out = self.run_new_scan("--name", "Second", "--from", src, "--ply", self.ply_a).stdout
+        self.assertEqual([p.name for p in (self.folder / "Second/public").iterdir()], ["scene.ply"])
+        self.assertNotIn("Warning: public/", out)
+        self.assertEqual((self.folder / "Second/src/scene.json").read_bytes(), (src / "src/scene.json").read_bytes())
+
+
 class ScanFormatTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
