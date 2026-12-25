@@ -134,7 +134,8 @@ never opened, only their size and rotation tag are read. `ambiguous` means that 
 along a corridor, a row of equal columns, or a room that looks the same after a half turn; compare a picture by eye, then
 `pairs --unchecked` writes the views anyway. A small offset is reported and applied only with `--accept-refit`.
 A photo's rotation tag is listed with its pair and never applied. After the scan, the poses or the alignment change, the
-next run of the tool sets the old `pairs.json` to `unchecked`. A photo may be shown outside the project only after the user has approved that photo.
+next run of the tool sets the old `pairs.json` to `unchecked`. A photo may be shown outside
+the project only after the user has approved that photo.
 
 ## Effects (SKILL.md "Effects: a place turned into something else")
 
