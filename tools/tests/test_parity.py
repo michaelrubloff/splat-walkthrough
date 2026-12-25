@@ -174,6 +174,24 @@ class CompareTests(Folder):
         row = compare.compare(self.picture("a.png"), self.folder / "b.png")
         self.assertEqual((row["status"], row["error"]), ("failed", "no picture b.png"))
 
+    def test_two_pictures_that_show_nothing_are_a_failure(self):
+        for name, value in (("a.png", 0), ("b.png", 0), ("c.png", 1)):
+            pixels = np.zeros((36, 64, 3), np.uint8)
+            pixels[3, 4, 2] = value
+            Image.fromarray(pixels).save(self.folder / name)
+        a, b, c = (self.folder / name for name in ("a.png", "b.png", "c.png"))
+        black = {"status": "failed", "error": "both pictures are all black, so they show nothing of the film"}
+        self.assertEqual(compare.compare(a, b), black)
+        with Image.open(a) as image:
+            image.save(b, compress_level=0)
+        self.assertNotEqual(a.read_bytes(), b.read_bytes())
+        self.assertEqual(compare.compare(a, b), black)
+        self.assertEqual(compare.compare(a, c)["status"], "different")  # one black side is a difference
+        self.assertEqual(compare.compare(c, c)["status"], "identical")  # one lit pixel is a picture
+        for path in (a, b):
+            path.write_bytes(b"")
+        self.assertEqual(compare.compare(a, b), {"status": "failed", "error": "empty picture file a.png, b.png"})
+
     def test_small_pictures_are_cropped_to_their_size(self):
         a, b = self.picture("a.png", size=(40, 30)), self.picture("b.png", (39, 29, 0), size=(40, 30))
         compare.compare(a, b, self.folder / "crop.png")
@@ -183,6 +201,10 @@ class CompareTests(Folder):
     def test_keys_and_times(self):
         self.assertEqual(compare.compare_keys({"a": 1}, {"a": 1, "new": 2}), {"status": "identical"})
         self.assertEqual(compare.compare_keys({"a": 1, "b": 2}, {"a": 1})["note"], "changed: b")
+        self.assertEqual(compare.compare_keys({"a": 1, "b": None}, {"a": 1, "b": None}),
+                         {"status": "failed", "error": "missing on both sides: b"})
+        self.assertEqual(compare.compare_keys({"a": None}, {"a": 1})["note"], "changed: a")
+        self.assertEqual(compare.compare_keys({}, {})["status"], "failed")
         busy, calm = [30.0] * 5, [10.0] * 5
         self.assertEqual(compare.compare_times([calm, busy], [busy, calm], 10)["status"], "identical")
         self.assertEqual(compare.compare_times([calm, calm], [[12.0] * 5] * 2, 10)["status"], "different")
@@ -535,6 +557,52 @@ class RunTests(Folder):
             self.assertEqual(self.check("--films", "plain-chambers"), 2)
         self.assertIn("no install", self.report())
         self.assertEqual((self.record()["exitCode"], len(self.record()["notCompared"])), (2, 1))
+
+    def test_a_run_ended_before_its_first_comparison_leaves_a_report(self):
+        claim, seen = parity.claim_work, []
+
+        def claimed(root):  # the run's first step: what is on disk now is what a kill would leave
+            seen.append((self.report(), self.record()))
+            return claim(root)
+        with mock.patch.object(parity, "claim_work", side_effect=claimed):
+            self.assertEqual(self.check("--films", "plain-chambers"), 0)
+        [(report, record)] = seen
+        self.assertIn("**NOT COMPLETE**", report)
+        self.assertIn("ended from outside", report)
+        self.assertEqual((record["exitCode"], record["results"], len(record["notCompared"])), (2, [], 1))
+        self.assertIn("**all identical**", self.report())
+
+    def test_each_side_is_built_and_served_from_its_own_checkout(self):
+        sides = {side: self.folder / f"{side}-checkout" for side in parity.SIDES}
+        for root in sides.values():
+            kit.write(root / "tools/engine_sync.py", "")
+            for folder in ("core", "review/node_modules"):
+                (root / folder).mkdir(parents=True)
+        side_of = lambda path: Path(path).relative_to(self.kit / "work").parts[1]
+        built, served, real = [], [], parity.run_tool
+
+        def tool(command, cwd=None):
+            if command[0] == "git":
+                return real(command, cwd)
+            built.append((side_of(command[-1]), Path(command[2])))
+            return ""
+
+        def start(folder, action, **spec):
+            Path(spec["out"]).mkdir(parents=True, exist_ok=True)
+            for frame in spec["frames"]:
+                Image.new("RGB", (64, 36), (100, 100, 100)).save(Path(spec["out"]) / f"{frame}.png")
+            if action == "window":
+                served.append((side_of(spec["project"]), Path(spec["out"]).name, Path(spec["review"])))
+            end = {"state": "done", "pid": 1, "result": {"keys": {"engineKey": "a"}, "frameMs": [1.0]}}
+            return mock.Mock(**{"wait.return_value": end, "cancel.return_value": end})
+        with mock.patch.object(parity, "run_tool", side_effect=tool), mock.patch.object(jobs, "start", side_effect=start), \
+                mock.patch.object(parity, "ROOT", sides["base"]), mock.patch.object(parity, "gpu_load", return_value="none"), \
+                mock.patch("builtins.print"):
+            code = parity.main(["run", "--base", str(sides["base"]), "--branch", str(sides["branch"]), "--kit", str(self.kit),
+                                "--out", str(self.out), "--films", "plain-chambers", "--checks", "frames,window,time"])
+        self.assertEqual(code, 0, self.report())
+        self.assertEqual(set(built), {(side, root / "tools" / name) for side, root in sides.items() for name in ("engine_sync.py", "deps.py")})
+        self.assertEqual(set(served), {(side, side, root / "review") for side, root in sides.items()})
 
     def test_a_hung_render_times_out(self):
         self.assertEqual(self.check("--films", "plain-chambers", "--timeout", "2", hang=True), 2)

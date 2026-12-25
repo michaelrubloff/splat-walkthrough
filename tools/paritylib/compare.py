@@ -16,12 +16,16 @@ def compare(a, b, crop=None):
     lost = [path.name for path in (a, b) if not path.is_file()]
     if lost:
         return {"status": "failed", "error": "no picture " + ", ".join(lost)}
-    if a.read_bytes() == b.read_bytes():
-        return {"status": "identical", "max": 0, "mean": 0.0}
+    if hollow := [path.name for path in (a, b) if not path.stat().st_size]:
+        return {"status": "failed", "error": "empty picture file " + ", ".join(hollow)}
     import numpy as np
     from PIL import Image
     with Image.open(a) as first, Image.open(b) as second:
         first, second = (np.asarray(image.convert("RGBA"), dtype=np.int16) for image in (first, second))
+    if not first[:, :, :3].any() and not second[:, :, :3].any():
+        return {"status": "failed", "error": "both pictures are all black, so they show nothing of the film"}
+    if a.read_bytes() == b.read_bytes():
+        return {"status": "identical", "max": 0, "mean": 0.0}
     if first.shape != second.shape:
         size = lambda image: f"{image.shape[1]}x{image.shape[0]}"
         return {"status": "different", "note": f"sizes differ: {size(first)} and {size(second)}"}
@@ -65,6 +69,10 @@ def write_crop(first, second, peak, path):
 
 
 def compare_keys(a, b):
+    """How the review window's keys of a film differ. A key that neither side has says nothing, so it is a failure."""
+    lost = [key for key in {**a, **b} if a.get(key) is None and b.get(key) is None]
+    if lost or not a:
+        return {"status": "failed", "error": "missing on both sides: " + ", ".join(lost) if lost else "the base has no keys"}
     changed = [key for key in a if a[key] != b.get(key)]
     return {"status": "different" if changed else "identical", **({"note": "changed: " + ", ".join(changed)} if changed else {})}
 

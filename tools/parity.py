@@ -57,6 +57,7 @@ from paritylib import compare, jobs, kit
 ROOT = Path(__file__).resolve().parent.parent
 SIDES = ("base", "branch")
 CHECKS = ("frames", "window", "time")
+RUNNING = "it is still running, or it was ended from outside."
 BENCH_FRAMES, ROUNDS = 60, 3
 
 
@@ -343,7 +344,7 @@ class Run:
         with self.saving:
             self.found[id(unit)] = rows
             try:
-                self.save("it is still running, or it was ended from outside.")
+                self.save(RUNNING)
             except OSError as exc:
                 print(f"the report could not be updated now: {exc}", file=sys.stderr)
         for row in rows:
@@ -399,6 +400,7 @@ def check(a):
     run = Run(a, films, units, out)
     info, stopped = run.info, None
     try:
+        run.save(RUNNING)  # a run that is killed before its first comparison leaves this one
         run.work = claim_work(run.kit / "work")
         run.temp = claim_temp(run.kit / "work/temp")
         for side in SIDES:
