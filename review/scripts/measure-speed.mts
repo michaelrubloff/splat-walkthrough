@@ -92,7 +92,7 @@ async function gpuBusy() {
 
 async function measureRun(run: SpeedRun, o: SpeedOptions, base: string, signal: AbortSignal, profile?: string): Promise<Partial<Row>> {
   return withPage(`${base}/app?${run.query}`, { ...o, profile }, signal, async (page, limit) => {
-    const version = await page.call<{ product?: string }>("Browser.getVersion");
+    const version = await page.send<{ product?: string }>("Browser.getVersion");
     const about = async () => ({ browser: version.product, adapter: (await page.settled(["exact", "sharpening"])).gl,
       backend: page.console.map(line => /^\[review\] gpu: (\w+)/.exec(line)?.[1]).find(Boolean) });
     if (!run.spec) {
@@ -114,15 +114,15 @@ async function measureRun(run: SpeedRun, o: SpeedOptions, base: string, signal: 
     limit("the frames");
     const profiled = run.id === "A8";
     if (profiled) {
-      await page.call("Profiler.enable");
-      await page.call("Profiler.start");
+      await page.send("Profiler.enable");
+      await page.send("Profiler.start");
     }
     const { frameMs, updateMs, switchMs, gpu, splats, reference, backend, adapter } =
       await page.evaluate<MeasureResult>(`window.__review.measure(${JSON.stringify(run.spec)})`);
     const found = { splats, reference, backend, adapter, browser: version.product };
     if (switchMs) return { ...found, switchMs };
     if (!profiled) return { ...found, frames: run.spec.frames.length, ...stats(frameMs), updateMedianMs: median(updateMs.flat()), gpu };
-    const { profile: cpu } = await page.call<{ profile: unknown }>("Profiler.stop");
+    const { profile: cpu } = await page.send<{ profile: unknown }>("Profiler.stop");
     const cpuProfile = o.out.replace(/\.jsonl$/i, "") + "-A8.cpuprofile";
     writeFileSync(cpuProfile, JSON.stringify(cpu));
     // Only the frame after each jump counts.

@@ -13,5 +13,5 @@
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true
   },
-  "include": ["src/pc", "scripts"]
+  "include": ["src/pc", "src/woff2.d.ts", "scripts"]
 }

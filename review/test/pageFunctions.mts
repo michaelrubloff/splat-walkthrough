@@ -13,6 +13,6 @@ export function pageFunctions(names: string[], context: Record<string, unknown>)
   const js = ts.transpileModule(code + "\nObject.assign(api, {" + names.join(",") + "});", {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
   const api: Record<string, (...args: unknown[]) => Promise<unknown>> = {};
-  runInNewContext(js, Object.assign(context, { api, exports: {} }), { timeout: 2000 });
+  runInNewContext(js, Object.assign(context, { api, exports: {} }), { timeout: 10_000 });
   return api;
 }

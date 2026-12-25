@@ -87,7 +87,7 @@ export async function run(o: ReturnType<typeof parseFirstPictureOptions>) {
     const [width, height] = windowSizePx(film.track.shape ?? "16:9", o.size);
     mkdirSync(o.out); // Never over an earlier check.
     const open = <T,>(query: string, work: (page: Opened) => Promise<T>) => withPage("about:blank", o, stop.signal, async (page, limit) => {
-      await page.call("Page.addScriptToEvaluateOnNewDocument", { source: watchScript(o.size) });
+      await page.send("Page.addScriptToEvaluateOnNewDocument", { source: watchScript(o.size) });
       limit("the window to open");
       await page.send("Page.navigate", { url: `${base}/app?timing=1${query}` });
       while (!await page.evaluate("!!window.__review").catch(() => false)) await new Promise(ok => setTimeout(ok, 50));
@@ -127,7 +127,7 @@ export async function run(o: ReturnType<typeof parseFirstPictureOptions>) {
       const { data } = await open("&measure=1&rest=hold", async page => {
         await page.settled(["sharpening"]);
         await new Promise(ok => setTimeout(ok, 500));
-        return page.call<{ data: string }>("Page.captureScreenshot", { format: "png" });
+        return page.send<{ data: string }>("Page.captureScreenshot", { format: "png" });
       });
       writeFileSync(join(o.out, "first-picture-with-label.png"), Buffer.from(data, "base64"));
       writeFileSync(join(o.out, "full-picture.png"), usual.pictures.get("ready")!);
