@@ -69,6 +69,7 @@ export type RenderChoicePlan = {
 };
 
 export type RenderPlan = {
+  look?: string;
   engine: EngineKind;
   disabledReason: string | null;
   stale: Stale;
@@ -134,6 +135,7 @@ export type RenderHistoryRecord = {
   peakGpuMemoryMiB: number | null;
   outputBytes?: number | null;
   outputFile?: string;
+  look?: string; // the look it was rendered with; absent for the film as it is
 };
 
 export type RenderPanelState = {

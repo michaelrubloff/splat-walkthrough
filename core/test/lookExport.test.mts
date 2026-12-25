@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -17,7 +17,10 @@ async function project(t: TestContext) {
   const file = (f: string) => join(dir, f);
   const read = (f: string) => readFileSync(file(f), "utf8");
   const json = (f: string) => JSON.parse(read(f));
-  const write = (f: string, value: unknown) => writeFileSync(file(f), typeof value === "string" ? value : JSON.stringify(value));
+  const write = (f: string, value: unknown) => {
+    if (f.startsWith("public/")) assert.ok(!lstatSync(file("public")).isSymbolicLink(), "public/ still links to the tracked fixture");
+    writeFileSync(file(f), typeof value === "string" ? value : JSON.stringify(value));
+  };
   const run = (script: string, ...args: string[]) => {
     const result = spawnSync(process.execPath, [`scripts/${script}.mts`, ...args], { cwd: dir, encoding: "utf8", timeout: 15000 });
     assert.ifError(result.error);
@@ -36,7 +39,7 @@ test("look engine files in director-room match core byte for byte", { timeout: 5
   const files = [
     "src/fxMath.ts", "src/fxHold.ts", "src/lookFields.ts", "src/look.ts", "src/room.ts", "src/track.ts",
     "src/fxState.ts", "src/lookFit.ts", "src/lookWalk.ts", "src/places.ts", "scripts/export-look.mts",
-    "scripts/export-track.mts", "scripts/fxcheck.mts", "scripts/fxRules.mts", "scripts/lookFiles.mts", "TOOLS.md",
+    "scripts/export-track.mts", "scripts/fxcheck.mts", "scripts/fxRules.mts", "scripts/lookFiles.mts", "tools/render_look.py", "TOOLS.md",
   ];
   for (const f of files) {
     const source = readFileSync(join(import.meta.dirname, "..", f));
@@ -237,4 +240,49 @@ test("a malformed exposure or an unknown option cannot quietly change a look exp
     assert.ok(!existsSync(file("bad.json")));
   }
   assert.match(run("export-track", "--look", "blue.json", "--unk").stderr, /--unk/);
+});
+
+test("read-only render inspection keys the meter by walk, background and scan, independently of style", { timeout: 45000 }, async t => {
+  const { pass, write, read, file } = await project(t);
+  const inspect = () => JSON.parse(pass("export-look", "blue.json", "--inspect"));
+  write("blue.json", blue);
+  const ordinary = inspect();
+  assert.equal(ordinary.key, null);
+  assert.equal(ordinary.look.id, "blue");
+  const own = { ...blue, background: { color: [0, 0, 1] } };
+  write("blue.json", own);
+  const first = inspect().key;
+  assert.match(first, /^[a-f0-9]{64}$/);
+  write("blue.json", { ...own, name: "New name" });
+  assert.equal(inspect().key, first);
+  write("blue.json", { ...own, background: { color: [0, 1, 0] } });
+  const green = inspect().key;
+  assert.notEqual(green, first);
+  // public/ is a link to the fixture's scan: give this copy its own before changing it.
+  const tracked = readFileSync(join(DIRECTOR_FIXTURE, "public/scene.ply"));
+  unlinkSync(file("public"));
+  mkdirSync(file("public"));
+  write("public/scene.ply", "scan changed");
+  const scan = inspect().key;
+  assert.notEqual(scan, green);
+  assert.ok(readFileSync(join(DIRECTOR_FIXTURE, "public/scene.ply")).equals(tracked));
+  write("src/blocking.ts", read("src/blocking.ts").replace(/(export const LENS_HFOV[^=]*= )[^;]+;/, "$1" + "57;"));
+  assert.notEqual(inspect().key, scan);
+  assert.ok(!existsSync(file("tools/out/looks")));
+});
+
+test("a night sky's day colors are part of the meter key, because the metering pass draws them", { timeout: 45000 }, async t => {
+  const { pass, write, read } = await project(t);
+  const source = read("src/blocking.ts");
+  assert.match(source, /export const BACKGROUND[^=]*= null/);
+  write("src/blocking.ts", source.replace(/(export const BACKGROUND[^=]*= )null/, "$1{ color: [1, 0, 0] }"));
+  const key = (day: number[], night: number[]) => {
+    write("blue.json", { ...blue, effects: [{ kind: "night", fall: 2, sky: { day: [day, day], night: [night, night] } }] });
+    const result = JSON.parse(pass("export-look", "blue.json", "--inspect"));
+    assert.equal(result.look.needsMetering, true);
+    return result.key;
+  };
+  const first = key([0.2, 0.4, 1], [0, 0, 0]);
+  assert.notEqual(key([1, 0.4, 0.2], [0, 0, 0]), first);
+  assert.equal(key([0.2, 0.4, 1], [0, 0, 0.1]), first);
 });

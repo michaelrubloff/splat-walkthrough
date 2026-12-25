@@ -150,6 +150,7 @@ the fit to include the other places. Passing effects play once. A fitted night s
 background while the look is selected.
 If the resolved look says `needsMetering`, supply separate exposure data with `--exposure <file>`.
 Keep the film's `src/generated/exposure.json` unchanged.
+`tools/render_look.py <id|file>` does this for you and renders the video (ENGINE.md, "Render a look").
 
 A look may have up to 64 effects after copying them to places. Use whole counts of at most 100,000 flakes
 or stars per entry and 500,000 combined across all places, including defaults. Sizes and view distances

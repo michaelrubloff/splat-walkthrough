@@ -361,7 +361,8 @@ if (isMain) {
 /** The director test project's `engineKey` as recorded when the fixture was made; a change to the fixture changes it. */
 export const DIRECTOR_ENGINE_KEY = "7c77e441c2ff9d069a27e4394a8c556df73668103881898c914610e5ea71e6a2";
 
-/** Copy the director fixture to a fresh temp folder (node_modules linked) and return its path; tests write only to the copy. */
+/** Copy the director fixture to a fresh temp folder (node_modules linked) and return its path; tests write only to the copy.
+ * public/ is a link to the fixture's own: replace it (unlinkSync, then mkdirSync) before writing a scan. */
 export const directorFixture = async (): Promise<string> => {
   const dir = tempProject(DIRECTOR_FIXTURE, { name: "director" });
   ensureTempNodeModules(dir);

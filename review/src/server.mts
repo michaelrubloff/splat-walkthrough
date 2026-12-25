@@ -37,6 +37,7 @@ import {
   createRenderRunner,
   type RenderRunnerDeps,
 } from "./renderRunner.mts";
+import { renderLook } from "./renderPlan.mts";
 import type { RenderChoiceId } from "./render-types.ts";
 import {
   oneLineError,
@@ -985,8 +986,15 @@ export const startServer = async (
         sendJson(res, 500, { error: error ?? "film is not available" });
         return;
       }
+      const look = new URL(req.url!, "http://127.0.0.1").searchParams.get("look") ?? undefined;
+      if (look !== undefined) {
+        try { renderLook(film, look); } catch (err) {
+          sendJson(res, 400, { error: oneLineError(err) });
+          return;
+        }
+      }
       try {
-        const renderPlan = await renderRunner.plan(film);
+        const renderPlan = await renderRunner.plan(film, look);
         sendJson(res, 200, renderPlan);
       } catch (err) {
         sendJson(res, 500, { error: oneLineError(err) });
@@ -1034,6 +1042,13 @@ export const startServer = async (
         sendJson(res, 500, { error: error ?? "film is not available" });
         return;
       }
+      let look: string | undefined;
+      if (record.look !== undefined) {
+        try { look = renderLook(film, record.look).id; } catch (err) {
+          sendJson(res, 400, { error: oneLineError(err) });
+          return;
+        }
+      }
       // a render runs the project's own engine, which never sees drafts: ask once before leaving them out
       let openDrafts = 0;
       try {
@@ -1059,7 +1074,7 @@ export const startServer = async (
       startingRenders++;
       let result;
       try {
-        result = await renderRunner.start(film, choice as RenderChoiceId, record.force === true);
+        result = await renderRunner.start(film, choice as RenderChoiceId, record.force === true, look);
       } finally {
         startingRenders--;
       }
