@@ -18,6 +18,7 @@ export const PYLON_RISE = 1.2; // seconds it takes to rise out of the ground (th
 export const PYLON_SETTLE = 1.8; // seconds after t0 at which the panels are square on and it is finished
 export const PYLON_PULSE = 1.4; // seconds one pulse of the arrows takes, from the moment it settles
 export const PYLON_CAP_DEFAULT = 0.18; // capital height without a reading distance (the sign's smallest)
+export const PYLON_CAP_MIN_FIT = 0.10; // smallest capital height a first write shrinks to so words fit the panel
 export const PYLON_MAX_W = 1.4; // the widest panel a pylon can carry (m)
 export const PYLON_MAX_LINES = 8;
 const TURN_FROM = 1.0; // the panels begin to turn here, one after another
@@ -106,6 +107,16 @@ export function pylonLayout(it: PylonItem): PylonLayout {
   });
   const w = Math.max(MIN_W[design] ?? 0.55, ...rows.map(r => r.boardW));
   return { h, cap, pitch, w, zone, rows };
+}
+
+/** Largest capital height (m) at which the words fit both the panel width and the lettering zone. */
+export function pylonMaxFitCap(it: PylonItem): number {
+  const unit = pylonLayout({ ...it, cap: 1 });
+  const maxRow = Math.max(...unit.rows.map(r => r.boardW));
+  const maxW = maxRow > 0 ? PYLON_MAX_W / maxRow : Infinity;
+  const have = unit.zone.top - unit.zone.bottom;
+  const maxH = unit.rows.length > 0 && unit.pitch > 0 ? have / (unit.rows.length * unit.pitch) : Infinity;
+  return Math.min(maxW, maxH);
 }
 
 /** What does not fit, in words; the pylon is never resized to make it fit. */

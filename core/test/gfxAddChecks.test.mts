@@ -161,15 +161,17 @@ cp.execFileSync = (cmd, args, opts) => {
   record(args);
   if (args[1] === "scripts/export-gfx.mts" || args[1] === "tools/gfxcover.py") {
     const names = Object.keys(JSON.parse(fs.readFileSync("tools/out/gfx/pieces.json")));
-    const items = names.map(name => ({ name, kind: name.split("-").pop(), f0: 0, done: 6, f1: 20, inFrame: Array(20).fill(1),
-      ground: /-(route|paint)$/.test(name), rows: fixture.covered ? [[0.2, 1]] : [] }));
+    const frames = fixture.frames ?? 20;
+    const items = names.map(name => ({ name, kind: name.split("-").pop(), f0: 0, done: 6, f1: frames, inFrame: Array(frames).fill(1),
+      ground: /-(route|paint)$/.test(name), rows: fixture.covered ? [[0.2, 1]] : Array.from({ length: frames }, (_, f) => [f / 30, 0]),
+      ...(fixture.projection?.[name] ?? {}) }));
     if (args[1] === "scripts/export-gfx.mts") {
-      fs.writeFileSync("tools/out/gfx_projection.json", JSON.stringify({ fps: 30, frames: 20, items }));
+      fs.writeFileSync("tools/out/gfx_projection.json", JSON.stringify({ fps: 30, frames, ...(fixture.focus ? { focus: fixture.focus } : {}), items }));
       return items.map(it => it.kind + ' "' + it.name + '": draws 0.00-0.20 s\\n' + (fixture.smallCaps
         ? "  capitals about 17-30 px on a 1920x1080 frame while it can be read   <-- under 18 px: make it larger or bring it nearer"
         : "  capitals about 28-30 px on a 1920x1080 frame while it can be read")).join("\\n");
     }
-    fs.writeFileSync(args[3], JSON.stringify({ fps: 30, step: 8, items }));
+    fs.writeFileSync(args[3], JSON.stringify({ fps: 30, step: fixture.step ?? 8, items }));
     return "";
   }
   if (cmd !== "fixture-python" || args[0] !== "-I") throw Error("Unexpected " + cmd);
@@ -658,4 +660,39 @@ test("CLI measures overhead once for a hung board", { timeout: 120_000 }, async 
   assert.match(hung.stdout, /^note1-board {2}ground 0\.050 m, three points within 0 mm\.$/m);
   assert.match(hung.stdout, /^note1-board {2}hangs from 3\.40 m\.$/m);
   assert.equal(p.calls().filter(call => call[1] === "tools/vclear.py").length, 1);
+});
+
+test("CLI done and self-lit tiles pick the sharpest clear frame, ground keeps footprint, and focus stays a warning", { timeout: 120_000 }, async t => {
+  const p = project(t, "focus-tile");
+  const frames = 60;
+  // Soft at first clear frame (6), sharp 1 s later (36); blade lightbox is self-lit, route is on the ground.
+  const bladeCaps = Array(frames).fill(45);
+  const bladeBlur = Array.from({ length: frames }, (_, f) => f >= 36 ? 2.2 : 4.4);
+  const softCaps = Array(frames).fill(45);
+  const softBlur = Array(frames).fill(4.4);
+  p.measure({
+    frames, step: 1, focus: Array(frames).fill(8),
+    samples: ["+0.000", "+0.000", "+0.000"],
+    wall: { at: [1, 2, 1.6], normal: [0, -1], along: [-1, 0], ground: 0, width: 4, top: 4, rms: 0.01 },
+    projection: {
+      "note4-blade": { caps: bladeCaps, blurPx: bladeBlur },
+      "note1-title": { caps: softCaps, blurPx: softBlur },
+    },
+  });
+  const run = p.run(
+    "--note", "4", "--kind", "blade", "--design", "lightbox", "--text", "Exit",
+    "--note", "1", "--kind", "title", "--text", "Soft", "--ground", "0",
+    "--note", "1", "--kind", "route", "--to", "6,-1", "--ground", "0",
+  );
+  assert.equal(run.status, 0, `focus warning must not fail exit code:\n${run.stdout}\n${run.stderr}`);
+  assert.match(run.stdout, /WARNING - lettering lacks 0\.5 s of continuous sharp, clear reading time/);
+  const stills = p.calls().find(call => call[1] === "tools/gfxstills.py")!;
+  const tiles = stills[6] as { piece: string; role: string; frame: number; check?: string }[];
+  const bladeDone = tiles.find(tile => tile.piece === "note4-blade" && tile.role === "done")!.frame;
+  const bladeSelfLit = tiles.filter(tile => tile.piece === "note4-blade" && tile.role === "selflit").map(tile => tile.frame);
+  assert.equal(bladeDone, 36, "blade done tile picks the sharpest clear frame (earliest on tie)");
+  assert.deepEqual(bladeSelfLit, [36, 36], "blade self-lit pair uses the same frame");
+  const routeDone = tiles.find(tile => tile.piece === "note1-route" && tile.role === "done")!.frame;
+  const routeGround = tiles.find(tile => tile.piece === "note1-route" && tile.role === "ground")!.frame;
+  assert.equal(routeDone, routeGround, "ground piece keeps its footprint frame");
 });
