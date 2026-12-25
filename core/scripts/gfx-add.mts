@@ -394,7 +394,8 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, saved
   let exportText = "";
   let placementError: string | undefined;
   let placed = false; // picture data for the placement sheet was written in this run
-  const notMeasured = (reason: string) => "placement not measured: " + reason.replace(/\s*[\r\n]+\s*/g, " ");
+  const oneLine = (reason: string) => reason.replace(/\s*[\r\n]+\s*/g, " ");
+  const notMeasured = (reason: string) => "placement not measured: " + oneLine(reason);
   if (checks) {
     try {
       rmSync(placementFile, { force: true });
@@ -491,19 +492,24 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, saved
             (Projection["items"][number] & { endCaps?: number[]; endBlurPx?: number[] }) | undefined;
           const sample = cover.items.find(p => p.name === name);
           const clear = sample && uncoveredAt(sample, cover.fps, cover.step);
-          additions.set(name, placementLines(measurement, projected, clear, cover.fps));
+          const rows = placementLines(measurement, projected, clear, cover.fps);
+          additions.set(name, rows);
           if (!stills) continue;
-          const frame = tile.footprint?.frame ?? tile.done;
-          const inputs = frameInputs(frame, motion, phone);
-          let item = byName.get(name)!;
-          if (item.kind === "screen" && item.h === undefined && item.design !== "crtStack") {
-            const aspect = clipAspect(item.src);
-            if (aspect !== undefined) item = { ...item, h: item.w * aspect };
+          try { // a piece that cannot be drawn keeps what was measured
+            const frame = tile.footprint?.frame ?? tile.done;
+            const inputs = frameInputs(frame, motion, phone);
+            let item = byName.get(name)!;
+            if (item.kind === "screen" && item.h === undefined && item.design !== "crtStack") {
+              const aspect = clipAspect(item.src);
+              if (aspect !== undefined) item = { ...item, h: item.w * aspect };
+            }
+            const caps = projected?.endCaps?.[frame], blur = projected?.endBlurPx?.[frame];
+            pictures.push({ ...measurement, name, kind: item.kind, frame,
+              endBlurShare: caps && blur !== undefined ? blur / caps : undefined,
+              ...pieceOutline(item, inputs, phone, motion) });
+          } catch (error) {
+            rows.push("not in placement.jpg: " + oneLine(message(error)));
           }
-          const caps = projected?.endCaps?.[frame], blur = projected?.endBlurPx?.[frame];
-          pictures.push({ ...measurement, name, kind: item.kind, frame,
-            endBlurShare: caps && blur !== undefined ? blur / caps : undefined,
-            ...pieceOutline(item, inputs, phone, motion) });
         } catch (error) {
           additions.set(name, [notMeasured(message(error))]);
         }

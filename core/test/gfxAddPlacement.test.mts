@@ -413,13 +413,15 @@ test("one broken piece leaves the next piece's gap, blur warning and outline int
   const { p, run, output } = checkedProject(t, [label, examples.blade]);
   p.write("src/motion.ts", angledWalk(p.read("src/motion.ts")).replace("[1920,1080]", "[3840,2160]"));
   for (const bad of [{ name: "label", error: "label: undefined\npin direction" },
-    { name: "label", mode: "pin", gap: 0, points: [] }]) {
+    { ...wall, name: "label" }]) {
     p.write("new.json", JSON.stringify({ items: [bad, { ...wall, name: "blade" }] }));
     const result = run();
     assert.equal(result.status, 0, result.stderr + result.stdout);
-    assert.match(result.stdout, /label\r?\n[^]*?  placement not measured: .*undefined pin direction\r?\nblade/);
-    assert.equal(result.stdout.match(/placement not measured/g)?.length, 1);
-    assert.ok(result.stdout.includes(warning));
+    assert.match(result.stdout, "error" in bad ? /label\r?\n[^]*?  placement not measured: .*undefined pin direction\r?\nblade/
+      : /label\r?\n[^]*?  not in placement\.jpg: .*undefined pin direction\r?\nblade/);
+    assert.equal(result.stdout.match(/placement not measured|not in placement\.jpg/g)?.length, 1);
+    // A gap that was measured keeps its warning when only the picture fails.
+    assert.equal(result.stdout.split(warning).length - 1, "error" in bad ? 1 : 2, result.stdout);
     assert.match(result.stdout, /WARNING - soft at its (left|right) end/);
     assert.deepEqual(JSON.parse(p.read(output)).items.map((r: { name: string }) => r.name), ["blade"]);
   }
