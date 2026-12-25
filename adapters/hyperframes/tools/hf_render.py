@@ -113,11 +113,16 @@ secs = time.time() - t0
 with open(log, encoding="utf-8", errors="replace") as f:
     text = f.read()
 fatal = re.search(r"\[splat\] FATAL (.+)", text)
-if fatal:
-    ff.fail(f"the page stopped: {fatal.group(1).strip()}")
-if code != 0:
+if code != 0 or fatal:
     print("\n".join(text.splitlines()[-15:]))
-    ff.fail(f"hyperframes render failed (exit {code}); the log is {log}")
+    if fatal:
+        print(f"hf_render.py: the page stopped: {fatal.group(1).strip()}", file=sys.stderr)
+    if code != 0:
+        print(f"hf_render.py: hyperframes render failed (exit {code}); the log is {log}", file=sys.stderr)
+    # Windows reports unsigned DWORDs. Python expects a signed C int for the same exit bits.
+    if sys.platform == "win32" and code > 0x7fffffff:
+        code -= 1 << 32
+    sys.exit(code or 1)
 gpus = re.findall(r"\[splat\] gpu: (webgpu|webgl2), software=(true|false), adapter=([^\r\n]+)", text)
 if not gpus:
     ff.fail(f"The page never reported its GPU. See {log}.")
