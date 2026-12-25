@@ -179,7 +179,7 @@ def preserve_scene_json(src_scene, dest_scene, ply):
 def main(argv=None):
     for _s in (sys.stdout, sys.stderr):
         try:
-            _s.reconfigure(line_buffering=True)
+            _s.reconfigure(line_buffering=True, errors="backslashreplace")
         except (AttributeError, ValueError):
             pass
 

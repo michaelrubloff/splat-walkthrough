@@ -9,7 +9,7 @@ projects sharing one cache folder would do to each other. The links are one per 
 writes through a link to a folder of packages, and replaces a link to one package ([shared-engine]). To change a
 project's packages, give it its own first (`install --local`), then use npm as usual.
 
-Two projects share an install when their package.json, package-lock.json, vendor/ folder and .puppeteerrc.cjs are the
+Two projects share an install when their package files, referenced vendor packages, Radix notice and npm settings are the
 same apart from the package's name (and they are on the same system and processor): every project made from one
 version of one adapter. A project whose engine was
 updated (tools/engine_sync.py) gets the install that matches its new files, and the old one stays for the projects
@@ -303,10 +303,26 @@ def _neutral(project, filename):
 
 
 def vendor_files(project):
-    vendor = Path(project) / "vendor"
+    """Hash and stage the same local dependencies. Unrelated project files stay out of the shared store."""
+    project = Path(project)
+    vendor = project / "vendor"
     if not vendor.is_dir():
         return []
-    return sorted(p for p in vendor.rglob("*") if p.is_file())
+
+    def references(value):
+        if isinstance(value, dict):
+            for item in value.values():
+                yield from references(item)
+        elif isinstance(value, str) and value.startswith("file:"):
+            yield Path(value[5:])
+
+    refs = set()
+    for name in PACKAGE_NAMES:
+        refs.update(references(json.loads((project / name).read_bytes())))
+    # Keep the notice with Radix and preserve the keys of existing clean installs.
+    if any(path.parent == Path("vendor/radix") for path in refs):
+        refs.add(Path("vendor/radix/NOTICE.md"))
+    return sorted(p for p in vendor.rglob("*") if p.relative_to(project) in refs and p.is_file())
 
 
 def install_key(project):
@@ -832,4 +848,9 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError):
+            pass
     main()

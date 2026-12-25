@@ -680,7 +680,8 @@ test("a new caller closing a request whose taker has gone adopts it: the one age
     history.record(["src"], "outside", outsideLabel);
     renameSync(sedTemp, gfxPath);
     history.record(["src"], "outside", outsideLabel);
-    assert.ok(history.list().length >= 4, "the resumed session's writes are outside steps");
+    assert.deepEqual(history.list().map(s => [s.who, ...s.files.map(f => f.rel)]),
+      [["outside", "src/gfxItems.ts"], ["outside", "src/gfxItems.ts"]]);
 
     const gone = (caller: string) => caller === "agent-eb6d0a";
     const closed = closeRequest(dir, history, "d1", "agent-d1ce1b", "Hung the sign at 7.5 s, 1.8 m", gone);
