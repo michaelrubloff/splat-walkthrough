@@ -178,7 +178,9 @@ node scripts/save-splat.mts --time 12.4 ...                                    t
 
 `--time` is the moment to save, in seconds of the film. `--held`, `--at`, `--until` and `--moment` say when the look
 plays, as above. `--place` picks another place's scan, `--out` another name, and `--keep-all` keeps the splats an
-effect hides. A file that exists is never replaced, and nothing is written inside `public/`.
+effect hides. A file that exists is never replaced, and nothing is written inside `public/`. `save_splat.py` reads a
+relative `--out` or look file from the folder you run it in; `save-splat.mts` must be run in the project.
+A PlayCanvas project can only list (`--dry-run`): save from a Remotion or HyperFrames project.
 A save that was killed can leave a large `.scan.part-*.ply` in the output folder. Delete it once no save is running.
 
 - **Saved:** dissolve, scan, unroll, ripple, the patterns that move or recolor splats, a night's colors and lit pick,
@@ -186,13 +188,20 @@ A save that was killed can leave a large `.scan.part-*.ply` in the output folder
 - **Not saved:** stars, the sky behind the scan, falling snow, haze, glow, the background, graphics and their light,
   portal rings, and the camera's lens, blur, exposure and grain. The command lists what it left out. It saves nothing while a
   morph plays, nor a `volumetricKaleidoscope`.
+- **A sky file that no saved effect changes** is not saved again: the list says so, and `new_scan.py --from` links the
+  film's own.
+- **Never apply an effect twice.** `new_scan.py --from` copies `src/blocking.ts` with its `EFFECTS`, and graphics with
+  their own effects. Whatever of them was saved is already in the new scan, so remove it from the new film. Both commands
+  name what to remove. A look given with `--look` is not in `EFFECTS`, so it needs nothing. Removing a night also removes
+  its stars and sky, which a scan cannot hold.
 - **A frozen effect cannot be undone** in the new file, and saving a saved file loses a little more. Start from the original.
 - **Size:** up to that of the scan, plus its sky. It says so and stops if the disk has no room.
 - **Shine:** the scan holds only the view-dependent color it was captured with. Saving dims and tints it with the base
   color. It cannot make a new reflection for a splat that moved or turned, and a sign's light, which the live effect
   judges from each angle, can differ a little.
 - **SPZ** rounds values, cuts colors at white and holds positions only up to 2,048 units from the origin. A scan or a
-  sky that reaches farther stays a PLY. A film made from an SPZ needs a new survey.
+  sky that reaches farther stays a PLY. If the conversion stops or fails, the finished PLY is kept. A film made from an SPZ needs a
+  new survey.
 
 Beside the PLY is `<file>.ply.json`, which records the source scan and what was left out. Keep the two together: with them
 `new_scan.py --name <name> --scan <file>.ply --from <this project>` keeps this film's survey and floor maps. Exposure

@@ -55,6 +55,7 @@ export function splatPlan(film: PlanFilm, time: number, place: number): SplatPla
   if (film.background) plan.leftOut.push("background");
   if (film.ring) plan.leftOut.push("the portal rings and their light");
   if (film.graphics) plan.leftOut.push(`${film.graphics} graphic${film.graphics > 1 ? "s" : ""} with their light and shade`);
+  if (film.sky && !plan.sky.length) plan.leftOut.push("the place's sky file, which these effects do not change");
   plan.leftOut.push("the camera's lens, blur, exposure and grain");
   return plan;
 }

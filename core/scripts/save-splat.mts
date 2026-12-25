@@ -202,6 +202,9 @@ export async function saveSplat(args: string[], host: SaveHost = {}): Promise<st
       }
       if (counts.overWhite) say("Bright  Colors over white show only in an engine with extSplats on. Others, and SPZ, cut them at white.");
       say("Original unchanged. The effects are fixed in the new file, so start from the original, not from this file, for the next version.");
+      // A new film from this file copies src/blocking.ts (new_scan.py --from), so the film's own effects would run again.
+      const own = plan.effects.filter(e => /^(?:saved|partly)$/.test(e.state) && !e.label.startsWith("Look ")).map(e => `${e.label} (${e.kind})`);
+      if (own.length) say(`Next    A film made from this file with new_scan.py --from copies this film's effects too. Remove ${own.join(", ")} from it (src/blocking.ts, or the graphic's own fx), or they are applied twice.`);
       return all.ply;
     }
   } finally {

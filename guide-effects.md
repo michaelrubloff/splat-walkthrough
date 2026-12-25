@@ -59,7 +59,8 @@ none of this and renders exactly as it always did.
 
 `python -I tools/save_splat.py --time <film seconds> [--look <id|file>]` writes the effects at one moment into a new
 PLY, or an SPZ with `--format spz` (TOOLS.md, "Save a look as a splat"). Run it with `--dry-run` first and tell the user
-what it lists under "Left out". Four costs to name before a client gets the file:
+what it lists under "Left out". In a film made from the saved scan (`new_scan.py --from`), remove the effects that are
+already in it from `EFFECTS`: both commands name them, and any that stay are applied twice. Four costs to name before a client gets the file:
 
 - **Detail is lost at each save.** A frozen effect cannot be undone, so always start from the original scan.
 - **The file is large:** as big as the scan, or smaller where an effect hides splats. Copies of the scan
