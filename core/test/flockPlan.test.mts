@@ -20,6 +20,48 @@ function hall(gap = true): Airspace {
   }
   return { origin, cell: 0.5, size, filled };
 }
+/**
+ * What a voxelized station looks like: 22 x 5 x 16 m of 0.25 m cells, with columns, a wall whose only openings are a
+ * doorway and a slot under the ceiling, clutter on the floor and loose cells in the air, a rough ledge, and a second wall to land behind. `n` picks the clutter.
+ */
+function station(n: number, columns = true): Airspace {
+  const size: V3 = [88, 20, 64], origin: V3 = [-11, -0.25, -8], filled = new Uint8Array(size[0] * size[1] * size[2]);
+  let state = n;
+  const random = () => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  const fill = (x: number, y: number, z: number) => { if (x >= 0 && y >= 0 && z >= 0 && x < size[0] && y < size[1] && z < size[2]) filled[x + size[0] * (z + size[2] * y)] = 1; };
+  for (let y = 0; y < size[1]; y++) for (let z = 0; z < size[2]; z++) for (let x = 0; x < size[0]; x++) {
+    const shell = y === 0 || y === size[1] - 1 || x === 0 || x === size[0] - 1 || z === 0 || z === size[2] - 1;
+    const wall = x === 40 && !(z >= 40 && z < 46 && y < 10) && !(z >= 14 && z < 34 && y >= 14 && y < 18);
+    const column = columns && x % 14 < 2 && z % 16 < 2 && x > 4;
+    if (shell || wall || column) fill(x, y, z);
+  }
+  for (let k = 0; k < 40; k++) { // benches, bins, hanging signs
+    const [x, z] = [6 + Math.floor(random() * 50), 2 + Math.floor(random() * 58)], hung = random() < 0.4;
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) for (let h = 0; h < 3; h++) fill(x + i, hung ? 15 + h : 1 + h, z + j);
+  }
+  for (let k = 0; k < 150; k++) fill(Math.floor(random() * size[0]), Math.floor(random() * size[1]), Math.floor(random() * size[2]));
+  for (let z = 14; z <= 42; z++) for (let y = 0; y < 13; y++) { for (let x = 5; x < 9; x++) filled[x + size[0] * (z + size[2] * y)] = x === 5 && y < 9 ? 1 : 0; } // the ledge, open before it
+  for (let z = 14; z <= 42; z++) { if (random() < 0.5) fill(5, 9, z); if (random() < 0.5) fill(6, 9 + Math.floor(random() * 3), z); } // its rough edge
+  for (let y = 0; y < 14; y++) for (let z = 0; z < 48; z++) fill(58, y, z); // a stall's back wall before where they land, open at one end and over it
+  return { origin, cell: 0.25, size, filled };
+}
+/** The nearest any two birds come, at the steps and between them, where a frame may fall. */
+function nearest(table: ReturnType<typeof flockTable>) {
+  let least = Infinity, last: V3[] | undefined;
+  eachStep(table, (_, at) => {
+    const now = Array.from({ length: table.birds }, (_, b) => at(b)), was = last ?? now;
+    const order = now.map((_, b) => b).sort((a, b) => now[a][0] - now[b][0]);
+    order.forEach((a, i) => {
+      for (let j = i + 1; j < order.length && now[order[j]][0] - now[a][0] < 0.8; j++) {
+        const b = order[j], from = was[a].map((v, c) => v - was[b][c]), by = now[a].map((v, c) => v - now[b][c] - from[c]);
+        const long = by.reduce((sum, v) => sum + v * v, 0), k = long ? Math.min(1, Math.max(0, -from.reduce((sum, v, c) => sum + v * by[c], 0) / long)) : 0;
+        least = Math.min(least, Math.hypot(...from.map((v, c) => v + k * by[c])));
+      }
+    });
+    last = now;
+  });
+  return least;
+}
 const eachStep = (table: ReturnType<typeof flockTable>, visit: (step: number, at: (bird: number) => V3) => void) => {
   for (let k = 0; k < table.steps; k++) visit(k, b => {
     const i = 3 * (k * table.birds + b);
@@ -43,17 +85,13 @@ for (const design of FLOCK_DESIGN_IDS) {
 
   test(`${design}: no two birds come within 0.15 m, and none jumps`, timeout, () => {
     const table = flockTable("birds", flight(design));
-    let last: V3[] | undefined, nearest = Infinity, fastest = 0;
+    let last: V3[] | undefined, fastest = 0;
     eachStep(table, (_, at) => {
       const now = Array.from({ length: table.birds }, (_, b) => at(b));
-      const sorted = now.toSorted((a, b) => a[0] - b[0]);
-      for (let i = 0; i < sorted.length; i++) for (let j = i + 1; j < sorted.length && sorted[j][0] - sorted[i][0] < 0.3; j++) {
-        nearest = Math.min(nearest, dist(sorted[i], sorted[j]));
-      }
       last?.forEach((p, b) => { fastest = Math.max(fastest, dist(p, now[b]) * FLOCK_STEPS); });
       last = now;
     });
-    assert.ok(nearest >= 0.15, `${nearest.toFixed(3)} m apart`);
+    assert.ok(nearest(table) >= 0.15, `${nearest(table).toFixed(3)} m apart`);
     assert.ok(fastest < 25, `${fastest.toFixed(1)} m/s`);
   });
 
@@ -157,4 +195,53 @@ test("a flight the place does not allow is refused, naming the piece and the poi
   refuse({ seconds: 0 }, /seconds/);
   refuse({ through: [Number.NaN, 0, 0] }, /through/);
   assert.equal(flockTable("birds", flight("pigeons", { ...inside, count: 4 }), air).birds, 4);
+});
+
+for (const design of ["pigeons", "crows", "murmuration"]) {
+  test(`${design} in a cluttered station: none stuck, none in the scan, never nearer than 0.15 m, and those that land all land`, timeout, () => {
+    for (const n of [1, 2, 3]) {
+      const lands = design !== "murmuration", air = station(n, lands); // no circle fits between the columns
+      const table = flockTable("birds", {
+        design, seed: n, count: lands ? undefined : 120, seconds: 18, through: [-3, 3, 2.6], to: lands ? [6.5, 0, 1.5] : [0.5, 2.4, 2],
+        ledge: lands ? [[-9.6, 2, -4], [-9.6, 2, 2]] : [[-7.6, 3.2, 1]],
+      }, air);
+      assert.ok(nearest(table) >= 0.15, `station ${n}: ${nearest(table).toFixed(3)} m apart`);
+      if (lands) assert.deepEqual([...table.stand].filter(s => s === Infinity), [], `station ${n}: birds left in the air`);
+      const spot = Array.from({ length: table.birds }, (_, b) => birdAt(table, b, 0).pos), since = new Float64Array(table.birds);
+      eachStep(table, (k, at) => {
+        for (let b = 0; b < table.birds; b++) {
+          const p = at(b), t = k / FLOCK_STEPS;
+          if (inFilled(air, p) && !(lands && (dist(p, table.rest[b].from) < 0.85 || dist(p, table.rest[b].to) < 0.85))) assert.fail(`station ${n}: bird ${b} is in the scan at ${t.toFixed(2)} s`);
+          if (dist(p, spot[b]) > 0.2 || t < table.leave[b] || t >= table.stand[b]) { spot[b] = p; since[b] = t; }
+          assert.ok(t - since[b] < 3.1, `station ${n}: bird ${b} hangs in the air at ${p.map(v => v.toFixed(2))} from ${since[b].toFixed(1)} s`);
+        }
+      });
+    }
+  });
+}
+
+test("birds land at the ground's own height on stairs, and not where it was not measured or drops away", timeout, () => {
+  // steps 0.17 m high and 0.3 m deep up from x = 12; a drop past z = 4.5; nothing measured before z = 1.5
+  const groundAt = (x: number, z: number) => z < 1.5 ? undefined : z > 4.5 ? -3 : 0.1 + 0.17 * Math.max(0, Math.floor((x - 12) / 0.3));
+  const table = flockTable("birds", flight("pigeons", { seconds: 20, groundAt, count: 16 }));
+  let steps = 0;
+  for (let b = 0; b < table.birds; b++) {
+    const { pos: [x, y, z] } = birdAt(table, b, 20);
+    assert.ok(z >= 1.5 && z <= 4.5, `bird ${b} stands at z = ${z}`);
+    assert.ok(Math.abs(y - groundAt(table.rest[b].to[0], z)!) < 1e-5, `bird ${b} stands at ${y} m where the ground is at ${groundAt(x, z)}`);
+    if (y > 0.2) steps++;
+  }
+  assert.ok(steps > 2, `${steps} on the steps`);
+  assert.throws(() => flockTable("birds", flight("pigeons", { groundAt: () => undefined })), /graphic "birds": only 0 of its 24 birds find room to land/);
+});
+
+test("birds perch where the ledge has free air over it, and a flight that cannot end well is refused by name", timeout, () => {
+  const air = station(1), [nx, , nz] = air.size, input: FlockInput = { design: "crows", seed: 2, ledge: [[-9.6, 2, -4], [-9.6, 2, 2]], through: [-3, 3, 2.6], to: [6.5, 0, 1.5], seconds: 18, count: 8 };
+  for (let y = 9; y < 14; y++) for (let z = 16; z < 26; z++) air.filled[5 + nx * (z + nz * y)] = 1; // a sign over the ledge's near part
+  const table = flockTable("birds", input, air);
+  for (const { from } of table.rest) assert.ok(from[2] >= -1.5, `a bird starts at z = ${from[2]}, under the sign`);
+  const refuse = (over: Partial<FlockInput>, why: RegExp) => assert.throws(() => flockTable("birds", { ...input, ...over }, air), why);
+  refuse({ count: 20 }, /graphic "birds": it cannot take off: only \d+ of its 20 birds find a place on the ledge/);
+  const ceiling = { ...input, count: undefined, ledge: [[-7.6, 3.2, 1]] as V3[] };
+  refuse({ ...ceiling, design: "gulls", to: [1, 2, 6] }, /graphic "birds": it cannot circle at \(1\.00, 2\.00, 6\.00\)/);
 });

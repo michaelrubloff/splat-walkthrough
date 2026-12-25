@@ -18,6 +18,8 @@ export type FlockInput = {
   through: V3; // the point they sweep past
   to: V3; // where they land, or circle
   seconds: number; // how long to fly
+  groundAt?: (x: number, z: number) => number | undefined; // the height of the ground (src/floor.ts floorAt), for landing on
+  // stairs or a slope; undefined where none was measured. Without it the ground is level at to[1]
 };
 type Design = {
   count: number;
@@ -43,8 +45,12 @@ export const FLOCK_DESIGN_IDS = Object.keys(DESIGNS);
 export const FLOCK_STEPS = 60;
 const MAX_BIRDS = 400, MAX_SECONDS = 60;
 const PERCH_GAP = 0.25; // m between birds on a ledge or on the ground
-const KEEP = 0.2; // m: birds nearer than this are moved apart
-const PERCH_AIR = 0.75; // m: the air a bird needs over the place it stands on, and how far its own surface counts for nothing
+const KEEP = 0.2; // m: no two birds come nearer, at a step or between two
+const PERCH_AIR = 0.75; // m: the air a bird needs over the place it stands on
+const PERCH_ROUND = 0.35; // m: how far round that place, up to PERCH_AIR over it, its own surface counts for nothing
+const STEP_DOWN = 1.2; // m: how far over or under the landing point a bird may land
+const TIME_TO_LAND = 8; // s after the group has arrived by which every bird stands
+const STILL = 3; // s in the air on one spot: a bird that is stuck
 const MAX_BANK = Math.PI / 3, GRAVITY = 9.81;
 
 const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -65,9 +71,57 @@ export const inFilled = (air: Airspace, p: readonly number[]) =>
 
 /** How far along a to b the air is free, 0 to 1, looked at every fifth of a cell. */
 function clearTo(air: Airspace, a: V3, b: V3): number {
-  const d = sub(b, a), n = Math.max(1, Math.ceil(size(d) / (0.2 * air.cell)));
-  for (let k = 1; k <= n; k++) if (inFilled(air, mad(a, d, k / n))) return (k - 1) / n;
+  const { origin, cell, size: [nx, ny, nz], filled } = air;
+  const x = b[0] - a[0], y = b[1] - a[1], z = b[2] - a[2];
+  const n = Math.max(1, Math.ceil(Math.sqrt(x * x + y * y + z * z) / (0.2 * cell)));
+  for (let k = 1; k <= n; k++) {
+    const s = k / n;
+    const i = Math.floor((a[0] + x * s - origin[0]) / cell), j = Math.floor((a[1] + y * s - origin[1]) / cell), l = Math.floor((a[2] + z * s - origin[2]) / cell);
+    if (i >= 0 && j >= 0 && l >= 0 && i < nx && j < ny && l < nz && filled[i + nx * (l + nz * j)] !== 0) return (k - 1) / n;
+  }
   return 1;
+}
+
+/** The steps from every free cell (and four cells round the airspace) to `goal`'s, -1 where there is no way. */
+function waysTo(air: Airspace, goal: V3) {
+  const pad = 4, [nx, ny, nz] = air.size.map(n => n + 2 * pad), far = new Int32Array(nx * ny * nz).fill(-1);
+  const index = (p: V3) => {
+    const [x, y, z] = [0, 1, 2].map(i => Math.max(0, Math.min(air.size[i] + 2 * pad - 1, cellOf(air, p, i as 0 | 1 | 2) + pad)));
+    return x + nx * (z + nz * y);
+  };
+  const steps = [1, -1, nx, -nx, nx * nz, -nx * nz];
+  const open = (at: number, k: number) => {
+    const x = at % nx, z = Math.floor(at / nx) % nz, y = Math.floor(at / (nx * nz));
+    if (k === 0 ? x === nx - 1 : k === 1 ? x === 0 : k === 2 ? z === nz - 1 : k === 3 ? z === 0 : k === 4 ? y === ny - 1 : y === 0) return -1;
+    const to = at + steps[k];
+    return filledAt(air, to % nx - pad, Math.floor(to / (nx * nz)) - pad, Math.floor(to / nx) % nz - pad) ? -1 : to;
+  };
+  const queue = new Int32Array(far.length);
+  let end = 1;
+  far[queue[0] = index(goal)] = 0;
+  for (let k = 0; k < end; k++) for (let d = 0; d < 6; d++) {
+    const to = open(queue[k], d);
+    if (to >= 0 && far[to] < 0) { far[to] = far[queue[k]] + 1; queue[end++] = to; }
+  }
+  const middle = (at: number): V3 => [at % nx, Math.floor(at / (nx * nz)), Math.floor(at / nx) % nz].map((n, i) => air.origin[i] + (n - pad + 0.5) * air.cell) as V3;
+  return {
+    reaches: (p: V3) => far[index(p)] >= 0,
+    /** The farthest of the next `most` cells on the way from p that can be seen from it; the goal itself at the end. */
+    next(p: V3, most = 16): V3 | undefined {
+      let at = index(p), seen: V3 | undefined;
+      if (far[at] < 0) return undefined;
+      for (let n = 0; n < most && far[at] > 0; n++) {
+        let to = -1;
+        for (let d = 0; d < 6 && to < 0; d++) { const c = open(at, d); if (c >= 0 && far[c] === far[at] - 1) to = c; }
+        at = to;
+        const m = far[at] === 0 ? goal : middle(at);
+        if (clearTo(air, p, m) === 1) seen = m;
+        else if (!seen) return middle(at); // the cell beside: nothing stands between two cells that touch
+        else break;
+      }
+      return seen ?? goal;
+    },
+  };
 }
 
 /** The corners of a free way from a to b through the cells, or undefined. The straight line when that is free. */
@@ -145,6 +199,11 @@ export type FlockTable = {
   rest: { from: V3; to: V3 }[]; // where each starts and, if it lands, ends
 };
 
+/**
+ * A few seconds of work for a murmuration of a minute: build it once for a film, not in every render tab. It stops, naming
+ * the piece, when the place does not allow the flight: no way there, no room, or a bird that stays in the air on one spot
+ * or has not landed.
+ */
 export function flockTable(name: string, input: FlockInput, air?: Airspace): FlockTable {
   const stop = (why: string): never => { throw new Error(`graphic "${name}": ${why}`); };
   const { design, seed, seconds } = input;
@@ -159,25 +218,58 @@ export function flockTable(name: string, input: FlockInput, air?: Airspace): Flo
   const random = (bird: number, salt: number) => portalHash((Math.imul(seed, 0x9e3779b1) + bird) | 0, salt);
   const over = (p: V3): V3 => [p[0], p[1] + PERCH_AIR, p[2]];
 
-  // Where each bird starts.
+  const middle = ledge.reduce((sum, p) => mad(sum, p, 1 / ledge.length), [0, 0, 0] as V3);
+  let landing = over(to);
+  if (air) {
+    if (inFilled(air, through)) stop(`its through point ${said(through)} is inside the scan: move it into free air`);
+    if (inFilled(air, landing)) stop(`it cannot ${D.perches ? "land" : "land or circle"} at ${said(to)}: the air over it is inside the scan`);
+  }
+  // For birds that do not land, a circle by the end: 32 corners, the first where they come in. In a tight place a smaller
+  // one or a little higher or lower, on whichever side is free, but none that asks a sharper turn than they can fly.
+  let circle: V3[] = [], radius = D.circle;
+  if (D.circle) {
+    const radii = [1, 0.8, 0.65, 0.5].map(k => k * D.circle).filter(r => r === D.circle || D.speed * D.speed / r <= 0.9 * D.accel);
+    search: for (radius of radii) for (const lift of [0, 0.5, -0.5, 1, 1.5]) {
+      const from: V3 = [landing[0], landing[1] + lift, landing[2]];
+      if (air && lift && (inFilled(air, from) || clearTo(air, landing, from) < 1)) continue;
+      for (let side = 0; side < 16; side++) {
+        const turned = Math.PI * side / 8, cx = -Math.cos(turned), cz = -Math.sin(turned);
+        circle = Array.from({ length: 32 }, (_, k) => {
+          const a = turned + 2 * Math.PI * k / 32;
+          return [micro(from[0] + radius * (cx + Math.cos(a))), from[1], micro(from[2] + radius * (cz + Math.sin(a)))];
+        });
+        if (!air || circle.every((p, k) => clearTo(air, p, circle[(k + 1) % 32]) === 1)) { landing = from; break search; }
+      }
+      circle = [];
+    }
+    if (!circle.length) stop(`it cannot circle at ${said(to)}: no free circle of ${radius.toFixed(1)} m there. Move it into more open air, or higher`);
+  }
+  const home = air && waysTo(air, landing);
+  /** Whether a bird can rise from here into the air the flock flies in. */
+  const leaves = (p: V3) => !air || !inFilled(air, p) && home!.reaches(p);
+
+  // Where each bird starts: spread along the ledge, on the parts of it that have free air over them.
   const starts: V3[] = [];
   if (D.perches) {
     const lengths = ledge.slice(1).map((p, k) => near(ledge[k], p)), whole = lengths.reduce((a, b) => a + b, 0);
     const holds = Math.floor(whole / PERCH_GAP + 1e-6) + 1;
     if (holds < birds) stop(`its ledge holds ${holds} birds and it needs ${birds}: give a longer ledge or a smaller count`);
-    for (let b = 0; b < birds; b++) {
-      let at = birds === 1 ? whole / 2 : whole * b / (birds - 1), k = 0;
+    const along = (at: number): V3 => {
+      let k = 0;
       while (k < lengths.length - 1 && at > lengths[k]) at -= lengths[k++];
-      starts.push(lengths.length ? mad(ledge[k], sub(ledge[k + 1], ledge[k]), lengths[k] ? at / lengths[k] : 0) : ledge[0]);
+      return lengths.length ? mad(ledge[k], sub(ledge[k + 1], ledge[k]), lengths[k] ? at / lengths[k] : 0) : ledge[0];
+    };
+    for (let b = 0; b < birds; b++) starts.push(along(birds === 1 ? whole / 2 : whole * b / (birds - 1)));
+    if (starts.some(p => !leaves(over(p)))) {
+      const free = Array.from({ length: holds }, (_, k) => along(k * PERCH_GAP)).filter(p => leaves(over(p)));
+      if (free.length < birds && starts.every(p => !inFilled(air!, over(p)))) stop(`there is no free way from its ledge near ${said(middle)} to ${said(landing)}`);
+      if (free.length < birds) stop(`it cannot take off: only ${free.length} of its ${birds} birds find a place on the ledge near ${said(middle)} with free air over it`);
+      starts.splice(0, birds, ...starts.map((_, b) => free[birds === 1 ? free.length >> 1 : Math.floor((free.length - 1) * b / (birds - 1))]));
     }
-  }
-  const middle = ledge.reduce((sum, p) => mad(sum, p, 1 / ledge.length), [0, 0, 0] as V3);
-  const off = D.perches ? over(middle) : ledge[0], landing = over(to);
-  if (air) {
-    for (const p of D.perches ? starts.map(over) : [off]) if (inFilled(air, p)) stop(`it cannot take off: ${said(p)} is inside the scan`);
-    if (inFilled(air, through)) stop(`its through point ${said(through)} is inside the scan: move it into free air`);
-    if (inFilled(air, landing)) stop(`it cannot ${D.perches ? "land" : "land or circle"} at ${said(to)}: the air over it is inside the scan`);
-  }
+  } else if (air && inFilled(air, ledge[0])) stop(`it cannot take off: ${said(ledge[0])} is inside the scan`);
+  // The group gathers over the middle of the ledge, or, where that is inside something, over the bird nearest to it.
+  const off = !D.perches ? ledge[0] : leaves(over(middle)) ? over(middle)
+    : over(starts.reduce((a, b) => near(b, middle) < near(a, middle) ? b : a));
   // The way the group's middle flies.
   let way: V3[] = [off];
   for (const next of [through, landing]) {
@@ -189,12 +281,7 @@ export function flockTable(name: string, input: FlockInput, air?: Airspace): Flo
   const marks = [0];
   for (let k = 1; k < way.length; k++) marks.push(marks[k - 1] + near(way[k - 1], way[k]));
   const length = marks[marks.length - 1], arrive = length / D.speed;
-  // A circle about the end for birds that do not land, entered from the way's end: 32 corners, rounded once.
-  const circle: V3[] = Array.from({ length: 32 }, (_, k) => {
-    const a = 2 * Math.PI * k / 32;
-    return [micro(landing[0] + D.circle * (Math.cos(a) - 1)), landing[1], micro(landing[2] + D.circle * Math.sin(a))];
-  });
-  const around = 2 * Math.PI * D.circle;
+  const around = 2 * Math.PI * radius;
   let mark = 1;
   const leader = (t: number): V3 => {
     const s = Math.max(0, t) * D.speed;
@@ -218,8 +305,11 @@ export function flockTable(name: string, input: FlockInput, air?: Airspace): Flo
   for (let k = 0; D.perches && ground.length < birds; k++) {
     if (k > 20 * birds) stop(`only ${ground.length} of its ${birds} birds find room to land round ${said(to)}`);
     const r = 0.45 * Math.sqrt(k + 0.3) * (1 + 0.1 * random(k, 2)), a = 2.399963 * k;
-    const spot: V3 = [micro(to[0] + r * Math.cos(a)), to[1], micro(to[2] + r * Math.sin(a))];
-    if (!air || clearTo(air, landing, over(spot)) === 1) ground.push(spot);
+    const x = micro(to[0] + r * Math.cos(a)), z = micro(to[2] + r * Math.sin(a)), y = input.groundAt ? input.groundAt(x, z) : to[1];
+    if (y === undefined || !Number.isFinite(y) || Math.abs(y - to[1]) > STEP_DOWN) continue;
+    const spot: V3 = [x, micro(y), z];
+    if (ground.some(p => near(p, spot) < PERCH_GAP)) continue;
+    if (!air || clearTo(air, landing, over(spot)) === 1 && clearTo(air, over(spot), [x, y + Math.min(PERCH_AIR, air.cell), z]) === 1) ground.push(spot);
   }
   const leave = Float32Array.from({ length: birds }, (_, b) => D.perches ? D.leave * random(b, 3) : 0);
   const stand = new Float32Array(birds).fill(Infinity);
@@ -231,8 +321,9 @@ export function flockTable(name: string, input: FlockInput, air?: Airspace): Flo
     const d = sub(leader(t + 0.25), leader(t - 0.25)), flat = Math.sqrt(d[0] * d[0] + d[2] * d[2]);
     return flat > 1e-6 ? [d[0] / flat, 0, d[2] / flat] : [1, 0, 0];
   };
+  const phase = [4, 5, 6].map(salt => Float64Array.from({ length: birds }, (_, b) => random(b, salt)));
   const place = (b: number, t: number, at: V3, ahead: V3): V3 => {
-    const drift = (salt: number) => D.stir * wave(t / D.stirS + random(b, salt));
+    const drift = (salt: number) => D.stir * wave(t / D.stirS + phase[salt - 4][b]);
     const along = (slots[b][0] + 0.5 * drift(4)) * D.spread[0], across = (slots[b][1] + drift(5)) * D.spread[1], up = (slots[b][2] + drift(6)) * D.spread[2];
     const p: V3 = [at[0] + ahead[0] * along - ahead[2] * across, at[1] + up, at[2] + ahead[2] * along + ahead[0] * across];
     if (!air) return p;
@@ -242,19 +333,43 @@ export function flockTable(name: string, input: FlockInput, air?: Airspace): Flo
 
   const ahead0 = heading(0), P: V3[] = [], V: V3[] = [], F: V3[] = [], B = new Float64Array(birds);
   for (let b = 0; b < birds; b++) {
-    P.push(stored(D.perches ? starts[b] : place(b, 0, leader(0), ahead0)));
+    let from = D.perches ? starts[b] : stored(place(b, 0, leader(0), ahead0));
+    if (!D.perches && air && inFilled(air, from)) from = stored(leader(0));
+    // The group's first shape: a bird with no room at its place takes the nearest free one of a widening ball.
+    for (let k = 0; !D.perches && P.some(p => near(p, from) < KEEP + 0.05); k++) {
+      if (k === 4000) stop(`only ${b} of its ${birds} birds find room round ${said(off)}: give a smaller count or more open air`);
+      const u = 2 * ((k * 0.6180339887) % 1) - 1, r = micro(0.24 * Math.cbrt(k + 1)), a = 2.399963 * k, ring = Math.sqrt(1 - u * u);
+      const p = stored(mad(leader(0), [ring * Math.cos(a), u, ring * Math.sin(a)].map(micro) as V3, r));
+      if (!air || clearTo(air, leader(0), p) === 1) from = p;
+    }
+    P.push(stored(from));
     V.push(D.perches ? [0, 0, 0] : mad([0, 0, 0], ahead0, D.speed));
     F.push(ahead0);
   }
   const rest = P.map((from, b) => ({ from: [...from] as V3, to: ground[b] ?? to }));
-  // Whether a bird may be here: free air, or the surface it left or lands on.
-  const allowed = (b: number, p: V3) => !air || !inFilled(air, p) || near(p, rest[b].from) <= PERCH_AIR || (D.perches && near(p, rest[b].to) <= PERCH_AIR);
-  /** Birds within 0.6 m of each other, by hashing them into cells of that size. Each pair once, always in the same order. */
-  const BUCKETS = 4096, first = new Int32Array(BUCKETS), after = new Int32Array(birds), cell = new Int32Array(3 * birds);
+  /** Within the bit of air over a place a bird stands on, where its own surface counts for nothing. */
+  const at = (p: V3, spot: V3) => {
+    const x = p[0] - spot[0], y = p[1] - spot[1], z = p[2] - spot[2];
+    return y > -0.01 && y <= PERCH_AIR && x * x + z * z <= PERCH_ROUND * PERCH_ROUND;
+  };
+  /** Whether a bird may fly this step: through free air, or by the surface it left or lands on. */
+  const allowed = (b: number, p: V3) => {
+    if (!air) return true;
+    const d = sub(p, P[b]), n = Math.max(1, Math.ceil(size(d) / (0.2 * air.cell)));
+    for (let k = 1; k <= n; k++) {
+      const q = k === n ? p : mad(P[b], d, k / n);
+      if (inFilled(air, q) && !(D.perches && (at(q, rest[b].from) || at(q, rest[b].to)))) return false;
+    }
+    return true;
+  };
+  // Birds within 0.8 m of each other, by hashing them into cells of that size. Each pair once, always in the same order.
+  // No bird flies over 0.27 m in a step, so any two that could come within KEEP in one are among them.
+  const REACH = 0.8, BUCKETS = 4096, first = new Int32Array(BUCKETS), after = new Int32Array(birds), cell = new Int32Array(3 * birds);
   const bucket = (x: number, y: number, z: number) => (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) & (BUCKETS - 1);
+  const beside: number[][] = P.map(() => []);
   const pairs = (visit: (a: number, b: number) => void) => {
     first.fill(-1);
-    for (let b = 0; b < birds; b++) for (let i = 0; i < 3; i++) cell[3 * b + i] = Math.floor(P[b][i] / 0.6);
+    for (let b = 0; b < birds; b++) for (let i = 0; i < 3; i++) cell[3 * b + i] = Math.floor(P[b][i] / REACH);
     for (let b = 0; b < birds; b++) {
       const x = cell[3 * b], y = cell[3 * b + 1], z = cell[3 * b + 2];
       for (let i = x - 1; i <= x + 1; i++) for (let j = y - 1; j <= y + 1; j++) for (let k = z - 1; k <= z + 1; k++) {
@@ -268,35 +383,23 @@ export function flockTable(name: string, input: FlockInput, air?: Airspace): Flo
     }
   };
   const moving = (b: number, t: number) => t >= leave[b] && t < stand[b];
-  if (!D.perches) separate(0); // the group's first shape, spaced before the first step
-
-  /** Move birds that are too near each other apart, half each; one that stands does not move. */
-  function separate(t: number) {
-    for (let pass = 0; pass < 24; pass++) {
-      let touched = false;
-      pairs((a, b) => {
-        const d = sub(P[b], P[a]), gap = size(d);
-        if (gap >= KEEP) return;
-        const free = [moving(a, t) || !D.perches, moving(b, t) || !D.perches];
-        if (!free[0] && !free[1]) return;
-        const n: V3 = gap > 1e-6 ? [d[0] / gap, d[1] / gap, d[2] / gap] : [0, 1, 0];
-        // Straight apart; where the scan is in the way, up, down or to either side.
-        const move = (bird: number, sign: number, by: number) => {
-          const ways: V3[] = [[n[0] * sign, n[1] * sign, n[2] * sign], [0, sign, 0], [0, -sign, 0], [-n[2], 0, n[0]], [n[2], 0, -n[0]]];
-          for (const way of ways) {
-            const p = stored(mad(P[bird], way, by));
-            if (allowed(bird, p)) { P[bird] = p; return true; }
-          }
-          return false;
-        };
-        const whole = KEEP - gap + 0.002, half = free[0] && free[1] ? whole / 2 : whole;
-        if (free[0] && !move(a, -1, half) && free[1]) move(b, 1, half);
-        if (free[1]) move(b, 1, half);
-        touched = true;
-      });
-      if (!touched) return;
+  // Where each bird was when the step began. A bird moves only where it keeps KEEP from the whole of every neighbor's
+  // step, those that have moved and those still to move, so staying where it is always keeps it too.
+  const before: V3[] = P.map(p => p);
+  const roomy = (b: number, p: V3) => {
+    for (const a of beside[b]) {
+      const ax = before[a][0] - before[b][0], ay = before[a][1] - before[b][1], az = before[a][2] - before[b][2];
+      const x = P[a][0] - p[0] - ax, y = P[a][1] - p[1] - ay, z = P[a][2] - p[2] - az, long = x * x + y * y + z * z;
+      const k = long > 0 ? Math.min(1, Math.max(0, -(ax * x + ay * y + az * z) / long)) : 0;
+      const u = ax + k * x, v = ay + k * y, w = az + k * z;
+      if (u * u + v * v + w * w < KEEP * KEEP) return false;
     }
-  }
+    return true;
+  };
+  // A bird the group is out of sight of, or that is held by a corner: where it makes for, and until which step.
+  const lost: { goal: V3; until: number; held: boolean }[] = P.map(() => ({ goal: to, until: -1, held: false }));
+  const now = P.map((_, b) => place(b, 0, leader(0), ahead0));
+  const anchor = P.map(p => p), since = new Float64Array(birds); // the spot a bird has been on, and since when
 
   for (let step = 0; step < steps; step++) {
     const t = step * dt;
@@ -304,48 +407,98 @@ export function flockTable(name: string, input: FlockInput, air?: Airspace): Flo
       pos.set(P[b], 3 * (step * birds + b));
       dir.set(F[b], 3 * (step * birds + b));
       bank[step * birds + b] = B[b];
+      before[b] = P[b];
+      beside[b].length = 0;
     }
-    const push = P.map((): V3 => [0, 0, 0]);
+    const push = P.map((): V3 => [0, 0, 0]), room = Math.min(D.apart, 0.6);
     pairs((a, b) => {
-      const d = sub(P[b], P[a]), gap = size(d), want = Math.min(D.apart, 0.6);
-      if (gap >= want || gap < 1e-6) return;
-      const k = D.accel * (1 - gap / want) / gap;
+      const d = sub(P[b], P[a]), gap = size(d);
+      if (gap > REACH) return;
+      beside[a].push(b);
+      beside[b].push(a);
+      if (gap >= room || gap < 1e-6) return;
+      const k = D.accel * (1 - gap / room) / gap;
       push[a] = mad(push[a], d, -k);
       push[b] = mad(push[b], d, k);
     });
-    const at = leader(t), ahead = heading(t), next = leader(t + dt), aheadNext = heading(t + dt);
+    const t1 = (step + 1) * dt, next = leader(t1), aheadNext = heading(t1);
     for (let b = 0; b < birds; b++) {
-      if (!moving(b, t)) continue;
+      const slot = now[b];
+      if (!D.perches || t1 < leave[b] + arrive) now[b] = place(b, t1, next, aheadNext);
+      if (!moving(b, t)) { since[b] = t; continue; }
       const lands = D.perches && t - leave[b] >= arrive;
-      let goal = lands ? ground[b] : place(b, t, at, ahead), behind = false;
-      if (air && clearTo(air, P[b], lands ? over(goal) : goal) < 1) {
-        // Left behind a corner: make for the last point of the way it can see, not for the group through the wall.
-        for (let back = Math.min(t, arrive); back > 0; back -= 0.2) {
-          const seen = leader(back);
-          if (clearTo(air, P[b], seen) === 1) { goal = seen; behind = true; break; }
+      let goal = slot, behind = false, straight = false;
+      if (lands) { // over its spot first, then down on it; from the side when the air there is free
+        const x = P[b][0] - ground[b][0], z = P[b][2] - ground[b][2], flat = Math.sqrt(x * x + z * z);
+        const down = (high: number): V3 => [ground[b][0], ground[b][1] + high, ground[b][2]];
+        goal = flat < 0.25 ? ground[b] : down(Math.min(PERCH_AIR, 0.6 * flat));
+        straight = flat < 0.25;
+        if (air && !straight && clearTo(air, P[b], goal) < 1) goal = down(PERCH_AIR);
+      }
+      if (air && !straight) {
+        if (!leaves(P[b])) { // by its own surface: up from the ledge, or over the spot it lands on
+          goal = D.perches ? over(at(P[b], rest[b].from) ? rest[b].from : ground[b]) : leader(t);
+          behind = true;
+        } else if (lost[b].held && lost[b].until >= step || clearTo(air, P[b], goal) < 1) {
+          // Out of sight of it: along the group's own way when a bit of that can be seen, else round by the free cells.
+          if (lost[b].until < step || clearTo(air, P[b], lost[b].goal) < 1 || near(P[b], lost[b].goal) < (lost[b].held ? 0.1 : 0.3)) {
+            let seen: V3 | undefined;
+            for (let back = D.perches ? Math.min(t, arrive) : t, n = 0; !lands && back > 0 && n < (D.perches ? 6 : 16) && !seen; back -= 0.25, n++) {
+              const p = leader(back);
+              if (near(p, P[b]) > 0.5 && clearTo(air, P[b], p) === 1) seen = p;
+            }
+            lost[b] = { goal: seen ?? home!.next(P[b]) ?? P[b], until: step + 12, held: false };
+          }
+          goal = lost[b].goal;
+          behind = true;
         }
       }
-      const follow: V3 = lands || behind ? [0, 0, 0] : mad([0, 0, 0], sub(place(b, t + dt, next, aheadNext), goal), FLOCK_STEPS);
+      const follow: V3 = lands || behind ? [0, 0, 0] : mad([0, 0, 0], sub(now[b], goal), FLOCK_STEPS);
       const gap = sub(goal, P[b]), far = size(gap);
       let want = mad(follow, gap, lands ? 2.2 : behind ? 6 : 1.8);
-      const limit = lands && !behind ? Math.max(0.6, Math.min(D.speed, 2.2 * far)) : 1.7 * D.speed, asked = size(want);
-      if (asked > limit) want = mad([0, 0, 0], want, limit / asked);
-      let a = mad(push[b], sub(want, V[b]), lands ? 7 : 4);
+      const limit = lands && !behind ? Math.max(0.6, Math.min(D.speed, 2.2 * far)) : behind ? D.speed : 1.7 * D.speed, asked = size(want);
+      // Through a gap at a steady pace, however near the next corner is, and little moved by the others.
+      if (asked > limit || behind && asked > 1e-6) want = mad([0, 0, 0], want, (behind ? Math.min(limit, Math.max(2, asked)) : limit) / asked);
+      let a = mad(behind ? mad([0, 0, 0], push[b], 0.25) : push[b], sub(want, V[b]), lands || behind ? 7 : 4);
       const pull = size(a);
       if (pull > D.accel) a = mad([0, 0, 0], a, D.accel / pull);
-      const v = mad(V[b], a, dt), p = stored(mad(P[b], v, dt));
-      if (lands && !behind && far < 0.05) { // down: it stands exactly on its spot
+      let v = mad(V[b], a, dt);
+      const fast = size(v);
+      if (fast > 1.7 * D.speed) v = mad([0, 0, 0], v, 1.7 * D.speed / fast);
+      const p = stored(mad(P[b], v, dt));
+      if (straight && far < 0.05 && roomy(b, stored(ground[b]))) { // down: it stands exactly on its spot
         P[b] = stored(ground[b]); V[b] = [0, 0, 0]; stand[b] = t; B[b] = 0;
         F[b] = [F[b][0], 0, F[b][2]];
         const flat = size(F[b]) || 1;
         F[b] = [F[b][0] / flat, 0, F[b][2] / flat];
         continue;
       }
-      // Into something: slide along it, or stop at it.
-      const tries: V3[] = [p, [p[0], P[b][1], p[2]], [p[0], p[1], P[b][2]], [P[b][0], p[1], p[2]], [P[b][0], p[1], P[b][2]]];
-      const free = tries.find(q => allowed(b, q)) ?? P[b];
+      // Into something, or too near another bird: slide along it, a shorter step, or none.
+      const half = stored(mad(P[b], v, 0.4 * dt));
+      const tries: V3[] = [p, [p[0], P[b][1], p[2]], [p[0], p[1], P[b][2]], [P[b][0], p[1], p[2]], [P[b][0], p[1], P[b][2]], half];
+      let free = tries.find(q => allowed(b, q) && roomy(b, q));
+      if (!free) { // held by a corner: away from it, then on by the next cell alone
+        const corner = air && home!.next(P[b], 1);
+        if (corner) {
+          lost[b] = { goal: corner, until: step + 15, held: true };
+          const q = stored(mad(P[b], sub(corner, P[b]), Math.min(1, 2 * dt / Math.max(1e-6, near(corner, P[b])))));
+          if (allowed(b, q) && roomy(b, q)) free = q;
+        }
+        free ??= P[b];
+      }
       V[b] = free === p ? v : mad([0, 0, 0], sub(free, P[b]), FLOCK_STEPS);
       P[b] = free;
+      if (near(P[b], anchor[b]) > 0.25) { anchor[b] = P[b]; since[b] = t; }
+      else if (air && !straight && t - since[b] > 0.6 && !(lost[b].held && lost[b].until > step)) {
+        // In a jam: a second or so somewhere else in sight, picked by its number and the step.
+        for (let n = 0; n < 8; n++) {
+          const away = mad(P[b], [0, 1, 2].map(i => 2 * portalHash((Math.imul(seed, 0x9e3779b1) + b) | 0, 100 + 24 * step + 3 * n + i) - 1) as V3, 1.5);
+          if (near(away, P[b]) < 0.5 || clearTo(air, P[b], away) < 1) continue;
+          lost[b] = { goal: away, until: step + 24, held: true };
+          break;
+        }
+      }
+      if (t - since[b] > STILL) stop(`a bird gets stuck in the air at ${said(P[b])}, ${t.toFixed(1)} s in: move its way (ledge, through point or landing) into more open air, or give a smaller count`);
       // It looks where it flies, turning toward it, and leans by the turn: a level turn at speed v and rate w needs w v / g.
       const speed = size(V[b]);
       if (speed > 0.5) {
@@ -357,7 +510,10 @@ export function flockTable(name: string, input: FlockInput, air?: Airspace): Flo
       const lean = Math.max(-1, Math.min(1, side / GRAVITY / 1.7)) * MAX_BANK;
       B[b] += Math.max(-0.06, Math.min(0.06, 0.1 * (lean - B[b])));
     }
-    separate(t);
+  }
+  const landed = stand.reduce((n, s) => n + (s < Infinity ? 1 : 0), 0);
+  if (D.perches && landed < birds && seconds >= D.leave + arrive + TIME_TO_LAND) {
+    stop(`only ${landed} of its ${birds} birds have landed round ${said(to)} after ${seconds.toFixed(0)} s: land where there is more open ground`);
   }
   return { design, seed, birds, steps, pos, dir, bank, leave, stand, rest };
 }
