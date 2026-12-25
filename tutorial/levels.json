@@ -1,0 +1,55 @@
+{
+  "format": "splat-walkthrough-tutorial",
+  "version": 1,
+  "scan": {
+    "name": "Queensboro Plaza",
+    "page": "https://superspl.at/scene/80ff76f5",
+    "file": "the original .ply (2.7 GB): press Download, then choose Source file",
+    "splats": 10911308,
+    "bytes": 2706006418,
+    "license": "CC BY-NC (credit the author, no commercial use)",
+    "credit": "Queensboro Plaza scan by Radiance Fields, superspl.at/user/radiancefields"
+  },
+  "levels": [
+    {
+      "id": "start",
+      "title": "Start",
+      "teaches": "the window, a live edit, the sky and undo",
+      "page": "README.md",
+      "needs": [{ "file": "review/review.mts", "has": "serve" }],
+      "effects": []
+    },
+    {
+      "id": "clouds",
+      "title": "Level 1: clouds",
+      "teaches": "describing a mood, near and far",
+      "page": null,
+      "needs": [{ "file": "core/src/lookFields.ts", "has": "fog: {" }]
+    },
+    {
+      "id": "repaint",
+      "title": "Level 2: repaint",
+      "teaches": "naming a thing, checking what was selected, and changing its color",
+      "page": null,
+      "needs": []
+    },
+    {
+      "id": "snow",
+      "title": "Level 3: snow",
+      "teaches": "timing an effect to the walk, one number at a time",
+      "page": "3-snow.md",
+      "needs": [{ "file": "core/src/lookFields.ts", "has": "snow: {" }],
+      "effects": [{ "kind": "snow", "at": { "a": ["dep", 0], "o": 0.5 }, "grow": 4, "fog": 0.015, "flakes": 20000 }],
+      "look": "first-snow",
+      "fit": { "when": { "at": { "a": ["dep", 0], "o": 0.5 } } }
+    },
+    {
+      "id": "night",
+      "title": "Level 4: night",
+      "teaches": "changing the light, and choosing what stays lit",
+      "page": "4-night.md",
+      "needs": [{ "file": "core/src/lookFields.ts", "has": "night: {" }],
+      "held": "Its pictures are not approved yet."
+    }
+  ]
+}

@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { test, type TestContext } from "node:test";
+import { levelState, readLevels, REPO, type Level } from "../../tutorial/lib/levels.mts";
+import { writeFilm } from "../src/film.mts";
+import { removeTempProject } from "./helpers.mts";
+import { checkEffects, tutorialProject } from "./tutorialProject.mts";
+
+const timeout = 60_000;
+const FILE = resolve(REPO, "tutorial/levels.json");
+const raw = () => JSON.parse(readFileSync(FILE, "utf8"));
+
+const tempRoot = (t: TestContext) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "tutorial-levels-")));
+  t.after(() => removeTempProject(root));
+  return root;
+};
+const put = (root: string, file: string, text: string) => {
+  mkdirSync(dirname(join(root, file)), { recursive: true });
+  writeFileSync(join(root, file), text);
+};
+
+test("the level list reads, in order, and never offers a held or missing level", { timeout }, () => {
+  const { scan, levels } = readLevels();
+  assert.deepEqual(levels.map(l => l.id), ["start", "clouds", "repaint", "snow", "night"]);
+  assert.equal(scan.splats, 10_911_308);
+  assert.match(scan.license, /CC BY-NC/);
+  assert.match(scan.page, /^https:\/\/superspl\.at\//);
+  const state = Object.fromEntries(levels.map(l => [l.id, levelState(l)]));
+  for (const id of ["repaint", "night"]) assert.notEqual(state[id], "ready");
+});
+
+test("a mistake in the level list is refused by name", { timeout }, t => {
+  const root = tempRoot(t);
+  const cases: [RegExp, (d: ReturnType<typeof raw>) => void][] = [
+    [/surprise/, d => { d.surprise = 1; }],
+    [/scan\.extra/, d => { d.scan.extra = 1; }],
+    [/levels\[1\]\.color/, d => { d.levels[1].color = "red"; }],
+    [/levels\[2\]\.needs\[0\]\.why/, d => { d.levels[2].needs = [{ file: "a", has: "b", why: "c" }]; }],
+    [/levels\[1\]\.id/, d => { d.levels[1].id = "start"; }],
+    [/version/, d => { d.version = 2; }],
+    [/scan\.splats/, d => { d.scan.splats = "many"; }],
+    [/levels\[4\]\.held/, d => { d.levels[4].held = true; }],
+    [/levels\[0\]\.needs\[0\]\.file/, d => { d.levels[0].needs = [{ file: "../outside", has: "x" }]; }],
+  ];
+  for (const [i, [message, change]] of cases.entries()) {
+    const data = raw();
+    change(data);
+    const file = join(root, `levels-${i}.json`);
+    writeFileSync(file, JSON.stringify(data));
+    assert.throws(() => readLevels(file), message);
+  }
+});
+
+test("a level is ready only with its feature, its page and no hold", { timeout }, t => {
+  const clouds: Level = { ...readLevels().levels[1], page: "1-clouds.md" };
+  const without = tempRoot(t), withIt = tempRoot(t);
+  const need = clouds.needs[0];
+  put(without, need.file, "nothing here");
+  put(without, "tutorial/1-clouds.md", "# Clouds");
+  assert.equal(levelState(clouds, without), "needs-update");
+  put(withIt, need.file, `  ${need.has} ...common },`);
+  assert.equal(levelState(clouds, withIt), "needs-update", "its page is not there yet");
+  put(withIt, "tutorial/1-clouds.md", "# Clouds");
+  assert.equal(levelState(clouds, withIt), "ready");
+  assert.equal(levelState({ ...clouds, page: null }, withIt), "needs-update");
+  assert.equal(levelState({ ...clouds, held: "Its pictures are not approved yet." }, withIt), "held");
+});
+
+test("the tutorial film exports without its scan and lasts 10 to 12 seconds", { timeout }, async t => {
+  const dir = tutorialProject(t);
+  const { film } = await writeFilm(dir);
+  assert.equal(film.track.shape ?? "16:9", "16:9");
+  assert.ok(film.timeline.durationS >= 10 && film.timeline.durationS <= 12, String(film.timeline.durationS));
+  assert.ok(film.background && "sky" in film.background);
+  assert.equal(film.track.fx, undefined);
+  assert.equal(film.track.scene.scale, 1);
+  assert.doesNotMatch(readFileSync(resolve(REPO, "tutorial/film/scene.json"), "utf8"), /"ply"|"sky"|[A-Za-z]:[\\/]/);
+  checkEffects(dir);
+});
