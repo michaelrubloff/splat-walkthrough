@@ -1,0 +1,1443 @@
+{
+ "format": "splat-segment-pins",
+ "version": 1,
+ "set": "segment-1",
+ "python": "3.12",
+ "notes": [
+  "Hashes of model files were computed from the files the trial ran on and compared with the ones the model page publishes: SHA-256 for the weights, git blob SHA-1 for the small files.",
+  "Wheel hashes are the ones pypi.org and download.pytorch.org publish. Windows versions are the ones the trial ran. Linux was resolved but never installed or run; packages with in_trial false are needed on Linux only.",
+  "opencv-python-headless was in the trial environment but is not needed and is left out."
+ ],
+ "models": [
+  {
+   "role": "outline",
+   "title": "SAM 2.1 large",
+   "repo": "facebook/sam2.1-hiera-large",
+   "revision": "665f8e2ad61cf5f53d65644ff27c8ee525124610",
+   "folder": "weights/sam2.1-hiera-large",
+   "license": "Apache-2.0",
+   "license_url": "https://github.com/facebookresearch/sam2/blob/2b90b9f5ceec907a1c18123530e92e794ad901a4/LICENSE",
+   "model_page": "https://huggingface.co/facebook/sam2.1-hiera-large",
+   "files": [
+    {
+     "file": "config.json",
+     "url": "https://huggingface.co/facebook/sam2.1-hiera-large/resolve/665f8e2ad61cf5f53d65644ff27c8ee525124610/config.json",
+     "bytes": 5705,
+     "sha256": "00446988cf4d617118d2d347eabe2c46aebed744628facdd540508be30b69ec3",
+     "published_hash": {
+      "kind": "git-blob-sha1",
+      "value": "62a1dd93657b383ec1e9bad75699747951d307c7",
+      "matched": true
+     }
+    },
+    {
+     "file": "model.safetensors",
+     "url": "https://huggingface.co/facebook/sam2.1-hiera-large/resolve/665f8e2ad61cf5f53d65644ff27c8ee525124610/model.safetensors",
+     "bytes": 897897416,
+     "sha256": "dc407dce21301fd94abb395c5099b4f2c455fdc8a8f261ac3d0ea6d4cd197230",
+     "published_hash": {
+      "kind": "sha256",
+      "value": "dc407dce21301fd94abb395c5099b4f2c455fdc8a8f261ac3d0ea6d4cd197230",
+      "matched": true
+     }
+    },
+    {
+     "file": "preprocessor_config.json",
+     "url": "https://huggingface.co/facebook/sam2.1-hiera-large/resolve/665f8e2ad61cf5f53d65644ff27c8ee525124610/preprocessor_config.json",
+     "bytes": 683,
+     "sha256": "6ebf229ee259368ce4a8d4f2fe893a72b053023710853e257253939e601f583d",
+     "published_hash": {
+      "kind": "git-blob-sha1",
+      "value": "8499e53cb79bf1786a890021550e6994b9808f39",
+      "matched": true
+     }
+    },
+    {
+     "file": "processor_config.json",
+     "url": "https://huggingface.co/facebook/sam2.1-hiera-large/resolve/665f8e2ad61cf5f53d65644ff27c8ee525124610/processor_config.json",
+     "bytes": 95,
+     "sha256": "f8a68e865cfad115c1c2763f3d93eca7b1c622da06da2a9273eb437fb2389b6d",
+     "published_hash": {
+      "kind": "git-blob-sha1",
+      "value": "7556f607c3581a19f545de09d8b3fc98502b9f36",
+      "matched": true
+     }
+    },
+    {
+     "file": "README.md",
+     "url": "https://huggingface.co/facebook/sam2.1-hiera-large/resolve/665f8e2ad61cf5f53d65644ff27c8ee525124610/README.md",
+     "bytes": 19979,
+     "sha256": "d6f74ced558e110bf542a915cac9728c6e5a7144b738f10bef5090d1cdb2db5d",
+     "published_hash": {
+      "kind": "git-blob-sha1",
+      "value": "be863d6696ff1dd6ea8c88ab46ae04e5f7fe68e6",
+      "matched": true
+     }
+    }
+   ]
+  },
+  {
+   "role": "find",
+   "title": "Grounding DINO base",
+   "repo": "IDEA-Research/grounding-dino-base",
+   "revision": "12bdfa3120f3e7ec7b434d90674b3396eccf88eb",
+   "folder": "weights/grounding-dino-base",
+   "license": "Apache-2.0",
+   "license_url": "https://github.com/IDEA-Research/GroundingDINO/blob/856dde20aee659246248e20734ef9ba5214f5e44/LICENSE",
+   "model_page": "https://huggingface.co/IDEA-Research/grounding-dino-base",
+   "files": [
+    {
+     "file": "config.json",
+     "url": "https://huggingface.co/IDEA-Research/grounding-dino-base/resolve/12bdfa3120f3e7ec7b434d90674b3396eccf88eb/config.json",
+     "bytes": 1737,
+     "sha256": "eda416dae6f49419ff831b1c190ec430a060b19aae688dbaf2425a075b650608",
+     "published_hash": {
+      "kind": "git-blob-sha1",
+      "value": "5a7f6206a1e488c54316e1f594311dd47a03a41b",
+      "matched": true
+     }
+    },
+    {
+     "file": "model.safetensors",
+     "url": "https://huggingface.co/IDEA-Research/grounding-dino-base/resolve/12bdfa3120f3e7ec7b434d90674b3396eccf88eb/model.safetensors",
+     "bytes": 933400872,
+     "sha256": "5548f844c928c4b6f411fa8cbcc2bfa8dbbba437cb1d513975519f93c2a9ed21",
+     "published_hash": {
+      "kind": "sha256",
+      "value": "5548f844c928c4b6f411fa8cbcc2bfa8dbbba437cb1d513975519f93c2a9ed21",
+      "matched": true
+     }
+    },
+    {
+     "file": "preprocessor_config.json",
+     "url": "https://huggingface.co/IDEA-Research/grounding-dino-base/resolve/12bdfa3120f3e7ec7b434d90674b3396eccf88eb/preprocessor_config.json",
+     "bytes": 457,
+     "sha256": "8454179ba95e2ad22947835aad7b45862a601fc0055ab88bf1ee70892d3aea60",
+     "published_hash": {
+      "kind": "git-blob-sha1",
+      "value": "5cb45d963917ed130ce46a93204b349cbec21131",
+      "matched": true
+     }
+    },
+    {
+     "file": "README.md",
+     "url": "https://huggingface.co/IDEA-Research/grounding-dino-base/resolve/12bdfa3120f3e7ec7b434d90674b3396eccf88eb/README.md",
+     "bytes": 2580,
+     "sha256": "a0d03193076262a585dcb1edfe4b3b72fac678055008b688feb188cceb7f977d",
+     "published_hash": {
+      "kind": "git-blob-sha1",
+      "value": "14c920e1b2effe7cc8f522a2be907758f828c9f1",
+      "matched": true
+     }
+    },
+    {
+     "file": "special_tokens_map.json",
+     "url": "https://huggingface.co/IDEA-Research/grounding-dino-base/resolve/12bdfa3120f3e7ec7b434d90674b3396eccf88eb/special_tokens_map.json",
+     "bytes": 125,
+     "sha256": "b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3",
+     "published_hash": {
+      "kind": "git-blob-sha1",
+      "value": "a8b3208c2884c4efb86e49300fdd3dc877220cdf",
+      "matched": true
+     }
+    },
+    {
+     "file": "tokenizer.json",
+     "url": "https://huggingface.co/IDEA-Research/grounding-dino-base/resolve/12bdfa3120f3e7ec7b434d90674b3396eccf88eb/tokenizer.json",
+     "bytes": 711396,
+     "sha256": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+     "published_hash": {
+      "kind": "git-blob-sha1",
+      "value": "688882a79f44442ddc1f60d70334a7ff5df0fb47",
+      "matched": true
+     }
+    },
+    {
+     "file": "tokenizer_config.json",
+     "url": "https://huggingface.co/IDEA-Research/grounding-dino-base/resolve/12bdfa3120f3e7ec7b434d90674b3396eccf88eb/tokenizer_config.json",
+     "bytes": 1237,
+     "sha256": "d40ab645b68211910b9170d22433d43186a6ec8ee6fd10ba170524b25bf4fb56",
+     "published_hash": {
+      "kind": "git-blob-sha1",
+      "value": "ed97a84add5f9b2091e756765ad3ba087a345e17",
+      "matched": true
+     }
+    },
+    {
+     "file": "vocab.txt",
+     "url": "https://huggingface.co/IDEA-Research/grounding-dino-base/resolve/12bdfa3120f3e7ec7b434d90674b3396eccf88eb/vocab.txt",
+     "bytes": 231508,
+     "sha256": "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3",
+     "published_hash": {
+      "kind": "git-blob-sha1",
+      "value": "fb140275c155a9c7c5a3b3e0e77a9e839594a938",
+      "matched": true
+     }
+    }
+   ]
+  }
+ ],
+ "packages": [
+  {
+   "name": "annotated-doc",
+   "version": "0.0.7",
+   "direct": false,
+   "license": "MIT",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "annotated_doc-0.0.7-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/5e/b1/9530d6bee606979d54501adcc767d958a38929827f11a524b0d93429d2ad/annotated_doc-0.0.7-py3-none-any.whl",
+     "bytes": 5286,
+     "sha256": "6bc31bbbec6dfaaedc1676dbc11dbda96fe22a2b5c400e9ebad113fec44a9dc6"
+    },
+    "linux_x86_64": {
+     "file": "annotated_doc-0.0.7-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/5e/b1/9530d6bee606979d54501adcc767d958a38929827f11a524b0d93429d2ad/annotated_doc-0.0.7-py3-none-any.whl",
+     "bytes": 5286,
+     "sha256": "6bc31bbbec6dfaaedc1676dbc11dbda96fe22a2b5c400e9ebad113fec44a9dc6"
+    }
+   }
+  },
+  {
+   "name": "annotated-types",
+   "version": "0.8.0",
+   "direct": false,
+   "license": "MIT",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "annotated_types-0.8.0-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/99/91/8acff4f5e50511b911bbccb72b8628a49c68ce14148cd9f6431094859a90/annotated_types-0.8.0-py3-none-any.whl",
+     "bytes": 13427,
+     "sha256": "f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0"
+    },
+    "linux_x86_64": {
+     "file": "annotated_types-0.8.0-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/99/91/8acff4f5e50511b911bbccb72b8628a49c68ce14148cd9f6431094859a90/annotated_types-0.8.0-py3-none-any.whl",
+     "bytes": 13427,
+     "sha256": "f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0"
+    }
+   }
+  },
+  {
+   "name": "anyio",
+   "version": "4.16.0",
+   "direct": false,
+   "license": "MIT",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "anyio-4.16.0-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/a9/16/7757fb84c819accc7d7e9af5291b261e4abb8627ee040f99e7d35ef2457a/anyio-4.16.0-py3-none-any.whl",
+     "bytes": 134521,
+     "sha256": "c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026"
+    },
+    "linux_x86_64": {
+     "file": "anyio-4.16.0-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/a9/16/7757fb84c819accc7d7e9af5291b261e4abb8627ee040f99e7d35ef2457a/anyio-4.16.0-py3-none-any.whl",
+     "bytes": 134521,
+     "sha256": "c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026"
+    }
+   }
+  },
+  {
+   "name": "click",
+   "version": "8.5.1",
+   "direct": false,
+   "license": "BSD-3-Clause",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "click-8.5.1-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/31/7d/164b7ffc8624fe9efb4221bf9af485d5c1e41b9ae118045d2b6dc5457d8b/click-8.5.1-py3-none-any.whl",
+     "bytes": 126163,
+     "sha256": "8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37"
+    },
+    "linux_x86_64": {
+     "file": "click-8.5.1-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/31/7d/164b7ffc8624fe9efb4221bf9af485d5c1e41b9ae118045d2b6dc5457d8b/click-8.5.1-py3-none-any.whl",
+     "bytes": 126163,
+     "sha256": "8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37"
+    }
+   }
+  },
+  {
+   "name": "colorama",
+   "version": "0.4.6",
+   "direct": false,
+   "license": "BSD-3-Clause",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "colorama-0.4.6-py2.py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/d1/d6/3965ed04c63042e047cb6a3e6ed1a63a35087b6a609aa3a15ed8ac56c221/colorama-0.4.6-py2.py3-none-any.whl",
+     "bytes": 25335,
+     "sha256": "4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6"
+    }
+   }
+  },
+  {
+   "name": "cuda-bindings",
+   "version": "13.5.1",
+   "direct": false,
+   "license": "Apache-2.0",
+   "in_trial": false,
+   "wheels": {
+    "linux_x86_64": {
+     "file": "cuda_bindings-13.5.1-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/84/66/e9c8ab43f7ebeeb0dadf575f76d3a277b7b52157c88c0e1e74a0d9a61611/cuda_bindings-13.5.1-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
+     "bytes": 8371525,
+     "sha256": "fb2dc7ec757658eaa49cabb6cc940fef6c52e896dfd1c26e13f34f389240e31b"
+    }
+   }
+  },
+  {
+   "name": "cuda-pathfinder",
+   "version": "1.10.2",
+   "direct": false,
+   "license": "Apache-2.0",
+   "in_trial": false,
+   "wheels": {
+    "linux_x86_64": {
+     "file": "cuda_pathfinder-1.10.2-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/57/a1/f429c98a636585afdbfdbcc54b60572b5f355326e2e4d4137640d4fa8bb3/cuda_pathfinder-1.10.2-py3-none-any.whl",
+     "bytes": 65121,
+     "sha256": "8852df4715c81592b3eda8aa51dc5c1303116507eda5f4e0250305628ae8c8af"
+    }
+   }
+  },
+  {
+   "name": "cuda-toolkit",
+   "version": "13.0.3",
+   "direct": false,
+   "license": "LicenseRef-NVIDIA-Proprietary",
+   "in_trial": false,
+   "wheels": {
+    "linux_x86_64": {
+     "file": "cuda_toolkit-13.0.3.0-py2.py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/d1/c7/a79086a62c98befcdb8349656c6f114e2db3b8b2422f6e25c97a7f2a9a3c/cuda_toolkit-13.0.3.0-py2.py3-none-any.whl",
+     "bytes": 2512,
+     "sha256": "d693caaa261214ddd7dbb60d68e71cbed884e68c2be7509778f3051da0b91c3f"
+    }
+   },
+   "license_note": "An empty package that only lists the CUDA packages; it names no license. CUDA EULA assumed: https://docs.nvidia.com/cuda/eula/index.html"
+  },
+  {
+   "name": "filelock",
+   "version": "4.6.1",
+   "direct": false,
+   "license": "MIT",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "filelock-4.6.1-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/27/2d/cbdad25dc8ade52160e1fae87031eec54e819efe1e8d2ea59e7c48428c22/filelock-4.6.1-py3-none-any.whl",
+     "bytes": 250431,
+     "sha256": "0f1ee9110f1af1516e3261b747b6b0e37329f441130399837c305e1d1344a091"
+    },
+    "linux_x86_64": {
+     "file": "filelock-4.6.1-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/27/2d/cbdad25dc8ade52160e1fae87031eec54e819efe1e8d2ea59e7c48428c22/filelock-4.6.1-py3-none-any.whl",
+     "bytes": 250431,
+     "sha256": "0f1ee9110f1af1516e3261b747b6b0e37329f441130399837c305e1d1344a091"
+    }
+   }
+  },
+  {
+   "name": "fsspec",
+   "version": "2026.9.0",
+   "direct": false,
+   "license": "BSD-3-Clause",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "fsspec-2026.9.0-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/6c/c0/a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e/fsspec-2026.9.0-py3-none-any.whl",
+     "bytes": 221738,
+     "sha256": "8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f"
+    },
+    "linux_x86_64": {
+     "file": "fsspec-2026.9.0-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/6c/c0/a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e/fsspec-2026.9.0-py3-none-any.whl",
+     "bytes": 221738,
+     "sha256": "8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f"
+    }
+   }
+  },
+  {
+   "name": "h11",
+   "version": "0.16.0",
+   "direct": false,
+   "license": "MIT",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "h11-0.16.0-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/04/4b/29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1/h11-0.16.0-py3-none-any.whl",
+     "bytes": 37515,
+     "sha256": "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86"
+    },
+    "linux_x86_64": {
+     "file": "h11-0.16.0-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/04/4b/29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1/h11-0.16.0-py3-none-any.whl",
+     "bytes": 37515,
+     "sha256": "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86"
+    }
+   }
+  },
+  {
+   "name": "hf-xet",
+   "version": "1.8.2",
+   "direct": false,
+   "license": "Apache-2.0",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "hf_xet-1.8.2-cp38-abi3-win_amd64.whl",
+     "url": "https://files.pythonhosted.org/packages/1c/6a/4339ce338aac94277456b0e9fd6dde4c5673fce39980c23c62847777b704/hf_xet-1.8.2-cp38-abi3-win_amd64.whl",
+     "bytes": 4147924,
+     "sha256": "314b8ad7f03acfa754cbe42f4e3776da9b5f5e53ee833a5de529ed098cceaaa2"
+    },
+    "linux_x86_64": {
+     "file": "hf_xet-1.8.2-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/5c/10/512cf2d89ed1c9bd559ad6d7c44ef79f956d0ef44cb3817977244c201332/hf_xet-1.8.2-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+     "bytes": 4416444,
+     "sha256": "37ca99065226ae1795d51108603d3b7822e2f95b6e643aa10a10ab59d0704802"
+    }
+   }
+  },
+  {
+   "name": "httpcore2",
+   "version": "2.18.2",
+   "direct": false,
+   "license": "BSD-3-Clause",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "httpcore2-2.18.2-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/83/18/be7c49a7aa79290e42d8458b6d011d6f10f08f5d2f610fe9a35ed973cf60/httpcore2-2.18.2-py3-none-any.whl",
+     "bytes": 87423,
+     "sha256": "cd1679a427a9ae15145b8c5489d38f1a2e3eaf800c6172ad5047c4eb0fececf9"
+    },
+    "linux_x86_64": {
+     "file": "httpcore2-2.18.2-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/83/18/be7c49a7aa79290e42d8458b6d011d6f10f08f5d2f610fe9a35ed973cf60/httpcore2-2.18.2-py3-none-any.whl",
+     "bytes": 87423,
+     "sha256": "cd1679a427a9ae15145b8c5489d38f1a2e3eaf800c6172ad5047c4eb0fececf9"
+    }
+   }
+  },
+  {
+   "name": "httpx2",
+   "version": "2.18.2",
+   "direct": false,
+   "license": "BSD-3-Clause",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "httpx2-2.18.2-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/89/cf/47238c5b6763fb4467dd13e2b5a2c17b95bf96838280421a8f9818655c9b/httpx2-2.18.2-py3-none-any.whl",
+     "bytes": 100319,
+     "sha256": "fd5a5442460e9ee9ca8c20cb8a804353a6405b53ede0deb63eecc530e357acc9"
+    },
+    "linux_x86_64": {
+     "file": "httpx2-2.18.2-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/89/cf/47238c5b6763fb4467dd13e2b5a2c17b95bf96838280421a8f9818655c9b/httpx2-2.18.2-py3-none-any.whl",
+     "bytes": 100319,
+     "sha256": "fd5a5442460e9ee9ca8c20cb8a804353a6405b53ede0deb63eecc530e357acc9"
+    }
+   }
+  },
+  {
+   "name": "huggingface-hub",
+   "version": "2.8.0",
+   "direct": false,
+   "license": "Apache-2.0",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "huggingface_hub-2.8.0-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/3f/46/7eaf352186f0255785a32016ea418f1f8a835b660a91c2cf14af70474ed5/huggingface_hub-2.8.0-py3-none-any.whl",
+     "bytes": 874943,
+     "sha256": "e70940e7dda7b2c49d5bfe521d380501322ba9b96c33745318ffd902793c5ad6"
+    },
+    "linux_x86_64": {
+     "file": "huggingface_hub-2.8.0-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/3f/46/7eaf352186f0255785a32016ea418f1f8a835b660a91c2cf14af70474ed5/huggingface_hub-2.8.0-py3-none-any.whl",
+     "bytes": 874943,
+     "sha256": "e70940e7dda7b2c49d5bfe521d380501322ba9b96c33745318ffd902793c5ad6"
+    }
+   }
+  },
+  {
+   "name": "idna",
+   "version": "3.22",
+   "direct": false,
+   "license": "BSD-3-Clause",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "idna-3.22-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/30/a7/caf58945e4b58d65a2e1600a58874c054186ed409c4ea39de423a0862dcb/idna-3.22-py3-none-any.whl",
+     "bytes": 70668,
+     "sha256": "31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4"
+    },
+    "linux_x86_64": {
+     "file": "idna-3.22-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/30/a7/caf58945e4b58d65a2e1600a58874c054186ed409c4ea39de423a0862dcb/idna-3.22-py3-none-any.whl",
+     "bytes": 70668,
+     "sha256": "31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4"
+    }
+   }
+  },
+  {
+   "name": "jinja2",
+   "version": "3.1.6",
+   "direct": false,
+   "license": "BSD-3-Clause",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "jinja2-3.1.6-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl",
+     "bytes": 134899,
+     "sha256": "85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67"
+    },
+    "linux_x86_64": {
+     "file": "jinja2-3.1.6-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl",
+     "bytes": 134899,
+     "sha256": "85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67"
+    }
+   }
+  },
+  {
+   "name": "kernels",
+   "version": "0.19.3",
+   "direct": false,
+   "license": "Apache-2.0",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "kernels-0.19.3-cp310-abi3-win_amd64.whl",
+     "url": "https://files.pythonhosted.org/packages/ab/0d/88af01c2aea70527e33cce1a24d19288eeae7f120a8f2b4afc4d1c4f03b4/kernels-0.19.3-cp310-abi3-win_amd64.whl",
+     "bytes": 2605523,
+     "sha256": "40d7cbfbd4f5a7de3c1f8dabcdabc78696cd5a11852ab8d71453a18524f41b2f"
+    },
+    "linux_x86_64": {
+     "file": "kernels-0.19.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/ab/de/508de106e3c502b854a7150c1cbd4be201ee0f4fdf5a03cfa716256dd3a3/kernels-0.19.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+     "bytes": 2672287,
+     "sha256": "93e947f89d41afb366e51578def8bc992ee8acb053e47ca4dd7199656037b40e"
+    }
+   }
+  },
+  {
+   "name": "llvmlite",
+   "version": "0.50.0",
+   "direct": false,
+   "license": "BSD-2-Clause AND Apache-2.0 WITH LLVM-exception",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "llvmlite-0.50.0-cp312-cp312-win_amd64.whl",
+     "url": "https://files.pythonhosted.org/packages/64/70/f395702c20b514363061055b5bdebe3513e544139e6d412a5c86e8ea0b30/llvmlite-0.50.0-cp312-cp312-win_amd64.whl",
+     "bytes": 41865553,
+     "sha256": "c20595cc3a76e3c85140fdafbf9246c732ddf8e0e646ba2f4e4881f87567300d"
+    },
+    "linux_x86_64": {
+     "file": "llvmlite-0.50.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/4c/72/22b6449e15bec4cc86c62b659e6c625ab777d01e87aaec717ecef440f87a/llvmlite-0.50.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+     "bytes": 59696588,
+     "sha256": "d501e5103076b9a14be885d2574dc2f6793171aa54a853d1244e011d476f1399"
+    }
+   }
+  },
+  {
+   "name": "markdown-it-py",
+   "version": "4.4.0",
+   "direct": false,
+   "license": "MIT",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "markdown_it_py-4.4.0-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/18/9e/fe8e0e95757f448e97099819bdfcd0efeea28b85abb4944c13fa9165fe16/markdown_it_py-4.4.0-py3-none-any.whl",
+     "bytes": 100181,
+     "sha256": "54aabf22be5c222fb6267aa11bed4c616658c7cee1ba0dc9bd87a1e3258395ad"
+    },
+    "linux_x86_64": {
+     "file": "markdown_it_py-4.4.0-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/18/9e/fe8e0e95757f448e97099819bdfcd0efeea28b85abb4944c13fa9165fe16/markdown_it_py-4.4.0-py3-none-any.whl",
+     "bytes": 100181,
+     "sha256": "54aabf22be5c222fb6267aa11bed4c616658c7cee1ba0dc9bd87a1e3258395ad"
+    }
+   }
+  },
+  {
+   "name": "markupsafe",
+   "version": "3.0.3",
+   "direct": false,
+   "license": "BSD-3-Clause",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "markupsafe-3.0.3-cp312-cp312-win_amd64.whl",
+     "url": "https://files.pythonhosted.org/packages/aa/5b/bec5aa9bbbb2c946ca2733ef9c4ca91c91b6a24580193e891b5f7dbe8e1e/markupsafe-3.0.3-cp312-cp312-win_amd64.whl",
+     "bytes": 15105,
+     "sha256": "26a5784ded40c9e318cfc2bdb30fe164bdb8665ded9cd64d500a34fb42067b1c"
+    },
+    "linux_x86_64": {
+     "file": "markupsafe-3.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/3c/2e/8d0c2ab90a8c1d9a24f0399058ab8519a3279d1bd4289511d74e909f060e/markupsafe-3.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+     "bytes": 22947,
+     "sha256": "d6dd0be5b5b189d31db7cda48b91d7e0a9795f31430b7f271219ab30f1d3ac9d"
+    }
+   }
+  },
+  {
+   "name": "mdurl",
+   "version": "0.1.2",
+   "direct": false,
+   "license": "MIT",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "mdurl-0.1.2-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/b3/38/89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4/mdurl-0.1.2-py3-none-any.whl",
+     "bytes": 9979,
+     "sha256": "84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8"
+    },
+    "linux_x86_64": {
+     "file": "mdurl-0.1.2-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/b3/38/89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4/mdurl-0.1.2-py3-none-any.whl",
+     "bytes": 9979,
+     "sha256": "84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8"
+    }
+   }
+  },
+  {
+   "name": "mpmath",
+   "version": "1.3.0",
+   "direct": false,
+   "license": "BSD-3-Clause",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "mpmath-1.3.0-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/43/e3/7d92a15f894aa0c9c4b49b8ee9ac9850d6e63b03c9c32c0367a13ae62209/mpmath-1.3.0-py3-none-any.whl",
+     "bytes": 536198,
+     "sha256": "a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c"
+    },
+    "linux_x86_64": {
+     "file": "mpmath-1.3.0-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/43/e3/7d92a15f894aa0c9c4b49b8ee9ac9850d6e63b03c9c32c0367a13ae62209/mpmath-1.3.0-py3-none-any.whl",
+     "bytes": 536198,
+     "sha256": "a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c"
+    }
+   }
+  },
+  {
+   "name": "networkx",
+   "version": "3.7",
+   "direct": false,
+   "license": "BSD-3-Clause",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "networkx-3.7-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/7e/cd/fe58041e9011f307c490e3e17dd48cc516448f7c698a3f2d9d9d65d7e6a8/networkx-3.7-py3-none-any.whl",
+     "bytes": 2142205,
+     "sha256": "e3fd2c13a7814cee3746340d8d7f8598a67f16a58bf47fb7f8793fab6efca1b0"
+    },
+    "linux_x86_64": {
+     "file": "networkx-3.7-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/7e/cd/fe58041e9011f307c490e3e17dd48cc516448f7c698a3f2d9d9d65d7e6a8/networkx-3.7-py3-none-any.whl",
+     "bytes": 2142205,
+     "sha256": "e3fd2c13a7814cee3746340d8d7f8598a67f16a58bf47fb7f8793fab6efca1b0"
+    }
+   }
+  },
+  {
+   "name": "numba",
+   "version": "0.68.1",
+   "direct": true,
+   "license": "BSD-2-Clause",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "numba-0.68.1-cp312-cp312-win_amd64.whl",
+     "url": "https://files.pythonhosted.org/packages/e9/bb/c9b0129a57e82b97befeca60a53289359653eef33dd3bffd840898fa33aa/numba-0.68.1-cp312-cp312-win_amd64.whl",
+     "bytes": 2832823,
+     "sha256": "6d115039768cc2eb3cc99b32355ca507e1bbc653eca5492c83ab6399f218df27"
+    },
+    "linux_x86_64": {
+     "file": "numba-0.68.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/43/23/0813ab091f60403c33cb741392ae77db13324587748df6f52167bf3a2404/numba-0.68.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+     "bytes": 3890001,
+     "sha256": "8b33fee239194b9b6cb9b176f3c2563b94e5882fd846748ad0cf960daeee5406"
+    }
+   }
+  },
+  {
+   "name": "numpy",
+   "version": "2.5.5",
+   "direct": true,
+   "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "numpy-2.5.5-cp312-cp312-win_amd64.whl",
+     "url": "https://files.pythonhosted.org/packages/d1/71/b1ce51834c21020d189332979d38ba7350eb6cd7ca8c8ec424a663b0ca6f/numpy-2.5.5-cp312-cp312-win_amd64.whl",
+     "bytes": 12580189,
+     "sha256": "919eb420662b0b4ba34889df503f3d5329775b0c1d5f7e5f5af4fba8315b1e30"
+    },
+    "linux_x86_64": {
+     "file": "numpy-2.5.5-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/99/61/522b973ba38987b22a4a71beaed2ea6ac9fd4f687baaa2bc9a45100625e0/numpy-2.5.5-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+     "bytes": 15720599,
+     "sha256": "704d819265e5d1064d932968e9ee85fff2103ccc78c05b878c06943ba27b8507"
+    }
+   }
+  },
+  {
+   "name": "nvidia-cublas",
+   "version": "13.1.1.3",
+   "direct": false,
+   "license": "LicenseRef-NVIDIA-Proprietary",
+   "in_trial": false,
+   "wheels": {
+    "linux_x86_64": {
+     "file": "nvidia_cublas-13.1.1.3-py3-none-manylinux_2_27_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/3b/cd/154ca20c38269e05eff77c1464e6c1da89f50a6390b565e9d82e06bc11e1/nvidia_cublas-13.1.1.3-py3-none-manylinux_2_27_x86_64.whl",
+     "bytes": 423138758,
+     "sha256": "37936a16db8fe4ac1f065c2139360608a543a09275cb1a1af612e08cfa065436"
+    }
+   },
+   "license_note": "NVIDIA CUDA Toolkit EULA; the text is in the wheel. https://docs.nvidia.com/cuda/eula/index.html"
+  },
+  {
+   "name": "nvidia-cuda-cupti",
+   "version": "13.0.85",
+   "direct": false,
+   "license": "LicenseRef-NVIDIA-Proprietary",
+   "in_trial": false,
+   "wheels": {
+    "linux_x86_64": {
+     "file": "nvidia_cuda_cupti-13.0.85-py3-none-manylinux_2_25_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/33/6d/737d164b4837a9bbd202f5ae3078975f0525a55730fe871d8ed4e3b952b0/nvidia_cuda_cupti-13.0.85-py3-none-manylinux_2_25_x86_64.whl",
+     "bytes": 10715597,
+     "sha256": "4eb01c08e859bf924d222250d2e8f8b8ff6d3db4721288cf35d14252a4d933c8"
+    }
+   },
+   "license_note": "NVIDIA CUDA Toolkit EULA; the text is in the wheel. https://docs.nvidia.com/cuda/eula/index.html"
+  },
+  {
+   "name": "nvidia-cuda-nvrtc",
+   "version": "13.0.88",
+   "direct": false,
+   "license": "LicenseRef-NVIDIA-Proprietary",
+   "in_trial": false,
+   "wheels": {
+    "linux_x86_64": {
+     "file": "nvidia_cuda_nvrtc-13.0.88-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/c3/68/483a78f5e8f31b08fb1bb671559968c0ca3a065ac7acabfc7cee55214fd6/nvidia_cuda_nvrtc-13.0.88-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl",
+     "bytes": 90215200,
+     "sha256": "ad9b6d2ead2435f11cbb6868809d2adeeee302e9bb94bcf0539c7a40d80e8575"
+    }
+   },
+   "license_note": "NVIDIA CUDA Toolkit EULA; the text is in the wheel. https://docs.nvidia.com/cuda/eula/index.html"
+  },
+  {
+   "name": "nvidia-cuda-runtime",
+   "version": "13.0.96",
+   "direct": false,
+   "license": "LicenseRef-NVIDIA-Proprietary",
+   "in_trial": false,
+   "wheels": {
+    "linux_x86_64": {
+     "file": "nvidia_cuda_runtime-13.0.96-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/2e/24/d1558f3b68b1d26e706813b1d10aa1d785e4698c425af8db8edc3dced472/nvidia_cuda_runtime-13.0.96-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+     "bytes": 2243632,
+     "sha256": "7f82250d7782aa23b6cfe765ecc7db554bd3c2870c43f3d1821f1d18aebf0548"
+    }
+   },
+   "license_note": "NVIDIA CUDA Toolkit EULA; the text is in the wheel. https://docs.nvidia.com/cuda/eula/index.html"
+  },
+  {
+   "name": "nvidia-cudnn-cu13",
+   "version": "9.24.0.43",
+   "direct": false,
+   "license": "LicenseRef-NVIDIA-Proprietary",
+   "in_trial": false,
+   "wheels": {
+    "linux_x86_64": {
+     "file": "nvidia_cudnn_cu13-9.24.0.43-py3-none-manylinux_2_27_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/5c/ba/791cffd048fe5b044e620df55267e3e95c0e6e07d50b41e377c03dfc910f/nvidia_cudnn_cu13-9.24.0.43-py3-none-manylinux_2_27_x86_64.whl",
+     "bytes": 553099438,
+     "sha256": "71f181cd810e90f9b6023b01186fe82d13d65f0ec098581ee201d39fad769e4b"
+    }
+   },
+   "license_note": "NVIDIA SDK license with cuDNN terms; the text is in the wheel."
+  },
+  {
+   "name": "nvidia-cufft",
+   "version": "12.0.0.61",
+   "direct": false,
+   "license": "LicenseRef-NVIDIA-Proprietary",
+   "in_trial": false,
+   "wheels": {
+    "linux_x86_64": {
+     "file": "nvidia_cufft-12.0.0.61-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/a8/2f/7b57e29836ea8714f81e9898409196f47d772d5ddedddf1592eadb8ab743/nvidia_cufft-12.0.0.61-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+     "bytes": 214085489,
+     "sha256": "6c44f692dce8fd5ffd3e3df134b6cdb9c2f72d99cf40b62c32dde45eea9ddad3"
+    }
+   },
+   "license_note": "NVIDIA CUDA Toolkit EULA; the text is in the wheel. https://docs.nvidia.com/cuda/eula/index.html"
+  },
+  {
+   "name": "nvidia-cufile",
+   "version": "1.15.1.6",
+   "direct": false,
+   "license": "LicenseRef-NVIDIA-Proprietary",
+   "in_trial": false,
+   "wheels": {
+    "linux_x86_64": {
+     "file": "nvidia_cufile-1.15.1.6-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/3f/70/4f193de89a48b71714e74602ee14d04e4019ad36a5a9f20c425776e72cd6/nvidia_cufile-1.15.1.6-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+     "bytes": 1223672,
+     "sha256": "08a3ecefae5a01c7f5117351c64f17c7c62efa5fffdbe24fc7d298da19cd0b44"
+    }
+   },
+   "license_note": "NVIDIA CUDA Toolkit EULA; the text is in the wheel. https://docs.nvidia.com/cuda/eula/index.html"
+  },
+  {
+   "name": "nvidia-curand",
+   "version": "10.4.0.35",
+   "direct": false,
+   "license": "LicenseRef-NVIDIA-Proprietary",
+   "in_trial": false,
+   "wheels": {
+    "linux_x86_64": {
+     "file": "nvidia_curand-10.4.0.35-py3-none-manylinux_2_27_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/a5/9f/be0a41ca4a4917abf5cb9ae0daff1a6060cc5de950aec0396de9f3b52bc5/nvidia_curand-10.4.0.35-py3-none-manylinux_2_27_x86_64.whl",
+     "bytes": 59544258,
+     "sha256": "1aee33a5da6e1db083fe2b90082def8915f30f3248d5896bcec36a579d941bfc"
+    }
+   },
+   "license_note": "NVIDIA CUDA Toolkit EULA; the text is in the wheel. https://docs.nvidia.com/cuda/eula/index.html"
+  },
+  {
+   "name": "nvidia-cusolver",
+   "version": "12.0.4.66",
+   "direct": false,
+   "license": "LicenseRef-NVIDIA-Proprietary",
+   "in_trial": false,
+   "wheels": {
+    "linux_x86_64": {
+     "file": "nvidia_cusolver-12.0.4.66-py3-none-manylinux_2_27_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/5f/67/cba3777620cdacb99102da4042883709c41c709f4b6323c10781a9c3aa34/nvidia_cusolver-12.0.4.66-py3-none-manylinux_2_27_x86_64.whl",
+     "bytes": 200941980,
+     "sha256": "0a759da5dea5c0ea10fd307de75cdeb59e7ea4fcb8add0924859b944babf1112"
+    }
+   },
+   "license_note": "NVIDIA CUDA Toolkit EULA; the text is in the wheel. https://docs.nvidia.com/cuda/eula/index.html"
+  },
+  {
+   "name": "nvidia-cusparse",
+   "version": "12.6.3.3",
+   "direct": false,
+   "license": "LicenseRef-NVIDIA-Proprietary",
+   "in_trial": false,
+   "wheels": {
+    "linux_x86_64": {
+     "file": "nvidia_cusparse-12.6.3.3-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/fa/18/623c77619c31d62efd55302939756966f3ecc8d724a14dab2b75f1508850/nvidia_cusparse-12.6.3.3-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+     "bytes": 145942937,
+     "sha256": "2b3c89c88d01ee0e477cb7f82ef60a11a4bcd57b6b87c33f789350b59759360b"
+    }
+   },
+   "license_note": "NVIDIA CUDA Toolkit EULA; the text is in the wheel. https://docs.nvidia.com/cuda/eula/index.html"
+  },
+  {
+   "name": "nvidia-cusparselt-cu13",
+   "version": "0.8.1",
+   "direct": false,
+   "license": "LicenseRef-NVIDIA-Proprietary",
+   "in_trial": false,
+   "wheels": {
+    "linux_x86_64": {
+     "file": "nvidia_cusparselt_cu13-0.8.1-py3-none-manylinux2014_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/34/7d/2661f2fb3ac4302f3a246f5fc030213ac60c1fe0bce84f9783dbd831dbb7/nvidia_cusparselt_cu13-0.8.1-py3-none-manylinux2014_x86_64.whl",
+     "bytes": 170148586,
+     "sha256": "786ce87568c303fadb5afcc7102d454cd3040d75f6f8626f5db460d1871f4dd0"
+    }
+   },
+   "license_note": "Named proprietary in its metadata; no license text in its dist-info. Not read."
+  },
+  {
+   "name": "nvidia-nccl-cu13",
+   "version": "2.30.7",
+   "direct": false,
+   "license": "BSD-3-Clause",
+   "in_trial": false,
+   "wheels": {
+    "linux_x86_64": {
+     "file": "nvidia_nccl_cu13-2.30.7-py3-none-manylinux_2_18_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/3f/34/c500f90c7ae641b8e0f98965b36b8a7ac79cc8b296e8d251fe3eb592ee54/nvidia_nccl_cu13-2.30.7-py3-none-manylinux_2_18_x86_64.whl",
+     "bytes": 215965170,
+     "sha256": "cefa7fdb9710efd0f39c5f1be1d61ff6fc9a996c451265bd7fbdcf9455ed4b50"
+    }
+   }
+  },
+  {
+   "name": "nvidia-nvjitlink",
+   "version": "13.5.79",
+   "direct": false,
+   "license": "LicenseRef-NVIDIA-Proprietary",
+   "in_trial": false,
+   "wheels": {
+    "linux_x86_64": {
+     "file": "nvidia_nvjitlink-13.5.79-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/b6/09/fe593f429d7ebd80c48f62c2f15b8d73020dff8323e7894aa6daec09653a/nvidia_nvjitlink-13.5.79-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl",
+     "bytes": 47296552,
+     "sha256": "a5921ccc7a3b110952e60bfac6b4886d296f526d51c07beeef7e51113651dcf0"
+    }
+   },
+   "license_note": "NVIDIA CUDA Toolkit EULA; the text is in the wheel. https://docs.nvidia.com/cuda/eula/index.html"
+  },
+  {
+   "name": "nvidia-nvshmem-cu13",
+   "version": "3.4.5",
+   "direct": false,
+   "license": "LicenseRef-NVIDIA-Proprietary",
+   "in_trial": false,
+   "wheels": {
+    "linux_x86_64": {
+     "file": "nvidia_nvshmem_cu13-3.4.5-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/3c/35/a9bf80a609e74e3b000fef598933235c908fcefcef9026042b8e6dfde2a9/nvidia_nvshmem_cu13-3.4.5-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+     "bytes": 60412546,
+     "sha256": "290f0a2ee94c9f3687a02502f3b9299a9f9fe826e6d0287ee18482e78d495b80"
+    }
+   },
+   "license_note": "NVIDIA CUDA Toolkit EULA; the text is in the wheel. https://docs.nvidia.com/cuda/eula/index.html"
+  },
+  {
+   "name": "nvidia-nvtx",
+   "version": "13.0.85",
+   "direct": false,
+   "license": "Apache-2.0",
+   "in_trial": false,
+   "wheels": {
+    "linux_x86_64": {
+     "file": "nvidia_nvtx-13.0.85-py3-none-manylinux1_x86_64.manylinux_2_5_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/c2/f3/d86c845465a2723ad7e1e5c36dcd75ddb82898b3f53be47ebd429fb2fa5d/nvidia_nvtx-13.0.85-py3-none-manylinux1_x86_64.manylinux_2_5_x86_64.whl",
+     "bytes": 148047,
+     "sha256": "4936d1d6780fbe68db454f5e72a42ff64d1fd6397df9f363ae786930fd5c1cd4"
+    }
+   }
+  },
+  {
+   "name": "packaging",
+   "version": "26.4",
+   "direct": false,
+   "license": "Apache-2.0 OR BSD-2-Clause",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "packaging-26.4-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl",
+     "bytes": 140049,
+     "sha256": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"
+    },
+    "linux_x86_64": {
+     "file": "packaging-26.4-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl",
+     "bytes": 140049,
+     "sha256": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"
+    }
+   }
+  },
+  {
+   "name": "pillow",
+   "version": "13.0.0",
+   "direct": true,
+   "license": "MIT-CMU",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "pillow-13.0.0-cp312-cp312-win_amd64.whl",
+     "url": "https://files.pythonhosted.org/packages/ff/cd/73a79ecdc822076002eb24b5e1e4a530b0bb5310fcb6d239abbec877110b/pillow-13.0.0-cp312-cp312-win_amd64.whl",
+     "bytes": 7272166,
+     "sha256": "ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b"
+    },
+    "linux_x86_64": {
+     "file": "pillow-13.0.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/e6/99/fdf65cc539e266ab93546c261bdf98411fe165c6e4e13f9dbf597097192b/pillow-13.0.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+     "bytes": 7144542,
+     "sha256": "42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca"
+    }
+   }
+  },
+  {
+   "name": "pydantic",
+   "version": "2.14.4",
+   "direct": false,
+   "license": "MIT",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "pydantic-2.14.4-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/8a/8c/824a686c4ba815ddb0722f9e66272088bccd4e1ae1d2f7015375e4a4fc7f/pydantic-2.14.4-py3-none-any.whl",
+     "bytes": 494865,
+     "sha256": "653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc"
+    },
+    "linux_x86_64": {
+     "file": "pydantic-2.14.4-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/8a/8c/824a686c4ba815ddb0722f9e66272088bccd4e1ae1d2f7015375e4a4fc7f/pydantic-2.14.4-py3-none-any.whl",
+     "bytes": 494865,
+     "sha256": "653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc"
+    }
+   }
+  },
+  {
+   "name": "pydantic-core",
+   "version": "2.50.5",
+   "direct": false,
+   "license": "MIT",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "pydantic_core-2.50.5-cp312-cp312-win_amd64.whl",
+     "url": "https://files.pythonhosted.org/packages/65/9d/666343e8bf3c1540f82e3a7bd1d3a844746e6827889c9b0a68561795e933/pydantic_core-2.50.5-cp312-cp312-win_amd64.whl",
+     "bytes": 2269672,
+     "sha256": "baa107902f8e38011a5f79836d905eb6bfaac1d4b0bd09fc86509b711d0b09c8"
+    },
+    "linux_x86_64": {
+     "file": "pydantic_core-2.50.5-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/be/5b/897bf2e3cc5f65dc01507d90323c13cab659c0432cc3c70b353e5be40f2f/pydantic_core-2.50.5-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+     "bytes": 2264846,
+     "sha256": "470bbc2495367f60d3ca849a8039e4c164701d10637e7743f4427d92651bdb6d"
+    }
+   }
+  },
+  {
+   "name": "pygments",
+   "version": "2.21.1",
+   "direct": false,
+   "license": "BSD-2-Clause",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "pygments-2.21.1-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/1e/69/7571ad1e4f4bc84a53d917d18e4cf0b75c2c71b2ee5baeb44637a91c47f6/pygments-2.21.1-py3-none-any.whl",
+     "bytes": 1256096,
+     "sha256": "25abec17e464ad42ce80606a0f2f9d9097c59868e168ec41f28620c1d74f15e6"
+    },
+    "linux_x86_64": {
+     "file": "pygments-2.21.1-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/1e/69/7571ad1e4f4bc84a53d917d18e4cf0b75c2c71b2ee5baeb44637a91c47f6/pygments-2.21.1-py3-none-any.whl",
+     "bytes": 1256096,
+     "sha256": "25abec17e464ad42ce80606a0f2f9d9097c59868e168ec41f28620c1d74f15e6"
+    }
+   }
+  },
+  {
+   "name": "pyyaml",
+   "version": "6.0.5",
+   "direct": false,
+   "license": "MIT",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "pyyaml-6.0.5-cp312-cp312-win_amd64.whl",
+     "url": "https://files.pythonhosted.org/packages/53/e8/1f393fa258c0f26d284e8d511b928106754871d2b62a1bb3365aaf220540/pyyaml-6.0.5-cp312-cp312-win_amd64.whl",
+     "bytes": 154977,
+     "sha256": "f570b8a68c24563f835c398a63114daabc93edac6d96500018bf944ebe6b3e17"
+    },
+    "linux_x86_64": {
+     "file": "pyyaml-6.0.5-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/04/ab/fceba584a2f90d2a598200c932c94f1c2ce6f01290a0b0a4971097e46004/pyyaml-6.0.5-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+     "bytes": 848765,
+     "sha256": "16aa9de7f6e3f71936a4bd131b00fe968a35c5964ae7a2af6395c69686860426"
+    }
+   }
+  },
+  {
+   "name": "regex",
+   "version": "2026.12.23",
+   "direct": false,
+   "license": "Apache-2.0 AND CNRI-Python",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "regex-2026.12.23-cp312-cp312-win_amd64.whl",
+     "url": "https://files.pythonhosted.org/packages/15/ee/4efa8264ef25ce7d51d31ec8c5f116b7851ccc111d2d80ec7323a88072f8/regex-2026.12.23-cp312-cp312-win_amd64.whl",
+     "bytes": 286207,
+     "sha256": "e9ec1bc6e7321f303a6230d53cf82cc384addd89f23ddcba55833a58c52dadc6"
+    },
+    "linux_x86_64": {
+     "file": "regex-2026.12.23-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/73/f5/6e50e2f240833d35ddcbfec7eb226fb19fcd61f9221b26e24a688907276b/regex-2026.12.23-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+     "bytes": 835278,
+     "sha256": "9d93b0d92db32b85b124d2c00d48744485b9b82038fa7817722b647819424eab"
+    }
+   }
+  },
+  {
+   "name": "rich",
+   "version": "15.0.0",
+   "direct": false,
+   "license": "MIT",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "rich-15.0.0-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/82/3b/64d4899d73f91ba49a8c18a8ff3f0ea8f1c1d75481760df8c68ef5235bf5/rich-15.0.0-py3-none-any.whl",
+     "bytes": 310654,
+     "sha256": "33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb"
+    },
+    "linux_x86_64": {
+     "file": "rich-15.0.0-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/82/3b/64d4899d73f91ba49a8c18a8ff3f0ea8f1c1d75481760df8c68ef5235bf5/rich-15.0.0-py3-none-any.whl",
+     "bytes": 310654,
+     "sha256": "33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb"
+    }
+   }
+  },
+  {
+   "name": "safetensors",
+   "version": "0.8.0",
+   "direct": false,
+   "license": "Apache-2.0",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "safetensors-0.8.0-cp310-abi3-win_amd64.whl",
+     "url": "https://files.pythonhosted.org/packages/1b/6d/3fba214c1e5e0f69991677ec3bc17023f0421776975e1de0c682dca475e2/safetensors-0.8.0-cp310-abi3-win_amd64.whl",
+     "bytes": 355540,
+     "sha256": "096ec1a98435df7beb08853bb5aa9081a84f23d0adc67ed1a0a10550f608373f"
+    },
+    "linux_x86_64": {
+     "file": "safetensors-0.8.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/28/50/f203ff3a3ddfe19308efc83c5a3a29ed02bf786732ec35e68bf9162f3365/safetensors-0.8.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+     "bytes": 516040,
+     "sha256": "fd6f3f93c9a0a7cc2788ee63fb763353d4bd2e89b0751bc78fcf7dda00bea774"
+    }
+   }
+  },
+  {
+   "name": "scipy",
+   "version": "1.18.1",
+   "direct": true,
+   "license": "BSD-3-Clause",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "scipy-1.18.1-cp312-cp312-win_amd64.whl",
+     "url": "https://files.pythonhosted.org/packages/39/e7/979fd14e75008623df31ba70d6bb144700f68feadcea042021c06a05bf82/scipy-1.18.1-cp312-cp312-win_amd64.whl",
+     "bytes": 36658278,
+     "sha256": "5e4d44984abc0020154ea81b247adeddcc3ac5527b975ff798bd1ba0adc513c2"
+    },
+    "linux_x86_64": {
+     "file": "scipy-1.18.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/df/64/ff35eb9e54894cf471ff4716abd3c81eb0a0626869217ce3e6ba4ccf17d7/scipy-1.18.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+     "bytes": 35344199,
+     "sha256": "f55fa87b6c612ecd6b058f167c53231b1d14e412efe361d3d6e38b3631c73218"
+    }
+   }
+  },
+  {
+   "name": "setuptools",
+   "version": "78.1.0",
+   "direct": false,
+   "license": "MIT",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "setuptools-78.1.0-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/54/21/f43f0a1fa8b06b32812e0975981f4677d28e0f3271601dc88ac5a5b83220/setuptools-78.1.0-py3-none-any.whl",
+     "bytes": 1256108,
+     "sha256": "3e386e96793c8702ae83d17b853fb93d3e09ef82ec62722e61da5cd22376dcd8"
+    },
+    "linux_x86_64": {
+     "file": "setuptools-78.1.0-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/54/21/f43f0a1fa8b06b32812e0975981f4677d28e0f3271601dc88ac5a5b83220/setuptools-78.1.0-py3-none-any.whl",
+     "bytes": 1256108,
+     "sha256": "3e386e96793c8702ae83d17b853fb93d3e09ef82ec62722e61da5cd22376dcd8"
+    }
+   }
+  },
+  {
+   "name": "shellingham",
+   "version": "1.5.4",
+   "direct": false,
+   "license": "ISC",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "shellingham-1.5.4-py2.py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/e0/f9/0595336914c5619e5f28a1fb793285925a8cd4b432c9da0a987836c7f822/shellingham-1.5.4-py2.py3-none-any.whl",
+     "bytes": 9755,
+     "sha256": "7ecfff8f2fd72616f7481040475a65b2bf8af90a56c89140852d1120324e8686"
+    },
+    "linux_x86_64": {
+     "file": "shellingham-1.5.4-py2.py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/e0/f9/0595336914c5619e5f28a1fb793285925a8cd4b432c9da0a987836c7f822/shellingham-1.5.4-py2.py3-none-any.whl",
+     "bytes": 9755,
+     "sha256": "7ecfff8f2fd72616f7481040475a65b2bf8af90a56c89140852d1120324e8686"
+    }
+   }
+  },
+  {
+   "name": "sympy",
+   "version": "1.14.0",
+   "direct": false,
+   "license": "BSD-3-Clause",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "sympy-1.14.0-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/a2/09/77d55d46fd61b4a135c444fc97158ef34a095e5681d0a6c10b75bf356191/sympy-1.14.0-py3-none-any.whl",
+     "bytes": 6299353,
+     "sha256": "e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5"
+    },
+    "linux_x86_64": {
+     "file": "sympy-1.14.0-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/a2/09/77d55d46fd61b4a135c444fc97158ef34a095e5681d0a6c10b75bf356191/sympy-1.14.0-py3-none-any.whl",
+     "bytes": 6299353,
+     "sha256": "e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5"
+    }
+   }
+  },
+  {
+   "name": "tokenizers",
+   "version": "0.23.3",
+   "direct": false,
+   "license": "Apache-2.0",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "tokenizers-0.23.3-cp310-abi3-win_amd64.whl",
+     "url": "https://files.pythonhosted.org/packages/d1/6c/24f074c9a0efb98e61b20aafe6b2641922d5db24e447d5d6daffd9e17555/tokenizers-0.23.3-cp310-abi3-win_amd64.whl",
+     "bytes": 2872101,
+     "sha256": "1f0823bb00c5fdc98e487354d54dd55a03848d61a1a0bf29a68c77f24f3b26c3"
+    },
+    "linux_x86_64": {
+     "file": "tokenizers-0.23.3-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/3a/40/6706b82693715581457c6d5423eaa7faae576bb0526c5738a57085eb4449/tokenizers-0.23.3-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+     "bytes": 3396193,
+     "sha256": "376851d22bcf9d650a5c3090bb83e6cf9e895fbf0595369fa4cd43c1f69b5f87"
+    }
+   }
+  },
+  {
+   "name": "tomlkit",
+   "version": "0.15.3",
+   "direct": false,
+   "license": "MIT",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "tomlkit-0.15.3-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/c3/49/6b0a22e69c844c0b18cb66c206bdd791693d0cf845badc5f84e6448f2192/tomlkit-0.15.3-py3-none-any.whl",
+     "bytes": 55467,
+     "sha256": "a83ce6de3b648e68dd9b50aabadad749ba823eb58b1d026f3c0a283c4767a9c1"
+    },
+    "linux_x86_64": {
+     "file": "tomlkit-0.15.3-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/c3/49/6b0a22e69c844c0b18cb66c206bdd791693d0cf845badc5f84e6448f2192/tomlkit-0.15.3-py3-none-any.whl",
+     "bytes": 55467,
+     "sha256": "a83ce6de3b648e68dd9b50aabadad749ba823eb58b1d026f3c0a283c4767a9c1"
+    }
+   }
+  },
+  {
+   "name": "torch",
+   "version": "2.14.1+cu130",
+   "direct": true,
+   "license": "Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT",
+   "in_trial": true,
+   "license_note": "The Windows wheel also carries NVIDIA CUDA and cuDNN libraries and the Intel OpenMP runtime, under their own proprietary terms (NVIDIA CUDA EULA, https://docs.nvidia.com/cuda/eula/index.html). The Linux wheel gets the NVIDIA libraries as separate packages. The wheel metadata does not name these terms.",
+   "wheels": {
+    "win_amd64": {
+     "file": "torch-2.14.1+cu130-cp312-cp312-win_amd64.whl",
+     "url": "https://download.pytorch.org/whl/cu130/torch-2.14.1%2Bcu130-cp312-cp312-win_amd64.whl",
+     "bytes": 1990608063,
+     "sha256": "0a09031e93632d14ef49553acd6211ece3ae9cdc0969a369b8c24e3cc4d15be9"
+    },
+    "linux_x86_64": {
+     "file": "torch-2.14.1+cu130-cp312-cp312-manylinux_2_28_x86_64.whl",
+     "url": "https://download.pytorch.org/whl/cu130/torch-2.14.1%2Bcu130-cp312-cp312-manylinux_2_28_x86_64.whl",
+     "bytes": 554621169,
+     "sha256": "5359b255ac68c0cabb8293952b38e00f0d1a570815cd87f19b61af702c071410"
+    }
+   }
+  },
+  {
+   "name": "torchvision",
+   "version": "0.29.1+cu130",
+   "direct": true,
+   "license": "BSD-3-Clause",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "torchvision-0.29.1+cu130-cp312-cp312-win_amd64.whl",
+     "url": "https://download.pytorch.org/whl/cu130/torchvision-0.29.1%2Bcu130-cp312-cp312-win_amd64.whl",
+     "bytes": 6566385,
+     "sha256": "14d3195e5e657fef46d08de0d3470da03a983fa383d8aa279e36e47e95d991c6"
+    },
+    "linux_x86_64": {
+     "file": "torchvision-0.29.1+cu130-cp312-cp312-manylinux_2_28_x86_64.whl",
+     "url": "https://download.pytorch.org/whl/cu130/torchvision-0.29.1%2Bcu130-cp312-cp312-manylinux_2_28_x86_64.whl",
+     "bytes": 7430732,
+     "sha256": "ce6b51d5ffad41eb1d22ff61cb304415a95c1bfa431dc00a80c8ece06822c3b7"
+    }
+   }
+  },
+  {
+   "name": "tqdm",
+   "version": "4.70.2",
+   "direct": false,
+   "license": "MPL-2.0 AND MIT",
+   "in_trial": true,
+   "license_note": "MPL-2.0 is copyleft per file: commercial use is allowed; changed tqdm files must stay under MPL-2.0. Used unchanged.",
+   "wheels": {
+    "win_amd64": {
+     "file": "tqdm-4.70.2-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/62/3b/1be88874b4a3ba59026e1eb28bf3a1e9b56641162e86cbfd38baeb3282d9/tqdm-4.70.2-py3-none-any.whl",
+     "bytes": 80326,
+     "sha256": "5420da0446299e28e4ffacbf567e78f76c304202c830ce2d8333284137ec592e"
+    },
+    "linux_x86_64": {
+     "file": "tqdm-4.70.2-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/62/3b/1be88874b4a3ba59026e1eb28bf3a1e9b56641162e86cbfd38baeb3282d9/tqdm-4.70.2-py3-none-any.whl",
+     "bytes": 80326,
+     "sha256": "5420da0446299e28e4ffacbf567e78f76c304202c830ce2d8333284137ec592e"
+    }
+   }
+  },
+  {
+   "name": "transformers",
+   "version": "5.27.1",
+   "direct": true,
+   "license": "Apache-2.0",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "transformers-5.27.1-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/07/b3/ddfec4c96dec0665e71b5d3df9137959e934888d392fa491532b90e8ba12/transformers-5.27.1-py3-none-any.whl",
+     "bytes": 14024846,
+     "sha256": "fa82934c056b7cbec8f5db14b2a9ed6ea80ca9e61594f35e434ce208ed5f3ca8"
+    },
+    "linux_x86_64": {
+     "file": "transformers-5.27.1-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/07/b3/ddfec4c96dec0665e71b5d3df9137959e934888d392fa491532b90e8ba12/transformers-5.27.1-py3-none-any.whl",
+     "bytes": 14024846,
+     "sha256": "fa82934c056b7cbec8f5db14b2a9ed6ea80ca9e61594f35e434ce208ed5f3ca8"
+    }
+   }
+  },
+  {
+   "name": "triton",
+   "version": "3.8.0",
+   "direct": false,
+   "license": "MIT",
+   "in_trial": false,
+   "wheels": {
+    "linux_x86_64": {
+     "file": "triton-3.8.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+     "url": "https://files.pythonhosted.org/packages/c1/09/b7012e5bfae67640f268aa584caa80fe1674f6b0da949046b679972c33e3/triton-3.8.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+     "bytes": 247972921,
+     "sha256": "e91ffa46d095b252248297292dd22bcbacd53a125a0c2eefbbbf74925a320bc3"
+    }
+   }
+  },
+  {
+   "name": "truststore",
+   "version": "0.10.5",
+   "direct": false,
+   "license": "MIT",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "truststore-0.10.5-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/51/e9/3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9/truststore-0.10.5-py3-none-any.whl",
+     "bytes": 19017,
+     "sha256": "9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c"
+    },
+    "linux_x86_64": {
+     "file": "truststore-0.10.5-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/51/e9/3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9/truststore-0.10.5-py3-none-any.whl",
+     "bytes": 19017,
+     "sha256": "9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c"
+    }
+   }
+  },
+  {
+   "name": "typer",
+   "version": "0.29.5",
+   "direct": false,
+   "license": "MIT",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "typer-0.29.5-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/0b/83/931bcfca2b987c78713060d24dcd017f39584588d0a6e0caafff037a4089/typer-0.29.5-py3-none-any.whl",
+     "bytes": 124255,
+     "sha256": "4faa8363dddaf3637e17aa3c172ae6d8e036da07cf8956d405e9acaff78d737b"
+    },
+    "linux_x86_64": {
+     "file": "typer-0.29.5-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/0b/83/931bcfca2b987c78713060d24dcd017f39584588d0a6e0caafff037a4089/typer-0.29.5-py3-none-any.whl",
+     "bytes": 124255,
+     "sha256": "4faa8363dddaf3637e17aa3c172ae6d8e036da07cf8956d405e9acaff78d737b"
+    }
+   }
+  },
+  {
+   "name": "typing-extensions",
+   "version": "4.16.0",
+   "direct": false,
+   "license": "PSF-2.0",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "typing_extensions-4.16.0-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+     "bytes": 45571,
+     "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
+    },
+    "linux_x86_64": {
+     "file": "typing_extensions-4.16.0-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+     "bytes": 45571,
+     "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
+    }
+   }
+  },
+  {
+   "name": "typing-inspection",
+   "version": "0.4.5",
+   "direct": false,
+   "license": "MIT",
+   "in_trial": true,
+   "wheels": {
+    "win_amd64": {
+     "file": "typing_inspection-0.4.5-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/de/0c/ea2544850a7c135e15033a5c7a8e7211136184b7ae63e2239d557c2b3019/typing_inspection-0.4.5-py3-none-any.whl",
+     "bytes": 14874,
+     "sha256": "bc210535442b39e1bf2805e0c7a17dfd6a4ace760c84c7f7d16245d23a6b1c39"
+    },
+    "linux_x86_64": {
+     "file": "typing_inspection-0.4.5-py3-none-any.whl",
+     "url": "https://files.pythonhosted.org/packages/de/0c/ea2544850a7c135e15033a5c7a8e7211136184b7ae63e2239d557c2b3019/typing_inspection-0.4.5-py3-none-any.whl",
+     "bytes": 14874,
+     "sha256": "bc210535442b39e1bf2805e0c7a17dfd6a4ace760c84c7f7d16245d23a6b1c39"
+    }
+   }
+  }
+ ]
+}
