@@ -100,7 +100,35 @@ class LookStatsTests(unittest.TestCase):
         self.assertLess(ls.surfaces(picture).max(), 0.06)
         wall = np.full((300, 400, 3), 0.05)
         wall[100:200, 100:250] = 1
-        self.assertEqual(self.measure(wall)["lights"]["count"], 0)
+        lights = self.measure(wall)["lights"]
+        self.assertEqual((lights["count"], lights["unclear"], lights["sure"]), (0, 1, False))
+        self.assertEqual(len(ls.surfaces(ls.load_picture(self.dir / "p.png"))), 300 * 400)
+
+    def test_lit_windows_of_any_size_are_left_out_of_a_dark_picture(self):
+        for side in (20, 40, 60, 90):
+            night = noise((540, 960), 0.02, 0.18)
+            for k in range(8):
+                night[60 + 240 * (k // 4):, 60 + 230 * (k % 4):][:side, :side] = (1, 0.85, 0.6)
+            lights = self.measure(night)["lights"]
+            self.assertEqual((lights["count"], lights["unclear"], lights["leftOut"]), (8, 0, True), side)
+            self.assertEqual((lights["large"], lights["sure"]), (0, True) if side <= 40 else (8, False))
+            self.assertLess(ls.surfaces(ls.load_picture(self.dir / "p.png")).max(), 0.19)
+
+    def test_a_bright_sky_or_a_soft_glow_in_a_dark_picture_stays_in_and_is_not_sure(self):
+        sky = noise((540, 960), 0.02, 0.18)
+        sky[:60, 300:420] = (0.8, 0.85, 1)  # between two roofs, joined to the top edge
+        rows, columns = np.mgrid[:540, :960]
+        glow = np.clip(1.1 - np.hypot(rows - 300, columns - 480) / 260, 0.05, 1)[:, :, None] * [1, 1, 1]
+        for picture in (sky, glow):
+            lights = self.measure(picture)["lights"]
+            self.assertEqual((lights["count"], lights["unclear"], lights["sure"], lights["leftOut"]), (0, 1, False, False))
+            self.assertEqual(len(ls.surfaces(ls.load_picture(self.dir / "p.png"))), 540 * 960)
+
+    def test_a_bright_picture_leaves_nothing_out(self):
+        day = noise((300, 400), 0.4, 0.6)
+        day[100:150, 100:150] = 1
+        lights = self.measure(day)["lights"]
+        self.assertEqual((lights["sure"], lights["leftOut"], lights["unclear"]), (False, False, 0))
         self.assertEqual(len(ls.surfaces(ls.load_picture(self.dir / "p.png"))), 300 * 400)
 
     def test_rotation_and_color_profile_are_undone(self):

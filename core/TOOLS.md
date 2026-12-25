@@ -174,6 +174,7 @@ Give it the picture and two or three rendered PNG stills of the place without a 
 (`tools/lookstats.py`), fits a `grade` effect (`tools/lookgrade.py`) and writes `src/looks/<id>.json`, which the
 commands above take like any other look. `tools/out/reference/<id>/` gets `sheet.jpg` (reference, stills and
 predicted results side by side) and `report.json`. It prints what the picture shows that a grade cannot make.
+In a dark picture, lamps, lit windows and signs are left out of the match, with a warning when they could be something else.
 The picture itself is never uploaded, and it is not copied into `src/` or `public/`. `--replace` fits again, but only
 over a look this tool wrote and nobody has edited. PlayCanvas does not draw a grade.
 

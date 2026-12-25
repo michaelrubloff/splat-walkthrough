@@ -102,7 +102,10 @@ into the core and proved through the phone camera. 2026-11-18.
     own on one scan and a quarter on the other: a navy filter. Bright lamps in a night picture also pulled the place's pale walls up with them.
   - Rule: fit the whole grade, show 0.7 of it (`amount`), leave lamps out of the match, and judge rendered stills by eye.
     A grade adds no light, snow or fog.
-  - *Enforced: `tools/reflook.py` writes 0.7, leaves lamps out, and warns when contrast falls below 40% of the place's
+  - A scan stores some splats far over white (4% of one station's). The first grade added the part over white back
+    after grading, so a night would have left ceiling tubes lit; stills are already clipped, so the sheet could not
+    show it. A grade now lets go of that part as soon as it moves the color.
+  - *Enforced: `tools/reflook.py` writes 0.7, leaves lamps and lit windows out, says when it is not sure of them, and warns when contrast falls below 40% of the place's
     own; judging the stills is habit.*
 - **[fx-exports] `src/blocking.ts` must export `EFFECTS` and `FX_LOOK`, even when empty.**
   - Reading them through a namespace import, to forgive an older project, compiled and ran in Node, and the

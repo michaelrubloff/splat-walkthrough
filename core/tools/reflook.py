@@ -86,7 +86,7 @@ def limits(reference, stills, has_background):
         return sum(pick(s) for s in stills) / len(stills)
     lines = []
     lights = reference["lights"]
-    if lights["sure"] and lights["count"]:
+    if lights["leftOut"]:
         lines.append(f"Lit lamps, windows or signs ({lights['count']} bright spots). A grade lights nothing: a lamp darkens "
                      "with the wall beside it. They were left out of the match.")
         lines.append("Pools of light and their shadows. The scan's own daylight and shadows stay where they are.")
@@ -145,6 +145,15 @@ def draw_sheet(columns, path, height=360):
             draw.rectangle(box, fill=tuple(round(v * 255) for v in color) if color else None, outline=(90, 90, 90))
         x += image.width + pad
     sheet.save(path, format="JPEG", quality=92)
+
+
+def keep_what_is_there(target, report):
+    """Stop unless the look may be written: nothing is there, or this tool wrote it and --replace was given."""
+    if os.path.lexists(target):
+        if report is None:
+            ff.fail(f"{target.as_posix()} exists. Choose another --id, or use --replace on a look this tool wrote.")
+        if target.is_symlink() or not written_by_us(target, report):
+            ff.fail(f"{target.as_posix()} was edited, or this tool did not write it, so it is kept. Choose another --id.")
 
 
 def written_by_us(look, report):
@@ -212,11 +221,8 @@ def main(argv=None):
     target = Path("src/looks") / f"{args.id}.json"
     folder = Path("tools/out/reference") / args.id
     report_file = folder / "report.json"
-    if os.path.lexists(target):
-        if not args.replace:
-            ff.fail(f"{target.as_posix()} exists. Choose another --id, or use --replace on a look this tool wrote.")
-        if target.is_symlink() or not written_by_us(target, report_file):
-            ff.fail(f"{target.as_posix()} was edited, or this tool did not write it, so it is kept. Choose another --id.")
+    ours = report_file if args.replace else None
+    keep_what_is_there(target, ours)
 
     reference = load(args.reference, "The reference picture")
     stills = [load(path, f"Still {k}") for k, path in enumerate(args.still, 1)]
@@ -242,6 +248,13 @@ def main(argv=None):
     kept = result["contrast"] / place["contrast"] if place["contrast"] > 0 else 1
     if kept < FLAT:
         warnings.append(f"Contrast falls to {kept:.0%} of the place's own. This will read as a flat filter. Try a lower --amount.")
+    lights = ref_stats["lights"]
+    if lights["large"]:
+        warnings.append(f"The reference has {lights['large']} larger bright areas with hard edges. They were taken for lit windows "
+                        "or signs and left out of the match. If they are pale walls or snow, the result is too dark.")
+    if lights["unclear"]:
+        warnings.append(f"The reference has bright areas ({lights['unclear']}) that this tool could not tell from sky or a pale wall, so "
+                        "they stayed in the match. If they are lit windows or signs, the place's pale walls turn as bright: crop them out.")
     background = film.get("background")
     effect = {"kind": "grade", "grow": GROW, **grade}
     look = {"format": "splat-walkthrough-look", "version": 1, "id": args.id, "name": name, "note": NOTE, "view": VIEW,

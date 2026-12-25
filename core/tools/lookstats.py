@@ -24,6 +24,8 @@ LONG_SIDE = 960
 SAMPLES = 40_000
 RANGES = ("shadows", "mids", "highlights")
 QUANTILES = (0.01, 0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95, 0.99)
+DIM = 0.35  # below this median a picture is dark enough for its bright areas to be lamps
+SMALL, LARGE = 0.004, 0.05  # share of the picture: up to a lamp, up to a lit window or sign
 DARK = 0.15  # below this median, walls are as smooth as a sky and haze cannot be told from shadow
 
 
@@ -198,38 +200,56 @@ def _haze(picture, median):
                   else "The picture is too dark to tell haze from shadow.")
 
 
+def _hard_edge(labels, k, box, y, mask):
+    """True if area `k` is much brighter than what lies just outside it. A sky or a glow fades instead."""
+    reach = 10
+    box = tuple(slice(max(0, s.start - reach), s.stop + reach) for s in box)
+    inside = labels[box] == k
+    ring = ndimage.binary_dilation(inside, iterations=reach) & ~ndimage.binary_dilation(inside, iterations=3) & mask[box]
+    return bool(ring.any()) and y[box][inside].mean() - y[box][ring].mean() > 0.25
+
+
 def _spots(picture, y, median):
-    """(mask of the small spots far brighter than the picture and than what is round them, how many)."""
+    """(mask of the lights, how many are small, how many larger, how many bright areas are left that may be anything)."""
     labels, n = ndimage.label((y > max(0.6, median + 0.35)) & picture.mask)
     if not n:
-        return labels > 0, 0
+        return labels > 0, 0, 0, 0
     index = np.arange(1, n + 1)
     around = ndimage.uniform_filter(y, max(5, max(y.shape) // 12), mode="nearest")
     area = ndimage.sum_labels(np.ones_like(y), labels, index)
     step = ndimage.mean(y - around, labels, index)
-    # A white wall is too large to count.
-    kept = np.concatenate([[False], (area <= 0.004 * y.size) & (area >= 4) & (step > 0.25)])
-    return kept[labels], int(kept.sum())
+    small = (area <= SMALL * y.size) & (area >= 4) & (step > 0.25)
+    larger, unclear = np.zeros(n, bool), 0
+    if median < DIM:
+        boxes = ndimage.find_objects(labels)
+        for k in np.nonzero(area > SMALL * y.size)[0]:
+            # What touches the top edge may be sky, and what is larger still may be a pale wall.
+            larger[k] = area[k] <= LARGE * y.size and boxes[k][0].start > 0 and _hard_edge(labels, k + 1, boxes[k], y, picture.mask)
+            unclear += not larger[k]
+    kept = np.concatenate([[False], small | larger])
+    return kept[labels], int(small.sum()), int(larger.sum()), int(unclear)
 
 
 def _lights(picture, y, median):
-    spots, count = _spots(picture, y, median)
-    sure = median < 0.35
-    return _guess({"count": count, "share": _round(spots.sum() / picture.mask.sum()),
+    spots, small, large, unclear = _spots(picture, y, median)
+    count, dark = small + large, median < DIM
+    sure = dark and not large and not unclear
+    return _guess({"count": count, "large": large, "unclear": unclear, "leftOut": dark and count > 0, "share": _round(spots.sum() / picture.mask.sum()),
                    "color": _round(picture.rgb[spots].mean(axis=0)) if count else None}, sure,
                   "Counted as small bright spots in a dark picture." if sure
+                  else "Some bright areas are larger than a lamp: lit windows, signs, a pale wall or sky." if dark
                   else "In a picture this bright, small bright spots are often not lamps.")
 
 
 def surfaces(picture):
-    """The pixels to match a place to. In a dark picture lamps are left out: a grade lights nothing, and matching
+    """The pixels to match a place to. In a dark picture lamps and lit windows are left out: a grade lights nothing, and matching
     them would turn the place's sky and white walls as bright as lamps."""
     y = luma(picture.rgb)
     median = float(np.median(y[picture.mask]))
-    if median >= 0.35:
+    if median >= DIM:
         return picture.pixels
-    spots, count = _spots(picture, y, median)
-    if not count:
+    spots = _spots(picture, y, median)[0]
+    if not spots.any():
         return picture.pixels
     kept = picture.mask & ~ndimage.binary_dilation(spots, iterations=3)
     return picture.rgb[kept] if kept.sum() >= 1000 else picture.pixels

@@ -177,6 +177,17 @@ class RefLookTests(unittest.TestCase):
             night[20 + 70 * (k // 4):, 20 + 75 * (k % 4):][:5, :5] = (1, 0.85, 0.5)
         said = self.run_tool(reference=self.save(night, "lamps.png"))
         self.assertRegex(said, r"8 bright spots.*lights nothing")
+        self.assertNotRegex(said, "larger bright|could not tell")
+        shops = street(4) * 0.12
+        for k in range(6):
+            shops[20 + 80 * (k // 3):, 30 + 95 * (k % 3):][:20, :20] = (1, 0.85, 0.5)
+        said = self.run_tool(reference=self.save(shops, "shops.png"), look_id="shops")
+        self.assertRegex(said, r"WARN  .*6 larger bright areas.*left out")
+        self.assertRegex(said, r"6 bright spots.*lights nothing")
+        self.assertLess(self.look("shops")["effects"][0]["tone"][8], 0.25)
+        wall = street(4) * 0.12
+        wall[60:140, 100:220] = 1
+        self.assertRegex(self.run_tool("--dry-run", reference=self.save(wall, "wall.png"), look_id="wall"), "WARN  .*could not tell")
         flat = self.save(np.clip(np.full((180, 320, 3), 0.2) + street(5) * 0.02, 0, 1), "flat.png")
         self.assertRegex(self.run_tool("--amount", "1", reference=flat, look_id="flat"), "WARN  Contrast falls")
 
