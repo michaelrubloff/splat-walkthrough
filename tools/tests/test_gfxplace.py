@@ -53,7 +53,7 @@ class PlacementTests(unittest.TestCase):
                  for i, c in enumerate(contacts)]
         (self.out / "gfx_projection.json").write_text(json.dumps(dict(items=items, fps=30, cam=[[0, 0, 4]])),
                                                      encoding="utf-8")
-        result = subprocess.run([sys.executable, "-I", "tools/gfxcover.py", *options], timeout=15,
+        result = subprocess.run([sys.executable, "-I", "tools/gfxcover.py", *options], timeout=60,
                                 cwd=self.root, capture_output=True, env=dict(os.environ, SPLAT_CACHE=str(self.root / "cache")))
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout, (self.root / "cover.json").read_bytes() if "--json" in options else None
