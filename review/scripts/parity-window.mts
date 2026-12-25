@@ -17,12 +17,15 @@ const limit = (label: string) => {
 const keys = ["engineKey", "compileKey", "viewKey", "sceneKey", "fxKey", "walkKey"] as const;
 
 let chrome: Chrome | undefined;
+let open = false;
 try {
   limit("the served film");
   const info = await inspect(request.port, stop.signal, request.project);
   chrome = launchChrome(headlessChrome(), "about:blank") as Chrome;
   chrome.child.once("error", err => stop.abort(err));
+  chrome.child.once("exit", code => stop.abort(Error("Chrome ended with exit code " + code)));
   const page = await openPage(chrome, stop, info, [], false, "", limit);
+  open = true;
   if (request.backend === "webgl2") {
     await page.send("Page.addScriptToEvaluateOnNewDocument", {
       source: 'Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined, configurable: true });',
@@ -45,6 +48,8 @@ try {
     keys: Object.fromEntries(keys.map(key => [key, film[key] ?? null])), backend: page.backend(), frameMs,
   }));
 } catch (err) {
+  // tools/paritylib/jobs.py looks for this line. Nothing of the film was loaded yet, so another try cannot hide a fault of it.
+  if (!open) console.error("[parity] the review window or its browser did not start");
   console.error(stop.signal.aborted ? stop.signal.reason : err);
   process.exitCode = 1;
 } finally {
