@@ -68,7 +68,7 @@ export const watchDirectoryTree = (
   onChange: (filename: string | null) => void,
   onRootError: () => void,
 ): WatchHandle => {
-  const watchers = new Map<string, { watcher: FSWatcher; ino: number }>();
+  const watchers = new Map<string, { watcher: FSWatcher; ino: bigint }>(); // bigint: Windows numbers can be too large for number
   let closed = false;
 
   const closeOne = (dir: string): void => {
@@ -98,11 +98,11 @@ export const watchDirectoryTree = (
     }
   };
 
-  const attachDir = (dir: string, isRoot: boolean, ino: number): void => {
+  const attachDir = (dir: string, isRoot: boolean, ino: bigint): void => {
     if (closed) return;
     const existing = watchers.get(dir);
     if (existing) {
-      if (ino === 0 || existing.ino === ino) return;
+      if (ino === 0n || existing.ino === ino) return;
       closeSubtree(dir);
     }
     let w: FSWatcher;
@@ -127,7 +127,7 @@ export const watchDirectoryTree = (
         if (eventType === "rename" && name) {
           const childPath = join(dir, name);
           try {
-            const st = lstatSync(childPath);
+            const st = lstatSync(childPath, { bigint: true });
             if (st.isDirectory() && !st.isSymbolicLink()) {
               scanDir(childPath, st.ino);
             }
@@ -154,12 +154,12 @@ export const watchDirectoryTree = (
     watchers.set(dir, { watcher: w, ino });
   };
 
-  const scanDir = (dir: string, knownIno?: number): void => {
+  const scanDir = (dir: string, knownIno?: bigint): void => {
     if (closed) return;
-    let ino = knownIno ?? 0;
+    let ino = knownIno ?? 0n;
     if (knownIno === undefined) {
       try {
-        ino = lstatSync(dir).ino;
+        ino = lstatSync(dir, { bigint: true }).ino;
       } catch (err) {
         if (dir === rootDir) throw err;
         return;
