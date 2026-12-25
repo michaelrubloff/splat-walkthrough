@@ -373,3 +373,24 @@ export const OTHER = [{ kind: "pattern", settings: { a: 1 } }];
   const odd = `export const EFFECTS = makeEffects();`;
   assert.equal(blankMorphLabValues(odd), odd);
 });
+
+test("compare uses the project's engine and stays out of the window bundle", { timeout: 45_000 }, async t => {
+  const dir = await directorFixture();
+  t.after(() => removeTempProject(dir));
+  copyCoreSrc(CORE_SRC, join(dir, "src"));
+  for (const entry of ["main", "compare"] as const) {
+    const build = await createPageBuild(dir, entry);
+    try {
+      const source = Buffer.from((await build.rebuild()).js).toString();
+      if (entry === "main") assert.doesNotMatch(source, /createComparison|compareDraw\.ts|Choose two different versions/);
+      else {
+        assert.ok(source.includes("createComparison"));
+        assert.match(source, /__compare/);
+        assert.equal(build.changed?.(), false);
+        const file = join(dir, "src/compare.ts");
+        writeFileSync(file, readFileSync(file, "utf8") + "\n// updated\n");
+        assert.equal(build.changed?.(), true);
+      }
+    } finally { await build.dispose(); }
+  }
+});

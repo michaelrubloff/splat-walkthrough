@@ -1204,3 +1204,76 @@ for (const [kind, res, startSize, width] of [
     }
   });
 }
+
+test("compare builds once on demand, refreshes, and preserves film bytes", TEST_TIMEOUT, async t => {
+  const p = tempProject(TEST_PROJECT);
+  let running: Awaited<ReturnType<typeof startServer>> | undefined;
+  let builds = 0, disposed = false, changed = false;
+  t.after(async () => {
+    try { await running?.close(); } finally { removeTempProject(p); }
+    assert.equal(disposed, true);
+  });
+  running = await startServer({ projectDir: p, open: false, compareBuild: {
+    changed: () => changed,
+    async rebuild() {
+      builds++;
+      changed = false;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      if (builds === 3) throw Error("<script>bad</script>\nsecond line");
+      return { hash: "compare", js: Buffer.from("compare" + builds), report: { arrow: false, holds: [] } };
+    },
+    async dispose() { disposed = true; },
+  } });
+  const get = (path: string) => fetch(running!.url + path, { signal: t.signal }).then(r => r.text());
+  const before = await get("/api/film");
+  assert.ok(JSON.parse(before).track);
+  await get("/");
+  assert.equal(builds, 0);
+  assert.deepEqual(await Promise.all([get("/compare.js"), get("/compare.js")]), ["compare1", "compare1"]);
+  assert.equal(builds, 1);
+  changed = true;
+  assert.equal(await get("/compare.js"), "compare2");
+  changed = true;
+  const failure = await get("/compare");
+  assert.match(failure, /&lt;script&gt;bad/);
+  assert.doesNotMatch(failure, /second line|<script>bad/);
+  assert.equal(await get("/api/film"), before);
+});
+
+test("compare gives an older engine the sync command without breaking the window", TEST_TIMEOUT, async t => {
+  const p = tempProject(TEST_PROJECT);
+  let running: Awaited<ReturnType<typeof startServer>> | undefined;
+  t.after(async () => { try { await running?.close(); } finally { removeTempProject(p); } });
+  running = await startServer({ projectDir: p, open: false });
+  const html = await (await fetch(running.url + "/compare", { signal: t.signal })).text();
+  assert.match(html, /older engine.*python tools\/engine_sync\.py/i);
+  assert.equal((await fetch(running.url + "/", { signal: t.signal })).status, 200);
+});
+
+test("compare command starts a server and the next command reuses it", { timeout: 45_000 }, async t => {
+  const p = tempProject(TEST_PROJECT);
+  const children: ChildProcess[] = [];
+  t.after(async () => {
+    try { for (const child of children.reverse()) await killChildSafe(child); }
+    finally { removeTempProject(p); }
+  });
+  function command(reuse: boolean) {
+    const child = spawn(process.execPath, [REVIEW_CLI, "compare", p, "--port", "0", "--no-open"],
+      { stdio: ["ignore", "pipe", "pipe"] });
+    children.push(child);
+    return new Promise<string>((resolve, reject) => {
+      let out = "", err = "";
+      child.stdout.on("data", chunk => {
+        out += chunk;
+        if (!reuse && out.includes("/compare")) resolve(out.trim());
+      });
+      child.stderr.on("data", chunk => { err += chunk; });
+      child.once("error", reject);
+      child.once("exit", code => reuse && code === 0 ? resolve(out.trim()) : reject(Error(err)));
+      t.signal.addEventListener("abort", () => reject(t.signal.reason), { once: true });
+    });
+  }
+  const url = await command(false);
+  assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/compare$/);
+  assert.equal(await command(true), url);
+});

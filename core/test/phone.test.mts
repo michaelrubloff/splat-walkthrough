@@ -256,3 +256,79 @@ for (const [width, height] of [[1920, 1080], [1080, 1920], [3840, 2160]]) {
     });
   });
 }
+
+for (const kind of ["plain", "effects", "portal", "fit"]) {
+  test(`renderFrame keeps the ${kind} pass order and renderFrameTo stops at its target`, { timeout: 30_000 }, async () => {
+    const { phone, THREE } = await phoneModules();
+    const calls: string[] = [];
+    const mark = (name: string) => () => { calls.push(name); };
+    const view = () => ({ collection: { objects: [] } });
+    const near = view(), far = view();
+    const renderer = {
+      setRenderTarget: (target: { name: string } | null) => calls.push(target?.name ?? "canvas"),
+      getContext: () => ({ finish: mark("finish") }), setClearColor() {}, clear: mark("clear"),
+      getMRT: () => null, setMRT: mark("restore"), render: () => calls.push(e.splats.view === far ? "far" : "draw"),
+    };
+    const e = {
+      renderer, rtRef: { name: "ref" }, rtA: { name: "sensor", width: 32, height: 32 }, cam: PHONE,
+      refCam: new THREE.PerspectiveCamera(), dof: { focus: {}, apertureTan: {} },
+      passA: { table: [], uniforms: { seed: {} }, quad: { render: mark("A") } },
+      passB: { uniforms: { seed: {}, noiseAmt: {}, sharpen: {}, gain: {}, wb: { value: new THREE.Vector3() } },
+        quad: { render: mark("B") } },
+      layers: [[], []], gpu: { backend: "webgpu" }, splats: { collection: { objects: [] } },
+      effects: kind === "effects" && { update: mark("fx"), sky: () => undefined },
+      glow: kind === "effects" && mark("glow"),
+      film: { portals: [{ from: 0, to: 1 }], places: [{}, {}] },
+      portals: kind === "portal" ? { near, far, fx: { update: mark("portal") } } : undefined,
+      fit: kind === "fit" ? { prepare: mark("prepare"), composite: mark("composite") } : undefined,
+    } as unknown as Engine;
+    const input = { focus: 1, frame: 1, pos: [0, 0, 0], quat: [0, 0, 0, 1], wb: [1, 1, 1],
+      pupilMm: 2, t: 1, film: { place: 0, portal: 0, planeDist: 1, radius: 2 } } as Parameters<typeof phone.renderFrame>[1];
+    const passes = kind === "fit" ? ["prepare", "draw", "restore", "composite"] :
+      kind === "portal" ? ["portal", "clear", "far", "draw"] :
+      kind === "effects" ? ["fx", "clear", "draw", "glow"] : ["clear", "draw"];
+    const start = ["ref", ...passes, "sensor", "A"];
+    await phone.renderFrame(e, input, "final");
+    assert.deepEqual(calls.splice(0), [...start, "canvas", "B", "finish"]);
+    const failed = phone.renderFrame(e, { ...input, focus: 0 }, "final");
+    const next = phone.renderFrame(e, input, "final");
+    await assert.rejects(failed, /focus/);
+    await next;
+    assert.deepEqual(calls.splice(0), [...start, "canvas", "B", "finish"]);
+    if (kind !== "portal") {
+      e.splats.view = near as never;
+      Object.defineProperty(e.splats, "collection", { get() { throw Error("used the shared collection"); } });
+    }
+    await phone.renderFrameTo(e, input, "final", { name: "picture" } as never, 0);
+    assert.deepEqual(calls, [...start, "picture", "B"]);
+    assert.equal(e.dof.apertureTan.value, 0);
+    assert.equal(e.pending, undefined);
+    await phone.finishFrame(e);
+    assert.equal(calls.at(-1), "finish");
+  });
+}
+
+test("a WebGL2 view without a collection keeps the shared collection and waits for its sort", { timeout: 30_000 }, async () => {
+  const { phone, THREE } = await phoneModules();
+  const log: string[] = [];
+  const view = {
+    async sort() { log.push("sort"); return "order"; },
+    apply(order: string) { log.push(order); },
+  };
+  const splats = { collection: { objects: [{ object: {} }] }, view };
+  const renderer = {
+    getRenderTarget: () => null, getActiveCubeFace: () => 0, getActiveMipmapLevel: () => 0,
+    setRenderTarget() {}, setClearColor() {}, clear() {}, render() { log.push("render"); },
+    getContext: () => ({ finish() { log.push("finish"); } }),
+  };
+  const e = { renderer, clear: 0, dof: { apertureTan: { value: 1 } }, layers: [[]],
+    gpu: { backend: "webgl2" }, splats } as unknown as Engine;
+  const camera = new THREE.PerspectiveCamera();
+  await phone.drawPlace(e, camera);
+  const shared = splats.collection;
+  assert.equal(shared.objects.length, 0);
+  assert.equal("collection" in view, false);
+  await phone.drawPlace(e, camera);
+  assert.equal(splats.collection, shared);
+  assert.deepEqual(log, ["sort", "order", "render", "finish", "sort", "order", "render", "finish"]);
+});
