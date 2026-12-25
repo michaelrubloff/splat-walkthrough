@@ -627,18 +627,19 @@ def check_graphics_scope(root, use_node, engine):
 
 
 SCREEN_PROBE = "public/screens/clip/00000.jpg"  # a frame as tools/screenframes.py writes it
-SCREEN_IGNORES = {f"{lead}{path}{tail}" for lead in ("", "/") for path in ("public", "public/screens")
-                  for tail in ("", "/", "/*", "/**")}
+LOGO_PROBE = "public/logos/logo.png"  # a logo as gfx-add --logo copies it
 
 
-def screens_ignored(root):
-    """True when git ignores a screen's frames in this project; outside a git repository, when .gitignore has a line
-    that ignores public/ or public/screens/ (and no later line takes it back)."""
+def media_ignored(root, probe):
+    """True when git ignores the probe's folder in this project, the user's own files; outside a git repository, when
+    .gitignore has a line that ignores public/ or public/<folder>/ (and no later line takes it back)."""
+    ignores = {f"{lead}{path}{tail}" for lead in ("", "/") for path in ("public", "/".join(probe.split("/")[:2]))
+               for tail in ("", "/", "/*", "/**")}
     try:
         inside = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=root, capture_output=True, text=True,
                                 timeout=15)
         if inside.returncode == 0 and inside.stdout.strip() == "true":
-            res = subprocess.run(["git", "check-ignore", "-q", "--no-index", SCREEN_PROBE], cwd=root,
+            res = subprocess.run(["git", "check-ignore", "-q", "--no-index", probe], cwd=root,
                                  capture_output=True, timeout=15)
             if res.returncode in (0, 1):
                 return res.returncode == 0
@@ -647,7 +648,7 @@ def screens_ignored(root):
     ignored = False
     for line in read(root / ".gitignore").splitlines():
         line = line.strip()
-        if line and not line.startswith("#") and line.lstrip("!") in SCREEN_IGNORES:
+        if line and not line.startswith("#") and line.lstrip("!") in ignores:
             ignored = not line.startswith("!")
     return ignored
 
@@ -656,7 +657,7 @@ def check_screens(root):
     """A screen's frames (public/screens/, tools/screenframes.py) are the user's own footage: never committed."""
     uses = (root / "public" / "screens").is_dir() or re.search(r"""\bkind\s*:\s*["']screen["']""",
                                                                 read(root / "src" / "gfxItems.ts"))
-    if screens_ignored(root):
+    if media_ignored(root, SCREEN_PROBE):
         if uses:
             report("PASS", "[screens]", "public/screens/ is git-ignored: the user's footage stays out of the repository")
     elif uses:
@@ -664,6 +665,16 @@ def check_screens(root):
     else:
         report("WARN", "[screens]", "public/screens/ is not git-ignored: add /public/screens/ to .gitignore before "
                                     "adding a screen (the user's footage never goes in the repository)")
+
+
+def check_logos(root):
+    """A figure's logo (public/logos/, gfx-add --logo) is the user's own picture: never committed."""
+    if not ((root / "public" / "logos").is_dir() or re.search(r"""\blogo\s*:\s*["']""", read(root / "src" / "gfxItems.ts"))):
+        return
+    if media_ignored(root, LOGO_PROBE):
+        report("PASS", "[logos]", "public/logos/ is git-ignored: the user's logo stays out of the repository")
+    else:
+        report("FAIL", "[logos]", "public/logos/ must be git-ignored: the user's logo never goes in the repository")
 
 
 def needs_radix_fx(root, use_node):
@@ -1155,6 +1166,7 @@ def main():
     check_places(root, not args.no_node, engine)
     check_graphics_scope(root, not args.no_node, engine)
     check_screens(root)
+    check_logos(root)
     check_fx(root, not args.no_node, engine)
     check_leftovers(root)
     check_disk(root)
