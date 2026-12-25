@@ -90,6 +90,51 @@ class ScanInTests(unittest.TestCase):
         self.prepare()  # Even a cache hit should clear abandoned work.
         self.assertFalse(held.exists())
 
+    def stale_part(self):
+        path = self.out / f".scan.part-{uuid.uuid4().hex}.ply"
+        path.write_bytes(b"original")
+        os.utime(path, (1, 1))
+        return path
+
+    def test_reaper_keeps_a_file_another_process_holds(self):
+        # A mapping holds the file after its descriptor is closed.
+        for hold in ("f = open(sys.argv[1], 'rb')",
+                     "f = open(sys.argv[1], 'rb'); m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ); f.close()"):
+            with self.subTest(hold=hold):
+                part = self.stale_part()
+                child = subprocess.Popen(
+                    [sys.executable, "-c", f"import mmap, sys; {hold}; print('held', flush=True); sys.stdin.read()",
+                     str(part)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                try:
+                    self.assertEqual(child.stdout.readline().strip(), b"held")
+                    self.prepare()
+                    self.assertEqual(part.read_bytes(), b"original")
+                finally:
+                    child.communicate()
+                self.prepare()
+                self.assertFalse(part.exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux file leases")
+    def test_reaper_keeps_files_when_leases_are_unavailable(self):
+        import fcntl
+        part = self.stale_part()
+        with mock.patch.object(fcntl, "fcntl", side_effect=OSError(22, "Invalid argument")):
+            self.prepare()
+        self.assertEqual(part.read_bytes(), b"original")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux /proc")
+    def test_reaper_works_beside_processes_with_hidden_descriptors(self):
+        part = self.stale_part()
+        tree = self.out / ".scan-env-t3st_123"
+        tree.mkdir()
+        (tree / "lod-meta.json").write_bytes(b"{}")
+        os.utime(tree / "lod-meta.json", (1, 1))
+        os.utime(tree, (1, 1))
+        with mock.patch.object(Path, "samefile", side_effect=PermissionError):
+            self.scan._reap_parts(self.out, self.src)
+        self.assertFalse(part.exists())
+        self.assertFalse(tree.exists())
+
     def test_plain_and_ascii_never_list_or_clean_output(self):
         part = self.out / f".scan.part-{uuid.uuid4().hex}.ply"
         part.write_bytes(b"leave alone")

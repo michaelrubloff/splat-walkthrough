@@ -9,6 +9,7 @@ import signal
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -457,11 +458,26 @@ def _unheld(path, directory=False):
         handle = _winapi.CreateFile(str(path), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, flags, 0)
         _winapi.CloseHandle(handle)
         return True
-    if Path("/proc/self/fd").is_dir():
-        for fd in Path("/proc").glob("[0-9]*/fd/*"):
-            with suppress(FileNotFoundError):
-                if fd.samefile(path):
-                    return False
+    if sys.platform == "linux":
+        if directory:
+            # Best effort: other users' and privileged processes hide their descriptors. Every file inside
+            # gets the exact check below, and only an empty folder can be removed.
+            for fd in Path("/proc").glob("[0-9]*/fd/*"):
+                with suppress(FileNotFoundError, PermissionError, ProcessLookupError):
+                    if fd.samefile(path):
+                        return False
+            return True
+        import fcntl
+        # The kernel grants a write lease only when no other descriptor or mapping, of any process, has the file
+        # open. It raises when the file is held or the file system has no leases: the file is kept.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            # Someone opening the file during the lease signals us. The default, SIGIO, would end this process.
+            fcntl.fcntl(fd, fcntl.F_SETSIG, signal.SIGURG)
+            fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+            fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+        finally:
+            os.close(fd)
         return True
     # macOS. When the check is unavailable or inconclusive, keep the file.
     result = subprocess.run(["/usr/sbin/lsof", "-t", str(path)], capture_output=True, timeout=5)
