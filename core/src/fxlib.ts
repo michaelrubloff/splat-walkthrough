@@ -13,6 +13,7 @@ import { SPILL_MAX, SPILL_SOFT, SPILL_WRAP } from "./lightBudget.ts";
 import { patternSplat, volumetricEye } from "./morphlab/patterns.tsl.ts";
 import { createMorphUniforms, morphMask, morphStyleColor } from "./morphlab/masks.tsl.ts";
 import { createPatternUniforms, setMorphUniforms, setPatternUniforms, type PatternUniforms } from "./morphlab/uniforms.ts";
+import type { Formations } from "./formationDraw.ts";
 import { fxWindow, type FxDef, type FxItem } from "./track.ts";
 
 const { If, float, mat4, mix, step, uint, uniform, vec3, vec4 } = TSL;
@@ -143,7 +144,7 @@ export const withSpill = (source: AnySplatObject, kind: string, lights: PieceLig
   lights && lights.slots.length && kind === "capture" ? spillOnCapture(source, lights) : source;
 
 export const modifiersFor = (def: FxDef, place: number, fileIndex: number): FxItem[] =>
-  def.items.filter(it => it.kind !== "morph" && it.place === place && (fileIndex === 0 || FX_ON_SKY.includes(it.kind)));
+  def.items.filter(it => it.kind !== "morph" && it.kind !== "formation" && it.place === place && (fileIndex === 0 || FX_ON_SKY.includes(it.kind)));
 
 function applyItem(it: FxItem, i: TslNode, t: TslNode, cam: TslNode, key: TslNode, s: FxFields,
   pattern?: PatternUniforms, sector?: TslNode, modes?: number[]) {
@@ -270,7 +271,7 @@ function createMorphDraw(it: Extract<FxItem, { kind: "morph" }>, modes = [it.mas
 
 // A stills session can compile extra modes once and select among them with the item's live uniforms.
 export type FxModeSet = { pattern?: number[]; morph?: number[]; easePatternProgress?: (progress: number) => number };
-export function createFx(def: FxDef, key: number, modes?: FxModeSet): Fx {
+export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?: Formations): Fx {
   const clock = uniform(0);
   const lens = uniform(new Vector3());
   const extras: Fx["extras"] = [];
@@ -300,6 +301,7 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet): Fx {
       });
       continue;
     }
+    if (it.kind === "formation") continue; // it needs the scan: install
     let count: number;
     let generate;
     if (it.kind === "night" && it.stars) {
@@ -392,6 +394,19 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet): Fx {
           }
           entry.object = object;
         });
+      }
+      for (const it of def.items) {
+        if (it.kind !== "formation") continue;
+        const capture = layers[it.place]?.find(entry => entry.kind === "capture");
+        if (!capture || !formations) throw new Error(`graphic "${it.name}": a formation needs the engine's formations and the scan of place ${it.place}`);
+        // The film's other effects reach the copies as they reach the scan, by the same stored index.
+        const others = modifiersFor(def, it.place, 0).filter(other => other.kind !== "pattern");
+        const reader = SplatGenerator.forArrays(capture.arrays, { remap: "indices",
+          modifiers: others.length ? [createWorldModifier(others, key, clock, lens, capture.matrix)] : undefined });
+        const formed = formations.draw(it, capture, reader);
+        const extra = { kind: "effect" as const, place: it.place, visible: false, object: trackReader(formed.object) };
+        draws.push(t => { extra.visible = formed.update(t); });
+        extras.push(extra);
       }
       for (const extra of extras) {
         if (!layers[extra.place]) throw new Error(`an effect names place ${extra.place}, which this film does not have`);

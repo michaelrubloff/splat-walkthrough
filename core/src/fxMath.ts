@@ -40,6 +40,7 @@ export const FX_SAVE = {
     passthrough: { save: "no", sentence: "This pattern leaves the scan unchanged." },
   },
   morph: { save: "no", sentence: "A morph shows two scans. Save each place separately." },
+  formation: { save: "no", sentence: "Splats gathered into a graphic belong to the film, not to a look." },
 } as const satisfies Record<FxItem["kind"], {
   save: "yes" | "partly" | "no"; sentence: string;
   volumetric?: { save: "partly"; sentence: string }; passthrough?: { save: "no"; sentence: string };

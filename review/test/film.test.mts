@@ -547,6 +547,32 @@ test("director fixture: every block names the entry an edit of it changes", { ti
   }
 });
 
+test("a word gathered from the scan shows on the timeline by its name, as the graphic an edit of it changes", { timeout: 60_000 }, async () => {
+  const { buildFilm } = await import("../src/film.mts");
+  const { directorFixture } = await import("./helpers.mts");
+  const { retimeOps } = await import("../src/retime.ts");
+  const dir = await directorFixture();
+  try {
+    const items = join(dir, "src", "gfxItems.ts");
+    const word = `{ kind: "gather", name: "Uptown word", t0: 3, until: 7, at: { u: 2, v: 0, y: 1.8 }, faceToward: { u: 2, v: 5 },
+      figure: { lines: ["Uptown"] }, w: 2.7, h: 0.5, source: { at: { u: 2, v: 0, y: 1 }, radius: 1 } }`;
+    writeFileSync(items, readFileSync(items, "utf8") + `\n(GFX.items as unknown[]).unshift(${word});\n`);
+    const film = await buildFilm(dir);
+    const row = film.timeline.rows.find((r) => r.id === "effects");
+    assert.ok(row && row.kind === "segments");
+    const seg = row.segments.at(-1)!;
+    assert.deepEqual([seg.label, seg.detail, seg.t0, seg.t1, seg.endAt], ["formation", "Uptown word", 3, 9.5, 7]);
+    assert.deepEqual(seg.ref, { list: "GFX", index: 0, name: "Uptown word" });
+    assert.equal(seg.fxIndex, undefined);
+    assert.deepEqual(row.segments[3].ref, { list: "GFX", index: 1, name: "Hanging sign" }, "a companion keeps its own graphic");
+    // its block runs past `until`, while the splats go home: an end dragged to 10.5 leaves at 8
+    assert.deepEqual(retimeOps(seg, [], "end", 10.5), [{ op: "set", ref: seg.ref!, path: ["until"], value: 8 }]);
+    assert.deepEqual(retimeOps(seg, [], "start", 4), [{ op: "set", ref: seg.ref!, path: ["t0"], value: 4 }]);
+  } finally {
+    removeTempProject(dir);
+  }
+});
+
 // ---- Task 9: effect drafts in the window's own film --------------------------------------------------------------
 
 const draftOf = (over: Record<string, unknown> = {}) => ({

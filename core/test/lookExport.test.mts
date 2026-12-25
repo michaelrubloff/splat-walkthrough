@@ -34,7 +34,7 @@ async function project(t: TestContext) {
 
 test("look engine files in director-room match core byte for byte", { timeout: 5000 }, () => {
   const files = [
-    "src/fxMath.ts", "src/glow.tsl.ts", "src/fxHold.ts", "src/lookFields.ts", "src/look.ts", "src/room.ts", "src/track.ts",
+    "src/fxMath.ts", "src/glow.tsl.ts", "src/fxHold.ts", "src/lookFields.ts", "src/look.ts", "src/room.ts", "src/track.ts", "src/formation.ts",
     "src/fxState.ts", "src/lookFit.ts", "src/lookWalk.ts", "src/places.ts", "scripts/export-look.mts",
     "scripts/export-track.mts", "scripts/fxcheck.mts", "scripts/fxRules.mts", "scripts/lookFiles.mts", "tools/render_look.py", "TOOLS.md",
   ];

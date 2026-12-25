@@ -125,7 +125,8 @@ test("catalog IDs match the core kind declarations in both directions", () => {
     assert.ok(ts.isStringLiteral(kind.type.literal));
     return kind.type.literal.text;
   });
-  assert.deepEqual(entries.filter(e => e.group === "Effects").map(e => e.id).sort(), kinds.sort());
+  // a formation is a graphic's own effect (GatherItem), never written in EFFECTS
+  assert.deepEqual(entries.filter(e => e.group === "Effects").map(e => e.id).sort(), kinds.filter(kind => kind !== "formation").sort());
 });
 
 test("missing catalog copy leaves the kind and its settings available", () => {

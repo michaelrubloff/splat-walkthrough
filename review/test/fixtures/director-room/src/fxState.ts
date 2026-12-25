@@ -13,7 +13,10 @@ import { EFFECTS, FX_LOOK } from "./blocking.ts";
 import * as BLOCKING from "./blocking.ts";
 import type { Applied, FittedLook } from "./look.ts";
 import type { Background } from "./room.ts";
+import { GATHER_DESIGN_IDS, checkFigure, formState, isFormation } from "./formation.ts";
+import { itemSeed } from "./gfxDesign.ts";
 import { GFX } from "./gfxItems.ts";
+import type { GatherItem, GfxConfig, GfxItem } from "./gfxPlan.ts";
 import "./kinds/arrowMotion.ts";
 import { companionCues, filmCamFromMotion, resolveGfx } from "./gfxResolve.ts";
 import * as MOTION from "./motion.ts";
@@ -232,6 +235,40 @@ export const resolve = (c: FxCue, i: number): FxItem => {
   }
 };
 
+const MAX_FORMATION = 120_000;
+type FormationItem = Extract<FxItem, { kind: "formation" }>;
+/** The graphics that are made of splats, as effects: each resolved in the first place, where graphics stand. */
+export function formationItems(cfg: GfxConfig): FormationItem[] {
+  return (cfg.items as (GfxItem | GatherItem)[]).flatMap((it, i): FormationItem[] => {
+    if (!isFormation(it)) return [];
+    const stop = (why: string): never => { throw new Error(`graphic "${it.name}": ${why}`); };
+    const positive = (field: string, x: unknown) => typeof x === "number" && Number.isFinite(x) && x > 0 ? x : stop(`${field} must be a number over 0`);
+    const point = (field: string, p: { u: number; v: number; y?: number } | undefined) => {
+      const q = [p?.u, p?.v, p?.y ?? 0];
+      if (!p || !q.every(x => Number.isFinite(x))) return stop(`${field} must be a point in the room`);
+      const { x, y, z } = atPlace(0, p.u, p.v, p.y ?? 0);
+      return [x, y, z];
+    };
+    checkFigure(it.name, it.figure);
+    const design = it.design ?? GATHER_DESIGN_IDS[0];
+    try { formState(design, 0); } catch (error) { stop((error as Error).message); }
+    if (!Number.isFinite(it.t0)) stop("t0 must be a moment of the film, in seconds");
+    if (it.until !== undefined && !(Number.isFinite(it.until) && it.until > it.t0)) stop("until must come after t0");
+    const count = it.count ?? 24_000;
+    if (!Number.isInteger(count) || count < 1 || count > MAX_FORMATION) stop(`count must be a whole number from 1 to ${MAX_FORMATION}`);
+    const center = point("at", it.at), toward = point("faceToward", it.faceToward);
+    const nx = toward[0] - center[0], nz = toward[2] - center[2], len = Math.hypot(nx, nz);
+    if (!(len > 1e-6)) stop("faceToward must be a point away from its own place");
+    return [{
+      kind: "formation", name: it.name, place: 0, t0: it.t0, until: it.until ?? NEVER, design,
+      seed: itemSeed(cfg.project ?? "", it as unknown as GfxItem, i), count, figure: it.figure,
+      center, right: [nz / len, 0, -nx / len], w: positive("w", it.w), h: positive("h", it.h),
+      source: { center: point("source.at", it.source?.at), radius: positive("source.radius", it.source?.radius) },
+    }];
+  });
+}
+const FORMATIONS = formationItems(RESOLVED_GFX);
+
 const windowFor = (it: FxItem) => {
   const [a, b] = fxWindow(it);
   return { kind: it.kind, place: PLACES[it.place].name, t0: it.t0, from: Math.max(0, a), to: Math.min(DURATION_S, b), ends: b < NEVER };
@@ -302,6 +339,9 @@ export function fxFor(look?: FittedLook | "none", applied?: Applied): FxFilm {
   const authored = items.length;
   COMPANION_CUES.forEach((cue, i) => items.push(resolve(cue, authored + i)));
   labels.push(...RESOLVED_GFX.items.flatMap(it => (it.fx ?? []).map((_, i) => `graphic "${it.name}" fx[${i}]`)));
+  // after the companions, so no earlier index moves
+  items.push(...FORMATIONS);
+  labels.push(...FORMATIONS.map(it => `graphic "${it.name}"`));
   const fx = items.length ? { items, glow, glowKey: LOOK.glowKey } : undefined;
   return { fx, background, windows: items.map(windowFor), labels, authored, report };
 }

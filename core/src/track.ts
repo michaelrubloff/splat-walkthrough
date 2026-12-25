@@ -15,6 +15,8 @@
 import type * as THREE from "three";
 import type { WebGPURenderer } from "three/webgpu";
 import { QTAB } from "./camera-sim.ts";
+import { FORMATION_BACK } from "./formation.ts";
+import type { Figure } from "./gfxPlan.ts";
 import type { Background } from "./room.ts";
 import type { PatternSettings } from "./morphlab/defaults.ts";
 import type { LensMode, Shape } from "./shape.ts";
@@ -160,7 +162,11 @@ export type FxItem =
   | { kind: "pattern"; place: number; t0: number; tBack: number; ramp: number; mode: number; layout?: "volumetricKaleidoscope"; center: number[]; settings: PatternSettings }
   // From t0 over dur seconds, reveal place to through portal via. The mask expands about center to radius meters
   // with a softness-meter edge. style: 0 clean, 1 fire, 2 plasma.
-  | { kind: "morph"; place: number; to: number; via: number; t0: number; dur: number; mask: number; style: 0 | 1 | 2; center: number[]; radius: number; softness: number };
+  | { kind: "morph"; place: number; to: number; via: number; t0: number; dur: number; mask: number; style: 0 | 1 | 2; center: number[]; radius: number; softness: number }
+  // Copies of `count` of the splats within `source` form `figure` in a w x h box about center, `right` being the reader's
+  // right. They start at t0 and go home from `until`. It comes from a graphic (src/gfxPlan.ts GatherItem), never from EFFECTS.
+  | { kind: "formation"; name: string; place: number; t0: number; until: number; design: string; seed: number; count: number; figure: Figure;
+      center: number[]; right: number[]; w: number; h: number; source: { center: number[]; radius: number } };
 // glow: the strength of the bloom on what the effects light; glowKey: only values this far above black bloom (1.0 =
 // white), so it must sit above the brightest thing the captures themselves draw ([glow-key]). In a film that also has
 // portals with a look of their own, that look sets both (PortalLook) and these two are not used.
@@ -189,6 +195,8 @@ export const fxWindow = (it: FxItem): [number, number] => {
       return [it.t0, it.tBack >= FX_NEVER ? FX_NEVER : it.tBack + it.ramp];
     case "morph":
       return [it.t0, it.t0 + it.dur];
+    case "formation":
+      return [it.t0, it.until >= FX_NEVER ? FX_NEVER : it.until + FORMATION_BACK];
   }
 };
 
