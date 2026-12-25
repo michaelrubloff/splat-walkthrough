@@ -283,6 +283,7 @@ def main(argv=None):
                 "reference": ref_stats, "stills": still_stats, "predicted": result_stats}, indent=1), encoding="utf-8")
             sheet = Path(tmp) / "sheet.jpg"
             draw_sheet(tiles, sheet)
+            keep_what_is_there(target, ours)  # again: somebody may have saved it while the fit ran
             try:
                 install([(sheet, folder / "sheet.jpg"), (draft, target), (report, report_file)])
             except OSError as error:

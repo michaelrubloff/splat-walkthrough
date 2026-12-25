@@ -121,6 +121,23 @@ class RefLookTests(unittest.TestCase):
         report.write_text("[]", encoding="utf-8")
         self.assertIn("is kept", self.run_tool("--replace", ok=False))
 
+    def test_a_look_saved_while_the_command_runs_is_kept(self):
+        """The file changes just after the last thing the command waits for: the engine's check of the draft."""
+        script = ("import json, sys\nfrom pathlib import Path\nsys.path.insert(0, 'tools')\nimport reflook\nreal = reflook.inspect\n"
+                  "def inspect(source):\n    answer = real(source)\n    if source != 'none':\n"
+                  "        path = Path('src/looks/ref-night.json')\n        path.parent.mkdir(exist_ok=True)\n        path.write_text('mine')\n"
+                  "    return answer\nreflook.inspect = inspect\nreflook.main(sys.argv[1:])\n")
+        path = self.project / "src/looks/ref-night.json"
+        for flags, why in (([], "exists"), (["--replace"], "is kept"), (["--replace"], "is kept")):
+            run = subprocess.run([sys.executable, "-I", "-c", script, str(self.reference), "--still", str(self.still), "--id", "ref-night", *flags],
+                                 cwd=self.project, capture_output=True, encoding="utf-8", errors="replace", timeout=240)
+            self.assertNotEqual(run.returncode, 0, run.stdout)
+            self.assertIn(why, run.stderr)
+            self.assertEqual(path.read_text(), "mine")
+            path.unlink()
+            if flags and not (self.project / "tools/out/reference/ref-night").exists():
+                self.run_tool()  # the last round starts from a look this tool wrote
+
     def test_a_refused_look_and_a_failed_write_leave_the_project_as_it_was(self):
         rules = self.project / "scripts/fxRules.mts"
         text = rules.read_text(encoding="utf-8")
