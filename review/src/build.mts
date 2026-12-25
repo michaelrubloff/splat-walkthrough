@@ -12,13 +12,15 @@ export type PageBundle = Script & { worker?: Script; report: BundleReport; impor
 
 export type PageBuild = {
   rebuild: () => Promise<PageBundle>;
+  changed?: () => boolean;
   dispose: () => Promise<void>;
 };
 
 type ResolvedPkg = { entry: string; root: string };
 
 const reviewDir = resolve(import.meta.dirname, "..");
-const entryFile = resolve(import.meta.dirname, "page", "main.ts");
+const page = (file: string) => resolve(import.meta.dirname, "page", file);
+const ENTRIES = { main: page("main.ts"), compare: page("compare/main.ts"), stand: page("stand/main.ts") };
 const coreSrcDir = resolve(reviewDir, "..", "core", "src");
 
 const safeRealpath = (p: string): string => {
@@ -292,7 +294,7 @@ const createReviewPlugin = (
       path: resolveExportPath(radixPkg.root, "./core", "dist/radix-core.module.js"),
     }));
 
-    build.onResolve({ filter: /^@project\/(gfxItems|gfx|gfxResolve|gfxDesign|fxlib)\.ts$/ }, (args) => {
+    build.onResolve({ filter: /^@project\/(gfxItems|gfx|gfxResolve|gfxDesign|fxlib|compareDraw|compare)\.ts$/ }, (args) => {
       const rel = args.path.slice("@project/".length);
       const target = resolve(projectSrc, rel);
       // The film's graphics bring its whole brand file with them. A pack has none, so its page leaves both out.
@@ -358,6 +360,8 @@ const createReviewPlugin = (
     });
 
     build.onLoad({ filter: /.*/, namespace: optNamespace }, (args) => {
+      if (args.path === "@project/compareDraw.ts") return { contents: "export const createComparison = undefined;" };
+      if (args.path === "@project/compare.ts") return { contents: "export {};" };
       if (args.path === "@project/plyStream.ts") return { contents: "export {};" };
       if (args.path === "@project/gfxItems.ts") {
         return { contents: "export const GFX = { items: [] };\n", loader: "js" };
@@ -396,7 +400,7 @@ const script = (js: Uint8Array): Script => ({ js, hash: createHash("sha256").upd
 export const pagePackage = (name: string, projectDir: string): string => resolvePreferredPackage(name, resolve(projectDir)).root;
 
 /** `stand` is the viewer page of a pack. Its bytes leave this machine, so esbuild's path comments are taken out. */
-export const createPageBuild = async (projectDir: string, entry: "main" | "stand" = "main"): Promise<PageBuild> => {
+export const createPageBuild = async (projectDir: string, entry: keyof typeof ENTRIES = "main"): Promise<PageBuild> => {
   const root = resolve(projectDir);
   const projectSrc = resolve(root, "src");
   const threePkg = resolvePreferredPackage("three", root);
@@ -419,7 +423,8 @@ export const createPageBuild = async (projectDir: string, entry: "main" | "stand
     }
   };
   const ctx = await context({
-    entryPoints: [entry === "main" ? entryFile : resolve(import.meta.dirname, "page/stand/main.ts")],
+    dropLabels: entry === "compare" ? [] : ["splatComparePage"],
+    entryPoints: [ENTRIES[entry]],
     bundle: true,
     format: "iife",
     target: "es2022",
@@ -430,7 +435,15 @@ export const createPageBuild = async (projectDir: string, entry: "main" | "stand
     ...packOptions,
   });
 
+  // The comparison has no watcher of its own. Check its actual input files
+  // on request, including page modules that the project watcher cannot see.
+  const inputs = new Map<string, number | undefined>();
+  const stamp = (path: string) => statSync(path, { throwIfNoEntry: false })?.mtimeMs;
   return {
+    ...(entry === "compare" && { changed: () => {
+      for (const [path, time] of inputs) if (stamp(path) !== time) return true;
+      return false;
+    } }),
     rebuild: async () => {
       // Export only GFX so the template's unused EXAMPLE items are shaken out.
       const detection = await build({
@@ -444,7 +457,13 @@ export const createPageBuild = async (projectDir: string, entry: "main" | "stand
       if (!out) {
         throw new Error("esbuild produced no output for page bundle");
       }
-      const worker = await buildWorker();
+      if (entry === "compare") {
+        inputs.clear();
+        for (const path of Object.keys(res.metafile.inputs)) {
+          if (!path.startsWith("splat-review-") && !path.includes("node_modules/")) inputs.set(path, stamp(path));
+        }
+      }
+      const worker = entry === "compare" ? undefined : await buildWorker();
       return { ...script(out.contents), worker, ...describeBundle(root, res.metafile.inputs, arrow) };
     },
     dispose: async (): Promise<void> => {
