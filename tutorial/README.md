@@ -27,8 +27,8 @@ In a terminal, in this repository's folder:
 node tutorial/start.mjs --scan <the downloaded .ply>
 ```
 
-It makes a folder `queensboro-tutorial` beside the scan and opens the film in your browser. The scan is linked, so it takes
-no extra space. Run the same command next time to go on where you stopped. To put the folder somewhere else on the same
+It makes a folder `queensboro-tutorial` beside the scan and opens the film in your browser. The scan is linked, so it is
+not copied. The window keeps a decoded copy of about 1 GB in that folder, so the next start is faster. Run the same command next time to go on where you stopped. To put the folder somewhere else on the same
 drive, add `--folder <where>`.
 
 **With your agent.** Open this repository's folder in your agent (the Claude desktop app can do this) and paste:
