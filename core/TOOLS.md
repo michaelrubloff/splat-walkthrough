@@ -27,6 +27,20 @@ For example, `{"name":"signal","view":2,"box":[220,100,265,170]}`. Use the same 
 inside `grow` or `cut`. Check the cell and size changes. Saved shapes describe sampled surfaces.
 Agent confirmations count for drafts. User confirmations require the user's own words.
 
+`export` writes a spreadsheet (CSV), JSON and a USD scene with one named box per object, in meters. It takes only the
+objects the user confirmed. `--all` makes a draft with every object and its status, for you and the user: do not send a
+draft to a client. People are left out unless the entry's `mayAppear` is `true`. Each export gets a new version number
+and no file is ever overwritten. Read the names, notes and flags in the files before sending them.
+The files hold boxes, not exact shapes. Sizes are as good as the scan's scale, and this is not a survey. Positions,
+also `room_height_m`, are the middle of the box. Three frames appear in them:
+- Scan: the coordinates of the PLY the project reads. `worldFromScan` takes them to the world.
+- World: meters, `y` up, the floor at 0. Each place of a film has its own, so each place gets its own USD file.
+- Room: `u` and `v` on the floor and the height above it. `worldFromRoom` takes (u, height, v, 1) to the world. In the
+  USD, the place's transform does this and each box is placed in the room, with X = u, Y = up and Z = v.
+
+The JSON matrices are lists of rows for column vectors. USD writes the same matrices transposed. Blender shows the boxes
+gray until you choose Viewport Shading, Color, Attribute.
+
 ## Files you rewrite for each scan
 
 | File | Stage | What it holds |
@@ -206,6 +220,7 @@ tools/objects.py subject <id>       print a SUBJ line for blocking.ts
 tools/objects.py check [--offset N]  show review marks first and report overlap after scan or frame changes
 tools/objects.py confirm <id> ... --by agent   confirm for drafts
 tools/objects.py confirm <id> ... --by user --said "<their words>"   record user approval
+tools/objects.py export [--format csv|json|usda|all] [--all]   the user-confirmed objects as files in out/objects/
 tools/roomplan.py <out.png> [tl]    room-aligned plan with the subjects and, optionally, the camera path
 tools/summary.py <out> <plan> ...   scouting summary sheet (plan + captioned stills + notes), for a question to the user
 ```
