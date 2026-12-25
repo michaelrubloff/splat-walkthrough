@@ -970,6 +970,101 @@ class ModelTests(Survey):
     def run_model(self):
         return self.run_tool("tools/objects_model.py", "run", "--words", "chair, green sign")
 
+    def test_offline_default(self):
+        for name in ("Survey.tsx", "Composition.tsx"):
+            shutil.copyfile(ROOT/"adapters/remotion/src"/name, self.root/"src"/name)
+        self.script("""
+import objects_model as m
+from unittest.mock import patch
+assert m.drawing(o.ROOT, 'auto') == 'renderer'
+with patch.object(m, 'render', side_effect=AssertionError('unexpected render')):
+    m.main(['run'])
+assert o.json.loads((o.ROOT/'tools/out/objects/model/job.json').read_bytes())['draw'] == 'cpu'
+""")
+        self.assertIn("network", self.run_tool("tools/objects_model.py", "run", "--help"))
+        self.assertIn("renderer", self.run_tool("tools/objects_model.py", "run", "--help"))
+
+    def test_cards_follow_saved_cells(self):
+        self.run_model()
+        self.script("""
+import objects_model as m
+from PIL import Image
+folder = o.ROOT/'tools/out/objects/model'
+data = o.json.loads(folder.with_suffix('.json').read_bytes())
+c, other = data['candidates']
+cameras = m.room_views(o.json.loads((folder/'views.json').read_bytes()), data['frame'])
+def tile():
+    m.cards(folder, [c], o, cameras)
+    with Image.open(folder/'card-1.jpg') as picture:
+        return np.array(picture)[:190,:500]
+original = tile()
+c['masks'] = other['masks']
+assert np.array_equal(original, tile())
+picture = np.full((810,1440,3), 30, 'u1')
+picture[:,:720,2] = 220
+Image.fromarray(picture).save(folder/'view-00.png')
+left = tile()
+c['shape'] = other['shape']
+right = tile()
+assert left[:,:,2].mean() > right[:,:,2].mean() + 15
+assert ((left[:,:,0] > 130) & (left[:,:,1] > 100)).sum() > 100
+""")
+
+    def test_shared_card_depth(self):
+        self.run_model()
+        self.script("""
+import objects_model as m
+from unittest.mock import patch
+folder = o.ROOT/'tools/out/objects/model'
+candidates = o.json.loads(folder.with_suffix('.json').read_bytes())['candidates']
+cameras = o.json.loads((folder/'job.json').read_bytes())['views']
+with patch.object(m,'depth',wraps=m.depth) as read:
+    m.cards(folder, candidates, o, cameras)
+    assert read.call_count == 1, read.call_count
+""")
+
+    def test_model_view_confidence(self):
+        self.run_model()
+        self.script("""
+path = o.ROOT/'tools/out/objects/model.json'
+data = o.json.loads(path.read_bytes())
+c = data['candidates'][0]
+mask, = c['masks']
+c['masks'] += [dict(mask, view=i, camera=dict(mask['camera'], x=i/100)) for i in range(1,10)]
+c['views'] = 10
+o.atomic(path, data)
+o.atomic(path.with_suffix('.stamp'), dict(scan=o.place_record(0)['scan'], digest=o.digest(data)))
+""")
+        text = self.batch(dict(m=1, name="panel"))
+        entry, = self.read()["objects"]
+        self.assertEqual(entry["model"]["views"], 10)
+        self.assertGreater(entry["confidence"]["score"], .6)
+        for output in (text, self.cli("list")):
+            self.assertIn("10 views", output)
+            self.assertIn(f"{entry['confidence']['score']:.2f}", output)
+            self.assertNotIn("seen once", output)
+        self.batch(dict(id="panel", replace=dict(m=2)))
+        self.assertIn("seen once", self.cli("list"))
+        self.batch(dict(id="panel", grow=dict(m=1)))
+        self.assertNotIn("seen once", self.cli("list"))
+
+    def test_run_sweeps_abandoned_work_only(self):
+        folder = self.model.with_suffix("")
+        old = folder/"tmp12345678"
+        old.mkdir(parents=True)
+        self.write(old/"job.json", dict(mode="run", weights=str(self.root/"store/segment-1/weights"),
+                                        views=[{}], draw="cpu", low=False, prompts=[], place=0))
+        self.write(old/"views.json", [{}])
+        fresh = folder/"run.part-a_b12345"
+        fresh.mkdir()
+        unrelated = folder/"tmpabcdefgh"
+        unrelated.mkdir()
+        (unrelated/"note").touch()
+        (folder/"run.part-almost").mkdir()
+        self.run_model()
+        self.assertFalse(old.exists() or fresh.exists())
+        self.assertTrue((unrelated/"note").exists() and (folder/"run.part-almost").is_dir())
+
     def batch(self, *items, fail=False):
         self.write("batch.json", items)
         return self.cli("add", "--batch", "batch.json", fail=fail)

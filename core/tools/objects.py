@@ -394,6 +394,11 @@ def extent(p, center, size, yaw):
 def score(e):
     conf = e["confidence"]
     flags = e.setdefault("flags", [])
+    if "model" in e and conf["name"] in ("once", "seen"):
+        # Count distinct cameras, including on entries saved before multi-view scoring.
+        conf["name"] = "once" if e["model"]["views"] == 1 else "seen"
+        if conf["name"] == "seen" and "seen once" in flags:
+            flags.remove("seen once")
     if any(c["kind"] == "floor" for c in e.get("cuts", [])):
         e["cuts"] = [c for c in e["cuts"] if c["kind"] != "floor"]
         if not e["cuts"] and "clipped" in flags:
@@ -845,15 +850,24 @@ def add(doc, k, batch):
              for key, line in lines.items()], CONFIDENCE)
 
 
+def model_views(e):
+    if "model" not in e:
+        return ""
+    count = e["model"]["views"]
+    return f" {count} view" + ("" if count == 1 else "s")
+
+
 def description(e, before=None):
+    c = e["confidence"]
+    seen = model_views(e)
     if before:
         shape, size = before
         delta = e["shape"]["cells"] - shape["cells"]
+        detail = f" score {c['score']:.2f}{seen}" if seen else ""
         if shape["digest"] == e["shape"]["digest"]:
-            return f"{e['id']} unchanged"
+            return f"{e['id']} unchanged{detail}"
         change = ",".join(f"{x:+.2f}" for x in np.subtract(e["size"], size))
-        return f"{e['id']} {delta:+d} cells, size change {change}m"
-    c = e["confidence"]
+        return f"{e['id']} {delta:+d} cells, size change {change}m{detail}"
     reasons = ["position"] if c["position"] < DOUBTFUL else []
     if c["score"] < DOUBTFUL and not reasons and not e.get("flags"):
         reasons.append("coverage")
@@ -861,7 +875,7 @@ def description(e, before=None):
         reasons.append("name")
     reasons.extend(e.get("flags", []))
     warning = (" ? " if c["score"] < DOUBTFUL else " ") + ", ".join(reasons)
-    return f"{e['number']} {e['id']}  score {c['score']:.2f}{warning} {cut_text(e)}".rstrip()
+    return f"{e['number']} {e['id']}  score {c['score']:.2f}{seen}{warning} {cut_text(e)}".rstrip()
 
 
 def color_words(rgb):
@@ -944,7 +958,7 @@ def ask(doc, args):
         identity = f"{e['id']} {e['name']}"
         if len(identity) > 80:
             identity = f"{e['name']} p{e['place']}#{e['number']}"
-        label = f"{identity} {e['confidence']['score']:.2f}{state}{mark} {warning}".rstrip()
+        label = f"{identity} {e['confidence']['score']:.2f}{model_views(e)}{state}{mark} {warning}".rstrip()
         detail = f" p{e['place']} {pos} {e['colors'][0]['hex']}"
         lines.append(label + detail if len(label + detail) <= 90 else label)
     if args.command == "find":

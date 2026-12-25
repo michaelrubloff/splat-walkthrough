@@ -724,3 +724,135 @@ with patch.object(m,'launch') as launch:
             assert False
     assert not launch.called
 """)
+
+
+class Live(Isolated):
+    def test_lock_before_gpu_probe(self):
+        self.script("""
+del os.environ['SPLAT_SEGMENT_WORKER']
+target.mkdir(parents=True)
+with m.lock(m.worker_slot(target)), patch.object(m,'gpu',side_effect=AssertionError('GPU probe')):
+    try:
+        m.run(target,None)
+    except ValueError as e:
+        assert 'busy' in str(e)
+    else:
+        assert False
+""")
+
+    def test_renderer_requires_explicit_choice(self):
+        text = self.script("""
+root = Path.cwd()
+(root/'src').mkdir()
+for name in ('Survey.tsx','Composition.tsx'):
+    shutil.copyfile(tools.parents[1]/'adapters/remotion/src'/name,root/'src'/name)
+def draw(target, args):
+    m.pictures(root,root,[dict(x=3)],m.drawing(root,args.draw))
+with patch.object(m,'run',side_effect=draw), patch.object(m,'render') as render:
+    m.main(['run','--draw','auto'])
+    assert not render.called
+    m.main(['run','--draw','renderer'])
+    render.assert_called_once()
+""")
+        self.assertIn("network", text)
+
+    def test_parent_pipe_and_worker_lock(self):
+        self.script("""
+import time
+script = f'''import sys, time
+from pathlib import Path
+sys.path.insert(0, {str(tools)!r})
+from segment import worker
+def wait(*args):
+    Path('working').touch()
+    time.sleep(15)
+worker.execute = wait
+worker.main(Path('job.json'))
+'''
+target.mkdir(parents=True)
+Path('job.json').write_bytes(json.dumps(dict(mode='test', weights=str(target/'weights'), low=False)).encode())
+with subprocess.Popen([sys.executable, '-I', '-c', script], stdin=subprocess.PIPE) as child:
+    try:
+        child.stdin.write(b'1')
+        child.stdin.flush()
+        until = time.monotonic()+8
+        while not Path('working').exists():
+            assert child.poll() is None and time.monotonic()<until
+            time.sleep(.05)
+        with patch.object(m,'run_locked') as start, patch.object(m,'discard') as remove:
+            for call in (lambda: m.run(target,None), lambda: m.status(target,True,True)):
+                try:
+                    call()
+                except ValueError as exc:
+                    assert 'busy' in str(exc)
+                else:
+                    assert False, 'live worker ignored'
+            assert not start.called and not remove.called
+        child.stdin.close()
+        assert child.wait(timeout=5) != 0
+        with patch.object(m,'run_locked') as start:
+            m.run(target,None)
+            start.assert_called_once()
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=3)
+""")
+
+    def test_supervised_launch(self):
+        self.script("""
+script = "import sys; print('worker ready',flush=True); assert sys.stdin.buffer.read(1)==b'1'"
+m.launch([sys.executable,'-I','-c',script],Path('worker.log'),timeout=4,views=1)
+""")
+
+    def test_abrupt_worker_failure(self):
+        self.script("""
+try:
+    m.launch([sys.executable,'-I','-c',"print('detect 3'); raise SystemExit(7)"],
+             Path('worker.log'),timeout=5,views=4)
+except ValueError as e:
+    assert all(word in str(e) for word in ('worker failed','7','detect view 3')), str(e)
+else:
+    assert False
+""")
+
+    def test_download_progress(self):
+        self.script("""
+import io
+data = b'abcdef'
+pin = dict(url='https://hf.co/file?private',bytes=len(data),sha256=m.hashlib.sha256(data).hexdigest())
+with patch.object(m.urllib.request,'build_opener') as opener, patch.object(m,'BUFFER',2), \\
+     patch('sys.stderr',new_callable=io.StringIO) as output:
+    opener.return_value.open.return_value = io.BytesIO(data)
+    m.download(pin,Path('weights'))
+    text = output.getvalue()
+    assert 'hf.co' in text and 'private' not in text and '2/6' in text and '6/6' in text, text
+""")
+
+    def test_summary_truncation(self):
+        text = self.script("""
+c = dict(m=1,suggested='gate',views=4,listed=[],overlaps=[],partial=[])
+m.summary([c]*53,[dict(n=i,size=[],partial=[]) for i in range(10)])
+""")
+        self.assertIn("37 omitted", text)
+        self.assertIn("model.json", text)
+        self.assertLessEqual(len(text.splitlines()), 27)
+
+    def test_package_check_local_core(self):
+        self.script("""
+sys.path.remove(str(tools))
+while str(tools) in sys.path:
+    sys.path.remove(str(tools))
+sys.modules.pop('scanin',None)
+sys.path.insert(0,str(tools.parents[1]/'tools'))
+import check_env as check
+check.SKILL = Path.cwd()
+Path('tools').mkdir()
+Path('core/tools').mkdir(parents=True)
+Path('core/tools/scanin.py').write_text('raise AssertionError()')
+Path('tools/new_scan.py').write_text('import scanin, missing_demo_package')
+for project in (None, Path('other')):
+    check.results.clear()
+    check.check_packages(False,project)
+    assert len(check.results)==1 and 'missing_demo_package' in check.results[0]['what'], check.results
+""")
