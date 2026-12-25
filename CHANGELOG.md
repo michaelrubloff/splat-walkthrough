@@ -10,6 +10,8 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- New: a [tutorial](tutorial/README.md) on Queensboro Plaza. `node tutorial/start.mjs --scan <file>` makes a practice film and opens the review window. It needs Node and the downloaded scan, no Python or ffmpeg. The start page and the snow level are open; `--list` shows which levels your copy can do.
+- New: `node review/review.mts pack <project> --out <folder> --credit "<text>" --license "<text>"` writes a folder that shows a film in a browser with its looks and no editing. `node serve.mjs` in that folder opens it on this computer. Nothing is uploaded. Films with graphics, portals or several places are refused for now. Not yet drawn on a graphics card in a test.
 - A film can start from a compressed PLY, SPZ, SOG (`.sog` or its `meta.json`), `.splat`, `.ksplat`, LCC or LCC2 scan. `new_scan.py --scan <file>` converts it to a standard PLY beside the project and links that; `--ply` still works. The scan itself is never changed, and a second film reuses the converted file `[scan-formats]`. A plain PLY is linked as before, with no conversion and no download.
 - The first scan that needs converting downloads the converter, `splat-transform` 3.13.1. It takes about 250 MB in `~/splat-engines` (`SPLAT_ENGINES` moves it), once per machine.
 - These formats store rounded values, so some quality is lost. Use the original PLY if you have it. On Queensboro Plaza (10,911,308 splats), converting a 273 MB SPZ v4 produced a 2.58 GB PLY.
