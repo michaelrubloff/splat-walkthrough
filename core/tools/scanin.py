@@ -639,6 +639,36 @@ def _spz_at_limit(ply, bits):
     return False
 
 
+SPZ_BITS = 12  # the converter always writes positions with this many fractional bits
+
+
+def export_spz(ply, out, store=None):
+    """Write a plain PLY as SPZ. `out` must not exist. The PLY is only read."""
+    ply, out = Path(ply), Path(out)
+    count = check_plain(ply, check_payload=True)
+    if _spz_at_limit(ply, SPZ_BITS):
+        raise ScanError(f"{ply.name} has splats beyond {2 ** (23 - SPZ_BITS):,} units, farther out than SPZ can store. "
+                        "They would come back in the wrong place.")
+    temp = out.with_name(f".scan.part-{uuid.uuid4().hex}.spz")
+    with tempfile.TemporaryFile() as log:
+        try:
+            command = converter(store)
+            _run([*command, str(ply), str(temp)], log)
+            counts, _ = _inspect(command, temp, log)
+            if counts[0] != count:
+                raise ScanError(f"Wrong splat count: expected {count}, got {counts[0]}")
+            if _spz_fractional_bits(temp) != SPZ_BITS:
+                raise ScanError("The converter wrote SPZ positions at an unexpected scale")
+            try:
+                os.link(temp, out)
+            except FileExistsError:
+                raise ScanError(f"{out} already exists") from None
+        except (ScanError, OSError, KeyboardInterrupt) as exc:
+            raise ScanError(_diagnostic(exc, log)) from None
+        finally:
+            temp.unlink(missing_ok=True)
+
+
 def _convert(path, folder, base, identity, lod, store, say, log, spz_bits):
     command = converter(store)
     kind = identity["format"]
