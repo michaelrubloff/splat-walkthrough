@@ -349,9 +349,13 @@ def main(argv=None):
     write(os.path.join(dest, ".forked_from"),
           f"{src}\n{datetime.datetime.now().isoformat(timespec='seconds')}\nengine: {engine}\n")
 
+    # Skip another capture's inventory at copy time, including unused shape files.
+    inventory = any((Path(src) / path).exists() for path in ("src/objects.json", "src/objects"))
     # Overlay the adapter on the core, retaining empty starter folders.
     for s in sources:
         for relative in starter_entries(s):
+            if not same_scan and (relative == Path("src/objects.json") or relative.is_relative_to("src/objects")):
+                continue
             source = Path(s) / relative
             target = Path(dest) / relative
             if source.is_dir():
@@ -516,13 +520,16 @@ Updated: {datetime.date.today().isoformat()}, after: the project was made (Stage
     print(f"  public/scene.ply -> {ply} (hard link)")
     if not starter:
         if same_scan:
+            if inventory:
+                kept_files.extend(["src/objects.json", "src/objects/"])
             if kept_files:
                 print(f"  same scan as '{old}': kept {', '.join(kept_files)}")
         else:
+            reset = " Omitted src/objects.json and src/objects/." if inventory else ""
             reason = (f"'{old}' has no public/scene.ply" if not os.path.isfile(src_ply)
                       else f"--ply differs from '{old}'s public/scene.ply")
             print(f"  WARNING: {reason}; wrote neutral placeholders for src/scene.json and src/generated/ "
-                  f"({', '.join(GENERATED_PLACEHOLDERS)}). Re-survey this scan (Stage 1) and regenerate autofocus, "
+                  f"({', '.join(GENERATED_PLACEHOLDERS)}).{reset} Re-survey this scan (Stage 1) and regenerate autofocus, "
                   f"floor and exposure before rendering.")
     if renamed:
         print(f"  output names {old}_ -> {name}_ in: {', '.join(renamed)}")

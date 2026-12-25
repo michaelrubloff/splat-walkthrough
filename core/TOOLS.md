@@ -8,11 +8,18 @@ usage at the top of the file. The commands are the same in PowerShell and in a m
 existing project with `tools/new_scan.py --from <project>`, `src/scene.json` and `src/generated/` (`afdepth.json`,
 `floor.json`, `floors.json`, `exposure.json`, `survey.json`) are kept if `--ply` is the same scan as the source's
 `public/scene.ply`, and reset to neutral placeholders with a warning when the scan differs.
+The optional inventory (`src/objects.json` and `src/objects/`) comes along only for the same scan.
+For `objects.py propose` and `list`, follow the printed `--offset` to skip that many entries.
+A positive proposal offset reads the saved page set. Run without an offset to refresh it.
+The score reflects name evidence, position and surface coverage. A question mark flags entries
+for inspection. Cuts are estimated distances in meters from the remaining edge to a removed plane.
+Use a smaller `--box` to search an area where the proposal limit excluded smaller groups.
 
 ## Files you rewrite for each scan
 
 | File | Stage | What it holds |
 |---|---|---|
+| `src/objects.json`, `src/objects/` | 1 | optional inventory and measured shapes written by `tools/objects.py` |
 | `src/scene.json` | 1 | capture → world (scale, flipX, rot, floor) and the room frame (C, A, N, with a note saying what they are); for a film of several places also the other places, the portals, a sky file and the far plane |
 | `src/blocking.ts` | 2 | the walk: subjects, route, gaze keys, leans, the move mode (`MOVE`, `GLIDE`), the shape and lens (`SHAPE`, `LENS_HFOV`, `LENS_MODE`), the background (`BACKGROUND`), the turn cap (`TURN_PEAK_DEG`); each portal's clock (`PORTAL_KEYS`) and the rings' look (`PORTAL_LOOK`) |
 | `src/brand.json` | 2–3 | titles, lower third, end card, colors and logos, from the real identity of the place or organization |
@@ -175,6 +182,12 @@ tools/plan.py [X0,X1,Z0,Z1]         clearance map (obstacles 0.25-2.2 m above th
 tools/mkviews.py ...                scouting views -> src/generated/survey.json, then render them (ENGINE.md, Survey)
 tools/sheet.py <dir> <prefix>       contact sheets of the Survey frames
 tools/pick.py <view> px,py          what is under a Survey pixel: world, room frame, height, distance
+tools/objects.py propose [--box u0,u1,v0,v1] [--offset N]  find up to 128 groups and page through them
+tools/objects.py add --batch <file>  name groups or mark Survey pixels in JSON. The tool measures each object.
+tools/objects.py list [--place <name|index>] [--offset N]  list measured objects and confidence warnings
+tools/objects.py find "<words>"     find up to five objects by name, color or proximity
+tools/objects.py subject <id>       print a SUBJ line for blocking.ts
+tools/objects.py check              report overlap with saved shapes and move them after calibration changes
 tools/roomplan.py <out.png> [tl]    room-aligned plan with the subjects and, optionally, the camera path
 tools/summary.py <out> <plan> ...   scouting summary sheet (plan + captioned stills + notes), for a question to the user
 ```
