@@ -1,6 +1,7 @@
 """core/tools/previewscan.py: the reduced copy looks like its scan, says what it is, and never touches the source."""
+import _thread
 import contextlib
-import importlib
+import importlib.util
 import io
 import json
 import os
@@ -65,7 +66,6 @@ def weights(c):
 
 class Case(unittest.TestCase):
     def setUp(self):
-        import _thread
         timer = threading.Timer(60, _thread.interrupt_main)
         timer.daemon = True
         timer.start()

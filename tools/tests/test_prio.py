@@ -1,10 +1,12 @@
 """tools/prio.py: a render keeps the computer awake, and is otherwise the same command."""
+import _thread
 import contextlib
 import importlib.util
 import io
 import os
 import subprocess
 import sys
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -15,7 +17,15 @@ prio = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(prio)
 
 
-class KeepAwake(unittest.TestCase):
+class Bounded(unittest.TestCase):
+    def setUp(self):
+        timer = threading.Timer(60, _thread.interrupt_main)
+        timer.daemon = True
+        timer.start()
+        self.addCleanup(timer.cancel)
+
+
+class KeepAwake(Bounded):
     def test_macos_starts_caffeinate_for_the_render(self):
         calls = []
         prio.keep_awake(4321, "darwin", lambda args, **kw: calls.append((args, kw)))
@@ -44,7 +54,7 @@ class KeepAwake(unittest.TestCase):
             self.assertEqual(int(done.stdout), pid)
 
 
-class Run(unittest.TestCase):
+class Run(Bounded):
     def test_exit_code_and_output_are_the_commands(self):
         code = "import sys; print('out'); print('err', file=sys.stderr); sys.exit(7)"
         done = prio.run([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -55,8 +65,9 @@ class Run(unittest.TestCase):
 
 
 @unittest.skipUnless(os.name == "nt", "Windows' execution state")
-class WindowsAwake(unittest.TestCase):
+class WindowsAwake(Bounded):
     def setUp(self):
+        super().setUp()
         patch = mock.patch.object(prio, "_execution_state")
         self.state = patch.start()
         self.addCleanup(patch.stop)
