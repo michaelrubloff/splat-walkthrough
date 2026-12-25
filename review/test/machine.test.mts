@@ -224,15 +224,23 @@ test("without nvidia-smi the registry gives a separate card's total memory, neve
   assert.deepEqual((await windows(three, memory)).gpu, card("NVIDIA RTX PRO 6000", 97887, 2));
   assert.deepEqual((await windows(three.replaceAll("\n", "\r\n"), memory.replaceAll("\n", "\r\n"))).gpu,
     card("NVIDIA RTX PRO 6000", 97887, 2));
-  for (const name of ["AMD Radeon RX 7800 XT", "Intel(R) Arc(TM) A770 Graphics", "AMD Radeon Pro W7600"]) {
+  for (const name of ["AMD Radeon RX 7800 XT", "Intel(R) Arc(TM) A770 Graphics", "Intel(R) Arc(TM) B580 Graphics", "Intel(R) Arc(TM) A370M Graphics",
+    "Intel(R) Arc(TM) Pro A40 Graphics", "AMD Radeon Pro W7600", "AMD Radeon RX 6800M", "AMD Radeon RX 7600S", "AMD Radeon RX Vega 56"]) {
     assert.deepEqual((await windows(names(name), sizes({ 0: "0x400000000" }))).gpu, card(name, 16384, 1));
   }
   const two = await windows(names("AMD Radeon RX 6400", "AMD Radeon RX 7800 XT"), sizes({ 0: "0x100000000", 1: "0x400000000" }));
   assert.deepEqual(two.gpu, card("AMD Radeon RX 7800 XT", 16384, 2));
+  // A built-in chip may report more memory than the card beside it.
+  const laptop = await windows(names("Intel(R) Arc(TM) 140V GPU (16GB)", "NVIDIA GeForce RTX 4050 Laptop GPU"),
+    sizes({ 0: "0x480000000", 1: "0x180000000" }));
+  assert.deepEqual(laptop.gpu, card("NVIDIA GeForce RTX 4050 Laptop GPU", 6144, 2));
 });
 
 test("a built-in chip is reported with the system's memory", { timeout: 15_000 }, async () => {
-  for (const name of ["AMD Radeon(TM) Graphics", "AMD Radeon(TM) 780M", "AMD Radeon 890M Graphics", "Intel(R) UHD Graphics 770", "Intel(R) Iris(R) Xe Graphics"]) {
+  for (const name of ["AMD Radeon(TM) Graphics", "AMD Radeon(TM) 780M", "AMD Radeon 890M Graphics", "AMD Radeon(TM) 8060S Graphics",
+    "AMD Radeon(TM) Vega 8 Graphics", "AMD Radeon(TM) RX Vega 10 Graphics", "AMD Radeon(TM) Vega 3 Mobile Graphics", "AMD Radeon(TM) R7 Graphics",
+    "Intel(R) UHD Graphics 770", "Intel(R) Iris(R) Xe Graphics", "Intel(R) Arc(TM) Graphics", "Intel(R) Arc(TM) 140V GPU (16GB)",
+    "Intel(R) Arc(TM) Pro 140T GPU", "Arc(TM) 140V GPU"]) {
     assert.deepEqual((await windows(names(name), sizes({ 0: "0x20000000" }))).gpu, { index: null, gpuCount: 1, name,
       memoryTotalMiB: 32768, memoryUsedMiB: 12288, memoryFreeMiB: 20480, unified: true, source: "windows" }, name);
   }

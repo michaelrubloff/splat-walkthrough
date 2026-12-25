@@ -186,9 +186,11 @@ const parseRegValues = (stdout: string, value: string): Map<string, string> => {
   return found;
 };
 
+/** Makers use one family name for both kinds: Intel's separate cards are Arc with an A or B number, and AMD's built-in
+ * chips are Radeon with no RX or Pro before the number. A name missed here only costs a wrong label: see computeVerdict. */
 const isBuiltIn = (name: string): boolean =>
-  (/\bintel\b/i.test(name) && !/\barc\b/i.test(name)) ||
-  /\bradeon(\(tm\))?\s+(graphics$|\d+M\b)/i.test(name);
+  (/\b(intel|arc)\b/i.test(name) && !/\barc\b.*\b[AB]\d{2,3}M?\b/i.test(name)) ||
+  /\bradeon(\(tm\))?\s+(graphics$|\d+[MS]\b|(rx\s+)?vega\s+\d{1,2}\s+(mobile\s+)?graphics\b|r\d\s+graphics\b)/i.test(name);
 
 /** The display adapters that report memory. A built-in chip's figure is shared system memory, not its own. */
 export const parseWindowsAdapters = (

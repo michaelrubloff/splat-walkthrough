@@ -997,7 +997,18 @@ test("computeVerdict on a separate card with unknown free memory, and on shared 
     ({ gpuMiB, gpuSource: "estimated", systemMiB: 1024, diskMiB: 1024, diskSource: "rule-of-thumb" });
   const card = makeMachine({ platform: "win32", gpu: { index: null, gpuCount: 1, name: "AMD Radeon RX 7800 XT",
     memoryTotalMiB: 16384, memoryUsedMiB: null, memoryFreeMiB: null, unified: false, source: "windows" } });
-  assert.equal(computeVerdict(need(20000), card).kind, "not_enough");
+  // The registry's size may belong to a chip that shares memory, or to a card that is gone. It warns and never blocks.
+  assert.deepEqual(computeVerdict(need(20000), card), { kind: "tight",
+    message: "Tight on GPU memory: needs about 20 GB of GPU memory; Windows reports 16 GB for AMD Radeon RX 7800 XT." });
+  assert.equal(computeVerdict({ ...need(20000), systemMiB: 1e6 }, card).kind, "not_enough", "system memory is known");
+  assert.equal(computeVerdict({ ...need(20000), diskMiB: 1e9 }, card).kind, "not_enough", "so is the disk");
+  const smi = makeMachine({ gpu: { ...card.gpu, source: "nvidia-smi" } });
+  assert.equal(computeVerdict(need(20000), smi).kind, "not_enough");
+  for (const free of [30000, null]) {
+    const chip = makeMachine({ platform: "win32", systemMemoryTotalMiB: 32768, systemMemoryFreeMiB: free, gpu: { ...card.gpu,
+      name: "AMD Radeon(TM) Graphics", memoryTotalMiB: 32768, memoryFreeMiB: free, unified: true } });
+    assert.equal(computeVerdict(need(32000), chip).kind, "tight");
+  }
   assert.deepEqual(computeVerdict(need(8000), card),
     { kind: "could_not_check", message: "Could not check GPU memory on this computer." });
 
