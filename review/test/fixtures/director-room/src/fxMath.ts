@@ -34,6 +34,7 @@ export const FX_SAVE = {
   ripple: { save: "yes", sentence: "The ripple freezes at the chosen moment." },
   night: { save: "partly", sentence: "Night colors and the lit pick stay. Stars and the sky cannot be saved." },
   snow: { save: "partly", sentence: "Settled snow uses this lens position. Haze and falling flakes cannot be saved." },
+  grade: { save: "yes", sentence: "The grade is saved into the splats' colors." },
   pattern: {
     save: "yes", sentence: "The pattern freezes at the chosen moment.",
     volumetric: { save: "partly", sentence: "Each copy adds splats. Added copies lose their view-dependent shine." },
@@ -48,7 +49,7 @@ export const FX_SAVE = {
 // ---- constants shared by the GLSL functions and the TypeScript evaluators ----
 
 /** Kinds that also change a sky file drawn with the place (its light and weather; nothing of it is moved). */
-export const FX_ON_SKY: readonly FxItem["kind"][] = ["night", "snow"];
+export const FX_ON_SKY: readonly FxItem["kind"][] = ["night", "snow", "grade"];
 
 /** Smooth turning sine flow field used by dissolve drift. */
 export const FX_FLOW = {
@@ -67,7 +68,7 @@ export const FX_FLOW = {
   scale: 0.5,
 } as const;
 
-/** Rec. 601 luma weights used by scan, night and snow. */
+/** Rec. 601 luma weights used by scan, night, snow and grade. */
 export const FX_LUMA: readonly [number, number, number] = [0.299, 0.587, 0.114];
 
 /** Dissolve-to-dust constants. */
@@ -193,6 +194,9 @@ export const FX_SNOW = {
   flakeGroundFadeTop: 0.5,
 } as const;
 
+/** Grade constants. `knee` keeps the color of what is nearly black from being multiplied up. */
+export const FX_GRADE = { knee: 0.02, chromaMax: 2 } as const;
+
 /** Unroll-twist constants. */
 export const FX_UNROLL = {
   twistJitter: 0.3,
@@ -261,6 +265,58 @@ const smooth64 = (x: number): number => {
   const c = Math.min(1, Math.max(0, x));
   return c * c * (3 - 2 * c);
 };
+
+export type Grade = Pick<FxItemOf<"grade">, "tone" | "saturation" | "shadows" | "mids" | "highlights" | "amount">;
+
+/** A color shift without its brightness: the tone curve alone sets how light the result is. */
+export const gradeShift = (c: readonly number[]): [number, number, number] => {
+  const y = c[0] * FX_LUMA[0] + c[1] * FX_LUMA[1] + c[2] * FX_LUMA[2];
+  return [c[0] - y, c[1] - y, c[2] - y];
+};
+
+/** The arithmetic `gradeFormula` needs, for numbers or for shader nodes. `keep` stores a value that is read again. */
+export type GradeMath<T> = {
+  num(x: number): T; add(a: T, b: T): T; sub(a: T, b: T): T; mul(a: T, b: T): T; div(a: T, b: T): T;
+  min(a: T, b: T): T; max(a: T, b: T): T; keep(a: T): T;
+};
+
+/**
+ * The grade of one color `c` (as stored, sRGB-encoded) at weight `w`. The numbers below and the shader (src/fx.tsl.ts)
+ * both run this text, and tools/lookgrade.py is held to it by a test. The tone curve gives the new brightness `u`
+ * for the old one `y`; color strength follows it; then each tone range is shifted. It works on differences from the
+ * color, so a grade that changes nothing returns it exactly. What lies over white or under black is carried through.
+ */
+export function gradeFormula<T>(m: GradeMath<T>, c: readonly [T, T, T], grade: Grade, w: T): [T, T, T] {
+  const { num, add, sub, mul, div, min, max, keep } = m;
+  const zero = num(0), one = num(1);
+  const clamp = (x: T) => min(max(x, zero), one);
+  const b = c.map(v => keep(clamp(v)));
+  const y = keep(add(add(mul(b[0], num(FX_LUMA[0])), mul(b[1], num(FX_LUMA[1]))), mul(b[2], num(FX_LUMA[2]))));
+  const lift = grade.tone.map((v, k) => v - k / 8);
+  let d = num(lift[0]);
+  for (let k = 0; k < 8; k++) d = add(d, mul(num(lift[k + 1] - lift[k]), clamp(sub(mul(y, num(8)), num(k)))));
+  d = keep(d);
+  const u = keep(add(y, d));
+  const v = keep(sub(one, u));
+  const knee = num(FX_GRADE.knee);
+  const chroma = keep(sub(mul(num(grade.saturation), min(num(FX_GRADE.chromaMax), div(add(u, knee), add(y, knee)))), one));
+  // Pure black and pure white stay neutral.
+  const edge = min(one, mul(num(8), min(u, v)));
+  const low = keep(mul(edge, mul(v, v))), mid = keep(mul(edge, mul(num(2), mul(u, v)))), high = keep(mul(edge, mul(u, u)));
+  const amount = keep(mul(num(grade.amount), w));
+  const channel = (i: number) => {
+    const shift = add(add(mul(low, num(grade.shadows[i])), mul(mid, num(grade.mids[i]))), mul(high, num(grade.highlights[i])));
+    const g = add(b[i], add(add(d, mul(sub(b[i], y), chroma)), shift));
+    return add(c[i], mul(sub(clamp(g), b[i]), amount));
+  };
+  return [channel(0), channel(1), channel(2)];
+}
+
+const NUMBERS: GradeMath<number> = {
+  num: x => x, add: (a, b) => a + b, sub: (a, b) => a - b, mul: (a, b) => a * b, div: (a, b) => a / b,
+  min: Math.min, max: Math.max, keep: a => a,
+};
+export const gradeColor = (c: readonly [number, number, number], grade: Grade, w: number) => gradeFormula(NUMBERS, c, grade, w);
 
 /** Film seconds and an ordered, fixed list of capture cues for one place. Weight is
  * the fall/grow envelope times the remaining dawn/melt envelope. Fog is per meter.

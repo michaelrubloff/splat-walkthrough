@@ -115,6 +115,7 @@ export const PORTAL_LOOK: PortalLook | null = {
 //   { kind: "scan", at: 2.0, from: [0.0, 0.0, 0.0], dir: [1, 0], speed: 12, depth: 14 }
 //   { kind: "night", at: 3.0, fall: 2.5, stars: { count: 2500, radius: 400 } }
 //   { kind: "snow", at: 1.0, grow: 4.0 }
+//   { kind: "grade", at: 1.0, grow: 2.5, amount: 0.7, saturation: 0.8, shadows: [-0.02, 0.0, 0.06] }
 //   { kind: "unroll", at: 0.5, from: [0.0, 0.0, 1.4], dir: [1, 0], speed: 5 }
 //   { kind: "ripple", at: { a: ["arr", 1], o: 0.3 }, from: [4.0, 0.0, 0.0], speed: 3.2, amp: 0.2, wave: 2.1, life: 3.4 }
 //   { kind: "pattern", mode: "girihDecagon", at: 1, back: 8, ramp: 2, from: [4, 0, 1.5], settings: { frequency: 2.5 } }

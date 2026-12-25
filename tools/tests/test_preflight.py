@@ -109,11 +109,11 @@ class PreflightEngineTests(unittest.TestCase):
         shutil.copytree(ROOT / "review/test/fixtures/spark-minimal", project, dirs_exist_ok=True)
         blocking = project / "src/blocking.ts"
         starter = blocking.read_text(encoding="utf-8")
-        for kind in ("pattern", "morph"):
+        for kind in ("pattern", "morph", "grade"):
             write(blocking, starter.replace("EFFECTS: FxCue[] = []", f'EFFECTS: FxCue[] = [{{kind: "{kind}"}}]'))
             result = run_preflight(project)
             self.assertEqual(result.returncode, 1)
-            self.assertIn("pattern and morph effects need the Radix engine", result.stdout)
+            self.assertIn("pattern, morph and grade effects need the Radix engine", result.stdout)
 
     def test_playcanvas_refuses_morph_even_with_radix_phone_in_shared_core(self) -> None:
         project = self.make_dir()
@@ -122,11 +122,11 @@ class PreflightEngineTests(unittest.TestCase):
         blocking = project / "src/blocking.ts"
         starter = blocking.read_text(encoding="utf-8")
         write(blocking, starter + '\nexport const EFFECTS = [ /* {kind:"pattern"} */ ];\n')
-        self.assertNotIn("pattern and morph effects need the Radix engine", run_preflight(project).stdout)
+        self.assertNotIn("pattern, morph and grade effects need the Radix engine", run_preflight(project).stdout)
         write(blocking, starter + '\nexport const EFFECTS = [{kind:"morph"}];\n')
         result = run_preflight(project)
         self.assertEqual(result.returncode, 1)
-        self.assertIn("pattern and morph effects need the Radix engine", result.stdout)
+        self.assertIn("pattern, morph and grade effects need the Radix engine", result.stdout)
 
     def make_dir(self) -> Path:
         temp = tempfile.TemporaryDirectory()

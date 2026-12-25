@@ -1,7 +1,7 @@
 import { TSL, type TslNode as N } from "@sparkjsdev/radix";
 import {
   FX_DISSOLVE as Dissolve, FX_FLOW as Flow, FX_HASH as Hash, FX_LUMA, FX_NIGHT as Night, FX_RIPPLE as Ripple,
-  FX_SCAN as Scan, FX_SNOW as Snow, FX_UNROLL as Unroll, weatherEnvelope,
+  FX_SCAN as Scan, FX_SNOW as Snow, FX_UNROLL as Unroll, gradeFormula, weatherEnvelope, type Grade, type GradeMath,
 } from "./fxMath.ts";
 
 const { If, abs, asin, clamp, cos, cross, dot, exp, float, length, max, min, mix, mod,
@@ -227,6 +227,22 @@ export function fxSnowFlakeSplat(i: N, t: N, cam: N, t0: N, grow: N, tMelt: N, m
   const scl = vec3(g.z.mul(Snow.flakeScaleSpan).add(Snow.flakeScaleBase));
   const alpha = float(Snow.flakeAlpha).mul(step(g.x, w)).mul(nearFade).mul(smoothstep(0, Snow.flakeGroundFadeTop, p.y.sub(ground)));
   return { pos: p, scl, rgba: vec4(vec3(...Snow.flakeRgb), alpha) };
+}
+
+const GRADE_NODES: GradeMath<N> = {
+  num: x => float(x), add: (a, b) => a.add(b), sub: (a, b) => a.sub(b), mul: (a, b) => a.mul(b), div: (a, b) => a.div(b),
+  min: (a, b) => min(a, b), max: (a, b) => max(a, b), keep: a => a.toVar(),
+};
+
+/** Only the color changes. src/fxMath.ts gradeFormula is the arithmetic, shared with the CPU. */
+export function fxGradeSplat(t: N, t0: N, grow: N, tClear: N, clearS: N, grade: Grade, fields: FxFields) {
+  const { rgba } = fields;
+  const w = weatherWeight(t, t0, grow, tClear, clearS).toVar();
+  If(w.greaterThan(0), () => {
+    const c = rgba.rgb.toVar();
+    rgba.rgb.assign(vec3(...gradeFormula(GRADE_NODES, [c.r, c.g, c.b], grade, w)));
+  });
+  return fields;
 }
 
 // GLSL twin: fxUnrollSplat.

@@ -13,7 +13,7 @@ test("every kind has hold, field and save rules", { timeout: 1000 }, () => {
     assert.ok(morph);
     // @ts-expect-error Omitting a kind must not compile.
     const incomplete: Record<FxItem["kind"], unknown> = rest;
-    assert.equal(Object.keys(incomplete).length, 7);
+    assert.equal(Object.keys(incomplete).length, 8);
   }
   assert.equal(FIELD_CLASS.night["pick.reach"], "sized");
   assert.equal(FX_SAVE.snow.save, "partly");

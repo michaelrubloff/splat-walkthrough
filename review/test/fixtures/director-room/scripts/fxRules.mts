@@ -106,9 +106,10 @@ export function checkFx(film: FxFilm, emit: Say, limitsOf: (place: number) => { 
       if (hasSky && it.sky) say("WARN", `${name}: this place has a sky file, which covers the "sky" backdrop: leave one of them out`);
     }
     if (it.kind === "snow" && it.tMelt < 1e9 && it.tMelt <= it.t0) say("FAIL", `${name}: it melts before it starts`);
+    if (it.kind === "grade" && it.tClear < FX_NEVER && it.tClear <= it.t0) say("FAIL", `${name}: it clears before it starts`);
     // Splat positions are stored as 16-bit floats unless src/scene.json asks for more: fine near the world's origin
     // (no stepping measured 15 m out), coarser far from it (by the format: 3 cm steps beyond 32 m, 6 cm beyond 64 m)
-    if (it.kind !== "night" && !(SCENE as { extSplats?: boolean }).extSplats) {
+    if (it.kind !== "night" && it.kind !== "grade" && !(SCENE as { extSplats?: boolean }).extSplats) {
       const p = camPositionAt(Math.min(Math.max(it.t0, 0), DURATION_S));
       const far = Math.max(Math.abs(p.x), Math.abs(p.z));
       if (far > 32) say("WARN", `${name}: the lens is ${far.toFixed(0)} m from the world's origin, where splat positions are coarse: set "extSplats": true in src/scene.json or what the effect moves will step`);

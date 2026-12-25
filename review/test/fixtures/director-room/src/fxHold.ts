@@ -3,12 +3,13 @@ import { FX_NEVER, type FxItem } from "./track.ts";
 
 type HoldRule =
   | { type: "steady"; rise: "fall" | "grow" | "ramp"; factor: number; starsFactor?: number;
-      end: "tDawn" | "tMelt" | "tBack"; cueEnd: "dawn" | "melt" | "back" }
+      end: "tDawn" | "tMelt" | "tClear" | "tBack"; cueEnd: "dawn" | "melt" | "clear" | "back" }
   | { type: "passes"; sentence: string };
 
 export const FX_HOLD = {
   night: { type: "steady", rise: "fall", factor: 1, starsFactor: 1 + FX_NIGHT.starsFallDelay, end: "tDawn", cueEnd: "dawn" },
   snow: { type: "steady", rise: "grow", factor: 1, end: "tMelt", cueEnd: "melt" },
+  grade: { type: "steady", rise: "grow", factor: 1, end: "tClear", cueEnd: "clear" },
   pattern: { type: "steady", rise: "ramp", factor: 1, end: "tBack", cueEnd: "back" },
   dissolve: { type: "passes", sentence: "The dissolve passes once." },
   scan: { type: "passes", sentence: "The scan passes once." },

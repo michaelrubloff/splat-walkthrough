@@ -145,6 +145,9 @@ test("settings include resolver defaults, formulas, starter values and required 
   assert.equal(setting("snow", "meltS")?.default, "grow");
   assert.equal(setting("dissolve", "edge")?.default, "0.7");
   assert.equal(setting("pattern", "ramp")?.default, "4");
+  assert.equal(setting("grade", "grow")?.default, "2.5");
+  assert.equal(setting("grade", "clearS")?.default, "grow");
+  assert.equal(setting("grade", "tone")?.default, "[0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1]");
   assert.equal(setting("morph", "radius")?.default, "1000");
   assert.equal(setting("morph", "softness")?.default, "0.5");
   assert.equal(setting("morph", "style")?.default, "clean");
@@ -191,7 +194,7 @@ test("joins project rows and exposes searchable families, IDs and examples for e
   const result = libraryForFilm(film);
   assert.deepEqual(result.entries.find(e => e.id === "pattern")?.patternDefaults, PATTERN_DEFAULTS);
   assert.deepEqual(result.entries.filter(e => e.group === "Effects").map(e => e.id),
-    ["dissolve", "scan", "night", "snow", "unroll", "ripple", "pattern", "morph"]);
+    ["dissolve", "scan", "night", "snow", "grade", "unroll", "ripple", "pattern", "morph"]);
   for (const [id, labels, families] of [["pattern", PATTERN_LABEL, PATTERN_FAMILY], ["morph", MASK_LABEL, MASK_FAMILY]] as const) {
     const entry = result.entries.find(e => e.id === id)!;
     const modes = entry.modeGroups!.flatMap(g => g.modes.map(m => ({ ...m, family: g.family })));
@@ -327,7 +330,7 @@ test("cueFromExample parses dissolve, every Effects catalog entry, and edge case
   assert.equal(cueFromExample, cueFromExamplePure);
   const copy = readCatalogCopy();
   const effects = copy.entries.filter(e => e.group === "Effects");
-  assert.equal(effects.length, 8);
+  assert.equal(effects.length, 9);
 
   const dissolve = effects.find(e => e.id === "dissolve")!;
   assert.deepEqual(cueFromExample(dissolve.example), {
