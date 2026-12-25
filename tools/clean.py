@@ -16,7 +16,8 @@ usage: python -I <skill>/tools/clean.py <project> [<project> ...] [--deps] [--fr
              stay, numbered photographs and stills among them. Survey views (out/ or tools/out/ sv*, survey*)
              are kept
   --caches   what the tools make again by themselves: local splat caches, the bundle cache (node_modules/.cache),
-             the HyperFrames and PlayCanvas page builds, the review window's decoded scan, __pycache__
+             the HyperFrames and PlayCanvas page builds, the review window's decoded scan, reduced preview copies of
+             a scan (tools/previewscan.py), __pycache__
   --shared-caches  separately list the decoded captures in SPLAT_CACHE or ~/splat-cache. Only complete entries
              with scene.py's matching manifest qualify. Without an age limit this selects every such entry.
   --older-than DAYS  only with --caches or --shared-caches. Keep an item if any file in it was modified in
@@ -34,7 +35,7 @@ screen's frames, the voice and the sound bed), the files in out/ itself (masters
 versions/, src/, scripts/, tools/*.py, tts/ (voice takes), vendor/, README.md, STATE.md, the package files, the
 review window's notes and history, the .venv-tts link, every file in tools/out that no row names (the walk's JSON,
 the clearance map, the patches, the render logs preflight reads), and a scan file anywhere that has no other hard
-link. What else is large in out/, tools/out/ and review/out/ is listed as kept. A file with another hard link (the
+link, except a copy that tools/previewscan.py made and marked. What else is large in out/, tools/out/ and review/out/ is listed as kept. A file with another hard link (the
 scan in hyperframes/, a screen's frames there) frees nothing and counts as 0. Links are removed as links; nothing
 is deleted through one.
 Exit code 1 if something could not be deleted (a render or the review window may have it open: run it again when
@@ -524,6 +525,53 @@ def splat_rows(root, cutoff, category):
     return rows
 
 
+PREVIEWS = "review/out/preview-scans"
+PREVIEW_MARK = b"comment splat-walkthrough preview copy, not for final renders\n"
+
+
+def preview_copy(path):
+    """The files of a reduced copy that tools/previewscan.py finished: a PLY with its mark and a record that fits it,
+    neither a link nor shared with another name. Anything else in that folder is somebody's scan, and stays."""
+    path = Path(path)
+    note = path.with_name(path.name + ".json")
+    try:
+        for part in (path, note):
+            st, link = lstat_link(part)
+            if link or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                return None
+        with path.open("rb") as f:
+            head = f.read(512)
+        record = json.loads(note.read_bytes()) if note.stat().st_size <= 4096 else None
+        if (head.startswith(b"ply\n") and PREVIEW_MARK in head.split(b"element ", 1)[0] and isinstance(record, dict)
+                and record.get("format") == "splat-walkthrough-preview-scan"
+                and record.get("bytes") == path.stat().st_size):
+            return [path, note]
+    except (OSError, ValueError, RecursionError):
+        pass
+    return None
+
+
+def file_bytes(paths):
+    return sum(os.lstat(p).st_size for p in paths if os.path.lexists(p))
+
+
+def preview_row(project, cutoff):
+    folder = real_folder(project, PREVIEWS)
+    if folder is None:
+        return None
+    try:
+        names = sorted(p for p in folder.iterdir() if p.suffix.lower() == ".ply")
+    except OSError:
+        return None
+    copies = [c for c in map(preview_copy, names) if c and (cutoff is None or old_enough(c[0], cutoff))]
+    if not copies:
+        return None
+    paths = [p for c in copies for p in c]
+    return {"category": "caches", "what": f"{PREVIEWS}/ (reduced copies of a scan, for looking only)",
+            "recreated": "tools/previewscan.py", "paths": paths, "items": len(copies), "previews": copies,
+            "bytes": file_bytes(paths), "files": len(paths), "linked": 0, "scans": []}
+
+
 def plan(project, cats, cutoff=None):
     """The rows of the categories in `cats` for one project, and what stays. Only what was asked for is looked at:
     a --deps run does not walk the renders, and a --drafts run does not walk node_modules. What else is large is
@@ -545,6 +593,9 @@ def plan(project, cats, cutoff=None):
                 row["cutoff"] = cutoff
             rows = [r for r in rows if r["paths"]]
         rows += splat_rows(real_folder(project, "tools/out"), cutoff, "caches")
+        previews = preview_row(project, cutoff)
+        if previews:
+            rows.append(previews)
     claimed = {os.path.normcase(str(p)) for r in rows for p in r["paths"]}
     nm = deps_row(project) if "deps" in cats else None
     if nm:
@@ -557,13 +608,25 @@ def plan(project, cats, cutoff=None):
         rows = [r for r in rows if not (r["category"] == "caches" and r["what"].startswith("node_modules/"))]
     rows.sort(key=lambda r: CATEGORIES.index(r["category"]))
     for r in rows:
-        r.update(measure(r["paths"]))
+        if "previews" not in r:
+            r.update(measure(r["paths"]))
     return rows, (kept_rows(project, claimed) if len(cats) == len(CATEGORIES) else [])
 
 
 def apply_row(project, row, failures):
     if "cutoff" in row and (through_link(project) or not is_project(project)):
         failures.append((project, "project changed since it was listed"))
+        return
+    if "previews" in row:
+        for copy in row["previews"]:
+            if not deletable(project, copy[0]) or preview_copy(copy[0]) != copy:
+                failures.append((copy[0], "copy changed since it was listed"))
+                continue
+            try:
+                for path in copy:
+                    delete_file(path)
+            except OSError as exc:
+                failures.append((copy[0], str(exc)))
         return
     if "manifest" in row:
         entry, = row["paths"]
@@ -789,8 +852,9 @@ def main(argv=None):
             for row in reversed(rows):  # node_modules last
                 apply_row(project, row, failures)
             for row in rows:
-                left = measure([p for p in row["paths"] if os.path.lexists(p)])
-                row["freed"] = max(0, row["bytes"] - left["bytes"])
+                left = [p for p in row["paths"] if os.path.lexists(p)]
+                left = file_bytes(left) if "previews" in row else measure(left)["bytes"]
+                row["freed"] = max(0, row["bytes"] - left)
         engine = "shared splat cache" if a.shared_caches else deps.engine_of(project)
         results.append({"project": project, "engine": engine, "rows": rows, "kept": kept})
 

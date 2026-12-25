@@ -83,6 +83,19 @@ for (const [name, bytes, sh] of fixtures) {
   });
 }
 
+test("reads a reduced preview copy as Radix does", async () => {
+  // The header that core/tools/previewscan.py writes. tools/tests/test_previewscan.py checks it on the tool's side.
+  const names = [..."x y z f_dc_0 f_dc_1 f_dc_2".split(" "), ...Array.from({ length: 9 }, (_, i) => `f_rest_${i}`),
+    ..."opacity scale_0 scale_1 scale_2 rot_0 rot_1 rot_2 rot_3".split(" ")];
+  const header = new TextEncoder().encode(["ply", "format binary_little_endian 1.0",
+    "comment splat-walkthrough preview copy, not for final renders", "element vertex 40",
+    ...names.map(name => `property float ${name}`), "end_header", ""].join("\n"));
+  const rows = new Uint8Array(Float32Array.from({ length: 40 * names.length }, (_, i) => ((i * 37) % 101) / 50 - 1).buffer);
+  const bytes = Uint8Array.of(...header, ...rows);
+  const { splats } = await SplatFiles.decode(bytes);
+  assert.deepEqual((await decodePlyStream(chunks(bytes, 777))).toTransferable(), splats.toTransferable());
+});
+
 test("unsupported formats can use the regular loader", async () => {
   const { splats } = await SplatFiles.decode(ply(standard, 10));
   const compressed = await SplatFiles.encode(splats, "compressed-ply");
