@@ -100,6 +100,17 @@ def resolve_side(spec, target, repo=ROOT):
     return target, f"{spec} ({run_tool(['git', '-C', repo, 'log', '-1', '--format=%h %s', commit])})"
 
 
+def behind(base, branch, repo=ROOT):
+    """A warning when the branch lacks commits of its base: their changes would show as the branch's differences."""
+    try:
+        count = int(run_tool(["git", "-C", repo, "rev-list", "--count", "--end-of-options", f"{branch}..{base}"]))
+        start = run_tool(["git", "-C", repo, "merge-base", base, branch])[:10]
+    except (ParityError, ValueError):
+        return ""  # a side is a folder, or they share no history
+    return (f"The branch lacks {count} commit{'s' if count != 1 else ''} of its base, so a difference may come from the base. "
+            f"To see the branch's own, use --base {start}, where it started.") if count else ""
+
+
 def ready_review(root, exported, own=ROOT / "review"):
     """Give an exported checkout's review window its packages: this checkout's, when the lockfiles match. A folder that
     someone named is never written to."""
@@ -349,6 +360,9 @@ def check(a):
         for side in SIDES:
             run.checkouts[side], info[side] = resolve_side(getattr(a, side), work / f"{side}-source")
             print(f"{side}: {info[side]}", flush=True)
+        if note := behind(a.base, a.branch):
+            info["note"] = note
+            print(note, flush=True)
         run.prepare()
         prepared = time.monotonic()
         print(f"{len(units)} comparisons, prepared in {prepared - started:.0f} s", flush=True)

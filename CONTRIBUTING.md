@@ -41,6 +41,8 @@ Set `SPLAT_PARITY_KIT` to that folder. The three checks used most, each with a n
     python -I tools/parity.py run --base origin/main --branch HEAD --checks time --out <folder>    # ms per frame
 
 - `HEAD` checks the last commit. To include uncommitted changes, give the checkout's folder instead (`--branch .`).
+- A branch that is behind its base shows the base's newer changes as differences. The report says so and names the commit
+  to use as `--base` instead.
 - `--quick` runs three films instead of all. `--backends webgl2` forces WebGL2. `--help` lists the rest.
 - Read `report.md`. For each frame that differs it gives the largest and mean pixel difference and a crop of both sides.
 - Only one check uses the GPU at a time on a machine. For any other GPU work beside it, take the same lock:

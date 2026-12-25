@@ -106,6 +106,8 @@ def markdown(run, rows):
              f"{count('failed')} failed, in {run['seconds'] / 60:.1f} min.", "",
              f"- Base: {run['base']}", f"- Branch: {run['branch']}", f"- GPU at the start: {run['gpu']}", "",
              "| Check | Film | Engine | Backend | Frame | Result |", "|---|---|---|---|---|---|"]
+    if run.get("note"):
+        lines[-2:-2] = [f"**{run['note']}**", ""]
     for row in rows:
         lines.append(f"| {row['check']} | {row['film']} | {row['engine']} | {row['backend']} | {row.get('frame', '')} | {cell(row)} |")
     return "\n".join(lines) + "\n"

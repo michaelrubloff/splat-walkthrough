@@ -444,6 +444,16 @@ class SideTests(Folder):
         self.assertEqual([path.name for path in root.iterdir()], [mine.name])
         self.assertTrue((mine / "profile").is_dir())
 
+    def test_a_branch_behind_its_base_is_said(self):
+        self.git("branch", "feature")
+        self.assertEqual(parity.behind("HEAD", "feature", self.repo), "")
+        self.git("commit", "-q", "-a", "-m", "Second")
+        note = parity.behind("HEAD", "feature", self.repo)
+        self.assertIn("lacks 1 commit of its base", note)
+        self.assertEqual(parity.behind(str(self.repo), "feature", self.repo), "")
+        info = {"base": "a", "branch": "b", "gpu": "c", "seconds": 1, "note": note}
+        self.assertIn(f"- GPU at the start: c\n\n**{note}**\n\n| Check |", compare.markdown(info, []))
+
     def test_review_packages(self):
         own, root = self.folder / "own", self.folder / "exported"
         for review in (own, root / "review"):
