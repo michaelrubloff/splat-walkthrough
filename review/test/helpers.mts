@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
   cpSync,
@@ -14,8 +15,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import type { PageBuild } from "../src/build.mts";
 import type { NewNote } from "../src/notes.mts";
+import type { ServerOptions } from "../src/server.mts";
 
 export const REVIEW_DIR = resolve(import.meta.dirname, "..");
 export const REVIEW_NODE_MODULES = resolve(REVIEW_DIR, "node_modules");
@@ -48,6 +52,61 @@ export const guardFixtures = (root: string): void => {
   });
 };
 guardFixtures(FIXTURES_DIR);
+
+/**
+ * The limit of a test that starts a process, a server or a bundle, and the one of a single wait inside a test. Only a
+ * real fault reaches them: they say nothing about speed, so a loaded machine passes too.
+ */
+export const SLOW = { timeout: 120_000 };
+export const WAIT_MS = 60_000;
+
+/** A process id that belongs to no process: Linux ids never go that high, and the id of a process that has just ended can be given out again. */
+export const DEAD_PID = 0x7ffffffc;
+
+/** Waits for a condition; `what` is named when it never comes. Checks at least once more after the deadline has passed. */
+export const eventually = async (what: string, ok: () => boolean | Promise<boolean>, ms = WAIT_MS): Promise<void> => {
+  const end = performance.now() + ms;
+  for (;;) {
+    const late = performance.now() >= end;
+    if (await ok()) return;
+    assert.ok(!late, `timed out after ${ms} ms waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+};
+
+/**
+ * Starts a window for a test. Its clean-up is registered before the start and waits for it, so a test that runs out of
+ * time while the window is starting leaves no server behind (that would keep the whole run from ending). `after` runs
+ * once the window is closed: remove the project there. `close` may be called early, and more than once.
+ */
+export const serve = async (
+  t: TestContext,
+  o: ServerOptions,
+  after?: () => void | Promise<void>,
+): Promise<{ url: string; close: () => Promise<void> }> => {
+  if (t.signal.aborted) {
+    await after?.();
+    throw new Error("the test is over: no window is started");
+  }
+  // Passed on as it is: a test may give options with getters.
+  const starting = import("../src/server.mts").then(({ startServer }) => startServer(o));
+  let closing: Promise<void> | undefined;
+  const close = () => (closing ??= starting.then((s) => s.close()));
+  t.after(async () => {
+    try {
+      if (await starting.then(() => true, () => false)) await close();
+    } finally {
+      await after?.();
+    }
+  });
+  return { url: (await starting).url, close };
+};
+
+/** A page build for tests that never read the page bundle or its hash: a real one takes seconds. */
+export const stubPageBuild = (hash = "stub"): PageBuild => ({
+  rebuild: async () => ({ hash, js: new Uint8Array(), report: { arrow: false, holds: [] } }),
+  dispose: async () => {},
+});
 
 export const TEST_PROJECT: string = process.env.REVIEW_TEST_PROJECT || RADIX_FIXTURE;
 export const TEST_GLIDE: string | undefined = process.env.REVIEW_TEST_GLIDE || undefined;
