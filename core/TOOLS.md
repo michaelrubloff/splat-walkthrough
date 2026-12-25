@@ -30,7 +30,8 @@ Agent confirmations count for drafts. User confirmations require the user's own 
 `export` writes a spreadsheet (CSV), JSON and a USD scene with one named box per object, in meters. It takes only the
 objects the user confirmed. `--all` makes a draft with every object and its status, for you and the user: do not send a
 draft to a client. People are left out unless the entry's `mayAppear` is `true`. Each export gets a new version number
-and no file is ever overwritten. Read the names, notes and flags in the files before sending them.
+and no file is ever overwritten. Read the names, notes, flags and the scale source (`scaleFrom`) in the files before
+sending them. The user's yes covers an object's name, position, size, turn and shape, not its note, kind or flags.
 The files hold boxes, not exact shapes. Sizes are as good as the scan's scale, and this is not a survey. Positions,
 also `room_height_m`, are the middle of the box. Three frames appear in them:
 - Scan: the coordinates of the PLY the project reads. `worldFromScan` takes them to the world.
