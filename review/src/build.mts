@@ -400,6 +400,7 @@ export const createPageBuild = async (projectDir: string): Promise<PageBuild> =>
   const ctx = await context({
     entryPoints: [entryFile],
     bundle: true,
+    loader: { ".woff2": "dataurl" }, // the project's src/fonts/
     format: "iife",
     target: "es2022",
     write: false,

@@ -109,6 +109,7 @@ await build({
   format: "iife",
   target: "es2022",
   alias: { "splat-track": trackPath },
+  loader: { ".woff2": "dataurl" }, // src/fonts/: inside the page, so a render needs no network
   outfile: resolve(comp, "assets/app.js"),
   logLevel: "warning",
 });
