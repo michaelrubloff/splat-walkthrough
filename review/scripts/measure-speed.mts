@@ -9,7 +9,7 @@ import type { ReviewState } from "../src/page/main.ts";
 import { closeChrome, connect, headlessChrome, launchChrome, type Chrome } from "./cdp.mts";
 import { inspect } from "./liveWindow.mts";
 import {
-  median, parseSpeedOptions, plan, rowLine, stats, table, usage, type Row, type SpeedOptions, type SpeedRun, type WindowName,
+  median, openingProblem, parseSpeedOptions, plan, rowLine, stats, table, usage, type Row, type SpeedOptions, type SpeedRun, type WindowName,
 } from "./speed-cases.mts";
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err)).split("\n")[0];
@@ -102,11 +102,10 @@ async function measureRun(run: SpeedRun, o: SpeedOptions, base: string, signal: 
         await page.settled(["exact", "sharpening"]);
         await sleep(20);
       }
-      const copies = page.console.filter(line => line.startsWith("[timing] open:cache "));
-      if (!copies.length || copies.some(line => line.endsWith(" miss"))) {
-        throw Error("no saved copy of the scan was used: open the window once, wait until review/out/scan-cache is written, and run this case again");
-      }
-      return { ...await about(), marks: page.marks };
+      const found = await about(); // A full first picture has logged both its marks by now.
+      const problem = openingProblem(run.query, page.marks, page.console);
+      if (problem) throw Error(problem);
+      return { ...found, marks: page.marks };
     }
     await page.settled();
     if (!await page.evaluate("typeof window.__review.measure === 'function'")) throw Error("This window's page has no measuring hook");
@@ -171,10 +170,10 @@ export async function run(o: SpeedOptions) {
         if (r.profile === "used") {
           profile = profiles.get(r.window);
           if (!profile) profiles.set(r.window, profile = mkdtempSync(join(tmpdir(), "speed-profile-")));
-          // One open that is not recorded, so the browser holds this window's compiled GPU programs.
-          const key = r.window + r.query;
-          if (!warmed.has(key)) await measureRun(r, o, base, stop.signal, profile);
-          warmed.add(key);
+        }
+        if (r.warmUp && !warmed.has(r.warmUp)) {
+          await measureRun(r, o, base, stop.signal, profile);
+          warmed.add(r.warmUp);
         }
         row.busy = await gpuBusy();
         if (row.busy !== null && row.busy > 10) console.warn(`${r.id}: something else is using ${row.busy}% of the graphics card`);

@@ -7,9 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { checkFrames, parseFirstPictureOptions, watchScript } from "../scripts/check-first-picture.mts";
+import { checkFrames, firstCapture, firstPictureProblems, parseFirstPictureOptions, watchScript, type Seen } from "../scripts/check-first-picture.mts";
 import { launchChrome, type Chrome } from "../scripts/cdp.mts";
-import { frameList, median, parseSpeedOptions, percentile, plan, rowLine, stats, table, type Row } from "../scripts/speed-cases.mts";
+import { frameList, median, openingProblem, parseSpeedOptions, percentile, plan, rowLine, stats, table, type Row } from "../scripts/speed-cases.mts";
 import { measureFrames, type MeasureTarget } from "../src/page/measure.ts";
 import { readStoredSize } from "../src/page/previewShape.ts";
 import { measureOptions } from "../src/page/timing.ts";
@@ -73,9 +73,35 @@ test("every case of the study is there with its window, sizes and settings", bou
 
 test("opens repeat --runs times, --from moves the frames and a case can be picked twice", bounded, () => {
   const { runs } = plan(parse("--cases", "b2, A8,B2", "--runs", "3", "--from", "20"));
-  assert.deepEqual(runs.map(r => r.id + "/" + r.run), ["A8/1", ...["B2/1", "B2/2", "B2/3"], ...["B2/1", "B2/2", "B2/3"]]);
+  assert.deepEqual(runs.map(r => r.id + "/" + r.run), ["A8/1", "B2/1", "B2/1", "B2/2", "B2/2", "B2/3", "B2/3"]);
   assert.equal(runs[0].label, "full, jump from 79 to 20");
   assert.deepEqual(runs[0].spec!.frames, [79, 20]);
+});
+
+test("the two ways of opening take turns, and neither is the first to read the scan from the disk", bounded, () => {
+  const { runs } = plan(parse("--cases", "B1,B2,B3,B5", "--runs", "2"));
+  const of = (id: string) => runs.filter(r => r.id === id);
+  for (const id of ["B1", "B2", "B3"]) {
+    assert.deepEqual(of(id).map(r => [r.run, r.query]),
+      [[1, "timing=1&firstpicture=0"], [1, "timing=1"], [2, "timing=1&firstpicture=0"], [2, "timing=1"]]);
+  }
+  // One open that is not recorded comes before the first run of each warm-up name.
+  const ways = (id: string) => new Set(of(id).map(r => r.warmUp));
+  assert.ok(runs.every(r => r.warmUp));
+  assert.equal(ways("B1").size, 1);
+  assert.equal(ways("B2").size, 2); // A used profile also holds each way's compiled GPU programs.
+  assert.equal(ways("B3").size, 1);
+  assert.equal(new Set(runs.map(r => r.warmUp)).size, 5);
+  assert.ok(plan(parse("--cases", "A1")).runs.every(r => r.warmUp === undefined));
+});
+
+test("an open that did not do what its label says is a failure, not a time", bounded, () => {
+  const hit = ["[timing] open:cache scene.ply hit"], held = "timing=1&measure=1&rest=hold";
+  assert.equal(openingProblem(held, { "first-frame": 1 }, hit), undefined);
+  assert.match(openingProblem(held, { "first-frame": 1, "exact-frame": 1 }, hit)!, /view-dependent color was not left out/);
+  assert.equal(openingProblem("timing=1", { "first-frame": 1, "exact-frame": 2 }, hit), undefined);
+  assert.match(openingProblem("timing=1", { "first-frame": 1 }, [])!, /no saved copy/);
+  assert.match(openingProblem("timing=1", { "first-frame": 1 }, [...hit, "[timing] open:cache b.ply miss"])!, /no saved copy/);
 });
 
 test("a case without its window is listed as not run", bounded, () => {
@@ -195,6 +221,40 @@ test("the check picks the size the window reads, and notes each badge state once
     change();
   }
   assert.deepEqual([...window.__badgeStates!], ["loading", "sharpening", "drawing", "exact"]);
+});
+
+test("the first capture asks for the picture, a still and a thumbnail at once, and notes what the badge said", bounded, async () => {
+  let polls = 0;
+  const asked: string[] = [], open: (() => void)[] = [];
+  const reader = (name: string) => () => {
+    asked.push(name);
+    return new Promise<string>(resolve => open.push(() => resolve(name)));
+  };
+  const window = { __review: { canvasPng: reader("png"), still: reader("still"), thumbnail: reader("thumbnail"),
+    state: () => ({ ready: ++polls > 2, exact: open.length ? "exact" : "sharpening", frame: 7 }) } };
+  const result = runInNewContext(firstCapture, { window, setTimeout, Error }) as Promise<object>;
+  for (let i = 0; i < 200 && asked.length < 3; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  open.forEach(fn => fn());
+  assert.deepEqual({ ...await result }, { status: "sharpening", frame: 7, png: "png", still: "still", thumbnail: "thumbnail" });
+});
+
+test("the check fails unless the first capture was asked for while the scan was sharpening", bounded, () => {
+  const seen = (more: Partial<Seen> = {}): Seen => ({ frame: 0, status: "exact", badge: ["loading", "exact"], still: "a", thumbnail: "b", ...more });
+  const staged = seen({ status: "sharpening", badge: ["loading", "sharpening", "exact"] });
+  assert.deepEqual(firstPictureProblems("staged", seen(), staged), []);
+  assert.deepEqual(firstPictureProblems("plain", seen(), seen()), []);
+  const one = (expect: "staged" | "plain", whole: Seen, usual: Seen, message: RegExp) => {
+    const problems = firstPictureProblems(expect, whole, usual);
+    assert.equal(problems.length, 1, problems.join("; "));
+    assert.match(problems[0], message);
+  };
+  one("staged", seen(), { ...staged, status: "exact" }, /asked for while the badge read exact/);
+  one("staged", seen(), { ...staged, still: "x" }, /still/);
+  one("staged", seen(), { ...staged, thumbnail: "x" }, /thumbnail/);
+  one("staged", seen(), { ...staged, frame: 3 }, /different frames/);
+  one("plain", seen(), staged, /badge read sharpening/);
+  one("staged", staged, staged, /firstpicture=0/);
+  assert.match(firstPictureProblems("staged", seen(), seen()).join(), /never read sharpening/);
 });
 
 function measured(t: { mock: { fn: typeof test.mock.fn } }, timestamps = true) {

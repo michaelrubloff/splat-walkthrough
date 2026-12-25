@@ -9,9 +9,10 @@ import { withPage, type Opened } from "./measure-speed.mts";
 export const usage = `Usage: node scripts/check-first-picture.mts --port <n> --expect staged|plain --out <new dir>
        [--size 720p|1080p|4K] [--browser <chrome>] [--headed] [--timeout <seconds>]
 
-Opens a running, idle review window twice: with ?firstpicture=0, which waits for the whole scan, and as usual. A capture
-asked for the moment the window is ready, and the first, middle and last frame, must have identical pixels both times.
---expect staged fails unless the badge read "sharpening". --expect plain fails if it did. Open the window once before,
+Opens a running, idle review window twice: with ?firstpicture=0, which waits for the whole scan, and as usual. A capture, a
+still and a note thumbnail asked for the moment the window is ready, and the first, middle and last frame, must be
+identical both times. --expect staged fails unless the badge read "sharpening" when they were asked for. --expect plain
+fails if it ever did. Open the window once before,
 so that its saved decoded scan is there. A staged run also saves the labeled first picture beside the full one.`;
 
 export function parseFirstPictureOptions(args: string[]) {
@@ -46,14 +47,30 @@ export const watchScript = (size: string) => `(() => {
 })()`;
 
 // In the page's own turn: the first moment ready is true, before the rest of the scan can be up.
-const firstCapture = `(async () => {
+export const firstCapture = `(async () => {
   for (;;) {
     const state = window.__review?.state();
     if (state?.error) throw Error(state.error);
-    if (state?.ready) return { status: state.exact, frame: state.frame, png: await window.__review.canvasPng() };
+    if (state?.ready) {
+      const [png, still, thumbnail] = await Promise.all(["canvasPng", "still", "thumbnail"].map(name => window.__review[name]()));
+      return { status: state.exact, frame: state.frame, png, still, thumbnail };
+    }
     await new Promise(resolve => setTimeout(resolve, 5));
   }
 })()`;
+export type Seen = { frame: number; status: string; badge: string[]; still: string; thumbnail: string };
+/** What is wrong besides the pixels of the PNGs. `whole` waited for the scan, `usual` did not. */
+export function firstPictureProblems(expect: "staged" | "plain", whole: Seen, usual: Seen) {
+  const problems: string[] = [], staged = usual.badge.includes("sharpening");
+  if (whole.frame !== usual.frame) problems.push("The two windows opened at different frames");
+  for (const name of ["still", "thumbnail"] as const) if (whole[name] !== usual[name]) problems.push(`The first ${name} differs`);
+  if (whole.badge.includes("sharpening")) problems.push("?firstpicture=0 still showed sharpening");
+  if (staged !== (expect === "staged")) problems.push(staged ? "The badge read sharpening" : "The badge never read sharpening");
+  else if (staged && usual.status !== "sharpening") {
+    problems.push(`The first capture was asked for while the badge read ${usual.status}, so it does not show that captures wait`);
+  }
+  return problems;
+}
 const png = (url: string) => {
   if (!url.startsWith("data:image/png;base64,")) throw Error("The window gave no PNG");
   return Buffer.from(url.slice(url.indexOf(",") + 1), "base64");
@@ -77,7 +94,7 @@ export async function run(o: ReturnType<typeof parseFirstPictureOptions>) {
       return work(page);
     });
     const capture = async (page: Opened) => {
-      const first = await page.evaluate<{ status: string; frame: number; png: string }>(firstCapture);
+      const first = await page.evaluate<Omit<Seen, "badge"> & { png: string }>(firstCapture);
       const pictures = new Map([["ready", png(first.png)]]);
       for (const frame of frames) {
         await page.settled();
@@ -86,12 +103,11 @@ export async function run(o: ReturnType<typeof parseFirstPictureOptions>) {
         pictures.set("frame " + frame, png(await page.evaluate<string>("window.__review.canvasPng()")));
       }
       const badge = await page.evaluate<string[]>("window.__badgeStates");
-      return { frame: first.frame, status: first.status, pictures, badge, marks: { ...page.marks } };
+      return { ...first, pictures, badge, marks: { ...page.marks } };
     };
     const whole = await open("&firstpicture=0", capture);
     const usual = await open("", capture);
-    const problems: string[] = [];
-    if (whole.frame !== usual.frame) problems.push("The two windows opened at different frames");
+    const problems = firstPictureProblems(o.expect, whole, usual);
     const rows = [...whole.pictures].map(([name, a]) => {
       const b = usual.pictures.get(name)!;
       const { metrics, diff } = compareCaptures(decode(a), decode(b));
@@ -106,8 +122,6 @@ export async function run(o: ReturnType<typeof parseFirstPictureOptions>) {
       return { name, identical: metrics.equalBytes, maxChannelDiff: metrics.maxChannelDiff, differingPixels: metrics.differingPixels };
     });
     const staged = usual.badge.includes("sharpening");
-    if (whole.badge.includes("sharpening")) problems.push("?firstpicture=0 still showed sharpening");
-    if (staged !== (o.expect === "staged")) problems.push(staged ? "The badge read sharpening" : "The badge never read sharpening");
     if (staged) {
       // The canvas readers wait for the full picture, so take the labeled one from the browser.
       const { data } = await open("&measure=1&rest=hold", async page => {
@@ -119,6 +133,7 @@ export async function run(o: ReturnType<typeof parseFirstPictureOptions>) {
       writeFileSync(join(o.out, "full-picture.png"), usual.pictures.get("ready")!);
     }
     const report = { pass: !problems.length, expect: o.expect, size: o.size, problems, pictures: rows,
+      askedAt: { whole: whole.status, usual: usual.status }, stillSame: whole.still === usual.still, thumbnailSame: whole.thumbnail === usual.thumbnail,
       badge: { whole: whole.badge, usual: usual.badge }, marks: { whole: whole.marks, usual: usual.marks } };
     writeFileSync(join(o.out, "result.json"), JSON.stringify(report, null, 2) + "\n");
     return report;

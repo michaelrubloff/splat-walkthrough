@@ -12,6 +12,7 @@ Times drawing (A), opening (B) and the WebGL2 fallback (C) in review windows tha
 plain: a scan with view-dependent color and no graphics. signs: a film with fitted graphics. large: a scan of about
 30 million splats. Serve idle throwaway projects, open each once and let it save its decoded scan first. Keep the
 graphics card free of other work. --from is the first of the 60 frames, --runs how often each B case opens the window.
+The two ways of opening take turns, after an open that is not recorded, so neither is the one that reads a cold disk.
 A case whose window is not given is listed as not run. --list prints the plan and starts nothing.`;
 
 type Setting = { label: string } & Omit<MeasureSpec, "frames" | "passes">;
@@ -93,6 +94,8 @@ export type SpeedRun = {
   /** What the page is asked to time. Absent for an open. */
   spec?: MeasureSpec;
   profile?: "new" | "used";
+  /** Open once without recording before the first run of this name: the disk, and a used profile's GPU programs, are then warm. */
+  warmUp?: string;
 };
 
 /** The runs in the study's order, and one line for each case that has no window. */
@@ -110,8 +113,9 @@ export function plan({ ports, ids, from, runs: repeats }: Pick<SpeedOptions, "po
         runs.push({ id: c.id, run: 1, window: c.window, port, size, label, query: ["timing=1", query].filter(Boolean).join("&"), ...more });
       const measure = (label: string, spec: MeasureSpec) => add(label, ["measure=1", c.query].filter(Boolean).join("&"), { spec });
       if ("openings" in c) {
-        for (const { label, query = "" } of c.openings) for (let run = 1; run <= repeats; run++) {
-          add(`${label}, ${c.profile} browser profile`, query, { run, profile: c.profile });
+        for (let run = 1; run <= repeats; run++) for (const { label, query = "" } of c.openings) {
+          const warmUp = [c.window, c.profile, ...(c.profile === "used" ? [query] : [])].join(" ");
+          add(`${label}, ${c.profile} browser profile`, query, { run, profile: c.profile, warmUp });
         }
       } else if ("jump" in c) {
         measure(`full, jump from ${last} to ${from}`, { frames: [last, from], passes: 3, light: false, gpu: false });
@@ -123,6 +127,17 @@ export function plan({ ports, ids, from, runs: repeats }: Pick<SpeedOptions, "po
     }
   }
   return { runs, skipped };
+}
+
+/** Why an open does not measure what its label says, if so. `lines` is the page's console. */
+export function openingProblem(query: string, marks: Record<string, number>, lines: string[]) {
+  const copies = lines.filter(line => line.startsWith("[timing] open:cache "));
+  if (!copies.length || copies.some(line => line.endsWith(" miss"))) {
+    return "no saved copy of the scan was used: open the window once, wait until review/out/scan-cache is written, and run this case again";
+  }
+  if (query.includes("rest=hold") && marks["exact-frame"] !== undefined) {
+    return "the view-dependent color was not left out: the scan opened in full (too little of it, WebGL2 or fitted graphics)";
+  }
 }
 
 export function percentile(values: number[], share: number) {
