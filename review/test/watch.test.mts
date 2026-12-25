@@ -215,21 +215,44 @@ test("buildNow starts a build without the debounce and coalesces immediate rerun
   assert.equal(builds, 2);
 });
 
+type ChildProcess = import("node:child_process").ChildProcess;
+
+/**
+ * The watcher's standby children, the job each was sent and what it answered. The number that got ready says little by
+ * itself: a late notice of the project's own copying can start an export, which uses one up and starts another.
+ */
+const trackStandbys = (onJob: (child: ChildProcess, job: string) => void = () => {}) => {
+  const ready: { child: ChildProcess; job?: string; answer?: string }[] = [];
+  const ended = ({ child }: { child: ChildProcess }) => child.exitCode !== null || child.signalCode !== null;
+  return {
+    ready,
+    ended,
+    idle: () => ready.filter((s) => s.job === undefined && !ended(s)),
+    onStandbyReady(child: ChildProcess) {
+      const standby: (typeof ready)[number] = { child };
+      ready.push(standby);
+      child.once("message", (answer) => { standby.answer = (answer as { type: string }).type; });
+      const send = child.send.bind(child) as (...args: unknown[]) => boolean;
+      child.send = ((...args: unknown[]) => {
+        standby.job = (args[0] as { type: string }).type;
+        const sent = send(...args);
+        onJob(child, standby.job);
+        return sent;
+      }) as ChildProcess["send"];
+    },
+  };
+};
+
 test("a standby child started before an edit exports the edited film", TEST_TIMEOUT, async t => {
   const dir = tempProject(TEST_PROJECT, { name: "standby-edit" });
-  const ready: import("node:child_process").ChildProcess[] = [];
-  const answers: string[] = [];
+  const standbys = trackStandbys();
   const watcher = watchProject(dir, {
     rebuild: async () => emptyBundle("bundle"),
     dispose: async () => {},
-  }, () => {}, {
-    onStandbyReady(child) {
-      ready.push(child);
-      child.once("message", answer => answers.push((answer as { type: string }).type));
-    },
-  });
+  }, () => {}, { onStandbyReady: standbys.onStandbyReady });
   t.after(() => { watcher.close(); cleanupTempProject(dir); });
-  await eventually("both standbys", () => ready.length === 2);
+  await eventually("both standbys", () => standbys.idle().length === 2);
+  const early = standbys.idle();
   const { nextFov } = editProjectLensFov(dir);
   const check = await watcher.checkDraft({ kind: "dissolve", at: 2, from: [2, 0, 3], speed: 4, reach: 4 });
   assert.equal(check.ok, true);
@@ -237,27 +260,33 @@ test("a standby child started before an edit exports the edited film", TEST_TIME
   watcher.buildNow();
   const { film } = await exported;
   assert.equal(film.track.lensFov ?? film.track.camera.hFov, nextFov);
-  assert.deepEqual(answers.slice(0, 2), ["check", "export"]);
-  await eventually("a new standby for each one used", () => ready.length >= 4);
+  // On a slow machine the edit's own export can start before the check is answered: either order.
+  assert.deepEqual(early.map((s) => s.answer).sort(), ["check", "export"]);
+  await eventually("a new standby for each one used", () => standbys.idle().length === 2);
   watcher.close();
-  await eventually("every standby to end", () => ready.every(child => child.exitCode !== null || child.signalCode !== null));
+  await eventually("every standby to end", () => standbys.ready.every(standbys.ended));
 });
 
 test("a lost idle standby is replaced and a child lost on dispatch falls back to a fresh check", TEST_TIMEOUT, async t => {
   const dir = await directorFixture();
-  const ready: import("node:child_process").ChildProcess[] = [];
+  let lost: ChildProcess | undefined;
+  const standbys = trackStandbys((child, job) => {
+    if (job !== "check") return;
+    lost = child;
+    child.kill();
+  });
   const watcher = watchProject(dir, {
     rebuild: async () => emptyBundle("bundle"),
     dispose: async () => {},
-  }, () => {}, { onStandbyReady: child => ready.push(child) });
+  }, () => {}, { onStandbyReady: standbys.onStandbyReady });
   t.after(() => { watcher.close(); cleanupTempProject(dir); });
-  await eventually("both standbys", () => ready.length === 2);
-  ready[0].kill();
-  await eventually("a new standby for the lost one", () => ready.length === 3);
-  const checking = watcher.checkDraft({ kind: "zzz" });
-  ready[1].kill();
-  assert.deepEqual(await checking, { ok: false, reason: 'unknown kind "zzz"' });
-  await eventually("a new standby for the one lost on dispatch", () => ready.length === 4);
+  await eventually("both standbys", () => standbys.idle().length === 2);
+  const [first] = standbys.idle();
+  first.child.kill();
+  await eventually("a new standby for the lost one", () => standbys.ended(first) && standbys.idle().length === 2);
+  assert.deepEqual(await watcher.checkDraft({ kind: "zzz" }), { ok: false, reason: 'unknown kind "zzz"' });
+  assert.ok(lost, "the check went to a standby, and that one was lost");
+  await eventually("a new standby for the one lost on dispatch", () => standbys.idle().length === 2);
 });
 
 test("buildNow absorbs the matching drafts notification and still builds an outside write", TEST_TIMEOUT, async t => {
