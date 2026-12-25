@@ -9,6 +9,7 @@ whole soundtrack. (A film with a voiceover, subtitles or a branding layer is mix
 The sound is cut (or padded) to the picture's exact sample count at the mux.
 A film whose src/blocking.ts SOUNDS has entries gets its effects' sounds here, over the bed (tools/effectsound.py).
 --sound-only makes public/mix.wav and stops: hear the sound before there is a master (the review window plays it).
+  Missing the loudness mark is then a warning, not a failure: the mix is there to be heard.
 
 usage: python -I tools/mixbed.py --master out/<p>_master_v1.mp4 --out <p>_v1 [--lufs -20] [--peak-db -1.5]
                                  [--share-mib 28] [--out-dir out] [--bed public/ambience.wav]
@@ -66,9 +67,11 @@ else:
     print(f"  the limiter is idle: the gained peak is {-over:,.1f} dB under the {ff.num(peak)} dBTP ceiling")
 ok_sound = abs(float(m["input_i"]) - lufs) <= 0.7 and float(m["input_tp"]) <= peak
 print(f"  public/mix.wav: {m['input_i']} LUFS integrated, {m['input_tp']} dBTP true peak, LRA {m['input_lra']} LU   "
-      f"{'PASS' if ok_sound else 'FAIL'} (within 0.7 LU of {ff.num(lufs)}, peak at most {ff.num(peak)} dBTP)")
+      f"{'PASS' if ok_sound else 'WARNING' if a.sound_only else 'FAIL'} (within 0.7 LU of {ff.num(lufs)}, peak at most {ff.num(peak)} dBTP)")
 if a.sound_only:
-    sys.exit(0 if ok_sound else 1)
+    if not ok_sound:
+        print("  public/mix.wav is written and can be heard; a delivery must meet the mark")
+    sys.exit(0)
 
 # 2) the picture's exact length
 frames = ff.frames(a.master)

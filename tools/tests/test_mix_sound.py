@@ -148,6 +148,19 @@ class StandInTests(unittest.TestCase):
         self.assertIn("WARNING", r.stdout)
         self.assertEqual(got["exit"], 0)
 
+    def test_sound_only_succeeds_when_only_the_loudness_mark_is_missed(self):
+        r = run(self.root, "mixbed.py", "--sound-only", "--lufs", "-10")  # the stand-in's mix measures -20.02
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("WARNING", r.stdout)
+        self.assertNotIn("FAIL", r.stdout)
+        self.assertTrue((self.root / "public/mix.wav").exists())
+        r = run(self.root, "mixbed.py", "--sound-only")
+        self.assertEqual(r.returncode, 0)
+        self.assertNotIn("WARNING", r.stdout)
+        r = run(self.root, *CASES["mixbed"], "--lufs", "-10")  # a delivery still fails
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAIL (within 0.7 LU of -10", r.stdout)
+
 
 def cue(sound, t0, t1, key="ripple#0:start", **more):
     return dict({"key": key, "from": "EFFECTS[0]", "sound": sound, "steady": sound in ("hush", "wind"), "t0": t0, "t1": t1, "gain": 0}, **more)

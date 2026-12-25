@@ -74,10 +74,11 @@ export const SOUNDS: SoundCue[] = [
   `morph` an `arrive`; `snow` a steady `hush` while it lies. An effect that is undone is heard again as it goes. `wind` is
   the other steady sound. All are made from filtered noise, with no pitch (`[steps-pitchless]`). `src/sound.ts` lists every setting.
 - **When:** on the effect's own clock, so a sound moves with the walk. An effect already on at the first frame does not
-  arrive, so only its steady sound is heard. In a film of several places a sound stays in its place.
+  arrive, so only its steady sound is heard. A steady sound lasts as long as the effect; one that passes is kept to a few seconds. In a film of several places a sound stays in its place.
 - **Hear it** before there is a master: `node scripts/export-timeline.mts`, `python -I tools/audio.py`, then
   `python -I tools/mixbed.py --sound-only` (with a voice: `tools/mixvo.py --sound-only`). It writes `public/mix.wav`, which
-  the review window plays. `python -I tools/effectsound.py --stems` writes each sound alone.
+  the review window plays. A film with loud steps can miss the loudness mark: `mixbed.py` then prints a WARNING here, and
+  FAIL for a delivery. `python -I tools/effectsound.py --stems` writes each sound alone.
 - **Levels** follow the loudness of the film's bed. With a voice, the sounds duck under it with the bed. Without one, the
   mix aims at one loudness for the whole film, so a loud sound turns the steps and the room down: the tool prints by how much.
 - **Not scored here:** a portal's ring has its sound in the bed already (`tools/audio_places.py`), and an effect that comes with a
