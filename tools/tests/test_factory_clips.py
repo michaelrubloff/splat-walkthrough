@@ -66,6 +66,9 @@ class MakeTests(FactoryCase):
                 ("cannot be rendered by HyperFrames", dict(looks=[night], fitted=FITTED | {"engines": ["remotion"]})),
                 ("pointed at", dict(looks=[night], fitted=FITTED | {"unset": ["effects.0.pick"]})),
                 ("take a person apart", dict(looks=[night], fitted=FITTED | {"cues": [{"kind": "dissolve"}]})),
+                ("take a person apart", dict(looks=[night], fitted=FITTED | {"cues": [{"kind": "pattern"}]})),
+                ("take a person apart", dict(looks=[night], fitted=FITTED | {"cues": [{"kind": "ripple"}]})),
+                ("take a person apart", dict(looks=[night], fitted=FITTED | {"cues": [{"kind": "a-later-kind"}]})),
                 ("does not know", dict(looks=[night], fitted={}))):
             with self.subTest(pattern), self.assertRaisesRegex(FactoryError, pattern):
                 self.make(**{"clip": "bad"} | options)

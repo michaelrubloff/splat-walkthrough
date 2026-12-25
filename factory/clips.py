@@ -14,6 +14,8 @@ from store import FactoryError
 TEMPLATES = Path(__file__).with_name("templates")
 SLOTS = {"place", "look", "credit"}
 MAX_LOOKS = 50
+# These leave every splat where it is. Any other effect can thin, bend or replace a person.
+KEEP_SHAPES = {"night", "snow"}
 
 
 def read_template(name, folder=None):
@@ -73,9 +75,9 @@ def inspect(project, source, when, shot):
         report = [str(line) for line in look["report"]]
     except (ValueError, KeyError, TypeError) as exc:
         raise FactoryError("scripts/export-look.mts answered in a form this version does not know") from exc
-    through = sorted(kinds & {"dissolve", "scan", "unroll"})
+    through = sorted(kinds - KEEP_SHAPES)
     if through and shot["peopleThroughEffects"] != "clear":
-        raise FactoryError(f"look {name} uses {', '.join(through)}, which can take a person apart. Check the shot for people, "
+        raise FactoryError(f"look {name} uses {', '.join(through)}, which can take a person apart or bend them. Check the shot for people, "
                            "then add it with --people-through-effects clear")
     return report
 
