@@ -53,12 +53,12 @@ Pin a `neon`, `blade` or `marquee` note on the wall. `node scripts/gfx-add.mts -
    A ground piece too small to read: offer a raised design or a glance down (`pathLow` in `LOOKS`: a walk change
    the user approves again, in a new version).
 3. **Look at the contact sheet.** Open `tools/out/gfx/sheet.jpg` once and answer the questions
-   below in about 60 words a piece.
+   below in about 60 words a piece. After a gap warning or a move, open `placement.jpg`.
 4. **Adjust and re-render.** Rebuild with `node scripts/gfx-add.mts --set <piece>.<field>=<value>`; it re-renders
-   stills. After a hand edit to `src/gfxItems.ts`, `node scripts/gfx-add.mts --stills-only` re-renders the sheet. To recheck light, delete
+   stills. After hand-editing `src/gfxItems.ts`, rerun with `--stills-only`. To recheck light, delete
    `tools/out/gfx/light-checked.json` first. Keep each piece where the user pinned it. When the helper warns, report it
    and offer the fix; never move, resize or retime a piece unasked.
-5. **Report and update `STATE.md`.** Report what was added, the checks and your sheet look.
+5. **Report and update `STATE.md`.** Report what was added, the checks, your sheet look.
    Before a full render, the review and engine rows in `SKILL.md` apply again; after a large or self-lit
    piece, run the metering render and `tools/exposure.py` again.
 
@@ -72,8 +72,8 @@ Pin a `neon`, `blade` or `marquee` note on the wall. `node scripts/gfx-add.mts -
 ## No note, or a new design
 
 - **No note:** run `node scripts/gfx-add.mts --at <u,v> --t0 <s> --kind <kind> --dry-run` (with any piece flags). It prints
-  the entry and an estimate and writes nothing; give the user the estimate first.
-- **A new design** outside the Library is the expensive path (120k-590k tokens): estimate first,
+  the entry and an estimate, writes nothing; give the user the estimate first.
+- **A new design** outside the Library is expensive (120k-590k tokens): estimate first,
   then use the reference.
 
 ## Rules for this path

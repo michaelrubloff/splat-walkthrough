@@ -10,6 +10,7 @@ import * as MOTION from "../src/motion.ts";
 import { PHONE, frameInputs, refTargetSize } from "../src/track.ts";
 import { apertureFor, dofRadius } from "../src/dof.ts";
 import { frameRuns, readingFrames, sharpLetters } from "../src/gfxFocus.ts";
+import { contactOf, letterEnds } from "../src/gfxContact.ts";
 import { maxSplatRadius } from "../src/shape.ts";
 import { GFX as AUTHORED } from "../src/gfxItems.ts";
 import "../src/kinds/designs.ts";
@@ -110,6 +111,15 @@ for (const it of resolved.items) {
   const seeThroughLetters = designOf(it).seeThroughLetters;
   const blurLetters = face.capM > 0 && fitLayer && !seeThroughLetters;
   const blurPx: number[] = [];
+  const endBlurPx: number[] = [], endCaps: number[] = [], endAt: string[] = [];
+  let contact, ends: ReturnType<typeof letterEnds>;
+  try {
+    contact = contactOf(it);
+    if (blurLetters) ends = letterEnds(it);
+  } catch (error) {
+    contact = { error: String(error) };
+  }
+  const uprightCaps = (d: number) => Number.isFinite(d) && face.capM > 0 ? (face.capM / (2 * d * ty)) * H : 0;
   const sharp: boolean[] = [];
   const paintHalfDepth: number[] = [];
   const paintCapScale: number[] = [];
@@ -146,12 +156,29 @@ for (const it of resolved.items) {
       depth = a && b ? (a.d + b.d) / 2 : Infinity;
       paintHalfDepth.push(h);
       paintCapScale.push(a && b ? capPx[f] * (depth - h * h / depth) : 0);
-    } else capPx.push(Number.isFinite(near) && face.capM > 0 ? (face.capM / (2 * near * ty)) * H : 0);
+    } else capPx.push(uprightCaps(near));
     if (blurLetters) {
-      const sigma = Number.isFinite(depth)
-        ? Math.min(blurCapPx, dofRadius(depth, pose.focus, pose.aperture, cam.focusBand) * focalPx / depth) : 0;
+      const blur = (d: number) => Number.isFinite(d)
+        ? Math.min(blurCapPx, dofRadius(d, pose.focus, pose.aperture, cam.focusBand) * focalPx / d) : 0;
+      const sigma = blur(depth);
       blurPx.push(sigma);
       sharp.push(visible && f >= frameAt(settled(it)) && capPx[f] >= 18 && sharpLetters(sigma, capPx[f]));
+      if (ends) {
+        let worst = sigma, caps = capPx[f], where = "middle";
+        const projected = ends.map(p => projectPoint(p, pose, filmCam));
+        if (projected[0] && projected[1] && projected[0].x > projected[1].x) projected.reverse();
+        for (const [i, p] of projected.entries()) {
+          if (!p) continue;
+          const radius = blur(p.d), height = uprightCaps(p.d);
+          if (caps > 0 && radius * caps <= worst * height) continue;
+          worst = radius;
+          caps = height;
+          where = i === 0 ? "left" : "right";
+        }
+        endBlurPx.push(worst);
+        endCaps.push(caps);
+        endAt.push(where);
+      }
     }
   }
   const read = inFrameFlags.map((v, f) => v && f >= done);
@@ -203,6 +230,8 @@ for (const it of resolved.items) {
     console.log(`  capitals about ${lo.toFixed(0)}-${Math.max(...px).toFixed(0)} px on a ${W}x${H} (${MOTION.SHAPE}) frame while it can be read${lo < 18 ? "   <-- under 18 px: make it larger or bring it nearer" : ""}`);
   }
   report.push({
+    contact,
+    ...(ends ? { endBlurPx, endCaps, endAt } : {}),
     name: it.name,
     kind: it.kind,
     f0,

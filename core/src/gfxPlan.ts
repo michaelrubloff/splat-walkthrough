@@ -247,7 +247,8 @@ export type GfxConfig = {
   light: { exposure: number; wb: readonly [number, number, number] };
   /** Grain, uneven shading, wear and a hair of softness. false: flat colors and vector-sharp text. */
   textured: boolean;
-  /** Google Fonts families and the weights to draw with (src/gfx.ts loads them itself, the same in every engine). */
+  /** Google Fonts families and the weights to draw with (src/fonts.ts loads them, the same in every engine; Archivo
+   *  and Source Sans 3 ship with the project, any other family needs the network at every render). */
   fonts: { head: string; headWeight: number; body: string; bodyWeight: number };
   /** Colors as #rrggbb. */
   colors: { plate: string; accent: string; ink: string; inkDim: string };

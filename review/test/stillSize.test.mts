@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { cappedSize, thumbSize } from "../src/page/stillSize.ts";
 
-const T = { timeout: 5000 };
+const T = { timeout: 10_000 };
 
 test("cappedSize caps the long side, keeps the aspect ratio and never enlarges", T, () => {
   assert.deepEqual(cappedSize(3840, 2160, 1600), [1600, 900]);

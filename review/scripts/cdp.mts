@@ -73,7 +73,7 @@ export async function connect(chrome: Chrome, url: string, stop: AbortController
         if (match) onStep(match[1], msg.params.timestamp, Number(match[2]));
       } else if (msg.id === id && answer) {
         if (msg.error || msg.result.exceptionDetails) failure!(Error(JSON.stringify(msg.error ?? msg.result.exceptionDetails)));
-        else answer(msg.result.result?.value);
+        else answer(msg.result);
         answer = undefined;
       }
     } catch (err) { stop.abort(err); }
@@ -94,7 +94,10 @@ export async function connect(chrome: Chrome, url: string, stop: AbortController
     }
   };
   await send("Runtime.enable");
-  const evaluate = <T,>(expression: string) => send<T>("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+  const evaluate = async <T,>(expression: string) => {
+    const { result } = await send<{ result: { value?: unknown } }>("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    return result.value as T;
+  };
   return { evaluate, send };
 }
 

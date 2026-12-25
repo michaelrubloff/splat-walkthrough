@@ -516,7 +516,7 @@ export const getEngine = (o: EngineOptions) => enginePromise ??= createEngine(o)
   error => { enginePromise = undefined; throw error; },
 );
 
-const finish = (e: Engine) => {
+export const finishFrame = (e: Engine) => {
   const context = rendererContext(e.renderer);
   if ("getConfiguration" in context) return context.getConfiguration().device.queue.onSubmittedWorkDone();
   context.finish();
@@ -582,10 +582,10 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
         if (view === portals.near) view.covModifier = pass.cut === "dropThrough" ? portals.drop : e.dof.covModifier;
         e.splats.view = view;
       }
-      const current = (portals && view?.collection ? view.collection : e.splats.collection).objects;
+      const current = (view?.collection ?? e.splats.collection).objects;
       if (objects.length !== current.length || objects.some((obj, i) => obj !== current[i].object)) {
         const collection = new SplatCollection(objects);
-        if (portals && view) view.collection = collection;
+        if (view?.collection) view.collection = collection;
         else e.splats.collection = collection;
       }
       if (backendPlan(e.gpu) === "exact-wait") {
@@ -638,7 +638,7 @@ export const drawPlace = (e: Engine, camera: THREE.Camera, place = 0,
       // The survey draws straight to the caller's target with the original raw-color projection.
       if (e.fit) e.splats.method = phoneProjection.name;
       await drawSplats(e, camera, place, undefined, undefined, undefined, !!probe, !!probe?.coverage);
-      await finish(e);
+      await finishFrame(e);
     } finally {
       if (e.fit) e.splats.method = fitName;
       if (state) {
@@ -687,7 +687,7 @@ export async function warmEffects(e: Engine, times: number[]) {
         r.setRenderTarget(e.rtRef);
         await drawSplats(e, e.refCam, place, sky, warmPortalState(e, place, t), e.fit);
       }
-      await finish(e);
+      await finishFrame(e);
     } finally {
       r.setMRT(mrt);
       r.setRenderTarget(target, face, mip);
@@ -697,7 +697,8 @@ export async function warmEffects(e: Engine, times: number[]) {
   });
 }
 
-export const renderFrame = (e: Engine, inp: FrameInputs, mode: Mode, pupilOverride?: number) => drawInOrder(e, async () => {
+// The caller owns the draw queue and the final GPU wait.
+export async function renderFrameTo(e: Engine, inp: FrameInputs, mode: Mode, target: THREE.RenderTarget | null, pupilOverride?: number) {
   if (!Number.isFinite(inp.focus) || inp.focus <= 0) throw new Error(`frame ${inp.frame}: no valid focus distance (${inp.focus})`);
   e.refCam.position.fromArray(inp.pos);
   e.refCam.quaternion.fromArray(inp.quat);
@@ -735,9 +736,13 @@ export const renderFrame = (e: Engine, inp: FrameInputs, mode: Mode, pupilOverri
   u.sharpen.value = final ? e.cam.sharpen : 0;
   u.noiseAmt.value = final ? e.cam.noise * grainScaleFor(e.rtA.width, e.rtA.height) : 0;
   u.seed.value = (inp.frame % 1009) + 0.11;
-  e.renderer.setRenderTarget(null);
+  e.renderer.setRenderTarget(target);
   e.passB.quad.render(e.renderer);
-  await finish(e);
+}
+
+export const renderFrame = (e: Engine, inp: FrameInputs, mode: Mode, pupilOverride?: number) => drawInOrder(e, async () => {
+  await renderFrameTo(e, inp, mode, null, pupilOverride);
+  await finishFrame(e);
 });
 
 export const pickCapture = (e: Engine, origin: THREE.Vector3, dir: THREE.Vector3, place = 0) => {
