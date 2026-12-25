@@ -1,28 +1,20 @@
 """tools/prio.py: a render keeps the computer awake, and is otherwise the same command."""
-import _thread
 import contextlib
 import importlib.util
 import io
 import os
 import subprocess
 import sys
-import threading
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from bounded import Bounded
 
 PRIO = Path(__file__).resolve().parents[2] / "core/tools/prio.py"
 spec = importlib.util.spec_from_file_location("prio_under_test", PRIO)
 prio = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(prio)
-
-
-class Bounded(unittest.TestCase):
-    def setUp(self):
-        timer = threading.Timer(60, _thread.interrupt_main)
-        timer.daemon = True
-        timer.start()
-        self.addCleanup(timer.cancel)
 
 
 class KeepAwake(Bounded):
