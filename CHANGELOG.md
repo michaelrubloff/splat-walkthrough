@@ -10,6 +10,7 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- New `factory/`: many short vertical, portrait or square clips from one surveyed scan (HyperFrames). Approve a camera move once per scan and shape, combine it with looks, and let a queue render the clips with nobody at the computer. The queue renders only scans on a private list that the owner fills. See `factory/README.md`. Films that do not use it are unchanged.
 - A second film made with `new_scan.py --from` on the same scan now keeps the source film's sky file and further places: each is hard-linked into its `public/`. A file that is missing in the source is named in a warning, and the project is still made.
 - A film can start from a compressed PLY, SPZ, SOG (`.sog` or its `meta.json`), `.splat`, `.ksplat`, LCC or LCC2 scan. `new_scan.py --scan <file>` converts it to a standard PLY beside the project and links that; `--ply` still works. The scan itself is never changed, and a second film reuses the converted file `[scan-formats]`. A plain PLY is linked as before, with no conversion and no download.
 - The first scan that needs converting downloads the converter, `splat-transform` 3.13.1. It takes about 250 MB in `~/splat-engines` (`SPLAT_ENGINES` moves it), once per machine.
