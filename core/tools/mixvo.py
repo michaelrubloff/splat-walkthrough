@@ -9,9 +9,13 @@ folder.
   Deliveries at 1080p 16 Mbit/s with AAC 192k: one clean (soft SRT track), one with burned-in subtitles (tts/subs.ass
     from tools/subs.py), and a burned-in share copy sized under 30 MiB.
 The sound is cut to the picture's exact sample count (the film: walk + end card).
+A film whose src/blocking.ts SOUNDS has entries gets its effects' sounds in the bed, so the voice ducks them too
+(tools/effectsound.py). The bed's gain is measured without them: a loud one cannot push the footsteps down.
+--sound-only makes public/mix.wav, as long as the bed, and stops: hear the sound before there is a master.
 
 usage: python -I tools/mixvo.py --master out/<p>_master_v1.mp4 --out <p>_v1 [--brand out/<p>_brand_v1.mov]
                                 [--bed-lufs -31]
+       python -I tools/mixvo.py --sound-only [--bed-lufs -31]
 """
 import math
 import os
@@ -19,22 +23,38 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import effectsound
 import ff
 
 ap = ff.parser(__doc__)
-ff.option(ap, "--master", required=True)
-ff.option(ap, "--out", required=True)
+ff.option(ap, "--master")
+ff.option(ap, "--out")
 ff.option(ap, "--brand", default="")
 ff.option(ap, "--bed-lufs", type=float, default=-31.0)
+ff.option(ap, "--sound-only", action="store_true")
 a = ap.parse_args()
+if not a.sound_only and None in (a.master, a.out):
+    ap.error("the following arguments are required: "
+             + ", ".join(o for o, v in (("--master/-Master", a.master), ("--out/-Out", a.out)) if v is None))
 ff.start()
 name = ff.NAME
 
-walk_frames = ff.frames(a.master, "v")
-film_frames = ff.frames(a.brand, "v") if a.brand else walk_frames
-card_s = (film_frames - walk_frames) / 30
-n = round(film_frames / 30 * 48000)
-print(f"picture: walk {walk_frames} frames, film {film_frames} frames ({card_s:,.2f} s end card), sound {n} samples")
+if a.sound_only:
+    if not os.path.exists("public/ambience.wav"):
+        sys.exit("FAIL: public/ambience.wav is missing: run python -I tools/audio.py first")
+    n = int(ff.probe("-select_streams", "a:0", "-show_entries", "stream=duration_ts", "-of", "csv=p=0",
+                     "public/ambience.wav").rstrip(","))
+else:
+    walk_frames = ff.frames(a.master, "v")
+    film_frames = ff.frames(a.brand, "v") if a.brand else walk_frames
+    card_s = (film_frames - walk_frames) / 30
+    n = round(film_frames / 30 * 48000)
+    print(f"picture: walk {walk_frames} frames, film {film_frames} frames ({card_s:,.2f} s end card), sound {n} samples")
+bed = None
+if os.path.exists("public/ambience.wav"):
+    bed, _ = effectsound.film_bed("public/ambience.wav")  # the bed itself, for a film with no cues
+elif effectsound.asked():
+    print("WARNING: there is no public/ambience.wav, so the effects' sounds (src/blocking.ts SOUNDS) are not in this mix")
 
 # 1) voice
 pre = "highpass=f=70,acompressor=threshold=-22dB:ratio=2.5:attack=10:release=150:makeup=1"
@@ -46,12 +66,12 @@ ff.ffmpeg("-i", "public/vo.wav", "-af", f"{pre},{ln},aresample=48000,apad,atrim=
 
 # 2) bed under the voice
 audio = "public/vo_mix.wav"
-if os.path.exists("public/ambience.wav"):
+if bed:
     b = ff.loudness("public/ambience.wav", "loudnorm=print_format=json")
     g = a.bed_lufs - float(b["input_i"])
     # sidechaincompress stops short of its inputs' end (it lost the record-stop tap in an earlier mix), so both its
     # inputs are padded with 1 s and its output trimmed back to the picture's exact sample count.
-    ff.ffmpeg("-i", "public/vo_mix.wav", "-i", "public/ambience.wav", "-filter_complex",
+    ff.ffmpeg("-i", "public/vo_mix.wav", "-i", bed, "-filter_complex",
               f"[1:a]aresample=48000,aformat=channel_layouts=stereo,volume={ff.num(g)}dB,apad=pad_dur=1[bed];"
               "[0:a]asplit[v1][v2];[v2]apad=pad_dur=1[key];"
               f"[bed][key]sidechaincompress=threshold=0.02:ratio=3:attack=40:release=600:makeup=1,atrim=end_sample={n}[duck];"
@@ -59,6 +79,9 @@ if os.path.exists("public/ambience.wav"):
               "-map", "[out]", "-c:a", "pcm_s24le", "public/mix.wav")
     audio = "public/mix.wav"
     print(f"bed: measured {b['input_i']} LUFS, gain {g:,.1f} dB to {ff.num(a.bed_lufs)} LUFS")
+if a.sound_only:
+    print(f"public/mix.wav: {n / 48000:,.2f} s")
+    sys.exit(0)
 
 enc = ["-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-colorspace", "bt709",
        "-color_primaries", "bt709", "-color_trc", "bt709", "-bsf:v", ff.BSF]
