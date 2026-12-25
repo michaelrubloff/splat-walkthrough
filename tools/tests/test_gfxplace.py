@@ -358,6 +358,24 @@ class PlacementSheetTests(unittest.TestCase):
                 frame = (0, 0, 528, 297)
                 self.assertEqual(sheet.crop(frame).tobytes(), clear.crop(frame).tobytes())
 
+    def test_the_foot_of_a_standing_piece_is_not_dashed_by_its_own_ground(self):
+        ground = splats(plane([0, -1, 0], center=(0, 0.55, 1), size=2))
+        item = wall_board(mode="stand", dir=[0, -1, 0])
+        item["contacts"][0]["at"] = [0, 0.55, 0.06]
+        for corner in item["face"][2:]:
+            corner[1] = 0.55
+        low = [(np.array(line) - [0, 0.2, 0]).tolist() for line in item["world"]]  # its bottom edge is on the ground
+        item["world"] = low
+        self.assertTrue(self.tool.hidden(ground, item["lens"], low[2]).any())
+        blocker = np.random.default_rng(1).uniform([0.08, 0.5, 2.0], [0.2, 1.5, 2.1], (4000, 3))
+        blocked = {k: np.concatenate([ground[k], splats(blocker)[k]]) for k in ground}
+        frame = (0, 0, 528, 297)
+        (clear,), _ = self.sheets(item)
+        (sheet,), _ = self.sheets(item, world=ground)
+        (behind,), _ = self.sheets(item, world=blocked)
+        self.assertEqual(sheet.crop(frame).tobytes(), clear.crop(frame).tobytes())
+        self.assertNotEqual(behind.crop(frame).tobytes(), clear.crop(frame).tobytes())
+
     def test_hidden_agrees_with_gfxcover(self):
         rng = np.random.default_rng(2)
         cloud = rng.uniform([-1, 0, 1], [1, 2, 3], (3000, 3))

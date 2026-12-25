@@ -509,7 +509,11 @@ def _row(item, size, image, world, height):
         if item["mode"] != "lie":  # as in gfxcover.py, a sight line that grazes the ground hits the ground itself
             joints = [np.array(line, dtype=float) for line in item["world"]]
             middles = [(p[:-1] + p[1:]) / 2 for p in joints]
-            covered = np.split(hidden(world, item["lens"], np.concatenate(middles)), np.cumsum([len(m) for m in middles])[:-1])
+            points = np.concatenate(middles)
+            covered = hidden(world, item["lens"], points)
+            if item["mode"] == "stand":  # nor does its foot, within a cell of the ground, tell
+                covered &= points[:, 1] > max(c["at"][1] for c in item["contacts"]) + CELL
+            covered = np.split(covered, np.cumsum([len(m) for m in middles])[:-1])
         draw = ImageDraw.Draw(cells[0])
         _stroke(draw, [corner + scale * line for line in lines], covered)
         read = {p["label"]: p["gap"] is not None for p in item["points"]}
