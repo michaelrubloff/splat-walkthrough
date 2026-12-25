@@ -505,9 +505,11 @@ def _row(item, size, image, world, height):
     lines = [np.array(line, dtype=float) * to_still for line in item["outline"]]
     corner, scale = _paste(cells[0], still)
     if lines:
-        joints = [np.array(line, dtype=float) for line in item["world"]]
-        middles = [(p[:-1] + p[1:]) / 2 for p in joints]
-        covered = np.split(hidden(world, item["lens"], np.concatenate(middles)), np.cumsum([len(m) for m in middles])[:-1])
+        covered = None
+        if item["mode"] != "lie":  # as in gfxcover.py, a sight line that grazes the ground hits the ground itself
+            joints = [np.array(line, dtype=float) for line in item["world"]]
+            middles = [(p[:-1] + p[1:]) / 2 for p in joints]
+            covered = np.split(hidden(world, item["lens"], np.concatenate(middles)), np.cumsum([len(m) for m in middles])[:-1])
         draw = ImageDraw.Draw(cells[0])
         _stroke(draw, [corner + scale * line for line in lines], covered)
         read = {p["label"]: p["gap"] is not None for p in item["points"]}

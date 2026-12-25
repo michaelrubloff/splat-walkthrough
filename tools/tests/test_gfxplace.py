@@ -343,6 +343,21 @@ class PlacementSheetTests(unittest.TestCase):
         self.assertGreater(drawn(sheet, left), 0.95)
         self.assertTrue(0.3 < drawn(sheet, right) < 0.8, drawn(sheet, right))
 
+    def test_ground_pieces_are_never_dashed(self):
+        # As in gfxcover.py: a grazing sight line cannot tell the ground itself from something in front of it.
+        post = np.random.default_rng(1).uniform([0.08, 0.5, 2.0], [0.2, 1.5, 2.1], (4000, 3))
+        world = {k: np.concatenate([self.wall[k], splats(post)[k]]) for k in self.wall}
+        for kind in ("paint", "route"):
+            with self.subTest(kind=kind):
+                item = wall_board(name=kind, kind=kind, mode="lie", dir=[0, -1, 0])
+                del item["face"], item["facing"]
+                self.assertTrue(self.tool.hidden(world, item["lens"], np.concatenate(item["world"])).any())
+                (clear,), _ = self.sheets(item)
+                (sheet,), messages = self.sheets(item, world=world)
+                self.assertEqual(messages, [])
+                frame = (0, 0, 528, 297)
+                self.assertEqual(sheet.crop(frame).tobytes(), clear.crop(frame).tobytes())
+
     def test_hidden_agrees_with_gfxcover(self):
         rng = np.random.default_rng(2)
         cloud = rng.uniform([-1, 0, 1], [1, 2, 3], (3000, 3))
@@ -408,6 +423,75 @@ class PlacementSheetTests(unittest.TestCase):
         (sheet,), _ = self.sheets(rod, world=ceiling)
         bar = np.argwhere(self.near(sheet.crop((1072, 0, 1600, 297)), self.tool.BAR, 5))
         self.assertAlmostEqual(np.ptp(bar[:, 0]) + 1, 0.3 * per_meter, delta=3)
+
+    def cut(self, item, world):
+        """Masks of the side cut: the bar, the piece, and the test wall's blue."""
+        (sheet,), messages = self.sheets(item, world=world)
+        self.assertEqual(messages, [])
+        cell = sheet.crop((1072, 0, 1600, 297))
+        return self.near(cell, self.tool.BAR, 5), self.near(cell, self.tool.LINE), self.near(cell, (51, 102, 230), 3)
+
+    @staticmethod
+    def columns(mask):
+        found = np.flatnonzero(mask.any(axis=0))
+        return found.min(), found.max()
+
+    def test_the_bar_runs_from_the_back_of_the_piece_to_the_wall(self):
+        for gap in (0.2, -0.2):  # in air, the wall is ahead of the piece (right); sunk, behind it (left)
+            with self.subTest(gap=gap):
+                item = wall_board(gap)
+                for corner in item["face"]:  # the face stands 0.1 m in front of the back, where the gap starts
+                    corner[2] += 0.1
+                bar, piece, wall = self.cut(item, self.wall)
+                self.assertTrue(piece.any() and wall.any())
+                ends = self.columns(bar)
+                start, end = ends if gap > 0 else ends[::-1]
+                for name, mask, x in (("piece", piece, start), ("wall", wall, end)):
+                    for column in self.columns(mask):
+                        self.assertAlmostEqual(column, x, delta=3, msg=name)
+
+    def test_the_cut_is_square_to_a_slanted_surface(self):
+        per_meter, gap, a = 528 / 1.5, 0.2, math.radians(25)
+        for name, normal in (("turned", [math.sin(a), 0, -math.cos(a)]), ("leaning", [0, math.sin(a), -math.cos(a)])):
+            with self.subTest(name):
+                at = np.array([0, 1, 0]) - gap * np.array(normal)
+                item = wall_board(gap, points=[dict(label="middle", gap=gap, normal=normal)],
+                                  contacts=[dict(label="middle", at=at.tolist(), pixel=None)])
+                bar, _, wall = self.cut(item, splats(plane(normal, center=(0, 1, 0))))
+                left, right = self.columns(bar)
+                if name == "turned":  # the wall is one upright line at the bar's far end, not a smear
+                    self.assertAlmostEqual(right - left + 1, gap * per_meter, delta=3)
+                    for column in self.columns(wall):
+                        self.assertAlmostEqual(column, right, delta=3)
+                else:  # the bar climbs with the normal, and ends on the leaning wall
+                    x = 264 + per_meter * gap * math.cos(a) / 2
+                    y = 148.5 - per_meter * gap * math.sin(a) / 2
+                    around = np.s_[round(y) - 3:round(y) + 4, round(x) - 3:round(x) + 4]
+                    self.assertTrue(bar[around].any())
+                    self.assertTrue(wall[round(y) - 20:round(y) + 21, round(x) - 14:round(x) + 15].any())
+
+    def test_the_cut_leaves_out_splats_off_its_plane(self):
+        yellow = (0.9, 0.9, 0.1)
+        for x, shown in ((0.1, True), (-0.1, True), (0.2, False), (-0.2, False)):
+            with self.subTest(x=x):
+                extra = splats([[x, 1.2, 0.3]], yellow)
+                (sheet,), _ = self.sheets(wall_board(), world={k: np.concatenate([self.wall[k], extra[k]]) for k in self.wall})
+                self.assertEqual(self.near(sheet, (230, 230, 26), 3)[:297, 1072:].any(), shown)
+
+    def test_a_rod_and_a_post_are_drawn_upright(self):
+        per_meter = 528 / 1.5
+        # The face is 0.2 m in front of the rod or post, and 0.2 m short of the surface.
+        for mode, y, up, face in (("hang", 1.7, 1, (1.5, 1.2)), ("stand", 0, -1, (0.5, 0.2))):
+            with self.subTest(mode=mode):
+                corners = [[x, h, 0.2] for h in face for x in (-0.25, 0.25)]
+                item = wall_board(0.1, mode=mode, dir=[0, up, 0], face=corners, points=[dict(label="foot", gap=0.1)],
+                                  worst=dict(label="foot", gap=0.1), contacts=[dict(label="foot", at=[0, y, 0], pixel=None)])
+                _, piece, _ = self.cut(item, splats(plane([0, up, 0], center=(0, y + 0.1 * up, 0))))
+                rows = [round(148.5 - per_meter * (h - (y + 0.05 * up))) for h in (y - 0.03 * up, y - 0.17 * up)]
+                rod = piece[min(rows):max(rows)]
+                self.assertTrue(rod.any(axis=1).all())
+                for column in self.columns(rod):  # the piece faces left, so its rod is in the middle and its face 70 px left
+                    self.assertAlmostEqual(column, 264, delta=3)
 
     def test_the_cut_is_at_the_rod_that_reaches_nothing(self):
         contacts = [dict(label=k, at=[x, 1.7, 0], pixel=None) for k, x in (("left rod", -0.2), ("right rod", 0.2))]
