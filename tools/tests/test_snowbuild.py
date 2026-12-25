@@ -348,6 +348,16 @@ class Surface(Timed):
         self.assertAlmostEqual(rise[1], 0.06, delta=0.006)
         self.assertAlmostEqual(rise[0], 0.02, delta=0.006)
 
+    def test_only_prints_that_lie_on_snow_are_counted(self):
+        # A strip of bare ground, too wide to close, runs where every print would fall.
+        s = patch(-8, 8, -7, 7)
+        bare = {k: v[np.abs(s["z"] - 0.45) > 0.4] for k, v in s.items()}
+        g, c, blocked, sf = built(bare, steps=feet())
+        self.assertGreater(len(sf.prints), 4)
+        self.assertEqual(sf.pressed, 0)
+        g, c, blocked, sf = built(s, steps=feet())
+        self.assertEqual(sf.pressed, len(sf.prints))
+
     def test_a_table_top_gets_a_cap_and_its_underside_and_a_wall_do_not(self):
         top = patch(-1, 0, 1, 2, 0.8, step=0.03, seed=7)
         underside = patch(-1, 0, 1, 2, 0.74, step=0.03, seed=8)
@@ -487,6 +497,74 @@ class Tool(Timed):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("one place", done.stderr)
 
+    def test_files_that_are_not_its_own_are_kept(self):
+        root = self.project()
+        out = root / "tools/out/mine"
+        out.mkdir()
+        theirs = {"report.json": [b'{"sales": 12}', b"[]", b"\xff\x00 not JSON", b'{"splats": 5, "options": {}}'],
+                  "map.png": [b"a picture"], "snow.ply": [b"a scan"]}
+        for name, contents in theirs.items():
+            for content in contents:
+                (out / name).write_bytes(content)
+                with self.subTest(name=name, content=content):
+                    with self.assertRaisesRegex(ValueError, "not made by this tool"):
+                        snow.claim(out)
+                    self.assertEqual((out / name).read_bytes(), content)
+            (out / name).unlink()
+        (out / "report.json").write_bytes(theirs["report.json"][0])
+        (out / "map.png").write_bytes(b"a picture")
+        done = self.run_tool(root, "--out", str(out))
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("not made by this tool", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertEqual({p.name: p.read_bytes() for p in out.iterdir()},
+                         {"report.json": theirs["report.json"][0], "map.png": b"a picture"})
+
+    def test_it_stays_out_of_tools_and_of_other_projects(self):
+        root, other = self.project(), self.project()
+        (root / "tools/out/snow").mkdir()
+        scan = root / "public/scene.ply"
+        root_was, snow.ROOT = snow.ROOT, root
+        self.addCleanup(setattr, snow, "ROOT", root_was)
+        for bad in (root / "tools", root / "tools/snow", other, other / "public", other / "public/a/b", other / "src",
+                    other / "src/snow", other / "tools"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "--out"):
+                snow.out_folder(bad, scan)
+        (other / "src/scene.json").unlink()
+        (other / "package.json").write_text("{}", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "--out"):
+            snow.out_folder(other / "public/snow", scan)
+        # A folder that is only named src or public belongs to no project.
+        plain = tempfile.TemporaryDirectory()
+        self.addCleanup(plain.cleanup)
+        free = Path(plain.name).resolve() / "src/snow"
+        for good in (free, root / "tools/out/snow", root / "tools/out/snow-full", other / "tools/out/snow"):
+            with self.subTest(good=good):
+                self.assertEqual(snow.out_folder(good, scan), good)
+        done = self.run_tool(root, "--out", str(root / "tools"))
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertFalse((root / "tools/snow.ply").exists())
+
+    def test_a_walk_file_of_the_wrong_shape_is_said_plainly(self):
+        root = self.project()
+        path = root / "tools/out/timeline.json"
+        good = json.loads(path.read_text(encoding="utf-8"))
+        for bad in ([], None, 3, {}, {"perFrame": None}, {"perFrame": [1, 2]}, {"perFrame": []},
+                    {"perFrame": [{"x": 0, "y": None, "z": 0}] * 3}, dict(good, steps=[1, 2, 3, 4, 5]),
+                    dict(good, steps=7), dict(good, steps=[{"x": None, "z": 0}] * 5)):
+            path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.subTest(bad=str(bad)[:60]), self.assertRaisesRegex(ValueError, "export-timeline"):
+                snow.read_walk(path)
+        path.write_text("[]", encoding="utf-8")
+        done = self.run_tool(root)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertIn("export-timeline", done.stderr)
+        for steps in (None, []):  # A film without steps has a walk and no prints.
+            path.write_text(json.dumps(dict(good, steps=steps)), encoding="utf-8")
+            self.assertEqual(len(snow.read_walk(path)[1]), 0)
+
     def test_tires_are_given_in_the_room_frame(self):
         # The room is a quarter turn round and off the origin: u runs along z, and v against x.
         root = self.project(dict(room=dict(C=[0.5, 0.25], A=[0, 1], N=[-1, 0])))
@@ -534,6 +612,20 @@ tool.main()
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("scan changed", done.stderr)
         self.assertFalse((root / "tools/out/snow").exists())
+
+    def test_the_default_hides_the_scan_under_cover_and_thin_snow_warns(self):
+        root = self.project(roof=True)
+        report = lambda: json.loads((root / "tools/out/snow/report.json").read_text(encoding="utf-8"))
+        done = self.run_tool(root)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(report()["options"]["under"], 1)
+        self.assertNotIn("shows through", done.stderr)
+        done = self.run_tool(root, "--under", "0.33")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("shows through", done.stderr)
+        done = self.run_tool(root, "--under", "0")  # None at all cannot look thin.
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("shows through", done.stderr)
 
     def test_too_many_splats_stop_with_nothing_left_behind(self):
         root = self.project()

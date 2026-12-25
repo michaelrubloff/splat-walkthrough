@@ -1,13 +1,14 @@
 """Experiment: build snow as new splats on the ground along the walk. The scan is only read, never written.
 
     node scripts/export-timeline.mts
-    python -I tools/snowbuild.py [--depth 0.10] [--under 0.33] [--range 25] [--prints side|none]
+    python -I tools/snowbuild.py [--depth 0.10] [--under 1] [--range 25] [--prints side|none]
                                  [--tires=U0,V0:U1,V1 ...] [--out tools/out/snow] [--limit 1500000]
 
 Writes snow.ply (in the capture's own coordinates, so scene.json places it like the scan), report.json and map.png.
 The ground starts under the walk and spreads to its neighbors: snow lies only where ground was found, or on small gaps
 in it. Shelter, shade and standing things come from the scan. Prints run beside the walk, because the walker's own fall
-behind the lens. --tires gives the middle line of a vehicle in room meters. The equals sign matters when U0 is negative.
+behind the lens. Snow is as deep under cover as in the open: a third of the depth (--under 0.33) lets the scan show
+through, and --under 0 leaves none there. --tires gives the middle line of a vehicle in room meters. The equals sign matters when U0 is negative.
 """
 import argparse
 from collections import deque
@@ -39,6 +40,8 @@ OFF = .12  # Fine ground stays this close to the search squares around it.
 THIN = .08  # The same, where only a few broad splats show the ground.
 GAP = .5  # Close holes in the ground up to this size.
 HEADROOM = 2.2  # Lower than this is not a roof.
+UNDER = 1.  # Share of the depth under cover, unless --under says otherwise.
+HIDES = .10  # Thinner snow lets the scan show through (m).
 RIB = 1.  # Closing radius for a roof captured as ribs.
 STAND = (.15, 2.05)  # Heights searched for standing things.
 CAP = (.15, 1.7)  # Heights whose flat tops get snow. Higher tops cannot be seen from a walker's lens.
@@ -51,6 +54,7 @@ MARGIN = .6  # Fine squares reach this far past a print or track.
 WHITE = np.array([.90, .93, .98])
 SUN = np.array([.55, .62, .55]) / np.linalg.norm([.55, .62, .55])
 SH_DC = .28209479
+MADE = ("snow.ply", "report.json", "map.png")
 FIELDS = "x y z f_dc_0 f_dc_1 f_dc_2 opacity scale_0 scale_1 scale_2 rot_0 rot_1 rot_2 rot_3".split()
 
 
@@ -338,7 +342,7 @@ def _stamp(x, z, prints, tires):
     return foot, rim * (1 - foot), tire, tread
 
 
-def surface(g, c, blocked, *, depth=.10, under=.33, steps=None, tires=(), vary=.12, seed=1):
+def surface(g, c, blocked, *, depth=.10, under=UNDER, steps=None, tires=(), vary=.12, seed=1):
     """Snow depth on the 5 cm squares, and the same surface with prints and tracks on 2 cm squares around them."""
     rng = np.random.default_rng(seed)
     noise = [blur(rng.standard_normal(g.shape), m) for m in (.6, .15)]
@@ -351,7 +355,10 @@ def surface(g, c, blocked, *, depth=.10, under=.33, steps=None, tires=(), vary=.
     d = np.clip(d * (1 + .25 * bank) * fade * edge, 0, 1.5 * depth)
     keep = g.known & ~blocked & (d > .004)  # Thinner than this is white paint. With --under 0 a roof keeps snow out.
     prints = print_line(steps) if steps is not None else np.zeros((0, 4))
-    sf = SimpleNamespace(depth=d, keep=keep, fade=fade, prints=prints, zone=np.zeros(g.shape, bool), fine=None)
+    at = np.floor((prints[:, :2] - [g.x0, g.z0]) / RES).astype(int)
+    at = at[((at >= 0) & (at < g.shape[::-1])).all(1)]
+    sf = SimpleNamespace(depth=d, keep=keep, fade=fade, prints=prints, zone=np.zeros(g.shape, bool), fine=None,
+                         pressed=int(keep[at[:, 1], at[:, 0]].sum()))  # Prints on bare ground leave no mark.
 
     seeds = [prints[:, :2] + prints[:, 2:] * a for a in (-SHOE / 2, SHOE / 2)]
     for a, b in np.asarray(tires, float).reshape(-1, 2, 2):
@@ -461,7 +468,7 @@ def floor_splats(g, sf, light, seed=2):
     return merge(floor, lay(f.x0, f.z0, FINE, f.keep & (op > .05), f.top, normal, tone, op, .013, .004))
 
 
-def caps(s, g, c, light, depth=.10, under=.33):
+def caps(s, g, c, light, depth=.10, under=UNDER):
     """Snow on low flat tops. The topmost surface of a column decides which side is up: a splat's normal has no sign."""
     k = 2
     shape = (g.shape[0] // k, g.shape[1] // k)
@@ -563,6 +570,7 @@ def publish(folder, files):
     with tempfile.TemporaryDirectory(dir=folder, prefix=".part-") as part:
         for name, data in files.items():
             (Path(part) / name).write_bytes(data)
+        claim(folder)
         for name in files:
             guard(folder / name)
             os.replace(Path(part) / name, folder / name)
@@ -576,14 +584,32 @@ def guard(path):
                          "Choose another --out.")
 
 
+def claim(folder):
+    """Refuse a folder whose files this tool would replace and did not make. Its own report.json is the proof."""
+    there = [name for name in MADE if os.path.lexists(folder / name)]
+    for name in there:
+        guard(folder / name)
+    try:
+        report = json.loads((folder / "report.json").read_bytes())
+    except (OSError, ValueError):
+        report = None
+    ours = isinstance(report, dict) and {"splats", "floorSplats", "capSplats", "rings", "options"} <= report.keys()
+    if there and not ours:
+        raise ValueError(f"{folder} already holds {', '.join(there)}, not made by this tool. Choose another --out.")
+
+
 def out_folder(path, scan):
     folder = path.resolve()
-    for other in (ROOT / "public", ROOT / "src", scan.parent):
-        other = other.resolve()
-        if folder == other or other in folder.parents:
-            raise ValueError(f"--out {folder} lies in {other}. Snow is never written beside the scan or into the film.")
-    if folder == ROOT.resolve():
-        raise ValueError("--out needs a folder of its own.")
+    for top in (folder, *folder.parents):
+        if top != ROOT.resolve() and not any((top / name).is_file() for name in ("src/scene.json", "package.json")):
+            continue
+        inside = [part.lower() for part in folder.relative_to(top).parts]
+        if not inside or inside[0] in ("public", "src") or inside[0] == "tools" and inside[1:2] != ["out"]:
+            raise ValueError(f"--out {folder} is part of the project {top}. Use a folder of its own, such as "
+                             "tools/out/snow.")
+    beside = scan.parent.resolve()
+    if folder == beside or beside in folder.parents:
+        raise ValueError(f"--out {folder} lies in {beside}. Snow is never written beside the scan.")
     return folder
 
 
@@ -661,6 +687,22 @@ def white_of(root):
         return np.ones(3)
 
 
+def read_walk(path):
+    """The lens on every frame (x, height, z), and the steps' x and z."""
+    again = "Run: node scripts/export-timeline.mts"
+    if not path.is_file():
+        raise ValueError(f"Missing tools/out/timeline.json. {again}")
+    try:
+        timeline = json.loads(path.read_bytes())
+        route = np.array([[f["x"], f["y"], f["z"]] for f in timeline["perFrame"]], float)
+        steps = np.array([[p["x"], p["z"]] for p in timeline.get("steps") or []], float).reshape(-1, 2)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise ValueError(f"tools/out/timeline.json is not an exported walk. {again}") from None
+    if len(route) < 2 or not np.isfinite(route).all() or not np.isfinite(steps).all():
+        raise ValueError(f"tools/out/timeline.json has no usable walk. {again}")
+    return route, steps
+
+
 def build(args):
     began = time.monotonic()
     sys.path.insert(0, str(ROOT / "tools"))
@@ -671,15 +713,8 @@ def build(args):
         raise ValueError("Built snow works on a film of one place. This one has several.")
     scan = Path(scene.CFG["ply"])
     folder = out_folder(args.out, scan)
-    for name in ("snow.ply", "report.json", "map.png"):
-        guard(folder / name)
-    path = ROOT / "tools/out/timeline.json"
-    if not path.is_file():
-        raise ValueError("Missing tools/out/timeline.json. Run: node scripts/export-timeline.mts")
-    timeline = json.loads(path.read_bytes())
-    route = np.array([[f["x"], f["y"], f["z"]] for f in timeline["perFrame"]], float)
-    if len(route) < 2 or not np.isfinite(route).all():
-        raise ValueError("tools/out/timeline.json has no usable walk.")
+    claim(folder)
+    route, steps = read_walk(ROOT / "tools/out/timeline.json")
     if not scene.CFG.get("extSplats"):
         print('warning: src/scene.json has no "extSplats": true. Positions are then rounded to about 1.6 cm at 16 m, '
               "as large as a print's detail.", file=sys.stderr)
@@ -687,9 +722,12 @@ def build(args):
     s = near_walk(scene, scanin, route, args.range)
     g = ground(s, route, args.range)
     c, blocked = cover(s, g), standing(s, g)
-    steps = [(p["x"], p["z"]) for p in timeline.get("steps", [])] if args.prints == "side" else None
     tires = [tuple(scene.uv_to_xz(*end) for end in line) for line in args.tires]
-    sf = surface(g, c, blocked, depth=args.depth, under=args.under, steps=steps, tires=tires)
+    sf = surface(g, c, blocked, depth=args.depth, under=args.under,
+                 steps=steps if args.prints == "side" else None, tires=tires)
+    if 0 < args.under and args.depth * args.under < HIDES and (c.closed & sf.keep).any():
+        print(f"warning: snow under cover is only {args.depth * args.under * 100:.0f} cm deep. The scan shows through snow "
+              f"thinner than {HIDES * 100:.0f} cm.", file=sys.stderr)
     light = daylight(g)
     floor = floor_splats(g, sf, light)
     top = caps(s, g, c, light, args.depth, args.under)
@@ -719,7 +757,7 @@ def build(args):
         floorM2=area(sf.keep), rings=rings,
         cover=dict(walkRaw=share(c.raw, walk), walkClosed=share(c.closed, walk),
                    floorRaw=share(c.raw, sf.keep), floorClosed=share(c.closed, sf.keep)),
-        blockedM2=area(blocked & (g.dist < args.range)), filledM2=area(g.filled), prints=len(sf.prints),
+        blockedM2=area(blocked & (g.dist < args.range)), filledM2=area(g.filled), prints=sf.pressed,
         scan=dict(size=key["size"], digest=key["digest"]),
         options=dict(depth=args.depth, under=args.under, range=args.range, prints=args.prints, tires=args.tires),
         seconds=round(time.monotonic() - began, 1), peakBytes=peak_memory())
@@ -730,14 +768,14 @@ def build(args):
         image = f.read()
     publish(folder, {"snow.ply": data, "map.png": image,
                      "report.json": (json.dumps(report, indent=1, allow_nan=False) + "\n").encode()})
-    print(f"{len(rows)} splats ({len(data) / 1e6:.0f} MB) on {report['floorM2']:.0f} m2, {len(sf.prints)} prints, "
+    print(f"{len(rows)} splats ({len(data) / 1e6:.0f} MB) on {report['floorM2']:.0f} m2, {sf.pressed} prints, "
           f"{report['seconds']} s\n{folder / 'snow.ply'}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--depth", type=number(.02, .4), default=.10, help="snow depth in the open, in meters")
-    parser.add_argument("--under", type=number(0, 1), default=.33, help="share of the depth under cover")
+    parser.add_argument("--under", type=number(0, 1), default=UNDER, help="share of the depth under cover")
     parser.add_argument("--range", type=number(3, 60), default=25., help="meters to each side of the walk")
     parser.add_argument("--prints", choices=("side", "none"), default="side")
     parser.add_argument("--tires", type=track, action="append", default=[], metavar="U0,V0:U1,V1")
