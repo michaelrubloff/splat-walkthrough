@@ -376,7 +376,11 @@ const describeBundle = (root: string, inputs: Metafile["inputs"], arrow: boolean
 
 const script = (js: Uint8Array): Script => ({ js, hash: createHash("sha256").update(js).digest("hex") });
 
-export const createPageBuild = async (projectDir: string): Promise<PageBuild> => {
+/** Where the page's copy of a package is: the project's own, else the review window's. */
+export const pagePackage = (name: string, projectDir: string): string => resolvePreferredPackage(name, resolve(projectDir)).root;
+
+/** `stand` is the viewer page of a pack. Its bytes leave this machine, so esbuild's path comments are taken out. */
+export const createPageBuild = async (projectDir: string, entry: "main" | "stand" = "main"): Promise<PageBuild> => {
   const root = resolve(projectDir);
   const projectSrc = resolve(root, "src");
   const threePkg = resolvePreferredPackage("three", root);
@@ -385,12 +389,13 @@ export const createPageBuild = async (projectDir: string): Promise<PageBuild> =>
 
   let arrow = false;
   const plugins = [createReviewPlugin(projectSrc, threePkg, sparkPkg, radixPkg, () => arrow)];
+  const forPack = entry === "stand" && { minifyWhitespace: true };
   const buildWorker = async (): Promise<Script | undefined> => {
     if (!existsSync(resolve(projectSrc, "plyWorker.ts")) || reviewEngineKind(root) !== "radix") return;
     try {
       const result = await build({
         entryPoints: ["@project/plyWorker.ts"], plugins, bundle: true,
-        format: "esm", target: "es2022", write: false, logLevel: "silent",
+        format: "esm", target: "es2022", write: false, logLevel: "silent", ...forPack,
       });
       return script(result.outputFiles[0].contents);
     } catch (error) {
@@ -398,7 +403,7 @@ export const createPageBuild = async (projectDir: string): Promise<PageBuild> =>
     }
   };
   const ctx = await context({
-    entryPoints: [entryFile],
+    entryPoints: [entry === "main" ? entryFile : resolve(import.meta.dirname, "page/stand/main.ts")],
     bundle: true,
     format: "iife",
     target: "es2022",
@@ -406,6 +411,7 @@ export const createPageBuild = async (projectDir: string): Promise<PageBuild> =>
     logLevel: "silent",
     metafile: true,
     plugins,
+    ...forPack,
   });
 
   return {

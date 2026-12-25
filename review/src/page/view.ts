@@ -70,6 +70,8 @@ export type ViewOptions = {
   stamps?: FilmDoc["scanStamps"];
   scanWorkers?: projectPhone.EngineOptions["scanWorkers"];
   scanCache?: ReturnType<typeof import("./scanCache.ts").createScanCache>;
+  /** The first scan's name in scan/, for a page that ships another form of it (page/stand). */
+  scanFile?: string;
 };
 
 export const LIVE_SORT_TRIES = 0;
@@ -205,7 +207,7 @@ const createRadixView = async (
     width,
     height,
     host,
-    plyUrl: scanUrl("scene.ply"),
+    plyUrl: scanUrl(opts?.scanFile ?? "scene.ply"),
     ...(opts?.scanWorkers && { scanWorkers: opts.scanWorkers }),
     ...(opts?.scanCache && { scanCache: opts.scanCache }),
     fileUrl: (file) => scanUrl(file),

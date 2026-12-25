@@ -115,6 +115,31 @@ test("page bundle for a Radix project holds one copy of three, includes Radix, a
   assert.equal(text.includes("class SparkRenderer"), false);
 });
 
+test("the viewer page is its own bundle, with no server route, no path of this machine and no place in the review window", { timeout: 60_000 }, async t => {
+  const dir = tempProject(RADIX_FIXTURE, { name: "MarkerWord" });
+  t.after(() => removeTempProject(dir));
+  copyCoreSrc(CORE_SRC, join(dir, "src"));
+  const text = async (entry?: "stand") => {
+    const page = await createPageBuild(dir, entry);
+    try {
+      const { js, worker } = await page.rebuild();
+      return { page: Buffer.from(js).toString("utf8"), worker: Buffer.from(worker!.js).toString("utf8") };
+    } finally {
+      await page.dispose();
+    }
+  };
+  const stand = await text("stand"), review = await text();
+  // Compare the match alone: a failure must not print megabytes of code.
+  const found = (code: string, what: RegExp) => what.exec(code)?.[0];
+  for (const code of [stand.page, stand.worker]) {
+    assert.equal(found(code, /MarkerWord/), undefined);
+    assert.equal(found(code, /[A-Za-z]:[\\/]+Users|\/home\/|\.\.\/src\//), undefined);
+  }
+  assert.equal(found(stand.page, /["'`]\/?api\/[^"'`]*|new EventSource|["'`]\/[a-z][^"'`]{0,40}/), undefined);
+  for (const own of ["splat-walkthrough-stand", "SplatRenderer"]) assert.ok(stand.page.includes(own), own);
+  assert.ok(!review.page.includes("splat-walkthrough-stand"));
+});
+
 test("page bundle uses the Radix project's effects and graphics fitting rule", { timeout: 30_000 }, async (t) => {
   const dir = makeTempDir("review-build-radix-fxlib-");
   let build: Awaited<ReturnType<typeof createPageBuild>> | undefined;
