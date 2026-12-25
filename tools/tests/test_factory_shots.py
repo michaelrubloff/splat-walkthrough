@@ -130,7 +130,7 @@ class ShotTests(FactoryCase):
             return real(source, target)
         with mock.patch.object(freeze.shutil, "copy2", stop), self.assertRaises(KeyboardInterrupt):
             self.add()
-        self.assertEqual([p for p in self.home.rglob("*") if p.is_file()], [])
+        self.assertEqual([p.name for p in self.home.rglob("*") if p.is_file()], ["scan-hashes.json"])
         self.assertEqual(list(shots.listing(self.home)), [])
         self.assertTrue((self.source / "public/scene.ply").is_file())
 

@@ -1,14 +1,16 @@
 """The posted-scans list: the only scans the queue may render. It is private, and empty until the owner lists a scan.
-A scan is known by its size and the hash of its two ends, never by its name or folder."""
+A scan is known by its size and the hash of the whole file, never by its name or folder."""
 import datetime
+import hashlib
 import re
 
 import store
 from store import FactoryError
-from new_scan import ply_fingerprint
 from project_files import is_plain_name, scene_scans
 
 FORMAT = "posted-scans"
+HASHES = "scan-hashes.json"  # hashes already worked out, in the home
+MAX_HASHES = 500
 
 
 def today():
@@ -59,11 +61,53 @@ def film_files(project):
     return files
 
 
-def fingerprints(project):
-    out = []
+def _sha256(path):
+    with open(path, "rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def _state(path):
+    """Which file this is, whatever its name, and its size and time."""
+    stat = path.stat()
+    return f"{stat.st_dev}:{stat.st_ino}", stat.st_size, stat.st_mtime_ns
+
+
+def _known(home):
+    """Hashes worked out earlier. A record that cannot be read only costs the time to work them out again."""
+    try:
+        path = home / HASHES
+        files = store.header(store.read_json(path), path, "scan-hashes", ("files",))["files"]
+    except FactoryError:
+        return {}
+    return files if isinstance(files, dict) else {}
+
+
+def fingerprints(home, project, fresh=False):
+    """Each splat file with its size and the hash of all of it. A scan is read again when its size or time changed.
+    fresh: read it whatever is recorded."""
+    out, known, new = [], {} if fresh else _known(home), {}
     for name in film_files(project):
-        size, digest = ply_fingerprint(project / "public" / name)
+        path = project / "public" / name
+        try:
+            file, size, time = _state(path)
+            row = known.get(file)
+            if isinstance(row, list) and len(row) == 3 and row[:2] == [size, time] and re.fullmatch("[0-9a-f]{64}", str(row[2])):
+                digest = row[2]
+            else:
+                digest = _sha256(path)
+                if _state(path) != (file, size, time):
+                    raise FactoryError(f"{path} changed while it was read")
+                new[file] = [size, time, digest]
+        except OSError as exc:
+            raise FactoryError(f"{path}: cannot be read ({exc.strerror or exc})") from exc
         out.append({"name": name, "size": size, "hash": digest})
+    if new:
+        try:
+            with store.lock(home, timeout=5):
+                rows = [*({k: v for k, v in _known(home).items() if k not in new} | new).items()][-MAX_HASHES:]
+                store.write_json(home / HASHES, {"format": "splat-walkthrough-scan-hashes", "version": 1, "files": dict(rows)})
+        except (FactoryError, OSError):
+            pass  # it only saves time
     return out
 
 
@@ -91,7 +135,7 @@ def check_posted(home, files, scan_id):
 
 def allow(home, project, scan_id, name, words):
     entry = {"id": store.ident(scan_id, "--id"), "name": store.text(name, "--name", 100),
-             "files": fingerprints(project), "on": today(), "words": store.text(words, "--owner-said")}
+             "files": fingerprints(home, project, fresh=True), "on": today(), "words": store.text(words, "--owner-said")}
     with store.lock(home):
         scans = read_list(home)
         if any(scan["id"] == scan_id for scan in scans):

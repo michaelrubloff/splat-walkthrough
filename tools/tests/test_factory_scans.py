@@ -40,7 +40,7 @@ class PostedScansTests(unittest.TestCase):
         return scans.allow(self.home, project, scan, "Queensboro Plaza", "post this one")
 
     def check(self, project, scan="queensboro"):
-        scans.check_posted(self.home, scans.fingerprints(project), scan)
+        scans.check_posted(self.home, scans.fingerprints(self.home, project), scan)
 
     def test_only_a_listed_scan_passes_whatever_its_name(self):
         project = self.film("a", scene=b"queensboro")
@@ -63,6 +63,50 @@ class PostedScansTests(unittest.TestCase):
         scans.remove(self.home, "queensboro")
         with self.assertRaisesRegex(FactoryError, "not on the posted-scans list"):
             self.check(project)
+
+    def test_a_change_in_the_middle_of_a_large_scan_is_another_scan(self):
+        size = 9 * 2 ** 20  # more than the two 4 MiB ends that tools/new_scan.py reads
+        clean = self.film("clean", scene=bytes(size))
+        changed = bytearray(size)
+        changed[size // 2] = 1
+        original = self.film("original", scene=bytes(changed))
+        self.allow(clean)
+        self.check(clean)
+        with self.assertRaisesRegex(FactoryError, "not on the posted-scans list"):
+            self.check(original)
+
+    def test_an_unchanged_scan_is_read_once(self):
+        project = self.film("a", scene=b"queensboro")
+        self.allow(project)
+        linked = self.film("linked")
+        os.link(project / "public/scene.ply", linked / "public/scene.ply")
+        with mock.patch.object(scans, "_sha256", side_effect=AssertionError("read again")):
+            self.check(project)
+            self.check(linked)
+        scene = project / "public/scene.ply"
+        was = scene.stat().st_mtime_ns
+        scene.write_bytes(b"queensborO")
+        os.utime(scene, ns=(was + 10 ** 9, was + 10 ** 9))
+        with self.assertRaisesRegex(FactoryError, "not on the posted-scans list"):
+            self.check(project)
+
+    def test_a_broken_or_locked_record_of_hashes_only_costs_time(self):
+        project = self.film("a", scene=b"queensboro")
+        self.allow(project)
+        for content in ("{", "[]", "{}", '{"files": {"x": 1}}', '{"files": []}'):
+            (self.home / "scan-hashes.json").write_text(content, encoding="utf-8")
+            with self.subTest(content):
+                self.check(project)
+        (self.home / "scan-hashes.json").unlink()
+        with mock.patch.object(scans.store, "lock", side_effect=FactoryError("in use")):
+            self.check(project)
+
+    def test_listing_a_scan_reads_it_whatever_was_recorded(self):
+        project = self.film("a", scene=b"queensboro")
+        scans.fingerprints(self.home, project)
+        with mock.patch.object(scans, "_sha256", wraps=scans._sha256) as read:
+            self.allow(project)
+        self.assertEqual(read.call_count, 1)
 
     def test_every_place_and_sky_needs_listing(self):
         plain = self.film("plain", scene=b"one")
@@ -106,7 +150,7 @@ class PostedScansTests(unittest.TestCase):
         with ThreadPoolExecutor(8) as pool:
             list(pool.map(lambda i: self.allow(projects[i], f"scan-{i}"), range(8)))
         self.assertEqual(sorted(s["id"] for s in scans.read_list(self.home)), [f"scan-{i}" for i in range(8)])
-        self.assertEqual([p.name for p in self.home.iterdir()], ["posted-scans.json"])
+        self.assertEqual(sorted(p.name for p in self.home.iterdir()), ["posted-scans.json", "scan-hashes.json"])
 
 
 if __name__ == "__main__":

@@ -191,7 +191,7 @@ class Runner:
         """Render one job. Returns its status."""
         project = folder / "project"
         try:
-            files = scans.fingerprints(project)
+            files = scans.fingerprints(self.home, project)
             scans.check_posted(self.home, files, job["scan"])
             if files != [{k: f[k] for k in ("name", "size", "hash")} for f in job["files"]]:
                 raise FactoryError("the scan files are not the ones this job was made with")

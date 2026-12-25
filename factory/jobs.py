@@ -98,7 +98,7 @@ def _build(part, final, home, recipe, preset, look, template):
     project = part / "project"
     freeze.freeze(source / "project", project)
     # The copy is what renders, so the copy is what must be listed, and it must be the scan that was approved.
-    files = scans.fingerprints(project)
+    files = scans.fingerprints(home, project)
     scans.check_posted(home, files, scan)
     if files != [{k: f[k] for k in ("name", "size", "hash")} for f in shot["files"]]:
         raise FactoryError(f"the scan files of {recipe['shot']} are not the ones that were approved")

@@ -183,7 +183,7 @@ def add(home, project, scan, shot, beat, cover, people, through="unchecked", say
     final = home / "shots" / scan / shot / shape_folder(track["shape"])
     if (final / "shot.json").is_file() and read_shot(final)["approved"]:
         raise FactoryError(f"{scan}/{shot} is approved in {track['shape']} and never overwritten. Use a new --id")
-    files = [entry | {"splats": scans.splat_count(project / "public" / entry["name"])} for entry in scans.fingerprints(project)]
+    files = [entry | {"splats": scans.splat_count(project / "public" / entry["name"])} for entry in scans.fingerprints(home, project)]
     data = {"format": "splat-walkthrough-" + FORMAT, "version": 1, "id": shot, "scan": scan, "shape": track["shape"],
             "frames": frames, "fps": fps, "seconds": seconds, "beat": beat, "cover": cover, "exposure": exposure,
             "people": people, "peopleThroughEffects": through, "files": files, "skillVersion": skill_version(), "approved": None}
