@@ -312,7 +312,7 @@ class Run:
         for frame in self.films[unit["film"]]["frames"]:
             pair = [self.pictures(unit, side) / f"{frame}.png" for side in SIDES]
             crop = self.out / "crops" / f"{pair[0].parent.parent.name}-{frame}.png"
-            row = {**unit, "frame": frame, **compare.compare(*pair, crop)}
+            row = {**unit, "frame": frame, **compare.compare(*pair, crop, black=frame in self.films[unit["film"]].get("black", []))}
             if "crop" in row:
                 row["crop"] = crop.relative_to(self.out).as_posix()
             if row["status"] == "identical" and not self.a.keep:

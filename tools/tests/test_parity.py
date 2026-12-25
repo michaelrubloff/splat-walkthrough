@@ -54,6 +54,7 @@ class ManifestTests(Folder):
         for change, message in (({"name": "Bad Name"}, "lower-case"), ({"frames": []}, "rising order"),
                                 ({"frames": [5, 0]}, "rising order"), ({"frames": [True]}, "rising order"),
                                 ({"adapters": ["other"]}, "adapters must list"), ({"backends": []}, "backends must list"),
+                                ({"black": [1]}, "black must list"), ({"black": 0}, "black must list"),
                                 ({"base": "x"}, "base must be"), ({"colour": 1}, "unknown colour")):
             with self.subTest(change), self.assertRaisesRegex(kit.KitError, message):
                 kit.check_film({**FILM, **change})
@@ -188,6 +189,11 @@ class CompareTests(Folder):
             image.save(b, compress_level=0)
         self.assertNotEqual(a.read_bytes(), b.read_bytes())
         self.assertEqual(compare.compare(a, b), black)
+        self.assertEqual(compare.compare(a, b, black=True)["status"], "different")  # equal pixels, different files
+        self.assertEqual(compare.compare(a, a, black=True),
+                         {"status": "identical", "max": 0, "mean": 0.0, "note": "all black, as the film says"})
+        self.assertEqual(compare.compare(a, c, black=True)["status"], "different")
+        self.assertNotIn("note", compare.compare(c, c, black=True))
         self.assertEqual(compare.compare(a, c)["status"], "different")  # one black side is a difference
         self.assertEqual(compare.compare(c, c)["status"], "identical")  # one lit pixel is a picture
         for path in (a, b):
@@ -535,9 +541,9 @@ class RunTests(Folder):
                 shutil.rmtree(self.out, ignore_errors=True)
                 calls = []
 
-                def then_stop(*args):
+                def then_stop(*args, **options):
                     calls.append(args)
-                    return compared(*args)
+                    return compared(*args, **options)
 
                 def sleep(seconds):  # the main thread's wait: stop there, once the first film is compared
                     real_sleep(seconds)
@@ -580,6 +586,28 @@ class RunTests(Folder):
         self.assertIn("ended from outside", report)
         self.assertEqual((record["exitCode"], record["results"], len(record["notCompared"])), (2, [], 1))
         self.assertIn("**all identical**", self.report())
+
+    def test_only_a_frame_that_the_film_names_may_be_black(self):
+        file = self.kit / "manifest.json"
+        data = json.loads(file.read_text(encoding="utf-8"))
+        film = next(film for film in data["films"] if film["name"] == "plain-chambers")
+
+        def start(folder, action, **spec):
+            for frame in spec["frames"]:
+                kit.write(Path(spec["out"]) / "made", "")
+                Image.new("RGB", (64, 36), (0, 0, 0) if frame == 0 else (100, 100, 100)).save(Path(spec["out"]) / f"{frame}.png")
+            end = {"state": "done", "pid": 1, "result": None}
+            return mock.Mock(**{"wait.return_value": end, "cancel.return_value": end})
+        for black, code, first in (([], 2, "failed"), ([0], 0, "identical"), ([80], 2, "failed")):
+            film["black"] = black
+            file.write_text(json.dumps(data), encoding="utf-8")
+            shutil.rmtree(self.out, ignore_errors=True)
+            with self.subTest(black), mock.patch.object(jobs, "start", side_effect=start), mock.patch("builtins.print"), \
+                    mock.patch.object(parity, "make_project"), mock.patch.object(parity, "gpu_load", return_value="none"):
+                self.assertEqual(parity.main(["run", "--base", str(ROOT), "--branch", str(ROOT), "--kit", str(self.kit), "--out", str(self.out),
+                                              "--films", "plain-chambers", "--checks", "frames", "--adapters", "remotion"]), code)
+                self.assertEqual([row["status"] for row in self.results()], [first, "identical", "identical"])
+                self.assertEqual("| identical; all black, as the film says |" in self.report(), code == 0)
 
     def test_two_versions_without_a_later_key_are_still_compared(self):
         def start(folder, action, **spec):

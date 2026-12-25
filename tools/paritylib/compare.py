@@ -11,9 +11,10 @@ KEYS = ("engineKey", "viewKey", "sceneKey", "fxKey")  # every review window has 
 LATER_KEYS = ("compileKey", "walkKey")  # older versions lack them
 
 
-def compare(a, b, crop=None):
+def compare(a, b, crop=None, black=False):
     """How picture `b` differs from `a`. Different files always count as a difference, even with equal pixels.
-    `crop` is where to write base, branch and the difference side by side around the worst spot."""
+    `crop` is where to write base, branch and the difference side by side around the worst spot. Two all-black
+    pictures are a failure, unless the film says that this frame is `black`."""
     a, b = Path(a), Path(b)
     lost = [path.name for path in (a, b) if not path.is_file()]
     if lost:
@@ -24,10 +25,11 @@ def compare(a, b, crop=None):
     from PIL import Image
     with Image.open(a) as first, Image.open(b) as second:
         first, second = (np.asarray(image.convert("RGBA"), dtype=np.int16) for image in (first, second))
-    if not first[:, :, :3].any() and not second[:, :, :3].any():
+    empty = not first[:, :, :3].any() and not second[:, :, :3].any()
+    if empty and not black:
         return {"status": "failed", "error": "both pictures are all black, so they show nothing of the film"}
     if a.read_bytes() == b.read_bytes():
-        return {"status": "identical", "max": 0, "mean": 0.0}
+        return {"status": "identical", "max": 0, "mean": 0.0, **({"note": "all black, as the film says"} if empty else {})}
     if first.shape != second.shape:
         size = lambda image: f"{image.shape[1]}x{image.shape[0]}"
         return {"status": "different", "note": f"sizes differ: {size(first)} and {size(second)}"}
