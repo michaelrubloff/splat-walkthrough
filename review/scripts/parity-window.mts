@@ -57,4 +57,7 @@ try {
   stop.abort();
   if (chrome) await closeChrome(chrome, 20_000).catch(err => console.error(err));
 }
-process.exit();
+// The process ends by itself: process.exit() right after a fetch can end Node 24 on Windows with 0xC0000409 in place of
+// the exit code. The requests, the event stream and the DevTools socket ended with `stop`, the browser is closed. Should
+// something still hold on, this ends the process late.
+setTimeout(() => process.exit(), 10_000).unref();
