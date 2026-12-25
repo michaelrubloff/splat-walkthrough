@@ -146,7 +146,7 @@ def run_commands(job):
 
 def launch(spec_file):
     """Start the job and return at once, so that nothing above this launcher is above the job."""
-    spec = read_json(spec_file)
+    spec = json.loads(gpulock.patiently(lambda: Path(spec_file).read_text(encoding="utf-8")))
     flags = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {
         "start_new_session": True}
     with open(spec["log"], "ab") as log:
@@ -155,7 +155,7 @@ def launch(spec_file):
 
 
 def work(spec_file, launcher):
-    spec = read_json(spec_file)
+    spec = json.loads(gpulock.patiently(lambda: Path(spec_file).read_text(encoding="utf-8")))
     sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace", line_buffering=True)
     contain()
     job = Job(spec)
