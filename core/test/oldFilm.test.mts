@@ -14,7 +14,7 @@ const ts = require("typescript") as typeof import("typescript");
 const root = join(import.meta.dirname, "../..");
 
 // Every line of the starter's blocking.ts that a film may lack. The others have been needed by the engine for longer.
-const OPTIONAL = ["BACKGROUND", "SHAPE", "LENS_MODE", "MOVE", "GLIDE", "RANDOM_DRAWS"];
+const OPTIONAL = ["BACKGROUND", "SHAPE", "LENS_MODE", "MOVE", "GLIDE", "RANDOM_DRAWS", "SOUNDS"];
 const ADAPTERS = { remotion: "src/index.ts", hyperframes: "src/hf/app.ts", playcanvas: "src/pc/app.ts" };
 
 function without(source: string, names: string[]) {

@@ -9,6 +9,7 @@
  */
 import { at, type Background, type FxCue, type FxLook, type Glide, type KeyOf, type Lean, type Move, type PortalKey, type WP } from "./room.ts";
 import type { LensMode, Shape } from "./shape.ts";
+import type { SoundCue } from "./sound.ts";
 import type { PortalLook } from "./track.ts";
 
 // Subjects: the points the walker looks at (U, V, y). Name them after what they are in the room.
@@ -125,3 +126,12 @@ export const EFFECTS: FxCue[] = [];
 // must clear the capture's own whites, or its sky and windows glow too: with every effect idle, a frame has to render
 // the same with debug.noGlow ([glow-key]; tools/plystats.py prints how far a capture's colors go over white).
 export const FX_LOOK: FxLook = { glow: 0.5, glowKey: 1.05 };
+
+// ---- Sounds for the effects (guide-effects.md "Sound"; empty = the effects are silent) ----
+// Each entry says which effects are heard; src/sound.ts lists the sounds and every setting. The times are the effects'
+// own. The final mix (tools/mixbed.py, tools/mixvo.py) adds them to the bed; a portal's ring already has its sound there.
+//   { on: "effects" }                                 every effect above, each with its kind's own sound
+//   { on: "snow", gain: -3 }                          one kind, 3 dB quieter
+//   { on: "ripple", nth: 1, sound: "none" }           the second ripple stays silent
+//   { at: { a: ["arr", 1], o: 0.5 }, sound: "wind", lasts: 6 }    a sound with no effect
+export const SOUNDS: SoundCue[] = [];
