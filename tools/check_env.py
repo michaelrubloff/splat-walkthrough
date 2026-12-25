@@ -77,6 +77,7 @@ def check_python(voice):
 
 
 def check_packages(voice, project):
+    core = {p.stem for p in (SKILL / "core/tools").glob("*.py")}
     folders = [SKILL / "tools", Path(project) / "tools" if project else SKILL / "core" / "tools"]
     files = sorted(f for d in folders if d.is_dir() for f in d.glob("*.py"))
     std = set(sys.stdlib_module_names)
@@ -84,6 +85,8 @@ def check_packages(voice, project):
     for f in files:
         imps = imports_of(f)
         local = {p.stem for p in f.parent.glob("*.py")}
+        if f.parent == SKILL / "tools":
+            local.update(core)  # new_scan imports the skill's scanin, even when checking an older project.
         if any(top in VOICE_MODULES for _, top in imps) != voice:
             continue
         checked += 1
