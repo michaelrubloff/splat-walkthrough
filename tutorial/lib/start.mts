@@ -51,7 +51,8 @@ function parse(args: string[]) {
 
 function stateLine(level: Level): string {
   const state = levelState(level);
-  return state === "ready" ? "ready" : state === "held" ? `not open yet. ${level.held}` : "needs a newer version";
+  if (state === "held") return `not open yet. ${level.held}`;
+  return state === "ready" ? "ready" : level.page ? "needs a newer version" : "not built yet";
 }
 const pageOf = (level: Level) => resolve(REPO, "tutorial", level.page!);
 

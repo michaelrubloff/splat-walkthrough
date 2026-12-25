@@ -81,7 +81,7 @@ test("without a scan it says where to get it and stops", { timeout }, async t =>
 test("the list shows each level's state and opens nothing", { timeout }, async t => {
   const s = setup(t);
   assert.equal(await start(["--list"], s.tools), 0);
-  assert.match(s.text(), /repaint .*needs a newer version/);
+  assert.match(s.text(), /repaint .*not built yet/);
   assert.match(s.text(), /night .*not open yet.*pictures/);
   assert.deepEqual(s.calls, []);
 });
@@ -100,7 +100,7 @@ test("each refusal names its reason and leaves nothing behind", { timeout }, asy
     [/not complete/, ["--scan", file("cut.ply", tinyPly().subarray(0, -8))]],
     [/no folder/, ["--scan", s.scan, "--folder", join(s.folder, "nowhere")]],
     [/Unknown level/, ["--scan", s.scan, "--level", "rain"]],
-    [/needs a newer version/, ["--scan", s.scan, "--level", "repaint"]],
+    [/not built yet/, ["--scan", s.scan, "--level", "repaint"]],
     [/not open yet/, ["--scan", s.scan, "--level", "night"]],
     [/--port/, ["--scan", s.scan, "--port", "nine"]],
     [/Unknown option/, ["--scan", s.scan, "--download"]],
