@@ -1,0 +1,470 @@
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import gpulock  # noqa: E402
+import parity  # noqa: E402
+from paritylib import actions, compare, jobs, kit  # noqa: E402
+
+PLY = b"ply\nformat ascii 1.0\nelement vertex 0\nend_header\n"
+FILM = {"name": "plain", "kind": "plain", "base": "chambers", "adapters": ["hyperframes"], "backends": ["webgpu"],
+        "frames": [0, 5], "exercises": "the camera"}
+
+
+class Folder(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(parity.remove, self.folder)  # it waits for a stopped process to let go of its files
+
+    def scans(self):
+        found = {}
+        for name in ("queensboro", "queensboro-sky", "chambers"):
+            found[name] = self.folder / f"{name}.ply"
+            found[name].write_bytes(PLY + name.encode())
+        return found
+
+
+class ManifestTests(Folder):
+    def test_shipped_films(self):
+        films = kit.read_manifest(kit.FILMS / "films.json")
+        kinds = {"plain", "no-background-line", "flat-background", "sky-background", "night", "snow", "pattern",
+                 "classic-graphics", "fitted-graphics", "look"}
+        for base in ("queensboro", "chambers"):
+            self.assertEqual({f["kind"] for f in films if f["base"] == base}, kinds)
+        self.assertEqual([f["kind"] for f in films if f["base"] == "doorway"], ["doorway"])
+        self.assertTrue(all(set(f["adapters"]) == set(kit.ADAPTERS) for f in films))
+        self.assertEqual(len({f["kind"] for f in kit.select(films, quick=True)}), 3)
+
+    def test_bad_films_are_refused(self):
+        for change, message in (({"name": "Bad Name"}, "lower-case"), ({"frames": []}, "rising order"),
+                                ({"frames": [5, 0]}, "rising order"), ({"frames": [True]}, "rising order"),
+                                ({"adapters": ["other"]}, "adapters must list"), ({"backends": []}, "backends must list"),
+                                ({"base": "x"}, "base must be"), ({"colour": 1}, "unknown colour")):
+            with self.subTest(change), self.assertRaisesRegex(kit.KitError, message):
+                kit.check_film({**FILM, **change})
+        with self.assertRaisesRegex(kit.KitError, "missing frames"):
+            kit.check_film({k: v for k, v in FILM.items() if k != "frames"})
+
+    def test_bad_manifests_are_refused(self):
+        file = self.folder / "manifest.json"
+        with self.assertRaisesRegex(kit.KitError, "cannot read"):
+            kit.read_manifest(file)
+        for text, message in (("{", "cannot read"), ('{"version": 2, "films": []}', "version 1"),
+                              (json.dumps({"version": 1, "films": [FILM, FILM]}), "more than once")):
+            file.write_text(text, encoding="utf-8")
+            with self.subTest(text[:20]), self.assertRaisesRegex(kit.KitError, message):
+                kit.read_manifest(file)
+
+    def test_selection_never_passes_with_nothing(self):
+        self.assertEqual(kit.select([FILM], names=["plain"]), [FILM])
+        for options in ({"names": ["x"]}, {"kinds": ["x"]}, {"quick": True}):
+            with self.subTest(options), self.assertRaises(kit.KitError):
+                kit.select([FILM], **options)
+        with self.assertRaisesRegex(parity.ParityError, "nothing to run"):
+            parity.plan([FILM], ["window"], ["hyperframes"], ["webgpu"])
+
+    def test_plan(self):
+        films = [{**FILM, "adapters": ["hyperframes", "remotion"], "window": True}, {**FILM, "name": "other"}]
+        units = parity.plan(films, ["frames", "window"], ["remotion"], ["webgpu", "webgl2"])
+        self.assertEqual([(u["check"], u["film"], u["engine"], u["backend"]) for u in units],
+                         [("frames", "plain", "remotion", "webgpu"), ("window", "plain", "review window", "webgpu")])
+
+
+class KitTests(Folder):
+    def test_build(self):
+        scans, out = self.scans(), self.folder / "kit"
+        films = kit.build(out, scans)
+        self.assertEqual(kit.read_manifest(out / "manifest.json"), films)
+        for film in films:
+            with self.subTest(film["name"]):
+                folder = out / "films" / film["name"]
+                text = (folder / "src/blocking.ts").read_text(encoding="utf-8")
+                self.assertEqual("BACKGROUND:" in text, "background" in film)
+                self.assertEqual('target: "high"' in text, bool(film.get("lookUp")))
+                self.assertNotIn("//UP", text)
+                scene = json.loads((folder / "src/scene.json").read_text(encoding="utf-8"))
+                self.assertEqual("sky" in scene, (folder / "public/scene_sky.ply").exists())
+                self.assertEqual("sky" in scene, bool(film.get("sky")))
+                self.assertEqual((folder / "src/looks/parity.json").exists(), "look" in film)
+                first = scans[kit.BASES[film["base"]][0]]
+                self.assertTrue(os.path.samefile(folder / "public/scene.ply", first))
+        self.assertTrue(os.path.samefile(out / "films/doorway/public/second.ply", scans["chambers"]))
+        with self.assertRaisesRegex(kit.KitError, "already holds a kit"):
+            kit.build(out, scans)
+
+    def test_a_kit_without_a_sky_scan(self):
+        scans = {**self.scans(), "queensboro-sky": None}
+        kit.build(self.folder / "kit", scans)
+        scene = json.loads((self.folder / "kit/films/plain-queensboro/src/scene.json").read_text(encoding="utf-8"))
+        self.assertNotIn("sky", scene)
+
+    def test_missing_scan(self):
+        with self.assertRaisesRegex(kit.KitError, "no such file"):
+            kit.build(self.folder / "kit", {"queensboro": self.folder / "none.ply", "chambers": None})
+
+    def test_project_gets_this_checkouts_engine_and_no_other_files(self):
+        kit.build(self.folder / "kit", self.scans())
+        film = self.folder / "kit/films/night-chambers"
+        real = parity.run_tool
+        with mock.patch.object(parity, "run_tool", side_effect=lambda c, cwd=None: "" if "install" in c else real(c, cwd)):
+            for adapter in kit.ADAPTERS:
+                project = self.folder / adapter
+                parity.make_project(film, ROOT, adapter, project)
+                self.assertEqual((project / "src/phone.ts").read_bytes(), (ROOT / "core/src/phone.ts").read_bytes())
+                self.assertEqual((project / "src/blocking.ts").read_bytes(), (film / "src/blocking.ts").read_bytes())
+                self.assertEqual((project / "src/gfxItems.ts").read_bytes(), (film / "src/gfxItems.ts").read_bytes())
+                package = json.loads((project / "package.json").read_text(encoding="utf-8"))
+                self.assertEqual((package["name"], adapter in package["dependencies"]), ("parity-check", True))
+        scan = self.folder / "chambers.ply"
+        parity.remove(self.folder / "remotion")
+        self.assertEqual(scan.read_bytes(), PLY + b"chambers")
+
+
+class CompareTests(Folder):
+    def picture(self, name, change=None, size=(640, 360)):
+        pixels = np.full((size[1], size[0], 3), 100, np.uint8)
+        if change:
+            x, y, value = change
+            pixels[y, x, 1] = value
+        Image.fromarray(pixels).save(self.folder / name)
+        return self.folder / name
+
+    def test_identical(self):
+        a, b = self.picture("a.png"), self.picture("b.png")
+        self.assertEqual(compare.compare(a, b), {"status": "identical", "max": 0, "mean": 0.0})
+
+    def test_one_pixel_off(self):
+        a, b = self.picture("a.png"), self.picture("b.png", (600, 20, 101))
+        crop = self.folder / "crops/x.png"
+        row = compare.compare(a, b, crop)
+        self.assertEqual((row["status"], row["max"]), ("different", 1))
+        self.assertAlmostEqual(row["mean"], 1 / (640 * 360 * 3))
+        self.assertAlmostEqual(row["share"], 1 / (640 * 360))
+        with Image.open(crop) as sheet:
+            self.assertEqual(sheet.size, (3 * 480 + 16, 270))
+            shown = np.asarray(sheet)[:, 2 * 488:]
+        self.assertEqual((np.count_nonzero(shown.any(axis=2)), shown.max()), (1, 255))  # in the crop, and made visible
+
+    def test_different_size(self):
+        row = compare.compare(self.picture("a.png"), self.picture("b.png", size=(320, 360)), self.folder / "crop.png")
+        self.assertEqual((row["status"], row["note"]), ("different", "sizes differ: 640x360 and 320x360"))
+        self.assertFalse((self.folder / "crop.png").exists())
+
+    def test_equal_pixels_in_different_files(self):
+        a = self.picture("a.png")
+        with Image.open(a) as image:
+            image.save(self.folder / "b.png", compress_level=0)
+        row = compare.compare(a, self.folder / "b.png")
+        self.assertEqual((row["status"], row["max"], row["note"]), ("different", 0, "equal pixels, different files"))
+
+    def test_missing_picture_is_a_failure(self):
+        row = compare.compare(self.picture("a.png"), self.folder / "b.png")
+        self.assertEqual((row["status"], row["error"]), ("failed", "no picture b.png"))
+
+    def test_small_pictures_are_cropped_to_their_size(self):
+        a, b = self.picture("a.png", size=(40, 30)), self.picture("b.png", (39, 29, 0), size=(40, 30))
+        compare.compare(a, b, self.folder / "crop.png")
+        with Image.open(self.folder / "crop.png") as sheet:
+            self.assertEqual(sheet.size, (3 * 40 + 16, 30))
+
+    def test_keys_and_times(self):
+        self.assertEqual(compare.compare_keys({"a": 1}, {"a": 1, "new": 2}), {"status": "identical"})
+        self.assertEqual(compare.compare_keys({"a": 1, "b": 2}, {"a": 1})["note"], "changed: b")
+        busy, calm = [30.0] * 5, [10.0] * 5
+        self.assertEqual(compare.compare_times([calm, busy], [busy, calm], 10)["status"], "identical")
+        self.assertEqual(compare.compare_times([calm, calm], [[12.0] * 5] * 2, 10)["status"], "different")
+
+    def test_report_and_exit_code(self):
+        base = {"check": "frames", "film": "plain", "engine": "remotion", "backend": "webgpu", "frame": 5}
+        same = {**base, "status": "identical", "max": 0, "mean": 0.0}
+        off = {**base, "status": "different", "max": 3, "mean": 0.25, "share": 0.5, "crop": "crops/x.png"}
+        failed = {**base, "status": "failed", "error": "base: a | b\nc"}
+        info = {"base": "main", "branch": "new", "gpu": "none", "seconds": 90}
+        for rows, code, title in (([same], 0, "all identical"), ([same, off], 1, "DIFFERENT"),
+                                  ([same, off, failed], 2, "NOT COMPLETE"), ([], 2, "NOT COMPLETE")):
+            compare.write_report(self.folder, info, rows)
+            text = (self.folder / "report.md").read_text(encoding="utf-8")
+            data = json.loads((self.folder / "results.json").read_text(encoding="utf-8"))
+            self.assertEqual((data["exitCode"], data["results"]), (code, rows))
+            self.assertIn(f"**{title}**", text)
+            self.assertEqual(sum(line.startswith("| frames") for line in text.splitlines()), len(rows))
+        compare.write_report(self.folder, info, [off, failed])
+        text = (self.folder / "report.md").read_text(encoding="utf-8")
+        self.assertIn("max 3, mean 0.2500, 50.00% of pixels; [crop](crops/x.png)", text)
+        self.assertIn("**FAILED**: base: a / b c", text)
+
+
+class ActionTests(Folder):
+    def test_gpu_line(self):
+        line = "[Browser] [splat] gpu: webgpu, software=false, adapter=x\n"
+        actions.check_gpu(line * 2, "webgpu")
+        for text, message in (("", "never reported"), (line, "expected webgl2"),
+                              (line.replace("false", "true"), "hardware")):
+            with self.subTest(message), self.assertRaisesRegex(RuntimeError, message):
+                actions.check_gpu(text, "webgl2" if message == "expected webgl2" else "webgpu")
+
+    def test_hyperframes_queue(self):
+        log = self.folder / "hf.log"
+        self.assertFalse(actions.hyperframes_queued(log))
+        waiting = "Checking browser...\n  Waiting for another render to finish (pid 1). Renders run one at a time.\n  Lock: x\n"
+        log.write_text(waiting, encoding="utf-8")
+        self.assertTrue(actions.hyperframes_queued(log))
+        log.write_text(waiting + "[Browser] ready\n  Capturing frame 1/3\n", encoding="utf-8")
+        self.assertFalse(actions.hyperframes_queued(log))
+
+    def test_pictures_are_matched_in_number_order(self):
+        made = self.folder / "made"
+        made.mkdir()
+        for n in (10, 9, 8):
+            (made / f"element-{n}.png").write_text(str(n), encoding="utf-8")
+        actions.collect(made, [0, 80, 174], self.folder / "out")
+        self.assertEqual([(self.folder / f"out/{f}.png").read_text(encoding="utf-8") for f in (0, 80, 174)], ["8", "9", "10"])
+        with self.assertRaisesRegex(RuntimeError, "expected 2 pictures, got 0"):
+            actions.collect(made, [1, 2], self.folder / "out")
+
+
+class JobTests(Folder):
+    """Every job here is a real detached process with a short limit of its own."""
+
+    def start(self, *code, timeout=30):
+        return jobs.start(self.folder / "job", "commands", timeout=timeout,
+                          commands=[[sys.executable, "-c", part] for part in code])
+
+    def sleeper(self):
+        """Code that records its process id and then outlives any test."""
+        self.child = self.folder / "child"
+        return (f"import os, pathlib, time; p = pathlib.Path({str(self.child)!r}); q = p.with_suffix('.new'); "
+                "q.write_text(str(os.getpid())); q.replace(p); time.sleep(120)")
+
+    def child_pid(self):
+        self.until(self.child.exists)
+        return int(self.child.read_text())
+
+    def until(self, test, seconds=20):
+        deadline = time.monotonic() + seconds
+        while not test():
+            self.assertLess(time.monotonic(), deadline, "waited too long")
+            time.sleep(0.05)
+
+    def assert_ended(self, *pids):
+        self.until(lambda: all(gpulock.process_start(pid) is None for pid in pids))
+
+    def test_done_and_detached(self):
+        job = self.start("print('first')", "print('second')")
+        end = job.wait()
+        self.assertEqual(end["state"], "done", job.log.read_text(encoding="utf-8"))
+        self.assertIn("second", job.log.read_text(encoding="utf-8"))
+        self.assertNotEqual(end["pid"], os.getpid())
+        self.assert_ended(end["pid"])
+
+    def test_failure_stops_the_job(self):
+        end = self.start("import sys; sys.exit(3)", self.sleeper()).wait()
+        self.assertEqual(end["state"], "failed")
+        self.assertIn("exit code 3", end["error"])
+        self.assertFalse(self.child.exists())
+
+    def test_timeout_ends_everything_it_started(self):
+        job = self.start(self.sleeper(), timeout=3)
+        child = self.child_pid()
+        end = job.wait()
+        self.assertEqual(end["state"], "timeout")
+        self.assert_ended(end["pid"], child)
+
+    def test_waiting_for_a_turn_is_not_working_time(self):
+        code = ("import sys, time; sys.path.insert(0, sys.argv[1]); from paritylib import actions, jobs\n"
+                "def wait(job):\n    job.queued = lambda: True; time.sleep(3); job.queued = lambda: False\n"
+                "actions.ACTIONS['wait'] = wait; jobs.work(sys.argv[2], 0)")
+        spec = {"action": "wait", "timeout": 2, "patience": 60, "status": str(self.folder / "status.json"),
+                "cancel": str(self.folder / "cancel"), "owner": [os.getpid(), gpulock.process_start(os.getpid())]}
+        for patience, state in ((60, "done"), (1, "timeout")):
+            jobs.write_json(self.folder / "spec.json", {**spec, "patience": patience})
+            subprocess.run([sys.executable, "-c", code, str(ROOT / "tools"), str(self.folder / "spec.json")], timeout=30,
+                           stdout=subprocess.DEVNULL)
+            self.assertEqual(jobs.read_json(self.folder / "status.json")["state"], state)
+
+    def test_cancel(self):
+        job = self.start(self.sleeper())
+        child = self.child_pid()
+        end = job.cancel()
+        self.assertEqual(end["state"], "canceled")
+        self.assert_ended(end["pid"], child)
+
+    def test_a_job_does_not_outlive_the_check(self):
+        script = ("import sys, time; sys.path.insert(0, sys.argv[1]); from paritylib import jobs\n"
+                  "jobs.start(sys.argv[2], 'commands', timeout=60, commands=[[sys.executable, '-c', sys.argv[3]]])\n"
+                  "time.sleep(60)")
+        check = subprocess.Popen([sys.executable, "-c", script, str(ROOT / "tools"), str(self.folder / "job"), self.sleeper()])
+        self.addCleanup(check.wait, 10)
+        self.addCleanup(check.kill)
+        child = self.child_pid()
+        check.kill()
+        check.wait(timeout=10)
+        self.assert_ended(child)
+        self.until(lambda: (jobs.read_json(self.folder / "job/status.json") or {}).get("state") == "abandoned")
+
+    def test_a_job_killed_from_outside_is_noticed(self):
+        job = self.start(self.sleeper())
+        child = self.child_pid()
+        os.kill(job.poll()["pid"], 9)
+        self.assertEqual(job.wait()["state"], "died")
+        if sys.platform == "win32":  # the job object ends the rest; elsewhere nothing can after a hard kill
+            self.assert_ended(child)
+        else:
+            os.kill(child, 9)
+
+
+class RunTests(Folder):
+    """The whole command with the engines replaced by a small program that writes pictures."""
+
+    def setUp(self):
+        super().setUp()
+        self.kit = self.folder / "kit"
+        kit.build(self.kit, self.scans())
+        self.out = self.folder / "out"
+        env = mock.patch.dict(os.environ, {"SPLAT_GPU_LOCK": str(self.folder / "gpu/lock.json")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def check(self, *args, branch_pixel=100, fail=False, hang=False, no_browser=0):
+        """Run the command with fake renders: the branch's pictures hold `branch_pixel` in one place."""
+        def fake_start(folder, action, *, timeout, patience, **spec):
+            pixel = branch_pixel if f"{os.sep}branch{os.sep}" in spec["project"] else 100
+            code = ("import sys, time; from pathlib import Path; from PIL import Image\n"
+                    "out, pixel, frames = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3].split(',')\n"
+                    "out.mkdir(parents=True)\n"
+                    "for f in frames:\n    im = Image.new('RGB', (64, 36), (100, 100, 100)); im.putpixel((3, 4), (pixel, 100, 100)); im.save(out / (f + '.png'))\n")
+            code += "sys.exit(4)" if fail else "time.sleep(120)" if hang else ""
+            self.renders += 1
+            if self.renders <= no_browser:
+                code = "import sys; print('Timed out " + parity.NO_BROWSER + "'); sys.exit(1)"
+            return real(folder, "commands", timeout=timeout, commands=[
+                [sys.executable, "-c", code, spec["out"], str(pixel), ",".join(map(str, spec["frames"]))]])
+        real, self.renders = jobs.start, 0
+        with mock.patch.object(jobs, "start", side_effect=fake_start), \
+                mock.patch.object(parity, "make_project", side_effect=lambda film, root, adapter, project: project.mkdir(parents=True)), \
+                mock.patch.object(parity, "gpu_load", return_value="none"), mock.patch("builtins.print"):
+            code = parity.main(["run", "--base", str(ROOT), "--branch", str(ROOT), "--kit", str(self.kit), "--out", str(self.out),
+                                "--checks", "frames", "--adapters", "remotion", "--timeout", "60", *args])
+        self.assertEqual(list((self.kit / "work").glob("[0-9]*")), [])
+        self.assertFalse((self.folder / "gpu/lock.json").exists())
+        return code
+
+    def results(self):
+        return json.loads((self.out / "results.json").read_text(encoding="utf-8"))["results"]
+
+    def test_identical(self):
+        self.assertEqual(self.check("--quick"), 0)
+        self.assertEqual([row["status"] for row in self.results()], ["identical"] * 9)
+        self.assertFalse((self.out / "frames").exists())
+
+    def test_a_difference_is_reported_with_its_pictures(self):
+        self.assertEqual(self.check("--films", "plain-chambers", branch_pixel=101), 1)
+        row = self.results()[0]
+        self.assertEqual((row["status"], row["max"]), ("different", 1))
+        self.assertTrue((self.out / row["crop"]).is_file())
+        self.assertEqual(len(list((self.out / "frames").rglob("*.png"))), 6)
+
+    def test_a_failed_render_is_not_a_pass(self):
+        self.assertEqual(self.check("--films", "plain-chambers", fail=True), 2)
+        self.assertIn("exit code 4", self.results()[0]["error"])
+        self.assertTrue(list((self.out / "logs").iterdir()))
+
+    def test_a_browser_that_did_not_start_is_tried_once_more(self):
+        self.assertEqual(self.check("--films", "plain-chambers", "--parallel", "1", no_browser=1), 0)
+        self.assertEqual(self.renders, 3)
+        shutil.rmtree(self.out)
+        self.assertEqual(self.check("--films", "plain-chambers", "--parallel", "1", no_browser=9), 2)
+
+    def test_a_hung_render_times_out(self):
+        self.assertEqual(self.check("--films", "plain-chambers", "--timeout", "2", hang=True), 2)
+        self.assertIn("stopped after 2 s", self.results()[0]["error"])
+
+    def test_a_busy_gpu(self):
+        lock = self.folder / "gpu/lock.json"
+        with gpulock.hold("another job"), mock.patch.object(gpulock, "release", side_effect=gpulock.release):
+            with mock.patch.object(parity, "make_project"), mock.patch("builtins.print"):
+                code = parity.main(["run", "--base", str(ROOT), "--branch", str(ROOT), "--kit", str(self.kit),
+                                    "--out", str(self.out), "--wait", "0", "--checks", "frames"])
+            self.assertTrue(lock.exists())
+        self.assertEqual(code, 75)
+
+    def test_wrong_arguments(self):
+        for args, message in ((["--films", "none"], "no film"), (["--base", "no-such-ref"], "neither a checkout")):
+            with self.subTest(args), mock.patch("builtins.print") as said:
+                command = ["run", "--base", str(ROOT), "--branch", str(ROOT), "--kit", str(self.kit), "--out",
+                           str(self.folder / args[1]), "--checks", "frames", *args]
+                self.assertEqual(parity.main(command), 2)
+                self.assertIn(message, " ".join(str(c.args[0]) for c in said.call_args_list))
+
+
+@unittest.skipUnless(shutil.which("git"), "needs git")
+class SideTests(Folder):
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                       check=True, capture_output=True, timeout=30)
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.folder / "repo"
+        for name in ("tools/engine_sync.py", "core/a.txt"):
+            kit.write(self.repo / name, "one\n")
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "First")
+        kit.write(self.repo / "core/a.txt", "two\n")
+
+    def test_a_ref_is_exported_and_a_folder_is_used_as_it_is(self):
+        root, label = parity.resolve_side("HEAD", self.folder / "base", self.repo)
+        self.assertEqual((root / "core/a.txt").read_bytes(), b"one\n")
+        self.assertIn("First", label)
+        root, label = parity.resolve_side(str(self.repo), self.folder / "branch", self.repo)
+        self.assertEqual(root, self.repo)
+        self.assertIn("uncommitted changes", label)
+
+    def test_temporary_folders_of_ended_runs_are_deleted(self):
+        root = self.folder / "temp"
+        mine = parity.claim_temp(root)
+        for name in ("1234567-5", f"{os.getpid()}-5"):
+            (root / name / "profile").mkdir(parents=True)
+        (mine / "profile").mkdir()
+        self.assertEqual(parity.claim_temp(root), mine)
+        self.assertEqual([path.name for path in root.iterdir()], [mine.name])
+        self.assertTrue((mine / "profile").is_dir())
+
+    def test_review_packages(self):
+        own, root = self.folder / "own", self.folder / "exported"
+        for review in (own, root / "review"):
+            kit.write(review / "package-lock.json", "{}\n")
+        kit.write(own / "node_modules/a/index.js", "1")
+        with self.assertRaisesRegex(parity.ParityError, "run npm ci"):
+            parity.ready_review(root, False, own)
+        self.assertFalse((root / "review/node_modules").exists())
+        parity.ready_review(root, True, own)
+        self.assertTrue((root / "review/node_modules/a/index.js").is_file())
+        parity.remove(root)
+        self.assertTrue((own / "node_modules/a/index.js").is_file())
+
+    def test_work_folders_are_reused_but_never_shared(self):
+        root = self.folder / "work"
+        first = parity.claim_work(root)
+        self.assertEqual((first.name, parity.claim_work(root).name), ("1", "2"))
+        jobs.write_json(first / "owner.json", {"pid": os.getpid(), "processStart": "an earlier process"})
+        (first / "left").mkdir()
+        self.assertEqual(parity.claim_work(root), first)
+        self.assertFalse((first / "left").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
