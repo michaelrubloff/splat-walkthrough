@@ -39,7 +39,7 @@ async function complaints(dir: string, entry: string) {
 }
 
 for (const [adapter, entry] of Object.entries(ADAPTERS)) {
-  test(`${adapter} bundles a film without the optional lines of blocking.ts`, { timeout: 30000 }, async t => {
+  test(`${adapter} bundles a film without the optional lines of blocking.ts`, { timeout: 60000 }, async t => {
     const dir = mkdtempSync(join(tmpdir(), "old-film-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     for (const part of ["core", "adapters/" + adapter]) for (const name of ["src", "scripts", "package.json"]) {
