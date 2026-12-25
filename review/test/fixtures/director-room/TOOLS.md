@@ -131,8 +131,10 @@ tools/capture.py pairs [--views 8] [--ids a,b]         -> tools/out/capture/pair
 `aligned` means that the poses, the lens, the sparse points and the scan agree, within the limits printed beside each
 number. It does not mean that anyone compared a picture, or that each photo file is the one that was solved: photos are
 never opened, only their size and rotation tag are read. `ambiguous` means that the capture fits more than one way, as
-along a corridor or a row of equal columns. A small offset is reported and applied only with `--accept-refit`. A photo
-may be shown outside the project only after the user has approved that photo.
+along a corridor, a row of equal columns, or a room that looks the same after a half turn; compare a picture by eye, then
+`pairs --unchecked` writes the views anyway. A small offset is reported and applied only with `--accept-refit`.
+A photo's rotation tag is listed with its pair and never applied. After the scan, the poses or the alignment change, the
+next run of the tool sets the old `pairs.json` to `unchecked`. A photo may be shown outside the project only after the user has approved that photo.
 
 ## Effects (SKILL.md "Effects: a place turned into something else")
 

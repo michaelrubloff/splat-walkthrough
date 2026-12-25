@@ -15,13 +15,18 @@ usage: python -I tools/capture.py add <pose folder> --photos <folder> [--accept-
     --hfov   how wide each view is, degrees (default 80); every view is 1600 x 1200, upright
     --unchecked  write them although the capture is not aligned; the file says so
 
-State "aligned" means that the poses, the lens, the sparse points and the scan agree. It does not mean that anyone has
+State "ambiguous" means that the capture fits more than one way, as in a room that looks the same after a half turn; the
+checks cannot tell which is right. State "aligned" means that the poses, the lens, the sparse points and the scan agree. It does not mean that anyone has
 looked at a picture, nor that each photo file is the one that was solved: no photo is opened. A small offset is
 reported and never applied unasked. The scan, src/scene.json and the capture's own folder are never written.
 
 pairs.json: "render" is a camera in the film's world (meters, +Y up, looking down -Z, quaternion [x, y, z, w], as in
 src/track.ts). "cutToPhoto" turns a direction in the view (x right, y down, z forward) into the photo's own camera
-axes, the same way round. With the lens, that is all it takes to cut the matching picture out of the photo.
+axes, the same way round. With the lens, that is all it takes to cut the matching picture out of the photo. All of it is
+in the photo's pixels as they are stored: "rotationTag" is the photo's own tag (1: none), and must not be applied.
+The file holds only while its "ply", "poses" digest and "poseToPly" equal those in capture/capture.json, and its "scene"
+equals src/scene.json: whatever reads it compares them first. When this tool finds the capture is no longer aligned as it
+was, it sets "alignment" in the old file to "unchecked".
 
 Exit code 0: aligned (add, check) or written (pairs). 1: any other state. 2: the input cannot be read; nothing written.
 """
@@ -49,6 +54,8 @@ ROOT = Path(__file__).resolve().parent.parent
 RECORD = ROOT / "capture" / "capture.json"
 PAIRS = ROOT / "tools" / "out" / "capture" / "pairs.json"
 FORMAT = "splat-walkthrough-capture"
+PAIRS_FORMAT = FORMAT + "-pairs"
+GOOD = ("aligned", "checked")
 PHOTOS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp"}
 WIDTH, HEIGHT = 1600, 1200
 NEAR, COVERED = 0.25, 0.98  # meters to the nearest solid splat, and the share of a view its photo covers
@@ -88,6 +95,12 @@ def write_json(path, value):
 
 # ---- the project's side ----
 
+def are_numbers(value, count):
+    """A list of `count` plain numbers; the bound also keeps out what is not finite."""
+    return (isinstance(value, list) and len(value) == count
+            and all(type(n) in (int, float) and abs(n) < 1e12 for n in value))
+
+
 def load_scene():
     try:
         import scene
@@ -97,9 +110,13 @@ def load_scene():
         raise CaptureError(f"src/scene.json cannot be used ({type(exc).__name__})") from None
     if scene.ALL.get("places"):
         raise CaptureError("this film has several places; capture.py works on a film of one place for now")
-    numbers = [scene.CFG.get("scale"), scene.CFG.get("floor")]
-    if not all(type(n) in (int, float) and math.isfinite(n) for n in numbers) or numbers[0] <= 0:
+    cfg = scene.CFG
+    if not are_numbers([cfg.get("scale"), cfg.get("floor")], 2) or cfg["scale"] <= 0:
         raise CaptureError('src/scene.json needs a "scale" above 0 and a "floor"')
+    if not are_numbers(cfg.get("rot", [0, 0, 0]), 3):
+        raise CaptureError('"rot" in src/scene.json must be three numbers, in radians')
+    if "room" in cfg and not all(are_numbers(cfg["room"][k], 2) for k in "CAN"):
+        raise CaptureError('"room" in src/scene.json needs "C", "A" and "N", each of two numbers')
     return scene
 
 
@@ -131,7 +148,7 @@ def _key(name):
 
 
 def match_photos(model, folder):
-    """({image row: (relative path, size)}, counts, what to tell the user). A photo of another size than its lens is
+    """({image row: (relative path, size, rotation tag)}, counts, what to tell the user). A photo of another size than its lens is
     fine when the shape is the same: the lens then scales with it. The folder is listed and the names are looked up
     in the list, so a name from the model is never used as a path."""
     folder = Path(folder)
@@ -156,13 +173,14 @@ def match_photos(model, folder):
         except Exception:  # Pillow raises many kinds on a damaged file; whichever it is, the photo cannot be used
             unread.append(image.name)
             continue
-        if tag not in (0, 1):
+        tag = tag if type(tag) is int and 2 <= tag <= 8 else 1
+        if tag != 1:
             turned.append(image.name)
         camera = model.cameras[image.camera]
         if abs(size[0] * camera.height / (size[1] * camera.width) - 1) > 0.005:
             misfit.append(image.name)
             continue
-        found[k] = (relative, size)
+        found[k] = (relative, size, tag)
     first = lambda names: ", ".join(say(n) for n in names[:5]) + (", ..." if len(names) > 5 else "")
     if misfit:
         raise CaptureError(f"{len(misfit)} photos have another shape than their lens: {first(misfit)}")
@@ -222,6 +240,22 @@ def make_record(source, model, photos, counts, key, fit, origin, report):
     }
 
 
+def retire_pairs(record):
+    """An old pairs.json must not go on saying "aligned" when the record no longer does, or lies elsewhere by now."""
+    try:
+        old = json.loads(PAIRS.read_bytes())
+        if old["format"] != PAIRS_FORMAT or old["alignment"] not in GOOD:
+            return
+        if (record["check"]["state"] in GOOD and old.get("ply") == record["ply"]
+                and old.get("poseToPly") == record["poseToPly"]
+                and old.get("poses") == {"digest": record["poses"]["digest"]}):
+            return
+        write_json(PAIRS, {**old, "alignment": "unchecked"})
+    except (FileNotFoundError, ValueError, KeyError, TypeError, RecursionError):
+        return  # none there, or not one of ours
+    print("the old tools/out/capture/pairs.json is out of date and now says unchecked: run capture.py pairs again")
+
+
 def show(report, unit):
     """The table: each check with its numbers and its limits."""
     def number(v, digits=2):
@@ -233,7 +267,8 @@ def show(report, unit):
                                 f"{c['photos']} photos under {m['photoPx']:g} px (limit {m['photoShare']:.0%})",
         "distance": lambda c, m: f"median {cm(c['median'])} (limit {cm(m['ofSize'] * size)}); {number(c['timesBetter'], 1)} "
                                  f"times better than any other right-angle turn (limit {m['timesBetter']:g})"
-                                 + ("; a MIRRORED capture fits better, and that is never used" if c["looksMirrored"] else ""),
+                                 + ("; another turn or a mirror image fits about as well" if c["alike"] else
+                                    "; a MIRRORED capture fits better, and that is never used" if c["looksMirrored"] else ""),
         "refit": lambda c, m: f"wants to move {cm(c['move'])} (limit {cm(m['moveOfSize'] * size)}), turn "
                               f"{number(c['turnDeg'])} degrees (limit {m['turnDeg']:g}), scale {number(c['scale'], 4)} "
                               f"(limit {m['scale']:.1%})" + ("" if c["settled"] else "; it did not settle"),
@@ -262,7 +297,7 @@ ENDS = {
 }
 
 
-def run_checks(source, photos, scene, fit=None, origin=None, accept=False):
+def run_checks(source, photos, scene, fit=None, origin=None, accept=False, had_refit=False):
     key = scan_key(scene)
     model = poses.read_model(source)
     _, counts, notes = match_photos(model, photos)
@@ -286,7 +321,11 @@ def run_checks(source, photos, scene, fit=None, origin=None, accept=False):
     if scan_key(scene) != key:
         raise CaptureError("the scan changed while it was being checked; try again")
     show(report, scan.unit)
-    write_json(RECORD, make_record(source, model, photos, counts, key, fit, origin, report))
+    record = make_record(source, model, photos, counts, key, fit, origin, report)
+    if had_refit and origin != "refit":
+        print("the refit accepted earlier is dropped: add starts again; use --accept-refit to apply it once more")
+    retire_pairs(record)
+    write_json(RECORD, record)
     print(f"capture/capture.json: {ENDS[report['state']]}")
     return 0 if report["state"] == "aligned" else 1
 
@@ -298,7 +337,11 @@ def changed(record, model, key):
 
 def command_add(args):
     source, photos = Path(os.path.abspath(args.poses)), Path(os.path.abspath(args.photos))
-    return run_checks(source, photos, load_scene(), accept=args.accept_refit)
+    try:
+        had_refit = read_record()[0]["poseToPly"]["from"] == "refit"
+    except CaptureError:  # none yet, or one that add replaces
+        had_refit = False
+    return run_checks(source, photos, load_scene(), accept=args.accept_refit, had_refit=had_refit)
 
 
 def command_check(args):
@@ -362,10 +405,12 @@ def command_pairs(args):
     state, different = record["check"]["state"], changed(record, model, key)
     if different and state != "unchecked":
         state = record["check"]["state"] = "unchecked"
+        retire_pairs(record)
         write_json(RECORD, record)
     for what in different:
         print(f"{what} changed since the last check: run capture.py check")
-    if state not in ("aligned", "checked"):
+    if state not in GOOD:
+        retire_pairs(record)
         if not args.unchecked:
             print(f"the capture is {say(state)}, not aligned: no pairs written (--unchecked writes them anyway)")
             return 1
@@ -405,22 +450,23 @@ def command_pairs(args):
     for k in chosen:
         image = model.images[k]
         at, photo, view, level, to_photo, covered = look(k)
-        relative, size = found[k]
+        relative, size, tag = found[k]
         quats = [Rotation.from_matrix(m).as_quat(canonical=True) for m in (to_photo, view)]
-        pairs.append(tidy({"id": ids[image.name], "photo": relative, "photoSize": list(size), "camera": image.camera,
+        pairs.append(tidy({"id": ids[image.name], "photo": relative, "photoSize": list(size), "rotationTag": tag, "camera": image.camera,
                            "cutToPhoto": quats[0], "render": {"pos": at, "quat": quats[1]},
                            "covered": covered, "nearest": nearest[k], "postApproved": False}))
         u, v = scene.to_uv(at[0], at[2])
         du, dv = (view[0, 2] * scene.A[0] + view[2, 2] * scene.A[1], view[0, 2] * scene.N[0] + view[2, 2] * scene.N[1])
         warn = [text for bad, text in (
+            (tag != 1, f"the photo carries rotation tag {tag}: cut it from the stored pixels, without applying the tag"),
             (nearest[k] < NEAR, "very close to the scan"), (covered < COVERED, "the photo does not cover the view"),
             (not level, "looks almost straight up or down: the photo's own roll is kept")) if bad]
         print(f"  {ids[image.name]}  u {u:.2f}  v {v:.2f}  height {at[1]:.2f} m  heading {math.degrees(math.atan2(-dv, -du)):.0f}"
               f"  covered {covered:.0%}  nearest {nearest[k]:.2f} m" + "".join(f"  WARNING: {w}" for w in warn))
     cfg = scene.CFG
     write_json(PAIRS, {
-        "format": "splat-walkthrough-capture-pairs", "version": 1, "alignment": state,
-        "ply": key, "poses": {"digest": model.digest},
+        "format": PAIRS_FORMAT, "version": 1, "alignment": state,
+        "ply": key, "poses": {"digest": model.digest}, "poseToPly": record["poseToPly"],
         "scene": {"scale": cfg["scale"], "flipX": bool(cfg.get("flipX", False)), "rot": list(cfg.get("rot", [0, 0, 0])),
                   "floor": cfg["floor"]},
         "lens": {"hFov": args.hfov, "width": WIDTH, "height": HEIGHT}, "pairs": pairs})

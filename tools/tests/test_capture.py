@@ -116,6 +116,7 @@ class RoomTests(Project):
         self.assertIn(f"1 posed photos are missing: {self.made.images[3].name}", out)
         self.assertIn("1 photos have no pose: cam1/extra.jpg", out)
         self.assertIn("aligned", out.splitlines()[-1])
+        self.assertNotIn("dropped", out)
         record = self.record()
         self.assertEqual(record["check"]["state"], "aligned")
         self.assertEqual(record["poseToPly"], {"scale": 1.0, "quat": [0, 0, 0, 1], "t": [0, 0, 0], "from": "identity"})
@@ -132,6 +133,7 @@ class RoomTests(Project):
         pairs = self.pairs()
         self.assertEqual((pairs["alignment"], len(pairs["pairs"])), ("aligned", 5))
         self.assertEqual(pairs["scene"]["floor"], 0.3)
+        self.assertEqual(pairs["poseToPly"], record["poseToPly"])
         self.assertEqual(pairs["lens"], {"hFov": 80, "width": 1600, "height": 1200})
         self.assertEqual({p["camera"] for p in pairs["pairs"]}, {1, 2})
         for p in pairs["pairs"]:
@@ -161,13 +163,26 @@ class RoomTests(Project):
         record = self.record()
         self.assertEqual((record["check"]["state"], record["poseToPly"]["from"]), ("aligned", "refit"))
         self.assertAlmostEqual(record["poseToPly"]["t"][0], -0.1, delta=0.02)
+        # the views made with the correction do not outlive it
+        self.run_tool("pairs", "--views", 1)
+        self.assertEqual((self.pairs()["alignment"], self.pairs()["poseToPly"]), ("aligned", record["poseToPly"]))
+        out = self.run_tool("add", self.model, "--photos", self.photos, code=1)
+        self.assertIn("the refit accepted earlier is dropped", out)
+        self.assertIn("failed", out.splitlines()[-1])
+        self.assertEqual((self.record()["poseToPly"]["from"], self.pairs()["alignment"]), ("identity", "unchecked"))
 
     def test_a_changed_scan_or_pose_file(self):
         self.run_tool("add", self.model, "--photos", self.photos)
+        self.run_tool("pairs", "--views", 1)
+        before = self.pairs()
+        self.run_tool("check")
+        self.assertEqual(self.pairs(), before)  # nothing changed, so the views stay good
         write_ply(self.ply, np.zeros((143000, 3)), 4.0, xyz=room()[1].solid[:143000])
         out = self.run_tool("pairs", code=1)
         self.assertIn("the scan changed", out)
         self.assertEqual(self.record()["check"]["state"], "unchecked")
+        self.assertIn("pairs.json is out of date", out)
+        self.assertEqual(self.pairs(), {**before, "alignment": "unchecked"})
         out = self.run_tool("check")
         self.assertIn("the scan changed", out)
         self.assertEqual(self.record()["check"]["state"], "aligned")
@@ -265,6 +280,36 @@ class PairTests(Shots):
                 np.testing.assert_allclose(back, direct, rtol=0, atol=0.01)
                 self.assertGreater(np.ptp(np.stack([x, y], 1), axis=0).min(), 100)
 
+    def test_the_nearest_splat_is_told_in_meters(self):
+        self.place([self.shot()])
+        self.scene(scale=2.5)
+        self.run_tool("pairs", "--ids", "a")
+        (pair,) = self.pairs()["pairs"]
+        self.assertAlmostEqual(pair["nearest"], 2.5 * np.linalg.norm(self.far - [1, 2, 1.5], axis=1).min(), delta=1e-4)
+
+    def test_a_rotation_tag_goes_with_its_pair(self):
+        self.place([self.shot("a.jpg", 1), self.shot("b.jpg", 2)])
+        tag = Picture.Exif()
+        tag[274] = 6
+        Picture.new("RGB", (96, 96)).save(self.photos / "b.jpg", exif=tag)
+        out = self.run_tool("pairs", "--ids", "a,b")
+        self.assertEqual([p["rotationTag"] for p in self.pairs()["pairs"]], [1, 6])
+        self.assertEqual([("rotation tag" in line) for line in out.splitlines() if line.startswith("  ")], [False, True])
+
+    def test_old_views_are_marked_even_when_no_new_ones_can_be_made(self):
+        self.place([self.shot()])
+        self.run_tool("pairs", "--ids", "a")
+        path = self.project / "capture/capture.json"
+        path.write_text(json.dumps({**self.record(), "ply": {"size": 1, "digest": "other"}}))
+        self.run_tool("pairs", "--unchecked", "--ids", "zzz", code=2)
+        self.assertEqual(self.pairs()["alignment"], "unchecked")
+        # a file this tool did not write, or cannot read, is left alone
+        for text in ("[]", "{", '{"alignment": "aligned"}', "[" * 100000,
+                     '{"format": "splat-walkthrough-capture-pairs", "alignment": "aligned", "x": NaN}'):
+            (self.project / "tools/out/capture/pairs.json").write_text(text)
+            self.run_tool("pairs", code=1)
+            self.assertEqual((self.project / "tools/out/capture/pairs.json").read_text(), text)
+
     def test_a_photo_on_its_side_gives_a_level_view(self):
         self.place([self.shot(roll=math.pi / 2, pitch=0.3)])
         out = self.run_tool("pairs", "--ids", "a")
@@ -336,6 +381,13 @@ class InputTests(Shots):
         self.refuses("several places")
         self.scene(scale=0)
         self.refuses("scale")
+        for rot in (None, [0, 0], [0, 0, "1"], [0, 0, True], [0, 0, math.nan], [0, 0, 10 ** 400], 5, {"x": 0}):
+            self.scene(rot=rot)
+            self.refuses('"rot"')
+        self.scene(floor=10 ** 400)
+        self.refuses("floor")
+        self.scene(room={"C": [0], "A": [1, 0], "N": [0, 1]})
+        self.refuses('"room"')
         self.scene(ply=str(self.folder / "gone.ply"))
         self.refuses("cannot be read")
         self.assertFalse((self.project / "capture").exists())
