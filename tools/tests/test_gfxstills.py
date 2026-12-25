@@ -444,7 +444,7 @@ class GfxStillsTests(unittest.TestCase):
         # cmd: ... "Walkthrough", <folder>, "--sequence", ...
         folder = Path(cmd[cmd.index("Walkthrough") + 1])
         folder.mkdir()
-        Image.new("RGB", (1920, 1080), (120, 40, 40) if folder.name == "set-0" else (40, 40, 120)).save(folder / "0.png")
+        Image.new("RGB", (480, 270), (120, 40, 40) if folder.name == "set-0" else (40, 40, 120)).save(folder / "0.png")
 
     PLACED = dict(name="sign", kind="sign", mode="hang", frame=4, dir=[0, 1, 0], facing=[0, 0, 1], lens=[0, 1, 4], gap=None,
                   points=[dict(label="rod", gap=None)], contacts=[dict(label="rod", at=[0, 2, 0], pixel=[960, 100])],
