@@ -15,7 +15,8 @@ import type { Request } from "../requests.mts";
 import type { EntryRef } from "../filmEdit-types.ts";
 import { timing } from "./timing.ts";
 import { runScanCheck } from "./scanCheck.ts";
-import { createScanCache, scanCacheUrl } from "./scanCache.ts";
+import { createScanCache, scanCacheUrl, wantsBaseFirst } from "./scanCache.ts";
+import { exactStatus } from "./sharpen.ts";
 import {
   type ChangeEvent,
   checkScan,
@@ -112,7 +113,7 @@ type ReviewConfig = {
   master?: [number, number]; // the size of the 1080p final render for that shape
 };
 
-type ExactStatus = "exact" | "close" | "live" | "unsettled";
+type ExactStatus = "exact" | "close" | "live" | "unsettled" | "sharpening";
 
 export type LiveTimings = {
   sortMs: number;
@@ -453,7 +454,9 @@ let scanCache: ViewOptions["scanCache"];
 window.addEventListener("pagehide", () => scanCache?.dispose());
 
 function reportFirstFrame() {
-  timing?.open("first-frame");
+  const at = performance.now();
+  timing?.open("first-frame", at);
+  if (!view?.sharpening) timing?.open("exact-frame", at);
   void scanCache?.firstFrame();
 }
 
@@ -733,7 +736,9 @@ const isSoftwareRenderer = (v: View): boolean =>
   v.softwareGpu || /swiftshader|llvmpipe|software|basic render/i.test(v.gl);
 
 const resolvedExactStatus = (raw: "exact" | "unsettled"): ExactStatus =>
-  raw === "exact" && softwareRenderer ? "close" : raw;
+  exactStatus(raw, softwareRenderer, view?.sharpening ?? false);
+
+const SHARPENING_TITLE = "Reflections and view-dependent color are still loading. This is not the final picture.";
 
 const oneLineError = (err: unknown): string => {
   const raw = err instanceof Error ? err.message : String(err);
@@ -965,6 +970,8 @@ const updateHud = (): void => {
       elExact.textContent = exactLabel(state.exact);
       elExact.dataset.status = state.exact;
     }
+    const title = elExact.dataset.status === "sharpening" ? SHARPENING_TITLE : "";
+    if (elExact.title !== title) elExact.title = title;
   }
   const controlsReady = state.ready && fatalError === null;
   for (const btn of transportButtons) {
@@ -1147,6 +1154,7 @@ const runRadixLiveTick = async (target: number, drawVer: number): Promise<void> 
       pruneLiveDraws(t1);
       canvasFrame = target;
       canvasRenderVersion = drawVer;
+      if (!activeView.liveLight && !activeView.sharpening) timing?.open("exact-frame");
       if (state.playing) {
         updateHud();
       }
@@ -1615,7 +1623,8 @@ const saveNoteAtFrame = async (
   point: NotePoint | null,
   background: Background | null = null,
 ): Promise<Note> => {
-  requireReady();
+  // Wait first: the playhead can move meanwhile, and the thumbnail must show the note's own frame.
+  await requireReady().view.complete?.();
   await ensureExactFrame(frame);
   const readyForThumb = requireReady();
   const dataUrl = await readyForThumb.view.canvasThumbJpeg(320);
@@ -1847,6 +1856,7 @@ const answerStillEvent = async (ev: Extract<ChangeEvent, { type: "still" }>): Pr
   };
   try {
     if (!state.ready || !film || !view || fatalError !== null) throw new Error("the preview is not ready yet; wait for it to load");
+    await view.complete?.();
     const fps = film.timeline.fps > 0 ? film.timeline.fps : 30;
     const before = state.frame;
     const maxFrame = Math.max(0, film.track.frames.length - 1);
@@ -2825,11 +2835,13 @@ const renderEngineNotices = (notices: string[]): void => {
 
 const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | null, fromSaved: boolean, options?: ViewOptions): Promise<void> => {
   if (!elStage) throw new Error("page is missing the #stage element");
-  scanCache = scanCacheKey ? createScanCache(await import("@project/plyStream.ts"),
-    { scanCacheKey, scanCache: activeFilm.scanCache }, window.location.search) : undefined;
+  const { search } = window.location;
+  const project = scanCacheKey ? await import("@project/plyStream.ts") : undefined;
+  scanCache = project && createScanCache(project, { scanCacheKey, scanCache: activeFilm.scanCache }, search);
+  const baseFirst = Boolean(project && scanCache && wantsBaseFirst(search, project));
   try {
     view = await createView(elStage, switches?.film ?? activeFilm, currentSize(), () => state.playing,
-      { ...options, scanWorkers, scanCache });
+      { ...options, scanWorkers, scanCache, ...(baseFirst && { baseFirst }) });
   } catch (error) {
     scanCache?.dispose();
     throw error;
@@ -2889,6 +2901,43 @@ const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | n
   state.exact = exact;
   state.ready = true;
   if (exact !== "live") reportFirstFrame();
+  if (view.sharpening) void finishScan(view).catch(showError);
+};
+
+// The first picture showed base color only. Load the rest behind it, then draw again.
+const finishScan = async (mounted: View): Promise<void> => {
+  try {
+    await mounted.sharpen!();
+  } catch (error) {
+    if (view !== mounted || reloading) return;
+    console.warn("[review] The saved scan could not be read to the end. Loading the scan itself.", error);
+    // No saved copy is used again in this page, so this happens at most once.
+    scanCacheKey = undefined;
+    await scanQueue.run(() => remountWithoutCopy(mounted));
+    return;
+  }
+  if (view !== mounted || reloading) return;
+  renderVersion += 1;
+  // Closing the Library draws the frame again.
+  if (library.active) canvasFrame = -1;
+  else await redrawCurrentFrame();
+};
+
+const remountWithoutCopy = async (mounted: View): Promise<void> => {
+  await switches?.idle(); // A size or shape change can own the view, or have replaced it.
+  if (view !== mounted || reloading || !film) return;
+  swapWaitingForDraw = true;
+  try {
+    mounted.cancelPending?.();
+    await currentDrawPromise?.catch(() => {});
+    await mounted.idle?.();
+    await remountPreview(switches?.film ?? film);
+    updateHud();
+  } finally {
+    swapWaitingForDraw = false;
+    if (state.playing) scheduleRaf();
+    else drainPendingExact();
+  }
 };
 
 const mountScanView = async (doc: FilmDoc, background: Background | null, fromSaved: boolean, options?: ViewOptions): Promise<void> => {

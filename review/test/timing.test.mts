@@ -14,6 +14,17 @@ test("open timings use the page clock once per step, even across remounts", { ti
   ]);
 });
 
+test("a staged open prints its marks between the older ones, each once", { timeout: 2000 }, () => {
+  const lines: string[] = [];
+  const { open } = createTiming(null, () => 0, line => lines.push(line));
+  // The engine is given open itself, so it must work without its object.
+  for (const step of ["base-read", "base-uploaded", "engine-ready", "first-frame", "rest-read", "exact-frame", "exact-frame"] as const) {
+    open(step, 10 * (lines.length + 1));
+  }
+  assert.deepEqual(lines, ["base-read 10", "base-uploaded 20", "engine-ready 30", "first-frame 40", "rest-read 50", "exact-frame 60"]
+    .map(line => "[timing] open:" + line));
+});
+
 test("an in-page swap tracks its warm-up and first visible draw in the added window", { timeout: 30_000 }, () => {
   const lines: string[] = [];
   const timing = createTiming(null, () => 0, line => lines.push(line));

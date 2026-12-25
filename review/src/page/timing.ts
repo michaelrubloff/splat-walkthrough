@@ -1,5 +1,11 @@
 import type { FilmChange } from "./liveValues.ts";
 
+/**
+ * base-read, base-uploaded: what the first picture needs is in page memory, then on the GPU. rest-read: a scan shown from
+ * its base color is whole in page memory. first-frame: the first picture, labeled or not. exact-frame: the first full one.
+ */
+export type OpenStep = "state" | "film" | "mount-start" | "base-read" | "base-uploaded" | "engine-ready" | "first-frame"
+  | "rest-read" | "exact-frame";
 type Windows = [number, number][];
 type Chain = { arrival: number; start: number; previous: Windows };
 const key = "splat-review-timing";
@@ -32,7 +38,7 @@ export function createTiming(
     added = windows.filter(([a, b]) => !previous.some(([x, y]) => a === x && b === y));
   };
   return {
-    open(name: "state" | "film" | "mount-start" | "engine-ready" | "first-frame", at = performance.now()) {
+    open(name: OpenStep, at = performance.now()) {
       if (opened.has(name)) return;
       opened.add(name);
       log(`[timing] open:${name} ${Math.round(at)}`);
