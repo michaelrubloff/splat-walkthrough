@@ -124,9 +124,10 @@ test("a newer drag inherits a queued forced draw even while a draw is in flight"
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 let mount = 0;
-async function comparePage(t: import("node:test").TestContext, failure?: { stage: "open" | "draw" | "set"; cause: Error }) {
+async function comparePage(t: import("node:test").TestContext, failure?: { stage: "open" | "draw" | "set"; cause: Error },
+  { search = "", looks = [{ id: "snow", name: "Snow", background: null }] as object[] } = {}) {
   const doc = { background: null, track: { fps: 30, frames: Array.from({ length: 120 }, (_, frame) => ({ frame })) },
-    looks: [{ id: "snow", name: "Snow", background: null }] };
+    looks };
   const nodes = new Map<string, HTMLElement>();
   function element(id: string) {
     if (!nodes.has(id)) nodes.set(id, { style: { setProperty() {} }, dataset: {}, replaceChildren() {} } as unknown as HTMLElement);
@@ -150,6 +151,7 @@ async function comparePage(t: import("node:test").TestContext, failure?: { stage
       log.push("cut");
     },
   } };
+  const page = { search, reloads: 0, reload() { page.reloads++; } };
   let stream!: EventSource, hide: (() => void) | undefined;
   t.after(() => hide?.());
   const errors: unknown[] = [];
@@ -160,7 +162,8 @@ async function comparePage(t: import("node:test").TestContext, failure?: { stage
         if (failure?.stage === "open") throw failure.cause;
         return view;
       } },
-    history: { replaceState() {} }, location: { search: "" }, document: { getElementById: element },
+    history: { replaceState: (_: unknown, __: string, url: string) => { page.search = url; } },
+    location: page, document: { getElementById: element },
     cancelAnimationFrame() {}, Option: class {}, HTMLSelectElement: class {},
     EventSource: class { constructor() { stream = this as unknown as EventSource; } close() {} },
   };
@@ -171,7 +174,7 @@ async function comparePage(t: import("node:test").TestContext, failure?: { stage
   }
   const stub = `
     export const ENGINE_KIND = "radix", createComparison = () => {};
-    export const fetchState = async () => ({}), fetchFilm = async () => window.doc, scanWorkerOptions = () => {};
+    export const fetchState = async () => ({}), fetchFilm = async () => structuredClone(window.doc), scanWorkerOptions = () => {};
     export const createView = () => window.openView();
   `;
   const hook = registerHooks({ resolve(name, context, next) {
@@ -182,7 +185,7 @@ async function comparePage(t: import("node:test").TestContext, failure?: { stage
   await import(new URL("../src/page/compare/main.ts?mount=" + ++mount, import.meta.url).href);
   await flush();
   const emit = (type: string) => stream.onmessage!({ data: JSON.stringify({ type }) } as MessageEvent);
-  return { element, emit, errors, api: window.__compare, log };
+  return { element, emit, errors, api: window.__compare, log, doc, page };
 }
 
 const pageOptions = { timeout: 10_000 };
@@ -253,4 +256,67 @@ test("focused slider keys update the announced percentage without seeking", page
     assert.equal(api.state().at, value / 100);
     assert.equal(line.ariaValueNow, String(value));
   }
+});
+
+const snow = { id: "snow", name: "Snow", background: null };
+const broken = { ...snow, problem: 'unknown value "blizzard". Choose dissolve or scan.' };
+
+test("a broken look shows its cause as plain text and logs it", pageOptions, async t => {
+  const { element, errors, api } = await comparePage(t, undefined, { looks: [{ ...broken, name: "<b>Snow</b>" }], search: "?a=film&b=snow" });
+  const text = element("message").textContent!;
+  assert.ok(text.includes('"<b>Snow</b>"') && text.includes(broken.problem), text);
+  assert.equal(element("message").innerHTML, undefined);
+  assert.ok(errors.some(e => String(e).includes(broken.problem)));
+  assert.equal(api.state().error, null);
+});
+
+test("a look that breaks or changes its problem while the page is open shows and logs the new cause", pageOptions, async t => {
+  const other = { ...snow, id: "other", name: "Other" };
+  const { element, errors, emit, doc, page } = await comparePage(t, undefined, { looks: [snow, other] });
+  const said = (problem: string) => element("message").textContent!.includes(problem) && errors.some(e => String(e).includes(problem));
+  for (const problem of ["Bad value", "Bad JSON"]) {
+    doc.looks = [snow, { ...other, problem }];
+    emit("film");
+    await flush();
+    assert.ok(said(problem), problem);
+  }
+  const count = errors.length;
+  emit("film");
+  await flush();
+  assert.equal(errors.length, count, "an unchanged problem is logged once");
+  doc.looks = [snow, other];
+  emit("film");
+  await flush();
+  assert.equal(element("message").textContent, "");
+  assert.equal(page.reloads, 0);
+});
+
+for (const search of ["", "?a=film&single=1&at=0.5&t=0"]) for (const change of [{}, { viewKey: "new" }]) {
+  test(`the first look added to an open page starts a comparison (${search || "no address"}, ${Object.keys(change)[0] ?? "looks only"})`, pageOptions, async t => {
+    const { parseAddress } = await import("../src/page/compare/compareState.ts");
+    const { api, doc, emit, page } = await comparePage(t, undefined, { looks: [], search });
+    assert.equal(api.state().b, null);
+    Object.assign(doc, change, { looks: [snow] });
+    emit("film");
+    await flush();
+    assert.equal(page.reloads, 1);
+    assert.equal(parseAddress(doc as unknown as FilmDoc, page.search).b, "snow");
+  });
+}
+
+test("one version chosen while looks exist stays alone after a film change", pageOptions, async t => {
+  const { api, doc, emit, page } = await comparePage(t);
+  await api.only("film");
+  Object.assign(doc, { viewKey: "new" });
+  emit("film");
+  await flush();
+  assert.equal(page.reloads, 1);
+  assert.match(page.search, /single=1/);
+});
+
+test("the focused divider shows one mark, on its handle", pageOptions, async () => {
+  const { readFile } = await import("node:fs/promises");
+  const css = await readFile(new URL("../src/page/compare/compare.css", import.meta.url), "utf8");
+  assert.match(css, /#line \{[^}]*outline: none/);
+  assert.equal(css.match(/#line:focus[^{]*\{[^}]*outline/g)?.length, 1);
 });

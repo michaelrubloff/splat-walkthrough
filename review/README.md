@@ -16,7 +16,7 @@ With the divider focused, the arrow keys move it by one percentage point. Home a
 The `[` and `]` shortcuts also move the divider. Space plays or pauses.
 Away from the divider and menus, the arrow keys step through frames, and Home and End jump to either end.
 The page starts at 1080p and skips late frames. It omits graphics and uses the film's exposure for both looks.
-Copy a look into `src/looks/` to add a version. The address remembers the comparison, for example
+Copy a look into `src/looks/` to add a version; an open page picks it up. A look with a mistake is left out, and the page says why. The address remembers the comparison, for example
 `/compare?a=film&b=first-snow&at=0.5&t=12.4`.
 
 ## Install

@@ -7,7 +7,7 @@ import { createScanCache } from "../scanCache.ts";
 import { createResizeQueue } from "../resizeQueue.ts";
 import { previewFilm, windowSizePx, type WindowSize } from "../previewShape.ts";
 import { createView } from "../view.ts";
-import { choices, address, eventsUrl, filmChange, parseAddress, refusal } from "./compareState.ts";
+import { choices, address, eventsUrl, filmChange, lookProblems, onlyFilm, parseAddress, refusal } from "./compareState.ts";
 import { pictureRunner, type CompareHook } from "./compareView.ts";
 
 const element = (id: string) => document.getElementById(id)!;
@@ -56,6 +56,15 @@ async function start() {
   const initial = parseAddress(film, search);
   let { a, b, at } = initial;
   let note = initial.message, error: string | null = null, watchError: string | null = null;
+  let problems: string[] = [];
+  function checkLooks(doc: typeof film) {
+    const found = lookProblems(doc);
+    for (const problem of found) if (!problems.includes(problem)) console.error("[compare]", problem);
+    const changed = found.join("\n") !== problems.join("\n");
+    problems = found;
+    return changed;
+  }
+  checkLooks(film);
   player.seek(initial.frame);
   const cache = createScanCache(await import("@project/plyStream.ts"), server, search);
   const workers = scanWorkerOptions({ ...server, search, hardwareConcurrency: navigator.hardwareConcurrency });
@@ -78,7 +87,7 @@ async function start() {
   });
   function save() {
     clearTimeout(saveTimer);
-    const next = new URLSearchParams(address(selection(), fps));
+    const next = new URLSearchParams(address(selection(), fps, versions.length === 1));
     for (const key of ["size", "shape", "workers", "backend", "cache"]) {
       if (params.has(key)) next.set(key, params.get(key)!);
     }
@@ -96,18 +105,19 @@ async function start() {
     element("right").textContent = b ? find(b)?.label ?? "" : "";
     const exposure = [a, b].some(id => id && id !== "film" &&
       JSON.stringify(find(id)?.background) !== JSON.stringify(film.background));
-    message.textContent = watchError ?? error ?? [note,
+    message.textContent = watchError ?? [error ?? note, ...problems, ...(error ? [] : [
       view.backend === "webgl2" && "This browser has no WebGPU. Dragging the line works. Playing is slow.",
       view.hasGraphics && "Graphics are hidden on this page.",
       exposure && "Both versions use the film's exposure. A separate render may differ in brightness.",
-    ].filter(Boolean).join(" ");
+    ])].filter(Boolean).join("\n");
   }
   function position() {
-    picture.style.setProperty("--at", at * 100 + "%");
+    picture.style.setProperty("--at", String(at));
     line.ariaValueNow = String(Math.round(at * 100));
     line.ariaValueText = line.ariaValueNow + "% from the left";
     element("clock").textContent = (player.state().frame / fps).toFixed(2) + " s";
     element("play").textContent = player.state().playing ? "Pause" : "Play";
+    if (!player.state().playing) element("rate").textContent = "";
   }
   function pause() {
     cancelAnimationFrame(animation);
@@ -231,11 +241,19 @@ async function start() {
       location.reload();
       return;
     }
-    if (JSON.stringify(choices(next)) === JSON.stringify(versions)) return;
+    const changed = checkLooks(next);
+    if (JSON.stringify(choices(next)) === JSON.stringify(versions)) {
+      if (changed) {
+        if (versions.length === 1) note = onlyFilm(next);
+        controls();
+      }
+      return;
+    }
+    const alone = versions.length === 1;
     film = next;
     versions = choices(film);
     view.setFilm(film);
-    if (!find(a) || (b && !find(b)) || (!b && versions.length > 1 && !error && !params.has("single"))) {
+    if (!find(a) || (b && !find(b)) || (!b && versions.length > 1 && !error && (alone || !params.has("single")))) {
       if (!b) {
         const defaults = parseAddress(film, "");
         b = defaults.b;
@@ -244,7 +262,7 @@ async function start() {
       location.reload();
       return;
     }
-    note = versions.length === 1 ? "Add a look to src/looks/ to compare it with the film." : "";
+    note = versions.length === 1 ? onlyFilm(film) : "";
     await select(a, b);
   }).catch(cause => {
     watchError = failure(cause);

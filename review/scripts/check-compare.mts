@@ -76,6 +76,18 @@ export function timings(ms: number[]) {
     p90Ms: sorted[Math.ceil(0.9 * n) - 1] };
 }
 
+// The pictures are already compared. A slow shutdown on a busy machine must not
+// change the result or hide an earlier error.
+export async function endChrome(chrome: Chrome, timeout: number) {
+  try {
+    await closeChrome(chrome, timeout);
+  } catch (cause) {
+    console.warn("Ended the check's browser: " + (cause instanceof Error ? cause.message : String(cause)));
+    chrome.child.kill("SIGKILL");
+    chrome.child.unref();
+  }
+}
+
 function outputDirectory(project: string, out: string) {
   let parent = resolve(out);
   while (!existsSync(parent)) parent = dirname(parent);
@@ -274,9 +286,9 @@ async function run() {
     process.off("SIGINT", cancel);
     stop.abort();
     try {
-      if (chrome) await closeChrome(chrome, 15_000);
-    } finally {
       if (output) writeFileSync(join(output, "results.json"), JSON.stringify(results, null, 2) + "\n", { flag: "wx" });
+    } finally {
+      if (chrome) await endChrome(chrome, 15_000);
     }
   }
 }

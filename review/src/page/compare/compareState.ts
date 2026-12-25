@@ -34,6 +34,16 @@ export function choices(film: FilmDoc): VersionDef[] {
   return versions;
 }
 
+// Say why a look is missing from the menus. The server supplies each cause.
+export function lookProblems(film: FilmDoc) {
+  return (film.looks ?? []).filter(l => l.problem)
+    .map(l => `The look "${l.name}" cannot be shown: ${l.problem}`);
+}
+
+export const onlyFilm = (film: FilmDoc) => film.looks?.some(l => l.problem)
+  ? "Fix the look in src/looks/ to compare it with the film."
+  : "Add a look to src/looks/ to compare it with the film.";
+
 export function parseAddress(film: FilmDoc, search: string): Selection & { message: string } {
   const versions = choices(film);
   const params = new URLSearchParams(search);
@@ -49,15 +59,17 @@ export function parseAddress(film: FilmDoc, search: string): Selection & { messa
     b = second?.id ?? null;
     message = "Choose two available versions. The default comparison is showing.";
   }
-  if (versions.length === 1) message = "Add a look to src/looks/ to compare it with the film.";
+  if (versions.length === 1) message = onlyFilm(film);
   const at = Number(params.get("at")?.trim() || "0.5");
   const t = Number(params.get("t"));
   const frame = Math.min(film.track.frames.length - 1, Number.isFinite(t) ? Math.round(Math.max(0, t) * film.track.fps) : 0);
   return { a, b, at: at >= 0 && at <= 1 ? at : 0.5, frame, message };
 }
 
-export function address({ a, b, at, frame }: Selection, fps: number) {
-  const params = new URLSearchParams({ a, ...(b ? { b } : { single: "1" }), at: String(at), t: String(frame / fps) });
+// A film with nothing to compare did not choose to be alone. Leave single out so
+// the first look added starts a comparison.
+export function address({ a, b, at, frame }: Selection, fps: number, alone = false) {
+  const params = new URLSearchParams({ a, ...(b ? { b } : !alone && { single: "1" }), at: String(at), t: String(frame / fps) });
   return "?" + params;
 }
 

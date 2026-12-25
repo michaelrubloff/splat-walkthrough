@@ -117,3 +117,60 @@ test("the fresh reference supplies held effects and background only to the revie
     assert.equal(doc.background, pathname === "/app" ? "sky" : "day");
   }
 });
+
+test("the DevTools helper returns whole command replies and unwrapped evaluated values", options, async t => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { connect } = await import("../scripts/cdp.mts");
+  const profile = mkdtempSync(join(tmpdir(), "cdp-test-"));
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
+  writeFileSync(join(profile, "DevToolsActivePort"), "9\n/devtools");
+  t.mock.method(globalThis, "fetch", async () => Response.json([{ type: "page", url: "about:blank", webSocketDebuggerUrl: "ws://test" }]));
+  const replies: Record<string, object> = {
+    "Runtime.enable": {}, "Page.addScriptToEvaluateOnNewDocument": { identifier: "7" },
+    value: { result: { type: "number", value: 3 } }, nothing: { result: { type: "undefined" } },
+    bad: { result: { type: "object" }, exceptionDetails: { text: "Uncaught" } },
+  };
+  class Socket extends EventTarget {
+    onmessage?: (e: { data: string }) => void;
+    constructor() { super(); setImmediate(() => this.dispatchEvent(new Event("open"))); }
+    send(text: string) {
+      const { id, method, params } = JSON.parse(text);
+      setImmediate(() => this.onmessage!({ data: JSON.stringify({ id, result: replies[params.expression ?? method] }) }));
+    }
+    close() {}
+  }
+  const original = Object.getOwnPropertyDescriptor(globalThis, "WebSocket")!;
+  Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: Socket });
+  t.after(() => Object.defineProperty(globalThis, "WebSocket", original));
+  const stop = new AbortController();
+  t.after(() => stop.abort());
+  const chrome = { child: { spawnargs: ["--user-data-dir=" + profile] } } as unknown as import("../scripts/cdp.mts").Chrome;
+  const page = await connect(chrome, "about:blank", stop, () => {});
+  assert.deepEqual(await page.send("Page.addScriptToEvaluateOnNewDocument", { source: "" }), { identifier: "7" });
+  assert.equal(await page.evaluate("value"), 3);
+  assert.equal(await page.evaluate("nothing"), undefined);
+  await assert.rejects(page.evaluate("bad"), /Uncaught/);
+});
+
+test("a slow or failed browser shutdown ends that browser and warns instead of failing the check", options, async t => {
+  const { endChrome } = await import("../scripts/check-compare.mts");
+  const warnings = t.mock.method(console, "warn", () => {});
+  const fake = (close: () => Promise<void>) => {
+    const calls: string[] = [];
+    const child = { kill(signal: string) { calls.push(signal); return true; }, unref() { calls.push("unref"); } };
+    return { calls, chrome: { child, close } as unknown as import("../scripts/cdp.mts").Chrome };
+  };
+  const slow = fake(() => new Promise(() => {}));
+  await endChrome(slow.chrome, 20);
+  assert.deepEqual([slow.calls[0], slow.calls.at(-1)], ["SIGKILL", "unref"]);
+  assert.match(String(warnings.mock.calls[0].arguments[0]), /Timed out closing Chrome/);
+  const failed = fake(async () => { throw Error("gone"); });
+  await endChrome(failed.chrome, 1000);
+  assert.deepEqual([failed.calls[0], failed.calls.at(-1)], ["SIGKILL", "unref"]);
+  const quick = fake(async () => {});
+  await endChrome(quick.chrome, 1000);
+  assert.deepEqual(quick.calls, []);
+  assert.equal(warnings.mock.callCount(), 2);
+});
