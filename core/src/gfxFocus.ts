@@ -1,6 +1,6 @@
 /** Time windows use frame indices, inclusive at the start and exclusive at the end. */
 export type FrameRun = [number, number];
-export const MAX_BLUR_SHARE = 0.05;
+export const MAX_BLUR_SHARE = 0.04;
 const MAX_BLUR_SHARE_TEXT = `${Number((MAX_BLUR_SHARE * 100).toFixed(6))}%`;
 export const sharpLetters = (sigma: number, caps: number) => caps > 0 && sigma < MAX_BLUR_SHARE * caps;
 export const readingFrames = (fps: number) => Math.ceil(0.5 * fps);
