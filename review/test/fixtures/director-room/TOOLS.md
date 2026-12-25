@@ -274,7 +274,8 @@ tools/bandcmp.py a b lo hi t ...    a frequency band's level in two soundtracks 
 ```
 tools/share.py <master> <out>       picture-only share copy under 30 MiB
 tools/prio.py -- <command>          runs a render with its processes at above-normal priority on Windows ([win-prio]);
-                                    the render scripts use it themselves, a hand-typed Remotion render is prefixed with it
+                                    the render scripts use it themselves, a hand-typed Remotion render is prefixed with it.
+                                    The computer does not sleep by itself while it runs (Windows and macOS)
 tools/ff.py                         shared by the scripts that run ffmpeg and the engines (share, mixvo, mixbed, the
                                     render scripts): no shell in between, so they run on Windows, macOS and Linux.
                                     Which ffmpeg: SPLAT_FFMPEG, else the skill's projects.local.md `ffmpeg:` line,
