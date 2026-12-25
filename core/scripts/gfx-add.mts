@@ -15,7 +15,7 @@ import {
 } from "../src/gfxAdd.ts";
 import { copyLogo } from "../src/gfxAddLogo.ts";
 import { pythonAdvice, pythonFor, type PythonChoice } from "../src/gfxAddPython.ts";
-import { designOf } from "../src/gfxDesign.ts";
+import { designOf, withoutFormations } from "../src/gfxDesign.ts";
 import { buildTiles, coverage, formatReport, hasWords, nearCameraWarning, onGround, summarizeChecks, doneTileFrame, uncoveredAt, seeThroughNote, wallLine, type CheckLine, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
 import type { GfxConfig, GfxItem, P3, PaintItem, RouteItem, WallFit } from "../src/gfxPlan.ts";
 import { entrySource, noHangAt, RECIPES, SHARED_FIELDS, type Recipe, type RecipeInput, type UV } from "../src/kinds/recipes.ts";
@@ -474,9 +474,10 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, saved
   console.log(sheet);
 }
 
+/** The film's graphics, without the figures made of splats: the helper neither adds nor measures those. */
 async function projectConfig(): Promise<GfxConfig> {
   try {
-    return (await import(pathToFileURL(resolve(itemsFile)).href)).GFX;
+    return withoutFormations((await import(pathToFileURL(resolve(itemsFile)).href)).GFX);
   } catch (error) {
     const missing = /(?:generated[\\/])(paint_[\w-]+\.json)/.exec(message(error));
     if (missing && (error as NodeJS.ErrnoException).code === "ERR_MODULE_NOT_FOUND") {
