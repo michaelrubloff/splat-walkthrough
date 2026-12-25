@@ -261,6 +261,92 @@ class NewScanFromTests(unittest.TestCase):
                     self.assertEqual((dest / "src/generated" / filename).read_text(encoding="utf-8"), placeholder)
 
 
+    def save_splat(self, src, *, moved=False, place=0, sky=None, name="Source_night_3s_v1.ply", **changes):
+        """A PLY and its record, as core/scripts/save-splat.mts writes them."""
+        saved = self.folder / name
+        saved.write_bytes(PLY_A.replace(b"scan-a", b"saved-a"))
+
+        def fingerprint(path):
+            size, digest = new_scan.ply_fingerprint(path)
+            return {"size": size, "sha256": digest}
+        record = {"format": "splat-walkthrough-saved-splat", "version": 1, "project": "Source",
+                  "source": fingerprint(src / "public/scene.ply"), "file": fingerprint(saved), "look": None, "time": 3,
+                  "place": place if isinstance(place, dict) else {"index": place, "name": "first"}, "moved": moved}
+        if sky:
+            saved.with_name(saved.stem + "_sky.ply").write_bytes(sky)
+            record["sky"] = {"file": fingerprint(saved.with_name(saved.stem + "_sky.ply"))}
+        record.update(changes)
+        Path(str(saved) + ".json").write_text(json.dumps(record), encoding="utf-8")
+        return saved
+
+    def generated_of(self, project):
+        return {f: (self.folder / project / "src/generated" / f).read_text(encoding="utf-8") for f in new_scan.GENERATED_PLACEHOLDERS}
+
+    def test_from_a_saved_look_keeps_the_survey_and_starts_colors_fresh(self):
+        src, scene, generated = self.make_calibrated_source()
+        cache = src / "review/out/scan-cache"
+        cache.mkdir(parents=True)
+        blank = new_scan.GENERATED_PLACEHOLDERS
+        for project, moved in (("Recolored", False), ("Moved", True)):
+            with self.subTest(moved=moved):
+                saved = self.save_splat(src, moved=moved, name=project + ".ply")
+                stat = (src / "public/scene.ply").stat()
+                (cache / f"scene.ply.{stat.st_size}-1.swscan").write_bytes(b"the original, decoded")
+                result = self.run_new_scan("--name", project, "--from", src, "--ply", saved)
+                self.assertNotIn("WARNING:", result.stdout)
+                self.assertIn("a look saved from the scan of 'Source'", result.stdout)
+                self.assertIn("exposure.json", result.stdout)
+                self.assertEqual(json.loads((self.folder / project / "src/scene.json").read_text(encoding="utf-8")),
+                                 dict(scene, ply=new_scan.fwd(str(saved))))
+                self.assertEqual(self.generated_of(project), {
+                    **generated, "exposure.json": blank["exposure.json"], "survey.json": blank["survey.json"],
+                    "afdepth.json": blank["afdepth.json"] if moved else generated["afdepth.json"]})
+                self.assertTrue((self.folder / project / "public/scene.ply").samefile(saved))
+                self.assertFalse((self.folder / project / "review/out/scan-cache").exists())
+
+    def test_a_saved_look_without_from_is_a_plain_scan(self):
+        src, _, _ = self.make_calibrated_source()
+        saved = self.save_splat(src)
+        self.run_new_scan("--name", "Fresh", "--ply", saved)
+        self.assertIn("TODO", json.loads((self.folder / "Fresh/src/scene.json").read_text(encoding="utf-8")))
+        self.assertEqual(self.generated_of("Fresh"), new_scan.GENERATED_PLACEHOLDERS)
+
+    def test_a_record_that_does_not_fit_falls_back_to_a_blank_survey(self):
+        src, _, _ = self.make_calibrated_source()
+        other = {"size": 5, "sha256": "0" * 64}
+        cases = {
+            "OtherScan": dict(source=other), "OtherFile": dict(file=other), "SecondPlace": dict(place=1),
+            "OtherFormat": dict(format="something"), "NewerVersion": dict(version=2), "OddMoved": dict(moved="no"),
+            "OddPlace": dict(place={"index": False}), "NoSource": dict(source=None),
+        }
+        for project, changes in cases.items():
+            with self.subTest(project):
+                saved = self.save_splat(src, name=project + ".ply", **changes)
+                result = self.run_new_scan("--name", project, "--from", src, "--ply", saved)
+                self.assertIn("WARNING:", result.stdout)
+                self.assertEqual("first place" in result.stdout, project == "SecondPlace")
+                self.assertIn("TODO", json.loads((self.folder / project / "src/scene.json").read_text(encoding="utf-8")))
+                self.assertEqual(self.generated_of(project), new_scan.GENERATED_PLACEHOLDERS)
+        for project, text in (("List", "[]"), ("Broken", "{"), ("Deep", "[" * 100000), ("Huge", " " * 2**20 + "{}")):
+            with self.subTest(project):
+                saved = self.save_splat(src, name=project + ".ply")
+                Path(str(saved) + ".json").write_text(text, encoding="utf-8")
+                self.assertIn("WARNING:", self.run_new_scan("--name", project, "--from", src, "--ply", saved).stdout)
+
+    def test_a_saved_sky_goes_with_the_saved_look(self):
+        src, scene, _ = self.make_calibrated_source()
+        (src / "src/scene.json").write_text(json.dumps(dict(scene, sky="scene_sky.ply", skyNear=700)), encoding="utf-8")
+        # Record the call: addplace.py measures a real sky.
+        (src / "tools/addplace.py").write_text("import sys; print('SKY', *sys.argv[1:])\n", encoding="utf-8")
+        saved = self.save_splat(src, sky=b"a sky", name="WithSky.ply")
+        result = self.run_new_scan("--name", "WithSky", "--from", src, "--ply", saved)
+        self.assertIn(f"SKY --sky {saved.with_name('WithSky_sky.ply')}", result.stdout)
+        self.assertNotIn("sky", json.loads((self.folder / "WithSky/src/scene.json").read_text(encoding="utf-8")))
+        saved = self.save_splat(src, sky=b"a sky", name="ChangedSky.ply")
+        saved.with_name("ChangedSky_sky.ply").write_bytes(b"another")
+        self.assertNotIn("SKY", self.run_new_scan("--name", "ChangedSky", "--from", src, "--ply", saved).stdout)
+
+
 class ScanFormatTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
