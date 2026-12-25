@@ -108,7 +108,7 @@ export function resolveSounds(cues: SoundCue[], film: SoundFilm): { doc: SoundDo
     seen.set(it.kind, nth + 1);
     const matches = rules.filter(({ rule: r }) => r.on === "effects" || (r.on === it.kind && (r.nth ?? nth) === nth));
     for (const m of matches) m.used = true;
-    const rule = (matches.findLast(m => m.rule.on !== "effects") ?? matches.at(-1))?.rule;
+    const rule = (matches.filter(m => m.rule.on !== "effects").at(-1) ?? matches.at(-1))?.rule;
     if (!rule || rule.sound === "none") return;
     const from = film.labels[i], who = `${from} (${it.kind})`;
     const row = EFFECT_SOUNDS[it.kind] as ((it: FxItem) => EffectSound) | undefined;
