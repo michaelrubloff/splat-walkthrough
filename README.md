@@ -434,6 +434,7 @@ large workstation card; measure on yours.
 | `stages/` | One page per stage (`0-setup.md` to `6-retro.md`): its steps and commands. The agent reads a stage's page when that stage begins. |
 | `CHANGELOG.md`, `CONTRIBUTING.md` | What each version changed, and how to send a lesson or a fix back. |
 | `guide-portals.md`, `guide-effects.md`, `guide-graphics.md`, `guide-glide.md`, `guide-background.md` | The process for films of several places, effects, graphics inside the scan, a constant-speed glide, and the background. The agent reads one only when a film needs it. |
+| `guide-graphics-dressing.md` | String lights and lanterns: where to pin them, when they light and what to look for. |
 | `guide-graphics-reference.md` | The long reference for graphics inside the scan: new designs, fitting and the place sheet. |
 | `story.md` | The principles of a good walkthrough story. |
 | `lessons.md`, `lessons/` | Every rule learned so far: symptom, cause, rule and check, each with a tag such as `[pixel-radius]`. `lessons.md` is the index of the tags; the lessons are in `lessons/`, one file per topic. |

@@ -10,6 +10,11 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- Two new graphics inside the scan (experimental, Radix on WebGPU): string lights (`festoon`) between two notes and a
+  `lantern` overhead or on a wall bracket, three designs each. They sway, light the scan, and can hang dark from the first
+  frame and come on when you say (`on`). `gfx-add` measures that each end of a string holds on something, picks a sag a
+  walker passes under, and says what is in the way (`tools/spanclear.py`). See `guide-graphics-dressing.md`.
+- A film whose only graphics are arrows, screens, string lights or lanterns loads no font.
 - A film can start from a compressed PLY, SPZ, SOG (`.sog` or its `meta.json`), `.splat`, `.ksplat`, LCC or LCC2 scan. `new_scan.py --scan <file>` converts it to a standard PLY beside the project and links that; `--ply` still works. The scan itself is never changed, and a second film reuses the converted file `[scan-formats]`. A plain PLY is linked as before, with no conversion and no download.
 - The first scan that needs converting downloads the converter, `splat-transform` 3.13.1. It takes about 250 MB in `~/splat-engines` (`SPLAT_ENGINES` moves it), once per machine.
 - These formats store rounded values, so some quality is lost. Use the original PLY if you have it. On Queensboro Plaza (10,911,308 splats), converting a 273 MB SPZ v4 produced a 2.58 GB PLY.

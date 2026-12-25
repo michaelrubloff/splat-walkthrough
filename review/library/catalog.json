@@ -454,6 +454,43 @@
       "example": "export const pylonGraphic = {\n  kind: \"pylon\", name: \"Platform totem\", t0: 2, design: \"transitEnamel\",\n  at: { u: 2, v: 1 }, ground: 0, faceToward: { u: 2, v: 6 },\n  lines: [\"Exit\", \"Lifts\"], arrows: [\"left\", \"up\"],\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
     },
     {
+      "group": "Graphics",
+      "id": "festoon",
+      "family": "Set dressing",
+      "name": "String lights",
+      "description": "Bulbs on a cable that hangs between two points of the scan, each end on an eye bolt that goes into the structure. The string sways a little and lights the scan along its length. Choose clear filament bulbs on a rubber cable, enamel shades, or opal balls close under the cable. It draws itself out with the bulbs lighting behind it, or hangs dark from the first frame and comes on when you say.",
+      "settings": {
+        "from": "Sets one end: the first note's point on the structure, in room coordinates u and v and world height y.",
+        "to": "Sets the other end: the second note's point.",
+        "walls": "Sets the direction out of the wall at each end as a room vector, or null. A wall end gets a round plate, any other an eye bolt alone. A note takes them from wallat where it finds a wall the cable meets squarely enough.",
+        "sag": "Sets how far the cable hangs under a straight line at its middle, in meters. A note gives 6 % of the run, less (to 2 %) where that keeps the lowest glass 2.1 m over the ground.",
+        "every": "Sets the distance between bulbs in meters. Defaults to 0.6, 0.9 or 0.45 by design.",
+        "on": "Sets how many seconds after t0 the bulbs start to light, one after another. With t0 0 the string hangs dark from the first frame until then. Without it they light behind the cable as it draws out.",
+        "wind": "Sets how much the string sways, from 0 (still) to 1. Defaults to 0.3.",
+        "color": "Sets every bulb's glow as #rrggbb. Defaults to warm white by design."
+      },
+      "example": "export const festoonGraphic = {\n  kind: \"festoon\", name: \"String lights\", t0: 0, on: 4,\n  from: { u: -3, v: 0, y: 3.4 }, to: { u: 3, v: 0, y: 3.4 },\n  sag: 0.36, design: \"filament\",\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
+    },
+    {
+      "group": "Graphics",
+      "id": "lantern",
+      "family": "Set dressing",
+      "name": "Lantern",
+      "description": "One lantern hung from what is overhead or on a wall bracket, swinging a little, with real light on what is beside it. Choose an iron carriage lantern with sloping panes, an opal globe on a rod or a gooseneck, or a ribbed paper lantern.",
+      "settings": {
+        "at": "Places the center of a wall lantern's back plate on the wall, or the point overhead a hung one hangs from, at room coordinates u and v and world height y. A note measures it.",
+        "mount": "Chooses wall or hang. A note puts the lantern on the wall when wallat accepts the click as one, and otherwise hangs it from the click overhead or an underside within 6 m above the ground.",
+        "normal": "Sets the horizontal direction out of the wall as a room vector. A note takes it from the measured wall.",
+        "faceToward": "Turns a hung lantern's front to this room point, where the walker stands.",
+        "drop": "Sets a hung lantern's distance from what it hangs from to its top, in meters. Defaults to 0.6, 0.4 or 0.5 by design; a note shortens it to keep the bottom 2.1 m over the floor.",
+        "size": "Sets the lantern's own height in meters, 0.2 to 1.5. Defaults to 0.45, 0.3 or 0.4 by design.",
+        "on": "Sets how many seconds after t0 its lamp comes on. With t0 0 it is there, dark, from the first frame until then. Without it the lamp comes on once it is in place.",
+        "wind": "Sets how much it swings, from 0 (still) to 1. Defaults to 0.3. A globe on a wall is stiff.",
+        "color": "Sets the lamp's glow as #rrggbb. Defaults to warm white by design."
+      },
+      "example": "export const lanternGraphic = {\n  kind: \"lantern\", name: \"Lantern\", t0: 0, on: 4,\n  mount: \"hang\", at: { u: 0, v: 0, y: 3.4 }, faceToward: { u: 0, v: 5 },\n  drop: 0.6, design: \"carriage\",\n} satisfies import(\"./gfxPlan.ts\").GfxItem;"
+    },
+    {
       "group": "Portals",
       "id": "portal",
       "name": "Portal",
