@@ -10,6 +10,12 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- A look can be fitted to a reference picture: `python -I tools/reflook.py <picture> --still <png> --id <id>` measures
+  the picture and stills of your place on the CPU and writes `src/looks/<id>.json`. It says what it could not match, such
+  as lit lamps or snow on the ground. The picture is never uploaded or copied into the film `[ref-look]`.
+- New effect `grade`: a tone curve, color strength and a tint for shadows, mids and highlights, with one `amount`. It
+  runs in Remotion and HyperFrames; PlayCanvas refuses it. Films without it render as before. Run
+  `tools/engine_sync.py` to give an existing project both.
 - A film can start from a compressed PLY, SPZ, SOG (`.sog` or its `meta.json`), `.splat`, `.ksplat`, LCC or LCC2 scan. `new_scan.py --scan <file>` converts it to a standard PLY beside the project and links that; `--ply` still works. The scan itself is never changed, and a second film reuses the converted file `[scan-formats]`. A plain PLY is linked as before, with no conversion and no download.
 - The first scan that needs converting downloads the converter, `splat-transform` 3.13.1. It takes about 250 MB in `~/splat-engines` (`SPLAT_ENGINES` moves it), once per machine.
 - These formats store rounded values, so some quality is lost. Use the original PLY if you have it. On Queensboro Plaza (10,911,308 splats), converting a 273 MB SPZ v4 produced a 2.58 GB PLY.

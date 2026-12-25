@@ -42,7 +42,7 @@ src/portalState.ts     the portals' state at any time, from the walk alone: ring
 src/portalMath.ts      portal per-splat equations (explicit-input GLSL, float32 CPU center evaluator for a CPU sorter, constants; no three.js or DOM), shared by Radix and PlayCanvas
 src/portalFx.ts        what an open portal looks like: the spark ring, the peel, its light, the glow (with portal.tsl.ts)
 src/fxMath.ts          effect per-splat equations (explicit-input GLSL, float32 CPU center evaluators for a CPU sorter, constants; no three.js or DOM), shared by Radix and PlayCanvas
-src/fxlib.ts           effects: a place dissolved, scanned, at night, under snow, unrolled, rippling; Radix modifiers and generators (with fx.tsl.ts) over src/fxMath.ts
+src/fxlib.ts           effects: a place dissolved, scanned, at night, under snow, graded, unrolled, rippling; Radix modifiers and generators (with fx.tsl.ts) over src/fxMath.ts
 src/fxState.ts         the film's effects (src/blocking.ts EFFECTS) resolved to world points and seconds
 src/gfxItems.ts        experimental: this project's graphics inside the scan (signs, labels, a dimension, a title,
                        routes, tickers, paint and arrows). Empty = none. Fitted graphics need Radix on WebGPU
@@ -162,6 +162,20 @@ are limited to 10,000 meters and speeds to 10,000 m/s. Pattern settings use `PAT
 `src/morphlab/defaults.ts`, including limits of 6 emitters, 6 instances and 12 for symmetry.
 A look's name has at most 100 characters and its note 1,000. A look file and `looks.json` have at most 1 MB each.
 These limits apply to look files and their fit overrides. The id `none` is reserved for removing a look.
+
+### Fit a look to a reference picture
+
+```
+python -I tools/reflook.py <picture> --still <png> --still <png> --id ref-night [--amount 0.7] [--dry-run]
+python -I tools/lookstats.py <picture>       one picture's brightness, colors, haze, lamps and sky share
+```
+
+Give it the picture and two or three rendered PNG stills of the place without a look. It measures both on the CPU
+(`tools/lookstats.py`), fits a `grade` effect (`tools/lookgrade.py`) and writes `src/looks/<id>.json`, which the
+commands above take like any other look. `tools/out/reference/<id>/` gets `sheet.jpg` (reference, stills and
+predicted results side by side) and `report.json`. It prints what the picture shows that a grade cannot make.
+The picture itself is never uploaded, and it is not copied into `src/` or `public/`. `--replace` fits again, but only
+over a look this tool wrote and nobody has edited. PlayCanvas does not draw a grade.
 
 ## A film of several places
 

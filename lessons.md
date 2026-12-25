@@ -138,6 +138,7 @@ and the topic files are replaced by updates.
 - [fx-layers] An effect's own splats belong to a place.
 - [fx-cue-check] A cue that is not a number passes every comparison.
 - [fx-hash] One random number, one job.
+- [ref-look] A perfect match with a reference picture's numbers is a flat filter.
 - [fx-exports] `src/blocking.ts` must export `EFFECTS` and `FX_LOOK`, even when empty.
 
 ### `lessons/graphics.md`: graphics inside the scan

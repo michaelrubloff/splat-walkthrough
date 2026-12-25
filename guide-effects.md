@@ -56,6 +56,19 @@ none of this and renders exactly as it always did.
   the page refuse effects in a multi-place or portal film, effects combined with graphics inside the scan, `--dof post`,
   and sizes above 7680x4320: use `remotion` or `hyperframes` for those.
 
+## Matching a reference picture
+
+When the user gives a picture ("make it look like this night"), render two or three PNG stills of the place without a
+look, then run `python -I tools/reflook.py <picture> --still <png> --still <png> --id <id>` in the project
+(`TOOLS.md`, "Fit a look to a reference picture"). It writes a look that holds one `grade`.
+1. Open `tools/out/reference/<id>/sheet.jpg`. Name three differences you see between the reference and the
+   prediction. The printed distance is not a score: a perfect match loses the place's own light `[ref-look]`.
+2. Change `amount` or one tone range in the look file, or run again with another `--amount` and `--replace`.
+3. Render stills of the look and show them to the user beside the reference. Never show the prediction alone.
+
+A grade changes color only. It lights no lamps, lays no snow and adds no fog, wet ground or new sky: say so with the
+stills. `night` with a `pick` lights a surface, and `snow` covers the ground.
+
 ## Choosing a pattern or morph
 
 In the review window, open **Library → Effects → Pattern** or **Morph**. Expand a family such as `girih` or
