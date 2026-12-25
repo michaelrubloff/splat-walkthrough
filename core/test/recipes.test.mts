@@ -1401,7 +1401,7 @@ test("first-write hung board picks the largest scale within 3 m if capitals stil
 
 // -------------------------------------------------------------------------------------------------- set dressing
 const span = (floor: number | null, sag = 0.3, hits: { what: "cable" | "bulbs"; from: number; to: number }[] = []) =>
-  ({ held: [40, 60] as [number, number], hits, floor, unmeasured: 2, samples: 12, sag });
+  ({ held: [40, 60] as [number, number], hits, floor, unmeasured: floor === null ? 12 : 2, samples: 12, sag });
 const string = { ...note, ground: 0, name: "note1-festoon" };
 /** Three spans measured in real captures: a signal pole to a column, column to column, and a column to a tiled wall. */
 const spans = {
@@ -1435,6 +1435,32 @@ test("a string of lights hangs 6 % of its run, flatter where a walker passes ben
   assert.equal(kept.sag, 0.6);
   const offered = Number(/--set note1-festoon\.sag=(0\.\d+) clears it/.exec(line)![1]);
   assert.ok(layoutOf({ ...kept, sag: offered }).low >= 2.1 - 1e-9);
+});
+
+test("a string pinned low says how low its ends are, and one on a level surface says that", timeout, () => {
+  const pinned = (y: number, floor: number) => ({ ...string, at: { u: 6.4, v: 3.92, y }, end: { u: 6.4, v: 9.6, y: y + 0.1 }, span: span(floor) });
+  const low = pinned(1.4, 0), { item } = RF.build(low), lines = RF.warn!(item, low);
+  assert.ok(Math.abs((item.sag as number) - 0.02 * 5.68) < 0.01, `as flat as it goes: ${item.sag}`);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /^its ends are pinned 1\.40 and 1\.50 m over the ground and its lowest glass is 1\.\d\d m over it, under the 2\.1 m a walker passes beneath: pin both ends (\d\.\d\d) m higher$/);
+  const up = Number(/(\d\.\d\d) m higher/.exec(lines[0])![1]), raised = pinned(1.4 + up, 0);
+  assert.deepEqual(RF.warn!(RF.build(raised).item, raised), [], "the offered height clears it");
+  // on the floor, or against a ceiling with nothing captured under it: the sag is left alone
+  for (const floor of [0, 0.05]) {
+    const on = pinned(0, floor), flat = RF.build(on).item, said = RF.warn!(flat, on);
+    assert.equal(flat.sag, 0.34);
+    assert.equal(said.length, 1);
+    assert.match(said[0], /^it hangs at the height of a level surface \(0\.0\d m\) with no ground captured under that: if that is the floor, pin both ends 3 m up or more/);
+  }
+});
+
+test("a string warns when most of the ground under it was not captured", timeout, () => {
+  const input = (unmeasured: number, floor: number | null = 0.05) => ({ ...spans.poleToColumn, span: { ...span(floor), unmeasured, samples: 13 } });
+  const said = (it: ReturnType<typeof input>) => RF.warn!(RF.build(it).item, it);
+  assert.deepEqual(said(input(6)), []);
+  assert.deepEqual(said(input(7)), ["the ground under it was captured at only 6 of 13 places: check in the stills that a walker clears the bulbs"]);
+  assert.match(said(input(12)).join("\n"), /only 1 of 13 places/);
+  assert.equal(said(input(13, null)).length, 1, "none at all is one warning");
 });
 
 test("a string warns of what it meets and of ground nobody captured, and a rebuild keeps its sag and plates", timeout, () => {
@@ -1474,7 +1500,19 @@ test("a hung lantern shortens its chain to clear a walker and a wall one stands 
   const fit = { ...wall, at: { u: 2, v: -1, y: 1.9 } };
   const input = { ...note, name: "note1-lantern", wall: fit }, onWall = RL.build(input).item;
   assert.deepEqual([onWall.mount, onWall.at, onWall.normal], ["wall", fit.at, fit.normal]);
-  assert.deepEqual(RL.warn!(onWall, input), []);
+  // a wall one stands out over the way too: its bottom is measured, not its pin
+  const wallAt = (y: number, more: Record<string, unknown> = {}) => {
+    const pinned = { ...input, ...more, ground: 0, wall: { ...fit, at: { ...fit.at, y } } }, { item } = RL.build(pinned);
+    return { lines: RL.warn!(item, pinned), bottom: layout(item).bottom };
+  };
+  for (const design of LANTERN_DESIGN_IDS) for (const y of [1.6, 1.9]) {
+    const { lines, bottom } = wallAt(y, { design });
+    assert.ok(bottom < 2.1);
+    assert.deepEqual(lines, [`on the wall here its bottom is ${bottom.toFixed(2)} m over the floor, under the 2.1 m a walker passes beneath: `
+      + `pin it ${(Math.ceil((2.1 - bottom) * 100 - 1e-6) / 100).toFixed(2)} m higher, or make it smaller with --set note1-lantern.size=<m>`]);
+    assert.deepEqual(wallAt(y + Number(/pin it (\d\.\d\d) m/.exec(lines[0])![1]), { design }).lines, []);
+  }
+  assert.deepEqual(RL.warn!(onWall, { ...input, ground: NaN }), [], "no ground measured: nothing to say it from");
   assert.ok(RL.wallSpan!(onWall).top > 1.9 && RL.wallSpan!(onWall).w < 0.5);
   assert.throws(() => RL.build({ ...input, wall: undefined, mount: "wall" }), /needs the wall at its point/);
 });

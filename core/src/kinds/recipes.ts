@@ -187,6 +187,8 @@ function signWanted(input: RecipeInput, at: UV) {
   const reading = readingOf(input, at);
   return reading ? signCapHeight(reading.distance, reading.hFov, reading.width) : SIGN_DEFAULT_H * SIGN_CAP_SHARE;
 }
+/** The level surface spanclear found is at the string's own height: a floor it lies on, or a ceiling it is pinned to. */
+const liesOn = ({ from, to }: Pick<FestoonItem, "from" | "to">, floor: number) => Math.min(from.y, to.y) - floor < 0.3;
 /** A hung sign's tallest plate that keeps its bottom 2.1 m over the floor (to the mm); Infinity unmeasured. */
 function signRoom(input: RecipeInput | undefined) {
   if (!input || !Number.isFinite(input.underside) || !Number.isFinite(input.ground)) return Infinity;
@@ -1088,11 +1090,21 @@ const recipes = {
           + "look at the stills there, or pin an end elsewhere");
       }
       if (span.floor === null) warnings.push("the ground under it is not captured: check in the stills that a walker clears the bulbs");
-      else {
+      else if (liesOn(it, span.floor)) {
+        warnings.push(`it hangs at the height of a level surface (${span.floor.toFixed(2)} m) with no ground captured under that: if that is the floor, `
+          + "pin both ends 3 m up or more; if it is a ceiling, check in the stills that a walker clears the bulbs");
+      } else {
+        const measured = span.samples - span.unmeasured;
+        if (measured < span.samples / 2) {
+          warnings.push(`the ground under it was captured at only ${measured} of ${span.samples} places: check in the stills that a walker clears the bulbs`);
+        }
         const short = span.floor + DRESSING_HEADROOM - low;
         if (short > 0.005) {
           const least = Math.max(FESTOON_SAG.least, FESTOON_SAG.floor * run), flatter = downCm(sag - short);
-          warnings.push(`its lowest glass is ${(low - span.floor).toFixed(2)} m over the ground, under the ${DRESSING_HEADROOM} m a walker passes beneath: `
+          const [a, b] = [it.from.y - span.floor, it.to.y - span.floor], glass = `its lowest glass is ${(low - span.floor).toFixed(2)} m over`;
+          const what = Math.min(a, b) < DRESSING_HEADROOM
+            ? `its ends are pinned ${a.toFixed(2)} and ${b.toFixed(2)} m over the ground and ${glass} it` : `${glass} the ground`;
+          warnings.push(`${what}, under the ${DRESSING_HEADROOM} m a walker passes beneath: `
             + (flatter >= least ? `--set ${it.name}.sag=${flatter} clears it, or pin both ends ${upCm(short).toFixed(2)} m higher` : `pin both ends ${upCm(short).toFixed(2)} m higher`));
         }
       }
@@ -1107,7 +1119,8 @@ const recipes = {
       const built = buildItem("festoon", input, { ...ends, ...(input.walls?.some(Boolean) && { walls: input.walls }), sag: 0 });
       const it = built.item as unknown as FestoonItem;
       if (input.set?.sag === undefined && input.sized?.sag === undefined) {
-        const { run } = festoonSpan(it), floor = input.span?.floor ?? undefined;
+        const { run } = festoonSpan(it), known = input.span?.floor ?? undefined;
+        const floor = known === undefined || liesOn(it, known) ? undefined : known;
         it.sag = Math.max(FESTOON_SAG.least, Math.round(festoonSag(run) * 100) / 100);
         festoonCheck(it);
         // flatter by the cm until the lowest glass clears a walker's head; where even the flattest does not, warn says so
@@ -1146,8 +1159,13 @@ const recipes = {
     },
     warn(item, input) {
       const it = item as unknown as LanternItem;
-      if (it.mount !== "hang" || !input || !Number.isFinite(input.ground)) return [];
+      if (!input || !Number.isFinite(input.ground)) return [];
       const bottom = lanternLayout(it).bottom - input.ground;
+      if (it.mount === "wall") {
+        // its bracket holds it out over the way, so a walker meets it as he does a hung one
+        return bottom < DRESSING_HEADROOM - 1e-3 ? [`on the wall here its bottom is ${bottom.toFixed(2)} m over the floor, under the ${DRESSING_HEADROOM} m a walker passes beneath: `
+          + `pin it ${upCm(DRESSING_HEADROOM - bottom).toFixed(2)} m higher, or make it smaller with --set ${it.name}.size=<m>`] : [];
+      }
       return bottom < DRESSING_HEADROOM - 1e-3 ? [lowLine(bottom, "pin it under something higher, make it smaller with --set <name>.size=<m>, or use --mount wall").replace("<name>", it.name)] : [];
     },
     build(input) {

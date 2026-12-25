@@ -54,6 +54,9 @@ class SpanClearTests(unittest.TestCase):
         add(u, v, np.full_like(u, 0.9))
         u, v = lattice(-1.0, 3.0, -1.0, 1.0)
         add(u, v, np.full_like(u, FLOOR))
+        u, v = lattice(0.0, 4.0, 3.0, 5.0)  # beside them, a floor under a soffit
+        add(u, v, np.full_like(u, FLOOR))
+        add(u, v, np.full_like(u, 3.05))
         write_ply(cls.proj / "public/scene.ply", np.vstack(parts))
 
     def files(self):
@@ -86,6 +89,20 @@ class SpanClearTests(unittest.TestCase):
         # hung 5 m over the same floor it is still found, and 9 m over it there is none within reach
         self.assertAlmostEqual(self.span("0,0,5", "6,0,5", "--sag", "0.2")["floor"], FLOOR, delta=0.05)
         self.assertIsNone(self.span("0,0,9", "6,0,9", "--sag", "0.2")["floor"])
+
+    def test_low_pins_still_find_the_ground(self):
+        # pinned at head height, at the knee and on the floor itself: the ground is there, and never "not captured"
+        for y in (1.4, 0.6, FLOOR):
+            with self.subTest(y=y):
+                fit = self.span(f"0,0,{y}", f"6,0,{y}", "--sag", "0.3")
+                self.assertGreater(min(fit["held"]), 5)
+                self.assertIsNotNone(fit["floor"])
+                self.assertAlmostEqual(fit["floor"], FLOOR, delta=0.05)
+
+    def test_a_beam_at_the_cables_own_height_is_not_the_ground(self):
+        # a soffit just over the cable, with the floor captured under it
+        fit = self.span("0,4,3.0", "4,4,3.0", "--sag", "0.05")
+        self.assertAlmostEqual(fit["floor"], FLOOR, delta=0.05)
 
     def test_a_pin_off_the_column_is_not_held(self):
         fit = self.span("0.3,0,3.6", "6,0,3.6", "--sag", "0.2")

@@ -5,9 +5,10 @@ held: the opacity of the splats within 0.15 m of each end. A pin on a wall, a co
 holds on nothing.
 hits: the stretches where splats come within 0.06 m of the cable, or within 0.15 m of the middle of the glass --drop
 meters under it, from 0.25 m past each end (the end's own structure is there). Distances are meters from the first end.
-floor: the highest ground under the run, one sample every 0.5 m from 0.75 m past each end: the densest thin layer 1.5 to
+floor: the highest ground under the run, one sample every 0.5 m from 0.75 m past each end: the densest thin layer 0.3 to
 8 m under the cable (vclear.py's rule, for any level of a place), where that layer is level (wallat.py's test: it reaches
-40 % of the cells round the sample). unmeasured counts the samples with none.
+40 % of the cells round the sample). Where no sample has one, a level layer at the height of the string itself counts, from
+0.3 m under the cable to 0.15 m over the line between the ends: the string lies on a floor. unmeasured counts the samples with none.
 usage: python -I tools/spanclear.py U,V,Y U,V,Y --sag <m> [--drop <m>] [--json] [--place <name|index>]
 --json prints one line: {"held": [first, second], "hits": [{"what": "cable"|"bulbs", "from", "to"}], "floor": <m or null>,
 "unmeasured": <samples>, "samples": <samples>, "sag": <m>}. Writes nothing."""
@@ -23,7 +24,8 @@ BIN = 0.1  # m along the run
 MEETS = 1.0  # opacity in one bin: a lone faint floater is not a thing in the way
 JOIN = 0.3  # m: hits closer than this are one stretch
 FLOOR_EVERY, FLOOR_R = 0.5, 0.35
-BELOW = (1.5, 8.0)  # m under the cable where the ground may be
+BELOW = (0.3, 8.0)  # m under the cable where the ground may be
+ONTO = 0.15  # m over the line between the ends where the floor a string lies on may be
 FOOT = 0.75  # m past each end where the ground is sampled from
 CELL, FLOOR_COVER = 0.1, 0.4  # wallat.py's: a floor reaches this share of the cells within FLOOR_R
 
@@ -94,15 +96,18 @@ def meets(what, under):
     return [{'what': what, 'from': round(float(p) * run / level, 2), 'to': round(float(q) * run / level, 2)} for p, q in out]
 
 
-def ground(s):
-    """The ground at a point of the run: the densest thin layer under the cable; None where that is no level floor."""
+def ground(s, lying=False):
+    """The ground at a point of the run: the densest thin layer under the cable (at its own height when the string is
+    `lying` on it); None where that is no level floor."""
     k = s / level
-    y = first[2] + k * (second[2] - first[2]) - 4 * sag * k * (1 - k)
-    m = (np.hypot(S - s, D) < FLOOR_R) & (H > y - BELOW[1]) & (H < y - BELOW[0])
+    line = first[2] + k * (second[2] - first[2])
+    y = line - 4 * sag * k * (1 - k)
+    lo, hi = (y - BELOW[0], line + ONTO) if lying else (y - BELOW[1], y - BELOW[0])
+    m = (np.hypot(S - s, D) < FLOOR_R) & (H > lo) & (H < hi)
     if m.sum() < 50:
         return None
     h, op = H[m], OP[m]
-    bins = np.arange(np.floor((y - BELOW[1]) * 20) / 20, y - BELOW[0] + 0.05, 0.05)
+    bins = np.arange(np.floor(lo * 20) / 20, hi + 0.05, 0.05)
     hist, _ = np.histogram(h, bins=bins, weights=op)
     if hist.max() <= 3.0:
         return None
@@ -119,6 +124,8 @@ def ground(s):
 free = level - 2 * FOOT
 at = np.array([level / 2]) if free < FLOOR_EVERY else np.linspace(FOOT, level - FOOT, int(np.ceil(free / FLOOR_EVERY)) + 1)
 floors = [ground(s) for s in at]
+if not any(g is not None for g in floors):  # nothing under it: it may lie on the floor
+    floors = [ground(s, lying=True) for s in at]
 found = [g for g in floors if g is not None]
 out = {'held': [opacity_near(first, 0.0), opacity_near(second, level)],
        'hits': meets('cable', 0.0) + ([] if drop is None else meets('bulbs', drop)),
