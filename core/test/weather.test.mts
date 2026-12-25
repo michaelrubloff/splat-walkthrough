@@ -638,6 +638,9 @@ test("the fog pass itself reads the roof line, thins under cover and holds the r
   const clear = Math.exp(-fogDepth(35, fog));
   assert.ok(Math.abs(through([15, 1.6, -15]) - clear) < 1e-3, "open ground");
   assert.ok(Math.abs(through([15, 20, 15]) - clear) < 1e-3, "over the deck the air is open");
+  scene.depth = wallMoments(55);
+  assert.ok(Math.abs(through([0, 20, 15]) - Math.exp(-fogDepth(55, fog))) < 1e-3, "also past the end of the march");
+  scene.depth = wallMoments(35);
   assert.ok(Math.abs(through([15, 1.6, 15]) - Math.exp(-(1 - AIR.coverThinning) * fogDepth(35, fog))) < 1e-3, "under the deck it is thinner");
   // Beside the deck and under its height. The map's own top is the ground here, which would call this air open.
   const roofMap = { ...map, top: Array.from(roofHeights(map)) };
