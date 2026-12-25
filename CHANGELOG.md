@@ -10,6 +10,10 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- On a Mac or Linux, renders started from the review window now use the Python that setup installed; they asked for `python`, which a Mac does not have. A window started from a desktop app on a Mac also finds Homebrew's `ffmpeg` and `node`. Untested on a Mac.
+- The computer no longer goes to sleep by itself during a render, on Windows and macOS (untested on a Mac). Closing a laptop's lid still puts it to sleep. `ENGINE.md` now shows how to start a detached render on each system. Run `tools/engine_sync.py` to update an existing project.
+- The render panel names graphics cards of other makers on Windows, with their total memory. It marks a render as tight when its graphics part needs over two thirds of memory that the graphics chip shares with the system.
+- New `tools/previewscan.py` writes a reduced copy of a big scan (3 million splats by default) for looking at it on a small computer. It works on the CPU. Renders always use the whole scan. The review window cannot open the copy yet. `tools/clean.py --caches` removes it. Untested on a Mac.
 - A film can start from a compressed PLY, SPZ, SOG (`.sog` or its `meta.json`), `.splat`, `.ksplat`, LCC or LCC2 scan. `new_scan.py --scan <file>` converts it to a standard PLY beside the project and links that; `--ply` still works. The scan itself is never changed, and a second film reuses the converted file `[scan-formats]`. A plain PLY is linked as before, with no conversion and no download.
 - The first scan that needs converting downloads the converter, `splat-transform` 3.13.1. It takes about 250 MB in `~/splat-engines` (`SPLAT_ENGINES` moves it), once per machine.
 - These formats store rounded values, so some quality is lost. Use the original PLY if you have it. On Queensboro Plaza (10,911,308 splats), converting a 273 MB SPZ v4 produced a 2.58 GB PLY.
