@@ -954,3 +954,137 @@ class StreetTests(Survey):
         ply(self.scan, np.vstack(walls))
         self.assertFalse(self.propose("--box=-3,3,-2,2"))
         self.assertTrue(any(p["kind"] == "wall" for p in self.read(self.path)["planes"]))
+
+
+class ModelTests(Survey):
+    def setUp(self):
+        super().setUp()
+        self.env.update(SPLAT_ENGINES=str(self.root/"store"),
+                        SPLAT_SEGMENT_WORKER=str(ROOT/"tools/tests/fake_segment_worker.py"))
+        shutil.copytree(ROOT/"core/tools/segment", self.root/"tools/segment")
+        shutil.copyfile(ROOT/"core/tools/scanin.py", self.root/"tools/scanin.py")
+        self.views(dict(x=0, z=0, h=1, yaw=0, pitch=0, hfov=84))
+        self.model = self.root/"tools/out/objects/model.json"
+        ply(self.scan, np.vstack([rectangle([2, v, 1], [0, .3, .3], 0, BLUE) for v in (-.5, .5)]))
+
+    def run_model(self):
+        return self.run_tool("tools/objects_model.py", "run", "--words", "chair, green sign")
+
+    def batch(self, *items, fail=False):
+        self.write("batch.json", items)
+        return self.cli("add", "--batch", "batch.json", fail=fail)
+
+    def test_unmodified_without_model(self):
+        # Bytes captured before editing objects.py on this fixture.
+        import hashlib
+        self.views(CAMERA)
+        ply(self.scan, rectangle([0, 0, 1], [.4, .2, .5], 0, BLUE))
+        self.propose()
+        self.assertEqual(self.output, "1  0.40x0.20x0.50m 0.00,0.00,1.00 #2642d1\n"
+                         "dropped 0 faint splats, 0 tiny groups, 0 over cap\n1 total\n")
+        self.assertEqual(self.batch(dict(n=1, name="bench")), "1 bench  score 0.60 seen once\n"
+                         "Confidence weighs position and coverage. One sighting limits it to 0.60. ? review.\n")
+        files = self.path, self.file, self.root/"src/objects/bench.json"
+        self.assertEqual([hashlib.sha256(p.read_bytes()).hexdigest() for p in files],
+                         ["577995207af68f1134f9cf313d25b08580d2c215b9589e2474d3f92a5ba37558",
+                          "e409445ae324d1c4ee37db24a0dec85859a03002051599e186866bf995b5f01a",
+                          "e1bad818b8c524dea9b1a20ad07da825d8e78bae923424f984b235b435670708"])
+
+    def test_private_run_cards_and_labels(self):
+        from PIL import Image
+        for name in ["survey-review.json", "survey_views.json"]:
+            self.write("tools/out/"+name, [])
+        files = [self.scan, self.root/"src/generated/survey.json", self.root/"tools/out/survey-review.json",
+                 self.root/"tools/out/survey_views.json"]
+        before = [f.read_bytes() for f in files]
+        output = self.run_model()
+        self.assertEqual(before, [f.read_bytes() for f in files])
+        self.assertFalse(self.file.exists())
+        self.assertIn('m1 "sign"', output)
+        self.assertNotIn("../x", output)
+        candidates = self.read(self.model)["candidates"]
+        self.assertEqual([c["suggested"] for c in candidates], ["sign", "person"])
+        self.assertEqual(candidates[1]["kind"], "person")
+        sheets = list((self.model.parent/"model").glob("card-*.jpg"))
+        self.assertEqual(len(sheets), 2)
+        for sheet in sheets:
+            with Image.open(sheet) as image:
+                self.assertEqual(image.size, (1500, 1200))
+        self.assertIn("word", self.run_tool("tools/objects_model.py", "run", "--words", "../x", fail=True))
+
+    def test_accept_join_and_moved_scale(self):
+        self.run_model()
+        self.assertIn("name", self.batch(dict(m=1), fail=True))
+        self.batch(dict(m=[1, 2], name="pair", words=["panel"]))
+        entry, = self.read()["objects"]
+        self.assertEqual(entry["from"], "agent+model+scan")
+        self.assertGreater(entry["size"][0], 1)
+        self.assertEqual(entry["confidence"]["position"], .6)
+        path = self.root/entry["model"]["masks"]["file"]
+        masks = self.read(path)
+        self.assertEqual(len(masks["masks"]), 2)
+        self.cfg["scale"] = 2
+        self.write("src/scene.json", self.cfg)
+        self.assertIn("1 moved", self.cli("check"))
+        self.assertEqual(self.read(path), masks)
+        self.assertAlmostEqual(self.read()["objects"][0]["at"]["room"][0], 4)
+        path.unlink()
+        self.cli("check")
+
+    def test_grow_replace_confirm_stale(self):
+        self.run_model()
+        self.batch(dict(m=1, name="gate"))
+        first, = self.read()["objects"]
+        self.assertIn("listed as gate", self.run_model())
+        for action in ("grow", "replace"):
+            self.cli("confirm", "gate", "--by", "user", "--said", "yes")
+            change = {"id":"gate", action:{"m":2}}
+            self.assertIn("said", self.batch(change, fail=True))
+            self.batch(dict(change, said="please change it"))
+            e, = self.read()["objects"]
+            self.assertEqual((e["key"], e["number"]), (first["key"], first["number"]))
+            self.assertIsNone(e["confirmed"])
+            self.assertEqual(e["size"][0] > 1, action == "grow")
+        self.cfg["scale"] = 2
+        self.write("src/scene.json", self.cfg)
+        self.cli("check")
+        self.assertIn("objects_model.py run", self.batch(dict(m=1, name="gate"), fail=True))
+
+    def test_failed_model_write(self):
+        self.run_model()
+        self.batch(dict(m=1, name="gate"))
+        files = self.file, self.root/"src/objects/gate.json", self.root/"src/objects/gate.masks.json"
+        before = [f.read_bytes() for f in files]
+        self.write("batch.json", [dict(id="gate", replace=dict(m=2))])
+        self.script("""
+from unittest.mock import patch
+original = o.atomic
+def fail(path, data):
+    if path == o.FILE:
+        raise OSError('full')
+    original(path,data)
+with patch.object(o,'atomic',fail):
+    try:
+        o.add(o.load(),0,'batch.json')
+    except OSError:
+        pass
+    else:
+        assert False
+""")
+        self.assertEqual(before, [f.read_bytes() for f in files])
+
+    def test_overlap_rows(self):
+        self.script("""
+import objects_model as m
+def shape(start, end):
+    p = np.array([[i*.04, 0, 1] for i in range(start,end)])
+    return o.make_shape(p,dict(id='test',place=0))
+c = dict(shape=shape(0,10),m=1,masks=[])
+listed = [('gate',shape(0,9)),('pole',shape(8,20))]
+groups = [dict(n=i+1,shape=shape(*bounds),standsOn='floor',flags=[])
+          for i,bounds in enumerate([(0,4),(9,20),(30,40)])]
+rest = m.overlaps(o,[c],listed,groups)
+assert c['listed']==['gate'] and c['overlaps']==['pole']
+assert c['covered']==[1] and c['partial']==[2]
+assert [g['n'] for g in rest]==[2,3] and rest[0]['partial']==[1] and not rest[1]['partial']
+""")
