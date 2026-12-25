@@ -98,6 +98,7 @@ on WebGPU in Remotion or HyperFrames.
 ```
 src/gfxItems.ts                       the items: places in the room frame (meters), sizes, text, the second each starts
 node scripts/gfx-add.mts              add, check and render stills for Library pieces from notes (--fields, --set, --dry-run, --stills-only, --no-stills, --python)
+                                      --stills-only runs export-gfx and gfxcover before the stills, prints the full check report, exits 1 on FAIL, and leaves src/gfxItems.ts and saved sizes unchanged
 tools/gfxstills.py --tiles-file <f> --out tools/out/gfx/sheet.jpg
                                       render selected frames with graphics on and off (one launch per state). PlayCanvas
                                       batches sparse frames in request order with original film inputs. gfx-add writes

@@ -86,13 +86,33 @@ export const seenFinished = (inFrame: readonly number[], done: number, f1: numbe
   firstSeenFinished(inFrame, done, f1) !== undefined;
 
 /**
- * The frame a piece's "done" tile shows (and its self-lit pair): the first on which it is wholly in frame (from its
- * front) once finished and, given `clear` (uncoveredAt), nothing in the scan is in front of it; else the first on which
- * it is wholly in frame; else `done` (a tile of a piece out of frame shows only the scan).
+ * The frame a piece's "done" tile shows (and its self-lit pair): among frames on which it is wholly in frame (from its
+ * front) once finished and, given `clear` (uncoveredAt), nothing in the scan is in front of it, picks the lowest
+ * `blurPx / caps` (earliest on a tie) when both arrays are present, or the earliest otherwise; with no clear frame,
+ * falls back to the first whole frame; else `done` (a tile of a piece out of frame shows only the scan).
  */
-export function doneTileFrame(inFrame: readonly number[], done: number, f1: number, clear?: (frame: number) => boolean): number {
-  if (clear) for (let f = Math.max(0, done); f < Math.min(f1, inFrame.length); f++) if (inFrame[f] && clear(f)) return f;
-  return firstSeenFinished(inFrame, done, f1) ?? done;
+export function doneTileFrame(
+  inFrame: readonly number[],
+  done: number,
+  f1: number,
+  clear?: (frame: number) => boolean,
+  caps?: readonly number[],
+  blurPx?: readonly number[],
+): number {
+  const start = Math.max(0, done), end = Math.min(f1, inFrame.length);
+  const whole: number[] = [];
+  for (let f = start; f < end; f++) if (inFrame[f]) whole.push(f);
+  if (!whole.length) return done;
+  const clearFrames = clear ? whole.filter(clear) : whole;
+  if (!clearFrames.length) return whole[0];
+  if (!caps || !blurPx || caps.length !== inFrame.length || blurPx.length !== inFrame.length) return clearFrames[0];
+  const ratio = (f: number) => caps[f] > 0 && Number.isFinite(blurPx[f]) ? blurPx[f] / caps[f] : Infinity;
+  let best = clearFrames[0], bestRatio = ratio(best);
+  for (let i = 1; i < clearFrames.length; i++) {
+    const f = clearFrames[i], r = ratio(f);
+    if (r < bestRatio) { best = f; bestRatio = r; }
+  }
+  return best;
 }
 
 /**
