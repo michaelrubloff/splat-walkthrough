@@ -29,9 +29,9 @@ import {
   type Request,
   type RequestHistory,
 } from "../src/requests.mts";
-import { SAMPLE_NOTE } from "./helpers.mts";
+import { DEAD_PID, SAMPLE_NOTE, SLOW } from "./helpers.mts";
 
-const TEST_TIMEOUT = { timeout: 20_000 };
+const TEST_TIMEOUT = SLOW;
 const DRAFTS_MOD_URL = pathToFileURL(resolve(import.meta.dirname, "..", "src", "drafts.mts")).href;
 
 const SAMPLE_DRAFT: NewDraft = {
@@ -341,8 +341,8 @@ test("withDraftsLock serializes access and cleans up lock on error", TEST_TIMEOU
 
     // Stale lock (dead PID) is cleared; live PID throws
     mkdirSync(join(dir, "review"), { recursive: true });
-    const exited = spawnSync(process.execPath, ["-e", ""], { encoding: "utf8", timeout: 10_000 });
-    writeFileSync(lockPath, `${exited.pid}\n`, "utf8");
+        assert.throws(() => process.kill(DEAD_PID, 0), { code: "ESRCH" });
+    writeFileSync(lockPath, `${DEAD_PID}\n`, "utf8");
     assert.equal(addDraft(dir, SAMPLE_DRAFT).id, 1);
     assert.equal(existsSync(lockPath), false);
 
