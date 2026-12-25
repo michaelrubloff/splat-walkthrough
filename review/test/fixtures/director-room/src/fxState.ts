@@ -268,7 +268,7 @@ export function fxFor(look?: FittedLook | "none", applied?: Applied): FxFilm {
   if (fitted) {
     if (background && fitted.cues.some(c => c.kind === "night" && c.sky)) {
       background = null;
-      report.push("The look's night sky replaces the film background while this look is in use.");
+      report.push(`The look's night sky replaces the film background${fitted.held ? "" : " as night falls"}.`);
     }
     if (fitted.background !== undefined) background = fitted.background;
     glow = fitted.glow ?? glow;

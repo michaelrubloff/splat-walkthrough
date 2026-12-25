@@ -12,8 +12,11 @@ import { skyLimits } from "../src/lookWalk.ts";
 
 export type Say = (status: "PASS" | "WARN" | "FAIL" | "INFO", message: string) => void;
 
-/** Keep the CLI's wording and ordering. tools/preflight.py reads these lines. */
-export function checkFx(film: FxFilm, emit: Say): number {
+/**
+ * Keep the CLI's wording and ordering. tools/preflight.py reads these lines.
+ * `limitsOf` lets a caller that has measured a sky file say where its dome begins.
+ */
+export function checkFx(film: FxFilm, emit: Say, limitsOf: (place: number) => { skyNear?: number; lensOut: number } = skyLimits): number {
   let bad = 0;
   const say: Say = (status, message) => {
     if (status === "FAIL") bad++;
@@ -90,7 +93,7 @@ export function checkFx(film: FxFilm, emit: Say): number {
       if (it.stars && hasSky) {
         // a sky file is a dome of opaque splats: stars beyond it are hidden. tools/addplace.py --sky records how near
         // the dome comes ("skyNear", meters from the capture's origin)
-        const { skyNear, lensOut } = skyLimits(it.place);
+        const { skyNear, lensOut } = limitsOf(it.place);
         if (skyNear === undefined) {
           say("WARN", `${name}: this place has a sky file and src/scene.json does not say how near its dome comes: stars beyond it are hidden. Run tools/addplace.py --sky again (it records "skyNear") and keep the stars nearer`);
         } else if (it.stars.radius + lensOut >= skyNear) {

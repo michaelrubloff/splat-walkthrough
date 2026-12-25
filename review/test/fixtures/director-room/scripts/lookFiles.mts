@@ -1,10 +1,10 @@
 /** Project look I/O. Keep the engine's fitting and resolution path free of Node dependencies. */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { FX_SAVE, fxDefGlows } from "../src/fxMath.ts";
 import { fxFor, RESOLVED_GFX, sameBackground, type FxFilm } from "../src/fxState.ts";
-import { checkLookId, readLook, readLooks, type Fit, type FittedLook, type LookOptions, type Moment } from "../src/look.ts";
+import { checkLookId, readLook, readLooks, type Fit, type FittedLook, type Look, type LookOptions, type Moment } from "../src/look.ts";
 import { DEFAULT_WHEN, fitLook } from "../src/lookFit.ts";
 import { lookWalk } from "../src/lookWalk.ts";
 import { PLACES } from "../src/places.ts";
@@ -45,6 +45,65 @@ function timing(fit: Fit, opts: LookOptions) {
   return { when, moments: used };
 }
 
+/**
+ * Where a sky file's dome begins, in its own units: the 0.1th percentile of its splats' distance from the origin, as
+ * tools/addplace.py records it. Undefined for a file that is missing or is not a plain binary PLY.
+ */
+function domeStart(file: string): number | undefined {
+  if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return;
+  const fd = openSync(file, "r");
+  try {
+    const head = Buffer.alloc(65536);
+    const text = head.toString("latin1", 0, readSync(fd, head, 0, head.length, 0));
+    const end = /end_header\r?\n/.exec(text);
+    if (!end || !/^format binary_little_endian /m.test(text)) return;
+    const header = text.slice(0, end.index);
+    const first = /element vertex (\d+)\r?\n((?:(?!element)[^\n]*\n)*)/.exec(header);
+    if (!first || header.indexOf("element ") !== first.index) return;
+    const sizes: Record<string, number> = { char: 1, uchar: 1, int8: 1, uint8: 1, short: 2, ushort: 2, int16: 2, uint16: 2,
+      int: 4, uint: 4, int32: 4, uint32: 4, float: 4, float32: 4, double: 8, float64: 8 };
+    const at: Record<string, number> = {};
+    let stride = 0;
+    for (const [, type, name] of first[2].matchAll(/^property (\S+) (\S+)/gm)) {
+      if (!sizes[type]) return;
+      if (/^[xyz]$/.test(name) && sizes[type] === 4 && type.startsWith("float")) at[name] = stride;
+      stride += sizes[type];
+    }
+    const n = Number(first[1]);
+    if (!n || Object.keys(at).length !== 3) return;
+    const r = new Float64Array(n);
+    const chunk = Buffer.alloc(stride * Math.min(n, 65536));
+    for (let i = 0, pos = end.index + end[0].length; i < n;) {
+      const want = Math.min(chunk.length, (n - i) * stride);
+      if (readSync(fd, chunk, 0, want, pos) !== want) return;
+      pos += want;
+      for (let o = 0; o < want; o += stride) {
+        r[i++] = Math.hypot(chunk.readFloatLE(o + at.x), chunk.readFloatLE(o + at.y), chunk.readFloatLE(o + at.z));
+      }
+    }
+    const near = r.sort()[Math.floor((n - 1) * 0.001)];
+    return Number.isFinite(near) ? near : undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** The walk's facts. A sky file with no recorded distance is measured only for a look that puts stars in front of it. */
+const domes = new Map<string, number | undefined>();
+function walkFor(look: Look, background: FxFilm["background"]) {
+  const walk = { ...lookWalk(), background };
+  if (!look.effects.some(e => e.kind === "night" && e.stars)) return walk;
+  walk.places.forEach((place, i) => {
+    if (!place.sky || place.skyNear !== undefined) return;
+    const file = resolve(project, "public", PLACES[i].files[1]);
+    if (!domes.has(file)) domes.set(file, domeStart(file));
+    const near = domes.get(file);
+    // The first column of the place's matrix holds its scale.
+    if (near !== undefined) place.skyNear = Math.floor(near * Math.hypot(...PLACES[i].matrix.elements.slice(0, 3)));
+  });
+  return walk;
+}
+
 function limitation(item: FxItem) {
   if (item.kind === "pattern") {
     if (item.layout) return FX_SAVE.pattern.volumetric.sentence;
@@ -69,7 +128,10 @@ function resolveChecked(idOrFile: string, opts: LookOptions, cli: boolean): Reso
   const settings = existsSync(config) ? readLooks(json(config)) : undefined;
   const look = remove ? undefined : readLook(json(file), basename(file));
   const fit = look && settings && Object.hasOwn(settings.fits, id) ? settings.fits[id] : {};
-  const fitted: FittedLook = look ? fitLook(look, fit, lookWalk(), opts)
+  // The film as it is without any look: what a look fades from, and whose faults are not the look's.
+  const plain = fxFor("none", settings?.applied);
+  const walk = look && walkFor(look, plain.background);
+  const fitted: FittedLook = look && walk ? fitLook(look, fit, walk, opts)
     : { id, name: "Without a look", cues: [], report: [], unset: [], held: false };
   const used = timing(fit, opts);
   if (cli) for (const name of Object.keys(opts.moments ?? {})) {
@@ -78,12 +140,19 @@ function resolveChecked(idOrFile: string, opts: LookOptions, cli: boolean): Reso
     }
   }
   if (cli && !look && opts.when) throw new Error("Look none removes the look. Omit --held and --at.");
-  const film = fxFor(look ? fitted : "none", settings?.applied);
+  const film = look ? fxFor(fitted, settings?.applied) : plain;
+  const faults: string[] = [];
+  checkFx(plain, (status, message) => { if (status === "FAIL") faults.push(message); });
+  // Taking a look away must always work, so the film's own faults are only reported here.
+  if (!look) film.report.push(...faults.map(why => `The film's own effects have a problem: ${why}`));
+  else if (faults.length) {
+    throw new Error(`The film's own effects have a problem, so no look can be added yet. Fix src/blocking.ts: ${faults.join("\n")}`);
+  }
   const failures: string[] = [];
   checkFx(film, (status, message) => {
-    if (status === "FAIL") failures.push(message);
+    if (status === "FAIL" && look) failures.push(message);
     if (status === "WARN") film.report.push(message);
-  });
+  }, walk && (place => walk.places[place]));
   if (failures.length) throw new Error(`Look ${id}: ${failures.join("\n")}`);
 
   const items = film.fx?.items ?? [];

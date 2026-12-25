@@ -272,12 +272,14 @@ test("read-only render inspection keys the meter by walk, background and scan, i
 });
 
 test("a night sky's day colors are part of the meter key, because the metering pass draws them", { timeout: 45000 }, async t => {
-  const { pass, write, read } = await project(t);
+  const { pass, write, read, file } = await project(t);
   const source = read("src/blocking.ts");
   assert.match(source, /export const BACKGROUND[^=]*= null/);
   write("src/blocking.ts", source.replace(/(export const BACKGROUND[^=]*= )null/, "$1{ color: [1, 0, 0] }"));
+  mkdirSync(file("src/looks"));
   const key = (day: number[], night: number[]) => {
     write("blue.json", { ...blue, effects: [{ kind: "night", fall: 2, sky: { day: [day, day], night: [night, night] } }] });
+    write("src/looks/looks.json", fits({ set: { "effects.0.sky.day": [day, day] } }));
     const result = JSON.parse(pass("export-look", "blue.json", "--inspect"));
     assert.equal(result.look.needsMetering, true);
     return result.key;
@@ -285,4 +287,74 @@ test("a night sky's day colors are part of the meter key, because the metering p
   const first = key([0.2, 0.4, 1], [0, 0, 0]);
   assert.notEqual(key([1, 0.4, 0.2], [0, 0, 0]), first);
   assert.equal(key([0.2, 0.4, 1], [0, 0, 0.1]), first);
+});
+
+// A sky capture of n splats on a sphere, with a few strays near the origin that the percentile must ignore.
+function skyPly(radius: number, n = 5000) {
+  const head = Buffer.from(`ply\nformat binary_little_endian 1.0\nelement vertex ${n}\n` +
+    "property uchar tag\nproperty float x\nproperty float y\nproperty float z\nend_header\n");
+  const body = Buffer.alloc(n * 13);
+  for (let i = 0; i < n; i++) {
+    const r = i < 2 ? 1 : radius + i % 50, a = i * 2.4, y = 1 - 2 * i / n, k = Math.sqrt(1 - y * y);
+    [k * Math.cos(a), y, k * Math.sin(a)].forEach((v, j) => body.writeFloatLE(v * r, i * 13 + 1 + j * 4));
+  }
+  return Buffer.concat([head, body]);
+}
+
+test("a sky file without skyNear is measured, so stars land in front of it; one that cannot be read drops them", { timeout: 60000 }, async t => {
+  const { pass, write, read, json, file } = await project(t);
+  unlinkSync(file("public"));
+  mkdirSync(file("public"));
+  writeFileSync(file("public/dome.ply"), skyPly(786));
+  const scene = JSON.parse(read("src/scene.json"));
+  write("src/scene.json", { ...scene, sky: "dome.ply", skyNear: undefined, scale: 2, far: 9000 });
+  write("blue.json", blue);
+  const night = () => {
+    pass("export-look", "blue.json", "--held", "--out", "out.json");
+    const result = json("out.json");
+    return { stars: result.fx.items.find((it: { kind: string }) => it.kind === "night").stars, report: result.report.join("\n") };
+  };
+  const measured = night();
+  assert.ok(measured.stars.radius < 1572 && measured.stars.radius > 1450, `got ${measured.stars.radius}`);
+  assert.match(measured.report, /dome.*157\d m/);
+  assert.doesNotMatch(measured.report, /does not say how near/);
+  writeFileSync(file("public/dome.ply"), "not a ply");
+  const unread = night();
+  assert.ok(!unread.stars);
+  assert.match(unread.report, /Leave out stars.*skyNear/);
+});
+
+test("a look that starts later keeps the film's own sky until then, and says so in the track export", { timeout: 45000 }, async t => {
+  const { pass, write, read, json } = await project(t);
+  const own = { top: [0.9, 0.4, 0.5], low: [1, 0.7, 0.7] };
+  write("src/blocking.ts", read("src/blocking.ts").replace(/(export const BACKGROUND[^=]*= )null/, `$1${JSON.stringify({ sky: own })}`));
+  const day = [[0.2, 0.4, 1], [0.6, 0.7, 1]], dark = [[0, 0, 0.1], [0, 0, 0.2]];
+  write("blue.json", { ...blue, effects: [{ kind: "night", fall: 2, sky: { day, night: dark } }] });
+  const said = pass("export-track", "--look", "blue.json", "--at", "5");
+  const track = json("tools/out/track.blue.json");
+  assert.deepEqual(track.fx.items.find((it: { kind: string }) => it.kind === "night").sky, { day: [own.top, own.low], night: dark });
+  assert.match(said, /film's own backdrop/);
+  assert.match(said, /night sky replaces the film background as night falls/);
+  assert.match(said, /Start at 5 s/);
+  assert.doesNotMatch(pass("export-track", "--out", "plain.json"), /Start at|backdrop/);
+  write("blue.json", { ...blue, background: { color: [0, 0, 1] } });
+  assert.match(pass("export-track", "--look", "blue.json", "--at", "5"), /background is on for the whole film/);
+  assert.doesNotMatch(pass("export-track", "--look", "blue.json", "--held"), /whole film, also before/);
+});
+
+test("a film with a fault of its own still takes none, and other looks name the film as the cause", { timeout: 45000 }, async t => {
+  const { pass, run, write, read, json, file } = await project(t);
+  write("src/blocking.ts", read("src/blocking.ts").replace('kind: "dissolve", at: 1,', 'kind: "dissolve", at: -1,'));
+  assert.equal(run("fxcheck").status, 1);
+  pass("export-track", "--out", "plain.json");
+  write("blue.json", blue);
+  assert.match(pass("export-look", "none", "--out", "none.json"), /film's own.*EFFECTS\[0\] dissolve.*-1\.00 s/);
+  pass("export-track", "--look", "none", "--out", "none-track.json");
+  assert.deepEqual(json("none-track.json").fx, json("plain.json").fx);
+  const r = run("export-track", "--look", "blue.json");
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /The film's own effects.*EFFECTS\[0\] dissolve.*-1\.00 s/s);
+  assert.match(r.stderr, /src\/blocking\.ts/);
+  assert.doesNotMatch(r.stderr, /Look blue: EFFECTS/);
+  assert.ok(!existsSync(file("tools/out/track.blue.json")));
 });

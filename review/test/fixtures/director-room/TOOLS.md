@@ -147,7 +147,9 @@ Use `--moment name=seconds` for each named time in `--at` or the fit. Missing na
 stop the export. Without a timing override the fit decides. If the fit omits timing, the engine uses
 `DEFAULT_WHEN` in `src/lookFit.ts`. A held look starts in the opening place. Set `"places": "all"` in
 the fit to include the other places. Passing effects play once. A fitted night sky replaces the film
-background while the look is selected.
+background: it fades from the film's own backdrop as night falls. A look's `background` is on for the whole film.
+Stars are kept in front of a sky file's dome. The distance comes from `skyNear` in `src/scene.json`, or is measured
+from the file. Both commands print what they chose. A fault in the film's own effects stops every look except `none`.
 If the resolved look says `needsMetering`, supply separate exposure data with `--exposure <file>`.
 Keep the film's `src/generated/exposure.json` unchanged.
 `tools/render_look.py <id|file>` does this for you and renders the video (ENGINE.md, "Render a look").

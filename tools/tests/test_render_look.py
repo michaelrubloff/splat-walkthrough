@@ -172,3 +172,12 @@ class RenderLookTests(unittest.TestCase):
         for bad in ("../blue", "blue.json.json", "Blue", "blue night", "blue\n", "--inspect", "a;b", "none.json/..", ""):
             with self.subTest(bad):
                 self.assertEqual(self.invoke(bad, ok=False), [])
+
+    def test_the_fit_report_is_printed_once_per_export(self):
+        self.result["report"] = ["Start at 4 s."]
+        self.invoke("blue")
+        self.assertIn("Start at 4 s.", self.stdout)
+        self.marker.unlink()
+        (self.root / "scripts/hf-build.mts").touch()
+        self.invoke("blue")
+        self.assertNotIn("Start at 4 s.", self.stdout)  # export-track prints it

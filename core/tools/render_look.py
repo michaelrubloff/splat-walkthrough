@@ -138,8 +138,9 @@ def main(argv=None, *, run=execute, resolve=inspect_look):
         look, key = checked["look"], checked["key"]
         if engine not in look["engines"]:
             parser.error(f"Look {name} cannot render with {engine}. Choose from {', '.join(look['engines'])}.")
-        for line in look["report"]:
-            print(line)
+        if engine == "remotion":  # the other engines export a track, which prints it
+            for line in look["report"]:
+                print(line)
         out.parent.mkdir(parents=True, exist_ok=True)
         CACHE.mkdir(parents=True, exist_ok=True)
         clear_abandoned()

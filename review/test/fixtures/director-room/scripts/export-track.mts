@@ -173,7 +173,10 @@ const track: Track = {
   background: look ? look.background ?? undefined : background,
   frames: Array.from({ length: f1 - f0 + 1 }, (_, i) => frameInputs(f0 + i, motion, cam, expo, film.FILM_AT, !!effects)),
 };
-if (files && source) files.writeLookOutput(out, track, source);
+if (files && look && source) {
+  files.writeLookOutput(out, track, source);
+  for (const line of look.report) console.log(line);
+}
 else {
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, JSON.stringify(track));

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DEFAULT_WHEN, fitLook, type WalkFacts } from "../src/lookFit.ts";
-import type { Look, LookEffect } from "../src/look.ts";
+import { fxNightSky } from "../src/fxMath.ts";
+import type { Look, LookEffect, LookOptions } from "../src/look.ts";
 import { PATTERN_RAMP } from "../src/morphlab/defaults.ts";
-import type { FxCue } from "../src/room.ts";
+import type { Background, FxCue } from "../src/room.ts";
 
 const walk: WalkFacts = {
   duration: 10, far: 204, places: [{ name: "a", sky: false, lensOut: 4 }, { name: "b", sky: true, skyNear: 50, lensOut: 6 }],
@@ -116,4 +117,36 @@ test("held steady cues, single passes, explicit moments, stop ties, shares and t
 test("a partial raw sky cannot silently resolve a missing color to black", { timeout: 1000 }, () => {
   const l = look({ kind: "night", fall: 2 });
   assert.throws(() => fitLook(l, { set: { "effects.0.sky.day": colors } }, walk), /test.*effects\[0\].*sky.night/);
+});
+
+test("stars stay in front of a dome that is known and are left out when nobody knows where it is", { timeout: 1000 }, () => {
+  const place = walk.places[1];
+  const stars = (skyNear?: number) => {
+    const fit = fitLook(look(night), { when: "held" }, { ...walk, far: 9000, places: [{ ...place, skyNear }] });
+    return { cue: fit.cues[0] as Extract<FxCue, { kind: "night" }>, report: fit.report.join("\n") };
+  };
+  const known = stars(786);
+  assert.ok(known.cue.stars!.radius < 780 && known.cue.stars!.radius > 770);
+  assert.match(known.report, new RegExp(`star radius to ${known.cue.stars!.radius} m.*dome.*786 m`, "i"));
+  const unknown = stars();
+  assert.equal(unknown.cue.stars, undefined);
+  assert.match(unknown.report, /Leave out stars.*skyNear/);
+  const byHand = fitLook(look(night), { set: { "effects.0.stars.radius": 700 } }, { ...walk, places: [{ ...place, skyNear: undefined }] });
+  assert.ok(byHand.cues[0].kind === "night" && byHand.cues[0].stars?.radius === 700);
+});
+
+test("a night sky fades from the film's own backdrop, so it cannot show before its start", { timeout: 1000 }, () => {
+  const dark = [[0, 0, 0.1], [0, 0, 0.2]] as [number[], number[]];
+  const l = look({ kind: "night", fall: 2, sky: { day: colors, night: dark } });
+  const sky = (background: Background | null, set?: Record<string, unknown>, when: LookOptions["when"] = { at: 5 }) =>
+    (fitLook(l, { set }, { ...walk, placeAt: () => 0, background }, { when }).cues[0] as Extract<FxCue, { kind: "night" }>).sky;
+  const own = { sky: { top: [0.9, 0.4, 0.5], low: [1, 0.7, 0.7] } } as Background;
+  assert.deepEqual(sky(own), { day: [[0.9, 0.4, 0.5], [1, 0.7, 0.7]], night: dark });
+  assert.deepEqual(sky({ color: [1, 0, 0] })!.day, [[1, 0, 0], [1, 0, 0]]);
+  assert.deepEqual(sky(null)!.day, [[0, 0, 0], [0, 0, 0]]);
+  assert.deepEqual(sky(own, { "effects.0.sky.day": colors })!.day, colors);
+  const film = fxNightSky({ t0: 5, fall: 2, tDawn: 1e9, rise: 1, sky: sky(own) as never }, 4.99)!;
+  assert.deepEqual(film, own.sky);
+  assert.match(fitLook(l, {}, { ...walk, placeAt: () => 0, background: own }, { when: { at: 5 } }).report.join("\n"), /film's own backdrop/);
+  assert.deepEqual(l.effects[0], { kind: "night", fall: 2, sky: { day: colors, night: dark } });
 });

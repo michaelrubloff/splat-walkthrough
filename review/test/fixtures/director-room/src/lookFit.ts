@@ -2,7 +2,7 @@ import { FX_HOLD, heldStart } from "./fxHold.ts";
 import { checkSet, MAX_LOOK_EFFECTS, MAX_LOOK_SIZE, type Fit, type FittedLook, type Look, type LookOptions, type Moment, type Point, type When } from "./look.ts";
 import { FIELD_CLASS } from "./lookFields.ts";
 import { PATTERN_RAMP, PATTERN_RANGES } from "./morphlab/defaults.ts";
-import type { Anchor, Cue, FxCue } from "./room.ts";
+import type { Anchor, Background, Cue, FxCue } from "./room.ts";
 
 export type { FittedLook, LookOptions } from "./look.ts";
 export const DEFAULT_WHEN: When = "held";
@@ -16,6 +16,7 @@ export type WalkFacts = {
   floorIn(place: number, x: number, z: number, onMissing?: () => void): number;
   anchorTime(a: Anchor, offset: number): number;
   route: XZ; direction: XZ;
+  background?: Background | null; // the film's own backdrop, without this or any other look; undefined when not known
 };
 
 const round = (x: number, digits = 3) => Number(x.toFixed(digits)) + 0; // normalize negative zero
@@ -48,12 +49,20 @@ function roomFrame(walk: WalkFacts, place: number) {
   };
 }
 
+/** The largest star dome in front of the far plane and of the sky file's dome. Undefined when nobody knows where that is. */
 function starRadius(far: number, place: WalkFacts["places"][number]) {
-  const dome = place.sky && place.skyNear !== undefined ? place.skyNear - place.lensOut : Infinity;
+  if (place.sky && place.skyNear === undefined) return undefined;
+  const dome = place.sky ? place.skyNear! - place.lensOut : Infinity;
   // The far plane may be touched. The opaque dome must be strictly farther away.
   const limit = Math.min(far / 1.02, dome, MAX_LOOK_SIZE);
   const radius = Math.floor(limit * 1000) / 1000;
   return radius >= dome || radius * 1.02 > far ? round(radius - 0.001) : radius;
+}
+
+/** A night's sky is drawn for the whole film: `day` until night falls. Day must be what the film already shows there. */
+function filmBackdrop(bg: Background | null): [number[], number[]] {
+  if (!bg) return [[0, 0, 0], [0, 0, 0]];
+  return "sky" in bg ? [[...bg.sky.top], [...bg.sky.low]] : [[...bg.color], [...bg.color]];
 }
 
 function scaled(key: string, value: number, factor: number, kind: string) {
@@ -102,6 +111,10 @@ export function fitLook(look: Look, fit: Fit = {}, walk: WalkFacts, opts: LookOp
   else if (walk.places.length === 1) report.push("Hold steady effects for the whole film.");
   else if (fit.places === "all") report.push("Hold steady effects in all places unless an entry specifies a place.");
   else report.push(`Hold steady effects in ${walk.places[places[0]].name} only by default. Set "places": "all" in the fit to include the others.`);
+
+  if (when !== "held" && look.background !== undefined) {
+    report.push("The look's background is on for the whole film, also before the look starts. Only a night sky can fade in.");
+  }
 
   look.effects.forEach((effect, i) => {
     const prefix = `effects.${i}.`;
@@ -181,15 +194,22 @@ export function fitLook(look: Look, fit: Fit = {}, walk: WalkFacts, opts: LookOp
         if (cue.sky) for (const key of ["day", "night"]) {
           if (!(key in (cue.sky as object))) throw new Error(`${label}: sky.${key} needs two RGB colors`);
         }
+        if (cue.sky && walk.background !== undefined && !overridden("sky.day")) {
+          cue.sky = { ...cue.sky as object, day: filmBackdrop(walk.background) };
+          if (when !== "held") say("Fade from the film's own backdrop, so the sky does not change before night falls.");
+        }
         if (cue.stars && !("count" in (cue.stars as object))) throw new Error(`${label}: stars need a count`);
         if (cue.stars && !overridden("stars.radius")) {
           const radius = starRadius(walk.far, info);
-          if (radius < 10) {
+          if (radius === undefined) {
+            delete cue.stars;
+            say('Leave out stars because the sky file would hide them if its dome is nearer. Give src/scene.json "skyNear", or set stars.radius in the fit.');
+          } else if (radius < 10) {
             delete cue.stars;
             say("Leave out stars because a dome of at least 10 m cannot fit.");
           } else {
             Object.assign(cue.stars, { radius });
-            say(`Set the star radius to ${radius} m.`);
+            say(`Set the star radius to ${radius} m` + (info.sky ? `, in front of the sky dome, which begins ${info.skyNear} m out.` : "."));
           }
         }
         const pick = cue.pick as Record<string, unknown> | undefined;
