@@ -473,7 +473,11 @@ test("a second window on a live first one refuses and says where the first is", 
     assert.ok(err.includes(`already open at ${w.url}`), err);
   } finally {
     // the whole tree: on Windows a plain kill leaves the CLI's own children running
-    if (cli.exitCode === null && cli.signalCode === null && cli.pid) killProcessTreeSync(cli.pid);
+    if (cli.exitCode === null && cli.signalCode === null && cli.pid) {
+      killProcessTreeSync(cli.pid);
+      // `taskkill` gets 3 s and may not make it on a loaded machine: a child left running would keep this run from ending.
+      cli.kill("SIGKILL");
+    }
   }
 });
 

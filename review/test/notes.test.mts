@@ -231,7 +231,7 @@ test("stale lock: dead pid is cleared; live pid throws", TEST_TIMEOUT, () => {
   const lockPath = join(d, "review", "notes.lock");
   try {
     mkdirSync(join(d, "review"), { recursive: true });
-        assert.throws(() => process.kill(DEAD_PID, 0), { code: "ESRCH" });
+    assert.throws(() => process.kill(DEAD_PID, 0), { code: "ESRCH" });
 
     writeFileSync(lockPath, `${DEAD_PID}\n`, "utf8");
     const added = addNote(d, n);

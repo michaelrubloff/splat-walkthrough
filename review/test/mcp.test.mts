@@ -726,7 +726,10 @@ const launch = (entry: string, args: string[]) => {
     exitWithin: (ms = WAIT_MS) => Promise.race([exited, new Promise<"running">((r) => setTimeout(() => r("running"), ms).unref())]),
     stderr: () => err,
     stop: () => {
-      if (child.exitCode === null && child.signalCode === null && child.pid) killProcessTreeSync(child.pid);
+      if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
+      killProcessTreeSync(child.pid);
+      // `taskkill` gets 3 s and may not make it on a loaded machine: a child left running would keep this run from ending.
+      child.kill("SIGKILL");
     },
   };
 };

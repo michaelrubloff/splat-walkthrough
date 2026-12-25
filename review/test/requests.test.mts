@@ -341,7 +341,7 @@ test("withDraftsLock serializes access and cleans up lock on error", TEST_TIMEOU
 
     // Stale lock (dead PID) is cleared; live PID throws
     mkdirSync(join(dir, "review"), { recursive: true });
-        assert.throws(() => process.kill(DEAD_PID, 0), { code: "ESRCH" });
+    assert.throws(() => process.kill(DEAD_PID, 0), { code: "ESRCH" });
     writeFileSync(lockPath, `${DEAD_PID}\n`, "utf8");
     assert.equal(addDraft(dir, SAMPLE_DRAFT).id, 1);
     assert.equal(existsSync(lockPath), false);

@@ -37,7 +37,11 @@ test("a test that runs out of time while its window is starting leaves nothing r
   child.stderr.on("data", (c) => (out += c));
   let late = false;
   // The whole tree: the runner's own test process is the one that would hang.
-  const stop = () => { if (child.exitCode === null && child.pid) killProcessTreeSync(child.pid); };
+  const stop = () => {
+    if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
+    killProcessTreeSync(child.pid);
+    child.kill("SIGKILL");
+  };
   const timer = setTimeout(() => { late = true; stop(); }, 60_000);
   t.after(() => { clearTimeout(timer); stop(); });
   const code = await new Promise<number | null>((r) => child.once("close", r));
