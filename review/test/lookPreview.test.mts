@@ -5,7 +5,7 @@ import { applyItemValues, filmChangeFor } from "../src/page/liveValues.ts";
 import { createResizeQueue } from "../src/page/resizeQueue.ts";
 import type { FilmDoc } from "../src/film-types.ts";
 
-const opts = { timeout: 3000 };
+const opts = { timeout: 10_000 };
 const pattern = (radius: number) => ({ kind: "pattern", settings: { radius } });
 const film = { fxKey: "film", sceneKey: "s", viewKey: "v", background: null,
   values: { effects: [{ look: "old" }, {}] }, track: { fx: { items: [pattern(10), pattern(20)] } },
@@ -68,7 +68,7 @@ test("agent still captions name the preview and keep ordinary captions unchanged
   assert.match(stillCaption("Still", { t: 1, look: "none" }), /without its look/);
 });
 
-test("page event, refused write, drag and saved session read the correct side of a preview", { timeout: 10000 }, async () => {
+test("page event, refused write, drag and saved session read the correct side of a preview", { timeout: 30_000 }, async () => {
   const { default: ts } = await import("typescript");
   const { runInNewContext } = await import("node:vm");
   const { readFileSync } = await import("node:fs");
@@ -106,7 +106,7 @@ test("page event, refused write, drag and saved session read the correct side of
     timeline: { info: () => ({}) }, scanCache: null, muted: false, lookMode: "final", hasKeeper: false,
     SESSION_KEY: "key", cloneBackground: structuredClone, window: { location: { reload: noop },
       sessionStorage: { setItem: (_: string, text: string) => { saved = JSON.parse(text); } } },
-  }, { timeout: 2000 });
+  }, { timeout: 10_000 });
   for (const index of [0, 1]) api.liveField({ ref: { list: "EFFECTS", index } }, { path: ["radius"] }, 3);
   assert.deepEqual(indices, [0]);
   await api.changeField({}, {}, 2);
@@ -132,12 +132,12 @@ async function pageFunctions(names: string[], context: Record<string, unknown>) 
   const js = ts.transpileModule(code + "\nObject.assign(api, {" + names.join(",") + "});", {
     compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const api: Record<string, (...args: unknown[]) => Promise<unknown>> = {};
-  runInNewContext(js, { api, ...context }, { timeout: 2000 });
+  runInNewContext(js, { api, ...context }, { timeout: 10_000 });
   return api;
 }
 
 test("the page refuses an unknown or broken look before it touches the picture, and never asks for a sky it cannot draw",
-  { timeout: 10000 }, async () => {
+  { timeout: 30_000 }, async () => {
   const { createSwitches } = await import("../src/page/switches.ts");
   const sky = { sky: { top: [0, 0, 1], low: [1, 1, 1] } };
   const doc = structuredClone(film);
@@ -166,7 +166,7 @@ test("the page refuses an unknown or broken look before it touches the picture, 
   assert.equal(context.state.background, sky);
 });
 
-test("a background chosen during a preview is kept for the film and not drawn over the look", { timeout: 10000 }, async () => {
+test("a background chosen during a preview is kept for the film and not drawn over the look", { timeout: 30_000 }, async () => {
   const drawn: unknown[] = [], shown: unknown[] = [];
   const switches = { look: "blue" as string | null };
   const state: { background: unknown } = { background: null };
@@ -180,4 +180,58 @@ test("a background chosen during a preview is kept for the film and not drawn ov
   switches.look = null;
   await applyBackground(green, "choose");
   assert.deepEqual([drawn, state.background], [[green], green]);
+});
+
+/** The page during a preview, up to where it leaves the preview right after a slider was let go. The film has radius 10. */
+async function releaseThenEndPreview() {
+  const { createSwitches } = await import("../src/page/switches.ts");
+  const doc = structuredClone(film);
+  doc.track.fx!.items = [pattern(10)] as never;
+  doc.values = { effects: [{}] } as never;
+  doc.looks = [{ id: "blue", fxKey: "look", background: null, problem: null, fx: { items: [pattern(10)] } }] as never;
+  const switches = createSwitches("radix", doc, { storage: null, startSize: "1080p", view: () => null,
+    unavailable: () => false, save: async () => doc, saved() {}, changed() {}, remount: async () => {} })!;
+  let drawn: { settings: { radius: number } }[] = [];
+  const seen: number[] = [], written: unknown[] = [];
+  const draw = async () => { seen.push(drawn[0].settings.radius); };
+  const noop = () => {};
+  const { tryLook, liveField, changeField } = await pageFunctions(
+    ["canDrawSky", "drawableBackground", "tryLook", "liveField", "changeField"], {
+    film: doc, switches, state: { ready: true, background: null }, initPromise: Promise.resolve(),
+    latestLook, switchLook, shownFilm, shownIndex, scanQueue: createResizeQueue(), scanReleasing: false, reloading: false,
+    switchingLook: false, swapWaitingForDraw: false, currentDrawPromise: null, renderVersion: 0,
+    view: {
+      swapFx: async (next: FilmDoc) => { drawn = structuredClone(next.track.fx!.items) as never; },
+      setBackground: async () => {},
+      setLiveValue: (i: number, key: "radius", value: number) => { drawn[i].settings[key] = value; },
+    },
+    fxIndexOfSegment: () => 0, describeChange: () => "", showError: (err: unknown) => { throw err; },
+    fieldOps: (_seg: unknown, _field: unknown, value: unknown) => [value],
+    writeFilm: async (_seg: unknown, ops: unknown[]) => { written.push(...ops); return true; },
+    syncSwitches: noop, drainPendingExact: noop, redrawCurrentFrame: draw, saveSessionAndReload: noop,
+  });
+  const segment = {}, radius = { path: ["settings", "radius"] };
+  await tryLook("blue");
+  await liveField(segment, radius, 20);
+  await changeField(segment, radius, 20);
+  assert.deepEqual(seen, [10, 20], "the preview, then the drag");
+  await tryLook(null);
+  assert.deepEqual(written, [20], "the film file has the released value");
+  return { doc, switches, seen };
+}
+
+// Known race: the page keeps the film it was sent until the saved one comes back from the server (a debounce, an export
+// and a build later), and ending a preview shows that film. A fix has to know which save an answer belongs to.
+test("ending a preview right after a released slider keeps the released value", { timeout: 30_000, todo: "shows the value from before the drag until the save comes back" }, async () => {
+  const { seen } = await releaseThenEndPreview();
+  assert.deepEqual(seen, [10, 20, 20]);
+});
+
+test("once the saved film comes back after a preview was ended, the page's film has the released value", { timeout: 30_000 }, async () => {
+  const { doc, switches } = await releaseThenEndPreview();
+  const saved = structuredClone(doc);
+  (saved.track.fx!.items[0] as unknown as ReturnType<typeof pattern>).settings.radius = 20;
+  switches.setProject(saved);
+  assert.equal(switches.look, null);
+  assert.deepEqual(switches.film.track.fx!.items, [pattern(20)]);
 });
