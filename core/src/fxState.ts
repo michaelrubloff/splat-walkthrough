@@ -10,6 +10,9 @@
  * Runs in Node and in the browser: no DOM, no renderer.
  */
 import { EFFECTS, FX_LOOK } from "./blocking.ts";
+import * as BLOCKING from "./blocking.ts";
+import type { Applied, FittedLook } from "./look.ts";
+import type { Background } from "./room.ts";
 import { GFX } from "./gfxItems.ts";
 import "./kinds/arrowMotion.ts";
 import { companionCues, filmCamFromMotion, resolveGfx } from "./gfxResolve.ts";
@@ -23,7 +26,7 @@ import { FX_NEVER, fxWindow, type FxDef, type FxItem } from "./track.ts";
 
 export const RESOLVED_GFX = GFX.items.length ? resolveGfx(GFX, filmCamFromMotion(MOTION)) : GFX;
 const COMPANION_CUES = companionCues(RESOLVED_GFX);
-const CUES: FxCue[] = COMPANION_CUES.length ? [...EFFECTS, ...COMPANION_CUES] : EFFECTS;
+const MAX_LOOK_PARTICLES = 500_000;
 const LOOK: FxLook = FX_LOOK;
 
 const NEVER = FX_NEVER;
@@ -225,20 +228,88 @@ export const resolve = (c: FxCue, i: number): FxItem => {
   }
 };
 
-const ITEMS = CUES.map(resolve);
-/** Source label for each resolved effect cue (for scripts/fxcheck.mts). */
-export const FX_LABELS: string[] = [
-  ...EFFECTS.map((_, i) => `EFFECTS[${i}]`),
-  ...RESOLVED_GFX.items.flatMap((it) => (it.fx ?? []).map((_, i) => `graphic "${it.name}" fx[${i}]`)),
-];
-/** How many effects src/blocking.ts and graphic companions list. */
-export const EFFECTS_COUNT = CUES.length;
-/** What the renderer needs to know about the film's effects (src/track.ts FxDef); undefined for a film with none. */
-export const FX: FxDef | undefined = ITEMS.length ? { items: ITEMS, glow: LOOK.glow, glowKey: LOOK.glowKey } : undefined;
-/** For src/track.ts frameInputs: only a film with effects has a clock in each frame. */
-export const FX_CLOCK = ITEMS.length > 0;
-/** Each effect's kind, place and the seconds it is at work in (clipped to the film), for scripts/fxcheck.mts. */
-export const FX_WINDOWS = ITEMS.map((it) => {
+const windowFor = (it: FxItem) => {
   const [a, b] = fxWindow(it);
   return { kind: it.kind, place: PLACES[it.place].name, t0: it.t0, from: Math.max(0, a), to: Math.min(DURATION_S, b), ends: b < NEVER };
-});
+};
+
+export type FxFilm = {
+  fx?: FxDef; background: Background | null; windows: ReturnType<typeof windowFor>[];
+  labels: string[]; authored: number; report: string[];
+};
+
+export function sameBackground(a: Background | null, b: Background | null): boolean {
+  const colors = (bg: Background | null) => !bg ? null : "color" in bg ? bg.color : [bg.sky.top, bg.sky.low];
+  return JSON.stringify(colors(a)) === JSON.stringify(colors(b));
+}
+
+/** Resolve the authored list first. Frame morph indices must survive any substitution. */
+export function fxFor(look?: FittedLook | "none", applied?: Applied): FxFilm {
+  const fitted = look === "none" ? undefined : look;
+  const report = [...(fitted?.report ?? [])];
+  let background = (BLOCKING as { BACKGROUND?: Background | null }).BACKGROUND ?? null;
+  let glow = LOOK.glow;
+  const items: FxItem[] = [];
+  const labels: string[] = [];
+  let marked = -1;
+  EFFECTS.forEach((cue, i) => {
+    if (look !== undefined && cue.look !== undefined && marked < 0) marked = i;
+    if (marked >= 0 && cue.kind === "morph") {
+      throw new Error(`src/blocking.ts: move EFFECTS[${marked}] to the end, after the morph at EFFECTS[${i}]`);
+    }
+    if (look !== undefined && cue.look !== undefined) return;
+    labels.push(`EFFECTS[${i}]`);
+    items.push(resolve(cue, i));
+  });
+  if (look !== undefined && applied) {
+    if (sameBackground(background, applied.wrote.background)) background = applied.before.background;
+    if (glow === applied.wrote.glow) glow = applied.before.glow;
+  }
+  if (fitted) {
+    if (background && fitted.cues.some(c => c.kind === "night" && c.sky)) {
+      background = null;
+      report.push("The look's night sky replaces the film background while this look is in use.");
+    }
+    if (fitted.background !== undefined) background = fitted.background;
+    glow = fitted.glow ?? glow;
+    if (items.some(it => it.kind === "night") && fitted.cues.some(c => c.kind === "night")) {
+      report.push("The film and look each have a night effect. They both play.");
+    }
+    // Count resolved values so implicit flakes and copies in other places also count.
+    let particles = 0;
+    fitted.cues.forEach((cue, i) => {
+      const label = `Look ${fitted.id} effects[${i}]`;
+      labels.push(label);
+      try {
+        const item = resolve(cue, i);
+        particles += item.kind === "snow" ? item.flakes : item.kind === "night" ? item.stars?.count ?? 0 : 0;
+        if (particles > MAX_LOOK_PARTICLES) throw new Error(`Use at most ${MAX_LOOK_PARTICLES} flakes and stars combined across all places.`);
+        items.push(item);
+      } catch (err) {
+        const why = err instanceof Error ? err.message.replace(/^src\/blocking.ts EFFECTS\[\d+\] /, "") : String(err);
+        throw new Error(`${label} ${why}`);
+      }
+    });
+  }
+  if (look !== undefined && BLOCKING.PORTAL_LOOK && PORTALS.some(p => !p.morphOnly &&
+      !items.some(it => it.kind === "morph" && it.via === p.index))) {
+    report.push("The portal ring sets the glow for this film.");
+  }
+  const authored = items.length;
+  COMPANION_CUES.forEach((cue, i) => items.push(resolve(cue, authored + i)));
+  labels.push(...RESOLVED_GFX.items.flatMap(it => (it.fx ?? []).map((_, i) => `graphic "${it.name}" fx[${i}]`)));
+  const fx = items.length ? { items, glow, glowKey: LOOK.glowKey } : undefined;
+  return { fx, background, windows: items.map(windowFor), labels, authored, report };
+}
+
+const film = fxFor();
+/** Source label for each resolved effect cue (for scripts/fxcheck.mts). */
+export const FX_LABELS: string[] = film.labels;
+/** How many effects src/blocking.ts and graphic companions list. */
+export const EFFECTS_COUNT = film.windows.length;
+/** What the renderer needs to know about the film's effects (src/track.ts FxDef); undefined for a film with none. */
+export const FX: FxDef | undefined = film.fx;
+/** For src/track.ts frameInputs: only a film with effects has a clock in each frame. */
+export const FX_CLOCK = EFFECTS_COUNT > 0;
+/** Each effect's kind, place and the seconds it is at work in (clipped to the film), for scripts/fxcheck.mts. */
+export const FX_WINDOWS = film.windows;

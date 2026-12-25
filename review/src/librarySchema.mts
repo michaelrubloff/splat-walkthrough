@@ -120,7 +120,7 @@ export function readSchema(): Record<Group, Map<string, Field[]>> {
     if (kind === "morph") Object.assign(values, { radius: String(MORPH_DEFAULTS.radius),
       softness: String(MORPH_DEFAULTS.softness), style: MORPH_DEFAULTS.style });
     if (kind === "scan") values.colors = `[${values["colors[0]"]}, ${values["colors[1]"]}]`;
-    const list = fields(type, values);
+    const list = fields(type, values).filter(field => field.name !== "look");
     if (kind === "night") {
       for (const key of ["pick", "stars", "sky"]) {
         const d = type.getProperty(key)!.valueDeclaration as ts.PropertySignature;

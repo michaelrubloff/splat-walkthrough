@@ -26,6 +26,25 @@ export type { Vec3Mut, Vec3Tuple };
 
 export type FxItemOf<K extends FxItem["kind"]> = Extract<FxItem, { kind: K }>;
 
+/** What a single scan can retain at a chosen time. Pattern layout and night extras refine the kind. */
+export const FX_SAVE = {
+  dissolve: { save: "yes", sentence: "Dust freezes at the chosen moment." },
+  scan: { save: "yes", sentence: "The scan wave freezes at the chosen moment." },
+  unroll: { save: "yes", sentence: "The unroll freezes at the chosen moment." },
+  ripple: { save: "yes", sentence: "The ripple freezes at the chosen moment." },
+  night: { save: "partly", sentence: "Night colors and the lit pick stay. Stars and the sky cannot be saved." },
+  snow: { save: "partly", sentence: "Settled snow uses this lens position. Haze and falling flakes cannot be saved." },
+  pattern: {
+    save: "yes", sentence: "The pattern freezes at the chosen moment.",
+    volumetric: { save: "partly", sentence: "Each copy adds splats. Added copies lose their view-dependent shine." },
+    passthrough: { save: "no", sentence: "This pattern leaves the scan unchanged." },
+  },
+  morph: { save: "no", sentence: "A morph shows two scans. Save each place separately." },
+} as const satisfies Record<FxItem["kind"], {
+  save: "yes" | "partly" | "no"; sentence: string;
+  volumetric?: { save: "partly"; sentence: string }; passthrough?: { save: "no"; sentence: string };
+}>;
+
 // ---- constants shared by the GLSL functions and the TypeScript evaluators ----
 
 /** Kinds that also change a sky file drawn with the place (its light and weather; nothing of it is moved). */

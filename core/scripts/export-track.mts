@@ -5,6 +5,10 @@
 // Re-run it after every change to the walk, focus or exposure (the render scripts of those engines do).
 //
 //   --out <file>            default tools/out/track.json
+//   --look <id|file|none>   check and export a fitted look to tools/out/track.<id>.json
+//   --held | --at <s|name> [--until <s>]   override the fit's timing
+//   --moment <name>=<s>     supply a named moment (repeatable)
+//   --exposure <file>       read a separate metering result
 //   --from <project>        export another project's walk without touching it (its src/motion.ts, src/scene.json and
 //                           src/generated/exposure.json are read in place). A project made before the core/adapter
 //                           split keeps the phone's constants in src/Walkthrough.tsx: they are read from there.
@@ -27,7 +31,26 @@ const opt = (name: string) => {
   return i >= 0 ? args[i + 1] : undefined;
 };
 const sets = args.flatMap((a, i) => (a === "--set" ? [args[i + 1]] : []));
-const out = resolve(opt("--out") ?? "tools/out/track.json");
+const source = opt("--look");
+if (args.includes("--look") && args.includes("--from")) throw new Error("--look cannot be combined with --from");
+if (args.includes("--look") && !source) throw new Error("--look needs an id, a JSON file, or none");
+if (!source && args.some(a => ["--held", "--at", "--until", "--moment"].includes(a))) throw new Error("Look timing needs --look");
+// A foreign walk must never load this project's blocking or generated files.
+async function loadLook(id: string) {
+  try {
+    const files = await import("./lookFiles.mts");
+    return { files, look: files.lookFromArgs(id, args, true) };
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ERR_MODULE_NOT_FOUND") {
+      console.error("This project has an older engine. Run python tools/engine_sync.py before using --look.");
+    } else {
+      console.error(error instanceof Error ? error.message : error);
+    }
+    process.exit(1);
+  }
+}
+const { files, look } = source ? await loadLook(source) : { files: undefined, look: undefined };
+const out = resolve(opt("--out") ?? (look ? `tools/out/track.${look.id}.json` : "tools/out/track.json"));
 const here = resolve(import.meta.dirname, "..");
 const from = resolve(opt("--from") ?? here);
 const foreign = from !== here;
@@ -47,7 +70,11 @@ const film = (existsSync(resolve(from, "src/portalState.ts")) ? await import(url
 // the film's effects (src/fxState.ts), resolved to the world and the film's clock; a project made before effects
 // existed has no such file and no effects
 const fx = (existsSync(resolve(from, "src/fxState.ts")) ? await import(url("src/fxState.ts")) : {}) as { FX?: FxDef };
-const expo = (existsSync(resolve(from, "src/generated/exposure.json")) ? json("src/generated/exposure.json") : {}) as Exposure;
+const effects = look ? look.fx : fx.FX;
+const exposure = opt("--exposure");
+if (args.includes("--exposure") && !exposure) throw new Error("--exposure needs a file");
+const expo = look?.exposure ?? (exposure ? json(resolve(exposure)) :
+  existsSync(resolve(from, "src/generated/exposure.json")) ? json("src/generated/exposure.json") : {}) as Exposure;
 
 // the phone's constants and output shape: this project's src/track.ts + src/blocking.ts, or the source project's
 let cam: PhoneCam;
@@ -141,12 +168,16 @@ const track: Track = {
     matrix: matrix.toArray(),
   },
   film: film.FILM, // undefined (and so left out) for a film of one capture
-  fx: fx.FX, // undefined (and so left out) for a film with no effects
-  background,
-  frames: Array.from({ length: f1 - f0 + 1 }, (_, i) => frameInputs(f0 + i, motion, cam, expo, film.FILM_AT, !!fx.FX)),
+  fx: effects, // undefined (and so left out) for a film with no effects
+  ...(look && { look: { id: look.id, hash: look.lookHash } }),
+  background: look ? look.background ?? undefined : background,
+  frames: Array.from({ length: f1 - f0 + 1 }, (_, i) => frameInputs(f0 + i, motion, cam, expo, film.FILM_AT, !!effects)),
 };
-mkdirSync(dirname(out), { recursive: true });
-writeFileSync(out, JSON.stringify(track));
+if (files && source) files.writeLookOutput(out, track, source);
+else {
+  mkdirSync(dirname(out), { recursive: true });
+  writeFileSync(out, JSON.stringify(track));
+}
 console.log(
   `track: frames ${f0}-${f1} of ${total} (${(track.frameCount / track.fps).toFixed(2)} s at ${track.fps} fps), ` +
     `shape ${shape} (${size[0]}x${size[1]}), lens ${Number(cam.hFov.toFixed(2))} deg (LENS_HFOV ${lensFov}, ${lensMode}), ` +
@@ -154,7 +185,7 @@ console.log(
 );
 console.log(`constants: ${camFrom}${sets.length ? `, overridden: ${sets.join(" ")}` : ""}`);
 console.log(`focus: ${focusSource}`);
-if (fx.FX) console.log(`effects: ${fx.FX.items.map((it) => `${it.kind} at ${it.t0.toFixed(2)} s`).join(", ")}`);
+if (effects) console.log(`effects: ${effects.items.map((it) => `${it.kind} at ${it.t0.toFixed(2)} s`).join(", ")}`);
 if (film.FILM) {
   console.log(
     `film: ${film.FILM.places.map((p) => `${p.name} (${p.files.join(", ")})`).join(" -> ")}, ${film.FILM.portals.length} portal(s)` +

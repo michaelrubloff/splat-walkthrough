@@ -126,6 +126,37 @@ tools/plystats.py public/scene.ply    how far the capture's colors go over white
 tools/popcheck.py <video>             no flash and no dark frame
 ```
 
+## Check a look or export its track
+
+Put a look in `src/looks/<id>.json` and optional film settings in `src/looks/looks.json`.
+You can also pass a path ending in `.json` to try a file in place. Both commands fit the look to the walk
+and check it before writing anything.
+
+```
+node scripts/export-look.mts blue-night --out tools/out/looks/blue-night.json
+node scripts/export-track.mts --look blue-night --held
+node scripts/export-track.mts --look blue-night --at 2 --until 7
+node scripts/export-track.mts --look blue-night --at beat --moment beat=4
+node scripts/export-track.mts --look none
+```
+
+The track goes to `tools/out/track.<id>.json` unless you pass `--out`. Use `none` to remove marked effects
+for this export. Omit `--look` to export the film as written. Use `--from` only without a look.
+Both commands accept `--held` or `--at <seconds|name>` with an optional `--until <seconds>`.
+Use `--moment name=seconds` for each named time in `--at` or the fit. Missing names and unused assignments
+stop the export. Without a timing override the fit decides. If the fit omits timing, the engine uses
+`DEFAULT_WHEN` in `src/lookFit.ts`. A held look starts in the opening place. Set `"places": "all"` in
+the fit to include the other places. Passing effects play once. A fitted night sky replaces the film
+background while the look is selected.
+If the resolved look says `needsMetering`, supply separate exposure data with `--exposure <file>`.
+Keep the film's `src/generated/exposure.json` unchanged.
+
+A look may have up to 64 effects after copying them to places. Use whole counts of at most 100,000 flakes
+or stars per entry and 500,000 combined across all places, including defaults. Sizes and view distances
+are limited to 10,000 meters and speeds to 10,000 m/s. Pattern settings use `PATTERN_RANGES` in
+`src/morphlab/defaults.ts`, including limits of 6 emitters, 6 instances and 12 for symmetry.
+These limits apply to look files and their fit overrides. The id `none` is reserved for removing a look.
+
 ## A film of several places
 
 Each place is a capture surveyed on its own. Every survey and planning tool below takes `--place <name|index>` and

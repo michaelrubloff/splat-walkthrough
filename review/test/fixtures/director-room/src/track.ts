@@ -278,6 +278,7 @@ export type Track = {
   };
   film?: FilmDef; // only in a film with more than one place, a sky file, or a far plane of its own
   fx?: FxDef; // only in a film with effects
+  look?: { id: string; hash: string };
   background?: Background; // only when the film sets one
   frames: FrameInputs[];
 };

@@ -1,0 +1,240 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { pathToFileURL } from "node:url";
+import { DIRECTOR_FIXTURE, directorFixture, removeTempProject } from "../../review/test/helpers.mts";
+import type { Track } from "../src/track.ts";
+
+const blue = { format: "splat-walkthrough-look", version: 1, id: "blue", name: "Blue", view: 4,
+  effects: [{ kind: "night", fall: 2, stars: { count: 20 } }] };
+const fits = (fit: unknown) => ({ format: "splat-walkthrough-looks", version: 1, fits: { blue: fit } });
+async function project(t: TestContext) {
+  const dir = await directorFixture();
+  t.after(() => removeTempProject(dir));
+  const file = (f: string) => join(dir, f);
+  const read = (f: string) => readFileSync(file(f), "utf8");
+  const json = (f: string) => JSON.parse(read(f));
+  const write = (f: string, value: unknown) => writeFileSync(file(f), typeof value === "string" ? value : JSON.stringify(value));
+  const run = (script: string, ...args: string[]) => {
+    const result = spawnSync(process.execPath, [`scripts/${script}.mts`, ...args], { cwd: dir, encoding: "utf8", timeout: 15000 });
+    assert.ifError(result.error);
+    return result;
+  };
+  const pass = (script: string, ...args: string[]) => {
+    const result = run(script, ...args);
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    return result.stdout;
+  };
+  const load = (f: string) => import(pathToFileURL(file(f)).href);
+  return { file, read, write, json, run, pass, load };
+}
+
+test("look engine files in director-room match core byte for byte", { timeout: 5000 }, () => {
+  const files = [
+    "src/fxMath.ts", "src/fxHold.ts", "src/lookFields.ts", "src/look.ts", "src/room.ts", "src/track.ts",
+    "src/fxState.ts", "src/lookFit.ts", "src/lookWalk.ts", "src/places.ts", "scripts/export-look.mts",
+    "scripts/export-track.mts", "scripts/fxcheck.mts", "scripts/fxRules.mts", "scripts/lookFiles.mts", "TOOLS.md",
+  ];
+  for (const f of files) {
+    const source = readFileSync(join(import.meta.dirname, "..", f));
+    assert.ok(source.equals(readFileSync(join(DIRECTOR_FIXTURE, f))), `Sync director-room/${f} from core/${f}`);
+  }
+});
+
+test("named CLI start works without a fit and neither CLI accepts unused or missing moments", { timeout: 45000 }, async t => {
+  const { pass, run, file, write, json } = await project(t);
+  mkdirSync(file("src/looks"));
+  write("src/looks/blue.json", blue);
+  for (const [script, ...args] of [["export-track", "--look", "blue"], ["export-look", "blue"]]) {
+    pass(script, ...args, "--at", "beat", "--moment", "beat=4", "--out", "good.json");
+    assert.equal(json("good.json").fx.items.find((it: { kind: string }) => it.kind === "night").t0, 4);
+    for (const [extra, message] of [
+      [["--moment", "beat=4"], /unused.*beat.*--at beat/i],
+      [["--at", "beat"], /unknown moment beat.*--moment beat/i],
+      [["--at", "beat", "--moment", "beat=4", "--moment", "spare=1"], /unused.*spare/i],
+    ] as const) {
+      const r = run(script, ...args, ...extra, "--out", "bad.json");
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, message);
+      assert.ok(!existsSync(file("bad.json")));
+    }
+  }
+});
+
+test("a bare moment without a fit cannot silently export a held track", { timeout: 20000 }, async t => {
+  const { run, file, write } = await project(t);
+  write("blue.json", blue);
+  const r = run("export-track", "--look", "blue.json", "--moment", "beat=4");
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /unused.*beat/i);
+  assert.ok(!existsSync(file("tools/out/track.blue.json")));
+});
+
+test("a look cannot bypass the particle budget using default snow in several places", { timeout: 20000 }, async t => {
+  const { file, run, write } = await project(t);
+  mkdirSync(file("src/looks"));
+  write("src/looks/looks.json", fits({ places: "all" }));
+  write("blue.json", { ...blue, effects: Array(10).fill({ kind: "snow", grow: 2 }) });
+  const r = run("export-look", "blue.json", "--out", "bad.json");
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /blue.*effects\[.*500000/);
+  assert.ok(!existsSync(file("bad.json")));
+});
+
+test("a fitted night sky replaces the film background only for that look", { timeout: 30000 }, async t => {
+  const { read, write, json, pass } = await project(t);
+  const source = read("src/blocking.ts").replace("BACKGROUND: Background | null = null", "BACKGROUND: Background | null = { color: [1,0,0] }");
+  write("src/blocking.ts", source);
+  const colors = [[1, 1, 1], [0, 0, 1]];
+  write("blue.json", { ...blue, effects: [{ ...blue.effects[0], sky: { day: colors, night: colors } }] });
+  pass("export-look", "blue.json", "--held", "--out", "sky.json");
+  const result = json("sky.json");
+  assert.equal(result.background, null);
+  assert.equal(result.needsMetering, true);
+  assert.equal(result.report.filter((line: string) => /night sky.*background/i.test(line)).length, 1);
+  pass("export-track", "--look", "blue.json", "--held");
+  assert.ok(!("background" in json("tools/out/track.blue.json")));
+  write("blue.json", blue);
+  pass("export-look", "blue.json", "--out", "plain.json");
+  assert.deepEqual(json("plain.json").background, { color: [1, 0, 0] });
+  pass("export-track");
+  assert.deepEqual(json("tools/out/track.json").background, { color: [1, 0, 0] });
+  assert.equal(read("src/blocking.ts"), source);
+});
+
+test("floor points report the flat fallback but a surveyed zero and a supplied subject do not", { timeout: 30000 }, async t => {
+  const { pass, write, file } = await project(t);
+  write("blue.json", { ...blue, effects: [{ kind: "pattern", mode: "twist", from: "floor", settings: { radiusMeters: 0.1 } }] });
+  const fit = () => pass("export-look", "blue.json", "--held", "--out", "result.json");
+  assert.match(fit(), /hall.*floor map.*0 m/i);
+  write("src/generated/floor.json", { res: 200, nx: 1, nz: 1, x0: -100, z0: -100, h: [0] });
+  assert.doesNotMatch(fit(), /floor map/i);
+  write("src/generated/floor.json", { h: [] });
+  mkdirSync(file("src/looks"));
+  write("src/looks/looks.json", fits({ subject: [4, 1, 1] }));
+  assert.doesNotMatch(fit(), /floor map/i);
+});
+
+test("old engines still export plain tracks and give sync instructions for looks", { timeout: 30000 }, async t => {
+  const { run, pass, file } = await project(t);
+  unlinkSync(file("scripts/lookFiles.mts"));
+  pass("export-track", "--frames", "0-0");
+  const r = run("export-track", "--look", "blue");
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /older engine.*python tools\/engine_sync\.py/i);
+  assert.doesNotMatch(r.stderr, /ERR_MODULE_NOT_FOUND/);
+});
+
+test("the look guide defers timing to the engine and demonstrates a used moment", { timeout: 1000 }, () => {
+  const guide = readFileSync(new URL("../TOOLS.md", import.meta.url), "utf8");
+  assert.match(guide, /--at beat --moment beat=4/);
+  assert.match(guide, /DEFAULT_WHEN/);
+  assert.doesNotMatch(guide, /without a fit steady effects hold/);
+});
+
+test("original track sampling and checker transcript survive, and a look preserves the camera", { timeout: 45000 }, async t => {
+  const { pass, json, write, load } = await project(t);
+  const transcript = pass("fxcheck").replaceAll("\r\n", "\n");
+  assert.equal(createHash("sha256").update(transcript).digest("hex"), "5a35eca86fa7762138bf37bc68207bb39d9f1bf8c7142ce1e533b38fc26e1ea9");
+  pass("export-track");
+  const original: Track = json("tools/out/track.json");
+  const m = await load("src/motion.ts"), { FX } = await load("src/fxState.ts"), { FILM, FILM_AT } = await load("src/portalState.ts");
+  const { frameInputs } = await load("src/track.ts");
+  const expo = json("src/generated/exposure.json");
+  const frames = Array.from({ length: m.DURATION_IN_FRAMES }, (_, i) => frameInputs(i, m, original.camera, expo, FILM_AT, !!FX));
+  assert.deepEqual(original, JSON.parse(JSON.stringify({ ...original, film: FILM, fx: FX, frames })));
+  assert.ok(!("look" in original));
+  write("blue.json", blue);
+  pass("export-track", "--look", "blue.json", "--at", "2", "--until", "7");
+  const track: Track = json("tools/out/track.blue.json");
+  assert.deepEqual(track.frames, original.frames);
+  assert.equal(track.look?.id, "blue");
+  assert.match(track.look!.hash, /^[0-9a-f]{64}$/);
+  const night = track.fx!.items.at(-2)!;
+  assert.ok(night.kind === "night" && night.t0 === 2 && night.tDawn === 7);
+});
+
+test("external files stay external, hash uses sorted keys, fit and consumed moments", { timeout: 45000 }, async t => {
+  const { pass, file, write, json, load } = await project(t);
+  write("blue.json", { ...blue, background: { color: [0, 0, 1] } });
+  assert.match(pass("export-look", "blue.json", "--out", "result.json", "--held"), /Hold/);
+  const result = json("result.json");
+  assert.ok(!existsSync(file("src/looks/blue.json")));
+  assert.equal(result.needsMetering, true);
+  assert.deepEqual(result.engines, ["remotion", "hyperframes"]);
+  assert.equal(result.repaintKey, null);
+  assert.match(result.notSaved.join(" "), /[Ss]tars/);
+  const { resolveLook } = await load("scripts/lookFiles.mts");
+  mkdirSync(file("src/looks"), { recursive: true });
+  write("src/looks/blue.json", { background: { color: [0, 0, 1] }, ...blue, effects: [{ stars: { count: 20 }, fall: 2, kind: "night" }] });
+  assert.equal(resolveLook("blue", { when: "held" }).lookHash, result.lookHash);
+  write("src/looks/looks.json", fits({ when: { at: { moment: "beat" } } }));
+  pass("export-track", "--look", "blue", "--moment", "beat=3");
+  const hash = json("tools/out/track.blue.json").look.hash;
+  assert.equal(resolveLook("blue", { moments: { beat: 3, unused: 5 } }).lookHash, hash);
+  assert.notEqual(resolveLook("blue", { moments: { beat: 4 } }).lookHash, hash);
+  write("src/looks/looks.json", fits({ when: { at: { moment: "beat" } }, subject: [1, 2, 3] }));
+  assert.notEqual(resolveLook("blue", { moments: { beat: 3 } }).lookHash, hash);
+});
+
+test("rule failures name the look and write nothing, including graphics collisions", { timeout: 45000 }, async t => {
+  const { run, file, write } = await project(t);
+  write("blue.json", { ...blue, effects: [{ kind: "pattern", mode: "twist", from: "ahead" }] });
+  for (const script of ["export-look", "export-track"]) {
+    const runResult = run(script, ...script === "export-look" ? [] : ["--look"], "blue.json", "--held", "--out", "bad.json");
+    assert.equal(runResult.status, 1);
+    assert.match(runResult.stderr, /blue.*effects\[0\].*reaches graphic/);
+    assert.ok(!existsSync(file("bad.json")));
+  }
+  assert.match(run("export-track", "--look", "blue.json", "--from", ".").stderr, /--from/);
+});
+
+test("fxcheck admits only steady starts fully risen at zero, including the star delay", { timeout: 45000 }, async t => {
+  const { read, write, run } = await project(t);
+  const src = read("src/blocking.ts");
+  for (const [fall, stars, status] of [[2, false, 0], [6, false, 1], [4, true, 0], [5, true, 1]] as const) {
+    const cue = { kind: "night", at: -5, fall, ...(stars && { stars: { count: 1, radius: 30 } }) };
+    write("src/blocking.ts", src.replace(/export const EFFECTS:[^]*?\n\];/, `export const EFFECTS = ${JSON.stringify([cue])};`));
+    const r = run("fxcheck");
+    assert.equal(r.status, status, r.stdout + r.stderr);
+    if (status) assert.match(r.stdout, /FAIL  EFFECTS\[0\].*outside the film/);
+  }
+});
+
+test("none removes the last effect clock, and exposure overrides stay separate", { timeout: 45000 }, async t => {
+  const { read, write, pass, run, json } = await project(t);
+  const exposure = "src/generated/exposure.json", saved = read(exposure);
+  write("src/blocking.ts", read("src/blocking.ts").replace(/export const EFFECTS:[^]*?\n\];/,
+    'export const EFFECTS = [{ kind: "snow", look: "old", grow: 1, at: 0 }];'));
+  write("src/gfxItems.ts", "export const GFX = { items: [] };\n");
+  const { places, portals, ...one } = json("src/scene.json");
+  write("src/scene.json", one);
+  write("meter.json", { ev: [0.75] });
+  pass("export-track", "--look", "none", "--exposure", "meter.json");
+  const track = json("tools/out/track.none.json");
+  assert.equal(track.fx, undefined);
+  assert.ok(track.frames.every((f: object) => !("t" in f)));
+  assert.equal(track.frames[0].ev, 0.75);
+  write("blue.json", blue);
+  pass("export-look", "blue.json", "--out", "result.json");
+  assert.ok(json("result.json").engines.includes("playcanvas"));
+  assert.equal(json("result.json").needsMetering, false);
+  assert.equal(run("export-track", "--look", "blue.json", "--out", exposure).status, 1);
+  assert.equal(read(exposure), saved);
+});
+
+test("a malformed exposure or an unknown option cannot quietly change a look export", { timeout: 30000 }, async t => {
+  const { run, write, file } = await project(t);
+  write("blue.json", blue);
+  for (const [meter, error] of [[{ eve: [] }, /eve/], [{ wb: [[1, 2]] }, /wb/], [{ ev: ["dark"] }, /ev/]] as const) {
+    write("meter.json", meter);
+    const r = run("export-look", "blue.json", "--exposure", "meter.json", "--out", "bad.json");
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, error);
+    assert.ok(!existsSync(file("bad.json")));
+  }
+  assert.match(run("export-track", "--look", "blue.json", "--unk").stderr, /--unk/);
+});

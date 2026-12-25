@@ -81,7 +81,7 @@ export type PortalKey = { ignite: Cue; openS: number; close: Cue; closeS: number
 // film's clock, or keyed to the walk like a gaze key. Leave one out and that effect is not undone.
 // Points are [u, v, y]: the room frame of `place` (default: the first place) and height above ITS floor datum.
 // Directions are [du, dv] in that room frame. Lengths are meters, speeds meters per second.
-type FxOn = { place?: number | string; at: Cue };
+type FxOn = { place?: number | string; at: Cue; look?: string };
 export type FxCue =
   // Dissolve to dust: from `from` a front runs out at `speed` to `reach` meters; what it passes becomes motes that
   // drift off. above: only what is higher than this (a structure overhead, not the floor). back: when it re-forms.
@@ -120,9 +120,9 @@ export type FxCue =
   | (FxOn & { kind: "ripple"; from: number[]; speed: number; amp: number; wave: number; life: number })
   // Pattern: the named displacement grows around `from` over `ramp` seconds (default 4). At `back` it begins
   // to fade over the same interval. settings: overrides for Morph Lab's displacement controls (morphlab/defaults.ts).
-  | { kind: "pattern"; mode: PatternMode; from: number[]; place?: number; at: Cue; back?: Cue; ramp?: number; settings?: Partial<PatternSettings> }
+  | { kind: "pattern"; mode: PatternMode; from: number[]; place?: number; at: Cue; back?: Cue; ramp?: number; settings?: Partial<PatternSettings>; look?: string }
   // Morph: over `dur` seconds the named mask reveals place `to` from `from` in the source place. via: index of
   // the portal joining the places. radius and softness: extent and edge width in meters. style: edge color treatment.
-  | { kind: "morph"; mask: MaskMode; style?: MorphStyle; from: number[]; place?: number; to: number; via: number; at: Cue; dur: number; radius?: number; softness?: number };
+  | { kind: "morph"; mask: MaskMode; style?: MorphStyle; from: number[]; place?: number; to: number; via: number; at: Cue; dur: number; radius?: number; softness?: number; look?: string };
 // The glow on what the effects light (src/track.ts FxDef). Not used in a film whose portals have a look: it sets it.
 export type FxLook = { glow: number; glowKey: number };
