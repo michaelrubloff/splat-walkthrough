@@ -94,7 +94,14 @@ export function rowSpots(row: PylonRow, W: number, cap: number, tip = 0) {
   return { textX: lead + margin + (row.arrow === "none" ? 0 : room), arrowX: lead + margin + room / 2, size };
 }
 
-/** What the font measures against what the panel was planned for: a line wider than its plan is reported, not shrunk. */
+/** Draws a row's words at (x, y), narrowing horizontally to `row.textW` when the font measures wider than planned. */
+export function drawRowText(c: CanvasRenderingContext2D, row: PylonRow, x: number, y: number) {
+  const maxW = row.textW * TPX;
+  if (c.measureText(row.text).width > maxW) c.fillText(row.text, x, y, maxW);
+  else c.fillText(row.text, x, y);
+}
+
+/** What the font measures against what the panel was planned for: a line wider than its plan is reported and narrowed when drawn. */
 export function measuredProblems(c: CanvasRenderingContext2D, layout: PylonLayout) {
   return layout.rows.flatMap(row => {
     const wide = c.measureText(row.text).width / TPX;

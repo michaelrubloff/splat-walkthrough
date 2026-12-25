@@ -50,7 +50,7 @@ export async function bakeProbe(e: Engine, at: V3, place: number, size = PROBE_S
 /**
  * A probe, its cosine-weighted irradiance as L2 spherical harmonics, and the place's gain for each channel; `drawn` is
  * the white as the renderer draws it (drawnWhite), the gain's target, when the white's probe saw enough of it; `white`
- * the local white the gain brings a 0.85 white to (drawn, else the sheet's color or level), in stored values.
+ * the target in stored values (drawn, else the adjusted sheet color or level).
  */
 export type FitLight = { probe: THREE.CubeTexture; sh: Float32Array; gain: V3; drawn?: V3; white?: V3 };
 /** src/place.json measured.white: the scan's whites (tools/placesheet.py). */
@@ -294,48 +294,59 @@ async function bakeIrradiance(e: Engine, at: V3, place: number, sky: RGB) {
   }
 }
 
-type Calibration = { gain: V3; drawn?: V3 };
+type WhiteSample = { raw: V3; center: number; drawn?: V3; white: V3 };
+type Calibration = WhiteSample & { gain: V3; scale?: V3 };
 export class WhiteGainError extends Error {}
 // Recorded RGB gains span 1.166 to 2.600. Allow fourfold headroom on either side, rounded outward.
 const PLACE_GAIN_MIN = 0.25, PLACE_GAIN_MAX = 12;
-// One calibration per engine, place and white: later pieces of the same place reuse it.
-const gains = new WeakMap<Engine, Map<string, Promise<Calibration>>>();
+// Cache the sample, but check its raw channels against the current place before limiting them.
+const gains = new WeakMap<Engine, Map<string, Promise<WhiteSample>>>();
 
 /**
- * The gain that brings a 0.85 white, standing where the white's probe stands, to the white as the renderer draws it
- * (drawnWhite); to the sheet's color (or level) when the probe sees too little of the white.
+ * Aim for the white as drawn. Where a local probe sees too little of it, adjust the sheet color by the place's
+ * drawn-to-sheet ratio if known. Limit color correction to 25 % either side of the luminance gain.
  */
 export async function placeGain(e: Engine, place: number, white: WhitePatch, skyLevel: number,
-  localField?: string): Promise<Calibration> {
-  const byKey = gains.get(e) ?? new Map<string, Promise<Calibration>>();
+  local?: { field: string; reference: V3; scale?: V3 }): Promise<Calibration> {
+  const byKey = gains.get(e) ?? new Map<string, Promise<WhiteSample>>();
   gains.set(e, byKey);
-  const key = JSON.stringify([place, white.level, white.at, white.normal, white.rgb ?? null, skyLevel]);
-  let gain = byKey.get(key);
-  if (!gain) {
-    gain = (async () => {
+  const scale = local?.scale;
+  const key = JSON.stringify([place, white.level, white.at, white.normal, white.rgb ?? null, skyLevel, scale]);
+  let pending = byKey.get(key);
+  if (!pending) {
+    pending = (async () => {
       const { target, faces, sh } = await bakeIrradiance(e, whiteProbeAt(white), place, [skyLevel, skyLevel, skyLevel]);
       target.dispose();
       const drawn = drawnWhite(faces, target.width, white.normal);
-      return { gain: whiteGain(sh, drawn ? { ...white, rgb: drawn } : white), drawn };
+      const rgb = drawn ?? (scale && white.rgb ? white.rgb.map((v, c) => v * scale[c]) as V3 : white.rgb);
+      const raw = whiteGain(sh, { ...white, rgb });
+      const center = rgb ? lightGain(sh, white.normal, luminance(rgb)) : raw[0];
+      const targetWhite: V3 = rgb ?? [white.level, white.level, white.level];
+      return { raw, center, drawn, white: targetWhite };
     })();
-    const pending = gain;
     byKey.set(key, pending);
     pending.catch(() => { if (byKey.get(key) === pending) byKey.delete(key); });
   }
-  const calibration = await gain; // renderer and readback errors propagate unchanged
-  const values = calibration.gain;
+  const sample = await pending; // renderer and readback errors propagate unchanged
+  const { raw, center } = sample;
   let reason: string | undefined;
-  if (!values.every(v => Number.isFinite(v) && v > 0)) {
+  if (!raw.every(v => Number.isFinite(v) && v > 0)) {
     reason = "the scan probe gives a nonpositive or nonfinite gain in a color channel";
-  } else if (!localField && !values.every(v => v >= PLACE_GAIN_MIN && v <= PLACE_GAIN_MAX)) {
-    reason = `gain [${values.map(v => v.toFixed(3)).join(", ")}] is outside ${PLACE_GAIN_MIN}x to ${PLACE_GAIN_MAX}x`;
+  } else if (local) {
+    const ratios = raw.map((v, c) => v / local.reference[c]);
+    if (!ratios.every(r => r >= 0.25 && r <= 4)) {
+      reason = `gain [${ratios.map(v => v.toFixed(3)).join(", ")}] relative to measured.white is outside 0.25x to 4x`;
+    }
+  } else if (!raw.every(v => v >= PLACE_GAIN_MIN && v <= PLACE_GAIN_MAX)) {
+    reason = `gain [${raw.map(v => v.toFixed(3)).join(", ")}] is outside ${PLACE_GAIN_MIN}x to ${PLACE_GAIN_MAX}x`;
   }
   if (reason) {
-    if (byKey.get(key) === gain) byKey.delete(key);
-    throw new WhiteGainError(`src/place.json: ${localField ?? "measured.white"} at [${white.at}]: ${reason}`
-      + (localField ? "" : "; run python -I tools/placesheet.py again"));
+    if (byKey.get(key) === pending) byKey.delete(key);
+    throw new WhiteGainError(`src/place.json: ${local?.field ?? "measured.white"} at [${white.at}]: ${reason}`
+      + (local ? "" : "; run python -I tools/placesheet.py again"));
   }
-  return calibration;
+  const limited = raw.map(v => Math.min(1.25 * center, Math.max(0.75 * center, v))) as V3;
+  return { ...sample, gain: limited, scale: sample.drawn ? undefined : scale };
 }
 
 /**
@@ -347,7 +358,7 @@ export async function placeGain(e: Engine, place: number, white: WhitePatch, sky
  */
 export async function bakeLight(e: Engine, at: V3, place: number, white: WhitePatch,
   skyLevel = white.level, calibration?: Calibration): Promise<FitLight> {
-  const { gain, drawn } = calibration ?? await placeGain(e, place, white, skyLevel);
+  const { gain, drawn, white: local } = calibration ?? await placeGain(e, place, white, skyLevel);
   const sky: RGB = [skyLevel, skyLevel, skyLevel];
   const { target: coverage, sh } = await bakeIrradiance(e, at, place, sky);
   let reflection: THREE.CubeRenderTarget;
@@ -357,7 +368,6 @@ export async function bakeLight(e: Engine, at: V3, place: number, white: WhitePa
     coverage.dispose();
   }
   (e.probeTargets ??= new Set()).add(reflection);
-  const local: V3 = drawn ?? white.rgb ?? [white.level, white.level, white.level];
   return { probe: reflection.texture, sh, gain, ...(drawn ? { drawn } : {}), white: local };
 }
 
