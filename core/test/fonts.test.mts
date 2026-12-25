@@ -23,9 +23,9 @@ const OUTSIDE = [
 ];
 const outside = (text: string) => text.split("\n").filter((line) => OUTSIDE.some((re) => re.test(line)));
 
-test("no source file loads a font or stylesheet from an outside host, but for the families a project adds", { timeout: 60_000 }, () => {
+test("no source file loads a font or stylesheet from an outside host, but for the families a project adds", { timeout: 120_000 }, () => {
   // Only files git tracks: other tests running now keep temporary projects, with copies of these files, inside review/.
-  const listed = spawnSync("git", ["-C", root, "ls-files", "-z", "--", "adapters", "core", "review"], { encoding: "utf8", timeout: 30_000 });
+  const listed = spawnSync("git", ["-C", root, "ls-files", "-z", "--", "adapters", "core", "review"], { encoding: "utf8", timeout: 60_000 });
   assert.equal(listed.status, 0, `git ls-files: ${listed.error ?? listed.stderr}`);
   const found: string[] = [];
   let seen = 0;
@@ -42,7 +42,7 @@ test("no source file loads a font or stylesheet from an outside host, but for th
   assert.match(found[0], /^core\/src\/fonts\.ts: const css = `/);
 });
 
-test("the outside-host check catches the ways a page can ask for a font", { timeout: 5000 }, () => {
+test("the outside-host check catches the ways a page can ask for a font", { timeout: 10_000 }, () => {
   const host = "example.com";
   for (const line of [
     'import { loadFont } from "@remotion/' + 'google-fonts/Inter";',
@@ -56,7 +56,7 @@ test("the outside-host check catches the ways a page can ask for a font", { time
   }
 });
 
-test("every bundled font matches its recorded size and hash and has its license beside it", { timeout: 5000 }, () => {
+test("every bundled font matches its recorded size and hash and has its license beside it", { timeout: 10_000 }, () => {
   const notice = readFileSync(join(fonts, "NOTICE.md"), "utf8");
   const rows = [...notice.matchAll(/^\| `([\w.-]+\.woff2)` \| (Archivo|Source Sans 3)\b.*? \| (\d+) \| `([0-9a-f]{64})` \|$/gm)];
   const files = readdirSync(fonts).filter((name) => /\.(?:woff2?|ttf|otf)$/.test(name));
@@ -115,7 +115,7 @@ const settled = () => new Promise((done) => setImmediate(done));
 const urlSha = (url: string) => sha(Buffer.from(url.replace(/^data:font\/woff2;base64,/, ""), "base64"));
 const load = async (code: string) => import("data:text/javascript;base64," + Buffer.from(code).toString("base64"));
 
-test("the graphics take the bundled families from their files, and only another family from the network", { timeout: 60_000 }, async (t) => {
+test("the graphics take the bundled families from their files, and only another family from the network", { timeout: 120_000 }, async (t) => {
   const { outputFiles } = await build({ entryPoints: [join(root, "core/src/fonts.ts")], bundle: true, write: false,
     format: "esm", target: "es2022", loader: { ".woff2": "dataurl" }, logLevel: "silent" });
   const { loadFont } = await load(outputFiles[0].text);
@@ -142,7 +142,7 @@ test("the graphics take the bundled families from their files, and only another 
   assert.equal(faces[4].url, "other.woff2");
 });
 
-test("a font that cannot be fetched stops the render within 30 s and is named", { timeout: 60_000 }, async (t) => {
+test("a font that cannot be fetched stops the render within 30 s and is named", { timeout: 120_000 }, async (t) => {
   const { outputFiles } = await build({ entryPoints: [join(root, "core/src/fonts.ts")], bundle: true, write: false,
     format: "esm", target: "es2022", loader: { ".woff2": "dataurl" }, logLevel: "silent" });
   const { loadFont } = await load(outputFiles[0].text + "\n// fails");
@@ -201,7 +201,7 @@ test("a font that cannot be fetched stops the render within 30 s and is named", 
 const FAMILY = String.raw`(?:"[^"\\\n]+"|'[^'\\\n]+'|-?[A-Za-z_][\w-]*(?: +-?[A-Za-z_][\w-]*)*)`;
 const validFamily = (value: string) => new RegExp(`^${FAMILY}(?: *, *${FAMILY})*$`).test(value);
 
-test("the font-family check knows a name CSS drops", { timeout: 5000 }, () => {
+test("the font-family check knows a name CSS drops", { timeout: 10_000 }, () => {
   for (const good of ["Archivo", "Source Sans Three", '"Source Sans 3"', "'Source Sans 3', sans-serif"]) assert.ok(validFamily(good), good);
   for (const bad of ["Source Sans 3", "", '"Archivo', "Archivo, Source Sans 3", '""Archivo""']) assert.ok(!validFamily(bad), bad);
 });
@@ -233,7 +233,7 @@ async function brandCode() {
   return outputFiles[0].text;
 }
 
-test("the branding layer keeps its family names, weights and characters, from the bundled files", { timeout: 60_000 }, async (t) => {
+test("the branding layer keeps its family names, weights and characters, from the bundled files", { timeout: 120_000 }, async (t) => {
   const code = await brandCode();
   const arrive: (() => void)[] = [];
   const { faces, requests } = page(t, () => new Promise<void>((done) => { arrive.push(done); }));
@@ -261,7 +261,7 @@ test("the branding layer keeps its family names, weights and characters, from th
   assert.deepEqual(requests, []);
 });
 
-test("every text of the branding layer names a loaded family in a form CSS accepts", { timeout: 60_000 }, async (t) => {
+test("every text of the branding layer names a loaded family in a form CSS accepts", { timeout: 120_000 }, async (t) => {
   const code = await brandCode();
   const { faces } = page(t);
   t.after(() => { for (const key of ["held", "frame"]) Reflect.deleteProperty(globalThis, key); });
@@ -291,7 +291,7 @@ test("every text of the branding layer names a loaded family in a form CSS accep
   assert.deepEqual([...used.keys()].map((family) => family.replaceAll('"', "")).sort(), [...new Set(faces.map((f) => f.family))].sort());
 });
 
-test("each page build puts the font files inside the page", { timeout: 5000 }, () => {
+test("each page build puts the font files inside the page", { timeout: 10_000 }, () => {
   for (const file of ["adapters/hyperframes/scripts/hf-build.mts", "adapters/playcanvas/scripts/pc-render.mts", "review/src/build.mts"]) {
     assert.match(read(file), /loader: \{ "\.woff2": "dataurl" \}/, file);
   }

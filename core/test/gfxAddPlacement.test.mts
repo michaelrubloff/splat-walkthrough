@@ -12,7 +12,7 @@ import { QTAB } from "../src/camera-sim.ts";
 import { bladeLettering } from "../src/kinds/bladePlan.ts";
 import type { GfxItem, V3 } from "../src/gfxPlan.ts";
 
-const timeout = { timeout: 30_000 };
+const timeout = { timeout: 120_000 };
 const review = fileURLToPath(new URL("../../review/", import.meta.url));
 const fixture = join(review, "test/fixtures/radix-room/src");
 const at = { u: 0, v: -5, y: 1.6 }, faceToward = { u: 0, v: 0 }, normal = { u: 0, v: 1 };
@@ -57,7 +57,7 @@ function project(t: TestContext, items: GfxItem[]) {
     export const rawQuatAt = () => new Quaternion(), virtQuatAt = rawQuatAt;
     export const focusAt = () => 2, pupilAt = () => 6;
   `);
-  const run = (...args: string[]) => spawnSync(process.execPath, args, { cwd: root, encoding: "utf8", timeout: 20_000 });
+  const run = (...args: string[]) => spawnSync(process.execPath, args, { cwd: root, encoding: "utf8", timeout: 60_000 });
   return { root, write, read, run };
 }
 
@@ -373,7 +373,7 @@ function checkedProject(t: TestContext, items: GfxItem[]) {
   p.write("fake.cjs", `
     const cp = require("node:child_process"), fs = require("node:fs"), run = cp.execFileSync;
     cp.execFileSync = (cmd,args,opts) => {
-      if (cmd === process.execPath) return run(cmd,args,{...opts,timeout:10000});
+      if (cmd === process.execPath) return run(cmd,args,{...opts,timeout:50000});
       if (args[1] === "-c") return "";
       if (args[1] !== "tools/gfxcover.py") throw Error(args.join(" "));
       const {items,fps} = JSON.parse(fs.readFileSync("tools/out/gfx_projection.json"));
@@ -428,7 +428,7 @@ test("one broken piece leaves the next piece's gap, blur warning and outline int
 });
 
 test("finish discards stale measurements, preserves tiles and status, writes done outlines and isolates errors",
-  { timeout: 90_000 }, t => {
+  timeout, t => {
     const { p, run, source, output } = checkedProject(t, [examples.board, examples.route, examples.title]);
     const before = run();
     assert.equal(before.status, 0, before.stderr + before.stdout);

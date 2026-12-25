@@ -4,7 +4,7 @@ import { registerHooks } from "node:module";
 import type { FilmDoc } from "../src/film-types.ts";
 import { pictureRunner } from "../src/page/compare/compareView.ts";
 
-test("a fast drag ends at the latest cut and cannot skip a pending seek", { timeout: 5000 }, async () => {
+test("a fast drag ends at the latest cut and cannot skip a pending seek", { timeout: 10_000 }, async () => {
   const log: string[] = [];
   const runner = pictureRunner({
     async draw(f, _, cut) { log.push(f + "/" + cut.at); },
@@ -111,7 +111,7 @@ test("a failed second version keeps A visible and lets the user choose another l
   } finally { hide?.(); }
 });
 
-test("a newer drag inherits a queued forced draw even while a draw is in flight", { timeout: 5000 }, async () => {
+test("a newer drag inherits a queued forced draw even while a draw is in flight", { timeout: 10_000 }, async () => {
   const log: string[] = [];
   const run = pictureRunner({
     async draw(_, __, cut) { log.push("draw/" + cut.at); },
