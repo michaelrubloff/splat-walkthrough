@@ -368,8 +368,11 @@ const clockProblems = (film: FilmDoc): Map<string, string> => {
   const out = new Map<string, string>();
   const s = (t: number) => `${t.toFixed(2)} s`;
   film.track.film?.portals.forEach(({ clock, morphOnly }, i) => {
+    if (morphOnly) return;
     const open = clock.ignite + clock.openS;
-    if (!morphOnly && !(clock.close > open)) out.set(`PORTAL_KEYS[${i}]`, `PORTAL_KEYS[${i}] would start to shut at ${s(clock.close)}, before its ring is open at ${s(open)}.`);
+    // The film comes through JSON, where a time that is not a number is null.
+    if (!Number.isFinite(clock.ignite) || !Number.isFinite(clock.close)) out.set(`PORTAL_KEYS[${i}]`, `PORTAL_KEYS[${i}] would have no time: the walk does not reach the stop it is tied to.`);
+    else if (!(clock.close > open)) out.set(`PORTAL_KEYS[${i}]`, `PORTAL_KEYS[${i}] would start to shut at ${s(clock.close)}, before its ring is open at ${s(open)}.`);
   });
   // The film's own effects come first; the ones after them belong to graphics, whose times are not set here.
   film.track.fx?.items.slice(0, film.values?.effects.length ?? 0).forEach((it, i) => {

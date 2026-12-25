@@ -322,6 +322,16 @@ test("portal and effect times out of order are refused by name; one that was so 
   assert.equal((await run(odd, "LOOKS", 1, "o", 0.5)).status, "planned");
 });
 
+test("a portal whose stop the changed walk no longer reaches is refused in one line", T, async (t) => {
+  const dir = await director(t);
+  // stands in for a walk cut short at its longest length: a time tied to a stop it does not reach is not a number
+  writeFileSync(blocking(dir), readFileSync(blocking(dir), "utf8") + '\nif (PATH[1].dwell === 100) (PORTAL_KEYS[0].close as { a: unknown }).a = ["dep", 9];\n');
+  const doc = await exchangeOf(dir);
+  change(find(doc, "PATH", 1, "dwell"), 100);
+  const result = await importExchange(dir, save(dir, doc));
+  assert.deepEqual([result.status, result.refusals], ["refused", ["PORTAL_KEYS[0] would have no time: the walk does not reach the stop it is tied to."]]);
+});
+
 test("a build that fails names the numbers that were tried", T, async (t) => {
   const dir = radix(t, (s) => s + '\nif (PATH[1].u > 100) throw new Error("the walk leaves the room");\n');
   const doc = await exchangeOf(dir);
