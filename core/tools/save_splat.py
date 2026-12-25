@@ -96,6 +96,8 @@ def main(argv=None):
         ply = save(rest)
         if ply and options.format == "spz":
             to_spz(ply, options.keep_ply)
+    except KeyboardInterrupt:
+        sys.exit("save_splat.py: stopped")
     except FileNotFoundError as exc:
         sys.exit(f"save_splat.py: {exc.filename or 'node'} was not found")
     except (scanin.ScanError, OSError, ValueError) as exc:

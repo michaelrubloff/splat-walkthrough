@@ -179,6 +179,7 @@ node scripts/save-splat.mts --time 12.4 ...                                    t
 `--time` is the moment to save, in seconds of the film. `--held`, `--at`, `--until` and `--moment` say when the look
 plays, as above. `--place` picks another place's scan, `--out` another name, and `--keep-all` keeps the splats an
 effect hides. A file that exists is never replaced, and nothing is written inside `public/`.
+A save that was killed can leave a large `.scan.part-*.ply` in the output folder. Delete it once no save is running.
 
 - **Saved:** dissolve, scan, unroll, ripple, the patterns that move or recolor splats, a night's colors and lit pick,
   and settled snow. A sky file is saved beside the scan when night or snow changes it.
