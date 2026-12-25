@@ -11,7 +11,6 @@ import { pathToFileURL } from "node:url";
 import type { PageBuild } from "../src/build.mts";
 import type { FilmDoc } from "../src/film-types.ts";
 import { shownFilm } from "../src/page/lookPreview.ts";
-import { startServer } from "../src/server.mts";
 import {
   EXPORT_TIMEOUT_MS,
   extractStderrLine,
@@ -22,16 +21,21 @@ import {
 } from "../src/watch.mts";
 import {
   SAMPLE_NOTE,
+  SLOW,
   TEST_PROJECT,
+  WAIT_MS,
   directorFixture,
   editLookOffset,
   editProjectLensFov,
+  eventually,
   removeTempProject,
+  serve,
+  stubPageBuild,
   tempProject,
 } from "./helpers.mts";
 
 const REVIEW_CLI = resolve(import.meta.dirname, "..", "review.mts");
-const TEST_TIMEOUT = { timeout: 30_000 };
+const TEST_TIMEOUT = SLOW;
 const emptyBundle = (hash: string) => ({ hash, js: new Uint8Array(), report: { arrow: false, holds: [] } });
 
 type ServerState = {
@@ -47,14 +51,6 @@ type EventStream = {
 };
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-
-const waitFor = async (ready: () => boolean) => {
-  const deadline = Date.now() + 4_000;
-  while (!ready()) {
-    assert.ok(Date.now() < deadline, "timed out waiting for watch event");
-    await sleep(20);
-  }
-};
 
 const cleanupTempProject = (dir: string): void => {
   try {
@@ -126,7 +122,7 @@ const openEvents = async (url: string, includeHistory = false): Promise<EventStr
   void pump();
 
   return {
-    next: (timeoutMs = 10_000): Promise<ChangeEvent> => {
+    next: (timeoutMs = WAIT_MS): Promise<ChangeEvent> => {
       const queued = queue.shift();
       if (queued) return Promise.resolve(queued);
       return new Promise<ChangeEvent>((res, rej) => {
@@ -150,7 +146,7 @@ const openEvents = async (url: string, includeHistory = false): Promise<EventStr
   };
 };
 
-const runChild = (args: string[], timeoutMs = 15_000): Promise<{ code: number | null; stdout: string; stderr: string }> =>
+const runChild = (args: string[], timeoutMs = WAIT_MS): Promise<{ code: number | null; stdout: string; stderr: string }> =>
   new Promise((res, rej) => {
     const child = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
@@ -233,7 +229,7 @@ test("a standby child started before an edit exports the edited film", TEST_TIME
     },
   });
   t.after(() => { watcher.close(); cleanupTempProject(dir); });
-  await waitFor(() => ready.length === 2);
+  await eventually("both standbys", () => ready.length === 2);
   const { nextFov } = editProjectLensFov(dir);
   const check = await watcher.checkDraft({ kind: "dissolve", at: 2, from: [2, 0, 3], speed: 4, reach: 4 });
   assert.equal(check.ok, true);
@@ -242,9 +238,9 @@ test("a standby child started before an edit exports the edited film", TEST_TIME
   const { film } = await exported;
   assert.equal(film.track.lensFov ?? film.track.camera.hFov, nextFov);
   assert.deepEqual(answers.slice(0, 2), ["check", "export"]);
-  await waitFor(() => ready.length >= 4);
+  await eventually("a new standby for each one used", () => ready.length >= 4);
   watcher.close();
-  await waitFor(() => ready.every(child => child.exitCode !== null || child.signalCode !== null));
+  await eventually("every standby to end", () => ready.every(child => child.exitCode !== null || child.signalCode !== null));
 });
 
 test("a lost idle standby is replaced and a child lost on dispatch falls back to a fresh check", TEST_TIMEOUT, async t => {
@@ -255,13 +251,13 @@ test("a lost idle standby is replaced and a child lost on dispatch falls back to
     dispose: async () => {},
   }, () => {}, { onStandbyReady: child => ready.push(child) });
   t.after(() => { watcher.close(); cleanupTempProject(dir); });
-  await waitFor(() => ready.length === 2);
+  await eventually("both standbys", () => ready.length === 2);
   ready[0].kill();
-  await waitFor(() => ready.length === 3);
+  await eventually("a new standby for the lost one", () => ready.length === 3);
   const checking = watcher.checkDraft({ kind: "zzz" });
   ready[1].kill();
   assert.deepEqual(await checking, { ok: false, reason: 'unknown kind "zzz"' });
-  await waitFor(() => ready.length === 4);
+  await eventually("a new standby for the one lost on dispatch", () => ready.length === 4);
 });
 
 test("buildNow absorbs the matching drafts notification and still builds an outside write", TEST_TIMEOUT, async t => {
@@ -280,7 +276,7 @@ test("buildNow absorbs the matching drafts notification and still builds an outs
   await sleep(600);
   assert.equal(builds, 1);
   writeFileSync(path, "[ ]");
-  await waitFor(() => builds === 2);
+  await eventually("a build of the outside write", () => builds === 2);
 });
 
 test("film event carries per-step timings", TEST_TIMEOUT, async (t) => {
@@ -357,7 +353,7 @@ test("the watcher rechecks new files after a save, even without another notifica
   watcher.history.observe(["src"]);
   renameSync(temp, target);
   writeFileSync(join(dir, "src/notes.tmp"), "keep");
-  await waitFor(() => events.some(e => e.type === "film"));
+  await eventually("a film event", () => events.some(e => e.type === "film"));
   assert.deepEqual(events.filter(e => e.type === "error"), []);
   assert.deepEqual(watcher.history.list().map(s => s.files.map(f => f.rel)), [["src/notes.tmp"], ["src/blocking.ts"]]);
 });
@@ -382,7 +378,7 @@ test("watched film files enter history; a drafts write emits requests and starts
     });
     writeFileSync(join(dir, "src/generated/exposure.json"), "{}");
     writeFileSync(join(dir, "src/blocking.ts"), "// outside");
-    await waitFor(() => events.some(e => e.type === "film"));
+    await eventually("a film event", () => events.some(e => e.type === "film"));
     assert.deepEqual(watcher.history.list().map(s => [s.who, s.label, s.files[0].rel]), [
       ["outside", "file changed outside the window", "src/blocking.ts"],
     ]);
@@ -390,7 +386,7 @@ test("watched film files enter history; a drafts write emits requests and starts
     const previous = exports;
     events.length = 0;
     writeFileSync(join(dir, "review/drafts.json"), "[]");
-    await waitFor(() => events.some(e => e.type === "requests") && exports > previous);
+    await eventually("a requests event and an export", () => events.some(e => e.type === "requests") && exports > previous);
     await sleep(500);
     assert.equal(exports, previous + 1);
     assert.equal(watcher.history.list().length, 1, "a drafts write is not a history step: only the film file is");
@@ -438,23 +434,22 @@ test(
   TEST_TIMEOUT,
   async (t) => {
     const p = tempProject(TEST_PROJECT, { name: "watch-look" });
-    let s: Awaited<ReturnType<typeof startServer>> | undefined;
     let stream: EventStream | undefined;
-    t.after(async () => {
+    const s = await serve(t, { projectDir: p, res: "preview", open: false }, () => {
       stream?.close();
-      await s?.close();
       cleanupTempProject(p);
     });
-    s = await startServer({ projectDir: p, res: "preview", open: false });
     stream = await openEvents(s.url);
 
     const before = await fetchState(s.url);
     const bundlesBlocking = await bundleIncludesBlocking(s.url);
     const blockingPath = join(p, "src", "blocking.ts");
     const orig = readFileSync(blockingPath, "utf8");
+    const saved = performance.now();
     writeFileSync(blockingPath, editFirstLookOffset(orig, 0.5), "utf8");
 
-    const ev = await stream.next(10_000);
+    const ev = await stream.next();
+    const elapsed = performance.now() - saved;
     assert.equal(ev.type, "film");
     assert.equal(ev.engineKey, before.engineKey);
     if (bundlesBlocking) {
@@ -463,7 +458,8 @@ test(
       assert.equal(ev.bundleHash, before.bundleHash);
     }
     assert.equal(typeof ev.ms, "number");
-    assert.ok(ev.ms >= 0 && ev.ms < 15_000, `expected ms < 15000, got ${ev.ms}`);
+    // `ms` is rounded, and it is the time of the run: a part of what passed here since the save.
+    assert.ok(ev.ms >= 0 && ev.ms <= elapsed + 1, `expected at most ${elapsed} ms, got ${ev.ms}`);
 
     await sleep(600);
     assert.deepEqual(stream.drain(), []);
@@ -472,21 +468,18 @@ test(
 
 test("a lens change gives a film event with a new engine key", TEST_TIMEOUT, async (t) => {
   const p = tempProject(TEST_PROJECT, { name: "watch-lens" });
-  let s: Awaited<ReturnType<typeof startServer>> | undefined;
   let stream: EventStream | undefined;
-  t.after(async () => {
+  const s = await serve(t, { projectDir: p, res: "preview", open: false }, () => {
     stream?.close();
-    await s?.close();
     cleanupTempProject(p);
   });
-  s = await startServer({ projectDir: p, res: "preview", open: false });
   stream = await openEvents(s.url);
 
   const before = await fetchState(s.url);
   const bundlesBlocking = await bundleIncludesBlocking(s.url);
   editProjectLensFov(p);
 
-  const ev = await stream.next(10_000);
+  const ev = await stream.next();
   assert.equal(ev.type, "film");
   assert.notEqual(ev.engineKey, before.engineKey);
   if (bundlesBlocking) {
@@ -503,14 +496,11 @@ test("a lens change gives a film event with a new engine key", TEST_TIMEOUT, asy
 
 test("a change to the picture code gives a new bundle hash", TEST_TIMEOUT, async (t) => {
   const p = tempProject(TEST_PROJECT, { name: "watch-bundle" });
-  let s: Awaited<ReturnType<typeof startServer>> | undefined;
   let stream: EventStream | undefined;
-  t.after(async () => {
+  const s = await serve(t, { projectDir: p, res: "preview", open: false }, () => {
     stream?.close();
-    await s?.close();
     cleanupTempProject(p);
   });
-  s = await startServer({ projectDir: p, res: "preview", open: false });
   stream = await openEvents(s.url);
 
   const before = await fetchState(s.url);
@@ -522,7 +512,7 @@ test("a change to the picture code gives a new bundle hash", TEST_TIMEOUT, async
     "utf8",
   );
 
-  const ev = await stream.next(10_000);
+  const ev = await stream.next();
   assert.equal(ev.type, "film");
   assert.equal(ev.engineKey, before.engineKey);
   assert.notEqual(ev.bundleHash, before.bundleHash);
@@ -537,14 +527,11 @@ test(
   TEST_TIMEOUT,
   async (t) => {
     const p = tempProject(TEST_PROJECT, { name: "watch-broken" });
-    let s: Awaited<ReturnType<typeof startServer>> | undefined;
     let stream: EventStream | undefined;
-    t.after(async () => {
+    const s = await serve(t, { projectDir: p, res: "preview", open: false }, () => {
       stream?.close();
-      await s?.close();
       cleanupTempProject(p);
     });
-    s = await startServer({ projectDir: p, res: "preview", open: false });
     stream = await openEvents(s.url);
 
     const before = await fetchState(s.url);
@@ -556,7 +543,7 @@ test(
     const orig = readFileSync(blockingPath, "utf8");
     writeFileSync(blockingPath, "export const PATH: WP[] = [", "utf8");
 
-    const errEv = await stream.next(10_000);
+    const errEv = await stream.next();
     assert.equal(errEv.type, "error");
     assert.match(errEv.message, /blocking\.ts/);
     assert.equal(errEv.message.includes("\n"), false);
@@ -570,7 +557,12 @@ test(
 
     writeFileSync(blockingPath, orig, "utf8");
 
-    const okEv = await stream.next(10_000);
+    // The broken save can be reported to the watcher twice, so its error may come once more; nothing else may.
+    let okEv = await stream.next();
+    while (okEv.type === "error") {
+      assert.equal(okEv.message, errEv.message);
+      okEv = await stream.next();
+    }
     assert.equal(okEv.type, "film");
     assert.equal(okEv.engineKey, before.engineKey);
     assert.equal(okEv.bundleHash, before.bundleHash);
@@ -581,56 +573,54 @@ test(
 );
 
 test("ten saves within a second give at most two runs", TEST_TIMEOUT, async (t) => {
-  const p = tempProject(TEST_PROJECT, { name: "watch-burst" });
-  let s: Awaited<ReturnType<typeof startServer>> | undefined;
-  let stream: EventStream | undefined;
-  t.after(async () => {
-    stream?.close();
-    await s?.close();
-    cleanupTempProject(p);
-  });
-  s = await startServer({ projectDir: p, res: "preview", open: false });
-  stream = await openEvents(s.url);
-
-  const blockingPath = join(p, "src", "blocking.ts");
-  const orig = readFileSync(blockingPath, "utf8");
-
-  const started = Date.now();
-  for (let i = 1; i <= 10; i++) {
-    writeFileSync(blockingPath, editFirstLookOffset(orig, Number((i * 0.05).toFixed(2))), "utf8");
-    if (i < 10) await sleep(50);
-  }
-  const writeElapsed = Date.now() - started;
-  assert.ok(writeElapsed < 1000, `expected 10 saves within 1 s, took ${writeElapsed} ms`);
-
-  const filmEvents: ChangeEvent[] = [];
-  const deadline = started + 5000;
-  while (Date.now() < deadline) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) break;
-    try {
-      const ev = await stream.next(remaining);
-      if (ev.type === "film") filmEvents.push(ev);
-    } catch {
-      break;
+  // In fact exactly one: each save comes before the debounce of the one before it is over. The test moves the
+  // debounce's clock itself, so the machine's speed does not decide how close together the saves are.
+  const dir = mkdtempSync(join(tmpdir(), "watch-burst-"));
+  mkdirSync(join(dir, "src"));
+  mkdirSync(join(dir, "review/out"), { recursive: true });
+  writeFileSync(join(dir, "review/out/film.json"), '{"engineKey":"test"}');
+  const target = join(dir, "src/blocking.ts");
+  writeFileSync(target, "0");
+  const runs: string[] = [];
+  const watcher = watchProject(dir, {
+    rebuild: async () => {
+      runs.push(readFileSync(target, "utf8"));
+      return emptyBundle("test");
+    },
+    dispose: async () => {},
+  }, () => {}, { exportCommand: () => ({ command: process.execPath, args: ["-e", ""] }) });
+  t.after(() => { watcher.close(); rmSync(dir, { recursive: true, force: true }); });
+  // The watcher tells the history of every change it sees, just before it starts the debounce again.
+  const seen = t.mock.method(watcher.history, "observe").mock;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // setTimeout stands still from here on: wait by turns of the event loop.
+  const until = async (what: string, ok: () => boolean) => {
+    const end = performance.now() + WAIT_MS;
+    while (!ok()) {
+      assert.ok(performance.now() < end, `timed out waiting for ${what}`);
+      await new Promise((r) => setImmediate(r));
     }
+  };
+  for (let i = 1; i <= 10; i++) {
+    const before = seen.callCount();
+    writeFileSync(target, String(i));
+    await until(`the watcher to see save ${i}`, () => seen.callCount() > before);
+    assert.deepEqual(runs, [], `no run before save ${i}`);
+    t.mock.timers.tick(50);
   }
-  assert.ok(
-    filmEvents.length >= 1 && filmEvents.length <= 2,
-    `expected 1 or 2 film runs, got ${filmEvents.length}`,
-  );
+  assert.deepEqual(runs, [], "500 ms of saves, and still no run");
+  t.mock.timers.tick(200);
+  await until("the run", () => runs.length > 0);
+  assert.deepEqual(runs, ["10"], "one run, of the last save");
 });
 
 test("a note done in a terminal reaches the page's event stream", TEST_TIMEOUT, async (t) => {
   const p = tempProject(TEST_PROJECT, { name: "watch-notes" });
-  let s: Awaited<ReturnType<typeof startServer>> | undefined;
   let stream: EventStream | null = null;
-  t.after(async () => {
+  const s = await serve(t, { projectDir: p, res: "preview", open: false }, () => {
     stream?.close();
-    await s?.close();
     cleanupTempProject(p);
   });
-  s = await startServer({ projectDir: p, res: "preview", open: false });
 
   const createdRes = await fetch(s.url + "/api/notes", {
     method: "POST",
@@ -646,7 +636,7 @@ test("a note done in a terminal reaches the page's event stream", TEST_TIMEOUT, 
   const cli = await runChild([REVIEW_CLI, "notes", p, "--done", "1", "x"]);
   assert.equal(cli.code, 0, `review.mts notes failed: ${cli.stderr}`);
 
-  const ev = await stream.next(10_000);
+  const ev = await stream.next();
   assert.equal(ev.type, "notes");
 
   const listRes = await fetch(s.url + "/api/notes");
@@ -659,12 +649,7 @@ test("a note done in a terminal reaches the page's event stream", TEST_TIMEOUT, 
 
 test("/api/events enforces Host and Origin checks", TEST_TIMEOUT, async (t) => {
   const p = tempProject(TEST_PROJECT, { name: "watch-sec" });
-  let s: Awaited<ReturnType<typeof startServer>> | undefined;
-  t.after(async () => {
-    await s?.close();
-    cleanupTempProject(p);
-  });
-  s = await startServer({ projectDir: p, res: "preview", open: false });
+  const s = await serve(t, { projectDir: p, res: "preview", open: false, pageBuild: stubPageBuild() }, () => cleanupTempProject(p));
   const port = Number(new URL(s.url).port);
 
   const evilHostStatus = await new Promise<number>((res, rej) => {
@@ -692,62 +677,75 @@ test("/api/events enforces Host and Origin checks", TEST_TIMEOUT, async (t) => {
   assert.equal(evilOrigin.status, 403);
 });
 
+const hungExport = { command: process.execPath, args: ["-e", "setTimeout(() => {}, 120000)"] };
+
 test("a hung export times out at start-up and during watching without freezing later saves", TEST_TIMEOUT, async (t) => {
   assert.equal(EXPORT_TIMEOUT_MS, 60_000);
   const p = tempProject(TEST_PROJECT, { name: "watch-hang" });
   let shouldHang = true;
-  let s: Awaited<ReturnType<typeof startServer>> | undefined;
   let stream: EventStream | undefined;
-  t.after(async () => {
-    stream?.close();
-    await s?.close();
-    cleanupTempProject(p);
-  });
-  s = await startServer({
+  let limits = 0;
+  const s = await serve(t, {
     projectDir: p,
     res: "preview",
     open: false,
-    // Long enough that the real export below finishes on a slow Windows runner (one timed out at 400 ms),
-    // short enough that the hung ones still time out well inside the test's limit.
-    exportTimeoutMs: 3000,
+    pageBuild: stubPageBuild(),
+    // Read once for the start-up export and once for the watcher: only the export that hangs gets a short limit, so
+    // a slow machine cannot fail the good one. The next test has the hang during watching.
+    get exportTimeoutMs() {
+      return ++limits === 1 ? 500 : EXPORT_TIMEOUT_MS;
+    },
     exportCommand: (dir) =>
-      shouldHang
-        ? { command: process.execPath, args: ["-e", "setTimeout(() => {}, 30000)"] }
-        : { command: process.execPath, args: [REVIEW_CLI, "export", dir] },
+      shouldHang ? hungExport : { command: process.execPath, args: [REVIEW_CLI, "export", dir] },
+  }, () => {
+    stream?.close();
+    cleanupTempProject(p);
   });
   stream = await openEvents(s.url);
 
   const atStart = await fetchState(s.url);
-  assert.match(atStart.error ?? "", /^the film export timed out after /);
+  assert.equal(atStart.error, "the film export timed out after 0.5 s");
 
-  // Trigger a hung export while watching: emits an error event and does not freeze.
+  shouldHang = false;
+  const blockingPath = join(p, "src", "blocking.ts");
+  writeFileSync(blockingPath, editFirstLookOffset(readFileSync(blockingPath, "utf8"), 0.5), "utf8");
+  assert.equal((await stream.next()).type, "film");
+  assert.equal((await fetchState(s.url)).error, null);
+});
+
+test("a save whose export hangs gives a timeout error, and the next save is exported", TEST_TIMEOUT, async (t) => {
+  const p = tempProject(TEST_PROJECT, { name: "watch-hang-later" });
+  let shouldHang = true;
+  const events: ChangeEvent[] = [];
+  const watcher = watchProject(p, stubPageBuild(), (e) => events.push(e), {
+    // Read before each export: only one that hangs gets a short limit.
+    get exportTimeoutMs() {
+      return shouldHang ? 500 : EXPORT_TIMEOUT_MS;
+    },
+    exportCommand: (dir) =>
+      shouldHang ? hungExport : { command: process.execPath, args: [REVIEW_CLI, "export", dir] },
+  });
+  t.after(() => { watcher.close(); cleanupTempProject(p); });
   const blockingPath = join(p, "src", "blocking.ts");
   const orig = readFileSync(blockingPath, "utf8");
   writeFileSync(blockingPath, editFirstLookOffset(orig, 0.25), "utf8");
+  await eventually("the hung export to be reported", () => events.some((e) => e.type === "error"));
+  assert.equal(events.some((e) => e.type === "film"), false);
 
-  const hangEv = await stream.next(10_000);
-  assert.equal(hangEv.type, "error");
-  assert.match(hangEv.message, /^the film export timed out after /);
-
-  // Next save with a working export succeeds and recovers. Windows can report the first save twice, so a
-  // second hung run may still report its timeout first: skip those, but only timeouts, and only a few.
   shouldHang = false;
   writeFileSync(blockingPath, editFirstLookOffset(orig, 0.5), "utf8");
-
-  let okEv = await stream.next(10_000);
-  for (let late = 0; okEv.type === "error" && late < 3; late++) {
-    assert.match(okEv.message, /^the film export timed out after /);
-    okEv = await stream.next(10_000);
+  await eventually("a film event", () => events.some((e) => e.type === "film"));
+  // The first save can be reported twice, so a second hung run may still end in between: only timeouts, though.
+  for (const e of events) {
+    if (e.type === "error") assert.equal(e.message, "the film export timed out after 0.5 s");
   }
-  assert.equal(okEv.type, "film");
-  const after = await fetchState(s.url);
-  assert.equal(after.error, null);
+  assert.equal(events.at(-1)?.type, "film");
 });
 
 test("runExportChild ignores stdout and keeps only the last 64 KB of stderr", TEST_TIMEOUT, async () => {
   await assert.rejects(
     runExportChild(process.cwd(), {
-      timeoutMs: 5000,
+      timeoutMs: WAIT_MS,
       exportCommand: () => ({
         command: process.execPath,
         args: [
@@ -770,35 +768,32 @@ test(
   TEST_TIMEOUT,
   async (t) => {
     const p = tempProject(TEST_PROJECT, { name: "watch-rename" });
-    let s: Awaited<ReturnType<typeof startServer>> | undefined;
     let stream: EventStream | undefined;
-    t.after(async () => {
+    const s = await serve(t, { projectDir: p, res: "preview", open: false }, () => {
       stream?.close();
-      await s?.close();
       cleanupTempProject(p);
     });
-    s = await startServer({ projectDir: p, res: "preview", open: false });
     stream = await openEvents(s.url);
 
     const srcDir = join(p, "src");
     const awayDir = join(p, "src_away");
     renameSync(srcDir, awayDir);
 
-    const lostEv = await stream.next(10_000);
+    const lostEv = await stream.next();
     assert.equal(lostEv.type, "error");
     assert.equal(lostEv.message, "stopped watching src: watching again when it is back");
 
     await sleep(250);
     renameSync(awayDir, srcDir);
 
-    const recoveredEv = await stream.next(10_000);
+    const recoveredEv = await stream.next();
     assert.equal(recoveredEv.type, "film");
 
     const blockingPath = join(p, "src", "blocking.ts");
     const orig = readFileSync(blockingPath, "utf8");
     writeFileSync(blockingPath, editFirstLookOffset(orig, 0.75), "utf8");
 
-    const editEv = await stream.next(10_000);
+    const editEv = await stream.next();
     assert.equal(editEv.type, "film");
   },
 );
@@ -808,14 +803,11 @@ test(
   TEST_TIMEOUT,
   async (t) => {
     const p = tempProject(TEST_PROJECT, { name: "watch-noop" });
-    let s: Awaited<ReturnType<typeof startServer>> | undefined;
     let stream: EventStream | undefined;
-    t.after(async () => {
+    const s = await serve(t, { projectDir: p, res: "preview", open: false }, () => {
       stream?.close();
-      await s?.close();
       cleanupTempProject(p);
     });
-    s = await startServer({ projectDir: p, res: "preview", open: false });
     stream = await openEvents(s.url, true);
 
     const blockingPath = join(p, "src", "blocking.ts");
@@ -825,7 +817,7 @@ test(
     // No film event; the pages are told only that the film files' versions moved (they refresh the film's sourceVersions).
     // "versions" comes once the export and the page bundle are done, which can take over a second on a CI runner: wait
     // for it rather than for a fixed time, then make sure nothing (a film event) follows.
-    const seen = [await stream.next(10_000), await stream.next(10_000)];
+    const seen = [await stream.next(), await stream.next()];
     await sleep(500);
     assert.deepEqual([...seen, ...stream.drain()], [{ type: "history" }, { type: "versions" }]);
 
@@ -839,7 +831,7 @@ test(
     // A real look change still emits a film event.
     writeFileSync(blockingPath, editFirstLookOffset(orig, 0.45), "utf8");
     assert.equal((await stream.next()).type, "history");
-    const ev = await stream.next(10_000);
+    const ev = await stream.next();
     assert.equal(ev.type, "film");
   },
 );
@@ -865,7 +857,7 @@ test("a change during a run starts exactly one more run", TEST_TIMEOUT, async (t
   let maxConcurrent = 0;
   const runStartedWaiters: Array<(n: number) => void> = [];
 
-  const waitForRunStart = (targetCount: number, timeoutMs = 10_000): Promise<void> => {
+  const waitForRunStart = (targetCount: number, timeoutMs = WAIT_MS): Promise<void> => {
     if (startedRuns >= targetCount) return Promise.resolve();
     return new Promise<void>((res, rej) => {
       const timer = setTimeout(() => {
@@ -883,7 +875,7 @@ test("a change during a run starts exactly one more run", TEST_TIMEOUT, async (t
     });
   };
 
-  const waitForFilmCount = (targetCount: number, timeoutMs = 10_000): Promise<void> => {
+  const waitForFilmCount = (targetCount: number, timeoutMs = WAIT_MS): Promise<void> => {
     const count = () => events.filter((e) => e.type === "film").length;
     if (count() >= targetCount) return Promise.resolve();
     return new Promise<void>((res, rej) => {
@@ -946,13 +938,7 @@ test("a change during a run starts exactly one more run", TEST_TIMEOUT, async (t
 
   // Wait until run #1's export has written o = 0.2 while rebuild #1 keeps run #1 in flight.
   const filmJsonPath = join(p, "review", "out", "film.json");
-  const exportDeadline = Date.now() + 10_000;
-  while (readFileSync(filmJsonPath).equals(initialExport.json)) {
-    if (Date.now() >= exportDeadline) {
-      throw new Error("timed out waiting for run #1 export to finish");
-    }
-    await sleep(25);
-  }
+  await eventually("run #1 to have written its film", () => !readFileSync(filmJsonPath).equals(initialExport.json));
 
   // Make three edits while run #1 is still in flight.
   writeFileSync(blockingPath, editFirstLookOffset(orig, 0.3), "utf8");
@@ -1004,13 +990,8 @@ test("watchDirectoryTree keeps firing across atomic renames, subsequent writes, 
     () => {},
   );
 
-  const waitForMatch = async (pred: (name: string) => boolean, label: string): Promise<void> => {
-    const deadline = Date.now() + 5_000;
-    while (!seen.some(pred)) {
-      assert.ok(Date.now() < deadline, `timed out waiting for watch event: ${label} (seen: ${seen.join(", ")})`);
-      await sleep(20);
-    }
-  };
+  const waitForMatch = (pred: (name: string) => boolean, label: string): Promise<void> =>
+    eventually(`the watch event of ${label}`, () => seen.some(pred));
 
   // Atomic replace #1 (matches editBlocking / POST /api/background & POST /api/shape).
   const tmp1 = join(root, ".blocking.1.tmp");
@@ -1045,26 +1026,23 @@ test("watchDirectoryTree keeps firing across atomic renames, subsequent writes, 
   await waitForMatch((n) => n === "extra/item.ts", "write inside newly created subdirectory");
 });
 
-test("saving a look sends one film event with the film's own keys and the look's new key", { timeout: 60_000 }, async (t) => {
+test("saving a look sends one film event with the film's own keys and the look's new key", TEST_TIMEOUT, async (t) => {
   const p = await directorFixture();
-  let s: Awaited<ReturnType<typeof startServer>> | undefined;
   let stream: EventStream | undefined;
-  t.after(async () => {
-    stream?.close();
-    await s?.close();
-    cleanupTempProject(p);
-  });
   const file = join(p, "src/looks/blue.json");
   const look = (fall: number) => JSON.stringify({ format: "splat-walkthrough-look", version: 1, id: "blue", name: "Blue", view: 4,
     effects: [{ kind: "night", fall }] });
   mkdirSync(join(p, "src/looks"));
   writeFileSync(file, look(2));
-  s = await startServer({ projectDir: p, res: "preview", open: false });
-  const film = async () => (await fetch(s!.url + "/api/film")).json() as Promise<FilmDoc>;
+  const s = await serve(t, { projectDir: p, res: "preview", open: false }, () => {
+    stream?.close();
+    cleanupTempProject(p);
+  });
+  const film = async () => (await fetch(s.url + "/api/film")).json() as Promise<FilmDoc>;
   const before = await film();
   stream = await openEvents(s.url);
   writeFileSync(file, look(3));
-  const ev = await stream.next(20_000);
+  const ev = await stream.next();
   assert.equal(ev.type, "film");
   const after = await film();
   for (const key of ["engineKey", "compileKey", "viewKey", "sceneKey", "walkKey", "fxKey"] as const) {
@@ -1074,21 +1052,18 @@ test("saving a look sends one film event with the film's own keys and the look's
   assert.notEqual(after.looks![0].fxKey, before.looks![0].fxKey);
 });
 
-test("a new look can be previewed at once, and its undo step is its own, below a film edit made right after it", { timeout: 60_000 }, async (t) => {
+test("a new look can be previewed at once, and its undo step is its own, below a film edit made right after it", TEST_TIMEOUT, async (t) => {
   const p = await directorFixture();
-  let s: Awaited<ReturnType<typeof startServer>> | undefined;
   let stream: EventStream | undefined;
-  t.after(async () => {
-    stream?.close();
-    await s?.close();
-    cleanupTempProject(p);
-  });
   const saveLook = (id: string) => writeFileSync(join(p, `src/looks/${id}.json`), JSON.stringify({
     format: "splat-walkthrough-look", version: 1, id, name: id, view: 4, effects: [{ kind: "night", fall: 2 }] }));
-  s = await startServer({ projectDir: p, res: "preview", open: false });
-  const film = async () => (await fetch(s!.url + "/api/film")).json() as Promise<FilmDoc>;
+  const s = await serve(t, { projectDir: p, res: "preview", open: false }, () => {
+    stream?.close();
+    cleanupTempProject(p);
+  });
+  const film = async () => (await fetch(s.url + "/api/film")).json() as Promise<FilmDoc>;
   const steps = async () => {
-    const got = await (await fetch(s!.url + "/api/v1/history")).json() as { steps: { files: { rel: string }[] }[] };
+    const got = await (await fetch(s.url + "/api/v1/history")).json() as { steps: { files: { rel: string }[] }[] };
     return got.steps.map(step => step.files.map(f => f.rel));
   };
   const before = await film();
@@ -1099,7 +1074,7 @@ test("a new look can be previewed at once, and its undo step is its own, below a
   // The history holds a file it has not seen before; the window must not wait for that.
   mkdirSync(join(p, "src/looks"));
   saveLook("blue");
-  assert.equal((await stream.next(20_000)).type, "film");
+  assert.equal((await stream.next()).type, "film");
   const after = await film();
   assert.equal(after.looks!.find(l => l.id === "blue")?.problem, null);
   assert.notEqual(shownFilm(after, "blue").fxKey, after.fxKey);
@@ -1111,8 +1086,7 @@ test("a new look can be previewed at once, and its undo step is its own, below a
   // A film edit inside the hold: the look is filed first, so undo takes back the edit and keeps the look.
   saveLook("dusk");
   writeFileSync(blocking, source + "// edited\n");
-  const deadline = Date.now() + 10_000;
-  while ((await steps()).length < 3 && Date.now() < deadline) await sleep(50);
+  await eventually("three undo steps", async () => (await steps()).length >= 3);
   assert.deepEqual(await steps(), [["src/blocking.ts"], ["src/looks/dusk.json"], ["src/looks/blue.json"]]);
 });
 
@@ -1145,7 +1119,7 @@ test("rapid atomic edits from another process give no error event, and the last 
   t.after(() => { writer.kill(); });
   const [code] = await once(writer, "exit");
   assert.equal(code, 0);
-  await waitFor(() => built === String(edits));
+  await eventually("the last edit to be built", () => built === String(edits));
   const last = watcher.history.list().flatMap(step => step.files).find(file => file.rel === "src/blocking.ts");
   assert.equal(last?.after, createHash("sha256").update(String(edits)).digest("hex"));
   assert.deepEqual(errors, []);
