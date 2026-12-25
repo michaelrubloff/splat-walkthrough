@@ -140,9 +140,10 @@ export function createComparison(e: Engine, defs: VersionDef[]): Comparison {
     dropWeather();
   }
   function dropWeather() {
-    if (!e.weather || e.effects?.weather || versions.some(v => v.state.effects?.weather)) return;
-    e.weather.dispose();
+    if (e.effects?.weather || versions.some(v => v.state.effects?.weather)) return;
+    e.weather?.dispose();
     e.weather = undefined;
+    e.air = undefined;
   }
   try {
     for (const def of defs) versions.push(mount(e, def));

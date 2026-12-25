@@ -174,9 +174,20 @@ test("a version with fog carries its own problem, and the shared fog targets go 
   restored();
   const dispose = t.mock.fn();
   e.weather = { dispose } as unknown as Engine["weather"];
+  e.air = {} as unknown as Engine["air"];
   await c.replace(0, { ...a, id: "other" });
   assert.equal(dispose.mock.callCount(), 0);
+  assert.ok(e.air);
   await c.replace(1, b);
   assert.equal(dispose.mock.callCount(), 1);
   assert.equal(e.weather, undefined);
+  assert.equal(e.air, undefined, "the next foggy version reads the map again");
+  // Closing with a foggy version still showing frees them too.
+  await c.replace(1, fog);
+  e.weather = { dispose } as unknown as Engine["weather"];
+  e.air = {} as unknown as Engine["air"];
+  c.dispose();
+  assert.equal(dispose.mock.callCount(), 2);
+  assert.equal(e.weather, undefined);
+  assert.equal(e.air, undefined);
 });
