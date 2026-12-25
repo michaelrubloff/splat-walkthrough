@@ -7,6 +7,8 @@ usage: python -I tools/parity.py run --base <ref|folder> --branch <ref|folder> -
 
   run     render the kit's films on both sides and compare. Writes report.md and results.json to --out, with a
           side-by-side crop (base, branch, difference) for each frame that differs.
+          The report is kept up to date while it runs, so a run that stops for any reason leaves one, marked NOT COMPLETE.
+          A browser or server that does not start is tried once more, and the report says so.
           Exit code: 0 all identical, 1 a difference, 2 something could not be compared, 75 the GPU stayed in use
     --base, --branch  a commit, branch or tag of this repository, or a checkout folder (uncommitted changes included)
     --kit             the kit's folder; default: the SPLAT_PARITY_KIT environment variable
@@ -41,8 +43,10 @@ import signal
 import subprocess
 import sys
 import tarfile
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+import traceback
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -54,7 +58,6 @@ ROOT = Path(__file__).resolve().parent.parent
 SIDES = ("base", "branch")
 CHECKS = ("frames", "window", "time")
 BENCH_FRAMES, ROUNDS = 60, 3
-NO_BROWSER = "while trying to connect to the browser"  # Remotion, after 25 s; nothing was drawn yet
 
 
 class ParityError(Exception):
@@ -213,11 +216,28 @@ def plan(films, checks, adapters, backends):
 
 
 class Run:
-    def __init__(self, a, films, units, work, temp, out):
-        self.a, self.units, self.work, self.temp, self.out = a, units, work, temp, out
+    def __init__(self, a, films, units, out):
+        self.a, self.units, self.out, self.work, self.temp = a, units, out, None, None
         self.films = {film["name"]: film for film in films}
-        self.kit, self.checkouts, self.rows, self.live = Path(a.kit).resolve(), {}, [], set()
+        self.kit, self.checkouts, self.live = Path(a.kit).resolve(), {}, set()
         self.count, self.stopping = 0, False
+        self.found, self.retries, self.saving = {}, [], threading.Lock()  # rows by the unit's id; first tries that did not start
+        self.started = time.monotonic()
+        self.info = {"base": a.base, "branch": a.branch, "gpu": "not read", "quick": a.quick, "checks": a.checks,
+                     "backends": a.backends}
+
+    @property
+    def rows(self):
+        return [row for unit in self.units for row in self.found.get(id(unit), [])]
+
+    def save(self, stopped=None):
+        """Write the report of what is compared so far. `stopped` says why that is not all."""
+        info = {**self.info, "seconds": round(time.monotonic() - self.started, 1), "retries": self.retries,
+                "notCompared": [unit for unit in self.units if id(unit) not in self.found]}
+        if stopped:
+            info["stopped"] = stopped
+        compare.write_report(self.out, info, self.rows)
+        return info
 
     def project(self, side, unit):
         adapter = unit["engine"] if unit["check"] == "frames" else "hyperframes"
@@ -260,12 +280,14 @@ class Run:
         queue = f" after {end['waited']:.0f} s behind other renders" if end.get("waited", 0) >= 1 else ""
         print(f"  {tag}: {end['state']} in {end.get('seconds', 0):.0f} s{queue} (process {end['pid']})", flush=True)
         if end["state"] != "done":
-            if retry and end["state"] == "failed" and NO_BROWSER in handle.log.read_text(encoding="utf-8", errors="replace"):
-                print("  the browser did not start in time on this busy machine: trying once more", flush=True)
-                return self.job(unit, side, bench, retry=False)
             log = self.out / "logs" / f"{tag}.txt"
             log.parent.mkdir(exist_ok=True)
             shutil.copyfile(handle.log, log)
+            reason = jobs.start_failure(log.read_text(encoding="utf-8", errors="replace")) if end["state"] == "failed" else None
+            if reason and retry and not self.stopping:
+                print(f"  it did not start: trying once more ({reason[:160]})", flush=True)
+                self.retries.append({**unit, "side": side, "reason": reason, "log": f"logs/{log.name}"})
+                return self.job(unit, side, bench, retry=False)
             raise ParityError(f"{side}: {end['error']} (logs/{log.name})")
         return end["result"]
 
@@ -273,8 +295,10 @@ class Run:
         return self.out / "frames" / f"{unit['check']}-{unit['film']}-{unit['engine'].replace(' ', '-')}-{unit['backend']}" / side
 
     def both(self, unit, pool):
-        """Run a unit on both sides, and return their results by side."""
+        """Run a unit on both sides, and return their results by side. Both end before a failure of one is raised, so that
+        no render of this unit goes on beside the next."""
         pending = {side: pool.submit(self.job, unit, side) for side in SIDES}
+        wait(pending.values())
         return {side: future.result() for side, future in pending.items()}
 
     def compare_frames(self, unit, results):
@@ -305,17 +329,28 @@ class Run:
             rows = action()
         except (ParityError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
             rows = [{**unit, "status": "failed", "error": str(exc)}]
+        except Exception as exc:  # a fault of this tool costs one comparison, not the run
+            traceback.print_exc()
+            rows = [{**unit, "status": "failed", "error": f"{type(exc).__name__}: {exc}"}]
+        if self.stopping and any(row["status"] == "failed" for row in rows):
+            return  # it was canceled, so it says nothing about the pictures
+        same = lambda retry: all(retry[key] == unit[key] for key in unit)
+        if again := sorted({retry["side"] for retry in self.retries if same(retry)}):
+            rows = [{**row, "retried": again} for row in rows]
+        with self.saving:
+            self.found[id(unit)] = rows
+            try:
+                self.save("it is still running, or it was ended from outside.")
+            except OSError as exc:
+                print(f"the report could not be updated now: {exc}", file=sys.stderr)
         for row in rows:
             print(f"{row['check']} {row['film']} {row['engine']} {row['backend']} {row.get('frame', '')}: {compare.cell(row)}", flush=True)
-        return rows
 
     def execute(self):
-        found = {}
-
         def stream(units, renders):
             for unit in units:
                 if not self.stopping:
-                    found[id(unit)] = self.attempt(unit, lambda: self.compare_frames(unit, self.both(unit, renders)))
+                    self.attempt(unit, lambda: self.compare_frames(unit, self.both(unit, renders)))
         shared = [unit for unit in self.units if unit["check"] != "time"]
         alone = [unit for unit in shared if unit["engine"] == "hyperframes"]
         with ThreadPoolExecutor(1) as single, ThreadPoolExecutor(self.a.parallel) as several, ThreadPoolExecutor(2) as streams:
@@ -330,7 +365,8 @@ class Run:
         for future in pending:
             future.result()
         for unit in self.units:
-            self.rows += self.attempt(unit, lambda: self.measure(unit)) if unit["check"] == "time" else found[id(unit)]
+            if unit["check"] == "time":
+                self.attempt(unit, lambda: self.measure(unit))
 
     def stop(self):
         self.stopping = True
@@ -357,20 +393,20 @@ def check(a):
     if out.exists() and any(out.iterdir()):
         raise ParityError(f"{out} is not empty; choose a new folder")
     out.mkdir(parents=True, exist_ok=True)
-    started = time.monotonic()
-    work = claim_work(Path(a.kit).resolve() / "work")
-    temp = claim_temp(Path(a.kit).resolve() / "work/temp")
-    run, info = Run(a, films, units, work, temp, out), {}
+    run = Run(a, films, units, out)
+    info, stopped = run.info, None
     try:
+        run.work = claim_work(run.kit / "work")
+        run.temp = claim_temp(run.kit / "work/temp")
         for side in SIDES:
-            run.checkouts[side], info[side] = resolve_side(getattr(a, side), work / f"{side}-source")
+            run.checkouts[side], info[side] = resolve_side(getattr(a, side), run.work / f"{side}-source")
             print(f"{side}: {info[side]}", flush=True)
         if note := behind(a.base, a.branch):
             info["note"] = note
             print(note, flush=True)
         run.prepare()
         prepared = time.monotonic()
-        print(f"{len(units)} comparisons, prepared in {prepared - started:.0f} s", flush=True)
+        print(f"{len(units)} comparisons, prepared in {prepared - run.started:.0f} s", flush=True)
         with gpulock.hold(f"render check {a.branch}", a.wait * 60):
             info["gpu"] = gpu_load()
             print(f"GPU: {info['gpu']}", flush=True)
@@ -379,17 +415,29 @@ def check(a):
                 run.execute()
             finally:
                 run.stop()
-        info.update(prepareSeconds=round(prepared - started, 1), gpuSeconds=round(time.monotonic() - locked, 1),
-                    seconds=round(time.monotonic() - started, 1), quick=a.quick, checks=a.checks, backends=a.backends)
-        compare.write_report(out, info, run.rows)
+        info.update(prepareSeconds=round(prepared - run.started, 1), gpuSeconds=round(time.monotonic() - locked, 1))
+    except BaseException as exc:
+        stopped = f"{type(exc).__name__}{f': {exc}' if str(exc) else ''}."
+        raise
     finally:
-        remove(work)
-        shutil.rmtree(temp, ignore_errors=True)
-        for folder in sorted([out / "frames", *(out / "frames").rglob("*")], reverse=True):
+        try:
+            info = run.save(stopped)
+            print(f"{out / 'report.md'}\n{compare.markdown(info, run.rows).splitlines()[2]}", flush=True)
+        finally:
+            clean(run)
+    return compare.verdict(run.rows)
+
+
+def clean(run):
+    """Delete the run's work folders, and the picture folders that it emptied."""
+    if run.work:
+        remove(run.work)
+    if run.temp:
+        shutil.rmtree(run.temp, ignore_errors=True)
+    if (run.out / "frames").is_dir():
+        for folder in sorted([run.out / "frames", *(run.out / "frames").rglob("*")], reverse=True):
             if folder.is_dir() and not any(folder.iterdir()):
                 folder.rmdir()
-    print(f"{out / 'report.md'}\n{compare.markdown(info, run.rows).splitlines()[2]}")
-    return compare.verdict(run.rows)
 
 
 def interrupted(*_):
@@ -441,6 +489,9 @@ def main(argv=None):
         return gpulock.BUSY
     except (ParityError, kit.KitError, deps.DepsError, OSError) as exc:
         print(f"parity: {exc}", file=sys.stderr)
+        return 2
+    except Exception:  # Python's own exit code for this is 1, which here means a difference
+        traceback.print_exc()
         return 2
 
 

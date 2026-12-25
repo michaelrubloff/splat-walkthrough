@@ -407,7 +407,8 @@ class RunTests(Folder):
         env.start()
         self.addCleanup(env.stop)
 
-    def check(self, *args, branch_pixel=100, fail=False, hang=False, no_browser=0):
+    def check(self, *args, branch_pixel=100, fail=False, hang=False, no_browser=0,
+              message="Timed out after 25000 ms while trying to connect to the browser!", unit=None):
         """Run the command with fake renders: the branch's pictures hold `branch_pixel` in one place."""
         def fake_start(folder, action, *, timeout, patience, **spec):
             pixel = branch_pixel if f"{os.sep}branch{os.sep}" in spec["project"] else 100
@@ -418,7 +419,9 @@ class RunTests(Folder):
             code += "sys.exit(4)" if fail else "time.sleep(120)" if hang else ""
             self.renders += 1
             if self.renders <= no_browser:
-                code = "import sys; print('Timed out " + parity.NO_BROWSER + "'); sys.exit(1)"
+                code = f"import sys; print({message!r}); sys.exit(1)"
+            if unit:
+                unit(self.renders)
             return real(folder, "commands", timeout=timeout, commands=[
                 [sys.executable, "-c", code, spec["out"], str(pixel), ",".join(map(str, spec["frames"]))]])
         real, self.renders = jobs.start, 0
@@ -432,7 +435,13 @@ class RunTests(Folder):
         return code
 
     def results(self):
-        return json.loads((self.out / "results.json").read_text(encoding="utf-8"))["results"]
+        return self.record()["results"]
+
+    def record(self):
+        return json.loads((self.out / "results.json").read_text(encoding="utf-8"))
+
+    def report(self):
+        return (self.out / "report.md").read_text(encoding="utf-8")
 
     def test_identical(self):
         self.assertEqual(self.check("--quick"), 0)
@@ -454,8 +463,78 @@ class RunTests(Folder):
     def test_a_browser_that_did_not_start_is_tried_once_more(self):
         self.assertEqual(self.check("--films", "plain-chambers", "--parallel", "1", no_browser=1), 0)
         self.assertEqual(self.renders, 3)
+        self.assertEqual([(retry["side"], retry["film"]) for retry in self.record()["retries"]], [("base", "plain-chambers")])
+        self.assertTrue((self.out / self.record()["retries"][0]["log"]).is_file())
+        self.assertIn("1 retried", self.report())
+        self.assertIn("| identical; retried: base |", self.report())
         shutil.rmtree(self.out)
         self.assertEqual(self.check("--films", "plain-chambers", "--parallel", "1", no_browser=9), 2)
+        self.assertEqual(self.renders, 4)
+        self.assertRegex(self.report(), r"\*\*FAILED\*\*.*retried: base, branch \|")
+
+    def test_only_a_start_up_failure_is_tried_again(self):
+        started = "[splat] gpu: webgpu, software=false\n"
+        for message, renders in (("Error: listen EADDRINUSE: address already in use 127.0.0.1:3000", 3),
+                                 ("port 4700 is in use: pass --port with another number", 3),
+                                 ("Failed to launch the browser process!", 3),
+                                 (parity.jobs.NOT_STARTED + ": DevTools connection failed", 3),
+                                 (started + "Failed to launch the browser process!", 2),
+                                 ("The page crashed", 2)):
+            with self.subTest(message):
+                shutil.rmtree(self.out, ignore_errors=True)
+                code = self.check("--films", "plain-chambers", "--parallel", "1", no_browser=1, message=message)
+                self.assertEqual((self.renders, code), (renders, 0 if renders == 3 else 2))
+
+    def test_a_difference_is_not_tried_again(self):
+        self.assertEqual(self.check("--films", "plain-chambers", branch_pixel=101), 1)
+        self.assertEqual((self.renders, self.record()["retries"]), (2, []))
+
+    def test_an_unexpected_error_costs_only_its_own_comparison(self):
+        def broken(render):
+            if render == 1:
+                raise KeyError("state")
+        self.assertEqual(self.check("--films", "plain-chambers,plain-queensboro", "--parallel", "1", unit=broken), 2)
+        self.assertEqual(sorted({row["status"] for row in self.results()}), ["failed", "identical"])
+        self.assertIn("KeyError: 'state'", self.report())
+
+    def test_a_run_that_stops_still_reports_what_it_compared(self):
+        compared = compare.compare
+        for error, code in ((RuntimeError("the disk went away"), 2), (KeyboardInterrupt(), None)):
+            with self.subTest(error):
+                shutil.rmtree(self.out, ignore_errors=True)
+                calls = []
+
+                def then_stop(*args):
+                    calls.append(args)
+                    return compared(*args)
+
+                def sleep(seconds):  # the main thread's wait: stop there, once the first film is compared
+                    real_sleep(seconds)
+                    if seconds == 0.2 and self.rows_on_disk():
+                        raise error
+                real_sleep = time.sleep
+                with mock.patch.object(compare, "compare", side_effect=then_stop), mock.patch.object(parity.time, "sleep", side_effect=sleep), \
+                        mock.patch("traceback.print_exc"):
+                    run = lambda: self.check("--kinds", "plain,night,snow", "--parallel", "1")
+                    if code is None:
+                        self.assertRaises(KeyboardInterrupt, run)
+                    else:
+                        self.assertEqual(run(), code)
+                record, report = self.record(), self.report()
+                self.assertEqual(record["exitCode"], 2)
+                self.assertIn("identical", {row["status"] for row in record["results"]})
+                self.assertTrue(record["notCompared"])
+                self.assertIn("**NOT COMPLETE**", report)
+                self.assertIn(str(error) or "KeyboardInterrupt", report)
+
+    def rows_on_disk(self):
+        return (self.out / "results.json").is_file() and len(self.record()["results"]) >= 3
+
+    def test_a_run_that_cannot_start_says_so_in_a_report(self):
+        with mock.patch.object(parity.Run, "prepare", side_effect=parity.ParityError("no install")):
+            self.assertEqual(self.check("--films", "plain-chambers"), 2)
+        self.assertIn("no install", self.report())
+        self.assertEqual((self.record()["exitCode"], len(self.record()["notCompared"])), (2, 1))
 
     def test_a_hung_render_times_out(self):
         self.assertEqual(self.check("--films", "plain-chambers", "--timeout", "2", hang=True), 2)
@@ -494,6 +573,11 @@ class SideTests(Folder):
         self.git("add", ".")
         self.git("commit", "-q", "-m", "First")
         kit.write(self.repo / "core/a.txt", "two\n")
+        self.addCleanup(self.make_writable)  # git's own files are read-only, and Windows does not delete such files
+
+    def make_writable(self):
+        for path in (self.repo / ".git").rglob("*"):
+            path.chmod(0o700)
 
     def test_a_ref_is_exported_and_a_folder_is_used_as_it_is(self):
         root, label = parity.resolve_side("HEAD", self.folder / "base", self.repo)

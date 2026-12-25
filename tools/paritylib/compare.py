@@ -1,6 +1,10 @@
 """Comparing two pictures byte for byte, and writing what a check found as Markdown and JSON."""
 import json
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from paritylib import jobs
 
 CROP = (480, 270)
 
@@ -75,13 +79,17 @@ def compare_times(base, branch, slower_percent):
             "changePercent": round(change, 1), "note": f"{a:.2f} ms, then {b:.2f} ms a frame ({change:+.1f}%)"}
 
 
-def verdict(rows):
-    """0 when all is identical, 1 for any difference, 2 when something could not be compared."""
+def verdict(rows, stopped=None):
+    """0 when all is identical, 1 for any difference, 2 when something could not be compared or the run `stopped` early."""
     states = {row["status"] for row in rows}
-    return 2 if not rows or "failed" in states else 1 if "different" in states else 0
+    return 2 if stopped or not rows or "failed" in states else 1 if "different" in states else 0
 
 
 def cell(row):
+    return outcome(row) + (f"; retried: {', '.join(row['retried'])}" if row.get("retried") else "")
+
+
+def outcome(row):
     if row["status"] == "failed":
         return "**FAILED**: " + " ".join(row["error"].split())[:160].replace("|", "/")
     if row["check"] == "time":
@@ -101,13 +109,24 @@ def cell(row):
 def markdown(run, rows):
     count = lambda state: sum(row["status"] == state for row in rows)
     frames = any(row["check"] != "time" for row in rows)
-    result = {0: "all identical" if frames else "not slower", 1: "DIFFERENT", 2: "NOT COMPLETE"}[verdict(rows)]
+    stopped, retries, waiting = run.get("stopped"), run.get("retries", []), run.get("notCompared", [])
+    result = {0: "all identical" if frames else "not slower", 1: "DIFFERENT", 2: "NOT COMPLETE"}[verdict(rows, stopped)]
+    named = lambda unit: f"{unit['check']} {unit['film']} {unit['engine']} {unit['backend']}"
+    plain = lambda text: " ".join(text.split())[:300]
     lines = ["# Render check", "", f"**{result}**: {count('identical')} identical, {count('different')} different, "
-             f"{count('failed')} failed, in {run['seconds'] / 60:.1f} min.", "",
+             f"{count('failed')} failed{f', {len(retries)} retried' if retries else ''}"
+             f"{f', {len(waiting)} comparisons not made' if waiting else ''}, in {run['seconds'] / 60:.1f} min.", "",
              f"- Base: {run['base']}", f"- Branch: {run['branch']}", f"- GPU at the start: {run['gpu']}", "",
              "| Check | Film | Engine | Backend | Frame | Result |", "|---|---|---|---|---|---|"]
     if run.get("note"):
         lines[-2:-2] = [f"**{run['note']}**", ""]
+    if stopped:
+        lines[4:4] = [f"**The run stopped early: {plain(stopped)}** The table holds what it compared until then.", ""]
+    if waiting:
+        lines[-2:-2] = ["Not compared:", "", *(f"- {named(unit)}" for unit in waiting), ""]
+    if retries:
+        lines[-2:-2] = ["Tried a second time, because the browser or the server did not start:", "",
+                        *(f"- {named(retry)}, {retry['side']}: {plain(retry['reason'])} ([log]({retry['log']}))" for retry in retries), ""]
     for row in rows:
         lines.append(f"| {row['check']} | {row['film']} | {row['engine']} | {row['backend']} | {row.get('frame', '')} | {cell(row)} |")
     return "\n".join(lines) + "\n"
@@ -115,8 +134,6 @@ def markdown(run, rows):
 
 def write_report(folder, run, rows):
     folder = Path(folder)
-    with open(folder / "report.md", "w", encoding="utf-8", newline="\n") as stream:
-        stream.write(markdown(run, rows))
-    with open(folder / "results.json", "w", encoding="utf-8", newline="\n") as stream:
-        json.dump({**run, "exitCode": verdict(rows), "results": rows}, stream, indent=2)
-        stream.write("\n")
+    jobs.write_text(folder / "report.md", markdown(run, rows))
+    jobs.write_text(folder / "results.json",
+                    json.dumps({**run, "exitCode": verdict(rows, run.get("stopped")), "results": rows}, indent=2) + "\n")

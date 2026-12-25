@@ -6,6 +6,7 @@ when the process that asked for it is gone. On Windows a job object does this ev
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -17,6 +18,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import gpulock
 
 WINDOWS = sys.platform == "win32"
+NOT_STARTED = "[parity] the review window or its browser did not start"  # review/scripts/parity-window.mts prints it
+START_FAILURES = re.compile("|".join((
+    re.escape(NOT_STARTED), "while trying to connect to the browser", "Failed to launch the browser process",
+    "waiting for the WS endpoint URL", "EADDRINUSE", r"\bport \d+ is in use")))
 _job_handle = None  # Windows ends every process in the job when this handle closes
 
 
@@ -43,6 +48,15 @@ def read_json(path):
         return gpulock.patiently(lambda: json.loads(Path(path).read_text(encoding="utf-8")), (PermissionError, ValueError))
     except FileNotFoundError:
         return None
+
+
+def start_failure(log):
+    """The line of a failed job's log that says its browser or server did not start, or None. Once a page has named its
+    GPU it did start, and what failed after that is never taken for this."""
+    if re.search(r"\[(splat|review)\] gpu:", log):
+        return None
+    line = next((line for line in log.splitlines() if not line.startswith("$ ") and START_FAILURES.search(line)), None)
+    return line and " ".join(re.sub(r"\x1b\[[\d;]*m", "", line).split())
 
 
 def contain():

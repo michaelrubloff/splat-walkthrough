@@ -45,6 +45,8 @@ Set `SPLAT_PARITY_KIT` to that folder. The three checks used most, each with a n
   to use as `--base` instead.
 - `--quick` runs three films instead of all. `--backends webgl2` forces WebGL2. `--help` lists the rest.
 - Read `report.md`. For each frame that differs it gives the largest and mean pixel difference and a crop of both sides.
+- A run that stops early still leaves a report, marked NOT COMPLETE, and does not exit 0. A browser that did not start is
+  tried once more and the report says "retried". Pictures that differ are never tried again.
 - Only one check uses the GPU at a time on a machine. For any other GPU work beside it, take the same lock:
   `python -I tools/gpulock.py run -- <command>`.
 - The films are in `tools/paritylib/films/`, with walks that fit the Queensboro Plaza and Chambers Street scans. For your
