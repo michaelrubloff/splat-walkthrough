@@ -82,6 +82,7 @@ export function makeLantern(x: Ctx, it: LanternItem): Built {
     halo.opacityNode = facing.pow(2).mul(level).mul(0.16);
     return halo;
   }, true);
+  for (const mesh of meshes) mesh.userData.lanternLevel = level; // for a test to read back
   x.e.scene.add(root);
 
   const step = (s: number) => {

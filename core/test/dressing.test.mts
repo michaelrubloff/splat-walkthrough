@@ -51,9 +51,9 @@ await import("../src/phone.ts"); // Register the phone's projection.
 const { buildGfx, mainFacing } = await import("../src/gfx.ts");
 const { faceOf, festoonFrame, festoonLightLine, festoonPoints, lanternLightAt, lightSpots, settled, tickerFrame, world } = await import("../src/gfxPlan.ts");
 const { anchorRoom, inFrame, resolveGfx } = await import("../src/gfxResolve.ts");
-const { budgetLights, lightsLine, spillGain } = await import("../src/lightBudget.ts");
+const { budgetLights, lightsLine, spillGain, spillTint } = await import("../src/lightBudget.ts");
 const { FESTOON_DESIGN_IDS, festoonLayout, festoonState } = await import("../src/kinds/festoonPlan.ts");
-const { LANTERN_DESIGN_IDS, lanternLayout } = await import("../src/kinds/lanternPlan.ts");
+const { LANTERN_DESIGN_IDS, lanternLayout, lanternState } = await import("../src/kinds/lanternPlan.ts");
 hook.deregister();
 
 const limit = { timeout: 60_000 };
@@ -94,7 +94,7 @@ const shown = (gfx: Roots) => meshesOf(gfx).filter(mesh => { let ok = true; mesh
 const stateOf = ({ e, gfx }: { e: Engine; gfx: Roots }) => {
   for (const root of gfx.objects) root.updateMatrixWorld(true);
   return JSON.stringify([meshesOf(gfx).map(mesh => [mesh.visible, mesh.matrixWorld.elements, String(mesh.geometry.drawRange.count),
-    mesh instanceof THREE.InstancedMesh ? [...mesh.instanceMatrix.array, ...(mesh.userData.festoonLit ?? [])] : 0]),
+    mesh instanceof THREE.InstancedMesh ? [...mesh.instanceMatrix.array, ...(mesh.userData.festoonLit ?? [])] : 0, mesh.userData.lanternLevel?.value ?? 0]),
     e.pieceLights?.slots.map(s => [s.radiance.value.toArray(), s.sphere.value.toArray(), s.span.value.toArray()])],
   (_, v) => typeof v === "number" ? +v.toFixed(6) + 0 : v);
 };
@@ -242,6 +242,106 @@ test("a lit lantern lights the wall beside it and not a floor 4 m below", limit,
     assert.ok(spillGain([light], [at[0] + 0.3, at[1], at[2]], [-1, 0, 0], 0) > 0.2, design);
     assert.ok(spillGain([light], [at[0], at[1] - 4, at[2]], [0, 1, 0], 0) < 0.05, design);
   }
+});
+
+// ------------------------------------------------------------------------------------------------ what is drawn
+type Graph = { traverse(fn: (n: { value?: unknown; attribute?: unknown }) => void): void };
+/** Every value a node graph reads: a uniform's number, an attribute's array. */
+const reads = (node: unknown) => {
+  const nodes = new Set<unknown>(), arrays = new Set<unknown>();
+  (node as Graph).traverse(n => {
+    nodes.add(n);
+    for (const v of [n.value, n.attribute] as { array?: unknown }[]) if (v && typeof v === "object" && v.array) arrays.add(v.array);
+  });
+  return { nodes, arrays };
+};
+const surfaceOf = (mesh: InstanceType<typeof THREE.Mesh>) => fitSurfaces.get(mesh.material as InstanceType<typeof THREE.Material>)!;
+const glowing = (gfx: Roots) => meshesOf(gfx).filter(m => surfaceOf(m).elementMask);
+type Level = { value: number };
+
+test("a lantern's drawn lamp is dark before on, lit after it, and dark for good when its bulb is dead", limit, async t => {
+  for (const design of LANTERN_DESIGN_IDS) for (const make of [lantern, onWall]) {
+    const it = make({ design, t0: 0, on: 3, treat: [] }), { gfx } = await build([it], t), lamps = glowing(gfx);
+    assert.equal(lamps.length, { carriage: 3, opalGlobe: 2, paper: 2 }[design], design);
+    const level = lamps[0].userData.lanternLevel as Level;
+    for (const mesh of lamps) {
+      const { emission } = surfaceOf(mesh), { opacityNode } = mesh.material as InstanceType<typeof THREE.MeshBasicNodeMaterial>;
+      assert.equal(mesh.userData.lanternLevel, level);
+      assert.ok(reads(emission).nodes.has(level), `${design}: its glow follows the lamp`);
+      if (opacityNode) assert.ok(reads(opacityNode).nodes.has(level), `${design}: so does its haze`);
+    }
+    for (const [at, value] of [[0, 0], [2.99, 0], [3.1, lanternState(it, 3.1).lit], [3.3, 1], [8, 1], [1, 0]]) {
+      gfx.update(at);
+      assert.equal(level.value, value, `${design} at ${at} s`);
+    }
+    assert.ok(lanternState(it, 3.1).lit > 0.3);
+  }
+  const drawn = await Promise.all(Array.from({ length: 30 }, async (_, seed) => {
+    const { e, gfx } = await build([lantern({ treat: ["deadBulbs"], seed: seed * 7919 })], t);
+    gfx.update(8);
+    assert.equal((glowing(gfx)[0].userData.lanternLevel as Level).value, Number(power(e) > 0), "the glass and the scan agree");
+    return power(e) > 0;
+  }));
+  assert.equal(new Set(drawn).size, 2);
+});
+
+test("a hanging lantern swings about its hook as planned while its fixing stays still, and a globe on a wall is stiff", limit, async t => {
+  for (const design of LANTERN_DESIGN_IDS) for (const make of [lantern, onWall]) {
+    const it = make({ design, wind: 1, treat: [] }), { gfx } = await build([it], t);
+    const hanging = glowing(gfx)[0].parent!, stiff = make === onWall && design === "opalGlobe";
+    const [fixing, ...more] = meshesOf(gfx).filter(m => m.parent !== hanging);
+    assert.ok(fixing && more.length === 0, "all but the fixing hangs");
+    const still = fixing.matrixWorld.clone(), leans: number[] = [];
+    for (const s of [2, 2.4, 3.1, 5.6]) {
+      gfx.update(it.t0 + s);
+      fixing.updateWorldMatrix(true, false);
+      if (leans.length) assert.deepEqual(fixing.matrixWorld.elements, still.elements);
+      still.copy(fixing.matrixWorld);
+      leans.push(hanging.rotation.x);
+      assert.ok(Math.abs(hanging.rotation.x - lanternState(it, s).swing) < 1e-9);
+      assert.deepEqual(hanging.position.toArray(), lanternLayout(it).pivot);
+    }
+    if (stiff) assert.deepEqual(leans.map(v => v + 0), [0, 0, 0, 0]);
+    else assert.ok(Math.max(...leans) - Math.min(...leans) > 0.01, `${design}: ${leans}`);
+  }
+});
+
+test("every glowing part of a string follows its own bulb, and only the failing one stutters, in the glass as in the light", limit, async t => {
+  for (const design of FESTOON_DESIGN_IDS) for (const treat of [[], ["flicker"], ["flicker", "deadBulbs"]]) {
+    const { gfx } = await build([festoon({ design, treat, seed: 3 })], t), lamps = glowing(gfx), { festoonLit, festoonFails } = lamps[0].userData;
+    assert.equal(lamps.length, { filament: 3, shaded: 4, opal: 2 }[design]);
+    gfx.update(8);
+    const fails = [...festoonFails as Float32Array], lit = [...festoonLit as Float32Array];
+    assert.equal(fails.filter(v => v === 1).length, Number(treat.length > 0));
+    assert.equal(fails.filter(v => v === 0).length, fails.length - Number(treat.length > 0));
+    if (treat.length) assert.equal(lit[fails.indexOf(1)], 1, "a bulb that is lit");
+    for (const mesh of lamps) {
+      const s = surfaceOf(mesh), { nodes, arrays } = reads(s.emission);
+      assert.ok(arrays.has(festoonLit), `${design}: its glow follows its bulb`);
+      assert.equal(nodes.has(s.clock), treat.length > 0, `${design}: it stutters by the film's clock`);
+      assert.equal(arrays.has(festoonFails), treat.length > 0, `${design}: at the failing bulb alone`);
+    }
+  }
+  for (const design of LANTERN_DESIGN_IDS) for (const treat of [[], ["flicker"]]) {
+    const { gfx } = await build([lantern({ design, treat })], t);
+    for (const mesh of glowing(gfx)) assert.equal(reads(surfaceOf(mesh).emission).nodes.has(surfaceOf(mesh).clock), treat.length > 0, design);
+  }
+});
+
+test("a string's light has the color of the bulbs that are lit", limit, async t => {
+  const it = festoon({ t0: 0, on: 2, treat: ["festive"], seed: 3 }), { e, gfx } = await build([it], t);
+  const { festoonLit, festoonTints } = glowing(gfx)[0].userData as { festoonLit: Float32Array; festoonTints: Float32Array };
+  assert.ok(glowing(gfx).every(mesh => reads(surfaceOf(mesh).emission).arrays.has(festoonTints)), "the glass has them too");
+  const share = (c: number[]) => c.map(v => v / (c[0] + c[1] + c[2]));
+  const seen = [2.05, 2.2, 2.35, 8].map(at => {
+    gfx.update(at);
+    const total = festoonLit.reduce((a, b) => a + b, 0);
+    const lit = spillTint([0, 1, 2].map(k => festoonLit.reduce((sum, w, i) => sum + w * festoonTints[3 * i + k], 0) / total) as V3);
+    const light = share(e.pieceLights!.slots[0].radiance.value.toArray());
+    share(lit).forEach((v, k) => assert.ok(Math.abs(light[k] - v) < 1e-4, `at ${at} s: ${light} for ${share(lit)}`));
+    return light;
+  });
+  assert.ok(Math.abs(seen[0][0] - seen[3][0]) > 0.02, "the first bulb's color is not the whole string's");
 });
 
 test("nine strings share a film's eight lights, and the log says which merged", limit, async t => {

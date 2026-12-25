@@ -133,7 +133,7 @@ export function makeFestoon(x: Ctx, it: FestoonItem): Built {
   const halo = lamp(tint().mul(level()), { color: [0, 0, 0], roughness: 0.9, seeThrough: true, haloOnly: true });
   halo.opacityNode = facing.pow(2).mul(level()).mul(0.22);
   place(parts.halo, halo, true);
-  for (const mesh of instanced) Object.assign(mesh.userData, { festoonLit: lit.array }); // for a test to read back
+  for (const mesh of instanced) Object.assign(mesh.userData, { festoonLit: lit.array, festoonTints: tints.array, festoonFails: fails.array }); // for a test to read back
   x.e.scene.add(root);
 
   // ------------------------------------------------------------------------------------------------ the frame's state
