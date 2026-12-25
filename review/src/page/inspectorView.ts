@@ -41,6 +41,7 @@ const EFFECT_NUMBERS: Record<string, string[]> = {
   ripple: ["speed", "amp", "wave", "life"],
   pattern: ["ramp"],
   morph: ["dur", "radius", "softness"],
+  grade: ["grow", "clearS", "amount", "saturation"],
 };
 const LIVE_KEYS: Record<string, string[]> = { morph: ["radius", "softness"] }; // Morph Lab uniforms
 const MORPH_LAB_SETTINGS = "settings";

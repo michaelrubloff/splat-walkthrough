@@ -39,6 +39,21 @@ test("fieldsFor: a dissolve gets its classic numbers, never a point", TEST_TIMEO
   }
 });
 
+test("fieldsFor: a grade offers its times, amount and saturation", TEST_TIMEOUT, async () => {
+  const dir = await directorFixture();
+  try {
+    const film = await buildFilm(dir);
+    const library = libraryForFilm(film).entries;
+    const block = segments(film, "effects").find((s) => s.ref?.list === "EFFECTS" && s.ref.index === 0)!;
+    const grade = { kind: "grade", at: 1, grow: 3, clear: 8, clearS: 2, amount: 0.7, saturation: 1.5 };
+    film.values!.effects[0] = grade;
+    const fields = fieldsFor(block, film, library);
+    assert.deepEqual(fields.map((f) => [f.label, f.value, f.live]), [["grow", 3, false], ["clearS", 2, false], ["amount", 0.7, false], ["saturation", 1.5, false]]);
+  } finally {
+    removeTempProject(dir);
+  }
+});
+
 test("fieldsFor: a pattern's Morph Lab settings are live; its ramp is classic", TEST_TIMEOUT, async () => {
   const dir = await directorFixture();
   try {
