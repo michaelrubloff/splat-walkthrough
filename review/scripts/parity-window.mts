@@ -60,5 +60,7 @@ try {
 }
 // The process ends by itself: process.exit() right after a fetch can end Node 24 on Windows with 0xC0000409 in place of
 // the exit code. The requests, the event stream and the DevTools socket ended with `stop`, the browser is closed. Should
-// something still hold on, this ends the process late.
-setTimeout(() => process.exit(), 10_000).unref();
+// something still hold on, this says so and ends the process late.
+setTimeout(() => {
+  process.stderr.write("[parity] something was still open 10 s after the end, so the process was stopped\n", () => process.exit());
+}, 10_000).unref();
