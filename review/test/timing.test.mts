@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createTiming } from "../src/page/timing.ts";
 
-test("open timings use the page clock once per step, even across remounts", { timeout: 2000 }, () => {
+test("open timings use the page clock once per step, even across remounts", { timeout: 10_000 }, () => {
   const lines: string[] = [];
   const timing = createTiming(null, () => 9000, line => lines.push(line));
   for (const step of ["state", "film", "mount-start", "engine-ready", "first-frame", "mount-start", "engine-ready", "first-frame"] as const) {

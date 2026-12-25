@@ -57,6 +57,16 @@ items renders exactly as it always did, in every engine (`[gfx-idle]`).
   6. Before the full render, the two-still test (Working habits). Then send a preview (the usual 1080p render,
      checked with `tools/shotqa.py`) and take notes: "lower", "larger text", "bring it in later". Update `STATE.md`.
      Change the numbers, run step 4 again, look again.
+- **Does it touch?** For each piece `gfx-add` measures the gap from its back, rods, post or pin to the scan: air is
+  positive, sunk is negative, and past the limit (0.03 m, more on a rough surface) is a `WARNING`. It never moves the
+  piece or changes the exit code: report the warning and offer the fix. `tools/out/gfx/placement.jpg` shows each piece as
+  its outline over the frame (dashed where the scan covers it; paint, routes and the foot of a standing piece are not
+  tested for cover and are never dashed, so look at the stills), an enlarged crop, and a cut through the splats at its
+  worst point with the gap as an orange bar. A red point has no captured surface near it: a rod in open air, or a
+  hole in the scan. The outline is the piece's face drawn level: a hung piece can lean up to 2 degrees, a title's
+  width is an estimate, and a neon's backing is not outlined. The gap is measured on the splats that placed the
+  piece, so a new piece reads near zero at its middle (a wall piece about 0.01 m). It finds loose corners and rods,
+  curved walls and the results of an edit; whether the piece is on the right object is for your eye `[gfx-contact]`.
 - **A ticker** is the one to reach for when the user wants something that looks like it belongs to the place: a
   real display, not a caption. Only where it hangs is measured (two ends just clear of what it runs behind or under,
   and a height under the structure: `tools/vclear.py`); the message, the bullets' colors and the LED color are the
@@ -68,7 +78,8 @@ items renders exactly as it always did, in every engine (`[gfx-idle]`).
 - **The look.** `textured: true` (the default) paints each plate with grain, uneven shading, a folded edge and
   screws, and softens its text a little, so it reads as an object in the place. Colors come from `src/brand.json`.
   The fonts are Google Fonts families named in `gfxItems.ts` (use the brand's); the graphics load them themselves,
-  the same way in every engine, and the render stops rather than draw a fallback (`[gfx-font]`).
+  the same way in every engine, and the render stops rather than draw a fallback (`[gfx-font]`). Archivo and Source
+  Sans 3 ship in `src/fonts/` and render offline; any other family is fetched at every render.
 - **Every render:** the pop check as usual (`tools/shotqa.py` runs it); one frame rendered alone must be the frame
   of the full run (`[pure-time]`).
 - **Depth of field.** Fitted items share the scan's focus. With the original unfitted designs, the default
