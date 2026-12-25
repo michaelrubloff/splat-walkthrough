@@ -5,6 +5,8 @@
     "scripts/glslCpu.mts",
     "scripts/fxKernel.mts",
     "scripts/plyRows.mts",
+    "scripts/splatPlan.mts",
+    "scripts/save-splat.mts",
     "src/gfxAdd.ts",
     "src/gfxAddReport.ts",
     "src/gfxAddFootprint.ts",
@@ -13,6 +15,7 @@
     "test/glslCpu.test.mts",
     "test/fxKernel.test.mts",
     "test/plyRows.test.mts",
+    "test/saveSplat.test.mts",
     "../review/src/core-json.d.ts"
   ]
 }
