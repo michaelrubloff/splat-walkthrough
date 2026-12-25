@@ -53,8 +53,8 @@ else:
 bed = None
 if os.path.exists("public/ambience.wav"):
     bed, _ = effectsound.film_bed("public/ambience.wav")  # the bed itself, for a film with no cues
-elif effectsound.asked():
-    print("WARNING: there is no public/ambience.wav, so the effects' sounds (src/blocking.ts SOUNDS) are not in this mix")
+elif effectsound.asked() is not False:
+    print("WARNING: there is no public/ambience.wav, so any effects' sounds (src/blocking.ts SOUNDS) are not in this mix")
 
 # 1) voice
 pre = "highpass=f=70,acompressor=threshold=-22dB:ratio=2.5:attack=10:release=150:makeup=1"

@@ -141,6 +141,13 @@ class StandInTests(unittest.TestCase):
             self.assertEqual(r.returncode, 1)
             self.assertIn("public/ambience.wav is missing", r.stderr)
 
+    def test_cues_built_by_code_with_no_bed_are_not_dropped_in_silence(self):
+        (self.root / "public/ambience.wav").unlink()
+        (self.root / "src/blocking.ts").write_text(FILM + "export const SOUNDS = made();\n", encoding="utf-8")
+        got, _, r = record(self.root, "mixvo")
+        self.assertIn("WARNING", r.stdout)
+        self.assertEqual(got["exit"], 0)
+
 
 def cue(sound, t0, t1, key="ripple#0:start", **more):
     return dict({"key": key, "from": "EFFECTS[0]", "sound": sound, "steady": sound in ("hush", "wind"), "t0": t0, "t1": t1, "gain": 0}, **more)

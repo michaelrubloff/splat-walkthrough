@@ -153,6 +153,35 @@ class DocumentTests(unittest.TestCase):
         (self.root / "src/blocking.ts").unlink()
         self.assertEqual(self.bed().stdout, "('public/none.wav', None)\nFalse\n")
 
+    def test_a_list_that_cannot_be_read_here_is_never_taken_for_an_empty_one(self):
+        forms = ('export { SOUNDS } from "./cues.ts";', 'export { list as SOUNDS } from "./cues.ts";',
+                 'export const SOUNDS: { on: string; gain?: number }[] = [{ on: "effects" }];',
+                 'export const SOUNDS: SoundCue[] = [].concat([{ on: "effects" }]);', "export const SOUNDS = []\n  .concat(more);",
+                 'export const SOUNDS: SoundCue[] = [];\nSOUNDS.push({ on: "effects" });', "export const { SOUNDS } = cues;",
+                 "export let SOUNDS: SoundCue[];\nSOUNDS = made();", "export const SOUNDS = [...base];",
+                 "export const SOUNDS: SoundCue[] = [] as SoundCue[] || made();")
+        for text in forms:
+            with self.subTest(text=text):
+                self.write("src/blocking.ts", text)
+                (self.root / "tools/out/sound.json").unlink(missing_ok=True)
+                r = self.bed()  # not exported: said, one way or the other
+                self.assertIn("node scripts/export-timeline.mts", r.stdout + r.stderr)
+                self.write("tools/out/sound.json", "{")  # exported: read, so a broken one is refused
+                self.assertEqual(self.bed().returncode, 1)
+        self.write("src/blocking.ts", 'export * from "./cues.ts";\n')  # it may bring SOUNDS: the export knows
+        self.assertEqual(self.bed().returncode, 1)
+        (self.root / "tools/out/sound.json").unlink()
+        self.assertEqual(self.bed().stdout, "('public/none.wav', None)\nFalse\n")
+
+    def test_plainly_empty_lists(self):
+        self.write("tools/out/sound.json", "{")  # reading it would fail
+        for text in ("export const SOUNDS: { on: string; gain?: number }[] = [];", "export const SOUNDS = []\nexport const A = 1;",
+                     "export const SOUNDS = [] satisfies SoundCue[];", "export const SOUNDS = [] as const, B = 2;",
+                     "export const SOUNDS: SoundCue[] = []", "const SOUNDS: SoundCue[] = [];  // SOUNDS.push(x)\n"):
+            with self.subTest(text=text):
+                self.write("src/blocking.ts", text)
+                self.assertEqual(self.bed().stdout, "('public/none.wav', None)\nFalse\n")
+
     def test_cues_that_match_nothing_cost_nothing(self):
         self.write("tools/out/sound.json", json.dumps(doc()))
         r = self.bed()

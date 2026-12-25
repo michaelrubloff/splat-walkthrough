@@ -196,8 +196,15 @@ def fail(why):
     sys.exit(f"FAIL: {why}")
 
 
+# SOUNDS where it is declared, up to its "="; its type may hold one level of braces. Then what makes the list plainly empty:
+# nothing in it, at most a cast after it, and there the statement ends.
+_DECLARED = r"\b(?:const|let|var)\s+SOUNDS\s*(?::(?:[^={};]|\{[^={}]*\})*)?=\s*"
+_EMPTY = (_DECLARED + r"\[\s*\](?:\s*\b(?:as|satisfies)\b(?:[\w$.\[\] ]|<[\w$. ]*>)*)?"
+          r"[^\S\n]*(?:[;,]|\Z|\n\s*(?:[\w$@;,}]|\Z))")
+
+
 def asked():
-    """Does src/blocking.ts have SOUNDS? True, False, or None when the list is not written out there."""
+    """Does src/blocking.ts have SOUNDS? True, False, or None when it cannot be told here: only the export runs the code."""
     try:
         with open("src/blocking.ts", encoding="utf-8-sig", errors="replace") as f:
             source = f.read()
@@ -205,10 +212,12 @@ def asked():
         return False
     plain = re.sub(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|//[^\n]*|/\*.*?\*/',
                    lambda m: " " if m[0].startswith("/") else '""', source, flags=re.S)
-    m = re.search(r"\b(?:const|let|var)\s+SOUNDS\b[^=;]*=\s*(\[\s*[\]{]?)?", plain)
-    if not m or (m[1] or "").endswith("]"):
+    named = len(re.findall(r"\bSOUNDS\b", plain))
+    if not named:  # `export *` may bring it from another file; the export leaves sound.json only for a film with cues
+        return None if re.search(r"\bexport\s*\*\s*from\b", plain) and os.path.exists(DOC) else False
+    if named == 1 and re.search(_EMPTY, plain):
         return False
-    return True if (m[1] or "").endswith("{") else None
+    return True if re.search(_DECLARED + r"\[\s*\{", plain) else None
 
 
 def _number(x, low, high):
