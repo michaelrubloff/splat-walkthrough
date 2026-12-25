@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -78,6 +78,13 @@ test("a timer started before the clock is stopped can still be cleared, and both
   t.mock.timers.tick(5);
   assert.deepEqual(fired, ["late"]);
   t.mock.timers.reset();
+  assert.deepEqual([globalThis.setTimeout, globalThis.clearTimeout], real);
+});
+
+test("the clock is not stopped for a test that is already over", { timeout: 10_000 }, (t) => {
+  const real = [globalThis.setTimeout, globalThis.clearTimeout];
+  const over = { signal: AbortSignal.abort(), mock: t.mock } as unknown as TestContext;
+  assert.throws(() => stopTimeouts(over), /the test is over/);
   assert.deepEqual([globalThis.setTimeout, globalThis.clearTimeout], real);
 });
 

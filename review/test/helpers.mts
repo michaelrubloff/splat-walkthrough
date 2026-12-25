@@ -107,9 +107,10 @@ export const serve = async (
  * process, and its `clearTimeout` ignores a timer that was started before it. A connection an earlier test's `fetch`
  * left open can close meanwhile: its keep-alive timer would then stay on and throw, seconds later, once the connection
  * is garbage collected. So a real timer is still cleared for real here. `t.mock.timers.reset()`, or the test's end,
- * puts both functions back.
+ * puts both functions back. A test that has run out of time has had its end, so nothing would: it is refused.
  */
 export const stopTimeouts = (t: TestContext): void => {
+  if (t.signal.aborted) throw new Error("the test is over: its clock is not stopped");
   const clearReal = globalThis.clearTimeout;
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const clearMocked = globalThis.clearTimeout;

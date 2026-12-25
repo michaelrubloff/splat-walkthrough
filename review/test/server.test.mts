@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { createServer as createHttpServer, request as httpRequest } from "node:http";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
+import { createServer as createHttpServer, request as httpRequest, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -1134,15 +1135,23 @@ for (const [kind, res, startSize, width] of [
   });
 }
 
-test("compare builds once on demand, refreshes, and preserves film bytes", TEST_TIMEOUT, async t => {
+test("compare builds once on demand for two requests at once, refreshes, and preserves film bytes", TEST_TIMEOUT, async t => {
   const p = tempProject(TEST_PROJECT);
   let builds = 0, disposed = false, changed = false;
+  // The first build ends only when the server has taken both of the first two requests, so the second finds it running.
+  let asked = 0, release = () => {};
+  const bothAsked = new Promise<void>(resolve => { release = resolve; });
+  const onRequest = (message: unknown) => {
+    if ((message as { request: IncomingMessage }).request.url === "/compare.js" && ++asked === 2) setImmediate(release);
+  };
+  subscribe("http.server.request.start", onRequest);
+  t.after(() => { unsubscribe("http.server.request.start", onRequest); });
   const running = await serve(t, { projectDir: p, open: false, compareBuild: {
     changed: () => changed,
     async rebuild() {
       builds++;
       changed = false;
-      await new Promise<void>(resolve => setImmediate(resolve));
+      await bothAsked;
       if (builds === 3) throw Error("<script>bad</script>\nsecond line");
       return { hash: "compare", js: Buffer.from("compare" + builds), report: { arrow: false, holds: [] } };
     },
