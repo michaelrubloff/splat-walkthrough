@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -195,6 +196,22 @@ class CleanTests(unittest.TestCase):
                 after = files(project)
                 removed = {k for k in before if k not in after}
                 self.assertEqual(removed, {p.relative_to(project).as_posix() for p in made[category]})
+
+    def test_clean_keeps_other_films_linked_scan_cache_readable(self):
+        capture = self.project / "public/scene.ply"
+        capture.write_bytes(b"ply\nformat ascii 1.0\nelement vertex 0\nend_header\n")
+        os.utime(capture, (1700000000, 1700000000))
+        cache = Path(f"review/out/scan-cache/scene.ply.{capture.stat().st_size}-1700000000000.swscan")
+        original = write(self.project / cache, b"decoded")
+        subprocess.run([sys.executable, "-I", ROOT / "tools/new_scan.py", "--name", "copy",
+                        "--parent", self.folder, "--from", self.project, "--ply", capture],
+                       capture_output=True, check=True, timeout=15)
+        shared = self.folder / "copy" / cache
+        self.assertTrue(original.samefile(shared))
+        subprocess.run([sys.executable, "-I", ROOT / "tools/clean.py", self.project, "--caches", "--apply"],
+                       capture_output=True, check=True, timeout=15)
+        self.assertFalse(original.exists())
+        self.assertEqual(shared.read_bytes(), b"decoded")
 
     def test_the_scan_and_public_are_untouched(self):
         self.own_node_modules()

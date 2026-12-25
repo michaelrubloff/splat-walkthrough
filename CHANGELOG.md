@@ -10,6 +10,14 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- A film can start from a compressed PLY, SPZ, SOG (`.sog` or its `meta.json`), `.splat`, `.ksplat`, LCC or LCC2 scan. `new_scan.py --scan <file>` converts it to a standard PLY beside the project and links that; `--ply` still works. The scan itself is never changed, and a second film reuses the converted file `[scan-formats]`. A plain PLY is linked as before, with no conversion and no download.
+- The first scan that needs converting downloads the converter, `splat-transform` 3.13.1. It takes about 250 MB in `~/splat-engines` (`SPLAT_ENGINES` moves it), once per machine.
+- These formats store rounded values, so some quality is lost. Use the original PLY if you have it. On Queensboro Plaza (10,911,308 splats), converting a 273 MB SPZ v4 produced a 2.58 GB PLY.
+- SPZ v4, SOG, compressed PLY and `.splat` passed CPU survey checks on Queensboro Plaza. `.ksplat`, LCC and LCC2 remain untested on real captures. Check the first survey views closely.
+- LCC and LCC2 scans hold several levels of detail. The tools list them and take the finest one that suits the graphics card; `--lod <n>` picks another (0 is the finest). A sky stored in the scan is linked with it.
+- `tools/addplace.py` takes the same formats for a second place or a sky. Run `tools/engine_sync.py` to give an existing project this version.
+- A film made with `--from` on the same linked scan also shares the review window's saved decoded scan, if there is one, so its first open is fast.
+- The review window's saved decoded scan now follows the exact Radix build, not only its version number. The first open of each project after this update decodes the scan once more.
 - `gfx-add --stills-only` now runs `export-gfx` and `gfxcover` before rendering stills, prints the full check report, and exits 1 on `FAIL` without rewriting `src/gfxItems.ts` or saved sizes.
 - Pylon drawing fixes: `parkTimber` post grain now runs vertically along the post (finger boards keep horizontal grain), and `transitEnamel`'s rule under the color band stays inside the inset border.
 - First-write sizing in `gfx-add`: unposted labels use the walk floor on uneven or uncaptured ground instead of stopping (switching such a label to a post or placard later requires rerunning with measured ground or `--ground`); pylons shrink capitals down to 24 px where read (at least 0.10 m) to fit 1.4 m (drafting from `--set` lines/arrows and offering a new fit on rebuild without changing a saved size) and narrow rows whose font measures wider than planned; hung boards pick the largest scale within 3 m when capitals still reach 24 px. Saved entries keep their dimensions on rebuild.
