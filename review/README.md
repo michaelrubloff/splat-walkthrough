@@ -83,6 +83,7 @@ node <skill>/review/review.mts exchange import [project] --file <file> [--apply]
 - A field with `"edit": false` cannot be changed here, and `why` says so in one line: a computed number, for example, or one the film does not use.
 - A time tied to a stop is the offset `o` from that stop, so it stays tied. A change of 0.0005 or less is dropped, and a new value is rounded to 0.001 (meters, seconds or m/s).
 - The camera follows from the walk. Move waypoints and points to look at, import, and export again for the new camera.
+- `export` replaces an earlier exchange file, but not one with a change (a field with `base`) that the film does not have yet, nor any other kind of file. Import first, or give another name with `--out`.
 
 `import` is a dry run that lists each change, such as `PATH[1] u 4.3 -> 4.512`, and the film's new length. `--apply` writes. It builds the changed film in a temporary copy first and refuses a change that does not build. It writes nothing if the film has another value than `base`, or if a number the file lists is gone. The earlier files are kept in `review/out/exchange-before/`, and an open window shows the write as an outside change that it can undo. It does not check the new route against the walls: run the walk checks again.
 

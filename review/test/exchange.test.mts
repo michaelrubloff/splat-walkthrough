@@ -119,3 +119,32 @@ test("a project that does not build writes no file", T, async (t) => {
   await assert.rejects(writeExchange(dir), /the walk is not ready/);
   assert.ok(!existsSync(join(dir, "review", "out", "exchange.json")));
 });
+
+test("an export replaces only an exchange file whose changes are all in the film", T, async (t) => {
+  const dir = project(t, RADIX_FIXTURE);
+  const { file, doc } = await writeExchange(dir);
+  const text = readFileSync(file, "utf8");
+  await writeExchange(dir); // an untouched export is replaced
+  assert.equal(readFileSync(file, "utf8"), text);
+
+  const kept = async (path: string, content: string, why: RegExp): Promise<void> => {
+    writeFileSync(path, content);
+    await assert.rejects(writeExchange(dir, path), why);
+    assert.equal(readFileSync(path, "utf8"), content);
+    assert.deepEqual(readdirSync(join(path, "..")).filter((f) => f.endsWith(".tmp")), []);
+  };
+  const edited = structuredClone(doc);
+  const u = field(edited, "PATH", 1, "u")!;
+  Object.assign(u, { base: u.value, value: 1.7 });
+  await kept(file, formatExchange(edited), /holds a change that is not in the film: PATH\[1\] u\. .*--out/);
+  Object.assign(u, { base: 1.2, value: 1.5 }); // the film has this value already
+  writeFileSync(file, formatExchange(edited));
+  await writeExchange(dir);
+  assert.equal(readFileSync(file, "utf8"), text);
+
+  const scene = join(dir, "src", "scene.json");
+  await kept(scene, readFileSync(scene, "utf8"), /scene\.json is not an exchange file.*--out/);
+  await kept(join(dir, "notes.txt"), "mine\n", /is not an exchange file/);
+  await kept(join(dir, "odd.json"), JSON.stringify({ ...doc, fields: [null] }), /is not an exchange file/);
+  await kept(join(dir, "later.json"), JSON.stringify({ ...doc, version: 2 }), /is not an exchange file/);
+});

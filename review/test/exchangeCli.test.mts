@@ -52,6 +52,7 @@ test("exchange export and import from the command line, in a folder with a space
   const again = run("import", dir, "--file", returned, "--apply"); // made from the film as it was
   assert.equal(again.status, 2);
   assert.match(again.stdout, /was 1\.5 when the file was made and is 1\.7 now/);
+  assert.match(again.stdout, /another name \(--out\)/);
   writeFileSync(returned, "{}");
   const refused = run("import", dir, "--file", returned, "--json");
   assert.equal(refused.status, 1);
@@ -79,4 +80,26 @@ test("exchange answers a mistake in one line and exit code 1", { timeout: 120_00
   assert.equal(broken.status, 1);
   assert.equal(broken.stderr.trim(), "exchange: the walk is not ready");
   assert.ok(!existsSync(join(dir, "review", "out", "exchange.json")));
+});
+
+test("changes made in the exported file itself survive a second export, and can be replaced once imported", { timeout: 180_000 }, (t) => {
+  const dir = tempProject(RADIX_FIXTURE, { name: "film" });
+  t.after(() => removeTempProject(dir));
+  const file = join(dir, "review", "out", "exchange.json");
+  assert.equal(run("export", dir).status, 0);
+  const doc = JSON.parse(readFileSync(file, "utf8")) as Exchange;
+  const u = doc.fields.find((f) => f.ref.list === "PATH" && f.ref.index === 1 && f.path[0] === "u")!;
+  Object.assign(u, { base: u.value, value: 1.70012 });
+  const mine = JSON.stringify(doc);
+  writeFileSync(file, mine);
+  const second = run("export", dir);
+  assert.equal(second.status, 1);
+  assert.match(second.stderr, /^exchange: .*PATH\[1\] u.*\n$/);
+  assert.equal(readFileSync(file, "utf8"), mine);
+  const applied = run("import", dir, "--file", file, "--apply");
+  assert.equal(applied.status, 0, applied.stdout);
+  assert.equal(run("export", dir).status, 0);
+  const now = JSON.parse(readFileSync(file, "utf8")) as Exchange;
+  assert.ok(now.fields.every((f) => !("base" in f)));
+  assert.equal(now.fields.find((f) => f.ref.list === "PATH" && f.ref.index === 1 && f.path[0] === "u")!.value, 1.7);
 });

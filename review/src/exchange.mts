@@ -24,9 +24,12 @@ const CONVENTIONS =
 
 const r6 = (x: number): number => Math.round(x * 1e6) / 1e6 + 0;
 const ms = (x: number): number => Math.round(x * 1000) / 1000 + 0;
+const parseJson = (text: string): unknown => JSON.parse(text.replace(/^\uFEFF/, ""));
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const keyOf = (ref: FieldRef, path: (string | number)[]): string =>
   JSON.stringify([ref.list, "index" in ref ? ref.index : null, "name" in ref ? ref.name : null, path]);
+/** Less than half a step is the noise of a program that keeps positions in 32 bits. */
+const isNoise = (f: ExchangeField): boolean => typeof f.base === "number" && f.value !== null && Math.abs(f.value - f.base) <= 0.0005;
 const nameOf = (ref: FieldRef, path: (string | number)[]): string => {
   const name = "name" in ref ? (/^[\w$]+$/.test(ref.name) ? ref.name : JSON.stringify(ref.name)) : "";
   return `${ref.list}${"index" in ref ? `[${ref.index}]` : ""}${name ? ` ${name}` : ""} ${path.join(".")}`;
@@ -194,7 +197,30 @@ export const formatExchange = (doc: Exchange): string => {
   return `{\n ${lines.join(",\n ")}\n}\n`;
 };
 
-/** Builds the exchange of a project. Imports the project's modules, so call it at most once per process (buildFilm). */
+const outFileProblem = (file: string, doc: Exchange): string | null => {
+  const stat = statSync(file, { throwIfNoEntry: false });
+  if (!stat) return null;
+  const foreign = `${file} is not an exchange file this tool can read, so it is kept. Give another name with --out.`;
+  let old: unknown;
+  try {
+    if (stat.size > MAX_BYTES) return foreign;
+    old = parseJson(readFileSync(file, "utf8"));
+  } catch {
+    return foreign;
+  }
+  if (!isObject(old) || old.format !== doc.format || old.version !== doc.version || !Array.isArray(old.fields) || old.fields.some((f) => badField(f) !== null)) return foreign;
+  const now = new Map(doc.fields.map((f) => [keyOf(f.ref, f.path), f.value]));
+  const open = (old.fields as ExchangeField[]).find((f) =>
+    f.base !== undefined && !(f.value !== null && (isNoise(f) || now.get(keyOf(f.ref, f.path)) === ms(f.value))));
+  return open
+    ? `${file} holds a change that is not in the film: ${nameOf(open.ref, open.path)}. Import it first, move the file away, or give another name with --out.`
+    : null;
+};
+
+/**
+ * Builds the exchange of a project. Never replaces another kind of file, or an exchange file with a change that the film
+ * does not have yet. Imports the project's modules, so call it at most once per process (buildFilm).
+ */
 export const writeExchange = async (projectDir: string, outFile?: string): Promise<{ file: string; doc: Exchange }> => {
   const root = resolve(projectDir);
   const film = await buildFilm(root);
@@ -205,6 +231,8 @@ export const writeExchange = async (projectDir: string, outFile?: string): Promi
   }
   const doc = toExchange(film, sources);
   const file = resolve(outFile ?? join(root, "review", "out", "exchange.json"));
+  const problem = outFileProblem(file, doc);
+  if (problem) throw new Error(problem);
   mkdirSync(dirname(file), { recursive: true });
   const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
   try {
@@ -296,8 +324,7 @@ export const planImport = (current: Exchange, returned: unknown): ExchangePlan =
       if (f.base !== null) refusals.push(`${name} has no value. An import cannot remove a number.`);
       continue;
     }
-    // Less than half a step is the noise of a program that keeps positions in 32 bits.
-    if (f.base !== null && Math.abs(f.value - f.base) <= 0.0005) continue;
+    if (isNoise(f)) continue;
     const to = ms(f.value);
     if (f.base !== mine.value) { conflicts.push(`${name} was ${f.base} when the file was made and is ${mine.value} now.`); continue; }
     if (!mine.edit) { refusals.push(`${name} cannot be changed here: ${mine.why}`); continue; }
@@ -378,7 +405,7 @@ export const importExchange = async (
   if (statSync(path).size > MAX_BYTES) return refused("The file is larger than 32 MB.");
   let returned: unknown;
   try {
-    returned = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
+    returned = parseJson(readFileSync(path, "utf8"));
   } catch {
     return refused("The file is not valid JSON.");
   }
