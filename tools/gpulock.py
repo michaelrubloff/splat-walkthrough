@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import deps
 
 BUSY = 75
+PATIENCE = 5  # seconds to keep trying a file that another process has open
 
 
 class LockBusy(Exception):
@@ -81,13 +82,27 @@ def same_process(pid, start):
     return now is not None and (now == start or "unknown" in (now, start))
 
 
+def patiently(action, errors=PermissionError):
+    """Run `action` again for a while when it fails with `errors`. Windows refuses to read a file while another process
+    replaces it, and to replace or delete it while another process reads it."""
+    deadline = time.monotonic() + PATIENCE
+    while True:
+        try:
+            return action()
+        except errors:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
 def read(path):
-    """The holder's record, None when there is no lock, or {} when the file is damaged."""
+    """The holder's record, None when there is no lock, or {} when the file is damaged. A file that stays unreadable is
+    an error, because a live holder may own it."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(patiently(lambda: path.read_text(encoding="utf-8")))
     except FileNotFoundError:
         return None
-    except (OSError, ValueError):
+    except ValueError:
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -113,7 +128,8 @@ def try_take(path, name):
         record = {"name": name, "pid": os.getpid(), "processStart": process_start(os.getpid()),
                   "since": datetime.now().isoformat(timespec="seconds"), "host": socket.gethostname(),
                   "token": uuid.uuid4().hex}
-        deps.write_new(path, json.dumps(record, indent=2) + "\n")
+        text = json.dumps(record, indent=2) + "\n"
+        patiently(lambda: deps.write_new(path, text))
         return record
 
 
@@ -121,7 +137,7 @@ def release(path, record):
     """Remove the lock only when it is still this record's."""
     with deps.store_lock(path.parent, 30):
         if (read(path) or {}).get("token") == record["token"]:
-            path.unlink()
+            patiently(path.unlink)
 
 
 @contextmanager
@@ -154,7 +170,11 @@ def main(argv=None):
     run.add_argument("command", nargs=argparse.REMAINDER)
     a = parser.parse_args(argv)
     if a.action == "status":
-        now = holder()
+        try:
+            now = holder()
+        except OSError as exc:
+            print(f"gpulock: {exc}", file=sys.stderr)
+            return BUSY
         print(f"held by {describe(now)}" if now else "free")
         return 0
     command = a.command[1:] if a.command[:1] == ["--"] else a.command

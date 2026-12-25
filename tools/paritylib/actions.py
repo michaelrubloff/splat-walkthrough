@@ -99,7 +99,7 @@ def window(job):
         server = job.start(["node", Path(spec["review"]) / "review.mts", "serve", spec["project"], "--port", "0", "--res", "1080p",
                             "--no-open", "--no-scan-cache"], stdout=stream)
     try:
-        while not (url := re.search(r"http://[\w.]+:(\d+)", log.read_text(encoding="utf-8", errors="replace"))):
+        while not (url := re.search(r"http://[\w.]+:(\d+)\s", log.read_text(encoding="utf-8", errors="replace"))):
             if server.poll() is not None:
                 raise RuntimeError("the review window did not start: " + log.read_text(encoding="utf-8", errors="replace")[-800:])
             time.sleep(0.1)

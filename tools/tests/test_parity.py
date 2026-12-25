@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -326,6 +327,74 @@ class JobTests(Folder):
             os.kill(child, 9)
 
 
+class StatusFileTests(Folder):
+    """A status file is read here while its job replaces it."""
+
+    def handle(self):
+        (self.folder / "job").mkdir()
+        return jobs.Handle(self.folder / "job")
+
+    def running(self, **changes):
+        return {"pid": os.getpid(), "processStart": gpulock.process_start(os.getpid()), "state": "running", **changes}
+
+    def test_a_reader_never_takes_a_replaced_file_for_an_end(self):
+        job = self.handle()
+        code = ("import os, sys, time; sys.path.insert(0, sys.argv[1]); import gpulock; from paritylib import jobs\n"
+                "me = {'pid': os.getpid(), 'processStart': gpulock.process_start(os.getpid())}\n"
+                "end = time.monotonic() + 4\n"
+                "while time.monotonic() < end:\n    jobs.write_json(sys.argv[2], {**me, 'state': 'running', 'pad': 'x' * 20000})\n"
+                "jobs.write_json(sys.argv[2], {**me, 'state': 'done', 'result': 7})")
+        writer = subprocess.Popen([sys.executable, "-c", code, str(ROOT / "tools"), str(job.status)])
+        self.addCleanup(writer.wait, 10)
+        self.addCleanup(writer.kill)
+        deadline = time.monotonic() + 20
+        while not job.poll():
+            self.assertLess(time.monotonic(), deadline)
+        end = job.wait(poll_s=0)
+        self.assertEqual((end.get("state"), end.get("result")), ("done", 7))
+        self.assertEqual(writer.wait(timeout=10), 0)
+
+    def test_an_unreadable_status_keeps_the_last_record(self):
+        job = self.handle()
+        jobs.write_json(job.status, self.running())
+        self.assertEqual(job.poll()["state"], "running")
+        with mock.patch.object(gpulock, "PATIENCE", 0.1), mock.patch("builtins.print"):
+            for damage in (lambda: job.status.write_text('{"pid"', encoding="utf-8"), job.status.unlink):
+                damage()
+                self.assertEqual(job.poll()["state"], "running")
+
+    def test_an_ended_job_whose_record_cannot_be_read_is_named(self):
+        job = self.handle()
+        jobs.write_json(job.status, self.running(processStart="an earlier process"))
+        with mock.patch.object(gpulock, "PATIENCE", 0.1), mock.patch("builtins.print"), mock.patch.object(jobs, "read_json", side_effect=[
+                self.running(processStart="an earlier process")] + [PermissionError("in use")] * 9):
+            end = job.wait(poll_s=0)
+        self.assertEqual(end["state"], "died")
+        self.assertIn("could not be read", end["error"])
+
+    def test_a_late_read_finds_the_file(self):
+        path = self.folder / "a.json"
+        path.write_text('{"half', encoding="utf-8")
+        timer = threading.Timer(0.3, lambda: jobs.write_json(path, {"whole": 1}))
+        timer.start()
+        self.addCleanup(timer.join, 5)
+        self.assertEqual(jobs.read_json(path), {"whole": 1})
+        self.assertIsNone(jobs.read_json(self.folder / "none.json"))
+
+    def test_a_job_that_cannot_write_its_end_still_ends(self):
+        code = ("import os, sys; sys.path.insert(0, sys.argv[1]); from paritylib import jobs\n"
+                "real = jobs.write_json\n"
+                "def write(path, data):\n    if data['state'] != 'running':\n        raise PermissionError('in use')\n    real(path, data)\n"
+                "jobs.write_json = write; jobs.work(sys.argv[2], 0)")
+        jobs.write_json(self.folder / "spec.json", {
+            "action": "commands", "commands": [[sys.executable, "-c", "import time; time.sleep(60)"]], "timeout": 1, "patience": 30, "status": str(self.folder / "status.json"),
+            "cancel": str(self.folder / "cancel"), "owner": [os.getpid(), gpulock.process_start(os.getpid())]})
+        # it is stopped by the watching thread, while the main one is still in the command
+        r = subprocess.run([sys.executable, "-c", code, str(ROOT / "tools"), str(self.folder / "spec.json")], timeout=20,
+                           capture_output=True)
+        self.assertNotEqual(r.returncode, 0)
+
+
 class RunTests(Folder):
     """The whole command with the engines replaced by a small program that writes pictures."""
 
@@ -475,6 +544,13 @@ class SideTests(Folder):
         (first / "left").mkdir()
         self.assertEqual(parity.claim_work(root), first)
         self.assertFalse((first / "left").exists())
+
+    def test_a_work_folder_whose_owner_cannot_be_read_is_left_alone(self):
+        root = self.folder / "work"
+        first = parity.claim_work(root)
+        with mock.patch.object(jobs, "read_json", side_effect=[PermissionError("in use"), None]):
+            self.assertEqual(parity.claim_work(root).name, "2")
+        self.assertTrue(first.is_dir())
 
 
 if __name__ == "__main__":

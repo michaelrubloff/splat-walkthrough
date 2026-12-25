@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -65,7 +66,7 @@ class GpuLockTests(unittest.TestCase):
     def test_waits_for_the_holder(self):
         self.record()
         said = []
-        timer = threading.Timer(0.3, self.path.unlink)
+        timer = threading.Timer(0.3, lambda: gpulock.patiently(self.path.unlink))
         timer.start()
         self.addCleanup(timer.join, 5)
         with gpulock.hold("mine", 20, path=self.path, say=said.append, poll_s=0.05):
@@ -83,6 +84,27 @@ class GpuLockTests(unittest.TestCase):
         finally:
             for child in children:
                 child.kill()
+
+    def test_a_lock_that_cannot_be_read_is_never_replaced(self):
+        self.record()
+        before = self.path.read_bytes()
+        with mock.patch.object(gpulock, "PATIENCE", 0.1), mock.patch.object(Path, "read_text", side_effect=PermissionError("in use")), \
+                self.assertRaises(PermissionError):
+            gpulock.try_take(self.path, "mine")
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_taken_and_released_while_others_read(self):
+        script = ("import sys\nwhile True:\n    try:\n        open(sys.argv[1]).read()\n    except OSError:\n        pass")
+        readers = [subprocess.Popen([sys.executable, "-c", script, str(self.path)]) for _ in range(3)]
+        try:
+            for _ in range(150):
+                with gpulock.hold("mine", 5, path=self.path):
+                    pass
+                self.assertFalse(self.path.exists())
+        finally:
+            for reader in readers:
+                reader.kill()
+                reader.wait()
 
     def test_command_line(self):
         env = {**os.environ, "SPLAT_GPU_LOCK": str(self.path)}

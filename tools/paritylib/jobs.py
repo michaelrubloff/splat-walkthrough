@@ -21,22 +21,27 @@ _job_handle = None  # Windows ends every process in the job when this handle clo
 
 
 def write_json(path, data):
+    write_text(path, json.dumps(data, indent=2))
+
+
+def write_text(path, text):
+    """Replace a file in one step, so that a reader finds the old text or the new and never a part."""
     path = Path(path)
     pending = path.with_name(path.name + f".{os.getpid()}.tmp")
-    pending.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    for attempt in range(50):
-        try:
-            return os.replace(pending, path)
-        except PermissionError:  # Windows refuses while another process has the file open to read it
-            if attempt == 49:
-                raise
-            time.sleep(0.05)
+    pending.write_text(text, encoding="utf-8", newline="\n")
+    try:
+        gpulock.patiently(lambda: os.replace(pending, path))
+    except BaseException:
+        pending.unlink(missing_ok=True)
+        raise
 
 
 def read_json(path):
+    """The file's data, or None when there is no such file. A file that is locked or half written is tried again; if it
+    stays so, that is an error and not None, because "could not read" says nothing about the process that writes it."""
     try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        return gpulock.patiently(lambda: json.loads(Path(path).read_text(encoding="utf-8")), (PermissionError, ValueError))
+    except FileNotFoundError:
         return None
 
 
@@ -127,7 +132,7 @@ def run_commands(job):
 
 def launch(spec_file):
     """Start the job and return at once, so that nothing above this launcher is above the job."""
-    spec = json.loads(Path(spec_file).read_text(encoding="utf-8"))
+    spec = read_json(spec_file)
     flags = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {
         "start_new_session": True}
     with open(spec["log"], "ab") as log:
@@ -136,7 +141,7 @@ def launch(spec_file):
 
 
 def work(spec_file, launcher):
-    spec = json.loads(Path(spec_file).read_text(encoding="utf-8"))
+    spec = read_json(spec_file)
     sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace", line_buffering=True)
     contain()
     job = Job(spec)
@@ -147,11 +152,17 @@ def work(spec_file, launcher):
 
     def finish(state, **more):
         once.acquire()  # the first ending wins; this process does not outlive it
-        end_children()
-        write_json(spec["status"], {**me, "state": state, "seconds": round(time.monotonic() - started - waited, 1),
-                                    "waited": round(waited, 1), **more})
-        sys.stdout.flush()
-        os._exit(0 if state == "done" else 1)
+        code = 1
+        try:
+            end_children()
+            write_json(spec["status"], {**me, "state": state, "seconds": round(time.monotonic() - started - waited, 1),
+                                        "waited": round(waited, 1), **more})
+            code = 0 if state == "done" else 1
+        except BaseException:
+            traceback.print_exc()
+        finally:  # also when the record could not be written: the reader sees that this process is gone
+            sys.stdout.flush()
+            os._exit(code)
 
     def watch():
         nonlocal waited
@@ -189,18 +200,29 @@ def work(spec_file, launcher):
 class Handle:
     def __init__(self, folder):
         self.status, self.cancel_file, self.log = folder / "status.json", folder / "cancel", folder / "log.txt"
+        self.last = {}  # the newest record that could be read
 
     def poll(self):
-        """The job's last record. A job that vanished without one is reported as died."""
-        now = read_json(self.status) or {}
-        if now.get("state") == "running" and not gpulock.same_process(now["pid"], now["processStart"]):
-            now = read_json(self.status) or now  # it may have ended between the two reads
-            if now["state"] == "running":
-                now = {**now, "state": "died", "error": "the job's process was ended from outside"}
-        return now
+        """The job's last record, {} before the first. A record that cannot be read now does not end a job: only its own
+        last record does, or that its process is gone. A job that vanished without a last record is reported as died."""
+        self.last = self.read() or self.last
+        if self.last.get("state") == "running" and not gpulock.same_process(self.last["pid"], self.last["processStart"]):
+            now = self.read()  # it may have ended between the two reads
+            self.last = now or self.last
+            if self.last["state"] == "running":
+                why = "the job's process was ended from outside" if now else "the job ended and its last record could not be read"
+                self.last = {**self.last, "state": "died", "error": why}
+        return self.last
+
+    def read(self):
+        try:
+            return read_json(self.status)
+        except (OSError, ValueError) as exc:
+            print(f"{self.status} cannot be read now: {exc}", file=sys.stderr)
+            return None
 
     def wait(self, poll_s=0.25):
-        while (now := self.poll()).get("state") == "running":
+        while (now := self.poll()).get("state", "running") == "running":
             time.sleep(poll_s)
         return now
 

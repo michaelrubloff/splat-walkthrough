@@ -154,7 +154,12 @@ def claim_work(root):
     for n in range(1, 100):
         folder = root / str(n)
         with deps.store_lock(root):
-            owner = jobs.read_json(folder / "owner.json") or {}
+            try:
+                owner = jobs.read_json(folder / "owner.json") or {}
+            except PermissionError:
+                continue  # it may be a live run's
+            except ValueError:
+                owner = {}  # damaged; no live run leaves it so
             if folder.exists() and gpulock.same_process(owner.get("pid"), owner.get("processStart")):
                 continue
             remove(folder, 2)  # a browser that was stopped inside a driver call can keep files open for long
