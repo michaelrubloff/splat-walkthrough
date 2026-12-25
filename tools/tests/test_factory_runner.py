@@ -90,7 +90,7 @@ class RunnerCase(unittest.TestCase):
         (project / "tools/plan.json").write_text(json.dumps(plan or ["ok"]), encoding="utf-8")
         if listed and not scans.read_list(self.home):
             scans.allow(self.home, project, "queensboro", "Queensboro Plaza", "post it")
-        files = [f | {"splats": 1000} for f in scans.fingerprints(project)]
+        files = [f | {"splats": 1000} for f in scans.fingerprints(self.home, project)]
         data = {"format": "splat-walkthrough-job", "version": 1, **dict.fromkeys(jobs.FIELDS), "id": name, "clip": "clip",
                 "scan": "queensboro", "shot": "crossing", "shape": "9:16", "preset": "reel", "template": "plain", "frames": 300,
                 "look": look and {"id": look, "hash": "0" * 64}, "when": when, "moment": moment, "files": files,

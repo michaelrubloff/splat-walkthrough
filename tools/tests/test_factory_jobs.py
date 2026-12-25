@@ -128,8 +128,9 @@ class JobTests(FactoryCase):
         focus.write_bytes(kept)
         self.assertEqual(self.jobs(), [])
         # What a render of the shot itself leaves behind is not a change.
-        (project / "tools/out").mkdir(exist_ok=True)
-        (project / "tools/out/track.json").write_text("{}", encoding="utf-8")
+        for name in ("tools/out/track.json", "hyperframes/index.html", "tools/__pycache__/ff.cpython-312.pyc"):
+            (project / name).parent.mkdir(exist_ok=True)
+            (project / name).write_text("{}", encoding="utf-8")
         self.assertEqual(len(jobs.add(self.home, "clip")), 1)
 
         (self.shot / "source.json").unlink()
