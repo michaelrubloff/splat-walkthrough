@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
+import { RADIX_FIXTURE, ensureTempNodeModules, removeTempProject } from "../../review/test/helpers.mts";
 
 const root = resolve(import.meta.dirname, "../..");
 const fonts = join(root, "core/src/fonts");
@@ -243,4 +246,28 @@ test("each page build puts the font files inside the page", { timeout: 5000 }, (
   for (const file of ["core/src/gfx.ts", "adapters/playcanvas/src/pc/gfxPc.ts"]) {
     assert.match(read(file), /import \{ loadFont \} from "\.\.?\/fonts\.ts";/, file);
   }
+});
+
+test("the HyperFrames composition carries the licenses of the fonts inside its page", { timeout: 120_000 }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "hf-fonts-"));
+  t.after(() => removeTempProject(dir));
+  for (const part of ["core", "adapters/hyperframes"]) for (const name of ["src", "scripts", "package.json"]) {
+    const from = join(root, part, name);
+    if (existsSync(from)) cpSync(from, join(dir, name), { recursive: true });
+  }
+  for (const name of ["scene.json", "generated"]) cpSync(join(RADIX_FIXTURE, "src", name), join(dir, "src", name), { recursive: true });
+  for (const name of ["public", "tools/out"]) mkdirSync(join(dir, name), { recursive: true });
+  writeFileSync(join(dir, "public/scene.ply"), "ply\n");
+  writeFileSync(join(dir, "tools/out/track.json"), JSON.stringify({ format: "splat-walkthrough-track", fps: 30, frameCount: 1, frames: [] }));
+  ensureTempNodeModules(dir);
+  for (let build = 0; build < 2; build++) { // it is built again before every render
+    const run = spawnSync(process.execPath, ["scripts/hf-build.mts"], { cwd: dir, encoding: "utf8", timeout: 50_000 });
+    assert.equal(run.status, 0, run.stderr + run.stdout);
+  }
+  const assets = join(dir, "hyperframes/assets");
+  assert.match(readFileSync(join(assets, "app.js"), "utf8"), /data:font\/woff2;base64,/);
+  const texts = readdirSync(fonts).filter((name) => !name.endsWith(".woff2"));
+  assert.deepEqual(texts.sort(), ["NOTICE.md", "OFL-Archivo.txt", "OFL-SourceSans3.txt"]);
+  assert.deepEqual(readdirSync(join(assets, "fonts")).sort(), texts);
+  for (const name of texts) assert.deepEqual(readFileSync(join(assets, "fonts", name)), readFileSync(join(fonts, name)), name);
 });
