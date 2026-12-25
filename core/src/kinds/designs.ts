@@ -179,3 +179,27 @@ registerDesigns("screen", [
     tags: { era: ["1980s", "1990s", "vintage", "industrial", "historic"], materials: ["brick", "concrete", "steel", "tile", "wood"],
       setting: ["warehouse", "gallery", "arcade", "bar", "market", "alley", "garage", "subway"], themes: ["grime", "rust", "deadBulbs", "neglected", "flicker", "drained"] } },
 ]);
+
+registerDesigns("festoon", [
+  { kind: "festoon", id: "filament", name: "Filament bulbs on rubber cable",
+    tags: { era: ["historic", "1930s", "1950s", "vintage"], materials: ["brick", "steel", "iron", "wood", "stone"],
+      setting: ["street", "market", "courtyard", "alley", "plaza", "park"], themes: ["festive", "flicker", "deadBulbs", "neglected", "frost", "snowCap"] } },
+  { kind: "festoon", id: "shaded", name: "Enamel shades",
+    tags: { era: ["industrial", "1950s", "1930s"], materials: ["tile", "concrete", "steel", "brick"],
+      setting: ["station", "platform", "subway", "warehouse", "garage", "market"], themes: ["grime", "rust", "deadBulbs", "flicker", "neglected", "snowCap"] } },
+  { kind: "festoon", id: "opal", name: "Opal balls",
+    tags: { era: ["modern", "contemporary"], materials: ["glass", "stone", "marble", "aluminum", "concrete"],
+      setting: ["plaza", "lobby", "concourse", "promenade", "courtyard", "arcade"], themes: ["festive", "pristine", "frost", "snowCap"] } },
+]);
+
+registerDesigns("lantern", [
+  { kind: "lantern", id: "carriage", name: "Carriage lantern",
+    tags: { era: ["historic", "victorian", "vintage"], materials: ["brick", "iron", "stone", "wood"],
+      setting: ["street", "alley", "courtyard", "market", "plaza"], themes: ["grime", "rust", "neglected", "snowCap", "frost", "flicker"] } },
+  { kind: "lantern", id: "opalGlobe", name: "Opal globe",
+    tags: { era: ["1930s", "1950s", "historic"], materials: ["tile", "marble", "brass", "terrazzo", "plaster"],
+      setting: ["station", "subway", "platform", "concourse", "lobby", "arcade"], themes: ["pristine", "deadBulbs", "flicker", "grime"] } },
+  { kind: "lantern", id: "paper", name: "Ribbed paper lantern",
+    tags: { era: ["contemporary", "vintage"], materials: ["wood", "plaster", "concrete"],
+      setting: ["market", "courtyard", "garden", "arcade", "park"], themes: ["festive"] } },
+]);

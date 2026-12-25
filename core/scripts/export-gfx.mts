@@ -1,6 +1,6 @@
 // Run with: node scripts/export-gfx.mts
 // The graphics inside the scan (src/gfxItems.ts; experimental), projected through the film's camera frame by frame,
-// in its finished pose (an arrow follows its animated pose): when it draws itself, when it is wholly in the frame (a route: its middle and far end; a ticker: a
+// in its finished pose (an arrow follows its animated pose): when it draws itself, when it is wholly in the frame (a route: its middle and far end; a ticker or a string of lights: a
 // third of its length; a face that reads one way, from its front: from behind the walker sees its back), and how tall its main text's
 // capitals stand on a 1080p frame (they should not be under about 18 px while it is meant to be read). The capital
 // heights here come from the layout; the render logs the measured ones as `gfx-metrics` lines.
@@ -20,6 +20,8 @@ import { marqueeFront, marqueeLayout, marqueeChaseRate, type MarqueeDesign } fro
 import { neonChaseCycle, neonFront, neonSpan, type NeonDesign } from "../src/kinds/neonPlan.ts";
 import { bladeDefaults, bladeLettering, type BladeDesign } from "../src/kinds/bladePlan.ts";
 import { PYLON_RISE, PYLON_SETTLE, pylonLayout, pylonProblems } from "../src/kinds/pylonPlan.ts";
+import { FESTOON, festoonLayout } from "../src/kinds/festoonPlan.ts";
+import { lanternLayout } from "../src/kinds/lanternPlan.ts";
 import { screenOn, screenSpan } from "../src/kinds/screenPlan.ts";
 import { faceOf, lightSpots, paintGroundAt, paintLayout, readableFacing, settled, world, type GfxItem, type V3 } from "../src/gfxPlan.ts";
 import { budgetLights, lightsLine } from "../src/lightBudget.ts";
@@ -194,6 +196,15 @@ for (const it of resolved.items) {
       + (it.mount === "wall" ? `on the wall, front ${span.face.toFixed(3)} m off it` : `hung ${(it.hangTo - it.at.y).toFixed(2)} m below what it hangs from`)
       + (clip ? `, clip "${it.src}" ${many(clip.count)} at ${clip.fps} fps from ${screenOn(it).toFixed(2)} s, ${it.loop ? "looping" : "holding its last frame"}`
         : `; no public/screens/${it.src}/manifest.json yet: add the clip with gfx-add --src`));
+  }
+  if (it.kind === "festoon") {
+    const { design, run, sag, bulbs, low } = festoonLayout(it);
+    console.log(`  ${design}, ${run.toFixed(2)} m between its ends, sag ${sag.toFixed(2)} m, ${bulbs.length} bulbs, lowest glass ${low.toFixed(2)} m; `
+      + `the cable is under 1.5 px past ${(2 * FESTOON[design].cable * focalPx / 1.5).toFixed(1)} m`);
+  }
+  if (it.kind === "lantern") {
+    const { design, h, w, bottom } = lanternLayout(it);
+    console.log(`  ${design}, ${w.toFixed(2)} x ${h.toFixed(2)} m, ${it.mount === "wall" ? "on a wall bracket" : "hung"}, lowest point ${bottom.toFixed(2)} m`);
   }
   if (face.capM > 0 && px.length) {
     const lo = Math.min(...px);

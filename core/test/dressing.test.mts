@@ -1,0 +1,326 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+import type { Engine } from "../src/phone.ts";
+import type { FestoonItem, GfxConfig, GfxItem, LanternItem, MarqueeItem, TickerItem, V3 } from "../src/gfxPlan.ts";
+
+import type { ArrowItem, BladeItem, BoardItem, GfxConfig, GfxItem, MarqueeItem, NeonItem, LabelItem, PaintItem, PylonItem, RouteItem, SignItem, TickerItem, V3 } from "../src/gfxPlan.ts";
+
+const review = new URL("../../review/package.json", import.meta.url).href;
+const coreSrcUrl = new URL("../src/", import.meta.url).href;
+const stubJson: Record<string, string> = {
+  "stub:scene.json": JSON.stringify({
+    scale: 1,
+    flipX: false,
+    rot: [0, 0, 0],
+    floor: 0,
+    room: { C: [0, 0], A: [1, 0], N: [0, 1] },
+  }),
+  "stub:floor.json": JSON.stringify({ res: 0.05, x0: 0, z0: 0, nx: 0, nz: 0, h: [] }),
+  "stub:floors.json": "[]",
+  "stub:afdepth.json": '{"depth":[]}',
+};
+
+const hook = registerHooks({
+  resolve(name, context, next) {
+    if (/^(three(\/|$)|@sparkjsdev\/radix)/.test(name)) {
+      return next(name, { ...context, parentURL: review });
+    }
+    if (context.parentURL?.startsWith(coreSrcUrl)) {
+      if (name === "./scene.json") return { url: "stub:scene.json", shortCircuit: true };
+      if (name === "./generated/floor.json") return { url: "stub:floor.json", shortCircuit: true };
+      if (name === "./generated/floors.json") return { url: "stub:floors.json", shortCircuit: true };
+      if (name === "./generated/afdepth.json") return { url: "stub:afdepth.json", shortCircuit: true };
+    }
+    return next(name, context);
+  },
+  load(url, context, next) {
+    if (url in stubJson) {
+      return { format: "json", source: stubJson[url], shortCircuit: true };
+    }
+    return next(url, context);
+  },
+});
+
+const THREE = await import("three/webgpu");
+const { SplatCollection } = await import("@sparkjsdev/radix");
+const { shaderHarness } = await import("./shaderBuilder.mts");
+const { fitSurfaces } = await import("../src/fitLight.ts");
+const { GFX_SEE_THROUGH_LAYER } = await import("../src/fitLayer.ts");
+await import("../src/phone.ts"); // Register the phone's projection.
+const { buildGfx, mainFacing } = await import("../src/gfx.ts");
+const { faceOf, festoonFrame, festoonLightLine, festoonPoints, lanternLightAt, lightSpots, settled, tickerFrame, world } = await import("../src/gfxPlan.ts");
+const { anchorRoom, inFrame, resolveGfx } = await import("../src/gfxResolve.ts");
+const { budgetLights, lightsLine, spillGain } = await import("../src/lightBudget.ts");
+const { FESTOON_DESIGN_IDS, festoonLayout, festoonState } = await import("../src/kinds/festoonPlan.ts");
+const { LANTERN_DESIGN_IDS, lanternLayout } = await import("../src/kinds/lanternPlan.ts");
+hook.deregister();
+
+const limit = { timeout: 60_000 };
+const festoon = (more: Record<string, unknown> = {}) => ({ kind: "festoon", name: "string", t0: 1, from: { u: -3, v: 1, y: 3.5 }, to: { u: 2, v: 2, y: 3.1 }, ...more }) as FestoonItem;
+const lantern = (more: Record<string, unknown> = {}) => ({ kind: "lantern", name: "lamp", t0: 1, at: { u: 1, v: 2, y: 4 }, mount: "hang", faceToward: { u: 0, v: 9 }, ...more }) as LanternItem;
+const onWall = (more: Record<string, unknown> = {}) => lantern({ mount: "wall", faceToward: undefined, normal: { u: 0.6, v: -0.8 }, ...more });
+const every = [...FESTOON_DESIGN_IDS.map(design => festoon({ design, name: design })), ...LANTERN_DESIGN_IDS.flatMap(design => [
+  lantern({ design, name: design + "-hung" }), onWall({ design, name: design + "-wall" })])];
+const cfg = (items: GfxItem[], more: Partial<GfxConfig> = {}): GfxConfig => ({ items, project: "test", light: { exposure: 1, wb: [1, 1, 1] },
+  textured: false, fonts: { head: "Arial", headWeight: 800, body: "Arial", bodyWeight: 500 },
+  colors: { plate: "#20242a", accent: "#d97b29", ink: "#f2efe8", inkDim: "#b8bec6" }, ...more });
+
+const sceneEngine = () => {
+  const { renderer } = shaderHarness("WGSL");
+  renderer.render = () => {};
+  renderer.clear = () => {};
+  renderer.getContext = () => ({ finish() {} }) as WebGL2RenderingContext;
+  Object.assign(renderer, { getMaxAnisotropy: () => 8 });
+  return { renderer, scene: new THREE.Scene(), refCam: new THREE.PerspectiveCamera(),
+    splats: Object.assign(new THREE.Object3D(), { collection: SplatCollection.EMPTY }),
+    layers: [[]], gpu: { backend: "webgpu" }, fit: { depth: new THREE.Texture() },
+    dof: { apertureTan: { value: 0 } }, clear: 0 } as unknown as Engine;
+};
+type After = { after: (fn: () => void) => void };
+const build = async (items: GfxItem[], t: After, more: Partial<GfxConfig> = {}) => {
+  const e = sceneEngine(), gfx = await buildGfx(e, cfg(items, more));
+  t.after(() => { for (const probe of e.probeTargets ?? []) probe.dispose(); });
+  return { e, gfx };
+};
+type Roots = { objects: InstanceType<typeof THREE.Object3D>[] };
+const meshesOf = (gfx: Roots) => {
+  const meshes: InstanceType<typeof THREE.Mesh>[] = [];
+  for (const root of gfx.objects) root.traverse(o => { if (o instanceof THREE.Mesh) meshes.push(o); });
+  return meshes;
+};
+const shown = (gfx: Roots) => meshesOf(gfx).filter(mesh => { let ok = true; mesh.traverseAncestors(o => { ok &&= o.visible; }); return ok && mesh.visible; });
+/** Everything a frame sets, at 6 places. */
+const stateOf = ({ e, gfx }: { e: Engine; gfx: Roots }) => {
+  for (const root of gfx.objects) root.updateMatrixWorld(true);
+  return JSON.stringify([meshesOf(gfx).map(mesh => [mesh.visible, mesh.matrixWorld.elements, String(mesh.geometry.drawRange.count),
+    mesh instanceof THREE.InstancedMesh ? [...mesh.instanceMatrix.array, ...(mesh.userData.festoonLit ?? [])] : 0]),
+    e.pieceLights?.slots.map(s => [s.radiance.value.toArray(), s.sphere.value.toArray(), s.span.value.toArray()])],
+  (_, v) => typeof v === "number" ? +v.toFixed(6) + 0 : v);
+};
+const power = (e: Engine, i = 0) => e.pieceLights!.slots[i].radiance.value.length();
+
+test("a film with only set dressing loads no font and makes no texture", limit, async t => {
+  const fetched = t.mock.method(globalThis, "fetch", () => { throw new Error("no network"); });
+  const { gfx } = await build(every, t);
+  assert.equal(fetched.mock.callCount(), 0);
+  for (const mesh of meshesOf(gfx)) for (const material of [mesh.material].flat()) {
+    assert.ok(fitSurfaces.has(material), "every material is fitted");
+    assert.ok(!Object.values(material).some(v => v instanceof THREE.Texture));
+  }
+});
+
+for (const language of ["WGSL", "GLSL"] as const) test(`every design and mount builds to ${language}`, { timeout: 180_000 }, async t => {
+  const { gfx } = await build(every, t, { theme: "horror" });
+  gfx.update(5);
+  const { build: shaders } = shaderHarness(language), seen = new Set<unknown>();
+  for (const mesh of meshesOf(gfx)) {
+    if (seen.has(mesh.material)) continue;
+    seen.add(mesh.material);
+    const { fragmentShader, vertexShader } = shaders(mesh, new THREE.PerspectiveCamera());
+    assert.doesNotMatch(fragmentShader + vertexShader, /undefined|NaN/);
+  }
+  assert.ok(seen.size > 30, `${seen.size}`);
+});
+
+test("a frame is the same after a seek, in a second build, and gone after until", limit, async t => {
+  for (const item of every) {
+    const more = { ...item, until: 9, on: 2 }, a = await build([more], t), b = await build([more], t);
+    a.gfx.update(3.3);
+    const first = stateOf(a);
+    for (const at of [8, 1.4]) a.gfx.update(at);
+    assert.notEqual(stateOf(a), first);
+    a.gfx.update(3.3);
+    assert.equal(stateOf(a), first, item.name);
+    b.gfx.update(3.3);
+    assert.equal(stateOf(b), first, item.name);
+    for (const at of [0.5, 9]) {
+      a.gfx.update(at);
+      assert.equal(shown(a.gfx).length, 0);
+      assert.equal(power(a.e), 0);
+    }
+  }
+});
+
+test("the draw calls are the ones the log names, nine at most, and glass and halos are see-through", limit, async t => {
+  const log = t.mock.method(console, "log", () => {});
+  const cost: Record<string, number> = { filament: 7, shaded: 9, opal: 6, carriage: 6, opalGlobe: 5, paper: 4 };
+  for (const item of every) {
+    const { gfx } = await build([item], t);
+    gfx.update(8);
+    const meshes = shown(gfx), n = meshes.length;
+    assert.equal(n, cost[item.design!], item.name);
+    assert.ok(n <= 9);
+    assert.ok(log.mock.calls.some(call => new RegExp(`^gfx-metrics ${item.kind} "${item.name}" ${item.design}.*, ${n} draw calls$`).test(String(call.arguments[0]))), item.name);
+    const clear = meshes.filter(m => m.layers.isEnabled(GFX_SEE_THROUGH_LAYER)).length;
+    assert.equal(clear, item.design === "paper" ? 0 : ["filament", "shaded", "carriage"].includes(item.design!) ? 2 : 1, item.name);
+  }
+});
+
+test("the cable draws out from the first end, bulbs unfold behind it, and the string's ends never move", limit, async t => {
+  const item = festoon({ wind: 1 }), { gfx } = await build([item], t);
+  const cable = meshesOf(gfx).find(m => m.name === "cable")!, bulbs = meshesOf(gfx).filter(m => m instanceof THREE.InstancedMesh) as InstanceType<typeof THREE.InstancedMesh>[];
+  const count = cable.geometry.getIndex()!.count, ends = [world(-3, 1, 3.5), world(2, 2, 3.1)];
+  let last = -1;
+  for (const s of [0, 0.2, 0.35, 0.5, 3, 7.7]) {
+    gfx.update(item.t0 + s);
+    const drawn = Math.min(count, cable.geometry.drawRange.count), m = new THREE.Matrix4();
+    assert.ok(drawn >= last, "never back");
+    last = drawn;
+    festoonLayout(item).bulbs.forEach((b, i) => {
+      bulbs[0].getMatrixAt(i, m);
+      const size = new THREE.Vector3().setFromMatrixScale(m).x, { drawn: out } = festoonState(item, s);
+      if (out < b.k) assert.ok(size < 0.001, `bulb ${i} waits for the cable at ${s} s`);
+      if (out === 1) assert.ok(Math.abs(size - 1) < 1e-6);
+    });
+    cable.updateWorldMatrix(true, false);
+    const p = festoonLayout(item).cable.at(-1)!;
+    assert.ok(new THREE.Vector3(0, 0, 0).applyMatrix4(cable.matrixWorld).distanceTo(new THREE.Vector3(...ends[0])) < 1e-6);
+    assert.ok(new THREE.Vector3(...p).applyMatrix4(cable.matrixWorld).distanceTo(new THREE.Vector3(...ends[1])) < 1e-6);
+  }
+  assert.equal(last, count);
+});
+
+test("a built lantern hangs from its point and stands on its wall, and a string's plates are on their walls", limit, async t => {
+  const reach = (meshes: InstanceType<typeof THREE.Mesh>[], o: V3, n: V3) => meshes.flatMap(mesh => {
+    mesh.updateWorldMatrix(true, false);
+    const p = mesh.geometry.getAttribute("position");
+    return Array.from({ length: p.count }, (_, i) => new THREE.Vector3().fromBufferAttribute(p, i).applyMatrix4(mesh.matrixWorld))
+      .map(v => (v.x - o[0]) * n[0] + (v.y - o[1]) * n[1] + (v.z - o[2]) * n[2]);
+  });
+  for (const design of LANTERN_DESIGN_IDS) {
+    const hung = lantern({ design }), wall = onWall({ design });
+    const a = await build([hung], t), b = await build([wall], t);
+    for (const { gfx } of [a, b]) gfx.update(8);
+    const up = reach(meshesOf(a.gfx).filter(m => !m.layers.isEnabled(GFX_SEE_THROUGH_LAYER)), world(1, 2, 4), [0, 1, 0]); // a halo reaches lower
+    assert.ok(Math.abs(Math.max(...up) - 0.07) < 1e-6, `${design}: the rose reaches the underside`);
+    assert.ok(Math.min(...up) + 4 >= lanternLayout(hung).bottom - 1e-3, `${design}: no lower than planned`);
+    const [x, , z] = world(0.6, -0.8, 0), out = reach(meshesOf(b.gfx), world(1, 2, 4), [x, 0, z]);
+    assert.ok(Math.abs(Math.min(...out) + 0.05) < 1e-6 && Math.max(...out) > 0.2, `${design}: out of the wall, but for its bolts`);
+  }
+  const item = festoon({ walls: [{ u: 1, v: 0 }, { u: 0, v: -1 }] }), { gfx } = await build([item], t);
+  const ends = meshesOf(gfx).filter(m => m.name === "ends");
+  for (const [mesh, at, n] of [[ends, world(-3, 1, 3.5), world(1, 0, 0)], [ends, world(2, 2, 3.1), world(0, -1, 0)]] as const) {
+    const square = [-n[2], 0, n[0]] as V3, aside = reach(mesh, at, square), d = reach(mesh, at, n).filter((v, i) => Math.abs(v) < 0.5 && Math.abs(aside[i]) < 0.5);
+    assert.ok(Math.abs(Math.min(...d) + 0.06) < 1e-6 && Math.max(...d) > 0.04, "through its pin, square to its wall");
+    assert.ok(d.filter(v => Math.abs(v) < 1e-6).length > 20, "the plate's back is on the wall");
+  }
+});
+
+// ------------------------------------------------------------------------------------------------ light
+test("the planned light is the built one, dark before on and after until, and follows the lamps", limit, async t => {
+  for (const item of every) {
+    const it = { ...item, on: 3, until: 12 } as GfxItem, { e, gfx } = await build([it], t);
+    const [spot] = lightSpots(it, it.design!), slot = e.pieceLights!.slots[0];
+    gfx.update(10);
+    const full = power(e);
+    assert.ok(full > 0);
+    assert.ok(Math.hypot(...spot.at.map((v, i) => v - slot.sphere.value.toArray()[i])) < 0.001, item.name);
+    gfx.update(1 + 2.9);
+    assert.equal(power(e), 0, "before on");
+    gfx.update(1 + settled(it) + 0.01);
+    assert.ok(Math.abs(power(e) / full - 1) < 0.02, "settled");
+    if (it.kind === "festoon") {
+      gfx.update(1 + 3.3);
+      const share = festoonState(it, 3.3).lit.reduce((a, b) => a + b, 0) / festoonLayout(it).bulbs.length;
+      assert.ok(share > 0.2 && share < 0.9 && Math.abs(power(e) / full / share - 1) < 0.03, `${share} lit`);
+      const { span } = festoonLightLine(it), { along } = festoonFrame(it);
+      assert.ok(span[0] * along[0] + span[2] * along[2] > 2.5, "as long as the string");
+    }
+    gfx.update(12);
+    assert.equal(power(e), 0);
+  }
+});
+
+test("a lit lantern lights the wall beside it and not a floor 4 m below", limit, async t => {
+  for (const design of LANTERN_DESIGN_IDS) {
+    const it = lantern({ design }), at = lanternLightAt(it), { e, gfx } = await build([it], t);
+    gfx.update(9);
+    const { sphere, radiance } = e.pieceLights!.slots[0], [x, y, z, radius] = sphere.value.toArray();
+    const { x: r, y: g, z: b } = radiance.value, watts = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const light = { at: [x, y, z] as V3, radius, color: [1, 1, 1], power: () => watts };
+    assert.ok(spillGain([light], [at[0] + 0.3, at[1], at[2]], [-1, 0, 0], 0) > 0.2, design);
+    assert.ok(spillGain([light], [at[0], at[1] - 4, at[2]], [0, 1, 0], 0) < 0.05, design);
+  }
+});
+
+test("nine strings share a film's eight lights, and the log says which merged", limit, async t => {
+  const log = t.mock.method(console, "log", () => {});
+  const items = Array.from({ length: 9 }, (_, i) => festoon({ name: `s${i}`, from: { u: 0, v: 4 * i + (i === 8 ? -3 : 0), y: 3 }, to: { u: 5, v: 4 * i + (i === 8 ? -3 : 0), y: 3 } }));
+  const { e } = await build(items, t);
+  assert.equal(e.pieceLights!.slots.length, 8);
+  const line = lightsLine(budgetLights(items.flatMap(it => lightSpots(it, "filament")).map(s => ({ ...s, color: [1, 1, 1], radius: 1, power: () => 1 }))));
+  assert.equal(line, "lights: 8 (merged: s7+s8)");
+  assert.ok(log.mock.calls.some(call => call.arguments[0] === `gfx-${line}`));
+});
+
+test("dead bulbs, flicker, festive and neglect change the lamps and the light with them, and [] changes nothing", limit, async t => {
+  const levels = async (item: GfxItem, times = [8]) => {
+    const { e, gfx } = await build([item], t), out: number[] = [];
+    for (const time of times) { gfx.update(time); out.push(power(e)); }
+    const lit = meshesOf(gfx).map(m => m.userData.festoonLit as Float32Array).find(Boolean);
+    return { out, lit: lit && [...lit], state: stateOf({ e, gfx }), color: e.pieceLights!.slots[0].radiance.value.toArray() };
+  };
+  const plain = await levels(festoon({ treat: [], seed: 3 })), dead = await levels(festoon({ treat: ["deadBulbs"], seed: 3 }));
+  const n = dead.lit!.length, dark = dead.lit!.filter(v => v === 0).length;
+  assert.equal(dark, Math.max(1, Math.round(n * 0.12)));
+  assert.ok(Math.abs(dead.out[0] / plain.out[0] - (n - dark) / n) < 0.02);
+  const times = [8, 8.013, 8.041, 8.09, 8.13];
+  for (const make of [festoon, lantern]) {
+    const steady = await levels(make({ treat: [] }), times), failing = await levels(make({ treat: ["flicker"] }), times);
+    assert.ok(new Set(steady.out.map(v => v.toFixed(6))).size === 1);
+    assert.ok(new Set(failing.out.map(v => v.toFixed(6))).size > 2 && Math.max(...failing.out) <= steady.out[0] * 1.02);
+    assert.notDeepEqual((await levels(make({ treat: ["festive"] }))).color, (await levels(make({ treat: [] }))).color);
+    assert.notEqual((await levels(make({ treat: ["neglected"] }))).state, (await levels(make({ treat: [] }))).state);
+    assert.equal((await levels(make({ treat: [], theme: "horror" } as never))).state, (await levels(make({ treat: [] }))).state);
+  }
+  // one lamp is dark or lit whole, by its seed, and its light with it
+  const lamps = await Promise.all(Array.from({ length: 30 }, (_, seed) => levels(lantern({ treat: ["deadBulbs"], seed: seed * 7919 }))));
+  const out = lamps.filter(v => v.out[0] === 0).length;
+  assert.ok(out > 0 && out < 15, `${out} of 30 dark`);
+});
+
+// ------------------------------------------------------------------------------------------------ in the frame
+test("a string counts as in frame with three of nine points along it in view, and a ticker as before", limit, () => {
+  // a 9:16 lens 10 m from a 10 m string, turned level; its frame is `share` of the string wide
+  const string = festoon({ from: { u: -5, v: 0, y: 1.5 }, to: { u: 5, v: 0, y: 1.5 }, sag: 0.05 });
+  const lens = (share: number) => ({ frameSize: [1080, 1920] as [number, number], hFov: 2 * Math.atan(share * 5 / 10) * 180 / Math.PI });
+  const pose = { pos: world(0, 10, 1.5), quat: [0, 0, 0, 1] as [number, number, number, number] };
+  assert.equal(inFrame(string, pose, lens(0.4)), true);
+  assert.equal(inFrame(string, pose, lens(0.2)), false);
+  const band = { kind: "ticker", name: "band", t0: 0, from: { u: -5, v: 0 }, to: { u: 5, v: 0 }, y: 1.5, message: "A", faceToward: { u: 0, v: 5 } } as TickerItem;
+  assert.equal(inFrame(band, pose, lens(0.4)), true);
+  assert.equal(inFrame(band, pose, lens(0.2)), false);
+  assert.ok(Math.abs(tickerFrame(band).w - 9.955) < 1e-6);
+  assert.equal(inFrame(lantern({ at: { u: 0, v: 0, y: 2.4 } }), pose, lens(0.4)), true);
+});
+
+test("both kinds have a face, an anchor and a facing, and bad settings stop the film by name", limit, () => {
+  const it = festoon(), { corners, center, capM } = faceOf(it), { low } = festoonLayout(it);
+  assert.equal(capM, 0);
+  assert.deepEqual(corners.map(c => +c[1].toFixed(6)), [3.5, 3.1, low, low].map(v => +v.toFixed(6)));
+  const middle = festoonPoints(it)[4];
+  assert.ok(Math.abs(center[0] - middle[0]) < 1e-9 && center[1] < middle[1] && center[1] > low);
+  assert.deepEqual(anchorRoom(it), [-0.5, 1.5, 0]);
+  assert.deepEqual(anchorRoom(lantern()), [1, 2, 4]);
+  assert.equal(mainFacing(it, center), undefined);
+  assert.equal(mainFacing(lantern(), center), undefined);
+  assert.deepEqual(mainFacing(onWall(), center)!.map(v => +v.toFixed(6)), world(0.6, -0.8, 0).map(v => +v.toFixed(6)));
+  const cam = { fps: 30, frames: 60, frameSize: [1080, 1920] as [number, number], hFov: 40, pose: () => ({ pos: [0, 1.5, 0] as V3, quat: [0, 0, 0, 1] as [number, number, number, number] }) };
+  assert.throws(() => resolveGfx(cfg([festoon({ sag: 9 })]), cam), /graphic "string" \(festoon\): sag must be between/);
+  assert.throws(() => resolveGfx(cfg([lantern({ size: 9 })]), cam), /graphic "lamp" \(lantern\): size must be between/);
+  assert.equal(resolveGfx(cfg([festoon({ wake: { within: 5 } })]), cam).items[0].t0, 1);
+});
+
+test("a lantern beside an old piece leaves it as it was", limit, async t => {
+  const marquee = { kind: "marquee", name: "show", t0: 0, at: { u: 7, v: 4, y: 2 }, normal: { u: -1, v: 0 }, text: "OPEN" } as MarqueeItem;
+  t.mock.method(globalThis, "fetch", () => { throw new Error("no network"); });
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const loaded = [{ family: "Gfx Head", status: "loaded" }, { family: "Gfx Body", status: "loaded" }];
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { fonts: loaded } });
+  t.after(() => { if (previous) Object.defineProperty(globalThis, "document", previous); else delete (globalThis as { document?: unknown }).document; });
+  const alone = await build([marquee], t), beside = await build([marquee, festoon(), lantern()], t);
+  const only = ({ e, gfx }: Awaited<ReturnType<typeof build>>) => { gfx.update(6); return stateOf({ e: { ...e, pieceLights: undefined } as Engine, gfx: { objects: [gfx.objects[0]] } }); };
+  assert.equal(only(beside), only(alone));
+  assert.deepEqual(beside.e.pieceLights!.slots[0].radiance.value.toArray(), alone.e.pieceLights!.slots[0].radiance.value.toArray());
+});

@@ -334,3 +334,17 @@ test("doneTileFrame picks the sharpest clear frame (earliest on a tie) when caps
   const growingBlur = [0, 0, 0, 0, 2.0, 2.5, 2.5, 4.0, 4.0, 4.0];
   assert.equal(report.doneTileFrame(inFrame, 4, 10, clear, growingCaps, growingBlur), 5);
 });
+
+test("a string of lights behind a column is no fault, one the scan always hides is", timeout, () => {
+  const dressed = (name: string, kind: string) => ({ ...projection.items[0], name, kind });
+  const film = { ...projection, items: [dressed("lights", "festoon"), dressed("screen", "screen")] };
+  const check = (share: number, frames: number[]) => summarizeChecks(film, "", { fps: 4, step: 1, items: film.items.map(({ name, kind }) => ({ name, kind, ground: false,
+    rows: [1, 2, 4, 5, 6, 7, 8, 9].map((f): [number, number] => [f / 4, frames.includes(f) ? share : 0]) })) }, [
+    { name: "lights", kind: "festoon", hasText: false }, { name: "screen", kind: "screen", hasText: false }]);
+  const [lights, screen] = check(0.4, [1, 2, 5]);
+  assert.deepEqual(lights.warnings, []);
+  assert.match(lights.covered, /^partly, by things in front of it, 0\.25-0\.50 s.*: look at the stills there$/);
+  assert.match(screen.warnings.join(), /FAIL - covered while read/, "as before");
+  assert.deepEqual(check(1, [1, 2, 4, 5, 6, 7, 8, 9])[0].warnings, ["FAIL - hidden behind the scan whenever it is in frame"]);
+  assert.deepEqual(check(0, [])[0].covered, "no");
+});

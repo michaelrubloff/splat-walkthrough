@@ -78,6 +78,8 @@ class PreflightEngineTests(unittest.TestCase):
                                   ("marquee", ', design: "cagedIndustrial", text: "Open"', False),
                                   ("screen", ', src: "clip"', False), ("screen", ', design: "bezel"', False),
                                   ("screen", ', design: "crtStack"', False),
+                                  ("festoon", "", False), ("festoon", ', design: "opal"', False),
+                                  ("lantern", "", False), ("lantern", ', design: "paper"', False),
                                   ("label", ', design: "alternate"', False), ("label", ', design: "callout"', False),
                                   ("label", ', design: "placard"', False), ("ticker", ', design: "fullColor"', False),
                                   ("ticker", ', design: "newsCrawl"', False), ("future", "", False)]:

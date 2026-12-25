@@ -24,6 +24,7 @@ import {
   faceOf,
   screenAxes,
   labelState,
+  lanternFrame,
   marqueeFrame,
   neonFrame,
   paintGroundAt,
@@ -63,6 +64,8 @@ import { makeBoard } from "./kinds/board.ts";
 import { makeBlade } from "./kinds/blade.ts";
 import { makeMarquee } from "./kinds/marquee.ts";
 import { makeNeon } from "./kinds/neon.ts";
+import { makeFestoon } from "./kinds/festoon.ts";
+import { makeLantern } from "./kinds/lantern.ts";
 import { makePylon } from "./kinds/pylon.ts";
 import { makePaint } from "./kinds/paint.ts";
 import { createPaintSeat } from "./kinds/paintSeat.ts";
@@ -401,6 +404,9 @@ export type Gfx = {
   update: (t: number) => void; setVisible: (v: boolean) => void; objects: THREE.Object3D[];
 };
 
+/** The kinds that draw no lettering: a film with only these loads no font. */
+const WORDLESS: ReadonlySet<GfxItem["kind"]> = new Set(["arrow", "screen", "festoon", "lantern"]);
+
 const build = (x: Ctx, it: GfxItem, walk?: typeof import("./motion.ts")): Built =>
   it.kind === "arrow" ? makeArrow(x, it, walk!) :
   it.kind === "paint" ? makePaint(x, it) :
@@ -410,12 +416,14 @@ const build = (x: Ctx, it: GfxItem, walk?: typeof import("./motion.ts")): Built 
   it.kind === "pylon" ? makePylon(x, it) :
   it.kind === "marquee" ? makeMarquee(x, it) :
   it.kind === "screen" ? makeScreen(x, it) :
+  it.kind === "festoon" ? makeFestoon(x, it) :
+  it.kind === "lantern" ? makeLantern(x, it) :
   it.kind === "ticker" ? makeTicker(x, it) : it.kind === "sign" ? makeSign(x, it) : it.kind === "label" ? makeLabel(x, it) : it.kind === "dimension" ? makeDimension(x, it) : it.kind === "title" ? makeTitle(x, it) : makeRoute(x, it);
 
 function settledCenter(it: GfxItem): V3 {
   if (it.kind === "paint") return world(it.at.u, it.at.v, paintGroundAt(it.ground, it.at.u, it.at.v).y);
   if (it.kind === "ticker") return tickerFrame(it).center;
-  if (it.kind === "neon" || it.kind === "board" || it.kind === "pylon" || it.kind === "marquee" || it.kind === "screen") return faceOf(it).center;
+  if (it.kind === "neon" || it.kind === "board" || it.kind === "pylon" || it.kind === "marquee" || it.kind === "screen" || it.kind === "festoon" || it.kind === "lantern") return faceOf(it).center;
   if (it.kind === "blade") return bladeCenter(it);
   if (it.kind === "route") {
     const r = routeDefaults(it);
@@ -432,11 +440,12 @@ function settledCenter(it: GfxItem): V3 {
 
 /**
  * The way a piece faces, for choosing its local white (nearestWhite): a face turned toward `faceToward`
- * (horizontally), up for a piece lying on the ground, none for an arrow (it turns). A new kind adds its facing here.
+ * (horizontally), up for a piece lying on the ground, none for an arrow (it turns) or a piece seen from all round. A new kind adds its facing here.
  */
 export function mainFacing(it: GfxItem, center: V3): V3 | undefined {
   if (it.kind === "paint" || it.kind === "route") return [0, 1, 0];
-  if (it.kind === "arrow") return undefined;
+  if (it.kind === "arrow" || it.kind === "festoon") return undefined;
+  if (it.kind === "lantern") return it.mount === "wall" ? lanternFrame(it).n : undefined;
   if (it.kind === "neon") return neonFrame(it).n; // its normal, out of the wall
   if (it.kind === "board") return boardFrame(it).n; // out of the wall, or toward where it is read
   if (it.kind === "blade") return bladeFrame(it).right; // its face is square to the wall: it faces along it
@@ -498,7 +507,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   }
   const walk = cfg.items.some(it => it.kind === "arrow") ? await import("./motion.ts") : undefined;
   const F = cfg.fonts;
-  if (cfg.items.some(it => it.kind !== "arrow" && it.kind !== "screen")) { // neither draws lettering
+  if (cfg.items.some(it => !WORDLESS.has(it.kind))) {
     await loadFont("Gfx Head", F.head, F.headWeight);
     await loadFont("Gfx Body", F.body, F.bodyWeight);
   }
