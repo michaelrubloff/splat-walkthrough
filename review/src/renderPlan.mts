@@ -15,6 +15,7 @@ import { parseShape, shapeSize, type SizeTier } from "../../core/src/shape.ts";
 import type { PhoneCam } from "../../core/src/track.ts";
 import { readProjectPhone, renameWithRetry } from "./film.mts";
 import type { FilmDoc } from "./film-types.ts";
+import { isLookId } from "./lookId.ts";
 import { formatMiB, UNKNOWN_ENGINE_REASON } from "./renderFormat.ts";
 import type {
   EngineKind,
@@ -250,9 +251,17 @@ export const nextFreeVersion = (existingNames: readonly string[], pattern: RegEx
 export const outputFilePattern = (
   choice: RenderChoiceId,
   projectName: string,
+  look?: string,
 ): { dir: string; format: (version: number) => string; regex: RegExp } => {
-  const safeName = projectName || "film";
+  const safeName = (projectName || "film") + (look ? "_" + look : "");
   const escaped = escapeRegex(safeName);
+  if (choice === "preview" && look) {
+    return {
+      dir: "review/out",
+      format: v => `review/out/${safeName}_preview_v${v}.mp4`,
+      regex: new RegExp(`^${escaped}_preview_v(\\d+)\\.mp4$`, "i"),
+    };
+  }
   if (choice === "preview") {
     return {
       dir: "review/out",
@@ -279,10 +288,11 @@ export const nextOutputFile = (
   choice: RenderChoiceId,
   projectFolderName?: string,
   reserved?: ReadonlySet<string>,
+  look?: string,
 ): string => {
   const root = resolve(projectDir);
   const name = projectFolderName ?? basename(root);
-  const spec = outputFilePattern(choice, name);
+  const spec = outputFilePattern(choice, name, look);
   const targetDir = resolve(root, spec.dir);
   let entries: string[] = [];
   if (existsSync(targetDir)) {
@@ -308,6 +318,7 @@ export const nextOutputFile = (
  * - PlayCanvas: `tools/pc_render.py` calls `ff.run(..., prio=True)` internally (`ENGINE.md` runs it directly).
  */
 export const buildRenderCommand = (opts: {
+  look?: string;
   engine: EngineKind;
   choice: RenderChoiceId;
   outputFile: string;
@@ -318,6 +329,7 @@ export const buildRenderCommand = (opts: {
   const { engine, choice, outputFile, hasPrio } = opts;
 
   if (engine === "unknown") return null;
+  if (opts.look) return { command: py, args: ["-I", "tools/render_look.py", opts.look, "--choice", choice, "--out", outputFile] };
 
   if (engine === "remotion") {
     let remotionArgs: string[];
@@ -1055,10 +1067,21 @@ export const computeVerdict = (
   };
 };
 
+export function renderLook(film: FilmDoc, id: unknown) {
+  const look = film.looks?.find(l => l.id === id);
+  if (!look || !isLookId(id)) throw Error("Choose a look id from this film.");
+  if (look.problem) throw Error(look.problem);
+  const engine = film.project.engine;
+  if (engine === "unknown" || (look.engines && !look.engines.includes(engine)))
+    throw Error(`Look ${id} cannot render with ${engine}.`);
+  return look;
+}
+
 /**
  * Pure assembly of the complete RenderPlan for a project.
  */
 export const buildRenderPlan = (opts: {
+  look?: string;
   film: FilmDoc;
   isRadix?: boolean;
   machine: MachineFacts;
@@ -1078,13 +1101,14 @@ export const buildRenderPlan = (opts: {
   const hasPortals = Boolean(film.track.film?.portals?.length);
   // a render never has the window's drafts: they are not counted. Only a film that has drafts is filtered, so a film
   // without any is counted exactly as before (its glow counts even with no effect items).
-  const fxItems = film.track.fx?.items ?? [];
+  const fx = opts.look === undefined ? film.track.fx : renderLook(film, opts.look).fx;
+  const fxItems = fx?.items ?? [];
   const hasDrafts = fxItems.some((it) => (it as { draft?: boolean }).draft);
   const realFx = hasDrafts ? fxItems.filter((it) => !(it as { draft?: boolean }).draft) : fxItems;
   const hasEffects = realFx.length > 0;
   const hasGlow = Boolean(
     (film.track.film?.look && film.track.film.look.glow > 0) ||
-      (film.track.fx && (!hasDrafts || realFx.length > 0) && film.track.fx.glow > 0),
+      (fx && (!hasDrafts || realFx.length > 0) && fx.glow > 0),
   );
   const effectiveBrowsers = engine === "remotion" ? Math.max(1, browsers) : 1;
 
@@ -1093,6 +1117,7 @@ export const buildRenderPlan = (opts: {
     const [width, height] = shapeSize(shape, meta.tier);
     const outputFile = outputFiles[id];
     const command = buildRenderCommand({
+      look: opts.look,
       engine,
       choice: id,
       outputFile,
@@ -1147,6 +1172,7 @@ export const buildRenderPlan = (opts: {
 
   return {
     engine,
+    ...(opts.look && { look: opts.look }),
     disabledReason: engine === "unknown" ? UNKNOWN_ENGINE_REASON : null,
     stale: { ...film.stale },
     machine,
@@ -1199,6 +1225,16 @@ export const appendRenderHistory = (
 };
 
 /**
+ * The records an estimate may use, best last. A look can meter first and draws other effects, so it never changes the
+ * film's own estimates. A look starts from the film's speed until it has renders of its own, but not from its memory.
+ */
+const historyFor = (records: RenderHistoryRecord[], look?: string): RenderHistoryRecord[] => {
+  const plain = records.filter((r) => r.look === undefined);
+  if (look === undefined) return plain;
+  return [...plain.map((r) => ({ ...r, peakGpuMemoryMiB: null })), ...records.filter((r) => r.look === look)];
+};
+
+/**
  * Convenience helper that gathers project files, history, concurrency, and `tools/prio.py`
  * and builds the full RenderPlan.
  */
@@ -1206,7 +1242,7 @@ export const computeProjectRenderPlan = (
   projectDir: string,
   film: FilmDoc,
   machine: MachineFacts,
-  opts?: { python?: string; reservedOutputs?: ReadonlySet<string> },
+  opts?: { look?: string; python?: string; reservedOutputs?: ReadonlySet<string> },
 ): RenderPlan => {
   const root = resolve(projectDir);
   const { engine } = film.project;
@@ -1214,14 +1250,16 @@ export const computeProjectRenderPlan = (
   const scan = readProjectScanInfo(root, film, isRadix);
   const hasPrio = existsSync(join(root, "tools", "prio.py"));
   const browsers = film.project.engine === "remotion" ? readRemotionConcurrency(root) : 1;
-  const history = loadRenderHistory(root);
   const reserved = opts?.reservedOutputs;
+  const look = opts?.look === undefined ? undefined : renderLook(film, opts.look).id;
+  const history = historyFor(loadRenderHistory(root), look);
   const outputFiles: Record<RenderChoiceId, string> = {
-    preview: nextOutputFile(root, "preview", undefined, reserved),
-    final: nextOutputFile(root, "final", undefined, reserved),
-    "4k": nextOutputFile(root, "4k", undefined, reserved),
+    preview: nextOutputFile(root, "preview", undefined, reserved, look),
+    final: nextOutputFile(root, "final", undefined, reserved, look),
+    "4k": nextOutputFile(root, "4k", undefined, reserved, look),
   };
   return buildRenderPlan({
+    look,
     film,
     isRadix,
     machine,

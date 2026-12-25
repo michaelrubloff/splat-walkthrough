@@ -9,6 +9,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { PageBuild } from "../src/build.mts";
+import type { FilmDoc } from "../src/film-types.ts";
+import { shownFilm } from "../src/page/lookPreview.ts";
 import { startServer } from "../src/server.mts";
 import {
   EXPORT_TIMEOUT_MS,
@@ -1041,6 +1043,77 @@ test("watchDirectoryTree keeps firing across atomic renames, subsequent writes, 
   seen.length = 0;
   writeFileSync(join(subDir, "item.ts"), "export const X = 1;\n", "utf8");
   await waitForMatch((n) => n === "extra/item.ts", "write inside newly created subdirectory");
+});
+
+test("saving a look sends one film event with the film's own keys and the look's new key", { timeout: 60_000 }, async (t) => {
+  const p = await directorFixture();
+  let s: Awaited<ReturnType<typeof startServer>> | undefined;
+  let stream: EventStream | undefined;
+  t.after(async () => {
+    stream?.close();
+    await s?.close();
+    cleanupTempProject(p);
+  });
+  const file = join(p, "src/looks/blue.json");
+  const look = (fall: number) => JSON.stringify({ format: "splat-walkthrough-look", version: 1, id: "blue", name: "Blue", view: 4,
+    effects: [{ kind: "night", fall }] });
+  mkdirSync(join(p, "src/looks"));
+  writeFileSync(file, look(2));
+  s = await startServer({ projectDir: p, res: "preview", open: false });
+  const film = async () => (await fetch(s!.url + "/api/film")).json() as Promise<FilmDoc>;
+  const before = await film();
+  stream = await openEvents(s.url);
+  writeFileSync(file, look(3));
+  const ev = await stream.next(20_000);
+  assert.equal(ev.type, "film");
+  const after = await film();
+  for (const key of ["engineKey", "compileKey", "viewKey", "sceneKey", "walkKey", "fxKey"] as const) {
+    assert.equal(ev[key], before[key], key);
+    assert.equal(after[key], before[key], key);
+  }
+  assert.notEqual(after.looks![0].fxKey, before.looks![0].fxKey);
+});
+
+test("a new look can be previewed at once, and its undo step is its own, below a film edit made right after it", { timeout: 60_000 }, async (t) => {
+  const p = await directorFixture();
+  let s: Awaited<ReturnType<typeof startServer>> | undefined;
+  let stream: EventStream | undefined;
+  t.after(async () => {
+    stream?.close();
+    await s?.close();
+    cleanupTempProject(p);
+  });
+  const saveLook = (id: string) => writeFileSync(join(p, `src/looks/${id}.json`), JSON.stringify({
+    format: "splat-walkthrough-look", version: 1, id, name: id, view: 4, effects: [{ kind: "night", fall: 2 }] }));
+  s = await startServer({ projectDir: p, res: "preview", open: false });
+  const film = async () => (await fetch(s!.url + "/api/film")).json() as Promise<FilmDoc>;
+  const steps = async () => {
+    const got = await (await fetch(s!.url + "/api/v1/history")).json() as { steps: { files: { rel: string }[] }[] };
+    return got.steps.map(step => step.files.map(f => f.rel));
+  };
+  const before = await film();
+  const blocking = join(p, "src/blocking.ts");
+  const source = readFileSync(blocking, "utf8");
+  stream = await openEvents(s.url);
+
+  // The history holds a file it has not seen before; the window must not wait for that.
+  mkdirSync(join(p, "src/looks"));
+  saveLook("blue");
+  assert.equal((await stream.next(20_000)).type, "film");
+  const after = await film();
+  assert.equal(after.looks!.find(l => l.id === "blue")?.problem, null);
+  assert.notEqual(shownFilm(after, "blue").fxKey, after.fxKey);
+  assert.equal(after.fxKey, before.fxKey);
+  assert.deepEqual(after.drafts, before.drafts);
+  assert.equal(readFileSync(blocking, "utf8"), source);
+  assert.deepEqual(await steps(), [["src/looks/blue.json"]]);
+
+  // A film edit inside the hold: the look is filed first, so undo takes back the edit and keeps the look.
+  saveLook("dusk");
+  writeFileSync(blocking, source + "// edited\n");
+  const deadline = Date.now() + 10_000;
+  while ((await steps()).length < 3 && Date.now() < deadline) await sleep(50);
+  assert.deepEqual(await steps(), [["src/blocking.ts"], ["src/looks/dusk.json"], ["src/looks/blue.json"]]);
 });
 
 test("rapid atomic edits from another process give no error event, and the last one is built and in the history", TEST_TIMEOUT, async (t) => {

@@ -141,7 +141,7 @@ export type FxItem =
       rise: number;
       pick: null | { rgb: number[]; tol: number; minY: number; at: number[]; normal: number[] | null; half: number; lit: number[]; gain: number; reach: number };
       stars: null | { count: number; radius: number };
-      sky: null | { day: [number[], number[]]; night: [number[], number[]] };
+      sky: null | { day: [number[], number[]]; night: [number[], number[]]; dayFlat?: true };
     }
   // snow: `flakes` points falling in a box (meters: across, up, across) that travels with the lens, and snow settling
   // on what faces up over `grow` seconds, with a haze of `fog` per meter; it goes from tMelt over `melt` seconds.
@@ -278,6 +278,7 @@ export type Track = {
   };
   film?: FilmDef; // only in a film with more than one place, a sky file, or a far plane of its own
   fx?: FxDef; // only in a film with effects
+  look?: { id: string; hash: string };
   background?: Background; // only when the film sets one
   frames: FrameInputs[];
 };

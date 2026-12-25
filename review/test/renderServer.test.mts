@@ -1252,3 +1252,29 @@ test("a render with open drafts asks first (409 with the count); confirmDrafts s
   assert.ok(!JSON.stringify(spawned).toLowerCase().includes("draft"), "the render plan never mentions drafts");
   assert.equal((await fetchT(s.url + "/api/render", { method: "DELETE" })).status, 200);
 });
+
+test("look plan and POST select the same command and reject unknown looks", TEST_TIMEOUT, async t => {
+  const { dir } = makeMinimalProject({ engine: "remotion" });
+  let s: Awaited<ReturnType<typeof startServer>> | undefined;
+  t.after(async () => {
+    try { await s?.close(); } finally { rmSync(resolve(dir, ".."), { recursive: true, force: true }); }
+  });
+  const file = join(dir, "review/out/film.json");
+  const film = JSON.parse(readFileSync(file, "utf8"));
+  film.looks = [{ id: "blue", name: "Blue", problem: null }];
+  writeFileSync(file, JSON.stringify(film));
+  let args: string[] = [];
+  s = await startServer({ projectDir: dir, res: "preview", open: false,
+    exportCommand: () => ({ command: process.execPath, args: ["-e", ""] }),
+    renderDeps: { getMachineFacts: async () => GOOD_MACHINE, sampleGpuUsedMiB: async () => 1,
+      spawn: (_cmd, argv) => { args = [...argv]; return createFakeChild(1001) as unknown as ChildProcess; },
+      killProcessTree: async child => { child.emit("close", 1); } },
+  });
+  const post = (look: unknown) => fetchT(s!.url + "/api/render", { method: "POST",
+    headers: { "content-type": "application/json" }, body: JSON.stringify({ look, choice: "final" }) });
+  const plan = await (await fetchT(s.url + "/api/render/plan?look=blue")).json() as RenderPlan;
+  assert.equal(plan.look, "blue");
+  for (const bad of ["unknown", "../file", null, 1]) assert.equal((await post(bad)).status, 400);
+  assert.equal((await post("blue")).status, 202);
+  assert.deepEqual(args, plan.choices[1].command!.args);
+});

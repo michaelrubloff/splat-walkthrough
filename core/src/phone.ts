@@ -326,7 +326,7 @@ function daySky(fx?: FxDef): Sky | undefined {
   for (const effect of fx?.items ?? []) {
     if (effect.kind === "night" && effect.sky) {
       const [top, low] = effect.sky.day;
-      return { top: new THREE.Color().fromArray(top), low: new THREE.Color().fromArray(low) };
+      return { top: new THREE.Color().fromArray(top), low: new THREE.Color().fromArray(low), ...(effect.sky.dayFlat && { ground: 1 }) };
     }
   }
 }
