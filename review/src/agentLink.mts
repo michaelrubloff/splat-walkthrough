@@ -21,7 +21,7 @@ export type AgentLinkOptions = {
 export type AgentStatus = { connected: boolean; push: boolean };
 
 /** What a still asked of the page comes to: a JPEG at `t`, or why there is none (with the HTTP status to answer). */
-export type StillResult = { ok: true; jpeg: string; t: number } | { ok: false; status: number; error: string };
+export type StillResult = { ok: true; jpeg: string; t: number; look?: string } | { ok: false; status: number; error: string };
 
 type Pending = { resolve: (r: StillResult) => void; timer: NodeJS.Timeout };
 
@@ -162,7 +162,7 @@ export function createAgentLink(o: AgentLinkOptions = {}) {
       });
     },
     /** The page's answer to still `id`. "unknown" when no such request is waiting (late, or never asked). */
-    answerStill(id: string, answer: { jpeg: string; t: number } | { error: string }): "ok" | "again" | "unknown" {
+    answerStill(id: string, answer: { jpeg: string; t: number; look?: string } | { error: string }): "ok" | "again" | "unknown" {
       const p = pending.get(id);
       if (!p) return answered.has(id) ? "again" : "unknown";
       // Built before the wait is cleared: should it throw, the still still times out instead of hanging.

@@ -1,5 +1,6 @@
 import type { Shape } from "../../../core/src/shape.ts";
 import { previewFilm, windowSizePx, type WindowSize } from "./previewShape.ts";
+import { latestLook, shownFilm, shownIndex, switchLook } from "./lookPreview.ts";
 import { createSwitches, filmEventIsCurrent } from "./switches.ts";
 import { createResizeQueue } from "./resizeQueue.ts";
 import { freshMountOptions, releaseTables, runFilmEvent, sameFilmKeys, type ScanTables } from "./remount.ts";
@@ -124,6 +125,7 @@ export type LiveTimings = {
 };
 
 export type ReviewState = {
+  look?: string | null;
   ready: boolean;
   frame: number;
   exact: ExactStatus;
@@ -147,6 +149,7 @@ export type ReviewState = {
 };
 
 type ReviewHook = {
+  tryLook: (id: string | null) => Promise<void>;
   scanCheck?: (name?: string) => ReturnType<typeof runScanCheck>;
   state: () => ReviewState;
   seek: (frame: number) => Promise<void>;
@@ -507,7 +510,7 @@ const mountWindowSwitches = (doc: FilmDoc): void => {
   switches = createSwitches(cfg.engineKind, doc, {
     storage, startSize: cfg.startSize ?? "1080p", view: () => view,
     unavailable: () => !state.ready || Boolean(fatalError) || scanReleasing || state.render.scanReleased
-      || state.render.render.status === "running" || swapInFlight || pickingSpot || dropView.isPickArmed(),
+      || state.render.render.status === "running" || swapInFlight || switchingLook || pickingSpot || dropView.isPickArmed(),
     save: saveShape,
     remount: async () => {
       if (!switches || !view) throw new Error("The scan is not ready.");
@@ -1508,7 +1511,7 @@ const applyBackground = async (
   if (parsed === undefined) {
     throw new Error("invalid background");
   }
-  await ready.view.setBackground(parsed);
+  if (!switches?.look) await ready.view.setBackground(parsed);
   state.background = cloneBackground(parsed);
   bgView.setBackground(state.background, kind);
   bgView.setStatus(null);
@@ -1526,6 +1529,8 @@ const applyLook = async (nextLook: LookMode): Promise<void> => {
 };
 
 const canDrawSky = (doc: FilmDoc): boolean => doc.supports.sky ?? doc.supports.background;
+const drawableBackground = (doc: FilmDoc, bg: Background | null) =>
+  bg !== null && "sky" in bg && !canDrawSky(doc) ? null : bg;
 
 const useBackgroundForFilm = async (): Promise<void> => {
   const ready = requireReady();
@@ -1826,7 +1831,7 @@ const applySeekEvent = async (ev: Extract<ChangeEvent, { type: "seek" }>): Promi
 
 /** The agent asked for a still: draw the frame at `t` (the playhead when null) and send the live canvas back as a JPEG. */
 const answerStillEvent = async (ev: Extract<ChangeEvent, { type: "still" }>): Promise<void> => {
-  const reply = async (answer: { jpeg: string; t: number } | { error: string }): Promise<void> => {
+  const reply = async (answer: { jpeg: string; t: number; look?: string } | { error: string }): Promise<void> => {
     try {
       await answerStill(ev.id, answer);
     } catch (err) {
@@ -1860,7 +1865,9 @@ const answerStillEvent = async (ev: Extract<ChangeEvent, { type: "still" }>): Pr
     const comma = url.indexOf(",");
     if (!url.startsWith("data:image/jpeg") || comma < 0) throw new Error("the preview could not make a JPEG");
     const at = playheadTime(state.frame);
-    await reply({ jpeg: url.slice(comma + 1), t: at });
+    // The id, not the name: the caption reaches an agent, and a look file can come from someone else.
+    const look = switches?.look;
+    await reply({ jpeg: url.slice(comma + 1), t: at, ...(look && { look }) });
     // the page goes back to where the user had it
     if (frame !== before && state.ready) await seekTo(before);
   } catch (err) {
@@ -2106,7 +2113,7 @@ const changeField = async (seg: Segment, field: Field, value: JsonValue): Promis
   // a plain setting chains on the page's own versions; a field that retimes (a start or end) is a drag in effect
   const ok = await writeFilm(seg, fieldOps(seg, field, value, film), words, !field.retime);
   // A refused edit leaves the file as it was: put the dragged value back.
-  if (!ok && film && view) view.applyValues(film.track.fx?.items ?? []);
+  if (!ok && film && view) view.applyValues((switches?.film ?? film).track.fx?.items ?? []);
 };
 
 const retimeBlock = async (seg: Segment, edge: "move" | "start" | "end", t: number): Promise<void> => {
@@ -2163,7 +2170,9 @@ const deleteBlock = async (seg: Segment): Promise<void> => {
 const liveField = (seg: Segment, field: Field, value: JsonValue): void => {
   const index = fxIndexOfSegment(seg);
   if (!view || index === undefined || typeof value !== "number") return;
-  view.setLiveValue(index, String(field.path[field.path.length - 1]), value);
+  const shown = film ? shownIndex(film, switches?.look ?? null, index) : index;
+  if (shown === undefined) return;
+  view.setLiveValue(shown, String(field.path[field.path.length - 1]), value);
   redrawCurrentFrame().catch(showError);
 };
 
@@ -2424,6 +2433,40 @@ type FilmChangeEvent = Extract<ChangeEvent, { type: "film" }>;
 // return from taking the scan out from under a film refresh or remount.
 const scanQueue = createResizeQueue();
 let swapInFlight = false;
+let switchingLook = false;
+const tryLook = latestLook(scanQueue, async id => {
+  await initPromise;
+  const controls = switches;
+  if (!film || !view || !state.ready || scanReleasing || reloading) throw Error("The scan is not ready.");
+  if (!controls) throw Error("This project's engine cannot preview looks.");
+  await controls.idle();
+  if (controls.look === id) return;
+  shownFilm(film, id); // refuses an unknown or broken look while the picture is still untouched
+  switchingLook = swapWaitingForDraw = true;
+  syncSwitches();
+  try {
+    view.cancelPending?.();
+    await currentDrawPromise?.catch(() => {});
+    await view.idle?.();
+    await switchLook(id, {
+      select(next) {
+        const before = controls.film;
+        const after = controls.setLook(next);
+        return !view?.swapFx || [before, after].some(doc => doc.track.fx?.items.some(item => item.kind === "morph"));
+      },
+      swap: () => view!.swapFx!(controls.film),
+      background: () => view!.setBackground(drawableBackground(controls.film, controls.look ? controls.film.background : state.background)),
+      remount: () => view ? remountPreview(controls.film) : mountScanView(controls.film, state.background, false),
+      reload: () => saveSessionAndReload(),
+    });
+  } finally {
+    switchingLook = swapWaitingForDraw = false;
+    syncSwitches();
+    renderVersion++;
+    drainPendingExact();
+    if (!reloading) await redrawCurrentFrame();
+  }
+});
 let queuedFilmEvent: FilmChangeEvent | null = null;
 
 const rememberFilmKeys = (doc: FilmDoc, bundleHash: string) => {
@@ -2447,9 +2490,12 @@ const changeFor = (ev: FilmChangeEvent, next?: FilmDoc) => {
     hasGraphics: !!view?.hasGraphics,
   };
   // A legacy engine (including Spark) or an old event still uses the compile key.
-  const version = next ? { ...next, bundleHash: ev.bundleHash } : ev;
+  const shown = switches?.film ?? film;
+  const incoming = next && (switches?.incoming(next) ?? next);
+  const version = incoming ? { ...incoming, bundleHash: ev.bundleHash } : ev;
   const legacy = (!can.swap && !can.remount) || !hasFilmKeys(ev);
-  return filmChangeFor(state, version, can, film?.track.fx?.items, next?.track.fx?.items, legacy);
+  const current = switches?.look ? { ...state, fxKey: shown!.fxKey } : state;
+  return filmChangeFor(current, version, can, shown?.track.fx?.items, incoming?.track.fx?.items, legacy);
 };
 
 const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
@@ -2520,10 +2566,12 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     await view.idle?.();
     if (reloading || fatalError !== null || !view || !player || !film) return;
 
-    timing?.decision(ev, decision, nextFilm.fxWindows);
     const prevSound = film.sound;
     const prevBackground = film.background;
+    const wasLook = switches?.look;
+    const prevShownBackground = switches?.film.background;
     const preview = switches?.setProject(nextFilm) ?? nextFilm;
+    timing?.decision(ev, decision, preview.fxWindows);
     if (decision === "remount") {
       await remountPreview(preview);
       timing?.step("remount-done");
@@ -2539,7 +2587,7 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
     ownChain = chainAfterFilm(ownChain, nextFilm);
     void library.refresh();
     state.stale = { ...nextFilm.stale };
-    view.applyValues(nextFilm.track.fx?.items ?? []); // a Morph Lab value changed by an edit, the agent or undo
+    view.applyValues(preview.track.fx?.items ?? []); // a Morph Lab value changed by an edit, the agent or undo
     bgView.setSupportsBackground(nextFilm.supports.background, canDrawSky(nextFilm));
 
     const prevLiteral = literalOf(prevBackground);
@@ -2558,10 +2606,10 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
         "sky" in nextFilm.background &&
         !canDrawSky(nextFilm)
       ) {
-        await view.setBackground(null);
+        if (!wasLook) await view.setBackground(null);
         state.background = cloneBackground(nextFilm.background);
       } else {
-        await view.setBackground(nextFilm.background);
+        if (!wasLook) await view.setBackground(nextFilm.background);
         state.background = cloneBackground(nextFilm.background);
       }
       bgView.reset(state.background);
@@ -2570,7 +2618,12 @@ const applyFilmEvent = async (ev: FilmChangeEvent): Promise<void> => {
       "sky" in state.background &&
       !canDrawSky(nextFilm)
     ) {
-      await view.setBackground(null);
+      if (!wasLook) await view.setBackground(null);
+    }
+    if (wasLook) {
+      const background = drawableBackground(nextFilm, switches?.look ? preview.background : state.background);
+      if (!sameBackground(prevShownBackground ?? null, background) || decision === "remount")
+        await view.setBackground(background);
     }
     player.setFrames(nextFilm.track.frames.length);
 
@@ -2677,7 +2730,7 @@ const handleReconnectState = async (): Promise<void> => {
     }
     if (s.engineKey && s.bundleHash) {
       const event: FilmChangeEvent = { ...s, type: "film", ms: 0 };
-      timing?.event(event, film?.fxWindows ?? []);
+      timing?.event(event, (switches?.film ?? film)?.fxWindows ?? []);
       enqueueFilmEvent(event);
     }
   } catch {
@@ -2717,7 +2770,7 @@ const connectEvents = (): void => {
     if (!parsed || typeof parsed !== "object" || !("type" in parsed)) return;
     recordEvent(parsed);
     if (parsed.type === "film") {
-      timing?.event(parsed, film?.fxWindows ?? []);
+      timing?.event(parsed, (switches?.film ?? film)?.fxWindows ?? []);
       pendingWatchError = null;
       enqueueFilmEvent(parsed);
     } else if (parsed.type === "error") {
@@ -2781,7 +2834,7 @@ const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | n
     scanCache?.dispose();
     throw error;
   }
-  timing?.loaded(activeFilm.fxWindows ?? []);
+  timing?.loaded((switches?.film ?? activeFilm).fxWindows ?? []);
   canReloadViewInPlace = view.canReloadInPlace;
   state.gl = view.gl;
   softwareRenderer = isSoftwareRenderer(view);
@@ -2800,7 +2853,9 @@ const mountAtCurrentSize = async (activeFilm: FilmDoc, initialBg: Background | n
   renderFlagsStrip();
 
   bgView.setSupportsBackground(activeFilm.supports.background, canDrawSky(activeFilm));
-  if (initialBg !== null && "sky" in initialBg && !canDrawSky(activeFilm)) {
+  if (switches?.look) {
+    await view.setBackground(drawableBackground(activeFilm, switches.film.background));
+  } else if (initialBg !== null && "sky" in initialBg && !canDrawSky(activeFilm)) {
     await view.setBackground(null);
     state.background = cloneBackground(initialBg);
     bgView.reset(state.background);
@@ -3121,8 +3176,10 @@ const initPromise: Promise<void> = init().catch((err) => {
 });
 
 W.__review = {
+  tryLook,
   state: (): ReviewState => ({
     ...state,
+    look: switches?.look ?? null,
     fpsLive: getFpsLive(),
     loop: state.loop ? [state.loop[0], state.loop[1]] : null,
     stale: { ...state.stale },

@@ -6,6 +6,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { PageBuild } from "../src/build.mts";
+import type { FilmDoc } from "../src/film-types.ts";
 import { startServer } from "../src/server.mts";
 import {
   EXPORT_TIMEOUT_MS,
@@ -985,4 +986,33 @@ test("watchDirectoryTree keeps firing across atomic renames, subsequent writes, 
   seen.length = 0;
   writeFileSync(join(subDir, "item.ts"), "export const X = 1;\n", "utf8");
   await waitForMatch((n) => n === "extra/item.ts", "write inside newly created subdirectory");
+});
+
+test("saving a look sends one film event with the film's own keys and the look's new key", { timeout: 60_000 }, async (t) => {
+  const p = await directorFixture();
+  let s: Awaited<ReturnType<typeof startServer>> | undefined;
+  let stream: EventStream | undefined;
+  t.after(async () => {
+    stream?.close();
+    await s?.close();
+    cleanupTempProject(p);
+  });
+  const file = join(p, "src/looks/blue.json");
+  const look = (fall: number) => JSON.stringify({ format: "splat-walkthrough-look", version: 1, id: "blue", name: "Blue", view: 4,
+    effects: [{ kind: "night", fall }] });
+  mkdirSync(join(p, "src/looks"));
+  writeFileSync(file, look(2));
+  s = await startServer({ projectDir: p, res: "preview", open: false });
+  const film = async () => (await fetch(s!.url + "/api/film")).json() as Promise<FilmDoc>;
+  const before = await film();
+  stream = await openEvents(s.url);
+  writeFileSync(file, look(3));
+  const ev = await stream.next(20_000);
+  assert.equal(ev.type, "film");
+  const after = await film();
+  for (const key of ["engineKey", "compileKey", "viewKey", "sceneKey", "walkKey", "fxKey"] as const) {
+    assert.equal(ev[key], before[key], key);
+    assert.equal(after[key], before[key], key);
+  }
+  assert.notEqual(after.looks![0].fxKey, before.looks![0].fxKey);
 });

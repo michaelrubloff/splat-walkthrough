@@ -880,3 +880,71 @@ test("compileKey changes with a pattern's reveal field (settings.pattern is comp
   assert.notEqual(a.compile, b.compile);
   assert.notEqual(a.engine, b.engine);
 });
+
+test("look exports isolate errors, keep film keys and append drafts after the fitted stack", { timeout: 90000 }, async t => {
+  const dir = await directorFixture();
+  t.after(() => cleanupTempProject(dir));
+  const folder = join(dir, "src/looks");
+  const original = exportFilm(dir);
+  assert.ok(!("looks" in original));
+  mkdirSync(folder);
+  writeFileSync(join(folder, "broken.json"), "{");
+  writeFileSync(join(folder, "blue.json"), JSON.stringify({ format: "splat-walkthrough-look", version: 1,
+    id: "blue", name: "Blue", view: 4, effects: [{ kind: "night", fall: 2 }] }));
+  const doc = exportFilm(dir);
+  for (const key of ["engineKey", "compileKey", "viewKey", "sceneKey", "walkKey", "fxKey"] as const)
+    assert.equal(doc[key], original[key]);
+  assert.deepEqual(doc.looks?.map(l => l.id), ["blue", "broken"]);
+  assert.ok(doc.looks![1].problem);
+  const { addDraft, checkNewDraft } = await import("../src/drafts.mts");
+  addDraft(dir, checkNewDraft(draftOf()));
+  const look = exportFilm(dir).looks![0];
+  assert.equal(look.problem, null);
+  assert.equal(look.fx!.items.length, original.track.fx!.items.length + 2);
+  assert.ok("draft" in look.fx!.items.at(-1)!);
+  assert.equal(look.fxWindows!.length, look.fx!.items.length);
+  unlinkSync(join(dir, "scripts/lookFiles.mts"));
+  assert.ok(exportFilm(dir).looks!.every(l => l.problem === keys.OLDER_ENGINE_WHY));
+});
+
+test("looks supply a clock on a plain film and none removes a marked effect", { timeout: 60000 }, async t => {
+  const dir = await directorFixture();
+  t.after(() => cleanupTempProject(dir));
+  const file = join(dir, "src/blocking.ts");
+  const source = readFileSync(file, "utf8");
+  writeFileSync(file, source.replace(/(export const EFFECTS: FxCue\[\] = )\[[^]*?\n\];/, "$1[];"));
+  writeFileSync(join(dir, "src/gfxItems.ts"), "export const GFX = { items: [] };\n");
+  mkdirSync(join(dir, "src/looks"));
+  writeFileSync(join(dir, "src/looks/white.json"), JSON.stringify({ format: "splat-walkthrough-look", version: 1,
+    id: "white", name: "White", view: 4, effects: [{ kind: "snow", grow: 2 }] }));
+  const doc = exportFilm(dir);
+  assert.ok(!doc.track.fx && doc.track.frames.every(f => typeof f.t === "number"));
+  writeFileSync(file, source.replace('kind: "dissolve", at: 1, from: [-8.0', 'look: "white", kind: "dissolve", at: 1, from: [-8.0'));
+  const none = exportFilm(dir).looks?.find(l => l.id === "none");
+  assert.equal(none?.fx?.items.length, 2);
+});
+
+test("a background-only applied look offers none, and adding looks leaves the rest of film.json byte-identical", { timeout: 45000 }, async t => {
+  const dir = await directorFixture();
+  t.after(() => cleanupTempProject(dir));
+  const file = join(dir, "review/out/film.json");
+  exportFilm(dir);
+  const original = readFileSync(file, "utf8");
+  mkdirSync(join(dir, "src/looks"));
+  writeFileSync(join(dir, "src/looks/looks.json"), JSON.stringify({ format: "splat-walkthrough-looks", version: 1,
+    fits: {}, applied: { id: "blue", before: { background: { color: [1, 0, 0] }, glow: 0.5 },
+      wrote: { background: null, glow: 0.5 } } }));
+  const { looks, ...rest } = exportFilm(dir);
+  assert.equal(JSON.stringify(rest), original);
+  assert.deepEqual(looks?.map(l => l.id), ["none"]);
+  assert.deepEqual(looks![0].background, { color: [1, 0, 0] });
+});
+
+test("a double extension in src/looks cannot select a different file from the working directory", TEST_TIMEOUT, async t => {
+  const dir = await directorFixture();
+  t.after(() => cleanupTempProject(dir));
+  mkdirSync(join(dir, "src/looks"));
+  writeFileSync(join(dir, "src/looks/blue.json.json"), "{}");
+  const [look] = exportFilm(dir).looks!;
+  assert.match(look.problem!, /invalid id.*blue\.json/);
+});
