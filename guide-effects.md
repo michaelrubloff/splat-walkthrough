@@ -45,7 +45,8 @@ none of this and renders exactly as it always did.
   On Radix a frame with snow, a scan effect and graphics was byte for byte identical across separate runs,
   and when rendered alone or as the last frame of a range.
 - **What effects do not change:** autofocus, the clearance check and the near-limit check read the capture as it
-  is, so focus stays on a wall that has dissolved. No sound is made for them yet.
+  is, so focus stays on a wall that has dissolved.
+- **Sound.** An effect is silent until `SOUNDS` in `src/blocking.ts` says it is heard (see "Sound" below).
 - **People.** An effect that thins or moves what stands in front (dissolve, scan, unroll) shows what was hidden
   behind it. People frozen in a capture are checked by projection into every frame, never by "hidden behind a
   column" (`[frozen-people]`).
@@ -55,6 +56,33 @@ none of this and renders exactly as it always did.
   the page refuse effects in a multi-place or portal film, effects combined with graphics inside the scan, `--dof post`,
   and sizes above 7680x4320: use `remotion` or `hyperframes` for those.
 
+## Sound
+
+`SOUNDS` in `src/blocking.ts` says which effects are heard. Empty, or no such line, means none, and the film's sound
+is then exactly what it was. One entry turns everything on:
+
+```ts
+export const SOUNDS: SoundCue[] = [
+  { on: "effects" },                                         // every effect, each with its kind's own sound
+  { on: "snow", gain: -3 },                                  // one kind, 3 dB quieter
+  { on: "ripple", nth: 1, sound: "none" },                   // the second ripple stays silent
+  { at: { a: ["arr", 1], o: 0.5 }, sound: "wind", lasts: 6 }, // a sound with no effect
+];
+```
+
+- **What each kind makes:** `dissolve`, `scan` and `unroll` a `sweep`; `ripple` a `wave`; `night` a `fall`; `pattern` and
+  `morph` an `arrive`; `snow` a steady `hush` while it lies. An effect that is undone is heard again as it goes. `wind` is
+  the other steady sound. All are made from filtered noise, with no pitch (`[steps-pitchless]`). `src/sound.ts` lists every setting.
+- **When:** on the effect's own clock, so a sound moves with the walk. An effect already on at the first frame does not
+  arrive, so only its steady sound is heard. A steady sound lasts as long as the effect; one that passes is kept to a few seconds. In a film of several places a sound stays in its place.
+- **Hear it** before there is a master: `node scripts/export-timeline.mts`, `python -I tools/audio.py`, then
+  `python -I tools/mixbed.py --sound-only` (with a voice: `tools/mixvo.py --sound-only`). It writes `public/mix.wav`, which
+  the review window plays. A film with loud steps can miss the loudness mark: `mixbed.py` then prints a WARNING here, and
+  FAIL for a delivery. `python -I tools/effectsound.py --stems` writes each sound alone.
+- **Levels** follow the loudness of the film's bed. With a voice, the sounds duck under it with the bed. Without one, the
+  mix aims at one loudness for the whole film, so a loud sound turns the steps and the room down: the tool prints by how much.
+- **Not scored here:** a portal's ring has its sound in the bed already (`tools/audio_places.py`), and an effect that comes with a
+  graphic makes none. A look is heard once it is applied to the film, not in a render made with `--look`. Export again after changing the walk, the effects or `SOUNDS`; the mix stops if the walk's length differs.
 ## Saving a look as a splat
 
 `python -I tools/save_splat.py --time <film seconds> [--look <id|file>]` writes the effects at one moment into a new

@@ -289,6 +289,7 @@ tools/summary.py <out> <plan> ...   scouting summary sheet (plan + captioned sti
 
 ```
 node scripts/export-timeline.mts    -> tools/out/timeline.json (camera per frame, steps, looks) and tools/subjects.json
+                                    and, for a film with SOUNDS, tools/out/sound.json (when each effect is heard)
 tools/routefind.py U,V U,V ...      a clear route through the clearance map, as waypoints for src/blocking.ts
 tools/stairs.py profile U,V U,V     the floor profile along a line: risers and treads
 tools/afdepth.py                    center autofocus depth -> src/generated/afdepth.json (then export the timeline again)
@@ -332,6 +333,10 @@ tools/bedcheck.py                   the bed's length, silences and level over ti
 tools/subs.py                       subtitles timed from the voice -> tts/subs.ass and out/<project>_vo.srt
 tools/mixvo.py --master ... --out ... [--brand ...]   final mix, branding layer, subtitles; three 1080p deliveries
 tools/mixbed.py --master ... --out ...   the mix of a film with no voice: the bed to -20 LUFS, a 1080p delivery, a share copy
+                                    (both mixes add the effects' sounds of src/blocking.ts SOUNDS; --sound-only writes
+                                    public/mix.wav and stops, to hear the sound before there is a master)
+tools/effectsound.py [--stems]      the effects' sounds (guide-effects.md "Sound"): the mixes call it; by itself it prints
+                                    the cues and writes the sounds alone -> tools/out/fx_layer.wav, fx_stem_*.wav
 tools/mixcheck.py                   dead air between voice lines
 tools/brandcheck.py v<N>            the lower third stays clear of the subtitles
 tools/subred.py <subs.mp4> [clean]  red fringing the subtitles add

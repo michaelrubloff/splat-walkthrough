@@ -1,8 +1,10 @@
 // Run with: node scripts/export-timeline.mts
 // Writes tools/out/timeline.json (camera per frame + footsteps) for QA and audio. For a film of several places it
 // also writes tools/out/places.json: where each place sits in the world, the portals, and per frame which place the
-// lens is in and how far open the ring is (the Python tools read it: tools/scene.py film()).
+// lens is in and how far open the ring is (the Python tools read it: tools/scene.py film()). For a film whose
+// src/blocking.ts SOUNDS has entries it writes tools/out/sound.json: when each effect is heard (tools/effectsound.py).
 import { writeFileSync, mkdirSync, rmSync } from "node:fs";
+import * as BLOCKING from "../src/blocking.ts";
 import { FOCUS_SOURCE, bodyPlaceAt, timelineForTools } from "../src/motion.ts";
 import { PLACES, PORTALS } from "../src/places.ts";
 import { THROUGH, clockOf, crossTime, filmStateAt } from "../src/portalState.ts";
@@ -51,4 +53,21 @@ if (PLACES.length > 1) {
   );
 } else {
   rmSync("tools/out/places.json", { force: true });
+}
+
+// The effects' sounds come last, so that a mistake in SOUNDS cannot stop the walk's own files.
+const { SOUNDS }: { SOUNDS?: unknown } = BLOCKING;
+rmSync("tools/out/sound.json", { force: true });
+if (Array.isArray(SOUNDS) ? SOUNDS.length : SOUNDS) {
+  const { filmSounds } = await import("../src/soundState.ts");
+  try {
+    const { doc, notes } = filmSounds();
+    writeFileSync("tools/out/sound.json", JSON.stringify(doc));
+    console.log(`sounds: ${doc.cues.length} for the film's effects (tools/out/sound.json)`);
+    for (const note of notes) console.log(`  note: ${note}`);
+  } catch (err) {
+    if (!(err instanceof Error && err.message.startsWith("src/blocking.ts SOUNDS"))) throw err;
+    console.error(err.message);
+    process.exitCode = 1;
+  }
 }
