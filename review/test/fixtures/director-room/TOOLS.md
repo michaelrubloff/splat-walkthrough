@@ -318,6 +318,14 @@ tools/mkviews.py ...                scouting views -> src/generated/survey.json,
 tools/sheet.py <dir> <prefix>       contact sheets of the Survey frames
 tools/pick.py <view> px,py          what is under a Survey pixel: world, room frame, height, distance
 tools/objects.py propose [--box u0,u1,v0,v1[,h0,h1]] [--offset N]  find and rank groups
+tools/objects_model.py install [--store folder]  optional NVIDIA trial, about 4 GB download on Windows. Ask before --accept.
+tools/objects_model.py status | remove [--apply]  inspect or remove the optional environment
+tools/objects_model.py run [--place name] [--at U,V,h] [--words "kiosk, cart"] [--draw renderer]
+CPU drawing is the default. It runs offline and scored about the same on both test scans. Inference still needs NVIDIA.
+Only --draw renderer opts into Remotion and requires its own network access for fonts. Legacy --draw auto uses CPU.
+Review tools/out/objects/model/card-1.jpg and card-2.jpg. Pink shows the saved cells visible in that view.
+The cell count shows visible versus total saved cells. Names are hints.
+Accept with [{"m":1,"name":"gate"}].
 tools/objects.py add --batch <file>  name groups or mark Survey pixels in JSON. The tool measures each object.
 tools/objects.py list [--place <name|index>] [--offset N]  list measured objects and confidence warnings
 tools/objects.py find "<words>"     find up to five objects by name, color or proximity
