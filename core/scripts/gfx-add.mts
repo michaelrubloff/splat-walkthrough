@@ -2,7 +2,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import {
-  closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync,
+  closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -17,6 +17,7 @@ import { pythonAdvice, pythonFor, type PythonChoice } from "../src/gfxAddPython.
 import { designOf } from "../src/gfxDesign.ts";
 import { buildTiles, coverage, formatReport, hasWords, nearCameraWarning, onGround, summarizeChecks, doneTileFrame, uncoveredAt, seeThroughNote, wallLine, type CheckLine, type CoverReport, type TilePiece } from "../src/gfxAddReport.ts";
 import type { GfxConfig, GfxItem, P3, PaintItem, RouteItem, WallFit } from "../src/gfxPlan.ts";
+import type { Measurement } from "../src/gfxAddPlacement.ts";
 import { entrySource, noHangAt, RECIPES, SHARED_FIELDS, type Recipe, type RecipeInput, type UV } from "../src/kinds/recipes.ts";
 import { readPlace } from "../src/place.ts";
 import { treatmentsFor } from "../src/themes.ts";
@@ -26,6 +27,8 @@ const savedFile = "tools/out/gfx/pieces.json";
 type SavedPieces = Record<string, RecipeInput & Pick<CheckLine, "focusTiming">>;
 const projectionFile = "tools/out/gfx_projection.json";
 const coverFile = "tools/out/gfx_cover.json";
+const placementFile = "tools/out/gfx_placement.json";
+const outlineFile = "tools/out/gfx/placement.json";
 const tilesFile = "tools/out/gfx/tiles.json"; // the contact sheet's tiles, for tools/gfxstills.py
 const probeFile = "tools/out/gfx/reading-probe.json"; // one piece before it is written, for gfxcover --projection
 const probeCoverFile = "tools/out/gfx/reading-cover.json";
@@ -351,13 +354,13 @@ type Projection = { fps: number; frames: number; items: {
   caps?: number[]; blurPx?: number[];
 }[] };
 
-async function renderStills(pieces: TilePiece[], extras: Extras): Promise<string> {
+async function renderStills(pieces: TilePiece[], extras: Extras, placed: boolean): Promise<string> {
   const tiles = buildTiles(pieces, existsSync("tools/out/gfx/light-checked.json"));
   // In a file, not on the command line: a dozen ground pieces in view of each other pass Windows' 32,767 characters.
   mkdirSync("tools/out/gfx", { recursive: true });
   writeFileSync(tilesFile, JSON.stringify(tiles));
   const child = spawn(python.exe, ["-I", "tools/gfxstills.py", "--tiles-file", tilesFile,
-    "--out", "tools/out/gfx/sheet.jpg"], { stdio: ["ignore", "pipe", "inherit"] });
+    "--out", "tools/out/gfx/sheet.jpg", ...(placed ? ["--placement", outlineFile] : [])], { stdio: ["ignore", "pipe", "inherit"] });
   const labels = new Map(tiles.map(t => [t.label, t]));
   const light: string[] = [];
   const visible = new Map<string, string>();
@@ -389,7 +392,20 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, saved
   if (!selected.length) throw new Error(`No saved pieces in ${savedFile} to render.`);
   let projection: Projection | undefined;
   let exportText = "";
+  let placementError: string | undefined;
+  let placed = false; // picture data for the placement sheet was written in this run
+  const oneLine = (reason: string) => reason.replace(/\s*[\r\n]+\s*/g, " ");
+  const notMeasured = (reason: string) => "placement not measured: " + oneLine(reason);
   if (checks) {
+    try {
+      rmSync(placementFile, { force: true });
+      rmSync(outlineFile, { force: true });
+      for (const name of existsSync("tools/out/gfx") ? readdirSync("tools/out/gfx") : []) {
+        if (/^placement(-\d+)?\.jpg$/.test(name)) rmSync(join("tools/out/gfx", name), { force: true });
+      }
+    } catch (error) {
+      placementError = message(error);
+    }
     exportText = execFileSync(process.execPath, ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "scripts/export-gfx.mts"], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
     pythonTool("gfxcover", ["--json", coverFile]);
   }
@@ -456,6 +472,59 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, saved
     }
   }) : [];
   if (lines.some(l => l.warnings.some(w => w.startsWith("FAIL")))) process.exitCode = 1;
+  // A bad contact or outline affects only its own piece.
+  if (!placementError && projection && cover && existsSync(placementFile)) {
+    try {
+      const data: { items: (Measurement | { name: string; error: string })[]; error?: string } = json(placementFile);
+      if (!data.items && data.error !== undefined) throw new Error(data.error);
+      const { placementLines, pieceOutline } = await import("../src/gfxAddPlacement.ts");
+      const { frameInputs, PHONE } = await import("../src/track.ts");
+      const phone = { ...PHONE, hFov: cam.hFov };
+      const additions = new Map<string, string[]>();
+      const pictures = [];
+      for (const tile of tilePieces) {
+        const { name } = tile;
+        const measurement = data.items.find(m => m.name === name);
+        if (!measurement) continue;
+        try {
+          if ("error" in measurement) throw new Error(measurement.error);
+          const projected = projection.items.find(p => p.name === name) as
+            (Projection["items"][number] & { endCaps?: number[]; endBlurPx?: number[] }) | undefined;
+          const sample = cover.items.find(p => p.name === name);
+          const clear = sample && uncoveredAt(sample, cover.fps, cover.step);
+          const rows = placementLines(measurement, projected, clear, cover.fps);
+          additions.set(name, rows);
+          if (!stills) continue;
+          try { // a piece that cannot be drawn keeps what was measured
+            const frame = tile.footprint?.frame ?? tile.done;
+            const inputs = frameInputs(frame, motion, phone);
+            let item = byName.get(name)!;
+            if (item.kind === "screen" && item.h === undefined && item.design !== "crtStack") {
+              const aspect = clipAspect(item.src);
+              if (aspect !== undefined) item = { ...item, h: item.w * aspect };
+            }
+            const caps = projected?.endCaps?.[frame], blur = projected?.endBlurPx?.[frame];
+            pictures.push({ ...measurement, name, kind: item.kind, frame,
+              endBlurShare: caps && blur !== undefined ? blur / caps : undefined,
+              ...pieceOutline(item, inputs, phone, motion) });
+          } catch (error) {
+            rows.push("not in placement.jpg: " + oneLine(message(error)));
+          }
+        } catch (error) {
+          additions.set(name, [notMeasured(message(error))]);
+        }
+      }
+      if (stills && pictures.length) {
+        mkdirSync("tools/out/gfx", { recursive: true });
+        replaceFile(outlineFile, JSON.stringify({ size: cam.frameSize, items: pictures }));
+        placed = true;
+      }
+      for (const [name, rows] of additions) extras[name].push(...rows);
+    } catch (error) {
+      placementError = message(error);
+    }
+  }
+  if (placementError !== undefined) console.log(notMeasured(placementError));
   // The checks print before the stills render (minutes): a stills run that is stopped keeps them. What the stills add
   // follows, then the sheet.
   const printed = new Map(selected.map(it => [it.name, extras[it.name].length]));
@@ -467,7 +536,7 @@ async function finish(cfg: GfxConfig, selected: GfxItem[], extras: Extras, saved
     replaceFile(savedFile, JSON.stringify(savedForChecks, null, 2) + "\n");
   }
   if (!stills) return;
-  const sheet = await renderStills(tilePieces, extras);
+  const sheet = await renderStills(tilePieces, extras, placed);
   for (const it of selected) for (const added of extras[it.name].slice(printed.get(it.name))) console.log(`${it.name}  ${added}`);
   console.log(sheet);
 }

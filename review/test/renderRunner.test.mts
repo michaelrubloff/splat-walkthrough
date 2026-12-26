@@ -10,6 +10,7 @@ import type { FilmDoc } from "../src/film-types.ts";
 import { loadRenderHistory } from "../src/renderPlan.mts";
 import { createRenderRunner, GPU_SAMPLE_INTERVAL_MS } from "../src/renderRunner.mts";
 import type { MachineFacts, RenderState } from "../src/render-types.ts";
+import { eventually } from "./helpers.mts";
 
 const makeProject = (): { dir: string; film: FilmDoc } => {
   const parent = mkdtempSync(join(tmpdir(), "render-runner-"));
@@ -181,24 +182,34 @@ test("GPU memory sampler skips ticks while a previous sample is in flight and re
     rmSync(resolve(dir, ".."), { recursive: true, force: true });
   });
 
+  // The test moves the sampler's clock itself: 15 ms, then one turn of the event loop for the sample to settle.
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const turn = () => new Promise((r) => setImmediate(r));
+  const ticks = async (n: number) => {
+    for (let i = 0; i < n; i++) {
+      t.mock.timers.tick(15);
+      await turn();
+    }
+  };
   const started = await runner.start(film, "preview", false);
     assert.equal(started.ok, true);
 
-    // Wait long enough for several 15 ms ticks while call #2 is blocked.
-    await new Promise((r) => setTimeout(r, 90));
+    await ticks(6); // while call #2 is blocked
     assert.equal(callNum, 2, "ticks while previous sample is pending must be skipped");
     assert.equal(maxInFlight, 1, "at most one GPU sample may be in flight at once");
 
     // Release slow sample, then let call #3 (sync throw) and call #4 (+3200 MiB) run.
     releaseSlowSample!();
-    await new Promise((r) => setTimeout(r, 90));
-    assert.ok(callNum >= 4, `expected sampling to resume after slow sample and error (got ${callNum} calls)`);
+    await turn();
+    await ticks(2);
+    assert.equal(callNum, 4, "sampling resumes after the slow sample and the error, one call a tick");
     assert.equal(maxInFlight, 1, "GPU samples must never overlap");
 
     const outAbs = resolve(dir, "review", "out", "preview_v1.mp4");
     writeFileSync(outAbs, Buffer.alloc(1024, 1));
     childRef!.emit("close", 0);
-    await new Promise((r) => setTimeout(r, 20));
+    t.mock.timers.reset();
+    await eventually("the render to be done", () => states.some((s) => s.status === "done"));
 
     const done = states.find((s) => s.status === "done");
     assert.ok(done && done.status === "done");

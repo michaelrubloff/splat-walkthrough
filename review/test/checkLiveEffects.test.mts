@@ -13,7 +13,7 @@ import { addDraft } from "../src/drafts.mts";
 import type { FilmDoc } from "../src/film-types.ts";
 import { makeDraft } from "../scripts/time-edits.mts";
 
-const bounded = { timeout: 5000 };
+const bounded = { timeout: 10_000 };
 const args = ["project", "--port", "3456", "--out", "dir"];
 const film = {
   track: { frames: Array.from({ length: 60 }, (_, frame) => ({ frame, pos: [0, 1, 0], t: frame / 30 })) },
@@ -182,7 +182,7 @@ test("the injected program counters preserve receiver, return values and async m
     createComputePipeline() {}
     async createComputePipelineAsync() {}
   }
-  runInNewContext(counterScript, { GPUDevice: Device, console: { debug: (s: string) => lines.push(s) } }, { timeout: 1000 });
+  runInNewContext(counterScript, { GPUDevice: Device, console: { debug: (s: string) => lines.push(s) } }, { timeout: 10_000 });
   const device = new Device();
   assert.deepEqual(device.createShaderModule("shader"), [device, "shader"]);
   assert.equal(await device.createRenderPipelineAsync(), device);

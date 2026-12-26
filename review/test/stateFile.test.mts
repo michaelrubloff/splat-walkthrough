@@ -7,8 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { readLiveState, removeState, stateFilePath, writeState, type WindowState } from "../src/stateFile.mts";
+import { SLOW } from "./helpers.mts";
 
-const T = { timeout: 20_000 };
+const T = SLOW;
 
 function tmp() {
   const dir = mkdtempSync(join(tmpdir(), "review-state-"));

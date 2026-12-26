@@ -5,6 +5,20 @@ An interactive browser window for checking any `splat-walkthrough` project's wal
 Already connected and working submitted notes? Read [`mcp/instructions.md`](mcp/instructions.md) for that workflow.
 This README is setup and reference; use its matching section when you need a connection or command.
 
+## Compare two looks
+
+Run `node review/review.mts compare <project> [--port <n>] [--no-open]` from the repository root.
+The command opens `/compare` on the project's running review server or starts one.
+Close the review tab if you need to free GPU memory. Each page loads the scan once.
+
+Use a Radix film without portals or morphs. Drag the divider or press Tab to focus it.
+With the divider focused, the arrow keys move it by one percentage point. Home and End move it to the edges.
+The `[` and `]` shortcuts also move the divider. Space plays or pauses.
+Away from the divider and menus, the arrow keys step through frames, and Home and End jump to either end.
+The page starts at 1080p and skips late frames. It omits graphics and uses the film's exposure for both looks.
+Copy a look into `src/looks/` to add a version; an open page picks it up. A look with a mistake is left out, and the page says why. The address remembers the comparison, for example
+`/compare?a=film&b=first-snow&at=0.5&t=12.4`.
+
 ## Install
 
 Install its Node packages once (about 100 MB):
@@ -156,7 +170,10 @@ When a render finishes, the server appends a record to `review/out/render-histor
 
 ## What is measured and what is not
 
-- **Live playback and paused frames (Radix).** A project whose `src/phone.ts` exports `ENGINE_KIND = "radix"` draws each frame fully sorted. WebGPU sorts on the graphics card. On WebGL2 the window waits for an exact sort before drawing. If the window falls behind, it draws the newest requested frame next. The badge reads `live` during light 4K playback. With full optics it reads `exact` on a hardware GPU and `close` on a software GPU. On a 10 million splat scan with an effect running, a fully sorted frame took about 6 ms on WebGPU, against about 115 ms per sort on Spark. Live playback held the film's frame rate.
+- **Live playback and paused frames (Radix).** A project whose `src/phone.ts` exports `ENGINE_KIND = "radix"` draws each frame fully sorted. WebGPU sorts on the graphics card. On WebGL2 the window waits for an exact sort before drawing. If the window falls behind, it draws the newest requested frame next. The badge reads `live` during light 4K playback, once the scan has loaded in full. With full optics it reads `exact` on a hardware GPU and `close` on a software GPU. On a 10 million splat scan with an effect running, a fully sorted frame took about 6 ms on WebGPU, against about 115 ms per sort on Spark. Live playback held the film's frame rate.
+- **First picture (Radix on WebGPU).** A scan opened from its saved decoded copy is drawn as soon as its base color is loaded. Its view-dependent color follows, and the badge reads `sharpening` until the full picture is on screen. That picture is the same as without this step. Playing, seeking and clicking to pick a spot work meanwhile. Notes, stills for the agent, `canvasPng` and `bench` wait for the full picture. The window waits for the whole scan, as it always did, on a scan's first open, on WebGL2, for a film with fitted graphics, and when the view-dependent color is under 64 MiB. If the rest of the copy cannot be read, the window loads the scan itself once and saves it over the bad copy. `?firstpicture=0` in the address turns this off.
+- **Opening times (`?timing=1`):** The console prints `[timing] open:<step> <ms>` once per step, counted from the start of the page. `base-read` and `base-uploaded` are what the first picture needs, in page memory and on the graphics card. `first-frame` is the first picture, labeled or not. `rest-read` appears only when the view-dependent color came later. `exact-frame` is the first full picture. Without that later step it equals `first-frame`.
+- **Measuring speed:** `node scripts/measure-speed.mts --help` (in `review/`) times drawing and opening in windows that are already running, one JSON line per run. It opens the window with `?measure=1`, which adds `window.__review.measure`. `node scripts/check-first-picture.mts --help` compares both ways of opening pixel by pixel, with a still and a note thumbnail.
 - **Live playback vs paused frame (Spark):** Older projects without `ENGINE_KIND = "radix"` use Spark's CPU sorter. During live playback, the window draws with the last finished splat sort while the next sort runs in the background, so the sort order can lag the camera by about a tenth of a second (the top-right badge reads `live`, and the transport bar shows `fps` and `sorts/s`). When playback pauses or you seek while paused, the window waits for the background sort to go idle and draws with the sort settled (`exact` on a GPU, `close` on a software renderer, or `not settled` if the sort still gave up after one retry).
 - **Bench (`window.__review.bench(from, count, step)`):** Pauses playback and times `count` frames back to back with no playback clock, starting at `from` and stepping by `step` (defaults: `0, 30, 10`). On a Radix project it returns `{ frames, frameMs, backend, adapter }`, where `frames` is the list of frame indices, `frameMs` is the time in milliseconds of each awaited `renderFrame`, and `backend` and `adapter` name the active GPU backend. On a Spark project it returns `{ frames, drawMs, sortMs, exactMs }`, giving the frame count and the median milliseconds for a live draw, a full background sort, and a settled exact frame.
 - **Portals and multi-place films (Spark):** On Spark projects, a film with portals or more than one place does not run the background sort loop; it waits for a sort pass while playing (`sortTries = 1`) and plays slower.

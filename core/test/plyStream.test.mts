@@ -146,7 +146,7 @@ test("fetch streams the body, forwards the signal and reports completion", async
 const timeout = { timeout: 10_000 };
 
 const identity = { stamp: "100-123.45", formatKey: "a".repeat(64) };
-const { encodeScanCache, loadScanCache } = await import("../src/plyStream.ts");
+const { encodeScanCache, loadScanCache, openScanCache } = await import("../src/plyStream.ts");
 
 function cacheFile(data: Awaited<ReturnType<typeof decodePlyStream>>) {
   const { manifest, parts } = encodeScanCache(data, identity);
@@ -231,6 +231,155 @@ test("cache rejects invalid headers, layouts, identities, truncated files and ba
     await assert.rejects(loadScanCache("cache", { signal: t.signal, sliceBytes: 1024 }), { message: /^scanCache: unusable/ });
     t.mock.restoreAll();
   }
+});
+
+// Answer cache ranges by hand, so a test decides what arrives and when.
+function gateRanges(t: TestContext, file: Uint8Array, answer: (start: number, end: number) => Promise<Response | void> | void) {
+  const asked: number[] = [], answered: number[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const [, first, last] = /^bytes=(\d+)-(\d+)$/.exec(new Headers(init.headers).get("Range")!)!;
+    asked.push(+first);
+    const other = await answer(+first, +last);
+    init.signal?.throwIfAborted();
+    answered.push(+first);
+    return other ?? new Response(track(t, chunks(file.subarray(+first, +last + 1), 4093)), {
+      status: 206, headers: { "Content-Range": `bytes ${first}-${last}/${file.length}` },
+    });
+  });
+  return { asked, answered };
+}
+
+async function shScan(t: TestContext, degree: 1 | 2 | 3 | 4, count = 4100, shFirst = false) {
+  let data = await decodePlyStream(track(t, chunks(ply([...standard, ...rest([9, 24, 45, 72][degree - 1])], count), 65536)));
+  const table = data.toTransferable();
+  const name = Object.keys(table.bundles).find(n => /Sh$/.test(n))!;
+  // Padding rows count too: the picture's textures hold them.
+  for (const bundle of Object.values(table.bundles)) {
+    for (const values of Object.values(bundle.channels)) values[values.length - 1] = 77;
+  }
+  if (shFirst) {
+    const { [name]: sh, ...others } = table.bundles;
+    data = ArrayData.fromTransferable({ ...table, bundles: { [name]: sh, ...others } }) as typeof data;
+  }
+  const { file, manifest } = cacheFile(data);
+  const offsets = Object.values(manifest.bundles[name].channels).map(c => c.offset);
+  const lengths = Object.values(manifest.bundles[name].channels).map(c => c.length);
+  const start = Math.min(...offsets), end = start + lengths.reduce((a, b) => a + b, 0);
+  return { data, file, name, isRest: (at: number) => at >= start && at < end };
+}
+const bases = (data: TransferableArrayData, name: string) =>
+  Object.fromEntries(Object.entries(data.bundles).filter(([n]) => n !== name));
+
+for (const degree of [1, 2, 3, 4] as const) {
+  test(`staged cache at SH degree ${degree} gives every base byte first and the same table in the end`, timeout, async t => {
+    const { data, file, name, isRest } = await shScan(t, degree);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const { asked, answered } = gateRanges(t, file, start => isRest(start) ? held : undefined);
+    const progress: number[] = [];
+    const scan = await openScanCache("cache", { ...identity, signal: t.signal, restMin: 1, sliceBytes: 4097, concurrency: 3,
+      onProgress: n => progress.push(n) });
+    assert.equal(scan.rest?.bundle, name);
+    assert.ok(!answered.some(isRest));
+    assert.deepEqual(bases(scan.data.toTransferable(), name), bases(data.toTransferable(), name));
+    assert.ok(progress.at(-1)! < 1);
+    release();
+    await scan.rest!.loaded;
+    assert.equal(progress.at(-1), 1);
+    assert.deepEqual(progress, progress.slice().sort((a, b) => a - b));
+    assert.deepEqual(scan.data.toTransferable(), data.toTransferable());
+    const total = asked.length;
+    t.mock.restoreAll();
+    const whole = serveRanges(t, file);
+    const loaded = await loadScanCache("cache", { ...identity, signal: t.signal, sliceBytes: 4097, concurrency: 3 });
+    assert.equal(whole.length, total);
+    assert.deepEqual(scan.data.toTransferable(), loaded.toTransferable());
+  });
+}
+
+for (const shFirst of [false, true]) {
+  test(`no SH range is asked for before the last base range is answered${shFirst ? ", even with SH stored first" : ""}`, timeout, async t => {
+    const { data, file, name, isRest } = await shScan(t, 3, 4100, shFirst);
+    const answeredAtFirstRest: number[][] = [];
+    const log = gateRanges(t, file, async start => {
+      if (isRest(start)) answeredAtFirstRest.push([...log.answered]);
+      // The last base slice is the slowest.
+      else await new Promise(resolve => setTimeout(resolve, start % 7));
+    });
+    const scan = await openScanCache("cache", { signal: t.signal, restMin: 1, sliceBytes: 32768 });
+    assert.deepEqual(bases(scan.data.toTransferable(), name), bases(data.toTransferable(), name));
+    await scan.rest!.loaded;
+    const base = log.asked.filter(at => !isRest(at)).sort((a, b) => a - b);
+    assert.ok(base.length > 4);
+    assert.deepEqual(answeredAtFirstRest[0].sort((a, b) => a - b), base);
+    assert.deepEqual(scan.data.toTransferable(), data.toTransferable());
+  });
+}
+
+test("a scan without SH, or with little of it, is read whole with the requests of loadScanCache", timeout, async t => {
+  const plain = cacheFile(await decodePlyStream(track(t, chunks(ply(standard, 5000), 65536)))).file;
+  const small = (await shScan(t, 3)).file;
+  for (const file of [plain, small]) {
+    const before = serveRanges(t, file);
+    const expected = await loadScanCache("cache", { signal: t.signal, sliceBytes: 32768 });
+    t.mock.restoreAll();
+    const after = serveRanges(t, file);
+    const scan = await openScanCache("cache", { signal: t.signal, sliceBytes: 32768, ...(file === plain && { restMin: 1 }) });
+    assert.equal(scan.rest, undefined);
+    assert.ok(!("rest" in scan));
+    assert.deepEqual(after, before);
+    assert.deepEqual(scan.data.toTransferable(), expected.toTransferable());
+    t.mock.restoreAll();
+  }
+});
+
+for (const fault of ["404", "short", "total", "offline"]) {
+  test(`a failed SH part (${fault}) rejects loaded only, and never goes unhandled`, timeout, async t => {
+    const { data, file, name, isRest } = await shScan(t, 2);
+    const unhandled = t.mock.fn();
+    process.on("unhandledRejection", unhandled);
+    t.after(() => process.off("unhandledRejection", unhandled));
+    gateRanges(t, file, async (start, end) => {
+      if (!isRest(start)) return;
+      if (fault === "offline") throw Error("offline");
+      if (fault === "404") return new Response(null, { status: 404 });
+      return new Response(track(t, chunks(file.subarray(start, end + (fault === "short" ? 0 : 1)), 4093)), {
+        status: 206, headers: { "Content-Range": `bytes ${start}-${end}/${file.length + (fault === "total" ? 8 : 0)}` },
+      });
+    });
+    const scan = await openScanCache("cache", { signal: t.signal, restMin: 1 });
+    // Nobody is listening yet. The failure must wait for whoever asks.
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(unhandled.mock.callCount(), 0);
+    await assert.rejects(scan.rest!.loaded, { message: /^scanCache: unusable/ });
+    assert.deepEqual(bases(scan.data.toTransferable(), name), bases(data.toTransferable(), name));
+  });
+}
+
+test("a failed base part rejects the open like loadScanCache", timeout, async t => {
+  const { file, isRest } = await shScan(t, 1);
+  gateRanges(t, file, async start => start > 12 && !isRest(start) ? new Response(null, { status: 404 }) : undefined);
+  await assert.rejects(openScanCache("cache", { signal: t.signal, restMin: 1 }), { message: /^scanCache: unusable/ });
+});
+
+test("an abort during SH rejects loaded with its reason and asks for nothing more", timeout, async t => {
+  const { file, isRest } = await shScan(t, 3);
+  const controller = new AbortController();
+  let reached!: () => void;
+  const reading = new Promise<void>(resolve => { reached = resolve; });
+  const { asked } = gateRanges(t, file, start => {
+    if (!isRest(start)) return;
+    reached();
+    return new Promise<void>(resolve => controller.signal.addEventListener("abort", () => resolve(), { once: true }));
+  });
+  const scan = await openScanCache("cache", { signal: controller.signal, restMin: 1, sliceBytes: 32768, concurrency: 2 });
+  await reading;
+  const reason = Error("closed");
+  controller.abort(reason);
+  const count = asked.length;
+  await assert.rejects(scan.rest!.loaded, reason);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(asked.length, count);
 });
 
 function track(t: TestContext, stream: ReadableStream<Uint8Array>) {

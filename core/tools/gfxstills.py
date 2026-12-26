@@ -1,6 +1,7 @@
 """Render selected walkthrough frames and write a labeled JPEG contact sheet.
 
 python -I tools/gfxstills.py (--tiles <json> | --tiles-file <path>) --out tools/out/gfx/sheet.jpg [--expect-only]
+    [--placement tools/out/gfx/placement.json]
 --tiles-file reads the list from a file under the project (gfx-add writes tools/out/gfx/tiles.json): many ground
 pieces' tiles pass Windows' command-line limit. Each tile has a label, a frame and a gfx boolean. The draws role marks
 disposable animation tiles.
@@ -8,6 +9,8 @@ Optional check (light, ground or selflit)
 and piece identify comparison pairs. Ground pairs carry their visible footprint (poly)
 and any other graphics' bounding boxes (exclude). Coordinates use a 1920x1080
 reference frame, with right and bottom box edges excluded.
+--placement also writes placement.jpg (four pieces a sheet, then placement-2.jpg) beside the sheet, from the same
+stills: gfxplace.py says what it shows. It never changes the contact sheet or the exit code.
 """
 import argparse
 import contextlib
@@ -277,12 +280,42 @@ def write_sheet(tiles, images, out):
     sheet.save(out, format="JPEG", quality=92)
 
 
+def write_placement(source, images, work, out):
+    """The placement sheets, beside the finished contact sheet. Returns what to print."""
+    try:
+        for old in out.parent.glob("placement*.jpg"):
+            if re.fullmatch(r"placement(-[0-9]+)?\.jpg", old.name):
+                old.unlink()
+        import gfxplace
+        import scene
+        data = json.loads(source.read_text(encoding="utf-8"))
+        shown = {frame: path for (frame, state), path in images.items() if state == (True, None)}
+        made, messages = gfxplace.sheets(data, shown, scene.world(min_op=0.4))
+        names = []
+        for i, sheet in enumerate(made):
+            name = "placement.jpg" if i == 0 else f"placement-{i + 1}.jpg"
+            sheet.save(work / name, format="JPEG", quality=92)
+            (work / name).replace(out.parent / name)
+            names.append(name)
+        if names:
+            drawn = len(data["items"]) - len(messages)
+            folder = out.parent.relative_to(ff.ROOT).as_posix()
+            messages.insert(0, f"placement sheet {', '.join(folder + '/' + name for name in names)} "
+                               f"({drawn} piece{'' if drawn == 1 else 's'})")
+        return messages
+    except (Exception, SystemExit) as error:
+        if isinstance(error, SystemExit) and not isinstance(error.code, str):
+            raise  # a stop signal; scene.py exits with words
+        return ["placement sheet not made: " + " ".join(str(error).split())]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     given = parser.add_mutually_exclusive_group(required=True)
     given.add_argument("--tiles", type=json.loads)
     given.add_argument("--tiles-file")
     parser.add_argument("--out", required=True)
+    parser.add_argument("--placement")
     parser.add_argument("--expect-only", action="store_true")
     args = parser.parse_args(argv)
     root = Path(ff.ROOT)
@@ -339,6 +372,8 @@ def main(argv=None):
                     record = {"frame": light_frame, "at": datetime.now(timezone.utc).isoformat()}
                     pending.write_text(json.dumps(record), encoding="utf-8")
                     pending.replace(marker)
+            if args.placement is not None:
+                messages += write_placement(root / args.placement, images, work, out)
         print(f"sheet {args.out} ({len(tiles)} tiles)")
         for message in messages:
             print(message)

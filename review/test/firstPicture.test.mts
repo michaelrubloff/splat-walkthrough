@@ -1,0 +1,214 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test, type TestContext } from "node:test";
+import type { FilmDoc } from "../src/film-types.ts";
+import type { View, ViewOptions } from "../src/page/view.ts";
+import { createScanCache, wantsBaseFirst } from "../src/page/scanCache.ts";
+import { exactStatus } from "../src/page/sharpen.ts";
+import { pageFunctions } from "./pageFunctions.mts";
+
+const bounded = { timeout: 20_000 };
+const noop = () => {};
+const silent = new Proxy({}, { get: () => noop });
+const turn = () => new Promise<void>(resolve => setTimeout(resolve, 10));
+
+// The project's engine. Its canvas "shows" base or full, by whether the stage was done when the frame was drawn.
+const phone = `
+  export const ENGINE_KIND = "radix", reviewOptics = {}, GFX = { items: [] };
+  export const needsFit = () => globalThis.rig.fit, buildGfx = null, resolveGfx = null;
+  export const createEngine = options => globalThis.rig.engine(options);
+  export const renderFrame = async engine => { engine.renderer.domElement.shown = engine.stage.done ? "full" : "base"; };
+  export const checkAllocation = null, useLiveLight = () => false;
+  export const createRadixResize = () => ({ draw: (_, film, light, run) => run(), dispose() {} });
+`;
+
+function rig(t: TestContext, fit = false) {
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    if (!specifier.startsWith("@project/") && specifier !== "./radixResize.ts") return next(specifier, context);
+    return { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(phone) };
+  } });
+  let finish = noop, left = 3;
+  const stage = { loaded: new Promise<void>(resolve => { finish = resolve; }), get done() { return left === 0; },
+    step: () => --left === 0, incomplete: () => left > 0 };
+  const canvas = () => ({ style: {}, width: 640, height: 360, shown: "nothing", remove() {},
+    getContext() { return { drawImage: (image: { src: string }) => { this.shown = image.src.split(",")[1]; } }; },
+    toDataURL(type: string) { return `data:${type};base64,${this.shown}`; } });
+  const asked: { baseFirst?: boolean }[] = [];
+  const globals = {
+    rig: { fit, engine: (options: object) => {
+      asked.push(options);
+      return { gpu: { backend: "webgpu", adapter: "stand-in" }, stage, renderer: { domElement: canvas() } };
+    } },
+    window: { location: { search: "" }, setTimeout },
+    document: { createElement: canvas },
+    Image: class { src = ""; async decode() {} },
+  };
+  for (const [name, value] of Object.entries(globals)) Object.defineProperty(globalThis, name, { configurable: true, value });
+  const views: View[] = [];
+  const close = async () => {
+    for (const view of views.splice(0)) await view.dispose();
+    hooks.deregister();
+    for (const name of Object.keys(globals)) Reflect.deleteProperty(globalThis, name);
+  };
+  t.after(close);
+  const open = async () => {
+    const { createView } = await import("../src/page/view.ts");
+    const film = { background: null, track: { shape: "16:9", camera: { hFov: 60 }, fps: 30, frames: [{ frame: 0 }] } } as unknown as FilmDoc;
+    const view = await createView({} as never, film, [640, 360], () => false, { baseFirst: true });
+    views.push(view);
+    return view;
+  };
+  return { open, asked, close, finish: () => finish() };
+}
+
+const readers: Record<string, (view: View) => Promise<unknown>> = {
+  canvasPng: view => view.canvasPng(), canvasJpeg: view => view.canvasJpeg(), canvasThumbJpeg: view => view.canvasThumbJpeg(),
+  complete: async view => {
+    await view.complete!();
+    return view.canvas.toDataURL();
+  },
+  bench: async view => {
+    await view.bench([0], "final");
+    return view.canvas.toDataURL();
+  },
+};
+for (const [name, read] of Object.entries(readers)) {
+  test(`the view's ${name} asked for at the first picture answers only with the full one`, bounded, async t => {
+    const r = rig(t);
+    const view = await r.open();
+    await view.drawExact(0, "final");
+    assert.match(view.canvas.toDataURL(), /,base$/);
+    assert.equal(view.sharpening, true);
+    let answered = false;
+    const result = read(view).finally(() => { answered = true; });
+    const sharpened = view.sharpen!();
+    await turn();
+    assert.equal(answered, false);
+    r.finish();
+    assert.match(String(await result), /,full$/);
+    await sharpened;
+    assert.equal(view.sharpening, false);
+  });
+}
+
+test("the view never asks for base color first when graphics are fitted to the scan", bounded, async t => {
+  for (const fit of [false, true]) {
+    const r = rig(t, fit);
+    await r.open();
+    assert.equal(r.asked[0].baseFirst, fit ? undefined : true);
+    await r.close();
+  }
+});
+
+test("a still and a note wait for the full picture before they move the playhead", bounded, async () => {
+  const film = { timeline: { fps: 30 }, track: { frames: Array(90) } };
+  const log: string[] = [];
+  const answer = (name: string, value?: unknown) => async (...args: unknown[]) => {
+    log.push([name, ...args].join(" "));
+    await turn();
+    log.push(name + " done");
+    return value;
+  };
+  const jpeg = "data:image/jpeg;base64,AAAA";
+  const view = { complete: answer("complete"), canvasJpeg: answer("jpeg", jpeg), canvasThumbJpeg: answer("thumb", jpeg) };
+  const { answerStillEvent, saveNoteAtFrame } = pageFunctions(["answerStillEvent", "saveNoteAtFrame"], {
+    film, view, state: { ready: true, frame: 5, playing: false }, fatalError: null, pendingExact: null, switches: null, notes: [],
+    seekTo: answer("seek"), ensureExactFrame: answer("exact"), requireReady: () => ({ film, view }), playheadTime: () => 1,
+    answerStill: async (id: string, body: object) => { log.push(id + " " + Object.keys(body)); },
+    noteAt: (_: unknown, frame: number) => ({ frame }), cloneBackground: noop, createNote: async () => ({ id: 1 }), syncNotes: noop,
+  });
+  await answerStillEvent({ type: "still", id: "s1", t: 2 });
+  assert.deepEqual(log.splice(0), ["complete", "complete done", "seek 60", "seek done", "jpeg", "jpeg done", "s1 jpeg,t", "seek 5", "seek done"]);
+  await saveNoteAtFrame(5, "text", null);
+  assert.deepEqual(log, ["complete", "complete done", "exact 5", "exact done", "thumb 320", "thumb done"]);
+});
+
+test("the badge says sharpening while the light 4K picture plays from base color", bounded, async () => {
+  const view = { enginePath: "radix", liveLight: true, sharpening: true };
+  const state = { playing: true, ready: true, frame: 0, exact: "live" };
+  const badge = { textContent: "", title: "", dataset: { status: "" } };
+  const { updateHud } = pageFunctions(["resolvedExactStatus", "exactLabel", "SHARPENING_TITLE", "updateHud"], {
+    view, state, exactStatus, softwareRenderer: false, getFpsLive: () => 30, film: null, fatalError: null, drawingExact: false, transportButtons: [],
+    elExact: badge, btnPlay: null, btnLoopClear: null, switches: null,
+    ...Object.fromEntries(["elName", "elMove", "elRes", "elTime", "elFrame", "elFps", "elSorts", "elLoop"].map(name => [name, null])),
+    ...Object.fromEntries(["timeline", "notesView", "agentBar", "bgView", "renderView", "dropView"].map(name => [name, silent])),
+    ...Object.fromEntries(["syncSwitches", "projectMarker", "updateSoundUi", "currentSize"].map(name => [name, noop])),
+  });
+  const shown = () => {
+    updateHud();
+    return badge.dataset.status;
+  };
+  assert.equal(shown(), "sharpening");
+  assert.match(badge.title, /not the final picture/);
+  view.sharpening = false;
+  assert.equal(shown(), "live");
+  assert.equal(badge.title, "");
+  view.liveLight = false;
+  assert.equal(shown(), "exact");
+});
+
+// The page's own mount, with a stand-in view: `outcome` is how reading the rest of the saved copy ends.
+function mountRig(t: TestContext, outcome: () => Promise<void>, measuring?: { holdRest: boolean }) {
+  const name = "scene.ply", stamp = "8-100", formatKey = "key";
+  const film = { track: { frames: [{}] }, background: null, supports: {}, scanCache: { [name]: { stamp, formatKey, bytes: 9 } } };
+  const views: { options: ViewOptions; view: Partial<View> }[] = [], sent: string[] = [];
+  const project = { __esModule: true, openScanCache: noop, loadScanCache: noop,
+    encodeScanCache: (_: unknown, of: object) => ({ manifest: { ...of, bytes: 9 }, parts: [] }) };
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    sent.push(url);
+    return Response.json({ id: "abc" });
+  });
+  const context: Record<string, unknown> = {
+    require: () => project, film, elStage: {}, window: { location: { search: "" } }, createScanCache, wantsBaseFirst, measuring,
+    scanCacheKey: formatKey, scanCache: undefined, savedCopyBroken: false, view: null, scanWorkers: undefined, switches: null, timing: undefined,
+    state: { ready: false, frame: 0, playing: false, background: null }, library: { active: false }, reloading: false, renderVersion: 0,
+    softwareRenderer: false, elSoftwareNotice: null, swapWaitingForDraw: false, currentDrawPromise: null,
+    bgView: silent, scanQueue: { run: (fn: () => unknown) => fn() }, console: { warn: noop }, performance,
+    currentSize: () => [640, 360], currentMode: () => "final", lookMode: "final", canDrawSky: noop, isSoftwareRenderer: () => false,
+    renderEngineNotices: noop, renderFlagsStrip: noop, cloneBackground: (bg: unknown) => bg, resolvedExactStatus: (raw: string) => raw,
+    updateHud: noop, scheduleRaf: noop, drainPendingExact: noop, redrawCurrentFrame: t.mock.fn(async () => {}),
+    showError: (error: unknown) => { throw error; },
+    createView: async (_: unknown, __: unknown, ___: unknown, ____: unknown, options: ViewOptions) => {
+      const cached = options.scanCache?.url(name);
+      if (!cached) options.scanCache?.save(name, stamp, {} as never); // What the engine does after it decodes the scan itself.
+      const view = { sharpening: !!cached, sharpen: t.mock.fn(outcome), drawExact: async () => "exact", setBackground: async () => {},
+        enginePath: "radix", notices: [], canvas: {}, idle: async () => {}, dispose: async () => {} };
+      views.push({ options, view: view as unknown as Partial<View> });
+      return view;
+    },
+    remountPreview: (next: unknown) => page.mountAtCurrentSize(next, null, false),
+  };
+  const page = pageFunctions(["reportFirstFrame", "mountAtCurrentSize", "finishScan", "remountWithoutCopy"], context);
+  return { context, views, sent, name, formatKey, mount: () => page.mountAtCurrentSize(film, null, false) };
+}
+
+test("opening a saved scan finishes it behind the first picture and draws again", bounded, async t => {
+  const r = mountRig(t, async () => {});
+  await r.mount();
+  await turn();
+  assert.equal(r.views.length, 1);
+  assert.equal(r.views[0].options.baseFirst, true);
+  assert.equal((r.views[0].view.sharpen as unknown as { mock: { callCount(): number } }).mock.callCount(), 1);
+  assert.equal((r.context.redrawCurrentFrame as { mock: { callCount(): number } }).mock.callCount(), 1);
+  assert.deepEqual(r.sent, []);
+  const held = mountRig(t, () => assert.fail("finished a held scan"), { holdRest: true });
+  await held.mount();
+  await turn();
+  assert.equal(held.views.length, 1);
+});
+
+test("a saved copy that cannot be read to the end is replaced, not read again", bounded, async t => {
+  const r = mountRig(t, async () => { throw Error("short response"); });
+  await r.mount();
+  for (let i = 0; i < 200 && r.sent.length < 2; i++) await turn();
+  assert.equal(r.views.length, 2);
+  const { scanCache } = r.views[1].options;
+  assert.equal(scanCache?.url(r.name), undefined);
+  assert.equal(scanCache?.formatKey, r.formatKey);
+  assert.deepEqual(r.sent, ["/api/scan-cache/scene.ply/begin", "/api/scan-cache/scene.ply/abc/commit"]);
+  // Any later mount of this page leaves the copy alone too, so a failing disk cannot make it loop.
+  await r.mount();
+  await turn();
+  assert.equal(r.views.length, 3);
+  assert.equal(r.views[2].options.scanCache?.url(r.name), undefined);
+});
