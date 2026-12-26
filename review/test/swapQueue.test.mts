@@ -133,7 +133,7 @@ test("the viewer may name the first scan, and without a name the engine gets wha
     await assert.rejects(createView(seen as never, doc, [1280, 720], () => false, extra), /stop here/);
   }
   assert.deepEqual(seen.map(o => o.plyUrl), ["scan/scene.ply", "scan/scene.ply", "scan/scene.spz"]);
-  const keys = ["width", "height", "host", "plyUrl", "fileUrl", "scene", "cam", "film", "fx", "fit", "onGpu"];
+  const keys = ["width", "height", "host", "plyUrl", "fileUrl", "scene", "cam", "film", "fx", "fit", "hasGraphics", "onGpu"];
   for (const o of seen) assert.deepEqual(Object.keys(o), keys);
 });
 
