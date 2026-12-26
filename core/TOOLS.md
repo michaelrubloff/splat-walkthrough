@@ -119,6 +119,27 @@ debug noGfx                           the film without its graphics, to compare 
 debug screenTest                      a plain quad playing public/screens/<name>/ from tOn, to check playback (ENGINE.md)
 ```
 
+## The capture's own cameras (experimental)
+
+Only for a scan whose photos and COLMAP model (`cameras`, `images`, `points3D`) you still have. Without them nothing
+here is needed, and nothing warns.
+
+```
+tools/capture.py add <pose folder> --photos <folder>   do the capture's cameras lie on this scan? -> capture/capture.json
+tools/capture.py check                                 the same checks again, after the scan or the poses changed
+tools/capture.py pairs [--views 8] [--ids a,b]         -> tools/out/capture/pairs.json: for each chosen photo, the render
+                                                       camera with the same view. No renders are made yet
+```
+
+`aligned` means that the poses, the lens, the sparse points and the scan agree, within the limits printed beside each
+number. It does not mean that anyone compared a picture, or that each photo file is the one that was solved: photos are
+never opened, only their size and rotation tag are read. `ambiguous` means that the capture fits more than one way, as
+along a corridor, a row of equal columns, or a room that looks the same after a half turn; compare a picture by eye, then
+`pairs --unchecked` writes the views anyway. A small offset is reported and applied only with `--accept-refit`.
+A photo's rotation tag is listed with its pair and never applied. After the scan, the poses or the alignment change, the
+next run of the tool sets the old `pairs.json` to `unchecked`. A photo may be shown outside
+the project only after the user has approved that photo.
+
 ## Effects (SKILL.md "Effects: a place turned into something else")
 
 ```
