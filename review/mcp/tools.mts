@@ -127,7 +127,10 @@ const sameRef = (a: EntryRef, b: EntryRef): boolean =>
  * yet counted as gone (45 s without a sign of life, when it was killed before it could check out). Tests make it short.
  */
 export const CLOSE_RETRY = { everyMs: 5_000, forMs: 50_000 };
-export type ToolOptions = { closeRetry?: { everyMs: number; forMs: number } };
+export type ToolOptions = {
+  /** `now` is the clock of the wait (monotonic, in ms); tests pass their own. */
+  closeRetry?: { everyMs: number; forMs: number; now?: () => number };
+};
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -289,9 +292,9 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
     annotations: IDEMPOTENT,
   }, async ({ id, reply }) => guard(async () => {
     const caller = await callerOrFail();
-    const { everyMs, forMs } = o.closeRetry ?? CLOSE_RETRY;
     // A monotonic clock: a system clock set back during the wait must not stretch it.
-    const until = performance.now() + forMs;
+    const { everyMs, forMs, now = () => performance.now() }: NonNullable<ToolOptions["closeRetry"]> = o.closeRetry ?? CLOSE_RETRY;
+    const until = now() + forMs;
     let got: { adopted?: boolean };
     for (;;) {
       try {
@@ -300,7 +303,7 @@ export function registerTools(server: McpServer, projectDir: string, agent: Chec
       } catch (err) {
         // Only another session's hold is waited out: if that session goes quiet meanwhile, the close adopts the request.
         if (!(err instanceof WindowError && err.status === 409 && / is taken by another caller/.test(err.message))) throw err;
-        if (performance.now() >= until) {
+        if (now() >= until) {
           return fail(`${err.message.replace(/[.\s]+$/, "")}. If you took it yourself before a restart or resume, close it again in a minute; otherwise another agent is working on it: do not give it back; ask the user.`);
         }
         await sleep(everyMs);

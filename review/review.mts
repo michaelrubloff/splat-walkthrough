@@ -25,6 +25,7 @@ const usage = (): never => {
     [
       "usage:",
       "  node review/review.mts [serve] [project] [--port <n>] [--res 720p|1080p|4k|preview] [--no-open] [--no-scan-cache]",
+      "  node review/review.mts compare [project] [--port <n>] [--no-open]",
       "  node review/review.mts export [project] [--out <file>]",
       "  node review/review.mts exchange export [project] [--out <file>]",
       "  node review/review.mts exchange import [project] --file <file> [--apply] [--json]",
@@ -347,9 +348,27 @@ const runServe = async (rest: string[]): Promise<void> => {
     process.exit(1);
   }
 
-  const { startServer } = await import("./src/server.mts");
-  const server = await startServer({ projectDir: target, port, res, open, scanCache });
-  console.log(server.url);
+  const { startServer, openBrowser } = await import("./src/server.mts");
+  const compare = cmd === "compare";
+  if (compare) {
+    const { readLiveState } = await import("./src/stateFile.mts");
+    const live = await readLiveState(target);
+    if (live) {
+      const url = `http://127.0.0.1:${live.port}/compare`;
+      const response = await fetch(url, { method: "HEAD", signal: AbortSignal.timeout(30_000) });
+      if (!response.ok) {
+        console.error("Restart the review window to use compare.");
+        process.exitCode = 1;
+        return;
+      }
+      if (open) openBrowser(url);
+      console.log(url);
+      return;
+    }
+  }
+  const server = await startServer({ projectDir: target, port, res, open: open && !compare, scanCache });
+  if (compare && open) openBrowser(server.url + "/compare");
+  console.log(server.url + (compare ? "/compare" : ""));
 
   let closing = false;
   const shutdown = (exitCode: number): void => {
@@ -382,7 +401,7 @@ try {
     await runCheckDraft(args.slice(1));
   } else if (cmd === "notes") {
     await runNotes(args.slice(1));
-  } else if (cmd === "serve") {
+  } else if (cmd === "serve" || cmd === "compare") {
     await runServe(args.slice(1));
   } else {
     await runServe(args);

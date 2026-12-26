@@ -133,6 +133,7 @@ await build({
   bundle: true,
   format: "iife",
   target: "es2022",
+  loader: { ".woff2": "dataurl" }, // src/fonts/: inside the page, so a render needs no network
   outfile: join(pageDir, "app.js"),
   logLevel: "warning",
 });
