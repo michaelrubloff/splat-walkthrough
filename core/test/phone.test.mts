@@ -1,7 +1,7 @@
 /// <reference path="../../review/src/page/project.d.ts" />
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { dofRadius } from "../src/dof.ts";
 import { PHONE, backendPlan, refTargetSize } from "../src/track.ts";
 import { frameHFov } from "../src/shape.ts";
@@ -196,6 +196,218 @@ test("createEngine takes preloaded tables without fetching", { timeout: 30_000 }
   assert.equal(e.layers.length, 0);
   assert.deepEqual(tables, preloaded);
   for (const [url, table] of tables) assert.equal(table.data, preloaded.get(url)!.data);
+});
+
+// createEngine with a stand-in renderer and saved copies served from memory. The reader, the stage, Radix's own
+// GpuArrays (for a staged scan) and the disposal are the real ones. A scan that goes the old way reaches `wholes`.
+async function stagedRig(t: TestContext) {
+  const review = new URL("../../review/package.json", import.meta.url).href;
+  const tag = "?staged" + Math.random();
+  const hook = registerHooks({ resolve(name, context, next) {
+    const ours = context.parentURL?.endsWith(tag);
+    const resolved = next(name, /^(three(\/|$)|@sparkjsdev\/radix)/.test(name) ? { ...context, parentURL: review } : context);
+    if (ours && name === "@sparkjsdev/radix") {
+      const stub = `
+        export * from "${resolved.url}";
+        import { Object3D } from "three/webgpu";
+        export const createRenderer = ({ canvas }) => canvas ?? document.createElement();
+        export const GpuArrays = { fromData: (r, data) => { r.whole(data); return { ...data, dispose() {} }; } };
+        export class SplatRenderer extends Object3D {
+          constructor({ objectParams }) { super(); this.objectParams = { maxShDegree: 4, ...objectParams }; }
+          viewFor() { return {}; } dispose() {}
+        }
+      `;
+      return { url: "data:text/javascript," + encodeURIComponent(stub), shortCircuit: true };
+    }
+    if (ours && name === "./plyStream.ts") {
+      const stub = `
+        export * from "${resolved.url}";
+        import { openScanCache as open } from "${resolved.url}";
+        export const openScanCache = (url, o) => open(url, { ...o, restMin: 300_000 });
+      `;
+      return { url: "data:text/javascript," + encodeURIComponent(stub), shortCircuit: true };
+    }
+    return resolved;
+  } });
+  t.after(() => hook.deregister());
+  const phone: typeof import("../src/phone.ts") = await import(new URL("../src/phone.ts" + tag, import.meta.url).href);
+  const { Sh, Splats } = await import("@sparkjsdev/radix");
+  const { encodeScanCache } = await import("../src/plyStream.ts");
+  const { Matrix4 } = await import("three/webgpu");
+  const wholes: number[] = [], writes: string[] = [];
+  const submitted = t.mock.fn(async () => {});
+  const device = { adapterInfo: { description: "stand-in" }, queue: {
+    onSubmittedWorkDone: submitted, writeTexture: ({ texture }: { texture: { name: string } }) => { writes.push(texture.name); },
+  } };
+  const shared = { domElement: { style: {}, remove() {} }, setPixelRatio() {}, setSize() {}, dispose() {}, initTexture() {},
+    whole: (data: { count: number }) => { wholes.push(data.count); },
+    backend: { isWebGPUBackend: true, device, get: (texture: { name: string }) => ({ texture }) } };
+  const renderers = {
+    webgpu: { ...shared, getContext: () => ({ getConfiguration: () => ({ device }) }) },
+    webgl2: { ...shared, getContext: () => ({ getExtension: () => null, getParameter: () => "test" }) },
+  };
+  let backend: keyof typeof renderers = "webgpu";
+  const browser = Object.assign(Object.create(navigator), { gpu: {} });
+  t.mock.getter(globalThis, "navigator", () => browser);
+  Object.defineProperty(globalThis, "document", { configurable: true,
+    value: { baseURI: "https://test.invalid/", createElement: () => renderers[backend] } });
+  t.after(() => Reflect.deleteProperty(globalThis, "document"));
+
+  const files = new Map<string, Uint8Array>(), restAt = new Map<string, number>();
+  const table = (count: number, degree?: 1 | 2 | 3 | 4) => {
+    const data = Splats.make(count);
+    if (degree) Sh.add(data as never, "ext", degree);
+    for (const bundle of Object.values(data.toTransferable().bundles)) for (const values of Object.values(bundle.channels)) values.fill(count);
+    return data;
+  };
+  const save = (name: string, count: number, degree?: 1 | 2 | 3 | 4) => {
+    const { manifest, parts } = encodeScanCache(table(count, degree), { stamp: "1", formatKey: "key" });
+    const file = new Uint8Array(manifest.bytes);
+    for (const part of parts) file.set(part.bytes, part.offset);
+    files.set(name, file);
+    restAt.set(name, manifest.bundles.extSh?.channels.extShA.offset ?? Infinity);
+  };
+  const requests: string[] = [], saved: string[] = [], signals: AbortSignal[] = [];
+  const fault: { base?: boolean; hold?: Promise<void> } = {};
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit = {}) => {
+    const range = /bytes=(\d+)-(\d+)/.exec(new Headers(init.headers).get("Range") ?? "");
+    requests.push(url + " " + (range?.[0] ?? "whole"));
+    if (!url.startsWith("cache/")) {
+      const header = "ply\nformat binary_little_endian 1.0\nelement vertex 1\nproperty float x\nproperty float y\n" +
+        "property float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n";
+      return new Response(new Blob([header, new Uint8Array(15)]).stream());
+    }
+    const file = files.get(url.slice(6))!, [first, last] = [Number(range![1]), Number(range![2])];
+    if (first >= restAt.get(url.slice(6))!) {
+      signals.push(init.signal!);
+      await fault.hold;
+    } else if (fault.base && first > 12) return new Response(null, { status: 404 });
+    init.signal?.throwIfAborted();
+    return new Response(file.slice(first, last + 1), {
+      status: 206, headers: { "Content-Range": `bytes ${first}-${last}/${file.length}` } });
+  });
+  const unhandled = t.mock.fn();
+  process.on("unhandledRejection", unhandled);
+  t.after(() => process.off("unhandledRejection", unhandled));
+  const open = async (o: Partial<EngineOptions> = {}, places = [["scene.ply"]], on: keyof typeof renderers = "webgpu") => {
+    backend = on;
+    wholes.length = writes.length = requests.length = saved.length = signals.length = 0;
+    const e = await phone.createEngine({
+      host: { appendChild() {} }, cam: { ...PHONE, hFov: 64 }, width: 32, height: 32, plyUrl: "scene.ply",
+      stamps: Object.fromEntries(places.flat().map(name => [name, "1"])),
+      scanCache: { formatKey: "key", url: name => files.has(name) ? "cache/" + name : undefined,
+        save: name => { saved.push(name); } },
+      film: { portals: [], places: places.map(list => ({ files: list, matrix: new Matrix4().elements })) },
+      ...o, ...(on === "webgl2" && { debug: { ...o.debug, backend: "webgl2" } }),
+    } as unknown as EngineOptions);
+    t.after(() => phone.disposeEngine(e));
+    return e;
+  };
+  return { phone, open, save, table, fault, wholes, writes, requests, saved, signals, submitted, unhandled };
+}
+const finishStage = async (e: Engine) => {
+  await e.stage!.loaded;
+  while (!e.stage!.step());
+};
+const later = () => new Promise(resolve => setTimeout(resolve, 20));
+
+test("only a WebGPU open of a saved scan with SH and no fitted graphics is staged", { timeout: 30_000 }, async t => {
+  const rig = await stagedRig(t);
+  rig.save("scene.ply", 5000, 3);
+  const plain = await rig.open();
+  assert.ok(!("stage" in plain));
+  assert.equal(plain.splats.objectParams.maxShDegree, 4);
+  assert.deepEqual(rig.wholes, [5000]);
+  const requests = [...rig.requests];
+  const same = async (o: Partial<EngineOptions>, on?: "webgl2") => {
+    const e = await rig.open(o, undefined, on);
+    assert.ok(!("stage" in e));
+    assert.deepEqual(rig.wholes, [5000]);
+    assert.deepEqual(rig.writes, []);
+    assert.equal(e.splats.objectParams.maxShDegree, 4);
+  };
+  await same({ baseFirst: true }, "webgl2");
+  assert.deepEqual(rig.requests, requests);
+  await same({ baseFirst: true, fit: true });
+  assert.deepEqual(rig.requests, requests);
+  await same({ baseFirst: true, preloaded: new Map([["scene.ply", { stamp: "1", data: rig.table(5000, 3) }]]) });
+  assert.deepEqual(rig.requests, []);
+  rig.save("scene.ply", 5000);
+  await same({ baseFirst: true });
+  assert.ok(rig.requests.every(r => r.startsWith("cache/")));
+  const miss = await rig.open({ baseFirst: true }, [["next.ply"]]);
+  assert.ok(!("stage" in miss));
+  assert.deepEqual(rig.saved, ["next.ply"]);
+});
+
+for (const maxSh of [undefined, 1]) {
+  test(`a staged scan draws without SH until its last slice, then at ${maxSh ?? "the default"} degree`, { timeout: 30_000 }, async t => {
+    const rig = await stagedRig(t);
+    rig.save("scene.ply", 5000, 3);
+    let release!: () => void;
+    rig.fault.hold = new Promise(resolve => { release = resolve; });
+    const marks: string[] = [];
+    const e = await rig.open({ baseFirst: true, onMark: name => marks.push(name), ...(maxSh && { debug: { maxSh } }) });
+    assert.deepEqual(rig.wholes, []);
+    assert.ok(rig.writes.length && !rig.writes.some(name => /Sh_/.test(name)));
+    assert.equal(e.splats.objectParams.maxShDegree, 0);
+    assert.equal(rig.submitted.mock.callCount(), 1);
+    await later();
+    assert.deepEqual(marks, ["base-read", "base-uploaded"]);
+    assert.throws(() => e.stage!.step());
+    release();
+    await finishStage(e);
+    assert.equal(e.splats.objectParams.maxShDegree, maxSh ?? 4);
+    assert.ok(rig.writes.some(name => /Sh_/.test(name)));
+    assert.deepEqual(marks, ["base-read", "base-uploaded", "rest-read"]);
+  });
+}
+
+test("two places and a small sky share one stage and one switch", { timeout: 30_000 }, async t => {
+  const rig = await stagedRig(t);
+  rig.save("scene.ply", 5000, 3);
+  rig.save("sky.ply", 10, 3);
+  rig.save("next.ply", 9000, 2);
+  const e = await rig.open({ baseFirst: true }, [["scene.ply", "sky.ply"], ["next.ply"]]);
+  assert.deepEqual(rig.wholes, [10]);
+  const [[scene, sky], [next]] = e.layers.map(layer => layer.map(o => "data" in o ? o.data : assert.fail()));
+  assert.deepEqual([scene, sky, next].map(data => e.stage!.incomplete(data)), [true, false, true]);
+  assert.deepEqual([...rig.phone.takeTables(e).keys()], ["sky.ply"]);
+  await e.stage!.loaded;
+  assert.equal(e.stage!.step(), false);
+  assert.equal(e.splats.objectParams.maxShDegree, 0);
+  assert.equal(rig.phone.takeTables(e).size, 1);
+  while (!e.stage!.step());
+  assert.equal(e.splats.objectParams.maxShDegree, 4);
+  const tables = rig.phone.takeTables(e);
+  assert.deepEqual([...tables.keys()], ["scene.ply", "sky.ply", "next.ply"]);
+  assert.deepEqual(tables.get("scene.ply")!.data.toTransferable(), rig.table(5000, 3).toTransferable());
+});
+
+test("disposal while SH is being read stops the read quietly", { timeout: 30_000 }, async t => {
+  const rig = await stagedRig(t);
+  rig.save("scene.ply", 5000, 3);
+  let release!: () => void;
+  rig.fault.hold = new Promise(resolve => { release = resolve; });
+  const e = await rig.open({ baseFirst: true, onMark() {} });
+  assert.ok(rig.signals.length && rig.signals.every(s => !s.aborted));
+  rig.phone.disposeEngine(e);
+  assert.ok(rig.signals.every(s => s.aborted));
+  release();
+  await later();
+  assert.equal(rig.unhandled.mock.callCount(), 0);
+  await assert.rejects(e.stage!.loaded, { name: "AbortError" });
+});
+
+test("a broken base part decodes the scan and saves it again", { timeout: 30_000 }, async t => {
+  const rig = await stagedRig(t);
+  rig.save("scene.ply", 5000, 3);
+  rig.fault.base = true;
+  const e = await rig.open({ baseFirst: true });
+  assert.ok(!("stage" in e));
+  assert.deepEqual(rig.wholes, [1]);
+  assert.deepEqual(rig.saved, ["scene.ply"]);
+  assert.equal(rig.requests.at(-1), "scene.ply whole");
 });
 
 test("the engine opts into the second projection and reference attachment together", { timeout: 10000 }, async (t) => {

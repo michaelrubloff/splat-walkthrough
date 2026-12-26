@@ -132,6 +132,16 @@ test("page gates cache support, waits for first frame, uploads views three at a 
   for (const p of parts) assert.deepEqual(file.slice(p.offset, p.offset + p.bytes.length), p.bytes);
 });
 
+test("base color first is on by default, off by address, and never asked of a project without it", timeout, async () => {
+  const { wantsBaseFirst } = await import("../src/page/scanCache.ts");
+  assert.equal(wantsBaseFirst("", project), true);
+  assert.equal(wantsBaseFirst("?timing=1&firstpicture=1", project), true);
+  assert.equal(wantsBaseFirst("?firstpicture=0", project), false);
+  const { openScanCache: _, ...older } = project;
+  assert.equal(wantsBaseFirst("", older), false);
+  assert.equal(wantsBaseFirst("", {}), false);
+});
+
 test("page aborts unfinished writes on disposal and gives up quietly on refusal", timeout, async t => {
   const { createScanCache } = await import("../src/page/scanCache.ts");
   for (const mode of ["pending", "writing", "refused"]) {
