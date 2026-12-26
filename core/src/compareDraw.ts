@@ -47,7 +47,7 @@ function verify(defs: VersionDef[]) {
 
 function mount(e: Engine, def: VersionDef): Version {
   const layers = e.layers.map(layer => layer.flatMap(entry =>
-    entry.kind === "effect" ? [] : [{ ...entry, object: entry.captured ?? entry.object }]));
+    entry.kind === "effect" ? [] : [{ ...entry, visible: entry.kind === "added" || entry.visible, object: entry.captured ?? entry.object }]));
   const state: State = { layers, effects: undefined, effectsGlow: 0, glow: undefined, glowKey: undefined,
     skyDay: undefined, bgSky: undefined, clear: 0, skyQuad: undefined };
   const view = e.splats.viewFor("compare-" + def.id, { collection: SplatCollection.EMPTY });

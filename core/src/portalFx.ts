@@ -88,7 +88,7 @@ export function createPortalFx(film: FilmDef) {
   function objectFor(entry: PlaceObject): AnySplatObject {
     const source = entry.object;
     const placeSplat = shaders?.portalPlaceSplat;
-    if (!placeSplat || entry.kind !== "capture" || (!lighting && peelPlace.value !== entry.place)) return source;
+    if (!placeSplat || (entry.kind !== "capture" && entry.kind !== "added") || (!lighting && peelPlace.value !== entry.place)) return source;
     const cached = wrapped.get(source);
     if (cached) return cached;
     // A volumetric pattern can select several draw counts for the same generator and place matrix.

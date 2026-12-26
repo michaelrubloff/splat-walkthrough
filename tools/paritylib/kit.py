@@ -21,7 +21,7 @@ NEUTRAL = {
     "floors.json": "[]",
 }
 REQUIRED = {"name", "kind", "base", "adapters", "backends", "frames", "exercises"}
-OPTIONAL = {"background", "black", "effects", "graphics", "look", "lookUp", "quick", "sky", "window"}
+OPTIONAL = {"added", "background", "black", "effects", "graphics", "look", "lookUp", "quick", "sky", "window"}
 
 
 class KitError(Exception):
@@ -43,6 +43,11 @@ def check_film(film):
     for key, allowed in (("adapters", ADAPTERS), ("backends", BACKENDS)):
         if not isinstance(film[key], list) or not film[key] or not set(film[key]) <= set(allowed):
             raise KitError(f"{name}: {key} must list some of {', '.join(allowed)}")
+    added = film.get("added", [])
+    if (not isinstance(added, list) or any(not isinstance(f, str) or not re.fullmatch(r"[\w-][\w.-]*\.ply", f, re.I)
+                                          or f.lower() in {"scene.ply", "scene_sky.ply"} for f in added)
+            or len({f.lower() for f in added}) != len(added)):
+        raise KitError(f"{name}: added must list distinct PLY filenames in public/")
     frames = film["frames"]
     if (not isinstance(frames, list) or not frames or any(type(f) is not int or f < 0 for f in frames)
             or frames != sorted(set(frames))):
@@ -133,6 +138,12 @@ def make_film(film, folder, scans, source=FILMS):
         link(sky, folder / "public/scene_sky.ply")
     else:
         scene.pop("sky", None)
+    if film.get("added"):
+        scene["added"] = film["added"]
+        for name in scene["added"]:
+            if name not in scans:
+                raise KitError(f"{film['name']}: missing added file {name}")
+            link(scans[name], folder / "public" / name)
     write(src / "scene.json", json.dumps(scene, indent=2) + "\n")
     for name, text in NEUTRAL.items():
         own = source / f"{base}.{name}"
@@ -149,9 +160,12 @@ def build(out, scans, source=FILMS):
         if scan and not Path(scan).is_file():
             raise KitError(f"{name}: no such file: {scan}")
     scans = {name: Path(scan).resolve() for name, scan in scans.items() if scan}
+    # Added files are optional inputs. Keep the base kit usable before building snow.
+    if "snow.ply" not in scans:
+        films = [f for f in films if f["kind"] != "built-snow"]
     if (out / "films").exists():
         raise KitError(f"{out} already holds a kit. Choose another folder, or delete its films folder first.")
     for film in films:
         make_film(film, out / "films" / film["name"], scans, source)
-    write(out / "manifest.json", (source / "films.json").read_text(encoding="utf-8"))
+    write(out / "manifest.json", json.dumps(dict(version=1, films=films), indent=2) + "\n")
     return films

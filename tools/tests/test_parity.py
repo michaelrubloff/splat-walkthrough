@@ -45,7 +45,7 @@ class ManifestTests(Folder):
         kinds = {"plain", "no-background-line", "flat-background", "sky-background", "night", "snow", "pattern",
                  "classic-graphics", "fitted-graphics", "look"}
         for base in ("queensboro", "chambers"):
-            self.assertEqual({f["kind"] for f in films if f["base"] == base}, kinds)
+            self.assertEqual({f["kind"] for f in films if f["base"] == base}, kinds | ({"built-snow"} if base == "queensboro" else set()))
         self.assertEqual([f["kind"] for f in films if f["base"] == "doorway"], ["doorway"])
         self.assertTrue(all(set(f["adapters"]) == set(kit.ADAPTERS) for f in films))
         self.assertEqual(len({f["kind"] for f in kit.select(films, quick=True)}), 3)
@@ -107,6 +107,22 @@ class KitTests(Folder):
         self.assertTrue(os.path.samefile(out / "films/doorway/public/second.ply", scans["chambers"]))
         with self.assertRaisesRegex(kit.KitError, "already holds a kit"):
             kit.build(out, scans)
+
+    def test_optional_snow_is_linked_and_only_its_film_needs_it(self):
+        scans = self.scans()
+        self.assertFalse(any(f.get("added") for f in kit.build(self.folder / "base", scans)))
+        snow = self.folder / "built.ply"
+        snow.write_bytes(PLY)
+        out = self.folder / "snow"
+        films = kit.build(out, {**scans, "snow.ply": snow})
+        film, = kit.select(films, kinds=["built-snow"])
+        self.assertTrue(film["window"])
+        project = out / "films" / film["name"]
+        self.assertTrue((project / "public/snow.ply").samefile(snow))
+        self.assertEqual(json.loads((project / "src/scene.json").read_bytes())["added"], ["snow.ply"])
+        for bad in ("snow.ply", ["../snow.ply"], ["scene.ply"], ["a.ply", "A.ply"]):
+            with self.assertRaisesRegex(kit.KitError, "added"):
+                kit.check_film({**film, "added": bad})
 
     def test_a_kit_without_a_sky_scan(self):
         scans = {**self.scans(), "queensboro-sky": None}

@@ -10,6 +10,9 @@ ships (`lessons/my-lessons.md`, `my-projects.md`, `projects.local.md`), so they 
 
 ## Unreleased
 
+- Build snow with footprints and tire tracks on a one-place walk. After exporting the timeline, run `python -I tools/snowbuild.py --install`. Check the cover map and use `--under` to override the depth under shelter.
+- Remotion and HyperFrames draw a place's `added` splat files. The `builtSnow` cue raises and melts the installed layer. See `guide-effects.md`.
+
 - The review window shows a scan's first picture before its view-dependent color (reflections and sheen) has loaded. The badge reads `sharpening` until the full picture is drawn, which is the same picture as before. Stills, notes and captures wait for it. This applies to Radix projects on WebGPU, to scans with at least 64 MiB of view-dependent color whose decoded copy is already saved, and to films without fitted graphics. Everything else opens as before, and renders are not affected. `?firstpicture=0` in the address waits for the whole scan.
 - Existing projects get this from `tools/engine_sync.py`. The first open of a project with the new engine files decodes its scan once more and saves the copy again.
 - `review/scripts/measure-speed.mts` times drawing and opening in running review windows, and `review/scripts/check-first-picture.mts` checks that both ways of opening draw identical pixels.

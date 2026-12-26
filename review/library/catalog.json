@@ -129,6 +129,18 @@
     },
     {
       "group": "Effects",
+      "id": "builtSnow",
+      "name": "Built snow",
+      "description": "Raise snow with footprints and tire tracks. Run tools/snowbuild.py --install first. Add Snow for falling flakes.",
+      "settings": {
+        "grow": "Seconds to reach the full depth built into snow.ply.",
+        "melt": "When the thaw starts. Omit to keep the snow.",
+        "meltS": "Seconds for the snow to melt."
+      },
+      "example": "// Add to EFFECTS in src/blocking.ts after installing snow.ply.\n{ kind: \"builtSnow\", at: 0.5, grow: 3 },"
+    },
+    {
+      "group": "Effects",
       "id": "snow",
       "name": "Snow",
       "description": "Flakes fall around the lens and snow collects in patches on horizontal surfaces. Haze softens the view into the distance.",

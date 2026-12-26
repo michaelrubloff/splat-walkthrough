@@ -108,7 +108,7 @@ const rawFields = (kind: Kind) => Object.keys(FIELD_CLASS[kind]).filter(k => k !
 const allFields = [...new Set(kinds.flatMap(rawFields))];
 const roots = (fields: string[]) => [...new Set(fields.map(f => f.split(".")[0]))];
 const required: Record<Kind, string[]> = {
-  dissolve: ["from", "speed", "reach"], scan: ["from", "dir", "speed", "depth"], night: ["fall"], snow: ["grow"],
+  dissolve: ["from", "speed", "reach"], scan: ["from", "dir", "speed", "depth"], night: ["fall"], snow: ["grow"], builtSnow: ["grow"],
   unroll: ["from", "dir", "speed"], ripple: ["from", "speed", "amp", "wave", "life"], pattern: ["from", "mode"],
 };
 

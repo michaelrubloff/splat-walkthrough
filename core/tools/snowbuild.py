@@ -1,14 +1,15 @@
-"""Experiment: build snow as new splats on the ground along the walk. The scan is only read, never written.
+"""Build snow as new splats on the ground along the walk. The scan is only read, never written.
 
     node scripts/export-timeline.mts
-    python -I tools/snowbuild.py [--depth 0.10] [--under 1] [--range 25] [--prints side|none]
+    python -I tools/snowbuild.py [--depth 0.10] [--under 0..1] [--install] [--range 25] [--prints side|none]
                                  [--tires=U0,V0:U1,V1 ...] [--out tools/out/snow] [--limit 1500000]
 
 Writes snow.ply (in the capture's own coordinates, so scene.json places it like the scan), report.json and map.png.
 The ground starts under the walk and spreads to its neighbors: snow lies only where ground was found, or on small gaps
 in it. Shelter, shade and standing things come from the scan. Prints run beside the walk, because the walker's own fall
-behind the lens. Snow is as deep under cover as in the open: a third of the depth (--under 0.33) lets the scan show
-through, and --under 0 leaves none there. --tires gives the middle line of a vehicle in room meters. The equals sign matters when U0 is negative.
+behind the lens. Open streets get full depth even below a deck. Where the walk looks enclosed, only clear
+openings get snow. Override with --under 1 for full cover or --under 0 to keep roofs dry. Only --install
+links public/snow.ply and lists it in src/scene.json. --tires gives the middle line of a vehicle in room meters. The equals sign matters when U0 is negative.
 """
 import argparse
 from collections import deque
@@ -40,7 +41,6 @@ OFF = .12  # Fine ground stays this close to the search squares around it.
 THIN = .08  # The same, where only a few broad splats show the ground.
 GAP = .5  # Close holes in the ground up to this size.
 HEADROOM = 2.2  # Lower than this is not a roof.
-UNDER = 1.  # Share of the depth under cover, unless --under says otherwise.
 HIDES = .10  # Thinner snow lets the scan show through (m).
 RIB = 1.  # Closing radius for a roof captured as ribs.
 STAND = (.15, 2.05)  # Heights searched for standing things.
@@ -66,6 +66,7 @@ class Splats:
     thin: np.ndarray
     rgb: np.ndarray
     op: np.ndarray
+    rise: np.ndarray  # Height above the supporting surface, in meters.
 
 
 def merge(*parts):
@@ -274,7 +275,12 @@ def cover(s, g):
     raw = np.bincount(at, s["op"][k][k_high], wide[0] * wide[1]).reshape(wide) > 3
     closed = close(raw, round(RIB / COARSE))
     repeat = lambda a: a.repeat(WIDE, 0).repeat(WIDE, 1)
-    return SimpleNamespace(raw=repeat(raw), closed=repeat(closed),
+    # A roof hit alone cannot tell a deck from a room. Require substantial open ground both on
+    # the route and around it. Sparse, ambiguous walks get no accumulation under cover.
+    roof = repeat(closed)
+    walk, nearby = g.dist < RES / 2, g.known & (g.dist < 10)
+    street = bool(walk.any() and nearby.any() and roof[walk].mean() < .8 and roof[nearby].mean() < .75)
+    return SimpleNamespace(raw=repeat(raw), closed=roof, street=street,
                            soft=upsample(blur(closed.astype(float), .8, COARSE), WIDE))
 
 
@@ -342,22 +348,35 @@ def _stamp(x, z, prints, tires):
     return foot, rim * (1 - foot), tire, tread
 
 
-def surface(g, c, blocked, *, depth=.10, under=UNDER, steps=None, tires=(), vary=.12, seed=1):
+def exposure(c, under):
+    if under is None:
+        # Keep small gaps in the ceiling and the inside lip of doorways dry.
+        return 1. if c.street else (~c.closed) * smooth((.25 - c.soft) / .2)
+    if under == 0:
+        return (~c.closed) * smooth(1 - 2 * c.soft)
+    return 1 - (1 - under) * c.soft
+
+
+def surface(g, c, blocked, *, depth=.10, under=None, steps=None, tires=(), vary=.12, seed=1):
     """Snow depth on the 5 cm squares, and the same surface with prints and tracks on 2 cm squares around them."""
     rng = np.random.default_rng(seed)
     noise = [blur(rng.standard_normal(g.shape), m) for m in (.6, .15)]
     wave = sum(np.clip(n / n.std(), -2, 2) * w for n, w in zip(noise, (1, .3)))
-    d = depth * (1 + vary * wave) * (1 - (1 - under) * c.soft)
+    d = depth * (1 + vary * wave) * exposure(c, under)
     bank = np.exp(-(ndimage.distance_transform_edt(~blocked) * RES / .2) ** 2) if blocked.any() else 0
     fade = smooth((g.reach - g.dist) / (.2 * g.reach))
     # Snow with bare ground beside it runs out over 15 cm. Against a standing thing it stays deep.
-    edge = smooth(ndimage.distance_transform_edt(g.known | blocked) * RES / .15)
+    margin = ndimage.distance_transform_edt(g.known | blocked) * RES
+    edge = smooth(margin / .15)
+    # A few far splats can leave narrow fingers of ground. Feather their opacity over a wider
+    # margin with distance. Never bridge the missing samples or thin a bank against a post.
+    feather = smooth(margin / (.15 + .65 * smooth((g.dist - 2) / 6)))
     d = np.clip(d * (1 + .25 * bank) * fade * edge, 0, 1.5 * depth)
     keep = g.known & ~blocked & (d > .004)  # Thinner than this is white paint. With --under 0 a roof keeps snow out.
     prints = print_line(steps) if steps is not None else np.zeros((0, 4))
     at = np.floor((prints[:, :2] - [g.x0, g.z0]) / RES).astype(int)
     at = at[((at >= 0) & (at < g.shape[::-1])).all(1)]
-    sf = SimpleNamespace(depth=d, keep=keep, fade=fade, prints=prints, zone=np.zeros(g.shape, bool), fine=None,
+    sf = SimpleNamespace(depth=d, keep=keep, fade=fade, feather=feather, prints=prints, zone=np.zeros(g.shape, bool), fine=None,
                          pressed=int(keep[at[:, 1], at[:, 0]].sum()))  # Prints on bare ground leave no mark.
 
     seeds = [prints[:, :2] + prints[:, 2:] * a for a in (-SHOE / 2, SHOE / 2)]
@@ -402,14 +421,21 @@ def daylight(g):
     iz, ix = np.nonzero(g.have)
     level = np.clip((g.lum[g.have] * bins).astype(int), 0, bins - 1)
     votes = np.bincount((iz // k * shape[1] + ix // k) * bins + level, minlength=shape[0] * shape[1] * bins)
-    votes = ndimage.gaussian_filter(votes.reshape(*shape, bins).astype(float), (.8 / RES / k, .8 / RES / k, 0),
+    votes = ndimage.gaussian_filter(votes.reshape(*shape, bins).astype(float), (.55 / RES / k, .55 / RES / k, 0),
                                     mode="nearest")
     want = .4 * votes.sum(2, keepdims=True)
     used = np.diff(np.minimum(np.cumsum(votes, 2), want), axis=2, prepend=0)
     mean = (used * ((np.arange(bins) + .5) / bins)).sum(2) / np.maximum(want[..., 0], 1e-9)
     ok = want[..., 0] > 1e-3
     mean = upsample(_nearest(mean, ok), k)
-    return np.clip(mean / np.percentile(mean[g.have], 70), .45, 1.08)
+    relative = mean / np.percentile(mean[g.have], 70)
+    # A hard minimum made different shadows identical. Let nearby open snow bounce some light
+    # into shade, and keep the local contrast of the darker ground, even under a long deck.
+    nearby = blur(relative[::k, ::k], 2., RES * k)
+    bounce = upsample(nearby, k)
+    detail = np.clip(relative - bounce, -.12, .12)
+    shade = .16 + .84 * relative + .08 * np.clip(bounce - relative, 0, .6)
+    return np.clip(shade + .55 * detail, .16, 1.08)
 
 
 def _normals(top, res, soften):
@@ -432,7 +458,7 @@ def floor_splats(g, sf, light, seed=2):
     normal = _normals(top, RES, .7)
     shade = light * _slope(normal) * _hollow(top, RES, 5, .4)
 
-    def lay(x0, z0, res, mask, heights, normals, tone, op, wide, thin):
+    def lay(x0, z0, res, mask, heights, base, normals, tone, op, wide, thin):
         jitter = rng.uniform(-.3 * res, .3 * res, (2, *mask.shape))
         iz, ix = np.nonzero(mask)
         # A steep side is longer than the square it stands on, so it takes up to four splats down the slope.
@@ -448,10 +474,11 @@ def floor_splats(g, sf, light, seed=2):
         y = heights[iz, ix] - slope[:, 0] * dx - slope[:, 2] * dz - thin / 2
         pos = np.column_stack([x0 + (ix + .5) * res + dx, y, z0 + (iz + .5) * res + dz])
         return Splats(pos, n, np.full(len(pos), wide), np.full(len(pos), thin),
-                      np.clip(WHITE * np.clip(tone[iz, ix], 0, 1.08)[:, None], 0, 1), op[iz, ix])
+                      np.clip(WHITE * np.clip(tone[iz, ix], 0, 1.08)[:, None], 0, 1), op[iz, ix],
+                      np.clip(y - base[iz, ix], 0, .6))
 
-    op = .95 * smooth(sf.fade * 3)
-    floor = lay(g.x0, g.z0, RES, sf.keep & ~sf.zone & (op > .05), top, normal, shade, op, .033, .006)
+    op = .95 * smooth(sf.fade * 3) * sf.feather
+    floor = lay(g.x0, g.z0, RES, sf.keep & ~sf.zone & (op > .05), top, g.h, normal, shade, op, .033, .006)
     if sf.fine is None:
         return floor
     f = sf.fine
@@ -463,12 +490,15 @@ def floor_splats(g, sf, light, seed=2):
     before = f.ground + f.flat
     change = (_slope(normal) * _hollow(f.top, FINE, 9, .5)
               / (_slope(_normals(before, FINE, .8)) * _hollow(before, FINE, 9, .5)))
-    tone = sample(g, shade, X, Z) * change * (1 - .22 * f.tire)
+    # Compaction shades the sloping shoulders too. At a low viewing angle they hide the tread.
+    shoulder = blur(f.tire, .055, FINE)
+    packed = .26 * f.tire + .24 * shoulder
+    tone = sample(g, shade, X, Z) * change * (1 - packed)
     op = sample(g, op, X, Z)
-    return merge(floor, lay(f.x0, f.z0, FINE, f.keep & (op > .05), f.top, normal, tone, op, .013, .004))
+    return merge(floor, lay(f.x0, f.z0, FINE, f.keep & (op > .05), f.top, f.ground, normal, tone, op, .013, .004))
 
 
-def caps(s, g, c, light, depth=.10, under=UNDER):
+def caps(s, g, c, light, depth=.10, under=None):
     """Snow on low flat tops. The topmost surface of a column decides which side is up: a splat's normal has no sign."""
     k = 2
     shape = (g.shape[0] // k, g.shape[1] // k)
@@ -495,11 +525,11 @@ def caps(s, g, c, light, depth=.10, under=UNDER):
     ok &= size[label] >= .02 - 1e-9
     if not ok.any():
         e = np.zeros((0, 3))
-        return Splats(e, e, np.zeros(0), np.zeros(0), e, np.zeros(0))
+        return Splats(e, e, np.zeros(0), np.zeros(0), e, np.zeros(0), np.zeros(0))
     ok, height = (a.repeat(k, 0).repeat(k, 1) for a in (ok, height))
     rim = np.minimum(1, .4 + .6 * ndimage.distance_transform_edt(ok) * RES / .1)
     fade = smooth((g.reach - g.dist) / (.2 * g.reach))
-    thick = .6 * depth * rim * fade * (1 - (1 - under) * c.soft)
+    thick = .6 * depth * rim * fade * exposure(c, under)
     iz, ix = np.nonzero(ok & (thick > .004))
     deep = thick[iz, ix]
     parts = []
@@ -510,7 +540,7 @@ def caps(s, g, c, light, depth=.10, under=UNDER):
         pos = np.column_stack([g.x0 + (ix[a] + .5) * RES, y, g.z0 + (iz[a] + .5) * RES])
         tone = light[iz[a], ix[a]] * .93 * (1 if step == 0 else .9)
         parts.append(Splats(pos, np.tile(up, (len(a), 1)), np.full(len(a), .03), np.full(len(a), .007),
-                            np.clip(WHITE * tone[:, None], 0, 1), np.full(len(a), .95)))
+                            np.clip(WHITE * tone[:, None], 0, 1), np.full(len(a), .95), y - height[iz, ix][a]))
     return merge(*parts)
 
 
@@ -552,6 +582,8 @@ def near_walk(scene, scanin, route, reach):
 def rows_of(snow, scene):
     """Snow in room meters to rows of the capture's own coordinates."""
     scale, turn = scene.CFG["scale"], scene.rotation()
+    if not len(snow.pos):
+        return np.empty((0, len(FIELDS)), "<f4")
     n = snow.normal
     flat = np.hypot(n[:, 0], n[:, 2])
     level = np.where((flat > 1e-6)[:, None], np.column_stack([-n[:, 2], np.zeros(len(n)), n[:, 0]])
@@ -564,16 +596,54 @@ def rows_of(snow, scene):
                             np.log(op / (1 - op)), np.log(size), quat[:, [3, 0, 1, 2]]]).astype("<f4")
 
 
-def publish(folder, files):
-    """Write every file under a temporary name first. A failed run leaves the folder as it was."""
+def installation(folder, original):
+    """Only refresh the exact link from this output folder. Never adopt a file on the strength of its name."""
+    path, public = ROOT / "src/scene.json", ROOT / "public"
+    if public.resolve() != public or path.resolve() != path:
+        raise ValueError("--install needs the project's own public folder and src/scene.json.")
+    guard(path)
+    if path.read_bytes() != original:
+        raise ValueError("src/scene.json changed while building snow. Run again.")
+    cfg = json.loads(original)
+    added = cfg.get("added", [])
+    if not isinstance(added, list) or not all(isinstance(name, str) for name in added):
+        raise ValueError("src/scene.json: added must list filenames.")
+    name = "snow.ply"
+    target, source = public / name, folder / name
+    if (str(cfg.get("sky")).lower() == name or Path(cfg["ply"]).resolve() == target or
+            any(f.lower() == name and f != name for f in added)):
+        raise ValueError("public/snow.ply is already in use.")
+    # A HyperFrames build keeps one more link. Its next build will relink the new file.
+    asset = ROOT / "hyperframes/assets" / name
+    links = 2 + (asset.is_file() and not asset.is_symlink() and target.is_file() and asset.samefile(target))
+    if os.path.lexists(target) and (target.is_symlink() or not target.is_file() or name not in added or
+                                   not source.is_file() or not target.samefile(source) or target.stat().st_nlink != links):
+        raise ValueError("public/snow.ply already exists. Only this output folder's installed link can be refreshed.")
+    if name not in added:
+        cfg["added"] = [*added, name]
+        return (json.dumps(cfg, indent=2, ensure_ascii=False) + "\n").encode()
+    return None
+
+
+def publish(folder, files, original=None):
+    """Stage the output and its optional public link before replacing any file."""
     folder.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=folder, prefix=".part-") as part:
         for name, data in files.items():
             (Path(part) / name).write_bytes(data)
-        claim(folder)
+        part = Path(part)
+        claim(folder, original)
+        if original is not None:
+            edited = installation(folder, original)
+            os.link(part / "snow.ply", part / "link")
+            if edited is not None:
+                (part / "scene.json").write_bytes(edited)
         for name in files:
-            guard(folder / name)
-            os.replace(Path(part) / name, folder / name)
+            os.replace(part / name, folder / name)
+        if original is not None:
+            os.replace(part / "link", ROOT / "public/snow.ply")
+            if edited is not None:
+                os.replace(part / "scene.json", ROOT / "src/scene.json")
 
 
 def guard(path):
@@ -584,11 +654,17 @@ def guard(path):
                          "Choose another --out.")
 
 
-def claim(folder):
+def claim(folder, original=None):
     """Refuse a folder whose files this tool would replace and did not make. Its own report.json is the proof."""
     there = [name for name in MADE if os.path.lexists(folder / name)]
+    if original is not None:
+        installation(folder, original)
     for name in there:
-        guard(folder / name)
+        path = folder / name
+        if (original is not None and name == "snow.ply" and not path.is_symlink()
+                and (ROOT / "public/snow.ply").is_file() and path.samefile(ROOT / "public/snow.ply")):
+            continue
+        guard(path)
     try:
         report = json.loads((folder / "report.json").read_bytes())
     except (OSError, ValueError):
@@ -713,7 +789,10 @@ def build(args):
         raise ValueError("Built snow works on a film of one place. This one has several.")
     scan = Path(scene.CFG["ply"])
     folder = out_folder(args.out, scan)
-    claim(folder)
+    original = (ROOT / "src/scene.json").read_bytes() if args.install else None
+    if original is not None and json.loads(original) != scene.ALL:
+        raise ValueError("src/scene.json changed. Run again.")
+    claim(folder, original)
     route, steps = read_walk(ROOT / "tools/out/timeline.json")
     if not scene.CFG.get("extSplats"):
         print('warning: src/scene.json has no "extSplats": true. Positions are then rounded to about 1.6 cm at 16 m, '
@@ -725,8 +804,9 @@ def build(args):
     tires = [tuple(scene.uv_to_xz(*end) for end in line) for line in args.tires]
     sf = surface(g, c, blocked, depth=args.depth, under=args.under,
                  steps=steps if args.prints == "side" else None, tires=tires)
-    if 0 < args.under and args.depth * args.under < HIDES and (c.closed & sf.keep).any():
-        print(f"warning: snow under cover is only {args.depth * args.under * 100:.0f} cm deep. The scan shows through snow "
+    under = float(c.street) if args.under is None else args.under
+    if 0 < under and args.depth * under < HIDES and (c.closed & sf.keep).any():
+        print(f"warning: snow under cover is only {args.depth * under * 100:.0f} cm deep. The scan shows through snow "
               f"thinner than {HIDES * 100:.0f} cm.", file=sys.stderr)
     light = daylight(g)
     floor = floor_splats(g, sf, light)
@@ -736,9 +816,15 @@ def build(args):
     if len(snow.pos) > args.limit:
         raise ValueError(f"{len(snow.pos)} splats, over the limit of {args.limit}. "
                          "Lower --range or give fewer --tires.")
-    rows = rows_of(snow, scene)
-    head = "ply\nformat binary_little_endian 1.0\nelement vertex %d\n%send_header\n" % (
-        len(rows), "".join(f"property float {f}\n" for f in FIELDS))
+    # Stable groups of equal rise keep all 14 PLY fields available to ordinary readers. A
+    # histogram in the header lets the renderer recover each row's depth to half a millimeter.
+    mm = np.rint(snow.rise * 1000).astype(int)
+    counts = " ".join(map(str, np.bincount(mm, minlength=1)))
+    if not len(mm) and args.install:
+        raise ValueError("No snow to install. The walk may be indoors. Use --under 1 only for an open street.")
+    rows = rows_of(snow, scene)[np.argsort(mm, kind="stable")]
+    head = "ply\nformat binary_little_endian 1.0\ncomment snow_mm %s\nelement vertex %d\n%send_header\n" % (
+        counts, len(rows), "".join(f"property float {f}\n" for f in FIELDS))
     data = head.encode() + rows.tobytes()
     if scene.capture_key(scan) != key:
         raise ValueError("The scan changed while it was read. Run again.")
@@ -759,7 +845,7 @@ def build(args):
                    floorRaw=share(c.raw, sf.keep), floorClosed=share(c.closed, sf.keep)),
         blockedM2=area(blocked & (g.dist < args.range)), filledM2=area(g.filled), prints=sf.pressed,
         scan=dict(size=key["size"], digest=key["digest"]),
-        options=dict(depth=args.depth, under=args.under, range=args.range, prints=args.prints, tires=args.tires),
+        options=dict(depth=args.depth, under=under, automatic=args.under is None, range=args.range, prints=args.prints, tires=args.tires),
         seconds=round(time.monotonic() - began, 1), peakBytes=peak_memory())
     folder.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryFile() as f:
@@ -767,7 +853,7 @@ def build(args):
         f.seek(0)
         image = f.read()
     publish(folder, {"snow.ply": data, "map.png": image,
-                     "report.json": (json.dumps(report, indent=1, allow_nan=False) + "\n").encode()})
+                     "report.json": (json.dumps(report, indent=1, allow_nan=False) + "\n").encode()}, original)
     print(f"{len(rows)} splats ({len(data) / 1e6:.0f} MB) on {report['floorM2']:.0f} m2, {sf.pressed} prints, "
           f"{report['seconds']} s\n{folder / 'snow.ply'}")
 
@@ -775,8 +861,9 @@ def build(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--depth", type=number(.02, .4), default=.10, help="snow depth in the open, in meters")
-    parser.add_argument("--under", type=number(0, 1), default=UNDER, help="share of the depth under cover")
+    parser.add_argument("--under", type=number(0, 1), help="share of the depth under cover (default automatic)")
     parser.add_argument("--range", type=number(3, 60), default=25., help="meters to each side of the walk")
+    parser.add_argument("--install", action="store_true", help="link public/snow.ply and add it to src/scene.json")
     parser.add_argument("--prints", choices=("side", "none"), default="side")
     parser.add_argument("--tires", type=track, action="append", default=[], metavar="U0,V0:U1,V1")
     parser.add_argument("--out", type=Path, default=ROOT / "tools/out/snow")

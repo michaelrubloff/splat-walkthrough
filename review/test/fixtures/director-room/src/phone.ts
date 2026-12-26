@@ -19,7 +19,7 @@ import { portalGlowStrength } from "./portalMath.ts";
 import type { Background } from "./room.ts";
 import { grainScaleFor, maxSplatRadius } from "./shape.ts";
 import {
-  backendPlan, gpuInfo, refTargetSize, rendererContext,
+  backendPlan, fileKind, gpuInfo, refTargetSize, rendererContext,
   type FilmDef, type FilmState, type FrameInputs, type FxDef, type GpuInfo, type PhoneCam, type SceneFrame,
 } from "./track.ts";
 
@@ -49,6 +49,7 @@ type StoredEntry = LayerEntry & {
 export type PlaceObject =
   | (StoredEntry & { kind: "capture" })
   | (StoredEntry & { kind: "sky" })
+  | (StoredEntry & { kind: "added"; source: { name: string } })
   | (LayerEntry & { kind: "effect" });
 
 // Depth of field with a sharp zone, per splat in view space. It reproduces what the Spark engine did in its
@@ -276,7 +277,10 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
         } else {
           object = SplatCollection.arrays(arrays, { matrixWorld: matrix });
         }
-        layer.push({ place, file, kind: file === 0 ? "capture" : "sky", visible: true, data, arrays, matrix, object, leaves, captured: object });
+        const kind = fileKind(def, file);
+        const visible = !(kind === "added" && def.files[file] === "snow.ply" && debug?.noFx &&
+          o.fx?.items.some(it => it.kind === "builtSnow" && it.place === place));
+        layer.push({ place, file, kind, source: { name }, visible, data, arrays, matrix, object, leaves, captured: object });
       }
       layers.push(layer);
     }
@@ -284,6 +288,7 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     const ringGlow = ringLook && ringLook.glow > 0 ? ringLook : undefined;
     const glowKey = ringGlow?.glowKey ?? o.fx?.glowKey;
     const effects = o.fx?.items.length && !debug?.noFx ? createFx(o.fx, ringGlow?.glowKey ?? o.fx.glowKey, o.fxModes) : undefined;
+    if (effects) cleanup.push(() => effects.dispose());
     effects?.install(layers);
     const effectsGlow = !ringGlow && effects?.glows && !debug?.noGlow ? Math.max(0, o.fx!.glow) : 0;
     const scene = new THREE.Scene();
@@ -384,7 +389,7 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
   const previousMrt = fit ? renderer.getMRT() : null;
   const seat = fit && e.paintSeat;
   const seated = (entry: PlaceObject, selected: AnySplatObject) =>
-    seat?.enabled && entry.kind === "capture" ? seat.objectFor(entry.place, selected) : selected;
+    seat?.enabled && (entry.kind === "capture" || entry.kind === "added") ? seat.objectFor(entry.place, selected) : selected;
   try {
     renderer.autoClear = false;
     if (fit) fit.prepare(e);
@@ -408,7 +413,7 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
         const lights = fit && e.pieceLights;
         objects = layer.filter(o => o.visible).map(o => {
           const source = seated(o, portals && fs ? portals.fx.objectFor(o) : o.object);
-          return lights && o.kind === "capture" ? spillOnCapture(source, lights) : source;
+          return lights && (o.kind === "capture" || o.kind === "added") ? spillOnCapture(source, lights) : source;
         });
       }
       const ring = fs && portals?.fx.ring;

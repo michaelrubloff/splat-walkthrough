@@ -65,7 +65,7 @@ const track = JSON.parse(readFileSync(trackPath, "utf8")) as {
   frameCount: number;
   shape?: unknown;
   frames: { frame: number }[];
-  film?: { places: { files: string[] }[] };
+  film?: { places: { files: string[]; added?: string[] }[] };
 };
 if (track.format !== "splat-walkthrough-track") die(`${trackPath} is not a camera track`);
 if (track.frames.length !== track.frameCount) die(`${trackPath}: frameCount ${track.frameCount} but ${track.frames.length} frames`);
@@ -103,6 +103,9 @@ if (typeof cap === "number" && !(cap > 0)) die("--cap is scaled, stock or a numb
 const overWhite = opt("--over-white", "clamp")!;
 if (overWhite !== "clamp" && overWhite !== "keep") die("--over-white is clamp or keep");
 const crf = Number(opt("--crf", "12"));
+for (const place of track.film?.places ?? []) {
+  if (place.added?.length) die("added files (" + place.added.join(", ") + ") and builtSnow need Remotion or HyperFrames");
+}
 // [pc-sky] Serve only the capture and sky basenames declared by this track.
 const assets: Record<string, [string, string]> = {};
 for (const name of new Set(track.film?.places.flatMap(place => place.files) ?? ["scene.ply"])) {

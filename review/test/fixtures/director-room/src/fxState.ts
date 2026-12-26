@@ -138,6 +138,11 @@ export const resolve = (c: FxCue, i: number): FxItem => {
           : null,
       };
     }
+    case "builtSnow":
+      return {
+        kind: c.kind, place, t0, grow: num("grow", c.grow, 0.05),
+        tMelt: moment("melt", c.melt), melt: num("meltS", c.meltS ?? c.grow, 0.05),
+      };
     case "snow":
       return {
         kind: "snow",

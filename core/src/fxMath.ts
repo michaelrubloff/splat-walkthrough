@@ -33,6 +33,7 @@ export const FX_SAVE = {
   unroll: { save: "yes", sentence: "The unroll freezes at the chosen moment." },
   ripple: { save: "yes", sentence: "The ripple freezes at the chosen moment." },
   night: { save: "partly", sentence: "Night colors and the lit pick stay. Stars and the sky cannot be saved." },
+  builtSnow: { save: "no", sentence: "Built snow lives in an added file. Saving the scan leaves it out." },
   snow: { save: "partly", sentence: "Settled snow uses this lens position. Haze and falling flakes cannot be saved." },
   pattern: {
     save: "yes", sentence: "The pattern freezes at the chosen moment.",
@@ -274,6 +275,15 @@ export type SceneLight = { time: number; cues: (
 export function weatherEnvelope<T>(start: T, grow: T, end: T, melt: T,
   ramp: (start: T, span: T) => T, fade: (up: T, down: T) => T): T {
   return fade(ramp(start, grow), ramp(end, melt));
+}
+
+/** Each snow row stores its full height above its own support, including pressed prints and caps. */
+export function builtSnowAt(it: FxItemOf<"builtSnow">, t: number, depth: number) {
+  const time = Math.fround(t);
+  const weight = weatherEnvelope(it.t0, it.grow, it.tMelt, it.melt,
+    (start, span) => portalSmooth(Math.fround(Math.fround(time - Math.fround(start)) / Math.fround(span))),
+    (up, down) => Math.fround(up * Math.fround(1 - down)));
+  return { weight, rise: Math.fround(weight * depth) };
 }
 
 export function sceneLightAt(def: FxDef, t: number, place = 0): SceneLight {

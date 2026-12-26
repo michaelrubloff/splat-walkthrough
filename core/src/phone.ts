@@ -20,7 +20,7 @@ import { portalGlowStrength, portalRadius } from "./portalMath.ts";
 import type { Background } from "./room.ts";
 import { grainScaleFor, maxSplatRadius } from "./shape.ts";
 import {
-  backendPlan, fxWindow, gpuInfo, refTargetSize, rendererContext,
+  backendPlan, fileKind, fxWindow, gpuInfo, refTargetSize, rendererContext,
   type FilmDef, type FilmState, type FrameInputs, type FxDef, type GpuInfo, type PhoneCam, type SceneFrame,
 } from "./track.ts";
 
@@ -84,6 +84,7 @@ type StoredEntry = LayerEntry & {
 export type PlaceObject =
   | (StoredEntry & { kind: "capture" })
   | (StoredEntry & { kind: "sky" })
+  | (StoredEntry & { kind: "added" })
   | (LayerEntry & { kind: "effect" });
 
 // Depth of field with a sharp zone, per splat in view space. It reproduces what the Spark engine did in its
@@ -301,7 +302,10 @@ async function loadScans(places: { files: string[] }[], o: EngineOptions, baseFi
         }
       }
       cache?.result?.(name, false);
-      const data = await loadScan(url, workers, controller.signal);
+      const data = await loadScan(url, workers, controller.signal).catch(error => {
+        if (fileKind(def, file) === "added") throw new Error(`Cannot read added file public/${name}: ${error}`);
+        throw error;
+      });
       if (cache?.save) {
         try {
           void Promise.resolve(cache.save(name, source.stamp, data)).catch(() => {});
@@ -446,7 +450,10 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
         } else {
           object = SplatCollection.arrays(arrays, { matrixWorld: matrix });
         }
-        layer.push({ place, file, kind: file === 0 ? "capture" : "sky", visible: true, data, arrays, matrix, object, leaves, captured: object, source });
+        const kind = fileKind(def, file);
+        const visible = !(kind === "added" && def.files[file] === "snow.ply" && debug?.noFx &&
+          o.fx?.items.some(it => it.kind === "builtSnow" && it.place === place));
+        layer.push({ place, file, kind, visible, data, arrays, matrix, object, leaves, captured: object, source });
       }
       layers.push(layer);
     }
@@ -558,7 +565,7 @@ async function drawSplats(e: Engine, camera: THREE.Camera, place: number, sky = 
   const previousMrt = fit ? renderer.getMRT() : null;
   const seat = fit && e.paintSeat;
   const seated = (entry: PlaceObject, selected: AnySplatObject) =>
-    seat?.enabled && entry.kind === "capture" ? seat.objectFor(entry.place, selected) : selected;
+    seat?.enabled && (entry.kind === "capture" || entry.kind === "added") ? seat.objectFor(entry.place, selected) : selected;
   try {
     renderer.autoClear = false;
     let spilled: PieceLightState | undefined; // the piece lights a pass lit the scan's captures with

@@ -107,6 +107,8 @@ export type FxCue =
       stars?: { count: number; radius: number };
       sky?: { day: [number[], number[]]; night: [number[], number[]]; dayFlat?: boolean };
     })
+  // Built snow rises from the ground in added snow.ply. meltS defaults to grow.
+  | (FxOn & { kind: "builtSnow"; grow: number; melt?: Cue; meltS?: number })
   // Snow: flakes fall round the lens and snow settles on what faces up over `grow` seconds; fog: haze per meter;
   // flakes: how many; box: the box of falling snow that travels with the lens [across, up, across]. melt + meltS:
   // when it goes, and over how long.

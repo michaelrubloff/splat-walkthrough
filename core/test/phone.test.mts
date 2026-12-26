@@ -311,6 +311,27 @@ const finishStage = async (e: Engine) => {
 };
 const later = () => new Promise(resolve => setTimeout(resolve, 20));
 
+test("an added file follows the sky, shares the matrix and makes exactly one more request", { timeout: 30000 }, async t => {
+  const rig = await stagedRig(t);
+  const old = await rig.open({}, [["scene.ply", "sky.ply"]]);
+  assert.deepEqual(old.layers[0].map(o => o.kind), ["capture", "sky"]);
+  assert.deepEqual(rig.requests, ["scene.ply whole", "sky.ply whole"]);
+  assert.equal(old.effects, undefined);
+  const matrix = old.layers[0][0].object.matrixWorld!.toArray();
+  for (const sky of [[], ["sky.ply"]]) {
+    const files = ["scene.ply", ...sky, "snow.ply"];
+    const e = await rig.open({ film: { places: [{ name: "first", files, matrix, added: ["snow.ply"] }],
+      far: 200, extSplats: false, portals: [], look: null } });
+    assert.deepEqual(e.layers[0].map(o => o.kind), ["capture", ...sky.map(() => "sky"), "added"]);
+    assert.equal(e.layers[0].at(-1)!.object.matrixWorld, e.layers[0][0].object.matrixWorld);
+    assert.deepEqual(rig.requests, files.map(f => f + " whole"));
+    assert.equal(e.layers[0].at(-1)!.visible, true);
+    const off = await rig.open({ film: e.film, debug: { noFx: true }, fx: { glow: 0, glowKey: 0,
+      items: [{ kind: "builtSnow", place: 0, t0: 0, grow: 3, tMelt: 9, melt: 1 }] } });
+    assert.equal(off.layers[0].at(-1)!.visible, false);
+  }
+});
+
 test("only a WebGPU open of a saved scan with SH and no fitted graphics is staged", { timeout: 30_000 }, async t => {
   const rig = await stagedRig(t);
   rig.save("scene.ply", 5000, 3);

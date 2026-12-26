@@ -62,6 +62,8 @@ test("PlayCanvas checks graphic scope even in a film without effects", limit, as
   const classic = { items: [{ kind: "route", design: "ribbon" }, { kind: "sign", design: "classic" }, { kind: "sign" },
     { kind: "label" }, { kind: "label", design: "classic" }, { kind: "ticker" }, { kind: "ticker", design: "classic" }] } as GfxConfig;
   assert.doesNotThrow(() => fxScope(undefined, undefined, classic, options));
+  const added = { places: [{ files: ["scene.ply", "snow.ply"], added: ["snow.ply"] }] };
+  assert.throws(() => fxScope(undefined, added, classic, options), /added files.*snow\.ply.*builtSnow/);
 });
 
 test("the film's ninth piece light names its piece, even when all lights are off", limit, async () => {

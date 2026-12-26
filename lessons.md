@@ -126,6 +126,7 @@ and the topic files are replaced by updates.
 - [hf-places] HyperFrames draws a portal film as Remotion does.
 
 ### `lessons/effects.md`: effects (a place turned into something else)
+- [fx-built-snow] Check snow depth at the crosswalk and cover at the door.
 - [fx-idle] An effect that is not at work changes nothing, exactly.
 - [fx-shrink-first] Shrink a splat before you move it.
 - [fx-coherent] Move the place as one thing, not each splat by its own dice.

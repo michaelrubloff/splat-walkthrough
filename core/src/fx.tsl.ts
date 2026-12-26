@@ -191,6 +191,12 @@ export function fxNightStarSplat(i: N, t: N, cam: N, t0: N, fall: N, tDawn: N, r
   return { pos, scl, rgba: vec4(mix(col, fxLit(col, Night.starsBigGain, glowKey), big).mul(tw), n) };
 }
 
+// The added surface already carries the light and track shading. Keep the falling snow's haze.
+export function builtSnowHaze(t: N, cam: N, t0: N, grow: N, tMelt: N, melt: N, fog: N, { pos, rgba }: FxFields) {
+  const w = weatherWeight(t, t0, grow, tMelt, melt);
+  rgba.rgb.assign(snowHazeColor(rgba.rgb, snowHaze(w, length(pos.sub(cam)), fog).mul(snowBlend(w))));
+}
+
 // GLSL twin: fxSnowSettleSplat.
 export function fxSnowSettleSplat(t: N, cam: N, t0: N, grow: N, tMelt: N, melt: N, fog: N, fields: FxFields) {
   const { pos, scl, quat, rgba } = fields;

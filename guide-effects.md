@@ -15,6 +15,7 @@ none of this and renders exactly as it always did.
 | `snow` | flakes fall round the lens and snow settles on what faces up, with a cold haze | how long it takes to settle |
 | `unroll` | beyond a front that runs away along an axis, the place is wrung round it and thinned to nothing | a point on the axis, a direction, a speed |
 | `ripple` | rings of waves run out across the floor; floor, walls and ceiling rise and fall, then settle | a point on the floor, a speed, a height, a wavelength, a life |
+| `builtSnow` | snow rises around prints and tracks, then melts if asked | installed `snow.ply`, `at` and `grow` |
 | `pattern` | bends, folds or recolors one scan around a point | a displacement `mode`, `at` and `from` |
 | `morph` | reveals a second place through a moving mask and continues the walk there | a `mask`, `at`, `dur`, `from`, destination `to` and connecting portal `via` |
 
@@ -54,6 +55,16 @@ none of this and renders exactly as it always did.
   Proved on one street scan at 1080p and 4K (6K/8K effects and whole-walk effects renders are untested). Preflight and
   the page refuse effects in a multi-place or portal film, effects combined with graphics inside the scan, `--dof post`,
   and sizes above 7680x4320: use `remotion` or `hyperframes` for those.
+
+## Built snow
+
+For a one-place Radix walk, run `node scripts/export-timeline.mts` then `python -I tools/snowbuild.py --install`.
+This adds 10 cm of snow and a line of prints. Check `tools/out/snow/map.png`. The builder uses overhead cover
+to spot open streets, including under decks. Override with `--under 0` for dry shelter or `--under 1` for full depth.
+See `TOOLS.md` for tracks.
+
+With no cue the snow stays up. In `EFFECTS`, `{ kind: "builtSnow", at: 1, grow: 3, melt: 8 }` raises it over three
+seconds and melts it from second eight. Add `snow` for flakes and haze. PlayCanvas cannot draw added files.
 
 ## Choosing a pattern or morph
 

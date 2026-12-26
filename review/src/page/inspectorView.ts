@@ -36,6 +36,7 @@ const EFFECT_NUMBERS: Record<string, string[]> = {
   dissolve: ["speed", "reach", "above", "edge"],
   scan: ["speed", "depth", "reach"],
   night: ["fall", "rise"],
+  builtSnow: ["grow", "meltS"],
   snow: ["grow", "meltS", "fog", "flakes"],
   unroll: ["speed", "lead", "zone", "twist", "reach"],
   ripple: ["speed", "amp", "wave", "life"],

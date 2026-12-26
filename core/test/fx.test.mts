@@ -13,7 +13,8 @@ const hook = registerHooks({ resolve(name, context, next) {
 const THREE = await import("three/webgpu");
 const { ArrayData, GpuSplats, SplatCollection, SplatProjector, Splats, TSL } = await import("@sparkjsdev/radix");
 const { fxHashCpu, fxHashWordCpu } = await import("../src/fx.tsl.ts");
-const { modifiersFor, createFx, createWorldModifier, spillOnCapture } = await import("../src/fxlib.ts");
+const { builtSnowAt } = await import("../src/fxMath.ts");
+const { snowDepths, modifiersFor, createFx, createWorldModifier, spillOnCapture } = await import("../src/fxlib.ts");
 const phone = await import("../src/phone.ts");
 const { shaderBuilder } = await import("./shaderBuilder.mts");
 const { setPieceLights } = await import("../src/fitShade.ts");
@@ -112,10 +113,10 @@ test("fxcheck refuses a dissolve over a shown arrow and exempts its companion ri
 
 test("capture and sky effects retain film order within their place", () => {
   const pair = { ...def, items: items.slice(0, 2) };
-  assert.deepEqual(modifiersFor(pair, 0, 0), pair.items);
-  assert.deepEqual(modifiersFor(pair, 0, 1), [items[0]]);
-  assert.deepEqual(modifiersFor(def, 0, 2), [items[0], items[3]]);
-  assert.deepEqual(modifiersFor(pair, 1, 0), []);
+  assert.deepEqual(modifiersFor(pair, 0, "capture"), pair.items);
+  assert.deepEqual(modifiersFor(pair, 0, "sky"), [items[0]]);
+  assert.deepEqual(modifiersFor(def, 0, "sky"), [items[0], items[3]]);
+  assert.deepEqual(modifiersFor(pair, 1, "capture"), []);
 });
 
 test("index hash matches the GLSL unsigned words and normalized floats", () => {
@@ -156,6 +157,53 @@ function swapFixture() {
   const layers: PlaceObject[][] = [[capture, sky]];
   return { capture, sky, stored, layers, lens: new THREE.Vector3() };
 }
+
+test("built snow seeks through growth and thaw on its added file alone", t => {
+  const { capture, sky, layers, lens, stored } = swapFixture();
+  const cue = { ...base, kind: "builtSnow", grow: 2, tMelt: 5, melt: 2 } as const;
+  const snow: PlaceObject = { ...capture, kind: "added", file: 2, source: { name: "snow.ply", stamp: "", url: "" } };
+  const extra: PlaceObject = { ...snow, file: 3, source: { name: "extra.ply", stamp: "", url: "" } };
+  snow.data.meta.comments = ["snow_mm 0 1 1"];
+  layers[0].push(snow, extra);
+  const fx = createFx({ ...def, items: [cue] }, def.glowKey);
+  t.after(() => fx.dispose());
+  fx.install(layers);
+  assert.deepEqual(modifiersFor({ ...def, items: [cue, ...items] }, 0, "added"), items);
+  for (const [time, depth] of [[1, 0], [2, .05], [3, .1], [7, 0], [6, .05], [0, 0], [4, .1], [2, .05]]) {
+    fx.update(time, lens);
+    assert.equal(builtSnowAt(cue, time, .1).rise, Math.fround(depth));
+    assert.equal(builtSnowAt(cue, time, .02).rise, Math.fround(depth / 5));
+    assert.equal(snow.visible, depth > 0);
+    assert.equal(snow.object === stored, depth !== .05);
+    for (const entry of [capture, sky, extra]) {
+      assert.equal(entry.object, stored);
+      assert.equal(entry.visible, true);
+    }
+  }
+  fx.update(0, lens);
+  fx.uninstall(layers);
+  assert.equal(snow.visible, true);
+  assert.equal(snow.object, stored);
+});
+
+test("only a growing surface reads depth in WGSL and GLSL", t => {
+  assert.throws(() => snowDepths([], 1), /snowbuild/);
+  assert.throws(() => snowDepths(["snow_mm 0 1"], 2), /snowbuild/);
+  const depths = snowDepths(["snow_mm 0 2 1"], 3);
+  t.after(() => depths.dispose());
+  assert.deepEqual(Array.from(depths.image.data.slice(0, 3)), [.001, .001, .002].map(Math.fround));
+  const { vec3, vec4, uint, float, Fn, uniform } = TSL;
+  for (const language of ["WGSL", "GLSL"] as const) for (const added of [true, false]) {
+    const modify = createWorldModifier([items[3]], 2, uniform(2), uniform(new THREE.Vector3()), new THREE.Matrix4(),
+      undefined, undefined, undefined, added ? { depths, weight: uniform(.5) } : undefined);
+    const shader = shaderBuilder(language)(Fn(() => {
+      const s = modify(GpuSplats.Splat(vec3(1), vec3(.01), vec4(0, 0, 0, 1), vec3(1), float(1), uint(2)));
+      return vec4(s.get("center").add(s.get("rgb")), s.get("opacity"));
+    })());
+    assert.equal(/textureLoad|texelFetch/.test(shader), added);
+    assert.doesNotMatch(shader, /undefined|NaN/);
+  }
+});
 
 test("uninstall restores the captured objects and removes effect entries", { timeout: 30_000 }, t => {
   const { layers, capture, sky, stored, lens } = swapFixture();

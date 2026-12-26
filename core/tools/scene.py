@@ -197,7 +197,10 @@ def _open(entry, key):
 
 def raw(place=None):
     """Read-only structured array of capture-space splats, shared even when the place numbers differ."""
-    path = DEFS[PLACE if place is None else place_index(place)]['ply']
+    cfg = DEFS[PLACE if place is None else place_index(place)]
+    if cfg.get('added'):
+        print('Survey and object tools leave out ' + ', '.join(cfg['added']) + '.', file=sys.stderr)
+    path = cfg['ply']
     key = capture_key(path)
     name = 'splats-v{schema}-{size}-{digest}'.format(**key)
     arr = None

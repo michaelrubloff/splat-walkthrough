@@ -219,6 +219,20 @@ class Surface(Timed):
         self.assertGreater(len(step), 100)
         self.assertLess(step.max(), 0.003)
 
+    def test_deck_over_an_open_street_and_enclosed_room(self):
+        road = patch(-7, 7, -6, 6)
+        table = patch(-1, 0, 1, 2, 0.8, step=0.03, seed=7)
+        for extent, outside in ((1.0, True), (7.0, False)):
+            s = join(road, table, patch(-7, extent, -6, 6, 5, seed=2))
+            g, c, blocked, sf = built(s, reach=5, vary=0)
+            self.assertEqual(at(g, sf.keep, [-2], [0])[0], outside)
+            self.assertEqual(len(snow.caps(s, g, c, np.ones(g.shape)).pos) > 0, outside)
+            if outside:
+                self.assertAlmostEqual(at(g, sf.depth, [-2], [0])[0], 0.1)
+            else:
+                self.assertFalse(sf.keep.any())
+                self.assertTrue(snow.surface(g, c, blocked, under=1).keep.any())
+
     def test_shelter_thins_to_a_third_without_a_step(self):
         s = join(patch(-9, 9, -7, 7), patch(-9, 0, -7, 7, 5.0, seed=1))
         g, c, blocked, sf = built(s, reach=6, under=1 / 3, vary=0.0)
@@ -369,6 +383,37 @@ class Surface(Timed):
         self.assertTrue((k.pos[:, 1] >= 0.79).all())
         self.assertTrue(((k.pos[:, 0] > -1.15) & (k.pos[:, 0] < 0.15)).all())
 
+    def test_shadow_retains_ground_variation_without_turning_white(self):
+        s = patch(-8, 8, -7, 7)
+        s["rgb"][s["x"] < 0] = 0.13
+        s["rgb"][s["x"] < -4] = 0.08
+        g = snow.ground(s, walk(), 6)
+        dark, lit, sun = at(g, snow.daylight(g), [-5.5, -2, 4], [0, 0, 0])
+        self.assertGreater(lit - dark, 0.08)
+        self.assertLess(lit, 0.75 * sun)
+
+    def test_fading_ragged_edge_over_missing_ground(self):
+        s = patch(-8, 8, -8, 8)
+        good = s["z"] < 6 + 0.35 * np.sin(6 * s["x"])
+        g, c, blocked, sf = built({k: v[good] for k, v in s.items()}, reach=9, vary=0)
+        out = snow.floor_splats(g, sf, np.ones(g.shape))
+        dist = at(g, snow.ndimage.distance_transform_edt(g.known) * g.res, out.pos[:, 0], out.pos[:, 2])
+        near = (out.pos[:, 2] > 5) & (dist <= 0.16)
+        self.assertTrue(near.any())
+        self.assertLess(out.op[near].mean(), 0.4)
+        self.assertGreater(out.op[np.abs(out.pos[:, 2]) < 3].mean(), 0.9)
+
+    def test_tire_contrast_across_a_walking_view(self):
+        g, c, blocked, sf = built(patch(-8, 8, -7, 7), tires=[((-3, 2), (3, 2))], vary=0)
+        out = snow.floor_splats(g, sf, np.ones(g.shape))
+        x, _, z = out.pos.T
+        # Average each 2 cm strip once, so extra splats on steep banks cannot bias the result.
+        def band(mid):
+            return np.mean([out.rgb[(abs(x) < 2) & (abs(z - mid - off) < 0.01)].mean()
+                            for off in np.arange(-0.16, 0.17, 0.02)])
+        for center in (1.25, 2.75):
+            self.assertGreater(1 - band(center) / band(center + 0.4), 0.36)
+
     def test_paint_does_not_brighten_the_snow_and_shade_dims_it(self):
         s = patch(-8, 8, -7, 7)
         s["rgb"][s["x"] < 0] *= 0.4
@@ -473,6 +518,38 @@ class Tool(Timed):
         self.assertGreater(report["prints"], 4)
         self.assertGreater(report["rings"][0]["known"], 0.95)
         self.assertIn("digest", report["scan"])
+
+    def test_install_links_and_refreshes_only_its_own_snow(self):
+        root = self.project(dict(added=["extra.ply"], sky="sky.ply"))
+        scene, public = root / "src/scene.json", root / "public"
+        original = json.loads(scene.read_bytes())
+        target = public / "snow.ply"
+        before = (public / "scene.ply").read_bytes()
+        (public / "sky.ply").write_bytes(b"sky")
+        for depth in ("0.1", "0.2"):
+            done = self.run_tool(root, "--install", "--depth", depth)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertTrue(target.samefile(root / "tools/out/snow/snow.ply"))
+            self.assertEqual(json.loads(scene.read_bytes()), dict(original, added=["extra.ply", "snow.ply"]))
+            bins = target.read_bytes().split(b"comment snow_mm ")[1].splitlines()[0]
+            counts = np.fromstring(bins, dtype=int, sep=" ")
+            rises = np.repeat(np.arange(len(counts)), counts) / 1000
+            rows = self.rows(target)
+            self.assertAlmostEqual(np.median(rises), float(depth), delta=0.02)
+            np.testing.assert_allclose(rows[:, 1], rises, atol=0.001)
+            asset = root / "hyperframes/assets/snow.ply"
+            if depth == "0.1":
+                asset.parent.mkdir(parents=True)
+                asset.hardlink_to(target)
+            else:
+                self.assertFalse(asset.samefile(target))
+                self.assertAlmostEqual(np.median(self.rows(asset)[:, 1]), 0.1, delta=0.02)
+        self.assertEqual((public / "scene.ply").read_bytes(), before)
+        self.assertEqual((public / "sky.ply").read_bytes(), b"sky")
+        target.unlink()
+        target.write_bytes(b"mine")
+        self.assertNotEqual(self.run_tool(root, "--install").returncode, 0)
+        self.assertEqual(target.read_bytes(), b"mine")
 
     def test_it_refuses_unsafe_places_and_a_film_of_several(self):
         root = self.project()

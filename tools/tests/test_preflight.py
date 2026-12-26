@@ -115,6 +115,26 @@ class PreflightEngineTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("pattern and morph effects need the Radix engine", result.stdout)
 
+    def test_added_file_is_named_even_without_node_and_playcanvas_refuses_it(self) -> None:
+        project = self.make_dir()
+        make_base_project(project, radix=True)
+        write(project / "src/places.ts", "// places\n")
+        write(project / "src/generated/floors.json", "[]")
+        adapter = project / "scripts/hf-build.mts"
+        write(adapter, "// HyperFrames adapter\n")
+        scene = project / "src/scene.json"
+        cfg = json.loads(scene.read_bytes())
+        write(scene, json.dumps(dict(cfg, added=["../snow.ply"])))
+        self.assertIn("added must list PLY filenames", run_preflight(project).stdout)
+        write(scene, json.dumps(dict(cfg, added=["snow.ply"])))
+        self.assertIn("added file: public/snow.ply", run_preflight(project).stdout)
+        shutil.copyfile(project / "public/scene.ply", project / "public/snow.ply")
+        self.assertNotIn("added file", run_preflight(project).stdout)
+        adapter.unlink()
+        write(project / "src/pc/app.ts", "// PlayCanvas app\n")
+        write(project / "scripts/pc-render.mts", "// PlayCanvas adapter\n")
+        self.assertIn("added files and builtSnow", run_preflight(project).stdout)
+
     def test_playcanvas_refuses_morph_even_with_radix_phone_in_shared_core(self) -> None:
         project = self.make_dir()
         make_base_project(project, radix=True)

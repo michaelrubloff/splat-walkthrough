@@ -2,7 +2,7 @@
 work by hand. It needs a GPU, a kit (made once from your scans) and `npm ci` in this checkout's review folder.
 
 usage: python -I tools/parity.py run --base <ref|folder> --branch <ref|folder> --out <new folder> [options]
-       python -I tools/parity.py kit --queensboro <scan.ply> --chambers <scan.ply> [--queensboro-sky <sky.ply>] --out <folder>
+       python -I tools/parity.py kit --queensboro <scan.ply> --chambers <scan.ply> [--queensboro-sky <sky.ply>] [--snow <snow.ply>] --out <folder>
        python -I tools/parity.py list [--kit <folder>]
 
   run     render the kit's films on both sides and compare. Writes report.md and results.json to --out, with a
@@ -473,6 +473,7 @@ def main(argv=None):
     k = commands.add_parser("kit")
     k.add_argument("--queensboro", required=True)
     k.add_argument("--queensboro-sky")
+    k.add_argument("--snow", help="include the built-snow film using this snowbuild.py output")
     k.add_argument("--chambers", required=True)
     k.add_argument("--out", required=True)
     ls = commands.add_parser("list")
@@ -480,7 +481,7 @@ def main(argv=None):
     a = parser.parse_args(argv)
     try:
         if a.action == "kit":
-            films = kit.build(a.out, {"queensboro": a.queensboro, "queensboro-sky": a.queensboro_sky, "chambers": a.chambers})
+            films = kit.build(a.out, {"queensboro": a.queensboro, "queensboro-sky": a.queensboro_sky, "chambers": a.chambers, "snow.ply": a.snow})
             print(f"{len(films)} films in {Path(a.out).resolve()}")
             return 0
         if a.action == "list":

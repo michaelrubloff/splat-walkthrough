@@ -8,7 +8,7 @@
  *   placeAt(t)        the place the lens is in after each open-disc crossing or completed morph
  *   filmStateAt(t)    the above for one frame (src/track.ts FilmState); FILM is what the renderer needs once
  *
- * A film of one place has no portals: FILM is undefined unless it has a sky file or a far plane of its own, and
+ * A film of one place has no portals: FILM is undefined unless it has a sky, added files or a far plane of its own, and
  * filmStateAt is never called.
  */
 import { DURATION_S, anchorTime, camPositionAt } from "./motion.ts";
@@ -138,7 +138,7 @@ export const FILM: FilmDef | undefined = HAS_FILM
   ? {
       far: FAR,
       extSplats: EXT_SPLATS,
-      places: PLACES.map((p) => ({ name: p.name, files: p.files, matrix: p.matrix.toArray() })),
+      places: PLACES.map((p) => ({ name: p.name, files: p.files, matrix: p.matrix.toArray(), ...(p.added && { added: p.added }) })),
       portals: PORTALS.map((p, i) => ({
         from: p.from,
         to: p.to,

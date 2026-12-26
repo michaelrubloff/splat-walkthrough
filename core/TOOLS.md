@@ -130,6 +130,31 @@ tools/plystats.py public/scene.ply    how far the capture's colors go over white
 tools/popcheck.py <video>             no flash and no dark frame
 ```
 
+### Built snow on a one-place Radix walk
+
+```
+node scripts/export-timeline.mts
+python -I tools/snowbuild.py --install --tires=-14,5:10,5
+node scripts/fxcheck.mts
+```
+
+Omit `--tires` for just footprints. Each pair of points in room meters gives a vehicle centerline.
+Repeat for another lane. `--prints none` leaves out footprints. The defaults are `--depth 0.10 --range 25`
+in meters. Under 10 cm the crosswalk can show through. Rebuild after changing the walk.
+
+Without `--install`, inspect `snow.ply`, `map.png` and `report.json` in `tools/out/snow`. Installation
+links `public/snow.ply` and adds `"added": ["snow.ply"]` to `src/scene.json`. Use `--install` again
+to refresh the link. To remove the layer, remove its filename and `builtSnow` cue.
+The scan and sky stay untouched. Saving a scan and surveying objects leave out added files.
+
+The builder gives a street full depth under a deck when enough of the walk and nearby ground is open.
+Otherwise it keeps shelter dry. Check the map at doors. Use `--under 0` to exclude covered ground
+or `--under 1` for full depth everywhere. Intermediate values give a fraction of the depth.
+
+The installed layer stays up unless `EFFECTS` includes `{ kind: "builtSnow", at: 1, grow: 3, melt: 8 }`.
+Times are seconds. Omit `melt` to keep the snow. `meltS` defaults to `grow`. Use one cue per place.
+Add `snow` for falling flakes, haze and other surfaces. Use Remotion or HyperFrames.
+
 ## Check a look or export its track
 
 Put a look in `src/looks/<id>.json` and optional film settings in `src/looks/looks.json`.

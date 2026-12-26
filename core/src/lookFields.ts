@@ -20,6 +20,7 @@ export const FIELD_CLASS = {
     "pick.tol": "portable", "pick.lit": "portable", "pick.gain": "portable", "pick.reach": "sized",
     "stars.count": "portable", "stars.radius": "fact", "sky.day": "portable", "sky.night": "portable", "sky.dayFlat": "fact",
   },
+  builtSnow: { ...common, grow: "portable", melt: "fact", meltS: "portable" },
   snow: { ...common, grow: "portable", melt: "fact", meltS: "portable", fog: "portable", flakes: "portable", box: "portable" },
   unroll: { ...common, from: "fact", dir: "fact", speed: "sized", lead: "sized", zone: "sized", twist: "portable", reach: "sized" },
   ripple: { ...common, from: "fact", speed: "sized", amp: "portable", wave: "portable", life: "portable" },

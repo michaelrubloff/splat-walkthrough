@@ -6,6 +6,7 @@
  * src/scene.json describes the FIRST place at its top level, as for any film, and may add:
  *   "name": "street"            a name for the first place (default "first")
  *   "sky": "scene_sky.ply"      a sky or environment capture in public/, drawn with the first place (same transform)
+ *   "added": ["snow.ply"]    extra splats in public/, drawn after the sky with the same transform
  *   "skyNear": 800              how near that sky's dome comes, in the capture's own units, in any direction
  *                               (tools/addplace.py writes it; scripts/fxcheck.mts reads it, with the place's scale)
  *   "far": 8000                 the camera's far plane, meters (default 200; a sky dome is kilometers out)
@@ -41,6 +42,7 @@ type PlaceJson = {
   name?: string;
   file?: string;
   sky?: string | null;
+  added?: string[];
   scale: number;
   flipX: boolean;
   rot: number[];
@@ -80,7 +82,8 @@ const gridAt = (F: Grid | null | undefined, x: number, z: number, onMissing?: ()
 export type Place = {
   index: number;
   name: string;
-  files: string[]; // in public/: the capture, then its sky if it has one
+  files: string[]; // capture, optional sky, then added files
+  added?: string[];
   room: Room;
   base: THREE.Matrix4; // capture -> the place's own frame
   unfold: THREE.Matrix4; // the place's own frame -> the world
@@ -171,10 +174,22 @@ export const PLACES: Place[] = defs.map((d, k) => {
   const u = unfold[k]!;
   const file = k === 0 ? "scene.ply" : d.file;
   if (!file) throw new Error(`src/scene.json: place ${names[k]} has no "file" (its capture in public/)`);
+  const files = [file, ...(d.sky ? [d.sky] : [])];
+  if (d.added !== undefined) {
+    if (!Array.isArray(d.added)) throw new Error("src/scene.json: added must be a list of PLY filenames");
+    for (const name of d.added) {
+      if (typeof name !== "string" || !/^[\w-][\w.-]*\.ply$/i.test(name) ||
+          files.some(f => f.toLowerCase() === name.toLowerCase())) {
+        throw new Error(`src/scene.json: invalid or repeated added file ${JSON.stringify(name)} in ${names[k]}`);
+      }
+      files.push(name);
+    }
+  }
   return {
     index: k,
     name: names[k],
-    files: [file, ...(d.sky ? [d.sky] : [])],
+    files,
+    ...(d.added?.length && { added: d.added }),
     room: roomOf(k),
     base,
     unfold: u,

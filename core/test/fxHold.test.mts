@@ -13,10 +13,17 @@ test("every kind has hold, field and save rules", { timeout: 1000 }, () => {
     assert.ok(morph);
     // @ts-expect-error Omitting a kind must not compile.
     const incomplete: Record<FxItem["kind"], unknown> = rest;
-    assert.equal(Object.keys(incomplete).length, 7);
+    assert.equal(Object.keys(incomplete).length, 8);
   }
   assert.equal(FIELD_CLASS.night["pick.reach"], "sized");
   assert.equal(FX_SAVE.snow.save, "partly");
+});
+
+test("held built snow stays at full depth", () => {
+  const held = holdItem({ kind: "builtSnow", place: 0, t0: 2, grow: 3, tMelt: 8, melt: 1 });
+  assert.ok(held.kind === "builtSnow");
+  assert.deepEqual([held.t0, held.tMelt], [-6, FX_NEVER]);
+  assert.equal(FX_SAVE.builtSnow.save, "no");
 });
 
 test("held weather, stars, sky, flakes and pattern are fully up at both frame clocks", { timeout: 10000 }, async t => {

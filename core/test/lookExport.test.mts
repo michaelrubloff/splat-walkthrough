@@ -135,6 +135,44 @@ test("the look guide defers timing to the engine and demonstrates a used moment"
   assert.doesNotMatch(guide, /without a fit steady effects hold/);
 });
 
+test("added is optional, follows the sky per place and is required for builtSnow", { timeout: 60000 }, async t => {
+  const { read, write, json, pass, run } = await project(t);
+  const scene = json("src/scene.json");
+  const track = () => {
+    pass("export-track", "--frames", "0-1");
+    return json("tools/out/track.json");
+  };
+  const old = track();
+  for (const p of old.film.places) assert.deepEqual(Object.keys(p), ["name", "files", "matrix"]);
+  write("src/scene.json", { ...scene, added: [] });
+  assert.deepEqual(track(), old);
+  write("src/scene.json", { ...scene, sky: "sky.ply", added: ["snow.ply"],
+    places: [{ ...scene.places[0], added: ["extra.ply"] }] });
+  assert.deepEqual(track().film.places.map((p: { files: string[] }) => p.files),
+    [["scene.ply", "sky.ply", "snow.ply"], ["scene.ply", "extra.ply"]]);
+  const { places, portals, ...single } = scene;
+  write("src/scene.json", single);
+  assert.ok(!("film" in track()));
+  const source = read("src/blocking.ts");
+  const cue = (melt: number) => write("src/blocking.ts", source.replace("EFFECTS: FxCue[] = [",
+    `EFFECTS: FxCue[] = [{ kind: "builtSnow", at: 1, grow: 2, melt: ${melt} },`));
+  cue(4);
+  assert.match(run("fxcheck").stdout, /FAIL.*snowbuild.py --install/);
+  write("src/scene.json", { ...single, added: ["snow.ply"] });
+  assert.match(run("fxcheck").stdout, /FAIL.*public\/snow.ply is missing/);
+  write("public/snow.ply", "file for the existence check");
+  const withSnow = track();
+  assert.equal(withSnow.film.far, 200);
+  assert.equal(withSnow.film.extSplats, false);
+  assert.deepEqual(withSnow.film.places[0].files, ["scene.ply", "snow.ply"]);
+  assert.deepEqual(withSnow.fx.items[0], { kind: "builtSnow", place: 0, t0: 1, grow: 2, tMelt: 4, melt: 2 });
+  pass("fxcheck");
+  cue(.5);
+  assert.match(run("fxcheck").stdout, /FAIL.*melts before/);
+  write("src/scene.json", { ...single, added: ["../snow.ply"] });
+  assert.match(run("fxcheck").stderr, /invalid or repeated added file/);
+});
+
 test("original track sampling and checker transcript survive, and a look preserves the camera", { timeout: 45000 }, async t => {
   const { pass, json, write, load } = await project(t);
   const transcript = pass("fxcheck").replaceAll("\r\n", "\n");
