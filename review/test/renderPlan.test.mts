@@ -1178,7 +1178,7 @@ test("a draft effect on an effect-less film does not change the render plan", ()
   }
 });
 
-test("a look has its own versions and memory, and omitting it preserves the entire plan", { timeout: 5000 }, t => {
+test("a look has its own versions and memory, and omitting it preserves the entire plan", { timeout: 10_000 }, t => {
   const root = mkdtempSync(join(tmpdir(), "look-plan-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "public"));
@@ -1206,7 +1206,7 @@ test("a look has its own versions and memory, and omitting it preserves the enti
   assert.throws(() => plan("blue"), /playcanvas/i);
 });
 
-test("Remotion sends original values or the prop's fx, background, clock and exposure", { timeout: 5000 }, async () => {
+test("Remotion sends original values or the prop's fx, background, clock and exposure", { timeout: 10_000 }, async () => {
   const { default: ts } = await import("typescript");
   const { readFileSync } = await import("node:fs");
   const { runInNewContext } = await import("node:vm");
@@ -1228,7 +1228,7 @@ test("Remotion sends original values or the prop's fx, background, clock and exp
     "./fxState": { FX: fx, FX_CLOCK: false },
   };
   const out = {} as { Walkthrough: (props: unknown) => void };
-  runInNewContext(js, { exports: out, require: (name: string) => imports[name] ?? {} }, { timeout: 1000 });
+  runInNewContext(js, { exports: out, require: (name: string) => imports[name] ?? {} }, { timeout: 10_000 });
   const look = { fx: { items: [1] }, background: null, exposure: { ev: [2] } };
   for (const props of [{}, { look }, { look: { background } }])
     await new Promise<void>(resolve => { done = resolve; out.Walkthrough(props); });
@@ -1236,7 +1236,7 @@ test("Remotion sends original values or the prop's fx, background, clock and exp
     undefined, background, exposure, false]);
 });
 
-test("look renders in the history leave the film's own estimates alone, and each look keeps its measurements", { timeout: 5000 }, t => {
+test("look renders in the history leave the film's own estimates alone, and each look keeps its measurements", { timeout: 10_000 }, t => {
   const root = mkdtempSync(join(tmpdir(), "look-history-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "public"));

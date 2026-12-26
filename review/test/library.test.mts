@@ -17,8 +17,7 @@ import { festoonCheck } from "../../core/src/kinds/festoonPlan.ts";
 import { lanternCheck } from "../../core/src/kinds/lanternPlan.ts";
 import { MASK_FAMILY, MASK_LABEL, PATTERN_FAMILY, PATTERN_LABEL } from "../../core/src/morphlab/modes.ts";
 import { PATTERN_DEFAULTS, PATTERN_SHOWCASE } from "../../core/src/morphlab/defaults.ts";
-import { startServer } from "../src/server.mts";
-import { removeTempProject } from "./helpers.mts";
+import { SLOW, removeTempProject, serve, stubPageBuild } from "./helpers.mts";
 
 const review = resolve(import.meta.dirname, "..");
 const core = resolve(review, "../core/src");
@@ -274,13 +273,8 @@ test("joins project rows and exposes searchable families, IDs and examples for e
   }
 });
 
-test("localhost serves the library for an exported starter film and only serves JPEG thumbnail paths", { timeout: 30_000 }, async t => {
+test("localhost serves the library for an exported starter film and only serves JPEG thumbnail paths", SLOW, async t => {
   const project = mkdtempSync(join(tmpdir(), "library-test-"));
-  let server: Awaited<ReturnType<typeof startServer>> | undefined;
-  t.after(async () => {
-    await server?.close();
-    removeTempProject(project);
-  });
   symlinkSync(join(review, "node_modules"), join(project, "node_modules"), "junction");
   const pictures = join(project, "pictures");
   mkdirSync(pictures);
@@ -319,8 +313,9 @@ test("localhost serves the library for an exported starter film and only serves 
   writeFileSync(join(src, "blocking.ts"), [blocking, ...graphics.map(e => e.example)].join("\n"));
   const items = readFileSync(join(src, "gfxItems.ts"), "utf8").replace(SENTINEL, `${names},`);
   writeFileSync(join(src, "gfxItems.ts"), `import { ${names} } from "./blocking.ts";\n${items}`);
-  server = await startServer({ projectDir: project, res: "preview", open: false, libraryPicturesDir: pictures });
-  const get = (path: string, init?: RequestInit) => fetch(server!.url + path, init);
+  const server = await serve(t, { projectDir: project, res: "preview", open: false, libraryPicturesDir: pictures, pageBuild: stubPageBuild() },
+    () => removeTempProject(project));
+  const get = (path: string, init?: RequestInit) => fetch(server.url + path, init);
     const before = readFileSync(join(src, "blocking.ts"));
     const res = await get("/api/library");
     assert.equal(res.status, 200);

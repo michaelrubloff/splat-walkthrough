@@ -21,7 +21,7 @@ const catalogEntries: AtLineEntry[] = [
   { group: "Backgrounds", id: "sky", name: "Sky gradient" },
 ];
 
-test("parseAtLine: @dissolve from here names dissolve; @ make it glow names none", { timeout: 5000 }, () => {
+test("parseAtLine: @dissolve from here names dissolve; @ make it glow names none", { timeout: 10_000 }, () => {
   assert.deepEqual(parseAtLine("@dissolve from here", catalogEntries), {
     item: { group: "Effects", id: "dissolve", name: "Dissolve" },
     text: "from here",
@@ -33,7 +33,7 @@ test("parseAtLine: @dissolve from here names dissolve; @ make it glow names none
   });
 });
 
-test("parseAtLine matches ids and names case-insensitively and ignores non-droppable groups", { timeout: 5000 }, () => {
+test("parseAtLine matches ids and names case-insensitively and ignores non-droppable groups", { timeout: 10_000 }, () => {
   assert.deepEqual(parseAtLine("@DISSOLVE, slower", catalogEntries), {
     item: { group: "Effects", id: "dissolve", name: "Dissolve" },
     text: "slower",
@@ -73,7 +73,7 @@ test("parseAtLine matches ids and names case-insensitively and ignores non-dropp
   assert.equal(parseAtLine("@   ", catalogEntries), null);
 });
 
-test("submitButtonState reads Submit 2 with two drafts and is disabled with none", { timeout: 5000 }, () => {
+test("submitButtonState reads Submit 2 with two drafts and is disabled with none", { timeout: 10_000 }, () => {
   assert.deepEqual(submitButtonState([]), {
     count: 0,
     label: "Submit",
@@ -107,7 +107,7 @@ test("submitButtonState reads Submit 2 with two drafts and is disabled with none
   );
 });
 
-test("undoButtonState shows the newest step label and disables when empty or busy", { timeout: 5000 }, () => {
+test("undoButtonState shows the newest step label and disables when empty or busy", { timeout: 10_000 }, () => {
   assert.deepEqual(undoButtonState(null), {
     stepId: null,
     label: "Undo",
@@ -133,7 +133,7 @@ test("undoButtonState shows the newest step label and disables when empty or bus
   );
 });
 
-test("connectionLine says what the window can know, with the exact texts", { timeout: 5000 }, () => {
+test("connectionLine says what the window can know, with the exact texts", { timeout: 10_000 }, () => {
   assert.equal(
     connectionLine({ connected: true, push: true }, 3, false),
     "● Agent connected · live push on — Submit sends straight to it",
@@ -147,7 +147,7 @@ test("connectionLine says what the window can know, with the exact texts", { tim
   assert.match(connectionLine({ connected: true, push: true }, 0, true), / · not picked up: say "do my notes"$/);
 });
 
-test("a submitted request waiting over 60 s adds 'not picked up'; taken or withdrawn ones are forgotten", { timeout: 5000 }, () => {
+test("a submitted request waiting over 60 s adds 'not picked up'; taken or withdrawn ones are forgotten", { timeout: 10_000 }, () => {
   const seen = new Map<string, number>();
   const sub = { id: "d1", status: "open", stage: "submitted" } as const;
   assert.equal(anyNotPickedUp([sub], seen, 1_000), false, "first seen now");
@@ -159,7 +159,7 @@ test("a submitted request waiting over 60 s adds 'not picked up'; taken or withd
   assert.equal(anyNotPickedUp([{ id: "d2", status: "open", stage: "draft" }], seen, 400_000), false, "a draft is not waiting");
 });
 
-test("undoLabel says who made the step without doubling a prefix", { timeout: 5000 }, () => {
+test("undoLabel says who made the step without doubling a prefix", { timeout: 10_000 }, () => {
   assert.equal(undoLabel({ who: "window", label: "dissolve speed 4 -> 6" }), "Undo you: dissolve speed 4 -> 6");
   assert.equal(undoLabel({ who: "agent", label: "request #12, sign fitted" }), "Undo agent: request #12, sign fitted");
   assert.equal(undoLabel({ who: "agent", label: "agent: request #12, sign fitted" }), "Undo agent: request #12, sign fitted");

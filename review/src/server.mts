@@ -57,6 +57,7 @@ export type ServerOptions = {
   exportCommand?: (projectDir: string) => ExportCommandSpec;
   renderDeps?: RenderRunnerDeps;
   pageBuild?: PageBuild;
+  compareBuild?: PageBuild;
   scanCache?: boolean;
   scanCacheFree?: (dir: string) => Promise<number>;
   /** Clock and timeouts of the agent link (tests make them fast). */
@@ -103,7 +104,7 @@ const escapeHtml = (text: string): string =>
 const escapeScriptJson = (value: unknown): string =>
   JSON.stringify(value).replaceAll("<", "\\u003c");
 
-const openBrowser = (url: string): void => {
+export const openBrowser = (url: string): void => {
   try {
     if (process.platform === "win32") {
       spawn("cmd", ["/c", "start", "", url], { detached: true, stdio: "ignore" }).unref();
@@ -435,6 +436,19 @@ export const startServer = async (
   let bundle: PageBundle | null = null;
   let error: string | null = null;
   let pageBuild = o.pageBuild;
+  let compareBuild = o.compareBuild;
+  let compareBundle: PageBundle | undefined;
+  let comparing: Promise<PageBundle> | undefined;
+  function comparisonBundle() {
+    if (comparing) return comparing;
+    if (compareBundle && !compareBuild?.changed?.()) return Promise.resolve(compareBundle);
+    compareBundle = undefined;
+    comparing = (async () => {
+      compareBuild ??= await createPageBuild(root, "compare");
+      return compareBundle = await compareBuild.rebuild();
+    })().finally(() => { comparing = undefined; });
+    return comparing;
+  }
   let lastReport = "";
   const rebuildPage = async () => {
     pageBuild ??= await createPageBuild(root);
@@ -580,6 +594,33 @@ export const startServer = async (
         method,
         new URL(req.url ?? "/", "http://127.0.0.1"),
       );
+      return;
+    }
+
+    if ((method === "GET" || method === "HEAD") && ["/compare", "/compare.js", "/compare.css"].includes(pathname)) {
+      const html = pathname === "/compare", css = pathname === "/compare.css";
+      let body: Uint8Array;
+      try {
+        if (css) body = readFileSync(resolve(pageDir, "compare/compare.css"));
+        else if (!o.compareBuild && html && (!existsSync(resolve(root, "src/compareDraw.ts")) ||
+          !existsSync(resolve(root, "src/compare.ts")))) {
+          body = Buffer.from("<!doctype html><title>Compare</title><p>This project uses an older engine. Run python tools/engine_sync.py and reopen this page.</p>");
+        } else {
+          const built = await comparisonBundle();
+          body = html ? readFileSync(resolve(pageDir, "compare/index.html")) : built.js;
+        }
+      } catch (cause) {
+        const message = "Fix the build error and reload the page. " + oneLineError(cause);
+        body = Buffer.from(html ? "<!doctype html><title>Compare</title><p>" + escapeHtml(message) + "</p>" :
+          css ? "" : "document.body.textContent = " + escapeScriptJson(message) + ";");
+      }
+      res.writeHead(200, {
+        "content-type": (html ? "text/html" : css ? "text/css" : "text/javascript") + "; charset=utf-8",
+        "content-length": String(body.byteLength),
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      });
+      res.end(method === "HEAD" ? undefined : body);
       return;
     }
 
@@ -1303,6 +1344,8 @@ export const startServer = async (
     if (activeRebuild) {
       await activeRebuild.catch(() => {});
     }
+    await comparing?.catch(() => {});
+    await compareBuild?.dispose();
     if (pageBuild) {
       await pageBuild.dispose();
     }

@@ -1,0 +1,44 @@
+{
+  "scale": 1.0,
+  "flipX": false,
+  "rot": [-1.5707963267948966, 0, 0],
+  "floor": -1.69,
+  "room": {
+    "C": [9.4, 1.33],
+    "A": [0.7034, -0.7108],
+    "N": [0.7108, 0.7034]
+  },
+  "places": [
+    {
+      "name": "second",
+      "file": "second.ply",
+      "scale": 1.0,
+      "flipX": false,
+      "rot": [0, 0, 0],
+      "floor": -1.5,
+      "room": {
+        "C": [0, 0],
+        "A": [1, 0],
+        "N": [0, 1]
+      }
+    }
+  ],
+  "portals": [
+    {
+      "radius": 1.05,
+      "entry": {
+        "at": [1.7, 2],
+        "face": [-1, 0]
+      },
+      "exit": {
+        "at": [0, 0],
+        "see": [0, -1]
+      },
+      "from": 0,
+      "to": 1,
+      "center": 1.5
+    }
+  ],
+  "extSplats": true,
+  "far": 9000.0
+}
