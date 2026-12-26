@@ -8,11 +8,53 @@ usage at the top of the file. The commands are the same in PowerShell and in a m
 existing project with `tools/new_scan.py --from <project>`, `src/scene.json` and `src/generated/` (`afdepth.json`,
 `floor.json`, `floors.json`, `exposure.json`, `survey.json`) are kept if `--ply` is the same scan as the source's
 `public/scene.ply`, and reset to neutral placeholders with a warning when the scan differs.
+The optional inventory (`src/objects.json` and `src/objects/`) comes along only for the same scan.
+`python -I tools/objects.py propose` suggests objects and misses most objects: it found 14 of 52 listed by hand
+on the two real scans that were also used to tune it. Mark the rest yourself with Survey outlines, as well as
+objects that touch or have several colors. Many suggestions are not objects, so look at each one before naming it.
+Use `--offset N` to page through `propose`, `list` or `check`. A positive proposal offset reads
+the saved results. Omit it to refresh. A room search takes `--box u0,u1,v0,v1` or adds `,h0,h1`
+in meters. The limits restrict the search. The scan supplies all object measurements.
+
+The tool records scan-derived settings and oversized groups in `tools/out/objects/proposals.json`.
+A proposal has no score, only warnings about its shape after a `?`: possibly merged, scan edge, or a cut.
+They do not say how likely it is to be an object. On the two scans, groups with and without warnings matched
+real objects equally rarely. Once named, an object's confidence covers position, face coverage and those warnings.
+A single sighting limits it to 0.60, a warning to 0.50. A question mark means review.
+Cut estimates give the gap in meters between the remaining edge and a removed surface.
+
+Use `add --batch` with a JSON list. For example, `[{"name":"signal","n":3}]` names a proposal.
+Use `{"id":"signal","grow":{"n":[4,5]}}` to add groups to it without changing its id.
+A Survey pick takes `view` and a pixel `box` or `outline`, with an optional second pick in `also`.
+For example, `{"name":"signal","view":2,"box":[220,100,265,170]}`. Use the same pick fields
+inside `grow` or `cut`. Check the cell and size changes. Saved shapes describe sampled surfaces.
+After a rescan or a calibration change run `check`. An entry is carried if 80% of its cells are still filled and
+its average color, or 80% of its main color, is unchanged. The others are marked `look`, also when their shape
+file, scan or place is missing. Measuring again with `grow` or `cut`, or the user's confirmation, clears the mark.
+`{"drop":"signal"}` works even before `check`. If another command changed the inventory meanwhile, nothing is
+saved: run the command again.
+Agent confirmations count for drafts. User confirmations require the user's own words.
+
+`export` writes a spreadsheet (CSV), JSON and a USD scene with one named box per object, in meters. It takes only the
+objects the user confirmed. `--all` makes a draft with every object and its status, for you and the user: do not send a
+draft to a client. People are left out unless the entry's `mayAppear` is `true`. Each export gets a new version number
+and no file is ever overwritten. Read the names, notes, flags and the scale source (`scaleFrom`) in the files before
+sending them. The user's yes covers an object's name, position, size, turn and shape, not its note, kind or flags.
+The files hold boxes, not exact shapes. Sizes are as good as the scan's scale, and this is not a survey. Positions,
+also `room_height_m`, are the middle of the box. Three frames appear in them:
+- Scan: the coordinates of the PLY the project reads. `worldFromScan` takes them to the world.
+- World: meters, `y` up, the floor at 0. Each place of a film has its own, so each place gets its own USD file.
+- Room: `u` and `v` on the floor and the height above it. `worldFromRoom` takes (u, height, v, 1) to the world. In the
+  USD, the place's transform does this and each box is placed in the room, with X = u, Y = up and Z = v.
+
+The JSON matrices are lists of rows for column vectors. USD writes the same matrices transposed. Blender shows the boxes
+gray until you choose Viewport Shading, Color, Attribute.
 
 ## Files you rewrite for each scan
 
 | File | Stage | What it holds |
 |---|---|---|
+| `src/objects.json`, `src/objects/` | 1 | optional inventory and measured shapes written by `tools/objects.py` |
 | `src/scene.json` | 1 | capture → world (scale, flipX, rot, floor) and the room frame (C, A, N, with a note saying what they are); for a film of several places also the other places, the portals, a sky file and the far plane |
 | `src/blocking.ts` | 2 | the walk: subjects, route, gaze keys, leans, the move mode (`MOVE`, `GLIDE`), the shape and lens (`SHAPE`, `LENS_HFOV`, `LENS_MODE`), the background (`BACKGROUND`), the turn cap (`TURN_PEAK_DEG`); each portal's clock (`PORTAL_KEYS`) and the rings' look (`PORTAL_LOOK`) |
 | `src/brand.json` | 2–3 | titles, lower third, end card, colors and logos, from the real identity of the place or organization |
@@ -321,6 +363,23 @@ tools/plan.py [X0,X1,Z0,Z1]         clearance map (obstacles 0.25-2.2 m above th
 tools/mkviews.py ...                scouting views -> src/generated/survey.json, then render them (ENGINE.md, Survey)
 tools/sheet.py <dir> <prefix>       contact sheets of the Survey frames
 tools/pick.py <view> px,py          what is under a Survey pixel: world, room frame, height, distance
+tools/objects.py propose [--box u0,u1,v0,v1[,h0,h1]] [--offset N]  find and rank groups
+tools/objects_model.py install [--store folder]  optional NVIDIA trial, about 4 GB download on Windows. Ask before --accept.
+tools/objects_model.py status | remove [--apply]  inspect or remove the optional environment
+tools/objects_model.py run [--place name] [--at U,V,h] [--words "kiosk, cart"] [--draw renderer]
+CPU drawing is the default. It runs offline and scored about the same on both test scans. Inference still needs NVIDIA.
+Only --draw renderer opts into Remotion. It needs the network only in a project with older engine files. Legacy --draw auto uses CPU.
+Review tools/out/objects/model/card-1.jpg and card-2.jpg. Pink shows the saved cells visible in that view.
+The cell count shows visible versus total saved cells. Names are hints.
+Accept with [{"m":1,"name":"gate"}].
+tools/objects.py add --batch <file>  name groups or mark Survey pixels in JSON. The tool measures each object.
+tools/objects.py list [--place <name|index>] [--offset N]  list measured objects and confidence warnings
+tools/objects.py find "<words>"     find up to five objects by name, color or proximity
+tools/objects.py subject <id>       print a SUBJ line for blocking.ts
+tools/objects.py check [--offset N]  show review marks first and report overlap after scan or frame changes
+tools/objects.py confirm <id> ... --by agent   confirm for drafts
+tools/objects.py confirm <id> ... --by user --said "<their words>"   record user approval
+tools/objects.py export [--format csv|json|usda|all] [--all]   the user-confirmed objects as files in out/objects/
 tools/roomplan.py <out.png> [tl]    room-aligned plan with the subjects and, optionally, the camera path
 tools/summary.py <out> <plan> ...   scouting summary sheet (plan + captioned stills + notes), for a question to the user
 ```

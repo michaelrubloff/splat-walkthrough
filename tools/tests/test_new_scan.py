@@ -503,6 +503,55 @@ class NewScanFromTests(unittest.TestCase):
         self.assertEqual(self.generated_of("Second")["exposure.json"], new_scan.GENERATED_PLACEHOLDERS["exposure.json"])
 
 
+class InventoryCopyTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        self.scan = self.folder / "Queensboro.ply"
+        self.scan.write_bytes(PLY_A)
+        self.create("Queensboro", self.scan)
+        self.project = self.folder / "Queensboro"
+        self.files = {"src/objects.json": b'{"version":1}', "src/objects/bench.json": b'{"id":"bench"}'}
+
+    def create(self, name, scan, *args):
+        result = subprocess.run([sys.executable, "-I", ROOT / "tools/new_scan.py", "--name", name,
+                                 "--ply", scan, *args], capture_output=True, text=True, timeout=15,
+                                env=dict(os.environ, SPLAT_CACHE=str(self.folder / "cache")))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def populate(self):
+        (self.project / "src/objects").mkdir()
+        for file, content in self.files.items():
+            (self.project / file).write_bytes(content)
+
+    def test_starter_has_no_inventory(self):
+        self.assertFalse((self.project / "src/objects.json").exists())
+        self.assertFalse((self.project / "src/objects").exists())
+        self.assertTrue((self.project / "tools/objects.py").exists())
+
+    def test_copy_keeps_inventory_on_equal_scan(self):
+        self.populate()
+        copy = self.folder / "Queensboro-copy.ply"
+        copy.write_bytes(PLY_A)
+        output = self.create("Queensboro-copy", copy, "--from", self.project)
+        for file, content in self.files.items():
+            self.assertEqual((self.folder / "Queensboro-copy" / file).read_bytes(), content)
+        self.assertRegex(output, r"kept .*src/objects.json")
+
+    def test_copy_resets_inventory_only_in_new_project(self):
+        self.populate()
+        other = self.folder / "Chambers.ply"
+        other.write_bytes(PLY_B_SAME_SIZE)
+        output = self.create("Chambers", other, "--from", self.project)
+        self.assertFalse((self.folder / "Chambers/src/objects.json").exists())
+        self.assertFalse((self.folder / "Chambers/src/objects").exists())
+        self.assertRegex(output, r"WARNING: .*src/objects.json.*src/objects/")
+        for file, content in self.files.items():
+            self.assertEqual((self.project / file).read_bytes(), content)
+
+
 class ScanFormatTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
