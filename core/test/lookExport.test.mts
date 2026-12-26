@@ -37,6 +37,7 @@ test("look engine files in director-room match core byte for byte", { timeout: 5
     "src/fxMath.ts", "src/glow.tsl.ts", "src/fxHold.ts", "src/lookFields.ts", "src/look.ts", "src/room.ts", "src/track.ts", "src/formation.ts",
     "src/fxState.ts", "src/lookFit.ts", "src/lookWalk.ts", "src/places.ts", "scripts/export-look.mts",
     "scripts/export-track.mts", "scripts/fxcheck.mts", "scripts/fxRules.mts", "scripts/lookFiles.mts", "tools/render_look.py", "TOOLS.md",
+    "scripts/save-splat.mts", "scripts/splatPlan.mts", "scripts/plyRows.mts", "scripts/fxKernel.mts", "scripts/glslCpu.mts", "scripts/shaderText.mts",
   ];
   for (const f of files) {
     const source = readFileSync(join(import.meta.dirname, "..", f));
@@ -167,6 +168,7 @@ test("external files stay external, hash uses sorted keys, fit and consumed mome
   assert.deepEqual(result.engines, ["remotion", "hyperframes"]);
   assert.equal(result.repaintKey, null);
   assert.match(result.notSaved.join(" "), /[Ss]tars/);
+  assert.doesNotMatch(result.notSaved.join(" "), /pick/, "this night has no pick");
   const { resolveLook } = await load("scripts/lookFiles.mts");
   mkdirSync(file("src/looks"), { recursive: true });
   write("src/looks/blue.json", { background: { color: [0, 0, 1] }, ...blue, effects: [{ stars: { count: 20 }, fall: 2, kind: "night" }] });
