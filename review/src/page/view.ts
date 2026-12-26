@@ -34,6 +34,8 @@ import { rayOf, roomOf } from "./noteData.ts";
 import { createResizeQueue } from "./resizeQueue.ts";
 import { createFxSwap, refreshAir, type ScanTables } from "./remount.ts";
 import { checkAllocation, createRadixResize, useLiveLight } from "./radixResize.ts";
+import type { MeasureResult, MeasureSpec } from "./measure.ts";
+import { createSharpener } from "./sharpen.ts";
 import { createSortLoop } from "./sortLoop.ts";
 
 export type { BenchResult, RadixBenchResult, SparkBenchResult };
@@ -75,6 +77,10 @@ export type ViewOptions = {
   stamps?: FilmDoc["scanStamps"];
   scanWorkers?: projectPhone.EngineOptions["scanWorkers"];
   scanCache?: ReturnType<typeof import("./scanCache.ts").createScanCache>;
+  /** Show a saved scan's base color first. The caller must call View.sharpen after the first picture. */
+  baseFirst?: boolean;
+  /** Only for scripts/measure-speed.mts (timing.ts, measureOptions). */
+  measure?: { backend?: "webgl2" };
 };
 
 export const LIVE_SORT_TRIES = 0;
@@ -109,6 +115,12 @@ export type View = {
   };
   enginePath: EnginePath;
   readonly liveLight?: boolean;
+  /** The picture lacks view-dependent color, which is still loading. The canvas readers and bench wait for it. */
+  readonly sharpening?: boolean;
+  /** Finish the scan behind the first picture. The caller draws again afterwards. */
+  sharpen?: () => Promise<void>;
+  /** Resolves once the canvas holds the full picture. Never await it inside a queued operation. */
+  complete?: () => Promise<void>;
   backend?: "webgpu" | "webgl2";
   notices: string[];
   drawLive: (frame: number, mode: Mode) => Promise<void>;
@@ -121,6 +133,7 @@ export type View = {
   /** The canvas as a JPEG data URL (for stills sent to the agent). */
   canvasJpeg: (maxSide?: number) => Promise<string>;
   bench: (frames: number[], mode: Mode) => Promise<BenchResult>;
+  measure?: (spec: MeasureSpec) => Promise<MeasureResult>;
   canvasThumbJpeg: (targetWidth?: number) => Promise<string>;
   sortsPerSecond: () => number;
   sortError: () => string | null;
@@ -164,6 +177,16 @@ const yieldToPaint = (): Promise<void> =>
     window.requestAnimationFrame(() => window.setTimeout(finish, 0));
     window.setTimeout(finish, 50);
   });
+
+// A message, not a timer: a hidden window's timers wait a second each, and a scan can take fifty turns.
+const yieldTurn = () => new Promise<void>(resolve => {
+  const { port1, port2 } = new MessageChannel();
+  port1.onmessage = () => {
+    port1.close();
+    resolve();
+  };
+  port2.postMessage(0);
+});
 
 /**
  * The source canvas as a picture the 2D canvas can draw. A WebGPU canvas drawn straight into a 2D canvas comes out
@@ -229,12 +252,18 @@ const createRadixView = async (
     ...(takeTables && { stamps: opts?.stamps ?? currentFilm.scanStamps, preloaded: opts?.preloaded }),
     fit: !opts?.compare && needsFit(GFX),
     hasGraphics: !opts?.compare && GFX.items.length > 0,
-    ...(opts?.backend && { debug: { backend: opts.backend } }),
+    // Fitted graphics take their light from the whole scan when they are built.
+    ...(opts?.baseFirst && !needsFit(GFX) && { baseFirst: true }),
+    ...(timing && { onMark: timing.open }),
+    ...((opts?.backend || opts?.measure) && {
+      debug: { ...(opts.backend && { backend: opts.backend }), ...(opts.measure && { profile: true, ...opts.measure }) },
+    }),
     onGpu: (info) => {
       console.log(`[review] gpu: ${info.backend}, software=${info.software}, adapter=${info.adapter}`);
     },
   })) as RadixEngine;
   timing?.open("engine-ready");
+  if (opts?.measure) (engine.renderer.inspector as { active?: boolean }).active = false; // until measure asks for GPU times
 
   engine.renderer.domElement.style.objectFit = "contain";
 
@@ -318,6 +347,9 @@ const createRadixView = async (
   let currentSize = size;
   let lastFrame = 0;
   let lastMode: Mode = "final";
+  const sharpener = createSharpener({
+    stage: engine.stage, enqueue: enqueueOp, redraw: () => redraw(currentFilm), pause: yieldTurn,
+  });
   let comparison: Comparison | undefined;
   let compare: View["compare"];
   let lastCut: Cut;
@@ -361,6 +393,7 @@ const createRadixView = async (
     splatComparePage: if (comparison) return comparison.draw(input, lastMode, lastCut ?? { kind: "swipe", at: 0.5 });
     await gfxAt(gfx, input.frame / doc.track.fps);
     await renderFrame(engine, input, lastMode);
+    sharpener.drawn();
     timing?.draw(input.t ?? input.film?.t ?? input.frame / doc.track.fps);
   };
   const resizing = createRadixResize(engine, projectPhone.reviewOptics, redraw, syncEffectsGlow);
@@ -385,6 +418,7 @@ const createRadixView = async (
       const t0 = performance.now();
       await renderFrame(engine, inp, req.mode);
       lastDrawMs = performance.now() - t0;
+      sharpener.drawn();
       timing?.draw(inp.t ?? inp.film?.t ?? inp.frame / currentFilm.track.fps);
     });
     lastFrame = Math.max(0, Math.round(req.frame));
@@ -397,6 +431,9 @@ const createRadixView = async (
     ...(compare && { compare }),
     hasGraphics: GFX.items.length > 0,
     get liveLight() { return resizing.liveLight; },
+    get sharpening() { return sharpener.sharpening; },
+    sharpen: sharpener.run,
+    complete: () => sharpener.complete(async () => {}),
     backend: engine.gpu.backend,
     get notices() { return currentNotices(); },
 
@@ -428,15 +465,15 @@ const createRadixView = async (
     },
 
     canvasPng: (): Promise<string> =>
-      enqueueOp(async () => {
+      sharpener.complete(async () => {
         return engine.renderer.domElement.toDataURL("image/png");
       }),
 
     canvasJpeg: (maxSide = 1600): Promise<string> =>
-      enqueueOp(async () => makeCappedJpeg(engine.renderer.domElement, width, height, maxSide)),
+      sharpener.complete(async () => makeCappedJpeg(engine.renderer.domElement, width, height, maxSide)),
 
     bench: (frames: number[], mode: Mode): Promise<BenchResult> =>
-      enqueueOp(async () => {
+      sharpener.complete(async () => {
         runner.cancelPending();
         return runRadixBench({
           engine,
@@ -449,8 +486,27 @@ const createRadixView = async (
         });
       }),
 
+    ...(opts?.measure && {
+      measure: async (spec: MeasureSpec) => {
+        const { measureFrames } = await import("./measure.ts");
+        const light = (on: boolean) => resizing.draw(currentSize, currentFilm, on, () => redraw(currentFilm));
+        return sharpener.complete(() => measureFrames({
+          engine, gfx, light,
+          restore: () => light(wantsLiveLight(currentSize)),
+          draw: async frame => {
+            const input = frameInput(frame);
+            const start = performance.now();
+            await gfxAt(gfx, input.frame / currentFilm.track.fps);
+            const drawing = performance.now();
+            await renderFrame(engine, input, "final");
+            return { ms: performance.now() - drawing, updateMs: drawing - start };
+          },
+        }, spec));
+      },
+    }),
+
     canvasThumbJpeg: (targetWidth = 320): Promise<string> =>
-      enqueueOp(async () => {
+      sharpener.complete(async () => {
         return makeThumbJpeg(engine.renderer.domElement, width, height, targetWidth);
       }),
 
@@ -523,6 +579,7 @@ const createRadixView = async (
 
     dispose: async (): Promise<void> => {
       opts?.scanCache?.dispose();
+      sharpener.stop();
       runner.cancelPending();
       await runner.idle();
       await enqueueOp(async () => {

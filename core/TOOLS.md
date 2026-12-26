@@ -36,6 +36,7 @@ src/phone.ts           the renderer: Radix splats on WebGPU (WebGL2 fallback), p
 src/camera-sim.ts      the sensor (rolling shutter, motion blur, distortion) and ISP (exposure, sharpening, noise) shaders (and camera-sim.tsl.ts for Radix)
 src/glow.tsl.ts        the sky backdrop and keyed half-float bloom pass for Radix
 src/plyStream.ts       streaming reader for very large PLY captures;  src/capturePick.ts  grid-indexed ray picking
+src/scanStage.ts       uploads a saved scan's view-dependent color in slices after its first picture (review window)
 src/room.ts            the room frame and the blocking types;  src/floor.ts  the floor under any point
 src/places.ts          a film of several places: each place unfolded into the first one's world through its portal
 src/portalState.ts     the portals' state at any time, from the walk alone: ring radius, which place the lens is in

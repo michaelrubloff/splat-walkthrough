@@ -4,6 +4,7 @@ import { shownFilm, shownIndex, switchLook, latestLook } from "../src/page/lookP
 import { applyItemValues, filmChangeFor, isLiveValue } from "../src/page/liveValues.ts";
 import { createResizeQueue } from "../src/page/resizeQueue.ts";
 import type { FilmDoc } from "../src/film-types.ts";
+import { pageFunctions } from "./pageFunctions.mts";
 
 const opts = { timeout: 10_000 };
 const pattern = (radius: number) => ({ kind: "pattern", settings: { radius } });
@@ -122,20 +123,6 @@ test("page event, refused write, drag and saved session read the correct side of
   assert.deepEqual(decisions, [["none", [[1, 2]]], ["swap", [[1, 2]]]]);
 });
 
-async function pageFunctions(names: string[], context: Record<string, unknown>) {
-  const { default: ts } = await import("typescript");
-  const { runInNewContext } = await import("node:vm");
-  const { readFileSync } = await import("node:fs");
-  const file = ts.createSourceFile("main.ts", readFileSync(new URL("../src/page/main.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest);
-  const code = file.statements.filter(s => ts.isVariableStatement(s) &&
-    s.declarationList.declarations.some(d => names.includes(d.name.getText(file)))).map(s => s.getText(file)).join("\n");
-  const js = ts.transpileModule(code + "\nObject.assign(api, {" + names.join(",") + "});", {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const api: Record<string, (...args: unknown[]) => Promise<unknown>> = {};
-  runInNewContext(js, { api, ...context }, { timeout: 10_000 });
-  return api;
-}
-
 test("the page refuses an unknown or broken look before it touches the picture, and never asks for a sky it cannot draw",
   { timeout: 30_000 }, async () => {
   const { createSwitches } = await import("../src/page/switches.ts");
@@ -153,7 +140,7 @@ test("the page refuses an unknown or broken look before it touches the picture, 
     switchingLook: false, swapWaitingForDraw: false, currentDrawPromise: null, renderVersion: 0,
     view: { swapFx: async () => { calls.push("swap"); }, setBackground: async (bg: unknown) => { calls.push(bg); } },
     syncSwitches: noop, drainPendingExact: noop, redrawCurrentFrame: async () => {}, saveSessionAndReload: () => calls.push("reload") };
-  const { tryLook } = await pageFunctions(["canDrawSky", "drawableBackground", "tryLook"], context);
+  const { tryLook } = pageFunctions(["canDrawSky", "drawableBackground", "tryLook"], context);
   await tryLook("blue");
   assert.deepEqual(calls.splice(0), ["swap", { color: [0, 0, 1] }]);
   await assert.rejects(tryLook("nope"), /Unknown look/);
@@ -170,7 +157,7 @@ test("a background chosen during a preview is kept for the film and not drawn ov
   const drawn: unknown[] = [], shown: unknown[] = [];
   const switches = { look: "blue" as string | null };
   const state: { background: unknown } = { background: null };
-  const { applyBackground } = await pageFunctions(["applyBackground"], { switches, state, renderVersion: 0,
+  const { applyBackground } = pageFunctions(["applyBackground"], { switches, state, renderVersion: 0,
     requireReady: () => ({ view: { setBackground: async (bg: unknown) => { drawn.push(bg); } } }),
     parseBackground: (bg: unknown) => bg, cloneBackground: structuredClone,
     bgView: { setBackground: (bg: unknown) => shown.push(bg), setStatus() {} }, redrawCurrentFrame: async () => {} });

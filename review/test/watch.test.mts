@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -1172,4 +1173,38 @@ test("air map changes and removal notify the view without exporting a film", TES
     assert.deepEqual(events.splice(0), [{ type: "air" }]);
   }
   assert.equal(builds, 0);
+});
+
+test("a folder replaced by one whose number rounds to the same one is watched anew", { timeout: 10_000 }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), "watch-number-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sub = join(root, "sub");
+  mkdirSync(sub);
+  // Stands in for a Windows disk with large file numbers, and for a delete event that never came.
+  let number = 39687971718915322n;
+  const lstat = fs.lstatSync;
+  t.mock.method(fs, "lstatSync", ((path: string, options?: fs.StatSyncOptions) => {
+    const found = lstat(path, options)!;
+    if (path === sub) (found as { ino: number | bigint }).ino = options?.bigint ? number : Number(number);
+    return found;
+  }) as typeof fs.lstatSync);
+  const watched: { dir: string; closed: boolean; tell: (event: string, name: string) => void }[] = [];
+  t.mock.method(fs, "watch", ((dir: string, _options: object, tell: (event: string, name: string) => void) => {
+    const one = { dir, closed: false, tell };
+    watched.push(one);
+    return { on: () => {}, close: () => { one.closed = true; } };
+  }) as unknown as typeof fs.watch);
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const tree = watchDirectoryTree(root, () => {}, () => {});
+  const subs = () => watched.filter((one) => one.dir === sub).map((one) => one.closed);
+  assert.deepEqual(subs(), [false]);
+  watched[0].tell("rename", "sub");
+  assert.deepEqual(subs(), [false], "the same folder keeps its watcher");
+  number += 1n;
+  assert.equal(Number(number), Number(number - 1n));
+  watched[0].tell("rename", "sub");
+  assert.deepEqual(subs(), [true, false], "the new folder has a watcher of its own");
+  tree.close();
+  assert.deepEqual(subs(), [true, true]);
 });
