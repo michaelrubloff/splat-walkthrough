@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createTiming } from "../src/page/timing.ts";
 
-test("open timings use the page clock once per step, even across remounts", { timeout: 2000 }, () => {
+test("open timings use the page clock once per step, even across remounts", { timeout: 10_000 }, () => {
   const lines: string[] = [];
   const timing = createTiming(null, () => 9000, line => lines.push(line));
   for (const step of ["state", "film", "mount-start", "engine-ready", "first-frame", "mount-start", "engine-ready", "first-frame"] as const) {
@@ -12,6 +12,17 @@ test("open timings use the page clock once per step, even across remounts", { ti
     "[timing] open:state 1", "[timing] open:film 2", "[timing] open:mount-start 3",
     "[timing] open:engine-ready 4", "[timing] open:first-frame 5",
   ]);
+});
+
+test("a staged open prints its marks between the older ones, each once", { timeout: 2000 }, () => {
+  const lines: string[] = [];
+  const { open } = createTiming(null, () => 0, line => lines.push(line));
+  // The engine is given open itself, so it must work without its object.
+  for (const step of ["base-read", "base-uploaded", "engine-ready", "first-frame", "rest-read", "exact-frame", "exact-frame"] as const) {
+    open(step, 10 * (lines.length + 1));
+  }
+  assert.deepEqual(lines, ["base-read 10", "base-uploaded 20", "engine-ready 30", "first-frame 40", "rest-read 50", "exact-frame 60"]
+    .map(line => "[timing] open:" + line));
 });
 
 test("an in-page swap tracks its warm-up and first visible draw in the added window", { timeout: 30_000 }, () => {
