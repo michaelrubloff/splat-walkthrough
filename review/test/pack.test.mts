@@ -131,6 +131,18 @@ test("--out inside the project is refused by any name of either folder", SLOW, a
   assert.deepEqual(allFiles(join(dir, "public")), before);
 });
 
+test("a viewer pack refuses installed snow by name with or without a sky", SLOW, async t => {
+  for (const sky of [undefined, "dome.ply"]) {
+    const dir = tutorialProject(t), scene = join(dir, "src/scene.json");
+    writeFileSync(join(dir, "public/snow.ply"), tinyPly());
+    if (sky) writeFileSync(join(dir, "public", sky), tinyPly());
+    writeFileSync(scene, JSON.stringify({ ...JSON.parse(readFileSync(scene, "utf8")), sky, added: ["snow.ply"] }));
+    const p = quiet(t, dir);
+    await assert.rejects(p.run(), { message: 'This film has the added file "snow.ply". The viewer pack cannot show built snow yet.' });
+    assert.deepEqual(readdirSync(dirname(p.out)), []);
+  }
+});
+
 test("a sky that is not a PLY is refused by name", SLOW, async t => {
   const withSky = (name: string) => {
     const dir = tutorialProject(t), scene = join(dir, "src/scene.json");

@@ -34,7 +34,11 @@ function checkSnowWalk(path: string) {
 
 if (PLACES.length === 1 && PLACES[0].added?.includes("snow.ply")) {
   const path = resolve(import.meta.dirname, "../public/snow.ply");
-  if (statSync(path, { throwIfNoEntry: false })?.isFile()) checkSnowWalk(path);
+  if (statSync(path, { throwIfNoEntry: false })?.isFile()) {
+    checkSnowWalk(path);
+    const { checkSnowPaint } = await import("./snowPaint.mts");
+    await checkSnowPaint(path);
+  }
 }
 const film = fxFor();
 const bad = checkFx(film, (status, msg) => console.log(`${status.padEnd(5)} ${msg}`));

@@ -8,8 +8,8 @@ import type { FxDef, FxItem } from "../src/track.ts";
 
 export type PlanFilm = {
   fx?: FxDef; background: Background | null; labels: readonly string[];
-  /** The film's places by index, and whether the saved one has a sky file. */
-  places: readonly string[]; sky: boolean;
+  /** The film's places by index, and whether the saved one has a sky or added files. */
+  places: readonly string[]; sky: boolean; added?: boolean;
   graphics: number; ring?: { glow: number; glowKey: number } | null;
 };
 export type PlanEffect = { label: string; kind: FxItem["kind"]; state: "saved" | "partly" | "idle" | "elsewhere" | "left out"; sentence: string };
@@ -27,7 +27,7 @@ export function splatPlan(film: PlanFilm, time: number, place: number): SplatPla
   const plan: SplatPlan = { scan: [], sky: [], effects: [], leftOut: [], refused: [], glowKey: film.ring?.glow ? film.ring.glowKey : film.fx?.glowKey ?? 1 };
   items.forEach((it, i) => {
     const label = film.labels[i] ?? `effect ${i}`;
-    if (it.kind !== "morph" && it.kind !== "fog" && it.kind !== "formation" && !IN_SHADER.includes(it.kind)) {
+    if (it.kind !== "morph" && it.kind !== "fog" && it.kind !== "formation" && it.kind !== "builtSnow" && !IN_SHADER.includes(it.kind)) {
       throw new Error(`${label}: saving a ${it.kind} effect is not supported, so nothing can be saved from this film.`);
     }
     const active = fxItemActive(it, time);
@@ -41,8 +41,8 @@ export function splatPlan(film: PlanFilm, time: number, place: number): SplatPla
     }
     if (it.place !== place) return say("elsewhere", `It is in ${film.places[it.place]}.`);
     if (!active) return say("idle", "It is not playing at this moment.");
-    if (it.kind === "fog" || it.kind === "formation") {
-      leave(it.kind === "fog" ? "the fog and mist" : "the gathered splats");
+    if (it.kind === "fog" || it.kind === "formation" || it.kind === "builtSnow") {
+      leave(it.kind === "fog" ? "the fog and mist" : it.kind === "formation" ? "the gathered splats" : "the built snow");
       return say("left out", FX_SAVE[it.kind].sentence);
     }
     if (it.kind === "pattern" && it.layout) {
@@ -71,6 +71,7 @@ export function splatPlan(film: PlanFilm, time: number, place: number): SplatPla
   if (film.ring) plan.leftOut.push("the portal rings and their light");
   if (film.graphics) plan.leftOut.push(`${film.graphics} graphic${film.graphics > 1 ? "s" : ""} with their light and shade`);
   if (film.sky && !plan.sky.length) plan.leftOut.push("the place's sky file, which these effects do not change");
+  if (film.added) plan.leftOut.push("the place's added files");
   plan.leftOut.push("the camera's lens, blur, exposure and grain");
   return plan;
 }

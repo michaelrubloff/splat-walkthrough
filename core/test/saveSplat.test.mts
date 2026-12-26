@@ -313,6 +313,40 @@ test("two saves at once take two names", { timeout: 120000 }, async t => {
   assert.equal(saved().length, 6);
 });
 
+test("night saves only a real sky and leaves out installed snow even without a cue", { timeout: 120000 }, async t => {
+  const { file, pass } = await project(t, { effects: `{ kind: "night", at: 0, fall: 1 }` });
+  const scene = { ...JSON.parse(readFileSync(file("src/scene.json"), "utf8")), added: ["snow.ply"] };
+  writeFileSync(file("public/snow.ply"), ply(grid(10)));
+  writeFileSync(file("src/scene.json"), JSON.stringify(scene));
+  const text = pass("--time", "1.5", "--out", "first.ply");
+  assert.match(text, /Left out: .*the place's added files/);
+  assert.doesNotMatch(text, /sky file/);
+  assert.ok(!existsSync(file("first_sky.ply")));
+  const first = JSON.parse(readFileSync(file("first.ply.json"), "utf8"));
+  assert.equal(first.sky, undefined);
+  assert.ok(first.leftOut.includes("the place's added files"));
+
+  writeFileSync(file("public/dome.ply"), ply(grid(40)));
+  writeFileSync(file("src/scene.json"), JSON.stringify({ ...scene, sky: "dome.ply" }));
+  assert.match(pass("--time", "1.5", "--out", "second.ply"), /Left out: .*the place's added files/);
+  const second = JSON.parse(readFileSync(file("second.ply.json"), "utf8"));
+  assert.deepEqual(second.sky.source, plyFingerprint(file("public/dome.ply")));
+  assert.equal((await readLayout(file("second_sky.ply"))).count, 40);
+});
+
+test("an idle or playing builtSnow cue lets night save", { timeout: 120000 }, async t => {
+  const { file, pass } = await project(t, { effects: `{ kind: "night", at: 0, fall: 0.3 }, { kind: "builtSnow", at: 1, grow: 2 }` });
+  const scene = JSON.parse(readFileSync(file("src/scene.json"), "utf8"));
+  writeFileSync(file("src/scene.json"), JSON.stringify({ ...scene, added: ["snow.ply"] }));
+  writeFileSync(file("public/snow.ply"), ply(grid(10)));
+  assert.match(pass("--time", "0.5", "--out", "idle.ply"), /builtSnow .*not playing/);
+  assert.match(pass("--time", "1.5", "--out", "up.ply"), /builtSnow .*left out/);
+  const up = JSON.parse(readFileSync(file("up.ply.json"), "utf8"));
+  assert.equal(up.effects[1].sentence, FX_SAVE.builtSnow.sentence);
+  assert.ok(up.leftOut.includes("the built snow"));
+  assert.ok(up.leftOut.includes("the place's added files"));
+});
+
 test("a sky file is saved too, and takes the night but not the dissolve", { timeout: 120000 }, async t => {
   const { file, pass, saved, refuse } = await project(t, { effects: `{ kind: "dissolve", at: 0, from: [0, 0, 1], speed: 8, reach: 9 }, { kind: "night", at: 1, fall: 0.3 }` });
   writeFileSync(file("public/scene_sky.ply"), ply(grid(40)));

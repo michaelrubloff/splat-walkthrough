@@ -41,6 +41,8 @@ def scene_scans(scene):
         for key in ("file", "sky") if index else ("sky",):
             if place.get(key):
                 yield index, key, place[key]
+        for name in place.get("added", []):
+            yield index, "added", name
 
 
 def is_plain_name(name):

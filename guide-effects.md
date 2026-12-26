@@ -111,10 +111,10 @@ For a one-place Radix walk, run `node scripts/export-timeline.mts` then `python 
 Match the IDs to the printed decisions. Outdoor decks and open ground connected to the range edge
 or the largest outdoor area get snow. Indoor and unsure regions stay dry. Enclosed openings are unsure.
 Use `--full` for a courtyard. Leave a gap in the scanned ceiling bare.
-Read U,V in meters on the map, a review pin or with `pick.py`. Check each box for other ground.
+Read U,V in meters from the map, a pin or `pick.py`. Check each box for other ground.
 Rebuild with `--dry=-5,0:2,6` or `--full=2,0:7,6` (opposite corners, dry wins). Check again, then repeat
 the approved command with `--install`. Use `--under 0` for dry shelter or `--under 1` for full depth.
-See `TOOLS.md` for tracks. Rebuild after route changes. Meter again for arrival or melt.
+See `TOOLS.md` for tracks. Rebuild on route changes. Meter the film again after installing snow.
 
 With no cue the snow stays up. In `EFFECTS`, `{ kind: "builtSnow", at: 1, grow: 3, melt: 8 }` raises it over three
 seconds and melts it from second eight. Add `snow` for flakes and haze. PlayCanvas cannot draw added files.

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from factory_helpers import FactoryCase, deps, freeze, shots, snapshot
+from factory_helpers import FactoryCase, deps, freeze, scans, shots, snapshot, write_ply
 from store import FactoryError
 
 
@@ -76,6 +76,21 @@ class RefusalTests(FactoryCase):
 
 
 class ShotTests(FactoryCase):
+    def test_a_shot_links_and_fingerprints_installed_snow(self):
+        project = self.film()
+        scene = project / "src/scene.json"
+        scene.write_text(json.dumps(json.loads(scene.read_bytes()) | {"added": ["snow.ply"]}), encoding="utf-8")
+        snow = project / "public/snow.ply"
+        write_ply(snow, seed=1)
+        folder, data, _ = self.add(project)
+        self.assertTrue((folder / "project/public/snow.ply").samefile(snow))
+        self.assertEqual([f["name"] for f in data["files"]], ["scene.ply", "snow.ply"])
+        before = scans.fingerprints(self.home, project)
+        self.assertEqual(data["files"][1]["hash"], before[1]["hash"])
+        snow.unlink()
+        write_ply(snow, seed=2)
+        self.assertNotEqual(scans.fingerprints(self.home, project)[1]["hash"], before[1]["hash"])
+
     def test_a_shot_is_frozen_and_the_film_is_only_read(self):
         project = self.film()
         (project / "public/ambience.wav").write_bytes(b"sound one")
