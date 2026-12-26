@@ -1,2 +1,3 @@
 media/* binary
 *.woff2 binary
+tutorial/** text eol=lf

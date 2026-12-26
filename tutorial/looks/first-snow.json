@@ -1,0 +1,11 @@
+{
+  "format": "splat-walkthrough-look",
+  "version": 1,
+  "id": "first-snow",
+  "name": "First snow",
+  "note": "Steady snowfall, settled snow and a light haze.",
+  "view": 7.5,
+  "effects": [
+    { "kind": "snow", "start": 0, "grow": 4, "fog": 0.015, "flakes": 20000, "box": [26, 12, 26] }
+  ]
+}

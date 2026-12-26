@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' blob: data:; worker-src 'self' blob:; base-uri 'none'; form-action 'none'" />
+    <title>Splat walkthrough</title>
+    <link rel="stylesheet" href="viewer.css" />
+  </head>
+  <body>
+    <main>
+      <h1 id="title">Splat walkthrough</h1>
+      <div id="picture">
+        <div id="scan"></div>
+        <div id="cover">
+          <p id="message" role="status">This page needs a server. In this folder, run: node serve.mjs</p>
+          <button type="button" id="load" hidden>Load</button>
+        </div>
+      </div>
+      <div id="controls" hidden>
+        <div class="row">
+          <button type="button" id="play">Play</button>
+          <input type="range" id="scrub" min="0" value="0" step="1" aria-label="Time" />
+          <span id="clock"></span>
+          <label>Size
+            <select id="size"><option>720p</option><option>1080p</option></select>
+          </label>
+        </div>
+        <div class="row" id="looks" role="group" aria-label="Looks"></div>
+        <p id="note"></p>
+      </div>
+      <p id="notice" role="status"></p>
+      <p id="credit"></p>
+    </main>
+    <script src="viewer.js"></script>
+  </body>
+</html>
