@@ -43,7 +43,7 @@ test("buildGfx names the graphic that needs WebGPU after a WebGL2 fallback", lim
 test("PlayCanvas checks graphic scope even in a film without effects", limit, async () => {
   const { fxScope } = await import("../../adapters/playcanvas/src/pc/fx-scope.ts");
   const options = { dof: "off", width: 640, height: 360 };
-  for (const kind of ["arrow", "paint", "route", "label", "sign", "neon", "blade", "pylon", "ticker", "board", "marquee", "screen"]) {
+  for (const kind of ["arrow", "paint", "route", "label", "sign", "neon", "blade", "pylon", "ticker", "board", "marquee", "screen", "gather"]) {
     const design = kind === "route" ? "lightPath" : kind === "sign" ? "lightbox" : kind === "ticker" ? "fullColor" : undefined;
     const cfg = { fit: kind === "label", items: [{ kind, design }] } as GfxConfig;
     assert.throws(() => fxScope(undefined, undefined, cfg, options), {

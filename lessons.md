@@ -139,6 +139,7 @@ and the topic files are replaced by updates.
 - [fx-cue-check] A cue that is not a number passes every comparison.
 - [fx-hash] One random number, one job.
 - [fx-exports] `src/blocking.ts` must export `EFFECTS` and `FX_LOOK`, even when empty.
+- [save-splat] Bake an effect with the shader's own text, not with a second copy of it.
 
 ### `lessons/graphics.md`: graphics inside the scan
 - [gfx-depth] Draw the objects opaque, writing depth, before the splats.
@@ -150,6 +151,7 @@ and the topic files are replaced by updates.
 - [gfx-cutout] After multiplying grain over cut-out letters, put their alpha back.
 - [gfx-font] Canvas text: load the font yourself and prove a face is loaded; a stretch goes in the shorthand.
 - [gfx-engines] The same items in both Spark engines: the walk matches exactly, the graphics to a hair.
+- [gfx-contact] Measure whether a piece touches at every mounting point, square to the surface.
 - [gfx-module-name] Do not name a module like a component beside it.
 - [gfx-shutter] Averaging several renders of one frame: blend One/One, not three's additive blending.
 

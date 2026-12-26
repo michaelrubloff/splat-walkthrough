@@ -34,7 +34,9 @@ usage: python -I new_scan.py --name <scan> --scan <capture> [--lod <n>] [--engin
               shared files must stay identical: [multi-film]); its blocking, script and branding come along to rewrite.
               When --ply is the same scan as the source's public/scene.ply, its room calibration (src/scene.json) and
               src/generated/ files (afdepth.json, floor.json, floors.json, exposure.json, survey.json) are kept; when
-              the scan differs, neutral placeholders are written with a warning.
+              the scan differs, neutral placeholders are written with a warning. A look saved from that scan
+              (tools/save_splat.py) keeps src/scene.json and the floor maps, and autofocus if no splat moved. Its sky
+              comes along too. The effects that are already in that scan are named: remove them from the copy.
               The copy keeps that project's engine. (For a project's walk in another engine, make a project for that
               engine without --from and give it the walk: node scripts/export-track.mts --from <project>.)
   --tts-venv  a Python venv with kokoro-onnx, soundfile, scipy and faster-whisper, linked as .venv-tts (432 MB; one is
@@ -66,6 +68,8 @@ import scanin
 
 WINDOWS = sys.platform == "win32"
 PLY_HASH_BYTES = 4 * 1024 * 1024  # compare size + SHA-256 of first and last 4 MiB for multi-GB scans
+SAVED_LOOK_BYTES = 1024 * 1024  # the most a saved look's record may hold
+SAVED_KINDS = ("dissolve", "scan", "unroll", "ripple", "night", "snow", "pattern")
 
 GENERATED_PLACEHOLDERS = {
     "exposure.json": '{"ev":[],"wb":[]}',  # fixed exposure until tools/exposure.py runs
@@ -156,6 +160,71 @@ def inherited_lod(scene, capture):
         pass  # Old or incomplete project metadata.
 
 
+def saved_record(scan):
+    """The record that core/tools/save_splat.py leaves beside a look saved as a splat ([save-splat]), or None."""
+    try:
+        with open(f"{scan}.json", "rb") as f:
+            data = f.read(SAVED_LOOK_BYTES + 1)
+        data = json.loads(data) if len(data) <= SAVED_LOOK_BYTES else None
+    except (OSError, ValueError, RecursionError):
+        return None  # No record, or not one of ours.
+    ours = (isinstance(data, dict) and data.get("format") == "splat-walkthrough-saved-splat"
+            and type(data.get("version")) is int and data["version"] == 1)
+    return data if ours else None
+
+
+def saved_effects(data):
+    """The film's own effects that a saved scan already holds, or None when its record does not say.
+
+    A look's effects are not among them: they are not in src/blocking.ts. Only text of a known form is repeated."""
+    if not isinstance(data.get("effects"), list):
+        return None
+    found = []
+    for entry in data["effects"]:
+        label, kind, state = (entry.get(k) for k in ("label", "kind", "state")) if isinstance(entry, dict) else (None,) * 3
+        if not isinstance(label, str) or (kind not in SAVED_KINDS and state in ("saved", "partly")):
+            return None
+        if state not in ("saved", "partly") or label.startswith("Look "):
+            continue
+        if re.fullmatch(r"EFFECTS\[[0-9]{1,4}\]", label):
+            found.append(f"{label} ({kind})")
+        elif label.startswith("graphic "):
+            found.append(f"a graphic's own effect ({kind})")
+        else:
+            return None
+    return found
+
+
+def saved_look(data, ply, src_ply):
+    """Judge a saved look's record: (moved, sky, None) when it proves that `ply` was made from the first place of
+    src_ply's film, else (None, None, why). The sky is its saved sky file, None when the effects left the film's sky
+    as it is, or False when a sky was saved and is not beside the scan any more."""
+    if data is None:
+        return None, None, None
+    try:
+        def matches(entry, path):
+            return isinstance(entry, dict) and (entry.get("size"), entry.get("sha256")) == ply_fingerprint(path)
+        moved, place = data.get("moved"), data.get("place")
+        index = place.get("index") if isinstance(place, dict) else None
+        if type(moved) is not bool or type(index) is not int:
+            return None, None, "its record is not complete"
+        if not matches(data.get("file"), ply):
+            return None, None, "the file changed after it was saved"
+        if index != 0:
+            return None, None, "it was saved from another place of the film, and only the first place's survey can be kept"
+        if not matches(data.get("source"), src_ply):
+            return None, None, "it was saved from another scan"
+        sky = Path(ply).with_name(Path(ply).stem + "_sky.ply")
+        entry = data.get("sky")
+        if entry is None:
+            sky = None
+        elif not (isinstance(entry, dict) and sky.is_file() and matches(entry.get("file"), sky)):
+            sky = False
+        return moved, sky, None
+    except OSError:
+        return None, None, None
+
+
 def link_scan_cache(src, dest):
     """Link just the current scene.ply entry as named by review/src/scanCache.mts."""
     cache = Path("review/out/scan-cache")
@@ -220,6 +289,36 @@ def preserve_scene_json(src_scene, dest_scene, ply, source=None, attaching_sky=F
     if source is not None:
         cfg["source"] = source
     write(dest_scene, _format_scene_json(cfg))
+
+
+def carry_sky(src, dest, unchanged):
+    """Give a film made from a saved look the source film's sky file, or take the sky out of its scene.json.
+
+    Returns what to print, or None for a place without a sky. `unchanged` is False when the look recolored the sky."""
+    scene = os.path.join(dest, "src", "scene.json")
+    try:
+        with open(scene, encoding="utf-8-sig") as fh:
+            cfg = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(cfg, dict) or not cfg.get("sky"):
+        return None
+    name, why = cfg["sky"], "its saved sky file is missing or changed"
+    if unchanged:
+        why = "the source film's sky file could not be linked"
+        # The name comes from a file: only a plain name in public/ is followed.
+        if isinstance(name, str) and name == os.path.basename(name):
+            source = os.path.join(src, "public", name)
+            try:
+                if os.path.isfile(source):
+                    os.link(source, os.path.join(dest, "public", name))
+                    return f"  public/{name} -> the source film's sky, which the saved effects do not change (hard link)"
+            except OSError:
+                pass
+    cfg.pop("sky")
+    cfg.pop("skyNear", None)
+    write(scene, _format_scene_json(cfg))
+    return f"  WARNING: this film has no sky: {why}. To add one: python -I tools/addplace.py --sky <sky.ply>"
 
 
 def attach_sky(dest, sky):
@@ -329,6 +428,12 @@ def main(argv=None):
     old = os.path.basename(src)
     src_ply = os.path.join(src, "public", "scene.ply")
     same_scan = (not starter) and same_ply(ply, src_ply)
+    # A look saved from that scan has its coordinates, so the survey still fits. Its colors changed, and perhaps its shape.
+    record = None if starter or same_scan else saved_record(capture)
+    moved, saved_sky, why_not = (None, None, None) if prepared.converted else saved_look(record, ply, src_ply)
+    same_place = same_scan or moved is not None
+    sky = saved_sky or prepared.sky
+    stale = () if same_scan else ("exposure.json", "survey.json") + (("afdepth.json",) if moved else ())
 
     # the scan must be hard-linkable from the new project: check before making anything
     HOW = ("Put the project on the scan's volume (--parent <a folder there>), or copy the scan onto the project's volume "
@@ -372,7 +477,7 @@ def main(argv=None):
     for k, v in GENERATED_PLACEHOLDERS.items():
         src_gen = os.path.join(src, "src", "generated", k)
         dst_gen = os.path.join(dest, "src", "generated", k)
-        if same_scan and os.path.isfile(src_gen):
+        if same_place and k not in stale and os.path.isfile(src_gen):
             shutil.copy2(src_gen, dst_gen)
             kept_files.append(f"src/generated/{k}")
         else:
@@ -385,10 +490,13 @@ def main(argv=None):
         write(os.path.join(dest, "src", "blocking.ts"), blocking[:start] + shape + blocking[end:])
 
     # 3. scene frame: keep calibrated src/scene.json when --from uses the same scan; else neutral placeholder
+    sky_note = None
     dst_scene = os.path.join(dest, "src", "scene.json")
-    if same_scan and os.path.isfile(src_scene):
-        preserve_scene_json(src_scene, dst_scene, ply, original, attaching_sky=prepared.sky is not None)
+    if same_place and os.path.isfile(src_scene):
+        preserve_scene_json(src_scene, dst_scene, ply, original, attaching_sky=sky is not None)
         kept_files.insert(0, "src/scene.json")
+        if moved is not None and not sky:
+            sky_note = carry_sky(src, dest, saved_sky is None)
     else:
         neutral = neutral_scene_json(ply)
         if original:
@@ -502,8 +610,8 @@ Updated: {datetime.date.today().isoformat()}, after: the project was made (Stage
 - Open questions for the user: who the film is for, output shape (if not yet set), and where the scale comes from
 """)
 
-    if prepared.sky:
-        attach_sky(dest, prepared.sky)
+    if sky:
+        attach_sky(dest, sky)
 
     if a.install or a.install_local:
         again = f"python -I {fwd(os.path.join(skill, 'tools', 'deps.py'))} install \"{dest}\""
@@ -518,12 +626,25 @@ Updated: {datetime.date.today().isoformat()}, after: the project was made (Stage
         if same_scan:
             if kept_files:
                 print(f"  same scan as '{old}': kept {', '.join(kept_files)}")
+        elif same_place:
+            print(f"  a look saved from the scan of '{old}': kept {', '.join(kept_files)}. Its coordinates are the same.")
+            print(f"  Starting fresh, because its colors {'and shape ' if moved else ''}changed: {', '.join(stale)}")
         else:
             reason = (f"'{old}' has no public/scene.ply" if not os.path.isfile(src_ply)
-                      else f"--ply differs from '{old}'s public/scene.ply")
+                      else f"--ply differs from '{old}'s public/scene.ply" + (f" ({why_not})" if why_not else ""))
             print(f"  WARNING: {reason}; wrote neutral placeholders for src/scene.json and src/generated/ "
                   f"({', '.join(GENERATED_PLACEHOLDERS)}). Re-survey this scan (Stage 1) and regenerate autofocus, "
                   f"floor and exposure before rendering.")
+        if sky_note:
+            print(sky_note)
+        if record is not None:
+            effects = saved_effects(record)
+            if effects is None:
+                print("  WARNING: this scan was saved with effects in it, and src/blocking.ts was copied with the film's own "
+                      "EFFECTS. Remove those that are already in the scan, or they are applied twice.")
+            elif effects:
+                print(f"  WARNING: this scan already holds {', '.join(effects)} of the film it was saved from. Remove them from "
+                      "this copy (EFFECTS in src/blocking.ts, or the graphic's own fx), or they are applied twice.")
     if renamed:
         print(f"  output names {old}_ -> {name}_ in: {', '.join(renamed)}")
     if tts:

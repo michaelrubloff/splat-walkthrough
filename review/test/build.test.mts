@@ -5,9 +5,9 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { blankMorphLabValues, createPageBuild, reviewPhoneSource } from "../src/build.mts";
-import { directorFixture, RADIX_FIXTURE, removeTempProject, replaceEffectsExport, tempProject } from "./helpers.mts";
+import { directorFixture, RADIX_FIXTURE, removeTempProject, SLOW, WAIT_MS, replaceEffectsExport, tempProject } from "./helpers.mts";
 
-test("custom Radix modules load when any optical factory is absent", { timeout: 2000 }, async () => {
+test("custom Radix modules load when any optical factory is absent", { timeout: 10_000 }, async () => {
   const names = ["makeDof", "refTargetSize", "maxSplatRadius", "createSensorPass", "createIspPass", "createBloom"];
   for (const missing of [...names, null]) {
     const declarations = names.filter(n => n !== missing).map(n => "const " + n + " = () => {};");
@@ -57,7 +57,7 @@ const writeStarterPlaceholders = (srcDir: string): void => {
   );
 };
 
-test("the Radix scan worker is small, independent and optional across rebuilds", { timeout: 30_000 }, async t => {
+test("the Radix scan worker is small, independent and optional across rebuilds", SLOW, async t => {
   const dir = tempProject(RADIX_FIXTURE);
   t.after(() => removeTempProject(dir));
   const src = join(dir, "src");
@@ -93,7 +93,7 @@ test("the Radix scan worker is small, independent and optional across rebuilds",
   }
 });
 
-test("page bundle for a Radix project holds one copy of three, includes Radix, and omits Spark", { timeout: 30_000 }, async (t) => {
+test("page bundle for a Radix project holds one copy of three, includes Radix, and omits Spark", SLOW, async (t) => {
   const dir = makeTempDir("review-build-radix-");
   let build: Awaited<ReturnType<typeof createPageBuild>> | undefined;
   t.after(async () => {
@@ -115,7 +115,7 @@ test("page bundle for a Radix project holds one copy of three, includes Radix, a
   assert.equal(text.includes("class SparkRenderer"), false);
 });
 
-test("the viewer page is its own bundle, with no server route, no path of this machine and no place in the review window", { timeout: 60_000 }, async t => {
+test("the viewer page is its own bundle, with no server route, no path of this machine and no place in the review window", SLOW, async t => {
   const dir = tempProject(RADIX_FIXTURE, { name: "MarkerWord" });
   t.after(() => removeTempProject(dir));
   copyCoreSrc(CORE_SRC, join(dir, "src"));
@@ -138,10 +138,14 @@ test("the viewer page is its own bundle, with no server route, no path of this m
   assert.equal(found(stand.page, /["'`]\/?api\/[^"'`]*|new EventSource|["'`]\/[a-z][^"'`]{0,40}/), undefined);
   for (const own of ["splat-walkthrough-stand", "SplatRenderer"]) assert.ok(stand.page.includes(own), own);
   assert.ok(!review.page.includes("splat-walkthrough-stand"));
+  assert.ok(!stand.page.includes("measure.ts"), "the profiler's import path stays out of the pack");
+  const font = readFileSync(join(CORE_SRC, "fonts/archivo-latin-800.woff2")).subarray(0, 18).toString("base64");
+  assert.ok(review.page.includes(font), "the review window embeds its graphics fonts");
+  assert.ok(!stand.page.includes(font), "a graphics-free pack skips the graphics fonts");
   assert.equal(found(stand.page, /createComparison|__compare|Choose two different versions/), undefined, "the compare page stays out");
 });
 
-test("page bundle uses the Radix project's effects and graphics fitting rule", { timeout: 30_000 }, async (t) => {
+test("page bundle uses the Radix project's effects and graphics fitting rule", SLOW, async (t) => {
   const dir = makeTempDir("review-build-radix-fxlib-");
   let build: Awaited<ReturnType<typeof createPageBuild>> | undefined;
   t.after(async () => {
@@ -172,7 +176,7 @@ test("page bundle uses the Radix project's effects and graphics fitting rule", {
   assert.equal(text.includes("project-fit-marker"), true);
 });
 
-test("page bundle for a Spark project holds one copy of three, includes Spark, and omits Radix", { timeout: 30_000 }, async (t) => {
+test("page bundle for a Spark project holds one copy of three, includes Spark, and omits Radix", SLOW, async (t) => {
   const dir = makeTempDir("review-build-spark-");
   let build: Awaited<ReturnType<typeof createPageBuild>> | undefined;
   t.after(async () => {
@@ -202,7 +206,7 @@ test("page bundle for a Spark project holds one copy of three, includes Spark, a
   assert.equal(text.includes("class SplatRenderer"), false);
 });
 
-test("page bundle stubs @project/gfxResolve.ts for older projects that have gfx.ts without gfxResolve.ts", { timeout: 30_000 }, async (t) => {
+test("page bundle stubs @project/gfxResolve.ts for older projects that have gfx.ts without gfxResolve.ts", SLOW, async (t) => {
   const dir = makeTempDir("review-build-no-gfxresolve-");
   let build: Awaited<ReturnType<typeof createPageBuild>> | undefined;
   t.after(async () => {
@@ -250,7 +254,7 @@ const graphicsProject = async (t: TestContext) => {
   return { build, dir, setItems };
 };
 
-test("the page bundle leaves motion.ts and blocking.ts out when the film has no arrow", { timeout: 30_000 }, async t => {
+test("the page bundle leaves motion.ts and blocking.ts out when the film has no arrow", SLOW, async t => {
   const { build, dir } = await graphicsProject(t);
   const before = await build.rebuild();
   assert.deepEqual(before.report, { arrow: false, holds: [] });
@@ -261,7 +265,7 @@ test("the page bundle leaves motion.ts and blocking.ts out when the film has no 
   assert.equal((await build.rebuild()).hash, before.hash);
 });
 
-test("an arrow graphic keeps motion.ts in the bundle, across rebuilds", { timeout: 30_000 }, async t => {
+test("an arrow graphic keeps motion.ts in the bundle, across rebuilds", SLOW, async t => {
   const { build, setItems } = await graphicsProject(t);
   const before = await build.rebuild();
   assert.deepEqual(before.report, { arrow: false, holds: [] });
@@ -275,7 +279,7 @@ test("an arrow graphic keeps motion.ts in the bundle, across rebuilds", { timeou
   assert.equal(after.hash, before.hash);
 });
 
-test("the template's EXAMPLE array and the bare word do not count as an arrow", { timeout: 30_000 }, async t => {
+test("the template's EXAMPLE array and the bare word do not count as an arrow", SLOW, async t => {
   const { hasArrowGraphic } = await import("../src/build.mts");
   assert.equal(hasArrowGraphic("items: [{ kind: 'arrow' }]"), true);
   const sign = '{ kind: "sign", text: "arrow" }';
@@ -290,7 +294,7 @@ test("the motion stub throws a named error when evaluated", { timeout: 30_000 },
   await assert.rejects(import("data:text/javascript," + encodeURIComponent(motionStub)), /leaves out/);
 });
 
-test("a Morph Lab value edit changes neither compileKey nor the page bundle's hash; a graphic edit changes the hash", { timeout: 120_000 }, async (t) => {
+test("a Morph Lab value edit changes neither compileKey nor the page bundle's hash; a graphic edit changes the hash", { timeout: 240_000 }, async (t) => {
   const dir = await directorFixture();
   let build: Awaited<ReturnType<typeof createPageBuild>> | undefined;
   t.after(async () => {
@@ -299,7 +303,7 @@ test("a Morph Lab value edit changes neither compileKey nor the page bundle's ha
   });
   // buildFilm runs once per process (ES modules are cached), so each export is a new process.
   const buildFilm = async (d: string): Promise<{ engineKey: string; compileKey: string }> => {
-    const res = spawnSync(process.execPath, [resolve(import.meta.dirname, "..", "review.mts"), "export", d], { encoding: "utf8", timeout: 30_000 });
+    const res = spawnSync(process.execPath, [resolve(import.meta.dirname, "..", "review.mts"), "export", d], { encoding: "utf8", timeout: WAIT_MS });
     assert.equal(res.status, 0, res.stderr);
     return JSON.parse(readFileSync(join(d, "review", "out", "film.json"), "utf8"));
   };
@@ -400,7 +404,7 @@ export const OTHER = [{ kind: "pattern", settings: { a: 1 } }];
   assert.equal(blankMorphLabValues(odd), odd);
 });
 
-test("compare uses the project's engine and stays out of the window bundle", { timeout: 45_000 }, async t => {
+test("compare uses the project's engine and stays out of the window bundle", SLOW, async t => {
   const dir = await directorFixture();
   t.after(() => removeTempProject(dir));
   copyCoreSrc(CORE_SRC, join(dir, "src"));

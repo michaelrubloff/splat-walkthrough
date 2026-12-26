@@ -209,6 +209,24 @@ export type MarqueeItem = Base & OnWall & {
   chase?: number; // bulbs a second the chase moves, after the last letter is on (default 6)
   bulbColor?: string; // #rrggbb, every bulb's glow (default warm white; carnival bulbs default to a palette of colors)
 };
+export type FigureShape = "arrow" | "heart" | "star" | "ring";
+/** What a formation forms: lines of words, a built-in shape, or a picture in public/logos/ (never committed). One of them. */
+export type Figure = { lines: string[] } | { shape: FigureShape } | { logo: string };
+/**
+ * A word, a shape or a logo made of the scan's own splats (src/formation.ts). It resolves into an effect
+ * (src/fxState.ts formationItems), not into an object of src/gfx.ts. Not in GfxItem yet: no helper recipe or Library
+ * entry makes one, and the reports do not measure it.
+ */
+export type GatherItem = Base & Facing & {
+  kind: "gather";
+  at: P3; // center of the figure
+  figure: Figure;
+  w: number; // the figure's planned box, meters: it is fitted inside
+  h: number;
+  source: { at: P3; radius: number }; // where in the scan its splats come from
+  count?: number; // splats (default 24000, at most 120000)
+  keep?: boolean; // the scan keeps its splats and copies fly (default: they leave their place and come home at `until`)
+};
 export type GfxItem = SignItem | LabelItem | DimensionItem | TitleItem | RouteItem | TickerItem | ArrowItem | PaintItem | NeonItem | BoardItem | BladeItem | PylonItem | MarqueeItem | ScreenItem;
 export type ScreenItem = Base & {
   kind: "screen";
@@ -229,7 +247,8 @@ export type GfxConfig = {
   light: { exposure: number; wb: readonly [number, number, number] };
   /** Grain, uneven shading, wear and a hair of softness. false: flat colors and vector-sharp text. */
   textured: boolean;
-  /** Google Fonts families and the weights to draw with (src/gfx.ts loads them itself, the same in every engine). */
+  /** Google Fonts families and the weights to draw with (src/fonts.ts loads them, the same in every engine; Archivo
+   *  and Source Sans 3 ship with the project, any other family needs the network at every render). */
   fonts: { head: string; headWeight: number; body: string; bodyWeight: number };
   /** Colors as #rrggbb. */
   colors: { plate: string; accent: string; ink: string; inkDim: string };

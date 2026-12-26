@@ -98,9 +98,9 @@ const HOW = "The project links the scan and does not copy it. Put both on one dr
 
 /** Can a project in `folder` link the scan? */
 export function checkFolder(scan: string, folder: string) {
-  const stat = statSync(folder, { throwIfNoEntry: false });
+  const stat = statSync(folder, { bigint: true, throwIfNoEntry: false });
   if (!stat?.isDirectory()) throw new Refusal(`There is no folder at ${quote(folder)}. Make it first.`);
-  if (stat.dev !== statSync(scan).dev) throw new Refusal(`The scan and ${quote(folder)} are on different drives. ${HOW}`);
+  if (stat.dev !== statSync(scan, { bigint: true }).dev) throw new Refusal(`The scan and ${quote(folder)} are on different drives. ${HOW}`);
 }
 
 const short = (json: string) => json.replace(/\[\s+([-\d.eE+,\s]+?)\s+\]/g, (_, n: string) => `[${n.replace(/\s+/g, " ")}]`);

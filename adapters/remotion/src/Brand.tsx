@@ -5,16 +5,29 @@
 // in letterspaced capitals, a dark ground, a muted accent, and a text wordmark where the logo goes. Before the first
 // review, rebuild it on the real identity of the place or organization ([brand-research], story.md 9): their logo
 // (public/brand/, named in brand.json card.logo / card.byLogo; vectors stay crisp at 4K), color tokens (brand.json
-// colors), fonts (swap the loadFont calls below for theirs from @remotion/google-fonts) and graphic motifs. Cite the
-// sources in the README. A placeholder is never presented as a design.
-import { AbsoluteFill, Img, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
-import { loadFont as loadArchivo } from "@remotion/google-fonts/Archivo";
-import { loadFont as loadSourceSans } from "@remotion/google-fonts/SourceSans3";
+// colors), fonts (load their WOFF2 files below as these two are, or take them from @remotion/google-fonts, which needs
+// the network at every render) and graphic motifs. Cite the sources in the README. A placeholder is never presented as
+// a design.
+import { AbsoluteFill, cancelRender, continueRender, delayRender, Img, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import { ARCHIVO, LATIN, SOURCE_SANS } from "./fontFiles";
 import { DURATION_IN_FRAMES, FPS } from "./motion";
 import BRAND_JSON from "./brand.json";
 
-const { fontFamily: HEAD } = loadArchivo("normal", { weights: ["500", "800"], subsets: ["latin"] });
-const { fontFamily: LABEL } = loadSourceSans("normal", { weights: ["400", "500"], subsets: ["latin"] });
+// The two families come from the project's own files (src/fonts/), so no render needs the network for them.
+const loadFont = ({ family, url }: { family: string; url: string }, weights: string[]) => {
+  for (const weight of weights) {
+    const handle = delayRender(`Loading ${family} ${weight}`, { timeoutInMilliseconds: 60000 });
+    const face = new FontFace(family, `url(${url})`, { weight, style: "normal", unicodeRange: LATIN });
+    face.load().then(() => {
+      document.fonts.add(face);
+      continueRender(handle);
+    }).catch(cancelRender);
+  }
+  // quoted for the styles: CSS drops a bare name with a part that starts with a digit (Source Sans 3)
+  return `"${family.replace(/["\\]/g, "\\$&")}"`;
+};
+const HEAD = loadFont(ARCHIVO, ["500", "800"]);
+const LABEL = loadFont(SOURCE_SANS, ["400", "500"]);
 
 export type BrandSpec = {
   PLACEHOLDER?: string; // the starter's warning that nothing here is a design yet: delete it with the placeholders

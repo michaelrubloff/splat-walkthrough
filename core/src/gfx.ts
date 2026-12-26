@@ -34,6 +34,7 @@ import {
   tickerFrame,
   world,
   type DimensionItem,
+  type GatherItem,
   type GfxConfig,
   type GfxItem,
   type PaintItem,
@@ -42,6 +43,9 @@ import {
   type UV,
   type V3,
 } from "./gfxPlan.ts";
+import { loadFont } from "./fonts.ts";
+import { isFormation } from "./formation.ts";
+import { figureRaster } from "./formationRaster.ts";
 import { designOf, itemNeedsFit, itemSeed } from "./gfxDesign.ts";
 import {
   WHITE_ALBEDO, WhiteGainError, backlight, bakeLight, bakeProbe, fittedMaterial, nearestWhite, placeGain, type FitLight, type FitMaterialFactory,
@@ -448,44 +452,17 @@ export function mainFacing(it: GfxItem, center: V3): V3 | undefined {
 }
 
 /**
- * The graphics' fonts, loaded here so that every engine draws the same glyphs: the latin file of each Google Fonts
- * family named in cfg.fonts, registered under a name of its own. It needs the network once per render, as the
- * branding layer's fonts do. A fallback font would be baked into the textures without a word (document.fonts.check
- * is true for a family nobody has loaded), so anything short of a loaded face stops the render ([gfx-font]).
- */
-const loadFont = async (alias: string, family: string, weight: number) => {
-  const have = () => {
-    let ok = false;
-    document.fonts.forEach((f) => {
-      if (f.family.replace(/["']/g, "") === alias && f.status === "loaded") ok = true;
-    });
-    return ok;
-  };
-  if (have()) return;
-  const css = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(family).replace(/%20/g, "+")}:wght@${weight}&display=block`;
-  let text: string;
-  try {
-    const r = await fetch(css);
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    text = await r.text();
-  } catch (err) {
-    throw new Error(`src/gfxItems.ts: could not fetch the font "${family}" ${weight} from Google Fonts (${String(err)}): check the family's name and the network`);
-  }
-  const m = /\/\* latin \*\/\s*@font-face\s*\{[^}]*?src:\s*url\(([^)]+)\)/.exec(text) ?? /@font-face\s*\{[^}]*?src:\s*url\(([^)]+)\)/.exec(text);
-  if (!m) throw new Error(`src/gfxItems.ts: Google Fonts returned no font file for "${family}" ${weight}`);
-  const face = new FontFace(alias, `url(${m[1]})`, { weight: String(weight) });
-  await face.load();
-  // (TypeScript's DOM library has no FontFaceSet.add; every browser these engines run in does)
-  (document.fonts as unknown as { add: (f: FontFace) => void }).add(face);
-  if (!have()) throw new Error(`src/gfxItems.ts: the font "${family}" ${weight} did not load`);
-};
-
-/**
  * Builds the project's items into the engine's scene (once per page; src/gfxItems.ts is the list).
  * Expects an already-resolved config (call resolveGfx first when any item has a wake).
  */
 export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   const profile = e.debugProfileGfx ? new GfxProfile() : undefined;
+  // A piece made of splats is drawn by the film's effects. Here it only gets its points, once the fonts are in.
+  const authored: (GfxItem | GatherItem)[] = cfg.items, formed = authored.filter(isFormation);
+  if (formed.length) {
+    if (e.gpu.backend === "webgl2") throw new Error(`graphic "${formed[0].name}" (${formed[0].kind}) needs WebGPU; this browser fell back to WebGL2`);
+    cfg = { ...cfg, items: cfg.items.filter(it => !isFormation(it)) };
+  }
   for (const it of cfg.items) {
     designOf(it);
     if (itemNeedsFit(cfg, it)) {
@@ -498,12 +475,13 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   }
   const walk = cfg.items.some(it => it.kind === "arrow") ? await import("./motion.ts") : undefined;
   const F = cfg.fonts;
-  if (cfg.items.some(it => it.kind !== "arrow" && it.kind !== "screen")) { // neither draws lettering
+  if (cfg.items.some(it => it.kind !== "arrow" && it.kind !== "screen") || formed.some(it => "lines" in it.figure)) { // neither draws lettering
     await loadFont("Gfx Head", F.head, F.headWeight);
     await loadFont("Gfx Body", F.body, F.bodyWeight);
   }
   const head = `${F.headWeight} $px "Gfx Head"`;
   const body = `${F.bodyWeight} $px "Gfx Body"`;
+  if (formed.length) e.formations?.fill(await figureRaster(formed, head, e.fileUrl));
   const colors = (look: GfxConfig) => {
     const m = (c: RGB) => matched(c, look.light), C = look.colors;
     return { plate: m(hex(C.plate)), accent: m(hex(C.accent)), ink: m(hex(C.ink)), inkDim: m(hex(C.inkDim)),
@@ -563,7 +541,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
   const clips = new Map<GfxItem, ScreenFrames>();
   const lampsOff = (it: GfxItem) => e.debugUnlitPiece === true || it.name === e.debugUnlitPiece;
   function buildItem(it: GfxItem, i: number): Built {
-    const seed = itemSeed(cfg.project ?? "", it, i);
+    const seed = itemSeed(cfg.project ?? "", it, authored.indexOf(it));
     const probe = probes[i];
     if (!probe) return build({ ...ctx, seed }, it, walk);
     // Let a fitted label act as a controlled light source in diagnostic stills.
@@ -700,6 +678,7 @@ export const buildGfx = async (e: Engine, cfg: GfxConfig): Promise<Gfx> => {
     setVisible: (v) => {
       on = v;
       if (seat) seat.enabled = v;
+      if (e.formations) e.formations.visible = v;
     },
     update: (t) => {
       if (lights.length && !e.effects) updateLights({ time: t, cues: [] });

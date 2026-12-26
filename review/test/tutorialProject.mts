@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { makeProject } from "../../tutorial/lib/project.mts";
-import { removeTempProject } from "./helpers.mts";
+import { removeTempProject, WAIT_MS } from "./helpers.mts";
 
 /** A made-up scan of two splats. No test here needs the real one. */
 export const TINY_SPLATS = 2;
@@ -32,7 +32,7 @@ export const tutorialProject = (t: TestContext): string => {
 
 /** Run the project's own effect check, as a learner or an agent would. */
 export const checkEffects = (dir: string): string => {
-  const r = spawnSync(process.execPath, ["scripts/fxcheck.mts"], { cwd: dir, encoding: "utf8", timeout: 30_000 });
+  const r = spawnSync(process.execPath, ["scripts/fxcheck.mts"], { cwd: dir, encoding: "utf8", timeout: WAIT_MS });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.doesNotMatch(r.stdout, /^FAIL/m);
   return r.stdout;

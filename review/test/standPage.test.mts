@@ -3,9 +3,10 @@ import { registerHooks } from "node:module";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
+import { eventually, SLOW } from "./helpers.mts";
 
 /** The page's own wiring, with stand-ins for the document and the view. What it draws needs a graphics card. */
-test("the page asks before it loads, draws, changes looks and size, and stops when the device is lost", { timeout: 10_000 }, async t => {
+test("the page asks before it loads, draws, changes looks and size, and stops when the device is lost", SLOW, async t => {
   const calls: string[] = [];
   const frames = Array.from({ length: 30 }, (_, frame) => ({ frame }));
   const film = { format: "splat-walkthrough-stand", version: 1, move: "walk", background: null, supports: { background: true, sky: true }, fxKey: "film",
@@ -52,17 +53,17 @@ test("the page asks before it loads, draws, changes looks and size, and stops wh
     hooks.deregister();
     for (const [key, was] of before) was ? Object.defineProperty(globalThis, key, was) : Reflect.deleteProperty(globalThis, key);
   });
-  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); };
 
   await import("../src/page/stand/main.ts");
-  await settle();
+  await eventually("the Load button", () => !!elements.load.on.click);
   assert.match(elements.message.textContent, /downloads 3 MB/);
   assert.match(elements.credit.textContent, /Someone.*CC BY-NC/);
   assert.equal((globalThis as Record<string, unknown>).standOptions, undefined, "nothing loads before the click");
   elements.load.on.click();
-  await settle();
+  await eventually("the initial look", () => calls.includes("look snow") && calls.filter(c => c === "draw 15").length === 2);
   const { size, options } = (globalThis as unknown as { standOptions: { size: number[]; options: { scanFile: string; scanWorkers: { url: string } } } }).standOptions;
   assert.deepEqual(size, [1280, 720]);
+  assert.ok(!("baseFirst" in options), "a pack waits for the full picture");
   assert.equal(options.scanFile, "scene.ply");
   assert.equal(options.scanWorkers.url, "scan-worker.js");
   assert.equal(elements.cover.hidden, true);
@@ -77,11 +78,11 @@ test("the page asks before it loads, draws, changes looks and size, and stops wh
   calls.length = 0;
   key("ArrowRight");
   key("l");
-  await settle();
+  await eventually("the film after switching back", () => calls.at(-1) === "draw 16" && calls.includes("look film"));
   assert.deepEqual(calls.filter(c => !c.startsWith("url")), ["draw 16", "look film", "draw 16"]);
   elements.size.value = "1080p";
   (elements.size.onchange as () => void)();
-  await settle();
+  await eventually("the saved size", () => calls.includes("stand.size=1080p"));
   assert.ok(calls.includes("size 1920,1080") && calls.includes("stand.size=1080p"));
   key(" ");
   assert.equal(elements.play.textContent, "Pause");
@@ -92,7 +93,7 @@ test("the page asks before it loads, draws, changes looks and size, and stops wh
   key(" ");
   key("ArrowLeft");
   key("l");
-  await settle();
+  await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls, [], "a lost device draws nothing more");
   windowOn.pageshow({ persisted: false });
   assert.deepEqual(calls, []);

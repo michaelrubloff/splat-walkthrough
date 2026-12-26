@@ -5,10 +5,9 @@ import { dirname, join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { levelState, readLevels, REPO, type Level } from "../../tutorial/lib/levels.mts";
 import { writeFilm } from "../src/film.mts";
-import { removeTempProject } from "./helpers.mts";
+import { removeTempProject, SLOW } from "./helpers.mts";
 import { checkEffects, tutorialProject } from "./tutorialProject.mts";
 
-const timeout = 60_000;
 const FILE = resolve(REPO, "tutorial/levels.json");
 const raw = () => JSON.parse(readFileSync(FILE, "utf8"));
 
@@ -22,7 +21,7 @@ const put = (root: string, file: string, text: string) => {
   writeFileSync(join(root, file), text);
 };
 
-test("the level list reads, in order, and never offers a held or missing level", { timeout }, () => {
+test("the level list reads, in order, and never offers a held or missing level", SLOW, () => {
   const { scan, levels } = readLevels();
   assert.deepEqual(levels.map(l => l.id), ["start", "clouds", "repaint", "snow", "night"]);
   assert.equal(scan.splats, 10_911_308);
@@ -32,7 +31,7 @@ test("the level list reads, in order, and never offers a held or missing level",
   for (const id of ["repaint", "night"]) assert.notEqual(state[id], "ready");
 });
 
-test("a mistake in the level list is refused by name", { timeout }, t => {
+test("a mistake in the level list is refused by name", SLOW, t => {
   const root = tempRoot(t);
   const cases: [RegExp, (d: ReturnType<typeof raw>) => void][] = [
     [/surprise/, d => { d.surprise = 1; }],
@@ -54,7 +53,7 @@ test("a mistake in the level list is refused by name", { timeout }, t => {
   }
 });
 
-test("a level is ready only with its feature, its page and no hold", { timeout }, t => {
+test("a level is ready only with its feature, its page and no hold", SLOW, t => {
   const clouds: Level = { ...readLevels().levels[1], page: "1-clouds.md" };
   const without = tempRoot(t), withIt = tempRoot(t);
   const need = clouds.needs[0];
@@ -69,7 +68,7 @@ test("a level is ready only with its feature, its page and no hold", { timeout }
   assert.equal(levelState({ ...clouds, held: "Its pictures are not approved yet." }, withIt), "held");
 });
 
-test("the tutorial film exports without its scan and lasts 10 to 12 seconds", { timeout }, async t => {
+test("the tutorial film exports without its scan and lasts 10 to 12 seconds", SLOW, async t => {
   const dir = tutorialProject(t);
   const { film } = await writeFilm(dir);
   assert.equal(film.track.shape ?? "16:9", "16:9");

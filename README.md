@@ -478,5 +478,6 @@ If you pass it on, whole or in part, changed or not, or inside something else, t
 It is free. If you paid for it, or for a product that is mostly this, the original is here at no charge:
 https://github.com/michaelrubloff/splat-walkthrough
 
-The license covers this repository. The engines and packages a project installs have their own licenses
-([The three engines](#the-three-engines)).
+The license covers this repository. The bundled fonts, Archivo and Source Sans 3, are under the SIL Open Font License
+1.1 instead: see [`core/src/fonts/NOTICE.md`](core/src/fonts/NOTICE.md). The engines and packages a project installs
+have their own licenses ([The three engines](#the-three-engines)).

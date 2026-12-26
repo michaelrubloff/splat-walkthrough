@@ -6,9 +6,9 @@ import { readLook } from "../../core/src/look.ts";
 import { FIELD_CLASS } from "../../core/src/lookFields.ts";
 import { levelState, readLevels, REPO } from "../../tutorial/lib/levels.mts";
 import { writeFilm } from "../src/film.mts";
+import { SLOW } from "./helpers.mts";
 import { applyStatements, checkEffects, tutorialProject } from "./tutorialProject.mts";
 
-const timeout = 180_000;
 const TUTORIAL = resolve(REPO, "tutorial");
 const { levels } = readLevels();
 const pages = levels.filter(l => l.page && existsSync(resolve(TUTORIAL, l.page)))
@@ -16,12 +16,12 @@ const pages = levels.filter(l => l.page && existsSync(resolve(TUTORIAL, l.page))
 const blocks = (text: string, kind: string) => [...text.matchAll(new RegExp("^```" + kind + "\\n([^]*?)^```$", "gm"))].map(m => m[1]);
 const literal = (code: string) => new Function(`return (${code});`)() as unknown;
 
-test("the start page and the snow level are ready on this checkout", { timeout }, () => {
+test("the start page and the snow level are ready on this checkout", SLOW, () => {
   for (const id of ["start", "snow"]) assert.equal(levelState(levels.find(l => l.id === id)!), "ready", id);
 });
 
 for (const { level, text } of pages) {
-  test(`${level.page}: every film line passes the film's checks and ends where the level says`, { timeout }, async t => {
+  test(`${level.page}: every film line passes the film's checks and ends where the level says`, SLOW, async t => {
     const dir = tutorialProject(t);
     const film = join(dir, "src/blocking.ts");
     const original = readFileSync(film, "utf8");
@@ -51,7 +51,7 @@ for (const { level, text } of pages) {
     }
   });
 
-  test(`${level.page}: its commands, fields and links are real`, { timeout }, () => {
+  test(`${level.page}: its commands, fields and links are real`, SLOW, () => {
     for (const command of text.match(/^(?:node|python) .*$/gm) ?? []) {
       const [, script] = command.match(/^\S+(?: -I)? (\S+)/)!;
       const file = [REPO, resolve(REPO, "core")].map(root => resolve(root, script)).find(existsSync);
@@ -71,7 +71,7 @@ for (const { level, text } of pages) {
     }
   });
 
-  test(`${level.page}: short, plain and about one place`, { timeout }, () => {
+  test(`${level.page}: short, plain and about one place`, SLOW, () => {
     const limit = level.id === "start" ? 6000 : 3500;
     assert.ok(text.length <= limit, `${text.length} characters, the limit is ${limit}`);
     assert.doesNotMatch(text, /\r|[A-Z]:[\\/]Users|\/Users\/|\/home\//);
@@ -83,14 +83,14 @@ for (const { level, text } of pages) {
   });
 }
 
-test("the start page lists every level, and types no state that could go stale", { timeout }, () => {
+test("the start page lists every level, and types no state that could go stale", SLOW, () => {
   const text = pages.find(p => p.level.id === "start")!.text;
   for (const level of levels.slice(1)) assert.ok(text.includes(level.title.replace(/^Level (\d): (.*)$/, "| $1 | ")) , level.title);
   for (const level of levels.slice(1)) assert.ok(text.includes(level.teaches), level.teaches);
   assert.match(text, /start\.mjs --list/);
 });
 
-test("the tutorial's looks are valid look files", { timeout }, () => {
+test("the tutorial's looks are valid look files", SLOW, () => {
   for (const level of levels) if (level.look) {
     const look = readLook(JSON.parse(readFileSync(join(TUTORIAL, "looks", level.look + ".json"), "utf8")), level.look + ".json");
     assert.ok(look.note);

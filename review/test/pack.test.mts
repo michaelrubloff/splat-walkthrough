@@ -12,11 +12,10 @@ import { addNote } from "../src/notes.mts";
 import { filmOf, readPack, readStandFilm } from "../src/page/stand/standState.ts";
 import type { FilmDoc } from "../src/film-types.ts";
 import { REPO } from "../../tutorial/lib/levels.mts";
-import { SAMPLE_NOTE } from "./helpers.mts";
+import { SAMPLE_NOTE, SLOW, WAIT_MS } from "./helpers.mts";
 import { applyStatements, tempFolder, tinyPly, tutorialProject } from "./tutorialProject.mts";
 
-const timeout = 120_000;
-const MARK = "Zanzibar";
+const MARK = "PrivateMarker";
 const credit = "Someone <b>& co</b>", license = "CC BY-NC 4.0";
 
 function addLook(dir: string, id = "first-snow", change: Record<string, unknown> = {}) {
@@ -32,7 +31,7 @@ const quiet = (t: TestContext, dir: string, more: Partial<PackOptions> = {}) => 
   return { out, lines, run: (extra: Partial<PackOptions> = {}) => packProject({ project: dir, out, credit, license, say: l => lines.push(l), ...more, ...extra }) };
 };
 
-test("a pack holds the page, the film and the scan, and names every file with its hash", { timeout }, async t => {
+test("a pack holds the page, the film and the scan, and names every file with its hash", SLOW, async t => {
   const dir = tutorialProject(t);
   addLook(dir);
   addLook(dir, "broken", { effects: [{ kind: "snow", grow: 4, surprise: 1 }] });
@@ -57,7 +56,7 @@ test("a pack holds the page, the film and the scan, and names every file with it
   for (const word of ["Apache License", "Copyright 2026", "three.js authors", "Morph Lab", license]) assert.ok(notices.includes(word), word);
 });
 
-test("the same project gives the same bytes", { timeout }, async t => {
+test("the same project gives the same bytes", SLOW, async t => {
   const dir = tutorialProject(t);
   addLook(dir);
   const a = quiet(t, dir), b = quiet(t, dir);
@@ -74,7 +73,7 @@ const linkTo = (t: TestContext, dir: string) => {
   return link;
 };
 
-test("nothing private of the project is in a pack, whatever name the project is reached by", { timeout }, async t => {
+test("nothing private of the project is in a pack, whatever name the project is reached by", SLOW, async t => {
   const dir = tutorialProject(t);
   addLook(dir);
   const film = join(dir, "src/blocking.ts");
@@ -113,7 +112,7 @@ test("nothing private of the project is in a pack, whatever name the project is 
   await check(dir);
 });
 
-test("a project file with text of its own stops the pack instead of going into it", { timeout }, async t => {
+test("a project file with text of its own stops the pack instead of going into it", SLOW, async t => {
   const dir = tutorialProject(t), p = quiet(t, dir);
   // The scene settings under another name, as a link to a file elsewhere gives them to the page build.
   writeFileSync(join(dir, "src/mine.json"), readFileSync(join(dir, "src/scene.json")));
@@ -123,7 +122,7 @@ test("a project file with text of its own stops the pack instead of going into i
   assert.deepEqual(readdirSync(dirname(p.out)), []);
 });
 
-test("--out inside the project is refused by any name of either folder", { timeout }, async t => {
+test("--out inside the project is refused by any name of either folder", SLOW, async t => {
   const dir = tutorialProject(t), link = linkTo(t, dir), p = quiet(t, dir);
   const before = allFiles(join(dir, "public"));
   for (const [project, out] of [[dir, join(link, "public/pack")], [link, join(dir, "public/pack")], [link, join(link, "public/pack")]]) {
@@ -132,7 +131,7 @@ test("--out inside the project is refused by any name of either folder", { timeo
   assert.deepEqual(allFiles(join(dir, "public")), before);
 });
 
-test("a sky that is not a PLY is refused by name", { timeout }, async t => {
+test("a sky that is not a PLY is refused by name", SLOW, async t => {
   const withSky = (name: string) => {
     const dir = tutorialProject(t), scene = join(dir, "src/scene.json");
     writeFileSync(join(dir, "public", name), tinyPly());
@@ -147,7 +146,7 @@ test("a sky that is not a PLY is refused by name", { timeout }, async t => {
   assert.deepEqual(readdirSync(join(ply.out, "scan")).sort(), ["scene.ply", "sky.ply"]);
 });
 
-test("a new field of the film document does not reach a pack by itself", { timeout }, async t => {
+test("a new field of the film document does not reach a pack by itself", SLOW, async t => {
   const film = await buildFilm(tutorialProject(t));
   const extended = { ...film, secret: 1, track: { ...film.track, secret: 1, camera: { ...film.track.camera } } } as FilmDoc;
   const out = standFilm(extended, [], "scene.ply");
@@ -157,7 +156,7 @@ test("a new field of the film document does not reach a pack by itself", { timeo
   assert.equal(out.track.source, "");
 });
 
-test("another form of the scan ships under its own name, and a different count is said out loud", { timeout }, async t => {
+test("another form of the scan ships under its own name, and a different count is said out loud", SLOW, async t => {
   const dir = tutorialProject(t);
   const spz = join(tempFolder(t), "cut.spz");
   const head = Buffer.alloc(16);
@@ -175,7 +174,7 @@ test("another form of the scan ships under its own name, and a different count i
   assert.match(p.lines.join("\n"), /1 splats.*2/);
 });
 
-test("every address in the page is relative, so a pack works from any folder", { timeout }, () => {
+test("every address in the page is relative, so a pack works from any folder", SLOW, () => {
   const page = resolve(import.meta.dirname, "../src/page/stand");
   const html = readFileSync(join(page, "index.html"), "utf8");
   const addresses = [...html.matchAll(/(?:src|href)="([^"]*)"/g)].map(m => m[1]);
@@ -185,7 +184,7 @@ test("every address in the page is relative, so a pack works from any folder", {
   assert.doesNotMatch(readFileSync(join(page, "stand.css"), "utf8"), /url\(|@import/);
 });
 
-test("each film a pack cannot show is refused by name, and leaves nothing behind", { timeout }, async t => {
+test("each film a pack cannot show is refused by name, and leaves nothing behind", SLOW, async t => {
   const film = await buildFilm(tutorialProject(t));
   const refuse = (change: (f: FilmDoc) => void) => { const f = structuredClone(film); change(f); return () => standFilm(f, [], "scene.ply"); };
   const place = film.track.film!.places[0];
@@ -196,6 +195,7 @@ test("each film a pack cannot show is refused by name, and leaves nothing behind
   assert.throws(refuse(f => { f.project.engine = "playcanvas"; }), /PlayCanvas/);
   assert.throws(refuse(f => { f.supports.sky = false; }), /engine_sync/);
   assert.throws(refuse(f => { f.track.fx = { items: [{ kind: "morph" }], glow: 0, glowKey: 1 } as never; }), /morph/);
+  assert.throws(refuse(f => { f.track.fx = { items: [{ kind: "formation" }], glow: 0, glowKey: 1 } as never; }), /formation/);
   assert.throws(refuse(f => { f.track.fx = { items: [{ kind: "hologram" }], glow: 0, glowKey: 1 } as never; }), /hologram/);
 
   const dir = tutorialProject(t), p = quiet(t, dir), parent = dirname(p.out);
@@ -212,11 +212,11 @@ test("each film a pack cannot show is refused by name, and leaves nothing behind
   assert.deepEqual(allFiles(parent), [join(p.out, "mine.txt")]);
 });
 
-test("the command packs into an empty folder and prints how to open it", { timeout }, t => {
+test("the command packs into an empty folder and prints how to open it", SLOW, t => {
   const dir = tutorialProject(t);
   applyStatements(dir, 'export const EFFECTS: FxCue[] = [{ kind: "snow", at: 1, grow: 4 }];');
   const out = tempFolder(t, "pack-cli-");
-  const run = (...args: string[]) => spawnSync(process.execPath, [resolve(REPO, "review/review.mts"), "pack", dir, ...args], { encoding: "utf8", timeout: 90_000 });
+  const run = (...args: string[]) => spawnSync(process.execPath, [resolve(REPO, "review/review.mts"), "pack", dir, ...args], { encoding: "utf8", timeout: WAIT_MS });
   const missing = run("--out", out);
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /^pack: .*--credit/);

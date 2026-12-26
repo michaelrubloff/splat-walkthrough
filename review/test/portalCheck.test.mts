@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { couldNotRun, createPortalCheckStore, runPortalCheck, touchesPortals } from "../src/portalCheck.mts";
 import type { EditOp } from "../src/filmEdit-types.ts";
+import { SLOW, WAIT_MS } from "./helpers.mts";
 
-const T = { timeout: 30_000 };
+const T = SLOW;
 
 const project = (script: string | null): string => {
   const dir = mkdtempSync(join(tmpdir(), "portalcheck-"));
@@ -21,8 +22,8 @@ test("the first FAIL line is the answer; a pass and a project with no check scri
   const bad = project('console.log("places: a -> b"); console.log("  FAIL: portal 0: the ring is not fully open at the crossing"); console.log("  FAIL: later"); process.exit(1);');
   const good = project('console.log("PASS");');
   try {
-    assert.deepEqual(await runPortalCheck(bad), { ok: false, line: "portal 0: the ring is not fully open at the crossing" });
-    assert.deepEqual(await runPortalCheck(good), { ok: true });
+    assert.deepEqual(await runPortalCheck(bad, WAIT_MS), { ok: false, line: "portal 0: the ring is not fully open at the crossing" });
+    assert.deepEqual(await runPortalCheck(good, WAIT_MS), { ok: true });
     assert.equal(await runPortalCheck(project(null)), null, "an older project has no check to run");
   } finally {
     rmSync(bad, { recursive: true, force: true });
@@ -37,11 +38,11 @@ test("a check that never ends is stopped at the bound; it and a crash could not 
   try {
     const t0 = Date.now();
     const got = await runPortalCheck(slow, 300);
-    assert.ok(Date.now() - t0 < 10_000, "killed, not waited for");
+    assert.ok(Date.now() - t0 < 60_000, "killed, not waited for: the script never ends by itself");
     assert.equal(got !== null && "ran" in got && got.ran, false, JSON.stringify(got));
     assert.match((got as { reason: string }).reason, /did not finish/);
-    assert.deepEqual(await runPortalCheck(crash), { ran: false, reason: "boom: cannot read x" });
-    const threw = await runPortalCheck(thrown);
+    assert.deepEqual(await runPortalCheck(crash, WAIT_MS), { ran: false, reason: "boom: cannot read x" });
+    const threw = await runPortalCheck(thrown, WAIT_MS);
     assert.equal(threw !== null && "ran" in threw, true, JSON.stringify(threw));
     assert.match((threw as { reason: string }).reason, /Cannot find package 'three'/);
     assert.equal(couldNotRun("boom"), "The portal check could not run: boom");

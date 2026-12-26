@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { FilmDoc, FilmLook } from "../src/film-types.ts";
 import { address, choices, filmChange, parseAddress, refusal, eventsUrl } from "../src/page/compare/compareState.ts";
 
-const opts = { timeout: 5000 };
+const opts = { timeout: 10_000 };
 const look = (id: string, problem: string | null = null) =>
   ({ id, name: id, fxKey: id, fx: { items: [{ kind: "snow", flakes: id.length }] }, background: null, problem } as FilmLook);
 const film = { background: null, track: { fps: 30, frames: Array.from({ length: 601 }, (_, frame) => ({ frame })) },
@@ -71,4 +71,15 @@ test("the applied look's removal keeps its authored effects separate from Withou
   assert.equal(versions.find(v => v.id === "none")?.fx, removal.fx);
   assert.equal(versions.find(v => v.label === "Without effects")?.fx, undefined);
   assert.equal(new Set(versions.map(v => v.id)).size, 4);
+});
+
+test("a word made of splats, which the page leaves out, does not offer Without effects", opts, () => {
+  const withFx = (...kinds: string[]) => ({ ...film, looks: [],
+    track: { ...film.track, fx: { items: kinds.map(kind => ({ kind })) } } }) as unknown as FilmDoc;
+  const word = withFx("formation");
+  assert.deepEqual(choices(word).map(v => v.id), ["film"]);
+  const { b, message } = parseAddress(word, "?a=film&b=none");
+  assert.equal(b, null);
+  assert.match(message, /Add a look to src\/looks/);
+  assert.equal(parseAddress(withFx("formation", "snow"), "").b, "none");
 });

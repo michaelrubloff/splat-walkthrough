@@ -262,6 +262,11 @@ const createReviewPlugin = (
   setup(build) {
     const optNamespace = "splat-review-optional";
     const stubNamespace = "splat-review-no-walk";
+    // A dynamic import can put its source path in the bundle even without comments.
+    // Only the review window requests measurements. A pack needs no profiler.
+    if (forPack) build.onResolve({ filter: /^\.\/measure\.ts$/ }, args => {
+      if (args.importer === page("view.ts")) return { path: "measure", namespace: optNamespace };
+    });
     build.onResolve({ filter: /^\.\/motion(\.ts)?$/ }, args => {
       if (args.kind === "dynamic-import" && !hasArrow()) return { path: "motion", namespace: stubNamespace };
     });
@@ -297,8 +302,8 @@ const createReviewPlugin = (
     build.onResolve({ filter: /^@project\/(gfxItems|gfx|gfxResolve|gfxDesign|fxlib|compareDraw|compare)\.ts$/ }, (args) => {
       const rel = args.path.slice("@project/".length);
       const target = resolve(projectSrc, rel);
-      // The film's graphics bring its whole brand file with them. A pack has none, so its page leaves both out.
-      if (existsSync(target) && !(forPack && rel === "gfxItems.ts")) {
+      // Packs refuse graphics. Leave out the film's brand (gfxItems) and bundled fonts (gfx).
+      if (existsSync(target) && !(forPack && (rel === "gfxItems.ts" || rel === "gfx.ts"))) {
         return { path: target };
       }
       return { path: args.path, namespace: optNamespace };
@@ -360,6 +365,7 @@ const createReviewPlugin = (
     });
 
     build.onLoad({ filter: /.*/, namespace: optNamespace }, (args) => {
+      if (args.path === "measure") return { contents: "export const measureFrames = undefined;" };
       if (args.path === "@project/compareDraw.ts") return { contents: "export const createComparison = undefined;" };
       if (args.path === "@project/compare.ts") return { contents: "export {};" };
       if (args.path === "@project/plyStream.ts") return { contents: "export {};" };
@@ -426,6 +432,7 @@ export const createPageBuild = async (projectDir: string, entry: keyof typeof EN
     dropLabels: entry === "compare" ? [] : ["splatComparePage"],
     entryPoints: [ENTRIES[entry]],
     bundle: true,
+    loader: { ".woff2": "dataurl" }, // the project's src/fonts/
     format: "iife",
     target: "es2022",
     write: false,

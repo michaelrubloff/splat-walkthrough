@@ -28,10 +28,13 @@ const usage = (): never => {
       "  node review/review.mts compare [project] [--port <n>] [--no-open]",
       "  node review/review.mts export [project] [--out <file>]",
       '  node review/review.mts pack [project] --out <new folder> --credit "<text>" --license "<text>" [--scan <.spz|.ply>] [--looks a,b] [--title "<text>"]',
+      "  node review/review.mts exchange export [project] [--out <file>]",
+      "  node review/review.mts exchange import [project] --file <file> [--apply] [--json]",
       "  node review/review.mts check-draft [project] --cue <json | - (read stdin)>",
       "  node review/review.mts notes [project] [--all] [--json]",
       '  node review/review.mts notes [project] --done <id> "<reply>"',
       "  node review/review.mts notes [project] --reopen <id>",
+      "  node review/review.mts standby (internal worker, requires IPC)",
     ].join("\n"),
   );
   process.exit(1);
@@ -74,6 +77,62 @@ const runExport = async (rest: string[]): Promise<void> => {
   const { file, ms, film } = await writeFilm(target, outFile ? resolve(outFile) : undefined);
   console.log(
     `film: ${film.timeline.frames} frames (${film.timeline.durationS.toFixed(2)} s), ${film.move}, ${film.timeline.rows.length} rows, written to ${file} in ${ms} ms`,
+  );
+};
+
+/** The film's walk and timing as numbers for another program, and back. Exit codes: 0 done, 1 refused, 2 conflict. */
+const runExchange = async (rest: string[]): Promise<void> => {
+  const [verb, ...more] = rest;
+  if (verb !== "export" && verb !== "import") usage();
+  const fail = (why: string): never => {
+    console.error(`exchange: ${why}`);
+    process.exit(1);
+  };
+  let projectDir: string | undefined;
+  let file: string | undefined;
+  let apply = false;
+  let asJson = false;
+  const fileOption = verb === "export" ? "--out" : "--file";
+  for (let i = 0; i < more.length; i++) {
+    const a = more[i];
+    if (a === fileOption) file = more[++i] ?? fail(`${a} requires a file path`);
+    else if (verb === "import" && a === "--apply") apply = true;
+    else if (verb === "import" && a === "--json") asJson = true;
+    else if (a.startsWith("-")) fail(`unknown option ${a}`);
+    else if (projectDir === undefined) projectDir = a;
+    else fail(`unexpected argument ${a}`);
+  }
+  const target = resolve(projectDir ?? process.cwd());
+  if (!existsSync(resolve(target, "src", "motion.ts"))) fail(`${target} is not a film project`);
+  const { importExchange, writeExchange } = await import("./src/exchange.mts");
+  if (verb === "export") {
+    const { file: written, doc } = await writeExchange(target, file);
+    console.log(`exchange: ${doc.fields.length} numbers, ${doc.fields.filter((f) => f.edit).length} can be changed, written to ${written}`);
+    return;
+  }
+  const result = await importExchange(target, file ?? fail("import requires --file <file>"), { apply });
+  process.exitCode = result.status === "refused" ? 1 : result.status === "conflict" ? 2 : 0;
+  if (asJson) {
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+  const { film } = result;
+  console.log(
+    [
+      ...result.changes.map((c) => c.line),
+      ...result.refusals.map((r) => `refused: ${r}`),
+      ...result.conflicts.map((c) => `conflict: ${c}`),
+      ...result.ignored.map((i) => `ignored: ${i}`),
+      ...(film ? [`The film is ${film.durationS.toFixed(2)} s long (${film.was.toFixed(2)} s before), with ${film.stops.length} stops.`] : []),
+      ...result.outOfDate.map((s) => `out of date: ${s}`),
+      {
+        unchanged: "Nothing to change.",
+        planned: "Nothing is written yet: run it again with --apply.",
+        applied: `Written. The earlier files are in ${result.saved}. Run the checks again: an import does not check the route against the walls (the walk checks), the way through a portal (scripts/portalcheck.mts) or what an effect reaches (scripts/fxcheck.mts).`,
+        refused: "Nothing is written.",
+        conflict: "Nothing is written. Export again under another name (--out) and repeat the change there.",
+      }[result.status],
+    ].join("\n"),
   );
 };
 
@@ -340,6 +399,8 @@ try {
     await runExport(args.slice(1));
   } else if (cmd === "pack") {
     await (await import("./src/pack.mts")).runPack(args.slice(1));
+  } else if (cmd === "exchange") {
+    await runExchange(args.slice(1));
   } else if (cmd === "check-draft") {
     await runCheckDraft(args.slice(1));
   } else if (cmd === "notes") {
@@ -350,7 +411,10 @@ try {
     await runServe(args);
   }
 } catch (err) {
-  if (cmd === "notes" || cmd === "pack") {
+  if (cmd === "exchange") {
+    const { oneLineError } = await import("./src/watch.mts");
+    console.error(`exchange: ${oneLineError(err)}`);
+  } else if (cmd === "notes" || cmd === "pack") {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`${cmd}: ${msg.split(/\r?\n/)[0]}`);
   } else if (["EADDRINUSE", "WINDOW_OPEN"].includes((err as NodeJS.ErrnoException | null)?.code ?? "")) {

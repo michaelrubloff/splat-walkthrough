@@ -4,9 +4,9 @@ import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
+import { SLOW } from "./helpers.mts";
 import { tempFolder } from "./tutorialProject.mts";
 
-const timeout = 30_000;
 const SCAN = Buffer.from(Array.from({ length: 1000 }, (_, i) => i % 256));
 
 async function serve(t: TestContext) {
@@ -45,7 +45,7 @@ async function serve(t: TestContext) {
   return { get, port, child, gone };
 }
 
-test("a pack's server gives its files, whole and in parts", { timeout }, async t => {
+test("a pack's server gives its files, whole and in parts", SLOW, async t => {
   const { get } = await serve(t);
   const page = await get("/");
   assert.equal(page.status, 200);
@@ -68,7 +68,7 @@ test("a pack's server gives its files, whole and in parts", { timeout }, async t
   }
 });
 
-test("a pack's server gives nothing else, and answers only this computer", { timeout }, async t => {
+test("a pack's server gives nothing else, and answers only this computer", SLOW, async t => {
   const { get, port } = await serve(t);
   for (const path of ["/stray.txt", "/../outside/secret.txt", "/%2e%2e/outside/secret.txt", "/..%2foutside%2fsecret.txt", "/scan%2fscene.spz",
     "/scan/../scan/scene.spz", "/scan\\scene.spz", "/linked/secret.txt", "/gone.js", "/__proto__", "/scan/", "/%", "//index.html"]) {

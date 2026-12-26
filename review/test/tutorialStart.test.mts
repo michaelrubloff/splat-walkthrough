@@ -7,9 +7,8 @@ import { pathToFileURL } from "node:url";
 import { readLevels, REPO } from "../../tutorial/lib/levels.mts";
 import { existingProject, makeProject, PROJECT_NAME } from "../../tutorial/lib/project.mts";
 import { start, type Tools } from "../../tutorial/lib/start.mts";
+import { SLOW, WAIT_MS } from "./helpers.mts";
 import { checkEffects, tempFolder, TINY_SPLATS, tinyPly } from "./tutorialProject.mts";
-
-const timeout = 60_000;
 
 function setup(t: TestContext, folder = tempFolder(t)) {
   const calls: string[] = [], lines: string[] = [];
@@ -31,25 +30,27 @@ const snapshot = (dir: string) => readdirSync(dir, { recursive: true, withFileTy
   .filter(e => e.isFile() && !e.parentPath.includes("node_modules"))
   .map(e => { const f = join(e.parentPath, e.name), s = statSync(f); return `${f} ${s.size} ${s.mtimeMs}`; }).sort();
 
-test("Node 22.18, and 24 and newer, are accepted", { timeout }, async () => {
+test("Node 22.18, and 24 and newer, are accepted", SLOW, async () => {
   const { okNode } = await import(pathToFileURL(resolve(REPO, "tutorial/start.mjs")).href);
   for (const good of ["22.18.0", "22.24.0", "24.0.0", "25.1.0"]) assert.ok(okNode(good), good);
   for (const bad of ["18.20.0", "20.19.0", "22.17.1", "23.11.0"]) assert.ok(!okNode(bad), bad);
 });
 
-test("one command makes the project and opens the window on it", { timeout }, async t => {
+test("one command makes the project and opens the window on it", SLOW, async t => {
   const s = setup(t);
   assert.equal(await start(["--scan", s.scan, "--level", "start", "--port", "5123", "--no-open"], s.tools), 0);
   assert.deepEqual(s.calls, [`open serve|${s.dest}|--res|1080p|--port|5123|--no-open`]);
   assert.match(s.text(), /tutorial[\\/]README\.md/);
   assert.match(s.text(), /CC BY-NC/);
-  assert.equal(statSync(join(s.dest, "public/scene.ply")).ino, statSync(s.scan).ino, "the scan is a hard link");
+  const linked = statSync(join(s.dest, "public/scene.ply"), { bigint: true });
+  const original = statSync(s.scan, { bigint: true });
+  assert.deepEqual([linked.dev, linked.ino], [original.dev, original.ino], "the scan is a hard link");
   assert.equal(JSON.parse(readFileSync(join(s.dest, "src/scene.json"), "utf8")).ply, s.scan.replaceAll("\\", "/"));
   assert.match(checkEffects(s.dest), /no effects/);
   assert.deepEqual(readdirSync(s.folder).sort(), [PROJECT_NAME, "scan.ply"]);
 });
 
-test("a second run opens the same project and changes no byte", { timeout }, async t => {
+test("a second run opens the same project and changes no byte", SLOW, async t => {
   const s = setup(t);
   await start(["--scan", s.scan], s.tools);
   const film = join(s.dest, "src/blocking.ts");
@@ -60,7 +61,7 @@ test("a second run opens the same project and changes no byte", { timeout }, asy
   assert.equal(s.calls.length, 2);
 });
 
-test("a folder with spaces, signs and other letters works", { timeout }, async t => {
+test("a folder with spaces, signs and other letters works", SLOW, async t => {
   const folder = join(tempFolder(t), "Meine Räume & 100% 街");
   mkdirSync(folder);
   const s = setup(t, folder);
@@ -68,7 +69,7 @@ test("a folder with spaces, signs and other letters works", { timeout }, async t
   checkEffects(s.dest);
 });
 
-test("without a scan it says where to get it and stops", { timeout }, async t => {
+test("without a scan it says where to get it and stops", SLOW, async t => {
   const s = setup(t);
   assert.equal(await start([], s.tools), 2);
   assert.match(s.text(), /superspl\.at/);
@@ -78,7 +79,7 @@ test("without a scan it says where to get it and stops", { timeout }, async t =>
   assert.deepEqual(s.calls, []);
 });
 
-test("the list shows each level's state and opens nothing", { timeout }, async t => {
+test("the list shows each level's state and opens nothing", SLOW, async t => {
   const s = setup(t);
   assert.equal(await start(["--list"], s.tools), 0);
   assert.match(s.text(), /repaint .*not built yet/);
@@ -86,7 +87,7 @@ test("the list shows each level's state and opens nothing", { timeout }, async t
   assert.deepEqual(s.calls, []);
 });
 
-test("each refusal names its reason and leaves nothing behind", { timeout }, async t => {
+test("each refusal names its reason and leaves nothing behind", SLOW, async t => {
   const s = setup(t);
   const file = (name: string, data: Buffer | string) => { const f = join(s.folder, name); writeFileSync(f, data); return f; };
   const compressed = tinyPly().toString("latin1").replace("property float x", "property uint packed_position");
@@ -116,7 +117,7 @@ test("each refusal names its reason and leaves nothing behind", { timeout }, asy
   assert.deepEqual(s.calls, []);
 });
 
-test("a folder that is not the tutorial's is left alone", { timeout }, async t => {
+test("a folder that is not the tutorial's is left alone", SLOW, async t => {
   const s = setup(t);
   mkdirSync(s.dest);
   writeFileSync(join(s.dest, "mine.txt"), "mine");
@@ -128,7 +129,7 @@ test("a folder that is not the tutorial's is left alone", { timeout }, async t =
   assert.deepEqual(s.calls, []);
 });
 
-test("the packages are installed once, after the scan is checked, and a failure stops", { timeout }, async t => {
+test("the packages are installed once, after the scan is checked, and a failure stops", SLOW, async t => {
   const s = setup(t);
   s.tools.installed = () => false;
   assert.equal(await start(["--scan", join(s.folder, "missing.ply")], s.tools), 2);
@@ -140,8 +141,8 @@ test("the packages are installed once, after the scan is checked, and a failure 
   assert.ok(!existsSync(s.dest));
 });
 
-test("the command itself runs, from another folder", { timeout }, t => {
-  const r = spawnSync(process.execPath, [resolve(REPO, "tutorial/start.mjs"), "--list"], { cwd: tempFolder(t), encoding: "utf8", timeout: 30_000 });
+test("the command itself runs, from another folder", SLOW, t => {
+  const r = spawnSync(process.execPath, [resolve(REPO, "tutorial/start.mjs"), "--list"], { cwd: tempFolder(t), encoding: "utf8", timeout: WAIT_MS });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /Level 3: snow/);
   assert.equal(r.stderr, "");

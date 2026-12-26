@@ -36,6 +36,7 @@ src/phone.ts           the renderer: Radix splats on WebGPU (WebGL2 fallback), p
 src/camera-sim.ts      the sensor (rolling shutter, motion blur, distortion) and ISP (exposure, sharpening, noise) shaders (and camera-sim.tsl.ts for Radix)
 src/glow.tsl.ts        the sky backdrop and keyed half-float bloom pass for Radix
 src/plyStream.ts       streaming reader for very large PLY captures;  src/capturePick.ts  grid-indexed ray picking
+src/scanStage.ts       uploads a saved scan's view-dependent color in slices after its first picture (review window)
 src/room.ts            the room frame and the blocking types;  src/floor.ts  the floor under any point
 src/places.ts          a film of several places: each place unfolded into the first one's world through its portal
 src/portalState.ts     the portals' state at any time, from the walk alone: ring radius, which place the lens is in
@@ -104,6 +105,8 @@ tools/gfxstills.py --tiles-file <f> --out tools/out/gfx/sheet.jpg
                                       batches sparse frames in request order with original film inputs. gfx-add writes
                                       the tiles to tools/out/gfx/tiles.json (--tiles <json> takes them inline).
                                       Use --expect-only for the time estimate without rendering.
+                                      --placement tools/out/gfx/placement.json also draws placement.jpg from the same
+                                      stills: outline, crop and side cut for each piece (gfx-add passes it).
 tools/vclear.py <u> <v> ...           the ground and the underside of what is overhead at points of the room frame
 tools/wallat.py U,V,Y --toward U,V    the wall at a clicked point: which way it faces, how wide and how high it is flat
 tools/routeground.py U0,V0 U1,V1      the ground under a line, for a route item (--write stores it)
@@ -115,6 +118,27 @@ tools/screenframes.py <clip> --name <n> --fps 30   a clip's (or a picture's) fra
 debug noGfx                           the film without its graphics, to compare a still (ENGINE.md)
 debug screenTest                      a plain quad playing public/screens/<name>/ from tOn, to check playback (ENGINE.md)
 ```
+
+## The capture's own cameras (experimental)
+
+Only for a scan whose photos and COLMAP model (`cameras`, `images`, `points3D`) you still have. Without them nothing
+here is needed, and nothing warns.
+
+```
+tools/capture.py add <pose folder> --photos <folder>   do the capture's cameras lie on this scan? -> capture/capture.json
+tools/capture.py check                                 the same checks again, after the scan or the poses changed
+tools/capture.py pairs [--views 8] [--ids a,b]         -> tools/out/capture/pairs.json: for each chosen photo, the render
+                                                       camera with the same view. No renders are made yet
+```
+
+`aligned` means that the poses, the lens, the sparse points and the scan agree, within the limits printed beside each
+number. It does not mean that anyone compared a picture, or that each photo file is the one that was solved: photos are
+never opened, only their size and rotation tag are read. `ambiguous` means that the capture fits more than one way, as
+along a corridor, a row of equal columns, or a room that looks the same after a half turn; compare a picture by eye, then
+`pairs --unchecked` writes the views anyway. A small offset is reported and applied only with `--accept-refit`.
+A photo's rotation tag is listed with its pair and never applied. After the scan, the poses or the alignment change, the
+next run of the tool sets the old `pairs.json` to `unchecked`. A photo may be shown outside
+the project only after the user has approved that photo.
 
 ## Effects (SKILL.md "Effects: a place turned into something else")
 
@@ -162,6 +186,51 @@ are limited to 10,000 meters and speeds to 10,000 m/s. Pattern settings use `PAT
 `src/morphlab/defaults.ts`, including limits of 6 emitters, 6 instances and 12 for symmetry.
 A look's name has at most 100 characters and its note 1,000. A look file and `looks.json` have at most 1 MB each.
 These limits apply to look files and their fit overrides. The id `none` is reserved for removing a look.
+
+## Save a look as a splat
+
+`tools/save_splat.py` writes the film's effects, as they stand at one moment, into a new scan that other films and
+other splat tools can open. It runs on the CPU, needs no render and never changes the film's own scan `[save-splat]`.
+
+```
+python -I tools/save_splat.py --time 12.4 --look blue-night --held --dry-run   what would be saved and what would not
+python -I tools/save_splat.py --time 12.4 --look blue-night --held             out/splats/<project>_blue-night_12.4s_v1.ply
+python -I tools/save_splat.py --time 12.4                                      the film's own effects, without a look
+python -I tools/save_splat.py --time 12.4 --format spz [--keep-ply]            an SPZ in place of the PLY, or beside it
+node scripts/save-splat.mts --time 12.4 ...                                    the same without Python: a PLY only
+```
+
+`--time` is the moment to save, in seconds of the film. `--held`, `--at`, `--until` and `--moment` say when the look
+plays, as above. `--place` picks another place's scan, `--out` another name, and `--keep-all` keeps the splats an
+effect hides. A file that exists is never replaced, and nothing is written inside `public/`. `save_splat.py` reads a
+relative `--out` or look file from the folder you run it in; `save-splat.mts` must be run in the project.
+A PlayCanvas project can only list (`--dry-run`): save from a Remotion or HyperFrames project.
+A save that was killed can leave a large `.scan.part-*.ply` in the output folder. Delete it once no save is running.
+
+- **Saved:** dissolve, scan, unroll, ripple, the patterns that move or recolor splats, a night's colors and lit pick,
+  and settled snow. A sky file is saved beside the scan when night or snow changes it.
+- **Not saved:** stars, the sky behind the scan, falling snow, haze, glow, the background, graphics and their light,
+  portal rings, and the camera's lens, blur, exposure and grain. The command lists what it left out. It saves nothing while a
+  morph plays, nor a `volumetricKaleidoscope`.
+- **A sky file that no saved effect changes** is not saved again: the list says so, and `new_scan.py --from` links the
+  film's own.
+- **Never apply an effect twice.** `new_scan.py --from` copies `src/blocking.ts` with its `EFFECTS`, and graphics with
+  their own effects. Whatever of them was saved is already in the new scan, so remove it from the new film. Both commands
+  name what to remove. A look given with `--look` is not in `EFFECTS`, so it needs nothing. Removing a night also removes
+  its stars and sky, which a scan cannot hold.
+- **A frozen effect cannot be undone** in the new file, and saving a saved file loses a little more. Start from the original.
+- **Size:** up to that of the scan, plus its sky. It says so and stops if the disk has no room.
+- **Shine:** the scan holds only the view-dependent color it was captured with. Saving dims and tints it with the base
+  color. It cannot make a new reflection for a splat that moved or turned, and a sign's light, which the live effect
+  judges from each angle, can differ a little.
+- **SPZ** rounds values, cuts colors at white and holds positions only up to 2,048 units from the origin. A scan or a
+  sky that reaches farther stays a PLY. If the conversion stops or fails, the finished PLY is kept. A film made from an SPZ needs a
+  new survey.
+
+Beside the PLY is `<file>.ply.json`, which records the source scan and what was left out. Keep the two together: with them
+`new_scan.py --name <name> --scan <file>.ply --from <this project>` keeps this film's survey and floor maps. Exposure
+starts fresh, and so does autofocus if splats moved. Until `tools/exposure.py` has run on it, the new film can look
+brighter or darker than this one.
 
 ## A film of several places
 
@@ -220,6 +289,7 @@ tools/summary.py <out> <plan> ...   scouting summary sheet (plan + captioned sti
 
 ```
 node scripts/export-timeline.mts    -> tools/out/timeline.json (camera per frame, steps, looks) and tools/subjects.json
+                                    and, for a film with SOUNDS, tools/out/sound.json (when each effect is heard)
 tools/routefind.py U,V U,V ...      a clear route through the clearance map, as waypoints for src/blocking.ts
 tools/stairs.py profile U,V U,V     the floor profile along a line: risers and treads
 tools/afdepth.py                    center autofocus depth -> src/generated/afdepth.json (then export the timeline again)
@@ -263,6 +333,10 @@ tools/bedcheck.py                   the bed's length, silences and level over ti
 tools/subs.py                       subtitles timed from the voice -> tts/subs.ass and out/<project>_vo.srt
 tools/mixvo.py --master ... --out ... [--brand ...]   final mix, branding layer, subtitles; three 1080p deliveries
 tools/mixbed.py --master ... --out ...   the mix of a film with no voice: the bed to -20 LUFS, a 1080p delivery, a share copy
+                                    (both mixes add the effects' sounds of src/blocking.ts SOUNDS; --sound-only writes
+                                    public/mix.wav and stops, to hear the sound before there is a master)
+tools/effectsound.py [--stems]      the effects' sounds (guide-effects.md "Sound"): the mixes call it; by itself it prints
+                                    the cues and writes the sounds alone -> tools/out/fx_layer.wav, fx_stem_*.wav
 tools/mixcheck.py                   dead air between voice lines
 tools/brandcheck.py v<N>            the lower third stays clear of the subtitles
 tools/subred.py <subs.mp4> [clean]  red fringing the subtitles add

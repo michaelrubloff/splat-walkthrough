@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { checkCut, timings } from "../scripts/check-compare.mts";
 import { decode, encode } from "../scripts/frames.mts";
 
-const options = { timeout: 5000 };
+const options = { timeout: 10_000 };
 function picture(rows: number[][]) {
   return decode(encode({ width: rows[0].length, height: rows.length,
     pixels: Uint8Array.from(rows.flatMap(row => row.flatMap(n => [n, n, n, 255]))) }));

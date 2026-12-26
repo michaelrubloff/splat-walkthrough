@@ -7,6 +7,7 @@
  */
 import { at, type Background, type FxCue, type FxLook, type Glide, type KeyOf, type Lean, type Move, type PortalKey, type WP } from "./room.ts";
 import type { LensMode, Shape } from "./shape.ts";
+import type { SoundCue } from "./sound.ts";
 import type { PortalLook } from "./track.ts";
 
 // ---- The lines the levels change ----
@@ -56,6 +57,7 @@ export const AUTOFOCUS = { missIsFar: true, medianS: 2.4 };
 
 // ---- Not used in this film ----
 
+export const SOUNDS: SoundCue[] = []; // No effect sounds in the final mix.
 export const PORTAL_KEYS: (PortalKey | null)[] = [];
 export const PORTAL_LOOK: PortalLook | null = null;
 export const FX_LOOK: FxLook = { glow: 0.5, glowKey: 1.05 };
