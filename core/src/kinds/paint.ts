@@ -344,7 +344,7 @@ export function makePaint(x: Ctx, it: PaintItem): Built {
   const visibility = coverPaint(mesh, x.e.layers?.[place]);
   if (visibility && lights.length) {
     const power = lights[0].power;
-    lights[0].power = t => power(t) * visibility();
+    lights[0].power = t => power(t) * visibility(t);
   }
   x.e.scene.add(mesh);
   return { objects: [mesh], lights,

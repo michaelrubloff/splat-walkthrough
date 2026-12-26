@@ -438,9 +438,10 @@ export function createFx(def: FxDef, key: number, modes?: FxModeSet, formations?
           (depths ??= []).push(texture);
           const weight = uniform(0);
           snow = { weight, depths: texture };
+          const envelope = { current: 0, at: (t: number) => builtSnowAt(cue, t, 1).weight };
+          entry.snowWeight = envelope;
           draws.push(t => {
-            weight.value = builtSnowAt(cue, t, 1).weight;
-            entry.snowWeight = weight.value;
+            weight.value = envelope.current = envelope.at(t);
             entry.visible = weight.value > 0;
           });
         } else if (isSnow) snow = { weight: float(1) };

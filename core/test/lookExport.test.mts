@@ -195,7 +195,7 @@ test("added is optional, follows the sky per place and is required for builtSnow
   assert.match(run("fxcheck").stderr, /invalid or repeated added file/);
 });
 
-test("fxcheck warns only for paint shown under installed snow, with or without a cue", { timeout: 30000 }, async t => {
+test("fxcheck warns once per film for paint that can show through settled snow", { timeout: 30000 }, async t => {
   const { file, read, write, json, pass } = await project(t);
   const { places, portals, ...scene } = json("src/scene.json");
   const blocking = read("src/blocking.ts");
@@ -205,9 +205,10 @@ test("fxcheck warns only for paint shown under installed snow, with or without a
   const ground = { origin: [0, 0], along: [1, 0], across: [0, 1], step: 1, ns: 2, nd: 2,
     hTop: [0, 0, 0, 0], light: Array(12).fill(1), sun: [1, 1, 1, 1] };
   const paint = { kind: "paint", name: "crossing", lines: ["GO"], t0: 0, at: { u: 0, v: 0 }, along: { u: 1, v: 0 }, ground };
-  write("src/gfxItems.ts", `export const GFX = ${JSON.stringify({ items: [paint, { ...paint, name: "bare", at: { u: 8, v: 0 } }] })};`);
+  const graphics = (...items: object[]) => write("src/gfxItems.ts", `export const GFX = ${JSON.stringify({ items })};`);
+  graphics(paint, { ...paint, name: "bare", at: { u: 8, v: 0 } });
   write("src/scene.json", scene);
-  const warnings = () => pass("fxcheck").split(/\r?\n/).filter(line => line.includes("paint under snow"));
+  const warnings = () => pass("fxcheck").split(/\r?\n/).filter(line => /^WARN .*paint/i.test(line));
   assert.deepEqual(warnings(), []);
   write("src/scene.json", { ...scene, added: ["snow.ply"] });
   const fields = "x y z f_dc_0 f_dc_1 f_dc_2 opacity scale_0 scale_1 scale_2 rot_0 rot_1 rot_2 rot_3".split(" ");
@@ -215,7 +216,7 @@ test("fxcheck warns only for paint shown under installed snow, with or without a
   const row = Buffer.alloc(fields.length * 4);
   row.writeFloatLE(.1, 4);
   writeFileSync(file("public/snow.ply"), Buffer.concat([Buffer.from(head.join("\n")), row]));
-  const warning = 'WARN  graphic "crossing": paint under snow shows as a dark patch; keep the area dry';
+  const warning = "WARN  Paint stays visible until the snow over it is nearly complete, so a dark patch may show through.";
   assert.deepEqual(warnings(), [warning]);
   const current = head.toSpliced(2, 0, "comment snow_mm " + "0 ".repeat(100) + "1");
   writeFileSync(file("public/snow.ply"), Buffer.concat([Buffer.from(current.join("\n")), row]));
@@ -229,11 +230,17 @@ test("fxcheck warns only for paint shown under installed snow, with or without a
   assert.deepEqual(warnings(), [warning], "older drift above the separate-object guard");
   row.writeFloatLE(.1, 4);
   writeFileSync(file("public/snow.ply"), Buffer.concat([Buffer.from(current.join("\n")), row]));
-  effects('{ kind: "builtSnow", at: 1, grow: 2 }');
-  assert.deepEqual(warnings(), [warning], "the cue includes transparent snow");
+  effects('{ kind: "builtSnow", at: 1, grow: 2, melt: 5 }');
+  assert.deepEqual(warnings(), [], "ordinary arrival and melt leave no patch once settled");
+  graphics(paint, { ...paint, name: "second" });
+  row.writeFloatLE(0, 24);
+  writeFileSync(file("public/snow.ply"), Buffer.concat([Buffer.from(current.join("\n")), row]));
+  assert.deepEqual(warnings(), [warning], "two graphics under a translucent edge");
   writeFileSync(file("public/snow.ply"), Buffer.concat([Buffer.from(head.join("\n")), row]));
-  assert.deepEqual(warnings(), [warning]);
-  write("src/gfxItems.ts", `export const GFX = ${JSON.stringify({ items: [{ ...paint, until: 1 }] })};`);
+  assert.deepEqual(warnings(), [warning], "older snow without rise bins");
+  graphics({ ...paint, until: 3 }, { ...paint, name: "late", t0: 5 });
+  assert.deepEqual(warnings(), [], "paint only during growth or melt");
+  graphics({ ...paint, until: 1 });
   assert.deepEqual(warnings(), []);
   effects("");
   mkdirSync(file("tools/out/snow"), { recursive: true });

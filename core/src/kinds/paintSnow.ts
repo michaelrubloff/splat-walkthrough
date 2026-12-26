@@ -66,10 +66,9 @@ export function coverPaint(mesh: Mesh, layer?: PlaceObject[]) {
   if (!weights?.length) return;
   const original = index.array.slice();
   let last = -1, shown = original.length;
-  // Piece lights are sampled before the mesh callback. Both need the current frame.
-  const visibility = () => {
-    const weight = snow.visible ? (snow.snowWeight ?? 1) : 0;
-    if (weight === last) return shown / original.length;
+  mesh.onBeforeRender = () => {
+    const weight = snow.visible ? (snow.snowWeight?.current ?? 1) : 0;
+    if (weight === last) return;
     last = weight;
     let count = 0;
     for (let i = 0; i < weights.length; i++) {
@@ -80,8 +79,13 @@ export function coverPaint(mesh: Mesh, layer?: PlaceObject[]) {
     // Visibility is monotone in weight. Equal counts mean the same triangles.
     if (count !== shown) index.needsUpdate = true;
     shown = count;
-    return shown / original.length;
   };
-  mesh.onBeforeRender = visibility;
-  return visibility;
+  // Lights use frame time, before FX sets visibility and the draw weight at mid-readout.
+  return (t: number) => {
+    const weight = snow.snowWeight?.at(t) ?? (snow.visible ? 1 : 0);
+    if (weight === last) return shown / original.length;
+    let visible = 0;
+    for (const threshold of weights) if (weight <= threshold) visible++;
+    return visible / weights.length;
+  };
 }

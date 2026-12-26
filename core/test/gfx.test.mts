@@ -1100,37 +1100,26 @@ test("buried arrow triangles leave the solid pass and return on thaw or seek", {
   const settled = index.version;
   const snow = x.e.layers[0][0];
   assert.ok(snow.kind === "added");
+  const freshSnow = { ...snow };
   snow.visible = false;
   assert.deepEqual(draw(full), original, "hidden layer without a cue");
   assert.ok(index.version > settled);
   snow.visible = true;
-  for (const weight of [.02, .05, .07, .08, .25, .5, .9]) {
-    snow.snowWeight = weight;
-    assert.deepEqual(draw(full), original);
-  }
-  snow.snowWeight = .97;
-  const partial = draw(full), changed = index.version;
-  assert.ok(partial.length > 0 && partial.length < original.length);
-  assert.deepEqual(draw(full), partial);
-  assert.equal(index.version, changed);
-  const strip = makePaint(x, { ...it, design: "lightStrip" });
-  const mesh = strip.objects[0] as typeof plain, light = strip.lights![0];
-  snow.snowWeight = 0;
-  const power = light.power(5);
-  assert.ok(power > 0);
-  for (const weight of [1, .97, .08, 1, 0]) {
-    snow.snowWeight = weight;
-    const ratio = light.power(5) / power; // The light updates before onBeforeRender.
-    const fraction = draw(mesh).length / mesh.geometry.index!.count;
-    assert.ok(Math.abs(ratio - fraction) < 1e-6);
-    if (weight === .97) assert.ok(ratio > 0 && ratio < 1);
-    else assert.equal(ratio, weight === 1 ? 0 : 1);
-  }
   const fx = createFx({ glow: 0, glowKey: 1, items: [
     { kind: "builtSnow", place: 0, t0: 1, grow: 2, tMelt: 5, melt: 2 },
   ] }, 1);
   t.after(() => fx.dispose());
   fx.install(x.e.layers);
+  assert.ok(snow.snowWeight);
+  for (const weight of [.02, .05, .07, .08, .25, .5, .9]) {
+    snow.snowWeight.current = weight;
+    assert.deepEqual(draw(full), original);
+  }
+  snow.snowWeight.current = .97;
+  const partial = draw(full), changed = index.version;
+  assert.ok(partial.length > 0 && partial.length < original.length);
+  assert.deepEqual(draw(full), partial);
+  assert.equal(index.version, changed);
   for (const time of [0, 1.5, 2, 4, 6, 6.5, 7, 2, 0]) {
     fx.update(time, lens);
     if (time === 4) assert.equal(draw(full).length, 0);
@@ -1138,6 +1127,52 @@ test("buried arrow triangles leave the solid pass and return on thaw or seek", {
   }
   fx.uninstall(x.e.layers);
   assert.equal(draw(full).length, 0);
+
+  await t.test("a light strip samples the cue before the frame draws, even on a fresh page", () => withSignDoc(async () => {
+    const { replaceEffects } = await import("../src/phone.ts");
+    const page = async () => {
+      const e = sceneEngine();
+      e.layers[0] = [{ ...freshSnow }];
+      replaceEffects(e, { glow: 0, glowKey: 1, items: [
+        { kind: "builtSnow", place: 0, t0: 2, grow: 2, tMelt: 5, melt: 2 },
+      ] });
+      const gfx = await buildGfx(e, signCfg([{ ...it, design: "lightStrip", pour: 0 }]));
+      const mesh = gfx.objects[0] as typeof plain;
+      t.after(() => {
+        e.effects?.dispose();
+        for (const target of e.probeTargets!) target.dispose();
+      });
+      const frame = (time: number, effectsTime = time) => {
+        gfx.update(time);
+        const light = e.pieceLights!.slots[0].radiance.value.length();
+        e.effects?.update(effectsTime, lens);
+        const fraction = draw(mesh).length / mesh.geometry.index!.count;
+        return { light, fraction };
+      };
+      return { frame, removeCue: () => replaceEffects(e, undefined) };
+    };
+    const { frame, removeCue } = await page();
+    const bare = frame(1);
+    assert.ok(bare.light > 0 && bare.fraction === 1);
+    assert.deepEqual(frame(4), { light: 0, fraction: 0 });
+    assert.deepEqual(frame(1), bare);
+    const growing = (await page()).frame(3.8);
+    assert.ok(growing.fraction > 0 && growing.fraction < 1);
+    assert.ok(Math.abs(growing.light / bare.light - growing.fraction) < 1e-6);
+    for (let i = 31; i < 114; i++) frame(i / 30);
+    assert.deepEqual(frame(3.8), growing);
+    const melting = frame(5.2);
+    assert.ok(melting.fraction > 0 && melting.fraction < 1);
+    assert.ok(Math.abs(melting.light / bare.light - melting.fraction) < 1e-6);
+    assert.deepEqual(frame(7), bare);
+    assert.deepEqual(frame(3.8), growing);
+    const offset = frame(3.8, 3.81);
+    assert.equal(offset.light, growing.light);
+    assert.ok(offset.fraction < growing.fraction);
+    assert.deepEqual(frame(1), bare);
+    removeCue();
+    assert.deepEqual(frame(1), { light: 0, fraction: 0 });
+  }));
 });
 
 test("paint state returns the same pour on a backward seek", { timeout: 10_000 }, async () => {

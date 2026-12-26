@@ -88,7 +88,7 @@ type StoredEntry = LayerEntry & {
 export type PlaceObject =
   | (StoredEntry & { kind: "capture" })
   | (StoredEntry & { kind: "sky" })
-  | (StoredEntry & { kind: "added"; snowWeight?: number })
+  | (StoredEntry & { kind: "added"; snowWeight?: { current: number; at(t: number): number } })
   | (LayerEntry & { kind: "effect" });
 
 // Depth of field with a sharp zone, per splat in view space. It reproduces what the Spark engine did in its
