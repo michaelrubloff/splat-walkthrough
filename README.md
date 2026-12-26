@@ -46,6 +46,18 @@ Single frames, with the phone camera's focus, exposure and grain:
 
 ![A sign glowing at night](media/still-night.jpg)
 
+## Try it first
+
+The [tutorial](tutorial/README.md) turns a real street scan into a film you can change while you watch it: change the sky,
+let it snow, one number at a time. It needs one install, Node, and a 2.7 GB scan to download. You can use your own AI agent
+or do it by hand.
+
+```sh
+node tutorial/start.mjs
+```
+
+It says where to get the scan and what to run next.
+
 ## Quick start: let your AI assistant do it
 
 You don't need to type any commands yourself. Your AI assistant installs everything, makes the video and asks you

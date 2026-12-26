@@ -1,0 +1,69 @@
+{
+  "format": "splat-walkthrough-tutorial",
+  "version": 1,
+  "scan": {
+    "name": "Queensboro Plaza",
+    "page": "https://superspl.at/scene/80ff76f5",
+    "file": "the original .ply (2.7 GB): press Download, then choose Source file",
+    "splats": 10911308,
+    "bytes": 2706006418,
+    "license": "CC BY-NC (credit the author, no commercial use)",
+    "credit": "Queensboro Plaza scan by Radiance Fields, superspl.at/user/radiancefields"
+  },
+  "levels": [
+    {
+      "id": "start",
+      "title": "Start",
+      "teaches": "the window, a live edit, the sky and undo",
+      "page": "README.md",
+      "needs": [{ "file": "review/review.mts", "has": "serve" }],
+      "effects": []
+    },
+    {
+      "id": "clouds",
+      "title": "Level 1: clouds",
+      "teaches": "describing a mood, near and far",
+      "page": null,
+      "needs": [{ "file": "core/src/lookFields.ts", "has": "fog: {" }]
+    },
+    {
+      "id": "repaint",
+      "title": "Level 2: repaint",
+      "teaches": "naming a thing, checking what was selected, and changing its color",
+      "page": null,
+      "needs": []
+    },
+    {
+      "id": "snow",
+      "title": "Level 3: snow",
+      "teaches": "timing an effect to the walk, one number at a time",
+      "page": "3-snow.md",
+      "needs": [{ "file": "core/src/lookFields.ts", "has": "snow: {" }],
+      "effects": [{ "kind": "snow", "at": { "a": ["dep", 0], "o": 0.5 }, "grow": 4, "fog": 0.015, "flakes": 20000 }],
+      "look": "first-snow",
+      "fit": { "when": { "at": { "a": ["dep", 0], "o": 0.5 } } }
+    },
+    {
+      "id": "night",
+      "title": "Level 4: night",
+      "teaches": "changing the light, and choosing what stays lit",
+      "page": "4-night.md",
+      "needs": [{ "file": "core/src/lookFields.ts", "has": "night: {" }],
+      "held": "Its pictures are not approved yet.",
+      "effects": [{
+        "kind": "night", "at": { "a": ["dep", 0], "o": 1 }, "fall": 3,
+        "sky": { "day": [[0.25, 0.45, 0.9], [0.8, 0.86, 0.95]], "night": [[0.01, 0.02, 0.06], [0.04, 0.06, 0.12]] },
+        "stars": { "count": 2500, "radius": 400 },
+        "pick": { "rgb": [0.34, 0.74, 0.63], "tol": 0.3, "at": [1.31, -23.18, 4.64], "above": 4, "facing": [1, 0], "half": 0.6, "gain": 3, "reach": 8 }
+      }],
+      "look": "blue-night",
+      "fit": {
+        "when": { "at": { "a": ["dep", 0], "o": 1 } },
+        "set": {
+          "effects.0.pick": { "rgb": [0.34, 0.74, 0.63], "tol": 0.3, "at": [1.31, -23.18, 4.64], "above": 4, "facing": [1, 0], "half": 0.6, "gain": 3, "reach": 8 },
+          "effects.0.stars.radius": 400
+        }
+      }
+    }
+  ]
+}

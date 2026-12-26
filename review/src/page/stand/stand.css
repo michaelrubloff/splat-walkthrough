@@ -1,0 +1,18 @@
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: #111317; color: #e6e9ef; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1280px; margin: 0 auto; padding: 16px; }
+h1 { margin: 0 0 12px; font-size: 20px; overflow-wrap: anywhere; }
+#picture { position: relative; aspect-ratio: var(--ratio, 16 / 9); max-height: 78vh; margin: 0 auto; background: #000; overflow: hidden; }
+#scan, #scan canvas { width: 100% !important; height: 100% !important; display: block; }
+#cover { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 20px; text-align: center; }
+#cover p { margin: 0; max-width: 46ch; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+#scrub { flex: 1 1 200px; }
+#clock { min-width: 7ch; font-variant-numeric: tabular-nums; }
+button, select { min-height: 44px; padding: 0 14px; border: 1px solid #3a4250; border-radius: 6px; background: #1d222b; color: inherit; font: inherit; }
+button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+button[aria-pressed="true"] { background: #274368; border-color: #668ab8; }
+:focus-visible { outline: 2px solid #8fc1ff; outline-offset: 2px; }
+#note, #notice, #credit { margin: 10px 0 0; overflow-wrap: anywhere; }
+#credit { color: #a7b0bf; font-size: 13px; }

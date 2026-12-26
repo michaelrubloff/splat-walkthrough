@@ -115,6 +115,36 @@ test("page bundle for a Radix project holds one copy of three, includes Radix, a
   assert.equal(text.includes("class SparkRenderer"), false);
 });
 
+test("the viewer page is its own bundle, with no server route, no path of this machine and no place in the review window", SLOW, async t => {
+  const dir = tempProject(RADIX_FIXTURE, { name: "MarkerWord" });
+  t.after(() => removeTempProject(dir));
+  copyCoreSrc(CORE_SRC, join(dir, "src"));
+  const text = async (entry?: "stand") => {
+    const page = await createPageBuild(dir, entry);
+    try {
+      const { js, worker } = await page.rebuild();
+      return { page: Buffer.from(js).toString("utf8"), worker: Buffer.from(worker!.js).toString("utf8") };
+    } finally {
+      await page.dispose();
+    }
+  };
+  const stand = await text("stand"), review = await text();
+  // Compare the match alone: a failure must not print megabytes of code.
+  const found = (code: string, what: RegExp) => what.exec(code)?.[0];
+  for (const code of [stand.page, stand.worker]) {
+    assert.equal(found(code, /MarkerWord/), undefined);
+    assert.equal(found(code, /[A-Za-z]:[\\/]+Users|\/home\/|\.\.\/src\//), undefined);
+  }
+  assert.equal(found(stand.page, /["'`]\/?api\/[^"'`]*|new EventSource|["'`]\/[a-z][^"'`]{0,40}/), undefined);
+  for (const own of ["splat-walkthrough-stand", "SplatRenderer"]) assert.ok(stand.page.includes(own), own);
+  assert.ok(!review.page.includes("splat-walkthrough-stand"));
+  assert.ok(!stand.page.includes("measure.ts"), "the profiler's import path stays out of the pack");
+  const font = readFileSync(join(CORE_SRC, "fonts/archivo-latin-800.woff2")).subarray(0, 18).toString("base64");
+  assert.ok(review.page.includes(font), "the review window embeds its graphics fonts");
+  assert.ok(!stand.page.includes(font), "a graphics-free pack skips the graphics fonts");
+  assert.equal(found(stand.page, /createComparison|__compare|Choose two different versions/), undefined, "the compare page stays out");
+});
+
 test("page bundle uses the Radix project's effects and graphics fitting rule", SLOW, async (t) => {
   const dir = makeTempDir("review-build-radix-fxlib-");
   let build: Awaited<ReturnType<typeof createPageBuild>> | undefined;

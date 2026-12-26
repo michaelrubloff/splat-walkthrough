@@ -77,6 +77,8 @@ export type ViewOptions = {
   stamps?: FilmDoc["scanStamps"];
   scanWorkers?: projectPhone.EngineOptions["scanWorkers"];
   scanCache?: ReturnType<typeof import("./scanCache.ts").createScanCache>;
+  /** The first scan's name in scan/, for a page that ships another form of it (page/stand). */
+  scanFile?: string;
   /** Show a saved scan's base color first. The caller must call View.sharpen after the first picture. */
   baseFirst?: boolean;
   /** Only for scripts/measure-speed.mts (timing.ts, measureOptions). */
@@ -241,7 +243,7 @@ const createRadixView = async (
     width,
     height,
     host,
-    plyUrl: scanUrl("scene.ply"),
+    plyUrl: scanUrl(opts?.scanFile ?? "scene.ply"),
     ...(opts?.scanWorkers && { scanWorkers: opts.scanWorkers }),
     ...(opts?.scanCache && { scanCache: opts.scanCache }),
     fileUrl: (file) => scanUrl(file),
