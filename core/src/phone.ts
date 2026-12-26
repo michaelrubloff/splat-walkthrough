@@ -11,6 +11,7 @@ import { loadPlyParallel, loadPlyStream, loadScanCache, openScanCache, PlyWorker
 import { createScanStage, uploadBase, type ScanStage, type StagePart } from "./scanStage.ts";
 import { pickIndexedCapture } from "./capturePick.ts";
 import { createBloom, createSkyQuad, type Sky } from "./glow.tsl.ts";
+import { createFormations, type Formations } from "./formationDraw.ts";
 import { createFx, withSpill, type Fx, type FxModeSet } from "./fxlib.ts";
 import type { PieceLightState } from "./fitShade.ts";
 import type { PaintSeat } from "./kinds/paintSeat.ts";
@@ -153,6 +154,8 @@ export type Engine = {
   fitDaylight?: number;
   pieceLights?: PieceLightState;
   paintSeat?: PaintSeat;
+  /** What the graphics made of splats are drawn from. It outlives a swap of the effects. */
+  formations?: Formations;
   disposeGfxPieces?: () => void;
   debugUnlitPiece?: EngineDebug["unlitPiece"];
   debugPieceLight?: EngineDebug["pieceLight"];
@@ -356,6 +359,8 @@ export function syncEffectsGlow(e: Engine) {
   old?.dispose();
 }
 
+const hasFormation = (fx?: FxDef) => !!fx?.items.some(it => it.kind === "formation");
+
 /** Call in the view queue after e.pending settles, never during a draw. */
 export function replaceEffects(e: Engine, fx: FxDef | undefined, modes = e.fxModes) {
   if (fx?.items.some(it => it.kind === "morph")) throw new Error("replaceEffects cannot take a morph; remount");
@@ -372,7 +377,8 @@ export function replaceEffects(e: Engine, fx: FxDef | undefined, modes = e.fxMod
     if (e.splats) e.splats.collection = SplatCollection.EMPTY;
     e.effects.dispose();
   }
-  e.effects = fx?.items.length && !e.debugNoFx ? createFx(fx, glowingRing(e.film)?.glowKey ?? fx.glowKey, modes) : undefined;
+  if (hasFormation(fx)) e.formations ??= createFormations(e.renderer);
+  e.effects = fx?.items.length && !e.debugNoFx ? createFx(fx, glowingRing(e.film)?.glowKey ?? fx.glowKey, modes, e.formations) : undefined;
   const effects = e.effects;
   if (effects) {
     effects.install(e.layers);
@@ -454,7 +460,8 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
       void Promise.resolve(finishFrame({ renderer })).then(() => o.onMark!("base-uploaded"), () => {});
     }
     const ringGlow = glowingRing(film);
-    const effects = o.fx?.items.length && !debug?.noFx ? createFx(o.fx, ringGlow?.glowKey ?? o.fx.glowKey, o.fxModes) : undefined;
+    const formations = hasFormation(o.fx) ? own(createFormations(renderer)) : undefined;
+    const effects = o.fx?.items.length && !debug?.noFx ? createFx(o.fx, ringGlow?.glowKey ?? o.fx.glowKey, o.fxModes, formations) : undefined;
     effects?.install(layers);
     const scene = new THREE.Scene();
     const dof = makeDof(cam.focusBand, refW / (2 * refTan[0]), maxSplatRadius(width, height), !film?.extSplats);
@@ -506,7 +513,7 @@ export const createEngine = async (o: EngineOptions): Promise<Engine> => {
     const skyQuad = skyDay || bgSky || effects?.sky(0) ? createSkyQuad(renderer) : undefined;
     const engine: Engine = {
       renderer, gpu, scene, refCam, rtRef, rtA, cam, clear: debug?.clear ?? bgClear, noDof: debug?.noDof ?? false,
-      layers, film, splats, passA, passB, dof, skyDay, bgSky, skyQuad, portals, effects, effectsGlow: 0, fit, release,
+      layers, film, splats, passA, passB, dof, skyDay, bgSky, skyQuad, portals, effects, effectsGlow: 0, fit, release, formations,
       fxModes: o.fxModes, debugNoFx: debug?.noFx, debugNoGlow: debug?.noGlow, debugClear: debug?.clear,
       debugUnlitPiece: debug?.unlitPiece, debugPieceLight: debug?.pieceLight, debugWhitePlate: debug?.whitePlate, debugScreenTest: debug?.screenTest,
       debugProfileGfx: debug?.profileGfx,
@@ -781,6 +788,7 @@ export const disposeEngine = (e: Engine) => {
     e.disposeGfxPieces?.();
     e.disposeGfxPieces = undefined;
     e.paintSeat?.dispose();
+    e.formations?.dispose();
     for (const target of e.probeTargets ?? []) target.dispose();
     e.probeTargets?.clear();
     e.skyQuad?.dispose();

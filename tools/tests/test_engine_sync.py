@@ -236,6 +236,20 @@ engine_sync.sync(Path(sys.argv[2]).resolve(), sys.argv[4] == "preview")
         for path in self.SCREEN_FILES:
             self.assertTrue(self.ignored(project, path), path)
 
+    def test_a_project_ignores_logos(self):
+        """A figure's logo is the user's own picture (gfx-add --logo): never committed, in a new project or an updated one."""
+        logo = "public/logos/note1-gather.png"
+        for engine in ("remotion", "hyperframes", "playcanvas"):
+            with self.subTest(engine=engine):
+                self.assertTrue(self.ignored(self.make_project(engine), logo))
+        project = self.folder / "Remotion"
+        gitignore = project / ".gitignore"
+        gitignore.write_text("\n".join(line for line in gitignore.read_text(encoding="utf-8").splitlines() if "logos" not in line) + "\n",
+                             encoding="utf-8")
+        self.assertFalse(self.ignored(project, logo))
+        self.run_tool("engine_sync.py", project)
+        self.assertTrue(self.ignored(project, logo))
+
     def test_unknown_adapter(self):
         result = self.run_tool("engine_sync.py", self.folder, check=False)
         self.assertNotEqual(result.returncode, 0)
