@@ -129,6 +129,25 @@
     },
     {
       "group": "Effects",
+      "id": "fog",
+      "name": "Fog and low mist",
+      "description": "Distant details fade into the air. Low mist follows the ground and drifts along the room.",
+      "settings": {
+        "grow": "Sets how many seconds the fog takes to arrive.",
+        "clear": "Starts clearing the air. Omit it to keep the fog.",
+        "clearS": "Sets how many seconds the air takes to clear.",
+        "amount": "Sets distance fog from 0 to 2. Zero leaves only mist. Under a roof the fog is 60 % thinner, once tools/airmap.py has mapped the place.",
+        "reach": "Sets the distance in meters where about a third of the view remains at amount 1. Use 3 to 2000.",
+        "low": "Sets ground mist from 0 to 1. Zero leaves only distance fog.",
+        "top": "Sets the height in meters by which most mist has thinned out, from 0.3 to 6.",
+        "drift": "Moves mist along the room's U axis at 0 to 2 meters per second.",
+        "halo": "Spreads light from bright areas into the air, from 0 to 1.",
+        "color": "Sets linear RGB channels from 0 to 1. Omit it to use the colors of the place."
+      },
+      "example": "// Add to EFFECTS in src/blocking.ts.\n{ kind: \"fog\", at: 1, grow: 4, reach: 60 },"
+    },
+    {
+      "group": "Effects",
       "id": "snow",
       "name": "Snow",
       "description": "Flakes fall around the lens and snow collects in patches on horizontal surfaces. Haze softens the view into the distance.",

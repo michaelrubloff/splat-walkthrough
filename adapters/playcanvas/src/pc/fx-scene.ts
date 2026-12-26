@@ -18,7 +18,7 @@ import {
 import type { FrameInputs, FxDef, Track } from "../track.ts";
 import { UniformPass } from "./portal-glow.ts";
 import { loadCapture } from "./portal-scene.ts";
-import { fxProcUniformName } from "./fx-shader.ts";
+import { fxProcUniformName, refuseWeather } from "./fx-shader.ts";
 
 export type FxProcCloud = {
   itemIndex: number;
@@ -124,6 +124,7 @@ export async function buildFxScene(
   skyFile: string | null,
   opts: { noFx: boolean },
 ): Promise<FxScene> {
+  if (!opts.noFx) refuseWeather(fx);
   const active = !opts.noFx;
   const st = track.scene;
   const uniform = (name: string, value: unknown) => device.scope.resolve(name).setValue(value);

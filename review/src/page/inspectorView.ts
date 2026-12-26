@@ -1,6 +1,9 @@
 // The inspector: the settings of the selected timeline block, and the edits they make.
 // `fieldsFor` and `fieldOps` are pure (the page only builds ops; the server writes them). Types only from node modules.
+import { validWeatherValue, WEATHER_FIELDS, type WeatherField } from "../../../core/src/weatherFields.ts";
+import { cssOf, vecOf } from "./color.ts";
 import { THEME_WORDS } from "../../../core/src/themes.ts";
+import type { FxItem } from "../../../core/src/track.ts";
 import type { EntryValues, FilmDoc, Segment } from "../film-types.ts";
 import type { EditOp, EntryRef, JsonValue } from "../filmEdit-types.ts";
 import type { LibraryEntry } from "../library.mts";
@@ -13,10 +16,13 @@ import { stopsFromFilm } from "./dropView.ts";
 export type Field = {
   path: (string | number)[];
   label: string;
-  kind: "number" | "pick" | "text";
+  kind: "number" | "pick" | "text" | "color";
   value: JsonValue;
   options?: string[];
   live: boolean;
+  /** The range a number is held to. Left out where there is none. */
+  min?: number;
+  max?: number;
   /** The entry the path is in when it is not the block's own (the film theme lives in src/scene.json). */
   ref?: EntryRef;
   /**
@@ -41,8 +47,9 @@ const EFFECT_NUMBERS: Record<string, string[]> = {
   ripple: ["speed", "amp", "wave", "life"],
   pattern: ["ramp"],
   morph: ["dur", "radius", "softness"],
+  fog: ["amount", "reach", "low", "top", "drift", "halo", "grow", "clearS"],
 };
-const LIVE_KEYS: Record<string, string[]> = { morph: ["radius", "softness"] }; // Morph Lab uniforms
+const LIVE_KEYS: Record<string, string[]> = { morph: ["radius", "softness"], fog: EFFECT_NUMBERS.fog }; // read every frame
 const MORPH_LAB_SETTINGS = "settings";
 
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
@@ -52,15 +59,35 @@ const record = (v: unknown): EntryValues | undefined =>
 
 const ms = (x: number): number => Math.round(x * 1000) / 1000;
 
+/** `v` held to the range of its field. */
+export const inRange = ({ min = -Infinity, max = Infinity }: { min?: number; max?: number }, v: number): number =>
+  Math.min(max, Math.max(min, v));
+
+/** Does this leave a fog block with neither fog nor mist? The film's own rule refuses that, and it stops the film loading. */
+const leavesNoFog = (values: Map<string, JsonValue>, label: string, value: JsonValue): boolean =>
+  value === 0 && ((label === "amount" && values.get("low") === 0) || (label === "low" && values.get("amount") === 0));
+
+const rangeOf = (kind: string, key: string): { min?: number; max?: number } => {
+  if (kind !== "fog") return {};
+  const { min, max } = WEATHER_FIELDS[key as WeatherField];
+  return { min, ...(Number.isFinite(max) && { max }) };
+};
+
 const prefixed = (prefix: (string | number)[], key: string): (string | number)[] => [...prefix, key];
 
-const effectFields = (kind: string, values: EntryValues, prefix: (string | number)[], library: LibraryEntry[]): Field[] => {
+const effectFields = (kind: string, values: EntryValues, prefix: (string | number)[], library: LibraryEntry[], item?: FxItem): Field[] => {
   const fields: Field[] = [];
   const live = new Set(LIVE_KEYS[kind] ?? []);
   for (const key of EFFECT_NUMBERS[kind] ?? []) {
-    const v = num(values[key]);
+    // `item` (fog only) holds the numbers the film leaves to their defaults.
+    const v = num(values[key]) ?? num((item as Record<string, unknown> | undefined)?.[key]);
     if (v === undefined) continue;
-    fields.push({ path: prefixed(prefix, key), label: key, kind: "number", value: v, live: live.has(key) });
+    fields.push({ path: prefixed(prefix, key), label: key, kind: "number", value: v, live: live.has(key), ...rangeOf(kind, key) });
+  }
+  // Film entry values omit arrays. The resolved item still has the authored RGB.
+  const color = item?.kind === "fog" ? item.color : values.color;
+  if (kind === "fog" && validWeatherValue(WEATHER_FIELDS.color, color)) {
+    fields.push({ path: prefixed(prefix, "color"), label: "color", kind: "color", value: color as number[], live: true });
   }
   if (kind === "pattern") {
     const defaults = library.find((e) => e.group === "Effects" && e.id === "pattern")?.patternDefaults as
@@ -117,7 +144,8 @@ export const fieldsFor = (seg: Segment, film: FilmDoc, library: LibraryEntry[], 
   switch (ref.list) {
     case "EFFECTS": {
       const v = values.effects[ref.index];
-      return v ? effectFields(String(v.kind ?? seg.label), v, [], library) : [];
+      const item = v?.kind === "fog" ? film.track?.fx?.items[ref.index] : undefined;
+      return v ? effectFields(String(v.kind ?? seg.label), v, [], library, item?.kind === "fog" ? item : undefined) : [];
     }
     case "GFX": {
       const g = values.graphics[ref.index];
@@ -342,7 +370,8 @@ export const runEdits = async (
 };
 
 export type InspectorOptions = {
-  onChange: (seg: Segment, field: Field, value: JsonValue) => Promise<void> | void;
+  /** Saves a new value. False when it was not saved. */
+  onChange: (seg: Segment, field: Field, value: JsonValue) => Promise<boolean | void> | void;
   /** While a live field is being dragged (before release). */
   onLive?: (seg: Segment, field: Field, value: JsonValue) => void;
   onDelete: (seg: Segment) => Promise<void> | void;
@@ -379,6 +408,8 @@ export const createInspector = (host: HTMLElement, o: InspectorOptions): Inspect
 
   let seg: Segment | null = null;
   let listId = 0;
+  // What each field of the block holds now, with the edits the film on the page does not show yet.
+  let values = new Map<string, JsonValue>();
 
   const setStatus: Inspector["setStatus"] = (message, kind = "note", agentText) => {
     status.textContent = "";
@@ -423,9 +454,14 @@ export const createInspector = (host: HTMLElement, o: InspectorOptions): Inspect
       el = sel;
     } else {
       const inp = document.createElement("input");
-      inp.type = f.kind === "number" ? "number" : "text";
-      if (f.kind === "number") inp.step = "any";
-      inp.value = String(f.value);
+      inp.type = f.kind;
+      if (f.kind === "number") {
+        inp.step = "any";
+        if (f.min !== undefined) inp.min = String(f.min);
+        if (f.max !== undefined) inp.max = String(f.max);
+      }
+      inp.value = f.kind === "color" ? cssOf((f.value as number[]).map(c =>
+        c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055) as [number, number, number]) : String(f.value);
       if (f.kind === "text" && f.options) {
         const list = document.createElement("datalist");
         list.id = `inspector-list-${++listId}`;
@@ -440,9 +476,11 @@ export const createInspector = (host: HTMLElement, o: InspectorOptions): Inspect
       el = inp;
     }
     const read = (): JsonValue | undefined => {
+      if (f.kind === "color") return vecOf(el.value).map(c =>
+        c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
       if (f.kind !== "number") return el.value;
       const n = Number.parseFloat(el.value);
-      return Number.isFinite(n) ? n : undefined;
+      return Number.isFinite(n) ? inRange(f, n) : undefined;
     };
     if (f.live) {
       el.addEventListener("input", () => {
@@ -456,12 +494,23 @@ export const createInspector = (host: HTMLElement, o: InspectorOptions): Inspect
         el.value = String(f.value);
         return;
       }
+      if (f.kind === "number") el.value = String(v); // shows the end of the range when more was typed
       if (v === f.value) {
         if (f.live) o.onLive?.(current, f, v); // dragged back to the file's value
         return;
       }
+      const held = values, before = held.get(f.label) ?? f.value;
+      if (leavesNoFog(held, f.label, v)) {
+        el.value = String(before);
+        if (f.live) o.onLive?.(current, f, before);
+        setStatus("Keep some fog or some mist, or delete the block.", "error");
+        return;
+      }
       setStatus(null);
-      void Promise.resolve(o.onChange(current, f, v));
+      held.set(f.label, v);
+      void Promise.resolve(o.onChange(current, f, v)).then(saved => {
+        if (saved === false && held.get(f.label) === v) held.set(f.label, before);
+      });
     });
     wrap.append(el);
     return wrap;
@@ -483,6 +532,7 @@ export const createInspector = (host: HTMLElement, o: InspectorOptions): Inspect
       host.hidden = false;
       title.textContent = `${next.label} · ${secs(next.t0)}${next.t1 > next.t0 ? ` to ${secs(next.t1)}` : ""}`;
       const fields = fieldsFor(next, film, library, requests);
+      values = new Map(fields.map(f => [f.label, f.value]));
       for (const f of fields) body.append(input(next, f));
       if (fields.length === 0) {
         const none = document.createElement("div");

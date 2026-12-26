@@ -163,3 +163,36 @@ test("removing the whole stack swaps to undefined, warms no windows and redraws"
   assert.equal(v.installed(), undefined);
   assert.deepEqual(v.order.slice(-3), ["replace", "warm ", "draw"]);
 });
+
+test("fog notices follow each swap including clearing the reason", opts, async () => {
+  const engine = { gpu: { backend: "webgl2" }, weatherProblem: undefined as string | undefined };
+  const seen: (string | undefined)[] = [];
+  const swap = createFxSwap({
+    engine: engine as never, enqueue: operation => operation(),
+    replace: () => {}, setLive: () => {}, warm: async () => {}, redraw: async () => {},
+    onWeatherProblem: reason => seen.push(reason),
+  });
+  for (const reason of ["WebGL2 has no depth output", "graphics present", undefined]) {
+    engine.weatherProblem = reason;
+    await swap(film(1));
+  }
+  assert.deepEqual(seen, ["WebGL2 has no depth output", "graphics present", undefined]);
+});
+
+test("air change releases the cached pass and redraws only an active weather frame", opts, async () => {
+  const { refreshAir } = await import("../src/page/remount.ts");
+  let disposals = 0, draws = 0;
+  const redraw = async () => { draws++; };
+  const cached = () => ({ air: {}, weather: { dispose() { disposals++; } } });
+  const e = { ...cached(), effects: { weather: (t: number) => t > 2 ? {} : undefined } };
+  await refreshAir(e as never, 1, redraw);
+  assert.equal(e.air, undefined);
+  assert.equal(e.weather, undefined);
+  assert.equal(draws, 0);
+  Object.assign(e, cached());
+  await refreshAir(e as never, 3, redraw);
+  await refreshAir(e as never, 3, redraw);
+  await refreshAir({} as never, 3, redraw);
+  assert.equal(draws, 1);
+  assert.equal(disposals, 2);
+});

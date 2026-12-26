@@ -4,7 +4,7 @@ import { test } from "node:test";
 import type { GpuArrays } from "@sparkjsdev/radix";
 import type { GatherItem, GfxConfig, GfxItem, SignItem } from "../src/gfxPlan.ts";
 import type { Engine, PlaceObject } from "../src/phone.ts";
-import type { FxDef } from "../src/track.ts";
+import type { FrameInputs, FxDef } from "../src/track.ts";
 import { evaluate, type Node as TestNode } from "./evaluateNode.ts";
 
 const review = new URL("../../review/package.json", import.meta.url).href;
@@ -27,7 +27,7 @@ const { formationItems } = await import("../src/fxState.ts");
 const { createFx, modifiersFor } = await import("../src/fxlib.ts");
 const { createFormations, progressNode, splatTable, withoutSplats } = await import("../src/formationDraw.ts");
 const { FORMATION_BACK, formState, progress } = await import("../src/formation.ts");
-const { needsFit } = await import("../src/gfxDesign.ts");
+const { needsFit, withoutFormations } = await import("../src/gfxDesign.ts");
 const { buildGfx } = await import("../src/gfx.ts");
 const { world } = await import("../src/gfxPlan.ts");
 const { fxWindow, FX_NEVER } = await import("../src/track.ts");
@@ -311,6 +311,45 @@ test("buildGfx draws a formation's words from the film's font into its points, a
   gfx.setVisible(false);
   assert.equal(shown(), false, "the graphics-off still leaves it out too");
   await assert.rejects(buildGfx({ ...e, gpu: { backend: "webgl2" } } as Engine, cfg), /graphic "uptown" \(gather\) needs WebGPU/);
+});
+
+test("the fog depth pass sees the gathered word and the scan giving up its splats", limit, async t => {
+  stubUploads(t);
+  fakePage(t);
+  const { renderFrameTo } = await import("../src/phone.ts");
+  const { WEATHER_METHOD } = await import("../src/weather.tsl.ts");
+  const { layers, object } = scan(), cfg = config(gather);
+  const scene = new THREE.Scene(), calls: string[] = [];
+  const e = {
+    layers, scene, gpu: { backend: "webgpu" }, hasGraphics: withoutFormations(cfg).items.length > 0,
+    renderer: { setRenderTarget() {}, setClearColor() {}, getMRT() {}, setMRT() {},
+      render(mesh: unknown) {
+        if (mesh === e.weather?.quads[0]) calls.push("volume");
+        if (mesh === e.weather?.quads[1]) calls.push("composite");
+        if (mesh !== scene) return;
+        calls.push(e.splats.method);
+        const drawn = e.splats.collection.objects.map(o => o.object);
+        assert.equal(drawn.length, 2);
+        assert.notEqual(drawn[0], object);
+        assert.equal(drawn[1], e.effects!.extras[0].object);
+      } },
+    splats: { method: "phone", collection: SplatCollection.EMPTY }, refCam: new THREE.PerspectiveCamera(),
+    rtRef: new THREE.RenderTarget(32, 16), rtA: { width: 32, height: 16 }, clear: 0, cam: {},
+    dof: { focus: {}, apertureTan: {} }, passA: { table: [], uniforms: { seed: {} }, quad: { render() { calls.push("sensor"); } } },
+    passB: { uniforms: { wb: { value: new THREE.Vector3() }, gain: {}, noiseAmt: {}, sharpen: {}, seed: {} },
+      quad: { render() { calls.push("ISP"); } } },
+  } as unknown as Engine;
+  t.after(() => { e.effects?.dispose(); e.formations?.dispose(); e.weather?.dispose(); e.rtRef.dispose(); });
+  const film = def({ kind: "fog", place: 0, t0: 0, grow: 1, tClear: 6, clearS: 1, amount: 1, reach: 60,
+    low: 0.5, top: 1.8, drift: 0, halo: 0.3, ground: 0, u: [1, 0] }, ...formationItems(cfg));
+  assert.deepEqual(modifiersFor(film, 0, 0), []);
+  replaceEffects(e, film);
+  assert.equal(e.weatherProblem, undefined);
+  const gfx = await buildGfx(e, cfg);
+  gfx.update(3);
+  await renderFrameTo(e, { frame: 90, t: 3, focus: 2, pupilMm: 2, pos: [0, 1, 0], quat: [0, 0, 0, 1] } as FrameInputs, "meter", null);
+  assert.deepEqual(calls, [WEATHER_METHOD, "volume", "composite", "sensor", "ISP"]);
+  assert.equal(e.splats.method, "phone");
 });
 
 test("a font that draws nothing stops the film, naming the piece", limit, async t => {

@@ -25,6 +25,7 @@ function failure(cause: unknown) {
   const detail = cause instanceof Error ? cause.message : String(cause);
   if (/out[- ]of[- ]memory|exceeds the available GPU memory|WebGL error 1285\b/i.test(detail) ||
       (cause instanceof Error && cause.name === "GPUOutOfMemoryError")) return memoryHelp;
+  if (/Damaged air\.json/.test(detail)) return "The air map, air.json, is damaged. Run tools/airmap.py to build it again.";
   if (/plyStream|\.ply\b|scan file/i.test(detail)) return "Check that the scan file exists and can be read, then reload this page.";
   if (/shader|WGSL|GLSL|validation/i.test(detail)) return "Check the shader error in the browser console and try another look.";
   if (/effect|look/i.test(detail)) return "Check the effect settings in the review window and try another look.";
@@ -95,6 +96,7 @@ async function start() {
     if (url !== location.search) history.replaceState(null, "", url);
   }
   const find = (id: string) => versions.find(v => v.id === id);
+  const fogShows = () => [a, b].some(id => id && find(id)?.fx?.items.some(it => it.kind === "fog"));
   function controls() {
     for (const select of [left, right]) select.replaceChildren(...versions.map(v => new Option(v.label, v.id)));
     left.value = a;
@@ -107,7 +109,9 @@ async function start() {
       JSON.stringify(find(id)?.background) !== JSON.stringify(film.background));
     message.textContent = watchError ?? [error ?? note, ...problems, ...(error ? [] : [
       view.backend === "webgl2" && "This browser has no WebGPU. Dragging the line works. Playing is slow.",
+      view.backend === "webgl2" && fogShows() && "Fog needs WebGPU, so it is not drawn here.",
       view.hasGraphics && "Graphics are hidden on this page.",
+      view.hasGraphics && fogShows() && "This film cannot be rendered with both fog and graphics.",
       exposure && "Both versions use the film's exposure. A separate render may differ in brightness.",
     ])].filter(Boolean).join("\n");
   }
@@ -273,6 +277,11 @@ async function start() {
     let change: ChangeEvent;
     try { change = JSON.parse(event.data); } catch { return; }
     if (change?.type === "film") update();
+    // The map is part of the fog pass both versions share. Without fog the next foggy version reads the new one.
+    if (change?.type === "air" && fogShows()) {
+      save();
+      location.reload();
+    }
     if (change?.type === "error") {
       console.error("[compare]", change.message);
       watchError = filmHelp;
