@@ -138,7 +138,6 @@ export type View = {
   sortsPerSecond: () => number;
   sortError: () => string | null;
   hasGraphics: boolean;
-  hasNonSplatGraphics?: boolean;
   resize?: (size: [number, number], film?: FilmDoc) => Promise<void>;
   setFilm: (film: FilmDoc) => void;
   /** Change one Morph Lab value of the effect at `fxIndex` (an index into the film's fx items) now, without a reload. */
@@ -237,8 +236,6 @@ const createRadixView = async (
   const canReloadInPlace = typeof projectPhone.createEngine === "function";
   // The engine's own copy: it reads its effect values from these items every frame, and the page's film must stay the file's values.
   let liveFx = opts?.compare ? undefined : structuredClone(currentFilm.track.fx);
-  // Older projects lack withoutFormations. A gather already contributes to the scan's depth.
-  const hasNonSplatGraphics = GFX.items.some((item: { kind: string }) => item.kind !== "gather");
   timing?.open("mount-start");
   const engine = (await makeEngine({
     width,
@@ -254,7 +251,7 @@ const createRadixView = async (
     fx: liveFx,
     ...(takeTables && { stamps: opts?.stamps ?? currentFilm.scanStamps, preloaded: opts?.preloaded }),
     fit: !opts?.compare && needsFit(GFX),
-    hasGraphics: !opts?.compare && hasNonSplatGraphics,
+    hasGraphics: !opts?.compare && GFX.items.length > 0,
     // Fitted graphics take their light from the whole scan when they are built.
     ...(opts?.baseFirst && !needsFit(GFX) && { baseFirst: true }),
     ...(timing && { onMark: timing.open }),
@@ -433,7 +430,6 @@ const createRadixView = async (
     enginePath: "radix",
     ...(compare && { compare }),
     hasGraphics: GFX.items.length > 0,
-    hasNonSplatGraphics,
     get liveLight() { return resizing.liveLight; },
     get sharpening() { return sharpener.sharpening; },
     sharpen: sharpener.run,

@@ -111,7 +111,7 @@ async function start() {
       view.backend === "webgl2" && "This browser has no WebGPU. Dragging the line works. Playing is slow.",
       view.backend === "webgl2" && fogShows() && "Fog needs WebGPU, so it is not drawn here.",
       view.hasGraphics && "Graphics are hidden on this page.",
-      (view.hasNonSplatGraphics ?? view.hasGraphics) && fogShows() && "This film cannot be rendered with both fog and graphics.",
+      view.hasGraphics && fogShows() && "This film cannot be rendered with both fog and graphics.",
       exposure && "Both versions use the film's exposure. A separate render may differ in brightness.",
     ])].filter(Boolean).join("\n");
   }

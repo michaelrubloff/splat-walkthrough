@@ -364,8 +364,6 @@ test("classic signs and ribbon routes block fog by line but leave other effects 
     });
     return errors.join("\n");
   };
-  RESOLVED_GFX.items = [{ kind: "gather", name: "word", at: { u: 0, v: 0, y: 1 }, t0: 0 }];
-  assert.doesNotMatch(report([{ kind: "fog", at: 0 }]), /graphics/);
   for (const [kind, design] of [["sign", "classic"], ["route", "ribbon"]]) {
     RESOLVED_GFX.items = [{ kind, design, name: kind }];
     RESOLVED_GFX.fit = false;

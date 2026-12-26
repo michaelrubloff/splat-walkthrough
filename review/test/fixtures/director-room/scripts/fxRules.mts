@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import { readAir, type AirStamp } from "../src/air.ts";
-import { needsFit, withoutFormations } from "../src/gfxDesign.ts";
+import { needsFit } from "../src/gfxDesign.ts";
 import SCENE from "../src/scene.json" with { type: "json" };
 import { RESOLVED_GFX, type FxFilm } from "../src/fxState.ts";
 import { world, type V3 } from "../src/gfxPlan.ts";
@@ -134,7 +134,7 @@ export function checkFx(film: FxFilm, emit: Say, limitsOf: (place: number) => { 
         if (issue) say("WARN", name + ": " + issue + " public/air.json, run tools/airmap.py");
       }
       if (PLACES.length > 1) say("FAIL", name + ": fog cannot span several places");
-      if (withoutFormations(RESOLVED_GFX).items.length) {
+      if (RESOLVED_GFX.items.length) {
         const kind = needsFit(RESOLVED_GFX) ? "fitted graphics" : "graphics";
         say("FAIL", name + ": this film has " + kind + ". Fog cannot be drawn with graphics. Remove the fog or the graphics.");
       }
