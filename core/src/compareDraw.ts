@@ -5,7 +5,7 @@ import { fullScreenPass } from "./camera-sim.tsl.ts";
 import { firstRight, visible, type Cut, type VersionDef } from "./compare.ts";
 import { createFx } from "./fxlib.ts";
 import { createSkyQuad } from "./glow.tsl.ts";
-import { drawInOrder, finishFrame, renderFrameTo, syncEffectsGlow, type Engine, type Mode } from "./phone.ts";
+import { drawInOrder, finishFrame, renderFrameTo, syncEffectsGlow, weatherIssue, type Engine, type Mode } from "./phone.ts";
 import type { FrameInputs } from "./track.ts";
 
 export type Comparison = {
@@ -18,9 +18,10 @@ export type Comparison = {
 
 type Picture = { inp: FrameInputs; mode: Mode };
 
-// Add every new per-look engine field here (including weather targets).
+// Add every new per-look engine field here. The weather targets and the air map are not
+// per look: each draw sets its own fog on them, so two foggy versions share one set.
 // splats.view lives one level deeper and is saved alongside this group.
-const fields = ["layers", "effects", "effectsGlow", "glow", "glowKey", "skyDay", "bgSky", "clear", "skyQuad"] as const;
+const fields = ["layers", "effects", "effectsGlow", "glow", "glowKey", "skyDay", "bgSky", "clear", "skyQuad", "weatherProblem"] as const;
 type State = Pick<Engine, typeof fields[number]>;
 type Version = {
   id: string; state: State; view: SplatView; target: RenderTarget;
@@ -49,7 +50,7 @@ function mount(e: Engine, def: VersionDef): Version {
   const layers = e.layers.map(layer => layer.flatMap(entry =>
     entry.kind === "effect" ? [] : [{ ...entry, object: entry.captured ?? entry.object }]));
   const state: State = { layers, effects: undefined, effectsGlow: 0, glow: undefined, glowKey: undefined,
-    skyDay: undefined, bgSky: undefined, clear: 0, skyQuad: undefined };
+    skyDay: undefined, bgSky: undefined, clear: 0, skyQuad: undefined, weatherProblem: undefined };
   const view = e.splats.viewFor("compare-" + def.id, { collection: SplatCollection.EMPTY });
   const target = new RenderTarget(e.rtA.width, e.rtA.height, {
     type: UnsignedByteType, colorSpace: NoColorSpace, depthBuffer: false, generateMipmaps: false,
@@ -70,6 +71,7 @@ function mount(e: Engine, def: VersionDef): Version {
       const fx = structuredClone({ ...def.fx, items });
       state.effects = createFx(fx, fx.glowKey, e.fxModes);
       state.effects.install(layers);
+      if (state.effects.weather) state.weatherProblem = weatherIssue(e, fx);
     }
     if (state.bgSky || def.fx?.items.some(it => it.kind === "night" && it.sky)) {
       state.skyQuad = createSkyQuad(e.renderer);
@@ -137,6 +139,13 @@ export function createComparison(e: Engine, defs: VersionDef[]): Comparison {
     disposed = true;
     dropPass();
     for (const version of versions.splice(0)) release(version);
+    dropWeather();
+  }
+  function dropWeather() {
+    if (e.effects?.weather || versions.some(v => v.state.effects?.weather)) return;
+    e.weather?.dispose();
+    e.weather = undefined;
+    e.air = undefined;
   }
   try {
     for (const def of defs) versions.push(mount(e, def));
@@ -191,6 +200,7 @@ export function createComparison(e: Engine, defs: VersionDef[]): Comparison {
         release(old);
       }
       defs = updated;
+      dropWeather();
     }),
     dispose,
   };

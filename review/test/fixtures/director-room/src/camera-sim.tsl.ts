@@ -39,7 +39,7 @@ const hash12 = (p: Pair) => {
 const fragCoord = () => vec2(screenCoordinate.x, screenSize.y.sub(screenCoordinate.y));
 
 // toLinear decodes each sampled channel before the sensor integrates it.
-const toLinear = (rgb: Triple) => {
+export const toLinear = (rgb: Triple) => {
   const c = max(rgb, 0);
   return mix(c.div(12.92), pow(c.add(0.055).div(1.055), 2.4), step(0.04045, c));
 };
@@ -119,7 +119,7 @@ const toSrgb = (rgb: Triple) => {
 };
 
 // shoulder compresses highlights above 0.88.
-const shoulder = (x: Scalar) => {
+export const shoulder = (x: Scalar) => {
   const knee = float(0.88);
   const headroom = knee.oneMinus();
   return x.lessThan(knee).select(x, x.sub(knee).div(headroom).tanh().mul(headroom).add(knee));

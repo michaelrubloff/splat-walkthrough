@@ -1,9 +1,9 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { buildFilm } from "../src/film.mts";
 import type { FilmDoc, Segment } from "../src/film-types.ts";
 import { libraryForFilm } from "../src/library.mts";
-import { fieldsFor, fieldOps, fixWakeOps, deleteOps, describeChange, runEdits, editBase, planBase, nextChain, chainAfterFilm, sameFilm, KNOWN_THEMES, type Field, type Versions } from "../src/page/inspectorView.ts";
+import { fieldsFor, fieldOps, fixWakeOps, deleteOps, describeChange, runEdits, editBase, planBase, nextChain, chainAfterFilm, sameFilm, KNOWN_THEMES, type Field, type InspectorOptions, type Versions } from "../src/page/inspectorView.ts";
 import { ApiV1Error, editBody } from "../src/page/apiV1.ts";
 import { retimeOps } from "../src/retime.ts";
 import { stopsFromFilm } from "../src/page/dropView.ts";
@@ -399,4 +399,124 @@ test("sameFilm: only the same film (apart from sourceVersions and a check) may t
   assert.equal(sameFilm(a as unknown as FilmDoc, b as unknown as FilmDoc), true);
   const shifted = { ...b, timeline: { rows: [{ segments: [{ label: "y" }] }] } };
   assert.equal(sameFilm(a as unknown as FilmDoc, shifted as unknown as FilmDoc), false, "an entry moved: wait for the film swap");
+});
+
+test("an authored fog color can be dragged as linear RGB and written as a single edit", TEST_TIMEOUT, async () => {
+  const { isLiveValue } = await import("../src/page/liveValues.ts");
+  const seg = { ref: { list: "EFFECTS", index: 0 } } as Segment;
+  const film = { values: { effects: [{ kind: "fog", color: [0.1, 0.2, 0.3] }] } } as unknown as FilmDoc;
+  const field = fieldsFor(seg, film, []).find(f => f.label === "color");
+  assert.ok(field?.live);
+  assert.equal(field.kind, "color");
+  const color = [0, 0.5, 1];
+  assert.ok(isLiveValue(color));
+  assert.ok(isLiveValue(0));
+  for (const value of [null, false, "1", [0, 1], [0, 1, NaN], [1, 1, 2]]) assert.ok(!isLiveValue(value));
+  assert.deepEqual(fieldOps(seg, field, color, film), [{ op: "set", ref: seg.ref, path: ["color"], value: color }]);
+});
+
+test("fog RGB is available from the resolved track when plain entry values omit arrays", TEST_TIMEOUT, () => {
+  const seg = { ref: { list: "EFFECTS", index: 0 } } as Segment;
+  const color = [0.2, 0.4, 0.5];
+  const film = { values: { effects: [{ kind: "fog" }] }, track: { fx: { items: [{ kind: "fog", color }] } } } as unknown as FilmDoc;
+  assert.deepEqual(byPath(fieldsFor(seg, film, []), "color")?.value, color);
+});
+
+test("the inspector offers every fog number live, written or not, with its range", TEST_TIMEOUT, async () => {
+  const { WEATHER_FIELDS } = await import("../../core/src/weatherFields.ts");
+  const { setItemValue } = await import("../src/page/liveValues.ts");
+  const seg = { ref: { list: "EFFECTS", index: 0 } } as Segment;
+  const item = { kind: "fog", grow: 4, clearS: 4, amount: 1, reach: 60, low: 0.5, top: 1.8, drift: 0.25, halo: 0.3 };
+  const film = { values: { effects: [{ kind: "fog", at: 1, reach: 20 }] }, track: { fx: { items: [item] } } } as unknown as FilmDoc;
+  const fields = fieldsFor(seg, film, []);
+  assert.deepEqual(fields.map(f => f.label), ["amount", "reach", "low", "top", "drift", "halo", "grow", "clearS"]);
+  for (const field of fields) {
+    const key = field.label as "amount";
+    assert.equal(field.kind, "number");
+    assert.ok(field.live, key);
+    assert.equal(field.value, key === ("reach" as string) ? 20 : item[key], key);
+    assert.equal(field.min, WEATHER_FIELDS[key].min);
+    assert.equal(field.max, Number.isFinite(WEATHER_FIELDS[key].max) ? WEATHER_FIELDS[key].max : undefined);
+    assert.ok(setItemValue({ ...item } as never, key, field.min!), key);
+    assert.deepEqual(fieldOps(seg, field, 1, film), [{ op: "set", ref: seg.ref, path: [key], value: 1 }]);
+  }
+  // A draft has no resolved item yet, so it lists what its cue says.
+  const draft = { draftId: 3 } as Segment;
+  const requests = [{ kind: "draft", id: "d3", cue: { kind: "fog", at: 1, reach: 20 }, item: { group: "Effects", id: "fog" } }];
+  assert.deepEqual(fieldsFor(draft, film, [], requests as never).map(f => [f.label, f.value]), [["reach", 20]]);
+});
+
+/** The page's inspector on a few stand-in elements: `type` changes a field as a person would, by its label. */
+async function openInspector(t: TestContext, o: Partial<InspectorOptions> = {}) {
+  type Fake = { value: string; textContent: string; children: Fake[]; heard: Map<string, () => void> };
+  const element = () => {
+    const el = { value: "", textContent: "", children: [] as Fake[], heard: new Map<string, () => void>(), dataset: {}, classList: { add() {} },
+      append(...nodes: Fake[]) { el.children.push(...nodes); }, setAttribute() {},
+      addEventListener(name: string, fn: () => void) { el.heard.set(name, fn); } };
+    return el;
+  };
+  const texts: string[] = [];
+  Object.defineProperty(globalThis, "document", { configurable: true,
+    value: { createElement: element, createTextNode: (text: string) => { texts.push(text); return text; } } });
+  t.after(() => { Reflect.deleteProperty(globalThis, "document"); });
+  const { createInspector } = await import("../src/page/inspectorView.ts");
+  const saved: [string, unknown][] = [], live: [string, unknown][] = [];
+  const host = element();
+  const inspector = createInspector(host as never, { onDelete() {}, onSendToAgent() {},
+    onChange: (_seg, field, value) => { saved.push([field.label, value]); },
+    onLive: (_seg, field, value) => { live.push([field.label, value]); }, ...o });
+  const input = (label: string) => host.children[1].children.filter(wrap => wrap.children[0].textContent === label).at(-1)!.children.at(-1)!;
+  return { inspector, saved, live, texts, input,
+    async type(label: string, value: string) {
+      const el = input(label);
+      el.value = value;
+      for (const name of ["input", "change"]) el.heard.get(name)?.();
+      await new Promise(resolve => setImmediate(resolve));
+    } };
+}
+
+const fogBlock = { label: "fog", t0: 1, t1: 1, ref: { list: "EFFECTS", index: 0 } } as Segment;
+const fogFilm = (values: object) => ({ values: { effects: [{ kind: "fog", at: 1, ...values }] }, track: { fx: { items: [
+  { kind: "fog", grow: 4, clearS: 4, amount: 1, reach: 60, low: 0.5, top: 1.8, drift: 0.25, halo: 0.3, ...values }] } } } as unknown as FilmDoc);
+
+test("a number typed past its range moves the picture and is saved at the end of the range", TEST_TIMEOUT, async t => {
+  const { inspector, type, saved, live, input } = await openInspector(t);
+  inspector.show(fogBlock, fogFilm({}), [], []);
+  await type("amount", "7");
+  assert.deepEqual([saved, live], [[["amount", 2]], [["amount", 2]]]);
+  assert.equal(input("amount").value, "2");
+});
+
+test("the inspector refuses to leave a fog with neither fog nor mist, and puts the value back", TEST_TIMEOUT, async t => {
+  const { inspector, type, saved, live, texts, input } = await openInspector(t);
+  inspector.show(fogBlock, fogFilm({ low: 0 }), [], []);
+  await type("amount", "0");
+  assert.deepEqual(saved, []);
+  assert.deepEqual(live.at(-1), ["amount", 1]);
+  assert.equal(input("amount").value, "1");
+  assert.match(texts.at(-1)!, /Keep some fog or some mist, or delete the block/);
+  // The film on the page still says 0.5 for low until it is built again.
+  inspector.show(fogBlock, fogFilm({}), [], []);
+  await type("low", "0");
+  await type("amount", "0");
+  assert.deepEqual(saved, [["low", 0]]);
+  await type("low", "0.2");
+  await type("amount", "0");
+  assert.deepEqual(saved.slice(1), [["low", 0.2], ["amount", 0]]);
+});
+
+test("a change that was not saved does not count when the next one is checked", TEST_TIMEOUT, async t => {
+  const tried: [string, unknown][] = [];
+  const { inspector, type } = await openInspector(t, { onChange: async (_seg, field, value) => { tried.push([field.label, value]); return false; } });
+  inspector.show(fogBlock, fogFilm({ amount: 0 }), [], []);
+  await type("amount", "1");
+  await type("low", "0");
+  assert.deepEqual(tried, [["amount", 1]]);
+});
+
+test("a number outside its field's range is held to it", TEST_TIMEOUT, async () => {
+  const { inRange } = await import("../src/page/inspectorView.ts");
+  assert.deepEqual([-1, 0.4, 7].map(v => inRange({ min: 0, max: 2 }, v)), [0, 0.4, 2]);
+  assert.equal(inRange({ min: 0.05 }, 900), 900);
+  assert.equal(inRange({}, -5), -5);
 });

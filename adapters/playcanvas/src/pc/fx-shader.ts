@@ -24,6 +24,7 @@ const KIND_GLSL: Record<FxItem["kind"], () => string> = {
   dissolve: fxDissolveGlsl,
   scan: fxScanGlsl,
   night: fxNightGlsl,
+  fog: radixOnly("fog"),
   snow: fxSnowGlsl,
   unroll: fxUnrollGlsl,
   ripple: fxRippleGlsl,
@@ -51,6 +52,7 @@ const callFor = (it: FxItem, key: number): string => {
       return `fxUnrollSplat(i, t, ${f(it.t0)}, ${v3(it.from)}, ${v3(it.dir)}, ${f(it.speed)}, ${f(it.lead)}, ${f(it.zone)}, ${f(it.twist)}, ${f(it.reach)}, ${f(key)}, pos, scl, rgba, quat);`;
     case "ripple":
       return `fxRippleSplat(t, ${f(it.t0)}, ${v3(it.anchor)}, ${f(it.speed)}, ${f(it.amp)}, ${f(it.wave)}, ${f(it.life)}, pos, rgba);`;
+    case "fog":
     case "pattern":
     case "morph":
     case "formation":
@@ -76,7 +78,13 @@ export type FxShaderPatch = {
  * Capture splats run all items in order; sky PLY splats run only `FX_ON_SKY` items; procedural entities
  * unpack their per-resource index from the work buffer color and evaluate stars or snowflakes.
  */
+export function refuseWeather(fx: FxDef) {
+  const index = fx.items.findIndex(it => it.kind === "fog");
+  if (index >= 0) throw new Error(`EFFECTS[${index}] fog needs Radix on WebGPU. PlayCanvas cannot draw fog.`);
+}
+
 export function buildFxShader(fx: FxDef): FxShaderPatch {
+  refuseWeather(fx);
   const key = fx.glowKey;
   const windows = fx.items.map(fxWindow);
   const kinds = Array.from(new Set(fx.items.map((it) => it.kind)));

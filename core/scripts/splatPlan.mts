@@ -27,7 +27,7 @@ export function splatPlan(film: PlanFilm, time: number, place: number): SplatPla
   const plan: SplatPlan = { scan: [], sky: [], effects: [], leftOut: [], refused: [], glowKey: film.ring?.glow ? film.ring.glowKey : film.fx?.glowKey ?? 1 };
   items.forEach((it, i) => {
     const label = film.labels[i] ?? `effect ${i}`;
-    if (it.kind !== "morph" && !IN_SHADER.includes(it.kind)) {
+    if (it.kind !== "morph" && it.kind !== "fog" && it.kind !== "formation" && !IN_SHADER.includes(it.kind)) {
       throw new Error(`${label}: saving a ${it.kind} effect is not supported, so nothing can be saved from this film.`);
     }
     const active = fxItemActive(it, time);
@@ -41,6 +41,10 @@ export function splatPlan(film: PlanFilm, time: number, place: number): SplatPla
     }
     if (it.place !== place) return say("elsewhere", `It is in ${film.places[it.place]}.`);
     if (!active) return say("idle", "It is not playing at this moment.");
+    if (it.kind === "fog" || it.kind === "formation") {
+      leave(it.kind === "fog" ? "the fog and mist" : "the gathered splats");
+      return say("left out", FX_SAVE[it.kind].sentence);
+    }
     if (it.kind === "pattern" && it.layout) {
       const why = `${FX_SAVE.pattern.volumetric.sentence} Saving it is not supported yet.`;
       plan.refused.push(`${label}: ${why}`);

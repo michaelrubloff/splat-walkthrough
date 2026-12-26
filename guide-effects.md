@@ -13,6 +13,7 @@ none of this and renders exactly as it always did.
 | `scan` | a wall of light sweeps along a direction; behind it the capture shows as bare colored points | a point, a direction, a speed, a depth |
 | `night` | day falls to night; what is picked by color lights up and throws its light; stars; a sky backdrop | how long the fall takes; optional `pick`, `stars`, `sky` |
 | `snow` | flakes fall round the lens and snow settles on what faces up, with a cold haze | how long it takes to settle |
+| `fog` | distant things fade into the air, and low mist lies on the ground and drifts | `reach`, the meters at which about a third of the view is left; `amount: 0` for mist alone, `low: 0` for fog alone |
 | `unroll` | beyond a front that runs away along an axis, the place is wrung round it and thinned to nothing | a point on the axis, a direction, a speed |
 | `ripple` | rings of waves run out across the floor; floor, walls and ceiling rise and fall, then settle | a point on the floor, a speed, a height, a wavelength, a life |
 | `pattern` | bends, folds or recolors one scan around a point | a displacement `mode`, `at` and `from` |
@@ -50,7 +51,13 @@ none of this and renders exactly as it always did.
 - **People.** An effect that thins or moves what stands in front (dissolve, scan, unroll) shows what was hidden
   behind it. People frozen in a capture are checked by projection into every frame, never by "hidden behind a
   column" (`[frozen-people]`).
-- **PlayCanvas** draws the six kinds from `dissolve` through `ripple` in a one-place film (with or without a sky file) using `--dof splat` or
+- **Fog and mist** (`fog`) need Radix on WebGPU, one place, and no graphics in the film; `fxcheck` and the review
+  window name what stands in the way. Export the track, then run `tools/airmap.py`: it maps the ground, the roofs and
+  the color of the air into `public/air.json`. Without the map the ground is flat and nothing counts as covered.
+  Under a roof the distance fog is 60 % thinner, so an indoor place with open entries keeps some of it. Low mist is
+  the same indoors and out. In the review window, select the block to set its numbers; the picture follows as you
+  change them.
+- **PlayCanvas** draws `dissolve`, `scan`, `night`, `snow`, `unroll` and `ripple` in a one-place film (with or without a sky file) using `--dof splat` or
   `--dof off`, with `tools/pc_render.py --mode meter --res meter --debug-opts noFx=true` for metering (`[pc-fx]`).
   Proved on one street scan at 1080p and 4K (6K/8K effects and whole-walk effects renders are untested). Preflight and
   the page refuse effects in a multi-place or portal film, effects combined with graphics inside the scan, `--dof post`,

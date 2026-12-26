@@ -1,4 +1,5 @@
 /** Version 1. Validate without normalizing: a fit must be able to restore exact authored values. */
+import { WEATHER_FIELDS, type WeatherField } from "./weatherFields.ts";
 import { FIELD_CLASS } from "./lookFields.ts";
 import { PATTERN_RANGES } from "./morphlab/defaults.ts";
 import { PATTERN_MODES, REVEAL_FIELDS } from "./morphlab/modes.ts";
@@ -17,7 +18,7 @@ export type LooksFile = {
 
 type Kind = Exclude<FxCue["kind"], "morph">;
 type Night = Extract<FxCue, { kind: "night" }>;
-type Style<C> = C extends FxCue ? Omit<C, "at" | "back" | "dawn" | "melt" | "place" | "look" | "from" | "dir" | "stars" | "pick">
+type Style<C> = C extends FxCue ? Omit<C, "at" | "back" | "dawn" | "melt" | "clear" | "place" | "look" | "from" | "dir" | "stars" | "pick">
   & { start?: number }
   & ("from" extends keyof C ? { from: "lens" | "ahead" | "floor" | "route" } : unknown)
   & ("dir" extends keyof C ? { dir: "gaze" | "route" } : unknown)
@@ -108,7 +109,7 @@ const rawFields = (kind: Kind) => Object.keys(FIELD_CLASS[kind]).filter(k => k !
 const allFields = [...new Set(kinds.flatMap(rawFields))];
 const roots = (fields: string[]) => [...new Set(fields.map(f => f.split(".")[0]))];
 const required: Record<Kind, string[]> = {
-  dissolve: ["from", "speed", "reach"], scan: ["from", "dir", "speed", "depth"], night: ["fall"], snow: ["grow"],
+  dissolve: ["from", "speed", "reach"], scan: ["from", "dir", "speed", "depth"], night: ["fall"], snow: ["grow"], fog: [],
   unroll: ["from", "dir", "speed"], ripple: ["from", "speed", "amp", "wave", "life"], pattern: ["from", "mode"],
 };
 
@@ -143,12 +144,13 @@ function field(key: string, value: unknown, path: string, raw: boolean) {
     case "above": case "pick.above": return number(value, path, -MAX_LOOK_SIZE, MAX_LOOK_SIZE);
     case "from": return raw ? vector(value, path) : choice(value, path, ["lens", "ahead", "floor", "route"]);
     case "dir": return raw ? vector(value, path, 2) : choice(value, path, ["gaze", "route"]);
-    case "at": case "back": case "dawn": case "melt": return time(value, path, false);
+    case "at": case "back": case "dawn": case "clear": case "melt": return time(value, path, false);
     case "place":
       if (typeof value === "string") return string(value, path);
       if (!Number.isInteger(value) || Number(value) < 0) fail(path, "expected a place name or index");
       return;
     case "pick.at": return vector(value, path);
+    case "color": return vector(value, path, 3, 0, 1);
     case "box": return vector(value, path, 3, 1, MAX_LOOK_SIZE);
     case "pick.facing": return vector(value, path, 2);
     case "pick.rgb": case "pick.lit": return vector(value, path, 3, 0);
@@ -170,7 +172,11 @@ function field(key: string, value: unknown, path: string, raw: boolean) {
   }
 }
 
-function group(key: string, value: unknown, path: string, fields: string[], raw: boolean) {
+function group(key: string, value: unknown, path: string, fields: string[], raw: boolean, kind?: Kind) {
+  if (kind === "fog" && Object.hasOwn(WEATHER_FIELDS, key) && !["at", "clear", "color"].includes(key)) {
+    const { min, max } = WEATHER_FIELDS[key as WeatherField];
+    return number(value, path, min, max);
+  }
   if (fields.includes(key)) return field(key, value, path, raw);
   const children = fields.filter(k => k.startsWith(key + ".")).map(k => k.split(".")[1]);
   const obj = object(value, path, children);
@@ -225,7 +231,8 @@ export function readLook(raw: unknown, name: string): Look {
     if ("colors" in e && "colours" in e) fail(p, "use only colors");
     if ("sky" in e && "background" in look) fail(p, "background cannot be set beside a night sky");
     for (const k of required[kind]) if (!(k in e)) fail(p + "." + k, "required field");
-    for (const [k, v] of Object.entries(e)) if (k !== "kind") group(k, v, p + "." + k, fields, false);
+    for (const [k, v] of Object.entries(e)) if (k !== "kind") group(k, v, p + "." + k, fields, false, kind);
+    if (kind === "fog" && e.amount === 0 && e.low === 0) fail(p, "amount and low cannot both be zero");
   }
   return raw as Look;
 }
@@ -243,7 +250,7 @@ export function checkSet(value: unknown, path: string, effects?: LookEffect[]) {
     const fields = entry ? rawFields(entry.kind) : allFields;
     if (!fields.includes(k) && !roots(fields).includes(k)) fail(p, `allowed fields are ${fields.join(", ")}`);
     if (k.includes(".") && key.slice(0, key.lastIndexOf(".")) in set) fail(p, "set the whole object or its fields separately");
-    group(k, v, p, fields, true);
+    group(k, v, p, fields, true, entry?.kind);
   }
 }
 
