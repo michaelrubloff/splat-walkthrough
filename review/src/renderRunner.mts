@@ -16,6 +16,7 @@ import {
   parseProgressLine,
   UNKNOWN_ENGINE_REASON,
 } from "./renderPlan.mts";
+import { childPath, renderPythonAdvice, renderPythonChoice, type RenderPythonDeps } from "./renderPython.mts";
 import type {
   MachineFacts,
   RenderChoiceId,
@@ -170,6 +171,7 @@ export type RenderRunnerDeps = {
   exitFinalizeDelayMs?: number;
   now?: () => number;
   platform?: string;
+  python?: RenderPythonDeps;
 };
 
 export type StartRenderResult =
@@ -185,9 +187,9 @@ export type RevealRenderResult =
   | { ok: false; status: number; error: string };
 
 export type RenderRunner = {
-  plan: (film: FilmDoc) => Promise<RenderPlan>;
+  plan: (film: FilmDoc, look?: string) => Promise<RenderPlan>;
   state: () => RenderState;
-  start: (film: FilmDoc, choice: RenderChoiceId, force: boolean) => Promise<StartRenderResult>;
+  start: (film: FilmDoc, choice: RenderChoiceId, force: boolean, look?: string) => Promise<StartRenderResult>;
   cancel: () => Promise<RenderState>;
   dismiss: () => DismissRenderResult;
   reveal: () => Promise<RevealRenderResult>;
@@ -426,6 +428,10 @@ export const createRenderRunner = (
     gpuIndex: number;
     startedAtIso: string;
     startedAtMs: number;
+    look?: string;
+    /** When the counted pass began. A look can meter first, and that pass prints its own frame counts. */
+    countedFromMs: number;
+    metering: boolean;
     canceling: boolean;
     /** Set when the cancel timeout gave up waiting: a late exit must not touch newer state or files. */
     abandoned: boolean;
@@ -459,7 +465,8 @@ export const createRenderRunner = (
     let etaSeconds: number | null = null;
     if (job.frame > 0 && job.totalFrames > 0 && elapsedRaw > 0) {
       const remaining = Math.max(0, job.totalFrames - job.frame);
-      etaSeconds = Math.round((elapsedRaw / job.frame) * remaining);
+      const counted = Math.max(0, (nowFn() - job.countedFromMs) / 1000);
+      etaSeconds = Math.round((counted / job.frame) * remaining);
     }
     return {
       status: "running",
@@ -505,7 +512,14 @@ export const createRenderRunner = (
   const handleOutputLine = (job: ActiveJob, rawLine: string, recordLine: boolean): void => {
     if (recordLine) {
       pushLastLine(job, rawLine);
+      // tools/render_look.py names each pass as it starts
+      if (job.look && /^look: (metering|rendering)$/.test(rawLine)) {
+        job.metering = rawLine === "look: metering";
+        job.countedFromMs = nowFn();
+        return;
+      }
     }
+    if (job.metering) return;
     const progress = parseProgressLine(job.engine, rawLine, job.totalFrames);
     if (!progress) return;
     const nextFrame = Math.max(job.frame, progress.frame);
@@ -637,15 +651,17 @@ export const createRenderRunner = (
     job.gpuTimer.unref();
   };
 
-  const plan = async (film: FilmDoc): Promise<RenderPlan> => {
+  const plan = async (film: FilmDoc, look?: string): Promise<RenderPlan> => {
     const machine = await machineFn(root);
-    return computeProjectRenderPlan(root, film, machine, { reservedOutputs: abandonedOutputs });
+    const python = renderPythonChoice(root, machine.platform, deps?.python).exe;
+    return computeProjectRenderPlan(root, film, machine, { look, python, reservedOutputs: abandonedOutputs });
   };
 
   const start = async (
     film: FilmDoc,
     choice: RenderChoiceId,
     force: boolean,
+    look?: string,
   ): Promise<StartRenderResult> => {
     if (closed) {
       return { ok: false, status: 503, error: "The review server is stopping." };
@@ -671,7 +687,7 @@ export const createRenderRunner = (
     });
 
     try {
-      const renderPlan = await plan(film);
+      const renderPlan = await plan(film, look);
       if (closed) {
         return { ok: false, status: 503, error: "The review server is stopping." };
       }
@@ -721,6 +737,9 @@ export const createRenderRunner = (
         detached: platform !== "win32",
         windowsHide: true,
       };
+      const env = deps?.python?.env ?? process.env;
+      const path = childPath(renderPlan.machine.platform, env.PATH);
+      if (path !== env.PATH) spawnOpts.env = { ...env, PATH: path };
       const child = spawnFn(chosen.command.command, chosen.command.args, spawnOpts);
       const trackedPid = typeof child.pid === "number" && child.pid > 0 ? child.pid : null;
       if (trackedPid !== null && spawnFn === defaultSpawn) {
@@ -749,6 +768,9 @@ export const createRenderRunner = (
         gpuIndex,
         startedAtIso: new Date(startedAtMs).toISOString(),
         startedAtMs,
+        look: renderPlan.look,
+        countedFromMs: startedAtMs,
+        metering: false,
         canceling: false,
         abandoned: false,
         lastLines: [],
@@ -820,6 +842,9 @@ export const createRenderRunner = (
         }
 
         if (spawnErr) {
+          const python = renderPythonChoice(root, renderPlan.machine.platform, deps?.python);
+          const missing = (spawnErr as NodeJS.ErrnoException).code === "ENOENT" && chosen.command?.command === python.exe;
+          const reason = missing ? renderPythonAdvice(python, renderPlan.machine.platform) : spawnErr.message;
           pushLastLine(job, spawnErr.message);
           cleanupPartialOutputs(job.absOutPath);
           broadcast({
@@ -828,7 +853,7 @@ export const createRenderRunner = (
             label: job.label,
             engine: job.engine,
             outputFile: job.outputFile,
-            message: spawnErr.message,
+            message: reason,
             exitCode: null,
             lastLines: [...job.lastLines],
             elapsedSeconds,
@@ -901,6 +926,7 @@ export const createRenderRunner = (
             peakGpuMemoryMiB: job.peakGpuDeltaMiB,
             outputBytes,
             outputFile: job.outputFile,
+            ...(job.look && { look: job.look }),
           });
         } catch {
           // Do not fail a completed render if history could not be written.

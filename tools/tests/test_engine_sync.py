@@ -29,6 +29,55 @@ class ProjectTests(unittest.TestCase):
         self.run_tool("new_scan.py", "--name", name, "--engine", engine, "--ply", self.ply)
         return self.folder / name
 
+    def run_code(self, code, *args):
+        result = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); " + code,
+                                 ROOT / "tools", *args], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def key(self, project):
+        return self.run_code("import deps; print(deps.install_key(sys.argv[2]))", project).strip()
+
+    def test_sync_retires_only_the_unmodified_engine_archive(self):
+        project = self.make_project("remotion")
+        fresh = self.key(project)
+        current, = (project / "vendor/radix").glob("*.tgz")
+        old = current.with_name("sparkjsdev-radix-0.0.1-f8a3c62.tgz")
+        current.rename(old)
+        for filename in ("package.json", "package-lock.json"):
+            path = project / filename
+            path.write_bytes(path.read_bytes().replace(current.name.encode(), old.name.encode()))
+        # Stand in for the bytes of the retired release without shipping a second archive.
+        sync = """import engine_sync, hashlib
+from pathlib import Path
+engine_sync.RETIRED_VENDOR = {"vendor/radix/" + sys.argv[3]: hashlib.sha256(b"old build").hexdigest()}
+engine_sync.sync(Path(sys.argv[2]).resolve(), sys.argv[4] == "preview")
+"""
+        old.write_bytes(b"old build")
+        user = old.with_name("sparkjsdev-radix-9.9.9-abcdef0.tgz")
+        user.write_bytes(b"private")
+        preview = self.run_code(sync, project, old.name, "preview")
+        self.assertIn(old.name, preview)
+        self.assertEqual(old.read_bytes(), b"old build")
+        self.assertFalse(current.exists())
+        self.run_code(sync, project, old.name, "apply")
+        self.assertFalse(old.exists())
+        self.assertEqual(user.read_bytes(), b"private")
+        self.assertEqual(self.key(project), fresh)
+        old.write_bytes(b"my edited copy")
+        self.assertIn("0 files changed", self.run_code(sync, project, old.name, "apply"))
+        self.assertEqual(old.read_bytes(), b"my edited copy")
+
+    def test_engine_key_ignores_unrelated_vendor_files_but_tracks_the_pinned_archive(self):
+        project = self.make_project("hyperframes")
+        fresh = self.key(project)
+        archive, = (project / "vendor/radix").glob("*.tgz")
+        archive.with_name("private.tgz").write_bytes(b"keep")
+        archive.with_name("my-notes.txt").write_bytes(b"keep")
+        self.assertEqual(self.key(project), fresh)
+        archive.write_bytes(b"changed")
+        self.assertNotEqual(self.key(project), fresh)
+
     def test_new_scan_copies_vendor(self):
         for engine in ("remotion", "hyperframes"):
             with self.subTest(engine=engine):
@@ -44,6 +93,26 @@ class ProjectTests(unittest.TestCase):
                 source = ROOT / "adapters" / engine
                 self.assertEqual((project / tarball).read_bytes(), (source / tarball).read_bytes())
                 self.assertTrue((project / "vendor/radix/NOTICE.md").is_file())
+
+    def test_projects_get_the_bundled_fonts(self):
+        fonts = {path.relative_to(ROOT / "core").as_posix(): path.read_bytes()
+                 for path in (ROOT / "core/src/fonts").iterdir()}
+        self.assertEqual(sum(name.endswith(".woff2") for name in fonts), 4)
+        self.assertEqual(sum("/OFL-" in name for name in fonts), 2)
+        code = ("from project_files import starter_entries; "
+                "print('\\n'.join(path.as_posix() for path in starter_entries(sys.argv[2])))")
+        self.assertLessEqual(fonts.keys(), set(self.run_code(code, ROOT / "core").splitlines()))
+        for engine in ("remotion", "hyperframes", "playcanvas"):
+            with self.subTest(engine=engine):
+                project = self.make_project(engine)
+                for name, content in fonts.items():
+                    self.assertEqual((project / name).read_bytes(), content, name)
+                    (project / name).unlink()  # as in a project made before the fonts were bundled
+                (project / "src/fonts").rmdir()
+                changed = self.run_tool("engine_sync.py", project).stdout.splitlines()
+                self.assertEqual(set(changed[:-1]), set(fonts))
+                for name, content in fonts.items():
+                    self.assertEqual((project / name).read_bytes(), content, name)
 
     def test_sync_and_dry_run(self):
         project = self.make_project("remotion")
@@ -166,6 +235,20 @@ class ProjectTests(unittest.TestCase):
         self.assertIn(".gitignore", self.run_tool("engine_sync.py", project).stdout.splitlines())
         for path in self.SCREEN_FILES:
             self.assertTrue(self.ignored(project, path), path)
+
+    def test_a_project_ignores_logos(self):
+        """A figure's logo is the user's own picture (gfx-add --logo): never committed, in a new project or an updated one."""
+        logo = "public/logos/note1-gather.png"
+        for engine in ("remotion", "hyperframes", "playcanvas"):
+            with self.subTest(engine=engine):
+                self.assertTrue(self.ignored(self.make_project(engine), logo))
+        project = self.folder / "Remotion"
+        gitignore = project / ".gitignore"
+        gitignore.write_text("\n".join(line for line in gitignore.read_text(encoding="utf-8").splitlines() if "logos" not in line) + "\n",
+                             encoding="utf-8")
+        self.assertFalse(self.ignored(project, logo))
+        self.run_tool("engine_sync.py", project)
+        self.assertTrue(self.ignored(project, logo))
 
     def test_unknown_adapter(self):
         result = self.run_tool("engine_sync.py", self.folder, check=False)

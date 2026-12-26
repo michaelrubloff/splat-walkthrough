@@ -24,6 +24,18 @@ ported from Morph Lab by VibrantNebula (MIT), version 0.8.29.
 https://github.com/VibrantNebula/3DGS_Morphlab
 The ported source files include the MIT license.
 
+The font files in core/src/fonts are not under the Apache License. They are
+under the SIL Open Font License 1.1, unmodified, and stay under it:
+
+    Archivo: Copyright 2020 The Archivo Project Authors
+    (https://github.com/Omnibus-Type/Archivo)
+
+    Source Sans 3: Copyright 2010-2020 Adobe (http://www.adobe.com/), with
+    Reserved Font Name 'Source'. All Rights Reserved. Source is a trademark
+    of Adobe in the United States and/or other countries.
+
+The license texts, sources and hashes are beside the files.
+
 The neon sign's letters (core/src/kinds/strokeFontData.ts) use the Hershey
 Simplex font (Roman Simplex, 95 glyphs of ASCII 32-126) as single-stroke
 centerlines. Source:

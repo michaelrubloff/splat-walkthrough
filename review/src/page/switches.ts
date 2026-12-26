@@ -1,5 +1,6 @@
 import type { Shape } from "../../../core/src/shape.ts";
 import type { FilmDoc } from "../film-types.ts";
+import { lookPreview, shownFilm } from "./lookPreview.ts";
 import { hasFilmKeys } from "./liveValues.ts";
 import { previewFilm, readStoredSize, storeSize, windowSizePx, type WindowSize } from "./previewShape.ts";
 import type { View } from "./view.ts";
@@ -37,6 +38,7 @@ export const createSwitches = (kind: "radix" | "spark", project: FilmDoc, o: Opt
   if (kind === "spark") return null;
   let size = readStoredSize(o.storage, o.startSize);
   let shape = project.track.shape ?? "16:9";
+  const look = lookPreview();
   let preview = project;
   let busy = false;
   let pending = Promise.resolve();
@@ -54,7 +56,7 @@ export const createSwitches = (kind: "radix" | "spark", project: FilmDoc, o: Opt
   const choose = (nextShape: Shape, nextSize: WindowSize) => change(async () => {
     if (nextSize === size && nextShape === shape) return;
     const view = o.view()!;
-    const next = previewFilm(project, nextShape);
+    const next = previewFilm(shownFilm(project, look.id), nextShape);
     const previousSize = size;
     if (view.hasGraphics) {
       // The mount reads the active preview and may fall back from 4K to 1080p.
@@ -82,6 +84,9 @@ export const createSwitches = (kind: "radix" | "spark", project: FilmDoc, o: Opt
     get size() { return size; },
     get shape() { return shape; },
     get film() { return preview; },
+    get look() { return look.id; },
+    incoming: look.incoming,
+    setLook: (id: string | null) => preview = previewFilm(look.select(project, id), shape),
     get projectShape() { return project.track.shape ?? "16:9"; },
     get previewing() { return shape !== this.projectShape; },
     get message() { return this.previewing ? `Previewing ${shape}. The project is ${this.projectShape}.` : ""; },
@@ -105,15 +110,15 @@ export const createSwitches = (kind: "radix" | "spark", project: FilmDoc, o: Opt
     useShape: () => change(async () => {
       if (shape === (project.track.shape ?? "16:9")) return;
       project = await o.save(shape);
-      preview = project;
-      o.view()?.setFilm(project);
+      preview = look.update(project);
+      o.view()?.setFilm(preview);
       o.saved(project);
     }),
     setProject: (next: FilmDoc) => {
       const previousShape = project.track.shape ?? "16:9";
       if (shape === previousShape) shape = next.track.shape ?? "16:9";
       project = next;
-      preview = previewFilm(project, shape);
+      preview = previewFilm(look.update(project), shape);
       if (previousShape !== (project.track.shape ?? "16:9")) o.changed();
       return preview;
     },

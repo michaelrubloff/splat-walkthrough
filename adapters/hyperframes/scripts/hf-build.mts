@@ -3,7 +3,8 @@
 // assets/app.js (src/hf/app.ts + the shared phone camera + the track, bundled) and assets/scene.ply (a hard link to
 // public/scene.ply, re-made if that link has been pointed at another file: [ply-copy]). A film of several places
 // (the track's `film`) gets a link for every place's file, under the names the track gives them. A screen's frames
-// (public/screens/<name>/, tools/screenframes.py) are linked into assets/screens/ the same way.
+// (public/screens/<name>/, tools/screenframes.py) are linked into assets/screens/ the same way. The licenses of the
+// fonts inside app.js are copied to assets/fonts/, so they go where the folder goes.
 //
 //   --track <file>       the camera track to render; default tools/out/track.json (node scripts/export-track.mts)
 //   --res <tier>         meter | preview | 1080p | 4K | 6K | 8K for the track's shape (default 1080p)
@@ -13,7 +14,7 @@
 //   --debug <k=v,...>    diagnostics (src/phone.ts EngineDebug), e.g. maxSh=0,clear=16711935,noDof=true; a JSON
 //                        value passes as JSON, e.g. whitePlate={"at":{"u":1,"v":2,"y":0.1}} (scripts/debugOptions.ts)
 //   --allow-software-gpu let the page draw on a software renderer instead of stopping ([hf-gpu])
-import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { build } from "esbuild";
 import { heightForWidth, parseShape, parseSizeTier, shapeSize, widthForHeight } from "../src/shape.ts";
@@ -32,6 +33,7 @@ const track = JSON.parse(readFileSync(trackPath, "utf8")) as {
   fps: number;
   frameCount: number;
   shape?: unknown;
+  fx?: { items: { kind: string }[] };
   film?: { places: { files: string[] }[] };
 };
 if (track.format !== "splat-walkthrough-track") throw new Error(`${trackPath} is not a camera track`);
@@ -90,6 +92,11 @@ for (const file of files) {
   if (!existsSync(link)) linkSync(ply, link);
 }
 
+const air = resolve(root, "public/air.json");
+const airLink = resolve(comp, "assets/air.json");
+if (existsSync(airLink)) unlinkSync(airLink);
+if (track.fx?.items.some(item => item.kind === "fog") && existsSync(air)) linkSync(air, airLink);
+
 // the screens' frames: assets/screens/ mirrors public/screens/, file by file (a frame extracted again is a new file)
 const screens = resolve(root, "public/screens");
 rmSync(resolve(comp, "assets/screens"), { recursive: true, force: true });
@@ -109,9 +116,17 @@ await build({
   format: "iife",
   target: "es2022",
   alias: { "splat-track": trackPath },
+  loader: { ".woff2": "dataurl" }, // src/fonts/: inside the page, so a render needs no network
   outfile: resolve(comp, "assets/app.js"),
   logLevel: "warning",
 });
+
+// the fonts inside app.js may only be passed on with their copyright notices and license texts
+const licenses = resolve(root, "src/fonts");
+mkdirSync(resolve(comp, "assets/fonts"), { recursive: true });
+for (const file of readdirSync(licenses)) {
+  if (file === "NOTICE.md" || /^OFL-.+\.txt$/.test(file)) copyFileSync(resolve(licenses, file), resolve(comp, "assets/fonts", file));
+}
 
 // Film time is frame / fps; the composition is exactly as long as the track.
 const duration = track.frameCount / track.fps;

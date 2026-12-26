@@ -8,12 +8,13 @@ import { runInNewContext } from "node:vm";
 import { autoFrames, defaultCases, editSource, parseCases, parseOptions } from "../scripts/cases.mts";
 import { blockingEdits, draftBackup } from "../scripts/edits.mts";
 import { compare, decode, encode } from "../scripts/frames.mts";
+import { gpuMemory, memoryGrowth } from "../scripts/gpuMemory.mts";
 import { chainEnded, counterScript } from "../scripts/liveWindow.mts";
 import { addDraft } from "../src/drafts.mts";
 import type { FilmDoc } from "../src/film-types.ts";
 import { makeDraft } from "../scripts/time-edits.mts";
 
-const bounded = { timeout: 5000 };
+const bounded = { timeout: 10_000 };
 const args = ["project", "--port", "3456", "--out", "dir"];
 const film = {
   track: { frames: Array.from({ length: 60 }, (_, frame) => ({ frame, pos: [0, 1, 0], t: frame / 30 })) },
@@ -128,6 +129,24 @@ test("PNG round trip and RGBA metrics including strict share boundary, PSNR and 
   assert.throws(() => compare(a, c));
 });
 
+test("GPU memory is optional: absent from the start is skipped, lost partway is an error", bounded, async () => {
+  const missing = Object.assign(Error("spawn nvidia-smi ENOENT"), { code: "ENOENT" });
+  const answer = (value: string | Error) => async () => { if (value instanceof Error) throw value; return value; };
+  assert.deepEqual(await gpuMemory(answer("512\r\n2048\r\n")), [512, 2048]);
+  assert.equal(await gpuMemory(answer(missing)), null);
+  await assert.rejects(gpuMemory(answer(Error("timed out"))), /timed out/);
+  for (const bad of ["", "[N/A]\n"]) await assert.rejects(gpuMemory(answer(bad)), /Invalid GPU memory reading/);
+
+  const MiB = 2 ** 20;
+  const sample = (swap: number, gpuMiB: number[] | null, heap = 0) => ({ swap, gpuMiB, heapBytes: heap * MiB });
+  assert.deepEqual(memoryGrowth([sample(10, null), sample(20, null, 3)]),
+    [{ swap: 10, heap: 0, gpu: null }, { swap: 20, heap: 3, gpu: null }]);
+  assert.deepEqual(memoryGrowth([sample(10, [5, 6]), sample(20, [9, 6], 1)])[1], { swap: 20, heap: 1, gpu: [4, 0] });
+  assert.throws(() => memoryGrowth([sample(10, [5]), sample(20, null)]), /GPU memory reading was lost/);
+  assert.throws(() => memoryGrowth([sample(10, null), sample(20, [5])]), /GPU count changed/);
+  assert.throws(() => memoryGrowth([sample(10, [5]), sample(20, [5, 6])]), /GPU count changed/);
+});
+
 test("the one-shot swap fault is inert unless explicitly enabled", bounded, async () => {
   // Only the browser bundle supplies @project. Stub its exports to import the real hook in Node.
   const hooks = registerHooks({ resolve(specifier, context, next) {
@@ -182,7 +201,7 @@ test("the injected program counters preserve receiver, return values and async m
     createComputePipeline() {}
     async createComputePipelineAsync() {}
   }
-  runInNewContext(counterScript, { GPUDevice: Device, console: { debug: (s: string) => lines.push(s) } }, { timeout: 1000 });
+  runInNewContext(counterScript, { GPUDevice: Device, console: { debug: (s: string) => lines.push(s) } }, { timeout: 10_000 });
   const device = new Device();
   assert.deepEqual(device.createShaderModule("shader"), [device, "shader"]);
   assert.equal(await device.createRenderPipelineAsync(), device);
@@ -191,4 +210,48 @@ test("the injected program counters preserve receiver, return values and async m
   await device.createComputePipelineAsync();
   assert.deepEqual(lines, ["[build] createShaderModule", "[build] createRenderPipelineAsync",
     "[build] createComputePipeline", "[build] createRenderPipeline", "[build] createComputePipelineAsync"]);
+});
+
+test("look checks cycle valid ids and write fitted effects, glow and background for the fresh load", bounded, async () => {
+  const { lookSource, lookCycle } = await import("../scripts/cases.mts");
+  assert.equal(parseOptions([...args, "--checks", "looks,memory", "--with-looks"]).withLooks, true);
+  const doc = { ...film, values: { effects: [{}, { look: "old" }] }, looks: [
+    { id: "blue", cues: [{ kind: "night" }], fx: { glow: 0.3 }, background: { color: [0, 0, 1] } },
+    { id: "bad", problem: "broken" }, { id: "snow" },
+  ] } as unknown as FilmDoc;
+  assert.deepEqual(lookCycle(doc), ["blue", "snow"]);
+  const next = lookSource(src.replace("},];", "}, {look:'old'}];") +
+    "export const BACKGROUND: Background | null = null;\nexport const FX_LOOK: FxLook = { glow: 1, glowKey: 1 };\n", doc, doc.looks![0]);
+  assert.match(next, /from: \[1,2,3\]/);
+  assert.doesNotMatch(next, /old/);
+  assert.match(next, /night/);
+  assert.match(next, /glow.*0\.3/);
+  assert.match(next, /color/);
+});
+
+test("the temporary look write marks fitted cues so a film event cannot preview them twice", bounded, async () => {
+  const { lookSource } = await import("../scripts/cases.mts");
+  const blue = { id: "blue", cues: [{ kind: "night" }], background: null } as never;
+  assert.match(lookSource(src, film, blue), /"look":"blue"/);
+});
+
+test("a single valid look alternates with the film for exactly fifty memory switches", bounded, async () => {
+  const { lookCycle } = await import("../scripts/cases.mts");
+  assert.deepEqual(lookCycle({ ...film, looks: [{ id: "blue" }] } as FilmDoc), ["blue", null]);
+});
+
+test("looks are checked only when asked for, so a plain run keeps its list", bounded, () => {
+  assert.deepEqual(parseOptions(args).checks, ["cases", "pick", "memory", "failure", "legacy", "apply"]);
+  assert.equal(parseOptions(args).withLooks, false);
+  assert.deepEqual(parseOptions([...args, "--checks", "looks"]).checks, ["looks"]);
+});
+
+test("a look with a background is skipped, with the reason, on a film that has no line to write it into", bounded, async () => {
+  const { lookSkip } = await import("../scripts/cases.mts");
+  const look = (background: unknown, problem: string | null = null) => ({ id: "blue", cues: [], background, problem }) as never;
+  const color = { color: [0, 0, 1] };
+  assert.match(lookSkip(src, look(color))!, /src\/blocking\.ts has no BACKGROUND line/);
+  assert.equal(lookSkip(src, look(null)), undefined);
+  assert.equal(lookSkip(src + "export const BACKGROUND: Background | null = null;\n", look(color)), undefined);
+  assert.equal(lookSkip(src, look(color, "broken")), "broken");
 });

@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import sys
+import threading
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -375,18 +376,33 @@ def offline():
     sys.addaudithook(deny)
 
 
+def watch_parent():
+    # Only the controller owns the write end. EOF also works after a hard kill.
+    try:
+        os.read(0, 1)
+    finally:
+        os._exit(1)
+
+
 def main(path):
+    from objects_model import lock, worker_slot
+
     offline()
     if path.stat().st_size > MAX_JOB:
         raise ValueError("oversize job")
     job = json.loads(path.read_bytes())
     check(job)
-    try:
-        execute(job, path.parent)
-    except Exception as exc:
-        if job["mode"] == "test":
-            sys.exit("Self-test failed. " + " ".join(str(exc).split())[:64])
-        raise
+    with lock(worker_slot(Path(job["weights"]).parent)):
+        print("worker ready", flush=True)
+        if os.read(0, 1) != b"1":
+            sys.exit("Controller stopped before worker startup.")
+        threading.Thread(target=watch_parent, daemon=True).start()
+        try:
+            execute(job, path.parent)
+        except Exception as exc:
+            if job["mode"] == "test":
+                sys.exit("Self-test failed. " + " ".join(str(exc).split())[:64])
+            raise
 
 
 def execute(job, folder):

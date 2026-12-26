@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import type { Comparison, ComparisonModule, Cut, VersionDef } from "@project/compare.ts";
 import * as projectFxlib from "@project/fxlib.ts";
 import * as projectGlow from "@project/glow.tsl.ts";
 import * as projectPhone from "@project/phone.ts";
@@ -31,8 +32,10 @@ import { enginePathFor, type EnginePath } from "./enginePath.ts";
 import { createFrameRunner } from "./frameRunner.ts";
 import { rayOf, roomOf } from "./noteData.ts";
 import { createResizeQueue } from "./resizeQueue.ts";
-import { createFxSwap, type ScanTables } from "./remount.ts";
+import { createFxSwap, refreshAir, type ScanTables } from "./remount.ts";
 import { checkAllocation, createRadixResize, useLiveLight } from "./radixResize.ts";
+import type { MeasureResult, MeasureSpec } from "./measure.ts";
+import { createSharpener } from "./sharpen.ts";
 import { createSortLoop } from "./sortLoop.ts";
 
 export type { BenchResult, RadixBenchResult, SparkBenchResult };
@@ -66,10 +69,20 @@ const { takeTables, syncEffectsGlow, replaceEffects, warmEffects } = projectPhon
   typeof import("../../../core/src/phone.ts"), "takeTables" | "syncEffectsGlow" | "replaceEffects" | "warmEffects"
 >>;
 export type ViewOptions = {
+  onNotices?: (notices: string[]) => void;
+  compare?: ComparisonModule;
+  exactOnly?: boolean;
+  backend?: "webgl2";
   preloaded?: ScanTables;
   stamps?: FilmDoc["scanStamps"];
   scanWorkers?: projectPhone.EngineOptions["scanWorkers"];
   scanCache?: ReturnType<typeof import("./scanCache.ts").createScanCache>;
+  /** The first scan's name in scan/, for a page that ships another form of it (page/stand). */
+  scanFile?: string;
+  /** Show a saved scan's base color first. The caller must call View.sharpen after the first picture. */
+  baseFirst?: boolean;
+  /** Only for scripts/measure-speed.mts (timing.ts, measureOptions). */
+  measure?: { backend?: "webgl2" };
 };
 
 export const LIVE_SORT_TRIES = 0;
@@ -95,8 +108,21 @@ export type LiveTickResult = {
 };
 
 export type View = {
+  compare?: {
+    set(defs: VersionDef[]): Promise<void>;
+    draw(frame: number, mode: Mode, cut: Cut): Promise<void>;
+    recut(cut: Cut): Promise<void>;
+    readonly draws: number;
+    gpuBytes(): number | null;
+  };
   enginePath: EnginePath;
   readonly liveLight?: boolean;
+  /** The picture lacks view-dependent color, which is still loading. The canvas readers and bench wait for it. */
+  readonly sharpening?: boolean;
+  /** Finish the scan behind the first picture. The caller draws again afterwards. */
+  sharpen?: () => Promise<void>;
+  /** Resolves once the canvas holds the full picture. Never await it inside a queued operation. */
+  complete?: () => Promise<void>;
   backend?: "webgpu" | "webgl2";
   notices: string[];
   drawLive: (frame: number, mode: Mode) => Promise<void>;
@@ -109,6 +135,7 @@ export type View = {
   /** The canvas as a JPEG data URL (for stills sent to the agent). */
   canvasJpeg: (maxSide?: number) => Promise<string>;
   bench: (frames: number[], mode: Mode) => Promise<BenchResult>;
+  measure?: (spec: MeasureSpec) => Promise<MeasureResult>;
   canvasThumbJpeg: (targetWidth?: number) => Promise<string>;
   sortsPerSecond: () => number;
   sortError: () => string | null;
@@ -116,13 +143,14 @@ export type View = {
   resize?: (size: [number, number], film?: FilmDoc) => Promise<void>;
   setFilm: (film: FilmDoc) => void;
   /** Change one Morph Lab value of the effect at `fxIndex` (an index into the film's fx items) now, without a reload. */
-  setLiveValue: (fxIndex: number, key: string, value: number) => void;
+  setLiveValue: (fxIndex: number, key: string, value: number | number[]) => void;
   /** Take the live values of these fx items (the new film's) onto the items the engine reads. */
   applyValues: (items: FxItem[]) => void;
   setBackground: (bg: Background | null) => Promise<void>;
   pick: (frame: number, px: number, py: number) => Promise<PickResult | null>;
   dispose: () => Promise<void>;
   tables?: () => ScanTables;
+  refreshAir?: () => Promise<void>;
   swapFx?: (film: FilmDoc) => Promise<void>;
   canSwapFx?: boolean;
   canRemount?: boolean;
@@ -151,6 +179,16 @@ const yieldToPaint = (): Promise<void> =>
     window.requestAnimationFrame(() => window.setTimeout(finish, 0));
     window.setTimeout(finish, 50);
   });
+
+// A message, not a timer: a hidden window's timers wait a second each, and a scan can take fifty turns.
+const yieldTurn = () => new Promise<void>(resolve => {
+  const { port1, port2 } = new MessageChannel();
+  port1.onmessage = () => {
+    port1.close();
+    resolve();
+  };
+  port2.postMessage(0);
+});
 
 /**
  * The source canvas as a picture the 2D canvas can draw. A WebGPU canvas drawn straight into a 2D canvas comes out
@@ -199,13 +237,13 @@ const createRadixView = async (
   const makeEngine = projectPhone.createEngine ?? projectPhone.getEngine;
   const canReloadInPlace = typeof projectPhone.createEngine === "function";
   // The engine's own copy: it reads its effect values from these items every frame, and the page's film must stay the file's values.
-  let liveFx = structuredClone(currentFilm.track.fx);
+  let liveFx = opts?.compare ? undefined : structuredClone(currentFilm.track.fx);
   timing?.open("mount-start");
   const engine = (await makeEngine({
     width,
     height,
     host,
-    plyUrl: scanUrl("scene.ply"),
+    plyUrl: scanUrl(opts?.scanFile ?? "scene.ply"),
     ...(opts?.scanWorkers && { scanWorkers: opts.scanWorkers }),
     ...(opts?.scanCache && { scanCache: opts.scanCache }),
     fileUrl: (file) => scanUrl(file),
@@ -214,12 +252,20 @@ const createRadixView = async (
     film: currentFilm.track.film,
     fx: liveFx,
     ...(takeTables && { stamps: opts?.stamps ?? currentFilm.scanStamps, preloaded: opts?.preloaded }),
-    fit: needsFit(GFX),
+    fit: !opts?.compare && needsFit(GFX),
+    hasGraphics: !opts?.compare && GFX.items.length > 0,
+    // Fitted graphics take their light from the whole scan when they are built.
+    ...(opts?.baseFirst && !needsFit(GFX) && { baseFirst: true }),
+    ...(timing && { onMark: timing.open }),
+    ...((opts?.backend || opts?.measure) && {
+      debug: { ...(opts.backend && { backend: opts.backend }), ...(opts.measure && { profile: true, ...opts.measure }) },
+    }),
     onGpu: (info) => {
       console.log(`[review] gpu: ${info.backend}, software=${info.software}, adapter=${info.adapter}`);
     },
   })) as RadixEngine;
   timing?.open("engine-ready");
+  if (opts?.measure) (engine.renderer.inspector as { active?: boolean }).active = false; // until measure asks for GPU times
 
   engine.renderer.domElement.style.objectFit = "contain";
 
@@ -259,7 +305,7 @@ const createRadixView = async (
 
   let gfx: Gfx | null = null;
   let gfxUnavailable = false;
-  if (GFX.items.length > 0) {
+  if (!opts?.compare && GFX.items.length > 0) {
     const beforeChildren = new Set(engine.scene.children);
     try {
       gfx = await buildGfx(engine, resolveGfx(GFX, filmCamOf(currentFilm.track)));
@@ -280,6 +326,7 @@ const createRadixView = async (
   }
 
   const notices: string[] = [];
+  const currentNotices = () => engine.weatherProblem ? [engine.weatherProblem, ...notices] : notices;
   if (!supportsRadixResize) notices.push("This project's phone engine cannot switch size or shape.");
   if (engine.gpu.backend === "webgl2") {
     notices.push(WEBGL2_FALLBACK_NOTICE);
@@ -302,11 +349,53 @@ const createRadixView = async (
   let currentSize = size;
   let lastFrame = 0;
   let lastMode: Mode = "final";
+  const sharpener = createSharpener({
+    stage: engine.stage, enqueue: enqueueOp, redraw: () => redraw(currentFilm), pause: yieldTurn,
+  });
+  let comparison: Comparison | undefined;
+  let compare: View["compare"];
+  let lastCut: Cut;
+  // createPageBuild drops this entire block from the review window.
+  splatComparePage: if (opts?.compare) {
+    let definitions: VersionDef[] = [];
+    let previousDraws = 0;
+    compare = {
+      set: defs => enqueueOp(async () => {
+        const changed = defs.flatMap((d, i) => JSON.stringify(d) === JSON.stringify(definitions[i]) ? [] : [i]);
+        if (comparison && defs.length === definitions.length && changed.length <= 1) {
+          if (changed.length) await comparison.replace(changed[0], defs[changed[0]]);
+        } else {
+          previousDraws += comparison?.draws ?? 0;
+          comparison?.dispose();
+          comparison = undefined;
+          comparison = opts.compare!.createComparison(engine, defs);
+        }
+        definitions = defs;
+      }),
+      draw: (frame, mode, cut) => enqueueOp(async () => {
+        await checkAllocation(engine, () => comparison!.draw(frameInput(frame), mode, cut));
+        lastFrame = frame;
+        lastMode = mode;
+        lastCut = cut;
+      }),
+      recut: cut => enqueueOp(async () => {
+        await checkAllocation(engine, () => comparison!.recut(cut));
+        lastCut = cut;
+      }),
+      get draws() { return previousDraws + (comparison?.draws ?? 0); },
+      gpuBytes: () => {
+        const memory = engine.renderer.info.memory as { total?: number };
+        return memory.total ?? null;
+      },
+    };
+  }
   const redraw = async (doc: FilmDoc) => {
     const input = doc.track.frames[Math.min(lastFrame, doc.track.frames.length - 1)];
     if (!input) throw new Error("The film has no frames.");
+    splatComparePage: if (comparison) return comparison.draw(input, lastMode, lastCut ?? { kind: "swipe", at: 0.5 });
     await gfxAt(gfx, input.frame / doc.track.fps);
     await renderFrame(engine, input, lastMode);
+    sharpener.drawn();
     timing?.draw(input.t ?? input.film?.t ?? input.frame / doc.track.fps);
   };
   const resizing = createRadixResize(engine, projectPhone.reviewOptics, redraw, syncEffectsGlow);
@@ -315,6 +404,7 @@ const createRadixView = async (
     engine, enqueue: enqueueOp, warm: warmEffects,
     replace: fault ? (...args) => { fault(engine); return replaceEffects(...args); } : replaceEffects,
     setLive: fx => { liveFx = fx; },
+    onWeatherProblem: () => opts?.onNotices?.(currentNotices()),
     redraw: async doc => {
       await redraw(doc);
       currentFilm = doc;
@@ -330,6 +420,7 @@ const createRadixView = async (
       const t0 = performance.now();
       await renderFrame(engine, inp, req.mode);
       lastDrawMs = performance.now() - t0;
+      sharpener.drawn();
       timing?.draw(inp.t ?? inp.film?.t ?? inp.frame / currentFilm.track.fps);
     });
     lastFrame = Math.max(0, Math.round(req.frame));
@@ -339,10 +430,14 @@ const createRadixView = async (
 
   return {
     enginePath: "radix",
+    ...(compare && { compare }),
     hasGraphics: GFX.items.length > 0,
     get liveLight() { return resizing.liveLight; },
+    get sharpening() { return sharpener.sharpening; },
+    sharpen: sharpener.run,
+    complete: () => sharpener.complete(async () => {}),
     backend: engine.gpu.backend,
-    notices,
+    get notices() { return currentNotices(); },
 
     drawLive: async (frame: number, mode: Mode): Promise<void> => {
       await runner.tick({ frame, mode });
@@ -372,15 +467,15 @@ const createRadixView = async (
     },
 
     canvasPng: (): Promise<string> =>
-      enqueueOp(async () => {
+      sharpener.complete(async () => {
         return engine.renderer.domElement.toDataURL("image/png");
       }),
 
     canvasJpeg: (maxSide = 1600): Promise<string> =>
-      enqueueOp(async () => makeCappedJpeg(engine.renderer.domElement, width, height, maxSide)),
+      sharpener.complete(async () => makeCappedJpeg(engine.renderer.domElement, width, height, maxSide)),
 
     bench: (frames: number[], mode: Mode): Promise<BenchResult> =>
-      enqueueOp(async () => {
+      sharpener.complete(async () => {
         runner.cancelPending();
         return runRadixBench({
           engine,
@@ -393,8 +488,27 @@ const createRadixView = async (
         });
       }),
 
+    ...(opts?.measure && {
+      measure: async (spec: MeasureSpec) => {
+        const { measureFrames } = await import("./measure.ts");
+        const light = (on: boolean) => resizing.draw(currentSize, currentFilm, on, () => redraw(currentFilm));
+        return sharpener.complete(() => measureFrames({
+          engine, gfx, light,
+          restore: () => light(wantsLiveLight(currentSize)),
+          draw: async frame => {
+            const input = frameInput(frame);
+            const start = performance.now();
+            await gfxAt(gfx, input.frame / currentFilm.track.fps);
+            const drawing = performance.now();
+            await renderFrame(engine, input, "final");
+            return { ms: performance.now() - drawing, updateMs: drawing - start };
+          },
+        }, spec));
+      },
+    }),
+
     canvasThumbJpeg: (targetWidth = 320): Promise<string> =>
-      enqueueOp(async () => {
+      sharpener.complete(async () => {
         return makeThumbJpeg(engine.renderer.domElement, width, height, targetWidth);
       }),
 
@@ -467,10 +581,12 @@ const createRadixView = async (
 
     dispose: async (): Promise<void> => {
       opts?.scanCache?.dispose();
+      sharpener.stop();
       runner.cancelPending();
       await runner.idle();
       await enqueueOp(async () => {
         try {
+          splatComparePage: comparison?.dispose();
           resizing.dispose();
           projectPhone.disposeEngine?.(engine);
         } catch {
@@ -485,6 +601,10 @@ const createRadixView = async (
     canRemount: typeof takeTables === "function",
     canSwapFx: !!swapFx,
     swapFx,
+    refreshAir: () => enqueueOp(async () => {
+      const input = frameInput(lastFrame);
+      await refreshAir(engine, input.t ?? input.film?.t ?? input.frame / currentFilm.track.fps, () => redraw(currentFilm));
+    }),
     canReloadInPlace,
     canvas: engine.renderer.domElement,
     gl: engine.gpu.adapter,
@@ -806,6 +926,6 @@ export const createView = async (
 ): Promise<View> => {
   const path = enginePathFor(projectPhone);
   return path === "radix"
-    ? createRadixView(host, film, size, px => useLiveLight(path, px, isPlaying()), opts)
+    ? createRadixView(host, film, size, px => !opts?.exactOnly && !opts?.compare && useLiveLight(path, px, isPlaying()), opts)
     : createSparkView(host, film, size, opts);
 };

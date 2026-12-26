@@ -1,7 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { EditConflictError, editProjectFile, fileVersion, retryWhileBusy } from "./filmEdit.mts";
 
 export type HistoryStep = {
@@ -36,7 +36,11 @@ export type History = {
   onUndoAgent(cb: (requestId: string) => void): void;
 };
 
-type WindowHistory = History & { expectWrite(rel: string, after: string | null): () => void };
+type WindowHistory = History & {
+  expectWrite(rel: string, after: string | null): () => void;
+  observe(rels: string[]): void;
+  flushNewFiles(): void;
+};
 
 type Change = HistoryStep["files"][number];
 type Snapshot = { hash: string; binary: boolean };
@@ -45,10 +49,23 @@ type Snapshot = { hash: string; binary: boolean };
 const roots = ["src"];
 const maxSteps = 500;
 const stepsAfterPruning = 400;
+const maxPendingMs = 1_000;
+// Explicit outside scans can also catch an atomic save, a swap file, a backup or a lock.
+const temporaryName = /\.tmp(?:\.|$)|\.sw[a-p]$|~$|\.lock$|^sed\w{6}$|^\.?#/i;
 const hashPattern = /^[0-9a-f]{64}$/;
 export const outsideLabel = "file changed outside the window";
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const posix = (rel: string) => rel.replaceAll("\\", "/");
+
+/** Null when the path is gone: an edit's temp file is renamed away between the scan seeing it and reading it. */
+function unlessGone<T>(read: () => T): T | null {
+  try {
+    return read();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+}
 
 function replaceFile(path: string, contents: string | Buffer) {
   const temp = join(dirname(path), randomUUID() + ".tmp");
@@ -130,6 +147,10 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
   if (serial !== lastId) replaceFile(lastIdPath, String(serial));
   let reopen: ((requestId: string) => void) | undefined;
   const known = new Map<string, Snapshot>();
+  const pending = new Map<string, number>();
+  function defer(rel: string) {
+    if (!pending.has(rel)) pending.set(rel, performance.now());
+  }
   const expected = new Map<string, { after: string | null }>();
 
   function canonicalName(input: string) {
@@ -138,24 +159,35 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
     const key = name.toLowerCase();
     if (key === "src") return key;
     for (const rel of known.keys()) if (rel.toLowerCase() === key) return rel;
+    for (const rel of pending.keys()) if (rel.toLowerCase() === key) return rel;
     for (const rel of expected.keys()) if (rel.toLowerCase() === key) return rel;
     return name;
   }
 
   // Directory rename notifications can name only the directory. Compare both
   // its current descendants and the remembered descendants that disappeared.
-  function scan(rels: string[]) {
+  function scan(rels: string[], watching = false) {
     const found = new Map<string, Snapshot | null>();
     function visit(rel: string) {
       if (rel !== "src" && !coveredPath(rel)) return;
       const path = join(root, rel);
       const stat = lstatSync(path, { throwIfNoEntry: false });
+      // A watcher can report create and write separately before a rename. Neither confirms a new file.
+      if (watching && stat?.isFile() && !known.has(rel)) {
+        defer(rel);
+        found.delete(rel);
+        return;
+      }
       if (stat?.isDirectory()) {
         // By the name the history knows: on Windows a case-only rename (Foo.ts to foo.ts) is then no change, instead of
         // a delete and a create whose undo the case-insensitive file system refuses.
-        for (const entry of readdirSync(path)) visit(canonicalName(rel + "/" + entry));
+        for (const entry of unlessGone(() => readdirSync(path)) ?? []) visit(canonicalName(rel + "/" + entry));
       } else if (stat?.isFile()) {
-        const bytes = readFileSync(path);
+        const bytes = unlessGone(() => readFileSync(path));
+        if (!bytes) {
+          found.set(rel, null);
+          return;
+        }
         const hash = digest(bytes);
         const binary = bytes.includes(0) || !isUtf8(bytes);
         if (!binary && !existsSync(join(blobs, hash))) replaceFile(join(blobs, hash), bytes);
@@ -166,8 +198,10 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
     }
     for (const input of new Set(rels.map(canonicalName))) {
       if (input !== "src" && !coveredPath(input)) continue;
-      for (const rel of known.keys()) {
-        if (rel === input || rel.startsWith(input + "/")) found.set(rel, null);
+      for (const paths of [known.keys(), pending.keys()]) {
+        for (const rel of paths) {
+          if (rel === input || rel.startsWith(input + "/")) found.set(rel, null);
+        }
       }
       // A named event may arrive from a nested directory that has since
       // become a link. Apply the same no-follow policy as a full tree scan.
@@ -226,10 +260,19 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
   }
 
   function record(rels: string[], who: HistoryStep["who"], label: string, requestId: string | null = null, caller?: string) {
-    const updates = scan(rels);
+    return recordChanges(scan(rels), who, label, requestId, caller);
+  }
+
+  function recordChanges(updates: Map<string, Snapshot | null>, who: HistoryStep["who"], label: string, requestId: string | null, caller?: string) {
     const files: Change[] = [];
     for (const [rel, next] of updates) {
       const before = known.get(rel);
+      const seen = pending.delete(rel);
+      if (!seen && who === "outside" && !before && next && temporaryName.test(basename(rel))) {
+        defer(rel);
+        updates.delete(rel);
+        continue;
+      }
       const after = next?.hash ?? null;
       const intent = expected.get(rel);
       if (intent && who === "outside" && intent.after === after) {
@@ -242,6 +285,11 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
       }
     }
     if (!files.length) return null;
+    // An edit can import a file just created. Undo must remove the import first.
+    if (pending.size && files.some(f => f.before !== null)) {
+      const created = [...pending.keys()].filter(rel => !temporaryName.test(basename(rel)));
+      if (created.length) record(created, "outside", outsideLabel);
+    }
     const step = makeStep(files, who, label, requestId, caller);
     const pruned = append(step);
     remember(updates);
@@ -250,9 +298,14 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
     return structuredClone(step);
   }
 
+  function flushNewFiles() {
+    if (pending.size) record([...pending.keys()], "outside", outsideLabel);
+  }
+
   function groupAsAgent(sinceStepId: number, requestId: string, label: string, caller?: FoldCaller | readonly FoldCaller[]): GroupResult {
     // Closing a request and grouping its writes may run before fs.watch.
     record(roots, "outside", outsideLabel);
+    flushNewFiles();
     // Per caller, the newest of its own steps that folds in (no limit for the closing caller).
     const upTo = new Map<string, number>();
     for (const c of (caller === undefined ? [] : typeof caller === "string" || !Array.isArray(caller) ? [caller] : caller) as FoldCaller[]) {
@@ -375,7 +428,14 @@ export function openHistory(projectDir: string, onChange?: () => void): WindowHi
   collectBlobs();
 
   return {
-    record, groupAsAgent, undo,
+    record, groupAsAgent, undo, flushNewFiles,
+    observe(rels) {
+      recordChanges(scan(rels, true), "outside", outsideLabel, null);
+      // Continuous events restart the watcher's quiet timer. Confirm only names old enough to be due.
+      const due = performance.now() - maxPendingMs;
+      const expired = [...pending.keys()].filter(rel => pending.get(rel)! <= due);
+      if (expired.length) record(expired, "outside", outsideLabel);
+    },
     list: (limit = steps.length) => structuredClone(steps.slice().reverse().slice(0, Math.max(0, limit))),
     lastStepId: () => steps.at(-1)?.id ?? 0,
     onUndoAgent(cb: (requestId: string) => void) { reopen = cb; },

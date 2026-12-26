@@ -128,6 +128,48 @@ class CleanTests(unittest.TestCase):
         write(nm / ".cache" / "webpack" / "bundle.pack", b"b" * 400)
         return nm
 
+    def test_preview_copies_go_and_every_other_scan_in_their_folder_stays(self):
+        folder = self.project / "review/out/preview-scans"
+        mark = "comment splat-walkthrough preview copy, not for final renders\n"
+
+        def scan(name, mark=mark, record=True, **changes):
+            data = f"ply\nformat binary_little_endian 1.0\n{mark}element vertex 1\nend_header\n".encode()
+            path = write(folder / name, data)
+            if record:
+                write(folder / (name + ".json"), json.dumps(
+                    {"format": "splat-walkthrough-preview-scan", "bytes": len(data)} | changes))
+            return path
+        mine = [scan("scene.ply"), scan("big hall.ply")]
+        linked = scan("linked.ply")
+        os.link(linked, self.folder / "second-name.ply")
+        kept = [linked, scan("own.ply", mark=""), scan("no-record.ply", record=False), scan("other-size.ply", bytes=7),
+                scan("other-format.ply", format="x"), write(folder / "notes.txt", "mine")]
+        before = files(self.project)
+        code, out, _ = run(self.project, "--caches")
+        self.assertEqual((code, files(self.project)), (0, before))
+        self.assertIn("review/out/preview-scans/ (reduced copies", out)
+        code, out, err = run(self.project, "--caches", "--older-than", 1, "--apply")
+        self.assertTrue(all(p.exists() for p in mine), "made today")
+        code, out, err = run(self.project, "--caches", "--apply", "--json")
+        self.assertEqual(code, 0, err)
+        row, = [r for r in json.loads(out)["projects"][0]["rows"] if "preview-scans" in r["what"]]
+        self.assertEqual((row["items"], row["freed"]), (2, row["bytes"]))
+        for path in mine:
+            self.assertFalse(path.exists() or path.with_name(path.name + ".json").exists())
+        self.assertTrue(all(p.exists() for p in kept))
+
+    def test_a_preview_folder_that_is_a_link_is_not_searched(self):
+        tool = (ROOT / "core/tools/scanin.py").read_text(encoding="utf-8")
+        self.assertIn(f"PREVIEW_MARK = b{json.dumps(clean.PREVIEW_MARK.decode())}  #", tool, "both name one mark")
+        real = self.folder / "elsewhere"
+        data = b"ply\n" + clean.PREVIEW_MARK + b"element vertex 0\nend_header\n"
+        write(real / "scene.ply", data)
+        write(real / "scene.ply.json", json.dumps({"format": "splat-walkthrough-preview-scan", "bytes": len(data)}))
+        (self.project / "review/out").mkdir(parents=True, exist_ok=True)
+        deps.make_link(real, self.project / "review/out/preview-scans")
+        self.assertEqual(run(self.project, "--caches", "--apply")[0], 0)
+        self.assertTrue((real / "scene.ply").exists())
+
     def shared_node_modules(self):
         install = self.folder / "store" / "remotion-0123456789abcdef"
         write(install / "node_modules" / "remotion" / "index.js", b"r" * 700)
@@ -196,6 +238,23 @@ class CleanTests(unittest.TestCase):
                 after = files(project)
                 removed = {k for k in before if k not in after}
                 self.assertEqual(removed, {p.relative_to(project).as_posix() for p in made[category]})
+
+    def test_the_capture_views_go_and_the_capture_record_stays(self):
+        plain = run(self.project, "--json")[1]
+        made = write(self.project / "tools" / "out" / "capture" / "pairs.json", "{}")
+        self.assertEqual(clean.plan(self.project, ["drafts"])[0], [])  # not this tool's folder without the tool
+        made.unlink()
+        made.parent.rmdir()
+        write(self.project / "tools" / "capture.py", "#\n")
+        record = write(self.project / "capture" / "capture.json", "{}")
+        self.assertEqual(run(self.project, "--json")[1], plain)
+        write(made, "{}")
+        before = files(self.project)
+        code, out, err = run(self.project, "--drafts", "--apply")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(set(before) - set(files(self.project)), {"tools/out/capture/pairs.json"})
+        self.assertFalse(made.parent.exists())
+        self.assertTrue(record.is_file())
 
     def test_clean_keeps_other_films_linked_scan_cache_readable(self):
         capture = self.project / "public/scene.ply"

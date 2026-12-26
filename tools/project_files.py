@@ -34,6 +34,20 @@ def starter_entries(source):
                     yield path
 
 
+def scene_scans(scene):
+    """Yield (place index, key, name) for each splat file src/scene.json names in public/, beside scene.ply itself."""
+    places = scene.get("places") or []
+    for index, place in enumerate([scene, *places]):
+        for key in ("file", "sky") if index else ("sky",):
+            if place.get(key):
+                yield index, key, place[key]
+
+
+def is_plain_name(name):
+    """The rule scripts/hf-build.mts has for a file in public/, without the two names that are folders."""
+    return isinstance(name, str) and re.fullmatch(r"[\w.-]+", name, re.A) is not None and name not in (".", "..")
+
+
 PACKAGE_NAMES = {"package.json": 1, "package-lock.json": 2}
 
 

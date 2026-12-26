@@ -6,6 +6,9 @@ PlayCanvas on a 10.9M-splat scan: 0.48 s a frame at the default, 0.33 s with thi
 This runs a command and, every half second until it ends, raises the priority class of the command and every process
 it starts. Everywhere else it just runs the command.
 
+While the command runs the computer does not go to sleep by itself, on Windows and macOS. The display may still turn
+off, and closing a laptop's lid still puts it to sleep.
+
     python -I tools/prio.py -- npx remotion render Walkthrough out/x.mp4 ...        # any render command
     python -I tools/prio.py --class high -- <command ...>                            # normal | above (default) | high
 
@@ -65,25 +68,52 @@ def _raise(pids, cls):
             k.CloseHandle(h)
 
 
+def _execution_state(flags):
+    """Windows keeps the state per thread: set and clear it from the same one."""
+    import ctypes
+    ctypes.WinDLL("kernel32").SetThreadExecutionState(ctypes.c_uint(flags))
+
+
+def keep_awake(pid, platform, start=subprocess.Popen):
+    """On macOS, start the helper that prevents idle sleep. It ends by itself when `pid` does."""
+    if platform != "darwin":
+        return
+    try:
+        start(["/usr/bin/caffeinate", "-i", "-w", str(pid)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+              stderr=subprocess.DEVNULL)
+    except OSError:
+        pass  # the render matters more
+
+
 def run(args, cls=DEFAULT, **popen_kw):
     """Like subprocess.run, keeping the process and its children at the given priority class on Windows."""
     args = [str(x) for x in args]
     if os.name == "nt" and args and not os.path.isabs(args[0]):
         args = [shutil.which(args[0]) or args[0]] + args[1:]   # npx -> npx.cmd
     p = subprocess.Popen(args, **popen_kw)
+    keep_awake(p.pid, sys.platform)
     stop = threading.Event()
+    keeper = None
     if os.name == "nt":
         value = CLASSES[cls]
+        def awake(flags):
+            try: _execution_state(flags)
+            except Exception: pass
         def keep():
+            awake(0x80000001)      # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
             while not stop.is_set():
                 try: _raise(_tree(p.pid), value)
                 except Exception: pass
                 stop.wait(0.5)
-        threading.Thread(target=keep, daemon=True).start()
+            awake(0x80000000)      # ES_CONTINUOUS alone clears it
+        keeper = threading.Thread(target=keep, daemon=True)
+        keeper.start()
     try:
         out, err = p.communicate()
     finally:
         stop.set()
+        if keeper:
+            keeper.join(5)
     return subprocess.CompletedProcess(args, p.returncode, out, err)
 
 

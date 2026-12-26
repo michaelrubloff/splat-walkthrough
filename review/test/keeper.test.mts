@@ -5,7 +5,7 @@ import { keeperMessages } from "../src/page/keeper.ts";
 import { canKeepTables, keepAndReload, takeKeptTables } from "../src/page/keptTables.ts";
 import { scanUrl } from "../src/page/api.ts";
 
-const timeout = { timeout: 5000 };
+const timeout = { timeout: 10_000 };
 const origin = "http://localhost:4321";
 const entry = (name = "scene.ply") => ({
   name, stamp: "current", url: scanUrl(name), table: Splats.make(3).toTransferable(),

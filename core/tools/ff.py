@@ -103,7 +103,7 @@ def start():
     os.chdir(ROOT)
     for s in (sys.stdout, sys.stderr):
         try:
-            s.reconfigure(line_buffering=True)
+            s.reconfigure(line_buffering=True, errors="backslashreplace")
         except (AttributeError, ValueError):
             pass
 

@@ -7,8 +7,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import type { FilmDoc } from "../src/film-types.ts";
+import { loadRenderHistory } from "../src/renderPlan.mts";
 import { createRenderRunner, GPU_SAMPLE_INTERVAL_MS } from "../src/renderRunner.mts";
 import type { MachineFacts, RenderState } from "../src/render-types.ts";
+import { eventually } from "./helpers.mts";
 
 const makeProject = (): { dir: string; film: FilmDoc } => {
   const parent = mkdtempSync(join(tmpdir(), "render-runner-"));
@@ -180,26 +182,98 @@ test("GPU memory sampler skips ticks while a previous sample is in flight and re
     rmSync(resolve(dir, ".."), { recursive: true, force: true });
   });
 
+  // The test moves the sampler's clock itself: 15 ms, then one turn of the event loop for the sample to settle.
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const turn = () => new Promise((r) => setImmediate(r));
+  const ticks = async (n: number) => {
+    for (let i = 0; i < n; i++) {
+      t.mock.timers.tick(15);
+      await turn();
+    }
+  };
   const started = await runner.start(film, "preview", false);
     assert.equal(started.ok, true);
 
-    // Wait long enough for several 15 ms ticks while call #2 is blocked.
-    await new Promise((r) => setTimeout(r, 90));
+    await ticks(6); // while call #2 is blocked
     assert.equal(callNum, 2, "ticks while previous sample is pending must be skipped");
     assert.equal(maxInFlight, 1, "at most one GPU sample may be in flight at once");
 
     // Release slow sample, then let call #3 (sync throw) and call #4 (+3200 MiB) run.
     releaseSlowSample!();
-    await new Promise((r) => setTimeout(r, 90));
-    assert.ok(callNum >= 4, `expected sampling to resume after slow sample and error (got ${callNum} calls)`);
+    await turn();
+    await ticks(2);
+    assert.equal(callNum, 4, "sampling resumes after the slow sample and the error, one call a tick");
     assert.equal(maxInFlight, 1, "GPU samples must never overlap");
 
     const outAbs = resolve(dir, "review", "out", "preview_v1.mp4");
     writeFileSync(outAbs, Buffer.alloc(1024, 1));
     childRef!.emit("close", 0);
-    await new Promise((r) => setTimeout(r, 20));
+    t.mock.timers.reset();
+    await eventually("the render to be done", () => states.some((s) => s.status === "done"));
 
     const done = states.find((s) => s.status === "done");
     assert.ok(done && done.status === "done");
     assert.equal(done.peakGpuMemoryMiB, 3200);
+});
+
+const lookFilm = (film: FilmDoc): FilmDoc => ({ ...film, looks: [{ id: "blue", name: "Blue", cues: [], background: null,
+  fxKey: "blue", repaintKey: null, report: [], problem: null }] });
+const LOOK_LINES = { metering: "look: metering", rendering: "look: rendering" };
+
+test("a look's metering pass does not count as film progress or skew the time left", { timeout: 15_000 }, async (t) => {
+  const { dir, film } = makeProject();
+  const child = Object.assign(new EventEmitter(), { pid: 4, stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true });
+  let now = 1_000_000;
+  const runner = createRenderRunner(dir, () => {}, {
+    spawn: (() => child as unknown as ChildProcess) as never,
+    killProcessTree: async () => { child.emit("close", 1); },
+    getMachineFacts: async () => MACHINE, sampleGpuUsedMiB: async () => null, now: () => now,
+  });
+  t.after(async () => { await runner.close(); rmSync(resolve(dir, ".."), { recursive: true, force: true }); });
+  assert.equal((await runner.start(lookFilm(film), "final", false, "blue")).ok, true);
+  const say = async (line: string) => { child.stdout.write(line + "\n"); await new Promise(r => setImmediate(r)); };
+  const running = () => runner.state() as Extract<RenderState, { status: "running" }>;
+  await say(LOOK_LINES.metering);
+  await say("Rendered 300/300");
+  assert.equal(running().frame, 0);
+  now += 100_000;
+  await say(LOOK_LINES.rendering);
+  now += 10_000;
+  await say("Rendered 100/300");
+  assert.equal(running().frame, 100);
+  assert.equal(running().elapsedSeconds, 110);
+  assert.equal(running().etaSeconds, 20);
+});
+
+test("a finished look render is recorded as the look's, with the engine's own exit status on failure", { timeout: 15_000 }, async (t) => {
+  const { dir, film } = makeProject();
+  const make = () => Object.assign(new EventEmitter(), { pid: 5, stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true });
+  let child = make();
+  const runner = createRenderRunner(dir, () => {}, {
+    spawn: (() => (child = make()) as unknown as ChildProcess) as never,
+    killProcessTree: async () => { child.emit("close", 1); },
+    getMachineFacts: async () => MACHINE, sampleGpuUsedMiB: async () => null,
+  });
+  t.after(async () => { await runner.close(); rmSync(resolve(dir, ".."), { recursive: true, force: true }); });
+  const started = await runner.start(lookFilm(film), "final", false, "blue");
+  assert.ok(started.ok && started.state.status === "running");
+  writeFileSync(join(dir, started.state.outputFile), "movie");
+  child.emit("close", 0);
+  assert.equal(runner.state().status, "done");
+  assert.equal(loadRenderHistory(dir)[0].look, "blue");
+  runner.dismiss();
+  assert.ok((await runner.start(lookFilm(film), "final", false, "blue")).ok);
+  child.stdout.write("the page stopped\n");
+  await new Promise(r => setImmediate(r));
+  child.emit("close", 7);
+  const failed = runner.state();
+  assert.ok(failed.status === "failed");
+  assert.equal(failed.exitCode, 7);
+  assert.deepEqual(failed.lastLines, ["the page stopped"]);
+  runner.dismiss();
+  const plain = await runner.start(film, "final", false);
+  assert.ok(plain.ok && plain.state.status === "running");
+  writeFileSync(join(dir, plain.state.outputFile), "movie");
+  child.emit("close", 0);
+  assert.equal("look" in loadRenderHistory(dir)[1], false);
 });

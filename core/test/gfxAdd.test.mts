@@ -892,12 +892,12 @@ test("CLI previews, writes, and edits from saved inputs without measuring again"
   const savedBeforeStills = readFileSync(savedPath, "utf8");
   const beforeStills = calls().length;
   const stills = run("--stills-only");
-  assert.equal(stills.status, 0, stills.stderr);
+  assert.equal(stills.status, 1, stills.stderr);
   assert.match(stills.stdout, /not in pieces\.json: hand \(left as is\)/);
+  assert.match(stills.stdout, /FAIL - covered while read/);
   const rerender = calls().slice(beforeStills);
-  assert.equal(rerender.length, 1);
-  assert.equal(rerender[0][1], "tools/gfxstills.py");
-  const rerenderTiles: typeof tiles = JSON.parse(rerender[0][3]);
+  assert.deepEqual(rerender.map(a => a[1]), ["scripts/export-gfx.mts", "tools/gfxcover.py", "tools/gfxstills.py"]);
+  const rerenderTiles: typeof tiles = JSON.parse(rerender[2][3]);
   assert.ok(rerenderTiles.filter(t => t.check === "ground").every(t => t.frame === groundDone));
   assert.ok(rerenderTiles.every(t => t.check !== "light" && t.piece !== "hand"));
   assert.ok(rerenderTiles.some(t => t.check === "ground" && t.exclude?.length === 1), JSON.stringify(rerenderTiles));
@@ -1641,4 +1641,385 @@ test("CLI reads vclear's whole profile, hangs from a deck over a floor click, si
 test("parseArgs takes --src for the piece it follows", timeout, () => {
   assert.equal(parseArgs(["--note", "2", "--kind", "screen", "--src", "C:/clips/a.mp4"]).pieces[0].src, "C:/clips/a.mp4");
   assert.throws(() => parseArgs(["--src", "a.mp4"]), /Start a piece with --note or --at before --src/);
+});
+
+test("CLI lets an unposted label write on uneven ground using the walk floor in its heading, while a placard or --post stops; --set t0 keeps saved sizes", { timeout: 120_000 }, async t => {
+  const review = fileURLToPath(new URL("../../review/", import.meta.url));
+  const root = mkdtempSync(join(review, ".gfx-add-task3-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(new URL("../src/", import.meta.url), join(root, "src"), { recursive: true });
+  const fixture = join(review, "test/fixtures/radix-room/src");
+  cpSync(join(fixture, "generated"), join(root, "src/generated"), { recursive: true });
+  copyFileSync(join(fixture, "scene.json"), join(root, "src/scene.json"));
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(new URL("../scripts/gfx-add.mts", import.meta.url), join(root, "scripts/gfx-add.mts"));
+  mkdirSync(join(root, "review"));
+  const write = (file: string, value: unknown) => writeFileSync(join(root, file), JSON.stringify(value));
+  const note1 = { id: 1, t: 2.5, frame: 75, text: "object", point: { u: 3, v: -1, y: 1.5 }, where: { u: -4, v: 5 } };
+  const note2 = { id: 2, t: 2.5, frame: 75, text: "floor", point: { u: 3, v: -1, y: 0 }, where: { u: -4, v: 5 } };
+  write("review/notes.json", { notes: [note1, note2] });
+  write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
+  write("src/place.json", sheet);
+  const { PLACEHOLDER: _, ...brand } = JSON.parse(readFileSync(join(root, "src/brand.json"), "utf8"));
+  write("src/brand.json", brand);
+  writeFileSync(join(root, "STATE.md"), "- Approved by the user: motion v3, script");
+  writeFileSync(join(root, "tools-fixture.cjs"), `
+const fs = require("node:fs");
+const cp = require("node:child_process");
+const cfg = () => JSON.parse(fs.readFileSync("measure.json", "utf8"));
+cp.execFileSync = (cmd, args) => {
+  if (cmd === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return "";
+  ${PROBE_ANSWER}
+  const f = cfg();
+  if (args[1] === "scripts/export-gfx.mts") {
+    const names = Object.keys(JSON.parse(fs.readFileSync("tools/out/gfx/pieces.json")));
+    const items = names.map(name => ({ name, kind: name.split("-").pop(), f0: 0, done: 6, f1: 20, inFrame: Array(20).fill(1) }));
+    fs.writeFileSync("tools/out/gfx_projection.json", JSON.stringify({ fps: 30, frames: 20, items }));
+    return items.map(it => it.kind + ' "' + it.name + '": draws 0.00-0.20 s\\n  capitals about 28-30 px on a 1920x1080 frame while it can be read').join("\\n");
+  }
+  if (args[1] === "tools/gfxcover.py") {
+    const names = Object.keys(JSON.parse(fs.readFileSync("tools/out/gfx/pieces.json")));
+    const items = names.map(name => ({ name, kind: name.split("-").pop(), ground: false, rows: [[0.2, 0]] }));
+    fs.writeFileSync(args[3], JSON.stringify({ fps: 30, step: 8, items }));
+    return "";
+  }
+  if (args[1] === "tools/wallat.py") throw Object.assign(new Error("no wall"), { status: 2, stderr: "no wall\\n" });
+  if (args[1] === "tools/vclear.py") {
+    const s = f.samples;
+    const overhead = f.underside ? "underside overhead " + f.underside + " m; clear 2.90 m; opacity in the gap 0.0" : "nothing dense overhead above 2.5 m";
+    return [0, 1, 2].map(k => "UV (" + args[2 + 2 * k] + ", " + args[3 + 2 * k] + ") r 0.35: 100 splats; ground " + s[k] + " m; " + overhead).join("\\n") + "\\n";
+  }
+  throw Error("Unexpected " + args.join(" "));
+};
+require("node:module").syncBuiltinESMExports();
+`);
+  const run = (...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args],
+    { cwd: root, encoding: "utf8", timeout: 60_000, env: { ...process.env, PYTHON: "fixture-python" } });
+  const items = () => readFileSync(join(root, "src/gfxItems.ts"), "utf8");
+  const saved = () => JSON.parse(readFileSync(join(root, "tools/out/gfx/pieces.json"), "utf8"));
+
+  // Uneven ground (0.98, 0.98, 0.21): callout writes an entry and notes walk floor in heading (not stderr warning)
+  write("measure.json", { samples: ["+0.980", "+0.980", "+0.210"] });
+  // Same-command switch to placard over uneven ground must stop and write nothing
+  const sameCmdPlacard = run("--note", "1", "--kind", "label", "--design", "callout", "--text", "Column", "--set", "note1-label.design=placard", "--no-stills");
+  assert.equal(sameCmdPlacard.status, 1, "same-command placard over uneven ground must stop");
+  assert.doesNotMatch(items(), /note1-label/, "nothing written when same-command placard stops");
+  const callout = run("--note", "1", "--kind", "label", "--design", "callout", "--text", "Column", "--no-stills");
+  assert.equal(callout.status, 0, callout.stderr);
+  assert.match(items(), /name: "note1-label"/);
+  assert.match(callout.stdout.split(/\r?\n/)[0], /walk floor/, "reported in the piece heading");
+  assert.doesNotMatch(callout.stderr, /Ground samples differ/);
+  assert.equal(saved()["note1-label"].groundUnmeasured, true, "records unmeasured ground flag");
+  // Later --set to placard or adding a post on an unmeasured label must stop and leave files untouched
+  const beforeSwitch = items();
+  const toPlacard = run("--set", "note1-label.design=placard", "--no-stills");
+  assert.equal(toPlacard.status, 1, "later --set design=placard must stop");
+  assert.match(toPlacard.stderr, /no measured ground.*--ground/);
+  assert.equal(items(), beforeSwitch);
+  const toPost = run("--set", 'note1-label.post={"floor":0.2}', "--no-stills");
+  assert.equal(toPost.status, 1, "later --set post must stop");
+  assert.match(toPost.stderr, /no measured ground.*--ground/);
+  assert.equal(items(), beforeSwitch);
+  // Rerunning with --ground succeeds and clears the unmeasured flag
+  const withGround = run("--note", "1", "--kind", "label", "--design", "placard", "--text", "Column", "--ground", "0.2", "--dry-run");
+  assert.equal(withGround.status, 0, withGround.stderr);
+  assert.match(withGround.stdout, /post: \{"floor":0\.2\}/);
+  // Same uneven ground stops a placard and stops a --post label
+  const placard = run("--note", "1", "--kind", "label", "--design", "placard", "--text", "Column", "--dry-run");
+  assert.equal(placard.status, 1);
+  assert.match(placard.stderr, /Ground samples differ by 0\.770 m/);
+  const posted = run("--note", "1", "--kind", "label", "--text", "Column", "--post", "--dry-run");
+  assert.equal(posted.status, 1);
+  assert.match(posted.stderr, /Ground samples differ by 0\.770 m/);
+
+  // Add a pylon ("Uptown" + left arrow) and a hung discWall ("UPTOWN 2 MIN") on even ground, then --set t0 on all three
+  write("measure.json", { samples: ["+0.000", "+0.000", "+0.000"], underside: "6.00" });
+  const addBoth = run(
+    "--note", "2", "--kind", "pylon", "--text", "Uptown", "--glyph", "left",
+    "--note", "2", "--kind", "board", "--design", "discWall", "--text", "UPTOWN 2 MIN",
+    "--no-stills",
+  );
+  assert.equal(addBoth.status, 0, addBoth.stderr);
+  const loadGfxItems = async (tag: string) => {
+    const { GFX } = await import(`${pathToFileURL(join(root, "src/gfxItems.ts")).href}?${tag}`);
+    return Object.fromEntries(GFX.items.map((it: Record<string, unknown>) => [it.name as string, it])) as Record<string, Record<string, unknown>>;
+  };
+  const writtenBefore = await loadGfxItems("before");
+  const sizesOf = (byName: Record<string, Record<string, unknown>>) => ({
+    label: { w: byName["note1-label"].w, h: byName["note1-label"].h },
+    pylon: { cap: byName["note2-pylon"].cap },
+    board: { scale: byName["note2-board"].scale, cols: byName["note2-board"].cols, rows: byName["note2-board"].rows },
+  });
+  const sizesBefore = sizesOf(writtenBefore);
+  assert.ok(typeof sizesBefore.pylon.cap === "number", `expected written pylon cap, got ${JSON.stringify(sizesBefore.pylon)}`);
+  assert.ok(typeof sizesBefore.board.scale === "number" || typeof sizesBefore.board.cols === "number",
+    `expected written board size, got ${JSON.stringify(sizesBefore.board)}`);
+  const retime = run(
+    "--set", "note1-label.t0=4",
+    "--set", "note2-pylon.t0=4",
+    "--set", "note2-board.t0=4",
+    "--no-stills",
+  );
+  assert.equal(retime.status, 0, retime.stderr);
+  const writtenAfter = await loadGfxItems("after");
+  assert.deepEqual(sizesOf(writtenAfter), sizesBefore);
+  for (const name of ["note1-label", "note2-pylon", "note2-board"]) {
+    assert.deepEqual(writtenAfter[name], { ...writtenBefore[name], t0: 4 });
+  }
+});
+
+test("CLI skips roadsurface probe for an unposted label when all vclear ground samples are +nan", { timeout: 60_000 }, async t => {
+  const review = fileURLToPath(new URL("../../review/", import.meta.url));
+  const root = mkdtempSync(join(review, ".gfx-add-nan-label-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(new URL("../src/", import.meta.url), join(root, "src"), { recursive: true });
+  const fixture = join(review, "test/fixtures/radix-room/src");
+  cpSync(join(fixture, "generated"), join(root, "src/generated"), { recursive: true });
+  copyFileSync(join(fixture, "scene.json"), join(root, "src/scene.json"));
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(new URL("../scripts/gfx-add.mts", import.meta.url), join(root, "scripts/gfx-add.mts"));
+  mkdirSync(join(root, "review"));
+  const write = (file: string, value: unknown) => writeFileSync(join(root, file), JSON.stringify(value));
+  const note1 = { id: 1, t: 2.5, frame: 75, text: "upper object", point: { u: 3, v: -1, y: 1.5 }, where: { u: -4, v: 5 } };
+  write("review/notes.json", { notes: [note1] });
+  write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
+  write("src/place.json", sheet);
+  const { PLACEHOLDER: _, ...brand } = JSON.parse(readFileSync(join(root, "src/brand.json"), "utf8"));
+  write("src/brand.json", brand);
+  writeFileSync(join(root, "STATE.md"), "- Approved by the user: motion v3, script");
+  writeFileSync(join(root, "tools-fixture.cjs"), `
+const fs = require("node:fs");
+const cp = require("node:child_process");
+cp.execFileSync = (cmd, args) => {
+  if (cmd === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return "";
+  ${PROBE_ANSWER}
+  fs.appendFileSync("calls.log", JSON.stringify(args) + "\\n");
+  if (args[1] === "scripts/export-gfx.mts") {
+    const names = Object.keys(JSON.parse(fs.readFileSync("tools/out/gfx/pieces.json")));
+    const items = names.map(name => ({ name, kind: name.split("-").pop(), f0: 0, done: 6, f1: 20, inFrame: Array(20).fill(1) }));
+    fs.writeFileSync("tools/out/gfx_projection.json", JSON.stringify({ fps: 30, frames: 20, items }));
+    return items.map(it => it.kind + ' "' + it.name + '": draws 0.00-0.20 s\\n  capitals about 28-30 px on a 1920x1080 frame while it can be read').join("\\n");
+  }
+  if (args[1] === "tools/gfxcover.py") {
+    const names = Object.keys(JSON.parse(fs.readFileSync("tools/out/gfx/pieces.json")));
+    const items = names.map(name => ({ name, kind: name.split("-").pop(), ground: false, rows: [[0.2, 0]] }));
+    fs.writeFileSync(args[3], JSON.stringify({ fps: 30, step: 8, items }));
+    return "";
+  }
+  if (args[1] === "tools/wallat.py") throw Object.assign(new Error("no wall"), { status: 2, stderr: "no wall\\n" });
+  if (args[1] === "tools/vclear.py") {
+    return [0, 1, 2].map(k => "UV (" + args[2 + 2 * k] + ", " + args[3 + 2 * k] + ") r 0.35: 0 splats; ground +nan m; nothing dense overhead above 2.5 m").join("\\n") + "\\n";
+  }
+  if (args[1] === "tools/roadsurface.py") {
+    throw Object.assign(new Error("no ground splats found"), { status: 1, stderr: "no ground splats found\\n" });
+  }
+  throw Error("Unexpected " + args.join(" "));
+};
+require("node:module").syncBuiltinESMExports();
+`);
+  const run = (...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args],
+    { cwd: root, encoding: "utf8", timeout: 60_000, env: { ...process.env, PYTHON: "fixture-python" } });
+  const calls = () => readFileSync(join(root, "calls.log"), "utf8").trim().split(/\r?\n/).filter(Boolean).map(l => JSON.parse(l) as string[]);
+  const saved = () => JSON.parse(readFileSync(join(root, "tools/out/gfx/pieces.json"), "utf8"));
+
+  const callout = run("--note", "1", "--kind", "label", "--design", "callout", "--text", "Column", "--no-stills");
+  assert.equal(callout.status, 0, callout.stderr);
+  assert.ok(!calls().some(a => a[1] === "tools/roadsurface.py"), "must not run roadsurface probe for an unposted label");
+  assert.equal(saved()["note1-label"].groundUnmeasured, true, "records unmeasured ground when vclear returned +nan");
+
+  const toPlacard = run("--set", "note1-label.design=placard", "--no-stills");
+  assert.equal(toPlacard.status, 1, "cannot switch unmeasured +nan label to placard");
+  assert.match(toPlacard.stderr, /no measured ground.*--ground/);
+
+  const placard = run("--note", "1", "--kind", "label", "--design", "placard", "--text", "Column", "--dry-run");
+  assert.equal(placard.status, 1, "placard must still run roadsurface probe and stop");
+  assert.match(placard.stderr, /No captured floor splats/);
+  const posted = run("--note", "1", "--kind", "label", "--text", "Column", "--post", "--dry-run");
+  assert.equal(posted.status, 1, "--post label must still run roadsurface probe and stop");
+  assert.match(posted.stderr, /No captured floor splats/);
+});
+
+test("CLI --stills-only runs export-gfx and gfxcover, exits 1 on FAIL, checks hand-edited gfxItems.ts, and leaves it byte-equal", { timeout: 120_000 }, async t => {
+  const review = fileURLToPath(new URL("../../review/", import.meta.url));
+  const root = mkdtempSync(join(review, ".gfx-add-task5-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(new URL("../src/", import.meta.url), join(root, "src"), { recursive: true });
+  const fixture = join(review, "test/fixtures/radix-room/src");
+  cpSync(join(fixture, "generated"), join(root, "src/generated"), { recursive: true });
+  copyFileSync(join(fixture, "scene.json"), join(root, "src/scene.json"));
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(new URL("../scripts/gfx-add.mts", import.meta.url), join(root, "scripts/gfx-add.mts"));
+  mkdirSync(join(root, "review"));
+  const write = (file: string, value: unknown) => writeFileSync(join(root, file), JSON.stringify(value));
+  write("review/notes.json", { notes: [{ id: 1, t: 2.5, frame: 75, text: "here", point: { u: 3, v: -1, y: 0 }, where: { u: -4, v: 5 } }] });
+  write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
+  write("src/place.json", sheet);
+  const { PLACEHOLDER: _, ...brand } = JSON.parse(readFileSync(join(root, "src/brand.json"), "utf8"));
+  write("src/brand.json", brand);
+  writeFileSync(join(root, "STATE.md"), "- Approved by the user: motion v3, script");
+  writeFileSync(join(root, "tools-fixture.cjs"), `
+const fs = require("node:fs");
+const cp = require("node:child_process");
+const record = args => fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
+cp.execFileSync = (cmd, args) => {
+  if (cmd === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return "";
+  ${PROBE_ANSWER}
+  record(args);
+  const cfg = fs.existsSync("measure.json") ? JSON.parse(fs.readFileSync("measure.json", "utf8")) : {};
+  if (args[1] === "scripts/export-gfx.mts") {
+    const src = fs.readFileSync("src/gfxItems.ts", "utf8");
+    const t0Match = /t0:\\s*([\\d.]+)/.exec(src);
+    const t0 = t0Match ? Number(t0Match[1]) : 0;
+    const seen = t0 < 8;
+    const frames = 60;
+    const item = {
+      name: "note1-title", kind: "title", f0: 0, done: 6, f1: frames,
+      inFrame: Array(frames).fill(seen ? 1 : 0),
+      ...(cfg.focusEdit ? { settle: 0.2, caps: Array(frames).fill(40), blurPx: Array.from({ length: frames }, (_, f) => f >= 20 && f < 40 ? 1 : 6) } : {}),
+    };
+    fs.writeFileSync("tools/out/gfx_projection.json", JSON.stringify({
+      fps: 30, frames, ...(cfg.focusEdit ? { focus: Array(frames).fill(8) } : {}), items: [item],
+    }));
+    return 'title "note1-title": draws 0.00-0.20 s\\n  capitals about 28-30 px on a 1920x1080 frame while it can be read';
+  }
+  if (args[1] === "tools/gfxcover.py") {
+    const cfg = fs.existsSync("measure.json") ? JSON.parse(fs.readFileSync("measure.json", "utf8")) : {};
+    const items = [{
+      name: "note1-title", kind: "title", ground: false,
+      rows: Array.from({ length: 60 }, (_, f) => [f / 30, 0]),
+      ...(cfg.focusEdit ? { sharpClearRuns: [[20, 40]] } : {}),
+    }];
+    fs.writeFileSync(args[3], JSON.stringify({ fps: 30, step: 1, items }));
+    return "";
+  }
+  if (args[1] === "tools/vclear.py") {
+    return [0, 1, 2].map(k => "UV (" + args[2 + 2 * k] + ", " + args[3 + 2 * k] + ") r 0.35: 100 splats; ground +0.000 m; nothing dense overhead above 2.5 m").join("\\n") + "\\n";
+  }
+  throw Error("Unexpected " + args.join(" "));
+};
+cp.spawn = (cmd, args) => {
+  record(args);
+  const child = new (require("node:events").EventEmitter)();
+  child.stdout = require("node:stream").Readable.from(["expected 44 s\\nsheet tools/out/gfx/sheet.jpg (2 tiles)\\n"]);
+  child.stdout.on("end", () => setImmediate(() => child.emit("close", 0)));
+  return child;
+};
+require("node:module").syncBuiltinESMExports();
+`);
+  const run = (...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args],
+    { cwd: root, encoding: "utf8", timeout: 60_000, env: { ...process.env, PYTHON: "fixture-python" } });
+  const calls = () => readFileSync(join(root, "calls.jsonl"), "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l) as string[]);
+
+  const added = run("--note", "1", "--kind", "title", "--text", "West", "--ground", "0", "--no-stills");
+  assert.equal(added.status, 0, added.stderr);
+  const itemsPath = join(root, "src/gfxItems.ts");
+  const piecesPath = join(root, "tools/out/gfx/pieces.json");
+
+  // Hand-edit src/gfxItems.ts so the saved piece is never seen finished (t0: 9)
+  const editedFail = readFileSync(itemsPath, "utf8").replace(/t0:\s*[\d.]+/, "t0: 9");
+  writeFileSync(itemsPath, editedFail);
+  const bytesFail = readFileSync(itemsPath);
+  const piecesBefore = readFileSync(piecesPath, "utf8");
+  const beforeCalls = calls().length;
+
+  const failed = run("--stills-only");
+  assert.equal(failed.status, 1, `expected exit 1 on FAIL:\n${failed.stdout}\n${failed.stderr}`);
+  assert.match(failed.stdout, /FAIL - never seen finished from the front/);
+  assert.ok(failed.stdout.indexOf("FAIL - never seen finished") < failed.stdout.indexOf("expected 44 s"), "report prints before stills");
+  assert.deepEqual(calls().slice(beforeCalls).map(a => a[1]), ["scripts/export-gfx.mts", "tools/gfxcover.py", "tools/gfxstills.py"]);
+  assert.equal(Buffer.compare(readFileSync(itemsPath), bytesFail), 0, "src/gfxItems.ts is byte-equal");
+  assert.equal(readFileSync(piecesPath, "utf8"), piecesBefore, "pieces.json unchanged without focusTiming change");
+
+  // Hand-edit src/gfxItems.ts back so the piece is seen finished (t0: 1): checked as edited and exits 0
+  const editedPass = readFileSync(itemsPath, "utf8").replace(/t0:\s*[\d.]+/, "t0: 1");
+  writeFileSync(itemsPath, editedPass);
+  const bytesPass = readFileSync(itemsPath);
+  write("measure.json", { focusEdit: true });
+  const passed = run("--stills-only");
+  assert.equal(passed.status, 0, `expected exit 0 after hand edit:\n${passed.stdout}\n${passed.stderr}`);
+  assert.doesNotMatch(passed.stdout, /FAIL/);
+  assert.equal(Buffer.compare(readFileSync(itemsPath), bytesPass), 0, "src/gfxItems.ts stays byte-equal");
+  // focusTiming may update, while original saved fields stay intact
+  const savedAfter = JSON.parse(readFileSync(piecesPath, "utf8"));
+  assert.equal(savedAfter["note1-title"].t0, 2.5, "saved input not rewritten");
+  assert.ok(savedAfter["note1-title"].focusTiming, "focusTiming updated as in a normal run");
+});
+
+test("CLI hangs a string of lights between two notes and a lantern from one, and refuses an end in the air", { timeout: 90_000 }, async t => {
+  const review = fileURLToPath(new URL("../../review/", import.meta.url));
+  const root = mkdtempSync(join(review, ".gfx-add-dressing-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(new URL("../src/", import.meta.url), join(root, "src"), { recursive: true });
+  const fixture = join(review, "test/fixtures/radix-room/src");
+  cpSync(join(fixture, "generated"), join(root, "src/generated"), { recursive: true });
+  copyFileSync(join(fixture, "scene.json"), join(root, "src/scene.json"));
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(new URL("../scripts/gfx-add.mts", import.meta.url), join(root, "scripts/gfx-add.mts"));
+  mkdirSync(join(root, "review"));
+  const write = (file: string, value: unknown) => writeFileSync(join(root, file), JSON.stringify(value));
+  const at = (id: number, u: number, v: number, y: number) => ({ ...pin, id, point: { u, v, y } });
+  write("review/notes.json", { notes: [at(1, 0, 0, 3), at(2, 6, 0, 3), at(3, 6, 1, 3), { ...pin, id: 4, point: null }, at(5, 2, 2, 3.4)] });
+  write("package.json", { name: "fixture", type: "module", dependencies: { remotion: "*" } });
+  write("src/place.json", { ...sheet, setting: "station" });
+  const { PLACEHOLDER: _, ...brand } = JSON.parse(readFileSync(join(root, "src/brand.json"), "utf8"));
+  write("src/brand.json", brand);
+  writeFileSync(join(root, "STATE.md"), approved);
+  // a wall at the second end only; note 3 is in the air; the ground is at 0.1 m
+  writeFileSync(join(root, "tools-fixture.cjs"), `
+    const cp = require("node:child_process"), fs = require("node:fs");
+    cp.execFileSync = (python, args) => {
+      if (python === "fixture-python" && args.join(" ") === "-I -c import numpy, scipy, PIL") return "";
+      const [u, v] = String(args[2]).split(",").map(Number);
+      if (args[1] === "tools/wallat.py") {
+        if (u !== 6) throw Object.assign(Error("no wall"), { stderr: "no wall at " + args[2] });
+        return JSON.stringify({ at: [5.98, v, 3], normal: [-1, 0], along: [0, 1], ground: 0.1, width: 2.4, top: 3.6, rms: 0.012 }) + "\\n";
+      }
+      if (args[1] === "tools/spanclear.py") {
+        fs.appendFileSync("spans.txt", args.slice(2).join(" ") + "\\n");
+        const air = String(args[3]).split(",")[1] === "1";
+        return JSON.stringify({ held: [30, air ? 0.2 : 44], hits: [], floor: Number(process.env.FLOOR || 0.1), unmeasured: 1, samples: 13, sag: Number(args[5]) }) + "\\n";
+      }
+      if (args[1] === "tools/vclear.py") return args.slice(2, 8).reduce((s, _, i, l) => i % 2 ? s : s
+        + "UV (" + l[i] + ", " + l[i + 1] + ") r 0.35: 900 splats; ground +0.100 m; underside overhead 3.40 m; clear 3.30 m; opacity in the gap 0.0 (near 0 = nothing hangs between)\\n"
+        + "   opacity by height above 2 m: 3.4:60\\n", "");
+      throw Error("Unexpected " + args[1]);
+    };
+    require("node:module").syncBuiltinESMExports();`);
+  let FLOOR = "0.1";
+  const run = (...args: string[]) => spawnSync(process.execPath, ["--require", "./tools-fixture.cjs", "scripts/gfx-add.mts", ...args, "--dry-run"],
+    { cwd: root, encoding: "utf8", timeout: 30_000, env: { ...process.env, PYTHON: "fixture-python", FLOOR } });
+  const string = run("--note", "1", "--kind", "festoon", "--to-note", "2", "--design", "opal");
+  assert.equal(string.status, 0, string.stderr);
+  assert.match(string.stdout, /kind: "festoon"/);
+  assert.match(string.stdout, /from: \{"u":0,"v":0,"y":3\}/);
+  assert.match(string.stdout, /to: \{"u":5\.98,"v":0,"y":3\}/, "on the wall's visible front");
+  assert.match(string.stdout, /walls: \[null,\{"u":-1,"v":0\}\]/);
+  assert.match(string.stdout, /sag: 0\.36/);
+  assert.match(string.stdout, /note1-festoon {2}ends hold on 30 and 44 \(5 is the least\); highest ground 0\.100 m \(12 of 13 samples\)\./);
+  // measured at 6 %, then once more at the sag it keeps when a walker needs the room
+  const spans = () => readFileSync(join(root, "spans.txt"), "utf8").trim().split("\n").map(line => Number(line.split(" ")[3]));
+  assert.deepEqual(spans(), [0.36]);
+  FLOOR = "0.5";
+  const low = run("--note", "1", "--kind", "festoon", "--to-note", "2", "--design", "shaded", "--set", "note1-festoon.on=4");
+  assert.equal(low.status, 0, low.stderr);
+  assert.match(low.stdout, /on: 4/);
+  const sag = Number(/sag: (0\.\d+)/.exec(low.stdout)![1]);
+  assert.ok(sag < 0.36);
+  assert.ok(spans().includes(sag), `${spans()} has ${sag}`);
+  const air = run("--note", "1", "--kind", "festoon", "--to-note", "3");
+  assert.equal(air.status, 1);
+  assert.match(air.stderr, /note 3 holds on nothing here: pin it on the wall, column or beam itself/);
+  assert.doesNotMatch(air.stdout, /kind: "festoon"/);
+  assert.match(run("--note", "1", "--kind", "festoon").stderr, /festoon runs between two notes: add --to-note N/);
+  assert.match(run("--note", "1", "--kind", "festoon", "--to-note", "4").stderr, /Note 4 has no clicked point\. Could you pin the spot/);
+  assert.match(run("--at", "1,1", "--kind", "festoon", "--to-note", "2").stderr, /festoon runs between two notes: start it with --note N, not --at/);
+  const lamp = run("--note", "5", "--kind", "lantern", "--design", "opalGlobe");
+  assert.equal(lamp.status, 0, lamp.stderr);
+  assert.match(lamp.stdout, /mount hang/);
+  assert.match(lamp.stdout, /at: \{"u":2,"v":2,"y":3\.4\}/);
+  assert.match(lamp.stdout, /mount: "hang"/);
+  const bracket = run("--note", "2", "--kind", "lantern");
+  assert.equal(bracket.status, 0, bracket.stderr);
+  assert.match(bracket.stdout, /at: \{"u":5\.98,"v":0,"y":3\},\n {2}mount: "wall",\n {2}normal: \{"u":-1,"v":0\}/);
+  assert.match(run("--note", "4", "--kind", "lantern").stderr, /a lantern needs one\. Pin the note on the wall itself/);
 });

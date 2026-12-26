@@ -19,12 +19,16 @@ const READS: { [K in GfxItem["kind"]]: { ground?: true; words: (it: Extract<GfxI
   blade: { words: it => [it.text, it.sub] },
   pylon: { words: it => it.lines ?? [] },
   marquee: { words: it => [it.text] },
+  festoon: { words: () => [] },
+  lantern: { words: () => [] },
   ticker: { words: it => [it.message, it.label] },
   screen: { words: () => [] },
 };
 
 /** Whether a piece lies on the ground (a route or paint): its footprint is judged instead of how near the walk passes. */
 export const onGround = (it: GfxItem): it is PaintItem | RouteItem => READS[it.kind].ground === true;
+/** Set dressing has nothing to read: a column in front of a string of lights is part of the place, not a fault. */
+const SCENIC: ReadonlySet<string> = new Set<GfxItem["kind"]>(["festoon", "lantern"]);
 /** Whether a piece shows words, whose capitals must be 18 px while it is read. */
 export const hasWords = (it: GfxItem): boolean =>
   (READS[it.kind].words as (item: GfxItem) => (string | undefined)[])(it).some(word => !!word?.trim());
@@ -86,13 +90,33 @@ export const seenFinished = (inFrame: readonly number[], done: number, f1: numbe
   firstSeenFinished(inFrame, done, f1) !== undefined;
 
 /**
- * The frame a piece's "done" tile shows (and its self-lit pair): the first on which it is wholly in frame (from its
- * front) once finished and, given `clear` (uncoveredAt), nothing in the scan is in front of it; else the first on which
- * it is wholly in frame; else `done` (a tile of a piece out of frame shows only the scan).
+ * The frame a piece's "done" tile shows (and its self-lit pair): among frames on which it is wholly in frame (from its
+ * front) once finished and, given `clear` (uncoveredAt), nothing in the scan is in front of it, picks the lowest
+ * `blurPx / caps` (earliest on a tie) when both arrays are present, or the earliest otherwise; with no clear frame,
+ * falls back to the first whole frame; else `done` (a tile of a piece out of frame shows only the scan).
  */
-export function doneTileFrame(inFrame: readonly number[], done: number, f1: number, clear?: (frame: number) => boolean): number {
-  if (clear) for (let f = Math.max(0, done); f < Math.min(f1, inFrame.length); f++) if (inFrame[f] && clear(f)) return f;
-  return firstSeenFinished(inFrame, done, f1) ?? done;
+export function doneTileFrame(
+  inFrame: readonly number[],
+  done: number,
+  f1: number,
+  clear?: (frame: number) => boolean,
+  caps?: readonly number[],
+  blurPx?: readonly number[],
+): number {
+  const start = Math.max(0, done), end = Math.min(f1, inFrame.length);
+  const whole: number[] = [];
+  for (let f = start; f < end; f++) if (inFrame[f]) whole.push(f);
+  if (!whole.length) return done;
+  const clearFrames = clear ? whole.filter(clear) : whole;
+  if (!clearFrames.length) return whole[0];
+  if (!caps || !blurPx || caps.length !== inFrame.length || blurPx.length !== inFrame.length) return clearFrames[0];
+  const ratio = (f: number) => caps[f] > 0 && Number.isFinite(blurPx[f]) ? blurPx[f] / caps[f] : Infinity;
+  let best = clearFrames[0], bestRatio = ratio(best);
+  for (let i = 1; i < clearFrames.length; i++) {
+    const f = clearFrames[i], r = ratio(f);
+    if (r < bestRatio) { best = f; bestRatio = r; }
+  }
+  return best;
 }
 
 /**
@@ -320,7 +344,12 @@ export function summarizeChecks(projection: unknown, exportText: string, cover: 
     if (!Array.isArray(item.inFrame) || item.inFrame.length !== data.frames || item.inFrame.some(f => f !== 0 && f !== 1)) {
       throw new Error(`Invalid inFrame flags in gfx_projection.json for "${piece.name}"`);
     }
-    const covered = coverage(sample, cover.fps, cover.step, item).text;
+    let covered = coverage(sample, cover.fps, cover.step, item).text;
+    if (SCENIC.has(piece.kind) && covered.startsWith("covered while read")) {
+      const shown = sample.rows.filter(([t]) => { const f = Math.round(t * cover.fps); return f >= item.done && f < item.f1 && item.inFrame[f]; });
+      covered = shown.length && shown.every(([, share]) => share > 0.99) ? "wholly, whenever it is in frame"
+        : covered.replace("covered while read", "partly, by things in front of it,") + ": look at the stills there";
+    }
     const line: CheckLine = { name: piece.name, inFrame: inFrameRuns(item.inFrame, data.fps), covered, warnings: [] };
     const measured = clearCaps(item, sample, cover);
     const caps = measured?.height ?? heights.get(piece.name);
@@ -336,10 +365,12 @@ export function summarizeChecks(projection: unknown, exportText: string, cover: 
       if (result.note) line.focusNote = result.note;
       if (result.focusTiming) line.focusTiming = result.focusTiming;
     }
+    if (covered.startsWith("wholly")) line.warnings.push("FAIL - hidden behind the scan whenever it is in frame");
     if (covered.startsWith("covered while read")) line.warnings.push(`FAIL - ${covered}`);
     // A piece that is never wholly in frame (from its front) once finished cannot be read in the film.
     if (!sample.ground && !seenFinished(item.inFrame, item.done, item.f1)) {
-      line.warnings.push("FAIL - never seen finished from the front: move it, turn it, or start it earlier");
+      if (SCENIC.has(piece.kind)) line.warnings.push("FAIL - never in frame once lit: check its position and timing");
+      else line.warnings.push("FAIL - never seen finished from the front: move it, turn it, or start it earlier");
     }
     if (sample.ground && item.groundAreaPx !== undefined) {
       line.groundAreaPx = item.groundAreaPx;

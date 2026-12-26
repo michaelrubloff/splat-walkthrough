@@ -98,7 +98,8 @@ Add `--voice` for the voiceover tools, and `--scan /path/to/scan.ply` to render 
 checks ffmpeg, Node and the free disk space, and ends with the verdict. It asks no questions, and it is safe to
 run again.
 
-Run `tools/setup.py --review` (about 100 MB) to also install the interactive review window.
+Run `tools/setup.py --review` (about 100 MB) to also install the interactive review window. Renders started from the
+window use the Python in the `venv:` line that setup wrote; set `PYTHON` to use another one.
 
 ## Voiceover extras
 

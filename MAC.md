@@ -196,6 +196,13 @@ The Mac started with about 13 GB of disk free and 11.6 GB of swap already in use
 - In-scene graphics and their fonts, voice synthesis and the voice environment link, and burned-in
   subtitles with `ffmpeg-full`. The plain Homebrew ffmpeg tested in November lacked libass.
 - Case-sensitive volumes and the hard-link error when a scan and project are on different volumes.
+- Radix: whether the browser gives it WebGPU, its limits there, and how large a scan opens on 16 GB. Also the review
+  window in Safari, which `open` may choose.
+- Renders started from the review window: the Python it picks, whether Cancel leaves no Chrome behind, and whether
+  `ffmpeg` and `npx` are found when the window was started from a desktop app instead of Terminal.
+- A render of over 10 minutes with the screen left alone, on mains and on battery. `pmset -g assertions` should list
+  `caffeinate` during the render and not after it.
+- `tools/previewscan.py` on a scan of 10 million splats: time and peak memory.
 - The shared engine installs and `tools/clean.py` (`[shared-engine]`, `[project-disk]`). On a Mac a project's
   links are symbolic links, not junctions, and every measurement so far is from Windows. The test below is for this.
 

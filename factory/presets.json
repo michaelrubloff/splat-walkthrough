@@ -1,0 +1,74 @@
+{
+  "format": "splat-walkthrough-presets",
+  "version": 1,
+  "sources": {
+    "meta-ads-reels": {
+      "url": "https://www.facebook.com/business/ads-guide/update/video/instagram-reels",
+      "read": "2026-12-25",
+      "verified": true,
+      "note": "Published for ads. No figure for ordinary Reels was found. This is the stricter choice."
+    },
+    "ig-api-media": {
+      "url": "https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media",
+      "read": "2026-12-25",
+      "verified": true,
+      "note": "Published for uploads through the API. A Reel shared to the feed gets the middle 1:1 square of its cover."
+    },
+    "unverified-feed": {
+      "url": null,
+      "read": null,
+      "verified": false,
+      "note": "Our own choice of margin. No published figure was found."
+    },
+    "unverified-grid": {
+      "url": null,
+      "read": null,
+      "verified": false,
+      "note": "The profile grid's 3:4 crop, from memory. Check it on a phone."
+    }
+  },
+  "limits": {
+    "seconds": [3, 900],
+    "fps": [23, 60],
+    "maxWidth": 1920,
+    "maxVideoMbps": 25,
+    "maxMB": 300,
+    "maxAudioHz": 48000,
+    "source": "ig-api-media"
+  },
+  "presets": [
+    {
+      "id": "reel",
+      "name": "Reel",
+      "shape": "9:16",
+      "tier": "1080p",
+      "fps": 30,
+      "seconds": { "min": 8, "default": 12, "max": 20 },
+      "safe": { "unit": "share", "top": 0.14, "bottom": 0.35, "left": 0.06, "right": 0.06, "source": "meta-ads-reels" },
+      "coverCrops": [
+        { "aspect": [1, 1], "source": "ig-api-media" },
+        { "aspect": [3, 4], "source": "unverified-grid" }
+      ]
+    },
+    {
+      "id": "feed45",
+      "name": "Feed, portrait",
+      "shape": "4:5",
+      "tier": "1080p",
+      "fps": 30,
+      "seconds": { "min": 8, "default": 12, "max": 20 },
+      "safe": { "unit": "px", "top": 60, "bottom": 60, "left": 60, "right": 60, "source": "unverified-feed" },
+      "coverCrops": [{ "aspect": [3, 4], "source": "unverified-grid" }]
+    },
+    {
+      "id": "feed11",
+      "name": "Feed, square",
+      "shape": "1:1",
+      "tier": "1080p",
+      "fps": 30,
+      "seconds": { "min": 6, "default": 10, "max": 15 },
+      "safe": { "unit": "px", "top": 60, "bottom": 60, "left": 60, "right": 60, "source": "unverified-feed" },
+      "coverCrops": [{ "aspect": [3, 4], "source": "unverified-grid" }]
+    }
+  ]
+}

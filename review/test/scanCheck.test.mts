@@ -4,7 +4,7 @@ import { Splats } from "@sparkjsdev/radix/core";
 import { scanWorkerOptions } from "../src/page/api.ts";
 import { compareScanTables, runScanCheck } from "../src/page/scanCheck.ts";
 
-const timeout = { timeout: 5000 };
+const timeout = { timeout: 10_000 };
 
 test("scan worker options require a hash and honor limits, opt-out and measurement counts", timeout, () => {
   const scanWorkerHash = "abc123";

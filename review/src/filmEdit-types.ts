@@ -9,3 +9,8 @@ export type EditOp =
   | { op: "set"; ref: EntryRef; path: (string | number)[]; value: JsonValue }
   | { op: "unset"; ref: EntryRef; path: (string | number)[] }
   | { op: "delete"; ref: EntryRef };
+/** A number of the walk itself. Only the exchange import (exchange.mts) sets these: the window's routes take an EntryRef. */
+export type WalkRef = { list: "PATH"; index: number } | { list: "SUBJ"; name: string };
+export type WalkOp =
+  | { op: "set"; ref: Extract<WalkRef, { list: "PATH" }>; path: ["u" | "v" | "dwell" | "speed"]; value: number }
+  | { op: "set"; ref: Extract<WalkRef, { list: "SUBJ" }>; path: ["u" | "v" | "y"]; value: number };

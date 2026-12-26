@@ -2,14 +2,16 @@
 // kind does not take, the report's lists and its order, the light check's frame and the hung board's one measurement.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  chooseDesign, flagRefusal, groundDisagreement, groundStop, paintGroundWarning, paintLane, parseArgs, readNotes, readWallFit,
-  setValueProblem, wallPoint, wallWarnings,
+  chooseDesign, endOnWall, flagRefusal, groundDisagreement, groundStop, paintGroundWarning, paintLane, parseArgs, readNotes, readSpan, readWallFit,
+  setValueProblem, spanArgs, spanRefusal, wallPoint, wallWarnings,
 } from "../src/gfxAdd.ts";
+import { copyLogo } from "../src/gfxAddLogo.ts";
 import { formatReport, hasWords, onGround } from "../src/gfxAddReport.ts";
 import type { GfxItem } from "../src/gfxPlan.ts";
 
@@ -86,9 +88,9 @@ test("a flag the kind does not take is refused, as --post and --src always were"
   const refusal = (args: string) => flagRefusal(parseArgs(args.split(" ")).pieces[0]);
   assert.equal(refusal("--note 1 --kind title --post"), "--post only applies to a label");
   assert.equal(refusal("--note 1 --kind neon --src a.mp4"), "--src only applies to a screen");
-  assert.equal(refusal("--note 1 --kind title --text Hall --mount wall"), "--mount only applies to a board or a screen");
+  assert.equal(refusal("--note 1 --kind title --text Hall --mount wall"), "--mount only applies to a board, a screen or a lantern");
   assert.equal(refusal("--note 1 --kind arrow --to-note 2"),
-    "--to-note only applies to a route, a paint strip or a ticker. Use --target <u,v> or --target-note <N> to aim an arrow.");
+    "--to-note only applies to a route, a paint strip, a ticker or a festoon. Use --target <u,v> or --target-note <N> to aim an arrow.");
   assert.equal(refusal("--note 1 --kind route --target-note 2"),
     "--target-note only applies to an arrow. Use --to <u,v>, --to-note <N> or --along-walk <m> to end a path.");
   assert.match(refusal("--note 1 --kind ticker --text Live --to 5,5")!, /^--to only applies to a route or a paint strip\. A ticker takes its other end from --to-note only\.$/);
@@ -97,6 +99,11 @@ test("a flag the kind does not take is refused, as --post and --src always were"
   assert.equal(refusal("--note 1 --kind arrow --text Hi"), "an arrow takes no --text");
   assert.equal(refusal("--note 1 --kind screen --src a.mp4 --text Hi"), "a screen takes no --text: it shows the clip given with --src");
   assert.equal(refusal("--note 1 --kind neon --text Open --ground 0"), "a neon takes no --ground: it goes on the wall at the pin");
+  assert.equal(refusal("--note 1 --kind festoon --to-note 2 --text Hi"), "a festoon takes no --text");
+  assert.equal(refusal("--note 1 --kind lantern --text Hi"), "a lantern takes no --text");
+  assert.equal(refusal("--note 1 --kind festoon --to-note 2 --ground 0"), "a festoon takes no --ground: it runs between its two notes' points");
+  assert.equal(refusal("--note 1 --kind festoon --to 5,5"), "--to only applies to a route or a paint strip. A festoon takes its other end from --to-note only.");
+  assert.equal(refusal("--note 1 --kind lantern --mount hang --ground 0"), undefined);
   assert.equal(refusal("--note 1 --kind ticker --text Live --to-note 2 --ground 0"), "a ticker takes no --ground: it runs between its two notes' points");
   for (const fine of ["--note 1 --kind arrow --target-note 2 --ground 0 --t0 1 --design lightTube", "--note 1 --kind paint --text Exit --glyph left --to-note 2",
     "--note 1 --kind board --text Gate --mount hang --ground 0", "--note 1 --kind screen --src a.mp4 --mount wall", "--note 1 --kind label --text A --post",
@@ -104,6 +111,47 @@ test("a flag the kind does not take is refused, as --post and --src always were"
     assert.equal(refusal(fine), undefined, fine);
   }
   assert.equal(refusal("--note 1 --kind gizmo --mount wall"), undefined, "an unknown kind is the engine check's to refuse");
+  // the showpieces' flags: no kind the helper adds takes them yet, and it says so rather than naming one it would refuse
+  assert.equal(refusal("--note 1 --kind neon --text Open --logo a.png"),
+    "--logo is for a gather, a projection or a swarm, which this helper does not add yet");
+  assert.equal(refusal("--note 1 --kind sign --text Open --source-note 2"), "--source-note is for a gather, which this helper does not add yet");
+});
+
+test("--source-note and --logo are read for the piece they follow, and a bad note number is refused", timeout, () => {
+  const [a, b] = parseArgs("--note 1 --kind gather --text Up --source-note 4 --note 2 --kind swarm --logo mark.svg --glyph star".split(" ")).pieces;
+  assert.deepEqual(a, { note: 1, kind: "gather", text: ["Up"], sourceNote: 4 });
+  assert.deepEqual(b, { note: 2, kind: "swarm", logo: "mark.svg", glyphs: ["star"] });
+  assert.throws(() => parseArgs(["--note", "1", "--source-note", "0"]), /--source-note needs a positive note ID/);
+  assert.throws(() => parseArgs(["--source-note", "2"]), /Start a piece with --note or --at before --source-note/);
+  assert.throws(() => parseArgs(["--note", "1", "--logo"]), /--logo needs a value/);
+});
+
+test("a logo is copied into public/logos under its piece's name, after the folder is git-ignored, and nowhere else", timeout, t => {
+  const root = mkdtempSync(join(tmpdir(), "gfx-logo-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const at = (...p: string[]) => join(root, ...p);
+  writeFileSync(at("Mark One.PNG"), "picture bytes");
+  writeFileSync(at(".gitignore"), "node_modules\r\nout");
+  assert.equal(copyLogo(at("Mark One.PNG"), "note3-gather", root), "note3-gather.png");
+  assert.equal(readFileSync(at("public/logos/note3-gather.png"), "utf8"), "picture bytes");
+  assert.equal(readFileSync(at(".gitignore"), "utf8"), "node_modules\r\nout\r\n/public/logos/\r\n", "its own line ends");
+  assert.equal(statSync(at("public/logos/note3-gather.png")).nlink, 1, "a copy, not a link to the user's file");
+  copyLogo(at("Mark One.PNG"), "note3-gather", root); // a rerun replaces it and adds no second line
+  assert.equal(readFileSync(at(".gitignore"), "utf8").match(/logos/g)!.length, 1);
+  assert.equal(copyLogo(at("public/logos/note3-gather.png"), "note3-gather", root), "note3-gather.png", "the copy itself, given again");
+  assert.equal(readFileSync(at("public/logos/note3-gather.png"), "utf8"), "picture bytes");
+  rmSync(at(".gitignore"));
+  writeFileSync(at("logo.svg"), "<svg/>");
+  assert.equal(copyLogo(at("logo.svg"), "at1-swarm", root), "at1-swarm.svg");
+  assert.equal(readFileSync(at(".gitignore"), "utf8"), "/public/logos/\n");
+  // refused before anything is written
+  const before = readdirSync(at("public/logos"));
+  writeFileSync(at("photo.jpg"), "x");
+  assert.throws(() => copyLogo(at("photo.jpg"), "note3-gather", root), /--logo needs a \.png, \.webp or \.svg/);
+  assert.throws(() => copyLogo(at("gone.png"), "note3-gather", root), /no such file/);
+  assert.throws(() => copyLogo(at("public"), "note3-gather", root), /--logo/);
+  assert.throws(() => copyLogo(at("logo.svg"), "../out", root), /piece/);
+  assert.deepEqual(readdirSync(at("public/logos")), before);
 });
 
 test("a board or a screen whose note has no point is refused, naming the kind and what to pass", timeout, () => {
@@ -127,8 +175,8 @@ test("the report reads every kind's words from one table, and every upright kind
   assert.equal(words({ kind: "label", text: " ", sub: "Cast iron" }), true);
   assert.equal(words({ kind: "paint", glyphs: ["left"] }), false, "a row of glyphs alone");
   assert.equal(words({ kind: "dimension", caption: "" }), false);
-  for (const kind of ["arrow", "route", "screen"]) assert.equal(words({ kind }), false, kind);
-  assert.deepEqual(["arrow", "route", "paint", "dimension", "title", "sign", "label", "neon", "board", "blade", "pylon", "marquee", "ticker", "screen"]
+  for (const kind of ["arrow", "route", "screen", "festoon", "lantern"]) assert.equal(words({ kind }), false, kind);
+  assert.deepEqual(["arrow", "route", "paint", "dimension", "title", "sign", "label", "neon", "board", "blade", "pylon", "marquee", "ticker", "screen", "festoon", "lantern"]
     .filter(kind => onGround({ kind } as GfxItem)), ["route", "paint"]);
 });
 
@@ -161,15 +209,17 @@ cp.execFileSync = (cmd, args, opts) => {
   record(args);
   if (args[1] === "scripts/export-gfx.mts" || args[1] === "tools/gfxcover.py") {
     const names = Object.keys(JSON.parse(fs.readFileSync("tools/out/gfx/pieces.json")));
-    const items = names.map(name => ({ name, kind: name.split("-").pop(), f0: 0, done: 6, f1: 20, inFrame: Array(20).fill(1),
-      ground: /-(route|paint)$/.test(name), rows: fixture.covered ? [[0.2, 1]] : [] }));
+    const frames = fixture.frames ?? 20;
+    const items = names.map(name => ({ name, kind: name.split("-").pop(), f0: 0, done: 6, f1: frames, inFrame: Array(frames).fill(1),
+      ground: /-(route|paint)$/.test(name), rows: fixture.covered ? [[0.2, 1]] : Array.from({ length: frames }, (_, f) => [f / 30, 0]),
+      ...(fixture.projection?.[name] ?? {}) }));
     if (args[1] === "scripts/export-gfx.mts") {
-      fs.writeFileSync("tools/out/gfx_projection.json", JSON.stringify({ fps: 30, frames: 20, items }));
+      fs.writeFileSync("tools/out/gfx_projection.json", JSON.stringify({ fps: 30, frames, ...(fixture.focus ? { focus: fixture.focus } : {}), items }));
       return items.map(it => it.kind + ' "' + it.name + '": draws 0.00-0.20 s\\n' + (fixture.smallCaps
         ? "  capitals about 17-30 px on a 1920x1080 frame while it can be read   <-- under 18 px: make it larger or bring it nearer"
         : "  capitals about 28-30 px on a 1920x1080 frame while it can be read")).join("\\n");
     }
-    fs.writeFileSync(args[3], JSON.stringify({ fps: 30, step: 8, items }));
+    fs.writeFileSync(args[3], JSON.stringify({ fps: 30, step: fixture.step ?? 8, items }));
     return "";
   }
   if (cmd !== "fixture-python" || args[0] !== "-I") throw Error("Unexpected " + cmd);
@@ -338,10 +388,11 @@ test("CLI refuses a flag the kind does not take before measuring or writing anyt
   p.measure({ samples: ["+0.000", "+0.005", "+0.010"] });
   const before = p.items();
   for (const [args, message] of [
-    [["--note", "1", "--kind", "title", "--text", "Hall", "--mount", "wall"], /--mount only applies to a board or a screen/],
-    [["--note", "1", "--kind", "arrow", "--to-note", "4"], /--to-note only applies to a route, a paint strip or a ticker\. Use --target/],
+    [["--note", "1", "--kind", "title", "--text", "Hall", "--mount", "wall"], /--mount only applies to a board, a screen or a lantern/],
+    [["--note", "1", "--kind", "arrow", "--to-note", "4"], /--to-note only applies to a route, a paint strip, a ticker or a festoon\. Use --target/],
     [["--note", "1", "--kind", "route", "--along-walk", "6", "--target", "1,1"], /--target only applies to an arrow/],
     [["--note", "1", "--kind", "arrow", "--text", "Hi"], /an arrow takes no --text/],
+    [["--note", "1", "--kind", "title", "--text", "Hall", "--logo", "mark.png"], /--logo is for a gather/],
   ] as [string[], RegExp][]) {
     const refused = p.run(...args, "--no-stills");
     assert.equal(refused.status, 1, args.join(" "));
@@ -658,4 +709,55 @@ test("CLI measures overhead once for a hung board", { timeout: 120_000 }, async 
   assert.match(hung.stdout, /^note1-board {2}ground 0\.050 m, three points within 0 mm\.$/m);
   assert.match(hung.stdout, /^note1-board {2}hangs from 3\.40 m\.$/m);
   assert.equal(p.calls().filter(call => call[1] === "tools/vclear.py").length, 1);
+});
+
+test("CLI done and self-lit tiles pick the sharpest clear frame, ground keeps footprint, and focus stays a warning", { timeout: 120_000 }, async t => {
+  const p = project(t, "focus-tile");
+  const frames = 60;
+  // Soft at first clear frame (6), sharp 1 s later (36); blade lightbox is self-lit, route is on the ground.
+  const bladeCaps = Array(frames).fill(45);
+  const bladeBlur = Array.from({ length: frames }, (_, f) => f >= 36 ? 2.2 : 4.4);
+  const softCaps = Array(frames).fill(45);
+  const softBlur = Array(frames).fill(4.4);
+  p.measure({
+    frames, step: 1, focus: Array(frames).fill(8),
+    samples: ["+0.000", "+0.000", "+0.000"],
+    wall: { at: [1, 2, 1.6], normal: [0, -1], along: [-1, 0], ground: 0, width: 4, top: 4, rms: 0.01 },
+    projection: {
+      "note4-blade": { caps: bladeCaps, blurPx: bladeBlur },
+      "note1-title": { caps: softCaps, blurPx: softBlur },
+    },
+  });
+  const run = p.run(
+    "--note", "4", "--kind", "blade", "--design", "lightbox", "--text", "Exit",
+    "--note", "1", "--kind", "title", "--text", "Soft", "--ground", "0",
+    "--note", "1", "--kind", "route", "--to", "6,-1", "--ground", "0",
+  );
+  assert.equal(run.status, 0, `focus warning must not fail exit code:\n${run.stdout}\n${run.stderr}`);
+  assert.match(run.stdout, /WARNING - lettering lacks 0\.5 s of continuous sharp, clear reading time/);
+  const stills = p.calls().find(call => call[1] === "tools/gfxstills.py")!;
+  const tiles = stills[6] as { piece: string; role: string; frame: number; check?: string }[];
+  const bladeDone = tiles.find(tile => tile.piece === "note4-blade" && tile.role === "done")!.frame;
+  const bladeSelfLit = tiles.filter(tile => tile.piece === "note4-blade" && tile.role === "selflit").map(tile => tile.frame);
+  assert.equal(bladeDone, 36, "blade done tile picks the sharpest clear frame (earliest on tie)");
+  assert.deepEqual(bladeSelfLit, [36, 36], "blade self-lit pair uses the same frame");
+  const routeDone = tiles.find(tile => tile.piece === "note1-route" && tile.role === "done")!.frame;
+  const routeGround = tiles.find(tile => tile.piece === "note1-route" && tile.role === "ground")!.frame;
+  assert.equal(routeDone, routeGround, "ground piece keeps its footprint frame");
+});
+
+test("a string's end holds on something or is refused by its note, and takes a plate only on a wall it leaves squarely", timeout, () => {
+  const span = { held: [40, 0.4], hits: [{ what: "cable", from: 1, to: 1.2 }], floor: null, unmeasured: 3, samples: 9, sag: 0.3 };
+  const fit = readSpan("spanclear says\n" + JSON.stringify({ ...span, extra: 1 }) + "\n");
+  assert.deepEqual(fit, span);
+  assert.equal(spanRefusal(fit, ["note 3", "note 4"]), "note 4 holds on nothing here: pin it on the wall, column or beam itself");
+  assert.equal(spanRefusal({ ...fit, held: [4.9, 0] }, ["note 3", "note 4"]), "note 3 and note 4 hold on nothing here: pin it on the wall, column or beam itself");
+  assert.equal(spanRefusal({ ...fit, held: [5, 15] }, ["note 3", "note 4"]), undefined);
+  for (const bad of ["", "{}", JSON.stringify({ ...span, held: [1] }), JSON.stringify({ ...span, hits: [{ what: "x" }] })]) assert.throws(() => readSpan(bad), /spanclear printed no span/);
+  assert.deepEqual(spanArgs({ u: 0, v: 1, y: 3 }, { u: 5, v: 1, y: 3.2 }, 0.3, 0.18), ["0,1,3", "5,1,3.2", "--sag", "0.3", "--drop", "0.18", "--json"]);
+  const pin = { u: 0, v: 0, y: 3 }, wall = (angle: number, u = 0.03) => ({ at: { u, v: 0.01, y: 3 }, normal: { u: Math.cos(angle * Math.PI / 180), v: Math.sin(angle * Math.PI / 180) },
+    along: { u: 0, v: 1 }, ground: 0, width: 3, top: 4, rms: 0.01 });
+  assert.deepEqual(endOnWall(pin, { u: 5, v: 0, y: 3 }, wall(50)), { at: { u: 0.03, v: 0.01, y: 3 }, normal: wall(50).normal });
+  assert.equal(endOnWall(pin, { u: 5, v: 0, y: 3 }, wall(70)), undefined, "along the wall");
+  assert.equal(endOnWall(pin, { u: 5, v: 0, y: 3 }, wall(0, 0.2)), undefined, "the wall is not at the pin");
 });

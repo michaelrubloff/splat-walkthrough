@@ -859,7 +859,7 @@
           }
         },
         "still": {
-          "$any": "the JPEG at the request's time as {jpeg, t} (jpeg is base64), or {error} when no page is open or it did not answer; the take itself still succeeded"
+          "$any": "the JPEG at the request's time as {jpeg, t, look?} (jpeg is base64), or {error} when no page is open or it did not answer; the take itself still succeeded"
         },
         "$optional": [
           "still",
@@ -1657,7 +1657,11 @@
       "status": 200,
       "answer": {
         "jpeg": "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=",
-        "t": 2
+        "t": 2,
+        "$optional": [
+          "look"
+        ],
+        "look": "blue-night"
       },
       "errors": [
         {

@@ -65,12 +65,16 @@ const S = SCENE_JSON as unknown as SceneJson;
 const GRIDS: (Grid | null | undefined)[] = [FLOOR_JSON as Grid, ...(FLOORS_JSON as unknown as (Grid | null)[]).slice(1)];
 
 // Nearest cell, no interpolation, so stair edges stay sharp. No map, or outside it: 0, a flat floor.
-const gridAt = (F: Grid | null | undefined, x: number, z: number): number => {
-  if (!F || !F.h || F.h.length === 0) return 0;
+const gridAt = (F: Grid | null | undefined, x: number, z: number, onMissing?: () => void): number => {
+  if (!F || !F.h || F.h.length === 0) {
+    onMissing?.();
+    return 0;
+  }
   const ix = Math.floor((x - F.x0) / F.res);
   const iz = Math.floor((z - F.z0) / F.res);
-  if (ix < 0 || iz < 0 || ix >= F.nx || iz >= F.nz) return 0;
-  return F.h[iz * F.nx + ix] ?? 0;
+  const height = ix < 0 || iz < 0 || ix >= F.nx || iz >= F.nz ? null : F.h[iz * F.nx + ix];
+  if (height == null) onMissing?.();
+  return height ?? 0;
 };
 
 export type Place = {
@@ -206,10 +210,10 @@ export const toLocal = (place: number | string, x: number, y: number, z: number)
   new THREE.Vector3(x, y, z).applyMatrix4(inv[placeIndex(place)]);
 
 /** The floor's world height at world (x, z) for someone standing in `place` (places may overlap in the world). */
-export const floorIn = (place: number, x: number, z: number): number => {
-  if (place === 0) return gridAt(GRIDS[0], x, z);
+export const floorIn = (place: number, x: number, z: number, onMissing?: () => void): number => {
+  if (place === 0) return gridAt(GRIDS[0], x, z, onMissing);
   const l = toLocal(place, x, 0, z);
-  return PLACES[place].y0 + gridAt(GRIDS[place], l.x, l.z);
+  return PLACES[place].y0 + gridAt(GRIDS[place], l.x, l.z, onMissing);
 };
 
 // ---- for blocking: points of any place, written in that place's room frame ----

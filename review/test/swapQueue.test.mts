@@ -115,6 +115,28 @@ test("a failed lens-only resize redraws the previous film", opts, async t => {
   }
 });
 
+test("the viewer may name the first scan, and without a name the engine gets what it always got", opts, async t => {
+  const phone = `
+    export const ENGINE_KIND = "radix", GFX = { items: [] };
+    export const needsFit = () => false, buildGfx = null, resolveGfx = null, renderFrame = null, reviewOptics = undefined;
+    export const createEngine = options => { options.host.push(options); throw Error("stop here"); };
+  `;
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    if (!specifier.startsWith("@project/")) return next(specifier, context);
+    return { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(phone) };
+  } });
+  t.after(() => hooks.deregister());
+  const { createView } = await import("../src/page/view.ts?scan-file" as "../src/page/view.ts");
+  const doc = { background: null, track: { shape: "16:9", scene: {}, camera: { hFov: 64 }, fps: 30, frames: [{ frame: 0 }] } } as unknown as FilmDoc;
+  const seen: Record<string, unknown>[] = [];
+  for (const extra of [undefined, {}, { scanFile: "scene.spz" }]) {
+    await assert.rejects(createView(seen as never, doc, [1280, 720], () => false, extra), /stop here/);
+  }
+  assert.deepEqual(seen.map(o => o.plyUrl), ["scan/scene.ply", "scan/scene.ply", "scan/scene.spz"]);
+  const keys = ["width", "height", "host", "plyUrl", "fileUrl", "scene", "cam", "film", "fx", "fit", "hasGraphics", "onGpu"];
+  for (const o of seen) assert.deepEqual(Object.keys(o), keys);
+});
+
 test("a resize and a swap run in arrival order", opts, async () => {
   const v = fakeView();
   const resize = () => v.run(async () => { v.order.push("resize"); });
@@ -162,4 +184,37 @@ test("removing the whole stack swaps to undefined, warms no windows and redraws"
   assert.equal(v.live(), undefined);
   assert.equal(v.installed(), undefined);
   assert.deepEqual(v.order.slice(-3), ["replace", "warm ", "draw"]);
+});
+
+test("fog notices follow each swap including clearing the reason", opts, async () => {
+  const engine = { gpu: { backend: "webgl2" }, weatherProblem: undefined as string | undefined };
+  const seen: (string | undefined)[] = [];
+  const swap = createFxSwap({
+    engine: engine as never, enqueue: operation => operation(),
+    replace: () => {}, setLive: () => {}, warm: async () => {}, redraw: async () => {},
+    onWeatherProblem: reason => seen.push(reason),
+  });
+  for (const reason of ["WebGL2 has no depth output", "graphics present", undefined]) {
+    engine.weatherProblem = reason;
+    await swap(film(1));
+  }
+  assert.deepEqual(seen, ["WebGL2 has no depth output", "graphics present", undefined]);
+});
+
+test("air change releases the cached pass and redraws only an active weather frame", opts, async () => {
+  const { refreshAir } = await import("../src/page/remount.ts");
+  let disposals = 0, draws = 0;
+  const redraw = async () => { draws++; };
+  const cached = () => ({ air: {}, weather: { dispose() { disposals++; } } });
+  const e = { ...cached(), effects: { weather: (t: number) => t > 2 ? {} : undefined } };
+  await refreshAir(e as never, 1, redraw);
+  assert.equal(e.air, undefined);
+  assert.equal(e.weather, undefined);
+  assert.equal(draws, 0);
+  Object.assign(e, cached());
+  await refreshAir(e as never, 3, redraw);
+  await refreshAir(e as never, 3, redraw);
+  await refreshAir({} as never, 3, redraw);
+  assert.equal(draws, 1);
+  assert.equal(disposals, 2);
 });

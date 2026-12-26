@@ -126,3 +126,25 @@ test("the reveal field (settings.pattern) and non-numeric settings are never set
   assert.equal(s.pattern, "girihTiles");
   assert.equal(s.radiusMeters, 1);
 });
+
+test("all fog sliders and times reach the existing item without changing either key", { timeout: 10000 }, async () => {
+  const { compileKeyOf, engineKeyOf } = await import("../src/film.mts");
+  const item = { kind: "fog", place: 0, t0: 1, tClear: 8, clearS: 2, grow: 2, amount: 1, reach: 60, low: 0.5,
+    top: 1.8, drift: 0.2, halo: 0.3, ground: 0, u: [1, 0] } as FxItem;
+  const track = (items: FxItem[]) => ({ fx: { items, glowKey: 2, glow: 0 } }) as Parameters<typeof fxKeyOf>[0];
+  const both = (it: FxItem) => [fxKeyOf(track([it])), compileKeyOf(track([it]), null)];
+  const initial = both(item);
+  for (const [key, value] of Object.entries({ t0: 2, tClear: 10, clearS: 4, grow: 3, amount: 2, reach: 99,
+    low: 1, top: 2, drift: 0, halo: 1, color: [1, 0.6, 0.5] })) {
+    assert.ok(setItemValue(item, key, value), key);
+    assert.deepEqual(Reflect.get(item, key), value);
+    assert.deepEqual(both(item), initial);
+  }
+  assert.ok(!setItemValue(item, "halo", 3));
+  assert.ok(!setItemValue(item, "unknown", 3));
+  applyItemValues([item], [{ ...item, amount: 0.2, color: undefined } as FxItem]);
+  assert.equal(Reflect.get(item, "amount"), 0.2);
+  assert.equal(Reflect.get(item, "color"), undefined);
+  both(morph()).forEach((key, i) => assert.notEqual(initial[i], key));
+  assert.equal(compileKeyOf(track([]), null), engineKeyOf(track([]), null));
+});

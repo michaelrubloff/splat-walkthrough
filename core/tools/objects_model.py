@@ -36,6 +36,7 @@ FULL_GPU = 12000  # Nominal 12 GB cards can report less than 12288 MiB.
 FREE_GPU = (6*1024, 8704)  # Minimum free MiB in low and normal modes.
 SMI_TIMEOUT = 5  # Seconds allowed for the driver query.
 READ_TIMEOUT = 90  # Maximum idle seconds during a download.
+PROGRESS_SECONDS = 1  # Refresh the download counter at most once a second between endpoints.
 STARTUP_SECONDS = 600  # Allow cold model loading and first-time numba compilation.
 VIEW_SECONDS = 90  # Deadline allowance per view across all inference passes.
 INSTALL_SECONDS = 1800  # Separate cap for each local venv or pip command.
@@ -96,10 +97,11 @@ class Redirect(urllib.request.HTTPRedirectHandler):
 
 
 def download(pin, path):
-    host(pin["url"])
+    name = host(pin["url"])
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}), Redirect())
     client.addheaders = []
     size = 0
+    refresh = 0
     digest = hashlib.sha256()
     with path.open("xb") as output:
         try:
@@ -109,6 +111,11 @@ def download(pin, path):
                     require(size <= pin["bytes"], "download larger than pin")
                     digest.update(block)
                     output.write(block)
+                    now = time.monotonic()
+                    if now >= refresh or size == pin["bytes"]:
+                        print(f'\rDownloading {name}  {size:,}/{pin["bytes"]:,} bytes'.ljust(80),
+                              end="", file=sys.stderr, flush=True)
+                        refresh = now + PROGRESS_SECONDS
             require(size == pin["bytes"] and digest.hexdigest() == pin["sha256"],
                     f"size or hash mismatch for {path.name}")
         except BaseException:
@@ -237,6 +244,20 @@ def lock(target):
         yield
 
 
+def worker_slot(target):
+    return target.with_name(target.name+"-worker")
+
+
+@contextmanager
+def store_lock(target):
+    with lock(target):
+        # A previous controller may have died while its worker still holds the DLLs.
+        # Release the probe before launching our worker. It must lock before getting a start byte.
+        with lock(worker_slot(target)):
+            pass
+        yield
+
+
 def worker_timeout(views):
     return STARTUP_SECONDS + VIEW_SECONDS*views
 
@@ -244,6 +265,7 @@ def worker_timeout(views):
 def watch(child, log, timeout, views, interrupted):
     deadline = time.monotonic() + timeout
     stage = "startup"
+    started = False
     drawing = set()
     with log.open("rb") as reader:
         while True:
@@ -261,6 +283,14 @@ def watch(child, log, timeout, views, interrupted):
                 if len(line) < LOG_CHUNK and not line.endswith(b"\n"):
                     reader.seek(pos)
                     break
+                if line.strip() == b"worker ready" and not started:
+                    started = True
+                    try:
+                        child.stdin.write(b"1")
+                        child.stdin.flush()
+                    except BrokenPipeError:
+                        pass  # Report the child's exit status below.
+                    continue
                 match = re.fullmatch(rb"(draw|done|detect|outline|check) ([0-9]{1,2})", line.strip())
                 if not match or int(match[2]) >= views:
                     continue
@@ -279,7 +309,10 @@ def watch(child, log, timeout, views, interrupted):
         if child.returncode:
             reader.seek(max(0, end-LOG_CHUNK))
             tail = reader.read().decode(errors="replace").splitlines()
-            raise ValueError(tail[-1] if tail else f"{log.stem} failed during {stage}")
+            error = f"{log.stem} failed (exit {child.returncode}) during {stage}"
+            if tail and not re.fullmatch(r"(draw|done|detect|outline|check) \d+|worker ready", tail[-1]):
+                error += ". " + tail[-1]
+            raise ValueError(error)
 
 
 def launch(args, log, timeout=INSTALL_SECONDS, views=0):
@@ -300,7 +333,8 @@ def launch(args, log, timeout=INSTALL_SECONDS, views=0):
                 if sig is not None and signal.getsignal(sig) != signal.SIG_IGN:
                     previous[sig] = signal.signal(sig, interrupt)
         with log.open("wb") as output, subprocess.Popen(
-                [str(arg) for arg in args], stdout=output, stderr=subprocess.STDOUT, **group) as child:
+                [str(arg) for arg in args], stdin=subprocess.PIPE if views else None,
+                stdout=output, stderr=subprocess.STDOUT, **group) as child:
             def stop():
                 scanin._stop_tree(child)
 
@@ -407,7 +441,7 @@ def install(target, accept):
     require(f"{sys.version_info.major}.{sys.version_info.minor}" == PINS["python"]
             and platform.machine().lower() in ("amd64", "x86_64"), "requires Python 3.12 on x86-64")
     require(target.parent.resolve() == target.parent.absolute(), "refusing linked store")
-    with lock(target):
+    with store_lock(target):
         sweep(target)
         if os.path.lexists(target):
             owned(target)
@@ -420,7 +454,10 @@ def install(target, accept):
         target.mkdir()
         (target/MARKER).touch()
         with tempfile.TemporaryDirectory(dir=target.parent, prefix=VERSION+".part-") as tmp:
-            provision(target, Path(tmp), low)
+            try:
+                provision(target, Path(tmp), low)
+            finally:
+                print(file=sys.stderr)
         (target/".complete").touch()
         print("Self-test passed.")
 
@@ -428,7 +465,7 @@ def install(target, accept):
 def status(target, remove, apply):
     if remove and apply and target.parent.exists():
         require(target.parent.resolve() == target.parent.absolute(), "refusing linked store")
-        with lock(target):
+        with store_lock(target):
             if os.path.lexists(target):
                 discard(target)
             sweep(target)
@@ -532,6 +569,7 @@ def drawing(root, choice):
             and "views?" in survey.read_text(encoding="utf-8")
             and "calculateMetadata" in composition.read_text(encoding="utf-8")):
         return "renderer"
+    require(choice != "renderer", "renderer needs a Remotion project with custom Survey views")
     return "cpu"
 
 
@@ -550,7 +588,8 @@ def render(root, folder, views):
 
 
 def pictures(root, folder, views, draw):
-    print(f"{len(views)} model views, drawing with {draw}.", flush=True)
+    notice = " In a project with older engine files the renderer fetches fonts from the network." if draw == "renderer" else ""
+    print(f"{len(views)} model views, drawing with {draw}.{notice}", flush=True)
     (folder/"views.json").write_bytes((json.dumps(views, allow_nan=False)+"\n").encode())
     if draw == "renderer":
         render(root, folder, views)
@@ -568,6 +607,9 @@ HALF = .5  # Strict majority for listed and covered shapes.
 EXTRAS = 10  # Maximum finder suggestions after the model list.
 PER_CARD = 15  # Five rows of three candidates.
 TILE = (500, 240)  # Card tile dimensions in pixels.
+CONTEXT = 32  # Minimum crop margin in pixels so a tiny selection stays recognizable.
+PADDING = .2  # Additional context as a fraction of the longest side.
+TINT = 105  # Alpha out of 255 for the saved cell overlay.
 POSITION_VIEWS = 3  # Require this many views for high position confidence.
 MASKS = "splat-walkthrough-object-masks"
 MODEL = "splat-walkthrough-model"
@@ -656,36 +698,101 @@ def sightings(candidate):
     return f"{count} view" + ("" if count == 1 else "s")
 
 
-def cards(folder, candidates):
+def visible_cells(folder, cameras, candidates, o):
+    """Filter each front map once. Favor more visible saved cells, then a closer view."""
+    import numpy as np
+    import objects_lift as lift
+
+    centers = {c["m"]: o.cell_centers(c["shape"]) for c in candidates}
+    views = {c["m"]: {m["view"] for m in c["masks"]} for c in candidates}
+    best, quality = {}, {}
+    for v, camera in enumerate(cameras):
+        numbers = [n for n in centers if v in views[n]]
+        if not numbers:
+            continue
+        points = np.concatenate([centers[n] for n in numbers])
+        ids, pixels, visible = lift.project(points, np.ones(len(points)), camera, depth(folder, v))
+        # project returns the centers in input order, so each candidate owns one interval.
+        ids, pixels = ids[visible], pixels[visible]
+        ends = np.cumsum([len(centers[n]) for n in numbers])
+        start = 0
+        for n, end in zip(numbers, np.searchsorted(ids, ends)):
+            take = slice(start, end)
+            start = end
+            if not len(ids[take]):
+                continue
+            cells = points[ids[take]]
+            rank = (len(cells), -np.linalg.norm(cells.mean(0)-camera["eye"]))
+            if rank > quality.get(n, (0, 0)):
+                quality[n] = rank
+                best[n] = v, pixels[take].copy(), cells, len(centers[n])
+    return best
+
+
+def cell_overlay(camera, pixels, centers, voxel):
+    """Stamp a square one cell wide at each visible center, scaled to its depth."""
+    import numpy as np
+    import objects_lift as lift
+    from PIL import Image
+
+    eye, axes, focal = lift.camera(camera, WIDTH)
+    radius = .5*voxel*focal / ((centers-eye) @ axes[2])
+    y, x = np.divmod(pixels, WIDTH)
+    x0, x1 = np.clip(np.rint([x-radius, x+radius]).astype(int), 0, WIDTH-1)
+    y0, y1 = np.clip(np.rint([y-radius, y+radius]).astype(int), 0, HEIGHT_PX-1)
+    # Four corner updates per cell and two prefix sums give the union of all squares.
+    diff = np.zeros((HEIGHT_PX+1, WIDTH+1), np.int32)
+    np.add.at(diff, (y0, x0), 1)
+    np.add.at(diff, (y0, x1+1), -1)
+    np.add.at(diff, (y1+1, x0), -1)
+    np.add.at(diff, (y1+1, x1+1), 1)
+    diff.cumsum(0, out=diff)
+    diff.cumsum(1, out=diff)
+    return Image.fromarray((diff[:-1, :-1] > 0).astype("uint8")*255)
+
+
+def cards(folder, candidates, o, cameras):
     from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+    from scipy import ndimage
 
     font = ImageFont.load_default(size=17)
+    choices = visible_cells(folder, cameras, candidates[:2*PER_CARD], o)
     for page in range(2):
         sheet = Image.new("RGB", (3*TILE[0], 5*TILE[1]), "#182029")
         pen = ImageDraw.Draw(sheet)
         for i, c in enumerate(candidates[page*PER_CARD:(page+1)*PER_CARD]):
-            mask = max(c["masks"], key=lambda m: m["score"])
-            image_path = folder/f"view-{mask['view']:02}.png"
+            x, y = (i%3)*TILE[0], (i//3)*TILE[1]
+            size = " x ".join(f"{d:.2f}" for d in c["size"])
+            pen.text((x+10, y+193), f'm{c["m"]} "{c["suggested"]}"', font=font, fill="#ffdc54")
+            pen.text((x+10, y+214), f'{size} m    {sightings(c)}', font=font, fill="white")
+            selected = choices.get(c["m"])
+            if selected is None:
+                pen.text((x+10, y+90), "No saved cells visible", font=font, fill="white")
+                continue
+            v, pixels, centers, total = selected
+            pen.text((x+490, y+214), f'view {v}    {len(centers)}/{total} cells', anchor="ra",
+                     font=font, fill="#c1d6e6")
+            image_path = folder/f"view-{v:02}.png"
             plain(image_path)
             with Image.open(image_path) as picture:
                 require(picture.size == (WIDTH, HEIGHT_PX), "invalid model still")
                 image = picture.convert("RGB")
-            silhouette = Image.fromarray(decode_mask(mask).astype("uint8")*255)
+            silhouette = cell_overlay(cameras[v], pixels, centers, c["shape"]["voxel"])
             left, top, right, bottom = silhouette.getbbox()
-            margin = max(12, (right-left+bottom-top)//10)
+            margin = max(CONTEXT, round(PADDING*max(right-left, bottom-top)))
             bounds = (max(0, left-margin), max(0, top-margin), min(WIDTH, right+margin), min(HEIGHT_PX, bottom+margin))
             image, silhouette = image.crop(bounds), silhouette.crop(bounds)
-            image.thumbnail((TILE[0]-8, TILE[1]-52))
+            scale = min((TILE[0]-8)/image.width, (TILE[1]-52)/image.height)
+            image = image.resize((round(image.width*scale), round(image.height*scale)), Image.Resampling.LANCZOS)
             silhouette = silhouette.resize(image.size, Image.Resampling.NEAREST)
+            image.paste("#ff00ac", (0, 0, *image.size), silhouette.point(lambda a: a*TINT/255))
             pen_image = ImageDraw.Draw(image)
-            contour = ImageChops.difference(silhouette.filter(ImageFilter.MaxFilter(3)),
-                                            silhouette.filter(ImageFilter.MinFilter(3)))
+            # Outline the exterior only. Leave holes clear in the tint.
+            outer = Image.fromarray(ndimage.binary_fill_holes(silhouette).astype("uint8")*255)
+            contour = ImageChops.difference(outer.filter(ImageFilter.MaxFilter(3)),
+                                            outer.filter(ImageFilter.MinFilter(3)))
             pen_image.bitmap((0, 0), contour, fill="#ffdc54")
-            x, y = (i%3)*TILE[0], (i//3)*TILE[1]
             sheet.paste(image, (x+(TILE[0]-image.width)//2, y+4))
-            size = " x ".join(f"{d:.2f}" for d in c["size"])
-            pen.text((x+10, y+193), f'm{c["m"]} "{c["suggested"]}"', font=font, fill="#ffdc54")
-            pen.text((x+10, y+214), f'{size} m    {sightings(c)}', font=font, fill="white")
         dest = folder/f"card-{page+1}.jpg"
         if os.path.lexists(dest):
             plain(dest)
@@ -764,22 +871,47 @@ def summary(candidates, rest):
         if c["partial"]:
             line += " ? overlaps " + ", ".join(f"n{n}" for n in c["partial"])
         lines.append(line)
-    for line in lines[:MAX_LINES-len(rest)]:
+    shown = min(len(lines), MAX_LINES-len(rest))
+    for line in lines[:shown]:
         print(line[:LINE_WIDTH])
     for group in rest:
         dims = "x".join(f"{d:.2f}" for d in group["size"])
         note = " ? overlaps "+", ".join(f"m{m}" for m in group["partial"]) if group["partial"] else ""
         print(f'finder n{group["n"]} {dims}m{note}'[:LINE_WIDTH])
-    print(f"{len(lines)} candidates. See tools/out/objects/model.json and model/card-1.jpg, card-2.jpg.")
+    cut = f", {len(lines)-shown} omitted here" if shown < len(lines) else ""
+    print(f"{len(lines)} candidates{cut}. See tools/out/objects/model.json and model/card-*.jpg.")
 
 
 def run(target, args):
-    low = False
-    if not os.environ.get("SPLAT_SEGMENT_WORKER"):
-        low = require_gpu()
+    override = os.environ.get("SPLAT_SEGMENT_WORKER")
+    if not override:
         require(os.path.lexists(target), "model absent, use objects_model.py install")
-    with lock(target):
-        run_locked(target, args, low)
+    with store_lock(target):
+        run_locked(target, args, False if override else require_gpu())
+
+
+@contextmanager
+def workspace(folder):
+    with lock(folder/"run"):
+        sweep(folder/"run")
+        # Older runs used Python's generic temp prefix. Require their private job and views.
+        for path in folder.iterdir():
+            if not re.fullmatch(r"tmp[a-z0-9_]{8}", path.name) or path.resolve() != path.absolute():
+                continue
+            try:
+                job = path/"job.json"
+                if not plain(path/"views.json").st_size or plain(job).st_size > MAX_METADATA:
+                    continue
+                data = json.loads(job.read_bytes())
+                if (not isinstance(data, dict) or data.get("mode") != "run"
+                        or Path(data["weights"]).parts[-2:] != (VERSION, "weights")):
+                    continue
+                size_of(path)
+            except (OSError, ValueError, TypeError, KeyError, RecursionError):
+                continue
+            shutil.rmtree(path)
+        with tempfile.TemporaryDirectory(dir=folder, prefix="run.part-") as tmp:
+            yield Path(tmp)
 
 
 def run_locked(target, args, low):
@@ -805,8 +937,7 @@ def run_locked(target, args, low):
     folder.mkdir(parents=True, exist_ok=True)
     draw = drawing(o.ROOT, args.draw)
     # A fresh directory prevents stale camera maps and writes through pre-existing links.
-    with lock(folder/"run"), tempfile.TemporaryDirectory(dir=folder) as tmp:
-        work = Path(tmp)
+    with workspace(folder) as work:
         pictures(o.ROOT, work, views, draw)
         worker(target, work, dict(mode="run", place=k, views=cameras, draw=draw, low=low, prompts=prompts))
         masks = read_masks(work, prompts, len(views))
@@ -845,7 +976,7 @@ def build(o, lift, doc, k, rec, views, cameras, masks, groups, folder):
                 o.propose(k, None)
             proposals = o.proposal_file(k, rec)["proposals"]
     rest = overlaps(o, candidates, listed, proposals, cameras, folder)
-    cards(folder, candidates)
+    cards(folder, candidates, o, cameras)
     require(o.place_record(k) == rec, "scan changed during run")
     return dict(format=MODEL, version=1, place=k, frame=rec["frame"], candidates=candidates, finder=rest)
 
@@ -947,7 +1078,9 @@ def main(argv=None):
             cmd.add_argument("--place", default="0")
             cmd.add_argument("--at", action="append", default=[])
             cmd.add_argument("--words")
-            cmd.add_argument("--draw", choices=("auto", "cpu"), default="auto")
+            cmd.add_argument("--draw", choices=("cpu", "renderer", "auto"), default="cpu",
+                             help="CPU draws offline (default, also auto). The renderer needs the "
+                                  "network only in a project with older engine files.")
     argv = list(sys.argv[1:] if argv is None else argv)
     for i in reversed(range(len(argv)-1)):
         if argv[i] == "--at" and argv[i+1].startswith("-"):
@@ -956,6 +1089,8 @@ def main(argv=None):
     root = Path(args.store or os.environ.get("SPLAT_ENGINES") or "~/splat-engines").expanduser()
     target = Path(os.path.abspath(root))/VERSION
     if args.command == "run":
+        if args.draw == "auto":
+            args.draw = "cpu"  # Older scripts must explicitly opt in to networked rendering.
         run(target, args)
     elif args.command == "install":
         install(target, args.accept)
